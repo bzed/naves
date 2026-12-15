@@ -597,6 +597,18 @@ pub fn run(
     let mut out_rails = fitted.clone();
     move_stretches(&mut graph.stretches, &moved_lines, &nodes);
     move_stretches(&mut out_rails.stretches, &moved_lines, &nodes);
+    // a stretch the step moved keeps the line it came in on as its line of OpenStreetMap (a crossing only the moved line makes is
+    // none, and the room the track keeps from a road is measured against that line): the moved line is never taken for it
+    for stretch in &out_rails.stretches {
+        if let Some(was) = rails.stretches.iter().find(|other| other.id == stretch.id)
+            && was.points != stretch.points
+        {
+            out_rails
+                .osm_lines
+                .entry(stretch.id.clone())
+                .or_insert_with(|| was.points.clone());
+        }
+    }
     // a road and a railway that shared a node keep sharing it: the crossing is where it is after the step (spec 5.4)
     for (point, node) in &mut out_rails.shared {
         if let Some(at) = nodes.get(node) {
@@ -906,22 +918,26 @@ fn refused_runs(
             out.push((index, *cause, id.clone()));
         }
     }
-    // a run that is short where a platform widens its track's side is the platform's (spec 4.1, ruling R43): the room it needs
-    // cannot be made on that side
+    // a run that is short where a platform widens the side of its track that the other member lies on is the platform's (spec 4.1,
+    // ruling R43): the room it needs cannot be made on that side
     let mut extra: Vec<(usize, Cause, String)> = Vec::new();
     for (index, run) in after.iter().enumerate() {
-        let platform = [run.a, run.b].into_iter().find_map(|i| {
-            let member = members.get(i)?;
-            if member.kind != Kind::Rail || member.extras.is_empty() {
-                return None;
-            }
-            let along = along_line(&member.line, run.at);
-            let covered = member
-                .extras
-                .iter()
-                .any(|extra| extra.from_m <= along && along <= extra.to_m);
-            covered.then(|| member.id.clone())
-        });
+        let platform = [(run.a, run.b), (run.b, run.a)]
+            .into_iter()
+            .find_map(|(own, other)| {
+                let member = members.get(own)?;
+                if member.kind != Kind::Rail || member.extras.is_empty() {
+                    return None;
+                }
+                let side = facing_side(&member.line, &members.get(other)?.line, run.at);
+                let along = along_line(&member.line, run.at);
+                let covered = member.extras.iter().any(|extra| {
+                    extra.from_m <= along
+                        && along <= extra.to_m
+                        && side.is_none_or(|side| side == extra.side)
+                });
+                covered.then(|| member.id.clone())
+            });
         if let Some(id) = platform {
             extra.push((index, Cause::Platform, id));
         }
@@ -932,6 +948,27 @@ fn refused_runs(
     extra.dedup();
     out.extend(extra);
     out
+}
+
+/// The side of `line` that `other` lies on, seen from the place of `line` nearest `at` and looking the way the line runs;
+/// `None` where `other` lies on the line itself (no side to tell).
+fn facing_side(line: &[Pt], other: &[Pt], at: Pt) -> Option<Side> {
+    if line.len() < 2 || other.len() < 2 {
+        return None;
+    }
+    let origin = point_along(line, along_line(line, at));
+    let toward = point_along(other, along_line(other, at));
+    let heading = naves_core::rail::line_heading_at(line, at);
+    let dir = (heading.sin(), heading.cos());
+    // the side `naves_core::corridor` measures with: the sign of `dir x (toward - origin)`, positive for the left
+    let cross = dir.0 * (toward.1 - origin.1) - dir.1 * (toward.0 - origin.0);
+    if cross > MOVE_M {
+        Some(Side::Left)
+    } else if cross < -MOVE_M {
+        Some(Side::Right)
+    } else {
+        None
+    }
 }
 
 /// The railway fitted plainly (spec 5.1, ruling R18): the fit that chooses the widened curves, on the lines `stretches` are
@@ -2120,5 +2157,33 @@ mod tests {
         let moved = BTreeMap::from([("road".to_owned(), vec![(-50.0, 18.0), (50.0, 18.0)])]);
         let out = follow_moved_ends(&[link, arm, road], &drawn, &moved, &BTreeMap::new());
         assert!(out.is_empty(), "{out:?}");
+    }
+
+    #[test]
+    fn a_platform_is_the_cause_only_on_the_side_that_needs_the_room() {
+        // a platform widens the left side of the track over its middle 40 m: a run with a member on the left there is the
+        // platform's, one with a member on the right is not
+        let mut track = Member::rail("track", vec![(0.0, 0.0), (0.0, 100.0)], [1, 2], 5.0, 100.0);
+        track.extras.push(Extra {
+            from_m: 30.0,
+            to_m: 70.0,
+            side: Side::Left,
+            half_m: 10.0,
+        });
+        let left = Member::road("left", vec![(-5.0, 0.0), (-5.0, 100.0)], [3, 4], 6.0, 100.0);
+        let right = Member::road("right", vec![(5.0, 0.0), (5.0, 100.0)], [5, 6], 6.0, 100.0);
+        let members = vec![track, left, right];
+        let run = |b: usize| Run {
+            a: 0,
+            b,
+            at: (0.0, 50.0),
+            length_m: 10.0,
+            gap_m: 1.0,
+            short_m: 1.0,
+            summed_m2: 10.0,
+        };
+        let after = vec![run(1), run(2)];
+        let found = refused_runs(&[], &members, &after);
+        assert_eq!(found, vec![(0, Cause::Platform, "track".to_owned())]);
     }
 }

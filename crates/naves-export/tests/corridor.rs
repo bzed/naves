@@ -762,8 +762,8 @@ fn two_groups_that_both_move_their_rail_keep_both_moves() {
     }
 }
 
-#[test]
-fn a_platform_gets_its_room_from_the_loop_track() {
+/// The two-track station of the railway work built with `stages`: no platform finding and the two ends of its one platform.
+fn check_platform_room(stages: Stages) {
     // the two-track station of the railway work: a platform between its track and a loop 7.5 m from it. The loop lacks 0.2 m of
     // the platform's room and is moved away from it; the corridor step measures the platform as a widening of its track's side
     // (an `Extra`), so the same two platforms of two ends are made
@@ -790,7 +790,7 @@ fn a_platform_gets_its_room_from_the_loop_track() {
             corridor: false,
         },
     );
-    let out = generate_with(&proj, &p, &env.tools(), on(), &quiet).unwrap();
+    let out = generate_with(&proj, &p, &env.tools(), stages, &quiet).unwrap();
     let findings: Vec<&str> = out
         .violations
         .iter()
@@ -804,6 +804,45 @@ fn a_platform_gets_its_room_from_the_loop_track() {
         .filter(|o| o.model == naves_core::rail::PLATFORM_START_MODEL)
         .count();
     assert_eq!(starts, 4, "one platform of two ends");
+}
+
+#[test]
+fn a_platform_gets_its_room_from_the_loop_track() {
+    check_platform_room(on());
+}
+
+#[test]
+fn a_platform_gets_its_room_with_the_corridor_step_off() {
+    // the platform's room is the rail stage's, not the corridor step's: it is made whether the step runs or not
+    check_platform_room(off());
+}
+
+#[test]
+fn the_clearance_before_is_measured_on_the_lines_of_openstreetmap() {
+    // the track lies 3 m from a held road and the corridor step moves it away: the runs before the move are the track as
+    // OpenStreetMap draws it, and none is left after it
+    let (_dir, env, proj) = setup();
+    let p = kept_road_project(&proj, false);
+    let out = generate_with(&proj, &p, &env.tools(), on(), &quiet).unwrap();
+    let report = out.rail.as_ref().expect("a rail report");
+    let moved = out
+        .corridor
+        .as_ref()
+        .is_some_and(|c| c.moved.iter().any(|m| m.kind == Kind::Rail));
+    assert!(moved, "the fixture's track did not move");
+    assert!(
+        report
+            .clearance_before
+            .iter()
+            .any(|run| run.stretch.starts_with("100:") && run.length_m > 100.0),
+        "{:?}",
+        report.clearance_before
+    );
+    assert!(
+        report.clearance_after.is_empty(),
+        "{:?}",
+        report.clearance_after
+    );
 }
 
 #[test]

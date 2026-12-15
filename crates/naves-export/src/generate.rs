@@ -187,8 +187,6 @@ pub struct RailReport {
     pub widen_unreached: usize,
     /// The furthest a widened line lies from the line of OpenStreetMap, in metres.
     pub widen_max_move_m: f64,
-    /// The furthest a railway line was moved away from a road for its clearance, in metres.
-    pub clearance_moved_m: f64,
     /// The runs closer to a road than [`naves_core::railclear::RAIL_ROAD_CLEARANCE_M`] on the lines of OpenStreetMap, before
     /// the move.
     pub clearance_before: Vec<ClearanceRun>,
@@ -398,7 +396,6 @@ impl RailTrack {
             widened_curves: self.widened_curves,
             widen_unreached: self.widen_unreached,
             widen_max_move_m: self.widen_max_move_m,
-            clearance_moved_m: self.clearance_moved_m,
             clearance_before: self.clearance_before.clone(),
             clearance_after: self.clearance.clone(),
         }
@@ -1473,8 +1470,7 @@ pub fn fitted_graph_switched(
     };
     // the corridor step: the track is fitted plainly, then the roads beside it give way and, where that is not enough, the
     // railway moves as a whole (spec 5.1 to 5.3, `CORRIDOR_ENABLED`)
-    let (built, rails, corridor, rail_fit) = if stages.corridor && stages.rail {
-        let _span = tracing::debug_span!("stage.corridor").entered();
+    let (built, rails, corridor, rail_fit) = if stages.rail {
         // how many tracks each stretch of the railway carries: the most of its ways (see `place_rails`)
         let mut way_tracks: BTreeMap<i64, u8> = BTreeMap::new();
         for feature in features {
@@ -1513,31 +1509,36 @@ pub fn fitted_graph_switched(
             base,
             &tracks,
         );
-        let platforms = platform_lines(&built, &rails, (rail_nodes, rail_platforms, features));
-        let strict = strict_nodes(&rails, rail_nodes);
-        let spec = crate::corridor_stage::RailSpec {
-            small_ok: &|stretch| spur_or_industrial(stretch, features, industrial),
-            skip_widen: &|stretch| trackbed(stretch, features),
-            skip: &|stretch| stretch.tunnel || trackbed(stretch, features),
-            strict_nodes: &strict,
-            platforms: &platforms,
-        };
-        let (moved, moved_rails, report, carry) = crate::corridor_stage::run(
-            &built,
-            &rails,
-            bridge_water,
-            catalog,
-            base,
-            &holds,
-            &tracks,
-            &spec,
-        );
-        (
-            moved,
-            moved_rails,
-            report.touched().then_some(report),
-            carry.rail_fit,
-        )
+        if stages.corridor {
+            let _span = tracing::debug_span!("stage.corridor").entered();
+            let platforms = platform_lines(&built, &rails, (rail_nodes, rail_platforms, features));
+            let strict = strict_nodes(&rails, rail_nodes);
+            let spec = crate::corridor_stage::RailSpec {
+                small_ok: &|stretch| spur_or_industrial(stretch, features, industrial),
+                skip_widen: &|stretch| trackbed(stretch, features),
+                skip: &|stretch| stretch.tunnel || trackbed(stretch, features),
+                strict_nodes: &strict,
+                platforms: &platforms,
+            };
+            let (moved, moved_rails, report, carry) = crate::corridor_stage::run(
+                &built,
+                &rails,
+                bridge_water,
+                catalog,
+                base,
+                &holds,
+                &tracks,
+                &spec,
+            );
+            (
+                moved,
+                moved_rails,
+                report.touched().then_some(report),
+                carry.rail_fit,
+            )
+        } else {
+            (built, rails, None, None)
+        }
     } else {
         (built, rails, None, None)
     };
@@ -2211,9 +2212,6 @@ pub struct RailTrack {
     pub widen_unreached: usize,
     /// The furthest a widened line lies from the line of OpenStreetMap, in metres.
     pub widen_max_move_m: f64,
-    /// The furthest a railway line was moved away from a road for its clearance ([`naves_core::railclear::RAIL_ROAD_CLEARANCE_M`]),
-    /// in metres.
-    pub clearance_moved_m: f64,
     /// The runs closer to a road than the clearance on the lines of OpenStreetMap.
     pub clearance_before: Vec<ClearanceRun>,
     /// What is still short of the clearance after the move: one entry for each run of a stretch beside a road.
@@ -3827,7 +3825,6 @@ fn carry_widening(before: Option<RailTrack>, mut track: RailTrack) -> RailTrack 
         track.widened_curves += before.widened_curves;
         track.widen_unreached += before.widen_unreached;
         track.widen_max_move_m = track.widen_max_move_m.max(before.widen_max_move_m);
-        track.clearance_moved_m = track.clearance_moved_m.max(before.clearance_moved_m);
         track.clearance_before = before.clearance_before;
     }
     track
@@ -4359,11 +4356,7 @@ fn middle_of_line(line: &[(f64, f64)]) -> Option<(f64, f64)> {
     if !half.is_finite() || half <= 0.0 {
         return line.first().copied();
     }
-    Some(if half.is_finite() {
-        naves_core::rail::point_along(line, half)
-    } else {
-        line.first().copied()?
-    })
+    Some(naves_core::rail::point_along(line, half))
 }
 
 /// The railways with every track pulled aside where a platform of a station lacks the room it needs beside it (rulings R43 and
@@ -4412,6 +4405,10 @@ fn platform_pull_rails(
             if let Some((line, _)) =
                 naves_core::railclear::platform_pull(&stretch.points, &roads.around, &targets)
             {
+                // the line of OpenStreetMap stays on record: the pulled line is never taken for it
+                out.osm_lines
+                    .entry(stretch.id.clone())
+                    .or_insert_with(|| stretch.points.clone());
                 stretch.points = naves_core::smooth::simplify_line(&line, PUSHED_SIMPLIFY_M);
                 pulled += 1;
             }
@@ -4835,7 +4832,14 @@ fn place_rails(
             || tags(stretch).0
             || !naves_core::catalog::Family::RAILS.contains(&stretch.family))
     };
-    let targets: BTreeMap<String, naves_core::railclear::Targets> = rails
+    // measured on the lines of OpenStreetMap, not on the lines the corridor step fitted and moved: `rails` here are those
+    let mut on_osm = rails.clone();
+    for stretch in &mut on_osm.stretches {
+        if let Some(line) = rails.osm_lines.get(&stretch.id) {
+            stretch.points.clone_from(line);
+        }
+    }
+    let targets: BTreeMap<String, naves_core::railclear::Targets> = on_osm
         .stretches
         .iter()
         .filter(|s| pushable(s))
@@ -4856,7 +4860,7 @@ fn place_rails(
             )
         })
         .collect();
-    track.clearance_before = clearance_table(rails, &roads.around, &roads.ids, &targets);
+    track.clearance_before = clearance_table(&on_osm, &roads.around, &roads.ids, &targets);
     // the fit of the corridor step (plan Task 12): it fitted the track plainly before it moved anything, so the lines of `rails`
     // are the lines that fit chose and the track is placed from it here. Without it (a placement after bridge spans were cut into
     // the lines, a project without the corridor step) the track is fitted now

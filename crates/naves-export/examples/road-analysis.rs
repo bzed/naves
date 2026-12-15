@@ -9496,8 +9496,7 @@ fn rail_measure(dir: &Path, project: &mut Project, tools: &Tools, switch: &str, 
         report.widened_curves, report.widen_unreached, report.widen_max_move_m
     );
     println!(
-        "RAIL clearance_moved_m {:.2} runs_before {} runs_after {}",
-        report.clearance_moved_m,
+        "RAIL runs_before {} runs_after {}",
         report.clearance_before.len(),
         report.clearance_after.len()
     );

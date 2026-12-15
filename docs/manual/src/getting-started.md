@@ -864,8 +864,9 @@ whole, so that the track keeps its 6 m to the road's edge with the road's own ve
   stream or a river would move too, once the water stage exists.
 - **Then the railway moves as a whole.** Where a group of lines still lacks more than 20 m² of room, the railway of the
   group is solved again with its track free as one line: it bends away from the roads with a taper at its ends, by at most
-  8 m, and the track is fitted again on the moved line. The move is kept only where that fit has no gap, kink or left-out
-  stretch the plain one does not have and the group lacks less in all; otherwise the same is tried once more with the
+  8 m, and the track is fitted again on the moved line. The move is kept only where that fit leaves out no stretch and
+  breaks no join the plain one does not (no new gap between pieces or kink; an end that misses its line by a few
+  centimetres can still be added as a `rail_gap`) and the group lacks less in all; otherwise the same is tried once more with the
   retry parameters, and otherwise the plain fit stands. A track is never moved away from a road before the fit: the room
   between a road and a track is the corridor step's.
 - **Held** (nothing of them moves): a bridge or a tunnel and the 25 m of road leading up to it on each side (on into the
