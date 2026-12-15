@@ -267,3 +267,48 @@ rule needs an end of both members and does not see them; they are the same class
 mid-reach, and are left for the solve (Task 8) to treat. The two long runs look like real geometry:
 `23631338:256004144-3729788377/rest1` beside `263005052:256004144-2377846086/rest3`, 72 m at (5497, 4976), and one of
 48 m.
+
+## Corridor step in the build (Task 11)
+
+Run `c11fix2` (`road-analysis 2048`, `NAVES_RAIL=on`, `NAVES_HEIGHT_SOLVE=joints`, `NAVES_THREADS=4`): the corridor step of the
+build (rails held, roads and water making room, spec 5.3) measured `road_rail` 4 227 m of track short before and 3 813 m after
+(`road_water` 19 045 -> 14 899 m, `rail_water` 2 674 -> 2 674 m); 637 roads moved, no rail, no channel. The step takes 4.7 s of
+the 84 s of the build. The analysis's own fit and placement run on the build's inputs (way edits, rails, water under bridges), and
+its `CORRIDOR` block equals the build's `BUILD CORRIDOR` block line for line.
+
+**Why 3 813 m of track stay short** (a probe in the solve, removed again: for each road–rail run left after the step, the road
+sample nearest to the run's worst sample, tested in this order; the whole run is put into the class of that sample, so the metres
+are of runs, not of samples):
+
+| class of the road at the worst sample | runs | metres of track |
+|---|---:|---:|
+| held, a bridge (its ends and approaches) | 55 | 1 334 |
+| held, a crossing (road–rail level crossing or crossing of the kinds) | 12 | 385 |
+| held, a lot's street | 1 | 80 |
+| held, tunnel / `naves:keep` / roundabout / map edge | 0 | 0 |
+| sample not free, no hold (a node it shares with a held member fixes its arms, and the sample lies in the rigid part next to it) | 8 | 328 |
+| inside a rigid stretch that moves with a node | 26 | 355 |
+| group whose solve failed | 0 | 0 |
+| moved as far as `max_move_m` (20 m) allows | 0 | 0 |
+| moved, slack remains (the bend, slope or neighbour rows bind) | 40 | 1 331 |
+| other (free, not moved, no cause found) | 0 | 0 |
+| **all** | **142** | **3 813** |
+
+The held classes are 1 799 m (47 %), the node classes 683 m (18 %), the moves that stop short 1 331 m (35 %). No road reaches its
+20 m cap and no group fails, so the room is not lacking and the step is not out of reach: what is missing is the rule for the
+held bridges (a road beside a bridge deck's approach cannot move for 55 runs) and for the room that the bend and slope rows leave.
+
+The ten worst runs left (by the shortage at their worst sample; the place is on the track):
+
+| at (x, y) | track m | short m | class | track stretch | road stretch |
+|---|---:|---:|---|---|---|
+| (6035, 7039) | 417.1 | 11.87 | moved, slack remains | 1343869452:1494536537-12434324001 | 46911144:253896900-12434324043 |
+| (6175, 7048) | 11.9 | 11.24 | held, crossing | 1332632988:12328841633-12328841640 | 203753034:282908959-282908977 |
+| (6104, 6633) | 166.3 | 11.16 | held, bridge | 1332632987:12328841623-12328841640 | 28885429:317470797-317500125 |
+| (5603, 5180) | 129.4 | 11.00 | held, crossing | 1332632990:12328841625-12328841688 | 374744307:21628181-12446022234 |
+| (6048, 6446) | 92.6 | 10.93 | held, crossing | 1332632990:12328841625-12328841688 | 29130255:21628089-317500116 |
+| (5606, 5243) | 35.3 | 10.88 | sample not free, no hold | 1332632990:12328841625-12328841688 | 374744307:320135815-12446022239 |
+| (5599, 5215) | 80.1 | 10.88 | held, a lot's street | 1332632990:12328841625-12328841688 | 374744307:12446022234-12446022239 |
+| (5717, 5817) | 47.8 | 10.82 | held, crossing | 1332632990:12328841625-12328841688 | 32001230:254043243-1385245578 |
+| (6175, 7048) | 15.3 | 10.80 | held, bridge | 1332632988:12328841633-12328841640 | 150368330:282908959-1494536543 |
+| (6175, 7048) | 15.0 | 10.80 | held, bridge | 1332632989:12328841633-12328841637 | 25935913:253897044-2234941148 |
