@@ -623,7 +623,7 @@ fn line_of_points() -> impl Strategy<Value = Vec<(f64, f64)>> {
 
 // --- the solve for one group (spec 5.3) ------------------------------------------------------------------------------
 
-use naves_core::corridor::{Cause, Hold, Params, ROOM_SLACK_M, Solution, solve};
+use naves_core::corridor::{Cause, CorridorError, Hold, Params, ROOM_SLACK_M, Solution, solve};
 
 /// A straight track along x, 400 m.
 fn rail() -> Member {
@@ -2382,11 +2382,13 @@ fn a_stream_that_would_climb_stays_and_the_road_moves() {
 
 #[test]
 fn a_road_is_not_pushed_up_a_rock_face_when_the_other_member_can_move() {
-    // the ground climbs at 1:1 right off the road's north side and the stream beside it stands on the flat: the road's move
-    // would be a cut into the rock, so the stream gives way and the road stays at its foot
+    // the ground climbs at 2.5:1 right off the road's north side and the stream beside it stands on the flat: the road's
+    // move would be a cut into the rock, so the stream gives way and the road stays at its foot. A road's earth is the small
+    // one (ROAD_EARTH), so the face has to be a face: at 2.5:1 the road weighs 1 + 6 × 6.25 = 38.5 against the stream's 2,
+    // where a 10 % slope would leave it at 1.06 and it would barely notice
     let road = straight_road(0.0, 300.0, 0.0);
     let stream = waterway(WaterClass::Stream, 0.0, 300.0, -5.0);
-    let rock = |p: (f64, f64)| if p.1 > 0.0 { p.1 } else { 0.0 };
+    let rock = |p: (f64, f64)| if p.1 > 0.0 { 2.5 * p.1 } else { 0.0 };
     let s = solve(
         &[road.clone(), stream.clone()],
         &[],
@@ -2401,4 +2403,113 @@ fn a_road_is_not_pushed_up_a_rock_face_when_the_other_member_can_move() {
         road_m.abs() < 0.1 * stream_m,
         "the road climbed {road_m} m of the {stream_m} m the stream gave"
     );
+}
+
+#[test]
+fn a_road_at_the_foot_of_a_slope_still_outweighs_the_river_on_the_flat() {
+    // a 6 m road at the foot of a 30 % slope beside a river on the flat: the road's earth is the small one (ROAD_EARTH), so
+    // it weighs 1 + 6 × 0.09 = 1.54 against the river's 8 and the river still gives way less than the road — with a
+    // channel's earth on the road (EARTH for every kind) the road would weigh 11.8 and the river would move 1.5 × as far
+    let road = straight_road(0.0, 300.0, 0.0);
+    let river = waterway(WaterClass::River, 0.0, 300.0, -12.0);
+    let slope = |p: (f64, f64)| if p.1 > 0.0 { 0.3 * p.1 } else { 0.0 };
+    let s = solve(
+        &[road.clone(), river.clone()],
+        &[],
+        Some(&Ground(&slope)),
+        Params::FIRST,
+    )
+    .unwrap();
+    // the road lies north of the river: it gives way further north, up its slope, and the river to the south
+    let road_m = shift_at(&s.lines[0], &road.line, 150.0);
+    let river_m = -shift_at(&s.lines[1], &river.line, 150.0);
+    assert!(
+        road_m > 1.0 && river_m > 0.0,
+        "the road moved {road_m} m and the river {river_m} m"
+    );
+    assert!(
+        river_m < road_m,
+        "the river took {river_m} m of the road's {road_m} m"
+    );
+    let ratio = river_m / road_m;
+    assert!(
+        ratio < 0.5,
+        "the river took {ratio} of the road's move: a road on a slope weighs 1.54, not 11.8"
+    );
+}
+
+/// The junction of two collinear road stretches that end `corner_m` from the corner of a lake, on ground that rises `slope`
+/// metres per metre to the north: the node's move as (the slide along its arm to the west, the move across the line to the
+/// south), in metres, and the solution it came from.
+///
+/// # Errors
+///
+/// As [`solve`].
+fn lake_corner(slope: f64, corner_m: f64) -> Result<(f64, f64, Solution), CorridorError> {
+    let junction = 21;
+    let lake = Obstacle {
+        id: "lake".to_owned(),
+        outline: vec![
+            (203.0, 7.0),
+            (400.0, 7.0),
+            (400.0, 60.0),
+            (203.0, 60.0),
+            (203.0, 7.0),
+        ],
+        margin_m: 1.0,
+    };
+    let members = vec![
+        Member::road(
+            "west",
+            across(100.0, 200.0, 6.0),
+            [NO_NODE, junction],
+            6.0,
+            12.0,
+        ),
+        Member::road(
+            "east",
+            across(200.0, 200.0 + corner_m, 6.0),
+            [junction, NO_NODE],
+            6.0,
+            12.0,
+        ),
+    ];
+    let ground = move |p: (f64, f64)| if p.1 > 6.0 { slope * (p.1 - 6.0) } else { 0.0 };
+    let s = solve(
+        &members,
+        std::slice::from_ref(&lake),
+        Some(&Ground(&ground)),
+        Params::FIRST,
+    )?;
+    let node = s.nodes.get(&junction).copied().unwrap_or((200.0, 6.0));
+    Ok((200.0 - node.0, 6.0 - node.1, s))
+}
+
+#[test]
+fn a_junction_on_a_hillside_slides_along_its_arm_and_not_across_it() {
+    // two collinear stretches joined at a node 3.2 m from the corner of a lake: the junction has to come away, and on a
+    // hillside the direction that digs nothing is along its arm. What moves with the node takes the earth of the move across
+    // the line only, so the steeper the hill the more of the move goes along the arm and the less of it across
+    let (mut slide, mut across, flat) = lake_corner(0.0, 1.0).unwrap();
+    assert!(flat.left.is_empty(), "on the flat: {:?}", flat.left);
+    assert!(
+        slide > 3.0 && across > 1.0,
+        "on the flat: {slide}, {across}"
+    );
+    for slope in [0.3, 0.6] {
+        let (hill_slide, hill_across, s) = lake_corner(slope, 1.0).unwrap();
+        assert!(s.left.is_empty(), "at {slope}: {:?}", s.left);
+        assert!(
+            hill_slide > slide,
+            "at {slope} the junction slid {hill_slide} m along its arm, at the gentler ground {slide} m"
+        );
+        assert!(
+            hill_across < across,
+            "at {slope} the junction moved {hill_across} m across the line, at the gentler ground {across} m"
+        );
+        slide = hill_slide;
+        across = hill_across;
+    }
+    // at 60 % the slide carries the move and the cut across is a fraction of the flat one
+    assert!(slide > 3.4 && across < 0.6, "at 60 %: {slide}, {across}");
 }

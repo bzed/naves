@@ -12,14 +12,15 @@
 //! each side of them are unknowns, so a kilometre of line beyond it costs nothing — a row that names such a sample names one
 //! that does not move. A sample that may not move is a variable bounded to zero, so that a row can name it like any other.
 //!
-//! **Cost:** the move cost of spec 4.4, `weight × o² + EARTH × width × (g × o)²`, which is what decides who gives way: the
-//! weights on the flat, and the earthwork a move takes with it where the ground slopes; [`SHIFT_COST`] on the change of the
-//! offset between two neighbouring samples, so that a move is a long, even shift and not a dent; and [`SLACK_COST`] on every
-//! slack, so that room is given up last (spec 5.3).
+//! **Cost:** the move cost of spec 4.4, `weight × o² + EARTH(m) × width × (g × o)²`, which is what decides who gives way: the
+//! weights on the flat, and the earthwork a move takes with it where the ground slopes — heavy for a channel, whose cut it is,
+//! light for a road or a rail, which follows the ground ([`Kind::earth_weight`]); [`SHIFT_COST`] on the change of the offset
+//! between two neighbouring samples, so that a move is a long, even shift and not a dent; and [`SLACK_COST`] on every slack, so
+//! that room is given up last (spec 5.3).
 //!
 //! Every cost that is the price of a metre of line is weighed by the metres the sample stands for ([`share_m`]: half the step
 //! to each neighbour, and the shares of a line add up to its length), not by the row. The move cost and the slack cost of a
-//! row are therefore `(weight + EARTH × width × g²) × share × o²` and [`SLACK_COST`]` × share × slack²`. Without that, the
+//! row are therefore `(weight + EARTH(m) × width × g²) × share × o²` and [`SLACK_COST`]` × share × slack²`. Without that, the
 //! weight of a member in a trade would depend on how two sample grids happen to fall together: two members whose samples are
 //! offset get a room row from each side of the pair, one from each sample, while two whose samples line up get one row, and a
 //! member would then weigh twice as much per metre in the first case as in the second. The sums over the line are the same
@@ -27,8 +28,9 @@
 //!
 //! `g` is the slope of the ground across the line at the sample ([`ground_slope`]), read 4 m out along the normal on each side
 //! and taken as the larger of the two, so that `g × o` is how far the ground rises or falls under the moved line — the depth of
-//! the cut or fill the move costs (spec 4.4). With `ground` `None` the term is zero and a group is what it was before the term
-//! existed: the weights alone decide who gives way.
+//! the cut or fill the move costs (spec 4.4). Its weight is the kind's, [`Kind::earth_weight`]: a channel is dug wherever it
+//! goes and pays in full, a road or a rail follows the ground and pays a little. With `ground` `None` the term is zero and a
+//! group is what it was before the term existed: the weights alone decide who gives way.
 //!
 //! **Rows:** the **room rows** from [`super::neighbours`], `distance + n · (move(b) − move(a)) + slack ≥ room` with `n` the
 //! unit vector from `a`'s sample to `b`'s, and `0 ≤ slack ≤ room` — the last bound is what keeps a member on its side, so
@@ -96,7 +98,7 @@ use crate::qp::{self, Problem, Row};
 use crate::railclear::{SHORT_TOLERANCE_M, densify, nearest};
 use crate::smooth::{radius_at, simplify_line};
 
-use super::{EARTH, Ground, Kind, Member, Obstacle, Pt, Run, Side, conflicts, neighbours, room};
+use super::{Ground, Kind, Member, Obstacle, Pt, Run, Side, conflicts, neighbours, room};
 
 /// How far beyond the part of a member that has a neighbour the member is still free, in metres (spec 5.2): the move tapers
 /// out over this much of the line on each side, and the rest of it is not a variable.
@@ -1044,7 +1046,8 @@ fn reachable(room: &Requirement, bound_of: &[f64]) -> bool {
 /// and it takes the smallest move its room rows allow. What moves with it — the first
 /// [`crate::reroute::PLAN_JUNCTION_STRAIGHT_M`] of every arm and every sample of a turning loop — is moved by the node's
 /// displacement exactly and has no offset of its own, so its move costs what a move of that many metres of line costs,
-/// `weight × share × |d|²` plus the earthwork of spec 4.4 at the sample, and its room rows read `n · d`.
+/// `weight × share × |d|²`, and its room rows read `n · d`. The earthwork of spec 4.4 it takes is the one *across* the line,
+/// `EARTH(m) × width × share × (n · d)²`, and no more: the part of the displacement along the arm only respaces the arm.
 fn node_rows(
     problem: &mut Problem,
     members: &[Member],
@@ -1073,9 +1076,17 @@ fn node_rows(
             else {
                 continue;
             };
-            let cost = (member.weight + earth_cost(member, walk, k, ground)) * share_m(walk, k);
+            let share = share_m(walk, k);
             for moved in [dx, dy] {
-                problem.add_square(cost, &[(moved, 1.0)], 0.0);
+                problem.add_square(member.weight * share, &[(moved, 1.0)], 0.0);
+            }
+            // the earth a sample that moves with a node takes is the cut or fill *across* the line, `EARTH(m) × width ×
+            // share × (n · d)²`: it is moved by the node's displacement, of which the part along the arm only respaces the
+            // arm and digs nothing (spec 4.4). The same projection the joint cost reads.
+            let earth = earth_cost(member, walk, k, ground) * share;
+            let normal = walk.normal.get(k).copied().unwrap_or((0.0, 0.0));
+            if earth > 0.0 && normal.0.abs() + normal.1.abs() > 0.0 {
+                problem.add_square(earth, &[(dx, normal.0), (dy, normal.1)], 0.0);
             }
         }
     }
@@ -1470,16 +1481,17 @@ fn share_m(walk: &Walked, k: usize) -> f64 {
 }
 
 /// What a move of a metre of line costs beyond the member's own [`Member::weight`] at sample `k`, per square metre (spec
-/// 4.4): `EARTH × width × g²`, the cut or fill the move takes with it, with the member's full width and the slope of the
-/// ground across the line there. Zero without `ground`, where the ground between the members is level (spec 4.2) — so a
-/// group solved without it weighs exactly what it weighed before this term (spec 5.3).
+/// 4.4): `EARTH(m) × width × g²`, the cut or fill the move takes with it, with the member's full width, the slope of the
+/// ground across the line there and the earth weight of its kind ([`Kind::earth_weight`] — a channel's is the heavy one). Zero
+/// without `ground`, where the ground between the members is level (spec 4.2) — so a group solved without it weighs exactly
+/// what it weighed before this term (spec 5.3).
 fn earth_cost(member: &Member, walk: &Walked, k: usize, ground: Option<&Ground<'_>>) -> f64 {
     let Some(ground) = ground else {
         return 0.0;
     };
     let slope = ground_slope(walk, k, ground);
     // a member's width is twice its half width: the cross-section it takes with it when it moves
-    EARTH * 2.0 * length_m(member.half_m) * slope * slope
+    member.kind.earth_weight() * 2.0 * length_m(member.half_m) * slope * slope
 }
 
 /// The slope of the ground across the line at sample `k` (spec 4.4): the larger of the two one-sided slopes, which is how

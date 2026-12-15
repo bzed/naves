@@ -151,13 +151,25 @@ Decided on merit, by what a move costs:
 The cost of moving sample `i` of member `m` sideways by `o`:
 
 ```
-weight(m) × o²  +  EARTH × width(m) × (g_i × o)²
+weight(m) × o²  +  EARTH(m) × width(m) × (g_i × o)²
 ```
 
 `g_i` is the slope of the ground across the line at the sample, so `g_i × o` is how far the ground rises or falls
-under the moved line: the depth of the cut or fill the move costs. For a road the term is small (the road's profile
-follows the ground); it is left in so that a road is not pushed up a rock face when the other side is flat. With two
-members sharing a shortfall `s` on level ground, the moves split as `o(a) : o(b) = weight(b) : weight(a)`.
+under the moved line: the depth of the cut or fill the move costs. It is the larger of the two one-sided slopes 4 m
+out along the normal on each side, not the central difference: that one sees no slope at the foot of a hill, and a road
+standing there would be pushed into it.
+
+`EARTH(m)` is the weight of the earthwork, and it depends on the kind: **20 for water**, whose channel has to be dug
+wherever it goes and has to keep falling, and **1 for roads, rails and extras**, whose profile follows the ground. So a
+channel that would climb stays and the road beside it moves, while a road on a side slope still weighs little more than
+its own weight — the term is left in for the road so that it is not pushed up a rock face when the other member is on the
+flat.
+
+With two members sharing a shortfall `s` on level ground, the moves split as `o(a) : o(b) = weight(b) : weight(a)`.
+
+A sample that moves with a junction (5.4) takes the earthwork of its move **across** the line only,
+`EARTH(m) × width × (n · d)²` with `n` its normal: the part of the junction's displacement along the arm respaces the
+arm and digs nothing.
 
 ## 5. The step
 

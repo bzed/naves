@@ -44,6 +44,18 @@ pub enum Kind {
     Water,
 }
 
+impl Kind {
+    /// The weight of the ground this kind's move takes with it (spec 4.4): [`EARTH`] for a water member, whose channel has to
+    /// be dug wherever it goes, and [`ROAD_EARTH`] for a road or a railway, whose profile follows the ground.
+    #[must_use]
+    pub fn earth_weight(self) -> f64 {
+        match self {
+            Kind::Road | Kind::Rail => ROAD_EARTH,
+            Kind::Water => EARTH,
+        }
+    }
+}
+
 /// What a waterway is drawn as in OpenStreetMap, which is what its cross-section follows (spec 4.3): a stream tagged
 /// `intermittent`, a ditch or a drain is a [`WaterClass::Creek`].
 ///
@@ -188,18 +200,20 @@ pub const RIVER_MAX_MOVE_M: f64 = 6.0;
 /// (spec 6).
 pub const SLOPE_ROOM_MAX_M: f64 = 6.0;
 
-/// The weight of the ground a move takes with it (spec 4.4): the cost of moving a sample of a member sideways by `o` is
-/// `weight × o² + EARTH × width × (g × o)²`, where `g` is the slope of the ground across the line. The corridor step solves
-/// with it.
+/// The weight of the ground a move takes with it, for a **water** member (spec 4.4): the cost of moving a sample of a member
+/// sideways by `o` is `weight × o² + EARTH(m) × width × (g × o)²`, where `g` is the slope of the ground across the line and
+/// [`Kind::earth_weight`] picks the constant for the kind.
 ///
-/// It is what makes spec 4.4's "on a slope the one that would climb stays and the other moves" come true, and the value is
-/// measured on the trades of the corridor step (plan Task 10). On the flat it decides nothing, since `g` is 0 and the weights
-/// alone share the shortfall: a 6 m road's 1 with a stream's 2 (the stream takes half), a river's 8 (an eighth) and a ditch's
-/// 1 (half each). On a 30 % slope a stream's term is `EARTH × 4.2 × 0.09` against a road's 1, and the stream then took 0.086
-/// of the road's move at 20, 0.16 at 10 and 0.39 at 1.0 — the figure of the plan's interface list, too small to keep a
-/// channel off a slope: a move of the channel into it would be a cut deeper than the weight it saves. At the foot of a 1:1
-/// rock face a road's term is `EARTH × 6 × 1`, so the stream beside it gives way and the road does not move.
+/// A channel has to be dug wherever it goes, and it has to keep falling: moved up a valley side, its cut gets as deep as the
+/// ground rises. 20 makes that outweigh the channel's own weight from about a 15 % slope on, so a waterway that would climb
+/// stays where it is and the road beside it gives way (spec 4.4).
 pub const EARTH: f64 = 20.0;
+
+/// The weight of the ground a move takes with it, for a **road** or a **railway**, extras included (spec 4.4): what it sets
+/// down or cuts away is a fraction of its width while its profile follows the ground, so the term is small against the
+/// member's own weight. It is here so that a road is not pushed up a rock face when the other member can move (spec 4.4), not
+/// to keep roads off every side slope: on a 30 % slope a 6 m road weighs `1 + 6 × 0.09 = 1.54`.
+pub const ROAD_EARTH: f64 = 1.0;
 
 /// Which side of a line, seen from its start along its points.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
