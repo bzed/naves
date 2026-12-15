@@ -276,6 +276,31 @@ fn rails_can_be_put_aside_and_back() {
 }
 
 #[test]
+fn a_shared_node_is_found_where_the_moved_lines_cross() {
+    // a road ends on the rail at the node 2 that the two ways share: the node is where they cross. The corridor step moves
+    // the road aside, so the node has to be found again where the moved road crosses the rail (spec 5.4, plan Task 13),
+    // searched within 12 m of where it stood along both lines
+    let graph = build_graph(&[
+        rail(10, &[1, 2, 3], &[(0.0, 0.0), (100.0, 0.0), (200.0, 0.0)]),
+        road(20, &[7, 2], &[(100.0, -80.0), (100.0, 0.0)]),
+    ]);
+    let (mut roads, mut rails) = split_rails(&graph);
+    assert_eq!(rails.shared, [((100.0, 0.0), 2)]);
+    // the road stands 3 m east of where it was drawn: the two lines cross at (103, 0)
+    for point in &mut roads.stretches[0].points {
+        point.0 += 3.0;
+    }
+    rails.reanchor_shared(&roads.stretches);
+    assert_eq!(rails.shared, [((103.0, 0.0), 2)]);
+    // and one 20 m further along the rail is out of the reach the step looks in: the node keeps its place
+    for point in &mut roads.stretches[0].points {
+        point.0 += 17.0;
+    }
+    rails.reanchor_shared(&roads.stretches);
+    assert_eq!(rails.shared, [((103.0, 0.0), 2)]);
+}
+
+#[test]
 fn rail_points_are_found_on_their_stretch_by_position() {
     let graph = build_graph(&[
         rail(10, &[1, 2, 3], &[(0.0, 0.0), (100.0, 0.0), (200.0, 0.0)]),

@@ -18,6 +18,7 @@
 
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
 use naves_core::edits::{By, ElementId, WayAction, WayEdit, WayEdits};
 use naves_core::project::Project;
@@ -25,6 +26,10 @@ use naves_export::generate::{Generated, Stages};
 use naves_export::testing::FakeEnv;
 use tiff::encoder::{TiffEncoder, colortype};
 use tiff::tags::Tag;
+use tracing::field::{Field, Visit};
+use tracing::{Event, Subscriber};
+use tracing_subscriber::layer::{Context, SubscriberExt};
+use tracing_subscriber::{Layer, Registry};
 
 // --- a project with a railway, through the build ----------------------------------------------------------------------
 
@@ -728,6 +733,92 @@ pub fn two_kept_roads_project(proj: &Path) -> Project {
     p
 }
 
+/// A single track from (200, 150) to (200, 750) whose inner node 1001 at (200, 300) is tagged `railway=level_crossing`, the
+/// road of that crossing (way 122) through that very node from (194, 300) to (208, 300), and a primary road (way 121) 6 m
+/// beside the track from (206, 330) to (206, 700): the road is moved away from the track, and the run it is moved over ends
+/// 30 m from the crossing.
+pub fn level_crossing_project(proj: &Path) -> Project {
+    let nodes: Vec<(i64, f64, f64)> = vec![
+        (1000, 200.0, 150.0),
+        (1001, 200.0, 300.0),
+        (1002, 200.0, 750.0),
+        (1010, 206.0, 330.0),
+        (1011, 206.0, 700.0),
+        (1020, 194.0, 300.0),
+        (1021, 208.0, 300.0),
+    ];
+    let node_tags: Vec<(i64, Vec<(&str, &str)>)> =
+        vec![(1001, vec![("railway", "level_crossing")])];
+    let ways: Vec<DrawnWay<'_>> = vec![
+        (120, vec![1000, 1001, 1002], vec![("railway", "rail")]),
+        (121, vec![1010, 1011], vec![("highway", "primary")]),
+        (
+            122,
+            vec![1020, 1001, 1021],
+            vec![("highway", "residential")],
+        ),
+    ];
+    write_project(proj, dem(), &by_place(&nodes), &node_tags, &ways)
+}
+
+/// A single track from (200, 150) to (200, 750) with a signal on its inner node 1101 at (200, 450), and the held road of
+/// [`kept_road_project`] beside it: the corridor step's second pass moves the track, so the signal is only found on the line
+/// of OpenStreetMap.
+pub fn signal_project(proj: &Path) -> Project {
+    let nodes: Vec<(i64, f64, f64)> = vec![
+        (1100, 200.0, 150.0),
+        (1101, 200.0, 450.0),
+        (1102, 200.0, 750.0),
+        (1110, 200.0 + KEPT_ROAD_GAP_M, 150.0),
+        (1111, 200.0 + KEPT_ROAD_GAP_M, 750.0),
+    ];
+    let node_tags: Vec<(i64, Vec<(&str, &str)>)> = vec![(1101, vec![("railway", "signal")])];
+    let ways: Vec<DrawnWay<'_>> = vec![
+        (130, vec![1100, 1101, 1102], vec![("railway", "rail")]),
+        (
+            131,
+            vec![1110, 1111],
+            vec![("highway", "track"), ("tracktype", "grade1")],
+        ),
+    ];
+    let p = write_project(proj, dem(), &by_place(&nodes), &node_tags, &ways);
+    keep_ways(proj, &[(131, vec![1110, 1111])]);
+    p
+}
+
+/// [`kept_road_project`] with a bridge's track 4 m on the other side of the first (way 142): a bridge is held where it is, the
+/// railway is moved away from the held road and would cross that track on the way (spec 5.2: the step may not make a
+/// crossing). The lane at the south end of the track (way 143) keeps that end where it is drawn, so the track is not moved as
+/// one straight shift and really does lean across the bridge's track.
+pub fn two_tracks_project(proj: &Path) -> Project {
+    let nodes: Vec<(i64, f64, f64)> = vec![
+        (1200, 200.0, 150.0),
+        (1202, 200.0, 750.0),
+        (1210, 200.0 + KEPT_ROAD_GAP_M, 150.0),
+        (1211, 200.0 + KEPT_ROAD_GAP_M, 750.0),
+        (1220, 196.0, 150.0),
+        (1221, 196.0, 750.0),
+        (1230, 150.0, 150.0),
+    ];
+    let ways: Vec<DrawnWay<'_>> = vec![
+        (140, vec![1200, 1202], vec![("railway", "rail")]),
+        (
+            141,
+            vec![1210, 1211],
+            vec![("highway", "track"), ("tracktype", "grade1")],
+        ),
+        (
+            142,
+            vec![1220, 1221],
+            vec![("railway", "rail"), ("bridge", "yes"), ("layer", "1")],
+        ),
+        (143, vec![1230, 1200], vec![("highway", "residential")]),
+    ];
+    let p = write_project(proj, dem(), &by_place(&nodes), &[], &ways);
+    keep_ways(proj, &[(141, vec![1210, 1211])]);
+    p
+}
+
 /// `nodes` with their places in map metres turned into a latitude and a longitude around [`CENTRE`].
 fn by_place(nodes: &[(i64, f64, f64)]) -> Vec<(i64, f64, f64)> {
     nodes
@@ -962,5 +1053,55 @@ pub fn copy_dir(from: &Path, to: &Path) {
     for entry in std::fs::read_dir(from).unwrap() {
         let entry = entry.unwrap();
         std::fs::copy(entry.path(), to.join(entry.file_name())).unwrap();
+    }
+}
+
+/// Runs `f` under a subscriber that keeps the message of every event it sees, and gives what `f` returned with those
+/// messages in the order they were given: what a test that checks a warning was given, and how often, reads.
+pub fn capture_events<F: FnOnce() -> R, R>(f: F) -> (R, Vec<String>) {
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let subscriber = Registry::default().with(KeepMessages(Arc::clone(&seen)));
+    let out = tracing::subscriber::with_default(subscriber, f);
+    let messages = seen.lock().map(|seen| seen.clone()).unwrap_or_default();
+    (out, messages)
+}
+
+/// The layer of [`capture_events`]: the message of every event, its fields after it as `name=value`.
+struct KeepMessages(Arc<Mutex<Vec<String>>>);
+
+impl<S: Subscriber> Layer<S> for KeepMessages {
+    fn on_event(&self, event: &Event<'_>, _: Context<'_, S>) {
+        let mut text = String::new();
+        event.record(&mut Message(&mut text));
+        if let Ok(mut seen) = self.0.lock() {
+            seen.push(text);
+        }
+    }
+}
+
+/// The visitor of [`KeepMessages`]: the `message` field of an event first, then its other fields.
+struct Message<'a>(&'a mut String);
+
+impl Visit for Message<'_> {
+    fn record_str(&mut self, field: &Field, value: &str) {
+        self.field(field.name(), value);
+    }
+
+    fn record_debug(&mut self, field: &Field, value: &dyn std::fmt::Debug) {
+        self.field(field.name(), &format!("{value:?}"));
+    }
+}
+
+impl Message<'_> {
+    /// Adds the field `name` with `value`: the message itself as it stands, every other field after it as `name=value`.
+    fn field(&mut self, name: &str, value: &str) {
+        if name == "message" {
+            self.0.push_str(value);
+        } else {
+            self.0.push(' ');
+            self.0.push_str(name);
+            self.0.push('=');
+            self.0.push_str(value);
+        }
     }
 }

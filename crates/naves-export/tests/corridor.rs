@@ -5,14 +5,19 @@
 //! crossing and the overlaid end come out of the placement as they were (spec 5.1 to 5.5).
 
 #![cfg(unix)]
-#![expect(clippy::unwrap_used, reason = "test code; failing loudly is the point")]
+#![expect(
+    clippy::unwrap_used,
+    clippy::cast_precision_loss,
+    reason = "test code; failing loudly is the point, and the mean of a handful of places loses no precision"
+)]
 
 mod common;
 
 use common::{
-    KEPT_ROAD_GAP_M, SECOND_TRACK_X_M, Ways, copy_dir, corridor_kept_project, corridor_project,
-    doc_of, far_road_project, golden_text, kept_road_project, project, project_full, quiet,
-    rail_chain_project, setup, stages, tree, two_kept_roads_project,
+    KEPT_ROAD_GAP_M, SECOND_TRACK_X_M, Ways, capture_events, copy_dir, corridor_kept_project,
+    corridor_project, doc_of, far_road_project, golden_text, kept_road_project,
+    level_crossing_project, project, project_full, quiet, rail_chain_project, setup,
+    signal_project, stages, tree, two_kept_roads_project, two_tracks_project,
 };
 use naves_core::catalog::Family;
 use naves_core::corridor::Kind;
@@ -23,6 +28,7 @@ use naves_core::project::Project;
 use naves_core::roadfit::FitRules;
 use naves_core::validate::Rule;
 use naves_export::build::build_with;
+use naves_export::corridor_stage::{Pass2Group, Pass2Outcome};
 use naves_export::generate::{Generated, Stages, generate_with};
 
 /// The clearance a track keeps from the edge of a road, in metres (spec 4.2): what the corridor step makes room for.
@@ -923,5 +929,99 @@ fn the_track_is_fitted_once_when_no_rail_moves() {
         1,
         "the track is fitted {calls} times, not once: {}",
         times.table()
+    );
+}
+
+#[test]
+fn a_tagged_level_crossing_is_still_one_after_its_road_moved() {
+    // the road beside the track is moved away from it, and the run it is moved over ends 30 m from the level crossing, where
+    // the crossing's road and the track share the node 1001 that is tagged `railway=level_crossing`. The crossing is still one
+    // crossing at one height, with its block on the track (spec 5.2, 5.4)
+    let (_dir, env, proj) = setup();
+    let p = level_crossing_project(&proj);
+    let out = generate_with(&proj, &p, &env.tools(), on(), &quiet).unwrap();
+    let report = out.corridor.as_ref().expect("the corridor step ran");
+    assert!(
+        report
+            .moved
+            .iter()
+            .any(|moved| moved.id.starts_with("121:") && moved.kind == Kind::Road),
+        "the road beside the track did not move: {:?}",
+        report.moved
+    );
+    let rail = out.rail.as_ref().expect("the rail stage ran");
+    assert_eq!(rail.crossings.level, 1, "{:?}", rail.crossings);
+    assert_eq!(rail.crossings.level_blocks, 1, "{:?}", rail.crossings);
+    assert_eq!(rail.crossings.separated, 0, "{:?}", rail.crossings);
+}
+
+#[test]
+fn a_signal_on_a_moved_track_is_made() {
+    // the track is moved away from the held road beside it (the second pass), so the signal drawn on it is no longer on its
+    // line: it is found on the line of OpenStreetMap and put beside the moved track (spec 5.4)
+    let (_dir, env, proj) = setup();
+    let p = signal_project(&proj);
+    let out = generate_with(&proj, &p, &env.tools(), on(), &quiet).unwrap();
+    let report = out.corridor.as_ref().expect("the corridor step ran");
+    assert!(
+        report.moved.iter().any(|moved| moved.kind == Kind::Rail),
+        "the track did not move: {:?}",
+        report.moved
+    );
+    let signals: Vec<(f64, f64)> = out
+        .objects
+        .iter()
+        .filter(|object| object.model == naves_core::rail::SIGNAL_MODEL)
+        .map(|object| (object.x, object.y))
+        .collect();
+    assert_eq!(signals.len(), 1, "{signals:?}");
+    // the model stands beside the moved track, as the placement puts it: half the bed and the model's clearance from the
+    // middle of the track. A signal left beside the line it is drawn on would stand the track's move further out
+    let frame = frame_of(&p);
+    let at = drawn(&frame, signals[0]);
+    let beside = naves_core::rail::RAIL_BED_SINGLE_M / 2.0 + naves_core::rail::SIGNAL_CLEAR_M;
+    // the pieces of the track there, not the points on it (the signal itself is one, and it would pull the middle over)
+    let near: Vec<f64> = rail_pieces(&out, &frame, &|piece| (piece.1 - at.1).abs() <= 40.0)
+        .into_iter()
+        .filter(|(_, model)| model != naves_core::rail::SIGNAL_MODEL)
+        .map(|(piece, _)| piece.0)
+        .collect();
+    assert!(
+        !near.is_empty(),
+        "the fixture has a track where the signal stands"
+    );
+    let count = near.len() as f64;
+    let middle: f64 = near.iter().sum::<f64>() / count;
+    assert!(
+        ((at.0 - middle).abs() - beside).abs() < 0.6,
+        "the signal at ({:.2}, {:.2}) stands {:.2} m from the track at x = {middle:.2}, not {beside:.2} m",
+        at.0,
+        at.1,
+        (at.0 - middle).abs()
+    );
+}
+
+#[test]
+fn a_group_that_would_change_a_crossing_is_reverted() {
+    // the railway is moved away from the held road it lies beside, and the move would take it across the bridge's track on the
+    // other side of it: a crossing is held and the step may neither make nor remove one (spec 5.2), so the group keeps the
+    // lines it is drawn on and the build is told once
+    let (_dir, env, proj) = setup();
+    let p = two_tracks_project(&proj);
+    let (out, said) = capture_events(|| generate_with(&proj, &p, &env.tools(), on(), &quiet));
+    let out = out.unwrap();
+    let warned: Vec<&String> = said
+        .iter()
+        .filter(|said| said.contains("the corridor step changed a crossing at"))
+        .collect();
+    assert_eq!(warned.len(), 1, "{said:?}");
+    assert!(warned[0].contains("140:1200-1202"), "{said:?}");
+    let report = out.corridor.as_ref().expect("the corridor step ran");
+    assert!(report.moved.is_empty(), "{:?}", report.moved);
+    assert_eq!(
+        report.pass2.first().map(Pass2Group::outcome),
+        Some(Pass2Outcome::ChangedCrossing),
+        "{:?}",
+        report.pass2
     );
 }

@@ -486,7 +486,8 @@ pub struct Rails {
     pub stretches: Vec<Stretch>,
     /// The position and node id of each vertex a road and a railway shared when the graph was built (the node of a
     /// build-time [`Crossing`] of kinds `(Road, Rail)` that has one). [`join_rails`] gives a crossing at that vertex its
-    /// node again.
+    /// node again. The corridor step puts a position on the crossing of the two moved lines ([`Rails::reanchor_shared`]),
+    /// so that the vertex is found again where the lines cross now.
     pub shared: Vec<((f64, f64), i64)>,
     /// The line of a stretch as OpenStreetMap has it, by the id of the stretch, for each stretch whose line the rail
     /// stage moved (the widening of tight curves). [`join_rails`] drops a crossing that the moved line makes with a road
@@ -660,6 +661,80 @@ pub fn false_rail_crossings(roads: &RoadGraph, rails: &Rails) -> Vec<FalseCrossi
         .collect()
 }
 
+/// How far from where a shared node stood the crossing of its two lines is still looked for, in metres (spec 5.4, plan
+/// Task 13): a crossing is held ten metres either side on both its lines ([`crate::reroute::PLAN_CROSSING_END_M`]), and the
+/// lines beyond that hold are what a move shifts.
+pub const SHARED_SEARCH_M: f64 = 12.0;
+
+impl Rails {
+    /// Puts every shared node where its road and its railway cross as they are now (spec 5.4, plan Task 13), after the
+    /// corridor step moved the lines around it.
+    ///
+    /// `roads` are the road stretches as the step left them. A node is found on the crossing of a road of `roads` and a
+    /// railway of [`Rails::stretches`] within [`SHARED_SEARCH_M`] of where it stood, along both lines; a node whose two
+    /// lines do not cross that near it keeps its place.
+    pub fn reanchor_shared(&mut self, roads: &[Stretch]) {
+        if self.shared.is_empty() {
+            return;
+        }
+        let rail_bounds: Vec<LineBounds> = self.stretches.iter().map(line_bounds).collect();
+        let road_bounds: Vec<LineBounds> = roads.iter().map(line_bounds).collect();
+        let mut found: Vec<(f64, f64)> = Vec::with_capacity(self.shared.len());
+        for (point, _) in &self.shared {
+            let rails = near_lines(&self.stretches, &rail_bounds, *point);
+            let roads = near_lines(roads, &road_bounds, *point);
+            found.push(crossing_near(&rails, &roads, *point).unwrap_or(*point));
+        }
+        for ((point, _), at) in self.shared.iter_mut().zip(found) {
+            *point = at;
+        }
+    }
+}
+
+/// The stretches of `lines` whose box may come within [`SHARED_SEARCH_M`] of `at`, with the ones whose line really does.
+fn near_lines<'a>(lines: &'a [Stretch], bounds: &[LineBounds], at: (f64, f64)) -> Vec<&'a Stretch> {
+    lines
+        .iter()
+        .zip(bounds)
+        .filter(|(stretch, box_of)| {
+            box_of.0 <= at.0 + SHARED_SEARCH_M
+                && at.0 - SHARED_SEARCH_M <= box_of.2
+                && box_of.1 <= at.1 + SHARED_SEARCH_M
+                && at.1 - SHARED_SEARCH_M <= box_of.3
+                && distance_to_line(&stretch.points, at) <= SHARED_SEARCH_M
+        })
+        .map(|(stretch, _)| stretch)
+        .collect()
+}
+
+/// The place where a road of `roads` and a railway of `rails` cross within [`SHARED_SEARCH_M`] of `was`, along both lines
+/// and in a straight line: the nearest one.
+fn crossing_near(rails: &[&Stretch], roads: &[&Stretch], was: (f64, f64)) -> Option<(f64, f64)> {
+    let mut best: Option<((f64, f64), f64)> = None;
+    for rail in rails {
+        for road in roads {
+            for at in lines_cross_at(&road.points, &rail.points) {
+                let gap = polyline_length(&[was, at]);
+                let along = |s: &Stretch| {
+                    (crate::rail::along_line(&s.points, at)
+                        - crate::rail::along_line(&s.points, was))
+                    .abs()
+                };
+                if gap > SHARED_SEARCH_M
+                    || along(rail) > SHARED_SEARCH_M
+                    || along(road) > SHARED_SEARCH_M
+                {
+                    continue;
+                }
+                if best.is_none_or(|(_, least)| gap < least) {
+                    best = Some((at, gap));
+                }
+            }
+        }
+    }
+    best.map(|(at, _)| at)
+}
+
 /// `found` with the node of a vertex that a road and a rail shared when the graph was built.
 fn shared_nodes(found: Vec<Crossing>, rails: &Rails) -> Vec<Crossing> {
     found
@@ -711,25 +786,28 @@ pub fn join_rails(roads: &RoadGraph, rails: &Rails) -> RoadGraph {
 /// The bounds of a line: least x, least y, greatest x, greatest y.
 type LineBounds = (f64, f64, f64, f64);
 
+/// The bounds of the line of `stretch`.
+fn line_bounds(stretch: &Stretch) -> LineBounds {
+    stretch
+        .points
+        .iter()
+        .fold((f64::MAX, f64::MAX, f64::MIN, f64::MIN), |b, p| {
+            (b.0.min(p.0), b.1.min(p.1), b.2.max(p.0), b.3.max(p.1))
+        })
+}
+
 /// Where a road and a railway among `stretches` cross: at a vertex they share (the node is the stretch's end node when
 /// the vertex is the end of one of them, otherwise [`NO_NODE`]) or at the point where their lines intersect. One
 /// [`Crossing`] with `kinds` `(Road, Rail)` for each place, in the order of the road, the rail and the place along the
 /// road; `stretches` are the road and the rail.
 #[must_use]
 pub fn road_rail_crossings(stretches: &[Stretch]) -> Vec<Crossing> {
-    let bounds = |s: &Stretch| {
-        s.points
-            .iter()
-            .fold((f64::MAX, f64::MAX, f64::MIN, f64::MIN), |b, p| {
-                (b.0.min(p.0), b.1.min(p.1), b.2.max(p.0), b.3.max(p.1))
-            })
-    };
     // the rails and their bounds once: a graph without a railway (every road-only build) is done here
     let rails: Vec<(usize, &Stretch, LineBounds)> = stretches
         .iter()
         .enumerate()
         .filter(|(_, s)| s.family.line_kind() == LineKind::Rail)
-        .map(|(j, s)| (j, s, bounds(s)))
+        .map(|(j, s)| (j, s, line_bounds(s)))
         .collect();
     let mut found = Vec::new();
     if rails.is_empty() {
@@ -739,7 +817,7 @@ pub fn road_rail_crossings(stretches: &[Stretch]) -> Vec<Crossing> {
         if road.family.line_kind() != LineKind::Road {
             continue;
         }
-        let rb = bounds(road);
+        let rb = line_bounds(road);
         for &(j, rail, tb) in &rails {
             if rb.0 > tb.2 || tb.0 > rb.2 || rb.1 > tb.3 || tb.1 > rb.3 {
                 continue;

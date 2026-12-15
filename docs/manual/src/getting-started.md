@@ -879,6 +879,11 @@ whole, so that the track keeps its 6 m to the road's edge with the road's own ve
 - **Junctions move with their road.** A T junction beside the track moves away with its through road and the side road
   ends earlier or later; the junction piece, the overlay rule and the junction angles are worked out again on the moved
   lines, so a moved junction still gets its piece and a road that ends under another one still ends under it.
+- **A crossing stays one crossing.** The step may neither make nor remove a place where two of the lines cross: a group
+  (or the part of it the second pass solves) whose move would change one keeps the lines it is drawn on, and the build says
+  so once, naming the group and the place. A level crossing keeps its block and its barriers there; a node that a road and a
+  railway share stays where the two lines cross now, within 12 m of where it stood; and a signal, a stop or a platform
+  drawn on a track the step moved is found on the line it is drawn on and stands beside the moved track.
 - **`naves:keep=yes`** (`edits/ways.toml`; the editor gives it to every way you draw or change, see
   [Project files](project-file.md)) keeps the road exactly where it is drawn, whatever the track beside it needs: the track
   then moves as a whole what it can (at most 8 m), and the run it still lacks is reported as a `road_rail_conflict`

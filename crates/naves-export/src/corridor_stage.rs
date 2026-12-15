@@ -27,7 +27,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use naves_core::catalog::{Family, PieceCatalog};
 use naves_core::corridor::{
     Cause, Channel, CorridorError, Dropped, Extra, Ground, Hold, Kind, Member, Params, Pt, Run,
-    Side, Solution, TAPER_M, WaterClass, conflicts, solve,
+    Side, Solution, TAPER_M, WaterClass, conflicts, crossings, solve,
 };
 use naves_core::features::{WaterKind, WaterLine};
 use naves_core::heightmap::Heightmap;
@@ -37,6 +37,7 @@ use naves_core::railclear::{STEP_M, densify, distance_to};
 use naves_core::railwiden::place_widened_rails_with;
 use naves_core::reroute::{PLAN_BRIDGE_HOLD_M, PLAN_CROSSING_END_M};
 use naves_core::roadfit::FitRules;
+use naves_core::roadnet::lines_cross_at;
 use naves_core::roadnet::{
     NO_NODE, Rails, RoadGraph, Stretch, join_rails, over_crossings, polyline_length, rings,
     road_rail_crossings,
@@ -221,7 +222,8 @@ pub struct Pass2Sub {
 
 impl Pass2Group {
     /// What the second pass came to for the group as a whole: kept at the first attempt or at the retry, else why not — a
-    /// break of the track in any attempt, else a move that gained nothing, else a solve that failed or moved nothing.
+    /// crossing a move would have changed (spec 5.2), else a break of the track, else a move that gained nothing, else a solve
+    /// that failed or moved nothing.
     #[must_use]
     pub fn outcome(&self) -> Pass2Outcome {
         if self.skipped.is_some() {
@@ -245,6 +247,8 @@ impl Pass2Group {
             Pass2Outcome::Kept
         } else if kept_at("retry") {
             Pass2Outcome::RetryKept
+        } else if any(|r| matches!(r, Pass2Result::Crossing(_))) {
+            Pass2Outcome::ChangedCrossing
         } else if any(|r| matches!(r, Pass2Result::Broken(..))) {
             Pass2Outcome::RefusedBreak
         } else if any(|r| matches!(r, Pass2Result::NoGain(_))) {
@@ -268,6 +272,8 @@ pub enum Pass2Outcome {
     RefusedBreak,
     /// Refused: the move breaks nothing but the group would lack no less.
     RefusedNoGain,
+    /// Reverted: the move would have made or removed a crossing (spec 5.2), so the group keeps its lines.
+    ChangedCrossing,
     /// The solve failed or left the railway where it is.
     Failed,
 }
@@ -301,6 +307,8 @@ pub enum Pass2Result {
     Broken(Vec<String>, f64),
     /// The move breaks nothing but the group would lack no less than it did: what it would lack.
     NoGain(f64),
+    /// The move would have made or removed a crossing of the group (spec 5.2): where it would have changed one.
+    Crossing(Pt),
     /// The solve left the railway where it is.
     NoMove,
     /// The solve failed (a program that cannot be posed).
@@ -577,6 +585,8 @@ pub fn run(
     let mut nodes: BTreeMap<i64, Pt> = BTreeMap::new();
     // what each group still lacks after the first pass: what the second pass is judged against (spec 5.3)
     let mut left_m2: Vec<Option<f64>> = vec![None; groups.len()];
+    // whether the build was told that a move would have changed a crossing: once is enough for a map
+    let mut warned = false;
     for (k, (group, solution)) in groups.iter().zip(&solved).enumerate() {
         // a group whose program has no solution keeps its lines: the room it lacks is reported, not made
         let solution = match solution {
@@ -594,6 +604,15 @@ pub fn run(
                 continue;
             }
         };
+        // the step may neither make nor remove a crossing (spec 5.2): a group whose solve would gives its lines back, and
+        // what it lacks stays what it lacked. A group nothing moved in has none to compare
+        if solution.moved_m.iter().any(|&moved| moved > MOVE_M) {
+            let current = group_lines(group, &group_members);
+            if let Some(at) = crossing_of_move(&current, solution) {
+                warn_changed_crossing(&mut warned, group, &group_members, at);
+                continue;
+            }
+        }
         if let Some(slot) = left_m2.get_mut(k) {
             *slot = Some(summed_m2(&solution.left));
         }
@@ -651,19 +670,13 @@ pub fn run(
         // the sub-groups of the group are solved one after the other, in the order of their railways, each on the members as
         // the ones before it left them; what is outside a sub-group is held there. The neighbourhoods are those of the lines
         // as they stand now: a sub-group is not worked out again after another one moved
-        let at_start: Vec<Member> = group
-            .iter()
-            .filter_map(|&i| group_members.get(i).cloned())
-            .collect();
+        let at_start = group_lines(group, &group_members);
         let pairs = naves_core::corridor::neighbours(&at_start);
         let whole = whole_rails(&at_start, &plain, &pairs);
         let chains = rail_chains(&at_start, &plain);
         let subs = sub_groups(&at_start, &whole, &chains, &pairs);
         for positions in &subs {
-            let current: Vec<Member> = group
-                .iter()
-                .filter_map(|&i| group_members.get(i).cloned())
-                .collect();
+            let current = group_lines(group, &group_members);
             let sub = Sub {
                 positions,
                 whole: &whole,
@@ -703,6 +716,17 @@ pub fn run(
             );
             record.attempts = log;
             record.unknowns = unknowns;
+            // a move the step did not use for a crossing it would have changed is told once for the build (spec 5.2)
+            if let Some(at) = record
+                .attempts
+                .iter()
+                .find_map(|attempt| match attempt.result {
+                    Pass2Result::Crossing(at) => Some(at),
+                    _ => None,
+                })
+            {
+                warn_changed_crossing(&mut warned, group, &group_members, at);
+            }
             entry.subs.push(record);
             match outcome {
                 Ok((refit, solution, refusals)) => {
@@ -800,12 +824,15 @@ pub fn run(
                 .or_insert_with(|| was.points.clone());
         }
     }
-    // a road and a railway that shared a node keep sharing it: the crossing is where it is after the step (spec 5.4)
+    // a road and a railway that shared a node keep sharing it: the crossing is where it is after the step (spec 5.4, plan
+    // Task 13). A node the solve moved the ends of goes with them, and every node is then found on the crossing of its
+    // moved lines, which is where a road that moved off the vertex it was drawn on has it
     for (point, node) in &mut out_rails.shared {
         if let Some(at) = nodes.get(node) {
             *point = *at;
         }
     }
+    out_rails.reanchor_shared(&graph.stretches);
     (
         graph,
         out_rails,
@@ -829,6 +856,107 @@ pub fn run(
 /// length of the line it runs over (spec 5.3, the measure the second pass is judged by).
 fn summed_m2(left: &[Run]) -> f64 {
     left.iter().map(|run| run.summed_m2).sum()
+}
+
+/// The lines of the members of `group` as positions in `members`: what the crossings of a group are found on, before and
+/// after a pass.
+fn group_lines(group: &[usize], members: &[Member]) -> Vec<Member> {
+    group
+        .iter()
+        .filter_map(|&i| members.get(i).cloned())
+        .collect()
+}
+
+/// `lines` with what a pass made of them, `moved`, in the same order.
+fn with_lines(lines: &[Member], moved: &[Vec<Pt>]) -> Vec<Member> {
+    lines
+        .iter()
+        .zip(moved)
+        .map(|(member, line)| Member {
+            line: line.clone(),
+            ..member.clone()
+        })
+        .collect()
+}
+
+/// Where the crossings of `lines` are not what they would be once `solution` moved them (spec 5.2): the place a move may not
+/// make or remove a crossing at, or `None` when it leaves every crossing as it is.
+fn crossing_of_move(lines: &[Member], solution: &Solution) -> Option<Pt> {
+    changed_crossing(lines, &with_lines(lines, &solution.lines))
+}
+
+/// Where the crossings of `before` are not what they are once the lines are moved as `after` has them (spec 5.2: a crossing is
+/// held ten metres either side on both lines, so the step may neither make nor remove one): a place that names the crossing
+/// the move makes or removes, or `None` when the move leaves every crossing as it was.
+///
+/// Debug and release builds give the same answer, which is why the step checks this in every profile rather than asserting it:
+/// no input may make it panic (see `AGENTS.md`).
+fn changed_crossing(before: &[Member], after: &[Member]) -> Option<Pt> {
+    let was = crossings(before);
+    let now = crossings(after);
+    let mut pairs: BTreeSet<(usize, usize)> = was.keys().copied().collect();
+    pairs.extend(now.keys().copied());
+    for (i, j) in pairs {
+        let count =
+            |found: &BTreeMap<(usize, usize), usize>| found.get(&(i, j)).copied().unwrap_or(0);
+        if count(&was) == count(&now) {
+            continue;
+        }
+        if let Some(at) = crossing_of(before, after, (i, j)) {
+            return Some(at);
+        }
+    }
+    None
+}
+
+/// The place of the crossing of the members `pair` that a move made or removed: the place of the two lines that the other set
+/// of lines has none near (the one farthest from every place it has), so that what is told names the crossing that is not the
+/// same one any more.
+fn crossing_of(before: &[Member], after: &[Member], pair: (usize, usize)) -> Option<Pt> {
+    let places = |members: &[Member]| -> Vec<Pt> {
+        match (members.get(pair.0), members.get(pair.1)) {
+            (Some(a), Some(b)) => lines_cross_at(&a.line, &b.line),
+            _ => Vec::new(),
+        }
+    };
+    let was = places(before);
+    let now = places(after);
+    let farthest = |of: &[Pt], from: &[Pt]| -> Option<Pt> {
+        of.iter()
+            .map(|&at| {
+                let gap = from
+                    .iter()
+                    .map(|&q| (q.0 - at.0).hypot(q.1 - at.1))
+                    .fold(f64::INFINITY, f64::min);
+                (gap, at)
+            })
+            .max_by(|a, b| {
+                a.0.total_cmp(&b.0)
+                    // the same distance twice: the lower place, so that the same build tells the same one
+                    .then(b.1.0.total_cmp(&a.1.0))
+                    .then(b.1.1.total_cmp(&a.1.1))
+            })
+            .map(|(_, at)| at)
+    };
+    farthest(&now, &was).or_else(|| farthest(&was, &now))
+}
+
+/// Tells the build that a group's move would have changed a crossing, and that the group keeps the lines it is drawn on: once
+/// per build, naming the group and the place, so that a map that meets this is not flooded with one warning per group.
+fn warn_changed_crossing(warned: &mut bool, group: &[usize], members: &[Member], at: Pt) {
+    if *warned {
+        return;
+    }
+    *warned = true;
+    let ids: Vec<&str> = group
+        .iter()
+        .filter_map(|&i| members.get(i))
+        .map(|member| member.id.as_str())
+        .collect();
+    warn!(
+        "the corridor step changed a crossing at ({:.1}, {:.1}): the group of {ids:?} keeps the lines it is drawn on",
+        at.0, at.1
+    );
 }
 
 /// Whether the member `index` of `members` is a railway.
@@ -1121,7 +1249,6 @@ fn second_pass(
         })
         .collect();
     let stretches = pass.group_stretches(group, members);
-    let chains = sub.chains;
     let mut unknowns = 0_usize;
     let settled = settle(&mut |params| {
         // the chains whose move broke the track are held and the rest is solved again, so that one chain that cannot move
@@ -1161,6 +1288,10 @@ fn second_pass(
                     Attempt::Broken(refused, ids_of(&lines, &frozen), sub.m2_of(&solution.left))
                 };
             }
+            // the step may neither make nor remove a crossing (spec 5.2): a sub-group whose move would gives its lines back
+            if let Some(at) = crossing_of_move(&held, &solution) {
+                return Attempt::Crossing(at);
+            }
             let mut rail_moves = state.kept_rails.clone();
             for (index, line) in &moved_rails {
                 if let Some(member) = members.get(*index) {
@@ -1195,7 +1326,7 @@ fn second_pass(
                 }
                 return Attempt::NoGain(after_m2);
             }
-            let bad = chains_of(&lines, chains, &broken);
+            let bad = chains_of(&lines, sub.chains, &broken);
             for (index, _) in &moved_rails {
                 if let Some(member) = members.get(*index)
                     && broken.contains(&member.id)
@@ -1338,6 +1469,8 @@ fn ids_of(lines: &[Member], positions: &BTreeSet<usize>) -> Vec<String> {
 enum Attempt {
     /// The solve left the railway where it is: there is no move to judge.
     NoMove,
+    /// The move would have made or removed a crossing (spec 5.2): where the crossing it would have changed is.
+    Crossing(Pt),
     /// The solve failed: the program cannot be posed.
     Failed,
     /// The fit of the moved lines breaks the track (ruling R53): the moves not used, each with the member it would have moved,
@@ -1379,6 +1512,7 @@ fn settle(attempt: &mut dyn FnMut(Params) -> Attempt) -> Settled {
                 note(Pass2Result::Broken(ids, after));
                 refused.extend(found);
             }
+            Attempt::Crossing(at) => note(Pass2Result::Crossing(at)),
             Attempt::NoGain(after) => note(Pass2Result::NoGain(after)),
             Attempt::Kept(fit, solution, kept, held, after) => {
                 note(Pass2Result::Kept(after));

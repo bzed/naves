@@ -9347,10 +9347,11 @@ fn pass2_lines(prefix: &str, groups: &[naves_export::corridor_stage::Pass2Group]
         .filter(|g| g.outcome() != Pass2Outcome::Skipped)
         .count();
     println!(
-        "{prefix} pass2 groups {qualified} kept {} refused_break {} refused_no_gain {} retry_kept {} failed {}",
+        "{prefix} pass2 groups {qualified} kept {} refused_break {} refused_no_gain {} changed_crossing {} retry_kept {} failed {}",
         count(Pass2Outcome::Kept),
         count(Pass2Outcome::RefusedBreak),
         count(Pass2Outcome::RefusedNoGain),
+        count(Pass2Outcome::ChangedCrossing),
         count(Pass2Outcome::RetryKept),
         count(Pass2Outcome::Failed),
     );
@@ -9385,6 +9386,12 @@ fn pass2_lines(prefix: &str, groups: &[naves_export::corridor_stage::Pass2Group]
                         format!("{} break {} m2 {m2:.1}", attempt.params, ids.join("+"))
                     }
                     Pass2Result::NoGain(m2) => format!("{} no_gain m2 {m2:.1}", attempt.params),
+                    Pass2Result::Crossing(at) => {
+                        format!(
+                            "{} changed_crossing ({:.1}, {:.1})",
+                            attempt.params, at.0, at.1
+                        )
+                    }
                     Pass2Result::NoMove => format!("{} no_move", attempt.params),
                     Pass2Result::SolveFailed => format!("{} solve_failed", attempt.params),
                 })
