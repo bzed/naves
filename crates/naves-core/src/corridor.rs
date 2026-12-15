@@ -191,7 +191,15 @@ pub const SLOPE_ROOM_MAX_M: f64 = 6.0;
 /// The weight of the ground a move takes with it (spec 4.4): the cost of moving a sample of a member sideways by `o` is
 /// `weight × o² + EARTH × width × (g × o)²`, where `g` is the slope of the ground across the line. The corridor step solves
 /// with it.
-pub const EARTH: f64 = 1.0;
+///
+/// It is what makes spec 4.4's "on a slope the one that would climb stays and the other moves" come true, and the value is
+/// measured on the trades of the corridor step (plan Task 10). On the flat it decides nothing, since `g` is 0 and the weights
+/// alone share the shortfall: a 6 m road's 1 with a stream's 2 (the stream takes half), a river's 8 (an eighth) and a ditch's
+/// 1 (half each). On a 30 % slope a stream's term is `EARTH × 4.2 × 0.09` against a road's 1, and the stream then took 0.086
+/// of the road's move at 20, 0.16 at 10 and 0.39 at 1.0 — the figure of the plan's interface list, too small to keep a
+/// channel off a slope: a move of the channel into it would be a cut deeper than the weight it saves. At the foot of a 1:1
+/// rock face a road's term is `EARTH × 6 × 1`, so the stream beside it gives way and the road does not move.
+pub const EARTH: f64 = 20.0;
 
 /// Which side of a line, seen from its start along its points.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

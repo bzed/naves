@@ -2252,3 +2252,153 @@ fn a_node_thirty_metres_from_a_held_one_goes_no_further_than_the_room_needs() {
         .fold(f64::MIN, f64::max);
     assert!(highest < 12.0, "a line rose to {highest:.1} m");
 }
+
+// --- the cost of a move: weights and the ground (spec 4.4) ------------------------------------------------------------
+
+/// A 6 m road from `x0` to `x1` at `y`, free and with no node of its own.
+fn straight_road(x0: f64, x1: f64, y: f64) -> Member {
+    Member::road("road", across(x0, x1, y), NONE, 6.0, 12.0)
+}
+
+/// A reach of a waterway of `class` from `x0` to `x1` at `y`, with the class's own channel: free, and with no node.
+fn waterway(class: WaterClass, x0: f64, x1: f64, y: f64) -> Member {
+    Member::water(
+        "water",
+        across(x0, x1, y),
+        NONE,
+        Channel::of(class, None),
+        class,
+    )
+}
+
+/// How far `moved` stands from `drawn` across the line at `x`, in metres: positive where it moved to its left.
+fn shift_at(moved: &[(f64, f64)], drawn: &[(f64, f64)], x: f64) -> f64 {
+    y_at(moved, x) - y_at(drawn, x)
+}
+
+#[test]
+fn on_level_ground_a_stream_moves_half_as_far_as_a_six_metre_road() {
+    // a stream 5 m from a 6 m road on the flat: the weights are 1 (the road's width / 6) to 2 (the stream's), and with no
+    // slope in the ground the earth term adds nothing to either, so the moves split 2 : 1 and the stream takes half
+    let road = straight_road(0.0, 300.0, 0.0);
+    let stream = waterway(WaterClass::Stream, 0.0, 300.0, 5.0);
+    let flat = |_: (f64, f64)| 100.0;
+    let s = solve(
+        &[road.clone(), stream.clone()],
+        &[],
+        Some(&Ground(&flat)),
+        Params::FIRST,
+    )
+    .unwrap();
+    let road_m = -shift_at(&s.lines[0], &road.line, 150.0);
+    let stream_m = shift_at(&s.lines[1], &stream.line, 150.0);
+    assert!(
+        road_m > 0.5 && stream_m > 0.5,
+        "the road moved {road_m} m and the stream {stream_m} m"
+    );
+    let ratio = stream_m / road_m;
+    assert!(
+        (ratio - 0.5).abs() <= 0.2 * 0.5,
+        "the stream took {ratio} of the road's {road_m} m"
+    );
+}
+
+#[test]
+fn a_river_moves_an_eighth() {
+    // a river 12 m from a 6 m road: weights 1 to 8, so the shortfall is given up an eighth to the river
+    let road = straight_road(0.0, 300.0, 0.0);
+    let river = waterway(WaterClass::River, 0.0, 300.0, 12.0);
+    let flat = |_: (f64, f64)| 100.0;
+    let s = solve(
+        &[road.clone(), river.clone()],
+        &[],
+        Some(&Ground(&flat)),
+        Params::FIRST,
+    )
+    .unwrap();
+    let road_m = -shift_at(&s.lines[0], &road.line, 150.0);
+    let river_m = shift_at(&s.lines[1], &river.line, 150.0);
+    assert!(
+        road_m > 0.5 && river_m > 0.05,
+        "the road moved {road_m} m and the river {river_m} m"
+    );
+    let ratio = river_m / road_m;
+    assert!(
+        (ratio - 0.125).abs() <= 0.2 * 0.125,
+        "the river took {ratio} of the road's {road_m} m"
+    );
+}
+
+#[test]
+fn a_ditch_and_a_road_share_the_move() {
+    // a ditch (a creek) 5 m from a 6 m road: both weigh 1, so on the flat they take half the shortfall each
+    let road = straight_road(0.0, 300.0, 0.0);
+    let ditch = waterway(WaterClass::Creek, 0.0, 300.0, 5.0);
+    let flat = |_: (f64, f64)| 100.0;
+    let s = solve(
+        &[road.clone(), ditch.clone()],
+        &[],
+        Some(&Ground(&flat)),
+        Params::FIRST,
+    )
+    .unwrap();
+    let road_m = -shift_at(&s.lines[0], &road.line, 150.0);
+    let ditch_m = shift_at(&s.lines[1], &ditch.line, 150.0);
+    assert!(
+        road_m > 0.5 && ditch_m > 0.5,
+        "the road moved {road_m} m and the ditch {ditch_m} m"
+    );
+    let ratio = ditch_m / road_m;
+    assert!(
+        (ratio - 1.0).abs() <= 0.2,
+        "the ditch took {ratio} of the road's {road_m} m"
+    );
+}
+
+#[test]
+fn a_stream_that_would_climb_stays_and_the_road_moves() {
+    // the ground is flat under the road and rises 30 % beyond the stream, so every metre the stream gives way is a channel
+    // dug into the slope while the road's move stays on the flat: the stream stays and the road makes the room
+    let road = straight_road(0.0, 300.0, 0.0);
+    let stream = waterway(WaterClass::Stream, 0.0, 300.0, 5.0);
+    let valley = |p: (f64, f64)| if p.1 > 5.0 { 0.3 * (p.1 - 5.0) } else { 0.0 };
+    let s = solve(
+        &[road.clone(), stream.clone()],
+        &[],
+        Some(&Ground(&valley)),
+        Params::FIRST,
+    )
+    .unwrap();
+    let road_m = -shift_at(&s.lines[0], &road.line, 150.0);
+    let stream_m = shift_at(&s.lines[1], &stream.line, 150.0);
+    assert!(road_m > 1.0, "the road moved {road_m} m");
+    assert!(
+        stream_m < 0.1 * road_m,
+        "the stream took {stream_m} m of the road's {road_m} m"
+    );
+    // and it stayed on its side: no swap, and nothing climbed into it
+    assert!(stream_m > 0.0, "the stream went {stream_m} m the other way");
+}
+
+#[test]
+fn a_road_is_not_pushed_up_a_rock_face_when_the_other_member_can_move() {
+    // the ground climbs at 1:1 right off the road's north side and the stream beside it stands on the flat: the road's move
+    // would be a cut into the rock, so the stream gives way and the road stays at its foot
+    let road = straight_road(0.0, 300.0, 0.0);
+    let stream = waterway(WaterClass::Stream, 0.0, 300.0, -5.0);
+    let rock = |p: (f64, f64)| if p.1 > 0.0 { p.1 } else { 0.0 };
+    let s = solve(
+        &[road.clone(), stream.clone()],
+        &[],
+        Some(&Ground(&rock)),
+        Params::FIRST,
+    )
+    .unwrap();
+    let road_m = shift_at(&s.lines[0], &road.line, 150.0);
+    let stream_m = -shift_at(&s.lines[1], &stream.line, 150.0);
+    assert!(stream_m > 1.0, "the stream moved {stream_m} m");
+    assert!(
+        road_m.abs() < 0.1 * stream_m,
+        "the road climbed {road_m} m of the {stream_m} m the stream gave"
+    );
+}

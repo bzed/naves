@@ -12,16 +12,23 @@
 //! each side of them are unknowns, so a kilometre of line beyond it costs nothing — a row that names such a sample names one
 //! that does not move. A sample that may not move is a variable bounded to zero, so that a row can name it like any other.
 //!
-//! **Cost:** the move cost of spec 4.4, `weight × o²`, which is what splits a shortfall between two members by their weights;
-//! [`SHIFT_COST`] on the change of the offset between two neighbouring samples, so that a move is a long, even shift and not
-//! a dent; and [`SLACK_COST`] on every slack, so that room is given up last (spec 5.3).
+//! **Cost:** the move cost of spec 4.4, `weight × o² + EARTH × width × (g × o)²`, which is what decides who gives way: the
+//! weights on the flat, and the earthwork a move takes with it where the ground slopes; [`SHIFT_COST`] on the change of the
+//! offset between two neighbouring samples, so that a move is a long, even shift and not a dent; and [`SLACK_COST`] on every
+//! slack, so that room is given up last (spec 5.3).
 //!
 //! Every cost that is the price of a metre of line is weighed by the metres the sample stands for ([`share_m`]: half the step
 //! to each neighbour, and the shares of a line add up to its length), not by the row. The move cost and the slack cost of a
-//! row are therefore `weight × share × o²` and [`SLACK_COST`]` × share × slack²`. Without that, the weight of a member in a
-//! trade would depend on how two sample grids happen to fall together: two members whose samples are offset get a room row
-//! from each side of the pair, one from each sample, while two whose samples line up get one row, and a member would then
-//! weigh twice as much per metre in the first case as in the second. The sums over the line are the same either way.
+//! row are therefore `(weight + EARTH × width × g²) × share × o²` and [`SLACK_COST`]` × share × slack²`. Without that, the
+//! weight of a member in a trade would depend on how two sample grids happen to fall together: two members whose samples are
+//! offset get a room row from each side of the pair, one from each sample, while two whose samples line up get one row, and a
+//! member would then weigh twice as much per metre in the first case as in the second. The sums over the line are the same
+//! either way.
+//!
+//! `g` is the slope of the ground across the line at the sample ([`ground_slope`]), read 4 m out along the normal on each side
+//! and taken as the larger of the two, so that `g × o` is how far the ground rises or falls under the moved line — the depth of
+//! the cut or fill the move costs (spec 4.4). With `ground` `None` the term is zero and a group is what it was before the term
+//! existed: the weights alone decide who gives way.
 //!
 //! **Rows:** the **room rows** from [`super::neighbours`], `distance + n · (move(b) − move(a)) + slack ≥ room` with `n` the
 //! unit vector from `a`'s sample to `b`'s, and `0 ≤ slack ≤ room` — the last bound is what keeps a member on its side, so
@@ -89,7 +96,7 @@ use crate::qp::{self, Problem, Row};
 use crate::railclear::{SHORT_TOLERANCE_M, densify, nearest};
 use crate::smooth::{radius_at, simplify_line};
 
-use super::{Ground, Kind, Member, Obstacle, Pt, Run, Side, conflicts, neighbours, room};
+use super::{EARTH, Ground, Kind, Member, Obstacle, Pt, Run, Side, conflicts, neighbours, room};
 
 /// How far beyond the part of a member that has a neighbour the member is still free, in metres (spec 5.2): the move tapers
 /// out over this much of the line on each side, and the rest of it is not a variable.
@@ -106,6 +113,11 @@ const SLACK_COST: f64 = 1e4;
 /// The cost of the change of the offset between two samples (spec 5.3): small, so that it shapes a move without deciding
 /// where it goes.
 const SHIFT_COST: f64 = 1e-2;
+
+/// How far out along its normal, in metres, the ground is read at a sample to find the slope across the line (spec 4.4): one
+/// cell of the terrain grid, so that a slope narrower than a cell — which the grid cannot shape (spec 3) — is no slope here
+/// either.
+const GROUND_SAMPLE_M: f64 = 4.0;
 
 /// A move below this, in metres, is no move: the member keeps its own line.
 const NO_MOVE_M: f64 = 0.01;
@@ -259,7 +271,7 @@ pub fn solve(
     rooms.retain(|room| reachable(room, &bound_of));
     let slack_at = cursor;
     let mut problem = Problem::new(cursor + rooms.len());
-    node_rows(&mut problem, members, &walks, &rigid_node, &nodes);
+    node_rows(&mut problem, members, &walks, ground, &rigid_node, &nodes);
     for ((member, may), (ids, walk)) in members.iter().zip(&free).zip(unknown.iter().zip(&walks)) {
         for (k, id) in ids.iter().enumerate() {
             let Some(&id) = id.as_ref() else {
@@ -274,8 +286,10 @@ pub fn solve(
                 hi: bound,
             });
             if here {
-                // the move cost of spec 4.4 is per metre of line, so a sample pays for the length it stands for
-                problem.add_square(member.weight * share_m(walk, k), &[(id, 1.0)], 0.0);
+                // the move cost of spec 4.4 is per metre of line, so a sample pays for the length it stands for: its weight
+                // and the earthwork the move takes with it
+                let cost = member.weight + earth_cost(member, walk, k, ground);
+                problem.add_square(cost * share_m(walk, k), &[(id, 1.0)], 0.0);
             }
         }
         // a move is a long, even shift: the offset changes little from sample to sample
@@ -1030,11 +1044,12 @@ fn reachable(room: &Requirement, bound_of: &[f64]) -> bool {
 /// and it takes the smallest move its room rows allow. What moves with it — the first
 /// [`crate::reroute::PLAN_JUNCTION_STRAIGHT_M`] of every arm and every sample of a turning loop — is moved by the node's
 /// displacement exactly and has no offset of its own, so its move costs what a move of that many metres of line costs,
-/// `weight × share × |d|²`, and its room rows read `n · d`.
+/// `weight × share × |d|²` plus the earthwork of spec 4.4 at the sample, and its room rows read `n · d`.
 fn node_rows(
     problem: &mut Problem,
     members: &[Member],
     walks: &[Walked],
+    ground: Option<&Ground<'_>>,
     rigid_node: &[Vec<Option<i64>>],
     nodes: &BTreeMap<i64, Node>,
 ) {
@@ -1058,7 +1073,7 @@ fn node_rows(
             else {
                 continue;
             };
-            let cost = member.weight * share_m(walk, k);
+            let cost = (member.weight + earth_cost(member, walk, k, ground)) * share_m(walk, k);
             for moved in [dx, dy] {
                 problem.add_square(cost, &[(moved, 1.0)], 0.0);
             }
@@ -1452,6 +1467,46 @@ fn share_m(walk: &Walked, k: usize) -> f64 {
         share += dist(here, after) / 2.0;
     }
     if share > 0.0 { share } else { super::STEP_M }
+}
+
+/// What a move of a metre of line costs beyond the member's own [`Member::weight`] at sample `k`, per square metre (spec
+/// 4.4): `EARTH × width × g²`, the cut or fill the move takes with it, with the member's full width and the slope of the
+/// ground across the line there. Zero without `ground`, where the ground between the members is level (spec 4.2) — so a
+/// group solved without it weighs exactly what it weighed before this term (spec 5.3).
+fn earth_cost(member: &Member, walk: &Walked, k: usize, ground: Option<&Ground<'_>>) -> f64 {
+    let Some(ground) = ground else {
+        return 0.0;
+    };
+    let slope = ground_slope(walk, k, ground);
+    // a member's width is twice its half width: the cross-section it takes with it when it moves
+    EARTH * 2.0 * length_m(member.half_m) * slope * slope
+}
+
+/// The slope of the ground across the line at sample `k` (spec 4.4): the larger of the two one-sided slopes, which is how
+/// far the ground rises or falls under a moved line whichever way it is moved.
+///
+/// The larger, and not the central difference, so that a member standing at the foot of a slope sees it: the central
+/// difference across the crest of a hill is no slope at all, and a road would be pushed up the hill it sits against. A
+/// slope that is not a number — the ground not a height there — is no slope, and 0.0.
+fn ground_slope(walk: &Walked, k: usize, ground: &Ground<'_>) -> f64 {
+    let (Some(&at), Some(&normal)) = (walk.at.get(k), walk.normal.get(k)) else {
+        return 0.0;
+    };
+    let here = (ground.0)(at);
+    let (out, back) = (
+        (
+            at.0 + GROUND_SAMPLE_M * normal.0,
+            at.1 + GROUND_SAMPLE_M * normal.1,
+        ),
+        (
+            at.0 - GROUND_SAMPLE_M * normal.0,
+            at.1 - GROUND_SAMPLE_M * normal.1,
+        ),
+    );
+    let left = ((ground.0)(out) - here).abs() / GROUND_SAMPLE_M;
+    let right = (here - (ground.0)(back)).abs() / GROUND_SAMPLE_M;
+    let slope = left.max(right);
+    if slope.is_finite() { slope } else { 0.0 }
 }
 
 /// The length along `walk`'s line between its samples `low` and `high`, `blend` of the way along them.
