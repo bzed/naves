@@ -5,7 +5,8 @@
 
 use naves_core::overlay_end::{
     END_REACH_M, EndUnder, MAX_FIT_DEPTHS, MIN_UNDER_M, RETRY_DEPTH_STEP_M, best_line_depth,
-    candidate_depths, exposure, exposure_cap, fit_depths, meeting_angle_deg, shortfall,
+    candidate_depths, default_depth, exposure, exposure_cap, fit_depths, meeting_angle_deg,
+    shortfall,
 };
 use naves_core::roadfit::Pose;
 
@@ -118,14 +119,31 @@ fn from_the_north(d: f64) -> Pose {
 #[test]
 fn the_best_depth_on_the_line_is_the_one_that_shows_least() {
     // the corners reach 1.5 m from the centre line at the shallowest cut of all, so every depth up to 1.5 shows
-    // nothing; the tie goes to the shallower cut
+    // nothing; the tie goes to the depth nearest the default one (1.25 m), which is the depth the end is placed at
+    // today, so a straight end that is already hidden is not moved
     let under = straight(2.5);
     let (depth, shows) =
         best_line_depth(5.0, 2.5, &under, from_the_north).expect("nothing searched");
-    assert!((depth - MIN_UNDER_M).abs() < 1e-9, "{depth}");
+    assert!((depth - default_depth(2.5)).abs() < 1e-9, "{depth}");
     assert!(shows.abs() < 1e-9, "{shows}");
     // and it is the exposure that sweeping finds nowhere better for: a deep cut shows
     assert!(exposure(from_the_north(2.0), 2.5, &under) > 0.0);
+}
+
+#[test]
+fn of_depths_that_show_the_same_the_one_nearest_the_default_depth_wins() {
+    // a lower road that comes towards the line, crosses it and goes out again: it lies wholly in the band only
+    // between 0.2 m and 0.8 m from the crossing, so several depths hide it and the default depth (1.25 m) is not
+    // one of them; then the hidden depth nearest the default one wins
+    let under = straight(2.5);
+    let swerving = |d: f64| end(0.0, 4.0 * (d - 0.5).abs(), 180.0);
+    for d in [0.2, 0.5, 0.8] {
+        assert!(exposure(swerving(d), 2.5, &under).abs() < 1e-9, "{d}");
+    }
+    assert!(exposure(swerving(default_depth(2.5)), 2.5, &under) > 0.0);
+    let (depth, shows) = best_line_depth(5.0, 2.5, &under, swerving).expect("nothing searched");
+    assert!(shows.abs() < 1e-9, "{shows}");
+    assert!((depth - 0.8).abs() < 1e-9, "{depth}");
 }
 
 #[test]

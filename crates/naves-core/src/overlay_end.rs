@@ -10,8 +10,10 @@
 //!
 //! The end is cut at the depth that shows least. [`best_line_depth`] sweeps the depths on the road's own line first
 //! (cheap, without fitting anything); the end of a part is then fitted at that depth and at the depths next to it,
-//! and the fit whose end shows least wins ([`fit_depths`] gives the order). The coarse [`candidate_depths`] are
-//! always among the depths tried, so the search never leaves an end worse than the fixed order it replaces.
+//! and the fit whose end shows least wins ([`fit_depths`] gives the order). Plenty of depths hide an end, so of the
+//! depths that show the same the one nearest [`default_depth`] wins: an end that the default depth already hides is
+//! left where it is, and the search only moves an end that shows there. The coarse [`candidate_depths`] are always
+//! among the depths tried, so the search never leaves an end worse than the fixed order it replaces.
 
 use std::cmp::Ordering;
 
@@ -96,13 +98,14 @@ pub fn candidate_depths(top_half: f64) -> Vec<f64> {
 }
 
 /// Of two candidate ends `(how far it shows, its depth from the crossing)`, the better one: the one that shows
-/// less, and of two that show the same, the shallower cut.
-fn preferred(a: (f64, f64), b: (f64, f64)) -> (f64, f64) {
+/// less, and of two that show the same, the one whose depth is nearer `target` (the depth the end is placed at when
+/// nothing is searched, see [`default_depth`]), the earlier one of two that are equally near.
+fn preferred(a: (f64, f64), b: (f64, f64), target: f64) -> (f64, f64) {
     match a.0.total_cmp(&b.0) {
         Ordering::Less => a,
         Ordering::Greater => b,
         Ordering::Equal => {
-            if a.1 <= b.1 {
+            if (a.1 - target).abs() <= (b.1 - target).abs() {
                 a
             } else {
                 b
@@ -116,9 +119,12 @@ fn preferred(a: (f64, f64), b: (f64, f64)) -> (f64, f64) {
 ///
 /// The range is swept in steps of [`FINE_DEPTH_STEP_M`], and the coarse [`candidate_depths`] of a road of the same
 /// half width are measured too, so that the answer is never worse than the fixed order this replaces. The least
-/// [`exposure`] wins; of two depths that show the same, the shallower cut wins. The whole range is swept, because
-/// where the road above bends at the crossing the exposure is not monotone in the depth. `None` for a `max_depth`
-/// that is not a finite number at or above [`MIN_UNDER_M`], where there is nothing to search.
+/// [`exposure`] wins; of two depths that show the same — and since plenty of depths hide an end, that is the usual
+/// case — the one nearest [`default_depth`] of the road above, kept within the range searched, wins: an end the
+/// default depth already hides keeps it, and among other depths that hide an end the nearest the default wins. The
+/// whole range is swept, because where the road above bends at the crossing the exposure is not monotone in the
+/// depth. `None` for a `max_depth` that is not a finite number at or above [`MIN_UNDER_M`], where there is nothing
+/// to search.
 #[must_use]
 pub fn best_line_depth(
     max_depth: f64,
@@ -130,11 +136,21 @@ pub fn best_line_depth(
     if !max_depth.is_finite() || most < MIN_UNDER_M {
         return None;
     }
+    let default = default_depth(under.top_half);
+    let target = if default.is_finite() {
+        default.clamp(MIN_UNDER_M, most)
+    } else {
+        MIN_UNDER_M
+    };
     // (how far it shows, the depth), starting from an end nothing can hide less than
     let mut best = (f64::INFINITY, MIN_UNDER_M);
     let mut depth = MIN_UNDER_M;
     loop {
-        best = preferred(best, (exposure(pose_at(depth), lower_half, under), depth));
+        best = preferred(
+            best,
+            (exposure(pose_at(depth), lower_half, under), depth),
+            target,
+        );
         if depth >= most - 1e-9 {
             break;
         }
@@ -144,7 +160,11 @@ pub fn best_line_depth(
         if coarse > most + 1e-9 {
             continue;
         }
-        best = preferred(best, (exposure(pose_at(coarse), lower_half, under), coarse));
+        best = preferred(
+            best,
+            (exposure(pose_at(coarse), lower_half, under), coarse),
+            target,
+        );
     }
     Some((best.1, best.0))
 }

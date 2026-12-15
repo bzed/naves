@@ -1784,8 +1784,9 @@ impl<'a> Placer<'a> {
             let searched = best_line_depth(most, half, &under, |depth| line.pose_at(total - depth));
             let depths =
                 searched.map_or_else(Vec::new, |(finest, _)| fit_depths(finest, most, &under));
-            // no fit can land the end nearer the centre line than the line's own best; an end within
-            // `SHOWS_TOLERATED_M` of that shows as little as one can, so the search stops there
+            // a stop rule: an end within `SHOWS_TOLERATED_M` of the line's own best shows as little as one can ask
+            // for, so the search stops there and costs at most that much reported exposure against the best fit (a
+            // fit's end can sit sideways of the line, so it may show even less than the line's best)
             let floor = searched.map_or(f64::INFINITY, |(_, shows)| shows + SHOWS_TOLERATED_M);
             let mut best: Option<(f64, Vec<FitPiece>, Pose)> = None;
             for depth in depths {

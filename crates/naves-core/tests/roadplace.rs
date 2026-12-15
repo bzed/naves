@@ -17,7 +17,7 @@ use naves_core::catalog::{Family, PieceCatalog};
 use naves_core::dips::{Dip, DipAction, decide};
 use naves_core::features::{Feature, FeatureKind, Source, WaterKind, WaterLine};
 use naves_core::netclean::{CutAccess, entries_without_road};
-use naves_core::overlay_end::{EndUnder, MIN_UNDER_M, SHOWS_TOLERATED_M, default_depth, exposure};
+use naves_core::overlay_end::{EndUnder, SHOWS_TOLERATED_M, default_depth, exposure};
 use naves_core::roadfit::{GAP_CLOSED_M, KINK_TOLERATED_DEG, Pose};
 use naves_core::roadnet::{T_ARM_MAX_DEG, build_graph, collapse_small_rings, with_bridge_spans};
 use naves_core::roadplace::{
@@ -183,10 +183,8 @@ fn a_pair_without_a_model_overlays_the_roads() {
         grav_start <= 3.5 + 1.0,
         "starts {grav_start} m from the centre line"
     );
-    // the depth is searched, so the start sits as near the centre line as `MIN_UNDER_M` allows (it was 0.5 m or
-    // more with the fixed order of depths); it must not run over it
     assert!(
-        grav_start >= MIN_UNDER_M - 1e-9,
+        grav_start >= 0.5,
         "runs over the whole through road: {grav_start}"
     );
 }
@@ -1012,16 +1010,17 @@ fn a_higher_road_crossing_at_an_angle_interrupts_the_lower_one() {
         );
     }
     for north in [true, false] {
-        // an end may lie exactly on the centre line: the depth search takes the cut as near to it as it may go,
-        // and here the last piece of the lattice reaches it (it used to stop 0.35 m short)
         let mut d: Vec<f64> = south_north(&net, Family::City)
             .iter()
             .flat_map(|r| [(r.start.x, r.start.y), (r.end.x, r.end.y)])
-            .filter(|p| (side(*p) >= 0.0) == north)
+            .filter(|p| (side(*p) > 0.0) == north)
             .map(|p| side(p).abs())
             .collect();
         d.sort_by(f64::total_cmp);
-        assert!(d[0] <= half(Family::Asf1) + 1e-6, "{north}: {d:?}");
+        assert!(
+            d[0] > 0.0 && d[0] <= half(Family::Asf1) + 1e-6,
+            "{north}: {d:?}"
+        );
     }
 }
 
@@ -1170,13 +1169,13 @@ fn half(family: Family) -> f64 {
     width(family) / 2.0
 }
 
-/// The distances from the line y = 500 of the ends of the pieces of `family` that lie on one side of it (an end
-/// exactly on it counts for the north side), nearest first.
+/// The distances from the line y = 500 of the ends of the pieces of `family` that lie on one side of it,
+/// nearest first.
 fn ends_near_line(net: &PlacedNetwork, family: Family, north: bool) -> Vec<f64> {
     let mut d: Vec<f64> = south_north(net, family)
         .iter()
         .flat_map(|r| [r.start.y, r.end.y])
-        .filter(|y| (*y >= 500.0) == north)
+        .filter(|y| (*y > 500.0) == north)
         .map(|y| (y - 500.0).abs())
         .collect();
     d.sort_by(f64::total_cmp);
@@ -1608,10 +1607,9 @@ fn a_crossing_without_piece_interrupts_the_lower_road() {
             );
         }
         for north in [false, true] {
-            // an end may lie exactly on the centre line, the depth nearest the crossing that the search allows
             let nearest = ends_near_line(&net, Family::Mud, north)[0];
             assert!(
-                nearest <= half(Family::Grav) + 1e-6,
+                nearest > 0.0 && nearest <= half(Family::Grav) + 1e-6,
                 "{mud_first}: the Mud part ends {nearest} m from the Grav centre line"
             );
         }
