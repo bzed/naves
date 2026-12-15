@@ -2102,3 +2102,16 @@ cleaner. No visible change at site 66 and at the other sites. The maintainer's v
   and did not. A bug of the simplification, not of this branch; open.
 - **Site 12** (6274, 6429): roads of different types meet; the upper road should lie under the lower one, the overlay
   order is the wrong way round there. Open.
+
+**The depth of an overlay end** (2026-12-15, branch `overlay-end-depth` against `main` 65a2983e, Berchtesgaden at 2048).
+The depth of an end was tried in steps of 0.5 m and the arriving side stopped after three tries; the free fit of the
+last pieces then landed p50 1.14 m (p90 2.32 m) from the cut, and the search itself landed p50 2.40 m too deep. Now the
+depths are swept on the line in 0.1 m steps (ties go to the default depth, so an end it hides stays where it was) and
+the arriving part is fitted at the best depth, at the old depths and at depths within 3 m in 0.25 m steps, each free
+and closed onto the cut (`EndGoal::Fixed`); the fitted end that shows least wins. `overlay_end_shows` 456 → 250
+(≥ 1 m 250 → 41, ≥ 2 m 124 → 8, ≥ 5 m 7 → 2), `road_gap` 60 → 58, `road_not_drivable` 110 → 116, `road_conflict`
+700 → 712, `road_misses_terrain` 3310 → 3338, `earthworks_capped` 70 → 83, `road_grade` 16 → 18, all findings
+6084 → 5939; the rises are churn of the same populations (e.g. 88 new and 82 gone `road_not_drivable`), the ends that
+now lie deeper under the other road move its height solve. Placement 931 s → 637 s (two `main` runs agree within 2 %).
+Site 68 now shows 0.1 m (was 1.7 m). The fading end caps were looked at first and do not help: the corner that pokes
+out lies at the opaque start of the cap.
