@@ -1030,9 +1030,33 @@ fn a_freed_rail_never_changes_its_offset_faster_than_the_spec_allows() {
 fn a_road_between_a_track_and_a_lake_stays_out_of_the_lake() {
     // the road gives way to the track and would run into the lake on its other side: its room to the lake costs it part of
     // that move. The row is posed at every free sample of the road that could reach the water, not only at the samples that
-    // are already short, so nothing near the ends slips past the outline and the two rooms here cannot both be made: the
-    // road is held 3.1 m from the water where without the row it would be 2.9 m in, and the last metre is reported.
-    let lake_at = |y: f64| Obstacle {
+    // are already short, and it may not give up more of the lake's room than it is short of already, so the road stops at the
+    // room it needs (5.5 m: half the road, its verge and the lake's margin) and the metre it cannot give the track is
+    // reported. Round 1 let it come 3.1 m from the water and move 6.9 m; a lake at 12 m of its line now leaves it 4.4 m.
+    let near = lake_at(12.0);
+    let members = vec![rail(), road()];
+    let s = solve(&members, std::slice::from_ref(&near), None, Params::FIRST).unwrap();
+    assert!(s.moved_m[1] > 4.0, "the road moved {}", s.moved_m[1]);
+    assert!(
+        s.moved_m[1] < 4.7,
+        "the road moved its whole 7.1 m into the lake's room: {}",
+        s.moved_m[1]
+    );
+    let distance = min_distance(&s.lines[1], &near.outline);
+    assert!(distance >= 5.5, "the road is {distance} m from the water");
+    assert_ne!(s.left, Vec::new());
+    // 17 m beyond it both rooms are makeable, so the road moves its full 7.1 m and leaves nothing short
+    let far = lake_at(17.0);
+    let s = solve(&members, std::slice::from_ref(&far), None, Params::FIRST).unwrap();
+    assert!(s.moved_m[1] > 7.0, "the road moved {}", s.moved_m[1]);
+    let distance = min_distance(&s.lines[1], &far.outline);
+    assert!(distance >= 4.0, "the road is {distance} m from the lake");
+    assert_eq!(s.left, Vec::new());
+}
+
+/// A lake whose near shore runs along `y`, from x = 0 to x = 400, with the water to the north of it.
+fn lake_at(y: f64) -> Obstacle {
+    Obstacle {
         id: "lake".to_owned(),
         outline: vec![
             (0.0, y),
@@ -1042,26 +1066,73 @@ fn a_road_between_a_track_and_a_lake_stays_out_of_the_lake() {
             (0.0, y),
         ],
         margin_m: 1.0,
-    };
+    }
+}
+
+#[test]
+fn the_same_pair_moves_the_same_however_the_sample_grids_fall() {
+    // the track is sampled every 4 m from 0, so a road from 50 has its samples halfway between the track's and a pair gets a
+    // row from each of them, while a road from 52 lines the two grids up and gets one row per pair. Both ends stay where they
+    // are, so only the sample phase differs. The rows of a member are weighed by the length of line they stand for, so the two
+    // weigh the same per metre of line and split the room the same way: 6 mm and 1 mm apart here.
+    //
+    // This is a guarantee, not a red: at this size the row count decided little either way (1.6 mm and 0.8 mm before the
+    // weighing became per metre), and where it decided more — a short road whose ends taper — the difference is the taper and
+    // the 5 cm the moved line is simplified to, not the cost. What the weighing buys is that no such case can any longer be
+    // decided by how two sample grids happen to fall together.
+    let offset = solve(
+        &[
+            rail(),
+            Member::road("road", across(50.0, 350.0, 2.0), NONE, 6.0, 12.0),
+        ],
+        &[],
+        None,
+        Params::SECOND,
+    )
+    .unwrap();
+    let aligned = solve(
+        &[
+            rail(),
+            Member::road("road", across(52.0, 350.0, 2.0), NONE, 6.0, 12.0),
+        ],
+        &[],
+        None,
+        Params::SECOND,
+    )
+    .unwrap();
+    for (one, other) in offset.moved_m.iter().zip(&aligned.moved_m) {
+        assert!(
+            (one - other).abs() <= 0.01,
+            "the grids decide the move: {one} against {other}"
+        );
+    }
+}
+
+#[test]
+fn a_lake_s_room_is_never_given_up() {
+    // the lake's outline is 6 m beyond the road's line and the road needs 5.5 m of it (half the road, its verge and the
+    // lake's margin): the road may come 0.4 m closer to the water and not a centimetre more, so it cannot give the track its
+    // 7.1 m and the track's shortfall is what is left to report. Before the ruling it ran to within 0.1 m of the water.
+    let lake = lake_at(8.0);
     let members = vec![rail(), road()];
-    let near = lake_at(12.0);
-    let s = solve(&members, std::slice::from_ref(&near), None, Params::FIRST).unwrap();
-    assert!(s.moved_m[1] > 3.0, "the road moved {}", s.moved_m[1]);
+    let s = solve(&members, std::slice::from_ref(&lake), None, Params::FIRST).unwrap();
+    let distance = min_distance(&s.lines[1], &lake.outline);
     assert!(
-        s.moved_m[1] < 7.0,
-        "the road moved its whole 7.1 m into the lake: {}",
+        distance >= 5.5,
+        "the road is {distance} m from the water, not the 5.5 m it needs of it"
+    );
+    assert!(
+        s.moved_m[1] > 0.3,
+        "the road did not use the room the lake leaves it: {}",
         s.moved_m[1]
     );
-    let distance = min_distance(&s.lines[1], &near.outline);
-    assert!(distance >= 3.0, "the road is {distance} m from the water");
-    assert_ne!(s.left, Vec::new());
-    // 17 m beyond it both rooms are makeable, so the road moves its full 7.1 m and leaves nothing short
-    let far = lake_at(17.0);
-    let s = solve(&members, std::slice::from_ref(&far), None, Params::FIRST).unwrap();
-    assert!(s.moved_m[1] > 7.0, "the road moved {}", s.moved_m[1]);
-    let distance = min_distance(&s.lines[1], &far.outline);
-    assert!(distance >= 4.0, "the road is {distance} m from the lake");
-    assert_eq!(s.left, Vec::new());
+    // the rest of the track's room is reported, not made: the lake is not moved and the road may not be pushed into it
+    let short = s
+        .left
+        .iter()
+        .find(|run| run.a == 0 && run.b == 1)
+        .unwrap_or_else(|| panic!("the track's shortfall is not reported: {:?}", s.left));
+    assert!(short.short_m > 5.0, "{short:?}");
 }
 
 #[test]

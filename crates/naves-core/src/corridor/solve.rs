@@ -16,6 +16,13 @@
 //! [`SHIFT_COST`] on the change of the offset between two neighbouring samples, so that a move is a long, even shift and not
 //! a dent; and [`SLACK_COST`] on every slack, so that room is given up last (spec 5.3).
 //!
+//! Every cost that is the price of a metre of line is weighed by the metres the sample stands for ([`share_m`]: half the step
+//! to each neighbour, and the shares of a line add up to its length), not by the row. The move cost and the slack cost of a
+//! row are therefore `weight × share × o²` and [`SLACK_COST`]` × share × slack²`. Without that, the weight of a member in a
+//! trade would depend on how two sample grids happen to fall together: two members whose samples are offset get a room row
+//! from each side of the pair, one from each sample, while two whose samples line up get one row, and a member would then
+//! weigh twice as much per metre in the first case as in the second. The sums over the line are the same either way.
+//!
 //! **Rows:** the **room rows** from [`super::neighbours`], `distance + n · (move(b) − move(a)) + slack ≥ room` with `n` the
 //! unit vector from `a`'s sample to `b`'s, and `0 ≤ slack ≤ room` — the last bound is what keeps a member on its side, so
 //! that two members never swap; the **bend rows**, the discrete curvature of the moved line against the member's tightest
@@ -26,7 +33,10 @@
 //! Two things are added on top of the spec's rows. A lake, a pond or a river drawn as an area is an [`super::Obstacle`]
 //! that never moves (spec 4.3), so it has a room row of its own with its move fixed at zero: its room is made by the member
 //! that runs beside it, and a member that is clear of it before the solve gets the row as well, so that no move of it can
-//! take it into the room it does not need to give up. And where the room depends on the height between two members (spec
+//! take it into the room it does not need to give up. That row never gets worse than it was before the solve — its slack is
+//! bounded by `min(need, max(0, need + ROOM_SLACK_M − distance))`, so it may give up the room a member already lacks there and
+//! not a centimetre more, and `o = 0` satisfies it, so no lake can ever make a group infeasible. A lake never moves and
+//! nothing is ever pushed deeper into one; a shortfall that is already there may shrink. And where the room depends on the height between two members (spec
 //! 4.2), a row asks for the room with the slope of the ground only where a pair would be short with it — the neighbourhood
 //! itself is decided on level ground (the plan's ruling), so a row does not ask for slope room the measurement would not
 //! report.
@@ -171,7 +181,7 @@ pub fn solve(
     }
     rooms.extend(obstacle_rooms(members, &walks, &free, &unknown, obstacles));
     let mut problem = Problem::new(cursor + rooms.len());
-    for ((member, may), ids) in members.iter().zip(&free).zip(&unknown) {
+    for ((member, may), (ids, walk)) in members.iter().zip(&free).zip(unknown.iter().zip(&walks)) {
         for (k, id) in ids.iter().enumerate() {
             let Some(&id) = id.as_ref() else {
                 continue;
@@ -189,7 +199,8 @@ pub fn solve(
                 hi: bound,
             });
             if here {
-                problem.add_square(member.weight, &[(id, 1.0)], 0.0);
+                // the move cost of spec 4.4 is per metre of line, so a sample pays for the length it stands for
+                problem.add_square(member.weight * share_m(walk, k), &[(id, 1.0)], 0.0);
             }
         }
         // a move is a long, even shift: the offset changes little from sample to sample
@@ -540,6 +551,12 @@ struct Requirement {
     distance: f64,
     /// The room it needs there, in metres.
     need: f64,
+    /// The length of line the row's sample stands for, in metres: what its slack costs, so that the cost of giving up room is
+    /// per metre of line and not per row.
+    share_m: f64,
+    /// The furthest the row's slack may reach, in metres, where the row is not allowed to get worse than it was before the
+    /// solve; `None` for a row between two members, which may give up its room (up to `need`).
+    cap: Option<f64>,
 }
 
 /// The room of one neighbour pair, `None` where no row can be posed.
@@ -660,6 +677,8 @@ fn room_from(
         terms,
         distance,
         need,
+        share_m: share_m(walk_a, from_sample),
+        cap: None,
     })
 }
 
@@ -696,6 +715,23 @@ fn samples_around(walk: &Walked, hint: usize, foot: Pt) -> Option<(usize, usize,
     }
     let (_, low, high, blend) = best?;
     Some((low, high, blend))
+}
+
+/// The length of line the sample `k` stands for, in metres: half the step to the sample before it plus half the step to the
+/// one after it, so that the shares of a line add up to its length. A line of one sample has no step to halve, and the
+/// sample then answers for a whole [`super::STEP_M`].
+fn share_m(walk: &Walked, k: usize) -> f64 {
+    let mut share = 0.0;
+    if let (Some(&here), Some(&before)) = (
+        walk.at.get(k),
+        k.checked_sub(1).and_then(|prev| walk.at.get(prev)),
+    ) {
+        share += dist(here, before) / 2.0;
+    }
+    if let (Some(&here), Some(&after)) = (walk.at.get(k), walk.at.get(k + 1)) {
+        share += dist(here, after) / 2.0;
+    }
+    if share > 0.0 { share } else { super::STEP_M }
 }
 
 /// The length along `walk`'s line between its samples `low` and `high`, `blend` of the way along them.
@@ -753,6 +789,10 @@ fn obstacle_rooms(
                     terms: vec![(id, -(towards.0 * normal.0 + towards.1 * normal.1))],
                     distance,
                     need,
+                    share_m: share_m(walk, k),
+                    // an obstacle never moves (spec 4.3), so no move of a member may make its shortfall deeper than it is
+                    // already: the row may give up the room it stands short of today and not a centimetre more
+                    cap: Some((need + ROOM_SLACK_M - distance).clamp(0.0, need)),
                 });
             }
         }
@@ -774,13 +814,16 @@ fn push_room_row(problem: &mut Problem, slack: usize, room: &Requirement) {
         lo: room.need + ROOM_SLACK_M - room.distance,
         hi: f64::INFINITY,
     });
-    // the slack is bounded by the room itself: what keeps a member on its side, and no crossing appears or disappears
+    // the slack is bounded by the room itself: what keeps a member on its side, and no crossing appears or disappears. A row
+    // that may not get worse than it was carries the smaller bound of the two
     problem.rows.push(Row {
         terms: vec![(slack, 1.0)],
         lo: 0.0,
-        hi: room.need,
+        hi: room.cap.map_or(room.need, |cap| cap.min(room.need)),
     });
-    problem.add_square(SLACK_COST, &[(slack, 1.0)], 0.0);
+    // a slack is a length of line that lacks its room, and its cost is per metre of it: a pair that gets a row from each
+    // sample and a pair that gets one weigh the same, however the two sample grids fall
+    problem.add_square(SLACK_COST * room.share_m, &[(slack, 1.0)], 0.0);
 }
 
 /// Adds the bend rows of every member (spec 5.3): the discrete curvature of the moved line stays within the member's tightest
