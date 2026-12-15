@@ -197,7 +197,25 @@ pub struct Pass2Group {
     pub short_m2: Option<f64>,
     /// Why the second pass was not tried for the group; `None` when it qualified (a railway and more than 20 m² left).
     pub skipped: Option<Pass2Skip>,
-    /// The attempts, [`Params::SECOND`] first and the retry second, as far as they were made.
+    /// The sub-groups the second pass solved, in the order it solved them; empty where the group was skipped.
+    pub subs: Vec<Pass2Sub>,
+}
+
+/// One sub-group of a group the second pass solved (ruling of fix round 4): the railway chains with a neighbour, the members
+/// that lie next to them or share a node with them. Everything else of the group is held and has no unknowns.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Pass2Sub {
+    /// The ids of the railways of the sub-group, in the order of the build.
+    pub rails: Vec<String>,
+    /// How many members are free in it (the unknowns' owners; the rest of the group is held).
+    pub members: usize,
+    /// How many unknowns the last program of it had; 0 where none was solved.
+    pub unknowns: usize,
+    /// What the runs that touch the sub-group lacked before it was solved, in square metres: the measure its moves are judged
+    /// by, before and after.
+    pub before_m2: f64,
+    /// The attempts, [`Params::SECOND`] first and the retry second, as far as they were made; empty where the sub-group
+    /// lacked no more than the pass wants to make up.
     pub attempts: Vec<Pass2Attempt>,
 }
 
@@ -209,23 +227,30 @@ impl Pass2Group {
         if self.skipped.is_some() {
             return Pass2Outcome::Skipped;
         }
-        let results = || self.attempts.iter().map(|attempt| &attempt.result);
-        match self.attempts.last() {
-            Some(Pass2Attempt {
-                params: "second",
-                result: Pass2Result::Kept(_),
-            }) => Pass2Outcome::Kept,
-            Some(Pass2Attempt {
-                result: Pass2Result::Kept(_),
-                ..
-            }) => Pass2Outcome::RetryKept,
-            _ if results().any(|r| matches!(r, Pass2Result::Broken(..))) => {
-                Pass2Outcome::RefusedBreak
-            }
-            _ if results().any(|r| matches!(r, Pass2Result::NoGain(_))) => {
-                Pass2Outcome::RefusedNoGain
-            }
-            _ => Pass2Outcome::Failed,
+        let kept_at = |params: &str| {
+            self.subs.iter().any(|sub| {
+                matches!(
+                    sub.attempts.last(),
+                    Some(Pass2Attempt { params: at, result: Pass2Result::Kept(_) }) if *at == params
+                )
+            })
+        };
+        let any = |test: fn(&Pass2Result) -> bool| {
+            self.subs
+                .iter()
+                .flat_map(|sub| &sub.attempts)
+                .any(|attempt| test(&attempt.result))
+        };
+        if kept_at("second") {
+            Pass2Outcome::Kept
+        } else if kept_at("retry") {
+            Pass2Outcome::RetryKept
+        } else if any(|r| matches!(r, Pass2Result::Broken(..))) {
+            Pass2Outcome::RefusedBreak
+        } else if any(|r| matches!(r, Pass2Result::NoGain(_))) {
+            Pass2Outcome::RefusedNoGain
+        } else {
+            Pass2Outcome::Failed
         }
     }
 }
@@ -610,7 +635,7 @@ pub fn run(
             members: group.len(),
             short_m2: short,
             skipped: None,
-            attempts: Vec::new(),
+            subs: Vec::new(),
         };
         let skip = match short {
             None => Some(Pass2Skip::NoSolution),
@@ -618,54 +643,97 @@ pub fn run(
             Some(m2) if m2 <= SECOND_PASS_M2 => Some(Pass2Skip::Enough),
             Some(_) => None,
         };
-        let Some(short_m2) = short.filter(|_| skip.is_none()) else {
+        if short.is_none() || skip.is_some() {
             entry.skipped = skip;
             pass2.push(entry);
             continue;
-        };
-        let state = PassState {
-            fit: &fit,
-            kept_rails: &kept_rails,
-            moved_lines: &moved_lines,
-        };
-        let (outcome, log) = second_pass(
-            group,
-            &mut group_members,
-            short_m2,
-            &pass,
-            &state,
-            (&ground, &closure, &plain),
-        );
-        entry.attempts = log;
-        pass2.push(entry);
-        match outcome {
-            Ok((refit, solution, refusals)) => {
-                for ((&index, line), &moved_m) in
-                    group.iter().zip(&solution.lines).zip(&solution.moved_m)
-                {
-                    if let Some(member) = group_members.get(index)
-                        && member.kind == Kind::Rail
-                        && moved_m > MOVE_M
-                    {
-                        kept_rails.insert(member.id.clone(), line.clone());
-                    }
-                }
-                apply(
-                    group,
-                    &solution,
-                    &mut group_members,
-                    &drawn,
-                    Record {
-                        moved_lines: &mut moved_lines,
-                        moved: &mut moved,
-                        nodes: &mut nodes,
-                    },
-                );
-                fit = refit;
-                refused_members.extend(refusals);
-            }
-            Err(refusals) => refused_members.extend(refusals),
         }
+        // the sub-groups of the group are solved one after the other, in the order of their railways, each on the members as
+        // the ones before it left them; what is outside a sub-group is held there. The neighbourhoods are those of the lines
+        // as they stand now: a sub-group is not worked out again after another one moved
+        let at_start: Vec<Member> = group
+            .iter()
+            .filter_map(|&i| group_members.get(i).cloned())
+            .collect();
+        let pairs = naves_core::corridor::neighbours(&at_start);
+        let whole = whole_rails(&at_start, &plain, &pairs);
+        let chains = rail_chains(&at_start, &plain);
+        let subs = sub_groups(&at_start, &whole, &chains, &pairs);
+        for positions in &subs {
+            let current: Vec<Member> = group
+                .iter()
+                .filter_map(|&i| group_members.get(i).cloned())
+                .collect();
+            let sub = Sub {
+                positions,
+                whole: &whole,
+                chains: &chains,
+                before_m2: 0.0,
+            };
+            let before_m2 = sub.m2_of(&conflicts(&current, &[], Some(&ground)));
+            let sub = Sub { before_m2, ..sub };
+            let mut record = Pass2Sub {
+                rails: positions
+                    .iter()
+                    .filter_map(|&p| current.get(p))
+                    .filter(|member| member.kind == Kind::Rail)
+                    .map(|member| member.id.clone())
+                    .collect(),
+                members: positions.len(),
+                unknowns: 0,
+                before_m2,
+                attempts: Vec::new(),
+            };
+            if before_m2 <= SECOND_PASS_M2 {
+                entry.subs.push(record);
+                continue;
+            }
+            let state = PassState {
+                fit: &fit,
+                kept_rails: &kept_rails,
+                moved_lines: &moved_lines,
+            };
+            let ((outcome, log), unknowns) = second_pass(
+                group,
+                &mut group_members,
+                &sub,
+                &pass,
+                &state,
+                (&ground, &closure, &plain),
+            );
+            record.attempts = log;
+            record.unknowns = unknowns;
+            entry.subs.push(record);
+            match outcome {
+                Ok((refit, solution, refusals)) => {
+                    for ((&index, line), &moved_m) in
+                        group.iter().zip(&solution.lines).zip(&solution.moved_m)
+                    {
+                        if let Some(member) = group_members.get(index)
+                            && member.kind == Kind::Rail
+                            && moved_m > MOVE_M
+                        {
+                            kept_rails.insert(member.id.clone(), line.clone());
+                        }
+                    }
+                    apply(
+                        group,
+                        &solution,
+                        &mut group_members,
+                        &drawn,
+                        Record {
+                            moved_lines: &mut moved_lines,
+                            moved: &mut moved,
+                            nodes: &mut nodes,
+                        },
+                    );
+                    fit = refit;
+                    refused_members.extend(refusals);
+                }
+                Err(refusals) => refused_members.extend(refusals),
+            }
+        }
+        pass2.push(entry);
     }
     // a road the first pass moved can lie across a curve the plain fit widened: the fit is made again with the roads as they
     // stand now (spec 5.3: the moved road lines change the candidate lines), as often as that can matter
@@ -819,7 +887,11 @@ fn accept_refit(
 /// Which of `lines` the second pass frees as a whole (spec 5.3): the rail members that lie in the same chain as a rail member
 /// with a neighbour. A chain is the rail stretches joined through plain nodes (`plain`); a switch or any other node with more
 /// than two rail arms ends it, and a stretch beyond it keeps the lines of the first pass.
-fn whole_rails(lines: &[Member], plain: &BTreeSet<i64>) -> Vec<bool> {
+fn whole_rails(
+    lines: &[Member],
+    plain: &BTreeSet<i64>,
+    pairs: &[(usize, usize, usize, usize)],
+) -> Vec<bool> {
     let mut parent: Vec<usize> = (0..lines.len()).collect();
     let mut at: BTreeMap<i64, Vec<usize>> = BTreeMap::new();
     for (i, member) in lines.iter().enumerate() {
@@ -838,7 +910,7 @@ fn whole_rails(lines: &[Member], plain: &BTreeSet<i64>) -> Vec<bool> {
         }
     }
     let mut with_neighbour: BTreeSet<usize> = BTreeSet::new();
-    for (a, _, b, _) in naves_core::corridor::neighbours(lines) {
+    for &(a, _, b, _) in pairs {
         for i in [a, b] {
             if lines.get(i).is_some_and(|member| member.kind == Kind::Rail) {
                 with_neighbour.insert(root(&mut parent, i));
@@ -990,6 +1062,29 @@ impl RailPass<'_> {
 /// was not used, and the id of the member whose line would have moved (plan Task 12).
 type Refused = Vec<(usize, Cause, String)>;
 
+/// One sub-group of the second pass, with what it is judged by ([`sub_groups`]).
+struct Sub<'a> {
+    /// Its members, as positions in the group.
+    positions: &'a BTreeSet<usize>,
+    /// Which members of the group are railways freed as a whole ([`whole_rails`]).
+    whole: &'a [bool],
+    /// The chain of every member of the group ([`rail_chains`]).
+    chains: &'a [usize],
+    /// What the runs that touch the sub-group lacked before it was solved, in square metres.
+    before_m2: f64,
+}
+
+impl Sub<'_> {
+    /// What the runs of `runs` that touch the sub-group lack, in square metres: the measure a sub-group is judged by, before
+    /// its solve (on the lines as they stand) and after it (on the lines it made), over the same members.
+    fn m2_of(&self, runs: &[Run]) -> f64 {
+        runs.iter()
+            .filter(|run| self.positions.contains(&run.a) || self.positions.contains(&run.b))
+            .map(|run| run.summed_m2)
+            .sum()
+    }
+}
+
 /// The second pass of spec 5.3 for one group of `members`: the railway of the group freed as a whole (every stretch of it, at
 /// [`Params::SECOND`] and, if that is not kept, once at [`Params::RETRY`]), the track fitted again on the moved lines and the
 /// move kept only when that fit has no new gap, kink or left-out stretch (ruling R53) and the group lacks less than `short_m2`.
@@ -1004,30 +1099,31 @@ type Refused = Vec<(usize, Cause, String)>;
 fn second_pass(
     group: &[usize],
     members: &mut [Member],
-    short_m2: f64,
+    sub: &Sub<'_>,
     pass: &RailPass<'_>,
     state: &PassState<'_>,
     rules: (&Ground<'_>, &dyn Fn(Family) -> f64, &BTreeSet<i64>),
-) -> Settled {
-    let (ground, closure, plain) = rules;
+) -> (Settled, usize) {
+    let (ground, closure, _) = rules;
+    let short_m2 = sub.before_m2;
     // the railway is freed as a whole: a rail stretch of the chain that has a neighbour is a variable over its whole line, and
-    // so is every stretch joined to it through plain nodes
+    // so is every stretch joined to it through plain nodes. Only the sub-group is free; the rest of the group is held where
+    // it stands and is a boundary with no unknowns
     let lines: Vec<Member> = group
         .iter()
-        .filter_map(|&i| members.get(i).cloned())
-        .collect();
-    let whole = whole_rails(&lines, plain);
-    let lines: Vec<Member> = lines
-        .into_iter()
-        .zip(whole)
-        .map(|(mut member, whole)| {
-            member.whole = whole;
+        .enumerate()
+        .filter_map(|(p, &i)| members.get(i).cloned().map(|member| (p, member)))
+        .map(|(p, mut member)| {
+            let inside = sub.positions.contains(&p);
+            member.whole = inside && sub.whole.get(p).copied().unwrap_or(false);
+            member.free &= inside;
             member
         })
         .collect();
     let stretches = pass.group_stretches(group, members);
-    let chains = rail_chains(&lines, plain);
-    settle(&mut |params| {
+    let chains = sub.chains;
+    let mut unknowns = 0_usize;
+    let settled = settle(&mut |params| {
         // the chains whose move broke the track are held and the rest is solved again, so that one chain that cannot move
         // does not keep the others where they are (a group is a whole connected network, often with many railways)
         let mut frozen: BTreeSet<usize> = BTreeSet::new();
@@ -1045,6 +1141,7 @@ fn second_pass(
             let Ok(solution) = solve(&held, &[], Some(ground), params) else {
                 return Attempt::Failed;
             };
+            unknowns = solution.unknowns;
             if !solution.solved {
                 return Attempt::Failed;
             }
@@ -1061,7 +1158,7 @@ fn second_pass(
                 return if frozen.is_empty() {
                     Attempt::NoMove
                 } else {
-                    Attempt::Broken(refused, ids_of(&lines, &frozen), summed_m2(&solution.left))
+                    Attempt::Broken(refused, ids_of(&lines, &frozen), sub.m2_of(&solution.left))
                 };
             }
             let mut rail_moves = state.kept_rails.clone();
@@ -1084,7 +1181,7 @@ fn second_pass(
             }
             let refit = pass.refit(&rail_moves, &road_lines_of(pass.built, &road_moves));
             let broken = broken_by_pushes(&state.fit.lines, &refit.lines, &stretches, closure, 1);
-            let after_m2 = summed_m2(&solution.left);
+            let after_m2 = sub.m2_of(&solution.left);
             if broken.is_empty() {
                 // the move has to lessen what the group lacks, measured on the lines it made
                 if after_m2 < short_m2 - 1e-9 {
@@ -1094,11 +1191,11 @@ fn second_pass(
                             members.get(*index).map(|member| member.id.clone())
                         })
                         .collect();
-                    return Attempt::Kept(refit, solution, kept, refused);
+                    return Attempt::Kept(refit, solution, kept, refused, after_m2);
                 }
                 return Attempt::NoGain(after_m2);
             }
-            let bad = chains_of(&lines, &chains, &broken);
+            let bad = chains_of(&lines, chains, &broken);
             for (index, _) in &moved_rails {
                 if let Some(member) = members.get(*index)
                     && broken.contains(&member.id)
@@ -1112,7 +1209,79 @@ fn second_pass(
             frozen.extend(bad);
         }
         Attempt::Broken(refused, ids_of(&lines, &frozen), short_m2)
-    })
+    });
+    (settled, unknowns)
+}
+
+/// The sub-groups the second pass solves (ruling of fix round 4), as positions in `lines`, in the order they are solved.
+///
+/// A group is a whole connected road network, so freeing all of it is a program of tens of thousands of unknowns. What a
+/// railway needs to move is its neighbourhood: for each rail chain with a neighbour (`whole`, [`whole_rails`]) the chain, every
+/// member paired with a member of the chain in `pairs` (a run or a room row) and every member that shares a node with one of
+/// those. Chains whose sub-groups share a member are one sub-group, so that no member is an unknown of two programs. The
+/// sub-groups are ordered by the least id of the railways in them.
+fn sub_groups(
+    lines: &[Member],
+    whole: &[bool],
+    chains: &[usize],
+    pairs: &[(usize, usize, usize, usize)],
+) -> Vec<BTreeSet<usize>> {
+    let mut at_node: BTreeMap<i64, Vec<usize>> = BTreeMap::new();
+    for (p, member) in lines.iter().enumerate() {
+        for node in member.nodes.iter().filter(|node| **node != NO_NODE) {
+            at_node.entry(*node).or_default().push(p);
+        }
+    }
+    let sharing = |of: &BTreeSet<usize>| -> BTreeSet<usize> {
+        of.iter()
+            .filter_map(|&p| lines.get(p))
+            .flat_map(|member| member.nodes.iter())
+            .filter_map(|node| at_node.get(node))
+            .flatten()
+            .copied()
+            .collect()
+    };
+    let mut cores: BTreeMap<usize, BTreeSet<usize>> = BTreeMap::new();
+    for (p, &is_whole) in whole.iter().enumerate() {
+        if let (true, Some(&root)) = (is_whole, chains.get(p)) {
+            cores.entry(root).or_default().insert(p);
+        }
+    }
+    let mut subs: Vec<BTreeSet<usize>> = Vec::new();
+    for core in cores.values() {
+        let mut sub = core.clone();
+        for &(a, _, b, _) in pairs {
+            match (core.contains(&a), core.contains(&b)) {
+                (true, false) => sub.insert(b),
+                (false, true) => sub.insert(a),
+                _ => false,
+            };
+        }
+        let next = sharing(&sub);
+        sub.extend(next);
+        subs.push(sub);
+    }
+    // sub-groups with a member in common are one
+    let mut merged: Vec<BTreeSet<usize>> = Vec::new();
+    for sub in subs {
+        let (touching, apart): (Vec<_>, Vec<_>) = merged
+            .into_iter()
+            .partition(|other| !other.is_disjoint(&sub));
+        merged = apart;
+        merged.push(touching.into_iter().fold(sub, |mut all, other| {
+            all.extend(other);
+            all
+        }));
+    }
+    let first_rail = |sub: &BTreeSet<usize>| {
+        sub.iter()
+            .filter_map(|&p| lines.get(p))
+            .filter(|member| member.kind == Kind::Rail)
+            .map(|member| member.id.clone())
+            .min()
+    };
+    merged.sort_by_key(first_rail);
+    merged
 }
 
 /// How many times the second pass holds the chains that broke the track and solves the rest again, at most.
@@ -1177,8 +1346,8 @@ enum Attempt {
     /// The move breaks nothing, but the group would lack no less than it did: what it would lack.
     NoGain(f64),
     /// The move is kept: the fit of the moved lines, the solve, the ids of the railways it moved and the moves of the chains
-    /// that were held because their move broke the track.
-    Kept(RailFit, Solution, BTreeSet<String>, Refused),
+    /// that were held because their move broke the track, and what the sub-group lacks after the move.
+    Kept(RailFit, Solution, BTreeSet<String>, Refused, f64),
 }
 
 /// What [`settle`] makes of the attempts of one group: the kept move or the moves not used, and the log of the attempts.
@@ -1211,8 +1380,8 @@ fn settle(attempt: &mut dyn FnMut(Params) -> Attempt) -> Settled {
                 refused.extend(found);
             }
             Attempt::NoGain(after) => note(Pass2Result::NoGain(after)),
-            Attempt::Kept(fit, solution, kept, held) => {
-                note(Pass2Result::Kept(summed_m2(&solution.left)));
+            Attempt::Kept(fit, solution, kept, held, after) => {
+                note(Pass2Result::Kept(after));
                 refused.retain(|(_, _, id)| !kept.contains(id));
                 refused.extend(held);
                 return (Ok((fit, solution, refused)), log);
@@ -2373,6 +2542,7 @@ mod tests {
             moved_m: Vec::new(),
             left: Vec::new(),
             solved: true,
+            unknowns: 0,
         };
         let mut calls: Vec<Params> = Vec::new();
         let (kept, log) = settle(&mut |params| {
@@ -2392,6 +2562,7 @@ mod tests {
                     solution.clone(),
                     BTreeSet::from(["a".to_owned()]),
                     Vec::new(),
+                    0.0,
                 )
             }
         });
@@ -2441,6 +2612,7 @@ mod tests {
             moved_m: vec![moved_m],
             left: Vec::new(),
             solved: true,
+            unknowns: 0,
         };
         let (mut moved_lines, mut moved, mut nodes) =
             (BTreeMap::new(), Vec::new(), BTreeMap::new());
@@ -2559,10 +2731,16 @@ mod tests {
                 members: 2,
                 short_m2: Some(50.0),
                 skipped,
-                attempts: attempts
-                    .into_iter()
-                    .map(|(params, result)| Pass2Attempt { params, result })
-                    .collect(),
+                subs: vec![Pass2Sub {
+                    rails: vec!["a".to_owned()],
+                    members: 2,
+                    unknowns: 10,
+                    before_m2: 50.0,
+                    attempts: attempts
+                        .into_iter()
+                        .map(|(params, result)| Pass2Attempt { params, result })
+                        .collect(),
+                }],
             };
         let broken = Pass2Result::Broken(vec!["a".to_owned()], 3.0);
         assert_eq!(
@@ -2619,6 +2797,7 @@ mod tests {
             moved_m: Vec::new(),
             left: Vec::new(),
             solved: true,
+            unknowns: 0,
         };
         let (kept, log) = settle(&mut |params| {
             if params == Params::SECOND {
@@ -2629,6 +2808,7 @@ mod tests {
                     solution.clone(),
                     BTreeSet::new(),
                     Vec::new(),
+                    0.0,
                 )
             }
         });
@@ -2660,5 +2840,65 @@ mod tests {
         assert_eq!(chains_of(&lines, &chains, &broken), BTreeSet::from([2, 3]));
         let broken = BTreeSet::from(["road".to_owned()]);
         assert!(chains_of(&lines, &chains, &broken).is_empty());
+    }
+
+    /// A rail `rail` (nodes 1 and 2) of 60 m along y = 0 with the roads of the sub-group tests.
+    fn sub_group_lines(roads: &[(&str, Vec<Pt>, [i64; 2])]) -> Vec<Member> {
+        let mut lines = vec![Member::rail(
+            "rail",
+            vec![(0.0, 0.0), (60.0, 0.0)],
+            [1, 2],
+            5.0,
+            100.0,
+        )];
+        for (id, line, nodes) in roads {
+            lines.push(Member::road(id, line.clone(), *nodes, 6.0, 100.0));
+        }
+        lines
+    }
+
+    fn sub_groups_of(lines: &[Member]) -> Vec<BTreeSet<usize>> {
+        let plain = BTreeSet::new();
+        let pairs = naves_core::corridor::neighbours(lines);
+        let whole = whole_rails(lines, &plain, &pairs);
+        let chains = rail_chains(lines, &plain);
+        sub_groups(lines, &whole, &chains, &pairs)
+    }
+
+    #[test]
+    fn a_far_road_joined_through_a_chain_of_roads_is_no_unknown_of_the_second_pass() {
+        let lines = sub_group_lines(&[
+            // beside the rail
+            ("next", vec![(0.0, 6.0), (200.0, 6.0)], [10, 11]),
+            // shares a node with the road beside it
+            ("joined", vec![(200.0, 6.0), (200.0, 300.0)], [11, 12]),
+            // shares a node only with that one
+            ("far", vec![(200.0, 300.0), (400.0, 300.0)], [12, 13]),
+            // shares nothing
+            ("alone", vec![(1000.0, 1000.0), (1100.0, 1000.0)], [20, 21]),
+        ]);
+        assert_eq!(sub_groups_of(&lines), vec![BTreeSet::from([0, 1, 2])]);
+    }
+
+    #[test]
+    fn rails_whose_neighbourhoods_meet_are_one_sub_group_and_the_others_are_apart_in_order() {
+        let rail = |id: &str, y: f64, nodes: [i64; 2]| {
+            Member::rail(id, vec![(0.0, y), (60.0, y)], nodes, 5.0, 100.0)
+        };
+        let road = |id: &str, y: f64, nodes: [i64; 2]| {
+            Member::road(id, vec![(0.0, y), (60.0, y)], nodes, 6.0, 100.0)
+        };
+        // z (given first) and b share the road between them; "a" is far to the north with a road of its own
+        let lines = vec![
+            rail("z", 0.0, [1, 2]),
+            road("between", 6.0, [10, 11]),
+            rail("b", 12.0, [3, 4]),
+            rail("a", 5000.0, [5, 6]),
+            road("a-road", 5006.0, [12, 13]),
+        ];
+        assert_eq!(
+            sub_groups_of(&lines),
+            vec![BTreeSet::from([3, 4]), BTreeSet::from([0, 1, 2])]
+        );
     }
 }

@@ -194,6 +194,8 @@ pub struct Solution {
     /// Whether the program was solved: `false` where the solver gave up (the iteration limit, say) and the lines are the ones
     /// the members came with.
     pub solved: bool,
+    /// How many unknowns the program had: 0 where nothing was posed (a group of held members).
+    pub unknowns: usize,
 }
 
 /// Why a group cannot be solved at all.
@@ -242,15 +244,7 @@ pub fn solve(
     let rigid_node = rigid_of(members, &walks, &nodes);
     let unknown = unknown_of(&walks, &free, &rigid_node);
     let mut bound_of = bounds_of(members, &unknown, &free);
-    let mut cursor = bound_of.len();
-    for node in nodes.values_mut() {
-        if node.posed {
-            node.moved = Some((cursor, cursor + 1));
-            cursor += 2;
-            let limit = node_limit(members, node);
-            bound_of.extend([limit, limit]);
-        }
-    }
+    pose_nodes(members, &mut nodes, &mut bound_of);
     let rigid = rigid_ids(&rigid_node, &nodes);
     let slides = slides_of(&walks, &free, &rigid_node, &nodes);
     let moves = Moves {
@@ -274,8 +268,8 @@ pub fn solve(
     // a row whose room no move of the samples it names can make is no row: nothing would meet it, and a group whose lines
     // stand as they are must always be solvable
     rooms.retain(|room| reachable(room, &bound_of));
-    let slack_at = cursor;
-    let mut problem = Problem::new(cursor + rooms.len());
+    let slack_at = bound_of.len();
+    let mut problem = Problem::new(slack_at + rooms.len());
     node_rows(&mut problem, members, &walks, ground, &rigid_node, &nodes);
     for ((member, may), (ids, walk)) in members.iter().zip(&free).zip(unknown.iter().zip(&walks)) {
         for (k, id) in ids.iter().enumerate() {
@@ -320,20 +314,37 @@ pub fn solve(
         push_room_row(&mut problem, slack_at + k, room);
     }
     // a group whose program does not solve keeps its lines and reports what it lacks: that is no input error
-    let Ok(x) = qp::solve(&problem) else {
-        return Ok(left_as_they_are(members, obstacles, ground));
+    let solution = match qp::solve(&problem) {
+        Ok(x) => finish(
+            members,
+            &walks,
+            &moves,
+            &rigid_node,
+            &free,
+            &nodes,
+            &x,
+            obstacles,
+            ground,
+        ),
+        Err(_) => left_as_they_are(members, obstacles, ground),
     };
-    Ok(finish(
-        members,
-        &walks,
-        &moves,
-        &rigid_node,
-        &free,
-        &nodes,
-        &x,
-        obstacles,
-        ground,
-    ))
+    Ok(Solution {
+        unknowns: problem.unknowns,
+        ..solution
+    })
+}
+
+/// Gives each posed node its two unknowns after the ones in `bound_of`, and their bounds.
+fn pose_nodes(members: &[Member], nodes: &mut BTreeMap<i64, Node>, bound_of: &mut Vec<f64>) {
+    let mut cursor = bound_of.len();
+    for node in nodes.values_mut() {
+        if node.posed {
+            node.moved = Some((cursor, cursor + 1));
+            cursor += 2;
+            let limit = node_limit(members, node);
+            bound_of.extend([limit, limit]);
+        }
+    }
 }
 
 /// The check that the members can be posed at all: a member with a line and no coordinate that is not a number.
@@ -1861,6 +1872,7 @@ fn left_as_they_are(
         moved_m: vec![0.0; members.len()],
         left: conflicts(members, obstacles, ground),
         solved: false,
+        unknowns: 0,
     }
 }
 
@@ -2015,6 +2027,7 @@ fn finish(
         nodes: placed,
         moved_m,
         solved: true,
+        unknowns: 0,
     }
 }
 

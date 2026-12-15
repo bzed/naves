@@ -625,6 +625,40 @@ pub fn kept_road_project(proj: &Path, both: bool) -> Project {
     p
 }
 
+/// [`kept_road_project`] with a chain of roads that leads away from the end of the held road: way 104 goes on from its end
+/// (node 1011) to (600, 360), way 105 from there to (900, 360) and way 106 on to (900, 700). Way 104 starts beside the
+/// track, so it and the road that shares its far node (105) are in the track's neighbourhood; 106 is one road further. All of
+/// them are in one group of the corridor step.
+pub fn far_road_project(proj: &Path) -> Project {
+    let nodes: Vec<(i64, f64, f64)> = vec![
+        (100, 200.0, 150.0),
+        (110, 200.0, 750.0),
+        (1010, 200.0 + KEPT_ROAD_GAP_M, 150.0),
+        (1011, 200.0 + KEPT_ROAD_GAP_M, 360.0),
+        (1040, 600.0, 360.0),
+        (1050, 900.0, 360.0),
+        (1060, 900.0, 700.0),
+    ];
+    let ways: Vec<DrawnWay<'_>> = vec![
+        (100, vec![100, 110], vec![("railway", "rail")]),
+        (
+            101,
+            vec![1010, 1011],
+            vec![("highway", "track"), ("tracktype", "grade1")],
+        ),
+        (
+            104,
+            vec![1011, 1040],
+            vec![("highway", "track"), ("tracktype", "grade2")],
+        ),
+        (105, vec![1040, 1050], vec![("highway", "residential")]),
+        (106, vec![1050, 1060], vec![("highway", "primary")]),
+    ];
+    let p = write_project(proj, dem(), &by_place(&nodes), &[], &ways);
+    keep_ways(proj, &[(101, vec![1010, 1011])]);
+    p
+}
+
 /// A fixture of the corridor step's rail pass where the railway is two stretches: a straight track from (200, 150) to
 /// (200, 450) and on from there to (200, 750) as double track (a degree-2 node where an attribute changes ends a stretch),
 /// with one held road [`KEPT_ROAD_GAP_M`] beside the first stretch only (it ends at y = 360, 90 m short of the join). The railway

@@ -11,8 +11,8 @@ mod common;
 
 use common::{
     KEPT_ROAD_GAP_M, SECOND_TRACK_X_M, Ways, copy_dir, corridor_kept_project, corridor_project,
-    doc_of, golden_text, kept_road_project, project, project_full, quiet, rail_chain_project,
-    setup, stages, tree, two_kept_roads_project,
+    doc_of, far_road_project, golden_text, kept_road_project, project, project_full, quiet,
+    rail_chain_project, setup, stages, tree, two_kept_roads_project,
 };
 use naves_core::catalog::Family;
 use naves_core::corridor::Kind;
@@ -721,6 +721,36 @@ fn a_kept_road_on_the_track_moves_the_rail_or_is_reported() {
     assert!(
         conflicts.iter().all(|message| message.contains("held")),
         "{conflicts:?}"
+    );
+}
+
+#[test]
+fn the_second_pass_solves_only_the_neighbourhood_of_the_track() {
+    // a held road beside the track and a chain of roads that goes on from its end: all of them are one group, but the second
+    // pass frees the track, the roads beside it and the road that shares a node with those, and holds the one beyond
+    let (_dir, env, proj) = setup();
+    let p = far_road_project(&proj);
+    let tools = env.tools();
+    let out = generate_with(&proj, &p, &tools, on(), &quiet).unwrap();
+    let report = out.corridor.as_ref().expect("a corridor report");
+    let group = report
+        .pass2
+        .iter()
+        .find(|group| group.skipped.is_none() && !group.rails.is_empty())
+        .unwrap_or_else(|| panic!("no group of the second pass: {:?}", report.pass2));
+    assert_eq!(group.members, 5, "the fixture has five members in a group");
+    let sub = group.subs.first().expect("a sub-group was solved");
+    assert_eq!(
+        sub.members, 4,
+        "the road beyond the neighbourhood is in the sub-group: {sub:?}"
+    );
+    assert!(
+        !report
+            .moved
+            .iter()
+            .any(|moved| moved.id.starts_with("106:")),
+        "the far road moved: {:?}",
+        report.moved
     );
 }
 

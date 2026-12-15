@@ -9367,27 +9367,37 @@ fn pass2_lines(prefix: &str, groups: &[naves_export::corridor_stage::Pass2Group]
         if outcome == Pass2Outcome::Skipped {
             continue;
         }
-        let attempts: Vec<String> = group
-            .attempts
-            .iter()
-            .map(|attempt| match &attempt.result {
-                Pass2Result::Kept(m2) => format!("{} kept {m2:.1}", attempt.params),
-                Pass2Result::Broken(ids, m2) => {
-                    format!("{} break {} m2 {m2:.1}", attempt.params, ids.join("+"))
-                }
-                Pass2Result::NoGain(m2) => format!("{} no_gain m2 {m2:.1}", attempt.params),
-                Pass2Result::NoMove => format!("{} no_move", attempt.params),
-                Pass2Result::SolveFailed => format!("{} solve_failed", attempt.params),
-            })
-            .collect();
         println!(
-            "{prefix} pass2 group {:?} rails {} members {} m2_before {:.1} attempts [{}]",
+            "{prefix} pass2 group {:?} rails {} members {} m2_before {:.1} subs {}",
             outcome,
             group.rails.join("+"),
             group.members,
             group.short_m2.unwrap_or(f64::NAN),
-            attempts.join("; ")
+            group.subs.len()
         );
+        for sub in &group.subs {
+            let attempts: Vec<String> = sub
+                .attempts
+                .iter()
+                .map(|attempt| match &attempt.result {
+                    Pass2Result::Kept(m2) => format!("{} kept {m2:.1}", attempt.params),
+                    Pass2Result::Broken(ids, m2) => {
+                        format!("{} break {} m2 {m2:.1}", attempt.params, ids.join("+"))
+                    }
+                    Pass2Result::NoGain(m2) => format!("{} no_gain m2 {m2:.1}", attempt.params),
+                    Pass2Result::NoMove => format!("{} no_move", attempt.params),
+                    Pass2Result::SolveFailed => format!("{} solve_failed", attempt.params),
+                })
+                .collect();
+            println!(
+                "{prefix} pass2 sub rails {} members {} unknowns {} m2_before {:.1} attempts [{}]",
+                sub.rails.join("+"),
+                sub.members,
+                sub.unknowns,
+                sub.before_m2,
+                attempts.join("; ")
+            );
+        }
     }
 }
 

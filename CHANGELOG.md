@@ -35,8 +35,12 @@ All notable changes to this project are documented here. The format follows
   is short of and, where it can be named, why the room could not be made (a hold, a bridge, a crossing or the map's edge).
   A group is a whole connected network, so the second pass judges each chain of railway on its own: a chain whose move
   breaks the track is held and the rest is solved again (up to 3 times), and a solve the solver gives up on (the iteration
-  limit) is tried again with the retry parameters instead of ending the pass. `road-analysis` prints what the pass did for
-  every group (`BUILD CORRIDOR pass2 ...`); `report.json` is unchanged.
+  limit) is tried again with the retry parameters instead of ending the pass. The second pass does not free the whole
+  network: it solves the neighbourhood of each railway chain (the chain, the roads and waters next to it and those that
+  share a node with them), chains whose neighbourhoods meet together, and holds the rest of the network where the first
+  pass left it, so a program has some thousands of unknowns, not tens of thousands. `road-analysis` prints what the pass
+  did for every group and sub-group (`BUILD CORRIDOR pass2 ...`, with the members and unknowns of each); `report.json` is
+  unchanged.
   The old rail-from-road push is gone: a track is no longer moved away from a road before it is fitted, the corridor step
   owns the room between a road and a track. `clearance_moved_m` is gone from the `rail` section of `build/report.json`
   (it only told what that push moved; the railways the corridor step moves are in its `moved` list); `clearance_before`
