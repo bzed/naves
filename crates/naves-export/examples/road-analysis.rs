@@ -75,7 +75,6 @@ use naves_core::conform::{
 };
 use naves_core::dem::Dem;
 use naves_core::dips::DipAction;
-use naves_core::features::{road_features, water_lines};
 use naves_core::gridsolve::{GridCrossing, GridFinding, GridInput, solve_grid};
 use naves_core::heightmap::{Heightmap, MapGeo, build_heightmap};
 use naves_core::junctions::{HOLD_M, Junctions};
@@ -98,9 +97,7 @@ use naves_core::roadplace::PlacedKind;
 use naves_core::surface::LoadedSources;
 use naves_core::validate::{Rule, bridge_end_steps, check_roads, lot_violations};
 use naves_export::catalog_read::road_catalog;
-use naves_export::generate::{
-    FittedGraph, Placed, Stages, fitted_graph_from, fitted_graph_with, place_once, plan_roads_with,
-};
+use naves_export::generate::{FittedGraph, Placed, Stages, fitted_graph_from, place_once};
 use naves_export::tools::Tools;
 
 fn len(p: &PieceCheck) -> f64 {
@@ -278,15 +275,33 @@ fn road_analysis_rest(dir: &Path, project: &Project, tools: &Tools, solve: Solve
         .as_deref()
         .map(|d| ways_from(d, window))
         .unwrap_or_default();
-    let mut features = road_features(&ways, &frame, project.map_size_m());
+    // what the build reads (the way edits applied, the railways with the rail stage on): the fit, the placement and the
+    // corridor block all run on it, so that every figure is the build's
+    let stages = stages_from_env();
+    let mut read = naves_export::generate::read_as_built(
+        dir,
+        project,
+        &frame,
+        stages.rail,
+        data.as_deref(),
+        &|_| {},
+    )
+    .expect("read as built");
     if std::env::var("NO_RINGS").is_ok() {
         // the roads as they were placed before roundabouts were rings: every ring is a set of ordinary roads
-        for feature in &mut features {
+        for feature in read.features_mut() {
             if let naves_core::features::FeatureKind::Road { roundabout, .. } = &mut feature.kind {
                 *roundabout = false;
             }
         }
     }
+    // the roads alone, for the reports that look up a road
+    let features: Vec<naves_core::features::Feature> = read
+        .features()
+        .iter()
+        .filter(|f| matches!(f.kind, naves_core::features::FeatureKind::Road { .. }))
+        .cloned()
+        .collect();
     let catalog = road_catalog(tools, &tools.cache_dir).expect("catalog");
     // the fits this run makes after the build are kept for the next run, in the same folder the build uses
     let catalog = match naves_export::fitcache::store(tools.durable_cache_dir(), true, &|key| {
@@ -303,10 +318,9 @@ fn road_analysis_rest(dir: &Path, project: &Project, tools: &Tools, solve: Solve
         .as_ref()
         .map_or(&[][..], |o| o.polygons.as_slice());
     let in_water = naves_core::validate::water_test(lakes, &frame);
-    let streams = water_lines(&ways, &frame, project.map_size_m());
+    let streams = read.water().to_vec();
     // the stages (`STAGES`, and `LOTS` for the lot stage), and the lot areas of the same extract the ground is
     // decided from
-    let stages = stages_from_env();
     let lots_on = stages.lots;
     println!(
         "STAGES reroute={} smooth={} lots={lots_on}",
@@ -325,25 +339,6 @@ fn road_analysis_rest(dir: &Path, project: &Project, tools: &Tools, solve: Solve
     println!("LOT_SKIPPED {}", skipped_lots + skipped_rings);
     let holes_dropped: usize = lot_areas.iter().map(|area| area.holes_dropped).sum();
     println!("LOT_HOLES {holes_dropped}");
-    // what the build gives the fit: the railways among the features (the corridor step needs them as members) and the water
-    // under the bridges
-    let rail_ways_fit = if stages.rail {
-        data.as_deref()
-            .map(|d| naves_core::osm::rail_ways_from(d, window))
-            .unwrap_or_default()
-    } else {
-        Vec::new()
-    };
-    let mut fit_features = features.clone();
-    if stages.rail {
-        fit_features.extend(naves_core::features::rail_features(
-            &rail_ways_fit,
-            &frame,
-            project.map_size_m(),
-        ));
-    }
-    let bridge_water =
-        naves_core::features::bridge_water_lines(&ways, &frame, project.map_size_m());
     let FittedGraph {
         graph: widened,
         built,
@@ -362,34 +357,26 @@ fn road_analysis_rest(dir: &Path, project: &Project, tools: &Tools, solve: Solve
         bridges,
         corridor,
     } = fitted_graph_from(
-        &fit_features,
+        read.features(),
         &catalog,
         &base,
         stages,
         &in_water,
         &streams,
         &lot_areas,
-        &bridge_water,
+        read.bridge_water(),
     );
     if stages.rail {
-        // the railways as a build reads them, for the corridor's members: no part of the road graph this run fits
-        let rail_ways = data
-            .as_deref()
-            .map(|d| naves_core::osm::rail_ways_from(d, window))
-            .unwrap_or_default();
-        let rails = naves_core::roadnet::split_rails(&naves_core::roadnet::build_graph(
-            &naves_core::features::rail_features(&rail_ways, &frame, project.map_size_m()),
-        ))
-        .1;
+        // the railways of the build's features, for the crossings the corridor block counts
+        let rails =
+            naves_core::roadnet::split_rails(&naves_core::roadnet::build_graph(read.features())).1;
         {
             corridor_runs(
                 corridor.as_ref(),
                 &widened,
                 &rails,
-                &ways,
-                &frame,
+                read.bridge_water(),
                 &catalog,
-                project.map_size_m(),
             );
         }
     }
@@ -488,8 +475,8 @@ fn road_analysis_rest(dir: &Path, project: &Project, tools: &Tools, solve: Solve
             }
             at
         };
-        let plain = fitted_graph_with(
-            &features,
+        let plain = fitted_graph_from(
+            read.features(),
             &catalog,
             &base,
             Stages {
@@ -502,6 +489,7 @@ fn road_analysis_rest(dir: &Path, project: &Project, tools: &Tools, solve: Solve
             &in_water,
             &streams,
             &lot_areas,
+            read.bridge_water(),
         );
         let (after, before) = (ends(&built), ends(&plain.built));
         // classes: two-stretch, junction, dead end, bridge end, tunnel end
@@ -925,11 +913,11 @@ fn road_analysis_rest(dir: &Path, project: &Project, tools: &Tools, solve: Solve
         );
     }
     let started = Instant::now();
-    let plan = plan_roads_with(
-        &features,
+    let plan = naves_export::generate::plan_roads_as_built(
+        &read,
+        project,
         &catalog,
         &base,
-        &streams,
         lakes,
         &frame,
         stages,
@@ -9349,16 +9337,14 @@ fn corridor_runs(
     report: Option<&naves_export::corridor_stage::CorridorReport>,
     graph: &naves_core::roadnet::RoadGraph,
     rails: &naves_core::roadnet::Rails,
-    ways: &naves_core::osm::OsmWays,
-    frame: &MapGeo,
+    bridge_water: &[naves_core::features::WaterLine],
     catalog: &PieceCatalog,
-    map_size_m: f64,
 ) {
     use naves_core::corridor::{Kind, crossings};
     let t = Instant::now();
     corridor_report("CORRIDOR", report);
     // the lines of two kinds that cross, on the members the graph and the OpenStreetMap lines give
-    let water = naves_core::features::bridge_water_lines(ways, frame, map_size_m);
+    let water = bridge_water.to_vec();
     let members =
         naves_export::corridor_stage::members(graph, rails, &water, catalog, &|_| 1, false);
     let bucket = |a: Kind, b: Kind| -> Option<usize> {

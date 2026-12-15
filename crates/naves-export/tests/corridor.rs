@@ -518,3 +518,61 @@ fn overrides_on_a_moved_stretch_warn_once() {
         said[0]
     );
 }
+
+#[test]
+fn the_placement_as_built_runs_the_corridor_step_the_build_runs() {
+    let (_dir, env, proj) = setup();
+    let p = corridor_project(&proj);
+    let tools = env.tools();
+    let out = generate_with(&proj, &p, &tools, on(), &quiet).unwrap();
+    let built = out
+        .corridor
+        .as_ref()
+        .expect("the build has a corridor report");
+    assert!(!built.moved.is_empty(), "the fixture's road moves aside");
+    let frame = frame_of(&p);
+    let data = naves_core::osmcopy::project_data(&proj, &p).unwrap();
+    let read =
+        naves_export::generate::read_as_built(&proj, &p, &frame, true, data.as_deref(), &quiet)
+            .unwrap();
+    let catalog = naves_export::catalog_read::road_catalog(&tools, &tools.cache_dir).unwrap();
+    let plan = naves_export::generate::plan_roads_as_built(
+        &read,
+        &p,
+        &catalog,
+        &out.base,
+        &[],
+        &frame,
+        on(),
+        &[],
+        &quiet,
+    )
+    .unwrap();
+    let planned = plan
+        .corridor
+        .as_ref()
+        .expect("the placement has a corridor report");
+    assert_eq!(
+        planned.json(),
+        built.json(),
+        "the placement's corridor step is the build's"
+    );
+    // the plain placement has no rail member: nothing to move
+    let roads_only = naves_export::generate::plan_roads_with(
+        &naves_core::features::road_features(
+            &naves_core::osm::ways_from(data.as_deref().unwrap(), frame.window(100.0).unwrap()),
+            &frame,
+            p.map_size_m(),
+        ),
+        &catalog,
+        &out.base,
+        &[],
+        &[],
+        &frame,
+        on(),
+        &[],
+        &quiet,
+    )
+    .unwrap();
+    assert!(roads_only.corridor.is_none());
+}

@@ -771,6 +771,99 @@ fn read_features(
     })
 }
 
+/// What the build reads of the project for its road stages: the roads and the railways as features with the hand-made edits
+/// applied, the streams and the water under bridges. For tools that measure the build's placement ([`plan_roads_as_built`])
+/// with the build's own inputs.
+pub struct BuildRead {
+    read: Read,
+}
+
+impl BuildRead {
+    /// The features of the build: roads, and with the rail stage on the railways.
+    #[must_use]
+    pub fn features(&self) -> &[Feature] {
+        &self.read.features
+    }
+
+    /// The features, to change before a placement (a measurement that switches a feature kind off).
+    pub fn features_mut(&mut self) -> &mut Vec<Feature> {
+        &mut self.read.features
+    }
+
+    /// The streams, rivers and canals in map metres: what road planning crosses only as often as the drawn line does.
+    #[must_use]
+    pub fn water(&self) -> &[Vec<(f64, f64)>] {
+        &self.read.water
+    }
+
+    /// The water under bridges and dips ([`bridge_water_lines`]).
+    #[must_use]
+    pub fn bridge_water(&self) -> &[WaterLine] {
+        &self.read.bridge_water
+    }
+}
+
+/// Reads the project like the build does (`edits/ways.toml` applied; the railways only with `rail`), for
+/// [`plan_roads_as_built`].
+///
+/// # Errors
+/// [`BuildError`] as the build's own read: a damaged edits file, a projection that cannot be made.
+pub fn read_as_built(
+    project_dir: &Path,
+    project: &Project,
+    frame: &MapGeo,
+    rail: bool,
+    data: Option<&OsmData>,
+    progress: &dyn Fn(&str),
+) -> Result<BuildRead, BuildError> {
+    read_features(project, project_dir, frame, rail, None, data, progress)
+        .map(|read| BuildRead { read })
+}
+
+/// [`plan_roads_with`] with exactly the inputs the build gives its placement: the water under bridges, the railways and
+/// their options (`[rail] max_grade` of `project`), so that the corridor step runs and the track is placed with the roads.
+///
+/// # Errors
+/// As [`plan_roads`].
+#[expect(clippy::too_many_arguments, reason = "one input per source and switch")]
+pub fn plan_roads_as_built(
+    read: &BuildRead,
+    project: &Project,
+    catalog: &PieceCatalog,
+    base: &Heightmap,
+    lakes: &[LandPolygon],
+    frame: &MapGeo,
+    stages: Stages,
+    lots: &[LotArea],
+    progress: &dyn Fn(&str),
+) -> Result<RoadPlan, BuildError> {
+    let read = &read.read;
+    let bridge_water: Vec<Vec<(f64, f64)>> = read
+        .bridge_water
+        .iter()
+        .map(|line| line.points.clone())
+        .collect();
+    plan_roads_from(
+        &read.features,
+        catalog,
+        base,
+        &read.water,
+        &bridge_water,
+        &read.bridge_water,
+        lakes,
+        frame,
+        stages,
+        lots,
+        stages.rail.then_some(RailOptions {
+            industrial: &read.rail_industrial,
+            max_grade: project.rail.max_grade,
+            nodes: &read.rail_nodes,
+            platforms: &read.rail_platforms,
+        }),
+        progress,
+    )
+}
+
 /// The ways that `edits` add or modify, as they are in `ways`, none of whose nodes lies on the map (a node that
 /// cannot be projected does not), each with the `(lat, lon)` of its first node.
 fn ways_outside(
