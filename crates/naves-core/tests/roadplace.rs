@@ -1452,6 +1452,123 @@ fn a_covered_end_is_not_reported() {
     }
 }
 
+/// The nodes and points of a road that leaves `crossing` heading `deg` degrees clockwise from north and, going
+/// back from there, turns with `radius` metres (negative: the other way) over `span` metres: the crossing first,
+/// then `first`, `first + 1`, ... A curved approach is what makes the last pieces of a part miss the cut they are
+/// fitted to, which is what the depth search is there for. A test that wants the road to end at the crossing
+/// reverses the points and gives the last node the crossing's id.
+fn curved_from(
+    crossing: (f64, f64),
+    deg: f64,
+    radius: f64,
+    span: f64,
+    first: i64,
+) -> (Vec<i64>, Vec<(f64, f64)>) {
+    let h0 = deg.to_radians();
+    let steps = 12_i32;
+    let step = span / f64::from(steps);
+    let mut points = vec![crossing];
+    let mut p = crossing;
+    for i in 1..=steps {
+        let s = f64::from(i) * step;
+        // the heading at the middle of the step, and the step back along the road: away from the crossing
+        let h = h0 + (s - step / 2.0) / radius;
+        p = (p.0 - step * h.sin(), p.1 - step * h.cos());
+        points.push(p);
+    }
+    let nodes: Vec<i64> = (0..).take(points.len()).map(|i| first + i).collect();
+    (nodes, points)
+}
+
+/// A road along y = 500 that bends at its middle node, which is `crossing_id`, by `bend` degrees (negative: the
+/// second leg turns towards the north) and runs on for 400 m from there.
+fn bending_top(bend: f64, crossing_id: i64) -> Vec<Feature> {
+    let b = bend.to_radians();
+    vec![feature(
+        1,
+        Family::Asf3,
+        &[1, crossing_id, 3],
+        &[
+            (100.0, 500.0),
+            (500.0, 500.0),
+            (500.0 + 400.0 * b.cos(), 500.0 - 400.0 * b.sin()),
+        ],
+    )]
+}
+
+#[test]
+fn an_end_that_arrives_on_a_curve_is_cut_where_it_hides() {
+    // a Mud track (half 2.5) arrives on a 28 m curve and ends under an Asf3 road (half 3.5) at 31 degrees. Its last
+    // pieces are arcs, so the free fit lands 1.3 m short of the cut the depth asked for, and the depths the search
+    // used to try left the end showing by 0.76 m. The depth is searched on the line and the fit is closed onto the
+    // cut: 0.015 m, which is within SHOWS_TOLERATED_M, so nothing is reported.
+    let (mut nodes, mut points) = curved_from((500.0, 500.0), 55.0, 28.0, 30.0, 2);
+    points.reverse();
+    if let Some(node) = nodes.last_mut() {
+        *node = 30;
+    }
+    let mut features = bending_top(0.0, 30);
+    features.push(feature(2, Family::Mud, &nodes, &points));
+    let net = place(&features);
+    assert_eq!(net.overlays.len(), 1);
+    assert!(net.ends_showing.is_empty(), "{:?}", net.ends_showing);
+}
+
+#[test]
+fn an_end_that_no_depth_hides_shows_less_than_the_coarse_search_left() {
+    // a Grav road (half 3.0) arrives on a 35 m curve and ends under an Asf3 road at 23 degrees: the corner spread
+    // (2.76 m) is wider than the limit (2.5 m), so no depth hides it. The depths the search used to try left it
+    // showing by 1.64 m; the searched depth and the fits around it leave 0.29 m, and the end is still reported.
+    let (mut nodes, mut points) = curved_from((500.0, 500.0), 62.0, 35.0, 45.0, 2);
+    points.reverse();
+    if let Some(node) = nodes.last_mut() {
+        *node = 30;
+    }
+    let mut features = bending_top(0.0, 30);
+    features.push(feature(2, Family::Grav, &nodes, &points));
+    let net = place(&features);
+    assert_eq!(net.overlays.len(), 1);
+    let [e] = net.ends_showing.as_slice() else {
+        panic!("{:?}", net.ends_showing)
+    };
+    assert!((e.shows_m - 0.29).abs() < 0.05, "{e:?}");
+}
+
+#[test]
+fn a_start_on_a_curve_under_a_bending_road_is_cut_where_it_hides() {
+    // the same on the other side of the crossing: the part starts under the road, at node 2, and the road above
+    // bends by 30 degrees there. A Grav road meets the bend's second leg at 19 degrees, and its corners spread 2.76 m
+    // against a limit of 2.5 m. The depths the search used to try stopped where it still showed by 0.18 m; the depth
+    // searched on the line, in steps of 0.1 m, hides it (0.08 m, within SHOWS_TOLERATED_M).
+    let (mut nodes, points) = curved_from((500.0, 500.0), 70.0, 60.0, 30.0, 3);
+    if let Some(node) = nodes.first_mut() {
+        *node = 2;
+    }
+    let mut features = bending_top(30.0, 2);
+    features.push(feature(2, Family::Grav, &nodes, &points));
+    let net = place(&features);
+    assert_eq!(net.overlays.len(), 1);
+    assert!(net.ends_showing.is_empty(), "{:?}", net.ends_showing);
+}
+
+#[test]
+fn a_start_that_no_depth_hides_shows_less_than_the_coarse_search_left() {
+    // the same crossing with a 22 m curve: the corner spread of the Grav road is too wide for any depth. The depths
+    // the search used to try left it showing by 0.34 m; the searched one by 0.27 m, and it is still reported.
+    let (mut nodes, points) = curved_from((500.0, 500.0), 75.0, 22.0, 30.0, 3);
+    if let Some(node) = nodes.first_mut() {
+        *node = 2;
+    }
+    let mut features = bending_top(30.0, 2);
+    features.push(feature(2, Family::Grav, &nodes, &points));
+    let net = place(&features);
+    assert_eq!(net.overlays.len(), 1);
+    let [e] = net.ends_showing.as_slice() else {
+        panic!("{:?}", net.ends_showing)
+    };
+    assert!((e.shows_m - 0.27).abs() < 0.06, "{e:?}");
+}
+
 /// A Grav road along y = 500 crossed by a Mud road along x = 500. `mud_first` gives the Mud road the lower
 /// way id, so that it is the one the crossing makes a through road.
 fn grav_mud_cross(mud_first: bool) -> Vec<Feature> {

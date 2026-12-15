@@ -399,16 +399,17 @@ either side.
 
 **`overlay_end_shows`: "The end of road ... shows 0.8 m beyond the edge of the road it ends under: they meet at 20 degrees"**
 Where two roads meet without a junction piece, the road that stops ends under the other one, with both corners of its
-square end at least 1 m inside the other road's edge. The build tries several depths for the end and places it where
+square end at least 1 m inside the other road's edge. The build searches the depth of the end and places it where
 it shows least; when that is not zero, one corner shows beside the other road by the distance in the message, and
 the message gives the angle at which the two roads meet. The road is placed anyway and can be driven. There are three
 causes, and the angle is only the first:
 - The roads meet at a flat angle and the other road is not much wider, so that no place hides both corners.
 - The road is fitted at its other end to a junction piece. A start of such a part is not moved to another depth,
   because that would move its pieces off the piece's port, so it keeps the default depth and can show at any angle.
-- The road arrives at the crossing: its last piece cannot be placed to the metre. The depths are tried in steps of
-  0.5 m and the search stops after three tries in a row without improvement, so some ends that a finer search
-  could hide are reported instead.
+- The road arrives at the crossing: its last piece cannot be placed to the metre. The depths are searched on the
+  road's own line in steps of 0.1 m and the part is fitted at the best of them and at the depths within 3 m of it in
+  steps of 0.25 m, each fit also closed onto the cut, and the fitted end that shows least wins; an end that still
+  shows is one that no fit of the road's pieces hides.
 
 To fix it, make the side road arrive more nearly square where the angle is flat: the clean-up's square joins do that
 where the main road is straight there; otherwise move the node in the data (OpenStreetMap). Or accept it. The
