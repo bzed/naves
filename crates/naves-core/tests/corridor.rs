@@ -2156,3 +2156,99 @@ fn a_short_arm_between_a_fixed_node_and_a_free_one_fixes_the_free_node() {
         "the link bent"
     );
 }
+
+/// The tightest bend of an open line, in metres, over its vertices.
+fn tightest_vertex(line: &[(f64, f64)]) -> f64 {
+    line.windows(3)
+        .map(|w| match w {
+            [a, b, c] => naves_core::smooth::radius_at(*a, *b, *c),
+            _ => f64::INFINITY,
+        })
+        .fold(f64::INFINITY, f64::min)
+}
+
+#[test]
+fn a_t_junction_s_side_road_bends_no_tighter_than_its_arc_past_the_stretch() {
+    for angle in [20.0, 45.0, 60.0, 70.0, 80.0, 85.0, 89.0] {
+        let (members, junction) = t_at(angle);
+        let s = solve(&members, &[], None, Params::FIRST).unwrap();
+        assert!(
+            s.nodes.contains_key(&junction),
+            "at {angle} the junction stays"
+        );
+        let side = &s.lines[3];
+        let radius = tightest_vertex(side);
+        let drawn = tightest_vertex(&members[3].line);
+        // the rows are linearised and the line is simplified to 5 cm: a vertex may come out a few per cent, here up to ten, under the arc
+        assert!(
+            radius >= 0.9 * members[3].min_radius_m.min(drawn),
+            "at {angle} degrees the side road bends at a radius of {radius:.2} m: {side:?}"
+        );
+    }
+}
+
+#[test]
+fn a_pinned_end_beside_the_track_buys_no_bulge_and_the_shortfall_is_reported() {
+    // a road 3 m from the track with only its last two metres held: it moves off the track as far as the room needs and no
+    // further, and the room the pin takes is reported in `left` instead of being bought with a hump
+    let mut road = Member::road("road", across(50.0, 350.0, 3.0), NONE, 6.0, 12.0);
+    road.holds.push(Hold {
+        from_m: 298.0,
+        to_m: 300.0,
+        cause: Cause::Bridge,
+        by: "bridge".to_owned(),
+    });
+    let members = vec![rail(), road];
+    let s = solve(&members, &[], None, Params::FIRST).unwrap();
+    let highest = s.lines[1].iter().map(|p| p.1).fold(f64::MIN, f64::max);
+    assert!(highest < 10.0, "the road rose to {highest:.1} m");
+    assert!(!s.left.is_empty(), "the room the pin takes is not reported");
+}
+
+#[test]
+fn a_node_thirty_metres_from_a_held_one_goes_no_further_than_the_room_needs() {
+    let held_node = 91;
+    let free_node = 92;
+    let mut bridge = Member::road(
+        "bridge",
+        vec![(40.0, 3.0), (100.0, 3.0)],
+        [NO_NODE, held_node],
+        6.0,
+        12.0,
+    );
+    bridge.holds.push(Hold {
+        from_m: 50.0,
+        to_m: 60.0,
+        cause: Cause::Bridge,
+        by: "bridge".to_owned(),
+    });
+    let members = vec![
+        rail(),
+        bridge,
+        Member::road(
+            "arm",
+            vec![(100.0, 3.0), (130.0, 3.0)],
+            [held_node, free_node],
+            6.0,
+            12.0,
+        ),
+        Member::road(
+            "east",
+            vec![(130.0, 3.0), (250.0, 3.0)],
+            [free_node, NO_NODE],
+            6.0,
+            12.0,
+        ),
+    ];
+    let s = solve(&members, &[], None, Params::FIRST).unwrap();
+    if let Some(node) = s.nodes.get(&free_node) {
+        assert!(node.1 < 12.0, "the junction went to {node:?}");
+    }
+    let highest = s
+        .lines
+        .iter()
+        .flatten()
+        .map(|p| p.1)
+        .fold(f64::MIN, f64::max);
+    assert!(highest < 12.0, "a line rose to {highest:.1} m");
+}

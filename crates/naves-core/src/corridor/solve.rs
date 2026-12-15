@@ -40,6 +40,11 @@
 //! sample that moves with the node the arm goes on with offsets of its own, joined to it by a smoothness term
 //! ([`JOINT_COST`]) on the change of the offset there.
 //!
+//! The slide of a node along a leaning arm is taken whole by the stretch and falls off linearly over the free samples after it
+//! (`Slide`): they are respaced, not overrun, so the transition from the stretch to the free part is a curve the bend rows see.
+//! A room row asks no more than the samples it names can give next to a sample that does not move (`δ² / 2R` at `δ` metres
+//! from it): what is left stays as slack and is reported, and no bulge is bought with it.
+//!
 //! In [`Solution::lines`] a stretch that moves with its node is the drawn line plus `d`. A node that slides along its arm makes
 //! the arm longer or shorter: the free samples the slide carried into the stretch or past it go, and the line ends exactly at
 //! the node's new position. All the arms of a node that was posed end at one point — its new position, or where it stood when
@@ -230,10 +235,14 @@ pub fn solve(
         }
     }
     let rigid = rigid_ids(&rigid_node, &nodes);
+    let slides = slides_of(&walks, &free, &rigid_node, &nodes);
     let moves = Moves {
         walks: &walks,
         unknown: &unknown,
         rigid: &rigid,
+        slides: &slides,
+        members,
+        free: &free,
     };
     let mut rooms: Vec<Requirement> = Vec::new();
     // the sample of each member that already has the row of its metre towards each partner: a pair is covered once, whichever
@@ -644,6 +653,19 @@ struct Moves<'a> {
     unknown: &'a [Vec<Option<usize>>],
     /// The unknowns `(dx, dy)` of the node each sample moves with, where it moves with one.
     rigid: &'a [Vec<Option<(usize, usize)>>],
+    /// The share of a node's slide along its arm that each free sample after the stretch takes, so that the arm is respaced
+    /// and not overrun.
+    slides: &'a [Vec<Vec<Slide>>],
+    members: &'a [Member],
+    free: &'a [Vec<bool>],
+}
+
+/// The share `weight` of the displacement of a node along the arm that a free sample moves by, along the arm.
+#[derive(Debug, Clone, Copy)]
+struct Slide {
+    weight: f64,
+    node: i64,
+    ids: (usize, usize),
 }
 
 impl Moves<'_> {
@@ -662,7 +684,55 @@ impl Moves<'_> {
             .and_then(|walk| walk.normal.get(sample))
             .copied()
             .unwrap_or((0.0, 0.0));
-        vec![(id, scale * (vec.0 * normal.0 + vec.1 * normal.1))]
+        let mut out = vec![(id, scale * (vec.0 * normal.0 + vec.1 * normal.1))];
+        // the sample's share of the slide: `w (t · d) t`, read as `vec · move`
+        let tangent = (normal.1, -normal.0);
+        let read = vec.0 * tangent.0 + vec.1 * tangent.1;
+        for slide in self.slides_at(member, sample) {
+            out.push((slide.ids.0, scale * slide.weight * read * tangent.0));
+            out.push((slide.ids.1, scale * slide.weight * read * tangent.1));
+        }
+        out
+    }
+
+    /// How far sample `sample` of `member` can get from where it stands, in metres, given the samples next to it that do not
+    /// move: a line that leaves a fixed sample bends away from it no faster than its tightest bend allows, `δ² / 2R` at `δ`
+    /// metres along it, and never past its own limit. Unbounded for a sample that moves with a node.
+    fn reach_m(&self, member: usize, sample: usize) -> f64 {
+        if self.rigid_at(member, sample).is_some() {
+            return f64::INFINITY;
+        }
+        let (Some(walk), Some(may), Some(m)) = (
+            self.walks.get(member),
+            self.free.get(member),
+            self.members.get(member),
+        ) else {
+            return 0.0;
+        };
+        let limit = length_m(m.max_move_m);
+        let Some(&here) = walk.along_m.get(sample) else {
+            return 0.0;
+        };
+        let pinned = walk
+            .along_m
+            .iter()
+            .zip(may)
+            .filter(|(_, free)| !**free)
+            .map(|(along, _)| (along - here).abs())
+            .fold(f64::INFINITY, f64::min);
+        let radius = length_m(m.min_radius_m);
+        if radius <= 0.0 || !pinned.is_finite() {
+            return limit;
+        }
+        limit.min(pinned * pinned / (2.0 * radius))
+    }
+
+    /// The slides sample `sample` of `member` takes.
+    fn slides_at(&self, member: usize, sample: usize) -> &[Slide] {
+        self.slides
+            .get(member)
+            .and_then(|row| row.get(sample))
+            .map_or(&[], Vec::as_slice)
     }
 
     /// The displacement unknowns of the node sample `sample` of `member` moves with.
@@ -673,6 +743,92 @@ impl Moves<'_> {
             .copied()
             .flatten()
     }
+}
+
+/// The slide of every free sample after a stretch that moves with a node: the node's displacement along the arm, which the
+/// stretch takes whole, falls off linearly over the free samples after it to nothing at the first sample that does not move
+/// freely (a fixed sample, the stretch of another node, the end of the member). A slide along a straight arm changes no
+/// geometry, so the arm is respaced — the free samples keep their distance from the stretch — and is not overrun by it, which
+/// would leave a jump the bend rows never saw.
+fn slides_of(
+    walks: &[Walked],
+    free: &[Vec<bool>],
+    rigid_node: &[Vec<Option<i64>>],
+    nodes: &BTreeMap<i64, Node>,
+) -> Vec<Vec<Vec<Slide>>> {
+    let mut out: Vec<Vec<Vec<Slide>>> = walks
+        .iter()
+        .map(|walk| vec![Vec::new(); walk.at.len()])
+        .collect();
+    for node_id in nodes.keys() {
+        let Some(node) = nodes.get(node_id) else {
+            continue;
+        };
+        let Some(ids) = node.moved else {
+            continue;
+        };
+        for &(index, end) in &node.arms {
+            let (Some(walk), Some(may), Some(stiff)) =
+                (walks.get(index), free.get(index), rigid_node.get(index))
+            else {
+                continue;
+            };
+            let last = walk.at.len().saturating_sub(1);
+            let first = end_sample(walk, end);
+            let towards = |k: usize| {
+                if end == 0 {
+                    k.checked_add(1)
+                } else {
+                    k.checked_sub(1)
+                }
+            };
+            // the last sample of the stretch, then the free ones after it
+            let mut stretch = first;
+            while let Some(next) = towards(stretch)
+                && next <= last
+                && stiff.get(next).copied().flatten() == Some(*node_id)
+            {
+                stretch = next;
+            }
+            if stiff.get(stretch).copied().flatten() != Some(*node_id) {
+                continue;
+            }
+            let mut stop = stretch;
+            while let Some(next) = towards(stop)
+                && next <= last
+            {
+                stop = next;
+                let loose = may.get(next).copied().unwrap_or(false)
+                    && stiff.get(next).copied().flatten().is_none();
+                if !loose || next == 0 || next == last {
+                    break;
+                }
+            }
+            let (Some(&from), Some(&to)) = (walk.along_m.get(stretch), walk.along_m.get(stop))
+            else {
+                continue;
+            };
+            let span = (to - from).abs();
+            if span <= 0.0 {
+                continue;
+            }
+            let (lo, hi) = (stretch.min(stop), stretch.max(stop));
+            for k in lo + 1..hi {
+                let Some(&along) = walk.along_m.get(k) else {
+                    continue;
+                };
+                let weight = (to - along).abs() / span;
+                if let Some(slot) = out.get_mut(index).and_then(|row| row.get_mut(k)) {
+                    slot.push(Slide {
+                        weight,
+                        node: *node_id,
+                        ids,
+                    });
+                }
+            }
+        }
+    }
+    out
 }
 
 /// The terms of `terms` with the coefficients of one unknown added up, and those that come to nothing left out.
@@ -1079,6 +1235,10 @@ struct Requirement {
     /// The length of line the row's sample stands for, in metres: what its slack costs, so that the cost of giving up room is
     /// per metre of line and not per row.
     share_m: f64,
+    /// The most the offsets the row names can add to its left side, in metres, where the samples that carry it stand next to
+    /// samples that do not move: a row asks no more than that, and what is left is its slack, reported and not bought with a
+    /// bulge. `None` where some sample of it is free to go any way.
+    pin_reach: Option<f64>,
     /// The furthest the row's slack may reach, in metres, where the row is not allowed to get worse than it was before the
     /// solve; `None` for a row between two members, which may give up its room (up to `need`).
     cap: Option<f64>,
@@ -1212,11 +1372,32 @@ fn room_from(
     if terms.is_empty() {
         return None;
     }
+    let mut reach = 0.0_f64;
+    let mut sides = vec![(from_member, from_sample, 1.0)];
+    sides.extend([(to_member, low, 1.0 - blend), (to_member, high, blend)]);
+    for (member, sample, weight) in sides {
+        if weight <= 0.0 {
+            continue;
+        }
+        let normal = moves
+            .walks
+            .get(member)
+            .and_then(|walk| walk.normal.get(sample))
+            .copied()
+            .unwrap_or((0.0, 0.0));
+        let coefficient = weight * (towards.0 * normal.0 + towards.1 * normal.1).abs();
+        reach += if coefficient > 0.0 {
+            coefficient * moves.reach_m(member, sample)
+        } else {
+            0.0
+        };
+    }
     Some(Requirement {
         terms,
         distance,
         need,
         share_m: share_m(walk_a, from_sample),
+        pin_reach: reach.is_finite().then_some(reach),
         cap: None,
     })
 }
@@ -1340,6 +1521,7 @@ fn obstacle_rooms(
                     distance,
                     need,
                     share_m: share_m(walk, k),
+                    pin_reach: None,
                     // an obstacle never moves (spec 4.3), so no move of a member may make its shortfall deeper than it is
                     // already: the row may give up the room it stands short of today and not a centimetre more. The cap is
                     // not held to the room itself — a sample inside the water, or one within ROOM_SLACK_M of the outline,
@@ -1362,9 +1544,11 @@ fn push_room_row(problem: &mut Problem, slack: usize, room: &Requirement) {
     }
     let mut terms = room.terms.clone();
     terms.push((slack, 1.0));
+    // a row asks no more than the offsets it names can give: what a fixed sample next to them takes stays as slack
+    let wanted = room.need + ROOM_SLACK_M - room.distance;
     problem.rows.push(Row {
         terms,
-        lo: room.need + ROOM_SLACK_M - room.distance,
+        lo: room.pin_reach.map_or(wanted, |reach| wanted.min(reach)),
         hi: f64::INFINITY,
     });
     // the slack is bounded by the room itself: what keeps a member on its side, and no crossing appears or disappears. A row
@@ -1690,11 +1874,18 @@ fn finish(
                 };
                 let value = x.get(*id).copied().unwrap_or(0.0);
                 // a sample that may not move is exactly zero, whatever the solver's tolerance left there
-                if *here && value.is_finite() {
-                    (value * normal.0, value * normal.1)
-                } else {
-                    (0.0, 0.0)
+                if !(*here && value.is_finite()) {
+                    return (0.0, 0.0);
                 }
+                let tangent = (normal.1, -normal.0);
+                moves.slides_at(index, k).iter().fold(
+                    (value * normal.0, value * normal.1),
+                    |sum, slide| {
+                        let d = shift_of.get(&slide.node).copied().unwrap_or((0.0, 0.0));
+                        let along = slide.weight * (d.0 * tangent.0 + d.1 * tangent.1);
+                        (sum.0 + along * tangent.0, sum.1 + along * tangent.1)
+                    },
+                )
             })
             .collect();
         let furthest = shift
