@@ -1023,8 +1023,9 @@ fn platform_extras(members: &mut [Member], platforms: &[PlatformLine]) {
 /// go with its node) and that no node of the solution has already placed follows. `drawn` holds the lines as they were before
 /// the solve, by index; `moved_lines` the moved lines by the members' ids; `nodes` the nodes the solve placed.
 ///
-/// The target is the place the end lies under on the *moved* line, so an end whose own road the solve moved a little is put
-/// back under the road as well: the shift is the rest of the way from where the end stands now.
+/// The target is the place on the *moved* line nearest to the end, so an end whose own road the solve moved a little is put
+/// back under the road as well: the shift is the rest of the way from where the end stands now. (The same distance along the
+/// moved line would put the end somewhere else where the moved road became longer or shorter than the drawn one.)
 fn follow_moved_ends(
     members: &[Member],
     drawn: &[Vec<Pt>],
@@ -1032,6 +1033,15 @@ fn follow_moved_ends(
     nodes: &BTreeMap<i64, Pt>,
 ) -> Vec<(usize, Vec<Pt>)> {
     let mut out: Vec<(usize, Vec<Pt>)> = Vec::new();
+    // how many members end at each node: a far end that is a junction (a node another member ends at) is not free to move
+    let mut degree: BTreeMap<i64, usize> = BTreeMap::new();
+    for node in members
+        .iter()
+        .flat_map(|member| member.nodes)
+        .filter(|node| *node != NO_NODE)
+    {
+        *degree.entry(node).or_default() += 1;
+    }
     for (i, member) in members.iter().enumerate() {
         if member.kind != Kind::Road {
             continue;
@@ -1070,7 +1080,18 @@ fn follow_moved_ends(
             }
             // a line no longer than the taper it would need has nowhere for the shift to fall off: spreading it out would
             // stretch the line over its whole length (and, where the end moves further than the line is long, turn it round),
-            // so the whole line goes with the road, its direction and its length as drawn (R4)
+            // so the whole line goes with the road, its direction and its length as drawn (R4) — but only where its far end is
+            // free: a far end that is a junction would be torn off the arms that stay, so the end is not followed and the run
+            // stays reported
+            let far = member
+                .nodes
+                .get(usize::from(at_start))
+                .copied()
+                .unwrap_or(NO_NODE);
+            let free = far == NO_NODE || degree.get(&far).copied().unwrap_or(0) <= 1;
+            if length <= taper && !free {
+                continue;
+            }
             let line = if length <= taper {
                 member
                     .line
@@ -1162,8 +1183,8 @@ fn furthest_of(was: &[Pt], now: &[Pt]) -> f64 {
         .fold(0.0, f64::max)
 }
 
-/// Where the end `end` has to stand to stay inside a road's surface that the step moved: the place along that road's moved line
-/// that `end` lies under it at, `None` where the end is not inside a road's surface or lies at one that shares a node with it.
+/// Where the end `end` has to stand to stay inside a road's surface that the step moved: the place on that road's moved line
+/// nearest to `end`, `None` where the end is not inside a road's surface or lies at one that shares a node with it.
 fn under_moved(
     nodes: &[i64; 2],
     end: Pt,
@@ -1189,8 +1210,7 @@ fn under_moved(
         if gap > other.half_m - OVERLAY_INSIDE_M {
             continue;
         }
-        let along = along_line(was, end);
-        return Some(point_along(now, along));
+        return Some(point_along(now, along_line(now, end)));
     }
     None
 }
@@ -2087,5 +2107,18 @@ mod tests {
             road_lines_of(&built, &moved),
             vec![vec![(0.0, 3.0), (10.0, 3.0)], vec![(0.0, 5.0), (10.0, 5.0)]]
         );
+    }
+
+    #[test]
+    fn a_short_road_between_two_junctions_is_not_shifted_as_a_whole() {
+        // the same 6 m link as the stub above, but its far end is a node a third road ends at too: shifting the whole link
+        // would tear it off that junction, so it stays where it is drawn and the run it lies in stays reported
+        let link = Member::road("link", vec![(0.0, 0.0), (0.0, 6.0)], [8, 7], 6.0, 100.0);
+        let arm = Member::road("arm", vec![(0.0, -40.0), (0.0, 0.0)], [8, 9], 6.0, 100.0);
+        let road = Member::road("road", vec![(-50.0, 6.0), (50.0, 6.0)], [1, 2], 6.0, 100.0);
+        let drawn = vec![link.line.clone(), arm.line.clone(), road.line.clone()];
+        let moved = BTreeMap::from([("road".to_owned(), vec![(-50.0, 18.0), (50.0, 18.0)])]);
+        let out = follow_moved_ends(&[link, arm, road], &drawn, &moved, &BTreeMap::new());
+        assert!(out.is_empty(), "{out:?}");
     }
 }

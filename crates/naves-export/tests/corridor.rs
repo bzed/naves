@@ -366,7 +366,7 @@ fn a_road_ending_under_a_moved_road_stays_hidden() {
         .iter()
         .filter(|piece| piece.family == Family::Mud)
         .map(|piece| (drawn(&frame, piece.start), drawn(&frame, piece.end)))
-        .filter(|(a, b)| (a.0 - 230.0).abs() <= 3.0 || (b.0 - 230.0).abs() <= 3.0)
+        .filter(|(a, b)| (a.0 - 230.0).abs() <= 2.0 && (b.0 - 230.0).abs() <= 2.0)
         .collect();
     assert!(!side.is_empty(), "way 53 has no piece near x = 230");
     for (a, b) in &side {
@@ -382,7 +382,7 @@ fn a_road_ending_under_a_moved_road_stays_hidden() {
     }
     let (cap_x, _) = end_cap_of(&with, &frame, "53:");
     assert!(
-        (cap_x - 230.0).abs() <= 3.0,
+        (cap_x - 230.0).abs() <= 1.0,
         "the end cap stands at x = {cap_x:.1}, far off the line of way 53"
     );
     // the followed road is a moved member and is listed as one, and nothing new lacks room to the track
