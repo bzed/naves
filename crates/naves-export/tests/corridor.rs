@@ -29,7 +29,7 @@ use naves_core::project::Project;
 use naves_core::roadfit::FitRules;
 use naves_core::validate::Rule;
 use naves_export::build::build_with;
-use naves_export::corridor_stage::RevertedIn;
+use naves_export::corridor_stage::{Pass2Skip, RevertedIn};
 use naves_export::generate::{Generated, Stages, generate_with};
 
 /// The clearance a track keeps from the edge of a road, in metres (spec 4.2): what the corridor step makes room for.
@@ -1033,7 +1033,7 @@ fn a_move_that_would_change_a_crossing_holds_its_two_members_in_the_second_pass(
     );
     assert_eq!(
         report.crossing_sites.len(),
-        1,
+        2,
         "{:?}",
         report.crossing_sites
     );
@@ -1082,9 +1082,44 @@ fn two_groups_that_each_hold_a_crossing_are_told_nothing_and_both_are_recorded()
     assert!(report.reverted.is_empty(), "{:?}", report.reverted);
     assert_eq!(
         report.crossing_sites.len(),
-        2,
+        4,
         "{:?}",
         report.crossing_sites
     );
     assert!(report.crossing_sites.iter().all(|site| site.held));
+}
+
+#[test]
+fn a_group_whose_crossing_is_not_mended_by_the_rounds_is_given_back_in_the_first_pass() {
+    // with no round to hold the crossing in, the leaning road's move is given back whole: the group keeps the lines it is drawn
+    // on, the build says so once naming the two members, and the second pass is not tried
+    let (_dir, env, proj) = setup();
+    let p = leaning_road_project(&proj);
+    let stages = Stages {
+        crossing_rounds: Some(0),
+        ..on()
+    };
+    let (out, said) = capture_events(|| generate_with(&proj, &p, &env.tools(), stages, &quiet));
+    let out = out.unwrap();
+    let warned = crossing_said(&said);
+    assert_eq!(warned.len(), 1, "{said:?}");
+    assert!(
+        warned[0].contains("the group keeps the lines it is drawn on"),
+        "{said:?}"
+    );
+    let report = out.corridor.as_ref().expect("the corridor step ran");
+    assert!(report.moved.is_empty(), "{:?}", report.moved);
+    assert_eq!(
+        report.reverted.first().map(|reverted| reverted.pass),
+        Some(RevertedIn::First),
+        "{:?}",
+        report.reverted
+    );
+    assert_eq!(
+        report.pass2.first().map(|group| group.skipped),
+        Some(Some(Pass2Skip::Reverted)),
+        "{:?}",
+        report.pass2
+    );
+    assert!(report.crossing_sites.iter().all(|site| !site.held));
 }

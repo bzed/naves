@@ -48,7 +48,7 @@ const NEIGHBOUR_REACH_M: f64 = 20.0;
 const CROSSING_FIND_M: f64 = 2.0 * STEP_M;
 
 /// How near a meeting place has to be to the end of a line to be an end-on contact and no crossing, in metres.
-const END_CONTACT_M: f64 = 0.5;
+pub const END_CONTACT_M: f64 = 0.5;
 
 /// How close the ends of two members must be to meet in the same place, in metres: a centimetre, so that an end that was
 /// snapped onto another (and an OpenStreetMap node that is off by a bit) is still a meet and no measurement.

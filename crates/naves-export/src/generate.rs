@@ -1155,6 +1155,9 @@ pub struct Stages {
     pub lots: bool,
     /// Maximum worker threads for the build (`None`: `NAVES_THREADS`, else half the available cores, at least 1).
     pub threads: Option<usize>,
+    /// How many times the corridor step solves a group again with the members of a changed crossing held before it gives the
+    /// group back (`None`: [`crate::corridor_stage::CROSSING_ROUNDS`]).
+    pub crossing_rounds: Option<usize>,
     /// Keep the fits of this build for the next one (`naves build --no-cache`, `NAVES_CACHE=off`): the memo of the
     /// build stays either way, only the folder is not used.
     pub cache: bool,
@@ -1170,6 +1173,7 @@ impl Stages {
         corridor: naves_core::corridor::CORRIDOR_ENABLED,
         lots: LOTS_ENABLED,
         threads: None,
+        crossing_rounds: None,
         cache: true,
     };
 }
@@ -1519,6 +1523,9 @@ pub fn fitted_graph_switched(
                 skip: &|stretch| stretch.tunnel || trackbed(stretch, features),
                 strict_nodes: &strict,
                 platforms: &platforms,
+                crossing_rounds: stages
+                    .crossing_rounds
+                    .unwrap_or(crate::corridor_stage::CROSSING_ROUNDS),
             };
             let (moved, moved_rails, report, carry) = crate::corridor_stage::run(
                 &built,

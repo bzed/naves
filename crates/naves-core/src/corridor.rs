@@ -25,7 +25,7 @@ mod solve;
 use serde::{Deserialize, Serialize};
 
 pub use crate::railclear::STEP_M;
-pub use measure::{Ground, Run, conflicts, crossings, neighbours};
+pub use measure::{END_CONTACT_M, Ground, Run, conflicts, crossings, neighbours};
 pub use solve::{CorridorError, Params, ROOM_SLACK_M, Solution, TAPER_M, solve};
 
 /// A point of a line, in map metres.

@@ -881,7 +881,8 @@ whole, so that the track keeps its 6 m to the road's edge with the road's own ve
   lines, so a moved junction still gets its piece and a road that ends under another one still ends under it.
 - **A crossing stays one crossing.** The step may neither make nor remove a place where two of the lines cross. Where the
   solve of a group or of a part of the second pass would, the two members of each such crossing are held at the lines they
-  came with and the rest is solved again, up to six times; only a group that still changes a crossing after that keeps the
+  came with for 10 m either side of it (the whole member where a node lies that near, or where that did not mend it) and the
+  rest is solved again, up to six times; only a group that still changes a crossing after that keeps the
   lines it is drawn on (a part of the second pass keeps the lines the first pass left it), and the build says so once, with how
   many moves it gave back and the first of them, naming the two members whose crossing changed and the place. A road end that
   lies within half a metre of another line is a contact, counted as one crossing as long as it stays within half a metre. A level crossing keeps its block and its barriers there; a node that a road and a
