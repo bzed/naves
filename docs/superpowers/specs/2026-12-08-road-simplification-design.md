@@ -94,13 +94,16 @@ These are the invariants. Each is a test (see *Tests*).
    to the line between them.
 5. **Nothing moves far.** No node moves by more than the step's limit; the finding says by how much.
 6. **Fixed things stay fixed.** A bridge or tunnel end, a roundabout that was kept, a held road (`naves:keep=yes`)
-   and a lot are never moved or dropped by these steps.
+   and a lot are never moved or dropped by these steps. One exception (2026-12-18): the bypass step drops a tunnel
+   that is not built anyway (underpasses were opened before the clean-up and a tunnel left in the graph gets no
+   pieces), together with the loop that led to it.
 7. **Nothing is silent.** Every dropped, merged or moved piece is a finding in the report **(maintainer)**, and
    every place that was looked at and left is one too, with the reason.
 
 ### Non-goals
 
-- Thinning the network: a short service road or a spur that does no harm stays ("if it doesn't disturb us and is
+- Thinning the network, with one exception: a loop back to the same road within the limits of step 2b is not a road
+  of its own at this scale. Otherwise a short service road or a spur that does no harm stays ("if it doesn't disturb us and is
   rendered without issues - leave it" **(maintainer)**; "a service road of 20 m stays").
 - Turn lanes. `turn:lanes` and `lanes` are tags on one way; they draw no extra line and the piece set has one width
   per surface. They are not read.
@@ -127,6 +130,7 @@ These are the invariants. Each is a test (see *Tests*).
 | Small roundabout | `collapse_small_rings` (radius under 10 m) | the splitter islands of a kept roundabout (step 2) |
 | Dead ends under 6 m | `drop_stubs` | nothing |
 | Junctions under 6 m apart | `merge_junctions`; refuses a cluster that a longer stretch joins | islands (step 2); junctions 6 to 12.5 m apart, an open point of the clean-up design (step 3) |
+| Loop from a road back to the same road | nothing | step 2b |
 | Junction on a bridge end | `make_approaches` | nothing |
 | Ramp of a levelled crossing | `drop_levelled_ramps` (`link` flag) | slip ways at a level junction (step 2) |
 | Two carriageways of the same rank | nothing: the sidepath step needs a higher road | step 1 |
@@ -191,7 +195,7 @@ No new dependency. The plan's first task per step repeats this check for what it
 
 `generate::fitted_graph_from` stays as it is up to the clean-up. In `netclean::clean_with`:
 
-lot step (0) → **carriageways (1)** → sidepaths → stubs and specks → **islands (2)** → junction merge, **with the
+lot step (0) → **carriageways (1)** → sidepaths → stubs and specks → **islands (2)** → **bypasses (2b)** → junction merge, **with the
 staggered pass (3)** → bridge approaches → **square joins (5)**, called from `fitted_graph_from` right after
 `clean_with` because it needs the catalogue's arc radius.
 
@@ -200,6 +204,8 @@ staggered pass (3)** → bridge approaches → **square joins (5)**, called from
 - Islands come after the lot step (car park loops are gone), after the sidepath step (its connectors make and remove
   faces) and before the junction merge (a collapse leaves close junctions; and the merge no longer meets clusters it
   must refuse).
+- Bypasses come after the islands (a collapse can make a loop of what was a face) and before the junction merge, so
+  that the merge no longer meets the extra arm of the loop's end (site 7's `arms` refusal).
 - Squaring comes last in the clean-up: it needs the final nodes and the bridge approaches.
 
 Each step is `fn(&RoadGraph, …) -> (RoadGraph, reports…)`, deterministic, without panics, on sorted ids, with one
@@ -341,6 +347,52 @@ What is left after the last round is reported as kept (`rounds`).
 
 Finding: `road_island_collapsed` (the dropped stretches, the spine, each moved node with its distance, the island's
 area, the number of arms of the junction that results; at the island's middle).
+
+### Step 2b: bypasses (2026-12-18, issue #63)
+
+Three crossings of issue #63 (Berchtesgaden, map metres (6719, 7789), (5265, 6961), (2439, 6432)) survived steps 0
+to 2. Each is a short way from a road back to the same road with nothing else on it. It has ground inside (free
+radius 0.33 m and 5.47 m, so no island, which needs less than `ISLAND_FREE_M`), it turns away from the road (so no
+sidepath), and at the third site it passes under its own road in a tunnel and is no face at all (tunnels are left
+out of the face walk). Site 7's loop also made the junction pair that the merge refuses (`arms`) and so the 7.9 m
+`road_gap`. Of 30 faces between exactly two junctions on Berchtesgaden, 18 have a longer side of at most 80 m that
+stays within 30 m of the shorter side.
+
+**A bypass** is a chain of stretches `C` from node `A` to node `B` (`A` is not `B`), where
+
+- every node inside the chain has exactly two stretch ends, and `A` and `B` have three or more;
+- `C` is at most `BYPASS_MAX_M` (80 m) long;
+- `A` and `B` lie on one through road (a chain of `roadnet::chains_with`) that does not use `C`, and the part `D` of
+  that road between them is not longer than `C` (the shortest such part if there are several). A way from `A` to
+  `B` that turns from one road into another does not count: then `C` is a side of a block, not a loop;
+- every point of `C`, sampled each metre, is within `BYPASS_REACH_M` (30 m) of the line of `D`;
+- no stretch of `D` is of a lower family than the highest family on `C` (`family_rank`): the better road is never
+  the one dropped.
+
+`C` is dropped whole. Nothing moves, no node is made. A tunnel stretch on `C` goes with it.
+
+**Kept and reported** (`road_bypass_kept`, with the reason), for a chain that passes the length, way and reach
+tests: `fixed_roads` (a bridge, roundabout or held stretch on `C`), `lot_entry` (a node of `C` is a protected lot
+entry), `higher_road` (the rank test), `would_split` (checked with `components`, cannot happen by construction).
+A chain that fails the length, way or reach test is no bypass and gets no finding: there are thousands.
+
+**Order.** Candidates are tried longest first (ties: lowest first stretch id). After each drop the degrees change, so
+the chains are found again; the step ends when a pass drops nothing or after `BYPASS_ROUNDS` (3) passes. Two equal
+ways between `A` and `B`: the first tried goes, then the other has no `D` and stays.
+
+**Invariants.** Reach (the nodes inside `C` had no road leading out), no detour (`D` is not longer), the main road
+does not move, nothing silent. Invariant 6 is amended above for the tunnel.
+
+| name | value | meaning |
+|---|---|---|
+| `BYPASS_MAX_M` | 80.0 | longest chain that is a bypass (site 7: 73 m; site 5: 61 m; site 3: 34 m) |
+| `BYPASS_REACH_M` | 30.0 | furthest a point of the bypass lies from the way that stays (site 7: 28 m) |
+| `BYPASS_ROUNDS` | 3 | passes |
+| `BYPASSES_ENABLED` | false | the switch, on after measurement and a game check |
+
+Findings (information, at the middle of the chain): `road_bypass_dropped`: "Road {ids} ({len} m) leaves {road} and
+comes back to it {d} m further on with nothing else on it: it is not placed". `road_bypass_kept`: "The loop {ids}
+beside {road} was left as it is: {reason}".
 
 ### Step 3: staggered junctions
 
@@ -527,6 +579,14 @@ with one addition for twin bridges (8).
    of its length, the same layer. Berchtesgaden has no case, so it is tested on synthetic ones only.
 9. **When to switch on.** Each step on its own, after its measurement and its game check, in the order 2, 1, 3, 5.
 10. **A user option.** None now; `naves:keep=yes` on a way keeps a place as drawn.
+
+## Open (2026-12-18)
+
+1. **The limits.** 80 m and 30 m are chosen from the three sites. The measurement lists every bypass the step drops
+   on Berchtesgaden (about 16) with a drawing; the maintainer sees the list before the switch goes on.
+2. **Site 5's gravel loop** (92 m, 28 m reach) stays at 80 m. With `BYPASS_MAX_M` = 100 it goes too, and so does a
+   94 m loop of a street at (4899, 6962) around 1253 m².
+3. **Dropping an unbuilt tunnel** with its loop (the amendment to invariant 6).
 
 ## Sources
 
