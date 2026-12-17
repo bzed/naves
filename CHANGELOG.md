@@ -42,7 +42,7 @@ All notable changes to this project are documented here. The format follows
   did for every group and sub-group (`BUILD CORRIDOR pass2 ...`, with the members and unknowns of each); `report.json` is
   unchanged.
   A move that would make or remove a crossing no longer gives a whole group back: the two members of each changed crossing
-  are held at their input lines and the group (or the part of the second pass) is solved again, up to three times, and only a
+  are held at their input lines and the group (or the part of the second pass) is solved again, up to six times, and only a
   crossing that still changes then gives the group back. A road end within half a metre of another line counts as a contact,
   one crossing, for as long as it stays within half a metre of it, so rounding no longer flips the count. `road-analysis` lists
   every changed crossing and what was done about it (`BUILD CORRIDOR CROSSING ...`).

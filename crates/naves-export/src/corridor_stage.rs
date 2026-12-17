@@ -964,7 +964,11 @@ fn summed_m2(left: &[Run]) -> f64 {
 
 /// How many times a solve that would change a crossing is solved again with the members of the changed crossings held at their
 /// input lines, at most; a crossing that is still changed after the last one gives the group back.
-const CROSSING_ROUNDS: usize = 3;
+///
+/// Six, measured on the 2048 map: the first pass settles in the first round, but the largest sub-group of the second pass changes
+/// 26, 6, 4 and 1 crossings in its rounds and is clean at the fifth solve, so three rounds gave back a whole sub-group for one
+/// road end that lost its contact, and six leave room for a longer chain of holds.
+const CROSSING_ROUNDS: usize = 6;
 
 /// The first pass's solve of a group against the crossings of its lines (spec 5.2): the step may neither make nor remove one.
 /// Where the solve would, the two members of each changed crossing are held at their input lines and the group is solved again
