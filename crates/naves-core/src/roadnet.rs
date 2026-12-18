@@ -125,6 +125,14 @@ impl Stretch {
     }
 }
 
+/// The stretch ids that the stretch of a placed object's slot names: a junction's slot is `<id>|<id>`, and a slot may
+/// carry a `/<part>` after an id. What lies before the `/` is the id of a stretch of the graph.
+pub fn slot_stretch_ids(slot_stretch: &str) -> impl Iterator<Item = &str> {
+    slot_stretch
+        .split('|')
+        .map(|id| id.split('/').next().unwrap_or(id))
+}
+
 /// A node where stretches meet.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Crossing {

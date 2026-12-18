@@ -2682,10 +2682,8 @@ fn earthwork_strips(
         !strip.slots.is_empty()
             && strip.slots.iter().all(|&slot| {
                 net.roads.get(slot).is_some_and(|road| {
-                    road.slot
-                        .stretch
-                        .split('|')
-                        .all(|id| off.contains(id.split('/').next().unwrap_or(id)))
+                    naves_core::roadnet::slot_stretch_ids(&road.slot.stretch)
+                        .all(|id| off.contains(id))
                 })
             })
     };
