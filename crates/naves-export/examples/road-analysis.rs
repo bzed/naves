@@ -7,6 +7,8 @@
 //!
 //! `cargo run --release -p naves-export --example road-analysis [terrain_size]`
 //!
+//! `BYPASSES=on|off` overrides the switch of the bypass step (`CLEAN bypass` and `CLEAN bypass_kept` lines).
+//!
 //! `STAGES=off|plan|smooth|plan+smooth` chooses the optional stages of the road graph; the build's own
 //! switches decide when it is not set. With planning on, the stage runs **twice**: once here for its
 //! reports and the node check, and once inside the placement (`plan_roads_with` fits its own graph), so
@@ -76,7 +78,7 @@ use naves_core::limits::{
 use naves_core::lot::{
     LOTS_ENABLED, LotArea, LotKind, LotReport, Outcome, centre, contains, edge_distance,
 };
-use naves_core::netclean::{CleanReport, CutAccess};
+use naves_core::netclean::{CleanReport, CutAccess, Switches};
 use naves_core::osm::ways_from;
 use naves_core::osmcopy::project_data;
 use naves_core::profile::{
@@ -90,7 +92,8 @@ use naves_core::surface::LoadedSources;
 use naves_core::validate::{Rule, bridge_end_steps, check_roads, lot_violations};
 use naves_export::catalog_read::road_catalog;
 use naves_export::generate::{
-    FittedGraph, Placed, Stages, fitted_graph_with, place_once, plan_roads_with,
+    FittedGraph, Placed, Stages, fitted_graph_switched, fitted_graph_with, place_once,
+    plan_roads_with,
 };
 use naves_export::tools::Tools;
 
@@ -208,6 +211,24 @@ fn stages_from_env() -> Stages {
     }
 }
 
+/// The simplification switches: the constants, with `BYPASSES=on|off` overriding the bypass step.
+fn switches_from_env() -> Switches {
+    let bypasses = match std::env::var("BYPASSES").ok().as_deref() {
+        Some("on") => true,
+        Some("off") => false,
+        Some(other) => {
+            eprintln!("BYPASSES must be on or off, not {other:?}");
+            std::process::exit(2);
+        }
+        None => Switches::DEFAULT.bypasses,
+    };
+    println!("SWITCHES bypasses={bypasses}");
+    Switches {
+        bypasses,
+        ..Switches::DEFAULT
+    }
+}
+
 fn main() {
     let t0 = Instant::now();
     let solve = solve_from_env();
@@ -300,8 +321,16 @@ fn main() {
         lots: _,
         lots_time,
         bridges,
-    } = fitted_graph_with(
-        &features, &catalog, &base, stages, &in_water, &streams, &lot_areas,
+    } = fitted_graph_switched(
+        &features,
+        &catalog,
+        &base,
+        stages,
+        &in_water,
+        &streams,
+        &lot_areas,
+        &[],
+        switches_from_env(),
     );
     if lots_on {
         // the lot stage's own work (the assessment, the groups and the surface decision), not the clean-up, the
@@ -689,6 +718,18 @@ fn main() {
             println!(
                 "CLEAN island_kept {:?} at ({:.0}, {:.0}): {}",
                 k.stretches, k.at.0, k.at.1, k.reason
+            );
+        }
+        for d in &clean.bypasses {
+            println!(
+                "CLEAN bypass dropped {:?} road {} length {:.1} m way {:.1} m reach {:.1} m at ({:.0}, {:.0})",
+                d.dropped, d.road, d.length_m, d.way_m, d.reach_m, d.at.0, d.at.1
+            );
+        }
+        for k in &clean.bypasses_kept {
+            println!(
+                "CLEAN bypass_kept {:?} road {} at ({:.0}, {:.0}): {}",
+                k.stretches, k.road, k.at.0, k.at.1, k.reason
             );
         }
         println!("CLEAN specks {}", clean.specks.len());
