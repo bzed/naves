@@ -81,6 +81,9 @@ pub struct Stretch {
     /// Tagged `highway=*_link`: the ramp or slip road of the class it is held as (`motorway_link` is a motorway piece,
     /// not a class of its own). The ramp of a levelled crossing may be dropped (see [`drop_levelled_ramps`]).
     pub link: bool,
+    /// The OpenStreetMap ways the stretch was made of, ascending (two ways are one stretch where they meet at a
+    /// plain joint). Empty where it is not known: read the way from the id then (see [`stretch_ways`]).
+    pub ways: Vec<i64>,
 }
 
 impl Stretch {
@@ -292,6 +295,8 @@ struct Walked {
     points: Vec<(f64, f64)>,
     attrs: Attrs,
     way: i64,
+    /// Every way the segments come from, ascending.
+    ways: Vec<i64>,
     use_sidepath: bool,
     /// Relative to the walked order of `points`.
     oneway: Oneway,
@@ -432,6 +437,7 @@ fn assemble(seq: &VecDeque<(usize, bool)>, segs: &[Seg], ring: bool) -> Walked {
     let mut nodes = Vec::new();
     let mut points = Vec::new();
     let mut way = i64::MAX;
+    let mut ways: Vec<i64> = Vec::new();
     let (mut paved_m, mut unpaved_m) = (0.0, 0.0);
     let attrs = first.map(|x| x.attrs);
     let oneway = seq
@@ -441,6 +447,7 @@ fn assemble(seq: &VecDeque<(usize, bool)>, segs: &[Seg], ring: bool) -> Walked {
     for &(i, forward) in seq {
         let Some(seg) = segs.get(i) else { continue };
         way = way.min(seg.way);
+        ways.push(seg.way);
         let length = polyline_length(&[seg.pa, seg.pb]);
         match seg.paving {
             Some(Paving::Paved) => paved_m += length,
@@ -475,6 +482,11 @@ fn assemble(seq: &VecDeque<(usize, bool)>, segs: &[Seg], ring: bool) -> Walked {
             link: false,
         }),
         way,
+        ways: {
+            ways.sort_unstable();
+            ways.dedup();
+            ways
+        },
         oneway,
         use_sidepath: seq
             .iter()
@@ -540,6 +552,7 @@ fn canonical(mut w: Walked) -> Option<Stretch> {
         plan: w.attrs.plan,
         earthwork: w.attrs.earthwork,
         link: w.attrs.link,
+        ways: w.ways,
     })
 }
 
@@ -2831,6 +2844,7 @@ mod tests {
             plan: false,
             earthwork: true,
             link: false,
+            ways: Vec::new(),
         }
     }
 

@@ -24,7 +24,7 @@ use crate::lot::LotArea;
 use crate::osm::OsmLand;
 use crate::osmkind::{self, ElementRef, Kind};
 use crate::project::Scale;
-use crate::roadnet::{RoadGraph, stretch_ways};
+use crate::roadnet::{RoadGraph, slot_stretch_ids, stretch_ways};
 use crate::roadplace::{PlacedKind, PlacedNetwork};
 use crate::surface::SurfaceClass;
 
@@ -194,6 +194,20 @@ fn segment_distance(at: (f64, f64), a: (f64, f64), b: (f64, f64)) -> f64 {
     (at.0 - a.0 - along * dx).hypot(at.1 - a.1 - along * dy)
 }
 
+/// Adds the segment `from`-`to` to the runs: it goes on the last run when that ends where it starts.
+fn push_segment(runs: &mut Vec<Vec<(f64, f64)>>, from: (f64, f64), to: (f64, f64)) {
+    match runs.last_mut() {
+        Some(run)
+            if run
+                .last()
+                .is_some_and(|&(x, y)| (x - from.0).hypot(y - from.1) <= RUN_JOIN_M) =>
+        {
+            run.push(to);
+        }
+        _ => runs.push(vec![from, to]),
+    }
+}
+
 fn line_distance(line: &[(f64, f64)], at: (f64, f64)) -> f64 {
     match line {
         [only] => (at.0 - only.0).hypot(at.1 - only.1),
@@ -212,6 +226,89 @@ fn family_width(catalog: Option<&PieceCatalog>, family: crate::catalog::Family) 
     catalog
         .and_then(|c| c.pieces(family).first())
         .map_or(family.width_m(), |p| p.width)
+}
+
+type Courses = (BTreeMap<usize, Vec<Vec<(f64, f64)>>>, BTreeMap<usize, f64>);
+
+/// The runs of the centre line as built and the largest half width, per road feature (by index).
+fn built_courses(
+    graph: &RoadGraph,
+    net: &PlacedNetwork,
+    features: &[Feature],
+    catalog: Option<&PieceCatalog>,
+    unplaced: &[&crate::roadnet::Stretch],
+) -> Courses {
+    // the road features by way id (a way that leaves the map and comes back has several parts)
+    let mut by_way: BTreeMap<i64, Vec<usize>> = BTreeMap::new();
+    for (i, f) in features.iter().enumerate() {
+        if matches!(f.kind, FeatureKind::Road { .. }) {
+            by_way.entry(f.way_id).or_default().push(i);
+        }
+    }
+    let by_id: BTreeMap<&str, &crate::roadnet::Stretch> =
+        graph.stretches.iter().map(|s| (s.id.as_str(), s)).collect();
+    // the features that a stretch (or the stretches of a slot) was made of
+    let candidates = |ids: &mut dyn Iterator<Item = &str>| -> Vec<usize> {
+        let mut found: Vec<usize> = Vec::new();
+        for id in ids {
+            let ways = match by_id.get(id) {
+                Some(s) if !s.ways.is_empty() => s.ways.clone(),
+                _ => stretch_ways(id),
+            };
+            for way in ways {
+                found.extend(by_way.get(&way).into_iter().flatten().copied());
+            }
+        }
+        found.sort_unstable();
+        found.dedup();
+        found
+    };
+    let nearest = |of: &[usize], at: (f64, f64)| -> Option<usize> {
+        of.iter().copied().min_by(|&a, &b| {
+            let d = |i: usize| {
+                features
+                    .get(i)
+                    .map_or(f64::INFINITY, |f| line_distance(&f.points, at))
+            };
+            d(a).total_cmp(&d(b))
+        })
+    };
+    let mut built: BTreeMap<usize, Vec<Vec<(f64, f64)>>> = BTreeMap::new();
+    let mut half: BTreeMap<usize, f64> = BTreeMap::new();
+    for road in &net.roads {
+        let (from, to) = ((road.start.x, road.start.y), (road.end.x, road.end.y));
+        let of = candidates(&mut slot_stretch_ids(&road.slot.stretch));
+        // a junction belongs to the way it runs along, not to the side ways that end in it
+        let owner = if road.kind == PlacedKind::Junction {
+            of.iter().copied().min_by(|&a, &b| {
+                let d = |i: usize| {
+                    features.get(i).map_or(f64::INFINITY, |f| {
+                        line_distance(&f.points, from) + line_distance(&f.points, to)
+                    })
+                };
+                d(a).total_cmp(&d(b))
+            })
+        } else {
+            nearest(&of, (from.0.midpoint(to.0), from.1.midpoint(to.1)))
+        };
+        let Some(i) = owner else { continue };
+        push_segment(built.entry(i).or_default(), from, to);
+        let h = half.entry(i).or_insert(0.0);
+        *h = h.max(road.width / 2.0);
+    }
+    for stretch in unplaced {
+        let of = candidates(&mut std::iter::once(stretch.id.as_str()));
+        for w in stretch.points.windows(2) {
+            let [a, b] = w else { continue };
+            let Some(i) = nearest(&of, (a.0.midpoint(b.0), a.1.midpoint(b.1))) else {
+                continue;
+            };
+            push_segment(built.entry(i).or_default(), *a, *b);
+            let h = half.entry(i).or_insert(0.0);
+            *h = h.max(family_width(catalog, stretch.family) / 2.0);
+        }
+    }
+    (built, half)
 }
 
 /// The roads and paths as built: a strip under every placed piece, junction and cap, the line of a stretch that got
@@ -260,56 +357,7 @@ pub fn road_surroundings(
         }
     }
 
-    // the feature that a way id of a stretch id belongs to: of several parts of a way, the one nearest to `at`
-    let road_features: Vec<(usize, &Feature)> = features
-        .iter()
-        .enumerate()
-        .filter(|(_, f)| matches!(f.kind, FeatureKind::Road { .. }))
-        .collect();
-    let owner = |way: i64, at: (f64, f64)| -> Option<usize> {
-        road_features
-            .iter()
-            .filter(|(_, f)| f.way_id == way)
-            .min_by(|(_, a), (_, b)| {
-                line_distance(&a.points, at).total_cmp(&line_distance(&b.points, at))
-            })
-            .map(|(i, _)| *i)
-    };
-    let mut built: BTreeMap<usize, Vec<Vec<(f64, f64)>>> = BTreeMap::new();
-    let mut half: BTreeMap<usize, f64> = BTreeMap::new();
-    for road in &net.roads {
-        let (from, to) = ((road.start.x, road.start.y), (road.end.x, road.end.y));
-        let middle = (from.0.midpoint(to.0), from.1.midpoint(to.1));
-        for way in stretch_ways(&road.slot.stretch) {
-            let Some(i) = owner(way, middle) else {
-                continue;
-            };
-            let runs = built.entry(i).or_default();
-            match runs.last_mut() {
-                Some(run)
-                    if run
-                        .last()
-                        .is_some_and(|&(x, y)| (x - from.0).hypot(y - from.1) <= RUN_JOIN_M) =>
-                {
-                    run.push(to);
-                }
-                _ => runs.push(vec![from, to]),
-            }
-            let h = half.entry(i).or_insert(0.0);
-            *h = h.max(road.width / 2.0);
-        }
-    }
-    for stretch in &unplaced {
-        let at = stretch.points.first().copied().unwrap_or((0.0, 0.0));
-        for way in stretch_ways(&stretch.id) {
-            let Some(i) = owner(way, at) else {
-                continue;
-            };
-            built.entry(i).or_default().push(stretch.points.clone());
-            let h = half.entry(i).or_insert(0.0);
-            *h = h.max(family_width(catalog, stretch.family) / 2.0);
-        }
-    }
+    let (mut built, half) = built_courses(graph, net, features, catalog, &unplaced);
     for (i, feature) in features.iter().enumerate() {
         match feature.kind {
             FeatureKind::Road { family, .. } => out.lines.push(BuiltLine {
@@ -503,7 +551,7 @@ fn way_surroundings(out: &mut Surroundings, projected: &Projected<'_>, scale: &S
 ///
 /// Only with `water_lines` (true until the water stage supplies banks) the waterway lines are added too: as
 /// [`KeepKind::WaterBank`] strips and as [`BuiltLine`]s of [`LineKind::Water`] with `built` equal to `original`, at the
-/// nominal half widths of design 9.3 (a river its `width` tag times the scale, else 3 m; a canal 3 m; a stream or brook
+/// nominal half widths of design 9.3 (a river half its `width` tag times the scale, else 3 m; a canal 3 m; a stream or brook
 /// 1 m; a ditch or drain 0.5 m, in map metres). A way with a node that cannot be projected is left out.
 #[must_use]
 pub fn osm_surroundings(
@@ -593,7 +641,7 @@ pub fn osm_surroundings(
             };
             let half = match way.tags.get("waterway").map(String::as_str) {
                 Some("river") => {
-                    width_tag(&way.tags).map_or(RIVER_HALF_M, |w| w * scale.horizontal)
+                    width_tag(&way.tags).map_or(RIVER_HALF_M, |w| w * scale.horizontal / 2.0)
                 }
                 Some("canal") => CANAL_HALF_M,
                 Some("stream" | "brook") => STREAM_HALF_M,

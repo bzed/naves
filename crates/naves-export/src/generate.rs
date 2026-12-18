@@ -2856,6 +2856,7 @@ mod tests {
             plan: false,
             earthwork,
             link: false,
+            ways: Vec::new(),
         }
     }
 

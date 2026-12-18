@@ -40,6 +40,7 @@ fn stretch(id: &str, start: i64, end: i64, points: &[P]) -> Stretch {
         plan: false,
         earthwork: true,
         link: false,
+        ways: Vec::new(),
     }
 }
 

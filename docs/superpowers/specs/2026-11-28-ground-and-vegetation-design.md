@@ -414,7 +414,7 @@ text above, this section wins. Everything here is **[my call]** until the mainta
   editor's object lists are written for some thousand road pieces, not for a million trees.
 - **Under bridges, on placed models, in cut lines and on runways** nothing was kept free (table above).
 - **Until the water stage is merged** there are no banks. Lakes and river areas are kept free at their outline;
-  waterway lines at a nominal half width (river: its `width` × scale, else 3 m; canal 3 m; stream 1 m; ditch and
+  waterway lines at a nominal half width (river: half its `width` × scale, else 3 m; canal 3 m; stream 1 m; ditch and
   drain 0.5 m, map metres).
 - **The forest edge on a 10 m raster is a staircase** (5 m on the map). The outline is read as the share of tree
   cover around a point (bilinear) and a tree is accepted with that probability, so the edge is ragged, not stepped.

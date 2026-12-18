@@ -789,6 +789,7 @@ fn thin(s: &Stretch, start: i64, end: i64) -> Stretch {
         plan: s.plan,
         earthwork: s.earthwork,
         link: s.link,
+        ways: Vec::new(),
     }
 }
 

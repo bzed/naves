@@ -337,13 +337,59 @@ fn a_built_line_pairs_the_osm_line_with_its_pieces() {
             vec![(70.0, 0.0), (100.0, 0.0)],
         ]
     );
-    // the junction belongs to the other way as well
+    // the junction runs along way 1: the side way keeps its own course and width
+    let two = line("osm/way/2/0");
+    assert_eq!(two.built, vec![vec![(50.0, -50.0), (50.0, -10.0)]]);
+    assert!((two.half_width_m - 3.5).abs() < 1e-12);
+}
+
+/// Two collinear ways that meet at a plain joint are one stretch, named by the lower way.
+fn two_ways_one_stretch() -> [Feature; 2] {
+    let mut a = road_feature(5, Family::Asf3, false, &[(0.0, 0.0), (50.0, 0.0)]);
+    let mut b = road_feature(6, Family::Asf3, false, &[(50.0, 0.0), (100.0, 0.0)]);
+    a.nodes = vec![1, 2];
+    b.nodes = vec![2, 3];
+    [a, b]
+}
+
+#[test]
+fn a_way_merged_into_a_stretch_gets_its_own_pieces() {
+    let features = two_ways_one_stretch();
+    let graph = build_graph(&features);
+    assert_eq!(graph.stretches.len(), 1);
+    let id = graph.stretches[0].id.clone();
+    let net = PlacedNetwork {
+        roads: vec![
+            placed(&id, 0, PlacedKind::Piece, (0.0, 0.0), (50.0, 0.0)),
+            placed(&id, 1, PlacedKind::Piece, (50.0, 0.0), (100.0, 0.0)),
+        ],
+        ..PlacedNetwork::default()
+    };
+    let s = road_surroundings(&graph, &net, &features, None);
+    let line = |id: &str| s.lines.iter().find(|l| l.id == id).unwrap();
     assert_eq!(
-        line("osm/way/2/0").built,
-        vec![
-            vec![(45.0, 0.0), (55.0, 0.0)],
-            vec![(50.0, -50.0), (50.0, -10.0)]
-        ]
+        line("osm/way/5/0").built,
+        vec![vec![(0.0, 0.0), (50.0, 0.0)]]
+    );
+    assert_eq!(
+        line("osm/way/6/0").built,
+        vec![vec![(50.0, 0.0), (100.0, 0.0)]]
+    );
+}
+
+#[test]
+fn an_unplaced_stretch_of_two_ways_is_split_between_them() {
+    let features = two_ways_one_stretch();
+    let graph = build_graph(&features);
+    let s = road_surroundings(&graph, &PlacedNetwork::default(), &features, None);
+    let line = |id: &str| s.lines.iter().find(|l| l.id == id).unwrap();
+    assert_eq!(
+        line("osm/way/5/0").built,
+        vec![vec![(0.0, 0.0), (50.0, 0.0)]]
+    );
+    assert_eq!(
+        line("osm/way/6/0").built,
+        vec![vec![(50.0, 0.0), (100.0, 0.0)]]
     );
 }
 
@@ -483,7 +529,7 @@ fn waterway_lines_have_nominal_widths_until_the_water_stage() {
             Outline::Ring { .. } => f64::NAN,
         })
         .collect();
-    let expected = [5.0, 3.0, 3.0, 1.0, 0.5, 0.5];
+    let expected = [2.5, 3.0, 3.0, 1.0, 0.5, 0.5];
     assert_eq!(halves.len(), expected.len());
     for (got, want) in halves.iter().zip(expected) {
         assert!((got - want).abs() < 1e-9, "{halves:?}");
@@ -495,7 +541,7 @@ fn waterway_lines_have_nominal_widths_until_the_water_stage() {
             .all(|l| l.kind == LineKind::Water && l.built == vec![l.original.clone()])
     );
     let river = s.lines.iter().find(|l| l.id == "osm/way/30").unwrap();
-    assert!((river.half_width_m - 5.0).abs() < 1e-9);
+    assert!((river.half_width_m - 2.5).abs() < 1e-9);
     // once the water stage supplies banks, the lines are no longer added
     let without = osm_surroundings(&data, &OsmLand::default(), &geo, &scale, false);
     assert!(without.lines.is_empty() && without.kept.is_empty());

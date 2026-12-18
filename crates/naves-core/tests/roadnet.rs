@@ -1827,3 +1827,14 @@ fn lines_without_a_direction_give_none() {
         assert!(junction_angles(&ray(180.0, 50.0), &ray(0.0, 50.0), &[bad]).is_none());
     }
 }
+
+#[test]
+fn a_stretch_remembers_every_way_it_was_made_of() {
+    let g = build_graph(&[
+        road(7, &[1, 2], &[(0.0, 0.0), (50.0, 0.0)]),
+        road(5, &[2, 3], &[(50.0, 0.0), (100.0, 0.0)]),
+    ]);
+    assert_eq!(g.stretches.len(), 1);
+    assert_eq!(g.stretches[0].ways, vec![5, 7]);
+    assert!(g.stretches[0].id.starts_with("5:"));
+}
