@@ -643,7 +643,9 @@ fn line_of_points() -> impl Strategy<Value = Vec<(f64, f64)>> {
 
 // --- the solve for one group (spec 5.3) ------------------------------------------------------------------------------
 
-use naves_core::corridor::{Cause, CorridorError, Hold, Params, ROOM_SLACK_M, Solution, solve};
+use naves_core::corridor::{
+    Cause, CorridorError, Hold, Params, ROOM_SLACK_M, Solution, solve, trim_folds,
+};
 
 /// A straight track along x, 400 m.
 fn rail() -> Member {
@@ -3853,4 +3855,50 @@ fn the_run_a_cut_removes_is_the_one_in_the_bed() {
         "the run ends at {:.1} m",
         cut.to
     );
+}
+
+#[test]
+fn a_solved_line_that_folds_back_on_itself_is_trimmed() {
+    // a road drawn with a corner of about 110 degrees at (100, 0), and a track 5 m below its first leg: the samples before
+    // the corner are moved up the corner's inside, and the corner's own sample stays by the track's end, which leaves a spike
+    // of 160 degrees there (plan Task 16, part B3a)
+    let drawn = vec![(0.0, 0.0), (100.0, 0.0), (80.0, 60.0), (40.0, 120.0)];
+    let road = Member::road("road", drawn.clone(), NONE, 6.0, 12.0);
+    let track = Member::rail("track", across(-20.0, 140.0, -5.0), NONE, 5.0, 115.0);
+    let solved = solve(&[track, road], &[], None, Params::FIRST).unwrap();
+    let turns_back = |line: &[(f64, f64)]| {
+        line.windows(3).any(|three| {
+            let [from, at, to] = [three[0], three[1], three[2]];
+            let (come, go) = ((at.0 - from.0, at.1 - from.1), (to.0 - at.0, to.1 - at.1));
+            (come.0 * go.0 + come.1 * go.1) / (come.0.hypot(come.1) * go.0.hypot(go.1)) < -0.5
+        })
+    };
+    assert!(
+        solved.moved_m[1] > 4.0,
+        "the road moved {}",
+        solved.moved_m[1]
+    );
+    assert!(
+        turns_back(&solved.lines[1]),
+        "the solve no longer folds: {:?}",
+        solved.lines[1]
+    );
+    let tidy = trim_folds(&solved.lines[1], &drawn);
+    assert!(!turns_back(&tidy), "{tidy:?}");
+    assert_eq!(tidy.first(), solved.lines[1].first());
+    assert_eq!(tidy.last(), solved.lines[1].last());
+    assert_eq!(tidy.len() + 1, solved.lines[1].len());
+}
+
+#[test]
+fn a_corner_of_the_drawn_line_is_kept() {
+    // a hairpin the road is drawn with (legs of 6 m, 150 degrees at the tip) is the road's own
+    let drawn = vec![
+        (0.0, 0.0),
+        (30.0, 0.0),
+        (36.0, 1.5),
+        (30.0, 3.0),
+        (0.0, 3.0),
+    ];
+    assert_eq!(trim_folds(&drawn, &drawn), drawn);
 }

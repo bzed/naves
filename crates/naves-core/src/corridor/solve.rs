@@ -2032,6 +2032,172 @@ fn finish(
     }
 }
 
+/// How far a moved line has to turn at a sample, in degrees, to count as folded back on itself.
+const FOLD_TURN_DEG: f64 = 120.0;
+
+/// How long the legs on both sides of a sample are at most for a turn of more than 120 degrees to be a fold, in metres:
+/// a moved line is sampled [`super::STEP_M`] apart, so a spike has legs of a few metres.
+const FOLD_LEG_M: f64 = 10.0;
+
+/// How much sharper than the corner the road was drawn with the moved line has to turn, in degrees, for the turn to be the
+/// move's doing, and how near a sample has to be to a vertex of the drawn line, in metres, to be at that corner.
+const FOLD_EXTRA_DEG: f64 = 30.0;
+const DRAWN_CORNER_M: f64 = 2.0;
+
+/// The longest loop of a moved line that is cut off where the line crosses itself, in metres.
+const LOOP_MAX_M: f64 = 60.0;
+
+/// How many segments ahead a segment is looked at for a crossing: the loops of a moved line are made of a few samples.
+const LOOP_WINDOW: usize = 16;
+
+/// How much `b` turns the way `a` to `c` goes, in degrees; `0.0` where a leg has no length.
+fn turn_deg(from: Pt, at: Pt, to: Pt) -> f64 {
+    let (come, go) = ((at.0 - from.0, at.1 - from.1), (to.0 - at.0, to.1 - at.1));
+    let (come_m, go_m) = (come.0.hypot(come.1), go.0.hypot(go.1));
+    if come_m < 1e-9 || go_m < 1e-9 {
+        return 0.0;
+    }
+    ((come.0 * go.0 + come.1 * go.1) / (come_m * go_m))
+        .clamp(-1.0, 1.0)
+        .acos()
+        .to_degrees()
+}
+
+/// `line`, a moved line, with the spikes and the loops taken out that moving it made, so that the road that is built on it
+/// does not double back on itself (plan Task 16, part B3a).
+///
+/// Where the offsets of neighbouring samples are further apart than the line is long — the inside of a corner or of a bend
+/// tighter than the move — the moved line takes a spike or a zigzag: a sample at which it turns by more than 120 degrees
+/// between two legs of less than 10 m, a turn no road makes. Those samples go (taking one out can make its neighbour the apex
+/// of a spike, so it goes on until none is left), except one that is no more than 30 degrees sharper than the corner `drawn`,
+/// the line as it was drawn, has there: that is the road's own. A loop that is left, cut off where the line crosses itself,
+/// goes too if it is no longer than 60 m; a line drawn with such a loop keeps it. The first and the last point stay.
+#[must_use]
+pub fn trim_folds(line: &[Pt], drawn: &[Pt]) -> Vec<Pt> {
+    let corners: Vec<(Pt, f64)> = drawn
+        .windows(3)
+        .filter_map(|w| match w {
+            [a, b, c] => Some((*b, turn_deg(*a, *b, *c))),
+            _ => None,
+        })
+        .collect();
+    let mut points: Vec<Pt> = line.to_vec();
+    for _ in 0..8 {
+        let mut keep: Vec<Pt> = Vec::with_capacity(points.len());
+        let mut dropped = false;
+        for (k, &p) in points.iter().enumerate() {
+            let fold = match (
+                k.checked_sub(1).and_then(|j| points.get(j)),
+                points.get(k + 1),
+            ) {
+                (Some(&before), Some(&after)) => {
+                    let turn = turn_deg(before, p, after);
+                    // the sharpest corner the road was drawn with here
+                    let own = corners
+                        .iter()
+                        .filter(|(at, _)| dist(*at, p) < DRAWN_CORNER_M)
+                        .map(|(_, turn)| *turn)
+                        .fold(0.0, f64::max);
+                    turn > FOLD_TURN_DEG
+                        && turn > own + FOLD_EXTRA_DEG
+                        && dist(before, p) < FOLD_LEG_M
+                        && dist(p, after) < FOLD_LEG_M
+                }
+                _ => false,
+            };
+            if fold {
+                dropped = true;
+            } else {
+                keep.push(p);
+            }
+        }
+        points = keep;
+        if !dropped {
+            break;
+        }
+    }
+    if crosses_itself(drawn) {
+        points
+    } else {
+        without_loops(points)
+    }
+}
+
+/// Where the segments `first` and `second` cross, if they do (touching ends do not count).
+fn crossing(first: (Pt, Pt), second: (Pt, Pt)) -> Option<Pt> {
+    let along = (first.1.0 - first.0.0, first.1.1 - first.0.1);
+    let other = (second.1.0 - second.0.0, second.1.1 - second.0.1);
+    let denominator = along.0 * other.1 - along.1 * other.0;
+    if denominator.abs() < 1e-12 {
+        return None;
+    }
+    let apart = (second.0.0 - first.0.0, second.0.1 - first.0.1);
+    let on_first = (apart.0 * other.1 - apart.1 * other.0) / denominator;
+    let on_second = (apart.0 * along.1 - apart.1 * along.0) / denominator;
+    ((1e-9..1.0 - 1e-9).contains(&on_first) && (1e-9..1.0 - 1e-9).contains(&on_second)).then_some((
+        first.0.0 + on_first * along.0,
+        first.0.1 + on_first * along.1,
+    ))
+}
+
+/// The segment of `line` that starts at its point `k`.
+fn segment(line: &[Pt], k: usize) -> Option<(Pt, Pt)> {
+    Some((*line.get(k)?, *line.get(k + 1)?))
+}
+
+/// The first place a segment of `line` crosses one of the next [`LOOP_WINDOW`] after it, as the index of the first segment, of
+/// the second and the place, and the length of the line between the two.
+fn first_loop(line: &[Pt]) -> Option<(usize, usize, Pt, f64)> {
+    let last = line.len().saturating_sub(1);
+    for i in 0..line.len().saturating_sub(3) {
+        let Some(first) = segment(line, i) else {
+            break;
+        };
+        for j in i + 2..(i + 2 + LOOP_WINDOW).min(last) {
+            let Some(second) = segment(line, j) else {
+                break;
+            };
+            if let Some(at) = crossing(first, second) {
+                let around: f64 = line.get(i + 1..=j).map_or(0.0, |part| {
+                    part.windows(2)
+                        .map(|pair| match pair {
+                            [from, to] => dist(*from, *to),
+                            _ => 0.0,
+                        })
+                        .sum()
+                });
+                return Some((i, j, at, around));
+            }
+        }
+    }
+    None
+}
+
+/// Whether a segment of `line` crosses one of the next few after it.
+fn crosses_itself(line: &[Pt]) -> bool {
+    first_loop(line).is_some()
+}
+
+/// `line` with each loop cut off at the place where the line crosses itself, when the loop is no longer than
+/// 60 m: a line drawn without one has none after a move either.
+fn without_loops(mut line: Vec<Pt>) -> Vec<Pt> {
+    // a line that loses a loop cannot lose more loops than it has points
+    for _ in 0..line.len() {
+        let Some((i, j, at, around)) = first_loop(&line) else {
+            break;
+        };
+        if around > LOOP_MAX_M {
+            // a loop that is too long is the road's own; the ones after it are looked for beyond it
+            let rest = line.split_off(j);
+            let mut tail = without_loops(rest);
+            line.append(&mut tail);
+            break;
+        }
+        line.splice(i + 1..=j, [at]);
+    }
+    line
+}
+
 /// Cuts the moved line of `walk` at the node whose `end` it is, which stands at `at` (spec 5.4).
 ///
 /// The samples that move with the node (`rigid`) went by the node's displacement, so the node is where the line ends. A
@@ -2086,4 +2252,42 @@ fn cut_at(
         k = step(k);
     }
     drop
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_loop_is_cut_off_where_the_line_crosses_itself() {
+        // along x, a loop up and back down across the line, and on
+        let line = vec![
+            (0.0, 0.0),
+            (10.0, 0.0),
+            (20.0, 5.0),
+            (14.0, 10.0),
+            (14.0, -5.0),
+            (25.0, -5.0),
+            (40.0, 0.0),
+        ];
+        assert!(crosses_itself(&line));
+        let cut = without_loops(line);
+        assert!(!crosses_itself(&cut), "{cut:?}");
+        assert_eq!(cut.first(), Some(&(0.0, 0.0)));
+        assert_eq!(cut.last(), Some(&(40.0, 0.0)));
+        assert!(cut.len() < 7);
+    }
+
+    #[test]
+    fn a_loop_longer_than_the_limit_is_left_alone() {
+        let line = vec![
+            (0.0, 0.0),
+            (100.0, 0.0),
+            (100.0, 100.0),
+            (50.0, 100.0),
+            (50.0, -50.0),
+            (200.0, -50.0),
+        ];
+        assert_eq!(without_loops(line.clone()), line);
+    }
 }

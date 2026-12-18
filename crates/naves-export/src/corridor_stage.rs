@@ -1125,8 +1125,8 @@ pub fn run(
     let mut graph = built.clone();
     let mut out_rails = fitted.clone();
     if !moved.is_empty() {
-        move_stretches(&mut graph.stretches, &moved_lines, &nodes);
-        move_stretches(&mut out_rails.stretches, &moved_lines, &nodes);
+        move_stretches(&mut graph.stretches, &moved_lines, &nodes, true);
+        move_stretches(&mut out_rails.stretches, &moved_lines, &nodes, false);
         // a stretch the step moved keeps the line it came in on as its line of OpenStreetMap (a crossing only the moved line makes
         // is none, and the room the track keeps from a road is measured against that line): the moved line is never taken for it
         for stretch in &out_rails.stretches {
@@ -2655,15 +2655,22 @@ fn under_moved(
 const OVERLAY_INSIDE_M: f64 = 0.5;
 
 /// The lines of `stretches` moved where `moved_lines` names them, and the ends of every stretch that ends at a node that
-/// moved cut to its new position (spec 5.4): the arms of a junction and the stretches that are no members go with it.
+/// moved cut to its new position (spec 5.4): the arms of a junction and the stretches that are no members go with it. With
+/// `tidy` a moved line is given without the spikes and loops that moving it made ([`naves_core::corridor::trim_folds`]), so
+/// that the road built on it does not double back on itself.
 fn move_stretches(
     stretches: &mut [Stretch],
     moved_lines: &BTreeMap<String, Vec<Pt>>,
     nodes: &BTreeMap<i64, Pt>,
+    tidy: bool,
 ) {
     for stretch in stretches {
         if let Some(line) = moved_lines.get(&stretch.id) {
-            stretch.points.clone_from(line);
+            stretch.points = if tidy {
+                naves_core::corridor::trim_folds(line, &stretch.points)
+            } else {
+                line.clone()
+            };
         }
         if let Some(at) = nodes.get(&stretch.start)
             && let Some(first) = stretch.points.first_mut()
