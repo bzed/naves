@@ -614,6 +614,8 @@ fn main() {
             ("road_carriageways_kept", clean.carriageways_kept.len()),
             ("road_island_collapsed", clean.islands.len()),
             ("road_island_kept", clean.islands_kept.len()),
+            ("road_bypass_dropped", clean.bypasses.len()),
+            ("road_bypass_kept", clean.bypasses_kept.len()),
             ("road_junctions_merged", clean.merged.len()),
             ("road_junctions_not_merged", clean.not_merged.len()),
             ("bridge_approach_made", clean.approaches.len()),

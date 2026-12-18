@@ -507,6 +507,7 @@ fn violations_are_sorted() {
 }
 
 #[test]
+#[expect(clippy::too_many_lines, reason = "one line for each rule")]
 fn the_rule_ids_are_distinct_snake_case_words() {
     let rules = [
         Rule::RoadNotDrivable,
@@ -544,6 +545,8 @@ fn the_rule_ids_are_distinct_snake_case_words() {
         Rule::RoadStubDropped,
         Rule::RoadIslandCollapsed,
         Rule::RoadIslandKept,
+        Rule::RoadBypassDropped,
+        Rule::RoadBypassKept,
         Rule::RoadCarriagewaysMerged,
         Rule::RoadCarriagewaysKept,
         Rule::RoadJoinSquared,
@@ -613,6 +616,8 @@ fn the_rule_ids_are_distinct_snake_case_words() {
 fn the_simplification_rules_have_their_ids() {
     assert_eq!(Rule::RoadIslandCollapsed.id(), "road_island_collapsed");
     assert_eq!(Rule::RoadIslandKept.id(), "road_island_kept");
+    assert_eq!(Rule::RoadBypassDropped.id(), "road_bypass_dropped");
+    assert_eq!(Rule::RoadBypassKept.id(), "road_bypass_kept");
     assert_eq!(
         Rule::RoadCarriagewaysMerged.id(),
         "road_carriageways_merged"
@@ -998,6 +1003,37 @@ fn an_island_is_a_finding() {
     let kept = only(Rule::RoadIslandKept, &v);
     assert_eq!(kept.len(), 1);
     assert!(kept[0].message.contains("rounds"));
+}
+
+#[test]
+fn a_bypass_is_a_finding() {
+    use naves_core::netclean::bypass::{DroppedBypass, KeptBypass};
+    let mut n = net(vec![]);
+    n.clean.bypasses.push(DroppedBypass {
+        dropped: vec!["2:2-3".to_string()],
+        road: "1:2-3".to_string(),
+        length_m: 70.0,
+        way_m: 30.0,
+        reach_m: 20.0,
+        at: (5.0, 6.0),
+    });
+    n.clean.bypasses_kept.push(KeptBypass {
+        stretches: vec!["7:4-5".to_string()],
+        road: "1:4-5".to_string(),
+        reason: "higher_road",
+        at: (7.0, 8.0),
+    });
+    let v = run(&n, &Profiles::default(), &conformed(), &[], &[], &[], &[]);
+    let found = only(Rule::RoadBypassDropped, &v);
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].at, (5.0, 6.0));
+    assert!(found[0].message.contains("2:2-3"), "{}", found[0].message);
+    assert!(found[0].message.contains("1:2-3"), "{}", found[0].message);
+    let kept = only(Rule::RoadBypassKept, &v);
+    assert_eq!(kept.len(), 1);
+    assert_eq!(kept[0].at, (7.0, 8.0));
+    assert!(kept[0].message.contains("7:4-5"), "{}", kept[0].message);
+    assert!(kept[0].message.contains("higher_road"));
 }
 
 #[test]

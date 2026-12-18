@@ -29,6 +29,7 @@ use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::catalog::Family;
+use crate::netclean::bypass::{DroppedBypass, KeptBypass, drop_bypasses};
 use crate::netclean::carriageway::{KeptCarriageways, MergedCarriageways, merge_carriageways};
 use crate::netclean::island::{CollapsedIsland, KeptIsland, collapse_islands};
 use crate::netclean::square::{NotSquared, SquaredJoin, square_joins};
@@ -66,6 +67,9 @@ pub const STUBS_ENABLED: bool = true;
 /// Whether traffic islands are collapsed (before the junction merge). Switched on after the in-game check of
 /// 2026-12-09.
 pub const ISLANDS_ENABLED: bool = true;
+/// Whether short loops that leave a road and come back to it are dropped (after the islands, before the junction
+/// merge). Switched off until the step was measured and checked in the game.
+pub const BYPASSES_ENABLED: bool = false;
 /// Whether the two carriageways of a divided road that disturb each other are merged into one road (before the
 /// sidepath step). Switched off: in the in-game check of 2026-12-09 the merged roads looked worse (a bridge end cut
 /// off with a parallel road left beside it, a clean curve turned into a cramped crossing).
@@ -222,6 +226,10 @@ pub struct CleanReport {
     pub islands: Vec<CollapsedIsland>,
     /// Traffic islands that were left as they are, with the reason.
     pub islands_kept: Vec<KeptIsland>,
+    /// Short loops that leave a road and come back to it, and were dropped.
+    pub bypasses: Vec<DroppedBypass>,
+    /// Loops that leave a road and come back to it and were left as they are, with the reason.
+    pub bypasses_kept: Vec<KeptBypass>,
     /// Junctions merged.
     pub merged: Vec<MergedJunction>,
     /// Clusters of close junctions that were left as they are.
@@ -269,7 +277,7 @@ pub struct CleanReport {
     pub components_after: usize,
     /// The connected components after each step, in the order of the steps (no step makes more): 4 entries (sidepaths,
     /// stubs, merge, approaches) without lot groups, 5 with them, the lot step's first; the island step adds one entry
-    /// after the stubs when it is switched on, the carriageway step one after the lot step (before the
+    /// after the stubs when it is switched on, the bypass step one after that when it is switched on, the carriageway step one after the lot step (before the
     /// sidepaths) when it is switched on, and the staggered-junction pass one after the merge when it is switched on.
     pub components_by_step: Vec<usize>,
     /// The length of the drivable stretches before the clean-up, in metres.
@@ -1204,6 +1212,8 @@ pub fn square_into(
 pub struct Switches {
     /// The traffic island step (`ISLANDS_ENABLED`).
     pub islands: bool,
+    /// The step that drops short loops back to the same road (`BYPASSES_ENABLED`).
+    pub bypasses: bool,
     /// The step that merges the two carriageways of a divided road (`CARRIAGEWAYS_ENABLED`).
     pub carriageways: bool,
     /// The staggered junction pass after the junction merge (`STAGGER_ENABLED`).
@@ -1217,6 +1227,7 @@ impl Switches {
     /// The switches as the constants say.
     pub const DEFAULT: Switches = Switches {
         islands: ISLANDS_ENABLED,
+        bypasses: BYPASSES_ENABLED,
         carriageways: CARRIAGEWAYS_ENABLED,
         stagger: STAGGER_ENABLED,
         square: SQUARE_ENABLED,
@@ -1275,7 +1286,12 @@ pub fn clean_with_switches(
     } else {
         (graph2.clone(), Vec::new(), Vec::new())
     };
-    let (graph_merged, graph3, merged, not_merged) = merge_steps(&graph2b, on.stagger);
+    let (graph_loops, loops, loops_kept) = if on.bypasses {
+        drop_bypasses(&graph2b, protected)
+    } else {
+        (graph2b.clone(), Vec::new(), Vec::new())
+    };
+    let (graph_merged, graph3, merged, not_merged) = merge_steps(&graph_loops, on.stagger);
     let (graph4, approaches, no_approach) = make_approaches(&graph3);
     let mut steps: Vec<&RoadGraph> = if groups.is_empty() {
         Vec::new()
@@ -1288,6 +1304,9 @@ pub fn clean_with_switches(
     steps.extend([&graph1, &graph2]);
     if islands_on {
         steps.push(&graph2b);
+    }
+    if on.bypasses {
+        steps.push(&graph_loops);
     }
     steps.push(&graph_merged);
     if on.stagger {
@@ -1311,6 +1330,8 @@ pub fn clean_with_switches(
         stubs,
         islands,
         islands_kept,
+        bypasses: loops,
+        bypasses_kept: loops_kept,
         merged,
         not_merged,
         specks,
@@ -1559,6 +1580,7 @@ mod tests {
             &[],
             Switches {
                 islands: false,
+                bypasses: false,
                 carriageways: false,
                 stagger: false,
                 square: false,
@@ -1571,6 +1593,7 @@ mod tests {
             &[],
             Switches {
                 islands: true,
+                bypasses: false,
                 carriageways: false,
                 stagger: false,
                 square: false,
@@ -1610,6 +1633,7 @@ mod tests {
         let w = |f: Family| f.width_m();
         let switches = |carriageways| Switches {
             islands: false,
+            bypasses: false,
             carriageways,
             stagger: false,
             square: false,
@@ -1655,6 +1679,7 @@ mod tests {
         let w = |f: Family| f.width_m();
         let switches = |stagger| Switches {
             islands: false,
+            bypasses: false,
             carriageways: false,
             stagger,
             square: false,

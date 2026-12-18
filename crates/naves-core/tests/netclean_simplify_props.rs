@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! Property tests of the road simplification steps (islands, carriageways, staggered junctions, square joins and
-//! the three in the clean-up's order) on small random planar graphs with islands and one-way pairs planted in them.
+//! bypasses and the four in the clean-up's order) on small random planar graphs with islands and one-way pairs planted in them.
 #![expect(
     clippy::indexing_slicing,
     clippy::many_single_char_names,
@@ -17,6 +17,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use common::road_with;
 use naves_core::catalog::Family;
 use naves_core::features::{Feature, Oneway};
+use naves_core::netclean::bypass::drop_bypasses;
 use naves_core::netclean::carriageway::merge_carriageways;
 use naves_core::netclean::island::collapse_islands;
 use naves_core::netclean::square::square_joins;
@@ -282,6 +283,28 @@ fn build_features(seed: u64, crossovers: bool) -> Vec<Feature> {
             b.add(f, Oneway::No, &[m, ne], &[pm, pe]);
         }
     }
+    // loops that leave a road and come back to it, on roads of their own far from the grid (drawn last, so that the
+    // graph above is the same as without them)
+    for k in 0..b.rng.below(3) {
+        let lift = b.rng.range(10.0, 25.0);
+        #[expect(clippy::cast_precision_loss, reason = "tiny")]
+        let y = 2000.0 + 300.0 * k as f64;
+        let ids: Vec<i64> = (0..5).map(|_| b.fresh_node()).collect();
+        let (f, g) = (b.family(), b.family());
+        let (p, q) = ((0.0, y), (30.0, y));
+        b.add(
+            f,
+            Oneway::No,
+            &[ids[0], ids[1], ids[2], ids[3]],
+            &[(-50.0, y), p, q, (80.0, y)],
+        );
+        b.add(
+            g,
+            Oneway::No,
+            &[ids[1], ids[4], ids[2]],
+            &[p, (15.0, y + lift), q],
+        );
+    }
     b.features
 }
 
@@ -370,6 +393,25 @@ fn step_carriageways(g: &RoadGraph) -> (RoadGraph, Outcome) {
     (out, o)
 }
 
+fn step_bypasses(g: &RoadGraph) -> (RoadGraph, Outcome) {
+    let (out, done, kept) = drop_bypasses(g, &BTreeSet::new());
+    let mut o = Outcome {
+        reports: done.len(),
+        settled: done.len(),
+        text: format!("{done:?}{kept:?}"),
+        ..Outcome::default()
+    };
+    for d in &done {
+        o.gone.extend(d.dropped.iter().cloned());
+        o.place_ids.extend(d.dropped.iter().cloned());
+        // the nodes inside the chain go; the road that stays keeps its nodes, and the report pays for the rest
+        for s in g.stretches.iter().filter(|s| d.dropped.contains(&s.id)) {
+            o.consumed_nodes.extend([s.start, s.end]);
+        }
+    }
+    (out, o)
+}
+
 fn step_staggered(g: &RoadGraph) -> (RoadGraph, Outcome) {
     let (out, done, kept) = merge_staggered(g);
     let mut o = Outcome {
@@ -409,24 +451,25 @@ fn step_square(g: &RoadGraph) -> (RoadGraph, Outcome) {
     (out, o)
 }
 
-/// The clean-up's order: carriageways, islands, staggered junctions. (The square joins run after the clean-up, in
+/// The clean-up's order: carriageways, islands, bypasses, staggered junctions. (The square joins run after the clean-up, in
 /// the export, and are checked on their own: squaring can make a small face that the island step would collapse
 /// on a later build, so the chain's second run is not settled with it in.)
 fn step_all(g: &RoadGraph) -> (RoadGraph, Outcome) {
     let (g1, o1) = step_carriageways(g);
     let (g2, o2) = step_islands(&g1);
-    let (g3, o3) = step_staggered(&g2);
+    let (g2b, ob) = step_bypasses(&g2);
+    let (g3, o3) = step_staggered(&g2b);
     // each step is checked on its own in the other properties; here the chain as a whole
     let mut o = Outcome {
-        reports: o1.reports + o2.reports + o3.reports,
+        reports: o1.reports + o2.reports + ob.reports + o3.reports,
         // Islands collapsed by the second step can make a pair of carriageways findable that the first step did not see
         // (a lens at the end of a pair), so a second run of the chain may merge a pair; it finds no island and no
         // staggered junction.
-        settled: o2.reports + o3.reports,
-        text: format!("{}|{}|{}", o1.text, o2.text, o3.text),
+        settled: o2.reports + ob.reports + o3.reports,
+        text: format!("{}|{}|{}|{}", o1.text, o2.text, ob.text, o3.text),
         ..Outcome::default()
     };
-    for part in [&o1, &o2, &o3] {
+    for part in [&o1, &o2, &ob, &o3] {
         o.gone.extend(part.gone.iter().cloned());
         o.place_ids.extend(part.place_ids.iter().cloned());
         o.consumed_nodes.extend(part.consumed_nodes.iter().copied());
@@ -434,8 +477,9 @@ fn step_all(g: &RoadGraph) -> (RoadGraph, Outcome) {
     (g3, o)
 }
 
-const STEPS: [(&str, Step, bool); 5] = [
+const STEPS: [(&str, Step, bool); 6] = [
     ("islands", step_islands, false),
+    ("bypasses", step_bypasses, false),
     ("carriageways", step_carriageways, true),
     ("staggered", step_staggered, false),
     ("square", step_square, false),

@@ -90,6 +90,7 @@ fn run(on: bool) -> (usize, Vec<(f64, f64)>) {
         &[],
         Switches {
             islands: on,
+            bypasses: false,
             carriageways: false,
             stagger: false,
             square: false,
@@ -160,6 +161,7 @@ fn squared(on: bool) -> (usize, usize, Points, Points) {
         &[],
         Switches {
             islands: false,
+            bypasses: false,
             carriageways: false,
             stagger: false,
             square: on,

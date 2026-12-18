@@ -395,6 +395,27 @@ fn carriageways(x: f64, z: f64, run: f64) -> serde_json::Value {
 }
 
 #[test]
+fn a_dropped_bypass_is_a_site_of_its_own_category_the_longest_first() {
+    let bypass = |x: f64, len: f64| {
+        json!({"rule": "road_bypass_dropped", "x": x, "y": 3000.0,
+            "message": format!("Road 2:2-3 ({len:.0} m) leaves 1:2-3 and comes back to it 30 m further on with \
+                nothing else on it: it is not placed")})
+    };
+    let report = json!({"roads": {}, "violations": [
+        bypass(900.0, 40.0), bypass(1300.0, 75.0), bypass(1700.0, 60.0),
+    ]});
+    let sites = pick_sites(&report, &fixture(), &Terrain::none(), &[]);
+    let found: Vec<&Site> = sites.iter().filter(|s| s.category == "bypass").collect();
+    assert_eq!(found.len(), 2, "{sites:?}");
+    assert!((found[0].x - 1300.0).abs() < 1e-9 && (found[1].x - 1700.0).abs() < 1e-9);
+    assert!(
+        sites
+            .iter()
+            .all(|s| !s.category.starts_with("finding-road_bypass"))
+    );
+}
+
+#[test]
 fn island_and_carriageway_findings_are_sites_of_their_own_categories_the_largest_first() {
     let report = json!({"roads": {}, "violations": [
         island(900.0, 3000.0, 2.0),

@@ -518,12 +518,13 @@ fn findings(report: &Value) -> BTreeMap<String, Vec<Finding>> {
     by_rule
 }
 
-/// The category of the sites of a rule's findings: `island`, `carriageway` and `squared-join` for the clean-up's
-/// simplification steps (their findings are the largest changes: the largest move of a junction, the run in
+/// The category of the sites of a rule's findings: `island`, `bypass`, `carriageway` and `squared-join` for the clean-up's
+/// simplification steps (their findings are the largest changes: the largest move of a junction, the length of the loop, the run in
 /// metres, the distance a node moved), `finding-<rule>` for every other rule.
 fn finding_category(rule: &str) -> String {
     match rule {
         "road_island_collapsed" => "island".to_string(),
+        "road_bypass_dropped" => "bypass".to_string(),
         "road_carriageways_merged" => "carriageway".to_string(),
         "road_join_squared" => "squared-join".to_string(),
         _ => format!("finding-{rule}"),
