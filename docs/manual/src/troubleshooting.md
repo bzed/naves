@@ -303,7 +303,7 @@ would avoid it (the widening takes a line that crosses each road as often as the
 OpenStreetMap lines of the two do not cross there), so no level crossing, block, barriers or tie are made and the road and the
 railway overlap; the message says "runs beside". A railway keeps 6 m between its centre line and the edge of a road that runs along
 it (a ditch and a verge, not less than half the bed plus 1.5 m): the line is moved away from the road by up to 8 m before the track is laid (a
-bigger move cannot be followed by the track), and the bed's cut or fill makes the room it stands on; the road never moves. If the
+bigger move cannot be followed by the track), and the bed's cut or fill makes the room it stands on; where that is not enough the corridor step moves the road away from the line (by up to 20 m, and only as far as the room it removes asks). If the
 track cannot follow the moved line it is laid on the line of OpenStreetMap again. The room is measured once, on the line of
 OpenStreetMap: where the ground falls between the track and a road whose edge is within 15 m, the slope between them counts (never
 more than 15 m in all; the height of the road counts at its centre line), a road further up a hillside only needs the 6 m;

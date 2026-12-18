@@ -274,6 +274,10 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- **A road between a railway and a stream is held over the reach of every partner**: a road squeezed between a track and
+  two streams (or one stream drawn as two lines) was reported as a `corridor_exception` only along the nearer stream and as
+  a `road_rail_conflict` along the rest. A `corridor_exception` now covers the road as far as any of the lines beside it
+  reaches, and the track on that road is carried by the exception wherever one of its parts is.
 - **Bridges far apart are no longer built as one deck after the corridor step cut a road out of a railway's bed**: the
   cut left the road graph's list of junctions pointing at the wrong roads, and the bridge fit joined bridges that do not
   meet into one deck hundreds of metres or kilometres long. A deck has one height, so the roads around it were lifted or

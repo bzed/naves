@@ -2724,8 +2724,12 @@ fn carried_by_a_finding(
     clearance
         .iter()
         .filter(|c| !c.road.starts_with(PLATFORM_OF))
-        .filter_map(|c| report.explains(&c.stretch, &c.road, c.at, c.length_m))
-        .any(|found| std::ptr::eq(found, exception))
+        .any(|c| {
+            report
+                .explaining(&c.stretch, &c.road, c.at, c.length_m)
+                .iter()
+                .any(|(_, found)| std::ptr::eq(*found, exception))
+        })
 }
 
 /// The `rail_piece_on_road` findings of the runs `runs`: one for each run, left out or kept. A run that a `corridor_exception`
@@ -8930,6 +8934,55 @@ mod tests {
         assert_eq!(
             on_road_findings(std::slice::from_ref(&run), Some(&report), &platform).len(),
             1
+        );
+    }
+
+    #[test]
+    fn a_run_of_pieces_is_carried_where_another_exception_of_the_pair_is_nearer_the_clearance_run()
+    {
+        // two parts of one pair: the pieces on the road lie at the first part, the clearance run (cut into both parts by the
+        // build) has its worst place nearer the second. Each part is a finding of its own, so the pieces are carried
+        // (plan Task 16, B3b)
+        let run = OnRoadRun {
+            stretch: "100:1-2".to_owned(),
+            road: 1,
+            road_name: "101:3-4".to_owned(),
+            first: 0,
+            last: 2,
+            metres: 30.0,
+            at: (110.0, 0.0),
+            left_out: true,
+            kept: 0,
+        };
+        let part = |at: f64, from_m: f64, to_m: f64| naves_core::corridor::Exception {
+            run: naves_core::corridor::Run {
+                a: 0,
+                b: 1,
+                at: (at, 0.0),
+                length_m: to_m - from_m,
+                from_m,
+                to_m,
+                gap_m: -1.0,
+                short_m: 3.0,
+                summed_m2: 3.0 * (to_m - from_m),
+            },
+            cause: naves_core::corridor::Cause::KeptByTag,
+            held_by: "101:3-4".to_owned(),
+            from_at: (from_m, 0.0),
+            to_at: (to_m, 0.0),
+        };
+        let report = crate::corridor_stage::CorridorReport {
+            ids: vec![
+                (naves_core::corridor::Kind::Rail, "100:1-2".to_owned()),
+                (naves_core::corridor::Kind::Road, "101:3-4".to_owned()),
+            ],
+            exceptions: vec![part(105.0, 95.0, 115.0), part(130.0, 120.0, 140.0)],
+            ..crate::corridor_stage::CorridorReport::default()
+        };
+        let clearance = [clearance_of("100:1-2", "101:3-4", (128.0, 0.0), 45.0)];
+        assert!(
+            on_road_findings(std::slice::from_ref(&run), Some(&report), &clearance).is_empty(),
+            "a part the clearance run is cut with carries the pieces beside it"
         );
     }
 
