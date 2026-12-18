@@ -480,9 +480,9 @@ fn narrow(v: f64) -> f32 {
     narrowed
 }
 
-/// The 8WVR transform of a piece turned by `yaw` and standing at `ground_height`: the rotation row by row (the images
-/// of the model's x, y and z axes are its columns), each multiplied by the object's scale, then position x, height, y.
-/// The pieces are not pitched: the engine drapes them on the terrain.
+/// The 8WVR transform of a piece turned by `yaw` and standing at `ground_height`: the rotation column by
+/// column (the images of the model's x, y and z axes), each multiplied by the object's scale, then position x,
+/// height, y. The pieces are not pitched: the engine drapes them on the terrain.
 #[must_use]
 pub fn piece_transform(object: &PlacedObject, ground_height: f32) -> [f32; 12] {
     let (sin, cos) = object.yaw.sin_cos();

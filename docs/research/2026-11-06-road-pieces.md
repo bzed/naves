@@ -16,7 +16,7 @@ ODOL reader and the gate task of the roads plan have to confirm them.
 This contradicts section 3.2 of the first research note ("they can be pitched/rolled per object but not bent").
 
 The pattern scan of 2026-11-06 found 97.9 % of Livonia's road records with an exactly vertical up axis and a pitch p99
-of 0.059°. **That figure was an artefact of the scan.** Read with a proper reader (2026-12-19) the road pieces of the
+of 0.059°. **That figure was an artefact of the scan.** Read with a proper reader (2026-12-18) the road pieces of the
 official maps are **pure yaw**, all of them: of the 76 965 records under `\parts\` in Livonia's `enoch.wrp` and
 Chernarus' `ChernarusPlus.wrp`, every one but two (a pair the file stores without a height) has the up axis exactly
 vertical, so no piece is pitched or rolled anywhere on either map. A hilly vanilla map with flat transforms means the
@@ -31,12 +31,14 @@ can only hold few vertices, so a 25 m piece is probably one quad. If so, it span
 
 ## How the 8WVR stores an object
 
-The 3 × 3 rotation is stored **row by row**: `transform[0..3]` is its first row, `[3..6]` the second, `[6..9]` the
-third, then position x, height, y; the world position of a model point is `position + M · point`, so the images of the
-model's x, y and z axes are the **columns** of `M`. Only this reading makes neighbouring pieces join (median gap 0.34 m
-over all ends in the sample; reading the floats as columns, transposing `M`, is 8.1 m). The pattern scan of
-2026-11-06 read it the other way round and called it "column by column"; the study of 2026-12-19 on all 76 600 road
-pieces settled it (`crates/naves-formats/src/wrp8.rs` and `objects::piece_transform` carry the reading).
+The 3 × 3 rotation is stored **column by column**: `transform[0..3]` is the image of the model's x axis, `[3..6]` of y,
+`[6..9]` of z, then position x, height, y. Only this reading makes the sample's pieces join (median gap 0.34 m over all
+ends; read row by row it is 8.1 m). `crates/naves-formats/src/wrp8.rs` documents it as "row by row", which is wrong or
+at best misleading.
+
+The binarized world files of the official maps (`OPRW`, the road net of `enoch.wrp` and `ChernarusPlus.wrp`) store
+their road records' 3 × 3 the other way round, row by row (study of 2026-12-18); that is a different format and says
+nothing about the 8WVR.
 
 Model paths are lower case with backslashes: `dz\structures\roads\parts\asf3_10 25.p3d`. The space is part of the name.
 
