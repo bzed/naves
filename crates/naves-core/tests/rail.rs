@@ -5190,6 +5190,114 @@ mod widening {
     }
 
     #[test]
+    fn a_road_that_moved_does_not_widen_the_curves_again() {
+        // the curves a stretch is widened to are a function of its line, its radius and the ends whose heading is held — the
+        // roads are no part of that search (plan Task 16, part B4): a fit that only moved a road beside the track asks for the
+        // widenings again, which the roads decide, but not for the curves, which they do not
+        let catalog = synthetic_catalog();
+        let before = stretches(&bend(60.0, 90.0, 300.0));
+        let drawn = vec![vec![(-6.0, 230.0), (-60.0, 230.0)]];
+        let moved = vec![vec![(-40.0, 230.0), (-60.0, 230.0)]];
+        let mut cache = WidenCache::new();
+        fit_with(&catalog, &before, &drawn, &mut cache);
+        let (calls, hits) = cache.counts();
+        let (curves, curve_hits) = cache.curve_counts();
+        assert!(curves > 0, "the fit searched for no curves at all");
+        assert_eq!((hits, curve_hits), (0, 0), "a hit before anything was kept");
+        fit_with(&catalog, &before, &moved, &mut cache);
+        assert_eq!(
+            cache.counts(),
+            (2 * calls, calls - 1),
+            "the road that moved is no part of the widening"
+        );
+        assert_eq!(
+            cache.curve_counts(),
+            (2 * curves, curves),
+            "a curve was widened again although the roads are no input of it"
+        );
+    }
+
+    /// A fit of `stretches` with `alternatives` and the widening of `roads`, on the cache `cache`.
+    fn fit_of(
+        catalog: &naves_core::catalog::PieceCatalog,
+        stretches: &[Stretch],
+        alternatives: &std::collections::BTreeMap<String, Vec<(f64, f64)>>,
+        roads: &[Vec<(f64, f64)>],
+        skip: bool,
+        cache: &mut WidenCache,
+    ) -> (Vec<Stretch>, Vec<RailLine>, RailWidenReport) {
+        place_widened_rails_with(
+            catalog,
+            stretches,
+            alternatives,
+            &|_| false,
+            &|_| skip,
+            &|_| false,
+            &std::collections::BTreeSet::new(),
+            roads,
+            cache,
+        )
+    }
+
+    /// A fit a test of the cache makes: the stretches, the lines of the roads beside them and whether they are never widened.
+    type FitCase<'a> = (&'a [Stretch], &'a [Vec<(f64, f64)>], bool);
+
+    #[test]
+    fn one_cache_for_many_fits_answers_what_a_cold_fit_answers() {
+        // what a fit of a build reads of the cache is what an earlier fit of it made: a stretch whose line moved, an
+        // alternative line, a stretch that is never widened and a road that moved, each fitted once with one cache and once
+        // with a fresh one — every line, every report the same (the review of part B2, M2)
+        let catalog = synthetic_catalog();
+        let before = stretches(&bend(60.0, 90.0, 300.0));
+        let drawn = vec![vec![(-6.0, 230.0), (-60.0, 230.0)]];
+        let moved = vec![vec![(-40.0, 230.0), (-60.0, 230.0)]];
+        let mut shifted = before.clone();
+        for stretch in &mut shifted {
+            stretch.points = stretch
+                .points
+                .iter()
+                .map(|&(x, y)| (x + 1.5, y - 0.5))
+                .collect();
+        }
+        let alternatives: std::collections::BTreeMap<String, Vec<(f64, f64)>> = before
+            .iter()
+            .map(|s| {
+                (
+                    s.id.clone(),
+                    s.points.iter().map(|&(x, y)| (x + 2.0, y)).collect(),
+                )
+            })
+            .collect();
+        let cases: Vec<FitCase> = vec![
+            (&before, &drawn, false),
+            (&before, &moved, false),
+            (&shifted, &moved, false),
+            (&shifted, &drawn, true),
+            (&before, &drawn, false),
+        ];
+        let mut shared = WidenCache::new();
+        for (stretches, roads, skip) in &cases {
+            let warm = fit_of(
+                &catalog,
+                stretches,
+                &alternatives,
+                roads,
+                *skip,
+                &mut shared,
+            );
+            let cold = fit_of(
+                &catalog,
+                stretches,
+                &alternatives,
+                roads,
+                *skip,
+                &mut WidenCache::new(),
+            );
+            assert_eq!(warm, cold, "a hit answered with what a cold fit did not");
+        }
+    }
+
+    #[test]
     fn the_minimum_radius_comes_from_the_arcs_of_the_set() {
         let catalog = synthetic_catalog();
         let r = min_rail_radius(&catalog, Family::Rail).unwrap();

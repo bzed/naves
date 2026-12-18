@@ -342,6 +342,63 @@ impl WidenKey {
     }
 }
 
+/// What the curves of one line may be widened to, before the crossings of the roads take their candidates out: the inputs of
+/// [`candidates`], which are the radius of the tightest arc of the set (all of what `catalog` and the family contribute), the
+/// line and the ends whose heading is held.
+///
+/// The roads are no input of it, and the crossing filter ([`without_new_crossings`]) is cheap next to the widening of a
+/// curve: a fit that only moved a road beside the track asks for the same curves again, and gets them ([`WidenCache`]).
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+struct CandidatesKey {
+    /// The radius of the tightest arc of the set ([`min_rail_radius`]), as a bit pattern.
+    radius: Option<u64>,
+    /// The line, as the bit patterns of map metres.
+    points: LineBits,
+    /// Whether the heading is held at its start and at its end.
+    joined: (bool, bool),
+}
+
+/// The candidate searches of one build, by what they read: the widening of a curve is the expensive part of a widening, and a
+/// fit that only moved a road beside the stretch asks for the same curves again.
+#[derive(Debug, Default)]
+struct CandidatesCache {
+    /// The lines of each stretch the fit may widen, before the crossing filter, with the zones no radius reached.
+    made: BTreeMap<CandidatesKey, (Vec<Candidate>, Option<usize>)>,
+    /// How many candidate searches the fits asked for, and how many of those the cache held.
+    calls: u64,
+    hits: u64,
+}
+
+impl CandidatesCache {
+    /// [`candidates`] for the line of `s` (of a set whose tightest arc `catalog` and `s.family` give), the search that a fit
+    /// that only moved a road does not make again.
+    fn of(
+        &mut self,
+        catalog: &PieceCatalog,
+        s: &Stretch,
+        joined: (bool, bool),
+    ) -> (Vec<Candidate>, Option<usize>) {
+        let key = CandidatesKey {
+            radius: min_rail_radius(catalog, s.family).map(f64::to_bits),
+            points: line_bits(&s.points),
+            joined,
+        };
+        self.calls = self.calls.saturating_add(1);
+        if let Some(made) = self.made.get(&key) {
+            self.hits = self.hits.saturating_add(1);
+            return made.clone();
+        }
+        let made = candidates(catalog, s, &RAIL_WIDEN_MARGINS, joined);
+        self.made.insert(key, made.clone());
+        made
+    }
+
+    /// `(calls, hits)`: how many candidate searches the fits asked for, and how many of those the cache held.
+    fn counts(&self) -> (u64, u64) {
+        (self.calls, self.hits)
+    }
+}
+
 /// What the widening of one stretch came to.
 #[derive(Debug, Clone)]
 struct Widened {
@@ -362,6 +419,7 @@ fn widen_stretch(
     joined: (bool, bool),
     alternative: Option<&Vec<(f64, f64)>>,
     roads: &[Vec<(f64, f64)>],
+    curves: &mut CandidatesCache,
 ) -> Widened {
     if !widenable {
         return Widened {
@@ -369,14 +427,14 @@ fn widen_stretch(
             unreached: 0,
         };
     }
-    let (list, unreached) = candidates(catalog, s, &RAIL_WIDEN_MARGINS, joined);
+    let (list, unreached) = curves.of(catalog, s, joined);
     let unreached = unreached.unwrap_or(0);
     let mut options = without_new_crossings(list, s, roads);
     // the lines of the alternative, after every candidate of the moved line
     if let Some(line) = alternative {
         let mut other = s.clone();
         other.points.clone_from(line);
-        let (list, _) = candidates(catalog, &other, &RAIL_WIDEN_MARGINS, joined);
+        let (list, _) = curves.of(catalog, &other, joined);
         options.extend(without_new_crossings(list, &other, roads));
     }
     Widened { options, unreached }
@@ -391,6 +449,7 @@ fn widen_stretch(
 #[derive(Debug, Default)]
 pub struct WidenCache {
     widenings: BTreeMap<WidenKey, Widened>,
+    curves: CandidatesCache,
     calls: u64,
     hits: u64,
 }
@@ -409,15 +468,26 @@ impl WidenCache {
         (self.calls, self.hits)
     }
 
+    /// `(calls, hits)` of the candidate searches alone: the widenings of the curves, which a fit that only moved a road
+    /// beside the track gets from the cache although the widening itself is made again (the roads decide what may be fitted).
+    #[must_use]
+    pub fn curve_counts(&self) -> (u64, u64) {
+        self.curves.counts()
+    }
+
     /// What the widening of the stretch whose key is `key` came to. `widen` is asked only where the cache holds nothing for
     /// the key, and its answer is kept for the fits that follow.
-    fn widening_of(&mut self, key: WidenKey, widen: impl FnOnce() -> Widened) -> Widened {
+    fn widening_of(
+        &mut self,
+        key: WidenKey,
+        widen: impl FnOnce(&mut CandidatesCache) -> Widened,
+    ) -> Widened {
         self.calls = self.calls.saturating_add(1);
         if let Some(widened) = self.widenings.get(&key) {
             self.hits = self.hits.saturating_add(1);
             return widened.clone();
         }
-        let widened = widen();
+        let widened = widen(&mut self.curves);
         self.widenings.insert(key, widened.clone());
         widened
     }
@@ -497,8 +567,8 @@ pub fn place_widened_rails_with(
         let hold = (joined(s.start), joined(s.end));
         let alternative = alternatives.get(&s.id);
         let key = WidenKey::of(catalog, s, widenable, hold, alternative, roads);
-        let widened = widen.widening_of(key, || {
-            widen_stretch(catalog, s, widenable, hold, alternative, roads)
+        let widened = widen.widening_of(key, |curves| {
+            widen_stretch(catalog, s, widenable, hold, alternative, roads, curves)
         });
         report.unreached += widened.unreached;
         options.push(widened.options);
