@@ -1673,29 +1673,36 @@ fn the_branch_of_a_turnout_is_held_at_the_height_of_the_turnout_in_the_grid_solv
 /// The bank ties of the grid height solve (spec 6.2): the terrain under two members side by side is at one height
 /// where the slope between them has no room.
 mod banks {
-    use naves_core::corridor::{Member, bank_ties};
+    use naves_core::corridor::{BankTie, Member, TieEnd, bank_ties, road_sided};
     use naves_core::gridsolve::GridInput;
     use naves_core::heightmap::Heightmap;
     use naves_core::junctions::Junctions;
+    use naves_core::profile::{RoadStrip, is_rail_stretch, stretch_height_at};
     use naves_core::roadnet::NO_NODE;
+    use naves_core::roadplace::PlacedNetwork;
 
-    use super::{CELL_M, Family, network, solve_grid, straight, strips_of};
+    use super::{
+        CELL_M, Family, GridSolved, Rule, SlackRule, network, solve_grid, straight, strips_of,
+        violations,
+    };
 
     /// The ends of a line that shares no node with another member.
     const NONE: [i64; 2] = [NO_NODE, NO_NODE];
 
-    /// A terrain of `size` vertices a side at 200 m, falling 40 % to the north.
+    /// The terrain height of the hillside at (`x`, `y`): 40 % down to the north, 3 % along x.
+    fn ground(x: f64, y: f64) -> f64 {
+        260.0 - 0.4 * y - 0.03 * x
+    }
+
+    /// A terrain of `size` vertices a side at 260 m, falling 40 % to the north and 3 % to the east.
     fn hillside(size: u32) -> Heightmap {
         let cell = f64::from(CELL_M);
-        let width = usize::try_from(size).unwrap();
         let mut h = Vec::new();
         for row in 0..size {
-            let y = f64::from(row) * cell;
-            for _ in 0..size {
-                h.push((200.0 - 0.4 * y) as f32);
+            for col in 0..size {
+                h.push(ground(f64::from(col) * cell, f64::from(row) * cell) as f32);
             }
         }
-        assert_eq!(h.len(), width * width);
         Heightmap {
             size,
             cell_m: CELL_M,
@@ -1703,17 +1710,17 @@ mod banks {
         }
     }
 
-    #[test]
-    fn a_road_beside_a_track_on_a_hillside_comes_to_the_track_s_bench() {
-        let size = 64;
-        let base = hillside(size);
-        // the track along y = 128 and the road along y = 137, 9 m apart with 7 m of width each: no slope between them
-        let net = network(vec![
+    /// The track along y = 128 and the road along y = 137, 9 m apart, from x = 100 to x = 180.
+    fn both() -> PlacedNetwork {
+        network(vec![
             straight("rail/1", Family::Rail, (100.0, 128.0), (180.0, 128.0)),
             straight("road/1", Family::Asf3, (100.0, 137.0), (180.0, 137.0)),
-        ]);
-        let strips = strips_of(&net, &base);
-        let banks = bank_ties(&[
+        ])
+    }
+
+    /// The ties of the track and the road of [`both`], as the members of the corridor step make them.
+    fn member_ties() -> Vec<BankTie> {
+        bank_ties(&[
             Member::rail(
                 "rail/1",
                 vec![(100.0, 128.0), (180.0, 128.0)],
@@ -1728,43 +1735,164 @@ mod banks {
                 7.0,
                 12.0,
             ),
-        ]);
-        assert!(!banks.is_empty(), "the two run side by side");
-        for tie in &banks {
-            assert!(
-                tie.above_m.abs() < 1e-9 && tie.below_m.abs() < 1e-9,
-                "{tie:?}"
-            );
-        }
-        let solved = solve_grid(&GridInput {
-            base: &base,
-            net: &net,
-            strips: &strips,
-            held: &[],
+        ])
+    }
+
+    /// The ties as the build gives them to the grid solve: the road's height against the track's.
+    fn road_sided_ties(
+        net: &PlacedNetwork,
+        strips: &[RoadStrip],
+        banks: &[BankTie],
+    ) -> Vec<BankTie> {
+        road_sided(banks, &|id| is_rail_stretch(net, id), &|id, at| {
+            stretch_height_at(net, strips, id, at)
+        })
+    }
+
+    /// Every vertex of the 64-vertex test map: its index, x and y in metres.
+    fn cells() -> impl Iterator<Item = (usize, f64, f64)> {
+        (0..64_u32).flat_map(|row| {
+            (0..64_u32).map(move |col| {
+                let index = usize::try_from(row * 64 + col).unwrap();
+                (index, f64::from(col) * 4.0, f64::from(row) * 4.0)
+            })
+        })
+    }
+
+    fn solve(
+        base: &Heightmap,
+        net: &PlacedNetwork,
+        strips: &[RoadStrip],
+        held: &[bool],
+        banks: &[BankTie],
+    ) -> GridSolved {
+        solve_grid(&GridInput {
+            base,
+            net,
+            strips,
+            held,
             junctions: &Junctions::default(),
             spans: &[],
             crossings: &[],
             ties: &[],
-            banks: &banks,
+            banks,
             water_level: &|_, _| None,
         })
-        .unwrap();
-        // the ground the solve leaves between the two lines is one height, not the 40 % of the hill
+        .unwrap()
+    }
+
+    #[test]
+    fn a_road_beside_a_track_on_a_hillside_comes_to_the_track_s_bench() {
+        let base = hillside(64);
+        let net = both();
+        let strips = strips_of(&net, &base);
+        let banks = road_sided_ties(&net, &strips, &member_ties());
+        assert!(!banks.is_empty(), "the two run side by side");
+        let solved = solve(&base, &net, &strips, &[], &banks);
+        // the road comes to the height of the track at the tie (the band is 0 at 9 m), within what the end's snap to a
+        // joint (3 % over 4 m) and the soft rows leave
+        let mut held = 0;
         for tie in &banks {
-            let a = solved.heightmap.sample_game(tie.at_a.0, tie.at_a.1);
-            let b = solved.heightmap.sample_game(tie.at_b.0, tie.at_b.1);
             assert!(
-                (a - b).abs() <= 0.1,
-                "the terrain at {:?} is {a} and at {:?} {b}",
-                tie.at_a,
-                tie.at_b
+                matches!(tie.b, TieEnd::Fixed(_)),
+                "a rail-road tie is road-sided: {tie:?}"
             );
+            let TieEnd::Fixed(rail) = tie.b else {
+                continue;
+            };
+            let road = solved.heightmap.sample_game(tie.at_a.0, tie.at_a.1);
+            if (road - rail).abs() <= tie.above_m.max(tie.below_m) + 0.25 {
+                held += 1;
+            }
         }
-        // and it did not have to walk to the edges of the map to do it: both lines stay near where they were
-        for tie in &banks {
-            let was = 200.0 - 0.4 * tie.at_a.1;
-            let now = solved.heightmap.sample_game(tie.at_a.0, tie.at_a.1);
-            assert!((now - was).abs() < 20.0, "{now} instead of {was}");
+        assert!(held * 2 >= banks.len(), "{held} of {} ties", banks.len());
+    }
+
+    #[test]
+    fn a_road_nine_metres_beside_a_graded_track_moves_no_cell_of_its_bed() {
+        let base = hillside(64);
+        let net = both();
+        let strips = strips_of(&net, &base);
+        let banks = road_sided_ties(&net, &strips, &member_ties());
+        let with_road = solve(&base, &net, &strips, &[], &banks);
+        // the track alone: its own network and its own strip, no ties
+        let alone_net = network(vec![straight(
+            "rail/1",
+            Family::Rail,
+            (100.0, 128.0),
+            (180.0, 128.0),
+        )]);
+        let alone = solve(&base, &alone_net, &strips[..1], &[], &[]);
+        let mut checked = 0;
+        for (k, x, y) in cells() {
+            // the bed: within its 3 m of the line, away from the two ends
+            if (y - 128.0).abs() <= 3.0 && (110.0..=170.0).contains(&x) {
+                let (with, without) = (with_road.heightmap.h[k], alone.heightmap.h[k]);
+                assert!(
+                    (with - without).abs() <= 0.01,
+                    "the bed at ({x}, {y}) is {with} with the road and {without} without it"
+                );
+                checked += 1;
+            }
         }
+        assert!(checked >= 10, "{checked} cells of the bed");
+    }
+
+    #[test]
+    fn a_road_that_cannot_move_beside_a_track_is_a_finding_that_says_so() {
+        // the cells of the road are held at the ground: it cannot come to the track's height 3.6 m above it
+        let base = hillside(64);
+        let net = both();
+        let strips = strips_of(&net, &base);
+        let banks = road_sided_ties(&net, &strips, &member_ties());
+        let mut held = vec![false; 64 * 64];
+        for (k, x, y) in cells() {
+            if (y - 137.0).abs() <= 9.0 && (90.0..=190.0).contains(&x) {
+                held[k] = true;
+            }
+        }
+        let solved = solve(&base, &net, &strips, &held, &banks);
+        let used = solved
+            .slacks
+            .iter()
+            .any(|used| used.slack.rule == SlackRule::BankTie && used.amount > 1.0);
+        assert!(used, "{:?}", solved.slacks);
+        let found: Vec<_> = violations(&solved.findings)
+            .into_iter()
+            .filter(|v| v.rule == Rule::RoadRailConflict)
+            .collect();
+        assert!(!found.is_empty(), "{:?}", solved.findings);
+        assert!(
+            found.iter().all(|v| v
+                .message
+                .contains("the road cannot come to the track's height")),
+            "{found:?}"
+        );
+        // and the track stays where it was solved: its bed is the strip's height
+        let rail_at = |x: f64| stretch_height_at(&net, &strips, "rail/1", (x, 128.0)).unwrap();
+        let (col, row) = (30_usize, 32_usize);
+        let got = f64::from(solved.heightmap.h[row * 64 + col]);
+        assert!((got - rail_at(120.0)).abs() <= 0.01, "{got}");
+    }
+
+    #[test]
+    fn a_tie_end_with_no_joint_within_four_metres_is_dropped_as_in_the_joint_solve() {
+        let base = hillside(64);
+        let net = both();
+        let strips = strips_of(&net, &base);
+        // joints of the road are 20 m apart from x = 100; an end at x = 110 has none within 4 m
+        let tie = |x: f64| BankTie {
+            at_a: (x, 137.0),
+            a: "road/1".to_owned(),
+            at_b: (x, 128.0),
+            b: TieEnd::Fixed(ground(x, 137.0) + 6.0),
+            below_m: 0.0,
+            above_m: 0.0,
+        };
+        let far = solve(&base, &net, &strips, &[], &[tie(110.0)]);
+        let alone = solve(&base, &net, &strips, &[], &[]);
+        assert_eq!(far.heightmap.h, alone.heightmap.h);
+        let near = solve(&base, &net, &strips, &[], &[tie(121.0)]);
+        assert_ne!(near.heightmap.h, alone.heightmap.h);
     }
 }

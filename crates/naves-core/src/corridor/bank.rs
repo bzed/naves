@@ -7,9 +7,12 @@
 //! [`bank_ties`] is spec 6.2. Two members that run side by side may differ in height by no more than the slope between
 //! them takes — the fill slope of the higher side down to the lower edge, the cut slope of the lower side up to the
 //! higher one, over the gap their edges leave once the two margins are taken out. Where the room is short, the ground
-//! cannot take the difference and the heights come together instead: the ties are rows of both height solves, after
-//! every line's own grade rows, so that a rail's grade wins and the road is the one raised or lowered to the track's
-//! bench. A rail–road pair is held by the rail's slopes; any other pair by the slope of whichever member has one.
+//! cannot take the difference and the heights come together instead. **A railway's height is never pulled toward a
+//! road** (the maintainer's decision, in both height solves): the rail is solved first, without any road tie, and a
+//! rail–road tie is then posed road-sided ([`road_sided`]): the road's height against the rail's, which is a constant.
+//! Only the road's side has unknowns; where it cannot meet the tie, the slack stays and the build says so. A rail–road
+//! pair is held by the rail's slopes; a pair of which no member has a slope has no tie, as `slope_room` gives it no
+//! room, and a water member has none until the water stage gives bank tops (Tasks 17 and 19).
 //!
 //! [`slope_strips`] is spec 6.3 (ruling R52), for any pair: the ground between the two edges as strips side by side,
 //! each no wider than a metre and no more than a quarter of a metre from the next, ranked below both members, so that
@@ -59,6 +62,8 @@ pub struct BankExcess {
     pub a: String,
     /// The id of the second member, empty where the tie ends on a constant.
     pub b: String,
+    /// Where the second end is: on the track for a tie that holds a road to the height of the rail beside it.
+    pub at_b: Pt,
     /// How far the difference `z_a − z_b` is over its band, in metres: positive where `a` stands too high, negative
     /// where it stands too low.
     pub over_m: f64,
@@ -72,11 +77,16 @@ pub const BANK_TIE_CONFLICT: &str = "the road cannot come to the track's height"
 /// was over what the slope between them takes.
 #[must_use]
 pub fn tie_conflict_message(excess: &BankExcess) -> String {
+    // a tie to a constant is a road held to the height of the track beside it
+    let other = if excess.b.is_empty() {
+        format!("the track at ({:.0}, {:.0})", excess.at_b.0, excess.at_b.1)
+    } else {
+        format!("the line {}", excess.b)
+    };
     format!(
-        "the line {} and the line {} are {:.2} m apart in height at ({:.0}, {:.0}), more than the slope between them \
+        "the line {} and {other} are {:.2} m apart in height at ({:.0}, {:.0}), more than the slope between them \
          allows: {BANK_TIE_CONFLICT}",
         excess.a,
-        excess.b,
         excess.over_m.abs(),
         excess.at.0,
         excess.at.1
@@ -90,7 +100,10 @@ pub const TIE_STEP_M: f64 = 8.0;
 /// The ties of the placed lines: one per neighbour pair every [`TIE_STEP_M`] metres. `a` is the rail of a rail–road
 /// pair, else the member with the lower index. `above_m` is the fill slope of the higher side times the gap between the
 /// two edges once their margins are taken out, `below_m` the cut slope of the lower side times the same; both at least
-/// 0. A rail–road pair uses the rail's fill and cut slopes.
+/// 0. A rail–road pair uses the rail's fill and cut slopes. The slopes are the ones `slope_room` takes (`a`'s fill
+/// slope or else `b`'s cut slope for the higher side, `a`'s cut slope or else `b`'s fill slope for the lower): a pair
+/// that has none (two roads) has no tie, and a pair with a water member has none either, since a channel's bed is not
+/// its bank top.
 ///
 /// The pairs are the ones the corridor's measurement finds ([`super::neighbours`]), so a crossing, a meet and two
 /// stretches of track give no tie. Nothing here depends on a solved height: a tie is made from the lines as they are
@@ -107,6 +120,10 @@ pub fn bank_ties(members: &[Member]) -> Vec<BankTie> {
         let (Some(first), Some(second)) = (members.get(i), members.get(j)) else {
             continue;
         };
+        // no bank top to tie to before the water stage (spec 6.2, Tasks 17 and 19): a channel's tie would be to its bed
+        if first.kind == Kind::Water || second.kind == Kind::Water {
+            continue;
+        }
         let (Some(walk_first), Some(walk_second)) = (walks.get(i), walks.get(j)) else {
             continue;
         };
@@ -128,9 +145,14 @@ pub fn bank_ties(members: &[Member]) -> Vec<BankTie> {
         } else {
             (first, here, second, there)
         };
+        // the slopes `slope_room` takes; a pair with no slope has no room to give, and no tie
+        let (Some(fill), Some(cut)) = (
+            a.fill_slope.or(b.cut_slope).filter(|s| s.is_finite()),
+            a.cut_slope.or(b.fill_slope).filter(|s| s.is_finite()),
+        ) else {
+            continue;
+        };
         let gap = gap_between(a, at_a, b, at_b);
-        let fill = a.fill_slope.or(b.fill_slope).unwrap_or(0.0);
-        let cut = a.cut_slope.or(b.cut_slope).unwrap_or(0.0);
         out.push(BankTie {
             at_a: at_a.at,
             a: a.id.clone(),
@@ -141,6 +163,70 @@ pub fn bank_ties(members: &[Member]) -> Vec<BankTie> {
         });
     }
     out
+}
+
+/// How far a tie's end may lie from the joint it is snapped to, in metres: half of [`TIE_STEP_M`]. A tie holds the
+/// height of a bench along its run, one every 8 m, so a joint further than that stands for another place on the run
+/// (or for another stretch: the part of a stretch after a bridge span has an id of its own). Both height solves drop an
+/// end that has no joint this near.
+pub const TIE_SNAP_M: f64 = TIE_STEP_M / 2.0;
+
+/// The candidate nearest to `at` within [`TIE_SNAP_M`] (the first of two equally near), the snapping of a tie end that
+/// both height solves share.
+pub fn snap_to<T>(at: Pt, candidates: impl IntoIterator<Item = (Pt, T)>) -> Option<(Pt, T)> {
+    let mut best: Option<(f64, Pt, T)> = None;
+    for (point, tag) in candidates {
+        let apart = (point.0 - at.0).hypot(point.1 - at.1);
+        if apart <= TIE_SNAP_M && best.as_ref().is_none_or(|(least, _, _)| apart < *least) {
+            best = Some((apart, point, tag));
+        }
+    }
+    best.map(|(_, point, tag)| (point, tag))
+}
+
+/// The ties as the two height solves take them (the maintainer's decision: a railway's height is never pulled toward
+/// a road): a tie of a railway and a road becomes the road's height against the track's, a constant.
+///
+/// `is_rail` says whether the member of an id is a railway; `rail_height` is the solved height of the track of an id at a
+/// point, taken from the rail solved first, without the road (`None` where it has none). The rail's end of a tie
+/// (`at_a`, the rail's side) gives the constant; `above_m` and `below_m` swap, since `z_road − z_rail` has the opposite
+/// sign of `z_rail − z_road`. A tie of two railways, and one of a railway that has no height, is dropped: no tie may
+/// have a railway for an unknown. Ties of two roads, and the ties that end on a constant already, stay as they are.
+#[must_use]
+pub fn road_sided(
+    banks: &[BankTie],
+    is_rail: &dyn Fn(&str) -> bool,
+    rail_height: &dyn Fn(&str, Pt) -> Option<f64>,
+) -> Vec<BankTie> {
+    banks
+        .iter()
+        .filter_map(|tie| {
+            let a_rail = is_rail(&tie.a);
+            match &tie.b {
+                TieEnd::Fixed(_) => (!a_rail).then(|| tie.clone()),
+                TieEnd::Member(b) => match (a_rail, is_rail(b)) {
+                    (false, false) => Some(tie.clone()),
+                    (true, false) => Some(BankTie {
+                        at_a: tie.at_b,
+                        a: b.clone(),
+                        at_b: tie.at_a,
+                        b: TieEnd::Fixed(rail_height(&tie.a, tie.at_a)?),
+                        below_m: tie.above_m,
+                        above_m: tie.below_m,
+                    }),
+                    (false, true) => Some(BankTie {
+                        at_a: tie.at_a,
+                        a: tie.a.clone(),
+                        at_b: tie.at_b,
+                        b: TieEnd::Fixed(rail_height(b, tie.at_b)?),
+                        below_m: tie.below_m,
+                        above_m: tie.above_m,
+                    }),
+                    (true, true) => None,
+                },
+            }
+        })
+        .collect()
 }
 
 /// The distance between the edges of `a` at `at_a` and `b` at `at_b`, less the two margins: how much ground the slope

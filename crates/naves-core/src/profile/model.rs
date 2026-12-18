@@ -198,6 +198,7 @@ struct PlacedTie {
     at: (f64, f64),
     a: String,
     b: String,
+    at_b: (f64, f64),
     above: usize,
     below: usize,
 }
@@ -1484,17 +1485,42 @@ const LEVEL_TIE: f64 = HARD / 4.0;
 /// The rows (T) of every level crossing in `ties` whose road and rail are both placed: the surface of the road and of the
 /// rail at the crossing differ by `d`, `−e ≤ d ≤ e` with `e ≥ 0` costing [`LEVEL_TIE`], so that the two lines are at one
 /// height unless the grade limits of one of them do not let them (the ceilings weigh more).
-pub(crate) fn add_level_ties(model: &mut Model, net: &PlacedNetwork, ties: &[Tie]) {
+///
+/// **The rail's height is never pulled toward the road** (the maintainer's decision): a tie of a rail and a road (not of
+/// two railways, a turnout's branch) holds the road to the rail's height, which is a constant, `rail_heights[k]` for
+/// tie `k` (the rail solved first, without the road). With `rail_heights` `None` such a tie makes no row; it is the rail's
+/// first solve.
+pub(crate) fn add_level_ties(
+    model: &mut Model,
+    net: &PlacedNetwork,
+    ties: &[Tie],
+    rail_heights: Option<&[Option<f64>]>,
+) {
     let mut builder = Builder {
         next: model.problem.unknowns,
         problem: std::mem::replace(&mut model.problem, Problem::new(0)),
     };
-    for tie in ties {
-        let heights = place_near(model, net, tie.at, &tie.road)
-            .zip(place_near(model, net, tie.at, &tie.rail))
-            .and_then(|(road, rail)| height_at(model, &road).zip(height_at(model, &rail)));
-        let Some((road, rail)) = heights else {
+    for (k, tie) in ties.iter().enumerate() {
+        let places = place_near(model, net, tie.at, &tie.road)
+            .zip(place_near(model, net, tie.at, &tie.rail));
+        let Some((road_place, rail_place)) = places else {
             continue;
+        };
+        let rail_of = |place: &Place| model.chains.get(place.chain).is_some_and(|mc| mc.rail);
+        let crossing = rail_of(&rail_place) && !rail_of(&road_place);
+        let Some(road) = height_at(model, &road_place) else {
+            continue;
+        };
+        let rail = if crossing {
+            let Some(height) = rail_heights.and_then(|h| h.get(k).copied().flatten()) else {
+                continue;
+            };
+            Expr::constant(height)
+        } else {
+            let Some(rail) = height_at(model, &rail_place) else {
+                continue;
+            };
+            rail
         };
         let mut d = Expr::sum(&[(&road, 1.0), (&rail, -1.0)]);
         if d.terms.is_empty() {
@@ -1514,52 +1540,79 @@ pub(crate) fn add_level_ties(model: &mut Model, net: &PlacedNetwork, ties: &[Tie
 /// ceilings weigh more and give way first, and the road is the one raised or lowered to the track's bench.
 const BANK_TIE: f64 = LEVEL_TIE;
 
-/// The height at the joint of `id`'s line nearest `at`: what a tie's end stands for. The joints are the ones the chain
-/// has; a tie adds none (the chain's joints depend on the ground the solve is given, so the end is looked for on the
-/// chain the solve built).
-fn joint_near(model: &Model, net: &PlacedNetwork, at: (f64, f64), id: &str) -> Option<Expr> {
-    let mut best: Option<(f64, &Expr)> = None;
-    for mc in &model.chains {
-        for joint in &mc.chain.joints {
-            let on = touching_roads(&mc.chain, joint.2)
-                .iter()
-                .filter_map(|road| net.roads.get(*road))
-                .any(|road| road_on_stretch(road, id));
-            if !on {
+/// The position and height of the joints of a stretch.
+type JointIndex<'a> = BTreeMap<String, Vec<((f64, f64), &'a Expr)>>;
+
+/// The joints of the road chains by the id of the stretch they lie on (a junction piece carries the ids of both its
+/// roads), built once for all ties: what a tie's end is snapped to. A rail chain has no entry, so that no tie end can
+/// ever stand for a railway's height: a railway is never pulled toward a road.
+fn joint_index<'a>(chains: &'a [ModelChain], net: &PlacedNetwork) -> JointIndex<'a> {
+    let mut index: JointIndex<'a> = BTreeMap::new();
+    for mc in chains.iter().filter(|mc| !mc.rail) {
+        for (j, joint) in mc.chain.joints.iter().enumerate() {
+            let Some(height) = mc.heights.get(joint.2) else {
                 continue;
-            }
-            let apart = (joint.0 - at.0).hypot(joint.1 - at.1);
-            if best.as_ref().is_none_or(|(found, _)| apart < *found)
-                && let Some(height) = mc.heights.get(joint.2)
-            {
-                best = Some((apart, height));
+            };
+            let legs = [j.checked_sub(1), Some(j)]
+                .into_iter()
+                .flatten()
+                .filter_map(|leg| mc.chain.legs.get(leg))
+                .filter_map(|road| net.roads.get(*road));
+            for road in legs {
+                for id in road.slot.stretch.split('|') {
+                    let list = index.entry(id.to_owned()).or_default();
+                    // the joint between two legs of one stretch is listed once
+                    if !list
+                        .last()
+                        .is_some_and(|(_, last)| std::ptr::eq(*last, height))
+                    {
+                        list.push(((joint.0, joint.1), height));
+                    }
+                }
             }
         }
     }
-    best.map(|(_, height)| height.clone())
+    index
 }
 
-/// The rows (T2) of every bank tie whose two lines are both placed: the heights of the two ends differ by `d`,
-/// `−below ≤ d ≤ above`, each side with a slack that costs [`BANK_TIE`]. The row stands after every line's own grade
-/// rows, which weigh more: a rail's grade wins and the road is the one raised or lowered to the track's bench.
+/// The rows (T2) of every bank tie whose road end is a placed road: the heights of the two ends differ by `d`,
+/// `−below ≤ d ≤ above`, each side with a slack that costs [`BANK_TIE`].
+///
+/// **A railway's height is never pulled toward a road** (the maintainer's decision): the ties are road-sided
+/// ([`crate::corridor::road_sided`]), the road's height against a constant, and the first end of a tie snaps to a joint
+/// of a road chain only (see [`joint_index`]), never to a rail's. A tie whose end has no joint of its stretch within
+/// [`crate::corridor::TIE_SNAP_M`] is dropped; the other solve snaps the same way.
 pub(crate) fn add_bank_ties(model: &mut Model, net: &PlacedNetwork, banks: &[BankTie]) {
+    let Model {
+        chains,
+        problem,
+        banks: placed,
+        ..
+    } = model;
     let mut builder = Builder {
-        next: model.problem.unknowns,
-        problem: std::mem::replace(&mut model.problem, Problem::new(0)),
+        next: problem.unknowns,
+        problem: std::mem::replace(problem, Problem::new(0)),
+    };
+    let index = joint_index(chains, net);
+    let near = |id: &str, at: (f64, f64)| {
+        let candidates = index.get(id).into_iter().flatten().copied();
+        crate::corridor::snap_to(at, candidates).map(|(_, height)| height)
     };
     for tie in banks {
-        let Some(a) = joint_near(model, net, tie.at_a, &tie.a) else {
+        let Some(a) = near(&tie.a, tie.at_a) else {
             continue;
         };
         let (b, name) = match &tie.b {
-            TieEnd::Member(id) => match joint_near(model, net, tie.at_b, id) {
-                Some(height) => (height, id.clone()),
+            TieEnd::Member(id) => match near(id, tie.at_b) {
+                Some(height) => (height.clone(), id.clone()),
                 None => continue,
             },
             TieEnd::Fixed(height) => (Expr::constant(*height), String::new()),
         };
-        let d = Expr::sum(&[(&a, 1.0), (&b, -1.0)]);
-        if d.terms.is_empty() {
+        let d = Expr::sum(&[(a, 1.0), (&b, -1.0)]);
+        // a joint that is held keeps its height: a tie it already keeps makes no row, and one it does not is a slack the
+        // rows below cannot avoid, which is the finding
+        if d.terms.is_empty() && d.constant <= tie.above_m && d.constant >= -tie.below_m {
             continue;
         }
         let above = builder.band_up(&d, tie.above_m);
@@ -1568,16 +1621,17 @@ pub(crate) fn add_bank_ties(model: &mut Model, net: &PlacedNetwork, banks: &[Ban
         let below = builder.band_up(&Expr::sum(&[(&d, -1.0)]), tie.below_m);
         builder.problem.add_linear(BANK_TIE, below);
         builder.problem.add_square(BANK_TIE, &[(below, 1.0)], 0.0);
-        model.banks.push(PlacedTie {
+        placed.push(PlacedTie {
             at: tie.at_a,
             a: tie.a.clone(),
             b: name,
+            at_b: tie.at_b,
             above,
             below,
         });
     }
     builder.problem.unknowns = builder.next;
-    model.problem = builder.problem;
+    *problem = builder.problem;
 }
 
 /// The bank ties of `model` that the solution `x` gave up: the larger of the two slacks of each, signed by the side it
@@ -1594,6 +1648,7 @@ fn bank_excesses(model: &Model, x: &[f64]) -> Vec<BankExcess> {
                 at: tie.at,
                 a: tie.a.clone(),
                 b: tie.b.clone(),
+                at_b: tie.at_b,
                 over_m: over,
             })
         })

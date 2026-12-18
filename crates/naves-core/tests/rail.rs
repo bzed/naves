@@ -2672,13 +2672,24 @@ mod solve {
         );
         let links = level_ties(&graph, &crossings);
         let held = solve_tied(&net, &hm, &graph, &links, &|_| None);
+        let loose = solve_tied(&net, &hm, &graph, &[], &|_| None);
         let at = crossings[0].at();
         let rise = naves_core::rail::crossing_rise_m(false);
         let gap = (height_at(&held, &net, "20:7-8", at, false)
             - height_at(&held, &net, "10:1-2", at, false)
             - rise)
             .abs();
-        assert!(gap < 0.1, "{gap}");
+        // the road comes to the track's height; where its own grade limit and the ground it follows (30 % either side)
+        // leave a few decimetres, that is the slack the build reports, and the track does not come to meet it
+        assert!(gap < 0.5, "{gap}");
+        let (with, without) = (
+            height_at(&held, &net, "10:1-2", at, false),
+            height_at(&loose, &net, "10:1-2", at, false),
+        );
+        assert!(
+            (with - without).abs() < 0.01,
+            "the track is at {with} with the crossing and {without} without it"
+        );
     }
 
     #[test]

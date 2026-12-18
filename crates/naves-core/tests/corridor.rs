@@ -2593,7 +2593,10 @@ fn a_hold_over_the_whole_line_keeps_every_point_of_it() {
 /// them has no room, and the strips that shape the ground from one edge to the other.
 mod earthwork {
     use naves_core::conform::{MAX_EARTHWORK_M, conform_areas};
-    use naves_core::corridor::{Member, Pt, TieEnd, bank_ties, slope_strips};
+    use naves_core::corridor::{
+        BankExcess, BankTie, Channel, Member, Pt, TIE_SNAP_M, TieEnd, WaterClass, bank_ties,
+        road_sided, slope_strips, snap_to, tie_conflict_message,
+    };
     use naves_core::heightmap::Heightmap;
     use naves_core::profile::{RAIL_RANK, RoadStrip};
     use naves_core::rail::{RAIL_CUT_SLOPE, RAIL_FILL_SLOPE};
@@ -2632,9 +2635,9 @@ mod earthwork {
     }
 
     #[test]
-    fn members_with_no_room_are_tied_level() {
-        // 2 m between the edges, but the two verges take 3.5 m: no slope is left between them, so the two heights
-        // may not differ at all
+    fn members_with_no_room_leave_the_road_no_band() {
+        // 2 m between the edges, but the two verges take 3.5 m: no slope is left between them, so the road gets no band
+        // around the track's height (the track's height stays what it is; the road is the one that comes to it)
         let ties = bank_ties(&[track("r", 0.0), lane("a", 7.5)]);
         assert!(!ties.is_empty(), "the two run side by side");
         for tie in &ties {
@@ -2757,5 +2760,97 @@ mod earthwork {
             }
             last = Some(at);
         }
+    }
+
+    #[test]
+    fn two_roads_have_no_slope_between_them_and_no_tie() {
+        // neither member has a slope, as `slope_room` finds: no room to give, no tie, no pull to one height
+        assert_eq!(
+            bank_ties(&[lane("a", 0.0), lane("b", 15.0)]),
+            Vec::<BankTie>::new()
+        );
+    }
+
+    #[test]
+    fn a_channel_has_no_tie_until_the_water_stage_gives_it_a_bank_top() {
+        let water = Member::water(
+            "w",
+            vec![(0.0, 0.0), (200.0, 0.0)],
+            NONE,
+            Channel::of(WaterClass::Stream, None),
+            WaterClass::Stream,
+        );
+        assert_eq!(
+            bank_ties(&[water.clone(), lane("a", 15.0)]),
+            Vec::<BankTie>::new()
+        );
+        assert_eq!(bank_ties(&[water, track("r", 15.0)]), Vec::<BankTie>::new());
+    }
+
+    #[test]
+    fn a_tie_of_a_track_and_a_road_becomes_the_road_s_height_against_the_track_s() {
+        let tie = BankTie {
+            at_a: (10.0, 0.0),
+            a: "r".to_owned(),
+            at_b: (10.0, 15.0),
+            b: TieEnd::Member("a".to_owned()),
+            below_m: 4.0,
+            above_m: 3.0,
+        };
+        let is_rail = |id: &str| id == "r";
+        let height = |id: &str, at: Pt| (id == "r").then_some(100.0 + at.0);
+        let sided = road_sided(std::slice::from_ref(&tie), &is_rail, &height);
+        assert_eq!(
+            sided,
+            vec![BankTie {
+                at_a: (10.0, 15.0),
+                a: "a".to_owned(),
+                at_b: (10.0, 0.0),
+                b: TieEnd::Fixed(110.0),
+                // z_road - z_rail lies between -above and +below: the two bounds swap
+                below_m: 3.0,
+                above_m: 4.0,
+            }]
+        );
+        // a track without a height gives no tie, two tracks give none, two roads keep theirs
+        assert_eq!(
+            road_sided(std::slice::from_ref(&tie), &is_rail, &|_, _| None),
+            Vec::<BankTie>::new()
+        );
+        assert_eq!(
+            road_sided(std::slice::from_ref(&tie), &|_| true, &height),
+            Vec::<BankTie>::new()
+        );
+        assert_eq!(
+            road_sided(std::slice::from_ref(&tie), &|_| false, &height),
+            vec![tie]
+        );
+    }
+
+    #[test]
+    fn a_tie_end_snaps_to_a_joint_within_four_metres_or_not_at_all() {
+        let joints = [((0.0, 0.0), 'a'), ((25.0, 0.0), 'b')];
+        assert_eq!(snap_to((3.9, 0.0), joints), Some(((0.0, 0.0), 'a')));
+        assert_eq!(snap_to((22.0, 1.0), joints), Some(((25.0, 0.0), 'b')));
+        assert!(snap_to((10.0, 0.0), joints).is_none());
+        assert!((TIE_SNAP_M - 4.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn the_conflict_names_the_track_where_the_tie_ends_on_a_height() {
+        let excess = BankExcess {
+            at: (120.0, 15.0),
+            a: "road/1".to_owned(),
+            b: String::new(),
+            at_b: (120.0, 0.0),
+            over_m: -2.5,
+        };
+        let message = tie_conflict_message(&excess);
+        assert!(message.contains("the track at (120, 0)"), "{message}");
+        assert!(message.contains("2.50 m"), "{message}");
+        assert!(
+            message.contains("the road cannot come to the track's height"),
+            "{message}"
+        );
     }
 }

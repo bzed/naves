@@ -232,9 +232,10 @@ more on both sides) and the message says so. Only the build reports it, not the 
 **`road_rail_conflict` (warning)**
 A road next to a railway cannot be driven (or misses the terrain, or wants another height than the track) where the
 railway's bed or its cut or fill slopes hold the ground. The message "the road cannot come to the track's height" is
-the height solve's: two lines side by side may differ in height by no more than the slope between their edges takes (the
-rail's cut and fill slopes for a rail and a road), and a road that cannot be raised or lowered that far within its own grade
-limits is reported there, with both stretch ids and how far over the two stand. An active railway wins the ground over the road (it keeps its grade
+the height solve's: a road beside a railway may differ in height from the track by no more than the slope between their
+edges takes (the rail's cut and fill slopes). The track's height is never changed for the road, so a road that cannot be
+raised or lowered to the track's height within its own grade limits (or because a junction holds it) is reported there,
+with the road's stretch id, the place on the track and how far over the two stand. An active railway wins the ground over the road (it keeps its grade
 limits), so the road gives way; the bed of an abandoned line (a trackbed) ranks below every road and gives way itself. The message names the road stretch and the rail stretch. The road's own finding is
 reported as well. Move the road or the railway in the data, or give the road a bridge. The same finding is made where
 a tight railway curve, widened outward, cuts across a road that runs beside the railway although no other candidate line

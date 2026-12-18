@@ -1941,14 +1941,17 @@ fn plan_roads_from(
     // more than the slope between them takes. They are made once, from the lines and the ground the height solve is
     // given, so that a tie and the rows it joins come from the same place
     let tracks = tracks_per_stretch(features);
-    let banks = naves_core::corridor::bank_ties(&crate::corridor_stage::members(
-        &widened,
-        &rails,
-        bridge_water,
-        catalog,
-        &tracks,
-        false,
-    ));
+    let bank_ties_of = |graph: &RoadGraph, rails: &naves_core::roadnet::Rails| {
+        naves_core::corridor::bank_ties(&crate::corridor_stage::members(
+            graph,
+            rails,
+            bridge_water,
+            catalog,
+            &tracks,
+            false,
+        ))
+    };
+    let banks = bank_ties_of(&widened, &rails);
     let (first, first_rails) = {
         let _span = tracing::debug_span!("stage.place_once").entered();
         place_once_rails_shared(
@@ -2076,7 +2079,7 @@ fn plan_roads_from(
         track.violations.append(&mut trackbed_cut_found);
     }
     let first_round: Vec<(Dip, DipAction)> = decided.into_iter().map(|d| (d.0, d.1)).collect();
-    let (graph, mut placed, rail_strips, dips, placed_twice) =
+    let (graph, mut placed, rail_strips, dips, placed_twice, banks) =
         if spans.is_empty() && rail_spans.is_empty() {
             (
                 widened.clone(),
@@ -2084,13 +2087,17 @@ fn plan_roads_from(
                 first_rails,
                 first_round.clone(),
                 false,
+                banks,
             )
         } else {
             let _span = tracing::debug_span!("stage.place_twice").entered();
             progress("Placing the roads again with bridges over the dips");
             let graph = with_bridge_spans(&widened, &spans);
             // a span splits a stretch and adds nodes; an entry's node stays as it is, and a bridge line's stretches keep
-            // their ids (the part before a span keeps the id of the stretch it was cut from)
+            // their ids (the part before a span keeps the id of the stretch it was cut from; the part after it is
+            // `<id>/after<n>`, and a rail's stretch is cut the same way). A tie of the stretch it was cut from would
+            // find no joint there, so the ties are made again from the lines as they are placed now
+            let banks = bank_ties_of(&graph, &rails);
             let (placed, rail_strips) = place_once_rails_shared(
                 &graph,
                 catalog,
@@ -2116,7 +2123,7 @@ fn plan_roads_from(
                 .into_iter()
                 .map(|d| (d.0, d.1))
                 .collect();
-            (graph, placed, rail_strips, left, true)
+            (graph, placed, rail_strips, left, true, banks)
         };
     if let Some(track) = rail_track.as_mut() {
         track.solved(rail_strips);
@@ -5487,6 +5494,13 @@ fn solved_grid(
             })
         })
         .collect();
+    // a railway's height is never pulled toward a road: a tie of a rail and a road becomes the road's height against
+    // the rail's, which the joint solve solved without the road (the strips of the rails are the ones it gave)
+    let banks = naves_core::corridor::road_sided(
+        banks,
+        &|id| naves_core::profile::is_rail_stretch(&joint, id),
+        &|id, at| naves_core::profile::stretch_height_at(&joint, &strips, id, at),
+    );
     // Náves has no water surfaces yet, so the solve is given none: a road in water is found by the checks
     let solved = solve_grid(&GridInput {
         base: &lot_shaped.heightmap,
@@ -5497,7 +5511,7 @@ fn solved_grid(
         spans,
         crossings: &crossings,
         ties,
-        banks,
+        banks: &banks,
         water_level: &|_, _| None,
     })?;
     let mut max_cut = 0.0_f32;
@@ -7343,6 +7357,35 @@ mod tests {
             points: vec![(0.0, 0.0), (50.0, 0.0)],
             nodes: vec![id * 10, id * 10 + 1],
         }
+    }
+
+    #[test]
+    fn a_bank_tie_the_height_solve_gave_up_is_a_road_rail_conflict() {
+        use naves_core::corridor::BankExcess;
+        let excesses = [BankExcess {
+            at: (120.0, 15.0),
+            a: "road/1".to_owned(),
+            b: String::new(),
+            at_b: (120.0, 0.0),
+            over_m: 2.5,
+        }];
+        let found = bank_tie_findings(&excesses);
+        assert_eq!(found.len(), 1, "one tie, one finding: {found:?}");
+        let finding = found.first().unwrap();
+        assert_eq!(finding.rule, Rule::RoadRailConflict);
+        assert_eq!(finding.at, (120.0, 15.0));
+        assert!(
+            finding
+                .message
+                .contains("the road cannot come to the track's height"),
+            "{}",
+            finding.message
+        );
+        assert!(
+            finding.message.contains("the track at (120, 0)"),
+            "{}",
+            finding.message
+        );
     }
 
     #[test]

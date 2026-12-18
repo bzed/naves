@@ -24,11 +24,14 @@ All notable changes to this project are documented here. The format follows
   members run side by side adds a `corridor` section to `build/report.json` (`before`, `after` measured again on the lines
   the step made, `moved`, `dropped`) and a warning once for each moved stretch that has object edits; a build in which
   nothing runs side by side is byte for byte what it was.
-- **Two lines side by side are brought together in height where the slope between them has no room** (the corridor
-  step's bank ties, `naves_core::corridor::bank_ties`): for every pair of neighbours one row every 8 m in the joint and in
-  the grid height solve holds the difference of their heights to what the cut and fill slopes between their edges take
-  (the rail's slopes for a rail–road pair), after every line's own grade rows, so a rail's grade wins and the road is the
-  one raised or lowered to the track's bench. What a tie cannot hold is a `road_rail_conflict` that says the road cannot
+- **A road beside a railway is brought to the track's height where the slope between them has no room** (the corridor
+  step's bank ties, `naves_core::corridor::bank_ties`): for every pair of a railway and a road that run side by side, one
+  row every 8 m in the joint and in the grid height solve holds the road's height to the track's within what the rail's cut
+  and fill slopes between their edges take. A railway's height is never pulled toward a road: the track is solved first,
+  without the road, and every tie (and every level crossing) holds the road to that fixed height, so only the road
+  moves; in the grid solve the terrain under the track's bed is held at the height the track was solved to as well. A tie
+  end snaps to a joint within 4 m, else the tie is dropped, in both solves; two roads and a road beside a waterway have
+  no tie (no slope is known between them). What a tie cannot hold is a `road_rail_conflict` that says the road cannot
   come to the track's height. The ground between two members is one slope from one edge to the other for any pair of
   members, not only for a bed and a road beside it.
 - **A railway moves as a whole where the roads cannot make the room** (the corridor step's second pass): the track is
