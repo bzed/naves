@@ -300,12 +300,14 @@ fn fixed_height(junction: &Junction, at: (f64, f64)) -> Result<f64, ProfileError
 }
 
 /// Sets the source of every variable that a junction holds: the junction's plane, or a constant where the
-/// junction lies on a ring or is a lot entry, whose height and tilt are given.
+/// junction lies on a ring or is a lot entry, whose height and tilt are given. A road under the top road of an
+/// overlay lies [`holds::under_drop`] below the plane, `half` being its half width.
 fn hold_sources(
     sources: &mut [Source],
     holds: &[Option<holds::Hold>],
     junctions: &Junctions,
     ids: &BTreeSet<String>,
+    half: f64,
 ) -> Result<(), ProfileError> {
     for (slot, hold) in sources.iter_mut().zip(holds) {
         let Some(hold) = hold else { continue };
@@ -313,7 +315,7 @@ fn hold_sources(
         let Some(j) = junctions.points.get(hold.junction) else {
             continue;
         };
-        let drop = holds::overlay_drop(j, ids);
+        let drop = holds::under_drop(j, ids, half);
         *slot = if given(j) {
             Source::Constant(fixed_height(j, *at)?)
         } else {
@@ -558,6 +560,7 @@ fn drafts(
             &holds,
             junctions,
             &holds::stretch_ids(net, roads),
+            road.width / 2.0,
         )?;
         if let Some(plane) = ring {
             for (slot, at) in sources.iter_mut().zip(&chain.at) {

@@ -24,8 +24,8 @@ use naves_core::project::Project;
 use naves_core::roadfit::Pose;
 use naves_core::roadnet::{JunctionAngles, Levelled};
 use naves_core::roadplace::{
-    EndShowing, JunctionRefused, PlacedKind, PlacedNetwork, PlacedRoad, RoadGap, RoadKink, Slot,
-    Underpass,
+    EndShowing, JunctionRefused, OVERLAY_DROP_M, PlacedKind, PlacedNetwork, PlacedRoad, RoadGap,
+    RoadKink, Slot, Underpass,
 };
 use naves_core::surface::SurfaceClass;
 use naves_core::validate::{Rule, Violation, check_roads, water_test};
@@ -1823,6 +1823,86 @@ fn a_road_of_another_level_beside_the_crossing_is_not_the_road_that_runs_on() {
 fn an_end_that_lies_under_the_road_it_ends_under_is_not_reported() {
     // 5 cm under the road that runs on where it leaves its band: what the height solve aims at, nothing to report
     let found = end_under_overlay(100.0, [100.0, 99.95]);
+    assert!(only(Rule::OverlayEndAbove, &found).is_empty(), "{found:?}");
+}
+
+/// The findings of an end under an overlay whose plane tilts 5 % along the road that runs on (from x to x + 100
+/// m): the road "t" runs along y = 200 through the junction at x = 200, and the road "s" comes down from the north
+/// and ends there at `end`, its joint 40 m up at `end + 0.3`.
+fn end_under_a_tilting_overlay(end: f64) -> Vec<Violation> {
+    let (top, fall) = (100.0, 0.05);
+    let mut overlay = overlay_at((200.0, 200.0), top, top, 6.0, &["t", "s"], &["s"]);
+    overlay.gradient = (fall, 0.0);
+    let roads = vec![
+        road_run("t", 0, (150.0, 200.0), (200.0, 200.0)),
+        road_run("t", 1, (200.0, 200.0), (250.0, 200.0)),
+        road_run("s", 0, (200.0, 240.0), (200.0, 200.0)),
+    ];
+    let strips = vec![
+        strip(
+            &[0, 1],
+            &[
+                (150.0, 200.0, top - fall * 50.0),
+                (200.0, 200.0, top),
+                (250.0, 200.0, top + fall * 50.0),
+            ],
+            &[false, false],
+        ),
+        strip(
+            &[2],
+            &[(200.0, 240.0, end + 0.3), (200.0, 200.0, end)],
+            &[false],
+        ),
+    ];
+    let net = PlacedNetwork {
+        chains: (0..strips.len()).map(|i| vec![i]).collect(),
+        roads,
+        ..PlacedNetwork::default()
+    };
+    let profiles = Profiles {
+        strips,
+        ..Profiles::default()
+    };
+    let junctions = Junctions {
+        points: vec![overlay],
+        ..Junctions::default()
+    };
+    check_roads(
+        &net,
+        &profiles,
+        &junctions,
+        &conformed(),
+        &[],
+        &[],
+        &[],
+        &[],
+        &frame(),
+        &[],
+    )
+}
+
+#[test]
+fn an_end_that_rises_through_the_road_across_its_width_is_reported() {
+    // The road that ends is 5 cm under the road that runs on along its centre line, but its end is level and the
+    // plane tilts 5 % along the road it ends on: at the downhill corner of its 7 m wide end it stands 0.05 · 3.5 m =
+    // 0.17 m above the road above, which the centre line alone does not show
+    let found = end_under_a_tilting_overlay(99.902);
+    let ours: Vec<&Violation> = only(Rule::OverlayEndAbove, &found);
+    assert_eq!(ours.len(), 1, "{found:?}");
+    assert!(
+        (ours[0].at.0 - 196.5).abs() < 0.01 && (ours[0].at.1 - 200.0).abs() < 0.01,
+        "{:?}",
+        ours[0].at
+    );
+    assert!(
+        ours[0]
+            .message
+            .contains("above road t that runs on over it"),
+        "{}",
+        ours[0].message
+    );
+    // as deep as the plane's fall over the half width takes it, the whole end is 5 cm under: nothing to report
+    let found = end_under_a_tilting_overlay(100.0 - OVERLAY_DROP_M - 0.05 * 3.5);
     assert!(only(Rule::OverlayEndAbove, &found).is_empty(), "{found:?}");
 }
 

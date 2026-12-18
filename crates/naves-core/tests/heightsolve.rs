@@ -785,14 +785,82 @@ fn the_road_that_runs_on_an_overlay_lies_on_the_plane() {
         "the road that runs on is at {on_plane} at the crossing, the plane at {}",
         plane.height_at(at)
     );
-    // across the through road at the edge of its band: the road that ends is OVERLAY_DROP_M under it
+    // across the through road at the edge of its band: the road that ends is OVERLAY_DROP_M under it, and the
+    // plane's fall over its half width deeper (the road is level across, the plane tilts 5 %)
     let band = (200.0, 200.0 + plane.patch_m);
     let above = height_near(through_strip, band).unwrap();
     let under = height_near(side_strip, band).unwrap();
+    let half = side_strip.half_width;
+    let wanted = OVERLAY_DROP_M + 0.05 * half;
     assert!(
-        (above - under - OVERLAY_DROP_M).abs() < 0.01,
-        "the road that runs on is at {above} at the band's edge, the road that ends at {under}"
+        (above - under - wanted).abs() < 0.01,
+        "the road that runs on is at {above} at the band's edge, the road that ends at {under}, {wanted} is wanted"
     );
+}
+
+#[test]
+fn an_end_under_a_tilting_overlay_lies_under_the_road_across_its_width() {
+    // The road that ends is level across its 7 m, the plane tilts 5 % along the road that runs on: held
+    // OVERLAY_DROP_M under the plane along its centre line, its end stands 0.05 · 3.5 m = 0.17 m above the plane at
+    // its downhill corner and rises through the road above there (the two roads meet at a right angle, so the tilt
+    // is wholly across the end). It is held the plane's fall over its half width lower, so that the whole end, and
+    // not only its centre line, lies OVERLAY_DROP_M under the plane.
+    let hm = terrain(128, 3.125, |_, _| 100.0);
+    let through = vec![
+        piece(
+            "t",
+            0,
+            PlacedKind::Piece,
+            Family::City,
+            (50.0, 200.0),
+            (191.0, 200.0),
+        ),
+        piece(
+            "t",
+            1,
+            PlacedKind::Piece,
+            Family::City,
+            (191.0, 200.0),
+            (209.0, 200.0),
+        ),
+        piece(
+            "t",
+            2,
+            PlacedKind::Piece,
+            Family::City,
+            (209.0, 200.0),
+            (350.0, 200.0),
+        ),
+    ];
+    let side = vec![piece(
+        "s",
+        0,
+        PlacedKind::Piece,
+        Family::Mud,
+        (200.0, 300.0),
+        (200.0, 200.0),
+    )];
+    let net = network(vec![through, side]);
+    let mut overlay = overlay_at((200.0, 200.0), 100.0, 100.6, 6.0, &["t", "s"], &["s"]);
+    overlay.gradient = (0.05, 0.0);
+    let junctions = Junctions {
+        points: vec![overlay],
+        ..Junctions::default()
+    };
+    let (p, solved) = solve_plain(&net, &hm, &junctions, &[]).unwrap();
+    let plane = &solved.points[0];
+    let side_strip = &p.strips[1];
+    let end = *side_strip.joints.last().unwrap();
+    let half = side_strip.half_width;
+    for x in [end.0 - half, end.0, end.0 + half] {
+        let across = (x, end.1);
+        let above = plane.height_at(across);
+        assert!(
+            above - end.2 >= OVERLAY_DROP_M - 1e-6,
+            "the end is {} m under the plane at {across:?}, {OVERLAY_DROP_M} m is wanted",
+            above - end.2
+        );
+    }
 }
 
 #[test]

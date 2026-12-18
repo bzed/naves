@@ -157,7 +157,10 @@ thinks needs a look).
   junction's plane where it passes the crossing, held at every joint of its own beside the patch (two joints of a piece on
   the plane put the piece on the plane), and a road that ends there is held 5 cm under the plane at the edge of the top
   road's band whatever earthwork that costs, so that its last metres follow the plane instead of rising through the road
-  above; a road that only passes keeps the metre limit. Where an end still lies above the road that runs on (or less than
+  above; a road that only passes keeps the metre limit. A road is level across while the plane tilts, so a road under the
+  top road is held the plane's fall over its own half width deeper than that: at 8 % a 10 m wide road rose 0.34 m through
+  the road above at one corner of its level end however far its centre line was held down (site 4 of the Berchtesgaden
+  check). Where an end still lies above the road that runs on (or less than
   5 cm under it) the height solve could not hold it there (a levelled crossing whose plane is given, a piece at the band's
   edge that cannot take a joint) and the build reports `overlay_end_above` with the height. Overlaps made this way are intended and are not `road_conflict`. "Placed first" is about which surface
   lies on top, not the fitting order: the placement stays hierarchical as today (higher-ranked chains are fitted first

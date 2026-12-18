@@ -420,9 +420,11 @@ does not lie under it and is reported as a `road_gap` instead ("does not reach t
 Where a road ends on a road that runs on and the game has no junction piece for the two (see
 [Getting started](getting-started.md#roads), *Where the game has no junction piece for a pair of road types*), the ending road is held 5 cm under
 the junction's plane, also at the edge of the top road's band, so that its last metres follow the plane and pass
-under the road that runs on. This finding says that the height solve could not do that there: the surface of the
-ending road where it leaves the band lies above the road that runs on, or less than 5 cm under it (the message then
-gives how far under it is and that 5 cm is wanted). Two causes:
+under the road that runs on, and the plane's fall over its half width deeper (a road is level across while the
+crossing's plane tilts, so a wide end would otherwise rise through the road above at one corner). This finding says
+that the height solve could not do that there: the surface of the ending road where it leaves the band, or across its
+end from corner to corner where the road above lies over it, lies above the road that runs on, or less than 5 cm under
+it (the message then gives how far under it is and that 5 cm is wanted, at the corner it names). Two causes:
 - The crossing's height is given instead of solved, which is what a level crossing of a bridge makes: the bridge's
   line holds the plane, and no joint is added at a band's edge there.
 - The road has no plain piece at the band's edge to add a joint to (a bridge deck or a junction piece lies there), so

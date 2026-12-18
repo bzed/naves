@@ -42,23 +42,31 @@ pub struct Hold {
     pub at: (f64, f64),
 }
 
+/// What the joints of a chain are held by: the junctions, the stretches of the chain and its half width.
+struct Frame<'a> {
+    /// The junctions, for their planes.
+    junctions: &'a Junctions,
+    /// The stretches of the chain, for whether it lies under an overlay's top road.
+    ids: &'a BTreeSet<String>,
+    /// Half the width of the chain's road: what the plane falls across where it lies under an overlay's top road.
+    half: f64,
+}
+
 /// Sets the junction that holds variable `var`, which lies at `at`: it gets the height of the junction's plane
-/// there. A road of a chain that lies under the top road of an overlay
-/// (`ids` are the stretches of the chain) is held [`OVERLAY_DROP_M`] below the junction's height.
+/// there, less what `frame` puts the chain under it (see [`under_drop`]).
 fn hold(
     held: &mut [Option<Hold>],
     var: usize,
     at: (f64, f64),
     junction: usize,
-    junctions: &Junctions,
-    ids: &BTreeSet<String>,
+    frame: &Frame<'_>,
     rule: HoldRule,
 ) {
-    if let (Some(slot), Some(j)) = (held.get_mut(var), junctions.points.get(junction)) {
+    if let (Some(slot), Some(j)) = (held.get_mut(var), frame.junctions.points.get(junction)) {
         *slot = Some(Hold {
             rule,
             junction,
-            height: j.height_at(at) - overlay_drop(j, ids),
+            height: j.height_at(at) - under_drop(j, frame.ids, frame.half),
             at,
         });
     }
@@ -72,6 +80,25 @@ pub(super) fn overlay_drop(junction: &Junction, ids: &BTreeSet<String>) -> f64 {
     } else {
         0.0
     }
+}
+
+/// How far below the junction's plane a joint of the chain of the stretches `ids` lies: [`overlay_drop`], plus
+/// the plane's fall over the road's half width `half` for a road under the top road of an overlay.
+///
+/// A road is level across: held only [`OVERLAY_DROP_M`] under the plane along its centre line, its surface rises
+/// through the road above at one side wherever the plane tilts, by up to the plane's fall over the half width
+/// (a 10 m wide road at a crossing of 8 % rises 0.34 m, far more than the depth hides). The fall over the half
+/// width is taken whole, in the direction of the gradient rather than across the road, because the plane is not
+/// the only thing that lifts a surface above the road above: where the road that runs on bends at the crossing
+/// it runs a little below its own plane there, and that too has to be covered. The road's last metres follow
+/// the plane down by that much; the earthwork is the price of an end that does not show (maintainer, 2026-12-18).
+pub(super) fn under_drop(junction: &Junction, ids: &BTreeSet<String>, half: f64) -> f64 {
+    let drop = overlay_drop(junction, ids);
+    if drop == 0.0 {
+        return 0.0;
+    }
+    let tilt = junction.gradient.0.hypot(junction.gradient.1);
+    drop + tilt * half.abs()
 }
 
 /// The holds of the joints of the chain `roads`, one per joint of the strip as the height solve builds it (the
@@ -258,10 +285,15 @@ pub(super) fn junction_heights(
             .min_by(|a, b| a.1.total_cmp(&b.1))
             .map(|(i, d, _)| (i, d))
     };
+    let frame = Frame {
+        junctions,
+        ids: &ids,
+        half: half_width,
+    };
     let give = |held: &mut [Option<Hold>], var: usize, junction: usize, rule: HoldRule| {
         let toward = junctions.points.get(junction).map(|j| j.at);
         let at = hold_point(chain, var, toward);
-        hold(held, var, at, junction, junctions, &ids, rule);
+        hold(held, var, at, junction, &frame, rule);
     };
     let mut held: Vec<Option<Hold>> = vec![None; count];
     for (k, &road) in roads.iter().enumerate() {
@@ -384,7 +416,7 @@ pub(super) fn junction_heights(
         }
     }
     let members: Vec<usize> = (0..junctions.points.len()).filter(|i| member(*i)).collect();
-    hold_beside(chain, junctions, &members, &ids, &mut held);
+    hold_beside(chain, junctions, &members, &frame, &mut held);
     held
 }
 
@@ -396,7 +428,7 @@ fn hold_beside(
     chain: &Chain,
     junctions: &Junctions,
     members: &[usize],
-    ids: &BTreeSet<String>,
+    frame: &Frame<'_>,
     held: &mut [Option<Hold>],
 ) {
     let (mut low, mut high) = (
@@ -442,7 +474,7 @@ fn hold_beside(
                 var + 1
             };
             let at = chain.at.get(nearer).copied().unwrap_or_default();
-            hold(held, nearer, at, junction, junctions, ids, HoldRule::Arm);
+            hold(held, nearer, at, junction, frame, HoldRule::Arm);
         }
     }
 }

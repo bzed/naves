@@ -31,7 +31,9 @@ The maintainer's two decisions:
    where both roads run on, a crossing; changed by the maintainer on 2026-12-18)**. The heights follow it: the road
    that runs on is held on the junction's plane where it passes the crossing and the road that ends on it is held 5 cm
    under that plane at the edge of the top road's band, whatever earthwork that costs, so its last metres follow the
-   plane instead of rising through the road above; an end that the height solve cannot hold there (a levelled crossing
+   plane instead of rising through the road above; the plane's fall over the ending road's half width is added to that,
+   because a road is level across and would otherwise rise through the road above at a corner of its end; an end that
+   the height solve cannot hold there (a levelled crossing
    whose plane is given, no plain piece at the band's edge) is reported as `overlay_end_above`. Every piece that is
    refused is a finding in the report.
 2. **(maintainer)** The bridge of site 5 of the Berchtesgaden check (stretch `39674984:475604412-475604413`, at

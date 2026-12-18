@@ -14,7 +14,7 @@ use crate::conform::{Buried, Conformed, Holder, POST_FLOATS_M, PostFloat};
 use crate::dips::{Dip, DipAction};
 use crate::edits::{EditIssue, EditReport, ElementId, TerrainIssue, TerrainReport};
 use crate::heightmap::MapGeo;
-use crate::junctions::{HOLD_M, JunctionKind, Junctions};
+use crate::junctions::{HOLD_M, Junction, JunctionKind, Junctions};
 use crate::limits::{CROSS_FALL_LIMIT, RAMP_JOINT_MIN_M, earthwork_allowance_m};
 use crate::lot::{LOT_MAX_MOVE_M, LOT_STEEP, LotReport, Outcome, centre, segment_distance};
 use crate::netclean::{ApproachKind, CleanReport};
@@ -537,11 +537,17 @@ const OVERLAY_END_TOL_M: f64 = 0.02;
 /// which the road that runs on is held to, so it is a metre at most.
 const OVERLAY_LEVEL_M: f64 = 1.5;
 
-/// The ends of roads under the road that runs on at an overlay (`Rule::OverlayEndAbove`): where one leaves the top
-/// road's band, its surface is compared with the top road's surface there. It has to lie
-/// [`crate::roadplace::OVERLAY_DROP_M`] under it; where it lies above it, or less than that under it, the height
-/// solve could not hold it there (a levelled crossing whose plane is given, a piece that cannot follow the plane)
-/// and its last metres rise through the road above.
+/// The ends of roads under the road that runs on at an overlay (`Rule::OverlayEndAbove`), where the one road's
+/// surface reaches above the other's: along the centre line where it leaves the top road's band, and across the
+/// end, from corner to corner of the road's width where the road above lies over it.
+///
+/// The end has to lie [`crate::roadplace::OVERLAY_DROP_M`] under the road that runs on at every one of those
+/// places; where it lies above it, or less than that under it, the height solve could not hold it there (a
+/// levelled crossing whose plane is given, a piece that cannot follow the plane) and its last metres rise through
+/// the road above. The end is level across and the plane tilts where the two roads cross at an angle, so the
+/// corners are where it shows first even where its centre line is well under; the centre line alone is read where
+/// it leaves the band, which lies outside the road above's edge, so that the end of a wide road is not judged
+/// only by a place the road above is nowhere near.
 fn end_above_violations(
     net: &PlacedNetwork,
     profiles: &Profiles,
@@ -587,39 +593,20 @@ fn end_above_violations(
             continue;
         };
         for strip in profiles.strips.iter().filter(|strip| planted(strip)) {
-            let (Some(first), Some(last)) = (strip.joints.first(), strip.joints.last()) else {
+            let Some(end) = end_at_overlay(strip, junction, radius) else {
                 continue;
             };
-            let reach = radius + HOLD_M;
-            let (from, forward) =
-                if (first.0 - junction.at.0).hypot(first.1 - junction.at.1) <= reach {
-                    (0, true)
-                } else if (last.0 - junction.at.0).hypot(last.1 - junction.at.1) <= reach {
-                    (strip.joints.len().saturating_sub(1), false)
-                } else {
-                    // a road that only passes under the top road, cut at both sides of it
-                    continue;
-                };
-            let Some((at, under)) = band_leave(strip, from, forward, &across, radius) else {
+            let Some((room, spot)) = end_room(strip, end, top, junction, radius, &across) else {
                 continue;
             };
-            // a road that leaves the band far from the crossing runs along the other one rather than ending on it;
-            // there the two surfaces are not above each other and the road above may be off its plane
-            if (at.0 - junction.at.0).hypot(at.1 - junction.at.1) > reach {
-                continue;
-            }
-            let Some((_, above)) = nearest_on_strip(top, at) else {
-                continue;
-            };
-            let room = above - under;
             if room >= OVERLAY_DROP_M - OVERLAY_END_TOL_M {
                 continue;
             }
-            let ending = nearest_stretches(net, strip, at)
+            let ending = nearest_stretches(net, strip, spot)
                 .first()
                 .copied()
                 .unwrap_or("?");
-            let running = nearest_stretches(net, top, at)
+            let running = nearest_stretches(net, top, spot)
                 .first()
                 .copied()
                 .unwrap_or("?");
@@ -633,10 +620,84 @@ fn end_above_violations(
                     "The end of road {ending} lies {room:.2} m under road {running} that runs on over it, {OVERLAY_DROP_M:.2} m is wanted"
                 )
             };
-            out.push(violation(Rule::OverlayEndAbove, at, message));
+            out.push(violation(Rule::OverlayEndAbove, spot, message));
         }
     }
     out
+}
+
+/// The joint of `strip` that ends at the overlay of `junction` (its first or its last, whichever lies within the
+/// junction's reach), and which way the strip runs from there.
+fn end_at_overlay<'a>(
+    strip: &'a crate::profile::RoadStrip,
+    junction: &Junction,
+    radius: f64,
+) -> Option<&'a (f64, f64, f64)> {
+    let reach = radius + HOLD_M;
+    let at = |p: &(f64, f64, f64)| (p.0 - junction.at.0).hypot(p.1 - junction.at.1) <= reach;
+    let first = strip.joints.first()?;
+    let last = strip.joints.last()?;
+    // a road that only passes under the top road, cut at both sides of it, ends nowhere here
+    (at(first) || at(last)).then(|| if at(first) { first } else { last })
+}
+
+/// How deep the end `end` of `strip` lies under the road `top` at the overlay of `junction`, at the place where it
+/// comes closest to it (negative where the end lies above that road), and that place: along the strip's centre
+/// line where it leaves the top road's band, and across its level end face from corner to corner where the road
+/// above lies over it.
+fn end_room(
+    strip: &crate::profile::RoadStrip,
+    end: &(f64, f64, f64),
+    top: &crate::profile::RoadStrip,
+    junction: &Junction,
+    radius: f64,
+    across: &dyn Fn((f64, f64)) -> f64,
+) -> Option<(f64, (f64, f64))> {
+    let from = strip.joints.iter().position(|p| p == end)?;
+    let forward = from == 0;
+    let reach = radius + HOLD_M;
+    let mut closest: Option<(f64, (f64, f64))> = None;
+    let mut keep = |room: f64, point: (f64, f64)| {
+        if closest.is_none_or(|(before, _)| room < before) {
+            closest = Some((room, point));
+        }
+    };
+    if let Some((point, under)) = band_leave(strip, from, forward, across, radius)
+        && (point.0 - junction.at.0).hypot(point.1 - junction.at.1) <= reach
+        && let Some((_, above)) = nearest_on_strip(top, point)
+    {
+        keep(above - under, point);
+    }
+    if let Some(side) = cross_at(strip, from, forward) {
+        let half = strip.half_width;
+        let steps = 16;
+        for step in 0..=steps {
+            let f = f64::from(step) / f64::from(steps) * 2.0 - 1.0;
+            let point = (end.0 + side.0 * f * half, end.1 + side.1 * f * half);
+            let Some((distance, above)) = nearest_on_strip(top, point) else {
+                continue;
+            };
+            if distance <= top.half_width {
+                // only where the end lies under the road above at all
+                keep(above - end.2, point);
+            }
+        }
+    }
+    closest
+}
+
+/// The direction across the end of `strip` at joint `from` (perpendicular to its last segment, `forward` telling
+/// which way that segment runs), for the level end face the road shows there.
+fn cross_at(strip: &crate::profile::RoadStrip, from: usize, forward: bool) -> Option<(f64, f64)> {
+    let step = if forward {
+        from.checked_add(1)
+    } else {
+        from.checked_sub(1)
+    }?;
+    let (here, next) = (strip.joints.get(from)?, strip.joints.get(step)?);
+    let (dx, dy) = (next.0 - here.0, next.1 - here.1);
+    let length = dx.hypot(dy);
+    (length > 0.0).then(|| (-dy / length, dx / length))
 }
 
 /// The place on the centre line of `strip` nearest `point`, how far it lies from it and the strip's height there.
