@@ -15,8 +15,8 @@
 //!
 //! Each cut end is a dead end of the graph and gets an end cap when the roads are placed, and the cap reaches beyond the
 //! line by the length of its family's cap. So the cut is made that far back: the run itself ends where the surface leaves
-//! the bed, and the two parts are shortened until the cap, too, keeps its room from the bed — the bed's own half width
-//! plus the clearance of its kind ([`cap_room`]) — so that a cap that fades out towards the track never touches it.
+//! the bed, and the two parts are shortened until the cap, too, keeps the room of the bed's kind ([`cap_room`]) — so
+//! that a cap that fades out towards the track never touches it and never reaches into a channel.
 //!
 //! Each cut is tested on its own, in a fixed order, against the graph with the cuts before it that stayed: a cut is not
 //! made where it would split the road network ([`crate::netclean::components`] would grow), and that one run is kept and
@@ -88,11 +88,8 @@ pub fn drop_in_beds(
         let length = polyline_length(&road.line);
         let before = cut_at(&road.line, &bed.line, from, 0.0, room);
         let after = cut_at(&road.line, &bed.line, to, length, room);
-        // the caps take the whole line: there is nothing left of it to keep, so it is not cut out at all — a road that
-        // cannot be got out of the bed stays and is reported with its cause
-        if before < STEP_M && length - after < STEP_M {
-            continue;
-        }
+        // a road that cannot be got out of the bed is cut out even where the caps take its whole line: the network check
+        // below decides whether it may go (spec 5.5, item 2)
         let cut = Cut {
             stretch: stretch.id.clone(),
             line: road.line.clone(),
@@ -220,24 +217,20 @@ fn close_enough(at: Pt, line: &[Pt], inside: f64) -> bool {
     distance_to(at, line).is_some_and(|distance| distance <= inside)
 }
 
-/// How far from the centre line of `bed` the end cap of a cut road has to reach, in metres: the bed's own half width,
-/// the clearance of the bed's kind, the half width of the cut road and the length of an end cap of its family. Measured
-/// from the bed's edge and not from its centre line, so that a channel — whose half width is half the top of its banks —
-/// leaves the cap outside the water, and not only a rail bed (whose half width is the bed of the track).
+/// How far from the centre line of `bed` the end cap of a cut road has to reach, in metres: the clearance of the bed's
+/// kind, the half width of the cut road and the length of an end cap of its family.
 ///
-/// The clearance of the bed's kind is [`RAIL_ROAD_CLEARANCE_M`] for a railway (the room a road keeps from the track) and
-/// [`WATER_MARGIN_M`] for a channel (the flat strip of its bank berm); a railway also keeps its clearance from the track's
-/// centre line outright, whichever of the two puts the cap further out.
+/// The two beds are measured differently, because their rules are different:
+///
+/// - a railway: [`RAIL_ROAD_CLEARANCE_M`] from the **centre line** of the track to the edge of the road, so that a cap
+///   reaching the cap's length further in still keeps it (the bed's own half width does not count: the clearance is
+///   measured from the track itself);
+/// - a channel: from the **edge** of the bed — the top of its banks — plus the flat strip of the bank berm,
+///   [`WATER_MARGIN_M`], so that the cap stays out of the water and off the berm.
 fn cap_room(bed: &Member, road: &Member, cap_len: f64) -> f64 {
-    let clearance = match bed.kind {
-        Kind::Rail => RAIL_ROAD_CLEARANCE_M,
-        _ => WATER_MARGIN_M,
-    };
-    let from_edge = bed.half_m + clearance + road.half_m + cap_len;
-    if bed.kind == Kind::Rail {
-        from_edge.max(RAIL_ROAD_CLEARANCE_M)
-    } else {
-        from_edge
+    match bed.kind {
+        Kind::Rail => RAIL_ROAD_CLEARANCE_M + road.half_m + cap_len,
+        _ => bed.half_m + WATER_MARGIN_M + road.half_m + cap_len,
     }
 }
 

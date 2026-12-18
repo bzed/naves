@@ -3209,6 +3209,79 @@ fn one_cut_that_splits_the_network_does_not_hold_up_the_other() {
 }
 
 #[test]
+fn a_dead_end_track_lying_wholly_in_the_bed_is_dropped() {
+    // a track that is a dead end (its two nodes lead nowhere) and lies in the bed along its whole line: nothing of it can
+    // be kept, so the whole stretch is cut out — a road that cannot be got out of the bed is no road of the map, and the
+    // network check has nothing to object to (spec 5.5, item 2)
+    let graph = RoadGraph {
+        stretches: vec![stretch(
+            "30:10-11",
+            Family::Mud,
+            across(100.0, 200.0, 0.0),
+            10,
+            11,
+        )],
+        crossings: Vec::new(),
+    };
+    let members = vec![
+        bed_rail(),
+        droppable("30:10-11", across(100.0, 200.0, 0.0), 10, 11),
+    ];
+    let left = conflicts(&members, &[], None);
+    let (out, dropped, kept) = drop_in_beds(&graph, &members, &left, &cap_len);
+    assert!(kept.is_empty(), "{kept:?}");
+    assert_eq!(dropped.len(), 1, "{dropped:?}");
+    assert_eq!(dropped[0].id, "30:10-11");
+    assert_eq!(dropped[0].beside, "track");
+    assert!(
+        (dropped[0].length_m - 100.0).abs() <= 8.0,
+        "the whole line goes: {:?}",
+        dropped[0]
+    );
+    // there is no part of it left to keep
+    assert!(out.stretches.is_empty(), "{:?}", out.stretches);
+}
+
+#[test]
+fn a_through_track_lying_wholly_in_the_bed_stays_without_a_way_round() {
+    // the same track, but the only link between two roads outside the bed: cutting the whole stretch out would leave the
+    // network in two pieces, so it stays and is reported (spec 5.5, item 2)
+    let graph = RoadGraph {
+        stretches: vec![
+            stretch(
+                "31:9-10",
+                Family::Grav,
+                vec![(60.0, 40.0), (100.0, 0.0)],
+                9,
+                10,
+            ),
+            stretch("30:10-11", Family::Mud, across(100.0, 200.0, 0.0), 10, 11),
+            stretch(
+                "32:11-12",
+                Family::Grav,
+                vec![(200.0, 0.0), (240.0, 40.0)],
+                11,
+                12,
+            ),
+        ],
+        crossings: Vec::new(),
+    };
+    let members = vec![
+        bed_rail(),
+        droppable("30:10-11", across(100.0, 200.0, 0.0), 10, 11),
+    ];
+    let left = conflicts(&members, &[], None);
+    let (out, dropped, kept) = drop_in_beds(&graph, &members, &left, &cap_len);
+    assert!(dropped.is_empty(), "{dropped:?}");
+    assert_eq!(kept.len(), 1, "{kept:?}");
+    assert_eq!(kept[0].id, "30:10-11");
+    assert_eq!(kept[0].beside, "track");
+    assert_eq!(kept[0].why, Cause::WouldSplitNetwork);
+    // and nothing of it is cut: the graph is the one it came in as
+    assert_eq!(out.stretches, graph.stretches, "the graph changed");
+}
+
+#[test]
 fn a_run_under_thirty_metres_stays() {
     // a track that lies only 20 m in the bed: too short to be cut out
     let points = vec![(120.0, 120.0), (120.0, 0.0), (132.0, 0.0), (132.0, 120.0)];

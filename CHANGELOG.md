@@ -17,7 +17,7 @@ All notable changes to this project are documented here. The format follows
   step's findings, spec 5.5): a track of mud or gravel, a `highway=service` road or one no vehicle has to drive (never one
   whose surface OpenStreetMap tags as asphalt) that still lies with its surface in the bed of a railway or in a channel
   over 30 m or more is cut out of the graph instead of being reported — each of the two parts ends as a dead end whose
-  end cap keeps its room from the edge of the bed (6 m from a track, a channel's bank berm) — unless that cut would split
+  end cap keeps the room of its bed (6 m from a track's centre line, a channel's bank berm) — unless that cut would split
   the road network or the line is held there (a bridge, a lot, `naves:keep=yes`); a cut that splits is kept, and the cuts
   elsewhere are made. A run that still lacks its room and whose cause the step knows is a `corridor_exception` naming both
   lines, the place, the length, the shortfall, the cause in words, the id of what holds it and what to do about it (clear

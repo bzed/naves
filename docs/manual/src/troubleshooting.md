@@ -200,10 +200,12 @@ A minor road — a track of mud or gravel, a `highway=service` road, or one no v
 OpenStreetMap tags as asphalt — lay with its surface in the bed of a railway or in a channel over 30 m or more, and the
 corridor step cut that part out of the road network instead of moving it: a road that cannot be got out of a bed (a
 channel 46 m wide needs more room than the 20 m a road may be moved) is no road of the map any more. The message gives the
-stretch, the bed it lay in, how many metres were cut out and where along its line, and the two parts now end as dead ends,
-each with an end cap that keeps the 6 m clearance from the track. It is not done where it would split the road network or
-cut off a village's only way in (the step has no data about that yet), nor on a line that is held (a bridge, a lot,
-`naves:keep=yes`).
+stretch, the bed it lay in, how many metres were cut out and where along its line, and what is left of it ends as dead
+ends, each with an end cap that keeps its room from the bed; where the room of the two caps takes the whole line, the whole
+stretch is cut out. Only a cut that would split the road network is refused — that road stays where it is and is a
+`corridor_exception` with the cause `WouldSplitNetwork` — and no cut is made on a line that is held (a bridge, a lot,
+`naves:keep=yes`). The step has no data about the building entries of a road yet, so a village's or a farm's only way in
+is not protected: a cut can leave it without one.
 Move the road out of the bed in the editor if you want to keep it. Only the build reports it, not the GUI or the MCP tools.
 
 **`corridor_earthwork_large` (warning)**
