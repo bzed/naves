@@ -1776,6 +1776,89 @@ fn end_under_overlay_with(top: f64, end: [f64; 2], other: Option<f64>) -> Vec<Vi
     )
 }
 
+/// The findings of an end under an overlay that the road "s" ends with its family's cap: the road "t" runs along
+/// y = 200 through the junction at `top`, "s" comes down from the north with a piece to `join` and its cap from there
+/// to `faded` (each point its position and height), and the junction's plane is `top`.
+fn end_under_cap_at(top: f64, join: (f64, f64, f64), faded: (f64, f64, f64)) -> Vec<Violation> {
+    let piece = road_run("s", 0, (200.0, 240.0), (join.0, join.1));
+    let mut cap = road_run("s", u32::MAX, (join.0, join.1), (faded.0, faded.1));
+    cap.kind = PlacedKind::EndCap;
+    let roads = vec![road_run("t", 0, (150.0, 200.0), (250.0, 200.0)), piece, cap];
+    let strips = vec![
+        strip(&[0], &[(150.0, 200.0, top), (250.0, 200.0, top)], &[false]),
+        strip(
+            &[1, 2],
+            &[
+                (200.0, 240.0, join.2),
+                (join.0, join.1, join.2),
+                (faded.0, faded.1, faded.2),
+            ],
+            &[false, false],
+        ),
+    ];
+    let net = PlacedNetwork {
+        chains: (0..strips.len()).map(|i| vec![i]).collect(),
+        roads,
+        ..PlacedNetwork::default()
+    };
+    let profiles = Profiles {
+        strips,
+        ..Profiles::default()
+    };
+    let junctions = Junctions {
+        points: vec![overlay_at(
+            (200.0, 200.0),
+            100.0,
+            top,
+            6.0,
+            &["t", "s"],
+            &["s"],
+        )],
+        ..Junctions::default()
+    };
+    check_roads(
+        &net,
+        &profiles,
+        &junctions,
+        &conformed(),
+        &[],
+        &[],
+        &[],
+        &[],
+        &frame(),
+        &[],
+    )
+}
+
+#[test]
+fn an_end_cap_off_the_road_is_not_reported_where_its_faded_edge_lies() {
+    // the cap's opaque edge stops 8 m from the road that runs on, off its band, and its faded edge lies on that road
+    // 5 cm under it: as the maps have it, and nothing to report
+    let found = end_under_cap_at(100.0, (200.0, 208.0, 99.95), (200.0, 201.5, 99.92));
+    assert!(only(Rule::OverlayEndAbove, &found).is_empty(), "{found:?}");
+}
+
+#[test]
+fn a_faded_edge_on_the_road_that_runs_on_is_not_an_end_above_it() {
+    // only the faded edge of the cap lies over the road that runs on, and 0.3 m above it: the faded part is meant to
+    // lie there, so it is not the finding (the cap's opaque edge is off the band)
+    let found = end_under_cap_at(100.0, (200.0, 208.0, 99.95), (200.0, 201.5, 100.3));
+    assert!(only(Rule::OverlayEndAbove, &found).is_empty(), "{found:?}");
+}
+
+#[test]
+fn an_opaque_edge_of_a_cap_that_stays_on_the_road_is_reported() {
+    // a cap too short for the angle: its opaque edge still lies 3 m from the centre line of the road that runs on,
+    // inside its 3.5 m half width, and 0.58 m above it there
+    let found = end_under_cap_at(100.0, (200.0, 203.0, 100.58), (200.0, 201.5, 100.55));
+    let ours: Vec<&Violation> = only(Rule::OverlayEndAbove, &found);
+    assert_eq!(ours.len(), 1, "{found:?}");
+    assert_eq!(
+        ours[0].message,
+        "The opaque end of road s lies 0.58 m above road t that runs on over it"
+    );
+}
+
 #[test]
 fn an_end_under_an_overlay_that_rises_through_the_road_is_reported() {
     // where the road that ends leaves the band of the road that runs on, 6 m from the junction, it is still 0.58 m
@@ -1855,6 +1938,7 @@ fn an_end_that_shows_is_reported() {
         at: (500.0, 400.0),
         shows_m: 0.84,
         angle_deg: 20.4,
+        capped: false,
     });
     let found = run(&net, &Profiles::default(), &conformed(), &[], &[], &[], &[]);
     let ours: Vec<&Violation> = only(Rule::OverlayEndShows, &found);
@@ -1863,6 +1947,25 @@ fn an_end_that_shows_is_reported() {
     assert_eq!(
         ours[0].message,
         "The end of road 2:2-4 shows 0.8 m beyond the edge of the road it ends under: they meet at 20 degrees"
+    );
+}
+
+#[test]
+fn an_end_cap_that_reaches_into_the_road_is_reported_as_its_opaque_end() {
+    let mut net = PlacedNetwork::default();
+    net.ends_showing.push(EndShowing {
+        stretch: "2:2-4".to_string(),
+        at: (500.0, 400.0),
+        shows_m: 1.2,
+        angle_deg: 20.4,
+        capped: true,
+    });
+    let found = run(&net, &Profiles::default(), &conformed(), &[], &[], &[], &[]);
+    let ours: Vec<&Violation> = only(Rule::OverlayEndShows, &found);
+    assert_eq!(ours.len(), 1, "{found:?}");
+    assert_eq!(
+        ours[0].message,
+        "The opaque end of road 2:2-4 lies 1.2 m inside the edge of the road it ends under: they meet at 20 degrees"
     );
 }
 

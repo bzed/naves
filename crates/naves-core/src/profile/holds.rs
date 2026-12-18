@@ -778,12 +778,14 @@ fn overlay_joints(
         return out;
     }
     let joint_at = |k: usize| chain.joints.get(k).map(|j| (j.0, j.1));
+    // an end cap is a plain piece of road too: where a road ends under another one with its cap, the joint at the
+    // band's edge goes into the cap, and the faded part that lies on the road above is held like the rest of its end
     let plain = |segment: usize| {
         chain
             .legs
             .get(segment)
             .and_then(|i| net.roads.get(*i))
-            .is_some_and(|r| r.kind == PlacedKind::Piece)
+            .is_some_and(|r| matches!(r.kind, PlacedKind::Piece | PlacedKind::EndCap))
     };
     for (index, junction) in junctions.points.iter().enumerate() {
         let member = junction.stretches.is_empty() || !junction.stretches.is_disjoint(ids);

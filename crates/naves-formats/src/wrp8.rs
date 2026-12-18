@@ -50,8 +50,11 @@ pub struct EditableWorld {
 /// One placed object.
 #[derive(Debug, Clone, PartialEq)]
 pub struct WorldObject {
-    /// 3×3 rotation column by column (the images of the model's x, y and z axes),
-    /// then position x, height, y.
+    /// 3×3 rotation row by row (`transform[0..3]` is its first row, and the images of the model's x, y and z axes are
+    /// its columns), then position x, height, y.
+    ///
+    /// Measured on 76 600 road pieces of Livonia and Chernarus: read row by row the ends of neighbouring pieces meet,
+    /// read column by column they are 8.1 m apart (`docs/research/2026-11-06-road-pieces.md`).
     pub transform: [f32; 12],
     /// Object id.
     pub id: i32,

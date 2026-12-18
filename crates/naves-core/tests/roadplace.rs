@@ -5,6 +5,8 @@
 
 #![expect(
     clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
     clippy::cast_precision_loss,
     reason = "test helper code; failing loudly is the point"
 )]
@@ -12,7 +14,9 @@
 use std::collections::BTreeSet;
 
 use naves_core::bridgekind::{BridgeWater, choose, fit_bridges_with_water};
-use naves_core::catalog::testing::{synthetic_catalog, synthetic_models_with_bridges, width};
+use naves_core::catalog::testing::{
+    synthetic_catalog, synthetic_models, synthetic_models_with_bridges, width,
+};
 use naves_core::catalog::{Family, PieceCatalog};
 use naves_core::dips::{Dip, DipAction, decide};
 use naves_core::features::{Feature, FeatureKind, Source, WaterKind, WaterLine};
@@ -52,6 +56,22 @@ fn feature(way: i64, family: Family, nodes: &[i64], points: &[(f64, f64)]) -> Fe
 
 fn place(features: &[Feature]) -> PlacedNetwork {
     place_network(&build_graph(features), &synthetic_catalog()).unwrap()
+}
+
+fn place_in(features: &[Feature], catalog: &PieceCatalog) -> PlacedNetwork {
+    place_network(&build_graph(features), catalog).unwrap()
+}
+
+/// The synthetic models without the end caps of `families`: such a family still ends at a square cut under another
+/// road, which is what the tests of the depth search look at (the maps end a road with its family's cap instead).
+fn catalog_without_caps(families: &[Family]) -> PieceCatalog {
+    let mut models = synthetic_models();
+    models.retain(|path, _| {
+        !families
+            .iter()
+            .any(|f| path.contains(&format!("{}_6konec", f.prefix())))
+    });
+    PieceCatalog::from_models(&models).expect("the models are complete")
 }
 
 fn catalog() -> PieceCatalog {
@@ -172,16 +192,17 @@ fn a_pair_without_a_model_overlays_the_roads() {
     assert_eq!(net.joins_without_junction.len(), 0);
     assert_eq!(net.overlays.len(), 1);
     assert!(dist(net.overlays[0].at, (500.0, 500.0)) < 1.0);
-    // the side road ends on the edge of the through road, overlapping it by up to 2 m
-    let grav_start = net
-        .roads
+    // the side road's cap fades onto the through road: its faded edge lies inside that road's band
+    let grav_start = with_caps(&net, Family::Grav)
         .iter()
-        .filter(|r| r.kind == PlacedKind::Piece && r.family == Family::Grav)
-        .map(|r| dist((r.start.x, r.start.y), (500.0, 500.0)))
+        .map(|r| {
+            dist((r.start.x, r.start.y), (500.0, 500.0))
+                .min(dist((r.end.x, r.end.y), (500.0, 500.0)))
+        })
         .fold(f64::INFINITY, f64::min);
     assert!(
-        grav_start <= 3.5 + 1.0,
-        "starts {grav_start} m from the centre line"
+        grav_start <= half(Family::Grav),
+        "the road comes {grav_start} m from the centre line, not onto it"
     );
     assert!(
         grav_start >= 0.5,
@@ -909,11 +930,11 @@ fn an_arm_at_forty_five_degrees_is_overlaid_and_reported() {
         (r.angles.arm_deg[0] - 45.0).abs() < 0.5 && r.angles.bend_deg < 0.5,
         "{r:?}"
     );
-    // the side road ends under the through road's edge, without an end cap there, as at any overlay
+    // the side road ends with its family's cap, its faded edge on the through road
     assert!(
         of_kind(&net, PlacedKind::EndCap)
             .iter()
-            .all(|c| dist(centre(c), (500.0, 500.0)) > 50.0)
+            .any(|c| dist(centre(c), (500.0, 500.0)) < 50.0)
     );
 }
 
@@ -1001,16 +1022,16 @@ fn a_higher_road_crossing_at_an_angle_interrupts_the_lower_one() {
         .filter(|c| c.iter().any(|i| net.roads[*i].family == Family::City))
         .count();
     assert_eq!(city_chains, 2, "{:?}", net.chains);
-    // and neither part crosses the Asf1 centre line (y = x through the crossing)
+    // and neither part crosses the Asf1 centre line (y = x through the crossing), its cap included
     let side = |p: (f64, f64)| (p.1 - p.0) / std::f64::consts::SQRT_2;
-    for r in south_north(&net, Family::City) {
+    for r in with_caps(&net, Family::City) {
         assert!(
             side((r.start.x, r.start.y)) * side((r.end.x, r.end.y)) >= 0.0,
             "{r:?}"
         );
     }
     for north in [true, false] {
-        let mut d: Vec<f64> = south_north(&net, Family::City)
+        let mut d: Vec<f64> = with_caps(&net, Family::City)
             .iter()
             .flat_map(|r| [(r.start.x, r.start.y), (r.end.x, r.end.y)])
             .filter(|p| (side(*p) > 0.0) == north)
@@ -1169,10 +1190,18 @@ fn half(family: Family) -> f64 {
     width(family) / 2.0
 }
 
-/// The distances from the line y = 500 of the ends of the pieces of `family` that lie on one side of it,
-/// nearest first.
+/// The pieces and the end caps of `family`: what a road of it is made of where it meets another one.
+fn with_caps(net: &PlacedNetwork, family: Family) -> Vec<&PlacedRoad> {
+    net.roads
+        .iter()
+        .filter(|r| matches!(r.kind, PlacedKind::Piece | PlacedKind::EndCap) && r.family == family)
+        .collect()
+}
+
+/// The distances from the line y = 500 of the ends of the pieces and end caps of `family` that lie on one side of it,
+/// nearest first: how close the road comes to that line, its cap's faded edge included.
 fn ends_near_line(net: &PlacedNetwork, family: Family, north: bool) -> Vec<f64> {
-    let mut d: Vec<f64> = south_north(net, family)
+    let mut d: Vec<f64> = with_caps(net, family)
         .iter()
         .flat_map(|r| [r.start.y, r.end.y])
         .filter(|y| (*y > 500.0) == north)
@@ -1204,11 +1233,11 @@ fn a_mud_track_ends_under_the_edge_of_a_street() {
         let nearest = ends_near_line(&net, Family::Mud, true)[0];
         assert!(
             nearest > 0.0 && nearest <= half(Family::City),
-            "{nodes:?}: the last Mud piece ends {nearest} m from the City centre line"
+            "{nodes:?}: the track's cap ends {nearest} m from the City centre line"
         );
-        // no end cap where the track meets the street
+        // it ends with its cap, its faded edge on the street
         assert!(
-            !net.roads.iter().any(|r| r.kind == PlacedKind::EndCap
+            net.roads.iter().any(|r| r.kind == PlacedKind::EndCap
                 && dist((r.start.x, r.start.y), (500.0, 500.0)) < 15.0),
             "{nodes:?}"
         );
@@ -1278,9 +1307,14 @@ const ALONG_Y_500: [(f64, f64); 2] = [(100.0, 500.0), (900.0, 500.0)];
 #[test]
 fn a_track_at_forty_five_degrees_ends_wholly_under_the_road() {
     // the old depth (1.75 m along the track) leaves the near corner 1.24 + 2.5·cos 45° = 3.0 m off the centre
-    // line of the Asf3 road, past the limit of 2.5 m
+    // line of the Asf3 road, past the limit of 2.5 m. A track without a cap (the maps end one with a cap, whose
+    // faded edge is on the road anyway): this is the depth search of a square end
+    let cat = catalog_without_caps(&[Family::Mud]);
     for forward in [true, false] {
-        let net = place(&meeting(Family::Asf3, 1, Family::Mud, 2, 45.0, forward));
+        let net = place_in(
+            &meeting(Family::Asf3, 1, Family::Mud, 2, 45.0, forward),
+            &cat,
+        );
         assert_eq!(net.overlays.len(), 1, "{forward}");
         let e = end_exposure(
             &net,
@@ -1299,26 +1333,31 @@ fn both_ends_of_an_interrupted_road_are_covered_at_forty_five_degrees() {
     // a Grav road crosses an Asf3 road at 45 degrees and is cut; either road may be the through road of the
     // crossing (the lower way id)
     let a = 45_f64.to_radians();
+    // the interrupted Grav road without its caps: the depth search of its two square ends is what this is about
+    let cat = catalog_without_caps(&[Family::Grav]);
     for grav_first in [true, false] {
         let (asf3_way, grav_way) = if grav_first { (2, 1) } else { (1, 2) };
-        let net = place(&[
-            feature(
-                asf3_way,
-                Family::Asf3,
-                &[1, 2, 3],
-                &[(100.0, 500.0), (500.0, 500.0), (900.0, 500.0)],
-            ),
-            feature(
-                grav_way,
-                Family::Grav,
-                &[4, 2, 5],
-                &[
-                    (500.0 - 300.0 * a.cos(), 500.0 - 300.0 * a.sin()),
-                    (500.0, 500.0),
-                    (500.0 + 300.0 * a.cos(), 500.0 + 300.0 * a.sin()),
-                ],
-            ),
-        ]);
+        let net = place_in(
+            &[
+                feature(
+                    asf3_way,
+                    Family::Asf3,
+                    &[1, 2, 3],
+                    &[(100.0, 500.0), (500.0, 500.0), (900.0, 500.0)],
+                ),
+                feature(
+                    grav_way,
+                    Family::Grav,
+                    &[4, 2, 5],
+                    &[
+                        (500.0 - 300.0 * a.cos(), 500.0 - 300.0 * a.sin()),
+                        (500.0, 500.0),
+                        (500.0 + 300.0 * a.cos(), 500.0 + 300.0 * a.sin()),
+                    ],
+                ),
+            ],
+            &cat,
+        );
         assert_eq!(net.overlays.len(), 1, "{grav_first}");
         for north in [true, false] {
             let e = end_exposure(
@@ -1342,8 +1381,12 @@ fn a_higher_road_ending_on_a_lower_one_ends_wholly_on_it() {
     // an Asf3 road (it ranks above gravel) ends at 65 degrees on a Grav road that runs on: it lies on top, and its
     // end has to lie wholly on the Grav road. The old depth (1.5 m along it) leaves a corner 2.84 m off the Grav
     // centre line, past the limit of 2.0 m.
+    let cat = catalog_without_caps(&[Family::Asf3]);
     for forward in [true, false] {
-        let net = place(&meeting(Family::Grav, 1, Family::Asf3, 2, 65.0, forward));
+        let net = place_in(
+            &meeting(Family::Grav, 1, Family::Asf3, 2, 65.0, forward),
+            &cat,
+        );
         assert_eq!(net.overlays.len(), 1, "{forward}");
         let e = end_exposure(
             &net,
@@ -1365,6 +1408,7 @@ fn a_track_ends_covered_under_a_bending_street() {
     // a regression guard: the street bends by 20 degrees at the node, the track meets its first leg square
     let bend = (900.0, 500.0 + 400.0 * 20_f64.to_radians().tan());
     let street = [(100.0, 500.0), (500.0, 500.0), bend];
+    let cat = catalog_without_caps(&[Family::Mud]);
     for forward in [true, false] {
         let mut track = vec![(500.0, 500.0), (500.0, 800.0)];
         let mut nodes = vec![2_i64, 4];
@@ -1372,10 +1416,13 @@ fn a_track_ends_covered_under_a_bending_street() {
             track.reverse();
             nodes.reverse();
         }
-        let net = place(&[
-            feature(1, Family::City, &[1, 2, 3], &street),
-            feature(2, Family::Mud, &nodes, &track),
-        ]);
+        let net = place_in(
+            &[
+                feature(1, Family::City, &[1, 2, 3], &street),
+                feature(2, Family::Mud, &nodes, &track),
+            ],
+            &cat,
+        );
         assert_eq!(net.overlays.len(), 1, "{forward}");
         let e = end_exposure(
             &net,
@@ -1391,9 +1438,13 @@ fn a_track_ends_covered_under_a_bending_street() {
 
 #[test]
 fn a_dirt_track_ends_a_metre_inside_another_at_right_angles() {
-    // a regression guard for site 68: a track ends at right angles on a longer track
+    // a regression guard for site 68: a track ends at right angles on a longer track, without its cap
+    let cat = catalog_without_caps(&[Family::Mud]);
     for forward in [true, false] {
-        let net = place(&meeting(Family::Mud, 1, Family::Mud, 2, 90.0, forward));
+        let net = place_in(
+            &meeting(Family::Mud, 1, Family::Mud, 2, 90.0, forward),
+            &cat,
+        );
         assert_eq!(net.overlays.len(), 1, "{forward}");
         // the end nearest the crossing that is not on the line y = 500 is the side track's
         let pose = south_north(&net, Family::Mud)
@@ -1416,9 +1467,14 @@ fn a_dirt_track_ends_a_metre_inside_another_at_right_angles() {
 
 #[test]
 fn a_track_meeting_a_track_at_twenty_degrees_reports_its_end() {
-    // 2.5·cos 20° = 2.35 m of corner spread against a limit of 1.5 m: no depth hides the end
+    // 2.5·cos 20° = 2.35 m of corner spread against a limit of 1.5 m: no depth hides the end. The maps' cap hides
+    // it at that angle, which is why the track has none here
+    let cat = catalog_without_caps(&[Family::Mud]);
     for forward in [true, false] {
-        let net = place(&meeting(Family::Mud, 1, Family::Mud, 2, 20.0, forward));
+        let net = place_in(
+            &meeting(Family::Mud, 1, Family::Mud, 2, 20.0, forward),
+            &cat,
+        );
         assert_eq!(net.overlays.len(), 1, "{forward}");
         let [e] = net.ends_showing.as_slice() else {
             panic!("{forward}: {:?}", net.ends_showing)
@@ -1509,7 +1565,8 @@ fn an_end_that_arrives_on_a_curve_is_cut_where_it_hides() {
     }
     let mut features = bending_top(0.0, 30);
     features.push(feature(2, Family::Mud, &nodes, &points));
-    let net = place(&features);
+    // without its cap: a square end that the depth search has to hide
+    let net = place_in(&features, &catalog_without_caps(&[Family::Mud]));
     assert_eq!(net.overlays.len(), 1);
     assert!(net.ends_showing.is_empty(), "{:?}", net.ends_showing);
 }
@@ -1526,7 +1583,8 @@ fn an_end_that_no_depth_hides_shows_less_than_the_coarse_search_left() {
     }
     let mut features = bending_top(0.0, 30);
     features.push(feature(2, Family::Grav, &nodes, &points));
-    let net = place(&features);
+    // without its cap: a square end that no depth hides
+    let net = place_in(&features, &catalog_without_caps(&[Family::Grav]));
     assert_eq!(net.overlays.len(), 1);
     let [e] = net.ends_showing.as_slice() else {
         panic!("{:?}", net.ends_showing)
@@ -1546,7 +1604,8 @@ fn a_start_on_a_curve_under_a_bending_road_is_cut_where_it_hides() {
     }
     let mut features = bending_top(30.0, 2);
     features.push(feature(2, Family::Grav, &nodes, &points));
-    let net = place(&features);
+    // without its cap: a square start that the depth search has to hide
+    let net = place_in(&features, &catalog_without_caps(&[Family::Grav]));
     assert_eq!(net.overlays.len(), 1);
     assert!(net.ends_showing.is_empty(), "{:?}", net.ends_showing);
 }
@@ -1561,7 +1620,8 @@ fn a_start_that_no_depth_hides_shows_less_than_the_coarse_search_left() {
     }
     let mut features = bending_top(30.0, 2);
     features.push(feature(2, Family::Grav, &nodes, &points));
-    let net = place(&features);
+    // without its cap: a square start that no depth hides
+    let net = place_in(&features, &catalog_without_caps(&[Family::Grav]));
     assert_eq!(net.overlays.len(), 1);
     let [e] = net.ends_showing.as_slice() else {
         panic!("{:?}", net.ends_showing)
@@ -1654,19 +1714,19 @@ fn a_road_that_ends_on_a_road_that_runs_on_lies_under_it() {
         net.overlays
     );
     assert_ne!(net.overlays[0].lower.len(), 0);
-    // its end is cut under the Asf3 edge like the end of a lower road, and no part of it shows
+    // its cap's faded edge lies on the Asf3 road, only its opaque part off it, and nothing of it shows
     let nearest = ends_near_line(&net, Family::City, true)[0];
     assert!(
         nearest > 0.0 && nearest <= half(Family::Asf3) + 1e-6,
-        "the last City piece ends {nearest} m from the Asf3 centre line"
+        "the last City part ends {nearest} m from the Asf3 centre line"
     );
     assert!(
         !net.ends_showing.iter().any(|e| e.stretch.contains("2:")),
         "{:?}",
         net.ends_showing
     );
-    // no end cap on the City road where it ends on the Asf3 road
-    assert!(!net.roads.iter().any(|r| r.kind == PlacedKind::EndCap
+    // the City road ends with its cap where it ends on the Asf3 road
+    assert!(net.roads.iter().any(|r| r.kind == PlacedKind::EndCap
         && r.family == Family::City
         && dist((r.start.x, r.start.y), (500.0, 500.0)) < 15.0));
 }
@@ -1699,14 +1759,14 @@ fn a_crossing_of_asf3_and_city_keeps_the_city_road_on_top() {
         );
     }
     // and it is cut under the City road's edge on both sides
-    for r in south_north(&net, Family::Asf3) {
+    for r in with_caps(&net, Family::Asf3) {
         assert!(
             (r.start.x - 500.0) * (r.end.x - 500.0) >= 0.0,
-            "an Asf3 piece crosses the City centre line: {r:?}"
+            "an Asf3 part crosses the City centre line: {r:?}"
         );
     }
     for west in [true, false] {
-        let nearest = south_north(&net, Family::Asf3)
+        let nearest = with_caps(&net, Family::Asf3)
             .iter()
             .flat_map(|r| [r.start.x, r.end.x])
             .filter(|x| (*x < 500.0) == west)
@@ -2630,11 +2690,14 @@ fn a_side_road_that_turns_back_is_overlaid_and_reported() {
         r.angles.arm_deg[0] > T_ARM_MAX_DEG,
         "{r:?}: the road runs back on itself"
     );
-    // it starts under the through road's edge, not at a port
+    // it starts under the through road's edge with its cap, not at a port
     let nearest = net
         .roads
         .iter()
-        .filter(|p| p.kind == PlacedKind::Piece && p.slot.stretch.starts_with("2:"))
+        .filter(|p| {
+            matches!(p.kind, PlacedKind::Piece | PlacedKind::EndCap)
+                && p.slot.stretch.starts_with("2:")
+        })
         .flat_map(|p| [p.start.y, p.end.y])
         .map(|y| (y - 500.0).abs())
         .fold(f64::MAX, f64::min);
@@ -3071,4 +3134,169 @@ fn a_part_that_starts_under_a_road_and_ends_at_a_junction_port_keeps_the_default
         "the first Mud piece starts {first:.3} m from the crossing, not at the default depth {default:.3} m"
     );
     assert!(net.gaps.is_empty(), "{:?}", net.gaps);
+}
+
+// ---- the end of a road at an overlay is the family's fading end cap ----
+
+/// The distance of `p` from the polyline `line`.
+fn off_the_line(p: (f64, f64), line: &[(f64, f64)]) -> f64 {
+    line.windows(2)
+        .filter_map(|w| match w {
+            [a, b] => {
+                let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+                let length2 = dx * dx + dy * dy;
+                let t = if length2 > 0.0 {
+                    (((p.0 - a.0) * dx + (p.1 - a.1) * dy) / length2).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+                Some((a.0 + t * dx - p.0).hypot(a.1 + t * dy - p.1))
+            }
+            _ => None,
+        })
+        .min_by(f64::total_cmp)
+        .unwrap_or(f64::INFINITY)
+}
+
+/// The end cap of `net` nearest the crossing `at`: how far its faded edge (the one nearer the crossing) and its
+/// opaque edge lie from the road along `top`.
+fn cap_edges(net: &PlacedNetwork, at: (f64, f64), top: &[(f64, f64)]) -> (f64, f64) {
+    let mut best: Option<(f64, (f64, f64))> = None;
+    for cap in net.roads.iter().filter(|r| r.kind == PlacedKind::EndCap) {
+        let (s, e) = (
+            dist((cap.start.x, cap.start.y), at),
+            dist((cap.end.x, cap.end.y), at),
+        );
+        let (opaque, faded) = if s < e {
+            (cap.end, cap.start)
+        } else {
+            (cap.start, cap.end)
+        };
+        let edges = (
+            off_the_line((faded.x, faded.y), top),
+            off_the_line((opaque.x, opaque.y), top),
+        );
+        if best.is_none_or(|(near, _)| s.min(e) < near) {
+            best = Some((s.min(e), edges));
+        }
+    }
+    let Some((near, edges)) = best else {
+        panic!(
+            "no end cap at {at:?}: {:?}",
+            of_kind(net, PlacedKind::EndCap)
+        );
+    };
+    assert!(near < 20.0, "the nearest end cap is {near} m from {at:?}");
+    edges
+}
+
+/// What the official maps do where a road ends on a road that runs on, checked on the cap that ends it: the faded
+/// edge lies on that road, a bit under half a half width from its centre line, and the opaque edge stays off it.
+fn assert_capped(net: &PlacedNetwork, top: &[(f64, f64)], top_half: f64, at: (f64, f64)) {
+    let (faded, opaque) = cap_edges(net, at, top);
+    let want = 0.45 * top_half;
+    assert!(
+        faded > 0.0 && faded < top_half,
+        "the faded edge lies {faded:.2} m from the centre line of the road it ends under, not between the near edge \
+         and the centre line (half width {top_half})"
+    );
+    assert!(
+        (faded - want).abs() < 0.35,
+        "the faded edge lies {faded:.2} m from the centre line, {want:.2} m is wanted"
+    );
+    assert!(
+        opaque >= top_half - 0.1,
+        "the opaque edge lies {opaque:.2} m from the centre line, still on the road it ends under (half width \
+         {top_half})"
+    );
+}
+
+#[test]
+fn a_road_that_ends_on_another_at_an_overlay_ends_with_its_family_cap() {
+    // a dirt track onto a gravel road at right angles, which has no junction piece: the track ends with its cap,
+    // both ways round (the track may start or end at the crossing)
+    for nodes in [[2_i64, 4], [4, 2]] {
+        let mut side = [(500.0, 500.0), (500.0, 900.0)];
+        if nodes[0] == 4 {
+            side.reverse();
+        }
+        let net = place(&[
+            feature(
+                1,
+                Family::Grav,
+                &[1, 2, 3],
+                &[(100.0, 500.0), (500.0, 500.0), (900.0, 500.0)],
+            ),
+            feature(2, Family::Mud, &nodes, &side),
+        ]);
+        assert_eq!(net.overlays.len(), 1, "{nodes:?}");
+        assert_capped(&net, &ALONG_Y_500, half(Family::Grav), (500.0, 500.0));
+        assert!(
+            net.ends_showing.is_empty(),
+            "{nodes:?}: {:?}",
+            net.ends_showing
+        );
+        assert!(net.gaps.is_empty(), "{nodes:?}: {:?}", net.gaps);
+    }
+}
+
+#[test]
+fn an_oblique_end_at_an_overlay_ends_with_its_family_cap() {
+    for forward in [true, false] {
+        let net = place(&meeting(Family::Grav, 1, Family::Mud, 2, 50.0, forward));
+        assert_eq!(net.overlays.len(), 1, "{forward}");
+        assert_capped(&net, &ALONG_Y_500, half(Family::Grav), (500.0, 500.0));
+    }
+}
+
+#[test]
+fn an_end_at_an_overlay_gets_its_cap_where_the_through_road_bends() {
+    // a gravel road that bends by 20 degrees at the crossing, a dirt track onto it at right angles to its first leg:
+    // the band is measured to the road as it bends
+    let a = 20_f64.to_radians();
+    let top = [
+        (100.0, 500.0),
+        (500.0, 500.0),
+        (500.0 + 400.0 * a.cos(), 500.0 + 400.0 * a.sin()),
+    ];
+    let net = place(&[
+        feature(1, Family::Grav, &[1, 2, 3], &top),
+        feature(2, Family::Mud, &[2, 4], &[(500.0, 500.0), (500.0, 900.0)]),
+    ]);
+    assert_eq!(net.overlays.len(), 1);
+    assert_capped(&net, &top, half(Family::Grav), (500.0, 500.0));
+}
+
+#[test]
+fn a_family_without_a_cap_ends_at_an_overlay_as_before() {
+    // the dirt track's models without their cap: the track is cut square under the gravel road, as it was
+    let mut models = synthetic_models();
+    models.retain(|path, _| !path.contains("mud_6konec"));
+    let cat = PieceCatalog::from_models(&models).expect("the models are complete");
+    let net = place_network(
+        &build_graph(&[
+            feature(
+                1,
+                Family::Grav,
+                &[1, 2, 3],
+                &[(100.0, 500.0), (500.0, 500.0), (900.0, 500.0)],
+            ),
+            feature(2, Family::Mud, &[2, 4], &[(500.0, 500.0), (500.0, 900.0)]),
+        ]),
+        &cat,
+    )
+    .unwrap();
+    assert_eq!(net.overlays.len(), 1);
+    assert!(
+        of_kind(&net, PlacedKind::EndCap)
+            .iter()
+            .all(|c| dist(centre(c), (500.0, 500.0)) > 50.0),
+        "an end cap was placed at the overlay"
+    );
+    // the square end is where it was: the nearest track piece ends inside the gravel road's half width
+    let nearest = ends_near_line(&net, Family::Mud, true)[0];
+    assert!(
+        nearest > 0.0 && nearest <= half(Family::Grav),
+        "the last Mud piece ends {nearest} m from the centre line"
+    );
 }

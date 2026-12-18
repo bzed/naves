@@ -2216,8 +2216,12 @@ fn a_deck_too_thick_for_a_junction_the_roads_share_is_a_finding() {
     // until a break that buys it costs more: the breaks measured are up to 22.6 %, and no break is over 27 %.
     // Since the overlay ends of 2026-12 the side road lies on the junction's plane across the whole width of the road
     // below (before, only its end did, and the rest of it could rise through that road), so it climbs from further
-    // out and the clearance gives more: -0.7, 1.4 and 2.5 m of 4.5 m (0.5, 3.3 and 3.7 m before). At x = 275 the road
-    // below then touches the deck: the scenario is not solvable, and the order of what gives is what is tested.
+    // out and the clearance gives more. Since the end caps of 2026-12 it also ends with the family's cap whose faded
+    // edge lies 0.45 half widths short of the centre line of the road below: its opaque edge stops ~3 m outside that
+    // road, so the 43 m run is ~2 m shorter and takes the lift on a steeper grade, and the clearance gives more
+    // again: -2.4, 0.1 and 1.4 m of 4.5 m (-0.7, 1.4 and 2.5 m with only the plane of the junction, 0.5, 3.3 and
+    // 3.7 m before it). At x = 275 the road below then runs into the deck: the scenario is not solvable, and the
+    // order of what gives is what is tested.
     // The last number is the odd one out: at x = 250 the side road's end at the crossing is hidden by no depth (the
     // line shows 0.42 m at best, at 0.1 m from the crossing), so it is cut there instead of at the default depth,
     // where its last piece showed 2.77 m beside the road above: the road below runs under it from nearer the crossing
@@ -2227,7 +2231,7 @@ fn a_deck_too_thick_for_a_junction_the_roads_share_is_a_finding() {
     // more than a car can drive. The three crossings were at x = 285, 260 and 250 until the T rule of 2026-12: a
     // side road that shallow no longer gets a junction piece, and without the piece's ports the side road climbs
     // with room to spare, so the cases were moved to where the solve still has to give something up.)
-    for (jx, deck, reached_least) in [(275.0, 12.0, -1.0), (255.0, 20.0, 1.0), (250.0, 20.0, 2.4)] {
+    for (jx, deck, reached_least) in [(275.0, 12.0, -2.5), (255.0, 20.0, 0.0), (250.0, 20.0, 1.4)] {
         let (p, net, reached, wanted) = a_t_junction_on_the_road_below_at(jx, deck);
         assert!(
             reached < wanted - 0.05,

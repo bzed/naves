@@ -14,7 +14,7 @@ use crate::conform::{Buried, Conformed, Holder, POST_FLOATS_M, PostFloat};
 use crate::dips::{Dip, DipAction};
 use crate::edits::{EditIssue, EditReport, ElementId, TerrainIssue, TerrainReport};
 use crate::heightmap::MapGeo;
-use crate::junctions::{HOLD_M, JunctionKind, Junctions};
+use crate::junctions::{HOLD_M, Junction, JunctionKind, Junctions};
 use crate::limits::{CROSS_FALL_LIMIT, RAMP_JOINT_MIN_M, earthwork_allowance_m};
 use crate::lot::{LOT_MAX_MOVE_M, LOT_STEEP, LotReport, Outcome, centre, segment_distance};
 use crate::netclean::{ApproachKind, CleanReport};
@@ -513,14 +513,19 @@ fn meeting_violations(net: &PlacedNetwork) -> Vec<Violation> {
         )
     }));
     out.extend(net.ends_showing.iter().map(|e| {
-        violation(
-            Rule::OverlayEndShows,
-            e.at,
+        let message = if e.capped {
+            format!(
+                "The opaque end of road {} lies {:.1} m inside the edge of the road it ends under: they meet at {:.0} \
+                 degrees",
+                e.stretch, e.shows_m, e.angle_deg
+            )
+        } else {
             format!(
                 "The end of road {} shows {:.1} m beyond the edge of the road it ends under: they meet at {:.0} degrees",
                 e.stretch, e.shows_m, e.angle_deg
-            ),
-        )
+            )
+        };
+        violation(Rule::OverlayEndShows, e.at, message)
     }));
     out
 }
@@ -542,6 +547,10 @@ const OVERLAY_LEVEL_M: f64 = 1.5;
 /// [`crate::roadplace::OVERLAY_DROP_M`] under it; where it lies above it, or less than that under it, the height
 /// solve could not hold it there (a levelled crossing whose plane is given, a piece that cannot follow the plane)
 /// and its last metres rise through the road above.
+///
+/// An end that a family's end cap ends is read at the cap's opaque edge instead, at its centre and across it from
+/// corner to corner where the road above still lies over it: the faded part of a cap is meant to lie on that road,
+/// so it is not judged here, and the opaque edge is off the road unless the cap was too short for the angle.
 fn end_above_violations(
     net: &PlacedNetwork,
     profiles: &Profiles,
@@ -600,18 +609,25 @@ fn end_above_violations(
                     // a road that only passes under the top road, cut at both sides of it
                     continue;
                 };
-            let Some((at, under)) = band_leave(strip, from, forward, &across, radius) else {
+            let read = if let Some(join) = cap_join(net, strip, from) {
+                cap_room(strip, join, top, junction, reach).map(|(room, at)| (room, at, true))
+            } else {
+                let Some((at, under)) = band_leave(strip, from, forward, &across, radius) else {
+                    continue;
+                };
+                // a road that leaves the band far from the crossing runs along the other one rather than ending
+                // on it; there the two surfaces are not above each other and the road above may be off its plane
+                if (at.0 - junction.at.0).hypot(at.1 - junction.at.1) > reach {
+                    continue;
+                }
+                let Some((_, above)) = nearest_on_strip(top, at) else {
+                    continue;
+                };
+                Some((above - under, at, false))
+            };
+            let Some((room, at, capped)) = read else {
                 continue;
             };
-            // a road that leaves the band far from the crossing runs along the other one rather than ending on it;
-            // there the two surfaces are not above each other and the road above may be off its plane
-            if (at.0 - junction.at.0).hypot(at.1 - junction.at.1) > reach {
-                continue;
-            }
-            let Some((_, above)) = nearest_on_strip(top, at) else {
-                continue;
-            };
-            let room = above - under;
             if room >= OVERLAY_DROP_M - OVERLAY_END_TOL_M {
                 continue;
             }
@@ -623,14 +639,15 @@ fn end_above_violations(
                 .first()
                 .copied()
                 .unwrap_or("?");
+            let end = if capped { "opaque end" } else { "end" };
             let message = if room <= 0.0 {
                 format!(
-                    "The end of road {ending} lies {:.2} m above road {running} that runs on over it",
+                    "The {end} of road {ending} lies {:.2} m above road {running} that runs on over it",
                     -room
                 )
             } else {
                 format!(
-                    "The end of road {ending} lies {room:.2} m under road {running} that runs on over it, {OVERLAY_DROP_M:.2} m is wanted"
+                    "The {end} of road {ending} lies {room:.2} m under road {running} that runs on over it, {OVERLAY_DROP_M:.2} m is wanted"
                 )
             };
             out.push(violation(Rule::OverlayEndAbove, at, message));
@@ -657,6 +674,46 @@ fn nearest_on_strip(strip: &crate::profile::RoadStrip, point: (f64, f64)) -> Opt
         }
     }
     best
+}
+
+/// The joint where the end cap of `strip` meets the road, if the strip ends at joint `from` with a cap: one joint
+/// along from `from`, towards the road the strip is made of.
+fn cap_join(net: &PlacedNetwork, strip: &crate::profile::RoadStrip, from: usize) -> Option<usize> {
+    let segment = if from == 0 {
+        0
+    } else {
+        strip.slots.len().checked_sub(1)?
+    };
+    let road = net.roads.get(*strip.slots.get(segment)?)?;
+    if road.kind != PlacedKind::EndCap {
+        return None;
+    }
+    if from == 0 {
+        Some(1)
+    } else {
+        strip.joints.len().checked_sub(2)
+    }
+}
+
+/// How deep the centre of the opaque edge of the end cap of `strip`, which lies at joint `join`, is under the road
+/// `top`, negative where it lies above that road. `None` where that road is not over the centre of the join (the
+/// opaque edge stays off it, as the maps keep it). Only the centre is judged, as in the showing end of a cap: the
+/// maps' caps lie with a corner of their opaque edge over the road they end under at every oblique angle, and level
+/// with it (see `overlay_end`, `join_penetration`).
+fn cap_room(
+    strip: &crate::profile::RoadStrip,
+    join: usize,
+    top: &crate::profile::RoadStrip,
+    junction: &Junction,
+    reach: f64,
+) -> Option<(f64, (f64, f64))> {
+    let at = *strip.joints.get(join)?;
+    let (dx, dy) = (at.0 - junction.at.0, at.1 - junction.at.1);
+    if dx.hypot(dy) > reach {
+        return None;
+    }
+    let (distance, above) = nearest_on_strip(top, (at.0, at.1))?;
+    (distance <= top.half_width).then_some((above - at.2, (at.0, at.1)))
 }
 
 /// Where `strip` leaves the band (`across` reaching `radius`) on its way in from joint `from`, heading `forward`

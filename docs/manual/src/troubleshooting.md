@@ -416,13 +416,26 @@ where the main road is straight there; otherwise move the node in the data (Open
 distance is never more than the half widths of the two roads added: an end that lies farther from the other road
 does not lie under it and is reported as a `road_gap` instead ("does not reach the road it ends under", below).
 
+A road whose surface has an end cap (`*_6konec`, which every surface in the game has) ends with it, as the official
+maps do: the cap's opaque edge stops before the road that runs on and only its faded edge lies on it, a little under
+half a half width past that road's near edge (the median of the official maps is 2.1 m). This finding then reports
+the centre of the cap's *opaque* edge, as "The opaque end of road ... lies 0.8 m inside the edge of the road it ends
+under": the faded part on the road is intended and is not reported, and neither is a corner of the opaque edge that
+reaches into the band, which every cap at an oblique angle has (the official maps do). What the maps never have is the
+opaque edge itself on the road. It happens where the cap's 6.25 m are too short for the angle at which the two roads
+meet (below about 15 degrees the opaque edge cannot get off the road while the faded edge reaches it) and at a
+crossing where the cap does not fit at all, where the end is cut square as before.
+
 **`overlay_end_above`: "The end of road ... lies 0.58 m above road ... that runs on over it"**
 Where a road ends on a road that runs on and the game has no junction piece for the two (see
 [Getting started](getting-started.md#roads), *Where the game has no junction piece for a pair of road types*), the ending road is held 5 cm under
 the junction's plane, also at the edge of the top road's band, so that its last metres follow the plane and pass
 under the road that runs on. This finding says that the height solve could not do that there: the surface of the
 ending road where it leaves the band lies above the road that runs on, or less than 5 cm under it (the message then
-gives how far under it is and that 5 cm is wanted). Two causes:
+gives how far under it is and that 5 cm is wanted). An end that an end cap ends is read at the centre of the cap's
+opaque edge instead (with a cap, its faded part lying on the road that runs on is intended and is not judged, and
+neither is the corner of its opaque edge that lies over that road at every oblique angle, level with it as on the
+official maps). Two causes:
 - The crossing's height is given instead of solved, which is what a level crossing of a bridge makes: the bridge's
   line holds the plane, and no joint is added at a band's edge there.
 - The road has no plain piece at the band's edge to add a joint to (a bridge deck or a junction piece lies there), so

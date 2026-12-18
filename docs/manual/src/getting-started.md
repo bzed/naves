@@ -313,14 +313,19 @@ both angles. A crossing whose angles cannot be measured, because one of its road
 **Where the game has no junction piece for a pair of road types** (most pairs of different surfaces, and gravel with
 gravel), one road lies on top of the other. The higher road is the one of the better surface (asphalt 1, asphalt 2,
 street, asphalt 3, gravel, dirt track); of two of the same surface the longer one. It runs on unchanged. A lower road
-that ends on it stops under it with its whole end hidden: both corners of its square end lie at least 1 m inside the
-higher road's edge, also where the two meet at an angle or the higher road bends there (the end may reach past the
-centre line for that). It has no end cap there. The end is hidden by choosing its depth: the build tries the default
-depth (2 m inside the edge, half way to the centre line on a road narrower than 8 m) and then depths from 1 m inside the edge towards the other road's centre line in steps of 0.5 m, and keeps the first
-at which both corners are hidden. The search gives up after three tries in a row that did not improve on the best, so
-an end that a finer search could still hide may be left showing. Where no place hides the end, or the road is fitted at
-its other end to a junction piece (that part keeps the default depth, because another start would move its pieces off
-the piece's port), the end is placed where it shows least and the build reports `overlay_end_shows`. A lower road that crosses it (two higher roads that leave it on opposite sides) is interrupted: it ends under one edge and starts again under
+that ends on it stops under it with the faded edge of its end cap there, as the official maps have it: the cap's
+opaque edge stays off the higher road and its faded edge, which the game's `*_6konec` pieces draw as a road that fades
+out, lies on it a little under half a half width past the higher road's near edge (2.1 m past it is the median of the
+official maps). No square edge of the ending road is drawn over the road that runs on, and the road is drivable right
+up to its faded end. The cap's opaque edge is placed by choosing its depth: the faded edge has to lie a little under
+half a half width from the higher road's centre line, so the build searches the depths on the road's own line in steps
+of 0.1 m, fits the part at the best depth and at the depths within 3 m of it, and keeps the fit whose cap lands
+nearest that place. Where the cap does not fit (a road too short before the crossing, or a flat angle at which its
+6.25 m cannot put the faded edge on the road while keeping the opaque edge off it), the end is cut square and both
+corners lie at least 1 m inside the higher road's edge, as before, and an end that no depth hides is placed where it
+shows least and the build reports `overlay_end_shows`. A road whose surface has no cap keeps the square end
+throughout, and a road fitted at its other end to a junction piece keeps the default depth there (because another
+start would move its pieces off the piece's port). A lower road that crosses it (two higher roads that leave it on opposite sides) is interrupted: it ends under one edge and starts again under
 the other; two higher roads that leave it on the same side (a fork) do not interrupt it, they end on it. A road that
 ends on a road that runs on lies under it, whatever its surface: the road that runs on is the one on top, without an
 end cap on the road that ends there and with its end wholly on the road above. The road that runs on is held on the

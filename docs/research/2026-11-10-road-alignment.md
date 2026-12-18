@@ -2157,3 +2157,75 @@ tilted crossing, the terrain under the crossing cannot be at both roads' height 
 of the buried ending road) and the corner reading finds ends that were 1 to 4 cm under and are now reported. Site 1
 keeps its ends and gains one `overlay_end_above` of 0.00 m (a corner 5 mm above the Asf1 road) and two
 `road_conflict` at 0.3 m where it had 0.4 m and 0.6 m; site 2 does not change.
+
+**The end cap of a road that ends on another** (2026-12-19, branch `t-end-under`, Berchtesgaden at 2048). The maintainer
+reported that a square end under a through road is drawn over that road in the game whatever its height (0.2 m lower:
+no change; at another site the end lies 0.21 m above and is hidden), so height and draw order are not what decides.
+The official maps settle what is intended: **Livonia uses no junction piece at all**; each of its 540 road ends on
+another road is the family's fade cap `*_6konec` (6.25 m long, texture `*_end_ca.paa` fading to transparent, roadway LOD
+the full rectangle so it is drivable to the end) with its **faded edge** on the through road. Chernarus: 78 % caps, the
+rest junction pieces. The faded edge reaches a median 2.1 m past the through road's near edge (0.55 of its half width,
+so 0.45 of it short of the centre line; 97 % past the near edge, rarely past the centre line), and the cap's height
+against the through piece is a median 0 m — no systematic drop. So the opaque part of the ending road stops before the
+through road, and only the fade lies on it. That is now what Náves places at an overlay end (`roadplace`: `capped_end`,
+`cap_at`; `overlay_end`: `cap_fade_reach`, `cap_miss`, `best_cap_depth`): the cap's faded edge at 0.45 half widths from
+the centre line, clamped to lie past the near edge and never past the centre line, its opaque edge outside the band; the
+depth is swept on the road's own line in 0.1 m steps for the place where `|faded edge − 0.45 · half| + 4 · how far the
+centre of the opaque edge lies on the road` is least, then the run is fitted at that depth and at the depths within 3 m,
+free and closed onto the cut, and the fit whose cap misses least wins. A cap that cannot put its faded edge on the road
+(or whose pieces do not fit) leaves the square cut of before, and so does a family without a cap. Where the two roads
+meet at a flat angle the 6.25 m cap is not long enough for both and the opaque edge wins: below about 15 degrees the
+faded edge stops short of the 0.45 half width so that the opaque edge stays at the near edge. Crossings where both
+roads run on (an X) are unchanged. In the same branch the extra hold of 7a091b8b (`OVERLAY_DROP_M + |gradient| · half
+width`, the "width of an end under a tilted plane" above) is reverted: the official maps have no systematic drop and it
+cost 342 `road_conflict` (1245 → 1587) and 124 `overlay_end_above`. The corners of the opaque edge are not judged
+either, in `overlay_end_shows` and in `overlay_end_above`: a 7 m wide road meeting a road at 45 degrees has a corner of
+its opaque edge 0.5 m inside the band, which is what the maps' caps do at every oblique angle, and level with that road
+(median 0 m); what they never do is put the centre of the opaque edge on it. Those two findings read that centre now
+(before, `overlay_end_shows` read the square end, `overlay_end_above` the end's height where it leaves the band).
+
+Berchtesgaden at 2048, the same project copy, before = this branch's HEAD with the hold of 7a091b8b:
+
+| | Before | After |
+|---|---|---|
+| `overlay_end_shows` | 251 | 47 (15 of them the opaque edge of a cap, 32 square ends) |
+| `overlay_end_above` | 221 | 35 (31 opaque, 4 square) |
+| `road_conflict` | 1587 | 1251 |
+| `road_misses_terrain` | 4196 | 3264 |
+| `road_not_drivable` | 130 | 116 |
+| `road_gap` | 65 | 65 |
+| `earthworks_capped` / `join_without_junction` / `junction_angle_overlaid` | 79 / 56 / 278 | unchanged |
+| `road_grade` / `road_kink` / `road_in_water` / `bridge_buried` | 25 / 10 / 6 / 8 | 26 / 11 / 7 / 9 |
+| `path_too_steep` | 173 | 169 |
+| all findings | 8417 | 6745 |
+
+Against the state before the hold of 7a091b8b (97 `overlay_end_above`, 251 `overlay_end_shows`, `road_conflict` 1245,
+`road_misses_terrain` 3591, 7342 findings) the caps take the two findings down further and leave `road_conflict` as it
+was. Of the 438 overlay ends 406 got their cap: 29 not, because the cap's faded edge could not be put on the road while
+its opaque edge stays off it (a flat angle, mostly below 15 degrees, or a road too short before the crossing once the
+cap's 6.25 m are taken out of it), 3 because no depth before the crossing left room for one. Of the 594 starts at an
+overlay 552 got one, 16 did not fit and 26 are a part whose far end is fitted to a junction port (such a start keeps the
+default depth, as before). Sites, pieces within 18 m (`id`, model, position, height) — the caps are the new pieces:
+
+- Site 4 (2466.1, 6839.3): `city_6konec` 493.864 at (2465.03, 6840.26) and `mud_6konec` 493.918 at (2469.81, 6847.91),
+  both under the Asf3 road that runs on (`asf3_30 25` 494.314 at (2471.71, 6841.37), `asf3_10 50` 495.435 at
+  (2482.01, 6836.91)); the second mud cap `mud_6konec` 493.777 at (2475.20, 6854.54) and `mud_6` 493.859 at
+  (2471.75, 6853.85) belong to the mud road that ends on the City one, `city_30 25` 493.071 at (2455.37, 6835.63).
+- Site 2 (5096.4, 5905.0): `city_6konec` 308.578 at (5095.38, 5905.51) under the Asf3 road (`asf3_0 2000` 308.567 at
+  (5104.17, 5903.89), `asf3_1 1000` 308.598 at (5089.42, 5913.20)), after two `city_6` pieces at 308.600 and 308.611.
+- Site 1 (4420.2, 6477.2): `city_6konec` 291.174 at (4423.19, 6476.36) under the Asf1 road (`asf1_12` 290.777 at
+  (4437.38, 6478.22), `asf1_30 25` 291.448 at (4410.93, 6466.67)).
+- Site 68 (621, 7747): the mud road is cut at both edges of the Grav road that runs on (`grav_30 25` 428.572 at
+  (620.19, 7747.96) and 427.332 at (607.55, 7749.22)) and ends with a cap at each edge: `mud_6konec` 427.555 at
+  (611.32, 7751.81) and `mud_6konec` 428.878 at (618.54, 7743.36). The second one lies 0.31 m above the nearer grav
+  piece, which is the case the maintainer saw as "does not join the middle road properly" and is not reported
+  (`overlay_end_above` reads the caps' opaque edge, which is off the Grav road there): open, as the height of that cap
+  is above the road it ends on, not under it.
+- Site 12 (6274, 6429): `city_6konec` 323.996 at (6278.08, 6439.01) under the Asf3 road (`asf3_10 50` 324.841 at
+  (6274.32, 6429.68), `asf3_10 25` 324.126 at (6274.31, 6436.80)); the City road now ends under the Asf3 road 0.85 m
+  low, which is the order the maintainer asked for there ("the upper road should lie under the lower one").
+
+Not seen in the game (this branch has no game run). Open: the 0.45 share is a median, not a law, and one fixed share is
+used for every width; the caps shorten the ending road by about their 6.25 m, which is what makes a too-thick deck at a
+solved crossing worse (`profile`: -0.7, 1.4 and 2.5 m of 4.5 m of clearance become -2.4, 0.1 and 1.4 m); and the
+`road_gap` of the two ends that get no cap keeps the square cut.

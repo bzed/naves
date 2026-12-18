@@ -4,9 +4,9 @@
 //! How far the square end of a road shows beyond the road it ends under.
 
 use naves_core::overlay_end::{
-    END_REACH_M, EndUnder, MAX_FIT_DEPTHS, MIN_UNDER_M, RETRY_DEPTH_STEP_M, best_line_depth,
-    candidate_depths, default_depth, exposure, exposure_cap, fit_depths, meeting_angle_deg,
-    shortfall,
+    END_REACH_M, EndUnder, MAX_FIT_DEPTHS, MIN_UNDER_M, RETRY_DEPTH_STEP_M, best_cap_depth,
+    best_line_depth, candidate_depths, cap_fade, cap_fade_reach, cap_fits, default_depth, exposure,
+    exposure_cap, fit_depths, join_penetration, meeting_angle_deg, past_the_line, shortfall,
 };
 use naves_core::roadfit::Pose;
 
@@ -204,4 +204,104 @@ fn the_shortfall_is_the_distance_from_the_edge_of_the_road() {
     assert!((shortfall(end(0.0, 20.0, 180.0), &under) - 17.5).abs() < 1e-9);
     assert!(shortfall(end(0.0, 1.0, 180.0), &under).abs() < 1e-9);
     assert!(shortfall(end(f64::NAN, 1.0, 0.0), &under).is_infinite());
+}
+
+// ---- the end cap the maps end a road with ----
+
+#[test]
+fn the_faded_edge_of_a_cap_goes_a_bit_inside_the_near_edge() {
+    // 0.45 of the half width, and never past the centre line or the near edge
+    assert!((cap_fade_reach(2.5) - 1.125).abs() < 1e-9);
+    assert!((cap_fade_reach(0.0)).abs() < 1e-9);
+    assert!((cap_fade_reach(-3.0)).abs() < 1e-9);
+    assert!((cap_fade_reach(f64::NAN)).abs() < 1e-9);
+    for half in [0.1, 1.0, 5.0, 100.0] {
+        let reach = cap_fade_reach(half);
+        assert!(reach > 0.0 && reach <= half, "{half}: {reach}");
+    }
+}
+
+#[test]
+fn a_cap_runs_on_from_its_opaque_edge() {
+    // a road heading north: its cap at the end goes on ahead, one at the start lies behind
+    let join = end(0.0, 7.0, 0.0);
+    let ahead = cap_fade(join, 6.25, 1.0);
+    assert!(
+        ahead.x.abs() < 1e-9 && (ahead.y - 13.25).abs() < 1e-9,
+        "{ahead:?}"
+    );
+    let behind = cap_fade(join, 6.25, -1.0);
+    assert!(
+        behind.y < join.y && (behind.y - 0.75).abs() < 1e-9,
+        "{behind:?}"
+    );
+}
+
+#[test]
+fn the_centre_of_the_opaque_edge_of_a_cap_is_what_shows() {
+    // the cap's join 7.4 m from the centre line of a road of half width 2.5: outside the band, nothing shows
+    assert!(join_penetration(end(0.0, 7.4, 180.0), &straight(2.5)).abs() < 1e-9);
+    // a join 2 m from the centre line: 0.5 m inside the band
+    assert!((join_penetration(end(0.0, 2.0, 180.0), &straight(2.5)) - 0.5).abs() < 1e-9);
+    // a join 2.2 m from it: 0.3 m inside, though the corner of its 7 m wide edge lies 1.3 m inside the band
+    assert!((join_penetration(end(0.0, 2.2, 180.0), &straight(2.5)) - 0.3).abs() < 1e-9);
+}
+
+#[test]
+fn a_cap_never_points_past_the_centre_line_of_the_road_it_ends_under() {
+    // a road from the north that stops 1 m from the centre line: its cap goes on over the line
+    assert!(past_the_line(
+        end(0.0, 1.0, 180.0),
+        end(0.0, -5.25, 180.0),
+        &straight(2.5)
+    ));
+    assert!(!past_the_line(
+        end(0.0, 7.4, 180.0),
+        end(0.0, 1.15, 180.0),
+        &straight(2.5)
+    ));
+    // and a cap that ends as the maps have it is one whose faded edge lies on the road
+    assert!(cap_fits(
+        end(0.0, 7.4, 180.0),
+        end(0.0, 1.15, 180.0),
+        &straight(2.5)
+    ));
+    assert!(!cap_fits(
+        end(0.0, 1.0, 180.0),
+        end(0.0, -5.25, 180.0),
+        &straight(2.5)
+    ));
+    // one whose faded edge never reaches the road is no cap at all
+    assert!(!cap_fits(
+        end(0.0, 12.0, 180.0),
+        end(0.0, 5.75, 180.0),
+        &straight(2.5)
+    ));
+}
+
+#[test]
+fn the_depth_search_finds_the_cap_that_lies_as_the_maps_have_it() {
+    // the faded edge has to be 1.125 m from the centre line, so the cap's opaque edge is cut 6.25 + 1.125 m from the
+    // crossing; the search steps 0.1 m, so it lands within half a step of it
+    let under = straight(2.5);
+    let (miss, depth) =
+        best_cap_depth(20.0, 6.25, 1.0, &under, from_the_north).expect("nothing searched");
+    assert!((depth - 7.375).abs() < 0.1, "{depth}");
+    assert!(miss < 0.05, "{miss}");
+    // a cap at the start of a run lies behind it: the same place, counted forwards
+    let away = |d: f64| end(0.0, d, 0.0);
+    let (miss, depth) = best_cap_depth(20.0, 6.25, -1.0, &under, away).expect("nothing searched");
+    assert!((depth - 7.375).abs() < 0.1, "{depth}");
+    assert!(miss < 0.05, "{miss}");
+    // the search has nothing for a bound it cannot sweep
+    for most in [f64::NAN, f64::INFINITY, MIN_UNDER_M / 2.0, -1.0] {
+        assert!(
+            best_cap_depth(most, 6.25, 1.0, &under, from_the_north).is_none(),
+            "{most}"
+        );
+    }
+    // and a depth after the crossing is never chosen
+    let (miss, depth) =
+        best_cap_depth(20.0, 6.25, 1.0, &under, from_the_north).expect("nothing searched");
+    assert!(depth >= 6.25 && miss.is_finite(), "{depth} {miss}");
 }

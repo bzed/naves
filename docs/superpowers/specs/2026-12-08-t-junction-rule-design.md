@@ -32,7 +32,9 @@ The maintainer's two decisions:
    that runs on is held on the junction's plane where it passes the crossing and the road that ends on it is held 5 cm
    under that plane at the edge of the top road's band, whatever earthwork that costs, so its last metres follow the
    plane instead of rising through the road above; an end that the height solve cannot hold there (a levelled crossing
-   whose plane is given, no plain piece at the band's edge) is reported as `overlay_end_above`. Every piece that is
+   whose plane is given, no plain piece at the band's edge) is reported as `overlay_end_above`. The end itself is the
+   family's end cap **(added 2026-12-19)**, its faded edge on the road that runs on and its opaque edge off it, as the
+   official maps do; `overlay_end_above` and `overlay_end_shows` then judge that opaque edge. Every piece that is
    refused is a finding in the report.
 2. **(maintainer)** The bridge of site 5 of the Berchtesgaden check (stretch `39674984:475604412-475604413`, at
    (6832, 7682), `bridge_metal_25 x 1`) is not *in* a junction, it stands between two. Its right end fits, its left
