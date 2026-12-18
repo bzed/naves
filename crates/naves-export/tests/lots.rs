@@ -319,7 +319,7 @@ fn the_components_are_counted_per_step_with_the_lot_step_first() {
         &[],
         &[camp_site()],
     );
-    assert_eq!(with.clean.components_by_step.len(), 8);
+    assert_eq!(with.clean.components_by_step.len(), 9);
     let without = fitted_graph_with(
         &features,
         &catalog,
@@ -333,7 +333,7 @@ fn the_components_are_counted_per_step_with_the_lot_step_first() {
         &[],
         &[],
     );
-    assert_eq!(without.clean.components_by_step.len(), 7);
+    assert_eq!(without.clean.components_by_step.len(), 8);
     // the lot counts as one node: the removal does not split the graph
     assert_eq!(with.clean.components_before, with.clean.components_after);
     assert_eq!(with.clean.lots_split, Vec::<usize>::new());

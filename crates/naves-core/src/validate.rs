@@ -133,6 +133,10 @@ pub enum Rule {
     RoadIslandCollapsed,
     /// A traffic island that was left as it is, with the reason (the clean-up of the graph).
     RoadIslandKept,
+    /// A short loop that leaves a road and comes back to it and was not placed (the clean-up of the graph).
+    RoadBypassDropped,
+    /// A loop back to the same road that was left as it is, with the reason (the clean-up of the graph).
+    RoadBypassKept,
     /// The two carriageways of a divided road that became one road (the clean-up of the graph).
     RoadCarriagewaysMerged,
     /// Two carriageways that disturb each other and were left as they are, with the reason (the clean-up of the
@@ -186,7 +190,7 @@ pub enum Rule {
 
 impl Rule {
     /// Every rule, in the order violations are sorted.
-    pub const ALL: [Rule; 58] = [
+    pub const ALL: [Rule; 60] = [
         Rule::RoadNotDrivable,
         Rule::RoadMissesTerrain,
         Rule::PathTooSteep,
@@ -222,6 +226,8 @@ impl Rule {
         Rule::RoadStubDropped,
         Rule::RoadIslandCollapsed,
         Rule::RoadIslandKept,
+        Rule::RoadBypassDropped,
+        Rule::RoadBypassKept,
         Rule::RoadCarriagewaysMerged,
         Rule::RoadCarriagewaysKept,
         Rule::RoadJoinSquared,
@@ -293,6 +299,8 @@ impl Rule {
             Rule::RoadStubDropped => "road_stub_dropped",
             Rule::RoadIslandCollapsed => "road_island_collapsed",
             Rule::RoadIslandKept => "road_island_kept",
+            Rule::RoadBypassDropped => "road_bypass_dropped",
+            Rule::RoadBypassKept => "road_bypass_kept",
             Rule::RoadCarriagewaysMerged => "road_carriageways_merged",
             Rule::RoadCarriagewaysKept => "road_carriageways_kept",
             Rule::RoadJoinSquared => "road_join_squared",
@@ -1077,6 +1085,38 @@ fn island_violations(clean: &CleanReport) -> Vec<Violation> {
     out
 }
 
+/// The findings of the bypass step: one for each loop dropped and one for each left as drawn.
+fn bypass_violations(clean: &CleanReport) -> Vec<Violation> {
+    let mut out = Vec::new();
+    out.extend(clean.bypasses.iter().map(|d| {
+        violation(
+            Rule::RoadBypassDropped,
+            d.at,
+            format!(
+                "Road {} ({:.0} m) leaves {} and comes back to it {:.0} m further on with nothing else on it: it is \
+                 not placed",
+                d.dropped.join(", "),
+                d.length_m,
+                d.road,
+                d.way_m
+            ),
+        )
+    }));
+    out.extend(clean.bypasses_kept.iter().map(|k| {
+        violation(
+            Rule::RoadBypassKept,
+            k.at,
+            format!(
+                "The loop {} beside {} was left as it is: {}",
+                k.stretches.join(", "),
+                k.road,
+                k.reason
+            ),
+        )
+    }));
+    out
+}
+
 /// The findings of the carriageway step: one for each pair merged and one for each pair left as drawn.
 fn carriageway_violations(clean: &CleanReport) -> Vec<Violation> {
     let mut out = Vec::new();
@@ -1202,6 +1242,7 @@ fn clean_violations(clean: &CleanReport, net: &PlacedNetwork) -> Vec<Violation> 
     }));
     out.extend(carriageway_violations(clean));
     out.extend(island_violations(clean));
+    out.extend(bypass_violations(clean));
     out.extend(square_violations(clean));
     out.extend(clean.merged.iter().map(|m| {
         violation(

@@ -13,6 +13,9 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- Short loops that leave a road and come back to it are not placed (`road_bypass_dropped`; `road_bypass_kept` names
+  a loop that stays and why).
+
 - The finding `overlay_end_shows` names the end of a road under another one (where they meet without a junction piece) that no place hides wholly, with how far its corner shows beside the other road and the angle at which the two meet. The cause is a flat angle, a road fitted at its other end to a junction piece (its start keeps the default depth), or an arriving end whose last piece cannot be placed to the metre (depths are tried in steps of 0.5 m and the search stops early).
 - A ground class that your edits painted on at least 16 square metres of a terrain tile gets a material slot of that
   tile before the other classes. When a tile has more edited classes than slots the build warns `ground edits in
