@@ -5,6 +5,9 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 
 # Forests, Hedges and Trees Implementation Plan
 
+> **Superseded** on 2026-12-18 by `2026-12-18-naves-vegetation.md` (the map as built, the object budget first;
+> see section 9 of the design). Kept for the record; do not implement from this file.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Forests, scrub, orchards, hedges, tree rows, tree groups and single trees from OSM and WorldCover, with the

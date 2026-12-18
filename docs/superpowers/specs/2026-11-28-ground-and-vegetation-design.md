@@ -341,3 +341,115 @@ final road, rail and water beds.
 13. Spacing in map metres, land sizes in real metres (5.5).
 14. Tree edits matched by id, then by place within 3 m, else the orphan rule (5.5).
 15. A density field with flat defaults (5.5); small tree clusters get a group fill (5.3, 5.5).
+
+## 9. Review of 2026-12-18
+
+The design was read again against the code of `main` (2f43b047), the ground work that is merged (PR #55, #56, #58)
+and the corridor design on the branch `railways` (`2026-12-13-rail-road-corridor-design.md`, PR #60). Sections 5.1
+and 5.2 are built. Sections 5.3 to 5.8 are not. What follows changes or adds to them; where it disagrees with the
+text above, this section wins. Everything here is **[my call]** until the maintainer says otherwise. The plan is
+`docs/superpowers/plans/2026-12-18-naves-vegetation.md`.
+
+### 9.1 What changed since the design was written
+
+- **Lines are not where OpenStreetMap draws them.** The network clean-up drops side paths, stubs, islands and
+  bypasses and merges junctions; curves are widened outwards; lots take roads away; the corridor step moves a road up
+  to 20 m, a stream up to 10 m, a river 6 m and a track 8 m, and drops minor roads. The fitted pieces lie some metres
+  from the line anyway.
+- **Roads and tracks keep their real width on a map at half scale.** A hedge that stands 4 m from the middle of a
+  real road is 2 m from it on the map, under a 6 m road.
+- **Earthwork is wide.** A cut or fill reaches up to 60 m from the road (`conform::MAX_EARTHWORK_M`); the corridor
+  step adds slopes between members and dug channels.
+
+### 9.2 Rules that follow
+
+1. **Everything reads the map as built.** The exclusion mask (5.3) is made from the placed pieces, junctions, caps,
+   decks, rail beds and dug channels, never from OpenStreetMap lines. A line that was dropped keeps nothing free. A
+   tunnel that got no pieces keeps nothing free: the forest runs over it.
+2. **One description of the built surroundings** (`Surroundings`), filled by every stage that builds lines or areas
+   (roads now; rails and water when their stages are merged). Vegetation, and later fences, power lines and
+   buildings, read only this. Per line it holds the OpenStreetMap line, the line as built, the half width and the
+   kind.
+3. **What stands along a line follows it.** A hedge, a tree row or a single tree within 15 m real of a road, a track
+   or a waterway, and (for hedges and rows) running within 30° of its direction, is put on the same side of the line
+   as built, at the same station, at its own distance from the middle or at the edge of what the line keeps free plus
+   0.5 m, whichever is more. It is not deleted by the mask. One that finds no free place is dropped and counted
+   (`followers_dropped`).
+4. **Forest closes over a line that left.** Cells without tree cover within the old line's half width plus 5 m real
+   of a line that was dropped or moved by more than 3 m become forest when forest lies on both sides within 15 m.
+5. **Keep-free distances depend on what is placed**, trees and bushes apart (map metres from the edge):
+
+   | Kept free | Trees | Bushes |
+   |---|---|---|
+   | road | 3 | 1 |
+   | path | 1 | 0.5 |
+   | rail bed | 4 | 4 |
+   | water bank | 2 | 0.5 |
+   | lot | 1 | 1 |
+   | building | 3 | 1 |
+   | bridge deck (new) | 2 | 2 |
+   | placed model of `edits/objects.toml` (new) | 2 | 1 |
+   | `power=line` / `minor_line` | 15 / 4 | 0 |
+   | aerialway | 10 | 0 |
+   | piste | 15 | 15 |
+   | `man_made=cutline` (new) | half its width (default 4) | 0 |
+   | `aeroway` runway, taxiway, apron, helipad (new) | 10 | 10 |
+
+   Bushes under a power line or a cable car are what such a strip looks like; the strip gets the scrub fill at half
+   density where it crosses forest.
+6. **Earthwork.** Trees stand on reshaped ground; the slope rule of 5.3 is read from the finished terrain. Where the
+   terrain was moved by more than 1 m, only trees of size 1 and 2 and bushes are placed (a new slope carries young
+   growth). Where it was moved by more than 0.5 m and is steeper than 35°, the ground is rock whatever the data says;
+   where it was moved by more than 0.5 m and the data says farmland, meadow, orchard or settlement, the ground is
+   grass. Road beds, rail beds and channels keep their own ground.
+7. **Not done:** warping ground polygons to moved lines (road beds are painted along the pieces already, and
+   polygons are much larger than a move); sight triangles at junctions and level crossings.
+
+### 9.3 What was missing
+
+- **The object budget comes first, not last.** It is the largest risk of the design (section 4). The plan starts with
+  a spike that scatters 0.25, 0.5 and 1 million trees and measures the build, the world file, binarize, the navmesh
+  run, the frame rate and the forest on the in-game map, before anything else is written.
+- **Trees are kept apart from the other objects** in the build's result. `footprints`, `apply_overrides` and the
+  editor's object lists are written for some thousand road pieces, not for a million trees.
+- **Under bridges, on placed models, in cut lines and on runways** nothing was kept free (table above).
+- **Until the water stage is merged** there are no banks. Lakes and river areas are kept free at their outline;
+  waterway lines at a nominal half width (river: its `width` × scale, else 3 m; canal 3 m; stream 1 m; ditch and
+  drain 0.5 m, map metres).
+- **The forest edge on a 10 m raster is a staircase** (5 m on the map). The outline is read as the share of tree
+  cover around a point (bilinear) and a tree is accepted with that probability, so the edge is ragged, not stepped.
+- **OSM forest against a WorldCover clearing.** 5.3 lets OSM add forest wherever WorldCover has none. OSM forest
+  areas are drawn coarsely and contain clearings, alpine pasture and storm damage. New rule: inside an OSM forest a
+  WorldCover area without trees of 0.25 ha real or more whose class is grass, shrub or bare stays open; a smaller one
+  is forest.
+- **The forest floor** follows only the OSM leaf type today, and is conifer without one. It follows the band where
+  OSM says nothing: deciduous floor where the band's broadleaved share is half or more.
+- **Tiles that join without a chain.** "Checked against the neighbour's" (5.5) must not let a change travel. Each
+  tile draws its own candidates from its own inputs; of two candidates of neighbouring tiles closer than the spacing,
+  the one with the lower hash is dropped, judged on the candidates as drawn. So a tile's trees depend on that tile
+  and its eight neighbours and on nothing else.
+- **The seed** cannot be `[world] seed` (the old plan): `world` is the map's name. It is `[vegetation] seed`.
+- **How a tree stands**: upright, at the terrain height of its trunk, sunk by slope × 0.3 m so that the downhill
+  side of the trunk is in the ground **[verify]** in the spike with the model's origin.
+- **Parks, gardens and cemeteries** are grass without a tree unless OSM maps each one. A `park` fill: one solitary
+  tree per 600 m² map, off where OSM has tree nodes inside the area.
+- **Vineyards** get the orchard's fruit trees. They get rows of small bushes, 2 m apart, unless the spike finds a
+  better model.
+- **The editor** has to show a forest without drawing a million outlines: an area tint, single trees only when
+  zoomed in.
+- **The rail and water seam.** The vegetation stage must run unchanged with those stages off, on, or not merged. One
+  function per stage adds its lines to the surroundings (rule 2); the plan has it as its own task after PR #60.
+
+### 9.4 Maintainer decisions (2026-12-18)
+
+1. **Rule 3 is right.** Hedges, rows and roadside trees move with the road and stand clear of it. Where there is
+   not enough space for them, they are cut away (and counted).
+2. **Rule 6 is open.** "Moved" means the ground height that the build changed for a road, a track, a channel or
+   a flattened lot (cut, fill, embankment), compared with the heightmap from the DEM. The maintainer asked what
+   moves the ground; no decision yet on young growth or full forest there. The plan keeps young growth until
+   then.
+3. **Clearings stay open.** A WorldCover clearing of 0.25 ha or more inside an OSM forest stays open. Such a
+   clearing is a good place for a hunting stand or a feeding shack: a later object rule may place one there
+   (not part of this plan; OSM `amenity=hunting_stand` and `amenity=game_feeding` are placed where mapped).
+4. **Under power lines and cable cars:** bushes are fine. Grass is fine too, and in steeper terrain pieces of
+   rock.
