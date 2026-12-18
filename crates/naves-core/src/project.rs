@@ -48,6 +48,39 @@ pub struct Project {
     /// without the section keeps the weather of its climate.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub weather: Option<WeatherSettings>,
+    /// The seed and the overall density of the vegetation fills. Always written, so that a map's seed is visible
+    /// and does not change with a later default.
+    #[serde(default)]
+    pub vegetation: VegetationSettings,
+}
+
+/// The seed every random choice of the vegetation fills starts from, and their overall density.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct VegetationSettings {
+    /// The seed: the same seed and the same inputs give the same trees. At most `i64::MAX`, the largest integer
+    /// a TOML file holds.
+    #[serde(default)]
+    pub seed: u64,
+    /// Factor on every fill's density; 0 plants nothing, 1 is the default density of each fill.
+    #[serde(default = "default_vegetation_density")]
+    pub density: f64,
+}
+
+/// The widths [`VegetationSettings::density`] accepts.
+pub const VEGETATION_DENSITY: RangeInclusive<f64> = 0.0..=4.0;
+
+fn default_vegetation_density() -> f64 {
+    1.0
+}
+
+impl Default for VegetationSettings {
+    fn default() -> Self {
+        VegetationSettings {
+            seed: 0,
+            density: 1.0,
+        }
+    }
 }
 
 /// How the terrain is fitted to the roads.
@@ -367,6 +400,7 @@ impl Project {
             roads: RoadSettings::default(),
             ground: GroundSettings::default(),
             weather: None,
+            vegetation: VegetationSettings::default(),
         }
     }
 
@@ -603,6 +637,12 @@ impl Project {
         }
         if let Some(weather) = &self.weather {
             weather.validate()?;
+        }
+        if i64::try_from(self.vegetation.seed).is_err() {
+            return invalid("vegetation.seed must be at most 9223372036854775807");
+        }
+        if !VEGETATION_DENSITY.contains(&self.vegetation.density) {
+            return invalid("vegetation.density must be between 0 and 4");
         }
         Ok(())
     }

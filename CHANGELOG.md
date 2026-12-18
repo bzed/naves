@@ -13,6 +13,8 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- The project file has a `[vegetation]` section with `seed` and `density` for the coming vegetation fills; `naves new`
+  writes it.
 - Short loops that leave a road and come back to it are not placed (`road_bypass_dropped`; `road_bypass_kept` names
   a loop that stays and why).
 

@@ -16,6 +16,7 @@ pub mod dips;
 pub mod editor_discovery;
 pub mod edits;
 pub mod features;
+pub mod fill;
 pub mod gridsolve;
 pub mod heightmap;
 pub mod ident;

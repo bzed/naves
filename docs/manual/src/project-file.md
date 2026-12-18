@@ -220,6 +220,16 @@ the roads had to give way in that solve, or what its terrain leaves in a bridge'
 memory than `"joints"`, and the default may change once the two solves have been compared and driven; until then
 `"joints"` stays the default.
 
+## `[vegetation]`
+
+The seed and the overall density of the vegetation fills. `naves new` writes the section with the defaults, so the
+seed of a map is visible in its file.
+
+| Field | Default | Valid values |
+|---|---|---|
+| `seed` | 0 | 0 to 9223372036854775807; every random choice of the fills starts from it, so the same seed and the same inputs give the same trees |
+| `density` | 1.0 | 0 to 4; factor on the density of every fill, 0 plants nothing |
+
 ## `[weather]`
 
 The weather of the map: the temperature limits the base temperature is clamped into, and the real monthly weather of
