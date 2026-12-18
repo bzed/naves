@@ -321,7 +321,9 @@ at which both corners are hidden. The search gives up after three tries in a row
 an end that a finer search could still hide may be left showing. Where no place hides the end, or the road is fitted at
 its other end to a junction piece (that part keeps the default depth, because another start would move its pieces off
 the piece's port), the end is placed where it shows least and the build reports `overlay_end_shows`. A lower road that crosses it (two higher roads that leave it on opposite sides) is interrupted: it ends under one edge and starts again under
-the other; two higher roads that leave it on the same side (a fork) do not interrupt it, they end on it. A higher road that ends on a lower one lies on top of it, again without an end cap and with its end wholly on the lower road. Under the higher road the lower
+the other; two higher roads that leave it on the same side (a fork) do not interrupt it, they end on it. A road that
+ends on a road that runs on lies under it, whatever its surface: the road that runs on is the one on top, without an
+end cap on the road that ends there and with its end wholly on the road above. Under the higher road the lower
 road is 5 cm below its surface, across the higher road's whole width and not only at the end, so the two surfaces do
 not flicker and the lower road does not rise through the higher one where it comes down a slope onto it (on a steep bank it is held there only where that costs at most a metre of earthwork, and never at a crossing whose height is given by a levelled bridge); the ground there lies on the
 junction's plane like under any junction. A piece of road between two such cuts that is shorter than half its width is left out, and the

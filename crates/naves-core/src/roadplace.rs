@@ -709,8 +709,18 @@ impl<'a> Placer<'a> {
         self.ring_chain.get(chain).copied().unwrap_or(false)
     }
 
+    /// Whether the chain `d` ends at the node the arm `arm` leaves: the arm is one of its two end arms.
+    fn ends_at(&self, d: usize, arm: Arm) -> bool {
+        self.chains.get(d).is_some_and(|chain| {
+            let start = chain.links.first().map(|l| (l.stretch, !l.reversed));
+            let end = chain.links.last().map(|l| (l.stretch, l.reversed));
+            start == Some(arm) || end == Some(arm)
+        })
+    }
+
     /// Whether the road of chain `side` lies on top of the road of chain `through` where they meet without a
-    /// junction piece: a ring over everything, else [`overlay_rank`].
+    /// junction piece: a ring over everything, else [`overlay_rank`]. It decides a crossing where both roads run
+    /// on; a road that ends on a road that runs on lies under it whatever its rank.
     fn lies_over(&self, side: usize, through: usize) -> bool {
         match (self.is_ring(side), self.is_ring(through)) {
             (true, false) => true,
@@ -1076,7 +1086,8 @@ impl<'a> Placer<'a> {
     /// Roads that meet at a crossing of the chain `c` (between its links `boundary` and `boundary + 1`)
     /// where the game has no junction piece: the road that lies on top runs on, the others end under its
     /// edge. Where the side roads are all the higher ones and cross the chain, the chain is interrupted
-    /// (`may_cut`); otherwise a higher road that ends on it lies on top of it and the chain runs on.
+    /// (`may_cut`); otherwise the chain runs on and every side road ends under it, whatever its rank: a road
+    /// that ends on a road that runs on never lies on top of it.
     fn overlay_at(
         &mut self,
         c: usize,
@@ -1139,17 +1150,19 @@ impl<'a> Placer<'a> {
                     .flatten(),
             );
         } else {
-            // this road runs on: the side roads end on it (on top of it if they are the higher ones)
+            // this road runs on: the side roads end on it, under its edge whatever their rank
             let half = half_of(self, a.stretch);
             let mut under = false;
             for arm in sides {
                 self.end_under(*arm, half, &[exit, entry]);
-                if self.chain_of.get(arm.0) == Some(&c) {
+                let d = self.chain_of.get(arm.0).copied().unwrap_or(c);
+                if d == c {
                     // the other end of this very chain (a ring): it is not another road
-                } else if outranks(self, *arm) {
-                    under = true;
-                } else {
+                } else if self.ends_at(d, *arm) || !outranks(self, *arm) {
                     lower.extend(self.stretch_id(arm.0));
+                } else {
+                    // a higher road that runs on too: this chain lies under it
+                    under = true;
                 }
             }
             if under {

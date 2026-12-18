@@ -1625,8 +1625,9 @@ fn a_crossing_without_piece_interrupts_the_lower_road() {
 }
 
 #[test]
-fn the_higher_road_ending_on_a_lower_one_lies_on_top() {
-    // an Asf3 road runs on, a City road ends on it; the game has no T for this pair
+fn a_road_that_ends_on_a_road_that_runs_on_lies_under_it() {
+    // an Asf3 road runs on, a City road ends on it; the game has no T for this pair. The City road is the higher
+    // ranked one (the overlay rank alone would put it on top): the road that runs on is on top instead.
     let net = place(&t_network_of(Family::Asf3, Family::City));
     assert_eq!(net.joins_without_junction.len(), 0);
     let asf3: Vec<&PlacedRoad> = south_north(&net, Family::Asf3);
@@ -1645,23 +1646,102 @@ fn the_higher_road_ending_on_a_lower_one_lies_on_top() {
             "a gap in the Asf3 road"
         );
     }
-    // no end cap on the City road where it ends on the Asf3 road
-    assert!(!net.roads.iter().any(|r| r.kind == PlacedKind::EndCap
-        && r.family == Family::City
-        && dist((r.start.x, r.start.y), (500.0, 500.0)) < 15.0));
-    // the Asf3 road is the lower one
+    // the City road is the one that lies under, the Asf3 road is not lowered
     assert_eq!(net.overlays.len(), 1);
     assert!(
-        net.overlays[0].lower.iter().all(|id| id.starts_with("1:")),
+        net.overlays[0].lower.iter().all(|id| id.starts_with("2:")),
         "{:?}",
         net.overlays
     );
     assert_ne!(net.overlays[0].lower.len(), 0);
+    // its end is cut under the Asf3 edge like the end of a lower road, and no part of it shows
+    let nearest = ends_near_line(&net, Family::City, true)[0];
+    assert!(
+        nearest > 0.0 && nearest <= half(Family::Asf3) + 1e-6,
+        "the last City piece ends {nearest} m from the Asf3 centre line"
+    );
+    assert!(
+        !net.ends_showing.iter().any(|e| e.stretch.contains("2:")),
+        "{:?}",
+        net.ends_showing
+    );
+    // no end cap on the City road where it ends on the Asf3 road
+    assert!(!net.roads.iter().any(|r| r.kind == PlacedKind::EndCap
+        && r.family == Family::City
+        && dist((r.start.x, r.start.y), (500.0, 500.0)) < 15.0));
 }
 
 #[test]
-fn equal_families_put_the_longer_road_on_top() {
-    // two Grav roads, no piece for them; the vertical one is longer
+fn a_crossing_of_asf3_and_city_keeps_the_city_road_on_top() {
+    // both roads run on (an X) and the game has no piece for this pair: the ranking decides, as it always did
+    let net = place(&[
+        feature(
+            1,
+            Family::Asf3,
+            &[1, 2, 3],
+            &[(100.0, 500.0), (500.0, 500.0), (900.0, 500.0)],
+        ),
+        feature(
+            2,
+            Family::City,
+            &[4, 2, 5],
+            &[(500.0, 100.0), (500.0, 500.0), (500.0, 900.0)],
+        ),
+    ]);
+    assert_eq!(net.joins_without_junction.len(), 0);
+    assert_ne!(net.overlays.len(), 0);
+    // the Asf3 road is the lower one
+    for o in &net.overlays {
+        assert!(
+            !o.lower.is_empty() && o.lower.iter().all(|id| id.starts_with("1:")),
+            "{:?}",
+            net.overlays
+        );
+    }
+    // and it is cut under the City road's edge on both sides
+    for r in south_north(&net, Family::Asf3) {
+        assert!(
+            (r.start.x - 500.0) * (r.end.x - 500.0) >= 0.0,
+            "an Asf3 piece crosses the City centre line: {r:?}"
+        );
+    }
+    for west in [true, false] {
+        let nearest = south_north(&net, Family::Asf3)
+            .iter()
+            .flat_map(|r| [r.start.x, r.end.x])
+            .filter(|x| (*x < 500.0) == west)
+            .map(|x| (x - 500.0).abs())
+            .fold(f64::INFINITY, f64::min);
+        assert!(
+            nearest > 0.0 && nearest <= half(Family::City) + 1e-6,
+            "{west}: the Asf3 road ends {nearest} m from the City centre line"
+        );
+    }
+}
+
+#[test]
+fn a_lower_road_ending_on_a_higher_one_stays_under_it() {
+    // a City road ends on an Asf2 road, the game has no T for this pair: the ending road is the lower one, as
+    // before the rule was changed, and the road that runs on stays on top
+    let net = place(&t_network_of(Family::Asf2, Family::City));
+    assert_eq!(net.joins_without_junction.len(), 0);
+    assert_eq!(net.overlays.len(), 1);
+    assert!(
+        net.overlays[0].lower.iter().all(|id| id.starts_with("2:")),
+        "{:?}",
+        net.overlays
+    );
+    assert_ne!(net.overlays[0].lower.len(), 0);
+    let nearest = ends_near_line(&net, Family::City, true)[0];
+    assert!(
+        nearest > 0.0 && nearest <= half(Family::Asf2) + 1e-6,
+        "the last City piece ends {nearest} m from the Asf2 centre line"
+    );
+}
+
+#[test]
+fn equal_families_put_the_longer_road_on_top_of_a_crossing() {
+    // two Grav roads that both run on (an X), no piece for them; the vertical one is longer
     let net = place(&[
         feature(
             1,
@@ -1669,17 +1749,23 @@ fn equal_families_put_the_longer_road_on_top() {
             &[1, 2, 3],
             &[(350.0, 500.0), (500.0, 500.0), (650.0, 500.0)],
         ),
-        feature(2, Family::Grav, &[2, 4], &[(500.0, 500.0), (500.0, 1300.0)]),
+        feature(
+            2,
+            Family::Grav,
+            &[4, 2, 5],
+            &[(500.0, 100.0), (500.0, 500.0), (500.0, 1300.0)],
+        ),
     ]);
-    assert_eq!(net.overlays.len(), 1);
-    // the short horizontal through road is lower, the long side road on top
-    assert!(
-        net.overlays[0].lower.iter().all(|id| id.starts_with("1:")),
-        "{:?}",
-        net.overlays
-    );
-    assert_ne!(net.overlays[0].lower.len(), 0);
-    // and the other way round: the through road is the longer one
+    assert_ne!(net.overlays.len(), 0, "no overlay");
+    // the short horizontal road is lower, the long vertical one on top
+    for o in &net.overlays {
+        assert!(
+            !o.lower.is_empty() && o.lower.iter().all(|id| id.starts_with("1:")),
+            "{:?}",
+            net.overlays
+        );
+    }
+    // and the other way round: the horizontal road is the longer one
     let net = place(&[
         feature(
             1,
@@ -1687,13 +1773,20 @@ fn equal_families_put_the_longer_road_on_top() {
             &[1, 2, 3],
             &[(100.0, 500.0), (500.0, 500.0), (900.0, 500.0)],
         ),
-        feature(2, Family::Grav, &[2, 4], &[(500.0, 500.0), (500.0, 700.0)]),
+        feature(
+            2,
+            Family::Grav,
+            &[4, 2, 5],
+            &[(500.0, 300.0), (500.0, 500.0), (500.0, 700.0)],
+        ),
     ]);
-    assert!(
-        net.overlays[0].lower.iter().all(|id| id.starts_with("2:")),
-        "{:?}",
-        net.overlays
-    );
+    for o in &net.overlays {
+        assert!(
+            !o.lower.is_empty() && o.lower.iter().all(|id| id.starts_with("2:")),
+            "{:?}",
+            net.overlays
+        );
+    }
 }
 
 #[test]

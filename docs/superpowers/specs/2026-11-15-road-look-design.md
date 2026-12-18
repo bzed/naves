@@ -149,8 +149,10 @@ thinks needs a look).
   placement rank of `roadnet::chains`); for equal families the longer through road (the chain length `chains` already
   computes) is the higher. The lower road is placed first, the higher one over it. A lower road that crosses or ends at
   a higher one ends just under the higher road's edge and, where it goes on, starts again under the other edge, without
-  end caps there. A higher road that ends on a lower one that runs on lies on top of it, without an end cap. The higher
-  road keeps its surface height; the lower road meets it a few centimetres below (proposal: 5 cm) so the surfaces do
+  end caps there. A road that ends on a road that runs on lies under it, without an end cap, whatever its rank
+  **(changed by the maintainer on 2026-12-18: the ending road never lies on top of the road it ends on;
+  `docs/superpowers/plans/2026-12-18-t-end-under.md`)**: before, a higher road that ended on a lower one lay on top of
+  it. The higher road keeps its surface height; the lower road meets it a few centimetres below (proposal: 5 cm) so the surfaces do
   not flicker. Overlaps made this way are intended and are not `road_conflict`. "Placed first" is about which surface
   lies on top, not the fitting order: the placement stays hierarchical as today (higher-ranked chains are fitted first
   and fix junctions and heights); only the lower road's end is shortened and lowered **(this document's call)**.

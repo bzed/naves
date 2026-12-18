@@ -26,9 +26,10 @@ The maintainer's two decisions:
 
 1. **(maintainer)** A T piece only where it fits: the side arm leaves the through road at 70 to 110 degrees (20
    degrees either side of the piece's port) and the through road bends by less than about 10 degrees over the
-   piece's length. Everything else takes the overlay rule that exists for pairs without a piece: the higher-ranked
-   road (Asf1 > Asf2 > City > Asf3 > Grav > Mud, then the longer through road) lies on top and the lower road ends
-   under its edge. Every piece that is refused is a finding in the report.
+   piece's length. Everything else takes the overlay rule that exists for pairs without a piece: the road that runs
+   on lies on top and the road that ends on it ends under its edge, whatever their ranks **(the ranking counts only
+   where both roads run on, a crossing; changed by the maintainer on 2026-12-18)**. Every piece that is refused is a
+   finding in the report.
 2. **(maintainer)** The bridge of site 5 of the Berchtesgaden check (stretch `39674984:475604412-475604413`, at
    (6832, 7682), `bridge_metal_25 x 1`) is not *in* a junction, it stands between two. Its right end fits, its left
    end misses its junction: "if you'd rotate it a bit it might even fit the junction on the left side".
@@ -130,8 +131,10 @@ true)`. Nothing new is built for the overlay:
   an end cap;
 - two higher roads that leave on opposite sides interrupt the chain (`cuts`), which ends under their edge on both
   sides;
-- a higher road that ends on the chain lies on top of it;
-- two roads of one surface: the longer through road is the higher (`overlay_rank`).
+- every side road that ends on the chain lies under it, whatever its rank: a road that ends on a road that runs on
+  never lies on top of it **(maintainer, 2026-12-18)**;
+- two roads of one surface: the longer through road is the higher (`overlay_rank`), which now decides only a crossing,
+  where both roads run on.
 
 What changes with the piece:
 
