@@ -738,7 +738,9 @@ fn samples_of(line: &[Pt]) -> Vec<Pt> {
 /// the lines. A water area never moves (spec 4.3), so a member the step moved into one has moved wrongly. A point is the
 /// drawing's own where the point of the drawn line nearest to it is at least as deep in the water, less [`NEARER_M`] (the
 /// depth is the distance into the area, and negative outside it): a ford, a bridge's approach and a road along a shore are
-/// where they were drawn, and moving out of the water is always allowed. Members that are water lines never are.
+/// where they were drawn, and moving out of the water is always allowed. Members that are water lines never are, and so are
+/// lines the solve did not change: every point of such a line is a point of its drawn line (`samples_of` keeps the points of the
+/// line), so it stands exactly as deep as it was drawn and none of them is deeper.
 #[must_use]
 pub fn water_intrusions(
     members: &[Member],
@@ -747,7 +749,7 @@ pub fn water_intrusions(
 ) -> Vec<(usize, Vec<Pt>)> {
     let mut out: Vec<(usize, Vec<Pt>)> = Vec::new();
     for (i, (member, line)) in members.iter().zip(solved).enumerate() {
-        if member.kind == Kind::Water {
+        if member.kind == Kind::Water || *line == member.line {
             continue;
         }
         let mut wet: Vec<Pt> = Vec::new();

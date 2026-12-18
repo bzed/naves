@@ -4442,6 +4442,44 @@ fn a_line_that_comes_within_the_margin_of_a_water_area_is_an_intrusion() {
     );
 }
 
+#[test]
+fn a_line_the_solve_did_not_change_is_no_intrusion_where_it_stands() {
+    // the guard of the corridor step reads only the lines a solve changed (plan Task 16, part B4): a line that stands where it
+    // was drawn is exactly as deep in the water as it was drawn, so no point of it is deeper — also when the drawing itself
+    // runs through the pond — and a solve that moves nothing intrudes nowhere
+    let pond = Obstacle {
+        id: "water-area-0".to_owned(),
+        outline: vec![
+            (0.0, 10.0),
+            (100.0, 10.0),
+            (100.0, 100.0),
+            (0.0, 100.0),
+            (0.0, 10.0),
+        ],
+        margin_m: 0.0,
+    };
+    let drawn = across(0.0, 100.0, 40.0);
+    let road = Member::road("road", drawn.clone(), NONE, 6.0, 12.0);
+    let wet = |line: &[(f64, f64)]| {
+        water_intrusions(
+            std::slice::from_ref(&road),
+            &[line.to_vec()],
+            std::slice::from_ref(&pond),
+        )
+        .len()
+    };
+    assert_eq!(
+        wet(&drawn),
+        0,
+        "a road drawn through a pond is where it was drawn"
+    );
+    assert_eq!(
+        wet(&across(0.0, 100.0, 60.0)),
+        1,
+        "a line moved deeper is one"
+    );
+}
+
 use naves_core::corridor::folds;
 
 /// A hairpin whose two legs run up `x = 0` and `x = gap` from `y = 0` to `y = 60`, joined by a half circle.

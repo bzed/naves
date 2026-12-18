@@ -338,20 +338,13 @@ fn solve_dry_rounds(
     // shorter than that can be a detour, and the measure is a full pass over the group
     let mut places: Option<Vec<Vec<Place>>> = None;
     let mut log = GuardLog::default();
-    let mut solution = solve(&held, &[], ground, params)?;
+    let mut solution = {
+        let _solve = tracing::debug_span!("fn.corridor.solve_dry.solve").entered();
+        solve(&held, &[], ground, params)?
+    };
     for round in 0..=rounds {
-        let lines = ends_at_nodes(&held, &solution);
-        let wet = water_intrusions(&held, &lines, guard.areas);
-        let knots = folds(&held, &lines);
-        let far = held.iter().zip(&solution.moved_m).any(|(member, moved)| {
-            member.kind == Kind::Road && member.free && *moved > MOVE_SLACK_M
-        });
-        let detours = if far {
-            let places = places.get_or_insert_with(|| shortfall_places(members, ground));
-            long_moves(&held, &solution, places)
-        } else {
-            Vec::new()
-        };
+        let (wet, knots, detours) =
+            guard_round(&held, &solution, guard, members, ground, &mut places);
         if wet.is_empty() && knots.is_empty() && detours.is_empty() {
             break;
         }
@@ -428,10 +421,46 @@ fn solve_dry_rounds(
                 log.long.insert(member.id.clone());
             }
         }
-        solution = solve(&held, &[], ground, params)?;
+        solution = {
+            let _solve = tracing::debug_span!("fn.corridor.solve_dry.solve").entered();
+            solve(&held, &[], ground, params)?
+        };
     }
     guard.note(&solution.lines, log);
     Ok(solution)
+}
+
+/// What one round of the guard finds: the members that stand in a water area, with the points there, the members whose line
+/// the solve tied into a knot, with the knots, and the roads it moved further than the shortfall near them allows.
+type GuardFound = (Vec<(usize, Vec<Pt>)>, Vec<(usize, Vec<Fold>)>, Vec<usize>);
+
+/// What one round of the guard finds on the solved lines of a group: the members that stand in a water area, the ones whose
+/// line the solve tied into a knot, and the roads it moved further than the shortfall near them allows (`places` is worked
+/// out once, on the first round that needs it). The lines are the members' ends taken to the nodes they moved to
+/// ([`ends_at_nodes`]).
+fn guard_round(
+    held: &[Member],
+    solution: &Solution,
+    guard: &Guard<'_>,
+    members: &[Member],
+    ground: Option<&Ground<'_>>,
+    places: &mut Option<Vec<Vec<Place>>>,
+) -> GuardFound {
+    let _span = tracing::debug_span!("fn.corridor.solve_dry.guards").entered();
+    let lines = ends_at_nodes(held, solution);
+    let wet = water_intrusions(held, &lines, guard.areas);
+    let knots = folds(held, &lines);
+    let far = held
+        .iter()
+        .zip(&solution.moved_m)
+        .any(|(member, moved)| member.kind == Kind::Road && member.free && *moved > MOVE_SLACK_M);
+    let detours = if far {
+        let places = places.get_or_insert_with(|| shortfall_places(members, ground));
+        long_moves(held, solution, places)
+    } else {
+        Vec::new()
+    };
+    (wet, knots, detours)
 }
 
 /// What the corridor step needs of the build that the graph does not carry (spec 5.2): the lots, whose streets stay where they
