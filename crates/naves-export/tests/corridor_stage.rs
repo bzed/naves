@@ -5,11 +5,11 @@
 
 use naves_core::catalog::Family;
 use naves_core::catalog::testing::synthetic_catalog;
-use naves_core::corridor::{Kind, WaterClass};
+use naves_core::corridor::{Cause, Exception, Kind, Run, WaterClass};
 use naves_core::features::{Feature, FeatureKind, Oneway, Source, WaterKind, WaterLine};
 use naves_core::rail::{RAIL_BED_DOUBLE_M, RAIL_BED_SINGLE_M};
 use naves_core::roadnet::{NO_NODE, Rails, RoadGraph, build_graph, split_rails};
-use naves_export::corridor_stage::{class_of, kind_name, members};
+use naves_export::corridor_stage::{CorridorReport, class_of, kind_name, members};
 
 /// The ends of a line that shares no node with another member.
 const NONE: [i64; 2] = [NO_NODE, NO_NODE];
@@ -209,4 +209,56 @@ fn the_channel_takes_the_raw_width_tag_and_not_the_lines_default() {
     }
     // the water stage is off: nothing of it moves
     assert!(got.iter().all(|m| m.free));
+}
+
+/// A run of the member `a` against `b`, at `at` over `length_m` metres.
+fn run_of(a: usize, b: usize, at: (f64, f64), length_m: f64) -> Run {
+    Run {
+        a,
+        b,
+        at,
+        length_m,
+        gap_m: -1.0,
+        short_m: 3.0,
+        summed_m2: 3.0 * length_m,
+    }
+}
+
+#[test]
+fn an_exception_is_found_by_the_way_of_the_stretch_not_by_its_nodes() {
+    // the same road way and the same railway, each split at a node into two stretches: the run of the placed track on one
+    // stretch is the exception the step made for the other one, because a way is one line however often it is cut
+    let report = CorridorReport {
+        ids: vec![
+            (Kind::Rail, "200:1-2".to_owned()),
+            (Kind::Road, "100:5-6".to_owned()),
+            (Kind::Road, "100:6-7".to_owned()),
+        ],
+        exceptions: vec![Exception {
+            run: run_of(0, 1, (300.0, 100.0), 26.0),
+            cause: Cause::Bridge,
+            held_by: "bridge/1".to_owned(),
+        }],
+        ..CorridorReport::default()
+    };
+    // the run on the other stretch of the same way, 12 m along: the exception explains it
+    let found = report.explains("200:1-2", "100:6-7", (305.0, 100.0), 26.0);
+    assert!(
+        found.is_some(),
+        "the run of the way's other stretch: {report:?}"
+    );
+    assert_eq!(found.map(|exception| exception.cause), Some(Cause::Bridge));
+    // another way at the same place is no exception of this one, and a place far from it is none either
+    assert!(
+        report
+            .explains("200:1-2", "101:5-6", (305.0, 100.0), 26.0)
+            .is_none(),
+        "another road way"
+    );
+    assert!(
+        report
+            .explains("200:1-2", "100:6-7", (900.0, 100.0), 26.0)
+            .is_none(),
+        "another place"
+    );
 }

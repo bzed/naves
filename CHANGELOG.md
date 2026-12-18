@@ -266,6 +266,9 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- **A `corridor_exception` is matched to a run by the way, not by the stretch**: a line OpenStreetMap splits at a node is
+  two stretches of one way, so the room a run of the placed track lacks beside one of them is the run the corridor step
+  made for the other. Such a run is no `road_rail_conflict` any more, and the exception that explains it names it.
 - **No bank tie where a bridge or a tunnel is, nor near a crossing of the pair** (the corridor step's height solve): a road
   bridge over a track and a track under a rail bridge used to be soft-tied to the other line's height, so the deck was held
   down to it and the clearance as well as the road's own finding were the tie's instead of the crossing's. A pair that is a

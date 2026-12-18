@@ -418,6 +418,10 @@ impl CorridorReport {
     /// is held is an exception. So the place has to match as well as the pair: the exception's place has to lie within the
     /// clearance run's own extent, or within [`EXCEPTION_MATCH_M`] of it where the run is shorter than that. `None`
     /// where the run is one the step cannot explain, which stays a `road_rail_conflict`.
+    ///
+    /// The members are matched by the **way** they belong to ([`way_of`]) and not by the id of their stretch: a line that
+    /// OpenStreetMap splits at a node is two stretches of one way, and the room a run of one of them lacks is the run the
+    /// step made for the other (plan Task 16).
     #[must_use]
     pub fn explains(&self, a: &str, b: &str, at: Pt, length_m: f64) -> Option<&Exception> {
         // the run is never longer from its worst place than its own length, and the two lines are walked with different
@@ -427,7 +431,9 @@ impl CorridorReport {
         for exception in self.exceptions.iter().filter(|exception| {
             let [first, second] = [exception.run.a, exception.run.b]
                 .map(|index| self.ids.get(index).map_or("", |(_, id)| id.as_str()));
-            (first == a && second == b) || (first == b && second == a)
+            let (first, second) = (way_of(first), way_of(second));
+            (first == way_of(a) && second == way_of(b))
+                || (first == way_of(b) && second == way_of(a))
         }) {
             let away = (exception.run.at.0 - at.0).hypot(exception.run.at.1 - at.1);
             if away > reach {
@@ -545,6 +551,14 @@ const MOVE_M: f64 = 0.01;
 /// that is worst in each need not fall on the same metre. It is small on purpose: two runs of the same pair that are
 /// apart stay apart, so a defect is not hidden behind the exception of the other run.
 pub const EXCEPTION_MATCH_M: f64 = 10.0;
+
+/// The way a member id belongs to: a stretch id is `<way>:<node>-<node>`, so the part before the first colon is the
+/// OpenStreetMap way the stretch was cut from, and an id without one (a waterway's `<way>#<n>`, a platform's) is its own.
+///
+/// It is what [`CorridorReport::explains`] matches a run with: one way drawn as two stretches at a node is one line.
+fn way_of(id: &str) -> &str {
+    id.split_once(':').map_or(id, |(way, _)| way)
+}
 
 /// The members of a build: its railways, then its roads, then its waterways, each in the order of the build. A run is
 /// measured along its lower-indexed member, and spec 9 counts metres of track: so the railways come first.
