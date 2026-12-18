@@ -429,6 +429,56 @@ fn a_platform_between_its_track_and_a_loop_too_close_to_it_is_told_and_not_place
 }
 
 #[test]
+fn a_platform_that_is_not_placed_explains_the_runs_around_it() {
+    // R54 and plan Task 16: a loop 4.5 m from the platform's track is too close for its room and cannot be moved far (the
+    // loop is short): the platform is not placed. Its own finding says the roads beside it could not be moved far enough
+    // (roads move since the corridor step), and the clearance runs of the tracks around it are the platform's: a
+    // `corridor_exception` with `Cause::Platform`, held by the stretch the platform lies beside
+    let (_dir, env, proj) = setup();
+    let p = project_full(
+        &proj,
+        rails_and(|w| {
+            w.station = Some((4.5, false));
+            w.corridor = true;
+        }),
+    );
+    let on = generate_with(&proj, &p, &env.tools(), stages(true), &quiet).unwrap();
+    let told = platform_findings(&on);
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert!(
+        told[0].contains("the roads beside it could not be moved far enough"),
+        "{told:?}"
+    );
+    assert!(!told[0].contains("never moves"), "{told:?}");
+    let report = on.corridor.as_ref().expect("a corridor report");
+    let own = report
+        .unplaced_platforms
+        .iter()
+        .next()
+        .unwrap_or_else(|| panic!("no platform is not placed: {report:?}"))
+        .clone();
+    assert!(
+        own.starts_with("27:"),
+        "the platform's track is way 27: {own}"
+    );
+    let explained: Vec<&str> = on
+        .violations
+        .iter()
+        .filter(|v| v.rule == naves_core::validate::Rule::CorridorException)
+        .map(|v| v.message.as_str())
+        .collect();
+    assert!(!explained.is_empty(), "{:?}", on.violations);
+    for message in &explained {
+        assert!(message.contains("platform of "), "{message}");
+        assert!(message.contains(&own), "{message}");
+        assert!(
+            message.contains("could not be moved far enough"),
+            "{message}"
+        );
+    }
+}
+
+#[test]
 fn the_track_after_a_platform_on_the_same_line_does_not_count_against_it() {
     // the loop far enough (12 m): both platforms of the station are made, the main track goes on through both switches
     let on = station_build(12.0, true);

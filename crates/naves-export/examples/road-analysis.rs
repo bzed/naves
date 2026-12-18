@@ -9954,10 +9954,16 @@ fn rail_measure(dir: &Path, project: &mut Project, tools: &Tools, switch: &str, 
         );
     }
     for run in &report.clearance_after {
-        let explained = generated
-            .corridor
-            .as_ref()
-            .and_then(|corridor| corridor.explains(&run.stretch, &run.road, run.at, run.length_m));
+        let explained = generated.corridor.as_ref().and_then(|corridor| {
+            match run.road.strip_prefix("platform of ") {
+                Some(own) => corridor
+                    .platform_not_placed(own)
+                    .then(|| format!("Platform {own}")),
+                None => corridor
+                    .explains(&run.stretch, &run.road, run.at, run.length_m)
+                    .map(|e| format!("{:?} {}", e.cause, e.held_by)),
+            }
+        });
         println!(
             "SHORT run {} road {} at ({:.0}, {:.0}) over {:.0} m exception {}",
             run.stretch,
@@ -9965,10 +9971,7 @@ fn rail_measure(dir: &Path, project: &mut Project, tools: &Tools, switch: &str, 
             run.at.0,
             run.at.1,
             run.length_m,
-            explained.map_or_else(
-                || "none".to_owned(),
-                |e| format!("{:?} {}", e.cause, e.held_by)
-            )
+            explained.unwrap_or_else(|| "none".to_owned())
         );
     }
     let table = timings.table();
@@ -9988,11 +9991,12 @@ fn summary_lines(
     violations: &[naves_core::validate::Violation],
 ) -> Vec<String> {
     let explained = |run: &naves_export::generate::ClearanceRun| {
-        corridor.is_some_and(|report| {
-            !run.road.starts_with("platform of")
-                && report
-                    .explains(&run.stretch, &run.road, run.at, run.length_m)
-                    .is_some()
+        corridor.is_some_and(|report| match run.road.strip_prefix("platform of ") {
+            // a platform that is not placed explains the runs of the tracks around it (plan Task 16)
+            Some(own) => report.platform_not_placed(own),
+            None => report
+                .explains(&run.stretch, &run.road, run.at, run.length_m)
+                .is_some(),
         })
     };
     let totals = |keep: &dyn Fn(&naves_export::generate::ClearanceRun) -> bool| {
@@ -10056,17 +10060,32 @@ fn exception_lines(
 ) -> Vec<String> {
     rail.clearance_after
         .iter()
-        .filter(|run| !run.road.starts_with("platform of"))
         .filter_map(|run| {
-            let exception = corridor.explains(&run.stretch, &run.road, run.at, run.length_m)?;
+            // a platform that is not placed is no exception of the corridor's list: the runs of the tracks around it are
+            // the platform's, with the platform's own stretch as what holds them (plan Task 16)
+            let (cause, held_by, exception) = match run.road.strip_prefix("platform of ") {
+                Some(own) => (
+                    corridor
+                        .platform_not_placed(own)
+                        .then_some(naves_core::corridor::Cause::Platform)?,
+                    own.to_owned(),
+                    None,
+                ),
+                None => {
+                    let exception = corridor.explains(&run.stretch, &run.road, run.at, run.length_m)?;
+                    (exception.cause, exception.held_by.clone(), Some(exception))
+                }
+            };
             // the pieces of track on a road that this exception explains
             let (pieces, metres) = rail
                 .on_road
                 .iter()
                 .filter(|site| {
-                    corridor
-                        .explains(&site.stretch, &site.road, site.at, site.metres)
-                        .is_some_and(|found| std::ptr::eq(found, exception))
+                    exception.is_some_and(|exception| {
+                        corridor
+                            .explains(&site.stretch, &site.road, site.at, site.metres)
+                            .is_some_and(|found| std::ptr::eq(found, exception))
+                    })
                 })
                 .fold((0, 0.0), |(p, m), site| (p + site.pieces, m + site.metres));
             let message = violations
@@ -10086,8 +10105,8 @@ fn exception_lines(
                 run.at.1,
                 run.length_m,
                 run.shortfall_m,
-                exception.cause,
-                exception.held_by,
+                cause,
+                held_by,
             ))
         })
         .collect()

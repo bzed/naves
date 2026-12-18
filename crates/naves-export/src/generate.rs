@@ -2251,8 +2251,12 @@ pub struct RailTrack {
     pub bridge_count: usize,
     /// How many platforms were laid beside the track.
     pub platforms_made: usize,
-    /// The platforms that were left out for lack of room, as findings (`road_rail_conflict`).
+    /// The platforms that were left out for lack of room, as findings (`corridor_exception`): the roads beside the
+    /// platform's track could not be moved far enough to make its room (spec 5.5, plan Task 16).
     platform_violations: Vec<Violation>,
+    /// The railway stretches whose platform was left out (see `platform_violations`), by the id of the stretch it lies
+    /// beside: the corridor step's runs around them are the platform's.
+    platform_dropped: Vec<String>,
     /// The railway points on a moved line too far from it to be made, as findings (`rail_point_lost`).
     point_violations: Vec<Violation>,
     /// The length of the lines of the stretches that carry pieces of track or bridge (not a trackbed, not a tunnel, not one
@@ -2681,10 +2685,18 @@ fn clearance_findings(
     corridor: Option<&crate::corridor_stage::CorridorReport>,
     on_road: &[OnRoadRun],
 ) -> Vec<Violation> {
-    // a platform without its room is told by the platform itself (it is not made), with the room it lacks
+    // a platform without its room is told by the platform itself (it is not made), with the room it lacks; the runs of the
+    // tracks around it are the platform's as well, and the step names the cause (`Cause::Platform`, plan Task 16)
     runs.iter()
-        .filter(|run| !run.road.starts_with(PLATFORM_OF))
-        .map(|run| {
+        .filter_map(|run| {
+            if let Some(own) = run.road.strip_prefix(PLATFORM_OF) {
+                let report = corridor?;
+                return report.platform_not_placed(own).then(|| Violation {
+                    rule: Rule::CorridorException,
+                    at: run.at,
+                    message: platform_exception_message(run, own),
+                });
+            }
             let explained = corridor.and_then(|report| {
                 report
                     .explains(&run.stretch, &run.road, run.at, run.length_m)
@@ -2697,15 +2709,32 @@ fn clearance_findings(
                     })
             });
             match explained {
-                Some(message) => Violation {
+                Some(message) => Some(Violation {
                     rule: Rule::CorridorException,
                     at: run.at,
                     message,
-                },
-                None => conflict_finding(run),
+                }),
+                None => Some(conflict_finding(run)),
             }
         })
         .collect()
+}
+
+/// The message of the `corridor_exception` of a run against a platform that is not placed (spec 5.5, plan Task 16): the
+/// track is short of the room the platform of `own` needs beside itself, and the roads that had to give way there could
+/// not be moved far enough.
+fn platform_exception_message(run: &ClearanceRun, own: &str) -> String {
+    format!(
+        "railway stretch {} is {:.1} m from the edge of {} over {:.0} m, {:.1} m less than the {:.1} m clearance: a platform \
+         stands beside railway stretch {own} there and is not placed, and the roads beside it could not be moved far \
+         enough for the room it needs. move the road in the editor, or move the platform",
+        run.stretch,
+        run.distance_m,
+        run.road,
+        run.length_m,
+        run.shortfall_m,
+        naves_core::railclear::RAIL_ROAD_CLEARANCE_M
+    )
 }
 
 /// What the message of an exception adds where track stands on the road of it: a run of pieces on a road that the step explains
@@ -3304,11 +3333,12 @@ impl RailTrack {
                 at: d.at,
                 message: format!(
                     "platform at railway stretch {}: no room beside the track, {:.1} m short of the clearance from a road or another \
-                     track (the road never moves): the platform is not placed here",
+                     track (the roads beside it could not be moved far enough): the platform is not placed here",
                     d.stretch, d.shortfall_m
                 ),
             })
             .collect();
+        self.platform_dropped = made.dropped.iter().map(|d| d.stretch.clone()).collect();
         let made = made.objects;
         self.platforms_made = made.iter().filter(|m| m.platform).count();
         for m in made {
@@ -7085,7 +7115,7 @@ pub(crate) fn generate_in_pool(
     terrain.merge(finish);
     // the railways' track pieces were placed and solved with the roads (rail stage on)
     let had_rails = roads.rail_track.is_some();
-    let corridor = roads.corridor.take();
+    let mut corridor = roads.corridor.take();
     let mut rail_track = roads.rail_track.take().unwrap_or_default();
     // the rails' beds as the terrain was shaped to them, and the stretch of each piece, for the checks below
     let rail_beds = rail_track.bed_strips(&rail_track.strips, true);
@@ -7331,6 +7361,10 @@ pub(crate) fn generate_in_pool(
         }
         // the corridor step's own findings (spec 5.5, plan Task 15): the runs it can explain and the ones it cannot, what
         // it cut out of a railway's bed, and a moved road whose cut or fill is large
+        if let Some(report) = corridor.as_mut() {
+            // a platform that is not placed is a cause the step knows, and the platforms are laid after it ran (plan Task 16)
+            report.unplaced_platforms = rail_track.platform_dropped.iter().cloned().collect();
+        }
         let report = corridor.as_ref();
         let mut corridor_findings =
             clearance_findings(&rail_track.clearance, report, &rail_track.on_road_runs);

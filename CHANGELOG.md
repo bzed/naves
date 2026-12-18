@@ -266,6 +266,10 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- **A platform that is not placed explains the runs of the tracks around it**: the corridor step's clearance runs against
+  `platform of <stretch>` are a `corridor_exception` with the cause `Platform`, held by the stretch the platform lies
+  beside, so they are no unexplained shortfall any more; the platform's own finding stays and says that the roads beside
+  it could not be moved far enough for its room (it said "the road never moves", which the corridor step made false).
 - **The other side of a squeeze is a run that lies beside this one**: `squeezed` took the first run of the shared member it
   found, however far along it was, and named a stream or a road 300 m away as what holds a road between two lines. Only a
   run within the reach a neighbour sample is found in (the pair's room plus 20 m) is a partner now, and of those the

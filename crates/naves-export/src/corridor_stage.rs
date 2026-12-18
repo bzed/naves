@@ -204,6 +204,11 @@ pub struct CorridorReport {
     /// The class of each run of [`CorridorReport::after`], in its order: why the run is still short ([`RunClass`], plan Task 16).
     /// Not written to `report.json`.
     pub classes: Vec<RunClass>,
+    /// The railway stretches whose platform is **not** placed because the room it needs beside the track could not be made
+    /// (spec 5.5, plan Task 16): filled by the build once the platforms are laid, since the corridor step does not know
+    /// which of them stands. Every clearance run against `platform of <stretch>` is [`Cause::Platform`] for it
+    /// ([`CorridorReport::platform_not_placed`]). Not written to `report.json`.
+    pub unplaced_platforms: BTreeSet<String>,
 }
 
 /// A crossing a solve of the corridor step would have made or removed (spec 5.2), and what the step did about it.
@@ -444,6 +449,14 @@ impl CorridorReport {
             }
         }
         best.map(|(_, exception)| exception)
+    }
+
+    /// Whether the platform of the railway stretch `own` is not placed because the room it needs beside its track could
+    /// not be made (spec 5.5, plan Task 16). A clearance run of another track against `platform of <own>` is then the
+    /// platform's ([`Cause::Platform`]), and what holds it is `own`.
+    #[must_use]
+    pub fn platform_not_placed(&self, own: &str) -> bool {
+        self.unplaced_platforms.contains(own)
     }
 
     /// Whether the step had anything to do, and so whether the build writes the section `corridor` at all: a build in which
@@ -1068,6 +1081,8 @@ pub fn run(
         reverted,
         crossing_sites,
         exceptions,
+        // the platforms are laid after the step ran: the build fills this in (plan Task 16)
+        unplaced_platforms: BTreeSet::new(),
     };
     let carry = CorridorCarry {
         rail_fit: Some(fit),
