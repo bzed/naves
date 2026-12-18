@@ -416,6 +416,27 @@ where the main road is straight there; otherwise move the node in the data (Open
 distance is never more than the half widths of the two roads added: an end that lies farther from the other road
 does not lie under it and is reported as a `road_gap` instead ("does not reach the road it ends under", below).
 
+**`overlay_end_above`: "The end of road ... lies 0.58 m above road ... that runs on over it"**
+Where a road ends on a road that runs on and the game has no junction piece for the two (see
+[Getting started](getting-started.md#roads), *Where the game has no junction piece for a pair of road types*), the ending road is held 5 cm under
+the junction's plane, also at the edge of the top road's band, so that its last metres follow the plane and pass
+under the road that runs on. This finding says that the height solve could not do that there: the surface of the
+ending road where it leaves the band lies above the road that runs on, or less than 5 cm under it (the message then
+gives how far under it is and that 5 cm is wanted). Two causes:
+- The crossing's height is given instead of solved, which is what a level crossing of a bridge makes: the bridge's
+  line holds the plane, and no joint is added at a band's edge there.
+- The road has no plain piece at the band's edge to add a joint to (a bridge deck or a junction piece lies there), so
+  only the hold at its end is left and its own grade between the two carries it up.
+
+Only the road that runs on at the crossing is compared: a road of another level that passes nearby (a bridge over the
+crossing, a road on the bank above it, more than 1.5 m from the plane; a levelled crossing joins roads up to 10 m
+apart) is not it, and a road that leaves the other one's band far from the crossing runs alongside it rather than
+ending on it, so it is not compared either.
+
+Nothing in the project sets heights. Look at the place in the game and change the data (OpenStreetMap) if the crossing
+should lie lower: move the crossing away from the levelled bridge, or give the two roads a course where the ground
+under the crossing matches the plane. The road is drivable either way; this is about how the two surfaces meet.
+
 **`ramp_dropped`: "The ramp 1234567 between 8901234 and 5678901 is not needed at the level crossing: dropped"**
 A road tagged `highway=*_link` (a ramp or slip road) runs between the two roads of a level crossing — from a node on the
 bridge's road to a node on the road it crossed, both within 300 m of the crossing — and the ramp's ends lie on those two

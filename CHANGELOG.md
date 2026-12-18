@@ -13,6 +13,12 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- The finding `overlay_end_above` names the end of a road that does not lie the 5 cm under the road that runs on
+  where it leaves that road's band, where the two meet without a junction piece: the height solve could not hold it
+  there, because the crossing's height is given (a levelled crossing of a bridge) or no plain piece of road lies at
+  the band's edge to add a joint to. The message gives how far the end lies above the road (or how far under it,
+  when that is less than 5 cm) and names the road it ends on; a road of another level that only passes nearby is not
+  compared.
 - The finding `overlay_end_shows` names the end of a road under another one (where they meet without a junction piece) that no place hides wholly, with how far its corner shows beside the other road and the angle at which the two meet. The cause is a flat angle, a road fitted at its other end to a junction piece (its start keeps the default depth), or an arriving end whose last piece cannot be placed to the metre (depths are tried in steps of 0.5 m and the search stops early).
 - A ground class that your edits painted on at least 16 square metres of a terrain tile gets a material slot of that
   tile before the other classes. When a tile has more edited classes than slots the build warns `ground edits in

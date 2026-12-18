@@ -330,7 +330,8 @@ road is 5 cm below its surface, across the higher road's whole width and not onl
 not flicker and the lower road does not rise through the higher one where it comes down a slope onto it. A road that
 ends there is held at the edge of the other road's band whatever earthwork that costs, so that its last metres follow
 the plane; a road that only passes is held there only where that costs at most a metre of earthwork, and neither is
-held at a crossing whose height is given by a levelled bridge. The ground there lies on the junction's plane like under
+held at a crossing whose height is given by a levelled bridge. An end that still rises through the road above there is
+reported as `overlay_end_above`, with how far it lies above it. The ground there lies on the junction's plane like under
 any junction. A piece of road between two such cuts that is shorter than half its width is left out, and the
 build says so. These overlaps are intended; they are not `road_conflict` findings and not `join_without_junction`.
 `join_without_junction` is left for crossings where no road runs through (several roads of different surfaces that all

@@ -82,6 +82,9 @@ pub enum Rule {
     /// The end of a road under another one that no depth hides wholly: a corner of it shows beside the other road
     /// (see `roadplace::EndShowing`).
     OverlayEndShows,
+    /// The end of a road at an overlay that is not [`OVERLAY_DROP_M`] under the road that runs on there where it
+    /// leaves the top road's band: its last metres rise through the road above (see the height solve).
+    OverlayEndAbove,
     /// A tunnel that got no pieces.
     TunnelOmitted,
     /// A short tunnel that a bridge crosses, built as a plain road below it (information).
@@ -186,7 +189,7 @@ pub enum Rule {
 
 impl Rule {
     /// Every rule, in the order violations are sorted.
-    pub const ALL: [Rule; 58] = [
+    pub const ALL: [Rule; 59] = [
         Rule::RoadNotDrivable,
         Rule::RoadMissesTerrain,
         Rule::PathTooSteep,
@@ -201,6 +204,7 @@ impl Rule {
         Rule::JoinWithoutJunction,
         Rule::JunctionAngleOverlaid,
         Rule::OverlayEndShows,
+        Rule::OverlayEndAbove,
         Rule::TunnelOmitted,
         Rule::TunnelMadeUnderpass,
         Rule::BridgeLevelled,
@@ -272,6 +276,7 @@ impl Rule {
             Rule::JoinWithoutJunction => "join_without_junction",
             Rule::JunctionAngleOverlaid => "junction_angle_overlaid",
             Rule::OverlayEndShows => "overlay_end_shows",
+            Rule::OverlayEndAbove => "overlay_end_above",
             Rule::TunnelOmitted => "tunnel_omitted",
             Rule::TunnelMadeUnderpass => "tunnel_made_underpass",
             Rule::BridgeLevelled => "bridge_levelled",
@@ -518,6 +523,174 @@ fn meeting_violations(net: &PlacedNetwork) -> Vec<Violation> {
         )
     }));
     out
+}
+
+/// How much of the depth an end under an overlay is asked for may be lost before it is reported, in metres: the
+/// joint that holds such an end at the band's edge lies five centimetres inside the band (`overlay_joints` holds it
+/// there), so a road that climbs steeply over its last centimetres is a millimetre or two above the plane where it
+/// leaves the band, and a road held with one of its own joints instead of a new one rather more.
+const OVERLAY_END_TOL_M: f64 = 0.02;
+
+/// How far a road of another level may lie from an overlay's plane and still be taken for the road that runs on
+/// there, in metres. A crossing whose plane is given (a levelled crossing) may join two roads this far apart (up to
+/// [`crate::bridgekind::LEVEL_MAX_M`]); the plane of an overlay that is solved is the ground under the crossing,
+/// which the road that runs on is held to, so it is a metre at most.
+const OVERLAY_LEVEL_M: f64 = 1.5;
+
+/// The ends of roads under the road that runs on at an overlay (`Rule::OverlayEndAbove`): where one leaves the top
+/// road's band, its surface is compared with the top road's surface there. It has to lie
+/// [`crate::roadplace::OVERLAY_DROP_M`] under it; where it lies above it, or less than that under it, the height
+/// solve could not hold it there (a levelled crossing whose plane is given, a piece that cannot follow the plane)
+/// and its last metres rise through the road above.
+fn end_above_violations(
+    net: &PlacedNetwork,
+    profiles: &Profiles,
+    junctions: &Junctions,
+) -> Vec<Violation> {
+    let mut out = Vec::new();
+    for junction in junctions
+        .points
+        .iter()
+        .filter(|j| j.kind == JunctionKind::Overlay)
+    {
+        let radius = junction.patch_m;
+        if radius <= 0.0 {
+            continue;
+        }
+        let across = |p: (f64, f64)| match junction.tilt_axis {
+            Some((ux, uy)) => ((p.0 - junction.at.0) * uy - (p.1 - junction.at.1) * ux).abs(),
+            None => (p.0 - junction.at.0).hypot(p.1 - junction.at.1),
+        };
+        let planted = |strip: &crate::profile::RoadStrip| {
+            strip
+                .slots
+                .iter()
+                .any(|slot| stretch_parts(net, *slot).any(|id| junction.lower.contains(id)))
+        };
+        // the road that runs on: the one that passes the patch, is not under the other and lies at the junction's
+        // plane (a road that only passes nearby, on a bank or a bridge above, is another level and not this road)
+        let plane = junction.height;
+        let level = if junction.fixed {
+            crate::bridgekind::LEVEL_MAX_M
+        } else {
+            OVERLAY_LEVEL_M
+        };
+        let top = profiles
+            .strips
+            .iter()
+            .filter(|strip| !planted(strip))
+            .filter_map(|strip| nearest_on_strip(strip, junction.at).map(|(d, h)| (d, h, strip)))
+            .filter(|(d, _, _)| *d <= radius)
+            .filter(|(_, h, _)| (h - plane).abs() <= level)
+            .min_by(|a, b| a.0.total_cmp(&b.0));
+        let Some((_, _, top)) = top else {
+            continue;
+        };
+        for strip in profiles.strips.iter().filter(|strip| planted(strip)) {
+            let (Some(first), Some(last)) = (strip.joints.first(), strip.joints.last()) else {
+                continue;
+            };
+            let reach = radius + HOLD_M;
+            let (from, forward) =
+                if (first.0 - junction.at.0).hypot(first.1 - junction.at.1) <= reach {
+                    (0, true)
+                } else if (last.0 - junction.at.0).hypot(last.1 - junction.at.1) <= reach {
+                    (strip.joints.len().saturating_sub(1), false)
+                } else {
+                    // a road that only passes under the top road, cut at both sides of it
+                    continue;
+                };
+            let Some((at, under)) = band_leave(strip, from, forward, &across, radius) else {
+                continue;
+            };
+            // a road that leaves the band far from the crossing runs along the other one rather than ending on it;
+            // there the two surfaces are not above each other and the road above may be off its plane
+            if (at.0 - junction.at.0).hypot(at.1 - junction.at.1) > reach {
+                continue;
+            }
+            let Some((_, above)) = nearest_on_strip(top, at) else {
+                continue;
+            };
+            let room = above - under;
+            if room >= OVERLAY_DROP_M - OVERLAY_END_TOL_M {
+                continue;
+            }
+            let ending = nearest_stretches(net, strip, at)
+                .first()
+                .copied()
+                .unwrap_or("?");
+            let running = nearest_stretches(net, top, at)
+                .first()
+                .copied()
+                .unwrap_or("?");
+            let message = if room <= 0.0 {
+                format!(
+                    "The end of road {ending} lies {:.2} m above road {running} that runs on over it",
+                    -room
+                )
+            } else {
+                format!(
+                    "The end of road {ending} lies {room:.2} m under road {running} that runs on over it, {OVERLAY_DROP_M:.2} m is wanted"
+                )
+            };
+            out.push(violation(Rule::OverlayEndAbove, at, message));
+        }
+    }
+    out
+}
+
+/// The place on the centre line of `strip` nearest `point`, how far it lies from it and the strip's height there.
+fn nearest_on_strip(strip: &crate::profile::RoadStrip, point: (f64, f64)) -> Option<(f64, f64)> {
+    let mut best: Option<(f64, f64)> = None;
+    for pair in strip.joints.windows(2) {
+        let [a, b] = pair else { continue };
+        let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+        let length2 = dx * dx + dy * dy;
+        let t = if length2 > 0.0 {
+            (((point.0 - a.0) * dx + (point.1 - a.1) * dy) / length2).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let distance = (a.0 + t * dx - point.0).hypot(a.1 + t * dy - point.1);
+        if best.is_none_or(|(nearest, _)| distance <= nearest) {
+            best = Some((distance, a.2 + t * (b.2 - a.2)));
+        }
+    }
+    best
+}
+
+/// Where `strip` leaves the band (`across` reaching `radius`) on its way in from joint `from`, heading `forward`
+/// towards higher joint indices or back: the point and the strip's height there.
+fn band_leave(
+    strip: &crate::profile::RoadStrip,
+    from: usize,
+    forward: bool,
+    across: &dyn Fn((f64, f64)) -> f64,
+    radius: f64,
+) -> Option<((f64, f64), f64)> {
+    let mut here = *strip.joints.get(from)?;
+    let mut index = from;
+    loop {
+        let stepped = if forward {
+            index.checked_add(1)
+        } else {
+            index.checked_sub(1)
+        };
+        let next = stepped.and_then(|next| strip.joints.get(next).map(|joint| (next, *joint)))?;
+        let (next_index, joint) = next;
+        let (inside, outside) = (across((here.0, here.1)), across((joint.0, joint.1)));
+        if inside < radius && outside >= radius && (outside - inside).abs() > 1e-9 {
+            let t = (radius - inside) / (outside - inside);
+            let at = (
+                here.0 + t * (joint.0 - here.0),
+                here.1 + t * (joint.1 - here.1),
+            );
+            let height = here.2 + t * (joint.2 - here.2);
+            return Some((at, height));
+        }
+        index = next_index;
+        here = joint;
+    }
 }
 
 /// A bridge that clears the road below by less than it should.
@@ -1947,6 +2120,7 @@ pub fn check_roads(
             .map(|e| violation(Rule::RoadGrade, e.at, excess_message(e))),
     );
     out.extend(meeting_violations(net));
+    out.extend(end_above_violations(net, profiles, junctions));
     out.extend(water_violations(net, water, frame));
     out.extend(conformed.conflicts.iter().map(|c| {
         violation(
