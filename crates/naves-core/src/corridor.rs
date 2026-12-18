@@ -35,7 +35,8 @@ pub use bank::{
 pub use breakdown::{MOVED_M, RunClass, classify_runs};
 pub use drop::{drop_in_beds, droppable_stretch};
 pub use measure::{
-    END_CONTACT_M, Ground, Run, conflicts, crossings, neighbours, obstacles_near, water_intrusions,
+    END_CONTACT_M, FORD_NEAR_M, Ground, NEARER_M, Run, conflicts, crossings, neighbours,
+    obstacles_near, water_intrusions,
 };
 pub use solve::{CorridorError, Params, ROOM_SLACK_M, Solution, TAPER_M, solve};
 
@@ -239,6 +240,7 @@ impl Exception {
             Cause::OnlyAccess => "it is the only access there",
             Cause::RailFitBreaks => "the railway's fit cannot follow the line it would be moved to",
             Cause::Platform => "a platform of a station needs the room",
+            Cause::Water => "the room could only be made in a water area",
         }
     }
 
@@ -664,6 +666,8 @@ pub enum Cause {
     RailFitBreaks,
     /// The platform of a station ([`Extra`]): the room it needs cannot be made on its side.
     Platform,
+    /// A water area drawn as an area, which never moves: the line would have to go into it to give way.
+    Water,
 }
 
 /// A part along a line that does not move, in metres from its start, with its cause and the id of what holds it (an

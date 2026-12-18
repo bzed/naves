@@ -236,6 +236,9 @@ pub enum Rule {
     /// A minor road was cut out beside a railway or a channel (the corridor step, spec 5.5): the stretch, where its run
     /// begins and ends and how long it was (information).
     CorridorRoadDropped,
+    /// A road or railway the corridor step moved still stands in a water area drawn as an area after the step held the part of
+    /// it that would go in (warning): the member and the place.
+    CorridorInWater,
     /// The profile of a road stretch the corridor step moved lies more than
     /// [`crate::corridor::EARTHWORK_REPORT_M`] from the original ground (warning): the cut or fill a move costs.
     CorridorEarthworkLarge,
@@ -246,7 +249,7 @@ pub enum Rule {
 
 impl Rule {
     /// Every rule, in the order violations are sorted.
-    pub const ALL: [Rule; 75] = [
+    pub const ALL: [Rule; 76] = [
         Rule::RoadNotDrivable,
         Rule::RoadMissesTerrain,
         Rule::PathTooSteep,
@@ -320,6 +323,7 @@ impl Rule {
         Rule::RailPointLost,
         Rule::RailPieceOnRoad,
         Rule::CorridorRoadDropped,
+        Rule::CorridorInWater,
         Rule::CorridorEarthworkLarge,
         Rule::CorridorException,
     ];
@@ -347,6 +351,7 @@ impl Rule {
                 | Rule::RailPointLost
                 | Rule::RailPieceOnRoad
                 | Rule::CorridorRoadDropped
+                | Rule::CorridorInWater
                 | Rule::CorridorEarthworkLarge
                 | Rule::CorridorException
         )
@@ -429,6 +434,7 @@ impl Rule {
             Rule::RailPointLost => "rail_point_lost",
             Rule::RailPieceOnRoad => "rail_piece_on_road",
             Rule::CorridorRoadDropped => "corridor_road_dropped",
+            Rule::CorridorInWater => "corridor_in_water",
             Rule::CorridorEarthworkLarge => "corridor_earthwork_large",
             Rule::CorridorException => "corridor_exception",
         }

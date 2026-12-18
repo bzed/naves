@@ -644,7 +644,7 @@ fn line_of_points() -> impl Strategy<Value = Vec<(f64, f64)>> {
 // --- the solve for one group (spec 5.3) ------------------------------------------------------------------------------
 
 use naves_core::corridor::{
-    Cause, CorridorError, Hold, Params, ROOM_SLACK_M, Solution, obstacles_near, solve,
+    Cause, CorridorError, Hold, NEARER_M, Params, ROOM_SLACK_M, Solution, obstacles_near, solve,
     water_intrusions,
 };
 
@@ -3922,7 +3922,70 @@ fn a_hairpin_moved_sideways_does_not_fold_back_on_itself() {
         "the road moved {}",
         solved.moved_m[1]
     );
-    assert_no_new_fold(&solved.lines[1], &drawn);
+    // no turn beyond the drawn tip's (152 degrees) and a few degrees of sampling: a fold is a reversal of 170 or more
+    let turn = max_turn_deg(&solved.lines[1]);
+    assert!(
+        turn < 160.0,
+        "a turn of {turn:.0} degrees: {:?}",
+        solved.lines[1]
+    );
+}
+
+#[test]
+fn a_hairpin_moved_sideways_as_a_whole_moves_freely() {
+    // a hairpin 6 m wide and a track under both legs: the whole hairpin has to go up, the lower leg to its inside and the
+    // upper to its outside, and the rows do not stand in its way: both legs make the room and the tip does not fold
+    let drawn = vec![
+        (0.0, 0.0),
+        (30.0, 0.0),
+        (46.0, 3.0),
+        (30.0, 6.0),
+        (0.0, 6.0),
+    ];
+    let road = Member::road("road", drawn.clone(), NONE, 4.0, 12.0);
+    let track = Member::rail("track", across(-20.0, 80.0, -3.0), NONE, 5.0, 115.0);
+    let solved = solve(&[track, road], &[], None, Params::FIRST).unwrap();
+    let line = &solved.lines[1];
+    let y_at = |x: f64| {
+        line.windows(2)
+            .filter(|two| two[0].0.min(two[1].0) <= x && x <= two[0].0.max(two[1].0))
+            .map(|two| two[0].1)
+            .collect::<Vec<f64>>()
+    };
+    let at_10 = y_at(10.0);
+    let (low, high) = (
+        at_10.iter().copied().fold(f64::MAX, f64::min),
+        at_10.iter().copied().fold(f64::MIN, f64::max),
+    );
+    assert!(low > 4.5, "the lower leg is at y = {low}: {line:?}");
+    assert!(high >= low, "the upper leg is at y = {high}: {line:?}");
+    assert!(max_turn_deg(line) < 175.0, "{line:?}");
+}
+
+#[test]
+fn samples_far_from_a_corner_are_not_held_by_it() {
+    // a 170-degree hairpin 300 m down the road, and a track under the road's first 150 m: the road moves up there by what
+    // the track asks, 200 m from the corner (the legs of a corner reach 20 m)
+    let drawn = vec![
+        (0.0, 0.0),
+        (300.0, 0.0),
+        (310.0, 0.5),
+        (300.0, 1.0),
+        (0.0, 1.0),
+    ];
+    let road = Member::road("road", drawn, NONE, 4.0, 12.0);
+    let track = Member::rail("track", across(0.0, 150.0, -3.0), NONE, 5.0, 115.0);
+    let solved = solve(&[track, road], &[], None, Params::FIRST).unwrap();
+    let line = &solved.lines[1];
+    let at_100 = line
+        .windows(2)
+        .filter(|two| two[0].0.min(two[1].0) <= 100.0 && 100.0 <= two[0].0.max(two[1].0))
+        .map(|two| two[0].1)
+        .fold(f64::MIN, f64::max);
+    assert!(
+        at_100 > 4.0,
+        "the road is at y = {at_100} 200 m from the corner: {line:?}"
+    );
 }
 
 #[test]
@@ -3961,13 +4024,18 @@ fn a_turning_loop_moved_sideways_is_not_shortened_to_nothing() {
         (-3.0, 4.0),
         (0.0, 0.0),
     ];
-    let road = Member::road("loop", drawn.clone(), NONE, 5.0, 3.0);
+    let road = Member {
+        nodes: [7, 7],
+        ..Member::road("loop", drawn.clone(), NONE, 5.0, 3.0)
+    };
     let track = Member::rail("track", across(-30.0, 30.0, -4.0), NONE, 5.0, 115.0);
     let solved = solve(&[track, road], &[], None, Params::FIRST).unwrap();
     let line = &solved.lines[1];
     assert!(
         length_of(line) > 0.8 * length_of(&drawn),
-        "the loop is shorter: {line:?}"
+        "the loop is shorter ({} of {}): {line:?}",
+        length_of(line),
+        length_of(&drawn)
     );
     assert_no_new_fold(line, &drawn);
 }
@@ -4009,7 +4077,11 @@ fn a_road_the_corridor_moves_into_a_water_area_is_named() {
     // ...and it is the road that is named, not the stream
     let areas = obstacles_near(&members, std::slice::from_ref(&lake), 40.0);
     assert_eq!(areas.len(), 1);
-    assert_eq!(water_intrusions(&members, &solved.lines, &areas), vec![1]);
+    let named: Vec<usize> = water_intrusions(&members, &solved.lines, &areas, f64::INFINITY)
+        .iter()
+        .map(|(i, _)| *i)
+        .collect();
+    assert_eq!(named, vec![1]);
     // a road that stays out of it is no intrusion
     let held = [
         members[0].clone(),
@@ -4020,27 +4092,132 @@ fn a_road_the_corridor_moves_into_a_water_area_is_named() {
     ];
     let kept = solve(&held, &[], None, Params::FIRST).unwrap();
     assert_eq!(
-        water_intrusions(&held, &kept.lines, &areas),
-        Vec::<usize>::new()
+        water_intrusions(&held, &kept.lines, &areas, f64::INFINITY).len(),
+        0
     );
 }
 
 #[test]
-fn a_water_area_a_road_fords_is_no_intrusion() {
-    let (members, lake) = road_between_a_stream_and_a_lake();
-    // the road is drawn into the lake: it is the drawing's ford, and moving within the water is no move into it
-    let forded = vec![
-        members[0].clone(),
-        Member::road("road", across(0.0, 300.0, 12.0), NONE, 6.0, 12.0),
-    ];
-    let moved = vec![across(0.0, 300.0, -1.0), across(0.0, 300.0, 15.0)];
+fn a_ford_is_exempt_only_where_it_crosses_the_water() {
+    let pond = |id: &str, x0: f64, x1: f64| Obstacle {
+        id: id.to_owned(),
+        outline: vec![
+            (x0, -10.0),
+            (x1, -10.0),
+            (x1, 10.0),
+            (x0, 10.0),
+            (x0, -10.0),
+        ],
+        margin_m: 0.0,
+    };
+    let ponds = [pond("a", 100.0, 140.0), pond("b", 200.0, 220.0)];
+    // a road drawn along y = 0 up to x = 140 (it fords the first pond), then away to y = 30
+    let ford = Member::road(
+        "road",
+        vec![(0.0, 0.0), (140.0, 0.0), (160.0, 30.0), (300.0, 30.0)],
+        NONE,
+        6.0,
+        12.0,
+    );
+    // moved 5 m up along its whole line it stays in the first pond, where it fords, and the rest of it is at y = 30 or 5 m
+    // up from the ford: no intrusion
+    let up = vec![vec![(0.0, 5.0), (140.0, 5.0), (160.0, 30.0), (300.0, 30.0)]];
     assert_eq!(
-        water_intrusions(&forded, &moved, std::slice::from_ref(&lake)).len(),
+        water_intrusions(std::slice::from_ref(&ford), &up, &ponds, f64::INFINITY).len(),
         0
     );
+    // moved down into the second pond, 60 m from its ford, it is an intrusion, and the points named are in that pond
+    let down = vec![vec![(0.0, 0.0), (140.0, 0.0), (160.0, 5.0), (300.0, 5.0)]];
+    let found = water_intrusions(std::slice::from_ref(&ford), &down, &ponds, f64::INFINITY);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_ne!(found[0].1.len(), 0);
+    assert!(found[0].1.iter().all(|p| p.0 >= 200.0), "{found:?}");
     // a lake further than the reach is no obstacle of the group
+    let (members, lake) = road_between_a_stream_and_a_lake();
     assert_eq!(
         obstacles_near(&members, std::slice::from_ref(&lake), 5.0).len(),
+        0
+    );
+}
+
+#[test]
+fn a_road_drawn_within_the_margin_is_an_intrusion_only_where_it_gets_nearer_to_the_water() {
+    // a shore road drawn 4 m from a pond stays the drawing's own when it moves along or away, and is an intrusion when a
+    // move takes it 3 m nearer (the stub at (5612, 5046) was moved so, past the end of its line); with no limit on how much
+    // nearer it may get, a road in the margin is the drawing's own wherever it goes in it (what the group's solve is judged by)
+    let pond = Obstacle {
+        id: "water-area-0".to_owned(),
+        outline: vec![
+            (0.0, 10.0),
+            (100.0, 10.0),
+            (100.0, 100.0),
+            (0.0, 100.0),
+            (0.0, 10.0),
+        ],
+        margin_m: 6.0,
+    };
+    let road = Member::road("road", across(0.0, 100.0, 6.0), NONE, 6.0, 12.0);
+    let wet = |line: Vec<(f64, f64)>| {
+        water_intrusions(
+            std::slice::from_ref(&road),
+            &[line],
+            std::slice::from_ref(&pond),
+            NEARER_M,
+        )
+        .len()
+    };
+    assert_eq!(wet(across(0.0, 100.0, 5.5)), 0);
+    assert_eq!(wet(across(0.0, 100.0, 2.0)), 0);
+    assert_eq!(wet(across(0.0, 100.0, 9.0)), 1);
+}
+
+#[test]
+fn a_line_that_comes_within_the_margin_of_a_water_area_is_an_intrusion() {
+    // the piece of a road at a node stands a few metres past the end of its line, so the margin of the area counts as water:
+    // a line moved to 4 m from the shore stands in it, one drawn there is a ford of it, one 8 m off is clear
+    let pond = Obstacle {
+        id: "water-area-0".to_owned(),
+        outline: vec![
+            (0.0, 10.0),
+            (100.0, 10.0),
+            (100.0, 100.0),
+            (0.0, 100.0),
+            (0.0, 10.0),
+        ],
+        margin_m: 6.0,
+    };
+    let road = Member::road("road", across(0.0, 100.0, 0.0), NONE, 6.0, 12.0);
+    let near = vec![across(0.0, 100.0, 6.0)];
+    assert_eq!(
+        water_intrusions(
+            std::slice::from_ref(&road),
+            &near,
+            std::slice::from_ref(&pond),
+            f64::INFINITY
+        )
+        .len(),
+        1
+    );
+    let clear = vec![across(0.0, 100.0, 2.0)];
+    assert_eq!(
+        water_intrusions(
+            std::slice::from_ref(&road),
+            &clear,
+            std::slice::from_ref(&pond),
+            f64::INFINITY
+        )
+        .len(),
+        0
+    );
+    let shore = Member::road("road", across(0.0, 100.0, 6.0), NONE, 6.0, 12.0);
+    assert_eq!(
+        water_intrusions(
+            std::slice::from_ref(&shore),
+            &near,
+            std::slice::from_ref(&pond),
+            f64::INFINITY
+        )
+        .len(),
         0
     );
 }

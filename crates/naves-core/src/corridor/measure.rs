@@ -645,11 +645,35 @@ pub(crate) fn inside_outline(outline: &[Pt], at: Pt) -> bool {
 /// a small pond between two of its vertices still has a point in it.
 const FORD_TEST_M: f64 = 2.0;
 
-/// Whether some point of `line`, one every [`FORD_TEST_M`] metres at most, lies inside the outline of `obstacle`.
-fn stands_in(line: &[Pt], obstacle: &Obstacle) -> bool {
+/// The distance from `at` to the nearest segment of `outline`, in metres; infinite for an outline without a segment.
+fn outline_distance(outline: &[Pt], at: Pt) -> f64 {
+    outline
+        .windows(2)
+        .filter_map(|pair| {
+            let &[a, b] = pair else {
+                return None;
+            };
+            let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+            let length2 = dx * dx + dy * dy;
+            let t = if length2 > 0.0 {
+                (((at.0 - a.0) * dx + (at.1 - a.1) * dy) / length2).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            Some((at.0 - (a.0 + t * dx)).hypot(at.1 - (a.1 + t * dy)))
+        })
+        .fold(f64::INFINITY, f64::min)
+}
+
+/// The points of `line`, one every [`FORD_TEST_M`] metres at most, that lie inside the outline of `obstacle` or within its
+/// `margin_m` of it: the road's piece at a node stands a few metres past the end of the line, and the validator tests the
+/// piece's origin.
+fn points_in(line: &[Pt], obstacle: &Obstacle) -> Vec<Pt> {
     let Some(((min_x, min_y), (max_x, max_y))) = outline_bounds(&obstacle.outline) else {
-        return false;
+        return Vec::new();
     };
+    let margin = length(obstacle.margin_m);
+    let mut found = Vec::new();
     for pair in line.windows(2) {
         let &[a, b] = pair else {
             continue;
@@ -658,55 +682,110 @@ fn stands_in(line: &[Pt], obstacle: &Obstacle) -> bool {
         let mut t = 0.0;
         while t <= steps {
             let at = (a.0 + (b.0 - a.0) * t / steps, a.1 + (b.1 - a.1) * t / steps);
-            if min_x <= at.0
-                && at.0 <= max_x
-                && min_y <= at.1
-                && at.1 <= max_y
-                && inside_outline(&obstacle.outline, at)
+            if min_x - margin <= at.0
+                && at.0 <= max_x + margin
+                && min_y - margin <= at.1
+                && at.1 <= max_y + margin
+                && (inside_outline(&obstacle.outline, at)
+                    || (margin > 0.0 && outline_distance(&obstacle.outline, at) <= margin))
             {
-                return true;
+                found.push(at);
             }
             t += 1.0;
         }
     }
-    false
+    found
 }
 
-/// The members whose `solved` line stands in an area of water (an [`Obstacle`] of `areas`) that their drawn line does not
-/// stand in, by index (plan Task 16, part B3a). A water area never moves (spec 4.3), so a member the step moved into one has
-/// moved wrongly; a member that is in one by the drawing (a ford, a bridge's approach) may move within it, and is no
-/// intrusion. Members that are water lines never are.
+/// How far from a point of its drawn line that is in a water area a point of a moved line may be in the same area and still
+/// be the ford's own, in metres: a ford is exempt where it crosses the water and not along the rest of its line.
+pub const FORD_NEAR_M: f64 = 10.0;
+
+/// How much nearer to the water than its drawn line a point of a moved line may be and still be the drawing's own, in metres,
+/// for the test of a single end (an end's piece stands past the end of its line, so a move of 1 m towards the water counts).
+pub const NEARER_M: f64 = 1.0;
+
+/// How far `at` is from the water of `area`: its distance to the outline outside it, minus that distance inside it.
+fn depth_at(area: &Obstacle, at: Pt) -> f64 {
+    let distance = outline_distance(&area.outline, at);
+    if inside_outline(&area.outline, at) {
+        -distance
+    } else {
+        distance
+    }
+}
+
+/// The points of the members' `solved` lines that stand in an area of water (an [`Obstacle`] of `areas`) that the drawn line
+/// of the member does not stand in at that place (plan Task 16, part B3a), by member index, in the order of the lines. A
+/// water area never moves (spec 4.3), so a member the step moved into one has moved wrongly. A point within
+/// [`FORD_NEAR_M`] of a point of the drawn line that is in the same area (or its margin) and not more than `nearer_m` nearer
+/// to the water than that point is the drawing's own (a ford, a bridge's approach, a shore road): the drawing has the member
+/// there (a railway has the first test only: its chain moves as a whole). Members that are water lines never are.
 #[must_use]
-pub fn water_intrusions(members: &[Member], solved: &[Vec<Pt>], areas: &[Obstacle]) -> Vec<usize> {
-    members
-        .iter()
-        .zip(solved)
-        .enumerate()
-        .filter(|(_, (member, line))| {
-            member.kind != Kind::Water
-                && areas
-                    .iter()
-                    .any(|area| !stands_in(&member.line, area) && stands_in(line, area))
-        })
-        .map(|(i, _)| i)
-        .collect()
+pub fn water_intrusions(
+    members: &[Member],
+    solved: &[Vec<Pt>],
+    areas: &[Obstacle],
+    nearer_m: f64,
+) -> Vec<(usize, Vec<Pt>)> {
+    let mut out: Vec<(usize, Vec<Pt>)> = Vec::new();
+    for (i, (member, line)) in members.iter().zip(solved).enumerate() {
+        if member.kind == Kind::Water {
+            continue;
+        }
+        let mut wet: Vec<Pt> = Vec::new();
+        for area in areas {
+            let now = points_in(line, area);
+            if now.is_empty() {
+                continue;
+            }
+            // the drawn line's depth at each of its points in the zone: a point of the moved line is the drawing's own where the
+            // drawing stands as deep or nearly (a ford, a shore road, an end that stays where it is)
+            let drawn: Vec<(Pt, f64)> = points_in(&member.line, area)
+                .into_iter()
+                .map(|d| (d, depth_at(area, d)))
+                .collect();
+            // a railway's chain is moved as a whole (spec 5.3) and holding a part of it breaks the fit: its test stays the
+            // plain one, a drawn point of the area nearby
+            let closer = if member.kind == Kind::Rail {
+                f64::INFINITY
+            } else {
+                nearer_m
+            };
+            wet.extend(now.into_iter().filter(|p| {
+                let depth = depth_at(area, *p);
+                !drawn.iter().any(|(d, drawn_depth)| {
+                    (d.0 - p.0).hypot(d.1 - p.1) <= FORD_NEAR_M && depth >= drawn_depth - closer
+                })
+            }));
+        }
+        if !wet.is_empty() {
+            out.push((i, wet));
+        }
+    }
+    out
 }
 
-/// The `obstacles` within `reach` metres of a line of `members`: what a group has to test its solves against.
+/// The `obstacles` whose box comes within `reach` metres of the box of the lines of `members`: what a group has to test its
+/// solves against. A line that passes a pond between two far-apart vertices is inside the box all the same.
 #[must_use]
 pub fn obstacles_near(members: &[Member], obstacles: &[Obstacle], reach: f64) -> Vec<Obstacle> {
     let reach = length(reach);
+    let mut lines: Vec<Pt> = Vec::new();
+    for member in members {
+        lines.extend(member.line.iter().copied());
+    }
+    let Some(((lo_x, lo_y), (hi_x, hi_y))) = outline_bounds(&lines) else {
+        return Vec::new();
+    };
     obstacles
         .iter()
         .filter(|obstacle| {
-            let Some(((min_x, min_y), (max_x, max_y))) = outline_bounds(&obstacle.outline) else {
-                return false;
-            };
-            members.iter().flat_map(|member| &member.line).any(|at| {
-                min_x - reach <= at.0
-                    && at.0 <= max_x + reach
-                    && min_y - reach <= at.1
-                    && at.1 <= max_y + reach
+            outline_bounds(&obstacle.outline).is_some_and(|((min_x, min_y), (max_x, max_y))| {
+                min_x <= hi_x + reach
+                    && lo_x - reach <= max_x
+                    && min_y <= hi_y + reach
+                    && lo_y - reach <= max_y
             })
         })
         .cloned()

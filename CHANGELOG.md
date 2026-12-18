@@ -266,6 +266,13 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- **The corridor step holds a corner only where it could fold, and no longer detours a road for a short shortfall**: the
+  corner rows now bind only the two legs of a drawn tight corner within the reach of its arc and bound the difference of
+  their offsets, so a hairpin moved sideways as a whole moves freely. A road whose move is longer than its largest
+  shortfall plus 3 m is held and the group solved again, so a 5 m shortfall no longer becomes a 20 m detour.
+- **A road the corridor step moves is kept out of water areas**: only the part that would go into a lake or pond (with a 6 m
+  margin) is held, a ford is exempt only where it crosses the water, and an end that would follow its road into the water
+  stays put. A road that is in water in the end is reported as `corridor_in_water` (warning).
 - **A road or railway the corridor step moves no longer doubles back on itself at a corner**: a line drawn with a corner
   (a hairpin, a right angle, a junction bend) that the step offset to the corner's inside by more than the corner allows
   took a spike of up to 180 degrees there. The offset on the inside of a corner now grows along the legs no faster than the

@@ -628,6 +628,7 @@ fn the_rule_ids_are_distinct_snake_case_words() {
         Rule::RailPointLost,
         Rule::RailPieceOnRoad,
         Rule::CorridorRoadDropped,
+        Rule::CorridorInWater,
         Rule::CorridorEarthworkLarge,
         Rule::CorridorException,
     ];

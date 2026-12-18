@@ -1806,6 +1806,11 @@ pub struct RailOptions<'a> {
     pub areas: &'a [naves_core::corridor::Obstacle],
 }
 
+/// How far from a water area the corridor step keeps a road or railway it moves, in metres: the piece of a road at a node
+/// stands that far past the end of its line, and the validator tests the origin of a piece (plan Task 16, part B3a; the
+/// stand at (5612, 5046) was 4.2 m past the line).
+const WATER_AREA_MARGIN_M: f64 = 6.0;
+
 /// The areas of water of the project (the priority of a lake, a pond or a river drawn as an area) as the outlines the
 /// corridor step keeps clear of, in map metres. An area whose outline cannot be projected is left out, as
 /// [`naves_core::validate::water_test`] does; the holes of an area are not kept clear of.
@@ -1823,7 +1828,7 @@ fn water_areas(lakes: &[LandPolygon], frame: &MapGeo) -> Vec<naves_core::corrido
             Some(naves_core::corridor::Obstacle {
                 id: format!("water-area-{i}"),
                 outline: outline?,
-                margin_m: 0.0,
+                margin_m: WATER_AREA_MARGIN_M,
             })
         })
         .collect()
@@ -3116,6 +3121,26 @@ fn dropped_findings(corridor: Option<&crate::corridor_stage::CorridorReport>) ->
                 cut.from,
                 cut.to,
                 naves_core::railclear::RAIL_ROAD_CLEARANCE_M
+            ),
+        })
+        .collect()
+}
+
+/// The `corridor_in_water` findings of the members the corridor step moved that still stand in a water area drawn as an area
+/// after it held the part that would go in: one for each, at a point in the water.
+fn in_water_findings(corridor: Option<&crate::corridor_stage::CorridorReport>) -> Vec<Violation> {
+    let Some(report) = corridor else {
+        return Vec::new();
+    };
+    report
+        .in_water
+        .iter()
+        .map(|(id, at)| Violation {
+            rule: Rule::CorridorInWater,
+            at: *at,
+            message: format!(
+                "{id} still stands in a water area drawn as an area after the corridor step held the part of it that would go \
+                 in: the room it was moved for could not be made without going into the water"
             ),
         })
         .collect()
@@ -7636,6 +7661,7 @@ pub(crate) fn generate_in_pool(
             &rail_track.rails,
         );
         corridor_findings.extend(dropped_findings(report));
+        corridor_findings.extend(in_water_findings(report));
         corridor_findings.extend(earthwork_findings(report, &pieces, &roads.net.roads));
         if !corridor_findings.is_empty() {
             violations.append(&mut corridor_findings);

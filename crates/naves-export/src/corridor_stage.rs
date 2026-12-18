@@ -28,7 +28,7 @@ use naves_core::catalog::PieceKind;
 use naves_core::catalog::{Family, PieceCatalog};
 use naves_core::corridor::{
     Cause, Channel, CorridorError, Dropped, END_CONTACT_M, Exception, Extra, Ground, Hold, Kind,
-    Member, Obstacle, Params, Pt, Run, RunClass, Side, Solution, TAPER_M, WaterClass,
+    Member, NEARER_M, Obstacle, Params, Pt, Run, RunClass, Side, Solution, TAPER_M, WaterClass,
     classify_runs, conflicts, crossings, obstacles_near, solve, water_intrusions,
 };
 use naves_core::features::{WaterKind, WaterLine};
@@ -53,33 +53,197 @@ use crate::generate::{BROKEN_HOPS_MAX, broken_by_pushes};
 /// the widest room it asks of the bank.
 const WATER_REACH_M: f64 = 40.0;
 
-/// How many times a group is solved again after its solve put a line in a water area.
+/// How many times a group is solved again after its solve put a line in a water area or made a move longer than its reason.
 const DRY_ROUNDS: usize = 4;
 
-/// [`solve`] for a group, with the water areas `areas` kept as they are: a member the solve moved into one stays where it is
-/// drawn and the group is solved again, until none does (plan Task 16, part B3a). The water never moves, so a member that
-/// cannot give way without going into it does not; what it then lacks is reported as it is for any member that is held.
+/// How much further than the largest shortfall it was moved for a road may be moved, in metres (plan Task 16, part B3a). A
+/// move removes a shortfall, and a road that is moved ten metres further than the shortfall it removes is a detour: it is the
+/// pins of the crossing rule and the tapers of the window that make one (road 90238829 was moved 20 m over 136 m for a
+/// shortfall of 5.6 m), and the detour costs earthwork and drivability elsewhere. 3 m is the room a taper needs to bring the
+/// move back to the line, and the least a bend row leaves; the 20 m limit of a road's move ([`Member::max_move_m`]) stays.
+pub const MOVE_SLACK_M: f64 = 3.0;
+
+/// How far on each side of a point of a moved line that stands in a water area the line is held where it is drawn, in metres:
+/// the length of line a step of the solve (4 m) and its bend rows need to come back out of the water.
+const WET_HOLD_M: f64 = 12.0;
+
+/// How near to a node a point in the water is the node's, in metres: the piece of a road at a node stands past the end of its
+/// line, and a node that moves takes the ends of all its arms with it.
+const NODE_REACH_M: f64 = 8.0;
+
+/// The lines of `solution` as the build gets them: the ends of a member that stands at a node that moved are at the node
+/// ([`move_stretches`]).
+fn ends_at_nodes(members: &[Member], solution: &Solution) -> Vec<Vec<Pt>> {
+    members
+        .iter()
+        .zip(&solution.lines)
+        .map(|(member, line)| {
+            let mut line = line.clone();
+            if member.nodes[0] != NO_NODE
+                && let Some(&at) = solution.nodes.get(&member.nodes[0])
+                && let Some(first) = line.first_mut()
+            {
+                *first = at;
+            }
+            if member.nodes[1] != NO_NODE
+                && let Some(&at) = solution.nodes.get(&member.nodes[1])
+                && let Some(last) = line.last_mut()
+            {
+                *last = at;
+            }
+            line
+        })
+        .collect()
+}
+
+/// Whether `member`'s line, drawn as `was`, may become `line` without a point of it going into a water area of `areas` that it
+/// was not in: the follow of an end under a road that moved ([`follow_moved_ends`]) is made after the solves, which cannot
+/// see it.
+fn follows_dry(member: &Member, was: &[Pt], line: &[Pt], areas: &[Obstacle]) -> bool {
+    let near = obstacles_near(std::slice::from_ref(member), areas, WATER_REACH_M);
+    let drawn = Member {
+        line: was.to_vec(),
+        ..member.clone()
+    };
+    water_intrusions(
+        std::slice::from_ref(&drawn),
+        std::slice::from_ref(&line.to_vec()),
+        &near,
+        NEARER_M,
+    )
+    .is_empty()
+}
+
+/// What the guarded solves of one build refused or could not mend, by member id.
+#[derive(Debug, Default)]
+struct GuardLog {
+    /// The members that still stand in a water area after the last round, with a place of it.
+    wet: BTreeMap<String, Pt>,
+    /// The members whose move was refused because it was longer than its shortfall plus [`MOVE_SLACK_M`].
+    long: BTreeSet<String>,
+}
+
+/// The water areas a group keeps out of and where its guarded solves write what they refused.
+struct Guard<'a> {
+    /// The areas (spec 4.3).
+    areas: &'a [Obstacle],
+    /// What was refused, for the report.
+    log: &'a std::sync::Mutex<GuardLog>,
+}
+
+/// The largest shortfall of each member of `members` against the others and the obstacles it is measured with, in metres:
+/// what the member is moved for.
+fn shortfalls(members: &[Member], ground: Option<&Ground<'_>>) -> Vec<f64> {
+    let mut out = vec![0.0_f64; members.len()];
+    for run in conflicts(members, &[], ground) {
+        for index in [run.a, run.b] {
+            if let Some(least) = out.get_mut(index) {
+                *least = least.max(run.short_m);
+            }
+        }
+    }
+    out
+}
+
+/// The members of `held` whose move in `solution` is longer than their largest shortfall `short` plus [`MOVE_SLACK_M`]: roads
+/// that are free, since a held member was not moved for anything and a railway's move is the whole chain's (spec 5.3).
+fn long_moves(held: &[Member], solution: &Solution, short: &[f64]) -> Vec<usize> {
+    held.iter()
+        .zip(&solution.moved_m)
+        .zip(short)
+        .enumerate()
+        .filter(|(_, ((member, moved), short))| {
+            member.kind == Kind::Road && member.free && **moved > **short + MOVE_SLACK_M
+        })
+        .map(|(i, _)| i)
+        .collect()
+}
+
+/// [`solve`] for a group, with its water areas kept as they are and its moves kept to what they are for (plan Task 16, part
+/// B3a). A road that the solve moved much further than the shortfall it removes ([`MOVE_SLACK_M`]) stays where it is drawn. A
+/// line that the solve put into a water area it was not in is held where it is drawn for [`WET_HOLD_M`] either side of every
+/// point in the water, and the whole line if that did not take it out; the group is solved again each time, [`DRY_ROUNDS`]
+/// at most. What still stands in the water after the last round is written to the guard's log, and so is what was refused: its
+/// runs keep their shortfall and their findings.
 fn solve_dry(
     members: &[Member],
-    areas: &[Obstacle],
+    guard: &Guard<'_>,
     ground: Option<&Ground<'_>>,
     params: Params,
 ) -> Result<Solution, CorridorError> {
     let mut held: Vec<Member> = members.to_vec();
+    let short = shortfalls(members, ground);
     let mut solution = solve(&held, &[], ground, params)?;
-    for _ in 0..DRY_ROUNDS {
-        // a member that is held already and still stands in the water is not the move's (its end follows a node): no use in
-        // holding it again
-        let wet: Vec<usize> = water_intrusions(&held, &solution.lines, areas)
-            .into_iter()
-            .filter(|&i| held.get(i).is_some_and(|member| member.free))
-            .collect();
-        if wet.is_empty() {
+    for round in 0..=DRY_ROUNDS {
+        let wet = water_intrusions(
+            &held,
+            &ends_at_nodes(&held, &solution),
+            guard.areas,
+            f64::INFINITY,
+        );
+        let long = long_moves(&held, &solution, &short);
+        if wet.is_empty() && long.is_empty() {
             break;
         }
-        for &i in &wet {
+        if round == DRY_ROUNDS {
+            if let Ok(mut log) = guard.log.lock() {
+                for (i, points) in &wet {
+                    if let (Some(member), Some(&at)) = (held.get(*i), points.first()) {
+                        log.wet.entry(member.id.clone()).or_insert(at);
+                    }
+                }
+            }
+            break;
+        }
+        for (i, points) in &wet {
+            let Some(member) = held.get_mut(*i) else {
+                continue;
+            };
+            let length = polyline_length(&member.line);
+            let mut whole = false;
+            // the windows of the rounds before: a window held in this one is what the next round judges
+            let before = member.holds.clone();
+            for &at in points {
+                let along = along_nearest(&member.line, at).unwrap_or(0.0);
+                // a point at a node is the node's: a window does not stop a node that moves, only holding the member does
+                if (along <= NODE_REACH_M && member.nodes[0] != NO_NODE)
+                    || (length - along <= NODE_REACH_M && member.nodes[1] != NO_NODE)
+                {
+                    whole = true;
+                    continue;
+                }
+                let covered = before.iter().any(|hold| {
+                    hold.cause == Cause::Water && hold.from_m <= along && along <= hold.to_m
+                });
+                // a point inside a window of this round is the window's
+                if !covered
+                    && member.holds.iter().any(|hold| {
+                        hold.cause == Cause::Water && hold.from_m <= along && along <= hold.to_m
+                    })
+                {
+                    continue;
+                }
+                if covered {
+                    whole = true;
+                } else {
+                    member.holds.push(Hold {
+                        from_m: (along - WET_HOLD_M).max(0.0),
+                        to_m: (along + WET_HOLD_M).min(length),
+                        cause: Cause::Water,
+                        by: "water area".to_owned(),
+                    });
+                }
+            }
+            if whole {
+                member.free = false;
+            }
+        }
+        for &i in &long {
             if let Some(member) = held.get_mut(i) {
                 member.free = false;
+                if let Ok(mut log) = guard.log.lock() {
+                    log.long.insert(member.id.clone());
+                }
             }
         }
         solution = solve(&held, &[], ground, params)?;
@@ -254,6 +418,12 @@ pub struct CorridorReport {
     /// made answered (`(calls, hits)`, plan Task 16, part B2): the step fits the railway up to eleven times, and a stretch
     /// whose line, ends, set and near roads did not change is not widened again. Not written to `report.json`.
     pub widen_memo: (u64, u64),
+    /// The members that still stand in a water area after the step held them (plan Task 16, part B3a), by id and the place
+    /// of one point in the water: what the build reports as `corridor_in_water`. Not written to `report.json`.
+    pub in_water: Vec<(String, Pt)>,
+    /// The members whose move was longer than their shortfall plus [`MOVE_SLACK_M`] and stayed where they are drawn. Not
+    /// written to `report.json`.
+    pub refused_long: Vec<String>,
 }
 
 /// A crossing a solve of the corridor step would have made or removed (spec 5.2), and what the step did about it.
@@ -910,6 +1080,7 @@ pub fn run(
         .map(|member| member.line.clone())
         .collect();
     // the water areas each group keeps clear of: every move of a group is solved against the same ones
+    let guard_log = std::sync::Mutex::new(GuardLog::default());
     let group_water: Vec<Vec<Obstacle>> = groups
         .iter()
         .map(|group| {
@@ -928,7 +1099,11 @@ pub fn run(
                 .iter()
                 .filter_map(|&i| group_members.get(i).cloned())
                 .collect();
-            solve_dry(&lines, water, Some(&ground), Params::FIRST)
+            let guard = Guard {
+                areas: water,
+                log: &guard_log,
+            };
+            solve_dry(&lines, &guard, Some(&ground), Params::FIRST)
         })
         .collect();
     // the moved line of every member, by id, and what moved it so that a report can say so
@@ -968,10 +1143,13 @@ pub fn run(
         let mut resolved: Option<Solution> = None;
         if solution.moved_m.iter().any(|&moved| moved > MOVE_M) {
             let current = group_lines(group, &group_members);
-            let water = group_water.get(k).map_or(&[][..], Vec::as_slice);
+            let guard = Guard {
+                areas: group_water.get(k).map_or(&[][..], Vec::as_slice),
+                log: &guard_log,
+            };
             let mut resolve = |lines: &[Member]| {
                 // a program that cannot be posed is no solve: the group is given back (told by the caller)
-                solve_dry(lines, water, Some(&ground), Params::FIRST).ok()
+                solve_dry(lines, &guard, Some(&ground), Params::FIRST).ok()
             };
             match hold_for_crossings(
                 &current,
@@ -1105,7 +1283,10 @@ pub fn run(
                     &ground,
                     &closure,
                     &plain,
-                    group_water.get(k).map_or(&[][..], Vec::as_slice),
+                    &Guard {
+                        areas: group_water.get(k).map_or(&[][..], Vec::as_slice),
+                        log: &guard_log,
+                    },
                 ),
                 (&carried_holds, spec.crossing_rounds),
             );
@@ -1161,6 +1342,11 @@ pub fn run(
         let (Some(member), Some(was)) = (group_members.get(index), drawn.get(index)) else {
             continue;
         };
+        // an end that would follow its road into a water area stays where it is: the water never moves (spec 4.3), and the run
+        // it is in stays reported
+        if !follows_dry(member, was, &line, held.areas) {
+            continue;
+        }
         let entry = Moved {
             kind: member.kind,
             id: member.id.clone(),
@@ -1262,6 +1448,14 @@ pub fn run(
         widen_memo: widen.borrow().counts(),
         // the platforms are laid after the step ran: the build fills this in (plan Task 16)
         unplaced_platforms: BTreeSet::new(),
+        in_water: guard_log
+            .lock()
+            .map(|log| log.wet.iter().map(|(id, at)| (id.clone(), *at)).collect())
+            .unwrap_or_default(),
+        refused_long: guard_log
+            .lock()
+            .map(|log| log.long.iter().cloned().collect())
+            .unwrap_or_default(),
     };
     let carry = CorridorCarry {
         rail_fit: Some(fit),
@@ -2067,11 +2261,11 @@ fn second_pass(
         &Ground<'_>,
         &dyn Fn(Family) -> f64,
         &BTreeSet<i64>,
-        &[Obstacle],
+        &Guard<'_>,
     ),
     crossing: (&BTreeMap<String, MemberHold>, usize),
 ) -> (Settled, usize, Vec<CrossingSite>) {
-    let (ground, closure, _, water) = rules;
+    let (ground, closure, _, guard) = rules;
     let (carried, rounds) = crossing;
     let short_m2 = sub.before_m2;
     let lines = sub_lines(group, members, sub);
@@ -2101,7 +2295,7 @@ fn second_pass(
                     member
                 })
                 .collect();
-            let Ok(solution) = solve_dry(&held, water, Some(ground), params) else {
+            let Ok(solution) = solve_dry(&held, guard, Some(ground), params) else {
                 return Attempt::Failed;
             };
             unknowns = solution.unknowns;
@@ -3283,6 +3477,265 @@ mod tests {
                 .all(|class| *class == RunClass::Held(Cause::Bridge)),
             "{:?}",
             report.classes
+        );
+    }
+
+    /// A straight line along x from `x0` to `x1` at `y`.
+    fn along_x(x0: f64, x1: f64, y: f64) -> Vec<Pt> {
+        vec![(x0, y), (x1, y)]
+    }
+
+    /// A road along y = 0 that a stream 1 m below it, 20 m wide, sends 7 m and more upwards, and a lake over y >= 7 that
+    /// reaches only from x = 280 to 320.
+    fn road_stream_and_a_short_lake() -> (Vec<Member>, Obstacle) {
+        let stream = Member::water(
+            "stream",
+            along_x(0.0, 600.0, -1.0),
+            [NO_NODE, NO_NODE],
+            naves_core::corridor::Channel::of(WaterClass::Stream, Some(20.0)),
+            WaterClass::Stream,
+        );
+        let road = Member::road(
+            "road",
+            along_x(0.0, 600.0, 0.0),
+            [NO_NODE, NO_NODE],
+            6.0,
+            12.0,
+        );
+        let lake = Obstacle {
+            id: "water-area-0".to_owned(),
+            outline: vec![
+                (280.0, 7.0),
+                (320.0, 7.0),
+                (320.0, 200.0),
+                (280.0, 200.0),
+                (280.0, 7.0),
+            ],
+            margin_m: 0.0,
+        };
+        // the water does not move (the build gives the step no free water until the water stage exists)
+        let stream = Member {
+            free: false,
+            ..stream
+        };
+        (vec![stream, road], lake)
+    }
+
+    #[test]
+    fn only_the_part_of_a_road_that_would_go_into_the_water_is_held() {
+        let (members, lake) = road_stream_and_a_short_lake();
+        let log = std::sync::Mutex::new(GuardLog::default());
+        let guard = Guard {
+            areas: std::slice::from_ref(&lake),
+            log: &log,
+        };
+        let solved = solve_dry(&members, &guard, None, Params::FIRST).unwrap();
+        let y_at = |x: f64| {
+            solved.lines[1]
+                .windows(2)
+                .filter(|two| two[0].0.min(two[1].0) <= x && x <= two[0].0.max(two[1].0))
+                .map(|two| two[0].1)
+                .fold(f64::MIN, f64::max)
+        };
+        // the road moves for the stream where there is no water ...
+        assert!(y_at(20.0) > 5.0, "the road is at y = {}", y_at(20.0));
+        assert!(y_at(580.0) > 5.0, "the road is at y = {}", y_at(580.0));
+        // ... and stays out of the lake
+        assert!(
+            solved.lines[1]
+                .iter()
+                .all(|p| !(280.0..=320.0).contains(&p.0) || p.1 < 7.0),
+            "{:?}",
+            solved.lines[1]
+        );
+        // nothing is left in the water, so no finding
+        assert!(
+            log.lock().unwrap().wet.is_empty(),
+            "{:?}",
+            log.lock().unwrap().wet
+        );
+    }
+
+    #[test]
+    fn a_node_a_neighbour_drags_into_the_water_is_held() {
+        // road A ends at node 2, where road B starts, and a stream beside B sends B (and so the node, and A's end with it)
+        // up; a pond just above the node would take the end of A: A is held whole, which holds the node (plan Task 16, part
+        // B3a; the stand at (5612, 5046) was a node dragged 1.9 m by a neighbour)
+        let road = |id: &str, x0: f64, x1: f64, nodes: [i64; 2]| Member {
+            nodes,
+            ..Member::road(id, along_x(x0, x1, 0.0), [NO_NODE, NO_NODE], 6.0, 12.0)
+        };
+        let stream = Member {
+            free: false,
+            ..Member::water(
+                "stream",
+                along_x(100.0, 300.0, -1.0),
+                [NO_NODE, NO_NODE],
+                naves_core::corridor::Channel::of(WaterClass::Stream, Some(14.0)),
+                WaterClass::Stream,
+            )
+        };
+        let members = vec![
+            stream,
+            road("a", 0.0, 100.0, [1, 2]),
+            road("b", 100.0, 300.0, [2, 3]),
+        ];
+        let pond = Obstacle {
+            id: "water-area-0".to_owned(),
+            outline: vec![
+                (90.0, 12.0),
+                (110.0, 12.0),
+                (110.0, 100.0),
+                (90.0, 100.0),
+                (90.0, 12.0),
+            ],
+            margin_m: 6.0,
+        };
+        let log = std::sync::Mutex::new(GuardLog::default());
+        let guard = Guard {
+            areas: std::slice::from_ref(&pond),
+            log: &log,
+        };
+        // the plain solve does take the node into the pond
+        let plain = solve(&members, &[], None, Params::FIRST).unwrap();
+        let plain_wet = water_intrusions(
+            &members,
+            &ends_at_nodes(&members, &plain),
+            std::slice::from_ref(&pond),
+            f64::INFINITY,
+        );
+        assert!(!plain_wet.is_empty(), "nodes {:?}", plain.nodes);
+        let solved = solve_dry(&members, &guard, None, Params::FIRST).unwrap();
+        let wet = water_intrusions(
+            &members,
+            &ends_at_nodes(&members, &solved),
+            &[pond],
+            f64::INFINITY,
+        );
+        assert_eq!(wet.len(), 0, "{wet:?} nodes {:?}", solved.nodes);
+        assert!(log.lock().unwrap().wet.is_empty());
+    }
+
+    #[test]
+    fn an_end_does_not_follow_its_road_into_the_water() {
+        // a stub of 12 m whose end follows a road that moved 2 m sideways and 3 m along: the end's piece would stand in the pond
+        // (the stand at (5612, 5046) was such an end)
+        let stub = Member::road(
+            "stub",
+            vec![(0.0, 0.0), (12.0, 0.0)],
+            [NO_NODE, NO_NODE],
+            6.0,
+            12.0,
+        );
+        let pond = Obstacle {
+            id: "water-area-0".to_owned(),
+            outline: vec![
+                (20.0, -20.0),
+                (60.0, -20.0),
+                (60.0, 20.0),
+                (20.0, 20.0),
+                (20.0, -20.0),
+            ],
+            margin_m: 6.0,
+        };
+        let was = stub.line.clone();
+        let dry = vec![(0.0, 0.0), (12.0, 2.0)];
+        let wet = vec![(0.0, 0.0), (16.0, 2.0)];
+        assert!(follows_dry(&stub, &was, &dry, std::slice::from_ref(&pond)));
+        assert!(!follows_dry(&stub, &was, &wet, std::slice::from_ref(&pond)));
+    }
+
+    #[test]
+    fn a_road_that_the_water_covers_wherever_it_could_go_does_not_move() {
+        // a lake that covers everything the stream could send the road into: it keeps its line, and nothing is logged as
+        // standing in the water
+        let (mut members, mut lake) = road_stream_and_a_short_lake();
+        lake.outline = vec![
+            (-10.0, 3.0),
+            (610.0, 3.0),
+            (610.0, 200.0),
+            (-10.0, 200.0),
+            (-10.0, 3.0),
+        ];
+        // the road is drawn at y = 0, outside the lake; the stream moves it up, into the lake everywhere
+        members[1].nodes = [1, 2];
+        let log = std::sync::Mutex::new(GuardLog::default());
+        let guard = Guard {
+            areas: std::slice::from_ref(&lake),
+            log: &log,
+        };
+        let solved = solve_dry(&members, &guard, None, Params::FIRST).unwrap();
+        // held out of the lake: the road did not move into it
+        assert!(
+            solved.lines[1].iter().all(|p| p.1 < 3.0),
+            "{:?}",
+            solved.lines[1]
+        );
+    }
+
+    #[test]
+    fn a_move_much_longer_than_its_shortfall_is_refused() {
+        // road 90238829 of the Berchtesgaden map was moved 20 m over 136 m for a shortfall of 5.6 m: a detour
+        let members = vec![
+            Member::road(
+                "road",
+                along_x(0.0, 100.0, 0.0),
+                [NO_NODE, NO_NODE],
+                6.0,
+                12.0,
+            ),
+            Member::rail(
+                "track",
+                along_x(0.0, 100.0, 10.0),
+                [NO_NODE, NO_NODE],
+                5.0,
+                115.0,
+            ),
+            Member::road(
+                "held",
+                along_x(0.0, 100.0, 40.0),
+                [NO_NODE, NO_NODE],
+                6.0,
+                12.0,
+            ),
+        ];
+        let solution = |moved: Vec<f64>| Solution {
+            lines: members.iter().map(|m| m.line.clone()).collect(),
+            nodes: BTreeMap::new(),
+            moved_m: moved,
+            left: Vec::new(),
+            solved: true,
+            unknowns: 0,
+        };
+        let short = [5.6, 5.6, 0.0];
+        // 20 m for 5.6 m: refused, by the road; the railway's move is the chain's and is not judged here; a road moved by
+        // what it lacks, or by that and the slack, is fine
+        assert_eq!(
+            long_moves(&members, &solution(vec![20.0, 20.0, 0.0]), &short),
+            vec![0]
+        );
+        assert_eq!(
+            long_moves(
+                &members,
+                &solution(vec![5.6 + MOVE_SLACK_M, 0.0, 0.0]),
+                &short
+            ),
+            Vec::<usize>::new()
+        );
+        assert_eq!(
+            long_moves(
+                &members,
+                &solution(vec![5.7 + MOVE_SLACK_M, 0.0, 0.0]),
+                &short
+            ),
+            vec![0]
+        );
+        // a road that is held was moved for nothing
+        let mut held = members.clone();
+        held[0].free = false;
+        assert_eq!(
+            long_moves(&held, &solution(vec![20.0, 0.0, 0.0]), &short),
+            Vec::<usize>::new()
         );
     }
 

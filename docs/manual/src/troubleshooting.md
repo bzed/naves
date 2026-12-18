@@ -213,6 +213,12 @@ stretch is cut out. Only a cut that would split the road network is refused — 
 is not protected: a cut can leave it without one.
 Move the road out of the bed in the editor if you want to keep it. Only the build reports it, not the GUI or the MCP tools.
 
+**`corridor_in_water` (warning)**
+A road or railway that the corridor step moved to make room still stands in a lake, pond or river drawn as an area after the
+step held the part that would go in and solved again. Water areas never move, so the step does not put a line into one:
+where it still stands in one, the room it was made for is not made. The message gives the stretch and the place. Move the
+line in the editor. Only the build reports it, not the GUI or the MCP tools.
+
 **`corridor_earthwork_large` (warning)**
 A road stretch that the corridor step moved needs a cut or fill of more than 6 m where it now lies, because the ground
 under it is far from the height its profile can take. That is where a move was the wrong answer: move the road back in the

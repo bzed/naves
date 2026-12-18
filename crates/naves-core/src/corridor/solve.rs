@@ -1781,20 +1781,28 @@ fn bend_rows(problem: &mut Problem, members: &[Member], moves: &Moves<'_>, param
     }
 }
 
-/// How steeply the offset of a line may grow on the inside of a corner, as a share of the steepest ramp that does not turn
-/// the line back on itself: at the full ramp the offset legs meet at a cusp (an opening of nothing), at half of it the line
-/// still has the opening of its corner less the two ramps, which is more than a right angle for a right-angled corner.
+/// How steeply the offsets of the two legs of a corner may grow towards its inside, as a share of the steepest that does not
+/// turn the line back on itself: at the full share the offset legs meet at a cusp, at half of it the line keeps an opening.
 const CORNER_RAMP: f64 = 0.5;
 
-/// Adds the rows that hold an offset on the inside of a corner to what the corner allows (plan Task 16, part B3a).
+/// How far along the line from a drawn tight corner, on each side, its legs reach for [`corner_rows`], in metres: past this a
+/// sample is no part of the corner, whatever the corner's turn.
+const CORNER_LEG_M: f64 = 20.0;
+
+/// The cosine of the least turn that is a corner for [`corner_rows`]: 30 degrees.
+const MIN_CORNER_DOT: f64 = 0.866;
+
+/// Adds the rows that keep a corner the line was drawn with, tighter than the member's bend, from folding (plan Task 16, part
+/// B3a).
 ///
-/// A line offset by `o` towards the inside of a corner that turns by `φ` has its offset legs meet `o·tan(φ/2)` before the
-/// corner: a sample nearer than that is on the wrong side of the meeting point, and the line doubles back there. The bend
-/// rows read the second difference along one normal, which is right for small moves and says nothing about a move of
-/// a few metres at a corner of a few metres' radius. So a sample `d` metres along the line from a corner it was drawn
-/// with, which is tighter than the member's bend, may not move to the corner's inside by more than
-/// `CORNER_RAMP · d / tan(φ/2)`: the corner itself stays where it is on that side and the offset grows along the legs as
-/// steeply as the corner lets it. Where that is more than the member could move at all, there is no row.
+/// Offset the two legs of a corner with the interior angle `θ` by `oa` and `ob` towards its inside, and the offset legs meet
+/// `(ob + oa·cos θ) / sin θ` from the corner along the first leg and `(oa + ob·cos θ) / sin θ` along the second. A sample
+/// nearer to the corner than that is on the wrong side of the meeting point, and the line doubles back there. So for every
+/// pair of samples `a` on the line before the corner and `b` on the line after it, each within [`CORNER_LEG_M`] of it, the
+/// meeting point is held to [`CORNER_RAMP`] of the distance from the corner to the sample, plus one step. Only the two legs of
+/// a corner are held, and only the sum that makes the fold: a corner moved sideways as a whole moves one leg to its inside
+/// and the other to its outside, which the rows leave alone. The bend rows read the second difference along one normal,
+/// which is right for small moves and says nothing about a move of metres at a corner of a few metres' radius.
 fn corner_rows(problem: &mut Problem, members: &[Member], moves: &Moves<'_>, params: Params) {
     for (index, (member, walk)) in members.iter().zip(moves.walks).enumerate() {
         let factor = if member.kind == Kind::Rail {
@@ -1802,11 +1810,14 @@ fn corner_rows(problem: &mut Problem, members: &[Member], moves: &Moves<'_>, par
         } else {
             1.0
         };
+        // a turning loop is all corner, and the bend rows hold it to the roundabout floor
+        if is_turning_loop(member) {
+            continue;
+        }
         let radius = length_m(member.min_radius_m) * length_m(factor);
         if radius <= 0.0 {
             continue;
         }
-        let reach = length_m(member.max_move_m);
         for k in 1..walk.at.len().saturating_sub(1) {
             let (Some(&before), Some(&here), Some(&after)) =
                 (walk.at.get(k - 1), walk.at.get(k), walk.at.get(k + 1))
@@ -1819,34 +1830,54 @@ fn corner_rows(problem: &mut Problem, members: &[Member], moves: &Moves<'_>, par
             let come = unit_of((here.0 - before.0, here.1 - before.1));
             let go = unit_of((after.0 - here.0, after.1 - here.1));
             let cross = come.0 * go.1 - come.1 * go.0;
-            let dot = come.0 * go.0 + come.1 * go.1;
-            // the half turn's tangent: sin φ / (1 + cos φ), read from the unit directions
-            let half_tan = cross.abs() / (1.0 + dot).max(f64::MIN_POSITIVE);
-            if !half_tan.is_finite() || half_tan <= 0.0 {
+            // the interior angle of the corner: the turn is `φ`, the opening `180° − φ`
+            let sin = cross.abs();
+            let cos = -(come.0 * go.0 + come.1 * go.1);
+            // a bend of many small turns is the bend rows' (the offset of a smooth arc folds only past its radius)
+            if sin <= f64::MIN_POSITIVE || cos < -MIN_CORNER_DOT {
                 continue;
             }
+            // a left turn has its inside on the left, where an offset is positive
+            let inside = if cross > 0.0 { 1.0 } else { -1.0 };
             let Some(&here_along) = walk.along_m.get(k) else {
                 continue;
             };
-            for (j, &along) in walk.along_m.iter().enumerate() {
-                let allowed = CORNER_RAMP * ((along - here_along).abs() + super::STEP_M) / half_tan;
-                if allowed >= reach {
-                    continue;
+            let leg = |range: std::ops::Range<usize>| -> Vec<(usize, f64)> {
+                range
+                    .filter_map(|j| {
+                        let along = walk.along_m.get(j).copied()?;
+                        let d = (along - here_along).abs();
+                        let id = id_at(moves.unknown, index, j)?;
+                        (d <= CORNER_LEG_M).then_some((id, d))
+                    })
+                    .collect()
+            };
+            let first = leg(0..k + 1);
+            let second = leg(k..walk.at.len());
+            for &(id_a, d_a) in &first {
+                for &(id_b, d_b) in &second {
+                    if id_a == id_b {
+                        // the corner's own sample is both legs: its offset meets both bounds at once
+                        let along_a = CORNER_RAMP * sin * (d_a + super::STEP_M);
+                        problem.rows.push(Row {
+                            terms: vec![(id_a, inside * (1.0 + cos))],
+                            lo: f64::NEG_INFINITY,
+                            hi: along_a,
+                        });
+                        continue;
+                    }
+                    // the meeting point along the first leg, and along the second
+                    problem.rows.push(Row {
+                        terms: vec![(id_b, inside), (id_a, inside * cos)],
+                        lo: f64::NEG_INFINITY,
+                        hi: CORNER_RAMP * sin * (d_a + super::STEP_M),
+                    });
+                    problem.rows.push(Row {
+                        terms: vec![(id_a, inside), (id_b, inside * cos)],
+                        lo: f64::NEG_INFINITY,
+                        hi: CORNER_RAMP * sin * (d_b + super::STEP_M),
+                    });
                 }
-                let Some(id) = id_at(moves.unknown, index, j) else {
-                    continue;
-                };
-                // a left turn has its inside on the left, where an offset is positive
-                let (lo, hi) = if cross > 0.0 {
-                    (f64::NEG_INFINITY, allowed)
-                } else {
-                    (-allowed, f64::INFINITY)
-                };
-                problem.rows.push(Row {
-                    terms: vec![(id, 1.0)],
-                    lo,
-                    hi,
-                });
             }
         }
     }
