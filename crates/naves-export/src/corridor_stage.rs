@@ -27,8 +27,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use naves_core::catalog::PieceKind;
 use naves_core::catalog::{Family, PieceCatalog};
 use naves_core::corridor::{
-    Cause, Channel, CorridorError, Dropped, END_CONTACT_M, Exception, Extra, Ground, Hold, Kind,
-    Member, Obstacle, Params, Pt, Run, RunClass, Side, Solution, TAPER_M, WaterClass,
+    Cause, Channel, CorridorError, Dropped, END_CONTACT_M, Exception, Extra, Fold, Ground, Hold,
+    Kind, Member, Obstacle, Params, Pt, Run, RunClass, Side, Solution, TAPER_M, WaterClass,
     classify_runs, conflicts, crossings, folds, obstacles_near, solve, water_intrusions,
 };
 use naves_core::features::{WaterKind, WaterLine};
@@ -120,6 +120,8 @@ struct GuardLog {
     wet: BTreeMap<String, Pt>,
     /// The members whose move was refused because it was longer than the shortfall near it plus [`MOVE_SLACK_M`].
     long: BTreeSet<String>,
+    /// The members whose line is still tied into a knot after the last round ([`folds`]), with the first knot.
+    knots: BTreeMap<String, Fold>,
 }
 
 /// The water areas a group keeps out of and where its guarded solves write what they refused.
@@ -170,6 +172,9 @@ impl<'a> Guard<'a> {
                 log.wet.entry(id.clone()).or_insert(*at);
             }
             log.long.extend(kept.long.iter().cloned());
+            for (id, knot) in &kept.knots {
+                log.knots.entry(id.clone()).or_insert(*knot);
+            }
         }
     }
 }
@@ -306,14 +311,26 @@ const LONG_STEP_M: f64 = 4.0;
 /// line that the solve put into a water area it was not in is held where it is drawn for [`WET_HOLD_M`] either side of every
 /// point in the water, and the whole line if that did not take it out; the group is solved again each time, [`DRY_ROUNDS`]
 /// at most. A line that the solve tied into a knot its drawn line does not have ([`folds`]: one leg of a hairpin moved onto the
-/// other) is held the same way, because no piece follows a knot and the placement would run the road off its line. What still
-/// stands in the water after the last round is written to the guard's log, and so is what was refused: its runs keep their
-/// shortfall and their findings; a knot left after it is warned of.
+/// other) is held the same way, because no piece follows a knot and the placement would run the road off its line. Water, knots
+/// and refused detours share the rounds: a group that spends rounds on one has fewer for the others. What still stands in the
+/// water or is still knotted after the last round is written to the guard's log (`corridor_in_water`, `corridor_knot`), and so
+/// is what was refused: its runs keep their shortfall and their findings.
 fn solve_dry(
     members: &[Member],
     guard: &Guard<'_>,
     ground: Option<&Ground<'_>>,
     params: Params,
+) -> Result<Solution, CorridorError> {
+    solve_dry_rounds(members, guard, ground, params, DRY_ROUNDS)
+}
+
+/// [`solve_dry`] with at most `rounds` solves after the first.
+fn solve_dry_rounds(
+    members: &[Member],
+    guard: &Guard<'_>,
+    ground: Option<&Ground<'_>>,
+    params: Params,
+    rounds: usize,
 ) -> Result<Solution, CorridorError> {
     let _span = tracing::debug_span!("fn.corridor.solve_dry").entered();
     let mut held: Vec<Member> = members.to_vec();
@@ -322,7 +339,7 @@ fn solve_dry(
     let mut places: Option<Vec<Vec<Place>>> = None;
     let mut log = GuardLog::default();
     let mut solution = solve(&held, &[], ground, params)?;
-    for round in 0..=DRY_ROUNDS {
+    for round in 0..=rounds {
         let lines = ends_at_nodes(&held, &solution);
         let wet = water_intrusions(&held, &lines, guard.areas);
         let knots = folds(&held, &lines);
@@ -338,26 +355,29 @@ fn solve_dry(
         if wet.is_empty() && knots.is_empty() && detours.is_empty() {
             break;
         }
-        if round == DRY_ROUNDS {
+        if round == rounds {
             for (i, points) in &wet {
                 if let (Some(member), Some(&at)) = (held.get(*i), points.first()) {
                     log.wet.entry(member.id.clone()).or_insert(at);
                 }
             }
-            for (i, points) in &knots {
-                if let (Some(member), Some(at)) = (held.get(*i), points.first()) {
-                    warn!(
-                        "the corridor step leaves a knot in {} at ({:.1}, {:.1}) that its placement may not follow",
-                        member.id, at.0, at.1
-                    );
+            for (i, found) in &knots {
+                if let (Some(member), Some(&knot)) = (held.get(*i), found.first()) {
+                    log.knots.entry(member.id.clone()).or_insert(knot);
                 }
             }
             break;
         }
         // a knot is held like a point in the water: no piece follows it, and the placement runs the road off its line
         let mut troubled: BTreeMap<usize, Vec<Pt>> = BTreeMap::new();
-        for (i, points) in wet.into_iter().chain(knots) {
+        for (i, points) in wet {
             troubled.entry(i).or_default().extend(points);
+        }
+        for (i, found) in knots {
+            troubled
+                .entry(i)
+                .or_default()
+                .extend(found.iter().map(|knot| knot.at));
         }
         for (i, points) in &troubled {
             let Some(member) = held.get_mut(*i) else {
@@ -587,6 +607,10 @@ pub struct CorridorReport {
     /// The members whose move was longer than their shortfall plus [`MOVE_SLACK_M`] and stayed where they are drawn. Not
     /// written to `report.json`.
     pub refused_long: Vec<String>,
+    /// The members whose moved line the step could not keep from tying into a knot that its drawn line does not have
+    /// ([`folds`]), by id, with the knot's place and turn: what the build reports as `corridor_knot`. Not written to
+    /// `report.json`.
+    pub knots: Vec<(String, Fold)>,
 }
 
 /// A crossing a solve of the corridor step would have made or removed (spec 5.2), and what the step did about it.
@@ -1617,6 +1641,15 @@ pub fn run(
         refused_long: guard_log
             .lock()
             .map(|log| log.long.iter().cloned().collect())
+            .unwrap_or_default(),
+        knots: guard_log
+            .lock()
+            .map(|log| {
+                log.knots
+                    .iter()
+                    .map(|(id, knot)| (id.clone(), *knot))
+                    .collect()
+            })
             .unwrap_or_default(),
     };
     let carry = CorridorCarry {
@@ -3907,6 +3940,48 @@ mod tests {
             "{:?}",
             solved.lines[1]
         );
+    }
+
+    #[test]
+    fn a_knot_left_after_the_last_round_is_told_once_for_the_kept_solve() {
+        // with no round left to hold it, the knot of the hairpin stays: the solve that is kept tells it once, with its place
+        // and its turn
+        let members = hairpin_beside_a_river();
+        let log = std::sync::Mutex::new(GuardLog::default());
+        let guard = Guard::new(&[], &log);
+        let knotted = solve_dry_rounds(&members, &guard, None, Params::FIRST, 0).unwrap();
+        assert!(log.lock().unwrap().knots.is_empty(), "told before commit");
+        guard.commit(&knotted);
+        let told = log.lock().unwrap().clone();
+        assert_eq!(told.knots.len(), 1, "{told:?}");
+        let (id, knot) = told.knots.iter().next().unwrap();
+        assert_eq!(id, "road");
+        assert!(knot.at.1 > 55.0 && knot.turn_deg > 225.0, "{knot:?}");
+        // the report carries it to the build's finding
+        let report = CorridorReport {
+            knots: told
+                .knots
+                .iter()
+                .map(|(id, knot)| (id.clone(), *knot))
+                .collect(),
+            ..CorridorReport::default()
+        };
+        assert_eq!(report.knots.len(), 1);
+    }
+
+    #[test]
+    fn a_knot_of_a_trial_that_is_thrown_away_is_not_told() {
+        // the same knot in a trial whose solve the step does not keep: the kept solve (with its rounds) has no knot, and
+        // nothing is told
+        let members = hairpin_beside_a_river();
+        let log = std::sync::Mutex::new(GuardLog::default());
+        let guard = Guard::new(&[], &log);
+        let trial = solve_dry_rounds(&members, &guard, None, Params::FIRST, 0).unwrap();
+        let kept = solve_dry(&members, &guard, None, Params::FIRST).unwrap();
+        assert_ne!(trial.lines, kept.lines);
+        guard.commit(&kept);
+        let told = log.lock().unwrap().clone();
+        assert!(told.knots.is_empty(), "{told:?}");
     }
 
     #[test]

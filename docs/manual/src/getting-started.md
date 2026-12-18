@@ -881,7 +881,8 @@ whole, so that the track keeps its 6 m to the road's edge with the road's own ve
   lines, so a moved junction still gets its piece and a road that ends under another one still ends under it.
 - **No knots.** Where the solve pushes one leg of a hairpin onto the other, the tip can turn back on itself in a few metres,
   and no road piece follows such a knot. The part of the road around it (12 m each side) keeps its drawn line and the group
-  is solved again, the whole road if that did not help; a knot that is still there after the last round is warned of.
+  is solved again, the whole road if that did not help; a knot that is still there after the last round is a
+  `corridor_knot` finding.
 - **A crossing stays one crossing.** The step may neither make nor remove a place where two of the lines cross. Where the
   solve of a group or of a part of the second pass would, the two members of each such crossing are held at the lines they
   came with for 10 m either side of it (the whole member where a node lies that near, or where that did not mend it) and the

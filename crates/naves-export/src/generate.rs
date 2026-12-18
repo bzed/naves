@@ -3146,6 +3146,27 @@ fn in_water_findings(corridor: Option<&crate::corridor_stage::CorridorReport>) -
         .collect()
 }
 
+/// The `corridor_knot` findings of the members the corridor step moved whose line it could not keep from tying into a knot
+/// after it held the part around it: one for each, at the knot, with how far the line turns there.
+fn knot_findings(corridor: Option<&crate::corridor_stage::CorridorReport>) -> Vec<Violation> {
+    let Some(report) = corridor else {
+        return Vec::new();
+    };
+    report
+        .knots
+        .iter()
+        .map(|(id, knot)| Violation {
+            rule: Rule::CorridorKnot,
+            at: knot.at,
+            message: format!(
+                "{id} turns {:.0} degrees within 8 m where the corridor step moved it, a knot its drawn line does not have: no \
+                 piece follows it, so the road may be placed off its line there",
+                knot.turn_deg
+            ),
+        })
+        .collect()
+}
+
 /// Where the runs of the member `id` were, before the step moved anything: the place of the first run of `report` that
 /// names it.
 fn run_place(report: &crate::corridor_stage::CorridorReport, id: &str) -> Option<(f64, f64)> {
@@ -7662,6 +7683,7 @@ pub(crate) fn generate_in_pool(
         );
         corridor_findings.extend(dropped_findings(report));
         corridor_findings.extend(in_water_findings(report));
+        corridor_findings.extend(knot_findings(report));
         corridor_findings.extend(earthwork_findings(report, &pieces, &roads.net.roads));
         if !corridor_findings.is_empty() {
             violations.append(&mut corridor_findings);
@@ -7904,6 +7926,34 @@ fn earthwork_strips(
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    #[test]
+    fn a_knot_the_corridor_step_left_is_one_corridor_knot_finding() {
+        let report = crate::corridor_stage::CorridorReport {
+            knots: vec![(
+                "591438390:1-2".to_owned(),
+                naves_core::corridor::Fold {
+                    at: (6048.6, 6549.9),
+                    turn_deg: 458.0,
+                },
+            )],
+            ..crate::corridor_stage::CorridorReport::default()
+        };
+        let found = knot_findings(Some(&report));
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!(found[0].rule, Rule::CorridorKnot);
+        assert_eq!(found[0].at, (6048.6, 6549.9));
+        assert!(
+            found[0].message.contains("591438390:1-2") && found[0].message.contains("458 degrees"),
+            "{}",
+            found[0].message
+        );
+        assert_eq!(knot_findings(None), Vec::new());
+        assert_eq!(
+            knot_findings(Some(&crate::corridor_stage::CorridorReport::default())),
+            Vec::new()
+        );
+    }
 
     /// A clearance run of the railway stretch `stretch` beside the road `road`, worst at `at` over `length_m` metres.
     fn clearance_of(stretch: &str, road: &str, at: (f64, f64), length_m: f64) -> ClearanceRun {

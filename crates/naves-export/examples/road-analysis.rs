@@ -10163,6 +10163,7 @@ fn summary_lines(
             count(Rule::CorridorRoadDropped)
         ),
         format!("SUMMARY corridor_in_water {}", count(Rule::CorridorInWater)),
+        format!("SUMMARY corridor_knot {}", count(Rule::CorridorKnot)),
         format!(
             "SUMMARY corridor_earthwork_large {}",
             count(Rule::CorridorEarthworkLarge)

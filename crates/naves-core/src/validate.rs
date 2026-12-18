@@ -239,6 +239,10 @@ pub enum Rule {
     /// A road or railway the corridor step moved still stands in a water area drawn as an area after the step held the part of
     /// it that would go in (warning): the member and the place.
     CorridorInWater,
+    /// A road or railway the corridor step moved whose line is still tied into a knot that its drawn line does not have after
+    /// the step held the part around it (warning): no piece follows a knot, so the placement may run the road off its line.
+    /// The member, the place and how far the line turns there.
+    CorridorKnot,
     /// The profile of a road stretch the corridor step moved lies more than
     /// [`crate::corridor::EARTHWORK_REPORT_M`] from the original ground (warning): the cut or fill a move costs.
     CorridorEarthworkLarge,
@@ -249,7 +253,7 @@ pub enum Rule {
 
 impl Rule {
     /// Every rule, in the order violations are sorted.
-    pub const ALL: [Rule; 76] = [
+    pub const ALL: [Rule; 77] = [
         Rule::RoadNotDrivable,
         Rule::RoadMissesTerrain,
         Rule::PathTooSteep,
@@ -324,6 +328,7 @@ impl Rule {
         Rule::RailPieceOnRoad,
         Rule::CorridorRoadDropped,
         Rule::CorridorInWater,
+        Rule::CorridorKnot,
         Rule::CorridorEarthworkLarge,
         Rule::CorridorException,
     ];
@@ -352,6 +357,7 @@ impl Rule {
                 | Rule::RailPieceOnRoad
                 | Rule::CorridorRoadDropped
                 | Rule::CorridorInWater
+                | Rule::CorridorKnot
                 | Rule::CorridorEarthworkLarge
                 | Rule::CorridorException
         )
@@ -435,6 +441,7 @@ impl Rule {
             Rule::RailPieceOnRoad => "rail_piece_on_road",
             Rule::CorridorRoadDropped => "corridor_road_dropped",
             Rule::CorridorInWater => "corridor_in_water",
+            Rule::CorridorKnot => "corridor_knot",
             Rule::CorridorEarthworkLarge => "corridor_earthwork_large",
             Rule::CorridorException => "corridor_exception",
         }

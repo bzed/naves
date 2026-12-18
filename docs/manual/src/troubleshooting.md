@@ -219,6 +219,14 @@ step held the part that would go in and solved again. Water areas never move, so
 where it still stands in one, the room it was made for is not made. The message gives the stretch and the place. Move the
 line in the editor. Only the build reports it, not the GUI or the MCP tools.
 
+**`corridor_knot` (warning)**
+A road or railway that the corridor step moved to make room is still tied into a knot after the step held the part around it
+and solved again: the line turns back on itself within a few metres (more than 225 degrees in 8 m) where its drawing does
+not, usually because one leg of a hairpin was pushed onto the other. No road piece follows a knot, so the placement may run
+the road off its line there, even onto a bridge or into water. The message gives the stretch, the place and how far the
+line turns. Move the road in the editor (or tag it `naves:keep=yes`). Only the build reports it, not the GUI or the MCP
+tools.
+
 **`corridor_earthwork_large` (warning)**
 A road stretch that the corridor step moved needs a cut or fill of more than 6 m where it now lies, because the ground
 under it is far from the height its profile can take. That is where a move was the wrong answer: move the road back in the

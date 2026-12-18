@@ -4250,12 +4250,26 @@ fn a_knot_the_drawn_line_does_not_have_is_a_fold() {
     ];
     let found = folds(std::slice::from_ref(&road), &[knotted]);
     assert_eq!(found.len(), 1, "{found:?}");
-    let (index, points) = &found[0];
+    let (index, knots) = &found[0];
     assert_eq!(*index, 0);
     assert!(
-        points.iter().all(|p| p.1 > 55.0),
-        "the fold is at the tip: {points:?}"
+        knots.iter().all(|k| k.at.1 > 55.0 && k.turn_deg > 225.0),
+        "the fold is at the tip: {knots:?}"
     );
+}
+
+#[test]
+fn a_drawn_tight_loop_moved_whole_is_no_fold() {
+    // a closed ring of 3 m radius (a turning loop) moved 10 m sideways as a whole: it turns 360 degrees in 19 m, as drawn
+    let ring: Vec<(f64, f64)> = (0..=16)
+        .map(|k| {
+            let a = std::f64::consts::TAU * f64::from(k) / 16.0;
+            (3.0 * a.cos(), 3.0 * a.sin())
+        })
+        .collect();
+    let road = Member::road("loop", ring.clone(), NONE, 5.0, 3.0);
+    let moved: Vec<(f64, f64)> = ring.iter().map(|p| (p.0 + 10.0, p.1)).collect();
+    assert_eq!(folds(std::slice::from_ref(&road), &[moved]), Vec::new());
 }
 
 #[test]

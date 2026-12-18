@@ -825,23 +825,32 @@ fn vertex_turns(line: &[Pt]) -> Vec<(f64, f64, Pt)> {
     out
 }
 
+/// A knot of a moved line ([`folds`]): its sharpest vertex and how far the line turns within the 8 m it is measured over.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Fold {
+    /// The sharpest vertex of the knot, in map metres.
+    pub at: Pt,
+    /// How far the line turns within 8 m from the first vertex of the knot, in degrees.
+    pub turn_deg: f64,
+}
+
 /// The places where a member's `solved` line folds back on itself where its drawn line does not (plan Task 16, part B3a), by
 /// member index, in the order of the lines. A line folds where it turns by more than 225 degrees within 8 m of its length
 /// (two steps of the solve), and by 90 degrees more than the drawn line turns within that length on either side of the place
-/// of it nearest; the place given is the sharpest vertex of the knot. No piece of a road follows a knot:
+/// of it nearest; each is given by its sharpest vertex and its turn. No piece of a road follows a knot:
 /// the placement runs the road off its line (road 591438390 of the Berchtesgaden map went 120 m off it, onto a bridge and into
 /// the water). The solve makes one where it moves one leg of a hairpin onto the other: the two legs of one member are no
 /// neighbours of each other. Members that are water lines and lines the solve did not change are never looked at.
 #[must_use]
-pub fn folds(members: &[Member], solved: &[Vec<Pt>]) -> Vec<(usize, Vec<Pt>)> {
-    let mut out: Vec<(usize, Vec<Pt>)> = Vec::new();
+pub fn folds(members: &[Member], solved: &[Vec<Pt>]) -> Vec<(usize, Vec<Fold>)> {
+    let mut out: Vec<(usize, Vec<Fold>)> = Vec::new();
     for (i, (member, line)) in members.iter().zip(solved).enumerate() {
         if member.kind == Kind::Water || *line == member.line {
             continue;
         }
         let turns = vertex_turns(line);
         let drawn = vertex_turns(&member.line);
-        let mut found: Vec<Pt> = Vec::new();
+        let mut found: Vec<Fold> = Vec::new();
         for (k, &(from, _, _)) in turns.iter().enumerate() {
             let window = turns
                 .get(k..)
@@ -870,8 +879,11 @@ pub fn folds(members: &[Member], solved: &[Vec<Pt>]) -> Vec<(usize, Vec<Pt>)> {
                 .filter(|(along, _, _)| (along - near).abs() <= FOLD_WINDOW_M)
                 .map(|(_, turn, _)| turn)
                 .sum();
-            if total > drawn_total + FOLD_SHARPER_DEG && !found.contains(&at) {
-                found.push(at);
+            if total > drawn_total + FOLD_SHARPER_DEG && !found.iter().any(|fold| fold.at == at) {
+                found.push(Fold {
+                    at,
+                    turn_deg: total,
+                });
             }
         }
         if !found.is_empty() {
