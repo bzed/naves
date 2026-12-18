@@ -2115,3 +2115,21 @@ and closed onto the cut (`EndGoal::Fixed`); the fitted end that shows least wins
 now lie deeper under the other road move its height solve. Placement 931 s → 637 s (two `main` runs agree within 2 %).
 Site 68 now shows 0.1 m (was 1.7 m). The fading end caps were looked at first and do not help: the corner that pokes
 out lies at the opaque start of the cap.
+
+**The road that runs on at a T** (2026-12-18, branch `t-end-under` against `main` 997612ef, Berchtesgaden at 2048).
+At a crossing without a junction piece the ending road is held 5 cm under the junction's plane, but the plane was not
+always on the road that runs on (only the nearer of two joints of that road beside the patch was held on it, so the
+road kept its own grade inside the patch: at 4420, 6477 it ran 0.67 m under the plane where the other road ended on
+it) and the ending road was held at the band's edge only where that cost less than a metre of earthwork. Now every
+joint of the road that runs on that stands in for the entry or the exit of the patch is held on the plane, and an
+ending road always gets the joint at the band's edge; the new finding `overlay_end_above` reports an end the solve
+could not hold there. Probe over the 1140 T ends of the map (1018 under a road that runs on): those above that road by
+more than 5 cm fall from 130 to 56 and those above it by more than a metre from 37 to 3. The build reports 97
+`overlay_end_above` (61 above the road, 36 under it by less than 5 cm, 2 at a metre or more, the largest 1.49 m); the
+remainder are mostly crossings at a flat angle whose band's edge lies outside the patch, where the two surfaces are not
+above each other at all, and the plan allowed 40. Sites 1 and 4 lose their `road_conflict` (0.6 m at each), site 12
+keeps 0.4 m and gains an 0.08 m `overlay_end_above`, site 68 keeps 0.7 m and reports 0.86 m above the road it ends
+under. `road_conflict` 1332 → 1245, `road_not_drivable` 162 → 129, `road_misses_terrain` 3789 → 3591,
+`earthworks_capped` 81 → 79, `road_gap` 65 → 65, `road_grade` 20 → 24 (four more grade breaks at joints that are now
+held, the largest 19 % at 6841, 6743), `overlay_end_shows` 251 → 251 (≥ 1 m 42, ≥ 2 m 8), all findings 7559 → 7342;
+the build 725 s → 753 s (+3.9 %).

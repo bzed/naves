@@ -153,7 +153,13 @@ thinks needs a look).
   **(changed by the maintainer on 2026-12-18: the ending road never lies on top of the road it ends on;
   `docs/superpowers/plans/2026-12-18-t-end-under.md`)**: before, a higher road that ended on a lower one lay on top of
   it. The higher road keeps its surface height; the lower road meets it a few centimetres below (proposal: 5 cm) so the surfaces do
-  not flicker. Overlaps made this way are intended and are not `road_conflict`. "Placed first" is about which surface
+  not flicker. The heights follow the rule **(added 2026-12-18, Task 2 of the plan)**: the road that runs on lies on the
+  junction's plane where it passes the crossing, held at every joint of its own beside the patch (two joints of a piece on
+  the plane put the piece on the plane), and a road that ends there is held 5 cm under the plane at the edge of the top
+  road's band whatever earthwork that costs, so that its last metres follow the plane instead of rising through the road
+  above; a road that only passes keeps the metre limit. Where an end still lies above the road that runs on (or less than
+  5 cm under it) the height solve could not hold it there (a levelled crossing whose plane is given, a piece at the band's
+  edge that cannot take a joint) and the build reports `overlay_end_above` with the height. Overlaps made this way are intended and are not `road_conflict`. "Placed first" is about which surface
   lies on top, not the fitting order: the placement stays hierarchical as today (higher-ranked chains are fitted first
   and fix junctions and heights); only the lower road's end is shortened and lowered **(this document's call)**.
 - **Duplicate roads (maintainer).** Two roads along each other for at least 25 m with centre lines closer than half the

@@ -28,8 +28,12 @@ The maintainer's two decisions:
    degrees either side of the piece's port) and the through road bends by less than about 10 degrees over the
    piece's length. Everything else takes the overlay rule that exists for pairs without a piece: the road that runs
    on lies on top and the road that ends on it ends under its edge, whatever their ranks **(the ranking counts only
-   where both roads run on, a crossing; changed by the maintainer on 2026-12-18)**. Every piece that is refused is a
-   finding in the report.
+   where both roads run on, a crossing; changed by the maintainer on 2026-12-18)**. The heights follow it: the road
+   that runs on is held on the junction's plane where it passes the crossing and the road that ends on it is held 5 cm
+   under that plane at the edge of the top road's band, whatever earthwork that costs, so its last metres follow the
+   plane instead of rising through the road above; an end that the height solve cannot hold there (a levelled crossing
+   whose plane is given, no plain piece at the band's edge) is reported as `overlay_end_above`. Every piece that is
+   refused is a finding in the report.
 2. **(maintainer)** The bridge of site 5 of the Berchtesgaden check (stretch `39674984:475604412-475604413`, at
    (6832, 7682), `bridge_metal_25 x 1`) is not *in* a junction, it stands between two. Its right end fits, its left
    end misses its junction: "if you'd rotate it a bit it might even fit the junction on the left side".
