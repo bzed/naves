@@ -33,6 +33,7 @@ impl Earthwork {
             .ok()
             .and_then(|n| n.checked_mul(n));
         let same = base.size == shaped.size
+            && base.cell_m.total_cmp(&shaped.cell_m).is_eq()
             && count == Some(base.h.len())
             && count == Some(shaped.h.len())
             && base.cell_m.is_finite()
@@ -119,8 +120,12 @@ fn vertex_of(v: f64, last: u32) -> u32 {
     i
 }
 
-/// The classes that a cut or a fill turns to rock or to grass: the open ground. Forests, roads, water, snow and
-/// the like stay as they are.
+/// Road and rail beds and channels keep their own ground (they are painted later).
+fn keeps_its_ground(class: SurfaceClass) -> bool {
+    matches!(class, SurfaceClass::Tarmac | SurfaceClass::WaterBed)
+}
+
+/// The classes that a flat cut or fill turns to grass: the open ground. Forests and the like stay as they are.
 fn is_open_ground(class: SurfaceClass) -> bool {
     matches!(
         class,
@@ -133,8 +138,9 @@ fn is_open_ground(class: SurfaceClass) -> bool {
 }
 
 /// Turns the ground that the build moved by [`GROUND_FROM_M`] or more to rock where the finished slope (of
-/// `shaped`, at the cell's centre) is above 35 degrees, else to grass. Only open ground changes (grass, meadow,
-/// farmland, orchard, settlement); cells that were edited by the user are not touched. A surface cell counts as
+/// `shaped`, at the cell's centre) is above 35 degrees, whatever the class (the forest floor too, but not tarmac
+/// and water beds); where it is flatter, open ground (grass, meadow, farmland, orchard, settlement) turns to grass
+/// and every other class stays. Cells that were edited by the user are not touched. A surface cell counts as
 /// moved by the largest difference of the terrain cells it covers. Returns the number of cells whose class changed.
 pub fn earthwork_ground(
     surfaces: &mut SurfaceGrid,
@@ -151,7 +157,7 @@ pub fn earthwork_ground(
             let Some(class) = surfaces.class_of(index) else {
                 continue;
             };
-            if !is_open_ground(class) || surfaces.is_edited(index) {
+            if keeps_its_ground(class) || surfaces.is_edited(index) {
                 continue;
             }
             let (x0, y0) = (f64::from(col) * cell, f64::from(row) * cell);
@@ -167,8 +173,10 @@ pub fn earthwork_ground(
             let slope = shaped.sample(x0 + cell / 2.0, y0 + cell / 2.0).slope_deg();
             let target = if slope > ROCK_SLOPE_DEG {
                 SurfaceClass::Rock
-            } else {
+            } else if is_open_ground(class) {
                 SurfaceClass::Grass
+            } else {
+                continue;
             };
             if class != target {
                 surfaces.set_class(index, target);

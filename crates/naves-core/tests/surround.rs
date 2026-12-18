@@ -25,8 +25,8 @@ use naves_core::roadplace::{PlacedKind, PlacedNetwork, PlacedRoad, Slot};
 use naves_core::surface::SurfaceClass;
 use naves_core::surface::SurfaceGrid;
 use naves_core::surround::{
-    BuiltLine, Earthwork, ExclusionMask, FOLLOW_REAL_M, Followed, GROUND_FROM_M, KeepKind,
-    KeptShape, LineKind, Outline, Surroundings, YOUNG_ONLY_FROM_M, area_surroundings,
+    BuiltLine, Earthwork, ExclusionMask, FOLLOW_REAL_M, Followed, Followers, GROUND_FROM_M,
+    KeepKind, KeptShape, LineKind, Outline, Surroundings, YOUNG_ONLY_FROM_M, area_surroundings,
     earthwork_ground, follow_line, follow_point, keep_free_m, osm_surroundings, road_surroundings,
 };
 use naves_formats::osm::{Node, OsmData, Way};
@@ -761,7 +761,7 @@ fn hedge(y: f64) -> Vec<(f64, f64)> {
 fn a_hedge_beside_a_moved_road_follows_it_on_its_side() {
     let (s, mask) = road_world(Some(120.0));
     for (y, sign) in [(102.0, 1.0), (98.0, -1.0)] {
-        let followed = follow_line(&hedge(y), Form::Bush, &s, &mask, 1.0);
+        let followed = follow_line(&hedge(y), Form::Bush, &Followers::new(&s), &mask, 1.0);
         assert_eq!(followed.runs.len(), 1, "the run is unbroken");
         assert!(followed.dropped_m.abs() < 1e-9);
         assert!(followed.moved_m > 100.0);
@@ -786,7 +786,7 @@ fn a_tree_too_close_to_a_real_width_road_is_pushed_to_its_edge() {
         .push(strip_shape(&[(0.0, 100.0), (200.0, 100.0)], 3.5));
     let mask = ExclusionMask::new(&s, 400.0);
     // half width 3.5 + keep 3 + gap 0.5
-    match follow_point((50.0, 101.0), Form::Tree, &s, &mask, 1.0) {
+    match follow_point((50.0, 101.0), Form::Tree, &Followers::new(&s), &mask, 1.0) {
         Followed::Moved(p) => {
             assert!(
                 (p.0 - 50.0).abs() < 1e-9 && (p.1 - 107.0).abs() < 1e-9,
@@ -797,7 +797,7 @@ fn a_tree_too_close_to_a_real_width_road_is_pushed_to_its_edge() {
     }
     // a tree that is far enough stays
     assert_eq!(
-        follow_point((50.0, 110.0), Form::Tree, &s, &mask, 1.0),
+        follow_point((50.0, 110.0), Form::Tree, &Followers::new(&s), &mask, 1.0),
         Followed::Stays
     );
 }
@@ -807,15 +807,15 @@ fn a_feature_far_from_any_line_stays() {
     let (s, mask) = road_world(Some(120.0));
     let at = (50.0, 100.0 + FOLLOW_REAL_M + 1.0);
     assert_eq!(
-        follow_point(at, Form::Tree, &s, &mask, 1.0),
+        follow_point(at, Form::Tree, &Followers::new(&s), &mask, 1.0),
         Followed::Stays
     );
     // the follow distance is real metres times the horizontal scale
     assert!(matches!(
-        follow_point(at, Form::Tree, &s, &mask, 1.1),
+        follow_point(at, Form::Tree, &Followers::new(&s), &mask, 1.1),
         Followed::Moved(_)
     ));
-    let far = follow_line(&hedge(160.0), Form::Bush, &s, &mask, 1.0);
+    let far = follow_line(&hedge(160.0), Form::Bush, &Followers::new(&s), &mask, 1.0);
     assert_eq!(far.runs.len(), 1);
     assert!(far.runs[0].iter().all(|p| (p.1 - 160.0).abs() < 1e-9));
     assert!(far.moved_m.abs() < 1e-9);
@@ -825,16 +825,16 @@ fn a_feature_far_from_any_line_stays() {
 fn a_feature_beside_a_dropped_road_stays() {
     let (s, mask) = road_world(None);
     assert_eq!(
-        follow_point((50.0, 102.0), Form::Tree, &s, &mask, 1.0),
+        follow_point((50.0, 102.0), Form::Tree, &Followers::new(&s), &mask, 1.0),
         Followed::Stays
     );
-    let line = follow_line(&hedge(102.0), Form::Bush, &s, &mask, 1.0);
+    let line = follow_line(&hedge(102.0), Form::Bush, &Followers::new(&s), &mask, 1.0);
     assert_eq!(line.runs.len(), 1);
     assert!(line.runs[0].iter().all(|p| (p.1 - 102.0).abs() < 1e-9));
     // a road that was built more than the search distance away is a road that left
     let (s, mask) = road_world(Some(100.0 + 40.0));
     assert_eq!(
-        follow_point((50.0, 102.0), Form::Tree, &s, &mask, 1.0),
+        follow_point((50.0, 102.0), Form::Tree, &Followers::new(&s), &mask, 1.0),
         Followed::Stays
     );
 }
@@ -843,7 +843,7 @@ fn a_feature_beside_a_dropped_road_stays() {
 fn a_hedge_that_ends_at_a_road_is_not_bent_along_it() {
     let (s, mask) = road_world(Some(100.0));
     let across: Vec<(f64, f64)> = vec![(100.0, 140.0), (100.0, 101.0)];
-    let followed = follow_line(&across, Form::Bush, &s, &mask, 1.0);
+    let followed = follow_line(&across, Form::Bush, &Followers::new(&s), &mask, 1.0);
     assert!(followed.moved_m.abs() < 1e-9);
     assert_eq!(followed.runs.len(), 1);
     for p in &followed.runs[0] {
@@ -867,11 +867,18 @@ fn a_follower_with_no_free_place_is_dropped_and_counted() {
     });
     let mask = ExclusionMask::new(&s, 400.0);
     assert_eq!(
-        follow_point((50.0, 101.0), Form::Tree, &s, &mask, 1.0),
+        follow_point((50.0, 101.0), Form::Tree, &Followers::new(&s), &mask, 1.0),
         Followed::Dropped
     );
-    let line = follow_line(&[(45.0, 101.0), (55.0, 101.0)], Form::Tree, &s, &mask, 1.0);
+    let line = follow_line(
+        &[(45.0, 101.0), (55.0, 101.0)],
+        Form::Tree,
+        &Followers::new(&s),
+        &mask,
+        1.0,
+    );
     assert_eq!(line.runs.len(), 0);
+    assert!((line.dropped_m - 10.0).abs() < 1e-9, "{}", line.dropped_m);
     assert!(line.dropped_m >= 9.0, "{}", line.dropped_m);
 }
 
@@ -976,7 +983,9 @@ fn a_steep_cut_in_a_meadow_is_rock_and_a_flat_fill_is_grass() {
 
 #[test]
 fn forest_floor_on_earthwork_stays() {
-    let (base, shaped) = cut_and_fill();
+    // only the flat fill (columns 5 to 8 raised by 1 m) and a flat cut
+    let base = flat(9, 10.0, |_, _| 50.0);
+    let shaped = flat(9, 10.0, |c, _| if c >= 5 { 51.0 } else { 50.0 });
     let earth = Earthwork::new(&base, &shaped);
     for class in [
         SurfaceClass::ForestConifer,
@@ -989,4 +998,189 @@ fn forest_floor_on_earthwork_stays() {
         assert_eq!(earthwork_ground(&mut grid, &earth, &shaped), 0);
         assert_eq!(grid, grid_of(class));
     }
+}
+
+#[test]
+fn steep_earthwork_is_rock_whatever_the_class_but_not_tarmac_or_water() {
+    let (base, shaped) = cut_and_fill();
+    let earth = Earthwork::new(&base, &shaped);
+    for class in [
+        SurfaceClass::ForestConifer,
+        SurfaceClass::ForestDeciduous,
+        SurfaceClass::Snow,
+        SurfaceClass::Soil,
+    ] {
+        let mut grid = grid_of(class);
+        assert!(earthwork_ground(&mut grid, &earth, &shaped) > 0);
+        assert_eq!(grid.at(15.0, 45.0), SurfaceClass::Rock, "{class:?}");
+        assert_eq!(grid.at(5.0, 45.0), class, "flat cut floor keeps {class:?}");
+    }
+    for class in [SurfaceClass::Tarmac, SurfaceClass::WaterBed] {
+        let mut grid = grid_of(class);
+        assert_eq!(earthwork_ground(&mut grid, &earth, &shaped), 0);
+    }
+    let mut grid = grid_of(SurfaceClass::ForestConifer);
+    let edited = grid.cell_index(6, 18).unwrap();
+    grid.mark_edited(edited);
+    earthwork_ground(&mut grid, &earth, &shaped);
+    assert_eq!(grid.class_of(edited), Some(SurfaceClass::ForestConifer));
+}
+
+// ---- round 1 of the review ----
+
+#[test]
+fn an_l_shaped_hedge_is_cut_where_it_turns_away_from_the_road() {
+    let (s, mask) = road_world(Some(120.0));
+    // along the road at y = 102, then away from it (north) at x = 200 across the built road
+    let mut line = hedge(102.0);
+    line.extend((1..=20).map(|i| (200.0, 102.0 + f64::from(i) * 2.0)));
+    let followed = follow_line(&line, Form::Bush, &Followers::new(&s), &mask, 1.0);
+    for run in &followed.runs {
+        for w in run.windows(2) {
+            let step = (w[1].0 - w[0].0).hypot(w[1].1 - w[0].1);
+            assert!(step <= 4.0 + 1e-9, "{w:?} jumps {step} m");
+            // no segment crosses the strip of the built road
+            let (lo, hi) = (w[0].1.min(w[1].1), w[0].1.max(w[1].1));
+            assert!(!(lo < 116.5 && hi > 123.5), "{w:?} crosses the road");
+        }
+    }
+    assert!(followed.runs.len() >= 2);
+}
+
+#[test]
+fn a_hedge_longer_than_the_road_is_cut_where_the_road_ends() {
+    let (s, mask) = road_world(Some(120.0));
+    // runs on past the end of the road at x = 200 (the road is 200 m long)
+    let line: Vec<(f64, f64)> = (0..=60).map(|i| (f64::from(i) * 5.0, 102.0)).collect();
+    let followed = follow_line(&line, Form::Bush, &Followers::new(&s), &mask, 1.0);
+    for run in &followed.runs {
+        for w in run.windows(2) {
+            let step = (w[1].0 - w[0].0).hypot(w[1].1 - w[0].1);
+            assert!(step > 0.01, "duplicate point {w:?}");
+            assert!(step <= 4.0 + 1e-9, "{w:?} jumps {step} m");
+        }
+    }
+    assert!(followed.runs.len() >= 2, "moved part and the part beyond");
+}
+
+#[test]
+fn the_lengths_add_up() {
+    let (s, mask) = road_world(Some(120.0));
+    let f = Followers::new(&s);
+    let followed = follow_line(&[(10.0, 102.0), (20.0, 102.0)], Form::Bush, &f, &mask, 1.0);
+    assert!(
+        (followed.moved_m - 10.0).abs() < 1e-9,
+        "{}",
+        followed.moved_m
+    );
+    assert!(followed.dropped_m.abs() < 1e-9);
+}
+
+#[test]
+fn a_built_line_that_runs_the_other_way_keeps_the_side() {
+    let mut s = Surroundings::default();
+    s.lines.push(BuiltLine {
+        id: "w1".to_string(),
+        kind: LineKind::Road,
+        original: vec![(0.0, 100.0), (200.0, 100.0)],
+        built: vec![vec![(200.0, 120.0), (0.0, 120.0)]],
+        half_width_m: 3.5,
+    });
+    s.kept
+        .push(strip_shape(&[(0.0, 120.0), (200.0, 120.0)], 3.5));
+    let mask = ExclusionMask::new(&s, 400.0);
+    let f = Followers::new(&s);
+    for (y, side) in [(102.0, 1.0), (98.0, -1.0)] {
+        match follow_point((50.0, y), Form::Bush, &f, &mask, 1.0) {
+            Followed::Moved(p) => assert!((p.1 - 120.0) * side >= 5.0 - 1e-9, "{p:?}"),
+            other => panic!("{other:?}"),
+        }
+    }
+}
+
+#[test]
+fn rails_and_waterways_are_followed_with_their_own_strips() {
+    for (kind, keep, tree_keep) in [
+        (LineKind::Rail, KeepKind::RailBed, 4.0),
+        (LineKind::Water, KeepKind::WaterBank, 2.0),
+    ] {
+        let mut s = Surroundings::default();
+        s.lines.push(BuiltLine {
+            id: "l".to_string(),
+            kind,
+            original: vec![(0.0, 100.0), (200.0, 100.0)],
+            built: vec![vec![(0.0, 110.0), (200.0, 110.0)]],
+            half_width_m: 2.0,
+        });
+        s.kept.push(KeptShape {
+            kind: keep,
+            outline: Outline::Strip {
+                line: vec![(0.0, 110.0), (200.0, 110.0)],
+                half_m: 2.0,
+            },
+            trees_m: keep_free_m(keep, Form::Tree),
+            bushes_m: keep_free_m(keep, Form::Bush),
+        });
+        let mask = ExclusionMask::new(&s, 400.0);
+        match follow_point((50.0, 101.0), Form::Tree, &Followers::new(&s), &mask, 1.0) {
+            Followed::Moved(p) => assert!(
+                (p.1 - (110.0 + 2.0 + tree_keep + 0.5)).abs() < 1e-9,
+                "{kind:?} {p:?}"
+            ),
+            other => panic!("{other:?}"),
+        }
+    }
+    // a footpath is not followed
+    let mut s = Surroundings::default();
+    s.lines.push(BuiltLine {
+        id: "p".to_string(),
+        kind: LineKind::Path,
+        original: vec![(0.0, 100.0), (200.0, 100.0)],
+        built: vec![vec![(0.0, 110.0), (200.0, 110.0)]],
+        half_width_m: 1.0,
+    });
+    let mask = ExclusionMask::new(&s, 400.0);
+    assert_eq!(
+        follow_point((50.0, 101.0), Form::Tree, &Followers::new(&s), &mask, 1.0),
+        Followed::Stays
+    );
+}
+
+#[test]
+fn followers_find_their_line_fast() {
+    let mut state = 0x1234_5678_9abc_def0_u64;
+    let mut next = move || {
+        state = state
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        (state >> 11) as f64 / (1_u64 << 53) as f64
+    };
+    let size = 4000.0;
+    let mut s = Surroundings::default();
+    for i in 0..5000 {
+        let (x, y) = (next() * size, next() * size);
+        let (dx, dy) = (next() * 200.0 - 100.0, next() * 200.0 - 100.0);
+        s.lines.push(BuiltLine {
+            id: format!("w{i}"),
+            kind: LineKind::Road,
+            original: vec![(x, y), (x + dx, y + dy)],
+            built: vec![vec![(x + 3.0, y + 3.0), (x + dx + 3.0, y + dy + 3.0)]],
+            half_width_m: 3.5,
+        });
+    }
+    let mask = ExclusionMask::new(&s, size);
+    let f = Followers::new(&s);
+    let start = std::time::Instant::now();
+    let mut moved = 0;
+    for _ in 0..50_000 {
+        let at = (next() * size, next() * size);
+        if matches!(
+            follow_point(at, Form::Tree, &f, &mask, 1.0),
+            Followed::Moved(_)
+        ) {
+            moved += 1;
+        }
+    }
+    assert!(moved > 0);
+    assert!(start.elapsed().as_secs() < 10, "{:?}", start.elapsed());
 }
