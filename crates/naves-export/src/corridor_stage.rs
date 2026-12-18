@@ -699,7 +699,15 @@ pub fn run(
             fitted,
             CorridorReport {
                 before: before.clone(),
-                classes: classify_runs(&group_members, &BTreeMap::new(), &before),
+                classes: classify_runs(
+                    &group_members,
+                    &group_members
+                        .iter()
+                        .map(|member| member.line.clone())
+                        .collect::<Vec<_>>(),
+                    None,
+                    &before,
+                ),
                 after: before,
                 ids: report_ids,
                 ..CorridorReport::default()
@@ -1034,11 +1042,7 @@ pub fn run(
     let (exceptions, _unexplained) =
         naves_core::corridor::exceptions(&group_members, &after, &kept, &refused);
     // why each run is still short, by whole run (plan Task 16)
-    let furthest: BTreeMap<String, f64> = moved
-        .iter()
-        .map(|entry| (entry.id.clone(), entry.furthest_m))
-        .collect();
-    let classes = classify_runs(&group_members, &furthest, &after);
+    let classes = classify_runs(&group_members, &drawn, Some(&ground), &after);
     let report = CorridorReport {
         before,
         after,

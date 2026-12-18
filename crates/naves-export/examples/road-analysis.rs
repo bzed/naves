@@ -9134,6 +9134,7 @@ mod tests {
                     metres: 30.0,
                     left_out: 1,
                     cause: Some((Cause::Crossing, "crossing".to_owned())),
+                    carried: true,
                 },
                 OnRoadSite {
                     stretch: "100:1-2".to_owned(),
@@ -9143,6 +9144,7 @@ mod tests {
                     metres: 10.0,
                     left_out: 0,
                     cause: None,
+                    carried: false,
                 },
             ],
             ..RailReport::default()
@@ -9208,6 +9210,40 @@ mod tests {
     }
 
     #[test]
+    fn nothing_left_without_an_exception_prints_zero_and_not_minus_zero() {
+        let (mut rail, corridor, violations) = summary_fixture();
+        // every run is explained, every site is carried
+        rail.clearance_after.truncate(1);
+        rail.on_road.truncate(1);
+        let lines = summary_lines(&rail, Some(&corridor), &violations);
+        let has = |text: &str| lines.iter().any(|l| l == text);
+        assert!(
+            has("SUMMARY clearance_after without_exceptions runs 0 short_m 0 short_m2 0.0"),
+            "{lines:#?}"
+        );
+        assert!(
+            has(
+                "SUMMARY rail_piece_on_road all 1 pieces 3 left_out 1 metres 30 without_exceptions 0 metres 0"
+            ),
+            "{lines:#?}"
+        );
+        assert!(lines.iter().all(|l| !l.contains("-0")), "{lines:#?}");
+    }
+
+    #[test]
+    fn a_site_whose_exception_no_finding_carries_is_counted_without_exceptions() {
+        let (mut rail, corridor, violations) = summary_fixture();
+        // the step explains the site, but no clearance run reaches its exception: the build tells it as `rail_piece_on_road`
+        rail.on_road[0].carried = false;
+        let lines = summary_lines(&rail, Some(&corridor), &violations);
+        assert!(
+            lines.iter().any(|l| l
+                == "SUMMARY rail_piece_on_road all 2 pieces 5 left_out 1 metres 40 without_exceptions 2 metres 40"),
+            "{lines:#?}"
+        );
+    }
+
+    #[test]
     fn an_exception_line_has_its_pair_place_cause_and_the_track_on_the_road() {
         let (rail, corridor, mut violations) = summary_fixture();
         // another run's finding at the very same place comes first and is not this run's
@@ -9257,7 +9293,7 @@ mod tests {
             ],
             classes: vec![
                 RunClass::Held(Cause::Bridge),
-                RunClass::Bend,
+                RunClass::TightArcNearby,
                 RunClass::Held(Cause::Bridge),
             ],
             ..naves_export::corridor_stage::CorridorReport::default()
@@ -9272,7 +9308,7 @@ mod tests {
         assert!(
             lines
                 .iter()
-                .any(|l| l == "BREAKDOWN class bend runs 1 short_m 30"),
+                .any(|l| l == "BREAKDOWN class tight_arc_nearby_upper_bound runs 1 short_m 30"),
             "{lines:#?}"
         );
         assert!(
@@ -9967,8 +10003,8 @@ fn summary_lines(
             .collect();
         (
             runs.len(),
-            runs.iter().map(|run| run.length_m).sum::<f64>(),
-            runs.iter().map(|run| run.summed_m2).sum::<f64>(),
+            runs.iter().fold(0.0, |sum, run| sum + run.length_m),
+            runs.iter().fold(0.0, |sum, run| sum + run.summed_m2),
         )
     };
     let (n, m, m2) = totals(&|_| true);
@@ -9979,13 +10015,11 @@ fn summary_lines(
         count(Rule::CorridorException),
     );
     let on_road_all = rail.on_road.len();
-    let on_road_m: f64 = 0.0 + rail.on_road.iter().map(|site| site.metres).sum::<f64>();
-    let open: Vec<_> = rail
-        .on_road
-        .iter()
-        .filter(|site| site.cause.is_none())
-        .collect();
-    let open_m: f64 = 0.0 + open.iter().map(|site| site.metres).sum::<f64>();
+    // folds from 0.0: the sum of an empty f64 iterator is -0.0 and would print as `-0`
+    let on_road_m = rail.on_road.iter().fold(0.0, |sum, site| sum + site.metres);
+    // without the runs that a `corridor_exception` finding carries: the ones the build reports as `rail_piece_on_road`
+    let open: Vec<_> = rail.on_road.iter().filter(|site| !site.carried).collect();
+    let open_m = open.iter().fold(0.0, |sum, site| sum + site.metres);
     vec![
         format!("SUMMARY clearance_after all runs {n} short_m {m:.0} short_m2 {m2:.1}"),
         format!(
