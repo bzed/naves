@@ -2509,17 +2509,31 @@ fn joinable(s: &Stretch) -> bool {
     s.bridge && !s.tunnel && !s.roundabout && s.start != s.end && s.bridge_kind.is_none()
 }
 
-/// `graph` with bridge stretches that follow each other (joined at nodes of exactly two stretches, both
-/// bridges) made one stretch, and for each stretch of the result that is a bridge the ids it was made of.
-///
-/// The joined stretch has the id of the lower of its two outer stretches (so the objects of that way keep
-/// their ids and its edits apply; edits of the other ways are orphaned), the surface of its longest part (the
-/// first among equals), the highest layer and is drivable if any part is; it runs from the lower of its two
-/// outer nodes. A ring of bridges is left as it is.
-fn join_bridges(graph: &RoadGraph) -> (RoadGraph, Vec<(String, Vec<String>)>) {
-    let n = graph.stretches.len();
-    let mut links: Vec<Vec<(usize, i64)>> = vec![Vec::new(); n];
+/// For each stretch of `graph`, the joinable bridges it meets at a node of exactly two stretches, and that node. Only
+/// stretches that end at the node of their crossing are linked.
+fn bridge_links(graph: &RoadGraph) -> Vec<Vec<(usize, i64)>> {
+    let mut links: Vec<Vec<(usize, i64)>> = vec![Vec::new(); graph.stretches.len()];
+    // a crossing whose stretches do not end at its node belongs to another order of the stretches: it joins nothing (two
+    // bridges far apart would become one deck of one height)
+    let ends_at = |k: usize, node: i64| {
+        graph
+            .stretches
+            .get(k)
+            .is_some_and(|s| s.start == node || s.end == node)
+    };
     for c in &graph.crossings {
+        // (a road and a railway that cross are listed without ending there: no join either way)
+        if let &[a, b] = c.stretches.as_slice()
+            && a != b
+            && c.kinds.0 == c.kinds.1
+            && !(ends_at(a, c.node) && ends_at(b, c.node))
+        {
+            tracing::warn!(
+                node = c.node,
+                "a crossing names stretches that do not end at its node; the bridges there are not joined"
+            );
+            continue;
+        }
         if let &[a, b] = c.stretches.as_slice()
             && a != b
             && graph.stretches.get(a).is_some_and(joinable)
@@ -2533,6 +2547,19 @@ fn join_bridges(graph: &RoadGraph) -> (RoadGraph, Vec<(String, Vec<String>)>) {
             }
         }
     }
+    links
+}
+
+/// `graph` with bridge stretches that follow each other (joined at nodes of exactly two stretches, both
+/// bridges) made one stretch, and for each stretch of the result that is a bridge the ids it was made of.
+///
+/// The joined stretch has the id of the lower of its two outer stretches (so the objects of that way keep
+/// their ids and its edits apply; edits of the other ways are orphaned), the surface of its longest part (the
+/// first among equals), the highest layer and is drivable if any part is; it runs from the lower of its two
+/// outer nodes. A ring of bridges is left as it is. Only stretches that end at the node of their crossing are joined.
+fn join_bridges(graph: &RoadGraph) -> (RoadGraph, Vec<(String, Vec<String>)>) {
+    let n = graph.stretches.len();
+    let links = bridge_links(graph);
     let mut used = vec![false; n];
     let mut out: Vec<Stretch> = Vec::new();
     let mut members: Vec<(String, Vec<String>)> = Vec::new();

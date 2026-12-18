@@ -3368,6 +3368,35 @@ fn a_cut_never_joins_two_bridges_that_do_not_meet() {
 }
 
 #[test]
+fn bridges_are_joined_only_where_they_meet() {
+    // a crossing that names two bridges which do not end at its node (a graph whose crossings were not made again after its
+    // stretches changed) joins nothing: the bridges stay apart
+    let mut graph = bed_and_bridges();
+    graph.crossings = vec![Crossing {
+        node: 31,
+        point: (340.0, 300.0),
+        stretches: vec![2, 4],
+        kinds: (LineKind::Road, LineKind::Road),
+    }];
+    let plain = |_: &BridgeSite| Choice {
+        kind: BridgeKind::Fill,
+        length: 0.0,
+        grown: (0.0, 0.0),
+        fallback: Vec::new(),
+        lead_radius: 15.0,
+        slid: 0.0,
+        below: Vec::new(),
+        on_embankment: false,
+    };
+    let (_, fits) = fit_bridges(&graph, &plain, &|_| 0.0);
+    let found: Vec<Vec<String>> = fits.iter().map(|f| f.stretches.clone()).collect();
+    assert_eq!(
+        found,
+        vec![vec!["40:20-21".to_string()], vec!["42:22-23".to_string()]]
+    );
+}
+
+#[test]
 fn a_channel_cap_stays_out_of_the_water() {
     // the same track (way 30) in a river 46 m wide (way 21) instead of a railway's bed: the room the cap keeps is
     // measured from the edge of the channel and not from its centre line, so that the cap does not reach into the water
