@@ -570,6 +570,8 @@ fn the_rule_ids_are_distinct_snake_case_words() {
         Rule::EditOutsideMap,
         Rule::OsmSourceChanged,
         Rule::OsmSourcesChanged,
+        Rule::VegetationModelMissing,
+        Rule::VegetationModelUntagged,
     ];
     assert_eq!(rules, Rule::ALL);
     let mut ids: Vec<&str> = rules.iter().map(|r| r.id()).collect();
@@ -582,6 +584,14 @@ fn the_rule_ids_are_distinct_snake_case_words() {
     assert_eq!(ids.len(), rules.len());
     assert_eq!(Rule::OsmSourceChanged.id(), "osm_source_changed");
     assert_eq!(Rule::OsmSourcesChanged.id(), "osm_sources_changed");
+    assert_eq!(
+        Rule::VegetationModelMissing.id(),
+        "vegetation_model_missing"
+    );
+    assert_eq!(
+        Rule::VegetationModelUntagged.id(),
+        "vegetation_model_untagged"
+    );
     assert_eq!(Rule::RoadNotDrivable.id(), "road_not_drivable");
     assert_eq!(Rule::RoadDuplicateDropped.id(), "road_duplicate_dropped");
     assert_eq!(Rule::BridgeClearance.id(), "bridge_clearance");

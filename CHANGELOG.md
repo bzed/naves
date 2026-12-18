@@ -13,6 +13,9 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- A `vegetation-tags.toml` beside `naves.toml` replaces or adds entries of the shipped tag file that says what each game
+  plant model is (species, size, stand, climate, hedge, fruit, riparian); `vegetation_model_missing` and
+  `vegetation_model_untagged` report tags and game models that do not match.
 - The project file has a `[vegetation]` section with `seed` and `density` for the coming vegetation fills; `naves new`
   writes it.
 - Short loops that leave a road and come back to it are not placed (`road_bypass_dropped`; `road_bypass_kept` names

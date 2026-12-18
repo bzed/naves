@@ -186,11 +186,17 @@ pub enum Rule {
     OsmSourceChanged,
     /// The extracts listed in `[sources] osm` are not the ones the project's copy was imported from (information).
     OsmSourcesChanged,
+    /// A model in the vegetation tag file that the installed game does not have (or whose size cannot be read);
+    /// the entry is left out.
+    VegetationModelMissing,
+    /// A tree, bush or dead-wood model of the installed game that the vegetation tag file does not tag (information);
+    /// it is never chosen.
+    VegetationModelUntagged,
 }
 
 impl Rule {
     /// Every rule, in the order violations are sorted.
-    pub const ALL: [Rule; 60] = [
+    pub const ALL: [Rule; 62] = [
         Rule::RoadNotDrivable,
         Rule::RoadMissesTerrain,
         Rule::PathTooSteep,
@@ -251,13 +257,21 @@ impl Rule {
         Rule::EditOutsideMap,
         Rule::OsmSourceChanged,
         Rule::OsmSourcesChanged,
+        Rule::VegetationModelMissing,
+        Rule::VegetationModelUntagged,
     ];
 
     /// Whether only `naves build` reports the rule (it needs work that the roads views do not do), so that the
     /// GUI findings and the MCP `validation_list` never list it.
     #[must_use]
     pub fn is_build_only(self) -> bool {
-        matches!(self, Rule::OsmSourceChanged | Rule::OsmSourcesChanged)
+        matches!(
+            self,
+            Rule::OsmSourceChanged
+                | Rule::OsmSourcesChanged
+                | Rule::VegetationModelMissing
+                | Rule::VegetationModelUntagged
+        )
     }
 
     /// The stable id of the rule.
@@ -324,6 +338,8 @@ impl Rule {
             Rule::EditOutsideMap => "edit_outside_map",
             Rule::OsmSourceChanged => "osm_source_changed",
             Rule::OsmSourcesChanged => "osm_sources_changed",
+            Rule::VegetationModelMissing => "vegetation_model_missing",
+            Rule::VegetationModelUntagged => "vegetation_model_untagged",
         }
     }
 }

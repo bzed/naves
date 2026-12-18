@@ -1,0 +1,240 @@
+// SPDX-FileCopyrightText: 2026 Bernd Zeimetz <bernd@bzed.de>
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+//! The vegetation tag file: parsing, the project override and the check against the install's catalogue.
+
+use std::fmt::Write as _;
+
+use naves_core::climate::Climate;
+use naves_core::validate::Rule;
+use naves_core::vegetation::tags::{
+    Kind, Leaf, SHIPPED_TAGS, Stand, TagsError, Variant, project_tags, read_tags, usable,
+};
+
+const TWO: &str = r"
+'dz\plants\tree\t_piceaabies_2f.p3d' = { species = 'piceaabies', leaf = 'needleleaved', kind = 'tree', size = 2, stand = 'forest', climate = ['temperate', 'cold'] }
+'dz\plants\bush\b_rosacanina_1s.p3d' = { species = 'rosacanina', leaf = 'broadleaved', kind = 'bush', size = 1, stand = 'solitary', climate = ['temperate'], hedge = true }
+";
+
+#[test]
+fn tags_parse() {
+    let tags = read_tags(TWO).unwrap();
+    assert_eq!(tags.len(), 2);
+    let spruce = &tags[r"dz\plants\tree\t_piceaabies_2f.p3d"];
+    assert_eq!(spruce.species, "piceaabies");
+    assert_eq!(spruce.leaf, Leaf::Needleleaved);
+    assert_eq!(spruce.kind, Kind::Tree);
+    assert_eq!(spruce.size, 2);
+    assert_eq!(spruce.stand, Stand::Forest);
+    assert_eq!(spruce.climate, vec![Climate::Temperate, Climate::Cold]);
+    assert_eq!(spruce.variant, None);
+    assert!(!spruce.hedge && !spruce.fruit && !spruce.riparian);
+    assert!(tags[r"dz\plants\bush\b_rosacanina_1s.p3d"].hedge);
+}
+
+#[test]
+fn keys_are_lower_cased() {
+    let tags = read_tags(
+        "'DZ\\Plants\\Tree\\T_X_2f.p3d' = { species = 'x', leaf = 'broadleaved', kind = 'tree', size = 2, \
+         stand = 'forest', climate = [] }",
+    )
+    .unwrap();
+    assert!(tags.contains_key(r"dz\plants\tree\t_x_2f.p3d"));
+}
+
+#[test]
+fn a_duplicate_model_is_a_parse_error() {
+    let entry = "{ species = 'x', leaf = 'broadleaved', kind = 'tree', size = 2, stand = 'forest', climate = [] }";
+    let text = format!("\n'dz\\a.p3d' = {entry}\n'other' = {entry}\n'DZ\\A.p3d' = {entry}\n");
+    let Err(TagsError::Duplicate {
+        model,
+        first,
+        second,
+    }) = read_tags(&text)
+    else {
+        panic!("a duplicate must be an error");
+    };
+    assert_eq!(model, r"dz\a.p3d");
+    assert_eq!((first, second), (2, 4));
+    let message = read_tags(&text).unwrap_err().to_string();
+    assert!(
+        message.contains("line 2") && message.contains("line 4"),
+        "{message}"
+    );
+}
+
+#[test]
+fn bad_entries_are_errors() {
+    let bad = [
+        // size outside 1..=3
+        "'a' = { species = 'x', leaf = 'broadleaved', kind = 'tree', size = 4, stand = 'forest', climate = [] }",
+        "'a' = { species = 'x', leaf = 'broadleaved', kind = 'tree', size = 0, stand = 'forest', climate = [] }",
+        // unknown field, unknown value, missing field, empty species
+        "'a' = { species = 'x', leaf = 'broadleaved', kind = 'tree', size = 2, stand = 'forest', climate = [], colour = 1 }",
+        "'a' = { species = 'x', leaf = 'leafy', kind = 'tree', size = 2, stand = 'forest', climate = [] }",
+        "'a' = { species = 'x', leaf = 'broadleaved', kind = 'tree', size = 2, climate = [] }",
+        "'a' = { species = '', leaf = 'broadleaved', kind = 'tree', size = 2, stand = 'forest', climate = [] }",
+        // a name that is empty or has a control character
+        "'' = { species = 'x', leaf = 'broadleaved', kind = 'tree', size = 2, stand = 'forest', climate = [] }",
+        "\"a\\u0007\" = { species = 'x', leaf = 'broadleaved', kind = 'tree', size = 2, stand = 'forest', climate = [] }",
+        "not toml at all [",
+    ];
+    for text in bad {
+        assert!(read_tags(text).is_err(), "{text}");
+    }
+}
+
+#[test]
+fn the_limits_hold() {
+    let entry = "{ species = 'x', leaf = 'broadleaved', kind = 'tree', size = 2, stand = 'forest', climate = [] }";
+    let long = format!("'{}' = {entry}", "a".repeat(257));
+    assert!(read_tags(&long).is_err());
+    let fits = format!("'{}' = {entry}", "a".repeat(256));
+    assert!(read_tags(&fits).is_ok());
+    let mut many = String::new();
+    for i in 0..100_001 {
+        writeln!(many, "'m{i}' = {entry}").unwrap();
+    }
+    assert!(matches!(read_tags(&many), Err(TagsError::TooMany { .. })));
+}
+
+#[test]
+fn a_missing_model_is_skipped_and_reported() {
+    let tags = read_tags(TWO).unwrap();
+    let catalog = vec![(r"dz\plants\tree\t_piceaabies_2f.p3d".to_string(), 3.2)];
+    let (usable, violations) = usable(&tags, &catalog);
+    assert_eq!(usable.len(), 1);
+    assert!(usable.contains_key(r"dz\plants\tree\t_piceaabies_2f.p3d"));
+    let missing: Vec<_> = violations
+        .iter()
+        .filter(|v| v.rule == Rule::VegetationModelMissing)
+        .collect();
+    assert_eq!(missing.len(), 1);
+    assert!(
+        missing[0].message.contains("b_rosacanina_1s"),
+        "{}",
+        missing[0].message
+    );
+}
+
+#[test]
+fn a_model_without_a_size_is_not_usable() {
+    let tags = read_tags(TWO).unwrap();
+    let catalog = vec![
+        (r"dz\plants\tree\t_piceaabies_2f.p3d".to_string(), f64::NAN),
+        (r"dz\plants\bush\b_rosacanina_1s.p3d".to_string(), 1.5),
+    ];
+    let (usable, violations) = usable(&tags, &catalog);
+    assert_eq!(usable.len(), 1);
+    assert_eq!(
+        violations
+            .iter()
+            .filter(|v| v.rule == Rule::VegetationModelMissing)
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn an_untagged_model_is_information() {
+    let tags = read_tags(TWO).unwrap();
+    let catalog = vec![
+        (r"dz\plants\tree\t_piceaabies_2f.p3d".to_string(), 3.2),
+        (r"dz\plants\bush\b_rosacanina_1s.p3d".to_string(), 1.5),
+        (r"dz\plants\tree\t_newspecies_2f.p3d".to_string(), 3.0),
+        // ground cover is not a tree and is not tagged
+        (r"dz\plants\clutter\c_grass.p3d".to_string(), 0.5),
+    ];
+    let (usable, violations) = usable(&tags, &catalog);
+    assert_eq!(usable.len(), 2);
+    let untagged: Vec<_> = violations
+        .iter()
+        .filter(|v| v.rule == Rule::VegetationModelUntagged)
+        .collect();
+    assert_eq!(untagged.len(), 1);
+    assert!(untagged[0].message.contains("t_newspecies_2f"));
+    assert_eq!(violations.len(), 1);
+}
+
+#[test]
+fn the_shipped_tag_file_parses() {
+    let tags = read_tags(SHIPPED_TAGS).unwrap();
+    assert!(tags.len() > 300, "{}", tags.len());
+    let spruce = &tags[r"dz\plants\tree\t_piceaabies_2f.p3d"];
+    assert_eq!(
+        (spruce.leaf, spruce.size, spruce.stand, spruce.kind),
+        (Leaf::Needleleaved, 2, Stand::Forest, Kind::Tree)
+    );
+    let beech = &tags[r"dz\plants\tree\t_fagussylvatica_3s.p3d"];
+    assert_eq!(
+        (beech.leaf, beech.size, beech.stand),
+        (Leaf::Broadleaved, 3, Stand::Solitary)
+    );
+    assert_eq!(
+        tags[r"dz\plants\tree\t_piceaabies_3f_trail_r.p3d"].variant,
+        Some(Variant::TrailMarker)
+    );
+    assert_eq!(
+        tags[r"dz\plants_sakhal\winter\t_betulapendula_2f_winter.p3d"].variant,
+        Some(Variant::Winter)
+    );
+    assert_eq!(
+        tags[r"dz\plants_bliss\tree\t_fagussylvatica_2f_summer.p3d"].variant,
+        Some(Variant::Summer)
+    );
+    assert!(tags[r"dz\plants\bush\b_corylusavellana_2s.p3d"].hedge);
+    assert!(tags[r"dz\plants\tree\t_malusdomestica_2s.p3d"].fruit);
+    assert!(tags[r"dz\plants\tree\t_salixalba_2s.p3d"].riparian);
+    assert_eq!(
+        tags[r"dz\plants\tree\d_piceaabies_stump.p3d"].kind,
+        Kind::Stump
+    );
+    assert_eq!(tags[r"dz\plants\tree\t_piceaabies_2d.p3d"].kind, Kind::Dead);
+    // a low `w` model is left out, a base model is never a variant
+    assert!(!tags.contains_key(r"dz\plants\tree\t_betulapendula_2w.p3d"));
+    assert_eq!(tags[r"dz\plants\tree\t_piceaabies_2f.p3d"].variant, None);
+    assert_eq!(
+        tags[r"dz\plants_takistan\tree\t_oleaeuropaea_2s.p3d"].climate,
+        vec![Climate::Dry]
+    );
+    // no model path has anything but the lower-case form
+    assert!(tags.keys().all(|k| *k == k.to_lowercase()));
+}
+
+#[test]
+fn a_project_file_replaces_an_entry() {
+    let dir = tempfile::tempdir().unwrap();
+    // without a file the shipped tags are returned unchanged
+    let shipped = read_tags(SHIPPED_TAGS).unwrap();
+    assert_eq!(project_tags(dir.path()).unwrap(), shipped);
+    std::fs::write(
+        dir.path().join("vegetation-tags.toml"),
+        "'dz\\plants\\tree\\t_piceaabies_2f.p3d' = { species = 'piceaabies', leaf = 'needleleaved', kind = 'tree', \
+         size = 3, stand = 'solitary', climate = ['dry'], hedge = true }\n\
+         'dz\\mymod\\t_mine.p3d' = { species = 'mine', leaf = 'broadleaved', kind = 'tree', size = 1, \
+         stand = 'forest', climate = [] }\n",
+    )
+    .unwrap();
+    let merged = project_tags(dir.path()).unwrap();
+    assert_eq!(merged.len(), shipped.len() + 1);
+    let spruce = &merged[r"dz\plants\tree\t_piceaabies_2f.p3d"];
+    assert_eq!(
+        (spruce.size, spruce.stand, spruce.hedge),
+        (3, Stand::Solitary, true)
+    );
+    assert_eq!(spruce.climate, vec![Climate::Dry]);
+    assert!(merged.contains_key(r"dz\mymod\t_mine.p3d"));
+    // the other entries are as shipped
+    assert_eq!(
+        merged[r"dz\plants\tree\t_piceaabies_2s.p3d"],
+        shipped[r"dz\plants\tree\t_piceaabies_2s.p3d"]
+    );
+}
+
+#[test]
+fn a_broken_project_file_is_an_error_naming_the_file() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("vegetation-tags.toml"), "oops [").unwrap();
+    let message = project_tags(dir.path()).unwrap_err().to_string();
+    assert!(message.contains("vegetation-tags.toml"), "{message}");
+}

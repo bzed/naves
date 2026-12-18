@@ -230,6 +230,37 @@ seed of a map is visible in its file.
 | `seed` | 0 | 0 to 9223372036854775807; every random choice of the fills starts from it, so the same seed and the same inputs give the same trees |
 | `density` | 1.0 | 0 to 4; factor on the density of every fill, 0 plants nothing |
 
+### `vegetation-tags.toml`
+
+Náves knows what each of the game's plant models is (species, leaf type, size class, stand, climate, and whether it
+suits a hedge, an orchard or a river bank) from a tag file shipped with it. A `vegetation-tags.toml` beside
+`naves.toml` replaces entries of that file or adds models, for example the trees of a mod. It is optional.
+
+One line is one model. The key is the model's path in the game, in lower case, with the archive prefix and
+backslashes, as a TOML literal string (single quotes, so the backslashes need no escaping). Names that differ only in
+case are the same model; listing a model twice is an error that names both lines.
+
+```toml
+'dz\plants\tree\t_piceaabies_2f.p3d' = { species = 'piceaabies', leaf = 'needleleaved', kind = 'tree', size = 2, stand = 'forest', climate = ['temperate', 'cold'] }
+'dz\mymod\t_oak.p3d' = { species = 'quercusrobur', leaf = 'broadleaved', kind = 'tree', size = 3, stand = 'solitary', climate = ['temperate'], riparian = true }
+```
+
+| Field | Valid values |
+|---|---|
+| `species` | 1 to 64 characters; the Latin name in lower case |
+| `leaf` | `broadleaved` or `needleleaved` |
+| `kind` | `tree`, `bush`, `dead` (dead tree, fallen wood) or `stump` |
+| `size` | 1, 2 or 3; a size class, not a height |
+| `stand` | `forest` or `solitary` |
+| `climate` | a list of `temperate`, `cold`, `dry` |
+| `variant` | optional: `winter`, `frozen`, `late_fall`, `dark`, `trail_marker`, `summer`, `spring`, `christmas`; a model with a variant is never chosen by default (winter and frozen only in a cold climate) |
+| `hedge`, `fruit`, `riparian` | optional, `false` by default: the model can be a hedge plant, is a fruit tree, belongs along water |
+
+A name longer than 256 characters, a file with more than 100 000 models or a size outside 1 to 3 is an error that
+names the file and the line. Models of the game that the file does not tag are never used (see
+[`vegetation_model_untagged`](troubleshooting.md)); a tagged model that the installed game does not have is skipped
+(`vegetation_model_missing`).
+
 ## `[weather]`
 
 The weather of the map: the temperature limits the base temperature is clamped into, and the real monthly weather of

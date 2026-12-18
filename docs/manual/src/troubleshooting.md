@@ -116,6 +116,17 @@ The map still uses the copy. Run `naves osm import --refresh` to bring a new ext
 what a moved or larger map needs, not a new file), or to rebuild the copy from the list as it is now. Only the build
 reports it, not the GUI or the MCP tools.
 
+**`vegetation_model_missing` (warning)**
+A model in the vegetation tag file (`vegetation-tags.toml` beside `naves.toml`, or the shipped one) is not in the
+game's plant archives of your install, or its size cannot be read. The entry is left out. A DLC that is not
+installed (Sakhal, Bliss, Nasdara) causes this for all its models; install it, or ignore the finding if the map does
+not use that climate. Only the build reports it, not the GUI or the MCP tools.
+
+**`vegetation_model_untagged` (information)**
+The game has a tree, bush or dead-wood model (`t_`, `b_` or `d_` in its file name) that the tag file does not list,
+for example a model of a game update. It is never used. Add a line for it to `vegetation-tags.toml` (see
+[the project file](project-file.md)). Only the build reports it, not the GUI or the MCP tools.
+
 ## Roads
 
 **`.../structures_roads.pbo not found; the road pieces are read from the DayZ Server install`**

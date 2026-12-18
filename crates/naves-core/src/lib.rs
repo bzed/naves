@@ -48,4 +48,5 @@ pub mod smooth;
 pub mod surface;
 pub mod surround;
 pub mod validate;
+pub mod vegetation;
 pub mod weather;
