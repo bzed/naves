@@ -3,7 +3,9 @@
 
 //! The corridor model: what a road, a track and a channel need between them (spec 4).
 
-use naves_core::corridor::{Channel, Extra, Member, Side, WaterClass, room};
+use naves_core::corridor::{
+    Channel, Extra, Member, RAIL_MARGIN_M, ROAD_MARGIN_M, Side, WaterClass, room,
+};
 use naves_core::railclear::RAIL_ROAD_CLEARANCE_M;
 use naves_core::roadnet::NO_NODE;
 use proptest::prelude::*;
@@ -3159,6 +3161,51 @@ fn a_channel_cap_stays_out_of_the_water() {
             "the cap of {} reaches to {distance:.1} m from the channel's centre line, {:.1} m from its edge",
             part.id,
             distance - part_width(part) / 2.0 - river.half_m
+        );
+    }
+}
+
+#[test]
+fn a_double_track_cap_keeps_the_room_of_its_whole_bed() {
+    // a double track's member is 9.5 m wide, so its centre line lies between the two tracks and the 6 m a single track
+    // keeps from its own centre line is not the room: the cap keeps what the corridor's side-by-side rule gives the bed's
+    // edge and the road — the bed's half width, the rail's ditch, the road's verge and the road's half width
+    let bed = Member::rail("double", across(0.0, 400.0, 0.0), NONE, 9.5, 115.0);
+    let graph = RoadGraph {
+        stretches: vec![
+            way_round(80.0),
+            stretch("30:10-11", Family::Mud, through_the_bed(80.0), 10, 11),
+        ],
+        crossings: Vec::new(),
+    };
+    let members = vec![
+        bed.clone(),
+        droppable("30:10-11", through_the_bed(80.0), 10, 11),
+    ];
+    let left = conflicts(&members, &[], None);
+    let (out, dropped, kept) = drop_in_beds(&graph, &members, &left, &cap_len);
+    assert!(kept.is_empty(), "{kept:?}");
+    assert_eq!(dropped.len(), 1, "{dropped:?}");
+    let want = bed.half_m + RAIL_MARGIN_M + ROAD_MARGIN_M + members[1].half_m;
+    assert!(
+        want > RAIL_ROAD_CLEARANCE_M,
+        "the fixture's bed is wider than the 6 m: {want:.2} m"
+    );
+    let parts: Vec<&Stretch> = out
+        .stretches
+        .iter()
+        .filter(|s| s.id.starts_with("30:10-11/part"))
+        .collect();
+    assert_eq!(parts.len(), 2, "{:?}", out.stretches);
+    for (index, part) in parts.iter().enumerate() {
+        let at = cap_end(&part.points, cap_len(part.family), index == 1)
+            .unwrap_or_else(|| panic!("no cap end for {}", part.id));
+        let distance = naves_core::railclear::distance_to(at, &bed.line)
+            .unwrap_or_else(|| panic!("no distance for {}", part.id));
+        assert!(
+            distance >= want - 0.01,
+            "the cap of {} reaches to {distance:.2} m from the track's centre line, not {want:.2} m",
+            part.id
         );
     }
 }

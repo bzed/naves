@@ -15,8 +15,9 @@
 //!
 //! Each cut end is a dead end of the graph and gets an end cap when the roads are placed, and the cap reaches beyond the
 //! line by the length of its family's cap. So the cut is made that far back: the run itself ends where the surface leaves
-//! the bed, and the two parts are shortened until the cap, too, keeps the room of the bed's kind ([`cap_room`]) — so
-//! that a cap that fades out towards the track never touches it and never reaches into a channel.
+//! the bed, and the two parts are shortened until the cap, too, keeps the room the corridor's side-by-side rule gives the
+//! two lines ([`cap_room`]) — so that a cap that fades out towards the track never touches it and never reaches into a
+//! channel.
 //!
 //! Each cut is tested on its own, in a fixed order, against the graph with the cuts before it that stayed: a cut is not
 //! made where it would split the road network ([`crate::netclean::components`] would grow), and that one run is kept and
@@ -25,10 +26,10 @@
 use std::collections::BTreeMap;
 
 use crate::catalog::Family;
-use crate::corridor::{Cause, Dropped, KeptInBed, Kind, Member, Pt, Run, WATER_MARGIN_M};
+use crate::corridor::{Cause, Dropped, KeptInBed, Kind, Member, Pt, Run, room};
 use crate::netclean::{SIDEPATH_MIN_RUN_M, components};
 use crate::rail::{along_line, point_along};
-use crate::railclear::{RAIL_ROAD_CLEARANCE_M, STEP_M, distance_to};
+use crate::railclear::{STEP_M, distance_to};
 use crate::roadnet::{RoadGraph, Stretch, first_free_node, polyline_length, slice_points};
 
 /// Whether the corridor step may cut a stretch out where it lies in a railway's bed (spec 5.5, the maintainer's
@@ -217,21 +218,12 @@ fn close_enough(at: Pt, line: &[Pt], inside: f64) -> bool {
     distance_to(at, line).is_some_and(|distance| distance <= inside)
 }
 
-/// How far from the centre line of `bed` the end cap of a cut road has to reach, in metres: the clearance of the bed's
-/// kind, the half width of the cut road and the length of an end cap of its family.
-///
-/// The two beds are measured differently, because their rules are different:
-///
-/// - a railway: [`RAIL_ROAD_CLEARANCE_M`] from the **centre line** of the track to the edge of the road, so that a cap
-///   reaching the cap's length further in still keeps it (the bed's own half width does not count: the clearance is
-///   measured from the track itself);
-/// - a channel: from the **edge** of the bed — the top of its banks — plus the flat strip of the bank berm,
-///   [`WATER_MARGIN_M`], so that the cap stays out of the water and off the berm.
+/// How far from the centre line of `bed` the end cap of a cut road has to reach, in metres: the room the corridor's
+/// side-by-side rule gives the two lines on level ground ([`room`], the half width of the bed at that point and of the
+/// road, both margins), plus the length of an end cap of the road's family, which reaches that much further towards the
+/// bed.
 fn cap_room(bed: &Member, road: &Member, cap_len: f64) -> f64 {
-    match bed.kind {
-        Kind::Rail => RAIL_ROAD_CLEARANCE_M + road.half_m + cap_len,
-        _ => bed.half_m + WATER_MARGIN_M + road.half_m + cap_len,
-    }
+    room(bed, 0.0, road, 0.0, true, 0.0) + cap_len
 }
 
 /// Where the line has to end so that its end cap, reaching `room` further towards the bed, keeps the room: from `at` out
