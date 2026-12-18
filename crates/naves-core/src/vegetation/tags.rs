@@ -13,7 +13,8 @@
 //! Bliss copies share their stems with the base models, so the stem alone is ambiguous), the value an inline table.
 //! Keys are written as TOML literal strings (single quotes), so the backslashes need no escaping.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::io::Read as _;
 use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
@@ -37,8 +38,8 @@ pub const MAX_NAME_CHARS: usize = 256;
 /// Longest species name, in characters.
 const MAX_SPECIES_CHARS: usize = 64;
 
-/// Largest project tag file that is read.
-const MAX_FILE_BYTES: u64 = 8 << 20;
+/// Largest tag text that is read, shipped or a project's (16 MiB: the entry limit fits into it).
+pub const MAX_FILE_BYTES: u64 = 16 << 20;
 
 /// The leaf type of a plant.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -161,6 +162,12 @@ pub enum TagsError {
         /// The limit.
         limit: usize,
     },
+    /// The text is longer than [`MAX_FILE_BYTES`].
+    #[error("vegetation tags: larger than {limit} bytes")]
+    TooLarge {
+        /// The limit.
+        limit: u64,
+    },
     /// The project's file cannot be used.
     #[error("{}: {source}", path.display())]
     File {
@@ -179,14 +186,55 @@ pub enum TagsError {
     },
 }
 
-/// The 1-based line of byte `offset` in `text`.
-fn line_of(text: &str, offset: usize) -> usize {
-    text.as_bytes()
-        .iter()
-        .take(offset)
-        .filter(|b| **b == b'\n')
-        .count()
-        + 1
+/// The byte offsets of the newlines of `text`, to turn offsets into line numbers in a binary search.
+fn newlines(text: &str) -> Vec<usize> {
+    text.bytes()
+        .enumerate()
+        .filter_map(|(at, b)| (b == b'\n').then_some(at))
+        .collect()
+}
+
+/// The 1-based line of byte `offset`, given the [`newlines`] of the text.
+fn line_of(newlines: &[usize], offset: usize) -> usize {
+    newlines.partition_point(|&nl| nl < offset) + 1
+}
+
+/// The key a line starts with, if it starts with a quoted key (`'literal'` or `"basic"` with `\\` and `\"` only).
+fn quoted_key(line: &str) -> Option<String> {
+    let quote = line.chars().next().filter(|c| matches!(c, '\'' | '"'))?;
+    let mut key = String::new();
+    let mut chars = line.chars().skip(1);
+    while let Some(c) = chars.next() {
+        match c {
+            c if c == quote => return Some(key),
+            '\\' if quote == '"' => match chars.next()? {
+                e @ ('\\' | '"') => key.push(e),
+                _ => return None,
+            },
+            c => key.push(c),
+        }
+    }
+    None
+}
+
+/// Finds a model that two lines list (names differing in case are the same). TOML refuses a key written twice
+/// with a message that names one line only, so the lines are looked at before the parser.
+fn find_duplicate(text: &str) -> Option<TagsError> {
+    let mut seen: BTreeMap<String, usize> = BTreeMap::new();
+    for (at, line) in text.lines().enumerate() {
+        let Some(key) = quoted_key(line) else {
+            continue;
+        };
+        let model = key.to_lowercase();
+        if let Some(first) = seen.insert(model.clone(), at + 1) {
+            return Some(TagsError::Duplicate {
+                model,
+                first,
+                second: at + 1,
+            });
+        }
+    }
+    None
 }
 
 fn invalid(model: &str, line: usize, why: impl Into<String>) -> TagsError {
@@ -204,15 +252,24 @@ fn invalid(model: &str, line: usize, why: impl Into<String>) -> TagsError {
 /// than [`MAX_NAME_CHARS`] or has control characters, a species that is empty or too long, or a size outside 1 to
 /// 3; [`TagsError::Duplicate`] for a model listed twice; [`TagsError::TooMany`] above [`MAX_ENTRIES`] entries.
 pub fn read_tags(text: &str) -> Result<BTreeMap<String, TreeTags>, TagsError> {
+    if u64::try_from(text.len()).map_or(true, |n| n > MAX_FILE_BYTES) {
+        return Err(TagsError::TooLarge {
+            limit: MAX_FILE_BYTES,
+        });
+    }
+    if let Some(duplicate) = find_duplicate(text) {
+        return Err(duplicate);
+    }
     let raw: BTreeMap<Spanned<String>, TreeTags> =
         toml::from_str(text).map_err(|e| TagsError::Parse(e.to_string()))?;
     if raw.len() > MAX_ENTRIES {
         return Err(TagsError::TooMany { limit: MAX_ENTRIES });
     }
+    let newlines = newlines(text);
     let mut lines: BTreeMap<String, usize> = BTreeMap::new();
     let mut by_line: Vec<(usize, String, TreeTags)> = Vec::with_capacity(raw.len());
     for (key, tags) in raw {
-        let line = line_of(text, key.span().start);
+        let line = line_of(&newlines, key.span().start);
         let name = key.into_inner();
         if name.trim().is_empty() || name.chars().any(char::is_control) {
             return Err(invalid(
@@ -268,7 +325,7 @@ pub fn read_tags(text: &str) -> Result<BTreeMap<String, TreeTags>, TagsError> {
 ///
 /// # Errors
 /// [`TagsError::File`] naming the file if its content is not acceptable, [`TagsError::Io`] if it cannot be read or
-/// is larger than 8 MiB; an error of the shipped file (a bug) as [`read_tags`] gives it.
+/// is larger than [`MAX_FILE_BYTES`]; an error of the shipped file (a bug) as [`read_tags`] gives it.
 pub fn project_tags(project_dir: &Path) -> Result<BTreeMap<String, TreeTags>, TagsError> {
     let mut tags = read_tags(SHIPPED_TAGS)?;
     let path = project_dir.join(PROJECT_FILE);
@@ -276,15 +333,16 @@ pub fn project_tags(project_dir: &Path) -> Result<BTreeMap<String, TreeTags>, Ta
         path: path.clone(),
         why,
     };
-    let meta = match std::fs::metadata(&path) {
-        Ok(meta) => meta,
+    let file = match std::fs::File::open(&path) {
+        Ok(file) => file,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(tags),
         Err(e) => return Err(io(e.to_string())),
     };
-    if meta.len() > MAX_FILE_BYTES {
-        return Err(io(format!("larger than {MAX_FILE_BYTES} bytes")));
-    }
-    let text = std::fs::read_to_string(&path).map_err(|e| io(e.to_string()))?;
+    // one byte more than the limit, so that a file over it is seen without reading all of it
+    let mut text = String::new();
+    file.take(MAX_FILE_BYTES + 1)
+        .read_to_string(&mut text)
+        .map_err(|e| io(e.to_string()))?;
     let own = read_tags(&text).map_err(|e| TagsError::File {
         path: path.clone(),
         source: Box::new(e),
@@ -293,20 +351,58 @@ pub fn project_tags(project_dir: &Path) -> Result<BTreeMap<String, TreeTags>, Ta
     Ok(tags)
 }
 
-/// Whether the file stem of `path` names a tree, a bush or dead wood (`t_`, `b_`, `d_`); ground cover (`c_`),
-/// plants (`p_`) and the like are not tagged.
+/// The part of a model path before its file name.
+fn folder_and_stem(path: &str) -> (&str, &str) {
+    let (folder, file) = path.rsplit_once(['\\', '/']).unwrap_or(("", path));
+    (folder, file.strip_suffix(".p3d").unwrap_or(file))
+}
+
+/// Whether the game's plant model `path` is one the tag file leaves out on purpose: a low `w` model (`_2w`), a
+/// model without a species (`naked`, `town`), a `_test` or `_swamp` model, a copy of a felled tree
+/// (`cutted_cut`, `cutted_stump`). They are never chosen and not reported as untagged. The list is in the header of
+/// the shipped file as well.
+#[must_use]
+pub fn is_left_out(path: &str) -> bool {
+    let (folder, stem) = folder_and_stem(path);
+    let stem = stem.to_lowercase();
+    let folder = folder.to_lowercase();
+    let low = stem.split('_').any(|part| {
+        let mut chars = part.chars();
+        chars.next().is_some_and(|c| c.is_ascii_digit())
+            && chars.next() == Some('w')
+            && chars.next().is_none()
+    });
+    low || folder.split(['\\', '/']).any(|f| f.starts_with("cutted_"))
+        || ["naked", "town", "test", "swamp"]
+            .iter()
+            .any(|word| stem.split('_').skip(1).any(|part| part == *word))
+}
+
+/// Whether the file stem of `path` names a tree, a bush or dead wood (`t_`, `b_`, `d_`) that is not left out; ground
+/// cover (`c_`), plants (`p_`) and the like are not tagged.
 fn is_tree_like(path: &str) -> bool {
-    let stem = path.rsplit(['\\', '/']).next().unwrap_or(path);
-    ["t_", "b_", "d_"].iter().any(|p| stem.starts_with(p))
+    let (_, stem) = folder_and_stem(path);
+    ["t_", "b_", "d_"].iter().any(|p| stem.starts_with(p)) && !is_left_out(path)
+}
+
+/// The archive prefix of a model path: its first two components (`dz\plants_bliss`).
+fn archive_of(path: &str) -> &str {
+    let mut parts = path.match_indices(['\\', '/']).map(|(at, _)| at);
+    match (parts.next(), parts.next()) {
+        (Some(_), Some(end)) => path.get(..end).unwrap_or(path),
+        _ => path,
+    }
 }
 
 /// The tags whose model the installed game has, with what is wrong with the rest.
 ///
 /// `catalog` has the model path and the crown radius (map metres) of every plant model of the install. A tagged
-/// model that is not in the catalogue, or whose crown radius is not a finite positive number, is left out and
-/// reported as [`Rule::VegetationModelMissing`]. A tree, bush or dead-wood model of the catalogue (a stem that
-/// starts with `t_`, `b_` or `d_`) without a tag is reported as [`Rule::VegetationModelUntagged`] (information);
-/// it is never chosen. Paths are compared in lower case.
+/// model of an archive that has no model in the catalogue at all (a DLC that is not installed) is left out and
+/// reported once for the archive as [`Rule::VegetationModelMissing`], with the number of models. A tagged model
+/// that is not in the catalogue although its archive is, or whose crown radius is not a finite positive number, is
+/// left out and reported by itself. A tree, bush or dead-wood model of the catalogue (a stem that starts with `t_`,
+/// `b_` or `d_`, see [`is_left_out`]) without a tag is reported as [`Rule::VegetationModelUntagged`]
+/// (information); it is never chosen. Paths are compared in lower case.
 #[must_use]
 pub fn usable(
     tags: &BTreeMap<String, TreeTags>,
@@ -317,8 +413,10 @@ pub fn usable(
         let sized = radius.is_finite() && *radius > 0.0;
         *present.entry(path.to_lowercase()).or_insert(false) |= sized;
     }
+    let archives: BTreeSet<&str> = present.keys().map(|p| archive_of(p)).collect();
     let mut out = BTreeMap::new();
     let mut violations = Vec::new();
+    let mut absent: BTreeMap<&str, usize> = BTreeMap::new();
     for (model, tag) in tags {
         match present.get(model) {
             Some(true) => {
@@ -331,6 +429,9 @@ pub fn usable(
                     "The tagged vegetation model {model} has no usable size in the game's files; it is not used"
                 ),
             }),
+            None if !archives.contains(archive_of(model)) => {
+                *absent.entry(archive_of(model)).or_insert(0) += 1;
+            }
             None => violations.push(Violation {
                 rule: Rule::VegetationModelMissing,
                 at: (0.0, 0.0),
@@ -339,6 +440,16 @@ pub fn usable(
                 ),
             }),
         }
+    }
+    for (archive, count) in absent {
+        violations.push(Violation {
+            rule: Rule::VegetationModelMissing,
+            at: (0.0, 0.0),
+            message: format!(
+                "The game's files have no plant models under {archive} (an archive or DLC that is not installed); \
+                 its {count} tagged models are not used"
+            ),
+        });
     }
     for path in present.keys() {
         if is_tree_like(path) && !tags.contains_key(path) {

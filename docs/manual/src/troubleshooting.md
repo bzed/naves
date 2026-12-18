@@ -118,13 +118,14 @@ reports it, not the GUI or the MCP tools.
 
 **`vegetation_model_missing` (warning)**
 A model in the vegetation tag file (`vegetation-tags.toml` beside `naves.toml`, or the shipped one) is not in the
-game's plant archives of your install, or its size cannot be read. The entry is left out. A DLC that is not
-installed (Sakhal, Bliss, Nasdara) causes this for all its models; install it, or ignore the finding if the map does
-not use that climate. Only the build reports it, not the GUI or the MCP tools.
+game's plant archives of your install, or its size cannot be read. The entry is left out. For an archive that is
+not installed at all (the Sakhal, Bliss or Nasdara DLC) there is one finding for the whole archive, with the number of
+models; ignore it if the map does not use that climate. Only the build reports it, not the GUI or the MCP tools.
 
 **`vegetation_model_untagged` (information)**
 The game has a tree, bush or dead-wood model (`t_`, `b_` or `d_` in its file name) that the tag file does not list,
-for example a model of a game update. It is never used. Add a line for it to `vegetation-tags.toml` (see
+for example a model of a game update. It is never used. A few models are left out on purpose and not reported
+(low `w` models, models without a species, test and cut-tree models). Add a line for it to `vegetation-tags.toml` (see
 [the project file](project-file.md)). Only the build reports it, not the GUI or the MCP tools.
 
 ## Roads

@@ -24,7 +24,8 @@
 #   fruit      a fruit tree (apple, pear, plum, walnut)
 #   riparian   a tree or reed that belongs along water (willow, poplar, reed)
 #
-# Left out on purpose (an untagged model is reported as `vegetation_model_untagged` and never chosen):
+# Left out on purpose (never chosen, and not reported as untagged; the list is `is_left_out` in
+# crates/naves-core/src/vegetation/tags.rs, keep the two in step):
 #   - `w` models (t_BetulaPendula_2w and others): low models, not full trees;
 #   - t_naked_*, b_naked_*, t_town_*: no species, unknown purpose;
 #   - the `_test` and `_swamp` models, and the `cutted_cut` and `cutted_stump` copies of a felled tree;

@@ -8,7 +8,8 @@ use std::fmt::Write as _;
 use naves_core::climate::Climate;
 use naves_core::validate::Rule;
 use naves_core::vegetation::tags::{
-    Kind, Leaf, SHIPPED_TAGS, Stand, TagsError, Variant, project_tags, read_tags, usable,
+    Kind, Leaf, MAX_FILE_BYTES, SHIPPED_TAGS, Stand, TagsError, Variant, project_tags, read_tags,
+    usable,
 };
 
 const TWO: &str = r"
@@ -237,4 +238,88 @@ fn a_broken_project_file_is_an_error_naming_the_file() {
     std::fs::write(dir.path().join("vegetation-tags.toml"), "oops [").unwrap();
     let message = project_tags(dir.path()).unwrap_err().to_string();
     assert!(message.contains("vegetation-tags.toml"), "{message}");
+}
+
+const ENTRY: &str = "{ species = 'x', leaf = 'broadleaved', kind = 'tree', size = 2, stand = 'forest', climate = [] }";
+
+#[test]
+fn an_exact_duplicate_names_both_lines() {
+    let text = format!("\n'dz\\a.p3d' = {ENTRY}\n\n'dz\\a.p3d' = {ENTRY}\n");
+    let error = read_tags(&text).unwrap_err();
+    assert!(
+        matches!(
+            error,
+            TagsError::Duplicate {
+                first: 2,
+                second: 4,
+                ..
+            }
+        ),
+        "{error:?}"
+    );
+}
+
+#[test]
+fn a_large_file_is_read_quickly() {
+    let mut text = String::new();
+    for i in 0..60_000 {
+        writeln!(text, "'m{i}' = {ENTRY}").unwrap();
+    }
+    assert_eq!(read_tags(&text).unwrap().len(), 60_000);
+}
+
+#[test]
+fn a_file_over_the_byte_limit_is_refused() {
+    let text = " ".repeat(usize::try_from(MAX_FILE_BYTES).unwrap() + 1);
+    assert!(matches!(read_tags(&text), Err(TagsError::TooLarge { .. })));
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("vegetation-tags.toml"), &text).unwrap();
+    assert!(project_tags(dir.path()).is_err());
+}
+
+#[test]
+fn models_left_out_on_purpose_are_not_reported() {
+    let tags = read_tags("").unwrap();
+    let left_out = [
+        r"dz\plants\tree\t_betulapendula_2w.p3d",
+        r"dz\plants_sakhal\winter\t_betulapendulae_2w_winter.p3d",
+        r"dz\plants\tree\t_naked_1s.p3d",
+        r"dz\plants\bush\b_naked_2s.p3d",
+        r"dz\plants\tree\t_town_1sb.p3d",
+        r"dz\plants\tree\t_fagussylvatica_3fb_test.p3d",
+        r"dz\plants\tree\t_salixalba_2sb_swamp.p3d",
+        r"dz\plants\tree\cutted_cut\t_fagussylvatica_2f_cut.p3d",
+        r"dz\plants\tree\cutted_stump\t_fagussylvatica_2f_stump.p3d",
+    ];
+    let catalog: Vec<(String, f64)> = left_out.iter().map(|p| ((*p).to_string(), 2.0)).collect();
+    let (_, violations) = usable(&tags, &catalog);
+    assert!(violations.is_empty(), "{violations:?}");
+    // a `w` inside a longer word is not a low model
+    let (_, violations) = usable(&tags, &[(r"dz\plants\tree\t_x_2west.p3d".to_string(), 2.0)]);
+    assert_eq!(violations.len(), 1);
+}
+
+#[test]
+fn the_models_of_a_missing_archive_are_one_finding() {
+    let tags = read_tags(SHIPPED_TAGS).unwrap();
+    // only the base archive is installed, with one of its models
+    let catalog = vec![(r"dz\plants\tree\t_piceaabies_2f.p3d".to_string(), 3.2)];
+    let (_, violations) = usable(&tags, &catalog);
+    let missing: Vec<&str> = violations
+        .iter()
+        .filter(|v| v.rule == Rule::VegetationModelMissing)
+        .map(|v| v.message.as_str())
+        .collect();
+    for prefix in [
+        r"dz\plants_bliss",
+        r"dz\plants_sakhal",
+        r"dz\plants_takistan",
+    ] {
+        let found: Vec<_> = missing.iter().filter(|m| m.contains(prefix)).collect();
+        assert_eq!(found.len(), 1, "{prefix}: {found:?}");
+        assert!(found[0].contains("models"), "{}", found[0]);
+    }
+    // the base archive is there: its other models are reported one by one
+    assert!(missing.iter().any(|m| m.contains("t_piceaabies_3f.p3d")));
+    assert!(missing.len() < 400);
 }
