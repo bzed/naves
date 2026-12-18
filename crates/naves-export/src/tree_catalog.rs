@@ -19,11 +19,13 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::catalog_read::{CatalogReadError, Need, Stamp, find_ci, io, read_archive, stamp};
+use crate::catalog_read::{
+    CatalogReadError, Need, archive_stamp, cached, find_ci, read_archive, write_cache,
+};
 use crate::tools::Tools;
 
 /// Bumped when the cached shape changes or the reader reads other models.
-const CACHE_FORMAT: u32 = 1;
+const CACHE_FORMAT: u32 = 2;
 
 /// One plant model of the game.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -94,109 +96,77 @@ pub fn plant_archive(server: &Path, pbo: &str) -> Option<PathBuf> {
         .and_then(|a| find_ci(server, a.path))
 }
 
-#[derive(Serialize, Deserialize)]
-struct CacheFile {
-    format: u32,
-    /// Per archive (its path as `ARCHIVES` names it), its stamp, `None` if it is absent.
-    stamps: Vec<(String, Option<Stamp>)>,
-    models: Vec<TreeModel>,
+/// The plant models of the installed game and what went wrong reading them.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TreeCatalog {
+    /// The models, sorted by path.
+    pub models: Vec<TreeModel>,
+    /// An archive or a model that could not be read; kept in the cache, so a cached call returns them too.
+    pub warnings: Vec<String>,
 }
 
 /// The plant models of the installed game, sorted by path.
 ///
 /// The result is cached in `cache_dir` and rebuilt when one of the archives appears, goes or changes its size or
-/// modification time (a game update). An archive of a DLC that is not installed is no error, an archive that
-/// cannot be read and a model that cannot be read are warnings in the log.
+/// modification time (a game update). An archive of a DLC that is not installed is no error; an archive or a
+/// model that cannot be read is a warning in [`TreeCatalog::warnings`], also on a cached call.
 ///
 /// # Errors
 /// [`CatalogReadError::MissingPbo`] naming `addons/plants.pbo` if the base archive is not in the install,
 /// [`CatalogReadError::Io`] or [`CatalogReadError::Dayzmake`] if it cannot be read, [`CatalogReadError::Cache`] or
 /// [`CatalogReadError::Io`] if the cache cannot be written.
-pub fn tree_catalog(tools: &Tools, cache_dir: &Path) -> Result<Vec<TreeModel>, CatalogReadError> {
+pub fn tree_catalog(tools: &Tools, cache_dir: &Path) -> Result<TreeCatalog, CatalogReadError> {
     let mut found = Vec::new();
     let mut stamps = Vec::new();
+    let mut warnings = Vec::new();
     for archive in &ARCHIVES {
         let label = archive.path.join("/");
         let file = find_ci(&tools.dayz_server, archive.path);
         if file.is_none() && archive.required {
             return Err(CatalogReadError::MissingPbo(tools.dayz_server.join(&label)));
         }
-        let stamped = match file.as_deref().map(stamp).transpose() {
-            Ok(stamped) => stamped,
-            Err(e) if !archive.required => {
-                tracing::warn!("{label} cannot be read, the plants it holds are not used: {e}");
-                stamps.push((label, None));
-                continue;
-            }
-            Err(e) => return Err(e),
-        };
+        let (file, stamped, warning) = archive_stamp(file, archive.required, &label, "the plants")?;
+        warnings.extend(warning);
         stamps.push((label.clone(), stamped));
         found.push((archive, label, file));
     }
     let cache_file = cache_dir.join("catalog").join("trees.json");
-    if let Some(models) = cached(&cache_file, &stamps) {
-        return Ok(models);
+    if let Some(catalog) = cached(&cache_file, CACHE_FORMAT, &stamps) {
+        return Ok(catalog);
     }
-    let mut result = Vec::new();
+    let mut models_out = Vec::new();
     for (archive, label, file) in found {
         let Some(pbo) = file else {
-            tracing::info!("{label} is not in the DayZ Server install");
             continue;
         };
         let mut models = BTreeMap::new();
-        let mut warnings = Vec::new();
         match read_archive(&pbo, every_model, &mut models, &mut warnings) {
             Err(e) if !archive.required => {
-                tracing::warn!("{label} cannot be read, the plants it holds are not used: {e}");
+                warnings.push(format!(
+                    "{label} cannot be read: the plants it holds are not used: {e}"
+                ));
                 continue;
             }
             other => other?,
         }
-        for warning in warnings {
-            tracing::warn!("{warning}");
-        }
         let name = pbo
             .file_name()
             .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
-        result.extend(models.into_iter().map(|(path, m)| TreeModel {
+        models_out.extend(models.into_iter().map(|(path, m)| TreeModel {
             path,
             bbox_min: m.bbox_min,
             bbox_max: m.bbox_max,
             pbo: name.clone(),
         }));
     }
-    result.sort_by(|a, b| a.path.cmp(&b.path).then_with(|| a.pbo.cmp(&b.pbo)));
-    write_cache(&cache_file, &stamps, &result)?;
-    Ok(result)
-}
-
-/// The cached models if they were made from these very archives; a missing, unreadable or outdated cache is
-/// not an error, the game files are the source of truth.
-fn cached(file: &Path, stamps: &[(String, Option<Stamp>)]) -> Option<Vec<TreeModel>> {
-    let text = std::fs::read_to_string(file).ok()?;
-    let cache: CacheFile = serde_json::from_str(&text).ok()?;
-    (cache.format == CACHE_FORMAT && cache.stamps == stamps).then_some(cache.models)
-}
-
-fn write_cache(
-    file: &Path,
-    stamps: &[(String, Option<Stamp>)],
-    models: &[TreeModel],
-) -> Result<(), CatalogReadError> {
-    let dir = file.parent().unwrap_or(Path::new("."));
-    std::fs::create_dir_all(dir).map_err(io(dir))?;
-    let text = serde_json::to_string(&CacheFile {
-        format: CACHE_FORMAT,
-        stamps: stamps.to_vec(),
-        models: models.to_vec(),
-    })
-    .map_err(|source| CatalogReadError::Cache {
-        path: file.to_path_buf(),
-        source,
-    })?;
-    // temp file in the same folder, then rename: a reader never sees half a file
-    let tmp = tempfile::NamedTempFile::new_in(dir).map_err(io(dir))?;
-    std::fs::write(tmp.path(), text).map_err(io(tmp.path()))?;
-    tmp.persist(file).map_err(|e| io(file)(e.error))?;
-    Ok(())
+    models_out.sort_by(|a, b| a.path.cmp(&b.path).then_with(|| a.pbo.cmp(&b.pbo)));
+    for warning in &warnings {
+        tracing::warn!("{warning}");
+    }
+    let catalog = TreeCatalog {
+        models: models_out,
+        warnings,
+    };
+    write_cache(&cache_file, CACHE_FORMAT, &stamps, &catalog)?;
+    Ok(catalog)
 }

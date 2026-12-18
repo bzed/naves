@@ -19,6 +19,7 @@ use dayzmake_core::pbo::{PBO, TolerantRead, UnpackOptions, unpack};
 use dayzmake_core::warning::Warnings;
 use naves_core::catalog::{CatalogError, PieceCatalog, is_catalog_model};
 use naves_formats::odol::{OdolError, OdolModel, read_odol};
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use crate::tools::Tools;
@@ -203,12 +204,13 @@ pub(crate) struct Stamp {
     modified_nanos: u32,
 }
 
+/// A catalog cached with the stamps of the archives it was read from.
 #[derive(Serialize, Deserialize)]
-struct CacheFile {
+struct CacheFile<T> {
     format: u32,
-    /// Per archive (its path in the install as `ARCHIVES` names it), its stamp, `None` if it is absent.
+    /// Per archive (its path in the install as the catalog names it), its stamp, `None` if it is absent.
     stamps: Vec<(String, Option<Stamp>)>,
-    catalog: PieceCatalog,
+    catalog: T,
 }
 
 pub(crate) fn stamp(pbo: &Path) -> Result<Stamp, CatalogReadError> {
@@ -229,14 +231,15 @@ pub(crate) fn stamp(pbo: &Path) -> Result<Stamp, CatalogReadError> {
 type Found = (Option<PathBuf>, Option<Stamp>, Option<String>);
 
 /// The archive `file` (if it was found) with its stamp. An optional archive whose size and time cannot be read
-/// is treated as absent, with a warning that starts with its `label`.
+/// is treated as absent, with a warning that starts with its `label` and says that `unused` is not used.
 ///
 /// # Errors
 /// [`CatalogReadError::Io`] if a `required` archive cannot be stated.
-fn archive_stamp(
+pub(crate) fn archive_stamp(
     file: Option<PathBuf>,
     required: bool,
     label: &str,
+    unused: &str,
 ) -> Result<Found, CatalogReadError> {
     match file.as_deref().map(stamp).transpose() {
         Ok(stamped) => Ok((file, stamped, None)),
@@ -244,7 +247,7 @@ fn archive_stamp(
             None,
             None,
             Some(format!(
-                "{label} cannot be read: the bridge parts it holds are not used: {e}"
+                "{label} cannot be read: {unused} it holds are not used: {e}"
             )),
         )),
         Err(e) => Err(e),
@@ -273,13 +276,14 @@ pub fn road_catalog(tools: &Tools, cache_dir: &Path) -> Result<PieceCatalog, Cat
                 tools.dayz_server.join(archive.path.join("/")),
             ));
         }
-        let (file, stamped, warning) = archive_stamp(file, archive.required, &label)?;
+        let (file, stamped, warning) =
+            archive_stamp(file, archive.required, &label, "the bridge parts")?;
         early.extend(warning);
         stamps.push((label.clone(), stamped));
         found.push((archive, label, file));
     }
     let cache_file = cache_dir.join("catalog").join("roads.json");
-    if let Some(mut catalog) = cached(&cache_file, &stamps) {
+    if let Some(mut catalog) = cached::<PieceCatalog>(&cache_file, CACHE_FORMAT, &stamps) {
         for warning in early {
             catalog.warn(warning);
         }
@@ -307,29 +311,35 @@ pub fn road_catalog(tools: &Tools, cache_dir: &Path) -> Result<PieceCatalog, Cat
     for warning in warnings {
         catalog.warn(warning);
     }
-    write_cache(&cache_file, &stamps, &catalog)?;
+    write_cache(&cache_file, CACHE_FORMAT, &stamps, &catalog)?;
     Ok(catalog)
 }
 
 /// The cached catalog if it was made from these very archives. A missing, unreadable or outdated cache is
 /// not an error: the catalog is rebuilt from the game files, which are the source of truth.
-fn cached(file: &Path, stamps: &[(String, Option<Stamp>)]) -> Option<PieceCatalog> {
+pub(crate) fn cached<T: DeserializeOwned>(
+    file: &Path,
+    format: u32,
+    stamps: &[(String, Option<Stamp>)],
+) -> Option<T> {
     let text = std::fs::read_to_string(file).ok()?;
-    let cache: CacheFile = serde_json::from_str(&text).ok()?;
-    (cache.format == CACHE_FORMAT && cache.stamps == stamps).then_some(cache.catalog)
+    let cache: CacheFile<T> = serde_json::from_str(&text).ok()?;
+    (cache.format == format && cache.stamps == stamps).then_some(cache.catalog)
 }
 
-fn write_cache(
+/// Writes `catalog` and the `stamps` it was made from to `file` (atomically).
+pub(crate) fn write_cache<T: Serialize>(
     file: &Path,
+    format: u32,
     stamps: &[(String, Option<Stamp>)],
-    catalog: &PieceCatalog,
+    catalog: &T,
 ) -> Result<(), CatalogReadError> {
     let dir = file.parent().unwrap_or(Path::new("."));
     std::fs::create_dir_all(dir).map_err(io(dir))?;
     let text = serde_json::to_string(&CacheFile {
-        format: CACHE_FORMAT,
+        format,
         stamps: stamps.to_vec(),
-        catalog: catalog.clone(),
+        catalog,
     })
     .map_err(|source| CatalogReadError::Cache {
         path: file.to_path_buf(),
@@ -563,7 +573,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let gone = dir.path().join("structures_sakhal.pbo");
         let label = "sakhal/addons/structures_sakhal.pbo";
-        let (file, stamped, warning) = archive_stamp(Some(gone.clone()), false, label).unwrap();
+        let (file, stamped, warning) =
+            archive_stamp(Some(gone.clone()), false, label, "the parts").unwrap();
         assert_eq!((file, stamped), (None, None));
         let warning = warning.unwrap();
         assert!(
@@ -571,16 +582,17 @@ mod tests {
             "{warning}"
         );
         // the road archive is needed: the same is an error
-        assert!(archive_stamp(Some(gone), true, label).is_err());
+        assert!(archive_stamp(Some(gone), true, label, "the parts").is_err());
         // an archive that is there is stamped, one that is not is no stamp, both without a warning
         let there = dir.path().join("there.pbo");
         std::fs::write(&there, b"pbo").unwrap();
-        let (file, stamped, warning) = archive_stamp(Some(there.clone()), false, label).unwrap();
+        let (file, stamped, warning) =
+            archive_stamp(Some(there.clone()), false, label, "the parts").unwrap();
         assert_eq!(file, Some(there));
         assert_eq!(stamped.map(|s| s.size), Some(3));
         assert_eq!(warning, None);
         assert_eq!(
-            archive_stamp(None, false, label).unwrap(),
+            archive_stamp(None, false, label, "the parts").unwrap(),
             (None, None, None)
         );
     }

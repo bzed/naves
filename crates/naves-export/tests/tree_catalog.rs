@@ -15,7 +15,7 @@ use dayzmake_core::pbo::{PBO, PackOptions};
 use dayzmake_core::warning::Warnings;
 use naves_export::catalog_read::CatalogReadError;
 use naves_export::testing::FakeEnv;
-use naves_export::tree_catalog::{TreeModel, plant_archive, tree_catalog};
+use naves_export::tree_catalog::{TreeCatalog, TreeModel, plant_archive, tree_catalog};
 use naves_formats::odol::synthetic::model_bytes;
 
 /// A synthetic model whose bounding box is `min` to `max` (the header holds it after the LOD table).
@@ -118,7 +118,7 @@ fn paths(models: &[TreeModel]) -> Vec<&str> {
 #[test]
 fn tree_catalog_reads_plant_pbos_in_every_addons_folder() {
     let f = fixture();
-    let models = tree_catalog(&f.env.tools(), &f.cache).unwrap();
+    let models = tree_catalog(&f.env.tools(), &f.cache).unwrap().models;
     assert_eq!(
         paths(&models),
         [
@@ -166,7 +166,7 @@ fn the_archive_of_a_model_is_found_again() {
 fn the_catalog_is_cached_by_stamps() {
     let f = fixture();
     let tools = f.env.tools();
-    let first = tree_catalog(&tools, &f.cache).unwrap();
+    let first: TreeCatalog = tree_catalog(&tools, &f.cache).unwrap();
     // unreadable now but looking the same: the second call must not read them
     for pbo in [
         "addons/plants.pbo",
@@ -185,13 +185,14 @@ fn the_catalog_is_cached_by_stamps() {
             .unwrap();
     }
     assert_eq!(tree_catalog(&tools, &f.cache).unwrap(), first);
+    assert_eq!(first.warnings, Vec::<String>::new());
 }
 
 #[test]
 fn a_changed_archive_rebuilds_the_cache() {
     let f = fixture();
     let tools = f.env.tools();
-    assert_eq!(tree_catalog(&tools, &f.cache).unwrap().len(), 5);
+    assert_eq!(tree_catalog(&tools, &f.cache).unwrap().models.len(), 5);
     pack(
         &f.env.server,
         "nasdara/addons/plants_nasdara.pbo",
@@ -199,7 +200,7 @@ fn a_changed_archive_rebuilds_the_cache() {
         &[("Tree/t_Other.p3d", model([-1.0; 3], [1.0; 3]))],
     );
     std::fs::remove_file(f.env.server.join("addons/plants_bliss.pbo")).unwrap();
-    let models = tree_catalog(&tools, &f.cache).unwrap();
+    let models = tree_catalog(&tools, &f.cache).unwrap().models;
     assert_eq!(
         paths(&models),
         [
@@ -223,10 +224,19 @@ fn an_unreadable_model_is_a_warning_not_an_error() {
             ("tree/t_Broken.p3d", b"not a model".to_vec()),
         ],
     );
-    let models = tree_catalog(&f.env.tools(), &f.cache).unwrap();
-    let all = paths(&models);
+    let tools = f.env.tools();
+    let first = tree_catalog(&tools, &f.cache).unwrap();
+    let all = paths(&first.models);
     assert!(all.contains(&"dz\\plants\\tree\\t_good.p3d"), "{all:?}");
     assert!(!all.iter().any(|p| p.contains("broken")), "{all:?}");
+    assert!(
+        first.warnings.iter().any(|w| w.contains("t_broken.p3d")),
+        "{:?}",
+        first.warnings
+    );
+    // the warning survives the cache
+    let again = tree_catalog(&tools, &f.cache).unwrap();
+    assert_eq!(again, first);
 }
 
 #[test]
@@ -234,10 +244,34 @@ fn a_missing_dlc_folder_is_not_an_error() {
     let f = fixture();
     std::fs::remove_dir_all(f.env.server.join("sakhal/addons")).unwrap();
     std::fs::remove_dir_all(f.env.server.join("nasdara")).unwrap();
-    let models = tree_catalog(&f.env.tools(), &f.cache).unwrap();
+    let models = tree_catalog(&f.env.tools(), &f.cache).unwrap().models;
     assert_eq!(models.len(), 3, "{:?}", paths(&models));
     // the base archive is needed
     std::fs::remove_file(f.env.server.join("addons/plants.pbo")).unwrap();
     let e = tree_catalog(&f.env.tools(), &f.cache).unwrap_err();
     assert!(matches!(e, CatalogReadError::MissingPbo(_)), "{e}");
+}
+
+/// Reads the real install: `DAYZ_SERVER`, else the Steam folders under `$HOME` (what the program does).
+#[test]
+#[ignore = "needs DayZ Server"]
+fn the_real_install_has_plants_in_every_archive_present() {
+    let tools = naves_export::tools::Tools::locate().unwrap();
+    let cache = tempfile::tempdir().unwrap();
+    let catalog = tree_catalog(&tools, cache.path()).unwrap();
+    assert_ne!(catalog.models, Vec::<TreeModel>::new());
+    for pbo in [
+        "plants.pbo",
+        "plants_bliss.pbo",
+        "plants_sakhal.pbo",
+        "plants_nasdara.pbo",
+    ] {
+        if plant_archive(&tools.dayz_server, pbo).is_some() {
+            assert!(
+                catalog.models.iter().any(|m| m.pbo == pbo),
+                "no model from {pbo}: {:?}",
+                catalog.warnings
+            );
+        }
+    }
 }
