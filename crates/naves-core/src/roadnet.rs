@@ -1178,8 +1178,11 @@ pub fn stretch_ways(id: &str) -> Vec<i64> {
 /// A node's position and the stretches that end there.
 type NodeEntry = (Option<(f64, f64)>, BTreeSet<usize>);
 
-/// The crossings of `stretches`.
-pub(crate) fn crossings_of(stretches: &[Stretch]) -> Vec<Crossing> {
+/// The crossings of `stretches`: every node where two or more stretches of one kind of line end, with the indices of
+/// those stretches into `stretches` and the place of the node as the first of them gives it. A graph whose stretches
+/// change (their order, their number or the place of a node) gets its crossings from this again.
+#[must_use]
+pub fn crossings_of(stretches: &[Stretch]) -> Vec<Crossing> {
     crossings(stretches)
 }
 

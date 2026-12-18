@@ -3397,6 +3397,51 @@ fn bridges_are_joined_only_where_they_meet() {
 }
 
 #[test]
+fn bridges_that_meet_are_joined_whatever_crossings_the_graph_lists() {
+    // two bridges that follow each other at node 21 are one bridge, also when the graph's crossings do not list that node
+    // (a graph whose crossings were not made again after its stretches changed): the join reads the stretches' own ends
+    let mut first = stretch(
+        "40:20-21",
+        Family::Asf3,
+        vec![(500.0, 500.0), (520.0, 500.0)],
+        20,
+        21,
+    );
+    first.bridge = true;
+    let mut second = stretch(
+        "41:21-22",
+        Family::Asf3,
+        vec![(520.0, 500.0), (535.0, 500.0)],
+        21,
+        22,
+    );
+    second.bridge = true;
+    let graph = RoadGraph {
+        stretches: vec![first, second],
+        crossings: Vec::new(),
+    };
+    let plain = |_: &BridgeSite| Choice {
+        kind: BridgeKind::Fill,
+        length: 0.0,
+        grown: (0.0, 0.0),
+        fallback: Vec::new(),
+        lead_radius: 15.0,
+        slid: 0.0,
+        below: Vec::new(),
+        on_embankment: false,
+    };
+    let (_, fits) = fit_bridges(&graph, &plain, &|_| 0.0);
+    let found: Vec<(Vec<String>, f64)> = fits
+        .iter()
+        .map(|f| (f.stretches.clone(), (f.length * 10.0).round() / 10.0))
+        .collect();
+    assert_eq!(
+        found,
+        vec![(vec!["40:20-21".to_string(), "41:21-22".to_string()], 35.0)]
+    );
+}
+
+#[test]
 fn a_channel_cap_stays_out_of_the_water() {
     // the same track (way 30) in a river 46 m wide (way 21) instead of a railway's bed: the room the cap keeps is
     // measured from the edge of the channel and not from its centre line, so that the cap does not reach into the water

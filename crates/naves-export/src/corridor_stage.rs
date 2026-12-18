@@ -1556,7 +1556,7 @@ pub fn run(
     let mut graph = built.clone();
     let mut out_rails = fitted.clone();
     if !moved.is_empty() {
-        move_stretches(&mut graph.stretches, &moved_lines, &nodes);
+        move_graph(&mut graph, &moved_lines, &nodes);
         move_stretches(&mut out_rails.stretches, &moved_lines, &nodes);
         // a stretch the step moved keeps the line it came in on as its line of OpenStreetMap (a crossing only the moved line makes
         // is none, and the room the track keeps from a road is measured against that line): the moved line is never taken for it
@@ -3106,6 +3106,17 @@ fn under_moved(
 /// How far inside another road an end has to lie to count as drawn under it, in metres: a road's own surface short of its
 /// edge, so that an end that meets another at its edge is a junction and not an overlay.
 const OVERLAY_INSIDE_M: f64 = 0.5;
+
+/// `graph` with the lines and nodes the step moved (see [`move_stretches`]), and its crossings where the moved nodes now
+/// are.
+fn move_graph(
+    graph: &mut RoadGraph,
+    moved_lines: &BTreeMap<String, Vec<Pt>>,
+    nodes: &BTreeMap<i64, Pt>,
+) {
+    move_stretches(&mut graph.stretches, moved_lines, nodes);
+    graph.crossings = naves_core::roadnet::crossings_of(&graph.stretches);
+}
 
 /// The lines of `stretches` moved where `moved_lines` names them, and the ends of every stretch that ends at a node that
 /// moved cut to its new position (spec 5.4): the arms of a junction and the stretches that are no members go with it.
@@ -5148,5 +5159,38 @@ mod tests {
         assert_eq!(at(404.0, 60.0).map(|e| e.cause), Some(Cause::KeptByTag));
         // and one that lies between them belongs to neither
         assert!(at(250.0, 40.0).is_none(), "no cause at 250 m");
+    }
+
+    #[test]
+    fn a_move_without_a_cut_leaves_the_crossings_where_the_nodes_are() {
+        // two roads meet at node 5; the step moves node 5 and one road's line: the crossing is where the node now is,
+        // with the same two stretches
+        let mut graph = RoadGraph {
+            stretches: vec![
+                stretch("1:4-5", vec![(0.0, 0.0), (50.0, 0.0)], (4, 5), false, false),
+                stretch(
+                    "2:5-6",
+                    vec![(50.0, 0.0), (100.0, 0.0)],
+                    (5, 6),
+                    false,
+                    false,
+                ),
+            ],
+            crossings: Vec::new(),
+        };
+        graph.crossings = naves_core::roadnet::crossings_of(&graph.stretches);
+        let moved_lines = BTreeMap::from([(
+            "1:4-5".to_string(),
+            vec![(0.0, 0.0), (25.0, 4.0), (50.0, 6.0)],
+        )]);
+        let nodes = BTreeMap::from([(5, (50.0, 6.0))]);
+        move_graph(&mut graph, &moved_lines, &nodes);
+        assert_eq!(
+            graph.crossings,
+            naves_core::roadnet::crossings_of(&graph.stretches)
+        );
+        let crossing = graph.crossings.iter().find(|c| c.node == 5);
+        assert_eq!(crossing.map(|c| c.point), Some((50.0, 6.0)));
+        assert_eq!(crossing.map(|c| c.stretches.clone()), Some(vec![0, 1]));
     }
 }

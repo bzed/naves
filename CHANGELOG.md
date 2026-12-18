@@ -266,6 +266,12 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- **Bridges far apart are no longer built as one deck after the corridor step cut a road out of a railway's bed**: the
+  cut left the road graph's list of junctions pointing at the wrong roads, and the bridge fit joined bridges that do not
+  meet into one deck hundreds of metres or kilometres long. A deck has one height, so the roads around it were lifted or
+  cut tens of metres off the ground (Berchtesgaden 2048: 614 `road_far_from_ground`, a 12.5 m bridge built as 1954 m of
+  panels), and which bridges were joined changed with small moves of unrelated roads. The cut and the move now make the
+  junctions again, and bridges are joined only where their own ends meet.
 - **The corridor step no longer ties a hairpin into a knot**: where it pushed one leg of a hairpin onto the other (a river
   beside one leg, the other held), the tip turned back on itself within a few metres, the road placement could not follow
   it and ran the road's pieces up to 120 m off its line, onto a bridge and into the water, with no finding. The part of the
