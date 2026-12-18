@@ -208,6 +208,34 @@ fn push_segment(runs: &mut Vec<Vec<(f64, f64)>>, from: (f64, f64), to: (f64, f64
     }
 }
 
+/// Two ways of a through road that meet in a junction have sums of end distances this close.
+const JUNCTION_TIE_M: f64 = 0.5;
+
+/// The point of `line` that is nearest to `at`.
+fn nearest_on(line: &[(f64, f64)], at: (f64, f64)) -> Option<(f64, f64)> {
+    let on = |a: (f64, f64), b: (f64, f64)| {
+        let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+        let length2 = dx * dx + dy * dy;
+        let t = if length2 > 0.0 {
+            (((at.0 - a.0) * dx + (at.1 - a.1) * dy) / length2).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        (a.0 + t * dx, a.1 + t * dy)
+    };
+    let dist = |p: (f64, f64)| (p.0 - at.0).hypot(p.1 - at.1);
+    match line {
+        [only] => Some(*only),
+        _ => line
+            .windows(2)
+            .filter_map(|w| match w {
+                [a, b] => Some(on(*a, *b)),
+                _ => None,
+            })
+            .min_by(|p, q| dist(*p).total_cmp(&dist(*q))),
+    }
+}
+
 fn line_distance(line: &[(f64, f64)], at: (f64, f64)) -> f64 {
     match line {
         [only] => (at.0 - only.0).hypot(at.1 - only.1),
@@ -227,6 +255,9 @@ fn family_width(catalog: Option<&PieceCatalog>, family: crate::catalog::Family) 
         .and_then(|c| c.pieces(family).first())
         .map_or(family.width_m(), |p| p.width)
 }
+
+/// A feature (by index) and the segment of the centre line that lies on it.
+type Part = (usize, (f64, f64), (f64, f64));
 
 type Courses = (BTreeMap<usize, Vec<Vec<(f64, f64)>>>, BTreeMap<usize, f64>);
 
@@ -278,23 +309,49 @@ fn built_courses(
     for road in &net.roads {
         let (from, to) = ((road.start.x, road.start.y), (road.end.x, road.end.y));
         let of = candidates(&mut slot_stretch_ids(&road.slot.stretch));
-        // a junction belongs to the way it runs along, not to the side ways that end in it
-        let owner = if road.kind == PlacedKind::Junction {
-            of.iter().copied().min_by(|&a, &b| {
+        // a junction belongs to the way it runs along, not to the side ways that end in it; where two ways of a
+        // through road meet in it (a tie), each gets its half, cut where the first way ends
+        let parts: Vec<Part> = if road.kind == PlacedKind::Junction {
+            let along = |i: usize| {
+                features.get(i).map_or(f64::INFINITY, |f| {
+                    line_distance(&f.points, from) + line_distance(&f.points, to)
+                })
+            };
+            let best = of.iter().map(|&i| along(i)).fold(f64::INFINITY, f64::min);
+            let mut tied: Vec<usize> = of
+                .iter()
+                .copied()
+                .filter(|&i| along(i) <= best + JUNCTION_TIE_M)
+                .collect();
+            tied.sort_by(|&a, &b| {
                 let d = |i: usize| {
-                    features.get(i).map_or(f64::INFINITY, |f| {
-                        line_distance(&f.points, from) + line_distance(&f.points, to)
-                    })
+                    features
+                        .get(i)
+                        .map_or(f64::INFINITY, |f| line_distance(&f.points, from))
                 };
                 d(a).total_cmp(&d(b))
-            })
+            });
+            match tied.as_slice() {
+                [first, second] => {
+                    let cut = features
+                        .get(*first)
+                        .and_then(|f| nearest_on(&f.points, to))
+                        .and_then(|p| nearest_on(&[from, to], p))
+                        .unwrap_or(from);
+                    vec![(*first, from, cut), (*second, cut, to)]
+                }
+                many => many.iter().map(|&i| (i, from, to)).collect(),
+            }
         } else {
             nearest(&of, (from.0.midpoint(to.0), from.1.midpoint(to.1)))
+                .map(|i| vec![(i, from, to)])
+                .unwrap_or_default()
         };
-        let Some(i) = owner else { continue };
-        push_segment(built.entry(i).or_default(), from, to);
-        let h = half.entry(i).or_insert(0.0);
-        *h = h.max(road.width / 2.0);
+        for (i, a, b) in parts {
+            push_segment(built.entry(i).or_default(), a, b);
+            let h = half.entry(i).or_insert(0.0);
+            *h = h.max(road.width / 2.0);
+        }
     }
     for stretch in unplaced {
         let of = candidates(&mut std::iter::once(stretch.id.as_str()));
@@ -316,9 +373,9 @@ fn built_courses(
 /// what `generate::paint_roads` paints, without its 2 m margin. A bridge is no road strip (its deck comes from
 /// [`area_surroundings`]), a tunnel keeps nothing, a line that is not in the graph keeps nothing.
 ///
-/// One [`BuiltLine`] is made per feature: a road's `built` holds the runs of the pieces whose stretch id names its
-/// way (a stretch is named by its lowest way: a way merged into another stretch has no pieces of its own), a path's
-/// is its own line.
+/// One [`BuiltLine`] is made per feature: a road's `built` holds the runs of the pieces that lie on it. A stretch may be
+/// made of several ways ([`crate::roadnet::Stretch::ways`]); each piece goes to the nearest of them, and a junction to the
+/// way it runs along (split between the two ways of a through road that meet in it). A path's `built` is its own line.
 #[must_use]
 pub fn road_surroundings(
     graph: &RoadGraph,

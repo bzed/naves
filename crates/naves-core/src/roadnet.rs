@@ -87,6 +87,16 @@ pub struct Stretch {
 }
 
 impl Stretch {
+    /// The ways the stretch was made of: [`Stretch::ways`], or the ways its id names where that is empty.
+    #[must_use]
+    pub fn made_of(&self) -> Vec<i64> {
+        if self.ways.is_empty() {
+            stretch_ways(&self.id)
+        } else {
+            self.ways.clone()
+        }
+    }
+
     /// The metres of the line that no way tags paved or unpaved: the line's length less [`Stretch::paved_m`] and
     /// [`Stretch::unpaved_m`], never below 0 (the sums are made in a different order from the length's, so a fully
     /// tagged stretch can come out about 1e-13 short).
@@ -134,6 +144,15 @@ pub fn slot_stretch_ids(slot_stretch: &str) -> impl Iterator<Item = &str> {
     slot_stretch
         .split('|')
         .map(|id| id.split('/').next().unwrap_or(id))
+}
+
+/// The ways of all `parts` ([`Stretch::made_of`]), ascending, without repeats: the `ways` of a stretch made from them.
+#[must_use]
+pub fn union_ways<'a>(parts: impl IntoIterator<Item = &'a Stretch>) -> Vec<i64> {
+    let mut ways: Vec<i64> = parts.into_iter().flat_map(Stretch::made_of).collect();
+    ways.sort_unstable();
+    ways.dedup();
+    ways
 }
 
 /// A node where stretches meet.
@@ -2191,6 +2210,7 @@ pub(crate) fn grow_into(graph: &mut RoadGraph, i: usize, bridge_at_start: bool, 
         return;
     };
     let from_node = neighbour.start == node;
+    let neighbour_ways = neighbour.made_of();
     let mut away = neighbour.points.clone();
     if !from_node {
         away.reverse();
@@ -2208,6 +2228,12 @@ pub(crate) fn grow_into(graph: &mut RoadGraph, i: usize, bridge_at_start: bool, 
         moved = (before.1 - s.paved_m, before.2 - s.unpaved_m);
     }
     if let Some(b) = graph.stretches.get_mut(i) {
+        // the moved metres are the neighbour's: the bridge is made of its ways as well
+        let mut ways = b.made_of();
+        ways.extend(neighbour_ways);
+        ways.sort_unstable();
+        ways.dedup();
+        b.ways = ways;
         b.paved_m += moved.0;
         b.unpaved_m += moved.1;
         if bridge_at_start {

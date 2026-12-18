@@ -664,3 +664,54 @@ fn the_mask_answers_a_million_points_in_a_second() {
     assert!(blocked > 0 && blocked < 1_000_000);
     assert!(took.as_secs_f64() < limit, "a million points took {took:?}");
 }
+
+#[test]
+fn a_junction_between_two_ways_of_a_through_road_is_split_between_them() {
+    let mut a = road_feature(1, Family::Asf3, false, &[(0.0, 0.0), (50.0, 0.0)]);
+    let mut b = road_feature(2, Family::Asf3, false, &[(50.0, 0.0), (100.0, 0.0)]);
+    let mut side = road_feature(3, Family::Asf3, false, &[(50.0, 0.0), (50.0, 50.0)]);
+    a.nodes = vec![1, 2];
+    b.nodes = vec![2, 3];
+    side.nodes = vec![2, 4];
+    let features = [a, b, side];
+    let graph = build_graph(&features);
+    let id = |way: &str| {
+        graph
+            .stretches
+            .iter()
+            .find(|s| s.id.starts_with(way))
+            .unwrap()
+            .id
+            .clone()
+    };
+    let (one, two, three) = (id("1:"), id("2:"), id("3:"));
+    let net = PlacedNetwork {
+        roads: vec![
+            placed(&one, 0, PlacedKind::Piece, (0.0, 0.0), (45.0, 0.0)),
+            placed(
+                &format!("{one}|{two}|{three}"),
+                0,
+                PlacedKind::Junction,
+                (45.0, 0.0),
+                (55.0, 0.0),
+            ),
+            placed(&two, 0, PlacedKind::Piece, (55.0, 0.0), (100.0, 0.0)),
+        ],
+        ..PlacedNetwork::default()
+    };
+    let s = road_surroundings(&graph, &net, &features, None);
+    let line = |id: &str| s.lines.iter().find(|l| l.id == id).unwrap();
+    assert_eq!(
+        line("osm/way/1/0").built,
+        vec![vec![(0.0, 0.0), (45.0, 0.0), (50.0, 0.0)]]
+    );
+    assert_eq!(
+        line("osm/way/2/0").built,
+        vec![vec![(50.0, 0.0), (55.0, 0.0), (100.0, 0.0)]]
+    );
+    // the side way has nothing placed: its own line, without the junction
+    assert_eq!(
+        line("osm/way/3/0").built,
+        vec![vec![(50.0, 0.0), (50.0, 50.0)]]
+    );
+}

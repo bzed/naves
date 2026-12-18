@@ -517,6 +517,7 @@ impl Ctx<'_> {
             end,
             paved_m: stretches.iter().map(|s| s.paved_m).sum::<f64>() / 2.0,
             unpaved_m: stretches.iter().map(|s| s.unpaved_m).sum::<f64>() / 2.0,
+            ways: crate::roadnet::union_ways(stretches.iter().copied()),
             ..(*lowest).clone()
         };
         if line.start > line.end {
