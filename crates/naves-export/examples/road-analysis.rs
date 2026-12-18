@@ -93,7 +93,7 @@ use naves_core::validate::{Rule, bridge_end_steps, check_roads, lot_violations};
 use naves_export::catalog_read::road_catalog;
 use naves_export::generate::{
     FittedGraph, Placed, Stages, fitted_graph_switched, fitted_graph_with, place_once,
-    plan_roads_with,
+    plan_roads_switched,
 };
 use naves_export::tools::Tools;
 
@@ -306,6 +306,7 @@ fn main() {
     println!("LOT_SKIPPED {}", skipped_lots + skipped_rings);
     let holes_dropped: usize = lot_areas.iter().map(|area| area.holes_dropped).sum();
     println!("LOT_HOLES {holes_dropped}");
+    let switches = switches_from_env();
     let FittedGraph {
         graph: widened,
         built,
@@ -330,7 +331,7 @@ fn main() {
         &streams,
         &lot_areas,
         &[],
-        switches_from_env(),
+        switches,
     );
     if lots_on {
         // the lot stage's own work (the assessment, the groups and the surface decision), not the clean-up, the
@@ -876,7 +877,7 @@ fn main() {
         );
     }
     let started = Instant::now();
-    let plan = plan_roads_with(
+    let plan = plan_roads_switched(
         &features,
         &catalog,
         &base,
@@ -885,6 +886,7 @@ fn main() {
         &frame,
         stages,
         &lot_areas,
+        switches,
         &|m| {
             eprintln!("{m}");
         },

@@ -920,6 +920,38 @@ pub fn plan_roads_with(
     lots: &[LotArea],
     progress: &dyn Fn(&str),
 ) -> Result<RoadPlan, BuildError> {
+    plan_roads_switched(
+        features,
+        catalog,
+        base,
+        water,
+        lakes,
+        frame,
+        stages,
+        lots,
+        netclean::Switches::DEFAULT,
+        progress,
+    )
+}
+
+/// [`plan_roads_with`] with the switches of the clean-up's simplification steps as an argument instead of the
+/// constants (see [`fitted_graph_switched`]). For measurement of a step before it is switched on.
+///
+/// # Errors
+/// As [`plan_roads`].
+#[expect(clippy::too_many_arguments, reason = "one input per source and switch")]
+pub fn plan_roads_switched(
+    features: &[Feature],
+    catalog: &PieceCatalog,
+    base: &Heightmap,
+    water: &[Vec<(f64, f64)>],
+    lakes: &[LandPolygon],
+    frame: &MapGeo,
+    stages: Stages,
+    lots: &[LotArea],
+    switches: netclean::Switches,
+    progress: &dyn Fn(&str),
+) -> Result<RoadPlan, BuildError> {
     plan_roads_from(
         features,
         catalog,
@@ -931,6 +963,7 @@ pub fn plan_roads_with(
         frame,
         stages,
         lots,
+        switches,
         progress,
     )
 }
@@ -956,6 +989,7 @@ fn plan_roads_from(
     frame: &MapGeo,
     stages: Stages,
     lots: &[LotArea],
+    switches: netclean::Switches,
     progress: &dyn Fn(&str),
 ) -> Result<RoadPlan, BuildError> {
     let FittedGraph {
@@ -973,7 +1007,7 @@ fn plan_roads_from(
         lots_time,
         bridges,
         ..
-    } = fitted_graph_from(
+    } = fitted_graph_switched(
         features,
         catalog,
         base,
@@ -982,6 +1016,7 @@ fn plan_roads_from(
         water,
         lots,
         bridge_water,
+        switches,
     );
     if reroute.is_some() {
         progress(&format!(
@@ -1123,6 +1158,7 @@ fn place_roads(
         frame,
         stages,
         lots,
+        netclean::Switches::DEFAULT,
         progress,
     )?;
     progress("Shaping the terrain to the roads");
