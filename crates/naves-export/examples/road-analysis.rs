@@ -9132,6 +9132,7 @@ mod tests {
                     at: (102.0, 0.0),
                     pieces: 3,
                     metres: 30.0,
+                    left_out: 1,
                     cause: Some((Cause::Crossing, "crossing".to_owned())),
                 },
                 OnRoadSite {
@@ -9140,6 +9141,7 @@ mod tests {
                     at: (400.0, 0.0),
                     pieces: 2,
                     metres: 10.0,
+                    left_out: 0,
                     cause: None,
                 },
             ],
@@ -9197,7 +9199,9 @@ mod tests {
             "{lines:#?}"
         );
         assert!(
-            has("SUMMARY rail_piece_on_road all 2 metres 40 without_exceptions 1 metres 10"),
+            has(
+                "SUMMARY rail_piece_on_road all 2 pieces 5 left_out 1 metres 40 without_exceptions 1 metres 10"
+            ),
             "{lines:#?}"
         );
         assert!(has("SUMMARY corridor_exception 1"), "{lines:#?}");
@@ -9205,17 +9209,25 @@ mod tests {
 
     #[test]
     fn an_exception_line_has_its_pair_place_cause_and_the_track_on_the_road() {
-        let (rail, corridor, _) = summary_fixture();
-        let lines = exception_lines(&rail, &corridor);
+        let (rail, corridor, mut violations) = summary_fixture();
+        // another run's finding at the very same place comes first and is not this run's
+        let mut other = violations[0].clone();
+        other.at = (102.0, 0.0);
+        other.message = "railway stretch 999:1-2 and road 101:3-4 are short".to_owned();
+        violations.insert(0, other);
+        violations[1].at = (102.0, 0.0);
+        violations[1].message = "railway stretch 100:1-2 and road 101:3-4: the finding".to_owned();
+        let lines = exception_lines(&rail, &corridor, &violations);
         assert_eq!(lines.len(), 1, "{lines:#?}");
         let line = &lines[0];
         for part in [
             "EXCEPTION railway stretch 100:1-2 road 101:3-4",
-            "at (100.0, 0.0)",
+            "at (102.0, 0.0)",
             "over 25 m",
             "cause Crossing",
             "held_by crossing",
             "on_road 3 pieces 30 m",
+            "| railway stretch 100:1-2 and road 101:3-4: the finding",
         ] {
             assert!(line.contains(part), "{part:?} missing in {line}");
         }
@@ -9880,13 +9892,30 @@ fn rail_measure(dir: &Path, project: &mut Project, tools: &Tools, switch: &str, 
         println!("{line}");
     }
     if let Some(corridor) = generated.corridor.as_ref() {
-        for line in exception_lines(report, corridor)
+        for line in exception_lines(report, corridor, &generated.violations)
             .into_iter()
             .chain(dropped_lines(corridor))
             .chain(breakdown_lines(corridor))
         {
             println!("{line}");
         }
+    }
+    // every run of pieces of track on a road, with the cause the step names for it where it names one
+    for site in &report.on_road {
+        println!(
+            "ONROAD stretch {} road {} at ({:.1}, {:.1}) pieces {} left_out {} metres {:.0} cause {}",
+            site.stretch,
+            site.road,
+            site.at.0,
+            site.at.1,
+            site.pieces,
+            site.left_out,
+            site.metres,
+            site.cause.as_ref().map_or_else(
+                || "none".to_owned(),
+                |(cause, by)| format!("{cause:?} {by}")
+            )
+        );
     }
     for run in &report.clearance_after {
         let explained = generated
@@ -9950,13 +9979,13 @@ fn summary_lines(
         count(Rule::CorridorException),
     );
     let on_road_all = rail.on_road.len();
-    let on_road_m: f64 = rail.on_road.iter().map(|site| site.metres).sum();
+    let on_road_m: f64 = 0.0 + rail.on_road.iter().map(|site| site.metres).sum::<f64>();
     let open: Vec<_> = rail
         .on_road
         .iter()
         .filter(|site| site.cause.is_none())
         .collect();
-    let open_m: f64 = open.iter().map(|site| site.metres).sum();
+    let open_m: f64 = 0.0 + open.iter().map(|site| site.metres).sum::<f64>();
     vec![
         format!("SUMMARY clearance_after all runs {n} short_m {m:.0} short_m2 {m2:.1}"),
         format!(
@@ -9967,7 +9996,9 @@ fn summary_lines(
             conflicts + exceptions
         ),
         format!(
-            "SUMMARY rail_piece_on_road all {on_road_all} metres {on_road_m:.0} without_exceptions {} metres {open_m:.0}",
+            "SUMMARY rail_piece_on_road all {on_road_all} pieces {} left_out {} metres {on_road_m:.0} without_exceptions {} metres {open_m:.0}",
+            rail.on_road.iter().map(|site| site.pieces).sum::<usize>(),
+            rail.on_road.iter().map(|site| site.left_out).sum::<usize>(),
             open.len()
         ),
         format!("SUMMARY corridor_exception {exceptions}"),
@@ -9982,31 +10013,18 @@ fn summary_lines(
     ]
 }
 
-/// The `EXCEPTION` lines: one for each exception of the step with its pair, place, length, cause, what holds it and the track
-/// that stands on the road there, then its message in words.
+/// The `EXCEPTION` lines: one for each `corridor_exception` finding (a run of the placed track that the step explains), with its
+/// pair, place, length, cause, what holds it and the track that stands on the road there, then the finding's message in words.
 fn exception_lines(
     rail: &naves_export::generate::RailReport,
     corridor: &naves_export::corridor_stage::CorridorReport,
+    violations: &[naves_core::validate::Violation],
 ) -> Vec<String> {
-    corridor
-        .exceptions
+    rail.clearance_after
         .iter()
-        .map(|exception| {
-            let name = |i: usize| {
-                corridor.ids.get(i).map_or_else(
-                    || format!("obstacle {i}"),
-                    |(kind, id)| {
-                        format!(
-                            "{} {id}",
-                            match kind {
-                                naves_core::corridor::Kind::Road => "road",
-                                naves_core::corridor::Kind::Rail => "railway stretch",
-                                naves_core::corridor::Kind::Water => "channel",
-                            }
-                        )
-                    },
-                )
-            };
+        .filter(|run| !run.road.starts_with("platform of"))
+        .filter_map(|run| {
+            let exception = corridor.explains(&run.stretch, &run.road, run.at, run.length_m)?;
             // the pieces of track on a road that this exception explains
             let (pieces, metres) = rail
                 .on_road
@@ -10017,18 +10035,26 @@ fn exception_lines(
                         .is_some_and(|found| std::ptr::eq(found, exception))
                 })
                 .fold((0, 0.0), |(p, m), site| (p + site.pieces, m + site.metres));
-            format!(
-                "EXCEPTION {} {} at ({:.1}, {:.1}) over {:.0} m short {:.1} m cause {:?} held_by {} on_road {pieces} pieces {metres:.0} m | {}",
-                name(exception.run.a),
-                name(exception.run.b),
-                exception.run.at.0,
-                exception.run.at.1,
-                exception.run.length_m,
-                exception.run.short_m,
+            let message = violations
+                .iter()
+                .find(|v| {
+                    v.rule == Rule::CorridorException
+                        && v.at == run.at
+                        && v.message.contains(&run.stretch)
+                        && v.message.contains(&run.road)
+                })
+                .map_or("", |v| v.message.as_str());
+            Some(format!(
+                "EXCEPTION railway stretch {} road {} at ({:.1}, {:.1}) over {:.0} m short {:.1} m cause {:?} held_by {} on_road {pieces} pieces {metres:.0} m | {message}",
+                run.stretch,
+                run.road,
+                run.at.0,
+                run.at.1,
+                run.length_m,
+                run.shortfall_m,
                 exception.cause,
                 exception.held_by,
-                exception.message(&corridor.ids)
-            )
+            ))
         })
         .collect()
 }

@@ -2733,6 +2733,8 @@ pub struct OnRoadSite {
     pub pieces: usize,
     /// The length of the run's pieces, in metres.
     pub metres: f64,
+    /// How many of the pieces are left out (no object, no bed) and not kept on the road.
+    pub left_out: usize,
     /// The cause the corridor step names for it and what holds it, where it explains the run (a `corridor_exception`, not a
     /// `rail_piece_on_road`).
     pub cause: Option<(naves_core::corridor::Cause, String)>,
@@ -2750,6 +2752,11 @@ fn on_road_sites(
             at: run.at,
             pieces: run.last + 1 - run.first,
             metres: run.metres,
+            left_out: if run.left_out {
+                (run.last + 1 - run.first).saturating_sub(run.kept)
+            } else {
+                0
+            },
             cause: corridor
                 .and_then(|report| {
                     report.explains(&run.stretch, &run.road_name, run.at, run.metres)
@@ -7713,6 +7720,12 @@ mod tests {
         let sites = on_road_sites(std::slice::from_ref(&run), Some(&report));
         assert_eq!(sites.len(), 1);
         assert_eq!((sites[0].pieces, sites[0].metres), (3, 30.0));
+        // the fixture's run is too long to be left out: its pieces are kept (and told)
+        assert_eq!(sites[0].left_out, 0);
+        let mut short = run.clone();
+        short.left_out = true;
+        short.kept = 1;
+        assert_eq!(on_road_sites(&[short], None)[0].left_out, 2);
         assert_eq!(
             sites[0].cause,
             Some((naves_core::corridor::Cause::KeptByTag, "101:3-4".to_owned()))
