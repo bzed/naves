@@ -271,9 +271,11 @@ railway's bed or its cut or fill slopes hold the ground. The message "the road c
 the height solve's: a road beside a railway may differ in height from the track by no more than the slope between their
 edges takes (the rail's cut and fill slopes). The track's height is never changed for the road, so a road that cannot be
 raised or lowered to the track's height within its own grade limits (or because a junction holds it) is reported there,
-with the road's stretch id, the place on the track and how far over the two stand. No such tie is made where one of the
-two is a bridge or a tunnel at the tie's place, nor within 60 m of a place where the two lines cross: there the clearance
-of the crossing sets the heights, and a deck is not pulled down to the line it passes over. An active railway wins the ground over the road (it keeps its grade
+with the road's stretch id, the place on the track and how far over the two stand. No such tie is made where one of the two
+carries the other over or under it on its own bridge or in its own tunnel — the deck and the approaches of that bridge's
+way: there the clearance of the crossing sets the heights, and a deck is not pulled down to the line it passes over. A
+bridge of one of the lines over a stream, a side arm at a bridge's end node and a level crossing keep their ties, because
+a road has to come to the track's height there anyway. An active railway wins the ground over the road (it keeps its grade
 limits), so the road gives way; the bed of an abandoned line (a trackbed) ranks below every road and gives way itself. The message names the road stretch and the rail stretch. The road's own finding is
 reported as well. Move the road or the railway in the data, or give the road a bridge. The same finding is made where
 a tight railway curve, widened outward, cuts across a road that runs beside the railway although no other candidate line

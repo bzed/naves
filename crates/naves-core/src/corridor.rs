@@ -29,8 +29,8 @@ use serde::{Deserialize, Serialize};
 
 pub use crate::railclear::STEP_M;
 pub use bank::{
-    BANK_TIE_CONFLICT, BankExcess, BankTie, NO_TIE_CROSSING_M, TIE_SNAP_M, TIE_STEP_M, TieEnd,
-    bank_ties, road_sided, slope_strips, snap_to, tie_conflict_message,
+    BANK_TIE_CONFLICT, BankExcess, BankTie, TIE_SNAP_M, TIE_STEP_M, TieEnd, bank_ties, road_sided,
+    slope_strips, snap_to, tie_conflict_message,
 };
 pub use breakdown::{MOVED_M, RunClass, classify_runs};
 pub use drop::{drop_in_beds, droppable_stretch};
@@ -212,6 +212,11 @@ pub struct Exception {
     pub cause: Cause,
     /// The id of what holds it: a way, a lot, a station, the other line of a squeeze, the map's edge.
     pub held_by: String,
+    /// Where the part covered starts, in map metres, on the line of the member `run.a`: what a clearance run measured on
+    /// another stretch of the same way is cut with (`CorridorReport::overlaps` in `naves-export`).
+    pub from_at: Pt,
+    /// Where the part covered ends, in map metres.
+    pub to_at: Pt,
 }
 
 impl Exception {
@@ -350,16 +355,20 @@ pub fn exceptions(
                 causes.push((from, to, hold.cause, hold.by.clone()));
             }
         }
-        // squeezed between two members, one on each side: as far as the run of the other side reaches
-        if let Some((other, id)) = squeezed(members, left, run) {
-            let extent = if other.a == run.a {
+        // squeezed between two members, one on each side: as far as its own run and the run of the other side overlap, and
+        // no further — a partner that lies beside the run without overlapping it covers nothing of it (fix round 1)
+        // the other run's extent is measured along its own member (`other.a`), not along `b` of this one: it is read onto
+        // the line of `a` at the place nearest each of its ends, and where the two runs are measured along the same member
+        // the metres are the same (fix round 1)
+        if let Some((other, id)) = squeezed(members, left, run)
+            && let Some(source) = members.get(other.a)
+            && let Some((from, to)) = if other.a == run.a {
                 run.overlap(other.from_m, other.to_m)
             } else {
-                run.overlap_read_on(a, b, other.from_m, other.to_m)
-            };
-            if let Some((from, to)) = extent.or(Some((run.from_m, run.to_m))) {
-                causes.push((from, to, Cause::BetweenTwo, id));
+                run.overlap_read_on(a, source, other.from_m, other.to_m)
             }
+        {
+            causes.push((from, to, Cause::BetweenTwo, id));
         }
         let (lo, hi) = (run.from_m.min(run.to_m), run.from_m.max(run.to_m));
         for (from, to, cause) in run.split(&causes) {
@@ -382,6 +391,8 @@ pub fn exceptions(
             }
             match cause {
                 Some((cause, held_by)) => found.push(Exception {
+                    from_at: crate::rail::point_along(&a.line, from),
+                    to_at: crate::rail::point_along(&a.line, to),
                     run: part,
                     cause,
                     held_by,
@@ -405,11 +416,12 @@ pub fn exceptions(
 /// between a railway and a river has no room to move into either way.
 ///
 /// Both runs must be the same member's, the two lines it lacks room to must lie on opposite sides of it (see
-/// [`facing_side`]): two roads beside one track are no squeeze. The other run has to lie **beside** this one as well: its
-/// place must be within the reach the measurement pairs a sample with ([`measure::NEIGHBOUR_REACH_M`] beyond the room of
-/// the two lines there), so that a road that is short of a stream 300 m along is not taken for the other side of a
-/// squeeze here. Of the runs that are near, the nearest is the partner, with its own extent along the line, so that the
-/// cause it names covers the part of the run it reaches (plan Task 16).
+/// [`facing_side`]): two roads beside one track are no squeeze. The other run has to lie **beside** this one as well: the
+/// nearest distance between the two runs' extents on the shared member has to be within the reach the measurement pairs a
+/// sample with ([`measure::NEIGHBOUR_REACH_M`] beyond the room of the two lines there), so that a road that is short of a
+/// stream 300 m along is not taken for the other side of a squeeze here, while two long runs that lie along each other
+/// are, however far apart their worst places are (fix round 1). Of the runs that are near, the nearest is the partner, with
+/// its own extent along the line, so that the cause it names covers the part of the run it reaches (plan Task 16).
 fn squeezed<'a>(members: &[Member], left: &'a [Run], run: &Run) -> Option<(&'a Run, String)> {
     let mut best: Option<(f64, &'a Run, String)> = None;
     for other in left {
@@ -457,7 +469,14 @@ fn squeezed<'a>(members: &[Member], left: &'a [Run], run: &Run) -> Option<(&'a R
             other_side != Side::Left,
             0.0,
         ));
-        let apart = (run.at.0 - other.at.0).hypot(run.at.1 - other.at.1);
+        // the two runs' extents on the shared member: their nearest distance, 0 where they overlap
+        let (Some((mine_from, mine_to)), Some((theirs_from, theirs_to))) = (
+            extent_on(run, mine, members),
+            extent_on(other, mine, members),
+        ) else {
+            continue;
+        };
+        let apart = (theirs_from - mine_to).max(mine_from - theirs_to).max(0.0);
         if apart > room_m + measure::NEIGHBOUR_REACH_M {
             continue;
         }
@@ -466,6 +485,28 @@ fn squeezed<'a>(members: &[Member], left: &'a [Run], run: &Run) -> Option<(&'a R
         }
     }
     best.map(|(_, other, id)| (other, id))
+}
+
+/// The extent of `run` along the line of the member `shared`, in metres from that line's start: the run's own where it is
+/// measured along that member, and its two ends put on that member's line where it is measured along the other.
+fn extent_on(run: &Run, shared: usize, members: &[Member]) -> Option<(f64, f64)> {
+    let (from_m, to_m) = (run.from_m.min(run.to_m), run.from_m.max(run.to_m));
+    if run.a == shared {
+        return Some((from_m, to_m));
+    }
+    if run.b != shared {
+        return None;
+    }
+    let (measured_along, line) = (members.get(run.a)?, members.get(run.b)?);
+    let first = crate::rail::along_line(
+        &line.line,
+        crate::rail::point_along(&measured_along.line, from_m),
+    );
+    let second = crate::rail::along_line(
+        &line.line,
+        crate::rail::point_along(&measured_along.line, to_m),
+    );
+    Some((first.min(second), first.max(second)))
 }
 
 /// Which side of `line` the line `other` lies on, at the place of `line` nearest `at`, seen from `line`'s own start: the

@@ -9122,6 +9122,9 @@ mod tests {
             shortfall_m: 3.0,
             length_m,
             summed_m2: 3.0 * length_m,
+            // the report of this fixture carries no rails: a run is the one piece it was measured as
+            from_m: 0.0,
+            to_m: length_m,
         };
         let rail = RailReport {
             clearance_after: vec![run((102.0, 0.0), 25.0), run((400.0, 0.0), 60.0)],
@@ -9168,6 +9171,8 @@ mod tests {
                 },
                 cause: Cause::Crossing,
                 held_by: "crossing".to_owned(),
+                from_at: (75.0, 0.0),
+                to_at: (100.0, 0.0),
             }],
             ..naves_export::corridor_stage::CorridorReport::default()
         };
@@ -9853,6 +9858,23 @@ fn rail_measure(dir: &Path, project: &mut Project, tools: &Tools, switch: &str, 
     println!("RAIL max_grade_change {:.4}", report.max_grade_change);
     println!("RAIL bed_cut_m3 {:.0}", report.cut_m3);
     println!("RAIL bed_fill_m3 {:.0}", report.fill_m3);
+    // the solved height of every piece of track, by the stretch it is on (plan Task 16, fix round 1): the track's height
+    // never follows a road, so two runs of the build that differ in a road rule must print the same lines here
+    let mut track_heights: BTreeMap<&str, (usize, f64, f64)> = BTreeMap::new();
+    for (object, height) in generated.objects.iter().zip(&generated.heights) {
+        let Some(id) = object.id.as_ref().filter(|id| id.preset == "rail") else {
+            continue;
+        };
+        let entry = track_heights
+            .entry(id.feature.as_str())
+            .or_insert((0, 0.0, 0.0));
+        entry.0 += 1;
+        entry.1 += f64::from(*height);
+        entry.2 += f64::from(*height).abs();
+    }
+    for (stretch, (pieces, sum, abs)) in &track_heights {
+        println!("RAIL heights {stretch} pieces {pieces} sum {sum:.6} abs {abs:.6}");
+    }
     println!(
         "RAIL crossings level {} (with block {}) separated {}",
         report.crossings.level, report.crossings.level_blocks, report.crossings.separated
@@ -9927,6 +9949,20 @@ fn rail_measure(dir: &Path, project: &mut Project, tools: &Tools, switch: &str, 
             );
         }
     }
+    // the sites of the road rules a bank tie can move, one line each: what attributes a change between two runs to a site
+    // (plan Task 16, fix round 1). `RAIL finding` above gives counts only, and the counts hide which site moved
+    for v in &generated.violations {
+        let id = v.rule.id();
+        if matches!(
+            id,
+            "road_misses_terrain" | "road_conflict" | "road_not_drivable" | "path_too_steep"
+        ) {
+            println!(
+                "ROADRULE {id} at ({:.2}, {:.2}) {}",
+                v.at.0, v.at.1, v.message
+            );
+        }
+    }
     // the double print of the corridor's result, the exceptions and drops in detail, and why the runs are still short
     for line in summary_lines(report, generated.corridor.as_ref(), &generated.violations) {
         println!("{line}");
@@ -9957,26 +9993,29 @@ fn rail_measure(dir: &Path, project: &mut Project, tools: &Tools, switch: &str, 
             )
         );
     }
+    // one line for each piece of a run the build tells apart (plan Task 16, fix round 1): the parts a cause holds and the
+    // parts it does not, with their own length and place
     for run in &report.clearance_after {
-        let explained = generated.corridor.as_ref().and_then(|corridor| {
-            match run.road.strip_prefix("platform of ") {
-                Some(own) => corridor
-                    .platform_not_placed(own)
-                    .then(|| format!("Platform {own}")),
-                None => corridor
-                    .explains(&run.stretch, &run.road, run.at, run.length_m)
-                    .map(|e| format!("{:?} {}", e.cause, e.held_by)),
-            }
-        });
-        println!(
-            "SHORT run {} road {} at ({:.0}, {:.0}) over {:.0} m exception {}",
-            run.stretch,
-            run.road,
-            run.at.0,
-            run.at.1,
-            run.length_m,
-            explained.unwrap_or_else(|| "none".to_owned())
-        );
+        let Some(corridor) = generated.corridor.as_ref() else {
+            println!(
+                "SHORT run {} road {} at ({:.0}, {:.0}) over {:.0} m exception none",
+                run.stretch, run.road, run.at.0, run.at.1, run.length_m
+            );
+            continue;
+        };
+        for piece in pieces_of(run, corridor, report) {
+            let explained = match &piece.cause {
+                naves_export::generate::PieceCause::None => "none".to_owned(),
+                naves_export::generate::PieceCause::Platform(own) => format!("Platform {own}"),
+                naves_export::generate::PieceCause::Part { exception, .. } => {
+                    format!("{:?} {}", exception.cause, exception.held_by)
+                }
+            };
+            println!(
+                "SHORT run {} road {} at ({:.0}, {:.0}) over {:.0} m exception {}",
+                run.stretch, run.road, piece.at.0, piece.at.1, piece.length_m, explained
+            );
+        }
     }
     let table = timings.table();
     if !table.is_empty() {
@@ -9984,6 +10023,16 @@ fn rail_measure(dir: &Path, project: &mut Project, tools: &Tools, switch: &str, 
     }
     let (asked, made, stored) = generated.fit_memo;
     println!("FITMEMO asked {asked} made {made} stored {stored}");
+}
+
+/// The pieces of a clearance run, cut with the parts of the corridor step's causes exactly as the build cuts them (plan
+/// Task 16, fix round 1): the parts a cause holds, each of its own length and place, and the parts it does not.
+fn pieces_of<'a>(
+    run: &naves_export::generate::ClearanceRun,
+    corridor: &'a naves_export::corridor_stage::CorridorReport,
+    rail: &naves_export::generate::RailReport,
+) -> Vec<naves_export::generate::ClearancePiece<'a>> {
+    naves_export::generate::cut_clearance_run(run, corridor, &rail.rails)
 }
 
 /// The `SUMMARY` lines of the corridor's result (plan Task 16, Step 3): what is short of its room and how many conflicts and
@@ -9994,29 +10043,41 @@ fn summary_lines(
     corridor: Option<&naves_export::corridor_stage::CorridorReport>,
     violations: &[naves_core::validate::Violation],
 ) -> Vec<String> {
-    let explained = |run: &naves_export::generate::ClearanceRun| {
-        corridor.is_some_and(|report| match run.road.strip_prefix("platform of ") {
-            // a platform that is not placed explains the runs of the tracks around it (plan Task 16)
-            Some(own) => report.platform_not_placed(own),
-            None => report
-                .explains(&run.stretch, &run.road, run.at, run.length_m)
-                .is_some(),
-        })
-    };
-    let totals = |keep: &dyn Fn(&naves_export::generate::ClearanceRun) -> bool| {
-        let runs: Vec<_> = rail
-            .clearance_after
+    // the run as the build tells it: the metres of it that no cause holds, and that share of what it lacks in all (plan
+    // Task 16, fix round 1). Without a report a run is what it was measured as.
+    let open_of = |run: &naves_export::generate::ClearanceRun| -> (f64, f64) {
+        let Some(report) = corridor else {
+            return (run.length_m, run.summed_m2);
+        };
+        let open = pieces_of(run, report, rail)
             .iter()
-            .filter(|run| keep(run))
-            .collect();
-        (
-            runs.len(),
-            runs.iter().fold(0.0, |sum, run| sum + run.length_m),
-            runs.iter().fold(0.0, |sum, run| sum + run.summed_m2),
-        )
+            .filter(|piece| matches!(piece.cause, naves_export::generate::PieceCause::None))
+            .fold(0.0, |sum, piece| sum + piece.length_m);
+        let share = if run.length_m > 0.0 {
+            open / run.length_m
+        } else {
+            0.0
+        };
+        (open, run.summed_m2 * share)
     };
-    let (n, m, m2) = totals(&|_| true);
-    let (nx, mx, m2x) = totals(&|run| !explained(run));
+    let n = rail.clearance_after.len();
+    let m = rail
+        .clearance_after
+        .iter()
+        .fold(0.0, |sum, run| sum + run.length_m);
+    let m2 = rail
+        .clearance_after
+        .iter()
+        .fold(0.0, |sum, run| sum + run.summed_m2);
+    let open_runs: Vec<(f64, f64)> = rail
+        .clearance_after
+        .iter()
+        .map(&open_of)
+        .filter(|(open, _)| *open > 1e-6)
+        .collect();
+    let nx = open_runs.len();
+    let mx = open_runs.iter().fold(0.0, |sum, (open, _)| sum + open);
+    let m2x = open_runs.iter().fold(0.0, |sum, (_, m2)| sum + m2);
     let count = |rule: Rule| violations.iter().filter(|v| v.rule == rule).count();
     let (conflicts, exceptions) = (
         count(Rule::RoadRailConflict),
@@ -10062,57 +10123,56 @@ fn exception_lines(
     corridor: &naves_export::corridor_stage::CorridorReport,
     violations: &[naves_core::validate::Violation],
 ) -> Vec<String> {
-    rail.clearance_after
-        .iter()
-        .filter_map(|run| {
+    // one line for each piece of a run that a cause holds (plan Task 16, fix round 1): a run whose crossing is held over
+    // 20 m of it is one 20 m exception, and the rest of it is a `road_rail_conflict`, not an exception
+    let mut out = Vec::new();
+    for run in &rail.clearance_after {
+        for piece in pieces_of(run, corridor, rail) {
             // a platform that is not placed is no exception of the corridor's list: the runs of the tracks around it are
             // the platform's, with the platform's own stretch as what holds them (plan Task 16)
-            let mut exception = None;
-            let (cause, held_by) = if let Some(own) = run.road.strip_prefix("platform of ") {
-                let cause = corridor
-                    .platform_not_placed(own)
-                    .then_some(naves_core::corridor::Cause::Platform)?;
-                (cause, own.to_owned())
-            } else {
-                let found = corridor.explains(&run.stretch, &run.road, run.at, run.length_m)?;
-                let (cause, held_by) = (found.cause, found.held_by.clone());
-                exception = Some(found);
-                (cause, held_by)
+            let (cause, held_by) = match &piece.cause {
+                naves_export::generate::PieceCause::None => continue,
+                naves_export::generate::PieceCause::Platform(own) => {
+                    (naves_core::corridor::Cause::Platform, own.clone())
+                }
+                naves_export::generate::PieceCause::Part { exception, .. } => {
+                    (exception.cause, exception.held_by.clone())
+                }
             };
-            // the pieces of track on a road that this exception explains
+            // the pieces of track on a road that this part of the exception explains
             let (pieces, metres) = rail
                 .on_road
                 .iter()
-                .filter(|site| {
-                    exception.is_some_and(|exception| {
-                        corridor
-                            .explains(&site.stretch, &site.road, site.at, site.metres)
-                            .is_some_and(|found| std::ptr::eq(found, exception))
-                    })
+                .filter(|site| match &piece.cause {
+                    naves_export::generate::PieceCause::Part { exception, .. } => corridor
+                        .explains(&site.stretch, &site.road, site.at, site.metres)
+                        .is_some_and(|found| std::ptr::eq(found, *exception)),
+                    _ => false,
                 })
                 .fold((0, 0.0), |(p, m), site| (p + site.pieces, m + site.metres));
             let message = violations
                 .iter()
                 .find(|v| {
                     v.rule == Rule::CorridorException
-                        && v.at == run.at
+                        && v.at == piece.at
                         && v.message.contains(&run.stretch)
                         && v.message.contains(&run.road)
                 })
                 .map_or("", |v| v.message.as_str());
-            Some(format!(
+            out.push(format!(
                 "EXCEPTION railway stretch {} road {} at ({:.1}, {:.1}) over {:.0} m short {:.1} m cause {:?} held_by {} on_road {pieces} pieces {metres:.0} m | {message}",
                 run.stretch,
                 run.road,
-                run.at.0,
-                run.at.1,
-                run.length_m,
+                piece.at.0,
+                piece.at.1,
+                piece.length_m,
                 run.shortfall_m,
                 cause,
                 held_by,
-            ))
-        })
-        .collect()
+            ));
+        }
+    }
+    out
 }
 
 /// The `DROPPED` lines: every road the step cut out of a bed, with where it lay.

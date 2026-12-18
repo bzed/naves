@@ -451,6 +451,58 @@ impl CorridorReport {
         best.map(|(_, exception)| exception)
     }
 
+    /// The parts of the exceptions of the pair `a`/`b` that lie on the extent `from_m` to `to_m` of the line `line`, each with
+    /// the stretch of that line it covers, in the order they lie along it (plan Task 16, fix round 1).
+    ///
+    /// This is what a clearance run is cut with ([`crate::generate::cut_clearance_run`]): a covered part is a
+    /// `corridor_exception` of its own length and place, and every uncovered rest is a `road_rail_conflict`. The pair is
+    /// matched by **way**, as [`CorridorReport::explains`] does, so that a run of another stretch of the same way is cut with
+    /// the part too; the part's own extent ([`Exception::from_at`], [`Exception::to_at`]) is read onto `line` at the place
+    /// nearest each of its ends.
+    ///
+    /// **No metre of `line` is covered twice**: the parts are sorted by where they start and each is clipped against the end
+    /// of the one before it, so that one part never explains the same stretch of a run twice.
+    #[must_use]
+    pub fn overlaps(
+        &self,
+        a: &str,
+        b: &str,
+        line: &[Pt],
+        from_m: f64,
+        to_m: f64,
+    ) -> Vec<(&Exception, f64, f64)> {
+        let (lo, hi) = (from_m.min(to_m), from_m.max(to_m));
+        let (want_a, want_b) = (way_of(a), way_of(b));
+        let mut parts: Vec<(&Exception, f64, f64)> = self
+            .exceptions
+            .iter()
+            .filter(|exception| {
+                let [first, second] = [exception.run.a, exception.run.b]
+                    .map(|index| self.ids.get(index).map_or("", |(_, id)| id.as_str()));
+                let (first, second) = (way_of(first), way_of(second));
+                (first == want_a && second == want_b) || (first == want_b && second == want_a)
+            })
+            .filter_map(|exception| {
+                let start = along_line(line, exception.from_at);
+                let end = along_line(line, exception.to_at);
+                let (start, end) = (start.min(end).max(lo), start.max(end).min(hi));
+                (end - start > 1e-6).then_some((exception, start, end))
+            })
+            .collect();
+        parts.sort_by(|left, right| left.1.total_cmp(&right.1));
+        let mut out: Vec<(&Exception, f64, f64)> = Vec::with_capacity(parts.len());
+        let mut covered = lo;
+        for (exception, start, end) in parts {
+            let start = start.max(covered);
+            if end - start <= 1e-6 {
+                continue;
+            }
+            out.push((exception, start, end));
+            covered = end;
+        }
+        out
+    }
+
     /// Whether the platform of the railway stretch `own` is not placed because the room it needs beside its track could
     /// not be made (spec 5.5, plan Task 16). A clearance run of another track against `platform of <own>` is then the
     /// platform's ([`Cause::Platform`]), and what holds it is `own`.
@@ -4063,6 +4115,8 @@ mod tests {
             run: run_of(0, 1, (100.0, 0.0), 25.0),
             cause: Cause::Bridge,
             held_by: "bridge/1".to_owned(),
+            from_at: (75.0, 0.0),
+            to_at: (100.0, 0.0),
         };
         let report = report_with(vec![held]);
         // the run it explains
@@ -4100,11 +4154,15 @@ mod tests {
             run: run_of(0, 1, (100.0, 0.0), 25.0),
             cause: Cause::Bridge,
             held_by: "bridge/1".to_owned(),
+            from_at: (75.0, 0.0),
+            to_at: (100.0, 0.0),
         };
         let far = Exception {
             run: run_of(0, 1, (400.0, 0.0), 60.0),
             cause: Cause::KeptByTag,
             held_by: "101:3-4".to_owned(),
+            from_at: (400.0, 0.0),
+            to_at: (460.0, 0.0),
         };
         let report = report_with(vec![near, far]);
         let at = |x: f64, length_m: f64| report.explains("100:1-2", "101:3-4", (x, 0.0), length_m);

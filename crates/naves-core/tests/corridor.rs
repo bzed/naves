@@ -2601,7 +2601,7 @@ mod earthwork {
     };
     use naves_core::heightmap::Heightmap;
     use naves_core::profile::{RAIL_RANK, RoadStrip};
-    use naves_core::rail::{RAIL_CUT_SLOPE, RAIL_FILL_SLOPE};
+    use naves_core::rail::{RAIL_CUT_SLOPE, RAIL_FILL_SLOPE, along_line};
     use naves_core::railclear::Neighbour;
     use naves_core::roadnet::NO_NODE;
 
@@ -2659,63 +2659,97 @@ mod earthwork {
         member
     }
 
+    /// A road that lies beside the track at first and crosses it at x = 100.
+    fn crossing_lane() -> Member {
+        Member::road("a", vec![(0.0, 20.0), (200.0, -20.0)], NONE, 6.0, 12.0)
+    }
+
     #[test]
-    fn a_bridge_or_a_tunnel_of_the_pair_takes_no_bank_tie() {
-        // the deck of a road bridge over the track is held where it is, and its clearance row asks the deck above the track:
-        // a tie that pulled it down to the track's height is no bank at all (plan Task 16)
+    fn a_pair_that_crosses_on_a_bridge_of_one_of_them_takes_no_bank_tie_there() {
+        // a road bridge over the track: the deck is held where it is and its clearance row asks the deck above the track,
+        // so a tie that pulled it down to the track's height is no bank at all (plan Task 16, ruling of fix round 1: only
+        // a bridge that carries one member over the other counts). The two cross at x = 100, inside the hold on the road.
         for cause in [Cause::Bridge, Cause::Tunnel] {
-            let near = bank_ties(&[track("r", 0.0), lane("a", 15.0)]);
-            assert!(!near.is_empty(), "the two run side by side");
-            // the same pair with the road held from 60 m to 140 m: no tie lies in the hold, the ties beyond it stay
+            let near = bank_ties(&[track("r", 0.0), crossing_lane()]);
+            assert!(
+                !near.is_empty(),
+                "{cause:?}: the two run beside each other first"
+            );
+            // the road held from 60 m to 140 m of its own line, over the crossing: no tie of the pair lies there
             let held = bank_ties(&[
                 track("r", 0.0),
-                held_at(lane("a", 15.0), 60.0, 140.0, cause, "bridge/1"),
+                held_at(crossing_lane(), 60.0, 140.0, cause, "bridge/1"),
             ]);
             assert!(!held.is_empty(), "{cause:?}: the ties beyond the hold stay");
             for tie in &held {
-                let along = tie.at_b.0;
+                let along = along_line(&crossing_lane().line, tie.at_b);
                 assert!(
                     !(60.0..=140.0).contains(&along),
                     "{cause:?}: a tie at {along} m lies in the hold: {tie:?}"
                 );
             }
-            // and the same for the track of the pair
+            // and the same for the track of the pair, held over the crossing it makes
             let held_rail = bank_ties(&[
                 held_at(track("r", 0.0), 60.0, 140.0, cause, "bridge/1"),
-                lane("a", 15.0),
+                crossing_lane(),
             ]);
             assert!(!held_rail.is_empty(), "{cause:?}: the ties beyond it stay");
             for tie in &held_rail {
-                let along = tie.at_a.0;
                 assert!(
-                    !(60.0..=140.0).contains(&along),
-                    "{cause:?}: a tie at {along} m lies in the track's hold: {tie:?}"
+                    !(60.0..=140.0).contains(&tie.at_a.0),
+                    "{cause:?}: a tie at {} m lies in the track's hold: {tie:?}",
+                    tie.at_a.0
                 );
             }
         }
     }
 
     #[test]
-    fn a_pair_that_crosses_within_sixty_metres_takes_no_bank_tie_there() {
-        // a road that crosses the track: on either side of the crossing the ground between them is the crossing's, and a
-        // tie would pull one of them to the other's height across it (plan Task 16). The crossing is at x = 100
-        let crossing = bank_ties(&[
+    fn a_bridge_of_one_of_the_lines_that_does_not_carry_it_over_the_other_takes_no_tie() {
+        // the narrowing of fix round 1: a road bridge over a stream beside the track, a side arm at a bridge's end node,
+        // a bridge of a third line — the pair does not cross on any of them, so the ground between them is still a bank
+        // and its ties stay (the track's height is not the road's to ask for)
+        let kept = bank_ties(&[
             track("r", 0.0),
-            Member::road("a", vec![(0.0, 20.0), (200.0, -20.0)], NONE, 6.0, 12.0),
+            held_at(lane("a", 15.0), 60.0, 140.0, Cause::Bridge, "bridge/1"),
         ]);
+        let plain = bank_ties(&[track("r", 0.0), lane("a", 15.0)]);
+        assert_eq!(
+            kept.len(),
+            plain.len(),
+            "a bridge over a stream is no crossing"
+        );
+        // and a bridge whose hold stops short of the crossing is none either: it does not carry one member over the other
+        // there, so every tie of the pair stays
+        let short = bank_ties(&[
+            track("r", 0.0),
+            held_at(crossing_lane(), 0.0, 40.0, Cause::Bridge, "bridge/1"),
+        ]);
+        let all = bank_ties(&[track("r", 0.0), crossing_lane()]);
+        assert_eq!(
+            short.len(),
+            all.len(),
+            "a hold that stops short of the crossing takes no tie"
+        );
+    }
+
+    #[test]
+    fn a_level_crossing_keeps_its_ties() {
+        // a road that crosses the track at grade: the road has to come to the track's height there anyway, and the
+        // approaches are what hold its profile to the bed beside it, so no tie is taken away (fix round 1: the 60 m
+        // window around a crossing is gone)
+        let crossing = bank_ties(&[track("r", 0.0), crossing_lane()]);
         assert!(!crossing.is_empty(), "the two run beside each other first");
         let mut near = 0;
-        let mut far = 0;
         for tie in &crossing {
-            let away = (tie.at_a.0 - 100.0).abs();
-            if away <= naves_core::corridor::NO_TIE_CROSSING_M {
+            if (tie.at_a.0 - 100.0).abs() <= 20.0 {
                 near += 1;
-            } else {
-                far += 1;
             }
         }
-        assert_eq!(near, 0, "a tie stands at the crossing: {crossing:?}");
-        assert!(far > 0, "no tie is left beside the crossing: {crossing:?}");
+        assert!(
+            near > 0,
+            "no tie is left at the level crossing: {crossing:?}"
+        );
     }
 
     /// A flat terrain of `size` vertices `cell` metres apart at the height `height`, in metres.
@@ -3615,6 +3649,69 @@ fn a_squeeze_takes_a_partner_only_from_within_the_neighbour_reach() {
         .find(|exception| exception.run.b == 1)
         .unwrap_or_else(|| panic!("no run of the track: {found:?}"));
     assert_eq!(track_run.held_by, "stream#0");
+}
+
+#[test]
+fn a_squeeze_reaches_as_far_as_the_two_runs_lie_along_each_other() {
+    // two long runs of the road, one against the track and one against the stream, that lie along each other: their
+    // worst places are a hundred metres apart, and neither is nearer the other's worst place than the reach the
+    // measurement pairs a sample with — but every metre of the one lies beside the other (plan Task 16, fix round 1)
+    let members = vec![
+        Member::rail(
+            "track",
+            across(0.0, 400.0, 0.0),
+            NONE,
+            naves_core::rail::RAIL_BED_SINGLE_M,
+            115.0,
+        ),
+        Member::road("road", across(0.0, 400.0, 5.0), NONE, 6.0, 12.0),
+        Member::water(
+            "stream#0",
+            across(0.0, 400.0, 10.0),
+            NONE,
+            Channel::of(WaterClass::Stream, None),
+            WaterClass::Stream,
+        ),
+    ];
+    let run_of = |a: usize, b: usize, at: (f64, f64), (from_m, to_m): (f64, f64)| Run {
+        a,
+        b,
+        at,
+        length_m: to_m - from_m,
+        from_m,
+        to_m,
+        gap_m: -1.0,
+        short_m: 4.0,
+        summed_m2: 4.0 * (to_m - from_m),
+    };
+    // the track short of the road over 104 m, worst where it starts; the road short of the stream over 99 m, worst where
+    // that run ends: 4 m to 103 m of the member the two share
+    let runs = vec![
+        run_of(0, 1, (0.0, 0.0), (0.0, 104.0)),
+        run_of(1, 2, (103.0, 5.0), (4.0, 103.0)),
+    ];
+    let (found, unexplained) = exceptions(&members, &runs, &[], &[]);
+    let between = found
+        .iter()
+        .find(|exception| exception.run.a == 0)
+        .unwrap_or_else(|| panic!("the run of the track has no partner: {found:?}"));
+    assert_eq!(between.cause, Cause::BetweenTwo);
+    assert_eq!(between.held_by, "stream#0");
+    // the part they lie along each other: the 99 m from 4 m to 103 m (a sliver shorter than the measurement's step at its
+    // end goes with the part beside it), and no more
+    assert_close(between.run.from_m, 4.0);
+    assert!(
+        between.run.to_m <= 104.0 && between.run.to_m >= 103.0,
+        "the part ends at {} m",
+        between.run.to_m
+    );
+    // what is left of the run beyond the overlap is a run no cause explains
+    let left: f64 = unexplained
+        .iter()
+        .filter(|run| run.a == 0)
+        .map(|run| run.length_m)
+        .sum();
+    assert_close(left, 4.0);
 }
 
 /// A run of the track (index 0) against the road (index 1) from `from_m` to `to_m` along the track, worst at `at`.

@@ -196,6 +196,11 @@ pub struct RailReport {
     /// `report.json`: a run with a cause is a `corridor_exception`, and this list is what keeps it countable (`road-analysis`).
     #[serde(skip)]
     pub on_road: Vec<OnRoadSite>,
+    /// The rail stretches as they were placed: what a clearance run's own extent along its stretch is cut with
+    /// ([`cut_clearance_run`]), so that `road-analysis` prints the same pieces the build tells. Not written to
+    /// `report.json`: a clearance run there is one entry, as measured.
+    #[serde(skip)]
+    pub rails: naves_core::roadnet::Rails,
 }
 
 /// Puts the joint of each branch stretch at the branch end of its turnout (`ties`, [`naves_core::profile::turnout_ties`]: `road`
@@ -403,6 +408,7 @@ impl RailTrack {
             clearance_before: self.clearance_before.clone(),
             clearance_after: self.clearance.clone(),
             on_road: Vec::new(),
+            rails: self.rails.clone(),
         }
     }
 }
@@ -960,6 +966,26 @@ pub struct RailInput<'a> {
     pub branch_ties: &'a [LevelTie],
     /// The railway points of the extract, for the tags of level crossings ([`classify_crossings`]).
     pub nodes: &'a [naves_core::railgraph::RailNode],
+}
+
+/// The bank ties of the lines as the two height solves take them (spec 6.2): two members side by side may differ in height by
+/// no more than the slope between them takes.
+///
+/// **The bridges and tunnels that carry one member of a pair over or under the other are held first**
+/// ([`crate::corridor_stage::bridge_holds`]), so that no tie pulls a deck to the line it passes over: a tie is no bank where
+/// the clearance of the crossing sets the heights (plan Task 16, ruling of fix round 1: only a grade-separated pair loses its
+/// ties — a level crossing, a bridge over a stream and a side arm at a bridge's end node keep theirs).
+fn banks_of(
+    graph: &RoadGraph,
+    rails: &naves_core::roadnet::Rails,
+    bridge_water: &[WaterLine],
+    catalog: &PieceCatalog,
+    tracks: &dyn Fn(&naves_core::roadnet::Stretch) -> u8,
+) -> Vec<naves_core::corridor::BankTie> {
+    let mut lines =
+        crate::corridor_stage::members(graph, rails, bridge_water, catalog, tracks, false);
+    crate::corridor_stage::bridge_holds(&mut lines, graph, rails);
+    naves_core::corridor::bank_ties(&lines)
 }
 
 /// [`place_once_with`] with the railways: with `rails` their track pieces come into the network the height solve works
@@ -1947,11 +1973,7 @@ fn plan_roads_from(
     // given, so that a tie and the rows it joins come from the same place
     let tracks = tracks_per_stretch(features);
     let bank_ties_of = |graph: &RoadGraph, rails: &naves_core::roadnet::Rails| {
-        // the bridges and tunnels of the lines are held, so that no tie pulls a deck to the line it passes over
-        let mut lines =
-            crate::corridor_stage::members(graph, rails, bridge_water, catalog, &tracks, false);
-        crate::corridor_stage::bridge_holds(&mut lines, graph, rails);
-        naves_core::corridor::bank_ties(&lines)
+        banks_of(graph, rails, bridge_water, catalog, &tracks)
     };
     let banks = bank_ties_of(&widened, &rails);
     let (first, first_rails) = {
@@ -2294,6 +2316,11 @@ pub struct ClearanceRun {
     pub length_m: f64,
     /// What the run lacks in all, in square metres: the shortfall times the length of the line, summed over the run.
     pub summed_m2: f64,
+    /// Where the run starts along the line of its stretch, in metres from that line's start: what the exception part of
+    /// the corridor step that covers it is cut with ([`cut_clearance_run`]).
+    pub from_m: f64,
+    /// Where the run ends along that line, in metres.
+    pub to_m: f64,
 }
 
 /// The runs of the stretches of `rails` that are closer to a road of `around` (`ids` name the roads) than the room `targets` fixed
@@ -2339,6 +2366,18 @@ fn clearance_table(
                     continue;
                 };
                 let all: Vec<naves_core::railclear::Shortfall> = run.iter().map(|f| **f).collect();
+                // the run's extent along the stretch: from the start of its first sample to the end of its last
+                let (first, last) = match (run.first(), run.last()) {
+                    (Some(first), Some(last)) => (**first, **last),
+                    _ => continue,
+                };
+                let along = |sample: &naves_core::railclear::Shortfall| {
+                    naves_core::rail::along_line(&stretch.points, sample.at)
+                };
+                let (start, end) = (
+                    along(&first) - first.length_m / 2.0,
+                    along(&last) + last.length_m / 2.0,
+                );
                 out.push(ClearanceRun {
                     stretch: stretch.id.clone(),
                     road: ids.get(road).cloned().unwrap_or_default(),
@@ -2347,6 +2386,8 @@ fn clearance_table(
                     shortfall_m: worst.shortfall_m,
                     length_m: run.iter().map(|f| f.length_m).sum(),
                     summed_m2: naves_core::railclear::summed(&all),
+                    from_m: start.min(end),
+                    to_m: start.max(end),
                 });
             }
         }
@@ -2677,44 +2718,235 @@ fn bank_tie_findings(excesses: &[naves_core::corridor::BankExcess]) -> Vec<Viola
 
 /// The findings of the runs that the move could not give their clearance: a `corridor_exception` where the corridor step
 /// can name the cause of the run, and a `road_rail_conflict` where it cannot (spec 5.5, plan Task 15).
+///
+/// A run is cut into the pieces its causes explain and the pieces they do not ([`cut_clearance_run`], plan Task 16, fix
+/// round 1): a part of the run that a cause holds is a `corridor_exception` of its own length and place, and every uncovered
+/// rest is a `road_rail_conflict` of its own, so that a 146 m run whose crossing is held over 20 m of it is one 20 m
+/// exception beside 126 m of conflict. `rails` is what the run's extent is cut on.
 fn clearance_findings(
     runs: &[ClearanceRun],
     corridor: Option<&crate::corridor_stage::CorridorReport>,
     on_road: &[OnRoadRun],
+    rails: &naves_core::roadnet::Rails,
 ) -> Vec<Violation> {
-    // a platform without its room is told by the platform itself (it is not made), with the room it lacks; the runs of the
-    // tracks around it are the platform's as well, and the step names the cause (`Cause::Platform`, plan Task 16)
-    runs.iter()
-        .filter_map(|run| {
-            if let Some(own) = run.road.strip_prefix(PLATFORM_OF) {
-                let report = corridor?;
-                return report.platform_not_placed(own).then(|| Violation {
+    let mut out: Vec<Violation> = Vec::new();
+    for run in runs {
+        let Some(report) = corridor else {
+            out.push(conflict_finding(run, run.at, run.length_m));
+            continue;
+        };
+        // a platform without its room is told by the platform itself (it is not made), with the room it lacks; the runs of
+        // the tracks around it are the platform's as well, and the step names the cause (`Cause::Platform`, plan Task 16)
+        for piece in cut_clearance_run(run, report, rails) {
+            out.push(match piece.cause {
+                PieceCause::None => conflict_finding(run, piece.at, piece.length_m),
+                PieceCause::Platform(own) => Violation {
                     rule: Rule::CorridorException,
-                    at: run.at,
-                    message: platform_exception_message(run, own),
-                });
-            }
-            let explained = corridor.and_then(|report| {
-                report
-                    .explains(&run.stretch, &run.road, run.at, run.length_m)
-                    .map(|exception| {
-                        format!(
+                    at: piece.at,
+                    message: platform_exception_message(run, &own),
+                },
+                PieceCause::Part {
+                    exception,
+                    from_m,
+                    to_m,
+                } => {
+                    // the part's own length and place, with the rest of the exception as the step found it
+                    let mut part = exception.clone();
+                    part.run.from_m = from_m;
+                    part.run.to_m = to_m;
+                    part.run.length_m = piece.length_m;
+                    part.run.at = piece.at;
+                    Violation {
+                        rule: Rule::CorridorException,
+                        at: piece.at,
+                        message: format!(
                             "{}{}",
-                            exception.message(&report.ids),
+                            part.message(&report.ids),
                             track_on_road_note(report, exception, on_road)
-                        )
-                    })
+                        ),
+                    }
+                }
             });
-            match explained {
-                Some(message) => Some(Violation {
-                    rule: Rule::CorridorException,
-                    at: run.at,
-                    message,
-                }),
-                None => Some(conflict_finding(run)),
-            }
-        })
-        .collect()
+        }
+    }
+    out
+}
+
+/// What covers a piece of a clearance run ([`cut_clearance_run`]): the cause the corridor step names for it, if any.
+pub enum PieceCause<'a> {
+    /// No cause of the corridor step holds the piece: it is a `road_rail_conflict`.
+    None,
+    /// An exception part of the step holds the piece, from `from_m` to `to_m` along the line of the run's stretch.
+    Part {
+        /// The part of the exception, as the step found it on its own run of the same pair.
+        exception: &'a naves_core::corridor::Exception,
+        /// Where the part starts along the line of the run's stretch, in metres from that line's start.
+        from_m: f64,
+        /// Where it ends along that line, in metres.
+        to_m: f64,
+    },
+    /// The piece is a run of another track against the platform of `own`, which is not placed.
+    Platform(String),
+}
+
+/// A piece of a clearance run, after the parts its causes hold are cut out of it ([`cut_clearance_run`]).
+pub struct ClearancePiece<'a> {
+    /// Where the piece lies, in map metres: the place along the middle of it.
+    pub at: (f64, f64),
+    /// The length of the piece, in metres.
+    pub length_m: f64,
+    /// What covers the piece.
+    pub cause: PieceCause<'a>,
+}
+
+/// Cuts a clearance run into the pieces the corridor step's causes explain and the pieces they do not (plan Task 16, fix
+/// round 1), in the order they lie along the stretch.
+///
+/// The parts of the step's exceptions of the run's pair that overlap the run's own extent along its stretch are
+/// [`PieceCause::Part`]s with their own length and place; every uncovered rest is a [`PieceCause::None`], and the build tells
+/// it as a `road_rail_conflict` (`clearance_findings`). No metre of the run is covered twice
+/// (`CorridorReport::overlaps`).
+///
+/// A run against a platform of another track is not cut: it is the platform's whole where the platform is not placed
+/// ([`PieceCause::Platform`]) and no piece at all where it is (the platform is made, and the track's room beside it is not
+/// short).
+///
+/// A run whose stretch is not among `rails` is explained as a whole, as it was before fix round 1: without the line there is
+/// nothing to cut it with, and a caller that cannot give the rails is not told that every run is unexplained. A run of no
+/// extent stays one piece with no cause.
+#[must_use]
+pub fn cut_clearance_run<'a>(
+    run: &ClearanceRun,
+    report: &'a crate::corridor_stage::CorridorReport,
+    rails: &naves_core::roadnet::Rails,
+) -> Vec<ClearancePiece<'a>> {
+    if let Some(own) = run.road.strip_prefix(PLATFORM_OF) {
+        if !report.platform_not_placed(own) {
+            return Vec::new();
+        }
+        return vec![ClearancePiece {
+            at: run.at,
+            length_m: run.length_m,
+            cause: PieceCause::Platform(own.to_owned()),
+        }];
+    }
+    let unstuck = || {
+        vec![ClearancePiece {
+            at: run.at,
+            length_m: run.length_m,
+            cause: PieceCause::None,
+        }]
+    };
+    let Some(stretch) = rails
+        .stretches
+        .iter()
+        .find(|stretch| stretch.id == run.stretch)
+    else {
+        // nothing to cut it with (a report read without the rails): the run is explained as a whole, as it was before fix
+        // round 1, so that a caller that cannot cut is not told every run is unexplained
+        return match report.explains(&run.stretch, &run.road, run.at, run.length_m) {
+            Some(exception) => vec![ClearancePiece {
+                at: run.at,
+                length_m: exception.run.length_m,
+                cause: PieceCause::Part {
+                    exception,
+                    from_m: exception.run.from_m,
+                    to_m: exception.run.to_m,
+                },
+            }],
+            None => unstuck(),
+        };
+    };
+    let line = &stretch.points;
+    let place =
+        |from_m: f64, to_m: f64| naves_core::rail::point_along(line, f64::midpoint(from_m, to_m));
+    let (lo, hi) = (run.from_m.min(run.to_m), run.from_m.max(run.to_m));
+    // a run of no extent is cut with nothing: the nearest tolerance would tell it apart into slivers
+    if hi - lo <= 1e-6 {
+        return unstuck();
+    }
+    let mut out: Vec<ClearancePiece<'_>> = Vec::new();
+    let mut covered = lo;
+    for (exception, from_m, to_m) in report.overlaps(&run.stretch, &run.road, line, lo, hi) {
+        if from_m - covered > 1e-6 {
+            out.push(ClearancePiece {
+                at: place(covered, from_m),
+                length_m: from_m - covered,
+                cause: PieceCause::None,
+            });
+        }
+        out.push(ClearancePiece {
+            at: place(from_m, to_m),
+            length_m: to_m - from_m,
+            cause: PieceCause::Part {
+                exception,
+                from_m,
+                to_m,
+            },
+        });
+        covered = to_m;
+    }
+    if hi - covered > 1e-6 {
+        out.push(ClearancePiece {
+            at: place(covered, hi),
+            length_m: hi - covered,
+            cause: PieceCause::None,
+        });
+    }
+    if out.is_empty() {
+        return unstuck();
+    }
+    joined_parts(out, line)
+}
+
+/// [`cut_clearance_run`]'s pieces with the rests that are no defect of their own joined to the part beside them: a rest of at
+/// most [`crate::corridor_stage::EXCEPTION_MATCH_M`] metres that touches a part is the part's, because the corridor step
+/// measures its run on its own samples and the track's clearance on the planned line, so the edges of the two do not fall on
+/// the same metre. A longer rest is a run no cause holds, and so is one with no part beside it.
+fn joined_parts<'a>(
+    pieces: Vec<ClearancePiece<'a>>,
+    line: &[(f64, f64)],
+) -> Vec<ClearancePiece<'a>> {
+    let keep = |pieces: &mut Vec<ClearancePiece<'a>>, piece: ClearancePiece<'a>| {
+        if matches!(piece.cause, PieceCause::None)
+            && piece.length_m <= crate::corridor_stage::EXCEPTION_MATCH_M
+            && let Some(last) = pieces.last_mut()
+            && let PieceCause::Part { to_m, .. } = &mut last.cause
+        {
+            *to_m += piece.length_m;
+            last.length_m += piece.length_m;
+            return;
+        }
+        pieces.push(piece);
+    };
+    let mut joined: Vec<ClearancePiece<'a>> = Vec::with_capacity(pieces.len());
+    for piece in pieces {
+        keep(&mut joined, piece);
+    }
+    // a short rest before the first part joins it
+    if joined.len() > 1
+        && joined
+            .first()
+            .is_some_and(|piece| matches!(piece.cause, PieceCause::None))
+        && joined
+            .first()
+            .is_some_and(|piece| piece.length_m <= crate::corridor_stage::EXCEPTION_MATCH_M)
+    {
+        let rest = joined.remove(0);
+        if let Some(first) = joined.first_mut()
+            && let PieceCause::Part { from_m, .. } = &mut first.cause
+        {
+            *from_m -= rest.length_m;
+            first.length_m += rest.length_m;
+        }
+    }
+    // the place of a part is the middle of what it covers now
+    for piece in &mut joined {
+        if let PieceCause::Part { from_m, to_m, .. } = &piece.cause {
+            piece.at = naves_core::rail::point_along(line, f64::midpoint(*from_m, *to_m));
+        }
+    }
+    joined
 }
 
 /// The message of the `corridor_exception` of a run against a platform that is not placed (spec 5.5, plan Task 16): the
@@ -2813,11 +3045,12 @@ fn on_road_sites(
         .collect()
 }
 
-/// The `road_rail_conflict` of a run the corridor step cannot explain (spec 5.5): a defect, not a cause.
-fn conflict_finding(run: &ClearanceRun) -> Violation {
+/// The `road_rail_conflict` of the part `length_m` of a clearance run that the corridor step cannot explain, at `at`
+/// (spec 5.5): a defect, not a cause.
+fn conflict_finding(run: &ClearanceRun, at: (f64, f64), length_m: f64) -> Violation {
     Violation {
         rule: Rule::RoadRailConflict,
-        at: run.at,
+        at,
         message: format!(
             "railway stretch {} is {:.1} m from the edge of road {} over {:.0} m, {:.1} m less than the {:.1} m clearance: the \
              room could not be made, the line there is held (by the other line, a bridge, a crossing or the map's edge) or the \
@@ -2825,7 +3058,7 @@ fn conflict_finding(run: &ClearanceRun) -> Violation {
             run.stretch,
             run.distance_m,
             run.road,
-            run.length_m,
+            length_m,
             run.shortfall_m,
             naves_core::railclear::RAIL_ROAD_CLEARANCE_M
         ),
@@ -7363,8 +7596,12 @@ pub(crate) fn generate_in_pool(
             report.unplaced_platforms = rail_track.platform_dropped.iter().cloned().collect();
         }
         let report = corridor.as_ref();
-        let mut corridor_findings =
-            clearance_findings(&rail_track.clearance, report, &rail_track.on_road_runs);
+        let mut corridor_findings = clearance_findings(
+            &rail_track.clearance,
+            report,
+            &rail_track.on_road_runs,
+            &rail_track.rails,
+        );
         corridor_findings.extend(dropped_findings(report));
         corridor_findings.extend(earthwork_findings(report, &pieces, &roads.net.roads));
         if !corridor_findings.is_empty() {
@@ -7619,7 +7856,389 @@ mod tests {
             shortfall_m: 3.0,
             length_m,
             summed_m2: 3.0 * length_m,
+            from_m: 0.0,
+            to_m: length_m,
         }
+    }
+
+    /// A pose at `x`, `y` headed `heading` radians clockwise from north.
+    fn pose(x: f64, y: f64, heading: f64) -> naves_core::roadfit::Pose {
+        naves_core::roadfit::Pose { x, y, heading }
+    }
+
+    /// The track pieces of a straight line along x at `y` from x = 0 to 200, ten metres each, on the stretch `id`.
+    fn track_chain(id: &str, y: f64) -> Vec<naves_core::roadplace::PlacedRoad> {
+        let heading = std::f64::consts::FRAC_PI_2;
+        (0..20_u32)
+            .map(|k| {
+                let x = f64::from(k) * 10.0;
+                let mut piece = placed(id);
+                piece.slot.index = k;
+                piece.family = naves_core::catalog::Family::Rail;
+                piece.model = "dz\\structures\\rail\\tracks\\rail_path.p3d".to_owned();
+                piece.width = naves_core::rail::RAIL_BED_SINGLE_M;
+                piece.origin = pose(x + 5.0, y, heading);
+                piece.start = pose(x, y, heading);
+                piece.end = pose(x + 10.0, y, heading);
+                piece
+            })
+            .collect()
+    }
+
+    /// A flat ground with a road across a track at (100, 160): the road a bridge over the track where `road_bridge`, the
+    /// track one over the road where `rail_bridge`.
+    fn crossing_fixture(
+        road_bridge: bool,
+        rail_bridge: bool,
+    ) -> (
+        RoadGraph,
+        naves_core::roadnet::Rails,
+        PieceCatalog,
+        Heightmap,
+        Vec<Vec<naves_core::roadplace::PlacedRoad>>,
+    ) {
+        let road = naves_core::roadnet::Stretch {
+            family: naves_core::catalog::Family::Asf3,
+            bridge: road_bridge,
+            layer: i8::from(road_bridge),
+            points: vec![(0.0, 200.0), (200.0, 120.0)],
+            ..plain_stretch("1:1-2", true)
+        };
+        let track = naves_core::roadnet::Stretch {
+            family: naves_core::catalog::Family::Rail,
+            bridge: rail_bridge,
+            layer: i8::from(rail_bridge),
+            points: vec![(0.0, 160.0), (200.0, 160.0)],
+            ..plain_stretch("100:1-2", true)
+        };
+        (
+            RoadGraph {
+                stretches: vec![road],
+                crossings: Vec::new(),
+            },
+            naves_core::roadnet::Rails {
+                stretches: vec![track],
+                ..naves_core::roadnet::Rails::default()
+            },
+            naves_core::catalog::testing::synthetic_catalog(),
+            flat_ground(100.0),
+            vec![track_chain("100:1-2", 160.0)],
+        )
+    }
+
+    /// The height of the joint of `strips` nearest `at`, which is the road's where `road` is true and the track's else.
+    fn height_at(strips: &[RoadStrip], at: (f64, f64), road: bool) -> f64 {
+        let near = strips
+            .iter()
+            .filter(|strip| !strip.joints.is_empty())
+            .flat_map(|strip| strip.joints.iter())
+            .min_by(|left, right| {
+                let away = |joint: &(f64, f64, f64)| (joint.0 - at.0).hypot(joint.1 - at.1);
+                away(left).total_cmp(&away(right))
+            });
+        match near {
+            Some(joint) => {
+                assert!(
+                    (joint.0 - at.0).hypot(joint.1 - at.1) < 30.0,
+                    "{} joint within 30 m of {at:?}",
+                    if road { "no road" } else { "no track" }
+                );
+                joint.2
+            }
+            None => panic!("no joint at all in {} strips", strips.len()),
+        }
+    }
+
+    #[test]
+    fn a_road_bridge_over_a_track_reaches_its_clearance_without_a_bank_tie() {
+        // a road bridge over a track (plan Task 16, ruling of fix round 1): no bank tie of the crossing, so the deck keeps
+        // the clearance the crossing asks for instead of being pulled down to the track's height, and the track's own
+        // heights are the ones the solve gives it with the exclusion on or off — a tie is road-sided
+        let (graph, rails, catalog, base, chains) = crossing_fixture(true, false);
+        let tracks = |_: &naves_core::roadnet::Stretch| 1_u8;
+        let with = banks_of(&graph, &rails, &[], &catalog, &tracks);
+        let without = naves_core::corridor::bank_ties(&crate::corridor_stage::members(
+            &graph,
+            &rails,
+            &[],
+            &catalog,
+            &tracks,
+            false,
+        ));
+        assert!(
+            !without.is_empty(),
+            "the road and the track run beside each other without the exclusion"
+        );
+        // every tie the exclusion takes away is one at the crossing
+        for tie in &without {
+            let near = (tie.at_a.0 - 100.0).hypot(tie.at_a.1 - 160.0) < 30.0
+                || (tie.at_b.0 - 100.0).hypot(tie.at_b.1 - 160.0) < 30.0;
+            if near {
+                assert!(
+                    !with.contains(tie),
+                    "a bank tie at the crossing of a road bridge: {tie:?}"
+                );
+            }
+        }
+        assert!(with.len() < without.len(), "{with:?} and {without:?}");
+        let solve = |banks: &[naves_core::corridor::BankTie]| {
+            place_once_rails_shared(
+                &graph,
+                &catalog,
+                &base,
+                &[],
+                &[],
+                &[],
+                &[],
+                Some(RailInput {
+                    rails: &rails,
+                    chains: &chains,
+                    max_grade: 0.05,
+                    branch_ties: &[],
+                    nodes: &[],
+                }),
+                banks,
+            )
+            .unwrap()
+        };
+        let (kept, rail_kept) = solve(&with);
+        let (_, rail_loose) = solve(&without);
+        let crossing = (100.0, 160.0);
+        let deck = height_at(&kept.profiles.strips, crossing, true);
+        let under = height_at(&rail_kept, crossing, false);
+        assert!(
+            deck - under >= naves_core::profile::BRIDGE_CLEARANCE_M,
+            "the deck is {:.2} m above the track, less than the {:.1} m a bridge over it keeps",
+            deck - under,
+            naves_core::profile::BRIDGE_CLEARANCE_M
+        );
+        // the track's heights are the same with the exclusion and without it
+        assert_eq!(rail_kept.len(), rail_loose.len(), "the same track pieces");
+        for (a, b) in rail_kept.iter().zip(&rail_loose) {
+            assert_eq!(a.joints.len(), b.joints.len());
+            for (left, right) in a.joints.iter().zip(&b.joints) {
+                assert!(
+                    (left.2 - right.2).abs() < 1e-6,
+                    "the track's height at ({:.1}, {:.1}) is {:.6} m with the exclusion and {:.6} m without it",
+                    left.0,
+                    left.1,
+                    left.2,
+                    right.2
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_road_under_a_rail_bridge_reaches_its_clearance_without_a_bank_tie() {
+        // the other way round: the track on a bridge over the road. The track is held and keeps its clearance over the road
+        // it crosses, and the road's own profile keeps what the solve gives it below — no tie pulls either to the other
+        let (graph, rails, catalog, base, chains) = crossing_fixture(false, true);
+        let tracks = |_: &naves_core::roadnet::Stretch| 1_u8;
+        let with = banks_of(&graph, &rails, &[], &catalog, &tracks);
+        let without = naves_core::corridor::bank_ties(&crate::corridor_stage::members(
+            &graph,
+            &rails,
+            &[],
+            &catalog,
+            &tracks,
+            false,
+        ));
+        assert!(!without.is_empty(), "the two run beside each other");
+        assert!(with.len() < without.len(), "{with:?} and {without:?}");
+        let solve = |banks: &[naves_core::corridor::BankTie]| {
+            place_once_rails_shared(
+                &graph,
+                &catalog,
+                &base,
+                &[],
+                &[],
+                &[],
+                &[],
+                Some(RailInput {
+                    rails: &rails,
+                    chains: &chains,
+                    max_grade: 0.05,
+                    branch_ties: &[],
+                    nodes: &[],
+                }),
+                banks,
+            )
+            .unwrap()
+        };
+        let (kept, rail_kept) = solve(&with);
+        let (_, rail_loose) = solve(&without);
+        let crossing = (100.0, 160.0);
+        let over = height_at(&rail_kept, crossing, false);
+        let road = height_at(&kept.profiles.strips, crossing, true);
+        // the clearance is kept from the rail heads, and the solved profile lies the height of the heads below them
+        let needed =
+            naves_core::rail::RAIL_CLEARANCE_M - naves_core::rail::RAIL_HEAD_ABOVE_PROFILE_M;
+        assert!(
+            over - road >= needed - naves_core::profile::CLEARANCE_TOLERANCE_M,
+            "the track's profile is {:.2} m above the road, less than the {needed:.2} m it keeps there",
+            over - road
+        );
+        for (a, b) in rail_kept.iter().zip(&rail_loose) {
+            assert_eq!(a.joints.len(), b.joints.len());
+            for (left, right) in a.joints.iter().zip(&b.joints) {
+                assert!(
+                    (left.2 - right.2).abs() < 1e-6,
+                    "the track's height at ({:.1}, {:.1}) is {:.6} m with the exclusion and {:.6} m without it",
+                    left.0,
+                    left.1,
+                    left.2,
+                    right.2
+                );
+            }
+        }
+    }
+
+    /// The rails of a build with one railway stretch of 200 m along the x axis, id `100:1-2`, and a report in which one
+    /// exception of that stretch and the road `101:3-4` covers `part_from` to `part_to` metres of it.
+    fn cut_fixture(
+        part_from: f64,
+        part_to: f64,
+    ) -> (
+        naves_core::roadnet::Rails,
+        crate::corridor_stage::CorridorReport,
+    ) {
+        let run = |from_m: f64, to_m: f64| naves_core::corridor::Run {
+            a: 0,
+            b: 1,
+            at: (f64::midpoint(from_m, to_m), 0.0),
+            length_m: to_m - from_m,
+            from_m,
+            to_m,
+            gap_m: -1.0,
+            short_m: 3.0,
+            summed_m2: 3.0 * (to_m - from_m),
+        };
+        let rails = naves_core::roadnet::Rails {
+            stretches: vec![naves_core::roadnet::Stretch {
+                points: vec![(0.0, 0.0), (200.0, 0.0)],
+                ..plain_stretch("100:1-2", true)
+            }],
+            ..naves_core::roadnet::Rails::default()
+        };
+        let report = crate::corridor_stage::CorridorReport {
+            ids: vec![
+                (naves_core::corridor::Kind::Rail, "100:1-2".to_owned()),
+                (naves_core::corridor::Kind::Road, "101:3-4".to_owned()),
+            ],
+            exceptions: vec![naves_core::corridor::Exception {
+                run: run(part_from, part_to),
+                cause: naves_core::corridor::Cause::Crossing,
+                held_by: "100:9-10".to_owned(),
+                from_at: (part_from, 0.0),
+                to_at: (part_to, 0.0),
+            }],
+            ..crate::corridor_stage::CorridorReport::default()
+        };
+        (rails, report)
+    }
+
+    /// A clearance run of the stretch `100:1-2` beside the road `101:3-4`, from `from_m` to `to_m` of its line, worst at
+    /// `at`.
+    fn cut_run(from_m: f64, at: (f64, f64), to_m: f64) -> ClearanceRun {
+        ClearanceRun {
+            stretch: "100:1-2".to_owned(),
+            road: "101:3-4".to_owned(),
+            at,
+            distance_m: 3.4,
+            shortfall_m: 3.4,
+            length_m: to_m - from_m,
+            summed_m2: 3.4 * (to_m - from_m),
+            from_m,
+            to_m,
+        }
+    }
+
+    #[test]
+    fn a_clearance_run_is_cut_into_the_part_its_cause_holds_and_the_rest() {
+        // one 146 m clearance run and a 20 m crossing hold inside it (plan Task 16, fix round 1, C1): a 20 m
+        // `corridor_exception` and a `road_rail_conflict` of the 126 m no cause holds, each with its own length and place
+        let (rails, report) = cut_fixture(60.0, 80.0);
+        let run = cut_run(0.0, (73.0, 0.0), 146.0);
+        let found = clearance_findings(std::slice::from_ref(&run), Some(&report), &[], &rails);
+        assert_eq!(found.len(), 3, "{found:?}");
+        assert_eq!(found[0].rule, Rule::RoadRailConflict, "{:?}", found[0]);
+        assert!(
+            found[0].message.contains("over 60 m"),
+            "{}",
+            found[0].message
+        );
+        assert!(
+            (found[0].at.0 - 30.0).abs() < 1e-6,
+            "the first conflict lies at the middle of its own 60 m: {:?}",
+            found[0].at
+        );
+        assert_eq!(found[1].rule, Rule::CorridorException, "{:?}", found[1]);
+        assert!(
+            found[1].message.contains("over 20 m"),
+            "{}",
+            found[1].message
+        );
+        assert!(
+            found[1].message.contains("100:9-10"),
+            "{}",
+            found[1].message
+        );
+        assert!((found[1].at.0 - 70.0).abs() < 1e-6, "{:?}", found[1].at);
+        assert_eq!(found[2].rule, Rule::RoadRailConflict, "{:?}", found[2]);
+        assert!(
+            found[2].message.contains("over 66 m"),
+            "{}",
+            found[2].message
+        );
+        // the pieces are the run's own metres and no more: 60 + 20 + 66 m
+        let covered: f64 = cut_clearance_run(&run, &report, &rails)
+            .iter()
+            .map(|piece| piece.length_m)
+            .sum();
+        assert!((covered - 146.0).abs() < 1e-6, "{covered} m of pieces");
+        // and a run the step has no part for is one conflict of its whole length
+        let (rails, report) = cut_fixture(160.0, 180.0);
+        let found = clearance_findings(std::slice::from_ref(&run), Some(&report), &[], &rails);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!(found[0].rule, Rule::RoadRailConflict, "{:?}", found[0]);
+        assert!(
+            found[0].message.contains("over 146 m"),
+            "{}",
+            found[0].message
+        );
+    }
+
+    #[test]
+    fn a_clearance_run_is_not_explained_by_a_part_that_lies_beyond_it() {
+        // the case of the map at (5981, 6977) in fix round 0: the 66 m run's worst place is 40 m from the 24 m part of its
+        // pair, inside the reach the whole-run match had, and its own extent ends 4 m before the part begins. The part
+        // explains the run that lies on it and no other, so its message is told once (plan Task 16, fix round 1, C1)
+        let (rails, report) = cut_fixture(100.0, 124.0);
+        let beyond = cut_run(30.0, (66.0, 0.0), 96.0);
+        let on_it = cut_run(100.0, (112.0, 0.0), 124.0);
+        let found = clearance_findings(&[beyond, on_it], Some(&report), &[], &rails);
+        assert_eq!(found.len(), 2, "{found:?}");
+        assert_eq!(found[0].rule, Rule::RoadRailConflict, "{:?}", found[0]);
+        assert!(
+            found[0].message.contains("over 66 m"),
+            "{}",
+            found[0].message
+        );
+        assert_eq!(found[1].rule, Rule::CorridorException, "{:?}", found[1]);
+        assert!(
+            found[1].message.contains("over 24 m"),
+            "{}",
+            found[1].message
+        );
+        assert_eq!(
+            found
+                .iter()
+                .filter(|v| v.message.contains("100:9-10"))
+                .count(),
+            1,
+            "the part is told once: {found:?}"
+        );
     }
 
     #[test]
@@ -7641,6 +8260,8 @@ mod tests {
             },
             cause: naves_core::corridor::Cause::Bridge,
             held_by: "bridge/1".to_owned(),
+            from_at: (75.0, 0.0),
+            to_at: (100.0, 0.0),
         };
         let report = crate::corridor_stage::CorridorReport {
             ids: vec![
@@ -7654,7 +8275,12 @@ mod tests {
             clearance_of("100:1-2", "101:3-4", (102.0, 0.0), 25.0),
             clearance_of("100:1-2", "101:3-4", (400.0, 0.0), 60.0),
         ];
-        let found = clearance_findings(&runs, Some(&report), &[]);
+        let found = clearance_findings(
+            &runs,
+            Some(&report),
+            &[],
+            &naves_core::roadnet::Rails::default(),
+        );
         assert_eq!(found.len(), 2, "{found:?}");
         assert_eq!(found[0].rule, Rule::CorridorException, "{:?}", found[0]);
         assert!(
@@ -7665,7 +8291,7 @@ mod tests {
         assert_eq!(found[1].rule, Rule::RoadRailConflict, "{:?}", found[1]);
         assert_eq!(found[1].at, (400.0, 0.0));
         // and without a report both are the defect they were before
-        let none = clearance_findings(&runs, None, &[]);
+        let none = clearance_findings(&runs, None, &[], &naves_core::roadnet::Rails::default());
         assert!(none.iter().all(|v| v.rule == Rule::RoadRailConflict));
     }
 
@@ -7697,6 +8323,8 @@ mod tests {
             },
             cause: naves_core::corridor::Cause::KeptByTag,
             held_by: "101:3-4".to_owned(),
+            from_at: (75.0, 0.0),
+            to_at: (100.0, 0.0),
         };
         let report = crate::corridor_stage::CorridorReport {
             ids: vec![
@@ -7761,6 +8389,8 @@ mod tests {
             },
             cause: naves_core::corridor::Cause::KeptByTag,
             held_by: "101:3-4".to_owned(),
+            from_at: (75.0, 0.0),
+            to_at: (100.0, 0.0),
         };
         let report = crate::corridor_stage::CorridorReport {
             ids: vec![
@@ -7778,7 +8408,12 @@ mod tests {
         // a defect with a cause stays a defect: the track standing on the road is in the exception's message
         let (run, report) = on_road_fixture();
         let clearance = [clearance_of("100:1-2", "101:3-4", (102.0, 0.0), 25.0)];
-        let found = clearance_findings(&clearance, Some(&report), std::slice::from_ref(&run));
+        let found = clearance_findings(
+            &clearance,
+            Some(&report),
+            std::slice::from_ref(&run),
+            &naves_core::roadnet::Rails::default(),
+        );
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].rule, Rule::CorridorException);
         assert!(
@@ -7789,7 +8424,12 @@ mod tests {
         );
         // a run of the pair that is no exception's says nothing of it
         let apart = [clearance_of("100:1-2", "101:3-4", (400.0, 0.0), 25.0)];
-        let found = clearance_findings(&apart, Some(&report), std::slice::from_ref(&run));
+        let found = clearance_findings(
+            &apart,
+            Some(&report),
+            std::slice::from_ref(&run),
+            &naves_core::roadnet::Rails::default(),
+        );
         assert!(
             !found[0].message.contains("stand on road"),
             "{}",

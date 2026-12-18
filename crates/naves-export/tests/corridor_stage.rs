@@ -241,6 +241,8 @@ fn an_exception_is_found_by_the_way_of_the_stretch_not_by_its_nodes() {
             run: run_of(0, 1, (300.0, 100.0), 26.0),
             cause: Cause::Bridge,
             held_by: "bridge/1".to_owned(),
+            from_at: (290.0, 100.0),
+            to_at: (316.0, 100.0),
         }],
         ..CorridorReport::default()
     };
@@ -266,17 +268,26 @@ fn an_exception_is_found_by_the_way_of_the_stretch_not_by_its_nodes() {
     );
 }
 
+/// A road of way 1 that crosses the track of way 2 and is a bridge over it, and one that is a bridge beside it.
+fn crossing_bridge(crosses: bool) -> (Feature, Feature) {
+    let mut road = road_way(1, &[1, 2], Family::Asf3, 104.0);
+    if let FeatureKind::Road { bridge, .. } = &mut road.kind {
+        *bridge = true;
+    }
+    if crosses {
+        // from 20 m above the line to 12 m below it: the two cross at x = 350
+        road.points = vec![(100.0, 120.0), (400.0, 88.0)];
+    }
+    (road, rail_way(2, &[3, 4], 100.0, false, 1))
+}
+
 #[test]
-fn a_bridge_of_the_lines_takes_the_bank_ties_off_the_pair() {
+fn a_bridge_that_carries_one_line_over_the_other_takes_the_bank_ties_off_the_pair() {
     // a road bridge over a track: the deck is held where it is, so the height solve may not tie it down to the track below
     // it (plan Task 16). A build's members carry no holds by themselves; `bridge_holds` gives them the bridges and the
     // 25 m that lead up to each
-    let mut bridged = road_way(1, &[1, 2], Family::Asf3, 104.0);
-    if let FeatureKind::Road { bridge, .. } = &mut bridged.kind {
-        *bridge = true;
-    }
-    let features = vec![bridged, rail_way(2, &[3, 4], 100.0, false, 1)];
-    let (graph, rails) = graph_of(&features);
+    let (road, track) = crossing_bridge(true);
+    let (graph, rails) = graph_of(&[road, track]);
     let mut lines = members(&graph, &rails, &[], &synthetic_catalog(), &|_| 1, false);
     assert_eq!(lines.len(), 2, "the fixture has a road and a track");
     assert!(!bank_ties(&lines).is_empty(), "the two run side by side");
@@ -292,5 +303,28 @@ fn a_bridge_of_the_lines_takes_the_bank_ties_off_the_pair() {
         bank_ties(&lines),
         Vec::new(),
         "a tie of the bridge and the track below it"
+    );
+}
+
+#[test]
+fn a_bridge_over_something_else_beside_the_pair_leaves_its_bank_ties() {
+    // the narrowing of fix round 1: the road is a bridge over a stream beside the track and never crosses it, so the ground
+    // between the two is still a bank and its ties stay — only a bridge that carries one member over the other counts
+    let (road, track) = crossing_bridge(false);
+    let (graph, rails) = graph_of(&[road, track]);
+    let mut lines = members(&graph, &rails, &[], &synthetic_catalog(), &|_| 1, false);
+    let plain = bank_ties(&lines);
+    assert!(!plain.is_empty(), "the two run side by side");
+    bridge_holds(&mut lines, &graph, &rails);
+    assert!(
+        lines
+            .iter()
+            .any(|member| member.holds.iter().any(|hold| hold.cause == Cause::Bridge)),
+        "no bridge hold on the road"
+    );
+    assert_eq!(
+        bank_ties(&lines).len(),
+        plain.len(),
+        "a bridge over a stream takes the ties of the pair"
     );
 }

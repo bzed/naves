@@ -266,6 +266,14 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- **The parts a cause holds reach the findings, and one run is no longer explained twice**: the step's split was made on
+  its own runs and the build's `corridor_exception` findings and `road-analysis`'s `SUMMARY`/`EXCEPTION`/`SHORT` lines
+  still explained a whole clearance run (the map's 146 m run of 1343869452 / 257338874 at (5716, 7102) was one 146 m
+  exception whose message said "over 10 m"). A clearance run is now cut against the parts of the step's exceptions of its
+  pair that overlap the run's own extent along its stretch (`CorridorReport::overlaps`,
+  `generate::cut_clearance_run`): each part is a `corridor_exception` of its own length and place, and every uncovered
+  rest is a `road_rail_conflict` of its own. No metre of a run is covered twice, so a part that lies beyond a run explains
+  it no more (the 66 m run at (5981, 6977) printed the 24 m part's message twice).
 - **A `corridor_exception` explains only the part of a run its cause holds**: the cause was taken at the worst sample of
   the run, so a 146 m run was "held by a crossing" because 20 m of it were, and the other 126 m — a `road_rail_conflict`
   in truth — hid behind it. A hold's own extent (a bridge's deck with its approach, the ten metres each side of a
@@ -277,6 +285,12 @@ All notable changes to this project are documented here. The format follows
   `platform of <stretch>` are a `corridor_exception` with the cause `Platform`, held by the stretch the platform lies
   beside, so they are no unexplained shortfall any more; the platform's own finding stays and says that the roads beside
   it could not be moved far enough for its room (it said "the road never moves", which the corridor step made false).
+- **A squeeze reaches as far as the two runs lie along each other, measured between their extents**: the reach was measured
+  between the two runs' worst samples, so two long runs that lie along each other with their worst places far apart were no
+  partners, and a partner that did not overlap the run at all covered its whole length. The nearest distance between the two
+  runs' extents on the shared member decides the reach now, and no overlap means no cover: the rest of the run stays a run
+  without exception. The partner's extent is read onto the run's own line from the member that partner is measured along
+  (it was read from the other line of the run).
 - **The other side of a squeeze is a run that lies beside this one**: `squeezed` took the first run of the shared member it
   found, however far along it was, and named a stream or a road 300 m away as what holds a road between two lines. Only a
   run within the reach a neighbour sample is found in (the pair's room plus 20 m) is a partner now, and of those the
@@ -284,13 +298,16 @@ All notable changes to this project are documented here. The format follows
 - **A `corridor_exception` is matched to a run by the way, not by the stretch**: a line OpenStreetMap splits at a node is
   two stretches of one way, so the room a run of the placed track lacks beside one of them is the run the corridor step
   made for the other. Such a run is no `road_rail_conflict` any more, and the exception that explains it names it.
-- **No bank tie where a bridge or a tunnel is, nor near a crossing of the pair** (the corridor step's height solve): a road
-  bridge over a track and a track under a rail bridge used to be soft-tied to the other line's height, so the deck was held
-  down to it and the clearance as well as the road's own finding were the tie's instead of the crossing's. A pair that is a
-  bridge or a tunnel at the tie's place now gives no tie there, and neither does a tie within 60 m of a place where the two
-  lines cross: the clearance rows of the crossing decide the heights alone (`rail_clearance`, `road_rail_conflict`). The
-  height solve's ties were made from members that carried no hold at all, so the rule had nothing to see: they are given
-  the bridges and tunnels of the lines, each over its whole stretch and over the 25 m that lead up to it.
+- **No bank tie where a bridge or a tunnel carries one member of a pair over or under the other** (the corridor step's
+  height solve): a road bridge over a track and a track under a rail bridge used to be soft-tied to the other line's height,
+  so the deck was held down to it and the clearance as well as the road's own finding were the tie's instead of the
+  crossing's. A tie is left out only where one member of the pair crosses the other **on that member's own bridge or in its
+  own tunnel** — the deck and the 25 m approaches of that bridge's way, as its own hold has them: the clearance rows of the
+  crossing decide the heights alone (`rail_clearance`, `road_rail_conflict`). A bridge of one of the lines over a stream,
+  a side arm at a bridge's end node and a **level** crossing keep their ties, because a road there has to come to the
+  track's height anyway (the 60 m window around a crossing that the first draft of this rule used is gone). The height
+  solve's ties were made from members that carried no hold at all, so the rule had nothing to see: they are given the
+  bridges and tunnels of the lines, each over its whole stretch and over the 25 m that lead up to it.
 - No railway bed is shaped under a piece of track left out on a road, so the bed no longer cuts into the road there (also in the grid height solve, which lays no bed rows under them).
 - A buffer stop stands at the end of the last piece of track made where the pieces at the end of its line are left out on a road. A buffer stop that would stand on a road (a yard's end in a road's mouth) is pulled back along its track off the road, up to 40 m, and told (`rail_piece_on_road`); further and it is left out.
 - No piece of track stands on a road's surface outside a level crossing: a piece whose centre line runs inside a road's surface over 4 m (or a quarter of a shorter piece; a road along or over the track where the line could not be moved away; never within 15 m of a level crossing of the line or of a rail bridge's end, nor where the solved track stands more than 1 m above or below the road) is left out and told (`rail_piece_on_road`); only a run of at most 3 such pieces or one at a dead end of the line is left out, a longer run is kept and told with its metres.
