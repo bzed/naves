@@ -296,6 +296,8 @@ mod tests {
             b: 1,
             at: (100.0, 6.0),
             length_m: 40.0,
+            from_m: 80.0,
+            to_m: 120.0,
             gap_m: 0.5,
             short_m: 2.5,
             summed_m2: 100.0,

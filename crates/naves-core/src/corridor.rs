@@ -296,6 +296,13 @@ fn kind_word(kind: Kind) -> &'static str {
 /// its cause and the id of what it would have moved — a railway fit that breaks the track, a platform, a crossing whose
 /// members the step held), and the [`Hold`]s of the two members themselves, at the place of the run.
 ///
+/// **A cause explains the part of the run it covers and no more** (plan Task 16): a hold's own extent — a bridge's deck
+/// with its approach, the ten metres each side of a crossing, a way kept whole — is intersected with the run, a refusal
+/// and a kept line in the bed cover the whole run, and a squeeze as far as the run of the other side reaches. What is
+/// left of the run is a run no cause explains, so that a 146 m run whose crossing is held over 20 m of it is a 20 m
+/// `corridor_exception` and 126 m of `road_rail_conflict`. Where several causes cover parts of the run, each part carries
+/// the least of its causes, and parts that meet with the same cause are one.
+///
 /// A member that is short of two others, one on each side of it, is [`Cause::BetweenTwo`]: it has no room to move into
 /// either way, and `held_by` is the id of the member on the other side, so that the message names all three.
 ///
@@ -319,43 +326,68 @@ pub fn exceptions(
             unexplained.push(run.clone());
             continue;
         };
-        // the hold of a member at the place of the run, the least of them where it has several
-        let holding = |member: &Member| -> Option<(Cause, String)> {
-            let at = crate::rail::along_line(&member.line, run.at);
-            member
-                .holds
-                .iter()
-                .filter(|hold| hold.from_m <= at && at <= hold.to_m)
-                .map(|hold| (hold.cause, hold.by.clone()))
-                .min()
-        };
-        let mut causes: Vec<(Cause, String)> = Vec::new();
+        // the part of the run a cause holds, along the line of `a`: from where to where, what cause and what holds it
+        let mut causes: Vec<(f64, f64, Cause, String)> = Vec::new();
         // what only the stage that ran the step knows: the stage has already dropped the refusals of members that moved
-        // and were kept (ruling R1)
+        // and were kept (ruling R1). A move the step did not use holds the whole run
         for (_, cause, by) in refused.iter().filter(|(at, ..)| *at == index) {
-            causes.push((*cause, by.clone()));
+            causes.push((run.from_m, run.to_m, *cause, by.clone()));
         }
-        // a droppable line that stays in the bed of the other
+        // a droppable line that stays in the bed of the other: its whole length, as the run's own
         for keep in kept {
             if keep.id == a.id || keep.id == b.id {
-                causes.push((keep.why, keep.beside.clone()));
+                causes.push((run.from_m, run.to_m, keep.why, keep.beside.clone()));
             }
         }
-        if let Some(hold) = holding(a).or_else(|| holding(b)) {
-            causes.push(hold);
+        // the holds of either member, over the part of the run each covers
+        for hold in &a.holds {
+            if let Some((from, to)) = run.overlap(hold.from_m, hold.to_m) {
+                causes.push((from, to, hold.cause, hold.by.clone()));
+            }
         }
-        // squeezed between two members, one on each side
-        if let Some(other) = squeezed(members, left, run) {
-            causes.push((Cause::BetweenTwo, other));
+        for hold in &b.holds {
+            if let Some((from, to)) = run.overlap_read_on(a, b, hold.from_m, hold.to_m) {
+                causes.push((from, to, hold.cause, hold.by.clone()));
+            }
         }
-        causes.sort_by(|x, y| x.0.cmp(&y.0).then(x.1.cmp(&y.1)));
-        match causes.into_iter().next() {
-            Some((cause, held_by)) => found.push(Exception {
-                run: run.clone(),
-                cause,
-                held_by,
-            }),
-            None => unexplained.push(run.clone()),
+        // squeezed between two members, one on each side: as far as the run of the other side reaches
+        if let Some((other, id)) = squeezed(members, left, run) {
+            let extent = if other.a == run.a {
+                run.overlap(other.from_m, other.to_m)
+            } else {
+                run.overlap_read_on(a, b, other.from_m, other.to_m)
+            };
+            if let Some((from, to)) = extent.or(Some((run.from_m, run.to_m))) {
+                causes.push((from, to, Cause::BetweenTwo, id));
+            }
+        }
+        let (lo, hi) = (run.from_m.min(run.to_m), run.from_m.max(run.to_m));
+        for (from, to, cause) in run.split(&causes) {
+            let mut part = run.clone();
+            part.from_m = from;
+            part.to_m = to;
+            // a part that covers the run keeps its figures to the last digit: it is the run's own length and shortfall
+            if !((from - lo).abs() <= 1e-9 && (to - hi).abs() <= 1e-9) {
+                part.length_m = to - from;
+                part.summed_m2 = if run.length_m > 0.0 {
+                    run.summed_m2 * (to - from) / run.length_m
+                } else {
+                    0.0
+                };
+            }
+            // the worst place of the run stands for the part it lies in; a part beyond it is worst in its middle
+            let along = crate::rail::along_line(&a.line, run.at);
+            if !(from <= along && along <= to) {
+                part.at = crate::rail::point_along(&a.line, f64::midpoint(from, to));
+            }
+            match cause {
+                Some((cause, held_by)) => found.push(Exception {
+                    run: part,
+                    cause,
+                    held_by,
+                }),
+                None => unexplained.push(part),
+            }
         }
     }
     found.sort_by(|x, y| {
@@ -376,9 +408,10 @@ pub fn exceptions(
 /// [`facing_side`]): two roads beside one track are no squeeze. The other run has to lie **beside** this one as well: its
 /// place must be within the reach the measurement pairs a sample with ([`measure::NEIGHBOUR_REACH_M`] beyond the room of
 /// the two lines there), so that a road that is short of a stream 300 m along is not taken for the other side of a
-/// squeeze here. Of the runs that are near, the nearest is the partner (plan Task 16).
-fn squeezed(members: &[Member], left: &[Run], run: &Run) -> Option<String> {
-    let mut best: Option<(f64, String)> = None;
+/// squeeze here. Of the runs that are near, the nearest is the partner, with its own extent along the line, so that the
+/// cause it names covers the part of the run it reaches (plan Task 16).
+fn squeezed<'a>(members: &[Member], left: &'a [Run], run: &Run) -> Option<(&'a Run, String)> {
+    let mut best: Option<(f64, &'a Run, String)> = None;
     for other in left {
         if other.a == run.a && other.b == run.b {
             continue;
@@ -428,11 +461,11 @@ fn squeezed(members: &[Member], left: &[Run], run: &Run) -> Option<String> {
         if apart > room_m + measure::NEIGHBOUR_REACH_M {
             continue;
         }
-        if best.as_ref().is_none_or(|(nearest, _)| apart < *nearest) {
-            best = Some((apart, far.id.clone()));
+        if best.as_ref().is_none_or(|(nearest, _, _)| apart < *nearest) {
+            best = Some((apart, other, far.id.clone()));
         }
     }
-    best.map(|(_, id)| id)
+    best.map(|(_, other, id)| (other, id))
 }
 
 /// Which side of `line` the line `other` lies on, at the place of `line` nearest `at`, seen from `line`'s own start: the

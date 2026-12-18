@@ -194,8 +194,11 @@ missing, the cause in words, the id of what holds the line and what to do about 
 run, the message adds how many pieces of track (and how many metres) stand on that road: a cause explains why the room is
 missing, not that the track lies on a road. Where the
 line is a way you made by hand, `naves:keep=yes` is cleared in the editor or in the project's `edits/ways.toml` (it is no
-OpenStreetMap tag: an OSM tag never reaches the build); otherwise move the road in the editor. A run the step cannot
-explain is a `road_rail_conflict` instead, and that is a defect. Only the build reports it, not the GUI or the MCP tools.
+OpenStreetMap tag: an OSM tag never reaches the build); otherwise move the road in the editor. A cause explains the part of the run it covers and no more: the deck of a bridge with
+the 25 m that lead up to it, the ten metres each side of a crossing, the whole length of a way kept as it is drawn, and as
+far as the run of the other side reaches where the line is squeezed between two. The rest of the run is a run no cause
+explains, so one pair may give a `corridor_exception` over the part that is held and a `road_rail_conflict` beside it. A
+run the step cannot explain is a `road_rail_conflict` instead, and that is a defect. Only the build reports it, not the GUI or the MCP tools.
 
 **`corridor_road_dropped` (information)**
 A minor road — a track of mud or gravel, a `highway=service` road, or one no vehicle has to drive, never one whose surface

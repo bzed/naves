@@ -266,6 +266,13 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- **A `corridor_exception` explains only the part of a run its cause holds**: the cause was taken at the worst sample of
+  the run, so a 146 m run was "held by a crossing" because 20 m of it were, and the other 126 m — a `road_rail_conflict`
+  in truth — hid behind it. A hold's own extent (a bridge's deck with its approach, the ten metres each side of a
+  crossing, a kept way's whole length) is intersected with the run now, a squeeze reaches as far as the run of the other
+  side, and what no cause covers stays a run without exception: the same pair gives several exceptions where several
+  causes cover parts of it (`Run` carries `from_m` and `to_m` along its member, the sample's own place). The number of
+  `road_rail_conflict` and `corridor_exception` findings rises, because a cause no longer speaks for a whole run.
 - **A platform that is not placed explains the runs of the tracks around it**: the corridor step's clearance runs against
   `platform of <stretch>` are a `corridor_exception` with the cause `Platform`, held by the stretch the platform lies
   beside, so they are no unexplained shortfall any more; the platform's own finding stays and says that the roads beside

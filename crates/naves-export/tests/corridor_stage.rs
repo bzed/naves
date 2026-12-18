@@ -218,6 +218,8 @@ fn run_of(a: usize, b: usize, at: (f64, f64), length_m: f64) -> Run {
         b,
         at,
         length_m,
+        from_m: 0.0,
+        to_m: length_m,
         gap_m: -1.0,
         short_m: 3.0,
         summed_m2: 3.0 * length_m,

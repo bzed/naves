@@ -3445,6 +3445,8 @@ fn one_run() -> Vec<Run> {
         b: 1,
         at: (100.0, 0.0),
         length_m: 60.0,
+        from_m: 40.0,
+        to_m: 100.0,
         gap_m: -1.0,
         short_m: 2.5,
         summed_m2: 150.0,
@@ -3564,14 +3566,16 @@ fn a_squeeze_takes_a_partner_only_from_within_the_neighbour_reach() {
             stream,
         ]
     };
-    let run_of = |a: usize, b: usize, at: (f64, f64)| Run {
+    let run_of = |a: usize, b: usize, at: (f64, f64), (from_m, to_m): (f64, f64)| Run {
         a,
         b,
         at,
-        length_m: 20.0,
+        length_m: to_m - from_m,
+        from_m,
+        to_m,
         gap_m: -1.0,
         short_m: 4.0,
-        summed_m2: 80.0,
+        summed_m2: 4.0 * (to_m - from_m),
     };
     let stream = |from: f64, to: f64| {
         Member::water(
@@ -3584,7 +3588,10 @@ fn a_squeeze_takes_a_partner_only_from_within_the_neighbour_reach() {
     };
     // the stream only at the start of the pair: the run of the track and the road at the far end has no partner there
     let apart = far_away(stream(0.0, 40.0));
-    let runs = vec![run_of(0, 1, (390.0, 0.0)), run_of(1, 2, (10.0, 5.0))];
+    let runs = vec![
+        run_of(0, 1, (390.0, 0.0), (380.0, 400.0)),
+        run_of(1, 2, (10.0, 5.0), (0.0, 20.0)),
+    ];
     let (found, unexplained) = exceptions(&apart, &runs, &[], &[]);
     assert!(
         found.is_empty(),
@@ -3593,7 +3600,10 @@ fn a_squeeze_takes_a_partner_only_from_within_the_neighbour_reach() {
     assert_eq!(unexplained, runs, "both runs stay unexplained");
     // the same stream beside the run is its partner, and what holds the road is the track on the other side of it
     let beside_it = far_away(stream(340.0, 400.0));
-    let runs = vec![run_of(0, 1, (390.0, 0.0)), run_of(1, 2, (390.0, 5.0))];
+    let runs = vec![
+        run_of(0, 1, (390.0, 0.0), (380.0, 400.0)),
+        run_of(1, 2, (390.0, 5.0), (380.0, 400.0)),
+    ];
     let (found, unexplained) = exceptions(&beside_it, &runs, &[], &[]);
     assert!(unexplained.is_empty(), "{unexplained:?}");
     assert_eq!(found.len(), 2, "{found:?}");
@@ -3605,6 +3615,75 @@ fn a_squeeze_takes_a_partner_only_from_within_the_neighbour_reach() {
         .find(|exception| exception.run.b == 1)
         .unwrap_or_else(|| panic!("no run of the track: {found:?}"));
     assert_eq!(track_run.held_by, "stream#0");
+}
+
+/// A run of the track (index 0) against the road (index 1) from `from_m` to `to_m` along the track, worst at `at`.
+fn run_between(from_m: f64, to_m: f64, at: (f64, f64)) -> Run {
+    Run {
+        a: 0,
+        b: 1,
+        at,
+        length_m: to_m - from_m,
+        from_m,
+        to_m,
+        gap_m: -1.0,
+        short_m: 2.5,
+        summed_m2: 2.5 * (to_m - from_m),
+    }
+}
+
+#[test]
+fn an_exception_covers_only_the_part_of_the_run_its_cause_holds() {
+    // a crossing holds 20 m of the track, and the run of 146 m lies 126 m beyond it: the hold is the cause of its own 20 m
+    // and the rest of the run is one the step cannot explain (plan Task 16)
+    let members = vec![
+        held(bed_rail(), 40.0, 60.0, Cause::Crossing, "road/3"),
+        beside(),
+    ];
+    let (found, unexplained) =
+        exceptions(&members, &[run_between(40.0, 186.0, (50.0, 0.0))], &[], &[]);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].cause, Cause::Crossing);
+    assert!((found[0].run.length_m - 20.0).abs() < 1e-9, "{found:?}");
+    let left: f64 = unexplained.iter().map(|run| run.length_m).sum();
+    assert!((left - 126.0).abs() < 1e-9, "{unexplained:?}");
+    assert!(
+        unexplained.iter().all(|run| run.a == 0 && run.b == 1),
+        "{unexplained:?}"
+    );
+    // the crossing's part starts where the hold does, and the rest of the run is one part from there to its end
+    assert!((found[0].run.from_m - 40.0).abs() < 1e-9, "{found:?}");
+    assert!((found[0].run.to_m - 60.0).abs() < 1e-9, "{found:?}");
+    assert_eq!(unexplained.len(), 1, "{unexplained:?}");
+    assert!(
+        (unexplained[0].from_m - 60.0).abs() < 1e-9,
+        "{unexplained:?}"
+    );
+    assert!(
+        (unexplained[0].to_m - 186.0).abs() < 1e-9,
+        "{unexplained:?}"
+    );
+}
+
+#[test]
+fn a_run_that_lies_wholly_in_a_hold_stays_one_exception() {
+    // the bridge holds the track from 0 m to 400 m and the run lies well inside it: one exception, nothing unexplained,
+    // and the run keeps its own length
+    let members = vec![
+        held(bed_rail(), 0.0, 400.0, Cause::Bridge, "bridge/1"),
+        beside(),
+    ];
+    let (found, unexplained) = exceptions(
+        &members,
+        &[run_between(100.0, 140.0, (120.0, 0.0))],
+        &[],
+        &[],
+    );
+    assert!(unexplained.is_empty(), "{unexplained:?}");
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].cause, Cause::Bridge);
+    assert!((found[0].run.length_m - 40.0).abs() < 1e-9, "{found:?}");
+    assert_eq!(found[0].run.at, (120.0, 0.0));
 }
 
 #[test]

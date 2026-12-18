@@ -34,7 +34,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use rstar::{AABB, PointDistance, RTree, RTreeObject};
 
-use super::{Kind, Member, Obstacle, Pt, SLOPE_ROOM_MAX_M, STEP_M, Side, room};
+use super::{Cause, Kind, Member, Obstacle, Pt, SLOPE_ROOM_MAX_M, STEP_M, Side, room};
 use crate::railclear::{
     Neighbour, SHORT_TOLERANCE_M, densify, distance_to, nearest, nearest_segment, zone_reach,
 };
@@ -74,6 +74,11 @@ pub struct Run {
     /// The length of the run along `a`, in metres: the samples it holds, each with half the way to the one before it and
     /// half to the one after it.
     pub length_m: f64,
+    /// Where the run starts along the line of `a`, in metres from its start: what a hold's own extent is compared with, so
+    /// that a cause explains the part of the run it covers and no more.
+    pub from_m: f64,
+    /// Where the run ends along the line of `a`, in metres from its start.
+    pub to_m: f64,
     /// The distance from the edge of `a` to the edge of `b` at the worst sample, in metres; below 0: they overlap.
     pub gap_m: f64,
     /// How far the room is short at the worst sample, in metres.
@@ -81,6 +86,91 @@ pub struct Run {
     /// How much room the run lacks in all, in square metres: the shortfall of each sample times the length of line it
     /// stands for, summed in the order of the samples.
     pub summed_m2: f64,
+}
+
+/// How long a part of a run has to be to be a part at all, in metres: below it the edges of two causes coincide.
+const PART_MIN_M: f64 = 1e-6;
+
+impl Run {
+    /// Where this run and the stretch `from_m` to `to_m` of the line it is measured along meet, if they do at all.
+    pub(super) fn overlap(&self, from_m: f64, to_m: f64) -> Option<(f64, f64)> {
+        let (lo, hi) = (self.from_m.min(self.to_m), self.from_m.max(self.to_m));
+        let start = lo.max(from_m.min(to_m));
+        let end = hi.min(from_m.max(to_m));
+        (end - start > PART_MIN_M).then_some((start, end))
+    }
+
+    /// [`Run::overlap`] for a stretch of `other`, whose own line `from_m` and `to_m` are measured along, read onto the
+    /// line of `a` this run is measured along: both ends of the stretch are put on `a` at the place nearest to them.
+    pub(super) fn overlap_read_on(
+        &self,
+        a: &Member,
+        other: &Member,
+        from_m: f64,
+        to_m: f64,
+    ) -> Option<(f64, f64)> {
+        let first = crate::rail::along_line(&a.line, crate::rail::point_along(&other.line, from_m));
+        let second = crate::rail::along_line(&a.line, crate::rail::point_along(&other.line, to_m));
+        self.overlap(first.min(second), first.max(second))
+    }
+
+    /// The parts of this run in their order, each with the least of the causes that cover it, `None` where none does.
+    ///
+    /// `causes` holds the parts of the line the causes cover, in the metres of the line this run is measured along, each
+    /// with its cause and the id of what holds it. The run is cut at every edge of them; a part of the run that no cause
+    /// covers is one the step cannot explain. Two parts that meet with the same cause are one.
+    pub(super) fn split(
+        &self,
+        causes: &[(f64, f64, Cause, String)],
+    ) -> Vec<(f64, f64, Option<(Cause, String)>)> {
+        let (lo, hi) = (self.from_m.min(self.to_m), self.from_m.max(self.to_m));
+        if hi - lo <= PART_MIN_M {
+            return Vec::new();
+        }
+        let mut edges: Vec<f64> = vec![lo, hi];
+        for (from, to, ..) in causes {
+            for edge in [*from, *to] {
+                if lo < edge && edge < hi {
+                    edges.push(edge);
+                }
+            }
+        }
+        edges.sort_by(f64::total_cmp);
+        edges.dedup_by(|x, y| (*x - *y).abs() <= PART_MIN_M);
+        let mut parts: Vec<(f64, f64, Option<(Cause, String)>)> = Vec::new();
+        for pair in edges.windows(2) {
+            let [from, to] = *pair else { continue };
+            let middle = f64::midpoint(from, to);
+            let least = causes
+                .iter()
+                .filter(|(start, end, ..)| *start <= middle && middle <= *end)
+                .map(|(_, _, cause, by)| (*cause, by.clone()))
+                .min();
+            match parts.last_mut() {
+                Some(last) if last.2 == least => last.1 = to,
+                _ => parts.push((from, to, least)),
+            }
+        }
+        // a sliver shorter than the measurement's own step is no part of its own: it goes with the part beside it, whose
+        // cause it does not change, since the samples of a run stand a step apart and the ends of a run overshoot it
+        let mut merged: Vec<(f64, f64, Option<(Cause, String)>)> = Vec::new();
+        for part in parts {
+            match merged.last_mut() {
+                Some(last) if part.1 - part.0 < STEP_M => last.1 = part.1,
+                _ => merged.push(part),
+            }
+        }
+        if merged.len() > 1
+            && let Some(first) = merged.first()
+            && first.1 - first.0 < STEP_M
+        {
+            let short = merged.remove(0);
+            if let Some(next) = merged.first_mut() {
+                next.0 = short.0;
+            }
+        }
+        merged
+    }
 }
 
 /// The surface height of the map at a point, in metres: what the slope between two members is measured with (spec 4.2).
@@ -170,9 +260,13 @@ pub fn conflicts(
                     continue;
                 };
                 short_here.push(b);
-                open.entry(b)
-                    .or_default()
-                    .add(short_m, sample.at, gap_m, sample.length_m);
+                open.entry(b).or_default().add(
+                    short_m,
+                    sample.at,
+                    gap_m,
+                    sample.length_m,
+                    sample.along_m,
+                );
             }
             // a sample that is not short ends the run of its pair
             let ended: Vec<usize> = open
@@ -807,16 +901,26 @@ struct Running {
     gap_m: f64,
     length_m: f64,
     summed_m2: f64,
+    /// Where the run starts along the line of its member, in metres: `None` until its first sample.
+    from_m: Option<f64>,
+    /// Where its last sample ended along that line, in metres.
+    to_m: f64,
 }
 
 impl Running {
-    /// Adds a short sample: `short_m` short, at `at`, with a gap of `gap_m` from edge to edge, over `length_m` of line.
-    fn add(&mut self, short_m: f64, at: Pt, gap_m: f64, length_m: f64) {
+    /// Adds a short sample: `short_m` short, at `at`, `along_m` metres along the line of the run's member, with a gap of
+    /// `gap_m` from edge to edge, over `length_m` of line.
+    fn add(&mut self, short_m: f64, at: Pt, gap_m: f64, length_m: f64, along_m: f64) {
         if short_m > self.short_m {
             self.short_m = short_m;
             self.at = at;
             self.gap_m = gap_m;
         }
+        let half = length_m / 2.0;
+        if self.from_m.is_none() {
+            self.from_m = Some(along_m - half);
+        }
+        self.to_m = along_m + half;
         self.length_m += length_m;
         self.summed_m2 += short_m * length_m;
     }
@@ -828,6 +932,8 @@ impl Running {
             b,
             at: self.at,
             length_m: self.length_m,
+            from_m: self.from_m.unwrap_or_default(),
+            to_m: self.to_m,
             gap_m: self.gap_m,
             short_m: self.short_m,
             summed_m2: self.summed_m2,
