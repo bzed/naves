@@ -3548,6 +3548,66 @@ fn a_road_between_a_railway_and_a_river_names_all_three() {
 }
 
 #[test]
+fn a_squeeze_takes_a_partner_only_from_within_the_neighbour_reach() {
+    // the road lies between the track and the stream where it stands, not where the stream runs 380 m away: a run of the
+    // road against that far stream is no partner of this one (plan Task 16)
+    let far_away = |stream: Member| {
+        vec![
+            Member::rail(
+                "track",
+                across(0.0, 400.0, 0.0),
+                NONE,
+                naves_core::rail::RAIL_BED_SINGLE_M,
+                115.0,
+            ),
+            Member::road("road", across(0.0, 400.0, 5.0), NONE, 6.0, 12.0),
+            stream,
+        ]
+    };
+    let run_of = |a: usize, b: usize, at: (f64, f64)| Run {
+        a,
+        b,
+        at,
+        length_m: 20.0,
+        gap_m: -1.0,
+        short_m: 4.0,
+        summed_m2: 80.0,
+    };
+    let stream = |from: f64, to: f64| {
+        Member::water(
+            "stream#0",
+            across(from, to, 10.0),
+            NONE,
+            Channel::of(WaterClass::Stream, None),
+            WaterClass::Stream,
+        )
+    };
+    // the stream only at the start of the pair: the run of the track and the road at the far end has no partner there
+    let apart = far_away(stream(0.0, 40.0));
+    let runs = vec![run_of(0, 1, (390.0, 0.0)), run_of(1, 2, (10.0, 5.0))];
+    let (found, unexplained) = exceptions(&apart, &runs, &[], &[]);
+    assert!(
+        found.is_empty(),
+        "a run 380 m away is no partner: {found:?}"
+    );
+    assert_eq!(unexplained, runs, "both runs stay unexplained");
+    // the same stream beside the run is its partner, and what holds the road is the track on the other side of it
+    let beside_it = far_away(stream(340.0, 400.0));
+    let runs = vec![run_of(0, 1, (390.0, 0.0)), run_of(1, 2, (390.0, 5.0))];
+    let (found, unexplained) = exceptions(&beside_it, &runs, &[], &[]);
+    assert!(unexplained.is_empty(), "{unexplained:?}");
+    assert_eq!(found.len(), 2, "{found:?}");
+    for exception in &found {
+        assert_eq!(exception.cause, Cause::BetweenTwo, "{exception:?}");
+    }
+    let track_run = found
+        .iter()
+        .find(|exception| exception.run.b == 1)
+        .unwrap_or_else(|| panic!("no run of the track: {found:?}"));
+    assert_eq!(track_run.held_by, "stream#0");
+}
+
+#[test]
 fn a_run_with_a_cause_is_an_exception_and_not_a_conflict() {
     let members = vec![
         held(bed_rail(), 0.0, 400.0, Cause::Bridge, "bridge/1"),

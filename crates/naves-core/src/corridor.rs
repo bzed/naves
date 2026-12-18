@@ -372,9 +372,13 @@ pub fn exceptions(
 /// The id of the member on the other side of a member that is short of two others, one on each side of it: the road
 /// between a railway and a river has no room to move into either way.
 ///
-/// Both runs must be the same member's, and the two lines it lacks room to must lie on opposite sides of it (see
-/// [`facing_side`]): two roads beside one track are no squeeze.
+/// Both runs must be the same member's, the two lines it lacks room to must lie on opposite sides of it (see
+/// [`facing_side`]): two roads beside one track are no squeeze. The other run has to lie **beside** this one as well: its
+/// place must be within the reach the measurement pairs a sample with ([`measure::NEIGHBOUR_REACH_M`] beyond the room of
+/// the two lines there), so that a road that is short of a stream 300 m along is not taken for the other side of a
+/// squeeze here. Of the runs that are near, the nearest is the partner (plan Task 16).
 fn squeezed(members: &[Member], left: &[Run], run: &Run) -> Option<String> {
+    let mut best: Option<(f64, String)> = None;
     for other in left {
         if other.a == run.a && other.b == run.b {
             continue;
@@ -406,11 +410,29 @@ fn squeezed(members: &[Member], left: &[Run], run: &Run) -> Option<String> {
         ) else {
             continue;
         };
-        if side != other_side {
-            return Some(far.id.clone());
+        if side == other_side {
+            continue;
+        }
+        // the other run has to lie beside this one: no further away than a neighbour sample is found
+        let here = crate::rail::along_line(&shared.line, run.at);
+        let there = crate::rail::along_line(&far.line, other.at);
+        let room_m = room(shared, here, far, there, other_side == Side::Left, 0.0).max(room(
+            far,
+            there,
+            shared,
+            here,
+            other_side != Side::Left,
+            0.0,
+        ));
+        let apart = (run.at.0 - other.at.0).hypot(run.at.1 - other.at.1);
+        if apart > room_m + measure::NEIGHBOUR_REACH_M {
+            continue;
+        }
+        if best.as_ref().is_none_or(|(nearest, _)| apart < *nearest) {
+            best = Some((apart, far.id.clone()));
         }
     }
-    None
+    best.map(|(_, id)| id)
 }
 
 /// Which side of `line` the line `other` lies on, at the place of `line` nearest `at`, seen from `line`'s own start: the

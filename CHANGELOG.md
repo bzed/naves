@@ -266,6 +266,10 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- **The other side of a squeeze is a run that lies beside this one**: `squeezed` took the first run of the shared member it
+  found, however far along it was, and named a stream or a road 300 m away as what holds a road between two lines. Only a
+  run within the reach a neighbour sample is found in (the pair's room plus 20 m) is a partner now, and of those the
+  nearest one is named.
 - **A `corridor_exception` is matched to a run by the way, not by the stretch**: a line OpenStreetMap splits at a node is
   two stretches of one way, so the room a run of the placed track lacks beside one of them is the run the corridor step
   made for the other. Such a run is no `road_rail_conflict` any more, and the exception that explains it names it.

@@ -40,8 +40,10 @@ use crate::railclear::{
 };
 use crate::roadnet::{NO_NODE, lines_cross_at};
 
-/// How far beyond its room the line of another member still counts as a neighbour of a sample, in metres (spec 5.2).
-const NEIGHBOUR_REACH_M: f64 = 20.0;
+/// How far beyond its room the line of another member still counts as a neighbour of a sample, in metres (spec 5.2). It
+/// is also how far apart two runs of one member may lie for the one to be the other side of the other's squeeze
+/// ([`super::exceptions`]).
+pub(crate) const NEIGHBOUR_REACH_M: f64 = 20.0;
 
 /// How close two lines must come for the pair to be looked at for crossings, in metres: two lines cross only where they
 /// meet, and the samples of a member are [`STEP_M`] apart.
