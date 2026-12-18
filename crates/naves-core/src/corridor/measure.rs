@@ -780,6 +780,107 @@ pub fn water_intrusions(
     out
 }
 
+/// The length of line over which [`folds`] adds up how far a line turns, in metres: two steps of the solve.
+const FOLD_WINDOW_M: f64 = 2.0 * STEP_M;
+
+/// How far a line may turn within [`FOLD_WINDOW_M`] before it is a knot, in degrees: a road at the tightest arc of any family
+/// (10 m) turns 46 degrees over that length, the 4.5 m tip of a drawn hairpin 102; a line that turns back and back again in it
+/// turns 360 and more.
+const FOLD_TURN_DEG: f64 = 225.0;
+
+/// How much more than its drawn line a moved line has to turn to fold, in degrees: what the solve's sampling and a move to the
+/// inside of a bend may add.
+const FOLD_SHARPER_DEG: f64 = 90.0;
+
+/// The vertices of `line` other than its ends, as how far along the line each lies and how far the line turns there, in
+/// metres and degrees; a point at the place of the one before it is no vertex.
+fn vertex_turns(line: &[Pt]) -> Vec<(f64, f64, Pt)> {
+    let mut points: Vec<Pt> = Vec::with_capacity(line.len());
+    for &p in line {
+        if points
+            .last()
+            .is_none_or(|last: &Pt| (p.0 - last.0).hypot(p.1 - last.1) > 1e-6)
+        {
+            points.push(p);
+        }
+    }
+    let mut out: Vec<(f64, f64, Pt)> = Vec::new();
+    let mut along = 0.0;
+    for three in points.windows(3) {
+        let &[from, at, to] = three else {
+            continue;
+        };
+        let come = (at.0 - from.0, at.1 - from.1);
+        let go = (to.0 - at.0, to.1 - at.1);
+        along += come.0.hypot(come.1);
+        let norm = come.0.hypot(come.1) * go.0.hypot(go.1);
+        if norm.is_finite() && norm > 0.0 {
+            let turn = ((come.0 * go.0 + come.1 * go.1) / norm)
+                .clamp(-1.0, 1.0)
+                .acos()
+                .to_degrees();
+            out.push((along, turn, at));
+        }
+    }
+    out
+}
+
+/// The places where a member's `solved` line folds back on itself where its drawn line does not (plan Task 16, part B3a), by
+/// member index, in the order of the lines. A line folds where it turns by more than 225 degrees within 8 m of its length
+/// (two steps of the solve), and by 90 degrees more than the drawn line turns within that length on either side of the place
+/// of it nearest; the place given is the sharpest vertex of the knot. No piece of a road follows a knot:
+/// the placement runs the road off its line (road 591438390 of the Berchtesgaden map went 120 m off it, onto a bridge and into
+/// the water). The solve makes one where it moves one leg of a hairpin onto the other: the two legs of one member are no
+/// neighbours of each other. Members that are water lines and lines the solve did not change are never looked at.
+#[must_use]
+pub fn folds(members: &[Member], solved: &[Vec<Pt>]) -> Vec<(usize, Vec<Pt>)> {
+    let mut out: Vec<(usize, Vec<Pt>)> = Vec::new();
+    for (i, (member, line)) in members.iter().zip(solved).enumerate() {
+        if member.kind == Kind::Water || *line == member.line {
+            continue;
+        }
+        let turns = vertex_turns(line);
+        let drawn = vertex_turns(&member.line);
+        let mut found: Vec<Pt> = Vec::new();
+        for (k, &(from, _, _)) in turns.iter().enumerate() {
+            let window = turns
+                .get(k..)
+                .unwrap_or_default()
+                .iter()
+                .take_while(|(along, _, _)| *along <= from + FOLD_WINDOW_M);
+            let (total, sharpest) = window.fold(
+                (0.0, None::<(f64, Pt)>),
+                |(total, sharpest), &(_, turn, at)| {
+                    let sharpest = match sharpest {
+                        Some((most, _)) if most >= turn => sharpest,
+                        _ => Some((turn, at)),
+                    };
+                    (total + turn, sharpest)
+                },
+            );
+            let Some((_, at)) = sharpest else {
+                continue;
+            };
+            if total <= FOLD_TURN_DEG {
+                continue;
+            }
+            let near = crate::rail::along_line(&member.line, at);
+            let drawn_total: f64 = drawn
+                .iter()
+                .filter(|(along, _, _)| (along - near).abs() <= FOLD_WINDOW_M)
+                .map(|(_, turn, _)| turn)
+                .sum();
+            if total > drawn_total + FOLD_SHARPER_DEG && !found.contains(&at) {
+                found.push(at);
+            }
+        }
+        if !found.is_empty() {
+            out.push((i, found));
+        }
+    }
+    out
+}
+
 /// The `obstacles` whose box comes within `reach` metres of the box of the lines of `members`: what a group has to test its
 /// solves against. A line that passes a pond between two far-apart vertices is inside the box all the same.
 #[must_use]

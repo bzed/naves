@@ -4214,3 +4214,70 @@ fn a_line_that_comes_within_the_margin_of_a_water_area_is_an_intrusion() {
         0
     );
 }
+
+use naves_core::corridor::folds;
+
+/// A hairpin whose two legs run up `x = 0` and `x = gap` from `y = 0` to `y = 60`, joined by a half circle.
+fn hairpin(gap: f64) -> Vec<(f64, f64)> {
+    let r = gap / 2.0;
+    let mut out = vec![(0.0, 0.0), (0.0, 30.0)];
+    for k in 0..=6 {
+        let a = std::f64::consts::PI * (1.0 - f64::from(k) / 6.0);
+        out.push((r + r * a.cos(), 60.0 + r * a.sin()));
+    }
+    out.extend([(gap, 30.0), (gap, 0.0)]);
+    out
+}
+
+#[test]
+fn a_knot_the_drawn_line_does_not_have_is_a_fold() {
+    // the tip of a hairpin squeezed into a knot (road 591438390 of the Berchtesgaden map: the placement could not follow it and
+    // ran its pieces 120 m off the line, onto a bridge and into the water)
+    let road = Member::road("road", hairpin(9.0), NONE, 10.0, 10.0);
+    let knotted = vec![
+        (0.0, 0.0),
+        (0.0, 52.5),
+        (1.3, 59.8),
+        (2.5, 61.1),
+        (3.8, 61.2),
+        (4.5, 60.4),
+        (4.2, 59.6),
+        (3.3, 59.3),
+        (4.6, 59.4),
+        (7.6, 56.3),
+        (9.2, 52.5),
+        (9.0, 0.0),
+    ];
+    let found = folds(std::slice::from_ref(&road), &[knotted]);
+    assert_eq!(found.len(), 1, "{found:?}");
+    let (index, points) = &found[0];
+    assert_eq!(*index, 0);
+    assert!(
+        points.iter().all(|p| p.1 > 55.0),
+        "the fold is at the tip: {points:?}"
+    );
+}
+
+#[test]
+fn a_hairpin_moved_as_it_is_drawn_is_no_fold() {
+    // the drawn tip turns as sharply as the moved one: a line moved whole, and one that is not moved at all
+    let drawn = hairpin(3.0);
+    let road = Member::road("road", drawn.clone(), NONE, 10.0, 10.0);
+    let moved: Vec<(f64, f64)> = drawn.iter().map(|p| (p.0 - 6.0, p.1 + 2.0)).collect();
+    assert_eq!(folds(std::slice::from_ref(&road), &[moved]), Vec::new());
+    assert_eq!(folds(std::slice::from_ref(&road), &[drawn]), Vec::new());
+}
+
+#[test]
+fn a_bend_moved_to_its_inside_is_no_fold() {
+    // a right-angle bend of a road moved 3 m to its inside: sharper, but no line that turns back on itself
+    let road = Member::road(
+        "road",
+        vec![(0.0, 0.0), (50.0, 0.0), (50.0, 50.0)],
+        NONE,
+        6.0,
+        12.0,
+    );
+    let moved = vec![(0.0, 3.0), (47.0, 3.0), (47.0, 50.0)];
+    assert_eq!(folds(&[road], &[moved]), Vec::new());
+}

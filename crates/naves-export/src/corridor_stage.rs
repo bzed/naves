@@ -29,7 +29,7 @@ use naves_core::catalog::{Family, PieceCatalog};
 use naves_core::corridor::{
     Cause, Channel, CorridorError, Dropped, END_CONTACT_M, Exception, Extra, Ground, Hold, Kind,
     Member, Obstacle, Params, Pt, Run, RunClass, Side, Solution, TAPER_M, WaterClass,
-    classify_runs, conflicts, crossings, obstacles_near, solve, water_intrusions,
+    classify_runs, conflicts, crossings, folds, obstacles_near, solve, water_intrusions,
 };
 use naves_core::features::{WaterKind, WaterLine};
 use naves_core::heightmap::Heightmap;
@@ -305,8 +305,10 @@ const LONG_STEP_M: f64 = 4.0;
 /// B3a). A road that the solve moved much further than the shortfall it removes ([`MOVE_SLACK_M`]) stays where it is drawn. A
 /// line that the solve put into a water area it was not in is held where it is drawn for [`WET_HOLD_M`] either side of every
 /// point in the water, and the whole line if that did not take it out; the group is solved again each time, [`DRY_ROUNDS`]
-/// at most. What still stands in the water after the last round is written to the guard's log, and so is what was refused: its
-/// runs keep their shortfall and their findings.
+/// at most. A line that the solve tied into a knot its drawn line does not have ([`folds`]: one leg of a hairpin moved onto the
+/// other) is held the same way, because no piece follows a knot and the placement would run the road off its line. What still
+/// stands in the water after the last round is written to the guard's log, and so is what was refused: its runs keep their
+/// shortfall and their findings; a knot left after it is warned of.
 fn solve_dry(
     members: &[Member],
     guard: &Guard<'_>,
@@ -321,7 +323,9 @@ fn solve_dry(
     let mut log = GuardLog::default();
     let mut solution = solve(&held, &[], ground, params)?;
     for round in 0..=DRY_ROUNDS {
-        let wet = water_intrusions(&held, &ends_at_nodes(&held, &solution), guard.areas);
+        let lines = ends_at_nodes(&held, &solution);
+        let wet = water_intrusions(&held, &lines, guard.areas);
+        let knots = folds(&held, &lines);
         let far = held.iter().zip(&solution.moved_m).any(|(member, moved)| {
             member.kind == Kind::Road && member.free && *moved > MOVE_SLACK_M
         });
@@ -331,7 +335,7 @@ fn solve_dry(
         } else {
             Vec::new()
         };
-        if wet.is_empty() && detours.is_empty() {
+        if wet.is_empty() && knots.is_empty() && detours.is_empty() {
             break;
         }
         if round == DRY_ROUNDS {
@@ -340,9 +344,22 @@ fn solve_dry(
                     log.wet.entry(member.id.clone()).or_insert(at);
                 }
             }
+            for (i, points) in &knots {
+                if let (Some(member), Some(at)) = (held.get(*i), points.first()) {
+                    warn!(
+                        "the corridor step leaves a knot in {} at ({:.1}, {:.1}) that its placement may not follow",
+                        member.id, at.0, at.1
+                    );
+                }
+            }
             break;
         }
-        for (i, points) in &wet {
+        // a knot is held like a point in the water: no piece follows it, and the placement runs the road off its line
+        let mut troubled: BTreeMap<usize, Vec<Pt>> = BTreeMap::new();
+        for (i, points) in wet.into_iter().chain(knots) {
+            troubled.entry(i).or_default().extend(points);
+        }
+        for (i, points) in &troubled {
             let Some(member) = held.get_mut(*i) else {
                 continue;
             };
@@ -3837,6 +3854,59 @@ mod tests {
         let told = log.lock().unwrap().clone();
         assert!(told.wet.is_empty(), "{told:?}");
         assert_eq!(told.long, BTreeSet::from(["kept".to_owned()]));
+    }
+
+    /// A hairpin of a road 10 m wide whose legs run up `x = 0` and `x = 9` from `y = 0` to `y = 60`, its first leg held (as a
+    /// bridge holds it), and a river beside its second leg at `x = 16` that the second leg has to make room for: the shape of
+    /// road 591438390 of the Berchtesgaden map, whose second leg the river 23457752 sent onto the first.
+    fn hairpin_beside_a_river() -> Vec<Member> {
+        let mut line = vec![(0.0, 0.0), (0.0, 30.0)];
+        for k in 0..=6 {
+            let a = std::f64::consts::PI * (1.0 - f64::from(k) / 6.0);
+            line.push((4.5 + 4.5 * a.cos(), 60.0 + 4.5 * a.sin()));
+        }
+        line.extend([(9.0, 30.0), (9.0, 0.0)]);
+        let road = Member {
+            holds: vec![Hold {
+                from_m: 0.0,
+                to_m: 55.0,
+                cause: Cause::Bridge,
+                by: "bridge".to_owned(),
+            }],
+            ..Member::road("road", line, [NO_NODE, NO_NODE], 10.0, 10.0)
+        };
+        let river = Member {
+            free: false,
+            ..Member::water(
+                "river",
+                vec![(16.0, -40.0), (16.0, 120.0)],
+                [NO_NODE, NO_NODE],
+                naves_core::corridor::Channel::of(WaterClass::River, None),
+                WaterClass::River,
+            )
+        };
+        vec![river, road]
+    }
+
+    #[test]
+    fn a_hairpin_whose_legs_the_solve_pushes_together_does_not_knot() {
+        let members = hairpin_beside_a_river();
+        // the plain solve ties the hairpin's tip into a knot, which no piece follows (plan Task 16, part B3a)
+        let plain = solve(&members, &[], None, Params::FIRST).unwrap();
+        assert!(
+            !folds(&members, &plain.lines).is_empty(),
+            "{:?}",
+            plain.lines[1]
+        );
+        let log = std::sync::Mutex::new(GuardLog::default());
+        let guard = Guard::new(&[], &log);
+        let solved = solve_dry(&members, &guard, None, Params::FIRST).unwrap();
+        assert_eq!(
+            folds(&members, &solved.lines),
+            Vec::new(),
+            "{:?}",
+            solved.lines[1]
+        );
     }
 
     #[test]

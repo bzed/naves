@@ -266,6 +266,10 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- **The corridor step no longer ties a hairpin into a knot**: where it pushed one leg of a hairpin onto the other (a river
+  beside one leg, the other held), the tip turned back on itself within a few metres, the road placement could not follow
+  it and ran the road's pieces up to 120 m off its line, onto a bridge and into the water, with no finding. The part of the
+  road around such a knot now keeps its drawn line and the group is solved again, like a part that would go into the water.
 - **The corridor step caps a road's move by the shortfall near each place, and judges water by depth**: a road may move at
   most the largest shortfall within 60 m of a place plus 3 m (a junction arm is carried as far as its junction is moved
   for), so a 20 m detour for a 5 m shortfall is refused while a road short over its whole length moves fully. A moved point
