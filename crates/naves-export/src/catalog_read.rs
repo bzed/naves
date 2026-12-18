@@ -90,7 +90,7 @@ pub enum CatalogReadError {
     },
 }
 
-fn io(path: &Path) -> impl FnOnce(std::io::Error) -> CatalogReadError + '_ {
+pub(crate) fn io(path: &Path) -> impl FnOnce(std::io::Error) -> CatalogReadError + '_ {
     move |source| CatalogReadError::Io {
         path: path.to_path_buf(),
         source,
@@ -99,7 +99,7 @@ fn io(path: &Path) -> impl FnOnce(std::io::Error) -> CatalogReadError + '_ {
 
 /// What of an archive the catalog takes, by the path inside it (lower case, backslashes).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Need {
+pub(crate) enum Need {
     /// Not used.
     No,
     /// A road piece: one that cannot be read fails the catalog.
@@ -172,7 +172,7 @@ const ARCHIVES: [Archive; 3] = [
 
 /// The file below `root` whose path components match `parts` in any case; an exact match is preferred, else
 /// the first in name order.
-fn find_ci(root: &Path, parts: &[&str]) -> Option<PathBuf> {
+pub(crate) fn find_ci(root: &Path, parts: &[&str]) -> Option<PathBuf> {
     let mut at = root.to_path_buf();
     for part in parts {
         let exact = at.join(part);
@@ -197,7 +197,7 @@ fn find_ci(root: &Path, parts: &[&str]) -> Option<PathBuf> {
 
 /// What identifies an archive a cache was made from.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-struct Stamp {
+pub(crate) struct Stamp {
     size: u64,
     modified_secs: u64,
     modified_nanos: u32,
@@ -211,7 +211,7 @@ struct CacheFile {
     catalog: PieceCatalog,
 }
 
-fn stamp(pbo: &Path) -> Result<Stamp, CatalogReadError> {
+pub(crate) fn stamp(pbo: &Path) -> Result<Stamp, CatalogReadError> {
     let meta = std::fs::metadata(pbo).map_err(io(pbo))?;
     let modified = meta
         .modified()
@@ -456,7 +456,7 @@ fn catalog_path(name: &str) -> String {
 /// Reads the models of `pbo` that `needs` names into `models`, keyed by the archive's prefix and their path in
 /// it (lower case). Only the archive's header and those entries are read, not the whole file. A road piece that
 /// cannot be read is an error, a bridge part a warning.
-fn read_archive(
+pub(crate) fn read_archive(
     pbo: &Path,
     needs: fn(&str) -> Need,
     models: &mut BTreeMap<String, OdolModel>,
