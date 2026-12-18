@@ -14,15 +14,21 @@
 //! pair is held by the rail's slopes; a pair of which no member has a slope has no tie, as `slope_room` gives it no
 //! room, and a water member has none until the water stage gives bank tops (Tasks 17 and 19).
 //!
+//! **No tie where a bridge or a tunnel holds either member of the pair**, and none within [`NO_TIE_CROSSING_M`] of a
+//! place where the two cross (plan Task 16): a deck is built where it is and its clearance row asks the deck over the
+//! line below, so a tie that pulls it to the line's height is no bank at all. What the two members lack of their room
+//! there is reported by the clearance, and the height solve takes the crossing's own rows.
+//!
 //! [`slope_strips`] is spec 6.3 (ruling R52), for any pair: the ground between the two edges as strips side by side,
 //! each no wider than a metre and no more than a quarter of a metre from the next, ranked below both members, so that
 //! the terrain between them is one slope and neither of them is cut away.
 
 use std::collections::BTreeMap;
 
-use crate::corridor::{Kind, Member, Pt, Side};
+use crate::corridor::{Cause, Kind, Member, Pt, Side};
 use crate::profile::RoadStrip;
 use crate::railclear::{CLEARANCE_REACH_M, Neighbour, nearest};
+use crate::roadnet::lines_cross_at;
 
 use super::measure::{Sample, Walk, left_of};
 
@@ -97,6 +103,11 @@ pub fn tie_conflict_message(excess: &BankExcess) -> String {
 /// of a bench along its whole run.
 pub const TIE_STEP_M: f64 = 8.0;
 
+/// How far a bank tie has to stay from a place where the two members of its pair cross, in metres ([`bank_ties`], plan
+/// Task 16): near a bridge over the other line, and along the approach to it, what sets the heights is the clearance of the
+/// crossing, not a bank, and a tie there pulls the deck to the line below it.
+pub const NO_TIE_CROSSING_M: f64 = 60.0;
+
 /// The ties of the placed lines: one per neighbour pair every [`TIE_STEP_M`] metres. `a` is the rail of a rail–road
 /// pair, else the member with the lower index. `above_m` is the fill slope of the higher side times the gap between the
 /// two edges once their margins are taken out, `below_m` the cut slope of the lower side times the same; both at least
@@ -116,6 +127,8 @@ pub fn bank_ties(members: &[Member]) -> Vec<BankTie> {
         .collect();
     let mut out: Vec<BankTie> = Vec::new();
     let mut placed: BTreeMap<(usize, usize), f64> = BTreeMap::new();
+    // where each pair crosses, worked out once: no tie stands within NO_TIE_CROSSING_M of one of these
+    let mut crosses: BTreeMap<(usize, usize), Vec<Pt>> = BTreeMap::new();
     for (i, k, j, m) in super::neighbours(members) {
         let (Some(first), Some(second)) = (members.get(i), members.get(j)) else {
             continue;
@@ -131,6 +144,20 @@ pub fn bank_ties(members: &[Member]) -> Vec<BankTie> {
         else {
             continue;
         };
+        // a bridge and a tunnel are built where they are, and the row of the crossing they make sets the heights there: no
+        // tie holds the road down to the track under a deck, nor a deck to the track it passes over (plan Task 16)
+        if is_bridge_at(first, here.along_m) || is_bridge_at(second, there.along_m) {
+            continue;
+        }
+        let crossing = crosses
+            .entry((i, j))
+            .or_insert_with(|| lines_cross_at(&first.line, &second.line));
+        if crossing
+            .iter()
+            .any(|&at| distance(here.at, at) <= NO_TIE_CROSSING_M)
+        {
+            continue;
+        }
         // one tie every TIE_STEP_M along the pair, the first one kept
         if placed
             .get(&(i, j))
@@ -227,6 +254,21 @@ pub fn road_sided(
             }
         })
         .collect()
+}
+
+/// The distance between two points, in metres.
+fn distance(a: Pt, b: Pt) -> f64 {
+    (a.0 - b.0).hypot(a.1 - b.1)
+}
+
+/// Whether `member` is a bridge or a tunnel at `along_m` from its start: a hold of its own with [`Cause::Bridge`] or
+/// [`Cause::Tunnel`] covering that place (spec 5.2, plan Task 16).
+fn is_bridge_at(member: &Member, along_m: f64) -> bool {
+    member.holds.iter().any(|hold| {
+        hold.from_m <= along_m
+            && along_m <= hold.to_m
+            && matches!(hold.cause, Cause::Bridge | Cause::Tunnel)
+    })
 }
 
 /// The distance between the edges of `a` at `at_a` and `b` at `at_b`, less the two margins: how much ground the slope

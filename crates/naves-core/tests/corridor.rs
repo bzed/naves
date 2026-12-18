@@ -2596,8 +2596,8 @@ fn a_hold_over_the_whole_line_keeps_every_point_of_it() {
 mod earthwork {
     use naves_core::conform::{MAX_EARTHWORK_M, conform_areas};
     use naves_core::corridor::{
-        BankExcess, BankTie, Channel, Member, Pt, TIE_SNAP_M, TieEnd, WaterClass, bank_ties,
-        road_sided, slope_strips, snap_to, tie_conflict_message,
+        BankExcess, BankTie, Cause, Channel, Hold, Member, Pt, TIE_SNAP_M, TieEnd, WaterClass,
+        bank_ties, road_sided, slope_strips, snap_to, tie_conflict_message,
     };
     use naves_core::heightmap::Heightmap;
     use naves_core::profile::{RAIL_RANK, RoadStrip};
@@ -2646,6 +2646,76 @@ mod earthwork {
             assert!(tie.above_m.abs() < 1e-9, "{tie:?}");
             assert!(tie.below_m.abs() < 1e-9, "{tie:?}");
         }
+    }
+
+    /// `member` held over `from_m` to `to_m` with `cause`, by `by`.
+    fn held_at(mut member: Member, from_m: f64, to_m: f64, cause: Cause, by: &str) -> Member {
+        member.holds.push(Hold {
+            from_m,
+            to_m,
+            cause,
+            by: by.to_owned(),
+        });
+        member
+    }
+
+    #[test]
+    fn a_bridge_or_a_tunnel_of_the_pair_takes_no_bank_tie() {
+        // the deck of a road bridge over the track is held where it is, and its clearance row asks the deck above the track:
+        // a tie that pulled it down to the track's height is no bank at all (plan Task 16)
+        for cause in [Cause::Bridge, Cause::Tunnel] {
+            let near = bank_ties(&[track("r", 0.0), lane("a", 15.0)]);
+            assert!(!near.is_empty(), "the two run side by side");
+            // the same pair with the road held from 60 m to 140 m: no tie lies in the hold, the ties beyond it stay
+            let held = bank_ties(&[
+                track("r", 0.0),
+                held_at(lane("a", 15.0), 60.0, 140.0, cause, "bridge/1"),
+            ]);
+            assert!(!held.is_empty(), "{cause:?}: the ties beyond the hold stay");
+            for tie in &held {
+                let along = tie.at_b.0;
+                assert!(
+                    !(60.0..=140.0).contains(&along),
+                    "{cause:?}: a tie at {along} m lies in the hold: {tie:?}"
+                );
+            }
+            // and the same for the track of the pair
+            let held_rail = bank_ties(&[
+                held_at(track("r", 0.0), 60.0, 140.0, cause, "bridge/1"),
+                lane("a", 15.0),
+            ]);
+            assert!(!held_rail.is_empty(), "{cause:?}: the ties beyond it stay");
+            for tie in &held_rail {
+                let along = tie.at_a.0;
+                assert!(
+                    !(60.0..=140.0).contains(&along),
+                    "{cause:?}: a tie at {along} m lies in the track's hold: {tie:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_pair_that_crosses_within_sixty_metres_takes_no_bank_tie_there() {
+        // a road that crosses the track: on either side of the crossing the ground between them is the crossing's, and a
+        // tie would pull one of them to the other's height across it (plan Task 16). The crossing is at x = 100
+        let crossing = bank_ties(&[
+            track("r", 0.0),
+            Member::road("a", vec![(0.0, 20.0), (200.0, -20.0)], NONE, 6.0, 12.0),
+        ]);
+        assert!(!crossing.is_empty(), "the two run beside each other first");
+        let mut near = 0;
+        let mut far = 0;
+        for tie in &crossing {
+            let away = (tie.at_a.0 - 100.0).abs();
+            if away <= naves_core::corridor::NO_TIE_CROSSING_M {
+                near += 1;
+            } else {
+                far += 1;
+            }
+        }
+        assert_eq!(near, 0, "a tie stands at the crossing: {crossing:?}");
+        assert!(far > 0, "no tie is left beside the crossing: {crossing:?}");
     }
 
     /// A flat terrain of `size` vertices `cell` metres apart at the height `height`, in metres.
