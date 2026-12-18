@@ -2115,3 +2115,102 @@ and closed onto the cut (`EndGoal::Fixed`); the fitted end that shows least wins
 now lie deeper under the other road move its height solve. Placement 931 s → 637 s (two `main` runs agree within 2 %).
 Site 68 now shows 0.1 m (was 1.7 m). The fading end caps were looked at first and do not help: the corner that pokes
 out lies at the opaque start of the cap.
+
+### 11.7 Bypasses (2026-12)
+
+The step `netclean::bypass` (issue #63; design: `docs/superpowers/specs/2026-12-08-road-simplification-design.md`,
+step 2b) drops a short chain of stretches that leaves a road and comes back to the same road with nothing else on it
+(at most 80 m long, every point within 30 m of the way that stays, which is not longer than the chain; a chain shorter
+than 1.25 times that way only if it lies within 15 m of it). It is switched off in the build (`BYPASSES_ENABLED`).
+
+**Measured** on Berchtesgaden at terrain size 2048 (scale 0.5), branch `simplify-issue-63` at `badeaa85`, release build,
+`road-analysis 2048` with `BYPASSES=off` and `BYPASSES=on`, one after the other (4 cores). The logs are in
+`/var/tmp/naves-bypass.DM4SHN/` (`off.log`, `on.log`; `off.2.log`, `on.2.log` and `off.rules`, `on.rules` are a second
+pair of runs with `RULES_OUT`, whose `RULE` lines equal the first pair's). Every number below is from those logs. The
+first pair of runs (`/var/tmp/naves-bypass.OxI3VX`) measured the clean-up only: `road-analysis` placed the roads with
+the default switches there, which `plan_roads_switched` (`badeaa85`) fixed; its list of dropped bypasses is the same.
+
+| | off | on |
+|---|---|---|
+| bypasses dropped / kept (`road_bypass_dropped` / `road_bypass_kept`) | 0 / 0 | 23 / 4 |
+| components after each step (`CLEAN components_by_step`) | 101, 100, 101, 101, 101, 101, 101, 101 | the same, and 101 for the new step |
+| drivable length before / after the clean-up (m) | 242827 / 236375 | 242827 / 235526 (-849 m) |
+| `road_junctions_merged` | 66 | 61 |
+| `road_junctions_not_merged` | 45 | 38 |
+| junction pieces | 189 | 181 |
+| `road_gap` | 58 | 54 |
+| `join_without_junction` | 56 | 55 |
+| `road_conflict` | 712 | 712 |
+| `road_kink` | 6 | 6 |
+| `road_not_drivable` | 116 | 117 |
+| `overlay_end_shows` | 250 | 235 |
+| `junction_angle_overlaid` | 278 | 271 |
+| `tunnel_omitted` | 20 | 19 |
+| `road_misses_terrain` | 3338 | 3346 |
+| `road_grade` | 18 | 19 |
+| `road_join_squared` / `road_join_not_squared` | 55 / 406 | 57 / 394 |
+| all findings (lines of `RULES_OUT`) | 5939 | 5925 |
+| pieces checked / chains | 22842 / 1308 | 22777 / 1285 |
+| placement with dips (s) / wall time of the run (s) | 686.0 / 735.1 | 709.6 / 759.0 |
+
+**The named sites** (from `RULES_OUT` and the `CLEAN bypass` lines): the slip way 164365027 at (6732, 7776) is dropped
+(row 6 below); the loop 1555328240 at (5291, 6982) is dropped (row 5) and the `road_gap` of 7.9 m at (5265, 6961) is no
+longer reported; 98335903, 98335912 and 98335908 at (2461, 6443) are dropped together (row 22) and the
+`tunnel_omitted` at (2456, 6433) is no longer reported. At (6790, 7792) `road_junctions_not_merged` still names the
+junctions 256004113 and 256011143 (reason `arms`) in both runs.
+
+**What got worse.** The counts that went up: `road_not_drivable` 116 -> 117 (6 findings with no finding of the same
+rule within 3 m in the off run, 5 gone; the new ones are at (2204, 6699), (2210, 6641), (2217, 6687), (2227, 6647),
+(2754, 6219) and (4682, 7293)), `road_misses_terrain` 3338 -> 3346 (91 new, 83 gone), `road_grade` 18 -> 19 (a change of
+10 % at (6452, 7285)), `road_join_squared` 55 -> 57 (at (2080, 6523) and (2454, 6437); more squared joins, not a
+defect in itself), the placement time +24 s. Drivable length fell by 849 m more than without the step, 3 of the 23
+dropped chains are 14.9 to 18.1 m ones that lie exactly on the way that stays (reach 0.0 m; rows 11, 16 and 17). Not
+looked into: why these findings appear or move, and whether any of them is caused by the step rather than by the
+placement changing around it.
+
+**Observation, not explained:** the way that stays of row 11 (635756865:474968788-1494536589) is itself dropped in row
+12, and the way that stays of row 20 (96032915:21623741-317990640) is itself dropped in row 19. Both pairs are chains
+that were judged one after the other in the same run; whether the later drop leaves the first one's loop without its
+road was not looked at (it needs the drawings).
+
+**Dropped** (23; `CLEAN bypass dropped` of `on.log`, in the order of their stretch ids; the length, the way that stays
+and the reach are in map metres at scale 0.5):
+
+| # | at (x, y) | dropped stretches | stays | length m | way m | reach m |
+|---|---|---|---|---|---|---|
+| 1 | (1384, 7014) | 117358107:1137705700-1321786917/side0 | 297889419:1321786917-3017894948 | 45.9 | 23.5 | 15.5 |
+| 2 | (1257, 7455) | 1303951051:1137705430-7968029374 | 117357175:1137705430-7968029374 | 39.9 | 23.6 | 12.8 |
+| 3 | (5548, 5232) | 1345294927:12446022241-12446022242, 1345294927:12446022241-12446022252 | 331370104:254042797-12446022252 | 69.8 | 31.2 | 23.1 |
+| 4 | (5903, 5129) | 1422531705:9834381894-13073034992 | 1422598871:9834381894-13073034992 | 30.8 | 8.8 | 11.8 |
+| 5 | (5291, 6982) | 1555328240:2093457019-14152375602 | 199343771:2093457019-14152375602 | 72.6 | 32.5 | 27.6 |
+| 6 | (6732, 7776) | 164365027:467146122-1760042505 | 39782539:256004113-467146122/rest1 | 34.2 | 18.0 | 11.4 |
+| 7 | (7059, 5660) | 220607197:2297084371-2297086555 | 144555831:2297084371-2297086555 | 45.5 | 21.8 | 12.3 |
+| 8 | (5238, 7372) | 23479870:254275377-8957237983#2 | 23479870:254275377-8957237983 | 65.1 | 11.6 | 26.0 |
+| 9 | (2050, 6552) | 23554971:21623781-255066837 | 717169999:21623781-1790620677 | 53.5 | 37.7 | 15.3 |
+| 10 | (6040, 7398) | 257338887:828123629-12414281743 | 257338888:828123629-12414281743 | 34.5 | 28.8 | 11.0 |
+| 11 | (6188, 7064) | 39624155:474968784-474968788 | 635756865:474968788-1494536589 | 14.9 | 14.9 | 0.0 |
+| 12 | (6192, 7073) | 469798456:21623863-474968788, 635756865:474968788-1494536589 | 418711035:21623863-474968789 | 36.2 | 32.6 | 7.3 |
+| 13 | (6495, 7466) | 51518506:658755062-658755063 | 23479166:658755062-658755063 | 50.7 | 22.2 | 18.7 |
+| 14 | (1365, 6411) | 518551834:5058114980-6637246380, 706364952:6637246379-6637246380 | 706364951:5058114980-6637246379 | 33.4 | 9.6 | 13.8 |
+| 15 | (7283, 6092) | 706672003:267642402-267642405 | 706672002:267642402-267642405 | 18.6 | 11.9 | 7.9 |
+| 16 | (5147, 7944) | 759350600:7092911970-7092948896 | 759350603:7092911970-7092948910 | 18.1 | 18.1 | 0.0 |
+| 17 | (5136, 7932) | 759350601:7092911969-7092948889 | 759350602:7092911969-7092948892 | 17.0 | 17.0 | 0.0 |
+| 18 | (5127, 6826) | 820904416:2795979679-2795979681 | 274929488:2795979681-2795988278 | 65.1 | 64.5 | 11.6 |
+| 19 | (4682, 7328) | 96032894:317990640-1112631286, 96032915:21623741-317990640 | 46911137:21623741-12404786036 | 25.0 | 10.1 | 7.7 |
+| 20 | (4686, 7336) | 96032915:317990640-9243487310 | 96032915:21623741-317990640 | 14.5 | 5.7 | 4.5 |
+| 21 | (4935, 8093) | 96036760:1112715171-2594565381 | 96036810:1112715171-2594565381 | 69.0 | 47.5 | 20.2 |
+| 22 | (2461, 6443) | 98335903:1046330194-1046330198, 98335908:1137716535-1137716555, 98335912:1046330198-1137716555 | 258392508:21623787-1137716535/side1 | 61.0 | 32.3 | 14.0 |
+| 23 | (2353, 6553) | 98335907:21623786-1137716552 | 299428041:1137716579-2637544898/level0 | 25.2 | 14.5 | 6.8 |
+
+**Kept** (4; `CLEAN bypass_kept`):
+
+| # | at (x, y) | stretches | beside | reason |
+|---|---|---|---|---|
+| 1 | (6228, 7319) | 1554428105:2934179788-14141730322, 1554428106:2934179792-14141730323, 289884559:14141730322-14141730323 | 1549974881:2934179788-2934179792 | `higher_road` |
+| 2 | (5485, 5788) | 23631329:21628034-368073864 | 41279420:21628034-21628036 | `higher_road` |
+| 3 | (5637, 5226) | 52842727:21628059-256003992 | 4078659:21628059-256003995 | `higher_road` |
+| 4 | (5398, 7436) | 96032944:1112631359-2589753128 | 96032939:1112631359-2589753128 | `twin_way` |
+
+Not done here: drawings of each dropped bypass before and after (the controller makes them), a game check, and a
+decision on the three open points of the design (the limits, the 92 m gravel loop of site 5, dropping an unbuilt
+tunnel with its loop).
