@@ -67,7 +67,7 @@ use naves_core::rail::{
 use naves_core::railbed::{
     bed_strips_with_paths, claim_at, earthwork_volumes, large_earthwork, profile_height_at,
 };
-use naves_core::railwiden::place_widened_rails_with;
+use naves_core::railwiden::{WidenCache, place_widened_rails_with};
 use naves_core::reroute::{REROUTE_ENABLED, RerouteParams, RerouteReport, reroute_graph};
 use naves_core::roadfit::FitRules;
 use naves_core::roadfit::FitStore;
@@ -5429,6 +5429,8 @@ fn place_rails(
                 &|s| s.tunnel || tags(s).0,
                 strict_nodes,
                 road_lines,
+                // a single fit: nothing of an earlier fit of the track is here to be widened again
+                &mut WidenCache::new(),
             )
         },
         |fit| (fit.stretches.clone(), fit.lines.clone(), fit.widening),

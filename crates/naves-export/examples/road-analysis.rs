@@ -10023,6 +10023,12 @@ fn rail_measure(dir: &Path, project: &mut Project, tools: &Tools, switch: &str, 
     }
     let (asked, made, stored) = generated.fit_memo;
     println!("FITMEMO asked {asked} made {made} stored {stored}");
+    // the widenings of the corridor step: how often a fit asked for one and how often the step had already made it
+    let (widen_calls, widen_hits) = generated
+        .corridor
+        .as_ref()
+        .map_or((0, 0), |report| report.widen_memo);
+    println!("WIDEN calls {widen_calls} hits {widen_hits}");
 }
 
 /// The pieces of a clearance run, cut with the parts of the corridor step's causes exactly as the build cuts them (plan

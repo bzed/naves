@@ -4973,7 +4973,9 @@ mod widening {
     use naves_core::catalog::Family;
     use naves_core::catalog::testing::synthetic_catalog;
     use naves_core::features::{Feature, FeatureKind, Source};
-    use naves_core::railwiden::{RailWidenReport, min_rail_radius, place_widened_rails};
+    use naves_core::railwiden::{
+        RailWidenReport, WidenCache, min_rail_radius, place_widened_rails, place_widened_rails_with,
+    };
     use naves_core::roadnet::{Stretch, build_graph};
     use naves_core::roadplace::{RailLine, place_rail_lines};
 
@@ -5118,6 +5120,72 @@ mod widening {
         assert_ne!(
             crossed, 0,
             "the widened line crosses a road (the join reports it)"
+        );
+    }
+
+    /// The fit of `stretches` with the widening cache `cache`, on the lines of `roads`: what a later fit of the same
+    /// stretch has to be a hit of.
+    fn fit_with(
+        catalog: &naves_core::catalog::PieceCatalog,
+        stretches: &[Stretch],
+        roads: &[Vec<(f64, f64)>],
+        cache: &mut WidenCache,
+    ) -> (Vec<Stretch>, Vec<RailLine>, RailWidenReport) {
+        place_widened_rails_with(
+            catalog,
+            stretches,
+            &std::collections::BTreeMap::new(),
+            &|_| false,
+            &|_| false,
+            &|_| false,
+            &std::collections::BTreeSet::new(),
+            roads,
+            cache,
+        )
+    }
+
+    #[test]
+    fn a_second_fit_with_the_same_inputs_neither_widens_nor_changes_a_line() {
+        // the corridor step fits the railway up to eleven times (plan Task 16, part B2): a stretch whose line, ends, set and
+        // roads near it did not change is not widened again, and keeps the lines the first fit widened it to
+        let catalog = synthetic_catalog();
+        let before = stretches(&bend(60.0, 90.0, 300.0));
+        // a road beside the straight before the bend, which a widened line runs over
+        let roads = vec![vec![(-6.0, 230.0), (-60.0, 230.0)]];
+        let mut cache = WidenCache::new();
+        let first = fit_with(&catalog, &before, &roads, &mut cache);
+        let (calls, hits) = cache.counts();
+        assert!(calls > 0, "the fit asked for no widening at all");
+        assert_eq!(hits, 0, "{hits} hits before any widening was kept");
+        let second = fit_with(&catalog, &before, &roads, &mut cache);
+        assert_eq!(
+            cache.counts(),
+            (2 * calls, calls),
+            "a stretch whose inputs did not change was widened again"
+        );
+        assert_eq!(
+            second, first,
+            "the widening a hit answers with is not the one the first fit made"
+        );
+    }
+
+    #[test]
+    fn a_road_that_moved_is_widened_again() {
+        // a road the step moved changes the lines a widened curve may take (spec 5.3): the stretch it lies beside is
+        // widened again, since the line of every road near it is part of the key
+        let catalog = synthetic_catalog();
+        let before = stretches(&bend(60.0, 90.0, 300.0));
+        let drawn = vec![vec![(-6.0, 230.0), (-60.0, 230.0)]];
+        let mut cache = WidenCache::new();
+        fit_with(&catalog, &before, &drawn, &mut cache);
+        let (calls, hits) = cache.counts();
+        assert_eq!(hits, 0);
+        let moved = vec![vec![(-40.0, 230.0), (-60.0, 230.0)]];
+        fit_with(&catalog, &before, &moved, &mut cache);
+        assert_eq!(
+            cache.counts(),
+            (2 * calls, calls - 1),
+            "the road the step moved is not part of the key"
         );
     }
 

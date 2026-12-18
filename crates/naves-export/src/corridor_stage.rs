@@ -36,7 +36,7 @@ use naves_core::heightmap::Heightmap;
 use naves_core::lot::{LotArea, contains};
 use naves_core::rail::{RAIL_BED_DOUBLE_M, RAIL_BED_SINGLE_M, along_line, point_along};
 use naves_core::railclear::{STEP_M, densify, distance_to};
-use naves_core::railwiden::place_widened_rails_with;
+use naves_core::railwiden::{WidenCache, place_widened_rails_with};
 use naves_core::reroute::{PLAN_BRIDGE_HOLD_M, PLAN_CROSSING_END_M};
 use naves_core::roadfit::FitRules;
 use naves_core::roadnet::lines_cross_at;
@@ -209,6 +209,10 @@ pub struct CorridorReport {
     /// which of them stands. Every clearance run against `platform of <stretch>` is [`Cause::Platform`] for it
     /// ([`CorridorReport::platform_not_placed`]). Not written to `report.json`.
     pub unplaced_platforms: BTreeSet<String>,
+    /// How many widenings of a stretch the fits of the step asked for and how many of those the widenings it had already
+    /// made answered (`(calls, hits)`, plan Task 16, part B2): the step fits the railway up to eleven times, and a stretch
+    /// whose line, ends, set and near roads did not change is not widened again. Not written to `report.json`.
+    pub widen_memo: (u64, u64),
 }
 
 /// A crossing a solve of the corridor step would have made or removed (spec 5.2), and what the step did about it.
@@ -808,8 +812,17 @@ pub fn run(
     // the lines of the roads a widened curve of the railway must not cut across, as the placement gets them: the fit runs on
     // the lines as they are drawn, before the step moves any of them (spec 5.1)
     let road_lines = road_lines_of(built, &BTreeMap::new());
+    // the widenings of every fit of this step: a stretch whose line, ends, set and near roads did not change is not widened
+    // again (plan Task 16, part B2)
+    let widen = std::cell::RefCell::new(WidenCache::new());
     // the plain fit first, so that the rail members are the lines the track is built from (spec 5.1, ruling R18)
-    let mut fit = fit_rails(&rails.stretches, catalog, spec, &road_lines);
+    let mut fit = fit_rails(
+        &rails.stretches,
+        catalog,
+        spec,
+        &road_lines,
+        &mut widen.borrow_mut(),
+    );
     let fitted = with_fit(rails, &fit);
     let mut group_members = members(built, &fitted, water, catalog, tracks, held.water_free);
     platform_extras(&mut group_members, spec.platforms);
@@ -841,6 +854,7 @@ pub fn run(
                 ),
                 after: before,
                 ids: report_ids,
+                widen_memo: widen.borrow().counts(),
                 ..CorridorReport::default()
             },
             CorridorCarry {
@@ -955,6 +969,7 @@ pub fn run(
         catalog,
         spec,
         built,
+        widen: &widen,
     };
     let mut kept_rails: BTreeMap<String, Vec<Pt>> = BTreeMap::new();
     let plain = plain_rail_nodes(rails, spec.strict_nodes);
@@ -1185,6 +1200,7 @@ pub fn run(
         reverted,
         crossing_sites,
         exceptions,
+        widen_memo: widen.borrow().counts(),
         // the platforms are laid after the step ran: the build fills this in (plan Task 16)
         unplaced_platforms: BTreeSet::new(),
     };
@@ -1789,6 +1805,10 @@ struct RailPass<'a> {
     catalog: &'a PieceCatalog,
     spec: &'a RailSpec<'a>,
     built: &'a RoadGraph,
+    /// The widenings of the fits of this step, which every fit is given: the widening of a stretch whose inputs did not
+    /// change is not redone (plan Task 16, part B2). Behind a cell because a fit is a `&self` of the pass and the step
+    /// refits from several places of it.
+    widen: &'a std::cell::RefCell<WidenCache>,
 }
 
 /// What the groups before the one being judged have made of the build: the fit as it stands, the moves of railways they kept
@@ -1817,7 +1837,13 @@ impl RailPass<'_> {
                 stretch
             })
             .collect();
-        fit_rails(&stretches, self.catalog, self.spec, road_lines)
+        fit_rails(
+            &stretches,
+            self.catalog,
+            self.spec,
+            road_lines,
+            &mut self.widen.borrow_mut(),
+        )
     }
 
     /// The stretches of `group` that are railways, as they are drawn: what the fit of the moved lines is judged on (ruling R53,
@@ -2342,11 +2368,13 @@ fn facing_side(line: &[Pt], other: &[Pt], at: Pt) -> Option<Side> {
 
 /// The railway fitted plainly (spec 5.1, ruling R18): the fit that chooses the widened curves, on the lines `stretches` are
 /// drawn on. A stretch of a trackbed carries no track and is not widened; a tunnel and a trackbed are left out of the fit.
+/// `widen` is the cache of the widenings of the whole step: a stretch whose inputs did not change is not widened again.
 fn fit_rails(
     stretches: &[Stretch],
     catalog: &PieceCatalog,
     spec: &RailSpec<'_>,
     road_lines: &[Vec<Pt>],
+    widen: &mut WidenCache,
 ) -> RailFit {
     let (mut fitted, lines, widening) = place_widened_rails_with(
         catalog,
@@ -2357,6 +2385,7 @@ fn fit_rails(
         spec.skip,
         spec.strict_nodes,
         road_lines,
+        widen,
     );
     for stretch in &mut fitted {
         stretch.path = (spec.skip_widen)(stretch);
@@ -3404,7 +3433,13 @@ mod tests {
             &|_| 1,
             &plain_spec(),
         );
-        let plain = fit_rails(&rails.stretches, &catalog, &plain_spec(), &[]);
+        let plain = fit_rails(
+            &rails.stretches,
+            &catalog,
+            &plain_spec(),
+            &[],
+            &mut WidenCache::new(),
+        );
         let fit = carry.rail_fit.expect("the step fitted the track");
         assert_eq!(fit.lines, plain.lines, "the track is not the plain fit's");
         assert_eq!(fit.stretches, plain.stretches);
@@ -3609,8 +3644,20 @@ mod tests {
         };
         let mut bad = good.clone();
         bad.stretches[0].points = vec![(0.0, 0.0), (0.0, 150.0), (150.0, 150.0)];
-        let fit_good = fit_rails(&good.stretches, &catalog, &plain_spec(), &[]);
-        let fit_bad = fit_rails(&bad.stretches, &catalog, &plain_spec(), &[]);
+        let fit_good = fit_rails(
+            &good.stretches,
+            &catalog,
+            &plain_spec(),
+            &[],
+            &mut WidenCache::new(),
+        );
+        let fit_bad = fit_rails(
+            &bad.stretches,
+            &catalog,
+            &plain_spec(),
+            &[],
+            &mut WidenCache::new(),
+        );
         let kept = accept_refit(fit_good.clone(), fit_bad.clone(), &good.stretches, &closure);
         assert_eq!(kept, fit_good, "the broken refit was taken");
         let taken = accept_refit(fit_bad, fit_good.clone(), &good.stretches, &closure);
