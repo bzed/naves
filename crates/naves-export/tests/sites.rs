@@ -443,7 +443,7 @@ fn island_and_carriageway_findings_are_sites_of_their_own_categories_the_largest
 }
 
 #[test]
-fn the_berchtesgaden_fixed_sites_are_the_seven_named_ones() {
+fn the_berchtesgaden_fixed_sites_are_the_ten_named_ones() {
     let at: Vec<(f64, f64)> = naves_export::sites::BERCHTESGADEN_MAP_SITES
         .iter()
         .map(|&(_, x, z, _)| (x, z))
@@ -456,10 +456,13 @@ fn the_berchtesgaden_fixed_sites_are_the_seven_named_ones() {
         (5474.0, 7388.0),
         (2807.0, 6014.0),
         (5308.0, 6768.0),
+        (6718.8, 7788.8),
+        (2439.0, 6432.0),
+        (5265.4, 6960.6),
     ] {
         assert!(at.contains(&want), "missing {want:?} in {at:?}");
     }
-    assert_eq!(at.len(), 7);
+    assert_eq!(at.len(), 10);
 }
 
 fn squared(x: f64, z: f64, shift: f64) -> serde_json::Value {

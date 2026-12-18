@@ -2121,7 +2121,8 @@ out lies at the opaque start of the cap.
 The step `netclean::bypass` (issue #63; design: `docs/superpowers/specs/2026-12-08-road-simplification-design.md`,
 step 2b) drops a short chain of stretches that leaves a road and comes back to the same road with nothing else on it
 (at most 80 m long, every point within 30 m of the way that stays, which is not longer than the chain; a chain shorter
-than 1.25 times that way only if it lies within 15 m of it). It is switched off in the build (`BYPASSES_ENABLED`).
+than 1.25 times that way only if it lies within 15 m of it). It was switched off in the build (`BYPASSES_ENABLED`) when this was measured and is on since 2026-12-18 (maintainer
+decision, without an in-game check).
 
 **Measured** on Berchtesgaden at terrain size 2048 (scale 0.5), branch `simplify-issue-63` at `badeaa85`, release build,
 `road-analysis 2048` with `BYPASSES=off` and `BYPASSES=on`, one after the other (4 cores). The logs are in

@@ -287,8 +287,7 @@ leaves and how far along that road it comes back (never more than the loop is lo
 in a tunnel goes with its tunnel. `road_bypass_kept` names a loop that passed those tests and stayed, with the reason:
 `fixed_roads` (a bridge, a roundabout or a held road, `naves:keep=yes`, is on it), `lot_entry` (a lot's access road
 starts inside it), `higher_road` (the road beside it is of a lower rank), `twin_way` (the loop is nearly as long as the road beside it and
-lies more than 15 m from it: the two are the sides of a block) or `would_split`. The step is not switched
-on yet, so a build does not produce these findings.
+lies more than 15 m from it: the two are the sides of a block) or `would_split`.
 `road_join_squared` and `road_join_not_squared`
 are about a side road that meets a through road at a flat angle (outside 70 to 110 degrees) where a junction piece
 would not fit. `road_join_squared` says that the end of the side road is bent by one arc of the tightest curve of its

@@ -68,8 +68,8 @@ pub const STUBS_ENABLED: bool = true;
 /// 2026-12-09.
 pub const ISLANDS_ENABLED: bool = true;
 /// Whether short loops that leave a road and come back to it are dropped (after the islands, before the junction
-/// merge). Switched off until the step was measured and checked in the game.
-pub const BYPASSES_ENABLED: bool = false;
+/// merge). Switched on 2026-12-18 after the measurement on Berchtesgaden (maintainer decision: no in-game check).
+pub const BYPASSES_ENABLED: bool = true;
 /// Whether the two carriageways of a divided road that disturb each other are merged into one road (before the
 /// sidepath step). Switched off: in the in-game check of 2026-12-09 the merged roads looked worse (a bridge end cut
 /// off with a parallel road left beside it, a clean curve turned into a cramped crossing).

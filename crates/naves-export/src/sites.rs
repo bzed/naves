@@ -18,8 +18,8 @@ use serde_json::Value;
 
 /// The named sites of the Berchtesgaden example that show the simplified junctions, in map metres at terrain size
 /// 2048: (category, x, z, note). Fixed sites, so every run photographs them: A, B, Bahnhofstrasse, the station, the
-/// St 2097 lens, the B 305 pair and the kept roundabout.
-pub const BERCHTESGADEN_MAP_SITES: [(&str, f64, f64, &str); 7] = [
+/// St 2097 lens, the B 305 pair, the kept roundabout and the three loops of issue #63 that the bypass step drops.
+pub const BERCHTESGADEN_MAP_SITES: [(&str, f64, f64, &str); 10] = [
     ("fixed-site-a", 6802.0, 7685.0, "site A"),
     ("fixed-site-b", 6810.5, 7806.3, "site B"),
     ("fixed-bahnhofstrasse", 6293.0, 7202.0, "Bahnhofstrasse"),
@@ -32,6 +32,9 @@ pub const BERCHTESGADEN_MAP_SITES: [(&str, f64, f64, &str); 7] = [
         6768.0,
         "the kept roundabout",
     ),
+    ("fixed-issue63-3", 6718.8, 7788.8, "issue 63, site 3"),
+    ("fixed-issue63-5", 2439.0, 6432.0, "issue 63, site 5"),
+    ("fixed-issue63-7", 5265.4, 6960.6, "issue 63, site 7"),
 ];
 
 /// Two picked sites are at least this far apart (fixed sites are exempt).

@@ -393,7 +393,7 @@ does not move, nothing silent. Invariant 6 is amended above for the tunnel.
 | `BYPASS_REACH_M` | 30.0 | furthest a point of the bypass lies from the way that stays (site 7: 28 m) |
 | `BYPASS_TWIN_REACH_M` | 15.0 | furthest a chain shorter than 1.25 times its way may lie from it |
 | `BYPASS_ROUNDS` | 3 | passes |
-| `BYPASSES_ENABLED` | false | the switch, on after measurement and a game check |
+| `BYPASSES_ENABLED` | true | the switch; on since 2026-12-18 after the measurement (maintainer: no game check) |
 
 Findings (information, at the middle of the chain): `road_bypass_dropped`: "Road {ids} ({len} m) leaves {road} and
 comes back to it {d} m further on with nothing else on it: it is not placed". `road_bypass_kept`: "The loop {ids}
@@ -588,7 +588,8 @@ with one addition for twin bridges (8).
 ## Open (2026-12-18)
 
 1. **The limits.** 80 m and 30 m are chosen from the three sites. The measurement lists every bypass the step drops
-   on Berchtesgaden (about 16) with a drawing; the maintainer sees the list before the switch goes on.
+   on Berchtesgaden (23, and 4 kept; research note 11.7) with a drawing. Switched on 2026-12-18 with these limits
+   (maintainer, without a game check); two drops at the station roundabout (6188, 7064) are not judged yet.
 2. **Site 5's gravel loop** (92 m, 28 m reach) stays at 80 m. With `BYPASS_MAX_M` = 100 it goes too, and so does a
    94 m loop of a street at (4899, 6962) around 1253 m².
 3. **Dropping an unbuilt tunnel** with its loop (the amendment to invariant 6).
