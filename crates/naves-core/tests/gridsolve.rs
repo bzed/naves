@@ -1895,4 +1895,29 @@ mod banks {
         let near = solve(&base, &net, &strips, &[], &[tie(121.0)]);
         assert_ne!(near.heightmap.h, alone.heightmap.h);
     }
+
+    #[test]
+    fn a_road_over_a_level_crossing_meets_the_held_bed_without_a_finding() {
+        // the road climbs 8 % along y across a track along x that the ground does not carry level: the bed is held at
+        // the track's solved terrain, and the road meets it
+        let mut base = hillside(64);
+        for (k, x, y) in cells() {
+            base.h[k] = (200.0 - 0.08 * y - 0.03 * x) as f32;
+        }
+        let net = network(vec![
+            straight("rail/1", Family::Rail, (60.0, 128.0), (200.0, 128.0)),
+            straight("road/1", Family::Asf3, (130.0, 60.0), (130.0, 200.0)),
+        ]);
+        let strips = strips_of(&net, &base);
+        let solved = solve(&base, &net, &strips, &[], &[]);
+        let near: Vec<_> = solved
+            .slacks
+            .iter()
+            .filter(|used| {
+                (used.slack.at.0 - 130.0).hypot(used.slack.at.1 - 128.0) < 20.0
+                    && used.slack.rule != SlackRule::Bank
+            })
+            .collect();
+        assert!(near.is_empty(), "{near:?}");
+    }
 }

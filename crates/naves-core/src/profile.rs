@@ -1157,40 +1157,47 @@ fn solve_tied_with(
         .collect();
     let mut model = model::build(net, hm, junctions, &apart_of(graph, &roads))?;
     model::add_clearances(&mut model, net, &crossings);
-    // a railway's height is never pulled toward a road: where a road is tied to a rail (a level crossing, a bank), the
-    // rail is solved first without the road's ties, and the road is then tied to the rail's height, a constant
+    // a railway's height is never pulled toward a road (nor by one's bridge): where the network has both, the railways
+    // are solved first, alone (their own rows and the turnouts' ties; no road, no clearance, no tie to a road). The
+    // second solve holds every rail height at that, so that the road is the only unknown in every row that involves
+    // one: a level crossing and a bank tie hold the road to the rail's height, and a bridge over a rail rises
     let rail_ends = |id: &str| is_rail_stretch(net, id);
-    let meets_rail = level
-        .iter()
-        .any(|t| t.rail.iter().any(|id| rail_ends(id)) && !t.road.iter().any(|id| rail_ends(id)))
-        || banks.iter().any(|t| {
-            rail_ends(&t.a) || matches!(&t.b, crate::corridor::TieEnd::Member(b) if rail_ends(b))
-        });
-    let (rail_heights, banks) = if meets_rail {
-        let mut first = model::build(net, hm, junctions, &apart_of(graph, &roads))?;
-        model::add_clearances(&mut first, net, &crossings);
-        model::add_level_ties(&mut first, net, &level, None);
-        let x = {
-            let _qp = tracing::debug_span!("fn.profile.qp_solve_rails").entered();
-            model::solve_x(&first, solver)?
-        };
-        let (rails_first, _) = model::read(&first, net, junctions, side, &x)?;
-        let strips = &rails_first.strips;
-        let heights: Vec<Option<f64>> = level
-            .iter()
-            .map(|t| {
-                surface_near(strips, t.at, &|si, seg| {
-                    t.rail.iter().any(|id| on_stretch(net, strips, si, seg, id))
-                })
-            })
-            .collect();
-        let road_banks = crate::corridor::road_sided(banks, &rail_ends, &|id, at| {
-            stretch_height_at(net, strips, id, at)
-        });
-        (Some(heights), road_banks)
-    } else {
-        (None, banks.to_vec())
+    let rail_chain = |chain: &Vec<usize>| {
+        chain
+            .first()
+            .and_then(|i| net.roads.get(*i))
+            .is_some_and(|road| road.family.is_rail())
     };
+    let (rail_heights, banks) =
+        if net.chains.iter().any(rail_chain) && net.chains.iter().any(|chain| !rail_chain(chain)) {
+            let mut only = net.clone();
+            only.chains.retain(rail_chain);
+            let mut first = model::build(&only, hm, junctions, &[])?;
+            model::add_level_ties(&mut first, &only, &level, None);
+            let x = {
+                let _qp = tracing::debug_span!("fn.profile.qp_solve_rails").entered();
+                model::solve_x(&first, solver)?
+            };
+            model::hold_rails(&mut model, &first, &x);
+            let (rails_first, _) = model::read(&first, &only, junctions, side, &x)?;
+            let strips = &rails_first.strips;
+            let heights: Vec<Option<f64>> = level
+                .iter()
+                .map(|t| {
+                    surface_near(strips, t.at, &|si, seg| {
+                        t.rail
+                            .iter()
+                            .any(|id| on_stretch(&only, strips, si, seg, id))
+                    })
+                })
+                .collect();
+            let road_banks = crate::corridor::road_sided(banks, &rail_ends, &|id, at| {
+                stretch_height_at(&only, strips, id, at)
+            });
+            (Some(heights), road_banks)
+        } else {
+            (None, banks.to_vec())
+        };
     model::add_level_ties(&mut model, net, &level, rail_heights.as_deref());
     model::add_bank_ties(&mut model, net, &banks);
     let x = {

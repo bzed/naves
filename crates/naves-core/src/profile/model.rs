@@ -1536,6 +1536,38 @@ pub(crate) fn add_level_ties(
     model.problem = builder.problem;
 }
 
+/// Holds every height of the rail chains of `model` at its value in the solution `x` of `first`, the model of the
+/// railways alone: an equality row for each, so that nothing that involves a road (a bridge's clearance, a level crossing,
+/// a bank tie) can move a railway. The rail chains of the two are the same lines in the same order; if they are not, nothing
+/// is held.
+pub(crate) fn hold_rails(model: &mut Model, first: &Model, x: &[f64]) {
+    let rails = |m: &Model| m.chains.iter().filter(|mc| mc.rail).count();
+    if rails(model) != rails(first) {
+        return;
+    }
+    for (second, alone) in model
+        .chains
+        .iter()
+        .filter(|mc| mc.rail)
+        .zip(first.chains.iter().filter(|mc| mc.rail))
+    {
+        if second.heights.len() != alone.heights.len() {
+            continue;
+        }
+        for (height, then) in second.heights.iter().zip(&alone.heights) {
+            if height.terms.is_empty() {
+                continue;
+            }
+            let value = then.value(x);
+            model.problem.rows.push(Row {
+                terms: height.terms.clone(),
+                lo: value - height.constant,
+                hi: value - height.constant,
+            });
+        }
+    }
+}
+
 /// The weight of the slack of a bank tie's row: the level ties' (see [`LEVEL_TIE`]), so that a line's own grade
 /// ceilings weigh more and give way first, and the road is the one raised or lowered to the track's bench.
 const BANK_TIE: f64 = LEVEL_TIE;

@@ -2682,6 +2682,9 @@ mod solve {
         // the road comes to the track's height; where its own grade limit and the ground it follows (30 % either side)
         // leave a few decimetres, that is the slack the build reports, and the track does not come to meet it
         assert!(gap < 0.5, "{gap}");
+        // the shortfall is real and the track did not come to meet it: the joint solve keeps no list of level ties it
+        // gave up, the build tells it through its later height check (`rail_level_crossing_step`)
+        assert!(gap > 0.1, "the road falls short of the track by {gap}");
         let (with, without) = (
             height_at(&held, &net, "10:1-2", at, false),
             height_at(&loose, &net, "10:1-2", at, false),
@@ -2736,6 +2739,56 @@ mod solve {
             "{}",
             deck - 1.5 - track
         );
+    }
+
+    #[test]
+    fn a_road_bridge_over_a_rail_leaves_the_track_alone() {
+        // a short road: its bridge's clearance used to move the track (by 2 cm here, by metres where the road is
+        // stiffer); now the deck is the only one that rises
+        let hm = terrain(120, 10.0, |_, _| 100.0);
+        let graph = super::build_graph(&[
+            super::rail(10, &[1, 2], &[(100.0, 600.0), (1100.0, 600.0)]),
+            super::road(30, &[3, 4], &[(600.0, 540.0), (600.0, 587.5)]),
+            bridged(31, &[4, 5], &[(600.0, 587.5), (600.0, 612.5)]),
+            super::road(32, &[5, 6], &[(600.0, 612.5), (600.0, 660.0)]),
+        ]);
+        let mut road = line("30:3-4", Family::Asf3, (600.0, 540.0), (600.0, 587.5), 25.0);
+        let mut deck = line("31:4-5", Family::Asf3, (600.0, 587.5), (600.0, 612.5), 25.0);
+        for piece in &mut deck {
+            piece.kind = PlacedKind::Bridge;
+        }
+        road.extend(deck);
+        road.extend(line(
+            "32:5-6",
+            Family::Asf3,
+            (600.0, 612.5),
+            (600.0, 660.0),
+            25.0,
+        ));
+        let rail = line(
+            "10:1-2",
+            Family::Rail,
+            (100.0, 600.0),
+            (1100.0, 600.0),
+            25.0,
+        );
+        let both = network(vec![road, rail.clone()]);
+        let p = solve_tied(&both, &hm, &graph, &[], &|_| Some(1.5));
+        let alone = network(vec![rail]);
+        let without = solve_tied(&alone, &hm, &RoadGraph::default(), &[], &|_| None);
+        // the track is where it is without the road (strip 1 is the rail), to 1 cm
+        let (with, out) = (&p.strips[1].joints, &without.strips[0].joints);
+        assert_eq!(with.len(), out.len());
+        for (a, b) in with.iter().zip(out) {
+            assert!((a.2 - b.2).abs() <= 0.01, "{a:?} against {b:?}");
+        }
+        // and the road is the one that rises: the deck stands 5.5 m and its thickness over the track, or what it
+        // lacks is reported as the clearance it reached
+        let c = p.clearances[0];
+        let deck = height_at(&p, &both, "31:4-5", (600.0, 600.0), true);
+        let track = height_at(&p, &both, "10:1-2", (600.0, 600.0), false);
+        assert!(deck - 1.5 - track >= RAIL_CLEARANCE_M - 0.06 || c.reached < RAIL_CLEARANCE_M);
+        assert!(deck > track + 1.5, "the deck rose over the track");
     }
 
     #[test]
