@@ -851,6 +851,7 @@ pub fn plan_roads_as_built(
         .iter()
         .map(|line| line.points.clone())
         .collect();
+    let areas = water_areas(lakes, frame);
     plan_roads_from(
         &read.features,
         catalog,
@@ -867,6 +868,7 @@ pub fn plan_roads_as_built(
             max_grade: project.rail.max_grade,
             nodes: &read.rail_nodes,
             platforms: &read.rail_platforms,
+            areas: &areas,
         }),
         progress,
     )
@@ -1526,6 +1528,7 @@ pub fn fitted_graph_switched(
             lots: &held_lots,
             map_m: ((0.0, 0.0), (extent, extent)),
             water_free: false,
+            areas: rail.map_or(&[][..], |o| o.areas),
         };
         // the platforms the track's sides widen for, as the placement lays them beside the track (R43): the corridor step
         // measures the room the platform of a station needs beside the loop track beside it
@@ -1798,6 +1801,32 @@ pub struct RailOptions<'a> {
     pub nodes: &'a [naves_core::railgraph::RailNode],
     /// The `railway=platform` ways, in map metres.
     pub platforms: &'a [Vec<(f64, f64)>],
+    /// The water drawn as an area, in map metres (from the project's water polygons): the corridor step keeps the roads and railways it moves
+    /// clear of them.
+    pub areas: &'a [naves_core::corridor::Obstacle],
+}
+
+/// The areas of water of the project (the priority of a lake, a pond or a river drawn as an area) as the outlines the
+/// corridor step keeps clear of, in map metres. An area whose outline cannot be projected is left out, as
+/// [`naves_core::validate::water_test`] does; the holes of an area are not kept clear of.
+fn water_areas(lakes: &[LandPolygon], frame: &MapGeo) -> Vec<naves_core::corridor::Obstacle> {
+    lakes
+        .iter()
+        .filter(|p| p.priority == naves_core::validate::WATER_PRIORITY)
+        .enumerate()
+        .filter_map(|(i, p)| {
+            let outline: Option<Vec<(f64, f64)>> = p
+                .outer
+                .iter()
+                .map(|&(lat, lon)| frame.to_map(lat, lon).ok())
+                .collect();
+            Some(naves_core::corridor::Obstacle {
+                id: format!("water-area-{i}"),
+                outline: outline?,
+                margin_m: 0.0,
+            })
+        })
+        .collect()
 }
 
 /// [`plan_roads_with`] with the water the dips are found against given apart from the water road planning avoids:
@@ -5738,6 +5767,7 @@ fn place_roads(
         .iter()
         .map(|line| line.points.clone())
         .collect();
+    let areas = water_areas(lakes, frame);
     let plan = {
         let _span = tracing::debug_span!("stage.place_roads").entered();
         plan_roads_from(
@@ -5756,6 +5786,7 @@ fn place_roads(
                 max_grade: rail_max_grade,
                 nodes: &read.rail_nodes,
                 platforms: &read.rail_platforms,
+                areas: &areas,
             }),
             progress,
         )?

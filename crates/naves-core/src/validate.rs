@@ -42,7 +42,7 @@ pub const CROSSING_REACH_M: f64 = 25.0;
 /// A chain end this close (metres) to the end of a deck is where the deck ends.
 const END_JOIN_M: f64 = 1.5;
 /// The priority of water among the OSM areas.
-pub(crate) const WATER_PRIORITY: u8 = 3;
+pub const WATER_PRIORITY: u8 = 3;
 /// Places where the earthworks are capped are reported once per square of this many metres.
 const REGION_M: f64 = 50.0;
 

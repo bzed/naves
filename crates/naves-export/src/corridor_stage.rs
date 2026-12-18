@@ -28,8 +28,8 @@ use naves_core::catalog::PieceKind;
 use naves_core::catalog::{Family, PieceCatalog};
 use naves_core::corridor::{
     Cause, Channel, CorridorError, Dropped, END_CONTACT_M, Exception, Extra, Ground, Hold, Kind,
-    Member, Params, Pt, Run, RunClass, Side, Solution, TAPER_M, WaterClass, classify_runs,
-    conflicts, crossings, solve,
+    Member, Obstacle, Params, Pt, Run, RunClass, Side, Solution, TAPER_M, WaterClass,
+    classify_runs, conflicts, crossings, obstacles_near, solve,
 };
 use naves_core::features::{WaterKind, WaterLine};
 use naves_core::heightmap::Heightmap;
@@ -49,6 +49,10 @@ use tracing::warn;
 
 use crate::generate::{BROKEN_HOPS_MAX, broken_by_pushes};
 
+/// How far from a member an area of water counts as one it has to keep clear of, in metres: the furthest a member moves and
+/// the widest room it asks of the bank.
+const WATER_REACH_M: f64 = 40.0;
+
 /// What the corridor step needs of the build that the graph does not carry (spec 5.2): the lots, whose streets stay where they
 /// are drawn, and the map's edge, where an end may not move.
 pub struct Holds<'a> {
@@ -61,6 +65,9 @@ pub struct Holds<'a> {
     /// Whether a waterway may be moved at all: it is `false` until the water stage exists (spec 8), and then a water member
     /// is measured but never moved.
     pub water_free: bool,
+    /// The water drawn as an area (lakes, ponds, rivers): the outlines the roads and railways keep clear of, which never move
+    /// (spec 4.3). A group is given those it does not stand in already ([`naves_core::corridor::obstacles_near`]).
+    pub areas: &'a [Obstacle],
 }
 
 /// A lot the lot stage took, with the box its outline is in: a road is held only if its middle lies in the lot, and the box
@@ -868,14 +875,26 @@ pub fn run(
         .iter()
         .map(|member| member.line.clone())
         .collect();
+    // the water areas each group keeps clear of: every move of a group is solved against the same ones
+    let group_water: Vec<Vec<Obstacle>> = groups
+        .iter()
+        .map(|group| {
+            obstacles_near(
+                &group_lines(group, &group_members),
+                held.areas,
+                WATER_REACH_M,
+            )
+        })
+        .collect();
     let solved: Vec<Result<Solution, CorridorError>> = groups
         .par_iter()
-        .map(|group| {
+        .zip(&group_water)
+        .map(|(group, water)| {
             let lines: Vec<Member> = group
                 .iter()
                 .filter_map(|&i| group_members.get(i).cloned())
                 .collect();
-            solve(&lines, &[], Some(&ground), Params::FIRST)
+            solve(&lines, water, Some(&ground), Params::FIRST)
         })
         .collect();
     // the moved line of every member, by id, and what moved it so that a report can say so
@@ -915,9 +934,10 @@ pub fn run(
         let mut resolved: Option<Solution> = None;
         if solution.moved_m.iter().any(|&moved| moved > MOVE_M) {
             let current = group_lines(group, &group_members);
+            let water = group_water.get(k).map_or(&[][..], Vec::as_slice);
             let mut resolve = |lines: &[Member]| {
                 // a program that cannot be posed is no solve: the group is given back (told by the caller)
-                solve(lines, &[], Some(&ground), Params::FIRST).ok()
+                solve(lines, water, Some(&ground), Params::FIRST).ok()
             };
             match hold_for_crossings(
                 &current,
@@ -1047,7 +1067,12 @@ pub fn run(
                 &sub,
                 &pass,
                 &state,
-                (&ground, &closure, &plain),
+                (
+                    &ground,
+                    &closure,
+                    &plain,
+                    group_water.get(k).map_or(&[][..], Vec::as_slice),
+                ),
                 (&carried_holds, spec.crossing_rounds),
             );
             record.attempts = log;
@@ -2004,10 +2029,15 @@ fn second_pass(
     sub: &Sub<'_>,
     pass: &RailPass<'_>,
     state: &PassState<'_>,
-    rules: (&Ground<'_>, &dyn Fn(Family) -> f64, &BTreeSet<i64>),
+    rules: (
+        &Ground<'_>,
+        &dyn Fn(Family) -> f64,
+        &BTreeSet<i64>,
+        &[Obstacle],
+    ),
     crossing: (&BTreeMap<String, MemberHold>, usize),
 ) -> (Settled, usize, Vec<CrossingSite>) {
-    let (ground, closure, _) = rules;
+    let (ground, closure, _, water) = rules;
     let (carried, rounds) = crossing;
     let short_m2 = sub.before_m2;
     let lines = sub_lines(group, members, sub);
@@ -2037,7 +2067,7 @@ fn second_pass(
                     member
                 })
                 .collect();
-            let Ok(solution) = solve(&held, &[], Some(ground), params) else {
+            let Ok(solution) = solve(&held, water, Some(ground), params) else {
                 return Attempt::Failed;
             };
             unknowns = solution.unknowns;
@@ -3152,6 +3182,7 @@ mod tests {
             lots: &[],
             map_m: ((-1.0e6, -1.0e6), (1.0e6, 1.0e6)),
             water_free: false,
+            areas: &[],
         }
     }
 
@@ -3218,6 +3249,71 @@ mod tests {
                 .all(|class| *class == RunClass::Held(Cause::Bridge)),
             "{:?}",
             report.classes
+        );
+    }
+
+    #[test]
+    fn a_road_moved_for_a_railway_stays_out_of_a_water_area() {
+        // a road with a railway 2 m beside it: the road gives way, away from the railway, and a lake on the other side of it
+        // is where it must not go (plan Task 16, part B3a)
+        let built = graph(vec![stretch(
+            "road:1-2",
+            vec![(0.0, 0.0), (400.0, 0.0)],
+            (1, 2),
+            false,
+            false,
+        )]);
+        let rails = Rails {
+            stretches: vec![found_track(
+                "rail:3-4",
+                Family::Rail,
+                vec![(0.0, -2.0), (400.0, -2.0)],
+                (3, 4),
+                false,
+                false,
+            )],
+            ..no_rails()
+        };
+        let catalog = naves_core::catalog::testing::synthetic_catalog();
+        let lake = Obstacle {
+            id: "water-area-0".to_owned(),
+            outline: vec![
+                (-50.0, 9.0),
+                (450.0, 9.0),
+                (450.0, 300.0),
+                (-50.0, 300.0),
+                (-50.0, 9.0),
+            ],
+            margin_m: 0.0,
+        };
+        let road_after = |areas: &[Obstacle]| {
+            let (out, _, report, _) = run(
+                &built,
+                &rails,
+                &[],
+                &catalog,
+                &flat_base(65),
+                &Holds { areas, ..unheld() },
+                &|_| 1,
+                &plain_spec(),
+            );
+            let furthest = out
+                .stretches
+                .iter()
+                .flat_map(|stretch| stretch.points.iter().map(|p| p.1))
+                .fold(f64::MIN, f64::max);
+            (furthest, report.moved.len())
+        };
+        let (without, moved) = road_after(&[]);
+        assert!(moved > 0, "nothing moved");
+        assert!(
+            without > 9.0,
+            "the road has no reason to enter the lake: y = {without}"
+        );
+        let (with, _) = road_after(std::slice::from_ref(&lake));
+        assert!(
+            with < 9.0,
+            "the road is at y = {with} in the lake (it went to {without} without)"
         );
     }
 

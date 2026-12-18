@@ -643,7 +643,9 @@ fn line_of_points() -> impl Strategy<Value = Vec<(f64, f64)>> {
 
 // --- the solve for one group (spec 5.3) ------------------------------------------------------------------------------
 
-use naves_core::corridor::{Cause, CorridorError, Hold, Params, ROOM_SLACK_M, Solution, solve};
+use naves_core::corridor::{
+    Cause, CorridorError, Hold, Params, ROOM_SLACK_M, Solution, obstacles_near, solve,
+};
 
 /// A straight track along x, 400 m.
 fn rail() -> Member {
@@ -3852,5 +3854,183 @@ fn the_run_a_cut_removes_is_the_one_in_the_bed() {
         (cut.to - 196.0).abs() <= 8.0,
         "the run ends at {:.1} m",
         cut.to
+    );
+}
+
+/// The sharpest turn of a line between two legs, in degrees.
+fn max_turn_deg(line: &[(f64, f64)]) -> f64 {
+    line.windows(3)
+        .map(|three| {
+            let &[from, at, to] = three else {
+                return 0.0;
+            };
+            let (come, go) = ((at.0 - from.0, at.1 - from.1), (to.0 - at.0, to.1 - at.1));
+            let norm = come.0.hypot(come.1) * go.0.hypot(go.1);
+            if norm > 0.0 {
+                ((come.0 * go.0 + come.1 * go.1) / norm)
+                    .clamp(-1.0, 1.0)
+                    .acos()
+                    .to_degrees()
+            } else {
+                0.0
+            }
+        })
+        .fold(0.0, f64::max)
+}
+
+/// Asserts that moving `drawn` into `line` made no corner sharper than it was drawn, give or take the sampling.
+fn assert_no_new_fold(line: &[(f64, f64)], drawn: &[(f64, f64)]) {
+    let (now, before) = (max_turn_deg(line), max_turn_deg(drawn));
+    assert!(
+        now <= before + 25.0,
+        "a turn of {now:.0} degrees where the drawn line turns {before:.0}: {line:?}"
+    );
+}
+
+#[test]
+fn a_corner_moved_sideways_does_not_fold_back_on_itself() {
+    // a road drawn with a corner of 108 degrees at (60, 0) and a track beside its first leg: the samples before the corner
+    // would be moved up the corner's inside by more than the corner allows (plan Task 16, part B3a)
+    let drawn = vec![(0.0, 0.0), (60.0, 0.0), (50.0, 30.0), (30.0, 60.0)];
+    let road = Member::road("road", drawn.clone(), NONE, 6.0, 12.0);
+    let track = Member::rail("track", across(-20.0, 80.0, -1.0), NONE, 5.0, 115.0);
+    let solved = solve(&[track, road], &[], None, Params::SECOND).unwrap();
+    assert!(
+        solved.moved_m[1] > 0.5,
+        "the road moved {}",
+        solved.moved_m[1]
+    );
+    assert_no_new_fold(&solved.lines[1], &drawn);
+}
+
+#[test]
+fn a_hairpin_moved_sideways_does_not_fold_back_on_itself() {
+    // a hairpin the road is drawn with (legs 6 m long, 152 degrees at the tip) and a track that crosses its inside
+    let drawn = vec![
+        (0.0, 0.0),
+        (30.0, 0.0),
+        (36.0, 1.5),
+        (30.0, 3.0),
+        (0.0, 3.0),
+    ];
+    let road = Member::road("road", drawn.clone(), NONE, 4.0, 12.0);
+    let track = Member::rail("track", across(-20.0, 80.0, 6.0), NONE, 5.0, 115.0);
+    let solved = solve(&[track, road], &[], None, Params::FIRST).unwrap();
+    assert!(
+        solved.moved_m[1] > 1.0,
+        "the road moved {}",
+        solved.moved_m[1]
+    );
+    assert_no_new_fold(&solved.lines[1], &drawn);
+}
+
+#[test]
+fn a_right_angle_moved_sideways_does_not_fold_back_on_itself() {
+    let drawn = vec![(0.0, 0.0), (40.0, 0.0), (40.0, 8.0), (0.0, 8.0)];
+    let road = Member::road("road", drawn.clone(), NONE, 4.0, 12.0);
+    let track = Member::rail("track", across(-20.0, 80.0, -3.0), NONE, 5.0, 115.0);
+    let solved = solve(&[track, road], &[], None, Params::FIRST).unwrap();
+    assert!(
+        solved.moved_m[1] > 1.0,
+        "the road moved {}",
+        solved.moved_m[1]
+    );
+    assert_no_new_fold(&solved.lines[1], &drawn);
+}
+
+#[test]
+fn a_rail_moved_sideways_does_not_fold_back_on_itself() {
+    // a track drawn with right angles (a short connector), moved by a road beside it: the freed rail is not trimmed either
+    let drawn = vec![(0.0, 0.0), (40.0, 0.0), (40.0, 8.0), (0.0, 8.0)];
+    let track = Member::rail("track", drawn.clone(), NONE, 5.0, 115.0);
+    let road = Member::road("road", across(-20.0, 80.0, -1.0), NONE, 6.0, 12.0);
+    let solved = solve(&[road, track], &[], None, Params::SECOND).unwrap();
+    assert_no_new_fold(&solved.lines[1], &drawn);
+}
+
+#[test]
+fn a_turning_loop_moved_sideways_is_not_shortened_to_nothing() {
+    // a drawn loop that starts and ends at one place (road 39624157 of the Berchtesgaden map), and a track beside it
+    let drawn = vec![
+        (0.0, 0.0),
+        (3.0, 1.0),
+        (5.0, 4.0),
+        (3.0, 7.0),
+        (0.0, 8.0),
+        (-3.0, 4.0),
+        (0.0, 0.0),
+    ];
+    let road = Member::road("loop", drawn.clone(), NONE, 5.0, 3.0);
+    let track = Member::rail("track", across(-30.0, 30.0, -4.0), NONE, 5.0, 115.0);
+    let solved = solve(&[track, road], &[], None, Params::FIRST).unwrap();
+    let line = &solved.lines[1];
+    assert!(
+        length_of(line) > 0.8 * length_of(&drawn),
+        "the loop is shorter: {line:?}"
+    );
+    assert_no_new_fold(line, &drawn);
+}
+
+/// A lake with its shore at `y = 7` and a stream 1 m below a road drawn along `y = 0` (the water is no member that moves).
+fn road_between_a_stream_and_a_lake() -> (Vec<Member>, Obstacle) {
+    let lake = Obstacle {
+        id: "water-area-0".to_owned(),
+        outline: vec![
+            (-20.0, 7.0),
+            (320.0, 7.0),
+            (320.0, 200.0),
+            (-20.0, 200.0),
+            (-20.0, 7.0),
+        ],
+        margin_m: 0.0,
+    };
+    let stream = Member::water(
+        "stream",
+        across(0.0, 300.0, -1.0),
+        NONE,
+        Channel::of(WaterClass::Stream, Some(20.0)),
+        WaterClass::Stream,
+    );
+    let road = Member::road("road", across(0.0, 300.0, 0.0), NONE, 6.0, 12.0);
+    (vec![stream, road], lake)
+}
+
+#[test]
+fn a_road_the_corridor_moves_for_a_stream_stays_out_of_a_water_area() {
+    let (members, lake) = road_between_a_stream_and_a_lake();
+    // without the area the road goes where the stream sends it: into the lake
+    let free = solve(&members, &[], None, Params::FIRST).unwrap();
+    assert!(
+        free.lines[1].iter().any(|p| p.1 > 7.0),
+        "the road has no reason to enter the lake: {:?}",
+        free.lines[1]
+    );
+    // with it, no sample of the road is in the water
+    let near = obstacles_near(&members, std::slice::from_ref(&lake), 40.0);
+    assert_eq!(near.len(), 1);
+    let solved = solve(&members, &near, None, Params::FIRST).unwrap();
+    assert!(
+        solved.lines[1].iter().all(|p| p.1 < 7.0),
+        "{:?}",
+        solved.lines[1]
+    );
+}
+
+#[test]
+fn a_water_area_a_road_fords_is_not_kept_clear_of() {
+    let (members, lake) = road_between_a_stream_and_a_lake();
+    // the road is drawn into the lake: it is the drawing's ford, and the step does not ask it to leave the water
+    let forded = vec![
+        members[0].clone(),
+        Member::road("road", across(0.0, 300.0, 12.0), NONE, 6.0, 12.0),
+    ];
+    assert_eq!(
+        obstacles_near(&forded, std::slice::from_ref(&lake), 40.0).len(),
+        0
+    );
+    // a lake further than the reach is no obstacle of the group
+    assert_eq!(
+        obstacles_near(&members, std::slice::from_ref(&lake), 5.0).len(),
+        0
     );
 }

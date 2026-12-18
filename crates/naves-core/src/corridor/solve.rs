@@ -308,6 +308,7 @@ pub fn solve(
     }
     joint_rows(&mut problem, &moves, &free);
     bend_rows(&mut problem, members, &moves, params);
+    corner_rows(&mut problem, members, &moves, params);
     node_bend_rows(&mut problem, members, &moves, &nodes);
     slope_rows(&mut problem, members, &walks, &unknown, params);
     for (k, room) in rooms.iter().enumerate() {
@@ -494,6 +495,16 @@ fn direction_at(points: &[Pt], k: usize) -> Pt {
 fn left_normal(points: &[Pt], k: usize) -> Pt {
     let dir = direction_at(points, k);
     (-dir.1, dir.0)
+}
+
+/// `v` as a unit vector, `(0, 0)` where it has no length.
+fn unit_of(v: Pt) -> Pt {
+    let length = v.0.hypot(v.1);
+    if length > 0.0 {
+        (v.0 / length, v.1 / length)
+    } else {
+        (0.0, 0.0)
+    }
 }
 
 /// The distance between two points, in metres.
@@ -1661,8 +1672,12 @@ fn push_room_row(problem: &mut Problem, slack: usize, room: &Requirement) {
     problem.add_square(SLACK_COST * room.share_m, &[(slack, 1.0)], 0.0);
 }
 
+/// The tightest bend a row holds a sample to, in metres: a drawn corner with no radius at all (two coincident or
+/// back-to-back vertices) is held to this and not to a division by zero.
+const MIN_BEND_M: f64 = 0.05;
+
 /// Adds the bend rows of every member (spec 5.3): the discrete curvature of the moved line stays within the member's tightest
-/// bend wherever the line was within it before. A railway may use [`Params::rail_radius_factor`] times that arc.
+/// bend, and a corner drawn tighter than that to the bend it was drawn with. A railway may use [`Params::rail_radius_factor`] times that arc.
 ///
 /// With `s1` and `s2` the steps to the sample before and after, the curvature of `p₋, p, p₊` read along the normal `n` of the
 /// middle sample is `s2·n·(p₋ − p) + s1·n·(p₊ − p)`, the second difference scaled so that it is `s1·s2·(s1+s2)/2` times the
@@ -1700,10 +1715,10 @@ fn bend_rows(problem: &mut Problem, members: &[Member], moves: &Moves<'_>, param
             else {
                 continue;
             };
-            // only where the line was within its bend before: a move must not make a line tighter than it was allowed to be
-            if radius_at(before, here, after) < radius {
-                continue;
-            }
+            // a line is held to its bend, and where it was drawn tighter than that, to the bend it was drawn with: an offset of
+            // the inside of a corner further than the corner's own radius turns the line back on itself (a swallowtail), and
+            // that is a fold no road or railway has
+            let radius = radius.min(radius_at(before, here, after)).max(MIN_BEND_M);
             let s1 = dist(before, here);
             let s2 = dist(after, here);
             if s1 <= 0.0 || s2 <= 0.0 {
@@ -1740,6 +1755,77 @@ fn bend_rows(problem: &mut Problem, members: &[Member], moves: &Moves<'_>, param
                 lo: (-allowed - own).min(0.0),
                 hi: (allowed - own).max(0.0),
             });
+        }
+    }
+}
+
+/// How steeply the offset of a line may grow on the inside of a corner, as a share of the steepest ramp that does not turn
+/// the line back on itself: at the full ramp the offset legs meet at a cusp (an opening of nothing), at half of it the line
+/// still has the opening of its corner less the two ramps, which is more than a right angle for a right-angled corner.
+const CORNER_RAMP: f64 = 0.5;
+
+/// Adds the rows that hold an offset on the inside of a corner to what the corner allows (plan Task 16, part B3a).
+///
+/// A line offset by `o` towards the inside of a corner that turns by `φ` has its offset legs meet `o·tan(φ/2)` before the
+/// corner: a sample nearer than that is on the wrong side of the meeting point, and the line doubles back there. The bend
+/// rows read the second difference along one normal, which is right for small moves and says nothing about a move of
+/// a few metres at a corner of a few metres' radius. So a sample `d` metres along the line from a corner it was drawn
+/// with, which is tighter than the member's bend, may not move to the corner's inside by more than
+/// `CORNER_RAMP · d / tan(φ/2)`: the corner itself stays where it is on that side and the offset grows along the legs as
+/// steeply as the corner lets it. Where that is more than the member could move at all, there is no row.
+fn corner_rows(problem: &mut Problem, members: &[Member], moves: &Moves<'_>, params: Params) {
+    for (index, (member, walk)) in members.iter().zip(moves.walks).enumerate() {
+        let factor = if member.kind == Kind::Rail {
+            params.rail_radius_factor
+        } else {
+            1.0
+        };
+        let radius = length_m(member.min_radius_m) * length_m(factor);
+        if radius <= 0.0 {
+            continue;
+        }
+        let reach = length_m(member.max_move_m);
+        for k in 1..walk.at.len().saturating_sub(1) {
+            let (Some(&before), Some(&here), Some(&after)) =
+                (walk.at.get(k - 1), walk.at.get(k), walk.at.get(k + 1))
+            else {
+                continue;
+            };
+            if radius_at(before, here, after) >= radius {
+                continue;
+            }
+            let come = unit_of((here.0 - before.0, here.1 - before.1));
+            let go = unit_of((after.0 - here.0, after.1 - here.1));
+            let cross = come.0 * go.1 - come.1 * go.0;
+            let dot = come.0 * go.0 + come.1 * go.1;
+            // the half turn's tangent: sin φ / (1 + cos φ), read from the unit directions
+            let half_tan = cross.abs() / (1.0 + dot).max(f64::MIN_POSITIVE);
+            if !half_tan.is_finite() || half_tan <= 0.0 {
+                continue;
+            }
+            let Some(&here_along) = walk.along_m.get(k) else {
+                continue;
+            };
+            for (j, &along) in walk.along_m.iter().enumerate() {
+                let allowed = CORNER_RAMP * (along - here_along).abs() / half_tan;
+                if allowed >= reach {
+                    continue;
+                }
+                let Some(id) = id_at(moves.unknown, index, j) else {
+                    continue;
+                };
+                // a left turn has its inside on the left, where an offset is positive
+                let (lo, hi) = if cross > 0.0 {
+                    (f64::NEG_INFINITY, allowed)
+                } else {
+                    (-allowed, f64::INFINITY)
+                };
+                problem.rows.push(Row {
+                    terms: vec![(id, 1.0)],
+                    lo,
+                    hi,
+                });
+            }
         }
     }
 }
@@ -1781,9 +1867,7 @@ fn node_bend_rows(
                     continue;
                 };
                 let here = node.at;
-                if radius_at(before, here, after) < radius {
-                    continue;
-                }
+                let radius = radius.min(radius_at(before, here, after)).max(MIN_BEND_M);
                 let s1 = dist(before, here);
                 let s2 = dist(after, here);
                 if s1 <= 0.0 || s2 <= 0.0 {

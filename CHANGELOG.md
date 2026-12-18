@@ -266,6 +266,12 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- **A road or railway the corridor step moves no longer doubles back on itself at a corner**: a line drawn with a corner
+  (a hairpin, a right angle, a junction bend) that the step offset to the corner's inside by more than the corner allows
+  took a spike of up to 180 degrees there. The offset on the inside of a corner now grows along the legs no faster than the
+  corner lets it, and the bend rows hold a corner drawn tighter than the family's arc to the bend it was drawn with.
+- **The corridor step no longer moves a road or railway into water drawn as an area**: a lake, pond or river area the group
+  of a moved line does not stand in already is a fixed obstacle for the step's solves; a road that fords one keeps its ford.
 - **The parts a cause holds reach the findings, and one run is no longer explained twice**: the step's split was made on
   its own runs and the build's `corridor_exception` findings and `road-analysis`'s `SUMMARY`/`EXCEPTION`/`SHORT` lines
   still explained a whole clearance run (the map's 146 m run of 1343869452 / 257338874 at (5716, 7102) was one 146 m

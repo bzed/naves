@@ -641,6 +641,53 @@ pub(crate) fn inside_outline(outline: &[Pt], at: Pt) -> bool {
     inside
 }
 
+/// The step between the points of a line that [`obstacles_near`] tests against an outline, in metres: a line that crosses a
+/// small pond between two of its vertices still has a point in it.
+const FORD_TEST_M: f64 = 2.0;
+
+/// The `obstacles` a group of `members` has to keep clear of: those whose outline comes within `reach` metres of a member's
+/// line, and none of which a member stands in already. A road that fords a river drawn as an area, or runs on a bridge over
+/// it, is in the water by the drawing; an obstacle that holds a member in it would ask the member to leave the river, which
+/// is no move the corridor step is for (plan Task 16, part B3a).
+#[must_use]
+pub fn obstacles_near(members: &[Member], obstacles: &[Obstacle], reach: f64) -> Vec<Obstacle> {
+    let reach = length(reach);
+    obstacles
+        .iter()
+        .filter(|obstacle| {
+            let Some(((min_x, min_y), (max_x, max_y))) = outline_bounds(&obstacle.outline) else {
+                return false;
+            };
+            let mut near = false;
+            for member in members {
+                for pair in member.line.windows(2) {
+                    let [a, b] = pair else {
+                        continue;
+                    };
+                    let steps = (((b.0 - a.0).hypot(b.1 - a.1) / FORD_TEST_M).ceil()).max(1.0);
+                    let mut t = 0.0;
+                    while t <= steps {
+                        let at = (a.0 + (b.0 - a.0) * t / steps, a.1 + (b.1 - a.1) * t / steps);
+                        let in_box = min_x - reach <= at.0
+                            && at.0 <= max_x + reach
+                            && min_y - reach <= at.1
+                            && at.1 <= max_y + reach;
+                        if in_box {
+                            if inside_outline(&obstacle.outline, at) {
+                                return false;
+                            }
+                            near = true;
+                        }
+                        t += 1.0;
+                    }
+                }
+            }
+            near
+        })
+        .cloned()
+        .collect()
+}
+
 /// `value` as a length of the model: a finite, non-negative number, and 0.0 for anything else.
 fn length(value: f64) -> f64 {
     if value.is_finite() && value > 0.0 {

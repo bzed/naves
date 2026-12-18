@@ -34,7 +34,7 @@ pub use bank::{
 };
 pub use breakdown::{MOVED_M, RunClass, classify_runs};
 pub use drop::{drop_in_beds, droppable_stretch};
-pub use measure::{END_CONTACT_M, Ground, Run, conflicts, crossings, neighbours};
+pub use measure::{END_CONTACT_M, Ground, Run, conflicts, crossings, neighbours, obstacles_near};
 pub use solve::{CorridorError, Params, ROOM_SLACK_M, Solution, TAPER_M, solve};
 
 /// A point of a line, in map metres.
