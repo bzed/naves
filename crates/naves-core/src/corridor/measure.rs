@@ -697,13 +697,13 @@ fn points_in(line: &[Pt], obstacle: &Obstacle) -> Vec<Pt> {
     found
 }
 
-/// How far from a point of its drawn line that is in a water area a point of a moved line may be in the same area and still
-/// be the ford's own, in metres: a ford is exempt where it crosses the water and not along the rest of its line.
-pub const FORD_NEAR_M: f64 = 10.0;
-
-/// How much nearer to the water than its drawn line a point of a moved line may be and still be the drawing's own, in metres,
-/// for the test of a single end (an end's piece stands past the end of its line, so a move of 1 m towards the water counts).
+/// How much nearer to the water than its drawn line a point of a moved line may be and still be the drawing's own, in metres:
+/// the tolerance of the depth test of [`water_intrusions`], which keeps a road drawn along a shore from being judged on the
+/// noise of the solve.
 pub const NEARER_M: f64 = 1.0;
+
+/// How much further than the nearest point of the drawn line the drawn line is looked at for the depth it stood at, in metres.
+const DRAWN_LOOK_M: f64 = 3.0;
 
 /// How far `at` is from the water of `area`: its distance to the outline outside it, minus that distance inside it.
 fn depth_at(area: &Obstacle, at: Pt) -> f64 {
@@ -715,18 +715,35 @@ fn depth_at(area: &Obstacle, at: Pt) -> f64 {
     }
 }
 
-/// The points of the members' `solved` lines that stand in an area of water (an [`Obstacle`] of `areas`) that the drawn line
-/// of the member does not stand in at that place (plan Task 16, part B3a), by member index, in the order of the lines. A
-/// water area never moves (spec 4.3), so a member the step moved into one has moved wrongly. A point within
-/// [`FORD_NEAR_M`] of a point of the drawn line that is in the same area (or its margin) and not more than `nearer_m` nearer
-/// to the water than that point is the drawing's own (a ford, a bridge's approach, a shore road): the drawing has the member
-/// there (a railway has the first test only: its chain moves as a whole). Members that are water lines never are.
+/// The points of `line`, one every [`FORD_TEST_M`] metres at most, ends included.
+fn samples_of(line: &[Pt]) -> Vec<Pt> {
+    let mut out: Vec<Pt> = Vec::new();
+    for pair in line.windows(2) {
+        let &[a, b] = pair else {
+            continue;
+        };
+        let steps = ((b.0 - a.0).hypot(b.1 - a.1) / FORD_TEST_M).ceil().max(1.0);
+        let mut t = 0.0;
+        while t < steps {
+            out.push((a.0 + (b.0 - a.0) * t / steps, a.1 + (b.1 - a.1) * t / steps));
+            t += 1.0;
+        }
+    }
+    out.extend(line.last().copied());
+    out
+}
+
+/// The points of the members' `solved` lines that stand in an area of water (an [`Obstacle`] of `areas`, its margin
+/// included) deeper than the drawn line of the member stands there (plan Task 16, part B3a), by member index, in the order of
+/// the lines. A water area never moves (spec 4.3), so a member the step moved into one has moved wrongly. A point is the
+/// drawing's own where the point of the drawn line nearest to it is at least as deep in the water, less [`NEARER_M`] (the
+/// depth is the distance into the area, and negative outside it): a ford, a bridge's approach and a road along a shore are
+/// where they were drawn, and moving out of the water is always allowed. Members that are water lines never are.
 #[must_use]
 pub fn water_intrusions(
     members: &[Member],
     solved: &[Vec<Pt>],
     areas: &[Obstacle],
-    nearer_m: f64,
 ) -> Vec<(usize, Vec<Pt>)> {
     let mut out: Vec<(usize, Vec<Pt>)> = Vec::new();
     for (i, (member, line)) in members.iter().zip(solved).enumerate() {
@@ -739,24 +756,21 @@ pub fn water_intrusions(
             if now.is_empty() {
                 continue;
             }
-            // the drawn line's depth at each of its points in the zone: a point of the moved line is the drawing's own where the
-            // drawing stands as deep or nearly (a ford, a shore road, an end that stays where it is)
-            let drawn: Vec<(Pt, f64)> = points_in(&member.line, area)
-                .into_iter()
-                .map(|d| (d, depth_at(area, d)))
-                .collect();
-            // a railway's chain is moved as a whole (spec 5.3) and holding a part of it breaks the fit: its test stays the
-            // plain one, a drawn point of the area nearby
-            let closer = if member.kind == Kind::Rail {
-                f64::INFINITY
-            } else {
-                nearer_m
-            };
+            let drawn = samples_of(&member.line);
             wet.extend(now.into_iter().filter(|p| {
-                let depth = depth_at(area, *p);
-                !drawn.iter().any(|(d, drawn_depth)| {
-                    (d.0 - p.0).hypot(d.1 - p.1) <= FORD_NEAR_M && depth >= drawn_depth - closer
-                })
+                let reach = |d: &Pt| (d.0 - p.0).hypot(d.1 - p.1);
+                let Some(nearest) = drawn.iter().map(reach).min_by(f64::total_cmp) else {
+                    // a member without a drawn line stood nowhere
+                    return true;
+                };
+                // the deepest the drawing stands within a few metres of where the point is: the point at the edge of a pond
+                // the drawn road leaves is where the road was
+                let was = drawn
+                    .iter()
+                    .filter(|d| reach(d) <= nearest + DRAWN_LOOK_M)
+                    .map(|d| depth_at(area, *d))
+                    .fold(f64::INFINITY, f64::min);
+                depth_at(area, *p) < was - NEARER_M
             }));
         }
         if !wet.is_empty() {

@@ -555,3 +555,19 @@ fn a_bridge_over_something_else_beside_the_pair_leaves_its_bank_ties() {
         "a bridge over a stream takes the ties of the pair"
     );
 }
+
+#[test]
+fn a_rail_member_is_the_line_the_fit_laid_and_not_the_line_of_openstreetmap() {
+    // the step is given the railway as the fit made it, widened curves included (spec 5.1): the room it makes for the track is
+    // measured against the line the track is laid on
+    let features = vec![rail_way(2, &[3, 4], 300.0, false, 1)];
+    let (graph, mut rails) = graph_of(&features);
+    let drawn = rails.stretches[0].points.clone();
+    // a fit that bent the line 9 m towards y = 291
+    let widened: Vec<(f64, f64)> = drawn.iter().map(|p| (p.0, p.1 - 9.0)).collect();
+    rails.stretches[0].points = widened.clone();
+    let got = members(&graph, &rails, &[], &synthetic_catalog(), &|_| 1, false);
+    assert_eq!(got.len(), 1);
+    assert_eq!(got[0].line, widened);
+    assert_ne!(got[0].line, drawn);
+}

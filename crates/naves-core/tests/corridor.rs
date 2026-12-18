@@ -644,7 +644,7 @@ fn line_of_points() -> impl Strategy<Value = Vec<(f64, f64)>> {
 // --- the solve for one group (spec 5.3) ------------------------------------------------------------------------------
 
 use naves_core::corridor::{
-    Cause, CorridorError, Hold, NEARER_M, Params, ROOM_SLACK_M, Solution, obstacles_near, solve,
+    Cause, CorridorError, Hold, Params, ROOM_SLACK_M, Solution, obstacles_near, solve,
     water_intrusions,
 };
 
@@ -4077,7 +4077,7 @@ fn a_road_the_corridor_moves_into_a_water_area_is_named() {
     // ...and it is the road that is named, not the stream
     let areas = obstacles_near(&members, std::slice::from_ref(&lake), 40.0);
     assert_eq!(areas.len(), 1);
-    let named: Vec<usize> = water_intrusions(&members, &solved.lines, &areas, f64::INFINITY)
+    let named: Vec<usize> = water_intrusions(&members, &solved.lines, &areas)
         .iter()
         .map(|(i, _)| *i)
         .collect();
@@ -4091,10 +4091,7 @@ fn a_road_the_corridor_moves_into_a_water_area_is_named() {
         },
     ];
     let kept = solve(&held, &[], None, Params::FIRST).unwrap();
-    assert_eq!(
-        water_intrusions(&held, &kept.lines, &areas, f64::INFINITY).len(),
-        0
-    );
+    assert_eq!(water_intrusions(&held, &kept.lines, &areas).len(), 0);
 }
 
 #[test]
@@ -4123,12 +4120,12 @@ fn a_ford_is_exempt_only_where_it_crosses_the_water() {
     // up from the ford: no intrusion
     let up = vec![vec![(0.0, 5.0), (140.0, 5.0), (160.0, 30.0), (300.0, 30.0)]];
     assert_eq!(
-        water_intrusions(std::slice::from_ref(&ford), &up, &ponds, f64::INFINITY).len(),
+        water_intrusions(std::slice::from_ref(&ford), &up, &ponds).len(),
         0
     );
     // moved down into the second pond, 60 m from its ford, it is an intrusion, and the points named are in that pond
     let down = vec![vec![(0.0, 0.0), (140.0, 0.0), (160.0, 5.0), (300.0, 5.0)]];
-    let found = water_intrusions(std::slice::from_ref(&ford), &down, &ponds, f64::INFINITY);
+    let found = water_intrusions(std::slice::from_ref(&ford), &down, &ponds);
     assert_eq!(found.len(), 1, "{found:?}");
     assert_ne!(found[0].1.len(), 0);
     assert!(found[0].1.iter().all(|p| p.0 >= 200.0), "{found:?}");
@@ -4162,7 +4159,6 @@ fn a_road_drawn_within_the_margin_is_an_intrusion_only_where_it_gets_nearer_to_t
             std::slice::from_ref(&road),
             &[line],
             std::slice::from_ref(&pond),
-            NEARER_M,
         )
         .len()
     };
@@ -4192,8 +4188,7 @@ fn a_line_that_comes_within_the_margin_of_a_water_area_is_an_intrusion() {
         water_intrusions(
             std::slice::from_ref(&road),
             &near,
-            std::slice::from_ref(&pond),
-            f64::INFINITY
+            std::slice::from_ref(&pond)
         )
         .len(),
         1
@@ -4203,8 +4198,7 @@ fn a_line_that_comes_within_the_margin_of_a_water_area_is_an_intrusion() {
         water_intrusions(
             std::slice::from_ref(&road),
             &clear,
-            std::slice::from_ref(&pond),
-            f64::INFINITY
+            std::slice::from_ref(&pond)
         )
         .len(),
         0
@@ -4214,8 +4208,7 @@ fn a_line_that_comes_within_the_margin_of_a_water_area_is_an_intrusion() {
         water_intrusions(
             std::slice::from_ref(&shore),
             &near,
-            std::slice::from_ref(&pond),
-            f64::INFINITY
+            std::slice::from_ref(&pond)
         )
         .len(),
         0

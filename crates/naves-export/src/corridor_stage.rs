@@ -28,7 +28,7 @@ use naves_core::catalog::PieceKind;
 use naves_core::catalog::{Family, PieceCatalog};
 use naves_core::corridor::{
     Cause, Channel, CorridorError, Dropped, END_CONTACT_M, Exception, Extra, Ground, Hold, Kind,
-    Member, NEARER_M, Obstacle, Params, Pt, Run, RunClass, Side, Solution, TAPER_M, WaterClass,
+    Member, Obstacle, Params, Pt, Run, RunClass, Side, Solution, TAPER_M, WaterClass,
     classify_runs, conflicts, crossings, obstacles_near, solve, water_intrusions,
 };
 use naves_core::features::{WaterKind, WaterLine};
@@ -109,55 +109,197 @@ fn follows_dry(member: &Member, was: &[Pt], line: &[Pt], areas: &[Obstacle]) -> 
         std::slice::from_ref(&drawn),
         std::slice::from_ref(&line.to_vec()),
         &near,
-        NEARER_M,
     )
     .is_empty()
 }
 
 /// What the guarded solves of one build refused or could not mend, by member id.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 struct GuardLog {
     /// The members that still stand in a water area after the last round, with a place of it.
     wet: BTreeMap<String, Pt>,
-    /// The members whose move was refused because it was longer than its shortfall plus [`MOVE_SLACK_M`].
+    /// The members whose move was refused because it was longer than the shortfall near it plus [`MOVE_SLACK_M`].
     long: BTreeSet<String>,
 }
 
 /// The water areas a group keeps out of and where its guarded solves write what they refused.
+///
+/// A solve of the step is often thrown away (a crossing round, an attempt of the second pass): what it refused counts only
+/// if the solve is kept. Each guarded solve keeps its own log with its lines, and [`Guard::commit`] writes the log of the one
+/// that was kept into the build's.
 struct Guard<'a> {
     /// The areas (spec 4.3).
     areas: &'a [Obstacle],
-    /// What was refused, for the report.
+    /// What was refused by the solves that were kept, for the report.
     log: &'a std::sync::Mutex<GuardLog>,
+    /// The log of every solve made so far, with the lines it ended with.
+    trials: std::sync::Mutex<Vec<(Vec<Vec<Pt>>, GuardLog)>>,
 }
 
-/// The largest shortfall of each member of `members` against the others and the obstacles it is measured with, in metres:
-/// what the member is moved for.
-fn shortfalls(members: &[Member], ground: Option<&Ground<'_>>) -> Vec<f64> {
-    let mut out = vec![0.0_f64; members.len()];
-    for run in conflicts(members, &[], ground) {
-        for index in [run.a, run.b] {
-            if let Some(least) = out.get_mut(index) {
-                *least = least.max(run.short_m);
+impl<'a> Guard<'a> {
+    /// A guard of `areas` that commits to `log`.
+    fn new(areas: &'a [Obstacle], log: &'a std::sync::Mutex<GuardLog>) -> Guard<'a> {
+        Guard {
+            areas,
+            log,
+            trials: std::sync::Mutex::new(Vec::new()),
+        }
+    }
+
+    /// Notes what a solve that ended with `lines` refused.
+    fn note(&self, lines: &[Vec<Pt>], log: GuardLog) {
+        if let Ok(mut trials) = self.trials.lock() {
+            trials.push((lines.to_vec(), log));
+        }
+    }
+
+    /// The solve with `solution` is the one the step keeps: what it refused goes to the build's log.
+    fn commit(&self, solution: &Solution) {
+        let Ok(trials) = self.trials.lock() else {
+            return;
+        };
+        let Some((_, kept)) = trials
+            .iter()
+            .rev()
+            .find(|(lines, _)| *lines == solution.lines)
+        else {
+            return;
+        };
+        if let Ok(mut log) = self.log.lock() {
+            for (id, at) in &kept.wet {
+                log.wet.entry(id.clone()).or_insert(*at);
             }
+            log.long.extend(kept.long.iter().cloned());
+        }
+    }
+}
+
+/// A part of a member's line that another member or an obstacle is too close to: where it lies along the line (`from` and `to`)
+/// and how far the room is short there (`short`), all in metres.
+#[derive(Debug, Clone, Copy)]
+struct Place {
+    from: f64,
+    to: f64,
+    short: f64,
+}
+
+/// The places each member of `members` is short of room, in the order of the members: what it is moved for. A run is
+/// measured along one member; for the other the place is the part of its line the run's ends project onto.
+fn shortfall_places(members: &[Member], ground: Option<&Ground<'_>>) -> Vec<Vec<Place>> {
+    let mut out: Vec<Vec<Place>> = vec![Vec::new(); members.len()];
+    for run in conflicts(members, &[], ground) {
+        if let Some(places) = out.get_mut(run.a) {
+            places.push(Place {
+                from: run.from_m.min(run.to_m),
+                to: run.from_m.max(run.to_m),
+                short: run.short_m,
+            });
+        }
+        // for the other member the place is where the run's ends project onto its line
+        if let (Some(this), Some(other)) = (members.get(run.a), members.get(run.b))
+            && let Some(first) = along_nearest(&other.line, point_along(&this.line, run.from_m))
+            && let Some(last) = along_nearest(&other.line, point_along(&this.line, run.to_m))
+            && let Some(places) = out.get_mut(run.b)
+        {
+            places.push(Place {
+                from: first.min(last),
+                to: first.max(last),
+                short: run.short_m,
+            });
         }
     }
     out
 }
 
-/// The members of `held` whose move in `solution` is longer than their largest shortfall `short` plus [`MOVE_SLACK_M`]: roads
-/// that are free, since a held member was not moved for anything and a railway's move is the whole chain's (spec 5.3).
-fn long_moves(held: &[Member], solution: &Solution, short: &[f64]) -> Vec<usize> {
-    held.iter()
-        .zip(&solution.moved_m)
-        .zip(short)
-        .enumerate()
-        .filter(|(_, ((member, moved), short))| {
-            member.kind == Kind::Road && member.free && **moved > **short + MOVE_SLACK_M
-        })
-        .map(|(i, _)| i)
-        .collect()
+/// The largest shortfall near each node that a member ends at, in metres: a node is moved for what any of the members that
+/// meet at it is short of within [`TAPER_M`] of it, and takes the ends of all of them along.
+fn node_shortfalls(members: &[Member], places: &[Vec<Place>]) -> BTreeMap<i64, f64> {
+    let mut out: BTreeMap<i64, f64> = BTreeMap::new();
+    for (member, places) in members.iter().zip(places) {
+        let length = polyline_length(&member.line);
+        for (end, node) in member.nodes.iter().enumerate() {
+            if *node == NO_NODE {
+                continue;
+            }
+            let near = places
+                .iter()
+                .filter(|place| {
+                    if end == 0 {
+                        place.from <= TAPER_M
+                    } else {
+                        place.to >= length - TAPER_M
+                    }
+                })
+                .fold(0.0_f64, |most, place| most.max(place.short));
+            let entry = out.entry(*node).or_insert(0.0);
+            *entry = entry.max(near);
+        }
+    }
+    out
 }
+
+/// How far the move of a point of a road may reach, in metres, at the point `along` of `member`'s line: the largest shortfall
+/// within [`TAPER_M`] of it (the reach of a move of a sample, [`naves_core::corridor`]) or, within [`TAPER_M`] of an end at a
+/// node, the largest shortfall near that node, plus [`MOVE_SLACK_M`].
+fn allowed_move_m(
+    member: &Member,
+    length: f64,
+    along: f64,
+    places: &[Place],
+    at_nodes: &BTreeMap<i64, f64>,
+) -> f64 {
+    let mut most = places
+        .iter()
+        .filter(|place| place.from - TAPER_M <= along && along <= place.to + TAPER_M)
+        .fold(0.0_f64, |most, place| most.max(place.short));
+    for (end, node) in member.nodes.iter().enumerate() {
+        let near = if end == 0 {
+            along <= TAPER_M
+        } else {
+            length - along <= TAPER_M
+        };
+        if near && let Some(short) = at_nodes.get(node) {
+            most = most.max(*short);
+        }
+    }
+    most + MOVE_SLACK_M
+}
+
+/// The members of `held` that `solution` moves further, somewhere, than the shortfall near that place allows
+/// ([`allowed_move_m`]): roads that are free, since a held member was not moved for anything and a railway's move is the whole
+/// chain's (spec 5.3). A detour is a big move where nothing is short; a road short over its whole length may move as far as
+/// that, and the arm of a junction is carried as far as the junction is moved for.
+fn long_moves(held: &[Member], solution: &Solution, places: &[Vec<Place>]) -> Vec<usize> {
+    let at_nodes = node_shortfalls(held, places);
+    let mut out = Vec::new();
+    for (i, (member, line)) in held.iter().zip(&solution.lines).enumerate() {
+        if member.kind != Kind::Road || !member.free {
+            continue;
+        }
+        let Some(places) = places.get(i) else {
+            continue;
+        };
+        let length = polyline_length(&member.line);
+        let steps = (length / LONG_STEP_M).ceil().max(1.0);
+        let mut t = 0.0;
+        let mut long = false;
+        while t <= steps && !long {
+            let along = length * t / steps;
+            let at = point_along(&member.line, along);
+            if let Some(moved) = naves_core::railclear::distance_to(at, line) {
+                long = moved > allowed_move_m(member, length, along, places, &at_nodes);
+            }
+            t += 1.0;
+        }
+        if long {
+            out.push(i);
+        }
+    }
+    out
+}
+
+/// The step between the points of a road whose move [`long_moves`] looks at, in metres.
+const LONG_STEP_M: f64 = 4.0;
 
 /// [`solve`] for a group, with its water areas kept as they are and its moves kept to what they are for (plan Task 16, part
 /// B3a). A road that the solve moved much further than the shortfall it removes ([`MOVE_SLACK_M`]) stays where it is drawn. A
@@ -171,26 +313,31 @@ fn solve_dry(
     ground: Option<&Ground<'_>>,
     params: Params,
 ) -> Result<Solution, CorridorError> {
+    let _span = tracing::debug_span!("fn.corridor.solve_dry").entered();
     let mut held: Vec<Member> = members.to_vec();
-    let short = shortfalls(members, ground);
+    // the places each member is short are worked out when a road has moved further than the slack alone allows: no move
+    // shorter than that can be a detour, and the measure is a full pass over the group
+    let mut places: Option<Vec<Vec<Place>>> = None;
+    let mut log = GuardLog::default();
     let mut solution = solve(&held, &[], ground, params)?;
     for round in 0..=DRY_ROUNDS {
-        let wet = water_intrusions(
-            &held,
-            &ends_at_nodes(&held, &solution),
-            guard.areas,
-            f64::INFINITY,
-        );
-        let long = long_moves(&held, &solution, &short);
-        if wet.is_empty() && long.is_empty() {
+        let wet = water_intrusions(&held, &ends_at_nodes(&held, &solution), guard.areas);
+        let far = held.iter().zip(&solution.moved_m).any(|(member, moved)| {
+            member.kind == Kind::Road && member.free && *moved > MOVE_SLACK_M
+        });
+        let detours = if far {
+            let places = places.get_or_insert_with(|| shortfall_places(members, ground));
+            long_moves(&held, &solution, places)
+        } else {
+            Vec::new()
+        };
+        if wet.is_empty() && detours.is_empty() {
             break;
         }
         if round == DRY_ROUNDS {
-            if let Ok(mut log) = guard.log.lock() {
-                for (i, points) in &wet {
-                    if let (Some(member), Some(&at)) = (held.get(*i), points.first()) {
-                        log.wet.entry(member.id.clone()).or_insert(at);
-                    }
+            for (i, points) in &wet {
+                if let (Some(member), Some(&at)) = (held.get(*i), points.first()) {
+                    log.wet.entry(member.id.clone()).or_insert(at);
                 }
             }
             break;
@@ -238,16 +385,15 @@ fn solve_dry(
                 member.free = false;
             }
         }
-        for &i in &long {
+        for &i in &detours {
             if let Some(member) = held.get_mut(i) {
                 member.free = false;
-                if let Ok(mut log) = guard.log.lock() {
-                    log.long.insert(member.id.clone());
-                }
+                log.long.insert(member.id.clone());
             }
         }
         solution = solve(&held, &[], ground, params)?;
     }
+    guard.note(&solution.lines, log);
     Ok(solution)
 }
 
@@ -1091,19 +1237,19 @@ pub fn run(
             )
         })
         .collect();
+    let guards: Vec<Guard<'_>> = group_water
+        .iter()
+        .map(|water| Guard::new(water, &guard_log))
+        .collect();
     let solved: Vec<Result<Solution, CorridorError>> = groups
         .par_iter()
-        .zip(&group_water)
-        .map(|(group, water)| {
+        .zip(&guards)
+        .map(|(group, guard)| {
             let lines: Vec<Member> = group
                 .iter()
                 .filter_map(|&i| group_members.get(i).cloned())
                 .collect();
-            let guard = Guard {
-                areas: water,
-                log: &guard_log,
-            };
-            solve_dry(&lines, &guard, Some(&ground), Params::FIRST)
+            solve_dry(&lines, guard, Some(&ground), Params::FIRST)
         })
         .collect();
     // the moved line of every member, by id, and what moved it so that a report can say so
@@ -1143,13 +1289,11 @@ pub fn run(
         let mut resolved: Option<Solution> = None;
         if solution.moved_m.iter().any(|&moved| moved > MOVE_M) {
             let current = group_lines(group, &group_members);
-            let guard = Guard {
-                areas: group_water.get(k).map_or(&[][..], Vec::as_slice),
-                log: &guard_log,
-            };
             let mut resolve = |lines: &[Member]| {
                 // a program that cannot be posed is no solve: the group is given back (told by the caller)
-                solve_dry(lines, &guard, Some(&ground), Params::FIRST).ok()
+                guards
+                    .get(k)
+                    .and_then(|guard| solve_dry(lines, guard, Some(&ground), Params::FIRST).ok())
             };
             match hold_for_crossings(
                 &current,
@@ -1177,6 +1321,10 @@ pub fn run(
             }
         }
         let solution = resolved.as_ref().unwrap_or(solution);
+        // what the solve that is kept refused is what the build is told of
+        if let Some(guard) = guards.get(k) {
+            guard.commit(solution);
+        }
         if let Some(slot) = left_m2.get_mut(k) {
             *slot = Some(summed_m2(&solution.left));
         }
@@ -1273,21 +1421,17 @@ pub fn run(
                 kept_rails: &kept_rails,
                 moved_lines: &moved_lines,
             };
+            let sub_guard = Guard::new(
+                group_water.get(k).map_or(&[][..], Vec::as_slice),
+                &guard_log,
+            );
             let ((outcome, log), unknowns, sites) = second_pass(
                 group,
                 &mut group_members,
                 &sub,
                 &pass,
                 &state,
-                (
-                    &ground,
-                    &closure,
-                    &plain,
-                    &Guard {
-                        areas: group_water.get(k).map_or(&[][..], Vec::as_slice),
-                        log: &guard_log,
-                    },
-                ),
+                (&ground, &closure, &plain, &sub_guard),
                 (&carried_holds, spec.crossing_rounds),
             );
             record.attempts = log;
@@ -1299,6 +1443,7 @@ pub fn run(
             entry.subs.push(record);
             match outcome {
                 Ok((refit, solution, refusals)) => {
+                    sub_guard.commit(&solution);
                     for ((&index, line), &moved_m) in
                         group.iter().zip(&solution.lines).zip(&solution.moved_m)
                     {
@@ -3525,10 +3670,7 @@ mod tests {
     fn only_the_part_of_a_road_that_would_go_into_the_water_is_held() {
         let (members, lake) = road_stream_and_a_short_lake();
         let log = std::sync::Mutex::new(GuardLog::default());
-        let guard = Guard {
-            areas: std::slice::from_ref(&lake),
-            log: &log,
-        };
+        let guard = Guard::new(std::slice::from_ref(&lake), &log);
         let solved = solve_dry(&members, &guard, None, Params::FIRST).unwrap();
         let y_at = |x: f64| {
             solved.lines[1]
@@ -3592,26 +3734,17 @@ mod tests {
             margin_m: 6.0,
         };
         let log = std::sync::Mutex::new(GuardLog::default());
-        let guard = Guard {
-            areas: std::slice::from_ref(&pond),
-            log: &log,
-        };
+        let guard = Guard::new(std::slice::from_ref(&pond), &log);
         // the plain solve does take the node into the pond
         let plain = solve(&members, &[], None, Params::FIRST).unwrap();
         let plain_wet = water_intrusions(
             &members,
             &ends_at_nodes(&members, &plain),
             std::slice::from_ref(&pond),
-            f64::INFINITY,
         );
         assert!(!plain_wet.is_empty(), "nodes {:?}", plain.nodes);
         let solved = solve_dry(&members, &guard, None, Params::FIRST).unwrap();
-        let wet = water_intrusions(
-            &members,
-            &ends_at_nodes(&members, &solved),
-            &[pond],
-            f64::INFINITY,
-        );
+        let wet = water_intrusions(&members, &ends_at_nodes(&members, &solved), &[pond]);
         assert_eq!(wet.len(), 0, "{wet:?} nodes {:?}", solved.nodes);
         assert!(log.lock().unwrap().wet.is_empty());
     }
@@ -3660,10 +3793,7 @@ mod tests {
         // the road is drawn at y = 0, outside the lake; the stream moves it up, into the lake everywhere
         members[1].nodes = [1, 2];
         let log = std::sync::Mutex::new(GuardLog::default());
-        let guard = Guard {
-            areas: std::slice::from_ref(&lake),
-            log: &log,
-        };
+        let guard = Guard::new(std::slice::from_ref(&lake), &log);
         let solved = solve_dry(&members, &guard, None, Params::FIRST).unwrap();
         // held out of the lake: the road did not move into it
         assert!(
@@ -3673,70 +3803,137 @@ mod tests {
         );
     }
 
-    #[test]
-    fn a_move_much_longer_than_its_shortfall_is_refused() {
-        // road 90238829 of the Berchtesgaden map was moved 20 m over 136 m for a shortfall of 5.6 m: a detour
-        let members = vec![
-            Member::road(
-                "road",
-                along_x(0.0, 100.0, 0.0),
-                [NO_NODE, NO_NODE],
-                6.0,
-                12.0,
-            ),
-            Member::rail(
-                "track",
-                along_x(0.0, 100.0, 10.0),
-                [NO_NODE, NO_NODE],
-                5.0,
-                115.0,
-            ),
-            Member::road(
-                "held",
-                along_x(0.0, 100.0, 40.0),
-                [NO_NODE, NO_NODE],
-                6.0,
-                12.0,
-            ),
-        ];
-        let solution = |moved: Vec<f64>| Solution {
-            lines: members.iter().map(|m| m.line.clone()).collect(),
+    /// A solution that moves nothing but the lines it is given, for the tests of [`long_moves`].
+    fn solution_of(lines: Vec<Vec<Pt>>) -> Solution {
+        let moved_m = vec![0.0; lines.len()];
+        Solution {
+            lines,
             nodes: BTreeMap::new(),
-            moved_m: moved,
+            moved_m,
             left: Vec::new(),
             solved: true,
             unknowns: 0,
-        };
-        let short = [5.6, 5.6, 0.0];
-        // 20 m for 5.6 m: refused, by the road; the railway's move is the chain's and is not judged here; a road moved by
-        // what it lacks, or by that and the slack, is fine
+        }
+    }
+
+    fn place(from: f64, to: f64, short: f64) -> Place {
+        Place { from, to, short }
+    }
+
+    #[test]
+    fn only_the_log_of_the_solve_that_is_kept_is_told() {
+        let log = std::sync::Mutex::new(GuardLog::default());
+        let guard = Guard::new(&[], &log);
+        let thrown = vec![vec![(0.0, 0.0), (1.0, 0.0)]];
+        let kept = vec![vec![(0.0, 0.0), (2.0, 0.0)]];
+        let mut wet = GuardLog::default();
+        wet.wet.insert("thrown".to_owned(), (1.0, 1.0));
+        wet.long.insert("thrown".to_owned());
+        guard.note(&thrown, wet);
+        let mut also = GuardLog::default();
+        also.long.insert("kept".to_owned());
+        guard.note(&kept, also);
+        guard.commit(&solution_of(kept));
+        let told = log.lock().unwrap().clone();
+        assert!(told.wet.is_empty(), "{told:?}");
+        assert_eq!(told.long, BTreeSet::from(["kept".to_owned()]));
+    }
+
+    #[test]
+    fn a_detour_where_nothing_is_short_is_refused() {
+        // road 90238829 of the Berchtesgaden map was moved 20 m over 136 m for a shortfall of 5.6 m over a few metres: a detour.
+        // The road is 400 m long, the shortfall sits at 20 to 30 m, the move takes the road 20 m away from its drawn line over
+        // the stretch from 150 to 290 m, further than the reach of the shortfall
+        let road = Member::road(
+            "road",
+            along_x(0.0, 400.0, 0.0),
+            [NO_NODE, NO_NODE],
+            6.0,
+            12.0,
+        );
+        let places = vec![vec![place(20.0, 30.0, 5.6)]];
+        let detour = vec![
+            (0.0, 0.0),
+            (100.0, 0.0),
+            (150.0, 20.0),
+            (290.0, 20.0),
+            (340.0, 0.0),
+            (400.0, 0.0),
+        ];
+        let held = vec![road.clone()];
         assert_eq!(
-            long_moves(&members, &solution(vec![20.0, 20.0, 0.0]), &short),
+            long_moves(&held, &solution_of(vec![detour]), &places),
             vec![0]
         );
+        // the move that removes the shortfall, with its slack, is fine
+        let local = vec![
+            (0.0, 0.0),
+            (10.0, 0.0),
+            (25.0, 5.6 + MOVE_SLACK_M),
+            (40.0, 0.0),
+            (400.0, 0.0),
+        ];
         assert_eq!(
-            long_moves(
-                &members,
-                &solution(vec![5.6 + MOVE_SLACK_M, 0.0, 0.0]),
-                &short
-            ),
+            long_moves(&held, &solution_of(vec![local]), &places),
             Vec::<usize>::new()
-        );
-        assert_eq!(
-            long_moves(
-                &members,
-                &solution(vec![5.7 + MOVE_SLACK_M, 0.0, 0.0]),
-                &short
-            ),
-            vec![0]
         );
         // a road that is held was moved for nothing
-        let mut held = members.clone();
-        held[0].free = false;
+        let mut fixed = held.clone();
+        fixed[0].free = false;
         assert_eq!(
-            long_moves(&held, &solution(vec![20.0, 0.0, 0.0]), &short),
+            long_moves(
+                &fixed,
+                &solution_of(vec![along_x(0.0, 400.0, 20.0)]),
+                &places
+            ),
             Vec::<usize>::new()
         );
+    }
+
+    #[test]
+    fn a_road_short_over_its_whole_length_may_move_all_of_it() {
+        let road = Member::road(
+            "road",
+            along_x(0.0, 300.0, 0.0),
+            [NO_NODE, NO_NODE],
+            6.0,
+            12.0,
+        );
+        let places = vec![vec![place(0.0, 300.0, 12.0)]];
+        assert_eq!(
+            long_moves(
+                std::slice::from_ref(&road),
+                &solution_of(vec![along_x(0.0, 300.0, 12.0)]),
+                &places
+            ),
+            Vec::<usize>::new()
+        );
+        assert_eq!(
+            long_moves(
+                &[road],
+                &solution_of(vec![along_x(0.0, 300.0, 16.0)]),
+                &places
+            ),
+            vec![0]
+        );
+    }
+
+    #[test]
+    fn an_arm_carried_by_its_junction_is_not_refused() {
+        // two roads meet at node 7; the first is short of room by 8 m near it, the arm has no shortfall of its own and is
+        // carried 8 m with the node. An arm moved 8 m with nothing short anywhere near the node is refused
+        let trunk = Member::road("trunk", along_x(0.0, 200.0, 0.0), [1, 7], 6.0, 12.0);
+        let arm = Member::road("arm", vec![(200.0, 0.0), (200.0, 100.0)], [7, 2], 6.0, 12.0);
+        let places = vec![vec![place(150.0, 200.0, 8.0)], Vec::new()];
+        let held = vec![trunk, arm];
+        let carried = vec![along_x(0.0, 200.0, 0.0), vec![(200.0, 8.0), (200.0, 100.0)]];
+        assert_eq!(
+            long_moves(&held, &solution_of(carried.clone()), &places),
+            Vec::<usize>::new()
+        );
+        // the same move with no shortfall at the node: the arm is long
+        let nothing = vec![Vec::new(), Vec::new()];
+        assert_eq!(long_moves(&held, &solution_of(carried), &nothing), vec![1]);
     }
 
     #[test]

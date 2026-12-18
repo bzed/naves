@@ -266,6 +266,11 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- **The corridor step caps a road's move by the shortfall near each place, and judges water by depth**: a road may move at
+  most the largest shortfall within 60 m of a place plus 3 m (a junction arm is carried as far as its junction is moved
+  for), so a 20 m detour for a 5 m shortfall is refused while a road short over its whole length moves fully. A moved point
+  may stand in a water area or its margin only if the road was drawn at least as deep there; what a refused or discarded
+  solve found is no longer told in the report.
 - **The corridor step holds a corner only where it could fold, and no longer detours a road for a short shortfall**: the
   corner rows now bind only the two legs of a drawn tight corner within the reach of its arc and bound the difference of
   their offsets, so a hairpin moved sideways as a whole moves freely. A road whose move is longer than its largest
