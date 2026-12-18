@@ -14,8 +14,7 @@ All notable changes to this project are documented here. The format follows
 ### Added
 
 - The finding `overlay_end_above` names the end of a road that does not lie the 5 cm under the road that runs on
-  where it leaves that road's band and across its own end from corner to corner where the road above lies over it,
-  where the two meet without a junction piece: the height solve could not hold it
+  where it leaves that road's band, where the two meet without a junction piece: the height solve could not hold it
   there, because the crossing's height is given (a levelled crossing of a bridge) or no plain piece of road lies at
   the band's edge to add a joint to. The message gives how far the end lies above the road (or how far under it,
   when that is less than 5 cm) and names the road it ends on; a road of another level that only passes nearby is not
@@ -118,10 +117,7 @@ All notable changes to this project are documented here. The format follows
   lies under the road that runs on whatever their surfaces: before, a better-surfaced road that ended on a worse one
   lay on top of it and cut it, which looked like the side road ending in the middle of the through road. A crossing
   where both roads run on (an X) keeps the ranking: the better-surfaced road lies on top and the other is cut under
-  its edges. The ending road lies the plane's fall over its own half width deeper than the 5 cm under it, because a
-  road is level across while the crossing's plane tilts: before, a wide road's end rose through the road above at one
-  of its corners however far its centre line was held down (0.29 m at site 4 of the Berchtesgaden example, a 10 m
-  wide City road ending on an Asf3 road on a plane of 8 %).
+  its edges.
 - The end of a road that stops under another road is cut at the depth that hides it best: the depths are searched on the road's own line in steps of 0.1 m, and the part is then fitted at the best depth and at the depths within 3 m of it in steps of 0.25 m, also closed onto the cut, so fewer ends show beside the road they end under.
 - A road that ends in a small turning loop (a loop through its own node, smaller than its surface's tightest arc or 10 m on the map) is no longer laid out as a larger loop whose end lies under the road it started from, which looked like a roundabout: the loop is left out and the road runs on to its centre (new finding `road_loop_collapsed`).
 - Where roads meet without a junction piece, the end of the road that stops lies wholly under the other road: both corners of its square end at least 1 m inside the other road's edge, also where the two meet at an angle or the other road bends there. Before, an end could stop at the edge (its cut face showed) or stick out beside the other road where they met at a flat angle. The road that stops now also lies 5 cm under the other road across its whole width, not only at its end: before, a road coming down a slope onto another could rise through it by a few decimetres before its edge. The depth of the end is searched and an end that no depth hides is placed where it shows least and reported as `overlay_end_shows`; a road fitted at its other end to a junction piece keeps the default depth. On a steep bank a road that only passes the crossing is held there only where the ground lies within a metre of the held height, so that it does not cost extra dips and grade breaks; a road that ends there is held whatever the earthwork costs, so that its last metres follow the plane under the road that runs on instead of rising through it. Neither is held at a crossing whose height is given by a levelled bridge.

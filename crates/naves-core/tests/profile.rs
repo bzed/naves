@@ -1135,17 +1135,6 @@ fn heights_by_slot(net: &PlacedNetwork, p: &Profiles) -> BTreeMap<(String, u32),
     out
 }
 
-/// Half the width of the first road of the chain that `strip` belongs to: the height solve holds the whole chain
-/// that far under an overlay's plane at most (see `holds::under_drop`).
-fn chain_half(net: &PlacedNetwork, strip: &naves_core::profile::RoadStrip) -> f64 {
-    net.chains
-        .iter()
-        .find(|chain| strip.slots.iter().any(|slot| chain.contains(slot)))
-        .and_then(|chain| chain.first())
-        .and_then(|first| net.roads.get(*first))
-        .map_or(strip.half_width, |road| road.width / 2.0)
-}
-
 /// Whether a point lies where the junction holds a road: in its patch, or at a port beyond it.
 fn near(j: &Junction, p: (f64, f64)) -> bool {
     (j.at.0 - p.0).hypot(j.at.1 - p.1) <= j.patch_m + 1.0
@@ -1167,14 +1156,10 @@ fn all_roads_at_a_junction_have_its_height() {
         {
             seen += 1;
             let want = j.points[0].height_at((joint.0, joint.1));
-            // the City road lies on top; the Asf3 road under it is OVERLAY_DROP_M lower, and by the plane's fall
-            // over its half width deeper, so that its whole surface lies under and not only its centre line
-            // the fall the holds were made with: the plane as the junctions came in, before the solve
-            let tilt = found.points[0].gradient.0.hypot(found.points[0].gradient.1);
-            let under =
-                want - naves_core::roadplace::OVERLAY_DROP_M - tilt * chain_half(&net, strip);
-            let ok = (joint.2 - want).abs() < 0.01 || (joint.2 - under).abs() < 0.01;
-            assert!(ok, "{} vs {want} or {under}", joint.2);
+            // the City road lies on top; the Asf3 road under it is five centimetres lower
+            let ok = (joint.2 - want).abs() < 0.01
+                || (joint.2 - (want - naves_core::roadplace::OVERLAY_DROP_M)).abs() < 0.01;
+            assert!(ok, "{} vs {want}", joint.2);
         }
     }
     // the start of the side road and the through road's joint at the crossing (an overlay: the game has no
