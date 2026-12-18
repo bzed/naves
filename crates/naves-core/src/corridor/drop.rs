@@ -30,7 +30,9 @@ use crate::corridor::{Cause, Dropped, KeptInBed, Kind, Member, Pt, Run, room};
 use crate::netclean::{SIDEPATH_MIN_RUN_M, components};
 use crate::rail::{along_line, point_along};
 use crate::railclear::{STEP_M, distance_to};
-use crate::roadnet::{RoadGraph, Stretch, first_free_node, polyline_length, slice_points};
+use crate::roadnet::{
+    RoadGraph, Stretch, crossings_of, first_free_node, polyline_length, slice_points,
+};
 
 /// Whether the corridor step may cut a stretch out where it lies in a railway's bed (spec 5.5, the maintainer's
 /// decision): a track (a [`Family::Mud`] or [`Family::Grav`] surface), a `highway=service` road, or one no vehicle has to
@@ -246,7 +248,8 @@ fn cut_at(line: &[Pt], bed: &[Pt], at: f64, limit: f64, room: f64) -> f64 {
 }
 
 /// `graph` with every cut applied: the stretch is replaced by the parts its cuts leave, each a dead end at the cut with a
-/// node of its own. A part shorter than a step is left out.
+/// node of its own. A part shorter than a step is left out. The crossings are those of the new stretches: the old ones index
+/// the old order, which the parts and the sort change.
 fn cut_out(graph: &RoadGraph, cuts: &BTreeMap<usize, Cut>) -> (RoadGraph, Vec<Dropped>) {
     let mut next_node = first_free_node(graph);
     let mut stretches: Vec<Stretch> = Vec::with_capacity(graph.stretches.len() + cuts.len());
@@ -287,10 +290,11 @@ fn cut_out(graph: &RoadGraph, cuts: &BTreeMap<usize, Cut>) -> (RoadGraph, Vec<Dr
         }
     }
     stretches.sort_by(|a, b| a.id.cmp(&b.id));
+    let crossings = crossings_of(&stretches);
     (
         RoadGraph {
             stretches,
-            ..graph.clone()
+            crossings,
         },
         dropped,
     )

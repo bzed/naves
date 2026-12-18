@@ -2966,12 +2966,15 @@ mod earthwork {
 
 // --- a minor road in a bed is cut out, and the findings (spec 5.5, plan Task 15) -------------------------------------
 
+use naves_core::bridgekind::{BridgeKind, BridgeSite, Choice, fit_bridges};
 use naves_core::catalog::Family;
+use naves_core::catalog::LineKind;
 use naves_core::corridor::{
     Dropped, Exception, KeptInBed, WATER_MARGIN_M, drop_in_beds, droppable_stretch, exceptions,
 };
 use naves_core::features::Oneway;
-use naves_core::roadnet::{RoadGraph, Stretch};
+use naves_core::roadnet::{Crossing, RoadGraph, Stretch};
+use std::collections::BTreeMap;
 
 /// A stretch of `family` along `points`, between the nodes `start` and `end`.
 fn stretch(id: &str, family: Family, points: Vec<(f64, f64)>, start: i64, end: i64) -> Stretch {
@@ -3211,6 +3214,156 @@ fn a_road_whose_loss_splits_the_network_stays() {
             .contains("split the road network"),
         "{}",
         exception.message(&names(&members))
+    );
+}
+
+/// The fixture of [`a_track_road_lying_in_the_bed_is_cut_out`] with two bridges far from it and two roads that meet at
+/// node 31, each crossing as the graph builder makes it (a node where two or more stretches end). The ids sort so that
+/// the stretch that is cut lies before the others: its two parts move every later stretch one place on.
+fn bed_and_bridges() -> RoadGraph {
+    let mut first = stretch(
+        "40:20-21",
+        Family::Asf3,
+        vec![(500.0, 500.0), (520.0, 500.0)],
+        20,
+        21,
+    );
+    first.bridge = true;
+    let mut second = stretch(
+        "42:22-23",
+        Family::Asf3,
+        vec![(900.0, 900.0), (915.0, 900.0)],
+        22,
+        23,
+    );
+    second.bridge = true;
+    let line = |node: i64, point: (f64, f64), stretches: Vec<usize>| Crossing {
+        node,
+        point,
+        stretches,
+        kinds: (LineKind::Road, LineKind::Road),
+    };
+    RoadGraph {
+        stretches: vec![
+            stretch("30:10-11", Family::Mud, through_the_bed(80.0), 10, 11),
+            way_round(80.0),
+            first,
+            stretch(
+                "41:30-31",
+                Family::Grav,
+                vec![(300.0, 300.0), (340.0, 300.0)],
+                30,
+                31,
+            ),
+            second,
+            stretch(
+                "43:31-32",
+                Family::Grav,
+                vec![(340.0, 300.0), (380.0, 300.0)],
+                31,
+                32,
+            ),
+        ],
+        crossings: vec![
+            line(10, (80.0, 120.0), vec![0, 1]),
+            line(11, (152.0, 120.0), vec![0, 1]),
+            line(31, (340.0, 300.0), vec![3, 5]),
+        ],
+    }
+}
+
+/// Every crossing of `graph` names stretches that start or end at its node, and every node where two or more stretches
+/// end is a crossing: the crossings belong to the stretches they index.
+fn assert_crossings_match(graph: &RoadGraph) {
+    for crossing in &graph.crossings {
+        for &k in &crossing.stretches {
+            assert!(
+                k < graph.stretches.len(),
+                "the crossing at node {} names stretch {k}, which is not there",
+                crossing.node
+            );
+            let Some(s) = graph.stretches.get(k) else {
+                continue;
+            };
+            assert!(
+                s.start == crossing.node || s.end == crossing.node,
+                "the crossing at node {} names {}, which runs from node {} to {}",
+                crossing.node,
+                s.id,
+                s.start,
+                s.end
+            );
+        }
+    }
+    let mut ends: BTreeMap<i64, usize> = BTreeMap::new();
+    for s in &graph.stretches {
+        *ends.entry(s.start).or_default() += 1;
+        *ends.entry(s.end).or_default() += 1;
+    }
+    for (node, count) in ends.into_iter().filter(|(_, count)| *count >= 2) {
+        let stretches = graph
+            .crossings
+            .iter()
+            .find(|c| c.node == node)
+            .map(|c| c.stretches.len());
+        assert_eq!(
+            stretches,
+            Some(count),
+            "node {node}, where {count} stretch ends meet"
+        );
+    }
+}
+
+#[test]
+fn a_cut_leaves_the_crossings_on_the_stretches_they_name() {
+    // the cut replaces one stretch by its two parts and sorts the stretches again: the crossings index the new order
+    let graph = bed_and_bridges();
+    assert_crossings_match(&graph);
+    let members = vec![
+        bed_rail(),
+        droppable("30:10-11", through_the_bed(80.0), 10, 11),
+    ];
+    let left = conflicts(&members, &[], None);
+    let (out, dropped, kept) = drop_in_beds(&graph, &members, &left, &cap_len);
+    assert!(kept.is_empty(), "{kept:?}");
+    assert_eq!(dropped.len(), 1, "{dropped:?}");
+    assert_crossings_match(&out);
+}
+
+#[test]
+fn a_cut_never_joins_two_bridges_that_do_not_meet() {
+    // the two bridges of the fixture lie 500 m apart: after the cut each is still one bridge of its own length (Berchtesgaden
+    // 2048: a 12.5 m bridge was joined with bridges kilometres away into a deck of 1954 m, whose one height lifted the
+    // roads around it far off the ground)
+    let graph = bed_and_bridges();
+    let members = vec![
+        bed_rail(),
+        droppable("30:10-11", through_the_bed(80.0), 10, 11),
+    ];
+    let left = conflicts(&members, &[], None);
+    let (out, dropped, _) = drop_in_beds(&graph, &members, &left, &cap_len);
+    assert_eq!(dropped.len(), 1, "{dropped:?}");
+    let plain = |_: &BridgeSite| Choice {
+        kind: BridgeKind::Fill,
+        length: 0.0,
+        grown: (0.0, 0.0),
+        fallback: Vec::new(),
+        lead_radius: 15.0,
+        slid: 0.0,
+        below: Vec::new(),
+        on_embankment: false,
+    };
+    let (_, fits) = fit_bridges(&out, &plain, &|_| 0.0);
+    let found: Vec<(Vec<String>, f64)> = fits
+        .iter()
+        .map(|f| (f.stretches.clone(), (f.length * 10.0).round() / 10.0))
+        .collect();
+    assert_eq!(
+        found,
+        vec![
+            (vec!["40:20-21".to_string()], 20.0),
+            (vec!["42:22-23".to_string()], 15.0)
+        ]
     );
 }
 
