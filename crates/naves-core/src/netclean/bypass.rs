@@ -10,15 +10,20 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::island::{every_metre, nearest};
+use super::island::{TWIN_LENGTH_RATIO, every_metre, nearest};
 use super::{components, degrees, middle, rebuilt};
-use crate::roadnet::{Chain, RoadGraph, chains_with, family_rank, polyline_length, rings};
+use crate::roadnet::{Chain, RoadGraph, Stretch, chains_with, family_rank, polyline_length, rings};
 
 /// The longest chain that is a bypass (metres).
 pub const BYPASS_MAX_M: f64 = 80.0;
 
 /// The furthest a point of the bypass lies from the way that stays (metres).
 pub const BYPASS_REACH_M: f64 = 30.0;
+
+/// The furthest a point of a chain that is about as long as the way that stays (see
+/// [`TWIN_LENGTH_RATIO`]) may lie from that way (metres): two such ways are the sides of a block, not a loop and its
+/// road, unless they run close together.
+pub const BYPASS_TWIN_REACH_M: f64 = 15.0;
 
 /// How often the chains are found and tried again.
 pub const BYPASS_ROUNDS: usize = 3;
@@ -49,7 +54,8 @@ pub struct KeptBypass {
     pub stretches: Vec<String>,
     /// The id of the first stretch of the way beside it.
     pub road: String,
-    /// Why: `fixed_roads` (a bridge, roundabout or held stretch), `lot_entry` (a node inside the chain), `higher_road` or `would_split`.
+    /// Why: `fixed_roads` (a bridge, roundabout or held stretch), `lot_entry` (a node inside the chain), `higher_road`, `twin_way` (the chain is shorter than
+    /// [`TWIN_LENGTH_RATIO`] times the way and lies further than [`BYPASS_TWIN_REACH_M`] from it) or `would_split`.
     pub reason: &'static str,
     /// The middle of the chain.
     pub at: Point,
@@ -249,6 +255,35 @@ fn reach_of(line: &[Point], way: &[Point]) -> Option<f64> {
     Some(reach)
 }
 
+/// Why a chain that passed the length, way and reach tests stays, if it does (not `would_split`, which needs the
+/// graph without the chain): `on_chain` are its stretches, `inside` whether a node inside it is a lot entry.
+fn refusal(
+    on_chain: &[&Stretch],
+    inside: bool,
+    length: f64,
+    way: &Way,
+    reach: f64,
+) -> Option<&'static str> {
+    let best_rank = on_chain
+        .iter()
+        .map(|s| family_rank(s.family))
+        .min()
+        .unwrap_or(0);
+    if on_chain.iter().any(|s| s.bridge || s.roundabout || s.held) {
+        Some("fixed_roads")
+    } else if inside {
+        Some("lot_entry")
+    } else if way.lowest_family > best_rank {
+        Some("higher_road")
+    } else if length < way.length * TWIN_LENGTH_RATIO
+        && reach.total_cmp(&BYPASS_TWIN_REACH_M).is_gt()
+    {
+        Some("twin_way")
+    } else {
+        None
+    }
+}
+
 /// What one pass over the chains did.
 struct Pass {
     graph: RoadGraph,
@@ -313,17 +348,12 @@ fn pass(
             continue;
         }
         let at = middle(&c.points);
-        let on_chain = || used.iter().filter_map(|&i| working.stretches.get(i));
-        let best_rank = on_chain().map(|s| family_rank(s.family)).min().unwrap_or(0);
-        let reason = if on_chain().any(|s| s.bridge || s.roundabout || s.held) {
-            Some("fixed_roads")
-        } else if inner.iter().any(|n| protected.contains(n)) {
-            Some("lot_entry")
-        } else if way.lowest_family > best_rank {
-            Some("higher_road")
-        } else {
-            None
-        };
+        let on_chain: Vec<&Stretch> = used
+            .iter()
+            .filter_map(|&i| working.stretches.get(i))
+            .collect();
+        let inside = inner.iter().any(|n| protected.contains(n));
+        let reason = refusal(&on_chain, inside, c.length, &way, reach);
         let mut sorted = c.ids.clone();
         sorted.sort();
         let after = rebuilt(
@@ -365,7 +395,8 @@ fn pass(
 
 /// Drops the bypasses of the graph: chains of at most [`BYPASS_MAX_M`] from a road back to the same road that lie
 /// within [`BYPASS_REACH_M`] of the way that stays, which is not longer than they are. The better road is never the
-/// one dropped, and bridges, roundabouts, held roads and the lot entries in `protected` (see
+/// one dropped, a chain shorter than [`TWIN_LENGTH_RATIO`] times that way is dropped only within
+/// [`BYPASS_TWIN_REACH_M`] of it (`twin_way` otherwise), and bridges, roundabouts, held roads and the lot entries in `protected` (see
 /// `LotStep::entries`) keep their loop. Returns the graph, what was dropped and the loops that were left, both
 /// sorted by their stretch ids.
 #[must_use]

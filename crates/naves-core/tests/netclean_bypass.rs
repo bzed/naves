@@ -10,7 +10,9 @@ use std::collections::BTreeSet;
 use common::{bypass_loop, bypass_under_road, bypass_way1, road_of, road_with};
 use naves_core::catalog::Family;
 use naves_core::features::{Feature, Oneway};
-use naves_core::netclean::bypass::{BYPASS_MAX_M, BYPASS_REACH_M, BYPASS_ROUNDS, drop_bypasses};
+use naves_core::netclean::bypass::{
+    BYPASS_MAX_M, BYPASS_REACH_M, BYPASS_ROUNDS, BYPASS_TWIN_REACH_M, drop_bypasses,
+};
 use naves_core::netclean::components;
 use naves_core::roadnet::{RoadGraph, build_graph};
 
@@ -218,8 +220,8 @@ fn two_equal_ways() -> Vec<Feature> {
     let c = Family::City;
     vec![
         road_of(c, 1, &[1, 2], &[(-50.0, 0.0), (0.0, 0.0)]),
-        road_of(c, 2, &[2, 5, 3], &[(0.0, 0.0), (15.0, 10.0), (30.0, 0.0)]),
-        road_of(c, 3, &[2, 6, 3], &[(0.0, 0.0), (15.0, -10.0), (30.0, 0.0)]),
+        road_of(c, 2, &[2, 5, 3], &[(0.0, 0.0), (15.0, 6.0), (30.0, 0.0)]),
+        road_of(c, 3, &[2, 6, 3], &[(0.0, 0.0), (15.0, -6.0), (30.0, 0.0)]),
         road_of(c, 4, &[3, 4], &[(30.0, 0.0), (80.0, 0.0)]),
     ]
 }
@@ -325,4 +327,28 @@ fn the_road_that_stays_may_go_on_into_the_loop() {
     assert_eq!(dropped.len(), 1, "{dropped:?}");
     assert_eq!(way_of(&out, "2:"), 0);
     assert!(near(dropped[0].way_m, 30.0), "{}", dropped[0].way_m);
+}
+
+#[test]
+fn twin_ways_far_apart_stay() {
+    // two ways of one length between the same two junctions, 24 m apart at the widest: a block's two sides, not a
+    // loop and its road
+    let c = Family::City;
+    let f = vec![
+        road_of(c, 1, &[1, 2], &[(-50.0, 0.0), (0.0, 0.0)]),
+        road_of(c, 2, &[2, 5, 3], &[(0.0, 0.0), (15.0, 12.0), (30.0, 0.0)]),
+        road_of(c, 3, &[2, 6, 3], &[(0.0, 0.0), (15.0, -12.0), (30.0, 0.0)]),
+        road_of(c, 4, &[3, 4], &[(30.0, 0.0), (80.0, 0.0)]),
+    ];
+    let g = build_graph(&f);
+    let (out, dropped, kept) = drop_bypasses(&g, &none());
+    assert!(dropped.is_empty(), "{dropped:?}");
+    assert_eq!(out, g);
+    assert!(!kept.is_empty() && kept.len() <= 2, "{kept:?}");
+    assert!(kept.iter().all(|k| k.reason == "twin_way"), "{kept:?}");
+}
+
+#[test]
+fn the_twin_reach_limit_is_fifteen_metres() {
+    assert!((BYPASS_TWIN_REACH_M - 15.0).abs() < 1e-9);
 }

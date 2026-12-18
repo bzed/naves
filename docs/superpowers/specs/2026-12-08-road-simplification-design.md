@@ -366,6 +366,10 @@ stays within 30 m of the shorter side.
   that road between them is not longer than `C` (the shortest such part if there are several). A way from `A` to
   `B` that turns from one road into another does not count: then `C` is a side of a block, not a loop;
 - every point of `C`, sampled each metre, is within `BYPASS_REACH_M` (30 m) of the line of `D`;
+- if `C` is shorter than `TWIN_LENGTH_RATIO` (1.25, as for the twin sides of a lens) times `D`, the two are twin ways,
+  the sides of a block rather than a loop and its road: `C` is then dropped only if every point of it is within
+  `BYPASS_TWIN_REACH_M` (15 m) of `D` (found on the real map: a chain of 76 m against a way of 74 m with a reach of
+  23 m was one side of a small block);
 - no stretch of `D` is of a lower family than the highest family on `C` (`family_rank`): the better road is never
   the one dropped.
 
@@ -373,7 +377,7 @@ stays within 30 m of the shorter side.
 
 **Kept and reported** (`road_bypass_kept`, with the reason), for a chain that passes the length, way and reach
 tests: `fixed_roads` (a bridge, roundabout or held stretch on `C`), `lot_entry` (a node inside `C` is a protected lot
-entry), `higher_road` (the rank test), `would_split` (checked with `components`, cannot happen by construction).
+entry), `higher_road` (the rank test), `twin_way` (the twin rule above), `would_split` (checked with `components`, cannot happen by construction).
 A chain that fails the length, way or reach test is no bypass and gets no finding: there are thousands.
 
 **Order.** Candidates are tried longest first (ties: lowest first stretch id). After each drop the degrees change, so
@@ -387,6 +391,7 @@ does not move, nothing silent. Invariant 6 is amended above for the tunnel.
 |---|---|---|
 | `BYPASS_MAX_M` | 80.0 | longest chain that is a bypass (site 7: 73 m; site 5: 61 m; site 3: 34 m) |
 | `BYPASS_REACH_M` | 30.0 | furthest a point of the bypass lies from the way that stays (site 7: 28 m) |
+| `BYPASS_TWIN_REACH_M` | 15.0 | furthest a chain shorter than 1.25 times its way may lie from it |
 | `BYPASS_ROUNDS` | 3 | passes |
 | `BYPASSES_ENABLED` | false | the switch, on after measurement and a game check |
 
