@@ -24,6 +24,7 @@ fn way(id: i64, nodes: &[i64], points: &[(f64, f64)], bridge: bool, tunnel: bool
         way_id: id,
         source: Source::Osm,
         kind: FeatureKind::Road {
+            service: false,
             family: Family::Asf3,
             drivable: true,
             bridge,

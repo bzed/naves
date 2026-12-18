@@ -627,6 +627,9 @@ fn the_rule_ids_are_distinct_snake_case_words() {
         Rule::RailSwitchPlain,
         Rule::RailPointLost,
         Rule::RailPieceOnRoad,
+        Rule::CorridorRoadDropped,
+        Rule::CorridorEarthworkLarge,
+        Rule::CorridorException,
     ];
     assert_eq!(rules, Rule::ALL);
     let mut ids: Vec<&str> = rules.iter().map(|r| r.id()).collect();
@@ -1641,6 +1644,7 @@ fn an_overlay_is_not_a_conflict_or_a_join_without_junction() {
         way_id: way,
         source: Source::Osm,
         kind: FeatureKind::Road {
+            service: false,
             family,
             drivable: true,
             bridge: false,
@@ -1706,6 +1710,7 @@ fn roads_that_all_end_at_a_crossing_are_still_a_join_without_junction() {
         way_id: way,
         source: Source::Osm,
         kind: FeatureKind::Road {
+            service: false,
             family,
             drivable: true,
             bridge: false,

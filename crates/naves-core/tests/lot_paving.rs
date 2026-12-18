@@ -73,6 +73,7 @@ fn road(way: i64, points: &[Pt], family: Family, paving: Option<Paving>) -> Feat
         way_id: way,
         source: Source::Osm,
         kind: FeatureKind::Road {
+            service: false,
             family,
             drivable: true,
             bridge: false,

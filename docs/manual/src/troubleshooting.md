@@ -184,6 +184,34 @@ widened in a curve) so far that its moved line is more than 16 m from the node (
 for a widened curve). The point is not made; the message gives the node and how far the moved line lies. Nothing else
 changes. Only the build reports it, not the GUI or the MCP tools.
 
+**`corridor_exception` (warning)**
+A run where a road and a railway (or a channel) still lack the room they need between them, and the corridor step knows
+why: a bridge, a tunnel, a level crossing, a way kept as it is drawn, a lot, a roundabout, the map's edge, a road that lies
+between two lines with no room on either side, a road that has been moved as far as the 20 m it may be, a minor road that
+cannot be cut out without splitting the road network or cutting off its only access, a railway fit that cannot follow the
+line it would be moved to, or a platform of a station. The message names both lines, the place, how long the run is, how
+many metres of the room are missing, the cause in words, the id of what holds the line and what to do about it. Where the
+line is a way you made by hand, `naves:keep=yes` is cleared in the editor or in the project's `edits/ways.toml` (it is no
+OpenStreetMap tag: an OSM tag never reaches the build); otherwise move the road in the editor. A run the step cannot
+explain is a `road_rail_conflict` instead, and that is a defect. Only the build reports it, not the GUI or the MCP tools.
+
+**`corridor_road_dropped` (information)**
+A minor road — a track of mud or gravel, a `highway=service` road, or one no vehicle has to drive, never one whose surface
+OpenStreetMap tags as asphalt — lay with its surface in the bed of a railway or in a channel over 30 m or more, and the
+corridor step cut that part out of the road network instead of moving it: a road that cannot be got out of a bed (a
+channel 46 m wide needs more room than the 20 m a road may be moved) is no road of the map any more. The message gives the
+stretch, the bed it lay in, how many metres were cut out and where along its line, and the two parts now end as dead ends,
+each with an end cap that keeps the 6 m clearance from the track. It is not done where it would split the road network or
+cut off an only access (that is a `corridor_exception`), nor on a line that is held (a bridge, a lot, `naves:keep=yes`).
+Move the road out of the bed in the editor if you want to keep it. Only the build reports it, not the GUI or the MCP tools.
+
+**`corridor_earthwork_large` (warning)**
+A road stretch that the corridor step moved needs a cut or fill of more than 6 m where it now lies, because the ground
+under it is far from the height its profile can take. That is where a move was the wrong answer: move the road back in the
+editor, or give the railway the room another way. The message gives the stretch, how far it was moved and how deep the cut
+or how high the fill is. A railway's own earthwork is `rail_earthwork_large` (10 m). Only the build reports it, not the GUI
+or the MCP tools.
+
 **`rail_piece_on_road` (warning)**
 A piece of track would stand on a road, outside a level crossing (its centre line runs inside the road's surface over 4 m,
 or over a quarter of a shorter piece; a track whose rails only touch the road's edge stands beside it; a piece within 15 m of

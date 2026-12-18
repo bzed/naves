@@ -4582,6 +4582,7 @@ mod tests {
             way_id: 7,
             source: Source::Osm,
             kind: FeatureKind::Road {
+                service: false,
                 family: Family::Grav,
                 drivable: true,
                 bridge: false,

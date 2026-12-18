@@ -522,6 +522,7 @@ fn a_track_that_is_not_drivable_is_checked_like_a_path() {
     let steep = (WALK_LIMIT_DEG + 8.0).to_radians().tan();
     let mut track = path("t", &[(100.0, 40.0), (100.0, 190.0)]);
     track.kind = FeatureKind::Road {
+        service: false,
         family: Family::Mud,
         drivable: false,
         bridge: false,

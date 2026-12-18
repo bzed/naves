@@ -2011,6 +2011,7 @@ fn two_builds_with_one_catalog_each_start_with_a_fresh_memo() {
         way_id: 1,
         source: Source::Osm,
         kind: FeatureKind::Road {
+            service: false,
             family: naves_core::catalog::Family::Asf3,
             drivable: true,
             bridge: false,

@@ -2854,3 +2854,474 @@ mod earthwork {
         );
     }
 }
+
+// --- a minor road in a bed is cut out, and the findings (spec 5.5, plan Task 15) -------------------------------------
+
+use naves_core::catalog::Family;
+use naves_core::corridor::{
+    Dropped, Exception, KeptInBed, drop_in_beds, droppable_stretch, exceptions,
+};
+use naves_core::features::Oneway;
+use naves_core::roadnet::{RoadGraph, Stretch};
+
+/// A stretch of `family` along `points`, between the nodes `start` and `end`.
+fn stretch(id: &str, family: Family, points: Vec<(f64, f64)>, start: i64, end: i64) -> Stretch {
+    Stretch {
+        id: id.to_owned(),
+        family,
+        drivable: true,
+        bridge: false,
+        tunnel: false,
+        roundabout: false,
+        layer: 0,
+        oneway: Oneway::No,
+        points,
+        start,
+        end,
+        bridge_kind: None,
+        bridge_offset: 0.0,
+        use_sidepath: false,
+        paved_m: 0.0,
+        unpaved_m: 0.0,
+        held: false,
+        plan: false,
+        earthwork: true,
+        link: false,
+        unclassified: false,
+        service: false,
+        path: false,
+    }
+}
+
+/// A 5 m track the corridor step may drop, on the line `points`, between the nodes `start` and `end`.
+fn droppable(id: &str, points: Vec<(f64, f64)>, start: i64, end: i64) -> Member {
+    let mut member = Member::road(id, points, [start, end], 5.0, 12.0);
+    member.droppable = true;
+    member
+}
+
+/// The track's line of the fixture: 120 m down into the bed of the railway, 72 m along it and 120 m out again. Its
+/// samples lie 4 m apart, so 80 m of it are in the bed and both of its parts are long enough for an end cap.
+fn through_the_bed(x: f64) -> Vec<(f64, f64)> {
+    vec![(x, 120.0), (x, 0.0), (x + 72.0, 0.0), (x + 72.0, 120.0)]
+}
+
+/// The way round the track of [`through_the_bed`]: a gravel road from its one end to its other, so that cutting the
+/// track out does not leave the network in two pieces.
+fn way_round(x: f64) -> Stretch {
+    stretch(
+        "31:10-11",
+        Family::Grav,
+        vec![(x, 120.0), (x, 160.0), (x + 72.0, 160.0), (x + 72.0, 120.0)],
+        10,
+        11,
+    )
+}
+
+/// The railway the fixture's bed belongs to, along y = 0 from 0 to 400.
+fn bed_rail() -> Member {
+    Member::rail("track", across(0.0, 400.0, 0.0), NONE, 5.0, 115.0)
+}
+
+/// The length of a family's end cap in the fixture, in metres.
+fn cap_len(_family: Family) -> f64 {
+    6.0
+}
+
+/// The place the end cap of `part` reaches to, in map metres: from the part's end nearest the dropped run, `cap` further
+/// on the way that end leaves the part.
+fn cap_end(part: &[(f64, f64)], cap: f64, at_start: bool) -> Option<(f64, f64)> {
+    let (inner, behind) = if at_start {
+        (*part.first()?, *part.get(1)?)
+    } else {
+        let n = part.len();
+        (*part.last()?, *part.get(n.checked_sub(2)?)?)
+    };
+    let length = (inner.0 - behind.0).hypot(inner.1 - behind.1);
+    if length <= 0.0 {
+        return None;
+    }
+    let (dx, dy) = ((inner.0 - behind.0) / length, (inner.1 - behind.1) / length);
+    Some((inner.0 + dx * cap, inner.1 + dy * cap))
+}
+
+#[test]
+fn a_track_road_lying_in_the_bed_is_cut_out() {
+    // a Mud track (way 30) that runs 80 m of its line in the bed of the railway (way 20), with a gravel road (way 31)
+    // round it, so that cutting the track out does not leave the network in two pieces
+    let graph = RoadGraph {
+        stretches: vec![
+            way_round(80.0),
+            stretch("30:10-11", Family::Mud, through_the_bed(80.0), 10, 11),
+        ],
+        crossings: Vec::new(),
+    };
+    let members = vec![
+        bed_rail(),
+        droppable("30:10-11", through_the_bed(80.0), 10, 11),
+    ];
+    let left = conflicts(&members, &[], None);
+    let run = left
+        .iter()
+        .find(|run| run.a == 0 && run.b == 1)
+        .unwrap_or_else(|| panic!("no run of the track in the bed: {left:?}"));
+    assert!(run.gap_m <= 0.0, "the two overlap: {run:?}");
+    let (out, dropped, kept) = drop_in_beds(&graph, &members, &left, &cap_len);
+    assert!(kept.is_empty(), "{kept:?}");
+    assert_eq!(dropped.len(), 1, "{dropped:?}");
+    let cut = dropped.first().unwrap();
+    assert_eq!(cut.id, "30:10-11");
+    assert_eq!(cut.beside, "track");
+    assert!(
+        (cut.length_m - 80.0).abs() <= 8.0,
+        "the run that is cut out is {} m long, not 80",
+        cut.length_m
+    );
+    // the stretch is gone and its two parts are dead ends at the cuts
+    assert!(
+        out.stretches.iter().all(|s| s.id != "30:10-11"),
+        "{:?}",
+        out.stretches
+    );
+    let parts: Vec<&Stretch> = out
+        .stretches
+        .iter()
+        .filter(|s| s.id.starts_with("30:10-11/part"))
+        .collect();
+    assert_eq!(parts.len(), 2, "{:?}", out.stretches);
+    for (index, part) in parts.iter().enumerate() {
+        let inner = if index == 0 { part.end } else { part.start };
+        assert_eq!(
+            out.stretches
+                .iter()
+                .filter(|s| s.start == inner || s.end == inner)
+                .count(),
+            1,
+            "the cut end of {} is no dead end",
+            part.id
+        );
+        // and its end cap reaches out of the bed as well: its far end keeps the clearance from the track's centre
+        let at = cap_end(&part.points, cap_len(part.family), index == 1)
+            .unwrap_or_else(|| panic!("no cap end for {}", part.id));
+        let distance = naves_core::railclear::distance_to(at, &members[0].line)
+            .unwrap_or_else(|| panic!("no distance for {}", part.id));
+        assert!(
+            distance >= RAIL_ROAD_CLEARANCE_M,
+            "the cap of {} reaches to {distance:.1} m from the track",
+            part.id
+        );
+    }
+}
+
+#[test]
+fn a_service_road_in_the_bed_is_cut_out() {
+    // a `highway=service` road is droppable although its surface is not a track's
+    let mut road = stretch("30:10-11", Family::Asf3, through_the_bed(80.0), 10, 11);
+    road.service = true;
+    assert!(droppable_stretch(&road), "a service road is droppable");
+    let graph = RoadGraph {
+        stretches: vec![way_round(80.0), road],
+        crossings: Vec::new(),
+    };
+    let mut track = Member::road("30:10-11", through_the_bed(80.0), [10, 11], 7.0, 25.0);
+    track.droppable = droppable_stretch(&graph.stretches[1]);
+    let members = vec![bed_rail(), track];
+    let left = conflicts(&members, &[], None);
+    let (_, dropped, kept) = drop_in_beds(&graph, &members, &left, &cap_len);
+    assert!(kept.is_empty(), "{kept:?}");
+    assert_eq!(dropped.len(), 1, "{dropped:?}");
+    assert!(
+        (dropped[0].length_m - 80.0).abs() <= 8.0,
+        "{:?}",
+        dropped[0]
+    );
+}
+
+#[test]
+fn an_asphalt_road_is_never_dropped() {
+    // an asphalt road is moved, never dropped, and an asphalt road under a track is no bed either
+    let asphalt = stretch("30:10-11", Family::Asf3, through_the_bed(80.0), 10, 11);
+    assert!(!droppable_stretch(&asphalt));
+    // a track whose surface OpenStreetMap tags as asphalt is no line the step may cut out
+    let mut paved = stretch("30:10-11", Family::Mud, through_the_bed(80.0), 10, 11);
+    paved.paved_m = 40.0;
+    assert!(!droppable_stretch(&paved));
+    // one of gravel with no such tag is
+    let gravel = stretch("31:10-11", Family::Grav, through_the_bed(80.0), 10, 11);
+    assert!(droppable_stretch(&gravel));
+    // and a line the step may not drop is not cut out, whatever the run says
+    let graph = RoadGraph {
+        stretches: vec![paved, asphalt],
+        crossings: Vec::new(),
+    };
+    let mut track = Member::road("30:10-11", through_the_bed(80.0), [10, 11], 7.0, 25.0);
+    track.droppable = droppable_stretch(&graph.stretches[1]);
+    let members = vec![bed_rail(), track];
+    let left = conflicts(&members, &[], None);
+    assert!(!left.is_empty(), "the fixture has a run");
+    let (out, dropped, kept) = drop_in_beds(&graph, &members, &left, &cap_len);
+    assert!(dropped.is_empty(), "{dropped:?}");
+    assert!(kept.is_empty(), "{kept:?}");
+    assert_eq!(out.stretches, graph.stretches);
+}
+
+#[test]
+fn a_road_whose_loss_splits_the_network_stays() {
+    // the same track, with no way round it: cutting it out would leave the network in two pieces
+    let graph = RoadGraph {
+        stretches: vec![stretch(
+            "30:10-11",
+            Family::Mud,
+            through_the_bed(80.0),
+            10,
+            11,
+        )],
+        crossings: Vec::new(),
+    };
+    let members = vec![
+        bed_rail(),
+        droppable("30:10-11", through_the_bed(80.0), 10, 11),
+    ];
+    let left = conflicts(&members, &[], None);
+    let (out, dropped, kept) = drop_in_beds(&graph, &members, &left, &cap_len);
+    assert!(dropped.is_empty(), "{dropped:?}");
+    assert_eq!(out.stretches, graph.stretches, "the graph changed");
+    assert_eq!(kept.len(), 1, "{kept:?}");
+    assert_eq!(kept[0].id, "30:10-11");
+    assert_eq!(kept[0].beside, "track");
+    assert_eq!(kept[0].why, Cause::WouldSplitNetwork);
+    // and the run is an exception with that cause, not one the step cannot explain
+    let (found, unexplained) = exceptions(&members, &left, &kept, &[]);
+    assert!(unexplained.is_empty(), "{unexplained:?}");
+    let exception = found.first().unwrap_or_else(|| panic!("no exception"));
+    assert_eq!(exception.cause, Cause::WouldSplitNetwork);
+    assert_eq!(exception.held_by, "track");
+    assert!(
+        exception
+            .message(&names(&members))
+            .contains("split the road network"),
+        "{}",
+        exception.message(&names(&members))
+    );
+}
+
+#[test]
+fn a_run_under_thirty_metres_stays() {
+    // a track that lies only 20 m in the bed: too short to be cut out
+    let points = vec![(120.0, 120.0), (120.0, 0.0), (132.0, 0.0), (132.0, 120.0)];
+    let graph = RoadGraph {
+        stretches: vec![
+            stretch(
+                "31:10-11",
+                Family::Grav,
+                vec![(126.0, 160.0), (126.0, 200.0)],
+                10,
+                11,
+            ),
+            stretch("30:10-11", Family::Mud, points.clone(), 10, 11),
+        ],
+        crossings: Vec::new(),
+    };
+    let members = vec![bed_rail(), droppable("30:10-11", points, 10, 11)];
+    let left = conflicts(&members, &[], None);
+    let run = left
+        .iter()
+        .find(|run| run.a == 0 && run.b == 1)
+        .unwrap_or_else(|| panic!("no run of the track in the bed: {left:?}"));
+    assert!(run.length_m < 30.0, "the fixture's run is {run:?}");
+    let (_, dropped, kept) = drop_in_beds(&graph, &members, &left, &cap_len);
+    assert!(dropped.is_empty(), "{dropped:?}");
+    assert!(kept.is_empty(), "{kept:?}");
+}
+
+/// A member held over `from_m` to `to_m` with `cause`, by `by`.
+fn held(mut member: Member, from_m: f64, to_m: f64, cause: Cause, by: &str) -> Member {
+    member.holds.push(Hold {
+        from_m,
+        to_m,
+        cause,
+        by: by.to_owned(),
+    });
+    member
+}
+
+/// One run of the fixture's two members, with `short_m` metres short.
+fn one_run() -> Vec<Run> {
+    vec![Run {
+        a: 0,
+        b: 1,
+        at: (100.0, 0.0),
+        length_m: 60.0,
+        gap_m: -1.0,
+        short_m: 2.5,
+        summed_m2: 150.0,
+    }]
+}
+
+/// The names of the members of a fixture, as [`Exception::message`] takes them.
+fn names(members: &[Member]) -> Vec<(naves_core::corridor::Kind, String)> {
+    members
+        .iter()
+        .map(|member| (member.kind, member.id.clone()))
+        .collect()
+}
+
+/// A free 6 m road beside the track of the exception tests.
+fn beside() -> Member {
+    Member::road("road", across(0.0, 200.0, 4.0), NONE, 6.0, 12.0)
+}
+
+#[test]
+fn every_cause_has_its_exception() {
+    // the causes the members' holds carry
+    for (cause, by) in [
+        (Cause::Bridge, "bridge/1"),
+        (Cause::Tunnel, "tunnel/2"),
+        (Cause::Crossing, "road/3"),
+        (Cause::KeptByTag, "road/4"),
+        (Cause::Lot, "lot/5"),
+        (Cause::Roundabout, "loop/6"),
+        (Cause::MapEdge, "map edge"),
+    ] {
+        let members = vec![held(bed_rail(), 0.0, 400.0, cause, by), beside()];
+        let (found, unexplained) = exceptions(&members, &one_run(), &[], &[]);
+        assert!(unexplained.is_empty(), "{cause:?}");
+        assert_eq!(found.len(), 1, "{cause:?}");
+        assert_eq!(found[0].cause, cause);
+        assert_eq!(found[0].held_by, by, "{cause:?}");
+        let message = found[0].message(&names(&members));
+        for part in ["track", "road", "100.0", "2.5", by] {
+            assert!(message.contains(part), "no {part:?} in {message}");
+        }
+    }
+    // the causes only the stage that ran the step knows
+    for cause in [Cause::RailFitBreaks, Cause::Platform, Cause::AtLimit] {
+        let members = vec![bed_rail(), beside()];
+        let refused = vec![(0_usize, cause, "track".to_owned())];
+        let (found, unexplained) = exceptions(&members, &one_run(), &[], &refused);
+        assert!(unexplained.is_empty(), "{cause:?}");
+        assert_eq!(found.len(), 1, "{cause:?}");
+        assert_eq!(found[0].cause, cause);
+        assert_eq!(found[0].held_by, "track");
+    }
+    // a droppable line kept in the bed: the network would come apart over it, or it is the only access
+    for why in [Cause::WouldSplitNetwork, Cause::OnlyAccess] {
+        let members = vec![bed_rail(), beside()];
+        let kept = vec![KeptInBed {
+            id: "road".to_owned(),
+            beside: "track".to_owned(),
+            at: (100.0, 4.0),
+            why,
+        }];
+        let (found, unexplained) = exceptions(&members, &one_run(), &kept, &[]);
+        assert!(unexplained.is_empty(), "{why:?}");
+        assert_eq!(found.len(), 1, "{why:?}");
+        assert_eq!(found[0].cause, why);
+        assert_eq!(found[0].held_by, "track");
+    }
+}
+
+#[test]
+fn a_road_between_a_railway_and_a_river_names_all_three() {
+    // Review Focus 1: a road that has no room on either side, between a railway and a channel. Both runs of the road are
+    // exceptions of that kind, and each names the road, the member of its run and the one on the other side
+    let members = vec![
+        Member::rail("track", across(0.0, 400.0, 0.0), NONE, 5.0, 115.0),
+        Member::road("road", across(0.0, 400.0, 5.0), NONE, 6.0, 12.0),
+        Member::water(
+            "stream#0",
+            across(0.0, 400.0, 10.0),
+            NONE,
+            Channel::of(WaterClass::Stream, None),
+            WaterClass::Stream,
+        ),
+    ];
+    let left = conflicts(&members, &[], None);
+    assert!(left.len() >= 2, "{left:?}");
+    let (found, unexplained) = exceptions(&members, &left, &[], &[]);
+    assert!(unexplained.is_empty(), "{unexplained:?}");
+    assert!(
+        found.iter().all(|e| e.cause == Cause::BetweenTwo),
+        "{found:?}"
+    );
+    let between = found
+        .iter()
+        .find(|e| e.run.b == 1)
+        .unwrap_or_else(|| panic!("no run of the road: {found:?}"));
+    let message = between.message(&names(&members));
+    for id in ["road", "track", "stream#0"] {
+        assert!(message.contains(id), "no {id} in {message}");
+    }
+}
+
+#[test]
+fn a_run_with_a_cause_is_an_exception_and_not_a_conflict() {
+    let members = vec![
+        held(bed_rail(), 0.0, 400.0, Cause::Bridge, "bridge/1"),
+        beside(),
+    ];
+    let left = conflicts(&members, &[], None);
+    assert!(!left.is_empty(), "the fixture has a run");
+    let (found, unexplained): (Vec<Exception>, Vec<Run>) = exceptions(&members, &left, &[], &[]);
+    assert_eq!(found.len(), left.len());
+    assert!(unexplained.is_empty(), "{unexplained:?}");
+}
+
+#[test]
+fn a_run_without_a_cause_stays_a_conflict() {
+    // two free members, no hold, no kept line and no refused move: the step cannot say why the room is short
+    let members = vec![bed_rail(), beside()];
+    let left = conflicts(&members, &[], None);
+    assert!(!left.is_empty(), "the fixture has a run");
+    let (found, unexplained) = exceptions(&members, &left, &[], &[]);
+    assert!(found.is_empty(), "{found:?}");
+    assert_eq!(unexplained, left);
+}
+
+#[test]
+fn a_crossing_refusal_is_the_cause_of_its_run() {
+    // ruling R1 is applied by the stage that ran the step, which drops the refusals of members it moved and kept: what
+    // reaches `exceptions` is a member the crossing held there, and that is the cause of the run
+    let left = one_run();
+    let refused = vec![(0_usize, Cause::Crossing, "other".to_owned())];
+    let (found, unexplained) = exceptions(&[bed_rail(), beside()], &left, &[], &refused);
+    assert!(unexplained.is_empty(), "{unexplained:?}");
+    assert_eq!(found.len(), left.len(), "{found:?}");
+    assert!(
+        found.iter().all(|e| e.cause == Cause::Crossing),
+        "{found:?}"
+    );
+    // and a refusal of a run that is no run of `left` any more is none
+    let refused = vec![(7_usize, Cause::Crossing, "other".to_owned())];
+    let (found, unexplained) = exceptions(&[bed_rail(), beside()], &left, &[], &refused);
+    assert!(found.is_empty(), "{found:?}");
+    assert_eq!(unexplained, left);
+}
+
+#[test]
+fn the_run_a_cut_removes_is_the_one_in_the_bed() {
+    let graph = RoadGraph {
+        stretches: vec![
+            way_round(80.0),
+            stretch("30:10-11", Family::Mud, through_the_bed(80.0), 10, 11),
+        ],
+        crossings: Vec::new(),
+    };
+    let members = vec![
+        bed_rail(),
+        droppable("30:10-11", through_the_bed(80.0), 10, 11),
+    ];
+    let left = conflicts(&members, &[], None);
+    let (_, dropped, _) = drop_in_beds(&graph, &members, &left, &cap_len);
+    let cut: &Dropped = dropped.first().unwrap_or_else(|| panic!("nothing dropped"));
+    assert!(
+        (cut.from - 116.0).abs() <= 8.0,
+        "the run starts at {:.1} m",
+        cut.from
+    );
+    assert!(
+        (cut.to - 196.0).abs() <= 8.0,
+        "the run ends at {:.1} m",
+        cut.to
+    );
+}

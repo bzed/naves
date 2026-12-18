@@ -57,6 +57,7 @@ fn road_of(way: i64, family: Family, nodes: &[i64], points: &[(f64, f64)]) -> Fe
     line(
         way,
         FeatureKind::Road {
+            service: false,
             family,
             drivable: true,
             bridge: false,

@@ -18,6 +18,7 @@ fn road(way: i64, nodes: &[i64], points: &[(f64, f64)]) -> Feature {
         way_id: way,
         source: Source::Osm,
         kind: FeatureKind::Road {
+            service: false,
             family: Family::Asf3,
             drivable: true,
             bridge: false,
@@ -115,6 +116,7 @@ fn way(
 ) -> Feature {
     Feature {
         kind: FeatureKind::Road {
+            service: false,
             family,
             drivable,
             bridge,

@@ -2640,27 +2640,138 @@ fn bank_tie_findings(excesses: &[naves_core::corridor::BankExcess]) -> Vec<Viola
         .collect()
 }
 
-/// The `road_rail_conflict` findings of the runs that the move could not give their clearance.
-fn clearance_findings(runs: &[ClearanceRun]) -> Vec<Violation> {
+/// The findings of the runs that the move could not give their clearance: a `corridor_exception` where the corridor step
+/// can name the cause of the run, and a `road_rail_conflict` where it cannot (spec 5.5, plan Task 15).
+fn clearance_findings(
+    runs: &[ClearanceRun],
+    corridor: Option<&crate::corridor_stage::CorridorReport>,
+) -> Vec<Violation> {
     // a platform without its room is told by the platform itself (it is not made), with the room it lacks
     runs.iter()
         .filter(|run| !run.road.starts_with(PLATFORM_OF))
-        .map(|run| Violation {
-            rule: Rule::RoadRailConflict,
-            at: run.at,
+        .map(|run| {
+            let explained = corridor.and_then(|report| {
+                report
+                    .explains(&run.stretch, &run.road)
+                    .map(|exception| exception.message(&report.ids))
+            });
+            match explained {
+                Some(message) => Violation {
+                    rule: Rule::CorridorException,
+                    at: run.at,
+                    message,
+                },
+                None => conflict_finding(run),
+            }
+        })
+        .collect()
+}
+
+/// The `road_rail_conflict` of a run the corridor step cannot explain (spec 5.5): a defect, not a cause.
+fn conflict_finding(run: &ClearanceRun) -> Violation {
+    Violation {
+        rule: Rule::RoadRailConflict,
+        at: run.at,
+        message: format!(
+            "railway stretch {} is {:.1} m from the edge of road {} over {:.0} m, {:.1} m less than the {:.1} m clearance: the \
+             room could not be made, the line there is held (by the other line, a bridge, a crossing or the map's edge) or the \
+             fit cannot follow it",
+            run.stretch,
+            run.distance_m,
+            run.road,
+            run.length_m,
+            run.shortfall_m,
+            naves_core::railclear::RAIL_ROAD_CLEARANCE_M
+        ),
+    }
+}
+
+/// The `corridor_road_dropped` findings of the minor roads the corridor step cut out of a railway's bed (spec 5.5): one for
+/// each, at the run it was cut out over.
+fn dropped_findings(corridor: Option<&crate::corridor_stage::CorridorReport>) -> Vec<Violation> {
+    let Some(report) = corridor else {
+        return Vec::new();
+    };
+    report
+        .dropped
+        .iter()
+        .map(|cut| Violation {
+            rule: Rule::CorridorRoadDropped,
+            at: run_place(report, &cut.id).unwrap_or_default(),
             message: format!(
-                "railway stretch {} is {:.1} m from the edge of road {} over {:.0} m, {:.1} m less than the {:.1} m clearance: the \
-                 room could not be made, the line there is held (by the other line, a bridge, a crossing or the map's edge) or \
-                 the fit cannot follow it",
-                run.stretch,
-                run.distance_m,
-                run.road,
-                run.length_m,
-                run.shortfall_m,
+                "road stretch {} lay with its surface in the bed of railway stretch {} over {:.0} m ({:.0} m to {:.0} m of \
+                 its line): a minor road there is cut out, and its two parts end where their end caps keep the {:.1} m \
+                 clearance from the track",
+                cut.id,
+                cut.beside,
+                cut.length_m,
+                cut.from,
+                cut.to,
                 naves_core::railclear::RAIL_ROAD_CLEARANCE_M
             ),
         })
         .collect()
+}
+
+/// Where the runs of the member `id` were, before the step moved anything: the place of the first run of `report` that
+/// names it.
+fn run_place(report: &crate::corridor_stage::CorridorReport, id: &str) -> Option<(f64, f64)> {
+    let index = report.ids.iter().position(|(_, name)| name == id)?;
+    report
+        .before
+        .iter()
+        .find(|run| run.a == index || run.b == index)
+        .map(|run| run.at)
+}
+
+/// The `corridor_earthwork_large` findings of the road stretches the corridor step moved whose placed profile lies more
+/// than [`naves_core::corridor::EARTHWORK_REPORT_M`] from the original ground (spec 5.5): one for each, at its worst piece.
+fn earthwork_findings(
+    corridor: Option<&crate::corridor_stage::CorridorReport>,
+    pieces: &[PieceCheck],
+    roads: &[naves_core::roadplace::PlacedRoad],
+) -> Vec<Violation> {
+    let Some(report) = corridor else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for moved in report
+        .moved
+        .iter()
+        .filter(|moved| moved.kind == naves_core::corridor::Kind::Road)
+    {
+        let worst = pieces
+            .iter()
+            .filter(|piece| {
+                roads
+                    .get(piece.slot)
+                    .is_some_and(|road| road.slot.stretch == moved.id)
+            })
+            .filter(|piece| piece.off_ground_m.abs() > naves_core::corridor::EARTHWORK_REPORT_M)
+            .max_by(|a, b| a.off_ground_m.abs().total_cmp(&b.off_ground_m.abs()));
+        let Some(piece) = worst else {
+            continue;
+        };
+        out.push(Violation {
+            rule: Rule::CorridorEarthworkLarge,
+            at: piece.start,
+            message: format!(
+                "road stretch {} was moved {:.1} m aside to make room, and its surface there is {:.1} m {} the original \
+                 ground: the ground is shaped that deep for it, which is more than the {:.1} m a road may be carried",
+                moved.id,
+                moved.furthest_m,
+                piece.off_ground_m.abs(),
+                if piece.off_ground_m < 0.0 {
+                    "below"
+                } else {
+                    "above"
+                },
+                naves_core::corridor::EARTHWORK_REPORT_M
+            ),
+        });
+    }
+    out.sort_by(|a, b| a.at.partial_cmp(&b.at).unwrap_or(std::cmp::Ordering::Equal));
+    out
 }
 
 /// The slot of the first object of the crossings of a rail stretch: the pieces of the track use the slots below it (the
@@ -4965,9 +5076,6 @@ fn place_rails(
     // the widened lines are the rails from here on, for every later stage (see `RailTrack::rails`)
     track.rails = widened.clone();
     track.clearance = clearance_after(&widened, roads, &targets);
-    track
-        .violations
-        .extend(clearance_findings(&track.clearance));
     let rails = &widened;
     // no piece is placed outside the map: a chain of bridge models that covers its line may reach past the cut at the
     // map's edge
@@ -7095,6 +7203,16 @@ pub(crate) fn generate_in_pool(
             violations.append(&mut tie_findings);
             sort_violations(&mut violations);
         }
+        // the corridor step's own findings (spec 5.5, plan Task 15): the runs it can explain and the ones it cannot, what
+        // it cut out of a railway's bed, and a moved road whose cut or fill is large
+        let report = corridor.as_ref();
+        let mut corridor_findings = clearance_findings(&rail_track.clearance, report);
+        corridor_findings.extend(dropped_findings(report));
+        corridor_findings.extend(earthwork_findings(report, &pieces, &roads.net.roads));
+        if !corridor_findings.is_empty() {
+            violations.append(&mut corridor_findings);
+            sort_violations(&mut violations);
+        }
         rail_track.violations.extend(rail_track.on_road_findings());
         if !rail_track.violations.is_empty()
             || !rail_track.platform_violations.is_empty()
@@ -7339,6 +7457,7 @@ mod tests {
             way_id: id,
             source: naves_core::features::Source::Osm,
             kind: naves_core::features::FeatureKind::Road {
+                service: false,
                 family,
                 drivable: true,
                 bridge: false,
@@ -7568,6 +7687,7 @@ mod tests {
 
     fn plain_stretch(id: &str, earthwork: bool) -> naves_core::roadnet::Stretch {
         naves_core::roadnet::Stretch {
+            service: false,
             id: id.to_string(),
             family: naves_core::catalog::Family::Asf3,
             drivable: true,

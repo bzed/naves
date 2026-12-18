@@ -1199,6 +1199,7 @@ fn a_panel_steps_shape_is_as_long_as_the_step_not_as_the_strips_old_joints() {
 
 fn stretch_of(id: &str, start: i64, end: i64, bridge: bool) -> Stretch {
     Stretch {
+        service: false,
         id: id.to_string(),
         family: naves_core::catalog::Family::Grav,
         drivable: true,

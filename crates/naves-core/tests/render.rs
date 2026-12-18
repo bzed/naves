@@ -404,6 +404,7 @@ fn road_feature(family: Family, points: &[(f64, f64)]) -> Feature {
         way_id: 1,
         source: Source::Osm,
         kind: FeatureKind::Road {
+            service: false,
             family,
             drivable: true,
             bridge: false,

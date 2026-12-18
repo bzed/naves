@@ -342,6 +342,7 @@ use naves_core::smooth::{
 
 fn stretch(id: &str, start: i64, end: i64, points: &[P]) -> Stretch {
     Stretch {
+        service: false,
         id: id.to_string(),
         family: Family::Asf3,
         drivable: true,

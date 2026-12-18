@@ -3610,6 +3610,7 @@ mod tests {
             way_id: way,
             source: crate::features::Source::Osm,
             kind: crate::features::FeatureKind::Road {
+                service: false,
                 family,
                 drivable: true,
                 bridge: false,
@@ -3646,6 +3647,7 @@ mod tests {
         ];
         if let Some(bridge) = features.get_mut(1) {
             bridge.kind = crate::features::FeatureKind::Road {
+                service: false,
                 family,
                 drivable: true,
                 bridge: true,

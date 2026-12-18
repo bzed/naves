@@ -1365,6 +1365,7 @@ mod tests {
     fn graph() -> RoadGraph {
         RoadGraph {
             stretches: vec![Stretch {
+                service: false,
                 id: "1:1-2".to_string(),
                 family: Family::Asf3,
                 drivable: true,

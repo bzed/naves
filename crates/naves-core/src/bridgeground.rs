@@ -348,6 +348,7 @@ mod tests {
 
     fn piece(id: &str, start: i64, end: i64) -> Stretch {
         Stretch {
+            service: false,
             id: id.to_string(),
             family: Family::Asf3,
             drivable: true,

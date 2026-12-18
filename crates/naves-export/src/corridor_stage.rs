@@ -24,10 +24,11 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use naves_core::catalog::PieceKind;
 use naves_core::catalog::{Family, PieceCatalog};
 use naves_core::corridor::{
-    Cause, Channel, CorridorError, Dropped, END_CONTACT_M, Extra, Ground, Hold, Kind, Member,
-    Params, Pt, Run, Side, Solution, TAPER_M, WaterClass, conflicts, crossings, solve,
+    Cause, Channel, CorridorError, Dropped, END_CONTACT_M, Exception, Extra, Ground, Hold, Kind,
+    Member, Params, Pt, Run, Side, Solution, TAPER_M, WaterClass, conflicts, crossings, solve,
 };
 use naves_core::features::{WaterKind, WaterLine};
 use naves_core::heightmap::Heightmap;
@@ -195,6 +196,10 @@ pub struct CorridorReport {
     /// lines and re-solved, and the ones that were still changed after the last round and gave their group back. Not written
     /// to `report.json`.
     pub crossing_sites: Vec<CrossingSite>,
+    /// The runs that still lack room and whose cause the step knows (spec 5.5, plan Task 15): what the build reports as a
+    /// `corridor_exception` instead of a `road_rail_conflict`. A run without one stays a `road_rail_conflict`. Not written
+    /// to `report.json`.
+    pub exceptions: Vec<Exception>,
 }
 
 /// A crossing a solve of the corridor step would have made or removed (spec 5.2), and what the step did about it.
@@ -392,6 +397,18 @@ pub enum Pass2Result {
 }
 
 impl CorridorReport {
+    /// The exception whose two members are `a` and `b`, in either order: the run between a railway stretch and a road that
+    /// the step explains (spec 5.5, plan Task 15). `None` where the run is one it cannot, which stays a
+    /// `road_rail_conflict`.
+    #[must_use]
+    pub fn explains(&self, a: &str, b: &str) -> Option<&Exception> {
+        self.exceptions.iter().find(|exception| {
+            let [first, second] = [exception.run.a, exception.run.b]
+                .map(|index| self.ids.get(index).map_or("", |(_, id)| id.as_str()));
+            (first == a && second == b) || (first == b && second == a)
+        })
+    }
+
     /// Whether the step had anything to do, and so whether the build writes the section `corridor` at all: a build in which
     /// no two members are neighbours has neither a run nor a move, and the `report.json` it had before.
     #[must_use]
@@ -520,13 +537,16 @@ pub fn members(
         let min_radius_m = catalog
             .tightest_arc(stretch.family)
             .unwrap_or(f64::INFINITY);
-        roads.push(Member::road(
+        let mut member = Member::road(
             &stretch.id,
             stretch.points.clone(),
             [stretch.start, stretch.end],
             stretch.family.width_m(),
             min_radius_m,
-        ));
+        );
+        // a track, a service road or one no vehicle has to drive may be cut out where it lies in a railway's bed (spec 5.5)
+        member.droppable = naves_core::corridor::droppable_stretch(stretch);
+        roads.push(member);
     }
     for stretch in &rails.stretches {
         // an abandoned line asks for no room and a tunnel is under the ground: neither bends with the corridor
@@ -905,75 +925,127 @@ pub fn run(
         }
     }
     // what the step leaves behind, measured on the lines it made: a group that did not move keeps its runs here too
-    let after = conflicts(&group_members, &[], Some(&ground));
-    let refused = refused_runs(&refused_members, &group_members, &after);
-    if moved.is_empty() {
-        return (
-            built.clone(),
-            fitted,
-            CorridorReport {
-                before,
-                after,
-                ids: report_ids,
-                pass2,
-                reverted,
-                crossing_sites,
-                ..CorridorReport::default()
-            },
-            CorridorCarry {
-                rail_fit: Some(fit),
-                refused,
-                ..CorridorCarry::default()
-            },
-        );
-    }
+    let left = conflicts(&group_members, &[], Some(&ground));
+    // a road that was moved as far as it may and is still short is the limit's: the step knows that cause (plan Task 15)
+    at_limit(&mut refused_members, &group_members, &moved, &left);
     moved.sort_by(|a, b| a.id.cmp(&b.id));
     let mut graph = built.clone();
     let mut out_rails = fitted.clone();
-    move_stretches(&mut graph.stretches, &moved_lines, &nodes);
-    move_stretches(&mut out_rails.stretches, &moved_lines, &nodes);
-    // a stretch the step moved keeps the line it came in on as its line of OpenStreetMap (a crossing only the moved line makes is
-    // none, and the room the track keeps from a road is measured against that line): the moved line is never taken for it
-    for stretch in &out_rails.stretches {
-        if let Some(was) = rails.stretches.iter().find(|other| other.id == stretch.id)
-            && was.points != stretch.points
-        {
-            out_rails
-                .osm_lines
-                .entry(stretch.id.clone())
-                .or_insert_with(|| was.points.clone());
+    if !moved.is_empty() {
+        move_stretches(&mut graph.stretches, &moved_lines, &nodes);
+        move_stretches(&mut out_rails.stretches, &moved_lines, &nodes);
+        // a stretch the step moved keeps the line it came in on as its line of OpenStreetMap (a crossing only the moved line makes
+        // is none, and the room the track keeps from a road is measured against that line): the moved line is never taken for it
+        for stretch in &out_rails.stretches {
+            if let Some(was) = rails.stretches.iter().find(|other| other.id == stretch.id)
+                && was.points != stretch.points
+            {
+                out_rails
+                    .osm_lines
+                    .entry(stretch.id.clone())
+                    .or_insert_with(|| was.points.clone());
+            }
+        }
+        // a road and a railway that shared a node keep sharing it: each node is put on the crossing of its own two moved lines,
+        // looked for from the place it stood at (spec 5.4, plan Task 13). It happens before the posing below, so that the place a
+        // node stood at is the one the lines are still judged by; the ends the solve itself moved then go with it
+        // the nodes that had to keep their place are counted and told inside `reanchor_shared`, not here
+        let _kept = out_rails.reanchor_shared(&graph.stretches, &built.stretches);
+        for (point, node) in &mut out_rails.shared {
+            if let Some(at) = nodes.get(node) {
+                *point = *at;
+            }
         }
     }
-    // a road and a railway that shared a node keep sharing it: each node is put on the crossing of its own two moved lines,
-    // looked for from the place it stood at (spec 5.4, plan Task 13). It happens before the posing below, so that the place a
-    // node stood at is the one the lines are still judged by; the ends the solve itself moved then go with it
-    // the nodes that had to keep their place are counted and told inside `reanchor_shared`, not here
-    let _kept = out_rails.reanchor_shared(&graph.stretches, &built.stretches);
-    for (point, node) in &mut out_rails.shared {
-        if let Some(at) = nodes.get(node) {
-            *point = *at;
-        }
+    // a minor road that still lies in a railway's bed is cut out (spec 5.5, plan Task 15): the cap of each cut end reaches
+    // back towards the bed, so the cut is made that far out
+    let cap_len = |family: Family| {
+        catalog
+            .pieces(family)
+            .iter()
+            .find(|piece| piece.kind == PieceKind::EndCap)
+            .map_or(0.0, naves_core::catalog::RoadPiece::chord)
+    };
+    let (graph, dropped, kept) =
+        naves_core::corridor::drop_in_beds(&graph, &group_members, &left, &cap_len);
+    // the runs of a stretch that was cut out are none any more
+    let after: Vec<Run> = left
+        .into_iter()
+        .filter(|run| {
+            !dropped.iter().any(|cut| {
+                group_members
+                    .get(run.a)
+                    .is_some_and(|member| member.id == cut.id)
+                    || group_members
+                        .get(run.b)
+                        .is_some_and(|member| member.id == cut.id)
+            })
+        })
+        .collect();
+    // ruling R1: a crossing hold is the cause of a run only where the member it held stayed — a rail that the second pass
+    // moved and kept is no exception for the crossing it was held at
+    refused_members.retain(|(_, cause, id)| {
+        *cause != Cause::Crossing
+            || !moved
+                .iter()
+                .any(|entry| entry.id == *id && entry.furthest_m > MOVE_M)
+    });
+    let refused = refused_runs(&refused_members, &group_members, &after);
+    // a run whose cause the step knows is a `corridor_exception`; one it cannot explain stays a `road_rail_conflict`
+    let (exceptions, _unexplained) =
+        naves_core::corridor::exceptions(&group_members, &after, &kept, &refused);
+    let report = CorridorReport {
+        before,
+        after,
+        moved,
+        dropped,
+        ids: report_ids,
+        pass2,
+        reverted,
+        crossing_sites,
+        exceptions,
+    };
+    let carry = CorridorCarry {
+        rail_fit: Some(fit),
+        refused,
+        ..CorridorCarry::default()
+    };
+    if report.moved.is_empty() {
+        // nothing moved, so the rails are the ones the plain fit made
+        return (graph, fitted, report, carry);
     }
-    (
-        graph,
-        out_rails,
-        CorridorReport {
-            before,
-            after,
-            moved,
-            dropped: Vec::new(),
-            ids: report_ids,
-            pass2,
-            reverted,
-            crossing_sites,
-        },
-        CorridorCarry {
-            rail_fit: Some(fit),
-            refused,
-            ..CorridorCarry::default()
-        },
-    )
+    (graph, out_rails, report, carry)
 }
+
+/// Records [`Cause::AtLimit`] for every run of `left` whose free member was moved as far as its [`Member::max_move_m`]
+/// allows: the room it still lacks is the limit's (spec 5.5, plan Task 15).
+fn at_limit(
+    refused: &mut Vec<(usize, Cause, String)>,
+    members: &[Member],
+    moved: &[Moved],
+    left: &[Run],
+) {
+    for run in left {
+        for index in [run.a, run.b] {
+            let Some(member) = members.get(index) else {
+                continue;
+            };
+            if member.kind != Kind::Road || !member.free {
+                continue;
+            }
+            let at_limit = moved.iter().any(|entry| {
+                entry.id == member.id && entry.furthest_m >= member.max_move_m - AT_LIMIT_M
+            });
+            if at_limit {
+                refused.push((index, Cause::AtLimit, member.id.clone()));
+            }
+        }
+    }
+}
+
+/// How far short of its [`Member::max_move_m`] a member may have stopped, in metres, and still count as moved as far as
+/// it may.
+const AT_LIMIT_M: f64 = 0.05;
 
 /// How much a group of members still lacks after a pass, in square metres: the shortfall of every run of the pass times the
 /// length of the line it runs over (spec 5.3, the measure the second pass is judged by).
@@ -2823,6 +2895,7 @@ mod tests {
             earthwork: true,
             link: false,
             unclassified: false,
+            service: false,
             path: false,
         }
     }

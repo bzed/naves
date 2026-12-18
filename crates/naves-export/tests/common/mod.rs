@@ -630,6 +630,61 @@ pub fn kept_road_project(proj: &Path, both: bool) -> Project {
     p
 }
 
+/// A track (way 180) that runs 200 m of its line 6 m from the centre of a river 46 m wide (way 181): a channel that wide
+/// needs 29.8 m of room to a 6 m track's edge, and a road is moved 20 m at most, so the track can never be got out of the
+/// bed. The corridor step cuts it out of the bed (spec 5.5, plan Task 15). A second track (way 182) round it keeps the road
+/// network in one piece.
+pub fn bed_track_project(proj: &Path) -> Project {
+    let nodes: Vec<(i64, f64, f64)> = vec![
+        // the river, 46 m wide, along y = 300
+        (1700, 50.0, 300.0),
+        (1701, 950.0, 300.0),
+        // the track: down to 6 m from the river's centre, 200 m along it, and up again
+        (1710, 300.0, 400.0),
+        (1711, 300.0, 306.0),
+        (1712, 500.0, 306.0),
+        (1713, 500.0, 400.0),
+        // the way round: from its one end to its other, far from the river
+        (1720, 300.0, 500.0),
+        (1721, 500.0, 500.0),
+    ];
+    let ways: Vec<DrawnWay<'_>> = vec![
+        (
+            180,
+            vec![1710, 1711, 1712, 1713],
+            vec![("highway", "track"), ("tracktype", "grade1")],
+        ),
+        (
+            181,
+            vec![1700, 1701],
+            vec![("waterway", "river"), ("width", "46")],
+        ),
+        (
+            182,
+            vec![1710, 1720, 1721, 1713],
+            vec![("highway", "track"), ("tracktype", "grade2")],
+        ),
+    ];
+    write_project(proj, dem(), &by_place(&nodes), &[], &ways)
+}
+
+/// A straight single track from (200, 150) to (200, 750) and a 12 m road (way 191) 5 m from it, on ground that rises by a
+/// metre for each metre to the east: the road gives the track its room and is moved onto ground far above it, so the cut
+/// the move costs is large (spec 5.5, `corridor_earthwork_large`).
+pub fn sloped_corridor_project(proj: &Path) -> Project {
+    let nodes: Vec<(i64, f64, f64)> = vec![
+        (1800, 200.0, 150.0),
+        (1801, 200.0, 750.0),
+        (1810, 205.0, 150.0),
+        (1811, 205.0, 750.0),
+    ];
+    let ways: Vec<DrawnWay<'_>> = vec![
+        (190, vec![1800, 1801], vec![("railway", "rail")]),
+        (191, vec![1810, 1811], vec![("highway", "primary")]),
+    ];
+    write_project(proj, dem_sloped(0.0, 1.0), &by_place(&nodes), &[], &ways)
+}
+
 /// [`kept_road_project`] with a chain of roads that leads away from the end of the held road: way 104 goes on from its end
 /// (node 1011) to (600, 360), way 105 from there to (900, 360) and way 106 on to (900, 700). Way 104 starts beside the
 /// track, so it and the road that shares its far node (105) are in the track's neighbourhood; 106 is one road further. All of

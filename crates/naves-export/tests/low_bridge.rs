@@ -27,6 +27,7 @@ fn way_of(id: i64, nodes: &[i64], points: &[(f64, f64)], family: Family, bridge:
         way_id: id,
         source: Source::Osm,
         kind: FeatureKind::Road {
+            service: false,
             family,
             drivable: true,
             bridge,

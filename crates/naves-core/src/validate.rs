@@ -233,11 +233,20 @@ pub enum Rule {
     /// track where the line could not be moved away, R63): the piece is not made (warning). Once for each run of such pieces
     /// of a railway stretch and a road.
     RailPieceOnRoad,
+    /// A minor road was cut out beside a railway or a channel (the corridor step, spec 5.5): the stretch, where its run
+    /// begins and ends and how long it was (information).
+    CorridorRoadDropped,
+    /// The profile of a road stretch the corridor step moved lies more than
+    /// [`crate::corridor::EARTHWORK_REPORT_M`] from the original ground (warning): the cut or fill a move costs.
+    CorridorEarthworkLarge,
+    /// A run that still lacks its room whose cause the corridor step knows (spec 5.5): the two members, the place, the
+    /// length, the shortfall, the cause in words, the id of what holds it and what to do (warning).
+    CorridorException,
 }
 
 impl Rule {
     /// Every rule, in the order violations are sorted.
-    pub const ALL: [Rule; 72] = [
+    pub const ALL: [Rule; 75] = [
         Rule::RoadNotDrivable,
         Rule::RoadMissesTerrain,
         Rule::PathTooSteep,
@@ -310,6 +319,9 @@ impl Rule {
         Rule::RailSwitchPlain,
         Rule::RailPointLost,
         Rule::RailPieceOnRoad,
+        Rule::CorridorRoadDropped,
+        Rule::CorridorEarthworkLarge,
+        Rule::CorridorException,
     ];
 
     /// Whether only `naves build` reports the rule (it needs work that the roads views do not do), so that the
@@ -334,6 +346,9 @@ impl Rule {
                 | Rule::RailSwitchPlain
                 | Rule::RailPointLost
                 | Rule::RailPieceOnRoad
+                | Rule::CorridorRoadDropped
+                | Rule::CorridorEarthworkLarge
+                | Rule::CorridorException
         )
     }
 
@@ -413,6 +428,9 @@ impl Rule {
             Rule::RailSwitchPlain => "rail_switch_plain",
             Rule::RailPointLost => "rail_point_lost",
             Rule::RailPieceOnRoad => "rail_piece_on_road",
+            Rule::CorridorRoadDropped => "corridor_road_dropped",
+            Rule::CorridorEarthworkLarge => "corridor_earthwork_large",
+            Rule::CorridorException => "corridor_exception",
         }
     }
 }

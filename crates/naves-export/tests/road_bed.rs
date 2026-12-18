@@ -16,6 +16,7 @@ fn grass() -> SurfaceGrid {
 
 fn stretch(id: &str, a: (f64, f64), b: (f64, f64), bridge: bool, tunnel: bool) -> Stretch {
     Stretch {
+        service: false,
         id: id.to_string(),
         family: Family::Asf3,
         drivable: true,

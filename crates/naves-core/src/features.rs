@@ -125,6 +125,10 @@ pub enum FeatureKind {
         /// level crossing (see [`crate::rail::has_barriers`]).
         #[serde(default)]
         unclassified: bool,
+        /// Tagged `highway=service`: a service road, which the corridor step may cut out where it lies in a railway's bed
+        /// (see [`crate::corridor::droppable_stretch`]).
+        #[serde(default)]
+        service: bool,
     },
     /// A footpath, painted on the ground and never given road pieces.
     Path {
@@ -250,6 +254,7 @@ pub fn classify(tags: &BTreeMap<String, String>) -> Option<FeatureKind> {
             earthwork: get("naves:earthwork") != Some("no"),
             link: highway.ends_with("_link"),
             unclassified: highway == "unclassified",
+            service: highway == "service",
         })
     };
     match highway {

@@ -39,6 +39,7 @@ fn tags(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
 )]
 fn road(family: Family, drivable: bool) -> Option<FeatureKind> {
     Some(FeatureKind::Road {
+        service: false,
         family,
         drivable,
         bridge: false,
@@ -74,6 +75,7 @@ fn link(family: Family, drivable: bool) -> Option<FeatureKind> {
             earthwork,
             ..
         }) => Some(FeatureKind::Road {
+            service: false,
             family,
             drivable,
             bridge,
@@ -132,6 +134,7 @@ fn road_on(family: Family, drivable: bool, paving: Paving) -> Option<FeatureKind
             oneway,
             ..
         }) => Some(FeatureKind::Road {
+            service: false,
             family,
             drivable,
             bridge,
@@ -328,21 +331,33 @@ fn classification_table() {
         let mut got = classify(&tags(&pairs));
         // the table does not look at the direction (see `oneway_values_are_read`)
         let mut unclassified = false;
+        // `None` where the way is no road at all (a driveway is a street): only a road carries the flag
+        let mut service: Option<bool> = None;
         if let Some(FeatureKind::Road {
             oneway,
             unclassified: u,
+            service: s,
             ..
         }) = &mut got
         {
             *oneway = Oneway::No;
             // read only for the barriers of a level crossing: only `highway=unclassified` sets it
             unclassified = std::mem::take(u);
+            // read only for the corridor step, which may cut a service road out of a railway's bed
+            service = Some(std::mem::take(s));
         }
         assert_eq!(
             unclassified,
             pairs.contains(&("highway", "unclassified")),
             "{pairs:?}"
         );
+        if let Some(service) = service {
+            assert_eq!(
+                service,
+                pairs.contains(&("highway", "service")),
+                "{pairs:?}"
+            );
+        }
         assert_eq!(got, expected, "{pairs:?}");
     }
 }
@@ -358,16 +373,26 @@ fn a_road_keeps_its_surface_as_paving_and_the_family_does_not_change() {
         }
         classify(&tags(&pairs))
     };
+    // `highway=service` is a service road, which the flag says (spec 5.5): the cases below are about the paving
+    let service_road = |mut kind: Option<FeatureKind>| {
+        if let Some(FeatureKind::Road { service, .. }) = &mut kind {
+            *service = true;
+        }
+        kind
+    };
     assert_eq!(
         with("service", &[], Some("fine_gravel")),
-        road_on(City, true, Paving::Unpaved)
+        service_road(road_on(City, true, Paving::Unpaved))
     );
     assert_eq!(
         with("service", &[], Some("asphalt")),
-        road_on(City, true, Paving::Paved)
+        service_road(road_on(City, true, Paving::Paved))
     );
-    assert_eq!(with("service", &[], None), road(City, true));
-    assert_eq!(with("service", &[], Some("foo")), road(City, true));
+    assert_eq!(with("service", &[], None), service_road(road(City, true)));
+    assert_eq!(
+        with("service", &[], Some("foo")),
+        service_road(road(City, true))
+    );
     assert_eq!(
         with("tertiary", &[], Some("gravel")),
         road_on(Asf3, true, Paving::Unpaved)

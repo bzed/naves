@@ -21,6 +21,7 @@ fn road_way(id: i64, nodes: &[i64], family: Family, y: f64) -> Feature {
         way_id: id,
         source: Source::Osm,
         kind: FeatureKind::Road {
+            service: false,
             family,
             drivable: true,
             bridge: false,

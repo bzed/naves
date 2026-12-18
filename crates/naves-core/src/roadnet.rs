@@ -86,6 +86,9 @@ pub struct Stretch {
     /// of the attributes that cut a stretch: a tertiary road that goes on as an unclassified one is one stretch, and
     /// that stretch is not unclassified (a level crossing on it keeps its barriers, the higher class wins).
     pub unclassified: bool,
+    /// Tagged `highway=service` all along: a service road. A minor road, which the corridor step may cut out of a
+    /// railway's bed (see [`crate::corridor::droppable_stretch`]). Not one of the attributes that cut a stretch.
+    pub service: bool,
     /// An abandoned railway (a trackbed): a path on the old line. It keeps the rail's profile limits but ranks below
     /// every road and asks no more clearance than a road. Set by the build's rail stage.
     pub path: bool,
@@ -198,6 +201,8 @@ struct Attrs {
     plan: bool,
     earthwork: bool,
     link: bool,
+    /// Tagged `highway=service` (see [`Stretch::service`]).
+    service: bool,
     /// An abandoned railway (only its trackbed is made): not a road's attribute, cuts a railway from an active line.
     trackbed_only: bool,
     /// The number of tracks of a railway (1 for a road).
@@ -277,6 +282,7 @@ fn segments(features: &[Feature]) -> Vec<Seg> {
                 plan: false,
                 earthwork: true,
                 link: false,
+                service: false,
                 trackbed_only,
                 tracks,
             };
@@ -306,6 +312,7 @@ fn segments(features: &[Feature]) -> Vec<Seg> {
             earthwork,
             link,
             unclassified,
+            service,
         } = feature.kind
         else {
             continue;
@@ -321,6 +328,7 @@ fn segments(features: &[Feature]) -> Vec<Seg> {
             plan,
             earthwork,
             link,
+            service,
             trackbed_only: false,
             tracks: 1,
         };
@@ -1046,6 +1054,7 @@ fn assemble(seq: &VecDeque<(usize, bool)>, segs: &[Seg], ring: bool) -> Walked {
             plan: false,
             earthwork: true,
             link: false,
+            service: false,
             trackbed_only: false,
             tracks: 1,
         }),
@@ -1120,6 +1129,7 @@ fn canonical(mut w: Walked) -> Option<Stretch> {
         earthwork: w.attrs.earthwork,
         link: w.attrs.link,
         unclassified: w.unclassified,
+        service: w.attrs.service,
         path: false,
     })
 }
@@ -3498,6 +3508,7 @@ mod tests {
 
     fn stretch(points: Vec<(f64, f64)>, paved_m: f64) -> Stretch {
         Stretch {
+            service: false,
             id: "1:1-2".to_string(),
             family: Family::Asf3,
             drivable: true,
@@ -3537,6 +3548,7 @@ mod tests {
             way_id: id,
             source: crate::features::Source::Osm,
             kind: crate::features::FeatureKind::Road {
+                service: false,
                 family,
                 drivable: true,
                 bridge: false,

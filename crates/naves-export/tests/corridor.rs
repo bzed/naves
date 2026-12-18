@@ -14,11 +14,11 @@
 mod common;
 
 use common::{
-    KEPT_ROAD_GAP_M, SECOND_TRACK_X_M, Ways, capture_events, copy_dir, corridor_kept_project,
-    corridor_project, doc_of, far_road_project, golden_text, kept_road_project,
-    leaning_road_project, level_crossing_project, project, project_full, quiet, rail_chain_project,
-    setup, signal_project, stages, tree, two_kept_roads_project, two_reverted_groups_project,
-    two_tracks_project,
+    KEPT_ROAD_GAP_M, SECOND_TRACK_X_M, Ways, bed_track_project, capture_events, copy_dir,
+    corridor_kept_project, corridor_project, doc_of, far_road_project, golden_text,
+    kept_road_project, leaning_road_project, level_crossing_project, project, project_full, quiet,
+    rail_chain_project, setup, signal_project, sloped_corridor_project, stages, tree,
+    two_kept_roads_project, two_reverted_groups_project, two_tracks_project,
 };
 use naves_core::catalog::Family;
 use naves_core::corridor::Kind;
@@ -455,14 +455,32 @@ fn a_held_road_does_not_move_at_all() {
         report.moved
     );
     // the move of the track is one line's, capped at the most a line is moved: here that is not enough for the room, so
-    // what is left short is still short after the step, and it is reported with the road it lacks room to
+    // what is left short is still short after the step, and it is reported with the road it lacks room to — as an
+    // exception, because the step knows why (the road is kept, spec 5.5)
     assert!(
         !report.after.is_empty(),
         "the track made the room the held road does not: {:?}",
         report.moved
     );
+    let explained: Vec<&str> = out
+        .violations
+        .iter()
+        .filter(|v| v.rule == Rule::CorridorException)
+        .map(|v| v.message.as_str())
+        .collect();
     assert!(
-        out.violations
+        explained.iter().any(|message| message.contains("50:")),
+        "no exception names the held road: {explained:?}"
+    );
+    assert!(
+        explained
+            .iter()
+            .any(|message| message.contains("`naves:keep=yes`")),
+        "the exception does not say what to do about a kept way: {explained:?}"
+    );
+    // and the run of that road is no conflict any more: the step knows why it is short
+    assert!(
+        !out.violations
             .iter()
             .any(|v| v.rule == Rule::RoadRailConflict && v.message.contains("50:")),
         "{:?}",
@@ -706,28 +724,37 @@ fn a_kept_road_on_the_track_moves_the_rail_or_is_reported() {
         report.moved
     );
     // with a held road on each side of the track instead there is no room to move into: what the track lacks is reported with
-    // both ids, and the cause the step can name is the hold
+    // both ids, and the cause the step can name is the hold — a `corridor_exception`, not a `road_rail_conflict` (spec 5.5)
     let (_dir2, env2, proj2) = setup();
     let p2 = kept_road_project(&proj2, true);
     let both = generate_with(&proj2, &p2, &env2.tools(), on(), &quiet).unwrap();
-    let conflicts: Vec<&str> = both
+    let explained: Vec<&str> = both
         .violations
         .iter()
-        .filter(|v| v.rule == Rule::RoadRailConflict)
+        .filter(|v| v.rule == Rule::CorridorException)
         .map(|v| v.message.as_str())
         .collect();
-    assert!(!conflicts.is_empty(), "{:?}", both.violations);
+    assert!(!explained.is_empty(), "{:?}", both.violations);
     for id in ["101:", "102:"] {
         assert!(
-            conflicts
+            explained
                 .iter()
                 .any(|message| message.starts_with("railway stretch 100:") && message.contains(id)),
-            "no conflict names {id}: {conflicts:?}"
+            "no exception names {id}: {explained:?}"
         );
     }
     assert!(
-        conflicts.iter().all(|message| message.contains("held")),
-        "{conflicts:?}"
+        explained
+            .iter()
+            .all(|message| message.contains("kept as it is drawn")),
+        "{explained:?}"
+    );
+    // and no run of the step is a conflict any more: the step knows why each of them is short
+    assert_eq!(
+        count(&both, Rule::RoadRailConflict),
+        0,
+        "{:?}",
+        both.violations
     );
 }
 
@@ -1122,4 +1149,125 @@ fn a_group_whose_crossing_is_not_mended_by_the_rounds_is_given_back_in_the_first
         report.pass2
     );
     assert!(report.crossing_sites.iter().all(|site| !site.held));
+}
+
+#[test]
+fn the_dropped_road_is_a_finding_and_in_the_report() {
+    // a track that lies in the bed of a river 46 m wide: it can never be got out of it (a road is moved 20 m at most and
+    // the channel needs 29.8 m of room to a 6 m track), so the corridor step cuts it out (spec 5.5)
+    let (_dir, env, proj) = setup();
+    let p = bed_track_project(&proj);
+    let out = generate_with(&proj, &p, &env.tools(), on(), &quiet).unwrap();
+    let report = out.corridor.as_ref().expect("a corridor report");
+    let cut = report
+        .dropped
+        .first()
+        .unwrap_or_else(|| panic!("nothing was dropped: {:?}", report.after));
+    assert!(cut.id.starts_with("180:"), "{cut:?}");
+    assert_eq!(cut.beside, "181#0", "{cut:?}");
+    // the whole of the moved line that is still in the 46 m channel: the 200 m along it and the legs that lead into it
+    assert!(
+        (150.0..=400.0).contains(&cut.length_m),
+        "the run that was cut out is {} m long",
+        cut.length_m
+    );
+    assert!(cut.from > 0.0 && cut.to > cut.from, "{cut:?}");
+    // the two parts of the stretch each end in an end cap, and the caps keep the room from the channel: the cut ends are
+    // dead ends of the graph
+    let caps: Vec<&PlacedObject> = out
+        .objects
+        .iter()
+        .filter(|object| {
+            object
+                .id
+                .as_ref()
+                // the caps at the stored end and at the stored start of a stretch
+                .is_some_and(|id| id.feature.starts_with("180:") && id.slot >= u32::MAX - 1)
+        })
+        .collect();
+    assert_eq!(caps.len(), 2, "the two cut ends get a cap each");
+    let river = naves_core::railclear::distance_to;
+    assert!(
+        caps.iter().all(
+            |cap| river((cap.x, cap.y), &[(50.0, 300.0), (950.0, 300.0)])
+                .is_some_and(|d| d > CLEAR_M)
+        ),
+        "a cap stands in the channel: {caps:?}"
+    );
+    // the finding names the stretch, the bed and what is left of it
+    let found: Vec<&str> = out
+        .violations
+        .iter()
+        .filter(|v| v.rule == Rule::CorridorRoadDropped)
+        .map(|v| v.message.as_str())
+        .collect();
+    assert_eq!(found.len(), 1, "{:?}", out.violations);
+    for part in ["180:", "181#0"] {
+        assert!(found[0].contains(part), "no {part:?} in {}", found[0]);
+    }
+    // the run of that road is no exception and no conflict: it is gone
+    assert!(
+        !out.violations.iter().any(|v| {
+            matches!(v.rule, Rule::CorridorException | Rule::RoadRailConflict)
+                && v.message.contains("180:")
+        }),
+        "{:?}",
+        out.violations
+    );
+    // and it is in the report's corridor section
+    build_with(&proj, &env.tools(), on(), &quiet).unwrap();
+    let text = std::fs::read_to_string(proj.join("build/report.json")).unwrap();
+    let report: serde_json::Value = serde_json::from_str(&text).unwrap();
+    let dropped = report
+        .get("corridor")
+        .and_then(|corridor| corridor.get("dropped"))
+        .and_then(|dropped| dropped.as_array())
+        .unwrap_or_else(|| panic!("no dropped list in the corridor section of {text}"));
+    assert_eq!(dropped.len(), 1, "{dropped:?}");
+    assert!(
+        dropped[0]
+            .get("id")
+            .and_then(|id| id.as_str())
+            .is_some_and(|id| id.starts_with("180:")),
+        "{dropped:?}"
+    );
+    assert_eq!(
+        dropped[0].get("from_m").and_then(serde_json::Value::as_f64),
+        Some(cut.from)
+    );
+    assert_eq!(
+        dropped[0]
+            .get("length_m")
+            .and_then(serde_json::Value::as_f64),
+        Some(cut.length_m)
+    );
+}
+
+#[test]
+fn a_moved_road_with_a_deep_cut_is_reported() {
+    // a road 5 m from the track on ground that rises by a metre for each metre to the east: it gives the track its room
+    // and is moved up the slope, where the ground stands metres above the profile it can take (spec 5.5)
+    let (_dir, env, proj) = setup();
+    let p = sloped_corridor_project(&proj);
+    let out = generate_with(&proj, &p, &env.tools(), on(), &quiet).unwrap();
+    let report = out.corridor.as_ref().expect("a corridor report");
+    assert!(
+        report
+            .moved
+            .iter()
+            .any(|moved| moved.kind == Kind::Road && moved.id.starts_with("191:")),
+        "the road did not move: {:?}",
+        report.moved
+    );
+    let found: Vec<&str> = out
+        .violations
+        .iter()
+        .filter(|v| v.rule == Rule::CorridorEarthworkLarge)
+        .map(|v| v.message.as_str())
+        .collect();
+    assert!(!found.is_empty(), "{:?}", out.violations);
+    assert!(
+        found.iter().any(|message| message.contains("191:")),
+        "{found:?}"
+    );
 }

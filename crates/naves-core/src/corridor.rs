@@ -20,6 +20,7 @@
 //! so that the numbers of the rail work stay comparable.
 
 mod bank;
+mod drop;
 mod measure;
 mod solve;
 
@@ -30,6 +31,7 @@ pub use bank::{
     BANK_TIE_CONFLICT, BankExcess, BankTie, TIE_SNAP_M, TIE_STEP_M, TieEnd, bank_ties, road_sided,
     slope_strips, snap_to, tie_conflict_message,
 };
+pub use drop::{drop_in_beds, droppable_stretch};
 pub use measure::{END_CONTACT_M, Ground, Run, conflicts, crossings, neighbours};
 pub use solve::{CorridorError, Params, ROOM_SLACK_M, Solution, TAPER_M, solve};
 
@@ -180,6 +182,263 @@ pub struct Dropped {
 /// 200 m across (spec 4.3 keeps the figures of a channel at game size and unscaled, so a wider one is no channel the map
 /// builds). The class's own bed stays instead.
 pub const MAX_BED_M: f64 = 200.0;
+
+/// A droppable stretch that the corridor step did **not** cut out of a railway's bed or a channel although it lies in it
+/// (spec 5.5): cutting it out would have split the road network, or it is the only access there. The run it lies on is
+/// reported as a `corridor_exception` with [`KeptInBed::why`] as its cause ([`exceptions`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct KeptInBed {
+    /// The id of the stretch that stays.
+    pub id: String,
+    /// The id of the member whose bed it lies in: the railway's stretch or the channel's reach.
+    pub beside: String,
+    /// Where the run it lies on is worst, in map metres.
+    pub at: Pt,
+    /// Why it stays instead of being cut out.
+    pub why: Cause,
+}
+
+/// A run of the step that still lacks its room and whose cause the step knows (spec 5.5): a `corridor_exception`.
+///
+/// A run with a cause is **not** also a `road_rail_conflict`; a run whose cause the step cannot name stays one, and that is
+/// a defect ([`exceptions`] returns those apart).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Exception {
+    /// The run that lacks room, as [`conflicts`] found it on the lines the step made.
+    pub run: Run,
+    /// Why the room was not made.
+    pub cause: Cause,
+    /// The id of what holds it: a way, a lot, a station, the other line of a squeeze, the map's edge.
+    pub held_by: String,
+}
+
+impl Exception {
+    /// The cause in words, for the message of a finding.
+    #[must_use]
+    pub fn cause_in_words(&self) -> &'static str {
+        match self.cause {
+            Cause::Bridge => "a bridge is built there",
+            Cause::Tunnel => "a tunnel is built there",
+            Cause::Crossing => "a level crossing is held there",
+            Cause::KeptByTag => "the line is kept as it is drawn",
+            Cause::Lot => "a lot's shape holds it",
+            Cause::Roundabout => "a roundabout or a turning loop holds it",
+            Cause::MapEdge => "it leaves the map there",
+            Cause::BetweenTwo => "it lies between two lines with no room on either side",
+            Cause::AtLimit => "it has been moved as far as its limit allows",
+            Cause::WouldSplitNetwork => "cutting it out would split the road network",
+            Cause::OnlyAccess => "it is the only access there",
+            Cause::RailFitBreaks => "the railway's fit cannot follow the line it would be moved to",
+            Cause::Platform => "a platform of a station needs the room",
+        }
+    }
+
+    /// What the reader can do about it, for the message of a finding.
+    #[must_use]
+    pub fn what_to_do(&self) -> String {
+        match self.cause {
+            Cause::KeptByTag => "to let the step move it, clear `naves:keep=yes` for that way in the editor or in the \
+                                 project's `edits/ways.toml` (it is no OpenStreetMap tag), or move the road in the editor"
+                .to_owned(),
+            Cause::WouldSplitNetwork | Cause::OnlyAccess => {
+                "cutting it out would split the road network: move the road in the editor, or give it a second access \
+                 first"
+                    .to_owned()
+            }
+            _ => format!(
+                "move the road in the editor, or take away what holds it ({})",
+                self.held_by
+            ),
+        }
+    }
+
+    /// The message of the `corridor_exception` finding: both members, the place, the length, the shortfall, the cause in
+    /// words, the id of what holds it and what to do about it (spec 5.5).
+    ///
+    /// `ids` names the members the run's indices point at, in their order: the kind and the id of each.
+    #[must_use]
+    pub fn message(&self, ids: &[(Kind, String)]) -> String {
+        let name = |index: usize| -> String {
+            ids.get(index).map_or_else(String::new, |(kind, id)| {
+                format!("{} {id}", kind_word(*kind))
+            })
+        };
+        format!(
+            "{} and {} are {:.1} m short of their room over {:.0} m at ({:.1}, {:.1}), and {}: what holds it is {}. {}",
+            name(self.run.a),
+            name(self.run.b),
+            self.run.short_m,
+            self.run.length_m,
+            self.run.at.0,
+            self.run.at.1,
+            self.cause_in_words(),
+            self.held_by,
+            self.what_to_do()
+        )
+    }
+}
+
+/// What a kind is called in a message: a road, a railway stretch or a channel.
+fn kind_word(kind: Kind) -> &'static str {
+    match kind {
+        Kind::Road => "road",
+        Kind::Rail => "railway stretch",
+        Kind::Water => "channel",
+    }
+}
+
+/// The runs of `left` that still lack room, each with the cause the step can name, and the ones it cannot (spec 5.5).
+///
+/// The causes come from what the step knows: `kept` (a droppable line that stays because cutting it out would split the
+/// network, or because it is the only access), `refused` (a move the step did not use: the index of the run in `left`,
+/// its cause and the id of what it would have moved — a railway fit that breaks the track, a platform, a crossing whose
+/// members the step held), and the [`Hold`]s of the two members themselves, at the place of the run.
+///
+/// A member that is short of two others, one on each side of it, is [`Cause::BetweenTwo`]: it has no room to move into
+/// either way, and `held_by` is the id of the member on the other side, so that the message names all three.
+///
+/// A `Cause::Crossing` refusal is the cause of its run only where the member of it was held and stayed: the stage that ran
+/// the step drops the refusals of members it moved and kept afterwards (ruling R1), because a rail that pass 2 moved is no
+/// exception for the crossing it was held at.
+///
+/// A run for which none of this holds is no exception: it is a defect the step cannot explain, and it stays a
+/// `road_rail_conflict`. A run whose only reason is a tie the height solve gave up carries no cause here (ruling R5).
+#[must_use]
+pub fn exceptions(
+    members: &[Member],
+    left: &[Run],
+    kept: &[KeptInBed],
+    refused: &[(usize, Cause, String)],
+) -> (Vec<Exception>, Vec<Run>) {
+    let mut found: Vec<Exception> = Vec::new();
+    let mut unexplained: Vec<Run> = Vec::new();
+    for (index, run) in left.iter().enumerate() {
+        let (Some(a), Some(b)) = (members.get(run.a), members.get(run.b)) else {
+            unexplained.push(run.clone());
+            continue;
+        };
+        // the hold of a member at the place of the run, the least of them where it has several
+        let holding = |member: &Member| -> Option<(Cause, String)> {
+            let at = crate::rail::along_line(&member.line, run.at);
+            member
+                .holds
+                .iter()
+                .filter(|hold| hold.from_m <= at && at <= hold.to_m)
+                .map(|hold| (hold.cause, hold.by.clone()))
+                .min()
+        };
+        let mut causes: Vec<(Cause, String)> = Vec::new();
+        // what only the stage that ran the step knows: the stage has already dropped the refusals of members that moved
+        // and were kept (ruling R1)
+        for (_, cause, by) in refused.iter().filter(|(at, ..)| *at == index) {
+            causes.push((*cause, by.clone()));
+        }
+        // a droppable line that stays in the bed of the other
+        for keep in kept {
+            if keep.id == a.id || keep.id == b.id {
+                causes.push((keep.why, keep.beside.clone()));
+            }
+        }
+        if let Some(hold) = holding(a).or_else(|| holding(b)) {
+            causes.push(hold);
+        }
+        // squeezed between two members, one on each side
+        if let Some(other) = squeezed(members, left, run) {
+            causes.push((Cause::BetweenTwo, other));
+        }
+        causes.sort_by(|x, y| x.0.cmp(&y.0).then(x.1.cmp(&y.1)));
+        match causes.into_iter().next() {
+            Some((cause, held_by)) => found.push(Exception {
+                run: run.clone(),
+                cause,
+                held_by,
+            }),
+            None => unexplained.push(run.clone()),
+        }
+    }
+    found.sort_by(|x, y| {
+        x.run
+            .a
+            .cmp(&y.run.a)
+            .then(x.run.b.cmp(&y.run.b))
+            .then(x.run.at.0.total_cmp(&y.run.at.0))
+            .then(x.run.at.1.total_cmp(&y.run.at.1))
+    });
+    (found, unexplained)
+}
+
+/// The id of the member on the other side of a member that is short of two others, one on each side of it: the road
+/// between a railway and a river has no room to move into either way.
+///
+/// Both runs must be the same member's, and the two lines it lacks room to must lie on opposite sides of it (see
+/// [`facing_side`]): two roads beside one track are no squeeze.
+fn squeezed(members: &[Member], left: &[Run], run: &Run) -> Option<String> {
+    for other in left {
+        if other.a == run.a && other.b == run.b {
+            continue;
+        }
+        // the member the two runs share, the line the run is short of, and the one the other run is short of
+        let shared = [(run.a, run.b), (run.b, run.a)]
+            .into_iter()
+            .find_map(|(mine, partner)| {
+                let there = if other.a == mine {
+                    Some(other.b)
+                } else if other.b == mine {
+                    Some(other.a)
+                } else {
+                    None
+                };
+                there.filter(|&q| q != partner).map(|q| (mine, partner, q))
+            });
+        let Some((mine, partner, theirs)) = shared else {
+            continue;
+        };
+        let (Some(shared), Some(near), Some(far)) =
+            (members.get(mine), members.get(partner), members.get(theirs))
+        else {
+            continue;
+        };
+        let (Some(side), Some(other_side)) = (
+            facing_side(&shared.line, &near.line, run.at),
+            facing_side(&shared.line, &far.line, run.at),
+        ) else {
+            continue;
+        };
+        if side != other_side {
+            return Some(far.id.clone());
+        }
+    }
+    None
+}
+
+/// Which side of `line` the line `other` lies on, at the place of `line` nearest `at`, seen from `line`'s own start: the
+/// side the corridor measures a pair on. `None` where `other` lies on the line itself, or where a line has no direction.
+fn facing_side(line: &[Pt], other: &[Pt], at: Pt) -> Option<Side> {
+    if line.len() < 2 || other.len() < 2 {
+        return None;
+    }
+    let along = crate::rail::along_line(line, at);
+    let origin = crate::rail::point_along(line, along);
+    let toward = crate::rail::point_along(other, crate::rail::along_line(other, at));
+    let heading = crate::rail::line_heading_at(line, at);
+    let dir = (heading.sin(), heading.cos());
+    // the sign of `dir x (toward - origin)`: positive for the left-hand side
+    let cross = dir.0 * (toward.1 - origin.1) - dir.1 * (toward.0 - origin.0);
+    if cross > SQUEEZE_M {
+        Some(Side::Left)
+    } else if cross < -SQUEEZE_M {
+        Some(Side::Right)
+    } else {
+        None
+    }
+}
+
+/// How far off the line of a member another must lie to be on a side of it, in metres.
+const SQUEEZE_M: f64 = 0.01;
+
+/// How far a road stretch the corridor step moved may lie from the original ground before the build says so, in metres
+/// (spec 5.5, `corridor_earthwork_large`): a cut or fill above it is where a move was the wrong answer.
+pub const EARTHWORK_REPORT_M: f64 = 6.0;
 
 /// The flat strip a road keeps beside its carriageway, in metres (spec 4.1): its verge.
 pub const ROAD_MARGIN_M: f64 = 1.5;

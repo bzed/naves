@@ -13,6 +13,17 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- **A minor road that lies in a railway's bed is cut out, and every run that is still short says why** (the corridor
+  step's findings, spec 5.5): a track of mud or gravel, a `highway=service` road or one no vehicle has to drive (never one
+  whose surface OpenStreetMap tags as asphalt) that still lies with its surface in the bed of a railway or in a channel
+  over 30 m or more is cut out of the graph instead of being reported — each of the two parts ends as a dead end whose
+  end cap keeps the 6 m clearance — unless that would split the road network or it is held there (a bridge, a lot,
+  `naves:keep=yes`). A run that still lacks its room and whose cause the step knows is a `corridor_exception` naming both
+  lines, the place, the length, the shortfall, the cause in words, the id of what holds it and what to do about it (clear
+  `naves:keep=yes` in the editor or in the project's `edits/ways.toml`, or move the road); a run it cannot explain stays a
+  `road_rail_conflict`, which is a defect. `corridor_road_dropped` tells what was cut out and `corridor_earthwork_large`
+  a moved road whose cut or fill is over 6 m. A road may now also be dropped when it is not drivable; `Stretch` and
+  `FeatureKind::Road` carry the new `service` flag (tagged `highway=service`).
 - **Roads give way to a railway beside them** (the corridor step, `CORRIDOR_ENABLED`): where OpenStreetMap draws a road
   within the 6 m a track keeps to a road's edge, the road is moved sideways until the room is there — at most 20 m, with
   the road's fit, the junction pieces, the overlay ends and the junction angles worked out again on the moved lines — and
