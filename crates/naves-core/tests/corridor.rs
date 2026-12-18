@@ -645,6 +645,7 @@ fn line_of_points() -> impl Strategy<Value = Vec<(f64, f64)>> {
 
 use naves_core::corridor::{
     Cause, CorridorError, Hold, Params, ROOM_SLACK_M, Solution, obstacles_near, solve,
+    water_intrusions,
 };
 
 /// A straight track along x, 400 m.
@@ -3996,36 +3997,45 @@ fn road_between_a_stream_and_a_lake() -> (Vec<Member>, Obstacle) {
 }
 
 #[test]
-fn a_road_the_corridor_moves_for_a_stream_stays_out_of_a_water_area() {
+fn a_road_the_corridor_moves_into_a_water_area_is_named() {
     let (members, lake) = road_between_a_stream_and_a_lake();
-    // without the area the road goes where the stream sends it: into the lake
-    let free = solve(&members, &[], None, Params::FIRST).unwrap();
+    // the stream sends the road into the lake...
+    let solved = solve(&members, &[], None, Params::FIRST).unwrap();
     assert!(
-        free.lines[1].iter().any(|p| p.1 > 7.0),
+        solved.lines[1].iter().any(|p| p.1 > 7.0),
         "the road has no reason to enter the lake: {:?}",
-        free.lines[1]
-    );
-    // with it, no sample of the road is in the water
-    let near = obstacles_near(&members, std::slice::from_ref(&lake), 40.0);
-    assert_eq!(near.len(), 1);
-    let solved = solve(&members, &near, None, Params::FIRST).unwrap();
-    assert!(
-        solved.lines[1].iter().all(|p| p.1 < 7.0),
-        "{:?}",
         solved.lines[1]
+    );
+    // ...and it is the road that is named, not the stream
+    let areas = obstacles_near(&members, std::slice::from_ref(&lake), 40.0);
+    assert_eq!(areas.len(), 1);
+    assert_eq!(water_intrusions(&members, &solved.lines, &areas), vec![1]);
+    // a road that stays out of it is no intrusion
+    let held = [
+        members[0].clone(),
+        Member {
+            free: false,
+            ..members[1].clone()
+        },
+    ];
+    let kept = solve(&held, &[], None, Params::FIRST).unwrap();
+    assert_eq!(
+        water_intrusions(&held, &kept.lines, &areas),
+        Vec::<usize>::new()
     );
 }
 
 #[test]
-fn a_water_area_a_road_fords_is_not_kept_clear_of() {
+fn a_water_area_a_road_fords_is_no_intrusion() {
     let (members, lake) = road_between_a_stream_and_a_lake();
-    // the road is drawn into the lake: it is the drawing's ford, and the step does not ask it to leave the water
+    // the road is drawn into the lake: it is the drawing's ford, and moving within the water is no move into it
     let forded = vec![
         members[0].clone(),
         Member::road("road", across(0.0, 300.0, 12.0), NONE, 6.0, 12.0),
     ];
+    let moved = vec![across(0.0, 300.0, -1.0), across(0.0, 300.0, 15.0)];
     assert_eq!(
-        obstacles_near(&forded, std::slice::from_ref(&lake), 40.0).len(),
+        water_intrusions(&forded, &moved, std::slice::from_ref(&lake)).len(),
         0
     );
     // a lake further than the reach is no obstacle of the group

@@ -29,7 +29,7 @@ use naves_core::catalog::{Family, PieceCatalog};
 use naves_core::corridor::{
     Cause, Channel, CorridorError, Dropped, END_CONTACT_M, Exception, Extra, Ground, Hold, Kind,
     Member, Obstacle, Params, Pt, Run, RunClass, Side, Solution, TAPER_M, WaterClass,
-    classify_runs, conflicts, crossings, obstacles_near, solve,
+    classify_runs, conflicts, crossings, obstacles_near, solve, water_intrusions,
 };
 use naves_core::features::{WaterKind, WaterLine};
 use naves_core::heightmap::Heightmap;
@@ -53,6 +53,40 @@ use crate::generate::{BROKEN_HOPS_MAX, broken_by_pushes};
 /// the widest room it asks of the bank.
 const WATER_REACH_M: f64 = 40.0;
 
+/// How many times a group is solved again after its solve put a line in a water area.
+const DRY_ROUNDS: usize = 4;
+
+/// [`solve`] for a group, with the water areas `areas` kept as they are: a member the solve moved into one stays where it is
+/// drawn and the group is solved again, until none does (plan Task 16, part B3a). The water never moves, so a member that
+/// cannot give way without going into it does not; what it then lacks is reported as it is for any member that is held.
+fn solve_dry(
+    members: &[Member],
+    areas: &[Obstacle],
+    ground: Option<&Ground<'_>>,
+    params: Params,
+) -> Result<Solution, CorridorError> {
+    let mut held: Vec<Member> = members.to_vec();
+    let mut solution = solve(&held, &[], ground, params)?;
+    for _ in 0..DRY_ROUNDS {
+        // a member that is held already and still stands in the water is not the move's (its end follows a node): no use in
+        // holding it again
+        let wet: Vec<usize> = water_intrusions(&held, &solution.lines, areas)
+            .into_iter()
+            .filter(|&i| held.get(i).is_some_and(|member| member.free))
+            .collect();
+        if wet.is_empty() {
+            break;
+        }
+        for &i in &wet {
+            if let Some(member) = held.get_mut(i) {
+                member.free = false;
+            }
+        }
+        solution = solve(&held, &[], ground, params)?;
+    }
+    Ok(solution)
+}
+
 /// What the corridor step needs of the build that the graph does not carry (spec 5.2): the lots, whose streets stay where they
 /// are drawn, and the map's edge, where an end may not move.
 pub struct Holds<'a> {
@@ -65,8 +99,8 @@ pub struct Holds<'a> {
     /// Whether a waterway may be moved at all: it is `false` until the water stage exists (spec 8), and then a water member
     /// is measured but never moved.
     pub water_free: bool,
-    /// The water drawn as an area (lakes, ponds, rivers): the outlines the roads and railways keep clear of, which never move
-    /// (spec 4.3). A group is given those it does not stand in already ([`naves_core::corridor::obstacles_near`]).
+    /// The water drawn as an area (lakes, ponds, rivers): the outlines that never move (spec 4.3). A member the solve of its
+    /// group moves into one it did not stand in stays where it is drawn (`solve_dry`).
     pub areas: &'a [Obstacle],
 }
 
@@ -894,7 +928,7 @@ pub fn run(
                 .iter()
                 .filter_map(|&i| group_members.get(i).cloned())
                 .collect();
-            solve(&lines, water, Some(&ground), Params::FIRST)
+            solve_dry(&lines, water, Some(&ground), Params::FIRST)
         })
         .collect();
     // the moved line of every member, by id, and what moved it so that a report can say so
@@ -937,7 +971,7 @@ pub fn run(
             let water = group_water.get(k).map_or(&[][..], Vec::as_slice);
             let mut resolve = |lines: &[Member]| {
                 // a program that cannot be posed is no solve: the group is given back (told by the caller)
-                solve(lines, water, Some(&ground), Params::FIRST).ok()
+                solve_dry(lines, water, Some(&ground), Params::FIRST).ok()
             };
             match hold_for_crossings(
                 &current,
@@ -2067,7 +2101,7 @@ fn second_pass(
                     member
                 })
                 .collect();
-            let Ok(solution) = solve(&held, water, Some(ground), params) else {
+            let Ok(solution) = solve_dry(&held, water, Some(ground), params) else {
                 return Attempt::Failed;
             };
             unknowns = solution.unknowns;

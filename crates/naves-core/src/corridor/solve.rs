@@ -491,11 +491,33 @@ fn direction_at(points: &[Pt], k: usize) -> Pt {
     }
 }
 
-/// The left unit normal of the direction of `points` at sample `k`.
+/// The left unit normal of `points` at sample `k`: that of the direction the line takes at it, and at a corner the bisector
+/// of the normals of the leg in and the leg out. An offset that follows one leg's normal only slides the corner along the
+/// other leg, and a corner offset further than that leg allows doubles the line back on itself.
 fn left_normal(points: &[Pt], k: usize) -> Pt {
-    let dir = direction_at(points, k);
-    (-dir.1, dir.0)
+    let out = direction_at(points, k);
+    let leg_in = k
+        .checked_sub(1)
+        .and_then(|j| points.get(j))
+        .zip(points.get(k))
+        .map(|(a, b)| unit_of((b.0 - a.0, b.1 - a.1)))
+        .filter(|d| d.0 != 0.0 || d.1 != 0.0);
+    if let Some(leg_in) = leg_in
+        && (out.0 != 0.0 || out.1 != 0.0)
+    {
+        let sum = (leg_in.0 + out.0, leg_in.1 + out.1);
+        // a hairpin turns the legs against each other: the bisector has no length, and the line keeps its way out
+        if sum.0.hypot(sum.1) > MIN_BISECTOR {
+            let dir = unit_of(sum);
+            return (-dir.1, dir.0);
+        }
+    }
+    (-out.1, out.0)
 }
+
+/// How long the sum of two unit directions must be for their bisector to be a direction: a turn of 170 degrees or more has
+/// none worth the name.
+const MIN_BISECTOR: f64 = 0.17;
 
 /// `v` as a unit vector, `(0, 0)` where it has no length.
 fn unit_of(v: Pt) -> Pt {
@@ -1807,7 +1829,7 @@ fn corner_rows(problem: &mut Problem, members: &[Member], moves: &Moves<'_>, par
                 continue;
             };
             for (j, &along) in walk.along_m.iter().enumerate() {
-                let allowed = CORNER_RAMP * (along - here_along).abs() / half_tan;
+                let allowed = CORNER_RAMP * ((along - here_along).abs() + super::STEP_M) / half_tan;
                 if allowed >= reach {
                     continue;
                 }
