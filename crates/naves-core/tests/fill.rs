@@ -1,7 +1,15 @@
 // SPDX-FileCopyrightText: 2026 Bernd Zeimetz <bernd@bzed.de>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! The seeded random stream of the vegetation fills.
+//! The seeded random stream and the fills of the vegetation.
+
+#![expect(
+    clippy::cast_precision_loss,
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::too_many_arguments,
+    reason = "test helper code; grids and counts are small"
+)]
 
 use naves_core::fill::{hash_of, rng_for};
 use rand_core::Rng;
@@ -43,4 +51,482 @@ fn hash_of_depends_on_every_input() {
     assert_ne!(h, hash_of(2, &["x"], (0, 0), 0));
     assert_ne!(h, hash_of(1, &["y"], (0, 0), 0));
     assert_ne!(h, hash_of(1, &["x"], (1, 0), 0));
+}
+
+// ---- the fill ----
+
+use std::collections::BTreeMap;
+use std::str::FromStr;
+
+use naves_core::fill::{
+    FillArea, FillContext, FillLine, FillMode, FillPoint, FillPreset, Form, TILE_M, fill, weighted,
+};
+use naves_core::heightmap::Heightmap;
+use naves_core::objects::{GeneratedObject, ObjectId};
+
+fn flat(size_m: f64) -> Heightmap {
+    ramp_map(size_m, 0.0)
+}
+
+/// A ground rising towards the east with the given slope in degrees.
+fn ramp_map(size_m: f64, slope_deg: f64) -> Heightmap {
+    let cell = 16.0_f32;
+    let n = (size_m / f64::from(cell)).ceil() as u32 + 1;
+    let rise = slope_deg.to_radians().tan() as f32;
+    let h = (0..n * n).map(|i| (i % n) as f32 * cell * rise).collect();
+    Heightmap {
+        size: n,
+        cell_m: cell,
+        h,
+    }
+}
+
+fn preset(spacing: f64, density: f64) -> FillPreset {
+    FillPreset {
+        id: "forest".into(),
+        form: Form::Tree,
+        models: vec![("a.p3d".into(), 1.0), ("b.p3d".into(), 1.0)],
+        spacing_m: spacing,
+        density_per_ha: density,
+        max_slope_deg: 45.0,
+        half_density_from_deg: 35.0,
+        scale: (0.9, 1.1),
+        tilt_deg: 0.0,
+    }
+}
+
+fn presets(p: FillPreset) -> BTreeMap<String, FillPreset> {
+    BTreeMap::from([("forest".to_string(), p)])
+}
+
+fn square(id: &str, x0: f64, y0: f64, x1: f64, y1: f64, factor: f64, mode: FillMode) -> FillArea {
+    FillArea {
+        id: id.into(),
+        rings: vec![vec![(x0, y0), (x1, y0), (x1, y1), (x0, y1)]],
+        preset: "forest".into(),
+        density_factor: factor,
+        mode,
+    }
+}
+
+struct Setup {
+    hm: Heightmap,
+    presets: BTreeMap<String, FillPreset>,
+}
+
+impl Setup {
+    fn new(map: f64, p: FillPreset) -> Self {
+        Setup {
+            hm: flat(map),
+            presets: presets(p),
+        }
+    }
+
+    fn run(
+        &self,
+        map: f64,
+        blocked: &(dyn Fn((f64, f64), Form) -> bool + Sync),
+        share: &(dyn Fn(&str, (f64, f64)) -> f64 + Sync),
+        areas: &[FillArea],
+        lines: &[FillLine],
+        points: &[FillPoint],
+        tiles: Option<&[(i32, i32)]>,
+    ) -> Vec<GeneratedObject> {
+        let choose = |p: &FillPreset, _at, r| weighted(&p.models, r);
+        let ctx = FillContext {
+            seed: 11,
+            density: 1.0,
+            map_size_m: map,
+            heightmap: &self.hm,
+            presets: &self.presets,
+            blocked,
+            share,
+            choose: &choose,
+        };
+        fill(&ctx, areas, lines, points, tiles)
+    }
+
+    fn areas(&self, map: f64, areas: &[FillArea]) -> Vec<GeneratedObject> {
+        self.run(map, &|_, _| false, &|_, _| 1.0, areas, &[], &[], None)
+    }
+}
+
+fn dist(a: &GeneratedObject, b: &GeneratedObject) -> f64 {
+    (a.x - b.x).hypot(a.y - b.y)
+}
+
+fn in_box(o: &GeneratedObject, b: (f64, f64, f64, f64)) -> bool {
+    o.x >= b.0 && o.x < b.2 && o.y >= b.1 && o.y < b.3
+}
+
+#[test]
+fn poisson_spacing_holds() {
+    let s = Setup::new(1024.0, preset(5.0, 10_000.0));
+    let objects = s.areas(
+        1024.0,
+        &[square("f", 0.0, 0.0, 1024.0, 1024.0, 1.0, FillMode::Add)],
+    );
+    assert!(objects.len() > 3000, "{}", objects.len());
+    let mut sorted: Vec<&GeneratedObject> = objects.iter().collect();
+    sorted.sort_by(|a, b| a.x.total_cmp(&b.x));
+    for (i, a) in sorted.iter().enumerate() {
+        for b in sorted[i + 1..].iter().take_while(|b| b.x - a.x < 5.0) {
+            assert!(dist(a, b) >= 5.0, "{a:?} {b:?} are {} apart", dist(a, b));
+        }
+    }
+}
+
+#[test]
+fn density_is_met_within_5_percent() {
+    let map = 2048.0;
+    let s = Setup::new(map, preset(5.0, 150.0));
+    let objects = s.areas(map, &[square("f", 0.0, 0.0, map, map, 1.0, FillMode::Add)]);
+    let want = 150.0 * map * map / 10_000.0;
+    let got = objects.len() as f64;
+    assert!(
+        (got - want).abs() < want * 0.05,
+        "{got} objects, wanted {want}"
+    );
+}
+
+#[test]
+fn output_is_identical_across_runs_and_thread_counts() {
+    let map = 1024.0;
+    let s = Setup::new(map, preset(5.0, 150.0));
+    let areas = [
+        square("f", 100.0, 100.0, 900.0, 900.0, 1.0, FillMode::Add),
+        square("g", 300.0, 300.0, 700.0, 1000.0, 0.7, FillMode::Add),
+    ];
+    let with = |threads: usize| {
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .build()
+            .unwrap()
+            .install(|| s.areas(map, &areas))
+    };
+    let one = with(1);
+    assert_ne!(one.len(), 0);
+    assert_eq!(one, with(1));
+    assert_eq!(one, with(4));
+    // Sorted by tile.
+    let tiles: Vec<(i32, i32)> = one
+        .iter()
+        .map(|o| ((o.x / TILE_M) as i32, (o.y / TILE_M) as i32))
+        .collect();
+    assert!(tiles.windows(2).all(|w| w[0] <= w[1]));
+}
+
+#[test]
+fn a_change_moves_only_the_tile_and_its_neighbours() {
+    let map = 1536.0;
+    let s = Setup::new(map, preset(5.0, 150.0));
+    let base = square("f", 0.0, 0.0, map, map, 1.0, FillMode::Add);
+    let before = s.areas(map, std::slice::from_ref(&base));
+    // A hole in tile (2, 3) only.
+    let hole = square("h", 540.0, 800.0, 560.0, 820.0, 1.0, FillMode::Clear);
+    let after = s.areas(map, &[base, hole]);
+    let removed: Vec<&GeneratedObject> = before.iter().filter(|o| !after.contains(o)).collect();
+    assert_ne!(removed.len(), 0);
+    assert_eq!(
+        removed.len(),
+        before.len() - after.len(),
+        "nothing may be added"
+    );
+    for o in removed {
+        let t = ((o.x / TILE_M) as i32, (o.y / TILE_M) as i32);
+        assert!(
+            (t.0 - 2).abs() <= 1 && (t.1 - 3).abs() <= 1,
+            "{o:?} in tile {t:?}"
+        );
+    }
+}
+
+#[test]
+fn nothing_where_blocked() {
+    let map = 512.0;
+    let s = Setup::new(map, preset(5.0, 150.0));
+    let area = square("f", 0.0, 0.0, map, map, 1.0, FillMode::Add);
+    let blocked = |at: (f64, f64), _: Form| at.0 > 200.0 && at.0 < 300.0;
+    let objects = s.run(map, &blocked, &|_, _| 1.0, &[area], &[], &[], None);
+    assert!(objects.len() > 500);
+    assert!(objects.iter().all(|o| !(o.x > 200.0 && o.x < 300.0)));
+}
+
+#[test]
+fn clear_wins_over_add() {
+    let map = 512.0;
+    let s = Setup::new(map, preset(5.0, 150.0));
+    let objects = s.areas(
+        map,
+        &[
+            square("clear", 100.0, 100.0, 300.0, 300.0, 1.0, FillMode::Clear),
+            square("f", 0.0, 0.0, map, map, 1.0, FillMode::Add),
+        ],
+    );
+    assert!(objects.len() > 500);
+    assert!(
+        objects
+            .iter()
+            .all(|o| !in_box(o, (100.0, 100.0, 300.0, 300.0)))
+    );
+}
+
+#[test]
+fn overlapping_add_factors_multiply() {
+    let map = 2048.0;
+    let s = Setup::new(map, preset(5.0, 200.0));
+    // a: x 0..1536, b: x 512..2048, both 0.5; one hectare is 10 000 m².
+    let objects = s.areas(
+        map,
+        &[
+            square("a", 0.0, 0.0, 1536.0, map, 0.5, FillMode::Add),
+            square("b", 512.0, 0.0, map, map, 0.5, FillMode::Add),
+        ],
+    );
+    let density = |x0: f64, x1: f64| {
+        let n = objects.iter().filter(|o| o.x >= x0 && o.x < x1).count() as f64;
+        n / ((x1 - x0) * map / 10_000.0)
+    };
+    let (only_a, both, only_b) = (
+        density(0.0, 512.0),
+        density(512.0, 1536.0),
+        density(1536.0, map),
+    );
+    assert!((only_a - 100.0).abs() < 8.0, "{only_a}");
+    assert!((only_b - 100.0).abs() < 8.0, "{only_b}");
+    assert!((both - 50.0).abs() < 5.0, "{both}");
+}
+
+#[test]
+fn share_thins_towards_zero() {
+    let map = 1024.0;
+    let s = Setup::new(map, preset(5.0, 150.0));
+    let area = [square("f", 0.0, 0.0, map, map, 1.0, FillMode::Add)];
+    let share = |_: &str, at: (f64, f64)| (1.0 - at.0 / map).clamp(0.0, 1.0);
+    let objects = s.run(map, &|_, _| false, &share, &area, &[], &[], None);
+    let count = |x0: f64, x1: f64| objects.iter().filter(|o| o.x >= x0 && o.x < x1).count();
+    let (west, middle, east) = (count(0.0, 256.0), count(384.0, 640.0), count(768.0, 1024.0));
+    assert!(west > middle && middle > east, "{west} {middle} {east}");
+    assert!(objects.iter().all(|o| o.x < map - 1.0));
+    assert!((west as f64) > 2.5 * east as f64);
+    let none = s.run(map, &|_, _| false, &|_, _| 0.0, &area, &[], &[], None);
+    assert_eq!(none.len(), 0);
+}
+
+#[test]
+fn slope_rules_drop_and_halve() {
+    let map = 1024.0;
+    let area = [square("f", 0.0, 0.0, map, map, 1.0, FillMode::Add)];
+    let count_at = |slope: f64| {
+        let mut s = Setup::new(map, preset(5.0, 150.0));
+        s.hm = ramp_map(map, slope);
+        s.areas(map, &area).len() as f64
+    };
+    let (flat_n, gentle, steep_ok, too_steep) = (
+        count_at(0.0),
+        count_at(20.0),
+        count_at(40.0),
+        count_at(46.0),
+    );
+    assert!((gentle / flat_n - 1.0).abs() < 0.03, "{gentle} vs {flat_n}");
+    assert!(
+        (steep_ok / flat_n - 0.5).abs() < 0.04,
+        "{steep_ok} vs {flat_n}"
+    );
+    assert!(too_steep < 1.0);
+}
+
+#[test]
+fn lines_place_at_intervals_with_jitter() {
+    let map = 1024.0;
+    let s = Setup::new(map, preset(5.0, 150.0));
+    let line = FillLine {
+        id: "hedge".into(),
+        points: vec![(100.0, 100.0), (400.0, 100.0), (400.0, 400.0)],
+        preset: "forest".into(),
+        interval_m: 8.0,
+        side_jitter_m: 1.0,
+    };
+    let objects = s.run(
+        map,
+        &|_, _| false,
+        &|_, _| 1.0,
+        &[],
+        std::slice::from_ref(&line),
+        &[],
+        None,
+    );
+    // 600 m of line, one object at the start and one every 8 m: 0..=75.
+    assert_eq!(objects.len(), 76);
+    // Along the first leg the objects alternate between y = 101 and y = 99 (to the left, then the right).
+    let first: Vec<&GeneratedObject> = objects
+        .iter()
+        .filter(|o| o.x < 400.5 && o.y < 150.0)
+        .collect();
+    for (k, o) in first.iter().enumerate().take(6) {
+        let n = o.id.slot as usize;
+        assert!((o.x - (100.0 + 8.0 * n as f64)).abs() < 1e-9);
+        assert!(
+            (o.y - if n.is_multiple_of(2) { 101.0 } else { 99.0 }).abs() < 1e-9,
+            "{k} {o:?}"
+        );
+    }
+    // Blocked ones are left out; the numbering of the others stays.
+    let blocked = |at: (f64, f64), _: Form| at.0 > 150.0 && at.0 < 250.0 && at.1 < 200.0;
+    let fewer = s.run(map, &blocked, &|_, _| 1.0, &[], &[line], &[], None);
+    assert!(fewer.len() < objects.len() && fewer.len() > 50);
+    assert!(fewer.iter().all(|o| objects.contains(o)));
+    // A point is one object, unless blocked.
+    let point = FillPoint {
+        id: "p".into(),
+        at: (500.5, 20.5),
+        preset: "forest".into(),
+    };
+    let one = s.run(
+        map,
+        &|_, _| false,
+        &|_, _| 1.0,
+        &[],
+        &[],
+        std::slice::from_ref(&point),
+        None,
+    );
+    assert_eq!((one.len(), one[0].x, one[0].y), (1, 500.5, 20.5));
+    let none = s.run(map, &|_, _| true, &|_, _| 1.0, &[], &[], &[point], None);
+    assert_eq!(none.len(), 0);
+}
+
+#[test]
+fn a_self_intersecting_area_fills_by_even_odd_and_does_not_panic() {
+    let map = 512.0;
+    let s = Setup::new(map, preset(5.0, 150.0));
+    // A bow tie: the two triangles are inside, the crossing at (256, 256).
+    let bow = FillArea {
+        id: "bow".into(),
+        rings: vec![vec![(0.0, 0.0), (512.0, 512.0), (512.0, 0.0), (0.0, 512.0)]],
+        preset: "forest".into(),
+        density_factor: 1.0,
+        mode: FillMode::Add,
+    };
+    let objects = s.areas(map, &[bow]);
+    assert_ne!(objects.len(), 0);
+    // The triangles left and right of the crossing are inside, the ones above and below are not.
+    assert!(
+        objects
+            .iter()
+            .all(|o| (o.x - 256.0).abs() >= (o.y - 256.0).abs() - 1e-9)
+    );
+    assert!(objects.iter().any(|o| o.x < 100.0));
+    assert!(objects.iter().any(|o| o.x > 400.0));
+    // Degenerate rings and non-finite points do not panic.
+    let weird = FillArea {
+        id: "w".into(),
+        rings: vec![
+            vec![],
+            vec![(1.0, 1.0)],
+            vec![(f64::NAN, 0.0), (f64::INFINITY, 5.0), (3.0, f64::NAN)],
+        ],
+        preset: "forest".into(),
+        density_factor: f64::NAN,
+        mode: FillMode::Add,
+    };
+    let _ = s.areas(map, &[weird]);
+}
+
+#[test]
+fn fill_streams_per_tile() {
+    let map = 4096.0;
+    let s = Setup::new(map, preset(4.0, 250.0));
+    let area = [square("forest", 0.0, 0.0, map, map, 1.0, FillMode::Add)];
+    let nine_tiles = (9.0 * 250.0 * TILE_M * TILE_M / 10_000.0) as usize;
+    let mut all = Vec::new();
+    for tx in 0..16 {
+        for ty in 0..16 {
+            let one = s.run(
+                map,
+                &|_, _| false,
+                &|_, _| 1.0,
+                &area,
+                &[],
+                &[],
+                Some(&[(tx, ty)]),
+            );
+            assert!(
+                one.len() <= nine_tiles,
+                "{} objects for tile ({tx}, {ty})",
+                one.len()
+            );
+            assert!(
+                one.iter()
+                    .all(|o| (o.x / TILE_M) as i32 == tx && (o.y / TILE_M) as i32 == ty)
+            );
+            all.extend(one);
+        }
+    }
+    // About 250 per hectare of 1678 ha.
+    assert!(
+        (all.len() as f64 - 250.0 * map * map / 10_000.0).abs()
+            < 0.05 * 250.0 * map * map / 10_000.0
+    );
+    // The tiles one at a time are the tiles of one call.
+    assert_eq!(all, s.areas(map, &area));
+}
+
+#[test]
+fn only_the_asked_tiles_are_filled() {
+    let map = 1024.0;
+    let s = Setup::new(map, preset(5.0, 150.0));
+    let area = [square("f", 0.0, 0.0, map, map, 1.0, FillMode::Add)];
+    let some = s.run(
+        map,
+        &|_, _| false,
+        &|_, _| 1.0,
+        &area,
+        &[],
+        &[],
+        Some(&[(2, 1), (0, 0), (2, 1), (9, 9), (-1, 0)]),
+    );
+    assert_ne!(some.len(), 0);
+    assert!(some.iter().all(|o| matches!(
+        ((o.x / TILE_M) as i32, (o.y / TILE_M) as i32),
+        (2, 1) | (0, 0)
+    )));
+    let everything = s.areas(map, &area);
+    assert!(some.iter().all(|o| everything.contains(o)));
+}
+
+#[test]
+fn fill_ids_round_trip_through_object_id() {
+    let map = 512.0;
+    let s = Setup::new(map, preset(5.0, 150.0));
+    let objects = s.areas(
+        map,
+        &[square("wald/ost", 0.0, 0.0, map, map, 1.0, FillMode::Add)],
+    );
+    assert_ne!(objects.len(), 0);
+    for o in &objects {
+        assert_eq!(o.id.preset, "veg");
+        assert!(o.id.feature.starts_with("wald/ost:"));
+        let text = o.id.to_string();
+        assert_eq!(ObjectId::from_str(&text).unwrap(), o.id);
+    }
+    let mut ids: Vec<&ObjectId> = objects.iter().map(|o| &o.id).collect();
+    ids.sort();
+    ids.dedup();
+    assert_eq!(ids.len(), objects.len());
+}
+
+#[test]
+fn weighted_picks_in_proportion() {
+    let models = vec![
+        ("a".to_string(), 1.0),
+        ("b".to_string(), 3.0),
+        ("c".to_string(), 0.0),
+    ];
+    assert_eq!(weighted(&models, 0.0).as_deref(), Some("a"));
+    assert_eq!(weighted(&models, 0.24).as_deref(), Some("a"));
+    assert_eq!(weighted(&models, 0.26).as_deref(), Some("b"));
+    assert_eq!(weighted(&models, 1.0).as_deref(), Some("b"));
+    assert_eq!(weighted(&[], 0.5), None);
+    assert_eq!(weighted(&[("x".into(), 0.0)], 0.5), None);
 }

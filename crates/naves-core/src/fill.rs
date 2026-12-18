@@ -2,7 +2,692 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! The seeded, tile-local fills of the vegetation: every random choice comes from [`rng_for`].
+//!
+//! A fill is a place (an area, a line or a point) and a preset. The result depends on the seed, the fills and the
+//! callbacks of the [`FillContext`] only, not on the thread count or on which tiles are asked for: the tile `t` of
+//! one call holds the same objects as in a call for every tile. A tile needs the Poisson candidates of its eight
+//! neighbours and nothing else, so a map is filled a few tiles at a time.
+//!
+//! The ids are `veg/<fill id>:<tile x>:<tile y>/<n>`; they parse back with `ObjectId::from_str` (the
+//! feature may contain `/`, only the first and the last one split an id). `n` is the number of the candidate in the
+//! tile's stream, so it is stable when other candidates of the tile are blocked or thinned.
 
+use std::collections::BTreeMap;
+
+use rayon::prelude::*;
+
+use crate::heightmap::Heightmap;
+use crate::objects::{GeneratedObject, ObjectId};
+
+pub mod poisson;
 pub mod rng;
 
 pub use rng::{FillRng, hash_of, rng_for};
+
+/// The side of a tile in map metres.
+pub const TILE_M: f64 = 256.0;
+/// The `preset` of the ids of everything the fills make.
+const OBJECT_PRESET: &str = "veg";
+/// A later fill's object this close to an earlier fill's is dropped (metres).
+const NEAR_FILL_M: f64 = 1.5;
+/// The most points of one line (a guard against a tiny interval).
+const MAX_LINE_POINTS: u32 = 1 << 20;
+/// The shortest interval of a line (metres).
+const MIN_INTERVAL_M: f64 = 0.1;
+
+/// What grows: it decides which keep-free rule applies, and whether the object is tilted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Form {
+    /// A tree.
+    Tree,
+    /// A bush.
+    Bush,
+}
+
+/// How one kind of vegetation is placed.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FillPreset {
+    /// The name of the preset.
+    pub id: String,
+    /// What grows.
+    pub form: Form,
+    /// The models and their weights; [`FillContext::choose`] decides, [`weighted`] is a helper for it.
+    pub models: Vec<(String, f64)>,
+    /// No two objects of one fill are nearer than this (map metres, at least 0.5).
+    pub spacing_m: f64,
+    /// Objects per hectare (map metres) at density factor 1. The spacing limits what is reachable (about
+    /// `0.68 / spacing²` per square metre); a higher value gives the most the spacing allows.
+    pub density_per_ha: f64,
+    /// Steeper ground gets nothing (degrees).
+    pub max_slope_deg: f64,
+    /// From this slope the density is halved (degrees).
+    pub half_density_from_deg: f64,
+    /// The smallest and largest scale of the model.
+    pub scale: (f64, f64),
+    /// The largest tilt of a bush in degrees. The fill does not apply it ([`GeneratedObject`] has no tilt); the
+    /// stage that writes the world derives a bush's tilt from the object's id, which is stable.
+    pub tilt_deg: f64,
+}
+
+/// Whether an area adds objects or removes them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FillMode {
+    /// Fill the area with its preset.
+    Add,
+    /// Keep every fill of every preset out of the area (its `preset` is ignored).
+    Clear,
+}
+
+/// A polygon to fill, or to clear.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FillArea {
+    /// The name of the fill; it seeds the stream and is part of the object ids.
+    pub id: String,
+    /// The outline and its holes in map metres; a point is inside when it is inside an odd number of rings.
+    pub rings: Vec<Vec<(f64, f64)>>,
+    /// The key of the preset in [`FillContext::presets`].
+    pub preset: String,
+    /// Multiplies the preset's density; the factors of the `Add` areas of one preset that overlap multiply, and
+    /// the first of them in the list fills the overlap.
+    pub density_factor: f64,
+    /// Adds or clears.
+    pub mode: FillMode,
+}
+
+/// A row of objects along a line.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FillLine {
+    /// The name of the fill.
+    pub id: String,
+    /// The line in map metres.
+    pub points: Vec<(f64, f64)>,
+    /// The key of the preset in [`FillContext::presets`].
+    pub preset: String,
+    /// The distance between objects along the line (at least 0.1 m).
+    pub interval_m: f64,
+    /// The objects sit this far to one side of the line and the next one this far to the other.
+    pub side_jitter_m: f64,
+}
+
+/// One object.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FillPoint {
+    /// The name of the fill.
+    pub id: String,
+    /// Where, in map metres.
+    pub at: (f64, f64),
+    /// The key of the preset in [`FillContext::presets`].
+    pub preset: String,
+}
+
+/// The type of [`FillContext::choose`].
+pub type ChooseFn = dyn Fn(&FillPreset, (f64, f64), f64) -> Option<String> + Sync;
+
+/// Everything a fill reads.
+pub struct FillContext<'a> {
+    /// The project's `[vegetation] seed`.
+    pub seed: u64,
+    /// The project's `[vegetation] density`; scales every fill.
+    pub density: f64,
+    /// The side of the map in metres; nothing is placed outside it.
+    pub map_size_m: f64,
+    /// The ground, for the slope rule.
+    pub heightmap: &'a Heightmap,
+    /// The presets by name.
+    pub presets: &'a BTreeMap<String, FillPreset>,
+    /// True where nothing of this form may stand.
+    pub blocked: &'a (dyn Fn((f64, f64), Form) -> bool + Sync),
+    /// The probability in `0..=1` that a candidate of the preset at the place is accepted.
+    pub share: &'a (dyn Fn(&str, (f64, f64)) -> f64 + Sync),
+    /// The model for a place and a random number in `0..1`, or `None` for nothing.
+    pub choose: &'a ChooseFn,
+}
+
+/// The model of `models` that the number `r` in `0..1` picks, in proportion to the weights; `None` when there
+/// is no model with a positive weight.
+#[must_use]
+pub fn weighted(models: &[(String, f64)], r: f64) -> Option<String> {
+    let usable = |w: f64| w.is_finite() && w > 0.0;
+    let total: f64 = models.iter().map(|m| m.1).filter(|w| usable(*w)).sum();
+    if total <= 0.0 {
+        return None;
+    }
+    let target = r.clamp(0.0, 1.0) * total;
+    let mut acc = 0.0;
+    let mut last = None;
+    for (model, w) in models.iter().filter(|m| usable(m.1)) {
+        acc += w;
+        last = Some(model);
+        if target < acc {
+            break;
+        }
+    }
+    last.cloned()
+}
+
+type Tile = (i32, i32);
+type Bounds = (f64, f64, f64, f64);
+
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "clamped to a million cells, far beyond any map"
+)]
+fn cell_index(v: f64, cell: f64) -> i32 {
+    if v.is_finite() {
+        (v / cell).floor().clamp(-1.0e6, 1.0e6) as i32
+    } else {
+        0
+    }
+}
+
+fn tile_index(v: f64) -> i32 {
+    cell_index(v, TILE_M)
+}
+
+fn tile_origin(t: Tile) -> (f64, f64) {
+    (f64::from(t.0) * TILE_M, f64::from(t.1) * TILE_M)
+}
+
+fn bounds_of<'a>(points: impl Iterator<Item = &'a (f64, f64)>) -> Bounds {
+    points.filter(|p| p.0.is_finite() && p.1.is_finite()).fold(
+        (
+            f64::INFINITY,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            f64::NEG_INFINITY,
+        ),
+        |b, p| (b.0.min(p.0), b.1.min(p.1), b.2.max(p.0), b.3.max(p.1)),
+    )
+}
+
+/// The tiles of a `size`-sided map that a box touches.
+fn tiles_of(b: Bounds, size: f64, grow: f64) -> Vec<Tile> {
+    if !(b.0 <= b.2 && b.1 <= b.3) {
+        return Vec::new();
+    }
+    let n = tile_index(size - 1.0e-9).saturating_add(1);
+    let lo = |v: f64| tile_index((v - grow).clamp(0.0, size)).clamp(0, n - 1);
+    let hi = |v: f64| tile_index((v + grow).clamp(0.0, size)).clamp(0, n - 1);
+    let mut out = Vec::new();
+    for x in lo(b.0)..=hi(b.2) {
+        for y in lo(b.1)..=hi(b.3) {
+            out.push((x, y));
+        }
+    }
+    out
+}
+
+fn in_rings(rings: &[Vec<(f64, f64)>], x: f64, y: f64) -> bool {
+    let mut inside = false;
+    for ring in rings {
+        for (a, b) in ring.iter().zip(ring.iter().cycle().skip(1)) {
+            if (a.1 > y) != (b.1 > y) && x < (b.0 - a.0) * (y - a.1) / (b.1 - a.1) + a.0 {
+                inside = !inside;
+            }
+        }
+    }
+    inside
+}
+
+fn in_bounds(b: Bounds, p: (f64, f64)) -> bool {
+    p.0 >= b.0 && p.0 <= b.2 && p.1 >= b.1 && p.1 <= b.3
+}
+
+struct Prepared<'a> {
+    area: &'a FillArea,
+    preset: &'a FillPreset,
+    bounds: Bounds,
+    /// Indices (into the list of added areas) of the others of the same preset.
+    same: Vec<usize>,
+}
+
+/// A fill's candidates of one tile that no neighbour's candidate beat, as indices into the tile's raw list.
+fn border_survivors(
+    seed: u64,
+    id: &str,
+    spacing: f64,
+    tile: Tile,
+    raw: &[(f64, f64)],
+    cache: &BTreeMap<Tile, Vec<(f64, f64)>>,
+) -> Vec<bool> {
+    let (x0, y0) = tile_origin(tile);
+    let reach = (
+        x0 - spacing,
+        y0 - spacing,
+        x0 + TILE_M + spacing,
+        y0 + TILE_M + spacing,
+    );
+    // The neighbours' candidates that can be within the spacing of this tile.
+    let mut band: Vec<((f64, f64), Tile, usize)> = Vec::new();
+    for dx in -1..=1 {
+        for dy in -1..=1 {
+            if (dx, dy) == (0, 0) {
+                continue;
+            }
+            let nt = (tile.0 + dx, tile.1 + dy);
+            if let Some(points) = cache.get(&nt) {
+                for (i, q) in points.iter().enumerate() {
+                    if in_bounds(reach, *q) {
+                        band.push((*q, nt, i));
+                    }
+                }
+            }
+        }
+    }
+    let key = |t: Tile, i: usize| {
+        (
+            hash_of(seed, &[id], t, u32::try_from(i).unwrap_or(u32::MAX)),
+            t,
+            i,
+        )
+    };
+    raw.iter()
+        .enumerate()
+        .map(|(i, p)| {
+            let near_edge = p.0 - x0 < spacing
+                || x0 + TILE_M - p.0 <= spacing
+                || p.1 - y0 < spacing
+                || y0 + TILE_M - p.1 <= spacing;
+            if !near_edge {
+                return true;
+            }
+            let mine = key(tile, i);
+            !band.iter().any(|(q, nt, j)| {
+                let (dx, dy) = (q.0 - p.0, q.1 - p.1);
+                dx * dx + dy * dy < spacing * spacing && mine < key(*nt, *j)
+            })
+        })
+        .collect()
+}
+
+#[derive(Default)]
+struct Occupied(BTreeMap<Tile, Vec<(f64, f64)>>);
+
+impl Occupied {
+    fn cell(p: (f64, f64)) -> Tile {
+        (cell_index(p.0, NEAR_FILL_M), cell_index(p.1, NEAR_FILL_M))
+    }
+
+    fn near(&self, p: (f64, f64)) -> bool {
+        let c = Self::cell(p);
+        (-1..=1).any(|dx| {
+            (-1..=1).any(|dy| {
+                self.0.get(&(c.0 + dx, c.1 + dy)).is_some_and(|v| {
+                    v.iter().any(|q| {
+                        let (ex, ey) = (q.0 - p.0, q.1 - p.1);
+                        ex * ex + ey * ey < NEAR_FILL_M * NEAR_FILL_M
+                    })
+                })
+            })
+        })
+    }
+
+    fn add(&mut self, p: (f64, f64)) {
+        self.0.entry(Self::cell(p)).or_default().push(p);
+    }
+}
+
+fn make_object(
+    fill: &str,
+    tile: Tile,
+    n: usize,
+    model: String,
+    at: (f64, f64),
+    yaw: f64,
+    scale: f64,
+) -> GeneratedObject {
+    GeneratedObject {
+        id: ObjectId {
+            preset: OBJECT_PRESET.to_string(),
+            feature: format!("{fill}:{}:{}", tile.0, tile.1),
+            slot: u32::try_from(n).unwrap_or(u32::MAX),
+        },
+        model,
+        x: at.0,
+        y: at.1,
+        yaw,
+        scale,
+    }
+}
+
+/// True when the random number `u` is below the probability `p` (a probability that is NaN accepts nothing).
+fn accepts(u: f64, p: f64) -> bool {
+    u < p
+}
+
+fn scale_of(preset: &FillPreset, u: f64) -> f64 {
+    preset.scale.0 + u * (preset.scale.1 - preset.scale.0)
+}
+
+/// The objects of the fills, in the tiles `tiles` (all tiles the fills touch when `None`), sorted by tile, then
+/// fill (areas, lines, points, in the order given), then `n`.
+///
+/// `Add` areas: per tile and area the candidates are Poisson-disc points at the preset's spacing; a candidate with
+/// a neighbouring tile's candidate of the same fill within the spacing is dropped when its hash is the lower; the
+/// rest are thinned to `density_per_ha * density_factor * density` and must lie inside the rings, outside every
+/// `Clear` area, pass the slope rule (none above `max_slope_deg`, half from `half_density_from_deg`), the `share`
+/// and not be `blocked`. A later area's object within 1.5 m of an earlier area's is dropped. Where `Add` areas of
+/// one preset overlap, the first of them in the list fills the overlap at the product of the factors. Lines and
+/// points are only checked with `blocked`.
+#[must_use]
+pub fn fill(
+    ctx: &FillContext<'_>,
+    areas: &[FillArea],
+    lines: &[FillLine],
+    points: &[FillPoint],
+    tiles: Option<&[(i32, i32)]>,
+) -> Vec<GeneratedObject> {
+    let size = ctx.map_size_m;
+    if !(size > 0.0 && size.is_finite()) {
+        return Vec::new();
+    }
+    let n_tiles = tile_index(size - 1.0e-9).saturating_add(1);
+    let valid = |t: Tile| t.0 >= 0 && t.1 >= 0 && t.0 < n_tiles && t.1 < n_tiles;
+
+    let mut adds: Vec<Prepared<'_>> = Vec::new();
+    let mut clears: Vec<(&FillArea, Bounds)> = Vec::new();
+    for area in areas {
+        let bounds = bounds_of(area.rings.iter().flatten());
+        match area.mode {
+            FillMode::Clear => clears.push((area, bounds)),
+            FillMode::Add => {
+                if let Some(preset) = ctx.presets.get(&area.preset)
+                    && preset.spacing_m >= poisson::MIN_SPACING_M
+                {
+                    adds.push(Prepared {
+                        area,
+                        preset,
+                        bounds,
+                        same: Vec::new(),
+                    });
+                }
+            }
+        }
+    }
+    let presets_of: Vec<&str> = adds.iter().map(|p| p.area.preset.as_str()).collect();
+    for (i, prep) in adds.iter_mut().enumerate() {
+        prep.same = presets_of
+            .iter()
+            .enumerate()
+            .filter(|(j, name)| *j != i && **name == prep.area.preset.as_str())
+            .map(|(j, _)| j)
+            .collect();
+    }
+
+    let line_bounds: Vec<Bounds> = lines.iter().map(|l| bounds_of(l.points.iter())).collect();
+    let mut asked: Vec<Tile> = if let Some(list) = tiles {
+        list.to_vec()
+    } else {
+        {
+            let mut all = Vec::new();
+            for prep in &adds {
+                all.extend(tiles_of(prep.bounds, size, 0.0));
+            }
+            for (line, b) in lines.iter().zip(&line_bounds) {
+                all.extend(tiles_of(*b, size, line.side_jitter_m.abs()));
+            }
+            for p in points {
+                all.extend(tiles_of((p.at.0, p.at.1, p.at.0, p.at.1), size, 0.0));
+            }
+            all
+        }
+    };
+    asked.retain(|t| valid(*t));
+    asked.sort_unstable();
+    asked.dedup();
+
+    let caches = candidate_caches(ctx, &adds, &asked, &valid);
+
+    let mut by_tile = line_and_point_objects(ctx, lines, points, &asked, &valid);
+
+    let per_tile: Vec<Vec<GeneratedObject>> = asked
+        .par_iter()
+        .map(|t| tile_objects(ctx, &adds, &caches, &clears, *t))
+        .collect();
+    let mut out = Vec::new();
+    for (t, mut objects) in asked.iter().zip(per_tile) {
+        if let Some(extra) = by_tile.remove(t) {
+            objects.extend(extra);
+        }
+        out.extend(objects);
+    }
+    out
+}
+
+fn tile_objects(
+    ctx: &FillContext<'_>,
+    adds: &[Prepared<'_>],
+    caches: &[BTreeMap<Tile, Vec<(f64, f64)>>],
+    clears: &[(&FillArea, Bounds)],
+    tile: Tile,
+) -> Vec<GeneratedObject> {
+    let mut out = Vec::new();
+    let mut occupied = Occupied::default();
+    let hectares = TILE_M * TILE_M / 10_000.0;
+    for (ai, (prep, cache)) in adds.iter().zip(caches).enumerate() {
+        let (area, preset) = (prep.area, prep.preset);
+        let Some(raw) = cache.get(&tile) else {
+            continue;
+        };
+        let alive = border_survivors(ctx.seed, &area.id, preset.spacing_m, tile, raw, cache);
+        let count = alive.iter().filter(|a| **a).count();
+        if count == 0 {
+            continue;
+        }
+        #[expect(
+            clippy::cast_precision_loss,
+            reason = "a tile holds far fewer candidates than 2^52"
+        )]
+        let available_per_ha = count as f64 / hectares;
+        let mut draws = rng_for(ctx.seed, &[area.id.as_str(), "attributes"], tile);
+        let mut kept: Vec<(f64, f64)> = Vec::new();
+        for (n, (p, alive)) in raw.iter().zip(&alive).enumerate() {
+            let u_thin = poisson::unit(&mut draws);
+            let u_share = poisson::unit(&mut draws);
+            let u_model = poisson::unit(&mut draws);
+            let u_yaw = poisson::unit(&mut draws);
+            let u_scale = poisson::unit(&mut draws);
+            if !alive
+                || p.0 < 0.0
+                || p.1 < 0.0
+                || p.0 >= ctx.map_size_m
+                || p.1 >= ctx.map_size_m
+                || !in_bounds(prep.bounds, *p)
+                || !in_rings(&area.rings, p.0, p.1)
+            {
+                continue;
+            }
+            let mut factor = area.density_factor;
+            let mut shadowed = false;
+            for &j in &prep.same {
+                let Some(other) = adds.get(j) else { continue };
+                if in_bounds(other.bounds, *p) && in_rings(&other.area.rings, p.0, p.1) {
+                    if j < ai {
+                        shadowed = true;
+                        break;
+                    }
+                    factor *= other.area.density_factor;
+                }
+            }
+            if shadowed {
+                continue;
+            }
+            if clears
+                .iter()
+                .any(|(c, b)| in_bounds(*b, *p) && in_rings(&c.rings, p.0, p.1))
+            {
+                continue;
+            }
+            let target = preset.density_per_ha * factor * ctx.density;
+            let mut keep = (target / available_per_ha).min(1.0);
+            if !accepts(u_thin, keep) {
+                continue;
+            }
+            let slope = f64::from(ctx.heightmap.sample(p.0, p.1).slope_deg());
+            if slope > preset.max_slope_deg {
+                continue;
+            }
+            if slope >= preset.half_density_from_deg {
+                keep *= 0.5;
+                if !accepts(u_thin, keep) {
+                    continue;
+                }
+            }
+            if !accepts(u_share, (ctx.share)(&area.preset, *p))
+                || (ctx.blocked)(*p, preset.form)
+                || occupied.near(*p)
+            {
+                continue;
+            }
+            let Some(model) = (ctx.choose)(preset, *p, u_model) else {
+                continue;
+            };
+            kept.push(*p);
+            out.push(make_object(
+                &area.id,
+                tile,
+                n,
+                model,
+                *p,
+                u_yaw * std::f64::consts::TAU,
+                scale_of(preset, u_scale),
+            ));
+        }
+        for p in kept {
+            occupied.add(p);
+        }
+    }
+    out
+}
+
+/// The objects of the lines and points by tile, in the order of the fills.
+fn line_and_point_objects(
+    ctx: &FillContext<'_>,
+    lines: &[FillLine],
+    points: &[FillPoint],
+    asked: &[Tile],
+    valid: &dyn Fn(Tile) -> bool,
+) -> BTreeMap<Tile, Vec<GeneratedObject>> {
+    let mut by_tile: BTreeMap<Tile, Vec<GeneratedObject>> = BTreeMap::new();
+    let mut put = |fill: &str, n: u32, at: (f64, f64), preset: &FillPreset, mut rng: FillRng| {
+        let tile = (tile_index(at.0), tile_index(at.1));
+        if !valid(tile)
+            || asked.binary_search(&tile).is_err()
+            || at.0 < 0.0
+            || at.1 < 0.0
+            || at.0 >= ctx.map_size_m
+            || at.1 >= ctx.map_size_m
+            || (ctx.blocked)(at, preset.form)
+        {
+            return;
+        }
+        let (u_model, u_yaw, u_scale) = (
+            poisson::unit(&mut rng),
+            poisson::unit(&mut rng),
+            poisson::unit(&mut rng),
+        );
+        if let Some(model) = (ctx.choose)(preset, at, u_model) {
+            by_tile.entry(tile).or_default().push(make_object(
+                fill,
+                tile,
+                n as usize,
+                model,
+                at,
+                u_yaw * std::f64::consts::TAU,
+                scale_of(preset, u_scale),
+            ));
+        }
+    };
+    for line in lines {
+        let Some(preset) = ctx.presets.get(&line.preset) else {
+            continue;
+        };
+        if !(line.interval_m >= MIN_INTERVAL_M && line.interval_m.is_finite()) {
+            continue;
+        }
+        let mut n: u32 = 0;
+        let mut next = 0.0;
+        let mut walked = 0.0;
+        for seg in line.points.windows(2) {
+            let [a, b] = seg else { continue };
+            let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+            let len = dx.hypot(dy);
+            if !(len > 0.0 && len.is_finite()) {
+                continue;
+            }
+            while next <= walked + len && n < MAX_LINE_POINTS {
+                let t = (next - walked) / len;
+                let side = if n.is_multiple_of(2) { 1.0 } else { -1.0 };
+                let at = (
+                    a.0 + dx * t - dy / len * side * line.side_jitter_m,
+                    a.1 + dy * t + dx / len * side * line.side_jitter_m,
+                );
+                let slot = i32::try_from(n).unwrap_or(i32::MAX);
+                put(
+                    &line.id,
+                    n,
+                    at,
+                    preset,
+                    rng_for(ctx.seed, &[line.id.as_str()], (slot, 0)),
+                );
+                n += 1;
+                next = f64::from(n) * line.interval_m;
+            }
+            walked += len;
+        }
+    }
+    for p in points {
+        let Some(preset) = ctx.presets.get(&p.preset) else {
+            continue;
+        };
+        put(
+            &p.id,
+            0,
+            p.at,
+            preset,
+            rng_for(ctx.seed, &[p.id.as_str()], (0, 0)),
+        );
+    }
+    by_tile
+}
+
+/// Per added area: the raw candidates of the asked tiles it touches and of their neighbours.
+fn candidate_caches(
+    ctx: &FillContext<'_>,
+    adds: &[Prepared<'_>],
+    asked: &[Tile],
+    valid: &dyn Fn(Tile) -> bool,
+) -> Vec<BTreeMap<Tile, Vec<(f64, f64)>>> {
+    adds.iter()
+        .map(|prep| {
+            let mut need: Vec<Tile> = Vec::new();
+            for t in asked.iter().filter(|t| {
+                let (x0, y0) = tile_origin(**t);
+                prep.bounds.0 <= x0 + TILE_M
+                    && prep.bounds.2 >= x0
+                    && prep.bounds.1 <= y0 + TILE_M
+                    && prep.bounds.3 >= y0
+            }) {
+                for dx in -1..=1 {
+                    for dy in -1..=1 {
+                        need.push((t.0 + dx, t.1 + dy));
+                    }
+                }
+            }
+            need.retain(|t| valid(*t));
+            need.sort_unstable();
+            need.dedup();
+            need.par_iter()
+                .map(|t| {
+                    let mut rng = rng_for(ctx.seed, &[prep.area.id.as_str()], *t);
+                    let (x0, y0) = tile_origin(*t);
+                    let pts = poisson::sample_square(&mut rng, TILE_M, prep.preset.spacing_m)
+                        .into_iter()
+                        .map(|p| (x0 + p.0, y0 + p.1))
+                        .collect();
+                    (*t, pts)
+                })
+                .collect()
+        })
+        .collect()
+}
