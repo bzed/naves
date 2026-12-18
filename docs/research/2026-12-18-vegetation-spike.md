@@ -124,8 +124,15 @@ Measured on the models' bounding boxes (half extents; height = twice the y half 
   trunk with 1.5 m crown), `w` a low model (`t_BetulaPendula_2w` is 5.8 m high: not a full tree, left alone),
   `_Trail_B/G/R/Y` marker trees along trails, `_xmas` Christmas tree. `fb` of a bush (`b_PiceaAbies_1fb`) is a
   1.2 to 1.5 m spruce seedling.
-- **Origin** is the foot of the trunk (see the game run above); the binarized bounding box is centred, so the
-  height offset for trees is zero.
+- **Origin** is the foot of the trunk (see the game run above), so the height offset for trees is zero. **This holds
+  only when the plant models are on binarize's P: drive.** The binarized bounding box is centred (+-14.6 m), yet trees
+  placed at ground height stood on their trunk foot: `binarize.exe` read the models and wrote the right position
+  into the world. In the spike the patch unpacked `plants.pbo` into the P: drive for that; today only
+  `catalog_read::unpack_roads` (road archive) and `unpack_used` (Sakhal bridges) unpack models for binarize, and
+  nothing unpacks a plant archive. The build must unpack every plant archive a world uses (`plants`, and
+  `plants_bliss`, `plants_sakhal`, `plants_takistan` by the models the world names), as it does for roads, and fail
+  with the archive's name if one is missing. **What happens without the models on the P: drive was not tested**
+  (the spike never built without them), so it is not known whether binarize fails, warns or writes a wrong offset.
 - **Damage class** from the geometry LOD (`class`): `treehard` (can be cut with an axe), `treesoft`,
   `bushhard`, `bushsoft`; the `CfgNonAIVehicles` classes `TreeHard_<model>` and `BushSoft_<model>` give what cutting
   yields.
@@ -141,6 +148,8 @@ Measured on the models' bounding boxes (half extents; height = twice the y half 
 
 ## What is left
 
+0. The build unpacks the plant archives the world uses onto binarize's P: drive; the zero tree offset depends on it
+   (see *Origin* above). Test a build without them to learn what binarize does.
 1. In the game: the frame rate at 500 000 and 1 000 000 trees and a Livonia
    forest at the same views, with the fps limit lifted; the map (M) check; the foot of a trunk on a steep slope;
    the navmesh time of the road-only world and at 500 000 and 1 000 000 trees.
