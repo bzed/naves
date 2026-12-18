@@ -3752,3 +3752,192 @@ fn a_deck_on_a_bridge_line_is_held_to_it() {
         deck(&free)
     );
 }
+
+/// The bank ties of the joint height solve (spec 6.2): two members side by side whose heights the slope between them
+/// does not let run apart are brought together, and a tie never breaks a line's own limit.
+mod banks {
+    use naves_core::corridor::{BankTie, Member, TieEnd, bank_ties, tie_conflict_message};
+    use naves_core::heightmap::Heightmap;
+    use naves_core::junctions::{Junction, JunctionKind, Junctions};
+    use naves_core::profile::{Profiles, solve_clearing_tied};
+    use naves_core::rail::LEVEL_STEP_TOLERANCE_M;
+    use naves_core::roadnet::{NO_NODE, RoadGraph};
+
+    use super::{Family, grade_ceiling, grades, network, pieces, solve_plain, terrain};
+
+    use std::collections::BTreeSet;
+
+    /// The ends of a line that shares no node with another member.
+    const NONE: [i64; 2] = [NO_NODE, NO_NODE];
+
+    /// The most the two members' heights may differ at a tie, in metres.
+    fn band(banks: &[BankTie]) -> f64 {
+        banks
+            .iter()
+            .map(|tie| tie.above_m.max(tie.below_m))
+            .fold(0.0, f64::max)
+    }
+
+    /// `net` solved with the ties of `banks`.
+    fn solve_banks(
+        net: &naves_core::roadplace::PlacedNetwork,
+        hm: &Heightmap,
+        junctions: &Junctions,
+        banks: &[BankTie],
+    ) -> Profiles {
+        solve_clearing_tied(
+            net,
+            hm,
+            junctions,
+            &[],
+            &RoadGraph::default(),
+            &|_| None,
+            &[],
+            banks,
+        )
+        .unwrap()
+        .0
+    }
+
+    /// A track along y = 100 and a road along y = 109, both from x = 50 to x = 350, on ground that falls 40 % to the
+    /// south: 3.6 m between the two, more than the slope between them has room for.
+    fn hillside() -> (
+        naves_core::roadplace::PlacedNetwork,
+        Heightmap,
+        Vec<BankTie>,
+    ) {
+        let hm = terrain(64, 6.25, |_, y| 200.0 - 0.4 * y);
+        let rail = pieces("rail/1", Family::Rail, (50.0, 100.0), (350.0, 100.0), 25.0);
+        let road = pieces("road/1", Family::Asf3, (50.0, 109.0), (350.0, 109.0), 25.0);
+        let net = network(vec![rail, road]);
+        let banks = bank_ties(&[
+            Member::rail(
+                "rail/1",
+                vec![(50.0, 100.0), (350.0, 100.0)],
+                NONE,
+                7.0,
+                115.0,
+            ),
+            Member::road(
+                "road/1",
+                vec![(50.0, 109.0), (350.0, 109.0)],
+                NONE,
+                7.0,
+                12.0,
+            ),
+        ]);
+        (net, hm, banks)
+    }
+
+    #[test]
+    fn a_road_beside_a_track_on_a_hillside_comes_to_the_track_s_bench() {
+        let (net, hm, banks) = hillside();
+        assert!(!banks.is_empty(), "the two run side by side");
+        let both = solve_banks(&net, &hm, &Junctions::default(), &banks);
+        assert_eq!(both.strips.len(), 2);
+        let (rail, road) = (&both.strips[0], &both.strips[1]);
+        assert_eq!(rail.joints.len(), road.joints.len());
+        let allowed = band(&banks) + 0.1;
+        for (a, b) in rail.joints.iter().zip(&road.joints) {
+            assert!(
+                (a.2 - b.2).abs() <= allowed,
+                "the road at {:.1} is {:.2} m from the track at {:.1}, over the {allowed:.2} m of the slope",
+                b.0,
+                a.2 - b.2,
+                a.0
+            );
+        }
+        // the rail keeps the grade it has without the road
+        let alone = network(vec![pieces(
+            "rail/1",
+            Family::Rail,
+            (50.0, 100.0),
+            (350.0, 100.0),
+            25.0,
+        )]);
+        let without = solve_plain(&alone, &hm, &Junctions::default(), &[])
+            .unwrap()
+            .0;
+        for (with, out) in grades(&both, 0).iter().zip(grades(&without, 0).iter()) {
+            assert!(
+                (with - out).abs() <= 0.01,
+                "{with} with the road, {out} without"
+            );
+        }
+    }
+
+    /// The place of `at` as a lot entry holding `stretch` there at `height`: a joint that does not move.
+    fn entry(at: (f64, f64), height: f64, stretch: &str) -> Junction {
+        Junction {
+            at,
+            kind: JunctionKind::LotEntry,
+            ground: height,
+            height,
+            rank: 0,
+            patch_m: 3.5,
+            stretches: [stretch.to_owned()].into(),
+            lower: BTreeSet::new(),
+            gradient: (0.0, 0.0),
+            tilt_axis: None,
+            tilt_cap: 0.0,
+            fixed: false,
+        }
+    }
+
+    #[test]
+    fn a_tie_never_breaks_a_road_s_own_grade_limit() {
+        // a road held at both ends 4 m below a bank top it is tied to. The tie pulls it up to the top, and the road
+        // climbs to it at its own grade limit and no faster: it reaches 119.5 m in the middle of its 100 m and the tie
+        // says the half metre it is still short. No piece of the road is steeper than its ceiling.
+        let hm = terrain(64, 6.25, |_, _| 110.0);
+        let road = pieces("road/1", Family::Asf3, (150.0, 109.0), (250.0, 109.0), 10.0);
+        let net = network(vec![road]);
+        let banks: Vec<BankTie> = (0..=10)
+            .map(|k| {
+                let x = 150.0 + 10.0 * f64::from(k);
+                BankTie {
+                    at_a: (x, 109.0),
+                    a: "road/1".to_owned(),
+                    at_b: (x, 109.0),
+                    b: TieEnd::Fixed(120.0),
+                    below_m: 0.0,
+                    above_m: 0.0,
+                }
+            })
+            .collect();
+        let mut junctions = Junctions::default();
+        for x in [150.0, 250.0] {
+            junctions.points.push(entry((x, 109.0), 106.0, "road/1"));
+        }
+        let solved = solve_banks(&net, &hm, &junctions, &banks);
+        // the road's own grade limit wins: no piece is steeper than its ceiling
+        for grade in grades(&solved, 0) {
+            assert!(
+                grade.abs() <= grade_ceiling(Family::Asf3) + 1e-4,
+                "{grade} is over the ceiling, {:?}",
+                grades(&solved, 0)
+            );
+        }
+        // and what the tie could not hold is reported for the finding
+        let worst = solved
+            .banks
+            .iter()
+            .max_by(|a, b| a.over_m.abs().total_cmp(&b.over_m.abs()));
+        let worst = worst.unwrap_or_else(|| {
+            panic!(
+                "no tie was given up: {:?} {:?}",
+                grades(&solved, 0),
+                solved.banks
+            )
+        });
+        assert!(
+            worst.over_m.abs() > LEVEL_STEP_TOLERANCE_M,
+            "a tie over the tolerance is a finding: {worst:?}"
+        );
+        let message = tie_conflict_message(worst);
+        assert!(
+            message.contains("the road cannot come to the track's height"),
+            "{message}"
+        );
+    }
+}

@@ -335,6 +335,27 @@ impl<'a> Builder<'a> {
         }
     }
 
+    /// The rows of the bank ties of `banks` (spec 6.2): the terrain under the two ends of a tie differs by no more than
+    /// the slope between them takes, `−below_m ≤ z_a − z_b ≤ above_m`, with a slack that costs [`SLACK_COST`] as the
+    /// level ties' does. Both ends are read from the terrain the solve writes; a tie whose second end is a
+    /// [`TieEnd::Fixed`] height takes that constant instead.
+    pub(crate) fn add_bank_ties(&mut self, banks: &[crate::corridor::BankTie]) {
+        for tie in banks {
+            let a = self.sample(tie.at_a.0, tie.at_a.1);
+            let b = match &tie.b {
+                crate::corridor::TieEnd::Member(_) => self.sample(tie.at_b.0, tie.at_b.1),
+                crate::corridor::TieEnd::Fixed(height) => Expr::constant(*height),
+            };
+            let difference = a.sub(&b);
+            if difference.terms.is_empty() {
+                continue;
+            }
+            let slack = self.new_slack(SlackRule::BankTie, tie.at_a, None, SLACK_COST);
+            self.bound_upper(&difference, tie.above_m, slack, 1.0);
+            self.bound_lower(&difference, -tie.below_m, slack, 1.0);
+        }
+    }
+
     /// The terrain cell, in metres.
     pub(crate) fn cell(&self) -> f64 {
         f64::from(self.base.cell_m)

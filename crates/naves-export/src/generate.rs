@@ -981,7 +981,17 @@ pub fn place_once_rails(
     rails: Option<RailInput<'_>>,
 ) -> Result<(Placed, Vec<RoadStrip>), BuildError> {
     let catalog = catalog.with_fresh_fits();
-    place_once_rails_shared(graph, &catalog, base, lots, entries, lines, levelled, rails)
+    place_once_rails_shared(
+        graph,
+        &catalog,
+        base,
+        lots,
+        entries,
+        lines,
+        levelled,
+        rails,
+        &[],
+    )
 }
 
 #[expect(
@@ -997,6 +1007,7 @@ fn place_once_rails_shared(
     lines: &[BridgeLine],
     levelled: &[Levelled],
     rails: Option<RailInput<'_>>,
+    banks: &[naves_core::corridor::BankTie],
 ) -> Result<(Placed, Vec<RoadStrip>), BuildError> {
     let net = place_network(graph, catalog)?;
     let mut junctions = find_junctions(&net, graph, base);
@@ -1030,8 +1041,9 @@ fn place_once_rails_shared(
         &classify_crossings(&joined, base, rails.nodes, &junctions.points),
     );
     ties.extend_from_slice(rails.branch_ties);
-    let (profiles, junctions) =
-        solve_clearing_tied(&joint, base, &junctions, &side, &joined, &thickness, &ties)?;
+    let (profiles, junctions) = solve_clearing_tied(
+        &joint, base, &junctions, &side, &joined, &thickness, &ties, banks,
+    )?;
     let (profiles, rail_strips) = split_rail_strips(profiles, roads);
     Ok((
         Placed {
@@ -1476,20 +1488,7 @@ pub fn fitted_graph_switched(
     // railway moves as a whole (spec 5.1 to 5.3, `CORRIDOR_ENABLED`)
     let (built, rails, corridor, rail_fit) = if stages.rail {
         // how many tracks each stretch of the railway carries: the most of its ways (see `place_rails`)
-        let mut way_tracks: BTreeMap<i64, u8> = BTreeMap::new();
-        for feature in features {
-            if let FeatureKind::Rail { tracks, .. } = &feature.kind {
-                let slots = way_tracks.entry(feature.way_id).or_insert(1);
-                *slots = (*slots).max(*tracks);
-            }
-        }
-        let tracks = |stretch: &naves_core::roadnet::Stretch| -> u8 {
-            stretch_ways(&stretch.id)
-                .iter()
-                .filter_map(|way| way_tracks.get(way).copied())
-                .max()
-                .unwrap_or(1)
-        };
+        let tracks = tracks_per_stretch(features);
         // the map's extent as the terrain covers it: an end that lies that close to a side leaves the map there
         let extent = f64::from(base.size.saturating_sub(1)) * f64::from(base.cell_m);
         let holds = crate::corridor_stage::Holds {
@@ -1632,6 +1631,24 @@ fn trim_fits(fits: Option<&Arc<FitCache>>) {
     }
 }
 
+/// How many tracks each stretch of the railway carries: the most of its ways (see `place_rails`).
+fn tracks_per_stretch(features: &[Feature]) -> impl Fn(&naves_core::roadnet::Stretch) -> u8 + '_ {
+    let mut way_tracks: BTreeMap<i64, u8> = BTreeMap::new();
+    for feature in features {
+        if let FeatureKind::Rail { tracks, .. } = &feature.kind {
+            let slots = way_tracks.entry(feature.way_id).or_insert(1);
+            *slots = (*slots).max(*tracks);
+        }
+    }
+    move |stretch: &naves_core::roadnet::Stretch| {
+        stretch_ways(&stretch.id)
+            .iter()
+            .filter_map(|way| way_tracks.get(way).copied())
+            .max()
+            .unwrap_or(1)
+    }
+}
+
 /// The length of the bridge model a bridge over a dip on a road of `family` gets.
 fn model_length(catalog: &PieceCatalog, family: naves_core::catalog::Family) -> Option<f64> {
     longest_bridge(catalog, family).map(|model| model.length)
@@ -1657,6 +1674,9 @@ pub struct RoadPlan {
     /// The railways' track as placed and solved with the roads of the final placement; `None` unless the caller asked
     /// for the rails (the build does with the rail stage on).
     pub rail_track: Option<RailTrack>,
+    /// The bank ties of the lines as they are placed ([`naves_core::corridor::bank_ties`]): the members that run side
+    /// by side, whose heights the slope between them holds together (spec 6.2). Both height solves take them.
+    pub banks: Vec<naves_core::corridor::BankTie>,
 }
 
 /// Places the roads and decides what to do about each dip: the order is fixed. Place the graph with the
@@ -1917,6 +1937,18 @@ fn plan_roads_from(
             rail_track = Some(carry_widening(rail_track.take(), track));
         }
     }
+    // the bank ties of the lines as they are placed (spec 6.2): two members side by side may differ in height by no
+    // more than the slope between them takes. They are made once, from the lines and the ground the height solve is
+    // given, so that a tie and the rows it joins come from the same place
+    let tracks = tracks_per_stretch(features);
+    let banks = naves_core::corridor::bank_ties(&crate::corridor_stage::members(
+        &widened,
+        &rails,
+        bridge_water,
+        catalog,
+        &tracks,
+        false,
+    ));
     let (first, first_rails) = {
         let _span = tracing::debug_span!("stage.place_once").entered();
         place_once_rails_shared(
@@ -1937,6 +1969,7 @@ fn plan_roads_from(
                     branch_ties: &track.branch_ties,
                     nodes: o.nodes,
                 }),
+            &banks,
         )?
     };
     let dips = |graph: &RoadGraph, placed: &Placed, bridges: bool| {
@@ -2076,6 +2109,7 @@ fn plan_roads_from(
                         branch_ties: &track.branch_ties,
                         nodes: o.nodes,
                     }),
+                &banks,
             )?;
             // the dips that are left cannot be bridged any more
             let left = dips(&graph, &placed, false)
@@ -2143,6 +2177,7 @@ fn plan_roads_from(
         corridor,
         rails,
         rail_track,
+        banks,
     })
 }
 
@@ -2580,6 +2615,20 @@ fn lost_point_findings(lost: &[naves_core::railgraph::LostPoint]) -> Vec<Violati
                 p.moved_m,
                 naves_core::railgraph::MOVED_REACH_M
             ),
+        })
+        .collect()
+}
+
+/// The `road_rail_conflict` findings of the bank ties the height solve gave up: two lines side by side stand further
+/// apart in height than the slope between them takes (spec 6.2). The road could not come to the track's height, and the
+/// site needs a hold, a limit or a detection that Task 16 of the plan adds.
+fn bank_tie_findings(excesses: &[naves_core::corridor::BankExcess]) -> Vec<Violation> {
+    excesses
+        .iter()
+        .map(|excess| Violation {
+            rule: Rule::RoadRailConflict,
+            at: excess.at,
+            message: naves_core::corridor::tie_conflict_message(excess),
         })
         .collect()
 }
@@ -5222,6 +5271,7 @@ fn place_roads(
         profiles,
         ..
     } = plan.placed;
+    let banks = plan.banks;
     let mut rail_track = plan.rail_track;
     let patches = level_patches(&junctions, f64::from(base.cell_m));
     // the lots' smooth ground is a polygon patch beside the discs of the junctions
@@ -5289,6 +5339,7 @@ fn place_roads(
                 &catalog,
                 held,
                 rails,
+                &banks,
             )?;
             progress(&format!(
                 "Grid height solve: {} after {} iterations, {} unknowns, {:.1} s",
@@ -5388,6 +5439,7 @@ fn solved_grid(
     catalog: &PieceCatalog,
     held: &[bool],
     rails: Option<RailsSolved<'_>>,
+    banks: &[naves_core::corridor::BankTie],
 ) -> Result<GridSolved, BuildError> {
     let _span = tracing::debug_span!("stage.grid_solve").entered();
     let lot_shaped = conform_held(base, &[], &[], lot_patches, &[], held)?;
@@ -5445,6 +5497,7 @@ fn solved_grid(
         spans,
         crossings: &crossings,
         ties,
+        banks,
         water_level: &|_, _| None,
     })?;
     let mut max_cut = 0.0_f32;
@@ -7020,6 +7073,12 @@ pub(crate) fn generate_in_pool(
         // shaping above
         if !roads.grid_findings.is_empty() {
             violations.append(&mut roads.grid_findings);
+            sort_violations(&mut violations);
+        }
+        // a bank tie the height solve gave up: the road cannot come to the track's height there
+        let mut tie_findings = bank_tie_findings(&roads.profiles.banks);
+        if !tie_findings.is_empty() {
+            violations.append(&mut tie_findings);
             sort_violations(&mut violations);
         }
         rail_track.violations.extend(rail_track.on_road_findings());

@@ -116,6 +116,7 @@ fn rule_of(slack: SlackRule, rail: bool) -> Rule {
         SlackRule::DeckEnd => Rule::BridgeEndStep,
         SlackRule::Water => Rule::RoadInWater,
         SlackRule::BranchTie => Rule::RailLevelCrossingStep,
+        SlackRule::BankTie => Rule::RoadRailConflict,
     }
 }
 
@@ -166,6 +167,12 @@ fn message(finding: &GridFinding) -> String {
         SlackRule::Water => format!(
             "The grid height solve could not keep the road above the water here: it lies {:.2} m below the surface",
             finding.amount
+        ),
+        SlackRule::BankTie => format!(
+            "The grid height solve could not bring the two lines here together: they are {:.2} m apart in height more \
+             than the slope between them takes, {}",
+            finding.amount,
+            crate::corridor::BANK_TIE_CONFLICT
         ),
     }
 }

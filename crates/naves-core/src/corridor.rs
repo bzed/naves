@@ -19,12 +19,17 @@
 //! on the example map (plan Task 16); [`crate::railclear::RAIL_ROAD_CLEARANCE_M`] is the one that existed before and is unchanged,
 //! so that the numbers of the rail work stay comparable.
 
+mod bank;
 mod measure;
 mod solve;
 
 use serde::{Deserialize, Serialize};
 
 pub use crate::railclear::STEP_M;
+pub use bank::{
+    BANK_TIE_CONFLICT, BankExcess, BankTie, TIE_STEP_M, TieEnd, bank_ties, slope_strips,
+    tie_conflict_message,
+};
 pub use measure::{END_CONTACT_M, Ground, Run, conflicts, crossings, neighbours};
 pub use solve::{CorridorError, Params, ROOM_SLACK_M, Solution, TAPER_M, solve};
 

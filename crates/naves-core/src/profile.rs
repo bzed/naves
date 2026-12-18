@@ -155,6 +155,9 @@ pub struct Clearance {
 pub struct Profiles {
     /// The clearance under every bridge over a road that was measured (see [`solve_clearing`]).
     pub clearances: Vec<Clearance>,
+    /// The bank ties the solve could not keep (see [`crate::corridor::bank_ties`]): the two members are further apart
+    /// in height than the slope between them takes, which the build reports as the run's `road_rail_conflict`.
+    pub banks: Vec<crate::corridor::BankExcess>,
     /// One strip per chain.
     pub strips: Vec<RoadStrip>,
     /// Where the limits are exceeded.
@@ -172,6 +175,7 @@ pub struct Profiles {
 pub fn split_rail_strips(profiles: Profiles, roads: usize) -> (Profiles, Vec<RoadStrip>) {
     let Profiles {
         clearances,
+        banks,
         strips,
         excesses,
     } = profiles;
@@ -192,6 +196,7 @@ pub fn split_rail_strips(profiles: Profiles, roads: usize) -> (Profiles, Vec<Roa
     (
         Profiles {
             clearances,
+            banks,
             strips: road,
             excesses,
         },
@@ -994,7 +999,7 @@ pub fn solve_clearing_with(
     thickness: &dyn Fn(&BridgeOverRoad) -> Option<f64>,
     solver: &dyn Fn(&Problem) -> Result<Vec<f64>, QpError>,
 ) -> Result<(Profiles, Junctions), ProfileError> {
-    solve_tied_with(net, hm, junctions, side, graph, thickness, &[], solver)
+    solve_tied_with(net, hm, junctions, side, graph, thickness, &[], &[], solver)
 }
 
 /// A level crossing of a road and a rail that the height solve holds at one height: where, and the ids of the two
@@ -1079,6 +1084,10 @@ pub fn turnout_ties(lines: &[crate::roadplace::RailLine]) -> Vec<LevelTie> {
 /// # Errors
 ///
 /// As [`solve_clearing`].
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the inputs of the solve, the level ties and the bank ties"
+)]
 pub fn solve_clearing_tied(
     net: &PlacedNetwork,
     hm: &Heightmap,
@@ -1087,6 +1096,7 @@ pub fn solve_clearing_tied(
     graph: &RoadGraph,
     thickness: &dyn Fn(&BridgeOverRoad) -> Option<f64>,
     ties: &[LevelTie],
+    banks: &[crate::corridor::BankTie],
 ) -> Result<(Profiles, Junctions), ProfileError> {
     solve_tied_with(
         net,
@@ -1096,13 +1106,14 @@ pub fn solve_clearing_tied(
         graph,
         thickness,
         ties,
+        banks,
         &crate::qp::solve,
     )
 }
 
 #[expect(
     clippy::too_many_arguments,
-    reason = "the inputs of the solve, the ties and the solver"
+    reason = "the inputs of the solve, the ties, the banks and the solver"
 )]
 fn solve_tied_with(
     net: &PlacedNetwork,
@@ -1112,6 +1123,7 @@ fn solve_tied_with(
     graph: &RoadGraph,
     thickness: &dyn Fn(&BridgeOverRoad) -> Option<f64>,
     ties: &[LevelTie],
+    banks: &[crate::corridor::BankTie],
     solver: &dyn Fn(&Problem) -> Result<Vec<f64>, QpError>,
 ) -> Result<(Profiles, Junctions), ProfileError> {
     let _span = tracing::debug_span!("fn.profile.solve_clearing_tied").entered();
@@ -1146,6 +1158,7 @@ fn solve_tied_with(
     let mut model = model::build(net, hm, junctions, &apart_of(graph, &roads))?;
     model::add_clearances(&mut model, net, &crossings);
     model::add_level_ties(&mut model, net, &level);
+    model::add_bank_ties(&mut model, net, banks);
     let x = {
         let _qp = tracing::debug_span!("fn.profile.qp_solve").entered();
         model::solve_x(&model, solver)?

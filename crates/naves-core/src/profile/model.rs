@@ -21,6 +21,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::bridgekind::BridgeLine;
 use crate::catalog::Family;
+use crate::corridor::{BankExcess, BankTie, TieEnd};
 use crate::heightmap::Heightmap;
 use crate::junctions::{Junction, JunctionKind, Junctions, RingPlane};
 use crate::limits::{
@@ -28,7 +29,7 @@ use crate::limits::{
 };
 use crate::lot::LotSurface;
 use crate::qp::{Problem, QpError, Row};
-use crate::rail::{RAIL_GRADE_CHANGE, RAIL_MAX_GRADE};
+use crate::rail::{LEVEL_STEP_TOLERANCE_M, RAIL_GRADE_CHANGE, RAIL_MAX_GRADE};
 use crate::roadplace::{PlacedKind, PlacedNetwork};
 
 use super::{
@@ -187,6 +188,18 @@ pub(crate) struct Model {
     pub(crate) problem: Problem,
     /// The pairs of spots the rows (N) were made from.
     pub(crate) pairs: NearbyPairs,
+    /// The bank ties the rows (T2) were made from, in the order they were given.
+    banks: Vec<PlacedTie>,
+}
+
+/// A [`BankTie`] as a model placed it: where it is, which two lines it holds together, and the two slack unknowns its
+/// rows made.
+struct PlacedTie {
+    at: (f64, f64),
+    a: String,
+    b: String,
+    above: usize,
+    below: usize,
 }
 
 fn invalid(what: String) -> ProfileError {
@@ -691,6 +704,14 @@ impl Builder {
         self.problem.rows.push(Row { terms, lo, hi });
     }
 
+    /// `d ≤ limit + e` with `e ≥ 0`; returns `e`.
+    fn band_up(&mut self, d: &Expr, limit: f64) -> usize {
+        let e = self.unknown();
+        self.row(d.terms_with(e, -1.0), f64::NEG_INFINITY, limit - d.constant);
+        self.row(vec![(e, 1.0)], 0.0, f64::INFINITY);
+        e
+    }
+
     /// `−(limit + e) ≤ d ≤ limit + e` with `e ≥ 0`; returns `e`.
     fn band(&mut self, d: &Expr, limit: f64) -> usize {
         let e = self.unknown();
@@ -1135,6 +1156,7 @@ pub(crate) fn build(
         junctions: unknowns,
         problem: builder.problem,
         pairs,
+        banks: Vec::new(),
     })
 }
 
@@ -1287,6 +1309,7 @@ pub(crate) fn read(
             first,
         ));
     }
+    profiles.banks = bank_excesses(model, x);
     let mut out = junctions.clone();
     for (point, u) in out.points.iter_mut().zip(&model.junctions) {
         let Some(u) = u else { continue };
@@ -1485,6 +1508,96 @@ pub(crate) fn add_level_ties(model: &mut Model, net: &PlacedNetwork, ties: &[Tie
     }
     builder.problem.unknowns = builder.next;
     model.problem = builder.problem;
+}
+
+/// The weight of the slack of a bank tie's row: the level ties' (see [`LEVEL_TIE`]), so that a line's own grade
+/// ceilings weigh more and give way first, and the road is the one raised or lowered to the track's bench.
+const BANK_TIE: f64 = LEVEL_TIE;
+
+/// The height at the joint of `id`'s line nearest `at`: what a tie's end stands for. The joints are the ones the chain
+/// has; a tie adds none (the chain's joints depend on the ground the solve is given, so the end is looked for on the
+/// chain the solve built).
+fn joint_near(model: &Model, net: &PlacedNetwork, at: (f64, f64), id: &str) -> Option<Expr> {
+    let mut best: Option<(f64, &Expr)> = None;
+    for mc in &model.chains {
+        for joint in &mc.chain.joints {
+            let on = touching_roads(&mc.chain, joint.2)
+                .iter()
+                .filter_map(|road| net.roads.get(*road))
+                .any(|road| road_on_stretch(road, id));
+            if !on {
+                continue;
+            }
+            let apart = (joint.0 - at.0).hypot(joint.1 - at.1);
+            if best.as_ref().is_none_or(|(found, _)| apart < *found)
+                && let Some(height) = mc.heights.get(joint.2)
+            {
+                best = Some((apart, height));
+            }
+        }
+    }
+    best.map(|(_, height)| height.clone())
+}
+
+/// The rows (T2) of every bank tie whose two lines are both placed: the heights of the two ends differ by `d`,
+/// `−below ≤ d ≤ above`, each side with a slack that costs [`BANK_TIE`]. The row stands after every line's own grade
+/// rows, which weigh more: a rail's grade wins and the road is the one raised or lowered to the track's bench.
+pub(crate) fn add_bank_ties(model: &mut Model, net: &PlacedNetwork, banks: &[BankTie]) {
+    let mut builder = Builder {
+        next: model.problem.unknowns,
+        problem: std::mem::replace(&mut model.problem, Problem::new(0)),
+    };
+    for tie in banks {
+        let Some(a) = joint_near(model, net, tie.at_a, &tie.a) else {
+            continue;
+        };
+        let (b, name) = match &tie.b {
+            TieEnd::Member(id) => match joint_near(model, net, tie.at_b, id) {
+                Some(height) => (height, id.clone()),
+                None => continue,
+            },
+            TieEnd::Fixed(height) => (Expr::constant(*height), String::new()),
+        };
+        let d = Expr::sum(&[(&a, 1.0), (&b, -1.0)]);
+        if d.terms.is_empty() {
+            continue;
+        }
+        let above = builder.band_up(&d, tie.above_m);
+        builder.problem.add_linear(BANK_TIE, above);
+        builder.problem.add_square(BANK_TIE, &[(above, 1.0)], 0.0);
+        let below = builder.band_up(&Expr::sum(&[(&d, -1.0)]), tie.below_m);
+        builder.problem.add_linear(BANK_TIE, below);
+        builder.problem.add_square(BANK_TIE, &[(below, 1.0)], 0.0);
+        model.banks.push(PlacedTie {
+            at: tie.at_a,
+            a: tie.a.clone(),
+            b: name,
+            above,
+            below,
+        });
+    }
+    builder.problem.unknowns = builder.next;
+    model.problem = builder.problem;
+}
+
+/// The bank ties of `model` that the solution `x` gave up: the larger of the two slacks of each, signed by the side it
+/// was used on. Only what is over [`LEVEL_STEP_TOLERANCE_M`] is a finding; below that it is the solver's tolerance.
+fn bank_excesses(model: &Model, x: &[f64]) -> Vec<BankExcess> {
+    model
+        .banks
+        .iter()
+        .filter_map(|tie| {
+            let above = x.get(tie.above).copied().unwrap_or(0.0).max(0.0);
+            let below = x.get(tie.below).copied().unwrap_or(0.0).max(0.0);
+            let over = if above >= below { above } else { -below };
+            (over.abs() > LEVEL_STEP_TOLERANCE_M).then(|| BankExcess {
+                at: tie.at,
+                a: tie.a.clone(),
+                b: tie.b.clone(),
+                over_m: over,
+            })
+        })
+        .collect()
 }
 
 /// The rows (C) of every crossing in `crossings` that is placed.

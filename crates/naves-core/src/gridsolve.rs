@@ -71,6 +71,9 @@ pub struct GridInput<'a> {
     /// The stretches held at one height where two meet: the branch of a turnout and the stretch that carries the turnout
     /// ([`crate::profile::turnout_ties`]); the height rows of both are tied at the point, within a slack.
     pub ties: &'a [crate::profile::LevelTie],
+    /// The bank ties of the members that run side by side ([`crate::corridor::bank_ties`]): the terrain under the two
+    /// ends of a tie differs by no more than the slope between them takes.
+    pub banks: &'a [crate::corridor::BankTie],
     /// The water surface at a map point in metres, `None` where there is no water.
     pub water_level: &'a dyn Fn(f64, f64) -> Option<f64>,
 }
@@ -87,6 +90,7 @@ impl std::fmt::Debug for GridInput<'_> {
             .field("spans", &self.spans.len())
             .field("crossings", &self.crossings.len())
             .field("ties", &self.ties.len())
+            .field("banks", &self.banks.len())
             .finish_non_exhaustive()
     }
 }
@@ -132,6 +136,8 @@ pub enum SlackRule {
     Water,
     /// The branch of a turnout does not meet the height of the stretch that carries the turnout (metres).
     BranchTie,
+    /// Two members side by side differ in height by more than the slope between them takes (metres).
+    BankTie,
 }
 
 /// A slack with the amount of it the solution used, in the rule's own unit: rise over run for
@@ -228,6 +234,7 @@ pub fn solve_grid_with(
     )?;
     let mut builder = rules::Builder::new(input.base, input.net, input.strips, &corridor)?;
     builder.add_ties(input.net, input.strips, input.ties);
+    builder.add_bank_ties(input.banks);
     let decks = builder.add_structures(input, &corridor)?;
     let started = Instant::now();
     let x = {
@@ -341,6 +348,8 @@ fn solved_profiles(
         .collect();
     Profiles {
         clearances,
+        // the ties are the solve's own: a slack it used is a finding, not a profile
+        banks: Vec::new(),
         strips,
         excesses: Vec::new(),
     }

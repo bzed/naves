@@ -4235,6 +4235,7 @@ fn grid_solve(
         spans,
         crossings: &crossings,
         ties: &[],
+        banks: &[],
         water_level: &|_, _| None,
     })
     .expect("the grid height solve");
@@ -8833,6 +8834,7 @@ mod tests {
     fn profiles(joints: Vec<(f64, f64, f64)>) -> naves_core::profile::Profiles {
         naves_core::profile::Profiles {
             clearances: Vec::new(),
+            banks: Vec::new(),
             strips: vec![RoadStrip {
                 slots: (0..joints.len().saturating_sub(1)).collect(),
                 joints,

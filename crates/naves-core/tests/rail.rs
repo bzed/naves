@@ -2462,9 +2462,18 @@ mod solve {
         ties: &[LevelTie],
         thickness: &dyn Fn(&naves_core::roadnet::BridgeOverRoad) -> Option<f64>,
     ) -> Profiles {
-        solve_clearing_tied(net, hm, &Junctions::default(), &[], graph, thickness, ties)
-            .unwrap()
-            .0
+        solve_clearing_tied(
+            net,
+            hm,
+            &Junctions::default(),
+            &[],
+            graph,
+            thickness,
+            ties,
+            &[],
+        )
+        .unwrap()
+        .0
     }
 
     /// A road across the hill at x = 1100 and a rail along it at y = 700, which cannot follow the ground there.

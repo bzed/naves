@@ -795,28 +795,18 @@ fn platform_room<'a>(
     from_roads.chain(from_tracks)
 }
 
-/// The widest a run of the ground between a bed and a road is cut into, in metres: one strip of [`earthwork_between`] for each.
-const EARTHWORK_STRIP_M: f64 = 1.0;
-
-/// The most a strip of [`earthwork_between`] stands above or below the next one, in metres: below the conform's conflict tolerance,
-/// so that two strips that touch are no clash.
-const EARTHWORK_STEP_M: f64 = 0.25;
-
-/// The most the line from a track to a road may lean from the track's normal for the road to run beside it (sine of 25 degrees):
-/// near a crossing the road's nearest point lies along the track, and the ground there is the crossing's.
-const BESIDE_SINE: f64 = 0.42;
-
-/// The ground between a railway's bed and a road that runs beside it, as strips the terrain is shaped to (ruling R52, maintainer
-/// finding 2: "check the space of the terrain and earth-work if it doesn't fit"). `profile` is the solved profile of one stretch
-/// (its centre line with the rail's height), `bed_half` half its bed, `roads` the roads beside it and `road_height` the solved
-/// height of road `i` at a point of its centre line (`None` where it has none).
+/// The ground between a railway's bed and the roads beside it, as strips the terrain is shaped to (ruling R52):
+/// [`crate::corridor::slope_strips`], which takes any pair of members. `profile` is the solved profile of one stretch
+/// (its centre line with the rail's height), `bed_half` half its bed, `roads` the roads beside it and `road_height`
+/// the solved height of road `i` at a point of its centre line (`None` where it has none).
 ///
-/// Where a road's edge lies between `bed_half` and [`CLEARANCE_REACH_M`] from the track, square to it, the ground from the bed's
-/// edge to the road's edge becomes one slope from the rail's height to the road's: strips side by side along the run, each at the
-/// height of its place on that slope, no wider than 1 m and no more than 0.25 m above the next.
-/// They lie inside neither the bed nor the road, so neither is cut away (the conform gives a place inside a strip's width to that
-/// strip, before any shoulder ring); their rank is the lowest. The slope is within the rail's cut or fill limit where the track has
-/// its clearance ([`Surroundings::targets`]); where it has not, the shortfall is reported by the build.
+/// Where a road's edge lies between `bed_half` and [`CLEARANCE_REACH_M`] from the track, square to it, the ground from
+/// the bed's edge to the road's edge becomes one slope from the rail's height to the road's: strips side by side along
+/// the run, each at the height of its place on that slope, no wider than 1 m and no more than 0.25 m above the next.
+/// They lie inside neither the bed nor the road, so neither is cut away (the conform gives a place inside a strip's
+/// width to that strip, before any shoulder ring); their rank is the lowest. The slope is within the rail's cut or fill
+/// limit where the track has its clearance ([`Surroundings::targets`]); where it has not, the shortfall is reported by
+/// the build.
 #[must_use]
 pub fn earthwork_between(
     profile: &[(f64, f64, f64)],
@@ -824,171 +814,5 @@ pub fn earthwork_between(
     roads: &[Neighbour],
     road_height: &dyn Fn(usize, Pt) -> Option<f64>,
 ) -> Vec<crate::profile::RoadStrip> {
-    let samples = profile_samples(profile);
-    let beside: Vec<Option<Beside>> = (0..samples.len())
-        .map(|j| beside_at(&samples, j, bed_half, roads, road_height))
-        .collect();
-    let mut out = Vec::new();
-    let mut k = 0;
-    while k < beside.len() {
-        let Some(road) = beside.get(k).copied().flatten().map(|b| b.road) else {
-            k += 1;
-            continue;
-        };
-        let end = (k..beside.len())
-            .find(|&j| {
-                beside
-                    .get(j)
-                    .copied()
-                    .flatten()
-                    .is_none_or(|b| b.road != road)
-            })
-            .unwrap_or(beside.len());
-        let run: Vec<((f64, f64, f64), Beside)> = (k..end)
-            .filter_map(|j| Some((*samples.get(j)?, beside.get(j).copied().flatten()?)))
-            .collect();
-        k = end;
-        if run.len() >= 2 {
-            out.extend(run_strips(&run, bed_half));
-        }
-    }
-    out
-}
-
-/// A sample of a railway's profile with a road beside it ([`earthwork_between`]).
-#[derive(Debug, Clone, Copy)]
-struct Beside {
-    /// The index of the road.
-    road: usize,
-    /// The way from the track to the road (a unit vector).
-    dir: Pt,
-    /// The distance from the track's centre to the road's edge, in metres.
-    edge: f64,
-    /// The height of the rail's profile.
-    rail: f64,
-    /// The height of the road.
-    surface: f64,
-}
-
-/// `profile` with a point every 2 m at most, the heights between its points interpolated.
-fn profile_samples(profile: &[(f64, f64, f64)]) -> Vec<(f64, f64, f64)> {
-    let mut samples: Vec<(f64, f64, f64)> = Vec::new();
-    for w in profile.windows(2) {
-        let [a, b] = w else { continue };
-        let length = (b.0 - a.0).hypot(b.1 - a.1);
-        let n = (length / 2.0).ceil().clamp(1.0, 1.0e5);
-        #[expect(
-            clippy::cast_possible_truncation,
-            clippy::cast_sign_loss,
-            reason = "a step count clamped to a sane range above"
-        )]
-        let n = n as u32;
-        for k in 0..n {
-            let t = f64::from(k) / f64::from(n);
-            samples.push((
-                a.0 + t * (b.0 - a.0),
-                a.1 + t * (b.1 - a.1),
-                a.2 + t * (b.2 - a.2),
-            ));
-        }
-    }
-    if let Some(last) = profile.last() {
-        samples.push(*last);
-    }
-    samples
-}
-
-/// The road of `roads` nearest beside sample `j` of `samples`: its edge between half the bed and [`CLEARANCE_REACH_M`] from the track,
-/// square to the track within [`BESIDE_SINE`], with a solved height.
-fn beside_at(
-    samples: &[(f64, f64, f64)],
-    j: usize,
-    bed_half: f64,
-    roads: &[Neighbour],
-    road_height: &dyn Fn(usize, Pt) -> Option<f64>,
-) -> Option<Beside> {
-    let p = samples.get(j)?;
-    let before = samples.get(j.saturating_sub(1))?;
-    let after = samples.get((j + 1).min(samples.len().saturating_sub(1)))?;
-    let (tx, ty) = (after.0 - before.0, after.1 - before.1);
-    let along = tx.hypot(ty);
-    if along <= 1e-9 {
-        return None;
-    }
-    let mut best: Option<Beside> = None;
-    for (i, road) in roads.iter().enumerate() {
-        let Some((q, d)) = nearest((p.0, p.1), &road.line) else {
-            continue;
-        };
-        let edge = d - road.half_width;
-        if d <= 1e-9 || edge <= bed_half + 0.5 || edge > CLEARANCE_REACH_M {
-            continue;
-        }
-        let dir = ((q.0 - p.0) / d, (q.1 - p.1) / d);
-        if ((dir.0 * tx + dir.1 * ty) / along).abs() > BESIDE_SINE
-            || best.is_some_and(|b| b.edge <= edge)
-        {
-            continue;
-        }
-        if let Some(surface) = road_height(i, q) {
-            best = Some(Beside {
-                road: i,
-                dir,
-                edge,
-                rail: p.2,
-                surface,
-            });
-        }
-    }
-    best
-}
-
-/// The strips of one run of samples beside one road ([`earthwork_between`]).
-fn run_strips(run: &[((f64, f64, f64), Beside)], bed_half: f64) -> Vec<crate::profile::RoadStrip> {
-    let gap_min = run
-        .iter()
-        .map(|r| r.1.edge - bed_half)
-        .fold(f64::INFINITY, f64::min);
-    let gap_max = run.iter().map(|r| r.1.edge - bed_half).fold(0.0, f64::max);
-    let rise_max = run
-        .iter()
-        .map(|r| (r.1.surface - r.1.rail).abs())
-        .fold(0.0, f64::max);
-    let count = (gap_max / EARTHWORK_STRIP_M)
-        .ceil()
-        .max((rise_max / EARTHWORK_STEP_M).ceil())
-        .clamp(1.0, 64.0);
-    #[expect(
-        clippy::cast_possible_truncation,
-        clippy::cast_sign_loss,
-        reason = "a strip count clamped to 1..=64 above"
-    )]
-    let count = count as u32;
-    let width = f64::from(count);
-    let half_width = (gap_min / width / 2.0 - 0.01).max(0.05);
-    (0..count)
-        .map(|n| {
-            let f = (f64::from(n) + 0.5) / width;
-            let joints: Vec<(f64, f64, f64)> = run
-                .iter()
-                .map(|(p, b)| {
-                    let off = bed_half + f * (b.edge - bed_half);
-                    (
-                        p.0 + b.dir.0 * off,
-                        p.1 + b.dir.1 * off,
-                        b.rail + f * (b.surface - b.rail),
-                    )
-                })
-                .collect();
-            crate::profile::RoadStrip {
-                slots: vec![0; joints.len().saturating_sub(1)],
-                joints,
-                bridge: Vec::new(),
-                junction: Vec::new(),
-                side_slope: Vec::new(),
-                half_width,
-                rank: 0,
-            }
-        })
-        .collect()
+    crate::corridor::slope_strips(profile, bed_half, roads, road_height)
 }

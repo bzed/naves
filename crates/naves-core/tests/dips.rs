@@ -131,6 +131,7 @@ fn flat_plan(graph: &RoadGraph, height: f64) -> (PlacedNetwork, Profiles) {
             strips: vec![strip],
             excesses: Vec::new(),
             clearances: Vec::new(),
+            banks: Vec::new(),
         },
     )
 }

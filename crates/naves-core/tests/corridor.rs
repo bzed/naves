@@ -2588,3 +2588,174 @@ fn a_hold_over_the_whole_line_keeps_every_point_of_it() {
     // and what the line lacks is still reported: held means not moved, not room made
     assert_eq!(s.left.len(), 1, "{:?}", s.left);
 }
+
+/// The earthwork between two members (spec 6): the ties that bring their heights together where the slope between
+/// them has no room, and the strips that shape the ground from one edge to the other.
+mod earthwork {
+    use naves_core::conform::{MAX_EARTHWORK_M, conform_areas};
+    use naves_core::corridor::{Member, Pt, TieEnd, bank_ties, slope_strips};
+    use naves_core::heightmap::Heightmap;
+    use naves_core::profile::{RAIL_RANK, RoadStrip};
+    use naves_core::rail::{RAIL_CUT_SLOPE, RAIL_FILL_SLOPE};
+    use naves_core::railclear::Neighbour;
+    use naves_core::roadnet::NO_NODE;
+
+    /// The ends of a line that shares no node with another member.
+    const NONE: [i64; 2] = [NO_NODE, NO_NODE];
+
+    /// How far over the rail's own slope a cell between the two edges may be, in rise over run.
+    const CELL_SLACK: f64 = 0.05;
+
+    /// A track along `y` from x = 0 to x = 200, its bed 5 m wide (half of it 2.5 m).
+    fn track(id: &str, y: f64) -> Member {
+        Member::rail(id, vec![(0.0, y), (200.0, y)], NONE, 5.0, 115.0)
+    }
+
+    /// A road along `y` from x = 0 to x = 200, 6 m wide (half of it 3 m).
+    fn lane(id: &str, y: f64) -> Member {
+        Member::road(id, vec![(0.0, y), (200.0, y)], NONE, 6.0, 12.0)
+    }
+
+    #[test]
+    fn a_tie_allows_three_metres_over_six_of_fill() {
+        // the bed's edge and the road's edge are 9.5 m apart, 6 m between the two margins: 0.5 m a metre is what the
+        // rail's fill takes, 1 in 1.5 what its cut takes
+        let ties = bank_ties(&[track("r", 0.0), lane("a", 15.0)]);
+        assert!(!ties.is_empty(), "the two run side by side");
+        for tie in &ties {
+            // the rail is the first end of a rail-road pair, whichever index it has
+            assert_eq!(tie.a, "r", "{tie:?}");
+            assert_eq!(tie.b, TieEnd::Member("a".to_owned()), "{tie:?}");
+            assert!((tie.above_m - 3.0).abs() < 1e-9, "{tie:?}");
+            assert!((tie.below_m - 4.0).abs() < 1e-9, "{tie:?}");
+        }
+    }
+
+    #[test]
+    fn members_with_no_room_are_tied_level() {
+        // 2 m between the edges, but the two verges take 3.5 m: no slope is left between them, so the two heights
+        // may not differ at all
+        let ties = bank_ties(&[track("r", 0.0), lane("a", 7.5)]);
+        assert!(!ties.is_empty(), "the two run side by side");
+        for tie in &ties {
+            assert!(tie.above_m.abs() < 1e-9, "{tie:?}");
+            assert!(tie.below_m.abs() < 1e-9, "{tie:?}");
+        }
+    }
+
+    /// A flat terrain of `size` vertices `cell` metres apart at the height `height`, in metres.
+    fn terrain(size: u32, cell: f32, height: f32) -> Heightmap {
+        let vertices = usize::try_from(size).unwrap_or(0) * usize::try_from(size).unwrap_or(0);
+        Heightmap {
+            size,
+            cell_m: cell,
+            h: vec![height; vertices],
+        }
+    }
+
+    /// The strip of a straight line along `y` from `x0` to `x1`, `half` metres to each side, at the height `z`.
+    fn straight(y: f64, x0: f64, x1: f64, half: f64, z: f64, rank: u8) -> RoadStrip {
+        let joints: Vec<(f64, f64, f64)> = (0..=19)
+            .map(|k| (x0 + (x1 - x0) * f64::from(k) / 19.0, y, z))
+            .collect();
+        RoadStrip {
+            slots: vec![0; joints.len().saturating_sub(1)],
+            joints,
+            bridge: Vec::new(),
+            junction: Vec::new(),
+            side_slope: Vec::new(),
+            half_width: half,
+            rank,
+        }
+    }
+
+    /// The slopes along x of the cells that lie between y = `from` and y = `to` and between the columns `first` and
+    /// `last`, in rise over run: the ground of the run itself, not the caps at its two ends.
+    fn slopes_between(hm: &Heightmap, from: f64, to: f64, first: u32, last: u32) -> Vec<f64> {
+        let cell = f64::from(hm.cell_m);
+        let size = hm.size;
+        let Ok(width) = usize::try_from(size) else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for row in 0..size {
+            let y = f64::from(row) * cell;
+            if y <= from || y >= to {
+                continue;
+            }
+            for col in first..last.min(size.saturating_sub(1)) {
+                let at = usize::try_from(row)
+                    .ok()
+                    .and_then(|r| r.checked_mul(width))
+                    .and_then(|first| first.checked_add(usize::try_from(col).ok()?));
+                let (Some(a), Some(b)) = (at, at.and_then(|first| first.checked_add(1))) else {
+                    continue;
+                };
+                if let (Some(ha), Some(hb)) = (hm.h.get(a), hm.h.get(b)) {
+                    out.push((f64::from(*ha) - f64::from(*hb)).abs() / cell);
+                }
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn the_ground_between_is_one_slope_within_the_limits() {
+        // the rail's bed edge is 9.5 m from the road's edge and 4 m above it: 42 % across, inside the rail's fill
+        let base = terrain(80, 1.0, 98.0);
+        let rail = straight(32.0, 10.0, 70.0, 2.5, 100.0, RAIL_RANK);
+        let road = straight(47.0, 10.0, 70.0, 3.0, 96.0, 2);
+        let road_line = Neighbour {
+            line: vec![(10.0, 47.0), (70.0, 47.0)],
+            half_width: 3.0,
+            ends: [false, false],
+        };
+        let between_strips = slope_strips(
+            &rail.joints,
+            2.5,
+            std::slice::from_ref(&road_line),
+            &|_, _| Some(96.0),
+        );
+        assert!(!between_strips.is_empty(), "the two are beside each other");
+        for strip in &between_strips {
+            assert!(strip.half_width <= 0.5 + 1e-9, "{:?}", strip.half_width);
+            assert_eq!(strip.rank, 0);
+            // no strip reaches into the bed or the road
+            for joint in &strip.joints {
+                assert!(joint.1 > 32.0 + 2.5 && joint.1 < 47.0 - 3.0, "{joint:?}");
+            }
+        }
+        let mut strips = vec![rail, road];
+        strips.extend(between_strips);
+        let shaped = conform_areas(&base, &strips, &[], &[], &[]).unwrap_or_else(|e| panic!("{e}"));
+        assert!(f64::from(shaped.max_fill_m) <= MAX_EARTHWORK_M);
+        let slopes = slopes_between(&shaped.heightmap, 34.5, 44.0, 12, 68);
+        assert!(
+            !slopes.is_empty(),
+            "the ground between the edges was shaped"
+        );
+        let allowed = RAIL_FILL_SLOPE.max(RAIL_CUT_SLOPE) + CELL_SLACK;
+        for slope in slopes {
+            assert!(
+                slope <= allowed,
+                "{slope} is over the {allowed} of the rail"
+            );
+        }
+    }
+
+    /// The ties of a pair: the first is the rail, the second the road, whichever the member order.
+    #[test]
+    fn the_ties_follow_the_line_of_the_pair() {
+        let ties = bank_ties(&[track("r", 0.0), lane("a", 15.0)]);
+        assert!(ties.len() >= 2, "{ties:?}");
+        let mut last: Option<Pt> = None;
+        for tie in &ties {
+            let at = tie.at_a;
+            assert!(at.1.abs() < 1e-9, "{at:?}");
+            if let Some(before) = last {
+                assert!(at.0 >= before.0 - 1e-9, "{at:?} after {before:?}");
+            }
+            last = Some(at);
+        }
+    }
+}

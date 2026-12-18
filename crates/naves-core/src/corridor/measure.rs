@@ -349,26 +349,26 @@ fn dist(a: Pt, b: Pt) -> f64 {
 /// One sample of a member's line (spec 5.2): where it is, how far along the line that is, which way the line runs there and
 /// how much of the line the sample stands for.
 #[derive(Debug, Clone, Copy)]
-struct Sample {
+pub(super) struct Sample {
     /// The place of the sample, in map metres.
-    at: Pt,
+    pub(super) at: Pt,
     /// The length along the member's line at the sample, in metres: what an [`super::Extra`] is found by.
-    along_m: f64,
+    pub(super) along_m: f64,
     /// The direction the line runs at the sample, as a unit vector; `(0, 0)` where the line has no length there.
-    dir: Pt,
+    pub(super) dir: Pt,
     /// The length of line the sample stands for, in metres: half the way to the sample before it and half to the one after.
     length_m: f64,
 }
 
 /// A member's line as the measurement walks it: a sample every [`STEP_M`] metres.
 #[derive(Debug, Default)]
-struct Walk {
-    samples: Vec<Sample>,
+pub(super) struct Walk {
+    pub(super) samples: Vec<Sample>,
 }
 
 impl Walk {
     /// The samples of `line`, one every [`STEP_M`] metres (`line` densified, the given points kept).
-    fn of(line: &[Pt]) -> Walk {
+    pub(super) fn of(line: &[Pt]) -> Walk {
         let points = densify(line);
         let steps: Vec<f64> = points
             .windows(2)
@@ -423,7 +423,7 @@ fn direction_at(points: &[Pt], k: usize) -> Pt {
 }
 
 /// Which side of a line `to` lies on, seen from a sample at `from` along the direction `dir`; `true` for its left.
-fn left_of(dir: Pt, from: Pt, to: Pt) -> bool {
+pub(super) fn left_of(dir: Pt, from: Pt, to: Pt) -> bool {
     dir.0 * (to.1 - from.1) - dir.1 * (to.0 - from.0) > 0.0
 }
 
