@@ -248,6 +248,30 @@ fn find_duplicate(text: &str) -> Option<TagsError> {
     None
 }
 
+/// The error for text that TOML refused: [`TagsError::Duplicate`] if the parser's error is a duplicate key and the
+/// scan finds the second line where the parser points, else [`TagsError::Parse`] with the parser's message.
+fn explain_parse_error(text: &str, error: &toml::de::Error) -> TagsError {
+    let parse = || TagsError::Parse(error.to_string());
+    if !error.message().contains("duplicate key") {
+        return parse();
+    }
+    match (find_duplicate(text), error.span()) {
+        (
+            Some(TagsError::Duplicate {
+                model,
+                first,
+                second,
+            }),
+            Some(span),
+        ) if line_of(&newlines(text), span.start) == second => TagsError::Duplicate {
+            model,
+            first,
+            second,
+        },
+        _ => parse(),
+    }
+}
+
 fn invalid(model: &str, line: usize, why: impl Into<String>) -> TagsError {
     TagsError::Invalid {
         model: model.to_string(),
@@ -268,8 +292,8 @@ pub fn read_tags(text: &str) -> Result<BTreeMap<String, TreeTags>, TagsError> {
             limit: MAX_FILE_BYTES,
         });
     }
-    let raw: BTreeMap<Spanned<String>, TreeTags> = toml::from_str(text)
-        .map_err(|e| find_duplicate(text).unwrap_or_else(|| TagsError::Parse(e.to_string())))?;
+    let raw: BTreeMap<Spanned<String>, TreeTags> =
+        toml::from_str(text).map_err(|e| explain_parse_error(text, &e))?;
     if raw.len() > MAX_ENTRIES {
         return Err(TagsError::TooMany { limit: MAX_ENTRIES });
     }

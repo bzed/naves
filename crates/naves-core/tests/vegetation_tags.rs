@@ -405,3 +405,43 @@ fn one_missing_model_is_not_plural() {
         violations[0].message
     );
 }
+
+#[test]
+fn a_typo_in_a_table_file_is_a_parse_error_not_a_duplicate() {
+    let text = "\
+['dz\\a.p3d']
+species = 'x'
+leaf = 'brodleaved'
+kind = 'tree'
+size = 2
+stand = 'forest'
+climate = []
+
+['dz\\b.p3d']
+species = 'y'
+leaf = 'broadleaved'
+kind = 'tree'
+size = 2
+stand = 'forest'
+climate = []
+";
+    let error = read_tags(text).unwrap_err();
+    assert!(matches!(error, TagsError::Parse(_)), "{error:?}");
+}
+
+#[test]
+fn an_exact_bare_duplicate_names_both_lines() {
+    let text = format!("bare = {ENTRY}\n\nbare = {ENTRY}\n");
+    let error = read_tags(&text).unwrap_err();
+    assert!(
+        matches!(
+            error,
+            TagsError::Duplicate {
+                first: 1,
+                second: 3,
+                ..
+            }
+        ),
+        "{error:?}"
+    );
+}
