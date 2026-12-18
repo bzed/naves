@@ -15,12 +15,14 @@
 //! room, and a water member has none until the water stage gives bank tops (Tasks 17 and 19).
 //!
 //! **No tie where a bridge or a tunnel carries one member of the pair over or under the other** (plan Task 16, rulings of
-//! fix rounds 1 and 2): a deck is built where it is and its clearance row asks the deck over the line below, so a tie that
+//! fix rounds 1 to 3): a deck is built where it is and its clearance row asks the deck over the line below, so a tie that
 //! pulls it to the line's height is no bank at all. What makes a pair grade separated is the bridge's **own** line — the deck
 //! itself and, at each of its end nodes, the one arm that carries on straightest through it (its **continuation**, as far as
-//! the 25 m approach reaches) — and the bridge named by the hold's `by` crossing the tie's partner. A bridge of one of them
-//! over a stream, a side arm at a bridge's end node and a **level** crossing keep their ties, because a road there has to
-//! come to the track's height anyway.
+//! the 25 m approach reaches) — and the bridge named by the hold's `by` crossing the tie's partner. The line below has the
+//! same split as the bridge: the stretch the bridge crosses plus, at an end node within the crossing's reach, the arm that
+//! carries it on (ruling of fix round 3, review R2-1), because OpenStreetMap splits the line under a deck as readily as the
+//! deck itself. A bridge of one of them over a stream, a side arm at a bridge's end node and a **level** crossing keep their
+//! ties, because a road there has to come to the track's height anyway.
 //!
 //! OpenStreetMap almost always draws a bridge as a way of its own between two ways that carry on, so the tie at the T1 sites
 //! of the diagnosis stands on an **approach** stretch that never crosses the other line: the crossing is the bridge's
@@ -130,14 +132,10 @@ pub fn bank_ties(members: &[Member]) -> Vec<BankTie> {
         .collect();
     let mut out: Vec<BankTie> = Vec::new();
     let mut placed: BTreeMap<(usize, usize), f64> = BTreeMap::new();
-    // the member each id names, so that a hold's `by` is resolved to the line of the bridge it names
-    let by_id: BTreeMap<&str, usize> = members
-        .iter()
-        .enumerate()
-        .map(|(index, member)| (member.id.as_str(), index))
-        .collect();
-    // whether the bridge named by a hold crosses the partner of a tie, worked out once per (bridge, partner)
-    let mut carried: BTreeMap<(usize, usize), bool> = BTreeMap::new();
+    // the members by id and by node, so that a hold's `by` and the line below a bridge are both found
+    let lines = Lines::of(members);
+    // the places two lines cross, worked out once per pair
+    let mut crossings: BTreeMap<(usize, usize), Vec<Pt>> = BTreeMap::new();
     for (i, k, j, m) in super::neighbours(members) {
         let (Some(first), Some(second)) = (members.get(i), members.get(j)) else {
             continue;
@@ -155,8 +153,18 @@ pub fn bank_ties(members: &[Member]) -> Vec<BankTie> {
         };
         // where a bridge or a tunnel carries one of the two over or under the other, the clearance of that crossing sets
         // the heights and no tie pulls the deck to the line below it (plan Task 16)
-        if carried_over(members, &by_id, &mut carried, i, here.along_m, j)
-            || carried_over(members, &by_id, &mut carried, j, there.along_m, i)
+        let first_end = End {
+            member: i,
+            at: here.at,
+            along_m: here.along_m,
+        };
+        let second_end = End {
+            member: j,
+            at: there.at,
+            along_m: there.along_m,
+        };
+        if lines.carried_over(&mut crossings, first_end, second_end)
+            || lines.carried_over(&mut crossings, second_end, first_end)
         {
             continue;
         }
@@ -258,111 +266,255 @@ pub fn road_sided(
         .collect()
 }
 
-/// Whether the member `mine` is carried over or under its partner `partner` at the tie's place (plan Task 16, rulings of
-/// fix rounds 1 and 2).
-///
-/// It is, where one of these holds of `mine` covers the tie's sample:
-///
-/// - a [`Cause::Bridge`] or [`Cause::Tunnel`] hold whose `by` names **this** member (it is the bridge itself), or
-/// - such a hold whose `by` names another member, and `mine` is the arm that carries on straightest through one of that
-///   bridge's end nodes ([`continues`]) — the bridge's own line, not any arm that happens to end there,
-///
-/// **and** the bridge the hold names crosses the partner: the line of the bridge, not the tie's own pair, is what passes
-/// over or under it. OpenStreetMap draws a bridge as a way of its own, so the tie at its approach almost never crosses the
-/// other line itself — the bridge does (review N1 of fix round 2).
-///
-/// A hold that names this member itself, or no member of the build (a report's hold, a fixture's), is the member's own
-/// bridge, and then the pair has to cross **on the deck the hold covers**: a bridge of one of the lines over a stream, and
-/// a hold that stops short of the crossing, carry nothing over the other line and the tie stays. A side arm at a bridge's
-/// end node and a level crossing keep their ties for the same reason.
-fn carried_over(
-    members: &[Member],
-    by_id: &BTreeMap<&str, usize>,
-    carried: &mut BTreeMap<(usize, usize), bool>,
-    mine: usize,
+/// One end of a tie as the rule over a crossing sees it: the member it stands on, where, and how far along that member.
+#[derive(Debug, Clone, Copy)]
+struct End {
+    /// The member the end sits on.
+    member: usize,
+    /// Where it sits.
+    at: Pt,
+    /// How far along the member it sits, in metres.
     along_m: f64,
-    partner: usize,
-) -> bool {
-    let (Some(member), Some(other)) = (members.get(mine), members.get(partner)) else {
-        return false;
-    };
-    for hold in member
-        .holds
-        .iter()
-        .filter(|hold| matches!(hold.cause, Cause::Bridge | Cause::Tunnel))
-        .filter(|hold| hold.from_m - HOLD_EPS_M <= along_m && along_m <= hold.to_m + HOLD_EPS_M)
-    {
-        match by_id.get(hold.by.as_str()).copied() {
-            // a hold that names another member: that line is the bridge, and this member has to be the arm that carries
-            // on through one of its end nodes
-            Some(bridge) if bridge != mine => {
-                let crosses = *carried.entry((bridge, partner)).or_insert_with(|| {
-                    members.get(bridge).is_some_and(|carrier| {
-                        !lines_cross_at(&carrier.line, &other.line).is_empty()
-                    })
-                });
-                if crosses && continues(members, mine, bridge) {
-                    return true;
+}
+
+/// How far a crossing reaches along the line the bridge crosses and along the arm that carries that line on, in metres: the
+/// 25 m that lead up to a bridge ([`crate::reroute::PLAN_BRIDGE_HOLD_M`]), which is the furthest an end node beside a
+/// crossing may lie from it and still be the same crossing (plan Task 16, ruling of fix round 3).
+const CROSSING_REACH_M: f64 = crate::reroute::PLAN_BRIDGE_HOLD_M;
+
+/// The members of a build, indexed the way the rule over a bridge's crossing needs them: by the id a hold names, and by the
+/// node a line ends at.
+struct Lines<'a> {
+    /// The members themselves, in the order of the build.
+    members: &'a [Member],
+    /// The member an id names: what a hold's `by` resolves to.
+    by_id: BTreeMap<&'a str, usize>,
+    /// The members that end at a node.
+    at_node: BTreeMap<i64, Vec<usize>>,
+}
+
+impl<'a> Lines<'a> {
+    /// `members` indexed by id and by node.
+    fn of(members: &'a [Member]) -> Lines<'a> {
+        let mut at_node: BTreeMap<i64, Vec<usize>> = BTreeMap::new();
+        for (index, member) in members.iter().enumerate() {
+            for &node in &member.nodes {
+                if node != crate::roadnet::NO_NODE {
+                    at_node.entry(node).or_default().push(index);
                 }
             }
-            // the member's own bridge, named by itself or by a name the build does not have: the pair has to cross on the
-            // deck the hold covers, and a hold that stops short of the crossing carries nothing
-            _ => {
-                if crosses_within(member, other, hold) {
+        }
+        Lines {
+            members,
+            by_id: members
+                .iter()
+                .enumerate()
+                .map(|(index, member)| (member.id.as_str(), index))
+                .collect(),
+            at_node,
+        }
+    }
+
+    /// The member of `index`, if the build has one.
+    fn get(&self, index: usize) -> Option<&'a Member> {
+        self.members.get(index)
+    }
+
+    /// Whether the member `mine` is carried over or under its partner `partner` at the tie's place (plan Task 16, rulings
+    /// of fix rounds 1 to 3).
+    ///
+    /// It is, where one of these holds of `mine` covers the tie's sample:
+    ///
+    /// - a [`Cause::Bridge`] or [`Cause::Tunnel`] hold whose `by` names **this** member (it is the bridge itself), or
+    /// - such a hold whose `by` names another member, and `mine` is the arm that carries on straightest through one of that
+    ///   bridge's end nodes ([`Lines::continuations`]) — the bridge's own line, not any arm that happens to end there,
+    ///
+    /// **and** the bridge the hold names crosses **the crossed line**, which is the partner's own line plus, where the
+    /// partner carries on a line the bridge crosses from an end node within [`CROSSING_REACH_M`] of the crossing, the
+    /// partner up to that reach of it. OpenStreetMap draws a bridge as a way of its own, and splits the line under it just
+    /// as readily, so neither the tie at the bridge's approach nor the tie against the far half of the line below crosses
+    /// anything itself — the bridge does (review N1 of fix round 2, review R2-1 of fix round 3).
+    ///
+    /// A hold that names this member itself, or no member of the build (a report's hold, a fixture's), is the member's own
+    /// bridge, and then the pair has to cross **on the deck the hold covers**: a bridge of one of the lines over a stream,
+    /// and a hold that stops short of the crossing, carry nothing over the other line and the tie stays. A side arm at a
+    /// bridge's end node and a level crossing keep their ties for the same reason.
+    fn carried_over(
+        &self,
+        crossings: &mut BTreeMap<(usize, usize), Vec<Pt>>,
+        mine: End,
+        partner: End,
+    ) -> bool {
+        let Some(member) = self.get(mine.member) else {
+            return false;
+        };
+        for hold in member
+            .holds
+            .iter()
+            .filter(|hold| matches!(hold.cause, Cause::Bridge | Cause::Tunnel))
+            .filter(|hold| {
+                hold.from_m - HOLD_EPS_M <= mine.along_m && mine.along_m <= hold.to_m + HOLD_EPS_M
+            })
+        {
+            // the bridge: the member the hold names, or this member itself where it names no other — a deck that is drawn
+            // as a stretch of its own, and a report's hold
+            let (bridge, deck) = match self.by_id.get(hold.by.as_str()).copied() {
+                Some(index) if index != mine.member => (index, None),
+                _ => (mine.member, Some(hold)),
+            };
+            // a hold that names another member: this one has to be the arm that carries the bridge on through one of its
+            // end nodes
+            if bridge != mine.member && self.continuations(mine.member, bridge).is_empty() {
+                continue;
+            }
+            let Some(the_bridge) = self.get(bridge) else {
+                continue;
+            };
+            if self.crosses_the_line(crossings, the_bridge, bridge, partner, deck) {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Whether the bridge `the_bridge` (of index `bridge`) crosses the line that carries the partner at the tie's place:
+    /// the partner's own line, or the arm the partner carries on from an end node beside the crossing.
+    fn crosses_the_line(
+        &self,
+        crossings: &mut BTreeMap<(usize, usize), Vec<Pt>>,
+        the_bridge: &Member,
+        bridge: usize,
+        partner: End,
+        deck: Option<&Hold>,
+    ) -> bool {
+        // the partner's own line, where the bridge crosses it
+        if self
+            .crossings(crossings, bridge, partner.member)
+            .iter()
+            .any(|&at| on_the_deck(the_bridge, at, deck))
+        {
+            return true;
+        }
+        // the partner carries on a line the bridge crosses just beside it: the crossing reaches into the arm
+        for other in self.sharing_a_node(partner.member) {
+            if other == partner.member || other == bridge {
+                continue;
+            }
+            let places: Vec<Pt> = self
+                .crossings(crossings, bridge, other)
+                .into_iter()
+                .filter(|&at| on_the_deck(the_bridge, at, deck))
+                .collect();
+            if places.is_empty() {
+                continue;
+            }
+            for node in self.continuations(partner.member, other) {
+                let near = places
+                    .iter()
+                    .any(|&at| reached(node, at) && reached(partner.at, at));
+                if near {
                     return true;
                 }
             }
         }
+        false
     }
-    false
+
+    /// The members that end at one of the nodes of the member `index`.
+    fn sharing_a_node(&self, index: usize) -> Vec<usize> {
+        let mut out: Vec<usize> = Vec::new();
+        let Some(member) = self.get(index) else {
+            return out;
+        };
+        for &node in &member.nodes {
+            let at_node = self.at_node.get(&node).map_or(&[][..], Vec::as_slice);
+            for &other in at_node {
+                if other != index && !out.contains(&other) {
+                    out.push(other);
+                }
+            }
+        }
+        out
+    }
+
+    /// The places where the lines of `a` and `b` cross, worked out once per pair.
+    fn crossings(
+        &self,
+        cache: &mut BTreeMap<(usize, usize), Vec<Pt>>,
+        a: usize,
+        b: usize,
+    ) -> Vec<Pt> {
+        if let Some(found) = cache.get(&(a, b)) {
+            return found.clone();
+        }
+        let found = match (self.get(a), self.get(b)) {
+            (Some(one), Some(other)) => lines_cross_at(&one.line, &other.line),
+            _ => Vec::new(),
+        };
+        cache.insert((a, b), found.clone());
+        found
+    }
+
+    /// The end nodes of `arm` at which it carries the line of `line` on: it ends there and no other arm at that node turns
+    /// less (plan Task 16, rulings of fix rounds 2 and 3).
+    ///
+    /// That is what "the approaches of its own way" means for a line that OpenStreetMap draws as a way of its own: the line
+    /// that continues through it, on either side of the bridge. A side arm at the same node — a junction at its foot — turns
+    /// more and is no continuation, so the ties of its own approach stay.
+    fn continuations(&self, arm: usize, line: usize) -> Vec<Pt> {
+        let (Some(the_arm), Some(the_line)) = (self.get(arm), self.get(line)) else {
+            return Vec::new();
+        };
+        let mut out: Vec<Pt> = Vec::new();
+        for node in the_line.nodes {
+            if node == crate::roadnet::NO_NODE || !the_arm.nodes.contains(&node) {
+                continue;
+            }
+            let (Some(out_of_line), Some(out_of_arm)) = (
+                outward(&the_line.line, the_line.nodes[0] == node),
+                outward(&the_arm.line, the_arm.nodes[0] == node),
+            ) else {
+                continue;
+            };
+            let mine = turn(out_of_line, out_of_arm);
+            // every other arm at that node, the line and this arm left out
+            let straighter = self
+                .members
+                .iter()
+                .enumerate()
+                .filter(|(index, _)| *index != arm && *index != line)
+                .filter(|(_, other)| other.nodes.contains(&node))
+                .filter_map(|(_, other)| {
+                    outward(&other.line, other.nodes[0] == node).map(|out| turn(out_of_line, out))
+                })
+                .any(|theirs| theirs + 1e-9 < mine);
+            if !straighter {
+                let end = if the_line.nodes[0] == node {
+                    the_line.line.first()
+                } else {
+                    the_line.line.last()
+                };
+                if let Some(point) = end {
+                    out.push(*point);
+                }
+            }
+        }
+        out
+    }
 }
 
-/// Whether the lines of `mine` and `partner` cross at a place on `mine` that the bridge `hold` covers: the deck that carries
-/// one over the other there. A hold that stops short of the crossing carries nothing over the other line.
-fn crosses_within(mine: &Member, partner: &Member, hold: &Hold) -> bool {
-    lines_cross_at(&mine.line, &partner.line).iter().any(|at| {
-        let along = crate::rail::along_line(&mine.line, *at);
+/// Whether the place `at` lies on the deck of the bridge `deck` covers, or anywhere where there is no deck: a hold that
+/// stops short of the crossing carries nothing over the other line.
+fn on_the_deck(carrier: &Member, at: Pt, deck: Option<&Hold>) -> bool {
+    deck.is_none_or(|hold| {
+        let along = crate::rail::along_line(&carrier.line, at);
         hold.from_m - HOLD_EPS_M <= along && along <= hold.to_m + HOLD_EPS_M
     })
 }
 
-/// Whether the member `arm` is the arm that carries on straightest through the member `bridge`, at one of the bridge's end
-/// nodes (plan Task 16, ruling of fix round 2): the arm has to end at that node, and no other arm there may turn less.
-///
-/// That is what "the approaches of its own way" means for a bridge that OpenStreetMap draws as a way of its own: the line
-/// that continues through it. A side arm at the same node — a junction at the bridge's foot — turns more and is no
-/// continuation, so the ties of its own approach stay.
-fn continues(members: &[Member], arm: usize, bridge: usize) -> bool {
-    let (Some(the_arm), Some(the_bridge)) = (members.get(arm), members.get(bridge)) else {
-        return false;
-    };
-    for node in the_bridge.nodes {
-        if node == crate::roadnet::NO_NODE || !the_arm.nodes.contains(&node) {
-            continue;
-        }
-        let (Some(out_of_bridge), Some(out_of_arm)) = (
-            outward(&the_bridge.line, the_bridge.nodes[0] == node),
-            outward(&the_arm.line, the_arm.nodes[0] == node),
-        ) else {
-            continue;
-        };
-        let mine = turn(out_of_bridge, out_of_arm);
-        // every other arm at that node, the bridge and this arm left out
-        let straighter = members
-            .iter()
-            .enumerate()
-            .filter(|(index, other)| {
-                *index != arm && *index != bridge && other.nodes.contains(&node)
-            })
-            .filter_map(|(_, other)| {
-                outward(&other.line, other.nodes[0] == node).map(|out| turn(out_of_bridge, out))
-            })
-            .any(|theirs| theirs + 1e-9 < mine);
-        if !straighter {
-            return true;
-        }
-    }
-    false
+/// Whether `at` lies within [`CROSSING_REACH_M`] of `near`: the reach a crossing has along the line it crosses.
+fn reached(near: Pt, at: Pt) -> bool {
+    (near.0 - at.0).hypot(near.1 - at.1) <= CROSSING_REACH_M
 }
 
 /// The direction `line` leaves the node `node` in, as a unit vector pointing away from it: the direction of its first

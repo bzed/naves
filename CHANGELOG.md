@@ -305,7 +305,11 @@ All notable changes to this project are documented here. The format follows
   bridge or the tunnel, and, at each of its end nodes, the one arm that carries on straightest through it, as far as the
   25 m that lead up to it reach — and that bridge crosses the tie's partner over or under it. The bridge, not the tie's
   own stretch, is what has to cross the other line: a bridge is a way of its own between two ways that go on, so the tie
-  at a bridge's approach never crosses the other line itself. The clearance rows of the crossing then decide the heights
+  at a bridge's approach never crosses the other line itself. The line below is read the same way: a tie between the deck
+  (or its continuation arm) and the stretch the deck crosses falls, and so does one against the arm that carries that
+  stretch on at an end node within 25 m of the crossing, for as far as 25 m from the crossing reach — a line that
+  OpenStreetMap splits just below a bridge is one line, and its far side is under the deck too. The clearance rows of the
+  crossing then decide the heights
   alone (`rail_clearance`, `road_rail_conflict`). A bridge of one of the lines over a stream, a side arm at a bridge's end
   node, a hold that stops short of the crossing and a **level** crossing keep their ties, because a road there has to come
   to the track's height anyway (the 60 m window around a crossing that the first draft of this rule used is gone). The

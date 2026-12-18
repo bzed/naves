@@ -276,7 +276,10 @@ is carried over or under the other: that is the line OpenStreetMap draws as the 
 each of its end nodes, the one arm that carries on straightest through it, as far as the 25 m that lead up to it reach. The
 bridge, not the tie's own stretch, is what has to cross the other line, because OpenStreetMap draws a bridge as a way of
 its own between two ways that go on: there the clearance of the crossing sets the heights, and a deck is not pulled down to
-the line it passes over. A bridge of one of the lines over a stream, a side arm at a bridge's end node, a hold that stops
+the line it passes over. The line below is read the same way: a tie between the deck (or its continuation arm) and the
+stretch the deck crosses falls, and so does one against the arm that carries that stretch on at an end node within 25 m of
+the crossing, for as far as 25 m from the crossing reach, because a line that OpenStreetMap splits just below a bridge is
+one line and its far side lies under the deck too. A bridge of one of the lines over a stream, a side arm at a bridge's end node, a hold that stops
 short of the crossing and a level crossing keep their ties, because a road has to come to the track's height there anyway.
 An active railway wins the ground over the road (it keeps its grade
 limits), so the road gives way; the bed of an abandoned line (a trackbed) ranks below every road and gives way itself. The message names the road stretch and the rail stretch. The road's own finding is

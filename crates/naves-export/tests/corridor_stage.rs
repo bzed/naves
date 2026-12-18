@@ -407,6 +407,107 @@ fn the_ties_of_the_arm_that_carries_a_bridge_on_fall_and_a_side_arm_keeps_its_ow
     );
 }
 
+/// The shape of the tie at site 2 of the diagnosis (plan Task 16, ruling of fix round 3, review R2-1): a road bridge
+/// crosses a track 7 m before the track's next node, the line below carries on through that node, and a side arm ends
+/// there. The deck's own continuation runs east beside the far half of the track.
+fn split_under_the_deck() -> Vec<Feature> {
+    let mut approach = road_way(1, &[1, 2], Family::Asf3, 110.0);
+    approach.points = vec![(100.0, 110.0), (270.0, 104.0)];
+    let mut deck = road_way(2, &[2, 3], Family::Asf3, 104.0);
+    deck.points = vec![(270.0, 104.0), (315.0, 95.0)];
+    if let FeatureKind::Road {
+        bridge: over,
+        layer,
+        ..
+    } = &mut deck.kind
+    {
+        *over = true;
+        *layer = 1;
+    }
+    let mut carries_on = road_way(3, &[3, 4], Family::Asf3, 95.0);
+    carries_on.points = vec![(315.0, 95.0), (480.0, 92.0)];
+    let mut near_half = rail_way(5, &[6, 7], 100.0, false, 1);
+    near_half.points = vec![(100.0, 100.0), (297.0, 100.0)];
+    let mut far_half = rail_way(6, &[7, 8], 100.0, false, 1);
+    far_half.points = vec![(297.0, 100.0), (315.0, 100.0)];
+    let mut carries_the_track_on = rail_way(8, &[8, 10], 100.0, false, 1);
+    carries_the_track_on.points = vec![(315.0, 100.0), (450.0, 100.0)];
+    // a third arm at the far half's far node keeps the far half a stretch of its own
+    let mut yard = rail_way(9, &[8, 11], 100.0, false, 1);
+    yard.points = vec![(315.0, 100.0), (315.0, 140.0)];
+    let mut side = rail_way(7, &[7, 9], 100.0, false, 1);
+    side.points = vec![(297.0, 100.0), (320.0, 97.0)];
+    vec![
+        approach,
+        deck,
+        carries_on,
+        near_half,
+        far_half,
+        carries_the_track_on,
+        yard,
+        side,
+    ]
+}
+
+/// Whether `tie` holds the members `one` and `other` together, in either order.
+fn holds(tie: &naves_core::corridor::BankTie, one: &str, other: &str) -> bool {
+    let b = match &tie.b {
+        naves_core::corridor::TieEnd::Member(b) => b.as_str(),
+        naves_core::corridor::TieEnd::Fixed(_) => "",
+    };
+    (tie.a == one && b == other) || (tie.a == other && b == one)
+}
+
+#[test]
+fn the_ties_of_a_line_that_the_deck_crosses_before_its_node_fall_too() {
+    // the ruling of fix round 3 (review R2-1): OpenStreetMap splits the line below a deck as readily as the deck itself.
+    // The bridge crosses the near half of the track at (290, 100), 7 m west of the track's next node, and the far half
+    // carries on through that node, running beside the deck's own continuation. Its ties inside the reach of the crossing
+    // are no bank either; the side arm at that node — no continuation — keeps its own
+    let features = split_under_the_deck();
+    let (graph, rails) = graph_of(&features);
+    let mut lines = members(&graph, &rails, &[], &synthetic_catalog(), &|_| 1, false);
+    let plain = bank_ties(&lines);
+    bridge_holds(&mut lines, &graph, &rails);
+    let heald = bank_ties(&lines);
+    let crossing = (290.0, 100.0);
+    let inside: Vec<&naves_core::corridor::BankTie> = plain
+        .iter()
+        .filter(|tie| holds(tie, "3:3-4", "6:7-8"))
+        .filter(|tie| {
+            let rail = if tie.a == "6:7-8" { tie.at_a } else { tie.at_b };
+            (rail.0 - crossing.0).hypot(rail.1 - crossing.1) <= 25.0
+        })
+        .collect();
+    assert!(
+        inside.len() >= 2,
+        "the far half runs beside the deck's continuation inside the reach of the crossing: {plain:?}"
+    );
+    for tie in &inside {
+        assert!(
+            !heald.contains(tie),
+            "a tie of the far half inside the reach of the crossing stayed: {tie:?}"
+        );
+    }
+    // the side arm at the node of the split is no continuation of the near half, so its ties stay
+    let side_plain: Vec<&naves_core::corridor::BankTie> = plain
+        .iter()
+        .filter(|tie| holds(tie, "3:3-4", "7:7-9"))
+        .collect();
+    let side_heald: Vec<&naves_core::corridor::BankTie> = heald
+        .iter()
+        .filter(|tie| holds(tie, "3:3-4", "7:7-9"))
+        .collect();
+    assert!(
+        !side_plain.is_empty(),
+        "the side arm runs beside the deck's continuation too: {plain:?}"
+    );
+    assert_eq!(
+        side_heald, side_plain,
+        "a side arm at the node of the split lost a tie"
+    );
+}
+
 #[test]
 fn a_bridge_that_carries_one_line_over_the_other_takes_the_bank_ties_off_the_pair() {
     // a road bridge over a track: the deck is held where it is, so the height solve may not tie it down to the track below
