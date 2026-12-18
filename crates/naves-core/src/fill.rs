@@ -74,11 +74,12 @@ pub struct FillPreset {
 pub enum FillMode {
     /// Fill the area with its preset.
     Add,
-    /// Keep every fill of every preset out of the area (its `preset` is ignored).
+    /// A cut-out where nothing grows: it clears every preset, areas, lines and points alike, and its `preset` is
+    /// ignored.
     Clear,
 }
 
-/// A polygon to fill, or to clear.
+/// A polygon to fill, or to clear (`FillMode::Clear` clears every preset; see there).
 #[derive(Debug, Clone, PartialEq)]
 pub struct FillArea {
     /// The name of the fill; it seeds the stream and is part of the object ids.
@@ -350,6 +351,11 @@ fn make_object(
     }
 }
 
+/// True when `v <= limit`; a NaN is within nothing.
+fn within(v: f64, limit: f64) -> bool {
+    v <= limit
+}
+
 /// True when the random number `u` is below the probability `p` (a probability that is NaN accepts nothing).
 fn accepts(u: f64, p: f64) -> bool {
     u < p
@@ -368,7 +374,10 @@ fn scale_of(preset: &FillPreset, u: f64) -> f64 {
 /// `Clear` area, pass the slope rule (none above `max_slope_deg`, half from `half_density_from_deg`), the `share`
 /// and not be `blocked`. A later area's object within 1.5 m of an earlier area's is dropped. Where `Add` areas of
 /// one preset overlap, the first of them in the list fills the overlap at the product of the factors. Lines and
-/// points are only checked with `blocked`.
+/// points are only checked with `blocked` and the `Clear` areas, and only the ones that touch an asked tile are
+/// walked.
+///
+/// A NaN or infinite position, density or slope places nothing.
 #[must_use]
 pub fn fill(
     ctx: &FillContext<'_>,
@@ -438,7 +447,7 @@ pub fn fill(
 
     let caches = candidate_caches(ctx, &adds, &asked, &valid);
 
-    let mut by_tile = line_and_point_objects(ctx, lines, points, &asked, &valid);
+    let mut by_tile = line_and_point_objects(ctx, lines, points, &clears, &asked, &valid);
 
     let per_tile: Vec<Vec<GeneratedObject>> = asked
         .par_iter()
@@ -519,12 +528,15 @@ fn tile_objects(
                 continue;
             }
             let target = preset.density_per_ha * factor * ctx.density;
+            if !target.is_finite() {
+                continue;
+            }
             let mut keep = (target / available_per_ha).min(1.0);
             if !accepts(u_thin, keep) {
                 continue;
             }
             let slope = f64::from(ctx.heightmap.sample(p.0, p.1).slope_deg());
-            if slope > preset.max_slope_deg {
+            if !within(slope, preset.max_slope_deg) {
                 continue;
             }
             if slope >= preset.half_density_from_deg {
@@ -565,22 +577,29 @@ fn line_and_point_objects(
     ctx: &FillContext<'_>,
     lines: &[FillLine],
     points: &[FillPoint],
+    clears: &[(&FillArea, Bounds)],
     asked: &[Tile],
     valid: &dyn Fn(Tile) -> bool,
 ) -> BTreeMap<Tile, Vec<GeneratedObject>> {
     let mut by_tile: BTreeMap<Tile, Vec<GeneratedObject>> = BTreeMap::new();
-    let mut put = |fill: &str, n: u32, at: (f64, f64), preset: &FillPreset, mut rng: FillRng| {
+    let mut put = |fill: &str, n: u32, at: (f64, f64), preset: &FillPreset, stream: Tile| {
         let tile = (tile_index(at.0), tile_index(at.1));
-        if !valid(tile)
+        if !at.0.is_finite()
+            || !at.1.is_finite()
+            || !valid(tile)
             || asked.binary_search(&tile).is_err()
             || at.0 < 0.0
             || at.1 < 0.0
             || at.0 >= ctx.map_size_m
             || at.1 >= ctx.map_size_m
+            || clears
+                .iter()
+                .any(|(c, b)| in_bounds(*b, at) && in_rings(&c.rings, at.0, at.1))
             || (ctx.blocked)(at, preset.form)
         {
             return;
         }
+        let mut rng = rng_for(ctx.seed, &[fill], stream);
         let (u_model, u_yaw, u_scale) = (
             poisson::unit(&mut rng),
             poisson::unit(&mut rng),
@@ -605,6 +624,12 @@ fn line_and_point_objects(
         if !(line.interval_m >= MIN_INTERVAL_M && line.interval_m.is_finite()) {
             continue;
         }
+        // A line that touches none of the asked tiles is not walked at all.
+        let grow = line.side_jitter_m.abs();
+        let touched = tiles_of(bounds_of(line.points.iter()), ctx.map_size_m, grow);
+        if !touched.iter().any(|t| asked.binary_search(t).is_ok()) {
+            continue;
+        }
         let mut n: u32 = 0;
         let mut next = 0.0;
         let mut walked = 0.0;
@@ -623,13 +648,7 @@ fn line_and_point_objects(
                     a.1 + dy * t + dx / len * side * line.side_jitter_m,
                 );
                 let slot = i32::try_from(n).unwrap_or(i32::MAX);
-                put(
-                    &line.id,
-                    n,
-                    at,
-                    preset,
-                    rng_for(ctx.seed, &[line.id.as_str()], (slot, 0)),
-                );
+                put(&line.id, n, at, preset, (slot, 0));
                 n += 1;
                 next = f64::from(n) * line.interval_m;
             }
@@ -640,13 +659,7 @@ fn line_and_point_objects(
         let Some(preset) = ctx.presets.get(&p.preset) else {
             continue;
         };
-        put(
-            &p.id,
-            0,
-            p.at,
-            preset,
-            rng_for(ctx.seed, &[p.id.as_str()], (0, 0)),
-        );
+        put(&p.id, 0, p.at, preset, (0, 0));
     }
     by_tile
 }

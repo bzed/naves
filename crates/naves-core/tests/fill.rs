@@ -112,6 +112,7 @@ fn square(id: &str, x0: f64, y0: f64, x1: f64, y1: f64, factor: f64, mode: FillM
 struct Setup {
     hm: Heightmap,
     presets: BTreeMap<String, FillPreset>,
+    density: f64,
 }
 
 impl Setup {
@@ -119,6 +120,7 @@ impl Setup {
         Setup {
             hm: flat(map),
             presets: presets(p),
+            density: 1.0,
         }
     }
 
@@ -135,7 +137,7 @@ impl Setup {
         let choose = |p: &FillPreset, _at, r| weighted(&p.models, r);
         let ctx = FillContext {
             seed: 11,
-            density: 1.0,
+            density: self.density,
             map_size_m: map,
             heightmap: &self.hm,
             presets: &self.presets,
@@ -529,4 +531,154 @@ fn weighted_picks_in_proportion() {
     assert_eq!(weighted(&models, 1.0).as_deref(), Some("b"));
     assert_eq!(weighted(&[], 0.5), None);
     assert_eq!(weighted(&[("x".into(), 0.0)], 0.5), None);
+}
+
+#[test]
+fn non_finite_input_places_nothing() {
+    let map = 512.0;
+    let mut s = Setup::new(map, preset(5.0, 150.0));
+    let full = square("f", 0.0, 0.0, map, map, 1.0, FillMode::Add);
+    assert_ne!(s.areas(map, std::slice::from_ref(&full)).len(), 0);
+    // A NaN factor or density is no density at all, not full density.
+    let nan_factor = square("f", 0.0, 0.0, map, map, f64::NAN, FillMode::Add);
+    assert_eq!(s.areas(map, &[nan_factor]).len(), 0);
+    s.density = f64::NAN;
+    assert_eq!(s.areas(map, std::slice::from_ref(&full)).len(), 0);
+    s.density = 1.0;
+    // A ground of NaN heights has no slope to judge: nothing grows on it.
+    let mut nan_ground = Setup::new(map, preset(5.0, 150.0));
+    nan_ground.hm.h.fill(f32::NAN);
+    assert_eq!(nan_ground.areas(map, &[full]).len(), 0);
+    // NaN and infinite positions of points and lines never reach the output.
+    let points = [
+        FillPoint {
+            id: "p1".into(),
+            at: (f64::NAN, 5.0),
+            preset: "forest".into(),
+        },
+        FillPoint {
+            id: "p2".into(),
+            at: (5.0, f64::INFINITY),
+            preset: "forest".into(),
+        },
+    ];
+    let line = FillLine {
+        id: "l".into(),
+        points: vec![(10.0, 10.0), (200.0, 10.0)],
+        preset: "forest".into(),
+        interval_m: 8.0,
+        side_jitter_m: f64::NAN,
+    };
+    let objects = s.run(map, &|_, _| false, &|_, _| 1.0, &[], &[line], &points, None);
+    assert!(
+        objects.iter().all(|o| o.x.is_finite() && o.y.is_finite()),
+        "{objects:?}"
+    );
+    let asked = s.run(
+        map,
+        &|_, _| false,
+        &|_, _| 1.0,
+        &[],
+        &[],
+        &points,
+        Some(&[(0, 0)]),
+    );
+    assert_eq!(asked.len(), 0);
+}
+
+#[test]
+fn lines_and_points_respect_clear_areas() {
+    let map = 1024.0;
+    let s = Setup::new(map, preset(5.0, 150.0));
+    let cut = square("cut", 200.0, 0.0, 300.0, 200.0, 1.0, FillMode::Clear);
+    let line = FillLine {
+        id: "hedge".into(),
+        points: vec![(100.0, 100.0), (400.0, 100.0)],
+        preset: "forest".into(),
+        interval_m: 8.0,
+        side_jitter_m: 1.0,
+    };
+    let points = [
+        FillPoint {
+            id: "in".into(),
+            at: (250.0, 50.0),
+            preset: "forest".into(),
+        },
+        FillPoint {
+            id: "out".into(),
+            at: (350.0, 50.0),
+            preset: "forest".into(),
+        },
+    ];
+    let objects = s.run(
+        map,
+        &|_, _| false,
+        &|_, _| 1.0,
+        &[cut],
+        &[line],
+        &points,
+        None,
+    );
+    assert!(
+        objects
+            .iter()
+            .all(|o| !in_box(o, (200.0, 0.0, 300.0, 200.0)))
+    );
+    assert!(objects.iter().any(|o| o.id.feature.starts_with("out:")));
+    assert!(
+        objects
+            .iter()
+            .any(|o| o.x > 300.0 && o.y < 150.0 && o.id.feature.starts_with("hedge:"))
+    );
+    assert!(
+        objects
+            .iter()
+            .any(|o| o.x < 200.0 && o.id.feature.starts_with("hedge:"))
+    );
+}
+
+#[test]
+fn a_single_tile_call_looks_only_at_its_tile() {
+    use std::sync::Mutex;
+    let map = 2048.0;
+    let s = Setup::new(map, preset(5.0, 150.0));
+    let area = square("f", 0.0, 0.0, map, map, 1.0, FillMode::Add);
+    let line = FillLine {
+        id: "hedge".into(),
+        points: vec![(0.0, 10.0), (map - 1.0, 10.0), (map - 1.0, map - 1.0)],
+        preset: "forest".into(),
+        interval_m: 2.0,
+        side_jitter_m: 1.0,
+    };
+    let points: Vec<FillPoint> = (0..8)
+        .map(|i| FillPoint {
+            id: format!("p{i}"),
+            at: (100.0 + 250.0 * f64::from(i), 700.0),
+            preset: "forest".into(),
+        })
+        .collect();
+    let seen = Mutex::new(Vec::new());
+    let blocked = |at: (f64, f64), _: Form| {
+        seen.lock().unwrap().push(at);
+        false
+    };
+    let tile = (3, 0);
+    let objects = s.run(
+        map,
+        &blocked,
+        &|_, _| 1.0,
+        std::slice::from_ref(&area),
+        std::slice::from_ref(&line),
+        &points,
+        Some(&[tile]),
+    );
+    assert_ne!(objects.len(), 0);
+    let seen = seen.into_inner().unwrap();
+    assert_ne!(seen.len(), 0);
+    for at in seen {
+        assert!(
+            (at.0 / TILE_M) as i32 == tile.0 && (at.1 / TILE_M) as i32 == tile.1,
+            "blocked was asked about {at:?}, outside tile {tile:?}"
+        );
+    }
 }
