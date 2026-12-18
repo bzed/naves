@@ -620,8 +620,11 @@ pub(super) struct RampJoint {
 /// A joint is not added closer than [`RAMP_JOINT_MIN_M`] to a joint the road has: the road's joint is held to the
 /// junction instead (`RampJoint::existing`; not the start of the chain, a bridge deck or a joint another junction
 /// holds), and not closer to one added before it (the two where the road enters and leaves a patch that short are one,
-/// at the nearest approach). Where no joint can be held that way, the junction is held by the older rules (`Arm`,
-/// and for a run next to a bridge deck a crossing row, see [`crossings`]). Only the pieces of a plain road are split: not a bridge deck, a junction piece, nor the chain of
+/// at the nearest approach). Every such joint is held, one for the entry and one for the exit where the road has one
+/// near each: two joints of a piece held on the plane put the piece on the plane, so the road lies on it where it
+/// passes the patch (held at the nearer one only, it kept its own grade inside the patch and rose through the road
+/// above where a road ended on it). Where no joint can be held that way, the junction is held by the older rules
+/// (`Arm`, and for a run next to a bridge deck a crossing row, see [`crossings`]). Only the pieces of a plain road are split: not a bridge deck, a junction piece, nor the chain of
 /// a roundabout, whose joints lie on its plane. A junction that already holds a variable of the chain by another
 /// rule than `Arm` (a junction piece, a chain end, a chain that ends on this road) is not given joints.
 pub(super) fn ramp_joints(
@@ -754,11 +757,14 @@ fn band_exit(
 /// it rises through it). A place within [`MERGE_JOINT_M`] of a joint of the road holds that joint instead
 /// (`RampJoint::existing`), except at the road's end, which needs nothing more.
 ///
-/// A joint is added only where holding it is cheap: where `ground` (the original ground, `None` when it is not
-/// known: every joint is added) lies within [`HOLD_COST_M`] of the height it would be held to (the junction's `ground`, less the drop, so
-/// that it is the same before and after the solve), and never at a
-/// junction whose plane is given (`Junction::fixed`, a levelled crossing). Where one is left out the road keeps
-/// the hold at its end only.
+/// A joint is added only where holding it is cheap, and that limit is for a road that passes through the patch and
+/// goes on: where `ground` (the original ground, `None` when it is not known: every joint is added) lies within
+/// [`HOLD_COST_M`] of the height it would be held to (the junction's `ground`, less the drop, so that it is the same
+/// before and after the solve). The joint where a road that ends there leaves the band is added whatever the
+/// earthwork costs, so that its last metres follow the plane under the road that runs on instead of rising through
+/// it (maintainer, 2026-12-18). No joint is added at a junction whose plane is given (`Junction::fixed`, a levelled
+/// crossing): an end that rises through the road above there is reported as `crate::validate::Rule::OverlayEndAbove`.
+/// Where one is left out the road keeps the hold at its end only.
 fn overlay_joints(
     net: &PlacedNetwork,
     chain: &Chain,
@@ -837,7 +843,10 @@ fn overlay_joints(
                 let held = junction.ground - overlay_drop(junction, ids);
                 (held - ground(point)).abs() > HOLD_COST_M
             });
-            if dear {
+            // a road that ends here is held at the band's edge whatever the earthwork costs (`band`: its last
+            // metres follow the plane, they do not rise through the road above); a road that only passes keeps
+            // its hold there only where it is cheap
+            if dear && !band {
                 continue;
             }
             let near = |k: usize| {
@@ -898,8 +907,8 @@ fn ramp_joints_at(
     } else {
         vec![t_in, t_out]
     };
-    // the road's own joints that are too close for another: the junction holds the nearest one, as the older rule
-    // did, not both ends of a piece
+    // the road's own joints that stand in for an entry or an exit: a joint that is too close for another joint
+    // takes its place, and is held to the junction instead of the joint that would have been added
     let mut own_joints: Vec<usize> = Vec::new();
     let mut added: Vec<RampJoint> = Vec::new();
     for t in wanted {
@@ -942,10 +951,15 @@ fn ramp_joints_at(
             .get(k)
             .map_or(f64::INFINITY, |j| (j.0 - cx).hypot(j.1 - cy))
     };
-    if let Some(joint) = own_joints
-        .into_iter()
-        .min_by(|a, b| from_junction(*a).total_cmp(&from_junction(*b)))
-    {
+    // every joint of the road that stands in for an entry or an exit is held, not only the nearest: two joints on
+    // the plane put the piece between them on the plane, so the road lies on it where it passes (one hold leaves
+    // the road's own grade inside the patch, and a road that ends there, held under the plane, rises through it)
+    own_joints.sort_by(|a, b| {
+        from_junction(*a)
+            .total_cmp(&from_junction(*b))
+            .then(a.cmp(b))
+    });
+    for joint in own_joints {
         added.push(RampJoint {
             segment,
             t: 0.0,

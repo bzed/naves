@@ -680,6 +680,121 @@ fn a_road_under_an_overlay_lies_5_cm_below() {
     assert!((street - solved.points[0].height).abs() < 1e-6);
 }
 
+/// The height of `strip` at the place on its centre line nearest `point` (the surface height a viewer sees there).
+fn height_near(strip: &RoadStrip, point: (f64, f64)) -> Option<f64> {
+    let mut best: Option<(f64, f64)> = None;
+    for pair in strip.joints.windows(2) {
+        let [a, b] = pair else { continue };
+        let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+        let qa = dx * dx + dy * dy;
+        let t = if qa > 0.0 {
+            (((point.0 - a.0) * dx + (point.1 - a.1) * dy) / qa).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let distance = (a.0 + t * dx - point.0).hypot(a.1 + t * dy - point.1);
+        if best.is_none_or(|(nearest, _)| distance < nearest) {
+            best = Some((distance, a.2 + t * (b.2 - a.2)));
+        }
+    }
+    best.map(|(_, height)| height)
+}
+
+/// A junction where roads meet without a piece, at `at`, with the plane `height` over the ground `ground`, of the
+/// stretches `stretches`; the stretches `lower` lie under the road that runs on.
+fn overlay_at(
+    at: (f64, f64),
+    ground: f64,
+    height: f64,
+    patch_m: f64,
+    stretches: &[&str],
+    lower: &[&str],
+) -> Junction {
+    Junction {
+        at,
+        kind: JunctionKind::Overlay,
+        ground,
+        height,
+        rank: 3,
+        patch_m,
+        stretches: stretches.iter().map(|s| (*s).to_string()).collect(),
+        lower: lower.iter().map(|s| (*s).to_string()).collect(),
+        gradient: (0.0, 0.0),
+        tilt_axis: Some((1.0, 0.0)),
+        tilt_cap: 0.08,
+        fixed: false,
+    }
+}
+
+#[test]
+fn the_road_that_runs_on_an_overlay_lies_on_the_plane() {
+    // A T without a junction piece. The through road's joints lie 9 m either side of the crossing, so it has none
+    // inside the patch; the plane stands 0.6 m over the flat ground and tilts 5 % along the through road. Both of
+    // those joints are held on the plane (a junction holds the through road at every joint it has beside the
+    // patch, not only the nearest), so the through road lies on the plane where the other road ends on it, and
+    // that road, held OVERLAY_DROP_M under the plane, passes under it.
+    let hm = terrain(128, 3.125, |_, _| 100.0);
+    let through = vec![
+        piece(
+            "t",
+            0,
+            PlacedKind::Piece,
+            Family::City,
+            (50.0, 200.0),
+            (191.0, 200.0),
+        ),
+        piece(
+            "t",
+            1,
+            PlacedKind::Piece,
+            Family::City,
+            (191.0, 200.0),
+            (209.0, 200.0),
+        ),
+        piece(
+            "t",
+            2,
+            PlacedKind::Piece,
+            Family::City,
+            (209.0, 200.0),
+            (350.0, 200.0),
+        ),
+    ];
+    let side = vec![piece(
+        "s",
+        0,
+        PlacedKind::Piece,
+        Family::Mud,
+        (200.0, 300.0),
+        (200.0, 200.0),
+    )];
+    let net = network(vec![through, side]);
+    let mut overlay = overlay_at((200.0, 200.0), 100.0, 100.6, 6.0, &["t", "s"], &["s"]);
+    overlay.gradient = (0.05, 0.0);
+    let junctions = Junctions {
+        points: vec![overlay],
+        ..Junctions::default()
+    };
+    let (p, solved) = solve_plain(&net, &hm, &junctions, &[]).unwrap();
+    let plane = &solved.points[0];
+    let (through_strip, side_strip) = (&p.strips[0], &p.strips[1]);
+    let at = (200.0, 200.0);
+    let on_plane = height_near(through_strip, at).unwrap();
+    assert!(
+        (on_plane - plane.height_at(at)).abs() < 1e-6,
+        "the road that runs on is at {on_plane} at the crossing, the plane at {}",
+        plane.height_at(at)
+    );
+    // across the through road at the edge of its band: the road that ends is OVERLAY_DROP_M under it
+    let band = (200.0, 200.0 + plane.patch_m);
+    let above = height_near(through_strip, band).unwrap();
+    let under = height_near(side_strip, band).unwrap();
+    assert!(
+        (above - under - OVERLAY_DROP_M).abs() < 0.01,
+        "the road that runs on is at {above} at the band's edge, the road that ends at {under}"
+    );
+}
+
 #[test]
 fn a_single_piece_network_solves() {
     let hm = terrain(128, 6.25, |_, y| 100.0 + 0.05 * y);
@@ -2338,11 +2453,11 @@ fn a_junction_off_the_run_or_that_the_road_does_not_belong_to_holds_nothing() {
 }
 
 #[test]
-fn a_plain_road_is_held_to_a_junction_it_passes_at_a_joint_of_its_own_not_by_a_crossing_row() {
+fn a_plain_road_is_held_to_a_junction_it_passes_at_its_own_joints_not_by_a_crossing_row() {
     // 12.5 m pieces; the junction 3 m from the strip between two joints, 6 m from each, patch 5 m: where the road
-    // enters and leaves the patch is 2.3 m from a joint (under RAMP_JOINT_MIN_M) on either side, so none is added and
-    // the nearer of the two joints holds the junction, one not both (the crossing rows are for runs that touch a
-    // deck and change nothing here)
+    // enters and leaves the patch is 2.3 m from a joint (under RAMP_JOINT_MIN_M) on either side, so none is added
+    // and those two joints hold the junction, one for the entry and one for the exit, so that the road lies on the
+    // plane where it passes (the crossing rows are for runs that touch a deck and change nothing here)
     let net = network(vec![pieces(
         "a",
         Family::Asf3,
@@ -2360,8 +2475,16 @@ fn a_plain_road_is_held_to_a_junction_it_passes_at_a_joint_of_its_own_not_by_a_c
     };
     let holds = chain_holds(&net, &net.chains[0], 4.0, &junctions, &flat_100());
     let held: Vec<_> = holds.iter().filter_map(|(_, h)| h.as_ref()).collect();
-    assert_eq!(held.len(), 1, "{held:?}");
-    assert_eq!(held[0].rule, naves_core::profile::HoldRule::Patch);
+    assert_eq!(held.len(), 2, "{held:?}");
+    for hold in &held {
+        assert_eq!(hold.rule, naves_core::profile::HoldRule::Patch);
+        assert!(
+            (hold.height - 101.0).abs() < 1e-9,
+            "the hold at {:?} is at {}",
+            hold.at,
+            hold.height
+        );
+    }
 }
 
 /// The ring-held version of the run: the junction at (300, `at_y`) lies on a level ring at `ring` metres, so its

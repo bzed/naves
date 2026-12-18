@@ -323,10 +323,15 @@ its other end to a junction piece (that part keeps the default depth, because an
 the piece's port), the end is placed where it shows least and the build reports `overlay_end_shows`. A lower road that crosses it (two higher roads that leave it on opposite sides) is interrupted: it ends under one edge and starts again under
 the other; two higher roads that leave it on the same side (a fork) do not interrupt it, they end on it. A road that
 ends on a road that runs on lies under it, whatever its surface: the road that runs on is the one on top, without an
-end cap on the road that ends there and with its end wholly on the road above. Under the higher road the lower
+end cap on the road that ends there and with its end wholly on the road above. The road that runs on is held on the
+junction's plane where it passes the crossing, at every joint of its own that stands in for an entry or an exit of
+the junction's patch, so that the two surfaces meet at the depth the rule asks for. Under the higher road the lower
 road is 5 cm below its surface, across the higher road's whole width and not only at the end, so the two surfaces do
-not flicker and the lower road does not rise through the higher one where it comes down a slope onto it (on a steep bank it is held there only where that costs at most a metre of earthwork, and never at a crossing whose height is given by a levelled bridge); the ground there lies on the
-junction's plane like under any junction. A piece of road between two such cuts that is shorter than half its width is left out, and the
+not flicker and the lower road does not rise through the higher one where it comes down a slope onto it. A road that
+ends there is held at the edge of the other road's band whatever earthwork that costs, so that its last metres follow
+the plane; a road that only passes is held there only where that costs at most a metre of earthwork, and neither is
+held at a crossing whose height is given by a levelled bridge. The ground there lies on the junction's plane like under
+any junction. A piece of road between two such cuts that is shorter than half its width is left out, and the
 build says so. These overlaps are intended; they are not `road_conflict` findings and not `join_without_junction`.
 `join_without_junction` is left for crossings where no road runs through (several roads of different surfaces that all
 end at one point).

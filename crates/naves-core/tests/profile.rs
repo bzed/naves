@@ -19,10 +19,14 @@ use naves_core::features::{Feature, FeatureKind, Source};
 use naves_core::heightmap::Heightmap;
 use naves_core::junctions::{HOLD_M, Junction, JunctionKind, Junctions, find_junctions};
 use naves_core::limits::{drive_grade, grade_aim, grade_ceiling, min_vertical_radius};
-use naves_core::profile::{BRIDGE_CLEARANCE_M, GradeExcessKind, MEETING_GRADE, Profiles};
+use naves_core::profile::{
+    BRIDGE_CLEARANCE_M, GradeExcessKind, MEETING_GRADE, Profiles, RoadStrip,
+};
 use naves_core::roadfit::Pose;
 use naves_core::roadnet::{RoadGraph, build_graph};
-use naves_core::roadplace::{PlacedKind, PlacedNetwork, PlacedRoad, Slot, place_network};
+use naves_core::roadplace::{
+    OVERLAY_DROP_M, PlacedKind, PlacedNetwork, PlacedRoad, Slot, place_network,
+};
 use naves_core::sideslope::side_slopes;
 use proptest::prelude::*;
 use std::collections::BTreeMap;
@@ -2528,10 +2532,11 @@ fn a_merge_does_not_cross_a_held_joint() {
 }
 
 #[test]
-fn a_road_coming_down_a_steep_bank_onto_an_overlay_is_not_held_at_the_band_exit() {
+fn a_road_coming_down_a_steep_bank_onto_an_overlay_is_held_at_the_band_exit() {
     // a Mud track comes down a bank of 40 % onto an Asf3 road at the foot of the bank: where the track leaves the
-    // band of the Asf3 road the junction's plane lies more than a metre below the ground, so the track is not held
-    // there and its strip has no joint at the band's edge; it keeps the hold at its end.
+    // band of the Asf3 road the junction's plane lies more than a metre below the ground. A road that ends there is
+    // held at the band's edge all the same, so that its last metres follow the plane instead of rising out of the
+    // bank through the road above; the earthwork that costs is accepted.
     let angle = 45_f64.to_radians();
     let (net, graph) = placed(&[
         feature(
@@ -2553,25 +2558,138 @@ fn a_road_coming_down_a_steep_bank_onto_an_overlay_is_not_held_at_the_band_exit(
     assert_eq!(net.overlays.len(), 1);
     let hm = terrain(128, 3.125, |_, y| 100.0 + 0.4 * (y - 200.0).max(0.0));
     let found = find_junctions(&net, &graph, &hm);
-    let (profiles, _) = solve_clearing(&net, &hm, &found, &[], &RoadGraph::default(), &|_| None);
-    let band = found.points[0].patch_m;
-    let mut checked = 0;
+    let (profiles, solved) =
+        solve_clearing(&net, &hm, &found, &[], &RoadGraph::default(), &|_| None);
+    let junction = &solved.points[0];
+    let band = junction.patch_m;
+    let across = |p: (f64, f64)| match junction.tilt_axis {
+        Some((ux, uy)) => ((p.0 - junction.at.0) * uy - (p.1 - junction.at.1) * ux).abs(),
+        None => (p.0 - junction.at.0).hypot(p.1 - junction.at.1),
+    };
+    let mut at_band = 0;
     for (strip, chain) in profiles.strips.iter().zip(&net.chains) {
         if net.roads[chain[0]].family != Family::Mud {
             continue;
         }
         for joint in &strip.joints {
-            checked += 1;
-            let across = (joint.1 - 200.0).abs();
+            if (across((joint.0, joint.1)) - band).abs() >= 0.5 {
+                continue;
+            }
+            at_band += 1;
+            let held =
+                junction.height_at((joint.0, joint.1)) - naves_core::roadplace::OVERLAY_DROP_M;
             assert!(
-                !(band - 0.5..band + 0.5).contains(&across),
-                "a joint at the band exit ({:.2}, {:.2}), held to a plane a metre below the ground",
+                (joint.2 - held).abs() < 1e-6,
+                "the joint at the band exit ({:.2}, {:.2}) is at {:.3}, the plane less the drop at {held:.3}",
                 joint.0,
-                joint.1
+                joint.1,
+                joint.2
             );
         }
     }
-    assert!(checked > 0, "no strip of the track");
+    assert_eq!(at_band, 1, "no joint at the band exit of the track");
+}
+
+#[test]
+fn a_road_coming_down_a_slope_onto_a_level_road_is_held_under_it() {
+    // A Mud track comes down a slope of about 7 % onto a level Asf3 road. Right beside the junction the ground is a
+    // bank: at the band's edge of the junction the ground lies nearly two metres above the junction's plane, more
+    // than the metre a hold may cost where a road only passes. A road that ends there is held at the band's edge
+    // all the same: across the band it lies OVERLAY_DROP_M under the road that runs on.
+    let mound = |y: f64| 1.9 * (-((y - 207.0) / 4.0).powi(2)).exp();
+    let hm = terrain(128, 3.125, |_, y| {
+        100.0 + 0.07 * (y - 200.0).max(0.0) + mound(y)
+    });
+    let through = vec![
+        piece(
+            "t",
+            0,
+            PlacedKind::Piece,
+            Family::Asf3,
+            (50.0, 200.0),
+            (150.0, 200.0),
+        ),
+        piece(
+            "t",
+            1,
+            PlacedKind::Piece,
+            Family::Asf3,
+            (150.0, 200.0),
+            (250.0, 200.0),
+        ),
+        piece(
+            "t",
+            2,
+            PlacedKind::Piece,
+            Family::Asf3,
+            (250.0, 200.0),
+            (350.0, 200.0),
+        ),
+    ];
+    let side = vec![piece(
+        "s",
+        0,
+        PlacedKind::Piece,
+        Family::Mud,
+        (200.0, 280.0),
+        (200.0, 200.0),
+    )];
+    let net = network(vec![through, side]);
+    let junctions = Junctions {
+        points: vec![Junction {
+            at: (200.0, 200.0),
+            kind: JunctionKind::Overlay,
+            ground: 100.0,
+            height: 100.0,
+            rank: 3,
+            patch_m: 6.0,
+            stretches: ["t", "s"].iter().map(|s| (*s).to_string()).collect(),
+            lower: std::iter::once("s".to_string()).collect(),
+            gradient: (0.0, 0.0),
+            tilt_axis: Some((1.0, 0.0)),
+            tilt_cap: 0.08,
+            fixed: false,
+        }],
+        ..Junctions::default()
+    };
+    let (p, solved) = solve_clearing(&net, &hm, &junctions, &[], &RoadGraph::default(), &|_| None);
+    let plane = &solved.points[0];
+    let band = (200.0, 200.0 + plane.patch_m);
+    // the hold is dear here: the ground at the band's edge lies more than HOLD_COST_M from it
+    let ground_at_band = f64::from(hm.sample(band.0, band.1).height);
+    let cost = (plane.height_at(band) - OVERLAY_DROP_M - ground_at_band).abs();
+    assert!(
+        cost > 1.0,
+        "the ground at the band's edge is {cost:.2} m away"
+    );
+    // the joint at the band's edge lies 5 cm inside it (see the holds), so the track is compared a centimetre
+    // loose: at 7 % that is a millimetre of the track's own climb over the last 5 cm
+    let above = height_near(&p.strips[0], band).unwrap();
+    let under = height_near(&p.strips[1], band).unwrap();
+    assert!(
+        (above - under - OVERLAY_DROP_M).abs() < 0.01,
+        "the road that runs on is at {above} at the band's edge, the track at {under}"
+    );
+}
+
+/// The height of `strip` at the place on its centre line nearest `point`.
+fn height_near(strip: &RoadStrip, point: (f64, f64)) -> Option<f64> {
+    let mut best: Option<(f64, f64)> = None;
+    for pair in strip.joints.windows(2) {
+        let [a, b] = pair else { continue };
+        let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+        let qa = dx * dx + dy * dy;
+        let t = if qa > 0.0 {
+            (((point.0 - a.0) * dx + (point.1 - a.1) * dy) / qa).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let distance = (a.0 + t * dx - point.0).hypot(a.1 + t * dy - point.1);
+        if best.is_none_or(|(nearest, _)| distance < nearest) {
+            best = Some((distance, a.2 + t * (b.2 - a.2)));
+        }
+    }
+    best.map(|(_, height)| height)
 }
 
 #[test]
