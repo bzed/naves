@@ -4,11 +4,13 @@
 //! The network clean-up: the components of a graph, the dead-end stubs and specks, and the junctions too close
 //! to tell apart.
 
+mod common;
+
 use naves_core::catalog::Family;
 use naves_core::features::{Feature, FeatureKind, Source};
 use naves_core::netclean::{
-    ApproachKind, CleanReport, DroppedSpeck, KeptSidepath, clean, components, drop_sidepaths,
-    drop_stubs, make_approaches, merge_junctions, merge_staggered,
+    ApproachKind, CleanReport, DroppedSpeck, KeptSidepath, Switches, clean, clean_with_switches,
+    components, drop_sidepaths, drop_stubs, make_approaches, merge_junctions, merge_staggered,
 };
 use naves_core::roadnet::{RoadGraph, build_graph};
 
@@ -95,7 +97,7 @@ fn a_graph_with_nothing_to_clean_comes_back_the_same_with_an_empty_report() {
             CleanReport {
                 components_before: components(g),
                 components_after: components(g),
-                components_by_step: vec![components(g); 6],
+                components_by_step: vec![components(g); 7],
                 drivable_m_before: report.drivable_m_before,
                 drivable_m_after: report.drivable_m_before,
                 ..CleanReport::default()
@@ -867,7 +869,7 @@ fn a_cluster_whose_straightened_road_would_cross_another_road_is_not_merged() {
 fn clean_reports_the_components_after_every_step_and_the_drivable_length() {
     let g = road_with_stub(plain(2, &[2, 4], &[(50.0, 0.0), (50.0, 4.0)], Family::Asf3));
     let (_, report) = clean(&g, &widths, 8.0);
-    assert_eq!(report.components_by_step, vec![components(&g); 6]);
+    assert_eq!(report.components_by_step, vec![components(&g); 7]);
     assert!((report.drivable_m_before - 104.0).abs() < 1e-9);
     assert!((report.drivable_m_after - 100.0).abs() < 1e-9);
 }
@@ -1227,7 +1229,7 @@ fn clean_removes_sidepaths_first_and_reports_them() {
     let (out, report) = clean(&g, &widths, CELL_M);
     assert_eq!(report.sidepaths.len(), 1);
     assert_eq!(out.stretches.len(), 3);
-    assert_eq!(report.components_by_step, vec![1; 6]);
+    assert_eq!(report.components_by_step, vec![1; 7]);
     let kept = scene(main_road(Family::Asf3), side_road(14.0, Family::Grav));
     let (_, report) = clean(&kept, &narrow, FINE_CELL_M);
     assert_eq!(kept_reasons(&report.sidepaths_kept), ["clear"]);
@@ -2934,7 +2936,7 @@ fn the_junction_inside_the_lot_is_counted_in_the_report() {
     assert_eq!(report.lots_split.len(), 0);
     assert_eq!(report.components_before, 1);
     assert_eq!(report.components_after, 1);
-    assert_eq!(report.components_by_step, vec![1; 7]);
+    assert_eq!(report.components_by_step, vec![1; 8]);
     assert!(near(
         *stretch(&out, "2:2-5").points.last().unwrap(),
         (20.0, 4.0)
@@ -3287,7 +3289,7 @@ fn without_groups_nothing_changes_and_the_report_has_no_lot_entries() {
     assert!(report.lot_roads.is_empty() && report.lot_access.is_empty());
     assert_eq!(report.lots_split.len(), 0);
     assert_eq!(report.junctions_in_lots, 0);
-    assert_eq!(report.components_by_step.len(), 6);
+    assert_eq!(report.components_by_step.len(), 7);
     assert_eq!(components_with(&g, &[]), components(&g));
     let step = drop_lot_roads(&g, &[]);
     let (same, dropped, cut, split) = (step.graph, step.dropped, step.access, step.unchanged);
@@ -4209,4 +4211,67 @@ fn junctions_13_m_apart_are_left() {
     let g = staggered(3.0, 60.0);
     let (out, merged, not_merged) = merge_staggered(&g);
     assert_eq!((out, merged, not_merged), (g, Vec::new(), Vec::new()));
+}
+
+fn bypass_switches(bypasses: bool, stagger: bool) -> Switches {
+    Switches {
+        bypasses,
+        stagger,
+        ..Switches::DEFAULT
+    }
+}
+
+#[test]
+fn the_bypass_step_drops_a_loop_back_to_its_road_when_it_is_switched_on() {
+    let g = build_graph(&common::bypass_loop());
+    let (out, on) = clean_with_switches(&g, &widths, 4.0, &[], bypass_switches(true, false));
+    assert_eq!(on.bypasses.len(), 1, "{:?}", on.bypasses);
+    assert_eq!(on.bypasses_kept, vec![]);
+    assert!(out.stretches.iter().all(|s| !s.id.starts_with("2:")));
+    let (kept, off) = clean_with_switches(&g, &widths, 4.0, &[], bypass_switches(false, false));
+    assert_eq!(off.bypasses, vec![]);
+    assert!(kept.stretches.iter().any(|s| s.id.starts_with("2:")));
+    assert_eq!(
+        on.components_by_step.len(),
+        off.components_by_step.len() + 1
+    );
+    assert_eq!(components(&out), 1);
+}
+
+#[test]
+fn the_bypass_step_runs_before_the_junction_merge() {
+    // site 7 in small: a cross road 8 m beyond the loop's end makes a second junction there, and merging the two
+    // would give a node of five arms
+    let c = Family::City;
+    let mut f = common::bypass_loop();
+    f[0] = common::road_of(
+        c,
+        1,
+        &[1, 2, 3, 8, 4],
+        &[
+            (-50.0, 0.0),
+            (0.0, 0.0),
+            (30.0, 0.0),
+            (38.0, 0.0),
+            (80.0, 0.0),
+        ],
+    );
+    f.push(common::road_of(
+        c,
+        3,
+        &[9, 8, 10],
+        &[(38.0, -40.0), (38.0, 0.0), (38.0, 40.0)],
+    ));
+    let g = build_graph(&f);
+    let (_, off) = clean_with_switches(&g, &widths, 4.0, &[], bypass_switches(false, true));
+    assert!(
+        off.not_merged
+            .iter()
+            .any(|n| n.nodes.contains(&3) && n.nodes.contains(&8)),
+        "{:?}",
+        off.not_merged
+    );
+    let (_, on) = clean_with_switches(&g, &widths, 4.0, &[], bypass_switches(true, true));
+    assert_eq!(on.bypasses.len(), 1);
+    assert!(on.not_merged.is_empty(), "{:?}", on.not_merged);
 }

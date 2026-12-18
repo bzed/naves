@@ -517,7 +517,7 @@ smallest earthwork allowance. No road lies that far under a real deck: the heigh
 that is not there. The position is where the two lines cross. Look at the bridge and the roads around it and report it
 with the way ids. The build is not changed by it. Only the build reports it, not the GUI or the MCP tools.
 
-**`road_roundabout_collapsed`, `road_loop_collapsed`, `road_sidepath_dropped`, `road_stub_dropped`, `road_island_collapsed`, `road_island_kept`, `road_carriageways_merged`, `road_carriageways_kept`, `road_join_squared`, `road_join_not_squared`, `road_junctions_merged`, `road_junctions_not_merged`, `bridge_approach_made` (information)**
+**`road_roundabout_collapsed`, `road_loop_collapsed`, `road_sidepath_dropped`, `road_stub_dropped`, `road_island_collapsed`, `road_island_kept`, `road_bypass_dropped`, `road_bypass_kept`, `road_carriageways_merged`, `road_carriageways_kept`, `road_join_squared`, `road_join_not_squared`, `road_junctions_merged`, `road_junctions_not_merged`, `bridge_approach_made` (information)**
 The build changed the road graph on purpose and says where: a roundabout smaller than 10 m on the map, or tighter than the
 tightest arc of its surface, became a plain crossing, a turning loop of the same size (a road that returns to its own node)
 was left out and the road runs on to its centre, a part of a road that runs beside a road of higher rank, a short dead end or a junction next to another was
@@ -543,6 +543,14 @@ largest move of a junction. `road_island_kept` names the roads around an island 
 instance a held road, a bridge end, a move that would cross another road or split the network, `rounds`: other
 islands next to it took all the rounds the step makes, or `no_spine`: the whole outline is one road, so there is no
 road to keep and none to drop). A road line marked `naves:keep=yes` keeps the place as drawn.
+`road_bypass_dropped` says that a short loop that leaves a road and comes back to the same road further on, with
+nothing else on it, is not placed: the message names the loop's stretches, its length (at most 80 m), the road it
+leaves and how far along that road it comes back (never more than the loop is long); every point of the loop lies within
+30 m of that road (15 m if the loop is nearly as long as that road), and the better road is never the one that is left out. A loop that passes under its own road
+in a tunnel goes with its tunnel. `road_bypass_kept` names a loop that passed those tests and stayed, with the reason:
+`fixed_roads` (a bridge, a roundabout or a held road, `naves:keep=yes`, is on it), `lot_entry` (a lot's access road
+starts inside it), `higher_road` (the road beside it is of a lower rank), `twin_way` (the loop is nearly as long as the road beside it and
+lies more than 15 m from it: the two are the sides of a block) or `would_split`.
 `road_join_squared` and `road_join_not_squared`
 are about a side road that meets a through road at a flat angle (outside 70 to 110 degrees) where a junction piece
 would not fit. `road_join_squared` says that the end of the side road is bent by one arc of the tightest curve of its

@@ -7,6 +7,8 @@
 //!
 //! `cargo run --release -p naves-export --example road-analysis [terrain_size]`
 //!
+//! `BYPASSES=on|off` overrides the switch of the bypass step (`CLEAN bypass` and `CLEAN bypass_kept` lines).
+//!
 //! `STAGES=off|plan|smooth|plan+smooth` chooses the optional stages of the road graph; the build's own
 //! switches decide when it is not set. With planning on, the stage runs **twice**: once here for its
 //! reports and the node check, and once inside the placement (`plan_roads_with` fits its own graph), so
@@ -84,7 +86,7 @@ use naves_core::limits::{
 use naves_core::lot::{
     LOTS_ENABLED, LotArea, LotKind, LotReport, Outcome, centre, contains, edge_distance,
 };
-use naves_core::netclean::{CleanReport, CutAccess};
+use naves_core::netclean::{CleanReport, CutAccess, Switches};
 use naves_core::osm::ways_from;
 use naves_core::osmcopy::project_data;
 use naves_core::profile::{
@@ -97,7 +99,9 @@ use naves_core::roadplace::PlacedKind;
 use naves_core::surface::LoadedSources;
 use naves_core::validate::{Rule, bridge_end_steps, check_roads, lot_violations};
 use naves_export::catalog_read::road_catalog;
-use naves_export::generate::{FittedGraph, Placed, Stages, fitted_graph_from, place_once};
+use naves_export::generate::{
+    FittedGraph, Placed, Stages, fitted_graph_switched, place_once, plan_roads_as_built_switched,
+};
 use naves_export::tools::Tools;
 
 fn len(p: &PieceCheck) -> f64 {
@@ -222,6 +226,24 @@ fn stages_from_env() -> Stages {
     }
 }
 
+/// The simplification switches: the constants, with `BYPASSES=on|off` overriding the bypass step.
+fn switches_from_env() -> Switches {
+    let bypasses = match std::env::var("BYPASSES").ok().as_deref() {
+        Some("on") => true,
+        Some("off") => false,
+        Some(other) => {
+            eprintln!("BYPASSES must be on or off, not {other:?}");
+            std::process::exit(2);
+        }
+        None => Switches::DEFAULT.bypasses,
+    };
+    println!("SWITCHES bypasses={bypasses}");
+    Switches {
+        bypasses,
+        ..Switches::DEFAULT
+    }
+}
+
 fn main() {
     let t0 = Instant::now();
     let solve = solve_from_env();
@@ -343,6 +365,7 @@ fn road_analysis_rest(dir: &Path, project: &Project, tools: &Tools, solve: Solve
     println!("LOT_SKIPPED {}", skipped_lots + skipped_rings);
     let holes_dropped: usize = lot_areas.iter().map(|area| area.holes_dropped).sum();
     println!("LOT_HOLES {holes_dropped}");
+    let switches = switches_from_env();
     let FittedGraph {
         graph: widened,
         built,
@@ -361,7 +384,7 @@ fn road_analysis_rest(dir: &Path, project: &Project, tools: &Tools, solve: Solve
         bridges,
         corridor,
         rail_fit: _,
-    } = fitted_graph_from(
+    } = fitted_graph_switched(
         read.features(),
         &catalog,
         &base,
@@ -370,6 +393,8 @@ fn road_analysis_rest(dir: &Path, project: &Project, tools: &Tools, solve: Solve
         &streams,
         &lot_areas,
         read.bridge_water(),
+        switches,
+        None,
     );
     if stages.rail {
         // the railways of the build's features, for the crossings the corridor block counts
@@ -480,7 +505,7 @@ fn road_analysis_rest(dir: &Path, project: &Project, tools: &Tools, solve: Solve
             }
             at
         };
-        let plain = fitted_graph_from(
+        let plain = fitted_graph_switched(
             read.features(),
             &catalog,
             &base,
@@ -495,6 +520,8 @@ fn road_analysis_rest(dir: &Path, project: &Project, tools: &Tools, solve: Solve
             &streams,
             &lot_areas,
             read.bridge_water(),
+            switches,
+            None,
         );
         let (after, before) = (ends(&built), ends(&plain.built));
         // classes: two-stretch, junction, dead end, bridge end, tunnel end
@@ -699,6 +726,8 @@ fn road_analysis_rest(dir: &Path, project: &Project, tools: &Tools, solve: Solve
             ("road_carriageways_kept", clean.carriageways_kept.len()),
             ("road_island_collapsed", clean.islands.len()),
             ("road_island_kept", clean.islands_kept.len()),
+            ("road_bypass_dropped", clean.bypasses.len()),
+            ("road_bypass_kept", clean.bypasses_kept.len()),
             ("road_junctions_merged", clean.merged.len()),
             ("road_junctions_not_merged", clean.not_merged.len()),
             ("bridge_approach_made", clean.approaches.len()),
@@ -772,6 +801,18 @@ fn road_analysis_rest(dir: &Path, project: &Project, tools: &Tools, solve: Solve
             println!(
                 "CLEAN island_kept {:?} at ({:.0}, {:.0}): {}",
                 k.stretches, k.at.0, k.at.1, k.reason
+            );
+        }
+        for d in &clean.bypasses {
+            println!(
+                "CLEAN bypass dropped {:?} road {} length {:.1} m way {:.1} m reach {:.1} m at ({:.0}, {:.0})",
+                d.dropped, d.road, d.length_m, d.way_m, d.reach_m, d.at.0, d.at.1
+            );
+        }
+        for k in &clean.bypasses_kept {
+            println!(
+                "CLEAN bypass_kept {:?} road {} at ({:.0}, {:.0}): {}",
+                k.stretches, k.road, k.at.0, k.at.1, k.reason
             );
         }
         println!("CLEAN specks {}", clean.specks.len());
@@ -918,7 +959,7 @@ fn road_analysis_rest(dir: &Path, project: &Project, tools: &Tools, solve: Solve
         );
     }
     let started = Instant::now();
-    let plan = naves_export::generate::plan_roads_as_built(
+    let plan = plan_roads_as_built_switched(
         &read,
         project,
         &catalog,
@@ -927,6 +968,7 @@ fn road_analysis_rest(dir: &Path, project: &Project, tools: &Tools, solve: Solve
         &frame,
         stages,
         &lot_areas,
+        switches,
         &|m| {
             eprintln!("{m}");
         },

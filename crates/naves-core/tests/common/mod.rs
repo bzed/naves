@@ -173,3 +173,51 @@ pub fn deck_road(
     }
     f
 }
+
+/// A way along x from (-50, 0) [1] over (0, 0) [2] and (30, 0) [3] to (80, 0) [4], of `City`.
+pub fn bypass_way1() -> Feature {
+    road_of(
+        Family::City,
+        1,
+        &[1, 2, 3, 4],
+        &[(-50.0, 0.0), (0.0, 0.0), (30.0, 0.0), (80.0, 0.0)],
+    )
+}
+
+/// A loop that leaves its road at [2], runs 70 m round over (0, 20) [5] and (30, 20) [6] and comes back at [3],
+/// 30 m further on (reach 20 m).
+pub fn bypass_loop() -> Vec<Feature> {
+    vec![
+        bypass_way1(),
+        road_of(
+            Family::City,
+            2,
+            &[2, 5, 6, 3],
+            &[(0.0, 0.0), (0.0, 20.0), (30.0, 20.0), (30.0, 0.0)],
+        ),
+    ]
+}
+
+/// A loop of three ways that passes under its road in a tunnel (way 3): [2] to (15, -8) [5], the tunnel to
+/// (15, 8) [6], then over (25, 15) [7] back to [3].
+pub fn bypass_under_road() -> Vec<Feature> {
+    vec![
+        bypass_way1(),
+        road_of(Family::Asf3, 2, &[2, 5], &[(0.0, 0.0), (15.0, -8.0)]),
+        deck_road(
+            3,
+            Family::Asf3,
+            Oneway::No,
+            true,
+            -1,
+            &[5, 6],
+            &[(15.0, -8.0), (15.0, 8.0)],
+        ),
+        road_of(
+            Family::Asf3,
+            4,
+            &[6, 7, 3],
+            &[(15.0, 8.0), (25.0, 15.0), (30.0, 0.0)],
+        ),
+    ]
+}

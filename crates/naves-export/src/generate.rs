@@ -845,6 +845,38 @@ pub fn plan_roads_as_built(
     lots: &[LotArea],
     progress: &dyn Fn(&str),
 ) -> Result<RoadPlan, BuildError> {
+    plan_roads_as_built_switched(
+        read,
+        project,
+        catalog,
+        base,
+        lakes,
+        frame,
+        stages,
+        lots,
+        netclean::Switches::DEFAULT,
+        progress,
+    )
+}
+
+/// [`plan_roads_as_built`] with the switches of the clean-up's simplification steps as an argument instead of the
+/// constants (see [`fitted_graph_switched`]). For measurement of a step before it is switched on.
+///
+/// # Errors
+/// As [`plan_roads`].
+#[expect(clippy::too_many_arguments, reason = "one input per source and switch")]
+pub fn plan_roads_as_built_switched(
+    read: &BuildRead,
+    project: &Project,
+    catalog: &PieceCatalog,
+    base: &Heightmap,
+    lakes: &[LandPolygon],
+    frame: &MapGeo,
+    stages: Stages,
+    lots: &[LotArea],
+    switches: netclean::Switches,
+    progress: &dyn Fn(&str),
+) -> Result<RoadPlan, BuildError> {
     let read = &read.read;
     let bridge_water: Vec<Vec<(f64, f64)>> = read
         .bridge_water
@@ -870,6 +902,7 @@ pub fn plan_roads_as_built(
             platforms: &read.rail_platforms,
             areas: &areas,
         }),
+        switches,
         progress,
     )
 }
@@ -1771,6 +1804,38 @@ pub fn plan_roads_with(
     lots: &[LotArea],
     progress: &dyn Fn(&str),
 ) -> Result<RoadPlan, BuildError> {
+    plan_roads_switched(
+        features,
+        catalog,
+        base,
+        water,
+        lakes,
+        frame,
+        stages,
+        lots,
+        netclean::Switches::DEFAULT,
+        progress,
+    )
+}
+
+/// [`plan_roads_with`] with the switches of the clean-up's simplification steps as an argument instead of the
+/// constants (see [`fitted_graph_switched`]). For measurement of a step before it is switched on.
+///
+/// # Errors
+/// As [`plan_roads`].
+#[expect(clippy::too_many_arguments, reason = "one input per source and switch")]
+pub fn plan_roads_switched(
+    features: &[Feature],
+    catalog: &PieceCatalog,
+    base: &Heightmap,
+    water: &[Vec<(f64, f64)>],
+    lakes: &[LandPolygon],
+    frame: &MapGeo,
+    stages: Stages,
+    lots: &[LotArea],
+    switches: netclean::Switches,
+    progress: &dyn Fn(&str),
+) -> Result<RoadPlan, BuildError> {
     let catalog = catalog.with_fresh_fits();
     plan_roads_from(
         features,
@@ -1784,6 +1849,7 @@ pub fn plan_roads_with(
         stages,
         lots,
         None,
+        switches,
         progress,
     )
 }
@@ -1856,6 +1922,7 @@ fn plan_roads_from(
     stages: Stages,
     lots: &[LotArea],
     rail_options: Option<RailOptions<'_>>,
+    switches: netclean::Switches,
     progress: &dyn Fn(&str),
 ) -> Result<RoadPlan, BuildError> {
     let FittedGraph {
@@ -1878,7 +1945,7 @@ fn plan_roads_from(
         ..
     } = {
         let _span = tracing::debug_span!("stage.fitted_graph").entered();
-        fitted_graph_with_rail(
+        fitted_graph_switched(
             features,
             catalog,
             base,
@@ -1887,6 +1954,7 @@ fn plan_roads_from(
             water,
             lots,
             bridge_water,
+            switches,
             rail_options,
         )
     };
@@ -5881,6 +5949,7 @@ fn place_roads(
                 platforms: &read.rail_platforms,
                 areas: &areas,
             }),
+            netclean::Switches::DEFAULT,
             progress,
         )?
     };
