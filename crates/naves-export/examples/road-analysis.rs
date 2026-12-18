@@ -9949,17 +9949,58 @@ fn rail_measure(dir: &Path, project: &mut Project, tools: &Tools, switch: &str, 
             );
         }
     }
-    // the sites of the road rules a bank tie can move, one line each: what attributes a change between two runs to a site
-    // (plan Task 16, fix round 1). `RAIL finding` above gives counts only, and the counts hide which site moved
+    // the sites of every road rule, one stable line each: `SITE <rule> <x> <y> <message>`. The counts of a run hide which
+    // site moved; two runs are compared by these lines (plan Task 16, part B3a). The message names the ids
     for v in &generated.violations {
         let id = v.rule.id();
         if matches!(
             id,
-            "road_misses_terrain" | "road_conflict" | "road_not_drivable" | "path_too_steep"
+            "road_misses_terrain"
+                | "road_conflict"
+                | "road_not_drivable"
+                | "path_too_steep"
+                | "bridge_buried"
+                | "earthworks_capped"
+                | "join_without_junction"
+                | "road_gap"
+                | "road_grade"
+                | "road_in_water"
         ) {
+            // the stretches of the placed objects within 8 m of the site (and the way ids in its message), each with how far
+            // the corridor step moved its way
+            let mut ways: BTreeMap<String, f64> = BTreeMap::new();
+            let mut stretches: Vec<&str> = generated
+                .objects
+                .iter()
+                .filter(|o| (o.x - v.at.0).hypot(o.y - v.at.1) <= 8.0)
+                .filter_map(|o| o.id.as_ref().map(|i| i.feature.as_str()))
+                .collect();
+            stretches.extend(
+                v.message
+                    .split(|c: char| !(c.is_ascii_digit() || c == ':' || c == '-'))
+                    .filter(|t| t.contains(':') && t.starts_with(|c: char| c.is_ascii_digit())),
+            );
+            for stretch in stretches {
+                let way = stretch.split(':').next().unwrap_or("");
+                let moved = {
+                    generated.corridor.as_ref().map_or(0.0, |c| {
+                        c.moved
+                            .iter()
+                            .filter(|m| m.id.split(':').next() == Some(way))
+                            .map(|m| m.furthest_m)
+                            .fold(0.0, f64::max)
+                    })
+                };
+                let entry = ways.entry(way.to_string()).or_insert(0.0);
+                *entry = entry.max(moved);
+            }
+            let ways: Vec<String> = ways.iter().map(|(w, m)| format!("{w}:{m:.1}")).collect();
             println!(
-                "ROADRULE {id} at ({:.2}, {:.2}) {}",
-                v.at.0, v.at.1, v.message
+                "SITE {id} {:.2} {:.2} ways=[{}] {}",
+                v.at.0,
+                v.at.1,
+                ways.join(","),
+                v.message
             );
         }
     }
