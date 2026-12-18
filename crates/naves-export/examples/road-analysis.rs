@@ -172,7 +172,8 @@ struct Seg {
 }
 
 /// The stages of the road graph from `STAGES` (`off`, `plan`, `smooth` or `plan+smooth`) and the rail stage from
-/// `NAVES_RAIL` (`off` measures the roads without the railways, on is what a build does): the build's own switches when
+/// `NAVES_RAIL` (`off` measures the roads without the railways, on is what a build does) and `NAVES_CORRIDOR=off` (the corridor
+/// step left out): the build's own switches when
 /// the variables are not set.
 fn stages_from_env() -> Stages {
     // the lot stage: `LOTS=on` or `LOTS=off` overrides the constant
@@ -184,6 +185,9 @@ fn stages_from_env() -> Stages {
     // the railways are on as in a build, unless `NAVES_RAIL=off` asks for the road-only graph
     let base = Stages {
         rail: std::env::var("NAVES_RAIL").ok().as_deref() != Some("off"),
+        // `NAVES_CORRIDOR=off` leaves the corridor step out: what the build is without it
+        corridor: std::env::var("NAVES_CORRIDOR").ok().as_deref() != Some("off")
+            && Stages::DEFAULT.corridor,
         lots,
         ..Stages::DEFAULT
     };
@@ -9724,6 +9728,8 @@ fn rail_measure(dir: &Path, project: &mut Project, tools: &Tools, switch: &str, 
     }
     let stages = Stages {
         rail,
+        corridor: std::env::var("NAVES_CORRIDOR").ok().as_deref() != Some("off")
+            && Stages::DEFAULT.corridor,
         lots: LOTS_ENABLED,
         ..Stages::DEFAULT
     };
