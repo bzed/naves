@@ -424,9 +424,9 @@ impl CorridorReport {
     /// clearance run's own extent, or within [`EXCEPTION_MATCH_M`] of it where the run is shorter than that. `None`
     /// where the run is one the step cannot explain, which stays a `road_rail_conflict`.
     ///
-    /// The members are matched by the **way** they belong to ([`way_of`]) and not by the id of their stretch: a line that
-    /// OpenStreetMap splits at a node is two stretches of one way, and the room a run of one of them lacks is the run the
-    /// step made for the other (plan Task 16).
+    /// The members are matched by the **way** they belong to (the part of the id before the `:`) and not by the id of
+    /// their stretch: a line that OpenStreetMap splits at a node is two stretches of one way, and the room a run of one
+    /// of them lacks is the run the step made for the other (plan Task 16).
     #[must_use]
     pub fn explains(&self, a: &str, b: &str, at: Pt, length_m: f64) -> Option<&Exception> {
         // the run is never longer from its worst place than its own length, and the two lines are walked with different
@@ -569,7 +569,8 @@ pub const EXCEPTION_MATCH_M: f64 = 10.0;
 /// OpenStreetMap way the stretch was cut from, and an id without one (a waterway's `<way>#<n>`, a platform's) is its own.
 ///
 /// It is what [`CorridorReport::explains`] matches a run with: one way drawn as two stretches at a node is one line.
-fn way_of(id: &str) -> &str {
+#[must_use]
+pub fn way_of(id: &str) -> &str {
     id.split_once(':').map_or(id, |(way, _)| way)
 }
 
@@ -663,6 +664,51 @@ pub fn class_of(line: &WaterLine) -> WaterClass {
         WaterKind::Stream if line.intermittent => WaterClass::Creek,
         WaterKind::Stream => WaterClass::Stream,
         WaterKind::Ditch | WaterKind::Drain => WaterClass::Creek,
+    }
+}
+
+/// The holds a bridge and a tunnel set on the members of a build, each over the whole stretch and over the
+/// [`PLAN_BRIDGE_HOLD_M`] of line that leads up to it (spec 5.2): what the height solve's bank ties are given, since no
+/// tie may pull a deck to the line it passes over (plan Task 16, [`naves_core::corridor::bank_ties`]).
+///
+/// The corridor step itself sets every hold of a member ([`run`], which knows the lots and the map's edge too); this is
+/// the part of them the height solve needs and the placement can give, since a tie is made from the lines as they are
+/// placed and before the corridor step runs.
+pub fn bridge_holds(members: &mut [Member], built: &RoadGraph, rails: &Rails) {
+    let stretches: BTreeMap<&str, &Stretch> = built
+        .stretches
+        .iter()
+        .chain(&rails.stretches)
+        .map(|stretch| (stretch.id.as_str(), stretch))
+        .collect();
+    let sources = HoldSources::of(built, rails);
+    for member in members.iter_mut() {
+        let length = polyline_length(&member.line);
+        if let Some(stretch) = stretches.get(member.id.as_str()).copied()
+            && (stretch.bridge || stretch.tunnel)
+        {
+            let cause = if stretch.tunnel {
+                Cause::Tunnel
+            } else {
+                Cause::Bridge
+            };
+            member.holds.push(Hold {
+                from_m: 0.0,
+                to_m: length,
+                cause,
+                by: stretch.id.clone(),
+            });
+        }
+        if let Some(parts) = sources.approaches.get(&member.id) {
+            for &(from_m, to_m, cause, ref by) in parts {
+                member.holds.push(Hold {
+                    from_m,
+                    to_m,
+                    cause,
+                    by: by.clone(),
+                });
+            }
+        }
     }
 }
 

@@ -288,7 +288,9 @@ All notable changes to this project are documented here. The format follows
   bridge over a track and a track under a rail bridge used to be soft-tied to the other line's height, so the deck was held
   down to it and the clearance as well as the road's own finding were the tie's instead of the crossing's. A pair that is a
   bridge or a tunnel at the tie's place now gives no tie there, and neither does a tie within 60 m of a place where the two
-  lines cross: the clearance rows of the crossing decide the heights alone (`rail_clearance`, `road_rail_conflict`).
+  lines cross: the clearance rows of the crossing decide the heights alone (`rail_clearance`, `road_rail_conflict`). The
+  height solve's ties were made from members that carried no hold at all, so the rule had nothing to see: they are given
+  the bridges and tunnels of the lines, each over its whole stretch and over the 25 m that lead up to it.
 - No railway bed is shaped under a piece of track left out on a road, so the bed no longer cuts into the road there (also in the grid height solve, which lays no bed rows under them).
 - A buffer stop stands at the end of the last piece of track made where the pieces at the end of its line are left out on a road. A buffer stop that would stand on a road (a yard's end in a road's mouth) is pulled back along its track off the road, up to 40 m, and told (`rail_piece_on_road`); further and it is left out.
 - No piece of track stands on a road's surface outside a level crossing: a piece whose centre line runs inside a road's surface over 4 m (or a quarter of a shorter piece; a road along or over the track where the line could not be moved away; never within 15 m of a level crossing of the line or of a rail bridge's end, nor where the solved track stands more than 1 m above or below the road) is left out and told (`rail_piece_on_road`); only a run of at most 3 such pieces or one at a dead end of the line is left out, a longer run is kept and told with its metres.

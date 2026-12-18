@@ -10067,18 +10067,17 @@ fn exception_lines(
         .filter_map(|run| {
             // a platform that is not placed is no exception of the corridor's list: the runs of the tracks around it are
             // the platform's, with the platform's own stretch as what holds them (plan Task 16)
-            let (cause, held_by, exception) = match run.road.strip_prefix("platform of ") {
-                Some(own) => (
-                    corridor
-                        .platform_not_placed(own)
-                        .then_some(naves_core::corridor::Cause::Platform)?,
-                    own.to_owned(),
-                    None,
-                ),
-                None => {
-                    let exception = corridor.explains(&run.stretch, &run.road, run.at, run.length_m)?;
-                    (exception.cause, exception.held_by.clone(), Some(exception))
-                }
+            let mut exception = None;
+            let (cause, held_by) = if let Some(own) = run.road.strip_prefix("platform of ") {
+                let cause = corridor
+                    .platform_not_placed(own)
+                    .then_some(naves_core::corridor::Cause::Platform)?;
+                (cause, own.to_owned())
+            } else {
+                let found = corridor.explains(&run.stretch, &run.road, run.at, run.length_m)?;
+                let (cause, held_by) = (found.cause, found.held_by.clone());
+                exception = Some(found);
+                (cause, held_by)
             };
             // the pieces of track on a road that this exception explains
             let (pieces, metres) = rail

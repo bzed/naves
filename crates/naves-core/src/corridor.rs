@@ -327,7 +327,7 @@ pub fn exceptions(
             continue;
         };
         // the part of the run a cause holds, along the line of `a`: from where to where, what cause and what holds it
-        let mut causes: Vec<(f64, f64, Cause, String)> = Vec::new();
+        let mut causes: Vec<measure::Covered> = Vec::new();
         // what only the stage that ran the step knows: the stage has already dropped the refusals of members that moved
         // and were kept (ruling R1). A move the step did not use holds the whole run
         for (_, cause, by) in refused.iter().filter(|(at, ..)| *at == index) {

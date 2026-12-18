@@ -5,11 +5,12 @@
 
 use naves_core::catalog::Family;
 use naves_core::catalog::testing::synthetic_catalog;
+use naves_core::corridor::bank_ties;
 use naves_core::corridor::{Cause, Exception, Kind, Run, WaterClass};
 use naves_core::features::{Feature, FeatureKind, Oneway, Source, WaterKind, WaterLine};
 use naves_core::rail::{RAIL_BED_DOUBLE_M, RAIL_BED_SINGLE_M};
 use naves_core::roadnet::{NO_NODE, Rails, RoadGraph, build_graph, split_rails};
-use naves_export::corridor_stage::{CorridorReport, class_of, kind_name, members};
+use naves_export::corridor_stage::{CorridorReport, bridge_holds, class_of, kind_name, members};
 
 /// The ends of a line that shares no node with another member.
 const NONE: [i64; 2] = [NO_NODE, NO_NODE];
@@ -262,5 +263,34 @@ fn an_exception_is_found_by_the_way_of_the_stretch_not_by_its_nodes() {
             .explains("200:1-2", "100:6-7", (900.0, 100.0), 26.0)
             .is_none(),
         "another place"
+    );
+}
+
+#[test]
+fn a_bridge_of_the_lines_takes_the_bank_ties_off_the_pair() {
+    // a road bridge over a track: the deck is held where it is, so the height solve may not tie it down to the track below
+    // it (plan Task 16). A build's members carry no holds by themselves; `bridge_holds` gives them the bridges and the
+    // 25 m that lead up to each
+    let mut bridged = road_way(1, &[1, 2], Family::Asf3, 104.0);
+    if let FeatureKind::Road { bridge, .. } = &mut bridged.kind {
+        *bridge = true;
+    }
+    let features = vec![bridged, rail_way(2, &[3, 4], 100.0, false, 1)];
+    let (graph, rails) = graph_of(&features);
+    let mut lines = members(&graph, &rails, &[], &synthetic_catalog(), &|_| 1, false);
+    assert_eq!(lines.len(), 2, "the fixture has a road and a track");
+    assert!(!bank_ties(&lines).is_empty(), "the two run side by side");
+    bridge_holds(&mut lines, &graph, &rails);
+    assert!(
+        lines
+            .iter()
+            .any(|member| member.holds.iter().any(|hold| hold.cause == Cause::Bridge)),
+        "no bridge hold on the road: {:?}",
+        lines.iter().map(|m| &m.holds).collect::<Vec<_>>()
+    );
+    assert_eq!(
+        bank_ties(&lines),
+        Vec::new(),
+        "a tie of the bridge and the track below it"
     );
 }

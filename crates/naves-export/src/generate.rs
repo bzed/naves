@@ -1947,14 +1947,11 @@ fn plan_roads_from(
     // given, so that a tie and the rows it joins come from the same place
     let tracks = tracks_per_stretch(features);
     let bank_ties_of = |graph: &RoadGraph, rails: &naves_core::roadnet::Rails| {
-        naves_core::corridor::bank_ties(&crate::corridor_stage::members(
-            graph,
-            rails,
-            bridge_water,
-            catalog,
-            &tracks,
-            false,
-        ))
+        // the bridges and tunnels of the lines are held, so that no tie pulls a deck to the line it passes over
+        let mut lines =
+            crate::corridor_stage::members(graph, rails, bridge_water, catalog, &tracks, false);
+        crate::corridor_stage::bridge_holds(&mut lines, graph, rails);
+        naves_core::corridor::bank_ties(&lines)
     };
     let banks = bank_ties_of(&widened, &rails);
     let (first, first_rails) = {

@@ -91,6 +91,13 @@ pub struct Run {
 /// How long a part of a run has to be to be a part at all, in metres: below it the edges of two causes coincide.
 const PART_MIN_M: f64 = 1e-6;
 
+/// A part of a run as [`Run::split`] gives it: where it starts and ends along the line the run is measured along, in
+/// metres, and the least cause covering it with the id of what holds it; `None` where no cause covers it.
+pub(crate) type RunPart = (f64, f64, Option<(Cause, String)>);
+
+/// What a cause covers of a run, in the metres of the line it is measured along: from, to, the cause and what holds it.
+pub(crate) type Covered = (f64, f64, Cause, String);
+
 impl Run {
     /// Where this run and the stretch `from_m` to `to_m` of the line it is measured along meet, if they do at all.
     pub(super) fn overlap(&self, from_m: f64, to_m: f64) -> Option<(f64, f64)> {
@@ -119,10 +126,7 @@ impl Run {
     /// `causes` holds the parts of the line the causes cover, in the metres of the line this run is measured along, each
     /// with its cause and the id of what holds it. The run is cut at every edge of them; a part of the run that no cause
     /// covers is one the step cannot explain. Two parts that meet with the same cause are one.
-    pub(super) fn split(
-        &self,
-        causes: &[(f64, f64, Cause, String)],
-    ) -> Vec<(f64, f64, Option<(Cause, String)>)> {
+    pub(super) fn split(&self, causes: &[Covered]) -> Vec<RunPart> {
         let (lo, hi) = (self.from_m.min(self.to_m), self.from_m.max(self.to_m));
         if hi - lo <= PART_MIN_M {
             return Vec::new();
@@ -137,7 +141,7 @@ impl Run {
         }
         edges.sort_by(f64::total_cmp);
         edges.dedup_by(|x, y| (*x - *y).abs() <= PART_MIN_M);
-        let mut parts: Vec<(f64, f64, Option<(Cause, String)>)> = Vec::new();
+        let mut parts: Vec<RunPart> = Vec::new();
         for pair in edges.windows(2) {
             let [from, to] = *pair else { continue };
             let middle = f64::midpoint(from, to);
@@ -147,16 +151,16 @@ impl Run {
                 .map(|(_, _, cause, by)| (*cause, by.clone()))
                 .min();
             match parts.last_mut() {
-                Some(last) if last.2 == least => last.1 = to,
+                Some(part) if part.2 == least => part.1 = to,
                 _ => parts.push((from, to, least)),
             }
         }
         // a sliver shorter than the measurement's own step is no part of its own: it goes with the part beside it, whose
         // cause it does not change, since the samples of a run stand a step apart and the ends of a run overshoot it
-        let mut merged: Vec<(f64, f64, Option<(Cause, String)>)> = Vec::new();
+        let mut merged: Vec<RunPart> = Vec::new();
         for part in parts {
             match merged.last_mut() {
-                Some(last) if part.1 - part.0 < STEP_M => last.1 = part.1,
+                Some(part_before) if part.1 - part.0 < STEP_M => part_before.1 = part.1,
                 _ => merged.push(part),
             }
         }
