@@ -91,7 +91,7 @@ pub(super) fn overlay_drop(junction: &Junction, ids: &BTreeSet<String>) -> f64 {
 /// width is taken whole, in the direction of the gradient rather than across the road, because the plane is not
 /// the only thing that lifts a surface above the road above: where the road that runs on bends at the crossing
 /// it runs a little below its own plane there, and that too has to be covered. The road's last metres follow
-/// the plane down by that much; the earthwork is the price of an end that does not show (maintainer, 2026-12-18).
+/// the plane down by that much, so that the ending road lies under the road that runs on (maintainer, 2026-12-18).
 pub(super) fn under_drop(junction: &Junction, ids: &BTreeSet<String>, half: f64) -> f64 {
     let drop = overlay_drop(junction, ids);
     if drop == 0.0 {
