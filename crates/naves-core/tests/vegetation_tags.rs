@@ -323,3 +323,85 @@ fn the_models_of_a_missing_archive_are_one_finding() {
     assert!(missing.iter().any(|m| m.contains("t_piceaabies_3f.p3d")));
     assert!(missing.len() < 400);
 }
+
+#[test]
+fn a_wrapped_array_is_not_a_duplicate() {
+    let text = "\
+'dz\\a.p3d' = { species = 'x', leaf = 'broadleaved', kind = 'tree', size = 2, stand = 'forest', climate = [
+'temperate',
+] }
+'dz\\b.p3d' = { species = 'x', leaf = 'broadleaved', kind = 'tree', size = 2, stand = 'forest', climate = [
+'temperate',
+] }
+";
+    let tags = read_tags(text).unwrap();
+    assert_eq!(tags.len(), 2);
+    assert_eq!(tags[r"dz\a.p3d"].climate, vec![Climate::Temperate]);
+}
+
+#[test]
+fn dotted_keys_are_not_a_duplicate() {
+    let text = "\
+'c'.species = 'z'
+'c'.leaf = 'broadleaved'
+'c'.kind = 'tree'
+'c'.size = 1
+'c'.stand = 'forest'
+'c'.climate = []
+";
+    let tags = read_tags(text).unwrap();
+    assert_eq!(tags["c"].species, "z");
+}
+
+#[test]
+fn bare_and_indented_duplicates_name_both_lines() {
+    let text = format!("bare = {ENTRY}\n\n  'x' = {ENTRY}\n  BARE = {ENTRY}\n");
+    let error = read_tags(&text).unwrap_err();
+    assert!(
+        matches!(
+            error,
+            TagsError::Duplicate {
+                first: 1,
+                second: 4,
+                ..
+            }
+        ),
+        "{error:?}"
+    );
+    let text = format!("  'dz\\a.p3d' = {ENTRY}\n\t\"dz\\\\a.p3d\" = {ENTRY}\n");
+    let error = read_tags(&text).unwrap_err();
+    assert!(
+        matches!(
+            error,
+            TagsError::Duplicate {
+                first: 1,
+                second: 2,
+                ..
+            }
+        ),
+        "{error:?}"
+    );
+}
+
+#[test]
+fn a_file_cut_inside_a_character_over_the_limit_is_too_large() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut bytes = vec![b' '; usize::try_from(MAX_FILE_BYTES).unwrap()];
+    bytes.extend_from_slice("ä".as_bytes()); // the read stops after its first byte, inside the character
+    bytes.extend_from_slice(b"   ");
+    std::fs::write(dir.path().join("vegetation-tags.toml"), &bytes).unwrap();
+    let error = project_tags(dir.path()).unwrap_err();
+    assert!(error.to_string().contains("larger than"), "{error}");
+}
+
+#[test]
+fn one_missing_model_is_not_plural() {
+    let tags = read_tags(&format!("'dz\\gone\\t_a.p3d' = {ENTRY}\n")).unwrap();
+    let (_, violations) = usable(&tags, &[(r"dz\plants\clutter\c_x.p3d".to_string(), 1.0)]);
+    assert_eq!(violations.len(), 1);
+    assert!(
+        violations[0].message.contains("its 1 tagged model is"),
+        "{}",
+        violations[0].message
+    );
+}

@@ -199,30 +199,41 @@ fn line_of(newlines: &[usize], offset: usize) -> usize {
     newlines.partition_point(|&nl| nl < offset) + 1
 }
 
-/// The key a line starts with, if it starts with a quoted key (`'literal'` or `"basic"` with `\\` and `\"` only).
-fn quoted_key(line: &str) -> Option<String> {
-    let quote = line.chars().next().filter(|c| matches!(c, '\'' | '"'))?;
-    let mut key = String::new();
-    let mut chars = line.chars().skip(1);
-    while let Some(c) = chars.next() {
-        match c {
-            c if c == quote => return Some(key),
-            '\\' if quote == '"' => match chars.next()? {
-                e @ ('\\' | '"') => key.push(e),
-                _ => return None,
-            },
-            c => key.push(c),
+/// The key a line starts with, if the line is `key = ...`: a quoted key (`'literal'`, or `"basic"` with `\\` and
+/// `\"` only) or a bare one, after optional white space, followed by optional white space and `=`. Dotted keys,
+/// the lines of a wrapped array and the like are not keys.
+fn line_key(line: &str) -> Option<String> {
+    let line = line.trim_start();
+    let first = line.chars().next()?;
+    let (key, rest) = if matches!(first, '\'' | '"') {
+        let mut key = String::new();
+        let mut chars = line.char_indices().skip(1);
+        loop {
+            let (at, c) = chars.next()?;
+            match c {
+                c if c == first => break (key, line.get(at + c.len_utf8()..)?),
+                '\\' if first == '"' => match chars.next()?.1 {
+                    e @ ('\\' | '"') => key.push(e),
+                    _ => return None,
+                },
+                c => key.push(c),
+            }
         }
-    }
-    None
+    } else {
+        let end = line
+            .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '-'))
+            .unwrap_or(line.len());
+        (line.get(..end)?.to_string(), line.get(end..)?)
+    };
+    (!key.is_empty() && rest.trim_start().starts_with('=')).then_some(key)
 }
 
-/// Finds a model that two lines list (names differing in case are the same). TOML refuses a key written twice
-/// with a message that names one line only, so the lines are looked at before the parser.
+/// Finds a model that two lines list. TOML refuses a key written twice with a message that names one line only,
+/// so this explains a parse error; it never decides on a file that parses.
 fn find_duplicate(text: &str) -> Option<TagsError> {
     let mut seen: BTreeMap<String, usize> = BTreeMap::new();
     for (at, line) in text.lines().enumerate() {
-        let Some(key) = quoted_key(line) else {
+        let Some(key) = line_key(line) else {
             continue;
         };
         let model = key.to_lowercase();
@@ -257,11 +268,8 @@ pub fn read_tags(text: &str) -> Result<BTreeMap<String, TreeTags>, TagsError> {
             limit: MAX_FILE_BYTES,
         });
     }
-    if let Some(duplicate) = find_duplicate(text) {
-        return Err(duplicate);
-    }
-    let raw: BTreeMap<Spanned<String>, TreeTags> =
-        toml::from_str(text).map_err(|e| TagsError::Parse(e.to_string()))?;
+    let raw: BTreeMap<Spanned<String>, TreeTags> = toml::from_str(text)
+        .map_err(|e| find_duplicate(text).unwrap_or_else(|| TagsError::Parse(e.to_string())))?;
     if raw.len() > MAX_ENTRIES {
         return Err(TagsError::TooMany { limit: MAX_ENTRIES });
     }
@@ -338,15 +346,23 @@ pub fn project_tags(project_dir: &Path) -> Result<BTreeMap<String, TreeTags>, Ta
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(tags),
         Err(e) => return Err(io(e.to_string())),
     };
-    // one byte more than the limit, so that a file over it is seen without reading all of it
-    let mut text = String::new();
+    // one byte more than the limit, so that a file over it is seen without reading all of it; the length is
+    // checked before the bytes are decoded, so that a cut inside a character is still "too large"
+    let mut bytes = Vec::new();
     file.take(MAX_FILE_BYTES + 1)
-        .read_to_string(&mut text)
+        .read_to_end(&mut bytes)
         .map_err(|e| io(e.to_string()))?;
-    let own = read_tags(&text).map_err(|e| TagsError::File {
+    let wrap = |source| TagsError::File {
         path: path.clone(),
-        source: Box::new(e),
-    })?;
+        source: Box::new(source),
+    };
+    if u64::try_from(bytes.len()).map_or(true, |n| n > MAX_FILE_BYTES) {
+        return Err(wrap(TagsError::TooLarge {
+            limit: MAX_FILE_BYTES,
+        }));
+    }
+    let text = String::from_utf8(bytes).map_err(|e| io(e.to_string()))?;
+    let own = read_tags(&text).map_err(wrap)?;
     tags.extend(own);
     Ok(tags)
 }
@@ -447,7 +463,8 @@ pub fn usable(
             at: (0.0, 0.0),
             message: format!(
                 "The game's files have no plant models under {archive} (an archive or DLC that is not installed); \
-                 its {count} tagged models are not used"
+                 its {count} tagged {} not used",
+                if count == 1 { "model is" } else { "models are" }
             ),
         });
     }
