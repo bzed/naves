@@ -3944,6 +3944,58 @@ fn a_squeeze_reaches_as_far_as_the_two_runs_lie_along_each_other() {
     assert_close(left, 4.0);
 }
 
+#[test]
+fn a_squeeze_takes_every_partner_that_lies_beside_the_run() {
+    // the road lies between the track and two streams that follow each other along it (one stream is cut in two members at
+    // a node): the run of the track against the road is held over the reach of the first stream and of the second, not only
+    // of the nearer one (plan Task 16, part B3b)
+    let stream = |id: &str, from: f64, to: f64| {
+        Member::water(
+            id,
+            across(from, to, 10.0),
+            NONE,
+            Channel::of(WaterClass::Stream, None),
+            WaterClass::Stream,
+        )
+    };
+    let members = vec![
+        Member::rail(
+            "track",
+            across(0.0, 400.0, 0.0),
+            NONE,
+            naves_core::rail::RAIL_BED_SINGLE_M,
+            115.0,
+        ),
+        Member::road("road", across(0.0, 400.0, 5.0), NONE, 6.0, 12.0),
+        stream("stream#0", 0.0, 200.0),
+        stream("stream#1", 200.0, 400.0),
+    ];
+    let run_of = |a: usize, b: usize, at: (f64, f64), (from_m, to_m): (f64, f64)| Run {
+        a,
+        b,
+        at,
+        length_m: to_m - from_m,
+        from_m,
+        to_m,
+        gap_m: -1.0,
+        short_m: 4.0,
+        summed_m2: 4.0 * (to_m - from_m),
+    };
+    let runs = vec![
+        run_of(0, 1, (100.0, 0.0), (0.0, 400.0)),
+        run_of(1, 2, (100.0, 5.0), (0.0, 200.0)),
+        run_of(1, 3, (300.0, 5.0), (200.0, 400.0)),
+    ];
+    let (found, unexplained) = exceptions(&members, &runs, &[], &[]);
+    assert!(unexplained.is_empty(), "{unexplained:?}");
+    let track: Vec<_> = found.iter().filter(|e| e.run.a == 0).collect();
+    assert_eq!(track.len(), 2, "{found:?}");
+    assert!(track.iter().all(|e| e.cause == Cause::BetweenTwo));
+    let mut held: Vec<&str> = track.iter().map(|e| e.held_by.as_str()).collect();
+    held.sort_unstable();
+    assert_eq!(held, ["stream#0", "stream#1"]);
+}
+
 /// A run of the track (index 0) against the road (index 1) from `from_m` to `to_m` along the track, worst at `at`.
 fn run_between(from_m: f64, to_m: f64, at: (f64, f64)) -> Run {
     Run {
