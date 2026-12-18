@@ -15,10 +15,33 @@
 //! Coordinates are map metres, headings radians clockwise from north.
 
 use std::cmp::Ordering;
+use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 use std::f64::consts::{PI, TAU};
+use std::fmt;
+use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
+use std::sync::{Arc, Mutex, PoisonError};
 
-use crate::catalog::{PieceKind, RoadPiece};
+use rayon::prelude::*;
+use sha2::{Digest, Sha256};
+
+use crate::catalog::{Family, PieceCatalog, PieceKind, Port, RailPart, RoadPiece};
+
+/// Bumped by every change to `fit_line_with` (and what it calls) that changes a result: a [`FitStore`] is only read
+/// for the epoch it was written in.
+pub const FIT_EPOCH: u32 = 1;
+/// Every epoch so far, with the SHA-256 over the golden fits of `crates/naves-core/tests/data/fit_golden.txt` it was
+/// made with, oldest first: the last row is [`FIT_EPOCH`] and the hash of the golden file as it is now, so a change to
+/// a fit appends a row (`the_fit_epoch_is_bumped_when_fits_change`).
+///
+/// The table is what tells a store of an older epoch from one of this epoch when the epoch is bumped more than once,
+/// and it keeps the hashes of the fits a user's cache folder may still hold.
+pub const FIT_HISTORY: [(u32, &str); 1] = [(
+    1,
+    "4fb776877d58e851d1e8db496581f7301ecb845a14ec4e5e015df475e9d24371",
+)];
+/// Most pieces a fit read from a [`FitStore`] may have: anything longer is not the fit of a map's road or rail.
+pub const MAX_STORED_PIECES: usize = 100_000;
 
 /// A gap this small between the end of the fit and its goal counts as closed.
 pub const GAP_CLOSED_M: f64 = 0.10;
@@ -39,15 +62,138 @@ const BUCKET_M: f64 = 5.0;
 const WINDOW_M: f64 = 60.0;
 /// A state is finished when its progress is this close to the end of the line.
 const FINISH_M: f64 = 3.0;
+/// Minimum frontier size before `search` expands states across `rayon` threads.
+const PAR_MIN_STATES: usize = 8;
 /// Over the last metres of a line with a fixed end, the heading is pulled towards the goal's.
 const GOAL_PULL_M: f64 = 30.0;
 /// The shortest straight run that is not nothing.
 const MIN_RUN_M: f64 = 6.25;
 /// Straight piece lengths, longest first.
 const STRAIGHTS: [f64; 3] = [25.0, 12.5, 6.25];
+/// Straights shorter than this (or not a number) are not used for rails (the catalog is not filtered).
+const MIN_RAIL_STRAIGHT_M: f64 = 0.5;
+/// The unit of the table of lengths that straights add up to: a millimetre.
+const LATTICE_UNIT_M: f64 = 0.001;
+/// The longest length, in metres, that the table of the straights' sums covers; a longer run starts with longest
+/// straights until it is inside.
+const LATTICE_CAP_M: f64 = 3000.0;
+/// How far, in millimetres, the search for a sum of straights goes from the wanted length before it gives up.
+const LATTICE_REACH_MM: i64 = 20_000;
+
+/// How a line is fitted: which straights, how much they may overlap and what is good enough.
+///
+/// Roads keep what they always had ([`FitRules::road`]): straights of 25, 12.5 and 6.25 m, the last piece of a run
+/// overlapping the one before it by less than 6.25 m. A rail ([`FitRules::for_family`]) uses the straights of its
+/// catalog, closes **exactly without overlap** and judges the result by its own tolerances.
+///
+/// Rail fits use the track pieces `Straight` and `Arc` only. The `Up` and `Down` pieces of the game are constant-grade
+/// ramps; with them a line could not keep the grade change per piece of 0.5 % and they do not join the straights of
+/// the standard set at one height, so the fit never uses them: the grade is carried by the straights and curves, which
+/// the height solve tilts (rail rules, spec 5.2).
+#[derive(Debug, Clone, PartialEq)]
+pub struct FitRules {
+    /// The straight lengths in metres, longest first. A road takes the pieces of its family nearest to them; a rail
+    /// takes exactly these pieces (those of the catalog; one shorter than 0.5 m or not a number is dropped).
+    pub straights: Vec<f64>,
+    /// The most a straight piece may overlap the one before it, in metres: 6.25 for a road, 0 for a rail (the pieces
+    /// join end to end).
+    pub max_overlap_m: f64,
+    /// The largest distance of a fitted piece from the line that is accepted, in metres. For a road this is the end
+    /// gap that [`GAP_TOLERATED_M`] tolerates (the road fit itself does not judge by it); for a rail it is both the
+    /// largest deviation and the largest miss of the end (start value 1.0 m, to be measured, spec 5.2).
+    pub lateral_tolerance_m: f64,
+    /// The end gap that counts as closed, in metres: [`GAP_CLOSED_M`] for a road; for a rail the sum of the straights
+    /// of a run is looked for within this of the run's length (start value 0.02 m).
+    pub end_closure_m: f64,
+    /// For a rail run: how far from its length the sum of its straights may be, in metres, when that takes fewer pieces
+    /// (0 for a road and where the end must close: a run is then covered with the sum nearest to it). A stretch in the middle
+    /// of a line may end this far off its node: the stretch after it starts where it ends ([`RAIL_SLACK_M`]).
+    pub slack_m: f64,
+}
+
+/// The slack ([`FitRules::slack_m`]) of the rails of a stretch in the middle of a line whose next stretch is plain track: it may
+/// end up to this far from its node when that takes fewer pieces. Not before a bridge or tunnel, a switch, a node of a crossing
+/// and not at the end of a line: those close to [`FitRules::end_closure_m`] (see `roadplace::slack_for`).
+pub const RAIL_SLACK_M: f64 = 0.5;
+
+impl FitRules {
+    /// The rules roads have always been fitted with.
+    #[must_use]
+    pub fn road() -> FitRules {
+        FitRules {
+            straights: STRAIGHTS.to_vec(),
+            max_overlap_m: 6.25,
+            lateral_tolerance_m: GAP_TOLERATED_M,
+            end_closure_m: GAP_CLOSED_M,
+            slack_m: 0.0,
+        }
+    }
+
+    /// The rules of `family`: [`FitRules::road`] for a road family; for a rail family the straights of the catalog
+    /// (longest first, those shorter than 0.5 m or not finite left out), no overlap, a lateral tolerance of 1.0 m and
+    /// a closure of 0.02 m.
+    #[must_use]
+    pub fn for_family(catalog: &PieceCatalog, family: Family) -> FitRules {
+        if !Family::RAILS.contains(&family) {
+            return FitRules::road();
+        }
+        let mut straights: Vec<f64> = catalog
+            .straights(family)
+            .into_iter()
+            .filter(|l| l.is_finite() && *l >= MIN_RAIL_STRAIGHT_M)
+            .collect();
+        straights.sort_by(|a, b| b.total_cmp(a));
+        FitRules {
+            straights,
+            max_overlap_m: 0.0,
+            lateral_tolerance_m: 1.0,
+            end_closure_m: 0.02,
+            slack_m: 0.0,
+        }
+    }
+
+    /// Whether runs close exactly: the pieces of a run add up to its length, with no overlap.
+    fn exact(&self) -> bool {
+        self.max_overlap_m <= 0.0
+    }
+}
+
+/// The straights and curves of a rail family as fit pieces (see [`fit_line_with`]): the models of
+/// `catalog.rail(family)` that are [`RailPart::Straight`] or [`RailPart::Arc`] and have two ports. Nothing else is a
+/// piece of a fitted line: a turnout is a switch, a grade is not used (see [`FitRules`]).
+#[must_use]
+pub fn rail_pieces(catalog: &PieceCatalog, family: Family) -> Vec<RoadPiece> {
+    let port = |p: &Pose| Port {
+        x: p.x,
+        z: p.y,
+        heading: p.heading,
+    };
+    catalog
+        .rail(family)
+        .iter()
+        .filter_map(|p| {
+            let kind = match p.part {
+                RailPart::Straight => PieceKind::Straight,
+                RailPart::Arc => PieceKind::Arc,
+                _ => return None,
+            };
+            let [first, last] = p.ports.as_slice() else {
+                return None;
+            };
+            Some(RoadPiece {
+                model: p.model.clone(),
+                family,
+                kind,
+                width: 0.0,
+                start: port(first),
+                end: port(last),
+            })
+        })
+        .collect()
+}
 
 /// A position and a direction.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Pose {
     /// East.
     pub x: f64,
@@ -64,10 +210,12 @@ pub enum EndGoal {
     Free,
     /// A pose that is already fixed (a junction port, a piece already placed).
     Fixed(Pose),
+    /// A position: the fit ends on it with any heading. [`StretchFit::gap_m`] is the distance to it.
+    Point((f64, f64)),
 }
 
 /// One placed piece.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct FitPiece {
     /// Model path.
     pub model: String,
@@ -80,7 +228,7 @@ pub struct FitPiece {
 }
 
 /// The result of a fit.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct StretchFit {
     /// The pieces in order; a straight may overlap the one before it.
     pub pieces: Vec<FitPiece>,
@@ -95,7 +243,7 @@ pub struct StretchFit {
 }
 
 /// Input that cannot be fitted at all.
-#[derive(Debug, thiserror::Error)]
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum FitError {
     /// Fewer than two points.
     #[error("a line needs at least two points")]
@@ -131,13 +279,19 @@ struct Variant {
     chord: f64,
 }
 
-fn variants(pieces: &[RoadPiece]) -> Vec<Variant> {
+/// The pieces as variants. With `exact` a straight that is shorter than [`MIN_RAIL_STRAIGHT_M`] or not a number is
+/// ignored.
+fn variants(pieces: &[RoadPiece], exact: bool) -> Vec<Variant> {
     let mut out = Vec::new();
     for piece in pieces {
         if piece.kind == PieceKind::EndCap {
             continue;
         }
         let straight = piece.kind == PieceKind::Straight;
+        if exact && straight && !(piece.chord().is_finite() && piece.chord() >= MIN_RAIL_STRAIGHT_M)
+        {
+            continue;
+        }
         let mut forms = vec![piece.clone()];
         if !straight {
             forms.push(piece.reversed());
@@ -250,49 +404,135 @@ impl Line {
         self.along.last().copied().unwrap_or(0.0)
     }
 
-    /// The distance from `point` to the box of block `block`: a lower bound of the distance to its segments.
-    fn box_distance(&self, block: usize, point: (f64, f64)) -> f64 {
+    /// Squared distance from `point` to the box of `block`: a lower bound of the squared distance to its segments.
+    fn box_distance_sq(&self, block: usize, point: (f64, f64)) -> f64 {
         let Some(b) = self.boxes.get(block) else {
             return f64::INFINITY;
         };
         let dx = (b[0] - point.0).max(point.0 - b[2]).max(0.0);
         let dy = (b[1] - point.1).max(point.1 - b[3]).max(0.0);
-        dx.hypot(dy)
+        dx * dx + dy * dy
     }
 
-    /// The distance and arc length of the nearest point of segment `i`, if the segment lies in the window
-    /// `[lo, hi]` of arc length and the point is not clearly farther than `cutoff` (then `None` as well: it
-    /// cannot beat it).
-    fn probe(
-        &self,
-        i: usize,
-        point: (f64, f64),
-        lo: f64,
-        hi: f64,
-        cutoff: f64,
-    ) -> Option<(f64, f64)> {
-        let (&s0, &s1) = (self.along.get(i)?, self.along.get(i + 1)?);
-        if s1 < lo || s0 > hi {
-            return None;
+    /// Whether the box of `block` is strictly farther than `limit + PRUNE_MARGIN_M` from `point`, avoiding
+    /// `hypot` except in the razor-thin `1e-9` boundary band or near float overflow.
+    fn block_beyond(&self, block: usize, point: (f64, f64), limit: f64) -> bool {
+        if !limit.is_finite() {
+            return false;
         }
-        let (from, to) = (self.points.get(i)?, self.points.get(i + 1)?);
-        let (dx, dy) = (to.0 - from.0, to.1 - from.1);
-        let len2 = dx * dx + dy * dy;
-        let along = if len2 > 0.0 {
-            (((point.0 - from.0) * dx + (point.1 - from.1) * dy) / len2).clamp(0.0, 1.0)
-        } else {
-            0.0
+        let Some(b) = self.boxes.get(block) else {
+            return false;
         };
-        // keep to the window
-        let s = (s0 + along * (s1 - s0)).clamp(lo, hi);
-        let along = if s1 > s0 { (s - s0) / (s1 - s0) } else { 0.0 };
-        let q = (from.0 + along * dx, from.1 + along * dy);
-        let (ex, ey) = (point.0 - q.0, point.1 - q.1);
-        // the square root is the costly part: leave it out when the point is clearly no nearer
-        if ex * ex + ey * ey > cutoff * cutoff * (1.0 + 1e-9) {
-            return None;
+        let dx = (b[0] - point.0).max(point.0 - b[2]).max(0.0);
+        let dy = (b[1] - point.1).max(point.1 - b[3]).max(0.0);
+        let bound = limit + PRUNE_MARGIN_M;
+        if dx > bound || dy > bound {
+            return true;
         }
-        Some((ex.hypot(ey), s))
+        // `bound^2 <= 1e300 < f64::MAX`, preventing overflow when squaring.
+        if bound <= 1e150 {
+            let d2 = dx * dx + dy * dy;
+            let b2 = bound * bound;
+            // `dx*dx + dy*dy` and `bound*bound` round to < 2e-15 relative; `1e-9` leaves a 1e6-ULP margin.
+            if d2 > b2 * (1.0 + 1e-9) {
+                return true;
+            }
+            if d2 <= b2 * (1.0 - 1e-9) {
+                return false;
+            }
+        }
+        dx.hypot(dy) - PRUNE_MARGIN_M > limit
+    }
+
+    /// First segment index whose end arc length is at least `lo`.
+    fn first_for(&self, lo: f64) -> usize {
+        self.along
+            .get(1..)
+            .map_or(0, |ends| ends.partition_point(|&s1| s1 < lo))
+    }
+
+    /// One past the last segment index whose start arc length is at most `hi`, galloping forward from `first`.
+    fn last_from(&self, first: usize, hi: f64) -> usize {
+        let segments = self.points.len().saturating_sub(1);
+        let Some(starts) = self.along.get(..segments) else {
+            return 0;
+        };
+        let in_window = |&s0: &f64| s0.partial_cmp(&hi) != Some(Ordering::Greater);
+        if first >= segments || !starts.get(first).is_some_and(in_window) {
+            return starts.partition_point(in_window);
+        }
+        // Gallop forward from `first`: `expand`'s window is usually only a few segments past `first`.
+        let mut step = 1_usize;
+        let mut lo = first;
+        while let Some(&s0) = lo.checked_add(step).and_then(|idx| starts.get(idx)) {
+            if !in_window(&s0) {
+                let start = lo + 1;
+                let end = lo + step;
+                return start
+                    + starts
+                        .get(start..end)
+                        .map_or(0, |s| s.partition_point(in_window));
+            }
+            lo += step;
+            step = step.saturating_mul(2);
+        }
+        let start = lo + 1;
+        start
+            + starts
+                .get(start..)
+                .map_or(0, |s| s.partition_point(in_window))
+    }
+
+    /// Upper-bound distance from one nearby block when the window covers many blocks.
+    fn seed_distance(
+        &self,
+        point: (f64, f64),
+        window: (f64, f64),
+        first: usize,
+        last: usize,
+    ) -> f64 {
+        if last.saturating_sub(first) < SEED_BLOCKS * BLOCK {
+            return f64::INFINITY;
+        }
+        let nearest_block = (first / BLOCK..last.div_ceil(BLOCK))
+            .map(|b| (self.box_distance_sq(b, point), b))
+            .min_by(|x, y| x.0.total_cmp(&y.0));
+        let Some((_, b)) = nearest_block else {
+            return f64::INFINITY;
+        };
+        let s_start = (b * BLOCK).max(first);
+        let s_end = ((b + 1) * BLOCK).min(last);
+        let (Some(s_along), Some(s_points)) = (
+            self.along.get(s_start..=s_end),
+            self.points.get(s_start..=s_end),
+        ) else {
+            return f64::INFINITY;
+        };
+        let mut seed_d2 = f64::INFINITY;
+        let mut seed_ex_ey = (0.0_f64, 0.0_f64);
+        let mut seed = f64::INFINITY;
+        for (s_pair, p_pair) in s_along.windows(2).zip(s_points.windows(2)) {
+            let ([s0, s1], [from, to]) = (s_pair, p_pair) else {
+                continue;
+            };
+            if let Some((_, ex, ey, d2)) =
+                segment_nearest(point, window, [*s0, *s1], [*from, *to], f64::INFINITY)
+            {
+                // Keep squared distances inside `[1e-200, 1e200]` to stay clear of subnormal underflow and `f64::MAX`.
+                if (1e-200..=1e200).contains(&d2) {
+                    if d2 < seed_d2 {
+                        seed_d2 = d2;
+                        seed_ex_ey = (ex, ey);
+                    }
+                } else {
+                    seed = seed.min(ex.hypot(ey));
+                }
+            }
+        }
+        if seed_d2 <= 1e200 {
+            seed = seed.min(seed_ex_ey.0.hypot(seed_ex_ey.1));
+        }
+        seed
     }
 
     /// The direction of segment `i`, as a heading.
@@ -306,7 +546,9 @@ impl Line {
     /// The nearest point of the line among those whose arc length lies in `[lo, hi]`; of equal ones, the first.
     ///
     /// Looks only at the segments of the window (the arc lengths never decrease along the line) and passes
-    /// over blocks of segments whose box is farther than a distance already found.
+    /// over blocks of segments whose box is farther than a distance already found. Block pruning relies on
+    /// [`PRUNE_MARGIN_M`] (`1e-6 m`) absorbing segment-projection rounding, which holds bit-for-bit across
+    /// map-scale coordinates (`|x|, |y| <= ~1e8 m`; above `~1e9 m`, ULP rounding exceeds `1e-6 m`).
     ///
     /// Crate considered for the pruning: `rstar` (an R*-tree, 0.14.0, MIT or Apache-2.0, maintained by the georust
     /// group, many users). Not used: the query here is the nearest point of one polyline within a window of arc
@@ -316,63 +558,113 @@ impl Line {
     /// segment), which a tree's traversal order does not promise. 16 segments per box and a seed block are
     /// enough for the speed that is needed.
     fn nearest(&self, point: (f64, f64), lo: f64, hi: f64) -> Near {
+        if lo.is_nan() || hi.is_nan() || lo > hi {
+            return Near {
+                distance: f64::INFINITY,
+                s: lo,
+                tangent: 0.0,
+            };
+        }
+        let first = self.first_for(lo);
+        let last = self.last_from(first, hi);
+        self.nearest_in(point, lo, hi, first, last)
+    }
+
+    /// [`Line::nearest`] when the caller already knows the segment window `first..last` for `[lo, hi]`.
+    fn nearest_in(&self, point: (f64, f64), lo: f64, hi: f64, first: usize, last: usize) -> Near {
+        let mut best = NearestBest::new(lo);
+        // a window that is empty or has a NaN end holds nothing (and `clamp` below panics on it)
+        if lo.is_nan() || hi.is_nan() || lo > hi || first >= last {
+            return best.finish(self);
+        }
+        let (Some(along), Some(points)) = (self.along.get(..=last), self.points.get(..=last))
+        else {
+            return best.finish(self);
+        };
+        let seed = self.seed_distance(point, (lo, hi), first, last);
+        // For `|point| <= 1e7`, `from + along * (to - from)` (`0 <= along <= 1`) lies at most ~2 ULPs
+        // (`~2e-9 m`) outside `[min(from, to), max(from, to)]`, so `bx^2 + by^2` exceeds `ex^2 + ey^2`
+        // by at most `4e-9 * d + 4e-18`, which `1e-8 * d2 + 1e-6` (`box_cutoff_d2`) absorbs for every `d`.
+        let use_box_reject = point.0.abs() <= 1e7 && point.1.abs() <= 1e7;
+
+        let mut i = first;
+        'blocks: while i < last {
+            let block = i / BLOCK;
+            let end = ((block + 1) * BLOCK).min(last);
+            if let Some(limit) = best.block_limit(seed)
+                && self.block_beyond(block, point, limit)
+            {
+                i = end;
+                continue;
+            }
+            let (Some(b_along), Some(b_points)) = (along.get(i..=end), points.get(i..=end)) else {
+                break;
+            };
+            let seg_box_cutoff = if use_box_reject {
+                best.box_cutoff_d2
+            } else {
+                f64::INFINITY
+            };
+            for (k, (s_pair, p_pair)) in b_along.windows(2).zip(b_points.windows(2)).enumerate() {
+                let ([s0, s1], [from, to]) = (s_pair, p_pair) else {
+                    continue;
+                };
+                if let Some((s, ex, ey, d2)) =
+                    segment_nearest(point, (lo, hi), [*s0, *s1], [*from, *to], seg_box_cutoff)
+                    && best.consider(i + k, s, ex, ey, d2)
+                {
+                    break 'blocks;
+                }
+            }
+            i = end;
+        }
+        best.finish(self)
+    }
+
+    /// Plain scan of every segment in `[lo, hi]`, kept as a test oracle for [`Line::nearest`].
+    #[cfg(test)]
+    fn nearest_reference(&self, point: (f64, f64), lo: f64, hi: f64) -> Near {
         let mut best = Near {
             distance: f64::INFINITY,
             s: lo,
             tangent: 0.0,
         };
-        // a window that is empty or has a NaN end holds nothing (and `clamp` below panics on it)
         if lo.is_nan() || hi.is_nan() || lo > hi {
             return best;
         }
-        let segments = self.points.len().saturating_sub(1);
-        let first = self
-            .along
-            .get(1..)
-            .map_or(0, |ends| ends.partition_point(|&s1| s1 < lo));
-        let last = self.along.get(..segments).map_or(0, |starts| {
-            starts.partition_point(|&s0| s0.partial_cmp(&hi) != Some(Ordering::Greater))
-        });
-        // a distance that some segment of the window has: blocks farther than it cannot hold the nearest point
-        let mut seed = f64::INFINITY;
-        if last.saturating_sub(first) >= SEED_BLOCKS * BLOCK {
-            let nearest_block = (first / BLOCK..last.div_ceil(BLOCK))
-                .map(|b| (self.box_distance(b, point), b))
-                .min_by(|x, y| x.0.total_cmp(&y.0));
-            if let Some((_, b)) = nearest_block {
-                for i in (b * BLOCK).max(first)..((b + 1) * BLOCK).min(last) {
-                    if let Some((d, _)) = self.probe(i, point, lo, hi, seed) {
-                        seed = seed.min(d);
-                    }
-                }
-            }
-        }
-        let mut i = first;
-        while i < last {
-            let block = i / BLOCK;
-            let end = ((block + 1) * BLOCK).min(last);
-            if self.box_distance(block, point) - PRUNE_MARGIN_M > best.distance.min(seed) {
-                i = end;
+        for (i, pair) in self.points.windows(2).enumerate() {
+            let (Some(&s0), Some(&s1)) = (self.along.get(i), self.along.get(i + 1)) else {
+                continue;
+            };
+            if s1 < lo || s0 > hi {
                 continue;
             }
-            for j in i..end {
-                if let Some((distance, s)) = self.probe(j, point, lo, hi, best.distance)
-                    && distance < best.distance
-                {
-                    best = Near {
-                        distance,
-                        s,
-                        tangent: self.tangent(j),
-                    };
-                }
+            let [from, to] = pair else { continue };
+            let (dx, dy) = (to.0 - from.0, to.1 - from.1);
+            let len2 = dx * dx + dy * dy;
+            let along = if len2 > 0.0 {
+                (((point.0 - from.0) * dx + (point.1 - from.1) * dy) / len2).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            let s = (s0 + along * (s1 - s0)).clamp(lo, hi);
+            let along = if s1 > s0 { (s - s0) / (s1 - s0) } else { 0.0 };
+            let q = (from.0 + along * dx, from.1 + along * dy);
+            let distance = (point.0 - q.0).hypot(point.1 - q.1);
+            if distance < best.distance {
+                best = Near {
+                    distance,
+                    s,
+                    tangent: dx.atan2(dy),
+                };
             }
-            i = end;
         }
         best
     }
 }
 
 #[derive(Clone, Copy)]
+#[cfg_attr(test, derive(Debug))]
 struct State {
     /// The last move in the arena, or `u32::MAX` for the start.
     node: u32,
@@ -381,6 +673,7 @@ struct State {
     cost: f64,
 }
 
+#[cfg_attr(test, derive(Clone))]
 struct Candidate {
     state: State,
     parent: u32,
@@ -414,6 +707,154 @@ struct Found {
     cost: f64,
 }
 
+/// Tracks the running best segment in [`Line::nearest_in`] while deferring `hypot` and `atan2`.
+struct NearestBest {
+    j: Option<usize>,
+    s: f64,
+    d2: f64,
+    ex_ey: (f64, f64),
+    dist: Option<f64>,
+    cutoff_upper: f64,
+    cutoff_lower: f64,
+    box_cutoff_d2: f64,
+}
+
+impl NearestBest {
+    fn new(lo: f64) -> Self {
+        Self {
+            j: None,
+            s: lo,
+            d2: f64::INFINITY,
+            ex_ey: (0.0, 0.0),
+            dist: None,
+            cutoff_upper: f64::INFINITY,
+            cutoff_lower: f64::INFINITY,
+            box_cutoff_d2: f64::INFINITY,
+        }
+    }
+
+    #[inline]
+    fn block_limit(&self, seed: f64) -> Option<f64> {
+        if self.j.is_none() && !seed.is_finite() {
+            return None;
+        }
+        let best_upper = match self.dist {
+            Some(d) => d,
+            // `d2` is in `[1e-200, 1e200]` (`<= 1e200` avoids overflow), and `sqrt` rounds by at most
+            // 0.5 ULP (~`1e-16`), so `*(1 + 1e-12)` is a strict upper bound on `ex.hypot(ey)`.
+            None if self.d2 <= 1e200 => self.d2.sqrt() * (1.0 + 1e-12),
+            _ => f64::INFINITY,
+        };
+        Some(best_upper.min(seed))
+    }
+
+    /// Updates `self` if `(ex, ey)` is strictly closer; returns `true` when distance reaches zero.
+    #[inline]
+    fn consider(&mut self, j: usize, s: f64, ex: f64, ey: f64, d2: f64) -> bool {
+        // Keep `d2` inside `[1e-200, 1e200]`: safely above subnormal underflow (~`1e-308`) where `d2`
+        // can flush to zero for non-zero `(ex, ey)`, and safely below `f64::MAX` overflow (~`1.8e308`).
+        if (1e-200..=1e200).contains(&d2)
+            && (self.j.is_none() || (1e-200..=1e200).contains(&self.d2))
+        {
+            if d2 > self.cutoff_upper {
+                return false;
+            }
+            if d2 < self.cutoff_lower {
+                self.set(j, s, ex, ey, d2, None);
+                return false;
+            }
+        }
+        let cur_best = match self.j {
+            None => f64::INFINITY,
+            Some(_) => *self
+                .dist
+                .get_or_insert_with(|| self.ex_ey.0.hypot(self.ex_ey.1)),
+        };
+        let distance = ex.hypot(ey);
+        if distance < cur_best {
+            self.set(j, s, ex, ey, d2, Some(distance));
+            return distance <= 0.0;
+        }
+        false
+    }
+
+    #[inline]
+    fn set(&mut self, j: usize, s: f64, ex: f64, ey: f64, d2: f64, dist: Option<f64>) {
+        self.j = Some(j);
+        self.s = s;
+        self.d2 = d2;
+        self.ex_ey = (ex, ey);
+        self.dist = dist;
+        // `ex*ex + ey*ey` and `hypot` differ by at most ~`2e-15` relative, so outside the `1e-8` band
+        // the order of `d2` strictly matches `hypot`. `+ 1e-6` gives `>= 1 mm^2` absolute slack for small `d`.
+        self.cutoff_upper = d2 * (1.0 + 1e-8);
+        self.cutoff_lower = d2 * (1.0 - 1e-8);
+        self.box_cutoff_d2 = self.cutoff_upper + 1e-6;
+    }
+
+    fn finish(&self, line: &Line) -> Near {
+        if let Some(j) = self.j {
+            let distance = self
+                .dist
+                .unwrap_or_else(|| self.ex_ey.0.hypot(self.ex_ey.1));
+            Near {
+                distance,
+                s: self.s,
+                tangent: line.tangent(j),
+            }
+        } else {
+            Near {
+                distance: f64::INFINITY,
+                s: self.s,
+                tangent: 0.0,
+            }
+        }
+    }
+}
+
+/// Projects `point` onto segment `pts` clamped to `window`, returning `(s, ex, ey, d2)` unless
+/// outside `window` or its bounding box exceeds `box_cutoff_d2`.
+#[inline]
+fn segment_nearest(
+    point: (f64, f64),
+    window: (f64, f64),
+    stations: [f64; 2],
+    pts: [(f64, f64); 2],
+    box_cutoff_d2: f64,
+) -> Option<(f64, f64, f64, f64)> {
+    let [s0, s1] = stations;
+    let (lo, hi) = window;
+    if s1 < lo || s0 > hi {
+        return None;
+    }
+    let [from, to] = pts;
+    // `f64::INFINITY` disables pre-reject; finite values are `<= 1e200 * (1 + 1e-8) + 1e-6 < f64::MAX`.
+    if box_cutoff_d2 <= 1e200 {
+        let bx = (from.0.min(to.0) - point.0)
+            .max(point.0 - from.0.max(to.0))
+            .max(0.0);
+        let by = (from.1.min(to.1) - point.1)
+            .max(point.1 - from.1.max(to.1))
+            .max(0.0);
+        if bx * bx + by * by > box_cutoff_d2 {
+            return None;
+        }
+    }
+    let (dx, dy) = (to.0 - from.0, to.1 - from.1);
+    let len2 = dx * dx + dy * dy;
+    let along = if len2 > 0.0 {
+        (((point.0 - from.0) * dx + (point.1 - from.1) * dy) / len2).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    // keep to the window
+    let s = (s0 + along * (s1 - s0)).clamp(lo, hi);
+    let along = if s1 > s0 { (s - s0) / (s1 - s0) } else { 0.0 };
+    let q = (from.0 + along * dx, from.1 + along * dy);
+    let (ex, ey) = (point.0 - q.0, point.1 - q.1);
+    Some((s, ex, ey, ex * ex + ey * ey))
+}
+
 /// The states one piece further from `state`, for every variant.
 fn expand(
     state: &State,
@@ -423,24 +864,43 @@ fn expand(
     out: &mut Vec<Candidate>,
 ) {
     let total = line.length();
+    let from = (state.s - 1.0).max(0.0);
+    let first = if from.is_nan() {
+        0
+    } else {
+        line.first_for(from)
+    };
+    let mut prev_reach = f64::NAN;
+    let mut prev_last = 0_usize;
     for (index, v) in vars.iter().enumerate() {
         let end = v.end_from(state.pose);
         // a piece cannot get further along the line than its own length (and some slack)
         let reach = (state.s + v.chord * 1.5 + 5.0).min(total);
-        let from = (state.s - 1.0).max(0.0);
-        let near = line.nearest((end.x, end.y), from, reach);
-        let mid = line.nearest(
+        let last = if reach.to_bits() == prev_reach.to_bits() {
+            prev_last
+        } else if from.is_nan() || reach.is_nan() || from > reach {
+            0
+        } else {
+            let l = line.last_from(first, reach);
+            prev_reach = reach;
+            prev_last = l;
+            l
+        };
+        let near = line.nearest_in((end.x, end.y), from, reach, first, last);
+        let s = state.s.max(near.s);
+        if s < state.s + 0.05 && s < total - FINISH_M {
+            continue;
+        }
+        let mid = line.nearest_in(
             (
                 f64::midpoint(state.pose.x, end.x),
                 f64::midpoint(state.pose.y, end.y),
             ),
             from,
             reach,
+            first,
+            last,
         );
-        let s = state.s.max(near.s);
-        if s < state.s + 0.05 && s < total - FINISH_M {
-            continue;
-        }
         let dh = wrap(end.heading - near.tangent);
         // towards the end of a line that has to meet a pose, the heading is pulled to the pose's
         let pull = goal.map_or(0.0, |g| {
@@ -474,6 +934,7 @@ fn expand(
 }
 
 fn search(line: &Line, start: Pose, goal: Option<Pose>, vars: &[Variant]) -> Vec<Found> {
+    let _search_span = tracing::debug_span!("fn.roadfit.beam_search").entered();
     let total = line.length();
     #[expect(
         clippy::cast_possible_truncation,
@@ -496,45 +957,39 @@ fn search(line: &Line, start: Pose, goal: Option<Pose>, vars: &[Variant]) -> Vec
         if frontier.is_empty() {
             break;
         }
+        let _step_span = tracing::debug_span!("fn.roadfit.beam_step").entered();
         let mut candidates: Vec<Candidate> = Vec::new();
-        for state in &frontier {
-            expand(state, line, goal, vars, &mut candidates);
-        }
-        candidates.sort_by(|x, y| {
-            x.state
-                .cost
-                .total_cmp(&y.state.cost)
-                .then(x.parent.cmp(&y.parent))
-                .then(x.variant.cmp(&y.variant))
-        });
-        let mut seen: BTreeSet<(i64, i64, i64, i64)> = BTreeSet::new();
-        let mut per_bucket: BTreeMap<i64, (usize, f64)> = BTreeMap::new();
-        frontier.clear();
-        for c in candidates {
-            if !seen.insert(c.key) {
-                continue;
-            }
-            let (kept, best) = per_bucket.entry(c.bucket).or_insert((0, c.state.cost));
-            if *kept >= BEAM_WIDTH || c.state.cost > *best + COST_MARGIN {
-                continue;
-            }
-            *kept += 1;
-            let Ok(node) = u32::try_from(arena.len()) else {
-                continue;
-            };
-            arena.push((c.parent, c.variant));
-            let state = State { node, ..c.state };
-            if state.s > best_partial.s
-                || (state.s >= best_partial.s && state.cost < best_partial.cost)
-            {
-                best_partial = state;
-            }
-            if state.s >= total - FINISH_M {
-                done.push((state, state.cost));
+        {
+            let _cand_span = tracing::debug_span!("fn.roadfit.candidates").entered();
+            if frontier.len() >= PAR_MIN_STATES {
+                let batches: Vec<Vec<Candidate>> = frontier
+                    .par_iter()
+                    .map(|state| {
+                        let mut out = Vec::with_capacity(vars.len());
+                        expand(state, line, goal, vars, &mut out);
+                        out
+                    })
+                    .collect();
+                let total_len: usize = batches.iter().map(Vec::len).sum();
+                candidates.reserve(total_len);
+                for mut batch in batches {
+                    candidates.append(&mut batch);
+                }
             } else {
-                frontier.push(state);
+                for state in &frontier {
+                    expand(state, line, goal, vars, &mut candidates);
+                }
             }
         }
+        let _prune_span = tracing::debug_span!("fn.roadfit.beam_prune").entered();
+        prune(
+            candidates,
+            total,
+            &mut arena,
+            &mut frontier,
+            &mut done,
+            &mut best_partial,
+        );
     }
     let rebuild = |state: &State| {
         let mut moves = Vec::new();
@@ -563,10 +1018,181 @@ fn search(line: &Line, start: Pose, goal: Option<Pose>, vars: &[Variant]) -> Vec
         .collect()
 }
 
+/// Drops candidates above their bucket's best cost plus [`COST_MARGIN`] before sorting, unless any cost is `NaN`.
+fn drop_above_margin(candidates: &mut Vec<Candidate>) {
+    if candidates.is_empty() {
+        return;
+    }
+    let mut min_b = i64::MAX;
+    let mut max_b = i64::MIN;
+    for c in candidates.iter() {
+        if c.state.cost.is_nan() {
+            return;
+        }
+        min_b = min_b.min(c.bucket);
+        max_b = max_b.max(c.bucket);
+    }
+    let span = max_b
+        .checked_sub(min_b)
+        .and_then(|d| usize::try_from(d).ok())
+        .and_then(|d| d.checked_add(1));
+    let mut stack = [f64::INFINITY; 128];
+    let mut heap = Vec::new();
+    if let Some(span) = span
+        && span <= 4096
+        && let Some(mins) = if span <= stack.len() {
+            stack.get_mut(..span)
+        } else {
+            heap.resize(span, f64::INFINITY);
+            Some(heap.as_mut_slice())
+        }
+    {
+        for c in candidates.iter() {
+            let Some(idx) = c
+                .bucket
+                .checked_sub(min_b)
+                .and_then(|d| usize::try_from(d).ok())
+            else {
+                continue;
+            };
+            if let Some(slot) = mins.get_mut(idx)
+                && c.state.cost.total_cmp(slot).is_lt()
+            {
+                *slot = c.state.cost;
+            }
+        }
+        candidates.retain(|c| {
+            c.bucket
+                .checked_sub(min_b)
+                .and_then(|d| usize::try_from(d).ok())
+                .and_then(|idx| mins.get(idx))
+                .is_none_or(|best| c.state.cost <= *best + COST_MARGIN)
+        });
+        return;
+    }
+
+    let mut min_cost: BTreeMap<i64, f64> = BTreeMap::new();
+    for c in candidates.iter() {
+        min_cost
+            .entry(c.bucket)
+            .and_modify(|m| {
+                if c.state.cost.total_cmp(m).is_lt() {
+                    *m = c.state.cost;
+                }
+            })
+            .or_insert(c.state.cost);
+    }
+    candidates.retain(|c| {
+        min_cost
+            .get(&c.bucket)
+            .is_none_or(|best| c.state.cost <= *best + COST_MARGIN)
+    });
+}
+
+/// Keeps up to [`BEAM_WIDTH`] deduplicated candidates per bucket within [`COST_MARGIN`] of the bucket's best.
+///
+/// Drops candidates above `best + COST_MARGIN` before sorting (unless a cost is `NaN`, in which case `NaN > x` is
+/// false and a dropped candidate could still block a `NaN` candidate with the same key in `seen`, which the old
+/// sort-then-dedup step would have kept).
+fn prune(
+    mut candidates: Vec<Candidate>,
+    total: f64,
+    arena: &mut Vec<(u32, u16)>,
+    frontier: &mut Vec<State>,
+    done: &mut Vec<(State, f64)>,
+    best_partial: &mut State,
+) {
+    drop_above_margin(&mut candidates);
+    candidates.sort_unstable_by(|x, y| {
+        x.state
+            .cost
+            .total_cmp(&y.state.cost)
+            .then(x.parent.cmp(&y.parent))
+            .then(x.variant.cmp(&y.variant))
+    });
+    let mut seen: BTreeSet<(i64, i64, i64, i64)> = BTreeSet::new();
+    let mut per_bucket: BTreeMap<i64, (usize, f64)> = BTreeMap::new();
+    frontier.clear();
+    for c in candidates {
+        if !seen.insert(c.key) {
+            continue;
+        }
+        let (kept, best) = per_bucket.entry(c.bucket).or_insert((0, c.state.cost));
+        if *kept >= BEAM_WIDTH || c.state.cost > *best + COST_MARGIN {
+            continue;
+        }
+        *kept += 1;
+        let Ok(node) = u32::try_from(arena.len()) else {
+            continue;
+        };
+        arena.push((c.parent, c.variant));
+        let state = State { node, ..c.state };
+        if state.s > best_partial.s || (state.s >= best_partial.s && state.cost < best_partial.cost)
+        {
+            *best_partial = state;
+        }
+        if state.s >= total - FINISH_M {
+            done.push((state, state.cost));
+        } else {
+            frontier.push(state);
+        }
+    }
+}
+
+/// The beam prune as it was before the pre-sort drop, kept as a test oracle for [`prune`].
+#[cfg(test)]
+fn prune_reference(
+    mut candidates: Vec<Candidate>,
+    total: f64,
+    arena: &mut Vec<(u32, u16)>,
+    frontier: &mut Vec<State>,
+    done: &mut Vec<(State, f64)>,
+    best_partial: &mut State,
+) {
+    candidates.sort_by(|x, y| {
+        x.state
+            .cost
+            .total_cmp(&y.state.cost)
+            .then(x.parent.cmp(&y.parent))
+            .then(x.variant.cmp(&y.variant))
+    });
+    let mut seen: BTreeSet<(i64, i64, i64, i64)> = BTreeSet::new();
+    let mut per_bucket: BTreeMap<i64, (usize, f64)> = BTreeMap::new();
+    frontier.clear();
+    for c in candidates {
+        if !seen.insert(c.key) {
+            continue;
+        }
+        let (kept, best) = per_bucket.entry(c.bucket).or_insert((0, c.state.cost));
+        if *kept >= BEAM_WIDTH || c.state.cost > *best + COST_MARGIN {
+            continue;
+        }
+        *kept += 1;
+        let Ok(node) = u32::try_from(arena.len()) else {
+            continue;
+        };
+        arena.push((c.parent, c.variant));
+        let state = State { node, ..c.state };
+        if state.s > best_partial.s || (state.s >= best_partial.s && state.cost < best_partial.cost)
+        {
+            *best_partial = state;
+        }
+        if state.s >= total - FINISH_M {
+            done.push((state, state.cost));
+        } else {
+            frontier.push(state);
+        }
+    }
+}
+
 /// An arc, or a straight run of a length.
 enum Element {
     Arc(u16),
+    /// A straight run of a length that is still to be covered.
     Run(f64),
+    /// A straight run covered by these straights (indices into the straight set, in order), end to end; the length is
+    /// the sum of theirs.
+    Planned(Vec<usize>, f64),
 }
 
 fn elements(found: &Found, vars: &[Variant]) -> Vec<Element> {
@@ -599,7 +1225,7 @@ fn walk(start: Pose, elems: &[Element], vars: &[Variant]) -> (Vec<Pose>, Pose) {
                     at = v.end_from(at);
                 }
             }
-            Element::Run(l) => {
+            Element::Run(l) | Element::Planned(_, l) => {
                 at = Pose {
                     x: at.x + l * at.heading.sin(),
                     y: at.y + l * at.heading.cos(),
@@ -612,8 +1238,8 @@ fn walk(start: Pose, elems: &[Element], vars: &[Variant]) -> (Vec<Pose>, Pose) {
 }
 
 /// Changes the lengths of the straight runs as little as possible so that the end lands on `goal`;
-/// a run is either nothing or at least [`MIN_RUN_M`].
-fn close(start: Pose, elems: &mut [Element], vars: &[Variant], goal: (f64, f64)) {
+/// a run is either nothing or at least `min_run` (a run that is `Planned` is not changed).
+fn close(start: Pose, elems: &mut [Element], vars: &[Variant], goal: (f64, f64), min_run: f64) {
     for _ in 0..8 {
         let (starts, end) = walk(start, elems, vars);
         let want = (goal.0 - end.x, goal.1 - end.y);
@@ -634,10 +1260,10 @@ fn close(start: Pose, elems: &mut [Element], vars: &[Variant], goal: (f64, f64))
         for ((i, _), d) in free.iter().zip(delta) {
             if let Some(Element::Run(l)) = elems.get_mut(*i) {
                 let wanted = *l + d;
-                let allowed = if wanted < MIN_RUN_M / 2.0 {
+                let allowed = if wanted < min_run / 2.0 {
                     0.0
                 } else {
-                    wanted.max(MIN_RUN_M)
+                    wanted.max(min_run)
                 };
                 clipped |= (allowed - wanted).abs() > 1e-9;
                 *l = allowed;
@@ -776,14 +1402,26 @@ fn assemble(
                     };
                 }
             }
+            Element::Planned(plan, _) => {
+                // end to end: each piece starts where the one before ends
+                for i in plan {
+                    if let Some((_, v)) = straights.get(*i) {
+                        let p = v.place(at);
+                        at = p.end;
+                        pieces.push(p);
+                    }
+                }
+            }
         }
     }
     (pieces, at)
 }
 
-/// The three straight pieces, longest first, as variants. Falls back to the nearest lengths available.
-fn straight_set(vars: &[Variant]) -> Vec<(String, Variant)> {
-    STRAIGHTS
+/// The straight pieces of the rules, longest first, as variants: for each length of the rules the piece nearest to
+/// it (a model once, even when two lengths pick it). Falls back to the nearest lengths available.
+fn straight_set(vars: &[Variant], rules: &FitRules) -> Vec<(String, Variant)> {
+    let mut set: Vec<(String, Variant)> = rules
+        .straights
         .iter()
         .filter_map(|want| {
             vars.iter()
@@ -803,7 +1441,13 @@ fn straight_set(vars: &[Variant]) -> Vec<(String, Variant)> {
                     )
                 })
         })
-        .collect()
+        .collect();
+    if rules.exact() {
+        // every piece once; two lengths of the rules that pick the same model are one straight
+        let mut seen: BTreeSet<String> = BTreeSet::new();
+        set.retain(|(model, _)| seen.insert(model.clone()));
+    }
+    set
 }
 
 fn deviations(pieces: &[FitPiece], line: &Line) -> (f64, f64) {
@@ -826,7 +1470,183 @@ fn deviations(pieces: &[FitPiece], line: &Line) -> (f64, f64) {
     (median, max)
 }
 
-/// Fits pieces to `path`, starting at `start`.
+/// The lengths that the straights of a rail add up to, to the millimetre: a table of the fewest pieces for each length.
+struct Lattice {
+    /// The lengths of the straights in millimetres, in the order of the straight set.
+    units: Vec<i64>,
+    /// The fewest pieces that add up to each length in millimetres, `u32::MAX` where none do.
+    fewest: Vec<u32>,
+    /// The index of the longest straight.
+    longest: usize,
+}
+
+impl Lattice {
+    /// The table for `straights` up to a little more than `reach_m`.
+    fn new(straights: &[(String, Variant)], reach_m: f64) -> Option<Lattice> {
+        let _span = tracing::debug_span!("fn.roadfit.lattice_new").entered();
+        let to_units = |m: f64| -> Option<i64> {
+            let u = (m / LATTICE_UNIT_M).round();
+            (u.is_finite() && (1.0..1e9).contains(&u)).then_some(
+                #[expect(
+                    clippy::cast_possible_truncation,
+                    reason = "a rounded length inside i64"
+                )]
+                {
+                    u as i64
+                },
+            )
+        };
+        let units: Vec<i64> = straights
+            .iter()
+            .map(|(_, v)| to_units(v.chord))
+            .collect::<Option<_>>()?;
+        let longest = units
+            .iter()
+            .enumerate()
+            .max_by_key(|(_, u)| **u)
+            .map(|(i, _)| i)?;
+        let cap = to_units(reach_m.clamp(1.0, LATTICE_CAP_M))?;
+        let size = usize::try_from(cap).ok()?.checked_add(1)?;
+        let mut fewest = vec![u32::MAX; size];
+        if let Some(zero) = fewest.first_mut() {
+            *zero = 0;
+        }
+        for at in 1..size {
+            let mut best = u32::MAX;
+            for u in &units {
+                let Some(from) = usize::try_from(*u).ok().and_then(|u| at.checked_sub(u)) else {
+                    continue;
+                };
+                if let Some(&n) = fewest.get(from)
+                    && n != u32::MAX
+                {
+                    best = best.min(n + 1);
+                }
+            }
+            if let Some(slot) = fewest.get_mut(at) {
+                *slot = best;
+            }
+        }
+        Some(Lattice {
+            units,
+            fewest,
+            longest,
+        })
+    }
+
+    /// The straights (indices) whose lengths add up to the length nearest to `target_m` that any combination
+    /// reaches, in order from the longest, and the exact sum of their lengths in metres (`straights` as the table was
+    /// made from). `None` if nothing is within [`LATTICE_REACH_MM`].
+    fn nearest(
+        &self,
+        target_m: f64,
+        slack_m: f64,
+        straights: &[(String, Variant)],
+    ) -> Option<(Vec<usize>, f64)> {
+        let wanted = (target_m / LATTICE_UNIT_M).round();
+        if !wanted.is_finite() || wanted < 0.0 || wanted > 1e12 {
+            return None;
+        }
+        #[expect(clippy::cast_possible_truncation, reason = "checked above")]
+        let mut wanted = wanted as i64;
+        let top = i64::try_from(self.fewest.len().checked_sub(1)?).ok()?;
+        let long = *self.units.get(self.longest)?;
+        // a run longer than the table starts with the longest straights
+        let mut plan: Vec<usize> = Vec::new();
+        if wanted > top {
+            let extra = (wanted - top + long - 1) / long;
+            for _ in 0..extra {
+                plan.push(self.longest);
+            }
+            wanted -= extra * long;
+        }
+        let reached = |at: i64| {
+            usize::try_from(at)
+                .ok()
+                .and_then(|i| self.fewest.get(i))
+                .is_some_and(|n| *n != u32::MAX)
+        };
+        let mut found = None;
+        // with slack: the fewest pieces within it of the target (the nearest of those), if any length there is reached
+        let slack = (slack_m.max(0.0) / LATTICE_UNIT_M).round().min(1e6);
+        #[expect(clippy::cast_possible_truncation, reason = "a rounded value below 1e6")]
+        let slack = slack as i64;
+        if slack > 0 {
+            found = (wanted - slack..=(wanted + slack).min(top))
+                .filter_map(|at| {
+                    let n = *self.fewest.get(usize::try_from(at).ok()?)?;
+                    (n != u32::MAX).then_some((n, (at - wanted).abs(), at))
+                })
+                .min()
+                .map(|(_, _, at)| at);
+        }
+        for d in 0..=LATTICE_REACH_MM {
+            if found.is_some() {
+                break;
+            }
+            if reached(wanted - d) {
+                found = Some(wanted - d);
+                break;
+            }
+            if wanted + d <= top && reached(wanted + d) {
+                found = Some(wanted + d);
+                break;
+            }
+        }
+        let mut at = found?;
+        // walk back through the table, taking the longest straight that stays on a shortest way
+        let mut order: Vec<usize> = (0..self.units.len()).collect();
+        order.sort_by_key(|i| std::cmp::Reverse(self.units.get(*i).copied().unwrap_or(0)));
+        while at > 0 {
+            let here = *self.fewest.get(usize::try_from(at).ok()?)?;
+            let next = order.iter().find_map(|&i| {
+                let from = at - self.units.get(i).copied()?;
+                let n = *self.fewest.get(usize::try_from(from).ok()?)?;
+                (n != u32::MAX && n + 1 == here).then_some((i, from))
+            })?;
+            plan.push(next.0);
+            at = next.1;
+        }
+        let sum = plan
+            .iter()
+            .filter_map(|i| straights.get(*i))
+            .map(|(_, v)| v.chord)
+            .sum();
+        Some((plan, sum))
+    }
+}
+
+/// Covers every straight run of `elems` with straights that add up to a length near it, one run after the other,
+/// and after each run closes the free runs after it on `goal` again, so that a run's rest is made up in the next one.
+/// `false` when a run has no sum of straights anywhere near it: such a fit must not be used (a rail never overlaps).
+fn snap_runs(
+    start: Pose,
+    elems: &mut [Element],
+    vars: &[Variant],
+    goal: Option<(f64, f64)>,
+    lattice: &Lattice,
+    straights: &[(String, Variant)],
+    (min_run, slack_m): (f64, f64),
+) -> bool {
+    for i in 0..elems.len() {
+        let Some(Element::Run(target)) = elems.get(i) else {
+            continue;
+        };
+        let target = *target;
+        let Some((plan, sum)) = lattice.nearest(target, slack_m, straights) else {
+            return false;
+        };
+        if let Some(e) = elems.get_mut(i) {
+            *e = Element::Planned(plan, sum);
+        }
+        if let Some(g) = goal {
+            close(start, elems, vars, g, min_run);
+        }
+    }
+    true
+}
+
+/// Fits pieces to `path`, starting at `start`, with the rules of roads ([`FitRules::road`]).
 ///
 /// A poor fit is a result, not an error: look at [`StretchFit::gap_m`] and the deviations.
 ///
@@ -838,52 +1658,113 @@ pub fn fit_line(
     goal: EndGoal,
     pieces: &[RoadPiece],
 ) -> Result<StretchFit, FitError> {
+    fit_line_with(path, start, goal, pieces, &FitRules::road())
+}
+
+/// Fits pieces to `path`, starting at `start`, as `rules` say.
+///
+/// With the rules of a road the last piece of a straight run may overlap the one before it. With the rules of a rail
+/// ([`FitRules::for_family`]) the pieces of a run are straights of the set that add up to the run's length, end to end:
+/// the runs are solved as for a road, then covered one after the other with the sum of straights nearest to the run
+/// (to the millimetre), and the runs after it are solved again, so that what one run cannot make up the next does. The
+/// end meets `goal` within [`FitRules::end_closure_m`] when the straights' sums allow it; a poor fit is a result (see
+/// [`StretchFit::gap_m`] and the deviations), and the caller judges it against [`FitRules::lateral_tolerance_m`].
+///
+/// # Errors
+/// [`FitError`] only for input that cannot be fitted at all.
+pub fn fit_line_with(
+    path: &[(f64, f64)],
+    start: Pose,
+    goal: EndGoal,
+    pieces: &[RoadPiece],
+    rules: &FitRules,
+) -> Result<StretchFit, FitError> {
+    let _span = tracing::debug_span!("fn.roadfit.fit_line_with").entered();
     if path.len() < 2 {
         return Err(FitError::TooFewPoints);
     }
+    let exact = rules.exact();
     let goal_pose = match goal {
         EndGoal::Fixed(p) => Some(p),
+        EndGoal::Free | EndGoal::Point(_) => None,
+    };
+    let goal_point = match goal {
+        EndGoal::Fixed(p) => Some((p.x, p.y)),
+        EndGoal::Point(p) => Some(p),
         EndGoal::Free => None,
     };
     let finite = |p: &Pose| p.x.is_finite() && p.y.is_finite() && p.heading.is_finite();
     if path.iter().any(|p| !p.0.is_finite() || !p.1.is_finite())
         || !finite(&start)
         || goal_pose.is_some_and(|g| !finite(&g))
+        || goal_point.is_some_and(|g| !g.0.is_finite() || !g.1.is_finite())
     {
         return Err(FitError::NotFinite);
     }
-    let vars = variants(pieces);
-    let straights = straight_set(&vars);
+    let vars = variants(pieces, exact);
+    let straights = straight_set(&vars, rules);
     if straights.is_empty() || !vars.iter().any(|v| v.straight) {
         return Err(FitError::NoPieces);
     }
     let line = Line::new(path);
+    let lattice = if exact {
+        Some(Lattice::new(&straights, line.length() * 1.2 + 100.0).ok_or(FitError::NoPieces)?)
+    } else {
+        None
+    };
+    let shortest = straights
+        .iter()
+        .map(|(_, v)| v.chord)
+        .fold(f64::INFINITY, f64::min);
+    let min_run = if exact { shortest } else { MIN_RUN_M };
+    let found_list = search(&line, start, goal_pose, &vars);
     let mut best: Option<(f64, Vec<Element>, Pose)> = None;
-    for found in search(&line, start, goal_pose, &vars) {
-        let mut elems = elements(&found, &vars);
-        if let Some(g) = goal_pose {
-            close(start, &mut elems, &vars, (g.x, g.y));
-        }
-        let (_, end) = walk(start, &elems, &vars);
-        let (gap_m, heading_error_deg) = goal_pose.map_or((0.0, 0.0), |g| {
-            (
-                (end.x - g.x).hypot(end.y - g.y),
-                wrap(end.heading - g.heading).abs().to_degrees(),
-            )
-        });
-        let score = gap_m + 0.2 * heading_error_deg + 1e-3 * found.cost / line.length().max(1.0);
-        if best.as_ref().is_none_or(|(s, _, _)| score < *s) {
-            best = Some((score, elems, end));
+    {
+        let _closure_loop_span = tracing::debug_span!("fn.roadfit.closure_loop").entered();
+        for found in found_list {
+            let elems = {
+                let _closure_span = tracing::debug_span!("fn.roadfit.closure").entered();
+                let mut elems = elements(&found, &vars);
+                if let Some(g) = goal_point {
+                    close(start, &mut elems, &vars, g, min_run);
+                }
+                if let Some(lattice) = &lattice
+                    && !snap_runs(
+                        start,
+                        &mut elems,
+                        &vars,
+                        goal_point,
+                        lattice,
+                        &straights,
+                        (min_run, rules.slack_m),
+                    )
+                {
+                    continue;
+                }
+                elems
+            };
+            let _score_span = tracing::debug_span!("fn.roadfit.score").entered();
+            let (_, end) = walk(start, &elems, &vars);
+            let (gap_m, heading_error_deg) = miss(end, goal_pose, goal_point);
+            let score =
+                gap_m + 0.2 * heading_error_deg + 1e-3 * found.cost / line.length().max(1.0);
+            let closed =
+                exact && gap_m <= rules.end_closure_m && heading_error_deg <= KINK_TOLERATED_DEG;
+            // the candidates come in the order of their cost: the first that closes is the cheapest that does, and it is
+            // taken over a cheaper one that does not
+            if closed {
+                best = Some((score, elems, end));
+                break;
+            }
+            if best.as_ref().is_none_or(|(s, _, _)| score < *s) {
+                best = Some((score, elems, end));
+            }
         }
     }
     let (_, elems, end) = best.ok_or(FitError::NoPieces)?;
+    let _assemble_span = tracing::debug_span!("fn.roadfit.assemble").entered();
     let (pieces, _) = assemble(start, &elems, &vars, &straights);
-    let (gap_m, heading_error_deg) = goal_pose.map_or((0.0, 0.0), |g| {
-        (
-            (end.x - g.x).hypot(end.y - g.y),
-            wrap(end.heading - g.heading).abs().to_degrees(),
-        )
-    });
+    let (gap_m, heading_error_deg) = miss(end, goal_pose, goal_point);
     let (median_deviation_m, max_deviation_m) = deviations(&pieces, &line);
     Ok(StretchFit {
         pieces,
@@ -892,6 +1773,376 @@ pub fn fit_line(
         median_deviation_m,
         max_deviation_m,
     })
+}
+
+/// The key of one fit: SHA-256 over every input of [`fit_line_with`] in a fixed byte form, after [`FIT_EPOCH`] and
+/// the version of this crate.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct FitKey(pub [u8; 32]);
+
+/// Hashes every input of [`fit_line_with`] into a [`FitKey`].
+///
+/// Every list and string is length-prefixed; all numbers use their little-endian IEEE 754 bit pattern.
+#[must_use]
+pub fn fit_key(
+    path: &[(f64, f64)],
+    start: Pose,
+    goal: EndGoal,
+    pieces: &[RoadPiece],
+    rules: &FitRules,
+) -> FitKey {
+    let mut h = Sha256::new();
+    let put_len = |h: &mut Sha256, n: usize| {
+        h.update(u64::try_from(n).unwrap_or(u64::MAX).to_le_bytes());
+    };
+    let put_num = |h: &mut Sha256, v: f64| {
+        h.update(v.to_bits().to_le_bytes());
+    };
+    let put_str = |h: &mut Sha256, s: &str| {
+        put_len(h, s.len());
+        h.update(s.as_bytes());
+    };
+    let put_pose = |h: &mut Sha256, p: Pose| {
+        put_num(h, p.x);
+        put_num(h, p.y);
+        put_num(h, p.heading);
+    };
+    let put_port = |h: &mut Sha256, p: Port| {
+        put_num(h, p.x);
+        put_num(h, p.z);
+        put_num(h, p.heading);
+    };
+
+    h.update(b"naves-fit-1");
+    h.update(FIT_EPOCH.to_le_bytes());
+    put_str(&mut h, env!("CARGO_PKG_VERSION"));
+    put_len(&mut h, path.len());
+    for &(x, y) in path {
+        put_num(&mut h, x);
+        put_num(&mut h, y);
+    }
+    put_pose(&mut h, start);
+    match goal {
+        EndGoal::Free => h.update([0u8]),
+        EndGoal::Fixed(p) => {
+            h.update([1u8]);
+            put_pose(&mut h, p);
+        }
+        EndGoal::Point((x, y)) => {
+            h.update([2u8]);
+            put_num(&mut h, x);
+            put_num(&mut h, y);
+        }
+    }
+    put_len(&mut h, pieces.len());
+    for piece in pieces {
+        put_str(&mut h, &piece.model);
+        put_str(&mut h, piece.family.prefix());
+        let kind = match piece.kind {
+            PieceKind::Straight => "Straight",
+            PieceKind::Arc => "Arc",
+            PieceKind::EndCap => "EndCap",
+        };
+        put_str(&mut h, kind);
+        put_num(&mut h, piece.width);
+        put_port(&mut h, piece.start);
+        put_port(&mut h, piece.end);
+    }
+    put_len(&mut h, rules.straights.len());
+    for &straight in &rules.straights {
+        put_num(&mut h, straight);
+    }
+    put_num(&mut h, rules.max_overlap_m);
+    put_num(&mut h, rules.lateral_tolerance_m);
+    put_num(&mut h, rules.end_closure_m);
+    put_num(&mut h, rules.slack_m);
+
+    FitKey(h.finalize().into())
+}
+
+/// One fit request for [`FitMemo::prefetch`]: `(path, start, goal)`.
+pub type FitAsk = (Vec<(f64, f64)>, Pose, EndGoal);
+
+/// Where fits are kept beyond one build ([`FitMemo::with_store`]).
+///
+/// The store is behind the memo: a fit that is in memory is used from there, then the store is asked, and only then is
+/// a fit made. What a store returns is untrusted input, so [`FitMemo`] checks it with [`check_fit`] before it uses it.
+pub trait FitStore: Send + Sync {
+    /// The fit this store keeps for `key`, if any.
+    fn get(&self, key: &FitKey) -> Option<StretchFit>;
+    /// Keeps `fit` for `key`. `put` never fails: a store that cannot write says so in its log.
+    fn put(&self, key: &FitKey, fit: &StretchFit);
+}
+
+/// Whether `fit` may be used for `pieces`: every piece's model is one of them, every number is finite, and the fit has
+/// at most [`MAX_STORED_PIECES`] pieces. A fit read from a [`FitStore`] is untrusted input.
+#[must_use]
+pub fn check_fit(fit: &StretchFit, pieces: &[RoadPiece]) -> bool {
+    let finite = |p: &Pose| p.x.is_finite() && p.y.is_finite() && p.heading.is_finite();
+    fit.pieces.len() <= MAX_STORED_PIECES
+        && [
+            fit.gap_m,
+            fit.heading_error_deg,
+            fit.median_deviation_m,
+            fit.max_deviation_m,
+        ]
+        .iter()
+        .all(|v| v.is_finite())
+        && fit.pieces.iter().all(|piece| {
+            finite(&piece.origin)
+                && finite(&piece.start)
+                && finite(&piece.end)
+                && pieces.iter().any(|p| p.model == piece.model)
+        })
+}
+
+struct MemoEntry {
+    result: Result<StretchFit, FitError>,
+    /// Whether [`FitMemo::fit`] handed this entry out already (so that it is counted once).
+    claimed: bool,
+    /// Whether the fit was read from the memo's store rather than made.
+    from_store: bool,
+}
+
+/// The fits of one build, by key. Thread-safe; the lock is not held while a fit is made.
+pub struct FitMemo {
+    entries: Mutex<BTreeMap<FitKey, MemoEntry>>,
+    store: Option<Arc<dyn FitStore>>,
+    asked: AtomicU64,
+    made: AtomicU64,
+    stored: AtomicU64,
+}
+
+impl Default for FitMemo {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl fmt::Debug for FitMemo {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let (asked, made, stored) = self.counts();
+        f.debug_struct("FitMemo")
+            .field("asked", &asked)
+            .field("made", &made)
+            .field("stored", &stored)
+            .finish()
+    }
+}
+
+impl FitMemo {
+    /// Creates an empty memo: nothing remembered, and no store.
+    #[must_use]
+    pub fn new() -> FitMemo {
+        FitMemo {
+            entries: Mutex::new(BTreeMap::new()),
+            store: None,
+            asked: AtomicU64::new(0),
+            made: AtomicU64::new(0),
+            stored: AtomicU64::new(0),
+        }
+    }
+
+    /// Creates an empty memo that keeps the fits of this build in `store` and asks it before it makes one.
+    #[must_use]
+    pub fn with_store(store: Arc<dyn FitStore>) -> FitMemo {
+        FitMemo {
+            store: Some(store),
+            ..FitMemo::new()
+        }
+    }
+
+    /// An empty memo with the same store, for the next build.
+    #[must_use]
+    pub fn fresh(&self) -> FitMemo {
+        FitMemo {
+            store: self.store.clone(),
+            ..FitMemo::new()
+        }
+    }
+
+    /// [`fit_line_with`]'s result: the remembered one, the stored one, or made, remembered and kept.
+    ///
+    /// # Errors
+    /// [`FitError`] when [`fit_line_with`] returns an error for these inputs.
+    pub fn fit(
+        &self,
+        path: &[(f64, f64)],
+        start: Pose,
+        goal: EndGoal,
+        pieces: &[RoadPiece],
+        rules: &FitRules,
+    ) -> Result<StretchFit, FitError> {
+        let _span = tracing::debug_span!("fn.roadfit.fit_memo").entered();
+        self.asked.fetch_add(1, AtomicOrdering::Relaxed);
+        let key = fit_key(path, start, goal, pieces, rules);
+        if let Some(result) = self.claim(&key) {
+            return result;
+        }
+        if let Some(fit) = self.stored_fit(&key, pieces) {
+            return self.remember(key, Ok(fit), true);
+        }
+        let result = fit_line_with(path, start, goal, pieces, rules);
+        if let (Ok(fit), Some(store)) = (&result, self.store.as_ref()) {
+            store.put(&key, fit);
+        }
+        self.remember(key, result, false)
+    }
+
+    /// The store's fit for `key`, if it holds one that [`check_fit`] accepts (`None` without a store).
+    fn stored_fit(&self, key: &FitKey, pieces: &[RoadPiece]) -> Option<StretchFit> {
+        let fit = self.store.as_ref()?.get(key)?;
+        if check_fit(&fit, pieces) {
+            return Some(fit);
+        }
+        tracing::debug!(
+            pieces = pieces.len(),
+            "a stored fit does not fit the pieces of this line; it is made again"
+        );
+        None
+    }
+
+    /// Hands out the remembered fit for `key`, counting it the first time it is handed out.
+    fn claim(&self, key: &FitKey) -> Option<Result<StretchFit, FitError>> {
+        let mut entries = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
+        let entry = entries.get_mut(key)?;
+        let first = !entry.claimed;
+        entry.claimed = true;
+        let out = entry.result.clone();
+        let from_store = entry.from_store;
+        drop(entries);
+        if first {
+            self.count(from_store);
+        }
+        Some(out)
+    }
+
+    /// Remembers `result` for `key` and hands it out, counting it the first time it is handed out.
+    fn remember(
+        &self,
+        key: FitKey,
+        result: Result<StretchFit, FitError>,
+        from_store: bool,
+    ) -> Result<StretchFit, FitError> {
+        let mut entries = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
+        match entries.entry(key) {
+            Entry::Vacant(slot) => {
+                slot.insert(MemoEntry {
+                    result: result.clone(),
+                    claimed: true,
+                    from_store,
+                });
+                drop(entries);
+                self.count(from_store);
+                result
+            }
+            Entry::Occupied(mut slot) => {
+                let entry = slot.get_mut();
+                let first = !entry.claimed;
+                entry.claimed = true;
+                let out = entry.result.clone();
+                let from_store = entry.from_store;
+                drop(entries);
+                if first {
+                    self.count(from_store);
+                }
+                out
+            }
+        }
+    }
+
+    /// Counts one fit that [`FitMemo::fit`] hands out: `stored` for one the store held, `made` for one that was made.
+    fn count(&self, from_store: bool) {
+        if from_store {
+            self.stored.fetch_add(1, AtomicOrdering::Relaxed);
+        } else {
+            self.made.fetch_add(1, AtomicOrdering::Relaxed);
+        }
+    }
+
+    /// Fits every uncached entry in `asks` in parallel (from the store where it holds one) and remembers the results.
+    ///
+    /// Does not change `asked`, `made` or `stored`; a prefetched fit is counted when [`FitMemo::fit`] first returns
+    /// it.
+    pub fn prefetch(&self, asks: &[FitAsk], pieces: &[RoadPiece], rules: &FitRules) {
+        struct Pending<'a> {
+            key: FitKey,
+            path: &'a [(f64, f64)],
+            start: Pose,
+            goal: EndGoal,
+        }
+
+        if asks.is_empty() {
+            return;
+        }
+        let keyed: Vec<Pending<'_>> = asks
+            .iter()
+            .map(|(path, start, goal)| Pending {
+                key: fit_key(path.as_slice(), *start, *goal, pieces, rules),
+                path: path.as_slice(),
+                start: *start,
+                goal: *goal,
+            })
+            .collect();
+        let mut missing: Vec<Pending<'_>> = Vec::new();
+        {
+            let entries = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut seen = BTreeSet::new();
+            for item in keyed {
+                if !entries.contains_key(&item.key) && seen.insert(item.key) {
+                    missing.push(item);
+                }
+            }
+        }
+        if missing.is_empty() {
+            return;
+        }
+        // a fit is kept where it is made: a worker thread writes its own file, which is most of what a cold build
+        // would otherwise do one file after the other when the fits are done
+        let one = |item: Pending<'_>| -> (FitKey, Result<StretchFit, FitError>, bool) {
+            if let Some(fit) = self.stored_fit(&item.key, pieces) {
+                return (item.key, Ok(fit), true);
+            }
+            let result = fit_line_with(item.path, item.start, item.goal, pieces, rules);
+            if let (Ok(fit), Some(store)) = (&result, self.store.as_ref()) {
+                store.put(&item.key, fit);
+            }
+            (item.key, result, false)
+        };
+        let fitted: Vec<(FitKey, Result<StretchFit, FitError>, bool)> = if missing.len() == 1 {
+            missing.into_iter().map(one).collect()
+        } else {
+            missing.into_par_iter().map(one).collect()
+        };
+        let mut entries = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
+        for (key, result, from_store) in fitted {
+            entries.entry(key).or_insert(MemoEntry {
+                result,
+                claimed: false,
+                from_store,
+            });
+        }
+    }
+
+    /// `(asked, made, stored)`: total requests, distinct fits that [`FitMemo::fit`] handed out that were made, and
+    /// distinct fits it handed out that the store held. A prefetched fit counts once it is asked, and a fit from the
+    /// store is never `made`, so the counts do not depend on how many threads made them.
+    #[must_use]
+    pub fn counts(&self) -> (u64, u64, u64) {
+        (
+            self.asked.load(AtomicOrdering::Relaxed),
+            self.made.load(AtomicOrdering::Relaxed),
+            self.stored.load(AtomicOrdering::Relaxed),
+        )
+    }
+}
+
+/// The distance of `end` from the goal and the difference of the headings (0 for a goal that is only a position, or
+/// none).
+fn miss(end: Pose, goal_pose: Option<Pose>, goal_point: Option<(f64, f64)>) -> (f64, f64) {
+    let gap = goal_point.map_or(0.0, |g| (end.x - g.0).hypot(end.y - g.1));
+    let heading = goal_pose.map_or(0.0, |g| wrap(end.heading - g.heading).abs().to_degrees());
+    (gap, heading)
 }
 
 #[cfg(test)]
@@ -920,43 +2171,6 @@ mod tests {
         fn below(&mut self, n: usize) -> usize {
             usize::try_from(self.next()).unwrap_or(0) % n.max(1)
         }
-    }
-
-    /// The scan over every segment that [`Line::nearest`] replaces.
-    fn scan(line: &Line, point: (f64, f64), lo: f64, hi: f64) -> Near {
-        let mut best = Near {
-            distance: f64::INFINITY,
-            s: lo,
-            tangent: 0.0,
-        };
-        for (i, pair) in line.points.windows(2).enumerate() {
-            let (Some(&s0), Some(&s1)) = (line.along.get(i), line.along.get(i + 1)) else {
-                continue;
-            };
-            if s1 < lo || s0 > hi {
-                continue;
-            }
-            let [from, to] = pair else { continue };
-            let (dx, dy) = (to.0 - from.0, to.1 - from.1);
-            let len2 = dx * dx + dy * dy;
-            let along = if len2 > 0.0 {
-                (((point.0 - from.0) * dx + (point.1 - from.1) * dy) / len2).clamp(0.0, 1.0)
-            } else {
-                0.0
-            };
-            let s = (s0 + along * (s1 - s0)).clamp(lo, hi);
-            let along = if s1 > s0 { (s - s0) / (s1 - s0) } else { 0.0 };
-            let q = (from.0 + along * dx, from.1 + along * dy);
-            let distance = (point.0 - q.0).hypot(point.1 - q.1);
-            if distance < best.distance {
-                best = Near {
-                    distance,
-                    s,
-                    tangent: dx.atan2(dy),
-                };
-            }
-        }
-        best
     }
 
     fn same(a: &Near, b: &Near) -> bool {
@@ -1022,7 +2236,10 @@ mod tests {
                 for (lo, hi) in windows {
                     // `clamp` (also in the scan) panics for `lo > hi`; no caller passes one
                     let (lo, hi) = if lo > hi { (hi, lo) } else { (lo, hi) };
-                    let (new, old) = (line.nearest(point, lo, hi), scan(&line, point, lo, hi));
+                    let (new, old) = (
+                        line.nearest(point, lo, hi),
+                        line.nearest_reference(point, lo, hi),
+                    );
                     assert!(same(&new, &old), "round {round} window {lo} {hi}");
                 }
             }
@@ -1063,9 +2280,292 @@ mod tests {
         let line = Line::new(&points);
         let (new, old) = (
             line.nearest((5.0, 5.0), 0.0, line.length()),
-            scan(&line, (5.0, 5.0), 0.0, line.length()),
+            line.nearest_reference((5.0, 5.0), 0.0, line.length()),
         );
         assert!(same(&new, &old));
         assert!((new.s - 5.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn nearest_is_the_scan() {
+        let mut rng = Lcg(202_612_142);
+        // 100 lines of 2..=2000 points × 50 queries each = 5 000 random points and windows,
+        // plus `-0.0`, single-segment windows, joint hits, and equal distances to two segments.
+        let mut queries = 0_usize;
+        for round in 0..100_usize {
+            let count = match round {
+                0 => 2,
+                1 => 2000,
+                _ => 2 + rng.below(1999),
+            };
+            let points = walk_line(&mut rng, count, round % 2 == 0);
+            let line = Line::new(&points);
+            let total = line.length();
+            let segments = points.len().saturating_sub(1);
+            for q in 0..50_usize {
+                let point = match q % 6 {
+                    0 => points
+                        .get(rng.below(points.len()))
+                        .copied()
+                        .unwrap_or((0.0, 0.0)),
+                    1 => (-0.0, -0.0),
+                    2 => {
+                        let a = points[0];
+                        (-a.0 - 0.0, -a.1 - 0.0)
+                    }
+                    _ => (rng.unit() * 400.0 - 100.0, rng.unit() * 400.0 - 100.0),
+                };
+                let seg = rng.below(segments.max(1));
+                let seg_lo = line.along.get(seg).copied().unwrap_or(0.0);
+                let seg_hi = line.along.get(seg + 1).copied().unwrap_or(total);
+                let (lo, hi) = match q % 8 {
+                    0 => (-0.0, -0.0),
+                    1 => (-0.0, total),
+                    2 => (seg_lo, seg_hi),
+                    3 => (seg_lo, seg_lo),
+                    4 => (0.0, total),
+                    5 => (total + 1.0, total + 5.0),
+                    6 => (-5.0, -1.0),
+                    _ => {
+                        let a = rng.unit() * total;
+                        let b = (a + rng.unit() * 60.0).min(total + 5.0);
+                        (a, b)
+                    }
+                };
+                let got = line.nearest(point, lo, hi);
+                let want = line.nearest_reference(point, lo, hi);
+                assert!(
+                    same(&got, &want),
+                    "round {round} query {q} point {point:?} window ({lo:?}, {hi:?}): got ({}, {}, {}), want ({}, {}, {})",
+                    got.distance,
+                    got.s,
+                    got.tangent,
+                    want.distance,
+                    want.s,
+                    want.tangent,
+                );
+                if !lo.is_nan() && !hi.is_nan() && lo <= hi {
+                    let first = line.first_for(lo);
+                    let last = line.last_from(first, hi);
+                    let got_window = line.nearest_in(point, lo, hi, first, last);
+                    assert!(
+                        same(&got_window, &want),
+                        "round {round} query {q} window-in ({lo:?}, {hi:?}) first {first} last {last}"
+                    );
+                }
+                queries += 1;
+            }
+        }
+        assert_eq!(queries, 5000);
+        nearest_edge_and_large_offset_cases();
+    }
+
+    fn nearest_edge_and_large_offset_cases() {
+        // Equal distances to two segments, `-0.0` coordinates, and single-segment windows.
+        let symmetric = Line::new(&[(0.0, 0.0), (0.0, 10.0), (10.0, 10.0), (10.0, 0.0)]);
+        for (point, lo, hi) in [
+            ((5.0, 5.0), 0.0, symmetric.length()),
+            ((5.0, 5.0), 10.0, 20.0),
+            ((-0.0, 0.0), -0.0, 10.0),
+            ((0.0, 10.0), 0.0, symmetric.length()),
+        ] {
+            let got = symmetric.nearest(point, lo, hi);
+            let want = symmetric.nearest_reference(point, lo, hi);
+            assert!(same(&got, &want), "symmetric point {point:?} ({lo}, {hi})");
+        }
+
+        // Large-coordinate shifts (`1e4`, `1e6`, `2e7`) exercise both the map-scale box-reject path
+        // and the `!use_box_reject` fallback path, plus a relative near-tie within `1e-8` that hits
+        // `NearestBest::consider`'s `hypot` fallback.
+        for shift in [(1e4, 1e4), (1e6, -1e6), (2e7, 2e7)] {
+            let shifted_pts: Vec<(f64, f64)> = (0..40)
+                .map(|i| {
+                    (
+                        shift.0 + f64::from(i) * 12.0,
+                        shift.1 + f64::from(i % 5) * 4.0,
+                    )
+                })
+                .collect();
+            let shifted = Line::new(&shifted_pts);
+            let query = (shift.0 + 185.0, shift.1 + 7.5);
+            let got = shifted.nearest(query, 0.0, shifted.length());
+            let want = shifted.nearest_reference(query, 0.0, shifted.length());
+            assert!(same(&got, &want), "shifted {shift:?}");
+        }
+        let near_tie = Line::new(&[
+            (0.0, 2.0 + 1e-10),
+            (10.0, 2.0 + 1e-10),
+            (10.0, 0.0),
+            (0.0, 0.0),
+        ]);
+        let tie_pt = (5.0, 1.0);
+        assert!(same(
+            &near_tie.nearest(tie_pt, 0.0, near_tie.length()),
+            &near_tie.nearest_reference(tie_pt, 0.0, near_tie.length())
+        ));
+    }
+
+    fn same_state(a: &State, b: &State) -> bool {
+        a.node == b.node
+            && a.pose.x.to_bits() == b.pose.x.to_bits()
+            && a.pose.y.to_bits() == b.pose.y.to_bits()
+            && a.pose.heading.to_bits() == b.pose.heading.to_bits()
+            && a.s.to_bits() == b.s.to_bits()
+            && a.cost.to_bits() == b.cost.to_bits()
+    }
+
+    fn random_candidates(rng: &mut Lcg, round: usize, total: f64) -> Vec<Candidate> {
+        let count = match round {
+            0 => 0,
+            1 => 1,
+            _ if round.is_multiple_of(50) => 200 + rng.below(200),
+            _ => rng.below(120),
+        };
+        let one_bucket = round.is_multiple_of(4);
+        let wide_span = round.is_multiple_of(97);
+        let middle_span = round.is_multiple_of(13);
+        let include_nan = round.is_multiple_of(17);
+        let include_neg_zero = round.is_multiple_of(7);
+
+        let mut candidates = Vec::with_capacity(count);
+        for idx in 0..count {
+            let bucket = if one_bucket {
+                5
+            } else if wide_span {
+                i64::try_from(rng.below(10_000)).unwrap_or(0)
+            } else if middle_span {
+                i64::try_from(rng.below(500)).unwrap_or(0)
+            } else {
+                i64::try_from(rng.below(6)).unwrap_or(0)
+            };
+            let s = if rng.below(10) == 0 {
+                total - FINISH_M + rng.unit() * 5.0
+            } else {
+                f64::from(i32::try_from(bucket).unwrap_or(0)) * BUCKET_M + rng.unit() * 4.9
+            };
+            let cost = if include_nan && rng.below(8) == 0 {
+                if rng.below(2) == 0 {
+                    f64::NAN
+                } else {
+                    -f64::NAN
+                }
+            } else if include_neg_zero && rng.below(6) == 0 {
+                -0.0
+            } else {
+                match rng.below(6) {
+                    0 => 0.0,
+                    1 => 10.0,
+                    2 => 10.0 + COST_MARGIN,
+                    3 => 10.0 + COST_MARGIN + 1e-9,
+                    _ => rng.unit() * 40.0,
+                }
+            };
+            let qx = i64::try_from(rng.below(4)).unwrap_or(0);
+            let qy = i64::try_from(rng.below(4)).unwrap_or(0);
+            let qh = i64::try_from(rng.below(3)).unwrap_or(0);
+            let parent = u32::try_from(idx / 16).unwrap_or(0);
+            let variant = u16::try_from(idx % 16).unwrap_or(0);
+            candidates.push(Candidate {
+                state: State {
+                    node: 0,
+                    pose: Pose {
+                        x: rng.unit() * 100.0,
+                        y: rng.unit() * 100.0,
+                        heading: rng.unit() * TAU - PI,
+                    },
+                    s,
+                    cost,
+                },
+                parent,
+                variant,
+                bucket,
+                key: (bucket, qx, qy, qh),
+            });
+        }
+        // Shuffle input order so the sort is always exercised.
+        for i in (1..candidates.len()).rev() {
+            let j = rng.below(i + 1);
+            candidates.swap(i, j);
+        }
+        candidates
+    }
+
+    #[test]
+    fn the_pruned_step_keeps_what_the_old_one_kept() {
+        let mut rng = Lcg(20_261_214);
+        let total = 200.0;
+        for round in 0..2000_usize {
+            let candidates = random_candidates(&mut rng, round, total);
+
+            let init_arena = vec![(u32::MAX, 0), (0, 1)];
+            let init_frontier = vec![State {
+                node: 1,
+                pose: Pose {
+                    x: 1.0,
+                    y: 2.0,
+                    heading: 0.3,
+                },
+                s: 12.0,
+                cost: 5.0,
+            }];
+            let init_done = Vec::new();
+            let init_best = State {
+                node: 0,
+                pose: Pose {
+                    x: 0.0,
+                    y: 0.0,
+                    heading: 0.0,
+                },
+                s: 5.0,
+                cost: 2.0,
+            };
+
+            let mut arena_ref = init_arena.clone();
+            let mut frontier_ref = init_frontier.clone();
+            let mut done_ref = init_done.clone();
+            let mut best_ref = init_best;
+            prune_reference(
+                candidates.clone(),
+                total,
+                &mut arena_ref,
+                &mut frontier_ref,
+                &mut done_ref,
+                &mut best_ref,
+            );
+
+            let mut arena_new = init_arena;
+            let mut frontier_new = init_frontier;
+            let mut done_new = init_done;
+            let mut best_new = init_best;
+            prune(
+                candidates,
+                total,
+                &mut arena_new,
+                &mut frontier_new,
+                &mut done_new,
+                &mut best_new,
+            );
+
+            assert_eq!(arena_new, arena_ref, "round {round}: arena mismatch");
+            assert_eq!(
+                frontier_new.len(),
+                frontier_ref.len(),
+                "round {round}: frontier len"
+            );
+            for (i, (a, b)) in frontier_new.iter().zip(&frontier_ref).enumerate() {
+                assert!(same_state(a, b), "round {round}: frontier[{i}]");
+            }
+            assert_eq!(done_new.len(), done_ref.len(), "round {round}: done len");
+            for (i, ((sa, ca), (sb, cb))) in done_new.iter().zip(&done_ref).enumerate() {
+                assert!(
+                    same_state(sa, sb) && ca.to_bits() == cb.to_bits(),
+                    "round {round}: done[{i}]"
+                );
+            }
+            assert!(
+                same_state(&best_new, &best_ref),
+                "round {round}: best_partial"
+            );
+        }
     }
 }

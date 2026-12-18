@@ -30,6 +30,7 @@ fn way(id: i64, nodes: &[i64], points: &[(f64, f64)]) -> Feature {
         way_id: id,
         source: Source::Osm,
         kind: FeatureKind::Road {
+            service: false,
             family: Family::City,
             drivable: true,
             bridge: false,
@@ -43,6 +44,7 @@ fn way(id: i64, nodes: &[i64], points: &[(f64, f64)]) -> Feature {
             plan: false,
             earthwork: true,
             link: false,
+            unclassified: false,
         },
         points: points.to_vec(),
         nodes: nodes.to_vec(),
@@ -119,9 +121,11 @@ fn the_stages_off_leave_the_graph_of_today() {
         &catalog,
         &base,
         Stages {
+            rail: false,
             reroute: false,
             smooth: false,
             lots: false,
+            ..Stages::DEFAULT
         },
         &|_| false,
         &[],
@@ -151,9 +155,11 @@ fn a_tight_corner_is_planned_and_only_its_chain_moves() {
         &catalog,
         &base,
         Stages {
+            rail: false,
             reroute: false,
             smooth: false,
             lots: false,
+            ..Stages::DEFAULT
         },
         &|_| false,
         &[],
@@ -164,9 +170,11 @@ fn a_tight_corner_is_planned_and_only_its_chain_moves() {
         &catalog,
         &base,
         Stages {
+            rail: false,
             reroute: true,
             smooth: false,
             lots: false,
+            ..Stages::DEFAULT
         },
         &|_| false,
         &[],
@@ -206,9 +214,11 @@ fn a_stream_beside_the_corner_is_not_crossed_by_a_planned_route() {
         &catalog,
         &base,
         Stages {
+            rail: false,
             reroute: true,
             smooth: false,
             lots: false,
+            ..Stages::DEFAULT
         },
         &|_| false,
         &[],
@@ -223,9 +233,11 @@ fn a_stream_beside_the_corner_is_not_crossed_by_a_planned_route() {
         &catalog,
         &base,
         Stages {
+            rail: false,
             reroute: true,
             smooth: false,
             lots: false,
+            ..Stages::DEFAULT
         },
         &|_| false,
         &[stream.to_vec()],
@@ -368,9 +380,11 @@ fn the_stage_prints_its_progress_line_with_its_time() {
         &[],
         &frame,
         Stages {
+            rail: false,
             reroute: true,
             smooth: false,
             lots: false,
+            ..Stages::DEFAULT
         },
         &[],
         &|l| {

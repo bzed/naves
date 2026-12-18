@@ -82,8 +82,32 @@ pub fn corridor_limited(
     held: &[bool],
     limit: usize,
 ) -> Result<Corridor, GridSolveError> {
+    corridor_widths(
+        base,
+        strips,
+        &|strip, _| strip.half_width,
+        spans,
+        held,
+        limit,
+    )
+}
+
+/// [`corridor_limited`] with the half width of each segment given by `half_width(strip, k)` (segment `k` of the
+/// strip) instead of the strip's own: a railway's bed is wider where it has two tracks.
+///
+/// # Errors
+///
+/// As [`corridor_limited`].
+pub(super) fn corridor_widths(
+    base: &Heightmap,
+    strips: &[RoadStrip],
+    half_width: &dyn Fn(&RoadStrip, usize) -> f64,
+    spans: &[BridgeSpan],
+    held: &[bool],
+    limit: usize,
+) -> Result<Corridor, GridSolveError> {
     let (size, cell) = grid_of(base, held)?;
-    let union = footprints(base, strips, spans, cell)?;
+    let union = footprints(base, strips, half_width, spans, cell)?;
     for &index in &union {
         // an edit may hold a vertex, but it cannot give it a height: the ground under the corridor is what the
         // solve moves, so it has to be there
@@ -158,15 +182,16 @@ fn grid_of(base: &Heightmap, held: &[bool]) -> Result<(usize, f64), GridSolveErr
 fn footprints(
     base: &Heightmap,
     strips: &[RoadStrip],
+    half_width_of: &dyn Fn(&RoadStrip, usize) -> f64,
     spans: &[BridgeSpan],
     cell: f64,
 ) -> Result<BTreeSet<usize>, GridSolveError> {
     let mut union: BTreeSet<usize> = BTreeSet::new();
     for strip in strips {
-        let half_width = strip.half_width;
-        if !half_width.is_finite() {
+        if !strip.half_width.is_finite() {
             return Err(invalid(format!(
-                "a road has half width {half_width}, which is no number"
+                "a road has half width {}, which is no number",
+                strip.half_width
             )));
         }
         for (k, joint) in strip.joints.iter().enumerate() {
@@ -185,6 +210,12 @@ fn footprints(
                 continue;
             };
             let slope = strip.side_slope.get(k).copied().unwrap_or(0.0);
+            let half_width = half_width_of(strip, k);
+            if !half_width.is_finite() {
+                return Err(invalid(format!(
+                    "a road has half width {half_width}, which is no number"
+                )));
+            }
             let radius = half_width + margin_m(cell, slope);
             capsule(&mut union, base, cell, (a.0, a.1), (b.0, b.1), radius);
         }

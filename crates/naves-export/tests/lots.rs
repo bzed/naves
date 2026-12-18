@@ -43,6 +43,7 @@ fn way(id: i64, nodes: &[i64], points: &[(f64, f64)]) -> Feature {
         way_id: id,
         source: Source::Osm,
         kind: FeatureKind::Road {
+            service: false,
             family: Family::City,
             drivable: true,
             bridge: false,
@@ -56,6 +57,7 @@ fn way(id: i64, nodes: &[i64], points: &[(f64, f64)]) -> Feature {
             plan: false,
             earthwork: true,
             link: false,
+            unclassified: false,
         },
         points: points.to_vec(),
         nodes: nodes.to_vec(),
@@ -127,9 +129,11 @@ fn with_the_stage_off_a_lot_changes_nothing_and_no_report_is_made() {
     let base = flat();
     let features = camp_site_roads();
     let stages = Stages {
+        rail: false,
         reroute: false,
         smooth: false,
         lots: false,
+        ..Stages::DEFAULT
     };
     let with_lot = fitted_graph_with(
         &features,
@@ -168,9 +172,11 @@ fn a_camp_site_holding_a_t_of_service_roads_loses_both_stretches_and_gets_one_ac
         &catalog,
         &base,
         Stages {
+            rail: false,
             reroute: false,
             smooth: false,
             lots: true,
+            ..Stages::DEFAULT
         },
         &|_| false,
         &[],
@@ -244,6 +250,8 @@ fn a_lot_is_painted_tarmac_only_where_its_own_surface_tag_says_paved() {
             reroute: false,
             smooth: false,
             lots: true,
+            rail: false,
+            ..Stages::DEFAULT
         },
         &|_| false,
         &[],
@@ -281,9 +289,11 @@ fn with_the_stage_off_per_call_no_lot_is_looked_at() {
     let base = flat();
     let features = camp_site_roads();
     let off = Stages {
+        rail: false,
         reroute: false,
         smooth: false,
         lots: false,
+        ..Stages::DEFAULT
     };
     let fitted = fitted_graph_with(
         &features,
@@ -311,9 +321,11 @@ fn the_components_are_counted_per_step_with_the_lot_step_first() {
         &catalog,
         &base,
         Stages {
+            rail: false,
             reroute: false,
             smooth: false,
             lots: true,
+            ..Stages::DEFAULT
         },
         &|_| false,
         &[],
@@ -325,9 +337,11 @@ fn the_components_are_counted_per_step_with_the_lot_step_first() {
         &catalog,
         &base,
         Stages {
+            rail: false,
             reroute: false,
             smooth: false,
             lots: false,
+            ..Stages::DEFAULT
         },
         &|_| false,
         &[],
@@ -348,9 +362,11 @@ fn surviving_entries_keeps_the_cuts_whose_node_the_graph_has() {
         &catalog,
         &base,
         Stages {
+            rail: false,
             reroute: false,
             smooth: false,
             lots: true,
+            ..Stages::DEFAULT
         },
         &|_| false,
         &[],
@@ -638,6 +654,7 @@ fn setup() -> (tempfile::TempDir, FakeEnv, PathBuf) {
 
 fn stages(lots: bool) -> Stages {
     Stages {
+        rail: false,
         lots,
         ..Stages::default()
     }
@@ -961,9 +978,11 @@ fn plan_roads_places_the_roads_without_the_lots() {
         &[],
         &frame,
         Stages {
+            rail: false,
             reroute: false,
             smooth: false,
             lots: false,
+            ..Stages::DEFAULT
         },
         &[],
         &quiet,
@@ -1026,9 +1045,11 @@ fn the_smoothing_stage_has_its_own_progress_line_when_it_is_on() {
         &[],
         &frame,
         Stages {
+            rail: false,
             reroute: false,
             smooth: true,
             lots: false,
+            ..Stages::DEFAULT
         },
         &[],
         &|line| lines.borrow_mut().push(line.to_string()),

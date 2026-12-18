@@ -34,6 +34,7 @@ fn feature(
         way_id: way,
         source: Source::Osm,
         kind: FeatureKind::Road {
+            service: false,
             family,
             drivable: true,
             bridge,
@@ -47,6 +48,7 @@ fn feature(
             plan: false,
             earthwork: true,
             link: false,
+            unclassified: false,
         },
         points: points.to_vec(),
         nodes: nodes.to_vec(),
@@ -200,6 +202,7 @@ fn paths_are_not_in_the_graph() {
     p.kind = FeatureKind::Path {
         width_m: 1.6,
         street: false,
+        trackbed: false,
     };
     assert_eq!(build_graph(&[p]).stretches.len(), 0);
 }
@@ -1529,9 +1532,11 @@ fn water_under_the_bridge_keeps_the_crossing_its_overpass() {
     // the same flat ground, but a stream runs under the bridge: water keeps the bridge, whatever its height
     let g = build_graph(&bridge_over_roads(&[0.0]));
     let stream = WaterLine {
+        way: 0,
         points: vec![(-10.0, 5.0), (10.0, 5.0)],
         kind: WaterKind::Stream,
         width_m: None,
+        intermittent: false,
     };
     let water = BridgeWater {
         lines: std::slice::from_ref(&stream),
@@ -1826,4 +1831,77 @@ fn lines_without_a_direction_give_none() {
         assert!(junction_angles(bad, &ray(0.0, 50.0), &[&ray(90.0, 50.0)]).is_none());
         assert!(junction_angles(&ray(180.0, 50.0), &ray(0.0, 50.0), &[bad]).is_none());
     }
+}
+
+/// A road tagged `highway=unclassified` (held as the tertiary family, like the tertiary road before it).
+fn unclassified_road(way: i64, nodes: &[i64], points: &[(f64, f64)]) -> Feature {
+    let mut f = road(way, nodes, points);
+    if let FeatureKind::Road { unclassified, .. } = &mut f.kind {
+        *unclassified = true;
+    }
+    f
+}
+
+#[test]
+fn a_tertiary_road_going_on_as_an_unclassified_one_is_one_stretch() {
+    // the tag decides only the barriers at a level crossing: it must not cut the road into two stretches
+    let g = build_graph(&[
+        road(1, &[1, 2, 3], &[(0.0, 0.0), (50.0, 0.0), (100.0, 0.0)]),
+        unclassified_road(2, &[3, 4, 5], &[(100.0, 0.0), (150.0, 0.0), (200.0, 0.0)]),
+    ]);
+    assert_eq!(ids(&g), vec!["1:1-5"]);
+    assert!(g.crossings.is_empty(), "{:?}", g.crossings);
+    // partly tertiary: the stretch counts as tertiary, so a level crossing on it keeps its barriers
+    assert!(!g.stretches[0].unclassified);
+    assert!(naves_core::rail::has_barriers(
+        g.stretches[0].family,
+        g.stretches[0].unclassified
+    ));
+}
+
+/// A road tagged `highway=service` (held as the same family as the residential road before it).
+fn service_road(way: i64, nodes: &[i64], points: &[(f64, f64)]) -> Feature {
+    let mut f = road(way, nodes, points);
+    if let FeatureKind::Road { service, .. } = &mut f.kind {
+        *service = true;
+    }
+    f
+}
+
+#[test]
+fn a_residential_road_going_on_as_a_service_one_is_one_stretch() {
+    // the tag decides only whether the corridor step may cut the road out of a railway's bed: it must not cut the road
+    // into two stretches (a new degree-2 node and new pieces for every map that has such a join)
+    let g = build_graph(&[
+        road(1, &[1, 2, 3], &[(0.0, 0.0), (50.0, 0.0), (100.0, 0.0)]),
+        service_road(2, &[3, 4, 5], &[(100.0, 0.0), (150.0, 0.0), (200.0, 0.0)]),
+    ]);
+    assert_eq!(ids(&g), vec!["1:1-5"]);
+    assert!(g.crossings.is_empty(), "{:?}", g.crossings);
+    // partly a service road: the stretch is no service road all along, so it is no minor road to cut out
+    assert!(!g.stretches[0].service);
+}
+
+#[test]
+fn a_stretch_that_is_a_service_road_all_along_is_one() {
+    let g = build_graph(&[
+        service_road(1, &[1, 2, 3], &[(0.0, 0.0), (50.0, 0.0), (100.0, 0.0)]),
+        service_road(2, &[3, 4, 5], &[(100.0, 0.0), (150.0, 0.0), (200.0, 0.0)]),
+    ]);
+    assert_eq!(ids(&g), vec!["1:1-5"]);
+    assert!(g.stretches[0].service);
+}
+
+#[test]
+fn a_stretch_that_is_unclassified_all_along_has_no_barriers() {
+    let g = build_graph(&[
+        unclassified_road(1, &[1, 2, 3], &[(0.0, 0.0), (50.0, 0.0), (100.0, 0.0)]),
+        unclassified_road(2, &[3, 4, 5], &[(100.0, 0.0), (150.0, 0.0), (200.0, 0.0)]),
+    ]);
+    assert_eq!(ids(&g), vec!["1:1-5"]);
+    assert!(g.stretches[0].unclassified);
+    assert!(!naves_core::rail::has_barriers(
+        g.stretches[0].family,
+        g.stretches[0].unclassified
+    ));
 }

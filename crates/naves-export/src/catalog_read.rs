@@ -1,11 +1,12 @@
 // SPDX-FileCopyrightText: 2026 Bernd Zeimetz <bernd@bzed.de>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! Reads the catalog of road pieces and bridge parts from the game's archives.
+//! Reads the catalog of road pieces, bridge parts and rail pieces from the game's archives.
 //!
-//! Three archives of the DayZ Server install are read: `addons/structures_roads.pbo` (the road pieces, the
-//! bridges and the concrete panels), `sakhal/addons/structures_sakhal.pbo` (`bridge_wood2`, `bridge_concrete3`)
-//! and `addons/structures_industrial.pbo` (the concrete pipe). Folder names are found in any case (`Addons` on a
+//! Five archives of the DayZ Server install are read: `addons/structures_roads.pbo` (the road pieces, the
+//! bridges and the concrete panels), `sakhal/addons/structures_sakhal.pbo` (`bridge_wood2`, `bridge_concrete3`),
+//! `addons/structures_industrial.pbo` (the concrete pipe), and the rail models of `addons/structures_rail.pbo`
+//! (standard gauge) and `addons/structures_rail_bliss.pbo` (narrow gauge; a missing one is a warning). Folder names are found in any case (`Addons` on a
 //! client install). Each archive is read in process with dayzmake-core: its header gives the prefix (the model
 //! paths are the prefix and the path inside the archive), and only the models the catalog uses are read out of
 //! it, without loading the whole archive. The parsed result is cached per user
@@ -17,7 +18,7 @@ use std::time::UNIX_EPOCH;
 
 use dayzmake_core::pbo::{PBO, TolerantRead, UnpackOptions, unpack};
 use dayzmake_core::warning::Warnings;
-use naves_core::catalog::{CatalogError, PieceCatalog, is_catalog_model};
+use naves_core::catalog::{CatalogError, PieceCatalog, is_catalog_model, rail};
 use naves_formats::odol::{OdolError, OdolModel, read_odol};
 use serde::{Deserialize, Serialize};
 
@@ -25,8 +26,8 @@ use crate::tools::Tools;
 
 /// Bumped when the cached shape changes, or when the model reader reads more or other models (6 to 7: the
 /// models are read with `dayzmake-core`; 7 to 8: the dirt-track T is left out; 8 to 9: the road enters an end cap
-/// at `le`/`pe`).
-const CACHE_FORMAT: u32 = 9;
+/// at `le`/`pe`; 9 to 10: the rail archives).
+const CACHE_FORMAT: u32 = 10;
 
 /// Errors from reading the catalog.
 #[derive(Debug, thiserror::Error)]
@@ -151,8 +152,42 @@ fn industrial_needs(path: &str) -> Need {
     }
 }
 
+/// The rail models of a rail archive (`tracks`, `bridges` and `misc` folders) that the catalog uses. One that
+/// cannot be read is a warning.
+fn rail_needs(path: &str) -> Need {
+    let Some((folder, file)) = path.split_once('\\') else {
+        return Need::No;
+    };
+    let is_model = Path::new(file)
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("p3d"));
+    if file.contains('\\') || !is_model || !matches!(folder, "tracks" | "bridges" | "misc") {
+        return Need::No;
+    }
+    if rail::classify(file).is_some() {
+        Need::Part
+    } else {
+        Need::No
+    }
+}
+
+/// The archives of the rail models, as their labels (the path in the install) spell them: what a warning about them
+/// starts with (see [`is_rail_warning`]).
+const RAIL_ARCHIVES: [&str; 2] = [
+    "addons/structures_rail.pbo",
+    "addons/structures_rail_bliss.pbo",
+];
+
+/// Whether `warning` of [`PieceCatalog::warnings`] is about a rail archive or one of its models: a rail archive that
+/// is missing or cannot be read, or a rail model that cannot be read. Each such warning starts with the archive's path
+/// in the install. A build with the rail stage off uses no rail model and leaves these out of its warnings.
+#[must_use]
+pub fn is_rail_warning(warning: &str) -> bool {
+    RAIL_ARCHIVES.iter().any(|label| warning.starts_with(label))
+}
+
 /// The archives, in the order they are read.
-const ARCHIVES: [Archive; 3] = [
+const ARCHIVES: [Archive; 5] = [
     Archive {
         path: &["addons", "structures_roads.pbo"],
         required: true,
@@ -167,6 +202,16 @@ const ARCHIVES: [Archive; 3] = [
         path: &["addons", "structures_industrial.pbo"],
         required: false,
         needs: industrial_needs,
+    },
+    Archive {
+        path: &["addons", "structures_rail.pbo"],
+        required: false,
+        needs: rail_needs,
+    },
+    Archive {
+        path: &["addons", "structures_rail_bliss.pbo"],
+        required: false,
+        needs: rail_needs,
     },
 ];
 
@@ -244,7 +289,7 @@ fn archive_stamp(
             None,
             None,
             Some(format!(
-                "{label} cannot be read: the bridge parts it holds are not used: {e}"
+                "{label} cannot be read: the models it holds are not used: {e}"
             )),
         )),
         Err(e) => Err(e),
@@ -290,17 +335,27 @@ pub fn road_catalog(tools: &Tools, cache_dir: &Path) -> Result<PieceCatalog, Cat
     for (archive, label, file) in found {
         let Some(pbo) = file else {
             if !warnings.iter().any(|w| w.starts_with(&label)) {
+                tracing::warn!("{label} is not in the DayZ Server install");
                 warnings.push(format!(
-                    "{label} is not in the DayZ Server install: the bridge parts it holds are not used"
+                    "{label} is not in the DayZ Server install: the models it holds are not used"
                 ));
             }
             continue;
         };
+        let first = warnings.len();
         match read_archive(&pbo, archive.needs, &mut models, &mut warnings) {
             Err(e) if !archive.required => warnings.push(format!(
-                "{label} cannot be read: the bridge parts it holds are not used: {e}"
+                "{label} cannot be read: the models it holds are not used: {e}"
             )),
             other => other?,
+        }
+        // a rail model's warning names its archive first, so that a build without rails can leave it out
+        if RAIL_ARCHIVES.contains(&label.as_str()) {
+            for warning in warnings.iter_mut().skip(first) {
+                if !warning.starts_with(&label) {
+                    *warning = format!("{label}: {warning}");
+                }
+            }
         }
     }
     let mut catalog = PieceCatalog::from_models(&models)?;
@@ -394,15 +449,35 @@ struct Extra {
     to: &'static [&'static str],
 }
 
-/// The archives of [`unpack_used`]: the Sakhal bridges. The concrete panels are in the road archive.
-const EXTRA_ARCHIVES: [Extra; 1] = [Extra {
-    models: "dz\\structures_sakhal\\",
-    pbo: &["sakhal", "addons", "structures_sakhal.pbo"],
-    to: &["dz", "structures_sakhal"],
-}];
+/// The archives of [`unpack_used`]: the Sakhal bridges, the culvert pipe (industrial), and the rail models (standard
+/// and Livonia sets: tracks, bridges and the crossing, signal, platform and line break models). The concrete panels
+/// are in the road archive.
+const EXTRA_ARCHIVES: [Extra; 4] = [
+    Extra {
+        models: "dz\\structures_sakhal\\",
+        pbo: &["sakhal", "addons", "structures_sakhal.pbo"],
+        to: &["dz", "structures_sakhal"],
+    },
+    Extra {
+        models: "dz\\structures\\industrial\\",
+        pbo: &["addons", "structures_industrial.pbo"],
+        to: &["dz", "structures", "industrial"],
+    },
+    Extra {
+        models: "dz\\structures\\rail\\",
+        pbo: &["addons", "structures_rail.pbo"],
+        to: &["dz", "structures", "rail"],
+    },
+    Extra {
+        models: "dz\\structures_bliss\\rail\\",
+        pbo: &["addons", "structures_rail_bliss.pbo"],
+        to: &["dz", "structures_bliss", "rail"],
+    },
+];
 
 /// Unpacks, below `dest` (the `P:` drive), every archive besides the road one that holds one of the `models` the
-/// world uses (`dz/structures_sakhal` for the Sakhal bridges), where `binarize`
+/// world uses (`dz/structures_sakhal` for the Sakhal bridges, `dz/structures/industrial` for the pipe,
+/// `dz/structures/rail` and `dz/structures_bliss/rail` for the rails), where `binarize`
 /// looks for them. The models are in the order of their archives, each archive is unpacked once.
 ///
 /// # Errors
@@ -550,6 +625,13 @@ mod tests {
             sakhal_needs("roads\\bridges\\bridge_wood2_pillar.p3d"),
             Need::No
         );
+        assert_eq!(rail_needs("tracks\\rail_tracke_25.p3d"), Need::Part);
+        assert_eq!(rail_needs("bridges\\rail_bridge_15.p3d"), Need::Part);
+        assert_eq!(rail_needs("misc\\rail_signals.p3d"), Need::Part);
+        assert_eq!(rail_needs("tracks\\rail_track_25.p3d"), Need::No);
+        assert_eq!(rail_needs("tracks\\rail_tracke_25_lc.p3d"), Need::No);
+        assert_eq!(rail_needs("houses\\rail_station_big.p3d"), Need::No);
+        assert_eq!(rail_needs("tracks\\data\\rail_tracke_25.p3d"), Need::No);
         assert_eq!(industrial_needs("misc\\misc_concretepipe.p3d"), Need::Part);
         assert_eq!(
             industrial_needs("misc\\misc_concretepipe_gate.p3d"),

@@ -20,6 +20,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::bridgekind::BridgeLine;
+use crate::catalog::Family;
+use crate::corridor::{BankExcess, BankTie, TieEnd};
 use crate::heightmap::Heightmap;
 use crate::junctions::{Junction, JunctionKind, Junctions, RingPlane};
 use crate::limits::{
@@ -27,13 +29,14 @@ use crate::limits::{
 };
 use crate::lot::LotSurface;
 use crate::qp::{Problem, QpError, Row};
+use crate::rail::{LEVEL_STEP_TOLERANCE_M, RAIL_GRADE_CHANGE, RAIL_MAX_GRADE};
 use crate::roadplace::{PlacedKind, PlacedNetwork};
 
 use super::{
-    BRIDGE_CLEARANCE_M, Chain, ChainCeilings, ChainEnds, GradeExcess, GradeExcessKind,
-    MIN_STENCIL_M, NearbyPairs, ProfileError, Profiles, REFERENCE_M, RoadStrip, SMOOTHNESS,
-    SegmentCeiling, chain_of, end_joins, holds, joint_heights, meeting_bounds, nearest_segment,
-    ring_of, road_on_stretch, segment_grades, strip_of,
+    Chain, ChainCeilings, ChainEnds, GradeExcess, GradeExcessKind, MIN_STENCIL_M, NearbyPairs,
+    ProfileError, Profiles, REFERENCE_M, RoadStrip, SMOOTHNESS, SegmentCeiling, chain_of,
+    end_joins, holds, joint_heights, meeting_bounds, nearest_segment, ring_of, road_on_stretch,
+    segment_grades, strip_of,
 };
 
 mod nearby;
@@ -159,6 +162,9 @@ pub(crate) struct ModelChain {
     ceiling: Vec<f64>,
     /// The smallest vertical radius.
     radius: f64,
+    /// For a rail chain, the largest change of grade at a joint ([`RAIL_GRADE_CHANGE`]), which replaces the vertical
+    /// radius and the ramp zones.
+    rail: bool,
     /// The slack `f` of the grade rows of each segment that has them.
     over_ceiling: Vec<Option<usize>>,
     /// The ways along the chain, from its first joint, of the places the ramp zones are measured from (see
@@ -182,6 +188,19 @@ pub(crate) struct Model {
     pub(crate) problem: Problem,
     /// The pairs of spots the rows (N) were made from.
     pub(crate) pairs: NearbyPairs,
+    /// The bank ties the rows (T2) were made from, in the order they were given.
+    banks: Vec<PlacedTie>,
+}
+
+/// A [`BankTie`] as a model placed it: where it is, which two lines it holds together, and the two slack unknowns its
+/// rows made.
+struct PlacedTie {
+    at: (f64, f64),
+    a: String,
+    b: String,
+    at_b: (f64, f64),
+    above: usize,
+    below: usize,
 }
 
 fn invalid(what: String) -> ProfileError {
@@ -267,6 +286,8 @@ struct Draft {
     aim: Vec<f64>,
     ceiling: Vec<f64>,
     radius: f64,
+    /// Whether the chain is a railway (see [`ModelChain::rail`]).
+    rail: bool,
     /// The junctions the strip runs through the patch of between a deck and the next variable.
     crossings: Vec<holds::Crossing>,
     /// The places the ramp zones are measured from, see [`ramp_anchors`].
@@ -511,7 +532,45 @@ fn deck_meetings(
     found
 }
 
+/// The grade aim and the grade ceiling of each segment of a chain of `family`: a railway's is one limit everywhere (the
+/// project's, not a meeting grade or a tight bend's), a road's is its family's lowered at meetings and in bends.
+fn chain_limits(
+    net: &PlacedNetwork,
+    ends: &ChainEnds,
+    chain: &Chain,
+    roads: &[usize],
+    family: Family,
+    held: &[Option<f64>],
+) -> (Vec<f64>, Vec<f64>) {
+    if family.is_rail() {
+        let all = vec![net.rail_max_grade.unwrap_or(RAIL_MAX_GRADE); chain.spacing.len()];
+        return (all.clone(), all);
+    }
+    let per_family = |base: f64| {
+        limits_per_segment(
+            chain,
+            &chain.legs,
+            net,
+            &segment_grades(net, ends, chain, roads, base, held),
+            base,
+        )
+    };
+    (
+        per_family(grade_aim(family)),
+        per_family(grade_ceiling(family)),
+    )
+}
+
 /// Pass one: the chains, which junction holds which variable, the meetings, the targets and the limits.
+///
+/// The rail chains come after the road chains (see [`PlacedNetwork::chains`]). A rail chain has no junctions (a
+/// railway is none of the road network's junctions, rings or lots) and meets only other rail chains; its limits are
+/// those of a railway: the grade [`PlacedNetwork::rail_max_grade`] (or [`RAIL_MAX_GRADE`]) everywhere, with no meeting
+/// grade, and [`RAIL_GRADE_CHANGE`] at every joint (see [`bend_limit_of`]).
+#[expect(
+    clippy::too_many_lines,
+    reason = "pass one is one list of steps in the order they run, as it was before the rails"
+)]
 fn drafts(
     net: &PlacedNetwork,
     hm: &Heightmap,
@@ -522,15 +581,24 @@ fn drafts(
     let mut strips: Vec<RoadStrip> = Vec::new();
     let mut bounds: Vec<[f64; 4]> = Vec::new();
     let mut drafts: Vec<Draft> = Vec::new();
+    let no_junctions = Junctions::default();
     let ground_at = |p: (f64, f64)| f64::from(hm.sample(p.0, p.1).height);
+    // the first rail chain's index among the strips and drafts: rails see only rails
+    let mut first_rail: Option<usize> = None;
     for roads in &net.chains {
-        let Some(chain) = chain_of(net, roads, cell, junctions, Some(&ground_at)) else {
-            continue;
-        };
         let Some((first, road)) = roads.first().and_then(|i| Some((*i, net.roads.get(*i)?))) else {
             continue;
         };
         let family = road.family;
+        let rail = family.is_rail();
+        let junctions = if rail { &no_junctions } else { junctions };
+        let Some(chain) = chain_of(net, roads, cell, junctions, Some(&ground_at)) else {
+            continue;
+        };
+        if rail && first_rail.is_none() {
+            first_rail = Some(drafts.len());
+        }
+        let seen = if rail { first_rail.unwrap_or(0) } else { 0 };
         let count = chain.at.len();
         let mut holds =
             holds::junction_heights(net, &chain, road.width / 2.0, cell, junctions, true);
@@ -540,15 +608,28 @@ fn drafts(
         } else {
             holds::crossings(&chain, junctions, &holds::stretch_ids(net, roads), &holds)
         };
-        // an end that lies at the end of another chain's deck takes the deck's height
-        let on_decks = deck_meetings(&chain, &drafts, &holds);
+        // an end that lies at the end of another chain's deck takes the deck's height (a railway has no deck yet)
+        let on_decks = if rail {
+            Vec::new()
+        } else {
+            deck_meetings(&chain, &drafts, &holds)
+        };
         for &(var, _, _) in &on_decks {
             if let Some(slot) = holds.get_mut(var) {
                 *slot = None;
             }
         }
         let flags: Vec<Option<f64>> = holds.iter().map(|h| h.map(|h| h.height)).collect();
-        let (_, joins) = end_joins(&chain, &strips, &bounds, cell, &flags);
+        let (_, mut joins) = end_joins(
+            &chain,
+            strips.get(seen..).unwrap_or_default(),
+            bounds.get(seen..).unwrap_or_default(),
+            cell,
+            &flags,
+        );
+        for (_, meet) in &mut joins {
+            meet.owner += seen;
+        }
         let ring = ring_of(net, roads, junctions);
         let mut sources = vec![Source::Free; count];
         meeting_sources(&mut sources, &joins, &on_decks, &drafts);
@@ -571,21 +652,7 @@ fn drafts(
         } else {
             flags
         };
-        let (aim_base, ceiling_base) = (grade_aim(family), grade_ceiling(family));
-        let aim = limits_per_segment(
-            &chain,
-            &chain.legs,
-            net,
-            &segment_grades(net, &ends, &chain, roads, aim_base, &held),
-            aim_base,
-        );
-        let ceiling = limits_per_segment(
-            &chain,
-            &chain.legs,
-            net,
-            &segment_grades(net, &ends, &chain, roads, ceiling_base, &held),
-            ceiling_base,
-        );
+        let (aim, ceiling) = chain_limits(net, &ends, &chain, roads, family, &held);
         let ground = if ring.is_some() {
             Vec::new()
         } else {
@@ -613,6 +680,7 @@ fn drafts(
             aim,
             ceiling,
             radius: min_vertical_radius(family),
+            rail,
             crossings,
             anchors,
         });
@@ -635,6 +703,14 @@ impl Builder {
 
     fn row(&mut self, terms: Vec<(usize, f64)>, lo: f64, hi: f64) {
         self.problem.rows.push(Row { terms, lo, hi });
+    }
+
+    /// `d ≤ limit + e` with `e ≥ 0`; returns `e`.
+    fn band_up(&mut self, d: &Expr, limit: f64) -> usize {
+        let e = self.unknown();
+        self.row(d.terms_with(e, -1.0), f64::NEG_INFINITY, limit - d.constant);
+        self.row(vec![(e, 1.0)], 0.0, f64::INFINITY);
+        e
     }
 
     /// `−(limit + e) ≤ d ≤ limit + e` with `e ≥ 0`; returns `e`.
@@ -724,6 +800,16 @@ fn bend_limit(anchors: &[f64], station: f64, run: f64, radius: f64) -> (f64, boo
         (by_radius.max(GRADE_BREAK_MAX), GRADE_BREAK_MAX > by_radius)
     } else {
         (by_radius, false)
+    }
+}
+
+/// The largest change of grade at a bend of a chain: that of a railway ([`RAIL_GRADE_CHANGE`] at every joint, whatever the
+/// run, never a ramp's) where `rail`, else [`bend_limit`]. Returns the limit and whether it is a ramp's.
+fn bend_limit_of(rail: bool, anchors: &[f64], station: f64, run: f64, radius: f64) -> (f64, bool) {
+    if rail {
+        (RAIL_GRADE_CHANGE, false)
+    } else {
+        bend_limit(anchors, station, run, radius)
     }
 }
 
@@ -999,7 +1085,18 @@ pub(crate) fn build(
     }
     let unknowns = junction_unknowns(&mut builder, &drafts, junctions)?;
     let heights = height_exprs(&drafts, &free, &unknowns, junctions)?;
-    let pairs = nearby::add(&mut builder, net, hm, &drafts, &heights, junctions, apart);
+    // the rows (N) tie roads that share terrain cells: rails are not tied to anything but the ground (the interaction of
+    // rails and roads is its own rules, spec 5.3), and the rail chains come after the road chains
+    let roads_only = drafts.iter().take_while(|d| !d.rail).count();
+    let pairs = nearby::add(
+        &mut builder,
+        net,
+        hm,
+        drafts.get(..roads_only).unwrap_or_default(),
+        heights.get(..roads_only).unwrap_or_default(),
+        junctions,
+        apart,
+    );
     // the cost and the rows of each chain
     let mut chains = Vec::with_capacity(drafts.len());
     for (draft, chain_heights) in drafts.into_iter().zip(heights) {
@@ -1030,6 +1127,7 @@ pub(crate) fn build(
             holders: draft.holders,
             ceiling: draft.ceiling,
             radius: draft.radius,
+            rail: draft.rail,
             over_ceiling,
             anchors: draft.anchors,
         });
@@ -1059,6 +1157,7 @@ pub(crate) fn build(
         junctions: unknowns,
         problem: builder.problem,
         pairs,
+        banks: Vec::new(),
     })
 }
 
@@ -1146,7 +1245,13 @@ fn add_chain(
     }
     // (B)
     for bend in &bends {
-        let (limit, ramp) = bend_limit(&draft.anchors, bend.station, bend.run, draft.radius);
+        let (limit, ramp) = bend_limit_of(
+            draft.rail,
+            &draft.anchors,
+            bend.station,
+            bend.run,
+            draft.radius,
+        );
         builder.bend(&bend.change, limit, bend.lever, ramp);
     }
 }
@@ -1205,6 +1310,7 @@ pub(crate) fn read(
             first,
         ));
     }
+    profiles.banks = bank_excesses(model, x);
     let mut out = junctions.clone();
     for (point, u) in out.points.iter_mut().zip(&model.junctions) {
         let Some(u) = u else { continue };
@@ -1263,9 +1369,16 @@ fn excesses_of(mc: &ModelChain, heights: &[f64]) -> Vec<GradeExcess> {
     let mut excesses = Vec::new();
     for bend in bends_of(chain, &grade) {
         let (change, run) = (bend.change.constant, bend.run);
-        let (limit, ramp) = bend_limit(&mc.anchors, bend.station, run, mc.radius);
+        let (limit, ramp) = bend_limit_of(mc.rail, &mc.anchors, bend.station, run, mc.radius);
         if change.abs() > limit + EXCESS_TOLERANCE {
-            excesses.push(if ramp {
+            excesses.push(if mc.rail {
+                GradeExcess {
+                    at: bend.at,
+                    kind: GradeExcessKind::RailGradeChange,
+                    grade: change.abs(),
+                    limit,
+                }
+            } else if ramp {
                 GradeExcess {
                     at: bend.at,
                     kind: GradeExcessKind::GradeBreak,
@@ -1290,7 +1403,11 @@ fn excesses_of(mc: &ModelChain, heights: &[f64]) -> Vec<GradeExcess> {
         if g.abs() > limit + EXCESS_TOLERANCE {
             excesses.push(GradeExcess {
                 at: chain.at.get(i).copied().unwrap_or_default(),
-                kind: GradeExcessKind::Grade,
+                kind: if mc.rail {
+                    GradeExcessKind::RailGrade
+                } else {
+                    GradeExcessKind::Grade
+                },
                 grade: g,
                 limit,
             });
@@ -1310,6 +1427,21 @@ pub(crate) struct Crossing {
     pub lower: Vec<String>,
     /// The distance from the surface of the deck to its underside.
     pub thickness: f64,
+    /// The room to keep between the surface of the line below and the underside of the deck: [`super::BRIDGE_CLEARANCE_M`] over a
+    /// road, [`crate::rail::RAIL_CLEARANCE_M`] for a road over a rail.
+    pub wanted: f64,
+}
+
+/// A level crossing of a road and a rail: the two lines at one height at `at`.
+pub(crate) struct Tie {
+    /// Where the lines cross.
+    pub at: (f64, f64),
+    /// The ids of the stretches of the road (see [`Crossing::lower`]).
+    pub road: Vec<String>,
+    /// The ids of the stretches of the rail.
+    pub rail: Vec<String>,
+    /// How far above the rail the road is held, in metres.
+    pub rise: f64,
 }
 
 /// A place on a chain: `t` of the way from its variable `from` to its variable `to`.
@@ -1346,9 +1478,218 @@ fn height_at(model: &Model, place: &Place) -> Option<Expr> {
     ]))
 }
 
+/// The weight of the slack of a level crossing's tie: a quarter of [`HARD`], so that the grade ceilings (the rail's
+/// 4 %, the road's own) are given up after it: the rail's limits win and the road follows within its own.
+const LEVEL_TIE: f64 = HARD / 4.0;
+
+/// The rows (T) of every level crossing in `ties` whose road and rail are both placed: the surface of the road and of the
+/// rail at the crossing differ by `d`, `−e ≤ d ≤ e` with `e ≥ 0` costing [`LEVEL_TIE`], so that the two lines are at one
+/// height unless the grade limits of one of them do not let them (the ceilings weigh more).
+///
+/// **The rail's height is never pulled toward the road** (the maintainer's decision): a tie of a rail and a road (not of
+/// two railways, a turnout's branch) holds the road to the rail's height, which is a constant, `rail_heights[k]` for
+/// tie `k` (the rail solved first, without the road). With `rail_heights` `None` such a tie makes no row; it is the rail's
+/// first solve.
+pub(crate) fn add_level_ties(
+    model: &mut Model,
+    net: &PlacedNetwork,
+    ties: &[Tie],
+    rail_heights: Option<&[Option<f64>]>,
+) {
+    let mut builder = Builder {
+        next: model.problem.unknowns,
+        problem: std::mem::replace(&mut model.problem, Problem::new(0)),
+    };
+    for (k, tie) in ties.iter().enumerate() {
+        let places = place_near(model, net, tie.at, &tie.road)
+            .zip(place_near(model, net, tie.at, &tie.rail));
+        let Some((road_place, rail_place)) = places else {
+            continue;
+        };
+        let rail_of = |place: &Place| model.chains.get(place.chain).is_some_and(|mc| mc.rail);
+        let crossing = rail_of(&rail_place) && !rail_of(&road_place);
+        let Some(road) = height_at(model, &road_place) else {
+            continue;
+        };
+        let rail = if crossing {
+            let Some(height) = rail_heights.and_then(|h| h.get(k).copied().flatten()) else {
+                continue;
+            };
+            Expr::constant(height)
+        } else {
+            let Some(rail) = height_at(model, &rail_place) else {
+                continue;
+            };
+            rail
+        };
+        let mut d = Expr::sum(&[(&road, 1.0), (&rail, -1.0)]);
+        if d.terms.is_empty() {
+            continue;
+        }
+        // the road is held `rise` above the rail's profile (the top of the crossing block)
+        d.constant -= tie.rise;
+        let e = builder.band(&d, 0.0);
+        builder.problem.add_linear(LEVEL_TIE, e);
+        builder.problem.add_square(LEVEL_TIE, &[(e, 1.0)], 0.0);
+    }
+    builder.problem.unknowns = builder.next;
+    model.problem = builder.problem;
+}
+
+/// Holds every height of the rail chains of `model` at its value in the solution `x` of `first`, the model of the
+/// railways alone: an equality row for each, so that nothing that involves a road (a bridge's clearance, a level crossing,
+/// a bank tie) can move a railway. The rail chains of the two are the same lines in the same order; if they are not, nothing
+/// is held.
+pub(crate) fn hold_rails(model: &mut Model, first: &Model, x: &[f64]) {
+    let rails = |m: &Model| m.chains.iter().filter(|mc| mc.rail).count();
+    if rails(model) != rails(first) {
+        return;
+    }
+    for (second, alone) in model
+        .chains
+        .iter()
+        .filter(|mc| mc.rail)
+        .zip(first.chains.iter().filter(|mc| mc.rail))
+    {
+        if second.heights.len() != alone.heights.len() {
+            continue;
+        }
+        for (height, then) in second.heights.iter().zip(&alone.heights) {
+            if height.terms.is_empty() {
+                continue;
+            }
+            let value = then.value(x);
+            model.problem.rows.push(Row {
+                terms: height.terms.clone(),
+                lo: value - height.constant,
+                hi: value - height.constant,
+            });
+        }
+    }
+}
+
+/// The weight of the slack of a bank tie's row: the level ties' (see [`LEVEL_TIE`]), so that a line's own grade
+/// ceilings weigh more and give way first, and the road is the one raised or lowered to the track's bench.
+const BANK_TIE: f64 = LEVEL_TIE;
+
+/// The position and height of the joints of a stretch.
+type JointIndex<'a> = BTreeMap<String, Vec<((f64, f64), &'a Expr)>>;
+
+/// The joints of the road chains by the id of the stretch they lie on (a junction piece carries the ids of both its
+/// roads), built once for all ties: what a tie's end is snapped to. A rail chain has no entry, so that no tie end can
+/// ever stand for a railway's height: a railway is never pulled toward a road.
+fn joint_index<'a>(chains: &'a [ModelChain], net: &PlacedNetwork) -> JointIndex<'a> {
+    let mut index: JointIndex<'a> = BTreeMap::new();
+    for mc in chains.iter().filter(|mc| !mc.rail) {
+        for (j, joint) in mc.chain.joints.iter().enumerate() {
+            let Some(height) = mc.heights.get(joint.2) else {
+                continue;
+            };
+            let legs = [j.checked_sub(1), Some(j)]
+                .into_iter()
+                .flatten()
+                .filter_map(|leg| mc.chain.legs.get(leg))
+                .filter_map(|road| net.roads.get(*road));
+            for road in legs {
+                for id in road.slot.stretch.split('|') {
+                    let list = index.entry(id.to_owned()).or_default();
+                    // the joint between two legs of one stretch is listed once
+                    if !list
+                        .last()
+                        .is_some_and(|(_, last)| std::ptr::eq(*last, height))
+                    {
+                        list.push(((joint.0, joint.1), height));
+                    }
+                }
+            }
+        }
+    }
+    index
+}
+
+/// The rows (T2) of every bank tie whose road end is a placed road: the heights of the two ends differ by `d`,
+/// `−below ≤ d ≤ above`, each side with a slack that costs [`BANK_TIE`].
+///
+/// **A railway's height is never pulled toward a road** (the maintainer's decision): the ties are road-sided
+/// ([`crate::corridor::road_sided`]), the road's height against a constant, and the first end of a tie snaps to a joint
+/// of a road chain only (see [`joint_index`]), never to a rail's. A tie whose end has no joint of its stretch within
+/// [`crate::corridor::TIE_SNAP_M`] is dropped; the other solve snaps the same way.
+pub(crate) fn add_bank_ties(model: &mut Model, net: &PlacedNetwork, banks: &[BankTie]) {
+    let Model {
+        chains,
+        problem,
+        banks: placed,
+        ..
+    } = model;
+    let mut builder = Builder {
+        next: problem.unknowns,
+        problem: std::mem::replace(problem, Problem::new(0)),
+    };
+    let index = joint_index(chains, net);
+    let near = |id: &str, at: (f64, f64)| {
+        let candidates = index.get(id).into_iter().flatten().copied();
+        crate::corridor::snap_to(at, candidates).map(|(_, height)| height)
+    };
+    for tie in banks {
+        let Some(a) = near(&tie.a, tie.at_a) else {
+            continue;
+        };
+        let (b, name) = match &tie.b {
+            TieEnd::Member(id) => match near(id, tie.at_b) {
+                Some(height) => (height.clone(), id.clone()),
+                None => continue,
+            },
+            TieEnd::Fixed(height) => (Expr::constant(*height), String::new()),
+        };
+        let d = Expr::sum(&[(a, 1.0), (&b, -1.0)]);
+        // a joint that is held keeps its height: a tie it already keeps makes no row, and one it does not is a slack the
+        // rows below cannot avoid, which is the finding
+        if d.terms.is_empty() && d.constant <= tie.above_m && d.constant >= -tie.below_m {
+            continue;
+        }
+        let above = builder.band_up(&d, tie.above_m);
+        builder.problem.add_linear(BANK_TIE, above);
+        builder.problem.add_square(BANK_TIE, &[(above, 1.0)], 0.0);
+        let below = builder.band_up(&Expr::sum(&[(&d, -1.0)]), tie.below_m);
+        builder.problem.add_linear(BANK_TIE, below);
+        builder.problem.add_square(BANK_TIE, &[(below, 1.0)], 0.0);
+        placed.push(PlacedTie {
+            at: tie.at_a,
+            a: tie.a.clone(),
+            b: name,
+            at_b: tie.at_b,
+            above,
+            below,
+        });
+    }
+    builder.problem.unknowns = builder.next;
+    *problem = builder.problem;
+}
+
+/// The bank ties of `model` that the solution `x` gave up: the larger of the two slacks of each, signed by the side it
+/// was used on. Only what is over [`LEVEL_STEP_TOLERANCE_M`] is a finding; below that it is the solver's tolerance.
+fn bank_excesses(model: &Model, x: &[f64]) -> Vec<BankExcess> {
+    model
+        .banks
+        .iter()
+        .filter_map(|tie| {
+            let above = x.get(tie.above).copied().unwrap_or(0.0).max(0.0);
+            let below = x.get(tie.below).copied().unwrap_or(0.0).max(0.0);
+            let over = if above >= below { above } else { -below };
+            (over.abs() > LEVEL_STEP_TOLERANCE_M).then(|| BankExcess {
+                at: tie.at,
+                a: tie.a.clone(),
+                b: tie.b.clone(),
+                at_b: tie.at_b,
+                over_m: over,
+            })
+        })
+        .collect()
+}
+
 /// The rows (C) of every crossing in `crossings` that is placed.
 ///
-/// The deck is held at least [`BRIDGE_CLEARANCE_M`] and its thickness above the surface of the road below at the
+/// The deck is held at least [`super::BRIDGE_CLEARANCE_M`] and its thickness above the surface of the road below at the
 /// crossing, less a slack that costs as the other hard ones: `h_deck − h_low ≥ BRIDGE_CLEARANCE_M + thickness − q`,
 /// `q ≥ 0`. Both heights are expressions in the unknowns (the surface of the road below between the two variables
 /// that bracket the crossing), so the bridge's road may rise and the road below may be lowered, each within its own
@@ -1370,7 +1711,7 @@ pub(crate) fn add_clearances(model: &mut Model, net: &PlacedNetwork, crossings: 
         let short = builder.unknown();
         builder.row(
             gap.terms_with(short, 1.0),
-            BRIDGE_CLEARANCE_M + crossing.thickness - gap.constant,
+            crossing.wanted + crossing.thickness - gap.constant,
             f64::INFINITY,
         );
         builder.row(vec![(short, 1.0)], 0.0, f64::INFINITY);

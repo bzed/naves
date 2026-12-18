@@ -41,6 +41,9 @@ pub struct Project {
     /// How the terrain is fitted to the roads.
     #[serde(default, skip_serializing_if = "RoadSettings::is_default")]
     pub roads: RoadSettings,
+    /// How railways are built (`[rail]`).
+    #[serde(default, skip_serializing_if = "RailSettings::is_default")]
+    pub rail: RailSettings,
     /// How the ground is decided where no source says anything.
     #[serde(default, skip_serializing_if = "GroundSettings::is_default")]
     pub ground: GroundSettings,
@@ -48,6 +51,43 @@ pub struct Project {
     /// without the section keeps the weather of its climate.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub weather: Option<WeatherSettings>,
+}
+
+/// The steepest grade a railway may have when a project does not say: 4 % (see [`crate::rail::RAIL_MAX_GRADE`]).
+pub const DEFAULT_RAIL_MAX_GRADE: f64 = crate::rail::RAIL_MAX_GRADE;
+
+/// The smallest `rail.max_grade` a project may ask for: 0.5 %.
+pub const MIN_RAIL_MAX_GRADE: f64 = 0.005;
+
+/// The largest `rail.max_grade` a project may ask for: 10 %.
+pub const MAX_RAIL_MAX_GRADE: f64 = 0.10;
+
+/// How railways are built. The railway stage is off in this version, so the settings have no effect on a build yet.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct RailSettings {
+    /// The steepest grade of a railway, rise over run, in map metres after both scales: `0.005..=0.10`, 0.04 by
+    /// default. The height solve keeps the track at or below it where the ground allows and cuts or fills where not.
+    #[serde(default = "default_rail_max_grade")]
+    pub max_grade: f64,
+}
+
+fn default_rail_max_grade() -> f64 {
+    DEFAULT_RAIL_MAX_GRADE
+}
+
+impl Default for RailSettings {
+    fn default() -> Self {
+        RailSettings {
+            max_grade: DEFAULT_RAIL_MAX_GRADE,
+        }
+    }
+}
+
+impl RailSettings {
+    fn is_default(&self) -> bool {
+        *self == RailSettings::default()
+    }
 }
 
 /// How the terrain is fitted to the roads.
@@ -365,6 +405,7 @@ impl Project {
             },
             imagery: ImagerySettings::default(),
             roads: RoadSettings::default(),
+            rail: RailSettings::default(),
             ground: GroundSettings::default(),
             weather: None,
         }
@@ -482,6 +523,8 @@ impl Project {
                 .or_insert_with(|| serde_json::json!({ "brightness": DEFAULT_BRIGHTNESS }));
             root.entry("roads")
                 .or_insert_with(|| serde_json::json!({ "height_solve": HeightSolve::Joints }));
+            root.entry("rail")
+                .or_insert_with(|| serde_json::json!({ "max_grade": DEFAULT_RAIL_MAX_GRADE }));
             root.entry("climate")
                 .or_insert_with(|| serde_json::json!(Climate::Temperate));
             root.entry("ground").or_insert_with(|| {
@@ -600,6 +643,12 @@ impl Project {
         let b = self.imagery.brightness;
         if !(b.is_finite() && (0.25..=4.0).contains(&b)) {
             return invalid("imagery.brightness must be in 0.25..=4");
+        }
+        let rail_grade = self.rail.max_grade;
+        if !(rail_grade.is_finite()
+            && (MIN_RAIL_MAX_GRADE..=MAX_RAIL_MAX_GRADE).contains(&rail_grade))
+        {
+            return invalid("rail.max_grade must be in 0.005..=0.10 (rise over run)");
         }
         if let Some(weather) = &self.weather {
             weather.validate()?;

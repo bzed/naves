@@ -27,7 +27,8 @@ use crate::bridgekind::samples;
 use crate::catalog::{Ceiling, SLICE_M};
 use crate::heightmap::Heightmap;
 use crate::lot::{LOT_MAX_MOVE_M, LotSurface, Polygon, segment_distance};
-use crate::profile::RoadStrip;
+use crate::profile::{RAIL_RANK, RoadStrip};
+use crate::rail::{RAIL_CUT_SLOPE, RAIL_FILL_SLOPE};
 
 /// Rise over run of the gentlest cutting: 45°. A cutting on a steeper hillside may be steeper, up to
 /// [`CUT_SLOPE_MAX`].
@@ -808,7 +809,13 @@ fn candidates(
             {
                 continue;
             }
-            let (cut, fill) = hillside_slopes(base, grid, vertex);
+            let rail = strip.rank >= RAIL_RANK;
+            let (cut, fill) = if rail {
+                // a railway's slopes are fixed (design 5.2), not led by the hillside
+                (narrow(RAIL_CUT_SLOPE), narrow(RAIL_FILL_SLOPE))
+            } else {
+                hillside_slopes(base, grid, vertex)
+            };
             let held = under.get(vertex).copied().flatten();
             let own_road =
                 held.is_some_and(|h| own.get(h.span).is_some_and(|o| o.contains(&index)));
@@ -827,8 +834,8 @@ fn candidates(
                 {
                     continue;
                 }
-                let steep =
-                    strip.side_slope.get(hit.segment).copied().unwrap_or(0.0) > FACE_SIDE_SLOPE;
+                let steep = !rail
+                    && strip.side_slope.get(hit.segment).copied().unwrap_or(0.0) > FACE_SIDE_SLOPE;
                 // the ring of a road inside the deck's width and its end guard takes at most the deck's surface:
                 // the vertex stays the road's (its earthwork continues), but the ground in the deck's footprint is
                 // never above the deck because of a shoulder. The core of the road, within its own width, is as it was.
@@ -1416,6 +1423,7 @@ pub fn conform_held(
     bridges: &[BridgeSpan],
     held: &[bool],
 ) -> Result<Conformed, ConformError> {
+    let _span = tracing::debug_span!("fn.conform.conform_held").entered();
     let size = usize::try_from(base.size).unwrap_or(0);
     if base.h.len() != size * size || !(held.is_empty() || held.len() == base.h.len()) {
         return Err(ConformError::BadHeightmap {
@@ -1491,6 +1499,27 @@ pub fn conform_held(
         buried,
         floating,
     })
+}
+
+/// The flags of [`conform_held`] that hold every vertex of `base` except the ones within the width of one of `strips` (and half a
+/// cell), which keep their flag of `held` (empty: not held): a shaping with them changes the ground under the strips and nothing
+/// around it.
+#[must_use]
+pub fn held_but_under(base: &Heightmap, strips: &[RoadStrip], held: &[bool]) -> Vec<bool> {
+    let size = usize::try_from(base.size).unwrap_or(0);
+    let grid = Grid {
+        size,
+        cell: f64::from(base.cell_m),
+    };
+    let mut out = vec![true; size * size];
+    for strip in strips {
+        for vertex in core_vertices(strip, grid, strip.half_width + grid.cell / 2.0).into_keys() {
+            if let Some(flag) = out.get_mut(vertex) {
+                *flag = held.get(vertex).copied().unwrap_or(false);
+            }
+        }
+    }
+    out
 }
 
 /// Shapes `base` to fit `strips` and to the decks of `bridges`; `base` itself is not changed. Lots are not shaped:

@@ -32,7 +32,7 @@ use naves_core::heightmap::{Heightmap, HeightmapError};
 use naves_core::imagery::{ImageryError, TileImagery, load_imagery};
 use naves_core::lot::{LotReport, SurfaceSource, centre};
 use naves_core::netclean::CleanReport;
-use naves_core::objects::{OverridesError, piece_transform};
+use naves_core::objects::{OverridesError, piece_transform_pitched};
 use naves_core::profile::ProfileError;
 use naves_core::project::{ImageryFile, Project, ProjectError};
 use naves_core::reroute::{Candidate, RerouteReport, ZoneOutcome};
@@ -47,7 +47,7 @@ use rayon::prelude::*;
 use crate::bridge::copy_tree;
 use crate::catalog_read::{CatalogReadError, unpack_roads, unpack_used};
 use crate::config::{navmesh_seed, prefix, world_config_with};
-use crate::generate::{Generated, Stages, generate_with};
+use crate::generate::{Generated, Stages};
 use crate::layers::{LayerSet, build_layers, climate_materials, missing_world_pack};
 use crate::mission::{MissionError, write_mission};
 use crate::osm_report::{OsmSummary, source_notices};
@@ -199,6 +199,12 @@ pub enum BuildError {
         /// The underlying error.
         source: std::io::Error,
     },
+    /// The thread count (`--threads` or `NAVES_THREADS`) is invalid.
+    #[error("{0}")]
+    Threads(String),
+    /// The build thread pool could not be started.
+    #[error("cannot start the build thread pool: {0}")]
+    ThreadPool(#[from] rayon::ThreadPoolBuildError),
 }
 
 fn io_err(path: &Path) -> impl FnOnce(std::io::Error) -> BuildError + '_ {
@@ -759,9 +765,10 @@ fn world_objects(generated: &Generated) -> Vec<WorldObject> {
         .objects
         .iter()
         .zip(&generated.heights)
+        .zip(&generated.pitches)
         .enumerate()
-        .map(|(index, (object, height))| WorldObject {
-            transform: piece_transform(object, *height),
+        .map(|(index, ((object, height), pitch))| WorldObject {
+            transform: piece_transform_pitched(object, *height, *pitch),
             id: i32::try_from(index + 1).unwrap_or(i32::MAX),
             model: object.model.clone(),
         })
@@ -1309,6 +1316,22 @@ fn write_report(
         "osm": generated.osm.as_ref().map(OsmSummary::json),
         "violations": violations,
     });
+    // the corridor section is there only for a build in which two members run side by side: a build without any such
+    // pair has the report it had before the corridor step existed
+    let mut report = report;
+    if let (Some(corridor), Some(object)) = (generated.corridor.as_ref(), report.as_object_mut()) {
+        object.insert("corridor".to_string(), corridor.json());
+    }
+    // the rail section is there only for a build with the rail stage on: the report of a build without it is unchanged
+    if let (Some(rail), Some(object)) = (generated.rail.as_ref(), report.as_object_mut()) {
+        object.insert(
+            "rail".to_string(),
+            serde_json::to_value(rail).map_err(|e| BuildError::Io {
+                path: layout.project_dir.join("build/report.json"),
+                source: std::io::Error::other(e),
+            })?,
+        );
+    }
     let text = serde_json::to_string_pretty(&sorted_keys(report)).map_err(|e| BuildError::Io {
         path: layout.project_dir.join("build/report.json"),
         source: std::io::Error::other(e),
@@ -1470,53 +1493,23 @@ fn add_source_notices(project_dir: &Path, project: &Project, generated: &mut Gen
     }
 }
 
-/// [`build`] with the stages of the generation switched on or off: the CLI, the GUI and MCP build with
-/// [`Stages::DEFAULT`]; the tests of a stage that is off in this release build with it on.
-///
-/// # Errors
-/// As [`build`].
-pub fn build_with(
-    project_dir: &Path,
+/// Collects the warnings reported by a build.
+fn collect_build_warnings(
+    project: &Project,
     tools: &Tools,
-    stages: Stages,
-    progress: &dyn Fn(&str),
-) -> Result<BuildOutput, BuildError> {
-    progress("Loading the project");
-    // External tools run in other working directories, so every path they get must be absolute.
-    let project_dir = &std::path::absolute(project_dir).map_err(io_err(project_dir))?;
-    let project = Project::load(project_dir)?;
-    // All sources are read before anything is cleaned or any tool runs, so a bad file costs nothing.
-    let mut generated = generate_with(project_dir, &project, tools, stages, progress)?;
-    add_source_notices(project_dir, &project, &mut generated);
-    let heightmap = &generated.heightmap;
-
-    let imagery = load_imagery(&project, project_dir, progress)?;
-
-    progress("Painting the surface layers");
-    let layout = Layout::new(project_dir, &project.world);
-    let tile_imagery = imagery.as_ref().map(|i| TileImagery {
-        composite: &i.composite,
-        project: &project,
-    });
-    // The surfaces of the climate, unless the install lacks the pack of one: that class is drawn with a material
-    // the install has (see `layers::climate_materials`) and the user hears about it, because a missing DLC folder is
-    // the usual cause.
-    let climate_materials = climate_materials(project.climate, Some(&tools.binarize.dayz));
-    let layers = build_layers(
-        heightmap,
-        project.grid.land_size,
-        &layout.prefix,
-        &generated.surfaces,
-        &climate_materials.materials,
-        tile_imagery.as_ref(),
-    )?;
-    let used_imagery: &[ImageryFile] = imagery.as_ref().map_or(&[], |i| i.used.as_slice());
+    layout: &Layout,
+    generated: &Generated,
+    climate_materials: &crate::layers::ClimateMaterials,
+    layers: &LayerSet,
+    imagery: Option<&naves_core::imagery::LoadedImagery>,
+) -> Vec<String> {
+    let used_imagery: &[ImageryFile] = imagery.map_or(&[], |i| i.used.as_slice());
     let mut warnings = generated.warnings.clone();
-    warnings.extend(layer_warnings(&climate_materials, &layers));
+    warnings.extend(layer_warnings(climate_materials, layers));
     warnings.extend(missing_world_pack(project.climate, &tools.binarize.dayz));
-    warnings.extend(violation_warnings(&generated));
-    warnings.extend(navmesh_warning(&layout, &generated));
-    if let Some(imagery) = &imagery {
+    warnings.extend(violation_warnings(generated));
+    warnings.extend(navmesh_warning(layout, generated));
+    if let Some(imagery) = imagery {
         warnings.extend(imagery.warnings.iter().cloned());
         if !imagery.used.is_empty() && 1.0 - layers.imagery_share > IMAGERY_UNCOVERED_WARN_SHARE {
             warnings.push(format!(
@@ -1537,33 +1530,116 @@ pub fn build_with(
             non_commercial.join("; ")
         ));
     }
+    warnings
+}
+
+/// [`build`] with the stages of the generation switched on or off: the CLI, the GUI and MCP build with
+/// [`Stages::DEFAULT`]; the tests of a stage that is off in this release build with it on.
+///
+/// # Errors
+/// As [`build`].
+pub fn build_with(
+    project_dir: &Path,
+    tools: &Tools,
+    stages: Stages,
+    progress: &dyn Fn(&str),
+) -> Result<BuildOutput, BuildError> {
+    let thread_count = crate::threads::threads(stages.threads, &|key| std::env::var_os(key))?;
+    progress("Loading the project");
+    // External tools run in other working directories, so every path they get must be absolute.
+    let load_span = tracing::debug_span!("stage.load_project").entered();
+    let project_dir = &std::path::absolute(project_dir).map_err(io_err(project_dir))?;
+    let project = Project::load(project_dir)?;
+    drop(load_span);
+    let stages = Stages {
+        threads: Some(thread_count),
+        ..stages
+    };
+    crate::threads::in_pool_with_progress(thread_count, progress, |report| {
+        build_with_in_pool(project_dir, &project, tools, stages, report)
+    })?
+}
+
+fn build_with_in_pool(
+    project_dir: &Path,
+    project: &Project,
+    tools: &Tools,
+    stages: Stages,
+    progress: &dyn Fn(&str),
+) -> Result<BuildOutput, BuildError> {
+    // All sources are read before anything is cleaned or any tool runs, so a bad file costs nothing.
+    let mut generated =
+        crate::generate::generate_in_pool(project_dir, project, tools, stages, None, progress)?;
+    add_source_notices(project_dir, project, &mut generated);
+    let heightmap = &generated.heightmap;
+
+    let imagery = tracing::debug_span!("stage.load_imagery")
+        .in_scope(|| load_imagery(project, project_dir, progress))?;
+
+    progress("Painting the surface layers");
+    let layout = Layout::new(project_dir, &project.world);
+    let layers_span = tracing::debug_span!("stage.build_layers").entered();
+    let tile_imagery = imagery.as_ref().map(|i| TileImagery {
+        composite: &i.composite,
+        project,
+    });
+    // The surfaces of the climate, unless the install lacks the pack of one: that class is drawn with a material
+    // the install has (see `layers::climate_materials`) and the user hears about it, because a missing DLC folder is
+    // the usual cause.
+    let climate_materials = climate_materials(project.climate, Some(&tools.binarize.dayz));
+    let layers = build_layers(
+        heightmap,
+        project.grid.land_size,
+        &layout.prefix,
+        &generated.surfaces,
+        &climate_materials.materials,
+        tile_imagery.as_ref(),
+    )?;
+    drop(layers_span);
+    let used_imagery: &[ImageryFile] = imagery.as_ref().map_or(&[], |i| i.used.as_slice());
+    let warnings = collect_build_warnings(
+        project,
+        tools,
+        &layout,
+        &generated,
+        &climate_materials,
+        &layers,
+        imagery.as_ref(),
+    );
     layout.clean()?;
 
     progress("Writing the world and converting the images");
+    let stage_span = tracing::debug_span!("stage.stage_world").entered();
     let objects = world_objects(&generated);
     let has_roads = !objects.is_empty();
     let models: BTreeSet<String> = objects.iter().map(|o| o.model.clone()).collect();
     let names = &generated.place_names;
-    stage_world(&layout, &project, heightmap, &layers, objects, names)?;
+    stage_world(&layout, project, heightmap, &layers, objects, names)?;
+    drop(stage_span);
 
     progress("Binarizing the world (this takes a while)");
     let binarized = layout.staging.join("binarize");
-    let oprw = binarize(&layout, tools, has_roads, &models, &binarized)?;
+    let oprw = tracing::debug_span!("stage.binarize")
+        .in_scope(|| binarize(&layout, tools, has_roads, &models, &binarized))?;
 
     progress("Assembling the server mission");
     let half = narrow(project.map_size_m() / 2.0);
-    let new_mission = write_mission(
-        &tools.dayz_server.join("mpmissions"),
-        &layout.new_missions,
-        &layout.world,
-        (half, half),
-    )?;
+    let new_mission = tracing::debug_span!("stage.write_mission").in_scope(|| {
+        write_mission(
+            &tools.dayz_server.join("mpmissions"),
+            &layout.new_missions,
+            &layout.world,
+            (half, half),
+        )
+    })?;
 
     progress("Packing and signing the mod");
-    pack_mod(&layout, &project, &oprw, &new_mission)?;
-    write_credits(&layout, &project, &generated, used_imagery, &new_mission)?;
+    let pack_span = tracing::debug_span!("stage.pack_mod").entered();
+    pack_mod(&layout, project, &oprw, &new_mission)?;
+    write_credits(&layout, project, &generated, used_imagery, &new_mission)?;
     layout.install()?;
-    write_report(&layout, &generated, &project, &layers)?;
+    write_report(&layout, &generated, project, &layers)?;
+    drop(pack_span);
     let mission_dir = layout
         .missions
         .join(format!("dayzOffline.{}", layout.world));

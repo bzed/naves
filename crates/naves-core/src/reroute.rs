@@ -504,6 +504,7 @@ pub fn reroute_graph(
     streams: &[Vec<(f64, f64)>],
     params: &RerouteParams,
 ) -> (RoadGraph, RerouteReport) {
+    let _span = tracing::debug_span!("fn.reroute.reroute_graph").entered();
     plan_graph_impl(graph, ground, min_radius, in_water, streams, params)
 }
 

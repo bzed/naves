@@ -170,8 +170,13 @@ fn track_with_a_bridge(dir: &Path, road_below: bool) -> (std::path::PathBuf, Pro
         (14, vec![7, 8], vec![("waterway", "river")]),
     ];
     if road_below {
+        // the road under the bridge lies in the bed of the river (it is what gives the bridge something below): it is
+        // made a road with a surface, because the corridor step cuts a minor road that cannot be got out of a channel out
+        // of the map (spec 5.5), and a road the bridge reports under it is what this fixture is for
         nodes.extend([(5, lat - 0.0008, 12.9745), (6, lat + 0.0008, 12.9745)]);
-        ways.push((13, vec![5, 6], track));
+        let mut under = track.clone();
+        under.push(("surface", "asphalt"));
+        ways.push((13, vec![5, 6], under));
     }
     std::fs::write(proj.join("osm/bridge.osm.pbf"), pbf(&nodes, &ways)).unwrap();
 
@@ -498,6 +503,7 @@ fn way(id: i64, nodes: &[i64], points: &[(f64, f64)], bridge: bool) -> Feature {
         way_id: id,
         source: Source::Osm,
         kind: FeatureKind::Road {
+            service: false,
             family: Family::Grav,
             drivable: true,
             bridge,
@@ -511,6 +517,7 @@ fn way(id: i64, nodes: &[i64], points: &[(f64, f64)], bridge: bool) -> Feature {
             plan: false,
             earthwork: true,
             link: false,
+            unclassified: false,
         },
         points: points.to_vec(),
         nodes: nodes.to_vec(),
@@ -532,9 +539,11 @@ fn track_over_the_valley() -> Vec<Feature> {
 /// it is a fill with a culvert, which is not what these tests are about: the valley is 5 m deep.)
 fn stream() -> WaterLine {
     WaterLine {
+        way: 0,
         points: vec![(500.0, 400.0), (500.0, 600.0)],
         kind: WaterKind::River,
         width_m: None,
+        intermittent: false,
     }
 }
 

@@ -16,9 +16,9 @@ use std::sync::Arc;
 use naves_core::bridgefit::mark_placed;
 use naves_core::bridgeground::{BridgeSpan, bridge_spans};
 use naves_core::bridgekind::{
-    BridgeFit, BridgeLine, BridgeWater, choose, crossing_thickness, fit_bridges_with_water,
+    BridgeFit, BridgeLine, BridgeWater, choose, crossing_thickness, fit_bridges_with_rails,
 };
-use naves_core::catalog::{BridgeModel, PieceCatalog};
+use naves_core::catalog::{BridgeModel, Family, PieceCatalog};
 use naves_core::checks::{DriveState, PieceCheck, check_roads_on_terrain, check_walkable};
 use naves_core::conform::{
     AreaPatch, Conformed, LevelPatch, buried_in_decks, conform_held, floating_posts,
@@ -33,7 +33,7 @@ use naves_core::edits::{
     apply_ground_edits, apply_lot_edits, apply_terrain_edits, apply_way_edits,
 };
 use naves_core::features::{
-    Feature, FeatureKind, WaterLine, bridge_water_lines, road_features, water_lines,
+    Feature, FeatureKind, WaterLine, bridge_water_lines, rail_features, road_features, water_lines,
 };
 use naves_core::gridsolve::{GridCrossing, GridInput, solve_grid, violations as grid_violations};
 use naves_core::heightmap::{Heightmap, HeightmapError, MapGeo, build_heightmap};
@@ -49,19 +49,37 @@ use naves_core::objects::{
     GeneratedObject, ObjectId, Overrides, PlacedObject, apply_overrides, bridge_object_height,
     panel_object_height, road_object_id, road_objects,
 };
-use naves_core::osm::{LandPolygon, OsmLand, OsmWays, ways_from};
+use naves_core::osm::{
+    LandPolygon, OsmLand, OsmRailNode, OsmWay, OsmWays, rail_nodes_from, rail_platforms_from,
+    rail_ways_from, ways_from,
+};
 use naves_core::osmcopy::{project_copy, project_data};
 use naves_core::osmkind::{PlaceName, place_names};
-use naves_core::profile::{Profiles, RoadStrip, solve_clearing};
+use naves_core::profile::{
+    LevelTie, Profiles, RoadStrip, level_ties, solve_clearing, solve_clearing_tied,
+    split_rail_strips, turnout_ties,
+};
 use naves_core::project::{HeightSolve, Project, Scale};
+use naves_core::rail::{
+    PITCH_PIECES, RAIL_BED_DOUBLE_M, RAIL_BED_SINGLE_M, RAIL_ENABLED, RailCrossing,
+    classify_crossings, pitch_of_grade,
+};
+use naves_core::railbed::{
+    bed_strips_with_paths, claim_at, earthwork_volumes, large_earthwork, profile_height_at,
+};
+use naves_core::railwiden::{WidenCache, place_widened_rails_with};
 use naves_core::reroute::{REROUTE_ENABLED, RerouteParams, RerouteReport, reroute_graph};
+use naves_core::roadfit::FitRules;
+use naves_core::roadfit::FitStore;
 use naves_core::roadnet::{
     BridgeOverRoad, DroppedDuplicate, Levelled, RampDropped, RoadGraph, build_graph,
-    collapse_small_rings, crossings_under, drop_duplicates, drop_levelled_ramps,
-    level_low_crossings, open_underpasses, over_crossings, stretch_ways, with_bridge_spans,
+    collapse_small_rings, crossings_under, drop_duplicates, drop_levelled_ramps, join_rails,
+    level_low_crossings, open_underpasses, over_crossings, split_rails, stretch_ways,
+    with_bridge_spans,
 };
 use naves_core::roadplace::{
-    PlacedKind, PlacedNetwork, PlacedRoad, Underpass, longest_bridge, place_network,
+    PlacedKind, PlacedNetwork, PlacedRoad, RailLevel, Underpass, longest_bridge, place_network,
+    rail_chains, rail_levels,
 };
 use naves_core::sideslope::side_slopes;
 use naves_core::smooth::{
@@ -69,14 +87,16 @@ use naves_core::smooth::{
 };
 use naves_core::surface::{LoadedSources, SurfaceClass, SurfaceGrid, build_surfaces};
 use naves_core::validate::{
-    Violation, check_roads, edit_violations, lot_violations, object_violations, sort_violations,
-    water_test,
+    Rule, Violation, check_roads, edit_violations, lot_violations, object_violations,
+    rail_in_water_violations, rail_join_violations, rail_switch_violations, rail_tunnel_violations,
+    sort_violations, water_test,
 };
 use naves_formats::osm::OsmData;
 use serde::Serialize;
 
 use crate::build::BuildError;
 use crate::catalog_read::road_catalog;
+use crate::fitcache::FitCache;
 use crate::osm_report::{OsmSummary, summarize};
 use crate::tools::Tools;
 
@@ -117,6 +137,280 @@ pub struct RoadStats {
     pub largest_miss_m: f64,
     /// Length of paths that are too steep to walk, in map metres.
     pub paths_too_steep_m: f64,
+}
+
+/// How many crossings of roads and rails the build found, in [`RailReport`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
+pub struct RailCrossingCounts {
+    /// Crossings at one height (tagged, or untagged within the level limit), inside junction pieces and with a block alike.
+    pub level: usize,
+    /// Of those, the ones that got a crossing block.
+    pub level_blocks: usize,
+    /// Crossings of a road over a rail or a rail over a road: grade separated.
+    pub separated: usize,
+}
+
+/// What the rail stage came to, `rail` of `build/report.json`; only a build with the rail stage on has it.
+#[derive(Debug, Clone, PartialEq, Default, Serialize)]
+pub struct RailReport {
+    /// Kilometres of line that carry track (including bridges), in map metres.
+    pub track_km: f64,
+    /// Kilometres of abandoned line that only has its trackbed (profile, bed and path), in map metres.
+    pub trackbed_km: f64,
+    /// How many pieces were placed: track pieces and bridge models.
+    pub pieces: usize,
+    /// Pieces for each kilometre of track.
+    pub pieces_per_km: f64,
+    /// The steepest grade of any track piece, as the solved profile has it.
+    pub max_grade: f64,
+    /// The largest change of grade from one track piece to the next.
+    pub max_grade_change: f64,
+    /// The earth cut under the beds, in cubic metres (the slopes beside the bed are not counted).
+    pub cut_m3: f64,
+    /// The earth filled under the beds, in cubic metres.
+    pub fill_m3: f64,
+    /// The crossings with roads.
+    pub crossings: RailCrossingCounts,
+    /// How many stretches got a chain of bridge models.
+    pub bridges: usize,
+    /// How many `Rail_Signals` stand beside the track.
+    pub signals: usize,
+    /// How many platforms were made (each has a start and a turned start).
+    pub platforms: usize,
+    /// How many stretches were fitted with each set: `standard` and `small`.
+    pub sets: BTreeMap<String, usize>,
+    /// The set of each stretch: `standard` or `small`, by stretch id.
+    pub stretch_sets: BTreeMap<String, String>,
+    /// How many tight curves were widened outward to the radius of the set's tightest arc before the fit.
+    pub widened_curves: usize,
+    /// How many tight curves could not be widened that far (their stretches are fitted as they are).
+    pub widen_unreached: usize,
+    /// The furthest a widened line lies from the line of OpenStreetMap, in metres.
+    pub widen_max_move_m: f64,
+    /// The runs closer to a road than [`naves_core::railclear::RAIL_ROAD_CLEARANCE_M`] on the lines of OpenStreetMap, before
+    /// the move.
+    pub clearance_before: Vec<ClearanceRun>,
+    /// The runs that are still short after the move (each is a `road_rail_conflict` finding).
+    pub clearance_after: Vec<ClearanceRun>,
+    /// Every run of pieces of track on a road, with the cause the corridor step names for it where it does. Not written to
+    /// `report.json`: a run with a cause is a `corridor_exception`, and this list is what keeps it countable (`road-analysis`).
+    #[serde(skip)]
+    pub on_road: Vec<OnRoadSite>,
+    /// The rail stretches as they were placed: what a clearance run's own extent along its stretch is cut with
+    /// ([`cut_clearance_run`]), so that `road-analysis` prints the same pieces the build tells. Not written to
+    /// `report.json`: a clearance run there is one entry, as measured.
+    #[serde(skip)]
+    pub rails: naves_core::roadnet::Rails,
+}
+
+/// Puts the joint of each branch stretch at the branch end of its turnout (`ties`, [`naves_core::profile::turnout_ties`]: `road`
+/// the stretch that carries the turnout, `rail` the branch) at the height of the turnout there: the height of the turnout's
+/// strip at the foot of the branch end on it. The turnout is rigid, its pitch is the chord of its own two joints, so its branch
+/// end stands where that chord does; the joint solve ties the two within its tolerance, the grid solve within a slack of the
+/// ground, and a centimetre of either is a step at the rail top (R37). `flat` are the pieces the strips' slots count.
+fn branch_starts_on_turnouts(strips: &mut [RoadStrip], flat: &[PlacedRoad], ties: &[LevelTie]) {
+    let on = |strip: &RoadStrip, k: usize, stretch: &str| {
+        strip
+            .slots
+            .get(k)
+            .and_then(|slot| flat.get(*slot))
+            .is_some_and(|piece| piece.slot.stretch == stretch)
+    };
+    for tie in ties {
+        // the height of the turnout's strip at the foot of the branch end
+        let mut best: Option<(f64, f64)> = None;
+        for strip in strips.iter() {
+            for (k, pair) in strip.joints.windows(2).enumerate() {
+                let [a, b] = pair else { continue };
+                if !on(strip, k, &tie.road) {
+                    continue;
+                }
+                let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+                let length2 = dx * dx + dy * dy;
+                if length2 <= 1e-12 {
+                    continue;
+                }
+                let t = (((tie.at.0 - a.0) * dx + (tie.at.1 - a.1) * dy) / length2).clamp(0.0, 1.0);
+                let d = (a.0 + t * dx - tie.at.0).hypot(a.1 + t * dy - tie.at.1);
+                if best.is_none_or(|(least, _)| d < least) {
+                    best = Some((d, a.2 + t * (b.2 - a.2)));
+                }
+            }
+        }
+        let Some((_, height)) = best else { continue };
+        // the branch's joint at the branch end
+        let mut nearest: Option<(f64, usize, usize)> = None;
+        for (i, strip) in strips.iter().enumerate() {
+            for (j, joint) in strip.joints.iter().enumerate() {
+                let touches = on(strip, j, &tie.rail)
+                    || j.checked_sub(1).is_some_and(|k| on(strip, k, &tie.rail));
+                let d = (joint.0 - tie.at.0).hypot(joint.1 - tie.at.1);
+                if touches && d < BRANCH_END_REACH_M && nearest.is_none_or(|(least, ..)| d < least)
+                {
+                    nearest = Some((d, i, j));
+                }
+            }
+        }
+        if let Some((_, i, j)) = nearest
+            && let Some(joint) = strips.get_mut(i).and_then(|s| s.joints.get_mut(j))
+        {
+            joint.2 = height;
+        }
+    }
+}
+
+/// Puts the end joint of a strip that is no bridge at the height of the end of a bridge in another strip within
+/// [`BRIDGE_END_REACH_M`] (R57): the track after a bridge that could not continue its deck pose to pose starts a strip of its own a
+/// few centimetres away, and the grid solve leaves that joint free, so the rail top would step there. The bridge stays.
+///
+/// This sets a joint after the solve (as [`branch_starts_on_turnouts`] does): the solve did not see it, so the grade of the piece
+/// that ends there is not one the solve checked (open item of R35: the solve should hold the joint itself).
+fn starts_on_bridge_ends(strips: &mut [RoadStrip]) {
+    // the ends of each strip: its first and its last joint, and whether the segment there is a bridge
+    let ends = |strip: &RoadStrip| -> Vec<(usize, bool)> {
+        let last = strip.joints.len().saturating_sub(1);
+        if last == 0 {
+            return Vec::new();
+        }
+        let segments = strip.slots.len().min(last);
+        vec![
+            (0, strip.bridge.first().copied().unwrap_or(false)),
+            (
+                last,
+                segments
+                    .checked_sub(1)
+                    .and_then(|k| strip.bridge.get(k))
+                    .copied()
+                    .unwrap_or(false),
+            ),
+        ]
+    };
+    let decks: Vec<(f64, f64, f64)> = strips
+        .iter()
+        .flat_map(|strip| {
+            ends(strip)
+                .into_iter()
+                .filter(|(_, bridge)| *bridge)
+                .filter_map(|(j, _)| strip.joints.get(j).copied())
+        })
+        .collect();
+    if decks.is_empty() {
+        return;
+    }
+    for strip in strips.iter_mut() {
+        for (j, bridge) in ends(strip) {
+            if bridge {
+                continue;
+            }
+            let Some(joint) = strip.joints.get_mut(j) else {
+                continue;
+            };
+            let nearest = decks
+                .iter()
+                .map(|d| ((d.0 - joint.0).hypot(d.1 - joint.1), d.2))
+                .filter(|(gap, _)| *gap < BRIDGE_END_REACH_M)
+                .min_by(|a, b| a.0.total_cmp(&b.0));
+            if let Some((_, height)) = nearest {
+                joint.2 = height;
+            }
+        }
+    }
+}
+
+/// How far from the end of a bridge the end of the track before or after it may lie and still be put at the bridge's height, in
+/// metres ([`starts_on_bridge_ends`]): a broken join at a bridge restarts at the foot of the bridge's end on the line, within
+/// centimetres of it.
+const BRIDGE_END_REACH_M: f64 = 0.5;
+
+/// How far from the branch end of a turnout the first joint of its branch may lie, in metres ([`branch_starts_on_turnouts`]).
+const BRANCH_END_REACH_M: f64 = 0.5;
+
+impl RailTrack {
+    /// The measures of the rail stage: `beds` are the rails' beds as the terrain was shaped to them
+    /// ([`RailTrack::bed_strips`]) and `base` the ground before the shaping. Call it on the solved track, with its
+    /// objects.
+    fn report(&self, beds: &[RoadStrip], base: &Heightmap) -> RailReport {
+        use naves_core::rail::SIGNAL_MODEL;
+        let (cut_m3, fill_m3) = earthwork_volumes(beds, base);
+        let (mut max_grade, mut max_grade_change) = (0.0_f64, 0.0_f64);
+        for chain in &self.chains {
+            let mut before: Option<f64> = None;
+            for piece in chain {
+                // the bed of an abandoned line (no model) keeps the limits of a road, not the track's
+                if piece.model.is_empty() {
+                    before = None;
+                    continue;
+                }
+                let id = ObjectId {
+                    feature: piece.slot.stretch.clone(),
+                    preset: "rail".to_string(),
+                    slot: piece.slot.index,
+                };
+                let Some(grade) = self
+                    .levels
+                    .get(&id)
+                    .map(|l| l.grade)
+                    .filter(|g| g.is_finite())
+                else {
+                    before = None;
+                    continue;
+                };
+                max_grade = max_grade.max(grade.abs());
+                if let Some(b) = before {
+                    max_grade_change = max_grade_change.max((grade - b).abs());
+                }
+                before = Some(grade);
+            }
+        }
+        let mut sets = BTreeMap::from([("standard".to_string(), 0), ("small".to_string(), 0)]);
+        let mut stretch_sets = BTreeMap::new();
+        for (stretch, small) in &self.sets {
+            let name = if *small { "small" } else { "standard" };
+            *sets.entry(name.to_string()).or_insert(0) += 1;
+            stretch_sets.insert(stretch.clone(), name.to_string());
+        }
+        let count = |model: &str| {
+            self.objects
+                .iter()
+                .filter(|o| o.model.contains(model))
+                .count()
+        };
+        let track_km = self.track_m / 1000.0;
+        RailReport {
+            track_km,
+            trackbed_km: self.trackbed_m / 1000.0,
+            pieces: self.piece_count,
+            pieces_per_km: if track_km > 0.0 {
+                // a count of pieces: far below the range where f64 loses a unit
+                #[expect(clippy::cast_precision_loss, reason = "a count of pieces")]
+                let pieces = self.piece_count as f64;
+                pieces / track_km
+            } else {
+                0.0
+            },
+            max_grade,
+            max_grade_change,
+            cut_m3,
+            fill_m3,
+            crossings: RailCrossingCounts {
+                level: self.candidates.len(),
+                level_blocks: self.sites.len(),
+                separated: self.separations.len(),
+            },
+            bridges: self.bridge_count,
+            signals: count(SIGNAL_MODEL),
+            platforms: self.platforms_made,
+            sets,
+            stretch_sets,
+            widened_curves: self.widened_curves,
+            widen_unreached: self.widen_unreached,
+            widen_max_move_m: self.widen_max_move_m,
+            clearance_before: self.clearance_before.clone(),
+            clearance_after: self.clearance.clone(),
+            on_road: Vec::new(),
+            rails: self.rails.clone(),
+        }
+    }
 }
 
 /// A bridge the placement built: one run of bridge objects, an OpenStreetMap bridge or one over a dip alike. It is
@@ -181,6 +475,10 @@ pub struct Generated {
     pub objects: Vec<PlacedObject>,
     /// The height at which each object stands, in the order of `objects`.
     pub heights: Vec<f32>,
+    /// How far each object is tilted nose up about the axis across its heading, in radians, in the order of `objects`:
+    /// zero for everything but a piece of track on a grade, and for that only while
+    /// [`naves_core::rail::PITCH_PIECES`] is on.
+    pub pitches: Vec<f64>,
     /// The outline of every object on the map in map metres, in the order of `objects`, then the deck of every
     /// span in the order of `spans`: what the map's Objects layer draws.
     pub footprints: Vec<Vec<(f64, f64)>>,
@@ -224,6 +522,13 @@ pub struct Generated {
     pub lots: Option<LotReport>,
     /// What the clean-up of the road graph did (empty when there are no roads).
     pub clean: CleanReport,
+    /// What the rail stage came to; `None` when the stage is off or there is no railway to place.
+    pub rail: Option<RailReport>,
+    /// What the corridor step made of the graph; `None` when the stage is off or no two members are neighbours.
+    pub corridor: Option<crate::corridor_stage::CorridorReport>,
+    /// Counts of line fits `(asked, made, stored)` from the build's [`naves_core::roadfit::FitMemo`]: how many were
+    /// asked for, how many of those were made, and how many the fits kept from earlier builds held.
+    pub fit_memo: (u64, u64, u64),
 }
 
 /// The roads of a project: nothing when it has none.
@@ -234,11 +539,17 @@ struct Roads {
     junctions: Junctions,
     conformed: Option<Conformed>,
     catalog: Option<PieceCatalog>,
+    /// Counts `(asked, made, stored)` from the build's fit memo.
+    fit_memo: (u64, u64, u64),
     /// The dips of the final placement and what is done about each.
     dips: Vec<(Dip, DipAction)>,
     /// What the grid height solve could not keep; empty for the per-joint solve, which reports through
     /// [`Conformed`] instead.
     grid_findings: Vec<Violation>,
+    /// The railways' track, placed and solved, with the rail stage on and a rail to place.
+    rail_track: Option<RailTrack>,
+    /// What the corridor step made of the graph; `None` when the stage is off or no two members are neighbours.
+    corridor: Option<crate::corridor_stage::CorridorReport>,
 }
 
 /// The roads and streams read from OpenStreetMap, with the hand-made edits applied.
@@ -266,6 +577,14 @@ struct Read {
     objects: ObjectEdits,
     /// The raw ids of the ways with the edits applied: what a shape attached to a way is checked against.
     way_ids: BTreeSet<i64>,
+    /// The ids of the railway ways tagged `usage=industrial` (only with the rail stage on): a standard-gauge line of
+    /// one may use the small track set where the standard one cannot follow it.
+    rail_industrial: BTreeSet<i64>,
+    /// The railway points of the extract in map metres (only with the rail stage on): the tags of level crossings and
+    /// the like.
+    rail_nodes: Vec<naves_core::railgraph::RailNode>,
+    /// The `railway=platform` ways in map metres (only with the rail stage on): what station platforms follow.
+    rail_platforms: Vec<Vec<(f64, f64)>>,
 }
 
 /// The source layer of a project: the OpenStreetMap ways as read, the hand-made edits of `edits/ways.toml` and
@@ -283,6 +602,13 @@ pub struct Source {
     pub edits: WayEdits,
     /// The ways with `edits` applied to `extract`.
     pub ways: OsmWays,
+    /// The railway ways of the extract ([`rail_ways_from`]). Kept apart from `ways` so that the editor and the road graph
+    /// see none; the build reads them only with the rail stage on. Way edits do not reach them.
+    pub rails: Vec<OsmWay>,
+    /// The railway points of the extract ([`rail_nodes_from`]): kept apart like [`Source::rails`].
+    pub rail_nodes: Vec<OsmRailNode>,
+    /// The `railway=platform` ways of the extract ([`rail_platforms_from`]): kept apart like [`Source::rails`].
+    pub rail_platforms: Vec<OsmWay>,
     /// What applying the edits did.
     pub report: EditReport,
     /// The terrain strokes and earthwork shapes of `edits/terrain.toml`.
@@ -311,22 +637,35 @@ impl Source {
 /// be read ([`BuildError::OsmCopy`], whose message names `naves osm import`), or the edits file is damaged.
 pub fn read_source(project_dir: &Path, project: &Project) -> Result<Source, BuildError> {
     let data = project_data(project_dir, project)?;
-    read_source_with(project_dir, project, data.as_deref())
+    // the editor's source: it may be handed to a build with any stages, so it has the railways too
+    read_source_with(project_dir, project, data.as_deref(), true)
 }
 
-/// As [`read_source`], with the project's OSM data already loaded (`None` for a project without OSM extracts).
+/// As [`read_source`], with the project's OSM data already loaded (`None` for a project without OSM extracts). With
+/// `rail` false the railway ways, points and platforms are not read ([`Source::rails`] and its kin stay empty): the
+/// build's own read with the rail stage off, which never looks at them.
 pub(crate) fn read_source_with(
     project_dir: &Path,
     project: &Project,
     data: Option<&OsmData>,
+    rail: bool,
 ) -> Result<Source, BuildError> {
     let frame = MapGeo::new(project).map_err(HeightmapError::from)?;
-    let extract = match data {
+    let (extract, rails, rail_nodes, rail_platforms) = match data {
         Some(data) => {
             let window = frame.window(WAY_MARGIN_M).map_err(HeightmapError::from)?;
-            ways_from(data, window)
+            if rail {
+                (
+                    ways_from(data, window),
+                    rail_ways_from(data, window),
+                    rail_nodes_from(data, window),
+                    rail_platforms_from(data, window),
+                )
+            } else {
+                (ways_from(data, window), Vec::new(), Vec::new(), Vec::new())
+            }
         }
-        None => OsmWays::default(),
+        None => (OsmWays::default(), Vec::new(), Vec::new(), Vec::new()),
     };
     let edits = WayEdits::load(project_dir).map_err(|source| BuildError::Edits {
         path: project_dir.join("edits/ways.toml"),
@@ -351,6 +690,9 @@ pub(crate) fn read_source_with(
         extract,
         edits,
         ways,
+        rails,
+        rail_nodes,
+        rail_platforms,
         report,
         terrain,
         ground,
@@ -362,6 +704,7 @@ fn read_features(
     project: &Project,
     project_dir: &Path,
     frame: &MapGeo,
+    rail: bool,
     source: Option<Source>,
     data: Option<&OsmData>,
     progress: &dyn Fn(&str),
@@ -372,11 +715,16 @@ fn read_features(
         if data.is_some() {
             progress("Reading the roads");
         }
-        read_source_with(project_dir, project, data)?
+        read_source_with(project_dir, project, data, rail)?
     };
     let map_size = project.map_size_m();
+    let mut features = road_features(&source.ways, frame, map_size);
+    // with the rail stage off no rail-derived feature, not even the path of an abandoned trackbed, is made
+    if rail {
+        features.extend(rail_features(&source.rails, frame, map_size));
+    }
     Ok(Read {
-        features: road_features(&source.ways, frame, map_size),
+        features,
         water: water_lines(&source.ways, frame, map_size),
         bridge_water: bridge_water_lines(&source.ways, frame, map_size),
         outside: ways_outside(&source.ways, &source.edits, frame, map_size),
@@ -387,7 +735,176 @@ fn read_features(
         ground: source.ground,
         objects: source.objects,
         way_ids: source.ways.ways.iter().map(|w| w.id).collect(),
+        rail_nodes: if rail {
+            source
+                .rail_nodes
+                .iter()
+                .filter_map(|n| {
+                    // a node that cannot be projected is no point of the map
+                    Some(naves_core::railgraph::RailNode {
+                        id: n.id,
+                        point: frame.to_map(n.lat, n.lon).ok()?,
+                        tags: n.tags.clone(),
+                    })
+                })
+                .collect()
+        } else {
+            Vec::new()
+        },
+        rail_platforms: if rail {
+            source
+                .rail_platforms
+                .iter()
+                .map(|w| {
+                    // a point that cannot be projected is no point of the way
+                    w.points
+                        .iter()
+                        .filter_map(|&(lat, lon)| frame.to_map(lat, lon).ok())
+                        .collect()
+                })
+                .collect()
+        } else {
+            Vec::new()
+        },
+        rail_industrial: if rail {
+            source
+                .rails
+                .iter()
+                .filter(|w| w.tags.get("usage").map(String::as_str) == Some("industrial"))
+                .map(|w| w.id)
+                .collect()
+        } else {
+            BTreeSet::new()
+        },
     })
+}
+
+/// What the build reads of the project for its road stages: the roads and the railways as features with the hand-made edits
+/// applied, the streams and the water under bridges. For tools that measure the build's placement ([`plan_roads_as_built`])
+/// with the build's own inputs.
+pub struct BuildRead {
+    read: Read,
+}
+
+impl BuildRead {
+    /// The features of the build: roads, and with the rail stage on the railways.
+    #[must_use]
+    pub fn features(&self) -> &[Feature] {
+        &self.read.features
+    }
+
+    /// The features, to change before a placement (a measurement that switches a feature kind off).
+    pub fn features_mut(&mut self) -> &mut Vec<Feature> {
+        &mut self.read.features
+    }
+
+    /// The streams, rivers and canals in map metres: what road planning crosses only as often as the drawn line does.
+    #[must_use]
+    pub fn water(&self) -> &[Vec<(f64, f64)>] {
+        &self.read.water
+    }
+
+    /// The water under bridges and dips ([`bridge_water_lines`]).
+    #[must_use]
+    pub fn bridge_water(&self) -> &[WaterLine] {
+        &self.read.bridge_water
+    }
+}
+
+/// Reads the project like the build does (`edits/ways.toml` applied; the railways only with `rail`), for
+/// [`plan_roads_as_built`].
+///
+/// # Errors
+/// [`BuildError`] as the build's own read: a damaged edits file, a projection that cannot be made.
+pub fn read_as_built(
+    project_dir: &Path,
+    project: &Project,
+    frame: &MapGeo,
+    rail: bool,
+    data: Option<&OsmData>,
+    progress: &dyn Fn(&str),
+) -> Result<BuildRead, BuildError> {
+    read_features(project, project_dir, frame, rail, None, data, progress)
+        .map(|read| BuildRead { read })
+}
+
+/// [`plan_roads_with`] with exactly the inputs the build gives its placement: the water under bridges, the railways and
+/// their options (`[rail] max_grade` of `project`), so that the corridor step runs and the track is placed with the roads.
+///
+/// # Errors
+/// As [`plan_roads`].
+#[expect(clippy::too_many_arguments, reason = "one input per source and switch")]
+pub fn plan_roads_as_built(
+    read: &BuildRead,
+    project: &Project,
+    catalog: &PieceCatalog,
+    base: &Heightmap,
+    lakes: &[LandPolygon],
+    frame: &MapGeo,
+    stages: Stages,
+    lots: &[LotArea],
+    progress: &dyn Fn(&str),
+) -> Result<RoadPlan, BuildError> {
+    plan_roads_as_built_switched(
+        read,
+        project,
+        catalog,
+        base,
+        lakes,
+        frame,
+        stages,
+        lots,
+        netclean::Switches::DEFAULT,
+        progress,
+    )
+}
+
+/// [`plan_roads_as_built`] with the switches of the clean-up's simplification steps as an argument instead of the
+/// constants (see [`fitted_graph_switched`]). For measurement of a step before it is switched on.
+///
+/// # Errors
+/// As [`plan_roads`].
+#[expect(clippy::too_many_arguments, reason = "one input per source and switch")]
+pub fn plan_roads_as_built_switched(
+    read: &BuildRead,
+    project: &Project,
+    catalog: &PieceCatalog,
+    base: &Heightmap,
+    lakes: &[LandPolygon],
+    frame: &MapGeo,
+    stages: Stages,
+    lots: &[LotArea],
+    switches: netclean::Switches,
+    progress: &dyn Fn(&str),
+) -> Result<RoadPlan, BuildError> {
+    let read = &read.read;
+    let bridge_water: Vec<Vec<(f64, f64)>> = read
+        .bridge_water
+        .iter()
+        .map(|line| line.points.clone())
+        .collect();
+    let areas = water_areas(lakes, frame);
+    plan_roads_from(
+        &read.features,
+        catalog,
+        base,
+        &read.water,
+        &bridge_water,
+        &read.bridge_water,
+        lakes,
+        frame,
+        stages,
+        lots,
+        stages.rail.then_some(RailOptions {
+            industrial: &read.rail_industrial,
+            max_grade: project.rail.max_grade,
+            nodes: &read.rail_nodes,
+            platforms: &read.rail_platforms,
+            areas: &areas,
+        }),
+        switches,
+        progress,
+    )
 }
 
 /// The ways that `edits` add or modify, as they are in `ways`, none of whose nodes lies on the map (a node that
@@ -465,6 +982,99 @@ pub fn place_once_with(
     lines: &[BridgeLine],
     levelled: &[Levelled],
 ) -> Result<Placed, BuildError> {
+    place_once_rails(graph, catalog, base, lots, entries, lines, levelled, None)
+        .map(|(placed, _)| placed)
+}
+
+/// The railways of a placement: the track of the final graph's rails, placed, to be solved in one
+/// with the roads.
+#[derive(Clone, Copy)]
+pub struct RailInput<'a> {
+    /// The rail stretches ([`FittedGraph::rails`]): they join the graph the height solve is given
+    /// ([`naves_core::roadnet::join_rails`]).
+    pub rails: &'a naves_core::roadnet::Rails,
+    /// The track pieces, one chain per unbroken run of track ([`naves_core::roadplace::rail_chains`]).
+    pub chains: &'a [Vec<PlacedRoad>],
+    /// The steepest grade of a railway (`[rail] max_grade`).
+    pub max_grade: f64,
+    /// The stretches that meet the branch end of a turnout ([`RailTrack::branch_ties`]): held at the turnout's height there.
+    pub branch_ties: &'a [LevelTie],
+    /// The railway points of the extract, for the tags of level crossings ([`classify_crossings`]).
+    pub nodes: &'a [naves_core::railgraph::RailNode],
+}
+
+/// The bank ties of the lines as the two height solves take them (spec 6.2): two members side by side may differ in height by
+/// no more than the slope between them takes.
+///
+/// **The bridges and tunnels that carry one member of a pair over or under the other are held first**
+/// ([`crate::corridor_stage::bridge_holds`]), so that no tie pulls a deck to the line it passes over: a tie is no bank where
+/// the clearance of the crossing sets the heights (plan Task 16, ruling of fix round 1: only a grade-separated pair loses its
+/// ties — a level crossing, a bridge over a stream and a side arm at a bridge's end node keep theirs).
+fn banks_of(
+    graph: &RoadGraph,
+    rails: &naves_core::roadnet::Rails,
+    bridge_water: &[WaterLine],
+    catalog: &PieceCatalog,
+    tracks: &dyn Fn(&naves_core::roadnet::Stretch) -> u8,
+) -> Vec<naves_core::corridor::BankTie> {
+    let mut lines =
+        crate::corridor_stage::members(graph, rails, bridge_water, catalog, tracks, false);
+    crate::corridor_stage::bridge_holds(&mut lines, graph, rails);
+    naves_core::corridor::bank_ties(&lines)
+}
+
+/// [`place_once_with`] with the railways: with `rails` their track pieces come into the network the height solve works
+/// on after the roads' pieces, and the graph it is given is the final graph with the rails
+/// ([`FittedGraph::with_rails`]), so that roads and rails are one solve (the rails keep their own limits, see
+/// [`naves_core::profile::solve_clearing`]); the strips of the rails come back apart from [`Placed::profiles`], with
+/// their `slots` indexing the pieces of `rails.chains`, chain after chain. Without rails, or with no track to solve,
+/// the solve is the one of [`place_once_with`], with the same input.
+///
+/// # Errors
+/// As [`place_once`].
+#[expect(
+    clippy::too_many_arguments,
+    reason = "one input per source of the placement, and the rails"
+)]
+pub fn place_once_rails(
+    graph: &RoadGraph,
+    catalog: &PieceCatalog,
+    base: &Heightmap,
+    lots: &[LotSurface],
+    entries: &[CutAccess],
+    lines: &[BridgeLine],
+    levelled: &[Levelled],
+    rails: Option<RailInput<'_>>,
+) -> Result<(Placed, Vec<RoadStrip>), BuildError> {
+    let catalog = catalog.with_fresh_fits();
+    place_once_rails_shared(
+        graph,
+        &catalog,
+        base,
+        lots,
+        entries,
+        lines,
+        levelled,
+        rails,
+        &[],
+    )
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "one input per source of the placement, and the rails"
+)]
+fn place_once_rails_shared(
+    graph: &RoadGraph,
+    catalog: &PieceCatalog,
+    base: &Heightmap,
+    lots: &[LotSurface],
+    entries: &[CutAccess],
+    lines: &[BridgeLine],
+    levelled: &[Levelled],
+    rails: Option<RailInput<'_>>,
+    banks: &[naves_core::corridor::BankTie],
+) -> Result<(Placed, Vec<RoadStrip>), BuildError> {
     let net = place_network(graph, catalog)?;
     let mut junctions = find_junctions(&net, graph, base);
     junctions.bridge_lines = lines.to_vec();
@@ -474,13 +1084,63 @@ pub fn place_once_with(
     // the heights of all roads and junctions are one problem; a bridge over a road keeps its clearance in it
     // what the catalog could not measure it says in its own warnings
     let thickness = |c: &naves_core::roadnet::BridgeOverRoad| crossing_thickness(catalog, c);
-    let (profiles, junctions) = solve_clearing(&net, base, &junctions, &side, graph, &thickness)?;
-    Ok(Placed {
-        net,
-        junctions,
-        side,
-        profiles,
-    })
+    let Some(rails) = rails.filter(|r| r.chains.iter().any(|chain| !chain.is_empty())) else {
+        let (profiles, junctions) =
+            solve_clearing(&net, base, &junctions, &side, graph, &thickness)?;
+        return Ok((
+            Placed {
+                net,
+                junctions,
+                side,
+                profiles,
+            },
+            Vec::new(),
+        ));
+    };
+    // the rails' track after the roads' pieces, in the network and the graph of the one solve
+    let roads = net.roads.len();
+    let joint = joint_network(&net, rails.chains, rails.max_grade);
+    let joined = join_rails(graph, rails.rails);
+    // a road and a rail that cross level are held at one height
+    let mut ties = level_ties(
+        &joined,
+        &classify_crossings(&joined, base, rails.nodes, &junctions.points),
+    );
+    ties.extend_from_slice(rails.branch_ties);
+    let (profiles, junctions) = solve_clearing_tied(
+        &joint, base, &junctions, &side, &joined, &thickness, &ties, banks,
+    )?;
+    let (profiles, rail_strips) = split_rail_strips(profiles, roads);
+    Ok((
+        Placed {
+            net,
+            junctions,
+            side,
+            profiles,
+        },
+        rail_strips,
+    ))
+}
+
+/// The network of the roads `net` with the rail pieces of `chains` after them, one chain each, and the steepest rail
+/// grade: what the height solves work on when the rails are solved with the roads.
+fn joint_network(net: &PlacedNetwork, chains: &[Vec<PlacedRoad>], max_grade: f64) -> PlacedNetwork {
+    let mut joint = net.clone();
+    joint.rail_max_grade = Some(max_grade);
+    for chain in chains.iter().filter(|chain| !chain.is_empty()) {
+        let first = joint.roads.len();
+        joint.chains.push((first..first + chain.len()).collect());
+        // a piece with no model is a profile piece of a trackbed (see `trackbed_chain`): a path, not track
+        joint.path_roads.extend(
+            chain
+                .iter()
+                .enumerate()
+                .filter(|(_, piece)| piece.model.is_empty())
+                .map(|(k, _)| first + k),
+        );
+        joint.roads.extend(chain.iter().cloned());
+    }
+    joint
 }
 
 /// The road graph of a project before the placement.
@@ -490,8 +1150,12 @@ pub struct FittedGraph {
     /// [`smooth_graph_in_water`] and [`SMOOTH_ENABLED`]): its bridges are those of OpenStreetMap.
     pub built: RoadGraph,
     /// The same with every OpenStreetMap bridge built from the part that fits it, grown along the straight road
-    /// as far as the part needs (see [`fit_bridges_with_water`]).
+    /// as far as the part needs (see [`naves_core::bridgekind::fit_bridges_with_rails`]).
     pub graph: RoadGraph,
+    /// The stretches of the railways (joined between switches and ends, cut at the map's edge, nothing else done to
+    /// them). Empty with the rail stage off. Kept apart from [`FittedGraph::graph`] until the placement is rail-aware
+    /// (rails: Tasks 5 to 10); [`FittedGraph::with_rails`] puts them into one graph.
+    pub rails: naves_core::roadnet::Rails,
     /// The parts of roads that were dropped as drawn twice.
     pub duplicates: Vec<DroppedDuplicate>,
     /// The short tunnels that a bridge crosses and that are plain roads below it now, each with the bridge and
@@ -524,29 +1188,71 @@ pub struct FittedGraph {
     pub lots_time: std::time::Duration,
     /// What every OpenStreetMap bridge was built from, and why.
     pub bridges: Vec<BridgeFit>,
+    /// What the corridor step made of the graph: where the members were short of each other, what moved and what it
+    /// dropped; `None` when the stage is off or no two members are neighbours, so that a build in which nothing runs side
+    /// by side has the `report.json` it had before (see [`crate::corridor_stage::CorridorReport`]).
+    pub corridor: Option<crate::corridor_stage::CorridorReport>,
+    /// The fit of the railway the corridor step took (plan Task 12): the lines of [`FittedGraph::rails`] are the ones it chose,
+    /// so the placement of the track takes it instead of fitting again. `None` when the step is off — and then the placement
+    /// fits the track itself.
+    pub rail_fit: Option<crate::corridor_stage::RailFit>,
+}
+
+impl FittedGraph {
+    /// The final graph with the rails among its stretches (in the order of their ids), their switches, and the
+    /// crossings of roads and rails (see [`join_rails`]). Its stretch indices are in a different index space from
+    /// [`FittedGraph::graph`] and everything built on it (`built`, the placement of `graph`): a stage that places or
+    /// solves rails and roads together works on this graph and its indices only.
+    #[must_use]
+    pub fn with_rails(&self) -> RoadGraph {
+        join_rails(&self.graph, &self.rails)
+    }
 }
 
 /// Which of the stages that change the roads run: road planning (`reroute_graph`), the smoothing of the road lines
-/// (`smooth_graph_in_water`) and the lot stage. Each is on or off as its switch says, but they can be chosen per
+/// (`smooth_graph_in_water`), the lot stage and the railways. Each is on or off as its switch says, but they can be chosen per
 /// call, so `road-analysis` runs the combinations with the same binary. The switches are constants, not project
 /// settings.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "one switch per stage, as the constants are; an enum per switch would only hide them"
+)]
 pub struct Stages {
+    /// Railways: the lines of rails and the trackbeds of abandoned lines (`RAIL_ENABLED`). With it off no rail-derived
+    /// feature reaches the build.
+    pub rail: bool,
     /// Road planning: re-route the tight curves (`REROUTE_ENABLED`).
     pub reroute: bool,
     /// The smoothing of the road lines (`SMOOTH_ENABLED`).
     pub smooth: bool,
+    /// The corridor step: roads give way to the railway beside them (`CORRIDOR_ENABLED`). Without the rail stage it has
+    /// nothing to do.
+    pub corridor: bool,
     /// The lot stage: car parks, camp sites and similar areas (`LOTS_ENABLED`).
     pub lots: bool,
+    /// Maximum worker threads for the build (`None`: `NAVES_THREADS`, else half the available cores, at least 1).
+    pub threads: Option<usize>,
+    /// How many times the corridor step solves a group again with the members of a changed crossing held before it gives the
+    /// group back (`None`: [`crate::corridor_stage::CROSSING_ROUNDS`]).
+    pub crossing_rounds: Option<usize>,
+    /// Keep the fits of this build for the next one (`naves build --no-cache`, `NAVES_CACHE=off`): the memo of the
+    /// build stays either way, only the folder is not used.
+    pub cache: bool,
 }
 
 impl Stages {
     /// The stages as their switches say: road planning and the smoothing are off until they were judged, the lot
     /// stage is on (`REROUTE_ENABLED`, `SMOOTH_ENABLED`, `LOTS_ENABLED`).
     pub const DEFAULT: Stages = Stages {
+        rail: RAIL_ENABLED,
         reroute: REROUTE_ENABLED,
         smooth: SMOOTH_ENABLED,
+        corridor: naves_core::corridor::CORRIDOR_ENABLED,
         lots: LOTS_ENABLED,
+        threads: None,
+        crossing_rounds: None,
+        cache: true,
     };
 }
 
@@ -651,6 +1357,35 @@ pub fn fitted_graph_from(
     lots: &[LotArea],
     bridge_water: &[WaterLine],
 ) -> FittedGraph {
+    fitted_graph_with_rail(
+        features,
+        catalog,
+        base,
+        stages,
+        in_water,
+        streams,
+        lots,
+        bridge_water,
+        None,
+    )
+}
+
+/// [`fitted_graph_from`] with what the railways need to be fitted and measured in the corridor step (the project's `[rail]`
+/// options): the platforms of its stations and the ways that are industrial. Without them the same graph is built, with a
+/// corridor step that knows no platform.
+#[must_use]
+#[expect(clippy::too_many_arguments, reason = "one input per source and switch")]
+pub fn fitted_graph_with_rail(
+    features: &[Feature],
+    catalog: &PieceCatalog,
+    base: &Heightmap,
+    stages: Stages,
+    in_water: WaterTest<'_>,
+    streams: &[Vec<(f64, f64)>],
+    lots: &[LotArea],
+    bridge_water: &[WaterLine],
+    rail: Option<RailOptions<'_>>,
+) -> FittedGraph {
     fitted_graph_switched(
         features,
         catalog,
@@ -661,6 +1396,7 @@ pub fn fitted_graph_from(
         lots,
         bridge_water,
         netclean::Switches::DEFAULT,
+        rail,
     )
 }
 
@@ -683,7 +1419,11 @@ fn squared_if(
 /// constants (`ISLANDS_ENABLED` and the others of [`netclean`]). For tests and measurement of a step before it is
 /// switched on; there is no command line or project option for it.
 #[must_use]
-#[expect(clippy::too_many_arguments, reason = "one input per source and switch")]
+#[expect(
+    clippy::too_many_arguments,
+    clippy::too_many_lines,
+    reason = "one input per source and switch; the stages of the clean-up run in a row"
+)]
 pub fn fitted_graph_switched(
     features: &[Feature],
     catalog: &PieceCatalog,
@@ -694,10 +1434,14 @@ pub fn fitted_graph_switched(
     lots: &[LotArea],
     bridge_water: &[WaterLine],
     switches: netclean::Switches,
+    rail: Option<RailOptions<'_>>,
 ) -> FittedGraph {
+    // The railways are put aside while the road stages run (they get the join step when the graph is built and the cut at
+    // the map's edge when the features are made, nothing else), and come back with the final graph. rails: Task 5.
+    let (road_graph, rails) = split_rails(&build_graph(features));
     // a roundabout smaller than `ROUNDABOUT_KEEP_M` or than the tightest arc of its surface is a plain crossing
     let (roundabouts_collapsed, roundabouts) =
-        collapse_small_rings(&build_graph(features), &|f| catalog.tightest_arc(f));
+        collapse_small_rings(&road_graph, &|f| catalog.tightest_arc(f));
     // a short tunnel under a bridge is an underpass: a plain road below the bridge, before anything reads the graph
     let (flat, opened) = open_underpasses(&roundabouts_collapsed);
     let underpasses = underpass_bridges(&flat, &opened);
@@ -721,11 +1465,13 @@ pub fn fitted_graph_switched(
     // and the same road features the graph was built from.
     let started_lots = std::time::Instant::now();
     let (assessed, surfaces): (Vec<Assessed>, Vec<LotSurface>) = if stages.lots {
+        let _span = tracing::debug_span!("stage.lots_assess").entered();
         naves_core::lot::assess(lots, base, in_water)
     } else {
         (Vec::new(), Vec::new())
     };
     let groups = if stages.lots {
+        let _span = tracing::debug_span!("stage.lots_groups").entered();
         netclean::lot::groups(&assessed)
     } else {
         Vec::new()
@@ -733,12 +1479,21 @@ pub fn fitted_graph_switched(
     // the clean-up runs between the lot work and is timed out of it: its lot step is its first, but it is one run
     // with the other four steps and cannot be separated from them
     let started_clean = std::time::Instant::now();
-    let (built, clean) =
-        netclean::clean_with_switches(&deduplicated, &|f| f.width_m(), cell_m, &groups, switches);
-    let (built, mut clean) = squared_if(switches.square, built, clean, catalog);
+    let (built, mut clean) = {
+        let _span = tracing::debug_span!("stage.clean").entered();
+        let (built, clean) = netclean::clean_with_switches(
+            &deduplicated,
+            &|f| f.width_m(),
+            cell_m,
+            &groups,
+            switches,
+        );
+        squared_if(switches.square, built, clean, catalog)
+    };
     let clean_time = started_clean.elapsed();
     clean.roundabouts = roundabouts;
     let decided = if stages.lots {
+        let _span = tracing::debug_span!("stage.lots_surfaces").entered();
         naves_core::lot::surfaces_with_sources(&assessed, &deduplicated, &clean, cell_m, features)
     } else {
         Vec::new()
@@ -758,10 +1513,21 @@ pub fn fitted_graph_switched(
         classes,
         sources,
     });
+    // the lots the corridor step holds roads in: the ones the lot stage took, and none at all when it is off — the clean-up's
+    // groups are a part of them, and the step needs the outlines, not the groups
+    let held_lots: Vec<crate::corridor_stage::HeldLot<'_>> =
+        lot_report.as_ref().map_or_else(Vec::new, |report| {
+            report
+                .assessed
+                .iter()
+                .map(|assessed| crate::corridor_stage::HeldLot::new(&assessed.area))
+                .collect()
+        });
     // a family without a curve piece has nothing that counts as tight
     let radius =
         |s: &naves_core::roadnet::Stretch| min_radius(catalog, s.family).unwrap_or(f64::INFINITY);
     let (built, reroute, reroute_time) = if stages.reroute {
+        let _span = tracing::debug_span!("stage.reroute").entered();
         let started = std::time::Instant::now();
         let (planned, report) = reroute_graph(
             &built,
@@ -776,6 +1542,7 @@ pub fn fitted_graph_switched(
         (built, None, std::time::Duration::ZERO)
     };
     let (built, smooth, smooth_time) = if stages.smooth {
+        let _span = tracing::debug_span!("stage.smooth").entered();
         let started = std::time::Instant::now();
         let (smoothed, report) =
             smooth_graph_in_water(&built, &radius, in_water, &SmoothParams::default());
@@ -783,16 +1550,86 @@ pub fn fitted_graph_switched(
     } else {
         (built, None, std::time::Duration::ZERO)
     };
-    let (graph, bridges) = fit_bridges_with_water(
-        &built,
-        &|site| choose(catalog, site),
-        &ground,
-        &water,
-        &levelled,
-    );
+    // the corridor step: the track is fitted plainly, then the roads beside it give way and, where that is not enough, the
+    // railway moves as a whole (spec 5.1 to 5.3, `CORRIDOR_ENABLED`)
+    let (built, rails, corridor, rail_fit) = if stages.rail {
+        // how many tracks each stretch of the railway carries: the most of its ways (see `place_rails`)
+        let tracks = tracks_per_stretch(features);
+        // the map's extent as the terrain covers it: an end that lies that close to a side leaves the map there
+        let extent = f64::from(base.size.saturating_sub(1)) * f64::from(base.cell_m);
+        let holds = crate::corridor_stage::Holds {
+            lots: &held_lots,
+            map_m: ((0.0, 0.0), (extent, extent)),
+            water_free: false,
+            areas: rail.map_or(&[][..], |o| o.areas),
+        };
+        // the platforms the track's sides widen for, as the placement lays them beside the track (R43): the corridor step
+        // measures the room the platform of a station needs beside the loop track beside it
+        let no_industrial: BTreeSet<i64> = BTreeSet::new();
+        let (rail_nodes, rail_platforms, industrial) = rail.map_or_else(
+            || (&[][..], &[][..], &no_industrial),
+            |o| (o.nodes, o.platforms, o.industrial),
+        );
+        // the spacing of the track is the rail stage's, not the corridor's (spec 4.1): what a platform beside it lacks, the
+        // track is pulled aside for here, before it is fitted (R54, plan Task 12)
+        let rails = platform_pull_rails(
+            &built,
+            &rails,
+            (rail_nodes, rail_platforms, features),
+            base,
+            &tracks,
+        );
+        if stages.corridor {
+            let _span = tracing::debug_span!("stage.corridor").entered();
+            let platforms = platform_lines(&built, &rails, (rail_nodes, rail_platforms, features));
+            let strict = strict_nodes(&rails, rail_nodes);
+            let spec = crate::corridor_stage::RailSpec {
+                small_ok: &|stretch| spur_or_industrial(stretch, features, industrial),
+                skip_widen: &|stretch| trackbed(stretch, features),
+                skip: &|stretch| stretch.tunnel || trackbed(stretch, features),
+                strict_nodes: &strict,
+                platforms: &platforms,
+                crossing_rounds: stages
+                    .crossing_rounds
+                    .unwrap_or(crate::corridor_stage::CROSSING_ROUNDS),
+            };
+            let (moved, moved_rails, report, carry) = crate::corridor_stage::run(
+                &built,
+                &rails,
+                bridge_water,
+                catalog,
+                base,
+                &holds,
+                &tracks,
+                &spec,
+            );
+            (
+                moved,
+                moved_rails,
+                report.touched().then_some(report),
+                carry.rail_fit,
+            )
+        } else {
+            (built, rails, None, None)
+        }
+    } else {
+        (built, rails, None, None)
+    };
+    let (graph, bridges) = {
+        let _span = tracing::debug_span!("stage.bridges").entered();
+        fit_bridges_with_rails(
+            &built,
+            &|site| choose(catalog, site),
+            &ground,
+            &water,
+            &levelled,
+            &rails,
+        )
+    };
     FittedGraph {
         built,
         graph,
+        rails,
         duplicates,
         underpasses,
         levelled,
@@ -805,6 +1642,8 @@ pub fn fitted_graph_switched(
         lots: lot_report,
         lots_time,
         bridges,
+        corridor,
+        rail_fit,
     }
 }
 
@@ -843,6 +1682,40 @@ fn underpass_bridges(graph: &RoadGraph, opened: &[String]) -> Vec<Underpass> {
         .collect()
 }
 
+/// The catalog of the build with the fits kept between builds, where the build keeps them
+/// ([`crate::fitcache::store`]).
+fn catalog_with_fits(catalog: PieceCatalog, fits: Option<&Arc<FitCache>>) -> PieceCatalog {
+    match fits {
+        Some(fits) => catalog.with_fit_store(Arc::clone(fits) as Arc<dyn FitStore>),
+        None => catalog,
+    }
+}
+
+/// Trims the fits kept between builds to their size limit, if the build keeps them.
+fn trim_fits(fits: Option<&Arc<FitCache>>) {
+    if let Some(fits) = fits {
+        fits.trim();
+    }
+}
+
+/// How many tracks each stretch of the railway carries: the most of its ways (see `place_rails`).
+fn tracks_per_stretch(features: &[Feature]) -> impl Fn(&naves_core::roadnet::Stretch) -> u8 + '_ {
+    let mut way_tracks: BTreeMap<i64, u8> = BTreeMap::new();
+    for feature in features {
+        if let FeatureKind::Rail { tracks, .. } = &feature.kind {
+            let slots = way_tracks.entry(feature.way_id).or_insert(1);
+            *slots = (*slots).max(*tracks);
+        }
+    }
+    move |stretch: &naves_core::roadnet::Stretch| {
+        stretch_ways(&stretch.id)
+            .iter()
+            .filter_map(|way| way_tracks.get(way).copied())
+            .max()
+            .unwrap_or(1)
+    }
+}
+
 /// The length of the bridge model a bridge over a dip on a road of `family` gets.
 fn model_length(catalog: &PieceCatalog, family: naves_core::catalog::Family) -> Option<f64> {
     longest_bridge(catalog, family).map(|model| model.length)
@@ -860,6 +1733,17 @@ pub struct RoadPlan {
     pub dips: Vec<(Dip, DipAction)>,
     /// Whether the roads were placed a second time with bridges over dips.
     pub placed_twice: bool,
+    /// What the corridor step made of the graph ([`FittedGraph::corridor`]): `None` when the stage is off or no two
+    /// members are neighbours.
+    pub corridor: Option<crate::corridor_stage::CorridorReport>,
+    /// The stretches of the railways ([`FittedGraph::rails`]); empty with the rail stage off.
+    pub rails: naves_core::roadnet::Rails,
+    /// The railways' track as placed and solved with the roads of the final placement; `None` unless the caller asked
+    /// for the rails (the build does with the rail stage on).
+    pub rail_track: Option<RailTrack>,
+    /// The bank ties of the lines as they are placed ([`naves_core::corridor::bank_ties`]): the members that run side
+    /// by side, whose heights the slope between them holds together (spec 6.2). Both height solves take them.
+    pub banks: Vec<naves_core::corridor::BankTie>,
 }
 
 /// Places the roads and decides what to do about each dip: the order is fixed. Place the graph with the
@@ -952,9 +1836,10 @@ pub fn plan_roads_switched(
     switches: netclean::Switches,
     progress: &dyn Fn(&str),
 ) -> Result<RoadPlan, BuildError> {
+    let catalog = catalog.with_fresh_fits();
     plan_roads_from(
         features,
-        catalog,
+        &catalog,
         base,
         water,
         water,
@@ -963,9 +1848,56 @@ pub fn plan_roads_switched(
         frame,
         stages,
         lots,
+        None,
         switches,
         progress,
     )
+}
+
+/// What the build asks of the placement for the railways: the ways whose tags say they are industrial, the steepest grade of
+/// the project (`[rail] max_grade`), the railway points and the platforms of the stations. Given, the track is placed and
+/// solved with the roads, and the corridor step fits it and measures its platforms (plan Task 12).
+#[derive(Clone, Copy)]
+pub struct RailOptions<'a> {
+    /// The rail ways tagged `usage=industrial`: their stretches may be fitted with the small set.
+    pub industrial: &'a BTreeSet<i64>,
+    /// The steepest grade the height solve allows a track, as the project's `[rail] max_grade` gives it.
+    pub max_grade: f64,
+    /// The railway points of the extract (a station, a signal, a stop).
+    pub nodes: &'a [naves_core::railgraph::RailNode],
+    /// The `railway=platform` ways, in map metres.
+    pub platforms: &'a [Vec<(f64, f64)>],
+    /// The water drawn as an area, in map metres (from the project's water polygons): the corridor step keeps the roads and railways it moves
+    /// clear of them.
+    pub areas: &'a [naves_core::corridor::Obstacle],
+}
+
+/// How far from a water area the corridor step keeps a road or railway it moves, in metres: the piece of a road at a node
+/// stands that far past the end of its line, and the validator tests the origin of a piece (plan Task 16, part B3a; the
+/// stand at (5612, 5046) was 4.2 m past the line).
+const WATER_AREA_MARGIN_M: f64 = 6.0;
+
+/// The areas of water of the project (the priority of a lake, a pond or a river drawn as an area) as the outlines the
+/// corridor step keeps clear of, in map metres. An area whose outline cannot be projected is left out, as
+/// [`naves_core::validate::water_test`] does; the holes of an area are not kept clear of.
+fn water_areas(lakes: &[LandPolygon], frame: &MapGeo) -> Vec<naves_core::corridor::Obstacle> {
+    lakes
+        .iter()
+        .filter(|p| p.priority == naves_core::validate::WATER_PRIORITY)
+        .enumerate()
+        .filter_map(|(i, p)| {
+            let outline: Option<Vec<(f64, f64)>> = p
+                .outer
+                .iter()
+                .map(|&(lat, lon)| frame.to_map(lat, lon).ok())
+                .collect();
+            Some(naves_core::corridor::Obstacle {
+                id: format!("water-area-{i}"),
+                outline: outline?,
+                margin_m: WATER_AREA_MARGIN_M,
+            })
+        })
+        .collect()
 }
 
 /// [`plan_roads_with`] with the water the dips are found against given apart from the water road planning avoids:
@@ -989,6 +1921,7 @@ fn plan_roads_from(
     frame: &MapGeo,
     stages: Stages,
     lots: &[LotArea],
+    rail_options: Option<RailOptions<'_>>,
     switches: netclean::Switches,
     progress: &dyn Fn(&str),
 ) -> Result<RoadPlan, BuildError> {
@@ -1006,18 +1939,25 @@ fn plan_roads_from(
         lots: lot_report,
         lots_time,
         bridges,
+        corridor,
+        rail_fit,
+        mut rails,
         ..
-    } = fitted_graph_switched(
-        features,
-        catalog,
-        base,
-        stages,
-        &water_test(lakes, frame),
-        water,
-        lots,
-        bridge_water,
-        switches,
-    );
+    } = {
+        let _span = tracing::debug_span!("stage.fitted_graph").entered();
+        fitted_graph_switched(
+            features,
+            catalog,
+            base,
+            stages,
+            &water_test(lakes, frame),
+            water,
+            lots,
+            bridge_water,
+            switches,
+            rail_options,
+        )
+    };
     if reroute.is_some() {
         progress(&format!(
             "Planning the tight curves ({:.1} s)",
@@ -1046,9 +1986,121 @@ fn plan_roads_from(
     // the bridge lines of the bridges on an embankment: the height solve holds their road and the ends of their decks
     // to them (see `place_once_with`)
     let lines: Vec<BridgeLine> = bridges.iter().filter_map(|fit| fit.line.clone()).collect();
-    let first = place_once_with(
-        &widened, catalog, base, surfaces, &entries, &lines, &levelled,
-    )?;
+    // the railways' track is placed before the roads' heights are solved, and solved with them
+    let map_m = frame.map_size_m();
+    // the lines of the roads a widened curve of the railway must not cut across: the graph the placement works on, which
+    // the corridor step has moved (spec 5.4), never the lines of OpenStreetMap
+    let road_lines: Vec<Vec<(f64, f64)>> = widened
+        .stretches
+        .iter()
+        .filter(|s| !s.tunnel)
+        .map(|s| s.points.clone())
+        .collect();
+    let strict = rail_options.map(|o| strict_nodes(&rails, o.nodes));
+    let mut rail_track = rail_options.zip(strict.as_ref()).map(|(o, strict)| {
+        let _span = tracing::debug_span!("stage.place_rails").entered();
+        let roads = RailRoads::from_graph(&widened, &rails, base).with_platforms(
+            &widened,
+            &rails,
+            (o.nodes, o.platforms, features),
+        );
+        place_rails(
+            features,
+            o.industrial,
+            &rails,
+            strict,
+            catalog,
+            map_m,
+            &road_lines,
+            &roads,
+            rail_fit.as_ref(),
+        )
+    });
+    // the railways are the placed ones (with their curves widened) for every stage after the placement
+    if let Some(track) = &rail_track {
+        rails = track.rails.clone();
+    }
+    // an abandoned line (a path on the old line, no track) is interrupted where it stands in water, before anything is
+    // solved: it has no bridge, and its bed would hold the ground of the river. Where it would need a large cut or fill is known only after the solve (below).
+    let mut trackbed_cut_found: Vec<Violation> = Vec::new();
+    if let Some(o) = rail_options {
+        let trackbed = trackbed_ways(features);
+        let is_trackbed = |s: &naves_core::roadnet::Stretch| {
+            stretch_ways(&s.id).iter().any(|w| trackbed.contains(w))
+        };
+        let mut cuts: Vec<naves_core::roadnet::BridgeSpan> = Vec::new();
+        let (in_water, found) = trackbed_cuts(
+            &rails,
+            &is_trackbed,
+            &[],
+            &[],
+            base,
+            &water_test(lakes, frame),
+        );
+        cuts.extend(in_water);
+        trackbed_cut_found.extend(found);
+        if !cuts.is_empty() {
+            let _span = tracing::debug_span!("stage.place_rails_water").entered();
+            let before: BTreeSet<String> = rails.stretches.iter().map(|s| s.id.clone()).collect();
+            rails = naves_core::roadnet::rails_with_bridge_spans(&rails, &cuts);
+            let cut: Vec<String> = rails
+                .stretches
+                .iter()
+                .filter(|s| s.bridge && !before.contains(&s.id))
+                .map(|s| s.id.clone())
+                .collect();
+            rails.interrupted.extend(cut);
+            let roads = RailRoads::from_graph(&widened, &rails, base).with_platforms(
+                &widened,
+                &rails,
+                (o.nodes, o.platforms, features),
+            );
+            let track = place_rails(
+                features,
+                o.industrial,
+                &rails,
+                &strict_nodes(&rails, o.nodes),
+                catalog,
+                map_m,
+                &road_lines,
+                &roads,
+                None,
+            );
+            rails = track.rails.clone();
+            rail_track = Some(carry_widening(rail_track.take(), track));
+        }
+    }
+    // the bank ties of the lines as they are placed (spec 6.2): two members side by side may differ in height by no
+    // more than the slope between them takes. They are made once, from the lines and the ground the height solve is
+    // given, so that a tie and the rows it joins come from the same place
+    let tracks = tracks_per_stretch(features);
+    let bank_ties_of = |graph: &RoadGraph, rails: &naves_core::roadnet::Rails| {
+        banks_of(graph, rails, bridge_water, catalog, &tracks)
+    };
+    let banks = bank_ties_of(&widened, &rails);
+    let (first, first_rails) = {
+        let _span = tracing::debug_span!("stage.place_once").entered();
+        place_once_rails_shared(
+            &widened,
+            catalog,
+            base,
+            surfaces,
+            &entries,
+            &lines,
+            &levelled,
+            rail_track
+                .as_ref()
+                .zip(rail_options)
+                .map(|(track, o)| RailInput {
+                    rails: &rails,
+                    chains: &track.chains,
+                    max_grade: o.max_grade,
+                    branch_ties: &track.branch_ties,
+                    nodes: o.nodes,
+                }),
+            &banks,
+        )?
+    };
     let dips = |graph: &RoadGraph, placed: &Placed, bridges: bool| {
         find_dips(
             graph,
@@ -1070,24 +2122,158 @@ fn plan_roads_from(
         })
         .collect::<Vec<_>>()
     };
-    let decided = dips(&widened, &first, true);
-    let spans: Vec<_> = decided.iter().filter_map(|d| d.2.clone()).collect();
-    let first_round: Vec<(Dip, DipAction)> = decided.into_iter().map(|d| (d.0, d.1)).collect();
-    let (graph, mut placed, dips, placed_twice) = if spans.is_empty() {
-        (widened.clone(), first, first_round.clone(), false)
-    } else {
-        progress("Placing the roads again with bridges over the dips");
-        let graph = with_bridge_spans(&widened, &spans);
-        // a span splits a stretch and adds nodes; an entry's node stays as it is, and a bridge line's stretches keep
-        // their ids (the part before a span keeps the id of the stretch it was cut from)
-        let placed = place_once_with(&graph, catalog, base, surfaces, &entries, &lines, &levelled)?;
-        // the dips that are left cannot be bridged any more
-        let left = dips(&graph, &placed, false)
-            .into_iter()
-            .map(|d| (d.0, d.1))
-            .collect();
-        (graph, placed, left, true)
+    let (decided, spans, rail_spans) = {
+        let _span = tracing::debug_span!("stage.dips").entered();
+        let decided = dips(&widened, &first, true);
+        let mut spans: Vec<_> = decided.iter().filter_map(|d| d.2.clone()).collect();
+        // a road that passes over a rail it is no bridge over becomes one there, as over a dip
+        if let Some(o) = rail_options {
+            spans.extend(separation_spans(
+                &widened,
+                &rails,
+                base,
+                o.nodes,
+                catalog,
+                &first.junctions.points,
+            ));
+        }
+        // a rail that passes over a road it is no bridge over becomes one there: the rail's stretch is cut and the rails are
+        // placed again, with a chain of bridge models over the road
+        let mut rail_spans = Vec::new();
+        if let Some(o) = rail_options {
+            let trackbed = trackbed_ways(features);
+            let is_trackbed = |s: &naves_core::roadnet::Stretch| {
+                stretch_ways(&s.id).iter().any(|w| trackbed.contains(w))
+            };
+            rail_spans = rail_separation_spans(
+                &widened,
+                &rails,
+                base,
+                o.nodes,
+                catalog,
+                &first.junctions.points,
+                &is_trackbed,
+            );
+            // and where it would need a large cut or fill over the solved ground
+            if let Some(track) = rail_track.as_ref() {
+                let (more, found) = trackbed_cuts(
+                    &rails,
+                    &is_trackbed,
+                    &first_rails,
+                    &track.piece_stretches(),
+                    base,
+                    &|_| false,
+                );
+                rail_spans.extend(more);
+                trackbed_cut_found.extend(found);
+            }
+            if !rail_spans.is_empty() {
+                let before: BTreeSet<String> =
+                    rails.stretches.iter().map(|s| s.id.clone()).collect();
+                rails = naves_core::roadnet::rails_with_bridge_spans(&rails, &rail_spans);
+                // the parts cut out of an abandoned line (by the earthwork it would need) are interrupted, no bridge
+                let cut: Vec<String> = rails
+                    .stretches
+                    .iter()
+                    .filter(|s| s.bridge && !before.contains(&s.id) && is_trackbed(s))
+                    .map(|s| s.id.clone())
+                    .collect();
+                rails.interrupted.extend(cut);
+                let roads = RailRoads::from_graph(&widened, &rails, base).with_platforms(
+                    &widened,
+                    &rails,
+                    (o.nodes, o.platforms, features),
+                );
+                let track = place_rails(
+                    features,
+                    o.industrial,
+                    &rails,
+                    &strict_nodes(&rails, o.nodes),
+                    catalog,
+                    map_m,
+                    &road_lines,
+                    &roads,
+                    None,
+                );
+                rails = track.rails.clone();
+                rail_track = Some(carry_widening(rail_track.take(), track));
+            }
+        }
+        (decided, spans, rail_spans)
     };
+    if let Some(track) = rail_track.as_mut() {
+        track.violations.append(&mut trackbed_cut_found);
+    }
+    let first_round: Vec<(Dip, DipAction)> = decided.into_iter().map(|d| (d.0, d.1)).collect();
+    let (graph, mut placed, rail_strips, dips, placed_twice, banks) =
+        if spans.is_empty() && rail_spans.is_empty() {
+            (
+                widened.clone(),
+                first,
+                first_rails,
+                first_round.clone(),
+                false,
+                banks,
+            )
+        } else {
+            let _span = tracing::debug_span!("stage.place_twice").entered();
+            progress("Placing the roads again with bridges over the dips");
+            let graph = with_bridge_spans(&widened, &spans);
+            // a span splits a stretch and adds nodes; an entry's node stays as it is, and a bridge line's stretches keep
+            // their ids (the part before a span keeps the id of the stretch it was cut from; the part after it is
+            // `<id>/after<n>`, and a rail's stretch is cut the same way). A tie of the stretch it was cut from would
+            // find no joint there, so the ties are made again from the lines as they are placed now
+            let banks = bank_ties_of(&graph, &rails);
+            let (placed, rail_strips) = place_once_rails_shared(
+                &graph,
+                catalog,
+                base,
+                surfaces,
+                &entries,
+                &lines,
+                &levelled,
+                rail_track
+                    .as_ref()
+                    .zip(rail_options)
+                    .map(|(track, o)| RailInput {
+                        rails: &rails,
+                        chains: &track.chains,
+                        max_grade: o.max_grade,
+                        branch_ties: &track.branch_ties,
+                        nodes: o.nodes,
+                    }),
+                &banks,
+            )?;
+            // the dips that are left cannot be bridged any more
+            let left = dips(&graph, &placed, false)
+                .into_iter()
+                .map(|d| (d.0, d.1))
+                .collect();
+            (graph, placed, rail_strips, left, true, banks)
+        };
+    if let Some(track) = rail_track.as_mut() {
+        track.solved(rail_strips);
+        // a piece left out on a road whose track stands well above or below the road there is kept (R65)
+        track.keep_pieces_off_the_road_profile(&placed.net, &placed.profiles.strips);
+        if let Some(o) = rail_options {
+            track.check_grades(o.max_grade, &[]);
+        }
+        // the level crossings of the final graph get their block and barriers; the other crossings are told
+        if let Some(o) = rail_options {
+            let joined = join_rails(&graph, &rails);
+            track.set_points(&joined, o.nodes, o.platforms, features);
+            track
+                .violations
+                .extend(false_crossing_violations(&graph, &rails));
+            let crossings = classify_crossings(&joined, base, o.nodes, &placed.junctions.points);
+            track.set_crossings(
+                &joined,
+                &crossings,
+                catalog,
+                Some((&placed.net, &placed.profiles.strips)),
+            );
+        }
+    }
     placed.net.duplicates = duplicates;
     placed.net.underpasses = underpasses;
     placed.net.levelled = levelled;
@@ -1103,17 +2289,3563 @@ fn plan_roads_from(
     placed.net.reroute = reroute;
     placed.net.lots = lot_report;
     placed.net.bridge_fits = bridges;
-    mark_placed(&mut placed.net.bridge_fits, &placed.net.roads, &widened);
+    // a rail under a bridge is looked for among the pieces of the track as well
+    if let Some(track) = rail_track.as_ref().filter(|t| !t.chains.is_empty()) {
+        let mut pieces = placed.net.roads.clone();
+        pieces.extend(track.chains.iter().flatten().cloned());
+        mark_placed(
+            &mut placed.net.bridge_fits,
+            &pieces,
+            &join_rails(&widened, &rails),
+        );
+    } else {
+        mark_placed(&mut placed.net.bridge_fits, &placed.net.roads, &widened);
+    }
     Ok(RoadPlan {
         graph,
         placed,
         first_round,
         dips,
         placed_twice,
+        corridor,
+        rails,
+        rail_track,
+        banks,
     })
 }
 
-#[expect(clippy::too_many_arguments, reason = "one input per source and switch")]
+/// The rail track pieces of the build and what was found placing and solving them.
+#[derive(Debug, Clone, Default)]
+pub struct RailTrack {
+    /// The pieces as generated objects, in the order of the stretches and their slots.
+    pub objects: Vec<GeneratedObject>,
+    /// The `rail_gap` findings: a stretch that no track set can follow.
+    pub violations: Vec<Violation>,
+    /// The pieces as road pieces for the height solve, one chain per unbroken run of track
+    /// ([`naves_core::roadplace::rail_chains`]).
+    pub chains: Vec<Vec<PlacedRoad>>,
+    /// The stretches that start or end at the branch end of a turnout, with the stretch that carries it
+    /// ([`naves_core::profile::turnout_ties`]): the height solve holds them at one height there.
+    pub branch_ties: Vec<LevelTie>,
+    /// The solved profile of every chain: its `slots` index the pieces of `chains`, chain after chain.
+    pub strips: Vec<RoadStrip>,
+    /// The solved height and grade of every piece, by the id of its object.
+    pub levels: BTreeMap<ObjectId, RailLevel>,
+    /// The bed of every railway stretch that is not a tunnel: what the terrain is shaped and painted for.
+    pub beds: Vec<RailBed>,
+    /// Where a rail crosses a road level: the crossing block and the barriers are made from these.
+    pub sites: Vec<CrossingSite>,
+    /// The level crossings inside a junction piece whose tie was kept: no block, the road at the rail heads (R58).
+    junction_sites: Vec<CrossingSite>,
+    /// The rail bridge objects and how far their track surface lies above the model's origin
+    /// ([`naves_core::rail::bridge_deck_y`]): the object stands that much below the profile and is pitched with it.
+    pub deck_offsets: BTreeMap<ObjectId, f64>,
+    /// The rail objects that lie turned round (the far end of a bridge, a curve piece laid the other way up the
+    /// line: the model's front points against the travel), whose tilt is the grade's with the other sign.
+    pub turned: BTreeSet<ObjectId>,
+    /// The roads that platforms and the railway keep their room from (the roads never move).
+    neighbours: Vec<naves_core::railclear::Neighbour>,
+    /// The pieces of track (stretch and index in it) that stand on a road and are left out (R63): no bed is shaped under them.
+    on_road: BTreeSet<(String, u32)>,
+    /// The pieces of `on_road` as they would have been made, kept for [`RailTrack::keep_pieces_off_the_road_profile`].
+    left_out: BTreeMap<(String, u32), LeftOutPiece>,
+    /// The runs of pieces on a road, left out or kept (R65): what `rail_piece_on_road` tells ([`RailTrack::on_road_findings`]).
+    on_road_runs: Vec<OnRoadRun>,
+    /// Every level crossing that was found, before the heights are checked: `sites` are the ones that keep one.
+    candidates: Vec<CrossingCandidate>,
+    /// The rail stretches as the objects of their points are placed on them (indexed like the graph the points were found
+    /// in, [`RailTrack::set_points`]).
+    point_lines: Vec<naves_core::rail::RailLine>,
+    /// The signals, buffer stops, stations, halts and stops on the rail stretches.
+    points: Vec<naves_core::railgraph::RailPointAt>,
+    /// The `railway=platform` ways in map metres.
+    platforms: Vec<Vec<(f64, f64)>>,
+    /// The crossings of a road and a rail that are not level: a road over a rail, a rail over a road
+    /// ([`RailCrossing::RailOver`] with `bridge: false` is where the rail bridge stage has to build one).
+    pub separations: Vec<RailCrossing>,
+    /// Whether the stretch was fitted with the small set (`true`) or the standard one, by stretch id: the set chosen for
+    /// each stretch that got track pieces or a bridge.
+    pub sets: BTreeMap<String, bool>,
+    /// How many pieces (track and bridge models) were placed.
+    pub piece_count: usize,
+    /// How many stretches got a chain of bridge models.
+    pub bridge_count: usize,
+    /// How many platforms were laid beside the track.
+    pub platforms_made: usize,
+    /// The platforms that were left out for lack of room, as findings (`corridor_exception`): the roads beside the
+    /// platform's track could not be moved far enough to make its room (spec 5.5, plan Task 16).
+    platform_violations: Vec<Violation>,
+    /// The railway stretches whose platform was left out (see `platform_violations`), by the id of the stretch it lies
+    /// beside: the corridor step's runs around them are the platform's.
+    platform_dropped: Vec<String>,
+    /// The railway points on a moved line too far from it to be made, as findings (`rail_point_lost`).
+    point_violations: Vec<Violation>,
+    /// The length of the lines of the stretches that carry pieces of track or bridge (not a trackbed, not a tunnel, not one
+    /// that was left out or clipped away), in metres.
+    pub track_m: f64,
+    /// The length of the lines of the stretches that are a trackbed only, in metres.
+    pub trackbed_m: f64,
+    /// How many tight curves were widened outward before the fit.
+    pub widened_curves: usize,
+    /// How many tight curves could not be widened to the radius of the set (left to the fallbacks).
+    pub widen_unreached: usize,
+    /// The furthest a widened line lies from the line of OpenStreetMap, in metres.
+    pub widen_max_move_m: f64,
+    /// The runs closer to a road than the clearance on the lines of OpenStreetMap.
+    pub clearance_before: Vec<ClearanceRun>,
+    /// What is still short of the clearance after the move: one entry for each run of a stretch beside a road.
+    pub clearance: Vec<ClearanceRun>,
+    /// The railways as they were placed: the rail stretches with the lines that tight curves were widened to. Every later
+    /// stage that reads the railways (signals, platforms, crossings, bridge spans, the height solves) takes them from here,
+    /// not from the lines of OpenStreetMap.
+    pub rails: naves_core::roadnet::Rails,
+}
+
+/// A run of a railway stretch that is closer to a road than the clearance: where it is worst and by how much.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ClearanceRun {
+    /// The railway stretch.
+    pub stretch: String,
+    /// The id of the road.
+    pub road: String,
+    /// Where the run is worst.
+    pub at: (f64, f64),
+    /// The distance from the track centre to the road's edge there, in metres.
+    pub distance_m: f64,
+    /// How much short of the clearance, in metres.
+    pub shortfall_m: f64,
+    /// The length of the run in metres.
+    pub length_m: f64,
+    /// What the run lacks in all, in square metres: the shortfall times the length of the line, summed over the run.
+    pub summed_m2: f64,
+    /// Where the run starts along the line of its stretch, in metres from that line's start: what the exception part of
+    /// the corridor step that covers it is cut with ([`cut_clearance_run`]).
+    pub from_m: f64,
+    /// Where the run ends along that line, in metres.
+    pub to_m: f64,
+}
+
+/// The runs of the stretches of `rails` that are closer to a road of `around` (`ids` name the roads) than the room `targets` fixed
+/// for each stretch on its line as it was (ruling R51); a stretch with no targets (an abandoned line, a bridge, a tunnel: a trackbed
+/// ranks below the roads) is not looked at.
+fn clearance_table(
+    rails: &naves_core::roadnet::Rails,
+    around: &naves_core::railclear::Surroundings,
+    ids: &[String],
+    targets: &BTreeMap<String, naves_core::railclear::Targets>,
+) -> Vec<ClearanceRun> {
+    let mut out = Vec::new();
+    for stretch in &rails.stretches {
+        let Some(targets) = targets.get(&stretch.id) else {
+            continue;
+        };
+        let found = naves_core::railclear::shortfalls_against(&stretch.points, targets, around);
+        let mut road_ids: Vec<usize> = found.iter().map(|f| f.road).collect();
+        road_ids.sort_unstable();
+        road_ids.dedup();
+        for road in road_ids {
+            let mine: Vec<_> = found.iter().filter(|f| f.road == road).collect();
+            // a run is a part of the line whose samples follow each other (the samples are 4 m apart at most)
+            let mut runs: Vec<Vec<&naves_core::railclear::Shortfall>> = Vec::new();
+            for f in mine {
+                match runs.last_mut() {
+                    Some(run)
+                        if run.last().is_some_and(|l| {
+                            (l.at.0 - f.at.0).hypot(l.at.1 - f.at.1)
+                                < naves_core::railclear::STEP_M * 1.5
+                        }) =>
+                    {
+                        run.push(f);
+                    }
+                    _ => runs.push(vec![f]),
+                }
+            }
+            for run in runs {
+                let Some(worst) = run
+                    .iter()
+                    .max_by(|a, b| a.shortfall_m.total_cmp(&b.shortfall_m))
+                else {
+                    continue;
+                };
+                let all: Vec<naves_core::railclear::Shortfall> = run.iter().map(|f| **f).collect();
+                // the run's extent along the stretch: from the start of its first sample to the end of its last
+                let (first, last) = match (run.first(), run.last()) {
+                    (Some(first), Some(last)) => (**first, **last),
+                    _ => continue,
+                };
+                let along = |sample: &naves_core::railclear::Shortfall| {
+                    naves_core::rail::along_line(&stretch.points, sample.at)
+                };
+                let (start, end) = (
+                    along(&first) - first.length_m / 2.0,
+                    along(&last) + last.length_m / 2.0,
+                );
+                out.push(ClearanceRun {
+                    stretch: stretch.id.clone(),
+                    road: ids.get(road).cloned().unwrap_or_default(),
+                    at: worst.at,
+                    distance_m: worst.distance_m,
+                    shortfall_m: worst.shortfall_m,
+                    length_m: run.iter().map(|f| f.length_m).sum(),
+                    summed_m2: naves_core::railclear::summed(&all),
+                    from_m: start.min(end),
+                    to_m: start.max(end),
+                });
+            }
+        }
+    }
+    out
+}
+
+/// What is still short on the lines `widened` as they were placed (see [`clearance_table`]), measured as the table before.
+fn clearance_after(
+    widened: &naves_core::roadnet::Rails,
+    roads: &RailRoads,
+    targets: &BTreeMap<String, naves_core::railclear::Targets>,
+) -> Vec<ClearanceRun> {
+    // with the zones of the crossings of the lines as OpenStreetMap has them, as the table before (R61): a placed line that cuts
+    // a road it did not cross is short along it, not excused by a crossing of its own
+    clearance_table(widened, &roads.around, &roads.ids, targets)
+}
+
+/// A road near a railway line: its index, the road, and the crossings of the line with it and their reach.
+type NearRoad<'a> = (
+    usize,
+    &'a naves_core::railclear::Neighbour,
+    Vec<((f64, f64), f64)>,
+);
+
+/// For each piece of `pieces` (the track of a stretch whose line is `line`), the road of `roads` (by index) it stands on outside a
+/// level crossing, if any (R63, R65): its centre line runs inside the road's surface (closer to the road's centre line than its
+/// half width) over [`ON_ROAD_MIN_M`], or over a quarter of a shorter piece. A piece that comes within [`ON_ROAD_CLEAR_OF_M`] of a
+/// level crossing of the line (a crossing with any road, [`naves_core::railclear::crossing_spans`]) or of one of `bridge_ends`
+/// (the ends of the rail bridges) is on none.
+fn pieces_on_road(
+    pieces: &[naves_core::roadfit::FitPiece],
+    line: &[(f64, f64)],
+    roads: &RailRoads,
+    bridge_ends: &[(f64, f64)],
+) -> Vec<Option<usize>> {
+    use naves_core::rail::RAIL_ON_ROAD_REACH_M;
+    let all = roads.around.roads();
+    let near: Vec<NearRoad<'_>> = all
+        .iter()
+        .enumerate()
+        .take(roads.road_count)
+        .filter(|(_, road)| {
+            // only a road that comes near the line at all
+            road.line.iter().any(|p| {
+                naves_core::railclear::distance_to(*p, line)
+                    .is_some_and(|d| d < road.half_width + RAIL_ON_ROAD_REACH_M + 50.0)
+            }) || line.iter().any(|p| {
+                naves_core::railclear::distance_to(*p, &road.line)
+                    .is_some_and(|d| d < road.half_width + RAIL_ON_ROAD_REACH_M)
+            })
+        })
+        .map(|(i, road)| {
+            (
+                i,
+                road,
+                naves_core::railclear::crossing_spans(line, road, RAIL_ON_ROAD_REACH_M + 1.0),
+            )
+        })
+        .collect();
+    // the level crossings of the line: where it crosses a road as a road crosses a railway
+    let sites: Vec<(f64, f64)> = near
+        .iter()
+        .flat_map(|(_, _, spans)| spans.iter().map(|(q, _)| *q))
+        .collect();
+    pieces
+        .iter()
+        .map(|piece| {
+            let (a, b) = ((piece.start.x, piece.start.y), (piece.end.x, piece.end.y));
+            let length = (b.0 - a.0).hypot(b.1 - a.1);
+            // the piece's centre line in samples of half a metre at most, each standing for its share of the length
+            #[expect(
+                clippy::cast_possible_truncation,
+                clippy::cast_sign_loss,
+                reason = "the half metres of one piece of track, clamped to a sane count"
+            )]
+            let steps = (length / ON_ROAD_STEP_M).ceil().clamp(1.0, 400.0) as u32;
+            let share = length / f64::from(steps);
+            let samples: Vec<(f64, f64)> = (0..steps)
+                .map(|k| {
+                    let t = (f64::from(k) + 0.5) / f64::from(steps);
+                    (a.0 + t * (b.0 - a.0), a.1 + t * (b.1 - a.1))
+                })
+                .collect();
+            // never on a road near a level crossing of the line (with the roads that start at the junction behind it) or next to the
+            // end of a rail bridge (R65)
+            let ends = [a, b];
+            if ends.iter().chain(&samples).any(|p| {
+                sites
+                    .iter()
+                    .chain(bridge_ends)
+                    .any(|q| (q.0 - p.0).hypot(q.1 - p.1) <= ON_ROAD_CLEAR_OF_M)
+            }) {
+                return None;
+            }
+            // on a road: the centre line inside its surface over 4 m, or over a quarter of a shorter piece (R65)
+            let needed = ON_ROAD_MIN_M.min(length / 4.0);
+            near.iter().find_map(|(i, road, _)| {
+                let inside = samples
+                    .iter()
+                    .filter(|p| {
+                        naves_core::railclear::distance_to(**p, &road.line)
+                            .is_some_and(|d| d < road.half_width)
+                    })
+                    .count();
+                #[expect(
+                    clippy::cast_precision_loss,
+                    reason = "a count of half metres of one piece, far below 2^52"
+                )]
+                let inside_m = inside as f64 * share;
+                (inside > 0 && inside_m >= needed - 1e-9).then_some(*i)
+            })
+        })
+        .collect()
+}
+
+/// The step of the samples along a piece of track that [`pieces_on_road`] measures, in metres.
+const ON_ROAD_STEP_M: f64 = 0.5;
+
+/// How far from a level crossing of its line or from the end of a rail bridge a piece of track is never on a road, in metres (R65).
+const ON_ROAD_CLEAR_OF_M: f64 = 15.0;
+
+/// How long a piece's centre line must run inside a road's surface for the piece to be on the road, in metres (R65); a piece
+/// shorter than four times this needs a quarter of its length.
+const ON_ROAD_MIN_M: f64 = 4.0;
+
+/// A run of pieces of one railway stretch on a road (see [`pieces_on_road`]).
+#[derive(Debug, Clone, PartialEq)]
+struct OnRoadRun {
+    /// The railway stretch.
+    stretch: String,
+    /// The road (by index) its first piece stands on.
+    road: usize,
+    /// The id of that road.
+    road_name: String,
+    /// The first and the last piece of the run, by index in the stretch.
+    first: usize,
+    last: usize,
+    /// The length of the run's pieces, in metres.
+    metres: f64,
+    /// Where its first piece stands.
+    at: (f64, f64),
+    /// Whether its pieces are left out: a run of at most [`ON_ROAD_RUN_MAX`] pieces, or one that reaches a dead end of the line;
+    /// a longer run is kept (and told).
+    left_out: bool,
+    /// How many of the pieces of a run that is left out were kept after the solve: their track stands more than
+    /// [`ON_ROAD_PROFILE_APART_M`] above or below the road ([`RailTrack::keep_pieces_off_the_road_profile`]).
+    kept: usize,
+}
+
+/// A piece of track left out on a road (see [`OnRoadRun`]): its object, whether it lies turned round, the road and where its
+/// height is compared with the road's after the solve (its start, its origin, its end).
+#[derive(Debug, Clone, PartialEq)]
+struct LeftOutPiece {
+    object: GeneratedObject,
+    turned: bool,
+    road: String,
+    samples: Vec<(f64, f64)>,
+}
+
+/// How far the solved track may stand above or below a road's surface for a piece of it to be on the road, in metres (R65): a
+/// piece further apart is kept.
+const ON_ROAD_PROFILE_APART_M: f64 = 1.0;
+
+/// The longest run of pieces on a road that is left out (R65); a longer one is kept, unless it reaches a dead end of the line.
+const ON_ROAD_RUN_MAX: usize = 3;
+
+/// How far from a dead end of the line the outer end of a run's outer piece may lie for the run to reach it, in metres.
+const DEAD_END_REACH_M: f64 = 10.0;
+
+/// The runs of consecutive pieces of `pieces` that `on_road` marks as on a road (see [`pieces_on_road`]), and which of them are
+/// left out (R65): a run of at most [`ON_ROAD_RUN_MAX`] pieces, or one whose outer piece ends within [`DEAD_END_REACH_M`] of one of
+/// `dead_ends` (the ends of the railway lines that no other track goes on from). The stretch of the runs is left empty.
+fn on_road_runs(
+    pieces: &[naves_core::roadfit::FitPiece],
+    on_road: &[Option<usize>],
+    dead_ends: &[(f64, f64)],
+) -> Vec<OnRoadRun> {
+    let near_end = |p: &naves_core::roadfit::Pose| {
+        dead_ends
+            .iter()
+            .any(|q| (q.0 - p.x).hypot(q.1 - p.y) <= DEAD_END_REACH_M)
+    };
+    let mut out = Vec::new();
+    let mut k = 0;
+    while k < on_road.len() {
+        let Some(road) = on_road.get(k).copied().flatten() else {
+            k += 1;
+            continue;
+        };
+        let first = k;
+        while on_road.get(k).copied().flatten().is_some() {
+            k += 1;
+        }
+        let last = k - 1;
+        let run = pieces.get(first..=last).unwrap_or_default();
+        let metres = run
+            .iter()
+            .map(|p| (p.end.x - p.start.x).hypot(p.end.y - p.start.y))
+            .sum();
+        let at_dead_end = (first == 0 && pieces.first().is_some_and(|p| near_end(&p.start)))
+            || (last + 1 == pieces.len() && pieces.last().is_some_and(|p| near_end(&p.end)));
+        out.push(OnRoadRun {
+            stretch: String::new(),
+            road,
+            road_name: String::new(),
+            first,
+            last,
+            metres,
+            at: run.first().map_or((0.0, 0.0), |p| (p.origin.x, p.origin.y)),
+            left_out: last + 1 - first <= ON_ROAD_RUN_MAX || at_dead_end,
+            kept: 0,
+        });
+    }
+    out
+}
+
+/// Whether the `corridor_exception` finding of some clearance run carries the run of pieces `run`: the exception that explains
+/// the pieces is the one that explains a clearance run that [`clearance_findings`] turns into a finding (a platform's run is
+/// none). An exception that no such run reaches is no finding, so its pieces on a road must stay a `rail_piece_on_road`.
+fn carried_by_a_finding(
+    run: &OnRoadRun,
+    corridor: Option<&crate::corridor_stage::CorridorReport>,
+    clearance: &[ClearanceRun],
+) -> bool {
+    let Some(report) = corridor else {
+        return false;
+    };
+    let Some(exception) = report.explains(&run.stretch, &run.road_name, run.at, run.metres) else {
+        return false;
+    };
+    clearance
+        .iter()
+        .filter(|c| !c.road.starts_with(PLATFORM_OF))
+        .filter_map(|c| report.explains(&c.stretch, &c.road, c.at, c.length_m))
+        .any(|found| std::ptr::eq(found, exception))
+}
+
+/// The `rail_piece_on_road` findings of the runs `runs`: one for each run, left out or kept. A run that a `corridor_exception`
+/// finding carries (see [`carried_by_a_finding`]) is no `rail_piece_on_road` — the exception's message tells the track on the road —
+/// so only those are left out here (spec 5.5, plan Task 15): a kept road lying on the track has one cause, told once. A run whose
+/// exception no finding carries stays a `rail_piece_on_road`: track on a road never vanishes.
+fn on_road_findings(
+    runs: &[OnRoadRun],
+    corridor: Option<&crate::corridor_stage::CorridorReport>,
+    clearance: &[ClearanceRun],
+) -> Vec<Violation> {
+    runs.iter()
+        .filter(|run| !carried_by_a_finding(run, corridor, clearance))
+        .map(|run| {
+            let count = run.last + 1 - run.first;
+            let (road, stretch, metres) = (&run.road_name, &run.stretch, run.metres);
+            let message = if !run.left_out {
+                format!(
+                    "{count} pieces of track ({metres:.0} m) of railway stretch {stretch} stand on road {road} outside a level \
+                     crossing: too long a run to leave out, they are kept"
+                )
+            } else if run.kept >= count {
+                format!(
+                    "{count} piece(s) of track ({metres:.0} m) of railway stretch {stretch} run along road {road} but stand more \
+                     than {ON_ROAD_PROFILE_APART_M} m above or below it: they are kept"
+                )
+            } else if run.kept > 0 {
+                format!(
+                    "{count} piece(s) of track ({metres:.0} m) of railway stretch {stretch} would stand on road {road} outside a \
+                     level crossing: {} left out, {} kept (the track stands more than {ON_ROAD_PROFILE_APART_M} m above or below \
+                     the road there)",
+                    count - run.kept,
+                    run.kept
+                )
+            } else {
+                format!(
+                    "{count} piece(s) of track ({metres:.0} m) of railway stretch {stretch} would stand on road {road} outside a \
+                     level crossing: they are left out"
+                )
+            };
+            Violation {
+                rule: Rule::RailPieceOnRoad,
+                at: run.at,
+                message,
+            }
+        })
+        .collect()
+}
+
+/// The `rail_point_lost` findings of the signals, buffer stops, stations, halts and stops of `lost`.
+fn lost_point_findings(lost: &[naves_core::railgraph::LostPoint]) -> Vec<Violation> {
+    use naves_core::railgraph::RailPointKind;
+    lost.iter()
+        .filter(|p| {
+            matches!(
+                p.kind,
+                RailPointKind::Signal
+                    | RailPointKind::BufferStop
+                    | RailPointKind::Station
+                    | RailPointKind::Halt
+                    | RailPointKind::Stop
+            )
+        })
+        .map(|p| Violation {
+            rule: Rule::RailPointLost,
+            at: p.point,
+            message: format!(
+                "railway {:?} node {} lies {:.1} m from its moved line, more than the {:.0} m a line is moved (away from a road, \
+                 in a widened curve): it is not made",
+                p.kind,
+                p.node,
+                p.moved_m,
+                naves_core::railgraph::MOVED_REACH_M
+            ),
+        })
+        .collect()
+}
+
+/// The `road_rail_conflict` findings of the bank ties the height solve gave up: two lines side by side stand further
+/// apart in height than the slope between them takes (spec 6.2). The road could not come to the track's height, and the
+/// site needs a hold, a limit or a detection that Task 16 of the plan adds.
+/// The findings of what no real bridge can be (Task 16 B3c): a deck whose end stands higher above the original ground
+/// `base` than the bridge can (`bridge_deck_far_from_ground`, see [`naves_core::bridgeground::decks_far_from_ground`]) and a
+/// clearance far over what it should be (`bridge_clearance_implausible`). `rails` are the railways a road bridge may pass
+/// over. They only report: the build is not changed.
+fn plausibility_findings(
+    roads: &Roads,
+    rails: &naves_core::roadnet::Rails,
+    base: &Heightmap,
+) -> Vec<Violation> {
+    let mut out = roads.catalog.as_ref().map_or_else(Vec::new, |catalog| {
+        let spans = bridge_spans(&roads.net, &roads.profiles.strips, catalog, &roads.graph);
+        let over = naves_core::roadnet::over_crossings(&roads.graph);
+        // a panel grid's clearance over the roads and railways under it, `None` for a bridge that is no panel grid
+        let panel = |id: &str| {
+            let way = id.split('/').next().unwrap_or(id);
+            let (index, bridge) = roads.graph.stretches.iter().enumerate().find(|(_, s)| {
+                (s.id == id || s.id == way)
+                    && matches!(
+                        s.bridge_kind,
+                        Some(naves_core::bridgekind::BridgeKind::Panels { .. })
+                    )
+            })?;
+            let roads_under = over
+                .iter()
+                .filter(|c| c.upper == index)
+                .filter_map(|c| roads.graph.stretches.get(c.lower))
+                .map(|lower| naves_core::profile::clearance_wanted(bridge, lower));
+            let rails_under = rails
+                .stretches
+                .iter()
+                .filter(|rail| !rail.bridge && !rail.tunnel)
+                .filter(|rail| {
+                    !naves_core::roadnet::lines_cross_at(&bridge.points, &rail.points).is_empty()
+                })
+                .map(|rail| naves_core::profile::clearance_wanted(bridge, rail));
+            Some(roads_under.chain(rails_under).fold(0.0, f64::max))
+        };
+        naves_core::validate::deck_far_violations(&naves_core::bridgeground::decks_far_from_ground(
+            &spans, base, &panel,
+        ))
+    });
+    out.extend(naves_core::validate::implausible_clearance_violations(
+        &roads.profiles.clearances,
+    ));
+    out
+}
+
+fn bank_tie_findings(excesses: &[naves_core::corridor::BankExcess]) -> Vec<Violation> {
+    excesses
+        .iter()
+        .map(|excess| Violation {
+            rule: Rule::RoadRailConflict,
+            at: excess.at,
+            message: naves_core::corridor::tie_conflict_message(excess),
+        })
+        .collect()
+}
+
+/// The findings of the runs that the move could not give their clearance: a `corridor_exception` where the corridor step
+/// can name the cause of the run, and a `road_rail_conflict` where it cannot (spec 5.5, plan Task 15).
+///
+/// A run is cut into the pieces its causes explain and the pieces they do not ([`cut_clearance_run`], plan Task 16, fix
+/// round 1): a part of the run that a cause holds is a `corridor_exception` of its own length and place, and every uncovered
+/// rest is a `road_rail_conflict` of its own, so that a 146 m run whose crossing is held over 20 m of it is one 20 m
+/// exception beside 126 m of conflict. `rails` is what the run's extent is cut on.
+fn clearance_findings(
+    runs: &[ClearanceRun],
+    corridor: Option<&crate::corridor_stage::CorridorReport>,
+    on_road: &[OnRoadRun],
+    rails: &naves_core::roadnet::Rails,
+) -> Vec<Violation> {
+    let mut out: Vec<Violation> = Vec::new();
+    for run in runs {
+        let Some(report) = corridor else {
+            out.push(conflict_finding(run, run.at, run.length_m));
+            continue;
+        };
+        // a platform without its room is told by the platform itself (it is not made), with the room it lacks; the runs of
+        // the tracks around it are the platform's as well, and the step names the cause (`Cause::Platform`, plan Task 16)
+        for piece in cut_clearance_run(run, report, rails) {
+            out.push(match piece.cause {
+                PieceCause::None => conflict_finding(run, piece.at, piece.length_m),
+                PieceCause::Platform(own) => Violation {
+                    rule: Rule::CorridorException,
+                    at: piece.at,
+                    message: platform_exception_message(run, &own),
+                },
+                PieceCause::Part {
+                    exception,
+                    from_m,
+                    to_m,
+                } => {
+                    // the part's own length and place, with the rest of the exception as the step found it
+                    let mut part = exception.clone();
+                    part.run.from_m = from_m;
+                    part.run.to_m = to_m;
+                    part.run.length_m = piece.length_m;
+                    part.run.at = piece.at;
+                    Violation {
+                        rule: Rule::CorridorException,
+                        at: piece.at,
+                        message: format!(
+                            "{}{}",
+                            part.message(&report.ids),
+                            track_on_road_note(report, exception, on_road)
+                        ),
+                    }
+                }
+            });
+        }
+    }
+    out
+}
+
+/// What covers a piece of a clearance run ([`cut_clearance_run`]): the cause the corridor step names for it, if any.
+pub enum PieceCause<'a> {
+    /// No cause of the corridor step holds the piece: it is a `road_rail_conflict`.
+    None,
+    /// An exception part of the step holds the piece, from `from_m` to `to_m` along the line of the run's stretch.
+    Part {
+        /// The part of the exception, as the step found it on its own run of the same pair.
+        exception: &'a naves_core::corridor::Exception,
+        /// Where the part starts along the line of the run's stretch, in metres from that line's start.
+        from_m: f64,
+        /// Where it ends along that line, in metres.
+        to_m: f64,
+    },
+    /// The piece is a run of another track against the platform of `own`, which is not placed.
+    Platform(String),
+}
+
+/// A piece of a clearance run, after the parts its causes hold are cut out of it ([`cut_clearance_run`]).
+pub struct ClearancePiece<'a> {
+    /// Where the piece lies, in map metres: the place along the middle of it.
+    pub at: (f64, f64),
+    /// The length of the piece, in metres.
+    pub length_m: f64,
+    /// What covers the piece.
+    pub cause: PieceCause<'a>,
+}
+
+/// Cuts a clearance run into the pieces the corridor step's causes explain and the pieces they do not (plan Task 16, fix
+/// round 1), in the order they lie along the stretch.
+///
+/// The parts of the step's exceptions of the run's pair that overlap the run's own extent along its stretch are
+/// [`PieceCause::Part`]s with their own length and place; every uncovered rest is a [`PieceCause::None`], and the build tells
+/// it as a `road_rail_conflict` (`clearance_findings`). No metre of the run is covered twice
+/// (`CorridorReport::overlaps`).
+///
+/// A run against a platform of another track is not cut: it is the platform's whole where the platform is not placed
+/// ([`PieceCause::Platform`]) and no piece at all where it is (the platform is made, and the track's room beside it is not
+/// short).
+///
+/// A run whose stretch is not among `rails` is explained as a whole, as it was before fix round 1: without the line there is
+/// nothing to cut it with, and a caller that cannot give the rails is not told that every run is unexplained. A run of no
+/// extent stays one piece with no cause.
+#[must_use]
+pub fn cut_clearance_run<'a>(
+    run: &ClearanceRun,
+    report: &'a crate::corridor_stage::CorridorReport,
+    rails: &naves_core::roadnet::Rails,
+) -> Vec<ClearancePiece<'a>> {
+    if let Some(own) = run.road.strip_prefix(PLATFORM_OF) {
+        if !report.platform_not_placed(own) {
+            return Vec::new();
+        }
+        return vec![ClearancePiece {
+            at: run.at,
+            length_m: run.length_m,
+            cause: PieceCause::Platform(own.to_owned()),
+        }];
+    }
+    let unstuck = || {
+        vec![ClearancePiece {
+            at: run.at,
+            length_m: run.length_m,
+            cause: PieceCause::None,
+        }]
+    };
+    let Some(stretch) = rails
+        .stretches
+        .iter()
+        .find(|stretch| stretch.id == run.stretch)
+    else {
+        // nothing to cut it with (a report read without the rails): the run is explained as a whole, as it was before fix
+        // round 1, so that a caller that cannot cut is not told every run is unexplained
+        return match report.explains(&run.stretch, &run.road, run.at, run.length_m) {
+            Some(exception) => vec![ClearancePiece {
+                at: run.at,
+                length_m: exception.run.length_m,
+                cause: PieceCause::Part {
+                    exception,
+                    from_m: exception.run.from_m,
+                    to_m: exception.run.to_m,
+                },
+            }],
+            None => unstuck(),
+        };
+    };
+    let line = &stretch.points;
+    let place =
+        |from_m: f64, to_m: f64| naves_core::rail::point_along(line, f64::midpoint(from_m, to_m));
+    let (lo, hi) = (run.from_m.min(run.to_m), run.from_m.max(run.to_m));
+    // a run of no extent is cut with nothing: the nearest tolerance would tell it apart into slivers
+    if hi - lo <= 1e-6 {
+        return unstuck();
+    }
+    let mut out: Vec<ClearancePiece<'_>> = Vec::new();
+    let mut covered = lo;
+    for (exception, from_m, to_m) in report.overlaps(&run.stretch, &run.road, line, lo, hi) {
+        if from_m - covered > 1e-6 {
+            out.push(ClearancePiece {
+                at: place(covered, from_m),
+                length_m: from_m - covered,
+                cause: PieceCause::None,
+            });
+        }
+        out.push(ClearancePiece {
+            at: place(from_m, to_m),
+            length_m: to_m - from_m,
+            cause: PieceCause::Part {
+                exception,
+                from_m,
+                to_m,
+            },
+        });
+        covered = to_m;
+    }
+    if hi - covered > 1e-6 {
+        out.push(ClearancePiece {
+            at: place(covered, hi),
+            length_m: hi - covered,
+            cause: PieceCause::None,
+        });
+    }
+    if out.is_empty() {
+        return unstuck();
+    }
+    joined_parts(out, line)
+}
+
+/// [`cut_clearance_run`]'s pieces with the rests that are no defect of their own joined to the part beside them: a rest of at
+/// most [`crate::corridor_stage::EXCEPTION_REST_JOIN_M`] metres that touches a part is the part's, because the corridor step
+/// measures its run on its own samples and the track's clearance on the planned line, so the edges of the two do not fall on
+/// the same metre. A longer rest is a run no cause holds, and so is one with no part beside it.
+fn joined_parts<'a>(
+    pieces: Vec<ClearancePiece<'a>>,
+    line: &[(f64, f64)],
+) -> Vec<ClearancePiece<'a>> {
+    let keep = |pieces: &mut Vec<ClearancePiece<'a>>, piece: ClearancePiece<'a>| {
+        if matches!(piece.cause, PieceCause::None)
+            && piece.length_m <= crate::corridor_stage::EXCEPTION_REST_JOIN_M
+            && let Some(last) = pieces.last_mut()
+            && let PieceCause::Part { to_m, .. } = &mut last.cause
+        {
+            *to_m += piece.length_m;
+            last.length_m += piece.length_m;
+            return;
+        }
+        pieces.push(piece);
+    };
+    let mut joined: Vec<ClearancePiece<'a>> = Vec::with_capacity(pieces.len());
+    for piece in pieces {
+        keep(&mut joined, piece);
+    }
+    // a short rest before the first part joins it
+    if joined.len() > 1
+        && joined
+            .first()
+            .is_some_and(|piece| matches!(piece.cause, PieceCause::None))
+        && joined
+            .first()
+            .is_some_and(|piece| piece.length_m <= crate::corridor_stage::EXCEPTION_REST_JOIN_M)
+    {
+        let rest = joined.remove(0);
+        if let Some(first) = joined.first_mut()
+            && let PieceCause::Part { from_m, .. } = &mut first.cause
+        {
+            *from_m -= rest.length_m;
+            first.length_m += rest.length_m;
+        }
+    }
+    // the place of a part is the middle of what it covers now
+    for piece in &mut joined {
+        if let PieceCause::Part { from_m, to_m, .. } = &piece.cause {
+            piece.at = naves_core::rail::point_along(line, f64::midpoint(*from_m, *to_m));
+        }
+    }
+    joined
+}
+
+/// The message of the `corridor_exception` of a run against a platform that is not placed (spec 5.5, plan Task 16): the
+/// track is short of the room the platform of `own` needs beside itself, and the roads that had to give way there could
+/// not be moved far enough.
+fn platform_exception_message(run: &ClearanceRun, own: &str) -> String {
+    format!(
+        "railway stretch {} is {:.1} m from the edge of {} over {:.0} m, {:.1} m less than the {:.1} m clearance: a platform \
+         stands beside railway stretch {own} there and is not placed, and the roads beside it could not be moved far \
+         enough for the room it needs. move the road in the editor, or move the platform",
+        run.stretch,
+        run.distance_m,
+        run.road,
+        run.length_m,
+        run.shortfall_m,
+        naves_core::railclear::RAIL_ROAD_CLEARANCE_M
+    )
+}
+
+/// What the message of an exception adds where track stands on the road of it: a run of pieces on a road that the step explains
+/// is no `rail_piece_on_road` of its own (it has a cause), but the defect stays in the report and is said here, once for each
+/// run of pieces that `exception` explains. An empty string where none does.
+fn track_on_road_note(
+    report: &crate::corridor_stage::CorridorReport,
+    exception: &naves_core::corridor::Exception,
+    on_road: &[OnRoadRun],
+) -> String {
+    on_road
+        .iter()
+        .filter(|run| {
+            report
+                .explains(&run.stretch, &run.road_name, run.at, run.metres)
+                .is_some_and(|found| std::ptr::eq(found, exception))
+        })
+        .map(|run| {
+            format!(
+                " The track stands on the road there: {} piece(s) of track ({:.0} m) of railway stretch {} stand on road {}.",
+                run.last + 1 - run.first,
+                run.metres,
+                run.stretch,
+                run.road_name
+            )
+        })
+        .collect::<Vec<String>>()
+        .concat()
+}
+
+/// A run of pieces of track on a road as the build ends with it, whether the corridor step explains it or not: the figures the
+/// rule `rail_piece_on_road` counts, and the ones it does not count for a run that has a cause (see [`RailReport::on_road`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct OnRoadSite {
+    /// The railway stretch.
+    pub stretch: String,
+    /// The id of the road.
+    pub road: String,
+    /// Where the first piece of the run stands.
+    pub at: (f64, f64),
+    /// How many pieces the run has.
+    pub pieces: usize,
+    /// The length of the run's pieces, in metres.
+    pub metres: f64,
+    /// How many of the pieces are left out (no object, no bed) and not kept on the road.
+    pub left_out: usize,
+    /// The cause the corridor step names for it and what holds it, where it explains the run.
+    pub cause: Option<(naves_core::corridor::Cause, String)>,
+    /// Whether a `corridor_exception` finding carries the run (its message tells the track on the road). `false` where the
+    /// step explains the run but no finding reaches it: then the run is a `rail_piece_on_road` finding of its own.
+    pub carried: bool,
+}
+
+/// The [`OnRoadSite`]s of `runs`, each with the cause the corridor step names for it.
+fn on_road_sites(
+    runs: &[OnRoadRun],
+    corridor: Option<&crate::corridor_stage::CorridorReport>,
+    clearance: &[ClearanceRun],
+) -> Vec<OnRoadSite> {
+    runs.iter()
+        .map(|run| OnRoadSite {
+            stretch: run.stretch.clone(),
+            road: run.road_name.clone(),
+            at: run.at,
+            pieces: run.last + 1 - run.first,
+            metres: run.metres,
+            left_out: if run.left_out {
+                (run.last + 1 - run.first).saturating_sub(run.kept)
+            } else {
+                0
+            },
+            cause: corridor
+                .and_then(|report| {
+                    report.explains(&run.stretch, &run.road_name, run.at, run.metres)
+                })
+                .map(|exception| (exception.cause, exception.held_by.clone())),
+            carried: carried_by_a_finding(run, corridor, clearance),
+        })
+        .collect()
+}
+
+/// The `road_rail_conflict` of the part `length_m` of a clearance run that the corridor step cannot explain, at `at`
+/// (spec 5.5): a defect, not a cause.
+fn conflict_finding(run: &ClearanceRun, at: (f64, f64), length_m: f64) -> Violation {
+    Violation {
+        rule: Rule::RoadRailConflict,
+        at,
+        message: format!(
+            "railway stretch {} is {:.1} m from the edge of road {} over {:.0} m, {:.1} m less than the {:.1} m clearance: the \
+             room could not be made, the line there is held (by the other line, a bridge, a crossing or the map's edge) or the \
+             fit cannot follow it",
+            run.stretch,
+            run.distance_m,
+            run.road,
+            length_m,
+            run.shortfall_m,
+            naves_core::railclear::RAIL_ROAD_CLEARANCE_M
+        ),
+    }
+}
+
+/// The `corridor_road_dropped` findings of the minor roads the corridor step cut out of a railway's bed (spec 5.5): one for
+/// each, at the run it was cut out over.
+fn dropped_findings(corridor: Option<&crate::corridor_stage::CorridorReport>) -> Vec<Violation> {
+    let Some(report) = corridor else {
+        return Vec::new();
+    };
+    report
+        .dropped
+        .iter()
+        .map(|cut| Violation {
+            rule: Rule::CorridorRoadDropped,
+            at: run_place(report, &cut.id).unwrap_or_default(),
+            message: format!(
+                "road stretch {} lay with its surface in the bed of railway stretch {} over {:.0} m ({:.0} m to {:.0} m of \
+                 its line): a minor road there is cut out, and its two parts end where their end caps keep the {:.1} m \
+                 clearance from the track",
+                cut.id,
+                cut.beside,
+                cut.length_m,
+                cut.from,
+                cut.to,
+                naves_core::railclear::RAIL_ROAD_CLEARANCE_M
+            ),
+        })
+        .collect()
+}
+
+/// The `corridor_in_water` findings of the members the corridor step moved that still stand in a water area drawn as an area
+/// after it held the part that would go in: one for each, at a point in the water.
+fn in_water_findings(corridor: Option<&crate::corridor_stage::CorridorReport>) -> Vec<Violation> {
+    let Some(report) = corridor else {
+        return Vec::new();
+    };
+    report
+        .in_water
+        .iter()
+        .map(|(id, at)| Violation {
+            rule: Rule::CorridorInWater,
+            at: *at,
+            message: format!(
+                "{id} still stands in a water area drawn as an area after the corridor step held the part of it that would go \
+                 in: the room it was moved for could not be made without going into the water"
+            ),
+        })
+        .collect()
+}
+
+/// The `corridor_knot` findings of the members the corridor step moved whose line it could not keep from tying into a knot
+/// after it held the part around it: one for each, at the knot, with how far the line turns there.
+fn knot_findings(corridor: Option<&crate::corridor_stage::CorridorReport>) -> Vec<Violation> {
+    let Some(report) = corridor else {
+        return Vec::new();
+    };
+    report
+        .knots
+        .iter()
+        .map(|(id, knot)| Violation {
+            rule: Rule::CorridorKnot,
+            at: knot.at,
+            message: format!(
+                "{id} turns {:.0} degrees within 8 m where the corridor step moved it, a knot its drawn line does not have: no \
+                 piece follows it, so the road may be placed off its line there",
+                knot.turn_deg
+            ),
+        })
+        .collect()
+}
+
+/// Where the runs of the member `id` were, before the step moved anything: the place of the first run of `report` that
+/// names it.
+fn run_place(report: &crate::corridor_stage::CorridorReport, id: &str) -> Option<(f64, f64)> {
+    report.place_of(id)
+}
+
+/// The `corridor_earthwork_large` findings of the road stretches the corridor step moved whose placed profile lies more
+/// than [`naves_core::corridor::EARTHWORK_REPORT_M`] from the original ground (spec 5.5): one for each, at its worst piece.
+fn earthwork_findings(
+    corridor: Option<&crate::corridor_stage::CorridorReport>,
+    pieces: &[PieceCheck],
+    roads: &[naves_core::roadplace::PlacedRoad],
+) -> Vec<Violation> {
+    let Some(report) = corridor else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for moved in report
+        .moved
+        .iter()
+        .filter(|moved| moved.kind == naves_core::corridor::Kind::Road)
+    {
+        let worst = pieces
+            .iter()
+            .filter(|piece| {
+                roads
+                    .get(piece.slot)
+                    .is_some_and(|road| road.slot.stretch == moved.id)
+            })
+            .filter(|piece| piece.off_ground_m.abs() > naves_core::corridor::EARTHWORK_REPORT_M)
+            .max_by(|a, b| a.off_ground_m.abs().total_cmp(&b.off_ground_m.abs()));
+        let Some(piece) = worst else {
+            continue;
+        };
+        out.push(Violation {
+            rule: Rule::CorridorEarthworkLarge,
+            at: piece.start,
+            message: format!(
+                "road stretch {} was moved {:.1} m aside to make room, and its surface there is {:.1} m {} the original \
+                 ground: the ground is shaped that deep for it, which is more than the {:.1} m a road may be carried",
+                moved.id,
+                moved.furthest_m,
+                piece.off_ground_m.abs(),
+                if piece.off_ground_m < 0.0 {
+                    "below"
+                } else {
+                    "above"
+                },
+                naves_core::corridor::EARTHWORK_REPORT_M
+            ),
+        });
+    }
+    out.sort_by(|a, b| a.at.partial_cmp(&b.at).unwrap_or(std::cmp::Ordering::Equal));
+    out
+}
+
+/// The slot of the first object of the crossings of a rail stretch: the pieces of the track use the slots below it (the
+/// slot of a crossing object is `CROSSING_SLOT_BASE + 8 * crossing + part`, the crossing counted along the stretch).
+pub const CROSSING_SLOT_BASE: u32 = 1_000_000;
+
+/// How far beyond the road's edge the barriers stand, in metres.
+const BARRIER_BESIDE_M: f64 = 1.0;
+
+/// A level crossing found by the classification, whose heights are checked once they are solved.
+#[derive(Debug, Clone, PartialEq)]
+struct CrossingCandidate {
+    /// The id of the road stretch.
+    road: String,
+    /// Whether a junction piece covers the crossing (no block).
+    junction: bool,
+    site: CrossingSite,
+}
+
+impl CrossingCandidate {
+    /// How far above the rail's profile the road's surface is held at the crossing, in metres: the top of the crossing block
+    /// ([`naves_core::rail::crossing_rise_m`]), or the rail heads where a junction piece covers it and no block lies (R58).
+    fn rise(&self) -> f64 {
+        if self.junction {
+            naves_core::rail::rail_head_above_profile_m(self.site.small)
+        } else {
+            naves_core::rail::crossing_rise_m(self.site.small)
+        }
+    }
+}
+
+/// A level crossing of a road and a rail, as the objects are made from it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CrossingSite {
+    /// The id of the rail stretch.
+    pub rail: String,
+    /// Whether the rail is of the small set (a narrow-gauge line gets the small crossing block).
+    pub small: bool,
+    /// Where the lines cross, in map metres.
+    pub at: (f64, f64),
+    /// The heading of the rail there ([`naves_core::rail::line_heading_at`]).
+    pub rail_heading: f64,
+    /// The heading of the road there.
+    pub road_heading: f64,
+    /// The width of the road in metres.
+    pub road_width: f64,
+    /// Whether barriers stand beside the track (see [`naves_core::rail::has_barriers`]).
+    pub barrier: bool,
+}
+
+/// The bed of one railway stretch: the line and how wide the terrain is held level across it (design 5.2).
+#[derive(Debug, Clone, PartialEq)]
+pub struct RailBed {
+    /// The stretch's id.
+    pub stretch: String,
+    /// The OpenStreetMap line of the stretch in map metres.
+    pub points: Vec<(f64, f64)>,
+    /// The width of the bed in metres, not scaled: [`RAIL_BED_SINGLE_M`], or [`RAIL_BED_DOUBLE_M`] for two tracks or more.
+    pub width_m: f64,
+    /// Whether the terrain is shaped to it: not under a bridge.
+    pub shaped: bool,
+    /// Whether the line is an abandoned railway (a trackbed only): it carries no track and no objects.
+    pub trackbed: bool,
+}
+
+/// How much steeper than the limit a solved piece may read before `rail_grade` is told, as rise over run (the solve keeps its rows
+/// within a few tenths of a per cent).
+const RAIL_GRADE_READ_TOLERANCE: f64 = 0.005;
+
+impl RailTrack {
+    /// Sets the solved `strips` and the levels of the pieces from them.
+    fn solved(&mut self, mut strips: Vec<RoadStrip>) {
+        let flat: Vec<PlacedRoad> = self.chains.iter().flatten().cloned().collect();
+        branch_starts_on_turnouts(&mut strips, &flat, &self.branch_ties);
+        starts_on_bridge_ends(&mut strips);
+        self.levels = rail_levels(&flat, &strips)
+            .into_iter()
+            .zip(&flat)
+            .filter_map(|(level, piece)| {
+                Some((
+                    ObjectId {
+                        feature: piece.slot.stretch.clone(),
+                        preset: "rail".to_string(),
+                        slot: piece.slot.index,
+                    },
+                    level?,
+                ))
+            })
+            .collect();
+        self.strips = strips;
+        self.refresh_crossings();
+    }
+
+    /// Keeps the pieces left out on a road (R63, R65) whose solved track stands more than [`ON_ROAD_PROFILE_APART_M`] above or
+    /// below the solved road (`net` and its `strips`) at the piece's start, origin or end: the track runs beside the road on a
+    /// bank or in a cut there, not on its surface. Their objects are made after all and their bed is shaped again. Call it on the
+    /// solved track ([`RailTrack::solved`]), before the beds are read.
+    fn keep_pieces_off_the_road_profile(&mut self, net: &PlacedNetwork, strips: &[RoadStrip]) {
+        let stretches = self.piece_stretches();
+        let road_of = |slot: usize| net.roads.get(slot).map(|r| r.slot.stretch.as_str());
+        let rail_of = |slot: usize| stretches.get(slot).map(String::as_str);
+        let back: Vec<(String, u32)> = self
+            .left_out
+            .iter()
+            .filter(|((stretch, _), piece)| {
+                piece.samples.iter().any(|&at| {
+                    match (
+                        height_on(strips, &road_of, &piece.road, at),
+                        height_on(&self.strips, &rail_of, stretch, at),
+                    ) {
+                        (Some(road), Some(rail)) => (rail - road).abs() > ON_ROAD_PROFILE_APART_M,
+                        _ => false,
+                    }
+                })
+            })
+            .map(|(key, _)| key.clone())
+            .collect();
+        for key in back {
+            let Some(piece) = self.left_out.remove(&key) else {
+                continue;
+            };
+            self.on_road.remove(&key);
+            let (stretch, slot) = key;
+            if let Some(run) = self.on_road_runs.iter_mut().find(|r| {
+                r.stretch == stretch
+                    && usize::try_from(slot).is_ok_and(|k| (r.first..=r.last).contains(&k))
+            }) {
+                run.kept += 1;
+            }
+            if piece.turned {
+                self.turned.insert(piece.object.id.clone());
+            }
+            // in the order of the stretches and their slots: after the last piece of the stretch before it
+            let at = self
+                .objects
+                .iter()
+                .position(|o| o.id.feature == stretch && o.id.slot > slot)
+                .or_else(|| {
+                    self.objects
+                        .iter()
+                        .rposition(|o| o.id.feature == stretch)
+                        .map(|k| k + 1)
+                })
+                .unwrap_or(self.objects.len());
+            self.objects.insert(at, piece.object);
+            self.piece_count += 1;
+        }
+    }
+
+    /// The `rail_piece_on_road` findings of the runs of pieces on a road, as they are after
+    /// [`RailTrack::keep_pieces_off_the_road_profile`]; the runs the corridor step explains are none of them, they are a
+    /// `corridor_exception` (spec 5.5, plan Task 15).
+    fn on_road_findings(
+        &self,
+        corridor: Option<&crate::corridor_stage::CorridorReport>,
+    ) -> Vec<Violation> {
+        on_road_findings(&self.on_road_runs, corridor, &self.clearance)
+    }
+
+    /// The `rail_grade` findings of the solved pieces: a piece whose own grade (the height at its end less the one at its start,
+    /// over its run, the part of a bridge model beyond its line included) is steeper than `max_grade` by more than half a per
+    /// cent. This reads what the solve left, not what it gave way on, so it holds for the joint and the grid solve alike.
+    /// `told` are the places of the `rail_grade` findings the solve made already (the grid solve's, one per square of
+    /// [`naves_core::gridsolve::FINDING_SQUARE_M`] metres): a piece whose origin lies in the square of one of them is not told again.
+    fn check_grades(&mut self, max_grade: f64, told: &[(f64, f64)]) {
+        let square = |p: (f64, f64)| {
+            (
+                (p.0 / naves_core::gridsolve::FINDING_SQUARE_M).floor(),
+                (p.1 / naves_core::gridsolve::FINDING_SQUARE_M).floor(),
+            )
+        };
+        let told: Vec<(f64, f64)> = told.iter().copied().map(square).collect();
+        let mut found = Vec::new();
+        for piece in self.chains.iter().flatten() {
+            if piece.model.is_empty() {
+                continue;
+            }
+            let here = square((piece.origin.x, piece.origin.y));
+            if told
+                .iter()
+                .any(|t| (t.0 - here.0).abs() < 0.5 && (t.1 - here.1).abs() < 0.5)
+            {
+                continue;
+            }
+            let id = ObjectId {
+                feature: piece.slot.stretch.clone(),
+                preset: "rail".to_string(),
+                slot: piece.slot.index,
+            };
+            let Some(level) = self.levels.get(&id).filter(|l| l.grade.is_finite()) else {
+                continue;
+            };
+            if level.grade.abs() > max_grade + RAIL_GRADE_READ_TOLERANCE {
+                found.push(Violation {
+                    rule: Rule::RailGrade,
+                    at: (piece.origin.x, piece.origin.y),
+                    message: format!(
+                        "railway piece {}/{} has a grade of {:.1} %, steeper than the {:.1} % of the railway",
+                        piece.slot.stretch,
+                        piece.slot.index,
+                        level.grade.abs() * 100.0,
+                        max_grade * 100.0
+                    ),
+                });
+            }
+        }
+        self.violations.extend(found);
+    }
+
+    /// Takes the railway points of `nodes` on the rail stretches of `joined` (the graph with the rails) and the platform
+    /// ways `platforms` for the objects of signals, buffer stops and platforms ([`naves_core::rail::point_objects`]); the
+    /// objects are made by [`RailTrack::refresh_points`] on the solved heights. A platform on a bridge is left out.
+    fn set_points(
+        &mut self,
+        joined: &RoadGraph,
+        nodes: &[naves_core::railgraph::RailNode],
+        platforms: &[Vec<(f64, f64)>],
+        features: &[Feature],
+    ) {
+        use naves_core::railgraph::RailPointKind;
+        let widths: BTreeMap<&str, f64> = self
+            .beds
+            .iter()
+            .map(|b| (b.stretch.as_str(), b.width_m))
+            .collect();
+        // an abandoned line is only shaped and painted: it carries no signals, buffer stops or platforms
+        let trackbeds: BTreeSet<&str> = self
+            .beds
+            .iter()
+            .filter(|b| b.trackbed)
+            .map(|b| b.stretch.as_str())
+            .collect();
+        self.point_lines = joined
+            .stretches
+            .iter()
+            .map(|s| naves_core::rail::RailLine {
+                reversed: runs_against_its_way(s, features),
+                // the set the track was placed with, not the family of the stretch: a standard spur on the small set
+                small: self
+                    .sets
+                    .get(&s.id)
+                    .copied()
+                    .unwrap_or(s.family == naves_core::catalog::Family::RailSmall),
+                rail: s.family.line_kind() == naves_core::catalog::LineKind::Rail
+                    && !s.tunnel
+                    && !trackbeds.contains(s.id.as_str()),
+                bridge: s.bridge,
+                id: s.id.clone(),
+                points: s.points.clone(),
+                bed_m: widths
+                    .get(s.id.as_str())
+                    .copied()
+                    .unwrap_or(naves_core::rail::RAIL_BED_SINGLE_M),
+            })
+            .collect();
+        // a line moved off its line of OpenStreetMap (away from a road, widened in a curve) finds its points by that line; a point
+        // too far from the moved line is told
+        let (found, lost) = naves_core::railgraph::rail_points_moved_with_lost(
+            joined,
+            nodes,
+            &self.rails.osm_lines,
+        );
+        self.points = found
+            .into_iter()
+            .filter(|p| match p.kind {
+                RailPointKind::Signal | RailPointKind::BufferStop => true,
+                RailPointKind::Station | RailPointKind::Halt | RailPointKind::Stop => {
+                    !joined.stretches.get(p.stretch).is_some_and(|s| s.bridge)
+                }
+                _ => false,
+            })
+            .collect();
+        self.point_violations = lost_point_findings(&lost);
+        self.place_buffer_stops();
+        self.platforms = platforms.to_vec();
+    }
+
+    /// Moves the buffer stops off the pieces left out on a road and off the roads, and tells it (`rail_piece_on_road`).
+    fn place_buffer_stops(&mut self) {
+        // a buffer stop stands at the end of the last piece of track that is made, where pieces at the end of its line are left
+        // out on a road (R65)
+        let mut pieces: BTreeMap<String, Vec<naves_core::rail::TrackPiece>> = BTreeMap::new();
+        for piece in self.chains.iter().flatten() {
+            let out = self
+                .on_road
+                .contains(&(piece.slot.stretch.clone(), piece.slot.index));
+            pieces.entry(piece.slot.stretch.clone()).or_default().push((
+                (piece.start.x, piece.start.y),
+                (piece.end.x, piece.end.y),
+                out,
+            ));
+        }
+        let moved = naves_core::rail::buffer_stops_at_kept_track(
+            &self.point_lines,
+            &mut self.points,
+            &pieces,
+        );
+        self.point_violations
+            .extend(moved.iter().map(|stop| Violation {
+                rule: Rule::RailPieceOnRoad,
+                at: stop.at,
+                message: match stop.by_m {
+                    Some(by) => format!(
+                        "buffer stop at node {} of railway stretch {}: the track at its end is left out on a road, the stop \
+                         stands at the end of the last piece made ({by:.1} m back along the track)",
+                        stop.node, stop.stretch
+                    ),
+                    None => format!(
+                        "buffer stop at node {} of railway stretch {}: no piece of its track is made, it is left out",
+                        stop.node, stop.stretch
+                    ),
+                },
+            }));
+        // a buffer stop never stands on a road: it is pulled back along its track off it, and told (R64)
+        let pulled = naves_core::rail::buffer_stops_off_roads(
+            &self.point_lines,
+            &mut self.points,
+            &self.neighbours,
+        );
+        self.point_violations
+            .extend(pulled.iter().map(|stop| Violation {
+                rule: Rule::RailPieceOnRoad,
+                at: stop.at,
+                message: match stop.by_m {
+                    Some(by) => format!(
+                        "buffer stop at node {} of railway stretch {} would stand on a road: pulled back {by:.1} m along the track",
+                        stop.node, stop.stretch
+                    ),
+                    None => format!(
+                        "buffer stop at node {} of railway stretch {} would stand on a road and cannot be pulled back off it: it is \
+                         left out",
+                        stop.node, stop.stretch
+                    ),
+                },
+            }));
+    }
+
+    /// Makes the objects of the railway points again on the solved strips ([`naves_core::rail::point_objects`]), with
+    /// the slots from [`naves_core::rail::POINT_SLOT_BASE`], and gives each the height of its track in [`RailTrack::levels`].
+    fn refresh_points(&mut self) {
+        use naves_core::rail::POINT_SLOT_BASE;
+        let is_point = |id: &ObjectId| id.preset == "rail" && id.slot >= POINT_SLOT_BASE;
+        self.objects.retain(|o| !is_point(&o.id));
+        self.levels.retain(|id, _| !is_point(id));
+        let stretches = self.piece_stretches();
+        // a platform with no room beside its track (a road, the bed of another track) is not made, as a whole (R43): it would stand
+        // on it. A track that shares a node with the own track (its continuation, a loop, a branch) only has to keep the platform's
+        // own offset (R54)
+        let trackbeds: BTreeSet<&str> = self
+            .beds
+            .iter()
+            .filter(|b| b.trackbed)
+            .map(|b| b.stretch.as_str())
+            .collect();
+        let room = |stretch: &str, centres: &[(f64, f64)]| {
+            let own: Vec<i64> = self
+                .rails
+                .stretches
+                .iter()
+                .filter(|s| s.id == stretch)
+                .flat_map(|s| [s.start, s.end])
+                .collect();
+            let own_line: &[(f64, f64)] = self
+                .rails
+                .stretches
+                .iter()
+                .find(|s| s.id == stretch)
+                .map_or(&[], |s| s.points.as_slice());
+            let (joined, tracks): (Vec<_>, Vec<_>) = self
+                .rails
+                .stretches
+                .iter()
+                .filter(|s| {
+                    s.id != stretch
+                        && !s.tunnel
+                        && !s.bridge
+                        && naves_core::catalog::Family::RAILS.contains(&s.family)
+                        && !trackbeds.contains(s.id.as_str())
+                })
+                .partition(|s| own.contains(&s.start) || own.contains(&s.end));
+            let joined: Vec<&[(f64, f64)]> = joined.iter().map(|s| s.points.as_slice()).collect();
+            let tracks: Vec<&[(f64, f64)]> = tracks.iter().map(|s| s.points.as_slice()).collect();
+            centres
+                .iter()
+                .filter_map(|c| {
+                    naves_core::railclear::platform_shortfall_joined(
+                        *c,
+                        &self.neighbours,
+                        &tracks,
+                        own_line,
+                        &joined,
+                    )
+                })
+                .max_by(f64::total_cmp)
+        };
+        let made = naves_core::rail::point_objects_with(
+            &self.point_lines,
+            &self.points,
+            &self.platforms,
+            &|id, at| {
+                height_on(
+                    &self.strips,
+                    &|slot| stretches.get(slot).map(String::as_str),
+                    id,
+                    at,
+                )
+            },
+            &room,
+        );
+        self.platform_violations = made
+            .dropped
+            .iter()
+            .map(|d| Violation {
+                rule: Rule::RoadRailConflict,
+                at: d.at,
+                message: format!(
+                    "platform at railway stretch {}: no room beside the track, {:.1} m short of the clearance from a road or another \
+                     track (the roads beside it could not be moved far enough): the platform is not placed here",
+                    d.stretch, d.shortfall_m
+                ),
+            })
+            .collect();
+        self.platform_dropped = made.dropped.iter().map(|d| d.stretch.clone()).collect();
+        let made = made.objects;
+        self.platforms_made = made.iter().filter(|m| m.platform).count();
+        for m in made {
+            self.levels.insert(
+                m.object.id.clone(),
+                RailLevel {
+                    height: m.height,
+                    grade: 0.0,
+                },
+            );
+            self.objects.push(m.object);
+        }
+    }
+
+    /// Takes the level crossings of `crossings` (found in `joined`, the graph with the rails) as the sites of the crossing
+    /// objects, keeps the grade-separated ones, and makes the objects ([`RailTrack::refresh_crossings`]).
+    fn set_crossings(
+        &mut self,
+        joined: &RoadGraph,
+        crossings: &[RailCrossing],
+        catalog: &PieceCatalog,
+        roads: Option<(&PlacedNetwork, &[RoadStrip])>,
+    ) {
+        self.candidates = crossings
+            .iter()
+            .filter_map(|c| {
+                let RailCrossing::Level {
+                    road,
+                    rail,
+                    at,
+                    barrier,
+                    junction,
+                } = *c
+                else {
+                    return None;
+                };
+                let (road, rail) = (joined.stretches.get(road)?, joined.stretches.get(rail)?);
+                // an abandoned line has no track: the road crosses a gravel path, there is no block and no barrier (R41)
+                if self.beds.iter().any(|b| b.trackbed && b.stretch == rail.id) {
+                    return None;
+                }
+                Some(CrossingCandidate {
+                    road: road.id.clone(),
+                    junction,
+                    site: CrossingSite {
+                        rail: rail.id.clone(),
+                        small: rail.family == naves_core::catalog::Family::RailSmall,
+                        at,
+                        rail_heading: naves_core::rail::line_heading_at(&rail.points, at),
+                        road_heading: naves_core::rail::line_heading_at(&road.points, at),
+                        road_width: catalog
+                            .pieces(road.family)
+                            .first()
+                            .map_or_else(|| road.family.width_m(), |p| p.width),
+                        barrier,
+                    },
+                })
+            })
+            .collect();
+        self.separations = crossings
+            .iter()
+            .filter(|c| !matches!(c, RailCrossing::Level { .. }))
+            .copied()
+            .collect();
+        self.check_ties(roads);
+    }
+
+    /// Reads the heights of the road and of the rail at every level crossing ([`RailTrack::set_crossings`]) on the solved
+    /// `roads` (the network and its strips) and the track's own strips: a crossing whose two lines stand more than
+    /// [`naves_core::rail::LEVEL_STEP_TOLERANCE_M`] apart is reported as `rail_level_crossing_step` (also inside a
+    /// junction piece, where no block would lie anyway) and gets no block; a crossing inside a junction piece gets none
+    /// either. Called again when the heights change (the grid solve), it replaces the findings and the sites made before.
+    fn check_ties(&mut self, roads: Option<(&PlacedNetwork, &[RoadStrip])>) {
+        let stretches = self.piece_stretches();
+        let mut steps = Vec::new();
+        let mut sites = Vec::new();
+        let mut junction_sites = Vec::new();
+        for candidate in &self.candidates {
+            let site = &candidate.site;
+            let at = site.at;
+            // the road is held at the top of the block, above the rail's profile; inside a junction piece (no block) at the rail
+            // heads
+            let rise = candidate.rise();
+            if let Some((net, strips)) = roads
+                && let (Some(on_road), Some(on_rail)) = (
+                    height_on(
+                        strips,
+                        &|slot| net.roads.get(slot).map(|r| r.slot.stretch.as_str()),
+                        &candidate.road,
+                        at,
+                    ),
+                    height_on(
+                        &self.strips,
+                        &|slot| stretches.get(slot).map(String::as_str),
+                        &site.rail,
+                        at,
+                    ),
+                )
+                && (on_road - on_rail - rise).abs() > naves_core::rail::LEVEL_STEP_TOLERANCE_M
+            {
+                steps.push(Violation {
+                    rule: Rule::RailLevelCrossingStep,
+                    at,
+                    message: format!(
+                        "road {} and railway {} cross level but stand {:.2} m apart (road {:.2} m, rail {:.2} m): \
+                         the solve could not keep them at one height, so no crossing block is laid",
+                        candidate.road,
+                        site.rail,
+                        (on_road - on_rail - rise).abs(),
+                        on_road,
+                        on_rail
+                    ),
+                });
+                continue;
+            }
+            // a junction piece covers the crossing: no block
+            if candidate.junction {
+                junction_sites.push(site.clone());
+            } else {
+                sites.push(site.clone());
+            }
+        }
+        self.sites = sites;
+        self.junction_sites = junction_sites;
+        self.violations
+            .retain(|v| v.rule != Rule::RailLevelCrossingStep);
+        self.violations.extend(steps);
+        self.refresh_crossings();
+    }
+
+    /// Makes the objects of the sites again on the solved strips: a crossing block laid on the track along the rail at the
+    /// height of the rail's profile, and where the road has barriers one on each side of the track facing the road. The
+    /// ids are `rail/<stretch>/<slot>` with the slots from [`CROSSING_SLOT_BASE`] up to [`naves_core::rail::POINT_SLOT_BASE`], the crossings of a stretch counted
+    /// along it, so they stay the same however the track is made. With no solved strip a site has no object.
+    fn refresh_crossings(&mut self) {
+        let is_crossing = |id: &ObjectId| {
+            id.preset == "rail"
+                && (CROSSING_SLOT_BASE..naves_core::rail::POINT_SLOT_BASE).contains(&id.slot)
+        };
+        self.objects.retain(|o| !is_crossing(&o.id));
+        self.levels.retain(|id, _| !is_crossing(id));
+        let mut order: Vec<&CrossingSite> = self.sites.iter().collect();
+        order.sort_by(|a, b| {
+            a.rail
+                .cmp(&b.rail)
+                .then(a.at.0.total_cmp(&b.at.0))
+                .then(a.at.1.total_cmp(&b.at.1))
+        });
+        let mut counted: BTreeMap<String, u32> = BTreeMap::new();
+        let mut added = Vec::new();
+        let stretches = self.piece_stretches();
+        for site in order {
+            // the height of the site's own rail
+            let Some(height) = height_on(
+                &self.strips,
+                &|slot| stretches.get(slot).map(String::as_str),
+                &site.rail,
+                site.at,
+            ) else {
+                continue;
+            };
+            let n = counted.entry(site.rail.clone()).or_insert(0);
+            let first = CROSSING_SLOT_BASE.saturating_add(n.saturating_mul(8));
+            *n += 1;
+            let make = |part: u32, model: &str, at: (f64, f64), yaw: f64| {
+                let id = ObjectId {
+                    feature: site.rail.clone(),
+                    preset: "rail".to_string(),
+                    slot: first.saturating_add(part),
+                };
+                (
+                    GeneratedObject {
+                        id: id.clone(),
+                        model: model.to_string(),
+                        x: at.0,
+                        y: at.1,
+                        yaw,
+                        scale: 1.0,
+                    },
+                    id,
+                )
+            };
+            let family = if site.small {
+                naves_core::catalog::Family::RailSmall
+            } else {
+                naves_core::catalog::Family::Rail
+            };
+            // the block covers the road's width measured along the track
+            let covered = site.road_width / crossing_sine(site).max(MIN_CROSSING_SINE);
+            added.push(make(
+                0,
+                naves_core::rail::crossing_block_model(family, covered),
+                site.at,
+                site.rail_heading,
+            ));
+            if site.barrier {
+                for (part, (at, yaw)) in barrier_spots(site).into_iter().enumerate() {
+                    let part = u32::try_from(part).unwrap_or(0).saturating_add(1);
+                    added.push(make(part, naves_core::rail::CROSSING_BARRIER, at, yaw));
+                }
+            }
+            for (_, id) in added.iter().rev().take(if site.barrier { 3 } else { 1 }) {
+                self.levels
+                    .insert(id.clone(), RailLevel { height, grade: 0.0 });
+            }
+        }
+        self.objects
+            .extend(added.into_iter().map(|(object, _)| object));
+        self.refresh_points();
+    }
+
+    /// The ties the grid solve holds: the branches of the turnouts and every level crossing that has a block. The grid has one
+    /// ground, so the road and the rail meet at one height there; the road gets the hump of the block after the solve
+    /// ([`RailTrack::crossing_humps`]), the track is never bent for it.
+    #[must_use]
+    pub fn grid_ties(&self) -> Vec<LevelTie> {
+        let mut ties = self.branch_ties.clone();
+        ties.extend(self.candidates.iter().map(|c| LevelTie {
+            at: c.site.at,
+            road: c.road.clone(),
+            rail: c.site.rail.clone(),
+            rise: 0.0,
+        }));
+        ties
+    }
+
+    /// How far the object `id` stands below the height of its level, in metres: [`naves_core::rail::RAIL_SINK_M`] for the
+    /// track and what stands on it (platforms, signals, barriers, line breaks), [`naves_core::rail::RAIL_SINK_SMALL_M`] on a line of
+    /// the small set, none for a bridge (its deck is not sunk).
+    #[must_use]
+    pub fn sink_of(&self, id: &ObjectId) -> f64 {
+        if self.deck_offsets.contains_key(id) {
+            return 0.0;
+        }
+        if self.sets.get(&id.feature).copied().unwrap_or(false) {
+            naves_core::rail::RAIL_SINK_SMALL_M
+        } else {
+            naves_core::rail::RAIL_SINK_M
+        }
+    }
+
+    /// [`RailTrack::piece_stretches`] with an empty name for each piece left out on a road (R64): its bed is not shaped.
+    fn bed_stretches(&self) -> Vec<String> {
+        self.chains
+            .iter()
+            .flatten()
+            .map(|piece| {
+                if self
+                    .on_road
+                    .contains(&(piece.slot.stretch.clone(), piece.slot.index))
+                {
+                    String::new()
+                } else {
+                    piece.slot.stretch.clone()
+                }
+            })
+            .collect()
+    }
+
+    /// The stretch of every piece of the chains, flat, in the order the slots of the strips index them.
+    #[must_use]
+    pub fn piece_stretches(&self) -> Vec<String> {
+        self.chains
+            .iter()
+            .flatten()
+            .map(|piece| piece.slot.stretch.clone())
+            .collect()
+    }
+
+    /// The ids of the stretches that are an abandoned line (a trackbed): a path on the old line.
+    #[must_use]
+    pub fn path_stretches(&self) -> BTreeSet<&str> {
+        self.beds
+            .iter()
+            .filter(|b| b.trackbed)
+            .map(|b| b.stretch.as_str())
+            .collect()
+    }
+
+    /// The chains of the track with the width of each piece set to the bed of its stretch; a piece left out on a road (R63,
+    /// R65) has width 0: no bed is shaped under it.
+    #[must_use]
+    pub fn sized_chains(&self) -> Vec<Vec<PlacedRoad>> {
+        let widths: BTreeMap<&str, f64> = self
+            .beds
+            .iter()
+            .map(|b| (b.stretch.as_str(), b.width_m))
+            .collect();
+        self.chains
+            .iter()
+            .map(|chain| {
+                chain
+                    .iter()
+                    .map(|piece| PlacedRoad {
+                        width: if self
+                            .on_road
+                            .contains(&(piece.slot.stretch.clone(), piece.slot.index))
+                        {
+                            0.0
+                        } else {
+                            widths
+                                .get(piece.slot.stretch.as_str())
+                                .copied()
+                                .unwrap_or(piece.width)
+                        },
+                        ..piece.clone()
+                    })
+                    .collect()
+            })
+            .collect()
+    }
+
+    /// The strips of the track cut into runs of one bed width ([`naves_core::railbed::bed_strips`]), the widths of
+    /// [`RailTrack::beds`]; with `shaped_only` a stretch that is not shaped (under a bridge) is left out.
+    #[must_use]
+    pub fn bed_strips(&self, strips: &[RoadStrip], shaped_only: bool) -> Vec<RoadStrip> {
+        let beds = self.bed_strips_unraised(strips, shaped_only);
+        // the ground under a crossing block reaches the road's surface (the block stands above the rail's profile), and inside a
+        // junction piece the road at the rail heads
+        let sites: Vec<(&CrossingSite, f64)> = self
+            .sites
+            .iter()
+            .map(|site| (site, naves_core::rail::crossing_rise_m(site.small)))
+            .chain(self.junction_sites.iter().map(|site| {
+                (
+                    site,
+                    naves_core::rail::rail_head_above_profile_m(site.small),
+                )
+            }))
+            .collect();
+        let (raises, on) = self.bed_raises(&sites);
+        naves_core::railbed::raise_at_crossings(&beds, &raises, &on)
+    }
+
+    /// The ground between the beds of the track and the roads beside it, as strips the terrain is shaped to
+    /// ([`naves_core::railclear::earthwork_between`], ruling R52): one slope from the rail's solved height to the road's (`strips`,
+    /// the roads' solved strips) from the bed's edge to the road's edge. Abandoned lines and stretches whose bed is not shaped (a
+    /// bridge) get none.
+    #[must_use]
+    pub fn earthwork_between(&self, strips: &[RoadStrip]) -> Vec<RoadStrip> {
+        if self.neighbours.is_empty() {
+            return Vec::new();
+        }
+        let stretches = self.bed_stretches();
+        let road_height = |i: usize, q: (f64, f64)| -> Option<f64> {
+            let reach = self.neighbours.get(i)?.half_width + 1.0;
+            let mut best: Option<(f64, f64)> = None;
+            for strip in strips {
+                for pair in strip.joints.windows(2) {
+                    let [a, b] = pair else { continue };
+                    let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+                    let len2 = dx * dx + dy * dy;
+                    let t = if len2 > 0.0 {
+                        (((q.0 - a.0) * dx + (q.1 - a.1) * dy) / len2).clamp(0.0, 1.0)
+                    } else {
+                        0.0
+                    };
+                    let gap = (q.0 - a.0 - t * dx).hypot(q.1 - a.1 - t * dy);
+                    if gap <= reach && best.is_none_or(|(g, _)| gap < g) {
+                        best = Some((gap, a.2 + t * (b.2 - a.2)));
+                    }
+                }
+            }
+            best.map(|(_, h)| h)
+        };
+        let mut out = Vec::new();
+        for bed in self.beds.iter().filter(|b| b.shaped && !b.trackbed) {
+            for strip in &self.strips {
+                // the runs of the strip's segments that are this stretch's, as profiles
+                let mut profile: Vec<(f64, f64, f64)> = Vec::new();
+                for (k, pair) in strip.joints.windows(2).enumerate() {
+                    let [a, b] = pair else { continue };
+                    let on = strip
+                        .slots
+                        .get(k)
+                        .and_then(|slot| stretches.get(*slot))
+                        .is_some_and(|s| *s == bed.stretch)
+                        && !strip.bridge.get(k).copied().unwrap_or(false);
+                    if on {
+                        if profile.is_empty() {
+                            profile.push(*a);
+                        }
+                        profile.push(*b);
+                    } else if !profile.is_empty() {
+                        out.extend(naves_core::railclear::earthwork_between(
+                            &std::mem::take(&mut profile),
+                            bed.width_m / 2.0,
+                            &self.neighbours,
+                            &road_height,
+                        ));
+                    }
+                }
+                if !profile.is_empty() {
+                    out.extend(naves_core::railclear::earthwork_between(
+                        &profile,
+                        bed.width_m / 2.0,
+                        &self.neighbours,
+                        &road_height,
+                    ));
+                }
+            }
+        }
+        out
+    }
+
+    /// [`RailTrack::bed_strips`] with no raise at the crossings.
+    fn bed_strips_unraised(&self, strips: &[RoadStrip], shaped_only: bool) -> Vec<RoadStrip> {
+        let widths: BTreeMap<&str, (f64, bool)> = self
+            .beds
+            .iter()
+            .map(|b| (b.stretch.as_str(), (b.width_m, b.shaped)))
+            .collect();
+        let paths = self.path_stretches();
+        bed_strips_with_paths(
+            strips,
+            &self.bed_stretches(),
+            &|id| {
+                widths
+                    .get(id)
+                    .filter(|(_, shaped)| *shaped || !shaped_only)
+                    .map(|(width, _)| *width)
+            },
+            &|id| paths.contains(id),
+        )
+    }
+
+    /// The raises of the beds under the crossing blocks of `sites` (half the road's width over the sine of the crossing angle and a
+    /// metre, the ramps at the fill slope), and the test that a slot of the bed strips is on the site's own rail.
+    fn bed_raises<'s>(
+        &'s self,
+        sites: &[(&'s CrossingSite, f64)],
+    ) -> (
+        Vec<naves_core::railbed::Raise>,
+        impl Fn(usize, usize) -> bool + 's,
+    ) {
+        let raises = sites
+            .iter()
+            .map(|&(site, rise)| naves_core::railbed::Raise {
+                at: site.at,
+                half_m: crossing_half_m(site),
+                rise,
+                ramp_m: rise / naves_core::rail::RAIL_FILL_SLOPE,
+            })
+            .collect();
+        let stretches = self.piece_stretches();
+        let rails: Vec<String> = sites.iter().map(|(s, _)| s.rail.clone()).collect();
+        let on = move |index: usize, slot: usize| {
+            rails
+                .get(index)
+                .is_some_and(|rail| stretches.get(slot) == Some(rail))
+        };
+        (raises, on)
+    }
+
+    /// The grid solve's road `strips` (of `net`) with the hump of every level crossing that gets a block, and the parts of the road
+    /// and of the beds around the crossings that the solved ground is shaped to again (ruling R50). The grid has one ground for the
+    /// road and the rail, so the solve ties them at one height; the track is rigid and stays as solved, and the road rises to the
+    /// block's top ([`naves_core::rail::crossing_rise_m`] above the rail's profile; inside a junction piece the rail heads, R58) over
+    /// the width of the bed across it, with ramps
+    /// at the road's own grade limit, as the joint solve's tie makes it. The bed under the block is raised as in
+    /// [`RailTrack::bed_strips`]. The ties are read on the humped strips first (`check_ties`, ruling R57): a crossing
+    /// whose tie the solve did not keep gets no block, and then no hump and no ground shaped to one (the rails stay buried there).
+    pub fn crossing_humps(
+        &mut self,
+        net: &PlacedNetwork,
+        strips: &[RoadStrip],
+    ) -> (Vec<RoadStrip>, Vec<RoadStrip>) {
+        let all: Vec<&CrossingCandidate> = self.candidates.iter().collect();
+        let (humped, _) = self.humps_of(net, strips, &all);
+        self.check_ties(Some((net, &humped)));
+        let kept: Vec<&CrossingCandidate> = self
+            .candidates
+            .iter()
+            .filter(|c| {
+                if c.junction {
+                    self.junction_sites.contains(&c.site)
+                } else {
+                    self.sites.contains(&c.site)
+                }
+            })
+            .collect();
+        self.humps_of(net, strips, &kept)
+    }
+
+    /// [`RailTrack::crossing_humps`] for the crossings `chosen`.
+    fn humps_of(
+        &self,
+        net: &PlacedNetwork,
+        strips: &[RoadStrip],
+        chosen: &[&CrossingCandidate],
+    ) -> (Vec<RoadStrip>, Vec<RoadStrip>) {
+        let sites: Vec<(&CrossingSite, f64)> = chosen.iter().map(|c| (&c.site, c.rise())).collect();
+        if sites.is_empty() {
+            return (strips.to_vec(), Vec::new());
+        }
+        let roads: Vec<&str> = chosen.iter().map(|c| c.road.as_str()).collect();
+        let widths: BTreeMap<&str, f64> = self
+            .beds
+            .iter()
+            .map(|b| (b.stretch.as_str(), b.width_m))
+            .collect();
+        let road_raises: Vec<naves_core::railbed::Raise> = sites
+            .iter()
+            .zip(&roads)
+            .map(|(&(site, rise), road)| {
+                let bed = widths
+                    .get(site.rail.as_str())
+                    .copied()
+                    .unwrap_or(RAIL_BED_SINGLE_M);
+                let grade = net
+                    .roads
+                    .iter()
+                    .find(|r| r.slot.stretch.split('|').any(|part| part == *road))
+                    .map_or(naves_core::limits::grade_aim(Family::Asf1), |r| {
+                        naves_core::limits::grade_aim(r.family)
+                    });
+                naves_core::railbed::Raise {
+                    at: site.at,
+                    half_m: bed / 2.0 / crossing_sine(site).max(MIN_CROSSING_SINE) + 0.5,
+                    rise,
+                    ramp_m: rise / grade,
+                }
+            })
+            .collect();
+        let on_road = |index: usize, slot: usize| {
+            roads.get(index).is_some_and(|road| {
+                net.roads
+                    .get(slot)
+                    .is_some_and(|r| r.slot.stretch.split('|').any(|part| part == *road))
+            })
+        };
+        let humped = naves_core::railbed::raise_at_crossings(strips, &road_raises, &on_road);
+        let mut ground = naves_core::railbed::raised_parts(strips, &road_raises, &on_road);
+        let (bed_raises, on_bed) = self.bed_raises(&sites);
+        let beds = self.bed_strips_unraised(&self.strips, true);
+        ground.extend(naves_core::railbed::raised_parts(
+            &beds,
+            &bed_raises,
+            &on_bed,
+        ));
+        (humped, ground)
+    }
+}
+
+/// Whether the line of `stretch` runs against the OpenStreetMap way it was made from: stretches are stored in a canonical
+/// direction (the lower node id first), the way's own direction is the one the tags (`railway:signal:position`, which side a
+/// halt's platform is on) are read in. The first way of the stretch decides, and of its features the first part (lowest id): its first and last
+/// point are placed along the stretch. A stretch with no feature of its way is not reversed.
+fn runs_against_its_way(stretch: &naves_core::roadnet::Stretch, features: &[Feature]) -> bool {
+    let Some(way) = stretch_ways(&stretch.id).first().copied() else {
+        return false;
+    };
+    // one feature decides: the first part of the way (a way cut at the map's edge is several features, and the others may
+    // lie on other stretches)
+    let Some(part) = features
+        .iter()
+        .filter(|f| f.way_id == way)
+        .min_by(|a, b| a.id.cmp(&b.id))
+    else {
+        return false;
+    };
+    let (Some(first), Some(last)) = (part.points.first(), part.points.last()) else {
+        return false;
+    };
+    naves_core::rail::along_line(&stretch.points, *first)
+        > naves_core::rail::along_line(&stretch.points, *last)
+}
+
+/// The sine of the angle between the road and the track at a crossing, 0 for lines along each other.
+fn crossing_sine(site: &CrossingSite) -> f64 {
+    (site.road_heading - site.rail_heading).sin().abs()
+}
+
+/// Half the length along the rail of the ground that follows a crossing's road: half the road's width over the sine of the crossing
+/// angle, and a metre for the margin.
+fn crossing_half_m(site: &CrossingSite) -> f64 {
+    site.road_width / crossing_sine(site).max(MIN_CROSSING_SINE) / 2.0 + 1.0
+}
+
+/// The smallest sine of a crossing angle the block and the barriers are laid for: below it (about 12 degrees) the
+/// lines are taken for this angle, so that nothing is placed hundreds of metres away.
+const MIN_CROSSING_SINE: f64 = 0.2;
+
+/// The farthest a barrier is moved along the road from the road's edge, in metres.
+const BARRIER_ALONG_MAX_M: f64 = 40.0;
+
+/// Where the two barriers of a crossing stand and which way they face: from the point on each edge of the road
+/// (beside the carriageway by [`BARRIER_BESIDE_M`]) moved along the road until it is [`naves_core::rail::BARRIER_CLEAR_M`]
+/// from the track's centre line, one on each side of the track. With `e` the edge offset, `u` the road's direction and `m`
+/// the track's normal the move is `k = (±D − e·m) / (u·m)`; at 90 degrees it is `D`, at shallow angles it grows (limited
+/// to [`BARRIER_ALONG_MAX_M`]), so that no barrier lands on the bed. The first is behind the crossing for a driver who goes
+/// along the road (on the right, facing the driver), the second ahead of it.
+fn barrier_spots(site: &CrossingSite) -> [((f64, f64), f64); 2] {
+    let heading = site.road_heading;
+    let along = (heading.sin(), heading.cos());
+    let across = (heading.cos(), -heading.sin());
+    let normal = (site.rail_heading.cos(), -site.rail_heading.sin());
+    let um = along.0 * normal.0 + along.1 * normal.1;
+    let nm = across.0 * normal.0 + across.1 * normal.1;
+    let um = if um.abs() < MIN_CROSSING_SINE {
+        MIN_CROSSING_SINE.copysign(um)
+    } else {
+        um
+    };
+    let beside = site.road_width / 2.0 + BARRIER_BESIDE_M;
+    let spot = |edge: f64, side: f64, yaw: f64| {
+        let target = side * naves_core::rail::BARRIER_CLEAR_M * um.signum();
+        let k =
+            ((target - edge * beside * nm) / um).clamp(-BARRIER_ALONG_MAX_M, BARRIER_ALONG_MAX_M);
+        (
+            (
+                site.at.0 + edge * beside * across.0 + k * along.0,
+                site.at.1 + edge * beside * across.1 + k * along.1,
+            ),
+            yaw,
+        )
+    };
+    [
+        spot(1.0, -1.0, heading + std::f64::consts::PI),
+        spot(-1.0, 1.0, heading),
+    ]
+}
+
+/// The height of the profile of the stretch `id` at the place of its own strips nearest to `at`: only the segments whose
+/// piece (`stretch_of` gives the stretch of the piece a slot indexes, a junction piece's `a|b` id belongs to both) is on
+/// the stretch are looked at, so another line close by is not mistaken for it. `None` where none is.
+fn height_on<'a>(
+    strips: &[RoadStrip],
+    stretch_of: &dyn Fn(usize) -> Option<&'a str>,
+    id: &str,
+    at: (f64, f64),
+) -> Option<f64> {
+    let mut best: Option<(f64, f64)> = None;
+    for strip in strips {
+        for (k, pair) in strip.joints.windows(2).enumerate() {
+            let [a, b] = pair else { continue };
+            let on = strip
+                .slots
+                .get(k)
+                .and_then(|slot| stretch_of(*slot))
+                .is_some_and(|s| s.split('|').any(|part| part == id));
+            if !on {
+                continue;
+            }
+            let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+            let length2 = dx * dx + dy * dy;
+            let t = if length2 > 0.0 {
+                (((at.0 - a.0) * dx + (at.1 - a.1) * dy) / length2).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            let gap = (at.0 - a.0 - t * dx).hypot(at.1 - a.1 - t * dy);
+            if gap.is_finite() && best.is_none_or(|(g, _)| gap < g) {
+                best = Some((gap, a.2 + t * (b.2 - a.2)));
+            }
+        }
+    }
+    best.map(|(_, height)| height)
+}
+
+/// The spans that make a bridge of every road that passes over a rail without being one (see
+/// [`classify_crossings`]): a span of the longest bridge model of the road's family, centred on the crossing, as a bridge
+/// over a dip is.
+fn separation_spans(
+    widened: &RoadGraph,
+    rails: &naves_core::roadnet::Rails,
+    base: &Heightmap,
+    nodes: &[naves_core::railgraph::RailNode],
+    catalog: &PieceCatalog,
+    junctions: &[Junction],
+) -> Vec<naves_core::roadnet::BridgeSpan> {
+    let joined = join_rails(widened, rails);
+    classify_crossings(&joined, base, nodes, junctions)
+        .iter()
+        .filter_map(|c| {
+            let RailCrossing::RoadOver {
+                road,
+                at,
+                bridge: false,
+                ..
+            } = *c
+            else {
+                return None;
+            };
+            let stretch = joined.stretches.get(road)?;
+            let index = widened.stretches.iter().position(|s| s.id == stretch.id)?;
+            let length = model_length(catalog, stretch.family)?;
+            let along = naves_core::rail::along_line(&stretch.points, at);
+            Some(naves_core::roadnet::BridgeSpan {
+                stretch: index,
+                from_m: along - length / 2.0,
+                to_m: along + length / 2.0,
+            })
+        })
+        .collect()
+}
+
+/// The spans that make a bridge of every rail that passes over a road without being one (see [`classify_crossings`]): a
+/// span of the length of the longest rail bridge model, centred on the crossing, cut from the rail's stretch (`spans`
+/// index `rails.stretches`). An abandoned line (`trackbed`) gets none: it has no track to carry over.
+fn rail_separation_spans(
+    widened: &RoadGraph,
+    rails: &naves_core::roadnet::Rails,
+    base: &Heightmap,
+    nodes: &[naves_core::railgraph::RailNode],
+    catalog: &PieceCatalog,
+    junctions: &[Junction],
+    trackbed: &dyn Fn(&naves_core::roadnet::Stretch) -> bool,
+) -> Vec<naves_core::roadnet::BridgeSpan> {
+    let joined = join_rails(widened, rails);
+    let long = catalog
+        .rail(naves_core::catalog::Family::Rail)
+        .iter()
+        .filter(|p| p.part == naves_core::catalog::RailPart::Bridge && !p.model.contains("curve"))
+        .map(|p| p.length_m)
+        .fold(0.0_f64, f64::max);
+    classify_crossings(&joined, base, nodes, junctions)
+        .iter()
+        .filter_map(|c| {
+            let RailCrossing::RailOver {
+                rail,
+                at,
+                bridge: false,
+                ..
+            } = *c
+            else {
+                return None;
+            };
+            let stretch = joined.stretches.get(rail)?;
+            if trackbed(stretch)
+                || stretch.family != naves_core::catalog::Family::Rail
+                || long <= 0.0
+            {
+                return None;
+            }
+            let length = long;
+            let index = rails.stretches.iter().position(|s| s.id == stretch.id)?;
+            let along = naves_core::rail::along_line(&stretch.points, at);
+            Some(naves_core::roadnet::BridgeSpan {
+                stretch: index,
+                from_m: along - length / 2.0,
+                to_m: along + length / 2.0,
+            })
+        })
+        .collect()
+}
+
+/// The `rail_in_water` findings of `found` that `reported` does not have yet: a trackbed that was interrupted in water has been
+/// reported there, and what is left of the same stretch in the water within [`TRACKBED_CUT_MARGIN_M`] twice over (a
+/// bit of a metre where a cut cannot reach a line's end) is the same site. Another stretch there is not.
+fn water_findings_not_reported(reported: &[Violation], found: Vec<Violation>) -> Vec<Violation> {
+    // the stretch id: the word before " stands in water"
+    let stretch_of = |v: &Violation| {
+        v.message
+            .split(" stands in water")
+            .next()
+            .and_then(|head| head.rsplit(' ').next())
+            .unwrap_or_default()
+            .to_string()
+    };
+    let before: Vec<((f64, f64), String)> = reported
+        .iter()
+        .filter(|v| v.rule == Rule::RailInWater)
+        .map(|v| (v.at, stretch_of(v)))
+        .collect();
+    found
+        .into_iter()
+        .filter(|v| {
+            let stretch = stretch_of(v);
+            !before.iter().any(|(at, id)| {
+                *id == stretch
+                    && (at.0 - v.at.0).hypot(at.1 - v.at.1) <= 2.0 * TRACKBED_CUT_MARGIN_M
+            })
+        })
+        .collect()
+}
+
+/// The `road_rail_conflict` findings for the rail lines that the widening moved across a road beside them: where the
+/// OpenStreetMap lines do not cross there is no level crossing (no block, barriers or tie), and the road and the railway
+/// overlap.
+fn false_crossing_violations(
+    roads: &RoadGraph,
+    rails: &naves_core::roadnet::Rails,
+) -> Vec<Violation> {
+    naves_core::roadnet::false_rail_crossings(roads, rails)
+        .into_iter()
+        .map(|f| Violation {
+            rule: Rule::RoadRailConflict,
+            at: f.at,
+            message: format!(
+                "road stretch {} runs beside railway stretch {}: the railway's widened curve cuts across it where the \
+                 OpenStreetMap lines do not cross (no level crossing is made)",
+                f.road, f.rail
+            ),
+        })
+        .collect()
+}
+
+/// How far a trackbed is interrupted beyond a run it cannot keep (a cut or fill over
+/// [`naves_core::rail::RAIL_EARTHWORK_REPORT_M`], ground in water), in metres.
+const TRACKBED_CUT_MARGIN_M: f64 = 10.0;
+
+/// `track` (the rails placed again after a cut) with the count of curves the first placement widened: the lines it was
+/// given are widened already, so it widens none and would report none.
+fn carry_widening(before: Option<RailTrack>, mut track: RailTrack) -> RailTrack {
+    if let Some(before) = before {
+        track.widened_curves += before.widened_curves;
+        track.widen_unreached += before.widen_unreached;
+        track.widen_max_move_m = track.widen_max_move_m.max(before.widen_max_move_m);
+        track.clearance_before = before.clearance_before;
+    }
+    track
+}
+
+/// Where the trackbeds (abandoned lines, `trackbed` tells) of `rails` cannot be kept: the rail's profile solved over the
+/// ground (`strips`, the strips of the pieces of `ids`) holds a cut or fill of more than
+/// [`naves_core::rail::RAIL_EARTHWORK_REPORT_M`] (a valley whose bridge is gone), or the line lies in water (`in_water`).
+/// An abandoned line is a path on the old line, not track: there it is interrupted like at a bridge gap (no profile, no
+/// bed, no path), over the run and [`TRACKBED_CUT_MARGIN_M`] on both sides. Returns the spans (indexing
+/// `rails.stretches`) and a finding for each run: `rail_earthwork_large` (the line would need that cut or fill) or
+/// `rail_in_water` (the line stands in water).
+fn trackbed_cuts(
+    rails: &naves_core::roadnet::Rails,
+    trackbed: &dyn Fn(&naves_core::roadnet::Stretch) -> bool,
+    strips: &[RoadStrip],
+    ids: &[String],
+    base: &Heightmap,
+    in_water: &dyn Fn((f64, f64)) -> bool,
+) -> (Vec<naves_core::roadnet::BridgeSpan>, Vec<Violation>) {
+    let mut spans = Vec::new();
+    let mut found = Vec::new();
+    let span_of = |index: usize, first: (f64, f64), last: (f64, f64)| {
+        let line = rails.stretches.get(index)?;
+        let (a, b) = (
+            naves_core::rail::along_line(&line.points, first),
+            naves_core::rail::along_line(&line.points, last),
+        );
+        Some(naves_core::roadnet::BridgeSpan {
+            stretch: index,
+            from_m: a.min(b) - TRACKBED_CUT_MARGIN_M,
+            to_m: a.max(b) + TRACKBED_CUT_MARGIN_M,
+        })
+    };
+    for large in large_earthwork(strips, ids, base) {
+        let Some(index) = rails
+            .stretches
+            .iter()
+            .position(|s| s.id == large.stretch && trackbed(s) && !s.bridge && !s.tunnel)
+        else {
+            continue;
+        };
+        spans.extend(span_of(index, large.ends.0, large.ends.1));
+        found.push(Violation {
+            rule: Rule::RailEarthworkLarge,
+            at: large.at,
+            message: format!(
+                "abandoned railway stretch {} would need a {} of {:.1} m to keep the rail profile: its trackbed is \
+                 interrupted there (no bed, no path)",
+                large.stretch,
+                if large.fill { "fill" } else { "cut" },
+                large.depth_m
+            ),
+        });
+    }
+    for (index, stretch) in rails.stretches.iter().enumerate() {
+        if !trackbed(stretch) || stretch.bridge || stretch.tunnel {
+            continue;
+        }
+        let mut run: Option<((f64, f64), (f64, f64))> = None;
+        let mut wet_runs = Vec::new();
+        for pair in stretch.points.windows(2) {
+            let [a, b] = pair else { continue };
+            let length = (b.0 - a.0).hypot(b.1 - a.1);
+            if !length.is_finite() {
+                continue;
+            }
+            let looks = (length / naves_core::validate::RAIL_WATER_STEP_M)
+                .ceil()
+                .clamp(1.0, 10_000.0);
+            let mut k = 0.0;
+            while k <= looks {
+                let t = k / looks;
+                let at = (a.0 + t * (b.0 - a.0), a.1 + t * (b.1 - a.1));
+                if in_water(at) {
+                    run = Some(run.map_or((at, at), |(first, _)| (first, at)));
+                } else {
+                    wet_runs.extend(run.take());
+                }
+                k += 1.0;
+            }
+        }
+        wet_runs.extend(run);
+        for (first, last) in wet_runs {
+            spans.extend(span_of(index, first, last));
+            found.push(Violation {
+                rule: Rule::RailInWater,
+                at: first,
+                message: format!(
+                    "abandoned railway stretch {} stands in water with no bridge over it: its trackbed is interrupted there \
+                     (no bed, no path)",
+                    stretch.id
+                ),
+            });
+        }
+    }
+    (spans, found)
+}
+
+/// The ids of the ways of `features` that are an abandoned, disused or razed line (a trackbed only).
+fn trackbed_ways(features: &[Feature]) -> BTreeSet<i64> {
+    features
+        .iter()
+        .filter(|f| {
+            matches!(
+                f.kind,
+                FeatureKind::Rail {
+                    trackbed_only: true,
+                    ..
+                }
+            )
+        })
+        .map(|f| f.way_id)
+        .collect()
+}
+
+/// The longest straight of the chain of a trackbed, in metres: about a piece of track.
+const TRACKBED_PIECE_M: f64 = 25.0;
+
+/// The profile pieces of a trackbed (an abandoned line has no track pieces): its line cut into straights of at most
+/// [`TRACKBED_PIECE_M`], as pieces of the stretch with no model. They give the line a rail profile (the same limits as
+/// track) and the terrain its bed; no object is made of them. A point less than a metre from the one before it is
+/// dropped.
+fn trackbed_chain(stretch: &naves_core::roadnet::Stretch) -> Vec<PlacedRoad> {
+    let mut points: Vec<(f64, f64)> = Vec::new();
+    for &p in &stretch.points {
+        if !(p.0.is_finite() && p.1.is_finite()) {
+            continue;
+        }
+        if points
+            .last()
+            .is_none_or(|q| (p.0 - q.0).hypot(p.1 - q.1) >= 1.0)
+        {
+            points.push(p);
+        }
+    }
+    let mut chain = Vec::new();
+    for pair in points.windows(2) {
+        let [a, b] = pair else { continue };
+        let length = (b.0 - a.0).hypot(b.1 - a.1);
+        let heading = (b.0 - a.0).atan2(b.1 - a.1);
+        let parts = (length / TRACKBED_PIECE_M).ceil().clamp(1.0, 10_000.0);
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "clamped to 1..=10000 above"
+        )]
+        let parts = parts as u32;
+        for i in 0..parts {
+            let at = |k: u32| {
+                let t = f64::from(k) / f64::from(parts);
+                naves_core::roadfit::Pose {
+                    x: a.0 + t * (b.0 - a.0),
+                    y: a.1 + t * (b.1 - a.1),
+                    heading,
+                }
+            };
+            let Ok(index) = u32::try_from(chain.len()) else {
+                return chain;
+            };
+            chain.push(PlacedRoad {
+                slot: naves_core::roadplace::Slot {
+                    stretch: stretch.id.clone(),
+                    index,
+                },
+                kind: PlacedKind::Piece,
+                family: stretch.family,
+                drivable: false,
+                model: String::new(),
+                origin: at(i),
+                start: at(i),
+                end: at(i + 1),
+                width: RAIL_BED_SINGLE_M,
+                scale: 1.0,
+                abreast: 1,
+            });
+        }
+    }
+    chain
+}
+
+/// Adds the bed of every stretch of `rails` that is not a tunnel to `track`, and for a trackbed (an abandoned line has no
+/// pieces) a chain of short straights along its line, so that it has a profile like any other rail and gets its bed.
+/// `tags` tell (trackbed only, spur or industrial, tracks) of a stretch.
+fn add_beds(
+    track: &mut RailTrack,
+    rails: &naves_core::roadnet::Rails,
+    tags: &dyn Fn(&naves_core::roadnet::Stretch) -> (bool, bool, u8),
+) {
+    for stretch in &rails.stretches {
+        if stretch.tunnel {
+            continue;
+        }
+        let (trackbed, _, tracks) = tags(stretch);
+        // an interrupted part and a bridge of an abandoned line have no trackbed
+        if trackbed && !stretch.bridge {
+            track.trackbed_m += polyline_length_m(&stretch.points);
+        }
+        track.beds.push(RailBed {
+            stretch: stretch.id.clone(),
+            points: stretch.points.clone(),
+            width_m: if tracks >= 2 {
+                RAIL_BED_DOUBLE_M
+            } else {
+                RAIL_BED_SINGLE_M
+            },
+            shaped: !stretch.bridge,
+            trackbed,
+        });
+        // an abandoned line over a bridge has no bridge: its trackbed ends at the gap (`rail_bridge_not_built`)
+        if trackbed && !stretch.bridge {
+            let chain = trackbed_chain(stretch);
+            if !chain.is_empty() {
+                track.chains.push(chain);
+            }
+        }
+    }
+}
+
+/// The `rail_bridge_not_built` findings: an abandoned line (trackbed only) that is a bridge in OpenStreetMap gets no
+/// bridge, so its trackbed ends at the gap on both sides (it has no profile, no bed and no path there). One finding for
+/// each gap, a run of such stretches that meet end to end, at the first point of its first stretch (the lowest id), naming
+/// the stretches. `tags` tell (trackbed only, spur or industrial, tracks) of a stretch.
+fn trackbed_bridge_gaps(
+    rails: &naves_core::roadnet::Rails,
+    tags: &dyn Fn(&naves_core::roadnet::Stretch) -> (bool, bool, u8),
+) -> Vec<Violation> {
+    let gaps: Vec<&naves_core::roadnet::Stretch> = rails
+        .stretches
+        .iter()
+        .filter(|s| s.bridge && !s.tunnel && tags(s).0 && !rails.interrupted.contains(&s.id))
+        .collect();
+    // runs: stretches that share an end node (not a cut end) belong to one gap
+    let mut group: Vec<usize> = (0..gaps.len()).collect();
+    for i in 0..gaps.len() {
+        for j in i + 1..gaps.len() {
+            let (Some(a), Some(b)) = (gaps.get(i), gaps.get(j)) else {
+                continue;
+            };
+            let shared = [a.start, a.end]
+                .iter()
+                .any(|n| *n != naves_core::roadnet::NO_NODE && (*n == b.start || *n == b.end));
+            if shared {
+                let (ri, rj) = (
+                    group.get(i).copied().unwrap_or(i),
+                    group.get(j).copied().unwrap_or(j),
+                );
+                let (keep, drop) = (ri.min(rj), ri.max(rj));
+                for g in &mut group {
+                    if *g == drop {
+                        *g = keep;
+                    }
+                }
+            }
+        }
+    }
+    let mut out = Vec::new();
+    for (i, stretch) in gaps.iter().enumerate() {
+        if group.get(i) != Some(&i) {
+            continue;
+        }
+        let members: Vec<&str> = gaps
+            .iter()
+            .enumerate()
+            .filter(|(k, _)| group.get(*k) == Some(&i))
+            .map(|(_, s)| s.id.as_str())
+            .collect();
+        out.push(Violation {
+            rule: Rule::RailBridgeNotBuilt,
+            at: stretch.points.first().copied().unwrap_or_default(),
+            message: format!(
+                "abandoned railway stretch {} is a bridge in OpenStreetMap: no bridge is built and its trackbed ends at the \
+                 gap",
+                members.join(", ")
+            ),
+        });
+    }
+    out
+}
+
+/// How far past the map's edge the end of a rail piece may lie, in metres: the lateral tolerance of the fit
+/// (a stretch cut at the edge ends on it, give or take what the fit misses).
+const EDGE_SLACK_M: f64 = 1.0;
+
+/// What counts as on the map for an object's own position, in metres: only rounding.
+const EDGE_EPS_M: f64 = 1e-6;
+
+/// Whether a point lies on the map, which reaches from 0 to `map_m` on both axes, give or take `slack` metres.
+fn on_the_map(at: (f64, f64), map_m: f64, slack: f64) -> bool {
+    (-slack..=map_m + slack).contains(&at.0) && (-slack..=map_m + slack).contains(&at.1)
+}
+
+/// The length of a polyline in metres.
+fn polyline_length_m(points: &[(f64, f64)]) -> f64 {
+    points
+        .windows(2)
+        .map(|p| match p {
+            [a, b] => (b.0 - a.0).hypot(b.1 - a.1),
+            _ => 0.0,
+        })
+        .sum()
+}
+
+/// Leaves out the pieces of the placed rail `lines` from the first one that is not on the map (the model's origin or its
+/// end beyond the edge, [`EDGE_SLACK_M`] allowed) to the end of its stretch: a chain of bridge models that covers its line
+/// may reach one model past the cut at the map's edge. The stretch then ends where its last piece does (`end`, `gap_m`
+/// from the end of its line in `stretches`) and is not closed. A `rail_gap` finding for each stretch that lost pieces, at
+/// the first piece left out, with how many; the ids of those stretches are returned as well.
+fn clip_to_map(
+    lines: &mut [naves_core::roadplace::RailLine],
+    map_m: f64,
+    stretches: &[naves_core::roadnet::Stretch],
+) -> (Vec<Violation>, BTreeSet<String>) {
+    let mut out = Vec::new();
+    let mut clipped = BTreeSet::new();
+    let _collect_span = tracing::debug_span!("fn.generate.clip_to_map").entered();
+    for line in lines {
+        let Ok(placed) = line.outcome.as_mut() else {
+            continue;
+        };
+        let Some(first) = placed.pieces.iter().position(|p| {
+            !on_the_map((p.origin.x, p.origin.y), map_m, EDGE_EPS_M)
+                || !on_the_map((p.end.x, p.end.y), map_m, EDGE_SLACK_M)
+        }) else {
+            continue;
+        };
+        let at = placed
+            .pieces
+            .get(first)
+            .map_or((0.0, 0.0), |p| (p.origin.x, p.origin.y));
+        let dropped = placed.pieces.len() - first;
+        // where the stretch ends now: the end of the piece before the first one left out, or the start of that piece
+        if let Some(start) = placed.pieces.get(first).map(|p| p.start) {
+            placed.end = first
+                .checked_sub(1)
+                .and_then(|k| placed.pieces.get(k))
+                .map_or(start, |p| p.end);
+        }
+        placed.pieces.truncate(first);
+        placed.closed = false;
+        let line_end = stretches
+            .iter()
+            .find(|s| s.id == line.stretch)
+            .and_then(|s| {
+                if line.reversed {
+                    s.points.first()
+                } else {
+                    s.points.last()
+                }
+            });
+        if let Some(goal) = line_end {
+            placed.gap_m = (placed.end.x - goal.0).hypot(placed.end.y - goal.1);
+        }
+        clipped.insert(line.stretch.clone());
+        out.push(Violation {
+            rule: Rule::RailGap,
+            at,
+            message: format!(
+                "railway stretch {} reaches over the edge of the map: {dropped} piece(s) there are not placed",
+                line.stretch
+            ),
+        });
+    }
+    (out, clipped)
+}
+
+/// Removes the objects of `objects` that stand outside the map (crossing blocks, barriers, signals, platforms and the
+/// rest that are made from a line's position), with a `rail_gap` finding for each stretch that lost some.
+fn drop_outside_the_map(objects: &mut Vec<GeneratedObject>, map_m: f64) -> Vec<Violation> {
+    let mut lost: BTreeMap<String, ((f64, f64), usize)> = BTreeMap::new();
+    objects.retain(|o| {
+        if on_the_map((o.x, o.y), map_m, EDGE_EPS_M) {
+            return true;
+        }
+        lost.entry(o.id.feature.clone())
+            .or_insert(((o.x, o.y), 0))
+            .1 += 1;
+        false
+    });
+    lost.into_iter()
+        .map(|(stretch, (at, n))| Violation {
+            rule: Rule::RailGap,
+            at,
+            message: format!(
+                "railway stretch {stretch} has {n} object(s) beyond the edge of the map: they are not placed"
+            ),
+        })
+        .collect()
+}
+
+/// The nodes where a stretch of a railway must close exactly (no slack in the fit): the nodes of level crossings and the nodes
+/// that a road and a railway share.
+fn strict_nodes(
+    rails: &naves_core::roadnet::Rails,
+    nodes: &[naves_core::railgraph::RailNode],
+) -> BTreeSet<i64> {
+    let tagged = nodes.iter().filter(|n| {
+        matches!(
+            n.tags.get("railway").map(String::as_str),
+            Some("level_crossing" | "crossing")
+        )
+    });
+    tagged
+        .map(|n| n.id)
+        .chain(rails.shared.iter().map(|(_, id)| *id))
+        .collect()
+}
+
+/// Whether the rail stretch `stretch` is a spur or an industrial line, where the fit may use the small set (see the switches of
+/// [`place_rails`]): any of its ways is tagged `service=spur` or is one of the ways `industrial` names.
+fn spur_or_industrial(
+    stretch: &naves_core::roadnet::Stretch,
+    features: &[Feature],
+    industrial: &BTreeSet<i64>,
+) -> bool {
+    stretch_ways(&stretch.id).iter().any(|way| {
+        industrial.contains(way)
+            || features.iter().any(|feature| {
+                feature.way_id == *way
+                    && matches!(&feature.kind, FeatureKind::Rail { service, .. }
+                        if service.as_deref() == Some("spur"))
+            })
+    })
+}
+
+/// Whether the rail stretch `stretch` is the trackbed of an abandoned line (see the switches of [`place_rails`]): any of its
+/// ways is (`railway=abandoned`, `disused` or `razed`).
+fn trackbed(stretch: &naves_core::roadnet::Stretch, features: &[Feature]) -> bool {
+    stretch_ways(&stretch.id).iter().any(|way| {
+        features.iter().any(|feature| {
+            feature.way_id == *way
+                && matches!(
+                    &feature.kind,
+                    FeatureKind::Rail {
+                        trackbed_only: true,
+                        ..
+                    }
+                )
+        })
+    })
+}
+
+/// The platforms of the railway points `platforms` as the corridor step measures them (spec 4.1, ruling R43): the stretch of
+/// track whose side each lies on, the part of that stretch's line it runs along, its side and how far its far edge stands from
+/// the track's centre line. Laid as the placement lays them beside the track ([`RailTrack::set_points`]).
+fn platform_lines(
+    graph: &RoadGraph,
+    rails: &naves_core::roadnet::Rails,
+    (nodes, platforms, features): PointSources<'_>,
+) -> Vec<crate::corridor_stage::PlatformLine> {
+    let mut layout = RailTrack::default();
+    layout.set_points(&join_rails(graph, rails), nodes, platforms, features);
+    let made = naves_core::rail::point_objects_with(
+        &layout.point_lines,
+        &layout.points,
+        &layout.platforms,
+        &|_, _| Some(0.0),
+        &|_, _| None,
+    );
+    // the pieces of one platform follow each other, its first piece first
+    let mut lines: Vec<(String, Vec<(f64, f64)>)> = Vec::new();
+    for m in made.objects.iter().filter(|m| m.platform_piece) {
+        match lines.last_mut() {
+            Some((own, line)) if !m.platform && *own == m.object.id.feature => {
+                line.push((m.object.x, m.object.y));
+            }
+            _ => lines.push((m.object.id.feature.clone(), vec![(m.object.x, m.object.y)])),
+        }
+    }
+    let mut out = Vec::new();
+    for (own, line) in lines {
+        let Some(stretch) = rails.stretches.iter().find(|s| s.id == own) else {
+            continue;
+        };
+        let distances: Vec<f64> = line
+            .iter()
+            .filter_map(|p| naves_core::railclear::distance_to(*p, &stretch.points))
+            .collect();
+        if line.len() < 2 || distances.is_empty() {
+            continue;
+        }
+        #[expect(
+            clippy::cast_precision_loss,
+            reason = "a count of platform pieces, far below 2^52"
+        )]
+        let offset = distances.iter().sum::<f64>() / distances.len() as f64;
+        let middle = middle_of_line(&line);
+        let Some(middle) = middle else {
+            continue;
+        };
+        let along = naves_core::rail::along_line(&stretch.points, middle);
+        let (some, other) = (
+            naves_core::rail::point_along(&stretch.points, (along - 1.0).max(0.0)),
+            naves_core::rail::point_along(&stretch.points, along + 1.0),
+        );
+        let (dir, at) = ((other.0 - some.0, other.1 - some.1), other);
+        // the side `naves_core::corridor` measures with: the sign of `dir × (middle − at)`, positive for the left
+        let left = dir.0 * (middle.1 - at.1) - dir.1 * (middle.0 - at.0) > 0.0;
+        let places: Vec<f64> = line
+            .iter()
+            .map(|p| naves_core::rail::along_line(&stretch.points, *p))
+            .collect();
+        out.push(crate::corridor_stage::PlatformLine {
+            own,
+            from_m: places.iter().copied().fold(f64::INFINITY, f64::min),
+            to_m: places.iter().copied().fold(f64::NEG_INFINITY, f64::max),
+            side: if left {
+                naves_core::corridor::Side::Left
+            } else {
+                naves_core::corridor::Side::Right
+            },
+            far_m: offset + naves_core::rail::PLATFORM_HALF_WIDTH_M,
+        });
+    }
+    out.sort_by(
+        |a: &crate::corridor_stage::PlatformLine, b: &crate::corridor_stage::PlatformLine| {
+            a.own
+                .cmp(&b.own)
+                .then(a.from_m.total_cmp(&b.from_m))
+                .then(a.to_m.total_cmp(&b.to_m))
+        },
+    );
+    out
+}
+
+/// The middle of a line by its length, in map metres: the point half way along it.
+fn middle_of_line(line: &[(f64, f64)]) -> Option<(f64, f64)> {
+    let half = naves_core::roadnet::polyline_length(line) / 2.0;
+    if !half.is_finite() || half <= 0.0 {
+        return line.first().copied();
+    }
+    Some(naves_core::rail::point_along(line, half))
+}
+
+/// The railways with every track pulled aside where a platform of a station lacks the room it needs beside it (rulings R43 and
+/// R54). Two stretches of track are no corridor pair (spec 4.1): the rail stage owns the spacing of track, so the room a platform
+/// needs — which is its own, not a road's — is made here, before the corridor step fits the track (plan Task 12).
+///
+/// The room to a **road** is no longer made here: the corridor step moves the lines for it (spec 5.3), which is why only the
+/// platform's needs are given to the pull.
+fn platform_pull_rails(
+    graph: &RoadGraph,
+    rails: &naves_core::roadnet::Rails,
+    (nodes, platforms, features): PointSources<'_>,
+    base: &Heightmap,
+    tracks: &dyn Fn(&naves_core::roadnet::Stretch) -> u8,
+) -> naves_core::roadnet::Rails {
+    let roads = RailRoads::from_graph(graph, rails, base).with_platforms(
+        graph,
+        rails,
+        (nodes, platforms, features),
+    );
+    let mut out = rails.clone();
+    let mut pulled = 0_usize;
+    for stretch in &mut out.stretches {
+        // a trackbed, a bridge and a tunnel carry no track to move, and a platform is never laid beside them
+        if !(stretch.bridge
+            || stretch.tunnel
+            || !naves_core::catalog::Family::RAILS.contains(&stretch.family))
+        {
+            let bed = if tracks(stretch) >= 2 {
+                RAIL_BED_DOUBLE_M
+            } else {
+                RAIL_BED_SINGLE_M
+            };
+            let targets = roads.around.targets_with(
+                &stretch.points,
+                bed / 2.0,
+                naves_core::railclear::RAIL_ROAD_CLEARANCE_M,
+                &|i| {
+                    if i < roads.road_count {
+                        naves_core::railclear::Need::Nothing
+                    } else {
+                        roads.need(stretch, bed, i)
+                    }
+                },
+            );
+            if let Some((line, _)) =
+                naves_core::railclear::platform_pull(&stretch.points, &roads.around, &targets)
+            {
+                // the line of OpenStreetMap stays on record: the pulled line is never taken for it
+                out.osm_lines
+                    .entry(stretch.id.clone())
+                    .or_insert_with(|| stretch.points.clone());
+                stretch.points = naves_core::smooth::simplify_line(&line, PUSHED_SIMPLIFY_M);
+                pulled += 1;
+            }
+        }
+    }
+    if pulled > 0 {
+        tracing::debug!(
+            tracks = pulled,
+            "pulled the track aside for the platforms beside it"
+        );
+    }
+    out
+}
+
+/// The `rail_gap` of a stretch that ends its line off the end of its line: the pieces of its set do not add up to its length. A
+/// stretch in the middle of a line only ends off its OpenStreetMap node (the next stretch starts where it ends), and one that
+/// ends at a cut of the data at the edge of the map runs off the map there (R30): nothing is told for either.
+fn closure_miss(
+    stretch: &str,
+    (ends_line, map_edge_end): (bool, bool),
+    placed: &naves_core::roadplace::RailPlaced,
+) -> Option<Violation> {
+    (!placed.closed && ends_line && !map_edge_end).then(|| Violation {
+        rule: Rule::RailGap,
+        at: (placed.end.x, placed.end.y),
+        message: format!(
+            "railway stretch {} ends {:.2} m from its line: the pieces of the {} do not add up to \
+             its length; the track is kept",
+            stretch,
+            placed.gap_m,
+            if placed.set == naves_core::catalog::Family::RailSmall {
+                "small set"
+            } else {
+                "standard set"
+            }
+        ),
+    })
+}
+
+/// The stretches whose moves away from a road are dropped because the fit of the moved lines broke the track (R53): every stretch
+/// that has a `rail_gap` or `rail_kink` (a left-out stretch, a broken join, a turnout it is not tied to, an end that misses its
+/// line) in the fit of the moved lines `pushed` but not in the fit of the lines of OpenStreetMap `plain`, or whose worst gap or
+/// kink is worse there (by more than [`WORSE_GAP_M`] or [`WORSE_KINK_DEG`]), and the stretches of `stretches` joined to one within
+/// `hops` shared nodes.
+pub(crate) fn broken_by_pushes(
+    plain: &[naves_core::roadplace::RailLine],
+    pushed: &[naves_core::roadplace::RailLine],
+    stretches: &[naves_core::roadnet::Stretch],
+    closure_m: &dyn Fn(Family) -> f64,
+    hops: usize,
+) -> BTreeSet<String> {
+    let before = troubled_joins(plain, closure_m);
+    let mut out: BTreeSet<String> = troubled_joins(pushed, closure_m)
+        .into_iter()
+        .filter(|(id, (gap, kink))| {
+            before.get(id).is_none_or(|(was_gap, was_kink)| {
+                *gap > was_gap + WORSE_GAP_M || *kink > was_kink + WORSE_KINK_DEG
+            })
+        })
+        .map(|(id, _)| id)
+        .filter(|id| stretches.iter().any(|s| &s.id == id))
+        .collect();
+    for _ in 0..hops {
+        let nodes: BTreeSet<i64> = stretches
+            .iter()
+            .filter(|s| out.contains(&s.id))
+            .flat_map(|s| [s.start, s.end])
+            .collect();
+        let grown: BTreeSet<String> = stretches
+            .iter()
+            .filter(|s| out.contains(&s.id) || nodes.contains(&s.start) || nodes.contains(&s.end))
+            .map(|s| s.id.clone())
+            .collect();
+        if grown.len() == out.len() {
+            break;
+        }
+        out = grown;
+    }
+    out
+}
+
+/// How many joins away from a stretch the moves broke the moves are dropped at most, step by step, before the moves of its whole
+/// line are (R53): the move that breaks it may lie further along the line than its neighbours.
+pub(crate) const BROKEN_HOPS_MAX: usize = 4;
+
+/// How far the points of a line pulled aside may lie from the simplified line the fit is given, in metres: the fit follows a
+/// line of few points (as OpenStreetMap draws it), not one with a point every few metres.
+const PUSHED_SIMPLIFY_M: f64 = 0.05;
+
+/// How much wider, in metres, a gap that both fits have must be with the moves to count as broken by them (R53).
+const WORSE_GAP_M: f64 = 0.05;
+
+/// How much more, in degrees, a kink that both fits have must turn with the moves to count as broken by them (R53).
+const WORSE_KINK_DEG: f64 = 1.0;
+
+/// The stretches of `lines` with a `rail_gap` or `rail_kink`, each with the worst gap (metres) and kink (degrees) of its joins: a
+/// left-out stretch, an unclosed bridge or a turnout it is not tied to counts as an endless gap, an end that misses its line as
+/// none.
+fn troubled_joins(
+    lines: &[naves_core::roadplace::RailLine],
+    closure_m: &dyn Fn(Family) -> f64,
+) -> BTreeMap<String, (f64, f64)> {
+    // the findings of the joins carry the place of the join: the start of the stretch that broke it, or its tie
+    let mut at: BTreeMap<(u64, u64), usize> = BTreeMap::new();
+    let key = |p: (f64, f64)| (p.0.to_bits(), p.1.to_bits());
+    for (i, line) in lines.iter().enumerate() {
+        if let Some((p, _)) = line.broken_join {
+            at.insert(key(p), i);
+        }
+        for tie in &line.ties {
+            at.insert(key(tie.at), i);
+        }
+    }
+    let worst = |i: usize| {
+        let Some(line) = lines.get(i) else {
+            return (f64::INFINITY, f64::INFINITY);
+        };
+        let ties = line.ties.iter().map(|t| t.kink_deg.unwrap_or(0.0));
+        let untied = line.ties.iter().any(|t| t.kink_deg.is_none());
+        let joined = line.broken_join.map_or((0.0, 0.0), |(_, gap)| {
+            (
+                gap,
+                naves_core::validate::rail_join_turn_deg(lines, i).unwrap_or(0.0),
+            )
+        });
+        (
+            if untied { f64::INFINITY } else { joined.0 },
+            ties.fold(joined.1, f64::max),
+        )
+    };
+    let mut out: BTreeMap<String, (f64, f64)> = BTreeMap::new();
+    for i in naves_core::validate::rail_join_violations(lines, closure_m)
+        .iter()
+        .filter_map(|v| at.get(&key(v.at)).copied())
+    {
+        if let Some(line) = lines.get(i) {
+            out.insert(line.stretch.clone(), worst(i));
+        }
+    }
+    let _joins_span = tracing::debug_span!("fn.generate.troubled_joins").entered();
+    for line in lines {
+        let miss = match &line.outcome {
+            Err(_) => Some(f64::INFINITY),
+            Ok(placed) if placed.bridge.is_some() && !placed.closed => Some(f64::INFINITY),
+            // an end that misses its line counts when it is new, not by its size: the next stretch starts where this one ends (a
+            // join it breaks is told there), and a moved line is longer than its line, so any move changes the miss at a dead end
+            Ok(placed) => closure_miss(&line.stretch, (line.ends_line, line.map_edge_end), placed)
+                .map(|_| 0.0),
+        };
+        if let Some(miss) = miss {
+            let entry = out.entry(line.stretch.clone()).or_insert((0.0, 0.0));
+            entry.0 = entry.0.max(miss);
+        }
+    }
+    out
+}
+
+/// What a railway keeps its distance from: the vehicle roads as the build placed them (after the clean-up), by stretch id, and the
+/// test for the water a pushed line must not enter.
+struct RailRoads {
+    ids: Vec<String>,
+    around: naves_core::railclear::Surroundings,
+    /// How many of the neighbours of `around` are roads; the platforms follow them, in the order of `platforms`.
+    road_count: usize,
+    platforms: Vec<PlatformRoom>,
+}
+
+/// What the platforms are laid from: the railway points, the platform ways and the features (see [`RailTrack::set_points`]).
+type PointSources<'a> = (
+    &'a [naves_core::railgraph::RailNode],
+    &'a [Vec<(f64, f64)>],
+    &'a [Feature],
+);
+
+/// How much further than the room the platform check asks a track is moved from a platform, in metres: the smoothing of the move
+/// lowers its peak, and the line the fit lays is simplified (within 5 cm) before the fit.
+const PLATFORM_PUSH_MARGIN_M: f64 = 0.25;
+
+/// The name a platform has as a neighbour in the tables of the clearance: `platform of <stretch>`.
+const PLATFORM_OF: &str = "platform of ";
+
+/// A platform as a neighbour of the tracks other than its own (R54): its own stretch, that stretch's end nodes, and the distance
+/// of its middle from the own track.
+struct PlatformRoom {
+    own: String,
+    nodes: [i64; 2],
+    offset: f64,
+}
+
+impl RailRoads {
+    /// No road at all (a build of the rails alone, and the tests).
+    fn none() -> RailRoads {
+        RailRoads {
+            ids: Vec::new(),
+            around: naves_core::railclear::Surroundings::default(),
+            road_count: 0,
+            platforms: Vec::new(),
+        }
+    }
+
+    /// The roads of `graph` that carry vehicles, bridges and tunnels left out (a bridge is no neighbour: the railway passes under or
+    /// over it), and where they cross the railway lines of `rails` (every one, bridges and tunnels too).
+    fn from_graph(graph: &RoadGraph, rails: &naves_core::roadnet::Rails, base: &Heightmap) -> Self {
+        // the vehicle roads at each node, bridges and tunnels too: a node only one of them reaches is a road's end
+        let mut degree: BTreeMap<i64, usize> = BTreeMap::new();
+        for s in graph
+            .stretches
+            .iter()
+            .filter(|s| s.drivable && !s.family.is_rail())
+        {
+            *degree.entry(s.start).or_default() += 1;
+            *degree.entry(s.end).or_default() += 1;
+        }
+        let end = |node: i64| degree.get(&node).copied().unwrap_or(0) <= 1;
+        let roads: Vec<(String, naves_core::railclear::Neighbour)> = graph
+            .stretches
+            .iter()
+            .filter(|s| s.drivable && !s.bridge && !s.tunnel && !s.family.is_rail())
+            .map(|s| {
+                (
+                    s.id.clone(),
+                    naves_core::railclear::Neighbour {
+                        line: s.points.clone(),
+                        half_width: s.family.width_m() / 2.0,
+                        ends: [end(s.start), end(s.end)],
+                    },
+                )
+            })
+            .collect();
+        let lines: Vec<Vec<(f64, f64)>> =
+            rails.stretches.iter().map(|s| s.points.clone()).collect();
+        let (ids, roads): (Vec<_>, Vec<_>) = roads.into_iter().unzip();
+        RailRoads {
+            road_count: ids.len(),
+            platforms: Vec::new(),
+            ids,
+            around: naves_core::railclear::Surroundings::new(
+                roads,
+                &lines,
+                naves_core::railclear::RAIL_ROAD_CLEARANCE_M,
+            )
+            .with_ground(std::sync::Arc::new(base.clone())),
+        }
+    }
+
+    /// These roads with the platforms of the railway points `nodes` and the platform ways `platforms` as neighbours (R54): each
+    /// laid as the build lays it beside the lines of `rails` (in `graph`, the graph of the roads), before any move, its pieces'
+    /// middles its line. The other tracks are moved away from a platform as from a road (see [`place_rails`]).
+    fn with_platforms(
+        mut self,
+        graph: &RoadGraph,
+        rails: &naves_core::roadnet::Rails,
+        (nodes, platforms, features): PointSources<'_>,
+    ) -> Self {
+        let mut layout = RailTrack::default();
+        layout.set_points(&join_rails(graph, rails), nodes, platforms, features);
+        let made = naves_core::rail::point_objects_with(
+            &layout.point_lines,
+            &layout.points,
+            &layout.platforms,
+            &|_, _| Some(0.0),
+            &|_, _| None,
+        );
+        // the pieces of one platform follow each other, its first piece first
+        let mut lines: Vec<(String, Vec<(f64, f64)>)> = Vec::new();
+        for m in made.objects.iter().filter(|m| m.platform_piece) {
+            match lines.last_mut() {
+                Some((own, line)) if !m.platform && *own == m.object.id.feature => {
+                    line.push((m.object.x, m.object.y));
+                }
+                _ => lines.push((m.object.id.feature.clone(), vec![(m.object.x, m.object.y)])),
+            }
+        }
+        let mut extra = Vec::new();
+        for (own, line) in lines {
+            let Some(stretch) = rails.stretches.iter().find(|s| s.id == own) else {
+                continue;
+            };
+            let distances: Vec<f64> = line
+                .iter()
+                .filter_map(|p| naves_core::railclear::distance_to(*p, &stretch.points))
+                .collect();
+            if line.len() < 2 || distances.is_empty() {
+                continue;
+            }
+            #[expect(
+                clippy::cast_precision_loss,
+                reason = "a count of platform pieces, far below 2^52"
+            )]
+            let offset = distances.iter().sum::<f64>() / distances.len() as f64;
+            self.ids.push(format!("{PLATFORM_OF}{own}"));
+            self.platforms.push(PlatformRoom {
+                own,
+                nodes: [stretch.start, stretch.end],
+                offset,
+            });
+            extra.push(naves_core::railclear::Neighbour {
+                line,
+                half_width: naves_core::rail::PLATFORM_HALF_WIDTH_M,
+                // a platform crosses nothing (see `Surroundings::including`)
+                ends: [false, false],
+            });
+        }
+        if !extra.is_empty() {
+            self.around = std::mem::take(&mut self.around).including(extra);
+        }
+        self
+    }
+
+    /// The room the stretch `stretch`, whose bed is `bed` wide, needs from neighbour `index`: a road's; none from its own platform;
+    /// from a platform of a track it shares a node with, the platform's own offset (less 5 cm, as [`RailTrack::refresh_points`]
+    /// asks), else the half bed and the path beside the platform.
+    fn need(
+        &self,
+        stretch: &naves_core::roadnet::Stretch,
+        bed: f64,
+        index: usize,
+    ) -> naves_core::railclear::Need {
+        use naves_core::railclear::Need;
+        let Some(platform) = index
+            .checked_sub(self.road_count)
+            .and_then(|i| self.platforms.get(i))
+        else {
+            return Need::Road;
+        };
+        if platform.own == stretch.id {
+            Need::Nothing
+        } else if platform.nodes.contains(&stretch.start) || platform.nodes.contains(&stretch.end) {
+            Need::Fixed(
+                platform.offset - naves_core::railclear::PLATFORM_JOINED_SLACK_M
+                    + PLATFORM_PUSH_MARGIN_M
+                    - naves_core::rail::PLATFORM_HALF_WIDTH_M,
+            )
+        } else {
+            Need::Fixed(
+                bed / 2.0 + naves_core::railclear::PLATFORM_CLEAR_M + PLATFORM_PUSH_MARGIN_M,
+            )
+        }
+    }
+}
+
+/// Places the track pieces of the railways (rail stage on): every rail stretch of `rails` (the stretches of the final
+/// graph) except a trackbed (an abandoned line is only shaped and painted) and a tunnel (its omission is reported by a
+/// later stage) is fitted with the pieces of its set, line by line ([`place_rail_lines`]: the stretches of one line join
+/// pose to pose), and becomes the objects `rail/<stretch>/<slot>`.
+///
+/// `road_lines` are the lines of the roads a widened curve must not cut across: the roads of the graph the placement
+/// works on, which the corridor step has moved (spec 5.4), and never the lines of OpenStreetMap.
+///
+/// `fit` is the fit the corridor step took of these very lines (plan Task 12): the track is placed from it and not fitted
+/// again. A placement of lines that changed since (a stretch cut into its bridge spans) gets `None` and fits them itself.
+///
+/// A stretch that no set can follow is left out with a `rail_gap` finding; one whose end misses its line by more than the
+/// closure (the sums of the straights do not reach it) keeps its pieces and gets a `rail_gap` finding with the miss. A
+/// stretch is a trackbed, a spur or industrial when any of its ways is. The track is returned as chains for the height solve
+/// ([`RailTrack::chains`]); the objects get their heights from its result ([`RailTrack::levels`]).
+#[expect(
+    clippy::too_many_lines,
+    reason = "one pass over the stretches: pieces, bridges, gaps and findings"
+)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "one input per source and switch: the features, the rails, the catalog, the ground's map size and the roads"
+)]
+fn place_rails(
+    features: &[Feature],
+    industrial: &BTreeSet<i64>,
+    rails: &naves_core::roadnet::Rails,
+    strict_nodes: &BTreeSet<i64>,
+    catalog: &PieceCatalog,
+    map_m: f64,
+    road_lines: &[Vec<(f64, f64)>],
+    roads: &RailRoads,
+    fit: Option<&crate::corridor_stage::RailFit>,
+) -> RailTrack {
+    let _span = tracing::debug_span!("fn.generate.place_rails").entered();
+    let mut track = RailTrack::default();
+    // (trackbed only, spur, tracks) of each way, from the rail features once
+    let mut way_flags: BTreeMap<i64, (bool, bool, u8)> = BTreeMap::new();
+    for f in features {
+        if let FeatureKind::Rail {
+            trackbed_only,
+            service,
+            tracks,
+            ..
+        } = &f.kind
+        {
+            let flags = way_flags.entry(f.way_id).or_insert((false, false, 1));
+            flags.0 |= *trackbed_only;
+            flags.1 |= service.as_deref() == Some("spur");
+            flags.2 = flags.2.max(*tracks);
+        }
+    }
+    // (trackbed only, spur or industrial, tracks) of a stretch: any of its ways
+    let tags = |stretch: &naves_core::roadnet::Stretch| -> (bool, bool, u8) {
+        let (mut trackbed, mut spur, mut tracks) = (false, false, 1);
+        for way in stretch_ways(&stretch.id) {
+            let (t, s, n) = way_flags.get(&way).copied().unwrap_or((false, false, 1));
+            trackbed |= t;
+            spur |= s || industrial.contains(&way);
+            tracks = tracks.max(n);
+        }
+        (trackbed, spur, tracks)
+    };
+    // tight curves are widened outward to the radius of the set's tightest arc before the fit (ruling R18); the widened
+    // line is the line of the stretch from here on: the fit, the bed and the earthwork follow it
+    let mut widened = rails.clone();
+    // the roads a railway keeps its distance from (R39): the roads as placed, their half widths; the roads never move
+    let just_neighbours: Vec<naves_core::railclear::Neighbour> = roads
+        .around
+        .roads()
+        .get(..roads.road_count)
+        .unwrap_or_default()
+        .to_vec();
+    track.neighbours.clone_from(&just_neighbours);
+    // the room each line needs, fixed on the line as it was (R51): the moves and the lines the fit makes of it are measured
+    // against it. A trackbed, a bridge, a tunnel are not moved and not measured
+    let pushable = |stretch: &naves_core::roadnet::Stretch| {
+        !(stretch.bridge
+            || stretch.tunnel
+            || tags(stretch).0
+            || !naves_core::catalog::Family::RAILS.contains(&stretch.family))
+    };
+    // measured on the lines of OpenStreetMap, not on the lines the corridor step fitted and moved: `rails` here are those
+    let mut on_osm = rails.clone();
+    for stretch in &mut on_osm.stretches {
+        if let Some(line) = rails.osm_lines.get(&stretch.id) {
+            stretch.points.clone_from(line);
+        }
+    }
+    let targets: BTreeMap<String, naves_core::railclear::Targets> = on_osm
+        .stretches
+        .iter()
+        .filter(|s| pushable(s))
+        .map(|s| {
+            let bed = if tags(s).2 >= 2 {
+                RAIL_BED_DOUBLE_M
+            } else {
+                RAIL_BED_SINGLE_M
+            };
+            (
+                s.id.clone(),
+                roads.around.targets_with(
+                    &s.points,
+                    bed / 2.0,
+                    naves_core::railclear::RAIL_ROAD_CLEARANCE_M,
+                    &|i| roads.need(s, bed, i),
+                ),
+            )
+        })
+        .collect();
+    track.clearance_before = clearance_table(&on_osm, &roads.around, &roads.ids, &targets);
+    // the fit of the corridor step (plan Task 12): it fitted the track plainly before it moved anything, so the lines of `rails`
+    // are the lines that fit chose and the track is placed from it here. Without it (a placement after bridge spans were cut into
+    // the lines, a project without the corridor step) the track is fitted now
+    let (stretches, mut lines, widening) = fit.map_or_else(
+        || {
+            let _fit_span = tracing::debug_span!("fn.generate.rail_fit_round").entered();
+            place_widened_rails_with(
+                catalog,
+                &rails.stretches,
+                &BTreeMap::new(),
+                &|s| tags(s).1,
+                &|s| tags(s).0,
+                &|s| s.tunnel || tags(s).0,
+                strict_nodes,
+                road_lines,
+                // a single fit: nothing of an earlier fit of the track is here to be widened again
+                &mut WidenCache::new(),
+            )
+        },
+        |fit| (fit.stretches.clone(), fit.lines.clone(), fit.widening),
+    );
+    widened.stretches = stretches;
+    for stretch in &mut widened.stretches {
+        stretch.path = tags(stretch).0;
+    }
+    // the lines the widening moved keep their OpenStreetMap line: a crossing only the moved line makes is none
+    for stretch in &widened.stretches {
+        if let Some(osm) = rails.stretches.iter().find(|s| s.id == stretch.id)
+            && osm.points != stretch.points
+        {
+            // a line placed again (after bridge spans were cut into it) keeps the line it had at first
+            widened
+                .osm_lines
+                .entry(stretch.id.clone())
+                .or_insert_with(|| osm.points.clone());
+        }
+    }
+    track.widened_curves = widening.curves;
+    track.widen_unreached = widening.unreached;
+    track.widen_max_move_m = widening.max_move_m;
+    // the widened lines are the rails from here on, for every later stage (see `RailTrack::rails`)
+    track.rails = widened.clone();
+    track.clearance = clearance_after(&widened, roads, &targets);
+    let rails = &widened;
+    // no piece is placed outside the map: a chain of bridge models that covers its line may reach past the cut at the
+    // map's edge
+    let (edge_found, clipped) = clip_to_map(&mut lines, map_m, &rails.stretches);
+    track.violations.extend(edge_found);
+    track.chains = rail_chains(&lines);
+    track.branch_ties = turnout_ties(&lines);
+    add_beds(&mut track, rails, &tags);
+    track.violations.extend(trackbed_bridge_gaps(rails, &tags));
+    track
+        .violations
+        .extend(rail_tunnel_violations(&rails.stretches));
+    // the joins the fit could not make pose to pose: a gap above the closure of the standard set, a kink by its heading
+    track
+        .violations
+        .extend(rail_join_violations(&lines, &|family| {
+            FitRules::for_family(catalog, family).end_closure_m
+        }));
+    track.violations.extend(rail_switch_violations(&lines));
+    let lengths: BTreeMap<&str, f64> = rails
+        .stretches
+        .iter()
+        .map(|s| (s.id.as_str(), polyline_length_m(&s.points)))
+        .collect();
+    // the dead ends of the railway lines (a node that only one rail stretch reaches): a run of pieces on a road there is left out
+    // whatever its length (R65)
+    let mut rail_degree: BTreeMap<i64, usize> = BTreeMap::new();
+    for s in &rails.stretches {
+        *rail_degree.entry(s.start).or_default() += 1;
+        *rail_degree.entry(s.end).or_default() += 1;
+    }
+    let dead_ends: Vec<(f64, f64)> = rails
+        .stretches
+        .iter()
+        .flat_map(|s| {
+            [(s.start, s.points.first()), (s.end, s.points.last())]
+                .into_iter()
+                .filter(|(node, _)| rail_degree.get(node) == Some(&1))
+                .filter_map(|(_, p)| p.copied())
+        })
+        .collect();
+    // the ends of the rail bridges: a piece next to one is never on a road (R65)
+    let bridge_ends: Vec<(f64, f64)> = rails
+        .stretches
+        .iter()
+        .filter(|s| s.bridge)
+        .flat_map(|s| s.points.first().into_iter().chain(s.points.last()).copied())
+        .collect();
+    let _collect_span = tracing::debug_span!("fn.generate.rail_collect").entered();
+    for line in lines {
+        match line.outcome {
+            Ok(placed) => {
+                // only a stretch that carries pieces counts: not one that was left out or clipped to nothing
+                if !placed.pieces.is_empty() {
+                    track
+                        .sets
+                        .insert(line.stretch.clone(), placed.set == Family::RailSmall);
+                    track.piece_count += placed.pieces.len();
+                    track.track_m += lengths.get(line.stretch.as_str()).copied().unwrap_or(0.0);
+                    if placed.bridge.is_some() {
+                        track.bridge_count += 1;
+                    }
+                }
+                // a bridge that does not cover its line is told whether it ends the line or not (the next track starts at
+                // its end, but the stretch before the gap between them is not on the ground)
+                if clipped.contains(&line.stretch) {
+                    // the edge of the map is told already
+                } else if let Some(choice) = placed.bridge.filter(|_| !placed.closed) {
+                    track.violations.push(Violation {
+                        rule: Rule::RailGap,
+                        at: (placed.end.x, placed.end.y),
+                        message: format!(
+                            "railway bridge {} falls short of its line: {}; the bridge is kept",
+                            line.stretch,
+                            choice.describe()
+                        ),
+                    });
+                } else if let Some(found) =
+                    closure_miss(&line.stretch, (line.ends_line, line.map_edge_end), &placed)
+                {
+                    track.violations.push(found);
+                }
+                // no piece of track on a road's surface outside a level crossing (R63, R65): such a piece is left out and told
+                let on_road = if placed.bridge.is_some() {
+                    Vec::new()
+                } else {
+                    rails
+                        .stretches
+                        .iter()
+                        .find(|s| s.id == line.stretch)
+                        .map_or_else(Vec::new, |s| {
+                            pieces_on_road(&placed.pieces, &s.points, roads, &bridge_ends)
+                        })
+                };
+                // only short runs and runs at a dead end of the line are left out; a longer run is kept (R65)
+                let runs: Vec<OnRoadRun> = on_road_runs(&placed.pieces, &on_road, &dead_ends)
+                    .into_iter()
+                    .map(|run| OnRoadRun {
+                        stretch: line.stretch.clone(),
+                        road_name: roads.ids.get(run.road).cloned().unwrap_or_default(),
+                        ..run
+                    })
+                    .collect();
+                let mut on_road = vec![None; placed.pieces.len()];
+                for run in runs.iter().filter(|r| r.left_out) {
+                    for k in run.first..=run.last {
+                        if let Some(slot) = on_road.get_mut(k) {
+                            *slot = Some(run.road);
+                        }
+                    }
+                }
+                track.on_road_runs.extend(runs);
+                // what the track has is what is made
+                track.piece_count -= on_road
+                    .iter()
+                    .filter(|r| r.is_some())
+                    .count()
+                    .min(track.piece_count);
+                for (k, piece) in placed.pieces.iter().enumerate() {
+                    let Ok(slot) = u32::try_from(k) else {
+                        break;
+                    };
+                    let id = ObjectId {
+                        feature: line.stretch.clone(),
+                        preset: "rail".to_string(),
+                        slot,
+                    };
+                    let turned = (piece.origin.heading - piece.start.heading).cos() < 0.0;
+                    let object = GeneratedObject {
+                        id: id.clone(),
+                        model: piece.model.clone(),
+                        x: piece.origin.x,
+                        y: piece.origin.y,
+                        yaw: piece.origin.heading,
+                        scale: 1.0,
+                    };
+                    if let Some(road) = on_road.get(k).copied().flatten() {
+                        track.on_road.insert((line.stretch.clone(), slot));
+                        track.left_out.insert(
+                            (line.stretch.clone(), slot),
+                            LeftOutPiece {
+                                object,
+                                turned,
+                                road: roads.ids.get(road).cloned().unwrap_or_default(),
+                                samples: vec![
+                                    (piece.start.x, piece.start.y),
+                                    (piece.origin.x, piece.origin.y),
+                                    (piece.end.x, piece.end.y),
+                                ],
+                            },
+                        );
+                        continue;
+                    }
+                    let deck = placed
+                        .bridge
+                        .and(
+                            catalog
+                                .rail(placed.set)
+                                .iter()
+                                .find(|p| p.model == piece.model),
+                        )
+                        .and_then(naves_core::rail::bridge_deck_y);
+                    if let Some(deck) = deck {
+                        track.deck_offsets.insert(id.clone(), deck);
+                    }
+                    // a piece that lies turned round (the far end of a bridge, a curve piece laid the other way up
+                    // the line): its model's front points against the travel
+                    if turned {
+                        track.turned.insert(id);
+                    }
+                    track.objects.push(object);
+                }
+            }
+            Err(left_out) if left_out.bridge => track.violations.push(Violation {
+                rule: Rule::RailBridgeNotBuilt,
+                at: left_out.at,
+                message: format!(
+                    "railway bridge {} is not built: {}",
+                    line.stretch, left_out.reason
+                ),
+            }),
+            Err(left_out) => track.violations.push(Violation {
+                rule: Rule::RailGap,
+                at: left_out.at,
+                message: format!(
+                    "railway stretch {} is left out, no track set follows it: {}",
+                    line.stretch, left_out.reason
+                ),
+            }),
+        }
+    }
+    track
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    clippy::too_many_lines,
+    reason = "one input per source and switch; the steps read in the order the build takes them"
+)]
 fn place_roads(
     read: &Read,
     lots: &[LotArea],
@@ -1124,21 +5856,70 @@ fn place_roads(
     tools: &Tools,
     stages: Stages,
     height_solve: HeightSolve,
+    rail_max_grade: f64,
     progress: &dyn Fn(&str),
 ) -> Result<Roads, BuildError> {
     let features = &read.features;
+    // the fits of this build are kept for the next one, in the user's cache folder
+    let fits = crate::fitcache::store(tools.durable_cache_dir(), stages.cache, &|key| {
+        std::env::var_os(key)
+    });
     let has_roads = features
         .iter()
         .any(|f| matches!(f.kind, FeatureKind::Road { .. }));
     if !has_roads {
+        // a project with railways and no road: there is no road stage to run, the rails are the ones the graph holds;
+        // they are solved alone
+        let (rail_track, profiles, fit_memo) = if stages.rail {
+            let rails = split_rails(&build_graph(features)).1;
+            rails_alone(
+                read,
+                &rails,
+                base,
+                frame,
+                rail_max_grade,
+                tools,
+                fits.as_ref(),
+                progress,
+            )?
+        } else {
+            (None, Profiles::default(), (0, 0, 0))
+        };
+        trim_fits(fits.as_ref());
         // the stage is on: the lots (or their absence) are reported like any other build, never as "off"
-        if stages.lots {
-            return lots_only(lots, features, lakes, base, held, frame, progress);
+        let roads = if stages.lots {
+            lots_only(lots, features, lakes, base, held, frame, progress)?
+        } else {
+            empty_roads()
+        };
+        let mut roads = Roads {
+            profiles,
+            fit_memo,
+            rail_track,
+            ..roads
+        };
+        // the rails are the only thing to shape the terrain to (on the lots' ground, where there are lots)
+        let beds = roads
+            .rail_track
+            .as_ref()
+            .map(|track| track.bed_strips(&track.strips, true))
+            .unwrap_or_default();
+        if !beds.is_empty() {
+            // the lots' ground and the beds are shaped together from the original ground, as the joint solve does
+            let lot_patches = roads
+                .net
+                .lots
+                .as_ref()
+                .map_or_else(Vec::new, |report| area_patches(&report.surfaces));
+            roads.conformed = Some(conform_held(base, &beds, &[], &lot_patches, &[], held)?);
         }
-        return Ok(empty_roads());
+        return Ok(roads);
     }
     progress("Reading the road pieces of the game");
-    let catalog = road_catalog(tools, &tools.cache_dir)?;
+    let catalog = {
+        let _span = tracing::debug_span!("stage.road_catalog").entered();
+        catalog_with_fits(road_catalog(tools, &tools.cache_dir)?, fits.as_ref())
+    };
     progress("Placing the roads");
     // a dip over a ditch or a drain is reported rather than filled, so the dips read the wider set of water lines
     // while road planning keeps the streams, rivers and canals
@@ -1147,20 +5928,31 @@ fn place_roads(
         .iter()
         .map(|line| line.points.clone())
         .collect();
-    let plan = plan_roads_from(
-        features,
-        &catalog,
-        base,
-        &read.water,
-        &bridge_water,
-        &read.bridge_water,
-        lakes,
-        frame,
-        stages,
-        lots,
-        netclean::Switches::DEFAULT,
-        progress,
-    )?;
+    let areas = water_areas(lakes, frame);
+    let plan = {
+        let _span = tracing::debug_span!("stage.place_roads").entered();
+        plan_roads_from(
+            features,
+            &catalog,
+            base,
+            &read.water,
+            &bridge_water,
+            &read.bridge_water,
+            lakes,
+            frame,
+            stages,
+            lots,
+            stages.rail.then_some(RailOptions {
+                industrial: &read.rail_industrial,
+                max_grade: rail_max_grade,
+                nodes: &read.rail_nodes,
+                platforms: &read.rail_platforms,
+                areas: &areas,
+            }),
+            netclean::Switches::DEFAULT,
+            progress,
+        )?
+    };
     progress("Shaping the terrain to the roads");
     let Placed {
         net,
@@ -1168,6 +5960,8 @@ fn place_roads(
         profiles,
         ..
     } = plan.placed;
+    let banks = plan.banks;
+    let mut rail_track = plan.rail_track;
     let patches = level_patches(&junctions, f64::from(base.cell_m));
     // the lots' smooth ground is a polygon patch beside the discs of the junctions
     let lot_patches = net
@@ -1177,41 +5971,135 @@ fn place_roads(
     // the ground under every placed deck is shaped for it, from the deck as placed
     let spans = bridge_spans(&net, &profiles.strips, &catalog, &plan.graph);
     let (conformed, profiles, grid_findings) = match height_solve {
-        HeightSolve::Joints => (
-            conform_held(
+        HeightSolve::Joints => {
+            let _span = tracing::debug_span!("stage.conform").entered();
+            (
+                conform_held(
+                    base,
+                    &{
+                        // the roads' strips, then the rails' beds (which rank above every road); the bridges refer to the
+                        // roads' strips by index, so the beds come last
+                        let mut strips = earthwork_strips(&profiles.strips, &net, &plan.graph);
+                        if let Some(track) = rail_track.as_ref() {
+                            strips.extend(track.bed_strips(&track.strips, true));
+                            // and the ground between a bed and a road beside it: one slope from the one to the other
+                            strips.extend(track.earthwork_between(&profiles.strips));
+                        }
+                        strips
+                    },
+                    &patches,
+                    &lot_patches,
+                    &spans,
+                    held,
+                )?,
+                profiles,
+                Vec::new(),
+            )
+        }
+        HeightSolve::Grid => {
+            let _span = tracing::debug_span!("stage.conform").entered();
+            // the rails are solved in the same program as the roads
+            // the solve is given the rails' whole strips (grade and grade-change rows run along the line, over a change of
+            // width) and chains whose pieces carry their bed width (double track 10.5 m), which the footprint, the
+            // bank and the across rows read per segment
+            let sized = rail_track.as_ref().map(RailTrack::sized_chains);
+            // with rails the bridges over a rail keep their clearance in the solve too
+            let grid_graph = if rail_track.is_some() {
+                join_rails(&plan.graph, &plan.rails)
+            } else {
+                plan.graph.clone()
+            };
+            let grid_ties = rail_track.as_ref().map(RailTrack::grid_ties);
+            let rails = rail_track
+                .as_ref()
+                .zip(sized.as_deref())
+                .zip(grid_ties.as_deref())
+                .map(|((track, chains), ties)| {
+                    (chains, track.strips.as_slice(), rail_max_grade, ties)
+                });
+            let (conformed, profiles, findings, rail_strips, size) = solved_grid(
                 base,
-                &earthwork_strips(&profiles.strips, &net, &plan.graph),
-                &patches,
+                &net,
+                &grid_graph,
+                &profiles,
+                &junctions,
                 &lot_patches,
                 &spans,
+                &catalog,
                 held,
-            )?,
-            profiles,
-            Vec::new(),
-        ),
-        HeightSolve::Grid => solved_grid(
-            base,
-            &net,
-            &plan.graph,
-            &profiles,
-            &junctions,
-            &lot_patches,
-            &spans,
-            &catalog,
-            held,
-        )?,
+                rails,
+                &banks,
+            )?;
+            progress(&format!(
+                "Grid height solve: {} after {} iterations, {} unknowns, {:.1} s",
+                if size.almost_solved {
+                    "AlmostSolved"
+                } else {
+                    "Solved"
+                },
+                size.iterations,
+                size.unknowns,
+                size.seconds
+            ));
+            let (mut conformed, mut profiles) = (conformed, profiles);
+            if let Some(track) = rail_track.as_mut() {
+                track.solved(rail_strips);
+                let told: Vec<(f64, f64)> = findings
+                    .iter()
+                    .filter(|f| f.rule == Rule::RailGrade)
+                    .map(|f| f.at)
+                    .collect();
+                track.check_grades(rail_max_grade, &told);
+                // the road rises to the top of each crossing block, and the ground around the crossings is shaped to it again
+                let (humped, ground) = track.crossing_humps(&net, &profiles.strips);
+                if !ground.is_empty() {
+                    conformed.heightmap =
+                        conform_held(&conformed.heightmap, &ground, &[], &[], &[], held)?.heightmap;
+                }
+                // and the ground between a bed and a road beside it is one slope from the one to the other; nothing else is
+                // shaped again (the solve's road keeps its cross fall)
+                let between = track.earthwork_between(&humped);
+                if !between.is_empty() {
+                    let only =
+                        naves_core::conform::held_but_under(&conformed.heightmap, &between, held);
+                    conformed.heightmap =
+                        conform_held(&conformed.heightmap, &between, &[], &[], &[], &only)?
+                            .heightmap;
+                }
+                // (the ties were read again on the grid's heights there, so the findings and the blocks follow them)
+                profiles.strips = humped;
+            }
+            (conformed, profiles, findings)
+        }
     };
+    let fit_memo = catalog.fits().counts();
+    trim_fits(fits.as_ref());
     Ok(Roads {
+        rail_track,
         net,
         graph: plan.graph,
         profiles,
         junctions,
         conformed: Some(conformed),
         catalog: Some(catalog),
+        fit_memo,
         dips: plan.dips,
         grid_findings,
+        corridor: plan.corridor,
     })
 }
+
+/// The rails of a grid solve: their chains of pieces, the strips of the joint solve and the steepest grade.
+type RailsSolved<'a> = (&'a [Vec<PlacedRoad>], &'a [RoadStrip], f64, &'a [LevelTie]);
+
+/// What [`solved_grid`] returns: the conformed ground, the profiles, the findings, the rails' strips and the size of the solve.
+type GridSolved = (
+    Conformed,
+    Profiles,
+    Vec<Violation>,
+    Vec<RoadStrip>,
+    naves_core::gridsolve::SolveSize,
+);
 
 /// The terrain shaped to the roads by the grid height solve (`[roads] height_solve = "grid"`): the lots' ground
 /// shaped first, then the heights of the terrain vertices around the roads solved as one problem, so that the result
@@ -1239,8 +6127,33 @@ fn solved_grid(
     spans: &[BridgeSpan],
     catalog: &PieceCatalog,
     held: &[bool],
-) -> Result<(Conformed, Profiles, Vec<Violation>), BuildError> {
+    rails: Option<RailsSolved<'_>>,
+    banks: &[naves_core::corridor::BankTie],
+) -> Result<GridSolved, BuildError> {
+    let _span = tracing::debug_span!("stage.grid_solve").entered();
     let lot_shaped = conform_held(base, &[], &[], lot_patches, &[], held)?;
+    // the rails' track after the roads' pieces, and their strips after the roads' strips: one solve
+    let roads = net.roads.len();
+    // the branches of the turnouts are tied to their turnouts' height, as the joint solve ties them
+    let ties: &[LevelTie] = rails.map_or(&[], |(_, _, _, ties)| ties);
+    let (joint, strips): (std::borrow::Cow<'_, PlacedNetwork>, Vec<RoadStrip>) = match rails {
+        Some((chains, rail_strips, max_grade, _)) if !rail_strips.is_empty() => {
+            let strips = profiles
+                .strips
+                .iter()
+                .cloned()
+                .chain(rail_strips.iter().map(|strip| RoadStrip {
+                    slots: strip.slots.iter().map(|slot| slot + roads).collect(),
+                    ..strip.clone()
+                }))
+                .collect();
+            (
+                std::borrow::Cow::Owned(joint_network(net, chains, max_grade)),
+                strips,
+            )
+        }
+        _ => (std::borrow::Cow::Borrowed(net), profiles.strips.clone()),
+    };
     let crossings: Vec<GridCrossing> = over_crossings(graph)
         .iter()
         .filter_map(|c| {
@@ -1258,18 +6171,29 @@ fn solved_grid(
                 stretch: upper.id.clone(),
                 at: c.at,
                 thickness,
+                wanted: naves_core::profile::clearance_wanted(upper, lower),
+                rail: naves_core::profile::involves_rail(upper, lower),
             })
         })
         .collect();
+    // a railway's height is never pulled toward a road: a tie of a rail and a road becomes the road's height against
+    // the rail's, which the joint solve solved without the road (the strips of the rails are the ones it gave)
+    let banks = naves_core::corridor::road_sided(
+        banks,
+        &|id| naves_core::profile::is_rail_stretch(&joint, id),
+        &|id, at| naves_core::profile::stretch_height_at(&joint, &strips, id, at),
+    );
     // Náves has no water surfaces yet, so the solve is given none: a road in water is found by the checks
     let solved = solve_grid(&GridInput {
         base: &lot_shaped.heightmap,
-        net,
-        strips: &profiles.strips,
+        net: &joint,
+        strips: &strips,
         held,
         junctions,
         spans,
         crossings: &crossings,
+        ties,
+        banks: &banks,
         water_level: &|_, _| None,
     })?;
     let mut max_cut = 0.0_f32;
@@ -1280,7 +6204,8 @@ fn solved_grid(
     }
     // the decks the solve chose, as the roads now carry them: the build's bridge checks measure the solved terrain
     // against them, the same way they measure the shaped terrain of the per-joint solve
-    let solved_spans = bridge_spans(net, &solved.profiles.strips, catalog, graph);
+    let (solved_profiles, solved_rails) = split_rail_strips(solved.profiles, roads);
+    let solved_spans = bridge_spans(net, &solved_profiles.strips, catalog, graph);
     let buried = buried_in_decks(&solved_spans, &solved.heightmap)?;
     let floating = floating_posts(&solved_spans, &solved.heightmap);
     let conformed = Conformed {
@@ -1296,9 +6221,70 @@ fn solved_grid(
     };
     Ok((
         conformed,
-        solved.profiles,
+        solved_profiles,
         grid_violations(&solved.findings),
+        solved_rails,
+        solved.size,
     ))
+}
+
+/// Result of [`rails_alone`]: placed track, profiles, and `(asked, made)` fit memo counts.
+type RailsAlone = (Option<RailTrack>, Profiles, (u64, u64, u64));
+
+/// The railways of a project that has no road: their track placed and its heights solved alone (there is no road to
+/// solve it with). The profiles carry the findings of the solve (their `excesses`), for the build's checks. `None` and
+/// no findings where the project has no rail to place.
+///
+/// # Errors
+/// [`BuildError`] when the pieces of the game cannot be read or the heights cannot be solved.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "one input per source, and the fits kept between builds"
+)]
+fn rails_alone(
+    read: &Read,
+    rails: &naves_core::roadnet::Rails,
+    base: &Heightmap,
+    frame: &MapGeo,
+    max_grade: f64,
+    tools: &Tools,
+    fits: Option<&Arc<FitCache>>,
+    progress: &dyn Fn(&str),
+) -> Result<RailsAlone, BuildError> {
+    if !read
+        .features
+        .iter()
+        .any(|f| matches!(f.kind, FeatureKind::Rail { .. }))
+    {
+        return Ok((None, Profiles::default(), (0, 0, 0)));
+    }
+    progress("Reading the road pieces of the game");
+    let catalog = catalog_with_fits(road_catalog(tools, &tools.cache_dir)?, fits);
+    let mut track = place_rails(
+        &read.features,
+        &read.rail_industrial,
+        rails,
+        &strict_nodes(rails, &read.rail_nodes),
+        &catalog,
+        frame.map_size_m(),
+        &[],
+        &RailRoads::none(),
+        None,
+    );
+    let rails = &track.rails.clone();
+    let joint = joint_network(&PlacedNetwork::default(), &track.chains, max_grade);
+    let (profiles, _) = solve_clearing(
+        &joint,
+        base,
+        &Junctions::default(),
+        &[],
+        &join_rails(&RoadGraph::default(), rails),
+        &|_| None,
+    )?;
+    let (profiles, strips) = split_rail_strips(profiles, 0);
+    track.solved(strips);
+    track.check_grades(max_grade, &[]);
+    Ok((Some(track), profiles, catalog.fits().counts()))
 }
 
 /// The roads of a project that has none: nothing placed, nothing shaped.
@@ -1310,8 +6296,11 @@ fn empty_roads() -> Roads {
         junctions: Junctions::default(),
         conformed: None,
         catalog: None,
+        fit_memo: (0, 0, 0),
         dips: Vec::new(),
         grid_findings: Vec::new(),
+        rail_track: None,
+        corridor: None,
     }
 }
 
@@ -1709,6 +6698,13 @@ fn default_earthwork(model: &str, catalog: Option<&PieceCatalog>) -> Earthwork {
     }
 }
 
+/// The pitch of an object on the profile of grade `grade`. A model that lies turned round (the far end of a bridge: its
+/// front points against the travel) leans the other way for the same grade.
+fn deck_pitch(grade: f64, turned: bool) -> f64 {
+    let pitch = pitch_of_grade(grade);
+    if turned { -pitch } else { pitch }
+}
+
 /// The rectangle of half `half_length` along `heading` (radians clockwise from north) and half `half_width` across it,
 /// around `origin`, in map metres, as `(lat, lon)`; `None` if a corner cannot be projected.
 fn turned_rectangle(
@@ -1925,6 +6921,7 @@ fn object_heights(
     objects: &[PlacedObject],
     heightmap: &Heightmap,
     decks: &BTreeMap<ObjectId, f64>,
+    rails: &BTreeMap<ObjectId, RailLevel>,
     catalog: Option<&PieceCatalog>,
     generated: &[GeneratedObject],
 ) -> Vec<f32> {
@@ -1956,7 +6953,12 @@ fn object_heights(
                     narrow(bridge_object_height(*level, model, object.scale))
                 }
                 (Some(level), None) if panel => narrow(panel_object_height(*level, object.scale)),
-                _ => ground,
+                // a piece of track stands at the height of the rail's profile
+                _ => object
+                    .id
+                    .as_ref()
+                    .and_then(|id| rails.get(id))
+                    .map_or(ground, |rail| narrow(rail.height)),
             }
         })
         .collect()
@@ -2008,6 +7010,7 @@ pub fn paint_lots(
     areas: &[LotArea],
     decided: &[(String, SurfaceClass)],
 ) {
+    let _span = tracing::debug_span!("fn.generate.paint_lots").entered();
     let mut lots: Vec<(&LotArea, SurfaceClass)> = areas
         .iter()
         .filter_map(|area| {
@@ -2061,8 +7064,12 @@ fn path_in_lot(points: &[(f64, f64)], lots: &[LotArea]) -> bool {
 /// lots and one that runs between two lots with a gap, is painted as before. `lots` are the lots that are painted (those
 /// with a decision): pass no lot that is excluded. Paint the lots first.
 pub fn paint_paths_with(surfaces: &mut SurfaceGrid, features: &[Feature], lots: &[LotArea]) {
+    let _span = tracing::debug_span!("fn.generate.paint_paths").entered();
     for feature in features {
-        if let FeatureKind::Path { width_m, street } = feature.kind {
+        if let FeatureKind::Path {
+            width_m, street, ..
+        } = feature.kind
+        {
             if street && path_in_lot(&feature.points, lots) {
                 continue;
             }
@@ -2083,6 +7090,7 @@ pub fn paint_roads(
     net: &PlacedNetwork,
     catalog: Option<&PieceCatalog>,
 ) {
+    let _span = tracing::debug_span!("fn.generate.paint_roads").entered();
     let placed: BTreeSet<&str> = net.roads.iter().map(|r| r.slot.stretch.as_str()).collect();
     for road in &net.roads {
         if road.kind == PlacedKind::Bridge {
@@ -2107,6 +7115,134 @@ pub fn paint_roads(
             SurfaceClass::Soil,
         );
     }
+}
+
+/// Paints the beds of the railways on the ground (before the lots, paths and road beds, which are painted over it): every bed that is not under a bridge is painted along its line with
+/// its width and 2 m more, as [`SurfaceClass::Soil`]: the surface of the bed is gravel (design 5.2),
+/// and the ground has no gravel layer yet. The path of an abandoned line (its gravel path) lies on it, painted the same. The cells it paints are hard (edge width 0), like a road bed.
+pub fn paint_rails(surfaces: &mut SurfaceGrid, beds: &[RailBed]) {
+    let _span = tracing::debug_span!("fn.generate.paint_rails").entered();
+    for bed in beds.iter().filter(|bed| bed.shaped) {
+        surfaces.stroke_hard(
+            &bed.points,
+            bed.width_m + ROAD_BED_MARGIN_M,
+            SurfaceClass::Soil,
+        );
+    }
+}
+
+/// What [`rail_bed_violations`] reads: the rails' beds and the stretch of each of their pieces, the placed roads and
+/// their strips, the ground before the shaping and the terrain after it.
+struct RailCheck<'a> {
+    beds: &'a [RoadStrip],
+    ids: &'a [String],
+    net: &'a PlacedNetwork,
+    road_strips: &'a [RoadStrip],
+    base: &'a Heightmap,
+    shaped: &'a Heightmap,
+}
+
+/// How far the shaped ground may be from what the rail's claim or the road's profile says, in metres.
+const ATTRIBUTION_TOL_M: f64 = 0.3;
+
+/// The findings about the earthwork of the railways: `rail_earthwork_large` for each run of a stretch whose cut or fill
+/// at the bed exceeds [`naves_core::rail::RAIL_EARTHWORK_REPORT_M`], and `road_rail_conflict` for each road finding in
+/// `found` ([`Rule::RoadNotDrivable`], [`Rule::RoadMissesTerrain`], [`Rule::RoadConflict`]) that the rail caused:
+///
+/// - a rail's bed or slopes claim the place ([`claim_at`]);
+/// - a placed road lies there, within its own reach (its bed, shoulder ring and a cell), so that the finding is about a
+///   road and not about two rails or ground held by hand;
+/// - the shaped terrain there is the rail's: between the original ground and the rail's height, and not at the height
+///   of the road's own profile, and moved from the original ground. A road that fails with the terrain at its own profile fails for its own reasons (its
+///   grade, its cross fall) and is left alone.
+///
+/// The conflict comes in addition to the road's own finding (the count of road findings stays what it was), once for each
+/// pair of stretches and 50 m square. A conflict that conform found between two rails, or between a rail and ground
+/// held by hand, has no road near it: it stays the plain `road_conflict` finding it was.
+fn rail_bed_violations(check: &RailCheck<'_>, found: &[Violation]) -> Vec<Violation> {
+    let mut out = Vec::new();
+    for large in large_earthwork(check.beds, check.ids, check.base) {
+        out.push(Violation {
+            rule: Rule::RailEarthworkLarge,
+            at: large.at,
+            message: format!(
+                "railway stretch {} needs a {} of {:.1} m at its bed, more than {:.0} m; the track keeps its limits and \
+                 the ground is shaped to it",
+                large.stretch,
+                if large.fill { "fill" } else { "cut" },
+                large.depth_m,
+                naves_core::rail::RAIL_EARTHWORK_REPORT_M
+            ),
+        });
+    }
+    let cell = f64::from(check.base.cell_m);
+    let mut seen: BTreeSet<(String, String, i64, i64)> = BTreeSet::new();
+    for v in found.iter().filter(|v| {
+        matches!(
+            v.rule,
+            Rule::RoadNotDrivable | Rule::RoadMissesTerrain | Rule::RoadConflict
+        )
+    }) {
+        let Some(claim) = claim_at(check.beds, check.base, v.at) else {
+            continue;
+        };
+        let (Some(road), Some(road_height)) = (
+            nearest_road(check.net, cell, v.at),
+            profile_height_at(check.road_strips, cell, v.at),
+        ) else {
+            continue;
+        };
+        let ground = f64::from(check.base.sample(v.at.0, v.at.1).height);
+        let shaped = f64::from(check.shaped.sample(v.at.0, v.at.1).height);
+        let rails = (shaped - ground).abs() > ATTRIBUTION_TOL_M
+            && shaped >= ground.min(claim.height) - ATTRIBUTION_TOL_M
+            && shaped <= ground.max(claim.height) + ATTRIBUTION_TOL_M
+            && (shaped - road_height).abs() > ATTRIBUTION_TOL_M;
+        let rail = check
+            .beds
+            .get(claim.strip)
+            .and_then(|strip| strip.slots.get(claim.segment))
+            .and_then(|slot| check.ids.get(*slot));
+        let Some(rail) = rail.filter(|_| rails) else {
+            continue;
+        };
+        // a floor of the 50 m square the place lies in
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "map coordinates are far below i64"
+        )]
+        let square = (
+            (v.at.0 / 50.0).floor() as i64,
+            (v.at.1 / 50.0).floor() as i64,
+        );
+        if seen.insert((road.clone(), rail.clone(), square.0, square.1)) {
+            out.push(Violation {
+                rule: Rule::RoadRailConflict,
+                at: v.at,
+                message: format!(
+                    "road stretch {road} cannot be kept where the bed or slopes of railway stretch {rail} hold the \
+                     ground (the railway keeps its profile): {}",
+                    v.message
+                ),
+            });
+        }
+    }
+    out
+}
+
+/// The stretch of the placed road nearest to `at` (by the straight from the start to the end of each piece) among
+/// those whose bed, shoulder ring and one cell reach it; `None` where no road does.
+fn nearest_road(net: &PlacedNetwork, cell: f64, at: (f64, f64)) -> Option<String> {
+    net.roads
+        .iter()
+        .map(|road| {
+            let line = [(road.start.x, road.start.y), (road.end.x, road.end.y)];
+            let reach = naves_core::conform::core_reach_m(road.width / 2.0, cell) + cell;
+            (polyline_distance(&line, at), reach, &road.slot.stretch)
+        })
+        .filter(|(d, reach, _)| d.is_finite() && d <= reach)
+        .min_by(|a, b| a.0.total_cmp(&b.0))
+        .map(|(_, _, stretch)| stretch.clone())
 }
 
 fn polyline_distance(points: &[(f64, f64)], at: (f64, f64)) -> f64 {
@@ -2197,6 +7333,7 @@ fn decide_ground(
     progress: &dyn Fn(&str),
 ) -> Result<(SurfaceGrid, Vec<String>), BuildError> {
     progress("Deciding the ground");
+    let _span = tracing::debug_span!("stage.decide_ground").entered();
     let decided = build_surfaces(project, heightmap, &sources.as_sources())?;
     let mut warnings = Vec::new();
     if sources.land_cover.is_some() && decided.uncovered_share > UNCOVERED_WARN_SHARE {
@@ -2252,11 +7389,25 @@ pub fn generate_with(
 ///
 /// # Errors
 /// As [`generate`].
+pub fn generate_from(
+    project_dir: &Path,
+    project: &Project,
+    tools: &Tools,
+    stages: Stages,
+    source: Option<Source>,
+    progress: &dyn Fn(&str),
+) -> Result<Generated, BuildError> {
+    let thread_count = crate::threads::threads(stages.threads, &|key| std::env::var_os(key))?;
+    crate::threads::in_pool_with_progress(thread_count, progress, |report| {
+        generate_in_pool(project_dir, project, tools, stages, source, report)
+    })?
+}
+
 #[expect(
     clippy::too_many_lines,
     reason = "the pipeline is one list of steps, in the order they run, and each is a few lines"
 )]
-pub fn generate_from(
+pub(crate) fn generate_in_pool(
     project_dir: &Path,
     project: &Project,
     tools: &Tools,
@@ -2268,16 +7419,23 @@ pub fn generate_from(
         return Err(BuildError::NoDem);
     }
     progress("Reading the elevation data");
-    let dem_files: Vec<PathBuf> = project
-        .sources
-        .dem
-        .iter()
-        .map(|p| project_dir.join(p))
-        .collect();
-    let dem = Dem::open(&dem_files)?;
+    let dem = {
+        let _span = tracing::debug_span!("stage.dem_open").entered();
+        let dem_files: Vec<PathBuf> = project
+            .sources
+            .dem
+            .iter()
+            .map(|p| project_dir.join(p))
+            .collect();
+        Dem::open(&dem_files)?
+    };
     progress("Sampling the heightmap");
-    let dem_map = build_heightmap(project, &dem)?;
+    let dem_map = {
+        let _span = tracing::debug_span!("stage.heightmap").entered();
+        build_heightmap(project, &dem)?
+    };
     // the project's OSM copy is loaded once for the surfaces, the place names and the roads
+    let osm_span = tracing::debug_span!("stage.osm_read").entered();
     if !project.sources.osm.is_empty() {
         progress("Reading the OpenStreetMap data");
     }
@@ -2292,6 +7450,7 @@ pub fn generate_from(
         project,
         project_dir,
         &frame,
+        stages.rail,
         source,
         osm_data.as_deref(),
         progress,
@@ -2328,6 +7487,7 @@ pub fn generate_from(
     } else {
         (Vec::new(), 0)
     };
+    drop(osm_span);
     // rings the reader of the extract could not close or that have no three corners, beside those `lot::areas`
     // skips for a point that cannot be projected
     let skipped_lot_rings = if stages.lots {
@@ -2360,6 +7520,7 @@ pub fn generate_from(
         tools,
         stages,
         project.roads.height_solve,
+        project.rail.max_grade,
         progress,
     )?;
     let mut heightmap = roads
@@ -2377,6 +7538,13 @@ pub fn generate_from(
         &way_exists,
     );
     terrain.merge(finish);
+    // the railways' track pieces were placed and solved with the roads (rail stage on)
+    let had_rails = roads.rail_track.is_some();
+    let mut corridor = roads.corridor.take();
+    let mut rail_track = roads.rail_track.take().unwrap_or_default();
+    // the rails' beds as the terrain was shaped to them, and the stretch of each piece, for the checks below
+    let rail_beds = rail_track.bed_strips(&rail_track.strips, true);
+    let rail_ids = rail_track.piece_stretches();
     let features = read.features;
     let (edits, edits_outside) = (read.edits, read.outside);
     let ground_edits = read.ground;
@@ -2408,7 +7576,38 @@ pub fn generate_from(
         &project.scale,
         &way_exists,
     );
+    // no rail object stands outside the map; what is left out is a `rail_gap` finding
+    let edge_found = drop_outside_the_map(&mut rail_track.objects, project.map_size_m());
+    rail_track.violations.extend(edge_found);
+    // the rail on ground that lies in water: the track of a stretch on the ground and its trackbed
+    let rail_water = water_test(
+        sources
+            .osm
+            .as_ref()
+            .map_or(&[][..], |o| o.polygons.as_slice()),
+        &frame,
+    );
+    let on_ground: Vec<(&str, &[(f64, f64)])> = rail_track
+        .beds
+        .iter()
+        .filter(|b| b.shaped)
+        .map(|b| (b.stretch.as_str(), b.points.as_slice()))
+        .collect();
+    // a trackbed that was interrupted in water has been reported there; the rest of it that is still in water (a bit
+    // of a metre where a cut cannot reach a line's end) is the same site
+    let found = rail_in_water_violations(&on_ground, &rail_water);
+    let found = water_findings_not_reported(&rail_track.violations, found);
+    rail_track.violations.extend(found);
+    let mut rail = had_rails.then(|| rail_track.report(&rail_beds, &base));
+    if let Some(report) = rail.as_mut() {
+        report.on_road = on_road_sites(
+            &rail_track.on_road_runs,
+            corridor.as_ref(),
+            &rail_track.clearance,
+        );
+    }
     let mut generated = road_objects(&roads.net);
+    generated.extend(std::mem::take(&mut rail_track.objects));
     let placed_edits = apply_object_edits(
         &mut generated,
         resolved,
@@ -2424,9 +7623,28 @@ pub fn generate_from(
         &objects,
         &heightmap,
         &decks,
+        &rail_track.levels,
         roads.catalog.as_ref(),
         &generated,
     );
+    // a rail bridge stands with its rail top where the track's rail heads are, `RAIL_HEAD_ABOVE_PROFILE_M` above the profile: its
+    // origin is the deck's height below that
+    for (object, height) in objects.iter().zip(heights.iter_mut()) {
+        if let Some(deck) = object
+            .id
+            .as_ref()
+            .and_then(|id| rail_track.deck_offsets.get(id))
+        {
+            *height -= narrow(*deck - naves_core::rail::RAIL_HEAD_ABOVE_PROFILE_M);
+        } else if let Some(id) = object
+            .id
+            .as_ref()
+            .filter(|id| rail_track.levels.contains_key(*id))
+        {
+            // the track and what stands on it sink into the bed (ruling R38)
+            *height -= narrow(rail_track.sink_of(id));
+        }
+    }
     // the placed models come after the generated objects, the replaced bridges after them
     objects.extend(placed_edits.objects);
     heights.extend(placed_edits.heights);
@@ -2437,6 +7655,21 @@ pub fn generate_from(
         objects.push(pipe.object);
         heights.push(narrow(pipe.height));
     }
+    // track that is pitched (see `PITCH_PIECES`) is tilted by the grade of its profile
+    let pitches: Vec<f64> = objects
+        .iter()
+        .map(|object| {
+            object
+                .id
+                .as_ref()
+                .and_then(|id| rail_track.levels.get(id).map(|level| (id, level)))
+                // a bridge is a rigid model: always tilted with its profile
+                .filter(|(id, _)| PITCH_PIECES || rail_track.deck_offsets.contains_key(*id))
+                .map_or(0.0, |(id, level)| {
+                    deck_pitch(level.grade, rail_track.turned.contains(id))
+                })
+        })
+        .collect();
 
     let (mut surfaces, mut warnings) = decide_ground(project, &sources, &heightmap, progress)?;
     if !unprojected.is_empty() {
@@ -2455,102 +7688,178 @@ pub fn generate_from(
     }
     // the decided ground, then the lots (largest first), then the paths (a street that lies in painted lots is not
     // painted), then the road beds. The classes are the ones `paint_lots` is given: exactly the lots with a decision.
-    let classes = roads.net.lots.as_ref().map_or_else(Vec::new, lot_classes);
-    paint_lots(&mut surfaces, &lots, &classes);
-    let painted: Vec<LotArea> = lots
-        .iter()
-        .filter(|area| classes.iter().any(|(id, _)| *id == area.id))
-        .cloned()
-        .collect();
-    paint_paths_with(&mut surfaces, &features, &painted);
-    // the user's ground edits, after the lots and the paths (which do not win over what the user decided) and
-    // before the road beds (which the placement decided and which are what the pieces stand on)
-    let ground = apply_ground_edits(
-        &mut surfaces,
-        &ground_edits,
-        &frame,
-        &project.scale,
-        project.ground.edge_m,
-    );
-    if !ground.off_map.is_empty() {
-        warnings.push(format!(
-            "{} ground edit(s) in edits/ground.toml cover no cell of this map; they are kept in the file and \
-             apply again when the map covers them",
-            ground.off_map.len()
-        ));
-    }
-    if !ground.unprojected.is_empty() {
-        warnings.push(format!(
-            "{} ground edit(s) in edits/ground.toml cannot be placed: a position cannot be projected; they are \
-             kept in the file and are not applied",
-            ground.unprojected.len()
-        ));
-    }
-    paint_roads(
-        &mut surfaces,
-        &roads.graph,
-        &roads.net,
-        roads.catalog.as_ref(),
-    );
+    let ground = {
+        let _span = tracing::debug_span!("stage.paint_surfaces").entered();
+        let classes = roads.net.lots.as_ref().map_or_else(Vec::new, lot_classes);
+        // the railways' beds first: a lot's own surface (a car park a line crosses) and the road beds are painted over
+        // them, so a lot wins over a road and a road over a bed
+        paint_rails(&mut surfaces, &rail_track.beds);
+        paint_lots(&mut surfaces, &lots, &classes);
+        let painted: Vec<LotArea> = lots
+            .iter()
+            .filter(|area| classes.iter().any(|(id, _)| *id == area.id))
+            .cloned()
+            .collect();
+        paint_paths_with(&mut surfaces, &features, &painted);
+        // the user's ground edits, after the lots and the paths (which do not win over what the user decided) and
+        // before the road beds (which the placement decided and which are what the pieces stand on)
+        let ground = apply_ground_edits(
+            &mut surfaces,
+            &ground_edits,
+            &frame,
+            &project.scale,
+            project.ground.edge_m,
+        );
+        if !ground.off_map.is_empty() {
+            warnings.push(format!(
+                "{} ground edit(s) in edits/ground.toml cover no cell of this map; they are kept in the file and \
+                 apply again when the map covers them",
+                ground.off_map.len()
+            ));
+        }
+        if !ground.unprojected.is_empty() {
+            warnings.push(format!(
+                "{} ground edit(s) in edits/ground.toml cannot be placed: a position cannot be projected; they are \
+                 kept in the file and are not applied",
+                ground.unprojected.len()
+            ));
+        }
+        paint_roads(
+            &mut surfaces,
+            &roads.graph,
+            &roads.net,
+            roads.catalog.as_ref(),
+        );
+        ground
+    };
 
     progress("Checking the roads");
-    let pieces = check_roads_on_terrain(
-        &roads.net,
-        &heightmap,
-        &base,
-        &side_slopes(&roads.net, &base),
-    );
-    let steep_paths = check_walkable(&features, &heightmap);
-    let empty = Conformed {
-        heightmap: heightmap.clone(),
-        max_cut_m: 0.0,
-        max_fill_m: 0.0,
-        conflicts: Vec::new(),
-        capped: Vec::new(),
-        buried: Vec::new(),
-        floating: Vec::new(),
+    let (pieces, steep_paths, violations) = {
+        let _span = tracing::debug_span!("stage.check_roads").entered();
+        let pieces = check_roads_on_terrain(
+            &roads.net,
+            &heightmap,
+            &base,
+            &side_slopes(&roads.net, &base),
+        );
+        let steep_paths = check_walkable(&features, &heightmap);
+        let empty = Conformed {
+            heightmap: heightmap.clone(),
+            max_cut_m: 0.0,
+            max_fill_m: 0.0,
+            conflicts: Vec::new(),
+            capped: Vec::new(),
+            buried: Vec::new(),
+            floating: Vec::new(),
+        };
+        let water = sources
+            .osm
+            .as_ref()
+            .map_or(&[][..], |o| o.polygons.as_slice());
+        let mut violations = check_roads(
+            &roads.net,
+            &roads.profiles,
+            &roads.junctions,
+            roads.conformed.as_ref().unwrap_or(&empty),
+            &pieces,
+            &steep_paths,
+            &orphans,
+            water,
+            &frame,
+            &roads.dips,
+        );
+        if let Some(report) = roads.net.lots.as_ref() {
+            violations.extend(lot_violations(report, &roads.net.clean));
+            sort_violations(&mut violations);
+        }
+        // the grid height solve reports what its rules had to give way on itself; the per-joint solve reports through the
+        // shaping above
+        if !roads.grid_findings.is_empty() {
+            violations.append(&mut roads.grid_findings);
+            sort_violations(&mut violations);
+        }
+        // what no real bridge can be: a deck end far above its ground, a road far below a deck (both only reported)
+        let mut implausible = plausibility_findings(&roads, &rail_track.rails, &base);
+        if !implausible.is_empty() {
+            violations.append(&mut implausible);
+            sort_violations(&mut violations);
+        }
+        // a bank tie the height solve gave up: the road cannot come to the track's height there
+        let mut tie_findings = bank_tie_findings(&roads.profiles.banks);
+        if !tie_findings.is_empty() {
+            violations.append(&mut tie_findings);
+            sort_violations(&mut violations);
+        }
+        // the corridor step's own findings (spec 5.5, plan Task 15): the runs it can explain and the ones it cannot, what
+        // it cut out of a railway's bed, and a moved road whose cut or fill is large
+        if let Some(report) = corridor.as_mut() {
+            // a platform that is not placed is a cause the step knows, and the platforms are laid after it ran (plan Task 16)
+            report.unplaced_platforms = rail_track.platform_dropped.iter().cloned().collect();
+        }
+        let report = corridor.as_ref();
+        let mut corridor_findings = clearance_findings(
+            &rail_track.clearance,
+            report,
+            &rail_track.on_road_runs,
+            &rail_track.rails,
+        );
+        corridor_findings.extend(dropped_findings(report));
+        corridor_findings.extend(in_water_findings(report));
+        corridor_findings.extend(knot_findings(report));
+        corridor_findings.extend(earthwork_findings(report, &pieces, &roads.net.roads));
+        if !corridor_findings.is_empty() {
+            violations.append(&mut corridor_findings);
+            sort_violations(&mut violations);
+        }
+        // a run of pieces on a road that the corridor step explains is that exception, not a `rail_piece_on_road`
+        let mut on_road = rail_track.on_road_findings(report);
+        if !on_road.is_empty() {
+            rail_track.violations.append(&mut on_road);
+            sort_violations(&mut rail_track.violations);
+        }
+        if !rail_track.violations.is_empty()
+            || !rail_track.platform_violations.is_empty()
+            || !rail_track.point_violations.is_empty()
+        {
+            violations.append(&mut rail_track.violations);
+            violations.append(&mut rail_track.platform_violations);
+            violations.append(&mut rail_track.point_violations);
+            sort_violations(&mut violations);
+        }
+        let found = roads.conformed.as_ref().map_or_else(Vec::new, |conformed| {
+            rail_bed_violations(
+                &RailCheck {
+                    beds: &rail_beds,
+                    ids: &rail_ids,
+                    net: &roads.net,
+                    road_strips: &roads.profiles.strips,
+                    base: &base,
+                    shaped: &conformed.heightmap,
+                },
+                &violations,
+            )
+        });
+        if !found.is_empty() {
+            violations.extend(found);
+            sort_violations(&mut violations);
+        }
+        let found = edit_violations(&edits, &edits_outside, &terrain, &frame);
+        if !found.is_empty() {
+            violations.extend(found);
+            sort_violations(&mut violations);
+        }
+        let objects_found = object_violations(
+            &placed_edits.models_outside,
+            &placed_edits.bridges_outside,
+            &placed_edits.broken,
+            &frame,
+        );
+        if !objects_found.is_empty() {
+            violations.extend(objects_found);
+            sort_violations(&mut violations);
+        }
+        (pieces, steep_paths, violations)
     };
-    let water = sources
-        .osm
-        .as_ref()
-        .map_or(&[][..], |o| o.polygons.as_slice());
-    let mut violations = check_roads(
-        &roads.net,
-        &roads.profiles,
-        &roads.junctions,
-        roads.conformed.as_ref().unwrap_or(&empty),
-        &pieces,
-        &steep_paths,
-        &orphans,
-        water,
-        &frame,
-        &roads.dips,
-    );
-    if let Some(report) = roads.net.lots.as_ref() {
-        violations.extend(lot_violations(report, &roads.net.clean));
-        sort_violations(&mut violations);
-    }
-    // the grid height solve reports what its rules had to give way on itself; the per-joint solve reports through the
-    // shaping above
-    if !roads.grid_findings.is_empty() {
-        violations.append(&mut roads.grid_findings);
-        sort_violations(&mut violations);
-    }
-    let found = edit_violations(&edits, &edits_outside, &terrain, &frame);
-    if !found.is_empty() {
-        violations.extend(found);
-        sort_violations(&mut violations);
-    }
-    let objects_found = object_violations(
-        &placed_edits.models_outside,
-        &placed_edits.bridges_outside,
-        &placed_edits.broken,
-        &frame,
-    );
-    if !objects_found.is_empty() {
-        violations.extend(objects_found);
-        sort_violations(&mut violations);
-    }
     let osm = match copy.as_ref() {
         Some((data, manifest)) => {
             Some(summarize(data, manifest, &frame).map_err(HeightmapError::from)?)
@@ -2558,9 +7867,36 @@ pub fn generate_from(
         None => None,
     };
     if let Some(catalog) = roads.catalog.as_ref() {
-        warnings.extend(catalog.warnings().iter().cloned());
+        // with the rail stage off no rail model is used: a missing or damaged rail archive is no concern of the build
+        warnings.extend(
+            catalog
+                .warnings()
+                .iter()
+                .filter(|w| stages.rail || !crate::catalog_read::is_rail_warning(w))
+                .cloned(),
+        );
     }
     warnings.extend(roads.net.warnings.iter().cloned());
+    // an object edit on a stretch the corridor step moved keeps its id, and its slot may name another piece now (spec 5.4):
+    // once per moved stretch that has one
+    if let Some(corridor) = corridor.as_ref() {
+        let edited: BTreeSet<&str> = overrides
+            .edits
+            .iter()
+            .map(|edit| edit.id.feature.as_str())
+            .collect();
+        for moved in &corridor.moved {
+            if edited.contains(moved.id.as_str()) {
+                warnings.push(format!(
+                    "the {} {} was moved {:.1} m aside to make room in a corridor: the objects on it keep their ids, and \
+                     their slots may now name other pieces",
+                    crate::corridor_stage::kind_name_of(moved.kind),
+                    moved.id,
+                    moved.furthest_m
+                ));
+            }
+        }
+    }
     let stats = statistics(&roads, &pieces, &steep_paths);
     // the entries that were kept in the file and not built, by id, models and replacements together
     let mut outside: Vec<u64> = placed_edits
@@ -2587,6 +7923,7 @@ pub fn generate_from(
         surfaces,
         objects,
         heights,
+        pitches,
         footprints,
         features,
         pieces,
@@ -2608,6 +7945,9 @@ pub fn generate_from(
         reroute: roads.net.reroute.clone(),
         lots: roads.net.lots.clone(),
         clean: roads.net.clean.clone(),
+        rail,
+        corridor,
+        fit_memo: roads.fit_memo,
     })
 }
 
@@ -2709,6 +8049,989 @@ mod tests {
     use super::*;
     use std::time::Duration;
 
+    #[test]
+    fn a_knot_the_corridor_step_left_is_one_corridor_knot_finding() {
+        let report = crate::corridor_stage::CorridorReport {
+            knots: vec![(
+                "591438390:1-2".to_owned(),
+                naves_core::corridor::Fold {
+                    at: (6048.6, 6549.9),
+                    turn_deg: 458.0,
+                },
+            )],
+            ..crate::corridor_stage::CorridorReport::default()
+        };
+        let found = knot_findings(Some(&report));
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!(found[0].rule, Rule::CorridorKnot);
+        assert_eq!(found[0].at, (6048.6, 6549.9));
+        assert!(
+            found[0].message.contains("591438390:1-2") && found[0].message.contains("458 degrees"),
+            "{}",
+            found[0].message
+        );
+        assert_eq!(knot_findings(None), Vec::new());
+        assert_eq!(
+            knot_findings(Some(&crate::corridor_stage::CorridorReport::default())),
+            Vec::new()
+        );
+    }
+
+    /// A clearance run of the railway stretch `stretch` beside the road `road`, worst at `at` over `length_m` metres.
+    fn clearance_of(stretch: &str, road: &str, at: (f64, f64), length_m: f64) -> ClearanceRun {
+        ClearanceRun {
+            stretch: stretch.to_owned(),
+            road: road.to_owned(),
+            at,
+            distance_m: 3.0,
+            shortfall_m: 3.0,
+            length_m,
+            summed_m2: 3.0 * length_m,
+            from_m: 0.0,
+            to_m: length_m,
+        }
+    }
+
+    /// A pose at `x`, `y` headed `heading` radians clockwise from north.
+    fn pose(x: f64, y: f64, heading: f64) -> naves_core::roadfit::Pose {
+        naves_core::roadfit::Pose { x, y, heading }
+    }
+
+    /// The track pieces of a straight line along x at `y` from x = 0 to 200, ten metres each, on the stretch `id`.
+    fn track_chain(id: &str, y: f64) -> Vec<naves_core::roadplace::PlacedRoad> {
+        let heading = std::f64::consts::FRAC_PI_2;
+        (0..20_u32)
+            .map(|k| {
+                let x = f64::from(k) * 10.0;
+                let mut piece = placed(id);
+                piece.slot.index = k;
+                piece.family = naves_core::catalog::Family::Rail;
+                piece.model = "dz\\structures\\rail\\tracks\\rail_path.p3d".to_owned();
+                piece.width = naves_core::rail::RAIL_BED_SINGLE_M;
+                piece.origin = pose(x + 5.0, y, heading);
+                piece.start = pose(x, y, heading);
+                piece.end = pose(x + 10.0, y, heading);
+                piece
+            })
+            .collect()
+    }
+
+    /// A flat ground with a road across a track at (100, 160): the road a bridge over the track where `road_bridge`, the
+    /// track one over the road where `rail_bridge`.
+    fn crossing_fixture(
+        road_bridge: bool,
+        rail_bridge: bool,
+    ) -> (
+        RoadGraph,
+        naves_core::roadnet::Rails,
+        PieceCatalog,
+        Heightmap,
+        Vec<Vec<naves_core::roadplace::PlacedRoad>>,
+    ) {
+        let road = naves_core::roadnet::Stretch {
+            family: naves_core::catalog::Family::Asf3,
+            bridge: road_bridge,
+            layer: i8::from(road_bridge),
+            points: vec![(0.0, 200.0), (200.0, 120.0)],
+            ..plain_stretch("1:1-2", true)
+        };
+        let track = naves_core::roadnet::Stretch {
+            family: naves_core::catalog::Family::Rail,
+            bridge: rail_bridge,
+            layer: i8::from(rail_bridge),
+            points: vec![(0.0, 160.0), (200.0, 160.0)],
+            ..plain_stretch("100:1-2", true)
+        };
+        (
+            RoadGraph {
+                stretches: vec![road],
+                crossings: Vec::new(),
+            },
+            naves_core::roadnet::Rails {
+                stretches: vec![track],
+                ..naves_core::roadnet::Rails::default()
+            },
+            naves_core::catalog::testing::synthetic_catalog(),
+            flat_ground(100.0),
+            vec![track_chain("100:1-2", 160.0)],
+        )
+    }
+
+    /// The height of the joint of `strips` nearest `at`, which is the road's where `road` is true and the track's else.
+    fn height_at(strips: &[RoadStrip], at: (f64, f64), road: bool) -> f64 {
+        let near = strips
+            .iter()
+            .filter(|strip| !strip.joints.is_empty())
+            .flat_map(|strip| strip.joints.iter())
+            .min_by(|left, right| {
+                let away = |joint: &(f64, f64, f64)| (joint.0 - at.0).hypot(joint.1 - at.1);
+                away(left).total_cmp(&away(right))
+            });
+        match near {
+            Some(joint) => {
+                assert!(
+                    (joint.0 - at.0).hypot(joint.1 - at.1) < 30.0,
+                    "{} joint within 30 m of {at:?}",
+                    if road { "no road" } else { "no track" }
+                );
+                joint.2
+            }
+            None => panic!("no joint at all in {} strips", strips.len()),
+        }
+    }
+
+    /// Pieces of track along the straight line from `from` to `to`, ten metres each, on the stretch `id`.
+    fn rail_pieces(
+        id: &str,
+        from: (f64, f64),
+        to: (f64, f64),
+    ) -> Vec<naves_core::roadplace::PlacedRoad> {
+        let (dx, dy) = (to.0 - from.0, to.1 - from.1);
+        let heading = dx.atan2(dy);
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "a fixture's line over the ten metres of a piece, clamped to at least one"
+        )]
+        let count = ((dx.hypot(dy)) / 10.0).round().max(1.0) as u32;
+        (0..count)
+            .map(|k| {
+                let at = |t: f64| (from.0 + dx * t, from.1 + dy * t);
+                let first = f64::from(k) / f64::from(count);
+                let last = f64::from(k + 1) / f64::from(count);
+                let (start, end) = (at(first), at(last));
+                let mut piece = placed(id);
+                piece.slot.index = k;
+                piece.family = naves_core::catalog::Family::Rail;
+                piece.model = "dz\\structures\\rail\\tracks\\rail_path.p3d".to_owned();
+                piece.width = naves_core::rail::RAIL_BED_SINGLE_M;
+                piece.start = pose(start.0, start.1, heading);
+                piece.end = pose(end.0, end.1, heading);
+                piece.origin = pose(
+                    f64::midpoint(start.0, end.0),
+                    f64::midpoint(start.1, end.1),
+                    heading,
+                );
+                piece
+            })
+            .collect()
+    }
+
+    /// A ground rising to the north with a road and a track that cross, both drawn as OpenStreetMap draws them (plan
+    /// Task 16, review N1): the bridge is a way of its own between two ways that carry on, and a side arm meets it at its
+    /// far end node.
+    ///
+    /// `road_bridge` puts the deck on the road (the road chained `0:1-2`, `1:2-3` over the track at (100, 160) and
+    /// `2:3-4`, with the side arm `3:3-5`), with the track one straight stretch; `false` puts it on the track (the track
+    /// chained `100:1-2`, `101:2-3` over the road at (100, 145) and `102:3-4`, with the side arm `103:3-15`), with the
+    /// road one straight stretch.
+    fn chain_fixture(
+        road_bridge: bool,
+    ) -> (
+        RoadGraph,
+        naves_core::roadnet::Rails,
+        PieceCatalog,
+        Heightmap,
+        Vec<Vec<naves_core::roadplace::PlacedRoad>>,
+    ) {
+        let road_chain = |bridge: bool| {
+            let stretch =
+                |id: &str, nodes: [i64; 2], from: (f64, f64), to: (f64, f64), over: bool| {
+                    naves_core::roadnet::Stretch {
+                        family: naves_core::catalog::Family::Asf3,
+                        bridge: over,
+                        layer: i8::from(over),
+                        start: nodes[0],
+                        end: nodes[1],
+                        points: vec![from, to],
+                        ..plain_stretch(id, true)
+                    }
+                };
+            let mut stretches = vec![
+                stretch("0:1-2", [1, 2], (0.0, 200.0), (60.0, 176.0), false),
+                stretch("1:2-3", [2, 3], (60.0, 176.0), (140.0, 144.0), bridge),
+                stretch("2:3-4", [3, 4], (140.0, 144.0), (200.0, 120.0), false),
+                // the side arm at the bridge's far end node: it turns away and is no continuation
+                stretch("3:3-5", [3, 5], (140.0, 144.0), (200.0, 168.0), false),
+            ];
+            if !bridge {
+                stretches = vec![stretch(
+                    "0:1-2",
+                    [1, 2],
+                    (0.0, 145.0),
+                    (200.0, 145.0),
+                    false,
+                )];
+            }
+            stretches
+        };
+        let track_chain = |bridge: bool| {
+            let stretch =
+                |id: &str, nodes: [i64; 2], from: (f64, f64), to: (f64, f64), over: bool| {
+                    naves_core::roadnet::Stretch {
+                        family: naves_core::catalog::Family::Rail,
+                        bridge: over,
+                        layer: i8::from(over),
+                        start: nodes[0],
+                        end: nodes[1],
+                        points: vec![from, to],
+                        ..plain_stretch(id, true)
+                    }
+                };
+            if bridge {
+                vec![
+                    stretch("100:1-2", [11, 12], (0.0, 160.0), (60.0, 158.0), false),
+                    stretch("101:2-3", [12, 13], (60.0, 158.0), (140.0, 130.0), true),
+                    stretch("102:3-4", [13, 14], (140.0, 130.0), (200.0, 120.0), false),
+                    // the side arm at the bridge's far end node
+                    stretch("103:3-15", [13, 15], (140.0, 130.0), (140.0, 60.0), false),
+                ]
+            } else {
+                vec![stretch(
+                    "100:1-2",
+                    [11, 12],
+                    (0.0, 160.0),
+                    (200.0, 160.0),
+                    false,
+                )]
+            }
+        };
+        let graph = RoadGraph {
+            stretches: road_chain(road_bridge),
+            crossings: Vec::new(),
+        };
+        let rails = naves_core::roadnet::Rails {
+            stretches: track_chain(!road_bridge),
+            ..naves_core::roadnet::Rails::default()
+        };
+        let chains: Vec<Vec<naves_core::roadplace::PlacedRoad>> = if road_bridge {
+            vec![rail_pieces("100:1-2", (0.0, 160.0), (200.0, 160.0))]
+        } else {
+            vec![
+                rail_pieces("100:1-2", (0.0, 160.0), (60.0, 158.0)),
+                rail_pieces("101:2-3", (60.0, 158.0), (140.0, 130.0)),
+                rail_pieces("102:3-4", (140.0, 130.0), (200.0, 120.0)),
+                rail_pieces("103:3-15", (140.0, 130.0), (140.0, 60.0)),
+            ]
+        };
+        // the ground rises to the north, so that a tie between the track and the road beside it has something to hold
+        let mut base = flat_ground(100.0);
+        let size = base.size;
+        let cell = f64::from(base.cell_m);
+        let width = usize::try_from(size).unwrap_or(0);
+        for row in 0..width {
+            let y = f64::from(u32::try_from(row).unwrap_or(0)) * cell;
+            for col in 0..width {
+                let at = row * width + col;
+                if let Some(h) = base.h.get_mut(at) {
+                    *h = narrow(100.0 + 0.3 * (y - 160.0));
+                }
+            }
+        }
+        (
+            graph,
+            rails,
+            naves_core::catalog::testing::synthetic_catalog(),
+            base,
+            chains,
+        )
+    }
+
+    /// The rail strips of the chained fixture solved with `banks` and the rail pieces the fixture has.
+    fn chained_solve(
+        fixture: &(
+            RoadGraph,
+            naves_core::roadnet::Rails,
+            PieceCatalog,
+            Heightmap,
+            Vec<Vec<naves_core::roadplace::PlacedRoad>>,
+        ),
+        banks: &[naves_core::corridor::BankTie],
+    ) -> (Placed, Vec<RoadStrip>) {
+        let (graph, rails, catalog, base, chains) = fixture;
+        place_once_rails_shared(
+            graph,
+            catalog,
+            base,
+            &[],
+            &[],
+            &[],
+            &[],
+            Some(RailInput {
+                rails,
+                chains,
+                max_grade: 0.05,
+                branch_ties: &[],
+                nodes: &[],
+            }),
+            banks,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn a_chained_road_bridge_over_a_track_reaches_its_clearance() {
+        // the topology of the T1 sites (plan Task 16, fix round 2, review N1): approach, bridge, approach — and a side arm
+        // at the bridge's far end node. Without the rule nothing falls, the tie pulls the deck to the track's height and the
+        // clearance is not reached; with it the deck stands where its crossing asks
+        let fixture = chain_fixture(true);
+        let (graph, rails, catalog, _, _) = &fixture;
+        let tracks = |_: &naves_core::roadnet::Stretch| 1_u8;
+        let with = banks_of(graph, rails, &[], catalog, &tracks);
+        let without = naves_core::corridor::bank_ties(&crate::corridor_stage::members(
+            graph,
+            rails,
+            &[],
+            catalog,
+            &tracks,
+            false,
+        ));
+        assert!(with.len() < without.len(), "the bridge took no tie away");
+        // the ties of each road stretch to the track: those in the 25 m that lead up to the bridge fall, because the
+        // bridge `1:2-3` is the pair's grade separation and the arms `0:1-2` and `2:3-4` carry it on; those further along
+        // the approaches stay, and so does every tie of the side arm at the bridge's far end node
+        let hold_m = naves_core::reroute::PLAN_BRIDGE_HOLD_M;
+        for (approach, node) in [("0:1-2", (60.0, 176.0)), ("2:3-4", (140.0, 144.0))] {
+            assert!(
+                ties_near(&without, approach, node, hold_m) > 0,
+                "the last {hold_m} m of {approach} run beside the track: {without:?}"
+            );
+            assert_eq!(
+                ties_near(&with, approach, node, hold_m),
+                0,
+                "a tie of the bridge's approach {approach} inside its hold stayed: {with:?}"
+            );
+        }
+        // the side arm at the bridge's far end node is no continuation and keeps every tie it has
+        assert_eq!(
+            ties_of(&with, "3:3-5"),
+            ties_of(&without, "3:3-5"),
+            "the side arm lost a tie: {with:?} and {without:?}"
+        );
+        let (kept, rail_kept) = chained_solve(&fixture, &with);
+        let (_, rail_loose) = chained_solve(&fixture, &without);
+        let crossing = (100.0, 160.0);
+        let deck = height_at(&kept.profiles.strips, crossing, true);
+        let under = height_at(&rail_kept, crossing, false);
+        assert!(
+            deck - under >= naves_core::profile::BRIDGE_CLEARANCE_M,
+            "the deck is {:.2} m above the track, less than the {:.1} m a bridge over it keeps",
+            deck - under,
+            naves_core::profile::BRIDGE_CLEARANCE_M
+        );
+        same_rail_heights(&rail_kept, &rail_loose);
+    }
+
+    #[test]
+    fn a_chained_rail_bridge_over_a_road_reaches_its_clearance() {
+        // the mirror case: the track is the chained one and crosses the road on the middle stretch, so the ties fall on the
+        // arms that carry the bridge on and the road below it keeps its own profile
+        let fixture = chain_fixture(false);
+        let (graph, rails, catalog, _, _) = &fixture;
+        let tracks = |_: &naves_core::roadnet::Stretch| 1_u8;
+        let with = banks_of(graph, rails, &[], catalog, &tracks);
+        let without = naves_core::corridor::bank_ties(&crate::corridor_stage::members(
+            graph,
+            rails,
+            &[],
+            catalog,
+            &tracks,
+            false,
+        ));
+        assert!(with.len() < without.len(), "the bridge took no tie away");
+        // the mirror: the ties of the track's approach in the 25 m that lead up to its bridge fall, and the road under
+        // the bridge keeps its own profile; the side arm at the bridge's far end node keeps its ties
+        let hold_m = naves_core::reroute::PLAN_BRIDGE_HOLD_M;
+        assert!(
+            ties_near(&without, "100:1-2", (60.0, 158.0), hold_m) > 0,
+            "the track's approach runs beside the road: {without:?}"
+        );
+        assert_eq!(
+            ties_near(&with, "100:1-2", (60.0, 158.0), hold_m),
+            0,
+            "a tie of the track's approach inside its hold stayed: {with:?}"
+        );
+        assert_eq!(
+            ties_of(&with, "103:3-15"),
+            ties_of(&without, "103:3-15"),
+            "the side arm lost a tie: {with:?} and {without:?}"
+        );
+        let (kept, rail_kept) = chained_solve(&fixture, &with);
+        let (_, rail_loose) = chained_solve(&fixture, &without);
+        let crossing = (100.0, 145.0);
+        let over = height_at(&rail_kept, crossing, false);
+        let road = height_at(&kept.profiles.strips, crossing, true);
+        let needed =
+            naves_core::rail::RAIL_CLEARANCE_M - naves_core::rail::RAIL_HEAD_ABOVE_PROFILE_M;
+        assert!(
+            over - road >= needed - naves_core::profile::CLEARANCE_TOLERANCE_M,
+            "the track's profile is {:.2} m above the road, less than the {needed:.2} m it keeps there",
+            over - road
+        );
+        same_rail_heights(&rail_kept, &rail_loose);
+    }
+
+    /// How many of `ties` hold the member `id`: its id is the tie's `a` where it is the rail of the pair, its `b` else.
+    fn ties_of(ties: &[naves_core::corridor::BankTie], id: &str) -> usize {
+        ties.iter()
+            .filter(|tie| {
+                tie.a == id || matches!(&tie.b, naves_core::corridor::TieEnd::Member(b) if b == id)
+            })
+            .count()
+    }
+
+    /// How many of `ties` hold the member `id` at an end within `reach` metres of `at`: the ties of the part of a line
+    /// that leads up to a bridge, which is the part a bridge's approach holds.
+    fn ties_near(
+        ties: &[naves_core::corridor::BankTie],
+        id: &str,
+        at: (f64, f64),
+        reach: f64,
+    ) -> usize {
+        ties.iter()
+            .filter_map(|tie| {
+                if tie.a == id {
+                    Some(tie.at_a)
+                } else if matches!(&tie.b, naves_core::corridor::TieEnd::Member(b) if b == id) {
+                    Some(tie.at_b)
+                } else {
+                    None
+                }
+            })
+            .filter(|end| (end.0 - at.0).hypot(end.1 - at.1) < reach)
+            .count()
+    }
+
+    /// Every joint of every rail strip of `kept` has the same height as the one of `loose`, to a micrometre.
+    fn same_rail_heights(kept: &[RoadStrip], loose: &[RoadStrip]) {
+        assert_eq!(kept.len(), loose.len(), "the same track pieces");
+        for (a, b) in kept.iter().zip(loose) {
+            assert_eq!(a.joints.len(), b.joints.len());
+            for (left, right) in a.joints.iter().zip(&b.joints) {
+                assert!(
+                    (left.2 - right.2).abs() < 1e-6,
+                    "the track's height at ({:.1}, {:.1}) is {:.6} m with the exclusion and {:.6} m without it",
+                    left.0,
+                    left.1,
+                    left.2,
+                    right.2
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_road_bridge_over_a_track_reaches_its_clearance_without_a_bank_tie() {
+        // a road bridge over a track (plan Task 16, ruling of fix round 1): no bank tie of the crossing, so the deck keeps
+        // the clearance the crossing asks for instead of being pulled down to the track's height, and the track's own
+        // heights are the ones the solve gives it with the exclusion on or off — a tie is road-sided
+        let (graph, rails, catalog, base, chains) = crossing_fixture(true, false);
+        let tracks = |_: &naves_core::roadnet::Stretch| 1_u8;
+        let with = banks_of(&graph, &rails, &[], &catalog, &tracks);
+        let without = naves_core::corridor::bank_ties(&crate::corridor_stage::members(
+            &graph,
+            &rails,
+            &[],
+            &catalog,
+            &tracks,
+            false,
+        ));
+        assert!(
+            !without.is_empty(),
+            "the road and the track run beside each other without the exclusion"
+        );
+        // every tie the exclusion takes away is one at the crossing
+        for tie in &without {
+            let near = (tie.at_a.0 - 100.0).hypot(tie.at_a.1 - 160.0) < 30.0
+                || (tie.at_b.0 - 100.0).hypot(tie.at_b.1 - 160.0) < 30.0;
+            if near {
+                assert!(
+                    !with.contains(tie),
+                    "a bank tie at the crossing of a road bridge: {tie:?}"
+                );
+            }
+        }
+        assert!(with.len() < without.len(), "{with:?} and {without:?}");
+        let solve = |banks: &[naves_core::corridor::BankTie]| {
+            place_once_rails_shared(
+                &graph,
+                &catalog,
+                &base,
+                &[],
+                &[],
+                &[],
+                &[],
+                Some(RailInput {
+                    rails: &rails,
+                    chains: &chains,
+                    max_grade: 0.05,
+                    branch_ties: &[],
+                    nodes: &[],
+                }),
+                banks,
+            )
+            .unwrap()
+        };
+        let (kept, rail_kept) = solve(&with);
+        let (_, rail_loose) = solve(&without);
+        let crossing = (100.0, 160.0);
+        let deck = height_at(&kept.profiles.strips, crossing, true);
+        let under = height_at(&rail_kept, crossing, false);
+        assert!(
+            deck - under >= naves_core::profile::BRIDGE_CLEARANCE_M,
+            "the deck is {:.2} m above the track, less than the {:.1} m a bridge over it keeps",
+            deck - under,
+            naves_core::profile::BRIDGE_CLEARANCE_M
+        );
+        // the track's heights are the same with the exclusion and without it
+        assert_eq!(rail_kept.len(), rail_loose.len(), "the same track pieces");
+        for (a, b) in rail_kept.iter().zip(&rail_loose) {
+            assert_eq!(a.joints.len(), b.joints.len());
+            for (left, right) in a.joints.iter().zip(&b.joints) {
+                assert!(
+                    (left.2 - right.2).abs() < 1e-6,
+                    "the track's height at ({:.1}, {:.1}) is {:.6} m with the exclusion and {:.6} m without it",
+                    left.0,
+                    left.1,
+                    left.2,
+                    right.2
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_road_under_a_rail_bridge_reaches_its_clearance_without_a_bank_tie() {
+        // the other way round: the track on a bridge over the road. The track is held and keeps its clearance over the road
+        // it crosses, and the road's own profile keeps what the solve gives it below — no tie pulls either to the other
+        let (graph, rails, catalog, base, chains) = crossing_fixture(false, true);
+        let tracks = |_: &naves_core::roadnet::Stretch| 1_u8;
+        let with = banks_of(&graph, &rails, &[], &catalog, &tracks);
+        let without = naves_core::corridor::bank_ties(&crate::corridor_stage::members(
+            &graph,
+            &rails,
+            &[],
+            &catalog,
+            &tracks,
+            false,
+        ));
+        assert!(!without.is_empty(), "the two run beside each other");
+        assert!(with.len() < without.len(), "{with:?} and {without:?}");
+        let solve = |banks: &[naves_core::corridor::BankTie]| {
+            place_once_rails_shared(
+                &graph,
+                &catalog,
+                &base,
+                &[],
+                &[],
+                &[],
+                &[],
+                Some(RailInput {
+                    rails: &rails,
+                    chains: &chains,
+                    max_grade: 0.05,
+                    branch_ties: &[],
+                    nodes: &[],
+                }),
+                banks,
+            )
+            .unwrap()
+        };
+        let (kept, rail_kept) = solve(&with);
+        let (_, rail_loose) = solve(&without);
+        let crossing = (100.0, 160.0);
+        let over = height_at(&rail_kept, crossing, false);
+        let road = height_at(&kept.profiles.strips, crossing, true);
+        // the clearance is kept from the rail heads, and the solved profile lies the height of the heads below them
+        let needed =
+            naves_core::rail::RAIL_CLEARANCE_M - naves_core::rail::RAIL_HEAD_ABOVE_PROFILE_M;
+        assert!(
+            over - road >= needed - naves_core::profile::CLEARANCE_TOLERANCE_M,
+            "the track's profile is {:.2} m above the road, less than the {needed:.2} m it keeps there",
+            over - road
+        );
+        for (a, b) in rail_kept.iter().zip(&rail_loose) {
+            assert_eq!(a.joints.len(), b.joints.len());
+            for (left, right) in a.joints.iter().zip(&b.joints) {
+                assert!(
+                    (left.2 - right.2).abs() < 1e-6,
+                    "the track's height at ({:.1}, {:.1}) is {:.6} m with the exclusion and {:.6} m without it",
+                    left.0,
+                    left.1,
+                    left.2,
+                    right.2
+                );
+            }
+        }
+    }
+
+    /// The rails of a build with one railway stretch of 200 m along the x axis, id `100:1-2`, and a report in which one
+    /// exception of that stretch and the road `101:3-4` covers `part_from` to `part_to` metres of it.
+    fn cut_fixture(
+        part_from: f64,
+        part_to: f64,
+    ) -> (
+        naves_core::roadnet::Rails,
+        crate::corridor_stage::CorridorReport,
+    ) {
+        let run = |from_m: f64, to_m: f64| naves_core::corridor::Run {
+            a: 0,
+            b: 1,
+            at: (f64::midpoint(from_m, to_m), 0.0),
+            length_m: to_m - from_m,
+            from_m,
+            to_m,
+            gap_m: -1.0,
+            short_m: 3.0,
+            summed_m2: 3.0 * (to_m - from_m),
+        };
+        let rails = naves_core::roadnet::Rails {
+            stretches: vec![naves_core::roadnet::Stretch {
+                points: vec![(0.0, 0.0), (200.0, 0.0)],
+                ..plain_stretch("100:1-2", true)
+            }],
+            ..naves_core::roadnet::Rails::default()
+        };
+        let report = crate::corridor_stage::CorridorReport {
+            ids: vec![
+                (naves_core::corridor::Kind::Rail, "100:1-2".to_owned()),
+                (naves_core::corridor::Kind::Road, "101:3-4".to_owned()),
+            ],
+            exceptions: vec![naves_core::corridor::Exception {
+                run: run(part_from, part_to),
+                cause: naves_core::corridor::Cause::Crossing,
+                held_by: "100:9-10".to_owned(),
+                from_at: (part_from, 0.0),
+                to_at: (part_to, 0.0),
+            }],
+            ..crate::corridor_stage::CorridorReport::default()
+        };
+        (rails, report)
+    }
+
+    /// A clearance run of the stretch `100:1-2` beside the road `101:3-4`, from `from_m` to `to_m` of its line, worst at
+    /// `at`.
+    fn cut_run(from_m: f64, at: (f64, f64), to_m: f64) -> ClearanceRun {
+        ClearanceRun {
+            stretch: "100:1-2".to_owned(),
+            road: "101:3-4".to_owned(),
+            at,
+            distance_m: 3.4,
+            shortfall_m: 3.4,
+            length_m: to_m - from_m,
+            summed_m2: 3.4 * (to_m - from_m),
+            from_m,
+            to_m,
+        }
+    }
+
+    #[test]
+    fn a_clearance_run_is_cut_into_the_part_its_cause_holds_and_the_rest() {
+        // one 146 m clearance run and a 20 m crossing hold inside it (plan Task 16, fix round 1, C1): a 20 m
+        // `corridor_exception` and a `road_rail_conflict` of the 126 m no cause holds, each with its own length and place
+        let (rails, report) = cut_fixture(60.0, 80.0);
+        let run = cut_run(0.0, (73.0, 0.0), 146.0);
+        let found = clearance_findings(std::slice::from_ref(&run), Some(&report), &[], &rails);
+        assert_eq!(found.len(), 3, "{found:?}");
+        assert_eq!(found[0].rule, Rule::RoadRailConflict, "{:?}", found[0]);
+        assert!(
+            found[0].message.contains("over 60 m"),
+            "{}",
+            found[0].message
+        );
+        assert!(
+            (found[0].at.0 - 30.0).abs() < 1e-6,
+            "the first conflict lies at the middle of its own 60 m: {:?}",
+            found[0].at
+        );
+        assert_eq!(found[1].rule, Rule::CorridorException, "{:?}", found[1]);
+        assert!(
+            found[1].message.contains("over 20 m"),
+            "{}",
+            found[1].message
+        );
+        assert!(
+            found[1].message.contains("100:9-10"),
+            "{}",
+            found[1].message
+        );
+        assert!((found[1].at.0 - 70.0).abs() < 1e-6, "{:?}", found[1].at);
+        assert_eq!(found[2].rule, Rule::RoadRailConflict, "{:?}", found[2]);
+        assert!(
+            found[2].message.contains("over 66 m"),
+            "{}",
+            found[2].message
+        );
+        // the pieces are the run's own metres and no more: 60 + 20 + 66 m
+        let covered: f64 = cut_clearance_run(&run, &report, &rails)
+            .iter()
+            .map(|piece| piece.length_m)
+            .sum();
+        assert!((covered - 146.0).abs() < 1e-6, "{covered} m of pieces");
+        // and a run the step has no part for is one conflict of its whole length
+        let (rails, report) = cut_fixture(160.0, 180.0);
+        let found = clearance_findings(std::slice::from_ref(&run), Some(&report), &[], &rails);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!(found[0].rule, Rule::RoadRailConflict, "{:?}", found[0]);
+        assert!(
+            found[0].message.contains("over 146 m"),
+            "{}",
+            found[0].message
+        );
+    }
+
+    #[test]
+    fn a_clearance_run_is_not_explained_by_a_part_that_lies_beyond_it() {
+        // the case of the map at (5981, 6977) in fix round 0: the 66 m run's worst place is 40 m from the 24 m part of its
+        // pair, inside the reach the whole-run match had, and its own extent ends 4 m before the part begins. The part
+        // explains the run that lies on it and no other, so its message is told once (plan Task 16, fix round 1, C1)
+        let (rails, report) = cut_fixture(100.0, 124.0);
+        let beyond = cut_run(30.0, (66.0, 0.0), 96.0);
+        let on_it = cut_run(100.0, (112.0, 0.0), 124.0);
+        let found = clearance_findings(&[beyond, on_it], Some(&report), &[], &rails);
+        assert_eq!(found.len(), 2, "{found:?}");
+        assert_eq!(found[0].rule, Rule::RoadRailConflict, "{:?}", found[0]);
+        assert!(
+            found[0].message.contains("over 66 m"),
+            "{}",
+            found[0].message
+        );
+        assert_eq!(found[1].rule, Rule::CorridorException, "{:?}", found[1]);
+        assert!(
+            found[1].message.contains("over 24 m"),
+            "{}",
+            found[1].message
+        );
+        assert_eq!(
+            found
+                .iter()
+                .filter(|v| v.message.contains("100:9-10"))
+                .count(),
+            1,
+            "the part is told once: {found:?}"
+        );
+    }
+
+    #[test]
+    fn a_run_of_a_pair_with_a_cause_is_an_exception_and_the_other_one_is_a_conflict() {
+        // one pair, two runs (spec 5.5, plan Task 15): the run inside the bridge is a `corridor_exception`, the one 300 m
+        // along has no cause and stays a `road_rail_conflict` — a defect is never hidden behind the exception of the other
+        // run of its pair
+        let exception = naves_core::corridor::Exception {
+            run: naves_core::corridor::Run {
+                a: 0,
+                b: 1,
+                at: (100.0, 0.0),
+                length_m: 25.0,
+                from_m: 75.0,
+                to_m: 100.0,
+                gap_m: -1.0,
+                short_m: 3.0,
+                summed_m2: 75.0,
+            },
+            cause: naves_core::corridor::Cause::Bridge,
+            held_by: "bridge/1".to_owned(),
+            from_at: (75.0, 0.0),
+            to_at: (100.0, 0.0),
+        };
+        let report = crate::corridor_stage::CorridorReport {
+            ids: vec![
+                (naves_core::corridor::Kind::Rail, "100:1-2".to_owned()),
+                (naves_core::corridor::Kind::Road, "101:3-4".to_owned()),
+            ],
+            exceptions: vec![exception],
+            ..crate::corridor_stage::CorridorReport::default()
+        };
+        let runs = vec![
+            clearance_of("100:1-2", "101:3-4", (102.0, 0.0), 25.0),
+            clearance_of("100:1-2", "101:3-4", (400.0, 0.0), 60.0),
+        ];
+        let found = clearance_findings(
+            &runs,
+            Some(&report),
+            &[],
+            &naves_core::roadnet::Rails::default(),
+        );
+        assert_eq!(found.len(), 2, "{found:?}");
+        assert_eq!(found[0].rule, Rule::CorridorException, "{:?}", found[0]);
+        assert!(
+            found[0].message.contains("bridge/1"),
+            "{}",
+            found[0].message
+        );
+        assert_eq!(found[1].rule, Rule::RoadRailConflict, "{:?}", found[1]);
+        assert_eq!(found[1].at, (400.0, 0.0));
+        // and without a report both are the defect they were before
+        let none = clearance_findings(&runs, None, &[], &naves_core::roadnet::Rails::default());
+        assert!(none.iter().all(|v| v.rule == Rule::RoadRailConflict));
+    }
+
+    #[test]
+    fn a_run_of_pieces_on_a_road_that_the_step_explains_is_no_rail_piece_on_road() {
+        // the same pair and the same rule for the pieces of track on a road (spec 5.5, plan Task 15)
+        let run = OnRoadRun {
+            stretch: "100:1-2".to_owned(),
+            road: 1,
+            road_name: "101:3-4".to_owned(),
+            first: 0,
+            last: 2,
+            metres: 30.0,
+            at: (102.0, 0.0),
+            left_out: true,
+            kept: 0,
+        };
+        let exception = naves_core::corridor::Exception {
+            run: naves_core::corridor::Run {
+                a: 0,
+                b: 1,
+                at: (100.0, 0.0),
+                length_m: 25.0,
+                from_m: 75.0,
+                to_m: 100.0,
+                gap_m: -1.0,
+                short_m: 3.0,
+                summed_m2: 75.0,
+            },
+            cause: naves_core::corridor::Cause::KeptByTag,
+            held_by: "101:3-4".to_owned(),
+            from_at: (75.0, 0.0),
+            to_at: (100.0, 0.0),
+        };
+        let report = crate::corridor_stage::CorridorReport {
+            ids: vec![
+                (naves_core::corridor::Kind::Rail, "100:1-2".to_owned()),
+                (naves_core::corridor::Kind::Road, "101:3-4".to_owned()),
+            ],
+            exceptions: vec![exception],
+            ..crate::corridor_stage::CorridorReport::default()
+        };
+        let clearance = [clearance_of("100:1-2", "101:3-4", (102.0, 0.0), 25.0)];
+        assert_eq!(
+            on_road_findings(std::slice::from_ref(&run), None, &clearance).len(),
+            1
+        );
+        assert!(
+            on_road_findings(std::slice::from_ref(&run), Some(&report), &clearance).is_empty(),
+            "the explained run is still told as a rail_piece_on_road"
+        );
+        // the exception is there but no clearance run reaches it: no finding carries the track, so it stays told
+        assert_eq!(
+            on_road_findings(std::slice::from_ref(&run), Some(&report), &[]).len(),
+            1,
+            "track on a road vanished: its exception is carried by no finding"
+        );
+        // a platform's run is no finding either
+        let platform = [clearance_of(
+            "100:1-2",
+            "platform of 5:1-2",
+            (102.0, 0.0),
+            25.0,
+        )];
+        assert_eq!(
+            on_road_findings(std::slice::from_ref(&run), Some(&report), &platform).len(),
+            1
+        );
+    }
+
+    /// A run of pieces on the road `road_name`, and a report that explains it by a kept road (`KeptByTag`) at the same place.
+    fn on_road_fixture() -> (OnRoadRun, crate::corridor_stage::CorridorReport) {
+        let run = OnRoadRun {
+            stretch: "100:1-2".to_owned(),
+            road: 1,
+            road_name: "101:3-4".to_owned(),
+            first: 0,
+            last: 2,
+            metres: 30.0,
+            at: (102.0, 0.0),
+            left_out: false,
+            kept: 0,
+        };
+        let exception = naves_core::corridor::Exception {
+            run: naves_core::corridor::Run {
+                a: 0,
+                b: 1,
+                at: (100.0, 0.0),
+                length_m: 25.0,
+                from_m: 75.0,
+                to_m: 100.0,
+                gap_m: -1.0,
+                short_m: 3.0,
+                summed_m2: 75.0,
+            },
+            cause: naves_core::corridor::Cause::KeptByTag,
+            held_by: "101:3-4".to_owned(),
+            from_at: (75.0, 0.0),
+            to_at: (100.0, 0.0),
+        };
+        let report = crate::corridor_stage::CorridorReport {
+            ids: vec![
+                (naves_core::corridor::Kind::Rail, "100:1-2".to_owned()),
+                (naves_core::corridor::Kind::Road, "101:3-4".to_owned()),
+            ],
+            exceptions: vec![exception],
+            ..crate::corridor_stage::CorridorReport::default()
+        };
+        (run, report)
+    }
+
+    #[test]
+    fn an_exception_tells_the_track_that_stands_on_the_road() {
+        // a defect with a cause stays a defect: the track standing on the road is in the exception's message
+        let (run, report) = on_road_fixture();
+        let clearance = [clearance_of("100:1-2", "101:3-4", (102.0, 0.0), 25.0)];
+        let found = clearance_findings(
+            &clearance,
+            Some(&report),
+            std::slice::from_ref(&run),
+            &naves_core::roadnet::Rails::default(),
+        );
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].rule, Rule::CorridorException);
+        assert!(
+            found[0].message.contains("3 piece(s) of track (30 m)")
+                && found[0].message.contains("stand on road 101:3-4"),
+            "{}",
+            found[0].message
+        );
+        // a run of the pair that is no exception's says nothing of it
+        let apart = [clearance_of("100:1-2", "101:3-4", (400.0, 0.0), 25.0)];
+        let found = clearance_findings(
+            &apart,
+            Some(&report),
+            std::slice::from_ref(&run),
+            &naves_core::roadnet::Rails::default(),
+        );
+        assert!(
+            !found[0].message.contains("stand on road"),
+            "{}",
+            found[0].message
+        );
+    }
+
+    #[test]
+    fn the_sites_of_track_on_a_road_keep_their_cause() {
+        let (run, report) = on_road_fixture();
+        let clearance = [clearance_of("100:1-2", "101:3-4", (102.0, 0.0), 25.0)];
+        let sites = on_road_sites(std::slice::from_ref(&run), Some(&report), &clearance);
+        assert_eq!(sites.len(), 1);
+        assert!(sites[0].carried);
+        assert!(!on_road_sites(std::slice::from_ref(&run), Some(&report), &[])[0].carried);
+        assert_eq!((sites[0].pieces, sites[0].metres), (3, 30.0));
+        // the fixture's run is too long to be left out: its pieces are kept (and told)
+        assert_eq!(sites[0].left_out, 0);
+        let mut short = run.clone();
+        short.left_out = true;
+        short.kept = 1;
+        assert_eq!(on_road_sites(&[short], None, &[])[0].left_out, 2);
+        assert_eq!(
+            sites[0].cause,
+            Some((naves_core::corridor::Cause::KeptByTag, "101:3-4".to_owned()))
+        );
+        // with no report the same run has no cause
+        let bare = on_road_sites(std::slice::from_ref(&run), None, &[]);
+        assert_eq!(bare[0].cause, None);
+    }
+
     fn way(
         id: i64,
         family: naves_core::catalog::Family,
@@ -2720,6 +9043,7 @@ mod tests {
             way_id: id,
             source: naves_core::features::Source::Osm,
             kind: naves_core::features::FeatureKind::Road {
+                service: false,
                 family,
                 drivable: true,
                 bridge: false,
@@ -2733,10 +9057,40 @@ mod tests {
                 plan: false,
                 earthwork: true,
                 link: false,
+                unclassified: false,
             },
             points: vec![(0.0, 0.0), (50.0, 0.0)],
             nodes: vec![id * 10, id * 10 + 1],
         }
+    }
+
+    #[test]
+    fn a_bank_tie_the_height_solve_gave_up_is_a_road_rail_conflict() {
+        use naves_core::corridor::BankExcess;
+        let excesses = [BankExcess {
+            at: (120.0, 15.0),
+            a: "road/1".to_owned(),
+            b: String::new(),
+            at_b: (120.0, 0.0),
+            over_m: 2.5,
+        }];
+        let found = bank_tie_findings(&excesses);
+        assert_eq!(found.len(), 1, "one tie, one finding: {found:?}");
+        let finding = found.first().unwrap();
+        assert_eq!(finding.rule, Rule::RoadRailConflict);
+        assert_eq!(finding.at, (120.0, 15.0));
+        assert!(
+            finding
+                .message
+                .contains("the road cannot come to the track's height"),
+            "{}",
+            finding.message
+        );
+        assert!(
+            finding.message.contains("the track at (120, 0)"),
+            "{}",
+            finding.message
+        );
     }
 
     #[test]
@@ -2788,6 +9142,19 @@ mod tests {
     }
 
     #[test]
+    fn a_turned_model_leans_the_other_way_on_the_same_grade() {
+        for grade in [0.04, 0.01, -0.03] {
+            let forward = deck_pitch(grade, false);
+            assert!(
+                forward != 0.0 && forward.signum() == grade.signum(),
+                "{grade}: {forward}"
+            );
+            assert!((deck_pitch(grade, true) + forward).abs() < 1e-12, "{grade}");
+        }
+        assert!(deck_pitch(0.0, true).abs() < 1e-12);
+    }
+
+    #[test]
     fn a_known_object_is_its_catalog_outline_turned_to_its_yaw() {
         let catalog = naves_core::catalog::testing::synthetic_catalog();
         let model = catalog
@@ -2836,8 +9203,77 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_line_moved_across_a_road_is_still_short_along_it_in_the_table_after() {
+        // the line as OpenStreetMap has it runs 10 m beside a road and never crosses it; the line as placed cuts the road at a
+        // shallow angle: the crossing of the placed line is no zone, the road is short along it (R61)
+        let road = naves_core::railclear::Neighbour {
+            line: vec![(0.0, -100.0), (0.0, 500.0)],
+            half_width: 3.0,
+            ends: [true, true],
+        };
+        let osm = vec![(10.0, 0.0), (10.0, 400.0)];
+        let moved = vec![(10.0, 0.0), (10.0, 100.0), (-4.0, 300.0), (-4.0, 400.0)];
+        let around = naves_core::railclear::Surroundings::new(
+            vec![road],
+            std::slice::from_ref(&osm),
+            naves_core::railclear::RAIL_ROAD_CLEARANCE_M,
+        );
+        let mut targets = BTreeMap::new();
+        targets.insert(
+            "rail".to_string(),
+            around.targets(&osm, 2.0, naves_core::railclear::RAIL_ROAD_CLEARANCE_M),
+        );
+        let roads = RailRoads {
+            road_count: 1,
+            platforms: Vec::new(),
+            ids: vec!["road".to_string()],
+            around,
+        };
+        let rails = naves_core::roadnet::Rails {
+            stretches: vec![naves_core::roadnet::Stretch {
+                points: moved,
+                ..plain_stretch("rail", true)
+            }],
+            ..naves_core::roadnet::Rails::default()
+        };
+        let table = clearance_after(&rails, &roads, &targets);
+        let along: f64 = table.iter().map(|r| r.length_m).sum();
+        // from where the line comes within 9 m of the centre (y about 130) to its end
+        assert!(along > 250.0, "{table:?}");
+    }
+
+    #[test]
+    fn a_road_stretch_ends_only_where_no_other_vehicle_road_meets_it() {
+        // a dead end (node 3) and a junction with a bridge (node 2): only the dead end is a road's end
+        let road = |id: &str, start: i64, end: i64| naves_core::roadnet::Stretch {
+            points: vec![(0.0, 0.0), (10.0, 0.0)],
+            start,
+            end,
+            ..plain_stretch(id, true)
+        };
+        let graph = RoadGraph {
+            stretches: vec![
+                road("a", 2, 3),
+                naves_core::roadnet::Stretch {
+                    bridge: true,
+                    ..road("b", 1, 2)
+                },
+            ],
+            crossings: Vec::new(),
+        };
+        let roads = RailRoads::from_graph(
+            &graph,
+            &naves_core::roadnet::Rails::default(),
+            &flat_ground(0.0),
+        );
+        assert_eq!(roads.around.roads().len(), 1);
+        assert_eq!(roads.around.roads()[0].ends, [false, true]);
+    }
+
     fn plain_stretch(id: &str, earthwork: bool) -> naves_core::roadnet::Stretch {
         naves_core::roadnet::Stretch {
+            service: false,
             id: id.to_string(),
             family: naves_core::catalog::Family::Asf3,
             drivable: true,
@@ -2858,6 +9294,8 @@ mod tests {
             plan: false,
             earthwork,
             link: false,
+            unclassified: false,
+            path: false,
         }
     }
 
@@ -2904,6 +9342,364 @@ mod tests {
         }
     }
 
+    /// A flat ground of 100 m, 64 vertices a side.
+    fn flat_ground(height: f32) -> Heightmap {
+        Heightmap {
+            size: 64,
+            cell_m: 5.0,
+            h: vec![height; 64 * 64],
+        }
+    }
+
+    /// A strip along x = `x` from y = 100 to y = 200 at `height`.
+    /// The roads `roads` as the rail stage sees them, around the rail lines `lines`.
+    fn rail_roads(
+        roads: Vec<naves_core::railclear::Neighbour>,
+        lines: &[Vec<(f64, f64)>],
+    ) -> RailRoads {
+        RailRoads {
+            road_count: roads.len(),
+            ids: (0..roads.len()).map(|i| format!("road{i}")).collect(),
+            around: naves_core::railclear::Surroundings::new(
+                roads,
+                lines,
+                naves_core::railclear::RAIL_ROAD_CLEARANCE_M,
+            ),
+            platforms: Vec::new(),
+        }
+    }
+
+    /// A straight piece of track from `a` to `b`.
+    fn track_piece(a: (f64, f64), b: (f64, f64)) -> naves_core::roadfit::FitPiece {
+        let heading = (b.0 - a.0).atan2(b.1 - a.1);
+        let pose = |p: (f64, f64)| naves_core::roadfit::Pose {
+            x: p.0,
+            y: p.1,
+            heading,
+        };
+        naves_core::roadfit::FitPiece {
+            model: "rail_tracke_8".to_string(),
+            origin: pose((f64::midpoint(a.0, b.0), f64::midpoint(a.1, b.1))),
+            start: pose(a),
+            end: pose(b),
+        }
+    }
+
+    /// A road along y = 0 from x = -100 to 100, 7 m wide.
+    fn road_along_x() -> naves_core::railclear::Neighbour {
+        naves_core::railclear::Neighbour {
+            line: vec![(-100.0, 0.0), (100.0, 0.0)],
+            half_width: 3.5,
+            ends: [true, true],
+        }
+    }
+
+    #[test]
+    fn a_piece_is_on_a_road_where_its_centre_line_runs_inside_the_road_for_4_m_or_a_quarter_of_it()
+    {
+        // R65: the track's centre 4 m from the road's centre (half width 3.5) is beside the road, not on it; 3 m from it, it is
+        let line = vec![(-50.0, 4.0), (50.0, 4.0)];
+        let roads = rail_roads(vec![road_along_x()], std::slice::from_ref(&line));
+        let beside = pieces_on_road(&[track_piece((-10.0, 4.0), (0.0, 4.0))], &line, &roads, &[]);
+        assert_eq!(beside, vec![None]);
+        let line = vec![(-50.0, 3.0), (50.0, 3.0)];
+        let roads = rail_roads(vec![road_along_x()], std::slice::from_ref(&line));
+        let on = pieces_on_road(&[track_piece((-10.0, 3.0), (0.0, 3.0))], &line, &roads, &[]);
+        assert_eq!(on, vec![Some(0)]);
+        // a piece of 25 m whose end runs 2 m into the road's surface is not on it
+        let line = vec![(-50.0, 30.0), (0.0, 30.0), (20.0, 1.5)];
+        let roads = rail_roads(vec![road_along_x()], std::slice::from_ref(&line));
+        let corner = pieces_on_road(&[track_piece((0.0, 26.0), (20.0, 1.5))], &line, &roads, &[]);
+        assert_eq!(corner, vec![None]);
+    }
+
+    #[test]
+    fn a_piece_near_a_level_crossing_or_a_bridge_end_is_never_on_a_road() {
+        // R65: a road on the track (y = 1) the whole way, a road across it at x = 0 and a rail bridge ending at x = 60: the pieces
+        // within 15 m of the crossing or of the bridge's end stay; the one 30 m from both is on the road
+        let line = vec![(-100.0, 0.0), (100.0, 0.0)];
+        let along = naves_core::railclear::Neighbour {
+            line: vec![(-100.0, 1.0), (100.0, 1.0)],
+            half_width: 3.5,
+            ends: [true, true],
+        };
+        let across = naves_core::railclear::Neighbour {
+            line: vec![(0.0, -50.0), (0.0, 50.0)],
+            half_width: 3.5,
+            ends: [true, true],
+        };
+        let roads = rail_roads(vec![along, across], std::slice::from_ref(&line));
+        let pieces = [
+            track_piece((-40.0, 0.0), (-30.0, 0.0)),
+            track_piece((-20.0, 0.0), (-10.0, 0.0)),
+            track_piece((40.0, 0.0), (50.0, 0.0)),
+        ];
+        let found = pieces_on_road(&pieces, &line, &roads, &[(60.0, 0.0)]);
+        assert_eq!(found, vec![Some(0), None, None]);
+    }
+
+    #[test]
+    fn only_short_runs_on_a_road_and_runs_at_a_dead_end_are_left_out() {
+        // R65: eight pieces of 10 m along x from a dead end at x = 0; a run of 2 at the dead end and a run of 3 in the middle are
+        // left out, a run of 4 in the middle is kept and told with its metres
+        let pieces: Vec<_> = (0..12)
+            .map(|k| track_piece((f64::from(k) * 10.0, 0.0), (f64::from(k + 1) * 10.0, 0.0)))
+            .collect();
+        let on = [
+            Some(0),
+            Some(0),
+            None,
+            Some(1),
+            Some(1),
+            Some(1),
+            None,
+            Some(0),
+            Some(0),
+            Some(0),
+            Some(0),
+            None,
+        ];
+        let runs = on_road_runs(&pieces, &on, &[(0.0, 0.0)]);
+        let got: Vec<(usize, usize, bool)> =
+            runs.iter().map(|r| (r.first, r.last, r.left_out)).collect();
+        assert_eq!(got, vec![(0, 1, true), (3, 5, true), (7, 10, false)]);
+        assert!((runs[2].metres - 40.0).abs() < 1e-9, "{runs:?}");
+        assert_eq!(runs[1].road, 1);
+        // a run of 5 that reaches the line's dead end at x = 120 is left out
+        let mut to_end = on;
+        to_end[11] = Some(0);
+        let at_end = on_road_runs(&pieces, &to_end, &[(120.0, 0.0)]);
+        let got: Vec<(usize, usize, bool)> = at_end
+            .iter()
+            .map(|r| (r.first, r.last, r.left_out))
+            .collect();
+        assert_eq!(got, vec![(0, 1, true), (3, 5, true), (7, 11, true)]);
+    }
+
+    #[test]
+    fn a_piece_left_out_on_a_road_is_kept_where_its_track_stands_over_1_m_off_the_road() {
+        // R65: a piece of rail r left out on road "road" (rail_piece_on_road); where the solved track stands more than 1 m above
+        // or below the road's surface there (a rail on a bank beside a road below it) the piece is kept after all
+        let left_out = |road_height: f64| {
+            let piece = rail_piece("r");
+            let mut track = RailTrack {
+                chains: vec![vec![piece.clone()]],
+                ..RailTrack::default()
+            };
+            track.solved(vec![strip_at(
+                vec![0],
+                vec![(600.0, 590.0, 120.0), (600.0, 610.0, 120.0)],
+            )]);
+            track.on_road.insert(("r".to_string(), 0));
+            track.left_out.insert(
+                ("r".to_string(), 0),
+                LeftOutPiece {
+                    object: GeneratedObject {
+                        id: ObjectId {
+                            feature: "r".to_string(),
+                            preset: "rail".to_string(),
+                            slot: 0,
+                        },
+                        model: piece.model.clone(),
+                        x: 600.0,
+                        y: 600.0,
+                        yaw: std::f64::consts::FRAC_PI_2,
+                        scale: 1.0,
+                    },
+                    turned: false,
+                    road: "road".to_string(),
+                    samples: vec![(600.0, 595.0), (600.0, 600.0), (600.0, 605.0)],
+                },
+            );
+            track.on_road_runs.push(OnRoadRun {
+                stretch: "r".to_string(),
+                road: 0,
+                road_name: "road".to_string(),
+                first: 0,
+                last: 0,
+                metres: 10.0,
+                at: (600.0, 600.0),
+                left_out: true,
+                kept: 0,
+            });
+            let mut net = PlacedNetwork::default();
+            let mut road = rail_piece("road");
+            road.family = naves_core::catalog::Family::Asf3;
+            net.roads.push(road);
+            let strips = [strip_at(
+                vec![0],
+                vec![(600.0, 590.0, road_height), (600.0, 610.0, road_height)],
+            )];
+            track.keep_pieces_off_the_road_profile(&net, &strips);
+            track
+        };
+        // 3.2 m above the road: kept
+        let high = left_out(116.8);
+        assert_eq!(high.objects.len(), 1);
+        assert!(high.on_road.is_empty() && high.left_out.is_empty());
+        assert_eq!(high.piece_count, 1);
+        let found = high.on_road_findings(None);
+        assert_eq!(found.len(), 1);
+        assert!(found[0].message.contains("kept"), "{}", found[0].message);
+        // 0.5 m: left out
+        let low = left_out(119.5);
+        assert_eq!(low.objects.len(), 0);
+        assert_eq!(low.on_road.len(), 1);
+        let found = low.on_road_findings(None);
+        assert!(
+            found[0].message.contains("left out"),
+            "{}",
+            found[0].message
+        );
+    }
+
+    #[test]
+    fn the_grid_solve_gets_no_bed_under_a_piece_left_out_on_a_road() {
+        // R65: the grid solve reads the bed of a piece from its width (rules::half_width_of); a piece left out on a road has none,
+        // so no bed rows are laid under it there
+        let mut second = placed("r");
+        second.slot.index = 1;
+        let mut track = RailTrack {
+            chains: vec![vec![placed("r"), second]],
+            beds: vec![RailBed {
+                stretch: "r".to_string(),
+                points: vec![(0.0, 0.0), (0.0, 20.0)],
+                width_m: 6.0,
+                shaped: true,
+                trackbed: false,
+            }],
+            ..RailTrack::default()
+        };
+        track.on_road.insert(("r".to_string(), 1));
+        let widths: Vec<f64> = track.sized_chains()[0].iter().map(|p| p.width).collect();
+        assert_eq!(widths.len(), 2);
+        assert!(
+            (widths[0] - 6.0).abs() < 1e-9 && widths[1].abs() < 1e-9,
+            "{widths:?}"
+        );
+    }
+
+    #[test]
+    fn no_bed_is_shaped_under_a_piece_left_out_on_a_road() {
+        // R64: the second of two pieces of track stands on a road and is left out (rail_piece_on_road); the bed under it would cut
+        // the road (the beds rank above every road), so the bed ends with the first piece
+        let mut second = placed("r");
+        second.slot.index = 1;
+        let mut track = RailTrack {
+            chains: vec![vec![placed("r"), second]],
+            beds: vec![RailBed {
+                stretch: "r".to_string(),
+                points: vec![(0.0, 0.0), (0.0, 20.0)],
+                width_m: 5.0,
+                shaped: true,
+                trackbed: false,
+            }],
+            ..RailTrack::default()
+        };
+        let strips = vec![RoadStrip {
+            slots: vec![0, 1],
+            joints: vec![(0.0, 0.0, 1.0), (0.0, 10.0, 1.0), (0.0, 20.0, 1.0)],
+            bridge: Vec::new(),
+            junction: Vec::new(),
+            side_slope: Vec::new(),
+            half_width: 2.5,
+            rank: naves_core::profile::RAIL_RANK,
+        }];
+        assert_eq!(track.bed_strips(&strips, true)[0].joints.len(), 3);
+        track.on_road.insert(("r".to_string(), 1));
+        let beds = track.bed_strips(&strips, true);
+        assert_eq!(beds.len(), 1, "{beds:?}");
+        assert_eq!(beds[0].joints.len(), 2, "{beds:?}");
+    }
+
+    fn line_strip(x: f64, height: f64, half_width: f64, rank: u8) -> RoadStrip {
+        RoadStrip {
+            slots: vec![0],
+            joints: vec![(x, 100.0, height), (x, 200.0, height)],
+            bridge: Vec::new(),
+            junction: Vec::new(),
+            side_slope: Vec::new(),
+            half_width,
+            rank,
+        }
+    }
+
+    fn road_net(x: f64) -> PlacedNetwork {
+        let pose = |y: f64| naves_core::roadfit::Pose { x, y, heading: 0.0 };
+        let mut net = PlacedNetwork::default();
+        net.roads.push(PlacedRoad {
+            slot: naves_core::roadplace::Slot {
+                stretch: "9:1-2".to_string(),
+                index: 0,
+            },
+            kind: PlacedKind::Piece,
+            family: naves_core::catalog::Family::Asf3,
+            drivable: true,
+            model: "m".to_string(),
+            origin: pose(100.0),
+            start: pose(100.0),
+            end: pose(200.0),
+            width: 7.0,
+            scale: 1.0,
+            abreast: 1,
+        });
+        net
+    }
+
+    /// The rail conflicts found for a road finding at `at`, with the terrain shaped to `shaped` and the road's own profile at
+    /// `road_height`; the rail's bed (stretch `r:1-2`) is 10 m from the road at 104 m on ground of 100 m.
+    fn conflicts_at(at: (f64, f64), shaped: f32, road_height: f64) -> Vec<Violation> {
+        let beds = [line_strip(
+            100.0,
+            104.0,
+            3.0,
+            naves_core::profile::RAIL_RANK,
+        )];
+        let roads = [line_strip(110.0, road_height, 3.5, 3)];
+        let (base, shaped) = (flat_ground(100.0), flat_ground(shaped));
+        let net = road_net(110.0);
+        let found = [Violation {
+            rule: Rule::RoadNotDrivable,
+            at,
+            message: "Not drivable".to_string(),
+        }];
+        rail_bed_violations(
+            &RailCheck {
+                beds: &beds,
+                ids: &["r:1-2".to_string()],
+                net: &net,
+                road_strips: &roads,
+                base: &base,
+                shaped: &shaped,
+            },
+            &found,
+        )
+        .into_iter()
+        .filter(|v| v.rule == Rule::RoadRailConflict)
+        .collect()
+    }
+
+    #[test]
+    fn a_road_finding_on_ground_the_rail_holds_is_a_rail_conflict() {
+        let found = conflicts_at((110.0, 150.0), 103.0, 100.0);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(found[0].message.contains("9:1-2") && found[0].message.contains("r:1-2"));
+    }
+
+    #[test]
+    fn a_road_that_fails_for_its_own_reasons_is_no_rail_conflict() {
+        // the terrain there is the road's own profile (it is steep or leans by itself), though the rail's slope reaches it
+        assert_eq!(conflicts_at((110.0, 150.0), 102.0, 102.0).len(), 0);
+        // the rail did not change the ground there
+        assert_eq!(conflicts_at((110.0, 150.0), 100.0, 101.0).len(), 0);
+    }
+
+    #[test]
+    fn a_finding_with_no_road_near_is_no_road_rail_conflict() {
+        // two rails or held ground (no road within its reach): the finding stays what it was
+        assert_eq!(conflicts_at((110.0, 190.0 + 80.0), 103.0, 100.0).len(), 0);
+    }
+
     #[test]
     fn a_strip_of_an_earthwork_free_stretch_is_not_given_to_conform() {
         let graph = RoadGraph {
@@ -2940,5 +9736,1575 @@ mod tests {
             lot_time(Duration::from_millis(10), Some(Duration::from_millis(40))),
             Duration::ZERO
         );
+    }
+
+    fn line_way(
+        id: i64,
+        kind: naves_core::features::FeatureKind,
+        points: [(f64, f64); 2],
+    ) -> Feature {
+        Feature {
+            id: format!("osm/way/{id}/0"),
+            way_id: id,
+            source: naves_core::features::Source::Osm,
+            kind,
+            points: points.to_vec(),
+            nodes: vec![id * 10, id * 10 + 1],
+        }
+    }
+
+    /// A rail along y = 600 and a road across it at x = 600, on a valley floor along the rail.
+    fn road_over_a_rail() -> (RoadGraph, naves_core::roadnet::Rails, Heightmap) {
+        let road = Feature {
+            points: vec![(600.0, 100.0), (600.0, 1100.0)],
+            ..way(
+                2,
+                naves_core::catalog::Family::Asf3,
+                naves_core::features::Oneway::No,
+                false,
+            )
+        };
+        let rail = line_way(
+            1,
+            naves_core::features::FeatureKind::Rail {
+                set: naves_core::catalog::Family::Rail,
+                trackbed_only: false,
+                bridge: false,
+                tunnel: false,
+                service: None,
+                layer: 0,
+                tracks: 1,
+            },
+            [(100.0, 600.0), (1100.0, 600.0)],
+        );
+        let (graph, rails) = split_rails(&build_graph(&[road, rail]));
+        let mut h = Vec::new();
+        for row in 0..120_u32 {
+            for _ in 0..120_u32 {
+                h.push(100.0 + 5.0 * (f32::from(u16::try_from(row).unwrap_or(0)) - 60.0).abs());
+            }
+        }
+        (
+            graph,
+            rails,
+            Heightmap {
+                size: 120,
+                cell_m: 10.0,
+                h,
+            },
+        )
+    }
+
+    /// A road along y = 600 on the valley floor and a rail across it at x = 600, which climbs the valley's sides.
+    fn rail_over_a_road() -> (RoadGraph, naves_core::roadnet::Rails, Heightmap) {
+        let road = Feature {
+            points: vec![(100.0, 600.0), (1100.0, 600.0)],
+            ..way(
+                2,
+                naves_core::catalog::Family::Asf3,
+                naves_core::features::Oneway::No,
+                false,
+            )
+        };
+        let rail = line_way(
+            1,
+            naves_core::features::FeatureKind::Rail {
+                set: naves_core::catalog::Family::Rail,
+                trackbed_only: false,
+                bridge: false,
+                tunnel: false,
+                service: None,
+                layer: 0,
+                tracks: 1,
+            },
+            [(600.0, 100.0), (600.0, 1100.0)],
+        );
+        let (graph, rails) = split_rails(&build_graph(&[road, rail]));
+        let mut h = Vec::new();
+        for row in 0..120_u32 {
+            for _ in 0..120_u32 {
+                h.push(100.0 + 5.0 * (f32::from(u16::try_from(row).unwrap_or(0)) - 60.0).abs());
+            }
+        }
+        (
+            graph,
+            rails,
+            Heightmap {
+                size: 120,
+                cell_m: 10.0,
+                h,
+            },
+        )
+    }
+
+    #[test]
+    fn a_rail_over_a_road_that_is_no_bridge_gets_a_span_of_the_longest_bridge_over_it() {
+        let catalog = naves_core::catalog::testing::synthetic_catalog();
+        let (graph, rails, base) = rail_over_a_road();
+        let nobody = |_: &naves_core::roadnet::Stretch| false;
+        let spans = rail_separation_spans(&graph, &rails, &base, &[], &catalog, &[], &nobody);
+        assert_eq!(spans.len(), 1, "{spans:?}");
+        let span = &spans[0];
+        assert_eq!(
+            rails.stretches[span.stretch].family,
+            naves_core::catalog::Family::Rail
+        );
+        // centred on the crossing, 500 m along the rail, as long as Rail_Bridge_40
+        assert!(
+            (f64::midpoint(span.from_m, span.to_m) - 500.0).abs() < 1.0
+                && (span.to_m - span.from_m - 42.09).abs() < 0.01,
+            "{span:?}"
+        );
+        // the cut makes a bridge stretch the rails' placement chains pieces on
+        let cut = naves_core::roadnet::rails_with_bridge_spans(&rails, &spans);
+        assert_eq!(cut.stretches.iter().filter(|s| s.bridge).count(), 1);
+        let joined = join_rails(&graph, &cut);
+        assert!(
+            classify_crossings(&joined, &base, &[], &[])
+                .iter()
+                .any(|c| matches!(c, RailCrossing::RailOver { bridge: true, .. }))
+        );
+        // an abandoned line has no track to carry over
+        assert_eq!(
+            rail_separation_spans(&graph, &rails, &base, &[], &catalog, &[], &|_| true).len(),
+            0
+        );
+        // on flat ground the crossing is level and nothing is spanned
+        let flat = Heightmap {
+            h: vec![100.0; base.h.len()],
+            ..base
+        };
+        assert_eq!(
+            rail_separation_spans(&graph, &rails, &flat, &[], &catalog, &[], &nobody).len(),
+            0
+        );
+    }
+
+    #[test]
+    fn a_road_over_a_rail_that_is_no_bridge_gets_a_span_over_it() {
+        let catalog = naves_core::catalog::testing::synthetic_catalog();
+        let (graph, rails, base) = road_over_a_rail();
+        let spans = separation_spans(&graph, &rails, &base, &[], &catalog, &[]);
+        assert_eq!(spans.len(), 1, "{spans:?}");
+        let span = &spans[0];
+        assert_eq!(
+            graph.stretches[span.stretch].family,
+            naves_core::catalog::Family::Asf3
+        );
+        // centred on the crossing, 500 m along the road
+        assert!(
+            (f64::midpoint(span.from_m, span.to_m) - 500.0).abs() < 1.0 && span.to_m > span.from_m,
+            "{span:?}"
+        );
+        // on flat ground the crossing is level and nothing is spanned
+        let flat = Heightmap {
+            h: vec![100.0; base.h.len()],
+            ..base
+        };
+        assert_eq!(
+            separation_spans(&graph, &rails, &flat, &[], &catalog, &[]).len(),
+            0
+        );
+    }
+
+    /// An abandoned line along y = 500 from x = 100 to x = 600 (stretch `1:1-2`).
+    fn trackbed_line() -> naves_core::roadnet::Rails {
+        let line = line_way(
+            1,
+            naves_core::features::FeatureKind::Rail {
+                set: naves_core::catalog::Family::Rail,
+                trackbed_only: true,
+                bridge: false,
+                tunnel: false,
+                service: None,
+                layer: 0,
+                tracks: 1,
+            },
+            [(100.0, 500.0), (600.0, 500.0)],
+        );
+        split_rails(&build_graph(&[line])).1
+    }
+
+    #[test]
+    fn a_trackbed_that_needs_a_large_cut_or_fill_is_interrupted_there() {
+        let rails = trackbed_line();
+        let id = rails.stretches[0].id.clone();
+        // the profile climbs 20 m over the ground between x = 250 and x = 350 (a valley whose bridge is gone)
+        let strip = strip_at(
+            vec![0, 0, 0, 0],
+            vec![
+                (100.0, 500.0, 100.0),
+                (250.0, 500.0, 100.0),
+                (300.0, 500.0, 120.0),
+                (350.0, 500.0, 120.0),
+                (500.0, 500.0, 100.0),
+            ],
+        );
+        let ground = Heightmap {
+            size: 120,
+            cell_m: 10.0,
+            h: vec![100.0; 120 * 120],
+        };
+        let dry = |_: (f64, f64)| false;
+        let (spans, found) = trackbed_cuts(
+            &rails,
+            &|_| true,
+            std::slice::from_ref(&strip),
+            std::slice::from_ref(&id),
+            &ground,
+            &dry,
+        );
+        assert_eq!(spans.len(), 1, "{spans:?}");
+        // the run lies over 10 m from x = 275 to x = 425 (175 to 325 along the line), and 10 m more on both sides
+        assert!(
+            (spans[0].from_m - 165.0).abs() < 6.0 && (spans[0].to_m - 335.0).abs() < 6.0,
+            "{spans:?}"
+        );
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].rule, Rule::RailEarthworkLarge);
+        assert!(found[0].message.contains(&id) && found[0].message.contains("20.0 m"));
+        // an active line (not a trackbed) is never interrupted: it keeps its profile and only reports
+        let (none, quiet) = trackbed_cuts(&rails, &|_| false, &[strip], &[id], &ground, &dry);
+        assert!(none.is_empty() && quiet.is_empty());
+    }
+
+    #[test]
+    fn placing_the_rails_again_keeps_the_count_of_widened_curves() {
+        let first = RailTrack {
+            widened_curves: 4,
+            widen_unreached: 1,
+            widen_max_move_m: 11.1,
+            ..RailTrack::default()
+        };
+        let again = RailTrack::default();
+        let kept = carry_widening(Some(first), again);
+        assert_eq!((kept.widened_curves, kept.widen_unreached), (4, 1));
+        assert!((kept.widen_max_move_m - 11.1).abs() < 1e-12);
+        assert_eq!(carry_widening(None, RailTrack::default()).widened_curves, 0);
+    }
+
+    #[test]
+    fn a_false_crossing_gets_no_block_no_barriers_and_a_conflict() {
+        let catalog = naves_core::catalog::testing::synthetic_catalog();
+        let road = Feature {
+            points: vec![(100.0, 600.0), (1100.0, 600.0)],
+            ..way(
+                2,
+                naves_core::catalog::Family::Asf3,
+                naves_core::features::Oneway::No,
+                false,
+            )
+        };
+        let rail = line_way(
+            1,
+            naves_core::features::FeatureKind::Rail {
+                set: naves_core::catalog::Family::Rail,
+                trackbed_only: false,
+                bridge: false,
+                tunnel: false,
+                service: None,
+                layer: 0,
+                tracks: 1,
+            },
+            [(100.0, 620.0), (1100.0, 620.0)],
+        );
+        let (graph, mut rails) = split_rails(&build_graph(&[road, rail]));
+        // the rail runs beside the road (OpenStreetMap line); its widened curve swings across the road
+        for stretch in &mut rails.stretches {
+            rails
+                .osm_lines
+                .insert(stretch.id.clone(), stretch.points.clone());
+            stretch.points = vec![
+                (100.0, 620.0),
+                (500.0, 620.0),
+                (600.0, 580.0),
+                (700.0, 620.0),
+                (1100.0, 620.0),
+            ];
+        }
+        let joined = join_rails(&graph, &rails);
+        let crossings = classify_crossings(&joined, &level_ground(), &[], &[]);
+        assert_eq!(crossings.len(), 0, "no crossing is classified");
+        let rail_id = rails.stretches[0].id.clone();
+        let mut track = RailTrack {
+            chains: vec![vec![rail_piece(&rail_id)]],
+            ..RailTrack::default()
+        };
+        track.set_crossings(&joined, &crossings, &catalog, None);
+        assert_eq!(track.sites.len(), 0);
+        assert_eq!(track.objects.len(), 0);
+        let found = false_crossing_violations(&graph, &rails);
+        assert_eq!(found.len(), 2, "one conflict for each false place");
+        assert!(found.iter().all(|v| v.rule == Rule::RoadRailConflict
+            && v.message.contains("runs beside")
+            && v.message.contains(&rail_id)));
+    }
+
+    #[test]
+    fn the_water_finding_of_a_cut_hides_the_rest_of_the_same_stretch_only() {
+        let water = |stretch: &str, at: (f64, f64)| Violation {
+            rule: Rule::RailInWater,
+            at,
+            message: format!("Railway {stretch} stands in water with no bridge over it"),
+        };
+        let cut = Violation {
+            message: "abandoned railway stretch 1:1-2 stands in water with no bridge over it: its trackbed is \
+                      interrupted there (no bed, no path)"
+                .to_string(),
+            ..water("1:1-2", (100.0, 100.0))
+        };
+        let kept = water_findings_not_reported(
+            &[cut],
+            vec![
+                water("1:1-2", (101.0, 100.0)),
+                water("9:3-4", (101.0, 100.0)),
+                water("1:1-2", (400.0, 100.0)),
+            ],
+        );
+        let ids: Vec<(String, f64)> = kept.iter().map(|v| (v.message.clone(), v.at.0)).collect();
+        assert_eq!(kept.len(), 2, "{ids:?}");
+        assert!(kept[0].message.contains("9:3-4") && kept[1].message.contains("1:1-2"));
+    }
+
+    #[test]
+    fn an_interrupted_or_bridge_trackbed_is_not_counted_as_trackbed() {
+        let mut rails = trackbed_line();
+        let tags = |_: &naves_core::roadnet::Stretch| (true, false, 1_u8);
+        let mut track = RailTrack::default();
+        add_beds(&mut track, &rails, &tags);
+        assert!((track.trackbed_m - 500.0).abs() < 1e-6);
+        rails.stretches[0].bridge = true;
+        let mut cut = RailTrack::default();
+        add_beds(&mut cut, &rails, &tags);
+        assert!(cut.trackbed_m.abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_trackbed_in_water_is_interrupted_and_reported() {
+        let rails = trackbed_line();
+        let ground = flat_ground(100.0);
+        // a river across the line between x = 300 and x = 340
+        let river = |p: (f64, f64)| (300.0..=340.0).contains(&p.0);
+        let (spans, found) = trackbed_cuts(&rails, &|_| true, &[], &[], &ground, &river);
+        assert_eq!(spans.len(), 1, "{spans:?}");
+        // the run, from x = 300 to x = 340 (200 to 240 along the line), and 10 m more on both sides
+        assert!(
+            (spans[0].from_m - 190.0).abs() < 1.0 && (spans[0].to_m - 250.0).abs() < 1.0,
+            "{spans:?}"
+        );
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].rule, Rule::RailInWater);
+        let dry = |_: (f64, f64)| false;
+        assert_eq!(
+            trackbed_cuts(&rails, &|_| true, &[], &[], &ground, &dry)
+                .0
+                .len(),
+            0
+        );
+    }
+
+    /// A piece of the rail stretch `stretch` (what the strips' slots index).
+    fn rail_piece(stretch: &str) -> PlacedRoad {
+        let pose = naves_core::roadfit::Pose {
+            x: 600.0,
+            y: 600.0,
+            heading: std::f64::consts::FRAC_PI_2,
+        };
+        PlacedRoad {
+            slot: naves_core::roadplace::Slot {
+                stretch: stretch.to_string(),
+                index: 0,
+            },
+            kind: PlacedKind::Piece,
+            family: naves_core::catalog::Family::Rail,
+            drivable: false,
+            model: "m".to_string(),
+            origin: pose,
+            start: pose,
+            end: pose,
+            width: 6.0,
+            scale: 1.0,
+            abreast: 1,
+        }
+    }
+
+    fn strip_at(slots: Vec<usize>, joints: Vec<(f64, f64, f64)>) -> RoadStrip {
+        RoadStrip {
+            slots,
+            joints,
+            bridge: Vec::new(),
+            junction: Vec::new(),
+            side_slope: Vec::new(),
+            half_width: 3.0,
+            rank: naves_core::profile::RAIL_RANK,
+        }
+    }
+
+    #[test]
+    fn a_track_that_starts_at_the_end_of_a_bridge_starts_at_its_height() {
+        // R57: the bridge ends one strip (its rigid deck), the track after it starts another a few centimetres away (a join the fit
+        // could not make pose to pose); the grid leaves that first joint free, so it is put at the bridge's end
+        let mut bridge = strip_at(vec![0], vec![(0.0, 0.0, 10.0), (20.0, 0.0, 10.6)]);
+        bridge.bridge = vec![true];
+        let after = strip_at(
+            vec![1, 1],
+            vec![(20.2, 0.1, 10.2), (40.0, 0.0, 10.7), (60.0, 0.0, 11.0)],
+        );
+        let far = strip_at(vec![2], vec![(21.0, 0.0, 9.0), (40.0, 5.0, 9.0)]);
+        let mut strips = vec![bridge.clone(), after, far.clone()];
+        starts_on_bridge_ends(&mut strips);
+        assert!(
+            (strips[1].joints[0].2 - 10.6).abs() < 1e-9,
+            "{:?}",
+            strips[1]
+        );
+        assert!((strips[1].joints[1].2 - 10.7).abs() < 1e-9);
+        assert_eq!(strips[0], bridge, "the bridge stays");
+        assert_eq!(strips[2], far, "a start a metre away is no join");
+    }
+
+    fn level_ground() -> Heightmap {
+        Heightmap {
+            size: 120,
+            cell_m: 10.0,
+            h: vec![100.0; 120 * 120],
+        }
+    }
+
+    #[test]
+    fn the_crossing_objects_follow_the_sites_and_are_made_again_on_new_strips() {
+        let catalog = naves_core::catalog::testing::synthetic_catalog();
+        let (graph, rails, _) = road_over_a_rail();
+        let joined = join_rails(&graph, &rails);
+        let crossings = classify_crossings(&joined, &level_ground(), &[], &[]);
+        let rail = rails.stretches[0].id.clone();
+        let mut track = RailTrack {
+            chains: vec![vec![rail_piece(&rail)]],
+            ..RailTrack::default()
+        };
+        track.set_crossings(&joined, &crossings, &catalog, None);
+        // no solved strip, no object
+        assert_eq!(track.sites.len(), 1);
+        assert_eq!(track.objects.len(), 0);
+        let strip = |height: f64| {
+            strip_at(
+                vec![0],
+                vec![(500.0, 600.0, height), (700.0, 600.0, height)],
+            )
+        };
+        track.solved(vec![strip(120.0)]);
+        // a block and, on a road of class tertiary, two barriers
+        assert_eq!(track.objects.len(), 3, "{:?}", track.objects);
+        assert!(
+            track
+                .levels
+                .values()
+                .all(|l| (l.height - 120.0).abs() < 1e-9)
+        );
+        // solved again: the objects are replaced, not doubled
+        track.solved(vec![strip(110.0)]);
+        assert_eq!(track.objects.len(), 3);
+        assert!(
+            track
+                .levels
+                .values()
+                .all(|l| (l.height - 110.0).abs() < 1e-9)
+        );
+    }
+
+    #[test]
+    fn a_solved_piece_steeper_than_the_limit_is_a_rail_grade_finding_in_every_solve() {
+        // a piece of 100 m that the solve left 27 % steep (a bridge model over a dip read back from the terrain) is told, one that
+        // keeps the limit is not; the finding reads the pieces, so it does not depend on which solve made them
+        let steep = |rise: f64| {
+            let mut track = RailTrack {
+                chains: vec![vec![rail_piece("1:2-3")]],
+                ..RailTrack::default()
+            };
+            track.solved(vec![strip_at(
+                vec![0],
+                vec![(500.0, 600.0, 100.0), (600.0, 600.0, 100.0 + rise)],
+            )]);
+            track.check_grades(0.04, &[]);
+            track.violations
+        };
+        let found = steep(27.0);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!(found[0].rule, Rule::RailGrade);
+        assert_eq!(steep(3.0).len(), 0);
+    }
+
+    #[test]
+    fn a_steep_piece_the_grid_solve_told_already_is_told_once() {
+        // the grid solve tells a rail grade once per square of 50 m; a solved piece in a square it told is not told again, one
+        // in another square is
+        let told = |at: (f64, f64)| {
+            let mut track = RailTrack {
+                chains: vec![vec![rail_piece("1:2-3")]],
+                ..RailTrack::default()
+            };
+            track.solved(vec![strip_at(
+                vec![0],
+                vec![(500.0, 600.0, 100.0), (600.0, 600.0, 127.0)],
+            )]);
+            track.check_grades(0.04, &[at]);
+            track.violations
+        };
+        assert_eq!(told((620.0, 630.0)).len(), 0);
+        assert_eq!(told((700.0, 600.0)).len(), 1);
+    }
+
+    #[test]
+    fn a_signal_too_far_from_its_moved_line_is_told() {
+        use naves_core::railgraph::{LostPoint, RailPointKind};
+        let lost = |kind| LostPoint {
+            node: 7,
+            kind,
+            point: (1.0, 2.0),
+            moved_m: 30.0,
+        };
+        let found =
+            lost_point_findings(&[lost(RailPointKind::Signal), lost(RailPointKind::Switch)]);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!(found[0].rule, Rule::RailPointLost);
+        assert_eq!(found[0].at, (1.0, 2.0));
+        assert!(found[0].message.contains("30.0 m"), "{}", found[0].message);
+    }
+
+    #[test]
+    fn a_push_that_breaks_the_track_is_dropped_with_the_pushes_of_the_stretches_joined_to_it() {
+        let line = |stretch: &str, broken: Option<f64>| naves_core::roadplace::RailLine {
+            stretch: stretch.to_string(),
+            outcome: Ok(naves_core::roadplace::RailPlaced {
+                set: Family::Rail,
+                pieces: Vec::new(),
+                gap_m: 0.0,
+                max_deviation_m: 0.0,
+                closed: true,
+                end: naves_core::roadfit::Pose {
+                    x: 0.0,
+                    y: 0.0,
+                    heading: 0.0,
+                },
+                bridge: None,
+            }),
+            reversed: false,
+            ends_line: false,
+            broken_join: broken.map(|gap| ((f64::from(stretch.as_bytes()[0]), 0.0), gap)),
+            branch: false,
+            after_turnout: false,
+            ties: Vec::new(),
+            plain_switch: None,
+            turnout_ties: Vec::new(),
+            map_edge_end: false,
+        };
+        let base = road_over_a_rail().1.stretches[0].clone();
+        let stretch = |id: &str, start: i64, end: i64| naves_core::roadnet::Stretch {
+            id: id.to_string(),
+            start,
+            end,
+            ..base.clone()
+        };
+        // a - b - c in a line, d on its own; d is broken with and without the moves, b only with them
+        let stretches = vec![
+            stretch("1:1-2", 1, 2),
+            stretch("2:2-3", 2, 3),
+            stretch("3:3-4", 3, 4),
+            stretch("4:7-8", 7, 8),
+        ];
+        let plain = vec![
+            line("1:1-2", None),
+            line("2:2-3", None),
+            line("3:3-4", None),
+            line("4:7-8", Some(0.6)),
+        ];
+        let mut pushed = plain.clone();
+        pushed[1] = line("2:2-3", Some(0.4));
+        let mut left_out = plain.clone();
+        left_out[2].outcome = Err(naves_core::roadplace::RailLeftOut {
+            at: (0.0, 0.0),
+            reason: String::new(),
+            bridge: false,
+        });
+        let closure = |_: Family| 0.05;
+        assert_eq!(
+            broken_by_pushes(&plain, &pushed, &stretches, &closure, 1),
+            ["1:1-2", "2:2-3", "3:3-4"].map(String::from).into()
+        );
+        assert_eq!(
+            broken_by_pushes(&plain, &left_out, &stretches, &closure, 1),
+            ["2:2-3", "3:3-4"].map(String::from).into()
+        );
+        assert!(broken_by_pushes(&plain, &plain, &stretches, &closure, 1).is_empty());
+        // d is broken in both fits, but its gap is wider with the moves (by more than 5 cm): that counts, a few centimetres do not
+        let mut worse = plain.clone();
+        worse[3] = line("4:7-8", Some(0.96));
+        assert_eq!(
+            broken_by_pushes(&plain, &worse, &stretches, &closure, 1),
+            ["4:7-8"].map(String::from).into()
+        );
+        let mut alike = plain.clone();
+        alike[3] = line("4:7-8", Some(0.63));
+        assert!(broken_by_pushes(&plain, &alike, &stretches, &closure, 1).is_empty());
+        // the moves that break a stretch may lie further along its line: two joins away, and the whole line
+        let mut far = plain.clone();
+        far[0] = line("1:1-2", Some(0.4));
+        assert_eq!(
+            broken_by_pushes(&plain, &far, &stretches, &closure, 1),
+            ["1:1-2", "2:2-3"].map(String::from).into()
+        );
+        assert_eq!(
+            broken_by_pushes(&plain, &far, &stretches, &closure, 2),
+            ["1:1-2", "2:2-3", "3:3-4"].map(String::from).into()
+        );
+        assert_eq!(
+            broken_by_pushes(&plain, &far, &stretches, &closure, usize::MAX),
+            ["1:1-2", "2:2-3", "3:3-4"].map(String::from).into()
+        );
+    }
+
+    #[test]
+    fn a_stretch_that_ends_at_the_edge_of_the_map_is_no_closure_finding() {
+        let cut = naves_core::roadplace::RailLine {
+            stretch: "1:-5-3".to_string(),
+            outcome: Err(naves_core::roadplace::RailLeftOut {
+                at: (0.0, 0.0),
+                reason: String::new(),
+                bridge: false,
+            }),
+            reversed: false,
+            ends_line: true,
+            broken_join: None,
+            branch: false,
+            after_turnout: false,
+            ties: Vec::new(),
+            plain_switch: None,
+            turnout_ties: Vec::new(),
+            map_edge_end: true,
+        };
+        let open = naves_core::roadplace::RailLine {
+            map_edge_end: false,
+            ..cut.clone()
+        };
+        let placed = naves_core::roadplace::RailPlaced {
+            set: naves_core::catalog::Family::Rail,
+            pieces: Vec::new(),
+            gap_m: 0.5,
+            max_deviation_m: 0.0,
+            closed: false,
+            end: naves_core::roadfit::Pose {
+                x: 1.0,
+                y: 2.0,
+                heading: 0.0,
+            },
+            bridge: None,
+        };
+        assert!(closure_miss(&cut.stretch, (cut.ends_line, cut.map_edge_end), &placed).is_none());
+        assert!(
+            closure_miss(&open.stretch, (open.ends_line, open.map_edge_end), &placed).is_some()
+        );
+    }
+
+    #[test]
+    fn the_point_objects_have_their_own_slots_and_are_made_again_on_new_strips() {
+        let catalog = naves_core::catalog::testing::synthetic_catalog();
+        let (graph, rails, _) = road_over_a_rail();
+        let joined = join_rails(&graph, &rails);
+        let crossings = classify_crossings(&joined, &level_ground(), &[], &[]);
+        let rail = rails.stretches[0].id.clone();
+        let mut track = RailTrack {
+            chains: vec![vec![rail_piece(&rail)]],
+            ..RailTrack::default()
+        };
+        let signal = naves_core::railgraph::RailNode {
+            id: 99,
+            point: (550.0, 600.0),
+            tags: BTreeMap::from([("railway".to_string(), "signal".to_string())]),
+        };
+        track.set_points(&joined, &[signal], &[], &[]);
+        track.set_crossings(&joined, &crossings, &catalog, None);
+        // no solved strip, no object
+        assert_eq!(track.objects.len(), 0);
+        let strip = |height: f64| {
+            strip_at(
+                vec![0],
+                vec![(500.0, 600.0, height), (700.0, 600.0, height)],
+            )
+        };
+        track.solved(vec![strip(120.0)]);
+        // the crossing's block and two barriers, and the signal in its own slot range
+        assert_eq!(track.objects.len(), 4, "{:?}", track.objects);
+        let signals: Vec<_> = track
+            .objects
+            .iter()
+            .filter(|o| o.model == naves_core::rail::SIGNAL_MODEL)
+            .collect();
+        assert_eq!(signals.len(), 1);
+        assert_eq!(signals[0].id.slot, naves_core::rail::POINT_SLOT_BASE);
+        let signal_id = signals[0].id.clone();
+        assert!(track.levels.contains_key(&signal_id));
+        // solved again: replaced, not doubled, at the new height
+        track.solved(vec![strip(110.0)]);
+        assert_eq!(track.objects.len(), 4);
+        assert!((track.levels[&signal_id].height - 110.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_stretch_that_runs_against_its_way_is_marked_reversed() {
+        let (graph, rails, _) = road_over_a_rail();
+        let joined = join_rails(&graph, &rails);
+        let rail_way = line_way(
+            1,
+            naves_core::features::FeatureKind::Rail {
+                set: naves_core::catalog::Family::Rail,
+                trackbed_only: false,
+                bridge: false,
+                tunnel: false,
+                service: None,
+                layer: 0,
+                tracks: 1,
+            },
+            [(100.0, 600.0), (1100.0, 600.0)],
+        );
+        let against = Feature {
+            points: vec![(1100.0, 600.0), (100.0, 600.0)],
+            ..rail_way.clone()
+        };
+        let reversed_of = |features: &[Feature]| {
+            let mut track = RailTrack::default();
+            track.set_points(&joined, &[], &[], features);
+            let rail = joined
+                .stretches
+                .iter()
+                .position(|s| s.family == naves_core::catalog::Family::Rail)
+                .unwrap();
+            let line = track.point_lines[rail].clone();
+            assert!(line.rail && !line.small);
+            // the road is no rail line
+            assert_eq!(track.point_lines.iter().filter(|l| l.rail).count(), 1);
+            line.reversed
+        };
+        // the stretch runs one way or the other, the way's direction decides
+        assert_ne!(reversed_of(&[rail_way]), reversed_of(&[against]));
+        assert!(!reversed_of(&[]), "no feature: not reversed");
+    }
+
+    #[test]
+    fn a_tie_that_was_not_kept_is_reported_and_gets_no_block() {
+        let catalog = naves_core::catalog::testing::synthetic_catalog();
+        let (graph, rails, _) = road_over_a_rail();
+        let joined = join_rails(&graph, &rails);
+        let crossings = classify_crossings(&joined, &level_ground(), &[], &[]);
+        let (rail, road) = (rails.stretches[0].id.clone(), graph.stretches[0].id.clone());
+        let mut track = RailTrack {
+            chains: vec![vec![rail_piece(&rail)]],
+            ..RailTrack::default()
+        };
+        track.solved(vec![strip_at(
+            vec![0],
+            vec![(500.0, 600.0, 120.0), (700.0, 600.0, 120.0)],
+        )]);
+        let mut net = PlacedNetwork::default();
+        let mut piece = rail_piece(&road);
+        piece.family = naves_core::catalog::Family::Asf3;
+        net.roads.push(piece);
+        let road_strip = |height: f64| {
+            strip_at(
+                vec![0],
+                vec![(600.0, 500.0, height), (600.0, 700.0, height)],
+            )
+        };
+        // 0.5 m off the top of the block: a step
+        let apart = [road_strip(120.5 + naves_core::rail::crossing_rise_m(false))];
+        track.set_crossings(&joined, &crossings, &catalog, Some((&net, &apart)));
+        assert_eq!(track.sites.len(), 0);
+        assert_eq!(track.objects.len(), 0);
+        let steps: Vec<_> = track
+            .violations
+            .iter()
+            .filter(|v| v.rule == Rule::RailLevelCrossingStep)
+            .collect();
+        assert_eq!(steps.len(), 1, "{:?}", track.violations);
+        assert!(steps[0].message.contains("0.50 m"), "{}", steps[0].message);
+        // within 0.1 m: kept, and the report is gone
+        let kept = [road_strip(
+            120.05 + naves_core::rail::crossing_rise_m(false),
+        )];
+        track.set_crossings(&joined, &crossings, &catalog, Some((&net, &kept)));
+        assert_eq!(track.objects.len(), 3);
+        assert!(
+            track
+                .violations
+                .iter()
+                .all(|v| v.rule != Rule::RailLevelCrossingStep)
+        );
+        // a road strip of another stretch is not the road
+        let mut other = net.clone();
+        other.roads[0].slot.stretch = "other".to_string();
+        track.set_crossings(&joined, &crossings, &catalog, Some((&other, &apart)));
+        assert_eq!(track.objects.len(), 3, "no road height, no check");
+    }
+
+    #[test]
+    fn the_rail_height_is_read_from_its_own_stretch() {
+        // the strips of another rail close by are not the rail of the crossing
+        let strips = [
+            strip_at(vec![0], vec![(0.0, 0.0, 50.0), (100.0, 0.0, 50.0)]),
+            strip_at(vec![1], vec![(0.0, 2.0, 70.0), (100.0, 2.0, 70.0)]),
+        ];
+        let names = ["near", "far"];
+        let stretch = |slot: usize| names.get(slot).copied();
+        assert_eq!(
+            height_on(&strips, &stretch, "near", (50.0, 1.9)),
+            Some(50.0)
+        );
+        assert_eq!(height_on(&strips, &stretch, "far", (50.0, 0.0)), Some(70.0));
+        assert_eq!(height_on(&strips, &stretch, "none", (50.0, 0.0)), None);
+    }
+
+    #[test]
+    fn a_crossing_in_a_junction_piece_gets_no_block_and_no_span() {
+        let catalog = naves_core::catalog::testing::synthetic_catalog();
+        // the valley would make the road a bridge over the rail
+        let (graph, rails, valley) = road_over_a_rail();
+        assert_eq!(
+            separation_spans(&graph, &rails, &valley, &[], &catalog, &[]).len(),
+            1
+        );
+        let piece = Junction {
+            at: (600.0, 606.0),
+            kind: JunctionKind::Piece,
+            ground: 100.0,
+            height: 100.0,
+            rank: 1,
+            patch_m: 12.0,
+            stretches: BTreeSet::new(),
+            lower: BTreeSet::new(),
+            gradient: (0.0, 0.0),
+            tilt_axis: None,
+            tilt_cap: 0.0,
+            fixed: false,
+        };
+        let pieces = [piece];
+        assert_eq!(
+            separation_spans(&graph, &rails, &valley, &[], &catalog, &pieces).len(),
+            0
+        );
+        let joined = join_rails(&graph, &rails);
+        let crossings = classify_crossings(&joined, &valley, &[], &pieces);
+        assert!(matches!(
+            crossings[..],
+            [RailCrossing::Level { junction: true, .. }]
+        ));
+        let mut track = RailTrack::default();
+        track.set_crossings(&joined, &crossings, &catalog, None);
+        assert_eq!(track.sites.len(), 0);
+    }
+
+    /// A track at y = 600 on `rail_height` with the road strip at x = 600 on `road_height`, and the network of that road.
+    fn tie_case(
+        graph: &RoadGraph,
+        rails: &naves_core::roadnet::Rails,
+        rail_height: f64,
+    ) -> (RailTrack, PlacedNetwork) {
+        let rail = rails.stretches[0].id.clone();
+        let mut track = RailTrack {
+            chains: vec![vec![rail_piece(&rail)]],
+            ..RailTrack::default()
+        };
+        track.solved(vec![strip_at(
+            vec![0],
+            vec![(500.0, 600.0, rail_height), (700.0, 600.0, rail_height)],
+        )]);
+        let mut net = PlacedNetwork::default();
+        let mut piece = rail_piece(&graph.stretches[0].id);
+        piece.family = naves_core::catalog::Family::Asf3;
+        net.roads.push(piece);
+        (track, net)
+    }
+
+    fn road_strip_at(height: f64) -> RoadStrip {
+        strip_at(
+            vec![0],
+            vec![(600.0, 500.0, height), (600.0, 700.0, height)],
+        )
+    }
+
+    #[test]
+    fn a_broken_tie_inside_a_junction_piece_is_reported_too() {
+        let catalog = naves_core::catalog::testing::synthetic_catalog();
+        let (graph, rails, valley) = road_over_a_rail();
+        let joined = join_rails(&graph, &rails);
+        let piece = Junction {
+            at: (600.0, 606.0),
+            kind: JunctionKind::Piece,
+            ground: 100.0,
+            height: 100.0,
+            rank: 1,
+            patch_m: 12.0,
+            stretches: BTreeSet::new(),
+            lower: BTreeSet::new(),
+            gradient: (0.0, 0.0),
+            tilt_axis: None,
+            tilt_cap: 0.0,
+            fixed: false,
+        };
+        let crossings = classify_crossings(&joined, &valley, &[], &[piece]);
+        let (mut track, net) = tie_case(&graph, &rails, 120.0);
+        let heads = naves_core::rail::RAIL_HEAD_ABOVE_PROFILE_M;
+        // the road at the rail's profile: 0.445 m below the rail heads, a ridge (R58)
+        let apart = [road_strip_at(120.0)];
+        track.set_crossings(&joined, &crossings, &catalog, Some((&net, &apart)));
+        let steps = |t: &RailTrack| {
+            t.violations
+                .iter()
+                .filter(|v| v.rule == Rule::RailLevelCrossingStep)
+                .count()
+        };
+        assert_eq!(steps(&track), 1, "{:?}", track.violations);
+        assert_eq!(track.sites.len(), 0);
+        // kept (the road at the rail heads: no block inside a junction piece): no finding, and still no block
+        let kept = [road_strip_at(120.0 + heads)];
+        track.set_crossings(&joined, &crossings, &catalog, Some((&net, &kept)));
+        assert_eq!(steps(&track), 0);
+        assert_eq!(track.sites.len(), 0);
+        // the grid ties road and rail at one height: the road is humped to the rail heads at the crossing, within 2 cm
+        let (humped, ground) = track.crossing_humps(&net, &[road_strip_at(120.0)]);
+        let top = humped[0]
+            .joints
+            .iter()
+            .map(|j| j.2)
+            .fold(f64::MIN, f64::max);
+        assert!((top - 120.0 - heads).abs() < 0.02, "{humped:?}");
+        assert_ne!(ground.len(), 0);
+        assert_eq!(steps(&track), 0, "{:?}", track.violations);
+    }
+
+    #[test]
+    fn the_ties_are_read_again_on_the_heights_of_the_grid_solve() {
+        let catalog = naves_core::catalog::testing::synthetic_catalog();
+        let (graph, rails, _) = road_over_a_rail();
+        let joined = join_rails(&graph, &rails);
+        let crossings = classify_crossings(&joined, &level_ground(), &[], &[]);
+        let (mut track, net) = tie_case(&graph, &rails, 120.0);
+        let joint = [road_strip_at(
+            120.0 + naves_core::rail::crossing_rise_m(false),
+        )];
+        track.set_crossings(&joined, &crossings, &catalog, Some((&net, &joint)));
+        assert_eq!(track.objects.len(), 3);
+        // the grid solve left a step: the finding appears and the block goes
+        let grid = [road_strip_at(121.0)];
+        track.check_ties(Some((&net, &grid)));
+        assert_eq!(track.objects.len(), 0);
+        assert_eq!(
+            track
+                .violations
+                .iter()
+                .filter(|v| v.rule == Rule::RailLevelCrossingStep)
+                .count(),
+            1
+        );
+        // and a later result without one brings the block back and removes the finding
+        track.check_ties(Some((&net, &joint)));
+        assert_eq!(track.objects.len(), 3);
+        assert_eq!(track.violations.len(), 0);
+    }
+
+    #[test]
+    fn the_grid_humps_only_the_crossings_that_keep_their_block() {
+        // R57: the grid solve left the road 1 m above the rail at the crossing: the tie is broken, so no block, no hump of the road
+        // over the buried rails and no ground shaped to one; a crossing whose tie holds gets its hump
+        let catalog = naves_core::catalog::testing::synthetic_catalog();
+        let (graph, rails, _) = road_over_a_rail();
+        let joined = join_rails(&graph, &rails);
+        let crossings = classify_crossings(&joined, &level_ground(), &[], &[]);
+        let (mut track, net) = tie_case(&graph, &rails, 120.0);
+        let joint = [road_strip_at(
+            120.0 + naves_core::rail::crossing_rise_m(false),
+        )];
+        track.set_crossings(&joined, &crossings, &catalog, Some((&net, &joint)));
+        assert_eq!(track.sites.len(), 1);
+        let broken = [road_strip_at(121.0)];
+        let (humped, ground) = track.crossing_humps(&net, &broken);
+        assert_eq!(humped, broken.to_vec());
+        assert!(ground.is_empty(), "{ground:?}");
+        assert_eq!(track.sites.len(), 0);
+        let steps = track
+            .violations
+            .iter()
+            .filter(|v| v.rule == Rule::RailLevelCrossingStep)
+            .count();
+        assert_eq!(steps, 1, "{:?}", track.violations);
+        // held at one height by the grid: humped, and the block stays
+        let held = [road_strip_at(120.0)];
+        let (humped, ground) = track.crossing_humps(&net, &held);
+        assert_ne!(humped, held.to_vec());
+        assert_ne!(ground.len(), 0);
+        assert_eq!(track.sites.len(), 1);
+    }
+
+    fn oblique(degrees: f64) -> CrossingSite {
+        CrossingSite {
+            rail: "r".to_string(),
+            small: false,
+            at: (500.0, 500.0),
+            rail_heading: std::f64::consts::FRAC_PI_2,
+            road_heading: std::f64::consts::FRAC_PI_2 + degrees.to_radians(),
+            road_width: 7.0,
+            barrier: true,
+        }
+    }
+
+    #[test]
+    fn barriers_stand_clear_of_the_track_at_any_crossing_angle() {
+        for degrees in [90.0, 60.0, 30.0, 20.0, -30.0] {
+            let site = oblique(degrees);
+            let spots = barrier_spots(&site);
+            // the track runs east along y = 500: the distance from it is the offset in y
+            let offsets: Vec<f64> = spots.iter().map(|(p, _)| p.1 - 500.0).collect();
+            for offset in &offsets {
+                assert!(
+                    offset.abs() >= naves_core::rail::BARRIER_CLEAR_M - 1e-6,
+                    "{degrees} degrees: {offsets:?}"
+                );
+            }
+            assert!(
+                offsets[0] * offsets[1] < 0.0,
+                "{degrees} degrees: {offsets:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_block_covers_the_road_along_the_track() {
+        // a 7 m road across fits the short block; the same road at 30 degrees covers 14 m of track
+        let rail = "r".to_string();
+        for (degrees, model) in [
+            (90.0, naves_core::rail::CROSSING_BLOCK_10),
+            (30.0, naves_core::rail::CROSSING_BLOCK_25),
+        ] {
+            let mut track = RailTrack {
+                chains: vec![vec![rail_piece(&rail)]],
+                sites: vec![CrossingSite {
+                    rail: rail.clone(),
+                    ..oblique(degrees)
+                }],
+                ..RailTrack::default()
+            };
+            track.solved(vec![strip_at(
+                vec![0],
+                vec![(400.0, 500.0, 100.0), (600.0, 500.0, 100.0)],
+            )]);
+            assert_eq!(track.objects[0].model, model, "{degrees}");
+        }
+    }
+
+    /// A bridge of 100 m along x = 50 from y = 0, placed with the synthetic catalog.
+    fn bridge_lines() -> (
+        Vec<naves_core::roadplace::RailLine>,
+        Vec<naves_core::roadnet::Stretch>,
+    ) {
+        let rail = line_way(
+            1,
+            naves_core::features::FeatureKind::Rail {
+                set: naves_core::catalog::Family::Rail,
+                trackbed_only: false,
+                bridge: true,
+                tunnel: false,
+                service: None,
+                layer: 1,
+                tracks: 1,
+            },
+            [(50.0, 0.0), (50.0, 100.0)],
+        );
+        let graph = build_graph(&[rail]);
+        let lines = naves_core::roadplace::place_rail_lines(
+            &naves_core::catalog::testing::synthetic_catalog(),
+            &graph.stretches,
+            &|_| false,
+            &|_| false,
+        );
+        (lines, graph.stretches)
+    }
+
+    #[test]
+    fn pieces_beyond_the_map_edge_are_left_out_and_reported_as_a_gap() {
+        let (mut lines, stretches) = bridge_lines();
+        let pieces =
+            |l: &[naves_core::roadplace::RailLine]| l[0].outcome.as_ref().unwrap().pieces.len();
+        let all = pieces(&lines);
+        assert!(all >= 3, "{all}");
+        let last = lines[0]
+            .outcome
+            .as_ref()
+            .unwrap()
+            .pieces
+            .last()
+            .unwrap()
+            .end;
+        // the map ends before the last piece does: the pieces from the first one that crosses the edge go
+        let map_m = last.y - 5.0;
+        let (found, clipped) = clip_to_map(&mut lines, map_m, &stretches);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!(found[0].rule, Rule::RailGap);
+        assert!(
+            found[0].message.contains("edge of the map"),
+            "{}",
+            found[0].message
+        );
+        assert!(clipped.contains(&lines[0].stretch));
+        let kept = lines[0].outcome.as_ref().unwrap();
+        assert!(kept.pieces.len() < all);
+        assert!(
+            kept.pieces
+                .iter()
+                .all(|p| p.origin.y <= map_m + 1e-6 && p.end.y <= map_m + EDGE_SLACK_M)
+        );
+        // the stretch ends where its last kept piece does, short of its line, and is not closed
+        let end = kept.pieces.last().unwrap().end;
+        assert!((kept.end.y - end.y).abs() < 1e-9 && (kept.end.x - end.x).abs() < 1e-9);
+        assert!(!kept.closed);
+        assert!(
+            (kept.gap_m - (100.0 - end.y).abs()).abs() < 1e-6,
+            "{}",
+            kept.gap_m
+        );
+        // a map that holds the whole line leaves it, and nothing is reported
+        let (mut whole, stretches) = bridge_lines();
+        let (found, clipped) = clip_to_map(&mut whole, 1000.0, &stretches);
+        assert_eq!((found.len(), clipped.len()), (0, 0));
+        assert_eq!(pieces(&whole), all);
+        assert!(whole[0].outcome.as_ref().unwrap().closed);
+    }
+
+    #[test]
+    fn a_stretch_clipped_to_nothing_ends_where_it_starts() {
+        let (mut lines, stretches) = bridge_lines();
+        let start = lines[0].outcome.as_ref().unwrap().pieces[0].start;
+        // the map ends before the first piece does
+        let (found, _) = clip_to_map(&mut lines, -10.0, &stretches);
+        assert_eq!(found.len(), 1);
+        let kept = lines[0].outcome.as_ref().unwrap();
+        assert_eq!(kept.pieces.len(), 0);
+        assert!((kept.end.x - start.x).abs() < 1e-9 && (kept.end.y - start.y).abs() < 1e-9);
+    }
+
+    #[test]
+    fn objects_beyond_the_map_edge_are_dropped_one_gap_for_each_stretch() {
+        let object = |stretch: &str, slot: u32, x: f64| GeneratedObject {
+            id: ObjectId {
+                feature: stretch.to_string(),
+                preset: "rail".to_string(),
+                slot,
+            },
+            model: "m".to_string(),
+            x,
+            y: 10.0,
+            yaw: 0.0,
+            scale: 1.0,
+        };
+        let mut objects = vec![
+            object("a:1-2", 0, 500.0),
+            object("a:1-2", 1, 1000.5),
+            object("a:1-2", 2, 1001.0),
+            object("b:3-4", 0, -2.0),
+            object("b:3-4", 1, 0.0),
+        ];
+        let found = drop_outside_the_map(&mut objects, 1000.0);
+        assert_eq!(objects.len(), 2);
+        assert_eq!(found.len(), 2, "{found:?}");
+        assert!(found.iter().all(|v| v.rule == Rule::RailGap));
+        assert!(found[0].message.contains("a:1-2") && found[0].message.contains("2 object"));
+        assert!(found[1].message.contains("b:3-4"));
+        assert_eq!(drop_outside_the_map(&mut objects, 1000.0).len(), 0);
+    }
+
+    fn rail_kind(bridge: bool) -> naves_core::features::FeatureKind {
+        naves_core::features::FeatureKind::Rail {
+            set: naves_core::catalog::Family::Rail,
+            trackbed_only: false,
+            bridge,
+            tunnel: false,
+            service: None,
+            layer: i8::from(bridge),
+            tracks: 1,
+        }
+    }
+
+    /// A straight of 200 m (way 1), a half circle of 10 m radius that no piece can follow (way 2, apart from it) and a
+    /// bridge of 100 m (way 3).
+    fn straight_circle_bridge() -> (Vec<Feature>, naves_core::roadnet::Rails) {
+        let circle: Vec<(f64, f64)> = (0..=30)
+            .map(|i| {
+                let t = std::f64::consts::PI * f64::from(i) / 30.0;
+                (600.0 - 10.0 * t.cos(), 600.0 + 10.0 * t.sin())
+            })
+            .collect();
+        let circle_way = Feature {
+            id: "osm/way/2/0".to_string(),
+            way_id: 2,
+            source: naves_core::features::Source::Osm,
+            kind: rail_kind(false),
+            nodes: (0..circle.len())
+                .map(|i| 2000 + i64::try_from(i).unwrap())
+                .collect(),
+            points: circle,
+        };
+        let features = vec![
+            line_way(1, rail_kind(false), [(100.0, 100.0), (300.0, 100.0)]),
+            circle_way,
+            line_way(3, rail_kind(true), [(100.0, 800.0), (200.0, 800.0)]),
+        ];
+        let rails = split_rails(&build_graph(&features)).1;
+        (features, rails)
+    }
+
+    #[test]
+    fn a_tight_bend_is_widened_and_counted_and_the_stretch_is_not_left_out() {
+        let catalog = naves_core::catalog::testing::synthetic_catalog();
+        // 300 m north, a right turn of 90 degrees at 60 m radius, 300 m east
+        let mut points = vec![(1000.0, 100.0), (1000.0, 250.0), (1000.0, 400.0)];
+        for i in 1..=30 {
+            let a = std::f64::consts::FRAC_PI_2 * f64::from(i) / 30.0;
+            points.push((1060.0 - 60.0 * a.cos(), 400.0 + 60.0 * a.sin()));
+        }
+        points.push((1210.0, 460.0));
+        points.push((1360.0, 460.0));
+        let way = Feature {
+            id: "osm/way/9/0".to_string(),
+            way_id: 9,
+            source: naves_core::features::Source::Osm,
+            kind: rail_kind(false),
+            nodes: (0..points.len())
+                .map(|i| 9000 + i64::try_from(i).unwrap())
+                .collect(),
+            points,
+        };
+        let features = vec![way];
+        let rails = split_rails(&build_graph(&features)).1;
+        let track = place_rails(
+            &features,
+            &BTreeSet::new(),
+            &rails,
+            &BTreeSet::new(),
+            &catalog,
+            2000.0,
+            &[],
+            &RailRoads::none(),
+            None,
+        );
+        assert_eq!(track.widened_curves, 1);
+        assert!(track.widen_max_move_m > 1.0, "{}", track.widen_max_move_m);
+        assert!(
+            track
+                .violations
+                .iter()
+                .all(|v| !v.message.contains("left out")),
+            "{:?}",
+            track.violations
+        );
+        assert_eq!(track.sets.len(), 1);
+    }
+
+    #[test]
+    fn every_track_piece_that_lies_turned_round_is_marked_so_not_only_bridge_ends() {
+        let catalog = naves_core::catalog::testing::synthetic_catalog();
+        // north, a right turn of 90 degrees at 60 m radius (widened to the set's tightest arc), east, then a left turn
+        let mut points = vec![(1000.0, 100.0), (1000.0, 250.0), (1000.0, 400.0)];
+        for i in 1..=30 {
+            let a = std::f64::consts::FRAC_PI_2 * f64::from(i) / 30.0;
+            points.push((1060.0 - 60.0 * a.cos(), 400.0 + 60.0 * a.sin()));
+        }
+        points.push((1210.0, 460.0));
+        points.push((1360.0, 460.0));
+        for i in 1..=30 {
+            let a = std::f64::consts::FRAC_PI_2 * f64::from(i) / 30.0;
+            points.push((1360.0 + 150.0 * a.sin(), 610.0 - 150.0 * a.cos()));
+        }
+        points.push((1510.0, 760.0));
+        let way = Feature {
+            id: "osm/way/9/0".to_string(),
+            way_id: 9,
+            source: naves_core::features::Source::Osm,
+            kind: rail_kind(false),
+            nodes: (0..points.len())
+                .map(|i| 9000 + i64::try_from(i).unwrap())
+                .collect(),
+            points,
+        };
+        let features = vec![way];
+        let rails = split_rails(&build_graph(&features)).1;
+        let track = place_rails(
+            &features,
+            &BTreeSet::new(),
+            &rails,
+            &BTreeSet::new(),
+            &catalog,
+            2000.0,
+            &[],
+            &RailRoads::none(),
+            None,
+        );
+        let mut turned_round = 0;
+        let mut upright = 0;
+        // the travel at a piece is the way from the piece before it to the piece after it
+        let objects = &track.objects;
+        for k in 1..objects.len().saturating_sub(1) {
+            let (before, piece, after) = (&objects[k - 1], &objects[k], &objects[k + 1]);
+            let travel = (after.x - before.x, after.y - before.y);
+            let against = piece.yaw.sin() * travel.0 + piece.yaw.cos() * travel.1 < 0.0;
+            assert_eq!(track.turned.contains(&piece.id), against, "{:?}", piece.id);
+            if against {
+                turned_round += 1;
+            } else {
+                upright += 1;
+            }
+        }
+        assert!(
+            upright > 0 && turned_round > 0,
+            "{upright} {turned_round}: the fixture needs both ({} objects, {:?})",
+            track.objects.len(),
+            track.violations
+        );
+    }
+
+    #[test]
+    fn the_track_hands_on_the_widened_rails_and_looking_again_changes_nothing() {
+        let catalog = naves_core::catalog::testing::synthetic_catalog();
+        let mut points = vec![(1000.0, 100.0), (1000.0, 250.0), (1000.0, 400.0)];
+        for i in 1..=30 {
+            let a = std::f64::consts::FRAC_PI_2 * f64::from(i) / 30.0;
+            points.push((1060.0 - 60.0 * a.cos(), 400.0 + 60.0 * a.sin()));
+        }
+        points.push((1210.0, 460.0));
+        points.push((1360.0, 460.0));
+        let way = Feature {
+            id: "osm/way/9/0".to_string(),
+            way_id: 9,
+            source: naves_core::features::Source::Osm,
+            kind: rail_kind(false),
+            nodes: (0..points.len())
+                .map(|i| 9000 + i64::try_from(i).unwrap())
+                .collect(),
+            points,
+        };
+        let features = vec![way];
+        let rails = split_rails(&build_graph(&features)).1;
+        let strict = BTreeSet::new();
+        let track = place_rails(
+            &features,
+            &BTreeSet::new(),
+            &rails,
+            &strict,
+            &catalog,
+            2000.0,
+            &[],
+            &RailRoads::none(),
+            None,
+        );
+        let (osm, widened) = (&rails.stretches[0], &track.rails.stretches[0]);
+        assert_ne!(osm.points, widened.points, "the rails are the widened ones");
+        assert_eq!((osm.start, osm.end), (widened.start, widened.end));
+        assert_eq!(osm.points.first(), widened.points.first());
+        assert_eq!(osm.points.last(), widened.points.last());
+        // the placed pieces lie on the widened line, which is what the signals, crossings and bridges are made from
+        let near = |p: (f64, f64)| {
+            widened
+                .points
+                .windows(2)
+                .map(|w| {
+                    let (a, b) = (w[0], w[1]);
+                    let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+                    let t = (((p.0 - a.0) * dx + (p.1 - a.1) * dy)
+                        / (dx * dx + dy * dy).max(1e-12))
+                    .clamp(0.0, 1.0);
+                    (p.0 - a.0 - t * dx).hypot(p.1 - a.1 - t * dy)
+                })
+                .fold(f64::INFINITY, f64::min)
+        };
+        let ends: Vec<(f64, f64)> = track
+            .chains
+            .iter()
+            .flatten()
+            .map(|p| (p.end.x, p.end.y))
+            .collect();
+        assert!(ends.len() > 3, "{ends:?}");
+        assert!(
+            ends.iter().all(|&p| near(p) <= 1.0),
+            "pieces off the widened line"
+        );
+        // placing the widened rails again widens nothing and moves nothing
+        let again = place_rails(
+            &features,
+            &BTreeSet::new(),
+            &track.rails,
+            &strict,
+            &catalog,
+            2000.0,
+            &[],
+            &RailRoads::none(),
+            None,
+        );
+        assert_eq!(again.rails, track.rails);
+        assert_eq!(again.widened_curves, 0);
+    }
+
+    #[test]
+    fn the_measures_count_only_stretches_that_carry_pieces() {
+        let catalog = naves_core::catalog::testing::synthetic_catalog();
+        let (features, rails) = straight_circle_bridge();
+        let track = place_rails(
+            &features,
+            &BTreeSet::new(),
+            &rails,
+            &BTreeSet::new(),
+            &catalog,
+            1000.0,
+            &[],
+            &RailRoads::none(),
+            None,
+        );
+        // the circle is left out: it is a finding and not in the lengths, the sets or the pieces
+        assert!(
+            track
+                .violations
+                .iter()
+                .any(|v| v.message.contains("2:") && v.message.contains("left out")),
+            "{:?}",
+            track.violations
+        );
+        assert_eq!(track.sets.len(), 2, "{:?}", track.sets);
+        assert!(track.sets.keys().all(|k| !k.starts_with("2:")));
+        assert!((track.track_m - 300.0).abs() < 1e-6, "{}", track.track_m);
+        assert_eq!(track.bridge_count, 1);
+        assert!(track.piece_count >= 6, "{}", track.piece_count);
+        // a map that holds none of them clips every stretch to nothing: nothing is counted
+        let none = place_rails(
+            &features,
+            &BTreeSet::new(),
+            &rails,
+            &BTreeSet::new(),
+            &catalog,
+            50.0,
+            &[],
+            &RailRoads::none(),
+            None,
+        );
+        assert_eq!(none.sets.len(), 0, "{:?}", none.sets);
+        assert_eq!((none.piece_count, none.bridge_count), (0, 0));
+        assert!(none.track_m.abs() < 1e-9, "{}", none.track_m);
+        assert_eq!(none.chains.iter().map(Vec::len).sum::<usize>(), 0);
+    }
+
+    #[test]
+    fn a_trackbed_gets_no_signal_and_a_standard_spur_on_the_small_set_a_small_line_break() {
+        let catalog = naves_core::catalog::testing::synthetic_catalog();
+        let node = |kind: &str, at: (f64, f64)| naves_core::railgraph::RailNode {
+            id: 99,
+            point: at,
+            tags: BTreeMap::from([("railway".to_string(), kind.to_string())]),
+        };
+        let strip = || strip_at(vec![0], vec![(500.0, 600.0, 120.0), (700.0, 600.0, 120.0)]);
+        let made = |trackbed: bool, small: Option<bool>, kind: &str, at: (f64, f64)| {
+            let (graph, rails, _) = road_over_a_rail();
+            let joined = join_rails(&graph, &rails);
+            let rail = rails.stretches[0].id.clone();
+            let mut track = RailTrack {
+                chains: vec![vec![rail_piece(&rail)]],
+                beds: vec![RailBed {
+                    stretch: rail.clone(),
+                    points: rails.stretches[0].points.clone(),
+                    width_m: RAIL_BED_SINGLE_M,
+                    shaped: true,
+                    trackbed,
+                }],
+                ..RailTrack::default()
+            };
+            if let Some(small) = small {
+                track.sets.insert(rail, small);
+            }
+            track.set_points(&joined, &[node(kind, at)], &[], &[]);
+            track.set_crossings(&joined, &[], &catalog, None);
+            track.solved(vec![strip()]);
+            track
+        };
+        // a signal on track stands; on an abandoned line it does not
+        assert_eq!(made(false, None, "signal", (550.0, 600.0)).objects.len(), 1);
+        assert_eq!(made(true, None, "signal", (550.0, 600.0)).objects.len(), 0);
+        assert_eq!(
+            made(true, None, "buffer_stop", (700.0, 600.0))
+                .objects
+                .len(),
+            0
+        );
+        // the line break follows the set the track was placed with
+        let model = |small| {
+            made(false, small, "buffer_stop", (700.0, 600.0)).objects[0]
+                .model
+                .clone()
+        };
+        assert_eq!(model(None), naves_core::rail::LINE_BREAK_MODEL);
+        assert_eq!(model(Some(false)), naves_core::rail::LINE_BREAK_MODEL);
+        assert_eq!(model(Some(true)), naves_core::rail::LINE_BREAK_SMALL_MODEL);
+    }
+
+    #[test]
+    fn the_platforms_that_were_made_are_counted() {
+        let catalog = naves_core::catalog::testing::synthetic_catalog();
+        let (graph, rails, _) = road_over_a_rail();
+        let joined = join_rails(&graph, &rails);
+        let rail = rails.stretches[0].id.clone();
+        let mut track = RailTrack {
+            chains: vec![vec![rail_piece(&rail)]],
+            ..RailTrack::default()
+        };
+        let station = naves_core::railgraph::RailNode {
+            id: 98,
+            point: (600.0, 600.0),
+            tags: BTreeMap::from([("railway".to_string(), "station".to_string())]),
+        };
+        track.set_points(&joined, &[station], &[], &[]);
+        track.set_crossings(&joined, &[], &catalog, None);
+        track.solved(vec![strip_at(
+            vec![0],
+            vec![(500.0, 600.0, 120.0), (700.0, 600.0, 120.0)],
+        )]);
+        // a station gets a platform on each side
+        assert_eq!(track.platforms_made, 2);
+        assert_eq!(track.report(&[], &level_ground()).platforms, 2);
+    }
+
+    #[test]
+    fn a_way_that_is_cut_at_the_map_edge_is_read_in_its_first_part() {
+        let (graph, rails, _) = road_over_a_rail();
+        let joined = join_rails(&graph, &rails);
+        let stretch = joined
+            .stretches
+            .iter()
+            .find(|s| s.id.starts_with("1:"))
+            .unwrap();
+        let part = |n: u32, points: Vec<(f64, f64)>| Feature {
+            id: format!("osm/way/1/{n}"),
+            points,
+            ..line_way(1, rail_kind(false), [(0.0, 0.0), (0.0, 1.0)])
+        };
+        // the first part runs against the stretch; a later part of the way lies beyond the stretch's end
+        let (first, last) = (
+            *stretch.points.first().unwrap(),
+            *stretch.points.last().unwrap(),
+        );
+        let features = vec![
+            part(0, vec![last, first]),
+            part(1, vec![(last.0 + 500.0, last.1), (last.0 + 600.0, last.1)]),
+        ];
+        assert!(runs_against_its_way(stretch, &features));
+        let features = vec![
+            part(0, vec![first, last]),
+            part(
+                1,
+                vec![(first.0 - 500.0, first.1), (first.0 - 600.0, first.1)],
+            ),
+        ];
+        assert!(!runs_against_its_way(stretch, &features));
     }
 }

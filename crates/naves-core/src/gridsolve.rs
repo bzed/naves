@@ -36,8 +36,9 @@ mod findings;
 pub(crate) mod rules;
 mod structures;
 
+use corridor::corridor_widths;
 pub use corridor::{Corridor, corridor, corridor_limited};
-pub use findings::{GridFinding, violations};
+pub use findings::{GridFinding, SQUARE_M as FINDING_SQUARE_M, violations};
 pub use structures::GridCrossing;
 
 use std::collections::BTreeMap;
@@ -46,7 +47,7 @@ use std::time::Instant;
 use crate::bridgeground::BridgeSpan;
 use crate::heightmap::Heightmap;
 use crate::junctions::Junctions;
-use crate::profile::{BRIDGE_CLEARANCE_M, Clearance, Profiles, RoadStrip};
+use crate::profile::{Clearance, Profiles, RoadStrip};
 use crate::qp;
 use crate::roadplace::PlacedNetwork;
 
@@ -67,6 +68,13 @@ pub struct GridInput<'a> {
     pub spans: &'a [BridgeSpan],
     /// Where a bridge crosses a road, with the thickness of its deck there.
     pub crossings: &'a [GridCrossing],
+    /// The stretches held at one height where two meet: the branch of a turnout and the stretch that carries the turnout
+    /// ([`crate::profile::turnout_ties`]); the height rows of both are tied at the point, within a slack.
+    pub ties: &'a [crate::profile::LevelTie],
+    /// The bank ties of the members that run side by side, road-sided ([`crate::corridor::bank_ties`] after
+    /// [`crate::corridor::road_sided`]): the terrain under the two ends of a tie differs by no more than the slope
+    /// between them takes, and a railway's end is a constant (the rail is never pulled toward a road).
+    pub banks: &'a [crate::corridor::BankTie],
     /// The water surface at a map point in metres, `None` where there is no water.
     pub water_level: &'a dyn Fn(f64, f64) -> Option<f64>,
 }
@@ -82,6 +90,8 @@ impl std::fmt::Debug for GridInput<'_> {
             .field("junctions", &self.junctions.points.len())
             .field("spans", &self.spans.len())
             .field("crossings", &self.crossings.len())
+            .field("ties", &self.ties.len())
+            .field("banks", &self.banks.len())
             .finish_non_exhaustive()
     }
 }
@@ -119,10 +129,16 @@ pub enum SlackRule {
     /// A bridge hangs too low: the ground under a span does not stay below its underside, or the deck leaves too
     /// little room over a road it crosses (metres).
     Clearance,
+    /// As [`SlackRule::Clearance`], at a crossing of a road and a rail.
+    RailClearance,
     /// The terrain at the end of a bridge deck does not meet the deck (metres).
     DeckEnd,
     /// The ground of a road lies below the water surface beside it (metres).
     Water,
+    /// The branch of a turnout does not meet the height of the stretch that carries the turnout (metres).
+    BranchTie,
+    /// Two members side by side differ in height by more than the slope between them takes (metres).
+    BankTie,
 }
 
 /// A slack with the amount of it the solution used, in the rule's own unit: rise over run for
@@ -168,6 +184,10 @@ pub struct SolveSize {
     pub nonzeros: usize,
     /// The seconds the solver took.
     pub seconds: f64,
+    /// The iterations the solver took.
+    pub iterations: u32,
+    /// Whether the solver stopped at `AlmostSolved` (its tolerance was not quite reached) rather than `Solved`.
+    pub almost_solved: bool,
 }
 
 /// How close a joint of a road has to be to the port of a bridge span to take that span's deck level, in metres.
@@ -180,7 +200,68 @@ const DECK_PORT_M: f64 = 0.5;
 /// [`GridSolveError::Invalid`] for input the solve cannot work on (see [`corridor`]), and
 /// [`GridSolveError::NotSolved`] when the quadratic program has no solution.
 pub fn solve_grid(input: &GridInput<'_>) -> Result<GridSolved, GridSolveError> {
-    solve_grid_with(input, &qp::solve)
+    let report = std::cell::RefCell::new(None);
+    let mut solved = solve_grid_with(input, &|problem| {
+        let (x, reported) = qp::solve_reported(problem)?;
+        *report.borrow_mut() = Some(reported);
+        Ok(x)
+    })?;
+    if let Some(reported) = report.into_inner() {
+        solved.size.iterations = reported.iterations;
+        solved.size.almost_solved = reported.status == "AlmostSolved";
+    }
+    Ok(solved)
+}
+
+/// The railways' strips of an input that has roads as well: what the solve of the railways alone is given.
+struct RailsAlone {
+    /// The strips of the railways.
+    strips: Vec<RoadStrip>,
+}
+
+impl RailsAlone {
+    /// `input` with the railways' strips only: no road, no junction, no bridge, no crossing and no bank tie.
+    fn input<'a>(&'a self, input: &GridInput<'a>) -> GridInput<'a> {
+        GridInput {
+            base: input.base,
+            net: input.net,
+            strips: &self.strips,
+            held: input.held,
+            junctions: &NO_JUNCTIONS,
+            spans: &[],
+            crossings: &[],
+            ties: input.ties,
+            banks: &[],
+            water_level: input.water_level,
+        }
+    }
+}
+
+/// No junctions: the solve of the railways alone has none (a railway is none of the road network's junctions).
+static NO_JUNCTIONS: Junctions = Junctions {
+    rings: Vec::new(),
+    lots: Vec::new(),
+    points: Vec::new(),
+    links: Vec::new(),
+    unresolved: Vec::new(),
+    bridge_lines: Vec::new(),
+};
+
+/// The railways' strips of `input` where it has a road as well, `None` where it has none of either: with no road there
+/// is nothing that could pull a railway, and with no railway nothing to hold.
+fn rails_alone_input(input: &GridInput<'_>) -> Option<RailsAlone> {
+    let is_rail = |strip: &RoadStrip| {
+        strip
+            .slots
+            .first()
+            .and_then(|slot| input.net.roads.get(*slot))
+            .is_some_and(|road| road.family.is_rail())
+    };
+    let (rails, roads): (Vec<&RoadStrip>, Vec<&RoadStrip>) =
+        input.strips.iter().partition(|strip| is_rail(strip));
+    (!rails.is_empty() && !roads.is_empty()).then(|| RailsAlone {
+        strips: rails.into_iter().cloned().collect(),
+    })
 }
 
 /// [`solve_grid`] with the solver given, so that a test can watch what the solve hands to it.
@@ -194,11 +275,30 @@ pub fn solve_grid_with(
     input: &GridInput<'_>,
     solver: &dyn Fn(&qp::Problem) -> Result<Vec<f64>, qp::QpError>,
 ) -> Result<GridSolved, GridSolveError> {
-    let corridor = corridor(input.base, input.strips, input.spans, input.held)?;
+    let _span = tracing::debug_span!("fn.gridsolve.solve_grid").entered();
+    let corridor = corridor_widths(
+        input.base,
+        input.strips,
+        &|strip, k| rules::half_width_of(input.net, strip, k),
+        input.spans,
+        input.held,
+        constants::MAX_UNKNOWNS,
+    )?;
     let mut builder = rules::Builder::new(input.base, input.net, input.strips, &corridor)?;
+    builder.add_ties(input.net, input.strips, input.ties);
+    builder.add_bank_ties(input.net, input.strips, input.banks);
+    // a railway's height is never pulled toward a road: with both in the solve, the railways are solved alone first (their
+    // own rows, the turnouts' ties, no road, no bank tie) and their beds are held at that
+    if let Some(rails) = rails_alone_input(input) {
+        let alone = solve_grid_with(&rails.input(input), solver)?;
+        builder.hold_rail_beds(&alone.heightmap);
+    }
     let decks = builder.add_structures(input, &corridor)?;
     let started = Instant::now();
-    let x = solver(&builder.problem).map_err(GridSolveError::NotSolved)?;
+    let x = {
+        let _qp = tracing::debug_span!("fn.gridsolve.qp_solve").entered();
+        solver(&builder.problem).map_err(GridSolveError::NotSolved)?
+    };
     let seconds = started.elapsed().as_secs_f64();
     if x.len() != builder.problem.unknowns {
         return Err(GridSolveError::Invalid {
@@ -249,6 +349,8 @@ pub fn solve_grid_with(
         rows: builder.problem.rows.len(),
         nonzeros: builder.problem.nonzeros(),
         seconds,
+        iterations: 0,
+        almost_solved: false,
     };
     Ok(GridSolved {
         heightmap,
@@ -297,12 +399,15 @@ fn solved_profiles(
                 reached: deck
                     - crossing.thickness
                     - heightmap.sample_game(crossing.at.0, crossing.at.1),
-                wanted: BRIDGE_CLEARANCE_M,
+                wanted: crossing.wanted,
+                rail: crossing.rail,
             })
         })
         .collect();
     Profiles {
         clearances,
+        // the ties are the solve's own: a slack it used is a finding, not a profile
+        banks: Vec::new(),
         strips,
         excesses: Vec::new(),
     }

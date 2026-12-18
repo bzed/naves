@@ -116,6 +116,241 @@ The map still uses the copy. Run `naves osm import --refresh` to bring a new ext
 what a moved or larger map needs, not a new file), or to rebuild the copy from the list as it is now. Only the build
 reports it, not the GUI or the MCP tools.
 
+## Railways
+
+The railways of the OpenStreetMap copy are built with the roads ([getting-started](getting-started.md#railways) says
+what is built and what stands beside the track); these are the findings they report.
+
+### Known limits
+
+These are open while the corridor work runs
+(`docs/superpowers/specs/2026-12-13-rail-road-corridor-design.md`, section 10), and a build tells each where it hits:
+
+- **No turnouts on a map scaled 1:2** (ruling R32): at a horizontal scale of 1:2 a station yard's track spacing is
+  halved while the turnout pieces keep their size, so no turnout fits and a switch stays plain track
+  (`rail_switch_plain`). A yard widened by hand or a map at 1:1 gives the turnouts room.
+- **The narrow-gauge fallback** (spec 5.2): a narrow-gauge line the small set cannot follow falls back to the standard
+  pieces. Over a level crossing that looked wrong in the game check (the two sets stand at different heights), so there
+  the pieces that would stand on the road are left out instead (`rail_piece_on_road`).
+- **The grid height solve can leave a step at a level crossing:** up to 0.13 m at the two crossings of the
+  Berchtesgaden example, reported as `rail_level_crossing_step` (the joint solve holds them).
+- **Rail bridges are not laid in the grid height solve:** their decks follow the bridge fit only. Rows for them raised
+  the grid's max grade from 0.04 to 2.74 and added two `rail_grade` findings at a bridge end, so they stay out until
+  that is fixed (results note, open item 6).
+- **Track stands on a road where the road does not give way:** the road is not moved yet (the corridor step moves it),
+  so a main line can keep its ballast on a road over long runs; a piece whose centre line runs inside a road's surface
+  is left out and told (`rail_piece_on_road`), and a run longer than three pieces is kept and reported with its metres.
+
+### The findings
+
+**`rail_gap` (warning)**
+A railway stretch that no set of track pieces can follow: a curve tighter than the pieces turn, or a line that the
+pieces cannot follow within 1 m. The stretch gets no track pieces and the build goes on; the message names what each
+set that was tried did (a narrow-gauge line tries the small set and then the standard one, a standard-gauge spur or
+industrial line the standard set and then the small one). The position is the start of the stretch. The same finding says
+that a stretch ends more than 2 cm from its line (the sums of the pieces do not reach it), that a stretch cannot continue
+the track before it (it starts again on its own line, at the foot of where that track ends, never under the bridge or inside
+the turnout before it; `rail_kink` tells the heading change), that a bridge falls
+short of its line, that the heading changes by more than 20 degrees where a stretch starts after another (no piece turns
+that sharply within the tolerance, so the second stretch starts again on its own line; this is one finding, not a
+`rail_kink` as well), and that pieces or objects that would stand beyond the edge of the map are not placed. Change the
+data (OpenStreetMap) so that the curve is wider, or accept the gap. Only the build reports it, not the GUI or the MCP
+tools.
+
+**`rail_kink` (warning)**
+The track changes heading by more than 1 degree where two stretches of a line meet. The pieces of a line join pose to
+pose, so this only happens where a stretch could not continue the track before it and started again from its own first
+point (the join is then also a `rail_gap` when the two ends are more than 2 cm apart). A corner of more than 20 degrees
+in the data is reported once, as a `rail_gap`. The message names the stretch and
+the heading change. A switch (three or more stretches at a node) is no kink; the stretches there start on their own, or at
+the ports of a turnout. Smooth the
+line in the data. Only the build reports it, not the GUI or the MCP tools.
+
+**`rail_switch_plain` (warning)**
+Three railway stretches meet at a node (a switch), but no turnout was laid there, so the three stretches stay plain
+track: the track that arrives goes on through the switch as one line, and the diverging stretch starts at its own first point.
+The message says why: the diverging stretch leaves at an angle far from the turnout's, a stretch is shorter than the
+turnout it would have to give up (25 m), the line after the switch cannot be fitted from the turnout's through port or
+the diverging line from its branch end (the data bends away from a straight turnout by more than the pieces can follow),
+or the track set has no turnout of that hand. Nothing is broken; tidy the switch in the data (a longer stretch, the
+branch at about 8 degrees) if a turnout should stand there. A yard on a scaled map may hold no turnout at all: the turnouts of the
+game are full size, but a map scaled down (1:2) halves the spacing of the yard tracks, so the stretches are too short and too close
+together for a turnout, and every switch there stays plain and is reported here. That is accepted: the build does not bend the
+turnout or relax its limits to get one in. Only the build reports it, not the GUI or the MCP tools.
+
+**`rail_point_lost` (warning)**
+A signal, buffer stop, station, halt or stop of OpenStreetMap lies on a railway line that was moved (away from a road, or
+widened in a curve) so far that its moved line is more than 16 m from the node (the 8 m a line is moved from a road and 8 m
+for a widened curve). The point is not made; the message gives the node and how far the moved line lies. Nothing else
+changes. Only the build reports it, not the GUI or the MCP tools.
+
+**`corridor_exception` (warning)**
+A run where a road and a railway (or a channel) still lack the room they need between them, and the corridor step knows
+why: a bridge, a tunnel, a level crossing, a way kept as it is drawn, a lot, a roundabout, the map's edge, a road that lies
+between two lines with no room on either side, a road that has been moved as far as the 20 m it may be, a minor road that
+cannot be cut out without splitting the road network, a railway fit that cannot follow the line it would be moved to, or a
+platform of a station. The message names both lines, the place, how long the run is, how many metres of the room are
+missing, the cause in words, the id of what holds the line and what to do about it. Where track stands on the road of the
+run, the message adds how many pieces of track (and how many metres) stand on that road: a cause explains why the room is
+missing, not that the track lies on a road. Where the
+line is a way you made by hand, `naves:keep=yes` is cleared in the editor or in the project's `edits/ways.toml` (it is no
+OpenStreetMap tag: an OSM tag never reaches the build); otherwise move the road in the editor. A cause explains the part of the run it covers and no more: the deck of a bridge with
+the 25 m that lead up to it, the ten metres each side of a crossing, the whole length of a way kept as it is drawn, and as
+far as the run of the other side reaches where the line is squeezed between two. The rest of the run is a run no cause
+explains, so one pair may give a `corridor_exception` over the part that is held and a `road_rail_conflict` beside it. A
+run the step cannot explain is a `road_rail_conflict` instead, and that is a defect. Only the build reports it, not the GUI or the MCP tools.
+
+**`corridor_road_dropped` (information)**
+A minor road — a track of mud or gravel, a `highway=service` road, or one no vehicle has to drive, never one whose surface
+OpenStreetMap tags as asphalt — lay with its surface in the bed of a railway or in a channel over 30 m or more, and the
+corridor step cut that part out of the road network instead of moving it: a road that cannot be got out of a bed (a
+channel 46 m wide needs more room than the 20 m a road may be moved) is no road of the map any more. The message gives the
+stretch, the bed it lay in, how many metres were cut out and where along its line, and what is left of it ends as dead
+ends, each with an end cap that keeps its room from the bed; where the room of the two caps takes the whole line, the whole
+stretch is cut out. Only a cut that would split the road network is refused — that road stays where it is and is a
+`corridor_exception` with the cause `WouldSplitNetwork` — and no cut is made on a line that is held (a bridge, a lot,
+`naves:keep=yes`). The step has no data about the building entries of a road yet, so a village's or a farm's only way in
+is not protected: a cut can leave it without one.
+Move the road out of the bed in the editor if you want to keep it. Only the build reports it, not the GUI or the MCP tools.
+
+**`corridor_in_water` (warning)**
+A road or railway that the corridor step moved to make room still stands in a lake, pond or river drawn as an area after the
+step held the part that would go in and solved again. Water areas never move, so the step does not put a line into one:
+where it still stands in one, the room it was made for is not made. The message gives the stretch and the place. Move the
+line in the editor. Only the build reports it, not the GUI or the MCP tools.
+
+**`corridor_knot` (warning)**
+A road or railway that the corridor step moved to make room is still tied into a knot after the step held the part around it
+and solved again: the line turns back on itself within a few metres (more than 225 degrees in 8 m) where its drawing does
+not, usually because one leg of a hairpin was pushed onto the other. No road piece follows a knot, so the placement may run
+the road off its line there, even onto a bridge or into water. The message gives the stretch, the place and how far the
+line turns. Move the road in the editor (or tag it `naves:keep=yes`). Only the build reports it, not the GUI or the MCP
+tools.
+
+**`corridor_earthwork_large` (warning)**
+A road stretch that the corridor step moved needs a cut or fill of more than 6 m where it now lies, because the ground
+under it is far from the height its profile can take. That is where a move was the wrong answer: move the road back in the
+editor, or give the railway the room another way. The message gives the stretch, how far it was moved and how deep the cut
+or how high the fill is. A railway's own earthwork is `rail_earthwork_large` (10 m). Only the build reports it, not the GUI
+or the MCP tools.
+
+**`rail_piece_on_road` (warning)**
+A piece of track would stand on a road, outside a level crossing (its centre line runs inside the road's surface over 4 m,
+or over a quarter of a shorter piece; a track whose rails only touch the road's edge stands beside it; a piece within 15 m of
+a level crossing of its line or of the end of a rail bridge is never on a road, nor one whose track stands more than 1 m
+above or below the road there after the height solve: it runs beside the road on a bank or in a cut): the road runs along or over the
+track where the line could not be moved away from it (the held ends of a line, a yard between roads, a sharp corner of the
+data on a road). A run of at most 3 such pieces, or a run that reaches a dead end of the line (a siding's or a yard's end), is
+not made, so the track has a short gap there; a longer run is kept and told, so that a main line is not cut. The message
+names the railway stretch, the road, how many pieces and their metres, and whether they are left out or kept; no bed is shaped under them either, in either height solve (the bed would cut into the road). Where the pieces at the end of a line are left out, its buffer stop stands at the end of the last piece that is made. A buffer stop that would still stand on a road is pulled back along its track until it is off the road (up to
+40 m, else it is left out), and the message says how far. Moving the road or the railway apart in the data, or tagging the
+crossing, closes it. Only the build reports it, not the GUI or the MCP tools.
+
+**`rail_in_water` (warning)**
+A railway (its track, or the trackbed of an abandoned line) lies on ground that is in a lake or other water area of
+OpenStreetMap, with no bridge over it. The line is looked at every 5 m and there is one finding for each run in the water,
+at its first point, naming the stretch; a lake narrower than 5 m may slip between two looks. Give the line a bridge in the
+data or move it. The trackbed of an abandoned line that stands in water is interrupted there (no profile, no bed, no
+path, 10 m more on both sides) and the finding says so; the track of an active line stays and only reports. Only the build
+reports it, not the GUI or the MCP tools.
+
+**`rail_tunnel_omitted` (warning)**
+A railway is a tunnel in OpenStreetMap. Náves builds no tunnels, so the line is left out there: no track, bed or path, and
+the ground above is untouched. One finding for each run of tunnel stretches that meet end to end, at its first point,
+naming them. Nothing needs fixing; the line starts again where the tunnel ends. Only the build reports it, not the GUI or the
+MCP tools.
+
+**`rail_grade` (warning)**
+A railway is steeper than its limit (`max_grade` under `[rail]`, 4 % by default) where the height solve could not keep it,
+for example where the track is held at both ends by something else. The message gives the grade found and the limit (also for a single piece that the solve left steeper than the limit by more than half a per cent, such as a bridge model that reaches past its line). Where
+the ground alone is steeper than the limit the solve does not report this: it takes the limit and the terrain is cut or
+filled to the track. Raise `max_grade` if the line may be steeper, or change the data. Only the build reports it, not the
+GUI or the MCP tools.
+
+**`rail_grade_change` (warning)**
+The grade of a railway changes by more than 0.5 % from one piece to the next where the height solve could not keep it. The
+message gives the change found and the limit. Only the build reports it, not the GUI or the MCP tools.
+
+**`rail_earthwork_large` (warning)**
+The ground under a railway has to be cut or filled by more than 10 m to carry the track at its profile. The profile keeps
+its grade limits and the terrain follows it, so the cut or fill is made; the message names the stretch and the greatest
+depth, and there is one message for each run of the stretch, not for each place. Consider another line, a tunnel or
+a bridge in the data. The exception is the trackbed of an abandoned line (a gravel path on the old line, no track): where
+it would need more than 10 m of cut or fill, it is interrupted there like at a bridge gap (no profile, no bed, no path, 10 m
+more on both sides) and the message says so. Only the build reports it, not the GUI or the MCP tools.
+
+**`road_rail_conflict` (warning)**
+A road next to a railway cannot be driven (or misses the terrain, or wants another height than the track) where the
+railway's bed or its cut or fill slopes hold the ground. The message "the road cannot come to the track's height" is
+the height solve's: a road beside a railway may differ in height from the track by no more than the slope between their
+edges takes (the rail's cut and fill slopes). The track's height is never changed for the road, so a road that cannot be
+raised or lowered to the track's height within its own grade limits (or because a junction holds it) is reported there,
+with the road's stretch id, the place on the track and how far over the two stand. No such tie is made where one of the two
+is carried over or under the other: that is the line OpenStreetMap draws as the bridge or the tunnel — its deck — and, at
+each of its end nodes, the one arm that carries on straightest through it, as far as the 25 m that lead up to it reach. The
+bridge, not the tie's own stretch, is what has to cross the other line, because OpenStreetMap draws a bridge as a way of
+its own between two ways that go on: there the clearance of the crossing sets the heights, and a deck is not pulled down to
+the line it passes over. The line below is read the same way: a tie between the deck (or its continuation arm) and the
+stretch the deck crosses falls, and so does one against the arm that carries that stretch on at an end node within 25 m of
+the crossing, for as far as 25 m from the crossing reach, because a line that OpenStreetMap splits just below a bridge is
+one line and its far side lies under the deck too. A bridge of one of the lines over a stream, a side arm at a bridge's end node, a hold that stops
+short of the crossing and a level crossing keep their ties, because a road has to come to the track's height there anyway.
+An active railway wins the ground over the road (it keeps its grade
+limits), so the road gives way; the bed of an abandoned line (a trackbed) ranks below every road and gives way itself. The message names the road stretch and the rail stretch. The road's own finding is
+reported as well. Move the road or the railway in the data, or give the road a bridge. The same finding is made where
+a tight railway curve, widened outward, cuts across a road that runs beside the railway although no other candidate line
+would avoid it (the widening takes a line that crosses each road as often as the OpenStreetMap line does, and the
+OpenStreetMap lines of the two do not cross there), so no level crossing, block, barriers or tie are made and the road and the
+railway overlap; the message says "runs beside". A railway keeps 6 m between its centre line and the edge of a road that runs along
+it (a ditch and a verge, not less than half the bed plus 1.5 m): the line is moved away from the road by up to 8 m before the track is laid (a
+bigger move cannot be followed by the track), and the bed's cut or fill makes the room it stands on; the road never moves. If the
+track cannot follow the moved line it is laid on the line of OpenStreetMap again. The room is measured once, on the line of
+OpenStreetMap: where the ground falls between the track and a road whose edge is within 15 m, the slope between them counts (never
+more than 15 m in all; the height of the road counts at its centre line), a road further up a hillside only needs the 6 m;
+the ground between the bed and such a road is one even slope from the edge of the bed to the road's edge, in both height
+solves; a road that ends within 5 m of the line (a dead end, not a road that goes on at a junction there) is a crossing
+there at the angle of its last 10 m, not a road beside it. Around a crossing the road counts as crossing only as far as a road at that angle needs to get
+6 m away ((6 m + half the road's width) divided by the sine of the angle, so at most about 50 m, plus 4 m); a road that
+crosses or ends at less than 11.5 degrees runs along the line and is a road beside it there, with no crossing; a road that crosses and then runs along the line is a road beside it from there on. A line is moved only where that lessens what is short in all (a track between two roads is not moved
+from one towards the other), and the line the fit lays is kept only where it lacks less than the line of OpenStreetMap would
+and where the moves do not break the track: a gap, a kink or a stretch left out that the track on the lines of OpenStreetMap
+does not have, or a gap more than 5 cm wider or a kink more than 1 degree sharper than it has there, drops the move of that
+stretch and of the stretches joined to it (where none of those is moved any more, of the stretches further along the line,
+and in the end of the whole line). Where
+the line cannot be moved far enough (an end of the line, a switch or a bridge holds it) the finding says how many metres of the
+clearance are missing ("clearance"). A platform
+that has no room beside its track (a road, the bed of another track, 2.4 m from its centre line) is not placed there, and the
+finding ("platform at ...") says how short of the room it was and that the roads beside it could not be moved far enough for
+it; the clearance runs of the tracks around such a platform are a `corridor_exception` with the cause `Platform`, held by
+the stretch the platform lies beside. A track that shares a node with the platform's own track (its
+continuation, a loop or a branch from a switch) has to stay as far from the platform as the own track: the continuation does, a
+loop too close to the platform does not. Before the track is laid, another track that runs too close to where a platform
+will stand is moved away from it as from a road (by the same rules, up to 8 m); the platform is left out only where that is
+not enough. Only the build reports it, not the GUI or the MCP tools.
+
+**`rail_clearance` (warning)**
+A road bridge over a railway clears the track by less than 5.5 m, or a railway bridge over a road clears the road by less
+than 4.5 m (measured from the surface of the line below to the underside of the deck), where the height solve could not
+lift the deck or lower the line below any further. The message gives what was reached and the minimum. Give the bridge
+more room in the data (a longer approach), or move the crossing. Only the build reports it, not the GUI or the MCP tools.
+
+**`rail_level_crossing_step` (warning)**
+A road and a railway cross level, but after the height solve their surfaces stand more than 10 cm apart at the crossing:
+the rail's grade limit (or a junction that holds the road) did not let the road reach the track's height. The road has a
+step there, and no crossing block is laid (in the grid height solve the road also gets no hump to a block's top and the ground
+there is not raised for one). The message gives both heights. Move the crossing to flatter ground, or give
+the road a bridge. The grid height solve reports the same rule where it could not hold the branch of a turnout at the height
+of the turnout (the message says so and gives the difference). Only the build reports it, not the GUI or the MCP tools.
+
+**`rail_bridge_not_built` (warning)**
+An abandoned, disused or razed railway (it has a trackbed, not track) is a bridge in OpenStreetMap. Náves builds no
+bridge for a trackbed: the trackbed, with its profile, its bed and its gravel path, ends at the gap on both sides. One
+finding for each gap (a run of such stretches that meet end to end), naming the stretch ids. Nothing needs fixing; if the
+bridge should stand, tag the line as an active railway. The same finding (with the reason "curve too tight for the bridge
+models") is made for an active railway whose bridge curves so tightly that not even the short bridge models follow it:
+no bridge is built and no track is laid over the gap; straighten the line in the OpenStreetMap data or in the project's
+edits. Only the build reports it, not the GUI or the MCP tools.
+
 ## Roads
 
 **`.../structures_roads.pbo not found; the road pieces are read from the DayZ Server install`**
@@ -135,6 +370,16 @@ Every `Road N dirs` line of the binarize log is 0, so the world file has no road
 **`cannot read ...pbo`, `cannot unpack ...pbo`**
 Náves could not read the PBO (damaged, truncated, not a PBO); the message names the file and what is wrong with it. The result of a successful read is cached in
 `$XDG_CACHE_HOME/naves/catalog` (else `~/.cache/naves/catalog`); delete the folder to read the game again.
+
+**A build is fast the second time and slow the first, or a build got slow again**
+The fits of road and rail pieces are kept between builds in `$XDG_CACHE_HOME/naves/fit` (else
+`~/.cache/naves/fit`, else the temporary folder), so the second build of a project makes none of
+them. Deleting that folder is always safe: it only makes the next build slow again. A build that
+should be fast and is not usually changed its input (a moved or re-tagged line, an edited piece, a
+new Náves or a newer game): those fits are misses by design, because a fit of other input could put
+a wrong piece of road into the map. `naves build --no-cache` and `NAVES_CACHE=off` make every fit
+again; both give the same map. The folder is kept at 2 GiB (least recently used fits go first) and a
+damaged file in it is a miss, never an error.
 
 **`the model ... cannot be read`**
 A model of the game is not in the layout Náves expects (ODOL version 56, as of DayZ 1.30). The game was probably
@@ -253,6 +498,24 @@ A post, pier or wall foot of a bridge model is more than 0.5 m above the shaped 
 there. The choice of `bridge_wood_25` looks at the original ground; this finding looks at the ground after the shaping
 under the deck as it was placed (with the height the road got). The position is the sample furthest from the ground.
 Use a bridge that does not stand on the ground (a panel grid).
+
+**`bridge_deck_far_from_ground` (warning): "The deck of bridge ... ends 45.0 m above the ground; 30.0 m is the most it can stand there"**
+An end of a bridge's deck, where the road goes on, stands higher above the original ground than the bridge can stand
+there. For a bridge model the limit is the earthwork allowance of the road at that place (as for `road_far_from_ground`:
+30 m on gentle ground, up to 100 m on a steep side slope). For a panel grid it is what hangs below the panel plus 3 m
+(a grid has no posts and rests on its ends), plus the clearance it keeps over a road or railway under it (4.5 m over a
+road, 5.5 m for a road bridge over a railway). The joint of two parts of one bridge is no end, so a high viaduct whose ends
+sit on the ground is not reported, and a deck below the ground is `bridge_buried`. The message gives the bridge, how high
+its end is and the limit; the position is that end, the one furthest over its limit. It usually means that the height
+of the deck comes from something that is not there (a deck joined from bridges that do not meet, a junction held far
+off its ground): look at the bridge and the roads around it in the game or the map, and report it with the way id.
+The build is not changed by it. Only the build reports it, not the GUI or the MCP tools.
+
+**`bridge_clearance_implausible` (warning): "A bridge clears the road below by 255.0 m, more than the 34.5 m a deck over it can"**
+A bridge clears the road or line below it by more than it should (4.5 m over a road, more over a railway) plus 30 m, the
+smallest earthwork allowance. No road lies that far under a real deck: the height solve was given a deck or a crossing
+that is not there. The position is where the two lines cross. Look at the bridge and the roads around it and report it
+with the way ids. The build is not changed by it. Only the build reports it, not the GUI or the MCP tools.
 
 **`road_roundabout_collapsed`, `road_loop_collapsed`, `road_sidepath_dropped`, `road_stub_dropped`, `road_island_collapsed`, `road_island_kept`, `road_bypass_dropped`, `road_bypass_kept`, `road_carriageways_merged`, `road_carriageways_kept`, `road_join_squared`, `road_join_not_squared`, `road_junctions_merged`, `road_junctions_not_merged`, `bridge_approach_made` (information)**
 The build changed the road graph on purpose and says where: a roundabout smaller than 10 m on the map, or tighter than the
@@ -524,9 +787,11 @@ as open over its whole length, as deep everywhere as its lowest point near the d
 A bridge model whose ports are missing, whose coordinates are not numbers or lie more than 1000 m out, whose ports
 are less than 1 m or more than 200 m apart, or that cannot be read is left out; the roads get the other models.
 
-**`... is not in the DayZ Server install: the bridge parts it holds are not used`, `the bridge part ... is not in the game's files`**
-The Sakhal archive (`sakhal/addons/structures_sakhal.pbo`) or the industrial archive
-(`addons/structures_industrial.pbo`) is missing, or a model in it; the build goes on without those parts.
+**`... is not in the DayZ Server install: the models it holds are not used`, `the bridge part ... is not in the game's files`**
+The Sakhal archive (`sakhal/addons/structures_sakhal.pbo`), the industrial archive
+(`addons/structures_industrial.pbo`) or one of the rail archives (`addons/structures_rail.pbo`,
+`addons/structures_rail_bliss.pbo`) is missing, or a model in it; the build goes on without those parts. The rail
+archives are read for the railways; a rail model that is read but cannot be measured is still named in the warnings.
 
 
 **`edit_broken` (warning)**

@@ -9,10 +9,15 @@
 )]
 
 use std::f64::consts::PI;
+use std::fmt::Write as _;
 
 use naves_core::catalog::testing::synthetic_catalog;
-use naves_core::catalog::{Family, RoadPiece};
-use naves_core::roadfit::{EndGoal, FitError, FitPiece, GAP_CLOSED_M, Pose, StretchFit, fit_line};
+use naves_core::catalog::{Family, PieceKind, RoadPiece};
+use naves_core::roadfit::{
+    EndGoal, FIT_EPOCH, FIT_HISTORY, FitError, FitKey, FitMemo, FitPiece, FitRules, FitStore,
+    GAP_CLOSED_M, MAX_STORED_PIECES, Pose, StretchFit, check_fit, fit_key, fit_line, fit_line_with,
+    rail_pieces,
+};
 use proptest::prelude::*;
 
 fn pieces() -> Vec<RoadPiece> {
@@ -291,4 +296,608 @@ fn closure_rate_on_the_stretches_of_the_fixture() {
         );
         assert!(median < 6.0, "scale {scale}: median deviation {median}");
     }
+}
+
+#[test]
+fn a_memo_fit_is_the_fit() {
+    fn assert_send_sync<T: Send + Sync>() {}
+    assert_send_sync::<FitMemo>();
+
+    let catalog = synthetic_catalog();
+    let road_pieces = catalog.pieces(Family::Asf3).to_vec();
+    let road_rules = FitRules::road();
+    let rail_p = rail_pieces(&catalog, Family::Rail);
+    let rail_rules = FitRules::for_family(&catalog, Family::Rail);
+
+    let straight = vec![(0.0, 0.0), (0.0, 300.0)];
+    let smooth = |t: f64| t * t * (3.0 - 2.0 * t);
+    let s_curve: Vec<(f64, f64)> = (0..=150)
+        .map(|y| (60.0 * smooth(f64::from(y) / 150.0), f64::from(y)))
+        .collect();
+    let circle: Vec<(f64, f64)> = (0..=60)
+        .map(|d| {
+            let a = f64::from(d).to_radians();
+            (150.0 - 150.0 * a.cos(), 150.0 * a.sin())
+        })
+        .collect();
+
+    for (path, start, goal, pcs, rules) in [
+        (
+            straight.as_slice(),
+            at(0.0, 0.0, 0.0),
+            EndGoal::Free,
+            road_pieces.as_slice(),
+            &road_rules,
+        ),
+        (
+            straight.as_slice(),
+            at(0.0, 0.0, 0.0),
+            EndGoal::Fixed(at(0.0, 300.0, 0.0)),
+            road_pieces.as_slice(),
+            &road_rules,
+        ),
+        (
+            straight.as_slice(),
+            at(0.0, 0.0, 0.0),
+            EndGoal::Point((0.0, 300.0)),
+            road_pieces.as_slice(),
+            &road_rules,
+        ),
+        (
+            s_curve.as_slice(),
+            at(0.0, 0.0, 0.0),
+            EndGoal::Fixed(at(60.0, 150.0, 0.0)),
+            road_pieces.as_slice(),
+            &road_rules,
+        ),
+        (
+            circle.as_slice(),
+            at(0.0, 0.0, 0.0),
+            EndGoal::Point(*circle.last().unwrap()),
+            rail_p.as_slice(),
+            &rail_rules,
+        ),
+        (
+            straight.as_slice(),
+            at(0.0, 0.0, 0.0),
+            EndGoal::Free,
+            rail_p.as_slice(),
+            &rail_rules,
+        ),
+    ] {
+        let memo = FitMemo::new();
+        let expected = fit_line_with(path, start, goal, pcs, rules);
+        let first = memo.fit(path, start, goal, pcs, rules);
+        let second = memo.fit(path, start, goal, pcs, rules);
+        assert_eq!(first, expected);
+        assert_eq!(second, expected);
+        assert_eq!(memo.counts(), (2, 1, 0));
+    }
+}
+
+#[test]
+fn the_key_changes_with_every_input() {
+    let catalog = synthetic_catalog();
+    let pcs = catalog.pieces(Family::Asf3).to_vec();
+    let rules = FitRules::for_family(&catalog, Family::Rail);
+    let path = vec![(1.0, 2.0), (3.0, 4.0)];
+    let start = at(0.0, 0.0, 0.5);
+    let goal = EndGoal::Point((3.0, 4.0));
+
+    let base = fit_key(&path, start, goal, &pcs, &rules);
+    assert_eq!(base, fit_key(&path, start, goal, &pcs, &rules));
+
+    // point moved by 1 ulp
+    let ulp = vec![(f64::from_bits(1.0_f64.to_bits() + 1), 2.0), (3.0, 4.0)];
+    assert_ne!(base, fit_key(&ulp, start, goal, &pcs, &rules));
+
+    // start heading
+    assert_ne!(
+        base,
+        fit_key(&path, at(0.0, 0.0, 0.5 + 1e-12), goal, &pcs, &rules)
+    );
+
+    // Free vs Point at the same place
+    assert_ne!(base, fit_key(&path, start, EndGoal::Free, &pcs, &rules));
+    assert_ne!(
+        fit_key(
+            &path,
+            start,
+            EndGoal::Fixed(at(3.0, 4.0, 0.0)),
+            &pcs,
+            &rules
+        ),
+        goal_point_key(&path, start, &pcs, &rules)
+    );
+
+    // piece model name
+    let mut renamed = pcs.clone();
+    renamed[0].model.push('x');
+    assert_ne!(base, fit_key(&path, start, goal, &renamed, &rules));
+
+    // rules.slack_m
+    let mut slacked = rules.clone();
+    slacked.slack_m += 0.1;
+    assert_ne!(base, fit_key(&path, start, goal, &pcs, &slacked));
+
+    // every other field of a piece and of the rules
+    let piece_changes: [fn(&mut RoadPiece); 9] = [
+        |p| p.family = Family::Asf2,
+        |p| p.kind = PieceKind::EndCap,
+        |p| p.width += 0.01,
+        |p| p.start.x += 0.01,
+        |p| p.start.z += 0.01,
+        |p| p.start.heading += 0.01,
+        |p| p.end.x += 0.01,
+        |p| p.end.z += 0.01,
+        |p| p.end.heading += 0.01,
+    ];
+    for (k, change) in piece_changes.iter().enumerate() {
+        let mut changed = pcs.clone();
+        change(&mut changed[0]);
+        assert_ne!(
+            base,
+            fit_key(&path, start, goal, &changed, &rules),
+            "piece change {k}"
+        );
+    }
+    let rule_changes: [fn(&mut FitRules); 4] = [
+        |r| r.straights.push(1.0),
+        |r| r.max_overlap_m += 0.1,
+        |r| r.lateral_tolerance_m += 0.1,
+        |r| r.end_closure_m += 0.1,
+    ];
+    for (k, change) in rule_changes.iter().enumerate() {
+        let mut changed = rules.clone();
+        change(&mut changed);
+        assert_ne!(
+            base,
+            fit_key(&path, start, goal, &pcs, &changed),
+            "rule change {k}"
+        );
+    }
+    // one piece more or less
+    assert_ne!(base, fit_key(&path, start, goal, &pcs[1..], &rules));
+
+    // two points [(1,2)] + [(3,4)] against one list split the other way
+    let one_point_to_point = fit_key(
+        &[(1.0, 2.0)],
+        start,
+        EndGoal::Point((3.0, 4.0)),
+        &pcs,
+        &rules,
+    );
+    let two_points_free = fit_key(
+        &[(1.0, 2.0), (3.0, 4.0)],
+        start,
+        EndGoal::Free,
+        &pcs,
+        &rules,
+    );
+    assert_ne!(one_point_to_point, two_points_free);
+
+    // and two piece model strings split differently across adjacent entries
+    let mut split_a = pcs[..2].to_vec();
+    split_a[0].model = "ab".to_string();
+    split_a[1].model = "cd".to_string();
+    let mut split_b = pcs[..2].to_vec();
+    split_b[0].model = "a".to_string();
+    split_b[1].model = "bcd".to_string();
+    let ka: FitKey = fit_key(&path, start, goal, &split_a, &rules);
+    let kb: FitKey = fit_key(&path, start, goal, &split_b, &rules);
+    assert_ne!(ka, kb);
+}
+
+fn goal_point_key(path: &[(f64, f64)], start: Pose, pcs: &[RoadPiece], rules: &FitRules) -> FitKey {
+    fit_key(path, start, EndGoal::Point((3.0, 4.0)), pcs, rules)
+}
+
+#[test]
+fn errors_are_remembered() {
+    let p = pieces();
+    let rules = FitRules::road();
+
+    let memo_few = FitMemo::new();
+    let e1 = memo_few.fit(&[(0.0, 0.0)], at(0.0, 0.0, 0.0), EndGoal::Free, &p, &rules);
+    let e2 = memo_few.fit(&[(0.0, 0.0)], at(0.0, 0.0, 0.0), EndGoal::Free, &p, &rules);
+    assert_eq!(e1, Err(FitError::TooFewPoints));
+    assert_eq!(e2, Err(FitError::TooFewPoints));
+    assert_eq!(memo_few.counts(), (2, 1, 0));
+
+    let memo_nan = FitMemo::new();
+    let nan_path = &[(0.0, 0.0), (f64::NAN, 1.0)];
+    let n1 = memo_nan.fit(nan_path, at(0.0, 0.0, 0.0), EndGoal::Free, &p, &rules);
+    let n2 = memo_nan.fit(nan_path, at(0.0, 0.0, 0.0), EndGoal::Free, &p, &rules);
+    assert_eq!(n1, Err(FitError::NotFinite));
+    assert_eq!(n2, Err(FitError::NotFinite));
+    assert_eq!(memo_nan.counts(), (2, 1, 0));
+}
+
+struct TestLcg(u64);
+
+impl TestLcg {
+    fn next(&mut self) -> u64 {
+        self.0 = self
+            .0
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        self.0 >> 11
+    }
+
+    fn unit(&mut self) -> f64 {
+        #[expect(clippy::cast_precision_loss, reason = "53 bits of a generator")]
+        let v = self.next() as f64 / (1u64 << 53) as f64;
+        v
+    }
+}
+
+fn golden_fits_text() -> String {
+    let catalog = synthetic_catalog();
+    let road_p = catalog.pieces(Family::Asf3).to_vec();
+    let road_r = FitRules::road();
+    let rail_p = rail_pieces(&catalog, Family::Rail);
+    let rail_r = FitRules::for_family(&catalog, Family::Rail);
+
+    let mut rng = TestLcg(20_261_214);
+    let mut out = String::new();
+
+    for case in 0..200_u32 {
+        let is_rail = case % 2 == 1;
+        let target_len = if case == 199 {
+            3000.0
+        } else if case == 0 {
+            50.0
+        } else {
+            50.0 * 60.0_f64.powf(rng.unit().powi(7))
+        };
+        let mut heading = rng.unit() * 2.0 * PI - PI;
+        let start_heading = heading + (rng.unit() - 0.5) * 0.05;
+        let start = at(0.0, 0.0, start_heading);
+
+        let max_kappa = if is_rail { 0.007 } else { 0.018 };
+        let mut kappa = (rng.unit() - 0.5) * max_kappa;
+        let mut path = vec![(0.0_f64, 0.0_f64)];
+        let mut acc = 0.0_f64;
+        let mut cur = (0.0_f64, 0.0_f64);
+        let mut last_heading = heading;
+        while acc < target_len {
+            let step = (20.0 + rng.unit() * 20.0).min(target_len - acc).max(5.0);
+            if rng.unit() < 0.2 {
+                kappa = (rng.unit() - 0.5) * 2.0 * max_kappa;
+            }
+            heading += kappa * step;
+            cur = (cur.0 + step * heading.sin(), cur.1 + step * heading.cos());
+            path.push(cur);
+            acc += step;
+            last_heading = heading;
+        }
+
+        let goal = match case % 3 {
+            0 => EndGoal::Free,
+            1 => EndGoal::Point(cur),
+            _ => EndGoal::Fixed(at(cur.0, cur.1, last_heading + (rng.unit() - 0.5) * 0.05)),
+        };
+
+        let (pcs, rules) = if is_rail {
+            (rail_p.as_slice(), &rail_r)
+        } else {
+            (road_p.as_slice(), &road_r)
+        };
+        let fit = fit_line_with(&path, start, goal, pcs, rules).unwrap();
+
+        writeln!(
+            out,
+            "case {case} {} len={:.3} pieces={} gap={:016x} hdg={:016x} med={:016x} max={:016x}",
+            if is_rail { "rail" } else { "road" },
+            target_len,
+            fit.pieces.len(),
+            fit.gap_m.to_bits(),
+            fit.heading_error_deg.to_bits(),
+            fit.median_deviation_m.to_bits(),
+            fit.max_deviation_m.to_bits(),
+        )
+        .unwrap();
+        for p in &fit.pieces {
+            writeln!(
+                out,
+                "  {} {:016x} {:016x} {:016x} {:016x} {:016x} {:016x} {:016x} {:016x} {:016x}",
+                p.model,
+                p.origin.x.to_bits(),
+                p.origin.y.to_bits(),
+                p.origin.heading.to_bits(),
+                p.start.x.to_bits(),
+                p.start.y.to_bits(),
+                p.start.heading.to_bits(),
+                p.end.x.to_bits(),
+                p.end.y.to_bits(),
+                p.end.heading.to_bits(),
+            )
+            .unwrap();
+        }
+    }
+    out
+}
+
+const FIT_GOLDEN: &str = include_str!("data/fit_golden.txt");
+
+/// The pieces of 200 random road and rail fits stay bitwise unchanged (`NAVES_BLESS_GOLDEN=<path>` rewrites it).
+///
+/// Only on Linux `x86_64`: the golden was written there, and `sin`, `cos`, `atan2` and `hypot` of another C library
+/// may differ in the last bit.
+#[test]
+#[cfg_attr(
+    not(all(target_os = "linux", target_arch = "x86_64")),
+    ignore = "the golden holds Linux x86_64 libm results bit for bit"
+)]
+fn fits_are_bitwise_unchanged() {
+    let text = golden_fits_text();
+    if let Ok(path) = std::env::var("NAVES_BLESS_GOLDEN") {
+        std::fs::write(path, &text).unwrap();
+        return;
+    }
+    let first_difference = text
+        .lines()
+        .zip(FIT_GOLDEN.lines())
+        .enumerate()
+        .find(|(_, (got, want))| got != want);
+    if let Some((line, (got, want))) = first_difference {
+        panic!("golden line {}: got {got:?}, want {want:?}", line + 1);
+    }
+    assert_eq!(
+        text.lines().count(),
+        FIT_GOLDEN.lines().count(),
+        "golden line count"
+    );
+}
+
+/// The fits of the golden file are the fits of this code: a change to one appends a row to [`FIT_HISTORY`] with a new
+/// [`FIT_EPOCH`] and the hash of the new golden, so a store written by the old code is not read by the new one.
+///
+/// Only on Linux `x86_64`, like the golden itself (see `fits_are_bitwise_unchanged`).
+#[test]
+#[cfg_attr(
+    not(all(target_os = "linux", target_arch = "x86_64")),
+    ignore = "the golden holds Linux x86_64 libm results bit for bit"
+)]
+fn the_fit_epoch_is_bumped_when_fits_change() {
+    use sha2::{Digest, Sha256};
+
+    let hash = hex(&Sha256::digest(golden_fits_text().as_bytes()));
+    let (epoch, sha) = FIT_HISTORY.last().copied().unwrap_or_else(|| {
+        panic!("the fits changed: bump FIT_EPOCH and append a row to FIT_HISTORY")
+    });
+    assert_eq!(
+        epoch, FIT_EPOCH,
+        "the fits changed: bump FIT_EPOCH and append a row to FIT_HISTORY"
+    );
+    assert_eq!(
+        sha, hash,
+        "the fits changed: bump FIT_EPOCH and append a row to FIT_HISTORY"
+    );
+    // a row per epoch and per fit, so the history is the history and not a list of repeats
+    let epochs: std::collections::BTreeSet<u32> = FIT_HISTORY.iter().map(|row| row.0).collect();
+    assert_eq!(
+        epochs.len(),
+        FIT_HISTORY.len(),
+        "an epoch appears twice in FIT_HISTORY"
+    );
+    let shas: std::collections::BTreeSet<&str> = FIT_HISTORY.iter().map(|row| row.1).collect();
+    assert_eq!(
+        shas.len(),
+        FIT_HISTORY.len(),
+        "a hash appears twice in FIT_HISTORY"
+    );
+}
+
+fn hex(bytes: &[u8]) -> String {
+    use std::fmt::Write as _;
+
+    bytes.iter().fold(String::new(), |mut out, b| {
+        write!(out, "{b:02x}").unwrap();
+        out
+    })
+}
+
+#[test]
+fn a_fit_is_the_same_on_one_and_on_four_threads() {
+    let run = |threads: usize| -> String {
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .build()
+            .unwrap()
+            .install(golden_fits_text)
+    };
+    let one = run(1);
+    let four = run(4);
+    assert_eq!(one, four);
+    if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+        assert_eq!(one, FIT_GOLDEN);
+    }
+}
+
+#[test]
+fn a_fit_is_counted_once_when_asked_from_four_threads_at_once() {
+    use std::sync::Barrier;
+
+    let memo = FitMemo::new();
+    let pcs = pieces();
+    let rules = FitRules::road();
+    let path: Vec<(f64, f64)> = (0..=150)
+        .map(|y| {
+            let t = f64::from(y) / 150.0;
+            let smooth = t * t * (3.0 - 2.0 * t);
+            (60.0 * smooth, f64::from(y))
+        })
+        .collect();
+    let start = at(0.0, 0.0, 0.0);
+    let goal = EndGoal::Fixed(at(60.0, 150.0, 0.0));
+    let expected = fit_line_with(&path, start, goal, &pcs, &rules);
+
+    let barrier = Barrier::new(4);
+    let results: Vec<_> = std::thread::scope(|scope| {
+        let handles: Vec<_> = (0..4)
+            .map(|_| {
+                scope.spawn(|| {
+                    barrier.wait();
+                    memo.fit(&path, start, goal, &pcs, &rules)
+                })
+            })
+            .collect();
+        handles.into_iter().map(|h| h.join().unwrap()).collect()
+    });
+    assert_eq!(memo.counts(), (4, 1, 0));
+    for res in results {
+        assert_eq!(res, expected);
+    }
+}
+
+#[test]
+fn prefetch_fits_missing_keys_in_parallel_without_changing_asked() {
+    let memo = FitMemo::new();
+    let pcs = pieces();
+    let rules = FitRules::road();
+    let asks = vec![
+        (
+            vec![(0.0, 0.0), (0.0, 100.0)],
+            at(0.0, 0.0, 0.0),
+            EndGoal::Free,
+        ),
+        (
+            vec![(0.0, 0.0), (0.0, 150.0)],
+            at(0.0, 0.0, 0.0),
+            EndGoal::Fixed(at(0.0, 150.0, 0.0)),
+        ),
+        (
+            vec![(0.0, 0.0), (0.0, 100.0)],
+            at(0.0, 0.0, 0.0),
+            EndGoal::Free,
+        ),
+    ];
+    let never_asked = [(
+        vec![(0.0, 0.0), (0.0, 120.0)],
+        at(0.0, 0.0, 0.0),
+        EndGoal::Free,
+    )];
+
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(4)
+        .build()
+        .unwrap();
+    pool.install(|| memo.prefetch(&asks, &pcs, &rules));
+    assert_eq!(memo.counts(), (0, 0, 0));
+
+    // A second prefetch and a prefetch of a key never asked leave both counters at zero.
+    pool.install(|| memo.prefetch(&asks, &pcs, &rules));
+    pool.install(|| memo.prefetch(&never_asked, &pcs, &rules));
+    assert_eq!(memo.counts(), (0, 0, 0));
+
+    for (path, start, goal) in &asks {
+        assert_eq!(
+            memo.fit(path, *start, *goal, &pcs, &rules),
+            fit_line_with(path, *start, *goal, &pcs, &rules)
+        );
+    }
+    assert_eq!(memo.counts(), (3, 2, 0));
+}
+
+/// A store in memory: what [`FitStore`] keeps between two builds, without a folder.
+#[derive(Default)]
+struct MemoryStore(std::sync::Mutex<std::collections::BTreeMap<FitKey, StretchFit>>);
+
+impl FitStore for MemoryStore {
+    fn get(&self, key: &FitKey) -> Option<StretchFit> {
+        self.0.lock().unwrap().get(key).cloned()
+    }
+
+    fn put(&self, key: &FitKey, fit: &StretchFit) {
+        self.0.lock().unwrap().insert(*key, fit.clone());
+    }
+}
+
+/// The line, the start and the goal of the store test.
+fn a_line() -> (Vec<(f64, f64)>, Pose) {
+    let path: Vec<(f64, f64)> = (0..=40)
+        .map(|y| {
+            let t = f64::from(y) / 40.0;
+            let smooth = t * t * (3.0 - 2.0 * t);
+            (30.0 * smooth, f64::from(y) * 10.0)
+        })
+        .collect();
+    (path, at(0.0, 0.0, 0.0))
+}
+
+#[test]
+fn a_fit_that_the_store_holds_is_not_made_again() {
+    use std::sync::Arc;
+
+    let store = Arc::new(MemoryStore::default());
+    let pcs = pieces();
+    let rules = FitRules::road();
+    let (path, start) = a_line();
+
+    // the first build makes the fit and keeps it
+    let first = FitMemo::with_store(Arc::clone(&store) as Arc<dyn FitStore>);
+    let made = first
+        .fit(&path, start, EndGoal::Free, &pcs, &rules)
+        .unwrap();
+    assert_eq!(first.counts(), (1, 1, 0));
+    assert_eq!(
+        store.get(&fit_key(&path, start, EndGoal::Free, &pcs, &rules)),
+        Some(made.clone())
+    );
+
+    // a memo of the next build reads it: the fit is not made and it counts as stored
+    let second = FitMemo::with_store(Arc::clone(&store) as Arc<dyn FitStore>);
+    assert_eq!(
+        second.fit(&path, start, EndGoal::Free, &pcs, &rules),
+        Ok(made)
+    );
+    assert_eq!(second.counts(), (1, 0, 1));
+
+    // a fresh memo keeps the store of the one it comes from
+    let third = first.fresh();
+    assert_eq!(third.counts(), (0, 0, 0));
+    third
+        .fit(&path, start, EndGoal::Free, &pcs, &rules)
+        .unwrap();
+    assert_eq!(third.counts(), (1, 0, 1));
+
+    // what the store holds is checked: a fit of another model is no fit of this line, so it is made again
+    let mut foreign = made_of(&pcs, &rules, &path, start);
+    if let Some(piece) = foreign.pieces.first_mut() {
+        piece.model = "dz\\\\structures\\\\roads\\\\parts\\\\nope.p3d".to_string();
+    }
+    assert!(!check_fit(&foreign, &pcs), "a foreign model is a fit");
+    store.put(
+        &fit_key(&path, start, EndGoal::Free, &pcs, &rules),
+        &foreign,
+    );
+    let fourth = FitMemo::with_store(Arc::clone(&store) as Arc<dyn FitStore>);
+    fourth
+        .fit(&path, start, EndGoal::Free, &pcs, &rules)
+        .unwrap();
+    assert_eq!(fourth.counts(), (1, 1, 0), "the foreign fit was used");
+
+    // a fit with more pieces than a road of a map has is no fit either
+    let mut many = made_of(&pcs, &rules, &path, start);
+    if let Some(piece) = many.pieces.first().cloned() {
+        many.pieces = vec![piece; MAX_STORED_PIECES + 1];
+        assert!(!check_fit(&many, &pcs), "a fit of 100 001 pieces is a fit");
+        many.pieces.truncate(MAX_STORED_PIECES);
+        assert!(check_fit(&many, &pcs), "a fit of 100 000 pieces is no fit");
+    }
+
+    // a prefetch reads the store too
+    let fifth = FitMemo::with_store(Arc::clone(&store) as Arc<dyn FitStore>);
+    fifth.prefetch(&[(path.clone(), start, EndGoal::Free)], &pcs, &rules);
+    assert_eq!(fifth.counts(), (0, 0, 0), "a prefetch counts nothing");
+    fifth
+        .fit(&path, start, EndGoal::Free, &pcs, &rules)
+        .unwrap();
+    assert_eq!(fifth.counts(), (1, 0, 1));
+}
+
+/// [`fit_line_with`] of the store test's line.
+fn made_of(pieces: &[RoadPiece], rules: &FitRules, path: &[(f64, f64)], start: Pose) -> StretchFit {
+    fit_line_with(path, start, EndGoal::Free, pieces, rules).unwrap()
 }

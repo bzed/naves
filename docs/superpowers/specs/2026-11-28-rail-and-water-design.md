@@ -223,8 +223,8 @@ exactly without overlap** **[my call]**: doubled sleepers and rails would show; 
 Water pieces (6, 12, 24 m) may overlap like roads (the water surface hides it) **[my call]**. Rails tolerate less lateral deviation than roads do
 from the OSM line (a rail line is well mapped) and no kinks: the fit's lateral tolerance and the end-pose closure for
 rails are **[left to the builder]**, measured on the example. Real curves of the branch lines (radius ≥ about 200 m)
-become ≥ 100 m at 1:2; the curve pieces give radii of about 86 m (`L30_20`), 143 m (`L25_10`) and 286 m (`L25_5`)
-**[verify]** from the memory points.
+become ≥ 100 m at 1:2; the curve pieces give radii of 114.6 m (`L30_20`: 10° over 20 m, not 86 m), 143.2 m (`L25_10`) and 286.3 m
+(`L25_5`), measured from the end points and the deck end edges (`docs/formats/rail-water-objects.md`, section 3).
 
 **Profile.** One height per rail joint, solved in the roads' joint height solve. That is `profile::solve_clearing` (the
 build's call; it holds the bridge clearance and the graph ties), not `solve_profiles`. Rails use
@@ -394,6 +394,10 @@ always get a bridge and streams culverts, and rails take ground from roads. So, 
 steps, **railways and water each ship behind a switch** (`RAIL_ENABLED`, `WATER_ENABLED` constants, as the clean-up's
 `..._ENABLED`) **[my call]**, off until a game check of the example; a test pins that the build is unchanged with both
 off. The maintainer turns them on.
+
+**Update 2026-12-13:** railways are **on** (`RAIL_ENABLED = true`, the maintainer's decision of 2026-12-13, after the
+game check of the example). A build without them is `Stages { rail: false, .. }`, which the tests use; the rail-off
+identity test stays. Water keeps its switch (`WATER_ENABLED`).
 
 ### 5.10 Randomness and identity
 

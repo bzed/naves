@@ -14,10 +14,11 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::f64::consts::{FRAC_PI_4, PI, TAU};
 
 use crate::bridgekind::{BridgeKind, BridgeWater, LEVEL_MAX_M, straight_room, water_crossings};
-use crate::catalog::Family;
+use crate::catalog::{Family, LineKind};
 use crate::features::{Feature, FeatureKind, Oneway};
 use crate::lot::Paving;
 use crate::profile::rank;
+pub use crate::railgraph::{RailNode, RailPointAt, RailPointKind, rail_points};
 
 /// A road from crossing to crossing.
 #[derive(Debug, Clone, PartialEq)]
@@ -81,6 +82,17 @@ pub struct Stretch {
     /// Tagged `highway=*_link`: the ramp or slip road of the class it is held as (`motorway_link` is a motorway piece,
     /// not a class of its own). The ramp of a levelled crossing may be dropped (see [`drop_levelled_ramps`]).
     pub link: bool,
+    /// Tagged `highway=unclassified` (held as the tertiary family) all along: no barriers at a level crossing. Not one
+    /// of the attributes that cut a stretch: a tertiary road that goes on as an unclassified one is one stretch, and
+    /// that stretch is not unclassified (a level crossing on it keeps its barriers, the higher class wins).
+    pub unclassified: bool,
+    /// Tagged `highway=service` all along: a service road. A minor road, which the corridor step may cut out of a
+    /// railway's bed (see [`crate::corridor::droppable_stretch`]). Not one of the attributes that cut a stretch: a
+    /// residential road that goes on as a service road is one stretch, and that stretch is not a service road.
+    pub service: bool,
+    /// An abandoned railway (a trackbed): a path on the old line. It keeps the rail's profile limits but ranks below
+    /// every road and asks no more clearance than a road. Set by the build's rail stage.
+    pub path: bool,
 }
 
 impl Stretch {
@@ -132,9 +144,21 @@ pub struct Crossing {
     pub node: i64,
     /// Its position in map metres.
     pub point: (f64, f64),
-    /// The stretches that start or end here, by index into [`RoadGraph::stretches`], each once.
+    /// The stretches that start or end here, by index into [`RoadGraph::stretches`], each once. For a crossing of a
+    /// road and a railway (`kinds` is `(Road, Rail)`) the two stretches that cross, the road first: they do not end
+    /// here (unless their line does), so a reader that walks the arms of a node must filter by `kinds`. The graphs the
+    /// road stages work on never have such an entry (see [`split_rails`]).
     pub stretches: Vec<usize>,
+    /// What the stretches here are: `(Road, Road)` for a junction of roads, `(Rail, Rail)` where rails meet: a switch
+    /// (three or more stretches) or a degree-2 node where an attribute changes (a trackbed turns active, one track
+    /// becomes two; two stretches),
+    /// `(Road, Rail)` for a road and a railway that cross. A road and a rail never form a junction.
+    pub kinds: (LineKind, LineKind),
 }
+
+/// The node of a [`Crossing`] of a road and a railway that share no OpenStreetMap node, or whose node is not known:
+/// the crossing lies at the computed intersection.
+pub const NO_NODE: i64 = i64::MIN;
 
 /// All stretches and the crossings between them.
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -178,6 +202,10 @@ struct Attrs {
     plan: bool,
     earthwork: bool,
     link: bool,
+    /// An abandoned railway (only its trackbed is made): not a road's attribute, cuts a railway from an active line.
+    trackbed_only: bool,
+    /// The number of tracks of a railway (1 for a road).
+    tracks: u8,
 }
 
 /// The piece of a way between two consecutive nodes.
@@ -194,6 +222,26 @@ struct Seg {
     oneway: Oneway,
     /// Not part of `attrs` either: the surface tag counts metres, it does not cut.
     paving: Option<Paving>,
+    /// Tagged `highway=unclassified`. Not part of `attrs`: the tag decides only the barriers at a level crossing and
+    /// must not cut a tertiary road that goes on as an unclassified one (see [`Stretch::unclassified`]).
+    unclassified: bool,
+    /// Tagged `highway=service`. Not part of `attrs` either: a residential road that goes on as a service road is one
+    /// stretch (see [`Stretch::service`]).
+    service: bool,
+}
+
+/// What a way tags besides the attributes that cut a stretch: not one of them makes a stretch of its own.
+struct WayFlags {
+    /// `foot=use_sidepath`: the way says its pedestrians use a path beside it.
+    use_sidepath: bool,
+    /// The direction of the way.
+    oneway: Oneway,
+    /// The surface the way is tagged with, for the metres paved and unpaved.
+    paving: Option<Paving>,
+    /// Every segment is tagged `highway=unclassified`.
+    unclassified: bool,
+    /// Every segment is tagged `highway=service`.
+    service: bool,
 }
 
 impl Seg {
@@ -228,6 +276,45 @@ impl Seg {
 fn segments(features: &[Feature]) -> Vec<Seg> {
     let mut segs = Vec::new();
     for feature in features {
+        if let FeatureKind::Rail {
+            set,
+            trackbed_only,
+            bridge,
+            tunnel,
+            layer,
+            tracks,
+            ..
+        } = feature.kind
+        {
+            // a line of rails: no `highway` attribute but the ones that make it another stretch
+            let attrs = Attrs {
+                family: set,
+                drivable: false,
+                bridge,
+                tunnel,
+                roundabout: false,
+                layer,
+                held: false,
+                plan: false,
+                earthwork: true,
+                link: false,
+                trackbed_only,
+                tracks,
+            };
+            push_segments(
+                &mut segs,
+                feature,
+                attrs,
+                &WayFlags {
+                    use_sidepath: false,
+                    oneway: Oneway::default(),
+                    paving: None,
+                    unclassified: false,
+                    service: false,
+                },
+            );
+            continue;
+        }
         let FeatureKind::Road {
             family,
             drivable,
@@ -242,6 +329,8 @@ fn segments(features: &[Feature]) -> Vec<Seg> {
             plan,
             earthwork,
             link,
+            unclassified,
+            service,
         } = feature.kind
         else {
             continue;
@@ -257,28 +346,52 @@ fn segments(features: &[Feature]) -> Vec<Seg> {
             plan,
             earthwork,
             link,
+            trackbed_only: false,
+            tracks: 1,
         };
-        let pairs = feature.nodes.iter().zip(&feature.points);
-        for ((&a, &pa), (&b, &pb)) in pairs.clone().zip(pairs.skip(1)) {
-            if a != b {
-                segs.push(Seg {
-                    a,
-                    b,
-                    pa,
-                    pb,
-                    attrs,
-                    way: feature.way_id,
-                    use_sidepath,
-                    oneway,
-                    paving,
-                });
-            }
-        }
+        push_segments(
+            &mut segs,
+            feature,
+            attrs,
+            &WayFlags {
+                use_sidepath,
+                oneway,
+                paving,
+                unclassified,
+                service,
+            },
+        );
     }
     segs
 }
 
+/// The segments of `feature`, with the attributes of its stretch and the flags of its way.
+fn push_segments(segs: &mut Vec<Seg>, feature: &Feature, attrs: Attrs, flags: &WayFlags) {
+    let pairs = feature.nodes.iter().zip(&feature.points);
+    for ((&a, &pa), (&b, &pb)) in pairs.clone().zip(pairs.skip(1)) {
+        if a != b {
+            segs.push(Seg {
+                a,
+                b,
+                pa,
+                pb,
+                attrs,
+                way: feature.way_id,
+                use_sidepath: flags.use_sidepath,
+                oneway: flags.oneway,
+                paving: flags.paving,
+                unclassified: flags.unclassified,
+                service: flags.service,
+            });
+        }
+    }
+}
+
 /// A stretch as the walk finds it, before it gets its canonical form.
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "the flags of the way, each from a tag of its own"
+)]
 struct Walked {
     nodes: Vec<i64>,
     points: Vec<(f64, f64)>,
@@ -290,6 +403,10 @@ struct Walked {
     /// The metres of its segments whose way is tagged paved and unpaved.
     paved_m: f64,
     unpaved_m: f64,
+    /// Every segment is tagged `highway=unclassified`.
+    unclassified: bool,
+    /// Every segment is tagged `highway=service`.
+    service: bool,
     /// Every node on it is a plain joint: nothing marks where it starts.
     ring: bool,
 }
@@ -298,13 +415,15 @@ struct Walked {
 #[must_use]
 pub fn build_graph(features: &[Feature]) -> RoadGraph {
     let segs = segments(features);
-    let mut incident: BTreeMap<i64, Vec<usize>> = BTreeMap::new();
+    // a road and a railway never meet in a junction: the nodes are counted for each kind of line apart
+    let mut incident: BTreeMap<(LineKind, i64), Vec<usize>> = BTreeMap::new();
     for (i, s) in segs.iter().enumerate() {
-        incident.entry(s.a).or_default().push(i);
-        incident.entry(s.b).or_default().push(i);
+        let kind = s.attrs.family.line_kind();
+        incident.entry((kind, s.a)).or_default().push(i);
+        incident.entry((kind, s.b)).or_default().push(i);
     }
     // a node is a joint when exactly two segments with the same attributes meet there
-    let joint = |node: i64| match incident.get(&node).map(Vec::as_slice) {
+    let joint = |kind: LineKind, node: i64| match incident.get(&(kind, node)).map(Vec::as_slice) {
         Some(&[x, y]) => match (segs.get(x), segs.get(y)) {
             (Some(sx), Some(sy)) => {
                 sx.attrs == sy.attrs && sx.oneway_into(node) == sy.oneway_from(node)
@@ -313,9 +432,9 @@ pub fn build_graph(features: &[Feature]) -> RoadGraph {
         },
         _ => false,
     };
-    let other = |node: i64, current: usize| {
+    let other = |kind: LineKind, node: i64, current: usize| {
         incident
-            .get(&node)
+            .get(&(kind, node))
             .and_then(|v| v.iter().copied().find(|&i| i != current))
     };
     let mut visited = vec![false; segs.len()];
@@ -324,7 +443,8 @@ pub fn build_graph(features: &[Feature]) -> RoadGraph {
     for pass in 0..2 {
         for s in 0..segs.len() {
             let Some(seg) = segs.get(s) else { continue };
-            let starts_at_break = !joint(seg.a) || !joint(seg.b);
+            let kind = seg.attrs.family.line_kind();
+            let starts_at_break = !joint(kind, seg.a) || !joint(kind, seg.b);
             if visited.get(s).copied().unwrap_or(true) || (pass == 0 && !starts_at_break) {
                 continue;
             }
@@ -350,11 +470,496 @@ pub fn build_graph(features: &[Feature]) -> RoadGraph {
             s.id = format!("{}#{n}", s.id);
         }
     }
-    let crossings = crossings(&stretches);
+    let mut crossings = crossings(&stretches);
+    // the node ids of the shared vertices of a road and a railway: the stretches do not keep the ids of their inner nodes
+    let mut nodes: BTreeMap<(LineKind, (u64, u64)), i64> = BTreeMap::new();
+    for seg in &segs {
+        for (node, p) in [(seg.a, seg.pa), (seg.b, seg.pb)] {
+            nodes.insert((seg.attrs.family.line_kind(), point_key(p)), node);
+        }
+    }
+    let known = |p: (f64, f64)| {
+        let key = point_key(p);
+        match (
+            nodes.get(&(LineKind::Road, key)),
+            nodes.get(&(LineKind::Rail, key)),
+        ) {
+            (Some(a), Some(b)) if a == b => *a,
+            _ => NO_NODE,
+        }
+    };
+    crossings.extend(road_rail_crossings(&stretches).into_iter().map(|mut c| {
+        if c.node == NO_NODE {
+            c.node = known(c.point);
+        }
+        c
+    }));
     RoadGraph {
         stretches,
         crossings,
     }
+}
+
+/// The bits of a point, to find a vertex that two lines share.
+fn point_key(p: (f64, f64)) -> (u64, u64) {
+    (p.0.to_bits(), p.1.to_bits())
+}
+
+/// The railways put aside by [`split_rails`]: their stretches, and the OpenStreetMap nodes that a road and a railway
+/// shared when the graph was built, which the stretches do not keep (they spell only their end nodes).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Rails {
+    /// The rail stretches, in the order of their ids.
+    pub stretches: Vec<Stretch>,
+    /// The position and node id of each vertex a road and a railway shared when the graph was built (the node of a
+    /// build-time [`Crossing`] of kinds `(Road, Rail)` that has one). [`join_rails`] gives a crossing at that vertex its
+    /// node again. The corridor step puts a position on the crossing of the two moved lines ([`Rails::reanchor_shared`]),
+    /// so that the vertex is found again where the lines cross now.
+    pub shared: Vec<((f64, f64), i64)>,
+    /// The line of a stretch as OpenStreetMap has it, by the id of the stretch, for each stretch whose line the rail
+    /// stage moved (the widening of tight curves). [`join_rails`] drops a crossing that the moved line makes with a road
+    /// the OpenStreetMap line does not cross ([`false_rail_crossings`]).
+    pub osm_lines: BTreeMap<String, Vec<(f64, f64)>>,
+    /// The ids of the stretches that are the interrupted part of an abandoned railway (a trackbed cut out where it stands
+    /// in water or would need a large cut or fill), as opposed to a bridge of OpenStreetMap. Set by the build after
+    /// [`rails_with_bridge_spans`].
+    pub interrupted: BTreeSet<String>,
+}
+
+/// The roads of `graph` and its railways apart: a graph of the stretches that are roads, with the crossings among
+/// them, and the [`Rails`]. Every stage of the road network that is not made for railways runs on the first (see
+/// [`join_rails`] for putting them back).
+#[must_use]
+pub fn split_rails(graph: &RoadGraph) -> (RoadGraph, Rails) {
+    let (rails, roads): (Vec<Stretch>, Vec<Stretch>) = graph
+        .stretches
+        .iter()
+        .cloned()
+        .partition(|s| s.family.line_kind() == LineKind::Rail);
+    let crossings = crossings(&roads);
+    let shared = graph
+        .crossings
+        .iter()
+        .filter(|c| c.kinds == (LineKind::Road, LineKind::Rail) && c.node != NO_NODE)
+        .map(|c| (c.point, c.node))
+        .collect();
+    (
+        RoadGraph {
+            stretches: roads,
+            crossings,
+        },
+        Rails {
+            stretches: rails,
+            shared,
+            osm_lines: BTreeMap::new(),
+            interrupted: BTreeSet::new(),
+        },
+    )
+}
+
+/// A place where a rail line that was moved (widened) crosses a road, but the OpenStreetMap lines of the two do not
+/// cross there: the road runs beside the rail, and the moved line cut into it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FalseCrossing {
+    /// Where the moved line crosses the road, in map metres.
+    pub at: (f64, f64),
+    /// The id of the road stretch.
+    pub road: String,
+    /// The id of the rail stretch.
+    pub rail: String,
+}
+
+/// How far from a rail stretch's own line an OpenStreetMap crossing still counts as one of that stretch (a part of the
+/// stretch has the crossings that lie near it), in metres: more than the widening ever moves a line.
+const OSM_CROSSING_NEAR_M: f64 = 30.0;
+
+/// The places where the lines `first` and `second` cross or touch, each once, in the order along `first`.
+#[must_use]
+pub fn lines_cross_at(first: &[(f64, f64)], second: &[(f64, f64)]) -> Vec<(f64, f64)> {
+    let mut places: Vec<((f64, f64), f64)> = Vec::new();
+    for (pt, along) in segment_touches(first, second) {
+        if !places
+            .iter()
+            .any(|(q, _)| polyline_length(&[*q, pt]) < 0.01)
+        {
+            places.push((pt, along));
+        }
+    }
+    places.sort_by(|a, b| a.1.total_cmp(&b.1));
+    places.into_iter().map(|(p, _)| p).collect()
+}
+
+/// The distance from `at` to the line `points`.
+pub(crate) fn distance_to_line(points: &[(f64, f64)], at: (f64, f64)) -> f64 {
+    points
+        .windows(2)
+        .filter_map(|pair| match pair {
+            [a, b] => Some(crate::railgraph::nearest_on_segment(*a, *b, at).0),
+            _ => None,
+        })
+        .map(|foot| (foot.0 - at.0).hypot(foot.1 - at.1))
+        .fold(f64::INFINITY, f64::min)
+}
+
+/// Which of `crossings` (road, rail pairs, as [`road_rail_crossings`] makes them) are false: crossings of a road with a rail
+/// stretch that has an OpenStreetMap line in `osm_lines` (it was moved), where the moved line crosses the road more often
+/// than the OpenStreetMap line does near the stretch. The crossings that lie nearest to a crossing of the OpenStreetMap
+/// line are the real ones (as many as it has); the rest are false. A crossing at a shared node is never false. No
+/// distance decides: an oblique real crossing that the move shifted along the road stays.
+fn false_flags(
+    stretches: &[Stretch],
+    crossings: &[Crossing],
+    osm_lines: &BTreeMap<String, Vec<(f64, f64)>>,
+) -> Vec<bool> {
+    let mut flags = vec![false; crossings.len()];
+    // the crossings of each (road, rail) pair, by their place in `crossings`
+    let mut pairs: BTreeMap<(usize, usize), Vec<usize>> = BTreeMap::new();
+    for (k, c) in crossings.iter().enumerate() {
+        if c.node == NO_NODE
+            && c.kinds == (LineKind::Road, LineKind::Rail)
+            && let [road, rail] = c.stretches[..]
+        {
+            pairs.entry((road, rail)).or_default().push(k);
+        }
+    }
+    for ((road, rail), places) in pairs {
+        let (Some(road), Some(rail)) = (stretches.get(road), stretches.get(rail)) else {
+            continue;
+        };
+        let Some(osm) = osm_lines.get(&rail.id) else {
+            continue;
+        };
+        let real: Vec<(f64, f64)> = lines_cross_at(&road.points, osm)
+            .into_iter()
+            .filter(|p| distance_to_line(&rail.points, *p) <= OSM_CROSSING_NEAR_M)
+            .collect();
+        if places.len() <= real.len() {
+            continue;
+        }
+        // the crossings nearest to a real one are kept, as many as there are real ones
+        let mut by_distance: Vec<(f64, usize)> = places
+            .iter()
+            .filter_map(|&k| {
+                let at = crossings.get(k)?.point;
+                let d = real
+                    .iter()
+                    .map(|p| polyline_length(&[*p, at]))
+                    .fold(f64::INFINITY, f64::min);
+                Some((d, k))
+            })
+            .collect();
+        by_distance.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+        for &(_, k) in by_distance.iter().skip(real.len()) {
+            if let Some(flag) = flags.get_mut(k) {
+                *flag = true;
+            }
+        }
+    }
+    flags
+}
+
+/// The false crossings of the road lines of `roads` with the moved lines of `rails` (see [`FalseCrossing`]), in the
+/// order of the crossings of [`join_rails`].
+#[must_use]
+pub fn false_rail_crossings(roads: &RoadGraph, rails: &Rails) -> Vec<FalseCrossing> {
+    let mut stretches: Vec<Stretch> = roads
+        .stretches
+        .iter()
+        .chain(&rails.stretches)
+        .cloned()
+        .collect();
+    stretches.sort_by(|a, b| a.id.cmp(&b.id));
+    let found = shared_nodes(road_rail_crossings(&stretches), rails);
+    let flags = false_flags(&stretches, &found, &rails.osm_lines);
+    found
+        .iter()
+        .zip(flags)
+        .filter(|(_, f)| *f)
+        .filter_map(|(c, _)| {
+            let [road, rail] = c.stretches[..] else {
+                return None;
+            };
+            Some(FalseCrossing {
+                at: c.point,
+                road: stretches.get(road)?.id.clone(),
+                rail: stretches.get(rail)?.id.clone(),
+            })
+        })
+        .collect()
+}
+
+/// How far from where a shared node stood the crossing of its two lines is still looked for, in metres (spec 5.4, plan
+/// Task 13): a crossing is held ten metres either side on both its lines ([`crate::reroute::PLAN_CROSSING_END_M`]), and the
+/// lines beyond that hold are what a move shifts.
+pub const SHARED_SEARCH_M: f64 = 12.0;
+
+/// How close a line must come to the place a shared node stood to be one of the node's own two lines, in metres: the node is
+/// a vertex both of them have, so a centimetre is generous (the same tolerance that gives a crossing its node again).
+pub const SHARED_NODE_M: f64 = 0.01;
+
+impl Rails {
+    /// Puts every shared node where its own road and its own railway cross as they are now (spec 5.4, plan Task 13), after
+    /// the corridor step moved the lines around it.
+    ///
+    /// `roads` are the road stretches as the step left them, `drawn` the same stretches as they were drawn. A node's two lines
+    /// are the road of `drawn` and the railway whose line of OpenStreetMap ([`Rails::osm_lines`], which the widening fills)
+    /// pass through the place the node stood ([`SHARED_NODE_M`]); only that one pair is searched for a crossing, so a node
+    /// cannot be carried to the crossing of a parallel line. A node whose two lines are not found crossing within
+    /// [`SHARED_SEARCH_M`] of where it stood keeps its place, and how many did is told once. The number of nodes that kept
+    /// their place is returned.
+    pub fn reanchor_shared(&mut self, roads: &[Stretch], drawn: &[Stretch]) -> usize {
+        if self.shared.is_empty() {
+            return 0;
+        }
+        // the line of OpenStreetMap of every railway: the widening moves a rail stretch off the line it is drawn on
+        let rail_lines: Vec<&[(f64, f64)]> = self
+            .stretches
+            .iter()
+            .map(|stretch| {
+                self.osm_lines
+                    .get(&stretch.id)
+                    .map_or(stretch.points.as_slice(), Vec::as_slice)
+            })
+            .collect();
+        let road_bounds: Vec<LineBounds> = drawn.iter().map(line_bounds).collect();
+        let mut found: Vec<(f64, f64)> = Vec::with_capacity(self.shared.len());
+        let mut kept = 0_usize;
+        for (point, _) in &self.shared {
+            let at = node_crossing(
+                &self.stretches,
+                &rail_lines,
+                drawn,
+                &road_bounds,
+                roads,
+                *point,
+            );
+            if let Some(at) = at {
+                found.push(at);
+            } else {
+                kept = kept.saturating_add(1);
+                found.push(*point);
+            }
+        }
+        for ((point, _), at) in self.shared.iter_mut().zip(found) {
+            *point = at;
+        }
+        if kept > 0 {
+            tracing::warn!(
+                "{kept} shared node(s) of a road and a railway have no crossing of their own two lines within {SHARED_SEARCH_M} m: they keep the position they stood at"
+            );
+        }
+        kept
+    }
+}
+
+/// The place where `road` and `rail` cross within [`SHARED_SEARCH_M`] of `was`, along both lines and in a straight line;
+/// the nearer one where they cross twice.
+fn crossing_near(road: &Stretch, rail: &Stretch, was: (f64, f64)) -> Option<(f64, f64)> {
+    let along = |s: &Stretch, at: (f64, f64)| {
+        (crate::rail::along_line(&s.points, at) - crate::rail::along_line(&s.points, was)).abs()
+    };
+    lines_cross_at(&road.points, &rail.points)
+        .into_iter()
+        .filter(|&at| {
+            polyline_length(&[was, at]) <= SHARED_SEARCH_M
+                && along(rail, at) <= SHARED_SEARCH_M
+                && along(road, at) <= SHARED_SEARCH_M
+        })
+        .min_by(|a, b| polyline_length(&[was, *a]).total_cmp(&polyline_length(&[was, *b])))
+}
+
+/// Where the two lines that share the node standing at `was` cross now: the one road of `drawn` and the one railway of
+/// `rails` whose lines pass through `was` (a centimetre, [`SHARED_NODE_M`]), searched for a crossing within
+/// [`SHARED_SEARCH_M`]. `roads` are those roads as the step left them, by id. `None` where no line of either kind runs
+/// through `was`, so that the node's own two cannot be told, or where its own two no longer cross that near it.
+fn node_crossing(
+    rails: &[Stretch],
+    rail_lines: &[&[(f64, f64)]],
+    drawn: &[Stretch],
+    drawn_bounds: &[LineBounds],
+    roads: &[Stretch],
+    was: (f64, f64),
+) -> Option<(f64, f64)> {
+    // the railway whose line of OpenStreetMap passes through the place the node stood
+    let rail = rails
+        .iter()
+        .zip(rail_lines)
+        .find(|(_, line)| distance_to_line(line, was) <= SHARED_NODE_M)?
+        .0;
+    // the road whose line passes through it, as it was drawn, and the same road as the step left it
+    let road = drawn
+        .iter()
+        .zip(drawn_bounds)
+        .find(|(stretch, box_of)| {
+            box_of.0 <= was.0 + SHARED_NODE_M
+                && was.0 - SHARED_NODE_M <= box_of.2
+                && box_of.1 <= was.1 + SHARED_NODE_M
+                && was.1 - SHARED_NODE_M <= box_of.3
+                && distance_to_line(&stretch.points, was) <= SHARED_NODE_M
+        })?
+        .0;
+    let road = roads.iter().find(|moved| moved.id == road.id)?;
+    crossing_near(road, rail, was)
+}
+
+/// `found` with the node of a vertex that a road and a rail shared when the graph was built.
+fn shared_nodes(found: Vec<Crossing>, rails: &Rails) -> Vec<Crossing> {
+    found
+        .into_iter()
+        .map(|mut c| {
+            if c.node == NO_NODE
+                && let Some(&(_, node)) = rails
+                    .shared
+                    .iter()
+                    .find(|(p, _)| polyline_length(&[*p, c.point]) < 0.01)
+            {
+                c.node = node;
+            }
+            c
+        })
+        .collect()
+}
+
+/// The graph of `roads` with the `rails` among its stretches again, in the order of their ids, and its crossings:
+/// the junctions of the roads, the switches of the rails and the places where a road and a railway cross. A crossing at
+/// a vertex of a rail that a road and the rail shared when the graph was built has that node again; the rail does not
+/// move, so the vertex is found by its position (within 1 cm).
+#[must_use]
+pub fn join_rails(roads: &RoadGraph, rails: &Rails) -> RoadGraph {
+    let mut stretches: Vec<Stretch> = roads
+        .stretches
+        .iter()
+        .chain(&rails.stretches)
+        .cloned()
+        .collect();
+    stretches.sort_by(|a, b| a.id.cmp(&b.id));
+    let mut crossings = crossings(&stretches);
+    let found = shared_nodes(road_rail_crossings(&stretches), rails);
+    let flags = false_flags(&stretches, &found, &rails.osm_lines);
+    // a crossing that only the moved line of the rail makes is no crossing (see `false_rail_crossings`)
+    crossings.extend(
+        found
+            .into_iter()
+            .zip(flags)
+            .filter(|(_, f)| !*f)
+            .map(|(c, _)| c),
+    );
+    RoadGraph {
+        stretches,
+        crossings,
+    }
+}
+
+/// The bounds of a line: least x, least y, greatest x, greatest y.
+type LineBounds = (f64, f64, f64, f64);
+
+/// The bounds of the line of `stretch`.
+fn line_bounds(stretch: &Stretch) -> LineBounds {
+    stretch
+        .points
+        .iter()
+        .fold((f64::MAX, f64::MAX, f64::MIN, f64::MIN), |b, p| {
+            (b.0.min(p.0), b.1.min(p.1), b.2.max(p.0), b.3.max(p.1))
+        })
+}
+
+/// Where a road and a railway among `stretches` cross: at a vertex they share (the node is the stretch's end node when
+/// the vertex is the end of one of them, otherwise [`NO_NODE`]) or at the point where their lines intersect. One
+/// [`Crossing`] with `kinds` `(Road, Rail)` for each place, in the order of the road, the rail and the place along the
+/// road; `stretches` are the road and the rail.
+#[must_use]
+pub fn road_rail_crossings(stretches: &[Stretch]) -> Vec<Crossing> {
+    // the rails and their bounds once: a graph without a railway (every road-only build) is done here
+    let rails: Vec<(usize, &Stretch, LineBounds)> = stretches
+        .iter()
+        .enumerate()
+        .filter(|(_, s)| s.family.line_kind() == LineKind::Rail)
+        .map(|(j, s)| (j, s, line_bounds(s)))
+        .collect();
+    let mut found = Vec::new();
+    if rails.is_empty() {
+        return found;
+    }
+    for (i, road) in stretches.iter().enumerate() {
+        if road.family.line_kind() != LineKind::Road {
+            continue;
+        }
+        let rb = line_bounds(road);
+        for &(j, rail, tb) in &rails {
+            if rb.0 > tb.2 || tb.0 > rb.2 || rb.1 > tb.3 || tb.1 > rb.3 {
+                continue;
+            }
+            let mut places: Vec<((f64, f64), f64)> = Vec::new();
+            for (pt, along) in segment_touches(&road.points, &rail.points) {
+                // the same place found from two neighbouring segments
+                if !places
+                    .iter()
+                    .any(|(q, _)| polyline_length(&[*q, pt]) < 0.01)
+                {
+                    places.push((pt, along));
+                }
+            }
+            places.sort_by(|a, b| a.1.total_cmp(&b.1));
+            for (point, _) in places {
+                let end_node = |s: &Stretch| {
+                    (s.points.first() == Some(&point))
+                        .then_some(s.start)
+                        .or_else(|| (s.points.last() == Some(&point)).then_some(s.end))
+                };
+                let node = match (end_node(road), end_node(rail)) {
+                    (Some(a), Some(b)) if a == b => a,
+                    _ => NO_NODE,
+                };
+                found.push(Crossing {
+                    node,
+                    point,
+                    stretches: vec![i, j],
+                    kinds: (LineKind::Road, LineKind::Rail),
+                });
+            }
+        }
+    }
+    found
+}
+
+/// The points where the lines `first` and `second` touch or cross, each with the distance along `first`. A vertex that
+/// both lines have is that vertex exactly; two segments that run along each other have no point.
+#[expect(
+    clippy::many_single_char_names,
+    reason = "the names of the two segments and their intersection, as in the textbook formula"
+)]
+fn segment_touches(first: &[(f64, f64)], second: &[(f64, f64)]) -> Vec<((f64, f64), f64)> {
+    let mut found = Vec::new();
+    let mut run = 0.0;
+    for pair in first.windows(2) {
+        let [a, b] = pair else { continue };
+        let length = polyline_length(&[*a, *b]);
+        for other in second.windows(2) {
+            let [c, d] = other else { continue };
+            let shared = [*a, *b]
+                .into_iter()
+                .find(|p| p == c || p == d)
+                .or_else(|| [*c, *d].into_iter().find(|p| p == a || p == b));
+            if let Some(p) = shared {
+                found.push((p, run + polyline_length(&[*a, p])));
+                continue;
+            }
+            let dir = (b.0 - a.0, b.1 - a.1);
+            let o_dir = (d.0 - c.0, d.1 - c.1);
+            let denom = dir.0 * o_dir.1 - dir.1 * o_dir.0;
+            if denom.abs() <= 1e-12 {
+                continue;
+            }
+            let gap = (c.0 - a.0, c.1 - a.1);
+            let t = (gap.0 * o_dir.1 - gap.1 * o_dir.0) / denom;
+            let u = (gap.0 * dir.1 - gap.1 * dir.0) / denom;
+            if (0.0..=1.0).contains(&t) && (0.0..=1.0).contains(&u) {
+                found.push(((a.0 + t * dir.0, a.1 + t * dir.1), run + t * length));
+            }
+        }
+        run += length;
+    }
+    found
 }
 
 /// The stretch through segment `s`, extended in both directions up to the next break.
@@ -362,9 +967,12 @@ fn walk(
     s: usize,
     segs: &[Seg],
     visited: &mut [bool],
-    joint: &impl Fn(i64) -> bool,
-    other: &impl Fn(i64, usize) -> Option<usize>,
+    joint: &impl Fn(LineKind, i64) -> bool,
+    other: &impl Fn(LineKind, i64, usize) -> Option<usize>,
 ) -> Walked {
+    let kind = segs
+        .get(s)
+        .map_or(LineKind::Road, |x| x.attrs.family.line_kind());
     if let Some(v) = visited.get_mut(s) {
         *v = true;
     }
@@ -374,8 +982,8 @@ fn walk(
     let first = segs.get(s);
     let mut node = first.map_or(0, |x| x.b);
     let mut current = s;
-    while joint(node) {
-        let Some(next) = other(node, current) else {
+    while joint(kind, node) {
+        let Some(next) = other(kind, node, current) else {
             break;
         };
         if next == s {
@@ -397,8 +1005,8 @@ fn walk(
     if !ring {
         node = first.map_or(0, |x| x.a);
         current = s;
-        while joint(node) {
-            let Some(next) = other(node, current) else {
+        while joint(kind, node) {
+            let Some(next) = other(kind, node, current) else {
                 break;
             };
             if visited.get(next).copied().unwrap_or(true) {
@@ -465,6 +1073,8 @@ fn assemble(seq: &VecDeque<(usize, bool)>, segs: &[Seg], ring: bool) -> Walked {
             plan: false,
             earthwork: true,
             link: false,
+            trackbed_only: false,
+            tracks: 1,
         }),
         way,
         oneway,
@@ -473,6 +1083,14 @@ fn assemble(seq: &VecDeque<(usize, bool)>, segs: &[Seg], ring: bool) -> Walked {
             .any(|&(i, _)| segs.get(i).is_some_and(|x| x.use_sidepath)),
         paved_m,
         unpaved_m,
+        unclassified: !seq.is_empty()
+            && seq
+                .iter()
+                .all(|&(i, _)| segs.get(i).is_some_and(|x| x.unclassified)),
+        service: !seq.is_empty()
+            && seq
+                .iter()
+                .all(|&(i, _)| segs.get(i).is_some_and(|x| x.service)),
         ring,
     }
 }
@@ -532,6 +1150,9 @@ fn canonical(mut w: Walked) -> Option<Stretch> {
         plan: w.attrs.plan,
         earthwork: w.attrs.earthwork,
         link: w.attrs.link,
+        unclassified: w.unclassified,
+        service: w.service,
+        path: false,
     })
 }
 
@@ -557,29 +1178,35 @@ pub fn stretch_ways(id: &str) -> Vec<i64> {
 /// A node's position and the stretches that end there.
 type NodeEntry = (Option<(f64, f64)>, BTreeSet<usize>);
 
-/// The crossings of `stretches`.
-pub(crate) fn crossings_of(stretches: &[Stretch]) -> Vec<Crossing> {
+/// The crossings of `stretches`: every node where two or more stretches of one kind of line end, with the indices of
+/// those stretches into `stretches` and the place of the node as the first of them gives it. A graph whose stretches
+/// change (their order, their number or the place of a node) gets its crossings from this again.
+#[must_use]
+pub fn crossings_of(stretches: &[Stretch]) -> Vec<Crossing> {
     crossings(stretches)
 }
 
 fn crossings(stretches: &[Stretch]) -> Vec<Crossing> {
-    let mut at: BTreeMap<i64, NodeEntry> = BTreeMap::new();
+    // a road and a railway that end at one node are no junction: each kind of line has its own
+    let mut at: BTreeMap<(LineKind, i64), NodeEntry> = BTreeMap::new();
     for (i, s) in stretches.iter().enumerate() {
+        let kind = s.family.line_kind();
         for (node, point) in [
             (s.start, s.points.first().copied()),
             (s.end, s.points.last().copied()),
         ] {
-            let entry = at.entry(node).or_default();
+            let entry = at.entry((kind, node)).or_default();
             entry.0 = entry.0.or(point);
             entry.1.insert(i);
         }
     }
     at.into_iter()
         .filter(|(_, (_, set))| set.len() >= 2)
-        .map(|(node, (point, set))| Crossing {
+        .map(|((kind, node), (point, set))| Crossing {
             node,
             point: point.unwrap_or_default(),
             stretches: set.into_iter().collect(),
+            kinds: (kind, kind),
         })
         .collect()
 }
@@ -1789,6 +2416,8 @@ pub(crate) fn family_rank(f: Family) -> u8 {
         Family::Asf3 => 3,
         Family::Grav => 4,
         Family::Mud => 5,
+        Family::Rail => 6,
+        Family::RailSmall => 7,
     }
 }
 
@@ -1978,7 +2607,9 @@ const CLEARANCE_M: f64 = 1.0;
 /// A polyline.
 type Points = Vec<(f64, f64)>;
 
-pub(crate) fn polyline_length(points: &[(f64, f64)]) -> f64 {
+/// The length of `points` along its segments, in metres.
+#[must_use]
+pub fn polyline_length(points: &[(f64, f64)]) -> f64 {
     points
         .windows(2)
         .map(|p| match p {
@@ -2070,7 +2701,48 @@ pub(crate) fn built_as_bridge(s: &Stretch) -> bool {
 /// the stretch it was cut from.
 #[must_use]
 pub fn with_bridge_spans(graph: &RoadGraph, spans: &[BridgeSpan]) -> RoadGraph {
-    let mut next_node = first_free_node(graph);
+    with_bridge_spans_from(graph, spans, 0)
+}
+
+/// The first node id the pieces cut from the rails get ([`rails_with_bridge_spans`]): far above any id the roads' own
+/// cuts ([`with_bridge_spans`]) hand out, so that a rail's new node is never a road's.
+pub const RAIL_CUT_NODE_BASE: i64 = 1 << 52;
+
+/// The rails with the spans cut out of their stretches as bridge stretches, as [`with_bridge_spans`] does for roads
+/// (`spans` index [`Rails::stretches`]). The new ends get node ids from [`RAIL_CUT_NODE_BASE`] up, so that they cannot
+/// meet the ones the roads' spans add.
+#[must_use]
+pub fn rails_with_bridge_spans(rails: &Rails, spans: &[BridgeSpan]) -> Rails {
+    let stretches = rails.stretches.clone();
+    let graph = RoadGraph {
+        crossings: crossings(&stretches),
+        stretches,
+    };
+    let stretches = with_bridge_spans_from(&graph, spans, RAIL_CUT_NODE_BASE).stretches;
+    // a part cut from a stretch (`<id>/bridgeN`, `<id>/afterN`) takes the OpenStreetMap line of the stretch it came from
+    let mut osm_lines = rails.osm_lines.clone();
+    for stretch in &stretches {
+        let mut parent = stretch.id.as_str();
+        while !osm_lines.contains_key(&stretch.id)
+            && let Some((up, _)) = parent.rsplit_once('/')
+        {
+            parent = up;
+            if let Some(line) = rails.osm_lines.get(parent) {
+                osm_lines.insert(stretch.id.clone(), line.clone());
+            }
+        }
+    }
+    Rails {
+        stretches,
+        shared: rails.shared.clone(),
+        osm_lines,
+        interrupted: rails.interrupted.clone(),
+    }
+}
+
+/// [`with_bridge_spans`] with the new nodes numbered from at least `min_node`.
+fn with_bridge_spans_from(graph: &RoadGraph, spans: &[BridgeSpan], min_node: i64) -> RoadGraph {
+    let mut next_node = first_free_node(graph).max(min_node);
     let mut stretches: Vec<Stretch> = Vec::new();
     for (i, s) in graph.stretches.iter().enumerate() {
         let total = polyline_length(&s.points);
@@ -2197,6 +2869,64 @@ pub(crate) fn grow_into(graph: &mut RoadGraph, i: usize, bridge_at_start: bool, 
             b.points.pop();
             b.points.extend(head);
         }
+    }
+}
+
+/// Moves the last `t` metres of bridge `i` at its `bridge_at_start` side over to stretch `n`, the road beyond that end: the
+/// reverse of [`grow_into`]. The node keeps its id and moves to the new end. The crossings are not updated.
+pub(crate) fn shrink_into(
+    graph: &mut RoadGraph,
+    i: usize,
+    bridge_at_start: bool,
+    n: usize,
+    t: f64,
+) {
+    let Some(bridge) = graph.stretches.get(i) else {
+        return;
+    };
+    let length = polyline_length(&bridge.points);
+    if t <= EPS_M || t >= length {
+        return;
+    }
+    let node = if bridge_at_start {
+        bridge.start
+    } else {
+        bridge.end
+    };
+    // the bridge's line from this end inwards: the part that moves, and the part that stays
+    let mut inward = bridge.points.clone();
+    if !bridge_at_start {
+        inward.reverse();
+    }
+    let (given, mut kept) = split_points(&inward, t);
+    if !bridge_at_start {
+        kept.reverse();
+    }
+    let Some(neighbour) = graph.stretches.get(n) else {
+        return;
+    };
+    let from_node = neighbour.start == node;
+    let mut away = neighbour.points.clone();
+    if !from_node {
+        away.reverse();
+    }
+    // the road beyond now starts where the bridge ends: the part given, from the new end outwards, then its own line
+    let mut longer: Points = given.iter().rev().copied().collect();
+    longer.extend(away.iter().skip(1).copied());
+    if !from_node {
+        longer.reverse();
+    }
+    let mut moved = (0.0, 0.0);
+    if let Some(b) = graph.stretches.get_mut(i) {
+        let before = (polyline_length(&b.points), b.paved_m, b.unpaved_m);
+        b.points = kept;
+        b.rescale(before.0);
+        moved = (before.1 - b.paved_m, before.2 - b.unpaved_m);
+    }
+    if let Some(s) = graph.stretches.get_mut(n) {
+        s.paved_m += moved.0;
+        s.unpaved_m += moved.1;
+        s.points = longer;
     }
 }
 
@@ -2803,6 +3533,7 @@ mod tests {
 
     fn stretch(points: Vec<(f64, f64)>, paved_m: f64) -> Stretch {
         Stretch {
+            service: false,
             id: "1:1-2".to_string(),
             family: Family::Asf3,
             drivable: true,
@@ -2823,6 +3554,8 @@ mod tests {
             plan: false,
             earthwork: true,
             link: false,
+            unclassified: false,
+            path: false,
         }
     }
 
@@ -2840,6 +3573,7 @@ mod tests {
             way_id: id,
             source: crate::features::Source::Osm,
             kind: crate::features::FeatureKind::Road {
+                service: false,
                 family,
                 drivable: true,
                 bridge: false,
@@ -2853,6 +3587,7 @@ mod tests {
                 plan: false,
                 earthwork: true,
                 link: false,
+                unclassified: false,
             },
             points: points.to_vec(),
             nodes: nodes.to_vec(),

@@ -1030,6 +1030,7 @@ pub fn build_surfaces(
     hm: &Heightmap,
     sources: &SurfaceSources<'_>,
 ) -> Result<SurfaceBuild, SurfaceError> {
+    let _span = tracing::debug_span!("fn.surface.build_surfaces").entered();
     let (size, cell_m) = grid_geometry(hm);
     let limits = GroundLimits::of(project);
     let osm = sources

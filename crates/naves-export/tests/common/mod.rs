@@ -1,0 +1,1228 @@
+// SPDX-FileCopyrightText: 2026 Bernd Zeimetz <bernd@bzed.de>
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+//! Shared synthetic rail-and-road test fixture and build helpers for `naves-export` integration tests.
+
+#![cfg(unix)]
+// `#[allow]` rather than `#[expect]` because binaries that call every helper would fail clippy on an unfulfilled `#[expect]`.
+#![allow(
+    dead_code,
+    reason = "shared test helpers; each integration test binary uses a subset"
+)]
+#![expect(
+    clippy::unwrap_used,
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "test helper code; failing loudly is the point, and the protobuf helpers are one-off"
+)]
+
+use std::io::Cursor;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+use naves_core::edits::{By, ElementId, WayAction, WayEdit, WayEdits};
+use naves_core::project::Project;
+use naves_export::generate::{Generated, Stages};
+use naves_export::testing::FakeEnv;
+use tiff::encoder::{TiffEncoder, colortype};
+use tiff::tags::Tag;
+use tracing::field::{Field, Visit};
+use tracing::{Event, Subscriber};
+use tracing_subscriber::layer::{Context, SubscriberExt};
+use tracing_subscriber::{Layer, Registry};
+
+// --- a project with a railway, through the build ----------------------------------------------------------------------
+
+/// A protobuf varint.
+fn varint(mut v: u64, out: &mut Vec<u8>) {
+    while v >= 0x80 {
+        out.push((v & 0x7f) as u8 | 0x80);
+        v >>= 7;
+    }
+    out.push(v as u8);
+}
+
+fn zigzag(v: i64) -> u64 {
+    ((v << 1) ^ (v >> 63)) as u64
+}
+
+/// A length-delimited field.
+fn bytes_field(field: u64, data: &[u8], out: &mut Vec<u8>) {
+    varint(field << 3 | 2, out);
+    varint(data.len() as u64, out);
+    out.extend_from_slice(data);
+}
+
+fn varint_field(field: u64, v: u64, out: &mut Vec<u8>) {
+    varint(field << 3, out);
+    varint(v, out);
+}
+
+fn packed(values: impl IntoIterator<Item = u64>) -> Vec<u8> {
+    let mut out = Vec::new();
+    for v in values {
+        varint(v, &mut out);
+    }
+    out
+}
+
+/// One file block: its length-prefixed header and an uncompressed blob.
+fn block(kind: &str, body: &[u8], file: &mut Vec<u8>) {
+    let mut blob = Vec::new();
+    bytes_field(1, body, &mut blob);
+    let mut header = Vec::new();
+    bytes_field(1, kind.as_bytes(), &mut header);
+    varint_field(3, blob.len() as u64, &mut header);
+    file.extend_from_slice(&u32::try_from(header.len()).unwrap().to_be_bytes());
+    file.extend_from_slice(&header);
+    file.extend_from_slice(&blob);
+}
+
+/// A minimal OSM PBF: nodes (id, lat, lon in degrees; some with the tags of `node_tags`) and ways (id, node ids, tags).
+#[expect(
+    clippy::type_complexity,
+    reason = "the node and way tables of a fixture"
+)]
+fn pbf_tagged(
+    nodes: &[(i64, f64, f64)],
+    node_tags: &[(i64, Vec<(&str, &str)>)],
+    ways: &[(i64, Vec<i64>, Vec<(&str, &str)>)],
+) -> Vec<u8> {
+    let mut file = Vec::new();
+    let mut header = Vec::new();
+    bytes_field(4, b"OsmSchema-V0.6", &mut header);
+    block("OSMHeader", &header, &mut file);
+
+    let mut strings: Vec<String> = vec![String::new()];
+    let table = |s: &str, strings: &mut Vec<String>| -> u64 {
+        if let Some(i) = strings.iter().position(|x| x == s) {
+            i as u64
+        } else {
+            strings.push(s.to_string());
+            (strings.len() - 1) as u64
+        }
+    };
+    let mut group = Vec::new();
+    for &(id, lat, lon) in nodes {
+        let mut node = Vec::new();
+        varint_field(1, zigzag(id), &mut node);
+        if let Some((_, tags)) = node_tags.iter().find(|(n, _)| *n == id) {
+            let keys: Vec<u64> = tags.iter().map(|(k, _)| table(k, &mut strings)).collect();
+            let vals: Vec<u64> = tags.iter().map(|(_, v)| table(v, &mut strings)).collect();
+            bytes_field(2, &packed(keys), &mut node);
+            bytes_field(3, &packed(vals), &mut node);
+        }
+        varint_field(8, zigzag((lat * 1e7).round() as i64), &mut node);
+        varint_field(9, zigzag((lon * 1e7).round() as i64), &mut node);
+        bytes_field(1, &node, &mut group);
+    }
+    for (id, refs, tags) in ways {
+        let mut way = Vec::new();
+        varint_field(1, *id as u64, &mut way);
+        let keys: Vec<u64> = tags.iter().map(|(k, _)| table(k, &mut strings)).collect();
+        let vals: Vec<u64> = tags.iter().map(|(_, v)| table(v, &mut strings)).collect();
+        bytes_field(2, &packed(keys), &mut way);
+        bytes_field(3, &packed(vals), &mut way);
+        let mut last = 0;
+        let deltas: Vec<u64> = refs
+            .iter()
+            .map(|&r| {
+                let d = zigzag(r - last);
+                last = r;
+                d
+            })
+            .collect();
+        bytes_field(8, &packed(deltas), &mut way);
+        bytes_field(3, &way, &mut group);
+    }
+    let mut table_msg = Vec::new();
+    for s in &strings {
+        bytes_field(1, s.as_bytes(), &mut table_msg);
+    }
+    let mut primitive = Vec::new();
+    bytes_field(1, &table_msg, &mut primitive);
+    bytes_field(2, &group, &mut primitive);
+    block("OSMData", &primitive, &mut file);
+    file
+}
+
+/// The flat height of the DEM, and the hollow at the middle of the map.
+const FLAT_M: f32 = 500.0;
+const HOLLOW_M: f64 = 200.0;
+const DEPTH_M: f64 = 3.0;
+/// The map centre, in degrees and in map metres.
+const CENTRE: (f64, f64) = (47.55, 12.975);
+pub const MAP_M: f64 = 1000.0;
+
+/// Degrees of longitude and latitude per map metre around [`CENTRE`].
+pub fn lon_of(x: f64) -> f64 {
+    CENTRE.1 + (x - MAP_M / 2.0) / 75_100.0
+}
+
+pub fn lat_of(y: f64) -> f64 {
+    CENTRE.0 - (y - MAP_M / 2.0) / 111_000.0
+}
+
+/// The map metres of a latitude and a longitude around [`CENTRE`]: the inverse of [`lat_of`] and [`lon_of`], for a test
+/// that reads a place of the fixture from the line the build placed there.
+pub fn doc_of(lat: f64, lon: f64) -> (f64, f64) {
+    (
+        (lon - CENTRE.1) * 75_100.0 + MAP_M / 2.0,
+        (CENTRE.0 - lat) * 111_000.0 + MAP_M / 2.0,
+    )
+}
+
+/// A GeoTIFF of 0.00005 degree pixels around the map with a hollow at its middle.
+fn dem() -> Vec<u8> {
+    dem_with(DEPTH_M, HOLLOW_M)
+}
+
+/// [`dem`] with a hollow of `depth` m and `width` m.
+fn dem_with(depth: f64, width: f64) -> Vec<u8> {
+    let (west, north, pixel) = (12.96, 47.56, 0.00005);
+    let (columns, rows) = (600_u32, 400_u32);
+    let mut data = Vec::new();
+    for _ in 0..rows {
+        for c in 0..columns {
+            let lon = west + (f64::from(c) + 0.5) * pixel;
+            let across = (lon - CENTRE.1).abs() / (width / 2.0 / 75_100.0);
+            data.push(FLAT_M - (depth * (1.0 - across).max(0.0)) as f32);
+        }
+    }
+    tiff_of(&data, columns, rows, west, north, pixel)
+}
+
+/// A GeoTIFF of `data` (`columns` by `rows`, row after row from the north) with its north-west corner at `west`, `north` and pixels
+/// of `pixel` degrees.
+fn tiff_of(data: &[f32], columns: u32, rows: u32, west: f64, north: f64, pixel: f64) -> Vec<u8> {
+    let mut cur = Cursor::new(Vec::new());
+    {
+        let mut enc = TiffEncoder::new(&mut cur).unwrap();
+        let mut img = enc
+            .new_image::<colortype::Gray32Float>(columns, rows)
+            .unwrap();
+        let keys: [u16; 16] = [1, 1, 0, 3, 1024, 0, 1, 2, 1025, 0, 1, 1, 2048, 0, 1, 4326];
+        img.encoder()
+            .write_tag(Tag::ModelPixelScaleTag, &[pixel, pixel, 0.0][..])
+            .unwrap();
+        img.encoder()
+            .write_tag(
+                Tag::ModelTiepointTag,
+                &[0.0, 0.0, 0.0, west, north, 0.0][..],
+            )
+            .unwrap();
+        img.encoder()
+            .write_tag(Tag::GeoKeyDirectoryTag, &keys[..])
+            .unwrap();
+        img.write_data(data).unwrap();
+    }
+    cur.into_inner()
+}
+
+/// A GeoTIFF of 0.00005 degree pixels around the map whose ground rises by `slope` (rise over run) towards the north of y = 500
+/// (the side of smaller y), with no hollow.
+fn dem_tilted(slope: f64) -> Vec<u8> {
+    dem_sloped(slope, 0.0)
+}
+
+/// A GeoTIFF of ground that rises by `north` metres for each metre to the north (y down) and by `east` for each metre to the east,
+/// 500 m high at the middle of the map.
+fn dem_sloped(north: f64, east: f64) -> Vec<u8> {
+    let (west, top, pixel) = (12.96, 47.56, 0.00005);
+    let (columns, rows) = (600_u32, 400_u32);
+    let mut data = Vec::new();
+    for r in 0..rows {
+        let lat = top - (f64::from(r) + 0.5) * pixel;
+        let y = (CENTRE.0 - lat) * 111_000.0 + MAP_M / 2.0;
+        for c in 0..columns {
+            let lon = west + (f64::from(c) + 0.5) * pixel;
+            let x = (lon - CENTRE.1) * 75_100.0 + MAP_M / 2.0;
+            data.push(FLAT_M + (north * (500.0 - y) + east * (x - 500.0)) as f32);
+        }
+    }
+    tiff_of(&data, columns, rows, west, top, pixel)
+}
+
+/// A project of 1000 m with a road, and with `with_rail` a standard gauge line, an abandoned line and a narrow gauge
+/// line across it.
+pub fn project(proj: &Path, with_rail: bool) -> Project {
+    project_with(proj, with_rail, false)
+}
+
+/// [`project`], and with `short` also a line of 100.3 m (way 23): not a sum of the synthetic straights.
+pub fn project_with(proj: &Path, with_rail: bool, short: bool) -> Project {
+    project_full(
+        proj,
+        Ways {
+            rail: with_rail,
+            short,
+            beside: false,
+            road: true,
+            crossing: false,
+            bridges: false,
+            grade: false,
+            lake: false,
+            tunnel: false,
+            edge: None,
+            deep: false,
+            kinked: false,
+            trackbed_crossed: false,
+            hillside: None,
+            station: None,
+            tilt: None,
+            corridor: false,
+        },
+    )
+}
+
+/// Which ways [`project_full`] writes.
+#[derive(Clone, Copy)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "one switch for each way the test project may have"
+)]
+pub struct Ways {
+    pub rail: bool,
+    pub short: bool,
+    pub beside: bool,
+    pub road: bool,
+    /// Two roads across the standard gauge line: a tertiary road (way 40) and a residential street (way 41).
+    pub crossing: bool,
+    /// A standard gauge line of three ways with a bridge in the middle over a tertiary road (ways 28, 38, 48 and 49), and
+    /// an abandoned line of three ways whose middle one is a bridge (ways 29, 39 and 59).
+    pub bridges: bool,
+    /// A standard gauge line of three ways (58, 68 and 78) whose middle one is a bridge on the slope of a steep hollow.
+    pub grade: bool,
+    /// A lake (way 90, `natural=water`) of 120 m by 60 m around the standard gauge line of way 20 at x = 500.
+    pub lake: bool,
+    /// A standard gauge line in a tunnel (way 24) from x = 100 to x = 400 at y = 600.
+    pub tunnel: bool,
+    /// A standard gauge line (way 25) from x = 700 to the given x (way 35 goes on from there, out of the map at its east
+    /// edge, as a bridge when the flag is set).
+    pub edge: Option<(f64, bool)>,
+    /// A hollow of 120 m in 1600 m, so that the lines across it need a cut or fill of more than 10 m.
+    pub deep: bool,
+    /// With `grade`: the line after the bridge (way 78) leaves the bridge's line 8 degrees off its heading, so that the track after
+    /// the bridge, which overshoots its line, cannot follow it from the bridge's end.
+    pub kinked: bool,
+    /// A tertiary road (way 42) across the abandoned line of way 21 at x = 300 (a trackbed: no track there).
+    pub trackbed_crossed: bool,
+    /// A single track (way 26) from x = 200 to 800 at y = 500 and a tertiary road (way 36) beside it, its edge 6 m from the
+    /// track's centre (its centre at y = 490.5), on ground that rises across them by the given metres from the track to the road
+    /// (falls where it is negative); no hollow.
+    pub hillside: Option<f64>,
+    /// A station (node 186, x = 500) on a single track (way 27) along y = 500 from x = 100 to 900, and a loop (way 37) beside it
+    /// at the given spacing (centre to centre), joined to it at both ends: from x = 250 to 750 when the flag is set, else a short
+    /// one from x = 420 to 580 (too short to be moved far).
+    pub station: Option<(f64, bool)>,
+    /// Ground that rises by the given metres for each metre to the east, no hollow; and with `station` a tertiary
+    /// road (way 47) at x = 300 across the station's track and its loop when the flag is set.
+    pub tilt: Option<(f64, bool)>,
+    /// The corridor: a primary road (way 50) 2 m from the double track of way 20 from x = 200 to 390, a residential
+    /// street (way 51) at a T junction on it at x = 300, a tertiary road (way 52) across the track at x = 400 (a level
+    /// crossing) and a track (way 53) that ends under the road beside the track at x = 230, overlaid on it with no node
+    /// shared (its end cap has to stay hidden under the road as it moves). Needs `rail`, and is not
+    /// combined with `bridges`: way 49 of that one runs along x = 350.
+    pub corridor: bool,
+}
+
+/// [`project_with`], and with `beside` also a road (way 30) 4 m from the double track, inside its bed (way 20), the length of the map.
+#[expect(
+    clippy::too_many_lines,
+    reason = "the node and way tables of the fixture"
+)]
+pub fn project_full(proj: &Path, ways: Ways) -> Project {
+    let Ways {
+        rail: with_rail,
+        short,
+        beside,
+        road,
+        crossing,
+        bridges,
+        grade,
+        lake,
+        tunnel,
+        edge,
+        deep,
+        kinked,
+        trackbed_crossed,
+        hillside,
+        station,
+        tilt,
+        corridor,
+    } = ways;
+    let dem = if let Some(rise) = hillside {
+        dem_tilted(rise / 9.5)
+    } else if let Some((slope, _)) = tilt {
+        dem_sloped(0.0, slope)
+    } else if deep && grade {
+        // a ravine that a bridge starts in
+        dem_with(100.0, 60.0)
+    } else if deep {
+        dem_with(120.0, 1600.0)
+    } else if grade {
+        dem_with(120.0, 4000.0)
+    } else {
+        dem()
+    };
+    let nodes: Vec<(i64, f64, f64)> = vec![
+        (50, lat_of(500.0), lon_of(100.0)),
+        (51, lat_of(500.0), lon_of(400.0)),
+        (60, lat_of(200.0), lon_of(100.0)),
+        (61, lat_of(200.0), lon_of(900.0)),
+        (70, lat_of(700.0), lon_of(100.0)),
+        (71, lat_of(700.0), lon_of(900.0)),
+        (80, lat_of(850.0), lon_of(100.0)),
+        (90, lat_of(300.0), lon_of(100.0)),
+        (91, lat_of(300.0), lon_of(200.3)),
+        (81, lat_of(850.0), lon_of(900.0)),
+        (30, lat_of(204.0), lon_of(100.0)),
+        (31, lat_of(204.0), lon_of(900.0)),
+        (40, lat_of(100.0), lon_of(300.0)),
+        (41, lat_of(400.0), lon_of(300.0)),
+        (42, lat_of(100.0), lon_of(800.0)),
+        (43, lat_of(400.0), lon_of(800.0)),
+        (100, lat_of(150.0), lon_of(100.0)),
+        (101, lat_of(150.0), lon_of(300.0)),
+        (102, lat_of(150.0), lon_of(400.0)),
+        (103, lat_of(150.0), lon_of(900.0)),
+        (104, lat_of(50.0), lon_of(350.0)),
+        (105, lat_of(250.0), lon_of(350.0)),
+        (110, lat_of(930.0), lon_of(100.0)),
+        (111, lat_of(930.0), lon_of(450.0)),
+        (112, lat_of(930.0), lon_of(550.0)),
+        (113, lat_of(930.0), lon_of(900.0)),
+        (120, lat_of(300.0), lon_of(500.0)),
+        (121, lat_of(300.0), lon_of(620.0)),
+        (
+            123,
+            lat_of(if kinked {
+                300.0 + 280.0 * 8.0_f64.to_radians().tan()
+            } else {
+                300.0
+            }),
+            lon_of(900.0),
+        ),
+        (130, lat_of(140.0), lon_of(440.0)),
+        (131, lat_of(140.0), lon_of(560.0)),
+        (132, lat_of(260.0), lon_of(560.0)),
+        (133, lat_of(260.0), lon_of(440.0)),
+        (140, lat_of(600.0), lon_of(100.0)),
+        (141, lat_of(600.0), lon_of(400.0)),
+        (150, lat_of(400.0), lon_of(700.0)),
+        (151, lat_of(400.0), lon_of(edge.map_or(900.0, |e| e.0))),
+        (152, lat_of(400.0), lon_of(1100.0)),
+        (160, lat_of(600.0), lon_of(300.0)),
+        (161, lat_of(800.0), lon_of(300.0)),
+        (170, lat_of(500.0), lon_of(200.0)),
+        (171, lat_of(500.0), lon_of(800.0)),
+        (172, lat_of(490.5), lon_of(100.0)),
+        (173, lat_of(490.5), lon_of(900.0)),
+        // the corridor: the road beside the double track, its T junction, the level crossing and the track that ends
+        // over the road
+        (190, lat_of(198.0), lon_of(200.0)),
+        (191, lat_of(198.0), lon_of(300.0)),
+        (192, lat_of(198.0), lon_of(390.0)),
+        (193, lat_of(170.0), lon_of(300.0)),
+        (194, lat_of(170.0), lon_of(400.0)),
+        (195, lat_of(230.0), lon_of(400.0)),
+        (196, lat_of(160.0), lon_of(230.0)),
+        // the track road that ends under the road beside the track, drawn with a point every 3.8 m as a road of
+        // OpenStreetMap is (nodes 198..206 are the points between its two ends)
+        (198, lat_of(163.8), lon_of(230.0)),
+        (199, lat_of(167.6), lon_of(230.0)),
+        (200, lat_of(171.4), lon_of(230.0)),
+        (201, lat_of(175.2), lon_of(230.0)),
+        (202, lat_of(179.0), lon_of(230.0)),
+        (203, lat_of(182.8), lon_of(230.0)),
+        (204, lat_of(186.6), lon_of(230.0)),
+        (205, lat_of(190.4), lon_of(230.0)),
+        (206, lat_of(194.2), lon_of(230.0)),
+        (197, lat_of(198.0), lon_of(230.0)),
+    ];
+    let mut nodes = nodes;
+    let mut node_tags: Vec<(i64, Vec<(&str, &str)>)> = Vec::new();
+    if hillside.is_some() {
+        // a signal in the middle of the line beside the road
+        nodes.push((174, lat_of(500.0), lon_of(500.0)));
+        node_tags.push((174, vec![("railway", "signal")]));
+    }
+    if let Some((spacing, long)) = station {
+        let (from, to, lead) = if long {
+            (250.0, 750.0, 100.0)
+        } else {
+            (420.0, 580.0, 20.0)
+        };
+        nodes.extend([
+            (180, lat_of(500.0), lon_of(100.0)),
+            (181, lat_of(500.0), lon_of(from)),
+            (186, lat_of(500.0), lon_of(500.0)),
+            (182, lat_of(500.0), lon_of(to)),
+            (183, lat_of(500.0), lon_of(900.0)),
+            (184, lat_of(500.0 + spacing), lon_of(from + lead)),
+            (185, lat_of(500.0 + spacing), lon_of(to - lead)),
+        ]);
+        node_tags.push((186, vec![("railway", "station"), ("name", "Test")]));
+        nodes.extend([
+            (187, lat_of(440.0), lon_of(300.0)),
+            (188, lat_of(570.0), lon_of(300.0)),
+        ]);
+    }
+    let mut ways = Vec::new();
+    if road {
+        ways.push((10, vec![50, 51], vec![("highway", "service")]));
+    }
+    if with_rail {
+        ways.push((20, vec![60, 61], vec![("railway", "rail"), ("tracks", "2")]));
+        ways.push((21, vec![70, 71], vec![("railway", "abandoned")]));
+        ways.push((22, vec![80, 81], vec![("railway", "narrow_gauge")]));
+    }
+    if beside {
+        ways.push((30, vec![30, 31], vec![("highway", "tertiary")]));
+    }
+    if crossing {
+        ways.push((40, vec![40, 41], vec![("highway", "tertiary")]));
+        ways.push((41, vec![42, 43], vec![("highway", "residential")]));
+    }
+    if trackbed_crossed {
+        ways.push((42, vec![160, 161], vec![("highway", "tertiary")]));
+    }
+    if hillside.is_some() {
+        ways.push((26, vec![170, 174, 171], vec![("railway", "rail")]));
+        ways.push((36, vec![172, 173], vec![("highway", "tertiary")]));
+    }
+    if station.is_some() {
+        ways.push((27, vec![180, 181, 186, 182, 183], vec![("railway", "rail")]));
+        ways.push((37, vec![181, 184, 185, 182], vec![("railway", "rail")]));
+        if tilt.is_some_and(|t| t.1) {
+            ways.push((47, vec![187, 188], vec![("highway", "tertiary")]));
+        }
+    }
+    if lake {
+        ways.push((
+            90,
+            vec![130, 131, 132, 133, 130],
+            vec![("natural", "water")],
+        ));
+    }
+    if tunnel {
+        ways.push((
+            24,
+            vec![140, 141],
+            vec![("railway", "rail"), ("tunnel", "yes"), ("layer", "-1")],
+        ));
+    }
+    if let Some((_, bridge)) = edge {
+        ways.push((25, vec![150, 151], vec![("railway", "rail")]));
+        let mut tags = vec![("railway", "rail")];
+        if bridge {
+            tags.extend([("bridge", "yes"), ("layer", "1")]);
+        }
+        ways.push((35, vec![151, 152], tags));
+    }
+    if short {
+        ways.push((23, vec![90, 91], vec![("railway", "rail")]));
+    }
+    if corridor {
+        ways.push((50, vec![190, 191, 192], vec![("highway", "primary")]));
+        ways.push((51, vec![191, 193], vec![("highway", "residential")]));
+        ways.push((52, vec![194, 195], vec![("highway", "tertiary")]));
+        ways.push((
+            53,
+            vec![196, 198, 199, 200, 201, 202, 203, 204, 205, 206, 197],
+            vec![("highway", "track")],
+        ));
+    }
+    if bridges {
+        ways.push((28, vec![100, 101], vec![("railway", "rail")]));
+        ways.push((
+            38,
+            vec![101, 102],
+            vec![("railway", "rail"), ("bridge", "yes"), ("layer", "1")],
+        ));
+        ways.push((48, vec![102, 103], vec![("railway", "rail")]));
+        ways.push((49, vec![104, 105], vec![("highway", "tertiary")]));
+        ways.push((29, vec![110, 111], vec![("railway", "abandoned")]));
+        ways.push((
+            39,
+            vec![111, 112],
+            vec![("railway", "abandoned"), ("bridge", "yes")],
+        ));
+        ways.push((59, vec![112, 113], vec![("railway", "abandoned")]));
+    }
+    if grade {
+        // a line whose bridge (way 68) stands on the slope into the hollow
+        ways.push((
+            68,
+            vec![120, 121],
+            vec![("railway", "rail"), ("bridge", "yes"), ("layer", "1")],
+        ));
+        ways.push((78, vec![121, 123], vec![("railway", "rail")]));
+    }
+    write_project(proj, dem, &nodes, &node_tags, &ways)
+}
+
+/// A way of a hand-drawn fixture: its id, its nodes' places in map metres and its tags.
+type DrawnWay<'a> = (i64, Vec<i64>, Vec<(&'a str, &'a str)>);
+
+/// The project of `proj` with the DEM `dem` and the OpenStreetMap data of `nodes`, `node_tags` and `ways`, imported: what
+/// [`project_full`] ends with, for a fixture that draws its own ways.
+fn write_project(
+    proj: &Path,
+    dem: Vec<u8>,
+    nodes: &[(i64, f64, f64)],
+    node_tags: &[(i64, Vec<(&str, &str)>)],
+    ways: &[DrawnWay<'_>],
+) -> Project {
+    std::fs::create_dir_all(proj.join("dem")).unwrap();
+    std::fs::create_dir_all(proj.join("osm")).unwrap();
+    std::fs::write(proj.join("dem/hollow.tif"), dem).unwrap();
+    std::fs::write(
+        proj.join("osm/rail.osm.pbf"),
+        pbf_tagged(nodes, node_tags, ways),
+    )
+    .unwrap();
+    pin_time(&proj.join("osm/rail.osm.pbf"));
+    let mut p = Project::new("Test", CENTRE.0, CENTRE.1, MAP_M);
+    p.scale.horizontal = 1.0;
+    p.scale.height = 1.0;
+    p.grid.terrain_size = 512;
+    p.grid.land_size = 64;
+    p.sources.dem = vec!["dem/hollow.tif".into()];
+    p.sources.osm = vec!["osm/rail.osm.pbf".into()];
+    p.save(proj).unwrap();
+    naves_export::osm_import::import(proj, &p, false).unwrap();
+    p
+}
+
+/// How far the held road of [`kept_road_project`] is drawn from the track, in metres.
+pub const KEPT_ROAD_GAP_M: f64 = 3.0;
+
+/// A fixture of the corridor step's rail pass: a straight single track from (200, 150) to (200, 750), and [`KEPT_ROAD_GAP_M`]
+/// beside it a road held by `naves:keep=yes` through `edits/ways.toml` (the way reader keeps a fixed list of the extract's
+/// tags, so a hand-made road reaches the graph through the edits, as the editor writes it).
+///
+/// With `both` a second held road runs as far on the other side of the track: the track has no room to move into and what
+/// the run lacks stays reported.
+pub fn kept_road_project(proj: &Path, both: bool) -> Project {
+    let mut nodes: Vec<(i64, f64, f64)> = vec![(100, 200.0, 150.0), (110, 200.0, 750.0)];
+    let mut ways: Vec<DrawnWay<'_>> = vec![(100, vec![100, 110], vec![("railway", "rail")])];
+    let mut kept: Vec<(i64, Vec<i64>)> = Vec::new();
+    for (way, x) in [
+        (101, 200.0 + KEPT_ROAD_GAP_M),
+        (102, 200.0 - KEPT_ROAD_GAP_M),
+    ] {
+        if way == 102 && !both {
+            continue;
+        }
+        let [from, to] = [way * 10, way * 10 + 1];
+        nodes.extend([(from, x, 150.0), (to, x, 750.0)]);
+        let refs = vec![from, to];
+        ways.push((
+            way,
+            refs.clone(),
+            vec![("highway", "track"), ("tracktype", "grade1")],
+        ));
+        kept.push((way, refs));
+    }
+    let p = write_project(proj, dem(), &by_place(&nodes), &[], &ways);
+    keep_ways(proj, &kept);
+    p
+}
+
+/// A track (way 180) that runs 200 m of its line 6 m from the centre of a river 46 m wide (way 181): a channel that wide
+/// needs 29.8 m of room to a 6 m track's edge, and a road is moved 20 m at most, so the track can never be got out of the
+/// bed. The corridor step cuts it out of the bed (spec 5.5, plan Task 15). A second track (way 182) round it keeps the road
+/// network in one piece.
+pub fn bed_track_project(proj: &Path) -> Project {
+    let nodes: Vec<(i64, f64, f64)> = vec![
+        // the river, 46 m wide, along y = 300
+        (1700, 50.0, 300.0),
+        (1701, 950.0, 300.0),
+        // the track: down to 6 m from the river's centre, 200 m along it, and up again
+        (1710, 300.0, 400.0),
+        (1711, 300.0, 306.0),
+        (1712, 500.0, 306.0),
+        (1713, 500.0, 400.0),
+        // the way round: from its one end to its other, far from the river
+        (1720, 300.0, 500.0),
+        (1721, 500.0, 500.0),
+    ];
+    let ways: Vec<DrawnWay<'_>> = vec![
+        (
+            180,
+            vec![1710, 1711, 1712, 1713],
+            vec![("highway", "track"), ("tracktype", "grade1")],
+        ),
+        (
+            181,
+            vec![1700, 1701],
+            vec![("waterway", "river"), ("width", "46")],
+        ),
+        (
+            182,
+            vec![1710, 1720, 1721, 1713],
+            vec![("highway", "track"), ("tracktype", "grade2")],
+        ),
+    ];
+    write_project(proj, dem(), &by_place(&nodes), &[], &ways)
+}
+
+/// A straight single track from (200, 150) to (200, 750) and a 12 m road (way 191) 5 m from it, on ground that rises by a
+/// metre for each metre to the east: the road gives the track its room and is moved onto ground far above it, so the cut
+/// the move costs is large (spec 5.5, `corridor_earthwork_large`).
+pub fn sloped_corridor_project(proj: &Path) -> Project {
+    let nodes: Vec<(i64, f64, f64)> = vec![
+        (1800, 200.0, 150.0),
+        (1801, 200.0, 750.0),
+        (1810, 205.0, 150.0),
+        (1811, 205.0, 750.0),
+    ];
+    let ways: Vec<DrawnWay<'_>> = vec![
+        (190, vec![1800, 1801], vec![("railway", "rail")]),
+        (191, vec![1810, 1811], vec![("highway", "primary")]),
+    ];
+    write_project(proj, dem_sloped(0.0, 1.0), &by_place(&nodes), &[], &ways)
+}
+
+/// [`kept_road_project`] with a chain of roads that leads away from the end of the held road: way 104 goes on from its end
+/// (node 1011) to (600, 360), way 105 from there to (900, 360) and way 106 on to (900, 700). Way 104 starts beside the
+/// track, so it and the road that shares its far node (105) are in the track's neighbourhood; 106 is one road further. All of
+/// them are in one group of the corridor step.
+pub fn far_road_project(proj: &Path) -> Project {
+    let nodes: Vec<(i64, f64, f64)> = vec![
+        (100, 200.0, 150.0),
+        (110, 200.0, 750.0),
+        (1010, 200.0 + KEPT_ROAD_GAP_M, 150.0),
+        (1011, 200.0 + KEPT_ROAD_GAP_M, 360.0),
+        (1040, 600.0, 360.0),
+        (1050, 900.0, 360.0),
+        (1060, 900.0, 700.0),
+    ];
+    let ways: Vec<DrawnWay<'_>> = vec![
+        (100, vec![100, 110], vec![("railway", "rail")]),
+        (
+            101,
+            vec![1010, 1011],
+            vec![("highway", "track"), ("tracktype", "grade1")],
+        ),
+        (
+            104,
+            vec![1011, 1040],
+            vec![("highway", "track"), ("tracktype", "grade2")],
+        ),
+        (105, vec![1040, 1050], vec![("highway", "residential")]),
+        (106, vec![1050, 1060], vec![("highway", "primary")]),
+    ];
+    let p = write_project(proj, dem(), &by_place(&nodes), &[], &ways);
+    keep_ways(proj, &[(101, vec![1010, 1011])]);
+    p
+}
+
+/// A fixture of the corridor step's rail pass where the railway is two stretches: a straight track from (200, 150) to
+/// (200, 450) and on from there to (200, 750) as double track (a degree-2 node where an attribute changes ends a stretch),
+/// with one held road [`KEPT_ROAD_GAP_M`] beside the first stretch only (it ends at y = 360, 90 m short of the join). The railway
+/// moves as a whole: the second stretch, which has no neighbour of its own, goes with the first, and the join at (200, 450)
+/// stays closed.
+pub fn rail_chain_project(proj: &Path) -> Project {
+    let nodes: Vec<(i64, f64, f64)> = vec![
+        (100, 200.0, 150.0),
+        (101, 200.0, 450.0),
+        (102, 200.0, 750.0),
+        (110, 200.0 + KEPT_ROAD_GAP_M, 150.0),
+        (111, 200.0 + KEPT_ROAD_GAP_M, 360.0),
+    ];
+    let ways: Vec<DrawnWay<'_>> = vec![
+        (100, vec![100, 101], vec![("railway", "rail")]),
+        (
+            101,
+            vec![101, 102],
+            vec![("railway", "rail"), ("tracks", "2")],
+        ),
+        (
+            103,
+            vec![110, 111],
+            vec![("highway", "track"), ("tracktype", "grade1")],
+        ),
+    ];
+    let p = write_project(proj, dem(), &by_place(&nodes), &[], &ways);
+    keep_ways(proj, &[(103, vec![110, 111])]);
+    p
+}
+
+/// The x of the second track of [`two_kept_roads_project`], in map metres: far enough from the first that the two are no
+/// neighbours and their groups are solved on their own.
+pub const SECOND_TRACK_X_M: f64 = 700.0;
+
+/// [`kept_road_project`] twice: the single track at x = 200 with its held road, and the same again at [`SECOND_TRACK_X_M`]
+/// (ways 200 and 201). Two groups of the corridor step both need their railway to move.
+pub fn two_kept_roads_project(proj: &Path) -> Project {
+    let mut nodes: Vec<(i64, f64, f64)> = Vec::new();
+    let mut ways: Vec<DrawnWay<'_>> = Vec::new();
+    let mut kept: Vec<(i64, Vec<i64>)> = Vec::new();
+    for (rail_way, x) in [(100_i64, 200.0), (200, SECOND_TRACK_X_M)] {
+        let road_way = rail_way + 1;
+        let [rail_from, rail_to] = [rail_way * 10, rail_way * 10 + 1];
+        let [road_from, road_to] = [road_way * 10, road_way * 10 + 1];
+        nodes.extend([
+            (rail_from, x, 150.0),
+            (rail_to, x, 750.0),
+            (road_from, x + KEPT_ROAD_GAP_M, 150.0),
+            (road_to, x + KEPT_ROAD_GAP_M, 750.0),
+        ]);
+        let road = vec![road_from, road_to];
+        ways.push((
+            rail_way,
+            vec![rail_from, rail_to],
+            vec![("railway", "rail")],
+        ));
+        ways.push((
+            road_way,
+            road.clone(),
+            vec![("highway", "track"), ("tracktype", "grade1")],
+        ));
+        kept.push((road_way, road));
+    }
+    let p = write_project(proj, dem(), &by_place(&nodes), &[], &ways);
+    keep_ways(proj, &kept);
+    p
+}
+
+/// A single track from (200, 150) to (200, 750) whose inner node 1001 at (200, 300) is tagged `railway=level_crossing`, the
+/// road of that crossing (way 122) through that very node from (194, 300) to (208, 300), and a primary road (way 121) 6 m
+/// beside the track from (206, 330) to (206, 700): the road is moved away from the track, and the run it is moved over ends
+/// 30 m from the crossing.
+pub fn level_crossing_project(proj: &Path) -> Project {
+    let nodes: Vec<(i64, f64, f64)> = vec![
+        (1000, 200.0, 150.0),
+        (1001, 200.0, 300.0),
+        (1002, 200.0, 750.0),
+        (1010, 206.0, 330.0),
+        (1011, 206.0, 700.0),
+        (1020, 194.0, 300.0),
+        (1021, 208.0, 300.0),
+    ];
+    let node_tags: Vec<(i64, Vec<(&str, &str)>)> =
+        vec![(1001, vec![("railway", "level_crossing")])];
+    let ways: Vec<DrawnWay<'_>> = vec![
+        (120, vec![1000, 1001, 1002], vec![("railway", "rail")]),
+        (121, vec![1010, 1011], vec![("highway", "primary")]),
+        (
+            122,
+            vec![1020, 1001, 1021],
+            vec![("highway", "residential")],
+        ),
+    ];
+    write_project(proj, dem(), &by_place(&nodes), &node_tags, &ways)
+}
+
+/// A single track from (200, 150) to (200, 750) with a signal on its inner node 1101 at (200, 450), and the held road of
+/// [`kept_road_project`] beside it: the corridor step's second pass moves the track, so the signal is only found on the line
+/// of OpenStreetMap.
+pub fn signal_project(proj: &Path) -> Project {
+    let nodes: Vec<(i64, f64, f64)> = vec![
+        (1100, 200.0, 150.0),
+        (1101, 200.0, 450.0),
+        (1102, 200.0, 750.0),
+        (1110, 200.0 + KEPT_ROAD_GAP_M, 150.0),
+        (1111, 200.0 + KEPT_ROAD_GAP_M, 750.0),
+    ];
+    let node_tags: Vec<(i64, Vec<(&str, &str)>)> = vec![(1101, vec![("railway", "signal")])];
+    let ways: Vec<DrawnWay<'_>> = vec![
+        (130, vec![1100, 1101, 1102], vec![("railway", "rail")]),
+        (
+            131,
+            vec![1110, 1111],
+            vec![("highway", "track"), ("tracktype", "grade1")],
+        ),
+    ];
+    let p = write_project(proj, dem(), &by_place(&nodes), &node_tags, &ways);
+    keep_ways(proj, &[(131, vec![1110, 1111])]);
+    p
+}
+
+/// Adds the ways and nodes of one layout of [`two_tracks_project`] to `nodes` and `ways`, with the track at `x` and the ways
+/// and nodes numbered from `n`: the single track (way `140 + n`), the held road beside it (way `141 + n`), a bridge's track
+/// 4 m on its other side (way `142 + n`) and the lane at the track's south end (way `143 + n`), which keeps that end where it
+/// is drawn. The held road is returned, for `keep_ways`.
+fn two_tracks_at(
+    nodes: &mut Vec<(i64, f64, f64)>,
+    ways: &mut Vec<DrawnWay<'static>>,
+    x: f64,
+    n: i64,
+) -> (i64, Vec<i64>) {
+    let at = |k: i64| 1200 + 10 * n + k;
+    let [track, kept, bridge, lane] = [0, 1, 2, 3].map(|k| 140 + n + k);
+    nodes.extend([
+        (at(0), x, 150.0),
+        (at(2), x, 750.0),
+        (at(10), x + KEPT_ROAD_GAP_M, 150.0),
+        (at(11), x + KEPT_ROAD_GAP_M, 750.0),
+        (at(20), x - 4.0, 150.0),
+        (at(21), x - 4.0, 750.0),
+        (at(30), x - 50.0, 150.0),
+    ]);
+    let held = vec![at(10), at(11)];
+    ways.extend([
+        (track, vec![at(0), at(2)], vec![("railway", "rail")]),
+        (
+            kept,
+            held.clone(),
+            vec![("highway", "track"), ("tracktype", "grade1")],
+        ),
+        (
+            bridge,
+            vec![at(20), at(21)],
+            vec![("railway", "rail"), ("bridge", "yes"), ("layer", "1")],
+        ),
+        (lane, vec![at(30), at(0)], vec![("highway", "residential")]),
+    ]);
+    (kept, held)
+}
+
+/// [`kept_road_project`] with a bridge's track 4 m on the other side of the first (way 142): a bridge is held where it is, the
+/// railway is moved away from the held road and would cross that track on the way (spec 5.2: the step may not make a
+/// crossing). The lane at the south end of the track (way 143) keeps that end where it is drawn, so the track is not moved as
+/// one straight shift and really does lean across the bridge's track.
+pub fn two_tracks_project(proj: &Path) -> Project {
+    let mut nodes: Vec<(i64, f64, f64)> = Vec::new();
+    let mut ways: Vec<DrawnWay<'static>> = Vec::new();
+    let kept = two_tracks_at(&mut nodes, &mut ways, 200.0, 0);
+    let p = write_project(proj, dem(), &by_place(&nodes), &[], &ways);
+    keep_ways(proj, &[kept]);
+    p
+}
+
+/// [`two_tracks_project`] twice, the second at [`SECOND_TRACK_X_M`] (ways 150 to 153): two groups whose move would each make a
+/// crossing, so that the build has two moves to give back.
+pub fn two_reverted_groups_project(proj: &Path) -> Project {
+    let mut nodes: Vec<(i64, f64, f64)> = Vec::new();
+    let mut ways: Vec<DrawnWay<'static>> = Vec::new();
+    let mut kept: Vec<(i64, Vec<i64>)> = Vec::new();
+    for (x, n) in [(200.0, 0_i64), (SECOND_TRACK_X_M, 10)] {
+        kept.push(two_tracks_at(&mut nodes, &mut ways, x, n));
+    }
+    let p = write_project(proj, dem(), &by_place(&nodes), &[], &ways);
+    keep_ways(proj, &kept);
+    p
+}
+
+/// [`two_tracks_project`] with the parts of the mover and of the obstacle swapped, so that the first pass moves it: a road (way
+/// 161) with the held road of [`kept_road_project`] beside it (way 162) and a bridge's track 4 m on its other side (way 160),
+/// and a railway stub (way 163) that shares the road's south end, so that the road cannot shift as one straight line and really
+/// leans across the bridge's track. A railway is held in the first pass and a road is not, so the crossing is made there.
+pub fn leaning_road_project(proj: &Path) -> Project {
+    let nodes: Vec<(i64, f64, f64)> = vec![
+        (1600, 200.0, 150.0),
+        (1602, 200.0, 750.0),
+        (1610, 200.0 + KEPT_ROAD_GAP_M, 150.0),
+        (1611, 200.0 + KEPT_ROAD_GAP_M, 750.0),
+        (1620, 196.0, 150.0),
+        (1621, 196.0, 750.0),
+        (1630, 150.0, 150.0),
+    ];
+    let ways: Vec<DrawnWay<'_>> = vec![
+        (
+            160,
+            vec![1620, 1621],
+            vec![("railway", "rail"), ("bridge", "yes"), ("layer", "1")],
+        ),
+        (161, vec![1600, 1602], vec![("highway", "secondary")]),
+        (
+            162,
+            vec![1610, 1611],
+            vec![("highway", "track"), ("tracktype", "grade1")],
+        ),
+        (163, vec![1630, 1600], vec![("railway", "rail")]),
+    ];
+    let p = write_project(proj, dem(), &by_place(&nodes), &[], &ways);
+    keep_ways(proj, &[(162, vec![1610, 1611])]);
+    p
+}
+
+/// `nodes` with their places in map metres turned into a latitude and a longitude around [`CENTRE`].
+fn by_place(nodes: &[(i64, f64, f64)]) -> Vec<(i64, f64, f64)> {
+    nodes
+        .iter()
+        .map(|&(id, x, y)| (id, lat_of(y), lon_of(x)))
+        .collect()
+}
+
+/// Writes `edits/ways.toml` of `proj`, tagging each of `ways` `naves:keep=yes` as the editor would: the tags and the nodes of
+/// the way as the edit leaves them, the road staying where it is drawn (spec 5.2).
+fn keep_ways(proj: &Path, ways: &[(i64, Vec<i64>)]) {
+    let mut edits = WayEdits::default();
+    for (way, nodes) in ways {
+        edits.ways.push(WayEdit {
+            id: ElementId::Osm(*way),
+            action: WayAction::Modify,
+            tags: [
+                ("highway", "track"),
+                ("tracktype", "grade1"),
+                ("naves:keep", "yes"),
+            ]
+            .into_iter()
+            .map(|(key, value)| (key.to_owned(), value.to_owned()))
+            .collect(),
+            nodes: nodes.iter().map(|&n| ElementId::Osm(n)).collect(),
+            base: None,
+            by: By::User,
+        });
+    }
+    edits.save(proj).unwrap();
+}
+
+/// Sets the modification time of `path` to one fixed time: the import records an extract's time in the project, and
+/// `build/report.json` tells it, so two copies of a fixture written a second apart would build differently.
+pub fn pin_time(path: &Path) {
+    let fixed = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_hours(500_000);
+    std::fs::File::options()
+        .write(true)
+        .open(path)
+        .unwrap()
+        .set_times(std::fs::FileTimes::new().set_modified(fixed))
+        .unwrap();
+}
+
+/// The rail fixture of [`project_full`] with the corridor's ways: a tertiary road 2 m from the double track, a T
+/// junction on it, a level crossing at its far end and a track that ends under it.
+pub fn corridor_project(proj: &Path) -> Project {
+    project_full(
+        proj,
+        Ways {
+            rail: true,
+            corridor: true,
+            road: true,
+            short: false,
+            beside: false,
+            crossing: false,
+            bridges: false,
+            grade: false,
+            lake: false,
+            tunnel: false,
+            edge: None,
+            deep: false,
+            kinked: false,
+            trackbed_crossed: false,
+            hillside: None,
+            station: None,
+            tilt: None,
+        },
+    )
+}
+
+/// [`corridor_project`] with its road beside the track made by hand: a way tagged `naves:keep=yes`, which is written in
+/// `edits/ways.toml` — the way reader keeps a fixed list of the extract's tags, so a hand-made road reaches the graph through
+/// the edits, as the editor writes it. Every member that is short of the track is then held.
+pub fn corridor_kept_project(proj: &Path) -> Project {
+    let p = corridor_project(proj);
+    let mut edits = WayEdits::default();
+    edits.ways.push(WayEdit {
+        id: ElementId::Osm(50),
+        action: WayAction::Modify,
+        tags: [("highway", "primary"), ("naves:keep", "yes")]
+            .into_iter()
+            .map(|(key, value)| (key.to_owned(), value.to_owned()))
+            .collect(),
+        nodes: [190, 191, 192].into_iter().map(ElementId::Osm).collect(),
+        base: None,
+        by: By::User,
+    });
+    edits.save(proj).unwrap();
+    p
+}
+
+pub fn quiet(_: &str) {}
+
+pub fn setup() -> (tempfile::TempDir, FakeEnv, PathBuf) {
+    let dir = tempfile::tempdir().unwrap();
+    let env = FakeEnv::new(&dir.path().join("fake")).unwrap();
+    let proj = dir.path().join("proj");
+    std::fs::create_dir_all(&proj).unwrap();
+    (dir, env, proj)
+}
+
+pub fn stages(rail: bool) -> Stages {
+    Stages {
+        rail,
+        ..Stages::default()
+    }
+}
+
+/// The golden text of a generation: one line per object (`id model x y z yaw pitch scale`, the position and the height in
+/// map metres to the millimetre, the yaw and the pitch as degrees to 0.001 with the pitch nose up), then one line per
+/// finding (`rule id message`: the rule's variant, its id and the message), then the warnings, sorted, so that a change
+/// to what a build makes, where it stands or what it finds shows line by line.
+pub fn golden_text(out: &Generated) -> String {
+    use std::fmt::Write as _;
+    let mut text = String::new();
+    for ((object, height), pitch) in out.objects.iter().zip(&out.heights).zip(&out.pitches) {
+        let id = object
+            .id
+            .as_ref()
+            .map_or_else(|| "-".to_string(), ToString::to_string);
+        writeln!(
+            text,
+            "{id} {} {} {} {} {} {} {}",
+            object.model,
+            fixed3(object.x),
+            fixed3(object.y),
+            fixed3(f64::from(*height)),
+            fixed3(object.yaw.to_degrees()),
+            fixed3(pitch.to_degrees()),
+            fixed3(object.scale)
+        )
+        .unwrap();
+    }
+    for violation in &out.violations {
+        writeln!(
+            text,
+            "{:?} {} {}",
+            violation.rule,
+            violation.rule.id(),
+            violation.message
+        )
+        .unwrap();
+    }
+    let mut warnings: Vec<&str> = out.warnings.iter().map(String::as_str).collect();
+    warnings.sort_unstable();
+    for warning in warnings {
+        writeln!(text, "{warning}").unwrap();
+    }
+    text
+}
+
+/// `value` to three decimals, with a value that rounds to zero written `0.000` whatever its sign.
+fn fixed3(value: f64) -> String {
+    let text = format!("{value:.3}");
+    if text == "-0.000" {
+        "0.000".to_owned()
+    } else {
+        text
+    }
+}
+
+/// Asserts that `text` is what the golden `tests/data/<file>` holds. `NAVES_BLESS=1` writes it instead; the diff that
+/// leaves is the build's output, so read it.
+pub fn assert_golden(file: &str, text: &str) {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/data")
+        .join(file);
+    if std::env::var_os("NAVES_BLESS").is_some_and(|v| v == "1") {
+        std::fs::write(&path, text).unwrap();
+        return;
+    }
+    let want = std::fs::read_to_string(&path).unwrap_or_default();
+    assert!(
+        !want.is_empty(),
+        "{}: no golden there; NAVES_BLESS=1 writes it from this build",
+        path.display()
+    );
+    if want == text {
+        return;
+    }
+    let line = want
+        .lines()
+        .zip(text.lines())
+        .position(|(golden, build)| golden != build);
+    let difference = match line {
+        Some(line) => format!(
+            "line {} differs\n  golden: {:?}\n  build:  {:?}",
+            line + 1,
+            want.lines().nth(line).unwrap_or(""),
+            text.lines().nth(line).unwrap_or("")
+        ),
+        None => format!(
+            "the golden has {} lines, the build {}",
+            want.lines().count(),
+            text.lines().count()
+        ),
+    };
+    assert!(
+        want == text,
+        "{}: {difference} (NAVES_BLESS=1 rewrites the golden)",
+        path.display()
+    );
+}
+
+/// Every file under `root`, relative path and bytes, sorted by path.
+pub fn tree(root: &Path) -> Vec<(String, Vec<u8>)> {
+    let mut found = Vec::new();
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        for entry in std::fs::read_dir(&dir).unwrap() {
+            let entry = entry.unwrap();
+            let path = entry.path();
+            if path.is_dir() {
+                stack.push(path);
+            } else {
+                let relative = path
+                    .strip_prefix(root)
+                    .unwrap()
+                    .to_string_lossy()
+                    .into_owned();
+                found.push((relative, std::fs::read(&path).unwrap()));
+            }
+        }
+    }
+    found.sort_by(|a, b| a.0.cmp(&b.0));
+    found
+}
+
+pub fn copy_dir(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for entry in std::fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        std::fs::copy(entry.path(), to.join(entry.file_name())).unwrap();
+    }
+}
+
+/// Runs `f` under a subscriber that keeps the message of every event it sees, and gives what `f` returned with those
+/// messages in the order they were given: what a test that checks a warning was given, and how often, reads.
+pub fn capture_events<F: FnOnce() -> R, R>(f: F) -> (R, Vec<String>) {
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let subscriber = Registry::default().with(KeepMessages(Arc::clone(&seen)));
+    let out = tracing::subscriber::with_default(subscriber, f);
+    let messages = seen.lock().map(|seen| seen.clone()).unwrap_or_default();
+    (out, messages)
+}
+
+/// The layer of [`capture_events`]: the message of every event, its fields after it as `name=value`.
+struct KeepMessages(Arc<Mutex<Vec<String>>>);
+
+impl<S: Subscriber> Layer<S> for KeepMessages {
+    fn on_event(&self, event: &Event<'_>, _: Context<'_, S>) {
+        let mut text = String::new();
+        event.record(&mut Message(&mut text));
+        if let Ok(mut seen) = self.0.lock() {
+            seen.push(text);
+        }
+    }
+}
+
+/// The visitor of [`KeepMessages`]: the `message` field of an event first, then its other fields.
+struct Message<'a>(&'a mut String);
+
+impl Visit for Message<'_> {
+    fn record_str(&mut self, field: &Field, value: &str) {
+        self.field(field.name(), value);
+    }
+
+    fn record_debug(&mut self, field: &Field, value: &dyn std::fmt::Debug) {
+        self.field(field.name(), &format!("{value:?}"));
+    }
+}
+
+impl Message<'_> {
+    /// Adds the field `name` with `value`: the message itself as it stands, every other field after it as `name=value`.
+    fn field(&mut self, name: &str, value: &str) {
+        if name == "message" {
+            self.0.push_str(value);
+        } else {
+            self.0.push(' ');
+            self.0.push_str(name);
+            self.0.push('=');
+            self.0.push_str(value);
+        }
+    }
+}

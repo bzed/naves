@@ -769,6 +769,7 @@ fn apply(graph: &RoadGraph, plans: &[&Plan], first: i64) -> LotStep {
 /// A stretch with only its nodes, for counting components.
 fn thin(s: &Stretch, start: i64, end: i64) -> Stretch {
     Stretch {
+        service: false,
         id: String::new(),
         family: s.family,
         drivable: s.drivable,
@@ -789,6 +790,8 @@ fn thin(s: &Stretch, start: i64, end: i64) -> Stretch {
         plan: s.plan,
         earthwork: s.earthwork,
         link: s.link,
+        unclassified: s.unclassified,
+        path: s.path,
     }
 }
 
@@ -1035,6 +1038,7 @@ mod tests {
             way_id: way,
             source: Source::Osm,
             kind: FeatureKind::Road {
+                service: false,
                 family: Family::Grav,
                 drivable: true,
                 bridge: false,
@@ -1048,6 +1052,7 @@ mod tests {
                 plan: false,
                 earthwork: true,
                 link: false,
+                unclassified: false,
             },
             points: points.to_vec(),
             nodes: nodes.to_vec(),

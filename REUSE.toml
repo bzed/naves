@@ -157,3 +157,19 @@ path = "tools/ingame-check/NavesCam/$PREFIX$"
 precedence = "aggregate"
 SPDX-FileCopyrightText = "2026 Bernd Zeimetz <bernd@bzed.de>"
 SPDX-License-Identifier = "AGPL-3.0-or-later"
+
+# The road fits as they were before the rail rules (crates/naves-core/tests/rail.rs, road_fits_are_unchanged)
+# and the bitwise golden fits (crates/naves-core/tests/roadfit.rs, fits_are_bitwise_unchanged).
+[[annotations]]
+path = ["crates/naves-core/tests/data/road_fits.golden", "crates/naves-core/tests/data/fit_golden.txt"]
+precedence = "aggregate"
+SPDX-FileCopyrightText = "2026 Bernd Zeimetz <bernd@bzed.de>"
+SPDX-License-Identifier = "AGPL-3.0-or-later"
+
+# The objects, findings and warnings of the rail fixture (crates/naves-export/tests/generate.rs,
+# the_rail_fixture_builds_the_golden): a header would change the text the test compares against.
+[[annotations]]
+path = "crates/naves-export/tests/data/rail_on_golden.txt"
+precedence = "aggregate"
+SPDX-FileCopyrightText = "2026 Bernd Zeimetz <bernd@bzed.de>"
+SPDX-License-Identifier = "AGPL-3.0-or-later"

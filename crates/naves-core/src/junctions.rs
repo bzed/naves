@@ -778,6 +778,7 @@ fn find_root(parent: &[usize], mut i: usize) -> usize {
 /// depend on the order of the roads.
 #[must_use]
 pub fn find_junctions(net: &PlacedNetwork, graph: &RoadGraph, base: &Heightmap) -> Junctions {
+    let _span = tracing::debug_span!("fn.junctions.find_junctions").entered();
     let lines = lines_of(net);
     let mut claimed = BTreeSet::new();
     let mut raw = crossing_junctions(graph, &net.overlays, &lines, &mut claimed);
@@ -809,6 +810,7 @@ pub fn hold_levelled_crossings(
     levelled: &[Levelled],
     base: &Heightmap,
 ) {
+    let _span = tracing::debug_span!("fn.junctions.hold_levelled_crossings").entered();
     let mut changed = false;
     for crossing in levelled {
         let Some(line) = &crossing.line else {
@@ -922,6 +924,7 @@ pub fn add_lot_entries(
     entries: &[CutAccess],
     base: &Heightmap,
 ) {
+    let _span = tracing::debug_span!("fn.junctions.add_lot_entries").entered();
     junctions.lots = lots.to_vec();
     let cell = f64::from(base.cell_m);
     // the entries in a fixed order, whatever order the lot step reports them in
@@ -1013,6 +1016,7 @@ fn held_links(
     junctions: &Junctions,
     ground: &Heightmap,
 ) -> Vec<Link> {
+    let _span = tracing::debug_span!("fn.junctions.held_links").entered();
     let mut out = Vec::new();
     for chain in &net.chains {
         let Some(family) = chain
@@ -1159,6 +1163,7 @@ fn one_junction(
     members: &[usize],
     base: &Heightmap,
     rings: &[RingPlane],
+    ring_by_stretch: &BTreeMap<&str, usize>,
 ) -> Junction {
     let width_of = |arms: &[Arm]| {
         arms.iter()
@@ -1196,10 +1201,12 @@ fn one_junction(
     }
     let n = count(members.len());
     let at = (sx / n, sy / n);
-    // a junction on a ring lies on the ring's plane, not on the ground
-    let ring = rings
+    // a junction on a ring lies on the ring's plane, not on the ground; the first ring in `rings` wins
+    let ring = stretches
         .iter()
-        .find(|ring| !ring.stretches.is_disjoint(&stretches));
+        .filter_map(|s| ring_by_stretch.get(s.as_str()).copied())
+        .min()
+        .and_then(|i| rings.get(i));
     let ground = ring.map_or_else(
         || ground_median(base, at, GROUND_RADIUS_M),
         |ring| ring.height_at(at),
@@ -1263,6 +1270,14 @@ fn merged(
     for i in 0..raw.len() {
         groups.entry(find_root(&parent, i)).or_default().push(i);
     }
+    let mut ring_by_stretch: BTreeMap<&str, usize> = BTreeMap::new();
+    for (ring_index, ring) in rings.iter().enumerate() {
+        for stretch in &ring.stretches {
+            ring_by_stretch
+                .entry(stretch.as_str())
+                .or_insert(ring_index);
+        }
+    }
     let mut merged: Vec<Junction> = Vec::new();
     let mut group_of = vec![0; raw.len()];
     for (group, members) in groups.values().enumerate() {
@@ -1271,7 +1286,14 @@ fn merged(
                 *slot = group;
             }
         }
-        merged.push(one_junction(lines, raw, members, base, rings));
+        merged.push(one_junction(
+            lines,
+            raw,
+            members,
+            base,
+            rings,
+            &ring_by_stretch,
+        ));
     }
 
     // sorted by position, and the links with them

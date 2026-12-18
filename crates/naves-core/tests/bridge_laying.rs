@@ -30,6 +30,7 @@ fn feature(way: i64, family: Family, bridge: bool, nodes: &[i64], pts: &[(f64, f
         way_id: way,
         source: Source::Osm,
         kind: FeatureKind::Road {
+            service: false,
             family,
             drivable: true,
             bridge,
@@ -43,6 +44,7 @@ fn feature(way: i64, family: Family, bridge: bool, nodes: &[i64], pts: &[(f64, f
             plan: false,
             earthwork: true,
             link: false,
+            unclassified: false,
         },
         points: pts.to_vec(),
         nodes: nodes.to_vec(),
@@ -97,9 +99,11 @@ fn fitted_over_a_stream(
         ground,
         &BridgeWater {
             lines: &[WaterLine {
+                way: 0,
                 points: vec![(403.0, 450.0), (403.0, 550.0)],
                 kind: WaterKind::Stream,
                 width_m: Some(2.6),
+                intermittent: false,
             }],
             in_water: &|_| false,
         },
@@ -482,9 +486,11 @@ fn a_model_lies_from_the_start_of_its_stretch_whichever_way_it_is_walked() {
             &flat,
             &BridgeWater {
                 lines: &[WaterLine {
+                    way: 0,
                     points: vec![(403.0, 450.0), (403.0, 550.0)],
                     kind: WaterKind::Stream,
                     width_m: Some(2.6),
+                    intermittent: false,
                 }],
                 in_water: &|_| false,
             },

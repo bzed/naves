@@ -183,7 +183,8 @@ fn class_width(tags: &[(&str, &str)]) -> f64 {
     match classify(&tags) {
         Some(FeatureKind::Road { family, .. }) => family.width_m(),
         Some(FeatureKind::Path { width_m, .. }) => width_m,
-        None => 2.0,
+        // a line of rails is not in the list of road classes
+        Some(FeatureKind::Rail { .. }) | None => 2.0,
     }
 }
 
@@ -580,6 +581,8 @@ pub(crate) fn family_name(family: Family) -> &'static str {
         Family::City => "Street",
         Family::Grav => "Gravel",
         Family::Mud => "Dirt track",
+        Family::Rail => "Railway",
+        Family::RailSmall => "Narrow-gauge railway",
     }
 }
 

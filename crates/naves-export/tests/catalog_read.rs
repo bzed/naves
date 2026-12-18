@@ -446,7 +446,8 @@ fn catalog_of_the_installed_game() {
                 + usize::from(catalog.x_junction(a, b).is_some())
         })
         .sum::<usize>();
-    assert!(junctions >= 15, "{junctions} junctions");
+    // 15 with the dirt-track T, which the catalog leaves out
+    assert!(junctions >= 14, "{junctions} junctions");
     assert_ne!(catalog.bridges().len(), 0);
     assert_eq!(catalog.panels().len(), 2);
     assert!(catalog.pipe().is_some());
@@ -461,6 +462,22 @@ fn catalog_of_the_installed_game() {
             .bridges()
             .iter()
             .any(|b| b.model.contains("bridge_concrete3"))
+    );
+    // the rail models, as measured in docs/formats/rail-water-objects.md
+    for (family, lengths) in [
+        (Family::Rail, vec![2.0, 4.0, 8.0, 25.0, 39.69]),
+        (Family::RailSmall, vec![3.0, 10.0, 20.0]),
+    ] {
+        let found = catalog.straights(family);
+        assert_eq!(found.len(), lengths.len(), "{family:?}: {found:?}");
+        for (a, b) in found.iter().zip(&lengths) {
+            assert!((a - b).abs() < 0.03, "{family:?}: {found:?}");
+        }
+    }
+    assert!(
+        !catalog.warnings().iter().any(|w| w.contains("rail")),
+        "{:?}",
+        catalog.warnings()
     );
 }
 
@@ -491,6 +508,64 @@ fn unpack_used_provides_the_archives_of_the_models_a_world_uses() {
     // a Sakhal bridge: its archive is below the P drive
     unpack_used(&f.env.server, [road, wood2], &dest).unwrap();
     assert!(dest.join("dz/structures_sakhal/roads/bridges").is_dir());
+}
+
+/// The files below `dir`, relative, with `\\`-free lower-case paths (the game's archives are mixed case).
+fn files_below(dir: &Path) -> Vec<String> {
+    fn walk(dir: &Path, prefix: &str, out: &mut Vec<String>) {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let name = format!(
+                "{prefix}{}",
+                entry.file_name().to_string_lossy().to_lowercase()
+            );
+            if entry.path().is_dir() {
+                walk(&entry.path(), &format!("{name}/"), out);
+            } else {
+                out.push(name);
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(dir, "", &mut out);
+    out.sort();
+    out
+}
+
+#[test]
+fn unpack_used_provides_the_rail_and_pipe_archives_of_the_models_a_world_uses() {
+    let f = fixture();
+    let dest = f.root.join("p");
+    let road = "dz\\structures\\roads\\parts\\asf3_25.p3d";
+    // only road models: no rail, no industrial archive
+    unpack_used(&f.env.server, [road], &dest).unwrap();
+    assert!(!dest.join("dz/structures/rail").exists());
+    assert!(!dest.join("dz/structures/industrial").exists());
+    // the models a rail build uses: the standard set, the small set (Livonia) and the culvert pipe
+    let models = [
+        road,
+        "dz\\structures\\rail\\tracks\\rail_tracke_25.p3d",
+        "dz\\structures_bliss\\rail\\tracks\\rail_tracksmall_10m.p3d",
+        "dz\\structures\\industrial\\misc\\misc_concretepipe.p3d",
+    ];
+    unpack_used(&f.env.server, models, &dest).unwrap();
+    let rail = files_below(&dest.join("dz/structures/rail"));
+    assert!(
+        rail.iter().any(|p| p == "tracks/rail_tracke_25.p3d"),
+        "{rail:?}"
+    );
+    let small = files_below(&dest.join("dz/structures_bliss/rail"));
+    assert!(
+        small.iter().any(|p| p == "tracks/rail_tracksmall_10m.p3d"),
+        "{small:?}"
+    );
+    let industrial = files_below(&dest.join("dz/structures/industrial"));
+    assert!(
+        industrial.iter().any(|p| p == "misc/misc_concretepipe.p3d"),
+        "{industrial:?}"
+    );
 }
 
 #[test]
@@ -528,4 +603,85 @@ fn write_fuzz_seeds() {
     ] {
         std::fs::copy(dir.path().join(model), corpus.join(seed)).unwrap();
     }
+}
+
+#[test]
+fn the_catalog_reads_the_rail_archives() {
+    use naves_core::catalog::Family;
+    let f = fixture();
+    let catalog = road_catalog(&f.env.tools(), &f.cache).unwrap();
+    assert_eq!(catalog.warnings().len(), 0, "{:?}", catalog.warnings());
+    // the standard-gauge archive and the Livonia one
+    assert_eq!(
+        catalog.straights(Family::Rail),
+        vec![2.0, 4.0, 8.0, 25.0, 40.0]
+    );
+    assert_eq!(catalog.straights(Family::RailSmall), vec![3.0, 10.0, 20.0]);
+    assert_eq!(catalog, synthetic_catalog());
+    // and from the cache
+    assert_eq!(road_catalog(&f.env.tools(), &f.cache).unwrap(), catalog);
+}
+
+#[test]
+fn a_missing_rail_archive_is_a_warning_not_an_error() {
+    use naves_core::catalog::Family;
+    let f = fixture();
+    for (pbo, family, other) in [
+        ("structures_rail_bliss.pbo", Family::RailSmall, Family::Rail),
+        ("structures_rail.pbo", Family::Rail, Family::RailSmall),
+    ] {
+        std::fs::remove_file(f.env.server.join("addons").join(pbo)).unwrap();
+        let catalog = road_catalog(&f.env.tools(), &f.cache).unwrap();
+        assert!(
+            catalog.warnings().iter().any(|w| w.contains(pbo)),
+            "{pbo}: {:?}",
+            catalog.warnings()
+        );
+        assert!(catalog.rail(family).is_empty(), "{pbo}");
+        assert!(!catalog.rail(other).is_empty(), "{pbo}");
+        // the roads are read as ever
+        assert_eq!(
+            catalog.pieces(Family::Asf1).len(),
+            synthetic_catalog().pieces(Family::Asf1).len()
+        );
+        f.env.repack().unwrap();
+    }
+}
+
+#[test]
+fn a_damaged_rail_model_is_a_warning_that_names_its_archive_first() {
+    let f = fixture();
+    // the tree is in the game's mixed case
+    let model = walk(&f.trees.join("structures_rail"))
+        .into_iter()
+        .find(|p| {
+            p.file_name()
+                .is_some_and(|n| n.eq_ignore_ascii_case("rail_tracke_2.p3d"))
+        })
+        .unwrap();
+    std::fs::write(&model, b"ODOL damaged").unwrap();
+    f.env.repack().unwrap();
+    let catalog = road_catalog(&f.env.tools(), &f.cache).unwrap();
+    let rail: Vec<&String> = catalog
+        .warnings()
+        .iter()
+        .filter(|w| w.contains("rail_tracke_2"))
+        .collect();
+    assert_eq!(rail.len(), 1, "{:?}", catalog.warnings());
+    // a build with the rail stage off knows it by its start and leaves it out
+    assert!(
+        rail[0].starts_with("addons/structures_rail.pbo: "),
+        "{}",
+        rail[0]
+    );
+    assert!(naves_export::catalog_read::is_rail_warning(rail[0]));
+    assert!(
+        catalog
+            .warnings()
+            .iter()
+            .filter(|w| !w.contains("rail_tracke_2"))
+            .all(|w| !naves_export::catalog_read::is_rail_warning(w)),
+        "{:?}",
+        catalog.warnings()
+    );
 }

@@ -71,6 +71,15 @@ pub const W_SMOOTH: f64 = 30.0;
 /// of the plan.
 pub const SLACK_COST: f64 = 1.0e4;
 
+/// What one unit of slack costs on the rows of a railway (its grade, its change of grade, the clearance over or under
+/// it): a thousand times [`SLACK_COST`].
+///
+/// A railway's limits are hard in the joint solve, which bends no profile for the ground; in the grid solve a slack at
+/// the common cost gave them up wherever the ground cost of holding them was higher (a railway across a valley: 20 %
+/// grade, 26 % change of grade on a line of 4 % and 0.5 %). At this cost the solve takes the earthwork instead; what
+/// it cannot hold is a site that cannot be built, and is reported as before.
+pub const RAIL_SLACK_COST: f64 = 1000.0 * SLACK_COST;
+
 /// The amount a slack has to use before the solve reports it: below this it is the solver's own tolerance, not a
 /// rule that was given up.
 pub const SLACK_REPORT: f64 = 1.0e-3;

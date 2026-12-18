@@ -296,6 +296,7 @@ fn highway_kinds_match_features_classify() {
             let expected = match classify(&t) {
                 Some(FeatureKind::Road { .. }) => vec![Kind::Road],
                 Some(FeatureKind::Path { .. }) => vec![Kind::Path],
+                Some(FeatureKind::Rail { .. }) => vec![Kind::Railway],
                 None => vec![],
             };
             assert_eq!(kinds(&t, Shape::Way), expected, "{pairs:?} as Way");

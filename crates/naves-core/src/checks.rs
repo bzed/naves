@@ -371,6 +371,8 @@ pub fn check_walkable(features: &[Feature], hm: &Heightmap) -> Vec<SteepPathSect
         let walk_only = match feature.kind {
             FeatureKind::Path { .. } => true,
             FeatureKind::Road { drivable, .. } => !drivable,
+            // the walkable check is for the roads and paths; a line of rails has its own grade rules
+            FeatureKind::Rail { .. } => false,
         };
         if !walk_only {
             continue;

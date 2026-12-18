@@ -27,6 +27,7 @@ fn way_of(id: i64, nodes: &[i64], points: &[(f64, f64)], family: Family, bridge:
         way_id: id,
         source: Source::Osm,
         kind: FeatureKind::Road {
+            service: false,
             family,
             drivable: true,
             bridge,
@@ -40,6 +41,7 @@ fn way_of(id: i64, nodes: &[i64], points: &[(f64, f64)], family: Family, bridge:
             plan: false,
             earthwork: true,
             link: false,
+            unclassified: false,
         },
         points: points.to_vec(),
         nodes: nodes.to_vec(),
@@ -274,9 +276,11 @@ fn fitted(base: &Heightmap, water: &[WaterLine]) -> FittedGraph {
 /// A stream 2 m wide running north to south through the crossing at x = 500.
 fn stream() -> WaterLine {
     WaterLine {
+        way: 0,
         points: vec![(500.0, 405.0), (500.0, 435.0)],
         kind: WaterKind::Stream,
         width_m: None,
+        intermittent: false,
     }
 }
 

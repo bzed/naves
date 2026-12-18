@@ -28,11 +28,13 @@ use crate::heightmap::Heightmap;
 use crate::limits;
 use crate::profile::RoadStrip;
 use crate::qp;
+use crate::rail::{RAIL_CUT_SLOPE, RAIL_FILL_SLOPE};
+use crate::rail::{RAIL_GRADE_CHANGE, RAIL_GRADE_CHANGE_RUN_M, RAIL_MAX_GRADE};
 use crate::roadplace::PlacedNetwork;
 
 use super::constants::{
-    EQUAL_TOLERANCE_M, FLAT_TOLERANCE_M, MARGIN_MAX_M, SLACK_COST, W_GRADE_AIM, W_GROUND,
-    W_LEAN_AIM, W_SMOOTH,
+    EQUAL_TOLERANCE_M, FLAT_TOLERANCE_M, MARGIN_MAX_M, RAIL_SLACK_COST, SLACK_COST, W_GRADE_AIM,
+    W_GROUND, W_LEAN_AIM, W_SMOOTH,
 };
 use super::corridor::{Corridor, near_segment};
 use super::{GridSolveError, Slack, SlackRule};
@@ -97,6 +99,17 @@ impl Expr {
             constant: factor * self.constant,
         }
     }
+}
+
+/// Half the width of segment `k` of `strip`: a railway piece's own bed (its `width` in the network: 6 m, 10.5 m for two
+/// tracks), the strip's `half_width` for a road.
+pub(crate) fn half_width_of(net: &PlacedNetwork, strip: &RoadStrip, k: usize) -> f64 {
+    strip
+        .slots
+        .get(k)
+        .and_then(|slot| net.roads.get(*slot))
+        .filter(|road| road.family.is_rail())
+        .map_or(strip.half_width, |road| road.width / 2.0)
 }
 
 /// The heights a road asks about at one point of its line: the centre, and when it has a width the five points
@@ -212,6 +225,12 @@ pub(crate) struct Builder<'a> {
     footprint: BTreeSet<usize>,
     /// The number of unknowns the problem has so far.
     next: usize,
+    /// The vertices of the beds of the railways ([`Builder::hold_rail_beds`]).
+    rail_bed: BTreeSet<usize>,
+    /// The steepest grade of a rail piece: the network's (`[rail] max_grade`) or [`RAIL_MAX_GRADE`].
+    rail_grade: f64,
+    /// The pieces of the network that are the path of an abandoned railway ([`PlacedNetwork::path_roads`]).
+    paths: BTreeSet<usize>,
 }
 
 impl<'a> Builder<'a> {
@@ -241,10 +260,14 @@ impl<'a> Builder<'a> {
             ground,
             footprint: BTreeSet::new(),
             next: corridor.vertices.len(),
+            rail_bed: BTreeSet::new(),
+            rail_grade: net.rail_max_grade.unwrap_or(RAIL_MAX_GRADE),
+            paths: net.path_roads.clone(),
         };
         let segments = builder.add_strips(net, strips)?;
         let footprint = builder.footprints(&segments);
         builder.add_banks(&segments, corridor, &footprint);
+        builder.rail_bed = builder.rail_bed_vertices(&segments, corridor);
         builder.footprint = footprint;
         builder.add_edges(corridor);
         builder.add_ground_cost();
@@ -263,6 +286,176 @@ impl<'a> Builder<'a> {
             return None;
         }
         Some(position_at(vertex % size, vertex / size, self.cell()))
+    }
+
+    /// The rows of the ties of `ties`: the terrain under the nearest points of the two stretches of a tie is at one height,
+    /// within [`FLAT_TOLERANCE_M`] and a slack that costs [`SLACK_COST`] per metre.
+    pub(crate) fn add_ties(
+        &mut self,
+        net: &PlacedNetwork,
+        strips: &[RoadStrip],
+        ties: &[crate::profile::LevelTie],
+    ) {
+        // the point of the stretch `id` nearest to `at`
+        let nearest = |id: &str, at: (f64, f64)| -> Option<(f64, f64)> {
+            let mut best: Option<(f64, (f64, f64))> = None;
+            for strip in strips {
+                for (k, pair) in strip.joints.windows(2).enumerate() {
+                    let on_stretch = strip
+                        .slots
+                        .get(k)
+                        .and_then(|slot| net.roads.get(*slot))
+                        .is_some_and(|road| road.slot.stretch == id);
+                    let [a, b] = pair else { continue };
+                    if !on_stretch {
+                        continue;
+                    }
+                    let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+                    let length2 = dx * dx + dy * dy;
+                    let t = if length2 > 0.0 {
+                        (((at.0 - a.0) * dx + (at.1 - a.1) * dy) / length2).clamp(0.0, 1.0)
+                    } else {
+                        0.0
+                    };
+                    let foot = (a.0 + t * dx, a.1 + t * dy);
+                    let d = distance(foot, at);
+                    if best.is_none_or(|(least, _)| d < least) {
+                        best = Some((d, foot));
+                    }
+                }
+            }
+            best.map(|(_, foot)| foot)
+        };
+        for tie in ties {
+            let (Some(road), Some(rail)) = (nearest(&tie.road, tie.at), nearest(&tie.rail, tie.at))
+            else {
+                continue;
+            };
+            let gap = self
+                .sample(road.0, road.1)
+                .sub(&self.sample(rail.0, rail.1));
+            let slack = self.new_slack(SlackRule::BranchTie, tie.at, None, SLACK_COST);
+            self.bound(&gap, FLAT_TOLERANCE_M, slack, 1.0);
+        }
+    }
+
+    /// The rows of the bank ties of `banks` (spec 6.2): the terrain under the two ends of a tie differs by no more than
+    /// the slope between them takes, `−below_m ≤ z_a − z_b ≤ above_m`, with two slacks (an upper and a lower, as the
+    /// joint solve has) that cost [`SLACK_COST`] as the level ties' does.
+    ///
+    /// **A railway's height is never pulled toward a road** (the maintainer's decision): the ties are road-sided
+    /// ([`crate::corridor::road_sided`]) with the rail's height a constant, and an end of a tie snaps to a joint of a
+    /// road strip only, never to a railway's, so that no tie has the terrain under a rail for an unknown. An end snaps
+    /// to the nearest joint of its stretch within [`crate::corridor::TIE_SNAP_M`], as the joint solve does, and a tie
+    /// with an end that has none is dropped. The bed of a railway is held at the rail's solved height too
+    /// ([`Builder::hold_rail_beds`]). A water member has no tie until the water stage gives bank tops (Tasks 17, 19).
+    pub(crate) fn add_bank_ties(
+        &mut self,
+        net: &PlacedNetwork,
+        strips: &[RoadStrip],
+        banks: &[crate::corridor::BankTie],
+    ) {
+        // the joints of the road strips by stretch id, built once
+        let mut joints: BTreeMap<String, Vec<(f64, f64)>> = BTreeMap::new();
+        for strip in strips {
+            for (k, joint) in strip.joints.iter().enumerate() {
+                let roads = [k.checked_sub(1), Some(k)]
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|leg| strip.slots.get(leg))
+                    .filter_map(|slot| net.roads.get(*slot))
+                    .filter(|road| !road.family.is_rail());
+                for road in roads {
+                    for id in road.slot.stretch.split('|') {
+                        let list = joints.entry(id.to_owned()).or_default();
+                        if list.last() != Some(&(joint.0, joint.1)) {
+                            list.push((joint.0, joint.1));
+                        }
+                    }
+                }
+            }
+        }
+        let near = |id: &str, at: (f64, f64)| {
+            let candidates = joints.get(id).into_iter().flatten().map(|p| (*p, ()));
+            crate::corridor::snap_to(at, candidates).map(|(point, ())| point)
+        };
+        for tie in banks {
+            let Some(at_a) = near(&tie.a, tie.at_a) else {
+                continue;
+            };
+            let a = self.sample(at_a.0, at_a.1);
+            let b = match &tie.b {
+                crate::corridor::TieEnd::Member(id) => match near(id, tie.at_b) {
+                    Some(at) => self.sample(at.0, at.1),
+                    None => continue,
+                },
+                crate::corridor::TieEnd::Fixed(height) => Expr::constant(*height),
+            };
+            let difference = a.sub(&b);
+            // a road the solve does not move (held cells) keeps its height: a tie it already keeps makes no row, and one it
+            // does not is a slack the rows below cannot avoid, which is the finding
+            let kept = difference.constant <= tie.above_m && difference.constant >= -tie.below_m;
+            if difference.terms.is_empty() && kept {
+                continue;
+            }
+            let above = self.new_slack(SlackRule::BankTie, tie.at_a, None, SLACK_COST);
+            self.bound_upper(&difference, tie.above_m, above, 1.0);
+            let below = self.new_slack(SlackRule::BankTie, tie.at_a, None, SLACK_COST);
+            self.bound_lower(&difference, -tie.below_m, below, 1.0);
+        }
+    }
+
+    /// The vertices of the bed of every railway: within the rail's half width of a segment that is no bridge deck and no
+    /// abandoned line's path, unknowns of the solve but for the ones the corridor holds to the ground at its edge.
+    fn rail_bed_vertices(&self, segments: &[Vec<Seg>], corridor: &Corridor) -> BTreeSet<usize> {
+        let cell = self.cell();
+        let edge: BTreeSet<usize> = corridor.edge.iter().copied().collect();
+        let mut bed = BTreeSet::new();
+        for seg in segments.iter().flatten() {
+            if seg.bridge || !seg.family.is_rail() || self.paths.contains(&seg.road) {
+                continue;
+            }
+            near_segment(
+                self.base,
+                cell,
+                seg.a,
+                seg.b,
+                seg.half_width,
+                &mut |vertex, _, _| {
+                    if self
+                        .unknown_of
+                        .get(&vertex)
+                        .is_some_and(|unknown| !edge.contains(unknown))
+                    {
+                        bed.insert(vertex);
+                    }
+                },
+            );
+        }
+        bed
+    }
+
+    /// The rows that hold the bed of every railway at the height the rails alone were solved to (`solved`, the terrain of
+    /// a solve of the railways with no road): a railway's height is never pulled toward a road (the maintainer's
+    /// decision). Without them the banks of a road beside the track and the track's own rows moved the terrain under the
+    /// track by metres toward the road. Each vertex of the bed is an equality row.
+    pub(crate) fn hold_rail_beds(&mut self, solved: &Heightmap) {
+        for &vertex in &self.rail_bed {
+            let (Some(&unknown), Some(&height)) =
+                (self.unknown_of.get(&vertex), solved.h.get(vertex))
+            else {
+                continue;
+            };
+            let height = f64::from(height);
+            if !height.is_finite() {
+                continue;
+            }
+            self.problem.rows.push(qp::Row {
+                terms: vec![(unknown, 1.0)],
+                lo: height,
+                hi: height,
+            });
+        }
     }
 
     /// The terrain cell, in metres.
@@ -408,7 +601,7 @@ impl<'a> Builder<'a> {
                     .collect(),
             };
             for run in runs_of(&segments) {
-                self.add_run(&segments, &run, &ramp, strip.half_width);
+                self.add_run(&segments, &run, &ramp);
             }
             all.push(segments);
         }
@@ -416,7 +609,7 @@ impl<'a> Builder<'a> {
     }
 
     /// The rows of one run of non-bridge segments of a strip.
-    fn add_run(&mut self, segments: &[Seg], run: &[usize], ramp: &RampZones, half_width: f64) {
+    fn add_run(&mut self, segments: &[Seg], run: &[usize], ramp: &RampZones) {
         let Some(first) = run.first().and_then(|&k| segments.get(k)) else {
             return;
         };
@@ -427,7 +620,7 @@ impl<'a> Builder<'a> {
         let length = last.s1 - start;
         let samples: Vec<Sample> = stations(length, self.cell() / 2.0)
             .into_iter()
-            .filter_map(|along| self.sample_at(segments, run, start + along, half_width))
+            .filter_map(|along| self.sample_at(segments, run, start + along))
             .collect();
         self.add_grade(&samples);
         self.add_grade_break(&samples, ramp);
@@ -435,18 +628,13 @@ impl<'a> Builder<'a> {
     }
 
     /// The sample of `run` `s` metres along the strip.
-    fn sample_at(
-        &self,
-        segments: &[Seg],
-        run: &[usize],
-        s: f64,
-        half_width: f64,
-    ) -> Option<Sample> {
+    fn sample_at(&self, segments: &[Seg], run: &[usize], s: f64) -> Option<Sample> {
         let seg = run
             .iter()
             .filter_map(|&k| segments.get(k))
             .find(|seg| s >= seg.s0 - 1e-9 && s <= seg.s1 + 1e-9)
             .or_else(|| run.last().and_then(|&k| segments.get(k)))?;
+        let half_width = seg.half_width;
         let at = seg.point(s);
         let direction = seg.direction();
         let normal = (-direction.1, direction.0);
@@ -485,10 +673,13 @@ impl<'a> Builder<'a> {
             }
             let expression = b.centre.sub(&a.centre);
             // a pair that spans two roads (a junction piece of the through road) is held to the tighter ceiling
-            let ceiling = limits::grade_ceiling(a.family).min(limits::grade_ceiling(b.family));
-            let slack = self.new_slack(SlackRule::Grade, a.at, Some(a.road), SLACK_COST);
+            let ceiling = self
+                .grade_ceiling(a.family)
+                .min(self.grade_ceiling(b.family));
+            let cost = self.slack_cost(&[a, b]);
+            let slack = self.new_slack(SlackRule::Grade, a.at, Some(a.road), cost);
             self.bound(&expression, ceiling * distance, slack, distance);
-            let aim = limits::grade_aim(a.family).min(limits::grade_aim(b.family));
+            let aim = self.grade_aim(a.family).min(self.grade_aim(b.family));
             let excess = self.new_excess(W_GRADE_AIM);
             self.bound(&expression, aim * distance, excess, distance);
         }
@@ -517,14 +708,19 @@ impl<'a> Builder<'a> {
                 .max(limits::min_vertical_radius(b.family))
                 .max(limits::min_vertical_radius(c.family));
             let run = f64::midpoint(d1, d2);
-            let allowed = if ramp.near(b.along) {
+            let allowed = if b.family.is_rail() {
+                // a railway has no ramp zones: the change of grade is the same everywhere (see
+                // `RAIL_GRADE_CHANGE_RUN_M`)
+                RAIL_GRADE_CHANGE * run / RAIL_GRADE_CHANGE_RUN_M
+            } else if ramp.near(b.along) {
                 (run / radius).max(limits::GRADE_BREAK_MAX)
             } else {
                 run / radius
             };
-            let soft = self.new_slack(SlackRule::GradeBreak, b.at, Some(b.road), SLACK_COST);
+            let cost = self.slack_cost(&[a, b, c]);
+            let soft = self.new_slack(SlackRule::GradeBreak, b.at, Some(b.road), cost);
             self.bound(&change, allowed, soft, 1.0);
-            let hard = self.new_slack(SlackRule::GradeBreak, b.at, Some(b.road), 20.0 * SLACK_COST);
+            let hard = self.new_slack(SlackRule::GradeBreak, b.at, Some(b.road), 20.0 * cost);
             self.bound(&change, limits::GRADE_BREAK_HARD, hard, 1.0);
             // the smoothness of the surface along the road, as across it in `add_across`
             let bend = c.centre.sub(&b.centre.scale(2.0)).add(&a.centre);
@@ -542,7 +738,13 @@ impl<'a> Builder<'a> {
             let hw = sample.half_width;
             let lean = right.sub(left);
             let slack = self.new_slack(SlackRule::Lean, sample.at, Some(sample.road), SLACK_COST);
-            self.bound(&lean, limits::CROSS_FALL_LIMIT * 2.0 * hw, slack, 2.0 * hw);
+            // a railway does not lean across at all
+            let fall = if sample.family.is_rail() {
+                0.0
+            } else {
+                limits::CROSS_FALL_LIMIT
+            };
+            self.bound(&lean, fall * 2.0 * hw, slack, 2.0 * hw);
             // the aim that keeps a road level across, where the ground under it falls away
             self.square(W_LEAN_AIM, &lean);
             let flat = self.new_slack(
@@ -559,6 +761,38 @@ impl<'a> Builder<'a> {
             }
             let bend = right.sub(&mid.scale(2.0)).add(left);
             self.square(W_SMOOTH, &bend);
+        }
+    }
+
+    /// What one unit of slack costs on a row over `samples`: [`RAIL_SLACK_COST`] when one of them lies on a railway that
+    /// is built, [`SLACK_COST`] otherwise (a road, or the path of an abandoned railway, which has a rail's limits but no
+    /// more weight than a road).
+    fn slack_cost(&self, samples: &[&Sample]) -> f64 {
+        if samples
+            .iter()
+            .any(|s| s.family.is_rail() && !self.paths.contains(&s.road))
+        {
+            RAIL_SLACK_COST
+        } else {
+            SLACK_COST
+        }
+    }
+
+    /// The grade ceiling of `family`: a railway's is the network's own.
+    fn grade_ceiling(&self, family: Family) -> f64 {
+        if family.is_rail() {
+            self.rail_grade
+        } else {
+            limits::grade_ceiling(family)
+        }
+    }
+
+    /// The grade `family` is aimed at: a railway's is its ceiling.
+    fn grade_aim(&self, family: Family) -> f64 {
+        if family.is_rail() {
+            self.rail_grade
+        } else {
+            limits::grade_aim(family)
         }
     }
 
@@ -600,8 +834,16 @@ impl<'a> Builder<'a> {
         let mut union: BTreeSet<usize> = corridor.vertices.iter().copied().collect();
         union.extend(corridor.fixed.iter().copied());
         let fill = self.fill(segments, &union);
-        let fill_limit = FILL_SLOPE * cell;
-        let cut_limit = CUT_SLOPE * cell;
+        // a bank beside a railway keeps the rail's slopes (1:2 fill, 1:1.5 cut), any other the road's
+        let limits = |rail: bool| {
+            if rail {
+                (RAIL_FILL_SLOPE * cell, RAIL_CUT_SLOPE * cell)
+            } else {
+                (FILL_SLOPE * cell, CUT_SLOPE * cell)
+            }
+        };
+        let rail_of = |vertex: usize| fill.get(&vertex).is_some_and(|f| f.1);
+        let fill_of = |vertex: usize| fill.get(&vertex).is_some_and(|f| f.0);
         for &first in &union {
             let (col, row) = (first % size, first / size);
             for (dcol, drow) in [(1usize, 0usize), (0, 1)] {
@@ -624,14 +866,17 @@ impl<'a> Builder<'a> {
                     // both on a road's own surface: the road's own rows hold them
                     (true, true) => continue,
                     (false, false) => {
-                        let both_fill = fill.get(&first).copied().unwrap_or(false)
-                            && fill.get(&second).copied().unwrap_or(false);
-                        if both_fill { fill_limit } else { cut_limit }
+                        let (fill_limit, cut_limit) = limits(rail_of(first) && rail_of(second));
+                        if fill_of(first) && fill_of(second) {
+                            fill_limit
+                        } else {
+                            cut_limit
+                        }
                     }
                     // the drop or the rise from the shoulder to the first vertex beside the road: the vertex off
                     // the road says whether the bank is a fill or a cutting
-                    (true, false) => slope_of(second, &fill, fill_limit, cut_limit),
-                    (false, true) => slope_of(first, &fill, fill_limit, cut_limit),
+                    (true, false) => slope_of(second, &fill, limits(rail_of(second))),
+                    (false, true) => slope_of(first, &fill, limits(rail_of(first))),
                 };
                 // the ground the solve started from already jumps here, and a cliff or a step it found is no bank
                 // the solve made: the row only stops it from making one steeper than that
@@ -672,10 +917,15 @@ impl<'a> Builder<'a> {
         set
     }
 
-    /// For every vertex of `union`: whether the nearest strip point is above the ground it found there.
-    fn fill(&self, segments: &[Vec<Seg>], union: &BTreeSet<usize>) -> BTreeMap<usize, bool> {
+    /// For every vertex of `union`: whether the nearest strip point is above the ground it found there, and whether
+    /// that strip is a railway's.
+    fn fill(
+        &self,
+        segments: &[Vec<Seg>],
+        union: &BTreeSet<usize>,
+    ) -> BTreeMap<usize, (bool, bool)> {
         let cell = self.cell();
-        let mut nearest: BTreeMap<usize, (f64, f64)> = BTreeMap::new();
+        let mut nearest: BTreeMap<usize, (f64, f64, bool)> = BTreeMap::new();
         for seg in segments.iter().flatten() {
             if seg.bridge {
                 continue;
@@ -694,20 +944,27 @@ impl<'a> Builder<'a> {
                     }
                     if nearest
                         .get(&vertex)
-                        .is_some_and(|&(found, _)| found <= distance)
+                        .is_some_and(|&(found, _, _)| found <= distance)
                     {
                         return;
                     }
-                    nearest.insert(vertex, (distance, seg.za + along * (seg.zb - seg.za)));
+                    nearest.insert(
+                        vertex,
+                        (
+                            distance,
+                            seg.za + along * (seg.zb - seg.za),
+                            seg.family.is_rail(),
+                        ),
+                    );
                 },
             );
         }
         union
             .iter()
             .filter_map(|&vertex| {
-                let &(_, strip) = nearest.get(&vertex)?;
+                let &(_, strip, rail) = nearest.get(&vertex)?;
                 let ground = f64::from(self.base.h.get(vertex).copied().unwrap_or(0.0));
-                Some((vertex, strip > ground))
+                Some((vertex, (strip > ground, rail)))
             })
             .collect()
     }
@@ -769,7 +1026,7 @@ fn segments_of(net: &PlacedNetwork, strip: &RoadStrip) -> Result<Vec<Seg>, GridS
             b: (b.0, b.1),
             za: a.2,
             zb: b.2,
-            half_width: strip.half_width,
+            half_width: half_width_of(net, strip, k),
             family,
             road,
             bridge: strip.bridge.get(k) == Some(&true),
@@ -826,8 +1083,12 @@ fn height_of(base: &Heightmap, vertex: usize) -> f64 {
 
 /// The limit a bank takes at `vertex`: the fill slope where the nearest strip point lies above the ground the solve
 /// found there, the cut slope otherwise.
-fn slope_of(vertex: usize, fill: &BTreeMap<usize, bool>, fill_limit: f64, cut_limit: f64) -> f64 {
-    if fill.get(&vertex).copied().unwrap_or(false) {
+fn slope_of(
+    vertex: usize,
+    fill: &BTreeMap<usize, (bool, bool)>,
+    (fill_limit, cut_limit): (f64, f64),
+) -> f64 {
+    if fill.get(&vertex).is_some_and(|f| f.0) {
         fill_limit
     } else {
         cut_limit
