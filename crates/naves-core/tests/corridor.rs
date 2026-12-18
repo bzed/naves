@@ -2859,7 +2859,7 @@ mod earthwork {
 
 use naves_core::catalog::Family;
 use naves_core::corridor::{
-    Dropped, Exception, KeptInBed, drop_in_beds, droppable_stretch, exceptions,
+    Dropped, Exception, KeptInBed, WATER_MARGIN_M, drop_in_beds, droppable_stretch, exceptions,
 };
 use naves_core::features::Oneway;
 use naves_core::roadnet::{RoadGraph, Stretch};
@@ -3102,6 +3102,109 @@ fn a_road_whose_loss_splits_the_network_stays() {
             .contains("split the road network"),
         "{}",
         exception.message(&names(&members))
+    );
+}
+
+#[test]
+fn a_channel_cap_stays_out_of_the_water() {
+    // the same track (way 30) in a river 46 m wide (way 21) instead of a railway's bed: the room the cap keeps is
+    // measured from the edge of the channel and not from its centre line, so that the cap does not reach into the water
+    let river = Member::water(
+        "river",
+        across(20.0, 400.0, 0.0),
+        NONE,
+        Channel::of(WaterClass::River, Some(46.0)),
+        WaterClass::River,
+    );
+    let graph = RoadGraph {
+        stretches: vec![
+            way_round(80.0),
+            stretch("30:10-11", Family::Mud, through_the_bed(80.0), 10, 11),
+        ],
+        crossings: Vec::new(),
+    };
+    let members = vec![
+        river.clone(),
+        droppable("30:10-11", through_the_bed(80.0), 10, 11),
+    ];
+    let left = conflicts(&members, &[], None);
+    let run = left
+        .iter()
+        .find(|run| run.a == 0 && run.b == 1)
+        .unwrap_or_else(|| panic!("no run of the track in the channel: {left:?}"));
+    assert!(run.gap_m <= 0.0, "the two overlap: {run:?}");
+    let (out, dropped, kept) = drop_in_beds(&graph, &members, &left, &cap_len);
+    assert!(kept.is_empty(), "{kept:?}");
+    assert_eq!(dropped.len(), 1, "{dropped:?}");
+    // the water reaches 26 m either side of the channel's centre line, and a cap within 6 m of it would stand in the river
+    assert!(
+        river.half_m > RAIL_ROAD_CLEARANCE_M,
+        "the fixture's channel is {} m wide",
+        2.0 * river.half_m
+    );
+    let parts: Vec<&Stretch> = out
+        .stretches
+        .iter()
+        .filter(|s| s.id.starts_with("30:10-11/part"))
+        .collect();
+    assert_eq!(parts.len(), 2, "{:?}", out.stretches);
+    for (index, part) in parts.iter().enumerate() {
+        let at = cap_end(&part.points, cap_len(part.family), index == 1)
+            .unwrap_or_else(|| panic!("no cap end for {}", part.id));
+        let distance = naves_core::railclear::distance_to(at, &river.line)
+            .unwrap_or_else(|| panic!("no distance for {}", part.id));
+        // the edge of the road there, not its centre: it keeps the water's margin from the top of the banks
+        assert!(
+            distance - part_width(part) / 2.0 >= river.half_m + WATER_MARGIN_M - 0.01,
+            "the cap of {} reaches to {distance:.1} m from the channel's centre line, {:.1} m from its edge",
+            part.id,
+            distance - part_width(part) / 2.0 - river.half_m
+        );
+    }
+}
+
+/// The width of a road stretch's pieces, in metres, from the family it belongs to.
+fn part_width(stretch: &Stretch) -> f64 {
+    stretch.family.width_m()
+}
+
+#[test]
+fn one_cut_that_splits_the_network_does_not_hold_up_the_other() {
+    // two tracks in the same bed (way 20): way 30 has a gravel road round it (way 31), way 32 has nothing. Cutting the
+    // first out leaves the network in one piece and is made; cutting the second apart would, so that one stays and is
+    // reported — and it does not block the first
+    let graph = RoadGraph {
+        stretches: vec![
+            way_round(80.0),
+            stretch("30:10-11", Family::Mud, through_the_bed(80.0), 10, 11),
+            stretch("32:20-21", Family::Mud, through_the_bed(200.0), 20, 21),
+        ],
+        crossings: Vec::new(),
+    };
+    let members = vec![
+        bed_rail(),
+        droppable("30:10-11", through_the_bed(80.0), 10, 11),
+        droppable("32:20-21", through_the_bed(200.0), 20, 21),
+    ];
+    let left = conflicts(&members, &[], None);
+    assert_eq!(left.len(), 2, "both tracks lie in the bed: {left:?}");
+    let (out, dropped, kept) = drop_in_beds(&graph, &members, &left, &cap_len);
+    assert_eq!(dropped.len(), 1, "{dropped:?}");
+    assert_eq!(dropped[0].id, "30:10-11");
+    assert_eq!(kept.len(), 1, "{kept:?}");
+    assert_eq!(kept[0].id, "32:20-21");
+    assert_eq!(kept[0].beside, "track");
+    assert_eq!(kept[0].why, Cause::WouldSplitNetwork);
+    // the graph is the one with the first cut made and the second stretch still whole
+    assert!(
+        out.stretches.iter().all(|s| s.id != "30:10-11"),
+        "{:?}",
+        out.stretches
+    );
+    assert!(
+        out.stretches.iter().any(|s| s.id == "32:20-21"),
+        "{:?}",
+        out.stretches
     );
 }
 

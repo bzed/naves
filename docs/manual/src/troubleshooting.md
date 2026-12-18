@@ -188,9 +188,9 @@ changes. Only the build reports it, not the GUI or the MCP tools.
 A run where a road and a railway (or a channel) still lack the room they need between them, and the corridor step knows
 why: a bridge, a tunnel, a level crossing, a way kept as it is drawn, a lot, a roundabout, the map's edge, a road that lies
 between two lines with no room on either side, a road that has been moved as far as the 20 m it may be, a minor road that
-cannot be cut out without splitting the road network or cutting off its only access, a railway fit that cannot follow the
-line it would be moved to, or a platform of a station. The message names both lines, the place, how long the run is, how
-many metres of the room are missing, the cause in words, the id of what holds the line and what to do about it. Where the
+cannot be cut out without splitting the road network, a railway fit that cannot follow the line it would be moved to, or a
+platform of a station. The message names both lines, the place, how long the run is, how many metres of the room are
+missing, the cause in words, the id of what holds the line and what to do about it. Where the
 line is a way you made by hand, `naves:keep=yes` is cleared in the editor or in the project's `edits/ways.toml` (it is no
 OpenStreetMap tag: an OSM tag never reaches the build); otherwise move the road in the editor. A run the step cannot
 explain is a `road_rail_conflict` instead, and that is a defect. Only the build reports it, not the GUI or the MCP tools.
@@ -202,7 +202,8 @@ corridor step cut that part out of the road network instead of moving it: a road
 channel 46 m wide needs more room than the 20 m a road may be moved) is no road of the map any more. The message gives the
 stretch, the bed it lay in, how many metres were cut out and where along its line, and the two parts now end as dead ends,
 each with an end cap that keeps the 6 m clearance from the track. It is not done where it would split the road network or
-cut off an only access (that is a `corridor_exception`), nor on a line that is held (a bridge, a lot, `naves:keep=yes`).
+cut off a village's only way in (the step has no data about that yet), nor on a line that is held (a bridge, a lot,
+`naves:keep=yes`).
 Move the road out of the bed in the editor if you want to keep it. Only the build reports it, not the GUI or the MCP tools.
 
 **`corridor_earthwork_large` (warning)**

@@ -552,6 +552,13 @@ pub enum Cause {
     /// Moving it would cut a connection other than the one the corridor is making room for.
     WouldSplitNetwork,
     /// The only access of something: a road that a village, a lot or a farm has no other way in from.
+    ///
+    /// **Not produced yet** (the maintainer's ruling, plan Task 15 fix round 1): the corridor step has no data about the
+    /// building entries of a road — [`crate::corridor::drop_in_beds`] sees the graph, the members and their runs, nothing
+    /// that names a building or a lot's door — so it cannot tell an only access from any other line. A droppable road
+    /// that would leave something without access is cut out like any other until a stage that has that data (the lots
+    /// are known to the lot stage, not here) passes it in. The variant stays so that the wordings, the messages and the
+    /// report do not change when it is produced.
     OnlyAccess,
     /// No line the railway fit can take: the move breaks the tightest arc or the grade change of the set.
     RailFitBreaks,

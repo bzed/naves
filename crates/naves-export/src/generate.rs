@@ -2558,9 +2558,21 @@ fn on_road_runs(
     out
 }
 
-/// The `rail_piece_on_road` findings of the runs `runs`: one for each run, left out or kept.
-fn on_road_findings(runs: &[OnRoadRun]) -> Vec<Violation> {
+/// The `rail_piece_on_road` findings of the runs `runs`: one for each run, left out or kept. A run the corridor step
+/// explains is no `rail_piece_on_road` — it is a `corridor_exception` — so the ones it explains are left out here (spec
+/// 5.5, plan Task 15): a kept road lying on the track has one cause, told once.
+fn on_road_findings(
+    runs: &[OnRoadRun],
+    corridor: Option<&crate::corridor_stage::CorridorReport>,
+) -> Vec<Violation> {
     runs.iter()
+        .filter(|run| {
+            corridor.is_none_or(|report| {
+                report
+                    .explains(&run.stretch, &run.road_name, run.at, run.metres)
+                    .is_none()
+            })
+        })
         .map(|run| {
             let count = run.last + 1 - run.first;
             let (road, stretch, metres) = (&run.road_name, &run.stretch, run.metres);
@@ -2652,7 +2664,7 @@ fn clearance_findings(
         .map(|run| {
             let explained = corridor.and_then(|report| {
                 report
-                    .explains(&run.stretch, &run.road)
+                    .explains(&run.stretch, &run.road, run.at, run.length_m)
                     .map(|exception| exception.message(&report.ids))
             });
             match explained {
@@ -2922,9 +2934,13 @@ impl RailTrack {
     }
 
     /// The `rail_piece_on_road` findings of the runs of pieces on a road, as they are after
-    /// [`RailTrack::keep_pieces_off_the_road_profile`].
-    fn on_road_findings(&self) -> Vec<Violation> {
-        on_road_findings(&self.on_road_runs)
+    /// [`RailTrack::keep_pieces_off_the_road_profile`]; the runs the corridor step explains are none of them, they are a
+    /// `corridor_exception` (spec 5.5, plan Task 15).
+    fn on_road_findings(
+        &self,
+        corridor: Option<&crate::corridor_stage::CorridorReport>,
+    ) -> Vec<Violation> {
+        on_road_findings(&self.on_road_runs, corridor)
     }
 
     /// The `rail_grade` findings of the solved pieces: a piece whose own grade (the height at its end less the one at its start,
@@ -7213,7 +7229,12 @@ pub(crate) fn generate_in_pool(
             violations.append(&mut corridor_findings);
             sort_violations(&mut violations);
         }
-        rail_track.violations.extend(rail_track.on_road_findings());
+        // a run of pieces on a road that the corridor step explains is that exception, not a `rail_piece_on_road`
+        let mut on_road = rail_track.on_road_findings(report);
+        if !on_road.is_empty() {
+            rail_track.violations.append(&mut on_road);
+            sort_violations(&mut rail_track.violations);
+        }
         if !rail_track.violations.is_empty()
             || !rail_track.platform_violations.is_empty()
             || !rail_track.point_violations.is_empty()
@@ -7445,6 +7466,106 @@ fn earthwork_strips(
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    /// A clearance run of the railway stretch `stretch` beside the road `road`, worst at `at` over `length_m` metres.
+    fn clearance_of(stretch: &str, road: &str, at: (f64, f64), length_m: f64) -> ClearanceRun {
+        ClearanceRun {
+            stretch: stretch.to_owned(),
+            road: road.to_owned(),
+            at,
+            distance_m: 3.0,
+            shortfall_m: 3.0,
+            length_m,
+            summed_m2: 3.0 * length_m,
+        }
+    }
+
+    #[test]
+    fn a_run_of_a_pair_with_a_cause_is_an_exception_and_the_other_one_is_a_conflict() {
+        // one pair, two runs (spec 5.5, plan Task 15): the run inside the bridge is a `corridor_exception`, the one 300 m
+        // along has no cause and stays a `road_rail_conflict` — a defect is never hidden behind the exception of the other
+        // run of its pair
+        let exception = naves_core::corridor::Exception {
+            run: naves_core::corridor::Run {
+                a: 0,
+                b: 1,
+                at: (100.0, 0.0),
+                length_m: 25.0,
+                gap_m: -1.0,
+                short_m: 3.0,
+                summed_m2: 75.0,
+            },
+            cause: naves_core::corridor::Cause::Bridge,
+            held_by: "bridge/1".to_owned(),
+        };
+        let report = crate::corridor_stage::CorridorReport {
+            ids: vec![
+                (naves_core::corridor::Kind::Rail, "100:1-2".to_owned()),
+                (naves_core::corridor::Kind::Road, "101:3-4".to_owned()),
+            ],
+            exceptions: vec![exception],
+            ..crate::corridor_stage::CorridorReport::default()
+        };
+        let runs = vec![
+            clearance_of("100:1-2", "101:3-4", (102.0, 0.0), 25.0),
+            clearance_of("100:1-2", "101:3-4", (400.0, 0.0), 60.0),
+        ];
+        let found = clearance_findings(&runs, Some(&report));
+        assert_eq!(found.len(), 2, "{found:?}");
+        assert_eq!(found[0].rule, Rule::CorridorException, "{:?}", found[0]);
+        assert!(
+            found[0].message.contains("bridge/1"),
+            "{}",
+            found[0].message
+        );
+        assert_eq!(found[1].rule, Rule::RoadRailConflict, "{:?}", found[1]);
+        assert_eq!(found[1].at, (400.0, 0.0));
+        // and without a report both are the defect they were before
+        let none = clearance_findings(&runs, None);
+        assert!(none.iter().all(|v| v.rule == Rule::RoadRailConflict));
+    }
+
+    #[test]
+    fn a_run_of_pieces_on_a_road_that_the_step_explains_is_no_rail_piece_on_road() {
+        // the same pair and the same rule for the pieces of track on a road (spec 5.5, plan Task 15)
+        let run = OnRoadRun {
+            stretch: "100:1-2".to_owned(),
+            road: 1,
+            road_name: "101:3-4".to_owned(),
+            first: 0,
+            last: 2,
+            metres: 30.0,
+            at: (102.0, 0.0),
+            left_out: true,
+            kept: 0,
+        };
+        let exception = naves_core::corridor::Exception {
+            run: naves_core::corridor::Run {
+                a: 0,
+                b: 1,
+                at: (100.0, 0.0),
+                length_m: 25.0,
+                gap_m: -1.0,
+                short_m: 3.0,
+                summed_m2: 75.0,
+            },
+            cause: naves_core::corridor::Cause::KeptByTag,
+            held_by: "101:3-4".to_owned(),
+        };
+        let report = crate::corridor_stage::CorridorReport {
+            ids: vec![
+                (naves_core::corridor::Kind::Rail, "100:1-2".to_owned()),
+                (naves_core::corridor::Kind::Road, "101:3-4".to_owned()),
+            ],
+            exceptions: vec![exception],
+            ..crate::corridor_stage::CorridorReport::default()
+        };
+        assert_eq!(on_road_findings(std::slice::from_ref(&run), None).len(), 1);
+        assert!(
+            on_road_findings(std::slice::from_ref(&run), Some(&report)).is_empty(),
+            "the explained run is still told as a rail_piece_on_road"
+        );
+    }
 
     fn way(
         id: i64,
@@ -7952,14 +8073,14 @@ mod tests {
         assert_eq!(high.objects.len(), 1);
         assert!(high.on_road.is_empty() && high.left_out.is_empty());
         assert_eq!(high.piece_count, 1);
-        let found = high.on_road_findings();
+        let found = high.on_road_findings(None);
         assert_eq!(found.len(), 1);
         assert!(found[0].message.contains("kept"), "{}", found[0].message);
         // 0.5 m: left out
         let low = left_out(119.5);
         assert_eq!(low.objects.len(), 0);
         assert_eq!(low.on_road.len(), 1);
-        let found = low.on_road_findings();
+        let found = low.on_road_findings(None);
         assert!(
             found[0].message.contains("left out"),
             "{}",

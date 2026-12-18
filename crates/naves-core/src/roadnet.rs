@@ -87,7 +87,8 @@ pub struct Stretch {
     /// that stretch is not unclassified (a level crossing on it keeps its barriers, the higher class wins).
     pub unclassified: bool,
     /// Tagged `highway=service` all along: a service road. A minor road, which the corridor step may cut out of a
-    /// railway's bed (see [`crate::corridor::droppable_stretch`]). Not one of the attributes that cut a stretch.
+    /// railway's bed (see [`crate::corridor::droppable_stretch`]). Not one of the attributes that cut a stretch: a
+    /// residential road that goes on as a service road is one stretch, and that stretch is not a service road.
     pub service: bool,
     /// An abandoned railway (a trackbed): a path on the old line. It keeps the rail's profile limits but ranks below
     /// every road and asks no more clearance than a road. Set by the build's rail stage.
@@ -201,8 +202,6 @@ struct Attrs {
     plan: bool,
     earthwork: bool,
     link: bool,
-    /// Tagged `highway=service` (see [`Stretch::service`]).
-    service: bool,
     /// An abandoned railway (only its trackbed is made): not a road's attribute, cuts a railway from an active line.
     trackbed_only: bool,
     /// The number of tracks of a railway (1 for a road).
@@ -226,6 +225,23 @@ struct Seg {
     /// Tagged `highway=unclassified`. Not part of `attrs`: the tag decides only the barriers at a level crossing and
     /// must not cut a tertiary road that goes on as an unclassified one (see [`Stretch::unclassified`]).
     unclassified: bool,
+    /// Tagged `highway=service`. Not part of `attrs` either: a residential road that goes on as a service road is one
+    /// stretch (see [`Stretch::service`]).
+    service: bool,
+}
+
+/// What a way tags besides the attributes that cut a stretch: not one of them makes a stretch of its own.
+struct WayFlags {
+    /// `foot=use_sidepath`: the way says its pedestrians use a path beside it.
+    use_sidepath: bool,
+    /// The direction of the way.
+    oneway: Oneway,
+    /// The surface the way is tagged with, for the metres paved and unpaved.
+    paving: Option<Paving>,
+    /// Every segment is tagged `highway=unclassified`.
+    unclassified: bool,
+    /// Every segment is tagged `highway=service`.
+    service: bool,
 }
 
 impl Seg {
@@ -282,7 +298,6 @@ fn segments(features: &[Feature]) -> Vec<Seg> {
                 plan: false,
                 earthwork: true,
                 link: false,
-                service: false,
                 trackbed_only,
                 tracks,
             };
@@ -290,10 +305,13 @@ fn segments(features: &[Feature]) -> Vec<Seg> {
                 &mut segs,
                 feature,
                 attrs,
-                false,
-                Oneway::default(),
-                None,
-                false,
+                &WayFlags {
+                    use_sidepath: false,
+                    oneway: Oneway::default(),
+                    paving: None,
+                    unclassified: false,
+                    service: false,
+                },
             );
             continue;
         }
@@ -328,7 +346,6 @@ fn segments(features: &[Feature]) -> Vec<Seg> {
             plan,
             earthwork,
             link,
-            service,
             trackbed_only: false,
             tracks: 1,
         };
@@ -336,25 +353,20 @@ fn segments(features: &[Feature]) -> Vec<Seg> {
             &mut segs,
             feature,
             attrs,
-            use_sidepath,
-            oneway,
-            paving,
-            unclassified,
+            &WayFlags {
+                use_sidepath,
+                oneway,
+                paving,
+                unclassified,
+                service,
+            },
         );
     }
     segs
 }
 
-/// The segments of `feature`, with the attributes of its stretch.
-fn push_segments(
-    segs: &mut Vec<Seg>,
-    feature: &Feature,
-    attrs: Attrs,
-    use_sidepath: bool,
-    oneway: Oneway,
-    paving: Option<Paving>,
-    unclassified: bool,
-) {
+/// The segments of `feature`, with the attributes of its stretch and the flags of its way.
+fn push_segments(segs: &mut Vec<Seg>, feature: &Feature, attrs: Attrs, flags: &WayFlags) {
     let pairs = feature.nodes.iter().zip(&feature.points);
     for ((&a, &pa), (&b, &pb)) in pairs.clone().zip(pairs.skip(1)) {
         if a != b {
@@ -365,16 +377,21 @@ fn push_segments(
                 pb,
                 attrs,
                 way: feature.way_id,
-                use_sidepath,
-                oneway,
-                paving,
-                unclassified,
+                use_sidepath: flags.use_sidepath,
+                oneway: flags.oneway,
+                paving: flags.paving,
+                unclassified: flags.unclassified,
+                service: flags.service,
             });
         }
     }
 }
 
 /// A stretch as the walk finds it, before it gets its canonical form.
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "the flags of the way, each from a tag of its own"
+)]
 struct Walked {
     nodes: Vec<i64>,
     points: Vec<(f64, f64)>,
@@ -388,6 +405,8 @@ struct Walked {
     unpaved_m: f64,
     /// Every segment is tagged `highway=unclassified`.
     unclassified: bool,
+    /// Every segment is tagged `highway=service`.
+    service: bool,
     /// Every node on it is a plain joint: nothing marks where it starts.
     ring: bool,
 }
@@ -1054,7 +1073,6 @@ fn assemble(seq: &VecDeque<(usize, bool)>, segs: &[Seg], ring: bool) -> Walked {
             plan: false,
             earthwork: true,
             link: false,
-            service: false,
             trackbed_only: false,
             tracks: 1,
         }),
@@ -1069,6 +1087,10 @@ fn assemble(seq: &VecDeque<(usize, bool)>, segs: &[Seg], ring: bool) -> Walked {
             && seq
                 .iter()
                 .all(|&(i, _)| segs.get(i).is_some_and(|x| x.unclassified)),
+        service: !seq.is_empty()
+            && seq
+                .iter()
+                .all(|&(i, _)| segs.get(i).is_some_and(|x| x.service)),
         ring,
     }
 }
@@ -1129,7 +1151,7 @@ fn canonical(mut w: Walked) -> Option<Stretch> {
         earthwork: w.attrs.earthwork,
         link: w.attrs.link,
         unclassified: w.unclassified,
-        service: w.attrs.service,
+        service: w.service,
         path: false,
     })
 }

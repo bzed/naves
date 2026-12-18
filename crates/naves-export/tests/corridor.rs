@@ -21,7 +21,7 @@ use common::{
     two_kept_roads_project, two_reverted_groups_project, two_tracks_project,
 };
 use naves_core::catalog::Family;
-use naves_core::corridor::Kind;
+use naves_core::corridor::{Channel, Kind, WaterClass};
 use naves_core::features::FeatureKind;
 use naves_core::heightmap::MapGeo;
 use naves_core::objects::{Override, Overrides, PinnedEdit, PlacedObject};
@@ -756,6 +756,19 @@ fn a_kept_road_on_the_track_moves_the_rail_or_is_reported() {
         "{:?}",
         both.violations
     );
+    // nor is one of them a `rail_piece_on_road`: the run the step explains is that exception, told once
+    let on_road: Vec<&str> = both
+        .violations
+        .iter()
+        .filter(|v| v.rule == Rule::RailPieceOnRoad)
+        .map(|v| v.message.as_str())
+        .collect();
+    assert!(
+        on_road
+            .iter()
+            .all(|message| !message.contains("101:") && !message.contains("102:")),
+        "the explained run is still a rail_piece_on_road: {on_road:?}"
+    );
 }
 
 #[test]
@@ -1186,11 +1199,23 @@ fn the_dropped_road_is_a_finding_and_in_the_report() {
         })
         .collect();
     assert_eq!(caps.len(), 2, "the two cut ends get a cap each");
+    // the room of a cap is measured from the channel's edge and not from its centre line: a river tagged 46 m wide has a
+    // top of some 52 m, so a cap 6 m from the centre line would stand in the water
+    let channel = Channel::of(WaterClass::River, Some(46.0));
+    let top_half = channel.top_m() / 2.0;
+    assert!(
+        top_half > CLEAR_M,
+        "the fixture's channel is {} m wide",
+        channel.top_m()
+    );
     let river = naves_core::railclear::distance_to;
+    // the cap is a piece of the track's family, so its own edge is half its width inside its origin
+    let track_half = Family::Grav.width_m() / 2.0;
+    let margin = naves_core::corridor::WATER_MARGIN_M;
     assert!(
         caps.iter().all(
             |cap| river((cap.x, cap.y), &[(50.0, 300.0), (950.0, 300.0)])
-                .is_some_and(|d| d > CLEAR_M)
+                .is_some_and(|d| d - track_half >= top_half + margin - 0.01)
         ),
         "a cap stands in the channel: {caps:?}"
     );

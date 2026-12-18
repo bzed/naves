@@ -397,16 +397,33 @@ pub enum Pass2Result {
 }
 
 impl CorridorReport {
-    /// The exception whose two members are `a` and `b`, in either order: the run between a railway stretch and a road that
-    /// the step explains (spec 5.5, plan Task 15). `None` where the run is one it cannot, which stays a
-    /// `road_rail_conflict`.
+    /// The exception of the run between the members `a` and `b` (in either order) that lies at `at` over `length_m`
+    /// metres, as a clearance run of the placed track is measured: the one the step explains (spec 5.5, plan Task 15).
+    ///
+    /// A pair can have more than one run — one held in a bridge and one 300 m along with no cause — and only the one that
+    /// is held is an exception. So the place has to match as well as the pair: the exception's place has to lie within the
+    /// clearance run's own extent, or within [`EXCEPTION_MATCH_M`] of it where the run is shorter than that. `None`
+    /// where the run is one the step cannot explain, which stays a `road_rail_conflict`.
     #[must_use]
-    pub fn explains(&self, a: &str, b: &str) -> Option<&Exception> {
-        self.exceptions.iter().find(|exception| {
+    pub fn explains(&self, a: &str, b: &str, at: Pt, length_m: f64) -> Option<&Exception> {
+        // the run is never longer from its worst place than its own length, and the two lines are walked with different
+        // steps: a run shorter than the tolerance still matches its own exception
+        let reach = length_m.max(EXCEPTION_MATCH_M);
+        let mut best: Option<(f64, &Exception)> = None;
+        for exception in self.exceptions.iter().filter(|exception| {
             let [first, second] = [exception.run.a, exception.run.b]
                 .map(|index| self.ids.get(index).map_or("", |(_, id)| id.as_str()));
             (first == a && second == b) || (first == b && second == a)
-        })
+        }) {
+            let away = (exception.run.at.0 - at.0).hypot(exception.run.at.1 - at.1);
+            if away > reach {
+                continue;
+            }
+            if best.is_none_or(|(have, _)| away < have) {
+                best = Some((away, exception));
+            }
+        }
+        best.map(|(_, exception)| exception)
     }
 
     /// Whether the step had anything to do, and so whether the build writes the section `corridor` at all: a build in which
@@ -507,6 +524,13 @@ fn moved_length_m(was: &[Pt], now: &[Pt]) -> f64 {
 
 /// A move below this, in metres, is no move: the member keeps its line (the tolerance the corridor's measurement works to).
 const MOVE_M: f64 = 0.01;
+
+/// How far from the place of a clearance run the place of the exception that explains it may lie, in metres
+/// ([`CorridorReport::explains`]): a run and the exception over it cover the same part of the same two lines, but the
+/// track's clearance is measured on the planned line and the run of the corridor step on its own samples, so the place
+/// that is worst in each need not fall on the same metre. It is small on purpose: two runs of the same pair that are
+/// apart stay apart, so a defect is not hidden behind the exception of the other run.
+pub const EXCEPTION_MATCH_M: f64 = 10.0;
 
 /// The members of a build: its railways, then its roads, then its waterways, each in the order of the build. A run is
 /// measured along its lower-indexed member, and spec 9 counts metres of track: so the railways come first.
@@ -3890,5 +3914,88 @@ mod tests {
             &mut freezes
         ));
         assert_eq!(freezes, FREEZE_ROUNDS + 1);
+    }
+
+    /// A run of the two members `a` and `b` at `at`, `length_m` metres long.
+    fn run_of(a: usize, b: usize, at: Pt, length_m: f64) -> Run {
+        Run {
+            a,
+            b,
+            at,
+            length_m,
+            gap_m: -1.0,
+            short_m: 2.5,
+            summed_m2: 2.5 * length_m,
+        }
+    }
+
+    /// A report of a railway (index 0) and a road (index 1) with the exceptions `exceptions`.
+    fn report_with(exceptions: Vec<Exception>) -> CorridorReport {
+        CorridorReport {
+            ids: vec![
+                (Kind::Rail, "100:1-2".to_owned()),
+                (Kind::Road, "101:3-4".to_owned()),
+            ],
+            exceptions,
+            ..CorridorReport::default()
+        }
+    }
+
+    #[test]
+    fn an_exception_is_matched_by_its_run_and_not_only_by_its_pair() {
+        // one pair, two runs: the one inside the bridge at (100, 0) is explained, the one 300 m along is not
+        let held = Exception {
+            run: run_of(0, 1, (100.0, 0.0), 25.0),
+            cause: Cause::Bridge,
+            held_by: "bridge/1".to_owned(),
+        };
+        let report = report_with(vec![held]);
+        // the run it explains
+        assert!(
+            report
+                .explains("100:1-2", "101:3-4", (110.0, 0.0), 30.0)
+                .is_some(),
+            "the run inside the bridge is explained"
+        );
+        // the same pair, another run far along: no exception
+        assert!(
+            report
+                .explains("100:1-2", "101:3-4", (400.0, 0.0), 60.0)
+                .is_none(),
+            "a run 300 m along has no cause"
+        );
+        // and the pair is matched in either order
+        assert!(
+            report
+                .explains("101:3-4", "100:1-2", (100.0, 0.0), 25.0)
+                .is_some()
+        );
+        // another pair is none
+        assert!(
+            report
+                .explains("100:1-2", "102:5-6", (100.0, 0.0), 25.0)
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn the_nearest_exception_of_a_pair_is_the_one_that_explains_the_run() {
+        // two runs of one pair, both with a cause: the clearance run takes the one at its own place
+        let near = Exception {
+            run: run_of(0, 1, (100.0, 0.0), 25.0),
+            cause: Cause::Bridge,
+            held_by: "bridge/1".to_owned(),
+        };
+        let far = Exception {
+            run: run_of(0, 1, (400.0, 0.0), 60.0),
+            cause: Cause::KeptByTag,
+            held_by: "101:3-4".to_owned(),
+        };
+        let report = report_with(vec![near, far]);
+        let at = |x: f64, length_m: f64| report.explains("100:1-2", "101:3-4", (x, 0.0), length_m);
+        assert_eq!(at(104.0, 25.0).map(|e| e.cause), Some(Cause::Bridge));
+        assert_eq!(at(404.0, 60.0).map(|e| e.cause), Some(Cause::KeptByTag));
+        // and one that lies between them belongs to neither
+        assert!(at(250.0, 40.0).is_none(), "no cause at 250 m");
     }
 }

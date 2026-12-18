@@ -15,16 +15,17 @@
 //!
 //! Each cut end is a dead end of the graph and gets an end cap when the roads are placed, and the cap reaches beyond the
 //! line by the length of its family's cap. So the cut is made that far back: the run itself ends where the surface leaves
-//! the bed, and the two parts are shortened until the cap, too, keeps [`crate::railclear::RAIL_ROAD_CLEARANCE_M`] from the
-//! track's centre, so that a cap that fades out towards the track never touches it.
+//! the bed, and the two parts are shortened until the cap, too, keeps its room from the bed — the bed's own half width
+//! plus the clearance of its kind ([`cap_room`]) — so that a cap that fades out towards the track never touches it.
 //!
-//! A cut is not made where it would split the road network ([`crate::netclean::components`] would grow): the run is then
-//! kept and reported as [`KeptInBed`] with [`Cause::WouldSplitNetwork`].
+//! Each cut is tested on its own, in a fixed order, against the graph with the cuts before it that stayed: a cut is not
+//! made where it would split the road network ([`crate::netclean::components`] would grow), and that one run is kept and
+//! reported as [`KeptInBed`] with [`Cause::WouldSplitNetwork`]. One such bed does not hold up the cuts elsewhere.
 
 use std::collections::BTreeMap;
 
 use crate::catalog::Family;
-use crate::corridor::{Cause, Dropped, KeptInBed, Kind, Member, Pt, Run};
+use crate::corridor::{Cause, Dropped, KeptInBed, Kind, Member, Pt, Run, WATER_MARGIN_M};
 use crate::netclean::{SIDEPATH_MIN_RUN_M, components};
 use crate::rail::{along_line, point_along};
 use crate::railclear::{RAIL_ROAD_CLEARANCE_M, STEP_M, distance_to};
@@ -83,12 +84,13 @@ pub fn drop_in_beds(
         if to - from < SIDEPATH_MIN_RUN_M {
             continue;
         }
-        let room = RAIL_ROAD_CLEARANCE_M + road.half_m + cap_len_m(stretch.family);
+        let room = cap_room(bed, road, cap_len_m(stretch.family));
         let length = polyline_length(&road.line);
         let before = cut_at(&road.line, &bed.line, from, 0.0, room);
         let after = cut_at(&road.line, &bed.line, to, length, room);
-        // the caps take the whole line: there is nothing left of it to keep
-        if after - before < STEP_M {
+        // the caps take the whole line: there is nothing left of it to keep, so it is not cut out at all — a road that
+        // cannot be got out of the bed stays and is reported with its cause
+        if before < STEP_M && length - after < STEP_M {
             continue;
         }
         let cut = Cut {
@@ -111,11 +113,17 @@ pub fn drop_in_beds(
     if cuts.is_empty() {
         return (graph.clone(), Vec::new(), Vec::new());
     }
-    // what cutting them all out leaves, and whether the network comes apart over it
-    let (cut_graph, dropped) = cut_out(graph, &cuts);
+    // each cut is tried on its own, in the order of `cuts` (a `BTreeMap`: by the member's position, so always the same),
+    // against the graph with the cuts before it that stayed: a cut that takes the network apart is kept and reported, and
+    // does not hold up the cuts elsewhere
+    let mut out = graph.clone();
+    let mut dropped: Vec<Dropped> = Vec::new();
     let mut kept: Vec<KeptInBed> = Vec::new();
-    if components(&cut_graph) > components(graph) {
-        for (index, cut) in &cuts {
+    let components_before = components(graph);
+    for (index, cut) in &cuts {
+        let one: BTreeMap<usize, Cut> = BTreeMap::from([(*index, cut.clone())]);
+        let (candidate, mut cut_dropped) = cut_out(&out, &one);
+        if components(&candidate) > components_before {
             let Some(member) = members.get(*index) else {
                 continue;
             };
@@ -125,17 +133,18 @@ pub fn drop_in_beds(
                 at: point_along(&member.line, f64::midpoint(cut.from, cut.to)),
                 why: Cause::WouldSplitNetwork,
             });
+            continue;
         }
-        kept.sort_by(|a, b| a.id.cmp(&b.id).then(a.beside.cmp(&b.beside)));
-        return (graph.clone(), Vec::new(), kept);
+        out = candidate;
+        dropped.append(&mut cut_dropped);
     }
-    let mut dropped = dropped;
+    kept.sort_by(|a, b| a.id.cmp(&b.id).then(a.beside.cmp(&b.beside)));
     dropped.sort_by(|a, b| {
         a.id.cmp(&b.id)
             .then(a.beside.cmp(&b.beside))
             .then(a.from.total_cmp(&b.from))
     });
-    (cut_graph, dropped, kept)
+    (out, dropped, kept)
 }
 
 /// One stretch that is cut out of a railway's bed: where its surface is in the bed, and where its two parts are cut back
@@ -209,6 +218,27 @@ fn in_bed(line: &[Pt], bed: &[Pt], inside: f64) -> Option<(f64, f64)> {
 /// Whether `at` lies within `inside` of `line`: a line without a point is never near.
 fn close_enough(at: Pt, line: &[Pt], inside: f64) -> bool {
     distance_to(at, line).is_some_and(|distance| distance <= inside)
+}
+
+/// How far from the centre line of `bed` the end cap of a cut road has to reach, in metres: the bed's own half width,
+/// the clearance of the bed's kind, the half width of the cut road and the length of an end cap of its family. Measured
+/// from the bed's edge and not from its centre line, so that a channel — whose half width is half the top of its banks —
+/// leaves the cap outside the water, and not only a rail bed (whose half width is the bed of the track).
+///
+/// The clearance of the bed's kind is [`RAIL_ROAD_CLEARANCE_M`] for a railway (the room a road keeps from the track) and
+/// [`WATER_MARGIN_M`] for a channel (the flat strip of its bank berm); a railway also keeps its clearance from the track's
+/// centre line outright, whichever of the two puts the cap further out.
+fn cap_room(bed: &Member, road: &Member, cap_len: f64) -> f64 {
+    let clearance = match bed.kind {
+        Kind::Rail => RAIL_ROAD_CLEARANCE_M,
+        _ => WATER_MARGIN_M,
+    };
+    let from_edge = bed.half_m + clearance + road.half_m + cap_len;
+    if bed.kind == Kind::Rail {
+        from_edge.max(RAIL_ROAD_CLEARANCE_M)
+    } else {
+        from_edge
+    }
 }
 
 /// Where the line has to end so that its end cap, reaching `room` further towards the bed, keeps the room: from `at` out

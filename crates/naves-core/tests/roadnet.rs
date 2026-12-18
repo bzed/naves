@@ -1859,6 +1859,39 @@ fn a_tertiary_road_going_on_as_an_unclassified_one_is_one_stretch() {
     ));
 }
 
+/// A road tagged `highway=service` (held as the same family as the residential road before it).
+fn service_road(way: i64, nodes: &[i64], points: &[(f64, f64)]) -> Feature {
+    let mut f = road(way, nodes, points);
+    if let FeatureKind::Road { service, .. } = &mut f.kind {
+        *service = true;
+    }
+    f
+}
+
+#[test]
+fn a_residential_road_going_on_as_a_service_one_is_one_stretch() {
+    // the tag decides only whether the corridor step may cut the road out of a railway's bed: it must not cut the road
+    // into two stretches (a new degree-2 node and new pieces for every map that has such a join)
+    let g = build_graph(&[
+        road(1, &[1, 2, 3], &[(0.0, 0.0), (50.0, 0.0), (100.0, 0.0)]),
+        service_road(2, &[3, 4, 5], &[(100.0, 0.0), (150.0, 0.0), (200.0, 0.0)]),
+    ]);
+    assert_eq!(ids(&g), vec!["1:1-5"]);
+    assert!(g.crossings.is_empty(), "{:?}", g.crossings);
+    // partly a service road: the stretch is no service road all along, so it is no minor road to cut out
+    assert!(!g.stretches[0].service);
+}
+
+#[test]
+fn a_stretch_that_is_a_service_road_all_along_is_one() {
+    let g = build_graph(&[
+        service_road(1, &[1, 2, 3], &[(0.0, 0.0), (50.0, 0.0), (100.0, 0.0)]),
+        service_road(2, &[3, 4, 5], &[(100.0, 0.0), (150.0, 0.0), (200.0, 0.0)]),
+    ]);
+    assert_eq!(ids(&g), vec!["1:1-5"]);
+    assert!(g.stretches[0].service);
+}
+
 #[test]
 fn a_stretch_that_is_unclassified_all_along_has_no_barriers() {
     let g = build_graph(&[
