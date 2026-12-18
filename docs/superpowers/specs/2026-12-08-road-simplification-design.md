@@ -372,7 +372,7 @@ stays within 30 m of the shorter side.
 `C` is dropped whole. Nothing moves, no node is made. A tunnel stretch on `C` goes with it.
 
 **Kept and reported** (`road_bypass_kept`, with the reason), for a chain that passes the length, way and reach
-tests: `fixed_roads` (a bridge, roundabout or held stretch on `C`), `lot_entry` (a node of `C` is a protected lot
+tests: `fixed_roads` (a bridge, roundabout or held stretch on `C`), `lot_entry` (a node inside `C` is a protected lot
 entry), `higher_road` (the rank test), `would_split` (checked with `components`, cannot happen by construction).
 A chain that fails the length, way or reach test is no bypass and gets no finding: there are thousands.
 

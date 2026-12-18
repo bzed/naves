@@ -292,3 +292,37 @@ fn a_broken_line_is_left_alone() {
     assert!(dropped.is_empty(), "{dropped:?}");
     assert!(way_of(&out, "2:") > 0);
 }
+
+#[test]
+fn a_lot_entry_at_an_end_does_not_keep_the_loop() {
+    let g = build_graph(&bypass_loop());
+    let protected: BTreeSet<i64> = [2].into();
+    let (out, dropped, kept) = drop_bypasses(&g, &protected);
+    assert!(kept.is_empty(), "{kept:?}");
+    assert_eq!(dropped.len(), 1, "{dropped:?}");
+    assert_eq!(way_of(&out, "2:"), 0);
+}
+
+#[test]
+fn the_road_that_stays_may_go_on_into_the_loop() {
+    // Way 1 ends at [3]; the loop leaves [3] heading along the road, so the through road holding [2]-[3] goes on
+    // into the loop.
+    let c = Family::City;
+    let f = vec![
+        road_of(c, 1, &[1, 2, 3], &[(-50.0, 0.0), (0.0, 0.0), (30.0, 0.0)]),
+        road_of(
+            c,
+            2,
+            &[3, 6, 5, 2],
+            &[(30.0, 0.0), (40.0, 3.0), (15.0, 15.0), (0.0, 0.0)],
+        ),
+        road_of(c, 3, &[2, 7], &[(0.0, 0.0), (0.0, -40.0)]),
+        road_of(c, 4, &[3, 8], &[(30.0, 0.0), (30.0, -40.0)]),
+    ];
+    let g = build_graph(&f);
+    let (out, dropped, kept) = drop_bypasses(&g, &none());
+    assert!(kept.is_empty(), "{kept:?}");
+    assert_eq!(dropped.len(), 1, "{dropped:?}");
+    assert_eq!(way_of(&out, "2:"), 0);
+    assert!(near(dropped[0].way_m, 30.0), "{}", dropped[0].way_m);
+}

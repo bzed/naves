@@ -49,7 +49,7 @@ pub struct KeptBypass {
     pub stretches: Vec<String>,
     /// The id of the first stretch of the way beside it.
     pub road: String,
-    /// Why: `fixed_roads` (a bridge, roundabout or held stretch), `lot_entry`, `higher_road` or `would_split`.
+    /// Why: `fixed_roads` (a bridge, roundabout or held stretch), `lot_entry` (a node inside the chain), `higher_road` or `would_split`.
     pub reason: &'static str,
     /// The middle of the chain.
     pub at: Point,
@@ -159,7 +159,8 @@ fn candidates(graph: &RoadGraph) -> Vec<Candidate> {
     found
 }
 
-/// The shortest part of a through road of `chains` between nodes `a` and `b` that uses none of `used`.
+/// The shortest part between nodes `a` and `b` of a through road of `chains` that uses none of the stretches
+/// `used` (the chain that holds it may go on into them).
 fn way_between(
     graph: &RoadGraph,
     chains: &[Chain],
@@ -169,9 +170,6 @@ fn way_between(
 ) -> Option<Way> {
     let mut best: Option<Way> = None;
     for chain in chains {
-        if chain.links.iter().any(|l| used.contains(&l.stretch)) {
-            continue;
-        }
         let links: Vec<(usize, bool)> = chain
             .links
             .iter()
@@ -199,7 +197,7 @@ fn way_between(
                 let Some(part) = links.get(lo..hi) else {
                     continue;
                 };
-                if part.is_empty() {
+                if part.is_empty() || part.iter().any(|(k, _)| used.contains(k)) {
                     continue;
                 }
                 let points = line_of(graph, part);
@@ -319,7 +317,7 @@ fn pass(
         let best_rank = on_chain().map(|s| family_rank(s.family)).min().unwrap_or(0);
         let reason = if on_chain().any(|s| s.bridge || s.roundabout || s.held) {
             Some("fixed_roads")
-        } else if c.nodes.iter().any(|n| protected.contains(n)) {
+        } else if inner.iter().any(|n| protected.contains(n)) {
             Some("lot_entry")
         } else if way.lowest_family > best_rank {
             Some("higher_road")
