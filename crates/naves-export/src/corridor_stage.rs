@@ -28,7 +28,8 @@ use naves_core::catalog::PieceKind;
 use naves_core::catalog::{Family, PieceCatalog};
 use naves_core::corridor::{
     Cause, Channel, CorridorError, Dropped, END_CONTACT_M, Exception, Extra, Ground, Hold, Kind,
-    Member, Params, Pt, Run, Side, Solution, TAPER_M, WaterClass, conflicts, crossings, solve,
+    Member, Params, Pt, Run, RunClass, Side, Solution, TAPER_M, WaterClass, classify_runs,
+    conflicts, crossings, solve,
 };
 use naves_core::features::{WaterKind, WaterLine};
 use naves_core::heightmap::Heightmap;
@@ -200,6 +201,9 @@ pub struct CorridorReport {
     /// `corridor_exception` instead of a `road_rail_conflict`. A run without one stays a `road_rail_conflict`. Not written
     /// to `report.json`.
     pub exceptions: Vec<Exception>,
+    /// The class of each run of [`CorridorReport::after`], in its order: why the run is still short ([`RunClass`], plan Task 16).
+    /// Not written to `report.json`.
+    pub classes: Vec<RunClass>,
 }
 
 /// A crossing a solve of the corridor step would have made or removed (spec 5.2), and what the step did about it.
@@ -397,6 +401,16 @@ pub enum Pass2Result {
 }
 
 impl CorridorReport {
+    /// Where the first run that names the member `id` was before the step moved anything, in map metres.
+    #[must_use]
+    pub fn place_of(&self, id: &str) -> Option<Pt> {
+        let index = self.ids.iter().position(|(_, name)| name == id)?;
+        self.before
+            .iter()
+            .find(|run| run.a == index || run.b == index)
+            .map(|run| run.at)
+    }
+
     /// The exception of the run between the members `a` and `b` (in either order) that lies at `at` over `length_m`
     /// metres, as a clearance run of the placed track is measured: the one the step explains (spec 5.5, plan Task 15).
     ///
@@ -685,6 +699,7 @@ pub fn run(
             fitted,
             CorridorReport {
                 before: before.clone(),
+                classes: classify_runs(&group_members, &BTreeMap::new(), &before),
                 after: before,
                 ids: report_ids,
                 ..CorridorReport::default()
@@ -1018,9 +1033,16 @@ pub fn run(
     // a run whose cause the step knows is a `corridor_exception`; one it cannot explain stays a `road_rail_conflict`
     let (exceptions, _unexplained) =
         naves_core::corridor::exceptions(&group_members, &after, &kept, &refused);
+    // why each run is still short, by whole run (plan Task 16)
+    let furthest: BTreeMap<String, f64> = moved
+        .iter()
+        .map(|entry| (entry.id.clone(), entry.furthest_m))
+        .collect();
+    let classes = classify_runs(&group_members, &furthest, &after);
     let report = CorridorReport {
         before,
         after,
+        classes,
         moved,
         dropped,
         ids: report_ids,
@@ -3021,6 +3043,16 @@ mod tests {
         assert!(!report.before.is_empty(), "no run is listed");
         assert_eq!(report.after, report.before);
         assert!(report.moved.is_empty(), "{:?}", report.moved);
+        // every run left has its class, and a bridge is what holds these
+        assert_eq!(report.classes.len(), report.after.len());
+        assert!(
+            report
+                .classes
+                .iter()
+                .all(|class| *class == RunClass::Held(Cause::Bridge)),
+            "{:?}",
+            report.classes
+        );
     }
 
     #[test]

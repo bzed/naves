@@ -9104,6 +9104,170 @@ mod tests {
         // every one of them lies on the first segment, none on the deck
         assert!(stations.iter().all(|station| station.0.1.abs() < 1e-9));
     }
+
+    /// A railway (index 0) and a road (index 1) with one exception at (100, 0) and a clearance table that has one run in it
+    /// and one 300 m along that nothing explains.
+    fn summary_fixture() -> (
+        naves_export::generate::RailReport,
+        naves_export::corridor_stage::CorridorReport,
+        Vec<Violation>,
+    ) {
+        use naves_core::corridor::{Cause, Exception, Kind, Run};
+        use naves_export::generate::{ClearanceRun, OnRoadSite, RailReport};
+        let run = |at: (f64, f64), length_m: f64| ClearanceRun {
+            stretch: "100:1-2".to_owned(),
+            road: "101:3-4".to_owned(),
+            at,
+            distance_m: 3.0,
+            shortfall_m: 3.0,
+            length_m,
+            summed_m2: 3.0 * length_m,
+        };
+        let rail = RailReport {
+            clearance_after: vec![run((102.0, 0.0), 25.0), run((400.0, 0.0), 60.0)],
+            on_road: vec![
+                OnRoadSite {
+                    stretch: "100:1-2".to_owned(),
+                    road: "101:3-4".to_owned(),
+                    at: (102.0, 0.0),
+                    pieces: 3,
+                    metres: 30.0,
+                    cause: Some((Cause::Crossing, "crossing".to_owned())),
+                },
+                OnRoadSite {
+                    stretch: "100:1-2".to_owned(),
+                    road: "101:3-4".to_owned(),
+                    at: (400.0, 0.0),
+                    pieces: 2,
+                    metres: 10.0,
+                    cause: None,
+                },
+            ],
+            ..RailReport::default()
+        };
+        let corridor = naves_export::corridor_stage::CorridorReport {
+            ids: vec![
+                (Kind::Rail, "100:1-2".to_owned()),
+                (Kind::Road, "101:3-4".to_owned()),
+            ],
+            exceptions: vec![Exception {
+                run: Run {
+                    a: 0,
+                    b: 1,
+                    at: (100.0, 0.0),
+                    length_m: 25.0,
+                    gap_m: -1.0,
+                    short_m: 3.0,
+                    summed_m2: 75.0,
+                },
+                cause: Cause::Crossing,
+                held_by: "crossing".to_owned(),
+            }],
+            ..naves_export::corridor_stage::CorridorReport::default()
+        };
+        let violation = |rule| Violation {
+            rule,
+            at: (0.0, 0.0),
+            message: String::new(),
+        };
+        let violations = vec![
+            violation(Rule::CorridorException),
+            violation(Rule::RoadRailConflict),
+            violation(Rule::RoadRailConflict),
+            violation(Rule::RailPieceOnRoad),
+        ];
+        (rail, corridor, violations)
+    }
+
+    #[test]
+    fn the_summary_counts_in_all_and_without_the_exceptions() {
+        let (rail, corridor, violations) = summary_fixture();
+        let lines = summary_lines(&rail, Some(&corridor), &violations);
+        let has = |text: &str| lines.iter().any(|l| l == text);
+        assert!(
+            has("SUMMARY clearance_after all runs 2 short_m 85 short_m2 255.0"),
+            "{lines:#?}"
+        );
+        assert!(
+            has("SUMMARY clearance_after without_exceptions runs 1 short_m 60 short_m2 180.0"),
+            "{lines:#?}"
+        );
+        assert!(
+            has("SUMMARY road_rail_conflict all 3 without_exceptions 2"),
+            "{lines:#?}"
+        );
+        assert!(
+            has("SUMMARY rail_piece_on_road all 2 metres 40 without_exceptions 1 metres 10"),
+            "{lines:#?}"
+        );
+        assert!(has("SUMMARY corridor_exception 1"), "{lines:#?}");
+    }
+
+    #[test]
+    fn an_exception_line_has_its_pair_place_cause_and_the_track_on_the_road() {
+        let (rail, corridor, _) = summary_fixture();
+        let lines = exception_lines(&rail, &corridor);
+        assert_eq!(lines.len(), 1, "{lines:#?}");
+        let line = &lines[0];
+        for part in [
+            "EXCEPTION railway stretch 100:1-2 road 101:3-4",
+            "at (100.0, 0.0)",
+            "over 25 m",
+            "cause Crossing",
+            "held_by crossing",
+            "on_road 3 pieces 30 m",
+        ] {
+            assert!(line.contains(part), "{part:?} missing in {line}");
+        }
+    }
+
+    #[test]
+    fn the_breakdown_counts_the_road_rail_runs_by_class() {
+        use naves_core::corridor::{Cause, Kind, Run, RunClass};
+        let run = |at: (f64, f64), length_m: f64| Run {
+            a: 0,
+            b: 1,
+            at,
+            length_m,
+            gap_m: 1.0,
+            short_m: 2.0,
+            summed_m2: 2.0 * length_m,
+        };
+        let report = naves_export::corridor_stage::CorridorReport {
+            ids: vec![
+                (Kind::Road, "101:3-4".to_owned()),
+                (Kind::Rail, "100:1-2".to_owned()),
+            ],
+            after: vec![
+                run((1.0, 0.0), 10.0),
+                run((2.0, 0.0), 30.0),
+                run((3.0, 0.0), 5.0),
+            ],
+            classes: vec![
+                RunClass::Held(Cause::Bridge),
+                RunClass::Bend,
+                RunClass::Held(Cause::Bridge),
+            ],
+            ..naves_export::corridor_stage::CorridorReport::default()
+        };
+        let lines = breakdown_lines(&report);
+        assert!(
+            lines
+                .iter()
+                .any(|l| l == "BREAKDOWN class held_bridge runs 2 short_m 15"),
+            "{lines:#?}"
+        );
+        assert!(
+            lines
+                .iter()
+                .any(|l| l == "BREAKDOWN class bend runs 1 short_m 30"),
+            "{lines:#?}"
+        );
+        assert!(
+            lines.iter().any(|l| l == "BREAKDOWN all runs 3 short_m 45"),
+            "{lines:#?}"
+        );
+    }
 }
 
 /// `NAVES_RAIL_FIT=1`: only the rail fit, in seconds: the rail ways of the project's OpenStreetMap data as stretches, widened
@@ -9698,7 +9862,7 @@ fn rail_measure(dir: &Path, project: &mut Project, tools: &Tools, switch: &str, 
     let mut rail_rules: BTreeMap<&str, Vec<&naves_core::validate::Violation>> = BTreeMap::new();
     for v in &generated.violations {
         let id = v.rule.id();
-        if id.starts_with("rail") || id == "road_rail_conflict" {
+        if id.starts_with("rail") || id == "road_rail_conflict" || id == "corridor_exception" {
             rail_rules.entry(id).or_default().push(v);
         }
     }
@@ -9711,12 +9875,224 @@ fn rail_measure(dir: &Path, project: &mut Project, tools: &Tools, switch: &str, 
             );
         }
     }
+    // the double print of the corridor's result, the exceptions and drops in detail, and why the runs are still short
+    for line in summary_lines(report, generated.corridor.as_ref(), &generated.violations) {
+        println!("{line}");
+    }
+    if let Some(corridor) = generated.corridor.as_ref() {
+        for line in exception_lines(report, corridor)
+            .into_iter()
+            .chain(dropped_lines(corridor))
+            .chain(breakdown_lines(corridor))
+        {
+            println!("{line}");
+        }
+    }
+    for run in &report.clearance_after {
+        let explained = generated
+            .corridor
+            .as_ref()
+            .and_then(|corridor| corridor.explains(&run.stretch, &run.road, run.at, run.length_m));
+        println!(
+            "SHORT run {} road {} at ({:.0}, {:.0}) over {:.0} m exception {}",
+            run.stretch,
+            run.road,
+            run.at.0,
+            run.at.1,
+            run.length_m,
+            explained.map_or_else(
+                || "none".to_owned(),
+                |e| format!("{:?} {}", e.cause, e.held_by)
+            )
+        );
+    }
     let table = timings.table();
     if !table.is_empty() {
         println!("{table}");
     }
     let (asked, made, stored) = generated.fit_memo;
     println!("FITMEMO asked {asked} made {made} stored {stored}");
+}
+
+/// The `SUMMARY` lines of the corridor's result (plan Task 16, Step 3): what is short of its room and how many conflicts and
+/// pieces of track on a road there are, printed twice — in all, and without the runs that are `corridor_exception`s, where the
+/// maintainer's zero has to hold. The prefixes are fixed so that a script can diff two runs.
+fn summary_lines(
+    rail: &naves_export::generate::RailReport,
+    corridor: Option<&naves_export::corridor_stage::CorridorReport>,
+    violations: &[naves_core::validate::Violation],
+) -> Vec<String> {
+    let explained = |run: &naves_export::generate::ClearanceRun| {
+        corridor.is_some_and(|report| {
+            !run.road.starts_with("platform of")
+                && report
+                    .explains(&run.stretch, &run.road, run.at, run.length_m)
+                    .is_some()
+        })
+    };
+    let totals = |keep: &dyn Fn(&naves_export::generate::ClearanceRun) -> bool| {
+        let runs: Vec<_> = rail
+            .clearance_after
+            .iter()
+            .filter(|run| keep(run))
+            .collect();
+        (
+            runs.len(),
+            runs.iter().map(|run| run.length_m).sum::<f64>(),
+            runs.iter().map(|run| run.summed_m2).sum::<f64>(),
+        )
+    };
+    let (n, m, m2) = totals(&|_| true);
+    let (nx, mx, m2x) = totals(&|run| !explained(run));
+    let count = |rule: Rule| violations.iter().filter(|v| v.rule == rule).count();
+    let (conflicts, exceptions) = (
+        count(Rule::RoadRailConflict),
+        count(Rule::CorridorException),
+    );
+    let on_road_all = rail.on_road.len();
+    let on_road_m: f64 = rail.on_road.iter().map(|site| site.metres).sum();
+    let open: Vec<_> = rail
+        .on_road
+        .iter()
+        .filter(|site| site.cause.is_none())
+        .collect();
+    let open_m: f64 = open.iter().map(|site| site.metres).sum();
+    vec![
+        format!("SUMMARY clearance_after all runs {n} short_m {m:.0} short_m2 {m2:.1}"),
+        format!(
+            "SUMMARY clearance_after without_exceptions runs {nx} short_m {mx:.0} short_m2 {m2x:.1}"
+        ),
+        format!(
+            "SUMMARY road_rail_conflict all {} without_exceptions {conflicts}",
+            conflicts + exceptions
+        ),
+        format!(
+            "SUMMARY rail_piece_on_road all {on_road_all} metres {on_road_m:.0} without_exceptions {} metres {open_m:.0}",
+            open.len()
+        ),
+        format!("SUMMARY corridor_exception {exceptions}"),
+        format!(
+            "SUMMARY corridor_road_dropped {}",
+            count(Rule::CorridorRoadDropped)
+        ),
+        format!(
+            "SUMMARY corridor_earthwork_large {}",
+            count(Rule::CorridorEarthworkLarge)
+        ),
+    ]
+}
+
+/// The `EXCEPTION` lines: one for each exception of the step with its pair, place, length, cause, what holds it and the track
+/// that stands on the road there, then its message in words.
+fn exception_lines(
+    rail: &naves_export::generate::RailReport,
+    corridor: &naves_export::corridor_stage::CorridorReport,
+) -> Vec<String> {
+    corridor
+        .exceptions
+        .iter()
+        .map(|exception| {
+            let name = |i: usize| {
+                corridor.ids.get(i).map_or_else(
+                    || format!("obstacle {i}"),
+                    |(kind, id)| {
+                        format!(
+                            "{} {id}",
+                            match kind {
+                                naves_core::corridor::Kind::Road => "road",
+                                naves_core::corridor::Kind::Rail => "railway stretch",
+                                naves_core::corridor::Kind::Water => "channel",
+                            }
+                        )
+                    },
+                )
+            };
+            // the pieces of track on a road that this exception explains
+            let (pieces, metres) = rail
+                .on_road
+                .iter()
+                .filter(|site| {
+                    corridor
+                        .explains(&site.stretch, &site.road, site.at, site.metres)
+                        .is_some_and(|found| std::ptr::eq(found, exception))
+                })
+                .fold((0, 0.0), |(p, m), site| (p + site.pieces, m + site.metres));
+            format!(
+                "EXCEPTION {} {} at ({:.1}, {:.1}) over {:.0} m short {:.1} m cause {:?} held_by {} on_road {pieces} pieces {metres:.0} m | {}",
+                name(exception.run.a),
+                name(exception.run.b),
+                exception.run.at.0,
+                exception.run.at.1,
+                exception.run.length_m,
+                exception.run.short_m,
+                exception.cause,
+                exception.held_by,
+                exception.message(&corridor.ids)
+            )
+        })
+        .collect()
+}
+
+/// The `DROPPED` lines: every road the step cut out of a bed, with where it lay.
+fn dropped_lines(corridor: &naves_export::corridor_stage::CorridorReport) -> Vec<String> {
+    corridor
+        .dropped
+        .iter()
+        .map(|cut| {
+            let at = corridor.place_of(&cut.id).unwrap_or_default();
+            format!(
+                "DROPPED road {} beside {} at ({:.1}, {:.1}) length {:.0} m from {:.0} m to {:.0} m",
+                cut.id, cut.beside, at.0, at.1, cut.length_m, cut.from, cut.to
+            )
+        })
+        .collect()
+}
+
+/// The `BREAKDOWN` lines (plan Task 11's breakdown, Task 16): the runs of road and track that the step leaves short, by the
+/// class of the whole run ([`naves_core::corridor::RunClass`]), with the metres of each, then every run on a line of its own.
+fn breakdown_lines(corridor: &naves_export::corridor_stage::CorridorReport) -> Vec<String> {
+    use naves_core::corridor::Kind;
+    let kind = |i: usize| corridor.ids.get(i).map(|(kind, _)| *kind);
+    let id = |i: usize| {
+        corridor
+            .ids
+            .get(i)
+            .map_or("obstacle", |(_, id)| id.as_str())
+    };
+    let mut by_class: BTreeMap<String, (usize, f64)> = BTreeMap::new();
+    let mut lines = Vec::new();
+    let mut all = (0_usize, 0.0_f64);
+    for (run, class) in corridor.after.iter().zip(&corridor.classes) {
+        let pair = (kind(run.a), kind(run.b));
+        if !matches!(
+            pair,
+            (Some(Kind::Road), Some(Kind::Rail)) | (Some(Kind::Rail), Some(Kind::Road))
+        ) {
+            continue;
+        }
+        let entry = by_class.entry(class.name()).or_default();
+        entry.0 += 1;
+        entry.1 += run.length_m;
+        all.0 += 1;
+        all.1 += run.length_m;
+        lines.push(format!(
+            "BREAKDOWN run {} {} {} at ({:.0}, {:.0}) over {:.0} m short {:.1} m",
+            class.name(),
+            id(run.a),
+            id(run.b),
+            run.at.0,
+            run.at.1,
+            run.length_m,
+            run.short_m
+        ));
+    }
+    let mut out: Vec<String> = by_class
+        .iter()
+        .map(|(class, (n, m))| format!("BREAKDOWN class {class} runs {n} short_m {m:.0}"))
+        .collect();
+    out.push(format!("BREAKDOWN all runs {} short_m {:.0}", all.0, all.1));
+    out.extend(lines);
+    out
 }
 
 /// `RAIL r62_bridge` lines: for each road bridge whose stretches name the way `way`, its part (start along the bridge, length,

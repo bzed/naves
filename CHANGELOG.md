@@ -13,6 +13,9 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- **A `corridor_exception` says how much track stands on the road of the run**: a run of pieces of track on a road that the
+  corridor step explains with a cause (a crossing, a bridge, a kept way) is no `rail_piece_on_road` of its own, and used to
+  vanish from every output; the message of its exception now names the pieces and the metres of track on the road.
 - **A minor road that lies in a railway's bed is cut out, and every run that is still short says why** (the corridor
   step's findings, spec 5.5): a track of mud or gravel, a `highway=service` road or one no vehicle has to drive (never one
   whose surface OpenStreetMap tags as asphalt) that still lies with its surface in the bed of a railway or in a channel

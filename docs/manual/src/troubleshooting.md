@@ -190,7 +190,9 @@ why: a bridge, a tunnel, a level crossing, a way kept as it is drawn, a lot, a r
 between two lines with no room on either side, a road that has been moved as far as the 20 m it may be, a minor road that
 cannot be cut out without splitting the road network, a railway fit that cannot follow the line it would be moved to, or a
 platform of a station. The message names both lines, the place, how long the run is, how many metres of the room are
-missing, the cause in words, the id of what holds the line and what to do about it. Where the
+missing, the cause in words, the id of what holds the line and what to do about it. Where track stands on the road of the
+run, the message adds how many pieces of track (and how many metres) stand on that road: a cause explains why the room is
+missing, not that the track lies on a road. Where the
 line is a way you made by hand, `naves:keep=yes` is cleared in the editor or in the project's `edits/ways.toml` (it is no
 OpenStreetMap tag: an OSM tag never reaches the build); otherwise move the road in the editor. A run the step cannot
 explain is a `road_rail_conflict` instead, and that is a defect. Only the build reports it, not the GUI or the MCP tools.
