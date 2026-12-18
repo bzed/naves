@@ -626,8 +626,8 @@ fn end_above_violations(
     out
 }
 
-/// The joint of `strip` that ends at the overlay of `junction` (its first or its last, whichever lies within the
-/// junction's reach), and which way the strip runs from there.
+/// The joint of `strip` that ends at the overlay of `junction`: its first or its last, whichever lies within the
+/// junction's reach.
 fn end_at_overlay<'a>(
     strip: &'a crate::profile::RoadStrip,
     junction: &Junction,
@@ -641,10 +641,9 @@ fn end_at_overlay<'a>(
     (at(first) || at(last)).then(|| if at(first) { first } else { last })
 }
 
-/// How deep the end `end` of `strip` lies under the road `top` at the overlay of `junction`, at the place where it
-/// comes closest to it (negative where the end lies above that road), and that place: along the strip's centre
-/// line where it leaves the top road's band, and across its level end face from corner to corner where the road
-/// above lies over it.
+/// How deep the end `end` of `strip` lies under the road `top` at the overlay of `junction`, negative where the end
+/// lies above that road, and where it comes closest to it: along the strip's centre line where it leaves the top
+/// road's band, and across its level end face from corner to corner where the road above lies over it.
 fn end_room(
     strip: &crate::profile::RoadStrip,
     end: &(f64, f64, f64),
