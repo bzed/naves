@@ -2133,3 +2133,27 @@ under. `road_conflict` 1332 → 1245, `road_not_drivable` 162 → 129, `road_mis
 `earthworks_capped` 81 → 79, `road_gap` 65 → 65, `road_grade` 20 → 24 (four more grade breaks at joints that are now
 held, the largest 19 % at 6841, 6743), `overlay_end_shows` 251 → 251 (≥ 1 m 42, ≥ 2 m 8), all findings 7559 → 7342;
 the build 725 s → 753 s (+3.9 %).
+
+**The width of an end under a tilted plane** (2026-12-18, branch `t-end-under`, on top of the paragraph above,
+Berchtesgaden at 2048). The photograph of site 4 (2466, 6839) still showed a City road and a Mud track drawn over the
+Asf3 road they end on. Both ends lay exactly `OVERLAY_DROP_M` under the junction's plane along their centre lines
+(494.207 and 494.043, the plane at 494.130 with a gradient of 8 % along the Asf3 road), and the Asf3 road lay exactly
+on that plane at its three joints across the patch — but a road is level across while the plane tilts, and the two
+roads cross at an angle: over the City road's 10 m wide end the plane falls 0.335 m, so its downhill corner stood
+0.317 m above the Asf3 road (1.5 m off that road's centre line), and the Mud's 0.144 m. Nothing reported the City end:
+the finding compared the ending road's height where it leaves the top road's band (5.0 m from the junction, outside
+the Asf3 road's 3.5 m half width) with the Asf3's nearest centre point 5.6 m away, and the two happened to be 5.0 cm
+apart, inside the 3 cm gate; the Mud's band exit gave −0.038 m and was reported (`0.04 m above` in the build). Now a
+joint under an overlay's plane is held the plane's fall over the road's half width deeper than the drop (`|gradient| ·
+half`, not only its part across the road: the road above also runs a little below its plane where it bends at the
+crossing), and `overlay_end_above` reads the end across the road's own width, corner to corner, where the road above
+lies over it. Site 4: both ends are plane − 0.05 − 0.08 · half (493.992 and 494.028) and lie 0.083 m and 0.056 m under
+the Asf3 road at their worst corner; the finding there is gone, the junction's plane rises 0.18 m and the whole City
+chain drops 0.15 to 0.21 m (the solve spreads the dip over its approach, 1 to 2 %). `overlay_end_above` 97 → 221
+(2.34 m the largest), `road_conflict` 1245 → 1587, `road_misses_terrain` 3591 → 4196, `road_grade` 24 → 25,
+`road_not_drivable` 129 → 130, `overlay_end_shows` 251 → 251, `earthworks_capped` 79 → 79, all findings 7342 → 8417;
+the build 753 s → 720 s. The rises are the deeper ends: the ending roads are 0.05 to 0.4 m lower near every overlay at a
+tilted crossing, the terrain under the crossing cannot be at both roads' height (`road_conflict`, `road_misses_terrain`
+of the buried ending road) and the corner reading finds ends that were 1 to 4 cm under and are now reported. Site 1
+keeps its ends and gains one `overlay_end_above` of 0.00 m (a corner 5 mm above the Asf1 road) and two
+`road_conflict` at 0.3 m where it had 0.4 m and 0.6 m; site 2 does not change.
