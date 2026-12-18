@@ -266,9 +266,6 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
-- **A road the corridor step moved no longer doubles back on itself**: where the offsets of neighbouring samples were further
-  apart than the line is long (the inside of a corner or a bend tighter than the move), the moved line took a spike or a loop
-  of a few metres; those are cut out of the line the road is built on, and a corner the road was drawn with stays.
 - **The parts a cause holds reach the findings, and one run is no longer explained twice**: the step's split was made on
   its own runs and the build's `corridor_exception` findings and `road-analysis`'s `SUMMARY`/`EXCEPTION`/`SHORT` lines
   still explained a whole clearance run (the map's 146 m run of 1343869452 / 257338874 at (5716, 7102) was one 146 m
