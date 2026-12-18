@@ -150,6 +150,16 @@ pub struct Clearance {
     pub rail: bool,
 }
 
+impl Clearance {
+    /// The most a clearance may be before it is implausible: what it should be plus the smallest earthwork allowance
+    /// ([`crate::limits::earthwork_allowance_m`] of unknown ground, 30 m). A road that far under a bridge is no road
+    /// under it: the solve was given a deck that is not there.
+    #[must_use]
+    pub fn plausible_max_m(&self) -> f64 {
+        self.wanted + crate::limits::earthwork_allowance_m(f64::NAN)
+    }
+}
+
 /// All profiles.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Profiles {

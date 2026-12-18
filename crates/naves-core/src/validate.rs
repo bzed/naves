@@ -249,11 +249,20 @@ pub enum Rule {
     /// A run that still lacks its room whose cause the corridor step knows (spec 5.5): the two members, the place, the
     /// length, the shortfall, the cause in words, the id of what holds it and what to do (warning).
     CorridorException,
+    /// An end of a bridge's deck stands higher above the original ground than the bridge can stand there (warning): more
+    /// than the road's earthwork allowance, or for a panel grid more than what hangs below it plus
+    /// [`crate::bridgekind::FILL_MAX_M`] (see [`crate::bridgeground::decks_far_from_ground`]). The bridge, the place, the
+    /// height and the limit.
+    BridgeDeckFarFromGround,
+    /// A bridge clears the road or line below it by more than it should plus the smallest earthwork allowance
+    /// ([`crate::profile::Clearance::plausible_max_m`], warning): no road lies that far under a real deck. The place, the
+    /// clearance and the limit.
+    BridgeClearanceImplausible,
 }
 
 impl Rule {
     /// Every rule, in the order violations are sorted.
-    pub const ALL: [Rule; 77] = [
+    pub const ALL: [Rule; 79] = [
         Rule::RoadNotDrivable,
         Rule::RoadMissesTerrain,
         Rule::PathTooSteep,
@@ -331,6 +340,8 @@ impl Rule {
         Rule::CorridorKnot,
         Rule::CorridorEarthworkLarge,
         Rule::CorridorException,
+        Rule::BridgeDeckFarFromGround,
+        Rule::BridgeClearanceImplausible,
     ];
 
     /// Whether only `naves build` reports the rule (it needs work that the roads views do not do), so that the
@@ -360,6 +371,8 @@ impl Rule {
                 | Rule::CorridorKnot
                 | Rule::CorridorEarthworkLarge
                 | Rule::CorridorException
+                | Rule::BridgeDeckFarFromGround
+                | Rule::BridgeClearanceImplausible
         )
     }
 
@@ -444,6 +457,8 @@ impl Rule {
             Rule::CorridorKnot => "corridor_knot",
             Rule::CorridorEarthworkLarge => "corridor_earthwork_large",
             Rule::CorridorException => "corridor_exception",
+            Rule::BridgeDeckFarFromGround => "bridge_deck_far_from_ground",
+            Rule::BridgeClearanceImplausible => "bridge_clearance_implausible",
         }
     }
 }
@@ -879,6 +894,49 @@ pub fn rail_tunnel_violations(stretches: &[Stretch]) -> Vec<Violation> {
         ));
     }
     out
+}
+
+/// The `bridge_deck_far_from_ground` findings of `decks` (see [`crate::bridgeground::decks_far_from_ground`]): one for
+/// each bridge, at the end of its deck that is furthest over its limit. The build reports them; they change nothing.
+#[must_use]
+pub fn deck_far_violations(decks: &[crate::bridgeground::DeckAboveGround]) -> Vec<Violation> {
+    decks
+        .iter()
+        .map(|d| {
+            violation(
+                Rule::BridgeDeckFarFromGround,
+                d.at,
+                format!(
+                    "The deck of bridge {} ends {:.1} m above the ground; {:.1} m is the most it can stand there: look at the bridge and the roads around it",
+                    d.stretch, d.above_m, d.limit_m
+                ),
+            )
+        })
+        .collect()
+}
+
+/// The `bridge_clearance_implausible` findings: every clearance of `clearances` above its
+/// [`crate::profile::Clearance::plausible_max_m`]. The build reports them; they change nothing.
+#[must_use]
+pub fn implausible_clearance_violations(
+    clearances: &[crate::profile::Clearance],
+) -> Vec<Violation> {
+    clearances
+        .iter()
+        .filter(|c| c.reached > c.plausible_max_m())
+        .map(|c| {
+            violation(
+                Rule::BridgeClearanceImplausible,
+                c.at,
+                format!(
+                    "A bridge clears the {} below by {:.1} m, more than the {:.1} m a deck over it can: look at the bridge and the roads around it",
+                    if c.rail { "line" } else { "road" },
+                    c.reached,
+                    c.plausible_max_m()
+                ),
+            )
+        })
+        .collect()
 }
 
 /// A bridge that clears the road below by less than it should.

@@ -632,6 +632,8 @@ fn the_rule_ids_are_distinct_snake_case_words() {
         Rule::CorridorKnot,
         Rule::CorridorEarthworkLarge,
         Rule::CorridorException,
+        Rule::BridgeDeckFarFromGround,
+        Rule::BridgeClearanceImplausible,
     ];
     assert_eq!(rules, Rule::ALL);
     let mut ids: Vec<&str> = rules.iter().map(|r| r.id()).collect();
@@ -652,6 +654,14 @@ fn the_rule_ids_are_distinct_snake_case_words() {
     assert_eq!(Rule::BridgeBuried.id(), "bridge_buried");
     assert_eq!(Rule::BridgePostFloats.id(), "bridge_post_floats");
     assert_eq!(Rule::BridgeEndStep.id(), "bridge_end_step");
+    assert_eq!(
+        Rule::BridgeDeckFarFromGround.id(),
+        "bridge_deck_far_from_ground"
+    );
+    assert_eq!(
+        Rule::BridgeClearanceImplausible.id(),
+        "bridge_clearance_implausible"
+    );
     assert_eq!(Rule::RoadKink.id(), "road_kink");
     assert_eq!(
         Rule::RoadRoundaboutCollapsed.id(),

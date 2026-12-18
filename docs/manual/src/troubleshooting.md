@@ -499,6 +499,23 @@ there. The choice of `bridge_wood_25` looks at the original ground; this finding
 under the deck as it was placed (with the height the road got). The position is the sample furthest from the ground.
 Use a bridge that does not stand on the ground (a panel grid).
 
+**`bridge_deck_far_from_ground` (warning): "The deck of bridge ... ends 45.0 m above the ground; 30.0 m is the most it can stand there"**
+An end of a bridge's deck, where the road goes on, stands higher above the original ground than the bridge can stand
+there. For a bridge model the limit is the earthwork allowance of the road at that place (as for `road_far_from_ground`:
+30 m on gentle ground, up to 100 m on a steep side slope). For a panel grid it is what hangs below the panel plus 3 m:
+a grid has no posts and rests on its ends. The joint of two parts of one bridge is no end, so a high viaduct whose ends
+sit on the ground is not reported, and a deck below the ground is `bridge_buried`. The message gives the bridge, how high
+its end is and the limit; the position is that end, the one furthest over its limit. It usually means that the height
+of the deck comes from something that is not there (a deck joined from bridges that do not meet, a junction held far
+off its ground): look at the bridge and the roads around it in the game or the map, and report it with the way id.
+The build is not changed by it. Only the build reports it, not the GUI or the MCP tools.
+
+**`bridge_clearance_implausible` (warning): "A bridge clears the road below by 255.0 m, more than the 34.5 m a deck over it can"**
+A bridge clears the road or line below it by more than it should (4.5 m over a road, more over a railway) plus 30 m, the
+smallest earthwork allowance. No road lies that far under a real deck: the height solve was given a deck or a crossing
+that is not there. The position is where the two lines cross. Look at the bridge and the roads around it and report it
+with the way ids. The build is not changed by it. Only the build reports it, not the GUI or the MCP tools.
+
 **`road_roundabout_collapsed`, `road_loop_collapsed`, `road_sidepath_dropped`, `road_stub_dropped`, `road_island_collapsed`, `road_island_kept`, `road_carriageways_merged`, `road_carriageways_kept`, `road_join_squared`, `road_join_not_squared`, `road_junctions_merged`, `road_junctions_not_merged`, `bridge_approach_made` (information)**
 The build changed the road graph on purpose and says where: a roundabout smaller than 10 m on the map, or tighter than the
 tightest arc of its surface, became a plain crossing, a turning loop of the same size (a road that returns to its own node)

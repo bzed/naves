@@ -2739,6 +2739,32 @@ fn lost_point_findings(lost: &[naves_core::railgraph::LostPoint]) -> Vec<Violati
 /// The `road_rail_conflict` findings of the bank ties the height solve gave up: two lines side by side stand further
 /// apart in height than the slope between them takes (spec 6.2). The road could not come to the track's height, and the
 /// site needs a hold, a limit or a detection that Task 16 of the plan adds.
+/// The findings of what no real bridge can be (Task 16 B3c): a deck whose end stands higher above the original ground
+/// `base` than the bridge can (`bridge_deck_far_from_ground`, see [`naves_core::bridgeground::decks_far_from_ground`]) and a
+/// clearance far over what it should be (`bridge_clearance_implausible`). They only report: the build is not changed.
+fn plausibility_findings(roads: &Roads, base: &Heightmap) -> Vec<Violation> {
+    let mut out = roads.catalog.as_ref().map_or_else(Vec::new, |catalog| {
+        let spans = bridge_spans(&roads.net, &roads.profiles.strips, catalog, &roads.graph);
+        let panel = |id: &str| {
+            let way = id.split('/').next().unwrap_or(id);
+            roads.graph.stretches.iter().any(|s| {
+                (s.id == id || s.id == way)
+                    && matches!(
+                        s.bridge_kind,
+                        Some(naves_core::bridgekind::BridgeKind::Panels { .. })
+                    )
+            })
+        };
+        naves_core::validate::deck_far_violations(&naves_core::bridgeground::decks_far_from_ground(
+            &spans, base, &panel,
+        ))
+    });
+    out.extend(naves_core::validate::implausible_clearance_violations(
+        &roads.profiles.clearances,
+    ));
+    out
+}
+
 fn bank_tie_findings(excesses: &[naves_core::corridor::BankExcess]) -> Vec<Violation> {
     excesses
         .iter()
@@ -7660,6 +7686,12 @@ pub(crate) fn generate_in_pool(
         // shaping above
         if !roads.grid_findings.is_empty() {
             violations.append(&mut roads.grid_findings);
+            sort_violations(&mut violations);
+        }
+        // what no real bridge can be: a deck end far above its ground, a road far below a deck (both only reported)
+        let mut implausible = plausibility_findings(&roads, &base);
+        if !implausible.is_empty() {
+            violations.append(&mut implausible);
             sort_violations(&mut violations);
         }
         // a bank tie the height solve gave up: the road cannot come to the track's height there

@@ -13,6 +13,11 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- **New findings `bridge_deck_far_from_ground` and `bridge_clearance_implausible` (warnings, build only)**: an end of a
+  bridge's deck higher above the original ground than the bridge can stand there (the road's earthwork allowance, for a
+  panel grid what hangs below it plus 3 m), and a clearance under a bridge more than 30 m over what it should be, are
+  reported with the bridge, the place, the height and the limit. Neither changes the build: they catch a height the solve
+  was given from something that is not there, which was built silently before.
 - **A `corridor_exception` says how much track stands on the road of the run**: a run of pieces of track on a road that the
   corridor step explains with a cause (a crossing, a bridge, a kept way) is no `rail_piece_on_road` of its own, and used to
   vanish from every output; the message of its exception now names the pieces and the metres of track on the road.

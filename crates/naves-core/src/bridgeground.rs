@@ -11,8 +11,10 @@
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
-use crate::bridgekind::panel_slab;
+use crate::bridgekind::{FILL_MAX_M, panel_slab};
 use crate::catalog::{PartShape, PieceCatalog};
+use crate::heightmap::Heightmap;
+use crate::limits::earthwork_allowance_m;
 use crate::profile::RoadStrip;
 use crate::roadnet::RoadGraph;
 use crate::roadplace::{PlacedKind, PlacedNetwork};
@@ -336,6 +338,93 @@ pub fn bridge_spans(
                 own_strips,
             });
         }
+    }
+    out
+}
+
+/// Ports of one bridge closer than this are one place: the joint of two of its parts, not an end of its deck.
+const SAME_PORT_M: f64 = 0.5;
+
+/// An end of a bridge's deck that stands higher above the original ground than the bridge can stand there (see
+/// [`decks_far_from_ground`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct DeckAboveGround {
+    /// The id of the bridge stretch.
+    pub stretch: String,
+    /// The end of the deck, in map metres.
+    pub at: (f64, f64),
+    /// How far the deck's surface is above the original ground there, in metres.
+    pub above_m: f64,
+    /// How far it may be: the earthwork allowance of the road there, or for a panel grid what hangs below the panel
+    /// plus [`FILL_MAX_M`].
+    pub limit_m: f64,
+}
+
+/// The bridges of `spans` with an end of their deck higher above the original ground `base` than they can stand there,
+/// one for each bridge at the end that is furthest over its limit, in the order of the ids. An end of a deck is a port
+/// of one of its parts that no other part of the same bridge shares. Its limit is the road's earthwork allowance
+/// ([`earthwork_allowance_m`] of the ground's side slope across the deck there, the limit of `road_far_from_ground`): the
+/// end of a deck is where the road goes on, on the same embankment. For a panel grid (`panel` says which bridges are
+/// one) it is what hangs below the panel plus [`FILL_MAX_M`]: a grid has no posts and rests on its ends. A deck below
+/// the ground is not judged here (that is `bridge_buried`).
+#[must_use]
+pub fn decks_far_from_ground(
+    spans: &[BridgeSpan],
+    base: &Heightmap,
+    panel: &dyn Fn(&str) -> bool,
+) -> Vec<DeckAboveGround> {
+    let mut by_bridge: BTreeMap<&str, Vec<&BridgeSpan>> = BTreeMap::new();
+    for span in spans {
+        by_bridge
+            .entry(span.stretch.as_str())
+            .or_default()
+            .push(span);
+    }
+    let mut out = Vec::new();
+    for (stretch, parts) in by_bridge {
+        let ports: Vec<((f64, f64, f64), &BridgeSpan)> = parts
+            .iter()
+            .flat_map(|span| [(span.first, *span), (span.second, *span)])
+            .collect();
+        let is_panel = panel(stretch);
+        let mut worst: Option<DeckAboveGround> = None;
+        for (k, (port, span)) in ports.iter().enumerate() {
+            let shared = ports.iter().enumerate().any(|(j, (other, _))| {
+                j != k && (other.0 - port.0).hypot(other.1 - port.1) < SAME_PORT_M
+            });
+            if shared {
+                continue;
+            }
+            let ground = f64::from(base.sample(port.0, port.1).height);
+            let above = port.2 - ground;
+            let limit = if is_panel {
+                span.shape.reach_down + FILL_MAX_M
+            } else {
+                let slope = span.axes().map_or(f64::NAN, |(along, _)| {
+                    crate::sideslope::slope_across(
+                        base,
+                        (port.0 - along.0, port.1 - along.1),
+                        (port.0 + along.0, port.1 + along.1),
+                    )
+                });
+                earthwork_allowance_m(slope)
+            };
+            if !(above.is_finite() && limit.is_finite() && above > limit) {
+                continue;
+            }
+            if worst
+                .as_ref()
+                .is_none_or(|w| above - limit > w.above_m - w.limit_m)
+            {
+                worst = Some(DeckAboveGround {
+                    stretch: stretch.to_string(),
+                    at: (port.0, port.1),
+                    above_m: above,
+                    limit_m: limit,
+                });
+            }
+        }
+        out.extend(worst);
     }
     out
 }

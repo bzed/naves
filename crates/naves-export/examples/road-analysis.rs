@@ -9971,6 +9971,8 @@ fn rail_measure(dir: &Path, project: &mut Project, tools: &Tools, switch: &str, 
                 | "road_gap"
                 | "road_grade"
                 | "road_in_water"
+                | "bridge_deck_far_from_ground"
+                | "bridge_clearance_implausible"
         ) {
             // the stretches of the placed objects within 8 m of the site (and the way ids in its message), each with how far
             // the corridor step moved its way
