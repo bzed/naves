@@ -281,6 +281,132 @@ fn crossing_bridge(crosses: bool) -> (Feature, Feature) {
     (road, rail_way(2, &[3, 4], 100.0, false, 1))
 }
 
+/// A road of way 1 whose three stretches run beside the track of way 2 and cross it on the middle one, as OpenStreetMap
+/// draws a bridge: approach A from (100, 130) to (250, 110), the bridge B from (250, 110) to (350, 90) over the track at
+/// (300, 100), the arm C that carries on from (350, 90) to (450, 70), and a side arm from (350, 90) to (400, 130) at the
+/// bridge's far end node. The track runs at y = 100 from x = 100 to 450.
+fn chain_over_the_track() -> Vec<Feature> {
+    let mut approach = road_way(1, &[1, 2], Family::Asf3, 130.0);
+    approach.points = vec![(100.0, 130.0), (250.0, 110.0)];
+    let mut bridge = road_way(2, &[2, 3], Family::Asf3, 110.0);
+    bridge.points = vec![(250.0, 110.0), (350.0, 90.0)];
+    if let FeatureKind::Road {
+        bridge: over,
+        layer,
+        ..
+    } = &mut bridge.kind
+    {
+        *over = true;
+        *layer = 1;
+    }
+    let mut carries_on = road_way(3, &[3, 4], Family::Asf3, 90.0);
+    carries_on.points = vec![(350.0, 90.0), (450.0, 70.0)];
+    let mut side = road_way(4, &[3, 5], Family::Asf3, 90.0);
+    side.points = vec![(350.0, 90.0), (400.0, 130.0)];
+    let mut track = rail_way(5, &[6, 7], 100.0, false, 1);
+    track.points = vec![(100.0, 100.0), (450.0, 100.0)];
+    vec![approach, bridge, carries_on, side, track]
+}
+
+#[test]
+fn the_ties_of_the_arm_that_carries_a_bridge_on_fall_and_a_side_arm_keeps_its_own() {
+    // the topology of the T1 sites of the diagnosis (plan Task 16, ruling of fix round 2, review N1): the bridge is a way of
+    // its own, and the tie stands on the approach beside it, which never crosses the track. What the bridge carries over the
+    // track is the arm that goes straight on through it; a side arm at the same node is no bridge, so its ties stay
+    let features = chain_over_the_track();
+    let (graph, rails) = graph_of(&features);
+    let mut lines = members(&graph, &rails, &[], &synthetic_catalog(), &|_| 1, false);
+    let plain = bank_ties(&lines);
+    assert!(
+        !plain.is_empty(),
+        "the road and the track run beside each other"
+    );
+    bridge_holds(&mut lines, &graph, &rails);
+    // the bridge is one member, the approaches are named by it
+    let by_id = |id: &str| {
+        lines
+            .iter()
+            .find(|member| member.id == id)
+            .unwrap_or_else(|| {
+                panic!(
+                    "no member {id}: {:?}",
+                    lines.iter().map(|m| &m.id).collect::<Vec<_>>()
+                )
+            })
+    };
+    let bridge = by_id("2:2-3");
+    assert!(
+        bridge.holds.iter().any(|hold| hold.cause == Cause::Bridge),
+        "no bridge hold on the deck: {:?}",
+        bridge.holds
+    );
+    let heald = bank_ties(&lines);
+    assert!(
+        heald.len() < plain.len(),
+        "the bridge took no tie away: {} ties before and after",
+        plain.len()
+    );
+    // the ties of the approach inside the 25 m that lead up to the bridge are gone, and those further along it stay: the
+    // approach itself never crosses the track, the bridge does
+    let approach = by_id("1:1-2");
+    let hold = approach
+        .holds
+        .iter()
+        .find(|hold| hold.cause == Cause::Bridge)
+        .unwrap_or_else(|| panic!("no approach hold on the way up: {:?}", approach.holds));
+    let (mut inside, mut outside) = (0, 0);
+    for tie in &plain {
+        let on_approach = if tie.a == "1:1-2" {
+            Some(tie.at_a)
+        } else if matches!(&tie.b, naves_core::corridor::TieEnd::Member(id) if id == "1:1-2") {
+            Some(tie.at_b)
+        } else {
+            None
+        };
+        let Some(at) = on_approach else {
+            continue;
+        };
+        let along = naves_core::rail::along_line(&approach.line, at);
+        let in_hold = hold.from_m <= along && along <= hold.to_m;
+        if in_hold {
+            inside += 1;
+            assert!(
+                !heald.contains(tie),
+                "a tie of the bridge's approach inside its hold: {tie:?}"
+            );
+        } else {
+            outside += 1;
+            assert!(
+                heald.contains(tie),
+                "a tie of the approach outside the hold fell: {tie:?}"
+            );
+        }
+    }
+    assert!(inside > 0, "no tie of the approach lies in the hold");
+    assert!(outside > 0, "no tie of the approach lies beyond the hold");
+    // the side arm at the bridge's end node keeps its own
+    let side_ties: Vec<&naves_core::corridor::BankTie> = heald
+        .iter()
+        .filter(|tie| {
+            tie.a.starts_with("4:")
+                || matches!(&tie.b, naves_core::corridor::TieEnd::Member(id) if id.starts_with("4:"))
+        })
+        .collect();
+    let side_plain: Vec<&naves_core::corridor::BankTie> = plain
+        .iter()
+        .filter(|tie| {
+            tie.a.starts_with("4:")
+                || matches!(&tie.b, naves_core::corridor::TieEnd::Member(id) if id.starts_with("4:"))
+        })
+        .collect();
+    assert!(!side_plain.is_empty(), "the side arm runs beside the track");
+    assert_eq!(
+        side_ties.len(),
+        side_plain.len(),
+        "a side arm at a bridge's end node lost its ties: {side_ties:?}"
+    );
+}
+
 #[test]
 fn a_bridge_that_carries_one_line_over_the_other_takes_the_bank_ties_off_the_pair() {
     // a road bridge over a track: the deck is held where it is, so the height solve may not tie it down to the track below

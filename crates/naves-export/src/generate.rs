@@ -2900,7 +2900,7 @@ pub fn cut_clearance_run<'a>(
 }
 
 /// [`cut_clearance_run`]'s pieces with the rests that are no defect of their own joined to the part beside them: a rest of at
-/// most [`crate::corridor_stage::EXCEPTION_MATCH_M`] metres that touches a part is the part's, because the corridor step
+/// most [`crate::corridor_stage::EXCEPTION_REST_JOIN_M`] metres that touches a part is the part's, because the corridor step
 /// measures its run on its own samples and the track's clearance on the planned line, so the edges of the two do not fall on
 /// the same metre. A longer rest is a run no cause holds, and so is one with no part beside it.
 fn joined_parts<'a>(
@@ -2909,7 +2909,7 @@ fn joined_parts<'a>(
 ) -> Vec<ClearancePiece<'a>> {
     let keep = |pieces: &mut Vec<ClearancePiece<'a>>, piece: ClearancePiece<'a>| {
         if matches!(piece.cause, PieceCause::None)
-            && piece.length_m <= crate::corridor_stage::EXCEPTION_MATCH_M
+            && piece.length_m <= crate::corridor_stage::EXCEPTION_REST_JOIN_M
             && let Some(last) = pieces.last_mut()
             && let PieceCause::Part { to_m, .. } = &mut last.cause
         {
@@ -2930,7 +2930,7 @@ fn joined_parts<'a>(
             .is_some_and(|piece| matches!(piece.cause, PieceCause::None))
         && joined
             .first()
-            .is_some_and(|piece| piece.length_m <= crate::corridor_stage::EXCEPTION_MATCH_M)
+            .is_some_and(|piece| piece.length_m <= crate::corridor_stage::EXCEPTION_REST_JOIN_M)
     {
         let rest = joined.remove(0);
         if let Some(first) = joined.first_mut()
@@ -7946,6 +7946,346 @@ mod tests {
                 joint.2
             }
             None => panic!("no joint at all in {} strips", strips.len()),
+        }
+    }
+
+    /// Pieces of track along the straight line from `from` to `to`, ten metres each, on the stretch `id`.
+    fn rail_pieces(
+        id: &str,
+        from: (f64, f64),
+        to: (f64, f64),
+    ) -> Vec<naves_core::roadplace::PlacedRoad> {
+        let (dx, dy) = (to.0 - from.0, to.1 - from.1);
+        let heading = dx.atan2(dy);
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "a fixture's line over the ten metres of a piece, clamped to at least one"
+        )]
+        let count = ((dx.hypot(dy)) / 10.0).round().max(1.0) as u32;
+        (0..count)
+            .map(|k| {
+                let at = |t: f64| (from.0 + dx * t, from.1 + dy * t);
+                let first = f64::from(k) / f64::from(count);
+                let last = f64::from(k + 1) / f64::from(count);
+                let (start, end) = (at(first), at(last));
+                let mut piece = placed(id);
+                piece.slot.index = k;
+                piece.family = naves_core::catalog::Family::Rail;
+                piece.model = "dz\\structures\\rail\\tracks\\rail_path.p3d".to_owned();
+                piece.width = naves_core::rail::RAIL_BED_SINGLE_M;
+                piece.start = pose(start.0, start.1, heading);
+                piece.end = pose(end.0, end.1, heading);
+                piece.origin = pose(
+                    f64::midpoint(start.0, end.0),
+                    f64::midpoint(start.1, end.1),
+                    heading,
+                );
+                piece
+            })
+            .collect()
+    }
+
+    /// A ground rising to the north with a road and a track that cross, both drawn as OpenStreetMap draws them (plan
+    /// Task 16, review N1): the bridge is a way of its own between two ways that carry on, and a side arm meets it at its
+    /// far end node.
+    ///
+    /// `road_bridge` puts the deck on the road (the road chained `0:1-2`, `1:2-3` over the track at (100, 160) and
+    /// `2:3-4`, with the side arm `3:3-5`), with the track one straight stretch; `false` puts it on the track (the track
+    /// chained `100:1-2`, `101:2-3` over the road at (100, 145) and `102:3-4`, with the side arm `103:3-15`), with the
+    /// road one straight stretch.
+    fn chain_fixture(
+        road_bridge: bool,
+    ) -> (
+        RoadGraph,
+        naves_core::roadnet::Rails,
+        PieceCatalog,
+        Heightmap,
+        Vec<Vec<naves_core::roadplace::PlacedRoad>>,
+    ) {
+        let road_chain = |bridge: bool| {
+            let stretch =
+                |id: &str, nodes: [i64; 2], from: (f64, f64), to: (f64, f64), over: bool| {
+                    naves_core::roadnet::Stretch {
+                        family: naves_core::catalog::Family::Asf3,
+                        bridge: over,
+                        layer: i8::from(over),
+                        start: nodes[0],
+                        end: nodes[1],
+                        points: vec![from, to],
+                        ..plain_stretch(id, true)
+                    }
+                };
+            let mut stretches = vec![
+                stretch("0:1-2", [1, 2], (0.0, 200.0), (60.0, 176.0), false),
+                stretch("1:2-3", [2, 3], (60.0, 176.0), (140.0, 144.0), bridge),
+                stretch("2:3-4", [3, 4], (140.0, 144.0), (200.0, 120.0), false),
+                // the side arm at the bridge's far end node: it turns away and is no continuation
+                stretch("3:3-5", [3, 5], (140.0, 144.0), (200.0, 168.0), false),
+            ];
+            if !bridge {
+                stretches = vec![stretch(
+                    "0:1-2",
+                    [1, 2],
+                    (0.0, 145.0),
+                    (200.0, 145.0),
+                    false,
+                )];
+            }
+            stretches
+        };
+        let track_chain = |bridge: bool| {
+            let stretch =
+                |id: &str, nodes: [i64; 2], from: (f64, f64), to: (f64, f64), over: bool| {
+                    naves_core::roadnet::Stretch {
+                        family: naves_core::catalog::Family::Rail,
+                        bridge: over,
+                        layer: i8::from(over),
+                        start: nodes[0],
+                        end: nodes[1],
+                        points: vec![from, to],
+                        ..plain_stretch(id, true)
+                    }
+                };
+            if bridge {
+                vec![
+                    stretch("100:1-2", [11, 12], (0.0, 160.0), (60.0, 158.0), false),
+                    stretch("101:2-3", [12, 13], (60.0, 158.0), (140.0, 130.0), true),
+                    stretch("102:3-4", [13, 14], (140.0, 130.0), (200.0, 120.0), false),
+                    // the side arm at the bridge's far end node
+                    stretch("103:3-15", [13, 15], (140.0, 130.0), (140.0, 60.0), false),
+                ]
+            } else {
+                vec![stretch(
+                    "100:1-2",
+                    [11, 12],
+                    (0.0, 160.0),
+                    (200.0, 160.0),
+                    false,
+                )]
+            }
+        };
+        let graph = RoadGraph {
+            stretches: road_chain(road_bridge),
+            crossings: Vec::new(),
+        };
+        let rails = naves_core::roadnet::Rails {
+            stretches: track_chain(!road_bridge),
+            ..naves_core::roadnet::Rails::default()
+        };
+        let chains: Vec<Vec<naves_core::roadplace::PlacedRoad>> = if road_bridge {
+            vec![rail_pieces("100:1-2", (0.0, 160.0), (200.0, 160.0))]
+        } else {
+            vec![
+                rail_pieces("100:1-2", (0.0, 160.0), (60.0, 158.0)),
+                rail_pieces("101:2-3", (60.0, 158.0), (140.0, 130.0)),
+                rail_pieces("102:3-4", (140.0, 130.0), (200.0, 120.0)),
+                rail_pieces("103:3-15", (140.0, 130.0), (140.0, 60.0)),
+            ]
+        };
+        // the ground rises to the north, so that a tie between the track and the road beside it has something to hold
+        let mut base = flat_ground(100.0);
+        let size = base.size;
+        let cell = f64::from(base.cell_m);
+        let width = usize::try_from(size).unwrap_or(0);
+        for row in 0..width {
+            let y = f64::from(u32::try_from(row).unwrap_or(0)) * cell;
+            for col in 0..width {
+                let at = row * width + col;
+                if let Some(h) = base.h.get_mut(at) {
+                    *h = narrow(100.0 + 0.3 * (y - 160.0));
+                }
+            }
+        }
+        (
+            graph,
+            rails,
+            naves_core::catalog::testing::synthetic_catalog(),
+            base,
+            chains,
+        )
+    }
+
+    /// The rail strips of the chained fixture solved with `banks` and the rail pieces the fixture has.
+    fn chained_solve(
+        fixture: &(
+            RoadGraph,
+            naves_core::roadnet::Rails,
+            PieceCatalog,
+            Heightmap,
+            Vec<Vec<naves_core::roadplace::PlacedRoad>>,
+        ),
+        banks: &[naves_core::corridor::BankTie],
+    ) -> (Placed, Vec<RoadStrip>) {
+        let (graph, rails, catalog, base, chains) = fixture;
+        place_once_rails_shared(
+            graph,
+            catalog,
+            base,
+            &[],
+            &[],
+            &[],
+            &[],
+            Some(RailInput {
+                rails,
+                chains,
+                max_grade: 0.05,
+                branch_ties: &[],
+                nodes: &[],
+            }),
+            banks,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn a_chained_road_bridge_over_a_track_reaches_its_clearance() {
+        // the topology of the T1 sites (plan Task 16, fix round 2, review N1): approach, bridge, approach — and a side arm
+        // at the bridge's far end node. Without the rule nothing falls, the tie pulls the deck to the track's height and the
+        // clearance is not reached; with it the deck stands where its crossing asks
+        let fixture = chain_fixture(true);
+        let (graph, rails, catalog, _, _) = &fixture;
+        let tracks = |_: &naves_core::roadnet::Stretch| 1_u8;
+        let with = banks_of(graph, rails, &[], catalog, &tracks);
+        let without = naves_core::corridor::bank_ties(&crate::corridor_stage::members(
+            graph,
+            rails,
+            &[],
+            catalog,
+            &tracks,
+            false,
+        ));
+        assert!(with.len() < without.len(), "the bridge took no tie away");
+        // the ties of each road stretch to the track: those in the 25 m that lead up to the bridge fall, because the
+        // bridge `1:2-3` is the pair's grade separation and the arms `0:1-2` and `2:3-4` carry it on; those further along
+        // the approaches stay, and so does every tie of the side arm at the bridge's far end node
+        let hold_m = naves_core::reroute::PLAN_BRIDGE_HOLD_M;
+        for (approach, node) in [("0:1-2", (60.0, 176.0)), ("2:3-4", (140.0, 144.0))] {
+            assert!(
+                ties_near(&without, approach, node, hold_m) > 0,
+                "the last {hold_m} m of {approach} run beside the track: {without:?}"
+            );
+            assert_eq!(
+                ties_near(&with, approach, node, hold_m),
+                0,
+                "a tie of the bridge's approach {approach} inside its hold stayed: {with:?}"
+            );
+        }
+        // the side arm at the bridge's far end node is no continuation and keeps every tie it has
+        assert_eq!(
+            ties_of(&with, "3:3-5"),
+            ties_of(&without, "3:3-5"),
+            "the side arm lost a tie: {with:?} and {without:?}"
+        );
+        let (kept, rail_kept) = chained_solve(&fixture, &with);
+        let (_, rail_loose) = chained_solve(&fixture, &without);
+        let crossing = (100.0, 160.0);
+        let deck = height_at(&kept.profiles.strips, crossing, true);
+        let under = height_at(&rail_kept, crossing, false);
+        assert!(
+            deck - under >= naves_core::profile::BRIDGE_CLEARANCE_M,
+            "the deck is {:.2} m above the track, less than the {:.1} m a bridge over it keeps",
+            deck - under,
+            naves_core::profile::BRIDGE_CLEARANCE_M
+        );
+        same_rail_heights(&rail_kept, &rail_loose);
+    }
+
+    #[test]
+    fn a_chained_rail_bridge_over_a_road_reaches_its_clearance() {
+        // the mirror case: the track is the chained one and crosses the road on the middle stretch, so the ties fall on the
+        // arms that carry the bridge on and the road below it keeps its own profile
+        let fixture = chain_fixture(false);
+        let (graph, rails, catalog, _, _) = &fixture;
+        let tracks = |_: &naves_core::roadnet::Stretch| 1_u8;
+        let with = banks_of(graph, rails, &[], catalog, &tracks);
+        let without = naves_core::corridor::bank_ties(&crate::corridor_stage::members(
+            graph,
+            rails,
+            &[],
+            catalog,
+            &tracks,
+            false,
+        ));
+        assert!(with.len() < without.len(), "the bridge took no tie away");
+        // the mirror: the ties of the track's approach in the 25 m that lead up to its bridge fall, and the road under
+        // the bridge keeps its own profile; the side arm at the bridge's far end node keeps its ties
+        let hold_m = naves_core::reroute::PLAN_BRIDGE_HOLD_M;
+        assert!(
+            ties_near(&without, "100:1-2", (60.0, 158.0), hold_m) > 0,
+            "the track's approach runs beside the road: {without:?}"
+        );
+        assert_eq!(
+            ties_near(&with, "100:1-2", (60.0, 158.0), hold_m),
+            0,
+            "a tie of the track's approach inside its hold stayed: {with:?}"
+        );
+        assert_eq!(
+            ties_of(&with, "103:3-15"),
+            ties_of(&without, "103:3-15"),
+            "the side arm lost a tie: {with:?} and {without:?}"
+        );
+        let (kept, rail_kept) = chained_solve(&fixture, &with);
+        let (_, rail_loose) = chained_solve(&fixture, &without);
+        let crossing = (100.0, 145.0);
+        let over = height_at(&rail_kept, crossing, false);
+        let road = height_at(&kept.profiles.strips, crossing, true);
+        let needed =
+            naves_core::rail::RAIL_CLEARANCE_M - naves_core::rail::RAIL_HEAD_ABOVE_PROFILE_M;
+        assert!(
+            over - road >= needed - naves_core::profile::CLEARANCE_TOLERANCE_M,
+            "the track's profile is {:.2} m above the road, less than the {needed:.2} m it keeps there",
+            over - road
+        );
+        same_rail_heights(&rail_kept, &rail_loose);
+    }
+
+    /// How many of `ties` hold the member `id`: its id is the tie's `a` where it is the rail of the pair, its `b` else.
+    fn ties_of(ties: &[naves_core::corridor::BankTie], id: &str) -> usize {
+        ties.iter()
+            .filter(|tie| {
+                tie.a == id || matches!(&tie.b, naves_core::corridor::TieEnd::Member(b) if b == id)
+            })
+            .count()
+    }
+
+    /// How many of `ties` hold the member `id` at an end within `reach` metres of `at`: the ties of the part of a line
+    /// that leads up to a bridge, which is the part a bridge's approach holds.
+    fn ties_near(
+        ties: &[naves_core::corridor::BankTie],
+        id: &str,
+        at: (f64, f64),
+        reach: f64,
+    ) -> usize {
+        ties.iter()
+            .filter_map(|tie| {
+                if tie.a == id {
+                    Some(tie.at_a)
+                } else if matches!(&tie.b, naves_core::corridor::TieEnd::Member(b) if b == id) {
+                    Some(tie.at_b)
+                } else {
+                    None
+                }
+            })
+            .filter(|end| (end.0 - at.0).hypot(end.1 - at.1) < reach)
+            .count()
+    }
+
+    /// Every joint of every rail strip of `kept` has the same height as the one of `loose`, to a micrometre.
+    fn same_rail_heights(kept: &[RoadStrip], loose: &[RoadStrip]) {
+        assert_eq!(kept.len(), loose.len(), "the same track pieces");
+        for (a, b) in kept.iter().zip(loose) {
+            assert_eq!(a.joints.len(), b.joints.len());
+            for (left, right) in a.joints.iter().zip(&b.joints) {
+                assert!(
+                    (left.2 - right.2).abs() < 1e-6,
+                    "the track's height at ({:.1}, {:.1}) is {:.6} m with the exclusion and {:.6} m without it",
+                    left.0,
+                    left.1,
+                    left.2,
+                    right.2
+                );
+            }
         }
     }
 

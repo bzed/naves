@@ -617,6 +617,12 @@ const MOVE_M: f64 = 0.01;
 /// apart stay apart, so a defect is not hidden behind the exception of the other run.
 pub const EXCEPTION_MATCH_M: f64 = 10.0;
 
+/// How long a rest of a clearance run may be and still belong to the exception part it touches, in metres
+/// ([`crate::generate::cut_clearance_run`]): the corridor step measures its own run on its samples and the track's
+/// clearance on the planned line, so the two ends of one cause do not fall on the same metre. A rest longer than this, or
+/// one with no part beside it, is a run no cause holds. It is a length, not a place: it is no [`EXCEPTION_MATCH_M`].
+pub const EXCEPTION_REST_JOIN_M: f64 = 10.0;
+
 /// The way a member id belongs to: a stretch id is `<way>:<node>-<node>`, so the part before the first colon is the
 /// OpenStreetMap way the stretch was cut from, and an id without one (a waterway's `<way>#<n>`, a platform's) is its own.
 ///

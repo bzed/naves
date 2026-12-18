@@ -301,13 +301,16 @@ All notable changes to this project are documented here. The format follows
 - **No bank tie where a bridge or a tunnel carries one member of a pair over or under the other** (the corridor step's
   height solve): a road bridge over a track and a track under a rail bridge used to be soft-tied to the other line's height,
   so the deck was held down to it and the clearance as well as the road's own finding were the tie's instead of the
-  crossing's. A tie is left out only where one member of the pair crosses the other **on that member's own bridge or in its
-  own tunnel** — the deck and the 25 m approaches of that bridge's way, as its own hold has them: the clearance rows of the
-  crossing decide the heights alone (`rail_clearance`, `road_rail_conflict`). A bridge of one of the lines over a stream,
-  a side arm at a bridge's end node and a **level** crossing keep their ties, because a road there has to come to the
-  track's height anyway (the 60 m window around a crossing that the first draft of this rule used is gone). The height
-  solve's ties were made from members that carried no hold at all, so the rule had nothing to see: they are given the
-  bridges and tunnels of the lines, each over its whole stretch and over the 25 m that lead up to it.
+  crossing's. A tie is left out only where the pair is **grade separated** there: the line OpenStreetMap draws as the
+  bridge or the tunnel, and, at each of its end nodes, the one arm that carries on straightest through it, as far as the
+  25 m that lead up to it reach — and that bridge crosses the tie's partner over or under it. The bridge, not the tie's
+  own stretch, is what has to cross the other line: a bridge is a way of its own between two ways that go on, so the tie
+  at a bridge's approach never crosses the other line itself. The clearance rows of the crossing then decide the heights
+  alone (`rail_clearance`, `road_rail_conflict`). A bridge of one of the lines over a stream, a side arm at a bridge's end
+  node, a hold that stops short of the crossing and a **level** crossing keep their ties, because a road there has to come
+  to the track's height anyway (the 60 m window around a crossing that the first draft of this rule used is gone). The
+  height solve's ties were made from members that carried no hold at all, so the rule had nothing to see: they are given
+  the bridges and tunnels of the lines, each over its whole stretch and over the 25 m that lead up to it.
 - No railway bed is shaped under a piece of track left out on a road, so the bed no longer cuts into the road there (also in the grid height solve, which lays no bed rows under them).
 - A buffer stop stands at the end of the last piece of track made where the pieces at the end of its line are left out on a road. A buffer stop that would stand on a road (a yard's end in a road's mouth) is pulled back along its track off the road, up to 40 m, and told (`rail_piece_on_road`); further and it is left out.
 - No piece of track stands on a road's surface outside a level crossing: a piece whose centre line runs inside a road's surface over 4 m (or a quarter of a shorter piece; a road along or over the track where the line could not be moved away; never within 15 m of a level crossing of the line or of a rail bridge's end, nor where the solved track stands more than 1 m above or below the road) is left out and told (`rail_piece_on_road`); only a run of at most 3 such pieces or one at a dead end of the line is left out, a longer run is kept and told with its metres.

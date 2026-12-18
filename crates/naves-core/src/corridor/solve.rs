@@ -453,8 +453,9 @@ impl Walked {
 
 /// How far outside a [`super::Hold`]'s range a sample may lie and still be covered by it, in metres: the place along a line
 /// is a running sum over its densified steps, and that sum can be a hair more than the length the line was measured to be,
-/// so a hold that ends at the line's end (`to_m == length`) would otherwise miss the last sample and let it move.
-const HOLD_EPS_M: f64 = 1e-6;
+/// so a hold that ends at the line's end (`to_m == length`) would otherwise miss the last sample and let it move. The bank
+/// ties compare against the same holds, so they take the same slack ([`super::bank`]).
+pub(super) const HOLD_EPS_M: f64 = 1e-6;
 
 /// Whether a [`super::Hold`] of `member` covers the length `along` metres from its start, [`HOLD_EPS_M`] either side of its
 /// range.

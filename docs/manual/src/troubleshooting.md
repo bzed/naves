@@ -272,10 +272,13 @@ the height solve's: a road beside a railway may differ in height from the track 
 edges takes (the rail's cut and fill slopes). The track's height is never changed for the road, so a road that cannot be
 raised or lowered to the track's height within its own grade limits (or because a junction holds it) is reported there,
 with the road's stretch id, the place on the track and how far over the two stand. No such tie is made where one of the two
-carries the other over or under it on its own bridge or in its own tunnel — the deck and the approaches of that bridge's
-way: there the clearance of the crossing sets the heights, and a deck is not pulled down to the line it passes over. A
-bridge of one of the lines over a stream, a side arm at a bridge's end node and a level crossing keep their ties, because
-a road has to come to the track's height there anyway. An active railway wins the ground over the road (it keeps its grade
+is carried over or under the other: that is the line OpenStreetMap draws as the bridge or the tunnel — its deck — and, at
+each of its end nodes, the one arm that carries on straightest through it, as far as the 25 m that lead up to it reach. The
+bridge, not the tie's own stretch, is what has to cross the other line, because OpenStreetMap draws a bridge as a way of
+its own between two ways that go on: there the clearance of the crossing sets the heights, and a deck is not pulled down to
+the line it passes over. A bridge of one of the lines over a stream, a side arm at a bridge's end node, a hold that stops
+short of the crossing and a level crossing keep their ties, because a road has to come to the track's height there anyway.
+An active railway wins the ground over the road (it keeps its grade
 limits), so the road gives way; the bed of an abandoned line (a trackbed) ranks below every road and gives way itself. The message names the road stretch and the rail stretch. The road's own finding is
 reported as well. Move the road or the railway in the data, or give the road a bridge. The same finding is made where
 a tight railway curve, widened outward, cuts across a road that runs beside the railway although no other candidate line
