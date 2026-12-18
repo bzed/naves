@@ -2741,19 +2741,40 @@ fn lost_point_findings(lost: &[naves_core::railgraph::LostPoint]) -> Vec<Violati
 /// site needs a hold, a limit or a detection that Task 16 of the plan adds.
 /// The findings of what no real bridge can be (Task 16 B3c): a deck whose end stands higher above the original ground
 /// `base` than the bridge can (`bridge_deck_far_from_ground`, see [`naves_core::bridgeground::decks_far_from_ground`]) and a
-/// clearance far over what it should be (`bridge_clearance_implausible`). They only report: the build is not changed.
-fn plausibility_findings(roads: &Roads, base: &Heightmap) -> Vec<Violation> {
+/// clearance far over what it should be (`bridge_clearance_implausible`). `rails` are the railways a road bridge may pass
+/// over. They only report: the build is not changed.
+fn plausibility_findings(
+    roads: &Roads,
+    rails: &naves_core::roadnet::Rails,
+    base: &Heightmap,
+) -> Vec<Violation> {
     let mut out = roads.catalog.as_ref().map_or_else(Vec::new, |catalog| {
         let spans = bridge_spans(&roads.net, &roads.profiles.strips, catalog, &roads.graph);
+        let over = naves_core::roadnet::over_crossings(&roads.graph);
+        // a panel grid's clearance over the roads and railways under it, `None` for a bridge that is no panel grid
         let panel = |id: &str| {
             let way = id.split('/').next().unwrap_or(id);
-            roads.graph.stretches.iter().any(|s| {
+            let (index, bridge) = roads.graph.stretches.iter().enumerate().find(|(_, s)| {
                 (s.id == id || s.id == way)
                     && matches!(
                         s.bridge_kind,
                         Some(naves_core::bridgekind::BridgeKind::Panels { .. })
                     )
-            })
+            })?;
+            let roads_under = over
+                .iter()
+                .filter(|c| c.upper == index)
+                .filter_map(|c| roads.graph.stretches.get(c.lower))
+                .map(|lower| naves_core::profile::clearance_wanted(bridge, lower));
+            let rails_under = rails
+                .stretches
+                .iter()
+                .filter(|rail| !rail.bridge && !rail.tunnel)
+                .filter(|rail| {
+                    !naves_core::roadnet::lines_cross_at(&bridge.points, &rail.points).is_empty()
+                })
+                .map(|rail| naves_core::profile::clearance_wanted(bridge, rail));
+            Some(roads_under.chain(rails_under).fold(0.0, f64::max))
         };
         naves_core::validate::deck_far_violations(&naves_core::bridgeground::decks_far_from_ground(
             &spans, base, &panel,
@@ -7689,7 +7710,7 @@ pub(crate) fn generate_in_pool(
             sort_violations(&mut violations);
         }
         // what no real bridge can be: a deck end far above its ground, a road far below a deck (both only reported)
-        let mut implausible = plausibility_findings(&roads, &base);
+        let mut implausible = plausibility_findings(&roads, &rail_track.rails, &base);
         if !implausible.is_empty() {
             violations.append(&mut implausible);
             sort_violations(&mut violations);

@@ -356,7 +356,7 @@ pub struct DeckAboveGround {
     /// How far the deck's surface is above the original ground there, in metres.
     pub above_m: f64,
     /// How far it may be: the earthwork allowance of the road there, or for a panel grid what hangs below the panel
-    /// plus [`FILL_MAX_M`].
+    /// plus [`FILL_MAX_M`] and the clearance over a road or line under it.
     pub limit_m: f64,
 }
 
@@ -364,14 +364,15 @@ pub struct DeckAboveGround {
 /// one for each bridge at the end that is furthest over its limit, in the order of the ids. An end of a deck is a port
 /// of one of its parts that no other part of the same bridge shares. Its limit is the road's earthwork allowance
 /// ([`earthwork_allowance_m`] of the ground's side slope across the deck there, the limit of `road_far_from_ground`): the
-/// end of a deck is where the road goes on, on the same embankment. For a panel grid (`panel` says which bridges are
-/// one) it is what hangs below the panel plus [`FILL_MAX_M`]: a grid has no posts and rests on its ends. A deck below
-/// the ground is not judged here (that is `bridge_buried`).
+/// end of a deck is where the road goes on, on the same embankment. For a panel grid it is what hangs below the panel
+/// plus [`FILL_MAX_M`] (a grid has no posts and rests on its ends), plus the clearance it keeps over a road or line under
+/// it: `panel` gives `None` for a bridge that is no panel grid and, for one that is, the clearance wanted under it (0 with
+/// nothing under it). A deck below the ground is not judged here (that is `bridge_buried`).
 #[must_use]
 pub fn decks_far_from_ground(
     spans: &[BridgeSpan],
     base: &Heightmap,
-    panel: &dyn Fn(&str) -> bool,
+    panel: &dyn Fn(&str) -> Option<f64>,
 ) -> Vec<DeckAboveGround> {
     let mut by_bridge: BTreeMap<&str, Vec<&BridgeSpan>> = BTreeMap::new();
     for span in spans {
@@ -397,8 +398,8 @@ pub fn decks_far_from_ground(
             }
             let ground = f64::from(base.sample(port.0, port.1).height);
             let above = port.2 - ground;
-            let limit = if is_panel {
-                span.shape.reach_down + FILL_MAX_M
+            let limit = if let Some(under) = is_panel {
+                under + span.shape.reach_down + FILL_MAX_M
             } else {
                 let slope = span.axes().map_or(f64::NAN, |(along, _)| {
                     crate::sideslope::slope_across(

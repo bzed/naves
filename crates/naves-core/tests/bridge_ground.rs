@@ -1321,7 +1321,7 @@ fn a_normal_bridge_is_not_far_from_the_ground() {
             ..level((100.0, 100.0, 100.5), (150.0, 100.0, 100.5), 2.0, 5.0)
         },
     ];
-    let found = decks_far_from_ground(&spans, &base, &|id| id == "panels");
+    let found = decks_far_from_ground(&spans, &base, &|id| (id == "panels").then_some(0.0));
     assert_eq!(found, Vec::new());
     assert_eq!(deck_far_violations(&found), Vec::new());
 }
@@ -1338,7 +1338,7 @@ fn a_deck_end_far_above_the_ground_is_reported() {
             ..level((20.0, 100.0, 101.0), (60.0, 100.0, 145.0), 2.0, 5.0)
         },
     ];
-    let found = decks_far_from_ground(&spans, &base, &|id| id == "panels");
+    let found = decks_far_from_ground(&spans, &base, &|id| (id == "panels").then_some(0.0));
     let summary: Vec<(String, (f64, f64), f64, f64)> = found
         .iter()
         .map(|d| (d.stretch.clone(), d.at, d.above_m, d.limit_m))
@@ -1386,4 +1386,23 @@ fn a_clearance_no_deck_can_have_is_reported() {
         "{}",
         found[0].message
     );
+}
+
+#[test]
+fn a_panel_grid_over_a_road_may_stand_its_clearance_higher() {
+    // flat ground at 100 m and a panel grid whose end is 5.7 m up (Berchtesgaden 2048, bridge 39605281): over a road it keeps
+    // 4.5 m of clearance, so it may stand 4.5 + 0.6 + FILL_MAX_M; over nothing the same end is reported
+    let base = flat(100.0);
+    let spans = vec![panel_step(
+        "panels",
+        (20.0, 20.0, 100.5),
+        (32.0, 20.0, 105.7),
+    )];
+    let over_road = decks_far_from_ground(&spans, &base, &|_| Some(4.5));
+    assert_eq!(over_road, Vec::new());
+    let over_nothing = decks_far_from_ground(&spans, &base, &|_| Some(0.0));
+    let limits: Vec<f64> = over_nothing.iter().map(|d| d.limit_m).collect();
+    assert_eq!(limits, vec![0.6 + FILL_MAX_M]);
+    // a model is judged by the road's earthwork allowance whatever passes under it
+    assert_eq!(decks_far_from_ground(&spans, &base, &|_| None), Vec::new());
 }

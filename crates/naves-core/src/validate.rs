@@ -251,8 +251,8 @@ pub enum Rule {
     CorridorException,
     /// An end of a bridge's deck stands higher above the original ground than the bridge can stand there (warning): more
     /// than the road's earthwork allowance, or for a panel grid more than what hangs below it plus
-    /// [`crate::bridgekind::FILL_MAX_M`] (see [`crate::bridgeground::decks_far_from_ground`]). The bridge, the place, the
-    /// height and the limit.
+    /// [`crate::bridgekind::FILL_MAX_M`] and the clearance over a road or line under it (see
+    /// [`crate::bridgeground::decks_far_from_ground`]). The bridge, the place, the height and the limit.
     BridgeDeckFarFromGround,
     /// A bridge clears the road or line below it by more than it should plus the smallest earthwork allowance
     /// ([`crate::profile::Clearance::plausible_max_m`], warning): no road lies that far under a real deck. The place, the

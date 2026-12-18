@@ -502,8 +502,9 @@ Use a bridge that does not stand on the ground (a panel grid).
 **`bridge_deck_far_from_ground` (warning): "The deck of bridge ... ends 45.0 m above the ground; 30.0 m is the most it can stand there"**
 An end of a bridge's deck, where the road goes on, stands higher above the original ground than the bridge can stand
 there. For a bridge model the limit is the earthwork allowance of the road at that place (as for `road_far_from_ground`:
-30 m on gentle ground, up to 100 m on a steep side slope). For a panel grid it is what hangs below the panel plus 3 m:
-a grid has no posts and rests on its ends. The joint of two parts of one bridge is no end, so a high viaduct whose ends
+30 m on gentle ground, up to 100 m on a steep side slope). For a panel grid it is what hangs below the panel plus 3 m
+(a grid has no posts and rests on its ends), plus the clearance it keeps over a road or railway under it (4.5 m over a
+road, 5.5 m for a road bridge over a railway). The joint of two parts of one bridge is no end, so a high viaduct whose ends
 sit on the ground is not reported, and a deck below the ground is `bridge_buried`. The message gives the bridge, how high
 its end is and the limit; the position is that end, the one furthest over its limit. It usually means that the height
 of the deck comes from something that is not there (a deck joined from bridges that do not meet, a junction held far
