@@ -22,7 +22,7 @@ pub mod osm_ground;
 pub use self::osm_ground::{GROUND_TAGS, osm_ground_class, osm_ground_polygons};
 
 /// Slope in degrees above which ground counts as rock.
-const ROCK_SLOPE_DEG: f32 = 35.0;
+pub(crate) const ROCK_SLOPE_DEG: f32 = 35.0;
 
 /// Largest side of a [`SurfaceGrid`] in cells.
 const MAX_GRID_SIZE: u32 = 8192;

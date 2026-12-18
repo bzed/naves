@@ -14,6 +14,7 @@ use std::collections::BTreeMap;
 use naves_core::catalog::Family;
 use naves_core::features::{Feature, FeatureKind, Oneway, Source};
 use naves_core::fill::Form;
+use naves_core::heightmap::Heightmap;
 use naves_core::heightmap::MapGeo;
 use naves_core::lot::{LotArea, LotKind, Placement};
 use naves_core::osm::{LandPolygon, OsmLand};
@@ -22,9 +23,11 @@ use naves_core::roadfit::Pose;
 use naves_core::roadnet::build_graph;
 use naves_core::roadplace::{PlacedKind, PlacedNetwork, PlacedRoad, Slot};
 use naves_core::surface::SurfaceClass;
+use naves_core::surface::SurfaceGrid;
 use naves_core::surround::{
-    BuiltLine, ExclusionMask, KeepKind, LineKind, Outline, Surroundings, area_surroundings,
-    keep_free_m, osm_surroundings, road_surroundings,
+    BuiltLine, Earthwork, ExclusionMask, FOLLOW_REAL_M, Followed, GROUND_FROM_M, KeepKind,
+    KeptShape, LineKind, Outline, Surroundings, YOUNG_ONLY_FROM_M, area_surroundings,
+    earthwork_ground, follow_line, follow_point, keep_free_m, osm_surroundings, road_surroundings,
 };
 use naves_formats::osm::{Node, OsmData, Way};
 
@@ -714,4 +717,276 @@ fn a_junction_between_two_ways_of_a_through_road_is_split_between_them() {
         line("osm/way/3/0").built,
         vec![vec![(50.0, 0.0), (50.0, 50.0)]]
     );
+}
+
+// ---- roadside features follow the line (design 9.2 rule 3) ----
+
+fn strip_shape(line: &[(f64, f64)], half_m: f64) -> KeptShape {
+    KeptShape {
+        kind: KeepKind::Road,
+        outline: Outline::Strip {
+            line: line.to_vec(),
+            half_m,
+        },
+        trees_m: keep_free_m(KeepKind::Road, Form::Tree),
+        bushes_m: keep_free_m(KeepKind::Road, Form::Bush),
+    }
+}
+
+/// A road OSM draws at y = 100 and the build put at `built_y` (`None`: nothing built).
+fn road_world(built_y: Option<f64>) -> (Surroundings, ExclusionMask) {
+    let built: Vec<Vec<(f64, f64)>> = built_y
+        .map(|y| vec![vec![(0.0, y), (200.0, y)]])
+        .unwrap_or_default();
+    let mut s = Surroundings::default();
+    s.lines.push(BuiltLine {
+        id: "w1".to_string(),
+        kind: LineKind::Road,
+        original: vec![(0.0, 100.0), (200.0, 100.0)],
+        built: built.clone(),
+        half_width_m: 3.5,
+    });
+    for run in &built {
+        s.kept.push(strip_shape(run, 3.5));
+    }
+    let mask = ExclusionMask::new(&s, 400.0);
+    (s, mask)
+}
+
+fn hedge(y: f64) -> Vec<(f64, f64)> {
+    (0..=40).map(|i| (f64::from(i) * 5.0, y)).collect()
+}
+
+#[test]
+fn a_hedge_beside_a_moved_road_follows_it_on_its_side() {
+    let (s, mask) = road_world(Some(120.0));
+    for (y, sign) in [(102.0, 1.0), (98.0, -1.0)] {
+        let followed = follow_line(&hedge(y), Form::Bush, &s, &mask, 1.0);
+        assert_eq!(followed.runs.len(), 1, "the run is unbroken");
+        assert!(followed.dropped_m.abs() < 1e-9);
+        assert!(followed.moved_m > 100.0);
+        for p in &followed.runs[0] {
+            let off = (p.1 - 120.0) * sign;
+            assert!(off >= 3.5 + 1.5 - 1e-9, "{p:?} is {off} m from the centre");
+        }
+    }
+}
+
+#[test]
+fn a_tree_too_close_to_a_real_width_road_is_pushed_to_its_edge() {
+    let mut s = Surroundings::default();
+    s.lines.push(BuiltLine {
+        id: "w1".to_string(),
+        kind: LineKind::Road,
+        original: vec![(0.0, 100.0), (200.0, 100.0)],
+        built: vec![vec![(0.0, 100.0), (200.0, 100.0)]],
+        half_width_m: 3.5,
+    });
+    s.kept
+        .push(strip_shape(&[(0.0, 100.0), (200.0, 100.0)], 3.5));
+    let mask = ExclusionMask::new(&s, 400.0);
+    // half width 3.5 + keep 3 + gap 0.5
+    match follow_point((50.0, 101.0), Form::Tree, &s, &mask, 1.0) {
+        Followed::Moved(p) => {
+            assert!(
+                (p.0 - 50.0).abs() < 1e-9 && (p.1 - 107.0).abs() < 1e-9,
+                "{p:?}"
+            );
+        }
+        other => panic!("{other:?}"),
+    }
+    // a tree that is far enough stays
+    assert_eq!(
+        follow_point((50.0, 110.0), Form::Tree, &s, &mask, 1.0),
+        Followed::Stays
+    );
+}
+
+#[test]
+fn a_feature_far_from_any_line_stays() {
+    let (s, mask) = road_world(Some(120.0));
+    let at = (50.0, 100.0 + FOLLOW_REAL_M + 1.0);
+    assert_eq!(
+        follow_point(at, Form::Tree, &s, &mask, 1.0),
+        Followed::Stays
+    );
+    // the follow distance is real metres times the horizontal scale
+    assert!(matches!(
+        follow_point(at, Form::Tree, &s, &mask, 1.1),
+        Followed::Moved(_)
+    ));
+    let far = follow_line(&hedge(160.0), Form::Bush, &s, &mask, 1.0);
+    assert_eq!(far.runs.len(), 1);
+    assert!(far.runs[0].iter().all(|p| (p.1 - 160.0).abs() < 1e-9));
+    assert!(far.moved_m.abs() < 1e-9);
+}
+
+#[test]
+fn a_feature_beside_a_dropped_road_stays() {
+    let (s, mask) = road_world(None);
+    assert_eq!(
+        follow_point((50.0, 102.0), Form::Tree, &s, &mask, 1.0),
+        Followed::Stays
+    );
+    let line = follow_line(&hedge(102.0), Form::Bush, &s, &mask, 1.0);
+    assert_eq!(line.runs.len(), 1);
+    assert!(line.runs[0].iter().all(|p| (p.1 - 102.0).abs() < 1e-9));
+    // a road that was built more than the search distance away is a road that left
+    let (s, mask) = road_world(Some(100.0 + 40.0));
+    assert_eq!(
+        follow_point((50.0, 102.0), Form::Tree, &s, &mask, 1.0),
+        Followed::Stays
+    );
+}
+
+#[test]
+fn a_hedge_that_ends_at_a_road_is_not_bent_along_it() {
+    let (s, mask) = road_world(Some(100.0));
+    let across: Vec<(f64, f64)> = vec![(100.0, 140.0), (100.0, 101.0)];
+    let followed = follow_line(&across, Form::Bush, &s, &mask, 1.0);
+    assert!(followed.moved_m.abs() < 1e-9);
+    assert_eq!(followed.runs.len(), 1);
+    for p in &followed.runs[0] {
+        assert!((p.0 - 100.0).abs() < 1e-9, "{p:?} was bent");
+        assert!(p.1 >= 100.0 + 3.5 + 1.0 - 1e-9, "{p:?} is on the road");
+    }
+    assert!(followed.dropped_m > 0.0, "the part on the road is cut");
+}
+
+#[test]
+fn a_follower_with_no_free_place_is_dropped_and_counted() {
+    let (mut s, _) = road_world(Some(100.0));
+    s.kept.push(KeptShape {
+        kind: KeepKind::Building,
+        outline: Outline::Ring {
+            outer: square(40.0, 104.0, 30.0),
+            holes: Vec::new(),
+        },
+        trees_m: 3.0,
+        bushes_m: 1.0,
+    });
+    let mask = ExclusionMask::new(&s, 400.0);
+    assert_eq!(
+        follow_point((50.0, 101.0), Form::Tree, &s, &mask, 1.0),
+        Followed::Dropped
+    );
+    let line = follow_line(&[(45.0, 101.0), (55.0, 101.0)], Form::Tree, &s, &mask, 1.0);
+    assert_eq!(line.runs.len(), 0);
+    assert!(line.dropped_m >= 9.0, "{}", line.dropped_m);
+}
+
+// ---- earthwork ----
+
+fn flat(size: u32, cell: f32, f: impl Fn(u32, u32) -> f32) -> Heightmap {
+    let mut h = Vec::new();
+    for row in 0..size {
+        for col in 0..size {
+            h.push(f(col, row));
+        }
+    }
+    Heightmap {
+        size,
+        cell_m: cell,
+        h,
+    }
+}
+
+#[test]
+fn earthwork_is_the_height_difference() {
+    let base = flat(5, 10.0, |_, _| 10.0);
+    let shaped = flat(5, 10.0, |c, r| match (c, r) {
+        (1, 1) => 13.0,
+        (3, 3) => f32::NAN,
+        (4, 0) => 7.0,
+        _ => 10.0,
+    });
+    let earth = Earthwork::new(&base, &shaped);
+    assert!((earth.moved_m((10.0, 10.0)) - 3.0).abs() < 1e-6);
+    assert!(
+        (earth.moved_m((12.0, 14.0)) - 3.0).abs() < 1e-6,
+        "the cell it lies in"
+    );
+    assert!(
+        (earth.moved_m((40.0, 0.0)) - 3.0).abs() < 1e-6,
+        "lowered counts too"
+    );
+    assert!(earth.moved_m((30.0, 30.0)).abs() < 1e-9, "NaN is no move");
+    assert!(earth.moved_m((f64::NAN, 3.0)).abs() < 1e-9);
+    assert!(earth.moved_m((-50.0, 1e9)).is_finite());
+    const { assert!(YOUNG_ONLY_FROM_M > GROUND_FROM_M) };
+}
+
+/// 9 vertices of 10 m (a map of 90 m, 36 surface cells of 2.5 m): the columns 0 and 1 are cut by 20 m, the
+/// columns 5 to 8 are filled by 1 m.
+fn cut_and_fill() -> (Heightmap, Heightmap) {
+    let base = flat(9, 10.0, |_, _| 50.0);
+    let shaped = flat(9, 10.0, |c, _| match c {
+        0 | 1 => 30.0,
+        5..=8 => 51.0,
+        _ => 50.0,
+    });
+    (base, shaped)
+}
+
+fn grid_of(class: SurfaceClass) -> SurfaceGrid {
+    SurfaceGrid::from_fn(36, 2.5, |_, _| class)
+}
+
+#[test]
+fn a_steep_cut_in_a_meadow_is_rock_and_a_flat_fill_is_grass() {
+    let (base, shaped) = cut_and_fill();
+    let earth = Earthwork::new(&base, &shaped);
+    let mut grid = grid_of(SurfaceClass::Meadow);
+    let edited = grid.cell_index(30, 18).unwrap();
+    grid.mark_edited(edited);
+    let changed = earthwork_ground(&mut grid, &earth, &shaped);
+    assert_eq!(grid.at(15.0, 45.0), SurfaceClass::Rock, "the cut face");
+    assert_eq!(
+        grid.at(5.0, 45.0),
+        SurfaceClass::Grass,
+        "the flat floor of the cut"
+    );
+    assert_eq!(grid.at(66.0, 45.0), SurfaceClass::Grass, "the fill");
+    assert_eq!(
+        grid.at(30.0, 45.0),
+        SurfaceClass::Meadow,
+        "untouched ground"
+    );
+    assert_eq!(
+        grid.class_of(edited),
+        Some(SurfaceClass::Meadow),
+        "an edited cell"
+    );
+    let meadow = (0..36 * 36)
+        .filter(|i| grid.class_of(*i) == Some(SurfaceClass::Meadow))
+        .count();
+    assert_eq!(changed, 36 * 36 - meadow);
+    // a second run changes nothing
+    assert_eq!(earthwork_ground(&mut grid, &earth, &shaped), 0);
+    for class in [
+        SurfaceClass::Farmland,
+        SurfaceClass::Orchard,
+        SurfaceClass::Settlement,
+    ] {
+        let mut g = grid_of(class);
+        earthwork_ground(&mut g, &earth, &shaped);
+        assert_eq!(g.at(5.0, 45.0), SurfaceClass::Grass);
+    }
+}
+
+#[test]
+fn forest_floor_on_earthwork_stays() {
+    let (base, shaped) = cut_and_fill();
+    let earth = Earthwork::new(&base, &shaped);
+    for class in [
+        SurfaceClass::ForestConifer,
+        SurfaceClass::ForestDeciduous,
+        SurfaceClass::Tarmac,
+        SurfaceClass::WaterBed,
+        SurfaceClass::Snow,
+    ] {
+        let mut grid = grid_of(class);
+        assert_eq!(earthwork_ground(&mut grid, &earth, &shaped), 0);
+        assert_eq!(grid, grid_of(class));
+    }
 }
