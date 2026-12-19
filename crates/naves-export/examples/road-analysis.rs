@@ -383,7 +383,7 @@ fn road_analysis_rest(dir: &Path, project: &Project, tools: &Tools, solve: Solve
         lots_time,
         bridges,
         corridor,
-        rail_fit: _,
+        rail_fit,
     } = fitted_graph_switched(
         read.features(),
         &catalog,
@@ -400,15 +400,20 @@ fn road_analysis_rest(dir: &Path, project: &Project, tools: &Tools, solve: Solve
         // the railways of the build's features, for the crossings the corridor block counts
         let rails =
             naves_core::roadnet::split_rails(&naves_core::roadnet::build_graph(read.features())).1;
-        {
-            corridor_runs(
-                corridor.as_ref(),
-                &widened,
-                &rails,
-                read.bridge_water(),
-                &catalog,
-            );
-        }
+        // the same railways as the build placed them (the lines the fit chose), for the crossings of the moved roads with them
+        let placed = rail_fit.as_ref().map(|fit| {
+            let mut placed = rails.clone();
+            placed.stretches.clone_from(&fit.stretches);
+            placed
+        });
+        corridor_runs(
+            corridor.as_ref(),
+            &widened,
+            &rails,
+            placed.as_ref(),
+            read.bridge_water(),
+            &catalog,
+        );
     }
     if lots_on {
         // the lot stage's own work (the assessment, the groups and the surface decision), not the clean-up, the
@@ -9725,6 +9730,7 @@ fn corridor_runs(
     report: Option<&naves_export::corridor_stage::CorridorReport>,
     graph: &naves_core::roadnet::RoadGraph,
     rails: &naves_core::roadnet::Rails,
+    placed: Option<&naves_core::roadnet::Rails>,
     bridge_water: &[naves_core::features::WaterLine],
     catalog: &PieceCatalog,
 ) {
@@ -9733,27 +9739,40 @@ fn corridor_runs(
     corridor_report("CORRIDOR", report);
     // the lines of two kinds that cross, on the members the graph and the OpenStreetMap lines give
     let water = bridge_water.to_vec();
-    let members =
-        naves_export::corridor_stage::members(graph, rails, &water, catalog, &|_| 1, false);
-    let bucket = |a: Kind, b: Kind| -> Option<usize> {
-        match (a, b) {
-            (Kind::Road, Kind::Rail) | (Kind::Rail, Kind::Road) => Some(0),
-            (Kind::Road, Kind::Water) | (Kind::Water, Kind::Road) => Some(1),
-            (Kind::Rail, Kind::Water) | (Kind::Water, Kind::Rail) => Some(2),
-            _ => None,
+    let count = |rails: &naves_core::roadnet::Rails| -> [usize; 3] {
+        let members =
+            naves_export::corridor_stage::members(graph, rails, &water, catalog, &|_| 1, false);
+        let bucket = |a: Kind, b: Kind| -> Option<usize> {
+            match (a, b) {
+                (Kind::Road, Kind::Rail) | (Kind::Rail, Kind::Road) => Some(0),
+                (Kind::Road, Kind::Water) | (Kind::Water, Kind::Road) => Some(1),
+                (Kind::Rail, Kind::Water) | (Kind::Water, Kind::Rail) => Some(2),
+                _ => None,
+            }
+        };
+        let kind_at = |i: usize| -> Kind { members.get(i).map_or(Kind::Water, |m| m.kind) };
+        let mut counted = [0_usize; 3];
+        for ((a, b), n) in crossings(&members) {
+            if let Some(k) = bucket(kind_at(a), kind_at(b)) {
+                counted[k] += n;
+            }
         }
+        counted
     };
-    let kind_at = |i: usize| -> Kind { members.get(i).map_or(Kind::Water, |m| m.kind) };
-    let mut counted = [0_usize; 3];
-    for ((a, b), n) in crossings(&members) {
-        if let Some(k) = bucket(kind_at(a), kind_at(b)) {
-            counted[k] += n;
-        }
-    }
+    let counted = count(rails);
     println!(
         "CORRIDOR crossings road_rail {} road_water {} rail_water {}",
         counted[0], counted[1], counted[2]
     );
+    // the same against the railways as placed (the lines the fit chose), where the build has them: a road that the step moved off
+    // a widened curve can cross a drawn line that it does not cross as placed
+    if let Some(placed) = placed {
+        let counted = count(placed);
+        println!(
+            "CORRIDOR crossings_placed road_rail {} road_water {} rail_water {}",
+            counted[0], counted[1], counted[2]
+        );
+    }
     println!("TIMING corridor {:.1} s", t.elapsed().as_secs_f64());
 }
 
