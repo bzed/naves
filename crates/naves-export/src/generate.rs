@@ -11825,6 +11825,70 @@ mod tests {
     }
 
     #[test]
+    fn a_chosen_line_tighter_than_the_widening_floor_is_not_widened_again_after_a_cut() {
+        // a gentle bend a little tighter than the floor the widening keeps to: the first fit widens it, a placement after a
+        // cut that is given it as a chosen line lays it as it is (the map's 1343869452: widening it again moved the curve, the
+        // bridge after it and lost the next 1.1 km; task 16 B3d, T1)
+        let catalog = naves_core::catalog::testing::synthetic_catalog();
+        let (radius, turn) = (108.0_f64, 15.0_f64.to_radians());
+        let mut points = vec![(1000.0, 100.0), (1000.0, 250.0), (1000.0, 400.0)];
+        for i in 1..=10 {
+            let a = turn * f64::from(i) / 10.0;
+            points.push((1000.0 + radius - radius * a.cos(), 400.0 + radius * a.sin()));
+        }
+        let (x, y) = *points.last().unwrap();
+        points.push((x + 150.0 * turn.sin(), y + 150.0 * turn.cos()));
+        let way = Feature {
+            id: "osm/way/9/0".to_string(),
+            way_id: 9,
+            source: naves_core::features::Source::Osm,
+            kind: rail_kind(false),
+            nodes: (0..points.len())
+                .map(|i| 9000 + i64::try_from(i).unwrap())
+                .collect(),
+            points,
+        };
+        let features = vec![way];
+        let rails = split_rails(&build_graph(&features)).1;
+        let place = |from_drawn: bool| {
+            if from_drawn {
+                place_rails(
+                    &features,
+                    &BTreeSet::new(),
+                    &rails,
+                    &BTreeSet::new(),
+                    &catalog,
+                    2000.0,
+                    &[],
+                    &RailRoads::none(),
+                    None,
+                )
+            } else {
+                place_rails_again(
+                    &features,
+                    &BTreeSet::new(),
+                    &rails,
+                    &BTreeSet::new(),
+                    &catalog,
+                    2000.0,
+                    &[],
+                    &RailRoads::none(),
+                )
+            }
+        };
+        let widened = place(true);
+        assert_eq!(
+            widened.widened_curves, 1,
+            "the bend should be below the floor for this test"
+        );
+        assert_ne!(widened.rails.stretches[0].points, rails.stretches[0].points);
+        let again = place(false);
+        assert_eq!(again.sets.len(), 1, "{:?}", again.violations);
+        assert_eq!(again.widened_curves, 0);
+        assert_eq!(again.rails.stretches[0].points, rails.stretches[0].points);
+    }
+
+    #[test]
     fn a_chosen_line_that_no_longer_fits_falls_back_to_the_widenings_of_its_line_of_openstreetmap()
     {
         let catalog = naves_core::catalog::testing::synthetic_catalog();

@@ -4691,7 +4691,7 @@ fn an_arm_at_a_node_that_stays_keeps_the_heading_of_its_first_metres() {
         6.0,
         12.0,
     );
-    // a third road makes the node a junction; with two arms it is a way split, and no junction piece needs the straight
+    // a third road makes the node a junction
     let west = Member::road(
         "west",
         vec![(0.0, 8.0), (-150.0, 120.0)],
@@ -4700,14 +4700,6 @@ fn an_arm_at_a_node_that_stays_keeps_the_heading_of_its_first_metres() {
         12.0,
     );
     let track = Member::rail("track", across(-200.0, 300.0, 0.0), NONE, 5.0, 115.0);
-    let split = vec![track.clone(), bridge.clone(), arm.clone()];
-    let s = solve(&split, &[], None, Params::FIRST).unwrap();
-    let bent = s.lines.get(2).expect("the arm's line");
-    assert!(
-        bent.iter()
-            .any(|p| p.0 < naves_core::reroute::PLAN_JUNCTION_STRAIGHT_M && (p.1 - 8.0).abs() > 0.1),
-        "a way split keeps no straight: {bent:?}"
-    );
     let members = vec![track, bridge, arm, west];
     let s = solve(&members, &[], None, Params::FIRST).unwrap();
     assert!(
@@ -4788,4 +4780,30 @@ fn a_short_arm_to_a_junction_that_moves_does_not_keep_its_straight_at_one_that_s
         node.1 > 9.0,
         "the junction should move away from the track: {node:?}"
     );
+}
+
+#[test]
+fn a_junction_moves_no_further_than_the_arm_with_the_least_move_left() {
+    // the corner junction of the 20 m test, but road a has only 1 m of its move left (an earlier pass took the rest): its
+    // first metres move with the junction, so the junction may go no further than 1 m either (task 16 B3d, N1)
+    let joint = 52;
+    let road = |id: &str, line: Vec<(f64, f64)>, limit: f64| {
+        let mut member = Member::road(id, line, [joint, NO_NODE], 6.0, 12.0);
+        member.max_move_m = limit;
+        member
+    };
+    let members = vec![
+        Member::rail("south", across(-200.0, 300.0, 0.0), NONE, 5.0, 115.0),
+        Member::rail("west", vec![(0.0, 12.0), (0.0, 300.0)], NONE, 5.0, 115.0),
+        road("a", vec![(3.0, 3.0), (60.0, 3.0), (200.0, 140.0)], 1.0),
+        road("b", vec![(3.0, 3.0), (3.0, 60.0), (140.0, 200.0)], 20.0),
+    ];
+    let s = solve(&members, &[], None, Params::FIRST).unwrap();
+    if let Some(node) = s.nodes.get(&joint) {
+        let moved = (node.0 - 3.0).hypot(node.1 - 3.0);
+        assert!(
+            moved <= 1.0 + 1e-6,
+            "the junction moved {moved:.2} m ({node:?}), more than road a has left"
+        );
+    }
 }

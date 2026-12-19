@@ -950,13 +950,16 @@ fn reach_of(member: &Member, walk: &Walked, end: usize) -> Vec<usize> {
     out
 }
 
-/// The furthest a node may go: that of its furthest-reaching arm.
+/// The furthest a node may go: what the arm with the least move left may go. The first metres of every arm move with the
+/// node, so a node that went further than one arm's limit would take that arm past it; where an earlier pass of the step
+/// used up part of an arm's move, that arm is the one that bounds the node (task 16 B3d, N1). A node without arms stays.
 fn node_limit(members: &[Member], node: &Node) -> f64 {
     node.arms
         .iter()
         .filter_map(|&(index, _)| members.get(index))
         .map(|member| length_m(member.max_move_m))
-        .fold(0.0_f64, f64::max)
+        .reduce(f64::min)
+        .unwrap_or(0.0)
 }
 
 /// The samples of an arm within [`crate::reroute::PLAN_JUNCTION_STRAIGHT_M`] of its end `end`, the end's own included: the
@@ -977,8 +980,7 @@ fn straight_of(member: &Member, walk: &Walked, end: usize) -> Vec<usize> {
         .collect()
 }
 
-/// Bounds to zero the first [`crate::reroute::PLAN_JUNCTION_STRAIGHT_M`] of every arm of a junction (three arms or more)
-/// that does not move
+/// Bounds to zero the first [`crate::reroute::PLAN_JUNCTION_STRAIGHT_M`] of every arm of a node that does not move
 /// ([`straight_of`]), so that the arm keeps its drawn heading where it meets the others and the junction piece still fits
 /// (task 16 B3d). It runs after [`settle`] and changes no node's move: an arm that would keep fewer than two samples of its
 /// own to bend with — beyond its straight here and what moves with a moving node at its other end — is left as it was, since
@@ -991,9 +993,10 @@ fn keep_straights(
 ) {
     let posed = |id: i64| nodes.get(&id).is_some_and(|node| node.posed);
     for node in nodes.values() {
-        // a node of two arms is no junction (a way split where its family or a bridge changes): no junction piece needs
-        // the straight there
-        if node.posed || node.arms.len() < 3 {
+        // a node of two arms is no junction (a way split where its family or a bridge changes) and needs no straight for a
+        // piece; it keeps it all the same: leaving it free there changed the corridor fit of a railway 150 m away
+        // (1343869452 on the map: a 20 m run of track on a road with no cause, 0.87 m of track; task 16 B3d, N2)
+        if node.posed {
             continue;
         }
         for &(index, end) in &node.arms {

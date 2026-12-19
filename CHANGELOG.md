@@ -285,12 +285,13 @@ All notable changes to this project are documented here. The format follows
 - **A road that the corridor step moves keeps its heading at a junction that stays**: where a junction stays put (one of
   its roads is held, say by a bridge), the moved road bent already in its first metres there, so the junction piece no
   longer fit and the roads were left to meet without one (`join_without_junction`). The first 6.25 m of every road at
-  such a junction (three roads or more) now stay where they are drawn, where the road has room to bend after them (a short
-  road to a junction that moves is left free, so that junction still moves).
+  such a junction now stay where they are drawn, where the road has room to bend after them (a short road to a junction
+  that moves is left free, so that junction still moves).
 - **A junction moves at most 20 m in any direction, and the report says how far a line went sideways**: the corridor
   step bounded a junction's move by 20 m on each axis, so a junction could go 28 m on a diagonal; the move's length is now
   bounded. A road moved by both passes of the step went up to 22 m from its drawn line, since the second pass had the
-  whole 20 m again; the second pass now has only what the first left, so the 20 m bounds the move from the drawn line.
+  whole 20 m again; the second pass now has only what the first left, so the 20 m bounds the move from the drawn line, and
+  a junction goes no further than the road at it with the least move left.
   `corridor.moved` in `build/report.json` gains `sideways_m` (how far the line went sideways from its drawn line, which the
   20 m bounds) beside `furthest_m` (the displacement with the slide along the line); a road counts as moved to its limit
   (`AtLimit`) by its sideways move, and the findings that say how far a road was moved aside give the sideways move.
