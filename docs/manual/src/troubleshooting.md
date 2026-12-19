@@ -157,6 +157,15 @@ that sharply within the tolerance, so the second stretch starts again on its own
 data (OpenStreetMap) so that the curve is wider, or accept the gap. Only the build reports it, not the GUI or the MCP
 tools.
 
+**`rail_stretch_lost` (warning)**
+A railway stretch that carried track when the build first fitted the railway, and of which nothing is laid when the track
+is fitted again after bridge spans were cut into the lines (a railway over a road it has no bridge over, an abandoned line
+in water). The second fit keeps the lines the first one chose and does not widen them again; where the track before a
+stretch now ends elsewhere and the chosen line cannot be followed from there, the fit falls back to the widened curves of
+the line of OpenStreetMap. Only if that fails too is the stretch left out, with its `rail_gap` saying why and this finding
+saying that track was there before. The message names the stretch and its length; the position is the middle of its line.
+Only the build reports it, not the GUI or the MCP tools.
+
 **`rail_kink` (warning)**
 The track changes heading by more than 1 degree where two stretches of a line meet. The pieces of a line join pose to
 pose, so this only happens where a stretch could not continue the track before it and started again from its own first

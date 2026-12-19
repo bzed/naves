@@ -13,6 +13,9 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- **New finding `rail_stretch_lost` (warning, build only)**: a railway stretch that carried track in the build's first fit
+  and of which nothing is laid when the track is fitted again after bridge spans were cut into the lines is reported with
+  the stretch and its length; the `rail_gap` alone did not say that the track had been there.
 - **New findings `bridge_deck_far_from_ground` and `bridge_clearance_implausible` (warnings, build only)**: an end of a
   bridge's deck higher above the original ground than the bridge can stand there (the road's earthwork allowance, for a
   panel grid what hangs below it plus 3 m and the clearance over a road or railway under it), and a clearance under a bridge more than 30 m over what it should be, are
@@ -274,6 +277,12 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- **The track is no longer lost when it is fitted again after a cut**: the placement after bridge spans were cut into the
+  railway's lines widened the curves the first fit had chosen once more, which moved the curve, the end of the track there
+  and every stretch that continues from it; a 1.1 km stretch whose curve lay at the tightest arc of its set could then not
+  be fitted any more and was left out. The lines the first fit chose are now kept as they are, and a stretch that its chosen
+  line no longer carries falls back to the widened curves of its line of OpenStreetMap. The count of widened curves no
+  longer counts a curve of the second fit again.
 - **A road between a railway and a stream is held over the reach of every partner**: a road squeezed between a track and
   two streams (or one stream drawn as two lines) was reported as a `corridor_exception` only along the nearer stream and as
   a `road_rail_conflict` along the rest. A `corridor_exception` now covers the road as far as any of the lines beside it

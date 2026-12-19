@@ -233,6 +233,11 @@ pub enum Rule {
     /// curve further than [`crate::railgraph::MOVED_REACH_M`] from it: no object is made for it (warning). The message gives
     /// how far the moved line lies.
     RailPointLost,
+    /// A railway stretch that carried track in the build's fit of the railway is left out when the track is fitted again after
+    /// bridge spans were cut into the lines (warning): the second fit lost what the first had laid. The `rail_gap` at the
+    /// stretch says why the fit failed; this one says that track was there before. The message names the stretch and how long
+    /// it is.
+    RailStretchLost,
     /// A piece of track whose rails would stand on the surface of a road outside a level crossing (a road along or over the
     /// track where the line could not be moved away, R63): the piece is not made (warning). Once for each run of such pieces
     /// of a railway stretch and a road.
@@ -266,7 +271,7 @@ pub enum Rule {
 
 impl Rule {
     /// Every rule, in the order violations are sorted.
-    pub const ALL: [Rule; 81] = [
+    pub const ALL: [Rule; 82] = [
         Rule::RoadNotDrivable,
         Rule::RoadMissesTerrain,
         Rule::PathTooSteep,
@@ -340,6 +345,7 @@ impl Rule {
         Rule::RailTunnelOmitted,
         Rule::RailSwitchPlain,
         Rule::RailPointLost,
+        Rule::RailStretchLost,
         Rule::RailPieceOnRoad,
         Rule::CorridorRoadDropped,
         Rule::CorridorInWater,
@@ -371,6 +377,7 @@ impl Rule {
                 | Rule::RailTunnelOmitted
                 | Rule::RailSwitchPlain
                 | Rule::RailPointLost
+                | Rule::RailStretchLost
                 | Rule::RailPieceOnRoad
                 | Rule::CorridorRoadDropped
                 | Rule::CorridorInWater
@@ -459,6 +466,7 @@ impl Rule {
             Rule::RailTunnelOmitted => "rail_tunnel_omitted",
             Rule::RailSwitchPlain => "rail_switch_plain",
             Rule::RailPointLost => "rail_point_lost",
+            Rule::RailStretchLost => "rail_stretch_lost",
             Rule::RailPieceOnRoad => "rail_piece_on_road",
             Rule::CorridorRoadDropped => "corridor_road_dropped",
             Rule::CorridorInWater => "corridor_in_water",

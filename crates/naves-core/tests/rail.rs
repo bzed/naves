@@ -5298,6 +5298,66 @@ mod widening {
     }
 
     #[test]
+    fn a_line_that_is_not_widened_again_falls_back_to_the_widenings_of_its_alternative() {
+        // a stretch fitted again on the line an earlier fit chose is not widened again, but where that line cannot be fitted
+        // any more (the track before it ends elsewhere) the stretch is not lost: the widenings of its alternative, its line of
+        // OpenStreetMap, are tried after it (task 16 B3d)
+        let catalog = synthetic_catalog();
+        let before = stretches(&bend(60.0, 90.0, 300.0));
+        let none = std::collections::BTreeMap::new();
+        let (alone, lines, _) = fit_of(&catalog, &before, &none, &[], true, &mut WidenCache::new());
+        assert_eq!(
+            alone, before,
+            "a line that is not widened is fitted as it is"
+        );
+        assert!(
+            lines[0].outcome.is_err(),
+            "the tight line alone should not fit for this test"
+        );
+        let alternatives: std::collections::BTreeMap<String, Vec<(f64, f64)>> = before
+            .iter()
+            .map(|s| (s.id.clone(), s.points.clone()))
+            .collect();
+        let (kept, lines, report) = fit_of(
+            &catalog,
+            &before,
+            &alternatives,
+            &[],
+            true,
+            &mut WidenCache::new(),
+        );
+        assert!(lines[0].outcome.is_ok(), "{:?}", lines[0].outcome);
+        assert_ne!(
+            kept[0].points, before[0].points,
+            "a widening of the alternative is laid"
+        );
+        assert_eq!(report.curves, 1, "{report:?}");
+    }
+
+    #[test]
+    fn a_line_that_is_not_widened_again_is_fitted_first_where_it_fits() {
+        // the line an earlier fit chose comes first: its alternative is only the fallback
+        let catalog = synthetic_catalog();
+        let drawn = stretches(&bend(60.0, 90.0, 300.0));
+        let (chosen, _, _) = widen(&drawn, false);
+        let alternatives: std::collections::BTreeMap<String, Vec<(f64, f64)>> = drawn
+            .iter()
+            .map(|s| (s.id.clone(), s.points.clone()))
+            .collect();
+        let (kept, lines, report) = fit_of(
+            &catalog,
+            &chosen,
+            &alternatives,
+            &[],
+            true,
+            &mut WidenCache::new(),
+        );
+        assert!(lines[0].outcome.is_ok(), "{:?}", lines[0].outcome);
+        assert_eq!(kept, chosen);
+        assert_eq!(report.curves, 0, "{report:?}");
+    }
+
+    #[test]
     fn the_minimum_radius_comes_from_the_arcs_of_the_set() {
         let catalog = synthetic_catalog();
         let r = min_rail_radius(&catalog, Family::Rail).unwrap();

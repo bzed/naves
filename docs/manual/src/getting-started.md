@@ -842,7 +842,7 @@ project without rail ways simply gets none. What is built:
 
 The checks of the rail stage are findings of their own, listed in [Troubleshooting](troubleshooting.md#railways), whose
 [Known limits](troubleshooting.md#known-limits) name what is still open:
-`rail_gap`, `rail_kink`, `rail_switch_plain`, `rail_point_lost`, `rail_piece_on_road`, `rail_in_water`, `rail_tunnel_omitted`, `rail_grade`, `rail_grade_change`,
+`rail_gap`, `rail_stretch_lost`, `rail_kink`, `rail_switch_plain`, `rail_point_lost`, `rail_piece_on_road`, `rail_in_water`, `rail_tunnel_omitted`, `rail_grade`, `rail_grade_change`,
 `rail_earthwork_large`, `rail_bridge_not_built`, `rail_clearance`, `rail_level_crossing_step` and `road_rail_conflict`.
 No railway object is placed outside the map: what a chain of bridge models would reach past the map's edge is left out
 and reported as `rail_gap`.

@@ -2055,7 +2055,7 @@ fn plan_roads_from(
                 &rails,
                 (o.nodes, o.platforms, features),
             );
-            let track = place_rails(
+            let track = place_rails_again(
                 features,
                 o.industrial,
                 &rails,
@@ -2064,7 +2064,6 @@ fn plan_roads_from(
                 map_m,
                 &road_lines,
                 &roads,
-                None,
             );
             rails = track.rails.clone();
             rail_track = Some(carry_widening(rail_track.take(), track));
@@ -2184,7 +2183,7 @@ fn plan_roads_from(
                     &rails,
                     (o.nodes, o.platforms, features),
                 );
-                let track = place_rails(
+                let track = place_rails_again(
                     features,
                     o.industrial,
                     &rails,
@@ -2193,7 +2192,6 @@ fn plan_roads_from(
                     map_m,
                     &road_lines,
                     &roads,
-                    None,
                 );
                 rails = track.rails.clone();
                 rail_track = Some(carry_widening(rail_track.take(), track));
@@ -4693,15 +4691,49 @@ fn false_crossing_violations(
 const TRACKBED_CUT_MARGIN_M: f64 = 10.0;
 
 /// `track` (the rails placed again after a cut) with the count of curves the first placement widened: the lines it was
-/// given are widened already, so it widens none and would report none.
+/// given are widened already, so it widens none and would report none. A stretch that carried track in `before` and carries
+/// none in `track`, neither itself nor a part cut out of it (`<id>/...`), is a `rail_stretch_lost` (see [`lost_stretches`]).
 fn carry_widening(before: Option<RailTrack>, mut track: RailTrack) -> RailTrack {
     if let Some(before) = before {
         track.widened_curves += before.widened_curves;
         track.widen_unreached += before.widen_unreached;
         track.widen_max_move_m = track.widen_max_move_m.max(before.widen_max_move_m);
+        let lost = lost_stretches(&before, &track);
+        track.violations.extend(lost);
         track.clearance_before = before.clearance_before;
     }
     track
+}
+
+/// The `rail_stretch_lost` findings of a placement `after` that fitted the track again on the lines of `before` (cut into
+/// bridge spans since): every stretch that carried pieces in `before` and of which `after` lays nothing, at the middle of its
+/// line. The `rail_gap` of the stretch says why the fit failed; this says that it had laid the track before (task 16 B3d).
+fn lost_stretches(before: &RailTrack, after: &RailTrack) -> Vec<Violation> {
+    let carried = |id: &str| {
+        let part = format!("{id}/");
+        after
+            .sets
+            .keys()
+            .any(|key| key == id || key.starts_with(&part))
+    };
+    before
+        .sets
+        .keys()
+        .filter(|id| !carried(id))
+        .filter_map(|id| {
+            let line = &before.rails.stretches.iter().find(|s| &s.id == id)?.points;
+            let length = polyline_length_m(line);
+            let at = naves_core::rail::point_along(line, length / 2.0);
+            Some(Violation {
+                rule: Rule::RailStretchLost,
+                at,
+                message: format!(
+                    "railway stretch {id} ({length:.0} m) carried track before its lines were cut into bridge spans, but \
+                     the track fitted again leaves it out: its rail_gap says why the fit failed"
+                ),
+            })
+        })
+        .collect()
 }
 
 /// Where the trackbeds (abandoned lines, `trackbed` tells) of `rails` cannot be kept: the rail's profile solved over the
@@ -5633,16 +5665,13 @@ impl RailRoads {
 /// works on, which the corridor step has moved (spec 5.4), and never the lines of OpenStreetMap.
 ///
 /// `fit` is the fit the corridor step took of these very lines (plan Task 12): the track is placed from it and not fitted
-/// again. A placement of lines that changed since (a stretch cut into its bridge spans) gets `None` and fits them itself.
+/// again. `None` fits the lines as they are drawn; a placement of lines an earlier fit chose and that changed since (a stretch
+/// cut into its bridge spans) is [`place_rails_again`].
 ///
 /// A stretch that no set can follow is left out with a `rail_gap` finding; one whose end misses its line by more than the
 /// closure (the sums of the straights do not reach it) keeps its pieces and gets a `rail_gap` finding with the miss. A
 /// stretch is a trackbed, a spur or industrial when any of its ways is. The track is returned as chains for the height solve
 /// ([`RailTrack::chains`]); the objects get their heights from its result ([`RailTrack::levels`]).
-#[expect(
-    clippy::too_many_lines,
-    reason = "one pass over the stretches: pieces, bridges, gaps and findings"
-)]
 #[expect(
     clippy::too_many_arguments,
     reason = "one input per source and switch: the features, the rails, the catalog, the ground's map size and the roads"
@@ -5658,6 +5687,82 @@ fn place_rails(
     roads: &RailRoads,
     fit: Option<&crate::corridor_stage::RailFit>,
 ) -> RailTrack {
+    place_rails_from(
+        features,
+        industrial,
+        rails,
+        strict_nodes,
+        catalog,
+        map_m,
+        (road_lines, roads),
+        fit.map_or(TrackFrom::Drawn, TrackFrom::Carried),
+    )
+}
+
+/// Where the track [`place_rails_from`] places comes from.
+#[derive(Clone, Copy)]
+enum TrackFrom<'a> {
+    /// The lines are fitted, their tight curves widened first.
+    Drawn,
+    /// The fit the corridor step took of these very lines.
+    Carried(&'a crate::corridor_stage::RailFit),
+    /// The lines are the ones an earlier fit of this build chose (cut into bridge spans since): they are fitted as they are
+    /// and not widened again, and a stretch its chosen line no longer carries falls back to the widenings of its line of
+    /// OpenStreetMap ([`naves_core::railwiden::place_widened_rails_with`]). Widening a chosen line again moves the curve, the
+    /// track that ends there and every stretch that continues from it, and a stretch whose curve is laid at the tightest arc
+    /// of its set can be lost that way (task 16 B3d).
+    Chosen,
+}
+
+/// [`place_rails`] once more, on lines an earlier fit of this build chose ([`TrackFrom::Chosen`]): after bridge spans were
+/// cut into them.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the inputs of place_rails, without the fit"
+)]
+fn place_rails_again(
+    features: &[Feature],
+    industrial: &BTreeSet<i64>,
+    rails: &naves_core::roadnet::Rails,
+    strict_nodes: &BTreeSet<i64>,
+    catalog: &PieceCatalog,
+    map_m: f64,
+    road_lines: &[Vec<(f64, f64)>],
+    roads: &RailRoads,
+) -> RailTrack {
+    place_rails_from(
+        features,
+        industrial,
+        rails,
+        strict_nodes,
+        catalog,
+        map_m,
+        (road_lines, roads),
+        TrackFrom::Chosen,
+    )
+}
+
+/// [`place_rails`] with the track coming from `from`; `around` are the lines of the roads a widened curve must not cut across
+/// and the roads the railway keeps its distance from.
+#[expect(
+    clippy::too_many_lines,
+    reason = "one pass over the stretches: pieces, bridges, gaps and findings"
+)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "one input per source and switch: the features, the rails, the catalog, the ground's map size, the roads and where the track comes from"
+)]
+fn place_rails_from(
+    features: &[Feature],
+    industrial: &BTreeSet<i64>,
+    rails: &naves_core::roadnet::Rails,
+    strict_nodes: &BTreeSet<i64>,
+    catalog: &PieceCatalog,
+    map_m: f64,
+    around: (&[Vec<(f64, f64)>], &RailRoads),
+    from: TrackFrom<'_>,
+) -> RailTrack {
+    let (road_lines, roads) = around;
     let _span = tracing::debug_span!("fn.generate.place_rails").entered();
     let mut track = RailTrack::default();
     // (trackbed only, spur, tracks) of each way, from the rail features once
@@ -5738,24 +5843,42 @@ fn place_rails(
     // the fit of the corridor step (plan Task 12): it fitted the track plainly before it moved anything, so the lines of `rails`
     // are the lines that fit chose and the track is placed from it here. Without it (a placement after bridge spans were cut into
     // the lines, a project without the corridor step) the track is fitted now
-    let (stretches, mut lines, widening) = fit.map_or_else(
-        || {
-            let _fit_span = tracing::debug_span!("fn.generate.rail_fit_round").entered();
-            place_widened_rails_with(
-                catalog,
-                &rails.stretches,
-                &BTreeMap::new(),
-                &|s| tags(s).1,
-                &|s| tags(s).0,
-                &|s| s.tunnel || tags(s).0,
-                strict_nodes,
-                road_lines,
-                // a single fit: nothing of an earlier fit of the track is here to be widened again
-                &mut WidenCache::new(),
-            )
-        },
-        |fit| (fit.stretches.clone(), fit.lines.clone(), fit.widening),
-    );
+    let chosen = matches!(from, TrackFrom::Chosen);
+    let (stretches, mut lines, widening) = if let TrackFrom::Carried(fit) = from {
+        (fit.stretches.clone(), fit.lines.clone(), fit.widening)
+    } else {
+        let _fit_span = tracing::debug_span!("fn.generate.rail_fit_round").entered();
+        // a chosen line falls back to the widenings of its line of OpenStreetMap: only a whole stretch (its ends are those of
+        // that line), not a part a bridge span cut out of it
+        let alternatives: BTreeMap<String, Vec<(f64, f64)>> = if chosen {
+            rails
+                .stretches
+                .iter()
+                .filter(|s| !(s.bridge || s.tunnel || tags(s).0))
+                .filter_map(|s| {
+                    let osm = rails.osm_lines.get(&s.id)?;
+                    (*osm != s.points
+                        && osm.first() == s.points.first()
+                        && osm.last() == s.points.last())
+                    .then(|| (s.id.clone(), osm.clone()))
+                })
+                .collect()
+        } else {
+            BTreeMap::new()
+        };
+        place_widened_rails_with(
+            catalog,
+            &rails.stretches,
+            &alternatives,
+            &|s| tags(s).1,
+            &|s| chosen || tags(s).0,
+            &|s| s.tunnel || tags(s).0,
+            strict_nodes,
+            road_lines,
+            // a single fit: nothing of an earlier fit of the track is here to be widened again
+            &mut WidenCache::new(),
+        )
+    };
     widened.stretches = stretches;
     for stretch in &mut widened.stretches {
         stretch.path = tags(stretch).0;
@@ -11142,6 +11265,51 @@ mod tests {
 
     /// A straight of 200 m (way 1), a half circle of 10 m radius that no piece can follow (way 2, apart from it) and a
     /// bridge of 100 m (way 3).
+    #[test]
+    fn a_stretch_the_placement_after_a_cut_leaves_out_is_a_finding_of_its_own() {
+        // the first placement laid track on stretches a and b; the second, after a bridge span was cut into a, lays the parts of
+        // a but leaves b out: b is a `rail_stretch_lost` at its line, a is no finding (task 16 B3d)
+        let stretch = |id: &str, points: Vec<(f64, f64)>| naves_core::roadnet::Stretch {
+            points,
+            family: naves_core::catalog::Family::Rail,
+            ..plain_stretch(id, false)
+        };
+        let mut before = RailTrack::default();
+        before.sets.insert("a".to_string(), false);
+        before.sets.insert("b".to_string(), false);
+        before.rails.stretches = vec![
+            stretch("a", vec![(0.0, 0.0), (100.0, 0.0)]),
+            stretch("b", vec![(100.0, 0.0), (100.0, 60.0)]),
+        ];
+        let mut after = RailTrack::default();
+        after.sets.insert("a/after0".to_string(), false);
+        after.sets.insert("a".to_string(), false);
+        after.rails.stretches = vec![
+            stretch("a", vec![(0.0, 0.0), (40.0, 0.0)]),
+            stretch("a/bridge0", vec![(40.0, 0.0), (60.0, 0.0)]),
+            stretch("a/after0", vec![(60.0, 0.0), (100.0, 0.0)]),
+            stretch("b", vec![(100.0, 0.0), (100.0, 60.0)]),
+        ];
+        let track = carry_widening(Some(before), after);
+        let lost: Vec<&Violation> = track
+            .violations
+            .iter()
+            .filter(|v| v.rule == Rule::RailStretchLost)
+            .collect();
+        assert_eq!(lost.len(), 1, "{:?}", track.violations);
+        assert!(
+            lost[0].message.contains("stretch b "),
+            "{}",
+            lost[0].message
+        );
+        assert!(lost[0].message.contains("60 m"), "{}", lost[0].message);
+        assert!(
+            (lost[0].at.0 - 100.0).abs() < 1e-9 && (lost[0].at.1 - 30.0).abs() < 1e-9,
+            "{:?}",
+            lost[0].at
+        );
+    }
+
     fn straight_circle_bridge() -> (Vec<Feature>, naves_core::roadnet::Rails) {
         let circle: Vec<(f64, f64)> = (0..=30)
             .map(|i| {
@@ -11356,6 +11524,75 @@ mod tests {
         );
         assert_eq!(again.rails, track.rails);
         assert_eq!(again.widened_curves, 0);
+    }
+
+    /// The rails of a line north, a right turn of 90 degrees at 60 m radius (tighter than the set's tightest arc), and east.
+    fn tight_bend_rails() -> (Vec<Feature>, naves_core::roadnet::Rails) {
+        let mut points = vec![(1000.0, 100.0), (1000.0, 250.0), (1000.0, 400.0)];
+        for i in 1..=30 {
+            let a = std::f64::consts::FRAC_PI_2 * f64::from(i) / 30.0;
+            points.push((1060.0 - 60.0 * a.cos(), 400.0 + 60.0 * a.sin()));
+        }
+        points.push((1210.0, 460.0));
+        points.push((1360.0, 460.0));
+        let way = Feature {
+            id: "osm/way/9/0".to_string(),
+            way_id: 9,
+            source: naves_core::features::Source::Osm,
+            kind: rail_kind(false),
+            nodes: (0..points.len())
+                .map(|i| 9000 + i64::try_from(i).unwrap())
+                .collect(),
+            points,
+        };
+        let features = vec![way];
+        let rails = split_rails(&build_graph(&features)).1;
+        (features, rails)
+    }
+
+    #[test]
+    fn a_placement_after_a_cut_fits_the_chosen_lines_as_they_are() {
+        // the lines a placement after a cut gets are the ones an earlier fit chose: widening one again moves its curve and the
+        // track that continues from it, which lost a 1.1 km stretch on the map (task 16 B3d). Even a tight line stays as it is
+        let catalog = naves_core::catalog::testing::synthetic_catalog();
+        let (features, rails) = tight_bend_rails();
+        let again = place_rails_again(
+            &features,
+            &BTreeSet::new(),
+            &rails,
+            &BTreeSet::new(),
+            &catalog,
+            2000.0,
+            &[],
+            &RailRoads::none(),
+        );
+        assert_eq!(again.rails.stretches, rails.stretches);
+        assert_eq!(again.widened_curves, 0);
+    }
+
+    #[test]
+    fn a_chosen_line_that_no_longer_fits_falls_back_to_the_widenings_of_its_line_of_openstreetmap()
+    {
+        let catalog = naves_core::catalog::testing::synthetic_catalog();
+        let (features, mut rails) = tight_bend_rails();
+        // the line of OpenStreetMap the chosen line came from: the same bend, drawn with one point more
+        let mut osm = rails.stretches[0].points.clone();
+        let (a, b) = (osm[0], osm[1]);
+        osm.insert(1, (a.0.midpoint(b.0), a.1.midpoint(b.1)));
+        rails.osm_lines.insert(rails.stretches[0].id.clone(), osm);
+        let again = place_rails_again(
+            &features,
+            &BTreeSet::new(),
+            &rails,
+            &BTreeSet::new(),
+            &catalog,
+            2000.0,
+            &[],
+            &RailRoads::none(),
+        );
+        assert_eq!(again.sets.len(), 1, "{:?}", again.violations);
+        assert_eq!(again.widened_curves, 1);
+        assert_ne!(again.rails.stretches[0].points, rails.stretches[0].points);
     }
 
     #[test]

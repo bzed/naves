@@ -422,8 +422,28 @@ fn widen_stretch(
     curves: &mut CandidatesCache,
 ) -> Widened {
     if !widenable {
+        // a line that is not widened is fitted as it is. Where it has an alternative — the line of OpenStreetMap of a line an
+        // earlier fit chose, given when the track is fitted again — the widenings of that come after it, so that a stretch its
+        // chosen line no longer carries (the track before it ends elsewhere now) is not lost: the fit falls back to them
+        let fallback =
+            alternative.filter(|_| !(s.bridge || s.tunnel || !Family::RAILS.contains(&s.family)));
+        let Some(line) = fallback else {
+            return Widened {
+                options: Vec::new(),
+                unreached: 0,
+            };
+        };
+        let mut other = s.clone();
+        other.points.clone_from(line);
+        let (list, _) = curves.of(catalog, &other, joined);
+        let mut options = vec![Candidate {
+            points: s.points.clone(),
+            zones: 0,
+            max_move_m: 0.0,
+        }];
+        options.extend(without_new_crossings(list, &other, roads));
         return Widened {
-            options: Vec::new(),
+            options,
             unreached: 0,
         };
     }
@@ -527,7 +547,11 @@ pub fn place_widened_rails(
 
 /// [`place_widened_rails`] where a stretch may have an `alternative` line (by its id): the lines it is tried on after every
 /// candidate of its own line has failed in the fit. The build gives the line of OpenStreetMap of a stretch that was moved away
-/// from a road, so that the track is kept (and the clearance reported as short) where no track can follow the moved line.
+/// from a road, so that the track is kept (and the clearance reported as short) where no track can follow the moved line. A
+/// stretch that `skip_widen` names keeps its own line as its first and only own candidate, and an alternative of it (one that
+/// is no bridge or tunnel of a rail set) adds the widenings of the alternative after it: a placement that fits the lines an
+/// earlier fit chose again does not widen them a second time, and falls back to the line of OpenStreetMap where one of them no
+/// longer fits.
 ///
 /// `widen` is the cache of the widenings: a stretch whose inputs did not change is not widened again
 /// ([`WidenCache`]). A single fit makes a cache of its own; the corridor step hands the same one to every fit it makes.
