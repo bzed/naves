@@ -9,7 +9,7 @@
 //! ([`crate::generate::Generated::objects`]); they have lists of their own and are written to the world after every
 //! other object.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use naves_core::fill::{FillPreset, Form, hash_of};
@@ -19,7 +19,7 @@ use naves_core::objects::{GeneratedObject, ObjectId, OrphanedEdit, PinnedEdit, P
 use naves_core::project::Project;
 use naves_core::surface::{SurfaceGrid, SurfaceSources};
 use naves_core::surround::{Earthwork, ExclusionMask, Followers, Surroundings, earthwork_ground};
-use naves_core::validate::{Violation, check_vegetation};
+use naves_core::validate::{Rule, Violation, check_vegetation};
 use naves_core::vegetation::VegetationReport;
 use naves_core::vegetation::bands::{Band, band_at, project_bands, real_height_m};
 use naves_core::vegetation::edits::{TreeOrigin, edit_trees};
@@ -284,11 +284,13 @@ pub fn vegetation(p: &VegetationParams<'_>) -> Result<VegetationBuilt, BuildErro
         .iter()
         .map(|m| (m.path.clone(), crown_radius(m.bbox_min, m.bbox_max)))
         .collect();
-    let (tags, violations) = usable(&project_tags(p.project_dir)?, &sizes);
+    let (tags, mut violations) = usable(&project_tags(p.project_dir)?, &sizes);
+    let project = fills_with_game_models(p.project, &sizes, &mut violations);
+    let project = &project;
     let mask = ExclusionMask::new(p.surroundings, p.frame.map_size_m());
     let followers = Followers::new(p.surroundings);
     let input = VegetationInput {
-        project: p.project,
+        project,
         osm: p.osm,
         frame: p.frame,
         forest: &p.ground.forest,
@@ -304,11 +306,11 @@ pub fn vegetation(p: &VegetationParams<'_>) -> Result<VegetationBuilt, BuildErro
     let fills = vegetation_fills(&input);
     let placed = place_fills(&input, &fills, None);
 
-    let mut presets = project_presets(p.project);
+    let mut presets = project_presets(project);
     presets.extend(fills.extra_presets.clone());
     let preset_of = preset_by_fill(&fills);
-    let seed = p.project.vegetation.seed;
-    let height_scale = p.project.scale.height;
+    let seed = project.vegetation.seed;
+    let height_scale = project.scale.height;
     let mut built = VegetationBuilt {
         objects: Vec::with_capacity(placed.len()),
         heights: Vec::with_capacity(placed.len()),
@@ -363,12 +365,45 @@ pub fn vegetation(p: &VegetationParams<'_>) -> Result<VegetationBuilt, BuildErro
         &mask,
         &p.ground.bands,
         p.heightmap,
-        &p.project.scale,
+        &project.scale,
         &tags,
         &built.report,
     );
     built.violations.extend(found);
     Ok(built)
+}
+
+/// `project` with every `[[fill]]` model that the game's plant archives lack taken out (a model of a mod would
+/// reach the world file without its addon being required or unpacked), each reported as
+/// [`Rule::VegetationModelMissing`] in `violations`. A preset left without a model picks from the tag file.
+fn fills_with_game_models(
+    project: &Project,
+    catalog: &[(String, f64)],
+    violations: &mut Vec<Violation>,
+) -> Project {
+    let known: BTreeSet<String> = catalog
+        .iter()
+        .map(|(path, _)| path.to_lowercase())
+        .collect();
+    let mut out = project.clone();
+    for fill in &mut out.fills {
+        fill.models.retain(|model, _| {
+            let present = known.contains(&model.to_lowercase().replace('/', "\\"));
+            if !present {
+                violations.push(Violation {
+                    rule: Rule::VegetationModelMissing,
+                    at: (0.0, 0.0),
+                    message: format!(
+                        "The [[fill]] {} names the model {model}, which is not in the game's plant archives; it is \
+                         not used",
+                        fill.id
+                    ),
+                });
+            }
+            present
+        });
+    }
+    out
 }
 
 /// The numbers of `built.report` that come from the whole map rather than from one plant.

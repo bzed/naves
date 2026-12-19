@@ -138,8 +138,9 @@ for want of a free place. One finding per build with the count; its place is whe
 MCP tools.
 
 **`vegetation_model_missing` (warning)**
-A model in the vegetation tag file (`vegetation-tags.toml` beside `naves.toml`, or the shipped one) is not in the
-game's plant archives of your install, or its size cannot be read. The entry is left out. For an archive that is
+A model in the vegetation tag file (`vegetation-tags.toml` beside `naves.toml`, or the shipped one) or in the `models`
+of a `[[fill]]` is not in the game's plant archives of your install, or its size cannot be read. The entry is left out
+(a `[[fill]]` without a model left picks from the tag file). For an archive that is
 not installed at all (the Sakhal, Bliss or Nasdara DLC) there is one finding for the whole archive, with the number of
 models; ignore it if the map does not use that climate. Only the build reports it, not the GUI or the MCP tools.
 

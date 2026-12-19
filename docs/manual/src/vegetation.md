@@ -76,7 +76,7 @@ All of them are in `naves.toml`; see [Project file](project-file.md#vegetation) 
   trees) and `density` (a factor on every fill; 0 plants nothing).
 - `[[vegetation.band]]` sets which species grow at which height.
 - `[[fill]]` replaces one of the thirteen presets (spacing, density, slope limits, scale, models).
-- `vegetation-tags.toml` beside `naves.toml` says what each plant model of the game is, and adds the models of a mod.
+- `vegetation-tags.toml` beside `naves.toml` says what each plant model of the game is (only the game's own plant archives are used, not the models of a mod).
 
 ## Your edits
 

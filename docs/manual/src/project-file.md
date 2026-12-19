@@ -291,7 +291,7 @@ density_per_ha = 180.0
 | `half_density_from_deg` | 35 | 0 to 90; from this slope the density halves |
 | `scale` | `[0.9, 1.1]` | smallest and largest scale of a model, `0 < smallest <= largest <= 10` |
 | `tilt_deg` | 0 | 0 to 90; the largest tilt of a bush |
-| `models` | none | model names and weights; without any the preset picks from the tag file (species of the altitude band, leaf type of the forest, stand, size, climate) |
+| `models` | none | model names and weights; without any the preset picks from the tag file (species of the altitude band, leaf type of the forest, stand, size, climate). A model that the game's plant archives of your install lack is left out and reported (`vegetation_model_missing`) |
 
 Under a dry climate the default `forest` is sparser (120 trees per hectare). Trees and bushes of the dry climate that
 need water (date palms, figs, oleander) stand only within 200 m of water or settlement ground.
@@ -300,7 +300,9 @@ need water (date palms, figs, oleander) stand only within 200 m of water or sett
 
 Náves knows what each of the game's plant models is (species, leaf type, size class, stand, climate, and whether it
 suits a hedge, an orchard or a river bank) from a tag file shipped with it. A `vegetation-tags.toml` beside
-`naves.toml` replaces entries of that file or adds models, for example the trees of a mod. It is optional.
+`naves.toml` replaces entries of that file, for example to call a model a different size or species. Only models of the
+game's own plant archives (`plants.pbo` and the Bliss, Sakhal and Nasdara ones) can be used: the trees of a mod are
+not placed, because the world file would need the mod's addon. It is optional.
 
 One line is one model. The key is the model's path in the game, in lower case, with the archive prefix and
 backslashes, as a TOML literal string (single quotes, so the backslashes need no escaping). Names that differ only in
@@ -308,7 +310,7 @@ case are the same model; listing a model twice is an error that names both lines
 
 ```toml
 'dz\plants\tree\t_piceaabies_2f.p3d' = { species = 'piceaabies', leaf = 'needleleaved', kind = 'tree', size = 2, stand = 'forest', climate = ['temperate', 'cold'] }
-'dz\mymod\t_oak.p3d' = { species = 'quercusrobur', leaf = 'broadleaved', kind = 'tree', size = 3, stand = 'solitary', climate = ['temperate'], riparian = true }
+'dz\plants\tree\t_piceaabies_1f.p3d' = { species = 'piceaabies', leaf = 'needleleaved', kind = 'tree', size = 2, stand = 'forest', climate = ['temperate', 'cold'], riparian = true }
 ```
 
 | Field | Valid values |

@@ -1206,3 +1206,45 @@ fn an_unrelated_edit_leaves_the_corridor_scrub_and_the_tree_groups_as_they_were(
         }
     }
 }
+
+#[test]
+fn a_fill_model_the_install_lacks_is_dropped_and_reported() {
+    const GAME: &str = "dz\\plants\\tree\\t_piceaabies_1f.p3d";
+    const MOD: &str = "dz\\mymod\\t_oak.p3d";
+    let (_dir, env, proj, mut p) = setup();
+    p.fills.push(naves_core::project::FillSetting {
+        id: "forest".to_owned(),
+        form: naves_core::project::FillForm::Tree,
+        spacing_m: 4.5,
+        density_per_ha: 250.0,
+        max_slope_deg: 45.0,
+        half_density_from_deg: 35.0,
+        scale: (0.9, 1.1),
+        tilt_deg: 0.0,
+        models: [(GAME.to_owned(), 1.0), (MOD.to_owned(), 3.0)]
+            .into_iter()
+            .collect(),
+    });
+    p.save(&proj).unwrap();
+    let g = generate_with(&proj, &p, &env.tools(), on(), &quiet).unwrap();
+    let forest: Vec<&PlacedObject> = g
+        .vegetation
+        .iter()
+        .filter(|o| {
+            o.id.as_ref()
+                .is_some_and(|id| id.feature.starts_with("forest:"))
+        })
+        .collect();
+    assert!(forest.len() > 100, "{} forest trees", forest.len());
+    assert!(
+        forest.iter().all(|o| o.model.eq_ignore_ascii_case(GAME)),
+        "a model that is not in the plant archives reached the world"
+    );
+    assert!(
+        g.violations
+            .iter()
+            .any(|v| v.rule == Rule::VegetationModelMissing && v.message.contains("t_oak")),
+        "{:?}",
+        g.violations
+    );
+}
