@@ -12,7 +12,7 @@
 //! feature may contain `/`, only the first and the last one split an id). `n` is the number of the candidate in the
 //! tile's stream, so it is stable when other candidates of the tile are blocked or thinned.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use rayon::prelude::*;
 
@@ -238,14 +238,62 @@ struct Prepared<'a> {
     area: &'a FillArea,
     preset: &'a FillPreset,
     bounds: Bounds,
-    /// Indices (into the list of added areas) of the others of the same preset.
+    /// The name of the candidate stream: the preset's key, so that the areas of one preset share their candidates
+    /// (the objects of two neighbouring areas keep the spacing, and a map of thousands of small areas does not hold
+    /// thousands of candidate lists). An area whose id is the preset's key (the map-wide fills) draws what it always
+    /// drew.
+    stream: &'a str,
+    /// Indices (into the list of added areas), in ascending order, of the others of the same preset whose bounding
+    /// box meets this one's.
     same: Vec<usize>,
+}
+
+/// Whether the boxes `a` and `b` meet.
+fn bounds_meet(a: Bounds, b: Bounds) -> bool {
+    a.0 <= b.2 && b.0 <= a.2 && a.1 <= b.3 && b.1 <= a.3
+}
+
+/// Whether the box touches the tile.
+fn touches_tile(b: Bounds, tile: Tile) -> bool {
+    let (x0, y0) = tile_origin(tile);
+    b.0 <= x0 + TILE_M && b.2 >= x0 && b.1 <= y0 + TILE_M && b.3 >= y0
+}
+
+/// For every area the others of the same preset whose bounding box meets its own, found through the tiles the boxes
+/// touch (a pair of areas of one preset is only looked at where they share a tile, not all pairs).
+fn same_preset_overlaps(adds: &[Prepared<'_>], size: f64) -> Vec<Vec<usize>> {
+    let mut by_tile: BTreeMap<(&str, Tile), Vec<usize>> = BTreeMap::new();
+    for (i, prep) in adds.iter().enumerate() {
+        for t in tiles_of(prep.bounds, size, 0.0) {
+            by_tile.entry((prep.stream, t)).or_default().push(i);
+        }
+    }
+    adds.iter()
+        .enumerate()
+        .map(|(i, prep)| {
+            let mut found: Vec<usize> = tiles_of(prep.bounds, size, 0.0)
+                .into_iter()
+                .filter_map(|t| by_tile.get(&(prep.stream, t)))
+                .flatten()
+                .copied()
+                .filter(|&j| {
+                    j != i
+                        && adds
+                            .get(j)
+                            .is_some_and(|other| bounds_meet(prep.bounds, other.bounds))
+                })
+                .collect();
+            found.sort_unstable();
+            found.dedup();
+            found
+        })
+        .collect()
 }
 
 /// A fill's candidates of one tile that no neighbour's candidate beat, as indices into the tile's raw list.
 fn border_survivors(
     seed: u64,
-    id: &str,
+    stream: &str,
     spacing: f64,
     tile: Tile,
     raw: &[(f64, f64)],
@@ -277,7 +325,7 @@ fn border_survivors(
     }
     let key = |t: Tile, i: usize| {
         (
-            hash_of(seed, &[id], t, u32::try_from(i).unwrap_or(u32::MAX)),
+            hash_of(seed, &[stream], t, u32::try_from(i).unwrap_or(u32::MAX)),
             t,
             i,
         )
@@ -407,20 +455,16 @@ pub fn fill(
                         area,
                         preset,
                         bounds,
+                        stream: area.preset.as_str(),
                         same: Vec::new(),
                     });
                 }
             }
         }
     }
-    let presets_of: Vec<&str> = adds.iter().map(|p| p.area.preset.as_str()).collect();
-    for (i, prep) in adds.iter_mut().enumerate() {
-        prep.same = presets_of
-            .iter()
-            .enumerate()
-            .filter(|(j, name)| *j != i && **name == prep.area.preset.as_str())
-            .map(|(j, _)| j)
-            .collect();
+    let overlaps = same_preset_overlaps(&adds, size);
+    for (prep, same) in adds.iter_mut().zip(overlaps) {
+        prep.same = same;
     }
 
     let line_bounds: Vec<Bounds> = lines.iter().map(|l| bounds_of(l.points.iter())).collect();
@@ -463,22 +507,35 @@ pub fn fill(
     out
 }
 
+/// The candidates of `tile` and of the stream of `prep`, if its area touches the tile and the stream has them.
+fn stream_of<'c>(
+    prep: &Prepared<'_>,
+    caches: &'c Streams<'_>,
+    tile: Tile,
+) -> Option<(&'c Candidates, &'c TileCandidates)> {
+    if !touches_tile(prep.bounds, tile) {
+        return None;
+    }
+    let cache = caches.get(prep.stream)?;
+    Some((cache.get(&tile)?, cache))
+}
+
 fn tile_objects(
     ctx: &FillContext<'_>,
     adds: &[Prepared<'_>],
-    caches: &[BTreeMap<Tile, Vec<(f64, f64)>>],
+    caches: &Streams<'_>,
     clears: &[(&FillArea, Bounds)],
     tile: Tile,
 ) -> Vec<GeneratedObject> {
     let mut out = Vec::new();
     let mut occupied = Occupied::default();
     let hectares = TILE_M * TILE_M / 10_000.0;
-    for (ai, (prep, cache)) in adds.iter().zip(caches).enumerate() {
+    for (ai, prep) in adds.iter().enumerate() {
         let (area, preset) = (prep.area, prep.preset);
-        let Some(raw) = cache.get(&tile) else {
+        let Some((raw, cache)) = stream_of(prep, caches, tile) else {
             continue;
         };
-        let alive = border_survivors(ctx.seed, &area.id, preset.spacing_m, tile, raw, cache);
+        let alive = border_survivors(ctx.seed, prep.stream, preset.spacing_m, tile, raw, cache);
         let count = alive.iter().filter(|a| **a).count();
         if count == 0 {
             continue;
@@ -664,43 +721,133 @@ fn line_and_point_objects(
     by_tile
 }
 
-/// Per added area: the raw candidates of the asked tiles it touches and of their neighbours.
-fn candidate_caches(
+/// The raw candidates of one tile.
+type Candidates = Vec<(f64, f64)>;
+/// The raw candidates of the tiles of one stream.
+type TileCandidates = BTreeMap<Tile, Candidates>;
+
+/// A stream, a tile and the raw candidates drawn for them.
+type Drawn<'a> = (&'a str, Tile, Vec<(f64, f64)>);
+
+/// The raw candidates of the asked tiles and their neighbours, per stream and tile.
+type Streams<'a> = BTreeMap<&'a str, BTreeMap<Tile, Vec<(f64, f64)>>>;
+
+/// Per stream (the areas of one preset share one): the raw candidates of the asked tiles that an area of the stream
+/// touches and of their neighbours.
+fn candidate_caches<'a>(
     ctx: &FillContext<'_>,
-    adds: &[Prepared<'_>],
+    adds: &[Prepared<'a>],
     asked: &[Tile],
     valid: &dyn Fn(Tile) -> bool,
-) -> Vec<BTreeMap<Tile, Vec<(f64, f64)>>> {
-    adds.iter()
-        .map(|prep| {
-            let mut need: Vec<Tile> = Vec::new();
-            for t in asked.iter().filter(|t| {
-                let (x0, y0) = tile_origin(**t);
-                prep.bounds.0 <= x0 + TILE_M
-                    && prep.bounds.2 >= x0
-                    && prep.bounds.1 <= y0 + TILE_M
-                    && prep.bounds.3 >= y0
-            }) {
-                for dx in -1..=1 {
-                    for dy in -1..=1 {
-                        need.push((t.0 + dx, t.1 + dy));
-                    }
+) -> Streams<'a> {
+    let mut need: BTreeMap<&str, BTreeSet<Tile>> = BTreeMap::new();
+    let mut spacing: BTreeMap<&str, f64> = BTreeMap::new();
+    for prep in adds {
+        spacing.entry(prep.stream).or_insert(prep.preset.spacing_m);
+        let tiles = need.entry(prep.stream).or_default();
+        for t in asked.iter().filter(|t| touches_tile(prep.bounds, **t)) {
+            for dx in -1..=1 {
+                for dy in -1..=1 {
+                    tiles.insert((t.0 + dx, t.1 + dy));
                 }
             }
-            need.retain(|t| valid(*t));
-            need.sort_unstable();
-            need.dedup();
-            need.par_iter()
-                .map(|t| {
-                    let mut rng = rng_for(ctx.seed, &[prep.area.id.as_str()], *t);
-                    let (x0, y0) = tile_origin(*t);
-                    let pts = poisson::sample_square(&mut rng, TILE_M, prep.preset.spacing_m)
-                        .into_iter()
-                        .map(|p| (x0 + p.0, y0 + p.1))
-                        .collect();
-                    (*t, pts)
-                })
-                .collect()
+        }
+    }
+    let work: Vec<(&str, Tile)> = need
+        .iter()
+        .flat_map(|(stream, tiles)| {
+            tiles
+                .iter()
+                .filter(|t| valid(**t))
+                .map(|t| (*stream, *t))
+                .collect::<Vec<_>>()
         })
-        .collect()
+        .collect();
+    let drawn: Vec<Drawn<'_>> = work
+        .par_iter()
+        .map(|(stream, t)| {
+            let mut rng = rng_for(ctx.seed, &[*stream], *t);
+            let (x0, y0) = tile_origin(*t);
+            let step = spacing.get(stream).copied().unwrap_or(1.0);
+            let pts = poisson::sample_square(&mut rng, TILE_M, step)
+                .into_iter()
+                .map(|p| (x0 + p.0, y0 + p.1))
+                .collect();
+            (*stream, *t, pts)
+        })
+        .collect();
+    let mut out: Streams<'a> = BTreeMap::new();
+    for (stream, t, pts) in drawn {
+        out.entry(stream).or_default().insert(t, pts);
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn preset() -> FillPreset {
+        FillPreset {
+            id: "park".into(),
+            form: Form::Tree,
+            models: Vec::new(),
+            spacing_m: 6.0,
+            density_per_ha: 100.0,
+            max_slope_deg: 45.0,
+            half_density_from_deg: 35.0,
+            scale: (0.9, 1.1),
+            tilt_deg: 0.0,
+        }
+    }
+
+    fn square(id: String, x: f64, y: f64, side: f64, preset: &str) -> FillArea {
+        FillArea {
+            id,
+            rings: vec![vec![
+                (x, y),
+                (x + side, y),
+                (x + side, y + side),
+                (x, y + side),
+            ]],
+            preset: preset.into(),
+            density_factor: 1.0,
+            mode: FillMode::Add,
+        }
+    }
+
+    fn prepared<'a>(areas: &'a [FillArea], preset: &'a FillPreset) -> Vec<Prepared<'a>> {
+        areas
+            .iter()
+            .map(|area| Prepared {
+                area,
+                preset,
+                bounds: bounds_of(area.rings.iter().flatten()),
+                stream: area.preset.as_str(),
+                same: Vec::new(),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn thousands_of_small_areas_are_not_paired_with_each_other() {
+        // 6000 gardens of 8 m on a grid 20 m apart, and one that overlaps the first and the second
+        let p = preset();
+        let mut areas: Vec<FillArea> = (0..6000)
+            .map(|i| {
+                let (col, row) = (f64::from(i % 100), f64::from(i / 100));
+                square(format!("garden/{i}"), col * 20.0, row * 20.0, 8.0, "park")
+            })
+            .collect();
+        areas.push(square("overlap".into(), 5.0, 0.0, 19.0, "park"));
+        areas.push(square("other preset".into(), 0.0, 0.0, 8.0, "scrub"));
+        let adds = prepared(&areas, &p);
+        let found = same_preset_overlaps(&adds, 2048.0);
+        let pairs: usize = found.iter().map(Vec::len).sum();
+        // garden 0 and garden 1 each meet the overlapping one, and it meets both: 4 pairs
+        assert_eq!(pairs, 4, "{pairs} pairs looked at");
+        assert_eq!(found.first(), Some(&vec![6000]));
+        assert_eq!(found.get(6000), Some(&vec![0, 1]));
+        assert_eq!(found.get(6001), Some(&Vec::new()), "another preset");
+    }
 }

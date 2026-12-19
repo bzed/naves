@@ -682,3 +682,39 @@ fn a_single_tile_call_looks_only_at_its_tile() {
         );
     }
 }
+
+#[test]
+fn small_areas_of_one_preset_share_one_stream_and_keep_the_spacing_across_their_borders() {
+    // two gardens side by side: with a stream of their own each, the objects on either side of the border could be
+    // closer than the spacing
+    let s = Setup::new(512.0, preset(6.0, 10_000.0));
+    let objects = s.areas(
+        512.0,
+        &[
+            square("garden/a", 10.0, 10.0, 60.0, 500.0, 1.0, FillMode::Add),
+            square("garden/b", 60.0, 10.0, 110.0, 500.0, 1.0, FillMode::Add),
+        ],
+    );
+    let mine = |name: &str| -> Vec<&GeneratedObject> {
+        objects
+            .iter()
+            .filter(|o| o.id.feature.starts_with(name))
+            .collect()
+    };
+    let (a, b) = (mine("garden/a"), mine("garden/b"));
+    assert!(
+        a.len() > 200 && b.len() > 200,
+        "{} and {}",
+        a.len(),
+        b.len()
+    );
+    for p in &a {
+        for q in &b {
+            assert!(
+                dist(p, q) >= 6.0,
+                "{p:?} and {q:?} are {} apart",
+                dist(p, q)
+            );
+        }
+    }
+}
