@@ -651,6 +651,7 @@ fn the_mask_answers_a_million_points_in_a_second() {
             outline,
             trees_m: keep_free_m(kind, Form::Tree),
             bushes_m: keep_free_m(kind, Form::Bush),
+            way: None,
         });
     }
     let mask = ExclusionMask::new(&s, size);
@@ -730,6 +731,7 @@ fn strip_shape(line: &[(f64, f64)], half_m: f64) -> KeptShape {
         },
         trees_m: keep_free_m(KeepKind::Road, Form::Tree),
         bushes_m: keep_free_m(KeepKind::Road, Form::Bush),
+        way: None,
     }
 }
 
@@ -864,6 +866,7 @@ fn a_follower_with_no_free_place_is_dropped_and_counted() {
         },
         trees_m: 3.0,
         bushes_m: 1.0,
+        way: None,
     });
     let mask = ExclusionMask::new(&s, 400.0);
     assert_eq!(
@@ -1120,6 +1123,7 @@ fn rails_and_waterways_are_followed_with_their_own_strips() {
             },
             trees_m: keep_free_m(keep, Form::Tree),
             bushes_m: keep_free_m(keep, Form::Bush),
+            way: None,
         });
         let mask = ExclusionMask::new(&s, 400.0);
         match follow_point((50.0, 101.0), Form::Tree, &Followers::new(&s), &mask, 1.0) {

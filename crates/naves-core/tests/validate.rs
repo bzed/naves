@@ -2578,6 +2578,7 @@ mod trees {
             },
             trees_m: 3.0,
             bushes_m: 1.0,
+            way: None,
         }
     }
 
@@ -2590,6 +2591,7 @@ mod trees {
             },
             trees_m: 3.0,
             bushes_m: 1.0,
+            way: None,
         }
     }
 

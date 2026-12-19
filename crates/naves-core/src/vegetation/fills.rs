@@ -205,6 +205,16 @@ fn area(id: String, rings: Vec<Vec<(f64, f64)>>, preset: &str, factor: f64) -> F
     }
 }
 
+/// A coordinate in whole centimetres, for names.
+fn centimetres(v: f64) -> i64 {
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "a map position in centimetres, rounded, far inside i64"
+    )]
+    let cm = (v * 100.0).round() as i64;
+    cm
+}
+
 fn element_name(e: ElementRef) -> String {
     match e {
         ElementRef::Node(id) => format!("node/{id}"),
@@ -302,20 +312,26 @@ impl Builder<'_, '_> {
     /// a larger one a disc of trees around it, kept the spacing away from the centre tree.
     fn groups(&mut self) {
         let spacing = self.spacing("tree_group");
-        for (i, group) in self.input.forest.groups().iter().enumerate() {
+        for group in self.input.forest.groups() {
+            // named by its place (centimetres), not by its number among the groups, which any group elsewhere shifts
+            let name = format!(
+                "tree_group/{}_{}",
+                centimetres(group.at.0),
+                centimetres(group.at.1)
+            );
             let radius = (group.area_m2 / std::f64::consts::PI).sqrt();
             // the circle through the corners of the hole's polygon has the radius of the spacing
             let hole = spacing / (std::f64::consts::PI / 16.0).cos();
             if group.area_m2 >= GROUP_POINT_BELOW_M2 && radius > hole {
                 self.out.areas.push(area(
-                    format!("tree_group/{i}"),
+                    name.clone(),
                     vec![shapes::disc(group.at, radius), shapes::disc(group.at, hole)],
                     "tree_group",
                     GROUP_FACTOR,
                 ));
             }
             self.out.points.push(FillPoint {
-                id: format!("tree_group/{i}/centre"),
+                id: format!("{name}/centre"),
                 at: group.at,
                 preset: "tree_group".to_owned(),
             });
@@ -325,7 +341,7 @@ impl Builder<'_, '_> {
     /// Scrub under power lines and cable cars (half the scrub's density), and the riparian strips.
     fn strips(&mut self) {
         let s = self.input.surroundings;
-        for (i, kept) in s.kept.iter().enumerate() {
+        for kept in &s.kept {
             if !matches!(
                 kept.kind,
                 KeepKind::PowerLine | KeepKind::MinorPowerLine | KeepKind::Aerialway
@@ -335,8 +351,16 @@ impl Builder<'_, '_> {
             if let Outline::Strip { line, half_m } = &kept.outline
                 && let Some(ring) = shapes::strip_ring(line, half_m + kept.trees_m)
             {
+                // named by the way, not by the place in the list of kept shapes (which every road edit shifts)
                 self.out.areas.push(area(
-                    format!("corridor_scrub/{i}"),
+                    kept.way.map_or_else(
+                        || {
+                            // a shape of no way (made by hand): by its first point
+                            let (x, y) = line.first().copied().unwrap_or_default();
+                            format!("corridor_scrub/at/{}_{}", centimetres(x), centimetres(y))
+                        },
+                        |way| format!("corridor_scrub/way/{way}"),
+                    ),
                     vec![ring],
                     "corridor_scrub",
                     1.0,

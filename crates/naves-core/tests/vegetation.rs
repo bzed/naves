@@ -1015,6 +1015,7 @@ fn road_strip(y: f64, half: f64) -> Surroundings {
             outline: Outline::Strip { line, half_m: half },
             trees_m: 3.0,
             bushes_m: 1.0,
+            way: None,
         }],
     }
 }
@@ -1277,6 +1278,7 @@ fn stream(original_y: f64, built_y: f64) -> Surroundings {
             },
             trees_m: 2.0,
             bushes_m: 0.5,
+            way: None,
         }],
     }
 }
@@ -1321,6 +1323,7 @@ fn a_power_line_through_forest_is_a_strip_of_bushes() {
             outline: Outline::Strip { line, half_m: 0.0 },
             trees_m: 15.0,
             bushes_m: 0.0,
+            way: Some(77),
         }],
     };
     let v = Veg::new(
@@ -1456,6 +1459,7 @@ fn near_water(x: f64, y: f64) -> Surroundings {
             },
             trees_m: 2.0,
             bushes_m: 0.5,
+            way: None,
         }],
     }
 }
@@ -1841,6 +1845,7 @@ fn an_osm_tree_that_is_dropped_does_not_keep_its_park_bare() {
         },
         trees_m: 3.0,
         bushes_m: 1.0,
+        way: None,
     });
     let v = Veg::new(p, None, osm.data, surr, flat_sized(1000.0));
     let input = v.input();

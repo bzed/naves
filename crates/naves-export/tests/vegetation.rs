@@ -201,6 +201,10 @@ struct Opts {
     slope: f64,
     /// A river under a bridge in the middle of the road (the road is then three ways).
     bridge: bool,
+    /// A power line through the forest and a small patch of trees east of it (a tree group).
+    furniture: bool,
+    /// Besides: a road and another small patch of trees, nowhere near the first ones, the patch south of them.
+    unrelated: bool,
 }
 
 impl Default for Opts {
@@ -209,7 +213,47 @@ impl Default for Opts {
             density: 0.25,
             slope: 0.0,
             bridge: false,
+            furniture: false,
+            unrelated: false,
         }
+    }
+}
+
+type Nodes = Vec<(i64, f64, f64)>;
+type Ways = Vec<(i64, Vec<i64>, Vec<(&'static str, &'static str)>)>;
+
+/// The corners of a box, from its x and y range, as nodes numbered from `base`.
+fn corner_of(base: i64, ((x0, x1), (y0, y1)): ((f64, f64), (f64, f64))) -> Nodes {
+    [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]
+        .iter()
+        .enumerate()
+        .map(|(i, &(x, y))| (base + i64::try_from(i).unwrap(), lat_of(y), lon_of(x)))
+        .collect()
+}
+
+/// What `furniture` and `unrelated` of `opts` add to the OpenStreetMap data.
+fn add_extras(opts: Opts, nodes: &mut Nodes, ways: &mut Ways) {
+    if opts.furniture {
+        nodes.push((60, lat_of(600.0), lon_of(120.0)));
+        nodes.push((61, lat_of(600.0), lon_of(880.0)));
+        ways.push((20, vec![60, 61], vec![("power", "line")]));
+        nodes.extend(corner_of(300, ((950.0, 970.0), (500.0, 520.0))));
+        ways.push((
+            21,
+            vec![300, 301, 302, 303, 300],
+            vec![("landuse", "forest")],
+        ));
+    }
+    if opts.unrelated {
+        nodes.push((70, lat_of(100.0), lon_of(950.0)));
+        nodes.push((71, lat_of(400.0), lon_of(950.0)));
+        ways.push((30, vec![70, 71], vec![("highway", "service")]));
+        nodes.extend(corner_of(310, ((30.0, 50.0), (30.0, 50.0))));
+        ways.push((
+            31,
+            vec![310, 311, 312, 313, 310],
+            vec![("landuse", "forest")],
+        ));
     }
 }
 
@@ -267,6 +311,7 @@ fn project_with(proj: &Path, opts: Opts) -> Project {
             (13, vec![54, 55], vec![("waterway", "river")]),
         ]);
     }
+    add_extras(opts, &mut nodes, &mut ways);
     std::fs::write(proj.join("osm/forest.osm.pbf"), pbf(&nodes, &ways)).unwrap();
     let mut p = Project::new("Test", CENTRE.0, CENTRE.1, MAP_M);
     p.scale.horizontal = 1.0;
@@ -1124,4 +1169,40 @@ fn a_road_cut_through_forest_turns_its_steep_cells_to_rock() {
         rock > 0,
         "the steep cells the build moved are no rock in the forest"
     );
+}
+
+/// The objects of the fills named `name` (a prefix of the feature), by id, with their places.
+fn of_fill(generated: &Generated, name: &str) -> std::collections::BTreeMap<String, (f64, f64)> {
+    generated
+        .vegetation
+        .iter()
+        .filter_map(|o| {
+            let id = o.id.as_ref()?;
+            id.feature
+                .starts_with(name)
+                .then(|| (format!("{}/{}", id.feature, id.slot), (o.x, o.y)))
+        })
+        .collect()
+}
+
+#[test]
+fn an_unrelated_edit_leaves_the_corridor_scrub_and_the_tree_groups_as_they_were() {
+    let furniture = Opts {
+        furniture: true,
+        ..Opts::default()
+    };
+    let (_d1, env1, proj1, p1) = setup_with(furniture);
+    let before = generate_with(&proj1, &p1, &env1.tools(), on(), &quiet).unwrap();
+    let (_d2, env2, proj2, p2) = setup_with(Opts {
+        unrelated: true,
+        ..furniture
+    });
+    let after = generate_with(&proj2, &p2, &env2.tools(), on(), &quiet).unwrap();
+    for name in ["corridor_scrub", "tree_group"] {
+        let (a, b) = (of_fill(&before, name), of_fill(&after, name));
+        assert!(!a.is_empty(), "no {name} before");
+        for (id, at) in &a {
+            assert_eq!(b.get(id), Some(at), "{name} {id} changed or went");
+        }
+    }
 }

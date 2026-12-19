@@ -127,6 +127,9 @@ pub struct KeptShape {
     pub trees_m: f64,
     /// How far from the edge bushes are kept.
     pub bushes_m: f64,
+    /// The OpenStreetMap way the shape comes from (set for power lines and aerialways, whose scrub is named by it so
+    /// that a change anywhere else does not rename it); `None` for the rest.
+    pub way: Option<i64>,
 }
 
 /// The keep-free distance of design 9.2 rule 5 in map metres from the edge, for trees and for bushes. A cutline
@@ -159,11 +162,20 @@ fn shape(kind: KeepKind, outline: Outline) -> KeptShape {
         outline,
         trees_m: keep_free_m(kind, Form::Tree),
         bushes_m: keep_free_m(kind, Form::Bush),
+        way: None,
     }
 }
 
 fn strip(kind: KeepKind, line: Vec<(f64, f64)>, half_m: f64) -> KeptShape {
     shape(kind, Outline::Strip { line, half_m })
+}
+
+/// A strip of no width that comes from the OpenStreetMap way `way`.
+fn way_strip(kind: KeepKind, line: Vec<(f64, f64)>, way: i64) -> KeptShape {
+    KeptShape {
+        way: Some(way),
+        ..strip(kind, line, 0.0)
+    }
 }
 
 fn ring(kind: KeepKind, outer: Vec<(f64, f64)>, holes: Vec<Vec<(f64, f64)>>) -> KeptShape {
@@ -653,14 +665,14 @@ pub fn osm_surroundings(
             _ => continue,
         };
         if let Some(line) = projected.line(id) {
-            out.kept.push(strip(kind, line, 0.0));
+            out.kept.push(way_strip(kind, line, id));
         }
     }
     for &element in elements(Kind::Aerialway) {
         if let ElementRef::Way(id) = element
             && let Some(line) = projected.line(id)
         {
-            out.kept.push(strip(KeepKind::Aerialway, line, 0.0));
+            out.kept.push(way_strip(KeepKind::Aerialway, line, id));
         }
     }
     for &element in elements(Kind::Piste) {
