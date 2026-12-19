@@ -2786,6 +2786,45 @@ mod trees {
         );
     }
 
+    fn of_fill(fill: &str, at: (f64, f64)) -> PlacedObject {
+        PlacedObject {
+            id: Some(naves_core::objects::ObjectId {
+                feature: format!("{fill}:1:2"),
+                preset: "veg".to_string(),
+                slot: 0,
+            }),
+            ..tree(at.0, at.1)
+        }
+    }
+
+    #[test]
+    fn a_tree_of_the_dwarf_pine_fill_is_fine_in_the_belt_and_nowhere_else_above_the_line() {
+        let r = VegetationReport::default();
+        // 2200 m is the middle of the belt (2000 to 2300 m), whatever the noise says
+        let pine = of_fill("dwarf_pine", (10.0, 10.0));
+        assert_eq!(
+            run(
+                std::slice::from_ref(&pine),
+                Vec::new(),
+                &bands(),
+                2200.0,
+                &r
+            ),
+            Vec::<Rule>::new()
+        );
+        // a tree of the forest at the same height is a finding
+        let forest = of_fill("forest", (10.0, 10.0));
+        assert_eq!(
+            run(&[forest], Vec::new(), &bands(), 2200.0, &r),
+            vec![Rule::TreeAboveTreeLine]
+        );
+        // and the pine is a finding above the belt
+        assert_eq!(
+            run(&[pine], Vec::new(), &bands(), 2500.0, &r),
+            vec![Rule::TreeAboveTreeLine]
+        );
+    }
+
     #[test]
     fn a_bush_above_the_tree_line_is_no_finding() {
         let r = VegetationReport::default();

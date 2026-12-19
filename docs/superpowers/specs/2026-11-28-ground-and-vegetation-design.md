@@ -205,8 +205,9 @@ climate **[my call]**, the temperate ones fit the northern Alps):
 | below 800 m | broadleaved 60 % (beech, oak, ash, maple, birch), spruce 30 %, pine 10 % |
 | 800 to 1400 m | mixed: spruce 50 %, beech 35 %, larch 10 %, others 5 % |
 | 1400 to 1800 m | spruce 70 %, larch 30 % |
-| 1800 to 2000 m (tree line) | larch and spruce, sparse (density 30 %), bushes (dwarf birch, small spruce) as the dwarf-pine belt |
-| above 2000 m | none |
+| 1800 to 2000 m (tree line) | larch and spruce, density 1.0 in the band: the thinning towards the line is done by the code (9.5) |
+| 2000 to 2300 m (belt) | no trees; bushes (small spruce), small pines as dwarf-pine stand-ins, see 9.5 |
+| above 2300 m | none |
 
 Cold: birch and spruce (Sakhal's models), `winter`/`frozen` variants on snow cells. Dry: Aleppo pine and olive in
 forest, fig, oleander, date palm only near water and settlements **[my call]**. A `leaf_type` from OSM picks the

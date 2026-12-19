@@ -245,6 +245,21 @@ pub fn tree_may_grow_at(bands: &[Band], effective_m: f64) -> bool {
     })
 }
 
+/// Whether a band that is a belt of bushes may hold a plant at an effective height: from 50 m under the top of the
+/// band below it (the transition) up to 50 m over its own top.
+#[must_use]
+pub fn belt_may_hold_at(bands: &[Band], effective_m: f64) -> bool {
+    bands.iter().enumerate().any(|(i, b)| {
+        let from = i
+            .checked_sub(1)
+            .and_then(|k| bands.get(k))
+            .map_or(f64::NEG_INFINITY, |under| {
+                under.below_m - TRANSITION_M / 2.0
+            });
+        is_belt(b) && effective_m >= from && effective_m < b.below_m + TRANSITION_M / 2.0
+    })
+}
+
 /// The smooth value noise in 0..1 of a lattice with the given wavelength (map metres): the hash of the corners
 /// is blended with the smoothstep, so that the result is a pure function of the seed, the salt and the place.
 fn value_noise(seed: u64, salt: u32, at: (f64, f64), wavelength_m: f64) -> f64 {
@@ -294,10 +309,10 @@ fn horizontal(scale: &Scale) -> f64 {
 }
 
 /// The noise that decides where a gap in the thinning forest opens first: 0 to 1, with the short wavelength
-/// (120 m real).
+/// (120 m real) and a lattice of its own (not the wander's).
 #[must_use]
 pub fn clump_noise(seed: u64, scale: &Scale, at: (f64, f64)) -> f64 {
-    value_noise(seed, 1, at, SHORT_WAVE_M * horizontal(scale))
+    value_noise(seed, 5, at, SHORT_WAVE_M * horizontal(scale))
 }
 
 /// The density factor `factor` of the tree line at a place whose clump noise is `clump`: the same mean, but the

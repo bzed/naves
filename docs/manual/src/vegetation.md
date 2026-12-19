@@ -57,16 +57,18 @@ so a rebuild gives the same tree line and an edit elsewhere changes nothing here
 two bands a plant picks the band above with a probability that runs linearly from 0 to 1 over 100 m, so the bands
 mix instead of ending in a line. Over the last 250 m below the tree line (the top of the last band with trees) the
 forest density falls smoothly to 0.3 of the band's, in clumps (the gaps open where the noise is low), trees of size 3
-stop 150 m below the line and size 1 is preferred in the last 50 m, and the scale of a tree falls to 0.8 of its
+stop 150 m below the line and only size 1 grows in the last 50 m (a model of size 1 is the only one asked for), and the scale of a tree falls to 0.8 of its
 normal at the line.
 
 **The dwarf-pine belt.** A band with bushes and no trees (`bushes = { ... }` without `trees`) is a belt of bushes:
 the default temperate set has one from 2000 to 2300 m. Its bushes (the `dwarf_pine` preset: the spacing of the forest
 edge, 2.5 m) stand in patches of about 20 to 80 m with open ground between them, never on rock cells or on slopes
 above 45 degrees, and in its lowest 100 m a few single small trees of the last band with trees stand between the
-patches (the *Kampfzone*) at 0.6 of their scale. There is no forest in a belt of bushes. The game has no *Pinus
-mugo*. The default takes the low spruce bushes `b_piceaabies_1f` and `b_piceaabies_1fb`; candidates to judge in the
-game are the small pines `t_pinussylvestris_1f` and `_1s` at scale 0.5 to 0.7, the dwarf birches `betulanana` and
+patches (the *Kampfzone*) at 0.6 of their scale. About 3 in 10 of the plants in a patch are small Scots pines
+(`t_pinussylvestris_1f` and `_1s`, size 1, also at 0.6 of their scale, so 0.5 to 0.7) as stand-ins for the dwarf pine; a
+tree of the belt keeps the distances of a tree from roads, buildings and the like, not those of a bush. There is no forest in a belt of bushes. The game has no *Pinus
+mugo*. The default stands in with the low spruce bushes `b_piceaabies_1f` and `b_piceaabies_1fb` and the small pines
+above; other candidates to judge in the game are the dwarf birches `betulanana` and
 `betulahumilis` (Sakhal) and `b_pinusbrutia_1s` (Nasdara, a low Mediterranean pine that needs that archive and a
 temperate entry in `vegetation-tags.toml`). Which one stands is a matter of the tag file and the band's `bushes`, not
 of code.

@@ -31,7 +31,9 @@ use crate::smooth::SmoothReport;
 use crate::surface::SurfaceClass;
 use crate::surround::{ExclusionMask, KeepKind};
 use crate::vegetation::VegetationReport;
-use crate::vegetation::bands::{Band, Wander, effective_height_m, tree_may_grow_at};
+use crate::vegetation::bands::{
+    Band, Wander, belt_may_hold_at, effective_height_m, tree_may_grow_at,
+};
 use crate::vegetation::tags::{Kind, TreeTags};
 
 /// A bridge's deck that ends this far (metres) above or below the road or junction it joins is a finding.
@@ -453,7 +455,14 @@ pub fn check_vegetation(
             .is_some_and(|t| t.kind == Kind::Tree);
         if is_tree {
             let effective = effective_height_m(hm, scale, at, wander.seed, wander.southern);
-            if !tree_may_grow_at(bands, effective) {
+            // the small trees of the dwarf-pine fill stand in the belt, the forest's do not
+            let dwarf = tree
+                .id
+                .as_ref()
+                .is_some_and(|id| id.feature.starts_with("dwarf_pine"));
+            let allowed =
+                tree_may_grow_at(bands, effective) || (dwarf && belt_may_hold_at(bands, effective));
+            if !allowed {
                 out.push(violation(
                     Rule::TreeAboveTreeLine,
                     at,

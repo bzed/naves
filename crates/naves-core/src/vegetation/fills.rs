@@ -25,8 +25,8 @@ use crate::surround::{
     follow_line, follow_point,
 };
 use crate::vegetation::bands::{
-    Band, KAMPFZONE_M, band_index_for, clump_noise, clumped_factor, effective_height_m, has_trees,
-    in_dwarf_patch, is_belt, position_roll, tree_line_at,
+    Band, KAMPFZONE_M, Wander, band_index_for, clump_noise, clumped_factor, effective_height_m,
+    has_trees, in_dwarf_patch, is_belt, position_roll, tree_line_at,
 };
 use crate::vegetation::forest::Forest;
 use crate::vegetation::tags::{Kind as PlantKind, Leaf, TreeTags};
@@ -580,6 +580,9 @@ fn has_class(grid: &SurfaceGrid, class: SurfaceClass) -> bool {
 const KAMPF_TREE_ACCEPT: f64 = 0.05;
 /// The share of the plants inside a patch of the belt's lowest [`KAMPFZONE_M`] that are small trees.
 pub(super) const KAMPF_TREE_SHARE: f64 = 0.04;
+/// The share of the plants in a patch of the belt that are small pines (stand-ins for the dwarf pine, which the
+/// game lacks); the rest are bushes.
+pub(super) const DWARF_PINE_SHARE: f64 = 0.3;
 /// The factor on the scale of the small trees of the belt (the spec says 0.5 to 0.7; the scale of a plant is 0.9 to
 /// 1.1 of this).
 const DWARF_TREE_SCALE: f64 = 0.6;
@@ -618,9 +621,8 @@ pub(super) struct Site {
 
 pub(super) fn site(input: &VegetationInput<'_>, at: (f64, f64)) -> Site {
     let p = input.project;
-    let seed = p.vegetation.seed;
-    let effective_m =
-        effective_height_m(input.heightmap, &p.scale, at, seed, p.area.center_lat < 0.0);
+    let Wander { seed, southern } = Wander::of(p);
+    let effective_m = effective_height_m(input.heightmap, &p.scale, at, seed, southern);
     Site {
         effective_m,
         band: band_index_for(input.bands, effective_m, position_roll(seed, at)),
@@ -806,14 +808,23 @@ pub fn place_fills(
         choose: &choose,
     };
     let mut objects = fill(&ctx, &fills.areas, &fills.lines, &fills.points, tiles);
+    let is_tree = |model: &str| {
+        input
+            .tags
+            .get(&model.to_lowercase())
+            .is_some_and(|t| t.kind == PlantKind::Tree)
+    };
+    // a tree of a preset of bushes (the single trees of scrub and of the dwarf-pine belt) keeps the distances of a
+    // tree: the mask was asked for a bush before the model was chosen
+    objects.retain(|o| {
+        let base = o.id.feature.split([':', '/']).next().unwrap_or_default();
+        let bush_preset = all.get(base).is_some_and(|p| p.form == Form::Bush);
+        !(bush_preset && is_tree(&o.model) && input.mask.blocked((o.x, o.y), Form::Tree))
+    });
     // trees get smaller towards the tree line, and the small trees of the belt are small (design 9.5); the factor
     // belongs to the place only, so it is the same whichever tiles are asked for
     for o in &mut objects {
-        if !input
-            .tags
-            .get(&o.model)
-            .is_some_and(|t| t.kind == PlantKind::Tree)
-        {
+        if !is_tree(&o.model) {
             continue;
         }
         o.scale *= if o.id.feature.starts_with("dwarf_pine") {

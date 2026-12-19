@@ -19,7 +19,7 @@ use crate::surround::{KeepKind, YOUNG_ONLY_FROM_M};
 use crate::vegetation::bands::{Band, has_trees, tree_line_at};
 use crate::vegetation::tags::{Kind, Leaf, Stand, TreeTags, Variant};
 
-use super::{KAMPF_TREE_SHARE, VegetationInput, in_kampfzone, in_patch, site};
+use super::{DWARF_PINE_SHARE, KAMPF_TREE_SHARE, VegetationInput, in_kampfzone, in_patch, site};
 
 /// Palms, figs and oleander grow only this close to water or settlement ground in a dry climate (map metres).
 const WET_REACH_M: f64 = 200.0;
@@ -37,6 +37,9 @@ const BIG: &Sizes = &[(3, 1.0)];
 const SOLITARY_SIZES: &Sizes = &[(3, 50.0), (2, 40.0), (1, 10.0)];
 const ANY_SIZE: &Sizes = &[(1, 1.0), (2, 1.0), (3, 1.0)];
 const YOUNG_SIZES: &Sizes = &[(2, 60.0), (1, 40.0)];
+
+/// The species of the small trees that stand in a belt of bushes beside its bushes (the game has no *Pinus mugo*).
+const DWARF_PINE_SPECIES: &str = "pinussylvestris";
 
 /// Share of the objects of the forest edge that are bushes.
 const EDGE_BUSH_SHARE: f64 = 0.6;
@@ -161,10 +164,11 @@ enum Recipe {
     Riparian,
     DwarfBush,
     DwarfTree,
+    DwarfPine,
 }
 
 impl Recipe {
-    const ALL: [Recipe; 16] = [
+    const ALL: [Recipe; 17] = [
         Recipe::Forest,
         Recipe::Undergrowth,
         Recipe::EdgeBush,
@@ -181,6 +185,7 @@ impl Recipe {
         Recipe::Riparian,
         Recipe::DwarfBush,
         Recipe::DwarfTree,
+        Recipe::DwarfPine,
     ];
 
     /// The leaf type the recipe asks for, given the one that the place or the preset suggests.
@@ -211,6 +216,7 @@ impl Recipe {
                 | Recipe::Orchard
                 | Recipe::Riparian
                 | Recipe::DwarfTree
+                | Recipe::DwarfPine
         )
     }
 
@@ -272,6 +278,11 @@ impl Recipe {
             Recipe::Orchard => free(Kind::Tree, ANY_SIZE, None, Role::Fruit),
             Recipe::Riparian => free(Kind::Tree, ANY_SIZE, None, Role::Riparian),
             Recipe::DwarfTree => trees(ONE, Stand::Solitary, false),
+            // the stand-in for the dwarf pine: the small Scots pines, whatever the band says
+            Recipe::DwarfPine => Spec {
+                prefixes: vec![(DWARF_PINE_SPECIES.to_owned(), 1.0)],
+                ..free(Kind::Tree, ONE, None, Role::Any)
+            },
         }
     }
 }
@@ -550,7 +561,8 @@ impl<'a> Ctx<'a> {
         r: f64,
     ) -> Option<String> {
         let band = band_index.and_then(|i| self.input.bands.get(i));
-        if recipe.is_tree() && band.is_none_or(|b| !has_trees(b)) {
+        if recipe.is_tree() && recipe != Recipe::DwarfPine && band.is_none_or(|b| !has_trees(b)) {
+            // (the dwarf pines stand in the belt's own band)
             // above the tree line, or in a belt of bushes
             return None;
         }
@@ -719,21 +731,29 @@ fn single_or_row(
 /// its patches a small tree of the last band with trees, and inside a few of them too.
 fn dwarf_pine(ctx: &Ctx<'_>, at: (f64, f64), r: f64) -> Option<String> {
     let belt = ctx.band_index?;
+    let pine = |r: f64| ctx.recipe(Recipe::DwarfPine, None, at, r);
     let tree = |r: f64| ctx.recipe_in(belt.checked_sub(1), Recipe::DwarfTree, None, at, r);
-    if !in_kampfzone(ctx.input, ctx.site) {
-        return ctx.recipe(Recipe::DwarfBush, None, at, r);
-    }
-    if !in_patch(ctx.input, at) {
+    let kampf = in_kampfzone(ctx.input, ctx.site);
+    if kampf && !in_patch(ctx.input, at) {
         return tree(r);
     }
-    if r < KAMPF_TREE_SHARE {
-        tree(r / KAMPF_TREE_SHARE)
+    // inside a patch: the single trees of the Kampfzone, then the small pines, then the bushes
+    let r = if kampf {
+        if r < KAMPF_TREE_SHARE {
+            return tree(r / KAMPF_TREE_SHARE);
+        }
+        (r - KAMPF_TREE_SHARE) / (1.0 - KAMPF_TREE_SHARE)
+    } else {
+        r
+    };
+    if r < DWARF_PINE_SHARE {
+        pine(r / DWARF_PINE_SHARE)
     } else {
         ctx.recipe(
             Recipe::DwarfBush,
             None,
             at,
-            (r - KAMPF_TREE_SHARE) / (1.0 - KAMPF_TREE_SHARE),
+            (r - DWARF_PINE_SHARE) / (1.0 - DWARF_PINE_SHARE),
         )
     }
 }

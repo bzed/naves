@@ -417,15 +417,15 @@ fn count_plants(
         let base = key
             .or(fill)
             .map_or("unknown", |k| k.split('/').next().unwrap_or(k));
-        let seed = p.project.vegetation.seed;
+        let wander = Wander::of(p.project);
         let effective = effective_height_m(
             p.heightmap,
             &p.project.scale,
             at,
-            seed,
-            p.project.area.center_lat < 0.0,
+            wander.seed,
+            wander.southern,
         );
-        let band = band_for(&p.ground.bands, effective, position_roll(seed, at));
+        let band = band_for(&p.ground.bands, effective, position_roll(wander.seed, at));
         let band_name = band.map_or_else(
             || "above".to_owned(),
             |b| format!("below_{:.0}m", b.below_m),

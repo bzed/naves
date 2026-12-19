@@ -2090,9 +2090,10 @@ fn above_the_tree_line_only_dwarf_pine_patches() {
         }
     }
     // mostly low bushes, between 1950 and 2350 m effective; trees only in the lowest 100 m of the belt
+    let is_pine = |o: &GeneratedObject| o.model.contains("pinussylvestris");
     let trees: Vec<_> = belt
         .iter()
-        .filter(|o| v.tag(o).kind == ModelKind::Tree)
+        .filter(|o| v.tag(o).kind == ModelKind::Tree && !is_pine(o))
         .collect();
     assert!(trees.len() * 6 < belt.len(), "{} trees", trees.len());
     for o in &trees {
@@ -2209,4 +2210,79 @@ fn the_tree_line_is_reproducible_and_tile_local() {
         hm,
     );
     assert_ne!(first, run(&other).iter().map(key).collect::<Vec<_>>());
+}
+
+#[test]
+fn a_belt_of_bushes_has_small_pines_among_its_bushes() {
+    // 2150 m everywhere: the middle of the belt
+    let v = forest_on(northward(2150.0, 0.0));
+    let objects = v.run(0.0, 0.0, 1000.0, 1000.0);
+    let belt = of(&objects, "dwarf_pine");
+    let pines: Vec<_> = belt
+        .iter()
+        .filter(|o| o.model.contains("pinussylvestris"))
+        .collect();
+    let share = pines.len() as f64 / belt.len() as f64;
+    assert!(
+        (0.2..0.4).contains(&share),
+        "{share} pines of {}",
+        belt.len()
+    );
+    for o in &pines {
+        assert_eq!(v.tag(o).kind, ModelKind::Tree);
+        assert_eq!(v.tag(o).size, 1);
+        assert!((0.45..0.75).contains(&o.scale), "scale {}", o.scale);
+    }
+    let bushes = belt
+        .iter()
+        .filter(|o| v.tag(o).kind == ModelKind::Bush)
+        .count();
+    assert!(bushes * 2 > belt.len(), "{bushes} bushes of {}", belt.len());
+}
+
+#[test]
+fn a_tree_of_the_belt_keeps_the_tree_distance_from_a_road() {
+    // 2040 m: the lowest 100 m of the belt, where single trees stand between the patches; four roads, 7 m wide
+    let kept = [200.0, 400.0, 600.0, 800.0]
+        .iter()
+        .map(|&y| KeptShape {
+            kind: KeepKind::Road,
+            outline: Outline::Strip {
+                line: vec![(0.0, y), (1000.0, y)],
+                half_m: 3.5,
+            },
+            trees_m: 3.0,
+            bushes_m: 1.0,
+            way: None,
+        })
+        .collect();
+    let v = Veg::new(
+        project(),
+        Some(&forest_cover),
+        OsmData::default(),
+        Surroundings {
+            lines: Vec::new(),
+            kept,
+        },
+        northward(2040.0, 0.0),
+    );
+    let objects = v.run(0.0, 0.0, 1000.0, 1000.0);
+    let belt = of(&objects, "dwarf_pine");
+    let from_road = |o: &GeneratedObject| {
+        [200.0_f64, 400.0, 600.0, 800.0]
+            .iter()
+            .map(|y| (o.y - y).abs())
+            .fold(f64::MAX, f64::min)
+    };
+    let trees = belt.iter().filter(|o| v.tag(o).kind == ModelKind::Tree);
+    // 3.5 m half width and 3 m for a tree
+    let near: Vec<_> = trees.filter(|o| from_road(o) < 6.5 - 0.01).collect();
+    assert!(near.is_empty(), "{} trees too near a road", near.len());
+    // a bush may stand 1 m from the edge
+    assert!(
+        belt.iter()
+            .any(|o| v.tag(o).kind == ModelKind::Bush && from_road(o) < 6.0),
+        "no bush near a road"
+    );
+    assert!(belt.iter().any(|o| v.tag(o).kind == ModelKind::Tree));
 }

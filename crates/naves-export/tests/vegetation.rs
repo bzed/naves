@@ -1394,6 +1394,11 @@ fn the_stage_plants_a_forest_that_ends_in_a_belt_of_dwarf_pines() {
         report.by_band
     );
     assert!(
+        !report.by_band.contains_key("above"),
+        "{:?}",
+        report.by_band
+    );
+    assert!(
         !g.violations
             .iter()
             .any(|v| v.rule == Rule::TreeAboveTreeLine),
