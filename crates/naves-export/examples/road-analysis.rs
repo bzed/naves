@@ -401,6 +401,21 @@ fn road_analysis_rest(dir: &Path, project: &Project, tools: &Tools, solve: Solve
         let rails =
             naves_core::roadnet::split_rails(&naves_core::roadnet::build_graph(read.features())).1;
         // the same railways as the build placed them (the lines the fit chose), for the crossings of the moved roads with them
+        // the ways of the abandoned trackbeds, as the build's `trackbed_ways` has them
+        let bed_ways: std::collections::BTreeSet<i64> = read
+            .features()
+            .iter()
+            .filter(|f| {
+                matches!(
+                    f.kind,
+                    naves_core::features::FeatureKind::Rail {
+                        trackbed_only: true,
+                        ..
+                    }
+                )
+            })
+            .map(|f| f.way_id)
+            .collect();
         let placed = rail_fit.as_ref().map(|fit| {
             let mut placed = rails.clone();
             placed.stretches.clone_from(&fit.stretches);
@@ -411,6 +426,7 @@ fn road_analysis_rest(dir: &Path, project: &Project, tools: &Tools, solve: Solve
             &widened,
             &rails,
             placed.as_ref(),
+            &bed_ways,
             read.bridge_water(),
             &catalog,
         );
@@ -9731,6 +9747,7 @@ fn corridor_runs(
     graph: &naves_core::roadnet::RoadGraph,
     rails: &naves_core::roadnet::Rails,
     placed: Option<&naves_core::roadnet::Rails>,
+    bed_ways: &std::collections::BTreeSet<i64>,
     bridge_water: &[naves_core::features::WaterLine],
     catalog: &PieceCatalog,
 ) {
@@ -9739,7 +9756,7 @@ fn corridor_runs(
     corridor_report("CORRIDOR", report);
     // the lines of two kinds that cross, on the members the graph and the OpenStreetMap lines give
     let water = bridge_water.to_vec();
-    let count = |rails: &naves_core::roadnet::Rails| -> [usize; 3] {
+    let count = |rails: &naves_core::roadnet::Rails| -> ([usize; 3], Vec<String>) {
         let members =
             naves_export::corridor_stage::members(graph, rails, &water, catalog, &|_| 1, false);
         let bucket = |a: Kind, b: Kind| -> Option<usize> {
@@ -9752,28 +9769,132 @@ fn corridor_runs(
         };
         let kind_at = |i: usize| -> Kind { members.get(i).map_or(Kind::Water, |m| m.kind) };
         let mut counted = [0_usize; 3];
+        let mut pairs = Vec::new();
         for ((a, b), n) in crossings(&members) {
             if let Some(k) = bucket(kind_at(a), kind_at(b)) {
                 counted[k] += n;
+                if k == 0
+                    && let (Some(x), Some(y)) = (members.get(a), members.get(b))
+                {
+                    let at = x.line.first().copied().unwrap_or_default();
+                    pairs.push(format!(
+                        "{} {} {n} at ({:.0}, {:.0})",
+                        x.id, y.id, at.0, at.1
+                    ));
+                }
             }
         }
-        counted
+        (counted, pairs)
     };
-    let counted = count(rails);
+    let (counted, _) = count(rails);
     println!(
         "CORRIDOR crossings road_rail {} road_water {} rail_water {}",
         counted[0], counted[1], counted[2]
     );
+    // the drawn lines, track and trackbed apart (the trackbeds by the way of their stretch's id, as the build knows them)
+    let is_bed = |s: &naves_core::roadnet::Stretch| {
+        s.id.split(':')
+            .next()
+            .and_then(|w| w.parse::<i64>().ok())
+            .is_some_and(|w| bed_ways.contains(&w))
+    };
+    {
+        let part = |bed: bool| -> naves_core::roadnet::Rails {
+            let mut rails = rails.clone();
+            rails.stretches.retain(|s| is_bed(s) == bed);
+            for stretch in &mut rails.stretches {
+                stretch.path = false;
+            }
+            rails
+        };
+        let (track, _) = count(&part(false));
+        let (bed, bed_pairs) = count(&part(true));
+        for pair in &bed_pairs {
+            println!("CORRIDOR crossing_drawn trackbed {pair}");
+        }
+        println!(
+            "CORRIDOR crossings_drawn road_track {} road_trackbed {} (rail_water: track {}, trackbed {})",
+            track[0], bed[0], track[2], bed[2]
+        );
+    }
     // the same against the railways as placed (the lines the fit chose), where the build has them: a road that the step moved off
     // a widened curve can cross a drawn line that it does not cross as placed
+    // (the abandoned trackbeds are `path` stretches, which `members` skips: they are counted apart, with the flag cleared, on their
+    // placed line, which is the drawn one)
     if let Some(placed) = placed {
-        let counted = count(placed);
+        let part = |bed: bool| -> naves_core::roadnet::Rails {
+            let mut rails = placed.clone();
+            rails.stretches.retain(|s| s.path == bed);
+            for stretch in &mut rails.stretches {
+                stretch.path = false;
+            }
+            rails
+        };
+        let (track, _) = count(&part(false));
+        let (bed, bed_pairs) = count(&part(true));
+        for pair in &bed_pairs {
+            println!("CORRIDOR crossing_placed trackbed {pair}");
+        }
         println!(
-            "CORRIDOR crossings_placed road_rail {} road_water {} rail_water {}",
-            counted[0], counted[1], counted[2]
+            "CORRIDOR crossings_placed road_track {} road_trackbed {} (rail_water: track {}, trackbed {})",
+            track[0], bed[0], track[2], bed[2]
         );
     }
     println!("TIMING corridor {:.1} s", t.elapsed().as_secs_f64());
+}
+
+/// The crossings of the build's final roads (`features`) with the railways as the build placed them (`placed`), for the track
+/// and for the abandoned trackbeds apart: `members` skips a trackbed (`stretch.path`), so the trackbeds are counted with the flag
+/// cleared. A trackbed is laid on its drawn line. `features` are the OpenStreetMap roads, not moved by the step, so this is the
+/// count of the network without the step. Printed as `RAIL crossings_placed_unmoved_roads`.
+fn placed_crossings(
+    features: &[naves_core::features::Feature],
+    placed: &naves_core::roadnet::Rails,
+    tools: &Tools,
+) {
+    use naves_core::corridor::{Kind, crossings};
+    let Ok(catalog) = road_catalog(tools, &tools.cache_dir) else {
+        println!("RAIL crossings_placed unavailable (no catalog)");
+        return;
+    };
+    let (roads, _) = naves_core::roadnet::split_rails(&naves_core::roadnet::build_graph(features));
+    let count =
+        |keep: &dyn Fn(&naves_core::roadnet::Stretch) -> bool| -> (usize, usize, Vec<String>) {
+            let mut rails = placed.clone();
+            rails.stretches.retain(|s| keep(s));
+            for stretch in &mut rails.stretches {
+                stretch.path = false;
+            }
+            let members =
+                naves_export::corridor_stage::members(&roads, &rails, &[], &catalog, &|_| 1, false);
+            let kind_at = |i: usize| members.get(i).map(|m| m.kind);
+            let mut n = 0;
+            let mut pairs = Vec::new();
+            for ((a, b), k) in crossings(&members) {
+                if matches!(
+                    (kind_at(a), kind_at(b)),
+                    (Some(Kind::Road), Some(Kind::Rail)) | (Some(Kind::Rail), Some(Kind::Road))
+                ) {
+                    n += k;
+                    if let (Some(x), Some(y)) = (members.get(a), members.get(b)) {
+                        let at = x.line.first().copied().unwrap_or_default();
+                        pairs.push(format!(
+                            "{} {} {k} at ({:.0}, {:.0})",
+                            x.id, y.id, at.0, at.1
+                        ));
+                    }
+                }
+            }
+            (n, rails.stretches.len(), pairs)
+        };
+    let (track, tracks, _) = count(&|s| !s.path);
+    let (bed, beds, bed_pairs) = count(&|s| s.path);
+    for pair in &bed_pairs {
+        println!("RAIL crossing_placed_unmoved_roads trackbed {pair}");
+    }
+    println!(
+        "RAIL crossings_placed_unmoved_roads road_track {track} ({tracks} stretches) road_trackbed {bed} ({beds} stretches)"
+    );
 }
 
 /// `NAVES_RAIL`: the build's pipeline with the rail stage `on` or `off`, and its `BUILD` and `RAIL` blocks.
@@ -9899,6 +10020,7 @@ fn rail_measure(dir: &Path, project: &mut Project, tools: &Tools, switch: &str, 
     println!("RAIL track_m {:.2}", report.track_km * 1000.0);
     println!("RAIL trackbed_km {:.3}", report.trackbed_km);
     println!("RAIL pieces {}", report.pieces);
+    placed_crossings(&generated.features, &report.rails, tools);
     println!("RAIL pieces_per_km {:.1}", report.pieces_per_km);
     println!(
         "RAIL widened_curves {} unreached {} max_move_m {:.2}",
