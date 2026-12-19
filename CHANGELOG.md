@@ -278,6 +278,15 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- **A fit and a corridor solve refuse a line of OpenStreetMap drawn kilometres long, instead of working on it for
+  minutes**: all OpenStreetMap input is untrusted, and neither had a bound. The work of the fit grows with the square of
+  the line's length (the beam takes a step every piece and its states spread over the whole line), so a way that a
+  mutation stretches over kilometres held the `rail_input` fuzz target for 61 s, 69 s and more than 120 s per 3.5 KB
+  unit. A line longer than `roadfit::MAX_FIT_LENGTH_M` (4 000 m) is now refused as `FitError::TooLong` before the search,
+  and a member of a group longer than `corridor::MAX_MEMBER_LINE_M` (20 000 m) as `CorridorError::Solve` before it is
+  sampled. Neither changes the build: the longest line the Berchtesgaden example fits is 3 050 m (4 114 fits measured,
+  heaviest 1 471 522 states) and the map's output is bit for bit the same. The fuzz case fits lines of up to 1 000 m
+  (`MAX_FIT_LINE_M`), which is where the map's own fits are, and the three slow units are seeds of the target now.
 - **A widened railway curve over the end of a road drawn ending at the track is a `corridor_exception`**: OpenStreetMap
   draws such a road as a dead end within its half width and 5 m of the track (the rule the clearance counts as a crossing
   at its foot); the widened curve passing over that end was reported as a `road_rail_conflict` (a defect of the step). It

@@ -15,8 +15,8 @@ use naves_core::catalog::testing::synthetic_catalog;
 use naves_core::catalog::{Family, PieceKind, RoadPiece};
 use naves_core::roadfit::{
     EndGoal, FIT_EPOCH, FIT_HISTORY, FitError, FitKey, FitMemo, FitPiece, FitRules, FitStore,
-    GAP_CLOSED_M, MAX_STORED_PIECES, Pose, StretchFit, check_fit, fit_key, fit_line, fit_line_with,
-    rail_pieces,
+    GAP_CLOSED_M, MAX_FIT_LENGTH_M, MAX_STORED_PIECES, Pose, StretchFit, check_fit, fit_key,
+    fit_line, fit_line_with, rail_pieces,
 };
 use proptest::prelude::*;
 
@@ -900,4 +900,56 @@ fn a_fit_that_the_store_holds_is_not_made_again() {
 /// [`fit_line_with`] of the store test's line.
 fn made_of(pieces: &[RoadPiece], rules: &FitRules, path: &[(f64, f64)], start: Pose) -> StretchFit {
     fit_line_with(path, start, EndGoal::Free, pieces, rules).unwrap()
+}
+
+/// The pieces and the rules of the standard rail set.
+fn rail_set() -> (Vec<RoadPiece>, FitRules) {
+    let catalog = synthetic_catalog();
+    (
+        rail_pieces(&catalog, Family::Rail),
+        FitRules::for_family(&catalog, Family::Rail),
+    )
+}
+
+/// Fits `path` as a line of track, from its first point towards its last.
+fn fit_track(path: &[(f64, f64)]) -> Result<StretchFit, FitError> {
+    let (pieces, rules) = rail_set();
+    let (Some(&first), Some(&second), Some(&last)) = (path.first(), path.get(1), path.last())
+    else {
+        return Err(FitError::TooFewPoints);
+    };
+    let start = at(
+        first.0,
+        first.1,
+        (second.0 - first.0).atan2(second.1 - first.1),
+    );
+    fit_line_with(path, start, EndGoal::Point(last), &pieces, &rules)
+}
+
+#[test]
+fn a_line_longer_than_a_fit_searches_is_refused_before_the_search() {
+    // the work of the beam search grows with the square of the line's length: a line far past what the example
+    // map fits is refused for what it is, not searched for minutes
+    let length = MAX_FIT_LENGTH_M + 1_000.0;
+    let error = fit_track(&straight_line(length)).unwrap_err();
+    assert_eq!(error, FitError::TooLong, "a {length:.0} m line");
+}
+
+/// A line of up to `length` metres along y, sampled every 5 m as OpenStreetMap draws one.
+fn sampled_line(length: f64) -> Vec<(f64, f64)> {
+    let mut out = Vec::new();
+    let mut along = 0.0;
+    while along <= length {
+        out.push((0.0, along));
+        along += 5.0;
+    }
+    out
+}
+
+#[test]
+fn a_line_at_the_budget_of_the_length_is_still_fitted() {
+    // the longest line the example map fits is 3 050 m (measured 2026-12-19), sampled every few metres as
+    // OpenStreetMap draws one: the budget must not cut under it, and such a line is well inside the work budget
+    let fit = fit_track(&sampled_line(MAX_FIT_LENGTH_M)).expect("a line at the budget");
+    assert!(fit.gap_m < 1.0, "{}", fit.gap_m);
 }

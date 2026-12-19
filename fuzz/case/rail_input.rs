@@ -29,6 +29,15 @@ mod rail_input_case {
     /// At most this many lines of track go through the corridor solve: it is the slow part of the case.
     const MAX_SOLVED: usize = 4;
 
+    /// At most this long a line of track is fitted, in metres: 1 000.
+    ///
+    /// The work of a fit grows with the square of the line's length, so a unit of a few kilobytes that holds a line of
+    /// kilometres holds the fuzzer for a minute (the slow units of 2026-12-19 were 730 m to 2 030 m long). The library
+    /// refuses a line over `MAX_FIT_LENGTH_M` (4 000 m) outright; the case stays quicker than that, because the fitting
+    /// of long lines is what the golden file of `naves-core`'s fit tests pins, and a unit of the target is worth more
+    /// when it is fast than when it reaches the length of a whole map. A longer line is counted and not fitted.
+    const MAX_FIT_LINE_M: f64 = 1_000.0;
+
     /// Where the road lies beside the track, in metres to the north.
     const ROAD_OFFSET_M: f64 = 3.0;
 
@@ -126,6 +135,15 @@ mod rail_input_case {
                 for params in [Params::FIRST, Params::SECOND] {
                     let _ = solve(&members, &[], None, params);
                 }
+            }
+            let mut length = 0.0;
+            for pair in points.windows(2) {
+                if let [a, b] = pair {
+                    length += (b.0 - a.0).hypot(b.1 - a.1);
+                }
+            }
+            if length > MAX_FIT_LINE_M {
+                continue;
             }
             let start = Pose {
                 x: first.0,

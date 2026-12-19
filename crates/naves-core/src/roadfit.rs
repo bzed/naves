@@ -43,6 +43,22 @@ pub const FIT_HISTORY: [(u32, &str); 1] = [(
 /// Most pieces a fit read from a [`FitStore`] may have: anything longer is not the fit of a map's road or rail.
 pub const MAX_STORED_PIECES: usize = 100_000;
 
+/// The longest line a fit searches, in metres: 4 000.
+///
+/// The work of a fit grows with the square of the line's length: the beam takes a step every piece, so at most
+/// `L / 2` steps, and the states of a step are spread over the buckets of progress the pieces reach, so at most
+/// `BEAM_WIDTH × L / BUCKET_M` of them. Measured on the example map (Berchtesgaden, 2048, 4 114 fits) and on the
+/// fit golden, the work is far below that bound and still sharp: the map's longest line is 3 050 m and its heaviest
+/// fit 1 471 522 states (2 430 m, 2.0 s), the golden's heaviest 4 161 616 states over 3 000 m, and a line of the
+/// whole 4 000 m drawn as two points (the worst the beam does at that length) fits in 2.6 s. 4 000 m leaves the map
+/// and the golden untouched. A longer line is refused as [`FitError::TooLong`] before the search, so that a way of
+/// OpenStreetMap drawn kilometres long — or one mutated — costs a comparison per point and no search at all.
+///
+/// It is the input size and not a count of the work done, because that is what the caller has: a stretch of the map
+/// is a line of a few hundred metres (its median stretch 43 m, its median fit 76 m), so a line of kilometres is
+/// untrusted input before it is expensive work.
+pub const MAX_FIT_LENGTH_M: f64 = 4_000.0;
+
 /// A gap this small between the end of the fit and its goal counts as closed.
 pub const GAP_CLOSED_M: f64 = 0.10;
 /// A gap up to this is tolerated.
@@ -254,6 +270,10 @@ pub enum FitError {
     /// No straight or arc to build with.
     #[error("there are no road pieces to fit with")]
     NoPieces,
+    /// The line is longer than a fit searches ([`MAX_FIT_LENGTH_M`]): the work of a fit grows with the square of the
+    /// line's length, so a line far past what a map draws is refused instead of searched.
+    #[error("the line is longer than a fit searches")]
+    TooLong,
 }
 
 fn wrap(a: f64) -> f64 {
@@ -1671,7 +1691,9 @@ pub fn fit_line(
 /// [`StretchFit::gap_m`] and the deviations), and the caller judges it against [`FitRules::lateral_tolerance_m`].
 ///
 /// # Errors
-/// [`FitError`] only for input that cannot be fitted at all.
+/// [`FitError`] only for input that cannot be fitted at all, and [`FitError::TooLong`] for a line longer than
+/// [`MAX_FIT_LENGTH_M`]: nothing of it is fitted, so that no caller reads a fit that was cut short as one that was
+/// searched.
 pub fn fit_line_with(
     path: &[(f64, f64)],
     start: Pose,
@@ -1707,6 +1729,9 @@ pub fn fit_line_with(
         return Err(FitError::NoPieces);
     }
     let line = Line::new(path);
+    if line.length() > MAX_FIT_LENGTH_M {
+        return Err(FitError::TooLong);
+    }
     let lattice = if exact {
         Some(Lattice::new(&straights, line.length() * 1.2 + 100.0).ok_or(FitError::NoPieces)?)
     } else {

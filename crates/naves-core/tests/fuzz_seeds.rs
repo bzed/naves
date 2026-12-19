@@ -402,6 +402,10 @@ fn rail_input_seeds() {
             // a standard-gauge and a narrow-gauge line
             "valid" => Some((2, 2)),
             "hairpin" => Some((1, 1)),
+            // the three slow units of the 10 minute run of 2026-12-19 (61 s, 69 s and more than 120 s alone): a
+            // line of 1 km and more is counted and not fitted (`MAX_FIT_LINE_M`), so the case stays quick
+            "slow-a5774d75" => Some((3, 2)),
+            "slow-c6270ffd" | "slow-ce3d3929" => Some((4, 3)),
             // a trackbed only, a way without its nodes, a way off the map: no track to fit
             _ => Some((0, 0)),
         };

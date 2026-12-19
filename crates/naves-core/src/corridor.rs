@@ -38,7 +38,7 @@ pub use measure::{
     END_CONTACT_M, Fold, Ground, NEARER_M, Run, conflicts, crossings, folds, neighbours,
     obstacles_near, water_intrusions,
 };
-pub use solve::{CorridorError, Params, ROOM_SLACK_M, Solution, TAPER_M, solve};
+pub use solve::{CorridorError, MAX_MEMBER_LINE_M, Params, ROOM_SLACK_M, Solution, TAPER_M, solve};
 
 /// A point of a line, in map metres.
 pub type Pt = (f64, f64);
