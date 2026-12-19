@@ -4,7 +4,7 @@
 //! The tag file: what every game plant model is (species, leaf type, kind, size class, stand, climate, variant and
 //! the roles hedge, fruit and riparian).
 //!
-//! The shipped file is `data/vegetation-tags.toml`. A project can replace entries with a `vegetation-tags.toml` beside its
+//! The shipped file is `data/vegetation-tags.toml`. A project can replace entries, or add entries for the game's own models, with a `vegetation-tags.toml` beside its
 //! `naves.toml`; it has the same format. A tagged model that is not in the game's plant archives is not used. The file holds model names and our
 //! tags only, never game data.
 //!

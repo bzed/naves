@@ -87,7 +87,8 @@ pub struct BandSetting {
     /// Factor on the density of the forest in this band, 0 to 1.
     #[serde(default = "default_band_density")]
     pub density: f64,
-    /// Tree species prefixes and their shares (any positive numbers; only the proportions count).
+    /// Tree species prefixes and their shares (any positive numbers; only the proportions count). A band without
+    /// trees but with bushes is a belt of bushes (the dwarf pines above the tree line).
     #[serde(default)]
     pub trees: BTreeMap<String, f64>,
     /// Bush species prefixes and their shares.
@@ -757,10 +758,12 @@ fn validate_bands(bands: &[BandSetting]) -> Result<(), ProjectError> {
                 "vegetation.band {number}: density must be between 0 and 1"
             ));
         }
-        if !band.trees.values().any(|v| *v > 0.0) {
+        let any_share = |m: &BTreeMap<String, f64>| m.values().any(|v| *v > 0.0);
+        if !any_share(&band.trees) && !any_share(&band.bushes) {
             return invalid(format!(
-                "vegetation.band {number}: trees needs at least one species with a share above 0 (a band with no trees \
-                 would place trees of any species; above the last band no trees grow)"
+                "vegetation.band {number}: a band needs trees or bushes with a share above 0 (a band with trees only \
+                 is a forest, one with bushes only is a belt of dwarf pines; a band with neither would place trees of \
+                 any species; above the last band nothing grows)"
             ));
         }
         for (what, shares) in [("trees", &band.trees), ("bushes", &band.bushes)] {

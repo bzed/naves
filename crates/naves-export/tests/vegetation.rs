@@ -156,12 +156,12 @@ fn lat_of(y: f64) -> f64 {
 }
 
 /// A GeoTIFF of 0.00005 degree pixels around the map, flat or rising towards the east.
-fn dem(slope: f64) -> Vec<u8> {
+fn dem(slope: f64, base_m: f32) -> Vec<u8> {
     let (west, north, pixel) = (12.96, 47.56, 0.00005);
     let (columns, rows) = (600_u32, 400_u32);
     // `slope` metres of rise per metre towards the east (a pixel is about 3.755 m wide)
     let data: Vec<f32> = (0..rows)
-        .flat_map(|_| (0..columns).map(|c| FLAT_M + (slope * f64::from(c) * 3.755) as f32))
+        .flat_map(|_| (0..columns).map(|c| base_m + (slope * f64::from(c) * 3.755) as f32))
         .collect();
     let mut cur = Cursor::new(Vec::new());
     {
@@ -213,6 +213,8 @@ struct Opts {
     density: f64,
     /// The rise of the ground towards the east, metres per metre.
     slope: f64,
+    /// The height at the west edge, in metres.
+    base_m: f32,
     /// A river under a bridge in the middle of the road (the road is then three ways).
     bridge: bool,
     /// What the OpenStreetMap data has besides the forest, the road and the car park.
@@ -224,6 +226,7 @@ impl Default for Opts {
         Opts {
             density: 0.25,
             slope: 0.0,
+            base_m: FLAT_M,
             bridge: false,
             extras: Extras::None,
         }
@@ -252,6 +255,11 @@ fn add_extras(opts: Opts, nodes: &mut Nodes, ways: &mut Ways) {
         ways.push((22, vec![320, 321, 322, 323, 320], vec![("leisure", "park")]));
         nodes.push((62, lat_of(150.0), lon_of(950.0)));
         nodes.push((63, lat_of(450.0), lon_of(950.0)));
+        // a long hedge inside the leaf-typed forest: its bushes stand where OSM gave the forest a leaf type, and are
+        // not the forest's plants
+        nodes.push((64, lat_of(550.0), lon_of(150.0)));
+        nodes.push((65, lat_of(550.0), lon_of(550.0)));
+        ways.push((24, vec![64, 65], vec![("barrier", "hedge")]));
         ways.push((
             23,
             vec![62, 63],
@@ -293,7 +301,7 @@ fn project(proj: &Path) -> Project {
 fn project_with(proj: &Path, opts: Opts) -> Project {
     std::fs::create_dir_all(proj.join("dem")).unwrap();
     std::fs::create_dir_all(proj.join("osm")).unwrap();
-    std::fs::write(proj.join("dem/flat.tif"), dem(opts.slope)).unwrap();
+    std::fs::write(proj.join("dem/flat.tif"), dem(opts.slope, opts.base_m)).unwrap();
     let corner = |base: i64, (lo, hi): (f64, f64)| -> Vec<(i64, f64, f64)> {
         [(lo, lo), (hi, lo), (hi, hi), (lo, hi)]
             .iter()
@@ -1287,7 +1295,11 @@ fn the_report_counts_the_plants_as_they_stand_after_the_edits() {
     // delete some trees, so that the lists before and after the edits differ
     let frame = read_source(&proj, &p).unwrap().frame;
     let mut edits = ObjectEdits::load(&proj).unwrap();
-    for tree in control.vegetation.iter().take(40) {
+    let in_forest = |o: &&PlacedObject| o.id.as_ref().unwrap().feature.starts_with("forest:");
+    // most of the forest's trees, so that the share of the typed ones moves
+    let forest_trees = control.vegetation.iter().filter(in_forest).count();
+    let deleted = forest_trees * 7 / 10;
+    for tree in control.vegetation.iter().filter(in_forest).take(deleted) {
         edits
             .set_object_edit(NewObjectEdit {
                 object: tree.id.clone().unwrap(),
@@ -1302,7 +1314,7 @@ fn the_report_counts_the_plants_as_they_stand_after_the_edits() {
     edits.save(&proj).unwrap();
     let g = generate_with(&proj, &p, &env.tools(), on(), &quiet).unwrap();
     let report = g.vegetation_report.as_ref().unwrap();
-    assert_eq!(g.vegetation.len(), control.vegetation.len() - 40);
+    assert_eq!(g.vegetation.len(), control.vegetation.len() - deleted);
     assert_eq!(report.trees, g.vegetation.len());
     // every plant is in exactly one band and one fill, as it stands after the edits
     assert_eq!(report.by_band.values().sum::<usize>(), report.trees);
@@ -1313,6 +1325,7 @@ fn the_report_counts_the_plants_as_they_stand_after_the_edits() {
         "{:?}",
         report.by_fill
     );
+    assert!(report.by_fill.contains_key("hedge"), "{:?}", report.by_fill);
     assert!(
         report.by_fill.contains_key("tree_row"),
         "{:?}",
@@ -1338,10 +1351,62 @@ fn the_report_counts_the_plants_as_they_stand_after_the_edits() {
     let count = |n: usize| f64::from(u32::try_from(n).unwrap());
     let expected = count(typed) / count(g.vegetation.len());
     assert!(expected > 0.5, "{expected}");
+    // the fixture tells the counting after the edits from the one before them (the control run's)
+    let before = control.vegetation_report.as_ref().unwrap().typed_by_osm;
     assert!(
-        (report.typed_by_osm - expected).abs() < 0.01,
+        (before - expected).abs() > 0.02,
+        "the edits must move the share: {before} against {expected}"
+    );
+    assert!(
+        (report.typed_by_osm - expected).abs() < 0.002,
         "typed_by_osm {} against {expected}",
         report.typed_by_osm
     );
     assert!((report.typed_by_osm + report.typed_by_band - 1.0).abs() < 1e-9);
+}
+
+#[test]
+fn the_stage_plants_a_forest_that_ends_in_a_belt_of_dwarf_pines() {
+    // about 1770 m at the west edge to 2370 m at the east (the DEM starts 620 m west of the map; 1:1 scale)
+    let (_dir, env, proj, p) = setup_with(Opts {
+        slope: 0.6,
+        base_m: 1400.0,
+        ..Opts::default()
+    });
+    let g = generate_with(&proj, &p, &env.tools(), on(), &quiet).unwrap();
+    let report = g.vegetation_report.as_ref().unwrap();
+    let belt = |o: &&PlacedObject| o.id.as_ref().unwrap().feature.starts_with("dwarf_pine");
+    let belt_n = g.vegetation.iter().filter(belt).count();
+    assert!(belt_n > 50, "{belt_n} plants in the belt");
+    assert!(
+        g.vegetation.iter().filter(|o| !belt(o)).count() > 100,
+        "the forest below the tree line has trees"
+    );
+    assert!(
+        report.by_fill.contains_key("dwarf_pine"),
+        "{:?}",
+        report.by_fill
+    );
+    // no plant above the last band, and the tree-line check finds nothing
+    assert!(
+        report.by_band.contains_key("below_2300m"),
+        "{:?}",
+        report.by_band
+    );
+    assert!(
+        !g.violations
+            .iter()
+            .any(|v| v.rule == Rule::TreeAboveTreeLine),
+        "{:?}",
+        g.violations
+    );
+    // the belt is bushes and a few small trees: the models are the game's
+    assert!(
+        g.vegetation
+            .iter()
+            .all(|o| o.model.starts_with("dz\\plants\\"))
+    );
+    // the same build twice gives the same plants
+    let again = generate_with(&proj, &p, &env.tools(), on(), &quiet).unwrap();
+    assert_eq!(g.vegetation, again.vegetation);
 }

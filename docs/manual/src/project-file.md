@@ -253,20 +253,20 @@ bushes = { betula = 1 }
 
 | Field | Default | Valid values |
 |---|---|---|
-| `below_m` | required | the band reaches up to this height in real metres; each band must be higher than the one before; above the last band there are no trees |
+| `below_m` | required | the band reaches up to this height in real metres; each band must be higher than the one before; above the last band there is nothing |
 | `broadleaved` | 0 | 0 to 1; a forest without an OpenStreetMap `leaf_type` gets the deciduous forest floor where this is 0.5 or more |
 | `density` | 1 | 0 to 1; factor on the density of the forest in the band |
-| `trees` | required | species prefixes and their shares (not negative, at least one above 0; only the proportions count); a band without trees is refused (above the last band no trees grow); a prefix matches the start of the species of a model in the tag file, without regard to case |
+| `trees` | none | species prefixes and their shares (not negative; only the proportions count); a band needs `trees` or `bushes` with a share above 0; with `bushes` only it is a belt of bushes (the dwarf pines above the tree line, see the Vegetation chapter), with neither it is refused; a prefix matches the start of the species of a model in the tag file, without regard to case |
 | `bushes` | none | the same, for the bushes of the band |
 
 The forest floor of a forest cell is the deciduous one where OpenStreetMap says `leaf_type=broadleaved` (or
 `wood=deciduous`) for the forest area, the conifer one for `needleleaved`, and for an area without a leaf type or a
-mixed one the band of the cell's real height decides.
+mixed one the band of the cell's effective height decides (see the Vegetation chapter).
 
 ### `[[fill]]`: vegetation presets
 
-The vegetation is placed by thirteen presets: `forest`, `forest_edge`, `undergrowth`, `scrub`, `corridor_scrub`,
-`orchard`, `vineyard`, `park`, `tree_row`, `hedge`, `tree_group`, `single_tree` and `riparian`. A `[[fill]]` entry
+The vegetation is placed by fourteen presets: `forest`, `forest_edge`, `undergrowth`, `scrub`, `corridor_scrub`,
+`orchard`, `vineyard`, `park`, `tree_row`, `hedge`, `tree_group`, `single_tree`, `riparian` and `dwarf_pine` (the bushes of a belt of bushes). A `[[fill]]` entry
 replaces the default preset with the same `id` as a whole (a field you leave out gets the default of the entry, not
 the default of the preset), so write down the figures you want to keep. Spacings and densities are map metres; the
 defaults of the temperate climate are a `forest` of about 250 trees per hectare at least 4.5 m apart, an `orchard` in
@@ -283,7 +283,7 @@ density_per_ha = 180.0
 
 | Field | Default | Valid values |
 |---|---|---|
-| `id` | required | one of the thirteen presets; a preset may be replaced once |
+| `id` | required | one of the fourteen presets; a preset may be replaced once |
 | `form` | required | `tree` or `bush`; it decides how far the object keeps from roads, buildings and the like |
 | `spacing_m` | required | 0.5 to 1000; no two objects of the preset are nearer than this; along a row (`orchard`, `vineyard`, `tree_row`, `hedge`) the distance between the objects. The spacing limits the density: it cannot exceed about 0.6 objects per square spacing |
 | `density_per_ha` | required | 0 to 1000000; objects per hectare of map at `[vegetation] density = 1`; rows and single trees do not use it |
@@ -300,7 +300,7 @@ need water (date palms, figs, oleander) stand only within 200 m of water or sett
 
 Náves knows what each of the game's plant models is (species, leaf type, size class, stand, climate, and whether it
 suits a hedge, an orchard or a river bank) from a tag file shipped with it. A `vegetation-tags.toml` beside
-`naves.toml` replaces entries of that file, for example to call a model a different size or species. Only models of the
+`naves.toml` replaces or adds entries for the game's own models in that file, for example to call a model a different size or species. Only models of the
 game's own plant archives (`plants.pbo` and the Bliss, Sakhal and Nasdara ones) can be used: the trees of a mod are
 not placed, because the world file would need the mod's addon. It is optional.
 

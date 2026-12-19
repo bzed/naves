@@ -26,7 +26,7 @@ use crate::surface::{
 };
 use crate::surround::Surroundings;
 
-use super::bands::{Band, band_at};
+use super::bands::{Band, Wander, band_for, effective_height_m, position_roll};
 use super::tags::Leaf;
 
 /// Connected forest under this many real hectares is a tree group, not forest.
@@ -800,7 +800,7 @@ pub fn close_line_gaps(forest: &mut Forest, s: &Surroundings, scale_h: f64) -> u
 
 /// Paints the forest floor (design 5.4): a forest cell gets the deciduous floor where OSM says broadleaved, the
 /// conifer floor where OSM says needleleaved, and where OSM says nothing (or mixed) the deciduous floor if the
-/// altitude band of its real height has a `broadleaved` share of 0.5 or more, else the conifer floor. A cell of a
+/// altitude band of its effective height (design 9.5; see [`Wander`]) has a `broadleaved` share of 0.5 or more, else the conifer floor. A cell of a
 /// forest class that is no forest (a tree group, a cleared forest) becomes grass. Edited cells are not touched.
 /// Returns the number of cells that changed.
 pub fn paint_forest_floor(
@@ -809,6 +809,7 @@ pub fn paint_forest_floor(
     bands: &[Band],
     hm: &Heightmap,
     scale: &Scale,
+    wander: Wander,
 ) -> usize {
     let side = surfaces.size;
     let cell_m = surfaces.cell_m;
@@ -843,8 +844,10 @@ pub fn paint_forest_floor(
                     Some(Leaf::Broadleaved) => SurfaceClass::ForestDeciduous,
                     Some(Leaf::Needleleaved) => SurfaceClass::ForestConifer,
                     None => {
-                        let real = f64::from(hm.sample(centre.0, centre.1).height) / scale.height;
-                        if band_at(bands, real).is_some_and(|b| b.broadleaved >= 0.5) {
+                        let effective =
+                            effective_height_m(hm, scale, centre, wander.seed, wander.southern);
+                        let roll = position_roll(wander.seed, centre);
+                        if band_for(bands, effective, roll).is_some_and(|b| b.broadleaved >= 0.5) {
                             SurfaceClass::ForestDeciduous
                         } else {
                             SurfaceClass::ForestConifer

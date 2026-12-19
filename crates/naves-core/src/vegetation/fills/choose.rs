@@ -16,10 +16,10 @@ use crate::climate::Climate;
 use crate::fill::{FillPreset, weighted};
 use crate::surface::SurfaceClass;
 use crate::surround::{KeepKind, YOUNG_ONLY_FROM_M};
-use crate::vegetation::bands::Band;
+use crate::vegetation::bands::{Band, has_trees, tree_line_at};
 use crate::vegetation::tags::{Kind, Leaf, Stand, TreeTags, Variant};
 
-use super::{VegetationInput, real_height_m};
+use super::{KAMPF_TREE_SHARE, VegetationInput, in_kampfzone, in_patch, site};
 
 /// Palms, figs and oleander grow only this close to water or settlement ground in a dry climate (map metres).
 const WET_REACH_M: f64 = 200.0;
@@ -159,10 +159,12 @@ enum Recipe {
     Vineyard,
     Orchard,
     Riparian,
+    DwarfBush,
+    DwarfTree,
 }
 
 impl Recipe {
-    const ALL: [Recipe; 14] = [
+    const ALL: [Recipe; 16] = [
         Recipe::Forest,
         Recipe::Undergrowth,
         Recipe::EdgeBush,
@@ -177,6 +179,8 @@ impl Recipe {
         Recipe::Vineyard,
         Recipe::Orchard,
         Recipe::Riparian,
+        Recipe::DwarfBush,
+        Recipe::DwarfTree,
     ];
 
     /// The leaf type the recipe asks for, given the one that the place or the preset suggests.
@@ -206,6 +210,7 @@ impl Recipe {
                 | Recipe::Row
                 | Recipe::Orchard
                 | Recipe::Riparian
+                | Recipe::DwarfTree
         )
     }
 
@@ -249,7 +254,7 @@ impl Recipe {
         match self {
             Recipe::Forest => trees(FOREST_SIZES, Stand::Forest, false),
             Recipe::Undergrowth => bushes(Some(Stand::Forest)),
-            Recipe::EdgeBush => bushes(None),
+            Recipe::EdgeBush | Recipe::DwarfBush => bushes(None),
             Recipe::EdgeTree => trees(EDGE_TREE_SIZES, Stand::Solitary, false),
             Recipe::ScrubTree => free(
                 Kind::Tree,
@@ -266,6 +271,7 @@ impl Recipe {
             Recipe::Vineyard => free(Kind::Bush, ONE, Some(Stand::Solitary), Role::Any),
             Recipe::Orchard => free(Kind::Tree, ANY_SIZE, None, Role::Fruit),
             Recipe::Riparian => free(Kind::Tree, ANY_SIZE, None, Role::Riparian),
+            Recipe::DwarfTree => trees(ONE, Stand::Solitary, false),
         }
     }
 }
@@ -281,7 +287,8 @@ fn band_prefixes(list: &[(String, f64)]) -> Vec<(String, f64)> {
 struct Flags {
     snowy: bool,
     wet: bool,
-    young: bool,
+    /// The largest size class of a tree (3: no limit): young growth on earthwork and the tree line limit it.
+    cap: u8,
 }
 
 /// The candidates of an attempt: per size class its weight and, per species prefix, the weight and the models.
@@ -299,10 +306,14 @@ impl Table {
         } else {
             ANY_SIZE.to_vec()
         };
-        if flags.young && spec.kind == Kind::Tree {
-            sizes.retain(|s| s.0 <= 2);
+        if flags.cap < 3 && spec.kind == Kind::Tree {
+            sizes.retain(|s| s.0 <= flags.cap);
             if sizes.is_empty() {
-                sizes = YOUNG_SIZES.to_vec();
+                sizes = if flags.cap >= 2 {
+                    YOUNG_SIZES.to_vec()
+                } else {
+                    ONE.to_vec()
+                };
             }
         }
         let mut prefixes: Vec<(String, f64)> = if keep.prefixes() {
@@ -419,7 +430,7 @@ fn wet_matters(input: &VegetationInput<'_>, spec: &Spec) -> bool {
 
 /// The key of a table: the recipe, the band (`usize::MAX` above the last one), the leaf type and the flags of the
 /// place, and how far the wishes have given way.
-type Key = (Recipe, usize, u8, bool, bool, bool, u8);
+type Key = (Recipe, usize, u8, bool, bool, u8, u8);
 
 fn leaf_code(leaf: Option<Leaf>) -> u8 {
     match leaf {
@@ -436,7 +447,7 @@ fn key(recipe: Recipe, band: Option<usize>, leaf: Option<Leaf>, flags: Flags, ke
         leaf_code(recipe.leaf(leaf)),
         flags.snowy,
         flags.wet,
-        flags.young && recipe.is_tree(),
+        if recipe.is_tree() { flags.cap } else { 3 },
         keep.0,
     )
 }
@@ -464,12 +475,12 @@ impl ModelCache {
                 for leaf in [None, Some(Leaf::Broadleaved), Some(Leaf::Needleleaved)] {
                     for snowy in [false, climate == Climate::Cold] {
                         for wetness in [false, matters] {
-                            for young in [false, true] {
+                            for cap in [3, 2, 1] {
                                 for keep in ATTEMPTS {
                                     let flags = Flags {
                                         snowy,
                                         wet: wetness,
-                                        young,
+                                        cap,
                                     };
                                     tables
                                         .entry(key(recipe, band, leaf, flags, keep))
@@ -489,6 +500,7 @@ struct Ctx<'a> {
     input: &'a VegetationInput<'a>,
     cache: Option<&'a ModelCache>,
     band_index: Option<usize>,
+    site: super::Site,
     flags: Flags,
     osm_leaf: Option<Leaf>,
 }
@@ -499,21 +511,21 @@ impl<'a> Ctx<'a> {
         cache: Option<&'a ModelCache>,
         at: (f64, f64),
     ) -> Ctx<'a> {
-        let real = real_height_m(input, at);
+        let site = site(input, at);
         let climate = input.project.climate;
+        let line = tree_line_at(input.bands, site.effective_m);
         Ctx {
             input,
             cache,
-            band_index: if real.is_nan() {
-                None
-            } else {
-                input.bands.iter().position(|b| real < b.below_m)
-            },
+            band_index: site.band,
+            site,
             flags: Flags {
                 snowy: climate == Climate::Cold
                     && input.surfaces.at(at.0, at.1) == SurfaceClass::Snow,
                 wet: false,
-                young: young_growth_only(input, at),
+                cap: line
+                    .max_size
+                    .min(if young_growth_only(input, at) { 2 } else { 3 }),
             },
             osm_leaf: input.forest.osm_leaf(at),
         }
@@ -525,13 +537,26 @@ impl<'a> Ctx<'a> {
 
     /// The model of a recipe at the place; `at` is the place (to look for water).
     fn recipe(&self, recipe: Recipe, leaf: Option<Leaf>, at: (f64, f64), r: f64) -> Option<String> {
-        if recipe.is_tree() && self.band_index.is_none() {
-            // above the tree line
+        self.recipe_in(self.band_index, recipe, leaf, at, r)
+    }
+
+    /// [`Ctx::recipe`] with the models of the band `band_index` instead of the band of the place.
+    fn recipe_in(
+        &self,
+        band_index: Option<usize>,
+        recipe: Recipe,
+        leaf: Option<Leaf>,
+        at: (f64, f64),
+        r: f64,
+    ) -> Option<String> {
+        let band = band_index.and_then(|i| self.input.bands.get(i));
+        if recipe.is_tree() && band.is_none_or(|b| !has_trees(b)) {
+            // above the tree line, or in a belt of bushes
             return None;
         }
         let matters = match self.cache.and_then(|c| c.wet.get(&recipe)) {
             Some(m) => *m,
-            None => wet_matters(self.input, &recipe.spec(self.band(), leaf)),
+            None => wet_matters(self.input, &recipe.spec(band, leaf)),
         };
         let flags = Flags {
             wet: matters && near_wet(self.input, at),
@@ -542,14 +567,13 @@ impl<'a> Ctx<'a> {
                 // the same as the next attempt
                 return None;
             }
-            let k = key(recipe, self.band_index, leaf, flags, keep);
+            let k = key(recipe, band_index, leaf, flags, keep);
             let table = match self.cache.and_then(|c| c.tables.get(&k)) {
                 Some(cell) => cell.get_or_init(|| {
-                    Table::build(self.input, &recipe.spec(self.band(), leaf), flags, keep)
+                    Table::build(self.input, &recipe.spec(band, leaf), flags, keep)
                 }),
                 None => {
-                    return Table::build(self.input, &recipe.spec(self.band(), leaf), flags, keep)
-                        .pick(r);
+                    return Table::build(self.input, &recipe.spec(band, leaf), flags, keep).pick(r);
                 }
             };
             table.pick(r)
@@ -659,6 +683,7 @@ pub(super) fn choose(
         "vineyard" => ctx.recipe(Recipe::Vineyard, None, at, r),
         "orchard" => ctx.recipe(Recipe::Orchard, None, at, r),
         "riparian" => ctx.recipe(Recipe::Riparian, None, at, r),
+        "dwarf_pine" => dwarf_pine(&ctx, at, r),
         _ => None,
     }
 }
@@ -688,4 +713,27 @@ fn single_or_row(
         }
     }
     ctx.recipe(recipe, leaf, at, r)
+}
+
+/// A plant of the dwarf-pine belt: a low conifer bush of the belt's band; in the lowest 100 m of the belt, outside
+/// its patches a small tree of the last band with trees, and inside a few of them too.
+fn dwarf_pine(ctx: &Ctx<'_>, at: (f64, f64), r: f64) -> Option<String> {
+    let belt = ctx.band_index?;
+    let tree = |r: f64| ctx.recipe_in(belt.checked_sub(1), Recipe::DwarfTree, None, at, r);
+    if !in_kampfzone(ctx.input, ctx.site) {
+        return ctx.recipe(Recipe::DwarfBush, None, at, r);
+    }
+    if !in_patch(ctx.input, at) {
+        return tree(r);
+    }
+    if r < KAMPF_TREE_SHARE {
+        tree(r / KAMPF_TREE_SHARE)
+    } else {
+        ctx.recipe(
+            Recipe::DwarfBush,
+            None,
+            at,
+            (r - KAMPF_TREE_SHARE) / (1.0 - KAMPF_TREE_SHARE),
+        )
+    }
 }

@@ -45,8 +45,31 @@ map divided by `scale.height`).
 **Slope.** There are no trees on ground steeper than 45 degrees, and from 35 degrees the density is halved.
 
 **Altitude bands.** Which species grow depends on the real height: for a temperate climate beech, oak, ash, maple,
-birch, spruce and pine below 800 m, spruce and beech to 1400 m, spruce and larch to 1800 m, a sparse tree line of larch
-and spruce to 2000 m, and nothing above. `[[vegetation.band]]` replaces the table.
+birch, spruce and pine below 800 m, spruce and beech to 1400 m, spruce and larch to 1800 m, a tree line of larch
+and spruce to 2000 m, a belt of dwarf pines to 2300 m, and nothing above. `[[vegetation.band]]` replaces the table.
+
+**The tree line.** A plant does not use the real height of its place but an *effective height*: the real height, plus
+a smooth noise (two octaves of about 400 m and 120 m real, at most 60 m in all) that makes a boundary wander up and
+down the slope instead of following one contour, plus up to 80 m on a south-facing slope and minus up to 80 m on a
+north-facing one, in proportion to the slope (nothing on flat ground; on a map of the southern hemisphere, a negative
+`area.center_lat`, the signs swap). The noise depends only on the project seed (`[vegetation] seed`) and the place,
+so a rebuild gives the same tree line and an edit elsewhere changes nothing here. Within 50 m of the boundary between
+two bands a plant picks the band above with a probability that runs linearly from 0 to 1 over 100 m, so the bands
+mix instead of ending in a line. Over the last 250 m below the tree line (the top of the last band with trees) the
+forest density falls smoothly to 0.3 of the band's, in clumps (the gaps open where the noise is low), trees of size 3
+stop 150 m below the line and size 1 is preferred in the last 50 m, and the scale of a tree falls to 0.8 of its
+normal at the line.
+
+**The dwarf-pine belt.** A band with bushes and no trees (`bushes = { ... }` without `trees`) is a belt of bushes:
+the default temperate set has one from 2000 to 2300 m. Its bushes (the `dwarf_pine` preset: the spacing of the forest
+edge, 2.5 m) stand in patches of about 20 to 80 m with open ground between them, never on rock cells or on slopes
+above 45 degrees, and in its lowest 100 m a few single small trees of the last band with trees stand between the
+patches (the *Kampfzone*) at 0.6 of their scale. There is no forest in a belt of bushes. The game has no *Pinus
+mugo*. The default takes the low spruce bushes `b_piceaabies_1f` and `b_piceaabies_1fb`; candidates to judge in the
+game are the small pines `t_pinussylvestris_1f` and `_1s` at scale 0.5 to 0.7, the dwarf birches `betulanana` and
+`betulahumilis` (Sakhal) and `b_pinusbrutia_1s` (Nasdara, a low Mediterranean pine that needs that archive and a
+temperate entry in `vegetation-tags.toml`). Which one stands is a matter of the tag file and the band's `bushes`, not
+of code.
 
 ## What changes the forest
 
@@ -107,6 +130,6 @@ an edit of any object (`orphaned_edit`) and kept as an object of its own.
 
 The build checks the result and reports (see [Troubleshooting](troubleshooting.md#vegetation)): a plant inside a
 road, path, water bank, rail bed, building, lot, bridge deck, placed model, ski piste or aeroway (`tree_on_road`, `tree_in_water`,
-`tree_on_rail`, `tree_in_building`), a tree above the tree line (`tree_above_tree_line`; bushes are not checked, they are not placed by band), hedges and rows that lost
+`tree_on_rail`, `tree_in_building`), a tree above the tree line (`tree_above_tree_line`, measured at the effective height; bushes are not checked, they are not placed by band), hedges and rows that lost
 room (`vegetation_followers_dropped`), and the two findings about the tag file (`vegetation_model_missing`,
 `vegetation_model_untagged`).

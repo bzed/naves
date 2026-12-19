@@ -127,8 +127,9 @@ place (an edit of yours that moved a tree there is not an error of the build, bu
 tree, and report the place if no edit of yours is near. Only the build reports it, not the GUI or the MCP tools.
 
 **`tree_above_tree_line` (warning)**
-A tree (not a bush) stands at a real height where the altitude bands let no tree grow (above the last band, or in a
-band without trees). Usually a tree edit that moved a tree up the slope, or `[[vegetation.band]]` entries that end below
+A tree (not a bush) stands at an effective height (real height plus the tree-line noise and aspect, see the Vegetation
+chapter) where the altitude bands let no tree grow (above the last band with trees; the lowest 100 m of a belt of bushes
+above it allow single trees). Usually a tree edit that moved a tree up the slope, or `[[vegetation.band]]` entries that end below
 the terrain. Only the build reports it, not the GUI or the MCP tools.
 
 **`vegetation_followers_dropped` (information)**

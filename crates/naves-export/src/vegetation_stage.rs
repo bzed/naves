@@ -21,7 +21,9 @@ use naves_core::surface::{SurfaceGrid, SurfaceSources};
 use naves_core::surround::{Earthwork, ExclusionMask, Followers, Surroundings, earthwork_ground};
 use naves_core::validate::{Rule, Violation, check_vegetation};
 use naves_core::vegetation::VegetationReport;
-use naves_core::vegetation::bands::{Band, band_at, project_bands, real_height_m};
+use naves_core::vegetation::bands::{
+    Band, Wander, band_for, effective_height_m, position_roll, project_bands,
+};
 use naves_core::vegetation::edits::{TreeOrigin, edit_trees};
 use naves_core::vegetation::fills::{
     Fills, VegetationInput, place_fills, project_presets, vegetation_fills,
@@ -104,6 +106,7 @@ pub fn ground_for_vegetation(
         &bands,
         input.heightmap,
         &input.project.scale,
+        Wander::of(input.project),
     );
     // after the forest floor, which paints every forest cell: the rock of a steep cut stays
     let earthwork_cells = earthwork_ground(surfaces, &earth, input.heightmap);
@@ -348,6 +351,7 @@ pub fn vegetation(p: &VegetationParams<'_>) -> Result<VegetationBuilt, BuildErro
         &p.ground.bands,
         p.heightmap,
         &project.scale,
+        Wander::of(project),
         &tags,
         &built.report,
     );
@@ -413,10 +417,15 @@ fn count_plants(
         let base = key
             .or(fill)
             .map_or("unknown", |k| k.split('/').next().unwrap_or(k));
-        let band = band_at(
-            &p.ground.bands,
-            real_height_m(p.heightmap, p.project.scale.height, at),
+        let seed = p.project.vegetation.seed;
+        let effective = effective_height_m(
+            p.heightmap,
+            &p.project.scale,
+            at,
+            seed,
+            p.project.area.center_lat < 0.0,
         );
+        let band = band_for(&p.ground.bands, effective, position_roll(seed, at));
         let band_name = band.map_or_else(
             || "above".to_owned(),
             |b| format!("below_{:.0}m", b.below_m),

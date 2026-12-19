@@ -29,7 +29,9 @@ use naves_core::surround::{
     BuiltLine, Earthwork, ExclusionMask, Followers, KeepKind, KeptShape, LineKind, Outline,
     Surroundings,
 };
-use naves_core::vegetation::bands::{Band, band_at, default_bands, project_bands};
+use naves_core::vegetation::bands::{
+    Band, Wander, band_at, default_bands, effective_height_m, project_bands,
+};
 use naves_core::vegetation::fills::{
     ModelCache, PRESET_IDS, VegetationInput, choose_model, choose_model_with, place_fills, presets,
     project_presets, share_at, vegetation_fills,
@@ -38,6 +40,10 @@ use naves_core::vegetation::forest::{Forest, close_line_gaps, forest, paint_fore
 use naves_core::vegetation::tags::{Kind as ModelKind, Leaf, SHIPPED_TAGS, TreeTags, read_tags};
 use naves_formats::osm::{Node, OsmData, Way};
 
+const WANDER: Wander = Wander {
+    seed: 0,
+    southern: false,
+};
 const LAT: f64 = 47.585;
 const LON: f64 = 12.965;
 
@@ -389,10 +395,12 @@ fn bands_pick_by_real_height() {
     assert_eq!(below(800.0), Some(1400.0));
     assert_eq!(below(1500.0), Some(1800.0));
     assert_eq!(below(1900.0), Some(2000.0));
-    assert_eq!(below(2000.0), None);
+    assert_eq!(below(2000.0), Some(2300.0), "the dwarf-pine belt");
+    assert_eq!(below(2300.0), None);
     assert_eq!(below(f64::NAN), None);
     let tree_line = band_at(&bands, 1900.0).unwrap();
-    assert!((tree_line.density - 0.3).abs() < 1e-12);
+    // the thinning towards the tree line is the code's (design 9.5), not the band's
+    assert!((tree_line.density - 1.0).abs() < 1e-12);
     assert_eq!(tree_line.bushes.len(), 2);
     assert!((band_at(&bands, 100.0).unwrap().broadleaved - 0.6).abs() < 1e-12);
     let cold = default_bands(Climate::Cold);
@@ -482,7 +490,7 @@ fn the_floor_follows_osm_then_the_band() {
     surfaces.mark_edited(edited);
     // 100 m real: the first default band, 60 % broadleaved
     let bands = default_bands(Climate::Temperate);
-    let changed = paint_forest_floor(&mut surfaces, &f, &bands, &w.hm, &w.p.scale);
+    let changed = paint_forest_floor(&mut surfaces, &f, &bands, &w.hm, &w.p.scale, WANDER);
     assert!(changed > 0);
     assert_eq!(surfaces.at(150.0, 500.0), SurfaceClass::ForestDeciduous);
     assert_eq!(surfaces.at(850.0, 500.0), SurfaceClass::ForestConifer);
@@ -506,16 +514,16 @@ fn the_floor_follows_osm_then_the_band() {
     let mut bands = default_bands(Climate::Temperate);
     bands[0].broadleaved = 0.49;
     let mut surfaces = w.surfaces();
-    paint_forest_floor(&mut surfaces, &f, &bands, &w.hm, &w.p.scale);
+    paint_forest_floor(&mut surfaces, &f, &bands, &w.hm, &w.p.scale, WANDER);
     assert_eq!(surfaces.at(150.0, 500.0), SurfaceClass::ForestDeciduous);
     assert_eq!(surfaces.at(500.0, 700.0), SurfaceClass::ForestConifer);
     // above the last band no trees speak: the conifer floor
     let mut surfaces = w.surfaces();
-    paint_forest_floor(&mut surfaces, &f, &[], &w.hm, &w.p.scale);
+    paint_forest_floor(&mut surfaces, &f, &[], &w.hm, &w.p.scale, WANDER);
     assert_eq!(surfaces.at(500.0, 700.0), SurfaceClass::ForestConifer);
     // the second run changes nothing
     assert_eq!(
-        paint_forest_floor(&mut surfaces, &f, &[], &w.hm, &w.p.scale),
+        paint_forest_floor(&mut surfaces, &f, &[], &w.hm, &w.p.scale, WANDER),
         0
     );
 }
@@ -547,6 +555,7 @@ fn a_tree_group_stands_on_grass() {
         &default_bands(Climate::Temperate),
         &w.hm,
         &w.p.scale,
+        WANDER,
     );
     assert_eq!(surfaces.at(804.0, 804.0), SurfaceClass::Grass);
     assert_eq!(surfaces.at(300.0, 300.0), SurfaceClass::ForestDeciduous);
@@ -609,6 +618,7 @@ fn an_unpaved_lot_inside_tree_cover_is_no_forest() {
         &default_bands(Climate::Temperate),
         &w.hm,
         &w.p.scale,
+        WANDER,
     );
     assert_eq!(
         surfaces.at(500.0, 500.0),
@@ -1953,24 +1963,250 @@ fn a_tree_row_with_a_species_keeps_the_sizes_of_a_row() {
 }
 
 #[test]
-fn a_band_without_trees_is_refused() {
-    // an empty `trees` would leave the band to place trees of any species (and report each as above the tree line)
+fn a_band_with_bushes_only_is_allowed_one_with_nothing_is_refused() {
     let base = toml::to_string(&Project::new("t", LAT, LON, 2000.0)).unwrap();
+    // bushes only: the dwarf-pine belt
+    let t = format!(
+        "{base}\n[[vegetation.band]]\nbelow_m = 500.0\ntrees = {{ picea = 1.0 }}\n\n[[vegetation.band]]\nbelow_m = 800.0\nbushes = {{ picea = 1.0 }}\n"
+    );
+    let p = Project::parse(&t).unwrap();
+    let bands = project_bands(&p);
+    assert_eq!(bands[1].trees.len(), 0);
+    assert_eq!(bands[1].bushes.len(), 1);
+    // neither trees nor bushes (or none with a share above 0): refused
     for bad in [
         "below_m = 500.0",
         "below_m = 500.0\ntrees = {}",
         "below_m = 500.0\ntrees = { picea = 0.0 }",
-        "below_m = 500.0\nbushes = { betula = 1.0 }",
+        "below_m = 500.0\ntrees = { picea = 0.0 }\nbushes = { betula = 0.0 }",
     ] {
         let t = format!("{base}\n[[vegetation.band]]\n{bad}\n");
         match Project::parse(&t) {
             Err(naves_core::project::ProjectError::Invalid(m)) => {
                 assert!(
-                    m.contains("vegetation.band 1") && m.contains("trees"),
+                    m.contains("vegetation.band 1") && m.contains("trees or bushes"),
                     "{bad}: {m}"
                 );
             }
             other => panic!("{bad}: {other:?}"),
         }
     }
+}
+
+// --- the tree line (design 9.5) -------------------------------------------------------------------------------------
+
+/// Ground of 1000 m whose real height (height scale 1) is `base + rise * y`.
+fn northward(base: f32, rise: f32) -> Heightmap {
+    let cell = 1000.0 / 256.0;
+    let mut h = Vec::new();
+    for row in 0..256 {
+        for _ in 0..256 {
+            h.push(base + rise * cell * row as f32);
+        }
+    }
+    Heightmap {
+        size: 256,
+        cell_m: cell,
+        h,
+    }
+}
+
+fn forest_on(hm: Heightmap) -> Veg {
+    let osm = OsmData::default();
+    Veg::new(
+        project(),
+        Some(&forest_cover),
+        osm,
+        Surroundings::default(),
+        hm,
+    )
+}
+
+fn real_at(v: &Veg, o: &GeneratedObject) -> f64 {
+    f64::from(v.hm.sample(o.x, o.y).height)
+}
+
+fn effective_at(v: &Veg, o: &GeneratedObject) -> f64 {
+    effective_height_m(&v.hm, &v.p.scale, (o.x, o.y), v.p.vegetation.seed, false)
+}
+
+#[test]
+fn trees_get_smaller_and_sparser_towards_the_tree_line() {
+    // 1560 m at y = 100 to 2040 m at y = 900
+    let v = forest_on(northward(1500.0, 0.6));
+    let objects = v.run(200.0, 100.0, 800.0, 900.0);
+    let forest: Vec<_> = of(&objects, "forest");
+    let slab = |y0: f64, y1: f64| -> Vec<&&GeneratedObject> {
+        forest
+            .iter()
+            .filter(|o| within_box(o, 200.0, y0, 800.0, y1))
+            .collect()
+    };
+    let (low, high) = (slab(120.0, 220.0), slab(780.0, 880.0));
+    assert!(low.len() > 800, "{} trees low", low.len());
+    assert!(
+        (high.len() as f64) < 0.6 * low.len() as f64,
+        "{} trees high against {} low",
+        high.len(),
+        low.len()
+    );
+    let mean_scale =
+        |list: &[&&GeneratedObject]| list.iter().map(|o| o.scale).sum::<f64>() / list.len() as f64;
+    assert!(
+        mean_scale(&high) < mean_scale(&low) - 0.04,
+        "{} against {}",
+        mean_scale(&high),
+        mean_scale(&low)
+    );
+    let big = |list: &[&&GeneratedObject]| {
+        list.iter().filter(|o| v.tag(o).size == 3).count() as f64 / list.len() as f64
+    };
+    assert!(
+        big(&high) < 0.5 * big(&low),
+        "{} against {}",
+        big(&high),
+        big(&low)
+    );
+}
+
+#[test]
+fn above_the_tree_line_only_dwarf_pine_patches() {
+    // 1900 m at y = 0 to 2800 m at y = 1000
+    let v = forest_on(northward(1900.0, 0.9));
+    let objects = v.run(0.0, 0.0, 1000.0, 1000.0);
+    let belt = of(&objects, "dwarf_pine");
+    assert!(belt.len() > 200, "{} plants in the belt", belt.len());
+    // the forest stops at the line: nothing of it where no tree band can be picked
+    for o in objects
+        .iter()
+        .filter(|o| !o.id.feature.starts_with("dwarf_pine"))
+    {
+        if v.tag(o).kind == ModelKind::Tree {
+            assert!(
+                effective_at(&v, o) < 2050.0 + 1e-6,
+                "{} m",
+                effective_at(&v, o)
+            );
+        }
+    }
+    // mostly low bushes, between 1950 and 2350 m effective; trees only in the lowest 100 m of the belt
+    let trees: Vec<_> = belt
+        .iter()
+        .filter(|o| v.tag(o).kind == ModelKind::Tree)
+        .collect();
+    assert!(trees.len() * 6 < belt.len(), "{} trees", trees.len());
+    for o in &trees {
+        assert!(effective_at(&v, o) < 2100.0, "{}", effective_at(&v, o));
+        assert!(o.scale < 0.75, "small: {}", o.scale);
+    }
+    for o in &belt {
+        let eff = effective_at(&v, o);
+        assert!((1950.0..2350.0).contains(&eff), "{eff}");
+        assert!(real_at(&v, o) < 2500.0);
+    }
+    // patches with open ground between them: of the 10 m cells of the belt's middle only some hold a plant
+    let mut cells = std::collections::BTreeSet::new();
+    for o in belt
+        .iter()
+        .filter(|o| (2100.0..2250.0).contains(&real_at(&v, o)))
+    {
+        cells.insert(((o.x / 10.0) as i32, (o.y / 10.0) as i32));
+    }
+    let (y0, y1) = ((2100.0 - 1900.0) / 0.9, (2250.0 - 1900.0) / 0.9);
+    let total = 100.0 * (y1 - y0) / 10.0;
+    let share = cells.len() as f64 / total;
+    assert!((0.15..0.8).contains(&share), "{share} of the cells");
+}
+
+#[test]
+fn no_dwarf_pine_on_rock_or_above_45_degrees() {
+    // 2100 m, with a wall of about 61 degrees between x = 600 and x = 700
+    let cell = 1000.0 / 256.0;
+    let mut h = Vec::new();
+    for _ in 0..256 {
+        for col in 0..256 {
+            let x = col as f32 * cell as f32;
+            h.push(2100.0 + 1.8 * (x - 600.0).clamp(0.0, 100.0));
+        }
+    }
+    let hm = Heightmap {
+        size: 256,
+        cell_m: cell as f32,
+        h,
+    };
+    let mut v = forest_on(hm);
+    for col in 200..400 {
+        for row in 200..400 {
+            let i = v.surfaces.cell_index(col, row).unwrap();
+            v.surfaces.set_class(i, SurfaceClass::Rock);
+        }
+    }
+    let objects = v.run(0.0, 0.0, 1000.0, 1000.0);
+    let belt = of(&objects, "dwarf_pine");
+    assert!(belt.len() > 100, "{} plants", belt.len());
+    assert!(
+        belt.iter()
+            .all(|o| !within_box(o, 200.0, 200.0, 385.0, 385.0)),
+        "a plant on rock"
+    );
+    assert!(
+        belt.iter()
+            .all(|o| !within_box(o, 610.0, 0.0, 690.0, 1000.0)),
+        "a plant on the wall"
+    );
+    assert!(
+        belt.iter()
+            .any(|o| within_box(o, 400.0, 0.0, 600.0, 1000.0))
+    );
+}
+
+#[test]
+fn the_tree_line_is_reproducible_and_tile_local() {
+    let hm = northward(1500.0, 0.6);
+    let a = forest_on(hm.clone());
+    let run = |v: &Veg| v.run(0.0, 0.0, 255.0, 255.0);
+    let key = |o: &GeneratedObject| {
+        (
+            o.id.clone(),
+            o.model.clone(),
+            o.x.to_bits(),
+            o.scale.to_bits(),
+        )
+    };
+    let first: Vec<_> = run(&a).iter().map(key).collect();
+    assert!(first.len() > 500);
+    assert_eq!(
+        first,
+        run(&forest_on(hm.clone()))
+            .iter()
+            .map(key)
+            .collect::<Vec<_>>()
+    );
+    // an edit of the ground two tiles away changes nothing in the tile
+    let mut far = hm.clone();
+    for row in 160..256 {
+        for col in 160..256 {
+            far.h[row * 256 + col] += 300.0;
+        }
+    }
+    let edited = forest_on(far);
+    let near = |v: &Veg| -> Vec<_> {
+        run(v)
+            .iter()
+            .filter(|o| within_box(o, 0.0, 0.0, 255.0, 255.0))
+            .map(key)
+            .collect()
+    };
+    assert_eq!(near(&a), near(&edited));
+    // another seed plants other trees
+    let mut p = project();
+    p.vegetation.seed = 99;
+    let other = Veg::new(
+        p,
+        Some(&forest_cover),
+        OsmData::default(),
+        Surroundings::default(),
+        hm,
+    );
+    assert_ne!(first, run(&other).iter().map(key).collect::<Vec<_>>());
 }

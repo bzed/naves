@@ -2549,7 +2549,7 @@ mod trees {
     use naves_core::surround::{ExclusionMask, KeepKind, KeptShape, Outline, Surroundings};
     use naves_core::validate::{Rule, check_vegetation};
     use naves_core::vegetation::VegetationReport;
-    use naves_core::vegetation::bands::{Band, default_bands};
+    use naves_core::vegetation::bands::{Band, Wander, default_bands};
     use naves_core::vegetation::tags::{Kind, Leaf, Stand, TreeTags};
     use std::collections::BTreeMap;
 
@@ -2662,6 +2662,10 @@ mod trees {
             bands,
             &hm(height),
             &scale(),
+            Wander {
+                seed: 0,
+                southern: false,
+            },
             &tags(),
             report,
         )
@@ -2743,6 +2747,46 @@ mod trees {
     }
 
     #[test]
+    fn tree_above_tree_line_uses_the_effective_height() {
+        let r = VegetationReport::default();
+        // 2040 m real is in the dwarf-pine belt, but within its lowest 100 m, where single trees stand
+        let found = run(&[tree(10.0, 10.0)], Vec::new(), &bands(), 2040.0, &r);
+        assert_eq!(found, Vec::<Rule>::new());
+        // 2160 m is above the belt's Kampfzone whatever the noise (60 m) says
+        let found = run(&[tree(10.0, 10.0)], Vec::new(), &bands(), 2160.0, &r);
+        assert_eq!(found, vec![Rule::TreeAboveTreeLine]);
+        // a band without trees never has a Kampfzone of its own
+        let bushes_only = vec![Band {
+            below_m: 3000.0,
+            broadleaved: 0.0,
+            density: 1.0,
+            trees: Vec::new(),
+            bushes: vec![("picea".to_string(), 1.0)],
+        }];
+        let found = run(&[tree(10.0, 10.0)], Vec::new(), &bushes_only, 100.0, &r);
+        assert_eq!(found, vec![Rule::TreeAboveTreeLine]);
+        // the message says which height counted
+        let found = check_vegetation(
+            &[tree(10.0, 10.0)],
+            &mask(Vec::new()),
+            &bands(),
+            &hm(2500.0),
+            &scale(),
+            Wander {
+                seed: 0,
+                southern: false,
+            },
+            &tags(),
+            &r,
+        );
+        assert!(
+            found[0].message.contains("effective"),
+            "{}",
+            found[0].message
+        );
+    }
+
+    #[test]
     fn a_bush_above_the_tree_line_is_no_finding() {
         let r = VegetationReport::default();
         let found = run(&[bush(10.0, 10.0)], Vec::new(), &bands(), 2500.0, &r);
@@ -2800,6 +2844,10 @@ mod trees {
             &bands(),
             &hm(100.0),
             &scale(),
+            Wander {
+                seed: 0,
+                southern: false,
+            },
             &tags(),
             &r,
         );

@@ -31,7 +31,7 @@ use crate::smooth::SmoothReport;
 use crate::surface::SurfaceClass;
 use crate::surround::{ExclusionMask, KeepKind};
 use crate::vegetation::VegetationReport;
-use crate::vegetation::bands::{Band, band_at, real_height_m};
+use crate::vegetation::bands::{Band, Wander, effective_height_m, tree_may_grow_at};
 use crate::vegetation::tags::{Kind, TreeTags};
 
 /// A bridge's deck that ends this far (metres) above or below the road or junction it joins is a finding.
@@ -398,18 +398,23 @@ fn violation(rule: Rule, at: (f64, f64), message: String) -> Violation {
 /// The findings about the vegetation of a finished build: a plant inside the outline of a road, path, water bank,
 /// rail bed, building, lot, bridge deck, placed model, ski piste or aeroway (the exclusion mask failed: `tree_on_road`,
 /// `tree_in_water`, `tree_on_rail`, `tree_in_building`; piste and aeroway count as `tree_in_building`), a tree
-/// where the altitude bands let none grow (`tree_above_tree_line`: no band at its real height, or a band without
-/// trees), and, when `report` counts any, one `vegetation_followers_dropped` at the worst site. Bushes get the
+/// where the altitude bands let none grow (`tree_above_tree_line`: no band with trees can be picked at its effective
+/// height, design 9.5; the lowest 100 m of a belt of bushes over the last tree band allow single trees), and, when `report` counts any, one `vegetation_followers_dropped` at the worst site. Bushes get the
 /// mask findings only: scrub, hedges and the like are not placed by band. `tags` says which model is a tree; a model
 /// it does not know gets the mask findings only. Where shapes overlap the mask names the deepest one, so a plant is
 /// reported once. One mask query per plant.
 #[must_use]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the plants, what is kept free, the bands and the ground they read, the tags and the report: one finding list"
+)]
 pub fn check_vegetation(
     trees: &[PlacedObject],
     mask: &ExclusionMask,
     bands: &[Band],
     hm: &Heightmap,
     scale: &Scale,
+    wander: Wander,
     tags: &BTreeMap<String, TreeTags>,
     report: &VegetationReport,
 ) -> Vec<Violation> {
@@ -447,13 +452,13 @@ pub fn check_vegetation(
             .get(&tree.model.to_lowercase())
             .is_some_and(|t| t.kind == Kind::Tree);
         if is_tree {
-            let real = real_height_m(hm, scale.height, at);
-            if band_at(bands, real).is_none_or(|b| b.trees.is_empty()) {
+            let effective = effective_height_m(hm, scale, at, wander.seed, wander.southern);
+            if !tree_may_grow_at(bands, effective) {
                 out.push(violation(
                     Rule::TreeAboveTreeLine,
                     at,
                     format!(
-                        "A tree ({}) stands at {real:.0} m, where the altitude bands let no tree grow",
+                        "A tree ({}) stands at an effective height of {effective:.0} m, where the altitude bands let no tree grow",
                         tree.model
                     ),
                 ));
