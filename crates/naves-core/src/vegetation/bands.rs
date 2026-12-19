@@ -109,3 +109,15 @@ pub fn band_at(bands: &[Band], real_height_m: f64) -> Option<&Band> {
     }
     bands.iter().find(|b| real_height_m < b.below_m)
 }
+
+/// The real height in metres of a map position: the height of the terrain there divided by the height scale (a scale
+/// that is not above 0 counts as 1).
+#[must_use]
+pub fn real_height_m(hm: &crate::heightmap::Heightmap, height_scale: f64, at: (f64, f64)) -> f64 {
+    f64::from(hm.sample(at.0, at.1).height)
+        / if height_scale > 0.0 {
+            height_scale
+        } else {
+            1.0
+        }
+}

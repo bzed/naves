@@ -21,7 +21,7 @@ use naves_core::surface::{SurfaceGrid, SurfaceSources};
 use naves_core::surround::{Earthwork, ExclusionMask, Followers, Surroundings, earthwork_ground};
 use naves_core::validate::{Violation, check_vegetation};
 use naves_core::vegetation::VegetationReport;
-use naves_core::vegetation::bands::{Band, band_at, project_bands};
+use naves_core::vegetation::bands::{Band, band_at, project_bands, real_height_m};
 use naves_core::vegetation::edits::{TreeOrigin, edit_trees};
 use naves_core::vegetation::fills::{
     Fills, VegetationInput, place_fills, project_presets, vegetation_fills,
@@ -321,11 +321,10 @@ pub fn vegetation(p: &VegetationParams<'_>) -> Result<VegetationBuilt, BuildErro
         let tilt = preset_key
             .and_then(|key| presets.get(key))
             .map_or_else(Tilt::default, |preset| bush_tilt(seed, &object, preset));
-        let ground = p.heightmap.sample(at.0, at.1);
         let height = plant_height(p.heightmap, at);
         let band = band_at(
             &p.ground.bands,
-            f64::from(ground.height) / height_scale.max(f64::EPSILON),
+            real_height_m(p.heightmap, height_scale, at),
         );
         let band_name = band.map_or_else(
             || "above".to_owned(),
@@ -359,6 +358,7 @@ pub fn vegetation(p: &VegetationParams<'_>) -> Result<VegetationBuilt, BuildErro
         &p.ground.bands,
         p.heightmap,
         &p.project.scale,
+        &tags,
         &built.report,
     );
     built.violations.extend(found);

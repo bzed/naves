@@ -22,19 +22,19 @@ terrain under them, and your edits of trees are kept by place (see below).
 
 | What | From | Placed as |
 |---|---|---|
-| Forest | WorldCover tree cover, and OpenStreetMap `landuse=forest`, `natural=wood` | about 250 trees per hectare, 6 m apart at the most, sizes 3:2:1 in 50:35:15 %; the species of the altitude band, or the leaf type of the OpenStreetMap area (`leaf_type`, `wood`) |
+| Forest | WorldCover tree cover, and OpenStreetMap `landuse=forest`, `natural=wood` | about 250 trees per hectare at least 4.5 m apart (temperate climate; 200 for a cold and 120 for a dry one), size classes 3, 2 and 1 in 50:35:15 %; the species of the altitude band, or the leaf type of the OpenStreetMap area (`leaf_type`, `wood`) |
 | Forest edge | the outline of a forest | a band 15 m real wide with the smaller trees and bushes |
-| Undergrowth | inside a forest | one bush per 200 m² |
-| Scrub | `natural=scrub`, `natural=heath`, WorldCover shrubland | 3 m apart, one tree per 400 m² |
+| Undergrowth | inside a forest | bushes inside a forest, 50 per hectare (one per 200 m²) in a temperate or cold climate, 25 in a dry one |
+| Scrub | `natural=scrub`, `natural=heath`, WorldCover shrubland | about 400 objects per hectare at least 3 m apart, on scrub ground: bushes, and every sixteenth object is a small tree (one tree per 400 m²) |
 | Orchards | `landuse=orchard` | trees in rows 8 m apart and 6 m in the row, fruit trees |
 | Vineyards | `landuse=vineyard` | low bushes in rows 2 m apart. The game has no vine model, so a vineyard is rows of low bushes |
 | Parks | `leisure=park`, `landuse=village_green` and the like | one tree per 600 m² |
 | Tree rows | `natural=tree_row` | a tree every 8 m |
-| Hedges | `barrier=hedge` | a shrub every 1.5 m (plus or minus 0.3 m). The game has no hedge model, so a hedge is a line of shrubs |
+| Hedges | `barrier=hedge` | a shrub every 1.5 m along the line, each up to 0.3 m off it. The game has no hedge model, so a hedge is a line of shrubs |
 | Tree groups | small clusters of tree cover (under 0.1 ha real) | a few trees together instead of a forest |
 | Single trees | `natural=tree` | the tree itself, of its `species` or `leaf_type` if it has one |
 | Riparian strips | beside rivers and streams | a strip 10 m real wide with one plant per 150 m² |
-| Corridor scrub | under `power=line` and `power=minor_line` | low scrub, so that the lines are kept free of tall trees |
+| Corridor scrub | under `power=line` and `power=minor_line` | low scrub (bushes at 200 per hectare, half the density of scrub) on and beside the line, so that the line is kept free of tall trees; also under cable cars and other aerialways |
 
 The spacing, the intervals and the densities are map metres; the width of an edge band, a cluster, a hole, a riparian
 strip and the follow distance are real metres times the horizontal scale. Altitudes are real metres (the height of the
@@ -51,9 +51,11 @@ and spruce to 2000 m, and nothing above. `[[vegetation.band]]` replaces the tabl
 - **Clearings** of 0.25 ha real or more inside an OpenStreetMap forest stay open (meadows, lakes, a cleared slope);
   holes smaller than 0.05 ha real close.
 - **Forest closes over dropped roads.** Where the build moved or left out a road, rail or waterway, the forest closes
-  over the gap it leaves (up to 15 m real), so that no line of bare ground remains where nothing is.
-- **Young growth and rock on earthwork.** Where the build moved the ground by more than 1 m, young growth (bushes) grows
-  on the new slope; from 0.5 m the ground itself changes, and on steep earthwork it is rock. See
+  over the strip it leaves (the line's half width plus 5 m real), but only where forest lies within 15 m real on both
+  sides, so that no line of bare ground remains where nothing is.
+- **Young growth and rock on earthwork.** Where the build moved the ground by 1 m or more, only small trees (size
+  classes 1 and 2) stand, not full-grown ones. *This rule is provisional: it is an open question with the maintainer
+  and may change.* From 0.5 m of earthwork the ground itself changes, and on steep earthwork it is rock. See
   [Ground](ground.md#ground-under-the-vegetation-not-yet-switched-on).
 
 ## Hedges and roadside trees move with the road
@@ -63,7 +65,8 @@ junction, a bridge approach). A hedge, a tree row or a single tree that stands w
 waterway moves with it, keeping its side and its distance, as long as the line turns by no more than 30 degrees; the
 gap to the road's edge stays 0.5 m or more. Where there is no room (against a building, across another road) the part
 is cut and **counted**: the report holds `followers_dropped` and the finding
-[`vegetation_followers_dropped`](troubleshooting.md#vegetation) names the worst site.
+[`vegetation_followers_dropped`](troubleshooting.md#vegetation) gives the count and where the line with the longest
+dropped part begins.
 
 ## The settings
 
@@ -94,14 +97,14 @@ an edit of any object (`orphaned_edit`) and kept as an object of its own.
 | `forest_share` | the share of the ground that is forest |
 | `typed_by_osm`, `typed_by_band` | the share of plants whose leaf type OpenStreetMap gave, and the share the altitude band decided |
 | `followers_moved`, `followers_dropped` | hedges, rows and single trees that moved with a line, and that lost a part for want of room |
-| `followers_dropped_site` | where the longest dropped run began |
+| `followers_dropped_site` | where the line with the longest dropped part begins |
 | `line_gap_cells` | forest cells that closed over a line the build moved or left out |
 | `earthwork_cells` | ground cells that earthwork turned to rock or grass |
 
 ## Findings
 
 The build checks the result and reports (see [Troubleshooting](troubleshooting.md#vegetation)): a plant inside a
-road, path, water bank, rail bed, building, lot, bridge deck or placed model (`tree_on_road`, `tree_in_water`,
-`tree_on_rail`, `tree_in_building`), a plant above the tree line (`tree_above_tree_line`), hedges and rows that lost
+road, path, water bank, rail bed, building, lot, bridge deck, placed model, ski piste or aeroway (`tree_on_road`, `tree_in_water`,
+`tree_on_rail`, `tree_in_building`), a tree above the tree line (`tree_above_tree_line`; bushes are not checked, they are not placed by band), hedges and rows that lost
 room (`vegetation_followers_dropped`), and the two findings about the tag file (`vegetation_model_missing`,
 `vegetation_model_untagged`).

@@ -2550,6 +2550,8 @@ mod trees {
     use naves_core::validate::{Rule, check_vegetation};
     use naves_core::vegetation::VegetationReport;
     use naves_core::vegetation::bands::{Band, default_bands};
+    use naves_core::vegetation::tags::{Kind, Leaf, Stand, TreeTags};
+    use std::collections::BTreeMap;
 
     fn tree(x: f64, y: f64) -> PlacedObject {
         PlacedObject {
@@ -2614,6 +2616,37 @@ mod trees {
         }
     }
 
+    const BUSH: &str = "dz\\plants\\bush\\b_corylus.p3d";
+
+    fn tags() -> BTreeMap<String, TreeTags> {
+        let tag = |kind| TreeTags {
+            species: "x".to_string(),
+            leaf: Leaf::Broadleaved,
+            kind,
+            size: 1,
+            stand: Stand::Forest,
+            climate: Vec::new(),
+            variant: None,
+            hedge: false,
+            fruit: false,
+            riparian: false,
+        };
+        BTreeMap::from([
+            (
+                "dz\\plants\\tree\\t_piceaabies_2f.p3d".to_string(),
+                tag(Kind::Tree),
+            ),
+            (BUSH.to_string(), tag(Kind::Bush)),
+        ])
+    }
+
+    fn bush(x: f64, y: f64) -> PlacedObject {
+        PlacedObject {
+            model: BUSH.to_string(),
+            ..tree(x, y)
+        }
+    }
+
     fn run(
         trees: &[PlacedObject],
         shapes: Vec<KeptShape>,
@@ -2621,10 +2654,18 @@ mod trees {
         height: f32,
         report: &VegetationReport,
     ) -> Vec<Rule> {
-        check_vegetation(trees, &mask(shapes), bands, &hm(height), &scale(), report)
-            .iter()
-            .map(|v| v.rule)
-            .collect()
+        check_vegetation(
+            trees,
+            &mask(shapes),
+            bands,
+            &hm(height),
+            &scale(),
+            &tags(),
+            report,
+        )
+        .iter()
+        .map(|v| v.rule)
+        .collect()
     }
 
     fn bands() -> Vec<Band> {
@@ -2697,18 +2738,51 @@ mod trees {
         let r = VegetationReport::default();
         let found = run(&[tree(10.0, 10.0)], Vec::new(), &bands(), 2500.0, &r);
         assert_eq!(found, vec![Rule::TreeAboveTreeLine]);
-        // a band without any plant is no place for a tree either
-        let empty = vec![Band {
+    }
+
+    #[test]
+    fn a_bush_above_the_tree_line_is_no_finding() {
+        let r = VegetationReport::default();
+        let found = run(&[bush(10.0, 10.0)], Vec::new(), &bands(), 2500.0, &r);
+        assert_eq!(found, Vec::<Rule>::new());
+    }
+
+    #[test]
+    fn a_tree_in_a_band_with_bushes_only_is_reported() {
+        let r = VegetationReport::default();
+        let bushes_only = vec![Band {
             below_m: 3000.0,
             broadleaved: 0.0,
             density: 1.0,
             trees: Vec::new(),
-            bushes: Vec::new(),
+            bushes: vec![("betula".to_string(), 1.0)],
         }];
-        assert_eq!(
-            run(&[tree(10.0, 10.0)], Vec::new(), &empty, 2500.0, &r),
-            vec![Rule::TreeAboveTreeLine]
+        let found = run(&[tree(10.0, 10.0)], Vec::new(), &bushes_only, 2500.0, &r);
+        assert_eq!(found, vec![Rule::TreeAboveTreeLine]);
+    }
+
+    #[test]
+    fn a_tree_in_a_piste_or_aeroway_is_reported_and_the_tree_line_still_runs() {
+        let r = VegetationReport::default();
+        for kind in [KeepKind::Piste, KeepKind::Aeroway] {
+            let found = run(
+                &[tree(50.0, 50.0)],
+                vec![square(kind, (50.0, 50.0), 20.0)],
+                &bands(),
+                2500.0,
+                &r,
+            );
+            assert_eq!(found, vec![Rule::TreeInBuilding, Rule::TreeAboveTreeLine]);
+        }
+        // under a power line, where only the tree line can speak
+        let found = run(
+            &[tree(100.0, 100.5)],
+            vec![strip(KeepKind::PowerLine, 100.0)],
+            &bands(),
+            2500.0,
+            &r,
         );
+        assert_eq!(found, vec![Rule::TreeAboveTreeLine]);
     }
 
     #[test]
@@ -2718,11 +2792,23 @@ mod trees {
             followers_dropped_site: Some((12.0, 34.0)),
             ..VegetationReport::default()
         };
-        let found = check_vegetation(&[], &mask(Vec::new()), &bands(), &hm(100.0), &scale(), &r);
+        let found = check_vegetation(
+            &[],
+            &mask(Vec::new()),
+            &bands(),
+            &hm(100.0),
+            &scale(),
+            &tags(),
+            &r,
+        );
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].rule, Rule::VegetationFollowersDropped);
         assert_eq!(found[0].at, (12.0, 34.0));
-        assert!(found[0].message.contains('3'), "{}", found[0].message);
+        assert!(
+            found[0].message.starts_with("3 hedges"),
+            "{}",
+            found[0].message
+        );
     }
 
     #[test]

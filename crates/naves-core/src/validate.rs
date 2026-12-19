@@ -31,7 +31,8 @@ use crate::smooth::SmoothReport;
 use crate::surface::SurfaceClass;
 use crate::surround::{ExclusionMask, KeepKind};
 use crate::vegetation::VegetationReport;
-use crate::vegetation::bands::{Band, band_at};
+use crate::vegetation::bands::{Band, band_at, real_height_m};
+use crate::vegetation::tags::{Kind, TreeTags};
 
 /// A bridge's deck that ends this far (metres) above or below the road or junction it joins is a finding.
 pub const END_STEP_TOL_M: f64 = 0.5;
@@ -395,11 +396,13 @@ fn violation(rule: Rule, at: (f64, f64), message: String) -> Violation {
 }
 
 /// The findings about the vegetation of a finished build: a plant inside the outline of a road, path, water bank,
-/// rail bed or building (the exclusion mask failed: `tree_on_road`, `tree_in_water`, `tree_on_rail`,
-/// `tree_in_building`), a plant where the altitude bands let nothing grow (`tree_above_tree_line`: no band at its real
-/// height, or a band with neither trees nor bushes), and, when `report` counts any, one `vegetation_followers_dropped`
-/// at the worst site. Every plant counts, bushes too, because the placed objects do not say which they are. One mask
-/// query per plant.
+/// rail bed, building, lot, bridge deck, placed model, ski piste or aeroway (the exclusion mask failed: `tree_on_road`,
+/// `tree_in_water`, `tree_on_rail`, `tree_in_building`; piste and aeroway count as `tree_in_building`), a tree
+/// where the altitude bands let none grow (`tree_above_tree_line`: no band at its real height, or a band without
+/// trees), and, when `report` counts any, one `vegetation_followers_dropped` at the worst site. Bushes get the
+/// mask findings only: scrub, hedges and the like are not placed by band. `tags` says which model is a tree; a model
+/// it does not know gets the mask findings only. Where shapes overlap the mask names the deepest one, so a plant is
+/// reported once. One mask query per plant.
 #[must_use]
 pub fn check_vegetation(
     trees: &[PlacedObject],
@@ -407,53 +410,69 @@ pub fn check_vegetation(
     bands: &[Band],
     hm: &Heightmap,
     scale: &Scale,
+    tags: &BTreeMap<String, TreeTags>,
     report: &VegetationReport,
 ) -> Vec<Violation> {
     let mut out = Vec::new();
     for tree in trees {
         let at = (tree.x, tree.y);
-        if let Some((kind, distance)) = mask.nearest(at, 0.0)
-            && distance < 0.0
-        {
-            let (rule, what) = match kind {
-                KeepKind::Road => (Rule::TreeOnRoad, "a road"),
-                KeepKind::Path => (Rule::TreeOnRoad, "a path"),
-                KeepKind::WaterBank => (Rule::TreeInWater, "water"),
-                KeepKind::RailBed => (Rule::TreeOnRail, "a rail bed"),
-                KeepKind::Building => (Rule::TreeInBuilding, "a building"),
-                KeepKind::Lot => (Rule::TreeInBuilding, "a lot"),
-                KeepKind::Deck => (Rule::TreeInBuilding, "a bridge deck"),
-                KeepKind::PlacedModel => (Rule::TreeInBuilding, "a placed model"),
-                _ => continue,
-            };
+        let inside = mask
+            .nearest(at, 0.0)
+            .filter(|&(_, distance)| distance < 0.0)
+            .and_then(|(kind, _)| match kind {
+                KeepKind::Road => Some((Rule::TreeOnRoad, "a road")),
+                KeepKind::Path => Some((Rule::TreeOnRoad, "a path")),
+                KeepKind::WaterBank => Some((Rule::TreeInWater, "water")),
+                KeepKind::RailBed => Some((Rule::TreeOnRail, "a rail bed")),
+                KeepKind::Building => Some((Rule::TreeInBuilding, "a building")),
+                KeepKind::Lot => Some((Rule::TreeInBuilding, "a lot")),
+                KeepKind::Deck => Some((Rule::TreeInBuilding, "a bridge deck")),
+                KeepKind::PlacedModel => Some((Rule::TreeInBuilding, "a placed model")),
+                KeepKind::Piste => Some((Rule::TreeInBuilding, "a ski piste")),
+                KeepKind::Aeroway => Some((Rule::TreeInBuilding, "an aeroway")),
+                // lines that plants may stand under (scrub under power lines) or that are kept free by distance only
+                KeepKind::PowerLine
+                | KeepKind::MinorPowerLine
+                | KeepKind::Aerialway
+                | KeepKind::Cutline => None,
+            });
+        if let Some((rule, what)) = inside {
             out.push(violation(
                 rule,
                 at,
                 format!("A plant ({}) stands in {what}", tree.model),
             ));
         }
-        let real = f64::from(hm.sample(at.0, at.1).height) / scale.height.max(f64::EPSILON);
-        let grows =
-            band_at(bands, real).is_some_and(|b| !(b.trees.is_empty() && b.bushes.is_empty()));
-        if !grows {
-            out.push(violation(
-                Rule::TreeAboveTreeLine,
-                at,
-                format!(
-                    "A plant ({}) stands at {real:.0} m, where the altitude bands let nothing grow",
-                    tree.model
-                ),
-            ));
+        let is_tree = tags
+            .get(&tree.model.to_lowercase())
+            .is_some_and(|t| t.kind == Kind::Tree);
+        if is_tree {
+            let real = real_height_m(hm, scale.height, at);
+            if band_at(bands, real).is_none_or(|b| b.trees.is_empty()) {
+                out.push(violation(
+                    Rule::TreeAboveTreeLine,
+                    at,
+                    format!(
+                        "A tree ({}) stands at {real:.0} m, where the altitude bands let no tree grow",
+                        tree.model
+                    ),
+                ));
+            }
         }
     }
     if report.followers_dropped > 0 {
         let at = report.followers_dropped_site.unwrap_or((0.0, 0.0));
+        let count = report.followers_dropped;
+        let (things, verb) = if count == 1 {
+            ("hedge, row or single tree lost", "its")
+        } else {
+            ("hedges, rows or single trees lost", "their")
+        };
         out.push(violation(
             Rule::VegetationFollowersDropped,
             at,
             format!(
-                "{} hedges, rows or single trees lost a part or all of themselves for want of a free place beside the road, rail or water as built; the worst is here",
-                report.followers_dropped
+                "{count} {things} a part or all of {verb} length for want of a free place beside the road, rail or water as built; the line with the longest dropped part begins here"
             ),
         ));
     }

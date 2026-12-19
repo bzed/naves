@@ -560,8 +560,7 @@ pub fn vegetation_fills(input: &VegetationInput<'_>) -> Fills {
 
 /// The real height at a map position in metres.
 pub(super) fn real_height_m(input: &VegetationInput<'_>, at: (f64, f64)) -> f64 {
-    let scale = input.project.scale.height;
-    f64::from(input.heightmap.sample(at.0, at.1).height) / if scale > 0.0 { scale } else { 1.0 }
+    crate::vegetation::bands::real_height_m(input.heightmap, input.project.scale.height, at)
 }
 
 /// The width of the forest edge in map metres.
