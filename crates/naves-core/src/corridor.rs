@@ -588,13 +588,15 @@ pub const CREEK_MAX_MOVE_M: f64 = STREAM_MAX_MOVE_M;
 /// as far (spec 4.4).
 pub const RIVER_MAX_MOVE_M: f64 = 6.0;
 
-/// The most the room between two members grows for the height difference of their surfaces, in metres (spec 4.2): beyond it
-/// the ground between them is shaped to one slope where that is cheap and the heights are brought together where it is not
-/// (spec 6). It is what is left of the reach of the placed measure ([`crate::railclear::CLEARANCE_REACH_M`], the furthest from
-/// a track the edge of a road is asked to be) over the level-ground clearance ([`crate::railclear::RAIL_ROAD_CLEARANCE_M`]),
-/// so that the corridor and the placed track ask one room of a pair on a hillside (B3b, R1: with 6 m the corridor stopped
-/// 3 m short of the room the build measured).
-pub const SLOPE_ROOM_MAX_M: f64 =
+/// The most the room between two members grows for the height difference of their surfaces, in metres (spec 4.2), for a pair
+/// that is no railway and road: beyond it the ground between them is shaped to one slope where that is cheap and the heights are
+/// brought together where it is not (spec 6). A railway–road pair is asked what the build measures ([`room`]).
+pub const SLOPE_ROOM_MAX_M: f64 = 6.0;
+
+/// How far a pair's room may reach beyond the level-ground clearance, in metres, where the build's own measure
+/// ([`crate::railclear::edge_room`]) asks the most: its reach over the clearance. What a neighbour search looks beyond a
+/// member's own width ([`SLOPE_ROOM_MAX_M`] for the other pairs).
+pub const SLOPE_ROOM_REACH_M: f64 =
     crate::railclear::CLEARANCE_REACH_M - crate::railclear::RAIL_ROAD_CLEARANCE_M;
 
 /// The weight of the ground a move takes with it, for a **water** member (spec 4.4): the cost of moving a sample of a member
@@ -858,7 +860,8 @@ pub struct Obstacle {
 /// `dz` is `z(a) − z(b)`, the height difference of their surfaces, 0 on level ground. Where `a` is higher the ground
 /// between them is `a`'s fill ([`Member::fill_slope`]), where it is lower `a`'s cut ([`Member::cut_slope`]); a `None`
 /// takes the other member's (`b`'s cut when `a` is higher, `b`'s fill when lower). The width that slope takes is capped
-/// at [`SLOPE_ROOM_MAX_M`].
+/// at [`SLOPE_ROOM_MAX_M`], except for a railway and a road, for which the room is the build's own measure
+/// ([`crate::railclear::edge_room`]).
 ///
 /// The slope is `a`'s first, so the result depends on the order of the two members where their slopes differ: a caller
 /// that needs one figure for a pair takes the larger of `room(a, …, b, …)` and `room(b, …, a, …)`.
@@ -879,16 +882,29 @@ pub fn room(
     } else {
         (Side::Right, Side::Left)
     };
-    a.half_at(along_a, side_a)
-        + length_m(a.margin_m)
-        + length_m(b.margin_m)
-        + b.half_at(along_b, side_b)
-        + slope_room(a, b, dz)
+    let (half_a, half_b) = (a.half_at(along_a, side_a), b.half_at(along_b, side_b));
+    let margins = length_m(a.margin_m) + length_m(b.margin_m);
+    let width = slope_width(a, b, dz);
+    // a railway and a road: the distance from the track's centre to the road's edge that the build measures
+    // ([`crate::railclear::edge_room`], one function for both; B3b, R1), whichever of the two comes first; the road's half
+    // width comes on top
+    let (rail, rail_half, road_half) = match (a.kind, b.kind) {
+        (Kind::Rail, Kind::Road) => (Some(a), half_a, half_b),
+        (Kind::Road, Kind::Rail) => (Some(b), half_b, half_a),
+        _ => (None, 0.0, 0.0),
+    };
+    match rail {
+        Some(rail) => {
+            crate::railclear::edge_room(length_m(rail.half_m), width, rail_half + margins)
+                + road_half
+        }
+        None => half_a + margins + half_b + width.min(SLOPE_ROOM_MAX_M),
+    }
 }
 
 /// The width of the ground between two neighbours takes where their surfaces stand `dz` apart, in metres (spec 4.2): the
-/// height difference over the slope that sets it, and no more than [`SLOPE_ROOM_MAX_M`].
-fn slope_room(a: &Member, b: &Member, dz: f64) -> f64 {
+/// height difference over the slope that sets it.
+fn slope_width(a: &Member, b: &Member, dz: f64) -> f64 {
     if !dz.is_finite() {
         return 0.0;
     }
@@ -900,7 +916,7 @@ fn slope_room(a: &Member, b: &Member, dz: f64) -> f64 {
         None
     };
     match slope {
-        Some(slope) if slope.is_finite() && slope > 0.0 => (dz.abs() / slope).min(SLOPE_ROOM_MAX_M),
+        Some(slope) if slope.is_finite() && slope > 0.0 => dz.abs() / slope,
         _ => 0.0,
     }
 }

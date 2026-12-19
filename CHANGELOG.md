@@ -279,12 +279,10 @@ All notable changes to this project are documented here. The format follows
   a `road_rail_conflict` along the rest. A `corridor_exception` now covers the road as far as any of the lines beside it
   reaches. Track that stands on such a road is named in the exception's note only over the part of the run the exception
   holds; the rest of the run stays a `rail_piece_on_road` finding, with the metres held and not held.
-- **A road beside a track on a hillside is given the room the build measures**: the corridor step asked of a pair on a slope
-  at most 6 m of slope on top of the 6 m clearance, the build measured up to 15 m from the track to the road's edge, so a road
-  moved as far as the step asked was still up to 3 m short. Both ask the same room now.
-- **Two ties on one junction hold the road at their own place**: a track that rises past a junction asked the junction's one
-  joint for two heights (a road 0.1 to 0.3 m off the track's height, `road_rail_conflict`, and a level crossing without its
-  block). The road's height at a tie is now read between the two joints that bracket it.
+- **A road beside a track on a hillside is given the room the build measures**: the corridor step asked of a railway–road pair
+  a clearance plus the width of the slope between them (up to 6 m), the build measured `max(6 m, 2.5 m + slope + 1.5 m)` from the
+  track's centre to the road's edge, up to 15 m, so a road moved as far as the step asked was still up to 3 m short. Both use
+  one function (`railclear::edge_room`) for a railway and a road now; other pairs are unchanged.
 - **Track on a road is reported for every metre no exception holds**: a rest of up to 10 m beyond the part that holds a run was
   counted as held and appeared in no finding. A `rail_piece_on_road` that is partly held now stands in the largest part no
   cause holds, not at the first piece.

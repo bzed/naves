@@ -26,7 +26,7 @@ use crate::roadnet::lines_cross_at;
 pub const RAIL_ROAD_CLEARANCE_M: f64 = 6.0;
 
 /// The room kept beside the slope between a bed and a road, in metres: the ditch at its foot.
-const SLOPE_VERGE_M: f64 = 1.5;
+pub const SLOPE_VERGE_M: f64 = 1.5;
 
 /// How far from a track the edge of a road may be for the ground between them to count, in metres (ruling R51): a road whose edge
 /// is further away is held to the level-ground clearance only, and the room any road needs is never more than this. A road far up
@@ -103,6 +103,17 @@ pub struct Surroundings {
     zones: Vec<Vec<(Pt, f64)>>,
     /// The ground, for the room a slope between the railway and a road needs.
     ground: Option<std::sync::Arc<crate::heightmap::Heightmap>>,
+}
+
+/// The distance from a track's centre to the edge of a road that the ground between them needs, in metres: `clearance` on
+/// level ground; where the slope between them takes `slope_m` metres, the half bed `bed_half`, the slope and the ditch
+/// ([`SLOPE_VERGE_M`]) if that is more; never more than [`CLEARANCE_REACH_M`]. The one measure the placed track
+/// ([`Surroundings::targets`]) and the corridor step (`crate::corridor::room`) ask a railway–road pair for.
+#[must_use]
+pub fn edge_room(bed_half: f64, slope_m: f64, clearance: f64) -> f64 {
+    clearance
+        .max(bed_half + slope_m + SLOPE_VERGE_M)
+        .min(CLEARANCE_REACH_M.max(clearance))
 }
 
 /// The room a line needs from one neighbour of [`Surroundings`] ([`Surroundings::targets_with`]).
@@ -212,9 +223,7 @@ impl Surroundings {
         } else {
             crate::rail::RAIL_CUT_SLOPE
         };
-        clearance
-            .max(bed_half + rise.abs() / slope + SLOPE_VERGE_M)
-            .min(CLEARANCE_REACH_M.max(clearance))
+        edge_room(bed_half, rise.abs() / slope, clearance)
     }
 
     /// The room the line `rail` (as it was, before any move) needs from the roads, fixed for every sample of it (one every

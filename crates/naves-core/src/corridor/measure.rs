@@ -34,7 +34,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use rstar::{AABB, PointDistance, RTree, RTreeObject};
 
-use super::{Cause, Kind, Member, Obstacle, Pt, SLOPE_ROOM_MAX_M, STEP_M, Side, room};
+use super::{Cause, Kind, Member, Obstacle, Pt, SLOPE_ROOM_REACH_M, STEP_M, Side, room};
 use crate::railclear::{
     Neighbour, SHORT_TOLERANCE_M, densify, distance_to, nearest, nearest_segment, zone_reach,
 };
@@ -1172,7 +1172,7 @@ fn reach_m(members: &[Member], obstacles: &[Obstacle]) -> f64 {
         .iter()
         .map(|o| length(o.margin_m))
         .fold(0.0, f64::max);
-    (2.0 * widest + SLOPE_ROOM_MAX_M)
+    (2.0 * widest + SLOPE_ROOM_REACH_M)
         .max(widest + berm)
         .max(STEP_M)
 }
