@@ -1118,6 +1118,8 @@ fn simplify_json(clean: &CleanReport) -> serde_json::Value {
         "carriageways_kept": clean.carriageways_kept.len(),
         "islands_collapsed": clean.islands.len(),
         "islands_kept": clean.islands_kept.len(),
+        "bypasses_dropped": clean.bypasses.len(),
+        "bypasses_kept": clean.bypasses_kept.len(),
         "joins_squared": clean.squared.len(),
         "joins_not_squared": clean.not_squared.len(),
     })
@@ -1588,6 +1590,7 @@ mod tests {
 
     #[test]
     fn the_simplify_report_counts_the_islands() {
+        use naves_core::netclean::bypass::{DroppedBypass, KeptBypass};
         use naves_core::netclean::carriageway::{KeptCarriageways, MergedCarriageways};
         use naves_core::netclean::island::KeptIsland;
         let clean = CleanReport {
@@ -1606,6 +1609,28 @@ mod tests {
                 reason: "held",
                 at: (0.0, 0.0),
             }],
+            bypasses: vec![DroppedBypass {
+                dropped: vec!["2:2-3".to_string()],
+                road: "1:2-3".to_string(),
+                length_m: 70.0,
+                way_m: 30.0,
+                reach_m: 20.0,
+                at: (0.0, 0.0),
+            }],
+            bypasses_kept: vec![
+                KeptBypass {
+                    stretches: vec!["3:4-5".to_string()],
+                    road: "1:4-5".to_string(),
+                    reason: "higher_road",
+                    at: (0.0, 0.0),
+                },
+                KeptBypass {
+                    stretches: vec!["4:6-7".to_string()],
+                    road: "1:6-7".to_string(),
+                    reason: "lot_entry",
+                    at: (0.0, 0.0),
+                },
+            ],
             islands_kept: vec![KeptIsland {
                 stretches: vec!["1:1-2".to_string()],
                 reason: "rounds",
@@ -1618,6 +1643,8 @@ mod tests {
         assert_eq!(json["carriageways_kept"], 1);
         assert_eq!(json["islands_collapsed"], 0);
         assert_eq!(json["islands_kept"], 1);
+        assert_eq!(json["bypasses_dropped"], 1);
+        assert_eq!(json["bypasses_kept"], 2);
         assert_eq!(json["joins_squared"], 0);
     }
 

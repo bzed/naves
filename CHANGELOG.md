@@ -13,6 +13,8 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- Short loops that leave a road and come back to it are not placed (`road_bypass_dropped`; `road_bypass_kept` names
+  a loop that stays and why).
 - The finding `overlay_end_above` names the end of a road that does not lie the 5 cm under the road that runs on
   where it leaves that road's band, where the two meet without a junction piece: the height solve could not hold it
   there, because the crossing's height is given (a levelled crossing of a bridge) or no plain piece of road lies at
