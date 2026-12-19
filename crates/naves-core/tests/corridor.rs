@@ -4666,123 +4666,6 @@ fn a_bend_moved_to_its_inside_is_no_fold() {
 }
 
 #[test]
-fn an_arm_at_a_node_that_stays_keeps_the_heading_of_its_first_metres() {
-    // the node stays where it is: one of its arms is a bridge held over its end. The other arm is too close to the track and
-    // moves north, but not in its first metres: there it is the straight a junction piece needs (task 16 B3d), so that the
-    // two still meet at the node with their drawn headings
-    let joint = 61;
-    let mut bridge = Member::road(
-        "bridge",
-        vec![(0.0, 8.0), (0.0, 120.0)],
-        [joint, NO_NODE],
-        6.0,
-        12.0,
-    );
-    bridge.holds.push(Hold {
-        from_m: 0.0,
-        to_m: 20.0,
-        cause: Cause::Bridge,
-        by: "bridge".to_owned(),
-    });
-    let arm = Member::road(
-        "arm",
-        vec![(0.0, 8.0), (250.0, 8.0)],
-        [joint, NO_NODE],
-        6.0,
-        12.0,
-    );
-    // a third road makes the node a junction
-    let west = Member::road(
-        "west",
-        vec![(0.0, 8.0), (-150.0, 120.0)],
-        [joint, NO_NODE],
-        6.0,
-        12.0,
-    );
-    let track = Member::rail("track", across(-200.0, 300.0, 0.0), NONE, 5.0, 115.0);
-    let members = vec![track, bridge, arm, west];
-    let s = solve(&members, &[], None, Params::FIRST).unwrap();
-    assert!(
-        !s.nodes.contains_key(&joint),
-        "the node should stay: {:?}",
-        s.nodes
-    );
-    let arm = s.lines.get(2).expect("the arm's line");
-    let furthest = arm.iter().map(|p| p.1 - 8.0).fold(0.0_f64, f64::max);
-    assert!(furthest > 1.0, "the arm should move for this test: {arm:?}");
-    for p in arm
-        .iter()
-        .filter(|p| p.0 < naves_core::reroute::PLAN_JUNCTION_STRAIGHT_M - 1e-6)
-    {
-        assert!(
-            (p.1 - 8.0).abs() < 1e-6,
-            "the arm bends in its first metres at the node that stays: {p:?} in {arm:?}"
-        );
-    }
-}
-
-#[test]
-fn a_short_arm_to_a_junction_that_moves_does_not_keep_its_straight_at_one_that_stays() {
-    // the arm between the node that stays (its bridge is held) and the junction beyond is 20 m: its straight at the node and
-    // what moves with the junction leave it one sample to bend with. Keeping the straight would hold the junction too and
-    // leave the road beyond it short of room beside the track; the junction moving is worth more (task 16 B3d)
-    let stays = 71;
-    let moves = 72;
-    let mut bridge = Member::road(
-        "bridge",
-        vec![(0.0, 8.0), (0.0, 120.0)],
-        [stays, NO_NODE],
-        6.0,
-        12.0,
-    );
-    bridge.holds.push(Hold {
-        from_m: 0.0,
-        to_m: 20.0,
-        cause: Cause::Bridge,
-        by: "bridge".to_owned(),
-    });
-    let members = vec![
-        Member::rail("track", across(-200.0, 300.0, 0.0), NONE, 5.0, 115.0),
-        bridge,
-        Member::road(
-            "short",
-            vec![(0.0, 8.0), (20.0, 8.0)],
-            [stays, moves],
-            6.0,
-            12.0,
-        ),
-        Member::road(
-            "beyond",
-            vec![(20.0, 8.0), (250.0, 8.0)],
-            [moves, NO_NODE],
-            6.0,
-            12.0,
-        ),
-        Member::road(
-            "north",
-            vec![(20.0, 8.0), (20.0, 150.0)],
-            [moves, NO_NODE],
-            6.0,
-            12.0,
-        ),
-    ];
-    let s = solve(&members, &[], None, Params::FIRST).unwrap();
-    assert!(
-        !s.nodes.contains_key(&stays),
-        "the node should stay: {:?}",
-        s.nodes
-    );
-    let node = s
-        .nodes
-        .get(&moves)
-        .expect("the junction beyond the short arm moves");
-    assert!(
-        node.1 > 9.0,
-        "the junction should move away from the track: {node:?}"
-    );
-}
-
-#[test]
 fn a_junction_moves_no_further_than_the_arm_with_the_least_move_left() {
     // the corner junction of the 20 m test, but road a has only 1 m of its move left (an earlier pass took the rest): its
     // first metres move with the junction, so the junction may go no further than 1 m either (task 16 B3d, N1)
@@ -4799,11 +4682,14 @@ fn a_junction_moves_no_further_than_the_arm_with_the_least_move_left() {
         road("b", vec![(3.0, 3.0), (3.0, 60.0), (140.0, 200.0)], 20.0),
     ];
     let s = solve(&members, &[], None, Params::FIRST).unwrap();
-    if let Some(node) = s.nodes.get(&joint) {
-        let moved = (node.0 - 3.0).hypot(node.1 - 3.0);
-        assert!(
-            moved <= 1.0 + 1e-6,
-            "the junction moved {moved:.2} m ({node:?}), more than road a has left"
-        );
-    }
+    let node = *s.nodes.get(&joint).expect("the junction moves");
+    let moved = (node.0 - 3.0).hypot(node.1 - 3.0);
+    assert!(
+        moved > 0.1,
+        "the junction should move for this test: {node:?}"
+    );
+    assert!(
+        moved <= 1.0 + 1e-6,
+        "the junction moved {moved:.2} m ({node:?}), more than road a has left"
+    );
 }
