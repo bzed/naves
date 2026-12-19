@@ -406,14 +406,41 @@ as the build takes them (`CORRIDOR crossings_drawn`; for a trackbed the drawn li
 | against the track as the build placed it (step on only) | – | 13 | the step-off build gives 13 on the road graph of the unmoved features (`RAIL crossings_placed_unmoved_roads`, a different graph basis: not a proof of equality) |
 | rail_water, track / trackbed | 2 / 4 | 2 / 4 (placed: 3 / 4) | 0 |
 
-The new crossings by pair (road stretch, trackbed stretch, crossings off to on, where):
-- road 28885429:317470797-317500125 with trackbed 1332632987 near (6100, 6623): 5 to 11, **+6** (the road runs along the trackbed and the step moved it 11.5 m, so it now weaves across the line six more times);
-- road 333104024:21623863-664186692 with trackbed 1332632989 near (6175, 7048): 0 to 2, **+2** (the road moved 8.6 m);
-- road 29130255 with trackbed 1332632990 near (6089, 6604): 1 to 2, **+1** (the road's stretch 317500116-7566897213 moved 14.1 m);
-- road 374744307:21628181-12446022234 with the same trackbed 1332632990: 2 to 0, **−2** (it moved 12.4 m off it).
+**What these crossings are.** The build lays an abandoned trackbed as a gravel path on the old line: a `path` stretch, "a path on the old
+line" that "asks no more clearance than a road" (`roadnet.rs:93–95`), and a chain of road pieces with no model that take part in the
+height solve as a path and shape the bed (`trackbed_chain`, `generate.rs:4981`). So a trackbed is part of the built road network. But the
+corridor step's member list skips every path (`corridor_stage.rs:1113`). The step therefore moves roads without seeing the trackbed. All
+four roads below were short of a river before the step (the `BUILD CORRIDOR before` lines name water 23457752 or 23457630; road 333104024
+also track 320086968). The old line runs in the same valley. At road 28885429 a road and a path now weave across each other 11 times with no junction. This is a
+gap in what the step covers, not a measuring effect.
 
-Net +7. None of the +7 is an artefact; crossings with the track itself did not change (5 to 5). So the row "member crossings equal" is unmet by 7 real crossings of roads
-the step moved with abandoned lines that ask no room. Whether a road may cross a trackbed (it lies as a bed on the ground with no track) is for the maintainer.
+The changed pairs, with the places of their crossings (`c16-cross7-on.out`, the same run as `c16-cross6-on.out` with the places printed;
+the step-off places are those of the same stretch on the unmoved roads, `RAIL crossing_placed_unmoved_roads`, whose counts for these
+stretches equal the step-off run's):
+- road 28885429:317470797-317500125 with trackbed 1332632987: 5 to 11, **+6**. The road moved 11.5 m. Step off it crosses at (6123.0, 6747.6),
+  (6128.4, 6817.0), (6136.0, 6853.8), (6138.4, 6863.2) and (6153.5, 6900.4). Step on it crosses at those five and at six more: (6118.3, 6677.4),
+  (6122.5, 6735.9), (6130.2, 6828.8), (6133.4, 6843.5), (6141.7, 6874.8), (6149.0, 6890.6). That is 11 crossings over about 230 m.
+- road 333104024:21623863-664186692 with trackbed 1332632989: 0 to 2, **+2**, at (6207.6, 7092.2) and (6222.7, 7113.4). The road moved 8.6 m.
+- road 29130255 with trackbed 1332632990: two different stretches. **−1** on stretch 21628089-317500116, which crossed at (6048.2, 6447.0): the
+  step dropped that stretch (`DROPPED road 29130255:21628089-317500116 … length 70 m`, at (6061.4, 6480.9)). **+2** on the next stretch,
+  317500116-7566897213, which moved 14.1 m and now crosses at (6041.4, 6427.4) and (6025.5, 6389.8).
+- road 374744307:21628181-12446022234 with the same trackbed 1332632990: 2 to 0, **−2**. It crossed at (5602.2, 5180.5) and (5652.8, 5134.6).
+  The step dropped 56 m of the stretch (from 32 m to 88 m, at (5618.5, 5155.0)) and moved the rest up to 12.4 m. The −2 comes with that drop;
+  whether both crossings lay on the dropped part is not printed.
+
+Net +7. Crossings with the track itself did not change (5 to 5). So the row "member crossings equal" is unmet by 7 real crossings of moved
+roads with trackbed paths. For the maintainer (point 14): make trackbeds members of the step, or accept these crossings.
+
+**5 drawn against 13 placed track crossings.** In the same step-on run the roads cross the drawn track 5 times and the placed track 13 times.
+The pair lines explain the 8 (`c16-cross7-on.out`, `CORRIDOR crossing_drawn track` and `crossing_placed track`):
+- +4: the widened curve of track 1343869452 passes over road 46911144 at (6027.0, 7026.1), (6013.4, 7007.8), (5881.9, 6959.3) and (5838.4, 6978.6).
+  The drawn line does not cross that road. This is the track kept on road 46911144 (verdict D, point 11).
+- +3: at the T2 residual (5716.9, 7102.0) the ends of roads 1343869457, 257338874 and 73987756 (their shared node 664189429) lie on the placed
+  track. Each end counts as a contact. The pass of road 1343869457 is in both counts, at (5713.0, 7100.9) drawn and (5716.4, 7101.9) placed.
+- +1: the end of road 1248745625 lies on the widened curve of track 157901080 at (5266.1, 7188.1) (E46, point 15).
+
+The other four pairs are the same in both counts. The unmoved roads give the same 13 pairs, within 1 m of the same places, against the placed
+track (`RAIL crossing_placed_unmoved_roads track`). So the 8 come from the fitted track line, not from the moves of the roads.
 
 **Times.** `c00`, `c00b` and `c00c` were run before the fit cache and the threads: 2 206 s, 1 741 s and 1 938 s in all, one
 thread, so their build wall (1 240 s, 1 008 s, 1 120 s) is not comparable with the branch. On the branch, with the warm cache,
@@ -729,8 +756,14 @@ than 120 s (the solve takes 26 s and 11 s of the first two). The fix is the sepa
 
 **14. Member crossings and pieces left out.** Two Step 3 rows are unmet and were not in the list of the brief: pieces of track left out on
 roads, 12 against 11 in `c00`; and member crossings (`CORRIDOR crossings`), road_rail 36 against 29 with the step off. The +7 is real and is entirely road × abandoned
-trackbed: road 28885429 +6 near (6100, 6623), road 333104024 +2 near (6175, 7048), road 29130255 +1 near (6089, 6604), road 374744307 −2; crossings with the track are unchanged (5
-and 5). None of it is an artefact of the measure. The maintainer decides whether roads crossing a trackbed matter (one piece; seven crossings with disused lines).
+trackbed. A trackbed is built as a gravel path (road pieces with no model, in the height solve), but the corridor step skips paths
+(`corridor_stage.rs:1113`), so it moves roads without seeing the trackbed. The four roads were short of a river before the step; the old line
+runs in the same valley. Road 28885429 now crosses trackbed 1332632987 11 times instead of 5 between (6118.3, 6677.4) and (6153.5, 6900.4): a road
+and a path woven across each other with no junction. Road 333104024 crosses trackbed 1332632989 twice, at (6207.6, 7092.2) and
+(6222.7, 7113.4) (0 before). Road 29130255 loses 1 at (6048.2, 6447.0) on a stretch the step dropped and gains 2 at (6041.4, 6427.4) and
+(6025.5, 6389.8) on the next stretch, which moved 14.1 m. Road 374744307 loses 2 at (5602.2, 5180.5) and (5652.8, 5134.6) with a 56 m drop.
+Crossings with the track are unchanged (5 and 5). This is a gap in what the step covers. The maintainer chooses: make trackbeds members
+of the step (so that a moved road keeps its room from them or joins them), or accept these crossings.
 
 **15. Class C, the 46th exception (E46).** The widened curve of railway 157901080 passes over the dead end of road 1248745625 at
 (5266.2, 7188.6) and, after the step, truly crosses the road twice with no level crossing in the data. See verdict I.
