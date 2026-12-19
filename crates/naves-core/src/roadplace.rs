@@ -971,12 +971,17 @@ impl<'a> Placer<'a> {
             return;
         }
         self.trim.insert(arm, default_depth(half));
+        let top_family = top
+            .first()
+            .and_then(|a| self.graph.stretches.get(a.0))
+            .map(|s| s.family);
         let top = self.top_line(top);
         self.under.insert(
             arm,
             EndUnder {
                 top,
                 top_half: half,
+                top_family,
             },
         );
     }
@@ -3099,6 +3104,7 @@ mod tests {
         EndUnder {
             top: vec![(100.0, 500.0), (900.0, 500.0)],
             top_half: 2.5,
+            top_family: None,
         }
     }
 
@@ -3176,6 +3182,7 @@ mod tests {
             len: 6.25,
             visible_m: 1.97,
             by: CapAnchor::Visible,
+            family: Family::City,
         }
     }
 

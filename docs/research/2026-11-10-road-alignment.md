@@ -2322,3 +2322,31 @@ under every overlay. At an X crossing both roads run on, so nothing is cut and t
 at an alpha of nearly nothing, which could z-fight: that needs a look in the game. And one `visible_m` per family is one
 number for every width and angle, measured at the straight piece's alpha, whereas a cap's fade is not the same across
 its width.
+
+**Game check of the cap depth, and the depth per pair of surfaces (2026-12-19).** In the game the deep place above
+closed the gap everywhere, but where the two surfaces differ in colour the half-faded part of the cap, lying across the
+middle of the road above, read as a hard line across it (sites 2 and 4, a town street ending on asphalt 3). A second
+build put the visible line only `CAP_VISIBLE_INSIDE_M` = 0.5 m inside the near edge: that cured sites 2 and 4, but where
+the two surfaces are the same grey (site 12, street on street; site 1, street on asphalt 1) the edge strip of the road
+above now ran across the end and the two read as separate roads, whereas the deep place had blended them seamlessly.
+So the depth now depends on the pair: the mean colour of each family's road texture (the straight 25 m piece's `_ca`,
+its largest mipmap, the middle half across the road, weighted by alpha, in CIE L\*a\*b\*; `surface_lab`) gives a CIE76
+difference, and at no more than `SURFACES_ALIKE_DE` = 2 the cap goes deep (`cap_deep_reach`), otherwise 0.5 m inside
+the edge (`cap_visible_reach`); an unknown surface counts as different.
+
+| ΔE | Asf1 | Asf2 | Asf3 | City | Grav | Mud |
+|---|---|---|---|---|---|---|
+| Asf1 | 0 | 3.4 | 4.1 | 0.2 | 9.8 | 10.5 |
+| Asf2 | 3.4 | 0 | 6.8 | 3.3 | 9.3 | 10.2 |
+| Asf3 | 4.1 | 6.8 | 0 | 4.0 | 8.4 | 9.0 |
+| City | 0.2 | 3.3 | 4.0 | 0 | 9.5 | 10.3 |
+| Grav | 9.8 | 9.3 | 8.4 | 9.5 | 0 | 1.7 |
+| Mud | 10.5 | 10.2 | 9.0 | 10.3 | 1.7 | 0 |
+
+Only the street and asphalt 1 count as alike among the caps placed by their visible line (gravel and mud keep their
+faded-edge place). Asphalt 3 looks much sandier in the game than its texture's mean suggests (the material's other
+stages), but the order agrees with what the shots show. Berchtesgaden at 2048, all caps 0.5 m inside → per pair:
+`overlay_end_above` 56 → 49, `overlay_end_shows` 30 → 27, `road_gap` 67 → 70 (5 new, 2 gone, all elsewhere and none a
+capped end; the 5.6 m square end of road 96032915 is the one the deep build had too), `road_misses_terrain`
+3292 → 3362, all findings 6782 → 6862. In the game each of sites 1, 2, 4 and 12 now looks like the better of the two
+earlier builds, and site 68 (mud on gravel) is unchanged.

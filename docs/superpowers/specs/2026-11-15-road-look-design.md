@@ -154,9 +154,13 @@ thinks needs a look).
   texture has faded to half of the road's alpha (3.39 m for Asf1, 2.30 for Asf2, 1.96 for Asf3, 1.97 for City) — or, for
   the caps of the dirt and gravel roads, which fade out over their whole length, by its fully faded edge, at 0.45 of the
   half width from the centre line (the median of the official maps; Livonia ends all 540 of its road ends that way).
-  That line goes into the middle of the band of the road it ends under, between 1 m inside its near edge and its centre
-  line, the cap's opaque part lies on that road too — it continues the ending road, it is not a square edge — and its
-  fully faded end stops at that road's far edge. The earlier place (the opaque edge off the road, only the faded edge
+  Where the two surfaces look alike (`surfaces_look_alike`: the mean colours of their textures, `surface_lab`, differ
+  by no more than `SURFACES_ALIKE_DE` = 2 ΔE) that line goes into the middle of the band of the road it ends under,
+  between 1 m inside its near edge and its centre line, and the two read as one road (sites 1 and 12). Where they
+  differ it goes 0.5 m inside that road's near edge (`CAP_VISIBLE_INSIDE_M`): the ending road reaches that road
+  without a gap and only the nearly transparent part of the cap lies over it; deeper, the half-faded part read as a
+  hard line across that road (game check 2026-12-19, sites 2 and 4). Either way the cap's fully faded end stops at
+  that road's far edge. The earlier place (the opaque edge off the road, only the faded edge
   on it) left the asphalt and city roads visibly short of the road they end on, without a word: their caps fade out
   around 2 m along. Where the cap does not fit, the end is cut square under the edge as before. A road that ends on a road that runs on lies under it, whatever
   its rank

@@ -73,10 +73,54 @@ pub const SHOWS_TOLERATED_M: f64 = 0.1;
 /// their whole length keep this place ([`CapAnchor::Faded`]).
 pub const CAP_FADE_SHARE: f64 = 0.45;
 
-/// The least distance of the point that places a cap from the centre line of the road above, in metres. Half of the
-/// band inside that road's edge is that far only for a road of less than 2 m of half width, which the game does not
-/// have, so the cap reaches into the road above in every case the game has.
+/// How far inside the near edge of the road above the visible line of an asphalt or city cap goes where the two
+/// surfaces look different, in metres. Deeper than that, the half-faded part of the cap lies across the middle of that
+/// road and reads as a hard line across it (game check of sites 2 and 4, 2026-12-19); this deep, the cap's opaque part
+/// still reaches that road, so no gap opens, and only its nearly transparent part lies over it. Where the two surfaces
+/// look alike the cap goes to the middle of that road instead ([`surfaces_look_alike`]).
+pub const CAP_VISIBLE_INSIDE_M: f64 = 0.5;
+
+/// The least distance of the visible line of a cap that goes deep, under a road of a surface like its own, from the
+/// centre line of that road, in metres: the middle of the band inside that road's edge is nearer only for a road of
+/// less than 2 m of half width.
 pub const CAP_MIN_REACH_M: f64 = 0.5;
+
+/// The largest difference in colour (CIE76 ΔE of the textures' mean colours, [`surface_lab`]) at which two road
+/// surfaces count as looking alike. City and asphalt 1 differ by 0.2 and blend seamlessly where one ends deep on the
+/// other (sites 1 and 12); city and asphalt 3 differ by 4.0, and the same depth shows a hard line (sites 2 and 4).
+pub const SURFACES_ALIKE_DE: f64 = 2.0;
+
+/// The mean colour of the road texture of `family`, in CIE L\*a\*b\* (D65).
+///
+/// Measured 2026-12-19 from `structures_roads.pbo` of a DayZ 1.30 install: the texture of the straight 25 m piece of
+/// each family (`asf1_dashedline_ca`, `asf2_dashedline_ca`, `asf3_clear_ca`, `city_dashedline_ca`, `grav_dirt_ca`,
+/// `mud_gravel_ca`), its largest mipmap averaged over the middle half across the road and weighted by its alpha.
+/// Numbers in the code for the reason given at [`cap_visible_m`].
+#[must_use]
+pub fn surface_lab(family: Family) -> [f64; 3] {
+    match family {
+        Family::Asf1 => [30.9, 0.6, 4.3],
+        Family::Asf2 => [27.5, 0.4, 3.9],
+        Family::Asf3 => [33.2, 1.2, 7.6],
+        Family::City => [30.8, 0.6, 4.5],
+        Family::Grav => [26.9, 2.5, 13.0],
+        Family::Mud => [26.9, 1.1, 14.1],
+    }
+}
+
+/// Whether the surfaces of `a` and `b` look alike: their mean colours ([`surface_lab`]) differ by no more than
+/// [`SURFACES_ALIKE_DE`]. Over a surface like its own the half-faded part of a cap does not show, so the cap can go
+/// deep and the join reads as one road; over a different one it shows as a line and the cap stays near the edge.
+#[must_use]
+pub fn surfaces_look_alike(a: Family, b: Family) -> bool {
+    let delta_e = surface_lab(a)
+        .iter()
+        .zip(surface_lab(b))
+        .map(|(x, y)| (x - y).powi(2))
+        .sum::<f64>()
+        .sqrt();
+    delta_e <= SURFACES_ALIKE_DE
+}
 
 /// How far the fully faded end of a cap may go past the far edge of the road it ends under, in metres: the cap's
 /// alpha is 0 there, so that much of its tail lying beside that road does not show, and a cap longer than the road is
@@ -94,6 +138,9 @@ pub struct EndUnder {
     pub top: Vec<(f64, f64)>,
     /// Its half width.
     pub top_half: f64,
+    /// Its surface, where it is known: a cap goes deeper under a road whose surface looks like its own
+    /// ([`surfaces_look_alike`]).
+    pub top_family: Option<Family>,
 }
 
 /// The default distance of an end from the crossing under a road of half width `top_half`: [`SIDE_OVERLAP_M`]
@@ -387,6 +434,8 @@ pub struct CapShape {
     pub visible_m: f64,
     /// What places it ([`cap_anchor`]).
     pub by: CapAnchor,
+    /// The surface it belongs to.
+    pub family: Family,
 }
 
 impl CapShape {
@@ -397,6 +446,7 @@ impl CapShape {
             len,
             visible_m: cap_visible_m(family),
             by: cap_anchor(family),
+            family,
         }
     }
 
@@ -410,48 +460,62 @@ impl CapShape {
     }
 
     /// The distances from the centre line of a road of half width `top_half` that the line placing the cap may lie
-    /// at, nearest that road first. The farther end is [`END_REACH_M`] inside that road's near edge ([`cap_limit_m`],
-    /// the near edge itself for a cap placed by its faded edge), and the nearer end is where the cap's fully faded end
-    /// just reaches that road's far edge, so that its whole length stays on that road. A cap longer than the road is
-    /// wide cannot have both, and then the far edge wins: the line lies nearer that road's near edge than
-    /// [`END_REACH_M`].
+    /// at, nearest that road first. The farther end is that road's near edge, and the nearer end is where the cap's
+    /// fully faded end just reaches that road's far edge, so that its whole length stays on that road. A cap longer
+    /// than the road is wide cannot have both, and then the far edge wins.
     #[must_use]
     pub fn anchor_range(&self, top_half: f64) -> (f64, f64) {
         if !top_half.is_finite() || top_half <= 0.0 {
             return (0.0, 0.0);
         }
-        let near = match self.by {
-            CapAnchor::Visible => cap_limit_m(top_half),
-            CapAnchor::Faded => top_half,
-        };
         // where the cap's fully faded end just reaches the far edge of that road
         let far = (self.len - self.anchor_m() - top_half).max(0.0);
-        (far, near.max(far))
+        (far, top_half.max(far))
     }
 
-    /// Where the line placing the cap goes, as a distance from the centre line of a road of half width `top_half`:
-    /// the middle of the band inside that road's edge for the visible line, [`CAP_FADE_SHARE`] of the half width for
-    /// the faded edge, kept within [`CapShape::anchor_range`].
+    /// Where the line placing the cap goes, as a distance from the centre line of a road of half width `top_half`
+    /// and surface `top_family`: for the visible line the middle of the band inside that road's edge where the two
+    /// surfaces look alike ([`cap_deep_reach`]), [`CAP_VISIBLE_INSIDE_M`] inside that road's near edge otherwise or
+    /// where that surface is not known ([`cap_visible_reach`]); [`CAP_FADE_SHARE`] of the half width for the faded
+    /// edge; kept within [`CapShape::anchor_range`].
     #[must_use]
-    pub fn anchor_reach(&self, top_half: f64) -> f64 {
+    pub fn anchor_reach(&self, top_half: f64, top_family: Option<Family>) -> f64 {
         let (lower, upper) = self.anchor_range(top_half);
         let wanted = match self.by {
-            CapAnchor::Visible => {
-                let limit = cap_limit_m(top_half);
-                (limit / 2.0).max(CAP_MIN_REACH_M.min(limit))
+            CapAnchor::Visible
+                if top_family.is_some_and(|top| surfaces_look_alike(self.family, top)) =>
+            {
+                cap_deep_reach(top_half)
             }
+            CapAnchor::Visible => cap_visible_reach(top_half),
             CapAnchor::Faded => cap_fade_reach(top_half),
         };
         wanted.clamp(lower, upper)
     }
 }
 
-/// How far the line placing a cap of a road of half width `top_half` may go from the centre line of that road at
-/// most: [`END_REACH_M`] inside its near edge, never negative. 0 for a half width that is not a positive number.
+/// Where the visible line of a cap goes on a road of half width `top_half` whose surface looks like its own, as a
+/// distance from that road's centre line: the middle of the band from [`END_REACH_M`] inside its near edge to its
+/// centre line, never nearer that line than [`CAP_MIN_REACH_M`] (unless the band is narrower). 0 for a half width
+/// that is not a positive number.
 #[must_use]
-pub fn cap_limit_m(top_half: f64) -> f64 {
+pub fn cap_deep_reach(top_half: f64) -> f64 {
     if top_half.is_finite() && top_half > 0.0 {
-        (top_half - END_REACH_M).max(0.0)
+        let limit = (top_half - END_REACH_M).max(0.0);
+        (limit / 2.0).max(CAP_MIN_REACH_M.min(limit))
+    } else {
+        0.0
+    }
+}
+
+/// Where the visible line of an asphalt or city cap goes on a road of half width `top_half` whose surface looks
+/// different, as a distance from that road's centre line: [`CAP_VISIBLE_INSIDE_M`] inside its near edge, never
+/// negative. 0 for a half width that is not
+/// a positive number.
+#[must_use]
+pub fn cap_visible_reach(top_half: f64) -> f64 {
+    if top_half.is_finite() && top_half > 0.0 {
+        (top_half - CAP_VISIBLE_INSIDE_M).max(0.0)
     } else {
         0.0
     }
@@ -552,7 +616,7 @@ pub fn cap_miss(join: Pose, cap: CapShape, along: f64, under: &EndUnder) -> f64 
     let (lower, upper) = cap.anchor_range(under.top_half);
     let lower = lower - CAP_OVER_TOLERATED_M;
     let outside = (reach - upper).max(0.0) + (lower - reach).max(0.0);
-    (reach - cap.anchor_reach(under.top_half)).abs() + CAP_BAND_WEIGHT * outside
+    (reach - cap.anchor_reach(under.top_half, under.top_family)).abs() + CAP_BAND_WEIGHT * outside
 }
 
 /// The depth at which the opaque edge of a cap `cap` is cut so that the cap lies nearest where its surface's caps

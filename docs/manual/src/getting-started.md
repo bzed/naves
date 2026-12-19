@@ -315,9 +315,10 @@ gravel), one road lies on top of the other. The higher road is the one of the be
 street, asphalt 3, gravel, dirt track); of two of the same surface the longer one. It runs on unchanged. A lower road
 that ends on it stops under it with its end cap there, as the official maps have it: the game's `*_6konec` pieces draw
 the road and fade it out, and the build places the cap by the line at which the road is still visible, so that the road
-looks connected to the one it ends on. That line goes into the middle of the band of the road that runs on, between 1 m
-inside its near edge and its centre line, the cap's opaque part lies on that road too (it continues the road, it is not
-a square edge), and the cap's fully faded end stops at that road's far edge. How far along a cap its road is visible
+looks connected to the one it ends on. Where the two surfaces look alike (the town street and asphalt 1 have the same
+grey), that line goes into the middle of the road that runs on and the two read as one road; where they differ in
+colour (the street on asphalt 3, asphalt on gravel), it goes only 0.5 m inside that road's near edge, so that no
+half-faded strip shows across it. The cap's fully faded end stops at that road's far edge. How far along a cap its road is visible
 differs between the surfaces, because their textures fade at different rates: it is 3.39 m along a motorway cap,
 2.30 m along asphalt 2, 1.96 m along asphalt 3 and 1.97 m along a town street, so those caps reach far into the road
 they end on; the dirt track's and the gravel road's fade out over their whole length, and the official maps' place for

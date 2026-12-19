@@ -22,7 +22,8 @@ use naves_core::dips::{Dip, DipAction, decide};
 use naves_core::features::{Feature, FeatureKind, Source, WaterKind, WaterLine};
 use naves_core::netclean::{CutAccess, entries_without_road};
 use naves_core::overlay_end::{
-    CAP_OVER_TOLERATED_M, EndUnder, SHOWS_TOLERATED_M, cap_visible_m, default_depth, exposure,
+    CAP_OVER_TOLERATED_M, CAP_VISIBLE_INSIDE_M, EndUnder, SHOWS_TOLERATED_M, cap_visible_m,
+    default_depth, exposure,
 };
 use naves_core::roadfit::{GAP_CLOSED_M, KINK_TOLERATED_DEG, Pose};
 use naves_core::roadnet::{T_ARM_MAX_DEG, build_graph, collapse_small_rings, with_bridge_spans};
@@ -213,11 +214,50 @@ fn a_pair_without_a_model_overlays_the_roads() {
 }
 
 #[test]
+fn a_street_ends_deep_on_a_road_of_the_same_grey() {
+    // the street meets asphalt 1, whose surface looks like its own, at 50 degrees, so the T piece is refused and the
+    // street ends under it with its cap: the cap's visible line goes to the middle of the band inside that road's
+    // edge, (6 − 1) / 2 = 2.5 m from its centre line, where the half-faded part blends in
+    let side = (
+        500.0 + 400.0 * 50_f64.to_radians().cos(),
+        500.0 + 400.0 * 50_f64.to_radians().sin(),
+    );
+    let net = place(&[
+        feature(
+            1,
+            Family::Asf1,
+            &[1, 2, 3],
+            &[(100.0, 500.0), (500.0, 500.0), (900.0, 500.0)],
+        ),
+        feature(2, Family::City, &[2, 4], &[(500.0, 500.0), side]),
+    ]);
+    assert_eq!(net.overlays.len(), 1, "{:?}", net.overlays);
+    let cap = of_kind(&net, PlacedKind::EndCap)
+        .into_iter()
+        .filter(|r| r.family == Family::City)
+        .min_by(|a, b| dist(centre(a), (500.0, 500.0)).total_cmp(&dist(centre(b), (500.0, 500.0))))
+        .expect("the street's cap");
+    // the opaque edge is the end farther from the asphalt's centre line (y = 500)
+    let (opaque, faded) = if cap.start.y > cap.end.y {
+        (cap.start, cap.end)
+    } else {
+        (cap.end, cap.start)
+    };
+    let len = dist((opaque.x, opaque.y), (faded.x, faded.y));
+    let t = cap_visible_m(Family::City) / len;
+    let visible = opaque.y + t * (faded.y - opaque.y) - 500.0;
+    assert!(
+        (visible - 2.5).abs() < 0.3,
+        "the street's visible end lies {visible} m from the centre line of the asphalt road"
+    );
+}
+
+#[test]
 fn a_street_ends_with_its_visible_line_on_the_asphalt_it_ends_on() {
     // the game has no T piece for an Asf3 road with a street side, so the street ends under the asphalt with its
-    // cap. The cap is placed by the line at which its road fades out (1.97 m along it), which goes into the middle
-    // of the asphalt road's band inside its edge: (3.5 − 1) / 2 = 1.25 m from its centre line, so the street looks
-    // connected to the road it ends on
+    // cap. The cap is placed by the line at which its road fades out (1.97 m along it), which goes 0.5 m inside the
+    // asphalt road's near edge: 3.0 m from its centre line, so the street looks connected to the road it ends on and
+    // only the nearly transparent part of its cap lies over that road
     let net = place(&t_network(Family::City));
     assert_eq!(net.overlays.len(), 1);
     // positive to the north, the side the street comes from
@@ -234,13 +274,13 @@ fn a_street_ends_with_its_visible_line_on_the_asphalt_it_ends_on() {
     let visible = opaque - cap_visible_m(Family::City);
     let half = half(Family::Asf3);
     assert!(
-        (visible - 1.25).abs() < 0.3,
+        (visible - (half - CAP_VISIBLE_INSIDE_M)).abs() < 0.3,
         "the street's visible end lies {visible} m from the centre line of the asphalt road"
     );
-    // the cap's opaque edge lies inside that band now, continuing the street onto the road it ends on
-    assert!(opaque < half, "the opaque edge at {opaque} m");
+    // the cap's opaque edge lies just off that road, its visible line on it
+    assert!(opaque > half, "the opaque edge at {opaque} m");
     assert!(
-        visible > 0.0 && visible <= half - 1.0 + 0.3,
+        visible > 0.0 && visible <= half,
         "the visible end shows {visible} m from the centre line"
     );
     // the cap's fully faded end does not go past the far edge of the road it ends on
@@ -1064,18 +1104,26 @@ fn a_higher_road_crossing_at_an_angle_interrupts_the_lower_one() {
     // and neither part crosses the Asf1 centre line (y = x through the crossing), except a cap's fully faded tail,
     // which goes on under the road it ends on; nothing passes that road's far edge
     let side = |p: (f64, f64)| (p.1 - p.0) / std::f64::consts::SQRT_2;
+    // a cap's faded end stays on the Asf1 road; the run before it ends just off it, where the cap's opaque edge is
+    let mut run_ends = [f64::MAX, f64::MAX];
     for r in with_caps(&net, Family::City) {
         let (a, b) = (side((r.start.x, r.start.y)), side((r.end.x, r.end.y)));
         assert!(a * b >= 0.0 || r.kind == PlacedKind::EndCap, "{r:?}");
-        for (p, d) in [((r.start.x, r.start.y), a), ((r.end.x, r.end.y), b)] {
-            if dist(p, (500.0, 500.0)) > 20.0 {
-                continue;
+        let near = a.abs().min(b.abs());
+        if r.kind == PlacedKind::EndCap {
+            if near < 20.0 {
+                assert!(near <= half(Family::Asf1) + CAP_OVER_TOLERATED_M, "{r:?}");
             }
-            assert!(
-                d.abs() <= half(Family::Asf1) + CAP_OVER_TOLERATED_M,
-                "{r:?}"
-            );
+        } else {
+            let i = usize::from(a + b > 0.0);
+            run_ends[i] = run_ends[i].min(near);
         }
+    }
+    for near in run_ends {
+        assert!(
+            near <= cap_join_bound(Family::City, half(Family::Asf1)),
+            "{near}"
+        );
     }
     for north in [true, false] {
         let mut d: Vec<f64> = with_caps(&net, Family::City)
@@ -1258,6 +1306,13 @@ fn ends_near_line(net: &PlacedNetwork, family: Family, north: bool) -> Vec<f64> 
     d
 }
 
+/// How far from the centre line of a road of half width `top_half` the opaque edge of a cap of `family` lies at most:
+/// its visible line goes [`CAP_VISIBLE_INSIDE_M`] inside that road's near edge, and the opaque edge lies its visible
+/// length further back, plus a step of the depth search.
+fn cap_join_bound(family: Family, top_half: f64) -> f64 {
+    top_half - CAP_VISIBLE_INSIDE_M + cap_visible_m(family) + 0.1
+}
+
 #[test]
 fn a_mud_track_ends_under_the_edge_of_a_street() {
     // both directions: the track starts at the crossing, or ends there (the node ids decide)
@@ -1313,6 +1368,7 @@ fn end_exposure(
         &EndUnder {
             top: top.to_vec(),
             top_half,
+            top_family: None,
         },
     )
 }
@@ -1506,6 +1562,7 @@ fn a_dirt_track_ends_a_metre_inside_another_at_right_angles() {
             &EndUnder {
                 top: ALONG_Y_500.to_vec(),
                 top_half: half(Family::Mud),
+                top_family: None,
             },
         );
         assert!(e < 1e-6, "{forward}: the end of the track shows by {e} m");
@@ -1764,7 +1821,7 @@ fn a_road_that_ends_on_a_road_that_runs_on_lies_under_it() {
     // its cap's faded edge lies on the Asf3 road, only its opaque part off it, and nothing of it shows
     let nearest = ends_near_line(&net, Family::City, true)[0];
     assert!(
-        nearest > 0.0 && nearest <= half(Family::Asf3) + 1e-6,
+        nearest > 0.0 && nearest <= cap_join_bound(Family::City, half(Family::Asf3)),
         "the last City part ends {nearest} m from the Asf3 centre line"
     );
     assert!(
@@ -1807,22 +1864,33 @@ fn a_crossing_of_asf3_and_city_keeps_the_city_road_on_top() {
     }
     // and it is cut under the City road's edge on both sides. A cap's fully faded tail goes on under the City road,
     // so that the road looks connected to it, but nothing of the Asf3 road passes that road's far edge
+    let mut run_ends = [f64::MAX, f64::MAX];
     for r in with_caps(&net, Family::Asf3) {
         let crossing = (r.start.x - 500.0) * (r.end.x - 500.0) < 0.0;
         assert!(
             !crossing || r.kind == PlacedKind::EndCap,
             "an Asf3 part crosses the City centre line: {r:?}"
         );
-        for p in [(r.start.x, r.start.y), (r.end.x, r.end.y)] {
-            if dist(p, (500.0, 500.0)) > 20.0 {
-                continue;
+        // a cap's faded end stays on the City road; the run before it ends just off it, where the cap's opaque
+        // edge is
+        let near = (r.start.x - 500.0).abs().min((r.end.x - 500.0).abs());
+        if r.kind == PlacedKind::EndCap {
+            if near < 20.0 {
+                assert!(
+                    near <= half(Family::City) + CAP_OVER_TOLERATED_M,
+                    "an Asf3 cap ends {near:.2} m from the City centre line"
+                );
             }
-            assert!(
-                (p.0 - 500.0).abs() <= half(Family::City) + CAP_OVER_TOLERATED_M,
-                "an Asf3 end of the crossing lies {:.2} m from the City centre line",
-                (p.0 - 500.0).abs()
-            );
+        } else {
+            let i = usize::from(r.start.x + r.end.x > 1000.0);
+            run_ends[i] = run_ends[i].min(near);
         }
+    }
+    for near in run_ends {
+        assert!(
+            near <= cap_join_bound(Family::Asf3, half(Family::City)),
+            "{near}"
+        );
     }
     for west in [true, false] {
         let nearest = with_caps(&net, Family::Asf3)
@@ -1853,7 +1921,7 @@ fn a_lower_road_ending_on_a_higher_one_stays_under_it() {
     assert_ne!(net.overlays[0].lower.len(), 0);
     let nearest = ends_near_line(&net, Family::City, true)[0];
     assert!(
-        nearest > 0.0 && nearest <= half(Family::Asf2) + 1e-6,
+        nearest > 0.0 && nearest <= cap_join_bound(Family::City, half(Family::Asf2)),
         "the last City piece ends {nearest} m from the Asf2 centre line"
     );
 }
