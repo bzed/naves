@@ -24,25 +24,28 @@ default density was set: the game was needed by the maintainer, so there is no b
 | Source `.wrp` | (19.2 MB, Task 0) | 38.8 MB | 57.9 MB | 95.5 MB |
 | Binarized `.wrp` | (23.2 MB, Task 0) | 40.5 MB | 57.1 MB | 89.7 MB |
 | Mod PBO | (235.7 MB, Task 0) | 256.4 MB | 273.0 MB | 305.6 MB |
-| Binarize (file times, with the Proton start) | | 58 s | 72 s | 90 s |
+| Binarize (mtime gaps; may include the Proton start and image conversion) | | 58 s | 72 s | 90 s |
 
 - Two builds per density (one timed by wall clock, one for RSS); the ranges are the two runs. Peak RSS is
   `ru_maxrss` of the build process (the `binarize.exe` under Proton is a separate process and not in it). The
   cgroup peaks of the first runs (6.6, 6.3 and 5.3 GB) include page cache and are not a measure of the build.
-- **Memory per tree** (RSS, 0 against 826 766): about 0.58 KB. Time per tree: about 0.06 s per 1000 plants (750 s
-  to 837 s). The world file costs about 90 bytes per plant, the PBO about 80 bytes. The stage is not what limits the
+- **Memory per tree** (RSS, 0 against 826 766): about 0.58 KB. Time per tree: about 0.06 to 0.11 s per 1000 plants
+  (750 s to 837 s; the density-0 figure is one run, the others two). The world file costs about 90 bytes per plant, the PBO about 80 bytes. The stage is not what limits the
   build.
 - 1.0 gives 827 000 plants, **below the 1 000 000 trees that Task 0 ran in the game** (the design's 250 trees per
   hectare is reached only in part: 505 011 `forest` trees on 45.3 % forest cover is 166 per hectare of forest,
   because the 4.5 m minimum spacing and the edge band cut the density).
 - By fill at 1.0: forest 505 011, forest edge 86 240, undergrowth 96 064, scrub 134 339, riparian 1 546, corridor
-  scrub 2 192, tree groups 447, hedge 572, tree rows 24, single trees about 260, park 53, orchard 4.
+  scrub 2 192, tree groups 447, hedge 572, tree rows 34 (24 plus 10 typed `tree_row/broadleaved`), single trees 264 (101 plus 163 species- or
+  leaf-typed presets), park 53, orchard 4.
 - Not density dependent (identical at all three): `followers_moved` 70, `followers_dropped` 177 (longest dropped
   run at map (6523, 7558), next to bridge 957061371), `line_gap_cells` 5 377, `earthwork_cells` 3 383 263,
   `forest_share` 0.453.
-- `typed_by_osm` is 0.07 %: the altitude band decides the leaf type of nearly every plant, OpenStreetMap's leaf type
-  of the forest almost never. Worth a look by the maintainer (OSM `leaf_type` on forest ways of this area is rare,
-  or the lookup misses).
+- `typed_by_osm` is 0.07 %: it counts the plants where the forest has an OpenStreetMap leaf type at the place
+  (`forest.osm_leaf(at)`, `vegetation_stage.rs`), and `typed_by_band` is one minus it, so OSM-typed single trees and
+  rows count as "band". For forest plants the altitude band therefore decides the leaf type almost always and the
+  OSM leaf type of the forest almost never. Worth a look by the maintainer (rare `leaf_type` on forest ways here, or
+  the lookup misses).
 - Binarize accepted all plant models (`dz\plants\...`) without a manual unpack: the build does it now.
 - Navmesh: **not measured** (it starts `DayZDiag`). Task 0 found no measurable cost of trees (16 to 20 minutes
   at 0 to 1 000 000 trees).
@@ -61,34 +64,61 @@ loaded. This is the CPU cost of the frame's tree part; the GPU upload and draw a
 | 205 695 | 250 | 4.7 ms | 6.8 ms | 5.6 ms | 17 ms |
 
 The index for 1.8 million trees builds in 95 ms (once per build). Full forest at the density 1.0 of this map (166
-trees per hectare of forest) is about 130 000 trees in such a view: about 11 ms of CPU, so the layer stays
-interactive (above 60 fps) there; at 250 trees per hectare of forest the frame is at the 60 fps limit before the GPU.
+trees per hectare of forest) would be about 130 000 trees in such a view (this assumes a view that is all forest;
+the test used a uniform synthetic layout, not the real one): about 11 ms of CPU, the CPU part within budget there;
+at 250 trees per hectare of forest the CPU part alone is 17 ms, before the GPU.
 The layer is off by default.
 
-## In the game: what was done before the game was given up
+## In the game: what ran before the game was given up
 
-One complete run at `density` 0.25 (all 27 sites, the six Task 0 views, the in-game map at two places and three
-scales), at 3840 x 2160 and the 240 Hz output of Task 0. The runs at 0.5 and 1.0 failed (the client was kicked at
-login, `WaitAuthPlayerLoginState`; one server segmentation fault at 1.0) and were then stopped for good.
+Runs of the same 27 sites at 3840 x 2160 and the 240 Hz output of Task 0, one per density, n = 1 each, machine load
+not controlled.
 
-- **Frame rate at 0.25** (median of the 64-frame averages, eye-level / overhead, six Task 0 places): 243/242,
-  237/242, 242/243, 244/238, 245/244 and 245/246 fps. That is the 240 Hz output's ceiling; it says only that
-  211 000 plants cost nothing measurable there, as Task 0 found at 250 000 trees (237 to 232 fps). Single samples
-  fell to 43 to 56 fps while the surroundings streamed in. No Livonia re-run; Task 0's Livonia figures stand.
+- **0.25: complete** (all 27 sites, the six Task 0 views, the in-game map at two places and three scales). The first
+  try died (the client did not acknowledge the camera at site 3; a client crash, as in earlier audio-trouble runs);
+  the second ran through.
+- **0.5: partial, stopped.** The client logged in and photographed sites 1 to 17 (`fps-050.txt` has 17 sites), then
+  the run was stopped from outside (exit 143) for the maintainer's game; the second try did not start because a
+  DayZ client was already running. No in-game map shot, sites 18 to 27 not photographed.
+- **1.0: no run.** Every try ended with the client kicked at login, `WaitAuthPlayerLoginState` "Login timed out"
+  at the Steam authentication (`game-100/.../DayZServer_2026-12-19_05-59-12.RPT` line 17594), after "Player connect
+  enabled" and before the world loaded. The error logs look as at 0.25 and show no signature or PBO error, which
+  points to the setup (Steam authentication), not to the build; that is **not proven**: no control run (0.25
+  again, or a vanilla map) was made after it. The server segmentation faults of the 1.0 run (`threadtools.cpp`) and of
+  0.5 try 2 (`completionportmanager_posix.cpp`) came after "Termination successfully completed": crashes at
+  shutdown, not causes.
+
+**Frame rate** (median of the 64-frame averages, eye-level / overhead, six Task 0 places; `fpsstat.py`):
+
+| View | 0.25 | 0.5 (partial) |
+|---|---:|---:|
+| 1 (3570, 7290) | 243 / 242 | 206 / 208 |
+| 2 (3750, 5250) | 237 / 242 | 194 / 194 |
+| 3 (3870, 630) | 242 / 243 | 219 / 213 |
+| 4 (4708, 7030) | 244 / 238 | 221 / 212 |
+| 5 (4311, 1223) | 245 / 244 | 219 / 220 |
+| 6 (2650, 5287) | 245 / 246 | 199 / 194 |
+
+At 0.25 the views sit at the 240 Hz output's ceiling (Task 0: 237 to 232 fps at 250 000 trees); at 0.5 they are
+below it (194 to 221 fps), so the ceiling no longer hides the cost of 419 000 plants, which is a loss of 10 to 20 %
+against 0.25 on these views. Worst single samples: 43 to 56 fps at 0.25, 38 to 67 at 0.5, while the surroundings
+stream in. Caveats: n = 1, the 0.5 run is partial, the machine's load during the runs is unknown, static views in an
+empty world (Task 0's caveats stand). No Livonia re-run; Task 0's Livonia figures stand.
+
 - Task 0 view 3 (3870, 630) is bare scree above the tree line with scrub in the real stage, not dense forest as in
   Task 0's class-grid trees; views 1, 2, 4 to 6 show forest, ferns and bushes on the slopes.
 - **In-game map at 0.25:** every tree and bush is a small green circle, no forest fill, as Task 0 saw at 250 000
   (open item for the maintainer; not looked at at 0.5 and 1.0).
-- Eye-check shots exist only at 0.25 (`game-025/`, scratch, not kept in the repository): the meadows keep their
-  clearing with a tree wall beyond, a hedge strip stands beside the road at (6255, 7159), the hedge at (4923, 6220)
-  could not be seen in its shots, the tree line sites show scree and grass with single trees at the edge. The other
-  sites (road cut through forest, bridge deck, power line strip, moved or dropped roads, single trees) were
-  photographed but **not judged**.
+- Eye-check shots exist at 0.25 (all sites) and 0.5 (sites 1 to 17) (`game-025/`, `game-050/`, scratch, not kept in
+  the repository). Looked at, at 0.25: the meadows keep their clearing with a tree wall beyond, a hedge strip stands
+  beside the road at (6255, 7159), the hedge at (4923, 6220) could not be seen in its shots, the tree line sites show
+  scree and grass with single trees at the edge. The other sites (road cut through forest, bridge deck, power line
+  strip, moved or dropped roads, single trees) were photographed but **not judged**.
 
 ## Not done
 
-- Runs and eye-check at 0.5 and 1.0, the Livonia control run, the small `cold` and `dry` maps (projects prepared,
+- Sites 18 to 27 and the map at 0.5, any run at 1.0 (**open: 1.0 login timeout at the Steam authentication, cause not found, no control run**), the eye-check judgement, the Livonia control run, the small `cold` and `dry` maps (projects prepared,
   not built), the navmesh time, the bridge, the power line strip and the road cut judged by eye, rule 6.
-- **Default densities: nothing set.** A 240 Hz-capped run at 0.25 and Task 0's static, empty, n = 1, 4K caveats do
+- **Default densities: nothing set.** A complete run at 0.25 (at the ceiling), a partial one at 0.5 and none at 1.0, with Task 0's static, empty, n = 1, 4K caveats do
   not support a "largest playable" value; Task 0's 1 000 000 trees (more than the 827 000 of density 1.0) ran at
   100 to 237 fps on its views, so density 1.0 is within what was measured, but the Task 14 check at 1.0 was not done.
