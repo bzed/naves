@@ -2229,3 +2229,96 @@ Not seen in the game (this branch has no game run). Open: the 0.45 share is a me
 used for every width; the caps shorten the ending road by about their 6.25 m, which is what makes a too-thick deck at a
 solved crossing worse (`profile`: -0.7, 1.4 and 2.5 m of 4.5 m of clearance become -2.4, 0.1 and 1.4 m); and the
 `road_gap` of the two ends that get no cap keeps the square cut.
+
+**How far along a cap its road still shows** (2026-12-19, branch `t-end-under`, on top of the paragraph above). The
+maintainer's game photos say the caps read right where the ending road is Mud or Grav and wrong where it is asphalt or
+City: at sites 2 (5096.4, 5905.0), 4 (2466.1, 6839.3) and 12 (6274, 6429) the road now visibly stops short of the road
+it ends on with grass between, because the City and Asphalt caps turn transparent much sooner along themselves than the
+Mud and Grav ones. So the line that places a cap cannot be one share of the road above for every surface; it has to be
+the line at which the cap's own texture still shows the road.
+
+Measured once, from `structures_roads.pbo` of a DayZ 1.30 install: the largest mipmap of each cap's texture decoded from
+DXT5 to its alpha, sampled over the UVs of the visual LOD of the `*_6konec.p3d` model (25 columns across the road, every
+0.05 m along it, ±0.05 m), from the opaque (`le`/`pe`) end to the faded (`lb`/`pb`) one. `visible_m` is the distance at
+which the average alpha falls below half of the alpha of the family's straight piece, which is an even plateau:
+
+| family | cap texture | straight piece alpha | `visible_m` |
+|---|---|---|---|
+| Asf1 | `asf1_konec_ca` | 0.83 | 3.39 m |
+| Asf2 | `asf2_dashedline_kr_ca` | 0.85 | 2.30 m |
+| Asf3 | `asf3_kr_ca` | 0.81 | 1.96 m |
+| City | `city_kr_ca` | 0.92 | 1.97 m |
+| Grav | `grav_dirt_konec_ca` | 0.80 | 3.75 m |
+| Mud | `mud_gravel_konec_ca` | 0.53 | 3.18 m |
+
+Every cap begins to fade between 0.9 and 2.1 m along itself and is down to a tenth of the road's alpha between 2.4 and
+4.1 m. The numbers are constants in `naves-core::overlay_end` (`cap_visible_m`, with the measurement in its doc comment)
+because Náves decodes no PAA texture and no model UVs while it builds the catalog.
+
+The caps of a surface are now placed by the line that shows its road (`CapAnchor`): `Visible` for Asf1, Asf2, Asf3 and
+City, whose `visible_m` is 2 to 3.4 m, and `Faded` for Grav and Mud, whose `visible_m` is 3.2 to 3.75 m — most of the cap.
+The maintainer says the gravel and mud ends look right as they are, and the numbers agree that the new rule would move
+them: placed by its faded edge, as the maps put it, a 6.25 m Grav cap keeps its visible line 2.5 m further back along
+itself (Mud 3.1 m), so its visible line reaches 0.6 m (Mud 1.1 m) outside the near edge of a 7 m wide through road;
+placed by its visible line instead, the cap would go 2.8 m (Mud 3.4 m) deeper, onto the middle of that road, for a fade
+that is nearly nothing there.
+So they keep the faded-edge place.
+
+For a `Visible` cap that line goes into the band of the road above, between `END_REACH_M` = 1 m inside its near edge and
+its centre line, target the middle of that band, and never nearer than `CAP_MIN_REACH_M` = 0.5 m to the centre line (half
+of what the middle of the band is for a road 3 m wide, on the grid the depth is swept on): the cap of a road narrower
+than 2 m of half width has nowhere to put the line but under its own middle. The cap's opaque part may now lie on the road
+above — it continues the ending road, it is not a square edge — and its fully faded end may go `CAP_OVER_TOLERATED_M` =
+0.25 m past the far edge. A `Faded` cap keeps the band from its faded edge to the near edge, which is the place the maps
+have. The place is chosen as before (`cap_miss`, weighted 4 for lying outside the band) and the run is fitted at the
+depths around it.
+
+`overlay_end_shows` and `overlay_end_above` judge a capped end at that line: the opaque edge is on the road above by
+design now, and the faded tail behind the visible line is nearly nothing. `road_gap` (`short_of_road`) reports a capped
+end whose visible line does not reach the road above at all, which is the gap the maintainer saw.
+
+Berchtesgaden at 2048, the same project copy, before = the caps placed by the faded edge (the paragraph above):
+
+| | Before | After |
+|---|---|---|
+| `overlay_end_shows` | 47 | 27 |
+| `overlay_end_above` | 35 | 52 |
+| `road_gap` | 65 | 67 |
+| `road_misses_terrain` | 3264 | 3412 |
+| `road_conflict` | 1251 | 1286 |
+| `road_not_drivable` | 116 | 114 |
+| `path_too_steep` | 169 | 174 |
+| `road_grade` / `road_kink` / `bridge_buried` | 26 / 11 / 9 | 21 / 10 / 8 |
+| all findings | 6745 | 6923 |
+| road pieces | 24579 | 25099 |
+| placement (rounds) / build | (2) | 971 s (3) |
+
+1031 overlay ends (was 1032): 976 got their cap (was 958) and 55 are cut square (was 74). Of the 976 caps the visible
+line lands a median 0.00 m from the middle of the band it is placed in (p10 −0.05, p90 +0.05 m), none past the centre
+line, 4 nearer than 1 m to the near edge and 6 with their faded tail more than 0.25 m past the far edge (a road wider
+than the cap is long). No capped end is short of the road above, so `short_of_road` reports no cap. Of the 65 to 67 gaps,
+6 are new and 3 gone within 12 m: five are free fits that stop short by 0.9 to 2.8 m elsewhere on the map (the churn of a
+replan), and the sixth is a square end that now stops 5.6 m short (road 96032915, at 4681, 7342). Sites, the cap pieces
+(model, height, position) before → after:
+
+- Site 4 (2466.1, 6839.3): `city_6konec` 493.864 at (2465.03, 6840.26) → 494.207 at (2468.24, 6843.25); its visible
+  line now lies 1.22 m from the Asf3 road's centre line, 2.28 m inside its 3.50 m near edge, its faded end 2.98 m
+  (0.52 m inside). The `mud_6konec` 494.257 at (2469.81, 6847.91) does not move; its faded edge is 1.57 m from the
+  centre line, 1.43 m inside the near edge.
+- Site 2 (5096.4, 5905.0): `city_6konec` 308.578 at (5095.38, 5905.51) → 308.597 at (5099.25, 5906.02); the visible
+  line 1.54 m from the centre line, 1.96 m inside the 3.50 m edge, the faded end 1.21 m.
+- Site 1 (4420.2, 6477.2): `city_6konec` 291.174 at (4423.19, 6476.36) → 291.215 at (4422.78, 6473.10); the visible
+  line 2.46 m from the centre line, 3.54 m inside the 6.00 m edge, the faded end 1.10 m.
+- Site 68 (621, 7747): both `mud_6konec` (427.555 at (611.32, 7751.81), 428.878 at (618.54, 7743.36)) stay where they
+  are; their faded edges lie 1.29 and 1.33 m from the Grav road's centre line, 1.71 and 1.67 m inside its 3.00 m edge,
+  and their visible lines about 1.4 m outside that edge — as before, which is what the maintainer saw as right for mud.
+- Site 12 (6274, 6429): `city_6konec` 323.996 at (6278.08, 6439.01) → 324.186 at (6274.21, 6436.52); the visible line
+  1.29 m from the Asf3 road's centre line, 2.21 m inside the 3.50 m edge, the faded end 2.34 m.
+
+Not seen in the game (no game run on this branch). Open: a capped end is no longer reported by `overlay_end_shows`; read
+at its corners instead it is 305 findings at a median 0.6 m, most of them the corner of the opaque part that now lies on
+the road above. `road_misses_terrain` grows by 148 and `road_conflict` by 35, the deeper caps moving the height solve
+under every overlay. At an X crossing both roads run on, so nothing is cut and the two caps now overlap by about 4.5 m
+at an alpha of nearly nothing, which could z-fight: that needs a look in the game. And one `visible_m` per family is one
+number for every width and angle, measured at the straight piece's alpha, whereas a cap's fade is not the same across
+its width.
