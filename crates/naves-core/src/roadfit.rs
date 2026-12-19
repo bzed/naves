@@ -35,7 +35,8 @@ pub const FIT_EPOCH: u32 = 2;
 /// a fit appends a row (`the_fit_epoch_is_bumped_when_fits_change`).
 ///
 /// The table is what tells a store of an older epoch from one of this epoch when the epoch is bumped more than once,
-/// and it keeps the hashes of the fits a user's cache folder may still hold.
+/// and it keeps the hashes of the fits a user's cache folder may still hold. A row is also appended when the golden
+/// gains a case and no fit changes: the hash of the golden is the witness, and a row per epoch keeps that readable.
 pub const FIT_HISTORY: [(u32, &str); 2] = [
     (
         1,
@@ -61,9 +62,6 @@ const CLOSURE_CANDIDATES: usize = 300;
 /// How many states are kept per bucket of progress.
 const BEAM_WIDTH: usize = 24;
 
-/// The smallest chord of a piece a fit may be laid from, in metres: 1.0 — a floor for the guard of a search whose
-/// pieces are not known (see [`search`]).
-const SHORTEST_PIECE_M: f64 = 1.0;
 /// A state is dropped when it costs this much more than the best one in its bucket of progress.
 const COST_MARGIN: f64 = 12.0;
 /// Metres of progress per bucket.
@@ -945,27 +943,30 @@ fn expand(
 
 /// The cheapest candidates of a beam search over `line`, the cheapest first.
 ///
-/// Every state of the frontier is expanded at every step, and no state is dropped for its progress: the state a fit
-/// ends up best with falls behind the leader of the beam by about half the line (measured 2026-12-19: the 3 000 m rail
-/// case of the golden needs 1 445 m of lag, and a bound of 2 000 m on the lag made every rail fit of 6 km and more
-/// stray two to three times as far). A bound on the lag therefore costs the fit itself, and the work of a search is
-/// the states of its frontier times its steps.
+/// Every state of the frontier is expanded at every step and none is dropped for the progress it has made, so the work
+/// of a search is its states times its steps — about `L / 2` steps at `BEAM_WIDTH` states per bucket of progress, and
+/// the frontier covers more of the line the longer the line is (four times the work for twice the line, measured
+/// 2026-12-19 on the golden's generator: 3 km of rail 4.3 M states, 6 km 16.5 M, 12 km 65.7 M).
+///
+/// A search ordered by *step* is what makes it grow: every state lays one piece per step, so the states that lay long
+/// pieces pull ahead of those that lay short ones and the frontier spreads over the line. Bounding that spread costs
+/// the fit — a window of 2 000 m behind the leader made every rail fit of 6 km and more stray two to three times as
+/// far, and holding the leaders back changed 8 of the golden's 200 cases — because the spread is a property of the
+/// beam's *extreme* states (the sprinter that is alone in its bucket, the straggler near the start), not of the state
+/// the fit ends up best with.
+///
+/// A search ordered by progress has no such spread, and it was built and measured (report of 2026-12-19, fix round 3):
+/// it is linear — 3 km of rail 0.26 s, 12 km 0.70 s — and it fits the map worse, with 3 m less rail track and four more
+/// road/rail conflicts, so this search stays.
 fn search(line: &Line, start: Pose, goal: Option<Pose>, vars: &[Variant]) -> Vec<Found> {
     let _search_span = tracing::debug_span!("fn.roadfit.beam_search").entered();
     let total = line.length();
-    // a step lays one piece on every state it expands, so a search needs about the line's length over its shortest piece
-    // of steps, and never fewer than the one step per two metres it always had
-    let shortest = vars
-        .iter()
-        .map(|v| v.chord)
-        .fold(f64::INFINITY, f64::min)
-        .clamp(SHORTEST_PIECE_M, f64::INFINITY);
     #[expect(
         clippy::cast_possible_truncation,
         clippy::cast_sign_loss,
         reason = "a piece count guard from a length"
     )]
-    let guard = ((total / shortest).max(total / 2.0) as usize).saturating_add(16);
+    let guard = (total / 2.0) as usize + 16;
     let mut arena: Vec<(u32, u16)> = Vec::new();
     let first = line.nearest((start.x, start.y), 0.0, WINDOW_M);
     let root = State {
