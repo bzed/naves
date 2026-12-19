@@ -116,7 +116,7 @@ empty world (Task 0's caveats stand). No Livonia re-run; Task 0's Livonia figure
   scree and grass with single trees at the edge. The other sites (road cut through forest, bridge deck, power line
   strip, moved or dropped roads, single trees) were photographed but **not judged**.
 
-## Not done
+## Not done (as of the first round; see the game runs at HEAD 3064139a below)
 
 - Sites 18 to 27 and the map at 0.5, any run at 1.0 (**open: 1.0 login timeout at the Steam authentication, cause not found, no control run**), the eye-check judgement, the Livonia control run, the small `cold` and `dry` maps (projects prepared,
   not built), the navmesh time, the bridge, the power line strip and the road cut judged by eye, rule 6.
@@ -147,3 +147,85 @@ lower, from about 850 m map height). The small `cold` and `dry` maps (terrain 51
 mine (joined to a public server) was running, so no game was started.** The sites are prepared
 (`sites-veg2.json`, 39 sites: the six Task 0 views, meadows, forest edges, four tree-line places with a close and a wide
 view, dwarf-pine close-ups, hedges, single trees, road cuts, bridges, power line and cable car, moved or dropped roads).
+
+## Game runs at HEAD 3064139a
+
+Same builds as the rebuild table above, driven with `tools/ingame-check` (copies in scratch, 240 Hz sway output so that
+the 60 fps cap does not apply, camera mod logging `GetFPSStats`), 39 sites, eye view and top view, 4K. n = 1 run per
+density, static empty world, one machine.
+
+**Runs.** 1.0 passed on try 1 (the login timeout of the first round did not recur, cause still unproven), 0.5 on try 3,
+0.25 on try 1 after three failures. The failures were the known audio start crash: the client's RPT stops in the middle of
+`Loading SoundSet 'Impact_*'`, always at the same place, with no `crash_*.log`. The 0.25 and 0.5 tries ran while an orphan
+silent sink (`naves-ingame-check-3973187`, left by another session) existed, and the 0.25 try that passed ran after a
+`wireplumber` restart; the crash statistics of these runs (0.5: 2 of 3 tries failed, 0.25: 3 of 3 failed, then 1 of 1 passed
+after the restart) are therefore not clean. Later runs (Watzmann variants, `cold`, `dry`, Livonia) used the maintainer's
+HyperX output instead of a null sink and no restart: `cold` failed 3 times with the null sink and passed on try 2 with
+the HyperX output; the Watzmann variants and `dry` passed on try 1 to 3; Livonia passed on try 1. No pattern
+that tells map from client could be found: the failing tries die in the client's audio loading before the camera is reached.
+
+**fps** (median 64-frame average, eye / top, first sample dropped), the six Task 0 views:
+
+| view | 0.25 | 0.5 | 1.0 | Livonia forest (Task 0 sites 1 to 3, other places) |
+|---|---|---|---|---|
+| 1 forest | 189 / 188 | 194 / 201 | 186 / 186 | 110 / 173 |
+| 2 forest | 153 / 163 | 152 / 194 | 123 / 161 | 164 / 228 |
+| 3 above the tree line | 219 / 221 | 222 / 207 | 223 / 233 | 162 / 197 |
+| 4 slope | 209 / 228 | 167 / 241 | 82 / 243 | |
+| 5 slope | 213 / 182 | 244 / 242 | 144 / 226 | |
+| 6 slope | 180 / 209 | 169 / 213 | 158 / 105 | |
+
+The output caps at about 245 fps. Worst single samples are 37 to 143 at every density (streaming while the camera
+moves). Within n = 1 the three densities are not separable on views 1 to 3; at 1.0 views 4 to 6 are lower in three
+cells (82, 144, 105) but the same views at 0.5 are high, and the first eye sample of every site includes loading.
+Everything stays above 80 fps in the medians, comparable with the Livonia forest (110 to 228 on its views).
+
+**By eye** (sheets `sheet1..7.png` per run; 1.0 all seven, 0.5 sheets 1 and 3, 0.25 sheets 3 and 4). The three densities look
+alike, thinner at 0.25. Forest: dense larch, spruce and deciduous mix, believable from the ground and from above.
+Forest edge: a rank of dark spruces along the edge with ragged deciduous behind it, not a staircase. Meadows: the
+clearing is kept, with a wall of trees beyond. Tree line (sites 11 to 19): grass and a few shrubs below, bare rock
+or snow above; the belt shows as scattered small dark cones on the snow, evenly sprinkled, no dense patches, no clear
+thinning gradient from the ground. Sunny and shady side: the shady north side of the Watzmann (13, 14) has no plants
+at those points at all, the sunny side (11, 12) has shrubs. Dwarf pine close-up (20, 21): spruce bushes read as
+low dark mounds, the small Scots pine is thin. Hedge beside a road (22): a continuous strip, not short pieces; sites 23
+and 39 show no hedge (followers dropped). Single OSM tree (24, 25): stands alone at its place. Road cuts (26 to 29): rock
+with sparse young spruce and ferns on the steep faces, trees at the top and the foot, the road itself clear of trees
+(input for the rule 6 decision). Bridges (30 to 32): deck and approach clear. Power line (33): no visible strip.
+Aerialway (34): scrub on the strip. Sites 35 to 38 (followers dropped, side path dropped, squared join, collapsed
+loop): tidy. In-game map: trees drawn as small circles only at the 0.05 scale, no forest fill (unchanged from Task 0).
+
+**Upper forest and tree line look uniform** (maintainer's question): in the tree-line sites the belt is an even, sparse
+sprinkle; the upper forest thins out at a steady rate. What the real Alpine tree line has, random areas of really dense
+pines next to bare ground, is missing. Not implemented (follow-up).
+
+**Small maps** (`cold` sheet in `game-cold2`, `dry` in `game-dry`): `dry` shows olive-like and pine shrubs and a sparse
+ground, plausible for the climate; `cold` shows grass, birches and yellow larch, plausible; one rectangular patch of white
+flowers with straight edges on the cold map (site 4) looks artificial. Plant counts: cold 22 104, dry 18 475.
+
+**Livonia control** (`game-liv`): same client and machine, a vanilla Livonia forest renders at 110 to 228 fps on its
+three views, so the map's views are not slower than the game's own forest. Livonia's spruce forest is denser at the ground.
+
+## Latschen candidates (Watzmann, 4 km small map, default belt against `b_pinusbrutia_1s`)
+
+Maps `wm-def` (default belt: spruce bushes and small Scots pines), `wm-p100`, `wm-p070`, `wm-p050` (a `dwarf_pine`
+`[[fill]]` with the model `dz\plants_takistan\bush\b_pinusbrutia_1s.p3d`, scale 0.9 to 1.1, 0.63 to 0.77, 0.45 to 0.55).
+The belt code scales bushes by the fill's `scale` only (`DWARF_TREE_SCALE` applies to trees). Sheets `game-wm*/sheet1.png`,
+four sites each: two close (12 m from the plants) and two wide (80 m).
+
+- Default belt: dark green spruce bushes and thin pines, dark enough to pass for mountain pine at a distance.
+- Pinusbrutia 1.0: a bright, light green, upright rosette of long needles; clearly visible, taller than the grass, but
+  too light in colour and too single-stemmed to look like crawling Pinus mugo.
+- 0.7: smaller, still visible, a light green tuft in the grass.
+- 0.5: almost lost in the grass at eye height.
+- None of the four variants forms dense, low, dark patches: the belt is too sparse and evenly spread at these sites, so
+  the shape and colour judgement is limited. **By eye the default dark spruce bush looks closer to Latschen in colour and
+  mass than pinusbrutia; pinusbrutia at 1.0 is the best of the three scales** but would need a dense, patchy
+  placement and a darker look. A mix with the spruce bush would help the colour; this was not run.
+- The Nasdara archive is not DLC-gated for the files (it is in the base depot and the server), the Pinus brutia model is in the main game
+  according to the maintainer; `b_betulahumilis_1s` is dropped (a deciduous birch).
+
+## Step 3: default densities
+
+Nothing set. The fps data (n = 1, static, empty, capped at 245, 1.0 with lower cells at three views) does not support a
+"largest playable" value; Task 0's 1 000 000 trees (more than the 864 000 of density 1.0) ran at 100 to 237 fps. No
+default changes in `fills.rs`.
