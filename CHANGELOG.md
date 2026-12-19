@@ -279,6 +279,9 @@ All notable changes to this project are documented here. The format follows
   a `road_rail_conflict` along the rest. A `corridor_exception` now covers the road as far as any of the lines beside it
   reaches. Track that stands on such a road is named in the exception's note only over the part of the run the exception
   holds; the rest of the run stays a `rail_piece_on_road` finding, with the metres held and not held.
+- **Two ties on one junction hold the road at their own place**: a track that rises past a junction asked the junction's one
+  joint for two heights (a road 0.1 to 0.3 m off the track's height, `road_rail_conflict`, and a level crossing without its
+  block). The road's height at a tie is now read between the two joints that bracket it.
 - **Track on a road is reported for every metre no exception holds**: a rest of up to 10 m beyond the part that holds a run was
   counted as held and appeared in no finding. A `rail_piece_on_road` that is partly held now stands in the largest part no
   cause holds, not at the first piece.

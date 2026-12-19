@@ -1613,8 +1613,24 @@ fn joint_index<'a>(chains: &'a [ModelChain], net: &PlacedNetwork) -> JointIndex<
 /// **A railway's height is never pulled toward a road** (the maintainer's decision): the ties are road-sided
 /// ([`crate::corridor::road_sided`]), the road's height against a constant, and the first end of a tie snaps to a joint
 /// of a road chain only (see [`joint_index`]), never to a rail's. A tie whose end has no joint of its stretch within
-/// [`crate::corridor::TIE_SNAP_M`] is dropped; the other solve snaps the same way.
+/// [`crate::corridor::TIE_SNAP_M`] is dropped; the grid solve snaps the same way (its ties read the cell at the joint).
 pub(crate) fn add_bank_ties(model: &mut Model, net: &PlacedNetwork, banks: &[BankTie]) {
+    // the height of each end at its own place on the road, between the two joints that bracket it: two ties that snap to
+    // one joint (a junction's, with a track rising past it) then each hold the road at their own place, not both at the
+    // joint's height, which cannot be both (plan Task 16, B3b fix round 2)
+    let at_place = |id: &str, at: (f64, f64)| {
+        place_near(model, net, at, &[id.to_owned()]).and_then(|place| height_at(model, &place))
+    };
+    let own: Vec<(Option<Expr>, Option<Expr>)> = banks
+        .iter()
+        .map(|tie| {
+            let b = match &tie.b {
+                TieEnd::Member(id) => at_place(id, tie.at_b),
+                TieEnd::Fixed(_) => None,
+            };
+            (at_place(&tie.a, tie.at_a), b)
+        })
+        .collect();
     let Model {
         chains,
         problem,
@@ -1630,13 +1646,14 @@ pub(crate) fn add_bank_ties(model: &mut Model, net: &PlacedNetwork, banks: &[Ban
         let candidates = index.get(id).into_iter().flatten().copied();
         crate::corridor::snap_to(at, candidates).map(|(_, height)| height)
     };
-    for tie in banks {
+    for (tie, (own_a, own_b)) in banks.iter().zip(own) {
         let Some(a) = near(&tie.a, tie.at_a) else {
             continue;
         };
+        let a = own_a.as_ref().unwrap_or(a);
         let (b, name) = match &tie.b {
             TieEnd::Member(id) => match near(id, tie.at_b) {
-                Some(height) => (height.clone(), id.clone()),
+                Some(height) => (own_b.unwrap_or_else(|| height.clone()), id.clone()),
                 None => continue,
             },
             TieEnd::Fixed(height) => (Expr::constant(*height), String::new()),
