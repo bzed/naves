@@ -123,3 +123,27 @@ empty world (Task 0's caveats stand). No Livonia re-run; Task 0's Livonia figure
 - **Default densities: nothing set.** A complete run at 0.25 (at the ceiling), a partial one at 0.5 and none at 1.0, with Task 0's static, empty, n = 1, 4K caveats do
   not support a "largest playable" value; Task 0's 1 000 000 trees (more than the 827 000 of density 1.0) ran at
   100 to 237 fps on its views, so density 1.0 is within what was measured, but the Task 14 check at 1.0 was not done.
+
+## Rebuild at HEAD 3064139a (final-review fixes and the tree line of 9.5), no game yet
+
+Same project, `VEGETATION_ENABLED` flipped locally, wall times of one run each (not an RSS run):
+
+| `density` | 0.25 | 0.5 | 1.0 |
+|---|---:|---:|---:|
+| Plants placed | 221 081 | 438 444 | 864 461 |
+| per km2 (map) | 3 294 | 6 533 | 12 881 |
+| `forest` fill | 126 281 | 253 217 | 506 341 |
+| Build wall time | 850 s | 822 s | 887 s |
+| Source `.wrp` | 39.6 MB | 59.7 MB | 98.9 MB |
+| Binarized `.wrp` | 41.3 MB | 58.7 MB | 92.8 MB |
+| Mod PBO | 263.5 MB | 280.9 MB | 314.9 MB |
+
+`followers_moved` 70, `followers_dropped` 177, `line_gap_cells` 5 377 (unchanged); `earthwork_cells` 3 377 819
+(3 383 263 before). The new `below_2300m` band holds 9 727, 19 614 and 39 159 plants: the dwarf-pine belt (spruce
+bushes `b_piceaabies_1f`/`_1fb`, small pines `t_pinussylvestris_1s`/`_1f`; the dwarf birch `b_betulahumilis_1s` stands
+lower, from about 850 m map height). The small `cold` and `dry` maps (terrain 512, centre 47.600 N, 12.880 E) built in
+75 s and 65 s with 22 104 and 18 475 plants; the dry one has `b_pinusbrutia_1s` (3 752), the cold one
+`b_betulahumilis_1s` (4 157). **The game part of Steps 2 and 3 was not run in this round: a DayZ client that is not
+mine (joined to a public server) was running, so no game was started.** The sites are prepared
+(`sites-veg2.json`, 39 sites: the six Task 0 views, meadows, forest edges, four tree-line places with a close and a wide
+view, dwarf-pine close-ups, hedges, single trees, road cuts, bridges, power line and cable car, moved or dropped roads).
