@@ -9778,8 +9778,12 @@ fn corridor_runs(
                 {
                     let at = x.line.first().copied().unwrap_or_default();
                     pairs.push(format!(
-                        "{} {} {n} at ({:.0}, {:.0})",
-                        x.id, y.id, at.0, at.1
+                        "{} {} {n} at ({:.0}, {:.0}) places {}",
+                        x.id,
+                        y.id,
+                        at.0,
+                        at.1,
+                        crossing_places(&x.line, &y.line)
                     ));
                 }
             }
@@ -9807,8 +9811,11 @@ fn corridor_runs(
             }
             rails
         };
-        let (track, _) = count(&part(false));
+        let (track, track_pairs) = count(&part(false));
         let (bed, bed_pairs) = count(&part(true));
+        for pair in &track_pairs {
+            println!("CORRIDOR crossing_drawn track {pair}");
+        }
         for pair in &bed_pairs {
             println!("CORRIDOR crossing_drawn trackbed {pair}");
         }
@@ -9830,8 +9837,11 @@ fn corridor_runs(
             }
             rails
         };
-        let (track, _) = count(&part(false));
+        let (track, track_pairs) = count(&part(false));
         let (bed, bed_pairs) = count(&part(true));
+        for pair in &track_pairs {
+            println!("CORRIDOR crossing_placed track {pair}");
+        }
         for pair in &bed_pairs {
             println!("CORRIDOR crossing_placed trackbed {pair}");
         }
@@ -9841,6 +9851,55 @@ fn corridor_runs(
         );
     }
     println!("TIMING corridor {:.1} s", t.elapsed().as_secs_f64());
+}
+
+/// Where the lines `a` and `b` cross, as `corridor::crossings` counts them: each pass-through away from the ends of both
+/// lines, and each end of one line that lies within `END_CONTACT_M` of the other (not near an end of it), marked `end`. For the
+/// pair lines, so that a crossing can be found on the map (the pair's own `at` is the first point of its first line).
+fn crossing_places(a: &[(f64, f64)], b: &[(f64, f64)]) -> String {
+    use naves_core::corridor::END_CONTACT_M;
+    let dist = |p: (f64, f64), q: (f64, f64)| (p.0 - q.0).hypot(p.1 - q.1);
+    let near_an_end = |line: &[(f64, f64)], q: (f64, f64)| {
+        line.first()
+            .zip(line.last())
+            .is_some_and(|(f, l)| dist(*f, q) <= END_CONTACT_M || dist(*l, q) <= END_CONTACT_M)
+    };
+    let to_line = |p: (f64, f64), line: &[(f64, f64)]| -> f64 {
+        line.windows(2)
+            .filter_map(|w| match w {
+                [s, e] => {
+                    let (dx, dy) = (e.0 - s.0, e.1 - s.1);
+                    let len2 = dx * dx + dy * dy;
+                    let t = if len2 > 0.0 {
+                        (((p.0 - s.0) * dx + (p.1 - s.1) * dy) / len2).clamp(0.0, 1.0)
+                    } else {
+                        0.0
+                    };
+                    Some(dist(p, (s.0 + t * dx, s.1 + t * dy)))
+                }
+                _ => None,
+            })
+            .fold(f64::INFINITY, f64::min)
+    };
+    let mut places: Vec<String> = naves_core::roadnet::lines_cross_at(a, b)
+        .into_iter()
+        .filter(|q| !(near_an_end(a, *q) || near_an_end(b, *q)))
+        .map(|q| format!("({:.1}, {:.1})", q.0, q.1))
+        .collect();
+    for (line, other) in [(a, b), (b, a)] {
+        let mut ends: Vec<(f64, f64)> = line.first().copied().into_iter().collect();
+        if let (Some(f), Some(l)) = (line.first(), line.last())
+            && dist(*f, *l) > END_CONTACT_M
+        {
+            ends.push(*l);
+        }
+        for end in ends {
+            if to_line(end, other) <= END_CONTACT_M && !near_an_end(other, end) {
+                places.push(format!("({:.1}, {:.1}) end", end.0, end.1));
+            }
+        }
+    }
+    places.join(" ")
 }
 
 /// The crossings of the build's final roads (`features`) with the railways as the build placed them (`placed`), for the track
@@ -9879,16 +9938,23 @@ fn placed_crossings(
                     if let (Some(x), Some(y)) = (members.get(a), members.get(b)) {
                         let at = x.line.first().copied().unwrap_or_default();
                         pairs.push(format!(
-                            "{} {} {k} at ({:.0}, {:.0})",
-                            x.id, y.id, at.0, at.1
+                            "{} {} {k} at ({:.0}, {:.0}) places {}",
+                            x.id,
+                            y.id,
+                            at.0,
+                            at.1,
+                            crossing_places(&x.line, &y.line)
                         ));
                     }
                 }
             }
             (n, rails.stretches.len(), pairs)
         };
-    let (track, tracks, _) = count(&|s| !s.path);
+    let (track, tracks, track_pairs) = count(&|s| !s.path);
     let (bed, beds, bed_pairs) = count(&|s| s.path);
+    for pair in &track_pairs {
+        println!("RAIL crossing_placed_unmoved_roads track {pair}");
+    }
     for pair in &bed_pairs {
         println!("RAIL crossing_placed_unmoved_roads trackbed {pair}");
     }
