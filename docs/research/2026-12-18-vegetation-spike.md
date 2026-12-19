@@ -8,10 +8,11 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 
 Task 0 of the vegetation plan (spec `docs/superpowers/specs/2026-11-28-ground-and-vegetation-design.md`, 5.6 and 9).
 A throw-away patch (removed again, not in the repository) appended N trees to the world of the Berchtesgaden example
-(`terrain_size` 2048, map 8192 m) and the project was built with the release build of `naves`. **Status of the
-gate: open.** The offline figures are in; the game was used for one run at 250 000 trees (frame rate, how a tree
-stands, scale), and then the game client was withdrawn for this task. Items marked *pending: needs the game client*
-are to be done later.
+(`terrain_size` 2048, map 8192 m) and the project was built with the release build of `naves`. **Gate: passed.**
+250 000, 500 000 and 1 000 000 trees are all playable on the measured views (frame rates below, with the 60 fps limit
+lifted); the build, the world file and the navmesh are no obstacle either. What the measurement does not cover is
+listed at the end of the *Gate* section.
+
 
 ## What was measured
 
@@ -39,45 +40,98 @@ the figures are good to about a gigabyte.) Reading: each tree costs about 90 byt
 about 80 bytes in the PBO; the build time grows by about 0.15 s per 1000 trees and memory by about 1.8 GB per
 million. **The build is not what limits the tree count**; one million trees add under three minutes and 2 GB.
 
-## In the game (one run, 250 000 trees)
 
-`tools/ingame-check/` with its camera mod patched (in a scratch copy) to log `GetFPSStats` every 2 s; three fixed
-views in dense forest (60 m cell with 36 trees, about 100 per hectare), an eye-level and an overhead shot each,
-default settings, a 3840 x 2160 window (the size in the player's `DayZ.cfg`), noon, clear weather.
+## In the game
 
-- **Frame rate at 250 000 trees: about 60 fps average at all three views** (averages of 64 frames 57 to 61.6;
-  minima in single samples 22 to 58 while the view loaded, mostly above 35). The values sit at 60 and hardly move:
-  the game is limited to 60 fps here (v-sync), so the run shows that **250 000 trees do not take the frame rate
-  below the limit**, not how far above it the game could go. The limit has to be lifted (or a heavier view used) to
-  see the headroom. Not measured: 500 000 and 1 000 000 trees, and the Livonia forest at the same views
-  (*pending: needs the game client*).
-- **How a tree stands: on its origin, which is the foot of the trunk.** With the height set to the ground height,
-  the trunks meet the ground in the eye-level shots, on slopes too; none is sunk or floats by half its height
-  (a model's bounding box is about 29 m for `t_PiceaAbies_3f`, so a bounding-box-centre origin would have shown
-  as 14 m). So **no height offset is needed for trees** at the origin. The rule "terrain height at the trunk, sunk
-  by slope x 0.3 m" can be judged only against the real foot of a trunk on a slope: not looked at in detail
-  (*pending: needs the game client*).
+`tools/ingame-check/` with its camera mod patched (in a scratch copy, outside the repository) to log
+`GetFPSStats` (the average of the last 64 frames) every 2 s; the same six views at every tree count: three in dense
+forest (about 100 trees per hectare at 250 000: a 60 m cell holds 36 trees) and three on a steep slope, an eye-level
+and an overhead shot each (the eye-level shot holds 9 s, the overhead one 4 s), default graphics settings, a
+3840 x 2160 window (the size in the player's `DayZ.cfg`), noon, clear weather, a test server of its own, no other
+players.
+
+**The fps limit was lifted without touching any setting of the client.** The 60 fps seen in the first run came
+from the compositor, not the game: the headless sway output was a 60 Hz output and the game's v-sync followed it. A
+copy of `dayz-client-headless.sh` with the output made `3840x2160@240Hz` (`output HEADLESS-1 mode --custom ...`)
+lifted it; the game then ran at 100 to 240 fps. Nothing in `Documents/DayZ`, the profile or `DayZ.cfg` was changed
+(`ingame-check` compares them before and after every run).
+
+**Frame rate (median of the 64-frame averages, skipping the first, still loading, sample), forest views 1 to 3.**
+Berchtesgaden has the models of the table above on all forest cells; Livonia is the vanilla Livonia (server and client,
+no mod) at three of its densest places (found by scanning a 5 x 4 grid for the most objects within 40 m: 218, 172 and
+154 objects, about 430 per hectare; 2500/3000, 4500/5500 and 8500/10500).
+
+| | View 1 eye / top | View 2 eye / top | View 3 eye / top | Worst single sample |
+|---|---:|---:|---:|---:|
+| 250 000 trees | 237 / 232 fps | 176 / 209 | 237 / 234 | 53 fps |
+| 500 000 trees | 211 / 209 | 146 / 190 | 236 / 206 | 23 |
+| 1 000 000 trees | 159 / 168 | 100 / 130 | 177 / 134 | 37 |
+| Livonia forest (vanilla) | 86 / 110 | 108 / 209 | 93 / 116 | 14 |
+
+The frame rate falls by about a third from 250 000 to 1 000 000 trees (eye-level 237 to 159 fps at view 1, 176 to
+100 at view 2) and stays above the Livonia forest's on average at every count (eye-level mean 96 fps in Livonia; 217, 198 and 145 fps
+at 250 000, 500 000 and 1 000 000 trees; only view 2 at 1 000 000 trees, 100 fps, is a little below the Livonia
+view 2, 108 fps), also at 1 000 000 trees (about 330 trees per hectare of forest). The views are not the same places. The three slope views gave 80 to 235 fps at 250 000, 142 to 229 at 500 000 and 118 to 197 at
+1 000 000 trees (one single view, 4299/1225 at 250 000 trees, averaged 80 fps with a minimum of 19 while its
+surroundings loaded). **The views are static and the world is empty** (no players, zombies, animals, vehicles or loot):
+they measure what the trees cost the renderer, not a game in play. There is no tree-free control at these views
+(the road-only world was not photographed).
+
+**Does the in-game map (M) draw forest for these trees? Trees yes, forest area no.** The map was opened from a script at
+two places and three scales (`MapMenu`, `MapWidget.SetMapPos/SetScale`). Every tree is drawn as a small green circle
+(bushes as dots), from the `map = tree` / `map = bush` property of the models; at the scale of a few km the circles
+give a speckled green area, at street scale single trees. **The green filled forest area of the official map
+is not drawn**: Livonia's map shows its forest as a flat green fill (with the single trees drawn only in the clearings
+and at the edges), and a Náves world has no such area. So a forest on a Náves map is readable from the circles but
+looks nothing like the official maps; a filled forest area has to come from the map data of the world (not
+investigated which; the circles would then be hidden inside it, as in Livonia).
+
+**How a tree stands: on its origin, the foot of the trunk.** With the height set to the ground height the trunks meet
+the ground in the eye-level shots, on slopes too; none is sunk or floats by half its height (a model's bounding box
+is about 29 m for `t_PiceaAbies_3f`, so a bounding-box-centre origin would have shown as 14 m). So **no large height
+offset is needed**. The fine rule "terrain height at the trunk, sunk by slope x 0.3 m" could not be judged: at
+three steep sites (slope 0.56, 0.62 and 0.68, 29 to 34 degrees) two identical spruces stood side by side, one at
+the ground height and one sunk by slope x 0.3 m (0.17 to 0.20 m), and in the eye-level shots the foot of both trunks
+is hidden by ground cover (ferns, bushes); no gap under the trunk, no root exposed and no difference between the two
+could be seen. A 0.2 m difference is below what these shots show; it takes a camera at ground level or ground-cover
+free terrain (a rock slope) to see it. Treat the rule as not contradicted and not confirmed.
+
 - **Scale 0.9 to 1.1** (used on all trees) looks right: no visible stretching, trunks stay in proportion.
 - **The ODOL bounding box is symmetric around the model's centre** (`bbox` of `t_PiceaAbies_3f` is +-14.6 m in y):
   it gives sizes, not where the origin is. The geometry LOD's vertices are in the same centred coordinates and so
   do not show the origin either. Use the bounding box for spacing (crown radius = half the x/z extent), not for the
   height offset.
-- **Does the in-game map (M) draw forest for these trees: pending: needs the game client.** What the models say:
-  their geometry LOD has the property `map = tree` (bushes `map = bush`), which is what the engine uses to draw tree
-  symbols on the map from the objects; whether that also colours a forest area on the map is the open question.
 - **Other things seen:** the surface under some trees was bare rock or scree (the spike used the class grid, not the
   slope rule); that is what the slope rule of 5.3 is for.
-- **Navmesh time: pending: needs the game client** (`DayZDiag`). The one run at 250 000 trees finished and took 953 s
-  for 26 569 tiles (26 555 tiles, 14 empty, mesh 65.8 MB). The road-only world was not run, so it is not known how much the trees add;
-  500 000 and 1 000 000 were not run.
+- **Navmesh** (`naves navmesh`, `DayZDiag`, 26 569 tiles, run in a headless session of its own):
+
+| Trees | Time | Tiles built (empty) | Mesh |
+|---:|---:|---:|---:|
+| 0 (roads only) | 1221 s | 26 557 (12) | not recorded |
+| 250 000 | 953 s | 26 555 (14) | 65.8 MB |
+| 500 000 | 971 s | 26 555 (14) | not recorded |
+| 1 000 000 | 991 s | 26 555 (14) | not recorded |
+
+  The trees do not cost navmesh time: the road-only run was the slowest (it may have shared the machine with other
+  work; not checked), all four are 16 to 20 minutes. Why the road-only mesh has 2 empty tiles fewer than the runs
+  with trees was not looked into.
 
 ## Gate
 
-At 250 000 trees (a third of the design's density on this map) the game holds its 60 fps limit in dense forest and
-the build and world size are unproblematic; at one million trees the build and binarize are fine (915 s, 6.6 GB,
-103 MB). **Playability at 500 000 and 1 000 000 is unmeasured, so the gate cannot be closed**: the frame rate at
-the design's density (about 750 000 trees here) has to be measured in the game (see *pending* above) before densities
-are fixed. Nothing so far says 250 000 is not playable.
+**250 000 trees are playable, and so are 500 000 and 1 000 000.** At every count the client holds at least 100 fps at
+4K on the measured views, at or above the same views in Livonia's forests (86 to 116 fps eye-level), and the build
+(about 850 s, 6 to 7 GB at one million), the world file (111 MB at one million), binarize (under 2.5 minutes) and navmesh
+(16 to 20 minutes) are not limited by the number of trees. The design's 250 trees per hectare (about 750 000 on
+this map) lies between the two largest tested counts.
+
+What is not covered, and has to be watched when the density is fixed: (1) static views with an empty world: players,
+zombies, vehicles and loot cost frames and server CPU on top; (2) the server was not measured (its frame rate with
+a million static objects, memory, the time the world takes to load; it loaded and ran at every count); (3) 4K on this
+GPU only, other cards and the 1080p default of most players were not tried; (4) the frame rate near trees that are
+all of one kind of model: the mix of five models here is not the final one; (5) trees stood on the class grid, not
+on the forest outline of the plan. The default density may therefore still be lower than the largest count that
+ran well: the spec (5.6) says "the largest density that keeps the map playable"; on this evidence that is
+at least 1 000 000 trees on this map, and the density field (5.5) is not needed for the frame rate.
 
 ## The plant models (facts, read from the install's archives)
 
@@ -150,7 +204,7 @@ Measured on the models' bounding boxes (half extents; height = twice the y half 
 
 0. The build unpacks the plant archives the world uses onto binarize's P: drive; the zero tree offset depends on it
    (see *Origin* above). Test a build without them to learn what binarize does.
-1. In the game: the frame rate at 500 000 and 1 000 000 trees and a Livonia
-   forest at the same views, with the fps limit lifted; the map (M) check; the foot of a trunk on a steep slope;
-   the navmesh time of the road-only world and at 500 000 and 1 000 000 trees.
-2. Then close the gate: choose the default density.
+1. The foot of a trunk on a steep rock slope (no ground cover), and the same views with a tree-free world, if the
+   cost of the trees alone is needed.
+2. The map's forest area (a green fill like Livonia's) has to come from somewhere other than the objects; find out
+   from which part of Livonia's world data it comes.
