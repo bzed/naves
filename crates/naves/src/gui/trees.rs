@@ -6,6 +6,8 @@
 //! that touch the view, never from a walk over all trees.
 
 use std::collections::BTreeMap;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use naves_core::fill::TILE_M;
 use naves_core::objects::{ObjectId, PlacedObject};
@@ -40,7 +42,17 @@ fn tile_of(v: f64) -> i32 {
 #[derive(Debug, Default)]
 pub struct TreeIndex {
     tiles: BTreeMap<Tile, Vec<u32>>,
+    /// How many times [`TreeIndex::find`] walked the whole list of trees.
+    walks: AtomicUsize,
+    /// What the last walks found: the id asked for and the position of the tree (`None`: it is not there, as for a
+    /// removed tree that stays selected). The GUI asks for the selected tree on every frame, and a walk over
+    /// 800 000 trees takes tens of milliseconds. The index is made again with every build, so the answers cannot
+    /// outlive the list they were found in.
+    walked: Mutex<Vec<(ObjectId, Option<u32>)>>,
 }
+
+/// How many answers of walks over the whole list an index remembers.
+const REMEMBERED_WALKS: usize = 16;
 
 impl TreeIndex {
     /// The index of `trees`, which the positions it hands out refer to.
@@ -56,7 +68,11 @@ impl TreeIndex {
                     .push(i);
             }
         }
-        Self { tiles }
+        Self {
+            tiles,
+            walks: AtomicUsize::new(0),
+            walked: Mutex::new(Vec::new()),
+        }
     }
 
     /// The trees of `trees` inside the rectangle `(x0, y0)` to `(x1, y1)`, in map metres, by tile and in the order of
@@ -99,7 +115,35 @@ impl TreeIndex {
                 return found;
             }
         }
-        trees.iter().find(is_it)
+        self.walk(trees, id)
+    }
+
+    /// The tree with the id `id` by a walk over the whole list, or what the last walk for the id found.
+    fn walk<'a>(&self, trees: &'a [PlacedObject], id: &ObjectId) -> Option<&'a PlacedObject> {
+        // a poisoned lock only means a panic elsewhere while it was held; the answers are still what they were
+        let mut walked = self
+            .walked
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some((_, position)) = walked.iter().find(|(known, _)| known == id) {
+            return position.and_then(|i| trees.get(usize::try_from(i).ok()?));
+        }
+        self.walks.fetch_add(1, Ordering::Relaxed);
+        let position = trees
+            .iter()
+            .position(|tree| tree.id.as_ref() == Some(id))
+            .and_then(|i| u32::try_from(i).ok());
+        if walked.len() >= REMEMBERED_WALKS {
+            walked.clear();
+        }
+        walked.push((id.clone(), position));
+        position.and_then(|i| trees.get(usize::try_from(i).ok()?))
+    }
+
+    /// How many times [`TreeIndex::find`] walked the whole list of trees.
+    #[cfg(test)]
+    pub fn whole_list_walks(&self) -> usize {
+        self.walks.load(Ordering::Relaxed)
     }
 
     /// The tree nearest to `at` within `tolerance_m`.

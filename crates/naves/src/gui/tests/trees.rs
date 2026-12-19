@@ -394,3 +394,27 @@ fn the_3d_view_has_no_tree_marks() {
     s.h.run_steps(2);
     assert_eq!(s.marks(), 0, "the marks are for the map");
 }
+
+#[test]
+fn a_tree_that_moved_far_is_looked_for_in_the_whole_list_once() {
+    // the tree of the tile (0, 0) stands in the tile (9, 9) now: only a walk over the list finds it
+    let mut moved = tree(0, (0, 0), 2300.0, 2300.0);
+    let gone = tree(1, (0, 0), 1.0, 1.0);
+    let trees = vec![tree(2, (0, 0), 5.0, 5.0), moved.clone(), gone.clone()];
+    let mut missing = gone.id.clone().unwrap();
+    missing.slot = 77;
+    let index = TreeIndex::new(&trees);
+    let id = moved.id.take().unwrap();
+    for _ in 0..50 {
+        // the GUI asks for the selected tree on every frame
+        assert_eq!(index.find(&trees, &id).map(|t| t.x), Some(2300.0));
+        assert!(index.find(&trees, &missing).is_none());
+        assert!(index.find(&trees, &gone.id.clone().unwrap()).is_some());
+    }
+    // the removed (selected, absent) tree and the far one are looked for once each, not once per frame
+    assert!(
+        index.whole_list_walks() <= 3,
+        "{} walks over the whole list",
+        index.whole_list_walks()
+    );
+}
