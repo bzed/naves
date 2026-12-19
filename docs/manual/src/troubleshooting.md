@@ -310,7 +310,10 @@ reported as well. Move the road or the railway in the data, or give the road a b
 a tight railway curve, widened outward, cuts across a road that runs beside the railway although no other candidate line
 would avoid it (the widening takes a line that crosses each road as often as the OpenStreetMap line does, and the
 OpenStreetMap lines of the two do not cross there), so no level crossing, block, barriers or tie are made and the road and the
-railway overlap; the message says "runs beside". A railway keeps 6 m between its centre line and the edge of a road that runs along
+railway overlap; the message says "runs beside". Where the road is one that OpenStreetMap draws ending at the track (its
+end lies within 6 m of the track's line) and the widened curve passes over that end, it is no `road_rail_conflict` but a
+`corridor_exception` of a level crossing held by the road: the corridor step holds a road end on the track as it holds a
+crossing; connect the road to the track with a level crossing in the data, or end it short of the track. A railway keeps 6 m between its centre line and the edge of a road that runs along
 it (a ditch and a verge, not less than half the bed plus 1.5 m): the line is moved away from the road by up to 8 m before the track is laid (a
 bigger move cannot be followed by the track), and the bed's cut or fill makes the room it stands on; where that is not enough the corridor step moves the road away from the line (by up to 20 m, and only as far as the room it removes asks). If the
 track cannot follow the moved line it is laid on the line of OpenStreetMap again. The room is measured once, on the line of

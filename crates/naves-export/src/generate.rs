@@ -4668,22 +4668,70 @@ fn water_findings_not_reported(reported: &[Violation], found: Vec<Violation>) ->
 /// The `road_rail_conflict` findings for the rail lines that the widening moved across a road beside them: where the
 /// OpenStreetMap lines do not cross there is no level crossing (no block, barriers or tie), and the road and the railway
 /// overlap.
+///
+/// Where the road is one OpenStreetMap draws ending at the track ([`ends_at_track`]) and the widened curve passes over that
+/// end, the place is the contact of a road end on the track, which the corridor step holds as it holds a crossing: a
+/// `corridor_exception` of cause [`naves_core::corridor::Cause::Crossing`], held by the road (task 16 B3d, class C), not a
+/// defect of the step.
 fn false_crossing_violations(
     roads: &RoadGraph,
     rails: &naves_core::roadnet::Rails,
 ) -> Vec<Violation> {
     naves_core::roadnet::false_rail_crossings(roads, rails)
         .into_iter()
-        .map(|f| Violation {
-            rule: Rule::RoadRailConflict,
-            at: f.at,
-            message: format!(
-                "road stretch {} runs beside railway stretch {}: the railway's widened curve cuts across it where the \
-                 OpenStreetMap lines do not cross (no level crossing is made)",
-                f.road, f.rail
-            ),
+        .map(|f| {
+            let road = roads.stretches.iter().find(|s| s.id == f.road);
+            let rail = rails
+                .osm_lines
+                .get(&f.rail)
+                .or_else(|| {
+                    rails
+                        .stretches
+                        .iter()
+                        .find(|s| s.id == f.rail)
+                        .map(|s| &s.points)
+                });
+            match road.zip(rail) {
+                Some((road, rail)) if ends_at_track(&road.points, f.at, rail) => Violation {
+                    rule: Rule::CorridorException,
+                    at: f.at,
+                    message: format!(
+                        "railway stretch {} and road {} meet at ({:.1}, {:.1}), where OpenStreetMap draws the road \
+                         ending at the track: the railway's widened curve passes over the road's end and no level \
+                         crossing is made there, and a level crossing is held there: what holds it is {}. connect the \
+                         road to the track with a level crossing in the data, or end it short of the track in the editor",
+                        f.rail, f.road, f.at.0, f.at.1, f.road
+                    ),
+                },
+                _ => Violation {
+                    rule: Rule::RoadRailConflict,
+                    at: f.at,
+                    message: format!(
+                        "road stretch {} runs beside railway stretch {}: the railway's widened curve cuts across it where \
+                         the OpenStreetMap lines do not cross (no level crossing is made)",
+                        f.road, f.rail
+                    ),
+                },
+            }
         })
         .collect()
+}
+
+/// Whether a crossing at `at` of a moved rail line with the road `road` lies on the end of a road that OpenStreetMap draws
+/// ending at the track: an end of the road lies within [`naves_core::railclear::RAIL_ROAD_CLEARANCE_M`] (the room a track
+/// keeps to a road's edge) of the rail's line of OpenStreetMap `rail`, and `at` within as much of that end along the road.
+fn ends_at_track(road: &[(f64, f64)], at: (f64, f64), rail: &[(f64, f64)]) -> bool {
+    let reach = naves_core::railclear::RAIL_ROAD_CLEARANCE_M;
+    let length = polyline_length_m(road);
+    let along = naves_core::rail::along_line(road, at);
+    [(road.first(), along), (road.last(), length - along)]
+        .into_iter()
+        .any(|(end, from_end)| {
+            end.is_some_and(|&end| {
+                from_end <= reach
+                    && naves_core::railclear::distance_to(end, rail).is_some_and(|d| d <= reach)
+            })
+        })
 }
 
 /// How far a trackbed is interrupted beyond a run it cannot keep (a cut or fill over
@@ -11524,6 +11572,69 @@ mod tests {
         );
         assert_eq!(again.rails, track.rails);
         assert_eq!(again.widened_curves, 0);
+    }
+
+    /// A road of `road` (way 2) and a rail along y = 0 (way 1) whose line was moved to `moved`, its line of OpenStreetMap kept.
+    fn road_and_moved_rail(
+        road: Vec<(f64, f64)>,
+        moved: &[(f64, f64)],
+    ) -> (RoadGraph, naves_core::roadnet::Rails) {
+        let road = Feature {
+            nodes: (0..road.len())
+                .map(|i| 20 + i64::try_from(i).unwrap())
+                .collect(),
+            points: road,
+            ..way(
+                2,
+                naves_core::catalog::Family::Asf3,
+                naves_core::features::Oneway::No,
+                false,
+            )
+        };
+        let rail = line_way(1, rail_kind(false), [(0.0, 0.0), (200.0, 0.0)]);
+        let (graph, mut rails) = split_rails(&build_graph(&[road, rail]));
+        for s in &mut rails.stretches {
+            rails.osm_lines.insert(s.id.clone(), s.points.clone());
+            s.points = moved.to_vec();
+        }
+        (graph, rails)
+    }
+
+    #[test]
+    fn a_widened_curve_over_the_end_of_a_road_drawn_ending_at_the_track_is_a_crossing_exception() {
+        // OpenStreetMap draws the road ending 1 m short of the track; the widened curve swings 4 m out and passes over its end.
+        // That is the end the step holds as a contact (task 16 B3d, class C): a corridor_exception of a level crossing, not
+        // a defect. A road beside the track that the curve cuts across in its middle stays a road_rail_conflict
+        let swing = [
+            (0.0, 0.0),
+            (60.0, 0.0),
+            (100.0, -4.0),
+            (140.0, 0.0),
+            (200.0, 0.0),
+        ];
+        let (roads, rails) = road_and_moved_rail(vec![(100.0, -40.0), (100.0, -1.0)], &swing);
+        let found = false_crossing_violations(&roads, &rails);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!(found[0].rule, Rule::CorridorException, "{found:?}");
+        assert!(
+            found[0].message.contains("a level crossing is held there"),
+            "{}",
+            found[0].message
+        );
+        let deep = [
+            (0.0, 0.0),
+            (60.0, 0.0),
+            (100.0, -20.0),
+            (140.0, 0.0),
+            (200.0, 0.0),
+        ];
+        let (roads, rails) = road_and_moved_rail(vec![(0.0, -10.0), (200.0, -10.0)], &deep);
+        let found = false_crossing_violations(&roads, &rails);
+        assert_ne!(found.len(), 0);
+        assert!(
+            found.iter().all(|v| v.rule == Rule::RoadRailConflict),
+            "{found:?}"
+        );
     }
 
     /// The rails of a line north, a right turn of 90 degrees at 60 m radius (tighter than the set's tightest arc), and east.
