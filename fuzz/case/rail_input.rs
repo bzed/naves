@@ -9,7 +9,7 @@
 // railway ways, points and platforms of the extract (`rail_ways_from`, `rail_nodes_from`, `rail_platforms_from`), the
 // rail features (`rail_features`), and the exact fit of every line of track with the rules and the pieces of its set
 // (`fit_line_with` with `FitRules::for_family`, on the synthetic catalog), and the corridor solve of the line of track
-// with a road of 6 m beside it (sharing the node 2 with the track's end), in both passes (`corridor::solve` with `Params::FIRST` and `Params::SECOND`).
+// with a road of 6 m beside it and a second road going on from its end (the two share a node), in both passes (`corridor::solve` with `Params::FIRST` and `Params::SECOND`).
 
 mod rail_input_case {
     use std::collections::BTreeMap;
@@ -31,6 +31,9 @@ mod rail_input_case {
 
     /// Where the road lies beside the track, in metres to the north.
     const ROAD_OFFSET_M: f64 = 3.0;
+
+    /// The length of the road that goes on from the end of the first one, in metres.
+    const ONWARD_M: f64 = 40.0;
 
     type Tags = BTreeMap<String, String>;
 
@@ -111,9 +114,14 @@ mod rail_input_case {
             if lines <= MAX_SOLVED {
                 // errors are the point: the solve must return them for input it cannot pose and never panic
                 let road: Vec<_> = points.iter().map(|p| (p.0, p.1 + ROAD_OFFSET_M)).collect();
+                // a second road goes on from the end of the first one: the node they share (4) is one of a single kind of
+                // member, which is the only kind of node the solve poses (a node a road shares with a railway is held)
+                let end = road.last().copied().unwrap_or(last);
+                let onward = vec![end, (end.0 + ONWARD_M, end.1)];
                 let members = [
                     Member::rail("track", points.clone(), [1, 2], 5.0, 115.0),
-                    Member::road("road", road, [2, 3], 6.0, 12.0),
+                    Member::road("road", road, [3, 4], 6.0, 12.0),
+                    Member::road("onward", onward, [4, 5], 6.0, 12.0),
                 ];
                 for params in [Params::FIRST, Params::SECOND] {
                     let _ = solve(&members, &[], None, params);
