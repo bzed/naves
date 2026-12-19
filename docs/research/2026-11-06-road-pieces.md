@@ -15,16 +15,16 @@ ODOL reader and the gate task of the roads plan have to confirm them.
 
 This contradicts section 3.2 of the first research note ("they can be pitched/rolled per object but not bent").
 
-| World | Road records | Up axis exactly vertical | Pitch p99 | Pitch max |
-|---|---|---|---|---|
-| Livonia (road net records in `enoch.wrp`, pattern scan) | 35 730 | 97.9 % | 0.059° | 15.6° |
-| Bohemia's sample (8WVR objects below `roads\parts`) | 549 | 100 % | 0° | 0° |
+The pattern scan of 2026-11-06 found 97.9 % of Livonia's road records with an exactly vertical up axis and a pitch p99
+of 0.059°. **That figure was an artefact of the scan.** Read with a proper reader (2026-12-18) the road pieces of the
+official maps are **pure yaw**, all of them: of the 76 965 records under `\parts\` in Livonia's `enoch.wrp` and
+Chernarus' `ChernarusPlus.wrp`, every one but two (a pair the file stores without a height) has the up axis exactly
+vertical, so no piece is pitched or rolled anywhere on either map. A hilly vanilla map with flat transforms means the
+**engine fits road pieces to the terrain when it draws them**, so that the height profile of a road is decided by the
+terrain under it, not by the object's transform. This is an inference and is not yet seen in the game.
 
-Neighbouring pieces in the sample sit at different heights with no pitch (height step at the join: median 0.27 m; this
-is nearest-neighbour matching and includes ends that have no real neighbour). A hilly vanilla map with flat transforms
-suggests that **the engine fits road pieces to the terrain when it draws them**, so that the height profile of a road
-is decided by the terrain under it, not by the object's transform. This is an inference and is not yet seen in the game.
-What the 2.1 % of pitched records in Livonia are was not classified. The bridges are candidates.
+Neighbouring pieces sit at different heights with no pitch (height step at the join: median 0.27 m in the sample; this
+is nearest-neighbour matching and includes ends that have no real neighbour).
 
 `asf1_25.p3d` is a 2229-byte file, and its memory LOD has 4 points. The visual mesh was not read, but a file this small
 can only hold few vertices, so a 25 m piece is probably one quad. If so, it spans terrain cells without touching them.
@@ -35,6 +35,10 @@ The 3 × 3 rotation is stored **column by column**: `transform[0..3]` is the ima
 `[6..9]` of z, then position x, height, y. Only this reading makes the sample's pieces join (median gap 0.34 m over all
 ends; read row by row it is 8.1 m). `crates/naves-formats/src/wrp8.rs` documents it as "row by row", which is wrong or
 at best misleading.
+
+The binarized world files of the official maps (`OPRW`, the road net of `enoch.wrp` and `ChernarusPlus.wrp`) store
+their road records' 3 × 3 the other way round, row by row (study of 2026-12-18); that is a different format and says
+nothing about the 8WVR.
 
 Model paths are lower case with backslashes: `dz\structures\roads\parts\asf3_10 25.p3d`. The space is part of the name.
 

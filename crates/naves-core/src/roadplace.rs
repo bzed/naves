@@ -18,8 +18,9 @@ use std::f64::consts::{PI, TAU};
 use crate::bridgekind::BridgeKind;
 use crate::catalog::{BridgeModel, Family, Junction, PieceCatalog, PieceKind, Port, RoadPiece};
 use crate::overlay_end::{
-    EndUnder, MIN_UNDER_M, SHOWS_TOLERATED_M, best_line_depth, default_depth, exposure,
-    exposure_cap, fit_depths, meeting_angle_deg, shortfall,
+    CapShape, EndUnder, MIN_UNDER_M, SHOWS_TOLERATED_M, best_cap_depth, best_line_depth, cap_along,
+    cap_fits, cap_miss, cap_short, default_depth, exposure, exposure_cap, fit_depths,
+    meeting_angle_deg, shortfall,
 };
 use crate::roadfit::{
     EndGoal, FitError, FitPiece, GAP_CLOSED_M, GAP_TOLERATED_M, KINK_TOLERATED_DEG, Pose, fit_line,
@@ -225,8 +226,8 @@ pub struct Overlay {
     pub lower: Vec<String>,
 }
 
-/// The end of a road under another one (see [`Overlay`]) that no depth hides wholly: a corner of its square end
-/// shows beside the other road (see [`crate::overlay_end`]).
+/// The end of a road under another one (see [`Overlay`]) that either shows beside the other road or, where the end is
+/// an end cap, lies with its opaque edge inside it (see [`crate::overlay_end`]).
 #[derive(Debug, Clone, PartialEq)]
 pub struct EndShowing {
     /// The stretch whose end it is.
@@ -446,6 +447,32 @@ impl Frame {
             heading: wrap(model.heading + self.origin.heading),
         }
     }
+}
+
+/// The end cap `cap` placed with its opaque edge at `join`, and where its faded edge lands: `along` is +1 for a cap at
+/// the end of a run, whose faded edge goes on ahead, and -1 for one at its start, whose faded edge lies behind it, on
+/// the road the run ends under (the catalog's caps run from their opaque edge to their faded one).
+fn cap_at(cap: &RoadPiece, join: Pose, along: f64) -> (FitPiece, Pose) {
+    let (piece, exit) = if along < 0.0 {
+        let back = cap.reversed();
+        let exit = pose_of(&back.start);
+        (back, exit)
+    } else {
+        (cap.clone(), pose_of(&cap.end))
+    };
+    let entry = if along < 0.0 {
+        pose_of(&piece.end)
+    } else {
+        pose_of(&piece.start)
+    };
+    let frame = Frame::through(&entry, join);
+    let placed = FitPiece {
+        model: piece.model.clone(),
+        origin: frame.origin,
+        start: frame.pose(&pose_of(&piece.start)),
+        end: frame.pose(&pose_of(&piece.end)),
+    };
+    (placed, frame.pose(&exit))
 }
 
 /// The line of a run of links, with the arclength at which each link starts.
@@ -709,8 +736,18 @@ impl<'a> Placer<'a> {
         self.ring_chain.get(chain).copied().unwrap_or(false)
     }
 
+    /// Whether the chain `d` ends at the node the arm `arm` leaves: the arm is one of its two end arms.
+    fn ends_at(&self, d: usize, arm: Arm) -> bool {
+        self.chains.get(d).is_some_and(|chain| {
+            let start = chain.links.first().map(|l| (l.stretch, !l.reversed));
+            let end = chain.links.last().map(|l| (l.stretch, l.reversed));
+            start == Some(arm) || end == Some(arm)
+        })
+    }
+
     /// Whether the road of chain `side` lies on top of the road of chain `through` where they meet without a
-    /// junction piece: a ring over everything, else [`overlay_rank`].
+    /// junction piece: a ring over everything, else [`overlay_rank`]. It decides a crossing where both roads run
+    /// on; a road that ends on a road that runs on lies under it whatever its rank.
     fn lies_over(&self, side: usize, through: usize) -> bool {
         match (self.is_ring(side), self.is_ring(through)) {
             (true, false) => true,
@@ -934,12 +971,17 @@ impl<'a> Placer<'a> {
             return;
         }
         self.trim.insert(arm, default_depth(half));
+        let top_family = top
+            .first()
+            .and_then(|a| self.graph.stretches.get(a.0))
+            .map(|s| s.family);
         let top = self.top_line(top);
         self.under.insert(
             arm,
             EndUnder {
                 top,
                 top_half: half,
+                top_family,
             },
         );
     }
@@ -979,6 +1021,38 @@ impl<'a> Placer<'a> {
                 at: (end.x, end.y),
                 shows_m: shows,
                 angle_deg: meeting_angle_deg(end, under),
+            });
+        }
+    }
+
+    /// Reports the end of `stretch` that its end cap `cap` ends under the road `under`, the cap's opaque edge at
+    /// `join` and `along` as in [`cap_fits`]: a `road_gap` where the line that places the cap (its visible line, or
+    /// its fully faded edge for a dirt or gravel road) does not reach that road at all. That line is where a driver
+    /// sees the road end, and a cap that brings it onto the road it ends under is what the maps have, so a capped end
+    /// is nothing else to report: its opaque part lying on that road is intended (it continues the road), the faded
+    /// tail behind that line is nearly nothing, and its height there is what `overlay_end_above` reads.
+    fn cap_end_gap(
+        &mut self,
+        stretch: usize,
+        join: Pose,
+        under: &EndUnder,
+        cap: CapShape,
+        along: f64,
+    ) {
+        let Some(id) = self.stretch_id(stretch) else {
+            return;
+        };
+        let anchor = cap_along(join, cap.anchor_m(), along);
+        if let Some(short) = cap_short(anchor, under)
+            && short > 0.0
+        {
+            self.out.gaps.push(RoadGap {
+                stretch: id,
+                at: (anchor.x, anchor.y),
+                gap_m: short,
+                heading_error_deg: 0.0,
+                nothing_placed: false,
+                short_of_road: true,
             });
         }
     }
@@ -1076,7 +1150,8 @@ impl<'a> Placer<'a> {
     /// Roads that meet at a crossing of the chain `c` (between its links `boundary` and `boundary + 1`)
     /// where the game has no junction piece: the road that lies on top runs on, the others end under its
     /// edge. Where the side roads are all the higher ones and cross the chain, the chain is interrupted
-    /// (`may_cut`); otherwise a higher road that ends on it lies on top of it and the chain runs on.
+    /// (`may_cut`); otherwise the chain runs on and every side road ends under it, whatever its rank: a road
+    /// that ends on a road that runs on never lies on top of it.
     fn overlay_at(
         &mut self,
         c: usize,
@@ -1139,17 +1214,19 @@ impl<'a> Placer<'a> {
                     .flatten(),
             );
         } else {
-            // this road runs on: the side roads end on it (on top of it if they are the higher ones)
+            // this road runs on: the side roads end on it, under its edge whatever their rank
             let half = half_of(self, a.stretch);
             let mut under = false;
             for arm in sides {
                 self.end_under(*arm, half, &[exit, entry]);
-                if self.chain_of.get(arm.0) == Some(&c) {
+                let d = self.chain_of.get(arm.0).copied().unwrap_or(c);
+                if d == c {
                     // the other end of this very chain (a ring): it is not another road
-                } else if outranks(self, *arm) {
-                    under = true;
-                } else {
+                } else if self.ends_at(d, *arm) || !outranks(self, *arm) {
                     lower.extend(self.stretch_id(arm.0));
+                } else {
+                    // a higher road that runs on too: this chain lies under it
+                    under = true;
                 }
             }
             if under {
@@ -1520,30 +1597,48 @@ impl<'a> Placer<'a> {
             return Ok(());
         }
 
-        // a start under another road is placed exactly: at the depth where its end shows least, searched on the line
-        // itself (a start is nothing but a pose, there is no fit to try depths with); a part whose far end is fitted
-        // to a fixed port keeps the default depth, because another start moves the piece lattice and the part then
-        // misses the port (a `road_gap`)
+        // a start under another road is placed exactly: where the family's end cap puts the line that places it on
+        // that road, or, without a cap, at the depth where its end shows least, searched on the line itself (a start
+        // is nothing but a pose, there is no fit to try depths with); a part whose far end is fitted to a fixed port
+        // keeps the default depth, because another start moves the piece lattice and the part then misses the port (a
+        // `road_gap`)
+        let cap = self.cap(family).cloned();
+        let cap_shape = cap.as_ref().map(|cap| CapShape::of(family, cap.chord()));
         let mut start_shows: Option<(Pose, f64, EndUnder)> = None;
+        // the road under which the cap at the start of this run lies, where the family has one
+        let mut capped_start: Option<EndUnder> = None;
         let trim_start = match (self.under.get(&entry_arm).cloned(), fixed_start) {
             (Some(under), None) => {
-                let searched = if fixed_end.is_some() {
-                    Some((
-                        trim_start,
+                // the cap's opaque edge: as deep as the cap has to go to put the line that places it on the road
+                // above, leaving half the road's width of it behind
+                let room = total - width / 2.0;
+                let capped = cap_shape.filter(|_| fixed_end.is_none()).and_then(|cap| {
+                    let (_, depth) =
+                        best_cap_depth(room, cap, -1.0, &under, |depth| line.pose_at(depth))?;
+                    let join = line.pose_at(depth);
+                    cap_fits(join, cap, -1.0, &under).then_some((0.0, depth))
+                });
+                if let Some((_, depth)) = capped {
+                    capped_start = Some(under);
+                    depth
+                } else if fixed_end.is_some() {
+                    // reported only if the run gets pieces (see below)
+                    start_shows = Some((
+                        line.pose_at(trim_start),
                         exposure(line.pose_at(trim_start), width / 2.0, &under),
-                    ))
+                        under,
+                    ));
+                    trim_start
                 } else {
-                    best_line_depth(under.top_half.min(total), width / 2.0, &under, |depth| {
+                    match best_line_depth(under.top_half.min(total), width / 2.0, &under, |depth| {
                         line.pose_at(depth)
-                    })
-                };
-                match searched {
-                    Some((depth, shows)) => {
-                        // reported only if the run gets pieces (see below)
-                        start_shows = Some((line.pose_at(depth), shows, under));
-                        depth
+                    }) {
+                        Some((depth, shows)) => {
+                            start_shows = Some((line.pose_at(depth), shows, under));
+                            depth
+                        }
+                        None => trim_start,
                     }
-                    None => trim_start,
                 }
             }
             _ => trim_start,
@@ -1577,18 +1672,15 @@ impl<'a> Placer<'a> {
             s,
             link,
         };
-        // the cap at the start: reversed, so that its open end meets the road
-        if cap_start && let Some(cap) = self.cap(family).cloned() {
-            {
-                let back = cap.reversed();
-                let frame = Frame::through(&pose_of(&back.end), start_pose);
-                let piece = FitPiece {
-                    model: cap.model.clone(),
-                    origin: frame.origin,
-                    start: frame.pose(&pose_of(&back.start)),
-                    end: frame.pose(&pose_of(&back.end)),
-                };
-                items.push(make(&piece, PlacedKind::EndCap, 0.0, Some(0)));
+        // the cap at the start: reversed, so that its opaque edge meets the road, its faded edge behind it
+        let mut start_cap: Option<(Pose, Pose, EndUnder)> = None;
+        if (cap_start || capped_start.is_some())
+            && let Some(cap) = cap.as_ref()
+        {
+            let (piece, faded) = cap_at(cap, start_pose, -1.0);
+            items.push(make(&piece, PlacedKind::EndCap, 0.0, Some(0)));
+            if let Some(under) = capped_start {
+                start_cap = Some((start_pose, faded, under));
             }
         }
         // the forced elements of the run, in order: junctions and bridges
@@ -1774,50 +1866,13 @@ impl<'a> Placer<'a> {
             && fixed_end.is_none()
             && path.len() >= 2
         {
-            // the road arrives under another one: the pieces cannot be steered to a metre, so the cut is
-            // moved until the end of the last piece lies wholly under the road above. The depth is searched on the
-            // line first, then the part is fitted at that depth and at the depths next to it, once with a free end
-            // and once closed onto the cut, and the fit whose end shows least wins (see `overlay_end`)
             let whole = path.clone();
             let half = width / 2.0;
-            let most = under.top_half.min((total - s_cur).max(MIN_UNDER_M));
-            let searched = best_line_depth(most, half, &under, |depth| line.pose_at(total - depth));
-            let depths =
-                searched.map_or_else(Vec::new, |(finest, _)| fit_depths(finest, most, &under));
-            // a stop rule: an end within `SHOWS_TOLERATED_M` of the line's own best shows as little as one can ask
-            // for, so the search stops there and costs at most that much reported exposure against the best fit (a
-            // fit's end can sit sideways of the line, so it may show even less than the line's best)
-            let floor = searched.map_or(f64::INFINITY, |(_, shows)| shows + SHOWS_TOLERATED_M);
-            let mut best: Option<(f64, Vec<FitPiece>, Pose)> = None;
-            for depth in depths {
-                let s_end = (total - depth).max(s_cur);
-                let mut trial = line.slice(s_cur, s_end);
-                trial.dedup();
-                if trial.len() < 2 {
-                    continue;
-                }
-                let cut = line.pose_at(s_end);
-                for goal in [EndGoal::Free, EndGoal::Fixed(cut)] {
-                    let (pieces, end) = self.fit_quiet(&trial, pose, goal, family, &stretch_id)?;
-                    let violation = exposure(end, half, &under);
-                    if best.as_ref().is_none_or(|(v, _, _)| violation < *v) {
-                        best = Some((violation, pieces, end));
-                    }
-                    if violation <= 0.0 {
-                        break;
-                    }
-                }
-                if best.as_ref().is_some_and(|(v, _, _)| *v <= floor) {
-                    break;
-                }
-            }
-            if let Some((shows, pieces, end)) = best {
-                if !pieces.is_empty() {
-                    self.end_shows(tail.stretch, end, shows, width / 2.0, &under);
-                }
-                if pieces.is_empty() {
-                    self.report_unplaced(&stretch_id, family, &whole);
-                }
+            // the maps end the road with the family's fading cap, the line that places it on the road above and its
+            // opaque part on it too, continuing the road; where the cap does not fit, the road is cut square under
+            // that road as before
+            let capped = self.capped_end(&line, pose, s_cur, &stretch_id, family, &under, half)?;
+            if let Some((pieces, cap_piece, faded)) = capped {
                 for p in &pieces {
                     let s = line.project((
                         f64::midpoint(p.start.x, p.end.x),
@@ -1825,8 +1880,73 @@ impl<'a> Placer<'a> {
                     ));
                     items.push(make(p, PlacedKind::Piece, s, None));
                 }
-                pose = end;
+                items.push(make(
+                    &cap_piece,
+                    PlacedKind::EndCap,
+                    total,
+                    Some(links.len() - 1),
+                ));
+                // the line that places the cap is where the run ends: that is what is judged, not its opaque edge
+                if let Some(cap) = cap_shape {
+                    self.cap_end_gap(tail.stretch, cap_piece.start, &under, cap, 1.0);
+                }
+                pose = faded;
                 path = Vec::new();
+            } else {
+                // the road arrives under another one: the pieces cannot be steered to a metre, so the cut is
+                // moved until the end of the last piece lies wholly under the road above. The depth is searched on the
+                // line first, then the part is fitted at that depth and at the depths next to it, once with a free end
+                // and once closed onto the cut, and the fit whose end shows least wins (see `overlay_end`)
+                let most = under.top_half.min((total - s_cur).max(MIN_UNDER_M));
+                let searched =
+                    best_line_depth(most, half, &under, |depth| line.pose_at(total - depth));
+                let depths =
+                    searched.map_or_else(Vec::new, |(finest, _)| fit_depths(finest, most, &under));
+                // a stop rule: an end within `SHOWS_TOLERATED_M` of the line's own best shows as little as one can
+                // ask for, so the search stops there and costs at most that much reported exposure against the best
+                // fit (a fit's end can sit sideways of the line, so it may show even less than the line's best)
+                let floor = searched.map_or(f64::INFINITY, |(_, shows)| shows + SHOWS_TOLERATED_M);
+                let mut best: Option<(f64, Vec<FitPiece>, Pose)> = None;
+                for depth in depths {
+                    let s_end = (total - depth).max(s_cur);
+                    let mut trial = line.slice(s_cur, s_end);
+                    trial.dedup();
+                    if trial.len() < 2 {
+                        continue;
+                    }
+                    let cut = line.pose_at(s_end);
+                    for goal in [EndGoal::Free, EndGoal::Fixed(cut)] {
+                        let (pieces, end) =
+                            self.fit_quiet(&trial, pose, goal, family, &stretch_id)?;
+                        let violation = exposure(end, half, &under);
+                        if best.as_ref().is_none_or(|(v, _, _)| violation < *v) {
+                            best = Some((violation, pieces, end));
+                        }
+                        if violation <= 0.0 {
+                            break;
+                        }
+                    }
+                    if best.as_ref().is_some_and(|(v, _, _)| *v <= floor) {
+                        break;
+                    }
+                }
+                if let Some((shows, pieces, end)) = best {
+                    if !pieces.is_empty() {
+                        self.end_shows(tail.stretch, end, shows, width / 2.0, &under);
+                    }
+                    if pieces.is_empty() {
+                        self.report_unplaced(&stretch_id, family, &whole);
+                    }
+                    for p in &pieces {
+                        let s = line.project((
+                            f64::midpoint(p.start.x, p.end.x),
+                            f64::midpoint(p.start.y, p.end.y),
+                        ));
+                        items.push(make(p, PlacedKind::Piece, s, None));
+                    }
+                    pose = end;
+                    path = Vec::new();
+                }
             }
         }
         if path.len() >= 2 && path.windows(2).any(|p| matches!(p, [a, b] if a != b)) {
@@ -1873,8 +1993,82 @@ impl<'a> Placer<'a> {
         }
         let has_pieces = items.iter().any(|i| i.road.kind == PlacedKind::Piece);
         self.start_shows(head.stretch, start_shows, has_pieces, width / 2.0);
-        self.finish_unit(&links, &line, items, cap_start, cap_end);
+        if has_pieces
+            && let Some((join, _, under)) = start_cap
+            && let Some(cap) = cap_shape
+        {
+            self.cap_end_gap(head.stretch, join, &under, cap, -1.0);
+        }
+        self.finish_unit(&links, &line, items);
         Ok(())
+    }
+
+    /// Ends the run at the road `under` with the family's end cap, the line that places it on that road where the caps
+    /// of its surface belong (see [`crate::overlay_end`]): the cap's opaque edge is cut at the depth the search finds,
+    /// the run fitted to that cut and closed onto it. The pieces the run gets, the cap and the place of its faded
+    /// edge. `None` where the family has no cap, where the geometry leaves no room for one before the crossing, or
+    /// where nothing fits: the caller then cuts a square end under that road, as a family without a cap ends.
+    #[expect(clippy::too_many_arguments, reason = "the state of one run, passed on")]
+    fn capped_end(
+        &mut self,
+        line: &Polyline,
+        pose: Pose,
+        s_cur: f64,
+        stretch: &str,
+        family: Family,
+        under: &EndUnder,
+        half: f64,
+    ) -> Result<Option<(Vec<FitPiece>, FitPiece, Pose)>, PlaceError> {
+        let Some(cap) = self.cap(family).cloned() else {
+            return Ok(None);
+        };
+        let total = line.total();
+        let shape = CapShape::of(family, cap.chord());
+        let most = total - s_cur - half;
+        let Some((_, finest)) =
+            best_cap_depth(most, shape, 1.0, under, |depth| line.pose_at(total - depth))
+        else {
+            return Ok(None);
+        };
+        let depths = fit_depths(finest, most, under);
+        // a stop rule: a cap that misses what the maps do by less than the tolerance of a showing end is placed as
+        // it is, so that a fit's end landing beside the line does not cost a dozen more fits
+        let mut best: Option<(f64, Vec<FitPiece>, FitPiece, Pose)> = None;
+        for depth in depths {
+            let s_end = (total - depth).max(s_cur);
+            let mut trial = line.slice(s_cur, s_end);
+            trial.dedup();
+            if trial.len() < 2 {
+                continue;
+            }
+            let cut = line.pose_at(s_end);
+            for goal in [EndGoal::Free, EndGoal::Fixed(cut)] {
+                let (pieces, end) = self.fit_quiet(&trial, pose, goal, family, stretch)?;
+                let (cap_piece, faded) = cap_at(&cap, end, 1.0);
+                let miss = cap_miss(end, shape, 1.0, under);
+                if best.as_ref().is_none_or(|(before, ..)| miss < *before) {
+                    best = Some((miss, pieces, cap_piece, faded));
+                }
+                if miss <= SHOWS_TOLERATED_M {
+                    break;
+                }
+            }
+            if best
+                .as_ref()
+                .is_some_and(|(miss, ..)| *miss <= SHOWS_TOLERATED_M)
+            {
+                break;
+            }
+        }
+        let Some((_, pieces, cap_piece, faded)) = best else {
+            return Ok(None);
+        };
+        // a cap that would not put the line that places it on the road above is no cap: the road is cut square
+        // instead
+        if pieces.is_empty() || !cap_fits(cap_piece.start, shape, 1.0, under) {
+            return Ok(None);
+        }
+        Ok(Some((pieces, cap_piece, faded)))
     }
 
     /// The straight distance between the ends of link `k` of chain `c`, if it is a bridge.
@@ -2653,8 +2847,6 @@ impl<'a> Placer<'a> {
         links: &[crate::roadnet::ChainLink],
         line: &Polyline,
         mut items: Vec<Item>,
-        cap_start: bool,
-        cap_end: bool,
     ) {
         let n = links.len();
         for item in &mut items {
@@ -2694,8 +2886,7 @@ impl<'a> Placer<'a> {
                 }
             }
         }
-        let mut caps_seen = 0;
-        for item in &mut items {
+        for (at, item) in items.iter_mut().enumerate() {
             match item.road.kind {
                 PlacedKind::Junction => {
                     let k = item.link.unwrap_or(0);
@@ -2707,10 +2898,8 @@ impl<'a> Placer<'a> {
                     };
                 }
                 PlacedKind::EndCap => {
-                    let at_unit_start = cap_start && caps_seen == 0;
-                    caps_seen += 1;
-                    let _ = cap_end;
-                    let (k, entering) = if at_unit_start {
+                    // the cap a run starts with is the first item of the run
+                    let (k, entering) = if at == 0 {
                         (0, true)
                     } else {
                         (n.saturating_sub(1), false)
@@ -2908,12 +3097,14 @@ mod tests {
     use super::*;
     use crate::catalog::testing::synthetic_catalog;
     use crate::features::{Feature, FeatureKind, Oneway, Source};
+    use crate::overlay_end::CapAnchor;
     use crate::roadnet::build_graph;
 
     fn under_y_500() -> EndUnder {
         EndUnder {
             top: vec![(100.0, 500.0), (900.0, 500.0)],
             top_half: 2.5,
+            top_family: None,
         }
     }
 
@@ -2978,6 +3169,84 @@ mod tests {
         // within the tolerance: nothing at all
         let net = reported(|p| p.end_shows(0, end, 0.05, 1.5, &under_y_500()));
         assert!(net.gaps.is_empty() && net.ends_showing.is_empty());
+    }
+
+    /// A pose coming down towards the line y = 500 from the north.
+    fn from_the_north(x: f64, y: f64) -> Pose {
+        Pose { x, y, heading: PI }
+    }
+
+    /// A cap of a surface that fades out early, like the street's: 6.25 m long, its road visible for 1.97 m of it.
+    fn street_cap() -> CapShape {
+        CapShape {
+            len: 6.25,
+            visible_m: 1.97,
+            by: CapAnchor::Visible,
+            family: Family::City,
+        }
+    }
+
+    #[test]
+    fn a_cap_that_does_not_reach_the_road_it_ends_under_is_a_gap() {
+        // the cap's visible line stops 20 m from the centre line: the road does not reach the other one at all
+        let net = reported(|p| {
+            p.cap_end_gap(
+                0,
+                from_the_north(500.0, 521.97),
+                &under_y_500(),
+                street_cap(),
+                1.0,
+            );
+        });
+        assert_eq!(net.gaps.len(), 1, "{:?}", net.gaps);
+        let gap = &net.gaps[0];
+        assert!(gap.short_of_road && !gap.nothing_placed);
+        assert!((gap.gap_m - 17.5).abs() < 1e-9, "{}", gap.gap_m);
+        assert_eq!(gap.at, (500.0, 520.0));
+        assert!(net.ends_showing.is_empty(), "{:?}", net.ends_showing);
+    }
+
+    #[test]
+    fn a_visible_line_of_a_cap_that_lies_on_the_road_shows_nothing() {
+        // the cap at right angles, its visible line 1.25 m from the centre line: on the road, so neither a gap nor a
+        // showing end (a capped end is only reported where its visible line does not reach the road)
+        let net = reported(|p| {
+            p.cap_end_gap(
+                0,
+                from_the_north(500.0, 503.22),
+                &under_y_500(),
+                street_cap(),
+                1.0,
+            );
+        });
+        assert!(
+            net.gaps.is_empty() && net.ends_showing.is_empty(),
+            "{net:?}"
+        );
+    }
+
+    #[test]
+    fn the_faded_edge_of_a_dirt_or_gravel_cap_is_what_is_judged() {
+        // a gravel cap, placed by its faded edge: 1.15 m from the centre line of a road of 2.5 m half width, as the
+        // maps have it, nothing to report
+        let cap = CapShape::of(Family::Grav, 6.25);
+        let net = reported(|p| {
+            p.cap_end_gap(0, from_the_north(500.0, 507.4), &under_y_500(), cap, 1.0);
+        });
+        assert!(
+            net.gaps.is_empty() && net.ends_showing.is_empty(),
+            "{net:?}"
+        );
+        // and one whose faded edge stays 5 m off the road is a gap, its last visible bit being 1.25 m from it
+        let net = reported(|p| {
+            p.cap_end_gap(0, from_the_north(500.0, 511.25), &under_y_500(), cap, 1.0);
+        });
+        assert_eq!(net.gaps.len(), 1, "{:?}", net.gaps);
+        assert!(
+            (net.gaps[0].gap_m - 2.5).abs() < 1e-9,
+            "{}",
+            net.gaps[0].gap_m
+        );
     }
 
     #[test]

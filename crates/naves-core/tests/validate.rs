@@ -524,6 +524,7 @@ fn the_rule_ids_are_distinct_snake_case_words() {
         Rule::JoinWithoutJunction,
         Rule::JunctionAngleOverlaid,
         Rule::OverlayEndShows,
+        Rule::OverlayEndAbove,
         Rule::TunnelOmitted,
         Rule::TunnelMadeUnderpass,
         Rule::BridgeLevelled,
@@ -1707,6 +1708,247 @@ fn roads_that_all_end_at_a_crossing_are_still_a_join_without_junction() {
     let n = place_network(&graph, &synthetic_catalog()).unwrap();
     assert_eq!(n.joins_without_junction.len(), 1);
     assert_eq!(n.overlays.len(), 0);
+}
+
+/// A junction where roads meet without a piece, at `at`, with the plane `height` over `ground`, tilting along x, of
+/// the stretches `stretches`; the stretches `lower` lie under the road that runs on.
+fn overlay_at(
+    at: (f64, f64),
+    ground: f64,
+    height: f64,
+    patch_m: f64,
+    stretches: &[&str],
+    lower: &[&str],
+) -> Junction {
+    Junction {
+        at,
+        kind: JunctionKind::Overlay,
+        ground,
+        height,
+        rank: 3,
+        patch_m,
+        stretches: stretches.iter().map(|s| (*s).to_string()).collect(),
+        lower: lower.iter().map(|s| (*s).to_string()).collect(),
+        gradient: (0.0, 0.0),
+        tilt_axis: Some((1.0, 0.0)),
+        tilt_cap: 0.08,
+        fixed: false,
+    }
+}
+
+/// A road of the stretch `stretch` from `from` to `to`.
+fn road_run(stretch: &str, index: u32, from: (f64, f64), to: (f64, f64)) -> PlacedRoad {
+    let mut placed = road(index, PlacedKind::Piece, from);
+    stretch.clone_into(&mut placed.slot.stretch);
+    placed.end = Pose {
+        x: to.0,
+        y: to.1,
+        heading: (to.0 - from.0).atan2(to.1 - from.1),
+    };
+    placed
+}
+
+/// The findings of an end under an overlay: the road "t" runs along y = 200 through the junction at `top`, the road
+/// "s" comes down from the north and ends there, its joints at the heights given (the last one its end), and the
+/// junction's plane is `top`.
+fn end_under_overlay(top: f64, end: [f64; 2]) -> Vec<Violation> {
+    end_under_overlay_with(top, end, None)
+}
+
+/// [`end_under_overlay`], with a road "u" that passes the junction 1.5 m along y at `other` metres (a road of
+/// another level, a bridge over the crossing or a road on the bank above it).
+fn end_under_overlay_with(top: f64, end: [f64; 2], other: Option<f64>) -> Vec<Violation> {
+    let mut roads = vec![
+        road_run("t", 0, (150.0, 200.0), (250.0, 200.0)),
+        road_run("s", 0, (200.0, 240.0), (200.0, 200.0)),
+    ];
+    let mut strips = vec![
+        strip(&[0], &[(150.0, 200.0, top), (250.0, 200.0, top)], &[false]),
+        strip(
+            &[1],
+            &[(200.0, 240.0, end[0]), (200.0, 200.0, end[1])],
+            &[false],
+        ),
+    ];
+    if let Some(height) = other {
+        roads.push(road_run("u", 0, (150.0, 198.5), (250.0, 198.5)));
+        strips.push(strip(
+            &[2],
+            &[(150.0, 198.5, height), (250.0, 198.5, height)],
+            &[false],
+        ));
+    }
+    let net = PlacedNetwork {
+        chains: (0..strips.len()).map(|i| vec![i]).collect(),
+        roads,
+        ..PlacedNetwork::default()
+    };
+    let profiles = Profiles {
+        strips,
+        ..Profiles::default()
+    };
+    let junctions = Junctions {
+        points: vec![overlay_at(
+            (200.0, 200.0),
+            100.0,
+            top,
+            6.0,
+            &["t", "s"],
+            &["s"],
+        )],
+        ..Junctions::default()
+    };
+    check_roads(
+        &net,
+        &profiles,
+        &junctions,
+        &conformed(),
+        &[],
+        &[],
+        &[],
+        &[],
+        &frame(),
+        &[],
+    )
+}
+
+/// The findings of an end under an overlay that the road "s" ends with its family's cap: the road "t" runs along
+/// y = 200 through the junction at `top`, "s" comes down from the north with a piece to `join` and its cap from there
+/// to `faded` (each point its position and height), and the junction's plane is `top`.
+fn end_under_cap_at(top: f64, join: (f64, f64, f64), faded: (f64, f64, f64)) -> Vec<Violation> {
+    let piece = road_run("s", 0, (200.0, 240.0), (join.0, join.1));
+    let mut cap = road_run("s", u32::MAX, (join.0, join.1), (faded.0, faded.1));
+    cap.kind = PlacedKind::EndCap;
+    let roads = vec![road_run("t", 0, (150.0, 200.0), (250.0, 200.0)), piece, cap];
+    let strips = vec![
+        strip(&[0], &[(150.0, 200.0, top), (250.0, 200.0, top)], &[false]),
+        strip(
+            &[1, 2],
+            &[
+                (200.0, 240.0, join.2),
+                (join.0, join.1, join.2),
+                (faded.0, faded.1, faded.2),
+            ],
+            &[false, false],
+        ),
+    ];
+    let net = PlacedNetwork {
+        chains: (0..strips.len()).map(|i| vec![i]).collect(),
+        roads,
+        ..PlacedNetwork::default()
+    };
+    let profiles = Profiles {
+        strips,
+        ..Profiles::default()
+    };
+    let junctions = Junctions {
+        points: vec![overlay_at(
+            (200.0, 200.0),
+            100.0,
+            top,
+            6.0,
+            &["t", "s"],
+            &["s"],
+        )],
+        ..Junctions::default()
+    };
+    check_roads(
+        &net,
+        &profiles,
+        &junctions,
+        &conformed(),
+        &[],
+        &[],
+        &[],
+        &[],
+        &frame(),
+        &[],
+    )
+}
+
+#[test]
+fn a_cap_that_continues_the_road_under_the_road_it_ends_on_is_no_end_above_it() {
+    // the cap's opaque edge lies inside the band of the road that runs on, continuing the road onto it, and its
+    // visible line lies 2 m from that road's centre line, 5 cm under it: as the maps have it, nothing to report
+    let found = end_under_cap_at(100.0, (200.0, 203.5, 99.95), (200.0, 197.25, 99.95));
+    assert!(only(Rule::OverlayEndAbove, &found).is_empty(), "{found:?}");
+}
+
+#[test]
+fn only_the_line_that_places_a_cap_is_judged_for_its_height() {
+    // the cap's opaque edge lies 0.6 m above the road that runs on, which is not what is judged; its visible line
+    // lies 0.22 m under that road, as the height solve aims at, so nothing is reported
+    let found = end_under_cap_at(100.0, (200.0, 203.5, 100.6), (200.0, 197.25, 98.0));
+    assert!(only(Rule::OverlayEndAbove, &found).is_empty(), "{found:?}");
+}
+
+#[test]
+fn the_visible_line_of_a_cap_that_rises_through_the_road_is_reported() {
+    // the cap's visible line (1.96 m along it, an Asf3 cap) lies 2 m from the centre line of the road that runs on,
+    // inside its 3.5 m half width, and its surface rises from the opaque edge to the faded one: read where the road
+    // is still visible, it lies 0.56 m above the road that runs on
+    let found = end_under_cap_at(100.0, (200.0, 203.0, 100.58), (200.0, 196.75, 100.52));
+    let ours: Vec<&Violation> = only(Rule::OverlayEndAbove, &found);
+    assert_eq!(ours.len(), 1, "{found:?}");
+    assert_eq!(
+        ours[0].message,
+        "The end cap of road s lies 0.56 m above road t that runs on over it"
+    );
+    assert!(
+        (ours[0].at.0 - 200.0).abs() < 1e-9 && (ours[0].at.1 - 201.04).abs() < 1e-2,
+        "{:?}",
+        ours[0].at
+    );
+}
+
+#[test]
+fn an_end_under_an_overlay_that_rises_through_the_road_is_reported() {
+    // where the road that ends leaves the band of the road that runs on, 6 m from the junction, it is still 0.58 m
+    // above it: its end at (200, 200) is 0.4 m above the road that runs on, and its approach climbs from there
+    let found = end_under_overlay(100.0, [101.6, 100.4]);
+    let ours: Vec<&Violation> = only(Rule::OverlayEndAbove, &found);
+    assert_eq!(ours.len(), 1, "{found:?}");
+    assert_eq!(ours[0].rule.id(), "overlay_end_above");
+    assert!(
+        (ours[0].at.0 - 200.0).abs() < 1e-6 && (ours[0].at.1 - 206.0).abs() < 1e-6,
+        "{:?}",
+        ours[0].at
+    );
+    assert_eq!(
+        ours[0].message,
+        "The end of road s lies 0.58 m above road t that runs on over it"
+    );
+}
+
+#[test]
+fn an_end_under_an_overlay_that_lies_too_high_under_it_is_reported() {
+    // the road that ends is under the road that runs on, but only 1 cm where it leaves the band, not the 5 cm that
+    // hides its end; its own end is 5 cm under, as it should be
+    let found = end_under_overlay(100.0, [100.2167, 99.95]);
+    let ours: Vec<&Violation> = only(Rule::OverlayEndAbove, &found);
+    assert_eq!(ours.len(), 1, "{found:?}");
+    assert_eq!(
+        ours[0].message,
+        "The end of road s lies 0.01 m under road t that runs on over it, 0.05 m is wanted"
+    );
+}
+
+#[test]
+fn a_road_of_another_level_beside_the_crossing_is_not_the_road_that_runs_on() {
+    // the only other road at the junction is a bridge 2.5 m below the plane (the ending road ends at the plane,
+    // held there): it is not the road this end goes under, and nothing is reported
+    let found = end_under_overlay_with(100.0, [100.0, 99.95], Some(97.5));
+    assert!(only(Rule::OverlayEndAbove, &found).is_empty(), "{found:?}");
+    // a road at the plane is the one, and an end above it is reported
+    let found = end_under_overlay_with(100.0, [101.6, 100.4], Some(100.0));
+    assert_eq!(only(Rule::OverlayEndAbove, &found).len(), 1, "{found:?}");
+}
+
+#[test]
+fn an_end_that_lies_under_the_road_it_ends_under_is_not_reported() {
+    // 5 cm under the road that runs on where it leaves its band: what the height solve aims at, nothing to report
+    let found = end_under_overlay(100.0, [100.0, 99.95]);
+    assert!(only(Rule::OverlayEndAbove, &found).is_empty(), "{found:?}");
 }
 
 #[test]

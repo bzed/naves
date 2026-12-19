@@ -2116,6 +2116,241 @@ now lie deeper under the other road move its height solve. Placement 931 s → 6
 Site 68 now shows 0.1 m (was 1.7 m). The fading end caps were looked at first and do not help: the corner that pokes
 out lies at the opaque start of the cap.
 
+**The road that runs on at a T** (2026-12-18, branch `t-end-under` against `main` 997612ef, Berchtesgaden at 2048).
+At a crossing without a junction piece the ending road is held 5 cm under the junction's plane, but the plane was not
+always on the road that runs on (only the nearer of two joints of that road beside the patch was held on it, so the
+road kept its own grade inside the patch: at 4420, 6477 it ran 0.67 m under the plane where the other road ended on
+it) and the ending road was held at the band's edge only where that cost less than a metre of earthwork. Now every
+joint of the road that runs on that stands in for the entry or the exit of the patch is held on the plane, and an
+ending road always gets the joint at the band's edge; the new finding `overlay_end_above` reports an end the solve
+could not hold there. Probe over the 1140 T ends of the map (1018 under a road that runs on): those above that road by
+more than 5 cm fall from 130 to 56 and those above it by more than a metre from 37 to 3. The build reports 97
+`overlay_end_above` (61 above the road, 36 under it by less than 5 cm, 2 at a metre or more, the largest 1.49 m); the
+remainder are mostly crossings at a flat angle whose band's edge lies outside the patch, where the two surfaces are not
+above each other at all, and the plan allowed 40. Sites 1 and 4 lose their `road_conflict` (0.6 m at each), site 12
+keeps 0.4 m and gains an 0.08 m `overlay_end_above`, site 68 keeps 0.7 m and reports 0.86 m above the road it ends
+under. `road_conflict` 1332 → 1245, `road_not_drivable` 162 → 129, `road_misses_terrain` 3789 → 3591,
+`earthworks_capped` 81 → 79, `road_gap` 65 → 65, `road_grade` 20 → 24 (four more grade breaks at joints that are now
+held, the largest 19 % at 6841, 6743), `overlay_end_shows` 251 → 251 (≥ 1 m 42, ≥ 2 m 8), all findings 7559 → 7342;
+the build 725 s → 753 s (+3.9 %).
+
+**The width of an end under a tilted plane** (2026-12-18, branch `t-end-under`, on top of the paragraph above,
+Berchtesgaden at 2048). The photograph of site 4 (2466, 6839) still showed a City road and a Mud track drawn over the
+Asf3 road they end on. Both ends lay exactly `OVERLAY_DROP_M` under the junction's plane along their centre lines
+(494.207 and 494.043, the plane at 494.130 with a gradient of 8 % along the Asf3 road), and the Asf3 road lay exactly
+on that plane at its three joints across the patch — but a road is level across while the plane tilts, and the two
+roads cross at an angle: over the City road's 10 m wide end the plane falls 0.335 m, so its downhill corner stood
+0.317 m above the Asf3 road (1.5 m off that road's centre line), and the Mud's 0.144 m. Nothing reported the City end:
+the finding compared the ending road's height where it leaves the top road's band (5.0 m from the junction, outside
+the Asf3 road's 3.5 m half width) with the Asf3's nearest centre point 5.6 m away, and the two happened to be 5.0 cm
+apart, inside the 3 cm gate; the Mud's band exit gave −0.038 m and was reported (`0.04 m above` in the build). Now a
+joint under an overlay's plane is held the plane's fall over the road's half width deeper than the drop (`|gradient| ·
+half`, not only its part across the road: the road above also runs a little below its plane where it bends at the
+crossing), and `overlay_end_above` reads the end across the road's own width, corner to corner, where the road above
+lies over it. Site 4: both ends are plane − 0.05 − 0.08 · half (493.992 and 494.028) and lie 0.083 m and 0.056 m under
+the Asf3 road at their worst corner; the finding there is gone, the junction's plane rises 0.18 m and the whole City
+chain drops 0.15 to 0.21 m (the solve spreads the dip over its approach, 1 to 2 %). `overlay_end_above` 97 → 221
+(2.34 m the largest), `road_conflict` 1245 → 1587, `road_misses_terrain` 3591 → 4196, `road_grade` 24 → 25,
+`road_not_drivable` 129 → 130, `overlay_end_shows` 251 → 251, `earthworks_capped` 79 → 79, all findings 7342 → 8417;
+the build 753 s → 720 s. The rises are the deeper ends: the ending roads are 0.05 to 0.4 m lower near every overlay at a
+tilted crossing, the terrain under the crossing cannot be at both roads' height (`road_conflict`, `road_misses_terrain`
+of the buried ending road) and the corner reading finds ends that were 1 to 4 cm under and are now reported. Site 1
+keeps its ends and gains one `overlay_end_above` of 0.00 m (a corner 5 mm above the Asf1 road) and two
+`road_conflict` at 0.3 m where it had 0.4 m and 0.6 m; site 2 does not change.
+
+**The end cap of a road that ends on another** (2026-12-19, branch `t-end-under`, Berchtesgaden at 2048). The maintainer
+reported that a square end under a through road is drawn over that road in the game whatever its height (0.2 m lower:
+no change; at another site the end lies 0.21 m above and is hidden), so height and draw order are not what decides.
+The official maps settle what is intended: **Livonia uses no junction piece at all**; each of its 540 road ends on
+another road is the family's fade cap `*_6konec` (6.25 m long, texture `*_end_ca.paa` fading to transparent, roadway LOD
+the full rectangle so it is drivable to the end) with its **faded edge** on the through road. Chernarus: 78 % caps, the
+rest junction pieces. The faded edge reaches a median 2.1 m past the through road's near edge (0.55 of its half width,
+so 0.45 of it short of the centre line; 97 % past the near edge, rarely past the centre line), and the cap's height
+against the through piece is a median 0 m — no systematic drop. So the opaque part of the ending road stops before the
+through road, and only the fade lies on it. That is now what Náves places at an overlay end (`roadplace`: `capped_end`,
+`cap_at`; `overlay_end`: `cap_fade_reach`, `cap_miss`, `best_cap_depth`): the cap's faded edge at 0.45 half widths from
+the centre line, clamped to lie past the near edge and never past the centre line, its opaque edge outside the band; the
+depth is swept on the road's own line in 0.1 m steps for the place where `|faded edge − 0.45 · half| + 4 · how far the
+centre of the opaque edge lies on the road` is least, then the run is fitted at that depth and at the depths within 3 m,
+free and closed onto the cut, and the fit whose cap misses least wins. A cap that cannot put its faded edge on the road
+(or whose pieces do not fit) leaves the square cut of before, and so does a family without a cap. Where the two roads
+meet at a flat angle the 6.25 m cap is not long enough for both and the opaque edge wins: below about 15 degrees the
+faded edge stops short of the 0.45 half width so that the opaque edge stays at the near edge. Crossings where both
+roads run on (an X) are unchanged. In the same branch the extra hold of 7a091b8b (`OVERLAY_DROP_M + |gradient| · half
+width`, the "width of an end under a tilted plane" above) is reverted: the official maps have no systematic drop and it
+cost 342 `road_conflict` (1245 → 1587) and 124 `overlay_end_above`. The corners of the opaque edge are not judged
+either, in `overlay_end_shows` and in `overlay_end_above`: a 7 m wide road meeting a road at 45 degrees has a corner of
+its opaque edge 0.5 m inside the band, which is what the maps' caps do at every oblique angle, and level with that road
+(median 0 m); what they never do is put the centre of the opaque edge on it. Those two findings read that centre now
+(before, `overlay_end_shows` read the square end, `overlay_end_above` the end's height where it leaves the band).
+
+Berchtesgaden at 2048, the same project copy, before = this branch's HEAD with the hold of 7a091b8b:
+
+| | Before | After |
+|---|---|---|
+| `overlay_end_shows` | 251 | 47 (15 of them the opaque edge of a cap, 32 square ends) |
+| `overlay_end_above` | 221 | 35 (31 opaque, 4 square) |
+| `road_conflict` | 1587 | 1251 |
+| `road_misses_terrain` | 4196 | 3264 |
+| `road_not_drivable` | 130 | 116 |
+| `road_gap` | 65 | 65 |
+| `earthworks_capped` / `join_without_junction` / `junction_angle_overlaid` | 79 / 56 / 278 | unchanged |
+| `road_grade` / `road_kink` / `road_in_water` / `bridge_buried` | 25 / 10 / 6 / 8 | 26 / 11 / 7 / 9 |
+| `path_too_steep` | 173 | 169 |
+| all findings | 8417 | 6745 |
+
+Against the state before the hold of 7a091b8b (97 `overlay_end_above`, 251 `overlay_end_shows`, `road_conflict` 1245,
+`road_misses_terrain` 3591, 7342 findings) the caps take the two findings down further and leave `road_conflict` as it
+was. Of the 438 overlay ends 406 got their cap: 29 not, because the cap's faded edge could not be put on the road while
+its opaque edge stays off it (a flat angle, mostly below 15 degrees, or a road too short before the crossing once the
+cap's 6.25 m are taken out of it), 3 because no depth before the crossing left room for one. Of the 594 starts at an
+overlay 552 got one, 16 did not fit and 26 are a part whose far end is fitted to a junction port (such a start keeps the
+default depth, as before). Sites, pieces within 18 m (`id`, model, position, height) — the caps are the new pieces:
+
+- Site 4 (2466.1, 6839.3): `city_6konec` 493.864 at (2465.03, 6840.26) and `mud_6konec` 493.918 at (2469.81, 6847.91),
+  both under the Asf3 road that runs on (`asf3_30 25` 494.314 at (2471.71, 6841.37), `asf3_10 50` 495.435 at
+  (2482.01, 6836.91)); the second mud cap `mud_6konec` 493.777 at (2475.20, 6854.54) and `mud_6` 493.859 at
+  (2471.75, 6853.85) belong to the mud road that ends on the City one, `city_30 25` 493.071 at (2455.37, 6835.63).
+- Site 2 (5096.4, 5905.0): `city_6konec` 308.578 at (5095.38, 5905.51) under the Asf3 road (`asf3_0 2000` 308.567 at
+  (5104.17, 5903.89), `asf3_1 1000` 308.598 at (5089.42, 5913.20)), after two `city_6` pieces at 308.600 and 308.611.
+- Site 1 (4420.2, 6477.2): `city_6konec` 291.174 at (4423.19, 6476.36) under the Asf1 road (`asf1_12` 290.777 at
+  (4437.38, 6478.22), `asf1_30 25` 291.448 at (4410.93, 6466.67)).
+- Site 68 (621, 7747): the mud road is cut at both edges of the Grav road that runs on (`grav_30 25` 428.572 at
+  (620.19, 7747.96) and 427.332 at (607.55, 7749.22)) and ends with a cap at each edge: `mud_6konec` 427.555 at
+  (611.32, 7751.81) and `mud_6konec` 428.878 at (618.54, 7743.36). The second one lies 0.31 m above the nearer grav
+  piece, which is the case the maintainer saw as "does not join the middle road properly" and is not reported
+  (`overlay_end_above` reads the caps' opaque edge, which is off the Grav road there): open, as the height of that cap
+  is above the road it ends on, not under it.
+- Site 12 (6274, 6429): `city_6konec` 323.996 at (6278.08, 6439.01) under the Asf3 road (`asf3_10 50` 324.841 at
+  (6274.32, 6429.68), `asf3_10 25` 324.126 at (6274.31, 6436.80)); the City road now ends under the Asf3 road 0.85 m
+  low, which is the order the maintainer asked for there ("the upper road should lie under the lower one").
+
+Not seen in the game (this branch has no game run). Open: the 0.45 share is a median, not a law, and one fixed share is
+used for every width; the caps shorten the ending road by about their 6.25 m, which is what makes a too-thick deck at a
+solved crossing worse (`profile`: -0.7, 1.4 and 2.5 m of 4.5 m of clearance become -2.4, 0.1 and 1.4 m); and the
+`road_gap` of the two ends that get no cap keeps the square cut.
+
+**How far along a cap its road still shows** (2026-12-19, branch `t-end-under`, on top of the paragraph above). The
+maintainer's game photos say the caps read right where the ending road is Mud or Grav and wrong where it is asphalt or
+City: at sites 2 (5096.4, 5905.0), 4 (2466.1, 6839.3) and 12 (6274, 6429) the road now visibly stops short of the road
+it ends on with grass between, because the City and Asphalt caps turn transparent much sooner along themselves than the
+Mud and Grav ones. So the line that places a cap cannot be one share of the road above for every surface; it has to be
+the line at which the cap's own texture still shows the road.
+
+Measured once, from `structures_roads.pbo` of a DayZ 1.30 install: the largest mipmap of each cap's texture decoded from
+DXT5 to its alpha, sampled over the UVs of the visual LOD of the `*_6konec.p3d` model (25 columns across the road, every
+0.05 m along it, ±0.05 m), from the opaque (`le`/`pe`) end to the faded (`lb`/`pb`) one. `visible_m` is the distance at
+which the average alpha falls below half of the alpha of the family's straight piece, which is an even plateau:
+
+| family | cap texture | straight piece alpha | `visible_m` |
+|---|---|---|---|
+| Asf1 | `asf1_konec_ca` | 0.83 | 3.39 m |
+| Asf2 | `asf2_dashedline_kr_ca` | 0.85 | 2.30 m |
+| Asf3 | `asf3_kr_ca` | 0.81 | 1.96 m |
+| City | `city_kr_ca` | 0.92 | 1.97 m |
+| Grav | `grav_dirt_konec_ca` | 0.80 | 3.75 m |
+| Mud | `mud_gravel_konec_ca` | 0.53 | 3.18 m |
+
+Every cap begins to fade between 0.9 and 2.1 m along itself and is down to a tenth of the road's alpha between 2.4 and
+4.1 m. The numbers are constants in `naves-core::overlay_end` (`cap_visible_m`, with the measurement in its doc comment)
+because Náves decodes no PAA texture and no model UVs while it builds the catalog.
+
+The caps of a surface are now placed by the line that shows its road (`CapAnchor`): `Visible` for Asf1, Asf2, Asf3 and
+City, whose `visible_m` is 2 to 3.4 m, and `Faded` for Grav and Mud, whose `visible_m` is 3.2 to 3.75 m — most of the cap.
+The maintainer says the gravel and mud ends look right as they are, and the numbers agree that the new rule would move
+them: placed by its faded edge, as the maps put it, a 6.25 m Grav cap keeps its visible line 2.5 m further back along
+itself (Mud 3.1 m), so its visible line reaches 0.6 m (Mud 1.1 m) outside the near edge of a 7 m wide through road;
+placed by its visible line instead, the cap would go 2.8 m (Mud 3.4 m) deeper, onto the middle of that road, for a fade
+that is nearly nothing there.
+So they keep the faded-edge place.
+
+For a `Visible` cap that line goes into the band of the road above, between `END_REACH_M` = 1 m inside its near edge and
+its centre line, target the middle of that band, and never nearer than `CAP_MIN_REACH_M` = 0.5 m to the centre line (half
+of what the middle of the band is for a road 3 m wide, on the grid the depth is swept on): the cap of a road narrower
+than 2 m of half width has nowhere to put the line but under its own middle. The cap's opaque part may now lie on the road
+above — it continues the ending road, it is not a square edge — and its fully faded end may go `CAP_OVER_TOLERATED_M` =
+0.25 m past the far edge. A `Faded` cap keeps the band from its faded edge to the near edge, which is the place the maps
+have. The place is chosen as before (`cap_miss`, weighted 4 for lying outside the band) and the run is fitted at the
+depths around it.
+
+`overlay_end_shows` and `overlay_end_above` judge a capped end at that line: the opaque edge is on the road above by
+design now, and the faded tail behind the visible line is nearly nothing. `road_gap` (`short_of_road`) reports a capped
+end whose visible line does not reach the road above at all, which is the gap the maintainer saw.
+
+Berchtesgaden at 2048, the same project copy, before = the caps placed by the faded edge (the paragraph above):
+
+| | Before | After |
+|---|---|---|
+| `overlay_end_shows` | 47 | 27 |
+| `overlay_end_above` | 35 | 52 |
+| `road_gap` | 65 | 67 |
+| `road_misses_terrain` | 3264 | 3412 |
+| `road_conflict` | 1251 | 1286 |
+| `road_not_drivable` | 116 | 114 |
+| `path_too_steep` | 169 | 174 |
+| `road_grade` / `road_kink` / `bridge_buried` | 26 / 11 / 9 | 21 / 10 / 8 |
+| all findings | 6745 | 6923 |
+| road pieces | 24579 | 25099 |
+| placement (rounds) / build | (2) | 971 s (3) |
+
+1031 overlay ends (was 1032): 976 got their cap (was 958) and 55 are cut square (was 74). Of the 976 caps the visible
+line lands a median 0.00 m from the middle of the band it is placed in (p10 −0.05, p90 +0.05 m), none past the centre
+line, 4 nearer than 1 m to the near edge and 6 with their faded tail more than 0.25 m past the far edge (a road wider
+than the cap is long). No capped end is short of the road above, so `short_of_road` reports no cap. Of the 65 to 67 gaps,
+6 are new and 3 gone within 12 m: five are free fits that stop short by 0.9 to 2.8 m elsewhere on the map (the churn of a
+replan), and the sixth is a square end that now stops 5.6 m short (road 96032915, at 4681, 7342). Sites, the cap pieces
+(model, height, position) before → after:
+
+- Site 4 (2466.1, 6839.3): `city_6konec` 493.864 at (2465.03, 6840.26) → 494.207 at (2468.24, 6843.25); its visible
+  line now lies 1.22 m from the Asf3 road's centre line, 2.28 m inside its 3.50 m near edge, its faded end 2.98 m
+  (0.52 m inside). The `mud_6konec` 494.257 at (2469.81, 6847.91) does not move; its faded edge is 1.57 m from the
+  centre line, 1.43 m inside the near edge.
+- Site 2 (5096.4, 5905.0): `city_6konec` 308.578 at (5095.38, 5905.51) → 308.597 at (5099.25, 5906.02); the visible
+  line 1.54 m from the centre line, 1.96 m inside the 3.50 m edge, the faded end 1.21 m.
+- Site 1 (4420.2, 6477.2): `city_6konec` 291.174 at (4423.19, 6476.36) → 291.215 at (4422.78, 6473.10); the visible
+  line 2.46 m from the centre line, 3.54 m inside the 6.00 m edge, the faded end 1.10 m.
+- Site 68 (621, 7747): both `mud_6konec` (427.555 at (611.32, 7751.81), 428.878 at (618.54, 7743.36)) stay where they
+  are; their faded edges lie 1.29 and 1.33 m from the Grav road's centre line, 1.71 and 1.67 m inside its 3.00 m edge,
+  and their visible lines about 1.4 m outside that edge — as before, which is what the maintainer saw as right for mud.
+- Site 12 (6274, 6429): `city_6konec` 323.996 at (6278.08, 6439.01) → 324.186 at (6274.21, 6436.52); the visible line
+  1.29 m from the Asf3 road's centre line, 2.21 m inside the 3.50 m edge, the faded end 2.34 m.
+
+Not seen in the game (no game run on this branch). Open: a capped end is no longer reported by `overlay_end_shows`; read
+at its corners instead it is 305 findings at a median 0.6 m, most of them the corner of the opaque part that now lies on
+the road above. `road_misses_terrain` grows by 148 and `road_conflict` by 35, the deeper caps moving the height solve
+under every overlay. At an X crossing both roads run on, so nothing is cut and the two caps now overlap by about 4.5 m
+at an alpha of nearly nothing, which could z-fight: that needs a look in the game. And one `visible_m` per family is one
+number for every width and angle, measured at the straight piece's alpha, whereas a cap's fade is not the same across
+its width.
+
+**Game check of the cap depth, and the depth per pair of surfaces (2026-12-19).** In the game the deep place above
+closed the gap everywhere, but where the two surfaces differ in colour the half-faded part of the cap, lying across the
+middle of the road above, read as a hard line across it (sites 2 and 4, a town street ending on asphalt 3). A second
+build put the visible line only `CAP_VISIBLE_INSIDE_M` = 0.5 m inside the near edge: that cured sites 2 and 4, but where
+the two surfaces are the same grey (site 12, street on street; site 1, street on asphalt 1) the edge strip of the road
+above now ran across the end and the two read as separate roads, whereas the deep place had blended them seamlessly.
+So the depth now depends on the pair: the mean colour of each family's road texture (the straight 25 m piece's `_ca`,
+its largest mipmap, the middle half across the road, weighted by alpha, in CIE L\*a\*b\*; `surface_lab`) gives a CIE76
+difference, and at no more than `SURFACES_ALIKE_DE` = 2 the cap goes deep (`cap_deep_reach`), otherwise 0.5 m inside
+the edge (`cap_visible_reach`); an unknown surface counts as different.
+
+| ΔE | Asf1 | Asf2 | Asf3 | City | Grav | Mud |
+|---|---|---|---|---|---|---|
+| Asf1 | 0 | 3.4 | 4.1 | 0.2 | 9.8 | 10.5 |
+| Asf2 | 3.4 | 0 | 6.8 | 3.3 | 9.3 | 10.2 |
+| Asf3 | 4.1 | 6.8 | 0 | 4.0 | 8.4 | 9.0 |
+| City | 0.2 | 3.3 | 4.0 | 0 | 9.5 | 10.3 |
+| Grav | 9.8 | 9.3 | 8.4 | 9.5 | 0 | 1.7 |
+| Mud | 10.5 | 10.2 | 9.0 | 10.3 | 1.7 | 0 |
+
+Only the street and asphalt 1 count as alike among the caps placed by their visible line (gravel and mud keep their
+faded-edge place). Asphalt 3 looks much sandier in the game than its texture's mean suggests (the material's other
+stages), but the order agrees with what the shots show. Berchtesgaden at 2048, all caps 0.5 m inside → per pair:
+`overlay_end_above` 56 → 49, `overlay_end_shows` 30 → 27, `road_gap` 67 → 70 (5 new, 2 gone, all elsewhere and none a
+capped end; the 5.6 m square end of road 96032915 is the one the deep build had too), `road_misses_terrain`
+3292 → 3362, all findings 6782 → 6862. In the game each of sites 1, 2, 4 and 12 now looks like the better of the two
+earlier builds, and site 68 (mud on gravel) is unchanged.
+
 ### 11.7 Bypasses (2026-12)
 
 The step `netclean::bypass` (issue #63; design: `docs/superpowers/specs/2026-12-08-road-simplification-design.md`,
