@@ -149,11 +149,16 @@ thinks needs a look).
   placement rank of `roadnet::chains`); for equal families the longer through road (the chain length `chains` already
   computes) is the higher. The lower road is placed first, the higher one over it. A lower road that crosses or ends at
   a higher one ends just under the higher road's edge and, where it goes on, starts again under the other edge. A road
-  that ends there ends with its family's end cap, as the official maps do **(added 2026-12-19)**: the cap's opaque edge
-  stays off the road it ends under and only its faded edge, a little under half a half width past that road's near edge
-  (0.45 of the half width from its centre line, the median of the official maps; Livonia ends all 540 of its road ends
-  that way), lies on it, so no square edge of the ending road is drawn over the road that runs on. Where the cap does not
-  fit, the end is cut square under the edge as before. A road that ends on a road that runs on lies under it, whatever
+  that ends there ends with its family's end cap, as the official maps do **(added 2026-12-19, placed deeper on
+  2026-12-19)**: the cap is placed by the line at which its road is still visible — the distance along it at which its
+  texture has faded to half of the road's alpha (3.39 m for Asf1, 2.30 for Asf2, 1.96 for Asf3, 1.97 for City) — or, for
+  the caps of the dirt and gravel roads, which fade out over their whole length, by its fully faded edge, at 0.45 of the
+  half width from the centre line (the median of the official maps; Livonia ends all 540 of its road ends that way).
+  That line goes into the middle of the band of the road it ends under, between 1 m inside its near edge and its centre
+  line, the cap's opaque part lies on that road too — it continues the ending road, it is not a square edge — and its
+  fully faded end stops at that road's far edge. The earlier place (the opaque edge off the road, only the faded edge
+  on it) left the asphalt and city roads visibly short of the road they end on, without a word: their caps fade out
+  around 2 m along. Where the cap does not fit, the end is cut square under the edge as before. A road that ends on a road that runs on lies under it, whatever
   its rank
   **(changed by the maintainer on 2026-12-18: the ending road never lies on top of the road it ends on;
   `docs/superpowers/plans/2026-12-18-t-end-under.md`)**: before, a higher road that ended on a lower one lay on top of
@@ -165,8 +170,11 @@ thinks needs a look).
   above; a road that only passes keeps the metre limit. Where an end still lies above the road that runs on (or less than
   5 cm under it) the height solve could not hold it there (a levelled crossing whose plane is given, a piece at the band's
   edge that cannot take a joint) and the build reports `overlay_end_above` with the height. An end that an end cap ends
-  is judged at the centre of the cap's opaque edge, not at its faded edge or at the corner of that edge which lies
-  over the road above at every oblique angle: the faded part lying on the road above is intended. Overlaps made this way are intended and are not `road_conflict`. "Placed first" is about which surface
+  is judged where the cap's road is still visible (the line at which its texture has faded to half, or the cap's fully
+  faded edge for a dirt or gravel road), not at the cap's opaque edge, which lies on the road above by design, nor at
+  the faded tail behind that line, whose alpha is nearly nothing. The finding `overlay_end_shows` no longer reports a
+  capped end at all — such an end is placed so that the line lies on the road above — and a capped end whose visible
+  line stops short of that road is a `road_gap`. Overlaps made this way are intended and are not `road_conflict`. "Placed first" is about which surface
   lies on top, not the fitting order: the placement stays hierarchical as today (higher-ranked chains are fitted first
   and fix junctions and heights); only the lower road's end is shortened and lowered **(this document's call)**.
 - **Duplicate roads (maintainer).** Two roads along each other for at least 25 m with centre lines closer than half the

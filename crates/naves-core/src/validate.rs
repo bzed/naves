@@ -9,6 +9,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::bridgekind::{BridgeKind, Fallback};
+use crate::catalog::Family;
 use crate::checks::{DriveState, PieceCheck, SteepPathSection};
 use crate::conform::{Buried, Conformed, Holder, POST_FLOATS_M, PostFloat};
 use crate::dips::{Dip, DipAction};
@@ -20,6 +21,7 @@ use crate::lot::{LOT_MAX_MOVE_M, LOT_STEEP, LotReport, Outcome, centre, segment_
 use crate::netclean::{ApproachKind, CleanReport};
 use crate::objects::OrphanedEdit;
 use crate::osm::LandPolygon;
+use crate::overlay_end::CapShape;
 use crate::profile::{CLEARANCE_TOLERANCE_M, GradeExcess, GradeExcessKind, Profiles};
 use crate::reroute::{RerouteReport, ZoneOutcome};
 use crate::roadnet::{
@@ -513,18 +515,10 @@ fn meeting_violations(net: &PlacedNetwork) -> Vec<Violation> {
         )
     }));
     out.extend(net.ends_showing.iter().map(|e| {
-        let message = if e.capped {
-            format!(
-                "The opaque end of road {} lies {:.1} m inside the edge of the road it ends under: they meet at {:.0} \
-                 degrees",
-                e.stretch, e.shows_m, e.angle_deg
-            )
-        } else {
-            format!(
-                "The end of road {} shows {:.1} m beyond the edge of the road it ends under: they meet at {:.0} degrees",
-                e.stretch, e.shows_m, e.angle_deg
-            )
-        };
+        let message = format!(
+            "The end of road {} shows {:.1} m beyond the edge of the road it ends under: they meet at {:.0} degrees",
+            e.stretch, e.shows_m, e.angle_deg
+        );
         violation(Rule::OverlayEndShows, e.at, message)
     }));
     out
@@ -609,8 +603,9 @@ fn end_above_violations(
                     // a road that only passes under the top road, cut at both sides of it
                     continue;
                 };
-            let read = if let Some(join) = cap_join(net, strip, from) {
-                cap_room(strip, join, top, junction, reach).map(|(room, at)| (room, at, true))
+            let read = if let Some((opaque, far, family)) = cap_ends(net, strip, from) {
+                cap_room(strip, (opaque, far), family, top, junction, reach)
+                    .map(|(room, at)| (room, at, true))
             } else {
                 let Some((at, under)) = band_leave(strip, from, forward, &across, radius) else {
                     continue;
@@ -639,7 +634,7 @@ fn end_above_violations(
                 .first()
                 .copied()
                 .unwrap_or("?");
-            let end = if capped { "opaque end" } else { "end" };
+            let end = if capped { "end cap" } else { "end" };
             let message = if room <= 0.0 {
                 format!(
                     "The {end} of road {ending} lies {:.2} m above road {running} that runs on over it",
@@ -676,9 +671,14 @@ fn nearest_on_strip(strip: &crate::profile::RoadStrip, point: (f64, f64)) -> Opt
     best
 }
 
-/// The joint where the end cap of `strip` meets the road, if the strip ends at joint `from` with a cap: one joint
-/// along from `from`, towards the road the strip is made of.
-fn cap_join(net: &PlacedNetwork, strip: &crate::profile::RoadStrip, from: usize) -> Option<usize> {
+/// The joints of the end cap of `strip`, if the strip ends at joint `from` with a cap: the one at its opaque edge
+/// (one joint along from `from`, towards the road the strip is made of) and the one at its fully faded edge, with the
+/// surface of the road the cap belongs to.
+fn cap_ends(
+    net: &PlacedNetwork,
+    strip: &crate::profile::RoadStrip,
+    from: usize,
+) -> Option<(usize, usize, Family)> {
     let segment = if from == 0 {
         0
     } else {
@@ -688,30 +688,49 @@ fn cap_join(net: &PlacedNetwork, strip: &crate::profile::RoadStrip, from: usize)
     if road.kind != PlacedKind::EndCap {
         return None;
     }
-    if from == 0 {
-        Some(1)
+    let joints = (0, strip.joints.len().checked_sub(1)?);
+    let (opaque, far) = if from == 0 {
+        (1, joints.0)
     } else {
-        strip.joints.len().checked_sub(2)
-    }
+        (strip.joints.len().checked_sub(2)?, joints.1)
+    };
+    strip.joints.get(opaque)?;
+    strip.joints.get(far)?;
+    Some((opaque, far, road.family))
 }
 
-/// How deep the centre of the opaque edge of the end cap of `strip`, which lies at joint `join`, is under the road
-/// `top`, negative where it lies above that road. `None` where that road is not over the centre of the join (the
-/// opaque edge stays off it, as the maps keep it). Only the centre is judged, as in the showing end of a cap: the
-/// maps' caps lie with a corner of their opaque edge over the road they end under at every oblique angle, and level
-/// with it (see `overlay_end`, `join_penetration`).
+/// How deep the line that places the end cap of `strip`, whose opaque edge is joint `opaque` and whose fully faded
+/// edge is joint `far`, lies under the road `top`, negative where it lies above that road: the cap's visible line, or
+/// its fully faded edge for a dirt or gravel road (`overlay_end`), interpolated along the cap from its opaque edge,
+/// and the place it lies at. `None` where that line does not lie over the road `top` or the centre of the cap's
+/// opaque edge is far from the crossing (the cap's line is the end of the road, not its opaque edge).
 fn cap_room(
     strip: &crate::profile::RoadStrip,
-    join: usize,
+    (opaque, far): (usize, usize),
+    family: Family,
     top: &crate::profile::RoadStrip,
     junction: &Junction,
     reach: f64,
 ) -> Option<(f64, (f64, f64))> {
-    let at = *strip.joints.get(join)?;
-    let (dx, dy) = (at.0 - junction.at.0, at.1 - junction.at.1);
+    let from = *strip.joints.get(opaque)?;
+    let to = *strip.joints.get(far)?;
+    let join = (from.0, from.1);
+    let (dx, dy) = (join.0 - junction.at.0, join.1 - junction.at.1);
     if dx.hypot(dy) > reach {
         return None;
     }
+    let len = (to.0 - from.0).hypot(to.1 - from.1);
+    let cap = CapShape::of(family, len);
+    let t = if len > 0.0 {
+        (cap.anchor_m() / len).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let at = (
+        from.0 + t * (to.0 - from.0),
+        from.1 + t * (to.1 - from.1),
+        from.2 + t * (to.2 - from.2),
+    );
     let (distance, above) = nearest_on_strip(top, (at.0, at.1))?;
     (distance <= top.half_width).then_some((above - at.2, (at.0, at.1)))
 }

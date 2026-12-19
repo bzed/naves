@@ -3,10 +3,12 @@
 
 //! How far the square end of a road shows beyond the road it ends under.
 
+use naves_core::catalog::Family;
 use naves_core::overlay_end::{
-    END_REACH_M, EndUnder, MAX_FIT_DEPTHS, MIN_UNDER_M, RETRY_DEPTH_STEP_M, best_cap_depth,
-    best_line_depth, candidate_depths, cap_fade, cap_fade_reach, cap_fits, default_depth, exposure,
-    exposure_cap, fit_depths, join_penetration, meeting_angle_deg, past_the_line, shortfall,
+    CAP_OVER_TOLERATED_M, CapAnchor, CapShape, END_REACH_M, EndUnder, MAX_FIT_DEPTHS, MIN_UNDER_M,
+    RETRY_DEPTH_STEP_M, best_cap_depth, best_line_depth, candidate_depths, cap_along, cap_anchor,
+    cap_fade_reach, cap_fits, cap_miss, cap_visible_m, default_depth, exposure, exposure_cap,
+    fade_reach, fit_depths, meeting_angle_deg, shortfall,
 };
 use naves_core::roadfit::Pose;
 
@@ -208,9 +210,59 @@ fn the_shortfall_is_the_distance_from_the_edge_of_the_road() {
 
 // ---- the end cap the maps end a road with ----
 
+/// The cap of `family`, 6.25 m long as every cap of the game is.
+fn cap_of(family: Family) -> CapShape {
+    CapShape::of(family, 6.25)
+}
+
+/// How far the anchor point of a cap of `family` whose opaque edge is at `join` goes from the centre line of the
+/// road `under`.
+#[expect(
+    clippy::expect_used,
+    reason = "test helper: a case that cannot be measured is a broken test"
+)]
+fn anchor_reach(family: Family, join: Pose, along: f64, under: &EndUnder) -> f64 {
+    let cap = cap_of(family);
+    let anchor = cap_along(join, cap.anchor_m(), along);
+    fade_reach(anchor, under).expect("the anchor lies beside the road")
+}
+
 #[test]
-fn the_faded_edge_of_a_cap_goes_a_bit_inside_the_near_edge() {
-    // 0.45 of the half width, and never past the centre line or the near edge
+fn every_cap_says_what_places_it_and_how_far_its_road_is_visible() {
+    // the measured lines (see `cap_visible_m`): the city and asphalt caps fade early along their length, the dirt
+    // and gravel ones late, which is what the maintainer saw in the game
+    for family in Family::ALL {
+        let cap = cap_of(family);
+        assert!(cap.visible_m > 0.5 && cap.visible_m < cap.len, "{family:?}");
+        let by = cap_anchor(family);
+        assert_eq!(by, cap.by, "{family:?}");
+        let want = if by == CapAnchor::Visible {
+            cap.visible_m
+        } else {
+            cap.len
+        };
+        assert!((cap.anchor_m() - want).abs() < 1e-9, "{family:?}");
+    }
+    assert_eq!(cap_anchor(Family::Asf1), CapAnchor::Visible);
+    assert_eq!(cap_anchor(Family::Asf2), CapAnchor::Visible);
+    assert_eq!(cap_anchor(Family::Asf3), CapAnchor::Visible);
+    assert_eq!(cap_anchor(Family::City), CapAnchor::Visible);
+    assert_eq!(cap_anchor(Family::Grav), CapAnchor::Faded);
+    assert_eq!(cap_anchor(Family::Mud), CapAnchor::Faded);
+    // the street cap fades soonest, the gravel one last
+    assert!(
+        cap_visible_m(Family::City) < cap_visible_m(Family::Grav),
+        "{} {}",
+        cap_visible_m(Family::City),
+        cap_visible_m(Family::Grav)
+    );
+    assert!(cap_visible_m(Family::City) < cap_visible_m(Family::Mud));
+}
+
+#[test]
+fn the_faded_edge_of_a_dirt_or_gravel_cap_goes_a_bit_inside_the_near_edge() {
+    // 0.45 of the half width, and never past the centre line or the near edge: the place of the maps, kept for the
+    // caps that fade out over their whole length
     assert!((cap_fade_reach(2.5) - 1.125).abs() < 1e-9);
     assert!((cap_fade_reach(0.0)).abs() < 1e-9);
     assert!((cap_fade_reach(-3.0)).abs() < 1e-9);
@@ -225,12 +277,12 @@ fn the_faded_edge_of_a_cap_goes_a_bit_inside_the_near_edge() {
 fn a_cap_runs_on_from_its_opaque_edge() {
     // a road heading north: its cap at the end goes on ahead, one at the start lies behind
     let join = end(0.0, 7.0, 0.0);
-    let ahead = cap_fade(join, 6.25, 1.0);
+    let ahead = cap_along(join, 6.25, 1.0);
     assert!(
         ahead.x.abs() < 1e-9 && (ahead.y - 13.25).abs() < 1e-9,
         "{ahead:?}"
     );
-    let behind = cap_fade(join, 6.25, -1.0);
+    let behind = cap_along(join, 6.25, -1.0);
     assert!(
         behind.y < join.y && (behind.y - 0.75).abs() < 1e-9,
         "{behind:?}"
@@ -238,70 +290,103 @@ fn a_cap_runs_on_from_its_opaque_edge() {
 }
 
 #[test]
-fn the_centre_of_the_opaque_edge_of_a_cap_is_what_shows() {
-    // the cap's join 7.4 m from the centre line of a road of half width 2.5: outside the band, nothing shows
-    assert!(join_penetration(end(0.0, 7.4, 180.0), &straight(2.5)).abs() < 1e-9);
-    // a join 2 m from the centre line: 0.5 m inside the band
-    assert!((join_penetration(end(0.0, 2.0, 180.0), &straight(2.5)) - 0.5).abs() < 1e-9);
-    // a join 2.2 m from it: 0.3 m inside, though the corner of its 7 m wide edge lies 1.3 m inside the band
-    assert!((join_penetration(end(0.0, 2.2, 180.0), &straight(2.5)) - 0.3).abs() < 1e-9);
-}
-
-#[test]
-fn a_cap_never_points_past_the_centre_line_of_the_road_it_ends_under() {
-    // a road from the north that stops 1 m from the centre line: its cap goes on over the line
-    assert!(past_the_line(
-        end(0.0, 1.0, 180.0),
-        end(0.0, -5.25, 180.0),
-        &straight(2.5)
-    ));
-    assert!(!past_the_line(
-        end(0.0, 7.4, 180.0),
-        end(0.0, 1.15, 180.0),
-        &straight(2.5)
-    ));
-    // and a cap that ends as the maps have it is one whose faded edge lies on the road
-    assert!(cap_fits(
-        end(0.0, 7.4, 180.0),
-        end(0.0, 1.15, 180.0),
-        &straight(2.5)
-    ));
-    assert!(!cap_fits(
-        end(0.0, 1.0, 180.0),
-        end(0.0, -5.25, 180.0),
-        &straight(2.5)
-    ));
-    // one whose faded edge never reaches the road is no cap at all
-    assert!(!cap_fits(
-        end(0.0, 12.0, 180.0),
-        end(0.0, 5.75, 180.0),
-        &straight(2.5)
-    ));
-}
-
-#[test]
-fn the_depth_search_finds_the_cap_that_lies_as_the_maps_have_it() {
-    // the faded edge has to be 1.125 m from the centre line, so the cap's opaque edge is cut 6.25 + 1.125 m from the
-    // crossing; the search steps 0.1 m, so it lands within half a step of it
-    let under = straight(2.5);
+fn the_visible_line_of_a_cap_is_placed_in_the_middle_of_the_road_it_ends_on() {
+    // a motorway cap (visible line 3.39 m along it) on a motorway (half 6): the line goes to the middle of the band
+    // inside that road's edge, (6 − 1) / 2 = 2.5 m from its centre line, so the opaque edge is cut 2.5 + 3.39 m from
+    // the crossing; the search steps 0.1 m, so it lands within a step of it
+    let under = straight(6.0);
+    let cap = cap_of(Family::Asf1);
     let (miss, depth) =
-        best_cap_depth(20.0, 6.25, 1.0, &under, from_the_north).expect("nothing searched");
-    assert!((depth - 7.375).abs() < 0.1, "{depth}");
-    assert!(miss < 0.05, "{miss}");
-    // a cap at the start of a run lies behind it: the same place, counted forwards
+        best_cap_depth(20.0, cap, 1.0, &under, from_the_north).expect("nothing searched");
+    assert!((depth - 5.89).abs() < 0.1, "{depth}");
+    assert!(miss < 0.1, "{miss}");
+    let join = from_the_north(depth);
+    assert!((anchor_reach(Family::Asf1, join, 1.0, &under) - 2.5).abs() < 0.1);
+    assert!(cap_fits(join, cap, 1.0, &under));
+}
+
+#[test]
+fn a_wide_cap_on_a_narrow_road_still_reaches_it() {
+    // a street cap (visible 1.97, 6.25 long) on a dirt track (half 2.5): the middle of the band would be 0.75 m from
+    // the track's centre line, but then 4.28 m of the cap lay past it, and its end would stick out past the track's
+    // far edge. The visible line stops where the cap's end just reaches that edge, 6.25 − 1.97 − 2.5 = 1.78 m from
+    // the centre line, 0.72 m inside the near edge
+    let under = straight(2.5);
+    let cap = cap_of(Family::City);
+    let (miss, depth) =
+        best_cap_depth(20.0, cap, 1.0, &under, from_the_north).expect("nothing searched");
+    assert!((depth - 3.75).abs() < 0.1, "{depth}");
+    // the target is the edge of the band here, so the 0.1 m grid lands 0.05 m off it, and a step past that edge
+    // costs four times its distance
+    assert!(miss <= 0.6, "{miss}");
+    let join = from_the_north(depth);
+    let reach = anchor_reach(Family::City, join, 1.0, &under);
+    assert!((reach - 1.78).abs() < 0.1, "{reach}");
+    assert!(cap_fits(join, cap, 1.0, &under));
+    // and the cap's fully faded end does not go past the track's far edge
+    let faded = cap_along(join, cap.len, 1.0);
+    let end = fade_reach(faded, &under).expect("the faded end lies beside the road");
+    assert!(end <= 2.5 + CAP_OVER_TOLERATED_M, "{end}");
+}
+
+#[test]
+fn the_faded_edge_places_the_caps_of_the_dirt_and_gravel_roads() {
+    // a gravel cap ends 0.45 of the half width from the centre line, as the maps have it: 1.35 m under a gravel road
+    // (half 3), so its opaque edge is cut 6.25 + 1.35 m from the crossing
+    let under = straight(3.0);
+    let cap = cap_of(Family::Grav);
+    let (miss, depth) =
+        best_cap_depth(20.0, cap, 1.0, &under, from_the_north).expect("nothing searched");
+    assert!((depth - 7.6).abs() < 0.1, "{depth}");
+    assert!(miss < 0.1, "{miss}");
+    let join = from_the_north(depth);
+    let reach = anchor_reach(Family::Grav, join, 1.0, &under);
+    assert!((reach - 1.35).abs() < 0.1, "{reach}");
+    assert!(cap_fits(join, cap, 1.0, &under));
+}
+
+#[test]
+fn a_cap_at_the_start_of_a_run_lies_behind_it() {
+    // the same cap, counted forwards: its opaque edge is cut the same depth from the crossing and its visible line
+    // lies behind it
+    let under = straight(4.5);
+    let cap = cap_of(Family::Asf2);
     let away = |d: f64| end(0.0, d, 0.0);
-    let (miss, depth) = best_cap_depth(20.0, 6.25, -1.0, &under, away).expect("nothing searched");
-    assert!((depth - 7.375).abs() < 0.1, "{depth}");
-    assert!(miss < 0.05, "{miss}");
+    let (miss, depth) = best_cap_depth(20.0, cap, -1.0, &under, away).expect("nothing searched");
+    // the middle of the band: (4.5 − 1) / 2 = 1.75 m from the centre line, plus the cap's 2.30 m
+    assert!((depth - 4.05).abs() < 0.1, "{depth}");
+    assert!(miss < 0.1, "{miss}");
+    let join = away(depth);
+    let reach = anchor_reach(Family::Asf2, join, -1.0, &under);
+    assert!((reach - 1.75).abs() < 0.1, "{reach}");
+    assert!(cap_fits(join, cap, -1.0, &under));
     // the search has nothing for a bound it cannot sweep
     for most in [f64::NAN, f64::INFINITY, MIN_UNDER_M / 2.0, -1.0] {
         assert!(
-            best_cap_depth(most, 6.25, 1.0, &under, from_the_north).is_none(),
+            best_cap_depth(most, cap, 1.0, &under, from_the_north).is_none(),
             "{most}"
         );
     }
-    // and a depth after the crossing is never chosen
-    let (miss, depth) =
-        best_cap_depth(20.0, 6.25, 1.0, &under, from_the_north).expect("nothing searched");
-    assert!(depth >= 6.25 && miss.is_finite(), "{depth} {miss}");
+}
+
+#[test]
+fn a_cap_whose_visible_line_never_reaches_the_road_is_no_cap() {
+    // the cap placed 12 m from the road that runs on: its visible line is 10 m off, far outside the band
+    let under = straight(2.5);
+    let cap = cap_of(Family::City);
+    assert!(!cap_fits(from_the_north(12.0), cap, 1.0, &under));
+    assert!(
+        !cap_miss(from_the_north(12.0), cap, 1.0, &under).is_finite() || {
+            cap_miss(from_the_north(12.0), cap, 1.0, &under) > 5.0
+        }
+    );
+    // one of which the visible line lies past the centre line is no cap either, and one that cannot be measured is
+    // no cap and no miss
+    assert!(!cap_fits(from_the_north(-4.0), cap, 1.0, &under));
+    let nowhere = EndUnder {
+        top: vec![(0.0, 0.0)],
+        top_half: 2.5,
+    };
+    assert!(!cap_fits(from_the_north(3.0), cap, 1.0, &nowhere));
+    assert!(cap_miss(from_the_north(3.0), cap, 1.0, &nowhere).is_infinite());
 }

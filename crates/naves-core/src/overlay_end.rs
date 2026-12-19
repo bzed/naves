@@ -14,9 +14,17 @@
 //! depths that show the same the one nearest [`default_depth`] wins: an end that the default depth already hides is
 //! left where it is, and the search only moves an end that shows there. The coarse [`candidate_depths`] are always
 //! among the depths tried, so the search never leaves an end worse than the fixed order it replaces.
+//!
+//! An end that the surface has a cap for (`*_6konec`) ends with it instead ([`CapShape`]). The cap continues the road
+//! under the other one and its alpha fades it out, so it is placed by a line a fixed distance along it, the line at
+//! which its road is still visible ([`cap_visible_m`]) or, for a cap that fades out over its whole length, its fully
+//! faded edge ([`CapAnchor`]). That line goes into the band of the road above ([`CapShape::anchor_reach`]), its opaque
+//! part may lie on that road (it continues the road, it is not a square edge) and its fully faded end stops at that
+//! road's far edge ([`cap_fits`]). A cap whose line does not reach the road above leaves a gap ([`cap_short`]).
 
 use std::cmp::Ordering;
 
+use crate::catalog::Family;
 use crate::lot::segment_distance;
 use crate::roadfit::Pose;
 
@@ -61,12 +69,23 @@ pub const SHOWS_TOLERATED_M: f64 = 0.1;
 /// Where the maps put the faded edge of an end cap, as a share of the half width of the road it lies on: a study of
 /// the official maps has the centre of the faded edge a median 2.1 m past the near edge, which is 0.45 of the half
 /// width from the centre line (Livonia ends every one of its 540 road ends on another road with its cap, and 97 % of
-/// them lie past the near edge; see `docs/research/2026-11-10-road-alignment.md` §11.6).
+/// them lie past the near edge; see `docs/research/2026-11-10-road-alignment.md` §11.6). The caps that fade out over
+/// their whole length keep this place ([`CapAnchor::Faded`]).
 pub const CAP_FADE_SHARE: f64 = 0.45;
 
-/// How much keeping the opaque edge of a cap out of the road it ends under counts against the place of its faded edge
-/// (see [`cap_miss`]).
-const CAP_OPAQUE_WEIGHT: f64 = 4.0;
+/// The least distance of the point that places a cap from the centre line of the road above, in metres. Half of the
+/// band inside that road's edge is that far only for a road of less than 2 m of half width, which the game does not
+/// have, so the cap reaches into the road above in every case the game has.
+pub const CAP_MIN_REACH_M: f64 = 0.5;
+
+/// How far the fully faded end of a cap may go past the far edge of the road it ends under, in metres: the cap's
+/// alpha is 0 there, so that much of its tail lying beside that road does not show, and a cap longer than the road is
+/// wide could not be placed at all on a grid of [`FINE_DEPTH_STEP_M`] otherwise.
+pub const CAP_OVER_TOLERATED_M: f64 = 0.25;
+
+/// How much lying outside the band that a cap may be placed in counts against the place of its anchor point (see
+/// [`cap_miss`]).
+const CAP_BAND_WEIGHT: f64 = 4.0;
 
 /// The road an end lies under.
 #[derive(Debug, Clone, PartialEq)]
@@ -296,9 +315,9 @@ pub fn meeting_angle_deg(end: Pose, under: &EndUnder) -> f64 {
     if deg > 90.0 { 180.0 - deg } else { deg }
 }
 
-/// How far from the centre line of a road of half width `top_half` the faded edge of an end cap goes:
-/// [`CAP_FADE_SHARE`] of it, never past the centre line and never past the near edge. 0 for a half width that is not
-/// a positive number.
+/// How far from the centre line of a road of half width `top_half` the fully faded edge of a cap of a dirt or gravel
+/// road goes: [`CAP_FADE_SHARE`] of it, never past the centre line and never past the near edge. 0 for a half width
+/// that is not a positive number.
 #[must_use]
 pub fn cap_fade_reach(top_half: f64) -> f64 {
     let reach = CAP_FADE_SHARE * top_half;
@@ -309,20 +328,156 @@ pub fn cap_fade_reach(top_half: f64) -> f64 {
     }
 }
 
-/// Where the faded edge of an end cap of length `cap_len` lies whose opaque edge is at `join`: `along` is +1 where the
-/// cap runs on from the join in the road's direction of travel (the end of a run), -1 where it lies behind it (its
-/// start).
+/// What places a cap under the road it ends on: a line across the cap, a fixed distance along it from its opaque
+/// edge, which goes to a place on the road above. Which line that is depends on how the cap fades out, which differs
+/// between the surfaces (`docs/research/2026-11-10-road-alignment.md` §11.6).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CapAnchor {
+    /// The line at which the cap's road is still visible, where its alpha has fallen to half ([`cap_visible_m`]).
+    /// An asphalt or city cap turns transparent early along itself, so a cap placed by its fully faded edge leaves
+    /// the road's visible end well short of the road it ends on and grass shows between them.
+    Visible,
+    /// The cap's fully faded edge ([`CAP_FADE_SHARE`] of the road above's half width from its centre line). A dirt or
+    /// gravel cap fades out over its whole length; placed by its faded edge, as the maps have it, it reads right.
+    Faded,
+}
+
+/// What places the caps of `family` ([`CapAnchor`]): the visible line for the asphalt and city surfaces, the fully
+/// faded edge for the dirt and gravel ones.
 #[must_use]
-pub fn cap_fade(join: Pose, cap_len: f64, along: f64) -> Pose {
+pub fn cap_anchor(family: Family) -> CapAnchor {
+    match family {
+        Family::Asf1 | Family::Asf2 | Family::Asf3 | Family::City => CapAnchor::Visible,
+        Family::Grav | Family::Mud => CapAnchor::Faded,
+    }
+}
+
+/// How far along the caps of `family` their road is still visible, in metres from the cap's opaque edge: the distance
+/// at which the alpha of the cap's texture, averaged across the road's width, falls below half of the alpha of the
+/// family's straight piece (its `_ca` texture, an even plateau along the road).
+///
+/// Measured 2026-12-19 from `structures_roads.pbo` of a DayZ 1.30 install: the largest mipmap of each cap's texture
+/// (`asf1_konec_ca`, `asf2_dashedline_kr_ca`, `asf3_kr_ca`, `city_kr_ca`, `grav_dirt_konec_ca`,
+/// `mud_gravel_konec_ca`, all DXT5) decoded to its alpha, sampled over the UVs of the visual LOD of the
+/// `*_6konec.p3d` model, 25 columns across the road every 0.05 m along it (±0.05 m). The road's own alpha is 0.83,
+/// 0.85, 0.81, 0.92, 0.80 and 0.53 there (of full); a cap's alpha begins to fall between 0.9 and 2.1 m along it and is
+/// down to a tenth of the road's between 2.4 and 4.1 m, which is what the maintainer saw in the game: an asphalt or
+/// city road visibly stops before the road it ends on, a dirt or gravel one fades onto it. They are numbers in the
+/// code because Náves decodes no PAA texture and no model UVs while it builds the catalog (`naves_formats::paa` only
+/// completes what `img2paa` writes for terrain images), and six constants do not pay for that reader.
+#[must_use]
+pub fn cap_visible_m(family: Family) -> f64 {
+    match family {
+        Family::Asf1 => 3.39,
+        Family::Asf2 => 2.30,
+        Family::Asf3 => 1.96,
+        Family::City => 1.97,
+        Family::Grav => 3.75,
+        Family::Mud => 3.18,
+    }
+}
+
+/// What an end cap is as far as its place under another road goes: its length from the opaque edge to the fully faded
+/// one, how far along it its road is still visible, and which of the two places it ([`CapAnchor`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CapShape {
+    /// Its length, from its opaque edge to its fully faded one, in metres.
+    pub len: f64,
+    /// How far along it from its opaque edge its road is still visible, in metres ([`cap_visible_m`]).
+    pub visible_m: f64,
+    /// What places it ([`cap_anchor`]).
+    pub by: CapAnchor,
+}
+
+impl CapShape {
+    /// The cap of `family`, `len` metres from its opaque edge to its fully faded one.
+    #[must_use]
+    pub fn of(family: Family, len: f64) -> CapShape {
+        CapShape {
+            len,
+            visible_m: cap_visible_m(family),
+            by: cap_anchor(family),
+        }
+    }
+
+    /// How far along the cap, from its opaque edge, the line that places it lies.
+    #[must_use]
+    pub fn anchor_m(&self) -> f64 {
+        match self.by {
+            CapAnchor::Visible => self.visible_m,
+            CapAnchor::Faded => self.len,
+        }
+    }
+
+    /// The distances from the centre line of a road of half width `top_half` that the line placing the cap may lie
+    /// at, nearest that road first. The farther end is [`END_REACH_M`] inside that road's near edge ([`cap_limit_m`],
+    /// the near edge itself for a cap placed by its faded edge), and the nearer end is where the cap's fully faded end
+    /// just reaches that road's far edge, so that its whole length stays on that road. A cap longer than the road is
+    /// wide cannot have both, and then the far edge wins: the line lies nearer that road's near edge than
+    /// [`END_REACH_M`].
+    #[must_use]
+    pub fn anchor_range(&self, top_half: f64) -> (f64, f64) {
+        if !top_half.is_finite() || top_half <= 0.0 {
+            return (0.0, 0.0);
+        }
+        let near = match self.by {
+            CapAnchor::Visible => cap_limit_m(top_half),
+            CapAnchor::Faded => top_half,
+        };
+        // where the cap's fully faded end just reaches the far edge of that road
+        let far = (self.len - self.anchor_m() - top_half).max(0.0);
+        (far, near.max(far))
+    }
+
+    /// Where the line placing the cap goes, as a distance from the centre line of a road of half width `top_half`:
+    /// the middle of the band inside that road's edge for the visible line, [`CAP_FADE_SHARE`] of the half width for
+    /// the faded edge, kept within [`CapShape::anchor_range`].
+    #[must_use]
+    pub fn anchor_reach(&self, top_half: f64) -> f64 {
+        let (lower, upper) = self.anchor_range(top_half);
+        let wanted = match self.by {
+            CapAnchor::Visible => {
+                let limit = cap_limit_m(top_half);
+                (limit / 2.0).max(CAP_MIN_REACH_M.min(limit))
+            }
+            CapAnchor::Faded => cap_fade_reach(top_half),
+        };
+        wanted.clamp(lower, upper)
+    }
+}
+
+/// How far the line placing a cap of a road of half width `top_half` may go from the centre line of that road at
+/// most: [`END_REACH_M`] inside its near edge, never negative. 0 for a half width that is not a positive number.
+#[must_use]
+pub fn cap_limit_m(top_half: f64) -> f64 {
+    if top_half.is_finite() && top_half > 0.0 {
+        (top_half - END_REACH_M).max(0.0)
+    } else {
+        0.0
+    }
+}
+
+/// Where the point `reach` along a cap lies whose opaque edge is at `join`: `along` is +1 where the cap runs on from
+/// the join in the road's direction of travel (the end of a run), -1 where it lies behind it (its start). `reach` is
+/// the cap's length for its fully faded edge, less for a line inside it.
+#[must_use]
+pub fn cap_along(join: Pose, reach: f64, along: f64) -> Pose {
     Pose {
-        x: join.x + along * cap_len * join.heading.sin(),
-        y: join.y + along * cap_len * join.heading.cos(),
+        x: join.x + along * reach * join.heading.sin(),
+        y: join.y + along * reach * join.heading.cos(),
         heading: join.heading,
     }
 }
 
-/// How far the faded edge of an end cap that lies at `faded` is from the centre line of the road `under`, or `None`
-/// where that cannot be measured.
+/// How far the line `point` of a cap lies short of the near edge of the road `under`, 0 where it reaches it: the
+/// gap a driver meets before the road that ends on it. `None` where that cannot be measured.
+#[must_use]
+pub fn cap_short(point: Pose, under: &EndUnder) -> Option<f64> {
+    fade_reach(point, under).map(|reach| (reach - under.top_half).max(0.0))
+}
+
+/// How far the faded edge of an end cap at `faded` is from the centre line of the road `under`, or `None` where that
+/// cannot be measured.
 #[must_use]
 pub fn fade_reach(faded: Pose, under: &EndUnder) -> Option<f64> {
     let finite = [faded.x, faded.y, under.top_half]
@@ -342,79 +497,72 @@ fn side_of(p: (f64, f64), a: (f64, f64), b: (f64, f64)) -> f64 {
     (b.0 - a.0) * (p.1 - a.1) - (b.1 - a.1) * (p.0 - a.0)
 }
 
-/// Whether the faded edge `faded` of a cap whose opaque edge is at `join` lies past the centre line of the road
-/// `under`, on the far side from where the road that ends comes from: a cap goes on in its road's direction of travel,
-/// so it never crosses that line.
+/// How far `p` lies from the centre line of the road `under` on the side the cap's opaque edge `join` lies on,
+/// negative where it lies on the other side: the distance the cap reaches into that road, which the faded end uses
+/// to tell a cap that stays inside from one that runs out past it.
 #[must_use]
-pub fn past_the_line(join: Pose, faded: Pose, under: &EndUnder) -> bool {
+fn signed_reach(join: Pose, p: Pose, under: &EndUnder) -> Option<f64> {
+    let reach = fade_reach(p, under)?;
     let nearest = under
         .top
         .windows(2)
         .filter_map(|pair| {
             let [a, b] = pair else { return None };
-            let d = segment_distance((faded.x, faded.y), *a, *b);
+            let d = segment_distance((p.x, p.y), *a, *b);
             d.is_finite().then_some((d, *a, *b))
         })
         .min_by(|x, y| x.0.total_cmp(&y.0));
-    let Some((_, a, b)) = nearest else {
-        return false;
-    };
-    side_of((join.x, join.y), a, b) * side_of((faded.x, faded.y), a, b) < 0.0
+    let (_, a, b) = nearest?;
+    let join_side = side_of((join.x, join.y), a, b);
+    let point_side = side_of((p.x, p.y), a, b);
+    Some(if join_side * point_side < 0.0 {
+        -reach
+    } else {
+        reach
+    })
 }
 
-/// Whether a cap that ends a road under the road `under` with its opaque edge at `join` and its faded edge at `faded`
-/// ends as the maps do: the faded edge lies on that road, between its near edge and its centre line, and not past it.
+/// Whether a cap `cap` that ends a road under the road `under` with its opaque edge at `join` lies as the caps of
+/// its surface are placed well enough to be worth putting there: the line that places it (at
+/// [`CapShape::anchor_m`] along it, `along` being +1 for a cap at the end of a run and -1 for one at its start) lies
+/// between that road's centre line and [`CapShape::anchor_range`]'s upper bound, so that it is on that road yet not
+/// past its centre line, and its whole length stays within that road's band.
 #[must_use]
-pub fn cap_fits(join: Pose, faded: Pose, under: &EndUnder) -> bool {
-    if past_the_line(join, faded, under) {
-        return false;
-    }
-    fade_reach(faded, under).is_some_and(|reach| reach > 0.0 && reach <= under.top_half)
+pub fn cap_fits(join: Pose, cap: CapShape, along: f64, under: &EndUnder) -> bool {
+    let anchor = cap_along(join, cap.anchor_m(), along);
+    let (lower, upper) = cap.anchor_range(under.top_half);
+    let lower = lower - CAP_OVER_TOLERATED_M;
+    signed_reach(join, anchor, under).is_some_and(|reach| (lower..=upper + 1e-9).contains(&reach))
 }
 
-/// How far the centre of the opaque edge of a cap that is at `join` lies inside the band of the road `under`, 0 where
-/// it lies outside it. This is what an end that a cap ends is judged by (`roadplace`: `overlay_end_shows`) and what the
-/// search for the cap's place counts against ([`cap_miss`]), and it is measured at the centre only: the maps' caps lie
-/// with a corner of their opaque edge on the road they end under at every oblique angle (the corner of a 7 m wide road
-/// at 45 degrees is 0.5 m inside the band, see the study in §11.6), what they never do is put the opaque edge's centre
-/// on it. The faded edge is meant to lie on that road; the opaque part has to stay off it.
-#[must_use]
-pub fn join_penetration(join: Pose, under: &EndUnder) -> f64 {
-    match fade_reach(join, under) {
-        Some(reach) => (under.top_half - reach).max(0.0),
-        None => 0.0,
-    }
-}
-
-/// How far the cap that ends a road under the road `under` misses what the maps do, its opaque edge at `join` and its
-/// faded edge at `faded`: the faded edge's distance from [`cap_fade_reach`], and 4 times how far
-/// the centre of the opaque edge still lies on the road above ([`join_penetration`]), which the maps keep off it.
+/// How far the cap `cap` that ends a road under the road `under` misses the place it should have, its opaque edge at
+/// `join`: the distance of the line that places it ([`CapShape::anchor_m`] along it, `along` as in [`cap_fits`]) from
+/// where that line is wanted ([`CapShape::anchor_reach`]), and `CAP_BAND_WEIGHT` times how far it lies outside the
+/// band it may lie in ([`CapShape::anchor_range`]).
 ///
-/// Where the two roads meet at a flat angle the 6.25 m cap is not long enough for both, and the opaque edge wins:
-/// below about 15 degrees its faded edge stops short of [`cap_fade_reach`] so that the opaque edge stays at the near
-/// edge. The corners of the opaque edge are not weighed here: at a flat angle the corner of a wide road reaches into
-/// the band whatever the depth, and that is what `overlay_end_shows` reports instead. Infinite for a cap that cannot be
-/// measured and for one whose faded edge went past the centre line of the road above ([`past_the_line`]).
+/// Where the two roads meet at a flat angle a 6.25 m cap may not be able to do both, and the band wins: the cap is
+/// then placed as near where it belongs as the band allows, and an end that still shows at its last visible bit is
+/// what `overlay_end_shows` reports. Infinite for a cap that cannot be measured at all.
 #[must_use]
-pub fn cap_miss(join: Pose, faded: Pose, under: &EndUnder) -> f64 {
-    let Some(reach) = fade_reach(faded, under) else {
+pub fn cap_miss(join: Pose, cap: CapShape, along: f64, under: &EndUnder) -> f64 {
+    let anchor = cap_along(join, cap.anchor_m(), along);
+    let Some(reach) = signed_reach(join, anchor, under) else {
         return f64::INFINITY;
     };
-    if past_the_line(join, faded, under) {
-        return f64::INFINITY;
-    }
-    (reach - cap_fade_reach(under.top_half)).abs()
-        + CAP_OPAQUE_WEIGHT * join_penetration(join, under)
+    let (lower, upper) = cap.anchor_range(under.top_half);
+    let lower = lower - CAP_OVER_TOLERATED_M;
+    let outside = (reach - upper).max(0.0) + (lower - reach).max(0.0);
+    (reach - cap.anchor_reach(under.top_half)).abs() + CAP_BAND_WEIGHT * outside
 }
 
-/// The depth at which the opaque edge of a cap of length `cap_len` is cut so that the cap lies nearest what the maps
-/// do ([`cap_miss`]), and how far it misses there: the depths from [`MIN_UNDER_M`] to `max_join` are swept in steps of
-/// [`FINE_DEPTH_STEP_M`], `pose_at(depth)` being the pose a cut at that depth gives. `None` for a `max_join` that
-/// leaves nothing to search.
+/// The depth at which the opaque edge of a cap `cap` is cut so that the cap lies nearest where its surface's caps
+/// belong ([`cap_miss`]), and how far it misses there: the depths from [`MIN_UNDER_M`] to `max_join` are swept in
+/// steps of [`FINE_DEPTH_STEP_M`], `pose_at(depth)` being the pose a cut at that depth gives. `None` for a
+/// `max_join` that leaves nothing to search.
 #[must_use]
 pub fn best_cap_depth(
     max_join: f64,
-    cap_len: f64,
+    cap: CapShape,
     along: f64,
     under: &EndUnder,
     pose_at: impl Fn(f64) -> Pose,
@@ -427,7 +575,7 @@ pub fn best_cap_depth(
     let mut depth = MIN_UNDER_M;
     loop {
         let join = pose_at(depth);
-        let miss = cap_miss(join, cap_fade(join, cap_len, along), under);
+        let miss = cap_miss(join, cap, along, under);
         if best.is_none_or(|(before, _)| miss < before) {
             best = Some((miss, depth));
         }

@@ -417,14 +417,15 @@ distance is never more than the half widths of the two roads added: an end that 
 does not lie under it and is reported as a `road_gap` instead ("does not reach the road it ends under", below).
 
 A road whose surface has an end cap (`*_6konec`, which every surface in the game has) ends with it, as the official
-maps do: the cap's opaque edge stops before the road that runs on and only its faded edge lies on it, a little under
-half a half width past that road's near edge (the median of the official maps is 2.1 m). This finding then reports
-the centre of the cap's *opaque* edge, as "The opaque end of road ... lies 0.8 m inside the edge of the road it ends
-under": the faded part on the road is intended and is not reported, and neither is a corner of the opaque edge that
-reaches into the band, which every cap at an oblique angle has (the official maps do). What the maps never have is the
-opaque edge itself on the road. It happens where the cap's 6.25 m are too short for the angle at which the two roads
-meet (below about 15 degrees the opaque edge cannot get off the road while the faded edge reaches it) and at a
-crossing where the cap does not fit at all, where the end is cut square as before.
+maps do, and this finding does not report it: the cap is placed by the line at which its road is still visible (the
+line at which its texture has faded to half, or the cap's fully faded edge for a dirt or gravel road, see
+[Getting started](getting-started.md#roads), *Where the game has no junction piece for a pair of road types*), and that
+line lies on the road it ends under. Its opaque part lying on that road is intended — the cap continues the road, it is
+not a square edge — and the faded tail behind that line is nearly nothing. A cap whose visible end does not reach the
+road at all is a `road_gap` instead ("does not reach the road it ends under", below), and a capped end that rises
+through the road it ends under is `overlay_end_above` (below). Where the cap does not fit (a road too short before the
+crossing, or a flat angle at which its 6.25 m cannot reach the road at all), the end is cut square and this finding
+reports that square end as before.
 
 **`overlay_end_above`: "The end of road ... lies 0.58 m above road ... that runs on over it"**
 Where a road ends on a road that runs on and the game has no junction piece for the two (see
@@ -432,10 +433,10 @@ Where a road ends on a road that runs on and the game has no junction piece for 
 the junction's plane, also at the edge of the top road's band, so that its last metres follow the plane and pass
 under the road that runs on. This finding says that the height solve could not do that there: the surface of the
 ending road where it leaves the band lies above the road that runs on, or less than 5 cm under it (the message then
-gives how far under it is and that 5 cm is wanted). An end that an end cap ends is read at the centre of the cap's
-opaque edge instead (with a cap, its faded part lying on the road that runs on is intended and is not judged, and
-neither is the corner of its opaque edge that lies over that road at every oblique angle, level with it as on the
-official maps). Two causes:
+gives how far under it is and that 5 cm is wanted), as "The end cap of road ..." where the road ends with its cap. A
+capped end is read where the cap's road is still visible — the line at which the cap's texture has faded to half, or
+the cap's fully faded edge for a dirt or gravel road — and not at its opaque edge, which lies on the road that runs on
+by design, nor at the faded tail behind that line, whose alpha is nearly nothing. Two causes:
 - The crossing's height is given instead of solved, which is what a level crossing of a bridge makes: the bridge's
   line holds the plane, and no joint is added at a band's edge there.
 - The road has no plain piece at the band's edge to add a joint to (a bridge deck or a junction piece lies there), so
@@ -503,7 +504,11 @@ within a few metres of a junction.
 A road that ends under another road but stops **short of it** is reported as well: "The end of road ... does not
 reach the road it ends under: 17.5 m short", at the end that was placed; the distance is that of the end from the edge
 of the other road. A driver meets the end of the road before the other road. Look at the place; this is not the flat
-angle of `overlay_end_shows`.
+angle of `overlay_end_shows`. A road that ends with its cap is measured at the cap's last visible line, not at its
+faded tail: an asphalt or town cap whose texture fades out early stops visible a metre or more before the road it ends
+under, and that is what this finding says. It happens where the part before the cap had to be fitted beside the line
+(the cap then lands nearer than the search planned), and where the cap's 6.25 m are too short for the angle at which
+the two roads meet.
 
 **`bridge_end_at_junction` (warning)**
 A junction lies on the end of a bridge and the build could not move it off the deck (the bridge is too short, a road

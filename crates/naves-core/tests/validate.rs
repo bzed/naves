@@ -1831,31 +1831,37 @@ fn end_under_cap_at(top: f64, join: (f64, f64, f64), faded: (f64, f64, f64)) -> 
 }
 
 #[test]
-fn an_end_cap_off_the_road_is_not_reported_where_its_faded_edge_lies() {
-    // the cap's opaque edge stops 8 m from the road that runs on, off its band, and its faded edge lies on that road
-    // 5 cm under it: as the maps have it, and nothing to report
-    let found = end_under_cap_at(100.0, (200.0, 208.0, 99.95), (200.0, 201.5, 99.92));
+fn a_cap_that_continues_the_road_under_the_road_it_ends_on_is_no_end_above_it() {
+    // the cap's opaque edge lies inside the band of the road that runs on, continuing the road onto it, and its
+    // visible line lies 2 m from that road's centre line, 5 cm under it: as the maps have it, nothing to report
+    let found = end_under_cap_at(100.0, (200.0, 203.5, 99.95), (200.0, 197.25, 99.95));
     assert!(only(Rule::OverlayEndAbove, &found).is_empty(), "{found:?}");
 }
 
 #[test]
-fn a_faded_edge_on_the_road_that_runs_on_is_not_an_end_above_it() {
-    // only the faded edge of the cap lies over the road that runs on, and 0.3 m above it: the faded part is meant to
-    // lie there, so it is not the finding (the cap's opaque edge is off the band)
-    let found = end_under_cap_at(100.0, (200.0, 208.0, 99.95), (200.0, 201.5, 100.3));
+fn only_the_line_that_places_a_cap_is_judged_for_its_height() {
+    // the cap's opaque edge lies 0.6 m above the road that runs on, which is not what is judged; its visible line
+    // lies 0.22 m under that road, as the height solve aims at, so nothing is reported
+    let found = end_under_cap_at(100.0, (200.0, 203.5, 100.6), (200.0, 197.25, 98.0));
     assert!(only(Rule::OverlayEndAbove, &found).is_empty(), "{found:?}");
 }
 
 #[test]
-fn an_opaque_edge_of_a_cap_that_stays_on_the_road_is_reported() {
-    // a cap too short for the angle: its opaque edge still lies 3 m from the centre line of the road that runs on,
-    // inside its 3.5 m half width, and 0.58 m above it there
-    let found = end_under_cap_at(100.0, (200.0, 203.0, 100.58), (200.0, 201.5, 100.55));
+fn the_visible_line_of_a_cap_that_rises_through_the_road_is_reported() {
+    // the cap's visible line (1.96 m along it, an Asf3 cap) lies 2 m from the centre line of the road that runs on,
+    // inside its 3.5 m half width, and its surface rises from the opaque edge to the faded one: read where the road
+    // is still visible, it lies 0.56 m above the road that runs on
+    let found = end_under_cap_at(100.0, (200.0, 203.0, 100.58), (200.0, 196.75, 100.52));
     let ours: Vec<&Violation> = only(Rule::OverlayEndAbove, &found);
     assert_eq!(ours.len(), 1, "{found:?}");
     assert_eq!(
         ours[0].message,
-        "The opaque end of road s lies 0.58 m above road t that runs on over it"
+        "The end cap of road s lies 0.56 m above road t that runs on over it"
+    );
+    assert!(
+        (ours[0].at.0 - 200.0).abs() < 1e-9 && (ours[0].at.1 - 201.04).abs() < 1e-2,
+        "{:?}",
+        ours[0].at
     );
 }
 
@@ -1938,7 +1944,6 @@ fn an_end_that_shows_is_reported() {
         at: (500.0, 400.0),
         shows_m: 0.84,
         angle_deg: 20.4,
-        capped: false,
     });
     let found = run(&net, &Profiles::default(), &conformed(), &[], &[], &[], &[]);
     let ours: Vec<&Violation> = only(Rule::OverlayEndShows, &found);
@@ -1947,25 +1952,6 @@ fn an_end_that_shows_is_reported() {
     assert_eq!(
         ours[0].message,
         "The end of road 2:2-4 shows 0.8 m beyond the edge of the road it ends under: they meet at 20 degrees"
-    );
-}
-
-#[test]
-fn an_end_cap_that_reaches_into_the_road_is_reported_as_its_opaque_end() {
-    let mut net = PlacedNetwork::default();
-    net.ends_showing.push(EndShowing {
-        stretch: "2:2-4".to_string(),
-        at: (500.0, 400.0),
-        shows_m: 1.2,
-        angle_deg: 20.4,
-        capped: true,
-    });
-    let found = run(&net, &Profiles::default(), &conformed(), &[], &[], &[], &[]);
-    let ours: Vec<&Violation> = only(Rule::OverlayEndShows, &found);
-    assert_eq!(ours.len(), 1, "{found:?}");
-    assert_eq!(
-        ours[0].message,
-        "The opaque end of road 2:2-4 lies 1.2 m inside the edge of the road it ends under: they meet at 20 degrees"
     );
 }
 
