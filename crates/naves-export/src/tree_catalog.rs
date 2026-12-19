@@ -20,7 +20,8 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::catalog_read::{
-    CatalogReadError, Need, archive_stamp, cached, find_ci, read_archive, write_cache,
+    CatalogReadError, Need, archive_stamp, cached, find_ci, read_archive, unpack_archive,
+    write_cache,
 };
 use crate::tools::Tools;
 
@@ -94,6 +95,99 @@ pub fn plant_archive(server: &Path, pbo: &str) -> Option<PathBuf> {
                 .is_some_and(|name| name.eq_ignore_ascii_case(pbo))
         })
         .and_then(|a| find_ci(server, a.path))
+}
+
+/// A plant archive as the world sees it: where its models are, which file holds them and which addon the world
+/// has to require for them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PlantArchive {
+    /// The prefix of its models in lower case with a trailing backslash (the Nasdara archive
+    /// `plants_nasdara.pbo` has the prefix `dz\plants_takistan`).
+    pub prefix: &'static str,
+    /// The archive's file name.
+    pub pbo: &'static str,
+    /// The `CfgPatches` class of the archive, for the world's `requiredAddons`.
+    pub addon: &'static str,
+}
+
+/// The four plant archives.
+pub const PLANT_ARCHIVES: [PlantArchive; 4] = [
+    PlantArchive {
+        prefix: "dz\\plants\\",
+        pbo: "plants.pbo",
+        addon: "DZ_Plants",
+    },
+    PlantArchive {
+        prefix: "dz\\plants_bliss\\",
+        pbo: "plants_bliss.pbo",
+        addon: "DZ_Plants_Bliss",
+    },
+    PlantArchive {
+        prefix: "dz\\plants_sakhal\\",
+        pbo: "plants_sakhal.pbo",
+        addon: "DZ_Plants_Sakhal",
+    },
+    PlantArchive {
+        prefix: "dz\\plants_takistan\\",
+        pbo: "plants_nasdara.pbo",
+        addon: "DZ_Plants_Nasdara",
+    },
+];
+
+/// The plant archives that hold some of `models`, in the order of [`PLANT_ARCHIVES`], each once. A model is named
+/// as the game does (`dz\plants\tree\t_x.p3d`, any case, `/` or `\`).
+#[must_use]
+pub fn plant_archives_of<'a>(
+    models: impl IntoIterator<Item = &'a str>,
+) -> Vec<&'static PlantArchive> {
+    let used: Vec<String> = models
+        .into_iter()
+        .map(|m| m.to_ascii_lowercase().replace('/', "\\"))
+        .collect();
+    PLANT_ARCHIVES
+        .iter()
+        .filter(|a| used.iter().any(|m| m.starts_with(a.prefix)))
+        .collect()
+}
+
+/// Unpacks, below `dest` (binarize's `P:` drive), every plant archive that holds one of the `models` the world
+/// uses, into the folder of its prefix (`dest/dz/plants`), where binarize looks for the models. The world file
+/// stores the position of a tree as binarize read it from its model, so the models have to be there.
+///
+/// # Errors
+/// [`CatalogReadError::MissingArchive`] naming the first model of an archive that is not in the `server`
+/// install and the archive's expected place, [`CatalogReadError::Dayzmake`] if an archive cannot be unpacked.
+pub fn unpack_plants(server: &Path, models: &[&str], dest: &Path) -> Result<(), CatalogReadError> {
+    for archive in plant_archives_of(models.iter().copied()) {
+        let Some(pbo) = plant_archive(server, archive.pbo) else {
+            let model = models
+                .iter()
+                .copied()
+                .find(|m| {
+                    m.to_ascii_lowercase()
+                        .replace('/', "\\")
+                        .starts_with(archive.prefix)
+                })
+                .unwrap_or(archive.prefix);
+            return Err(CatalogReadError::MissingArchive {
+                model: model.to_owned(),
+                pbo: ARCHIVES
+                    .iter()
+                    .find(|a| a.path.last() == Some(&archive.pbo))
+                    .map_or_else(
+                        || server.join(archive.pbo),
+                        |a| a.path.iter().fold(server.to_path_buf(), |p, c| p.join(c)),
+                    ),
+            });
+        };
+        let to = archive
+            .prefix
+            .split('\\')
+            .filter(|c| !c.is_empty())
+            .fold(dest.to_path_buf(), |p, c| p.join(c));
+        unpack_archive(&pbo, &to)?;
+    }
+    Ok(())
 }
 
 /// The plant models of the installed game and what went wrong reading them.

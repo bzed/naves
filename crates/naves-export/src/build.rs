@@ -53,6 +53,8 @@ use crate::mission::{MissionError, write_mission};
 use crate::osm_report::{OsmSummary, source_notices};
 use crate::scripts::{MISSION_SCRIPT_DIR, MISSION_SCRIPT_FILE, mission_script};
 use crate::tools::{ToolError, Tools};
+use crate::tree_catalog::{plant_archives_of, unpack_plants};
+use crate::vegetation_stage::plant_transform;
 use crate::weather_fetch::SOURCE as WEATHER_SOURCE;
 use naves_core::edits::{EditIssue, TerrainIssue};
 use naves_core::osmkind::PlaceName;
@@ -107,6 +109,9 @@ pub enum BuildError {
     /// The road pieces of the game cannot be read.
     #[error(transparent)]
     Catalog(#[from] CatalogReadError),
+    /// The project's vegetation tag file is not valid.
+    #[error(transparent)]
+    Vegetation(#[from] naves_core::vegetation::tags::TagsError),
     /// The roads cannot be placed.
     #[error(transparent)]
     Place(#[from] PlaceError),
@@ -411,16 +416,21 @@ fn has_extension(name: &str, extension: &str) -> bool {
 }
 
 /// Writes the 8WVR, the config, the tile materials and the converted images below `P:`.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "what the world is made of; the road flag and the plant addons are not part of the objects"
+)]
 fn stage_world(
     layout: &Layout,
     project: &Project,
     heightmap: &Heightmap,
     layers: &LayerSet,
     objects: Vec<WorldObject>,
+    has_roads: bool,
+    plant_addons: &[&str],
     names: &[PlaceName],
 ) -> Result<(), BuildError> {
     let world_dir = &layout.world_dir;
-    let has_roads = !objects.is_empty();
     let editable = EditableWorld {
         land_range_x: project.grid.land_size,
         land_range_y: project.grid.land_size,
@@ -442,7 +452,12 @@ fn stage_world(
             heightmap,
             has_roads,
             names,
-            &layers.addons.iter().copied().collect::<Vec<_>>(),
+            &layers
+                .addons
+                .iter()
+                .copied()
+                .chain(plant_addons.iter().copied())
+                .collect::<Vec<_>>(),
         )
         .as_bytes(),
     )?;
@@ -753,15 +768,39 @@ fn navmesh_warning(layout: &Layout, generated: &Generated) -> Option<String> {
     })
 }
 
-/// The objects of the world file, numbered from 1 in the order of their ids.
+/// The plant models of the world and the addons it has to require for them.
+fn plants_of(generated: &Generated) -> (BTreeSet<String>, Vec<&'static str>) {
+    let plants: BTreeSet<String> = generated
+        .vegetation
+        .iter()
+        .map(|o| o.model.clone())
+        .collect();
+    let addons = plant_archives_of(plants.iter().map(String::as_str))
+        .iter()
+        .map(|a| a.addon)
+        .collect();
+    (plants, addons)
+}
+
+/// The objects of the world file, numbered from 1: the build's objects in the order of their ids, then the plants
+/// of the vegetation stage in theirs.
 fn world_objects(generated: &Generated) -> Vec<WorldObject> {
-    generated
+    let roads = generated
         .objects
         .iter()
         .zip(&generated.heights)
+        .map(|(object, height)| (object, piece_transform(object, *height)));
+    let plants = generated
+        .vegetation
+        .iter()
+        .zip(&generated.vegetation_heights)
+        .zip(&generated.vegetation_tilts)
+        .map(|((object, height), tilt)| (object, plant_transform(object, *height, *tilt)));
+    roads
+        .chain(plants)
         .enumerate()
-        .map(|(index, (object, height))| WorldObject {
-            transform: piece_transform(object, *height),
+        .map(|(index, (object, transform))| WorldObject {
+            transform,
             id: i32::try_from(index + 1).unwrap_or(i32::MAX),
             model: object.model.clone(),
         })
@@ -1293,7 +1332,7 @@ fn write_report(
             lots_json(generated.lots.as_ref(), &generated.clean),
         );
     }
-    let report = serde_json::json!({
+    let mut report = serde_json::json!({
         "height_solve": project.roads.height_solve.as_str(),
         "ground": ground_json(
             project.climate,
@@ -1309,6 +1348,17 @@ fn write_report(
         "osm": generated.osm.as_ref().map(OsmSummary::json),
         "violations": violations,
     });
+    // only a build with the vegetation stage has the section: without it the report is the one of a build without it
+    if let (Some(vegetation), Some(object)) = (&generated.vegetation_report, report.as_object_mut())
+    {
+        object.insert(
+            "vegetation".to_string(),
+            serde_json::to_value(vegetation).map_err(|e| BuildError::Io {
+                path: layout.project_dir.join("build/report.json"),
+                source: std::io::Error::other(e),
+            })?,
+        );
+    }
     let text = serde_json::to_string_pretty(&sorted_keys(report)).map_err(|e| BuildError::Io {
         path: layout.project_dir.join("build/report.json"),
         source: std::io::Error::other(e),
@@ -1390,23 +1440,30 @@ fn binarize(
     tools: &Tools,
     has_roads: bool,
     models: &BTreeSet<String>,
+    plants: &BTreeSet<String>,
     binarized: &Path,
 ) -> Result<PathBuf, BuildError> {
-    // binarize opens the road models on its P: drive; they are the game's, so they are removed again
+    // binarize opens the road and plant models on its P: drive; they are the game's, so they are removed again
     let game_models = layout.staging.join("P").join("dz");
-    if has_roads {
-        let unpacked = unpack_roads(
-            &tools.dayz_server.join("addons/structures_roads.pbo"),
-            &layout.staging.join("P"),
-        )
-        // the archives besides the road one that hold models the world uses (the Sakhal bridges)
-        .and_then(|()| {
-            unpack_used(
-                &tools.dayz_server,
-                models.iter().map(String::as_str),
-                &layout.staging.join("P"),
-            )
-        });
+    if has_roads || !plants.is_empty() {
+        let drive = layout.staging.join("P");
+        let unpacked = (|| {
+            if has_roads {
+                unpack_roads(
+                    &tools.dayz_server.join("addons/structures_roads.pbo"),
+                    &drive,
+                )?;
+                // the archives besides the road one that hold models the world uses (the Sakhal bridges)
+                unpack_used(
+                    &tools.dayz_server,
+                    models.iter().map(String::as_str),
+                    &drive,
+                )?;
+            }
+            // the plant archives of the trees: the world stores the position binarize reads from the model
+            let plants: Vec<&str> = plants.iter().map(String::as_str).collect();
+            unpack_plants(&tools.dayz_server, &plants, &drive)
+        })();
         if let Err(e) = unpacked {
             // a failed unpack may have written part of the game's files; the unpack error is the one to
             // report, and the next build removes the whole staging folder
@@ -1541,14 +1598,25 @@ pub fn build_with(
 
     progress("Writing the world and converting the images");
     let objects = world_objects(&generated);
-    let has_roads = !objects.is_empty();
-    let models: BTreeSet<String> = objects.iter().map(|o| o.model.clone()).collect();
+    // the plants are no road objects: only the build's own objects make a world with roads
+    let has_roads = !generated.objects.is_empty();
+    let models: BTreeSet<String> = generated.objects.iter().map(|o| o.model.clone()).collect();
+    let (plants, plant_addons) = plants_of(&generated);
     let names = &generated.place_names;
-    stage_world(&layout, &project, heightmap, &layers, objects, names)?;
+    stage_world(
+        &layout,
+        &project,
+        heightmap,
+        &layers,
+        objects,
+        has_roads,
+        &plant_addons,
+        names,
+    )?;
 
     progress("Binarizing the world (this takes a while)");
     let binarized = layout.staging.join("binarize");
-    let oprw = binarize(&layout, tools, has_roads, &models, &binarized)?;
+    let oprw = binarize(&layout, tools, has_roads, &models, &plants, &binarized)?;
 
     progress("Assembling the server mission");
     let half = narrow(project.map_size_m() / 2.0);

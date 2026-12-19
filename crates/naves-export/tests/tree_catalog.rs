@@ -15,7 +15,9 @@ use dayzmake_core::pbo::{PBO, PackOptions};
 use dayzmake_core::warning::Warnings;
 use naves_export::catalog_read::CatalogReadError;
 use naves_export::testing::FakeEnv;
-use naves_export::tree_catalog::{TreeCatalog, TreeModel, plant_archive, tree_catalog};
+use naves_export::tree_catalog::{
+    TreeCatalog, TreeModel, plant_archive, plant_archives_of, tree_catalog, unpack_plants,
+};
 use naves_formats::odol::synthetic::model_bytes;
 
 /// A synthetic model whose bounding box is `min` to `max` (the header holds it after the LOD table).
@@ -274,4 +276,60 @@ fn the_real_install_has_plants_in_every_archive_present() {
             );
         }
     }
+}
+
+#[test]
+fn the_archives_of_the_models_are_named_by_prefix() {
+    let used = plant_archives_of([
+        "DZ/Plants_Takistan/Tree/t_OleaEuropaea.p3d",
+        "dz\\plants\\tree\\t_piceaabies_3f.p3d",
+        "dz\\structures\\roads\\parts\\city_25.p3d",
+    ]);
+    let names: Vec<(&str, &str)> = used.iter().map(|a| (a.pbo, a.addon)).collect();
+    // the Nasdara archive has the prefix of Takistan; the answer is in the order of the archives
+    assert_eq!(
+        names,
+        [
+            ("plants.pbo", "DZ_Plants"),
+            ("plants_nasdara.pbo", "DZ_Plants_Nasdara")
+        ]
+    );
+    assert_eq!(plant_archives_of(["dz\\plants_extra\\t.p3d"]).len(), 0);
+}
+
+#[test]
+fn the_archives_of_the_used_models_are_unpacked_below_their_prefix() {
+    let f = fixture();
+    let drive = tempfile::tempdir().unwrap();
+    unpack_plants(
+        &f.env.server,
+        &[
+            "dz\\plants\\tree\\t_piceaabies_3f.p3d",
+            "dz\\plants_takistan\\tree\\t_oleaeuropaea.p3d",
+        ],
+        drive.path(),
+    )
+    .unwrap();
+    assert!(drive.path().join("dz/plants/tree").is_dir());
+    assert!(drive.path().join("dz/plants_takistan/Tree").is_dir());
+    // an archive no model names is left alone
+    assert!(!drive.path().join("dz/plants_bliss").exists());
+    assert!(!drive.path().join("dz/plants_sakhal").exists());
+}
+
+#[test]
+fn a_missing_plant_archive_is_named() {
+    let f = fixture();
+    std::fs::remove_file(f.env.server.join("addons/plants_bliss.pbo")).unwrap();
+    let drive = tempfile::tempdir().unwrap();
+    let error = unpack_plants(
+        &f.env.server,
+        &["dz\\plants_bliss\\tree\\t_x.p3d"],
+        drive.path(),
+    )
+    .unwrap_err();
+    assert!(matches!(error, CatalogReadError::MissingArchive { .. }));
+    let text = error.to_string();
+    assert!(text.contains("plants_bliss.pbo"), "{text}");
+    assert!(text.contains("t_x.p3d"), "{text}");
 }

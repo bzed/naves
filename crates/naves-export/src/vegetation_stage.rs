@@ -1,0 +1,399 @@
+// SPDX-FileCopyrightText: 2026 Bernd Zeimetz <bernd@bzed.de>
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+//! The vegetation stage of the build (design 9): the ground that trees stand on, then the trees themselves.
+//!
+//! [`ground_for_vegetation`] runs right after the ground is decided and before the lots are painted, so that lots,
+//! paths, the user's ground edits and the road beds still win over what it paints. [`vegetation`] runs after the road
+//! beds: it reads the map as built ([`Surroundings`]) and places the trees. The trees are not objects of the build
+//! ([`crate::generate::Generated::objects`]); they have lists of their own and are written to the world after every
+//! other object.
+
+use std::collections::BTreeMap;
+use std::path::Path;
+
+use naves_core::fill::{FillPreset, Form, hash_of};
+use naves_core::heightmap::{Heightmap, MapGeo};
+use naves_core::lot::LotArea;
+use naves_core::objects::{GeneratedObject, PlacedObject};
+use naves_core::project::Project;
+use naves_core::surface::{SurfaceGrid, SurfaceSources};
+use naves_core::surround::{Earthwork, ExclusionMask, Followers, Surroundings, earthwork_ground};
+use naves_core::validate::Violation;
+use naves_core::vegetation::VegetationReport;
+use naves_core::vegetation::bands::{Band, band_at, project_bands};
+use naves_core::vegetation::fills::{
+    Fills, VegetationInput, place_fills, project_presets, vegetation_fills,
+};
+use naves_core::vegetation::forest::{Forest, close_line_gaps, forest, paint_forest_floor};
+use naves_core::vegetation::tags::{project_tags, usable};
+use naves_formats::osm::OsmData;
+
+use crate::build::BuildError;
+use crate::tools::Tools;
+use crate::tree_catalog::tree_catalog;
+
+/// How deep a tree stands in the ground per unit of slope (rise per metre), in metres, so that the downhill side of
+/// the trunk is not in the air.
+pub const SINK_PER_SLOPE_M: f64 = 0.3;
+
+/// What [`ground_for_vegetation`] found out and [`vegetation`] needs.
+#[derive(Debug, Clone)]
+pub struct VegetationGround {
+    /// The forest outline, with the gaps of the lines closed.
+    pub forest: Forest,
+    /// How far the build moved the terrain.
+    pub earth: Earthwork,
+    /// The altitude bands of the project.
+    pub bands: Vec<Band>,
+    /// The ground cells the earthwork turned to rock or grass.
+    pub earthwork_cells: usize,
+    /// The forest cells that closed over a line the build moved or left out.
+    pub line_gap_cells: usize,
+}
+
+/// What [`ground_for_vegetation`] reads.
+pub struct GroundInput<'a> {
+    /// The project.
+    pub project: &'a Project,
+    /// The land cover and the OpenStreetMap areas the ground was decided from.
+    pub sources: &'a SurfaceSources<'a>,
+    /// The terrain the roads were fitted on (the DEM with the user's ground edits).
+    pub base: &'a Heightmap,
+    /// The finished terrain.
+    pub heightmap: &'a Heightmap,
+    /// The map as built.
+    pub surroundings: &'a Surroundings,
+    /// The lots that lie on the ground (those with a decision).
+    pub lots: &'a [LotArea],
+}
+
+/// The ground under the vegetation (design 5.4 and 9): rock or grass where the build moved the ground by half a
+/// metre or more, the forest outline from land cover and OpenStreetMap, the forest closed over the lines the build
+/// moved or dropped, and the forest floor painted. Edited cells are never touched.
+///
+/// # Errors
+/// [`BuildError::Surface`] if a position cannot be converted.
+pub fn ground_for_vegetation(
+    input: &GroundInput<'_>,
+    surfaces: &mut SurfaceGrid,
+) -> Result<VegetationGround, BuildError> {
+    let earth = Earthwork::new(input.base, input.heightmap);
+    let earthwork_cells = earthwork_ground(surfaces, &earth, input.heightmap);
+    let mut outline = forest(
+        input.project,
+        input.heightmap,
+        input.sources,
+        surfaces,
+        input.lots,
+    )?;
+    let line_gap_cells = close_line_gaps(
+        &mut outline,
+        input.surroundings,
+        input.project.scale.horizontal,
+    );
+    let bands = project_bands(input.project);
+    paint_forest_floor(
+        surfaces,
+        &outline,
+        &bands,
+        input.heightmap,
+        &input.project.scale,
+    );
+    Ok(VegetationGround {
+        forest: outline,
+        earth,
+        bands,
+        earthwork_cells,
+        line_gap_cells,
+    })
+}
+
+/// A tilt of a bush away from the vertical: the angle and the compass direction it leans to, both in radians.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Tilt {
+    /// The angle from the vertical.
+    pub angle: f64,
+    /// The direction it leans to, clockwise from north.
+    pub azimuth: f64,
+}
+
+/// The trees of a map and what was found out placing them.
+#[derive(Debug, Clone, PartialEq)]
+pub struct VegetationBuilt {
+    /// The trees, bushes and hedge plants.
+    pub objects: Vec<PlacedObject>,
+    /// The height at which each stands, in the order of `objects`.
+    pub heights: Vec<f32>,
+    /// The lean of each, in the order of `objects` (no lean for a tree).
+    pub tilts: Vec<Tilt>,
+    /// The numbers of the report.
+    pub report: VegetationReport,
+    /// Models the install lacks or the tag file does not know, and the like.
+    pub violations: Vec<Violation>,
+    /// Plant archives that could not be read, and models that could not be read from them.
+    pub warnings: Vec<String>,
+}
+
+/// What [`vegetation`] reads.
+pub struct VegetationParams<'a> {
+    /// The project.
+    pub project: &'a Project,
+    /// The project folder, where the project's own `vegetation-tags.toml` lies.
+    pub project_dir: &'a Path,
+    /// The game's files: the plant models are read from the server install, cached in `tools.cache_dir`.
+    pub tools: &'a Tools,
+    /// The OpenStreetMap data of the map, if there is any.
+    pub osm: Option<&'a OsmData>,
+    /// The map frame.
+    pub frame: &'a MapGeo,
+    /// What [`ground_for_vegetation`] made.
+    pub ground: &'a VegetationGround,
+    /// The ground as finished, road beds included.
+    pub surfaces: &'a SurfaceGrid,
+    /// The map as built.
+    pub surroundings: &'a Surroundings,
+    /// The finished terrain.
+    pub heightmap: &'a Heightmap,
+}
+
+/// The crown radius of a model in map metres: half the larger horizontal extent of its bounding box (the y axis
+/// of a model points up).
+fn crown_radius(min: [f32; 3], max: [f32; 3]) -> f64 {
+    let extent = |axis: usize| {
+        let lo = min.get(axis).copied().unwrap_or(0.0);
+        let hi = max.get(axis).copied().unwrap_or(0.0);
+        f64::from(hi - lo)
+    };
+    extent(0).max(extent(2)) / 2.0
+}
+
+/// The fill id and the tile of an id of an object that a fill made: `<fill id>:<tile x>:<tile y>`.
+fn split_fill_id(feature: &str) -> Option<(&str, (i32, i32))> {
+    let mut parts = feature.rsplitn(3, ':');
+    let ty = parts.next()?.parse().ok()?;
+    let tx = parts.next()?.parse().ok()?;
+    Some((parts.next()?, (tx, ty)))
+}
+
+/// `hash` as a number in `0..1`.
+fn unit(hash: u64) -> f64 {
+    f64::from(u32::try_from(hash >> 32).unwrap_or(0)) / f64::from(u32::MAX)
+}
+
+/// The lean of a bush: an angle up to the preset's `tilt_deg` and a direction, both from the object's id and the
+/// project's seed, so that they stay when other objects change.
+fn bush_tilt(seed: u64, object: &GeneratedObject, preset: &FillPreset) -> Tilt {
+    if preset.form != Form::Bush || !(preset.tilt_deg.is_finite() && preset.tilt_deg > 0.0) {
+        return Tilt::default();
+    }
+    let Some((fill, tile)) = split_fill_id(&object.id.feature) else {
+        return Tilt::default();
+    };
+    let hash = |what: &'static str| hash_of(seed, &[what, fill], tile, object.id.slot);
+    Tilt {
+        angle: (unit(hash("tilt")) * preset.tilt_deg).to_radians(),
+        azimuth: unit(hash("lean")) * std::f64::consts::TAU,
+    }
+}
+
+/// The transform of a plant of the world file: scale and yaw like [`naves_core::objects::piece_transform`], and the
+/// plant's up axis leaning by `tilt` (after the yaw, so that it leans towards the compass direction of the tilt), at
+/// `height`.
+#[must_use]
+pub fn plant_transform(object: &PlacedObject, height: f32, tilt: Tilt) -> [f32; 12] {
+    if tilt.angle == 0.0 {
+        return naves_core::objects::piece_transform(object, height);
+    }
+    // the world's axes are east, up, north. Rodrigues' rotation by `angle` about the horizontal axis
+    // (lean_z, 0, -lean_x), which turns the up axis towards (lean_x, 0, lean_z)
+    let (lean_x, lean_z) = tilt.azimuth.sin_cos();
+    let (ax, az) = (lean_z, -lean_x);
+    let (s, c) = tilt.angle.sin_cos();
+    let k = 1.0 - c;
+    let lean = [
+        [c + ax * ax * k, -az * s, ax * az * k],
+        [az * s, c, -ax * s],
+        [ax * az * k, ax * s, c + az * az * k],
+    ];
+    let (sin_y, cos_y) = object.yaw.sin_cos();
+    // the images of the model's x, y and z axes under the yaw
+    let yaw = [[cos_y, 0.0, -sin_y], [0.0, 1.0, 0.0], [sin_y, 0.0, cos_y]];
+    let mut out = [0.0_f32; 12];
+    for (column, axis) in yaw.iter().enumerate() {
+        for (row, line) in lean.iter().enumerate() {
+            let value: f64 = line.iter().zip(axis).map(|(l, a)| l * a).sum();
+            if let Some(slot) = out.get_mut(column * 3 + row) {
+                *slot = narrow(value * object.scale);
+            }
+        }
+    }
+    if let Some(p) = out.get_mut(9..12) {
+        p.copy_from_slice(&[narrow(object.x), height, narrow(object.y)]);
+    }
+    out
+}
+
+fn narrow(v: f64) -> f32 {
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "world file transforms are 32 bit floats"
+    )]
+    let narrowed = v as f32;
+    narrowed
+}
+
+/// The number of `count` out of `total` as a share, 0 for no total.
+fn share(count: usize, total: usize) -> f64 {
+    if total == 0 {
+        return 0.0;
+    }
+    #[expect(clippy::cast_precision_loss, reason = "counts of plants and cells")]
+    let share = count as f64 / total as f64;
+    share
+}
+
+/// The trees, bushes and hedges of the map as built (design 9): the fills of the forest, the OpenStreetMap features
+/// and the tree groups, kept off everything the build placed ([`ExclusionMask`]) and put beside the roads, rails and
+/// waterways as built ([`Followers`]). A tree stands at the terrain height of its trunk, sunk by
+/// [`SINK_PER_SLOPE_M`] times the slope; the origin of a plant model is its foot. A bush leans by a few degrees,
+/// from its id.
+///
+/// The plant models are read from the game's server install; the tag file ([`project_tags`]) says what each is.
+///
+/// # Errors
+/// [`BuildError::Catalog`] if `plants.pbo` is missing or an archive cannot be read, [`BuildError::Vegetation`] if
+/// the tag file of the project is not valid.
+pub fn vegetation(p: &VegetationParams<'_>) -> Result<VegetationBuilt, BuildError> {
+    let catalog = tree_catalog(p.tools, &p.tools.cache_dir)?;
+    let sizes: Vec<(String, f64)> = catalog
+        .models
+        .iter()
+        .map(|m| (m.path.clone(), crown_radius(m.bbox_min, m.bbox_max)))
+        .collect();
+    let (tags, violations) = usable(&project_tags(p.project_dir)?, &sizes);
+    let mask = ExclusionMask::new(p.surroundings, p.frame.map_size_m());
+    let followers = Followers::new(p.surroundings);
+    let input = VegetationInput {
+        project: p.project,
+        osm: p.osm,
+        frame: p.frame,
+        forest: &p.ground.forest,
+        surfaces: p.surfaces,
+        surroundings: p.surroundings,
+        mask: &mask,
+        followers: &followers,
+        earth: &p.ground.earth,
+        heightmap: p.heightmap,
+        bands: &p.ground.bands,
+        tags: &tags,
+    };
+    let fills = vegetation_fills(&input);
+    let placed = place_fills(&input, &fills, None);
+
+    let mut presets = project_presets(p.project);
+    presets.extend(fills.extra_presets.clone());
+    let preset_of = preset_by_fill(&fills);
+    let seed = p.project.vegetation.seed;
+    let height_scale = p.project.scale.height;
+    let mut built = VegetationBuilt {
+        objects: Vec::with_capacity(placed.len()),
+        heights: Vec::with_capacity(placed.len()),
+        tilts: Vec::with_capacity(placed.len()),
+        report: VegetationReport::default(),
+        violations,
+        warnings: catalog.warnings.clone(),
+    };
+    let mut typed_by_osm = 0;
+    for object in placed {
+        let at = (object.x, object.y);
+        let fill = split_fill_id(&object.id.feature).map(|(fill, _)| fill);
+        let preset_key = fill.and_then(|f| preset_of.get(f)).map(String::as_str);
+        let tilt = preset_key
+            .and_then(|key| presets.get(key))
+            .map_or_else(Tilt::default, |preset| bush_tilt(seed, &object, preset));
+        let ground = p.heightmap.sample(at.0, at.1);
+        let slope = f64::from(ground.dz_dx.hypot(ground.dz_dy));
+        let height = narrow(p.heightmap.sample_game(at.0, at.1) - slope * SINK_PER_SLOPE_M);
+        let band = band_at(
+            &p.ground.bands,
+            f64::from(ground.height) / height_scale.max(f64::EPSILON),
+        );
+        let band_name = band.map_or_else(
+            || "above".to_owned(),
+            |b| format!("below_{:.0}m", b.below_m),
+        );
+        *built.report.by_band.entry(band_name).or_insert(0) += 1;
+        *built
+            .report
+            .by_fill
+            .entry(preset_key.or(fill).unwrap_or("unknown").to_owned())
+            .or_insert(0) += 1;
+        if p.ground.forest.osm_leaf(at).is_some() {
+            typed_by_osm += 1;
+        }
+        built.heights.push(height);
+        built.tilts.push(tilt);
+        built.objects.push(PlacedObject {
+            id: Some(object.id),
+            model: object.model,
+            x: object.x,
+            y: object.y,
+            yaw: object.yaw,
+            scale: object.scale,
+        });
+    }
+    let trees = built.objects.len();
+    let map_m = p.frame.map_size_m();
+    built.report.trees = trees;
+    built.report.per_km2 = if map_m > 0.0 {
+        #[expect(clippy::cast_precision_loss, reason = "a count of plants")]
+        let count = trees as f64;
+        count / (map_m * map_m / 1.0e6)
+    } else {
+        0.0
+    };
+    built.report.typed_by_osm = share(typed_by_osm, trees);
+    built.report.typed_by_band = if trees == 0 {
+        0.0
+    } else {
+        1.0 - built.report.typed_by_osm
+    };
+    built.report.forest_share = forest_share(&p.ground.forest, p.surfaces);
+    built.report.followers_moved = fills.followers_moved;
+    built.report.followers_dropped = fills.followers_dropped;
+    built.report.line_gap_cells = p.ground.line_gap_cells;
+    built.report.earthwork_cells = p.ground.earthwork_cells;
+    Ok(built)
+}
+
+/// The preset key of every fill id of `fills`.
+fn preset_by_fill(fills: &Fills) -> BTreeMap<&str, String> {
+    let mut out = BTreeMap::new();
+    for (id, preset) in fills
+        .areas
+        .iter()
+        .map(|a| (a.id.as_str(), &a.preset))
+        .chain(fills.lines.iter().map(|l| (l.id.as_str(), &l.preset)))
+        .chain(fills.points.iter().map(|q| (q.id.as_str(), &q.preset)))
+    {
+        out.entry(id).or_insert_with(|| preset.clone());
+    }
+    out
+}
+
+/// The share of the cells of the ground grid that are forest.
+fn forest_share(forest: &Forest, surfaces: &SurfaceGrid) -> f64 {
+    let (size, cell) = (surfaces.size, surfaces.cell_m);
+    let mut inside = 0;
+    for row in 0..size {
+        for col in 0..size {
+            let centre = ((f64::from(col) + 0.5) * cell, (f64::from(row) + 0.5) * cell);
+            if forest.is_forest(centre) {
+                inside += 1;
+            }
+        }
+    }
+    let total = usize::try_from(u64::from(size) * u64::from(size)).unwrap_or(usize::MAX);
+    share(inside, total)
+}

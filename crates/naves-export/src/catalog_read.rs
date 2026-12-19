@@ -370,7 +370,7 @@ fn core<'a>(
 }
 
 /// Unpacks `pbo` into `out` (which is made) with dayzmake-core; its warnings go to the log.
-fn unpack_archive(pbo: &Path, out: &Path) -> Result<(), CatalogReadError> {
+pub(crate) fn unpack_archive(pbo: &Path, out: &Path) -> Result<(), CatalogReadError> {
     std::fs::create_dir_all(out).map_err(io(out))?;
     let mut file = std::io::BufReader::new(std::fs::File::open(pbo).map_err(io(pbo))?);
     let mut warnings = Warnings::new();
