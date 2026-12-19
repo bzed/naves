@@ -453,3 +453,43 @@ text above, this section wins. Everything here is **[my call]** until the mainta
    (not part of this plan; OSM `amenity=hunting_stand` and `amenity=game_feeding` are placed where mapped).
 4. **Under power lines and cable cars:** bushes are fine. Grass is fine too, and in steeper terrain pieces of
    rock.
+
+### 9.5 The tree line (maintainer, 2026-12-19)
+
+The bands of 5.4 end at hard heights, so the forest stops along contour lines (at 800, 1400, 1800 and 2000 m real)
+and the last band simply ends. The maintainer asked for a tree line that does not look like a straight line around
+the map, and for the progression seen in the Alps: tall forest, then smaller and sparser trees (mostly conifers), then
+the dwarf-pine belt (*Latschen*, *Pinus mugo*), then nothing.
+
+**Where a band ends.** A plant does not use the real height of its point but an **effective height**:
+
+- real height, plus
+- a seeded, smooth **noise** over the map (value noise of two octaves, wavelengths about 400 m and 120 m real,
+  amplitude ±60 m real in total), so a boundary wanders up and down the slope instead of following one contour;
+- an **aspect term**: up to +80 m on a south-facing slope, −80 m on a north-facing one (the tree line in the northern
+  Alps lies higher on sunny slopes), scaled by the slope (none on flat ground); for a southern-hemisphere map
+  (negative latitude in our terms, that is positive `latitude` in the config) the signs swap.
+
+Between two bands a plant picks the upper or the lower band at random, with a probability that runs linearly over a
+**transition** of 100 m effective height centred on the boundary. Every random choice uses the fill's seeded stream,
+so the build stays reproducible, and the noise is a pure function of the map position and the project seed, so a
+tile's trees still depend only on that tile and its neighbours (9.3).
+
+**Towards the tree line** (the top of the last band with trees): over the last 250 m below it the forest density falls
+smoothly to 0.3 of the band's, the size class shifts down (no size 3 in the last 150 m, size 1 preferred in the last
+50 m), and the scale of each tree falls to 0.8 of its normal at the line. Trees thin out in clumps, not evenly: the
+same noise decides where a gap opens first.
+
+**Above the tree line: the dwarf-pine belt.** A band may hold bushes and no trees; the default temperate set gets one
+from the tree line (2000 m) to 2300 m real: low conifer bushes in patches (a thresholded noise gives patches of 20 to
+80 m with open ground between; within a patch the bush spacing of the forest edge), single small trees of the last
+tree band scattered at a low density in its lower 100 m (the *Kampfzone*), and nothing on rock cells or on slopes
+above 45°. The game has no *Pinus mugo*. Candidates, to be judged in the game (Task 14 Step 2): the spruce bushes
+`b_piceaabies_1f` and `b_piceaabies_1fb`, small pines `t_pinussylvestris_1f` and `_1s` at scale 0.5 to 0.7, the
+dwarf birches `betulanana` and `betulahumilis` (Sakhal), and `b_pinusbrutia_1s` (Nasdara, a low Mediterranean pine
+that may look the most like a dwarf pine; it needs that archive to be installed and a temperate climate entry in the
+tag file if chosen). The default takes the spruce bushes and the small pines; the tag file decides, so a better model
+later is a tag change.
+
+**Checks.** `tree_above_tree_line` measures against the effective height, not the real height. A band with neither
+trees nor bushes is refused; a band with bushes only is the dwarf-pine belt and is allowed.

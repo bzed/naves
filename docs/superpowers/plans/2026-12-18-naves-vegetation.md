@@ -635,3 +635,32 @@ Task 0), `crates/naves-export/src/config.rs`, `crates/naves-core/src/vegetation.
   `feat: vegetation densities from the measurement`.
 - [ ] **Step 4:** Put the results and the open question of spec 9.4 (rule 6: young growth or full forest on earthwork) to the maintainer. On their word:
   `VEGETATION_ENABLED = true`, the changelog line, `make fastcheck`, commit `feat: switch vegetation on`.
+
+### Task 15: The tree line (spec 9.5; before Task 14 Step 2)
+
+**Files:** Modify `crates/naves-core/src/vegetation/bands.rs`, `crates/naves-core/src/vegetation/fills.rs`,
+`crates/naves-core/src/vegetation/fills/choose.rs`, `crates/naves-core/src/vegetation/forest.rs` (the forest floor
+reads the band too), `crates/naves-core/src/validate.rs`, `crates/naves-core/src/project.rs` (a band with bushes only),
+`crates/naves-core/data/vegetation-tags.toml` if a model needs a tag, `docs/manual/src/vegetation.md`,
+`docs/manual/src/project-file.md`, `CHANGELOG.md`; Test `crates/naves-core/tests/vegetation_bands.rs` (new or the
+existing bands test), `crates/naves-export/tests/vegetation.rs`
+
+**Interfaces:**
+- `pub fn effective_height_m(hm: &Heightmap, height_scale: f64, at: (f64, f64), seed: u64, south_up: bool) -> f64`
+  (real height + noise + aspect term, spec 9.5), and `pub fn band_for(bands: &[Band], effective_m: f64, roll: f64)
+  -> Option<&Band>` (the linear 100 m transition; `roll` in [0, 1) from the fill's stream). `band_at` stays for
+  callers that want the hard band (the report's `by_band`), or is replaced everywhere — say which in the report.
+- `pub struct TreeLine { factor_density: f64, max_size: u8, scale: f64 }` from the distance below the tree line.
+- The default temperate bands get the dwarf-pine belt 2000 to 2300 m (bushes only).
+
+- [ ] **Step 1: failing tests:** `the_boundary_of_a_band_is_not_one_contour` (along a constant real height the band
+  changes at several places), `the_transition_mixes_both_bands_over_100_m`, `a_south_slope_carries_trees_higher`,
+  `trees_get_smaller_and_sparser_towards_the_tree_line`, `above_the_tree_line_only_dwarf_pine_patches`,
+  `no_dwarf_pine_on_rock_or_above_45_degrees`, `a_band_with_bushes_only_is_allowed_one_with_nothing_is_refused`,
+  `tree_above_tree_line_uses_the_effective_height`, `the_tree_line_is_reproducible_and_tile_local` (same seed, same
+  trees; an edit two tiles away changes nothing), and one pipeline test through `generate_with` with the stage on.
+- [ ] **Step 2:** Run them: FAIL.
+- [ ] **Step 3:** Implement; manual (`vegetation.md`: the tree line, the belt, which models stand in for the dwarf
+  pine and that the game has no *Pinus mugo*); changelog line.
+- [ ] **Step 4:** Run again: PASS; the off digest unchanged; `make fastcheck`.
+- [ ] **Step 5:** Commit `feat: a tree line that wanders, thins out and ends in dwarf pines`.
