@@ -19,7 +19,11 @@ use std::path::{Path, PathBuf};
 use dayzmake_core::pbo::{PBO, PackOptions};
 use dayzmake_core::warning::Warnings;
 use naves_core::catalog::testing::synthetic_catalog;
-use naves_core::edits::{By, HeightMode, NewModel, NewObjectEdit, ObjectAction, ObjectEdits};
+use naves_core::edits::{
+    By, ClassSet, GroundEdits, HeightMode, NewGroundArea, NewModel, NewObjectEdit, ObjectAction,
+    ObjectEdits,
+};
+use naves_core::heightmap::MapGeo;
 use naves_core::objects::ObjectId;
 use naves_core::objects::PlacedObject;
 use naves_core::project::Project;
@@ -1034,4 +1038,54 @@ fn a_moved_and_a_deleted_tree_stay_so_after_a_rebuild() {
     assert!(at(&deleted.id).is_none());
     // they were taken by id, not left behind as objects of their own
     assert!(edited.vegetation.iter().all(|t| t.id.is_some()));
+}
+
+// --- the final review: the stage on, through the pipeline ------------------------------------------------------------
+
+/// A ground edit of `class` over the square of half side `half` around the map point `(x, y)`.
+fn ground_square(p: &Project, (x, y): (f64, f64), half: f64, class: SurfaceClass) -> NewGroundArea {
+    let geo = MapGeo::new(p).unwrap();
+    let corner = |dx: f64, dy: f64| geo.to_geo(x + dx, y + dy).unwrap();
+    NewGroundArea {
+        ring: vec![
+            corner(-half, -half),
+            corner(half, -half),
+            corner(half, half),
+            corner(-half, half),
+        ],
+        class: Some(ClassSet::Class(class)),
+        edge_m: None,
+        by: By::User,
+    }
+}
+
+fn trees_within(generated: &Generated, (x, y): (f64, f64), half: f64) -> usize {
+    generated
+        .vegetation
+        .iter()
+        .filter(|o| (o.x - x).abs() < half && (o.y - y).abs() < half)
+        .count()
+}
+
+#[test]
+fn a_ground_edit_to_meadow_keeps_the_forest_off_it() {
+    let (_dir, env, proj, p) = setup();
+    let control = generate_with(&proj, &p, &env.tools(), on(), &quiet).unwrap();
+    let spot = (300.0, 600.0);
+    assert!(trees_within(&control, spot, 50.0) > 50, "forest there");
+
+    let mut edits = GroundEdits::default();
+    edits
+        .add_area(ground_square(&p, spot, 60.0, SurfaceClass::Meadow))
+        .unwrap();
+    edits.save(&proj).unwrap();
+    let edited = generate_with(&proj, &p, &env.tools(), on(), &quiet).unwrap();
+    assert_eq!(edited.surfaces.at(spot.0, spot.1), SurfaceClass::Meadow);
+    assert_eq!(
+        trees_within(&edited, spot, 56.0),
+        0,
+        "trees stand on the meadow the user painted"
+    );
+    // the forest around it is still there
+    assert!(trees_within(&edited, (300.0, 800.0), 50.0) > 50);
 }

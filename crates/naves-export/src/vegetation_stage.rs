@@ -67,11 +67,16 @@ pub struct GroundInput<'a> {
     pub surroundings: &'a Surroundings,
     /// The lots that lie on the ground (those with a decision).
     pub lots: &'a [LotArea],
+    /// The ground as it will be once the user's ground edits are applied (the same grid with the edits on it, made
+    /// by the caller for this): the forest stays off the cells the user painted to a class that is no forest. The
+    /// edits themselves are applied to the real grid later, after the lots and the paths.
+    pub edited: &'a SurfaceGrid,
 }
 
 /// The ground under the vegetation (design 5.4 and 9): rock or grass where the build moved the ground by half a
 /// metre or more, the forest outline from land cover and OpenStreetMap, the forest closed over the lines the build
-/// moved or dropped, and the forest floor painted. Edited cells are never touched.
+/// moved or dropped, and the forest floor painted. Edited cells are never touched, and the forest stays off the
+/// cells the user's ground edits cover with a class that is no forest (`edited`).
 ///
 /// # Errors
 /// [`BuildError::Surface`] if a position cannot be converted.
@@ -85,7 +90,7 @@ pub fn ground_for_vegetation(
         input.project,
         input.heightmap,
         input.sources,
-        surfaces,
+        input.edited,
         input.lots,
     )?;
     let line_gap_cells = close_line_gaps(

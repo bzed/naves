@@ -2525,8 +2525,19 @@ pub fn generate_from(
                 true,
             ));
         }
+        // the user's ground edits on a copy (their report comes from the real application below): the forest stays off
+        // what the user painted to a class that is no forest
+        let mut edited = surfaces.clone();
+        let _ = apply_ground_edits(
+            &mut edited,
+            &ground_edits,
+            &frame,
+            &project.scale,
+            project.ground.edge_m,
+        );
         let ground = ground_for_vegetation(
             &GroundInput {
+                edited: &edited,
                 project,
                 sources: &sources.as_sources(),
                 base: &base,
