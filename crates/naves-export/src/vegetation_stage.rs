@@ -19,7 +19,7 @@ use naves_core::objects::{GeneratedObject, ObjectId, OrphanedEdit, PinnedEdit, P
 use naves_core::project::Project;
 use naves_core::surface::{SurfaceGrid, SurfaceSources};
 use naves_core::surround::{Earthwork, ExclusionMask, Followers, Surroundings, earthwork_ground};
-use naves_core::validate::Violation;
+use naves_core::validate::{Violation, check_vegetation};
 use naves_core::vegetation::VegetationReport;
 use naves_core::vegetation::bands::{Band, band_at, project_bands};
 use naves_core::vegetation::edits::{TreeOrigin, edit_trees};
@@ -352,6 +352,26 @@ pub fn vegetation(p: &VegetationParams<'_>) -> Result<VegetationBuilt, BuildErro
         });
     }
     apply_tree_edits_to(&mut built, p.edits, &tags, p.heightmap);
+    fill_report(&mut built, p, &fills, typed_by_osm);
+    let found = check_vegetation(
+        &built.objects,
+        &mask,
+        &p.ground.bands,
+        p.heightmap,
+        &p.project.scale,
+        &built.report,
+    );
+    built.violations.extend(found);
+    Ok(built)
+}
+
+/// The numbers of `built.report` that come from the whole map rather than from one plant.
+fn fill_report(
+    built: &mut VegetationBuilt,
+    p: &VegetationParams<'_>,
+    fills: &Fills,
+    typed_by_osm: usize,
+) {
     let trees = built.objects.len();
     let map_m = p.frame.map_size_m();
     built.report.trees = trees;
@@ -368,9 +388,9 @@ pub fn vegetation(p: &VegetationParams<'_>) -> Result<VegetationBuilt, BuildErro
     built.report.forest_share = forest_share(&p.ground.forest, p.surfaces);
     built.report.followers_moved = fills.followers_moved;
     built.report.followers_dropped = fills.followers_dropped;
+    built.report.followers_dropped_site = fills.worst_follower_drop.map(|(_, at)| at);
     built.report.line_gap_cells = p.ground.line_gap_cells;
     built.report.earthwork_cells = p.ground.earthwork_cells;
-    Ok(built)
 }
 
 /// The height at which a plant stands at `at`: the finished terrain, sunk by [`SINK_PER_SLOPE_M`] times the slope.

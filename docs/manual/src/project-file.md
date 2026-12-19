@@ -222,7 +222,8 @@ memory than `"joints"`, and the default may change once the two solves have been
 
 ## `[vegetation]`
 
-The seed and the overall density of the vegetation fills. `naves new` writes the section with the defaults, so the
+The seed and the overall density of the vegetation fills; [Vegetation](vegetation.md) says what the stage places (it
+is not switched on yet). `naves new` writes the section with the defaults, so the
 seed of a map is visible in its file.
 
 | Field | Default | Valid values |

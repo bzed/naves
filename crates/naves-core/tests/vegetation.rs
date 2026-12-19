@@ -1846,6 +1846,10 @@ fn an_osm_tree_that_is_dropped_does_not_keep_its_park_bare() {
     let input = v.input();
     let fills = vegetation_fills(&input);
     assert_eq!(fills.followers_dropped, 1);
+    assert!(
+        fills.worst_follower_drop.is_some(),
+        "the dropped tree has a site"
+    );
     let objects = place_fills(&input, &fills, None);
     assert_eq!(of(&objects, "single_tree").len(), 0);
     assert!(of(&objects, "park").len() >= 10, "the park has no trees");

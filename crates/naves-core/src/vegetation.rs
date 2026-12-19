@@ -42,6 +42,8 @@ pub struct VegetationReport {
     pub followers_moved: usize,
     /// How many hedges, rows and single trees lost a part or all of themselves for want of a free place.
     pub followers_dropped: usize,
+    /// Where the longest dropped run began (map metres), `None` when nothing was dropped.
+    pub followers_dropped_site: Option<(f64, f64)>,
     /// How many forest cells closed over a line that the build moved or left out.
     pub line_gap_cells: usize,
     /// How many ground cells the earthwork turned to rock or grass.

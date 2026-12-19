@@ -162,6 +162,9 @@ pub struct Fills {
     pub followers_moved: usize,
     /// How many hedges, rows and single trees lost a part or all of themselves for want of a free place.
     pub followers_dropped: usize,
+    /// The longest length (map metres) that was dropped at one place and where it began; a dropped single tree
+    /// counts as length 0. `None` when nothing was dropped.
+    pub worst_follower_drop: Option<(f64, (f64, f64))>,
 }
 
 /// Everything the fill table reads.
@@ -433,6 +436,18 @@ impl Builder<'_, '_> {
         }
     }
 
+    /// Remembers the place of the longest drop so far (the first of equals).
+    fn note_drop(&mut self, length_m: f64, at: Option<(f64, f64)>) {
+        let Some(at) = at else { return };
+        if self
+            .out
+            .worst_follower_drop
+            .is_none_or(|(worst, _)| length_m > worst)
+        {
+            self.out.worst_follower_drop = Some((length_m, at));
+        }
+    }
+
     /// A hedge or a row of trees, moved with the road, rail or waterway beside it.
     fn tree_line(
         &mut self,
@@ -459,7 +474,10 @@ impl Builder<'_, '_> {
             self.scale_h,
         );
         self.out.followers_moved += usize::from(followed.moved_m > 0.0);
-        self.out.followers_dropped += usize::from(followed.dropped_m > 0.0);
+        if followed.dropped_m > 0.0 {
+            self.out.followers_dropped += 1;
+            self.note_drop(followed.dropped_m, line.first().copied());
+        }
         let suffix = if preset == "tree_row" {
             tree_suffix(tags)
         } else {
@@ -499,6 +517,7 @@ impl Builder<'_, '_> {
             Followed::Stays => at,
             Followed::Dropped => {
                 self.out.followers_dropped += 1;
+                self.note_drop(0.0, Some(at));
                 return None;
             }
         };

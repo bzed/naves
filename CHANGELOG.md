@@ -16,14 +16,13 @@ All notable changes to this project are documented here. The format follows
 - A `vegetation-tags.toml` beside `naves.toml` replaces or adds entries of the shipped tag file that says what each game
   plant model is (species, size, stand, climate, hedge, fruit, riparian); `vegetation_model_missing` and
   `vegetation_model_untagged` report tags and game models that do not match.
-- The project file has a `[vegetation]` section with `seed` and `density` for the coming vegetation fills; `naves new`
-  writes it.
-- `[[vegetation.band]]` in `naves.toml` sets which trees grow at which real height (it replaces the default bands of the
-  climate); forest outline, tree groups, the forest floor and bands are the groundwork of the coming vegetation fills.
-- `[[fill]]` in `naves.toml` replaces one of the thirteen vegetation presets (forest, forest edge, undergrowth, scrub,
-  scrub under power lines, orchard, vineyard, park, tree row, hedge, tree group, single tree, riparian strip); the
-  fill table that turns forest, OpenStreetMap trees, hedges, orchards, parks and streams into trees and bushes is
-  in the code, and the vegetation is not built yet.
+- The vegetation stage (forests, scrub, orchards, vineyards, parks, tree rows, hedges, tree groups, single trees,
+  riparian strips and scrub under power lines, placed on the map as built, hedges and roadside trees moving with the
+  roads, edits of trees kept by place) is built but **switched off** in this version; the Vegetation chapter of the manual
+  documents it. Its settings are read already: `[vegetation]` with `seed` and `density` (`naves new` writes it),
+  `[[vegetation.band]]` (which trees grow at which real height; replaces the default bands of the climate) and
+  `[[fill]]` (replaces one of the thirteen presets), and the build checks the result with `tree_on_road`,
+  `tree_in_water`, `tree_on_rail`, `tree_in_building`, `tree_above_tree_line` and `vegetation_followers_dropped`.
 - Short loops that leave a road and come back to it are not placed (`road_bypass_dropped`; `road_bypass_kept` names
   a loop that stays and why).
 
