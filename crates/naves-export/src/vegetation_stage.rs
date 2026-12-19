@@ -15,7 +15,7 @@ use std::path::Path;
 use naves_core::fill::{FillPreset, Form, hash_of};
 use naves_core::heightmap::{Heightmap, MapGeo};
 use naves_core::lot::LotArea;
-use naves_core::objects::{GeneratedObject, OrphanedEdit, PinnedEdit, PlacedObject};
+use naves_core::objects::{GeneratedObject, ObjectId, OrphanedEdit, PinnedEdit, PlacedObject};
 use naves_core::project::Project;
 use naves_core::surface::{SurfaceGrid, SurfaceSources};
 use naves_core::surround::{Earthwork, ExclusionMask, Followers, Surroundings, earthwork_ground};
@@ -130,6 +130,8 @@ pub struct VegetationBuilt {
     pub tilts: Vec<Tilt>,
     /// The edits that found no tree (see [`apply_tree_edits_to`]).
     pub orphans: Vec<OrphanedEdit>,
+    /// The ids of the edits that took a tree.
+    pub applied: Vec<ObjectId>,
     /// The numbers of the report.
     pub report: VegetationReport,
     /// Models the install lacks or the tag file does not know, and the like.
@@ -307,6 +309,7 @@ pub fn vegetation(p: &VegetationParams<'_>) -> Result<VegetationBuilt, BuildErro
         tilts: Vec::with_capacity(placed.len()),
         report: VegetationReport::default(),
         orphans: Vec::new(),
+        applied: Vec::new(),
         violations,
         warnings: catalog.warnings.clone(),
     };
@@ -360,11 +363,8 @@ pub fn vegetation(p: &VegetationParams<'_>) -> Result<VegetationBuilt, BuildErro
         0.0
     };
     built.report.typed_by_osm = share(typed_by_osm, trees);
-    built.report.typed_by_band = if trees == 0 {
-        0.0
-    } else {
-        1.0 - built.report.typed_by_osm
-    };
+    // `1 - typed_by_osm`, or 0 without plants
+    built.report.typed_by_band = (1.0 - built.report.typed_by_osm) * f64::from(u8::from(trees > 0));
     built.report.forest_share = forest_share(&p.ground.forest, p.surfaces);
     built.report.followers_moved = fills.followers_moved;
     built.report.followers_dropped = fills.followers_dropped;
@@ -421,6 +421,7 @@ pub fn apply_tree_edits_to(
     built.heights = new_heights;
     built.tilts = new_tilts;
     built.orphans = edited.orphans;
+    built.applied = edited.applied;
 }
 
 /// The preset key of every fill id of `fills`.

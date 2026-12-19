@@ -2450,7 +2450,7 @@ pub fn generate_from(
     };
     let (placed, mut orphans, applied) = apply_overrides(&generated, &overrides);
     // what the build applied of these objects: the edits of the old `edits/overrides.toml` are not objects.toml entries
-    let edited = applied.iter().filter(|id| new_ids.contains(id)).count();
+    let mut edited = applied.iter().filter(|id| new_ids.contains(id)).count();
     let mut objects = sorted(placed);
     let mut heights = object_heights(
         &objects,
@@ -2588,6 +2588,12 @@ pub fn generate_from(
             })?;
             // the edits that found no tree are reported like those of the road objects
             orphans.extend(built.orphans.iter().cloned());
+            // and the edits that took a tree count as applied
+            edited += built
+                .applied
+                .iter()
+                .filter(|id| new_ids.contains(id))
+                .count();
             Some(built)
         }
         None => None,

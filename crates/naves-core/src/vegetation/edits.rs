@@ -11,7 +11,10 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
-use crate::objects::{GeneratedObject, ObjectId, OrphanedEdit, Override, PinnedEdit, PlacedObject};
+use crate::objects::{
+    EditPair, GeneratedObject, ObjectId, OrphanedEdit, Override, PinnedEdit, PlacedObject,
+    apply_override, orphan_object, pair_order,
+};
 
 /// An edit finds its tree within this distance of where the edit was made, in map metres.
 pub const TREE_MATCH_M: f64 = 3.0;
@@ -41,6 +44,8 @@ pub struct EditedTrees {
     pub origins: Vec<TreeOrigin>,
     /// The edits that found no tree, in the order of their ids (a deletion included).
     pub orphans: Vec<OrphanedEdit>,
+    /// The ids of the edits that took a tree, in the order of the ids.
+    pub applied: Vec<ObjectId>,
 }
 
 type Bucket = (i64, i64);
@@ -120,19 +125,13 @@ fn apply_assigned(
         let mut tree = tree.clone();
         let mut origin = TreeOrigin::Generated(index);
         if let Some(edit) = assigned.get(&index) {
-            match &edit.edit {
-                Override::Deleted => continue,
-                Override::Moved { x, y, yaw } => {
-                    (tree.x, tree.y, tree.yaw) = (*x, *y, *yaw);
-                    origin = TreeOrigin::Moved(index);
-                }
-                Override::Replaced { model } => {
-                    tree.model.clone_from(model);
-                    // the scale was made for the old model
-                    tree.scale = 1.0;
-                    origin = TreeOrigin::Replaced(index);
-                }
+            if !apply_override(&mut tree, &edit.edit) {
+                continue;
             }
+            origin = match edit.edit {
+                Override::Moved { .. } => TreeOrigin::Moved(index),
+                _ => TreeOrigin::Replaced(index),
+            };
         }
         objects.push(tree);
         origins.push(origin);
@@ -153,25 +152,7 @@ fn keep_orphans(
         if taken.contains(id) {
             continue;
         }
-        let object = match &edit.edit {
-            Override::Deleted => None,
-            Override::Moved { x, y, yaw } => Some(PlacedObject {
-                id: None,
-                model: edit.generated_model.clone(),
-                x: *x,
-                y: *y,
-                yaw: *yaw,
-                scale: 1.0,
-            }),
-            Override::Replaced { model } => Some(PlacedObject {
-                id: None,
-                model: model.clone(),
-                x: edit.generated_at.0,
-                y: edit.generated_at.1,
-                yaw: edit.generated_yaw,
-                scale: 1.0,
-            }),
-        };
+        let object = orphan_object(edit);
         orphans.push(OrphanedEdit {
             id: id.clone(),
             at: object.as_ref().map_or(edit.generated_at, |o| (o.x, o.y)),
@@ -226,9 +207,10 @@ pub fn edit_trees(trees: &[PlacedObject], edits: &[PinnedEdit]) -> EditedTrees {
                 .get(index)
                 .is_some_and(|t| t.model == edit.generated_model)
         };
-        let by_name = found.iter().find(|&&(index, _)| {
-            same_model(index) && trees.get(index).and_then(|t| t.id.as_ref()) == Some(id)
-        });
+        // by name whatever the model: the rebuild may have chosen another one for the slot
+        let by_name = found
+            .iter()
+            .find(|&&(index, _)| trees.get(index).and_then(|t| t.id.as_ref()) == Some(id));
         if let Some(&(index, _)) = by_name {
             assigned.insert(index, edit);
             taken.insert(id);
@@ -240,21 +222,18 @@ pub fn edit_trees(trees: &[PlacedObject], edits: &[PinnedEdit]) -> EditedTrees {
         }
     }
     // then by place: every pair of an untaken edit and a free tree of its model, nearest first
-    let mut pairs: Vec<(f64, &ObjectId, Option<&ObjectId>, usize)> = Vec::new();
+    let mut pairs: Vec<EditPair<'_>> = Vec::new();
     for (&id, found) in &candidates {
         for &(index, d) in found {
-            if !assigned.contains_key(&index) {
-                let tree_id = trees.get(index).and_then(|t| t.id.as_ref());
+            // a tree without an id is never generated: only trees with one can be followed
+            if !assigned.contains_key(&index)
+                && let Some(tree_id) = trees.get(index).and_then(|t| t.id.as_ref())
+            {
                 pairs.push((d, id, tree_id, index));
             }
         }
     }
-    pairs.sort_by(|a, b| {
-        a.0.total_cmp(&b.0)
-            .then_with(|| a.1.cmp(b.1))
-            .then_with(|| a.2.cmp(&b.2))
-            .then_with(|| a.3.cmp(&b.3))
-    });
+    pairs.sort_by(pair_order);
     for (_, id, _, index) in pairs {
         if taken.contains(id) || assigned.contains_key(&index) {
             continue;
@@ -284,5 +263,6 @@ pub fn edit_trees(trees: &[PlacedObject], edits: &[PinnedEdit]) -> EditedTrees {
         objects,
         origins,
         orphans,
+        applied: taken.into_iter().cloned().collect(),
     }
 }

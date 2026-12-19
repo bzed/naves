@@ -70,6 +70,37 @@ fn an_edit_whose_id_changed_follows_the_nearest_tree_of_its_model() {
 }
 
 #[test]
+fn an_edit_follows_its_id_whatever_the_model() {
+    // a rebuild kept the id and the place but chose another model for the slot
+    let mut other = tree(0, 1, (10.5, 10.0));
+    other.model = "dz\\plants\\tree\\t_birch.p3d".to_owned();
+    let edits = [edit(0, 1, (10.0, 10.0), Override::Deleted)];
+    let (placed, orphans) = apply_tree_edits(vec![other.clone()], &edits);
+    assert_eq!(placed.len(), 0);
+    assert_eq!(orphans.len(), 0);
+    let edits = [edit(0, 1, (10.0, 10.0), moved(70.0, 70.0))];
+    let (placed, orphans) = apply_tree_edits(vec![other], &edits);
+    assert_eq!(orphans.len(), 0);
+    assert_eq!(placed.len(), 1);
+    assert_eq!((placed[0].x, placed[0].y), (70.0, 70.0));
+    assert!(placed[0].model.ends_with("t_birch.p3d"));
+}
+
+#[test]
+fn on_the_same_distance_the_edit_with_the_first_id_wins() {
+    // one tree, 1 m from both edits, which are not for its id
+    let generated = vec![tree(0, 9, (10.0, 10.0))];
+    let edits = [
+        edit(0, 2, (11.0, 10.0), moved(80.0, 80.0)),
+        edit(0, 1, (9.0, 10.0), moved(90.0, 90.0)),
+    ];
+    let (placed, orphans) = apply_tree_edits(generated, &edits);
+    assert_eq!((placed[0].x, placed[0].y), (90.0, 90.0));
+    assert_eq!(orphans.len(), 1);
+    assert_eq!(orphans[0].id, id(0, 2));
+}
+
+#[test]
 fn an_edit_beyond_3_m_becomes_a_placed_object() {
     assert!((TREE_MATCH_M - 3.0).abs() < f64::EPSILON);
     let generated = vec![tree(0, 1, (14.0, 10.0))];
@@ -152,7 +183,7 @@ fn a_thousand_edits_on_a_million_trees_stay_fast() {
                 1 => edit(tile, col, at, moved(-50.0, -50.0)),
                 _ => {
                     // another model: the tree is not its tree, so it clears its place
-                    let mut gone = edit(tile, col, at, Override::Deleted);
+                    let mut gone = edit(tile + 5000, col, at, Override::Deleted);
                     gone.generated_model = "dz\\plants\\tree\\t_birch.p3d".to_owned();
                     gone
                 }
