@@ -4102,6 +4102,41 @@ mod banks {
     }
 
     #[test]
+    fn ties_that_ask_one_joint_more_than_a_track_s_grade_stay_on_the_joint() {
+        // two ties that snap to the joint at 175 m and ask it for heights 1.0 m apart: that is no bench of one track (a track's
+        // grade is 4 %, 0.32 m between the two) but a data conflict, a bridge's approach. They stay on the joint as before:
+        // spread along the road, the pull of a tie the rows cannot meet breaks the road's grade and buries a bridge (B3b, I-T2).
+        // On the joint each is 0.5 m short, the other half of the 1.0 m
+        let hm = terrain(64, 6.25, |_, _| 110.0);
+        let road = pieces("road/1", Family::Asf3, (150.0, 109.0), (250.0, 109.0), 25.0);
+        let net = network(vec![road]);
+        let tie = |x: f64, top: f64| BankTie {
+            at_a: (x, 109.0),
+            a: "road/1".to_owned(),
+            at_b: (x, 109.0),
+            b: TieEnd::Fixed(top),
+            below_m: 0.0,
+            above_m: 0.0,
+        };
+        let mut junctions = Junctions::default();
+        for x in [150.0, 250.0] {
+            junctions.points.push(entry((x, 109.0), 110.0, "road/1"));
+        }
+        let solved = solve_banks(
+            &net,
+            &hm,
+            &junctions,
+            &[tie(172.0, 110.0), tie(178.0, 111.0)],
+        );
+        assert_eq!(solved.banks.len(), 2, "{:?}", solved.banks);
+        assert!(
+            solved.banks.iter().all(|b| b.over_m.abs() > 0.45),
+            "{:?}",
+            solved.banks
+        );
+    }
+
+    #[test]
     fn a_tie_never_breaks_a_road_s_own_grade_limit() {
         // a road held at both ends 4 m below a bank top it is tied to. The tie pulls it up to the top, and the road
         // climbs to it at its own grade limit and no faster: it reaches 119.5 m in the middle of its 100 m and the tie

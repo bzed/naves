@@ -1613,22 +1613,17 @@ fn joint_index<'a>(chains: &'a [ModelChain], net: &PlacedNetwork) -> JointIndex<
 /// **A railway's height is never pulled toward a road** (the maintainer's decision): the ties are road-sided
 /// ([`crate::corridor::road_sided`]), the road's height against a constant, and the first end of a tie snaps to a joint
 /// of a road chain only (see [`joint_index`]), never to a rail's. A tie whose end has no joint of its stretch within
-/// [`crate::corridor::TIE_SNAP_M`] is dropped; the grid solve snaps the same way (its ties read the cell at the joint).
+/// [`crate::corridor::TIE_SNAP_M`] is dropped; the grid solve snaps as before and does not read the road between joints.
 pub(crate) fn add_bank_ties(model: &mut Model, net: &PlacedNetwork, banks: &[BankTie]) {
-    // the height of each end at its own place on the road, between the two joints that bracket it: two ties that snap to
-    // one joint (a junction's, with a track rising past it) then each hold the road at their own place, not both at the
-    // joint's height, which cannot be both (plan Task 16, B3b fix round 2)
+    // the height of a road end at its own place on the road, between the two joints that bracket it
     let at_place = |id: &str, at: (f64, f64)| {
         place_near(model, net, at, &[id.to_owned()]).and_then(|place| height_at(model, &place))
     };
-    let own: Vec<(Option<Expr>, Option<Expr>)> = banks
+    let own: Vec<Option<Expr>> = banks
         .iter()
-        .map(|tie| {
-            let b = match &tie.b {
-                TieEnd::Member(id) => at_place(id, tie.at_b),
-                TieEnd::Fixed(_) => None,
-            };
-            (at_place(&tie.a, tie.at_a), b)
+        .map(|tie| match tie.b {
+            TieEnd::Fixed(_) => at_place(&tie.a, tie.at_a),
+            TieEnd::Member(_) => None,
         })
         .collect();
     let Model {
@@ -1642,18 +1637,53 @@ pub(crate) fn add_bank_ties(model: &mut Model, net: &PlacedNetwork, banks: &[Ban
         problem: std::mem::replace(problem, Problem::new(0)),
     };
     let index = joint_index(chains, net);
-    let near = |id: &str, at: (f64, f64)| {
+    let near_at = |id: &str, at: (f64, f64)| {
         let candidates = index.get(id).into_iter().flatten().copied();
-        crate::corridor::snap_to(at, candidates).map(|(_, height)| height)
+        crate::corridor::snap_to(at, candidates)
     };
-    for (tie, (own_a, own_b)) in banks.iter().zip(own) {
+    let near = |id: &str, at: (f64, f64)| near_at(id, at).map(|(_, height)| height);
+    // the ties of a road to a track's constant height by the joint they snap to: where two or more of them stand within what a
+    // railway under its own grade limit rises between two ties that snap to one joint, they are one bench of one track and
+    // contradict only for want of a place: each is held at its own place on the road, between two joints (two ties that
+    // snapped to one joint asked it for two heights, a road 0.1 to 0.3 m off the track's, B3b T2). A tie alone at its joint, or in
+    // a group that asks more of one joint than a track's grade can, is a data conflict (a bridge's approach): it stays on
+    // its joint as before, and the road is not pulled harder where the rows cannot meet it (a pull spread along the road
+    // there broke the road's grade and buried a bridge)
+    let key = |tie: &BankTie| {
+        near_at(&tie.a, tie.at_a).map(|(point, _)| {
+            (
+                tie.a.clone(),
+                (point.0 * 1000.0).round().to_bits(),
+                (point.1 * 1000.0).round().to_bits(),
+            )
+        })
+    };
+    let mut groups: BTreeMap<(String, u64, u64), Vec<f64>> = BTreeMap::new();
+    for tie in banks {
+        if let (Some(key), TieEnd::Fixed(height)) = (key(tie), &tie.b) {
+            groups.entry(key).or_default().push(*height);
+        }
+    }
+    let one_bench = |tie: &BankTie| {
+        key(tie)
+            .and_then(|key| groups.get(&key))
+            .is_some_and(|heights| {
+                let (low, high) = heights
+                    .iter()
+                    .fold((f64::INFINITY, f64::NEG_INFINITY), |(low, high), h| {
+                        (low.min(*h), high.max(*h))
+                    });
+                heights.len() >= 2 && high - low <= SNAPPED_TIES_SPREAD_M
+            })
+    };
+    for (tie, own_a) in banks.iter().zip(own) {
         let Some(a) = near(&tie.a, tie.at_a) else {
             continue;
         };
-        let a = own_a.as_ref().unwrap_or(a);
+        let a = own_a.as_ref().filter(|_| one_bench(tie)).unwrap_or(a);
         let (b, name) = match &tie.b {
             TieEnd::Member(id) => match near(id, tie.at_b) {
-                Some(height) => (own_b.unwrap_or_else(|| height.clone()), id.clone()),
+                Some(height) => (height.clone(), id.clone()),
                 None => continue,
             },
             TieEnd::Fixed(height) => (Expr::constant(*height), String::new()),
@@ -1682,6 +1712,11 @@ pub(crate) fn add_bank_ties(model: &mut Model, net: &PlacedNetwork, banks: &[Ban
     builder.problem.unknowns = builder.next;
     *problem = builder.problem;
 }
+
+/// The most two bank ties that snap to one joint may differ in the track height they hold the road to for the road to be read
+/// at their own places, in metres: what a railway under its grade limit ([`crate::rail::RAIL_MAX_GRADE`]) rises between two
+/// ties that are at most two snap radii apart ([`crate::corridor::TIE_SNAP_M`]).
+const SNAPPED_TIES_SPREAD_M: f64 = crate::rail::RAIL_MAX_GRADE * 2.0 * crate::corridor::TIE_SNAP_M;
 
 /// The bank ties of `model` that the solution `x` gave up: the larger of the two slacks of each, signed by the side it
 /// was used on. Only what is over [`LEVEL_STEP_TOLERANCE_M`] is a finding; below that it is the solver's tolerance.

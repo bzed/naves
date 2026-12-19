@@ -283,6 +283,11 @@ All notable changes to this project are documented here. The format follows
   a clearance plus the width of the slope between them (up to 6 m), the build measured `max(6 m, 2.5 m + slope + 1.5 m)` from the
   track's centre to the road's edge, up to 15 m, so a road moved as far as the step asked was still up to 3 m short. Both use
   one function (`railclear::edge_room`) for a railway and a road now; other pairs are unchanged.
+- **Ties of a road to one track bench are held at their own places (joints height solve only)**: two or more ties that snap to
+  one joint and ask it for track heights within what a 4 % track rises between them asked one joint for two heights (a road 0.1
+  to 0.3 m off the track's height, `road_rail_conflict`, and a level crossing without its block). The road's height at such a
+  tie is now read between the two joints that bracket it. A tie alone on its joint, or in a group that asks more than a track's
+  grade can (a bridge's approach), is held as before, and the grid height solve (`NAVES_HEIGHT_SOLVE=grid`) snaps as before.
 - **Track on a road is reported for every metre no exception holds**: a rest of up to 10 m beyond the part that holds a run was
   counted as held and appeared in no finding. A `rail_piece_on_road` that is partly held now stands in the largest part no
   cause holds, not at the first piece.
