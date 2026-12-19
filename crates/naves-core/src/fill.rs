@@ -56,7 +56,7 @@ pub struct FillPreset {
     /// No two objects of one fill are nearer than this (map metres, at least 0.5).
     pub spacing_m: f64,
     /// Objects per hectare (map metres) at density factor 1. The spacing limits what is reachable (about
-    /// `0.68 / spacing²` per square metre); a higher value gives the most the spacing allows.
+    /// `0.62 / spacing²` per square metre); a higher value gives the most the spacing allows.
     pub density_per_ha: f64,
     /// Steeper ground gets nothing (degrees).
     pub max_slope_deg: f64,

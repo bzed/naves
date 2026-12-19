@@ -9,14 +9,17 @@
 //! species prefixes and last the leaf type. A prefix that has no model is skipped and the others keep their
 //! proportions.
 
+use std::collections::BTreeMap;
+use std::sync::OnceLock;
+
 use crate::climate::Climate;
 use crate::fill::{FillPreset, weighted};
 use crate::surface::SurfaceClass;
 use crate::surround::{KeepKind, YOUNG_ONLY_FROM_M};
-use crate::vegetation::bands::{Band, band_at};
+use crate::vegetation::bands::Band;
 use crate::vegetation::tags::{Kind, Leaf, Stand, TreeTags, Variant};
 
-use super::VegetationInput;
+use super::{VegetationInput, real_height_m};
 
 /// Palms, figs and oleander grow only this close to water or settlement ground in a dry climate (map metres).
 const WET_REACH_M: f64 = 200.0;
@@ -138,75 +141,103 @@ fn parse_suffix(suffix: &str) -> (Vec<String>, Option<Leaf>) {
     (species, leaf)
 }
 
-struct Ctx<'a> {
-    input: &'a VegetationInput<'a>,
-    band: Option<&'a Band>,
-    snowy: bool,
-    wet: bool,
-    young: bool,
-    osm_leaf: Option<Leaf>,
+/// The recipes: what each kind of object wants. A recipe and the altitude band, the leaf type, the snow, the water
+/// near and the young growth at a place decide the candidate models completely, so their lists are made once.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Recipe {
+    Forest,
+    Undergrowth,
+    EdgeBush,
+    EdgeTree,
+    ScrubTree,
+    ScrubBush,
+    Group,
+    Park,
+    Single,
+    Row,
+    Hedge,
+    Vineyard,
+    Orchard,
+    Riparian,
 }
 
-impl<'a> Ctx<'a> {
-    fn new(input: &'a VegetationInput<'a>, at: (f64, f64)) -> Ctx<'a> {
-        let scale_h = input.project.scale.height;
-        let real = f64::from(input.heightmap.sample(at.0, at.1).height)
-            / if scale_h > 0.0 { scale_h } else { 1.0 };
-        let climate = input.project.climate;
-        Ctx {
-            input,
-            band: band_at(input.bands, real),
-            snowy: climate == Climate::Cold && input.surfaces.at(at.0, at.1) == SurfaceClass::Snow,
-            wet: climate == Climate::Dry && near_wet(input, at),
-            young: young_growth_only(input, at),
-            osm_leaf: input.forest.osm_leaf(at),
+impl Recipe {
+    const ALL: [Recipe; 14] = [
+        Recipe::Forest,
+        Recipe::Undergrowth,
+        Recipe::EdgeBush,
+        Recipe::EdgeTree,
+        Recipe::ScrubTree,
+        Recipe::ScrubBush,
+        Recipe::Group,
+        Recipe::Park,
+        Recipe::Single,
+        Recipe::Row,
+        Recipe::Hedge,
+        Recipe::Vineyard,
+        Recipe::Orchard,
+        Recipe::Riparian,
+    ];
+
+    /// The leaf type the recipe asks for, given the one that the place or the preset suggests.
+    fn leaf(self, suggested: Option<Leaf>) -> Option<Leaf> {
+        match self {
+            Recipe::Forest
+            | Recipe::Undergrowth
+            | Recipe::EdgeBush
+            | Recipe::EdgeTree
+            | Recipe::Group
+            | Recipe::Single
+            | Recipe::Row => suggested,
+            Recipe::Park => Some(Leaf::Broadleaved),
+            _ => None,
         }
     }
 
-    fn band_prefixes(list: &[(String, f64)]) -> Vec<(String, f64)> {
-        list.iter()
-            .map(|(name, share)| (name.to_ascii_lowercase(), *share))
-            .collect()
+    fn is_tree(self) -> bool {
+        matches!(
+            self,
+            Recipe::Forest
+                | Recipe::EdgeTree
+                | Recipe::ScrubTree
+                | Recipe::Group
+                | Recipe::Park
+                | Recipe::Single
+                | Recipe::Row
+                | Recipe::Orchard
+                | Recipe::Riparian
+        )
     }
 
-    fn trees(&self, sizes: &Sizes, stand: Option<Stand>, leaf: Option<Leaf>, palms: bool) -> Spec {
-        let prefixes = self
-            .band
-            .map(|b| Self::band_prefixes(&b.trees))
-            .unwrap_or_default();
-        Spec {
+    /// What the recipe asks for in a band (`None` above the last one).
+    fn spec(self, band: Option<&Band>, leaf: Option<Leaf>) -> Spec {
+        let leaf = self.leaf(leaf);
+        let trees = |sizes: &Sizes, stand: Stand, palms: bool| Spec {
             kind: Kind::Tree,
             sizes: sizes.to_vec(),
-            stand,
+            stand: Some(stand),
             leaf,
-            prefixes,
+            prefixes: band.map(|b| band_prefixes(&b.trees)).unwrap_or_default(),
             role: Role::Any,
             palms,
-        }
-    }
-
-    /// Bushes of the band; a band without bushes gets the small models of its tree species.
-    fn bushes(&self, sizes: &Sizes, stand: Option<Stand>, leaf: Option<Leaf>) -> Spec {
-        let prefixes = self.band.map_or_else(Vec::new, |b| {
-            if b.bushes.is_empty() {
-                Self::band_prefixes(&b.trees)
-            } else {
-                Self::band_prefixes(&b.bushes)
-            }
-        });
-        Spec {
+        };
+        // bushes of the band; a band without bushes gets the small models of its tree species
+        let bushes = |stand: Option<Stand>| Spec {
             kind: Kind::Bush,
-            sizes: sizes.to_vec(),
+            sizes: ONE.to_vec(),
             stand,
             leaf,
-            prefixes,
+            prefixes: band.map_or_else(Vec::new, |b| {
+                band_prefixes(if b.bushes.is_empty() {
+                    &b.trees
+                } else {
+                    &b.bushes
+                })
+            }),
             role: Role::Any,
             palms: false,
-        }
-    }
-
-    fn free(kind: Kind, sizes: &Sizes, stand: Option<Stand>, role: Role) -> Spec {
-        Spec {
+        };
+        let free = |kind: Kind, sizes: &Sizes, stand: Option<Stand>, role: Role| Spec {
             kind,
             sizes: sizes.to_vec(),
             stand,
@@ -214,49 +245,61 @@ impl<'a> Ctx<'a> {
             prefixes: Vec::new(),
             role,
             palms: false,
-        }
-    }
-
-    fn pick(&self, spec: &Spec, attempts: usize, r: f64) -> Option<String> {
-        if spec.kind == Kind::Tree && self.band.is_none() {
-            // above the tree line
-            return None;
-        }
-        ATTEMPTS
-            .iter()
-            .take(attempts)
-            .find_map(|keep| self.select(spec, *keep, r))
-    }
-
-    fn eligible(&self, t: &TreeTags, spec: &Spec, keep: Keep) -> bool {
-        let variant_ok = if keep.snow() && self.snowy {
-            matches!(t.variant, Some(Variant::Winter | Variant::Frozen))
-        } else {
-            t.variant.is_none()
         };
-        t.kind == spec.kind
-            && variant_ok
-            && t.climate.contains(&self.input.project.climate)
-            && (!keep.stand() || spec.stand.is_none_or(|s| s == t.stand))
-            && (!keep.leaf() || spec.leaf.is_none_or(|l| l == t.leaf))
-            && match spec.role {
-                Role::Any => true,
-                Role::Hedge => t.hedge,
-                Role::Fruit => t.fruit,
-                Role::Riparian => t.riparian,
+        match self {
+            Recipe::Forest => trees(FOREST_SIZES, Stand::Forest, false),
+            Recipe::Undergrowth => bushes(Some(Stand::Forest)),
+            Recipe::EdgeBush => bushes(None),
+            Recipe::EdgeTree => trees(EDGE_TREE_SIZES, Stand::Solitary, false),
+            Recipe::ScrubTree => free(
+                Kind::Tree,
+                EDGE_TREE_SIZES,
+                Some(Stand::Solitary),
+                Role::Any,
+            ),
+            Recipe::ScrubBush => free(Kind::Bush, BUSH_SIZES, Some(Stand::Solitary), Role::Any),
+            Recipe::Group | Recipe::Park | Recipe::Row => {
+                trees(SOLITARY_SIZES, Stand::Solitary, true)
             }
-            && (self.wet
-                || self.input.project.climate != Climate::Dry
-                || !NEEDS_WATER.iter().any(|p| t.species.starts_with(p)))
+            Recipe::Single => trees(BIG, Stand::Solitary, true),
+            Recipe::Hedge => free(Kind::Bush, BUSH_SIZES, None, Role::Hedge),
+            Recipe::Vineyard => free(Kind::Bush, ONE, Some(Stand::Solitary), Role::Any),
+            Recipe::Orchard => free(Kind::Tree, ANY_SIZE, None, Role::Fruit),
+            Recipe::Riparian => free(Kind::Tree, ANY_SIZE, None, Role::Riparian),
+        }
     }
+}
 
-    fn select(&self, spec: &Spec, keep: Keep, r: f64) -> Option<String> {
+fn band_prefixes(list: &[(String, f64)]) -> Vec<(String, f64)> {
+    list.iter()
+        .map(|(name, share)| (name.to_ascii_lowercase(), *share))
+        .collect()
+}
+
+/// What differs from place to place besides the recipe.
+#[derive(Clone, Copy)]
+struct Flags {
+    snowy: bool,
+    wet: bool,
+    young: bool,
+}
+
+/// The candidates of an attempt: per size class its weight and, per species prefix, the weight and the models.
+struct Table {
+    rows: Vec<(f64, Vec<Group>)>,
+}
+
+/// The weight of a species prefix and the models that match it.
+type Group = (f64, Vec<String>);
+
+impl Table {
+    fn build(input: &VegetationInput<'_>, spec: &Spec, flags: Flags, keep: Keep) -> Table {
         let mut sizes: Vec<(u8, f64)> = if keep.sizes() {
             spec.sizes.clone()
         } else {
             ANY_SIZE.to_vec()
         };
-        if self.young && spec.kind == Kind::Tree {
+        if flags.young && spec.kind == Kind::Tree {
             sizes.retain(|s| s.0 <= 2);
             if sizes.is_empty() {
                 sizes = YOUNG_SIZES.to_vec();
@@ -267,14 +310,14 @@ impl<'a> Ctx<'a> {
         } else {
             Vec::new()
         };
-        if self.wet && spec.palms && !prefixes.is_empty() {
+        if flags.wet && spec.palms && !prefixes.is_empty() {
             prefixes.extend(DRY_EXTRAS.iter().map(|(p, s)| ((*p).to_owned(), *s)));
         }
         let groups_n = prefixes.len().max(1);
         // models[size][group]
-        let mut models: Vec<Vec<Vec<&str>>> = vec![vec![Vec::new(); groups_n]; sizes.len()];
-        for (name, t) in self.input.tags {
-            if !self.eligible(t, spec, keep) {
+        let mut models: Vec<Vec<Vec<String>>> = vec![vec![Vec::new(); groups_n]; sizes.len()];
+        for (name, t) in input.tags {
+            if !eligible(input, t, spec, flags, keep) {
                 continue;
             }
             let Some(si) = sizes.iter().position(|s| s.0 == t.size) else {
@@ -290,39 +333,240 @@ impl<'a> Ctx<'a> {
             if let Some(cell) =
                 group.and_then(|g| models.get_mut(si).and_then(|row| row.get_mut(g)))
             {
-                cell.push(name.as_str());
+                cell.push(name.clone());
             }
         }
-        let size_weights: Vec<f64> = sizes
+        let rows = sizes
             .iter()
-            .zip(&models)
+            .zip(models)
             .map(|(s, row)| {
-                if row.iter().any(|g| !g.is_empty()) {
-                    s.1
-                } else {
-                    0.0
-                }
+                let groups: Vec<Group> = row
+                    .into_iter()
+                    .enumerate()
+                    .map(|(g, ms)| {
+                        let w = if ms.is_empty() {
+                            0.0
+                        } else if prefixes.is_empty() {
+                            1.0
+                        } else {
+                            prefixes.get(g).map_or(0.0, |p| p.1)
+                        };
+                        (w, ms)
+                    })
+                    .collect();
+                let usable = groups.iter().any(|g| !g.1.is_empty());
+                (if usable { s.1 } else { 0.0 }, groups)
             })
             .collect();
+        Table { rows }
+    }
+
+    fn pick(&self, r: f64) -> Option<String> {
+        let size_weights: Vec<f64> = self.rows.iter().map(|row| row.0).collect();
         let (si, r) = pick_index(&size_weights, r)?;
-        let row = models.get(si)?;
-        let group_weights: Vec<f64> = row
-            .iter()
-            .enumerate()
-            .map(|(g, ms)| {
-                if ms.is_empty() {
-                    0.0
-                } else if prefixes.is_empty() {
-                    1.0
-                } else {
-                    prefixes.get(g).map_or(0.0, |p| p.1)
-                }
-            })
-            .collect();
+        let groups = &self.rows.get(si)?.1;
+        let group_weights: Vec<f64> = groups.iter().map(|g| g.0).collect();
         let (gi, r) = pick_index(&group_weights, r)?;
-        let list = row.get(gi)?;
-        list.get(index_below(r, list.len()))
-            .map(|m| (*m).to_owned())
+        let list = &groups.get(gi)?.1;
+        list.get(index_below(r, list.len())).cloned()
+    }
+}
+
+fn eligible(
+    input: &VegetationInput<'_>,
+    t: &TreeTags,
+    spec: &Spec,
+    flags: Flags,
+    keep: Keep,
+) -> bool {
+    let variant_ok = if keep.snow() && flags.snowy {
+        matches!(t.variant, Some(Variant::Winter | Variant::Frozen))
+    } else {
+        t.variant.is_none()
+    };
+    t.kind == spec.kind
+        && variant_ok
+        && t.climate.contains(&input.project.climate)
+        && (!keep.stand() || spec.stand.is_none_or(|s| s == t.stand))
+        && (!keep.leaf() || spec.leaf.is_none_or(|l| l == t.leaf))
+        && match spec.role {
+            Role::Any => true,
+            Role::Hedge => t.hedge,
+            Role::Fruit => t.fruit,
+            Role::Riparian => t.riparian,
+        }
+        && (flags.wet
+            || input.project.climate != Climate::Dry
+            || !NEEDS_WATER.iter().any(|p| t.species.starts_with(p)))
+}
+
+/// Whether a place being near water or settlements can change what a recipe picks: it adds palms, figs and oleander
+/// to the choice, or such a model could be picked once the species prefixes give way.
+fn wet_matters(input: &VegetationInput<'_>, spec: &Spec) -> bool {
+    input.project.climate == Climate::Dry
+        && (spec.palms
+            || input.tags.values().any(|t| {
+                t.kind == spec.kind
+                    && NEEDS_WATER.iter().any(|p| t.species.starts_with(p))
+                    && match spec.role {
+                        Role::Any => true,
+                        Role::Hedge => t.hedge,
+                        Role::Fruit => t.fruit,
+                        Role::Riparian => t.riparian,
+                    }
+            }))
+}
+
+/// The key of a table: the recipe, the band (`usize::MAX` above the last one), the leaf type and the flags of the
+/// place, and how far the wishes have given way.
+type Key = (Recipe, usize, u8, bool, bool, bool, u8);
+
+fn leaf_code(leaf: Option<Leaf>) -> u8 {
+    match leaf {
+        None => 0,
+        Some(Leaf::Broadleaved) => 1,
+        Some(Leaf::Needleleaved) => 2,
+    }
+}
+
+fn key(recipe: Recipe, band: Option<usize>, leaf: Option<Leaf>, flags: Flags, keep: Keep) -> Key {
+    (
+        recipe,
+        band.unwrap_or(usize::MAX),
+        leaf_code(recipe.leaf(leaf)),
+        flags.snowy,
+        flags.wet,
+        flags.young && recipe.is_tree(),
+        keep.0,
+    )
+}
+
+/// The tables of every combination a place can have, each made when it is first needed (and then kept), and which
+/// recipes care whether water is near. It changes no result, it saves making the same list for every tree.
+pub(super) struct ModelCache {
+    tables: BTreeMap<Key, OnceLock<Table>>,
+    wet: BTreeMap<Recipe, bool>,
+}
+
+impl ModelCache {
+    pub(super) fn new(input: &VegetationInput<'_>) -> ModelCache {
+        let climate = input.project.climate;
+        let mut tables = BTreeMap::new();
+        let mut wet = BTreeMap::new();
+        let bands = std::iter::once(None).chain((0..input.bands.len()).map(Some));
+        let bands: Vec<Option<usize>> = bands.collect();
+        for recipe in Recipe::ALL {
+            let matters = wet_matters(input, &recipe.spec(None, None));
+            wet.insert(recipe, matters);
+            for &band in &bands {
+                for leaf in [None, Some(Leaf::Broadleaved), Some(Leaf::Needleleaved)] {
+                    for snowy in [false, climate == Climate::Cold] {
+                        for wetness in [false, matters] {
+                            for young in [false, true] {
+                                for keep in ATTEMPTS {
+                                    let flags = Flags {
+                                        snowy,
+                                        wet: wetness,
+                                        young,
+                                    };
+                                    tables
+                                        .entry(key(recipe, band, leaf, flags, keep))
+                                        .or_insert_with(OnceLock::new);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        ModelCache { tables, wet }
+    }
+}
+
+struct Ctx<'a> {
+    input: &'a VegetationInput<'a>,
+    cache: Option<&'a ModelCache>,
+    band_index: Option<usize>,
+    flags: Flags,
+    osm_leaf: Option<Leaf>,
+}
+
+impl<'a> Ctx<'a> {
+    fn new(
+        input: &'a VegetationInput<'a>,
+        cache: Option<&'a ModelCache>,
+        at: (f64, f64),
+    ) -> Ctx<'a> {
+        let real = real_height_m(input, at);
+        let climate = input.project.climate;
+        Ctx {
+            input,
+            cache,
+            band_index: if real.is_nan() {
+                None
+            } else {
+                input.bands.iter().position(|b| real < b.below_m)
+            },
+            flags: Flags {
+                snowy: climate == Climate::Cold
+                    && input.surfaces.at(at.0, at.1) == SurfaceClass::Snow,
+                wet: false,
+                young: young_growth_only(input, at),
+            },
+            osm_leaf: input.forest.osm_leaf(at),
+        }
+    }
+
+    fn band(&self) -> Option<&'a Band> {
+        self.band_index.and_then(|i| self.input.bands.get(i))
+    }
+
+    /// The model of a recipe at the place; `at` is the place (to look for water).
+    fn recipe(&self, recipe: Recipe, leaf: Option<Leaf>, at: (f64, f64), r: f64) -> Option<String> {
+        if recipe.is_tree() && self.band_index.is_none() {
+            // above the tree line
+            return None;
+        }
+        let matters = match self.cache.and_then(|c| c.wet.get(&recipe)) {
+            Some(m) => *m,
+            None => wet_matters(self.input, &recipe.spec(self.band(), leaf)),
+        };
+        let flags = Flags {
+            wet: matters && near_wet(self.input, at),
+            ..self.flags
+        };
+        ATTEMPTS.iter().find_map(|&keep| {
+            if keep.0 == 0 && !flags.snowy {
+                // the same as the next attempt
+                return None;
+            }
+            let k = key(recipe, self.band_index, leaf, flags, keep);
+            let table = match self.cache.and_then(|c| c.tables.get(&k)) {
+                Some(cell) => cell.get_or_init(|| {
+                    Table::build(self.input, &recipe.spec(self.band(), leaf), flags, keep)
+                }),
+                None => {
+                    return Table::build(self.input, &recipe.spec(self.band(), leaf), flags, keep)
+                        .pick(r);
+                }
+            };
+            table.pick(r)
+        })
+    }
+
+    /// The first `attempts` attempts for a wish for one species.
+    fn species(&self, name: String, at: (f64, f64), r: f64) -> Option<String> {
+        let mut spec = Recipe::Single.spec(self.band(), None);
+        spec.palms = false;
+        spec.prefixes = vec![(name, 1.0)];
+        let flags = Flags {
+            wet: self.input.project.climate == Climate::Dry && near_wet(self.input, at),
+            ..self.flags
+        };
+        ATTEMPTS
+            .iter()
+            .take(SPECIES_ATTEMPTS)
+            .find_map(|&keep| Table::build(self.input, &spec, flags, keep).pick(r))
     }
 }
 
@@ -369,9 +613,11 @@ fn near_wet(input: &VegetationInput<'_>, at: (f64, f64)) -> bool {
     })
 }
 
-/// The model for a candidate of `preset` at `at`; see [`super::choose_model`].
+/// The model for a candidate of `preset` at `at`; see [`super::choose_model`]. With a `cache` the lists of candidate
+/// models are made once per combination; the result is the same without.
 pub(super) fn choose(
     input: &VegetationInput<'_>,
+    cache: Option<&ModelCache>,
     preset: &FillPreset,
     at: (f64, f64),
     r: f64,
@@ -383,103 +629,60 @@ pub(super) fn choose(
         .id
         .split_once('/')
         .unwrap_or((preset.id.as_str(), ""));
-    let ctx = Ctx::new(input, at);
-    let all = ATTEMPTS.len();
+    let ctx = Ctx::new(input, cache, at);
+    let leaf = ctx.osm_leaf;
     match base {
-        "forest" => ctx.pick(
-            &ctx.trees(FOREST_SIZES, Some(Stand::Forest), ctx.osm_leaf, false),
-            all,
-            r,
-        ),
-        "undergrowth" => ctx.pick(&ctx.bushes(ONE, Some(Stand::Forest), ctx.osm_leaf), all, r),
+        "forest" => ctx.recipe(Recipe::Forest, leaf, at, r),
+        "undergrowth" => ctx.recipe(Recipe::Undergrowth, leaf, at, r),
         "forest_edge" => {
             if r < EDGE_BUSH_SHARE {
-                ctx.pick(
-                    &ctx.bushes(ONE, None, ctx.osm_leaf),
-                    all,
-                    r / EDGE_BUSH_SHARE,
-                )
+                ctx.recipe(Recipe::EdgeBush, leaf, at, r / EDGE_BUSH_SHARE)
             } else {
-                let tree = ctx.trees(EDGE_TREE_SIZES, Some(Stand::Solitary), ctx.osm_leaf, false);
-                ctx.pick(&tree, all, (r - EDGE_BUSH_SHARE) / (1.0 - EDGE_BUSH_SHARE))
+                let r = (r - EDGE_BUSH_SHARE) / (1.0 - EDGE_BUSH_SHARE);
+                ctx.recipe(Recipe::EdgeTree, leaf, at, r)
             }
         }
-        "scrub" | "corridor_scrub" => {
-            if base == "scrub" && r < SCRUB_TREE_SHARE {
-                let tree = Ctx::free(
-                    Kind::Tree,
-                    EDGE_TREE_SIZES,
-                    Some(Stand::Solitary),
-                    Role::Any,
-                );
-                ctx.pick(&tree, all, r / SCRUB_TREE_SHARE)
-            } else {
-                let r = if base == "scrub" {
-                    (r - SCRUB_TREE_SHARE) / (1.0 - SCRUB_TREE_SHARE)
-                } else {
-                    r
-                };
-                let bush = Ctx::free(Kind::Bush, BUSH_SIZES, Some(Stand::Solitary), Role::Any);
-                ctx.pick(&bush, all, r)
-            }
+        "scrub" if r < SCRUB_TREE_SHARE => {
+            ctx.recipe(Recipe::ScrubTree, None, at, r / SCRUB_TREE_SHARE)
         }
-        "tree_group" => ctx.pick(
-            &ctx.trees(SOLITARY_SIZES, Some(Stand::Solitary), ctx.osm_leaf, true),
-            all,
-            r,
-        ),
-        "park" => ctx.pick(
-            &ctx.trees(
-                SOLITARY_SIZES,
-                Some(Stand::Solitary),
-                Some(Leaf::Broadleaved),
-                true,
-            ),
-            all,
-            r,
-        ),
-        "single_tree" | "tree_row" => single_or_row(&ctx, base, suffix, r),
-        "hedge" => ctx.pick(
-            &Ctx::free(Kind::Bush, BUSH_SIZES, None, Role::Hedge),
-            all,
-            r,
-        ),
-        "vineyard" => ctx.pick(
-            &Ctx::free(Kind::Bush, ONE, Some(Stand::Solitary), Role::Any),
-            all,
-            r,
-        ),
-        "orchard" => ctx.pick(&Ctx::free(Kind::Tree, ANY_SIZE, None, Role::Fruit), all, r),
-        "riparian" => ctx.pick(
-            &Ctx::free(Kind::Tree, ANY_SIZE, None, Role::Riparian),
-            all,
-            r,
-        ),
+        "scrub" => {
+            let r = (r - SCRUB_TREE_SHARE) / (1.0 - SCRUB_TREE_SHARE);
+            ctx.recipe(Recipe::ScrubBush, None, at, r)
+        }
+        "corridor_scrub" => ctx.recipe(Recipe::ScrubBush, None, at, r),
+        "tree_group" => ctx.recipe(Recipe::Group, leaf, at, r),
+        "park" => ctx.recipe(Recipe::Park, None, at, r),
+        "single_tree" | "tree_row" => single_or_row(&ctx, base, suffix, at, r),
+        "hedge" => ctx.recipe(Recipe::Hedge, None, at, r),
+        "vineyard" => ctx.recipe(Recipe::Vineyard, None, at, r),
+        "orchard" => ctx.recipe(Recipe::Orchard, None, at, r),
+        "riparian" => ctx.recipe(Recipe::Riparian, None, at, r),
         _ => None,
     }
 }
 
 /// A single tree: the species of its tags if the tag file has one, else its leaf type, else the band. A tree row:
 /// the leaf type of the row, else broadleaved.
-fn single_or_row(ctx: &Ctx<'_>, base: &str, suffix: &str, r: f64) -> Option<String> {
+fn single_or_row(
+    ctx: &Ctx<'_>,
+    base: &str,
+    suffix: &str,
+    at: (f64, f64),
+    r: f64,
+) -> Option<String> {
     let (species, leaf) = parse_suffix(suffix);
     let row = base == "tree_row";
-    let sizes = if row { SOLITARY_SIZES } else { BIG };
     let leaf = leaf.or(if row {
         Some(Leaf::Broadleaved)
     } else {
         ctx.osm_leaf
     });
+    // no band: above the tree line
+    ctx.band_index?;
     for name in species {
-        let mut spec = ctx.trees(sizes, Some(Stand::Solitary), None, false);
-        spec.prefixes = vec![(name, 1.0)];
-        if let Some(model) = ctx.pick(&spec, SPECIES_ATTEMPTS, r) {
+        if let Some(model) = ctx.species(name, at, r) {
             return Some(model);
         }
     }
-    ctx.pick(
-        &ctx.trees(sizes, Some(Stand::Solitary), leaf, true),
-        ATTEMPTS.len(),
-        r,
-    )
+    ctx.recipe(if row { Recipe::Row } else { Recipe::Single }, leaf, at, r)
 }

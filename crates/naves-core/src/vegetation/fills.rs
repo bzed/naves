@@ -38,7 +38,7 @@ const EDGE_REAL_M: f64 = 15.0;
 const RIPARIAN_REAL_M: f64 = 10.0;
 /// A power line or cable car counts as crossing forest where forest lies this near (map metres).
 const CORRIDOR_FOREST_M: f64 = 20.0;
-/// A tree group under this many square map metres is one tree at its centre, a larger one a disc.
+/// A tree group of at least this many square map metres gets a disc of trees around its centre tree.
 const GROUP_POINT_BELOW_M2: f64 = 100.0;
 /// The density factor of a tree group's disc: above 1 so that every candidate of the disc is kept.
 const GROUP_FACTOR: f64 = 2.0;
@@ -61,7 +61,7 @@ pub const PRESET_IDS: [&str; 13] = [
 ];
 
 /// The default presets of a climate (the spacings are minimum distances, so that the density asked for is within
-/// what the spacing allows, about `0.68 / spacing²` per square metre); `overrides` replace the preset with the same
+/// what the spacing allows, about `0.62 / spacing²` per square metre); `overrides` replace the preset with the same
 /// id. Along a line or a row the spacing is the distance between objects, and the density is not used.
 #[must_use]
 pub fn presets(climate: Climate, overrides: &[FillPreset]) -> BTreeMap<String, FillPreset> {
@@ -293,24 +293,25 @@ impl Builder<'_, '_> {
         }
     }
 
+    /// A tree group: the tree at its centre, which no density can thin out (so a group always has a tree), and for
+    /// a larger one a disc of trees around it.
     fn groups(&mut self) {
         for (i, group) in self.input.forest.groups().iter().enumerate() {
             let id = format!("tree_group/{i}");
-            if group.area_m2 < GROUP_POINT_BELOW_M2 {
-                self.out.points.push(FillPoint {
-                    id,
-                    at: group.at,
-                    preset: "tree_group".to_owned(),
-                });
-            } else {
+            if group.area_m2 >= GROUP_POINT_BELOW_M2 {
                 let radius = (group.area_m2 / std::f64::consts::PI).sqrt();
                 self.out.areas.push(area(
-                    id,
+                    id.clone(),
                     vec![shapes::disc(group.at, radius)],
                     "tree_group",
                     GROUP_FACTOR,
                 ));
             }
+            self.out.points.push(FillPoint {
+                id,
+                at: group.at,
+                preset: "tree_group".to_owned(),
+            });
         }
     }
 
@@ -358,14 +359,15 @@ impl Builder<'_, '_> {
         let index = osmkind::index(data);
         let of_kind = |kind: Kind| index.get(&kind).map_or(&[][..], Vec::as_slice);
 
-        // OSM trees: they keep a park from getting trees of its own, and are single trees
+        // OSM trees, moved with the roads; the ones that are kept keep a park from getting trees of its own
         let mut trees: Vec<((f64, f64), i64)> = Vec::new();
         for &e in of_kind(Kind::Tree) {
             if let ElementRef::Node(id) = e
                 && let Some(node) = data.nodes.get(&id)
                 && let Ok(at) = self.input.frame.to_map(node.lat, node.lon)
+                && let Some(place) = self.single_tree(node, at)
             {
-                trees.push((at, id));
+                trees.push((place, id));
             }
         }
         for &e in of_kind(Kind::Ground) {
@@ -373,9 +375,6 @@ impl Builder<'_, '_> {
         }
         for &e in of_kind(Kind::TreeLine) {
             self.tree_line(data, &projected, e);
-        }
-        for (at, id) in trees {
-            self.single_tree(data, at, id);
         }
     }
 
@@ -475,11 +474,13 @@ impl Builder<'_, '_> {
         }
     }
 
-    /// A tree that OSM maps, moved with the road, rail or waterway beside it.
-    fn single_tree(&mut self, data: &OsmData, at: (f64, f64), id: i64) {
-        let Some(tags) = data.nodes.get(&id).map(|n| &n.tags) else {
-            return;
-        };
+    /// A tree that OSM maps, moved with the road, rail or waterway beside it: where it stands, `None` if it found no
+    /// free place.
+    fn single_tree(
+        &mut self,
+        node: &naves_formats::osm::Node,
+        at: (f64, f64),
+    ) -> Option<(f64, f64)> {
         let place = match follow_point(
             at,
             Form::Tree,
@@ -494,15 +495,16 @@ impl Builder<'_, '_> {
             Followed::Stays => at,
             Followed::Dropped => {
                 self.out.followers_dropped += 1;
-                return;
+                return None;
             }
         };
-        let key = self.preset_key("single_tree", &tree_suffix(tags));
+        let key = self.preset_key("single_tree", &tree_suffix(&node.tags));
         self.out.points.push(FillPoint {
-            id: format!("single_tree/node/{id}"),
+            id: format!("single_tree/node/{}", node.id),
             at: place,
             preset: key,
         });
+        Some(place)
     }
 }
 
@@ -534,9 +536,14 @@ pub fn vegetation_fills(input: &VegetationInput<'_>) -> Fills {
 }
 
 /// The real height at a map position in metres.
-fn real_height_m(input: &VegetationInput<'_>, at: (f64, f64)) -> f64 {
+pub(super) fn real_height_m(input: &VegetationInput<'_>, at: (f64, f64)) -> f64 {
     let scale = input.project.scale.height;
     f64::from(input.heightmap.sample(at.0, at.1).height) / if scale > 0.0 { scale } else { 1.0 }
+}
+
+/// The width of the forest edge in map metres.
+fn edge_reach_m(input: &VegetationInput<'_>) -> f64 {
+    EDGE_REAL_M * input.project.scale.horizontal
 }
 
 /// The density factor of the altitude band at `at`; 0 above the last band (no trees).
@@ -547,7 +554,7 @@ fn band_density(input: &VegetationInput<'_>, at: (f64, f64)) -> f64 {
 /// The share of the candidates of `preset` that stay at `at`, 0 to 1 (only the fills of areas ask).
 ///
 /// `forest`: tree cover (smooth over the edge) times the density of the altitude band, nothing above the last
-/// band; `forest_edge`: the same within 15 m real of the forest's edge; `undergrowth`: inside forest;
+/// band and nothing within 15 m real of the forest's edge; `forest_edge`: that band inside the forest; `undergrowth`: inside forest;
 /// `scrub`: on scrub ground; `corridor_scrub`: where forest lies on or within 20 m of the strip; `riparian`: outside
 /// forest; `tree_group` and `park`: below the tree line.
 #[must_use]
@@ -555,11 +562,16 @@ pub fn share_at(input: &VegetationInput<'_>, preset: &str, at: (f64, f64)) -> f6
     let base = preset.split('/').next().unwrap_or(preset);
     let forest = input.forest;
     match base {
-        "forest" => forest.share(at) * band_density(input, at),
-        "forest_edge" => {
-            let reach = EDGE_REAL_M * input.project.scale.horizontal;
-            if forest.edge_distance_m(at) <= reach {
+        "forest" => {
+            if forest.edge_distance_m(at) <= edge_reach_m(input) {
+                0.0
+            } else {
                 forest.share(at) * band_density(input, at)
+            }
+        }
+        "forest_edge" => {
+            if forest.is_forest(at) && forest.edge_distance_m(at) <= edge_reach_m(input) {
+                band_density(input, at)
             } else {
                 0.0
             }
@@ -613,7 +625,7 @@ pub fn choose_model(
     at: (f64, f64),
     r: f64,
 ) -> Option<String> {
-    choose::choose(input, preset, at, r)
+    choose::choose(input, None, preset, at, r)
 }
 
 /// The objects of `fills`: [`crate::fill::fill`] with the project's seed and density, the exclusion mask, and
@@ -628,7 +640,11 @@ pub fn place_fills(
     all.extend(fills.extra_presets.clone());
     let blocked = |at: (f64, f64), form: Form| input.mask.blocked(at, form);
     let share = |preset: &str, at: (f64, f64)| share_at(input, preset, at);
-    let choose = |preset: &FillPreset, at: (f64, f64), r: f64| choose_model(input, preset, at, r);
+    // the lists of candidate models are made once per combination, not once per tree
+    let cache = choose::ModelCache::new(input);
+    let choose = |preset: &FillPreset, at: (f64, f64), r: f64| {
+        choose::choose(input, Some(&cache), preset, at, r)
+    };
     let ctx = FillContext {
         seed: input.project.vegetation.seed,
         density: input.project.vegetation.density,

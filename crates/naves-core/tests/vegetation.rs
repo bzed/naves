@@ -949,13 +949,25 @@ fn edges_get_bushes_and_small_trees() {
         .filter(|o| within_box(o, 0.0, 300.0, 400.0, 700.0))
         .collect();
     assert!(edge.len() >= 8, "{} edge objects", edge.len());
-    // the outer 15 m real are 7.5 m on the map (half scale)
+    // the outer 15 m real are 7.5 m on the map (half scale); the outline is a raster whose forest cells start at
+    // x = 99.6, so nothing stands outside it
     assert!(
-        edge.iter().all(|o| (99.0..=109.5).contains(&o.x)),
+        edge.iter().all(|o| (99.5..=109.5).contains(&o.x)),
         "{:?}",
-        edge.iter().map(|o| o.x).fold(f64::MIN, f64::max)
+        edge.iter().map(|o| o.x).fold(f64::MAX, f64::min)
     );
     assert!(edge.iter().any(|o| v.tag(o).kind == ModelKind::Bush));
+    // the forest proper starts where the edge band ends (15 m real = 7.5 m map, plus a cell)
+    let inner: Vec<_> = of(&objects, "forest")
+        .into_iter()
+        .filter(|o| within_box(o, 0.0, 300.0, 400.0, 700.0))
+        .collect();
+    assert!(inner.len() > 100);
+    assert!(
+        inner.iter().all(|o| o.x >= 105.0),
+        "forest trees in the edge band at {}",
+        inner.iter().map(|o| o.x).fold(f64::MAX, f64::min)
+    );
     assert!(
         edge.iter()
             .filter(|o| v.tag(o).kind == ModelKind::Tree)
@@ -1713,4 +1725,107 @@ fn a_dry_forest_has_trees_although_it_has_solitary_models_only() {
     let trees = of(&objects, "forest");
     assert!(trees.len() > 200, "{} trees", trees.len());
     assert!(trees.iter().all(|o| v.tag(o).kind == ModelKind::Tree));
+}
+
+/// Small clusters of tree cover that become tree groups: the boxes are a few `WorldCover` pixels wide.
+fn group_cover(x: f64, y: f64) -> u8 {
+    let boxes = [
+        (200.0, 212.0, 200.0, 212.0),
+        (300.0, 314.0, 300.0, 314.0),
+        (400.0, 416.0, 400.0, 416.0),
+        (500.0, 510.0, 500.0, 520.0),
+        (600.0, 618.0, 600.0, 612.0),
+        (700.0, 712.0, 700.0, 716.0),
+    ];
+    if boxes.iter().any(|b| inside(x, y, b.0, b.1, b.2, b.3)) {
+        10
+    } else {
+        30
+    }
+}
+
+#[test]
+fn every_tree_group_has_a_tree() {
+    for (climate, density) in [
+        (Climate::Temperate, None),
+        (Climate::Dry, None),
+        (Climate::Cold, Some(1.0)),
+        (Climate::Dry, Some(1.0)),
+    ] {
+        let mut p = project();
+        p.climate = climate;
+        if let Some(d) = density {
+            p.fills.push(FillSetting {
+                id: "tree_group".into(),
+                form: FillForm::Tree,
+                spacing_m: 4.5,
+                density_per_ha: d,
+                max_slope_deg: 45.0,
+                half_density_from_deg: 35.0,
+                scale: (0.9, 1.1),
+                tilt_deg: 0.0,
+                models: BTreeMap::new(),
+            });
+        }
+        let v = plain(p, Some(&group_cover));
+        let groups = v.forest.groups().to_vec();
+        assert!(groups.len() >= 4, "{} groups", groups.len());
+        assert!(
+            groups.iter().any(|g| g.area_m2 >= 100.0),
+            "a group that is a disc"
+        );
+        let objects = v.run(0.0, 0.0, 1000.0, 1000.0);
+        let trees = of(&objects, "tree_group");
+        for g in &groups {
+            let reach = (g.area_m2 / std::f64::consts::PI).sqrt() + 1.5;
+            assert!(
+                trees
+                    .iter()
+                    .any(|o| (o.x - g.at.0).hypot(o.y - g.at.1) <= reach),
+                "no tree in the group at {:?} ({} m2) under {climate:?}, density {density:?}",
+                g.at,
+                g.area_m2
+            );
+        }
+    }
+}
+
+#[test]
+fn an_osm_tree_that_is_dropped_does_not_keep_its_park_bare() {
+    let p = project();
+    let mut osm = Osm::new(&p);
+    osm.rect(22, &[("leisure", "park")], 100.0, 100.0, 220.0, 220.0);
+    osm.node(160.0, 160.0, &[("natural", "tree")]);
+    // a road 6 m south of the tree; a building where the tree would be moved to
+    let mut surr = road_strip(154.0, 3.0);
+    surr.kept.push(KeptShape {
+        kind: KeepKind::Building,
+        outline: Outline::Ring {
+            outer: vec![
+                (150.0, 158.0),
+                (170.0, 158.0),
+                (170.0, 170.0),
+                (150.0, 170.0),
+            ],
+            holes: Vec::new(),
+        },
+        trees_m: 3.0,
+        bushes_m: 1.0,
+    });
+    let v = Veg::new(p, None, osm.data, surr, flat_sized(1000.0));
+    let input = v.input();
+    let fills = vegetation_fills(&input);
+    assert_eq!(fills.followers_dropped, 1);
+    let objects = place_fills(&input, &fills, None);
+    assert_eq!(of(&objects, "single_tree").len(), 0);
+    assert!(of(&objects, "park").len() >= 10, "the park has no trees");
+}
+
+#[test]
+fn placing_twice_gives_the_same_objects() {
+    let v = plain(project(), Some(&forest_cover));
+    assert_eq!(
+        v.run(100.0, 100.0, 500.0, 500.0),
+        v.run(100.0, 100.0, 500.0, 500.0)
+    );
 }
