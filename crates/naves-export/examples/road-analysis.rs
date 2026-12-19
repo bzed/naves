@@ -9856,6 +9856,10 @@ fn corridor_runs(
 /// Where the lines `a` and `b` cross, as `corridor::crossings` counts them: each pass-through away from the ends of both
 /// lines, and each end of one line that lies within `END_CONTACT_M` of the other (not near an end of it), marked `end`. For the
 /// pair lines, so that a crossing can be found on the map (the pair's own `at` is the first point of its first line).
+///
+/// This re-implements the contact rule of the core's `crossings_of` (with `ends_on` and `near_an_end`,
+/// `crates/naves-core/src/corridor/measure.rs`), which is private there. The two must agree: the number of places printed
+/// for a pair must equal its count. Change both together.
 fn crossing_places(a: &[(f64, f64)], b: &[(f64, f64)]) -> String {
     use naves_core::corridor::END_CONTACT_M;
     let dist = |p: (f64, f64), q: (f64, f64)| (p.0 - q.0).hypot(p.1 - q.1);

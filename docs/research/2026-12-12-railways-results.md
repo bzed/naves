@@ -619,7 +619,7 @@ exception holds; "short" is the shortfall of the run in metres. The verdict lett
 - **B (10, `Bridge`):** right. A bridge deck is held (bridges are not moved or scaled) and the road runs along its approach or under it.
 - **C (18, `BetweenTwo`, held by a waterway reach `…#0`):** right under today's rules, but only for now. The road lies between the track and a river or stream, and water is not moved until the water plan; the rail is held in the first pass and freed whole only in the second, which has no gain on this map. These are the largest group and the ones the water plan can resolve.
 - **D (2, `BetweenTwo` and `Bridge`, road 46911144):** **doubtful.** 301 m of track stand on road 46911144 here (234 m in 14 pieces in the 375 m run, 67 m in 4 pieces). The cause holds in the data (the river 157901085 and the bridge 240795464 hold the road), but "kept track on a road" is what the plan wants at zero. For the maintainer. It is not the step's doing: `c00` already kept the track on this road (18 pieces on 46911144, `c00-joints.out` lines 209 to 212); the step removed the 6 pieces of the run on road 73987756 there.
-- **I (1, E46, `Crossing`, no run):** right in the data, open in the result. OpenStreetMap draws road 1248745625 as a dead end at the track, and the clearance counts its end as a crossing; the exception says the railway's widened curve passes over that end. But after the step the track truly crosses the road twice (`c16b3d-r3.out:2269` to `2291`: first round 1 to 0, second round 1 to 2) without a level crossing in the data. This is the ledger's class C (a widened curve across a held road end, railway 157901080). The data fix is the one the finding names: a level crossing in OpenStreetMap or the road ended short of the track in the editor. For the maintainer (point 15).
+- **I (1, E46, `Crossing`, no run):** right in the data. Road 1248745625 is a dead end in OpenStreetMap, and its end lies on the widened curve of railway 157901080 at (5266.1, 7188.1): one end contact, no pass-through (`CORRIDOR crossing_placed track … (5266.1, 7188.1) end`, `c16-cross7-on.out`). The drawn line of the railway does not touch the road. The contact is there on the unmoved roads too (`RAIL crossing_placed_unmoved_roads`), so it comes from the widening of the curve, not from the step's road moves. A trial solve of the second round would have made the track cross the road twice (`CORRIDOR CROSSING Second round … before 1 after 2 true held`); the crossing round held the arms, and that state was not kept. This is the ledger's class C. The fix is in the data: a level crossing in OpenStreetMap, or the road ended short of the track in the editor. For the maintainer (point 15).
 - **E (1, `AtLimit`):** right. Road 331358138 has moved the full 20 m and is still 4.8 m short.
 - **F (1, `WouldSplitNetwork`):** right. Taking the road out of the way would split the road network. 40 m of track are left out there.
 - **G (2, `RailFitBreaks`):** weak. The cause is the rail fit's, not a hold: the fitted track breaks inside the room of the road (3.4 m and 0.7 m short, 5 m and 9 m long). It is a fit limit, not geometry.
@@ -765,8 +765,11 @@ and a path woven across each other with no junction. Road 333104024 crosses trac
 Crossings with the track are unchanged (5 and 5). This is a gap in what the step covers. The maintainer chooses: make trackbeds members
 of the step (so that a moved road keeps its room from them or joins them), or accept these crossings.
 
-**15. Class C, the 46th exception (E46).** The widened curve of railway 157901080 passes over the dead end of road 1248745625 at
-(5266.2, 7188.6) and, after the step, truly crosses the road twice with no level crossing in the data. See verdict I.
+**15. Class C, the 46th exception (E46).** The widened curve of railway 157901080 ends up under the dead end of road
+1248745625: the road's end lies on the track at (5266.1, 7188.1), one end contact with no level crossing in the data.
+The drawn line does not touch the road, and the step's road moves do not cause it (the same contact is there on the
+unmoved roads). A trial of the second round that crossed the road twice was held back by the crossing round. See
+verdict I.
 
 **16. The 7 height conflicts that "cannot come to the track's height".** The plan's Step 3 says each such conflict is a defect to
 fix, not a stop. Seven remain in `r3` (5 at the rail bridge 1343869453, 2 at the T2 residual) and stand by rulings (the track
