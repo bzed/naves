@@ -2448,15 +2448,6 @@ pub fn generate_from(
         roads.catalog.as_ref(),
         &generated,
     );
-    // what the vegetation keeps free of the placed models and of the decks, as outlines (only for the stage)
-    let (placed_outlines, deck_outlines) = if stages.vegetation {
-        (
-            footprints(&placed_edits.objects, &[], roads.catalog.as_ref()),
-            footprints(&[], &spans, roads.catalog.as_ref()),
-        )
-    } else {
-        (Vec::new(), Vec::new())
-    };
     // the placed models come after the generated objects, the replaced bridges after them
     objects.extend(placed_edits.objects);
     heights.extend(placed_edits.heights);
@@ -2467,6 +2458,17 @@ pub fn generate_from(
         objects.push(pipe.object);
         heights.push(narrow(pipe.height));
     }
+    // what the vegetation keeps free of the objects as they end up in the world (the user's models and replaced
+    // bridges, the road pieces the user moved or replaced, the orphaned edits that became objects of their own, the
+    // pipes) and of the decks, as outlines; only for the stage
+    let (placed_outlines, deck_outlines) = if stages.vegetation {
+        (
+            footprints(&objects, &[], roads.catalog.as_ref()),
+            footprints(&[], &spans, roads.catalog.as_ref()),
+        )
+    } else {
+        (Vec::new(), Vec::new())
+    };
 
     let (mut surfaces, mut warnings) = decide_ground(project, &sources, &heightmap, progress)?;
     if !unprojected.is_empty() {

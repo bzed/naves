@@ -32,7 +32,7 @@ use naves_core::heightmap::{Heightmap, HeightmapError};
 use naves_core::imagery::{ImageryError, TileImagery, load_imagery};
 use naves_core::lot::{LotReport, SurfaceSource, centre};
 use naves_core::netclean::CleanReport;
-use naves_core::objects::{OverridesError, piece_transform};
+use naves_core::objects::{OverridesError, PlacedObject, piece_transform};
 use naves_core::profile::ProfileError;
 use naves_core::project::{ImageryFile, Project, ProjectError};
 use naves_core::reroute::{Candidate, RerouteReport, ZoneOutcome};
@@ -54,7 +54,7 @@ use crate::osm_report::{OsmSummary, source_notices};
 use crate::scripts::{MISSION_SCRIPT_DIR, MISSION_SCRIPT_FILE, mission_script};
 use crate::tools::{ToolError, Tools};
 use crate::tree_catalog::{plant_archives_of, unpack_plants};
-use crate::vegetation_stage::plant_transform;
+use crate::vegetation_stage::{Tilt, plant_transform};
 use crate::weather_fetch::SOURCE as WEATHER_SOURCE;
 use naves_core::edits::{EditIssue, TerrainIssue};
 use naves_core::osmkind::PlaceName;
@@ -782,27 +782,43 @@ fn plants_of(generated: &Generated) -> (BTreeSet<String>, Vec<&'static str>) {
     (plants, addons)
 }
 
-/// The objects of the world file, numbered from 1: the build's objects in the order of their ids, then the plants
-/// of the vegetation stage in theirs.
-fn world_objects(generated: &Generated) -> Vec<WorldObject> {
-    let roads = generated
-        .objects
+/// Whether the world has roads (the plants are no road objects: only the build's own objects make a world with
+/// roads), the models of the build's own objects, the plant models, and the plant addons the world requires.
+fn world_parts(
+    generated: &Generated,
+) -> (bool, BTreeSet<String>, BTreeSet<String>, Vec<&'static str>) {
+    let models = generated.objects.iter().map(|o| o.model.clone()).collect();
+    let (plants, addons) = plants_of(generated);
+    (!generated.objects.is_empty(), models, plants, addons)
+}
+
+/// The objects of the world file, numbered from 1: the build's `objects` with their `heights` in the order of their
+/// ids, then the plants of the vegetation stage in theirs. The plants are consumed, so that their model names are
+/// not held twice while the world is written.
+fn world_objects(
+    objects: &[PlacedObject],
+    heights: &[f32],
+    (trees, tree_heights, tilts): (Vec<PlacedObject>, Vec<f32>, Vec<Tilt>),
+) -> Vec<WorldObject> {
+    let roads = objects
         .iter()
-        .zip(&generated.heights)
-        .map(|(object, height)| (object, piece_transform(object, *height)));
-    let plants = generated
-        .vegetation
-        .iter()
-        .zip(&generated.vegetation_heights)
-        .zip(&generated.vegetation_tilts)
-        .map(|((object, height), tilt)| (object, plant_transform(object, *height, *tilt)));
+        .zip(heights)
+        .map(|(object, height)| (object.model.clone(), piece_transform(object, *height)));
+    let plants = trees
+        .into_iter()
+        .zip(tree_heights)
+        .zip(tilts)
+        .map(|((object, height), tilt)| {
+            let transform = plant_transform(&object, height, tilt);
+            (object.model, transform)
+        });
     roads
         .chain(plants)
         .enumerate()
-        .map(|(index, (object, transform))| WorldObject {
+        .map(|(index, (model, transform))| WorldObject {
             transform,
             id: i32::try_from(index + 1).unwrap_or(i32::MAX),
-            model: object.model.clone(),
+            model,
         })
         .collect()
 }
@@ -1532,6 +1548,10 @@ fn add_source_notices(project_dir: &Path, project: &Project, generated: &mut Gen
 ///
 /// # Errors
 /// As [`build`].
+#[expect(
+    clippy::too_many_lines,
+    reason = "the build is one list of steps, in the order they run, and each is a few lines"
+)]
 pub fn build_with(
     project_dir: &Path,
     tools: &Tools,
@@ -1597,11 +1617,13 @@ pub fn build_with(
     layout.clean()?;
 
     progress("Writing the world and converting the images");
-    let objects = world_objects(&generated);
-    // the plants are no road objects: only the build's own objects make a world with roads
-    let has_roads = !generated.objects.is_empty();
-    let models: BTreeSet<String> = generated.objects.iter().map(|o| o.model.clone()).collect();
-    let (plants, plant_addons) = plants_of(&generated);
+    let (has_roads, models, plants, plant_addons) = world_parts(&generated);
+    let trees = (
+        std::mem::take(&mut generated.vegetation),
+        std::mem::take(&mut generated.vegetation_heights),
+        std::mem::take(&mut generated.vegetation_tilts),
+    );
+    let objects = world_objects(&generated.objects, &generated.heights, trees);
     let names = &generated.place_names;
     stage_world(
         &layout,

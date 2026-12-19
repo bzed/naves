@@ -18,14 +18,16 @@ use std::path::{Path, PathBuf};
 
 use dayzmake_core::pbo::{PBO, PackOptions};
 use dayzmake_core::warning::Warnings;
-use naves_core::edits::{By, HeightMode, NewModel, ObjectEdits};
+use naves_core::catalog::testing::synthetic_catalog;
+use naves_core::edits::{By, HeightMode, NewModel, NewObjectEdit, ObjectAction, ObjectEdits};
+use naves_core::objects::ObjectId;
 use naves_core::objects::PlacedObject;
 use naves_core::project::Project;
 use naves_core::surface::SurfaceClass;
 use naves_core::validate::Rule;
 use naves_core::vegetation::tags::{SHIPPED_TAGS, read_tags};
 use naves_export::build::build_with;
-use naves_export::generate::{Generated, Stages, generate_with};
+use naves_export::generate::{Generated, Stages, generate_with, read_source};
 use naves_export::testing::FakeEnv;
 use naves_export::vegetation_stage::{Tilt, plant_transform};
 use naves_formats::odol::synthetic::model_bytes;
@@ -148,11 +150,14 @@ fn lat_of(y: f64) -> f64 {
     CENTRE.0 + (y - MAP_M / 2.0) / 111_000.0
 }
 
-/// A GeoTIFF of 0.00005 degree pixels around the map, flat.
-fn dem() -> Vec<u8> {
+/// A GeoTIFF of 0.00005 degree pixels around the map, flat or rising towards the east.
+fn dem(slope: f64) -> Vec<u8> {
     let (west, north, pixel) = (12.96, 47.56, 0.00005);
     let (columns, rows) = (600_u32, 400_u32);
-    let data = vec![FLAT_M; (columns * rows) as usize];
+    // `slope` metres of rise per metre towards the east (a pixel is about 3.755 m wide)
+    let data: Vec<f32> = (0..rows)
+        .flat_map(|_| (0..columns).map(|c| FLAT_M + (slope * f64::from(c) * 3.755) as f32))
+        .collect();
     let mut cur = Cursor::new(Vec::new());
     {
         let mut enc = TiffEncoder::new(&mut cur).unwrap();
@@ -183,11 +188,36 @@ const LOT: (f64, f64) = (600.0, 800.0);
 /// The place of the placed model.
 const MODEL_AT: (f64, f64) = (300.0, 700.0);
 
+/// What differs between the projects of the tests.
+#[derive(Clone, Copy)]
+struct Opts {
+    /// `[vegetation] density`.
+    density: f64,
+    /// The rise of the ground towards the east, metres per metre.
+    slope: f64,
+    /// A river under a bridge in the middle of the road (the road is then three ways).
+    bridge: bool,
+}
+
+impl Default for Opts {
+    fn default() -> Opts {
+        Opts {
+            density: 0.25,
+            slope: 0.0,
+            bridge: false,
+        }
+    }
+}
+
 /// A project of 1000 m: a forest of OpenStreetMap, a service road through it and a car park in it.
 fn project(proj: &Path) -> Project {
+    project_with(proj, Opts::default())
+}
+
+fn project_with(proj: &Path, opts: Opts) -> Project {
     std::fs::create_dir_all(proj.join("dem")).unwrap();
     std::fs::create_dir_all(proj.join("osm")).unwrap();
-    std::fs::write(proj.join("dem/flat.tif"), dem()).unwrap();
+    std::fs::write(proj.join("dem/flat.tif"), dem(opts.slope)).unwrap();
     let corner = |base: i64, (lo, hi): (f64, f64)| -> Vec<(i64, f64, f64)> {
         [(lo, lo), (hi, lo), (hi, hi), (lo, hi)]
             .iter()
@@ -199,7 +229,7 @@ fn project(proj: &Path) -> Project {
     nodes.extend(corner(100, LOT));
     nodes.push((50, lat_of(300.0), lon_of(100.0)));
     nodes.push((51, lat_of(300.0), lon_of(900.0)));
-    let ways = vec![
+    let mut ways = vec![
         (10, vec![50, 51], vec![("highway", "service")]),
         (
             100,
@@ -212,13 +242,34 @@ fn project(proj: &Path) -> Project {
             vec![("landuse", "forest")],
         ),
     ];
+    if opts.bridge {
+        // the road is a track in three ways, the 30 m middle one a bridge over a river
+        let track = vec![("highway", "track"), ("tracktype", "grade2")];
+        let mut deck = track.clone();
+        deck.push(("bridge", "yes"));
+        nodes.retain(|n| n.0 != 51);
+        nodes.extend([
+            (51, lat_of(300.0), lon_of(400.0)),
+            (52, lat_of(300.0), lon_of(430.0)),
+            (53, lat_of(300.0), lon_of(900.0)),
+            (54, lat_of(290.0), lon_of(415.0)),
+            (55, lat_of(310.0), lon_of(415.0)),
+        ]);
+        ways.retain(|w| w.0 != 10);
+        ways.extend([
+            (10, vec![50, 51], track.clone()),
+            (11, vec![51, 52], deck),
+            (12, vec![52, 53], track),
+            (13, vec![54, 55], vec![("waterway", "river")]),
+        ]);
+    }
     std::fs::write(proj.join("osm/forest.osm.pbf"), pbf(&nodes, &ways)).unwrap();
     let mut p = Project::new("Test", CENTRE.0, CENTRE.1, MAP_M);
     p.scale.horizontal = 1.0;
     p.scale.height = 1.0;
     p.grid.terrain_size = 512;
     p.grid.land_size = 64;
-    p.vegetation.density = 0.25;
+    p.vegetation.density = opts.density;
     p.sources.dem = vec!["dem/flat.tif".into()];
     p.sources.osm = vec!["osm/forest.osm.pbf".into()];
     p.save(proj).unwrap();
@@ -283,12 +334,16 @@ fn quiet(_: &str) {}
 
 /// The fake tools, with the plant archive, and the project.
 fn setup() -> (tempfile::TempDir, FakeEnv, PathBuf, Project) {
+    setup_with(Opts::default())
+}
+
+fn setup_with(opts: Opts) -> (tempfile::TempDir, FakeEnv, PathBuf, Project) {
     let dir = tempfile::tempdir().unwrap();
     let env = FakeEnv::new(&dir.path().join("fake")).unwrap();
     write_plants_archive(&env.server);
     let proj = dir.path().join("proj");
     std::fs::create_dir_all(&proj).unwrap();
-    let p = project(&proj);
+    let p = project_with(&proj, opts);
     (dir, env, proj, p)
 }
 
@@ -644,33 +699,86 @@ fn binarize_gets_the_plant_models_on_its_drive_and_they_are_removed_after() {
 
 // --- the stage off --------------------------------------------------------------------------------------------------
 
+/// A hash (FNV-1a, 64 bit) of everything the build with the stage off decides on the synthetic project: every object
+/// with its height, the ground class of every cell, the heights of the terrain and the top-level keys of
+/// `report.json`.
+///
+/// `OFF_DIGEST` was made by this function on the commit before the vegetation stage existed (0ff7d3b4), in a
+/// temporary worktree, with the same project. To make it again after a change that is meant to change the build: run
+/// `with_vegetation_off_the_build_is_unchanged` and take the value it prints; for the pin to mean something it must
+/// have been made without the vegetation code.
+fn off_digest(generated: &Generated, report: &serde_json::Value) -> u64 {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    let mut eat = |bytes: &[u8]| {
+        for b in bytes {
+            hash ^= u64::from(*b);
+            hash = hash.wrapping_mul(0x0100_0000_01b3);
+        }
+    };
+    for (object, height) in generated.objects.iter().zip(&generated.heights) {
+        eat(object.model.as_bytes());
+        for v in [object.x, object.y, object.yaw, object.scale] {
+            eat(&v.to_bits().to_le_bytes());
+        }
+        eat(&height.to_bits().to_le_bytes());
+    }
+    let surfaces = &generated.surfaces;
+    for row in 0..surfaces.size {
+        for col in 0..surfaces.size {
+            let at = (
+                (f64::from(col) + 0.5) * surfaces.cell_m,
+                (f64::from(row) + 0.5) * surfaces.cell_m,
+            );
+            eat(format!("{:?}", surfaces.at(at.0, at.1)).as_bytes());
+        }
+    }
+    for h in &generated.heightmap.h {
+        eat(&h.to_bits().to_le_bytes());
+    }
+    for key in report.as_object().unwrap().keys() {
+        eat(key.as_bytes());
+    }
+    hash
+}
+
+/// The digest of the build of the synthetic project made without any vegetation code.
+const OFF_DIGEST: u64 = 0x0e76_fb16_5c95_00d2;
+
 #[test]
 fn with_vegetation_off_the_build_is_unchanged() {
     let (_dir, env, proj, p) = setup();
     // the default of this release is off
     assert!(!Stages::default().vegetation);
-    let by_default = generate_with(&proj, &p, &env.tools(), Stages::default(), &quiet).unwrap();
-    let explicit = generate_with(&proj, &p, &env.tools(), off(), &quiet).unwrap();
-    assert_eq!(by_default.vegetation.len(), 0);
-    assert!(by_default.vegetation_report.is_none());
-    assert_eq!(by_default.heightmap, explicit.heightmap);
-    assert_eq!(by_default.surfaces, explicit.surfaces);
-    assert_eq!(by_default.objects, explicit.objects);
-    assert_eq!(by_default.heights, explicit.heights);
-    // no forest floor: the ground is what it was decided to be (the stage paints nothing)
+    let generated = generate_with(&proj, &p, &env.tools(), Stages::default(), &quiet).unwrap();
+    assert_eq!(generated.vegetation.len(), 0);
+    assert!(generated.vegetation_report.is_none());
+    build_with(&proj, &env.tools(), Stages::default(), &quiet).unwrap();
+    let text = std::fs::read_to_string(proj.join("build/report.json")).unwrap();
+    let report: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert!(report.get("vegetation").is_none(), "{text}");
+    let digest = off_digest(&generated, &report);
+    assert_eq!(
+        digest, OFF_DIGEST,
+        "the build with the stage off changed; digest {digest:#018x}"
+    );
+}
+
+#[test]
+fn the_stage_changes_the_ground_and_nothing_else_of_the_build() {
+    let (_dir, env, proj, p) = setup();
+    let off = generate_with(&proj, &p, &env.tools(), off(), &quiet).unwrap();
+    let on = generate_with(&proj, &p, &env.tools(), on(), &quiet).unwrap();
     let forest_floor = |c: SurfaceClass| {
         matches!(
             c,
             SurfaceClass::ForestConifer | SurfaceClass::ForestDeciduous
         )
     };
-    let on = generate_with(&proj, &p, &env.tools(), on(), &quiet).unwrap();
-    assert_ne!(by_default.surfaces, on.surfaces);
+    assert_ne!(off.surfaces, on.surfaces);
     assert!(forest_floor(on.surfaces.at(250.0, 450.0)));
-    // the objects of the build are the same with the stage on
-    assert_eq!(by_default.objects, on.objects);
-    assert_eq!(by_default.heights, on.heights);
-    assert_eq!(by_default.violations, explicit.violations);
+    assert_eq!(off.heightmap, on.heightmap);
+    assert_eq!(off.objects, on.objects);
+    assert_eq!(off.heights, on.heights);
 }
 
 #[test]
@@ -712,4 +820,159 @@ fn with_vegetation_on_and_no_plants_archive_the_build_says_which() {
     let p = project(&proj);
     let error = generate_with(&proj, &p, &env.tools(), on(), &quiet).unwrap_err();
     assert!(error.to_string().contains("plants.pbo"), "{error}");
+}
+
+// --- what is kept free ----------------------------------------------------------------------------------------------
+
+/// The outline of an object of the catalog in map metres (as the build draws it).
+fn outline_of(object: &PlacedObject) -> Vec<(f64, f64)> {
+    let (sin, cos) = object.yaw.sin_cos();
+    synthetic_catalog()
+        .footprint(&object.model)
+        .unwrap()
+        .iter()
+        .map(|&(x, y)| {
+            (
+                object.x + object.scale * (x * sin + y * cos),
+                object.y + object.scale * (x * cos - y * sin),
+            )
+        })
+        .collect()
+}
+
+fn inside(ring: &[(f64, f64)], at: (f64, f64)) -> bool {
+    let mut odd = false;
+    for (i, &(x1, y1)) in ring.iter().enumerate() {
+        let (x2, y2) = *ring.get((i + 1) % ring.len()).unwrap();
+        if (y1 > at.1) != (y2 > at.1) && at.0 < (x2 - x1) * (at.1 - y1) / (y2 - y1) + x1 {
+            odd = !odd;
+        }
+    }
+    odd
+}
+
+fn trees_in(generated: &Generated, ring: &[(f64, f64)]) -> usize {
+    generated
+        .vegetation
+        .iter()
+        .filter(|o| inside(ring, (o.x, o.y)))
+        .count()
+}
+
+#[test]
+fn a_moved_road_piece_and_an_orphan_object_keep_trees_off() {
+    let dense = Opts {
+        density: 4.0,
+        ..Opts::default()
+    };
+    let (_dir, env, proj, p) = setup_with(dense);
+    let control = generate_with(&proj, &p, &env.tools(), on(), &quiet).unwrap();
+    let frame = read_source(&proj, &p).unwrap().frame;
+    let piece = control.objects.get(10).unwrap().clone();
+    let id = piece.id.clone().unwrap();
+    assert!(piece.model.contains("parts"), "{}", piece.model);
+    // the piece moves 130 m north into the forest, an edit for an object no build makes lands at (450, 520)
+    let to_geo = |x: f64, y: f64| frame.to_geo(x, y).unwrap();
+    let moved_at = (piece.x, piece.y + 130.0);
+    let orphan_at = (450.0, 520.0);
+    let mut edits = ObjectEdits::load(&proj).unwrap();
+    edits
+        .set_object_edit(NewObjectEdit {
+            object: id.clone(),
+            generated_model: piece.model.clone(),
+            generated_at: to_geo(piece.x, piece.y),
+            generated_yaw_deg: piece.yaw.to_degrees(),
+            edit: ObjectAction::Moved {
+                at: to_geo(moved_at.0, moved_at.1),
+                yaw_deg: 90.0,
+            },
+            by: By::User,
+        })
+        .unwrap();
+    edits
+        .set_object_edit(NewObjectEdit {
+            object: ObjectId {
+                slot: id.slot + 1000,
+                ..id
+            },
+            generated_model: piece.model.clone(),
+            generated_at: to_geo(orphan_at.0 - 50.0, orphan_at.1),
+            generated_yaw_deg: 0.0,
+            edit: ObjectAction::Moved {
+                at: to_geo(orphan_at.0, orphan_at.1),
+                yaw_deg: 90.0,
+            },
+            by: By::User,
+        })
+        .unwrap();
+    edits.save(&proj).unwrap();
+
+    let edited = generate_with(&proj, &p, &env.tools(), on(), &quiet).unwrap();
+    let near =
+        |o: &&PlacedObject, at: (f64, f64)| (o.x - at.0).abs() < 1.0 && (o.y - at.1).abs() < 1.0;
+    let moved = edited.objects.iter().find(|o| near(o, moved_at)).unwrap();
+    let orphan = edited.objects.iter().find(|o| near(o, orphan_at)).unwrap();
+    assert!(orphan.id.is_none(), "an orphan has no id");
+    for object in [moved, orphan] {
+        let ring = outline_of(object);
+        // the places were forest with trees before the edit, and have none now
+        assert!(
+            trees_in(&control, &ring) > 0,
+            "the control has no tree there"
+        );
+        assert_eq!(
+            trees_in(&edited, &ring),
+            0,
+            "a tree stands on {:?}",
+            object.id
+        );
+    }
+}
+
+#[test]
+fn a_bridge_deck_keeps_trees_off() {
+    let (_dir, env, proj, p) = setup_with(Opts {
+        density: 4.0,
+        bridge: true,
+        ..Opts::default()
+    });
+    let generated = generate_with(&proj, &p, &env.tools(), on(), &quiet).unwrap();
+    let span = generated.spans.first().expect("the road has a bridge");
+    let half = span.width / 2.0;
+    let (sin, cos) = span.heading.sin_cos();
+    let across = (cos * half, -sin * half);
+    let [from, to] = span.ports;
+    let deck = [
+        (from.0 - across.0, from.1 - across.1),
+        (to.0 - across.0, to.1 - across.1),
+        (to.0 + across.0, to.1 + across.1),
+        (from.0 + across.0, from.1 + across.1),
+    ];
+    assert!(generated.vegetation.len() > 1000);
+    assert_eq!(trees_in(&generated, &deck), 0, "a tree stands on the deck");
+}
+
+#[test]
+fn a_tree_sinks_by_the_slope_times_0_3_m() {
+    let (_dir, env, proj, p) = setup_with(Opts {
+        slope: 0.2,
+        ..Opts::default()
+    });
+    let g = generate_with(&proj, &p, &env.tools(), on(), &quiet).unwrap();
+    assert!(g.vegetation.len() > 500);
+    let mut total = 0.0;
+    for (o, h) in g.vegetation.iter().zip(&g.vegetation_heights) {
+        let sample = g.heightmap.sample(o.x, o.y);
+        let slope = f64::from(sample.dz_dx.hypot(sample.dz_dy));
+        let sink = g.heightmap.sample_game(o.x, o.y) - f64::from(*h);
+        assert!(
+            (sink - 0.3 * slope).abs() < 1e-3,
+            "at {:?}: sink {sink}, slope {slope}",
+            (o.x, o.y)
+        );
+        total += sink;
+    }
+    // the ground rises by 0.2 m per metre: a tree is in it by about 6 cm
+    let mean = total / f64::from(u32::try_from(g.vegetation.len()).unwrap());
+    assert!((mean - 0.06).abs() < 0.01, "mean sink {mean}");
 }
