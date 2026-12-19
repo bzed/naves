@@ -7,6 +7,8 @@
 mod choose;
 mod shapes;
 
+pub use choose::ModelCache;
+
 use std::collections::BTreeMap;
 
 use naves_formats::osm::OsmData;
@@ -294,21 +296,23 @@ impl Builder<'_, '_> {
     }
 
     /// A tree group: the tree at its centre, which no density can thin out (so a group always has a tree), and for
-    /// a larger one a disc of trees around it.
+    /// a larger one a disc of trees around it, kept the spacing away from the centre tree.
     fn groups(&mut self) {
+        let spacing = self.spacing("tree_group");
         for (i, group) in self.input.forest.groups().iter().enumerate() {
-            let id = format!("tree_group/{i}");
-            if group.area_m2 >= GROUP_POINT_BELOW_M2 {
-                let radius = (group.area_m2 / std::f64::consts::PI).sqrt();
+            let radius = (group.area_m2 / std::f64::consts::PI).sqrt();
+            // the circle through the corners of the hole's polygon has the radius of the spacing
+            let hole = spacing / (std::f64::consts::PI / 16.0).cos();
+            if group.area_m2 >= GROUP_POINT_BELOW_M2 && radius > hole {
                 self.out.areas.push(area(
-                    id.clone(),
-                    vec![shapes::disc(group.at, radius)],
+                    format!("tree_group/{i}"),
+                    vec![shapes::disc(group.at, radius), shapes::disc(group.at, hole)],
                     "tree_group",
                     GROUP_FACTOR,
                 ));
             }
             self.out.points.push(FillPoint {
-                id,
+                id: format!("tree_group/{i}/centre"),
                 at: group.at,
                 preset: "tree_group".to_owned(),
             });
@@ -628,6 +632,19 @@ pub fn choose_model(
     choose::choose(input, None, preset, at, r)
 }
 
+/// [`choose_model`] with the lists of candidate models taken from `cache` (made for the same `input`): the same
+/// model, faster when many places are asked.
+#[must_use]
+pub fn choose_model_with(
+    input: &VegetationInput<'_>,
+    cache: &ModelCache,
+    preset: &FillPreset,
+    at: (f64, f64),
+    r: f64,
+) -> Option<String> {
+    choose::choose(input, Some(cache), preset, at, r)
+}
+
 /// The objects of `fills`: [`crate::fill::fill`] with the project's seed and density, the exclusion mask, and
 /// [`share_at`] and [`choose_model`]. `tiles` asks for some tiles only (all when `None`).
 #[must_use]
@@ -641,7 +658,7 @@ pub fn place_fills(
     let blocked = |at: (f64, f64), form: Form| input.mask.blocked(at, form);
     let share = |preset: &str, at: (f64, f64)| share_at(input, preset, at);
     // the lists of candidate models are made once per combination, not once per tree
-    let cache = choose::ModelCache::new(input);
+    let cache = ModelCache::new(input);
     let choose = |preset: &FillPreset, at: (f64, f64), r: f64| {
         choose::choose(input, Some(&cache), preset, at, r)
     };

@@ -443,13 +443,15 @@ fn key(recipe: Recipe, band: Option<usize>, leaf: Option<Leaf>, flags: Flags, ke
 
 /// The tables of every combination a place can have, each made when it is first needed (and then kept), and which
 /// recipes care whether water is near. It changes no result, it saves making the same list for every tree.
-pub(super) struct ModelCache {
+pub struct ModelCache {
     tables: BTreeMap<Key, OnceLock<Table>>,
     wet: BTreeMap<Recipe, bool>,
 }
 
 impl ModelCache {
-    pub(super) fn new(input: &VegetationInput<'_>) -> ModelCache {
+    /// The cache for the models and bands of `input`; use it only with that input.
+    #[must_use]
+    pub fn new(input: &VegetationInput<'_>) -> ModelCache {
         let climate = input.project.climate;
         let mut tables = BTreeMap::new();
         let mut wet = BTreeMap::new();
@@ -555,8 +557,8 @@ impl<'a> Ctx<'a> {
     }
 
     /// The first `attempts` attempts for a wish for one species.
-    fn species(&self, name: String, at: (f64, f64), r: f64) -> Option<String> {
-        let mut spec = Recipe::Single.spec(self.band(), None);
+    fn species(&self, recipe: Recipe, name: String, at: (f64, f64), r: f64) -> Option<String> {
+        let mut spec = recipe.spec(self.band(), None);
         spec.palms = false;
         spec.prefixes = vec![(name, 1.0)];
         let flags = Flags {
@@ -672,6 +674,7 @@ fn single_or_row(
 ) -> Option<String> {
     let (species, leaf) = parse_suffix(suffix);
     let row = base == "tree_row";
+    let recipe = if row { Recipe::Row } else { Recipe::Single };
     let leaf = leaf.or(if row {
         Some(Leaf::Broadleaved)
     } else {
@@ -680,9 +683,9 @@ fn single_or_row(
     // no band: above the tree line
     ctx.band_index?;
     for name in species {
-        if let Some(model) = ctx.species(name, at, r) {
+        if let Some(model) = ctx.species(recipe, name, at, r) {
             return Some(model);
         }
     }
-    ctx.recipe(if row { Recipe::Row } else { Recipe::Single }, leaf, at, r)
+    ctx.recipe(recipe, leaf, at, r)
 }

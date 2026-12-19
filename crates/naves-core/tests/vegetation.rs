@@ -31,8 +31,8 @@ use naves_core::surround::{
 };
 use naves_core::vegetation::bands::{Band, band_at, default_bands, project_bands};
 use naves_core::vegetation::fills::{
-    PRESET_IDS, VegetationInput, choose_model, place_fills, presets, project_presets, share_at,
-    vegetation_fills,
+    ModelCache, PRESET_IDS, VegetationInput, choose_model, choose_model_with, place_fills, presets,
+    project_presets, share_at, vegetation_fills,
 };
 use naves_core::vegetation::forest::{Forest, close_line_gaps, forest, paint_forest_floor};
 use naves_core::vegetation::tags::{Kind as ModelKind, Leaf, SHIPPED_TAGS, TreeTags, read_tags};
@@ -892,6 +892,14 @@ fn of<'a>(objects: &'a [GeneratedObject], name: &str) -> Vec<&'a GeneratedObject
         .collect()
 }
 
+/// No two objects have the same id.
+fn assert_unique_ids(objects: &[GeneratedObject]) {
+    let mut seen = std::collections::BTreeSet::new();
+    for o in objects {
+        assert!(seen.insert(format!("{:?}", o.id)), "id twice: {:?}", o.id);
+    }
+}
+
 fn within_box(o: &GeneratedObject, x0: f64, y0: f64, x1: f64, y1: f64) -> bool {
     inside(o.x, o.y, x0, x1, y0, y1)
 }
@@ -914,6 +922,7 @@ fn plain(p: Project, code: Option<&dyn Fn(f64, f64) -> u8>) -> Veg {
 fn a_forest_fills_at_about_250_per_ha() {
     let v = plain(project(), Some(&forest_cover));
     let objects = v.run(300.0, 300.0, 500.0, 500.0);
+    assert_unique_ids(&objects);
     let trees: Vec<_> = of(&objects, "forest")
         .into_iter()
         .filter(|o| within_box(o, 300.0, 300.0, 500.0, 500.0))
@@ -957,16 +966,25 @@ fn edges_get_bushes_and_small_trees() {
         edge.iter().map(|o| o.x).fold(f64::MAX, f64::min)
     );
     assert!(edge.iter().any(|o| v.tag(o).kind == ModelKind::Bush));
-    // the forest proper starts where the edge band ends (15 m real = 7.5 m map, plus a cell)
+    // the forest proper starts where the edge band ends: 15 m real are 7.5 m map from the outline at 99.6
     let inner: Vec<_> = of(&objects, "forest")
         .into_iter()
         .filter(|o| within_box(o, 0.0, 300.0, 400.0, 700.0))
         .collect();
     assert!(inner.len() > 100);
+
+    // the outline is a raster, so its edge is not a straight line: measure from the outline itself
+    let reach = 15.0 * v.p.scale.horizontal;
     assert!(
-        inner.iter().all(|o| o.x >= 105.0),
-        "forest trees in the edge band at {}",
-        inner.iter().map(|o| o.x).fold(f64::MAX, f64::min)
+        inner
+            .iter()
+            .all(|o| v.forest.edge_distance_m((o.x, o.y)) > reach),
+        "forest trees in the edge band"
+    );
+    assert!(
+        edge.iter()
+            .all(|o| v.forest.edge_distance_m((o.x, o.y)) <= reach),
+        "edge objects deeper in the forest than the band"
     );
     assert!(
         edge.iter()
@@ -1775,7 +1793,19 @@ fn every_tree_group_has_a_tree() {
             "a group that is a disc"
         );
         let objects = v.run(0.0, 0.0, 1000.0, 1000.0);
+        assert_unique_ids(&objects);
         let trees = of(&objects, "tree_group");
+        // a group's centre tree stands alone: no two trees of the groups are nearer than the spacing
+        let spacing = project_presets(&v.p)["tree_group"].spacing_m;
+        for (i, a) in trees.iter().enumerate() {
+            for b in trees.iter().skip(i + 1) {
+                assert!(
+                    (a.x - b.x).hypot(a.y - b.y) >= spacing - 1.0e-6,
+                    "two group trees {:.2} m apart",
+                    (a.x - b.x).hypot(a.y - b.y)
+                );
+            }
+        }
         for g in &groups {
             let reach = (g.area_m2 / std::f64::consts::PI).sqrt() + 1.5;
             assert!(
@@ -1828,4 +1858,86 @@ fn placing_twice_gives_the_same_objects() {
         v.run(100.0, 100.0, 500.0, 500.0),
         v.run(100.0, 100.0, 500.0, 500.0)
     );
+}
+
+fn cached_equals_uncached(climate: Climate) {
+    let mut p = project();
+    p.climate = climate;
+    let mut osm = Osm::new(&p);
+    osm.node(300.0, 300.0, &[("natural", "tree")]);
+    let v = Veg::new(
+        p,
+        Some(&|x, y| {
+            if inside(x, y, 0.0, 500.0, 0.0, 1000.0) {
+                10
+            } else if x > 800.0 {
+                70
+            } else {
+                30
+            }
+        }),
+        osm.data,
+        near_water(700.0, 300.0),
+        flat_sized(1000.0),
+    );
+    let input = v.input();
+    let cache = ModelCache::new(&input);
+    let mut all: Vec<_> = project_presets(&v.p).into_values().collect();
+    for id in [
+        "tree_row/fagus",
+        "single_tree/quercusrobur,quercus",
+        "single_tree/needleleaved",
+        "tree_row/needleleaved",
+    ] {
+        let mut preset = project_presets(&v.p)[id.split('/').next().unwrap()].clone();
+        id.clone_into(&mut preset.id);
+        all.push(preset);
+    }
+    let mut chosen = 0;
+    for preset in &all {
+        for at in [
+            (100.0, 100.0),
+            (300.0, 300.0),
+            (700.0, 320.0),
+            (900.0, 500.0),
+            (450.0, 800.0),
+        ] {
+            for i in 0..25 {
+                let r = f64::from(i) / 25.0;
+                let plain = choose_model(&input, preset, at, r);
+                assert_eq!(
+                    plain,
+                    choose_model_with(&input, &cache, preset, at, r),
+                    "{} at {at:?}, r {r}",
+                    preset.id
+                );
+                chosen += usize::from(plain.is_some());
+            }
+        }
+    }
+    assert!(chosen > 500, "{chosen} models chosen");
+}
+
+#[test]
+fn the_model_cache_changes_no_choice() {
+    for climate in [Climate::Temperate, Climate::Cold, Climate::Dry] {
+        cached_equals_uncached(climate);
+    }
+}
+
+#[test]
+fn a_tree_row_with_a_species_keeps_the_sizes_of_a_row() {
+    let v = plain(project(), None);
+    let input = v.input();
+    let base = project_presets(&v.p);
+    let sizes = |id: &str| -> std::collections::BTreeSet<u8> {
+        let mut preset = base[id.split('/').next().unwrap()].clone();
+        id.clone_into(&mut preset.id);
+        (0..60)
+            .filter_map(|i| choose_model(&input, &preset, (500.0, 500.0), f64::from(i) / 60.0))
+            .map(|m| v.tag_of(&m).size)
+            .collect()
+    };
+    assert_eq!(sizes("tree_row/fagus"), [1, 2, 3].into());
+    assert_eq!(sizes("single_tree/fagus"), [3].into());
 }
