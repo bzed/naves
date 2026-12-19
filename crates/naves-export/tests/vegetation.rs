@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! The vegetation stage in the build: the forest of an OpenStreetMap area on a synthetic map, kept off a road, a lot and
-//! a placed model, and with the stage off the build as it was.
+//! a placed model, and with the stage off the build as it was (the objects, ground classes, terrain and the keys of
+//! `report.json`, pinned by a digest; not the written files).
 
 #![cfg(unix)]
 #![expect(

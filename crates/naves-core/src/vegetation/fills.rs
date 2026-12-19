@@ -320,7 +320,8 @@ impl Builder<'_, '_> {
                 centimetres(group.at.1)
             );
             let radius = (group.area_m2 / std::f64::consts::PI).sqrt();
-            // the circle through the corners of the hole's polygon has the radius of the spacing
+            // the sides of the hole's polygon are the spacing from the centre (the circle that touches them has the
+            // radius of the spacing), its corners further out
             let hole = spacing / (std::f64::consts::PI / 16.0).cos();
             if group.area_m2 >= GROUP_POINT_BELOW_M2 && radius > hole {
                 self.out.areas.push(area(

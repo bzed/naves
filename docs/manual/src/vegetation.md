@@ -7,9 +7,11 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 # Vegetation
 
 > **Not switched on yet.** The vegetation stage is built, but it is off in this version (`VEGETATION_ENABLED` is
-> `false` in the code): a build places no trees, bushes or hedges and its output is exactly what it was without
-> the stage. This page documents what the stage does and how it is set, so that you can prepare a project; the
-> settings below are read and checked already.
+> `false` in the code): a build places no trees, bushes or hedges, and the objects, ground classes, terrain and
+> report keys it makes are what they were without the stage (a test pins a digest of them). This page documents what
+> the stage does and how it is set, so that you can prepare a project. The settings in `naves.toml` are read and
+> checked when the project is loaded; `vegetation-tags.toml` is read only when the stage runs, so for now nothing
+> reads it.
 
 Náves plants forests, scrub, orchards, hedges, tree rows and single trees from land cover and OpenStreetMap, on the map
 **as built**: after the roads, rails, waterways, buildings, lots and your own objects are placed. Nothing is placed
@@ -25,10 +27,10 @@ terrain under them, and your edits of trees are kept by place (see below).
 | Forest | WorldCover tree cover, and OpenStreetMap `landuse=forest`, `natural=wood` | about 250 trees per hectare at least 4.5 m apart (temperate climate; 200 for a cold and 120 for a dry one), size classes 3, 2 and 1 in 50:35:15 %; the species of the altitude band, or the leaf type of the OpenStreetMap area (`leaf_type`, `wood`) |
 | Forest edge | the outline of a forest | a band 15 m real wide with the smaller trees and bushes |
 | Undergrowth | inside a forest | bushes inside a forest, 50 per hectare (one per 200 m²) in a temperate or cold climate, 25 in a dry one |
-| Scrub | `natural=scrub`, `natural=heath`, WorldCover shrubland | about 400 objects per hectare at least 3 m apart, on scrub ground: bushes, and every sixteenth object is a small tree (one tree per 400 m²) |
+| Scrub | `natural=scrub`, WorldCover shrubland (`natural=heath` is grass ground and gets none) | about 400 objects per hectare at least 3 m apart, on scrub ground: bushes, and every sixteenth object is a small tree (one tree per 400 m²) |
 | Orchards | `landuse=orchard` | trees in rows 8 m apart and 6 m in the row, fruit trees |
 | Vineyards | `landuse=vineyard` | low bushes in rows 2 m apart. The game has no vine model, so a vineyard is rows of low bushes |
-| Parks | `leisure=park`, `landuse=village_green` and the like | one tree per 600 m² |
+| Parks | `leisure=park`, `leisure=garden`, `landuse=cemetery` | one tree per 600 m² |
 | Tree rows | `natural=tree_row` | a tree every 8 m |
 | Hedges | `barrier=hedge` | a shrub every 1.5 m along the line, each up to 0.3 m off it. The game has no hedge model, so a hedge is a line of shrubs |
 | Tree groups | small clusters of tree cover (under 0.1 ha real) | a few trees together instead of a forest |

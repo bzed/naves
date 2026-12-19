@@ -99,7 +99,7 @@ fn default_band_density() -> f64 {
     1.0
 }
 
-/// The widths [`VegetationSettings::density`] accepts.
+/// The values [`VegetationSettings::density`] accepts (a factor on every fill).
 pub const VEGETATION_DENSITY: RangeInclusive<f64> = 0.0..=4.0;
 
 fn default_vegetation_density() -> f64 {

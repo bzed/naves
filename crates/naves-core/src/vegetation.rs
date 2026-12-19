@@ -14,8 +14,8 @@ pub mod forest;
 pub mod tags;
 
 /// Whether the vegetation stage runs in a build (the default of `naves_export::generate::Stages`).
-/// Off until the densities were set and the game check is done (design 9, plan task 14): with it off a build is
-/// byte for byte the build without the stage.
+/// Off until the densities were set and the game check is done (design 9, plan task 14): with it off a build makes the
+/// objects, ground classes, terrain and report keys it made without the stage (a test pins a digest of them).
 pub const VEGETATION_ENABLED: bool = false;
 
 /// The preset of the ids of trees, bushes and hedge plants (`veg/<fill id>:<tile x>:<tile y>/<slot>`).

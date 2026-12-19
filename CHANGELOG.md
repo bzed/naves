@@ -13,13 +13,13 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
-- A `vegetation-tags.toml` beside `naves.toml` replaces or adds entries of the shipped tag file that says what each game
+- A `vegetation-tags.toml` beside `naves.toml` replaces entries of the shipped tag file that says what each game
   plant model is (species, size, stand, climate, hedge, fruit, riparian); `vegetation_model_missing` and
-  `vegetation_model_untagged` report tags and game models that do not match.
+  `vegetation_model_untagged` report tags and game models that do not match. It is read when the vegetation stage runs.
 - The vegetation stage (forests, scrub, orchards, vineyards, parks, tree rows, hedges, tree groups, single trees,
   riparian strips and scrub under power lines, placed on the map as built, hedges and roadside trees moving with the
   roads, edits of trees kept by place) is built but **switched off** in this version; the Vegetation chapter of the manual
-  documents it. Its settings are read already: `[vegetation]` with `seed` and `density` (`naves new` writes it),
+  documents it. Its settings in `naves.toml` are read and checked when the project is loaded: `[vegetation]` with `seed` and `density` (`naves new` writes it),
   `[[vegetation.band]]` (which trees grow at which real height; replaces the default bands of the climate) and
   `[[fill]]` (replaces one of the thirteen presets), and the build checks the result with `tree_on_road`,
   `tree_in_water`, `tree_on_rail`, `tree_in_building`, `tree_above_tree_line` and `vegetation_followers_dropped`.

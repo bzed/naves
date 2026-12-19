@@ -40,7 +40,7 @@ const YOUNG_SIZES: &Sizes = &[(2, 60.0), (1, 40.0)];
 
 /// Share of the objects of the forest edge that are bushes.
 const EDGE_BUSH_SHARE: f64 = 0.6;
-/// Share of the objects of scrub that are small trees: one tree per 400 m2 among 25 objects per 400 m2.
+/// Share of the objects of scrub that are small trees: one tree per 400 m2 among 16 objects per 400 m2 (400 per ha).
 const SCRUB_TREE_SHARE: f64 = 1.0 / 16.0;
 
 #[derive(Clone, Copy, PartialEq, Eq)]

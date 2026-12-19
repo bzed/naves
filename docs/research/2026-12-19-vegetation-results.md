@@ -41,9 +41,9 @@ default density was set: the game was needed by the maintainer, so there is no b
 - Not density dependent (identical at all three): `followers_moved` 70, `followers_dropped` 177 (longest dropped
   run at map (6523, 7558), next to bridge 957061371), `line_gap_cells` 5 377, `earthwork_cells` 3 383 263,
   `forest_share` 0.453.
-- `typed_by_osm` is 0.07 %: it counts the plants where the forest has an OpenStreetMap leaf type at the place
-  (`forest.osm_leaf(at)`, `vegetation_stage.rs`), and `typed_by_band` is one minus it, so OSM-typed single trees and
-  rows count as "band". For forest plants the altitude band therefore decides the leaf type almost always and the
+- `typed_by_osm` is 0.07 % (measured before the report was changed to count the forest's plants only): it counted
+  the plants where the forest has an OpenStreetMap leaf type at the place (`forest.osm_leaf(at)`,
+  `vegetation_stage.rs`), and `typed_by_band` is one minus it, so OSM-typed single trees and rows count as "band". For forest plants the altitude band therefore decides the leaf type almost always and the
   OSM leaf type of the forest almost never. Worth a look by the maintainer (rare `leaf_type` on forest ways here, or
   the lookup misses).
 - Binarize accepted all plant models (`dz\plants\...`) without a manual unpack: the build does it now.
@@ -75,12 +75,12 @@ Runs of the same 27 sites at 3840 x 2160 and the 240 Hz output of Task 0, one pe
 not controlled.
 
 - **0.25: complete** (all 27 sites, the six Task 0 views, the in-game map at two places and three scales). The first
-  try died (the client did not acknowledge the camera at site 3; a client crash, as in earlier audio-trouble runs);
+  try died (the client did not acknowledge the camera at site 1; a client crash, as in earlier audio-trouble runs);
   the second ran through.
 - **0.5: partial, stopped.** The client logged in and photographed sites 1 to 17 (`fps-050.txt` has 17 sites), then
   the run was stopped from outside (exit 143) for the maintainer's game; the second try did not start because a
   DayZ client was already running. No in-game map shot, sites 18 to 27 not photographed.
-- **1.0: no run.** Every try ended with the client kicked at login, `WaitAuthPlayerLoginState` "Login timed out"
+- **1.0: no run.** The try on record ended with the client kicked at login, `WaitAuthPlayerLoginState` "Login timed out"
   at the Steam authentication (`game-100/.../DayZServer_2026-12-19_05-59-12.RPT` line 17594), after "Player connect
   enabled" and before the world loaded. The error logs look as at 0.25 and show no signature or PBO error, which
   points to the setup (Steam authentication), not to the build; that is **not proven**: no control run (0.25
@@ -100,9 +100,10 @@ not controlled.
 | 6 (2650, 5287) | 245 / 246 | 199 / 194 |
 
 At 0.25 the views sit at the 240 Hz output's ceiling (Task 0: 237 to 232 fps at 250 000 trees); at 0.5 they are
-below it (194 to 221 fps), so the ceiling no longer hides the cost of 419 000 plants, which is a loss of 10 to 20 %
-against 0.25 on these views. Worst single samples: 43 to 56 fps at 0.25, 38 to 67 at 0.5, while the surroundings
-stream in. Caveats: n = 1, the 0.5 run is partial, the machine's load during the runs is unknown, static views in an
+below it (194 to 221 fps), so the ceiling no longer hides the cost of 419 000 plants, which is consistent with a loss
+of 9 to 21 % against 0.25 on these views. Worst single samples (the lowest sample of each camera) on the six views: 53
+to 200 fps at 0.25 and 38 to 67 at 0.5; over all sites photographed the lowest is 43 fps at 0.25 (27 sites) and 19 at
+0.5 (17 sites), while the surroundings stream in. Caveats: n = 1, the 0.5 run is partial, the machine's load during the runs is unknown, static views in an
 empty world (Task 0's caveats stand). No Livonia re-run; Task 0's Livonia figures stand.
 
 - Task 0 view 3 (3870, 630) is bare scree above the tree line with scrub in the real stage, not dense forest as in

@@ -38,14 +38,14 @@ listed at the end of the *Gate* section.
 it includes the Proton start. Peak memory at 0 trees is higher than at 250 000 because of other work on the machine,
 the figures are good to about a gigabyte.) Reading: each tree costs about 90 bytes in the world file and
 about 80 bytes in the PBO; the build time grows by about 0.18 s per 1000 trees (735 s to 915 s) and memory by about 1.8 GB per
-million. **The build is not what limits the tree count**; one million trees add under three minutes and 2 GB.
+million. **The build is not what limits the tree count**; one million trees add about three minutes and 2 GB.
 
 
 ## In the game
 
 `tools/ingame-check/` with its camera mod patched (in a scratch copy, outside the repository) to log
 `GetFPSStats` (the average of the last 64 frames) every 2 s; the same six views at every tree count: three in dense
-forest (about 100 trees per hectare at 250 000: a 60 m cell holds 36 trees) and three on a steep slope, an eye-level
+forest (a dense 60 m cell holds 36 trees at 250 000: about 100 per hectare there, against 83 per hectare of forest on average) and three on a steep slope, an eye-level
 and an overhead shot each (the eye-level shot holds 9 s, the overhead one 4 s), default graphics settings, a
 3840 x 2160 window (the size in the player's `DayZ.cfg`), noon, clear weather, a test server of its own, no other
 players.
@@ -116,15 +116,15 @@ free terrain (a rock slope) to see it. Treat the rule as not contradicted and no
 | 500 000 | 971 s | 26 555 (14) | not recorded |
 | 1 000 000 | 991 s | 26 555 (14) | not recorded |
 
-  The trees have no measurable navmesh cost (one run per count; the road-only run was the slowest (it may have shared the machine with other
-  work, not checked), all four are 16 to 20 minutes. Why the road-only mesh has 2 empty tiles fewer than the runs
+  The trees have no measurable navmesh cost (one run per count; the road-only run was the slowest, it may have shared the machine with other
+  work, not checked; all four are 16 to 20 minutes). Why the road-only mesh has 2 empty tiles fewer than the runs
   with trees was not looked into.
 
 ## Gate
 
 **250 000, 500 000 and 1 000 000 trees ran well on the measured views.** Forest-view medians were at least 100 fps at
-4K at every count (one slope view, 4299/1225 at 250 000 trees, averaged 80 fps), with single samples down to 23 fps
-(Livonia 14). On average they were above three dense Livonia places (not the same places; Livonia counted as all
+4K at every count (one slope view, 4299/1225 at 250 000 trees, averaged 80 fps), with single forest-view samples down to 23 fps
+(19 in the slope view while it loaded; Livonia 14). On average they were above three dense Livonia places (not the same places; Livonia counted as all
 objects, about 430 per hectare); 1 000 000 trees at view 2 (100 fps) were slightly below Livonia's view 2 (108 fps).
 The build (915 s, 6.6 GB at one million), the world file (111 MB), binarize (under 2.5 minutes) and navmesh (16 to
 20 minutes) are not limited by the number of trees. The design's 250 trees per hectare (about 750 000 on this map)
@@ -138,7 +138,7 @@ What is not covered, and has to be watched when the density is fixed:
    most players were not tried.
 4. The Livonia comparison: other places, and its density counts all objects.
 5. No tree-free control at the same views.
-6. The minima: one slope view at 80 fps and single samples down to 23 fps (Livonia 14).
+6. The minima: one slope view at 80 fps and forest-view samples down to 23 fps (19 in the slope view while it loaded; Livonia 14).
 7. One run per count (n = 1; the first 250 000 run died at load and was repeated).
 8. Five models of one equal mix, not the final one, placed on the class grid, not on the forest outline of the plan.
 
