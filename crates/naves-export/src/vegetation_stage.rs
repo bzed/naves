@@ -73,10 +73,10 @@ pub struct GroundInput<'a> {
     pub edited: &'a SurfaceGrid,
 }
 
-/// The ground under the vegetation (design 5.4 and 9): rock or grass where the build moved the ground by half a
-/// metre or more, the forest outline from land cover and OpenStreetMap, the forest closed over the lines the build
-/// moved or dropped, and the forest floor painted. Edited cells are never touched, and the forest stays off the
-/// cells the user's ground edits cover with a class that is no forest (`edited`).
+/// The ground under the vegetation (design 5.4 and 9): the forest outline from land cover and OpenStreetMap, the forest closed over the lines the build
+/// moved or dropped, and the forest floor painted; then rock or grass where the build moved the ground by half a metre
+/// or more (after the floor, so that the rock of a steep cut in a forest stays). Edited cells are never touched, and the
+/// forest stays off the cells the user's ground edits cover with a class that is no forest (`edited`).
 ///
 /// # Errors
 /// [`BuildError::Surface`] if a position cannot be converted.
@@ -85,7 +85,6 @@ pub fn ground_for_vegetation(
     surfaces: &mut SurfaceGrid,
 ) -> Result<VegetationGround, BuildError> {
     let earth = Earthwork::new(input.base, input.heightmap);
-    let earthwork_cells = earthwork_ground(surfaces, &earth, input.heightmap);
     let mut outline = forest(
         input.project,
         input.heightmap,
@@ -106,6 +105,8 @@ pub fn ground_for_vegetation(
         input.heightmap,
         &input.project.scale,
     );
+    // after the forest floor, which paints every forest cell: the rock of a steep cut stays
+    let earthwork_cells = earthwork_ground(surfaces, &earth, input.heightmap);
     Ok(VegetationGround {
         forest: outline,
         earth,

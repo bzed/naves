@@ -1089,3 +1089,39 @@ fn a_ground_edit_to_meadow_keeps_the_forest_off_it() {
     // the forest around it is still there
     assert!(trees_within(&edited, (300.0, 800.0), 50.0) > 50);
 }
+
+#[test]
+fn a_road_cut_through_forest_turns_its_steep_cells_to_rock() {
+    // the ground rises by 0.9 m per metre (42 degrees) towards the east; the road runs along it, so it is cut
+    let (_dir, env, proj, p) = setup_with(Opts {
+        slope: 0.9,
+        ..Opts::default()
+    });
+    let g = generate_with(&proj, &p, &env.tools(), on(), &quiet).unwrap();
+    let earthwork = g.vegetation_report.as_ref().unwrap().earthwork_cells;
+    assert!(earthwork > 1000, "the build moved no ground ({earthwork})");
+    // inside the forest, away from its edge (the cells beyond 120 m from the forest's border are forest floor
+    // where the ground was not moved)
+    let size = g.surfaces.size;
+    let cell = g.surfaces.cell_m;
+    let mut rock = 0;
+    let mut floor = 0;
+    for row in 0..size {
+        for col in 0..size {
+            let (x, y) = ((f64::from(col) + 0.5) * cell, (f64::from(row) + 0.5) * cell);
+            if !((150.0..850.0).contains(&x) && (150.0..850.0).contains(&y)) {
+                continue;
+            }
+            match g.surfaces.at(x, y) {
+                SurfaceClass::Rock => rock += 1,
+                SurfaceClass::ForestConifer | SurfaceClass::ForestDeciduous => floor += 1,
+                _ => {}
+            }
+        }
+    }
+    assert!(floor > 0, "no forest floor in the forest");
+    assert!(
+        rock > 0,
+        "the steep cells the build moved are no rock in the forest"
+    );
+}
