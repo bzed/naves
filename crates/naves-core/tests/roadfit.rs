@@ -16,7 +16,7 @@ use naves_core::catalog::{Family, PieceKind, RoadPiece};
 use naves_core::roadfit::{
     EndGoal, FIT_EPOCH, FIT_HISTORY, FitError, FitKey, FitMemo, FitPiece, FitRules, FitStore,
     GAP_CLOSED_M, MAX_STORED_PIECES, Pose, StretchFit, check_fit, fit_key, fit_line, fit_line_with,
-    fit_line_worked, rail_pieces,
+    rail_pieces,
 };
 use proptest::prelude::*;
 
@@ -531,6 +531,88 @@ impl TestLcg {
     }
 }
 
+/// A line of the golden's own generator: a walk whose curvature changes every few pieces, as OpenStreetMap draws a road
+/// or a track.
+fn curved_line(seed: u64, target_len: f64, is_rail: bool) -> (Vec<(f64, f64)>, Pose) {
+    let mut rng = TestLcg(seed);
+    let mut heading = rng.unit() * 2.0 * PI - PI;
+    let start_heading = heading + (rng.unit() - 0.5) * 0.05;
+    let start = at(0.0, 0.0, start_heading);
+    let max_kappa = if is_rail { 0.007 } else { 0.018 };
+    let mut kappa = (rng.unit() - 0.5) * max_kappa;
+    let mut path = vec![(0.0_f64, 0.0_f64)];
+    let mut acc = 0.0_f64;
+    let mut cur = (0.0_f64, 0.0_f64);
+    while acc < target_len {
+        let step = (20.0 + rng.unit() * 20.0).min(target_len - acc).max(5.0);
+        if rng.unit() < 0.2 {
+            kappa = (rng.unit() - 0.5) * 2.0 * max_kappa;
+        }
+        heading += kappa * step;
+        cur = (cur.0 + step * heading.sin(), cur.1 + step * heading.cos());
+        path.push(cur);
+        acc += step;
+    }
+    (path, start)
+}
+
+/// One case of the golden: the line to fit, where it starts and where it has to end, and the pieces to fit it with.
+struct Golden<'a> {
+    case: u32,
+    is_rail: bool,
+    target_len: f64,
+    path: &'a [(f64, f64)],
+    start: Pose,
+    goal: EndGoal,
+    pcs: &'a [RoadPiece],
+    rules: &'a FitRules,
+}
+
+/// One case of the golden: the row of its fit and a row for each of its pieces.
+fn golden_row(out: &mut String, c: &Golden<'_>) -> StretchFit {
+    let Golden {
+        case,
+        is_rail,
+        target_len,
+        path,
+        start,
+        goal,
+        pcs,
+        rules,
+    } = c;
+    let fit = fit_line_with(path, *start, *goal, pcs, rules).unwrap();
+    writeln!(
+        out,
+        "case {case} {} len={:.3} pieces={} gap={:016x} hdg={:016x} med={:016x} max={:016x}",
+        if *is_rail { "rail" } else { "road" },
+        *target_len,
+        fit.pieces.len(),
+        fit.gap_m.to_bits(),
+        fit.heading_error_deg.to_bits(),
+        fit.median_deviation_m.to_bits(),
+        fit.max_deviation_m.to_bits(),
+    )
+    .unwrap();
+    for p in &fit.pieces {
+        writeln!(
+            out,
+            "  {} {:016x} {:016x} {:016x} {:016x} {:016x} {:016x} {:016x} {:016x} {:016x}",
+            p.model,
+            p.origin.x.to_bits(),
+            p.origin.y.to_bits(),
+            p.origin.heading.to_bits(),
+            p.start.x.to_bits(),
+            p.start.y.to_bits(),
+            p.start.heading.to_bits(),
+            p.end.x.to_bits(),
+            p.end.y.to_bits(),
+            p.end.heading.to_bits(),
+        )
+        .unwrap();
+    }
+    fit
+}
+
 fn golden_fits_text() -> String {
     let catalog = synthetic_catalog();
     let road_p = catalog.pieces(Family::Asf3).to_vec();
@@ -583,44 +665,54 @@ fn golden_fits_text() -> String {
         } else {
             (road_p.as_slice(), &road_r)
         };
-        let fit = fit_line_with(&path, start, goal, pcs, rules).unwrap();
-
-        writeln!(
-            out,
-            "case {case} {} len={:.3} pieces={} gap={:016x} hdg={:016x} med={:016x} max={:016x}",
-            if is_rail { "rail" } else { "road" },
-            target_len,
-            fit.pieces.len(),
-            fit.gap_m.to_bits(),
-            fit.heading_error_deg.to_bits(),
-            fit.median_deviation_m.to_bits(),
-            fit.max_deviation_m.to_bits(),
-        )
-        .unwrap();
-        for p in &fit.pieces {
-            writeln!(
-                out,
-                "  {} {:016x} {:016x} {:016x} {:016x} {:016x} {:016x} {:016x} {:016x} {:016x}",
-                p.model,
-                p.origin.x.to_bits(),
-                p.origin.y.to_bits(),
-                p.origin.heading.to_bits(),
-                p.start.x.to_bits(),
-                p.start.y.to_bits(),
-                p.start.heading.to_bits(),
-                p.end.x.to_bits(),
-                p.end.y.to_bits(),
-                p.end.heading.to_bits(),
-            )
-            .unwrap();
-        }
+        golden_row(
+            &mut out,
+            &Golden {
+                case,
+                is_rail,
+                target_len,
+                path: &path,
+                start,
+                goal,
+                pcs,
+                rules,
+            },
+        );
+    }
+    // the one long case: the beam is step-synchronous, so the state a fit ends up best with falls behind the leader by
+    // about half the line and only a line of kilometres shows what a bound on that lag costs the fit. Its own
+    // generator, so that the 200 cases above keep their stream and their fits
+    let (path, start) = curved_line(1, 6_000.0, true);
+    if let Some(&end) = path.last() {
+        let long = golden_row(
+            &mut out,
+            &Golden {
+                case: 200,
+                is_rail: true,
+                target_len: 6_000.0,
+                path: &path,
+                start,
+                goal: EndGoal::Point(end),
+                pcs: &rail_p,
+                rules: &rail_r,
+            },
+        );
+        // the fit of a long line is judged by the tolerance the placement judges it by, and it is the fit just made: a
+        // change that makes long lines stray twice as far as they do now fails here as well as in the golden's bits
+        assert!(
+            long.max_deviation_m <= rail_r.lateral_tolerance_m,
+            "a 6 km rail line strays {:.2} m, over the {:.2} m of the rail tolerance",
+            long.max_deviation_m,
+            rail_r.lateral_tolerance_m
+        );
     }
     out
 }
 
 const FIT_GOLDEN: &str = include_str!("data/fit_golden.txt");
 
-/// The pieces of 200 random road and rail fits stay bitwise unchanged (`NAVES_BLESS_GOLDEN=<path>` rewrites it).
+/// The pieces of 200 random road and rail fits, and of one rail line of 6 km, stay bitwise unchanged
+/// (`NAVES_BLESS_GOLDEN=<path>` rewrites it).
 ///
 /// Only on Linux `x86_64`: the golden was written there, and `sin`, `cos`, `atan2` and `hypot` of another C library
 /// may differ in the last bit.
@@ -911,57 +1003,26 @@ fn rail_set() -> (Vec<RoadPiece>, FitRules) {
     )
 }
 
-/// Fits `path` as a line of track, from its first point towards its last, and the states its beam search expanded.
-fn worked(path: &[(f64, f64)]) -> (StretchFit, u64) {
+/// Fits `path` as a line of track, from its first point towards its last.
+fn fitted(path: &[(f64, f64)], start: Pose) -> StretchFit {
     let (pieces, rules) = rail_set();
-    let (first, second, last) = (
-        *path.first().unwrap(),
-        *path.get(1).unwrap(),
-        *path.last().unwrap(),
-    );
-    let start = at(
-        first.0,
-        first.1,
-        (second.0 - first.0).atan2(second.1 - first.1),
-    );
-    fit_line_worked(path, start, EndGoal::Point(last), &pieces, &rules).unwrap()
-}
-
-/// A line of up to `length` metres along y, sampled every 5 m as OpenStreetMap draws one, drifting 0.6 m east a metre
-/// as a road drawn on a map does.
-fn sampled_line(length: f64) -> Vec<(f64, f64)> {
-    let mut out = Vec::new();
-    let mut along = 0.0;
-    while along <= length {
-        out.push((0.6 * along, along));
-        along += 5.0;
-    }
-    out
+    let last = *path.last().unwrap();
+    fit_line_with(path, start, EndGoal::Point(last), &pieces, &rules).unwrap()
 }
 
 #[test]
-fn a_line_of_twenty_kilometres_is_fitted() {
-    // the project takes terrain up to 8192 cells of 4 m, a map 32 km a side, and a chain of one surface down a valley
-    // is kilometres long (the example map's longest fit is 3 km). With the buckets of the whole line alive in the beam
-    // that is 100 times the work of a 2 km fit; with the window of FRONTIER_SPREAD_M it is a fit of two seconds
-    let (fit, states) = worked(&sampled_line(20_000.0));
+fn a_long_curved_rail_line_stays_within_the_rail_tolerance() {
+    // the beam is step-synchronous, so the state a fit ends up best with falls behind the leader by about half the
+    // line: a bound on that lag (a window of progress, or a hold that lets the leaders wait) keeps the work linear and
+    // costs the fit, which is what this line tells. Measured 2026-12-19: 0.92 m of the same walk without a bound,
+    // 2.03 m to 4.99 m with a 2 000 m window on lines of 6 km and more
+    let (path, start) = curved_line(1, 6_000.0, true);
+    let fit = fitted(&path, start);
+    let (_, rules) = rail_set();
     assert!(
-        fit.gap_m < 1.0,
-        "a 20 km line ends {:.3} m from its goal",
-        fit.gap_m
-    );
-    assert!(states < 5_000_000, "a 20 km line expanded {states} states");
-}
-
-#[test]
-fn the_work_of_a_fit_follows_the_line_and_not_its_square() {
-    // twice the line, at most twice the work: a beam that kept the buckets of the whole line costs about four times
-    // as much for twice the line, which is what the window of FRONTIER_SPREAD_M removes (measured: 1 232 835 states
-    // for 5 km and 1 516 726 for 10 km, 1.23 times)
-    let (_, five) = worked(&sampled_line(5_000.0));
-    let (_, ten) = worked(&sampled_line(10_000.0));
-    assert!(
-        ten <= 2 * five,
-        "twice the line: {five} states for 5 km, {ten} for 10 km"
+        fit.max_deviation_m <= rules.lateral_tolerance_m,
+        "a 6 km line strays {:.2} m, over the {:.2} m of the rail tolerance",
+        fit.max_deviation_m,
+        rules.lateral_tolerance_m
     );
 }

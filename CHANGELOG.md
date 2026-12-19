@@ -278,15 +278,18 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
-- **The work of a fit grows with the length of the line and no longer with its square**: the beam of a fit kept 24 states
-  in every 5 m bucket of progress over the whole line, so a way of OpenStreetMap drawn kilometres long — or one that a
-  mutation stretched there — cost minutes: the `rail_input` fuzz target held 61 s, 69 s and more than 120 s per 3.5 KB
-  unit. A state is kept only within `roadfit::FRONTIER_SPREAD_M` (2 000 m) of progress behind the leading state now, so
-  the work grows with the line: a 10 km line took 28.5 s and a 20 km one 126.3 s before, and the 20 km one is 1.9 s now.
-  No line is refused for its length. Nothing of the build changes: the 4 114 fits of the Berchtesgaden example and the
-  map's output are bit for bit the same with and without the window, as is the fit golden. The fuzz case fits lines of
-  up to 1 000 m (`MAX_FIT_LINE_M`), because a unit of the target is worth more when it is fast than when it reaches the
-  length of a whole map, and the three slow units are seeds of the target now.
+- **A line of any length is fitted, and a long one costs the fit of its whole beam**: a fit refuses nothing for its
+  length, so a stretch of kilometres on a large map — terrains go up to 131 km a side and 32 km is common — is fitted
+  where a length cap used to end the build with an error, or leave the stretch without track. The beam is
+  step-synchronous: the state a fit ends up best with falls behind the leader of the beam by about half the line, so
+  the work of a fit grows with the square of the line's length. Measured: 3 km of rail 4.1 s, 6 km 17 s, 12 km 68 s, and
+  a 20 km line about two minutes. A bound on that lag — a window of progress, or holding the leaders back so the
+  laggards can catch up — costs the fit itself: with a bound of 2 000 m the rail fits of 6 km and more stray two to
+  three times as far (12 km: 2.03, 2.21 and 4.99 m against 0.92, 1.11 and 1.73 m), which leaves the stretch without
+  track. The fit of every line is what it was before this release, bit for bit: the 4 114 fits of the Berchtesgaden
+  example, the map's output and the fit golden are unchanged, and the golden gains one rail line of 6 km so that a
+  change to what a long line costs is one too. The fuzz case fits lines of up to 1 000 m (`MAX_FIT_LINE_M`): a unit of
+  the target is worth more when it is fast, and the three slow units of 2026-12-19 are seeds of the target now.
 - **A widened railway curve over the end of a road drawn ending at the track is a `corridor_exception`**: OpenStreetMap
   draws such a road as a dead end within its half width and 5 m of the track (the rule the clearance counts as a crossing
   at its foot); the widened curve passing over that end was reported as a `road_rail_conflict` (a defect of the step). It

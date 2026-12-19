@@ -29,17 +29,23 @@ use crate::catalog::{Family, PieceCatalog, PieceKind, Port, RailPart, RoadPiece}
 
 /// Bumped by every change to `fit_line_with` (and what it calls) that changes a result: a [`FitStore`] is only read
 /// for the epoch it was written in.
-pub const FIT_EPOCH: u32 = 1;
+pub const FIT_EPOCH: u32 = 2;
 /// Every epoch so far, with the SHA-256 over the golden fits of `crates/naves-core/tests/data/fit_golden.txt` it was
 /// made with, oldest first: the last row is [`FIT_EPOCH`] and the hash of the golden file as it is now, so a change to
 /// a fit appends a row (`the_fit_epoch_is_bumped_when_fits_change`).
 ///
 /// The table is what tells a store of an older epoch from one of this epoch when the epoch is bumped more than once,
 /// and it keeps the hashes of the fits a user's cache folder may still hold.
-pub const FIT_HISTORY: [(u32, &str); 1] = [(
-    1,
-    "4fb776877d58e851d1e8db496581f7301ecb845a14ec4e5e015df475e9d24371",
-)];
+pub const FIT_HISTORY: [(u32, &str); 2] = [
+    (
+        1,
+        "4fb776877d58e851d1e8db496581f7301ecb845a14ec4e5e015df475e9d24371",
+    ),
+    (
+        2,
+        "323de8273121426a19185fbac4a4c180d629a6982a433b2e53cecb7c085bfc7c",
+    ),
+];
 /// Most pieces a fit read from a [`FitStore`] may have: anything longer is not the fit of a map's road or rail.
 pub const MAX_STORED_PIECES: usize = 100_000;
 
@@ -55,22 +61,9 @@ const CLOSURE_CANDIDATES: usize = 300;
 /// How many states are kept per bucket of progress.
 const BEAM_WIDTH: usize = 24;
 
-/// How far behind the leading state of the beam a state may lie and still be kept, in metres: 2 000.
-///
-/// A bucket of progress (`BUCKET_M`, 5 m) keeps up to `BEAM_WIDTH` states, and a state's progress is how far it has
-/// come along the line. Without this window every bucket of the whole line stays alive, so the states of a step and the
-/// number of steps both grow with the line, and the work of a fit grows with the square of it: measured 2026-12-19 on a
-/// rail line sampled every 5 m, 5 km took 8 029 872 states and 7.0 s, 10 km 32 210 191 and 28.5 s, 20 km 129 032 400
-/// and 126.3 s, four times the work for twice the line. With it a step expands at most
-/// `BEAM_WIDTH × FRONTIER_SPREAD_M / BUCKET_M` = 9 600 states, and the same lines take 1 232 835 states (1.12 s),
-/// 1 516 726 (1.36 s) and 2 076 788 (1.86 s): 1.23 times the work for twice the line.
-///
-/// Derived from what the beam really needs: swept over the fit golden (`roadfit`'s tests, 200 cases of up to 3 km) from
-/// 1 000 m upwards, 1 445 m changes the result of a case and 1 450 m changes none, so 1 450 m is the widest progress
-/// behind the leading state that a case which reaches the end of its line needs. 2 000 m is 38 % above it, for lines
-/// the golden does not draw. The example map (Berchtesgaden, 2048, 4 114 fits) drops 134 states in all at 2 000 m and
-/// its output is bit for bit the same as without the window, as is the golden (2026-12-19).
-pub const FRONTIER_SPREAD_M: f64 = 2_000.0;
+/// The smallest chord of a piece a fit may be laid from, in metres: 1.0 — a floor for the guard of a search whose
+/// pieces are not known (see [`search`]).
+const SHORTEST_PIECE_M: f64 = 1.0;
 /// A state is dropped when it costs this much more than the best one in its bucket of progress.
 const COST_MARGIN: f64 = 12.0;
 /// Metres of progress per bucket.
@@ -950,17 +943,29 @@ fn expand(
     }
 }
 
-/// The cheapest candidates of a beam search over `line`, the cheapest first, and the states the search expanded: the
-/// work of the fit, which [`FRONTIER_SPREAD_M`] keeps from growing with the line's length.
-fn search(line: &Line, start: Pose, goal: Option<Pose>, vars: &[Variant]) -> (Vec<Found>, u64) {
+/// The cheapest candidates of a beam search over `line`, the cheapest first.
+///
+/// Every state of the frontier is expanded at every step, and no state is dropped for its progress: the state a fit
+/// ends up best with falls behind the leader of the beam by about half the line (measured 2026-12-19: the 3 000 m rail
+/// case of the golden needs 1 445 m of lag, and a bound of 2 000 m on the lag made every rail fit of 6 km and more
+/// stray two to three times as far). A bound on the lag therefore costs the fit itself, and the work of a search is
+/// the states of its frontier times its steps.
+fn search(line: &Line, start: Pose, goal: Option<Pose>, vars: &[Variant]) -> Vec<Found> {
     let _search_span = tracing::debug_span!("fn.roadfit.beam_search").entered();
     let total = line.length();
+    // a step lays one piece on every state it expands, so a search needs about the line's length over its shortest piece
+    // of steps, and never fewer than the one step per two metres it always had
+    let shortest = vars
+        .iter()
+        .map(|v| v.chord)
+        .fold(f64::INFINITY, f64::min)
+        .clamp(SHORTEST_PIECE_M, f64::INFINITY);
     #[expect(
         clippy::cast_possible_truncation,
         clippy::cast_sign_loss,
         reason = "a piece count guard from a length"
     )]
-    let guard = (total / 2.0) as usize + 16;
+    let guard = ((total / shortest).max(total / 2.0) as usize).saturating_add(16);
     let mut arena: Vec<(u32, u16)> = Vec::new();
     let first = line.nearest((start.x, start.y), 0.0, WINDOW_M);
     let root = State {
@@ -972,36 +977,12 @@ fn search(line: &Line, start: Pose, goal: Option<Pose>, vars: &[Variant]) -> (Ve
     let mut frontier = vec![root];
     let mut done: Vec<(State, f64)> = Vec::new();
     let mut best_partial = root;
-    let mut expanded = 0_u64;
     for _ in 0..guard {
         if frontier.is_empty() {
             break;
         }
-        expanded = expanded.saturating_add(u64::try_from(frontier.len()).unwrap_or(u64::MAX));
         let _step_span = tracing::debug_span!("fn.roadfit.beam_step").entered();
-        let mut candidates: Vec<Candidate> = Vec::new();
-        {
-            let _cand_span = tracing::debug_span!("fn.roadfit.candidates").entered();
-            if frontier.len() >= PAR_MIN_STATES {
-                let batches: Vec<Vec<Candidate>> = frontier
-                    .par_iter()
-                    .map(|state| {
-                        let mut out = Vec::with_capacity(vars.len());
-                        expand(state, line, goal, vars, &mut out);
-                        out
-                    })
-                    .collect();
-                let total_len: usize = batches.iter().map(Vec::len).sum();
-                candidates.reserve(total_len);
-                for mut batch in batches {
-                    candidates.append(&mut batch);
-                }
-            } else {
-                for state in &frontier {
-                    expand(state, line, goal, vars, &mut candidates);
-                }
-            }
-        }
+        let candidates = step_candidates(&frontier, line, goal, vars);
         let _prune_span = tracing::debug_span!("fn.roadfit.beam_prune").entered();
         prune(
             candidates,
@@ -1024,25 +1005,50 @@ fn search(line: &Line, start: Pose, goal: Option<Pose>, vars: &[Variant]) -> (Ve
         moves
     };
     if done.is_empty() {
-        return (
-            vec![Found {
-                moves: rebuild(&best_partial),
-                cost: best_partial.cost,
-            }],
-            expanded,
-        );
+        return vec![Found {
+            moves: rebuild(&best_partial),
+            cost: best_partial.cost,
+        }];
     }
     done.sort_by(|x, y| x.1.total_cmp(&y.1).then(x.0.node.cmp(&y.0.node)));
-    (
-        done.iter()
-            .take(CLOSURE_CANDIDATES)
-            .map(|(state, cost)| Found {
-                moves: rebuild(state),
-                cost: *cost,
+    done.iter()
+        .take(CLOSURE_CANDIDATES)
+        .map(|(state, cost)| Found {
+            moves: rebuild(state),
+            cost: *cost,
+        })
+        .collect()
+}
+
+/// The candidates of one step: a piece laid on each state of the frontier.
+fn step_candidates(
+    frontier: &[State],
+    line: &Line,
+    goal: Option<Pose>,
+    vars: &[Variant],
+) -> Vec<Candidate> {
+    let _span = tracing::debug_span!("fn.roadfit.candidates").entered();
+    let mut candidates: Vec<Candidate> = Vec::new();
+    if frontier.len() >= PAR_MIN_STATES {
+        let batches: Vec<Vec<Candidate>> = frontier
+            .par_iter()
+            .map(|state| {
+                let mut out = Vec::with_capacity(vars.len());
+                expand(state, line, goal, vars, &mut out);
+                out
             })
-            .collect(),
-        expanded,
-    )
+            .collect();
+        let total_len: usize = batches.iter().map(Vec::len).sum();
+        candidates.reserve(total_len);
+        for mut batch in batches {
+            candidates.append(&mut batch);
+        }
+    } else {
+        for state in frontier {
+            expand(state, line, goal, vars, &mut candidates);
+        }
+    }
+    candidates
 }
 
 /// Drops candidates above their bucket's best cost plus [`COST_MARGIN`] before sorting, unless any cost is `NaN`.
@@ -1163,15 +1169,6 @@ fn prune(
         } else {
             frontier.push(state);
         }
-    }
-    // no state stays that the leading one has left more than FRONTIER_SPREAD_M behind: it is what keeps a step's
-    // states, and so the work of a fit, from growing with the line's length (see FRONTIER_SPREAD_M)
-    let lead = frontier
-        .iter()
-        .map(|s| s.s)
-        .fold(f64::NEG_INFINITY, f64::max);
-    if lead.is_finite() {
-        frontier.retain(|s| s.s >= lead - FRONTIER_SPREAD_M);
     }
 }
 
@@ -1715,33 +1712,6 @@ pub fn fit_line_with(
     pieces: &[RoadPiece],
     rules: &FitRules,
 ) -> Result<StretchFit, FitError> {
-    fit_worked(path, start, goal, pieces, rules).map(|(fit, _)| fit)
-}
-
-/// [`fit_line_with`] with the states its beam search expanded: the work of one fit, for the tests that pin how it
-/// grows with the line (see [`FRONTIER_SPREAD_M`]).
-///
-/// # Errors
-/// As [`fit_line_with`].
-#[cfg(feature = "test-util")]
-pub fn fit_line_worked(
-    path: &[(f64, f64)],
-    start: Pose,
-    goal: EndGoal,
-    pieces: &[RoadPiece],
-    rules: &FitRules,
-) -> Result<(StretchFit, u64), FitError> {
-    fit_worked(path, start, goal, pieces, rules)
-}
-
-/// [`fit_line_with`], and the states its beam search expanded.
-fn fit_worked(
-    path: &[(f64, f64)],
-    start: Pose,
-    goal: EndGoal,
-    pieces: &[RoadPiece],
-    rules: &FitRules,
-) -> Result<(StretchFit, u64), FitError> {
     let _span = tracing::debug_span!("fn.roadfit.fit_line_with").entered();
     if path.len() < 2 {
         return Err(FitError::TooFewPoints);
@@ -1780,7 +1750,7 @@ fn fit_worked(
         .map(|(_, v)| v.chord)
         .fold(f64::INFINITY, f64::min);
     let min_run = if exact { shortest } else { MIN_RUN_M };
-    let (found_list, expanded) = search(&line, start, goal_pose, &vars);
+    let found_list = search(&line, start, goal_pose, &vars);
     let mut best: Option<(f64, Vec<Element>, Pose)> = None;
     {
         let _closure_loop_span = tracing::debug_span!("fn.roadfit.closure_loop").entered();
@@ -1829,16 +1799,13 @@ fn fit_worked(
     let (pieces, _) = assemble(start, &elems, &vars, &straights);
     let (gap_m, heading_error_deg) = miss(end, goal_pose, goal_point);
     let (median_deviation_m, max_deviation_m) = deviations(&pieces, &line);
-    Ok((
-        StretchFit {
-            pieces,
-            gap_m,
-            heading_error_deg,
-            median_deviation_m,
-            max_deviation_m,
-        },
-        expanded,
-    ))
+    Ok(StretchFit {
+        pieces,
+        gap_m,
+        heading_error_deg,
+        median_deviation_m,
+        max_deviation_m,
+    })
 }
 
 /// The key of one fit: SHA-256 over every input of [`fit_line_with`] in a fixed byte form, after [`FIT_EPOCH`] and
