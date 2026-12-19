@@ -1188,3 +1188,97 @@ fn followers_find_their_line_fast() {
     assert!(moved > 0);
     assert!(start.elapsed().as_secs() < 10, "{:?}", start.elapsed());
 }
+
+/// Adds nodes at map positions with the given ids to `data`.
+fn add_nodes(data: &mut OsmData, geo: &MapGeo, nodes: &[(i64, (f64, f64))]) {
+    for &(id, (x, y)) in nodes {
+        let (lat, lon) = geo.to_geo(x, y).unwrap();
+        data.nodes.insert(
+            id,
+            Node {
+                id,
+                lat,
+                lon,
+                tags: BTreeMap::new(),
+            },
+        );
+    }
+}
+
+fn open_way(id: i64, nodes: &[i64]) -> Way {
+    Way {
+        id,
+        nodes: nodes.to_vec(),
+        tags: BTreeMap::new(),
+    }
+}
+
+#[test]
+fn a_multipolygon_of_open_members_is_joined_into_a_ring() {
+    use naves_formats::osm::{Member, MemberType, Relation};
+    let (geo, scale) = frame(1.0);
+    let mut data = OsmData::default();
+    add_nodes(
+        &mut data,
+        &geo,
+        &[
+            (1, (100.0, 100.0)),
+            (2, (200.0, 100.0)),
+            (3, (200.0, 200.0)),
+            (4, (100.0, 200.0)),
+        ],
+    );
+    // the ring is cut in two at the nodes 1 and 3; the second half runs the other way round
+    data.ways.insert(20, open_way(20, &[1, 2, 3]));
+    data.ways.insert(21, open_way(21, &[1, 4, 3]));
+    data.relations.insert(
+        30,
+        Relation {
+            id: 30,
+            members: [20, 21]
+                .map(|id| Member {
+                    kind: MemberType::Way,
+                    id,
+                    role: "outer".to_owned(),
+                })
+                .to_vec(),
+            tags: tags(&[("type", "multipolygon"), ("building", "yes")]),
+        },
+    );
+    let s = osm_surroundings(&data, &OsmLand::default(), &geo, &scale, false);
+    assert_eq!(kinds_of(&s, KeepKind::Building).len(), 1, "one building");
+    let mask = ExclusionMask::new(&s, MAP);
+    assert!(mask.blocked((150.0, 150.0), Form::Tree), "inside the ring");
+    assert!(!mask.blocked((300.0, 150.0), Form::Tree), "outside it");
+}
+
+#[test]
+fn members_that_do_not_close_make_no_ring() {
+    use naves_formats::osm::{Member, MemberType, Relation};
+    let (geo, scale) = frame(1.0);
+    let mut data = OsmData::default();
+    add_nodes(
+        &mut data,
+        &geo,
+        &[
+            (1, (100.0, 100.0)),
+            (2, (200.0, 100.0)),
+            (3, (200.0, 200.0)),
+        ],
+    );
+    data.ways.insert(20, open_way(20, &[1, 2, 3]));
+    data.relations.insert(
+        30,
+        Relation {
+            id: 30,
+            members: vec![Member {
+                kind: MemberType::Way,
+                id: 20,
+                role: "outer".to_owned(),
+            }],
+            tags: tags(&[("type", "multipolygon"), ("building", "yes")]),
+        },
+    );
+    let s = osm_surroundings(&data, &OsmLand::default(), &geo, &scale, false);
+    assert_eq!(kinds_of(&s, KeepKind::Building).len(), 0);
+}

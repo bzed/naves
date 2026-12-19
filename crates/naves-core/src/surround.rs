@@ -519,6 +519,43 @@ fn ring_contains(ring: &[(f64, f64)], p: (f64, f64)) -> bool {
     inside
 }
 
+/// The closed rings (as node ids, ending at the first node) that the ways `ways` make: a way that is closed is a
+/// ring; open ways are joined at their end nodes (the first of those left that continues the chain, reversed when
+/// it must be) until the chain closes. A chain that cannot be closed makes no ring.
+fn join_rings(ways: Vec<Vec<i64>>) -> Vec<Vec<i64>> {
+    let mut rings = Vec::new();
+    let mut open: Vec<Vec<i64>> = Vec::new();
+    for way in ways {
+        if way.len() >= 4 && way.first() == way.last() {
+            rings.push(way);
+        } else if way.len() >= 2 {
+            open.push(way);
+        }
+    }
+    while !open.is_empty() {
+        let mut chain = open.remove(0);
+        while chain.first() != chain.last() {
+            let Some(end) = chain.last().copied() else {
+                break;
+            };
+            let next = open
+                .iter()
+                .position(|w| w.first() == Some(&end) || w.last() == Some(&end));
+            let Some(mut next) = next.map(|i| open.remove(i)) else {
+                break;
+            };
+            if next.first() != Some(&end) {
+                next.reverse();
+            }
+            chain.extend(next.into_iter().skip(1));
+        }
+        if chain.len() >= 4 && chain.first() == chain.last() {
+            rings.push(chain);
+        }
+    }
+    rings
+}
+
 /// OpenStreetMap elements projected onto the map.
 pub(crate) struct Projected<'a> {
     pub(crate) data: &'a OsmData,
@@ -531,6 +568,16 @@ impl Projected<'_> {
         let way = self.data.ways.get(&way)?;
         way.nodes
             .iter()
+            .map(|id| {
+                let node = self.data.nodes.get(id)?;
+                self.frame.to_map(node.lat, node.lon).ok()
+            })
+            .collect()
+    }
+
+    /// The map positions of the nodes `ids`; `None` if one is missing or cannot be projected.
+    fn nodes_at(&self, ids: &[i64]) -> Option<Vec<(f64, f64)>> {
+        ids.iter()
             .map(|id| {
                 let node = self.data.nodes.get(id)?;
                 self.frame.to_map(node.lat, node.lon).ok()
@@ -557,23 +604,24 @@ impl Projected<'_> {
                 let Some(relation) = self.data.relations.get(&id) else {
                     return Vec::new();
                 };
-                let mut outers: Rings = Vec::new();
-                let mut inners = Vec::new();
-                for m in relation
-                    .members
+                let members = |inner: bool| {
+                    relation
+                        .members
+                        .iter()
+                        .filter(|m| m.kind == MemberType::Way && (m.role == "inner") == inner)
+                        .filter_map(|m| self.data.ways.get(&m.id))
+                        .map(|w| w.nodes.clone())
+                        .collect::<Vec<_>>()
+                };
+                let mut outers: Rings = join_rings(members(false))
                     .iter()
-                    .filter(|m| m.kind == MemberType::Way)
+                    .filter_map(|ring| self.nodes_at(ring))
+                    .map(|r| (r, Vec::new()))
+                    .collect();
+                for hole in join_rings(members(true))
+                    .iter()
+                    .filter_map(|ring| self.nodes_at(ring))
                 {
-                    let Some(r) = self.closed_ring(m.id) else {
-                        continue;
-                    };
-                    if m.role == "inner" {
-                        inners.push(r);
-                    } else {
-                        outers.push((r, Vec::new()));
-                    }
-                }
-                for hole in inners {
                     let at = hole.first().copied().unwrap_or((0.0, 0.0));
                     if let Some((_, holes)) = outers.iter_mut().find(|(o, _)| ring_contains(o, at))
                     {
