@@ -9,7 +9,7 @@
 // railway ways, points and platforms of the extract (`rail_ways_from`, `rail_nodes_from`, `rail_platforms_from`), the
 // rail features (`rail_features`), and the exact fit of every line of track with the rules and the pieces of its set
 // (`fit_line_with` with `FitRules::for_family`, on the synthetic catalog), and the corridor solve of the line of track
-// with a road of 6 m beside it, in both passes (`corridor::solve` with `Params::FIRST` and `Params::SECOND`).
+// with a road of 6 m beside it (sharing the node 2 with the track's end), in both passes (`corridor::solve` with `Params::FIRST` and `Params::SECOND`).
 
 mod rail_input_case {
     use std::collections::BTreeMap;
@@ -108,12 +108,12 @@ mod rail_input_case {
                 continue;
             }
             lines += 1;
-            if lines <= MAX_SOLVED && points.len() >= 2 {
+            if lines <= MAX_SOLVED {
                 // errors are the point: the solve must return them for input it cannot pose and never panic
                 let road: Vec<_> = points.iter().map(|p| (p.0, p.1 + ROAD_OFFSET_M)).collect();
                 let members = [
                     Member::rail("track", points.clone(), [1, 2], 5.0, 115.0),
-                    Member::road("road", road, [3, 4], 6.0, 12.0),
+                    Member::road("road", road, [2, 3], 6.0, 12.0),
                 ];
                 for params in [Params::FIRST, Params::SECOND] {
                     let _ = solve(&members, &[], None, params);
