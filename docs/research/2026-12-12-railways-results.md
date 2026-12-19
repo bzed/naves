@@ -312,3 +312,375 @@ The ten worst runs left (by the shortage at their worst sample; the place is on 
 | (5717, 5817) | 47.8 | 10.82 | held, crossing | 1332632990:12328841625-12328841688 | 32001230:254043243-1385245578 |
 | (6175, 7048) | 15.3 | 10.80 | held, bridge | 1332632988:12328841633-12328841640 | 150368330:282908959-1494536543 |
 | (6175, 7048) | 15.0 | 10.80 | held, bridge | 1332632989:12328841633-12328841637 | 25935913:253897044-2234941148 |
+
+## Corridor: after
+
+The corridor step of the plan (rails held first, then freed as a whole, roads and channels making the room; spec 5.3) is
+in the build, and Task 16 measured it on the example. Every figure is at `terrain_size` 2048. The current state is run
+`c16b3d-r3` (HEAD `bdd84d71`, `road-analysis 2048`, `NAVES_RAIL=on`, `NAVES_HEIGHT_SOLVE=joints`, `NAVES_THREADS=4`).
+The baselines are `c00-joints` (after PR #59), `c00b-joints` (c00 plus main's drift) and `c00c-joints` (c00 plus PR #62 and
+PR #68). **`c00c` is the road baseline**: it carries the same road code as the branch. `c16b3b-off` is the branch with the
+corridor step switched off (`NAVES_CORRIDOR=off`) and rails on. The corridor targets are absolute (zero); the road rules are
+"not worse than `c00c` + max(2, 2 %)", `road_not_drivable` not above `c00c`.
+
+**The zeros of the plan are not reached.** Step 3 says to stop for the maintainer with the list in that case. The list is the
+last part of this section ("For the maintainer").
+
+### The table against c00, c00b, c00c and the step-off run
+
+| row | c00 | c00b | c00c | c16b3b-off | c16b3d-r3 | limit (c00c + max(2, 2 %)) | met |
+|---|---:|---:|---:|---:|---:|---|---|
+| road_not_drivable | 158 | 169 | 169 | 168 | 173 | 169 | **no** |
+| join_without_junction | 56 | 56 | 55 | 55 | 62 | 57 | **no** |
+| road_gap | 67 | 65 | 61 | 61 | 63 | 63 | yes |
+| road_grade | 18 | 20 | 21 | 25 | 22 | 23 | yes |
+| bridge_buried | 7 | 7 | 7 | 7 | 5 | 9 | yes |
+| earthworks_capped | 68 | 81 | 81 | 81 | 78 | 83 | yes |
+| road_in_water | 6 | 6 | 6 | 6 | 6 | 8 | yes |
+| road_misses_terrain | 3845 | 3914 | 3926 | 3862 | 3886 | 4005 | yes |
+| road_conflict | 1431 | 1445 | 1449 | 1412 | 1410 | 1478 | yes |
+| overlay_end_shows | 454 | 251 | 236 | 236 | 236 | 241 | yes |
+| road_loop_collapsed | 8 | 8 | 8 | 8 | 8 | 10 | yes |
+| road_kink | 10 | 10 | 10 | 10 | 11 | 12 | yes |
+| path_too_steep | 173 | 172 | 171 | 173 | 169 | 175 | yes |
+| bridge_deck_far_from_ground | 0 | 0 | 0 | 1 | 1 | (Task 14 finding) | finding |
+| road_rail_conflict | 52 | 54 | 54 | 54 | 24 | see Step 3 | |
+| corridor_exception | 0 | 0 | 0 | 0 | 46 | see Step 3 | |
+| corridor_road_dropped | 0 | 0 | 0 | 0 | 11 | see Step 3 | |
+| corridor_earthwork_large | 0 | 0 | 0 | 0 | 19 | see Step 3 | |
+| rail_gap | 10 | 10 | 10 | 9 | 9 | see Step 3 | |
+| rail_kink | 2 | 2 | 2 | 2 | 2 | see Step 3 | |
+| rail_clearance | 0 | 0 | 0 | 1 | 1 | see Step 3 | |
+| rail_level_crossing_step | 0 | 0 | 0 | 0 | 1 | see Step 3 | |
+| rail_piece_on_road | 14 | 14 | 14 | 17 | 4 | see Step 3 | |
+| rail_in_water | 1 | 1 | 1 | 1 | 1 | see Step 3 | |
+| rail_bridge_not_built | 2 | 2 | 2 | 2 | 2 | see Step 3 | |
+| rail_switch_plain | 7 | 7 | 7 | 7 | 7 | see Step 3 | |
+
+The other rows are the same in `c00c` and `r3`: `bridge_approach_made` 4, `bridge_blocks_road` 1, `bridge_culverted` 34,
+`bridge_end_at_junction` 6, `bridge_levelled` 6, `junction_angle_overlaid` 271, `rail_bridge_not_built` 2,
+`rail_in_water` 1, `rail_kink` 2, `rail_switch_plain` 7, `road_bypass_dropped` 23, `road_bypass_kept` 4,
+`road_duplicate_dropped` 9, `road_in_lot_dropped` 98, `road_island_collapsed` 61, `road_island_kept` 8,
+`road_join_not_squared` 394, `road_join_squared` 57, `road_junctions_merged` 61, `road_junctions_not_merged` 38,
+`road_over_water` 1, `road_roundabout_collapsed` 5, `road_sidepath_dropped` 95, `road_stub_dropped` 46,
+`tunnel_omitted` 19, and the five `lot_*` rows (191 / 120 / 43 / 4 / 1).
+
+Two rows are over their limit: `road_not_drivable` 173 (limit 169) and `join_without_junction` 62 (limit 57). All other
+road rules are within it. Compared with the step-off run, `road_grade` is better (22 against 25), and so are
+`road_conflict` (1 410 against 1 412) and `road_misses_terrain` (3 886 against 3 862: 24 worse, within the limit).
+
+| Step 3 row | target | `c16b3d-r3` | met |
+|---|---|---|---|
+| track short of its room, `RAIL clearance_after`, in all | (0) | 1 462 m of track in 31 runs (`c00`: 1 843 m in 42) | – |
+| ... without the runs that are `corridor_exception`s | 0 m | **20 m in 4 runs** | **no** |
+| `road_rail_conflict` | 0 | **24** (`c00c`: 54) | **no** |
+| `rail_piece_on_road`, in all | – | 4 findings, 30 pieces, 12 of them left out, 409 m (`c00`: 14 findings) | – |
+| ... without exceptions | 0 / 0 m | **4 findings, 14 m** | **no** |
+| `rail_gap` / `rail_kink` | ≤ 10 / ≤ 2 | 9 / 2 | yes |
+| track | ≥ 2.938 km | 2 937.50 m (`c00`: 2.938 km) | yes by the ruling of Task 16B3d (the 0.14 m is line length) |
+| `road_not_drivable` | ≤ `c00c` (169) | 173 | **no** |
+| `join_without_junction` | ≤ 57 | 62 | **no** |
+| other road rules | ≤ `c00c` + max(2, 2 %) | all within | yes |
+| components of the road network | equal | 101 = 101 | yes |
+| pieces of track left out on a road | not more than `c00` | 12 of 30 pieces on roads (`SUMMARY`); `c00` has 14 findings of which the example prints the first ten, 12 pieces left out in them | probably, not exactly measurable (see the ruling below) |
+| member crossings, `CORRIDOR crossings` road_rail / road_water / rail_water | equal | 36 / 78 / 6 (step off: 29 / 79 / 6; `c00` runs do not print the line) | not equal: see below |
+| level crossings | equal | 3, with block 2 (`c00`: with block 3), separated 3 | one block less: the 0.48 m of `rail_level_crossing_step` |
+| `corridor_exception` / `corridor_road_dropped` | each named | 46 / 11 | listed below |
+| furthest sideways move | ≤ 20 m | 20.0 m | yes |
+
+About the member crossings: the 36 road–rail crossings are the build's own count after the step. The step changes the crossings of 39 pairs of members (`CORRIDOR CROSSINGS changed 39 held 39 reverted 0`: every change is kept,
+none is reverted), so the number is not the same as with the step off. `c00` and `c00c` have no corridor step and print no such line.
+
+**Times.** `c00`, `c00b` and `c00c` were run before the fit cache and the threads: 2 206 s, 1 741 s and 1 938 s in all, one
+thread, so their build wall (1 240 s, 1 008 s, 1 120 s) is not comparable with the branch. On the branch, with the warm cache,
+the step off takes 87.5 s of build (111 s for the run); the step on takes 152.4 s (352 s for the run on a loaded machine;
+264 to 281 s on the warm runs of Step 2). The corridor stage itself takes 99.0 s. maxrss 0.9 GiB.
+
+### Step 2: tuning
+
+The road limit stays 20 m, as the maintainer ruled; the 12 m and 28 m runs were not made. Four runs, with the other
+constant at its value: `RAIL_WEIGHT` 8 and 32 (the value is 16), `SECOND_PASS_M2` 10 and 40 (it is 20).
+
+| run | weight | threshold m² | `clearance_after`, all | without exceptions (upper bound) | `road_rail_conflict` | `rail_piece_on_road`, all / without | track m | `rail_gap` / `rail_kink` | build wall | run |
+|---|---:|---:|---|---|---:|---|---:|---|---:|---:|
+| r3 | 16 | 20 | 1 462 m / 31 | 50 m / 8 | 24 | 87 m / 20 m | 2 937.50 | 9 / 2 | 152.4 s | 352.0 s (loaded) |
+| `c16t-w8` | 8 | 20 | 1 462 m / 31 | 50 m / 8 | 24 | 87 m / 20 m | 2 937.51 | 9 / 2 | 157.5 s | 382.6 s (cold cache) |
+| `c16t-w32` | 32 | 20 | 1 462 m / 31 | 50 m / 8 | 24 | 87 m / 20 m | 2 937.47 | 9 / 2 | 92.8 s | 264.1 s |
+| `c16t-s10` | 16 | 10 | 1 462 m / 31 | 50 m / 8 | 24 | 87 m / 20 m | 2 937.50 | 9 / 2 | 96.1 s | 280.6 s |
+| `c16t-s40` | 16 | 40 | 1 462 m / 31 | 50 m / 8 | 24 | 87 m / 20 m | 2 937.50 | 9 / 2 | 93.8 s | 279.7 s |
+
+Every road rule and every finding is identical in the five runs. The weight moves only the sub-metre digits of the track
+(2 937.47 to 2 937.51 m). The threshold decides nothing on this map: 54 of the 55 groups of the second pass have no
+railway, and the one that has (group "Kept", 16 members) is far above 40 m² (6 295 and 331). Both constants are inert here, so
+neither is changed (16.0 and 20.0). The "without exceptions" column of this table is an upper bound (50 m / 8 runs), because
+the example prints the first 40 of the 46 exceptions and a run is counted as covered by an exception that names the same
+railway stretch and road. The exact figure of the build is the 20 m / 4 runs of the Step 3 table (`SUMMARY`).
+
+### Step 4: the grid solve
+
+One run, `c16-grid` (`NAVES_HEIGHT_SOLVE=grid`, otherwise the same), against `c00-grid` (after PR #59). The grid solve is a
+different height solve: its road rules are counted differently (`road_grade` counts places where the vertical radius is
+exceeded), so only the same solve is compared.
+
+| row | `c00-grid` | `c16-grid` | limit (`c00-grid` + max(2, 2 %)) | met | joints (r3 against `c00c`) |
+|---|---:|---:|---|---|---|
+| road_not_drivable | 281 | 300 | 281 | **no** | 173 against 169: also over |
+| join_without_junction | 56 | 62 | 58 | **no** | 62 against 57: also over |
+| road_grade | 295 | 331 | 301 | **no** | 22 against 21: within |
+| road_gap | 67 | 63 | 69 | yes | 63 |
+| road_kink | 10 | 11 | 12 | yes | |
+| road_in_water | 6 | 6 | 8 | yes | |
+| road_misses_terrain | 11 609 | 11 656 | 11 842 | yes | |
+| bank_too_steep | 11 | 13 | 13 | yes (at the limit) | |
+| path_too_steep | 109 | 110 | 112 | yes | |
+| overlay_end_shows | 454 | 236 | 464 | yes | |
+| road_loop_collapsed | 8 | 8 | 10 | yes | |
+| road_rail_conflict | 47 | 49 (40 listed) | | – | 24 |
+| rail_piece_on_road | 14 | 4 | | | 4 |
+| rail_gap / rail_kink | 10 / 2 | 9 / 2 | | yes | 9 / 2 |
+| rail_grade / rail_grade_change | 1 / 0 | 2 / 2 | | **no** | 0 / 0 |
+| track | 2.938 km | 2 937.50 m | | yes (as joints) | |
+| `RAIL clearance_after` | 1 843 m / 42 | 1 462 m / 31 | | | the same as joints |
+| corridor_exception / corridor_road_dropped | 0 / 0 | 46 / 11 | | | the same as joints |
+| components | 101 | 101 | | yes | |
+| build wall | 1 341 s (one thread, no fit cache) | 279 s (stage.corridor 106 s) | | | |
+| run | 2 356 s, 7.7 GiB | 542 s, 7.8 GiB (cold cache) | | | |
+
+The corridor figures (`clearance_after`, exceptions, drops, `SUMMARY`) are identical to joints: the corridor step runs
+before the height solve. What the grid solve adds is height work.
+
+**Grid-only regressions** (worse in grid than in `c00-grid` where joints is not worse than its baseline). Listed, not fixed:
+
+1. **`road_grade` 295 to 331** (+36, limit 301). In joints it is 22 against 21. The grid solve's own count goes from 261 to 280
+   places (`GRIDSOLVE rule road_grade`), the rest of the +36 comes from the build's count of the roads the solve could not
+   keep. `c00-grid` has no `SITE` lines, so the sites cannot be diffed. Of the 331 sites of `c16-grid`, 111 lie on roads the
+   corridor step moved (`BUILD CORRIDOR moved road`) and 220 on roads it did not move, so most are the grid solve's own
+   coupling, not a moved road's.
+2. **`rail_grade` 1 to 2 and `rail_grade_change` 0 to 2** (0 / 0 in joints). New: piece `157901078:253890925-1701333851/0`
+   at (5112.3, 7906.1) has a grade of 21.1 %. Worse: piece `1343869453:6728832182-12434324001/0` at (5598.8, 7132.9),
+   6.6 % in `c00-grid`, 9.6 % now (the rail bridge's approach, the site of the road_rail tie near it). The two
+   `rail_grade_change` places are on stretch `157901080` at (5200.0, 7314.4) and (5212.6, 7270.2), each 0.1 % over the
+   vertical radius.
+3. **The rows of the solve: `bridge_end_step` 4 to 9, `bridge_clearance` 3 to 4, `road_not_drivable` 124 to 131**
+   (`GRIDSOLVE rule`; joints has no such rows).
+4. **`road_rail_conflict` 49** (24 in joints; `c00-grid` 47, `c00` joints 52). The step reduces it by 28 in joints and by 2 in
+   grid. Of the 40 listed, 22 say "The grid height solve could not bring the two lines here together" (height ties),
+   10 are roads that cannot be kept beside the track's bed, 4 are along road 46911144. They are the heights of the roads
+   beside the rail where the grid solve does not keep its ties.
+5. `road_not_drivable` is over its limit in joints as well, but the grid is further over (+19 against +4).
+
+### Step 5: fuzzing
+
+The target `rail_input` ran only the rail input and the fit of every line; it did not run the corridor solve, which Task 16's
+file list requires. It runs `corridor::solve` now (commit `f2536fe2`): every line of track of the case (at most four per
+case) is posed as a rail member with a 6 m road 3 m to its north, in both passes (`Params::FIRST`, `Params::SECOND`).
+The seed test of `make test` runs the same code.
+
+Ten minutes (`cargo +nightly fuzz run rail_input -- -max_total_time=600 -jobs=1`, 4 cores, 24 GiB): **12 155 runs, no crash, no
+panic, no out-of-memory**, `cov` 9 056, 304 inputs in the corpus (20 runs per second, 670 MiB). Nothing is a new test.
+The run found three **slow inputs** (3.5 KB each, 61 s, 69 s and more than 120 s when run alone; the earlier slow unit
+`d69a…` takes 35 s). The corridor solve is not the cause: with it switched off, two of them still take 35 s and 58 s. The time
+is in `fit_line_with` (the beam search of the exact fit). No limit of a budget exists there; it is
+the same kind of finding as the earlier one, and not part of the corridor step. It is for the maintainer to rule on (below).
+No seed was added to `fuzz/corpus/rail_input/`: the seeds that found new coverage are 179 files of up to 1 KB, and the seed
+test would have to know each one's expected result; the six seeds that exist run the solve already.
+
+### Every corridor_exception
+
+The build reports 46 `corridor_exception` findings. The example prints one `EXCEPTION` line for each run of the placed
+track that an exception explains: 45 lines. The 46th has no run to print (it is not one of the 31 `clearance_after`
+runs); it is not named here because no output names it. The places and lengths are of the piece of the run that the
+exception holds; "short" is the shortfall of the run in metres. The verdict letters are explained below the table.
+
+| id | railway stretch | road | at (x, y) | length m | short m | cause | held by | verdict |
+|---|---|---|---|---:|---:|---|---|---|
+| E1 | 1343869452:1494536537-12434324001 | 257338874:664189429-2628993776 | (5799.3, 7002.6) | 10 | 9.6 | BetweenTwo | 157901085#0 | C |
+| E2 | 1343869452:1494536537-12434324001 | 257338874:664189429-2628993776 | (5790.7, 7007.7) | 10 | 9.6 | BetweenTwo | 46911144:253896900-12434324043 | H |
+| E3 | 1343869452:1494536537-12434324001 | 257338874:664189429-2628993776 | (5761.3, 7034.5) | 70 | 9.6 | BetweenTwo | 157901085#0 | C |
+| E4 | 1343869452:1494536537-12434324001 | 257338874:664189429-2628993776 | (5740.0, 7070.5) | 14 | 9.6 | BetweenTwo | 46911144:253896900-12434324043 | H |
+| E5 | 1343869452:1494536537-12434324001 | 257338874:664189429-2628993776 | (5731.6, 7084.1) | 18 | 9.6 | BetweenTwo | 157901073#0 | C |
+| E6 | 1343869452:1494536537-12434324001 | 257338874:664189429-2628993776 | (5721.5, 7096.6) | 14 | 9.6 | Bridge | 240795460:253896556-2484891251 | B |
+| E7 | 1343869452:1494536537-12434324001 | 257338874:664189429-2628993776 | (5713.0, 7105.0) | 10 | 9.6 | Crossing | 1343869457:253896556-664189429 | A |
+| E8 | 1343869452:1494536537-12434324001 | 286830435:254072737-294005550 | (5695.9, 7118.1) | 5 | 2.6 | Bridge | 240795460:253896556-2484891251 | B |
+| E9 | 1343869452:1494536537-12434324001 | 286830435:254072737-294005550 | (5688.2, 7122.6) | 13 | 2.6 | BetweenTwo | 73987756:664189429-6728841186 | H |
+| E10 | 1343869452:1494536537-12434324001 | 46911144:253896900-12434324043 | (5900.0, 6956.3) | 375 | 13.9 | BetweenTwo (track on the road: 234 m) | 157901085#0 | D |
+| E11 | 1343869452:1494536537-12434324001 | 46911144:253896900-12434324043 | (5742.2, 7066.3) | 24 | 13.9 | Bridge (track on the road: 67 m) | 240795464:21623850-253896900 | D |
+| E12 | 1343869452:1494536537-12434324001 | 716032830:6728832175-6728841186 | (5617.4, 7136.5) | 22 | 6.9 | Bridge | 1343869453:6728832182-12434324001 | B |
+| E13 | 1343869452:1494536537-12434324001 | 73987756:664189429-6728841186 | (5720.1, 7098.1) | 10 | 10.4 | Crossing | 1343869457:253896556-664189429 | A |
+| E14 | 1343869452:1494536537-12434324001 | 73987756:664189429-6728841186 | (5710.4, 7107.3) | 17 | 10.4 | Bridge | 240795460:253896556-2484891251 | B |
+| E15 | 1343869452:1494536537-12434324001 | 73987756:664189429-6728841186 | (5674.8, 7128.8) | 67 | 10.4 | BetweenTwo | 157901073#0 | C |
+| E16 | 1343869452:1494536537-12434324001 | 73987756:664189429-6728841186 | (5635.7, 7137.0) | 13 | 10.4 | BetweenTwo | 157901073#0 | C |
+| E17 | 1343869452:1494536537-12434324001 | 73987756:664189429-6728841186 | (5622.7, 7136.9) | 13 | 10.4 | Bridge | 1343869453:6728832182-12434324001 | B |
+| E18 | 1343869452:1494536537-12434324001 | 73987756:875456908-6728841186 | (5622.4, 7136.9) | 12 | 2.1 | Bridge | 1343869453:6728832182-12434324001 | B |
+| E19 | 1343869452:1494536537-12434324001 | 73987756:875456908-6728841186 | (5613.4, 7136.0) | 6 | 2.1 | Bridge | 1343869453:6728832182-12434324001 | B |
+| E20 | 136213589:1494536537-1494536574 | 46911144:253896900-12434324043 | (6064.5, 7055.1) | 29 | 6.5 | BetweenTwo | 157901085#0 | C |
+| E21 | 1470038553:2879058476-13481887912 | 331358138:254038542-254039741 | (6879.2, 7707.1) | 3 | 4.8 | AtLimit | 331358138:254038542-254039741 | E |
+| E22 | 157901080:253890925-6728832182 | 1248745625:8957238000-8957238004 | (5240.5, 7222.2) | 42 | 5.3 | Crossing | 1248745625:8957238000-8957238004 | A |
+| E23 | 157901080:253890925-6728832182 | 157901072:1701333839-2619216003 | (5098.0, 7677.6) | 32 | 7.2 | Bridge (track on the road: 20 m) | 157901070:1701333839-1701333841 | B |
+| E24 | 157901080:253890925-6728832182 | 157901072:1701333839-2619216003 | (5092.9, 7656.2) | 12 | 7.2 | BetweenTwo | 384731099#0 | C |
+| E25 | 157901080:253890925-6728832182 | 716032830:6728832175-6728841186 | (5506.1, 7116.0) | 2 | 0.1 | BetweenTwo | 157901073#0 | C |
+| E26 | 157901080:253890925-6728832182 | 716032830:6728832175-6728841186 | (5547.7, 7116.0) | 70 | 8.2 | BetweenTwo | 157901073#0 | C |
+| E27 | 157901080:253890925-6728832182 | 716032830:6728832175-6728841186 | (5589.4, 7129.7) | 19 | 8.2 | Bridge | 1343869453:6728832182-12434324001 | B |
+| E28 | 320086967:-1311076216833-1701333851 | 96036709:-393366360065-1112716203 | (5085.4, 8157.5) | 22 | 4.3 | BetweenTwo | 157901073#0 | C |
+| E29 | 320086967:-1311076216833-1701333851 | 96036829:875456812-1112716203 | (5090.6, 8134.1) | 54 | 11.2 | BetweenTwo | 157901073#0 | C |
+| E30 | 320086967:-1311076216833-1701333851 | 96036829:875456812-1112716203 | (5093.4, 8042.4) | 131 | 11.2 | WouldSplitNetwork (track on the road: 40 m) | 320086967:-1311076216833-1701333851 | F |
+| E31 | 320086967:-1311076216833-1701333851 | 96036829:875456812-1112716203 | (5088.2, 7954.9) | 47 | 11.2 | BetweenTwo | 397386863#0 | C |
+| E32 | 320086967:-1311076216833-1701333851 | 96036829:875456812-1112716203 | (5102.5, 7920.1) | 28 | 11.2 | Bridge | 157901078:253890925-1701333851 | B |
+| E33 | 320086968:1494536537-1494536722 | 150541150:476903484-664186692 | (6233.3, 7136.5) | 5 | 3.4 | RailFitBreaks | 320086968:1494536537-1494536722 | G |
+| E34 | 320086968:1494536537-1494536722 | 150541150:476903484-664186692 | (6244.7, 7151.3) | 33 | 3.4 | BetweenTwo | 23457630#0 | C |
+| E35 | 320086968:1494536537-1494536722 | 46911144:253896900-12434324043 | (6065.9, 7054.9) | 31 | 6.5 | BetweenTwo | 157901085#0 | C |
+| E36 | 370770944:1494536722-1494536726 | 150541150:476903484-664186692 | (6258.0, 7171.7) | 19 | 3.9 | BetweenTwo | 23457630#0 | C |
+| E37 | 370770944:1494536722-1494536726 | 150541150:476903484-664186692 | (6264.5, 7182.0) | 5 | 3.9 | BetweenTwo | 1551384490:476903484-1634398721 | H |
+| E38 | 370770944:1494536722-1494536726 | 1551384490:476903484-1634398721 | (6264.5, 7182.0) | 5 | 5.6 | BetweenTwo | 150541150:476903484-664186692 | H |
+| E39 | 370770944:1494536722-1494536726 | 418711030:317438509-476903484 | (6264.5, 7182.0) | 5 | 1.9 | BetweenTwo | 1551384490:476903484-1634398721 | H |
+| E40 | 370770944:1494536722-1494536726 | 51586616:660458345-1634398721 | (6264.5, 7182.0) | 5 | 5.6 | BetweenTwo | 150541150:476903484-664186692 | H |
+| E41 | 424978206:13481887908-13481887912 | 331358138:254038542-254039741 | (6876.0, 7702.7) | 10 | 7.1 | BetweenTwo (track on the road: 3 m) | 23457473#0 | C |
+| E42 | 424978206:13481887912-13481887942 | 331358138:254038542-254039741 | (6881.4, 7713.1) | 17 | 8.9 | BetweenTwo (track on the road: 12 m) | 23457473#0 | C |
+| E43 | 698715449:1494536620-1494536720 | 51747277:660458349-6819582168 | (6130.5, 7080.1) | 9 | 0.7 | RailFitBreaks | 698715449:1494536620-1494536720 | G |
+| E44 | 698715450:1494536720-12434324081 | 1551384490:476903484-1634398721 | (6260.4, 7183.5) | 2 | 2.4 | BetweenTwo | 51586616:660458345-1634398721 | H |
+| E45 | 698715451:1494536574-1494536722 | 150541150:476903484-664186692 | (6245.6, 7154.4) | 27 | 3.4 | BetweenTwo | 23457630#0 | C |
+
+**Verdicts** (one sentence on whether the cause is right):
+
+- **A (3, `Crossing`):** right. A level crossing holds the road at the track's height and the road ends on the track there, so it cannot give way.
+- **B (10, `Bridge`):** right. A bridge deck is held (bridges are not moved or scaled) and the road runs along its approach or under it.
+- **C (18, `BetweenTwo`, held by a waterway reach `…#0`):** right under today's rules, but only for now. The road lies between the track and a river or stream, and water is not moved until the water plan; the rail is held in the first pass and freed whole only in the second, which has no gain on this map. These are the largest group and the ones the water plan can resolve.
+- **D (2, `BetweenTwo` and `Bridge`, road 46911144):** **doubtful.** 301 m of track stand on road 46911144 here (234 m in 14 pieces in the 375 m run, 67 m in 4 pieces). The cause holds in the data (the river 157901085 and the bridge 240795464 hold the road), but "kept track on a road" is what the plan wants at zero. For the maintainer.
+- **E (1, `AtLimit`):** right. Road 331358138 has moved the full 20 m and is still 4.8 m short.
+- **F (1, `WouldSplitNetwork`):** right. Taking the road out of the way would split the road network. 40 m of track are left out there.
+- **G (2, `RailFitBreaks`):** weak. The cause is the rail fit's, not a hold: the fitted track breaks inside the room of the road (3.4 m and 0.7 m short, 5 m and 9 m long). It is a fit limit, not geometry.
+- **H (8, `BetweenTwo`, held by a road):** right. The road lies between the track and another road that is itself held by its node or by a junction (the three-arm junction 660458345 next to two tracks, the roads 150541150 and 1551384490).
+
+### Every dropped road
+
+The 11 roads were dropped in the bed of a waterway (the reach in the column "beside"): each is a droppable road (a track or
+a service road) that lay in a river or stream bed and could not be moved out of it. The components of the road network stay 101. Metres are the part cut out (the whole
+stretch where "from 0 m"). Together they are 1 808 m.
+
+| road | kind (OpenStreetMap) | beside | at | length | verdict |
+|---|---|---|---|---:|---|
+| 1080626518:428124290-1581928001 | track, grade 4 | 1307316109#0 | (6970.7, 7298.2) | 88 m (12 to 100 m) | right: a rough track, a short piece in a creek bed |
+| 1263041037:1259473270-11734945391 | track, grade 2, ground | 283887819#1 | (8152.8, 7636.6) | 107 m (the stretch) | right: a ground track end, nothing hangs on it |
+| 176437750:1869688605-2484891172 | track, grade 1, gravel, bicycle and foot | 157874804#0 | (4514.0, 6441.7) | **576 m (the stretch)** | **doubtful:** the longest drop; it moved 13.8 m and was still 13.7 m short of its room; a gravel track for bicycles and walkers |
+| 176437750:1869688605-2484891172/side0 | the same road, a side piece | 157874804#0 | (4983.9, 6589.1) | 76 m (12 to 88 m) | doubtful, the same track |
+| 211718393:253952321-253952333 | track, grade 2, fine gravel, named Schapbachweg | 669475177#0 | (4156.6, 5052.6) | 68 m (the stretch) | right: a short named track, beside a stream |
+| 241310717:670401208-13898880266 | track, private, named Schablweg | 233434383#0 | (6467.2, 7911.6) | 177 m (4 to 181 m) | right: private, forestry |
+| 241796487:2493863740-2493870974 | track, grade 3 | 23457752#0 | (5855.6, 6159.5) | **352 m (4 to 356 m)** | **doubtful:** a long forest track along the river 23457752 |
+| 29130255:21628089-317500116 | service, a footway named Königsseer Fußweg | 23457752#0 | (6061.4, 6480.9) | 70 m (the stretch) | right: a footway, the river takes its place |
+| 374744307:21628181-12446022234 | service, gravel | 23457752#0 | (5618.5, 5155.0) | 56 m (32 to 88 m) | right: a short service road |
+| 387748738:9240132942-9240132942 | service | 1475354479#0 | (6745.7, 8081.8) | 102 m (the stretch) | right: a service road in a stream bed |
+| 43869300:1380536703-1914252000 | track, grade 2, width 2 | 157901086#0 | (2017.9, 6090.1) | 36 m (the stretch) | right: a short track |
+
+### The ten worst remaining runs
+
+By shortfall times length (`short_m2`). The runs are ranked by the worst shortfall of a run times its length.
+
+| # | at (x, y) | track m | short m | track stretch | road stretch | cause |
+|---:|---|---:|---:|---|---|---|
+| 1 | (5835, 6981) | 398 | 13.9 | 1343869452:1494536537-12434324001 | 46911144:253896900-12434324043 | `BetweenTwo` (river 157901085), the track stands on the road, see D |
+| 2 | (5084, 7991) | 260 | 11.2 | 320086967:-1311076216833-1701333851 | 96036829:875456812-1112716203 | `BetweenTwo`, `Bridge`, `WouldSplitNetwork` |
+| 3 | (5716, 7102) | 146 | 9.6 | 1343869452:1494536537-12434324001 | 257338874:664189429-2628993776 | a held bridge, a crossing, rivers (E1 to E7) |
+| 4 | (5716, 7102) | 114 | 10.4 | 1343869452:1494536537-12434324001 | 73987756:664189429-6728841186 | a crossing and the rail bridge 1343869453 (E13 to E17) |
+| 5 | (5578, 7125) | 88 | 8.2 | 157901080:253890925-6728832182 | 716032830:6728832175-6728841186 | `BetweenTwo` (the stream 157901073#0), `Bridge` |
+| 6 | (5100, 7684) | 44 | 7.2 | 157901080:253890925-6728832182 | 157901072:1701333839-2619216003 | `Bridge` 157901070 (20 m of track left out on the road) |
+| 7 | (5242, 7221) | 42 | 5.3 | 157901080:253890925-6728832182 | 1248745625:8957238000-8957238004 | `Crossing` |
+| 8 | (6052, 7049) | 31 | 6.5 | 320086968:1494536537-1494536722 | 46911144:253896900-12434324043 | `BetweenTwo` (river 157901085) |
+| 9 | (6052, 7049) | 29 | 6.5 | 136213589:1494536537-1494536574 | 46911144:253896900-12434324043 | `BetweenTwo` (river 157901085) |
+| 10 | (5608, 7135) | 22 | 6.9 | 1343869452:1494536537-12434324001 | 716032830:6728832175-6728841186 | `Bridge` 1343869453 |
+
+The 4 runs without exceptions (the first four of the maintainer's list) are smaller: 4 m, 6 m, 4 m and 6 m long.
+
+### For the maintainer
+
+The zeros of Step 3 are not reached, so the plan says to stop. Each open point with its evidence:
+
+**1. The runs and conflicts without an exception.**
+- Short runs without an exception (4 runs, 20 m):
+  - (6131, 7080), 4 m: track 136213591 beside road 51747277, 8.3 m from the road's edge, 0.1 m short of the 6.0 m clearance.
+  - (7051, 7653) and (7051, 7654), 6 m and 4 m: track 1474804339 on road 1299230196, the edge −2.2 m, 8.2 m short (the
+    track stands on the road, 2 pieces, 6 m left out) and 2.5 m short on its other part.
+  - (6259, 7182), 6 m: track 698715450 and road 51586616, the junction 660458345 next to two tracks, 3.9 m short.
+- `road_rail_conflict` 24, all listed in the build output: 5 height steps at the rail bridge 1343869453 ((5495.9, 7108.2) to
+  (5625.7, 7145.3), point 7), 2 at the T2 residual (5716.9, 7102.0) (point 3), 1 far K site (5164, 7812) (point 4), 3 platform
+  findings (point 5), 4 widened-curve findings of 1343869452 across road 46911144 ((5838.4, 6978.6), (5881.9, 6959.3),
+  (6013.4, 7007.8), (6027.0, 7026.1); every candidate curve crosses that road and the road beside the track squeezes), 4 findings
+  of the short runs above ((6131.2, 7079.5), (6259.1, 7181.7), (7050.6, 7653.8), (7051.1, 7652.6)), and 5 height ties at (5740.0, 7072.0), (6112.0, 7064.0),
+  (6128.0, 7080.0), (6250.4, 7178.3) and (6884.0, 7744.0) where a road cannot be kept beside the bed of the railway.
+- Track on a road without an exception (4 findings, 14 m): 2 m kept on road 46911144 (the rest of the 67 m run is explained),
+  2 m at (6885.5, 7721.5) (1470038558 on 331358138), 4 m of the 12 m at (6885.6, 7722.4) (424978206 on 331358138), 6 m
+  at (7052.1, 7652.0) (1474804339 on 1299230196). The three left out pieces do not stand on the road (they are left out);
+  by the strict "0 m of track on a road" the kept 2 m and the 4 m are the track that stands on a road.
+
+**2. `road_not_drivable` 173 against 169 and `join_without_junction` 62 against 57.** Both come from the no-pin state chosen
+in Task 16B3d (the pin of a junction's straight, commit 048b0e95, lowered `join_without_junction` to 57 but put `road_gap` at 66,
+so it was taken out again). Every new
+`road_not_drivable` site is traced: 10 re-placed pieces next to the straights of junctions, 4 height joints that moved
+0.27 to 1.4 m, 1 at the cross-fall limit. The 6 extra joins are connected (no
+stub, no gap): the moved road bends within the 6.25 m straight, so the piece is refused and an overlay is made. The measured trade
+of the straightness-row patch (`/var/tmp/naves-railways-runs/c16b3d-r5-straight-row-port.patch`):
+
+| variant | `road_not_drivable` | `join_without_junction` | `road_gap` | `road_rail_conflict` | corridor time |
+|---|---:|---:|---:|---:|---:|
+| shipped (`r3`, no pin) | 173 | 62 | 63 | 24 | 99 s |
+| the row, round 4 | 166 | 58 | 65 | 22 | 109 s |
+| the row with the port-reach bound (round 5, patch above) | 165 | 58 | 65 | – | – |
+
+It meets `road_not_drivable` but not the join row, and costs 2 gaps (a gap is not connected; a join without a piece is). The
+maintainer decides: patch (165 / 58 / 65) or the shipped (173 / 62 / 63).
+
+**3. The T2 residual at (5716.9, 7102.0) and `rail_level_crossing_step` 0.48 m.** Two ties at the junction plane of the
+level crossing: 0.18 m on road 73987756 and 0.12 m on road 257338874. The soft cost does not close them, and one junction
+plane holds two ties of opposite sign. The crossing of the road 1343869457 and the track at (5716.4, 7101.9) stands 0.48 m
+apart (road 277.53 m, rail 277.45 m), so no crossing block is laid (3 crossings, 2 with a block; `c00` had 3). The track never
+follows the road's height (maintainer rule), so only the road gives way, and the solve cannot make it.
+
+**4. The far K site (5164, 7812).** Road 169138468 cannot be kept where the bed of railway stretch 157901080 holds the
+ground (two roads want heights 0.7 m apart). Narrowing the rail's claim is tuning and was not done. One conflict.
+
+**5. The platforms.** Three `road_rail_conflict` findings at (6177.6, 7097.7), (6177.6, 7098.1) and (6178.4, 7096.7): the platform
+of stretch 698715449 is not placed, 2.1 m and 1.4 m short of the clearance, because the roads beside it could not be moved
+far enough. Two runs of the tracks around it, 63 m at (6151, 7088) and 8 m at (6154, 7082) (71 m; earlier runs said 83 m), are in
+neither the exceptions nor the 20 m of "without exceptions": the platform's own stretch holds them. The ruling was to
+report them here. A decision is needed: count the platform as a `Platform` exception (the variant exists), or move the
+station roads.
+
+**6. Bridge 1008887764.** A panel bridge (4 panels, 10.6 m) over a 10 m river at (8144.8, 7705.2): the deck ends 3.9 m above the
+falling bank; the finding prints 3.2 m as the most it can stand there (the plan's notes say 3.6 m). No bridge model fits the whole
+bridge (`bridge_wood2` would leave the road by 6.2 m, `bridge_wood_25` has no room). Likely real; a look at the map is needed.
+
+**7. The ties near rail bridge 1343869453.** Seven ties at (5567 to 5633, 7117 to 7149), 0.1 to 2.1 m, are the road
+716032830 and the side arm 73987756:875456908 held 4.5 m under the deck of the rail bridge, with the track never following the
+road. In `r3`: (5495.9, 7108.2) 0.11 m, (5576.6, 7120.9) 1.11 m, (5618.9, 7146.0) 2.09 m, (5622.0, 7145.7) 1.04 m, (5625.7,
+7145.3) 1.11 m. A true data conflict.
+
+**8. The `rail_clearance` site (5603.1, 7134.1).** The bridge 1343869453 clears the line below by 3.2 m against the 4.5 m
+the rule wants. The side arm 73987756:875456908 lies 1.5 m from the approach embankment and shares a junction 22 m from the
+crossing with the road that must pass 4.5 m under the deck. Dropping every arm's ties at the node only moves the conflict into
+the ground (review of Task 16B1).
+
+**9. The crossing-round sensitivity (node 1112717582) and the flip of 1343869452's corridor choice.** Node 1112717582 stays in
+`r3` and moves 14.8 m with the straightness row: the crossing rounds hold arms whole without the row and in windows with it,
+so a small change of the first solve flips them. The same instability is behind the flip of the corridor choice of
+railway 1343869452 (a change of one fit gave an uncaused 20 m on-road run and 0.87 m of the track shortfall, Task 16B3d
+round 1). It is fit and crossing instability, deferred; a follow-up task.
+
+**10. `road_grade` judged against the step-off run.** The limit of `road_grade` is read against `c16b3b-off` (25), not `c00c` (21),
+because `c00c` has no rails in its height solve and the rails-on height solve moves road_grade on its own (the step off, rails
+on: 25). On that, the step is 3 sites better (22). Against `c00c` it is 22 against 21, within its limit (23) either way.
+
+Three points the plan did not list, with their evidence:
+
+**11. Track on road 46911144 (D).** 301 m of track stand on a road beside river 157901085 (E10, E11: 234 m + 67 m). Both have an
+exception (`BetweenTwo` and `Bridge`), so they are not counted. See the verdict D.
+
+**12. The longest dropped roads.** 576 m of a grade 1 gravel track (176437750) and 352 m of a grade 3 track (241796487) are dropped;
+the other nine are 36 to 177 m. The components stay 101; whether a gravel track for bicycles is dispensable is the maintainer's.
+
+**13. The slow fuzz inputs.** `fit_line_with` needs 35 to more than 120 s for a 3.5 KB case. Not a corridor
+problem. A time budget for the fit, or a smaller cap on the points in the fuzz case, is a decision.
+
+**Rulings in this section.**
+- Ruling: the 46th `corridor_exception` is not listed — why: the example prints an `EXCEPTION` line per run of the placed track (45) and no output names the 46th; fixing the example is outside this step — cost if wrong: one exception without a sentence.
+- Ruling: pieces left out are compared as far as the output allows (12 in `r3`'s `SUMMARY`; `c00` prints only the first ten of its 14 findings, 12 pieces left out in them) — why: `c00` has no `SUMMARY` — cost if wrong: the row "not more" is unproven by one or two pieces.
+- Ruling: no corpus seeds added — why: the seed test fixes an expected result per seed name, and 179 hash-named files would need a generalised test for no gain on the six seeds that already run the solve — cost if wrong: the next fuzz run starts without these 304 inputs (it finds them again in minutes).
+
