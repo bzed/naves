@@ -37,7 +37,7 @@ listed at the end of the *Gate* section.
 (Binarize time = from the end of writing the source `.wrp` to the end of the binarized one, from file times;
 it includes the Proton start. Peak memory at 0 trees is higher than at 250 000 because of other work on the machine,
 the figures are good to about a gigabyte.) Reading: each tree costs about 90 bytes in the world file and
-about 80 bytes in the PBO; the build time grows by about 0.15 s per 1000 trees and memory by about 1.8 GB per
+about 80 bytes in the PBO; the build time grows by about 0.18 s per 1000 trees (735 s to 915 s) and memory by about 1.8 GB per
 million. **The build is not what limits the tree count**; one million trees add under three minutes and 2 GB.
 
 
@@ -71,20 +71,24 @@ no mod) at three of its densest places (found by scanning a 5 x 4 grid for the m
 The frame rate falls by about a third from 250 000 to 1 000 000 trees (eye-level 237 to 159 fps at view 1, 176 to
 100 at view 2) and stays above the Livonia forest's on average at every count (eye-level mean 96 fps in Livonia; 217, 198 and 145 fps
 at 250 000, 500 000 and 1 000 000 trees; only view 2 at 1 000 000 trees, 100 fps, is a little below the Livonia
-view 2, 108 fps), also at 1 000 000 trees (about 330 trees per hectare of forest). The views are not the same places. The three slope views gave 80 to 235 fps at 250 000, 142 to 229 at 500 000 and 118 to 197 at
+view 2, 108 fps), also at 1 000 000 trees (about 330 trees per hectare of forest).
+
+The Livonia views are **not the same places** as the Berchtesgaden ones, and Livonia's density counts all objects within
+40 m (trees, bushes, other objects), not trees only. The three slope views gave 80 to 235 fps at 250 000, 142 to 229 at 500 000 and 118 to 197 at
 1 000 000 trees (one single view, 4299/1225 at 250 000 trees, averaged 80 fps with a minimum of 19 while its
 surroundings loaded). **The views are static and the world is empty** (no players, zombies, animals, vehicles or loot):
 they measure what the trees cost the renderer, not a game in play. There is no tree-free control at these views
 (the road-only world was not photographed).
 
-**Does the in-game map (M) draw forest for these trees? Trees yes, forest area no.** The map was opened from a script at
+**Does the in-game map (M) draw forest for these trees? Trees yes, forest area no.** Checked at 250 000 trees only. The map was opened from a script at
 two places and three scales (`MapMenu`, `MapWidget.SetMapPos/SetScale`). Every tree is drawn as a small green circle
 (bushes as dots), from the `map = tree` / `map = bush` property of the models; at the scale of a few km the circles
 give a speckled green area, at street scale single trees. **The green filled forest area of the official map
 is not drawn**: Livonia's map shows its forest as a flat green fill (with the single trees drawn only in the clearings
 and at the edges), and a Náves world has no such area. So a forest on a Náves map is readable from the circles but
-looks nothing like the official maps; a filled forest area has to come from the map data of the world (not
-investigated which; the circles would then be hidden inside it, as in Livonia).
+looks nothing like the official maps. **The source of Livonia's forest fill is unknown**: either a density threshold
+(Livonia's places had about 430 objects per hectare against our 83 per hectare of forest at 250 000 trees and 330 at
+1 000 000; the map was not checked at 1 000 000) or separate world/map data. Not investigated.
 
 **How a tree stands: on its origin, the foot of the trunk.** With the height set to the ground height the trunks meet
 the ground in the eye-level shots, on slopes too; none is sunk or floats by half its height (a model's bounding box
@@ -112,26 +116,33 @@ free terrain (a rock slope) to see it. Treat the rule as not contradicted and no
 | 500 000 | 971 s | 26 555 (14) | not recorded |
 | 1 000 000 | 991 s | 26 555 (14) | not recorded |
 
-  The trees do not cost navmesh time: the road-only run was the slowest (it may have shared the machine with other
-  work; not checked), all four are 16 to 20 minutes. Why the road-only mesh has 2 empty tiles fewer than the runs
+  The trees have no measurable navmesh cost (one run per count; the road-only run was the slowest (it may have shared the machine with other
+  work, not checked), all four are 16 to 20 minutes. Why the road-only mesh has 2 empty tiles fewer than the runs
   with trees was not looked into.
 
 ## Gate
 
-**250 000 trees are playable, and so are 500 000 and 1 000 000.** At every count the client holds at least 100 fps at
-4K on the measured views, at or above the same views in Livonia's forests (86 to 116 fps eye-level), and the build
-(about 850 s, 6 to 7 GB at one million), the world file (111 MB at one million), binarize (under 2.5 minutes) and navmesh
-(16 to 20 minutes) are not limited by the number of trees. The design's 250 trees per hectare (about 750 000 on
-this map) lies between the two largest tested counts.
+**250 000, 500 000 and 1 000 000 trees ran well on the measured views.** Forest-view medians were at least 100 fps at
+4K at every count (one slope view, 4299/1225 at 250 000 trees, averaged 80 fps), with single samples down to 23 fps
+(Livonia 14). On average they were above three dense Livonia places (not the same places; Livonia counted as all
+objects, about 430 per hectare); 1 000 000 trees at view 2 (100 fps) were slightly below Livonia's view 2 (108 fps).
+The build (915 s, 6.6 GB at one million), the world file (111 MB), binarize (under 2.5 minutes) and navmesh (16 to
+20 minutes) are not limited by the number of trees. The design's 250 trees per hectare (about 750 000 on this map)
+lies between the two largest tested counts.
 
-What is not covered, and has to be watched when the density is fixed: (1) static views with an empty world: players,
-zombies, vehicles and loot cost frames and server CPU on top; (2) the server was not measured (its frame rate with
-a million static objects, memory, the time the world takes to load; it loaded and ran at every count); (3) 4K on this
-GPU only, other cards and the 1080p default of most players were not tried; (4) the frame rate near trees that are
-all of one kind of model: the mix of five models here is not the final one; (5) trees stood on the class grid, not
-on the forest outline of the plan. The default density may therefore still be lower than the largest count that
-ran well: the spec (5.6) says "the largest density that keeps the map playable"; on this evidence that is
-at least 1 000 000 trees on this map, and the density field (5.5) is not needed for the frame rate.
+What is not covered, and has to be watched when the density is fixed:
+1. Static views with an empty world: players, zombies, vehicles and loot cost frames and server CPU on top.
+2. The server was not measured (its frame rate with a million static objects, memory, load time; it loaded and ran at
+   every count).
+3. One GPU at 4K only; a weaker CPU (the object cost is largely CPU and draw-call bound) and the 1080p default of
+   most players were not tried.
+4. The Livonia comparison: other places, and its density counts all objects.
+5. No tree-free control at the same views.
+6. The minima: one slope view at 80 fps and single samples down to 23 fps (Livonia 14).
+7. One run per count (n = 1; the first 250 000 run died at load and was repeated).
+8. Five models of one equal mix, not the final one, placed on the class grid, not on the forest outline of the plan.
+
+1 000 000 trees ran well under these conditions; the default density stays a Task 14 decision within the caveats above.
 
 ## The plant models (facts, read from the install's archives)
 
@@ -206,5 +217,5 @@ Measured on the models' bounding boxes (half extents; height = twice the y half 
    (see *Origin* above). Test a build without them to learn what binarize does.
 1. The foot of a trunk on a steep rock slope (no ground cover), and the same views with a tree-free world, if the
    cost of the trees alone is needed.
-2. The map's forest area (a green fill like Livonia's) has to come from somewhere other than the objects; find out
-   from which part of Livonia's world data it comes.
+2. Where Livonia's forest fill on the map comes from (a density threshold of the map's object drawing, or separate
+   world/map data); check the map at 1 000 000 trees too. Owner: maintainer / a later task; blocks no vegetation task.
