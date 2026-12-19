@@ -9580,10 +9580,11 @@ fn corridor_report(prefix: &str, report: Option<&naves_export::corridor_stage::C
     );
     for moved in report.map_or(&[][..], |report| &report.moved[..]) {
         println!(
-            "{prefix} moved {} {} furthest {:.1} over {:.0}",
+            "{prefix} moved {} {} furthest {:.1} sideways {:.1} over {:.0}",
             naves_export::corridor_stage::kind_name_of(moved.kind),
             moved.id,
             moved.furthest_m,
+            moved.sideways_m,
             moved.length_m
         );
     }

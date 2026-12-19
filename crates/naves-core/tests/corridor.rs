@@ -2243,6 +2243,44 @@ fn a_pinned_end_beside_the_track_buys_no_bulge_and_the_shortfall_is_reported() {
 }
 
 #[test]
+fn a_junction_moves_no_further_than_its_limit_in_any_direction() {
+    // a junction in the corner between two tracks has to go away from both: north-east. Its limit is the length of the move,
+    // not each of its axes (a box would let it go 1.41 times as far on the diagonal); here the limit is 5 m (task 16 B3d)
+    let joint = 51;
+    let limit = 5.0;
+    let road = |id: &str, line: Vec<(f64, f64)>, nodes: [i64; 2]| {
+        let mut member = Member::road(id, line, nodes, 6.0, 12.0);
+        member.max_move_m = limit;
+        member
+    };
+    let members = vec![
+        Member::rail("south", across(-200.0, 300.0, 0.0), NONE, 5.0, 115.0),
+        Member::rail("west", vec![(0.0, 12.0), (0.0, 300.0)], NONE, 5.0, 115.0),
+        road(
+            "a",
+            vec![(3.0, 3.0), (60.0, 3.0), (200.0, 140.0)],
+            [joint, NO_NODE],
+        ),
+        road(
+            "b",
+            vec![(3.0, 3.0), (3.0, 60.0), (140.0, 200.0)],
+            [joint, NO_NODE],
+        ),
+    ];
+    let s = solve(&members, &[], None, Params::FIRST).unwrap();
+    let node = *s.nodes.get(&joint).expect("the junction moves");
+    let moved = (node.0 - 3.0).hypot(node.1 - 3.0);
+    assert!(
+        moved > 1.0,
+        "the junction should move for this test: {node:?}"
+    );
+    assert!(
+        moved <= limit + 1e-6,
+        "the junction moved {moved:.2} m ({node:?}), more than its limit of {limit} m"
+    );
+}
+
+#[test]
 fn a_node_thirty_metres_from_a_held_one_goes_no_further_than_the_room_needs() {
     let held_node = 91;
     let free_node = 92;

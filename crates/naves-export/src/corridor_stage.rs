@@ -584,8 +584,12 @@ pub struct Moved {
     pub kind: Kind,
     /// Its id.
     pub id: String,
-    /// The furthest any sample of its line was moved, in metres.
+    /// The furthest any sample of its line was displaced, in metres: its move sideways and the slide along the line a node's
+    /// move gives it, together. The 20 m a road may move bound the sideways part only ([`Moved::sideways_m`]).
     pub furthest_m: f64,
+    /// How far it went sideways, in metres: the furthest any point of the line it was drawn on lies from its moved line, which
+    /// is what [`naves_core::corridor::ROAD_MAX_MOVE_M`] bounds (task 16 B3d).
+    pub sideways_m: f64,
     /// How much of its line was moved, in metres.
     pub length_m: f64,
 }
@@ -987,6 +991,7 @@ impl CorridorReport {
                     "kind": kind_name_of(moved.kind),
                     "id": moved.id,
                     "furthest_m": moved.furthest_m,
+                    "sideways_m": moved.sideways_m,
                     "length_m": moved.length_m,
                 }))
                 .collect::<Vec<_>>(),
@@ -1566,6 +1571,7 @@ pub fn run(
             kind: member.kind,
             id: member.id.clone(),
             furthest_m: furthest_of(was, &line),
+            sideways_m: furthest_of(was, &line),
             length_m: moved_length_m(was, &line),
         };
         if let Some(member) = group_members.get_mut(index) {
@@ -2236,12 +2242,15 @@ fn apply(
             Some(was) if again => (furthest_of(was, line), moved_length_m(was, line)),
             _ => (furthest_m, moved_length_m(&member.line, line)),
         };
+        // sideways from the line it was drawn on, whichever pass moved it
+        let sideways_m = furthest_of(drawn.get(index).unwrap_or(&member.line), line);
         group_moved.push((
             index,
             Moved {
                 kind: member.kind,
                 id: member.id.clone(),
                 furthest_m,
+                sideways_m,
                 length_m,
             },
             line.clone(),

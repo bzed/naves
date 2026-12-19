@@ -901,7 +901,7 @@ whole, so that the track keeps its 6 m to the road's edge with the road's own ve
 - **The report.** A build in which two lines run side by side adds a `corridor` section to `build/report.json`: `before`
   and `after` (where the members were short of each other and where they still are, with the id of both — `after` is
   measured again on the lines the step made, so a run it could not close is still listed there), `moved` (the id of
-  every moved member, its kind, how far it went and over what length) and `reverted` (every move the step gave back
+  every moved member, its kind, how far it went — `furthest_m`, the displacement of a point of its line with the slide along it that a junction's move gives it, and `sideways_m`, how far it went sideways, which is what the 20 m a road may move bound — and over what length) and `reverted` (every move the step gave back
   because it would have changed a crossing: `pass`, `first` for a group and `second` for a part of the second pass, the
   ids `a` and `b` of the two members whose crossing changed, and the place `x` and `y`). A build in which nothing runs
   side by side has no such section and is byte for byte what it was. `dropped`, the minor roads cut out beside a track,

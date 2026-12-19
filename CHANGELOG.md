@@ -281,6 +281,11 @@ All notable changes to this project are documented here. The format follows
   draws such a road with its end within 6 m of the track, and the corridor step holds that end as it holds a crossing; the
   widened curve passing over it was reported as a `road_rail_conflict` (a defect of the step). It is now a
   `corridor_exception` of a level crossing held by the road, with what to do about it.
+- **A junction moves at most 20 m in any direction, and the report says how far a line went sideways**: the corridor
+  step bounded a junction's move by 20 m on each axis, so a junction could go 28 m on a diagonal; the move's length is now
+  bounded. `corridor.moved` in `build/report.json` gains `sideways_m` (how far the line went sideways, which the 20 m bound)
+  beside `furthest_m` (the displacement with the slide along the line), and the findings that say how far a road was moved
+  aside give the sideways move.
 - **The track is no longer lost when it is fitted again after a cut**: the placement after bridge spans were cut into the
   railway's lines widened the curves the first fit had chosen once more, which moved the curve, the end of the track there
   and every stretch that continues from it; a 1.1 km stretch whose curve lay at the tightest arc of its set could then not

@@ -518,6 +518,16 @@ fn the_report_lists_the_moved_road() {
     assert_eq!(road.get("kind").unwrap().as_str(), Some("road"));
     let furthest = road.get("furthest_m").unwrap().as_f64().unwrap();
     assert!(furthest > 5.0, "{furthest}");
+    // how far it went sideways, which is what the 20 m a road may move bounds: the furthest any point of the drawn line lies
+    // from the moved one, never more than the displacement of a sample (that one slides along the line as well)
+    let sideways = road
+        .get("sideways_m")
+        .and_then(serde_json::Value::as_f64)
+        .unwrap_or_else(|| panic!("no sideways move in {road}"));
+    assert!(
+        sideways > 5.0 && sideways <= furthest + 1e-9 && sideways <= 20.0 + 1e-6,
+        "{sideways} {furthest}"
+    );
     // where the members were short of each other before the step, and nothing dropped yet
     let before = corridor.get("before").unwrap().as_array().unwrap();
     assert_ne!(before.len(), 0, "no run is listed");

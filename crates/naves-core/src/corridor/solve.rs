@@ -1104,6 +1104,12 @@ fn reachable(room: &Requirement, bound_of: &[f64]) -> bool {
         <= reach + room.cap.unwrap_or(room.need) + SHORT_TOLERANCE_M
 }
 
+/// The sides of the polygon that bounds the move of a node (spec 5.4, task 16 B3d): a regular polygon inscribed in the circle of
+/// the node's limit, so that no move is longer than the limit (the 20 m a road may move sideways) and a move in any direction
+/// may still go `cos(pi / NODE_BOUND_SIDES)` of it, 98 % with 16 sides; along the axes the whole of it. A box of the limit on
+/// each axis let a node go 1.41 times the limit on a diagonal.
+const NODE_BOUND_SIDES: u32 = 16;
+
 /// Adds the rows and the cost of the nodes that move (spec 5.4): a node may not go further than its furthest-reaching arm,
 /// and it takes the smallest move its room rows allow. What moves with it — the first
 /// [`crate::reroute::PLAN_JUNCTION_STRAIGHT_M`] of every arm and every sample of a turning loop — is moved by the node's
@@ -1122,13 +1128,20 @@ fn node_rows(
         let Some((dx, dy)) = node.moved else {
             continue;
         };
+        // the length of the move is bounded, not each axis of it: the faces of a regular polygon inscribed in the circle of
+        // the limit, two opposite faces a row (its corners lie on the circle, on the axes among them)
         let limit = node_limit(members, node);
-        for moved in [dx, dy] {
+        let sides = NODE_BOUND_SIDES;
+        let face = limit * (std::f64::consts::PI / f64::from(sides)).cos();
+        for k in 0..sides / 2 {
+            let normal = std::f64::consts::PI * f64::from(2 * k + 1) / f64::from(sides);
             problem.rows.push(Row {
-                terms: vec![(moved, 1.0)],
-                lo: -limit,
-                hi: limit,
+                terms: vec![(dx, normal.cos()), (dy, normal.sin())],
+                lo: -face,
+                hi: face,
             });
+        }
+        for moved in [dx, dy] {
             problem.add_square(NODE_COST, &[(moved, 1.0)], 0.0);
         }
     }

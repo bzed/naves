@@ -3452,7 +3452,7 @@ fn earthwork_findings(
                 "road stretch {} was moved {:.1} m aside to make room, and its surface there is {:.1} m {} the original \
                  ground: the ground is shaped that deep for it, which is more than the {:.1} m a road may be carried",
                 moved.id,
-                moved.furthest_m,
+                moved.sideways_m,
                 piece.off_ground_m.abs(),
                 if piece.off_ground_m < 0.0 {
                     "below"
@@ -8195,7 +8195,7 @@ pub(crate) fn generate_in_pool(
                      their slots may now name other pieces",
                     crate::corridor_stage::kind_name_of(moved.kind),
                     moved.id,
-                    moved.furthest_m
+                    moved.sideways_m
                 ));
             }
         }
