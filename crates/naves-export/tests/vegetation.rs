@@ -699,14 +699,19 @@ fn binarize_gets_the_plant_models_on_its_drive_and_they_are_removed_after() {
 
 // --- the stage off --------------------------------------------------------------------------------------------------
 
-/// A hash (FNV-1a, 64 bit) of everything the build with the stage off decides on the synthetic project: every object
+/// A hash (FNV-1a, 64 bit) of what the build with the stage off decides on the synthetic project: every object
 /// with its height, the ground class of every cell, the heights of the terrain and the top-level keys of
 /// `report.json`.
 ///
+/// Numbers are rounded before they are hashed (positions and heights to whole millimetres, yaw and scale to 1e-6),
+/// so that the last bit of a sine or an arctangent, which differs between the maths libraries of the platforms, does
+/// not change the value. A class counts by its index.
+///
 /// `OFF_DIGEST` was made by this function on the commit before the vegetation stage existed (0ff7d3b4), in a
-/// temporary worktree, with the same project. To make it again after a change that is meant to change the build: run
-/// `with_vegetation_off_the_build_is_unchanged` and take the value it prints; for the pin to mean something it must
-/// have been made without the vegetation code.
+/// temporary worktree, with the same project. After the vegetation code is merged the digest is renewed together
+/// with any change that is meant to alter the build: run `with_vegetation_off_the_build_is_unchanged`, take the value
+/// from its failure message and put it into `OFF_DIGEST`. The other guarantees that the stage is off stay as they are:
+/// no `vegetation` key in `report.json` and no tree among the objects.
 fn off_digest(generated: &Generated, report: &serde_json::Value) -> u64 {
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
     let mut eat = |bytes: &[u8]| {
@@ -715,12 +720,19 @@ fn off_digest(generated: &Generated, report: &serde_json::Value) -> u64 {
             hash = hash.wrapping_mul(0x0100_0000_01b3);
         }
     };
+    let mut number = |v: f64, per_unit: f64| {
+        eat(&((v * per_unit).round() as i64).to_le_bytes());
+    };
+    // `number` borrows `eat`, which borrows `hash`: everything is hashed through it
     for (object, height) in generated.objects.iter().zip(&generated.heights) {
-        eat(object.model.as_bytes());
-        for v in [object.x, object.y, object.yaw, object.scale] {
-            eat(&v.to_bits().to_le_bytes());
+        for byte in object.model.bytes() {
+            number(f64::from(byte), 1.0);
         }
-        eat(&height.to_bits().to_le_bytes());
+        number(object.x, 1000.0);
+        number(object.y, 1000.0);
+        number(object.yaw, 1e6);
+        number(object.scale, 1e6);
+        number(f64::from(*height), 1000.0);
     }
     let surfaces = &generated.surfaces;
     for row in 0..surfaces.size {
@@ -729,20 +741,23 @@ fn off_digest(generated: &Generated, report: &serde_json::Value) -> u64 {
                 (f64::from(col) + 0.5) * surfaces.cell_m,
                 (f64::from(row) + 0.5) * surfaces.cell_m,
             );
-            eat(format!("{:?}", surfaces.at(at.0, at.1)).as_bytes());
+            number(f64::from(surfaces.at(at.0, at.1) as u8), 1.0);
         }
     }
     for h in &generated.heightmap.h {
-        eat(&h.to_bits().to_le_bytes());
+        number(f64::from(*h), 1000.0);
     }
     for key in report.as_object().unwrap().keys() {
-        eat(key.as_bytes());
+        for byte in key.bytes() {
+            number(f64::from(byte), 1.0);
+        }
     }
+    drop(number);
     hash
 }
 
 /// The digest of the build of the synthetic project made without any vegetation code.
-const OFF_DIGEST: u64 = 0x0e76_fb16_5c95_00d2;
+const OFF_DIGEST: u64 = 0x46e1_58e3_d35a_e638;
 
 #[test]
 fn with_vegetation_off_the_build_is_unchanged() {
