@@ -230,6 +230,38 @@ seed of a map is visible in its file.
 | `seed` | 0 | 0 to 9223372036854775807; every random choice of the fills starts from it, so the same seed and the same inputs give the same trees |
 | `density` | 1.0 | 0 to 4; factor on the density of every fill, 0 plants nothing |
 
+### `[[vegetation.band]]`: altitude bands
+
+Which trees grow at which height. Without any `[[vegetation.band]]` the bands of the climate are used (for a
+temperate climate: beech, oak, ash, maple, birch, spruce and pine below 800 m, mostly spruce and beech to 1400 m,
+spruce and larch to 1800 m, a sparse larch and spruce tree line to 2000 m, nothing above). One or more
+`[[vegetation.band]]` entries replace that whole table.
+
+```toml
+[[vegetation.band]]
+below_m = 800.0
+broadleaved = 0.6
+trees = { fagus = 25, quercus = 12, picea = 30, pinus = 10 }
+
+[[vegetation.band]]
+below_m = 1800.0
+density = 0.3
+trees = { picea = 70, larix = 30 }
+bushes = { betula = 1 }
+```
+
+| Field | Default | Valid values |
+|---|---|---|
+| `below_m` | required | the band reaches up to this height in real metres; each band must be higher than the one before; above the last band there are no trees |
+| `broadleaved` | 0 | 0 to 1; a forest without an OpenStreetMap `leaf_type` gets the deciduous forest floor where this is 0.5 or more |
+| `density` | 1 | 0 to 1; factor on the density of the forest in the band |
+| `trees` | none | species prefixes and their shares (not negative; only the proportions count); a prefix matches the start of the species of a model in the tag file, without regard to case |
+| `bushes` | none | the same, for the bushes of the band |
+
+The forest floor of a forest cell is the deciduous one where OpenStreetMap says `leaf_type=broadleaved` (or
+`wood=deciduous`) for the forest area, the conifer one for `needleleaved`, and for an area without a leaf type or a
+mixed one the band of the cell's real height decides.
+
 ### `vegetation-tags.toml`
 
 Náves knows what each of the game's plant models is (species, leaf type, size class, stand, climate, and whether it

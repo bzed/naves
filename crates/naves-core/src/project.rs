@@ -3,6 +3,7 @@
 
 //! The project file `naves.toml`.
 
+use std::collections::BTreeMap;
 use std::io::Write;
 use std::ops::RangeInclusive;
 use std::path::{Component, Path, PathBuf};
@@ -65,6 +66,34 @@ pub struct VegetationSettings {
     /// Factor on every fill's density; 0 plants nothing, 1 is the default density of each fill.
     #[serde(default = "default_vegetation_density")]
     pub density: f64,
+    /// The altitude bands (`[[vegetation.band]]`); when there are any they replace the defaults of the climate.
+    #[serde(default, rename = "band", skip_serializing_if = "Vec::is_empty")]
+    pub bands: Vec<BandSetting>,
+}
+
+/// One altitude band of `[[vegetation.band]]`: which trees grow below a real height.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct BandSetting {
+    /// The band reaches up to this real height in metres (the next band starts there).
+    pub below_m: f64,
+    /// The share of broadleaved trees, 0 to 1; 0.5 or more makes a forest floor without an OSM leaf type
+    /// deciduous.
+    #[serde(default)]
+    pub broadleaved: f64,
+    /// Factor on the density of the forest in this band, 0 to 1.
+    #[serde(default = "default_band_density")]
+    pub density: f64,
+    /// Tree species prefixes and their shares (any positive numbers; only the proportions count).
+    #[serde(default)]
+    pub trees: BTreeMap<String, f64>,
+    /// Bush species prefixes and their shares.
+    #[serde(default)]
+    pub bushes: BTreeMap<String, f64>,
+}
+
+fn default_band_density() -> f64 {
+    1.0
 }
 
 /// The widths [`VegetationSettings::density`] accepts.
@@ -79,6 +108,7 @@ impl Default for VegetationSettings {
         VegetationSettings {
             seed: 0,
             density: 1.0,
+            bands: Vec::new(),
         }
     }
 }
@@ -644,8 +674,46 @@ impl Project {
         if !VEGETATION_DENSITY.contains(&self.vegetation.density) {
             return invalid("vegetation.density must be between 0 and 4");
         }
+        validate_bands(&self.vegetation.bands)?;
         Ok(())
     }
+}
+
+/// Checks `[[vegetation.band]]`: heights ascend, numbers are finite and shares are not negative.
+fn validate_bands(bands: &[BandSetting]) -> Result<(), ProjectError> {
+    let mut last = 0.0_f64;
+    for (index, band) in bands.iter().enumerate() {
+        let number = index + 1;
+        if !(band.below_m.is_finite() && band.below_m > last) {
+            return invalid(format!(
+                "vegetation.band {number}: below_m must be finite and above the one before it"
+            ));
+        }
+        last = band.below_m;
+        if !(0.0..=1.0).contains(&band.broadleaved) {
+            return invalid(format!(
+                "vegetation.band {number}: broadleaved must be between 0 and 1"
+            ));
+        }
+        if !(0.0..=1.0).contains(&band.density) {
+            return invalid(format!(
+                "vegetation.band {number}: density must be between 0 and 1"
+            ));
+        }
+        for (what, shares) in [("trees", &band.trees), ("bushes", &band.bushes)] {
+            if shares.keys().any(|name| name.trim().is_empty()) {
+                return invalid(format!(
+                    "vegetation.band {number}: a species in {what} has no name"
+                ));
+            }
+            if shares.values().any(|v| !(v.is_finite() && *v >= 0.0)) {
+                return invalid(format!(
+                    "vegetation.band {number}: the shares in {what} must be finite and not negative"
+                ));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// The longest credit line; it ends up in `mod.cpp` and `ATTRIBUTION.txt`.

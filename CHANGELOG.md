@@ -18,6 +18,8 @@ All notable changes to this project are documented here. The format follows
   `vegetation_model_untagged` report tags and game models that do not match.
 - The project file has a `[vegetation]` section with `seed` and `density` for the coming vegetation fills; `naves new`
   writes it.
+- `[[vegetation.band]]` in `naves.toml` sets which trees grow at which real height (it replaces the default bands of the
+  climate); forest outline, tree groups, the forest floor and bands are the groundwork of the coming vegetation fills.
 - Short loops that leave a road and come back to it are not placed (`road_bypass_dropped`; `road_bypass_kept` names
   a loop that stays and why).
 
