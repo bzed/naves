@@ -61,7 +61,7 @@ Level 7, **Objects**, has **Objects**: every object the generation placed (road 
 models you placed) as its outline in the dark road ink over a light fill, the way the game's map draws buildings,
 and the deck of every bridge. An object the game's catalogue does not know is a small square. **Trees** shows the
 generated trees, bushes and hedge plants as a small dark green mark each, once the view shows less than 2 m in a
-pixel (zoomed out there is none). It shows something only once the vegetation stage is switched on, which it is not
+pixel (zoomed out there is none), in the map view only. It shows something only once the vegetation stage is switched on, which it is not
 yet; see [Vegetation](vegetation.md). The trees are not in the list of objects. In a close view, a click on a tree
 selects it (its id begins with `veg/`), **G** moves it and **X** takes it away, like any generated object; **Reset**
 in its properties brings it back. The layer is listed in Settings, Map, with the other layers you can start with.

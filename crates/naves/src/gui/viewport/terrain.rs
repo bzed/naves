@@ -601,6 +601,10 @@ impl Viewport for TerrainViewport {
         "3D view"
     }
 
+    fn kind(&self) -> ViewKind {
+        ViewKind::ThreeD
+    }
+
     fn show(
         &mut self,
         ui: &mut egui::Ui,

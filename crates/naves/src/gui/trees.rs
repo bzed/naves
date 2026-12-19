@@ -15,7 +15,7 @@ use naves_core::vegetation::TREE_PRESET;
 use super::NavesApp;
 use super::edit::overlay::OverlayShape;
 use super::layers;
-use super::viewport::WorldPoint;
+use super::viewport::{ViewKind, WorldPoint};
 
 /// A mark is drawn for every tree while the view shows fewer map metres than this in a pixel, and none above.
 pub const MARK_BELOW_M_PER_PX: f64 = 2.0;
@@ -84,9 +84,12 @@ impl TreeIndex {
         }
         let is_it = |tree: &&PlacedObject| tree.id.as_ref() == Some(id);
         if let Some((column, row)) = tile_of_id(id) {
-            let near = (column - 1..=column + 1).flat_map(|c| {
+            // an id from the project file may name any tile: the neighbours stop at the end of the range
+            let columns = column.saturating_sub(1)..=column.saturating_add(1);
+            let (first, last) = (row.saturating_sub(1), row.saturating_add(1));
+            let near = columns.flat_map(|c| {
                 self.tiles
-                    .range((c, row - 1)..=(c, row + 1))
+                    .range((c, first)..=(c, last))
                     .flat_map(|(_, found)| found.iter())
             });
             let found = near
@@ -168,6 +171,10 @@ impl NavesApp {
         .into_iter()
         .find(|l| l.layer == MapLayer::Trees)?
         .opacity;
+        // the marks are for the 2D map; the 3D view's focus is not a scale
+        if self.views.active().kind() != ViewKind::Map {
+            return None;
+        }
         let focus = self.views.active().focus()?;
         let (width, height) = (
             f64::from(self.map_rect.width()),

@@ -7,8 +7,10 @@
 
 use std::sync::Arc;
 
+use egui::accesskit::Role;
 use egui::{Key, Modifiers};
 use egui_kittest::Harness;
+use egui_kittest::kittest::Queryable;
 use naves_core::edits::objects::{ObjectAction, ObjectEdits};
 use naves_core::objects::{ObjectId, PlacedObject};
 use naves_core::vegetation::TREE_PRESET;
@@ -310,5 +312,85 @@ fn g_moves_a_picked_tree() {
     let edits = s.saved().objects;
     assert_eq!(edits.len(), 1, "{edits:?}");
     assert_eq!(edits[0].object.preset, TREE_PRESET);
-    assert!(matches!(edits[0].edit, ObjectAction::Moved { .. }));
+    let ObjectAction::Moved { at: moved, .. } = edits[0].edit else {
+        panic!("not moved: {:?}", edits[0].edit);
+    };
+    let (mx, my) =
+        s.h.state()
+            .edit
+            .session()
+            .unwrap()
+            .source
+            .frame
+            .to_map(moved.0, moved.1)
+            .unwrap();
+    assert!(
+        (mx - (x + 6.0)).hypot(my - (y + 6.0)) < 0.01,
+        "moved by (+6, +6): {mx} {my} from {x} {y}"
+    );
+    // where the build put it, not where it is now
+    let (gx, gy) =
+        s.h.state()
+            .edit
+            .session()
+            .unwrap()
+            .source
+            .frame
+            .to_map(edits[0].generated_at.0, edits[0].generated_at.1)
+            .unwrap();
+    assert!((gx - x).hypot(gy - y) < 0.01, "{gx} {gy}");
+}
+
+#[test]
+fn reset_brings_back_a_tree_taken_away() {
+    let mut s = forest();
+    s.h.key_press(Key::Num7);
+    s.h.run_steps(3);
+    s.look(0.5);
+    s.click(s.clear.0 + 8.0, s.clear.1);
+    s.h.key_press(Key::X);
+    s.h.run_steps(3);
+    assert_eq!(s.saved().objects.len(), 1);
+    s.h.get_by_role_and_label(Role::Button, "Reset")
+        .scroll_to_me();
+    s.h.run_steps(3);
+    s.h.get_by_role_and_label(Role::Button, "Reset").click();
+    s.h.run_steps(3);
+    assert_eq!(s.saved().objects.len(), 0, "the build plants it again");
+    // one step
+    s.h.key_press_modifiers(Modifiers::CTRL, Key::Z);
+    s.h.run_steps(3);
+    assert_eq!(s.saved().objects.len(), 1);
+}
+
+#[test]
+fn an_id_at_the_edge_of_the_tile_range_finds_nothing_and_does_not_panic() {
+    let trees = vec![tree(0, (0, 0), 1.0, 1.0)];
+    let index = TreeIndex::new(&trees);
+    for (column, row) in [
+        (i32::MAX, i32::MIN),
+        (i32::MIN, i32::MAX),
+        (i32::MAX, i32::MAX),
+        (i32::MIN, i32::MIN),
+    ] {
+        let id = ObjectId {
+            preset: TREE_PRESET.to_string(),
+            feature: format!("forest:{column}:{row}"),
+            slot: 0,
+        };
+        assert!(index.find(&trees, &id).is_none(), "{id}");
+    }
+    // an id that names no tile is looked for everywhere
+    let id = trees[0].id.clone().unwrap();
+    assert!(index.find(&trees, &id).is_some());
+}
+
+#[test]
+fn the_3d_view_has_no_tree_marks() {
+    let mut s = forest();
+    s.look(1.0);
+    assert_eq!(s.marks(), 5);
+    s.fake.borrow_mut().three_d = true;
+    s.h.run_steps(2);
+    assert_eq!(s.marks(), 0, "the marks are for the map");
 }
