@@ -390,18 +390,30 @@ road rules are within it. Compared with the step-off run, `road_grade` is better
 
 About the member crossings, from one source: the example's own `CORRIDOR crossings` and `CORRIDOR CROSSING` lines (the `BUILD CORRIDOR …` lines are the
 build's copy of the same and count 39 changes, the example's section 29: `changed 29 held 29 reverted 0 end_on 9 true 20`, `c16b3d-r3.out:10892`).
-**The +7 road–rail crossings are most likely an artefact of the measure.** The example counts the build's final, moved roads against the
-railway lines **as OpenStreetMap draws them** (`split_rails(build_graph(read.features()))`, `road-analysis.rs` around lines 396 to 406 and in `corridor_runs`),
-not against the lines the fit placed (the widened curves move the track by up to 9.23 m). With the step off the roads do not move, so 29 is
-the crossing count of the drawn network. With the step on, a road that moved sideways off a widened curve can cross a drawn line that it never crosses as placed. The printed
-rounds do the opposite: they work on the build's own members, and there the road–rail pairs go mostly down (road 46911144 against railway 1343869452 4 to 0, 1343869457 2 to 1,
-257338874 1 to 0, 73987756 1 to 0; only road 1248745625 against railway 157901080 goes 1 to 0 in the first round and 1 to 2 in the second, `c16b3d-r3.out:10893` to `10921`);
-"held" in those lines means the round held the arms whole.
-Check made in fix round 2 (an analysis-only change in `road-analysis.rs`, which now also prints `CORRIDOR crossings_placed`, the same count against the railways as the build placed them):
-**against the placed track the step-on count is road_rail 13, road_water 78, rail_water 3** (`c16-cross-on.out`; the drawn count of the same run is 36 / 78 / 6, as in `r3`).
-The count therefore depends on which railway line is used, and 36 is not the number of crossings of the built network. The +7 against the step-off run is consistent with the explanation but is
-**not isolated**: the step-off build has no placed lines, so a placed count of it does not exist (`c16-cross-off.out` prints only 29 / 79 / 6). The cause stays inferred. The row stays unmet by its text
-and goes to the maintainer as a probable measuring defect (point 14 below).
+**The +7 road–rail crossings are real, and all of them are crossings with abandoned trackbeds.** (The first reading of this row, in fix rounds 1 and 2,
+was that the +7 was an artefact of counting against drawn lines. Fix round 3 measured it and that reading is withdrawn.)
+The example counts the build's final, moved roads against the railway lines as OpenStreetMap draws them. The build marks an abandoned trackbed as a
+path and lays it on its drawn line, and `members` skips paths, so the round-2 count against the placed track (13) left the trackbeds out and was not comparable.
+`road-analysis` now prints the count for the track and for the trackbeds apart, on the same road graph, with the trackbeds taken from the features
+as the build takes them (`CORRIDOR crossings_drawn`; for a trackbed the drawn line is the placed line). Runs `c16-cross6-on.out` and `c16-cross6-off.out`
+(joints, rails on, the step on and off):
+
+| road × rail crossings | step off | step on | change |
+|---|---:|---:|---:|
+| against the track (drawn line) | 5 | 5 | 0 |
+| against the abandoned trackbeds (placed = drawn) | 24 | 31 | **+7** |
+| together | 29 | 36 | +7 (the `CORRIDOR crossings` line) |
+| against the track as the build placed it (step on only) | – | 13 | the step-off build gives 13 on the road graph of the unmoved features (`RAIL crossings_placed_unmoved_roads`, a different graph basis: not a proof of equality) |
+| rail_water, track / trackbed | 2 / 4 | 2 / 4 (placed: 3 / 4) | 0 |
+
+The new crossings by pair (road stretch, trackbed stretch, crossings off to on, where):
+- road 28885429:317470797-317500125 with trackbed 1332632987 near (6100, 6623): 5 to 11, **+6** (the road runs along the trackbed and the step moved it 11.5 m, so it now weaves across the line six more times);
+- road 333104024:21623863-664186692 with trackbed 1332632989 near (6175, 7048): 0 to 2, **+2** (the road moved 8.6 m);
+- road 29130255 with trackbed 1332632990 near (6089, 6604): 1 to 2, **+1** (the road's stretch 317500116-7566897213 moved 14.1 m);
+- road 374744307:21628181-12446022234 with the same trackbed 1332632990: 2 to 0, **−2** (it moved 12.4 m off it).
+
+Net +7. None of the +7 is an artefact; crossings with the track itself did not change (5 to 5). So the row "member crossings equal" is unmet by 7 real crossings of roads
+the step moved with abandoned lines that ask no room. Whether a road may cross a trackbed (it lies as a bed on the ground with no track) is for the maintainer.
 
 **Times.** `c00`, `c00b` and `c00c` were run before the fit cache and the threads: 2 206 s, 1 741 s and 1 938 s in all, one
 thread, so their build wall (1 240 s, 1 008 s, 1 120 s) is not comparable with the branch. On the branch, with the warm cache,
@@ -498,7 +510,9 @@ against 19 in joints); the corridor step runs before the height solve. What the 
 
 The target `rail_input` ran only the rail input and the fit of every line; it did not run the corridor solve, which Task 16's
 file list requires. It runs `corridor::solve` now (commit `f2536fe2`): every line of track of the case (at most four per
-case) is posed as a rail member with a 6 m road 3 m to its north (sharing the node 2 with the track's end, since fix round 1), in both passes (`Params::FIRST`, `Params::SECOND`).
+case) is posed as a rail member with a 6 m road 3 m to its north and a second road of 40 m going on from the first road's end, in both passes
+(`Params::FIRST`, `Params::SECOND`). The two roads share a node of one kind of member, which is the only kind of node the solve poses (a node a road shares with a
+railway is held); the node is in the case since fix round 2 (the 10 minute run below was made before it; a 180 s run and a 60 s run after the changes did 9 776 and 2 065 runs, no crash).
 The seed test of `make test` runs the same code.
 
 Ten minutes (`cargo +nightly fuzz run rail_input -- -max_total_time=600 -jobs=1`, 4 cores, 24 GiB): **12 155 runs, no crash, no
@@ -714,9 +728,9 @@ the other nine are 36 to 177 m. The components stay 101; whether a gravel track 
 than 120 s (the solve takes 26 s and 11 s of the first two). The fix is the separate part B5 (see Step 5). Not decided here.
 
 **14. Member crossings and pieces left out.** Two Step 3 rows are unmet and were not in the list of the brief: pieces of track left out on
-roads, 12 against 11 in `c00`; member crossings (`CORRIDOR crossings`), road_rail 36 against 29 with the step off: probably a defect of the measure (the moved roads are
-counted against the drawn railway lines; against the placed track the count is 13), inferred, not isolated. For both, the maintainer decides whether they matter (one piece; the crossing row
-wants a measure against the placed track in both runs).
+roads, 12 against 11 in `c00`; and member crossings (`CORRIDOR crossings`), road_rail 36 against 29 with the step off. The +7 is real and is entirely road × abandoned
+trackbed: road 28885429 +6 near (6100, 6623), road 333104024 +2 near (6175, 7048), road 29130255 +1 near (6089, 6604), road 374744307 −2; crossings with the track are unchanged (5
+and 5). None of it is an artefact of the measure. The maintainer decides whether roads crossing a trackbed matter (one piece; seven crossings with disused lines).
 
 **15. Class C, the 46th exception (E46).** The widened curve of railway 157901080 passes over the dead end of road 1248745625 at
 (5266.2, 7188.6) and, after the step, truly crosses the road twice with no level crossing in the data. See verdict I.
