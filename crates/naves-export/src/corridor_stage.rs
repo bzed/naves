@@ -860,37 +860,26 @@ impl CorridorReport {
     /// of them lacks is the run the step made for the other (plan Task 16).
     #[must_use]
     pub fn explains(&self, a: &str, b: &str, at: Pt, length_m: f64) -> Option<&Exception> {
-        self.explaining(a, b, at, length_m)
-            .into_iter()
-            .min_by(|(left, _), (right, _)| left.total_cmp(right))
-            .map(|(_, exception)| exception)
-    }
-
-    /// Every exception of the run between the members `a` and `b` that [`CorridorReport::explains`] would take for it, each
-    /// with its distance from `at`: the nearest is the one `explains` returns. A run the step holds in several parts has
-    /// several of them, and the build cuts the run with all of them (plan Task 16, B3b).
-    #[must_use]
-    pub fn explaining(&self, a: &str, b: &str, at: Pt, length_m: f64) -> Vec<(f64, &Exception)> {
         // the run is never longer from its worst place than its own length, and the two lines are walked with different
         // steps: a run shorter than the tolerance still matches its own exception
         let reach = length_m.max(EXCEPTION_MATCH_M);
-        self.exceptions
-            .iter()
-            .filter(|exception| {
-                let [first, second] = [exception.run.a, exception.run.b]
-                    .map(|index| self.ids.get(index).map_or("", |(_, id)| id.as_str()));
-                let (first, second) = (way_of(first), way_of(second));
-                (first == way_of(a) && second == way_of(b))
-                    || (first == way_of(b) && second == way_of(a))
-            })
-            .map(|exception| {
-                (
-                    (exception.run.at.0 - at.0).hypot(exception.run.at.1 - at.1),
-                    exception,
-                )
-            })
-            .filter(|(away, _)| *away <= reach)
-            .collect()
+        let mut best: Option<(f64, &Exception)> = None;
+        for exception in self.exceptions.iter().filter(|exception| {
+            let [first, second] = [exception.run.a, exception.run.b]
+                .map(|index| self.ids.get(index).map_or("", |(_, id)| id.as_str()));
+            let (first, second) = (way_of(first), way_of(second));
+            (first == way_of(a) && second == way_of(b))
+                || (first == way_of(b) && second == way_of(a))
+        }) {
+            let away = (exception.run.at.0 - at.0).hypot(exception.run.at.1 - at.1);
+            if away > reach {
+                continue;
+            }
+            if best.is_none_or(|(have, _)| away < have) {
+                best = Some((away, exception));
+            }
+        }
+        best.map(|(_, exception)| exception)
     }
 
     /// The parts of the exceptions of the pair `a`/`b` that lie on the extent `from_m` to `to_m` of the line `line`, each with
