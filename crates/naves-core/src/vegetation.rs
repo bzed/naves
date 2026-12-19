@@ -28,13 +28,16 @@ pub struct VegetationReport {
     pub trees: usize,
     /// [`VegetationReport::trees`] per square kilometre of the map (map metres).
     pub per_km2: f64,
-    /// How many came from each preset (`forest`, `undergrowth`, `hedge`, ...), by the preset's key.
+    /// How many came from each preset (`forest`, `undergrowth`, `hedge`, ...), by the preset's id (a row or a single
+    /// tree of a species counts for `tree_row` or `single_tree`).
     pub by_fill: BTreeMap<String, usize>,
     /// How many stand in each altitude band, by the band's upper edge (`below_800m`); `above` for none.
     pub by_band: BTreeMap<String, usize>,
     /// The share of the map's ground cells that are forest, 0 to 1.
     pub forest_share: f64,
-    /// The share of the plants that stand where OpenStreetMap gives the forest a leaf type, 0 to 1.
+    /// The share of the plants that belong to the forest (the forest, its edge, the undergrowth, the tree groups) and
+    /// stand where OpenStreetMap gives the forest a leaf type, 0 to 1. Hedges, parks and rows in such a forest do not
+    /// count.
     pub typed_by_osm: f64,
     /// The share of the plants whose leaf type the altitude band decided: `1 - typed_by_osm`, or 0 without plants.
     pub typed_by_band: f64,

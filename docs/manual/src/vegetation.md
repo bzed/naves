@@ -95,7 +95,7 @@ an edit of any object (`orphaned_edit`) and kept as an object of its own.
 | `by_fill` | how many came from each preset |
 | `by_band` | how many stand in each altitude band (`below_800m`, ..., `above`) |
 | `forest_share` | the share of the ground that is forest |
-| `typed_by_osm`, `typed_by_band` | the share of plants whose leaf type OpenStreetMap gave, and the share the altitude band decided |
+| `typed_by_osm`, `typed_by_band` | the share of all plants that belong to the forest (forest, edge, undergrowth, tree groups) and stand where OpenStreetMap gave the forest a leaf type, and the rest (one minus it): hedges, parks, rows and single trees count with the altitude band |
 | `followers_moved`, `followers_dropped` | hedges, rows and single trees that moved with a line, and that lost a part for want of room |
 | `followers_dropped_site` | where the line with the longest dropped part begins |
 | `line_gap_cells` | forest cells that closed over a line the build moved or left out |

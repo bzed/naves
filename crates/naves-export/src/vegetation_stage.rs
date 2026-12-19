@@ -310,7 +310,6 @@ pub fn vegetation(p: &VegetationParams<'_>) -> Result<VegetationBuilt, BuildErro
     presets.extend(fills.extra_presets.clone());
     let preset_of = preset_by_fill(&fills);
     let seed = project.vegetation.seed;
-    let height_scale = project.scale.height;
     let mut built = VegetationBuilt {
         objects: Vec::with_capacity(placed.len()),
         heights: Vec::with_capacity(placed.len()),
@@ -321,7 +320,6 @@ pub fn vegetation(p: &VegetationParams<'_>) -> Result<VegetationBuilt, BuildErro
         violations,
         warnings: catalog.warnings.clone(),
     };
-    let mut typed_by_osm = 0;
     for object in placed {
         let at = (object.x, object.y);
         let fill = split_fill_id(&object.id.feature).map(|(fill, _)| fill);
@@ -329,25 +327,7 @@ pub fn vegetation(p: &VegetationParams<'_>) -> Result<VegetationBuilt, BuildErro
         let tilt = preset_key
             .and_then(|key| presets.get(key))
             .map_or_else(Tilt::default, |preset| bush_tilt(seed, &object, preset));
-        let height = plant_height(p.heightmap, at);
-        let band = band_at(
-            &p.ground.bands,
-            real_height_m(p.heightmap, height_scale, at),
-        );
-        let band_name = band.map_or_else(
-            || "above".to_owned(),
-            |b| format!("below_{:.0}m", b.below_m),
-        );
-        *built.report.by_band.entry(band_name).or_insert(0) += 1;
-        *built
-            .report
-            .by_fill
-            .entry(preset_key.or(fill).unwrap_or("unknown").to_owned())
-            .or_insert(0) += 1;
-        if p.ground.forest.osm_leaf(at).is_some() {
-            typed_by_osm += 1;
-        }
-        built.heights.push(height);
+        built.heights.push(plant_height(p.heightmap, at));
         built.tilts.push(tilt);
         built.objects.push(PlacedObject {
             id: Some(object.id),
@@ -359,6 +339,8 @@ pub fn vegetation(p: &VegetationParams<'_>) -> Result<VegetationBuilt, BuildErro
         });
     }
     apply_tree_edits_to(&mut built, p.edits, &tags, p.heightmap);
+    // the numbers of the report count the plants as they stand after the edits
+    let typed_by_osm = count_plants(&mut built.report, p, &preset_of, &built.objects);
     fill_report(&mut built, p, &fills, typed_by_osm);
     let found = check_vegetation(
         &built.objects,
@@ -404,6 +386,48 @@ fn fills_with_game_models(
         });
     }
     out
+}
+
+/// The presets whose plants are the forest's: where one stands in an area that OpenStreetMap gave a leaf type, the
+/// leaf type was decided by OpenStreetMap (a park or a hedge in the forest was not).
+const FOREST_PRESETS: [&str; 4] = ["forest", "forest_edge", "undergrowth", "tree_group"];
+
+/// Puts every plant of `objects` into `report.by_band` and `report.by_fill` (by the base of the preset's key: the
+/// species suffix of a row or a single tree is left off) and returns how many are plants of the forest that stand
+/// where OpenStreetMap gave the forest a leaf type.
+fn count_plants(
+    report: &mut VegetationReport,
+    p: &VegetationParams<'_>,
+    preset_of: &BTreeMap<&str, String>,
+    objects: &[PlacedObject],
+) -> usize {
+    let mut typed_by_osm = 0;
+    for object in objects {
+        let at = (object.x, object.y);
+        let fill = object
+            .id
+            .as_ref()
+            .and_then(|id| split_fill_id(&id.feature))
+            .map(|(fill, _)| fill);
+        let key = fill.and_then(|f| preset_of.get(f)).map(String::as_str);
+        let base = key
+            .or(fill)
+            .map_or("unknown", |k| k.split('/').next().unwrap_or(k));
+        let band = band_at(
+            &p.ground.bands,
+            real_height_m(p.heightmap, p.project.scale.height, at),
+        );
+        let band_name = band.map_or_else(
+            || "above".to_owned(),
+            |b| format!("below_{:.0}m", b.below_m),
+        );
+        *report.by_band.entry(band_name).or_insert(0) += 1;
+        *report.by_fill.entry(base.to_owned()).or_insert(0) += 1;
+        if FOREST_PRESETS.contains(&base) && p.ground.forest.osm_leaf(at).is_some() {
+            typed_by_osm += 1;
+        }
+    }
+    typed_by_osm
 }
 
 /// The numbers of `built.report` that come from the whole map rather than from one plant.

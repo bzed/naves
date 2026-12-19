@@ -192,6 +192,19 @@ const LOT: (f64, f64) = (600.0, 800.0);
 /// The place of the placed model.
 const MODEL_AT: (f64, f64) = (300.0, 700.0);
 
+/// More OpenStreetMap data for the tests that need it.
+#[derive(Clone, Copy, PartialEq)]
+enum Extras {
+    /// Nothing.
+    None,
+    /// A power line through the forest and a small patch of trees east of it (a tree group).
+    Furniture,
+    /// The furniture, and a road and another small patch of trees, nowhere near the first ones, the patch south.
+    FurnitureAndUnrelated,
+    /// The forest has a leaf type from OpenStreetMap, a park lies in it and a row of oaks stands beside it.
+    Typed,
+}
+
 /// What differs between the projects of the tests.
 #[derive(Clone, Copy)]
 struct Opts {
@@ -201,10 +214,8 @@ struct Opts {
     slope: f64,
     /// A river under a bridge in the middle of the road (the road is then three ways).
     bridge: bool,
-    /// A power line through the forest and a small patch of trees east of it (a tree group).
-    furniture: bool,
-    /// Besides: a road and another small patch of trees, nowhere near the first ones, the patch south of them.
-    unrelated: bool,
+    /// What the OpenStreetMap data has besides the forest, the road and the car park.
+    extras: Extras,
 }
 
 impl Default for Opts {
@@ -213,8 +224,7 @@ impl Default for Opts {
             density: 0.25,
             slope: 0.0,
             bridge: false,
-            furniture: false,
-            unrelated: false,
+            extras: Extras::None,
         }
     }
 }
@@ -233,7 +243,24 @@ fn corner_of(base: i64, ((x0, x1), (y0, y1)): ((f64, f64), (f64, f64))) -> Nodes
 
 /// What `furniture` and `unrelated` of `opts` add to the OpenStreetMap data.
 fn add_extras(opts: Opts, nodes: &mut Nodes, ways: &mut Ways) {
-    if opts.furniture {
+    if opts.extras == Extras::Typed {
+        for way in ways.iter_mut().filter(|w| w.0 == 200) {
+            way.2.push(("leaf_type", "broadleaved"));
+        }
+        nodes.extend(corner_of(320, ((200.0, 260.0), (700.0, 760.0))));
+        ways.push((22, vec![320, 321, 322, 323, 320], vec![("leisure", "park")]));
+        nodes.push((62, lat_of(150.0), lon_of(950.0)));
+        nodes.push((63, lat_of(450.0), lon_of(950.0)));
+        ways.push((
+            23,
+            vec![62, 63],
+            vec![("natural", "tree_row"), ("species", "Quercus robur")],
+        ));
+    }
+    if matches!(
+        opts.extras,
+        Extras::Furniture | Extras::FurnitureAndUnrelated
+    ) {
         nodes.push((60, lat_of(600.0), lon_of(120.0)));
         nodes.push((61, lat_of(600.0), lon_of(880.0)));
         ways.push((20, vec![60, 61], vec![("power", "line")]));
@@ -244,7 +271,7 @@ fn add_extras(opts: Opts, nodes: &mut Nodes, ways: &mut Ways) {
             vec![("landuse", "forest")],
         ));
     }
-    if opts.unrelated {
+    if opts.extras == Extras::FurnitureAndUnrelated {
         nodes.push((70, lat_of(100.0), lon_of(950.0)));
         nodes.push((71, lat_of(400.0), lon_of(950.0)));
         ways.push((30, vec![70, 71], vec![("highway", "service")]));
@@ -1188,13 +1215,13 @@ fn of_fill(generated: &Generated, name: &str) -> std::collections::BTreeMap<Stri
 #[test]
 fn an_unrelated_edit_leaves_the_corridor_scrub_and_the_tree_groups_as_they_were() {
     let furniture = Opts {
-        furniture: true,
+        extras: Extras::Furniture,
         ..Opts::default()
     };
     let (_d1, env1, proj1, p1) = setup_with(furniture);
     let before = generate_with(&proj1, &p1, &env1.tools(), on(), &quiet).unwrap();
     let (_d2, env2, proj2, p2) = setup_with(Opts {
-        unrelated: true,
+        extras: Extras::FurnitureAndUnrelated,
         ..furniture
     });
     let after = generate_with(&proj2, &p2, &env2.tools(), on(), &quiet).unwrap();
@@ -1247,4 +1274,73 @@ fn a_fill_model_the_install_lacks_is_dropped_and_reported() {
         "{:?}",
         g.violations
     );
+}
+
+#[test]
+fn the_report_counts_the_plants_as_they_stand_after_the_edits() {
+    let (_dir, env, proj, p) = setup_with(Opts {
+        extras: Extras::Typed,
+        ..Opts::default()
+    });
+    let control = generate_with(&proj, &p, &env.tools(), on(), &quiet).unwrap();
+    // delete some trees, so that the lists before and after the edits differ
+    let frame = read_source(&proj, &p).unwrap().frame;
+    let mut edits = ObjectEdits::load(&proj).unwrap();
+    for tree in control.vegetation.iter().take(40) {
+        edits
+            .set_object_edit(NewObjectEdit {
+                object: tree.id.clone().unwrap(),
+                generated_model: tree.model.clone(),
+                generated_at: frame.to_geo(tree.x, tree.y).unwrap(),
+                generated_yaw_deg: tree.yaw.to_degrees(),
+                edit: ObjectAction::Deleted,
+                by: By::User,
+            })
+            .unwrap();
+    }
+    edits.save(&proj).unwrap();
+    let g = generate_with(&proj, &p, &env.tools(), on(), &quiet).unwrap();
+    let report = g.vegetation_report.as_ref().unwrap();
+    assert_eq!(g.vegetation.len(), control.vegetation.len() - 40);
+    assert_eq!(report.trees, g.vegetation.len());
+    // every plant is in exactly one band and one fill, as it stands after the edits
+    assert_eq!(report.by_band.values().sum::<usize>(), report.trees);
+    assert_eq!(report.by_fill.values().sum::<usize>(), report.trees);
+    // by the preset, not by the species suffix of a row or a single tree
+    assert!(
+        report.by_fill.keys().all(|k| !k.contains('/')),
+        "{:?}",
+        report.by_fill
+    );
+    assert!(
+        report.by_fill.contains_key("tree_row"),
+        "{:?}",
+        report.by_fill
+    );
+    // the share of the forest's plants (the forest, its edge and undergrowth, the groups) that stand where OSM
+    // gave the forest a leaf type: the park and the row in or beside it do not count
+    let forest_plant = |o: &&PlacedObject| {
+        let feature = &o.id.as_ref().unwrap().feature;
+        ["forest:", "forest_edge:", "undergrowth:", "tree_group/"]
+            .iter()
+            .any(|f| feature.starts_with(f))
+    };
+    let typed = g
+        .vegetation
+        .iter()
+        .filter(forest_plant)
+        .filter(|o| {
+            (FOREST.0 - 10.0..FOREST.1 + 10.0).contains(&o.x)
+                && (FOREST.0 - 10.0..FOREST.1 + 10.0).contains(&o.y)
+        })
+        .count();
+    let count = |n: usize| f64::from(u32::try_from(n).unwrap());
+    let expected = count(typed) / count(g.vegetation.len());
+    assert!(expected > 0.5, "{expected}");
+    assert!(
+        (report.typed_by_osm - expected).abs() < 0.01,
+        "typed_by_osm {} against {expected}",
+        report.typed_by_osm
+    );
+    assert!((report.typed_by_osm + report.typed_by_band - 1.0).abs() < 1e-9);
 }
