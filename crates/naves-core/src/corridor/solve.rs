@@ -240,6 +240,7 @@ pub fn solve(
     // arm off a node that stays
     let mut nodes = nodes_of(members, &walks, &free);
     settle(members, &walks, &mut free, &mut nodes);
+    keep_straights(members, &walks, &mut free, &nodes);
     // what moves with a node, by the node's displacement and by nothing else: no offset of its own
     let rigid_node = rigid_of(members, &walks, &nodes);
     let unknown = unknown_of(&walks, &free, &rigid_node);
@@ -956,6 +957,71 @@ fn node_limit(members: &[Member], node: &Node) -> f64 {
         .filter_map(|&(index, _)| members.get(index))
         .map(|member| length_m(member.max_move_m))
         .fold(0.0_f64, f64::max)
+}
+
+/// The samples of an arm within [`crate::reroute::PLAN_JUNCTION_STRAIGHT_M`] of its end `end`, the end's own included: the
+/// straight a junction piece needs. Unlike [`reach_of`] it holds no sample beyond that length.
+fn straight_of(member: &Member, walk: &Walked, end: usize) -> Vec<usize> {
+    let from = walk
+        .along_m
+        .get(end_sample(walk, end))
+        .copied()
+        .unwrap_or(0.0);
+    reach_of(member, walk, end)
+        .into_iter()
+        .filter(|&k| {
+            walk.along_m.get(k).is_some_and(|&along| {
+                (along - from).abs() <= crate::reroute::PLAN_JUNCTION_STRAIGHT_M
+            })
+        })
+        .collect()
+}
+
+/// Bounds to zero the first [`crate::reroute::PLAN_JUNCTION_STRAIGHT_M`] of every arm of a node that does not move
+/// ([`straight_of`]), so that the arm keeps its drawn heading where it meets the others and the junction piece still fits
+/// (task 16 B3d). It runs after [`settle`] and changes no node's move: an arm that would keep fewer than two samples of its
+/// own to bend with — beyond its straight here and what moves with a moving node at its other end — is left as it was, since
+/// the node beyond it moving is worth more than the heading (fixing that node would leave the room short where it moved).
+fn keep_straights(
+    members: &[Member],
+    walks: &[Walked],
+    free: &mut [Vec<bool>],
+    nodes: &BTreeMap<i64, Node>,
+) {
+    let posed = |id: i64| nodes.get(&id).is_some_and(|node| node.posed);
+    for node in nodes.values() {
+        if node.posed {
+            continue;
+        }
+        for &(index, end) in &node.arms {
+            let (Some(member), Some(walk), Some(may)) =
+                (members.get(index), walks.get(index), free.get_mut(index))
+            else {
+                continue;
+            };
+            let straight = straight_of(member, walk, end);
+            let other = member.nodes.get(1 - end.min(1)).copied();
+            let stiff = match other {
+                Some(id) if id != crate::roadnet::NO_NODE && posed(id) => {
+                    reach_of(member, walk, 1 - end.min(1))
+                }
+                _ => Vec::new(),
+            };
+            let own = may
+                .iter()
+                .enumerate()
+                .filter(|&(k, here)| *here && !straight.contains(&k) && !stiff.contains(&k))
+                .count();
+            if own < 2 {
+                continue;
+            }
+            for k in straight {
+                if let Some(here) = may.get_mut(k) {
+                    *here = false;
+                }
+            }
+        }
+    }
 }
 
 /// Settles which nodes move: the ends of every arm of a node that does not are bounded to zero, and a node whose only way out

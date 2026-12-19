@@ -281,6 +281,11 @@ All notable changes to this project are documented here. The format follows
   draws such a road with its end within 6 m of the track, and the corridor step holds that end as it holds a crossing; the
   widened curve passing over it was reported as a `road_rail_conflict` (a defect of the step). It is now a
   `corridor_exception` of a level crossing held by the road, with what to do about it.
+- **A road that the corridor step moves keeps its heading at a junction that stays**: where a junction stays put (one of
+  its roads is held, say by a bridge), the moved road bent already in its first metres there, so the junction piece no
+  longer fit and the roads were left to meet without one (`join_without_junction`). The first 6.25 m of every road at
+  such a junction now stay where they are drawn, where the road has room to bend after them (a short road to a junction
+  that moves is left free, so that junction still moves).
 - **A junction moves at most 20 m in any direction, and the report says how far a line went sideways**: the corridor
   step bounded a junction's move by 20 m on each axis, so a junction could go 28 m on a diagonal; the move's length is now
   bounded. `corridor.moved` in `build/report.json` gains `sideways_m` (how far the line went sideways, which the 20 m bound)
