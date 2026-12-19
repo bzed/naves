@@ -262,6 +262,39 @@ The forest floor of a forest cell is the deciduous one where OpenStreetMap says 
 `wood=deciduous`) for the forest area, the conifer one for `needleleaved`, and for an area without a leaf type or a
 mixed one the band of the cell's real height decides.
 
+### `[[fill]]`: vegetation presets
+
+The vegetation is placed by thirteen presets: `forest`, `forest_edge`, `undergrowth`, `scrub`, `corridor_scrub`,
+`orchard`, `vineyard`, `park`, `tree_row`, `hedge`, `tree_group`, `single_tree` and `riparian`. A `[[fill]]` entry
+replaces the default preset with the same `id` as a whole (a field you leave out gets the default of the entry, not
+the default of the preset), so write down the figures you want to keep. Spacings and densities are map metres; the
+defaults of the temperate climate are a `forest` of about 250 trees per hectare at least 4.5 m apart, an `orchard` in
+rows 8 m apart and 6 m in the row, a `hedge` plant every 1.5 m, a `tree_row` tree every 8 m and a `park` tree per
+600 m².
+
+```toml
+[[fill]]
+id = "forest"
+form = "tree"
+spacing_m = 4.5
+density_per_ha = 180.0
+```
+
+| Field | Default | Valid values |
+|---|---|---|
+| `id` | required | one of the thirteen presets; a preset may be replaced once |
+| `form` | required | `tree` or `bush`; it decides how far the object keeps from roads, buildings and the like |
+| `spacing_m` | required | 0.5 to 1000; no two objects of the preset are nearer than this; along a row (`orchard`, `vineyard`, `tree_row`, `hedge`) the distance between the objects. The spacing limits the density: it cannot exceed about 0.6 objects per square spacing |
+| `density_per_ha` | required | 0 to 1000000; objects per hectare of map at `[vegetation] density = 1`; rows and single trees do not use it |
+| `max_slope_deg` | 45 | 0 to 90; steeper ground gets nothing |
+| `half_density_from_deg` | 35 | 0 to 90; from this slope the density halves |
+| `scale` | `[0.9, 1.1]` | smallest and largest scale of a model, `0 < smallest <= largest <= 10` |
+| `tilt_deg` | 0 | 0 to 90; the largest tilt of a bush |
+| `models` | none | model names and weights; without any the preset picks from the tag file (species of the altitude band, leaf type of the forest, stand, size, climate) |
+
+Under a dry climate the default `forest` is sparser (120 trees per hectare). Trees and bushes of the dry climate that
+need water (date palms, figs, oleander) stand only within 200 m of water or settlement ground.
+
 ### `vegetation-tags.toml`
 
 Náves knows what each of the game's plant models is (species, leaf type, size class, stand, climate, and whether it

@@ -122,7 +122,7 @@ pub struct FillPoint {
 }
 
 /// The type of [`FillContext::choose`].
-pub type ChooseFn = dyn Fn(&FillPreset, (f64, f64), f64) -> Option<String> + Sync;
+pub type ChooseFn<'a> = dyn Fn(&FillPreset, (f64, f64), f64) -> Option<String> + Sync + 'a;
 
 /// Everything a fill reads.
 pub struct FillContext<'a> {
@@ -141,7 +141,7 @@ pub struct FillContext<'a> {
     /// The probability in `0..=1` that a candidate of the preset at the place is accepted.
     pub share: &'a (dyn Fn(&str, (f64, f64)) -> f64 + Sync),
     /// The model for a place and a random number in `0..1`, or `None` for nothing.
-    pub choose: &'a ChooseFn,
+    pub choose: &'a ChooseFn<'a>,
 }
 
 /// The model of `models` that the number `r` in `0..1` picks, in proportion to the weights; `None` when there

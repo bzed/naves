@@ -1,0 +1,643 @@
+// SPDX-FileCopyrightText: 2026 Bernd Zeimetz <bernd@bzed.de>
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+//! The fill table (design 5.5, 9): the presets and the code that turns forest, OpenStreetMap features and land cover
+//! into fills.
+
+mod choose;
+mod shapes;
+
+use std::collections::BTreeMap;
+
+use naves_formats::osm::OsmData;
+
+use crate::climate::Climate;
+use crate::fill::{FillArea, FillContext, FillLine, FillMode, FillPoint, FillPreset, Form, fill};
+use crate::heightmap::{Heightmap, MapGeo};
+use crate::objects::GeneratedObject;
+use crate::osmkind::{self, ElementRef, Kind};
+use crate::project::{FillForm, Project};
+use crate::surface::{SurfaceClass, SurfaceGrid, osm_leaf};
+use crate::surround::{
+    Earthwork, ExclusionMask, Followed, Followers, KeepKind, LineKind, Outline, Surroundings,
+    follow_line, follow_point,
+};
+use crate::vegetation::bands::{Band, band_at};
+use crate::vegetation::forest::Forest;
+use crate::vegetation::tags::{Leaf, TreeTags};
+
+/// Rows of an orchard are this far apart (map metres, design 5.5); the distance in a row is the preset's spacing.
+const ORCHARD_ROW_M: f64 = 8.0;
+/// Rows of a vineyard are this far apart (map metres).
+const VINEYARD_ROW_M: f64 = 2.0;
+/// The plants of a hedge stand this far to either side of its line (map metres).
+const HEDGE_SIDE_M: f64 = 0.3;
+/// The forest edge is this wide (real metres).
+const EDGE_REAL_M: f64 = 15.0;
+/// The riparian strip is this wide (real metres).
+const RIPARIAN_REAL_M: f64 = 10.0;
+/// A power line or cable car counts as crossing forest where forest lies this near (map metres).
+const CORRIDOR_FOREST_M: f64 = 20.0;
+/// A tree group under this many square map metres is one tree at its centre, a larger one a disc.
+const GROUP_POINT_BELOW_M2: f64 = 100.0;
+/// The density factor of a tree group's disc: above 1 so that every candidate of the disc is kept.
+const GROUP_FACTOR: f64 = 2.0;
+
+/// The ids of the presets.
+pub const PRESET_IDS: [&str; 13] = [
+    "forest",
+    "forest_edge",
+    "undergrowth",
+    "scrub",
+    "corridor_scrub",
+    "orchard",
+    "vineyard",
+    "park",
+    "tree_row",
+    "hedge",
+    "tree_group",
+    "single_tree",
+    "riparian",
+];
+
+/// The default presets of a climate (the spacings are minimum distances, so that the density asked for is within
+/// what the spacing allows, about `0.68 / spacing²` per square metre); `overrides` replace the preset with the same
+/// id. Along a line or a row the spacing is the distance between objects, and the density is not used.
+#[must_use]
+pub fn presets(climate: Climate, overrides: &[FillPreset]) -> BTreeMap<String, FillPreset> {
+    let (forest_density, undergrowth_density) = match climate {
+        Climate::Temperate => (250.0, 50.0),
+        Climate::Cold => (200.0, 50.0),
+        Climate::Dry => (120.0, 25.0),
+    };
+    let make = |id: &str, form: Form, spacing_m: f64, density_per_ha: f64| FillPreset {
+        id: id.to_owned(),
+        form,
+        models: Vec::new(),
+        spacing_m,
+        density_per_ha,
+        max_slope_deg: 45.0,
+        half_density_from_deg: 35.0,
+        scale: (0.9, 1.1),
+        tilt_deg: if form == Form::Bush { 8.0 } else { 0.0 },
+    };
+    let mut out: BTreeMap<String, FillPreset> = [
+        // about 250 trees per hectare: the sampler yields about 0.62 / spacing² per square metre, so 4.5 m allows 300
+        make("forest", Form::Tree, 4.5, forest_density),
+        make("forest_edge", Form::Tree, 2.5, 400.0),
+        // one bush per 200 m2
+        make("undergrowth", Form::Bush, 3.0, undergrowth_density),
+        make("scrub", Form::Bush, 3.0, 400.0),
+        make("corridor_scrub", Form::Bush, 3.0, 200.0),
+        // rows 8 m apart and 6 m in the row
+        make("orchard", Form::Tree, 6.0, 10_000.0 / (ORCHARD_ROW_M * 6.0)),
+        make(
+            "vineyard",
+            Form::Bush,
+            VINEYARD_ROW_M,
+            10_000.0 / (VINEYARD_ROW_M * VINEYARD_ROW_M),
+        ),
+        // one tree per 600 m2
+        make("park", Form::Tree, 12.0, 10_000.0 / 600.0),
+        make("tree_row", Form::Tree, 8.0, 0.0),
+        make("hedge", Form::Bush, 1.5, 0.0),
+        make("tree_group", Form::Tree, 4.5, forest_density),
+        make("single_tree", Form::Tree, 1.0, 0.0),
+        // one tree per 150 m2
+        make("riparian", Form::Tree, 6.0, 10_000.0 / 150.0),
+    ]
+    .into_iter()
+    .map(|p| (p.id.clone(), p))
+    .collect();
+    for o in overrides {
+        if PRESET_IDS.contains(&o.id.as_str()) {
+            out.insert(o.id.clone(), o.clone());
+        }
+    }
+    out
+}
+
+/// The presets of a project: the defaults of its climate with its `[[fill]]` entries in place of the default with
+/// the same id.
+#[must_use]
+pub fn project_presets(project: &Project) -> BTreeMap<String, FillPreset> {
+    let overrides: Vec<FillPreset> = project
+        .fills
+        .iter()
+        .map(|f| FillPreset {
+            id: f.id.clone(),
+            form: match f.form {
+                FillForm::Tree => Form::Tree,
+                FillForm::Bush => Form::Bush,
+            },
+            models: f.models.iter().map(|(m, w)| (m.clone(), *w)).collect(),
+            spacing_m: f.spacing_m,
+            density_per_ha: f.density_per_ha,
+            max_slope_deg: f.max_slope_deg,
+            half_density_from_deg: f.half_density_from_deg,
+            scale: f.scale,
+            tilt_deg: f.tilt_deg,
+        })
+        .collect();
+    presets(project.climate, &overrides)
+}
+
+/// What the fill table makes of a map: feed it to [`crate::fill::fill`] (or [`place_fills`]) with the presets of
+/// [`project_presets`] and `extra_presets`.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Fills {
+    /// The areas: the map-wide ones of the forest, its edge, the undergrowth and the scrub (cut to their places by
+    /// [`share_at`]), and the strips, discs and parks.
+    pub areas: Vec<FillArea>,
+    /// The rows of orchards and vineyards, the hedges and the tree rows.
+    pub lines: Vec<FillLine>,
+    /// The single trees and the small tree groups.
+    pub points: Vec<FillPoint>,
+    /// The presets that lines and points name besides those of [`project_presets`]: a single tree or a tree row
+    /// with a species or a leaf type of its own (`single_tree/quercusrobur`).
+    pub extra_presets: BTreeMap<String, FillPreset>,
+    /// How many hedges, rows and single trees moved with the road, rail or waterway beside them.
+    pub followers_moved: usize,
+    /// How many hedges, rows and single trees lost a part or all of themselves for want of a free place.
+    pub followers_dropped: usize,
+}
+
+/// Everything the fill table reads.
+pub struct VegetationInput<'a> {
+    /// The project: climate, scale, seed, `[[fill]]`.
+    pub project: &'a Project,
+    /// The OpenStreetMap data of the map, if there is any.
+    pub osm: Option<&'a OsmData>,
+    /// The map frame.
+    pub frame: &'a MapGeo,
+    /// The forest outline.
+    pub forest: &'a Forest,
+    /// The ground classes.
+    pub surfaces: &'a SurfaceGrid,
+    /// What the build placed.
+    pub surroundings: &'a Surroundings,
+    /// What is kept free.
+    pub mask: &'a ExclusionMask,
+    /// The roads, rails and waterways that hedges, rows and trees follow.
+    pub followers: &'a Followers,
+    /// How far the build moved the ground.
+    pub earth: &'a Earthwork,
+    /// The finished ground.
+    pub heightmap: &'a Heightmap,
+    /// The altitude bands.
+    pub bands: &'a [Band],
+    /// What each model is.
+    pub tags: &'a BTreeMap<String, TreeTags>,
+}
+
+fn area(id: String, rings: Vec<Vec<(f64, f64)>>, preset: &str, factor: f64) -> FillArea {
+    FillArea {
+        id,
+        rings,
+        preset: preset.to_owned(),
+        density_factor: factor,
+        mode: FillMode::Add,
+    }
+}
+
+fn element_name(e: ElementRef) -> String {
+    match e {
+        ElementRef::Node(id) => format!("node/{id}"),
+        ElementRef::Way(id) => format!("way/{id}"),
+        ElementRef::Relation(id) => format!("relation/{id}"),
+    }
+}
+
+fn tags_of(data: &OsmData, e: ElementRef) -> Option<&BTreeMap<String, String>> {
+    match e {
+        ElementRef::Node(id) => data.nodes.get(&id).map(|n| &n.tags),
+        ElementRef::Way(id) => data.ways.get(&id).map(|w| &w.tags),
+        ElementRef::Relation(id) => data.relations.get(&id).map(|r| &r.tags),
+    }
+}
+
+/// `Quercus robur` as `quercusrobur`: the first two words, letters only, lower case.
+fn species_key(text: &str) -> Option<String> {
+    let key: String = text
+        .split_whitespace()
+        .take(2)
+        .flat_map(str::chars)
+        .filter(char::is_ascii_alphabetic)
+        .map(|c| c.to_ascii_lowercase())
+        .collect();
+    (!key.is_empty()).then_some(key)
+}
+
+/// The suffix of the preset of a single tree or a row: its species, genus and leaf type (`quercusrobur,quercus,
+/// needleleaved`), empty when its tags name none of them.
+fn tree_suffix(tags: &BTreeMap<String, String>) -> String {
+    let mut tokens: Vec<String> = Vec::new();
+    for key in ["species", "genus"] {
+        if let Some(name) = tags.get(key).and_then(|t| species_key(t))
+            && !tokens.contains(&name)
+        {
+            tokens.push(name);
+        }
+    }
+    match osm_leaf(tags) {
+        Some(Leaf::Broadleaved) => tokens.push("broadleaved".to_owned()),
+        Some(Leaf::Needleleaved) => tokens.push("needleleaved".to_owned()),
+        None => {}
+    }
+    tokens.join(",")
+}
+
+struct Builder<'a, 'b> {
+    input: &'a VegetationInput<'b>,
+    base: BTreeMap<String, FillPreset>,
+    scale_h: f64,
+    out: Fills,
+}
+
+impl Builder<'_, '_> {
+    /// The key of a preset that has `suffix` after its id: the preset itself when the suffix is empty, else a copy
+    /// of it that [`Fills::extra_presets`] holds.
+    fn preset_key(&mut self, id: &str, suffix: &str) -> String {
+        if suffix.is_empty() {
+            return id.to_owned();
+        }
+        let key = format!("{id}/{suffix}");
+        if !self.out.extra_presets.contains_key(&key)
+            && let Some(base) = self.base.get(id)
+        {
+            let mut copy = base.clone();
+            copy.id.clone_from(&key);
+            self.out.extra_presets.insert(key.clone(), copy);
+        }
+        key
+    }
+
+    fn spacing(&self, id: &str) -> f64 {
+        self.base.get(id).map_or(1.0, |p| p.spacing_m)
+    }
+
+    fn map_wide(&mut self) {
+        let size = self.input.frame.map_size_m();
+        for id in ["forest", "forest_edge", "undergrowth"] {
+            self.out
+                .areas
+                .push(area(id.to_owned(), vec![shapes::square(size)], id, 1.0));
+        }
+        if has_class(self.input.surfaces, SurfaceClass::Scrub) {
+            self.out.areas.push(area(
+                "scrub".to_owned(),
+                vec![shapes::square(size)],
+                "scrub",
+                1.0,
+            ));
+        }
+    }
+
+    fn groups(&mut self) {
+        for (i, group) in self.input.forest.groups().iter().enumerate() {
+            let id = format!("tree_group/{i}");
+            if group.area_m2 < GROUP_POINT_BELOW_M2 {
+                self.out.points.push(FillPoint {
+                    id,
+                    at: group.at,
+                    preset: "tree_group".to_owned(),
+                });
+            } else {
+                let radius = (group.area_m2 / std::f64::consts::PI).sqrt();
+                self.out.areas.push(area(
+                    id,
+                    vec![shapes::disc(group.at, radius)],
+                    "tree_group",
+                    GROUP_FACTOR,
+                ));
+            }
+        }
+    }
+
+    /// Scrub under power lines and cable cars (half the scrub's density), and the riparian strips.
+    fn strips(&mut self) {
+        let s = self.input.surroundings;
+        for (i, kept) in s.kept.iter().enumerate() {
+            if !matches!(
+                kept.kind,
+                KeepKind::PowerLine | KeepKind::MinorPowerLine | KeepKind::Aerialway
+            ) {
+                continue;
+            }
+            if let Outline::Strip { line, half_m } = &kept.outline
+                && let Some(ring) = shapes::strip_ring(line, half_m + kept.trees_m)
+            {
+                self.out.areas.push(area(
+                    format!("corridor_scrub/{i}"),
+                    vec![ring],
+                    "corridor_scrub",
+                    1.0,
+                ));
+            }
+        }
+        for line in s.lines.iter().filter(|l| l.kind == LineKind::Water) {
+            for (k, run) in line.built.iter().enumerate() {
+                let half = line.half_width_m + RIPARIAN_REAL_M * self.scale_h;
+                if let Some(ring) = shapes::strip_ring(run, half) {
+                    self.out.areas.push(area(
+                        format!("riparian/{}/{k}", line.id),
+                        vec![ring],
+                        "riparian",
+                        1.0,
+                    ));
+                }
+            }
+        }
+    }
+
+    fn osm(&mut self, data: &OsmData) {
+        let projected = crate::surround::Projected {
+            data,
+            frame: self.input.frame,
+        };
+        let index = osmkind::index(data);
+        let of_kind = |kind: Kind| index.get(&kind).map_or(&[][..], Vec::as_slice);
+
+        // OSM trees: they keep a park from getting trees of its own, and are single trees
+        let mut trees: Vec<((f64, f64), i64)> = Vec::new();
+        for &e in of_kind(Kind::Tree) {
+            if let ElementRef::Node(id) = e
+                && let Some(node) = data.nodes.get(&id)
+                && let Ok(at) = self.input.frame.to_map(node.lat, node.lon)
+            {
+                trees.push((at, id));
+            }
+        }
+        for &e in of_kind(Kind::Ground) {
+            self.ground_area(data, &projected, e, &trees);
+        }
+        for &e in of_kind(Kind::TreeLine) {
+            self.tree_line(data, &projected, e);
+        }
+        for (at, id) in trees {
+            self.single_tree(data, at, id);
+        }
+    }
+
+    /// A park, orchard or vineyard: a park becomes an area unless OSM maps a tree inside it, the others rows.
+    fn ground_area(
+        &mut self,
+        data: &OsmData,
+        projected: &crate::surround::Projected<'_>,
+        e: ElementRef,
+        trees: &[((f64, f64), i64)],
+    ) {
+        let Some(tags) = tags_of(data, e) else { return };
+        let get = |key: &str| tags.get(key).map_or("", String::as_str);
+        let preset = match (get("landuse"), get("leisure")) {
+            ("orchard", _) => "orchard",
+            ("vineyard", _) => "vineyard",
+            ("cemetery", _) | (_, "park" | "garden") => "park",
+            _ => return,
+        };
+        for (i, (outer, holes)) in projected.rings(e).into_iter().enumerate() {
+            let name = format!("{preset}/{}/{i}", element_name(e));
+            let mut rings = vec![outer];
+            rings.extend(holes);
+            if preset == "park" {
+                let mapped = trees.iter().any(|(at, _)| {
+                    rings.first().is_some_and(|o| shapes::in_ring(o, *at))
+                        && !rings.iter().skip(1).any(|h| shapes::in_ring(h, *at))
+                });
+                if !mapped {
+                    self.out.areas.push(area(name, rings, "park", 1.0));
+                }
+                continue;
+            }
+            let row_m = if preset == "orchard" {
+                ORCHARD_ROW_M
+            } else {
+                VINEYARD_ROW_M
+            };
+            let interval = self.spacing(preset);
+            for (k, row) in shapes::rows(&rings, row_m, interval / 2.0)
+                .into_iter()
+                .enumerate()
+            {
+                self.out.lines.push(FillLine {
+                    id: format!("{name}/{k}"),
+                    points: row,
+                    preset: preset.to_owned(),
+                    interval_m: interval,
+                    side_jitter_m: 0.0,
+                });
+            }
+        }
+    }
+
+    /// A hedge or a row of trees, moved with the road, rail or waterway beside it.
+    fn tree_line(
+        &mut self,
+        data: &OsmData,
+        projected: &crate::surround::Projected<'_>,
+        e: ElementRef,
+    ) {
+        let (ElementRef::Way(id), Some(tags)) = (e, tags_of(data, e)) else {
+            return;
+        };
+        let (preset, form, jitter) = if tags.get("barrier").map(String::as_str) == Some("hedge") {
+            ("hedge", Form::Bush, HEDGE_SIDE_M)
+        } else {
+            ("tree_row", Form::Tree, 0.0)
+        };
+        let Some(line) = projected.line(id) else {
+            return;
+        };
+        let followed = follow_line(
+            &line,
+            form,
+            self.input.followers,
+            self.input.mask,
+            self.scale_h,
+        );
+        self.out.followers_moved += usize::from(followed.moved_m > 0.0);
+        self.out.followers_dropped += usize::from(followed.dropped_m > 0.0);
+        let suffix = if preset == "tree_row" {
+            tree_suffix(tags)
+        } else {
+            String::new()
+        };
+        let key = self.preset_key(preset, &suffix);
+        let interval = self.spacing(preset);
+        for (k, run) in followed.runs.into_iter().enumerate() {
+            self.out.lines.push(FillLine {
+                id: format!("{preset}/way/{id}/{k}"),
+                points: run,
+                preset: key.clone(),
+                interval_m: interval,
+                side_jitter_m: jitter,
+            });
+        }
+    }
+
+    /// A tree that OSM maps, moved with the road, rail or waterway beside it.
+    fn single_tree(&mut self, data: &OsmData, at: (f64, f64), id: i64) {
+        let Some(tags) = data.nodes.get(&id).map(|n| &n.tags) else {
+            return;
+        };
+        let place = match follow_point(
+            at,
+            Form::Tree,
+            self.input.followers,
+            self.input.mask,
+            self.scale_h,
+        ) {
+            Followed::Moved(to) => {
+                self.out.followers_moved += 1;
+                to
+            }
+            Followed::Stays => at,
+            Followed::Dropped => {
+                self.out.followers_dropped += 1;
+                return;
+            }
+        };
+        let key = self.preset_key("single_tree", &tree_suffix(tags));
+        self.out.points.push(FillPoint {
+            id: format!("single_tree/node/{id}"),
+            at: place,
+            preset: key,
+        });
+    }
+}
+
+fn has_class(grid: &SurfaceGrid, class: SurfaceClass) -> bool {
+    let count = usize::try_from(grid.size).map_or(0, |n| n.saturating_mul(n));
+    (0..count).any(|i| grid.class_of(i) == Some(class))
+}
+
+/// The fills of a map, in the order they take their places: the map-wide forest, edge, undergrowth and scrub,
+/// the tree groups, the strips (scrub under power lines, riparian), the parks, then the rows, hedges and trees.
+///
+/// Features that follow a road, a rail or a waterway (hedges, tree rows, single trees; design 9.2 rule 3) are put
+/// beside the line as built; `followers_moved` and `followers_dropped` count them.
+#[must_use]
+pub fn vegetation_fills(input: &VegetationInput<'_>) -> Fills {
+    let mut b = Builder {
+        input,
+        base: project_presets(input.project),
+        scale_h: input.project.scale.horizontal,
+        out: Fills::default(),
+    };
+    b.map_wide();
+    b.groups();
+    b.strips();
+    if let Some(data) = input.osm {
+        b.osm(data);
+    }
+    b.out
+}
+
+/// The real height at a map position in metres.
+fn real_height_m(input: &VegetationInput<'_>, at: (f64, f64)) -> f64 {
+    let scale = input.project.scale.height;
+    f64::from(input.heightmap.sample(at.0, at.1).height) / if scale > 0.0 { scale } else { 1.0 }
+}
+
+/// The density factor of the altitude band at `at`; 0 above the last band (no trees).
+fn band_density(input: &VegetationInput<'_>, at: (f64, f64)) -> f64 {
+    band_at(input.bands, real_height_m(input, at)).map_or(0.0, |b| b.density)
+}
+
+/// The share of the candidates of `preset` that stay at `at`, 0 to 1 (only the fills of areas ask).
+///
+/// `forest`: tree cover (smooth over the edge) times the density of the altitude band, nothing above the last
+/// band; `forest_edge`: the same within 15 m real of the forest's edge; `undergrowth`: inside forest;
+/// `scrub`: on scrub ground; `corridor_scrub`: where forest lies on or within 20 m of the strip; `riparian`: outside
+/// forest; `tree_group` and `park`: below the tree line.
+#[must_use]
+pub fn share_at(input: &VegetationInput<'_>, preset: &str, at: (f64, f64)) -> f64 {
+    let base = preset.split('/').next().unwrap_or(preset);
+    let forest = input.forest;
+    match base {
+        "forest" => forest.share(at) * band_density(input, at),
+        "forest_edge" => {
+            let reach = EDGE_REAL_M * input.project.scale.horizontal;
+            if forest.edge_distance_m(at) <= reach {
+                forest.share(at) * band_density(input, at)
+            } else {
+                0.0
+            }
+        }
+        "undergrowth" => {
+            if forest.is_forest(at) {
+                band_density(input, at)
+            } else {
+                0.0
+            }
+        }
+        "scrub" => f64::from(input.surfaces.at(at.0, at.1) == SurfaceClass::Scrub),
+        "corridor_scrub" => {
+            let d = CORRIDOR_FOREST_M;
+            let near = [
+                (0.0, 0.0),
+                (d, 0.0),
+                (-d, 0.0),
+                (0.0, d),
+                (0.0, -d),
+                (d, d),
+                (d, -d),
+                (-d, d),
+                (-d, -d),
+            ];
+            near.iter()
+                .map(|(dx, dy)| forest.share((at.0 + dx, at.1 + dy)))
+                .fold(0.0, f64::max)
+        }
+        "riparian" => 1.0 - forest.share(at),
+        "tree_group" | "park" => f64::from(band_density(input, at) > 0.0),
+        _ => 1.0,
+    }
+}
+
+/// The model for a candidate of `preset` at `at`; `r` in `0..1` decides among the possible ones.
+///
+/// For `forest`, `forest_edge`, `undergrowth`, `tree_group`, `tree_row`, `park` and `single_tree` without a
+/// species the choice follows the altitude band at the place (its real height), the leaf type that OSM gives the
+/// forest there, the preset's size classes and stand, and the climate. Only models without a variant are chosen,
+/// except `Winter` and `Frozen` on snow under a cold climate. Where the build moved the ground by one metre or
+/// more only trees of size 1 and 2 stand (design 9.4, rule 6, switched in one place). A single tree takes a model
+/// of its `species` or `genus` if the tag file has one. Under a dry climate palms, figs and oleander stand only
+/// within 200 m of water or settlement ground. The other presets pick among the models of their role (`hedge`,
+/// `orchard`: fruit, `riparian`). A preset with models of its own (a `[[fill]]` with `models`) picks among them.
+/// No tree stands above the last band.
+#[must_use]
+pub fn choose_model(
+    input: &VegetationInput<'_>,
+    preset: &FillPreset,
+    at: (f64, f64),
+    r: f64,
+) -> Option<String> {
+    choose::choose(input, preset, at, r)
+}
+
+/// The objects of `fills`: [`crate::fill::fill`] with the project's seed and density, the exclusion mask, and
+/// [`share_at`] and [`choose_model`]. `tiles` asks for some tiles only (all when `None`).
+#[must_use]
+pub fn place_fills(
+    input: &VegetationInput<'_>,
+    fills: &Fills,
+    tiles: Option<&[(i32, i32)]>,
+) -> Vec<GeneratedObject> {
+    let mut all = project_presets(input.project);
+    all.extend(fills.extra_presets.clone());
+    let blocked = |at: (f64, f64), form: Form| input.mask.blocked(at, form);
+    let share = |preset: &str, at: (f64, f64)| share_at(input, preset, at);
+    let choose = |preset: &FillPreset, at: (f64, f64), r: f64| choose_model(input, preset, at, r);
+    let ctx = FillContext {
+        seed: input.project.vegetation.seed,
+        density: input.project.vegetation.density,
+        map_size_m: input.frame.map_size_m(),
+        heightmap: input.heightmap,
+        presets: &all,
+        blocked: &blocked,
+        share: &share,
+        choose: &choose,
+    };
+    fill(&ctx, &fills.areas, &fills.lines, &fills.points, tiles)
+}

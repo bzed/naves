@@ -492,7 +492,7 @@ fn width_tag(tags: &BTreeMap<String, String>) -> Option<f64> {
 }
 
 /// The rings and holes of an element that is an area: a closed way, or the closed member ways of a multipolygon.
-type Rings = Vec<(Vec<(f64, f64)>, Vec<Vec<(f64, f64)>>)>;
+pub(crate) type Rings = Vec<(Vec<(f64, f64)>, Vec<Vec<(f64, f64)>>)>;
 
 fn ring_contains(ring: &[(f64, f64)], p: (f64, f64)) -> bool {
     let mut inside = false;
@@ -507,13 +507,15 @@ fn ring_contains(ring: &[(f64, f64)], p: (f64, f64)) -> bool {
     inside
 }
 
-struct Projected<'a> {
-    data: &'a OsmData,
-    frame: &'a MapGeo,
+/// OpenStreetMap elements projected onto the map.
+pub(crate) struct Projected<'a> {
+    pub(crate) data: &'a OsmData,
+    pub(crate) frame: &'a MapGeo,
 }
 
 impl Projected<'_> {
-    fn line(&self, way: i64) -> Option<Vec<(f64, f64)>> {
+    /// The nodes of a way as map positions; `None` if one of them is missing or cannot be projected.
+    pub(crate) fn line(&self, way: i64) -> Option<Vec<(f64, f64)>> {
         let way = self.data.ways.get(&way)?;
         way.nodes
             .iter()
@@ -524,7 +526,7 @@ impl Projected<'_> {
             .collect()
     }
 
-    fn closed_ring(&self, way: i64) -> Option<Vec<(f64, f64)>> {
+    pub(crate) fn closed_ring(&self, way: i64) -> Option<Vec<(f64, f64)>> {
         let w = self.data.ways.get(&way)?;
         if w.nodes.len() < 4 || w.nodes.first() != w.nodes.last() {
             return None;
@@ -532,7 +534,8 @@ impl Projected<'_> {
         self.line(way)
     }
 
-    fn rings(&self, element: ElementRef) -> Rings {
+    /// The outer rings (with their holes) of an element that is an area.
+    pub(crate) fn rings(&self, element: ElementRef) -> Rings {
         match element {
             ElementRef::Way(id) => self
                 .closed_ring(id)

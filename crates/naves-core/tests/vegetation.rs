@@ -5,24 +5,37 @@
 
 #![expect(
     clippy::unwrap_used,
+    clippy::panic,
+    clippy::indexing_slicing,
+    clippy::cast_possible_truncation,
+    clippy::cast_precision_loss,
     reason = "test helper code; failing loudly is the point and the numbers are tiny"
 )]
 
 use std::collections::BTreeMap;
 
 use naves_core::climate::Climate;
+use naves_core::fill::Form;
 use naves_core::heightmap::{Heightmap, MapGeo};
 use naves_core::landcover::LandCover;
 use naves_core::lot::{LotArea, LotKind, Placement};
+use naves_core::objects::GeneratedObject;
 use naves_core::osm::{LandPolygon, OsmLand, land_from};
-use naves_core::project::Project;
+use naves_core::project::{FillForm, FillSetting, Project};
 use naves_core::surface::{
     SurfaceClass, SurfaceGrid, SurfaceSources, build_surfaces, osm_ground_polygons,
 };
-use naves_core::surround::{BuiltLine, LineKind, Surroundings};
-use naves_core::vegetation::bands::{band_at, default_bands, project_bands};
+use naves_core::surround::{
+    BuiltLine, Earthwork, ExclusionMask, Followers, KeepKind, KeptShape, LineKind, Outline,
+    Surroundings,
+};
+use naves_core::vegetation::bands::{Band, band_at, default_bands, project_bands};
+use naves_core::vegetation::fills::{
+    PRESET_IDS, VegetationInput, choose_model, place_fills, presets, project_presets, share_at,
+    vegetation_fills,
+};
 use naves_core::vegetation::forest::{Forest, close_line_gaps, forest, paint_forest_floor};
-use naves_core::vegetation::tags::Leaf;
+use naves_core::vegetation::tags::{Kind as ModelKind, Leaf, SHIPPED_TAGS, TreeTags, read_tags};
 use naves_formats::osm::{Node, OsmData, Way};
 
 const LAT: f64 = 47.585;
@@ -703,4 +716,1001 @@ fn the_leaf_follows_leaf_type_or_wood_like_the_ground_class() {
     let f = w.forest();
     assert_eq!(f.osm_leaf((200.0, 500.0)), Some(Leaf::Broadleaved));
     assert_eq!(f.osm_leaf((500.0, 500.0)), Some(Leaf::Needleleaved));
+}
+
+// ---- the fill table ----
+
+fn flat_sized(size_m: f64) -> Heightmap {
+    Heightmap {
+        size: 256,
+        cell_m: (size_m / 256.0) as f32,
+        h: vec![100.0; 256 * 256],
+    }
+}
+
+/// OSM data built from map positions.
+struct Osm {
+    data: OsmData,
+    geo: MapGeo,
+    next_node: i64,
+}
+
+impl Osm {
+    fn new(p: &Project) -> Osm {
+        Osm {
+            data: OsmData::default(),
+            geo: MapGeo::new(p).unwrap(),
+            next_node: 1_000_000,
+        }
+    }
+
+    fn node(&mut self, x: f64, y: f64, pairs: &[(&str, &str)]) -> i64 {
+        let (lat, lon) = self.geo.to_geo(x, y).unwrap();
+        self.next_node += 1;
+        let id = self.next_node;
+        self.data.nodes.insert(
+            id,
+            Node {
+                id,
+                lat,
+                lon,
+                tags: tags(pairs),
+            },
+        );
+        id
+    }
+
+    fn way(&mut self, id: i64, pairs: &[(&str, &str)], pts: &[(f64, f64)], closed: bool) {
+        let mut nodes: Vec<i64> = pts.iter().map(|&(x, y)| self.node(x, y, &[])).collect();
+        if closed {
+            nodes.push(*nodes.first().unwrap());
+        }
+        self.data.ways.insert(
+            id,
+            Way {
+                id,
+                nodes,
+                tags: tags(pairs),
+            },
+        );
+    }
+
+    fn rect(&mut self, id: i64, pairs: &[(&str, &str)], x0: f64, y0: f64, x1: f64, y1: f64) {
+        self.way(id, pairs, &[(x0, y0), (x1, y0), (x1, y1), (x0, y1)], true);
+    }
+}
+
+struct Veg {
+    p: Project,
+    osm: OsmData,
+    frame: MapGeo,
+    forest: Forest,
+    surfaces: SurfaceGrid,
+    surr: Surroundings,
+    mask: ExclusionMask,
+    followers: Followers,
+    earth: Earthwork,
+    hm: Heightmap,
+    bands: Vec<Band>,
+    tags: BTreeMap<String, TreeTags>,
+}
+
+impl Veg {
+    fn new(
+        p: Project,
+        code: Option<&dyn Fn(f64, f64) -> u8>,
+        osm: OsmData,
+        surr: Surroundings,
+        hm: Heightmap,
+    ) -> Veg {
+        let base = hm.clone();
+        Veg::with_base(p, code, osm, surr, hm, &base)
+    }
+
+    fn with_base(
+        p: Project,
+        code: Option<&dyn Fn(f64, f64) -> u8>,
+        osm: OsmData,
+        surr: Surroundings,
+        hm: Heightmap,
+        base: &Heightmap,
+    ) -> Veg {
+        let frame = MapGeo::new(&p).unwrap();
+        let land = land_from(&osm, frame.window(0.0).unwrap());
+        let ground = osm_ground_polygons(&land, p.climate);
+        let cover = code.map(|c| cover(&p, c));
+        let sources = SurfaceSources {
+            land_cover: cover.as_ref(),
+            osm: Some(&land),
+            osm_ground: &ground,
+        };
+        let surfaces = build_surfaces(&p, &hm, &sources).unwrap().grid;
+        let forest = forest(&p, &hm, &sources, &surfaces, &[]).unwrap();
+        let mask = ExclusionMask::new(&surr, frame.map_size_m());
+        let followers = Followers::new(&surr);
+        let earth = Earthwork::new(base, &hm);
+        let bands = project_bands(&p);
+        Veg {
+            p,
+            osm,
+            frame,
+            forest,
+            surfaces,
+            surr,
+            mask,
+            followers,
+            earth,
+            hm,
+            bands,
+            tags: read_tags(SHIPPED_TAGS).unwrap(),
+        }
+    }
+
+    fn input(&self) -> VegetationInput<'_> {
+        VegetationInput {
+            project: &self.p,
+            osm: Some(&self.osm),
+            frame: &self.frame,
+            forest: &self.forest,
+            surfaces: &self.surfaces,
+            surroundings: &self.surr,
+            mask: &self.mask,
+            followers: &self.followers,
+            earth: &self.earth,
+            heightmap: &self.hm,
+            bands: &self.bands,
+            tags: &self.tags,
+        }
+    }
+
+    /// The objects of the tiles that the box touches.
+    fn run(&self, x0: f64, y0: f64, x1: f64, y1: f64) -> Vec<GeneratedObject> {
+        let input = self.input();
+        let fills = vegetation_fills(&input);
+        let t = |v: f64| (v / 256.0).floor() as i32;
+        let tiles: Vec<(i32, i32)> = (t(x0)..=t(x1))
+            .flat_map(|x| (t(y0)..=t(y1)).map(move |y| (x, y)))
+            .collect();
+        place_fills(&input, &fills, Some(&tiles))
+    }
+
+    fn tag(&self, o: &GeneratedObject) -> &TreeTags {
+        self.tags
+            .get(&o.model)
+            .unwrap_or_else(|| panic!("{} has no tags", o.model))
+    }
+}
+
+/// The objects of one fill family (`forest`, `orchard`...): the id's feature starts with `<name>:` or `<name>/`.
+fn of<'a>(objects: &'a [GeneratedObject], name: &str) -> Vec<&'a GeneratedObject> {
+    objects
+        .iter()
+        .filter(|o| {
+            let f = &o.id.feature;
+            f.starts_with(&format!("{name}:")) || f.starts_with(&format!("{name}/"))
+        })
+        .collect()
+}
+
+fn within_box(o: &GeneratedObject, x0: f64, y0: f64, x1: f64, y1: f64) -> bool {
+    inside(o.x, o.y, x0, x1, y0, y1)
+}
+
+fn forest_cover(x: f64, y: f64) -> u8 {
+    if inside(x, y, 100.0, 900.0, 100.0, 900.0) {
+        10
+    } else {
+        30
+    }
+}
+
+fn plain(p: Project, code: Option<&dyn Fn(f64, f64) -> u8>) -> Veg {
+    let osm = OsmData::default();
+    let hm = flat_sized(1000.0);
+    Veg::new(p, code, osm, Surroundings::default(), hm)
+}
+
+#[test]
+fn a_forest_fills_at_about_250_per_ha() {
+    let v = plain(project(), Some(&forest_cover));
+    let objects = v.run(300.0, 300.0, 500.0, 500.0);
+    let trees: Vec<_> = of(&objects, "forest")
+        .into_iter()
+        .filter(|o| within_box(o, 300.0, 300.0, 500.0, 500.0))
+        .collect();
+    let per_ha = trees.len() as f64 / 4.0;
+    assert!(
+        (225.0..=275.0).contains(&per_ha),
+        "{per_ha} trees per ha ({} in 4 ha)",
+        trees.len()
+    );
+    // sizes 3:2:1 = 50:35:15 %
+    let share = |size: u8| {
+        trees.iter().filter(|o| v.tag(o).size == size).count() as f64 / trees.len() as f64
+    };
+    assert!((0.4..=0.6).contains(&share(3)), "size 3: {}", share(3));
+    assert!((0.27..=0.43).contains(&share(2)), "size 2: {}", share(2));
+    assert!((0.08..=0.22).contains(&share(1)), "size 1: {}", share(1));
+    assert!(trees.iter().all(|o| v.tag(o).kind == ModelKind::Tree));
+    // nothing but meadow outside
+    assert!(
+        of(&v.run(0.0, 0.0, 90.0, 90.0), "forest")
+            .iter()
+            .all(|o| !within_box(o, 0.0, 0.0, 99.0, 99.0))
+    );
+}
+
+#[test]
+fn edges_get_bushes_and_small_trees() {
+    let v = plain(project(), Some(&forest_cover));
+    let objects = v.run(100.0, 300.0, 400.0, 700.0);
+    let edge: Vec<_> = of(&objects, "forest_edge")
+        .into_iter()
+        .filter(|o| within_box(o, 0.0, 300.0, 400.0, 700.0))
+        .collect();
+    assert!(edge.len() >= 8, "{} edge objects", edge.len());
+    // the outer 15 m real are 7.5 m on the map (half scale)
+    assert!(
+        edge.iter().all(|o| (99.0..=109.5).contains(&o.x)),
+        "{:?}",
+        edge.iter().map(|o| o.x).fold(f64::MIN, f64::max)
+    );
+    assert!(edge.iter().any(|o| v.tag(o).kind == ModelKind::Bush));
+    assert!(
+        edge.iter()
+            .filter(|o| v.tag(o).kind == ModelKind::Tree)
+            .all(|o| v.tag(o).size <= 2)
+    );
+    // the undergrowth lies inside the forest and is bushes only
+    let under: Vec<_> = of(&objects, "undergrowth")
+        .into_iter()
+        .filter(|o| within_box(o, 120.0, 300.0, 400.0, 700.0))
+        .collect();
+    assert_ne!(under.len(), 0);
+    assert!(under.iter().all(|o| v.tag(o).kind == ModelKind::Bush));
+}
+
+fn road_strip(y: f64, half: f64) -> Surroundings {
+    let line = vec![(0.0, y), (1000.0, y)];
+    Surroundings {
+        lines: vec![BuiltLine {
+            id: "osm/way/1".to_string(),
+            kind: LineKind::Road,
+            original: line.clone(),
+            built: vec![line.clone()],
+            half_width_m: half,
+        }],
+        kept: vec![KeptShape {
+            kind: KeepKind::Road,
+            outline: Outline::Strip { line, half_m: half },
+            trees_m: 3.0,
+            bushes_m: 1.0,
+        }],
+    }
+}
+
+#[test]
+fn a_forest_road_has_trees_3_m_from_its_edge_and_none_on_it() {
+    let v = Veg::new(
+        project(),
+        Some(&forest_cover),
+        OsmData::default(),
+        road_strip(500.0, 3.0),
+        flat_sized(1000.0),
+    );
+    let objects = v.run(100.0, 400.0, 900.0, 600.0);
+    let forest_trees: Vec<_> = of(&objects, "forest");
+    assert!(forest_trees.len() > 100);
+    for o in &objects {
+        let d = (o.y - 500.0).abs();
+        let keep = if v.tag(o).kind == ModelKind::Tree {
+            6.0
+        } else {
+            4.0
+        };
+        assert!(d >= keep - 1.0e-6, "{} at {d} m from the middle", o.model);
+    }
+    let near = forest_trees
+        .iter()
+        .filter(|o| (6.0..8.5).contains(&(o.y - 500.0).abs()))
+        .count();
+    assert!(near >= 5, "{near} trees along the road edge");
+}
+
+/// The distinct values of `v`, ascending, within 0.05 of each other counted as one.
+fn distinct(mut v: Vec<f64>) -> Vec<f64> {
+    v.sort_by(f64::total_cmp);
+    let mut out: Vec<f64> = Vec::new();
+    for x in v {
+        if out.last().is_none_or(|l| x - l > 0.05) {
+            out.push(x);
+        }
+    }
+    out
+}
+
+#[test]
+fn an_orchard_is_in_rows() {
+    let p = project();
+    let mut osm = Osm::new(&p);
+    osm.rect(10, &[("landuse", "orchard")], 200.0, 300.0, 320.0, 348.0);
+    let v = Veg::new(
+        p,
+        None,
+        osm.data,
+        Surroundings::default(),
+        flat_sized(1000.0),
+    );
+    let objects = v.run(200.0, 300.0, 320.0, 348.0);
+    let trees = of(&objects, "orchard");
+    assert!(trees.len() > 80, "{} trees", trees.len());
+    assert!(trees.iter().all(|o| v.tag(o).fruit));
+    let rows = distinct(trees.iter().map(|o| o.y).collect());
+    assert_eq!(rows.len(), 6, "{rows:?}");
+    assert!(rows.windows(2).all(|w| (w[1] - w[0] - 8.0).abs() < 0.05));
+    for row in rows {
+        let xs = distinct(
+            trees
+                .iter()
+                .filter(|o| (o.y - row).abs() < 0.05)
+                .map(|o| o.x)
+                .collect(),
+        );
+        assert!(xs.len() >= 15, "{} trees in the row", xs.len());
+        assert!(xs.windows(2).all(|w| (w[1] - w[0] - 6.0).abs() < 0.05));
+    }
+}
+
+#[test]
+fn a_vineyard_is_rows_of_bushes() {
+    let p = project();
+    let mut osm = Osm::new(&p);
+    osm.rect(11, &[("landuse", "vineyard")], 600.0, 600.0, 660.0, 630.0);
+    let v = Veg::new(
+        p,
+        None,
+        osm.data,
+        Surroundings::default(),
+        flat_sized(1000.0),
+    );
+    let objects = v.run(600.0, 600.0, 660.0, 630.0);
+    let bushes = of(&objects, "vineyard");
+    assert!(bushes.len() > 100, "{} bushes", bushes.len());
+    assert!(bushes.iter().all(|o| v.tag(o).kind == ModelKind::Bush));
+    let rows = distinct(bushes.iter().map(|o| o.y).collect());
+    assert!(rows.len() >= 14, "{rows:?}");
+    assert!(rows.windows(2).all(|w| (w[1] - w[0] - 2.0).abs() < 0.05));
+}
+
+#[test]
+fn a_hedge_is_every_1_5_m() {
+    let p = project();
+    let mut osm = Osm::new(&p);
+    osm.way(
+        12,
+        &[("barrier", "hedge")],
+        &[(300.0, 300.0), (360.0, 300.0)],
+        false,
+    );
+    let v = Veg::new(
+        p,
+        None,
+        osm.data,
+        Surroundings::default(),
+        flat_sized(1000.0),
+    );
+    let objects = v.run(300.0, 290.0, 360.0, 310.0);
+    let mut hedge = of(&objects, "hedge");
+    hedge.sort_by(|a, b| a.x.total_cmp(&b.x));
+    assert!(hedge.len() >= 39, "{} plants", hedge.len());
+    assert!(hedge.iter().all(|o| v.tag(o).hedge));
+    for w in hedge.windows(2) {
+        assert!(
+            (w[1].x - w[0].x - 1.5).abs() < 0.01,
+            "{} {}",
+            w[0].x,
+            w[1].x
+        );
+        assert!((w[1].y - w[0].y).abs() > 0.5, "sides alternate by 0.3 m");
+    }
+    assert!(
+        hedge
+            .iter()
+            .all(|o| ((o.y - 300.0).abs() - 0.3).abs() < 0.01)
+    );
+}
+
+#[test]
+fn a_tree_row_keeps_8_m_at_any_scale() {
+    for scale in [0.5, 0.25] {
+        let mut p = project();
+        p.scale.horizontal = scale;
+        let mut osm = Osm::new(&p);
+        osm.way(
+            13,
+            &[("natural", "tree_row")],
+            &[(100.0, 250.0), (260.0, 250.0)],
+            false,
+        );
+        let v = Veg::new(
+            p,
+            None,
+            osm.data,
+            Surroundings::default(),
+            flat_sized(2000.0 * scale),
+        );
+        let objects = v.run(100.0, 240.0, 260.0, 260.0);
+        let mut row = of(&objects, "tree_row");
+        row.sort_by(|a, b| a.x.total_cmp(&b.x));
+        assert!(
+            (20..=21).contains(&row.len()),
+            "{} trees at {scale}",
+            row.len()
+        );
+        for w in row.windows(2) {
+            assert!((w[1].x - w[0].x - 8.0).abs() < 0.01, "at scale {scale}");
+        }
+        assert!(
+            row.iter()
+                .all(|o| v.tag(o).kind == ModelKind::Tree && v.tag(o).leaf == Leaf::Broadleaved)
+        );
+    }
+}
+
+#[test]
+fn a_single_osm_tree_uses_its_species() {
+    let p = project();
+    let mut osm = Osm::new(&p);
+    osm.node(
+        200.0,
+        200.0,
+        &[("natural", "tree"), ("species", "Quercus robur")],
+    );
+    osm.node(300.0, 200.0, &[("natural", "tree"), ("genus", "Fagus")]);
+    osm.node(
+        400.0,
+        200.0,
+        &[("natural", "tree"), ("leaf_type", "needleleaved")],
+    );
+    osm.node(500.0, 200.0, &[("natural", "tree")]);
+    osm.node(
+        600.0,
+        200.0,
+        &[("natural", "tree"), ("species", "Dracaena draco")],
+    );
+    let v = Veg::new(
+        p,
+        None,
+        osm.data,
+        Surroundings::default(),
+        flat_sized(1000.0),
+    );
+    let objects = v.run(150.0, 150.0, 650.0, 250.0);
+    let trees = of(&objects, "single_tree");
+    assert_eq!(trees.len(), 5);
+    let at = |x: f64| trees.iter().find(|o| (o.x - x).abs() < 1.0).unwrap();
+    assert!(v.tag(at(200.0)).species.starts_with("quercusrobur"));
+    assert!(v.tag(at(300.0)).species.starts_with("fagus"));
+    assert_eq!(v.tag(at(400.0)).leaf, Leaf::Needleleaved);
+    assert_eq!(v.tag(at(500.0)).kind, ModelKind::Tree);
+    // a species the tags do not know falls back to the band
+    assert_eq!(v.tag(at(600.0)).kind, ModelKind::Tree);
+    assert!(trees.iter().all(|o| v.tag(o).size == 3));
+}
+
+#[test]
+fn a_park_gets_scattered_trees_unless_osm_maps_them() {
+    let p = project();
+    let mut osm = Osm::new(&p);
+    osm.rect(20, &[("leisure", "park")], 100.0, 100.0, 220.0, 220.0);
+    osm.rect(21, &[("leisure", "garden")], 400.0, 100.0, 520.0, 220.0);
+    osm.node(460.0, 160.0, &[("natural", "tree")]);
+    let v = Veg::new(
+        p,
+        None,
+        osm.data,
+        Surroundings::default(),
+        flat_sized(1000.0),
+    );
+    let objects = v.run(100.0, 100.0, 520.0, 220.0);
+    let park = of(&objects, "park");
+    let first = park
+        .iter()
+        .filter(|o| within_box(o, 100.0, 100.0, 220.0, 220.0))
+        .count();
+    // 14400 m2 at one tree per 600 m2
+    assert!((12..=40).contains(&first), "{first} trees");
+    assert_eq!(
+        park.iter()
+            .filter(|o| within_box(o, 400.0, 100.0, 520.0, 220.0))
+            .count(),
+        0
+    );
+    assert_eq!(of(&objects, "single_tree").len(), 1);
+}
+
+fn stream(original_y: f64, built_y: f64) -> Surroundings {
+    let line = |y: f64| vec![(0.0, y), (1000.0, y)];
+    Surroundings {
+        lines: vec![BuiltLine {
+            id: "osm/way/7".to_string(),
+            kind: LineKind::Water,
+            original: line(original_y),
+            built: vec![line(built_y)],
+            half_width_m: 1.0,
+        }],
+        kept: vec![KeptShape {
+            kind: KeepKind::WaterBank,
+            outline: Outline::Strip {
+                line: line(built_y),
+                half_m: 1.0,
+            },
+            trees_m: 2.0,
+            bushes_m: 0.5,
+        }],
+    }
+}
+
+#[test]
+fn riparian_strips_follow_the_stream_as_built() {
+    let v = Veg::new(
+        project(),
+        Some(&|x, y| {
+            if inside(x, y, 500.0, 700.0, 0.0, 1000.0) {
+                10
+            } else {
+                30
+            }
+        }),
+        OsmData::default(),
+        stream(500.0, 520.0),
+        flat_sized(1000.0),
+    );
+    let objects = v.run(0.0, 400.0, 1000.0, 600.0);
+    let bank = of(&objects, "riparian");
+    assert!(bank.len() >= 10, "{} trees", bank.len());
+    for o in &bank {
+        let d = (o.y - 520.0).abs();
+        assert!((3.0 - 1.0e-6..=6.5).contains(&d), "{d} m from the stream");
+        assert!(
+            !(510.0..690.0).contains(&o.x),
+            "inside the forest at {}",
+            o.x
+        );
+        assert!(v.tag(o).riparian);
+    }
+}
+
+#[test]
+fn a_power_line_through_forest_is_a_strip_of_bushes() {
+    let line = vec![(0.0, 500.0), (1000.0, 500.0)];
+    let surr = Surroundings {
+        lines: Vec::new(),
+        kept: vec![KeptShape {
+            kind: KeepKind::PowerLine,
+            outline: Outline::Strip { line, half_m: 0.0 },
+            trees_m: 15.0,
+            bushes_m: 0.0,
+        }],
+    };
+    let v = Veg::new(
+        project(),
+        Some(&|x, y| {
+            if inside(x, y, 300.0, 700.0, 100.0, 900.0) {
+                10
+            } else {
+                30
+            }
+        }),
+        OsmData::default(),
+        surr,
+        flat_sized(1000.0),
+    );
+    let objects = v.run(0.0, 400.0, 1000.0, 600.0);
+    let strip = of(&objects, "corridor_scrub");
+    assert!(strip.len() >= 5, "{} bushes", strip.len());
+    for o in &strip {
+        assert_eq!(v.tag(o).kind, ModelKind::Bush);
+        assert!((o.y - 500.0).abs() <= 15.5);
+        assert!(
+            (280.0..=720.0).contains(&o.x),
+            "outside the forest at {}",
+            o.x
+        );
+    }
+    for o in of(&objects, "forest") {
+        assert!(
+            (o.y - 500.0).abs() >= 15.0 - 1.0e-6,
+            "a tree under the line"
+        );
+    }
+}
+
+#[test]
+fn osm_leaf_type_wins_over_the_band() {
+    let p = project();
+    let mut osm = Osm::new(&p);
+    osm.rect(
+        30,
+        &[("landuse", "forest"), ("leaf_type", "needleleaved")],
+        100.0,
+        100.0,
+        450.0,
+        500.0,
+    );
+    osm.rect(
+        31,
+        &[("landuse", "forest"), ("leaf_type", "broadleaved")],
+        550.0,
+        100.0,
+        900.0,
+        500.0,
+    );
+    let v = Veg::new(
+        p,
+        None,
+        osm.data,
+        Surroundings::default(),
+        flat_sized(1000.0),
+    );
+    let objects = v.run(100.0, 100.0, 900.0, 500.0);
+    let leaf = |x0: f64, x1: f64, which: Leaf| {
+        let all: Vec<_> = of(&objects, "forest")
+            .into_iter()
+            .filter(|o| within_box(o, x0, 100.0, x1, 500.0))
+            .collect();
+        let right = all.iter().filter(|o| v.tag(o).leaf == which).count();
+        (all.len(), right)
+    };
+    let (n, right) = leaf(100.0, 450.0, Leaf::Needleleaved);
+    assert!(n > 200, "{n} trees");
+    assert_eq!(n, right, "all needle-leaved");
+    let (n, right) = leaf(550.0, 900.0, Leaf::Broadleaved);
+    assert!(n > 200);
+    assert_eq!(n, right, "all broad-leaved");
+}
+
+#[test]
+fn only_young_growth_on_fresh_earthwork() {
+    let base = flat_sized(1000.0);
+    let mut shaped = base.clone();
+    let cell = f64::from(shaped.cell_m);
+    for row in 0..256_usize {
+        for col in 0..256_usize {
+            let (x, y) = (col as f64 * cell, row as f64 * cell);
+            if inside(x, y, 200.0, 400.0, 200.0, 400.0) {
+                shaped.h[row * 256 + col] += 1.5;
+            }
+        }
+    }
+    let v = Veg::with_base(
+        project(),
+        Some(&forest_cover),
+        OsmData::default(),
+        Surroundings::default(),
+        shaped,
+        &base,
+    );
+    let objects = v.run(200.0, 200.0, 700.0, 400.0);
+    let trees = |x0: f64, x1: f64| -> Vec<u8> {
+        objects
+            .iter()
+            .filter(|o| within_box(o, x0, 215.0, x1, 385.0) && v.tag(o).kind == ModelKind::Tree)
+            .map(|o| v.tag(o).size)
+            .collect()
+    };
+    let moved = trees(215.0, 385.0);
+    assert!(moved.len() > 100, "{} trees", moved.len());
+    assert!(
+        moved.iter().all(|s| *s <= 2),
+        "full-grown trees on fresh earthwork"
+    );
+    let untouched = trees(500.0, 700.0);
+    assert!(untouched.contains(&3));
+}
+
+fn near_water(x: f64, y: f64) -> Surroundings {
+    let r = 20.0;
+    Surroundings {
+        lines: Vec::new(),
+        kept: vec![KeptShape {
+            kind: KeepKind::WaterBank,
+            outline: Outline::Ring {
+                outer: vec![
+                    (x - r, y - r),
+                    (x + r, y - r),
+                    (x + r, y + r),
+                    (x - r, y + r),
+                ],
+                holes: Vec::new(),
+            },
+            trees_m: 2.0,
+            bushes_m: 0.5,
+        }],
+    }
+}
+
+fn species_at(v: &Veg, at: (f64, f64)) -> Vec<String> {
+    let input = v.input();
+    let preset = project_presets(&v.p)["single_tree"].clone();
+    (0..400)
+        .filter_map(|i| choose_model(&input, &preset, at, f64::from(i) / 400.0))
+        .map(|m| v.tag_of(&m).species.clone())
+        .collect()
+}
+
+impl Veg {
+    fn tag_of(&self, model: &str) -> &TreeTags {
+        self.tags.get(model).unwrap()
+    }
+}
+
+fn is_palm_fig_oleander(species: &str) -> bool {
+    ["phoenix", "ficus", "nerium"]
+        .iter()
+        .any(|p| species.starts_with(p))
+}
+
+#[test]
+fn no_palms_in_the_alps() {
+    // temperate climate on a mountain: never
+    let mut p = project();
+    p.scale.height = 1.0;
+    let mut hm = flat_sized(1000.0);
+    hm.h.iter_mut().for_each(|h| *h = 1500.0);
+    let v = Veg::new(p, None, OsmData::default(), near_water(500.0, 500.0), hm);
+    let species = species_at(&v, (500.0, 500.0));
+    assert!(species.len() > 100);
+    assert!(
+        species.iter().all(|s| !is_palm_fig_oleander(s)),
+        "{species:?}"
+    );
+
+    // dry climate: only near water or settlements
+    let mut p = project();
+    p.climate = Climate::Dry;
+    let far = Veg::new(
+        p.clone(),
+        None,
+        OsmData::default(),
+        near_water(100.0, 100.0),
+        flat_sized(1000.0),
+    );
+    let species = species_at(&far, (800.0, 800.0));
+    assert!(species.len() > 100);
+    assert!(
+        species.iter().all(|s| !is_palm_fig_oleander(s)),
+        "{species:?}"
+    );
+    let wet = Veg::new(
+        p,
+        None,
+        OsmData::default(),
+        near_water(500.0, 500.0),
+        flat_sized(1000.0),
+    );
+    let species = species_at(&wet, (560.0, 500.0));
+    assert!(
+        species.iter().any(|s| is_palm_fig_oleander(s)),
+        "{species:?}"
+    );
+}
+
+#[test]
+fn nothing_above_the_tree_line() {
+    let mut p = project();
+    p.scale.height = 1.0;
+    let mut hm = flat_sized(1000.0);
+    for row in 0..256_usize {
+        for col in 0..256_usize {
+            if col >= 130 {
+                hm.h[row * 256 + col] = 2100.0;
+            } else {
+                hm.h[row * 256 + col] = 1500.0;
+            }
+        }
+    }
+    let v = Veg::new(
+        p,
+        Some(&forest_cover),
+        OsmData::default(),
+        Surroundings::default(),
+        hm,
+    );
+    let objects = v.run(100.0, 100.0, 900.0, 300.0);
+    for name in ["forest", "forest_edge", "undergrowth"] {
+        let all = of(&objects, name);
+        assert!(
+            all.iter().any(|o| o.x < 480.0),
+            "no {name} below the tree line"
+        );
+        assert!(
+            all.iter().all(|o| o.x < 520.0),
+            "{name} above the tree line"
+        );
+    }
+}
+
+/// Whether the project file of `p` is accepted (parsing validates).
+fn valid(p: &Project) -> bool {
+    Project::parse(&toml::to_string(p).unwrap()).is_ok()
+}
+
+#[test]
+fn a_preset_from_the_project_replaces_the_default() {
+    let custom = naves_core::fill::FillPreset {
+        id: "forest".into(),
+        form: Form::Tree,
+        models: Vec::new(),
+        spacing_m: 8.0,
+        density_per_ha: 40.0,
+        max_slope_deg: 45.0,
+        half_density_from_deg: 35.0,
+        scale: (1.0, 1.0),
+        tilt_deg: 0.0,
+    };
+    let all = presets(Climate::Temperate, std::slice::from_ref(&custom));
+    assert_eq!(all["forest"], custom);
+    assert_eq!(all.len(), PRESET_IDS.len());
+    for id in PRESET_IDS {
+        assert!(all.contains_key(id), "{id}");
+        assert_eq!(all[id].id, id);
+    }
+    let others = presets(Climate::Temperate, &[]);
+    assert_eq!(others["scrub"], all["scrub"]);
+    assert_ne!(others["forest"], all["forest"]);
+
+    // from a project file, and it is used
+    let mut p = project();
+    p.fills.push(FillSetting {
+        id: "forest".into(),
+        form: FillForm::Tree,
+        spacing_m: 8.0,
+        density_per_ha: 40.0,
+        max_slope_deg: 45.0,
+        half_density_from_deg: 35.0,
+        scale: (0.9, 1.1),
+        tilt_deg: 0.0,
+        models: BTreeMap::new(),
+    });
+    assert!(valid(&p));
+    let text = toml::to_string(&p).unwrap();
+    assert!(text.contains("[[fill]]"), "{text}");
+    assert_eq!(Project::parse(&text).unwrap().fills, p.fills);
+    assert_eq!(project_presets(&p)["forest"].density_per_ha, 40.0);
+    let v = plain(p, Some(&forest_cover));
+    let objects = v.run(300.0, 300.0, 500.0, 500.0);
+    let n = of(&objects, "forest")
+        .into_iter()
+        .filter(|o| within_box(o, 300.0, 300.0, 500.0, 500.0))
+        .count();
+    assert!((110..=210).contains(&n), "{n} trees in 4 ha at 40 per ha");
+
+    // a bad one is refused
+    let mut bad = project();
+    bad.fills.push(FillSetting {
+        id: "forest".into(),
+        form: FillForm::Tree,
+        spacing_m: 0.1,
+        density_per_ha: 40.0,
+        max_slope_deg: 45.0,
+        half_density_from_deg: 35.0,
+        scale: (0.9, 1.1),
+        tilt_deg: 0.0,
+        models: BTreeMap::new(),
+    });
+    assert!(!valid(&bad));
+    bad.fills[0].spacing_m = 5.0;
+    bad.fills[0].max_slope_deg = 120.0;
+    assert!(!valid(&bad));
+    bad.fills[0].max_slope_deg = 45.0;
+    bad.fills[0].id = "bogus".into();
+    assert!(!valid(&bad));
+    bad.fills[0].id = "forest".into();
+    assert!(valid(&bad));
+    assert!(
+        Project::parse(&text.replace("form = \"tree\"", "form = \"shrub\"")).is_err(),
+        "an unknown form"
+    );
+}
+
+#[test]
+fn winter_variants_only_on_snow_under_cold() {
+    let mut p = project();
+    p.climate = Climate::Cold;
+    let v = plain(
+        p,
+        Some(&|x, _| {
+            if x > 500.0 { 70 } else { 30 }
+        }),
+    );
+    let input = v.input();
+    let preset = project_presets(&v.p)["single_tree"].clone();
+    for i in 0..100 {
+        let r = f64::from(i) / 100.0;
+        let snowy = tags_variant(&v, choose_model(&input, &preset, (800.0, 500.0), r));
+        assert!(
+            matches!(
+                snowy,
+                Some(
+                    naves_core::vegetation::tags::Variant::Winter
+                        | naves_core::vegetation::tags::Variant::Frozen
+                )
+            ),
+            "{snowy:?}"
+        );
+        assert_eq!(
+            tags_variant(&v, choose_model(&input, &preset, (200.0, 500.0), r)),
+            None
+        );
+    }
+    // a temperate map never uses a variant
+    let t = plain(project(), Some(&|_, _| 70));
+    let input = t.input();
+    let preset = project_presets(&t.p)["single_tree"].clone();
+    for i in 0..100 {
+        let model = choose_model(&input, &preset, (500.0, 500.0), f64::from(i) / 100.0);
+        assert_eq!(tags_variant(&t, model), None);
+    }
+}
+
+fn tags_variant(v: &Veg, model: Option<String>) -> Option<naves_core::vegetation::tags::Variant> {
+    v.tag_of(&model.unwrap()).variant
+}
+
+#[test]
+fn the_share_follows_forest_and_band() {
+    let v = plain(project(), Some(&forest_cover));
+    let input = v.input();
+    assert!(share_at(&input, "forest", (500.0, 500.0)) > 0.99);
+    assert!(share_at(&input, "forest", (50.0, 50.0)) < 0.01);
+    assert!(share_at(&input, "undergrowth", (500.0, 500.0)) > 0.99);
+    assert!(share_at(&input, "forest_edge", (500.0, 500.0)) < 0.01);
+    assert!(share_at(&input, "forest_edge", (103.0, 500.0)) > 0.5);
+    assert!(share_at(&input, "riparian", (500.0, 500.0)) < 0.01);
+    assert!(share_at(&input, "riparian", (50.0, 50.0)) > 0.99);
+    assert!(share_at(&input, "scrub", (500.0, 500.0)) < 0.01);
+}
+
+#[test]
+fn a_hedge_follows_the_road_as_built() {
+    let p = project();
+    let mut osm = Osm::new(&p);
+    osm.way(
+        14,
+        &[("barrier", "hedge")],
+        &[(300.0, 506.0), (360.0, 506.0)],
+        false,
+    );
+    // the road was at y = 500 and was built at y = 520
+    let mut surr = road_strip(520.0, 3.0);
+    if let Some(line) = surr.lines.first_mut() {
+        line.original = vec![(0.0, 500.0), (1000.0, 500.0)];
+    }
+    let v = Veg::new(p, None, osm.data, surr, flat_sized(1000.0));
+    let input = v.input();
+    let fills = vegetation_fills(&input);
+    assert_eq!((fills.followers_moved, fills.followers_dropped), (1, 0));
+    let objects = place_fills(&input, &fills, None);
+    let hedge = of(&objects, "hedge");
+    assert!(hedge.len() >= 30, "{} plants", hedge.len());
+    // 6 m north of the old middle, so 6 m north of the new one
+    assert!(
+        hedge
+            .iter()
+            .all(|o| ((o.y - 526.0).abs() - 0.3).abs() < 0.05),
+        "{:?}",
+        hedge.first()
+    );
+}
+
+#[test]
+fn a_dry_forest_has_trees_although_it_has_solitary_models_only() {
+    let mut p = project();
+    p.climate = Climate::Dry;
+    let v = plain(p, Some(&forest_cover));
+    let objects = v.run(300.0, 300.0, 500.0, 500.0);
+    let trees = of(&objects, "forest");
+    assert!(trees.len() > 200, "{} trees", trees.len());
+    assert!(trees.iter().all(|o| v.tag(o).kind == ModelKind::Tree));
 }

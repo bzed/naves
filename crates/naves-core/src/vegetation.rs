@@ -4,5 +4,6 @@
 //! Vegetation: trees, bushes and hedges on the map (design 9).
 
 pub mod bands;
+pub mod fills;
 pub mod forest;
 pub mod tags;

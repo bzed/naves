@@ -20,6 +20,10 @@ All notable changes to this project are documented here. The format follows
   writes it.
 - `[[vegetation.band]]` in `naves.toml` sets which trees grow at which real height (it replaces the default bands of the
   climate); forest outline, tree groups, the forest floor and bands are the groundwork of the coming vegetation fills.
+- `[[fill]]` in `naves.toml` replaces one of the thirteen vegetation presets (forest, forest edge, undergrowth, scrub,
+  scrub under power lines, orchard, vineyard, park, tree row, hedge, tree group, single tree, riparian strip); the
+  fill table that turns forest, OpenStreetMap trees, hedges, orchards, parks and streams into trees and bushes is
+  in the code, and the vegetation is not built yet.
 - Short loops that leave a road and come back to it are not placed (`road_bypass_dropped`; `road_bypass_kept` names
   a loop that stays and why).
 
