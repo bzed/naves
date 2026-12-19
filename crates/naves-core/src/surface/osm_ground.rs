@@ -16,6 +16,7 @@ use std::collections::BTreeMap;
 
 use crate::climate::Climate;
 use crate::osm::{LandPolygon, OsmLand};
+use crate::vegetation::tags::Leaf;
 
 use super::SurfaceClass;
 
@@ -85,9 +86,7 @@ pub fn osm_ground_class(tags: &BTreeMap<String, String>, climate: Climate) -> Op
     // the floor of a forest, from its leaf type; the old `wood` tag says it too, and without either the floor is the
     // conifer floor
     if landuse == "forest" || natural == "wood" {
-        let broad_leaved = matches!(get("leaf_type"), "broadleaved" | "deciduous")
-            || matches!(get("wood"), "deciduous" | "broadleaved" | "broad_leaved");
-        return Some(if broad_leaved {
+        return Some(if osm_leaf(tags) == Some(Leaf::Broadleaved) {
             SurfaceClass::ForestDeciduous
         } else {
             SurfaceClass::ForestConifer
@@ -102,6 +101,24 @@ pub fn osm_ground_class(tags: &BTreeMap<String, String>, climate: Climate) -> Op
         return Some(SurfaceClass::Settlement);
     }
     None
+}
+
+/// The leaf type an area says it has: `leaf_type`, or the old `wood` tag, whichever says broadleaved first (the
+/// ground class and the forest's leaf type read it the same way). `None` for mixed, leafless and no statement.
+#[must_use]
+pub fn osm_leaf(tags: &BTreeMap<String, String>) -> Option<Leaf> {
+    let get = |key: &str| tags.get(key).map_or("", String::as_str);
+    if matches!(get("leaf_type"), "broadleaved" | "deciduous")
+        || matches!(get("wood"), "deciduous" | "broadleaved" | "broad_leaved")
+    {
+        Some(Leaf::Broadleaved)
+    } else if matches!(get("leaf_type"), "needleleaved" | "coniferous")
+        || matches!(get("wood"), "coniferous" | "needleleaved" | "needle_leaved")
+    {
+        Some(Leaf::Needleleaved)
+    } else {
+        None
+    }
 }
 
 /// Whether these tags make a ground area at all.

@@ -17,11 +17,12 @@ use rayon::prelude::*;
 
 use crate::heightmap::Heightmap;
 use crate::landcover::LandCover;
+use crate::lot::{LotArea, Placement};
 use crate::osm::LandPolygon;
 use crate::project::{Project, Scale};
 use crate::surface::GeoLattice;
 use crate::surface::{
-    SurfaceClass, SurfaceError, SurfaceGrid, SurfaceSources, osm_decided_classes,
+    SurfaceClass, SurfaceError, SurfaceGrid, SurfaceSources, osm_decided_classes, osm_leaf,
 };
 use crate::surround::Surroundings;
 
@@ -364,28 +365,13 @@ const F_OSM_FOREST: u8 = 2;
 const F_OPEN: u8 = 4;
 const F_BLOCK: u8 = 8;
 
-/// The leaf type of an OSM forest area from its tags: `leaf_type`, else the old `wood` tag.
-fn leaf_of_tags(tags: &std::collections::BTreeMap<String, String>) -> u8 {
-    let get = |key: &str| tags.get(key).map_or("", String::as_str);
-    let word = if get("leaf_type").is_empty() {
-        get("wood")
-    } else {
-        get("leaf_type")
-    };
-    match word {
-        "broadleaved" | "deciduous" | "broad_leaved" => LEAF_BROAD,
-        "needleleaved" | "coniferous" | "needle_leaved" => LEAF_NEEDLE,
-        _ => 0,
-    }
-}
-
 /// The forest areas with a pseudo class that carries their leaf type (broadleaved: deciduous floor, needleleaved:
 /// conifer floor, anything else: grass).
 fn leaf_areas(sources: &SurfaceSources<'_>) -> Vec<(LandPolygon, SurfaceClass)> {
-    let pseudo = |leaf: u8| match leaf {
-        LEAF_BROAD => SurfaceClass::ForestDeciduous,
-        LEAF_NEEDLE => SurfaceClass::ForestConifer,
-        _ => SurfaceClass::Grass,
+    let pseudo = |leaf: Option<Leaf>| match leaf {
+        Some(Leaf::Broadleaved) => SurfaceClass::ForestDeciduous,
+        Some(Leaf::Needleleaved) => SurfaceClass::ForestConifer,
+        None => SurfaceClass::Grass,
     };
     let polygon = |class, outer: &[(f64, f64)], holes: &[Vec<(f64, f64)>]| LandPolygon {
         class,
@@ -401,7 +387,7 @@ fn leaf_areas(sources: &SurfaceSources<'_>) -> Vec<(LandPolygon, SurfaceClass)> 
                     || a.tags.get("natural").map(String::as_str) == Some("wood")
             })
             .map(|a| {
-                let class = pseudo(leaf_of_tags(&a.tags));
+                let class = pseudo(osm_leaf(&a.tags));
                 (polygon(class, &a.outer, &a.holes), class)
             })
             .collect()
@@ -442,31 +428,15 @@ fn land_cover_codes(
     Ok(Some(rows.into_iter().flatten().collect()))
 }
 
-/// The forest outline of the map (design 5.3), in this order:
-///
-/// 1. `WorldCover` tree cover (codes 10 and 95) is forest;
-/// 2. an OSM `landuse=forest` or `natural=wood` area adds forest, except on a connected `WorldCover` area of
-///    shrubland, grassland or bare ground (20, 30, 60) of 0.25 ha real or more inside it, which stays open;
-/// 3. cells that an OSM area decided to be meadow, grass, farmland, orchard, scrub, settlement, sand, rock, snow or a
-///    water bed, and cells of tarmac, are not forest;
-/// 4. connected forest under 0.1 ha real becomes a [`TreeGroup`] and is not forest;
-/// 5. holes under 0.05 ha real (not on the border of the map, not cleared by an OSM area) close.
-///
-/// Without land cover only the OSM areas count. `surfaces` gives the grid (its cells and size) and where tarmac is;
-/// the heightmap is not read.
-///
-/// # Errors
-///
-/// [`SurfaceError::Projection`] if a position cannot be converted.
-pub fn forest(
+/// The facts about every cell that the outline is made from: tree cover, OSM forest, open land, and what blocks forest.
+fn cell_flags(
     project: &Project,
-    _hm: &Heightmap,
     sources: &SurfaceSources<'_>,
     surfaces: &SurfaceGrid,
-) -> Result<Forest, SurfaceError> {
+    lots: &[LotArea],
+) -> Result<Vec<u8>, SurfaceError> {
     let (size, cell_m) = (surfaces.size, surfaces.cell_m);
     let width = usize::try_from(size).unwrap_or(0);
-    let h = project.scale.horizontal;
     let decided = osm_decided_classes(project, sources.osm, sources.osm_ground, size, cell_m)?;
     let codes = land_cover_codes(project, sources.land_cover, size, cell_m)?;
     let mut flags: Vec<u8> = decided
@@ -487,19 +457,71 @@ pub fn forest(
                 Some(c) if blocks_forest(*c) => f |= F_BLOCK,
                 _ => {}
             }
-            if surfaces.class_of(i) == Some(SurfaceClass::Tarmac) {
-                f |= F_BLOCK;
+            match surfaces.class_of(i) {
+                Some(SurfaceClass::Tarmac) => f |= F_BLOCK,
+                // the user's word: an edit to a class that is no forest
+                Some(c) if surfaces.is_edited(i) && !is_forest_class(c) => f |= F_BLOCK,
+                _ => {}
             }
             f
         })
         .collect();
-    drop(decided);
-    drop(codes);
+    // every lot that lies on the ground keeps its ground (paved or not): no forest on it
+    for lot in lots
+        .iter()
+        .filter(|l| l.placement != Placement::NotAtGround)
+    {
+        for span in surfaces.polygon_spans(&lot.outer, &lot.holes) {
+            let row = usize::try_from(span.row).unwrap_or(0) * width;
+            let (from, to) = (
+                usize::try_from(span.from).unwrap_or(0),
+                usize::try_from(span.to).unwrap_or(0),
+            );
+            for f in flags.iter_mut().take(row + to).skip(row + from) {
+                *f |= F_BLOCK;
+            }
+        }
+    }
+    Ok(flags)
+}
+
+/// The forest outline of the map (design 5.3), in this order:
+///
+/// 1. `WorldCover` tree cover (codes 10 and 95) is forest;
+/// 2. an OSM `landuse=forest` or `natural=wood` area adds forest, except on a connected `WorldCover` area of
+///    shrubland, grassland or bare ground (20, 30, 60) of 0.25 ha real or more inside it, which stays open;
+/// 3. cells that an OSM area decided to be meadow, grass, farmland, orchard, scrub, settlement, sand, rock, snow or a
+///    water bed, and cells of tarmac, are not forest;
+/// 4. connected forest under 0.1 ha real becomes a [`TreeGroup`] and is not forest;
+/// 5. holes under 0.05 ha real (not on the border of the map, not cleared by an OSM area) close, and a group inside
+///    one is forest again, not a group.
+///
+/// Cells that a lot of `lots` covers (the lots of the build that lie on the ground; paved or not) and cells that
+/// the user edited to a class that is no forest are never forest and stay open when lines close.
+///
+/// Without land cover only the OSM areas count. `surfaces` gives the grid (its cells and size) and where tarmac is;
+/// the heightmap is not read.
+///
+/// # Errors
+///
+/// [`SurfaceError::Projection`] if a position cannot be converted.
+pub fn forest(
+    project: &Project,
+    _hm: &Heightmap,
+    sources: &SurfaceSources<'_>,
+    surfaces: &SurfaceGrid,
+    lots: &[LotArea],
+) -> Result<Forest, SurfaceError> {
+    let (size, cell_m) = (surfaces.size, surfaces.cell_m);
+    let width = usize::try_from(size).unwrap_or(0);
+    let h = project.scale.horizontal;
+    let flags = cell_flags(project, sources, surfaces, lots)?;
 
     let cell_area = cell_m * cell_m;
     let real_ha = |count: usize| as_f64(count) * cell_area / (h * h) / SQM_PER_HA;
 
     // 2: large open land inside an OSM forest stays open
+    let mut flags = flags;
     let mut state: Vec<u8> = flags
         .iter()
         .map(|&f| u8::from(f & (F_OSM_FOREST | F_OPEN | F_BLOCK) == F_OSM_FOREST | F_OPEN))
@@ -526,19 +548,23 @@ pub fn forest(
     drop(flags);
     let mut forest = Forest::with_cells(width, cell_m, cells);
 
-    // 4: small clusters are tree groups
+    // 4: small clusters are tree groups; a group that a closing hole then covers is forest again
     state = forest.cells.iter().map(|&c| c & FOREST).collect();
+    let mut groups: Vec<(usize, TreeGroup)> = Vec::new();
     for comp in label(&mut state, width) {
         if real_ha(comp.count) < GROUP_BELOW_HA {
             repaint(&mut state, width, comp.seed, 0);
             let n = as_f64(comp.count);
-            forest.groups.push(TreeGroup {
-                at: (
-                    (u64_f64(comp.sum_col) / n + 0.5) * cell_m,
-                    (u64_f64(comp.sum_row) / n + 0.5) * cell_m,
-                ),
-                area_m2: n * cell_area,
-            });
+            groups.push((
+                comp.seed,
+                TreeGroup {
+                    at: (
+                        (u64_f64(comp.sum_col) / n + 0.5) * cell_m,
+                        (u64_f64(comp.sum_row) / n + 0.5) * cell_m,
+                    ),
+                    area_m2: n * cell_area,
+                },
+            ));
         }
     }
     for (cell, &s) in forest.cells.iter_mut().zip(&state) {
@@ -559,6 +585,11 @@ pub fn forest(
             *cell |= FOREST;
         }
     }
+    forest.groups = groups
+        .into_iter()
+        .filter(|(seed, _)| forest.cells.get(*seed).is_some_and(|c| c & FOREST == 0))
+        .map(|(_, group)| group)
+        .collect();
     drop(state);
 
     forest.fill_leaves(project, sources)?;
@@ -646,33 +677,39 @@ impl<'a> Run<'a> {
     }
 }
 
+/// A point of a line and the direction of the segment it lies on (not normalised; (1, 0) for a lone point).
+type Sample = ((f64, f64), (f64, f64));
+
 /// Points along `line` about `step` apart, the vertices included.
-fn samples(line: &[(f64, f64)], step: f64) -> Vec<(f64, f64)> {
+fn samples(line: &[(f64, f64)], step: f64) -> Vec<Sample> {
     let mut out = Vec::new();
     if let [only] = line {
-        out.push(*only);
+        out.push((*only, (1.0, 0.0)));
     }
+    let mut last_dir = (1.0, 0.0);
     for w in line.windows(2) {
         let [a, b] = *w else { continue };
-        let length = (b.0 - a.0).hypot(b.1 - a.1);
-        let parts = to_index((length / step).ceil(), 100_000).max(1);
+        let dir = (b.0 - a.0, b.1 - a.1);
+        last_dir = dir;
+        let parts = to_index((dir.0.hypot(dir.1) / step).ceil(), 100_000).max(1);
         for i in 0..parts {
             let t = as_f64(i) / as_f64(parts);
-            out.push((a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t));
+            out.push(((a.0 + dir.0 * t, a.1 + dir.1 * t), dir));
         }
     }
     if let Some(&last) = line.last()
         && line.len() > 1
     {
-        out.push(last);
+        out.push((last, last_dir));
     }
-    out.retain(|p| p.0.is_finite() && p.1.is_finite());
+    out.retain(|(p, d)| p.0.is_finite() && p.1.is_finite() && d.0.is_finite() && d.1.is_finite());
     out
 }
 
 /// Forest closes over a line that left (design 9.2, rule 4): cells without tree cover within the half width of the
 /// line plus 5 m real of a line the build dropped, or of the stretches of a line that lie more than 3 m (map metres)
-/// from everything built of it, become forest if forest lies within 15 m real. An area that an OSM area cleared
+/// from everything built of it, become forest if forest lies on both sides of the line within 15 m real of the cell
+/// (a line along the edge of a forest closes nothing). An area that an OSM area cleared
 /// stays open. Whether a stretch moved is measured on points of the OSM line about a cell apart; a line that moved
 /// only in part closes only there. Returns the number of cells that became forest.
 ///
@@ -683,7 +720,8 @@ pub fn close_line_gaps(forest: &mut Forest, s: &Surroundings, scale_h: f64) -> u
     }
     let side = forest.size;
     let cell_m = forest.cell_m;
-    let mut candidates: Vec<usize> = Vec::new();
+    // the cell, the line point that reached it and the direction of the line there
+    let mut candidates: Vec<(usize, Sample)> = Vec::new();
     for line in &s.lines {
         let runs: Vec<Run<'_>> = line
             .built
@@ -698,7 +736,8 @@ pub fn close_line_gaps(forest: &mut Forest, s: &Surroundings, scale_h: f64) -> u
         };
         let radius = half + GAP_EXTRA_REAL_M * scale_h;
         let reach = to_index((radius / cell_m).ceil(), 1000);
-        for p in samples(&line.original, cell_m) {
+        for sample in samples(&line.original, cell_m) {
+            let p = sample.0;
             if runs.iter().any(|r| r.is_near(p)) {
                 continue;
             }
@@ -709,30 +748,44 @@ pub fn close_line_gaps(forest: &mut Forest, s: &Surroundings, scale_h: f64) -> u
                     if (centre.0 - p.0).hypot(centre.1 - p.1) <= radius
                         && forest.flags(col, row) == 0
                     {
-                        candidates.push(row * side + col);
+                        candidates.push((row * side + col, sample));
                     }
                 }
             }
         }
     }
-    candidates.sort_unstable();
-    candidates.dedup();
+    // one decision per cell, by the first line point that reached it
+    candidates.sort_by_key(|c| c.0);
+    candidates.dedup_by_key(|c| c.0);
     let near = to_index((GAP_FOREST_REAL_M * scale_h / cell_m).ceil(), 1000);
     let near_m = GAP_FOREST_REAL_M * scale_h;
     let grow: Vec<usize> = candidates
         .into_iter()
-        .filter(|&i| {
+        .filter(|&(i, (p, dir))| {
             let (col, row) = (i % side, i / side);
             let centre = ((as_f64(col) + 0.5) * cell_m, (as_f64(row) + 0.5) * cell_m);
-            (row.saturating_sub(near)..=(row + near).min(side - 1)).any(|r| {
-                (col.saturating_sub(near)..=(col + near).min(side - 1)).any(|c| {
-                    forest.flags(c, r) & FOREST != 0 && {
-                        let other = ((as_f64(c) + 0.5) * cell_m, (as_f64(r) + 0.5) * cell_m);
-                        (other.0 - centre.0).hypot(other.1 - centre.1) <= near_m
+            // forest within reach on both sides of the line (the half-planes of its segment)
+            let (mut left, mut right) = (false, false);
+            'rows: for r in row.saturating_sub(near)..=(row + near).min(side - 1) {
+                for c in col.saturating_sub(near)..=(col + near).min(side - 1) {
+                    if forest.flags(c, r) & FOREST == 0 {
+                        continue;
                     }
-                })
-            })
+                    let other = ((as_f64(c) + 0.5) * cell_m, (as_f64(r) + 0.5) * cell_m);
+                    if (other.0 - centre.0).hypot(other.1 - centre.1) > near_m {
+                        continue;
+                    }
+                    let cross = dir.0 * (other.1 - p.1) - dir.1 * (other.0 - p.0);
+                    left |= cross > 0.0;
+                    right |= cross < 0.0;
+                    if left && right {
+                        break 'rows;
+                    }
+                }
+            }
+            left && right
         })
+        .map(|(i, _)| i)
         .collect();
     for &i in &grow {
         if let Some(cell) = forest.cells.get_mut(i) {

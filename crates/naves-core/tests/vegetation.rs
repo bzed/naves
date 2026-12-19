@@ -13,6 +13,7 @@ use std::collections::BTreeMap;
 use naves_core::climate::Climate;
 use naves_core::heightmap::{Heightmap, MapGeo};
 use naves_core::landcover::LandCover;
+use naves_core::lot::{LotArea, LotKind, Placement};
 use naves_core::osm::{LandPolygon, OsmLand, land_from};
 use naves_core::project::Project;
 use naves_core::surface::{
@@ -46,13 +47,18 @@ fn flat_map() -> Heightmap {
 
 /// `WorldCover` that says `code(x, y)` for the map position of every pixel.
 fn cover(p: &Project, code: impl Fn(f64, f64) -> u8) -> LandCover {
+    cover_px(p, 0.0001, code)
+}
+
+/// [`cover`] with pixels of `pixel_deg` degrees.
+fn cover_px(p: &Project, pixel_deg: f64, code: impl Fn(f64, f64) -> u8) -> LandCover {
     let geo = MapGeo::new(p).unwrap();
     LandCover::from_fn(
         LON - 0.05,
         LAT - 0.05,
         LON + 0.05,
         LAT + 0.05,
-        0.0001,
+        pixel_deg,
         |lat, lon| {
             let (x, y) = geo.to_map(lat, lon).unwrap();
             code(x, y)
@@ -145,7 +151,7 @@ impl World {
     }
 
     fn forest(&self) -> Forest {
-        forest(&self.p, &self.hm, &self.sources(), &self.surfaces()).unwrap()
+        forest(&self.p, &self.hm, &self.sources(), &self.surfaces(), &[]).unwrap()
     }
 }
 
@@ -274,7 +280,7 @@ fn without_land_cover_the_osm_areas_are_the_forest() {
     // no OSM at all, no land cover: no forest, no panic
     let none = SurfaceSources::default();
     let grid = w.surfaces();
-    let f = forest(&w.p, &w.hm, &none, &grid).unwrap();
+    let f = forest(&w.p, &w.hm, &none, &grid, &[]).unwrap();
     assert!(!f.is_forest((500.0, 500.0)));
 }
 
@@ -541,4 +547,160 @@ fn edge_distance_counts_to_the_nearest_clearing() {
     assert!((f.edge_distance_m((40.5, 50.5)) - 1.0).abs() < 0.001);
     // the border of the map is no edge
     assert!(f.edge_distance_m((99.5, 99.5)) > 50.0);
+}
+
+fn unpaved_lot(x: f64, y: f64, half: f64) -> LotArea {
+    LotArea {
+        id: "osm/way/9".to_string(),
+        kind: LotKind::CarPark,
+        placement: Placement::Ground,
+        outer: vec![
+            (x - half, y - half),
+            (x + half, y - half),
+            (x + half, y + half),
+            (x - half, y + half),
+            (x - half, y - half),
+        ],
+        holes: Vec::new(),
+        area_m2: 0.0,
+        surface_tag: None,
+        holes_dropped: 0,
+    }
+}
+
+#[test]
+fn a_dropped_line_along_a_forest_edge_closes_nothing() {
+    // forest west of x = 490, open land east of it; the dropped line runs 10 m inside the open land, along the edge
+    let w = World::new(Some(&|x, _| if x < 490.0 { 10 } else { 30 }), &[]);
+    let mut f = w.forest();
+    let s = Surroundings {
+        lines: vec![line("edge", &[(500.0, 0.0), (500.0, 1000.0)], Vec::new())],
+        kept: Vec::new(),
+    };
+    assert_eq!(close_line_gaps(&mut f, &s, 0.5), 0);
+    assert!(!f.is_forest((496.0, 500.0)));
+}
+
+#[test]
+fn an_unpaved_lot_inside_tree_cover_is_no_forest() {
+    let w = World::new(Some(&|_, _| 10), &[]);
+    let lot = unpaved_lot(500.0, 500.0, 30.0);
+    let mut surfaces = w.surfaces();
+    surfaces.fill_polygon(&lot.outer, &lot.holes, SurfaceClass::Grass);
+    let f = forest(&w.p, &w.hm, &w.sources(), &surfaces, &[lot]).unwrap();
+    assert!(!f.is_forest((500.0, 500.0)));
+    assert!(f.is_forest((600.0, 500.0)));
+    paint_forest_floor(
+        &mut surfaces,
+        &f,
+        &default_bands(Climate::Temperate),
+        &w.hm,
+        &w.p.scale,
+    );
+    assert_eq!(
+        surfaces.at(500.0, 500.0),
+        SurfaceClass::Grass,
+        "the lot's grass stays"
+    );
+    assert_eq!(surfaces.at(600.0, 500.0), SurfaceClass::ForestDeciduous);
+}
+
+#[test]
+fn the_cluster_size_is_real_hectares_not_map_hectares() {
+    // about 24 x 22 map m: 0.05 ha on the map but 0.2 ha real at half scale: forest, not a group
+    let w = World::new(
+        Some(&|x, y| {
+            if inside(x, y, 400.0, 420.0, 400.0, 420.0) {
+                10
+            } else {
+                30
+            }
+        }),
+        &[],
+    );
+    let f = w.forest();
+    assert!(f.is_forest((410.0, 410.0)));
+    assert_eq!(f.groups(), []);
+}
+
+#[test]
+fn a_group_inside_a_hole_that_closes_is_not_kept() {
+    // a forest block with a small hole (two pixels) that holds a one-pixel clump of trees
+    let mut w = World::new(None, &[]);
+    // pixels of 1 to 2 map metres, so that a clump can lie inside a hole
+    w.cover = Some(cover_px(&w.p, 0.00003, |x, y| {
+        let hole = inside(x, y, 300.0, 306.0, 300.0, 306.0);
+        let clump = inside(x, y, 302.0, 304.0, 302.0, 304.0);
+        if inside(x, y, 100.0, 900.0, 100.0, 900.0) && (!hole || clump) {
+            10
+        } else {
+            30
+        }
+    }));
+    let f = w.forest();
+    assert!(
+        f.is_forest((303.0, 303.0)),
+        "the hole closes over the clump"
+    );
+    assert!(f.is_forest((301.0, 305.0)), "and the rest of the hole");
+    assert_eq!(f.groups(), [], "and the clump is no group");
+}
+
+#[test]
+fn a_user_edit_to_a_non_forest_class_is_not_forest() {
+    let world = World::new(Some(&|_, _| 10), &[]);
+    let mut surfaces = world.surfaces();
+    // the user painted a 40 x 40 m meadow
+    for row in 480..520_u32 {
+        for col in 480..520_u32 {
+            let i = surfaces.cell_index(col, row).unwrap();
+            surfaces.set_class(i, SurfaceClass::Meadow);
+            surfaces.mark_edited(i);
+        }
+    }
+    let mut trees = forest(&world.p, &world.hm, &world.sources(), &surfaces, &[]).unwrap();
+    let at = (500.0, 500.0);
+    assert!(!trees.is_forest(at));
+    let gone = Surroundings {
+        lines: vec![line("gone", &[(400.0, 500.0), (600.0, 500.0)], Vec::new())],
+        kept: Vec::new(),
+    };
+    close_line_gaps(&mut trees, &gone, 0.5);
+    assert!(!trees.is_forest(at), "it does not close back");
+}
+
+#[test]
+fn bands_may_lie_at_or_below_sea_level() {
+    let base = Project::new("t", LAT, LON, 2000.0);
+    let t = format!(
+        "{}\n[[vegetation.band]]\nbelow_m = -50.0\n[[vegetation.band]]\nbelow_m = 0.0\n[[vegetation.band]]\nbelow_m = 800.0\n",
+        toml::to_string(&base).unwrap()
+    );
+    assert_eq!(project_bands(&Project::parse(&t).unwrap()).len(), 3);
+}
+
+#[test]
+fn the_leaf_follows_leaf_type_or_wood_like_the_ground_class() {
+    let w = World::new(
+        Some(&|_, _| 10),
+        &[
+            (
+                1,
+                200.0,
+                500.0,
+                80.0,
+                &[("landuse", "forest"), ("wood", "deciduous")],
+            ),
+            (
+                2,
+                500.0,
+                500.0,
+                80.0,
+                &[("landuse", "forest"), ("wood", "coniferous")],
+            ),
+        ],
+    );
+    let f = w.forest();
+    assert_eq!(f.osm_leaf((200.0, 500.0)), Some(Leaf::Broadleaved));
+    assert_eq!(f.osm_leaf((500.0, 500.0)), Some(Leaf::Needleleaved));
 }

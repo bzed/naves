@@ -19,7 +19,7 @@ use crate::projection::ProjectionError;
 
 pub mod osm_ground;
 
-pub use self::osm_ground::{GROUND_TAGS, osm_ground_class, osm_ground_polygons};
+pub use self::osm_ground::{GROUND_TAGS, osm_ground_class, osm_ground_polygons, osm_leaf};
 
 /// Slope in degrees above which ground counts as rock.
 pub(crate) const ROCK_SLOPE_DEG: f32 = 35.0;

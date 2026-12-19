@@ -679,9 +679,9 @@ impl Project {
     }
 }
 
-/// Checks `[[vegetation.band]]`: heights ascend, numbers are finite and shares are not negative.
+/// Checks `[[vegetation.band]]`: heights ascend (a band may lie at or below 0 m, for a map below sea level), numbers are finite and shares are not negative.
 fn validate_bands(bands: &[BandSetting]) -> Result<(), ProjectError> {
-    let mut last = 0.0_f64;
+    let mut last = f64::NEG_INFINITY;
     for (index, band) in bands.iter().enumerate() {
         let number = index + 1;
         if !(band.below_m.is_finite() && band.below_m > last) {
