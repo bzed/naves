@@ -390,11 +390,18 @@ road rules are within it. Compared with the step-off run, `road_grade` is better
 
 About the member crossings, from one source: the example's own `CORRIDOR crossings` and `CORRIDOR CROSSING` lines (the `BUILD CORRIDOR …` lines are the
 build's copy of the same and count 39 changes, the example's section 29: `changed 29 held 29 reverted 0 end_on 9 true 20`, `c16b3d-r3.out:10892`).
-**The +7 road–rail crossings are not explained.** The printed pairs whose crossing count the rounds changed go mostly down:
-road 46911144 against railway 1343869452 4 to 0, 1343869457 2 to 1, 257338874 1 to 0, 73987756 1 to 0, and only the road 1248745625 against
-railway 157901080 goes 1 to 0 in the first round and 1 to 2 in the second (`c16b3d-r3.out:10893` to `10921`). "held" in those lines means the round held the arms whole, not that a crossing was
-kept. The count of the `crossings` line is taken on the lines after the step (the railway is widened and fitted), which the round
-lines do not show. This row is unmet and goes to the maintainer (point 14 below).
+**The +7 road–rail crossings are most likely an artefact of the measure.** The example counts the build's final, moved roads against the
+railway lines **as OpenStreetMap draws them** (`split_rails(build_graph(read.features()))`, `road-analysis.rs` around lines 396 to 406 and in `corridor_runs`),
+not against the lines the fit placed (the widened curves move the track by up to 9.23 m). With the step off the roads do not move, so 29 is
+the crossing count of the drawn network. With the step on, a road that moved sideways off a widened curve can cross a drawn line that it never crosses as placed. The printed
+rounds do the opposite: they work on the build's own members, and there the road–rail pairs go mostly down (road 46911144 against railway 1343869452 4 to 0, 1343869457 2 to 1,
+257338874 1 to 0, 73987756 1 to 0; only road 1248745625 against railway 157901080 goes 1 to 0 in the first round and 1 to 2 in the second, `c16b3d-r3.out:10893` to `10921`);
+"held" in those lines means the round held the arms whole.
+Check made in fix round 2 (an analysis-only change in `road-analysis.rs`, which now also prints `CORRIDOR crossings_placed`, the same count against the railways as the build placed them):
+**against the placed track the step-on count is road_rail 13, road_water 78, rail_water 3** (`c16-cross-on.out`; the drawn count of the same run is 36 / 78 / 6, as in `r3`).
+The count therefore depends on which railway line is used, and 36 is not the number of crossings of the built network. The +7 against the step-off run is consistent with the explanation but is
+**not isolated**: the step-off build has no placed lines, so a placed count of it does not exist (`c16-cross-off.out` prints only 29 / 79 / 6). The cause stays inferred. The row stays unmet by its text
+and goes to the maintainer as a probable measuring defect (point 14 below).
 
 **Times.** `c00`, `c00b` and `c00c` were run before the fit cache and the threads: 2 206 s, 1 741 s and 1 938 s in all, one
 thread, so their build wall (1 240 s, 1 008 s, 1 120 s) is not comparable with the branch. On the branch, with the warm cache,
@@ -464,11 +471,11 @@ against 19 in joints); the corridor step runs before the height solve. What the 
    count goes from 261 (`c00-grid`) to 270 (step off) to 280 places (`GRIDSOLVE rule road_grade`). The sites are those of `c16-grid`'s 331
    `SITE road_grade` lines, 111 of them on roads the corridor step moved (`BUILD CORRIDOR moved road`, matched by the way's id part;
    a count by the whole stretch id gives 100) and 220 not. Against the step-off run (sites within 6 m of one another counted
-   as the same): 82 new sites, 71 gone, of the new ones 52 on moved roads. Examples on moved roads (x, y, way, the road's sideways move in m):
-   (943.1, 6083.6) 299272439 4.6; (1435.3, 6276.3) 43869298 12.1; (2649.7, 6048.2) 181008977 8.0; (3431.2, 5841.6) and (3479.8, 5835.7)
-   298359268 10.8; (3738.7, 6032.3) to (3995.0, 6250.7) 169999496 17.7; (4296.1, 6458.4) 259455267 16.1; (5580.5, 5285.0) 130510846 8.9;
-   (5627.7, 7048.4) 4078401 16.1; (5733.1, 7095.1) and (5801.0, 7021.7) 257338874 5.4; (6030.2, 6400.9) 29130255 14.1;
-   (6127.6, 7045.4) 39624162 11.4; (6452.8, 7285.1) and (6631.6, 7374.4) 39626220 4.1; (6668.5, 8010.3) 23461814 3.1.
+   as the same): 82 new sites, 71 gone, of the new ones 52 on moved roads. Examples on moved roads (x, y, the road stretch the site names, its sideways move in m): (943.1, 6083.6) 299272439:253954796-253954820 10.2;
+   (1435.3, 6276.3) 43869298 12.1; (2649.7, 6048.2) 181008977:557144465-2611724033 8.0; (3431.2, 5841.6) 298359268 side piece 10.8;
+   (3479.8, 5835.7) 298359268 18.0; (3738.7, 6032.3) 169999496 18.5; (3995.0, 6250.7) 169999496 side piece 17.7 (its main stretch 18.5);
+   (4296.1, 6458.4) 259455267 16.1; (5580.5, 5285.0) 130510846 8.9; (5627.7, 7048.4) 4078401 16.1; (5733.1, 7095.1) and (5801.0, 7021.7)
+   257338874 5.4; (6127.6, 7045.4) 39624162 11.4; (6631.6, 7374.4) 39626220 4.1; (6668.5, 8010.3) 23461814 3.1.
    The sites are small shifts of the grid solve (churn), most on roads that moved 4 to 18 m.
 2. **`rail_grade` 1 to 2 and `rail_grade_change` 0 to 2** (0 / 0 in joints; 2 / 2 in the step-off run, so not the step). New: piece
    `157901078:253890925-1701333851/0` at (5112.3, 7906.1) has a grade of 21.1 %. Worse: piece `1343869453:6728832182-12434324001/0` at
@@ -481,8 +488,8 @@ against 19 in joints); the corridor step runs before the height solve. What the 
    (6190, 7056) 0.990, (1534, 6243) 0.676. The step makes (3325, 5834) worse (1.046 to 1.667) and (1534, 6243) much better (3.301 to 0.676). Solve count
    `bridge_end_step` 4 to 9 (step off 10), `bridge_clearance` 3 to 4, the new `bridge_clearance` site (3332, 5840) 0.791 m is in the step-off run too.
 4. **`road_not_drivable` 281 to 300** (step off 293; solve rows 124 to 131, step off 133). Over its limit in joints as well, but the grid is further over
-   (+19 against +4). Of the 43 sites new against the step-off run, 22 are on moved roads, for example (1429.4, 6275.4) 43869298 12.1 m; (5598.9, 7174.2) and
-   (5699.6, 7115.4) 73987756 2.6 m; (6210.6, 7099.0) and (6228.3, 7121.9) 333104024 8.6 m; (6870.4, 7700.1) 331358138 20.0 m; (8135.5, 7748.6) 322563190 13.2 m.
+   (+19 against +4). Of the 43 sites new against the step-off run, 22 are on moved roads, for example (1429.4, 6275.4) 43869298 12.1 m; (5598.9, 7174.2) 73987756:875456908 2.6 m and
+   (5699.6, 7115.4) 73987756 (its main stretch 12.0 m); (6210.6, 7099.0) and (6228.3, 7121.9) 333104024 8.6 m; (6870.4, 7700.1) 331358138 20.0 m; (8135.5, 7748.6) 322563190 13.2 m.
 5. **`road_rail_conflict` 49** (24 in joints; `c00-grid` 47; step off 83). The step reduces it by 34 against the step-off run; in joints by 28 against `c00`.
    Of the 40 listed, 22 say "The grid height solve could not bring the two lines here together" (height ties), 10 are roads that cannot be kept beside the track's bed,
    4 are along road 46911144. They are the heights of the roads beside the rail where the grid solve does not keep its ties.
@@ -707,8 +714,9 @@ the other nine are 36 to 177 m. The components stay 101; whether a gravel track 
 than 120 s (the solve takes 26 s and 11 s of the first two). The fix is the separate part B5 (see Step 5). Not decided here.
 
 **14. Member crossings and pieces left out.** Two Step 3 rows are unmet and were not in the list of the brief: pieces of track left out on
-roads, 12 against 11 in `c00`; member crossings (`CORRIDOR crossings`), road_rail 36 against 29 with the step off, which no
-printed line explains. For both, the maintainer decides whether they matter (one piece; seven crossings).
+roads, 12 against 11 in `c00`; member crossings (`CORRIDOR crossings`), road_rail 36 against 29 with the step off: probably a defect of the measure (the moved roads are
+counted against the drawn railway lines; against the placed track the count is 13), inferred, not isolated. For both, the maintainer decides whether they matter (one piece; the crossing row
+wants a measure against the placed track in both runs).
 
 **15. Class C, the 46th exception (E46).** The widened curve of railway 157901080 passes over the dead end of road 1248745625 at
 (5266.2, 7188.6) and, after the step, truly crosses the road twice with no level crossing in the data. See verdict I.
