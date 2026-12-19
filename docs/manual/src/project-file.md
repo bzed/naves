@@ -256,7 +256,7 @@ bushes = { betula = 1 }
 | `below_m` | required | the band reaches up to this height in real metres; each band must be higher than the one before; above the last band there are no trees |
 | `broadleaved` | 0 | 0 to 1; a forest without an OpenStreetMap `leaf_type` gets the deciduous forest floor where this is 0.5 or more |
 | `density` | 1 | 0 to 1; factor on the density of the forest in the band |
-| `trees` | none | species prefixes and their shares (not negative; only the proportions count); a prefix matches the start of the species of a model in the tag file, without regard to case |
+| `trees` | required | species prefixes and their shares (not negative, at least one above 0; only the proportions count); a band without trees is refused (above the last band no trees grow); a prefix matches the start of the species of a model in the tag file, without regard to case |
 | `bushes` | none | the same, for the bushes of the band |
 
 The forest floor of a forest cell is the deciduous one where OpenStreetMap says `leaf_type=broadleaved` (or

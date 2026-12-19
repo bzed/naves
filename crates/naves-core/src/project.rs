@@ -736,7 +736,7 @@ impl Project {
     }
 }
 
-/// Checks `[[vegetation.band]]`: heights ascend (a band may lie at or below 0 m, for a map below sea level), numbers are finite and shares are not negative.
+/// Checks `[[vegetation.band]]`: every band has trees, heights ascend (a band may lie at or below 0 m, for a map below sea level), numbers are finite and shares are not negative.
 fn validate_bands(bands: &[BandSetting]) -> Result<(), ProjectError> {
     let mut last = f64::NEG_INFINITY;
     for (index, band) in bands.iter().enumerate() {
@@ -755,6 +755,12 @@ fn validate_bands(bands: &[BandSetting]) -> Result<(), ProjectError> {
         if !(0.0..=1.0).contains(&band.density) {
             return invalid(format!(
                 "vegetation.band {number}: density must be between 0 and 1"
+            ));
+        }
+        if !band.trees.values().any(|v| *v > 0.0) {
+            return invalid(format!(
+                "vegetation.band {number}: trees needs at least one species with a share above 0 (a band with no trees \
+                 would place trees of any species; above the last band no trees grow)"
             ));
         }
         for (what, shares) in [("trees", &band.trees), ("bushes", &band.bushes)] {

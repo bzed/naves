@@ -686,7 +686,8 @@ fn a_user_edit_to_a_non_forest_class_is_not_forest() {
 fn bands_may_lie_at_or_below_sea_level() {
     let base = Project::new("t", LAT, LON, 2000.0);
     let t = format!(
-        "{}\n[[vegetation.band]]\nbelow_m = -50.0\n[[vegetation.band]]\nbelow_m = 0.0\n[[vegetation.band]]\nbelow_m = 800.0\n",
+        "{}\n[[vegetation.band]]\nbelow_m = -50.0\ntrees = {{ picea = 1.0 }}\n[[vegetation.band]]\nbelow_m = 0.0\n\
+         trees = {{ picea = 1.0 }}\n[[vegetation.band]]\nbelow_m = 800.0\ntrees = {{ picea = 1.0 }}\n",
         toml::to_string(&base).unwrap()
     );
     assert_eq!(project_bands(&Project::parse(&t).unwrap()).len(), 3);
@@ -1949,4 +1950,27 @@ fn a_tree_row_with_a_species_keeps_the_sizes_of_a_row() {
     };
     assert_eq!(sizes("tree_row/fagus"), [1, 2, 3].into());
     assert_eq!(sizes("single_tree/fagus"), [3].into());
+}
+
+#[test]
+fn a_band_without_trees_is_refused() {
+    // an empty `trees` would leave the band to place trees of any species (and report each as above the tree line)
+    let base = toml::to_string(&Project::new("t", LAT, LON, 2000.0)).unwrap();
+    for bad in [
+        "below_m = 500.0",
+        "below_m = 500.0\ntrees = {}",
+        "below_m = 500.0\ntrees = { picea = 0.0 }",
+        "below_m = 500.0\nbushes = { betula = 1.0 }",
+    ] {
+        let t = format!("{base}\n[[vegetation.band]]\n{bad}\n");
+        match Project::parse(&t) {
+            Err(naves_core::project::ProjectError::Invalid(m)) => {
+                assert!(
+                    m.contains("vegetation.band 1") && m.contains("trees"),
+                    "{bad}: {m}"
+                );
+            }
+            other => panic!("{bad}: {other:?}"),
+        }
+    }
 }
