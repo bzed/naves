@@ -46,8 +46,8 @@ use naves_core::lot::{
 };
 use naves_core::netclean::{self, CleanReport, CutAccess, surviving_entries};
 use naves_core::objects::{
-    GeneratedObject, ObjectId, Overrides, PlacedObject, apply_overrides, bridge_object_height,
-    panel_object_height, road_object_id, road_objects,
+    GeneratedObject, ObjectId, Overrides, PinnedEdit, PlacedObject, apply_overrides,
+    bridge_object_height, panel_object_height, road_object_id, road_objects,
 };
 use naves_core::osm::{LandPolygon, OsmLand, OsmWays, ways_from};
 use naves_core::osmcopy::{project_copy, project_data};
@@ -2437,7 +2437,18 @@ pub fn generate_from(
         project.scale.height,
         roads.catalog.as_ref(),
     );
-    let (placed, orphans, applied) = apply_overrides(&generated, &overrides);
+    // the edits of trees go to the vegetation stage, which follows them by place (design 9.3); with the stage off
+    // nothing changes
+    let tree_edits: Vec<PinnedEdit> = if stages.vegetation {
+        let (trees, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut overrides.edits)
+            .into_iter()
+            .partition(|edit| edit.id.preset == naves_core::vegetation::TREE_PRESET);
+        overrides.edits = rest;
+        trees
+    } else {
+        Vec::new()
+    };
+    let (placed, mut orphans, applied) = apply_overrides(&generated, &overrides);
     // what the build applied of these objects: the edits of the old `edits/overrides.toml` are not objects.toml entries
     let edited = applied.iter().filter(|id| new_ids.contains(id)).count();
     let mut objects = sorted(placed);
@@ -2573,7 +2584,10 @@ pub fn generate_from(
                 surfaces: &surfaces,
                 surroundings: &around,
                 heightmap: &heightmap,
+                edits: &tree_edits,
             })?;
+            // the edits that found no tree are reported like those of the road objects
+            orphans.extend(built.orphans.iter().cloned());
             Some(built)
         }
         None => None,

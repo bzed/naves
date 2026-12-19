@@ -27,7 +27,7 @@ pub use rng::{FillRng, hash_of, rng_for};
 /// The side of a tile in map metres.
 pub const TILE_M: f64 = 256.0;
 /// The `preset` of the ids of everything the fills make.
-const OBJECT_PRESET: &str = "veg";
+const OBJECT_PRESET: &str = crate::vegetation::TREE_PRESET;
 /// A later fill's object this close to an earlier fill's is dropped (metres).
 const NEAR_FILL_M: f64 = 1.5;
 /// The most points of one line (a guard against a tiny interval).

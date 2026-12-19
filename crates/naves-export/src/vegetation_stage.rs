@@ -15,18 +15,19 @@ use std::path::Path;
 use naves_core::fill::{FillPreset, Form, hash_of};
 use naves_core::heightmap::{Heightmap, MapGeo};
 use naves_core::lot::LotArea;
-use naves_core::objects::{GeneratedObject, PlacedObject};
+use naves_core::objects::{GeneratedObject, OrphanedEdit, PinnedEdit, PlacedObject};
 use naves_core::project::Project;
 use naves_core::surface::{SurfaceGrid, SurfaceSources};
 use naves_core::surround::{Earthwork, ExclusionMask, Followers, Surroundings, earthwork_ground};
 use naves_core::validate::Violation;
 use naves_core::vegetation::VegetationReport;
 use naves_core::vegetation::bands::{Band, band_at, project_bands};
+use naves_core::vegetation::edits::{TreeOrigin, edit_trees};
 use naves_core::vegetation::fills::{
     Fills, VegetationInput, place_fills, project_presets, vegetation_fills,
 };
 use naves_core::vegetation::forest::{Forest, close_line_gaps, forest, paint_forest_floor};
-use naves_core::vegetation::tags::{project_tags, usable};
+use naves_core::vegetation::tags::{Kind, TreeTags, project_tags, usable};
 use naves_formats::osm::OsmData;
 
 use crate::build::BuildError;
@@ -127,6 +128,8 @@ pub struct VegetationBuilt {
     pub heights: Vec<f32>,
     /// The lean of each, in the order of `objects` (no lean for a tree).
     pub tilts: Vec<Tilt>,
+    /// The edits that found no tree (see [`apply_tree_edits_to`]).
+    pub orphans: Vec<OrphanedEdit>,
     /// The numbers of the report.
     pub report: VegetationReport,
     /// Models the install lacks or the tag file does not know, and the like.
@@ -155,6 +158,8 @@ pub struct VegetationParams<'a> {
     pub surroundings: &'a Surroundings,
     /// The finished terrain.
     pub heightmap: &'a Heightmap,
+    /// The user's edits of trees (the edits whose id has the preset `veg`).
+    pub edits: &'a [PinnedEdit],
 }
 
 /// The crown radius of a model in map metres: half the larger horizontal extent of its bounding box (the y axis
@@ -301,6 +306,7 @@ pub fn vegetation(p: &VegetationParams<'_>) -> Result<VegetationBuilt, BuildErro
         heights: Vec::with_capacity(placed.len()),
         tilts: Vec::with_capacity(placed.len()),
         report: VegetationReport::default(),
+        orphans: Vec::new(),
         violations,
         warnings: catalog.warnings.clone(),
     };
@@ -313,8 +319,7 @@ pub fn vegetation(p: &VegetationParams<'_>) -> Result<VegetationBuilt, BuildErro
             .and_then(|key| presets.get(key))
             .map_or_else(Tilt::default, |preset| bush_tilt(seed, &object, preset));
         let ground = p.heightmap.sample(at.0, at.1);
-        let slope = f64::from(ground.dz_dx.hypot(ground.dz_dy));
-        let height = narrow(p.heightmap.sample_game(at.0, at.1) - slope * SINK_PER_SLOPE_M);
+        let height = plant_height(p.heightmap, at);
         let band = band_at(
             &p.ground.bands,
             f64::from(ground.height) / height_scale.max(f64::EPSILON),
@@ -343,6 +348,7 @@ pub fn vegetation(p: &VegetationParams<'_>) -> Result<VegetationBuilt, BuildErro
             scale: object.scale,
         });
     }
+    apply_tree_edits_to(&mut built, p.edits, &tags, p.heightmap);
     let trees = built.objects.len();
     let map_m = p.frame.map_size_m();
     built.report.trees = trees;
@@ -365,6 +371,56 @@ pub fn vegetation(p: &VegetationParams<'_>) -> Result<VegetationBuilt, BuildErro
     built.report.line_gap_cells = p.ground.line_gap_cells;
     built.report.earthwork_cells = p.ground.earthwork_cells;
     Ok(built)
+}
+
+/// The height at which a plant stands at `at`: the finished terrain, sunk by [`SINK_PER_SLOPE_M`] times the slope.
+fn plant_height(heightmap: &Heightmap, at: (f64, f64)) -> f32 {
+    let ground = heightmap.sample(at.0, at.1);
+    let slope = f64::from(ground.dz_dx.hypot(ground.dz_dy));
+    narrow(heightmap.sample_game(at.0, at.1) - slope * SINK_PER_SLOPE_M)
+}
+
+/// Applies the user's edits to the plants of `built` (see [`naves_core::vegetation::edits`]) and keeps the heights
+/// and tilts in step. A moved plant stands at the terrain of its new place and keeps its lean; a replaced one keeps
+/// its place and lean when the new model is a bush (`tags`) and stands upright otherwise; a plant of an edit that
+/// found none is upright at the terrain. The edits that found no plant go to `built.orphans`.
+pub fn apply_tree_edits_to(
+    built: &mut VegetationBuilt,
+    edits: &[PinnedEdit],
+    tags: &BTreeMap<String, TreeTags>,
+    heightmap: &Heightmap,
+) {
+    if edits.is_empty() {
+        return;
+    }
+    let edited = edit_trees(&built.objects, edits);
+    let heights = std::mem::take(&mut built.heights);
+    let tilts = std::mem::take(&mut built.tilts);
+    let mut new_heights = Vec::with_capacity(edited.objects.len());
+    let mut new_tilts = Vec::with_capacity(edited.objects.len());
+    for (object, origin) in edited.objects.iter().zip(&edited.origins) {
+        let at = (object.x, object.y);
+        let (height, tilt) = match *origin {
+            TreeOrigin::Generated(i) => (heights.get(i).copied(), tilts.get(i).copied()),
+            TreeOrigin::Moved(i) => (None, tilts.get(i).copied()),
+            TreeOrigin::Replaced(i) => {
+                let bush = tags
+                    .get(&object.model.to_lowercase())
+                    .is_some_and(|t| t.kind == Kind::Bush);
+                (
+                    heights.get(i).copied(),
+                    bush.then(|| tilts.get(i).copied()).flatten(),
+                )
+            }
+            TreeOrigin::Orphan => (None, None),
+        };
+        new_heights.push(height.unwrap_or_else(|| plant_height(heightmap, at)));
+        new_tilts.push(tilt.unwrap_or_default());
+    }
+    built.objects = edited.objects;
+    built.heights = new_heights;
+    built.tilts = new_tilts;
+    built.orphans = edited.orphans;
 }
 
 /// The preset key of every fill id of `fills`.

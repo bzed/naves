@@ -8,6 +8,7 @@ use std::collections::BTreeMap;
 use serde::Serialize;
 
 pub mod bands;
+pub mod edits;
 pub mod fills;
 pub mod forest;
 pub mod tags;
@@ -16,6 +17,9 @@ pub mod tags;
 /// Off until the densities were set and the game check is done (design 9, plan task 14): with it off a build is
 /// byte for byte the build without the stage.
 pub const VEGETATION_ENABLED: bool = false;
+
+/// The preset of the ids of trees, bushes and hedge plants (`veg/<fill id>:<tile x>:<tile y>/<slot>`).
+pub const TREE_PRESET: &str = "veg";
 
 /// What the vegetation stage did: the numbers of `report.json`'s `vegetation` section.
 #[derive(Debug, Clone, PartialEq, Default, Serialize)]

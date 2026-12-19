@@ -991,3 +991,47 @@ fn a_tree_sinks_by_the_slope_times_0_3_m() {
     let mean = total / f64::from(u32::try_from(g.vegetation.len()).unwrap());
     assert!((mean - 0.06).abs() < 0.01, "mean sink {mean}");
 }
+
+#[test]
+fn a_moved_and_a_deleted_tree_stay_so_after_a_rebuild() {
+    let (_dir, env, proj, p, control) = planted();
+    let frame = read_source(&proj, &p).unwrap().frame;
+    let to_geo = |x: f64, y: f64| frame.to_geo(x, y).unwrap();
+    let moved = control.vegetation.get(3).unwrap().clone();
+    let deleted = control.vegetation.get(7).unwrap().clone();
+    let moved_to = (moved.x + 20.0, moved.y);
+    let mut edits = ObjectEdits::load(&proj).unwrap();
+    for (tree, action) in [
+        (
+            &moved,
+            ObjectAction::Moved {
+                at: to_geo(moved_to.0, moved_to.1),
+                yaw_deg: 90.0,
+            },
+        ),
+        (&deleted, ObjectAction::Deleted),
+    ] {
+        edits
+            .set_object_edit(NewObjectEdit {
+                object: tree.id.clone().unwrap(),
+                generated_model: tree.model.clone(),
+                generated_at: to_geo(tree.x, tree.y),
+                generated_yaw_deg: tree.yaw.to_degrees(),
+                edit: action,
+                by: By::User,
+            })
+            .unwrap();
+    }
+    edits.save(&proj).unwrap();
+
+    let edited = generate_with(&proj, &p, &env.tools(), on(), &quiet).unwrap();
+    assert_eq!(edited.vegetation.len(), control.vegetation.len() - 1);
+    assert_eq!(edited.vegetation.len(), edited.vegetation_heights.len());
+    assert_eq!(edited.vegetation.len(), edited.vegetation_tilts.len());
+    let at = |id: &Option<ObjectId>| edited.vegetation.iter().find(|t| &t.id == id);
+    let new = at(&moved.id).unwrap();
+    assert!((new.x - moved_to.0).abs() < 0.01 && (new.y - moved_to.1).abs() < 0.01);
+    assert!(at(&deleted.id).is_none());
+    // they were taken by id, not left behind as objects of their own
+    assert!(edited.vegetation.iter().all(|t| t.id.is_some()));
+}
