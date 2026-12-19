@@ -590,8 +590,12 @@ pub const RIVER_MAX_MOVE_M: f64 = 6.0;
 
 /// The most the room between two members grows for the height difference of their surfaces, in metres (spec 4.2): beyond it
 /// the ground between them is shaped to one slope where that is cheap and the heights are brought together where it is not
-/// (spec 6).
-pub const SLOPE_ROOM_MAX_M: f64 = 6.0;
+/// (spec 6). It is what is left of the reach of the placed measure ([`crate::railclear::CLEARANCE_REACH_M`], the furthest from
+/// a track the edge of a road is asked to be) over the level-ground clearance ([`crate::railclear::RAIL_ROAD_CLEARANCE_M`]),
+/// so that the corridor and the placed track ask one room of a pair on a hillside (B3b, R1: with 6 m the corridor stopped
+/// 3 m short of the room the build measured).
+pub const SLOPE_ROOM_MAX_M: f64 =
+    crate::railclear::CLEARANCE_REACH_M - crate::railclear::RAIL_ROAD_CLEARANCE_M;
 
 /// The weight of the ground a move takes with it, for a **water** member (spec 4.4): the cost of moving a sample of a member
 /// sideways by `o` is `weight × o² + EARTH(m) × width × (g × o)²`, where `g` is the slope of the ground across the line and

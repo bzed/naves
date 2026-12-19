@@ -114,14 +114,30 @@ fn a_stream_needs_four_point_six_metres_to_a_road_s_edge_and_seven_point_six_to_
 }
 
 #[test]
-fn a_height_difference_adds_the_slope_s_width_up_to_six_metres() {
+fn a_hillside_pair_is_held_to_the_room_the_placed_measure_asks_and_never_more() {
+    // one measure for the corridor and the placed track (B3b, R1): the placed measure asks the road's edge at most
+    // `CLEARANCE_REACH_M` from the track, however steep the ground between them; the corridor asked 12 m of it (the slope
+    // capped at 6 m), so it left 3 m the build then measured as a shortfall
+    let rail = Member::rail("r", line(), NONE, 5.0, 115.0);
+    let road = Member::road("a", line(), NONE, 6.0, 12.0);
+    for dz in [-30.0, -12.0, 12.0, 30.0] {
+        assert_close(
+            room(&rail, 0.0, &road, 0.0, true, dz) - road.half_m,
+            naves_core::railclear::CLEARANCE_REACH_M,
+        );
+    }
+}
+
+#[test]
+fn a_height_difference_adds_the_slope_s_width_up_to_the_reach() {
     let rail = Member::rail("r", line(), NONE, 5.0, 115.0);
     let road = Member::road("a", line(), NONE, 6.0, 12.0);
     let level = room(&rail, 0.0, &road, 0.0, true, 0.0);
     // rail (fill 0.5) 2 m above a road, dz = +2.0: +4.0
     assert_close(room(&rail, 0.0, &road, 0.0, true, 2.0), level + 4.0);
-    // 5 m above, dz = +5.0: +6.0 (cap)
-    assert_close(room(&rail, 0.0, &road, 0.0, true, 5.0), level + 6.0);
+    // 5 m above, dz = +5.0: 10 m of slope, capped at what the placed measure never asks beyond (9 m: its 15 m reach less the
+    // 6 m clearance)
+    assert_close(room(&rail, 0.0, &road, 0.0, true, 5.0), level + 9.0);
     // the rail (cut 1:1.5) 2 m below the road, dz = −2.0: +3.0, its cut slope
     assert_close(room(&rail, 0.0, &road, 0.0, true, -2.0), level + 3.0);
     // the same pair the other way round: the road has no slope of its own, so the rail's fill sets the ground

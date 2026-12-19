@@ -279,6 +279,9 @@ All notable changes to this project are documented here. The format follows
   a `road_rail_conflict` along the rest. A `corridor_exception` now covers the road as far as any of the lines beside it
   reaches. Track that stands on such a road is named in the exception's note only over the part of the run the exception
   holds; the rest of the run stays a `rail_piece_on_road` finding, with the metres held and not held.
+- **A road beside a track on a hillside is given the room the build measures**: the corridor step asked of a pair on a slope
+  at most 6 m of slope on top of the 6 m clearance, the build measured up to 15 m from the track to the road's edge, so a road
+  moved as far as the step asked was still up to 3 m short. Both ask the same room now.
 - **Two ties on one junction hold the road at their own place**: a track that rises past a junction asked the junction's one
   joint for two heights (a road 0.1 to 0.3 m off the track's height, `road_rail_conflict`, and a level crossing without its
   block). The road's height at a tie is now read between the two joints that bracket it.
