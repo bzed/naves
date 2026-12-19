@@ -862,7 +862,7 @@ whole, so that the track keeps its 6 m to the road's edge with the road's own ve
 
 - **Roads give way first.** A road beside a track is moved off its line by as much as the room needs, at most 20 m in
   any direction; a junction of moved roads moves with them, and at a junction that stays (one of its roads is held, say by
-  a bridge) the first 6.25 m of every road stay as drawn, so that the junction piece still fits (not on a road too short
+  a bridge) the first 6.25 m of every road there stay as drawn, so that the junction piece still fits (not on a road too short
   to bend after them on its way to a junction that moves). A stream or a river would
   move too, once the water stage exists.
 - **Then the railway moves as a whole.** Where a group of lines still lacks more than 20 m² of room, the railway of the
@@ -904,7 +904,7 @@ whole, so that the track keeps its 6 m to the road's edge with the road's own ve
 - **The report.** A build in which two lines run side by side adds a `corridor` section to `build/report.json`: `before`
   and `after` (where the members were short of each other and where they still are, with the id of both — `after` is
   measured again on the lines the step made, so a run it could not close is still listed there), `moved` (the id of
-  every moved member, its kind, how far it went — `furthest_m`, the displacement of a point of its line with the slide along it that a junction's move gives it, and `sideways_m`, how far it went sideways, which is what the 20 m a road may move bound — and over what length) and `reverted` (every move the step gave back
+  every moved member, its kind, how far it went — `furthest_m`, the displacement of a point of its line with the slide along it that a junction's move gives it, and `sideways_m`, how far it went sideways from the line it was drawn on over all passes of the step, which the 20 m a road may move bounds — and over what length) and `reverted` (every move the step gave back
   because it would have changed a crossing: `pass`, `first` for a group and `second` for a part of the second pass, the
   ids `a` and `b` of the two members whose crossing changed, and the place `x` and `y`). A build in which nothing runs
   side by side has no such section and is byte for byte what it was. `dropped`, the minor roads cut out beside a track,

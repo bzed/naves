@@ -15,7 +15,8 @@ All notable changes to this project are documented here. The format follows
 
 - **New finding `rail_stretch_lost` (warning, build only)**: a railway stretch that carried track in the build's first fit
   and of which nothing is laid when the track is fitted again after bridge spans were cut into the lines is reported with
-  the stretch and its length; the `rail_gap` alone did not say that the track had been there.
+  the stretch (or the part of it, such as the one after a new bridge) and its length; the `rail_gap` alone did not say that
+  the track had been there.
 - **New findings `bridge_deck_far_from_ground` and `bridge_clearance_implausible` (warnings, build only)**: an end of a
   bridge's deck higher above the original ground than the bridge can stand there (the road's earthwork allowance, for a
   panel grid what hangs below it plus 3 m and the clearance over a road or railway under it), and a clearance under a bridge more than 30 m over what it should be, are
@@ -278,19 +279,21 @@ All notable changes to this project are documented here. The format follows
 ### Fixed
 
 - **A widened railway curve over the end of a road drawn ending at the track is a `corridor_exception`**: OpenStreetMap
-  draws such a road with its end within 6 m of the track, and the corridor step holds that end as it holds a crossing; the
-  widened curve passing over it was reported as a `road_rail_conflict` (a defect of the step). It is now a
-  `corridor_exception` of a level crossing held by the road, with what to do about it.
+  draws such a road as a dead end within its half width and 5 m of the track (the rule the clearance counts as a crossing
+  at its foot); the widened curve passing over that end was reported as a `road_rail_conflict` (a defect of the step). It
+  is now a `corridor_exception`, with what to do about it. A road that goes on at a junction there stays a conflict.
 - **A road that the corridor step moves keeps its heading at a junction that stays**: where a junction stays put (one of
   its roads is held, say by a bridge), the moved road bent already in its first metres there, so the junction piece no
   longer fit and the roads were left to meet without one (`join_without_junction`). The first 6.25 m of every road at
-  such a junction now stay where they are drawn, where the road has room to bend after them (a short road to a junction
-  that moves is left free, so that junction still moves).
+  such a junction (three roads or more) now stay where they are drawn, where the road has room to bend after them (a short
+  road to a junction that moves is left free, so that junction still moves).
 - **A junction moves at most 20 m in any direction, and the report says how far a line went sideways**: the corridor
   step bounded a junction's move by 20 m on each axis, so a junction could go 28 m on a diagonal; the move's length is now
-  bounded. `corridor.moved` in `build/report.json` gains `sideways_m` (how far the line went sideways, which the 20 m bound)
-  beside `furthest_m` (the displacement with the slide along the line), and the findings that say how far a road was moved
-  aside give the sideways move.
+  bounded. A road moved by both passes of the step went up to 22 m from its drawn line, since the second pass had the
+  whole 20 m again; the second pass now has only what the first left, so the 20 m bounds the move from the drawn line.
+  `corridor.moved` in `build/report.json` gains `sideways_m` (how far the line went sideways from its drawn line, which the
+  20 m bounds) beside `furthest_m` (the displacement with the slide along the line); a road counts as moved to its limit
+  (`AtLimit`) by its sideways move, and the findings that say how far a road was moved aside give the sideways move.
 - **The track is no longer lost when it is fitted again after a cut**: the placement after bridge spans were cut into the
   railway's lines widened the curves the first fit had chosen once more, which moved the curve, the end of the track there
   and every stretch that continues from it; a 1.1 km stretch whose curve lay at the tightest arc of its set could then not

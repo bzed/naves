@@ -1500,6 +1500,16 @@ pub fn run(
                 group_water.get(k).map_or(&[][..], Vec::as_slice),
                 &guard_log,
             );
+            // what each member has left of its move after the passes before: the limit bounds the move from the drawn line
+            let limits: Vec<(usize, f64)> = group
+                .iter()
+                .filter_map(|&i| group_members.get(i).map(|member| (i, member.max_move_m)))
+                .collect();
+            for &(i, _) in &limits {
+                if let (Some(member), Some(was)) = (group_members.get_mut(i), drawn.get(i)) {
+                    member.max_move_m = left_to_move(member, was);
+                }
+            }
             let ((outcome, log), unknowns, sites) = second_pass(
                 group,
                 &mut group_members,
@@ -1509,6 +1519,11 @@ pub fn run(
                 (&ground, &closure, &plain, &sub_guard),
                 (&carried_holds, spec.crossing_rounds),
             );
+            for &(i, limit) in &limits {
+                if let Some(member) = group_members.get_mut(i) {
+                    member.max_move_m = limit;
+                }
+            }
             record.attempts = log;
             record.unknowns = unknowns;
             crossing_sites.extend(sites);
@@ -1716,7 +1731,7 @@ fn at_limit(
                 continue;
             }
             let at_limit = moved.iter().any(|entry| {
-                entry.id == member.id && entry.furthest_m >= member.max_move_m - AT_LIMIT_M
+                entry.id == member.id && entry.sideways_m >= member.max_move_m - AT_LIMIT_M
             });
             if at_limit {
                 refused.push((index, Cause::AtLimit, member.id.clone()));
@@ -1935,6 +1950,16 @@ fn group_lines(group: &[usize], members: &[Member]) -> Vec<Member> {
         .iter()
         .filter_map(|&i| members.get(i).cloned())
         .collect()
+}
+
+/// The move a member has left after the passes before: its [`Member::max_move_m`] less how far its line already went
+/// sideways from `drawn`, the line it was drawn on, so that the 20 m a road may move bound its move over all passes, not
+/// each pass's own (task 16 B3d, I3). A rail keeps its limit: the second pass solves it as a whole from its plain line.
+fn left_to_move(member: &Member, drawn: &[Pt]) -> f64 {
+    if member.kind == Kind::Rail {
+        return member.max_move_m;
+    }
+    (member.max_move_m - furthest_of(drawn, &member.line)).max(0.0)
 }
 
 /// `lines` with what a pass made of them, `moved`, in the same order.
@@ -4755,6 +4780,33 @@ mod tests {
         assert_eq!(chains_of(&lines, &chains, &broken), BTreeSet::from([2, 3]));
         let broken = BTreeSet::from(["road".to_owned()]);
         assert!(chains_of(&lines, &chains, &broken).is_empty());
+    }
+
+    #[test]
+    fn a_road_moved_by_the_first_pass_has_only_the_rest_of_its_limit_left_for_the_second() {
+        // drawn along y = 10, the first pass left it at y = 25: of its 20 m, 5 m are left (task 16 B3d, I3)
+        let mut road = Member::road(
+            "road",
+            vec![(0.0, 25.0), (200.0, 25.0)],
+            [10, 11],
+            6.0,
+            100.0,
+        );
+        road.max_move_m = 20.0;
+        let drawn = vec![(0.0, 10.0), (200.0, 10.0)];
+        assert!(
+            (left_to_move(&road, &drawn) - 5.0).abs() < 1e-6,
+            "{}",
+            left_to_move(&road, &drawn)
+        );
+        // moved further than its limit already: nothing is left, not a negative move
+        let far = Member {
+            line: vec![(0.0, 40.0), (200.0, 40.0)],
+            ..road.clone()
+        };
+        assert!(left_to_move(&far, &drawn).abs() < 1e-9);
+        // a road the first pass did not move has its whole limit
+        assert!((left_to_move(&road, &road.line) - 20.0).abs() < 1e-6);
     }
 
     /// A rail `rail` (nodes 1 and 2) of 60 m along y = 0 with the roads of the sub-group tests.

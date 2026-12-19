@@ -9877,6 +9877,7 @@ fn rail_measure(dir: &Path, project: &mut Project, tools: &Tools, switch: &str, 
         return;
     };
     println!("RAIL track_km {:.3}", report.track_km);
+    println!("RAIL track_m {:.2}", report.track_km * 1000.0);
     println!("RAIL trackbed_km {:.3}", report.trackbed_km);
     println!("RAIL pieces {}", report.pieces);
     println!("RAIL pieces_per_km {:.1}", report.pieces_per_km);

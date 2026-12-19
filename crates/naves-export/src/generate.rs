@@ -2364,6 +2364,9 @@ pub struct RailTrack {
     /// Whether the stretch was fitted with the small set (`true`) or the standard one, by stretch id: the set chosen for
     /// each stretch that got track pieces or a bridge.
     pub sets: BTreeMap<String, bool>,
+    /// The stretches that got track pieces or a bridge in the first placement, by their id before any cut into bridge spans:
+    /// what a placement after a cut is judged on for `rail_stretch_lost` (empty in the first placement itself).
+    pub first_carried: BTreeSet<String>,
     /// How many pieces (track and bridge models) were placed.
     pub piece_count: usize,
     /// How many stretches got a chain of bridge models.
@@ -4665,6 +4668,34 @@ fn water_findings_not_reported(reported: &[Violation], found: Vec<Violation>) ->
         .collect()
 }
 
+/// The vehicle roads at each node of `graph`, bridges and tunnels too: a node only one of them reaches is a road's end.
+fn road_degrees(graph: &RoadGraph) -> BTreeMap<i64, usize> {
+    let mut degree: BTreeMap<i64, usize> = BTreeMap::new();
+    for s in graph
+        .stretches
+        .iter()
+        .filter(|s| s.drivable && !s.family.is_rail())
+    {
+        *degree.entry(s.start).or_default() += 1;
+        *degree.entry(s.end).or_default() += 1;
+    }
+    degree
+}
+
+/// The road stretch `s` as the clearance sees it: its line, half its width and which of its ends are true ends (`degree`,
+/// from [`road_degrees`]).
+fn road_neighbour(
+    s: &naves_core::roadnet::Stretch,
+    degree: &BTreeMap<i64, usize>,
+) -> naves_core::railclear::Neighbour {
+    let end = |node: i64| degree.get(&node).copied().unwrap_or(0) <= 1;
+    naves_core::railclear::Neighbour {
+        line: s.points.clone(),
+        half_width: s.family.width_m() / 2.0,
+        ends: [end(s.start), end(s.end)],
+    }
+}
+
 /// The `road_rail_conflict` findings for the rail lines that the widening moved across a road beside them: where the
 /// OpenStreetMap lines do not cross there is no level crossing (no block, barriers or tie), and the road and the railway
 /// overlap.
@@ -4677,10 +4708,15 @@ fn false_crossing_violations(
     roads: &RoadGraph,
     rails: &naves_core::roadnet::Rails,
 ) -> Vec<Violation> {
+    let degree = road_degrees(roads);
     naves_core::roadnet::false_rail_crossings(roads, rails)
         .into_iter()
         .map(|f| {
-            let road = roads.stretches.iter().find(|s| s.id == f.road);
+            let road = roads
+                .stretches
+                .iter()
+                .find(|s| s.id == f.road)
+                .map(|s| road_neighbour(s, &degree));
             let rail = rails
                 .osm_lines
                 .get(&f.rail)
@@ -4692,15 +4728,15 @@ fn false_crossing_violations(
                         .map(|s| &s.points)
                 });
             match road.zip(rail) {
-                Some((road, rail)) if ends_at_track(&road.points, f.at, rail) => Violation {
+                Some((road, rail)) if ends_at_track(&road, f.at, rail) => Violation {
                     rule: Rule::CorridorException,
                     at: f.at,
                     message: format!(
-                        "railway stretch {} and road {} meet at ({:.1}, {:.1}), where OpenStreetMap draws the road \
-                         ending at the track: the railway's widened curve passes over the road's end and no level \
-                         crossing is made there, and a level crossing is held there: what holds it is {}. connect the \
-                         road to the track with a level crossing in the data, or end it short of the track in the editor",
-                        f.rail, f.road, f.at.0, f.at.1, f.road
+                        "railway stretch {} and road {} meet at ({:.1}, {:.1}), where OpenStreetMap draws the road as a \
+                         dead end at the track: the clearance counts its end as a crossing at its foot, and the railway's \
+                         widened curve passes over that end. connect the road to the track with a level crossing in the \
+                         data, or end it short of the track in the editor",
+                        f.rail, f.road, f.at.0, f.at.1
                     ),
                 },
                 _ => Violation {
@@ -4718,20 +4754,20 @@ fn false_crossing_violations(
 }
 
 /// Whether a crossing at `at` of a moved rail line with the road `road` lies on the end of a road that OpenStreetMap draws
-/// ending at the track: an end of the road lies within [`naves_core::railclear::RAIL_ROAD_CLEARANCE_M`] (the room a track
-/// keeps to a road's edge) of the rail's line of OpenStreetMap `rail`, and `at` within as much of that end along the road.
-fn ends_at_track(road: &[(f64, f64)], at: (f64, f64), rail: &[(f64, f64)]) -> bool {
-    let reach = naves_core::railclear::RAIL_ROAD_CLEARANCE_M;
-    let length = polyline_length_m(road);
-    let along = naves_core::rail::along_line(road, at);
-    [(road.first(), along), (road.last(), length - along)]
+/// ending at the track: a true end of the road (a node no other road meets) stops within its half width and 5 m of the rail's
+/// line of OpenStreetMap `rail` ([`naves_core::railclear::Neighbour::ends_at`], the clearance's own rule), and `at` lies within
+/// as much of that end along the road. A road that goes on at a junction there is no such end.
+fn ends_at_track(
+    road: &naves_core::railclear::Neighbour,
+    at: (f64, f64),
+    rail: &[(f64, f64)],
+) -> bool {
+    let reach = road.end_reach_m();
+    let length = polyline_length_m(&road.line);
+    let along = naves_core::rail::along_line(&road.line, at);
+    [(0, along), (1, length - along)]
         .into_iter()
-        .any(|(end, from_end)| {
-            end.is_some_and(|&end| {
-                from_end <= reach
-                    && naves_core::railclear::distance_to(end, rail).is_some_and(|d| d <= reach)
-            })
-        })
+        .any(|(end, from_end)| from_end <= reach && road.ends_at(end, rail))
 }
 
 /// How far a trackbed is interrupted beyond a run it cannot keep (a cut or fill over
@@ -4739,47 +4775,87 @@ fn ends_at_track(road: &[(f64, f64)], at: (f64, f64), rail: &[(f64, f64)]) -> bo
 const TRACKBED_CUT_MARGIN_M: f64 = 10.0;
 
 /// `track` (the rails placed again after a cut) with the count of curves the first placement widened: the lines it was
-/// given are widened already, so it widens none and would report none. A stretch that carried track in `before` and carries
-/// none in `track`, neither itself nor a part cut out of it (`<id>/...`), is a `rail_stretch_lost` (see [`lost_stretches`]).
+/// given are widened already, so it widens none and would report none. It is judged on the first placement, not on the one
+/// just before it, so that a loss in an earlier placement after a cut is still told when a later one runs (see
+/// [`lost_stretches`]).
 fn carry_widening(before: Option<RailTrack>, mut track: RailTrack) -> RailTrack {
     if let Some(before) = before {
         track.widened_curves += before.widened_curves;
         track.widen_unreached += before.widen_unreached;
         track.widen_max_move_m = track.widen_max_move_m.max(before.widen_max_move_m);
-        let lost = lost_stretches(&before, &track);
+        track.first_carried = if before.first_carried.is_empty() {
+            before
+                .sets
+                .keys()
+                .map(|id| base_id(id).to_owned())
+                .collect()
+        } else {
+            before.first_carried
+        };
+        let lost = lost_stretches(&track.first_carried, &track);
         track.violations.extend(lost);
         track.clearance_before = before.clearance_before;
     }
     track
 }
 
-/// The `rail_stretch_lost` findings of a placement `after` that fitted the track again on the lines of `before` (cut into
-/// bridge spans since): every stretch that carried pieces in `before` and of which `after` lays nothing, at the middle of its
-/// line. The `rail_gap` of the stretch says why the fit failed; this says that it had laid the track before (task 16 B3d).
-fn lost_stretches(before: &RailTrack, after: &RailTrack) -> Vec<Violation> {
-    let carried = |id: &str| {
-        let part = format!("{id}/");
-        after
-            .sets
-            .keys()
-            .any(|key| key == id || key.starts_with(&part))
-    };
-    before
-        .sets
-        .keys()
-        .filter(|id| !carried(id))
-        .filter_map(|id| {
-            let line = &before.rails.stretches.iter().find(|s| &s.id == id)?.points;
-            let length = polyline_length_m(line);
-            let at = naves_core::rail::point_along(line, length / 2.0);
-            Some(Violation {
+/// The line each stretch of `rails` falls back to where the line the first fit chose no longer fits from the pose it is
+/// placed from now (a placement after a cut, task 16 B3d): the widenings of its line of OpenStreetMap where the stretch is
+/// still the whole of it (its ends are that line's ends, compared bit for bit: a part keeps the very points of the line it
+/// was cut from), and the widenings of the chosen line itself otherwise — a part a bridge span cut out of a stretch, a
+/// stretch whose ends the corridor step moved (inside a chain the railway moved as a whole), a stretch the fit laid on its
+/// drawn line. Bridges, tunnels and trackbeds (`trackbed`) keep their line and have none.
+fn fallback_lines(
+    rails: &naves_core::roadnet::Rails,
+    trackbed: &dyn Fn(&naves_core::roadnet::Stretch) -> bool,
+) -> BTreeMap<String, Vec<(f64, f64)>> {
+    let bits = |p: Option<&(f64, f64)>| p.map(|p| (p.0.to_bits(), p.1.to_bits()));
+    rails
+        .stretches
+        .iter()
+        .filter(|s| !(s.bridge || s.tunnel || trackbed(s)))
+        .map(|s| {
+            let line = rails
+                .osm_lines
+                .get(&s.id)
+                .filter(|osm| {
+                    bits(osm.first()) == bits(s.points.first())
+                        && bits(osm.last()) == bits(s.points.last())
+                })
+                .unwrap_or(&s.points);
+            (s.id.clone(), line.clone())
+        })
+        .collect()
+}
+
+/// The id of the stretch a part cut into bridge spans came from: `<id>` of `<id>/bridgeN` and `<id>/afterN`.
+fn base_id(id: &str) -> &str {
+    id.split('/').next().unwrap_or(id)
+}
+
+/// The `rail_stretch_lost` findings of a placement `after` that fitted the track again after a cut into bridge spans: every
+/// stretch of `after` — a whole stretch or a part cut out of one — whose stretch carried pieces in the first placement
+/// (`first`, by the id before the cut) and of which `after` lays nothing, at the middle of its line. Each part is told on its
+/// own, so a stretch that keeps its first part and loses the one after a new bridge is told too. The `rail_gap` of the
+/// stretch says why the fit failed; this says that it had laid the track before (task 16 B3d).
+fn lost_stretches(first: &BTreeSet<String>, after: &RailTrack) -> Vec<Violation> {
+    after
+        .rails
+        .stretches
+        .iter()
+        .filter(|s| first.contains(base_id(&s.id)) && !after.sets.contains_key(&s.id))
+        .map(|s| {
+            let id = &s.id;
+            let length = polyline_length_m(&s.points);
+            let at = naves_core::rail::point_along(&s.points, length / 2.0);
+            Violation {
                 rule: Rule::RailStretchLost,
                 at,
                 message: format!(
                     "railway stretch {id} ({length:.0} m) carried track before its lines were cut into bridge spans, but \
                      the track fitted again leaves it out: its rail_gap says why the fit failed"
                 ),
-            })
+            }
         })
         .collect()
 }
@@ -5566,31 +5642,12 @@ impl RailRoads {
     /// The roads of `graph` that carry vehicles, bridges and tunnels left out (a bridge is no neighbour: the railway passes under or
     /// over it), and where they cross the railway lines of `rails` (every one, bridges and tunnels too).
     fn from_graph(graph: &RoadGraph, rails: &naves_core::roadnet::Rails, base: &Heightmap) -> Self {
-        // the vehicle roads at each node, bridges and tunnels too: a node only one of them reaches is a road's end
-        let mut degree: BTreeMap<i64, usize> = BTreeMap::new();
-        for s in graph
-            .stretches
-            .iter()
-            .filter(|s| s.drivable && !s.family.is_rail())
-        {
-            *degree.entry(s.start).or_default() += 1;
-            *degree.entry(s.end).or_default() += 1;
-        }
-        let end = |node: i64| degree.get(&node).copied().unwrap_or(0) <= 1;
+        let degree = road_degrees(graph);
         let roads: Vec<(String, naves_core::railclear::Neighbour)> = graph
             .stretches
             .iter()
             .filter(|s| s.drivable && !s.bridge && !s.tunnel && !s.family.is_rail())
-            .map(|s| {
-                (
-                    s.id.clone(),
-                    naves_core::railclear::Neighbour {
-                        line: s.points.clone(),
-                        half_width: s.family.width_m() / 2.0,
-                        ends: [end(s.start), end(s.end)],
-                    },
-                )
-            })
+            .map(|s| (s.id.clone(), road_neighbour(s, &degree)))
             .collect();
         let lines: Vec<Vec<(f64, f64)>> =
             rails.stretches.iter().map(|s| s.points.clone()).collect();
@@ -5896,21 +5953,8 @@ fn place_rails_from(
         (fit.stretches.clone(), fit.lines.clone(), fit.widening)
     } else {
         let _fit_span = tracing::debug_span!("fn.generate.rail_fit_round").entered();
-        // a chosen line falls back to the widenings of its line of OpenStreetMap: only a whole stretch (its ends are those of
-        // that line), not a part a bridge span cut out of it
-        let alternatives: BTreeMap<String, Vec<(f64, f64)>> = if chosen {
-            rails
-                .stretches
-                .iter()
-                .filter(|s| !(s.bridge || s.tunnel || tags(s).0))
-                .filter_map(|s| {
-                    let osm = rails.osm_lines.get(&s.id)?;
-                    (*osm != s.points
-                        && osm.first() == s.points.first()
-                        && osm.last() == s.points.last())
-                    .then(|| (s.id.clone(), osm.clone()))
-                })
-                .collect()
+        let alternatives = if chosen {
+            fallback_lines(rails, &|s| tags(s).0)
         } else {
             BTreeMap::new()
         };
@@ -11331,6 +11375,7 @@ mod tests {
         ];
         let mut after = RailTrack::default();
         after.sets.insert("a/after0".to_string(), false);
+        after.sets.insert("a/bridge0".to_string(), false);
         after.sets.insert("a".to_string(), false);
         after.rails.stretches = vec![
             stretch("a", vec![(0.0, 0.0), (40.0, 0.0)]),
@@ -11356,6 +11401,50 @@ mod tests {
             "{:?}",
             lost[0].at
         );
+    }
+
+    #[test]
+    fn a_lost_part_after_a_new_bridge_and_a_loss_in_an_earlier_placement_are_told() {
+        // a keeps its first part and its bridge but loses the part after the bridge; b is lost by the first placement after a
+        // cut and stays lost in the second: both are told once by the last placement (task 16 B3d, I5)
+        let stretch = |id: &str, points: Vec<(f64, f64)>| naves_core::roadnet::Stretch {
+            points,
+            family: naves_core::catalog::Family::Rail,
+            ..plain_stretch(id, false)
+        };
+        let mut first = RailTrack::default();
+        first.sets.insert("a".to_string(), false);
+        first.sets.insert("b".to_string(), false);
+        first.rails.stretches = vec![
+            stretch("a", vec![(0.0, 0.0), (100.0, 0.0)]),
+            stretch("b", vec![(100.0, 0.0), (100.0, 60.0)]),
+        ];
+        // the first placement after a cut (the water): b is left out
+        let mut water = RailTrack::default();
+        water.sets.insert("a".to_string(), false);
+        water.rails.stretches = first.rails.stretches.clone();
+        let water = carry_widening(Some(first), water);
+        // the second (the rail bridge spans): a is cut, its part after the bridge is left out, b still has none
+        let mut spans = RailTrack::default();
+        spans.sets.insert("a".to_string(), false);
+        spans.sets.insert("a/bridge0".to_string(), false);
+        spans.rails.stretches = vec![
+            stretch("a", vec![(0.0, 0.0), (40.0, 0.0)]),
+            stretch("a/bridge0", vec![(40.0, 0.0), (60.0, 0.0)]),
+            stretch("a/after0", vec![(60.0, 0.0), (100.0, 0.0)]),
+            stretch("b", vec![(100.0, 0.0), (100.0, 60.0)]),
+        ];
+        let track = carry_widening(Some(water), spans);
+        let mut lost: Vec<&str> = track
+            .violations
+            .iter()
+            .filter(|v| v.rule == Rule::RailStretchLost)
+            .map(|v| v.message.as_str())
+            .collect();
+        lost.sort_unstable();
+        assert_eq!(lost.len(), 2, "{:?}", track.violations);
+        assert!(lost[0].contains("stretch a/after0 (40 m)"), "{lost:?}");
+        assert!(lost[1].contains("stretch b (60 m)"), "{lost:?}");
     }
 
     fn straight_circle_bridge() -> (Vec<Feature>, naves_core::roadnet::Rails) {
@@ -11601,6 +11690,46 @@ mod tests {
     }
 
     #[test]
+    fn a_widened_curve_over_a_junction_beside_the_track_stays_a_conflict() {
+        // the same road ending 1 m short of the track, but another road goes on from its end: a junction, no dead end. The
+        // clearance counts no crossing there and nothing holds it, so the curve over it is a road_rail_conflict (B3d, I6)
+        let swing = [
+            (0.0, 0.0),
+            (60.0, 0.0),
+            (100.0, -4.0),
+            (140.0, 0.0),
+            (200.0, 0.0),
+        ];
+        let road = |id: i64, nodes: Vec<i64>, points: Vec<(f64, f64)>| Feature {
+            nodes,
+            points,
+            ..way(
+                id,
+                naves_core::catalog::Family::Asf3,
+                naves_core::features::Oneway::No,
+                false,
+            )
+        };
+        let rail = line_way(1, rail_kind(false), [(0.0, 0.0), (200.0, 0.0)]);
+        let features = [
+            road(2, vec![20, 21], vec![(100.0, -40.0), (100.0, -1.0)]),
+            road(3, vec![21, 30], vec![(100.0, -1.0), (180.0, -1.0)]),
+            rail,
+        ];
+        let (roads, mut rails) = split_rails(&build_graph(&features));
+        for s in &mut rails.stretches {
+            rails.osm_lines.insert(s.id.clone(), s.points.clone());
+            s.points = swing.to_vec();
+        }
+        let found = false_crossing_violations(&roads, &rails);
+        assert_ne!(found.len(), 0);
+        assert!(
+            found.iter().all(|v| v.rule == Rule::RoadRailConflict),
+            "{found:?}"
+        );
+    }
+
+    #[test]
     fn a_widened_curve_over_the_end_of_a_road_drawn_ending_at_the_track_is_a_crossing_exception() {
         // OpenStreetMap draws the road ending 1 m short of the track; the widened curve swings 4 m out and passes over its end.
         // That is the end the step holds as a contact (task 16 B3d, class C): a corridor_exception of a level crossing, not
@@ -11617,7 +11746,7 @@ mod tests {
         assert_eq!(found.len(), 1, "{found:?}");
         assert_eq!(found[0].rule, Rule::CorridorException, "{found:?}");
         assert!(
-            found[0].message.contains("a level crossing is held there"),
+            found[0].message.contains("dead end at the track"),
             "{}",
             found[0].message
         );
@@ -11664,10 +11793,11 @@ mod tests {
     #[test]
     fn a_placement_after_a_cut_fits_the_chosen_lines_as_they_are() {
         // the lines a placement after a cut gets are the ones an earlier fit chose: widening one again moves its curve and the
-        // track that continues from it, which lost a 1.1 km stretch on the map (task 16 B3d). Even a tight line stays as it is
+        // track that continues from it, which lost a 1.1 km stretch on the map (task 16 B3d). The line the first fit widened
+        // the tight bend to is placed again as it is
         let catalog = naves_core::catalog::testing::synthetic_catalog();
         let (features, rails) = tight_bend_rails();
-        let again = place_rails_again(
+        let first = place_rails(
             &features,
             &BTreeSet::new(),
             &rails,
@@ -11676,9 +11806,22 @@ mod tests {
             2000.0,
             &[],
             &RailRoads::none(),
+            None,
         );
-        assert_eq!(again.rails.stretches, rails.stretches);
+        assert_eq!(first.widened_curves, 1, "{:?}", first.violations);
+        let again = place_rails_again(
+            &features,
+            &BTreeSet::new(),
+            &first.rails,
+            &BTreeSet::new(),
+            &catalog,
+            2000.0,
+            &[],
+            &RailRoads::none(),
+        );
+        assert_eq!(again.rails.stretches, first.rails.stretches);
         assert_eq!(again.widened_curves, 0);
+        assert_eq!(again.sets.len(), 1, "{:?}", again.violations);
     }
 
     #[test]
@@ -11704,6 +11847,47 @@ mod tests {
         assert_eq!(again.sets.len(), 1, "{:?}", again.violations);
         assert_eq!(again.widened_curves, 1);
         assert_ne!(again.rails.stretches[0].points, rails.stretches[0].points);
+    }
+
+    #[test]
+    fn a_cut_part_and_a_stretch_on_its_drawn_line_fall_back_to_the_widenings_of_their_own_line() {
+        // the tight bend does not fit as it is. A part after a bridge span (its line of OpenStreetMap is the whole stretch it
+        // was cut from, whose ends are not its own) and a stretch the first fit laid on its drawn line both fall back to the
+        // widenings of the line they have: the track is laid, a curve widened (task 16 B3d, I4)
+        let catalog = naves_core::catalog::testing::synthetic_catalog();
+        let place = |rails: &naves_core::roadnet::Rails, features: &[Feature]| {
+            place_rails_again(
+                features,
+                &BTreeSet::new(),
+                rails,
+                &BTreeSet::new(),
+                &catalog,
+                2000.0,
+                &[],
+                &RailRoads::none(),
+            )
+        };
+        let (features, mut part) = tight_bend_rails();
+        let parent = part.stretches[0].id.clone();
+        let mut whole = part.stretches[0].points.clone();
+        whole.insert(0, (1000.0, 0.0));
+        part.stretches[0].id = format!("{parent}/after0");
+        part.osm_lines.clear();
+        part.osm_lines.insert(part.stretches[0].id.clone(), whole);
+        let again = place(&part, &features);
+        assert_eq!(again.sets.len(), 1, "the part: {:?}", again.violations);
+        assert_eq!(again.widened_curves, 1);
+        let (features, mut drawn) = tight_bend_rails();
+        drawn.osm_lines.clear();
+        let line = drawn.stretches[0].points.clone();
+        drawn.osm_lines.insert(drawn.stretches[0].id.clone(), line);
+        let again = place(&drawn, &features);
+        assert_eq!(
+            again.sets.len(),
+            1,
+            "on its drawn line: {:?}",
+            again.violations
+        );
     }
 
     #[test]

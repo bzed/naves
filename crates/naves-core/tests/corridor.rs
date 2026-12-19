@@ -4684,17 +4684,31 @@ fn an_arm_at_a_node_that_stays_keeps_the_heading_of_its_first_metres() {
         cause: Cause::Bridge,
         by: "bridge".to_owned(),
     });
-    let members = vec![
-        Member::rail("track", across(-200.0, 300.0, 0.0), NONE, 5.0, 115.0),
-        bridge,
-        Member::road(
-            "arm",
-            vec![(0.0, 8.0), (250.0, 8.0)],
-            [joint, NO_NODE],
-            6.0,
-            12.0,
-        ),
-    ];
+    let arm = Member::road(
+        "arm",
+        vec![(0.0, 8.0), (250.0, 8.0)],
+        [joint, NO_NODE],
+        6.0,
+        12.0,
+    );
+    // a third road makes the node a junction; with two arms it is a way split, and no junction piece needs the straight
+    let west = Member::road(
+        "west",
+        vec![(0.0, 8.0), (-150.0, 120.0)],
+        [joint, NO_NODE],
+        6.0,
+        12.0,
+    );
+    let track = Member::rail("track", across(-200.0, 300.0, 0.0), NONE, 5.0, 115.0);
+    let split = vec![track.clone(), bridge.clone(), arm.clone()];
+    let s = solve(&split, &[], None, Params::FIRST).unwrap();
+    let bent = s.lines.get(2).expect("the arm's line");
+    assert!(
+        bent.iter()
+            .any(|p| p.0 < naves_core::reroute::PLAN_JUNCTION_STRAIGHT_M && (p.1 - 8.0).abs() > 0.1),
+        "a way split keeps no straight: {bent:?}"
+    );
+    let members = vec![track, bridge, arm, west];
     let s = solve(&members, &[], None, Params::FIRST).unwrap();
     assert!(
         !s.nodes.contains_key(&joint),

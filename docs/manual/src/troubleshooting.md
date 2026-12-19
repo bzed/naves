@@ -162,8 +162,11 @@ A railway stretch that carried track when the build first fitted the railway, an
 is fitted again after bridge spans were cut into the lines (a railway over a road it has no bridge over, an abandoned line
 in water). The second fit keeps the lines the first one chose and does not widen them again; where the track before a
 stretch now ends elsewhere and the chosen line cannot be followed from there, the fit falls back to the widened curves of
-the line of OpenStreetMap. Only if that fails too is the stretch left out, with its `rail_gap` saying why and this finding
-saying that track was there before. The message names the stretch and its length; the position is the middle of its line.
+the line of OpenStreetMap (of the chosen line itself for a part a bridge span cut out of a stretch, or a stretch whose
+ends the corridor step moved). Only if that fails too is the stretch left out, with its `rail_gap` saying why and this
+finding saying that track was there before. Each part of a cut stretch is told on its own, and a part lost when the track
+was fitted again after a first cut is told even when the track is fitted once more after it. The message names the
+stretch (or part, `<id>/after0`) and its length; the position is the middle of its line.
 Only the build reports it, not the GUI or the MCP tools.
 
 **`rail_kink` (warning)**
@@ -310,10 +313,12 @@ reported as well. Move the road or the railway in the data, or give the road a b
 a tight railway curve, widened outward, cuts across a road that runs beside the railway although no other candidate line
 would avoid it (the widening takes a line that crosses each road as often as the OpenStreetMap line does, and the
 OpenStreetMap lines of the two do not cross there), so no level crossing, block, barriers or tie are made and the road and the
-railway overlap; the message says "runs beside". Where the road is one that OpenStreetMap draws ending at the track (its
-end lies within 6 m of the track's line) and the widened curve passes over that end, it is no `road_rail_conflict` but a
-`corridor_exception` of a level crossing held by the road: the corridor step holds a road end on the track as it holds a
-crossing; connect the road to the track with a level crossing in the data, or end it short of the track. A railway keeps 6 m between its centre line and the edge of a road that runs along
+railway overlap; the message says "runs beside". Where the road is one that OpenStreetMap draws as a
+dead end at the track (the same rule as for the clearance: a road no other road goes on from, ending within its half width
+and 5 m of the track's line) and the widened curve passes over that end, it is no `road_rail_conflict` but a
+`corridor_exception`: the clearance counts such an end as a crossing at its foot; connect the road to the track with a
+level crossing in the data, or end it short of the track. A road that goes on at a junction beside the track stays a
+`road_rail_conflict`. A railway keeps 6 m between its centre line and the edge of a road that runs along
 it (a ditch and a verge, not less than half the bed plus 1.5 m): the line is moved away from the road by up to 8 m before the track is laid (a
 bigger move cannot be followed by the track), and the bed's cut or fill makes the room it stands on; where that is not enough the corridor step moves the road away from the line (by up to 20 m, and only as far as the room it removes asks). If the
 track cannot follow the moved line it is laid on the line of OpenStreetMap again. The room is measured once, on the line of

@@ -69,6 +69,32 @@ pub struct Neighbour {
     pub ends: [bool; 2],
 }
 
+impl Neighbour {
+    /// Whether the end `end` (0 the first point, 1 the last) of this road is a true end that stops at the railway `line`: a
+    /// node no other road meets, within the road's half width and 5 m of the line. The clearance counts a
+    /// crossing at the foot of such an end (R61), and the build reports a curve over it as one (task 16 B3d); a road that goes
+    /// on at a junction there is a road like any other.
+    #[must_use]
+    pub fn ends_at(&self, end: usize, line: &[Pt]) -> bool {
+        let point = if end == 0 {
+            self.line.first()
+        } else {
+            self.line.last()
+        };
+        self.ends.get(end).copied().unwrap_or(false)
+            && point
+                .and_then(|&p| distance_to(p, line))
+                .is_some_and(|d| d <= self.end_reach_m())
+    }
+
+    /// How far from a railway line the end of this road may stop and still be a crossing at its foot ([`Neighbour::ends_at`]):
+    /// its half width and 5 m.
+    #[must_use]
+    pub fn end_reach_m(&self) -> f64 {
+        self.half_width + END_CROSSING_M
+    }
+}
+
 /// A place where a railway is closer to a road than it should be.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Shortfall {
@@ -148,16 +174,17 @@ impl Surroundings {
                     }
                     // a road that ends at the line (a true end, R61): a crossing at the foot of its end, at the angle of its
                     // last metres
-                    let first = road.ends[0]
+                    let first = road
+                        .ends_at(0, line)
                         .then(|| end_heading(road.line.iter().copied()))
                         .flatten();
-                    let last = road.ends[1]
+                    let last = road
+                        .ends_at(1, line)
                         .then(|| end_heading(road.line.iter().rev().copied()))
                         .flatten();
                     for (end, along) in [first, last].into_iter().flatten() {
                         let end = &end;
-                        if let Some((q, d)) = nearest(*end, line)
-                            && d <= road.half_width + END_CROSSING_M
+                        if let Some((q, _)) = nearest(*end, line)
                             && !out
                                 .iter()
                                 .any(|(at, _): &(Pt, f64)| (at.0 - q.0).hypot(at.1 - q.1) < 1e-6)
