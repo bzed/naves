@@ -31,11 +31,12 @@ mod rail_input_case {
 
     /// At most this long a line of track is fitted, in metres: 1 000.
     ///
-    /// The work of a fit grows with the square of the line's length, so a unit of a few kilobytes that holds a line of
-    /// kilometres holds the fuzzer for a minute (the slow units of 2026-12-19 were 730 m to 2 030 m long). The library
-    /// refuses a line over `MAX_FIT_LENGTH_M` (4 000 m) outright; the case stays quicker than that, because the fitting
-    /// of long lines is what the golden file of `naves-core`'s fit tests pins, and a unit of the target is worth more
-    /// when it is fast than when it reaches the length of a whole map. A longer line is counted and not fitted.
+    /// The work of a fit grows with the line's length (the beam keeps `BEAM_WIDTH` states per 5 m of progress and
+    /// drops those `FRONTIER_SPREAD_M` behind the leading one), so a unit of a few kilobytes that holds a line of
+    /// kilometres holds the fuzzer for a minute (the slow units of 2026-12-19 were 730 m to 2 030 m long). Nothing in
+    /// the library bounds a line any more, so the case is the bound: it stays far below the length of a whole map,
+    /// because a unit of the target is worth more when it is fast, and the fitting of long lines is what the golden
+    /// file of `naves-core`'s fit tests pins. A longer line is counted and not fitted.
     const MAX_FIT_LINE_M: f64 = 1_000.0;
 
     /// Where the road lies beside the track, in metres to the north.

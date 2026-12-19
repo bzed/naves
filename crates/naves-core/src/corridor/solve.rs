@@ -145,16 +145,6 @@ const JOINT_COST: f64 = 1.0;
 /// end is the node exactly.
 const AT_NODE_M: f64 = 1e-6;
 
-/// The longest line a member of a corridor solve may have, in metres: 20 000.
-///
-/// A member's line is sampled every [`super::STEP_M`] metres ([`crate::railclear::densify`], which gives one segment of
-/// it up to a million samples), and every sample of it is walked, compared against the lines around it and weighed by
-/// the share of the line it stands for, so the work and the memory of a group grow with the length of its lines; the
-/// unknowns are the free window only, which is why the margin can be wide. The longest line of the example map
-/// (Berchtesgaden, 2048) is 3 050 m, a road; 20 000 m leaves every map untouched and refuses a line of untrusted
-/// OpenStreetMap input drawn kilometres long as [`CorridorError::Solve`], before it is sampled at all.
-pub const MAX_MEMBER_LINE_M: f64 = 20_000.0;
-
 /// How the solve is posed: spec 5.3's two passes and the retry of the second.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Params {
@@ -398,23 +388,6 @@ fn posed(members: &[Member]) -> Result<(), CorridorError> {
                 middle.0,
                 middle.1,
                 format!("member {} has a coordinate that is not a number", member.id),
-            ));
-        }
-        // the line is sampled every STEP_M metres: over the budget it is refused before it is densified
-        let mut along = 0.0;
-        for pair in member.line.windows(2) {
-            if let [a, b] = pair {
-                along += (b.0 - a.0).hypot(b.1 - a.1);
-            }
-        }
-        if along > MAX_MEMBER_LINE_M {
-            return Err(CorridorError::Solve(
-                middle.0,
-                middle.1,
-                format!(
-                    "member {} is {along:.0} m long, over the {MAX_MEMBER_LINE_M:.0} m a corridor solve samples",
-                    member.id
-                ),
             ));
         }
     }

@@ -658,8 +658,8 @@ fn line_of_points() -> impl Strategy<Value = Vec<(f64, f64)>> {
 // --- the solve for one group (spec 5.3) ------------------------------------------------------------------------------
 
 use naves_core::corridor::{
-    Cause, CorridorError, Hold, MAX_MEMBER_LINE_M, Params, ROOM_SLACK_M, Solution, obstacles_near,
-    solve, water_intrusions,
+    Cause, CorridorError, Hold, Params, ROOM_SLACK_M, Solution, obstacles_near, solve,
+    water_intrusions,
 };
 
 /// A straight track along x, 400 m.
@@ -4691,21 +4691,5 @@ fn a_junction_moves_no_further_than_the_arm_with_the_least_move_left() {
     assert!(
         moved <= 1.0 + 1e-6,
         "the junction moved {moved:.2} m ({node:?}), more than road a has left"
-    );
-}
-
-#[test]
-fn a_member_longer_than_the_solve_samples_is_refused() {
-    // a line's samples are STEP_M apart and are the unknowns of the program: a line far past any map is refused
-    // before it is densified, not solved
-    let length = MAX_MEMBER_LINE_M + 1_000.0;
-    let members = [
-        Member::rail("track", across(0.0, length, 0.0), NONE, 5.0, 115.0),
-        Member::road("road", across(50.0, 350.0, 2.0), NONE, 6.0, 12.0),
-    ];
-    let error = solve(&members, &[], None, Params::FIRST).unwrap_err();
-    assert!(
-        matches!(error, CorridorError::Solve(..)),
-        "a {length:.0} m member: {error:?}"
     );
 }

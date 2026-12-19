@@ -278,15 +278,15 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
-- **A fit and a corridor solve refuse a line of OpenStreetMap drawn kilometres long, instead of working on it for
-  minutes**: all OpenStreetMap input is untrusted, and neither had a bound. The work of the fit grows with the square of
-  the line's length (the beam takes a step every piece and its states spread over the whole line), so a way that a
-  mutation stretches over kilometres held the `rail_input` fuzz target for 61 s, 69 s and more than 120 s per 3.5 KB
-  unit. A line longer than `roadfit::MAX_FIT_LENGTH_M` (4 000 m) is now refused as `FitError::TooLong` before the search,
-  and a member of a group longer than `corridor::MAX_MEMBER_LINE_M` (20 000 m) as `CorridorError::Solve` before it is
-  sampled. Neither changes the build: the longest line the Berchtesgaden example fits is 3 050 m (4 114 fits measured,
-  heaviest 1 471 522 states) and the map's output is bit for bit the same. The fuzz case fits lines of up to 1 000 m
-  (`MAX_FIT_LINE_M`), which is where the map's own fits are, and the three slow units are seeds of the target now.
+- **The work of a fit grows with the length of the line and no longer with its square**: the beam of a fit kept 24 states
+  in every 5 m bucket of progress over the whole line, so a way of OpenStreetMap drawn kilometres long — or one that a
+  mutation stretched there — cost minutes: the `rail_input` fuzz target held 61 s, 69 s and more than 120 s per 3.5 KB
+  unit. A state is kept only within `roadfit::FRONTIER_SPREAD_M` (2 000 m) of progress behind the leading state now, so
+  the work grows with the line: a 10 km line took 28.5 s and a 20 km one 126.3 s before, and the 20 km one is 1.9 s now.
+  No line is refused for its length. Nothing of the build changes: the 4 114 fits of the Berchtesgaden example and the
+  map's output are bit for bit the same with and without the window, as is the fit golden. The fuzz case fits lines of
+  up to 1 000 m (`MAX_FIT_LINE_M`), because a unit of the target is worth more when it is fast than when it reaches the
+  length of a whole map, and the three slow units are seeds of the target now.
 - **A widened railway curve over the end of a road drawn ending at the track is a `corridor_exception`**: OpenStreetMap
   draws such a road as a dead end within its half width and 5 m of the track (the rule the clearance counts as a crossing
   at its foot); the widened curve passing over that end was reported as a `road_rail_conflict` (a defect of the step). It

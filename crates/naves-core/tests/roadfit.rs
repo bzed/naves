@@ -15,8 +15,8 @@ use naves_core::catalog::testing::synthetic_catalog;
 use naves_core::catalog::{Family, PieceKind, RoadPiece};
 use naves_core::roadfit::{
     EndGoal, FIT_EPOCH, FIT_HISTORY, FitError, FitKey, FitMemo, FitPiece, FitRules, FitStore,
-    GAP_CLOSED_M, MAX_FIT_LENGTH_M, MAX_STORED_PIECES, Pose, StretchFit, check_fit, fit_key,
-    fit_line, fit_line_with, rail_pieces,
+    GAP_CLOSED_M, MAX_STORED_PIECES, Pose, StretchFit, check_fit, fit_key, fit_line, fit_line_with,
+    fit_line_worked, rail_pieces,
 };
 use proptest::prelude::*;
 
@@ -911,45 +911,57 @@ fn rail_set() -> (Vec<RoadPiece>, FitRules) {
     )
 }
 
-/// Fits `path` as a line of track, from its first point towards its last.
-fn fit_track(path: &[(f64, f64)]) -> Result<StretchFit, FitError> {
+/// Fits `path` as a line of track, from its first point towards its last, and the states its beam search expanded.
+fn worked(path: &[(f64, f64)]) -> (StretchFit, u64) {
     let (pieces, rules) = rail_set();
-    let (Some(&first), Some(&second), Some(&last)) = (path.first(), path.get(1), path.last())
-    else {
-        return Err(FitError::TooFewPoints);
-    };
+    let (first, second, last) = (
+        *path.first().unwrap(),
+        *path.get(1).unwrap(),
+        *path.last().unwrap(),
+    );
     let start = at(
         first.0,
         first.1,
         (second.0 - first.0).atan2(second.1 - first.1),
     );
-    fit_line_with(path, start, EndGoal::Point(last), &pieces, &rules)
+    fit_line_worked(path, start, EndGoal::Point(last), &pieces, &rules).unwrap()
 }
 
-#[test]
-fn a_line_longer_than_a_fit_searches_is_refused_before_the_search() {
-    // the work of the beam search grows with the square of the line's length: a line far past what the example
-    // map fits is refused for what it is, not searched for minutes
-    let length = MAX_FIT_LENGTH_M + 1_000.0;
-    let error = fit_track(&straight_line(length)).unwrap_err();
-    assert_eq!(error, FitError::TooLong, "a {length:.0} m line");
-}
-
-/// A line of up to `length` metres along y, sampled every 5 m as OpenStreetMap draws one.
+/// A line of up to `length` metres along y, sampled every 5 m as OpenStreetMap draws one, drifting 0.6 m east a metre
+/// as a road drawn on a map does.
 fn sampled_line(length: f64) -> Vec<(f64, f64)> {
     let mut out = Vec::new();
     let mut along = 0.0;
     while along <= length {
-        out.push((0.0, along));
+        out.push((0.6 * along, along));
         along += 5.0;
     }
     out
 }
 
 #[test]
-fn a_line_at_the_budget_of_the_length_is_still_fitted() {
-    // the longest line the example map fits is 3 050 m (measured 2026-12-19), sampled every few metres as
-    // OpenStreetMap draws one: the budget must not cut under it, and such a line is well inside the work budget
-    let fit = fit_track(&sampled_line(MAX_FIT_LENGTH_M)).expect("a line at the budget");
-    assert!(fit.gap_m < 1.0, "{}", fit.gap_m);
+fn a_line_of_twenty_kilometres_is_fitted() {
+    // the project takes terrain up to 8192 cells of 4 m, a map 32 km a side, and a chain of one surface down a valley
+    // is kilometres long (the example map's longest fit is 3 km). With the buckets of the whole line alive in the beam
+    // that is 100 times the work of a 2 km fit; with the window of FRONTIER_SPREAD_M it is a fit of two seconds
+    let (fit, states) = worked(&sampled_line(20_000.0));
+    assert!(
+        fit.gap_m < 1.0,
+        "a 20 km line ends {:.3} m from its goal",
+        fit.gap_m
+    );
+    assert!(states < 5_000_000, "a 20 km line expanded {states} states");
+}
+
+#[test]
+fn the_work_of_a_fit_follows_the_line_and_not_its_square() {
+    // twice the line, at most twice the work: a beam that kept the buckets of the whole line costs about four times
+    // as much for twice the line, which is what the window of FRONTIER_SPREAD_M removes (measured: 1 232 835 states
+    // for 5 km and 1 516 726 for 10 km, 1.23 times)
+    let (_, five) = worked(&sampled_line(5_000.0));
+    let (_, ten) = worked(&sampled_line(10_000.0));
+    assert!(
+        ten <= 2 * five,
+        "twice the line: {five} states for 5 km, {ten} for 10 km"
+    );
 }

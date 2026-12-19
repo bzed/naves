@@ -43,22 +43,6 @@ pub const FIT_HISTORY: [(u32, &str); 1] = [(
 /// Most pieces a fit read from a [`FitStore`] may have: anything longer is not the fit of a map's road or rail.
 pub const MAX_STORED_PIECES: usize = 100_000;
 
-/// The longest line a fit searches, in metres: 4 000.
-///
-/// The work of a fit grows with the square of the line's length: the beam takes a step every piece, so at most
-/// `L / 2` steps, and the states of a step are spread over the buckets of progress the pieces reach, so at most
-/// `BEAM_WIDTH × L / BUCKET_M` of them. Measured on the example map (Berchtesgaden, 2048, 4 114 fits) and on the
-/// fit golden, the work is far below that bound and still sharp: the map's longest line is 3 050 m and its heaviest
-/// fit 1 471 522 states (2 430 m, 2.0 s), the golden's heaviest 4 161 616 states over 3 000 m, and a line of the
-/// whole 4 000 m drawn as two points (the worst the beam does at that length) fits in 2.6 s. 4 000 m leaves the map
-/// and the golden untouched. A longer line is refused as [`FitError::TooLong`] before the search, so that a way of
-/// OpenStreetMap drawn kilometres long — or one mutated — costs a comparison per point and no search at all.
-///
-/// It is the input size and not a count of the work done, because that is what the caller has: a stretch of the map
-/// is a line of a few hundred metres (its median stretch 43 m, its median fit 76 m), so a line of kilometres is
-/// untrusted input before it is expensive work.
-pub const MAX_FIT_LENGTH_M: f64 = 4_000.0;
-
 /// A gap this small between the end of the fit and its goal counts as closed.
 pub const GAP_CLOSED_M: f64 = 0.10;
 /// A gap up to this is tolerated.
@@ -70,6 +54,23 @@ pub const KINK_TOLERATED_DEG: f64 = 1.0;
 const CLOSURE_CANDIDATES: usize = 300;
 /// How many states are kept per bucket of progress.
 const BEAM_WIDTH: usize = 24;
+
+/// How far behind the leading state of the beam a state may lie and still be kept, in metres: 2 000.
+///
+/// A bucket of progress (`BUCKET_M`, 5 m) keeps up to `BEAM_WIDTH` states, and a state's progress is how far it has
+/// come along the line. Without this window every bucket of the whole line stays alive, so the states of a step and the
+/// number of steps both grow with the line, and the work of a fit grows with the square of it: measured 2026-12-19 on a
+/// rail line sampled every 5 m, 5 km took 8 029 872 states and 7.0 s, 10 km 32 210 191 and 28.5 s, 20 km 129 032 400
+/// and 126.3 s, four times the work for twice the line. With it a step expands at most
+/// `BEAM_WIDTH × FRONTIER_SPREAD_M / BUCKET_M` = 9 600 states, and the same lines take 1 232 835 states (1.12 s),
+/// 1 516 726 (1.36 s) and 2 076 788 (1.86 s): 1.23 times the work for twice the line.
+///
+/// Derived from what the beam really needs: swept over the fit golden (`roadfit`'s tests, 200 cases of up to 3 km) from
+/// 1 000 m upwards, 1 445 m changes the result of a case and 1 450 m changes none, so 1 450 m is the widest progress
+/// behind the leading state that a case which reaches the end of its line needs. 2 000 m is 38 % above it, for lines
+/// the golden does not draw. The example map (Berchtesgaden, 2048, 4 114 fits) drops 134 states in all at 2 000 m and
+/// its output is bit for bit the same as without the window, as is the golden (2026-12-19).
+pub const FRONTIER_SPREAD_M: f64 = 2_000.0;
 /// A state is dropped when it costs this much more than the best one in its bucket of progress.
 const COST_MARGIN: f64 = 12.0;
 /// Metres of progress per bucket.
@@ -270,10 +271,6 @@ pub enum FitError {
     /// No straight or arc to build with.
     #[error("there are no road pieces to fit with")]
     NoPieces,
-    /// The line is longer than a fit searches ([`MAX_FIT_LENGTH_M`]): the work of a fit grows with the square of the
-    /// line's length, so a line far past what a map draws is refused instead of searched.
-    #[error("the line is longer than a fit searches")]
-    TooLong,
 }
 
 fn wrap(a: f64) -> f64 {
@@ -953,7 +950,9 @@ fn expand(
     }
 }
 
-fn search(line: &Line, start: Pose, goal: Option<Pose>, vars: &[Variant]) -> Vec<Found> {
+/// The cheapest candidates of a beam search over `line`, the cheapest first, and the states the search expanded: the
+/// work of the fit, which [`FRONTIER_SPREAD_M`] keeps from growing with the line's length.
+fn search(line: &Line, start: Pose, goal: Option<Pose>, vars: &[Variant]) -> (Vec<Found>, u64) {
     let _search_span = tracing::debug_span!("fn.roadfit.beam_search").entered();
     let total = line.length();
     #[expect(
@@ -973,10 +972,12 @@ fn search(line: &Line, start: Pose, goal: Option<Pose>, vars: &[Variant]) -> Vec
     let mut frontier = vec![root];
     let mut done: Vec<(State, f64)> = Vec::new();
     let mut best_partial = root;
+    let mut expanded = 0_u64;
     for _ in 0..guard {
         if frontier.is_empty() {
             break;
         }
+        expanded = expanded.saturating_add(u64::try_from(frontier.len()).unwrap_or(u64::MAX));
         let _step_span = tracing::debug_span!("fn.roadfit.beam_step").entered();
         let mut candidates: Vec<Candidate> = Vec::new();
         {
@@ -1023,19 +1024,25 @@ fn search(line: &Line, start: Pose, goal: Option<Pose>, vars: &[Variant]) -> Vec
         moves
     };
     if done.is_empty() {
-        return vec![Found {
-            moves: rebuild(&best_partial),
-            cost: best_partial.cost,
-        }];
+        return (
+            vec![Found {
+                moves: rebuild(&best_partial),
+                cost: best_partial.cost,
+            }],
+            expanded,
+        );
     }
     done.sort_by(|x, y| x.1.total_cmp(&y.1).then(x.0.node.cmp(&y.0.node)));
-    done.iter()
-        .take(CLOSURE_CANDIDATES)
-        .map(|(state, cost)| Found {
-            moves: rebuild(state),
-            cost: *cost,
-        })
-        .collect()
+    (
+        done.iter()
+            .take(CLOSURE_CANDIDATES)
+            .map(|(state, cost)| Found {
+                moves: rebuild(state),
+                cost: *cost,
+            })
+            .collect(),
+        expanded,
+    )
 }
 
 /// Drops candidates above their bucket's best cost plus [`COST_MARGIN`] before sorting, unless any cost is `NaN`.
@@ -1156,6 +1163,15 @@ fn prune(
         } else {
             frontier.push(state);
         }
+    }
+    // no state stays that the leading one has left more than FRONTIER_SPREAD_M behind: it is what keeps a step's
+    // states, and so the work of a fit, from growing with the line's length (see FRONTIER_SPREAD_M)
+    let lead = frontier
+        .iter()
+        .map(|s| s.s)
+        .fold(f64::NEG_INFINITY, f64::max);
+    if lead.is_finite() {
+        frontier.retain(|s| s.s >= lead - FRONTIER_SPREAD_M);
     }
 }
 
@@ -1691,9 +1707,7 @@ pub fn fit_line(
 /// [`StretchFit::gap_m`] and the deviations), and the caller judges it against [`FitRules::lateral_tolerance_m`].
 ///
 /// # Errors
-/// [`FitError`] only for input that cannot be fitted at all, and [`FitError::TooLong`] for a line longer than
-/// [`MAX_FIT_LENGTH_M`]: nothing of it is fitted, so that no caller reads a fit that was cut short as one that was
-/// searched.
+/// [`FitError`] only for input that cannot be fitted at all.
 pub fn fit_line_with(
     path: &[(f64, f64)],
     start: Pose,
@@ -1701,6 +1715,33 @@ pub fn fit_line_with(
     pieces: &[RoadPiece],
     rules: &FitRules,
 ) -> Result<StretchFit, FitError> {
+    fit_worked(path, start, goal, pieces, rules).map(|(fit, _)| fit)
+}
+
+/// [`fit_line_with`] with the states its beam search expanded: the work of one fit, for the tests that pin how it
+/// grows with the line (see [`FRONTIER_SPREAD_M`]).
+///
+/// # Errors
+/// As [`fit_line_with`].
+#[cfg(feature = "test-util")]
+pub fn fit_line_worked(
+    path: &[(f64, f64)],
+    start: Pose,
+    goal: EndGoal,
+    pieces: &[RoadPiece],
+    rules: &FitRules,
+) -> Result<(StretchFit, u64), FitError> {
+    fit_worked(path, start, goal, pieces, rules)
+}
+
+/// [`fit_line_with`], and the states its beam search expanded.
+fn fit_worked(
+    path: &[(f64, f64)],
+    start: Pose,
+    goal: EndGoal,
+    pieces: &[RoadPiece],
+    rules: &FitRules,
+) -> Result<(StretchFit, u64), FitError> {
     let _span = tracing::debug_span!("fn.roadfit.fit_line_with").entered();
     if path.len() < 2 {
         return Err(FitError::TooFewPoints);
@@ -1729,9 +1770,6 @@ pub fn fit_line_with(
         return Err(FitError::NoPieces);
     }
     let line = Line::new(path);
-    if line.length() > MAX_FIT_LENGTH_M {
-        return Err(FitError::TooLong);
-    }
     let lattice = if exact {
         Some(Lattice::new(&straights, line.length() * 1.2 + 100.0).ok_or(FitError::NoPieces)?)
     } else {
@@ -1742,7 +1780,7 @@ pub fn fit_line_with(
         .map(|(_, v)| v.chord)
         .fold(f64::INFINITY, f64::min);
     let min_run = if exact { shortest } else { MIN_RUN_M };
-    let found_list = search(&line, start, goal_pose, &vars);
+    let (found_list, expanded) = search(&line, start, goal_pose, &vars);
     let mut best: Option<(f64, Vec<Element>, Pose)> = None;
     {
         let _closure_loop_span = tracing::debug_span!("fn.roadfit.closure_loop").entered();
@@ -1791,13 +1829,16 @@ pub fn fit_line_with(
     let (pieces, _) = assemble(start, &elems, &vars, &straights);
     let (gap_m, heading_error_deg) = miss(end, goal_pose, goal_point);
     let (median_deviation_m, max_deviation_m) = deviations(&pieces, &line);
-    Ok(StretchFit {
-        pieces,
-        gap_m,
-        heading_error_deg,
-        median_deviation_m,
-        max_deviation_m,
-    })
+    Ok((
+        StretchFit {
+            pieces,
+            gap_m,
+            heading_error_deg,
+            median_deviation_m,
+            max_deviation_m,
+        },
+        expanded,
+    ))
 }
 
 /// The key of one fit: SHA-256 over every input of [`fit_line_with`] in a fixed byte form, after [`FIT_EPOCH`] and
