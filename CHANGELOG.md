@@ -279,6 +279,9 @@ All notable changes to this project are documented here. The format follows
   a `road_rail_conflict` along the rest. A `corridor_exception` now covers the road as far as any of the lines beside it
   reaches. Track that stands on such a road is named in the exception's note only over the part of the run the exception
   holds; the rest of the run stays a `rail_piece_on_road` finding, with the metres held and not held.
+- **Track on a road is reported for every metre no exception holds**: a rest of up to 10 m beyond the part that holds a run was
+  counted as held and appeared in no finding. A `rail_piece_on_road` that is partly held now stands in the largest part no
+  cause holds, not at the first piece.
 - **Bridges far apart are no longer built as one deck after the corridor step cut a road out of a railway's bed**: the
   cut left the road graph's list of junctions pointing at the wrong roads, and the bridge fit joined bridges that do not
   meet into one deck hundreds of metres or kilometres long. A deck has one height, so the roads around it were lifted or

@@ -2707,28 +2707,29 @@ fn on_road_runs(
     out
 }
 
-/// How many metres of the run of pieces `run` the `corridor_exception` findings carry, and no more than the part of the run
-/// a cause holds (spec 5.5, plan Task 16, fix round 1).
+/// A stretch of a railway line from `.0` to `.1` metres along it.
+type Extent = (f64, f64);
+
+/// The extents along its stretch of the run of pieces `run` that the `corridor_exception` findings carry, merged and in order
+/// (spec 5.5, plan Task 16, fix rounds 1 and 2).
 ///
 /// A finding carries the extent of the exception part it is cut with ([`cut_clearance_run`], the very cut [`clearance_findings`]
 /// makes the findings from, and the part's note [`track_on_road_note`] is written for), so the run of pieces is cut with the
-/// same parts: the metres of its extent along its stretch that lie inside such a part of a run of the same stretch and road.
-/// A platform's run is none. Without the report, or with a stretch that is not among `rails`, nothing is carried: track on a
-/// road never vanishes.
-fn carried_m(
+/// same parts: the extents of the run that lie inside such a part of a run of the same stretch and road. A platform's run is
+/// none. Without the report, or with a stretch that is not among `rails`, nothing is carried: track on a road never vanishes.
+/// Returns the run's own extent `(from, to)` and the carried ones.
+fn carried_extents(
     run: &OnRoadRun,
     corridor: Option<&crate::corridor_stage::CorridorReport>,
     clearance: &[ClearanceRun],
     rails: &naves_core::roadnet::Rails,
-) -> f64 {
-    let Some(report) = corridor else {
-        return 0.0;
-    };
-    let Some(stretch) = rails.stretches.iter().find(|s| s.id == run.stretch) else {
-        return 0.0;
-    };
+) -> Option<(Extent, Vec<Extent>)> {
+    let stretch = rails.stretches.iter().find(|s| s.id == run.stretch)?;
     let from = naves_core::rail::along_line(&stretch.points, run.at);
     let to = from + run.metres;
+    let Some(report) = corridor else {
+        return Some(((from, to), Vec::new()));
+    };
     let mut parts: Vec<(f64, f64)> = Vec::new();
     for c in clearance
         .iter()
@@ -2754,33 +2755,71 @@ fn carried_m(
         }
     }
     parts.sort_by(|x, y| x.0.total_cmp(&y.0));
-    let mut covered = 0.0;
-    let mut reached = from;
+    let mut merged: Vec<(f64, f64)> = Vec::new();
     for (start, end) in parts {
-        let start = start.max(reached);
-        if end > start {
-            covered += end - start;
-            reached = end;
+        match merged.last_mut() {
+            Some(last) if start <= last.1 => last.1 = last.1.max(end),
+            _ => merged.push((start, end)),
         }
     }
-    covered
+    Some(((from, to), merged))
 }
 
-/// The metres of a run of pieces that no exception part carries, with a rest of at most [`EXCEPTION_REST_JOIN_M`] next to a
-/// carried part counted as carried (the track's room and the step's samples do not end on the same metre).
+/// A rest of a run of pieces shorter than this is rounding (the note's own tolerance), not a part of the run no cause
+/// holds, in metres. The rests next to a part that are a defect of no cause of their own are joined to the part by
+/// [`joined_parts`] already, before the run of pieces is cut with it, so that no tolerance of the metres beyond it is made here
+/// (review M1 of B3b: a rest of up to 10 m taken for the part's left 5 m of a 15 m run in no finding).
+const OPEN_ROUNDING_M: f64 = 0.5;
+
+/// The extents of a run of pieces that no exception part carries, in order, each longer than [`OPEN_ROUNDING_M`]. Where
+/// the stretch is not found the whole run is open, at its first piece.
+fn open_extents(
+    run: &OnRoadRun,
+    corridor: Option<&crate::corridor_stage::CorridorReport>,
+    clearance: &[ClearanceRun],
+    rails: &naves_core::roadnet::Rails,
+) -> Vec<(f64, f64)> {
+    let Some(((from, to), held)) = carried_extents(run, corridor, clearance, rails) else {
+        return vec![(0.0, run.metres)];
+    };
+    let mut open: Vec<(f64, f64)> = Vec::new();
+    let mut reached = from;
+    for (start, end) in held {
+        if start > reached {
+            open.push((reached, start));
+        }
+        reached = reached.max(end);
+    }
+    if to > reached {
+        open.push((reached, to));
+    }
+    open.retain(|(start, end)| end - start > OPEN_ROUNDING_M);
+    open
+}
+
+/// The metres of a run of pieces that no exception part carries, and the place of the largest open extent (its middle on the
+/// line of the stretch; the first piece where the stretch is not found).
 fn open_m(
     run: &OnRoadRun,
     corridor: Option<&crate::corridor_stage::CorridorReport>,
     clearance: &[ClearanceRun],
     rails: &naves_core::roadnet::Rails,
-) -> f64 {
-    let carried = carried_m(run, corridor, clearance, rails);
-    let open = (run.metres - carried).max(0.0);
-    if carried > 0.0 && open <= crate::corridor_stage::EXCEPTION_REST_JOIN_M {
-        0.0
+) -> (f64, (f64, f64)) {
+    let open = open_extents(run, corridor, clearance, rails);
+    let metres = open.iter().map(|(start, end)| end - start).sum();
+    let Some(stretch) = rails.stretches.iter().find(|s| s.id == run.stretch) else {
+        return (metres, run.at);
+    };
+    let at = if open.len() == 1 && (metres - run.metres).abs() < 1e-6 {
+        run.at
     } else {
-        open
-    }
+        open.iter()
+            .max_by(|x, y| (x.1 - x.0).total_cmp(&(y.1 - y.0)))
+            .map_or(run.at, |(start, end)| {
+                naves_core::rail::point_along(&stretch.points, f64::midpoint(*start, *end))
+            })
+    };
+    (metres, at)
 }
 
 /// The `rail_piece_on_road` findings of the runs `runs`: one for each run, left out or kept, for the part of it that no
@@ -2795,10 +2834,10 @@ fn on_road_findings(
 ) -> Vec<Violation> {
     runs.iter()
         .filter_map(|run| {
-            let open = open_m(run, corridor, clearance, rails);
-            (open > 0.0).then_some((run, open))
+            let (open, at) = open_m(run, corridor, clearance, rails);
+            (open > 0.0).then_some((run, open, at))
         })
-        .map(|(run, open)| {
+        .map(|(run, open, at)| {
             let count = run.last + 1 - run.first;
             let (road, stretch, metres) = (&run.road_name, &run.stretch, run.metres);
             let message = if !run.left_out {
@@ -2835,7 +2874,7 @@ fn on_road_findings(
             };
             Violation {
                 rule: Rule::RailPieceOnRoad,
-                at: run.at,
+                at,
                 message,
             }
         })
@@ -3261,24 +3300,27 @@ fn on_road_sites(
     rails: &naves_core::roadnet::Rails,
 ) -> Vec<OnRoadSite> {
     runs.iter()
-        .map(|run| OnRoadSite {
-            stretch: run.stretch.clone(),
-            road: run.road_name.clone(),
-            at: run.at,
-            pieces: run.last + 1 - run.first,
-            metres: run.metres,
-            left_out: if run.left_out {
-                (run.last + 1 - run.first).saturating_sub(run.kept)
-            } else {
-                0
-            },
-            cause: corridor
-                .and_then(|report| {
-                    report.explains(&run.stretch, &run.road_name, run.at, run.metres)
-                })
-                .map(|exception| (exception.cause, exception.held_by.clone())),
-            carried: open_m(run, corridor, clearance, rails) <= 0.0,
-            open_m: open_m(run, corridor, clearance, rails),
+        .map(|run| {
+            let (open_m, _) = open_m(run, corridor, clearance, rails);
+            OnRoadSite {
+                stretch: run.stretch.clone(),
+                road: run.road_name.clone(),
+                at: run.at,
+                pieces: run.last + 1 - run.first,
+                metres: run.metres,
+                left_out: if run.left_out {
+                    (run.last + 1 - run.first).saturating_sub(run.kept)
+                } else {
+                    0
+                },
+                cause: corridor
+                    .and_then(|report| {
+                        report.explains(&run.stretch, &run.road_name, run.at, run.metres)
+                    })
+                    .map(|exception| (exception.cause, exception.held_by.clone())),
+                carried: open_m <= 0.0,
+                open_m,
+            }
         })
         .collect()
 }
@@ -9063,6 +9105,58 @@ mod tests {
         );
         assert!(!sites[0].carried);
         assert!((sites[0].open_m - 40.0).abs() < 1e-6, "{}", sites[0].open_m);
+    }
+
+    #[test]
+    fn a_rest_of_a_run_beyond_the_part_is_reported_whatever_its_length() {
+        // 15 m of pieces from 75 m, the cause holds 60 m to 80 m: 5 m are the exception's and the 10 m after the part are in
+        // no finding unless they are reported (review M1 of B3b: a rest of at most 10 m was taken for the part's although it
+        // lay beyond it, and 5 m of a 15 m run appeared nowhere)
+        let (rails, report) = cut_fixture(60.0, 80.0);
+        let run = pieces_from(75.0, 15.0, 3);
+        let clearance = [cut_run(0.0, (73.0, 0.0), 146.0)];
+        let open = on_road_findings(
+            std::slice::from_ref(&run),
+            Some(&report),
+            &clearance,
+            &rails,
+        );
+        assert_eq!(open.len(), 1, "{open:?}");
+        assert!(
+            open[0]
+                .message
+                .contains("10 m of the run are held by no corridor_exception (5 m are)"),
+            "{}",
+            open[0].message
+        );
+        let sites = on_road_sites(
+            std::slice::from_ref(&run),
+            Some(&report),
+            &clearance,
+            &rails,
+        );
+        assert!((sites[0].open_m - 10.0).abs() < 1e-6, "{}", sites[0].open_m);
+    }
+
+    #[test]
+    fn a_partly_carried_finding_stands_in_the_open_part_of_the_run() {
+        // 60 m of pieces from 40 m to 100 m, the cause holds 60 m to 70 m: the open parts are 40 m to 60 m and 70 m to 100 m,
+        // and the finding stands in the larger, at its middle (85 m), not at the first piece (review M2 of B3b)
+        let (rails, report) = cut_fixture(60.0, 70.0);
+        let run = pieces_from(40.0, 60.0, 6);
+        let clearance = [cut_run(0.0, (73.0, 0.0), 146.0)];
+        let open = on_road_findings(
+            std::slice::from_ref(&run),
+            Some(&report),
+            &clearance,
+            &rails,
+        );
+        assert_eq!(open.len(), 1, "{open:?}");
+        assert!(
+            (open[0].at.0 - 85.0).abs() < 1.0 && open[0].at.1.abs() < 1.0,
+            "{:?}",
+            open[0].at
+        );
     }
 
     #[test]
