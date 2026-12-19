@@ -40,6 +40,7 @@ mod stack;
 #[cfg(test)]
 mod testing;
 mod theme;
+mod trees;
 mod view_presets;
 mod viewport;
 mod worker;
@@ -178,6 +179,8 @@ pub struct NavesApp {
     shaped: Option<(Arc<naves_core::heightmap::Heightmap>, u64)>,
     /// The roads behind the road layers.
     roads: RoadsState,
+    /// The trees of the roads' build by tile, made with the build.
+    tree_index: trees::TreeIndex,
     roads_job: Option<RoadJob>,
     /// The stage the roads job that runs has reported last.
     roads_progress: progress::RoadProgress,
@@ -384,6 +387,7 @@ impl NavesApp {
             merge_problems: Vec::new(),
             heightmap: HeightmapState::NoDem,
             roads: RoadsState::NoOsm,
+            tree_index: trees::TreeIndex::default(),
             roads_job: None,
             roads_progress: progress::RoadProgress::default(),
             catalog: None,
@@ -992,7 +996,8 @@ impl NavesApp {
                     self.roads_progress.note(&line);
                     continue;
                 }
-                RoadsMsg::Ready(generated) => {
+                RoadsMsg::Ready(generated, trees) => {
+                    self.tree_index = trees;
                     self.road_problems = levels::roads::problems(&generated);
                     // the 3D view shows the terrain the roads shaped; the serial says which edits it was made from
                     self.shaped = Some((Arc::new(generated.heightmap.clone()), self.roads_serial));
@@ -1989,6 +1994,8 @@ impl NavesApp {
         )
         .into_iter()
         .filter(|l| roads || !levels::roads::needs_roads(l.layer))
+        // the trees are marks of the overlay, not a picture of the view
+        .filter(|l| l.layer != naves_core::render::MapLayer::Trees)
         .collect()
     }
 
@@ -2168,7 +2175,9 @@ impl NavesApp {
     /// The shapes of the editing overlay: on the Roads level, once the session is there, and the place a row of
     /// the chat points at, on every level.
     fn overlay_shapes(&self) -> Vec<edit::overlay::OverlayShape> {
-        let mut shapes = self.session_shapes();
+        // the marks of the trees at the bottom
+        let mut shapes = self.tree_shapes();
+        shapes.extend(self.session_shapes());
         shapes.extend(self.shape_outlines());
         shapes.extend(self.model_shapes());
         shapes.extend(self.built_shapes());
@@ -2393,9 +2402,7 @@ impl NavesApp {
     /// The properties of the generated object or bridge span that is selected, with the changes they offer; `true`
     /// when one of them is selected.
     fn built_properties_ui(&mut self, ui: &mut egui::Ui) -> bool {
-        let piece = self
-            .selected_built()
-            .and_then(|id| self.built_objects().into_iter().find(|o| o.id == id));
+        let piece = self.selected_built().and_then(|id| self.built_object(&id));
         if let Some(piece) = piece {
             let edit = self.object_edit(&piece.id);
             let picked = self.picked_model().map(str::to_owned);

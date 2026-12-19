@@ -319,6 +319,10 @@ pub enum MapLayer {
     Paths,
     /// The generated objects and bridge decks: their outlines in road ink over a light fill.
     Objects,
+    /// The generated trees, as a mark each. The editor draws them as marks from its own index of the trees when the
+    /// view is closer than 2 m per pixel; this layer has no picture of its own, so [`render_layer`] returns an image
+    /// that is transparent everywhere.
+    Trees,
     /// Whether each piece of road can be driven.
     Drivable,
 }
@@ -331,6 +335,7 @@ impl MapLayer {
         MapLayer::Roads,
         MapLayer::Paths,
         MapLayer::Objects,
+        MapLayer::Trees,
         MapLayer::Drivable,
     ];
 
@@ -343,6 +348,7 @@ impl MapLayer {
             MapLayer::Roads => "roads",
             MapLayer::Paths => "paths",
             MapLayer::Objects => "objects",
+            MapLayer::Trees => "trees",
             MapLayer::Drivable => "drivable",
         }
     }
@@ -755,5 +761,7 @@ pub fn render_layer(
         MapLayer::Paths => paths_layer(data, req, size),
         MapLayer::Objects => objects_layer(data, req, size),
         MapLayer::Drivable => drivable_layer(data, req, size),
+        // drawn as marks by the editor, see the variant
+        MapLayer::Trees => paint_grid(req, size, |_, _, _, _| [0; 4]),
     })
 }

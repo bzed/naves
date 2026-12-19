@@ -21,12 +21,20 @@ pub const DEF: LevelDef = LevelDef {
     level: Level::Objects,
     panel,
     status: "Select: click a model to read it.",
-    layers: &[LayerDef {
-        layer: MapLayer::Objects,
-        name: "Objects",
-        tooltip: objects_tooltip,
-        key: objects_key,
-    }],
+    layers: &[
+        LayerDef {
+            layer: MapLayer::Objects,
+            name: "Objects",
+            tooltip: objects_tooltip,
+            key: objects_key,
+        },
+        LayerDef {
+            layer: MapLayer::Trees,
+            name: "Trees",
+            tooltip: trees_tooltip,
+            key: trees_key,
+        },
+    ],
     pick: Some(pick),
     tools: TOOLS,
     items,
@@ -107,6 +115,32 @@ fn objects_tooltip() -> String {
         .to_string()
 }
 
+fn trees_tooltip() -> String {
+    format!(
+        "The trees, bushes and hedge plants the vegetation stage placed, one mark each, while the view shows less than \
+         {} m in a pixel. Click one to select it; G moves it and X takes it away. Nothing grows until the vegetation \
+         stage is switched on.",
+        crate::gui::trees::MARK_BELOW_M_PER_PX
+    )
+}
+
+fn trees_key(ui: &mut egui::Ui) {
+    ui.horizontal(|ui| {
+        let (rect, _) = ui.allocate_exact_size(egui::vec2(18.0, 12.0), egui::Sense::hover());
+        // three marks, as the map draws them, over the white of the map's ground
+        let painter = ui.painter();
+        painter.rect_filled(rect, 0.0, Color32::WHITE);
+        for (dx, dy) in [(4.0, 4.0), (12.0, 5.0), (8.0, 9.0)] {
+            painter.rect_filled(
+                egui::Rect::from_center_size(rect.min + egui::vec2(dx, dy), egui::Vec2::splat(4.0)),
+                0.0,
+                crate::gui::viewport::map::TREE_INK.gamma_multiply(0.8),
+            );
+        }
+        ui.label("Tree, in a close view");
+    });
+}
+
 /// The ink and the fill of the layer, as the map draws them (`naves_core::render`).
 const INK: Color32 = Color32::from_rgb(0x1d, 0x29, 0x24);
 
@@ -127,7 +161,9 @@ fn objects_key(ui: &mut egui::Ui) {
     });
 }
 
-/// A placed model comes first, then the objects the last build made.
+/// A placed model comes first, then the objects the last build made, then a tree of it.
 fn pick(app: &NavesApp, at: WorldPoint) -> Option<Selection> {
-    place::pick(app, at).or_else(|| built::pick(app, at))
+    place::pick(app, at)
+        .or_else(|| built::pick(app, at))
+        .or_else(|| built::pick_tree(app, at))
 }

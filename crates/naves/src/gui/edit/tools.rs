@@ -606,7 +606,7 @@ impl NavesApp {
             }
             Target::Built(id) => {
                 // taken away by an edit of the object, so that Reset in its properties brings it back
-                let piece = self.built_objects().into_iter().find(|o| o.id == id);
+                let piece = self.built_object(&id);
                 if let Some(piece) = piece {
                     self.change_built(&piece, &BuiltChange::Delete).ok(); // an error is a problem already
                 }

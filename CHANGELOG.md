@@ -23,6 +23,9 @@ All notable changes to this project are documented here. The format follows
   `[[vegetation.band]]` (which trees grow at which real height; replaces the default bands of the climate) and
   `[[fill]]` (replaces one of the thirteen presets), and the build checks the result with `tree_on_road`,
   `tree_in_water`, `tree_on_rail`, `tree_in_building`, `tree_above_tree_line` and `vegetation_followers_dropped`.
+- The map has a **Trees** layer (Objects level) that draws the generated trees as marks when the view is closer than
+  2 m per pixel, and a tree can be selected, moved and taken away there; it shows something once the vegetation stage
+  is switched on.
 - Short loops that leave a road and come back to it are not placed (`road_bypass_dropped`; `road_bypass_kept` names
   a loop that stays and why).
 

@@ -508,6 +508,34 @@ fn unit(v: egui::Vec2) -> Option<egui::Vec2> {
     (v.length() > f32::EPSILON && v.is_finite()).then(|| v.normalized())
 }
 
+/// The dark green of a tree on the map, at four fifths. It is darker than the hillshade and than the grey of the
+/// roads' casing, so that a mark reads by its lightness and not by its hue.
+pub(in crate::gui) const TREE_INK: Color32 = Color32::from_rgb(0x1f, 0x4d, 0x33);
+
+/// Paints the marks of the trees: one small square each, all in one mesh so that a forest costs one shape.
+fn paint_trees(
+    painter: &egui::Painter,
+    screen: &dyn OverlayScreen,
+    points: &[WorldPoint],
+    radius_px: f32,
+    opacity: f32,
+) {
+    let colour = TREE_INK.gamma_multiply(0.8 * opacity.clamp(0.0, 1.0));
+    let mut mesh = egui::Mesh::default();
+    for at in points {
+        let Some(centre) = screen.point(*at) else {
+            continue;
+        };
+        mesh.add_colored_rect(
+            egui::Rect::from_center_size(centre, egui::Vec2::splat(2.0 * radius_px)),
+            colour,
+        );
+    }
+    if !mesh.is_empty() {
+        painter.add(egui::Shape::mesh(mesh));
+    }
+}
+
 /// Paints the editing overlay: lines first, then ticks and handles. Source ways are thin and quiet, edited ones
 /// carry the accent, the selected one is heavier, the line being drawn is dashed ink.
 pub(super) fn paint_overlay(
@@ -583,6 +611,11 @@ pub(super) fn paint_overlay(
             }
             OverlayShape::Footprint { .. } => paint_footprint(&painter, shape, accent, screen),
             OverlayShape::Outline { .. } => paint_built_outline(&painter, shape, accent, screen),
+            OverlayShape::Trees {
+                points,
+                radius_px,
+                opacity,
+            } => paint_trees(&painter, screen, points, *radius_px, *opacity),
             OverlayShape::Handle(at) => {
                 if let Some(centre) = screen.point(*at) {
                     let square = egui::Rect::from_center_size(centre, egui::vec2(7.0, 7.0));
@@ -726,6 +759,17 @@ mod overlay_tests {
                 "{shape:?}"
             );
         }
+    }
+
+    #[test]
+    fn the_marks_of_trees_are_one_shape() {
+        let trees = OverlayShape::Trees {
+            points: square(),
+            radius_px: 2.0,
+            opacity: 1.0,
+        };
+        assert_eq!(painted(std::slice::from_ref(&trees), &Plain), 1);
+        assert_eq!(painted(std::slice::from_ref(&trees), &Blind), 0);
     }
 
     #[test]

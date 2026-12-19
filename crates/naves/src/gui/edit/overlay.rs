@@ -101,6 +101,15 @@ pub enum OverlayShape {
         /// Gone: a dashed quiet outline, where a deleted generated object was.
         removed: bool,
     },
+    /// The generated trees in view, a mark each. One shape for all of them: there can be a hundred thousand.
+    Trees {
+        /// Where the trees stand.
+        points: Vec<WorldPoint>,
+        /// The radius of a mark in pixels.
+        radius_px: f32,
+        /// How strongly it is drawn: 1 for the active level, less for the others.
+        opacity: f32,
+    },
     /// A node handle.
     Handle(WorldPoint),
     /// A tick across the end of an edited way.

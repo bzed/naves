@@ -349,10 +349,12 @@ fn drawing_order_is_stable() {
             MapLayer::Roads,
             MapLayer::Paths,
             MapLayer::Objects,
+            MapLayer::Trees,
             MapLayer::Drivable,
         ]
     );
     assert_eq!(MapLayer::Objects.id(), "objects");
+    assert_eq!(MapLayer::Trees.id(), "trees");
     assert_eq!(MapLayer::TooSteepToWalk.id(), "too_steep_to_walk");
 }
 
