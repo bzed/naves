@@ -428,6 +428,26 @@ pub fn belt_may_hold_at(bands: &[Band], effective_m: f64) -> bool {
     })
 }
 
+/// Whether a band that is a belt of bushes may hold a plant somewhere between two effective heights: the range of
+/// `lowest_m` to `highest_m` meets the range of [`belt_may_hold_at`] of a belt band. A range with a NaN end holds
+/// nothing.
+#[must_use]
+pub fn belt_may_hold_between(bands: &[Band], lowest_m: f64, highest_m: f64) -> bool {
+    bands.iter().enumerate().any(|(i, b)| {
+        is_belt(b)
+            && highest_m >= picked_from(bands, i)
+            && lowest_m < b.below_m + TRANSITION_M / 2.0
+    })
+}
+
+/// How far the effective height of a plant can lie from the real height of its place, up and down: the profile's
+/// wander and the largest aspect term (see [`effective_height_m`]).
+#[must_use]
+pub fn effective_margin_m(profile: TreeLineProfile) -> f64 {
+    let data = profile.data();
+    data.wander_m + data.aspect_m.abs()
+}
+
 /// The smooth value noise in 0..1 of a lattice with the given wavelength (map metres): the hash of the corners
 /// is blended with the smoothstep, so that the result is a pure function of the seed, the salt and the place.
 fn value_noise(seed: u64, salt: u32, at: (f64, f64), wavelength_m: f64) -> f64 {

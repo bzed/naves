@@ -106,6 +106,7 @@ fn square(id: &str, x0: f64, y0: f64, x1: f64, y1: f64, factor: f64, mode: FillM
         preset: "forest".into(),
         density_factor: factor,
         mode,
+        tiles: None,
     }
 }
 
@@ -409,6 +410,7 @@ fn a_self_intersecting_area_fills_by_even_odd_and_does_not_panic() {
         preset: "forest".into(),
         density_factor: 1.0,
         mode: FillMode::Add,
+        tiles: None,
     };
     let objects = s.areas(map, &[bow]);
     assert_ne!(objects.len(), 0);
@@ -431,6 +433,7 @@ fn a_self_intersecting_area_fills_by_even_odd_and_does_not_panic() {
         preset: "forest".into(),
         density_factor: f64::NAN,
         mode: FillMode::Add,
+        tiles: None,
     };
     let _ = s.areas(map, &[weird]);
 }
@@ -472,6 +475,42 @@ fn fill_streams_per_tile() {
     );
     // The tiles one at a time are the tiles of one call.
     assert_eq!(all, s.areas(map, &area));
+}
+
+#[test]
+fn an_area_with_a_set_of_tiles_is_drawn_in_those_tiles_only() {
+    let map = 1024.0;
+    let s = Setup::new(map, preset(4.0, 250.0));
+    let whole = square("forest", 0.0, 0.0, map, map, 1.0, FillMode::Add);
+    let mut some = whole.clone();
+    some.tiles = Some(std::collections::BTreeSet::from([(1, 1), (2, 1), (3, 3)]));
+    let all = s.areas(map, std::slice::from_ref(&whole));
+    let limited = s.areas(map, std::slice::from_ref(&some));
+    let want: Vec<_> = all
+        .iter()
+        .filter(|o| {
+            [(1, 1), (2, 1), (3, 3)].contains(&((o.x / TILE_M) as i32, (o.y / TILE_M) as i32))
+        })
+        .cloned()
+        .collect();
+    assert!(
+        want.len() > 500,
+        "{} objects in the three tiles",
+        want.len()
+    );
+    // the same objects (ids, places, models, scales) as the whole area has there, and none elsewhere
+    assert_eq!(limited, want);
+    // asking for tiles outside the set gives nothing
+    let outside = s.run(
+        map,
+        &|_, _| false,
+        &|_, _| 1.0,
+        std::slice::from_ref(&some),
+        &[],
+        &[],
+        Some(&[(0, 0), (3, 2)]),
+    );
+    assert_eq!(outside, []);
 }
 
 #[test]

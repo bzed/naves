@@ -2259,6 +2259,102 @@ fn the_belt_grows_on_grass_meadow_scrub_and_forest_ground() {
     }
 }
 
+/// The areas of the belt (the patches and the thickets) of the fills of `v`.
+fn belt_areas(fills: &naves_core::vegetation::fills::Fills) -> Vec<&naves_core::fill::FillArea> {
+    fills
+        .areas
+        .iter()
+        .filter(|a| a.id.starts_with("dwarf_pine"))
+        .collect()
+}
+
+#[test]
+fn the_belt_is_drawn_only_in_tiles_that_can_reach_it() {
+    // 1900 m at y = 0 to 2800 m at y = 1000 (tiles of 256 m, rows 0 to 3); the belt holds plants from 1950 to 2350 m
+    // effective height, and the effective height is the real one within 140 m (60 wander, 80 aspect)
+    let v = forest_on(northward(1900.0, 0.9));
+    let fills = vegetation_fills(&v.input());
+    let belt = belt_areas(&fills);
+    assert_eq!(belt.len(), 2, "the patches and the thickets");
+    for area in &belt {
+        let tiles = area.tiles.as_ref().expect("a set of tiles");
+        assert!(
+            tiles
+                .iter()
+                .all(|t| (0..4).contains(&t.0) && (0..4).contains(&t.1))
+        );
+        // the south row cannot reach 1950 m (its highest ground is 1900 + 0.9 * 260 = 2134 m: it can); the tiles
+        // that lie wholly above 2490 m real (2350 + 140) cannot hold a plant: row 3 starts at 768 m = 2591 m
+        for x in 0..4 {
+            assert!(tiles.contains(&(x, 0)), "row 0 at column {x}");
+            assert!(tiles.contains(&(x, 2)), "row 2 at column {x}");
+            assert!(
+                !tiles.contains(&(x, 3)),
+                "row 3 at column {x} lies above the belt"
+            );
+        }
+    }
+    // low ground: no tile reaches the belt, so the map has no belt areas at all
+    let low = forest_on(northward(1000.0, 0.3));
+    assert_eq!(
+        belt_areas(&vegetation_fills(&low.input())),
+        Vec::<&naves_core::fill::FillArea>::new()
+    );
+}
+
+/// The belt's plants on `hm` are the same with the belt drawn in the tiles that can reach it as in every tile; the
+/// number of the belt's plants and of the tiles it is drawn in.
+fn belt_plants_and_tiles(hm: Heightmap) -> (usize, usize) {
+    let v = forest_on(hm);
+    let input = v.input();
+    let limited = vegetation_fills(&input);
+    let tiles = belt_areas(&limited)
+        .first()
+        .and_then(|a| a.tiles.clone())
+        .expect("a set of tiles");
+    // the same fills with the belt drawn in every tile
+    let mut whole = limited.clone();
+    for area in &mut whole.areas {
+        if area.id.starts_with("dwarf_pine") {
+            area.tiles = None;
+        }
+    }
+    let key = |o: &GeneratedObject| {
+        (
+            o.id.clone(),
+            o.model.clone(),
+            o.x.to_bits(),
+            o.y.to_bits(),
+            o.scale.to_bits(),
+            o.yaw.to_bits(),
+        )
+    };
+    let a: Vec<_> = place_fills(&input, &limited, None)
+        .iter()
+        .map(key)
+        .collect();
+    let b: Vec<_> = place_fills(&input, &whole, None).iter().map(key).collect();
+    assert_eq!(a, b);
+    let plants = a
+        .iter()
+        .filter(|k| k.0.feature.starts_with("dwarf_pine"))
+        .count();
+    (plants, tiles.len())
+}
+
+#[test]
+fn limiting_the_belt_to_its_tiles_changes_no_plant() {
+    // 1500 m at y = 0 to 2400 m at y = 1000: the southern rows cannot reach the belt
+    let (plants, tiles) = belt_plants_and_tiles(northward(1500.0, 0.9));
+    assert!(plants > 300, "{plants} plants");
+    assert!(tiles < 16, "{tiles} of 16 tiles");
+    // flat ground 70 m under the belt: only where the noise lifts the effective height over 1950 m a plant grows, and
+    // every tile keeps the belt that has one
+    let (plants, tiles) = belt_plants_and_tiles(northward(1930.0, 0.0));
+    assert!(plants > 10, "{plants} plants");
+    assert_eq!(tiles, 16);
+}
+
 #[test]
 fn the_tree_line_is_reproducible_and_tile_local() {
     let hm = northward(1500.0, 0.6);

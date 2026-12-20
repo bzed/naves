@@ -9,12 +9,14 @@ mod shapes;
 
 pub use choose::ModelCache;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use naves_formats::osm::OsmData;
 
 use crate::climate::Climate;
-use crate::fill::{FillArea, FillContext, FillLine, FillMode, FillPoint, FillPreset, Form, fill};
+use crate::fill::{
+    FillArea, FillContext, FillLine, FillMode, FillPoint, FillPreset, Form, TILE_M, fill,
+};
 use crate::heightmap::{Heightmap, MapGeo};
 use crate::objects::GeneratedObject;
 use crate::osmkind::{self, ElementRef, Kind};
@@ -25,9 +27,9 @@ use crate::surround::{
     follow_line, follow_point,
 };
 use crate::vegetation::bands::{
-    Band, StandRule, Wander, band_index_for, clump_noise, clumped_factor, effective_height_m,
-    faces_away_from_sun, has_trees, in_dense_stand, in_dwarf_patch, is_belt, position_roll,
-    tree_line_at, tree_line_m,
+    Band, StandRule, Wander, band_index_for, belt_may_hold_between, clump_noise, clumped_factor,
+    effective_height_m, effective_margin_m, faces_away_from_sun, has_trees, in_dense_stand,
+    in_dwarf_patch, is_belt, position_roll, tree_line_at, tree_line_m,
 };
 use crate::vegetation::forest::Forest;
 use crate::vegetation::tags::{Kind as PlantKind, Leaf, TreeTags};
@@ -244,6 +246,7 @@ fn area(id: String, rings: Vec<Vec<(f64, f64)>>, preset: &str, factor: f64) -> F
         preset: preset.to_owned(),
         density_factor: factor,
         mode: FillMode::Add,
+        tiles: None,
     }
 }
 
@@ -340,13 +343,13 @@ impl Builder<'_, '_> {
                 .areas
                 .push(area(id.to_owned(), vec![shapes::square(size)], id, 1.0));
         }
-        if self.input.bands.iter().any(is_belt) {
-            self.out.areas.push(area(
-                "dwarf_pine".to_owned(),
-                vec![shapes::square(size)],
-                "dwarf_pine",
-                1.0,
-            ));
+        let belt_tiles = belt_tiles(self.input);
+        if !belt_tiles.is_empty() {
+            let belt_area = |id: &str| FillArea {
+                tiles: Some(belt_tiles.clone()),
+                ..area(id.to_owned(), vec![shapes::square(size)], id, 1.0)
+            };
+            self.out.areas.push(belt_area("dwarf_pine"));
             if Wander::of(self.input.project).profile.data().belt_thickets {
                 // the closed thickets of the belt (design 9.6): the plants touch, at the spacing of a hedge
                 let key = THICKET_PRESET;
@@ -365,9 +368,7 @@ impl Builder<'_, '_> {
                     thicket.density_per_ha = base.density_per_ha / (close * close);
                     self.out.extra_presets.insert(key.to_owned(), thicket);
                 }
-                self.out
-                    .areas
-                    .push(area(key.to_owned(), vec![shapes::square(size)], key, 1.0));
+                self.out.areas.push(belt_area(key));
             }
         }
         if has_class(self.input.surfaces, SurfaceClass::Scrub) {
@@ -626,6 +627,67 @@ impl Builder<'_, '_> {
         });
         Some(place)
     }
+}
+
+/// The tiles in which the dwarf-pine belt can have a plant: those where the real heights, moved by the most that the
+/// noise and the aspect add, meet the range that a belt band can hold (design 9.5). The belt and its thickets are
+/// areas as large as the map, and a tile that cannot reach a belt would still draw their candidates (the thicket's at
+/// a hedge's spacing, tens of thousands a tile).
+fn belt_tiles(input: &VegetationInput<'_>) -> BTreeSet<(i32, i32)> {
+    let hm = input.heightmap;
+    let scale = if input.project.scale.height > 0.0 {
+        input.project.scale.height
+    } else {
+        1.0
+    };
+    let margin = effective_margin_m(Wander::of(input.project).profile);
+    let cell = f64::from(hm.cell_m);
+    let side = input.frame.map_size_m();
+    let mut tiles = BTreeSet::new();
+    if !input.bands.iter().any(is_belt) || !(cell > 0.0 && side > 0.0 && side.is_finite()) {
+        return tiles;
+    }
+    // (the vertices around the tile: the height inside it is between them)
+    let vertices = |from_m: f64| -> (u32, u32) {
+        let at = |m: f64| u32::try_from(cell_floor(m / cell)).unwrap_or(0);
+        (at(from_m), at(from_m + TILE_M).saturating_add(1))
+    };
+    let n = u32::try_from(cell_floor(side / TILE_M - 1.0e-9) + 1).unwrap_or(0);
+    for tx in 0..n {
+        for ty in 0..n {
+            let (c0, c1) = vertices(f64::from(tx) * TILE_M);
+            let (r0, r1) = vertices(f64::from(ty) * TILE_M);
+            let (mut low, mut high) = (f32::INFINITY, f32::NEG_INFINITY);
+            for row in r0..=r1.min(hm.size.saturating_sub(1)) {
+                for col in c0..=c1.min(hm.size.saturating_sub(1)) {
+                    let h = hm.at(col, row);
+                    low = low.min(h);
+                    high = high.max(h);
+                }
+            }
+            if low <= high
+                && belt_may_hold_between(
+                    input.bands,
+                    f64::from(low) / scale - margin,
+                    f64::from(high) / scale + margin,
+                )
+                && let (Ok(x), Ok(y)) = (i32::try_from(tx), i32::try_from(ty))
+            {
+                tiles.insert((x, y));
+            }
+        }
+    }
+    tiles
+}
+
+/// `v` rounded down, as an integer in `0..` (negative and not a number count as 0).
+fn cell_floor(v: f64) -> i64 {
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "clamped to a range far beyond any map"
+    )]
+    let i = v.floor().clamp(0.0, 1.0e9) as i64;
+    i
 }
 
 fn has_class(grid: &SurfaceGrid, class: SurfaceClass) -> bool {

@@ -93,6 +93,10 @@ pub struct FillArea {
     pub density_factor: f64,
     /// Adds or clears.
     pub mode: FillMode,
+    /// The tiles the area is drawn in: `None` for every tile its rings touch. A set limits the work (and the memory
+    /// of the candidates) to the tiles where the share can be above 0, for an area as large as the map; it changes
+    /// nothing in those tiles, and nothing is placed in the others.
+    pub tiles: Option<BTreeSet<(i32, i32)>>,
 }
 
 /// A row of objects along a line.
@@ -257,6 +261,16 @@ fn bounds_meet(a: Bounds, b: Bounds) -> bool {
 fn touches_tile(b: Bounds, tile: Tile) -> bool {
     let (x0, y0) = tile_origin(tile);
     b.0 <= x0 + TILE_M && b.2 >= x0 && b.1 <= y0 + TILE_M && b.3 >= y0
+}
+
+/// Whether the area is drawn in the tile: its box touches it and its set of tiles, if it has one, holds it.
+fn reaches(prep: &Prepared<'_>, tile: Tile) -> bool {
+    touches_tile(prep.bounds, tile)
+        && prep
+            .area
+            .tiles
+            .as_ref()
+            .is_none_or(|set| set.contains(&tile))
 }
 
 /// For every area the others of the same preset whose bounding box meets its own, found through the tiles the boxes
@@ -474,7 +488,10 @@ pub fn fill(
         {
             let mut all = Vec::new();
             for prep in &adds {
-                all.extend(tiles_of(prep.bounds, size, 0.0));
+                match &prep.area.tiles {
+                    Some(set) => all.extend(set.iter().copied()),
+                    None => all.extend(tiles_of(prep.bounds, size, 0.0)),
+                }
             }
             for (line, b) in lines.iter().zip(&line_bounds) {
                 all.extend(tiles_of(*b, size, line.side_jitter_m.abs()));
@@ -513,7 +530,7 @@ fn stream_of<'c>(
     caches: &'c Streams<'_>,
     tile: Tile,
 ) -> Option<(&'c Candidates, &'c TileCandidates)> {
-    if !touches_tile(prep.bounds, tile) {
+    if !reaches(prep, tile) {
         return None;
     }
     let cache = caches.get(prep.stream)?;
@@ -745,7 +762,7 @@ fn candidate_caches<'a>(
     for prep in adds {
         spacing.entry(prep.stream).or_insert(prep.preset.spacing_m);
         let tiles = need.entry(prep.stream).or_default();
-        for t in asked.iter().filter(|t| touches_tile(prep.bounds, **t)) {
+        for t in asked.iter().filter(|t| reaches(prep, **t)) {
             for dx in -1..=1 {
                 for dy in -1..=1 {
                     tiles.insert((t.0 + dx, t.1 + dy));
@@ -813,6 +830,7 @@ mod tests {
             preset: preset.into(),
             density_factor: 1.0,
             mode: FillMode::Add,
+            tiles: None,
         }
     }
 
