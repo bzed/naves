@@ -795,3 +795,28 @@ that scale), manual, changelog; Test `crates/naves-core/tests/vegetation.rs`.
 - [ ] **Step 6 (game):** Watzmann at 1.0 with the client of Task 20: belt sites 4 and 5 and one belt stand, at sink 0, a
   third, half and two thirds of the measured height, each at scale 1.0 and 0.7; eye and 30 m top views; a sheet per depth.
   The maintainer picks; the picked values become the defaults in a follow-up commit.
+
+### Task 22: The belt pines as picked: 1f, scale 1.0, sunk 0.6 to 1.0 m (spec 9.8, "The pick")
+
+**Files:** Modify `crates/naves-core/src/project.rs`, `crates/naves-core/src/vegetation/fills.rs` (and `fills/choose.rs`
+or wherever the belt's small pines are chosen), `crates/naves-export/src/vegetation_stage.rs` if a signature changes,
+`docs/manual/src/project-file.md`, `docs/manual/src/vegetation.md`, `CHANGELOG.md`, the results note's open questions;
+Test `crates/naves-core/tests/{project,vegetation}.rs`, `crates/naves-export/tests/vegetation.rs`.
+
+- `belt_pine_sink_m` becomes two numbers, `0 <= smallest <= largest <= 20`, default `[0.6, 1.0]`. The key was never
+  released, so the single number is not accepted any more. `[0, 0]` gives unsunk pines.
+- `belt_pine_scale` default becomes `[1.0, 1.0]` (today's default, none, gives 0.54 to 0.66).
+- The depth is uniform in the range, from a hash of the vegetation seed and the place (its own salt-free lattice or hash
+  key, not shared with another random choice), the same function for generated and edited pines.
+- The belt's own recipe picks size-1 Scots pines with `stand = 'forest'` (`1f` and variants) only; where the catalogue has
+  none it falls back to every size-1 Scots pine as today. The forest, scrub below the belt and every other plant keep
+  their models, places and scales.
+
+- [ ] **Step 1: failing tests:** `belt_pines_sink_between_the_two_depths` (all inside 0.6 to 1.0 m at the defaults, spread
+  over at least 80 % of the range, the same in a second run, tile-local), `an_edited_pine_gets_the_depth_of_its_place`,
+  `the_belt_has_1f_pines_only`, `without_a_1f_model_the_belt_keeps_the_small_pines`, `belt_pines_stand_at_scale_one`,
+  `belt_pine_sink_range_is_checked` (NaN, negative, reversed, too deep, a single number), round trip.
+- [ ] **Step 2–4:** FAIL, implement, PASS; the off digest unchanged; no new `tree_above_tree_line` finding; `make fastcheck`.
+- [ ] **Step 5:** Commit `feat: the belt's small pines are 1f at full size, sunk 0.6 to 1.0 m`.
+- [ ] **Step 6 (game):** the small Watzmann project of Task 21 with no belt keys set: sites 4, 5, 7 and the close view of
+  site 8, eye and 30 m top; one sheet; a line in the results note. Game rules and client defaults as in Task 21.

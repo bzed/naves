@@ -588,6 +588,12 @@ pictures. Until then the belt is unchanged.
 The game check (results note, sections "Task 21" and "Task 21 shallow depths") found these fractions of the box height too
 deep: the visible crown of the `1f` is about 2 m of its 4.85 m box, so the useful range is 0.3 to 1.0 m.
 
+**The pick (maintainer, 2026-12-20).** The belt's small pines are `t_pinussylvestris_1f` (and its `_summer` variant)
+at scale 1.0, each sunk by a random depth between 0.6 and 1.0 m. The `1s` model is hidden by the grass and no longer
+stands in the belt. The depth of a pine follows from the vegetation seed and its place only, so a build repeats
+and a tile stays local; an edited pine in the belt gets the depth of the place where it stands now.
+`belt_pine_sink_m` is therefore a range.
+
 **The test client without sound and on one GPU.** The crashes of the in-game check (results note) are not tied to
 the sound output; the logs end in heap corruption and in the graphics driver rejecting work. The machine has two
 GPUs, and the headless sway, which has no screen, picks its render device itself (`Failed to get backend DRM FD` in
