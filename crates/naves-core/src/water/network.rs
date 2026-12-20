@@ -23,7 +23,9 @@ use crate::corridor::{Channel, Obstacle, Pt, WaterClass};
 use crate::features::{Feature, FeatureKind, WaterStep};
 use crate::heightmap::Heightmap;
 use crate::validate::{Rule, Violation};
-use crate::water::{WATER_AREA_MARGIN_M, WATERWAY_MIN_RISE_M, WaterArea, WaterAreaKind};
+use crate::water::{
+    LAKE_SHORE_TOLERANCE_M, WATER_AREA_MARGIN_M, WATERWAY_MIN_RISE_M, WaterArea, WaterAreaKind,
+};
 
 /// What a reach flows into: another reach, or a lake.
 #[derive(Debug, Clone, PartialEq)]
@@ -115,10 +117,31 @@ pub struct Lake {
 }
 
 impl Lake {
-    /// Whether `p`, in map metres, lies in the water of the lake: inside its outline.
+    /// Whether `p`, in map metres, lies in the water of the lake: inside its outline, or within
+    /// [`LAKE_SHORE_TOLERANCE_M`] of it — a waterway drawn to the shore of a lake ends in the lake on every side, and a
+    /// corner counts like a side.
     #[must_use]
     pub fn holds(&self, p: Pt) -> bool {
+        if !p.0.is_finite() || !p.1.is_finite() {
+            return false;
+        }
         crate::lot::ring_contains(&self.outline, p)
+            || self.shore_distance(p) <= LAKE_SHORE_TOLERANCE_M
+    }
+
+    /// How far `p` lies from the outline of the lake, in metres: its distance to the nearest edge of the ring.
+    fn shore_distance(&self, p: Pt) -> f64 {
+        let mut best = f64::INFINITY;
+        for pair in self.outline.windows(2) {
+            let &[a, b] = pair else {
+                continue;
+            };
+            let distance = crate::lot::segment_distance(p, a, b);
+            if distance.is_finite() && distance < best {
+                best = distance;
+            }
+        }
+        best
     }
 
     /// Whether it is a lake the level solve reads: a lake, a pond or a reservoir, not the area of a river.
@@ -341,7 +364,8 @@ struct LakeNodes<'a> {
 }
 
 impl<'a> LakeNodes<'a> {
-    /// The boxes of the lakes of `lakes` that have a level.
+    /// The boxes of the lakes of `lakes` that have a level, grown by the shore tolerance, so that an end that is not
+    /// quite on the outline still gets to the ring test.
     fn of(lakes: &'a [Lake]) -> LakeNodes<'a> {
         let mut boxes = Vec::new();
         for (index, lake) in lakes.iter().enumerate() {
@@ -351,8 +375,8 @@ impl<'a> LakeNodes<'a> {
             let (lo, hi) = bounds(&lake.outline);
             boxes.push(LakeBox {
                 lake: index,
-                lo,
-                hi,
+                lo: (lo.0 - LAKE_SHORE_TOLERANCE_M, lo.1 - LAKE_SHORE_TOLERANCE_M),
+                hi: (hi.0 + LAKE_SHORE_TOLERANCE_M, hi.1 + LAKE_SHORE_TOLERANCE_M),
             });
         }
         LakeNodes { lakes, boxes }

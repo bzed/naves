@@ -38,6 +38,11 @@ pub const MAX_STEP_M: f64 = 100.0;
 /// and a stretch between two confluences keeps its direction and gets a cut bed instead (review finding C1).
 pub const WATERWAY_MIN_RISE_M: f64 = 2.0;
 
+/// How close to the outline of a lake, in metres, the end of a waterway is taken to be in the lake: OpenStreetMap draws
+/// the last metre of a stream into a lake only roughly, so a metre of slack on every side counts as the water itself
+/// (review finding I2).
+pub const LAKE_SHORE_TOLERANCE_M: f64 = 1.0;
+
 /// How far from a water area the corridor step keeps a road or a railway it moves, in metres: the piece of a road at a
 /// node stands that far past the end of its line, and the validator tests the origin of a piece (corridor plan Task 16,
 /// part B3a; the stand at (5612, 5046) was 4.2 m past the line).

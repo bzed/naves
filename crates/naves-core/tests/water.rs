@@ -1910,6 +1910,102 @@ fn a_lake_wholly_on_the_map_levels_from_its_whole_outline() {
     assert_eq!(parts.first(), Some(&lake.outline));
 }
 
+/// The tags of a stream.
+const STREAM: [(&str, &str); 1] = [("waterway", "stream")];
+
+/// A way as the fixture hands it to [`osm`]: its id, its node refs and its tags.
+type WayRef<'a> = (i64, &'a [i64], &'a [(&'a str, &'a str)]);
+
+/// A stream drawn from `start` into `end`, with the node ids `id` and `id + 1`.
+fn stream(start: Pt, end: Pt, id: i64) -> (Vec<(i64, Pt)>, Vec<i64>) {
+    (vec![(id, start), (id + 1, end)], vec![id, id + 1])
+}
+
+#[test]
+fn the_shore_of_a_lake_counts_as_its_water_on_every_side() {
+    // review finding I2: an end of a waterway on the outline of a lake, or within a metre of it, is in the lake — in the
+    // middle of every side and at a corner, for the water that runs in and for the water that runs out.
+    let (lake, lake_refs) = square(5, (100.0, 200.0), 100.0);
+    // the two ends of each stream, and whether its end is in the lake's water
+    let cases = [
+        ((150.0, 150.0), (150.0, 200.0), true), // the south side, on the outline
+        ((150.0, 150.0), (150.0, 199.5), true), // the south side, half a metre out
+        ((50.0, 250.0), (100.0, 250.0), true),  // the west side, on the outline
+        ((49.5, 250.0), (99.5, 250.0), true),   // the west side, half a metre out
+        ((250.0, 250.0), (200.0, 250.0), true), // the east side, on the outline
+        ((250.5, 250.0), (200.5, 250.0), true), // the east side, half a metre out
+        ((150.0, 350.0), (150.0, 300.0), true), // the north side, on the outline
+        ((150.0, 350.5), (150.0, 300.5), true), // the north side, half a metre out
+        ((98.5, 198.5), (99.5, 199.5), true),   // the south-west corner, a metre short of it
+        ((150.0, 150.0), (150.0, 198.0), false), // two metres short of the south side
+        ((96.0, 196.0), (98.0, 198.0), false),  // nearly three metres short of the corner
+    ];
+    let mut nodes = lake;
+    let mut ways: Vec<(i64, Vec<i64>)> = Vec::new();
+    for (index, (start, end, _)) in cases.iter().enumerate() {
+        let id = 100 + 2 * i64::try_from(index).unwrap_or(0);
+        let (stream_nodes, refs) = stream(*start, *end, id);
+        nodes.extend(stream_nodes);
+        ways.push((10 + i64::try_from(index).unwrap_or(0), refs));
+    }
+    let mut streams: Vec<WayRef<'_>> = Vec::new();
+    for (id, refs) in &ways {
+        streams.push((*id, refs, &STREAM));
+    }
+    streams.push((30, &lake_refs, &[("natural", "water")]));
+    let data = osm(&nodes, &streams, &[]);
+    // flat ground, so that no chain of the fixture is turned
+    let (net, found) = network_on(&data, &terrain(|_, _| 100.0));
+    assert!(found.is_empty(), "{found:?}");
+    assert_eq!(net.lakes.len(), 1, "{:?}", net.lakes);
+    let lake = &net.lakes[0];
+    assert_eq!(lake.id, "osm/way/30");
+    for (index, (_, end, in_lake)) in cases.iter().enumerate() {
+        assert_eq!(
+            net.reaches.get(index).map(|reach| reach.id.clone()),
+            Some(format!("{}#0", 10 + index)),
+            "{:?}",
+            reach_ids(&net)
+        );
+        assert_eq!(
+            net.reaches
+                .get(index)
+                .and_then(|reach| reach.downstream.clone()),
+            in_lake.then(|| NodeRef::Lake(lake.id.clone())),
+            "case {index}"
+        );
+        assert_eq!(lake.holds(*end), *in_lake, "holds {end:?}, case {index}");
+    }
+}
+
+#[test]
+fn water_that_leaves_a_lake_receives_its_water() {
+    // review finding I2, the other way round: a chain that starts half a metre short of the shore of a lake receives the
+    // lake's water there, so it keeps the direction OpenStreetMap draws however the ground rises along it.
+    let (lake, lake_refs) = square(5, (100.0, 200.0), 100.0);
+    let mut nodes = lake;
+    // from the shore north to a node that two waterways leave, drawn uphill
+    let (out, refs) = stream((150.0, 300.5), (150.0, 350.0), 100);
+    nodes.extend(out);
+    // the two arms, level with the node they leave
+    nodes.extend([(110, (250.0, 350.0)), (120, (50.0, 350.0))]);
+    let streams = [
+        (10, refs.as_slice(), &STREAM[..]),
+        (11, &[101, 110][..], &STREAM[..]),
+        (12, &[101, 120][..], &STREAM[..]),
+        (30, lake_refs.as_slice(), &[("natural", "water")][..]),
+    ];
+    let data = osm(&nodes, &streams, &[]);
+    // the ground rises three metres from the shore to the node of the two arms
+    let (net, found) = network_on(&data, &terrain(|_, y| (y - 300.5) * 0.06));
+    assert!(
+        found.is_empty(),
+        "the chain from the lake is turned: {found:?}"
+    );
+    assert_eq!(net.lakes.len(), 1);
+    assert_eq!(reach_ids(&net), vec!["10#0", "11#0", "12#0"]);
+}
+
 #[test]
 fn the_switch_is_off() {
     // the maintainer turns it on when the water stage has been checked in the game
