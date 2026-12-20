@@ -277,6 +277,10 @@ impl FlowNetwork {
     /// The water areas the corridor step keeps its roads and railways clear of (spec 4.3): the lakes, the ponds, the
     /// reservoirs and the areas of rivers, with the ids `water-area-<i>` the build reports them under and the margin of
     /// [`WATER_AREA_MARGIN_M`].
+    ///
+    /// They are the areas the network was read for, so an area that lies off the map of that reading is left out: the
+    /// numbers of a network read for a part of a map can differ from those of the build, which reads the whole map
+    /// (review finding M4).
     #[must_use]
     pub fn obstacles(&self) -> Vec<Obstacle> {
         self.lakes
