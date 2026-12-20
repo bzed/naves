@@ -103,8 +103,9 @@ default bands have bush models.
 **The dwarf-pine belt.** A band with bushes and no trees (`bushes = { ... }` without `trees`) is a belt of bushes:
 the default temperate set has one from 2000 to 2300 m. Its bushes (the `dwarf_pine` preset: the spacing of the forest
 edge, 2.5 m) stand in patches of about 20 to 80 m with open ground between them (on the alpine profile the patches
-cover about 70 % of the ground, on the boreal one 35 % and on the dry one 40 %), never on rock cells or on slopes
-above 45 degrees. On the alpine profile the stands of the belt are *closed thickets*: the same noise as the forest's
+cover about 70 % of the ground, on the boreal one 35 % and on the dry one 40 %), only on grass, meadow, scrub and
+forest ground (never on rock, snow, tarmac, settlement ground, water beds, farmland, orchard ground, sand or bare soil,
+so painting a place keeps the belt off it) and never on slopes above 45 degrees. On the alpine profile the stands of the belt are *closed thickets*: the same noise as the forest's
 stands, with larger plants (a scale of 1.4 to 1.8 instead of 0.9 to 1.1, because the bush models are small) at 0.8 of
 the spacing of a hedge (1.2 m, so that the crowns touch; the tags hold no crown size, so this is a factor on the hedge spacing, to be judged in the game) and at the density that goes with it. In its lowest 100 m
 a few single small trees of the last band with trees stand between the patches (the *Kampfzone*) at 0.6 of their

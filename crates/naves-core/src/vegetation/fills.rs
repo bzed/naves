@@ -797,8 +797,21 @@ fn scrub_share(input: &VegetationInput<'_>, at: (f64, f64)) -> f64 {
     clumped_factor(line.factor_density, clump)
 }
 
+/// Whether the dwarf-pine belt grows on ground of `class` (design 9.5): on grass, meadow, scrub and forest ground, not
+/// on rock, snow, tarmac, settlement ground, water beds, farmland, orchard ground, sand or bare soil.
+fn belt_ground(class: SurfaceClass) -> bool {
+    matches!(
+        class,
+        SurfaceClass::Grass
+            | SurfaceClass::Meadow
+            | SurfaceClass::Scrub
+            | SurfaceClass::ForestConifer
+            | SurfaceClass::ForestDeciduous
+    )
+}
+
 /// The share of the dwarf-pine belt that stays at `at`: in a patch of a band with bushes and no trees all of it
-/// (nothing on rock), outside the patches only the single small trees of the Kampfzone. Where the belt has a closed
+/// (on grass, meadow, scrub and forest ground only), outside the patches only the single small trees of the Kampfzone. Where the belt has a closed
 /// thicket (`thicket`: the fill with the spacing of a hedge) the thicket takes the place of the patch.
 fn dwarf_pine_share(input: &VegetationInput<'_>, thicket: bool, at: (f64, f64)) -> f64 {
     let site = site(input, at);
@@ -806,7 +819,7 @@ fn dwarf_pine_share(input: &VegetationInput<'_>, thicket: bool, at: (f64, f64)) 
         .band
         .and_then(|i| input.bands.get(i))
         .is_some_and(is_belt)
-        || input.surfaces.at(at.0, at.1) == SurfaceClass::Rock
+        || !belt_ground(input.surfaces.at(at.0, at.1))
     {
         return 0.0;
     }

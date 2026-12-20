@@ -2176,6 +2176,89 @@ fn no_dwarf_pine_on_rock_or_above_45_degrees() {
     );
 }
 
+/// The belt (its patches, thickets and small trees) puts nothing on a 190 m square of `class`, though it grows around it.
+fn belt_keeps_off(class: SurfaceClass) {
+    let mut v = forest_on(northward(2150.0, 0.0));
+    let square = (200.0, 200.0, 385.0, 385.0);
+    let count = |v: &Veg| {
+        let objects = v.run(0.0, 0.0, 1000.0, 1000.0);
+        let belt = of(&objects, "dwarf_pine");
+        let thicket = belt
+            .iter()
+            .filter(|o| o.id.feature.starts_with("dwarf_pine/thicket"))
+            .count();
+        let inside = belt
+            .iter()
+            .filter(|o| within_box(o, square.0, square.1, square.2, square.3))
+            .count();
+        (inside, thicket, belt.len())
+    };
+    let (before, thickets, all) = count(&v);
+    assert!(
+        before > 20,
+        "{before} belt plants on the square to start with"
+    );
+    assert!(thickets > 20, "{thickets} thicket plants on the map");
+    for col in 200..400 {
+        for row in 200..400 {
+            let i = v.surfaces.cell_index(col, row).unwrap();
+            v.surfaces.set_class(i, class);
+        }
+    }
+    let (inside, _, after) = count(&v);
+    assert_eq!(inside, 0, "{inside} belt plants on {class:?}");
+    assert!(
+        after > all / 2,
+        "the belt grows elsewhere: {after} of {all}"
+    );
+}
+
+macro_rules! belt_ground_tests {
+    ($($name:ident: $class:ident),* $(,)?) => {
+        $(#[test]
+        fn $name() {
+            belt_keeps_off(SurfaceClass::$class);
+        })*
+    };
+}
+
+belt_ground_tests! {
+    the_belt_does_not_grow_on_rock: Rock,
+    the_belt_does_not_grow_on_snow: Snow,
+    the_belt_does_not_grow_on_tarmac: Tarmac,
+    the_belt_does_not_grow_on_settlement_ground: Settlement,
+    the_belt_does_not_grow_on_a_water_bed: WaterBed,
+    the_belt_does_not_grow_on_farmland: Farmland,
+    the_belt_does_not_grow_on_sand: Sand,
+    the_belt_does_not_grow_on_bare_soil: Soil,
+    the_belt_does_not_grow_on_orchard_ground: Orchard,
+}
+
+#[test]
+fn the_belt_grows_on_grass_meadow_scrub_and_forest_ground() {
+    for class in [
+        SurfaceClass::Grass,
+        SurfaceClass::Meadow,
+        SurfaceClass::Scrub,
+        SurfaceClass::ForestConifer,
+        SurfaceClass::ForestDeciduous,
+    ] {
+        let mut v = forest_on(northward(2150.0, 0.0));
+        for col in 200..400 {
+            for row in 200..400 {
+                let i = v.surfaces.cell_index(col, row).unwrap();
+                v.surfaces.set_class(i, class);
+            }
+        }
+        let objects = v.run(0.0, 0.0, 1000.0, 1000.0);
+        let inside = of(&objects, "dwarf_pine")
+            .iter()
+            .filter(|o| within_box(o, 200.0, 200.0, 385.0, 385.0))
+            .count();
+        assert!(inside > 20, "{inside} belt plants on {class:?}");
+    }
+}
+
 #[test]
 fn the_tree_line_is_reproducible_and_tile_local() {
     let hm = northward(1500.0, 0.6);
