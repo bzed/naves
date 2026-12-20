@@ -518,8 +518,8 @@ game check found the default belt far too sparse to read as *Latschen*).
 **The dwarf-pine model.** The game check (Task 14) found the default spruce bush closer to *Pinus mugo* in colour and
 mass than `b_pinusbrutia_1s`, which reads as a light green upright rosette (best at scale 1.0, still visible at 0.7,
 lost in the grass at 0.5). The default belt therefore stays the spruce bushes with the small pines, and adds
-`b_pinusbrutia_1s` at scale 0.9 to 1.1 as a share of the dwarf-pine plants (a temperate entry for it in the tag
-file). It is part of the base game's files (in the Nasdara archive, which every install has: maintainer 2026-12-19);
+`b_pinusbrutia_1s` at scale 0.9 to 1.1 as a share of the dwarf-pine plants. The belt names it directly; its tag
+stays dry-only, so it does not turn up in temperate scrub, vineyards or other bush fills. It is part of the base game's files (in the Nasdara archive, which every install has: maintainer 2026-12-19);
 where the archive or the model is missing the belt falls back to the spruce bushes and small pines without a finding.
 
 **A tree line per climate.** The numbers of 9.5 (wander, aspect, transition, thinning, belt, stand share) are the
