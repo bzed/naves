@@ -196,12 +196,19 @@ const RAIL_ARCHIVES: [&str; 2] = [
     "addons/structures_rail_bliss.pbo",
 ];
 
+/// The prefix of the warning a model the catalog cannot use gets ([`PieceCatalog::from_models`]): it names the model's
+/// path in the archive, not the archive, since the catalog is built from models and does not know which file of the
+/// install they came from (see [`is_water_warning`]).
+const MODEL_WARNING: [&str; 2] = ["rail model ", "water model "];
+
 /// Whether `warning` of [`PieceCatalog::warnings`] is about a rail archive or one of its models: a rail archive that
-/// is missing or cannot be read, or a rail model that cannot be read. Each such warning starts with the archive's path
-/// in the install. A build with the rail stage off uses no rail model and leaves these out of its warnings.
+/// is missing or cannot be read, a rail model that cannot be read, or a rail model the catalog cannot use. Each such
+/// warning starts with the archive's path in the install, or with `rail model ` for one the catalog measured. A build
+/// with the rail stage off uses no rail model and leaves these out of its warnings.
 #[must_use]
 pub fn is_rail_warning(warning: &str) -> bool {
-    RAIL_ARCHIVES.iter().any(|label| warning.starts_with(label))
+    warning.starts_with(MODEL_WARNING[0])
+        || RAIL_ARCHIVES.iter().any(|label| warning.starts_with(label))
 }
 
 /// The archives of the water models, as their labels (the path in the install) spell them: what a warning about them
@@ -209,13 +216,16 @@ pub fn is_rail_warning(warning: &str) -> bool {
 const WATER_ARCHIVES: [&str; 2] = ["addons/water.pbo", "addons/water_bliss.pbo"];
 
 /// Whether `warning` of [`PieceCatalog::warnings`] is about a water archive or one of its models: a water archive that
-/// is missing or cannot be read, or a water model that cannot be read. Each such warning starts with the archive's path
-/// in the install. A build with the water stage off uses no water model and leaves these out of its warnings.
+/// is missing or cannot be read, a water model that cannot be read, or a water model the catalog cannot use. Such a
+/// warning starts with the archive's path in the install, or — for a model the catalog measured and could not size —
+/// with `water model ` and the model's path (the catalog has no archive to name). A build with the water stage off uses
+/// no water model and leaves these out of its warnings.
 #[must_use]
 pub fn is_water_warning(warning: &str) -> bool {
-    WATER_ARCHIVES
-        .iter()
-        .any(|label| warning.starts_with(label))
+    warning.starts_with(MODEL_WARNING[1])
+        || WATER_ARCHIVES
+            .iter()
+            .any(|label| warning.starts_with(label))
 }
 
 /// The archives, in the order they are read.

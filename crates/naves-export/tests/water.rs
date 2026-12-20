@@ -225,3 +225,54 @@ fn the_fixture_holds_every_kind_of_water() {
         "the tributary that ends in the river area is not a stream: {features:?}"
     );
 }
+
+#[test]
+fn a_water_model_that_cannot_be_measured_is_no_warning_with_the_stage_off() {
+    // A water model the catalog cannot measure (no bounding box, no size in its name) is a warning of the catalog, not
+    // of the archive: it must be filtered as well while the water stage is off, or every build says something about a
+    // water model it does not use (review finding I3).
+    let (_dir, env, proj) = setup();
+    let ponds = env.root.join("pbo-trees").join("water").join("Ponds");
+    std::fs::write(
+        ponds.join("pond_big_99_99.p3d"),
+        naves_formats::odol::synthetic::model_bytes_with_lods(&[], &[], &[], &[]),
+    )
+    .unwrap();
+    env.repack().unwrap();
+    let p = project_water(&proj);
+    let off = generate_with(
+        &proj,
+        &p,
+        &env.tools(),
+        Stages {
+            water: false,
+            ..Stages::DEFAULT
+        },
+        &quiet,
+    )
+    .unwrap();
+    assert!(
+        off.warnings.iter().all(|w| !is_water_warning(w)),
+        "{:?}",
+        off.warnings
+    );
+    // with the stage on the warning is the build's: the filter does not hide a water warning that belongs to a build
+    let on = generate_with(
+        &proj,
+        &p,
+        &env.tools(),
+        Stages {
+            water: true,
+            ..Stages::DEFAULT
+        },
+        &quiet,
+    )
+    .unwrap();
+    assert!(
+        on.warnings
+            .iter()
+            .any(|w| is_water_warning(w) && w.contains("pond_big_99_99")),
+        "{:?}",
+        on.warnings
+    );
+}
