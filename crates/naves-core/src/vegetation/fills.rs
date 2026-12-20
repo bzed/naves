@@ -644,7 +644,7 @@ fn belt_tiles(input: &VegetationInput<'_>) -> BTreeSet<(i32, i32)> {
     let cell = f64::from(hm.cell_m);
     let side = input.frame.map_size_m();
     let mut tiles = BTreeSet::new();
-    if !input.bands.iter().any(is_belt) || !(cell > 0.0 && side > 0.0 && side.is_finite()) {
+    if !(input.bands.iter().any(is_belt) && cell > 0.0 && side > 0.0 && side.is_finite()) {
         return tiles;
     }
     // (the vertices around the tile: the height inside it is between them)
@@ -721,7 +721,7 @@ const DEFAULT_SCALE: (f64, f64) = (0.9, 1.1);
 
 /// The mean of the scale range of a preset (1 for none).
 fn mean_scale(preset: Option<&FillPreset>) -> f64 {
-    preset.map_or(1.0, |p| (p.scale.0 + p.scale.1) / 2.0)
+    preset.map_or(1.0, |p| f64::midpoint(p.scale.0, p.scale.1))
 }
 
 /// The spacing of a thicket as a share of the hedge spacing (design 9.7: about 0.8 of the scaled crown). The tags

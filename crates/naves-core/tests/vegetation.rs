@@ -2277,7 +2277,7 @@ fn the_belt_is_drawn_only_in_tiles_that_can_reach_it() {
     let belt = belt_areas(&fills);
     assert_eq!(belt.len(), 2, "the patches and the thickets");
     for area in &belt {
-        let tiles = area.tiles.as_ref().expect("a set of tiles");
+        let tiles = area.tiles.as_ref().unwrap();
         assert!(
             tiles
                 .iter()
@@ -2311,7 +2311,7 @@ fn belt_plants_and_tiles(hm: Heightmap) -> (usize, usize) {
     let tiles = belt_areas(&limited)
         .first()
         .and_then(|a| a.tiles.clone())
-        .expect("a set of tiles");
+        .unwrap();
     // the same fills with the belt drawn in every tile
     let mut whole = limited.clone();
     for area in &mut whole.areas {
