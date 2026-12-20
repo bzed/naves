@@ -17,7 +17,7 @@ use std::io::Cursor;
 use std::path::{Path, PathBuf};
 
 use naves_core::catalog::testing::synthetic_catalog;
-use naves_core::catalog::{Family, PieceKind};
+use naves_core::catalog::{Family, PieceKind, RailPart};
 use naves_core::edits::{
     Attached, By, ClassSet, Earthwork, EdgeSet, ElementId, GroundEdits, GroundReport, Height,
     HeightMode, NewBridge, NewGroundArea, NewModel, NewObjectEdit, NewShape, ObjectAction,
@@ -1917,6 +1917,52 @@ fn other_models_have_no_fit() {
         g.heightmap.h, plain.heightmap.h,
         "a model that is no road part got the ground shaped to it"
     );
+}
+
+/// The first rail model of the synthetic catalog that is `part`.
+fn rail_model(part: RailPart) -> String {
+    synthetic_catalog()
+        .rail(Family::Rail)
+        .iter()
+        .find(|piece| piece.part == part)
+        .map_or_else(
+            || panic!("no rail model {part:?}"),
+            |piece| piece.model.clone(),
+        )
+}
+
+/// The terrain of the slope project with `model` placed at (600, 700) with `earthwork`, and the same without the model.
+fn ground_with_placed(model: &str, earthwork: Option<Earthwork>) -> (Vec<f32>, Vec<f32>) {
+    let (_dir, env, proj) = setup();
+    let p = slope_project(&proj);
+    let frame = read_source(&proj, &p).unwrap().frame;
+    let plain = generate_with(&proj, &p, &env.tools(), Stages::default(), &quiet).unwrap();
+    let mut edits = ObjectEdits::default();
+    let mut entry = new_model(model, frame.to_geo(600.0, 700.0).unwrap(), 30.0, 1.0);
+    entry.earthwork = earthwork;
+    edits.add_model(entry).unwrap();
+    edits.save(&proj).unwrap();
+    let g = generate_with(&proj, &p, &env.tools(), Stages::default(), &quiet).unwrap();
+    assert_eq!(g.objects_report.placed, 1);
+    (g.heightmap.h, plain.heightmap.h)
+}
+
+#[test]
+fn a_placed_rail_model_shapes_the_ground_only_with_earthwork_fit() {
+    // a piece of track and a rail bridge, which the catalog has an outline of; the road bridge of the same kind of entry
+    // is the control: a placed bridge model shapes the ground under its outline when it is asked to, like any model
+    let road_bridge = catalog_bridge("metal_25");
+    for (name, model) in [
+        ("rail straight", rail_model(RailPart::Straight)),
+        ("rail bridge", rail_model(RailPart::Bridge)),
+        ("road bridge", road_bridge),
+    ] {
+        let (fit, plain) = ground_with_placed(&model, Some(Earthwork::Fit));
+        assert_ne!(fit, plain, "{name} with earthwork fit left the ground");
+        // not asked: no road part, so nothing (the default of a rail model stays none)
+        let (default, plain) = ground_with_placed(&model, None);
+        assert_eq!(default, plain, "{name} without earthwork shaped the ground");
+    }
 }
 
 #[test]

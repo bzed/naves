@@ -636,7 +636,10 @@ a 10 m soft edge, so the ground meets the end of the deck.
 
 `earthwork = "none"` switches either off. Left out, a road part is fitted and any other model is not; `earthwork =
 "fit"` on a model the catalog knows (a bridge model placed as a model, for example) uses the catalog's outline, and a
-model the catalog does not know has no outline, so it gets no shape.
+model the catalog does not know has no outline, so it gets no shape. The catalog has an outline for the pieces of track, the
+turnouts, the ramps and the bridges of a railway too (the piece's length by the 4.5 m of the track), so `earthwork = "fit"`
+on a placed rail model levels the ground under it like it does under a road part; a signal, a barrier, a platform and a
+crossing block have none.
 
 ## `edits/ways.toml`
 
