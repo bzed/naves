@@ -385,7 +385,7 @@ road rules are within it. Compared with the step-off run, `road_grade` is better
 | pieces of track left out on a road | not more than `c00` | **12** of 30 pieces on roads (`SUMMARY … left_out 12`); `c00`: **11** (the 14 findings, `c00-joints.out` lines 207 to 220, leave out 1+1+1+1+3+1+1+2 pieces; line 215 is the buffer stop of line 214's piece) | **no, one more** |
 | member crossings, the example's `CORRIDOR crossings` line (`c16b3d-r3.out:10922`, `c16b3b-off.out:6271`) road_rail / road_water / rail_water | equal | 36 / 78 / 6 (step off: 29 / 79 / 6; the `c00` runs do not print the line, so the step-off run is the comparison) | **no: road_rail +7, road_water −1** (resolved by part B6: 26 against 29 with the step off, the 3 less are crossings of dropped road, see point 14, resolved) |
 | level crossings | equal | 3, with block 2 (`c00`: with block 3), separated 3 | one block less: the 0.48 m of `rail_level_crossing_step` |
-| `corridor_exception` / `corridor_road_dropped` | each named | 46 / 11 | listed below |
+| `corridor_exception` / `corridor_road_dropped` | each named | 46 / 11 (before B6); 64 / 12 with the trackbeds as members (`c18-b6r1`): 47 / 12 as before plus 17 `corridor_exception` of cause `Trackbed` (a road short of a trackbed's room, each naming the trackbed) | the extra exception is the road 333104024 between track 320086968 and water 23457630#0 (held by the water, not the trackbed); the extra drop is 29130255:317500116-7566897213 (44 m beside water 23457752) |
 | furthest sideways move | ≤ 20 m | 20.0 m | yes |
 
 About the member crossings, from one source: the example's own `CORRIDOR crossings` and `CORRIDOR CROSSING` lines (the `BUILD CORRIDOR …` lines are the
@@ -779,6 +779,15 @@ The step now makes no crossing with a trackbed: every pair has the step-off coun
 three crossings that lie on the parts of two roads the step cut out of the bed of water 23457752 (the drop of 29130255:21628089-317500116 takes 1 at
 (6048.2, 6447.0), the drop of 374744307:21628181-12446022234 takes 2 at (5602.2, 5180.5) and (5652.8, 5134.6)), as before B6. So 24 - 3 = 21: equal to the step-off count
 less the crossings of dropped road. `CORRIDOR crossings` road_rail is 26 (step off 29). The track's `track_m` is 2937.50, as before.
+
+**14, fix round 1 (2026-12-20).** The trackbed asks room of roads only (a track, a waterway or another trackbed asks it none and gets none), and a road
+still short of its room is a `corridor_exception` held by the trackbed (`Cause::Trackbed`). Run `c18-b6r1.out`: road x trackbed crossings 21 (step off 24; the 3 are
+crossings of dropped road), `corridor_exception` 64 (47 + 17 of the trackbed), `corridor_road_dropped` 12, `track_m` 2937.50. The second pass's shortfall
+`m2_before` of the one group is 93245 m2 (before B6: 88662; the first B6 run: 99880, with rail and water rows to the trackbeds). It is not back to 88662:
+the 17 road x trackbed runs left after the step make 2596 m2 by short x length, and the rest is the roads that stay on their side of the trackbeds. Open sites
+of this part: road_not_drivable at (6121.6, 6671.2) on road 28885429, 15 % over 58 m (it was 8 % over 35 m at (6117.7, 6652.1): the road no longer takes the 11 m
+weave across trackbed 1332632987 and keeps its steep drawn line); `junction_angle_overlaid` 271 to 272 is unexplained (the example prints no site lines for it). Side
+effects seen in the run, not judged: `RAIL platforms` 1 to 2 (the platform of 698715451 at (6178, 7097) is placed now) and `RAIL heights 698715451` 26 to 37 pieces.
 
 **15. Class C, the 46th exception (E46).** The widened curve of railway 157901080 ends up under the dead end of road
 1248745625: the road's end lies on the track at (5266.1, 7188.1), one end contact with no level crossing in the data.
