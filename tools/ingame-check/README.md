@@ -53,9 +53,10 @@ it, because it needs the game.
   size and never changes the file, makes the headless output that size (`RES` for
   `dayz-client-headless.sh`) and reports it with one line, and scales the shots to 1280 px wide. Without a usable
   pair of values in the file it uses 1280x720. A `RES` you set yourself is kept as it is.
-- Makes a silent sound output (a PipeWire null sink, `pw-cli`) and starts the client with `PULSE_SINK` set to it, so
-  the game never plays into the output you are listening to; the sink is removed at the end. Your default output and
-  sound settings are not touched. Without `pw-cli` and `pw-dump` the run says so and the game uses the default output.
+- Makes no sound output of its own. The game plays into the sink named in `NAVES_GAME_SINK` (`PULSE_SINK` is set
+  to it for the client), or into the default output when the variable is not set. Before a start it destroys
+  the sinks named `naves-ingame-check-<pid>` whose process is gone (left by older versions of this script that
+  were killed) and nothing else. It never restarts `wireplumber` or `pipewire`.
 - Waits 240 s for the first acknowledgement of a run and 40 s for the later ones. A map whose world class is
   `Sakhal` or `Nasdara` takes much longer to start than Livonia's (the client was still loading sound sets after
   40 s), so `NAVES_ACK_TIMEOUT` sets the first one (whole seconds, 240 when unset).
