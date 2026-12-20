@@ -28,6 +28,8 @@ use naves_core::water::network::{FlowNetwork, NodeRef, flow_network};
 use naves_core::water::{WATER_AREA_MARGIN_M, WATER_ENABLED, WaterAreaKind, water_areas};
 use naves_formats::odol::OdolModel;
 use naves_formats::osm::{Member, MemberType, Node, OsmData, Relation, Way};
+use proptest::prelude::*;
+use proptest::test_runner::{FileFailurePersistence, RngSeed};
 
 fn tags(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
     pairs
@@ -2195,38 +2197,52 @@ fn two_areas_of_a_river_side_by_side_are_one_wider_river() {
     );
 }
 
-/// Asserts that the downstream links of `net` have a topological order: no reach leads back into itself, and every walk
-/// of the water ends at a lake or at nothing.
-fn assert_order(net: &FlowNetwork) {
+/// What is wrong with the downstream links of `net`, if anything: a link that names no reach or no lake of the network,
+/// or a reach whose water leads back into itself. `None` where the water has a topological order.
+fn order_problem(net: &FlowNetwork) -> Option<String> {
     let place: BTreeMap<&str, usize> = net
         .reaches
         .iter()
         .enumerate()
         .map(|(index, reach)| (reach.id.as_str(), index))
         .collect();
+    let lakes: BTreeSet<&str> = net.lakes.iter().map(|lake| lake.id.as_str()).collect();
     for (start, reach) in net.reaches.iter().enumerate() {
         let mut seen = BTreeSet::new();
         let mut at = Some(start);
         while let Some(index) = at {
-            assert!(
-                seen.insert(index),
-                "the water of {} leads back into itself",
-                reach.id
-            );
-            assert!(
-                seen.len() <= net.reaches.len(),
-                "the water of {} does not end",
-                reach.id
-            );
-            at = net
+            if !seen.insert(index) || seen.len() > net.reaches.len() {
+                return Some(format!("the water of {} leads back into itself", reach.id));
+            }
+            let link = net
                 .reaches
                 .get(index)
-                .and_then(|reach| reach.downstream.as_ref())
-                .and_then(|link| match link {
-                    NodeRef::Reach(id, _) => place.get(id.as_str()).copied(),
-                    NodeRef::Lake(_) => None,
-                });
+                .and_then(|reach| reach.downstream.as_ref());
+            at = match link {
+                Some(NodeRef::Reach(id, _)) => match place.get(id.as_str()) {
+                    Some(&onwards) => Some(onwards),
+                    None => {
+                        return Some(format!("{} flows into {id}, which is no reach", reach.id));
+                    }
+                },
+                Some(NodeRef::Lake(id)) => {
+                    if !lakes.contains(id.as_str()) {
+                        return Some(format!("{} flows into {id}, which is no lake", reach.id));
+                    }
+                    None
+                }
+                None => None,
+            };
         }
+    }
+    None
+}
+
+/// Asserts that the downstream links of `net` have a topological order: no reach leads back into itself, every link
+/// names something that is there, and every walk of the water ends at a lake or at nothing.
+fn assert_order(net: &FlowNetwork) {
+    if let Some(problem) = order_problem(net) {
+        panic!("{problem}");
     }
 }
 
@@ -2558,6 +2574,112 @@ fn a_tunnel_that_is_left_out_does_not_cut_a_way_it_touches() {
     );
     assert_eq!(found.len(), 1, "{found:?}");
     assert_eq!(found[0].rule, Rule::WaterwayTunnelOmitted);
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig {
+        cases: 48,
+        rng_seed: RngSeed::Fixed(0x6e61_7665_735f_3065),
+        failure_persistence: Some(Box::new(FileFailurePersistence::Direct(
+            "tests/proptest-regressions/water-flow.txt",
+        ))),
+        ..ProptestConfig::default()
+    })]
+
+    /// The network of a map drawn at random is a network: its reaches have unique ids, every link names a reach or a
+    /// lake that is there, its geometry is a number, the water has a topological order, and the same map gives the same
+    /// network twice.
+    #[test]
+    fn the_flow_network_of_a_generated_map_is_a_network(
+        places in proptest::collection::vec((20.0_f64..980.0, 20.0_f64..980.0), 1..12),
+        lines in proptest::collection::vec(proptest::collection::vec(0_usize..12, 2..5), 0..5),
+        rings in proptest::collection::vec(proptest::collection::vec(0_usize..12, 4..6), 0..3),
+        hills in 0_u8..3,
+    ) {
+        let data = generated_map(&places, &lines, &rings);
+        let base = match hills {
+            0 => grid(10.0, MAP_M, |_, _| 100.0),
+            1 => grid(10.0, MAP_M, |x, _| 100.0 + (x * 0.01).sin() * 6.0),
+            _ => grid(10.0, MAP_M, |_, y| 100.0 + (y * 0.02).cos() * 9.0),
+        };
+        let (net, _found) = network_on(&data, &base);
+        let (again, _) = network_on(&data, &base);
+        prop_assert_eq!(&net, &again, "the same map gives the same network twice");
+        let mut ids: Vec<&str> = net.reaches.iter().map(|reach| reach.id.as_str()).collect();
+        ids.sort_unstable();
+        let mut unique = ids.clone();
+        unique.dedup();
+        prop_assert_eq!(ids.len(), unique.len(), "the ids of the reaches are unique");
+        for reach in &net.reaches {
+            prop_assert!(reach.points.len() >= 2, "{} has no line", reach.id);
+            for &(x, y) in &reach.points {
+                prop_assert!(x.is_finite() && y.is_finite(), "{} has a point that is no number", reach.id);
+            }
+            prop_assert!(reach.channel.bed_m.is_finite() && reach.channel.bed_m > 0.0, "{}", reach.id);
+            // a piece of no length is a node OpenStreetMap repeats, and it is a number all the same
+            prop_assert!(
+                reach.length_m().is_finite() && reach.length_m() >= 0.0,
+                "{}",
+                reach.id
+            );
+            for &(share, _, _) in &reach.steps {
+                prop_assert!((0.0..=1.0).contains(&share), "{}", reach.id);
+            }
+        }
+        for lake in &net.lakes {
+            for ring in std::iter::once(&lake.outline).chain(&lake.holes) {
+                for &(x, y) in ring {
+                    prop_assert!(x.is_finite() && y.is_finite(), "{}", lake.id);
+                }
+            }
+        }
+        if let Some(problem) = order_problem(&net) {
+            prop_assert!(false, "{}", problem);
+        }
+    }
+}
+
+/// The OpenStreetMap of a map drawn at random: `places` are the nodes, `lines` the waterways over them and `rings` the
+/// lakes, each a closed ring of them. A line may be a way in a tunnel, and a node may be used twice in one line.
+fn generated_map(places: &[(f64, f64)], lines: &[Vec<usize>], rings: &[Vec<usize>]) -> OsmData {
+    let count = places.len().max(1);
+    let nodes: Vec<(i64, Pt)> = places
+        .iter()
+        .enumerate()
+        .map(|(index, place)| (i64::try_from(index).unwrap_or(0) + 1, *place))
+        .collect();
+    let mut ways: Vec<FixtureWay> = Vec::new();
+    for (index, refs) in lines.iter().enumerate() {
+        let refs: Vec<i64> = refs.iter().map(|place| node_of(*place, count)).collect();
+        let way = i64::try_from(index).unwrap_or(0) + 10;
+        let tags: &[(&str, &str)] = if index % 4 == 3 {
+            &[("waterway", "stream"), ("tunnel", "yes")]
+        } else {
+            &[("waterway", "stream")]
+        };
+        ways.push((way, refs, tags));
+    }
+    for (index, ring) in rings.iter().enumerate() {
+        let mut refs: Vec<i64> = ring.iter().map(|place| node_of(*place, count)).collect();
+        if let Some(&first) = refs.first() {
+            refs.push(first);
+        }
+        ways.push((
+            i64::try_from(index).unwrap_or(0) + 100,
+            refs,
+            &[("natural", "water")],
+        ));
+    }
+    let listed: Vec<WayRef<'_>> = ways
+        .iter()
+        .map(|(way, refs, tags)| (*way, refs.as_slice(), *tags))
+        .collect();
+    osm(&nodes, &listed, &[])
+}
+
+/// The node id of the `place`-th node of `count`.
+fn node_of(place: usize, count: usize) -> i64 {
+    i64::try_from(place % count.max(1)).unwrap_or(0) + 1
 }
 
 #[test]
