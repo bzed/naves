@@ -124,6 +124,8 @@ All notable changes to this project are documented here. The format follows
   track; an abandoned line is kept free as a path is. The catalog now knows the size of a piece of track, a turnout and a
   rail bridge, so that their outline in the editor and in the keep-free mask is the piece and not a 2 m square (before,
   plants stood on the track between two pieces). The stage is still switched off.
+- The vegetation stage knows the railways as lines: hedges, tree rows and single trees beside a railway that the build moved
+  follow it, and the forest closes over its old line, as the chapter says (until now only roads were lines).
 - Scrub follows the altitude bands (no lowland shrubs in the conifer bands, the belt's plants in the dwarf-pine belt,
   none above the last band, thinning towards the tree line; its small trees are the band's own, and the belt's small pines of scrub have the belt's scale and pass `tree_above_tree_line`), the undergrowth and edge bushes of a dense stand are
   needleleaved, and the closed thickets of the belt have larger plants (scale 1.4 to 1.8, in proportion to a `[[fill]]

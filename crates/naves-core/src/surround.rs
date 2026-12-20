@@ -32,8 +32,8 @@ use crate::osm::OsmLand;
 use crate::osmkind::{self, ElementRef, Kind};
 use crate::profile::RoadStrip;
 use crate::project::Scale;
-use crate::roadnet::{RoadGraph, slot_stretch_ids, stretch_ways};
-use crate::roadplace::{PlacedKind, PlacedNetwork};
+use crate::roadnet::{Rails, RoadGraph, slot_stretch_ids, stretch_ways};
+use crate::roadplace::{PlacedKind, PlacedNetwork, PlacedRoad};
 use crate::surface::SurfaceClass;
 
 /// What a built line is.
@@ -461,6 +461,74 @@ pub fn road_surroundings(
         }
     }
     out
+}
+
+/// The railways as built: one [`BuiltLine`] of [`LineKind::Rail`] for every railway feature that carries track (not an
+/// abandoned line, whose trackbed is a path, and not a tunnel), made like a road's: its `built` holds the runs of the
+/// pieces of track (`chains`, the build's rail chains) that lie on it, each piece on the nearest of the ways of its
+/// stretch (`rails`), and its half width is `half_of` the stretch's bed. Hedges, tree rows and single trees beside a line
+/// that the build moved follow it, and the forest closes over the old line.
+#[must_use]
+pub fn rail_lines(
+    chains: &[Vec<PlacedRoad>],
+    rails: &Rails,
+    features: &[Feature],
+    half_of: &dyn Fn(&str) -> f64,
+) -> Vec<BuiltLine> {
+    let mut by_way: BTreeMap<i64, Vec<usize>> = BTreeMap::new();
+    for (i, f) in features.iter().enumerate() {
+        if matches!(
+            f.kind,
+            FeatureKind::Rail {
+                trackbed_only: false,
+                tunnel: false,
+                ..
+            }
+        ) {
+            by_way.entry(f.way_id).or_default().push(i);
+        }
+    }
+    let by_id: BTreeMap<&str, &crate::roadnet::Stretch> =
+        rails.stretches.iter().map(|s| (s.id.as_str(), s)).collect();
+    let mut built: BTreeMap<usize, Vec<Vec<(f64, f64)>>> = BTreeMap::new();
+    let mut half: BTreeMap<usize, f64> = BTreeMap::new();
+    for piece in chains.iter().flatten() {
+        let id = piece.slot.stretch.as_str();
+        let ways = match by_id.get(id) {
+            Some(s) if !s.ways.is_empty() => s.ways.clone(),
+            _ => stretch_ways(id),
+        };
+        let (from, to) = ((piece.start.x, piece.start.y), (piece.end.x, piece.end.y));
+        let at = (from.0.midpoint(to.0), from.1.midpoint(to.1));
+        let nearest = ways
+            .iter()
+            .flat_map(|way| by_way.get(way).into_iter().flatten().copied())
+            .min_by(|&a, &b| {
+                let d = |i: usize| {
+                    features
+                        .get(i)
+                        .map_or(f64::INFINITY, |f| line_distance(&f.points, at))
+                };
+                d(a).total_cmp(&d(b))
+            });
+        let Some(i) = nearest else { continue };
+        push_segment(built.entry(i).or_default(), from, to);
+        let h = half.entry(i).or_insert(0.0);
+        *h = h.max(half_of(id));
+    }
+    let mut lines = Vec::new();
+    for (i, feature) in features.iter().enumerate() {
+        if let Some(runs) = built.remove(&i) {
+            lines.push(BuiltLine {
+                id: feature.id.clone(),
+                kind: LineKind::Rail,
+                original: feature.points.clone(),
+                built: runs,
+                half_width_m: half.get(&i).copied().unwrap_or(0.0),
+            });
+        }
+    }
+    lines
 }
 
 /// The areas as built: every lot (outer ring and holes), the deck of every bridge and the outline of every placed

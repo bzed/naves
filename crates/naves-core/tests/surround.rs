@@ -28,7 +28,7 @@ use naves_core::surround::{
     BuiltLine, Earthwork, ExclusionMask, FOLLOW_REAL_M, Followed, Followers, GROUND_FROM_M,
     KeepKind, KeptShape, LineKind, Outline, Surroundings, YOUNG_ONLY_FROM_M, area_surroundings,
     earthwork_ground, follow_line, follow_point, keep_free_m, osm_surroundings,
-    rail_bed_surroundings, road_surroundings,
+    rail_bed_surroundings, rail_lines, road_surroundings,
 };
 use naves_formats::osm::{Node, OsmData, Way};
 
@@ -1336,4 +1336,71 @@ fn the_deck_of_a_rail_bridge_and_a_bed_without_track_are_kept_free_and_an_abando
     assert!(!mask.blocked((100.0, 210.0), Form::Tree));
     // the abandoned line gets nothing from here
     assert!(!mask.blocked((100.0, 400.0), Form::Tree));
+}
+
+fn rail_feature(way: i64, points: &[(f64, f64)], trackbed_only: bool, tunnel: bool) -> Feature {
+    Feature {
+        id: format!("osm/way/{way}/0"),
+        way_id: way,
+        source: Source::Osm,
+        kind: FeatureKind::Rail {
+            set: Family::Rail,
+            trackbed_only,
+            bridge: false,
+            tunnel,
+            service: None,
+            layer: 0,
+            tracks: 1,
+        },
+        points: points.to_vec(),
+        nodes: (0..points.len())
+            .map(|i| way * 100 + i64::try_from(i).unwrap())
+            .collect(),
+    }
+}
+
+#[test]
+fn a_railway_is_a_built_line_of_the_pieces_laid_on_it() {
+    use naves_core::roadnet::Rails;
+    let features = [
+        rail_feature(7, &[(0.0, 100.0), (200.0, 100.0)], false, false),
+        // an abandoned line is a path, a tunnel has no track at the surface
+        rail_feature(8, &[(0.0, 300.0), (200.0, 300.0)], true, false),
+        rail_feature(9, &[(0.0, 400.0), (200.0, 400.0)], false, true),
+    ];
+    // the track was moved 10 m north of the line of OpenStreetMap; the pieces of way 8 and 9 are none (no track there)
+    let chains = vec![vec![
+        placed("7:1-2", 0, PlacedKind::Piece, (0.0, 110.0), (100.0, 110.0)),
+        placed(
+            "7:1-2",
+            1,
+            PlacedKind::Piece,
+            (100.0, 110.0),
+            (200.0, 110.0),
+        ),
+    ]];
+    let lines = rail_lines(&chains, &Rails::default(), &features, &|_| 2.5);
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    let line = &lines[0];
+    assert_eq!(line.kind, LineKind::Rail);
+    assert_eq!(line.id, "osm/way/7/0");
+    assert_eq!(line.original, features[0].points);
+    assert_eq!(
+        line.built,
+        vec![vec![(0.0, 110.0), (100.0, 110.0), (200.0, 110.0)]]
+    );
+    assert!((line.half_width_m - 2.5).abs() < 1e-12);
+    // what follows it keeps off the bed of the line as built, on the side where the old line was
+    let mut s = Surroundings::default();
+    s.lines.extend(lines);
+    s.merge(rail_bed_surroundings(
+        &[rail_strip(110.0, 2.5, 3)],
+        &[],
+        &[],
+    ));
+    let mask = ExclusionMask::new(&s, 400.0);
+    match follow_point((50.0, 108.0), Form::Tree, &Followers::new(&s), &mask, 1.0) {
+        Followed::Moved(p) => assert!(p.1 >= 110.0 + 2.5 + 4.0 - 1e-9, "{p:?}"),
+        other => panic!("{other:?}"),
+    }
 }

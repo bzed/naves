@@ -87,7 +87,7 @@ use naves_core::smooth::{
 };
 use naves_core::surface::{LoadedSources, SurfaceClass, SurfaceGrid, build_surfaces};
 use naves_core::surround::{
-    area_surroundings, osm_surroundings, rail_bed_surroundings, road_surroundings,
+    area_surroundings, osm_surroundings, rail_bed_surroundings, rail_lines, road_surroundings,
 };
 use naves_core::validate::{
     Rule, Violation, check_roads, edit_violations, lot_violations, object_violations,
@@ -8163,7 +8163,18 @@ pub(crate) fn generate_in_pool(
             // stood in a 2 m square at its origin, which left the track between two pieces to the trees)
             let (decks, unlaid) = rail_track.keep_free(&rail_beds, &rail_ids);
             around.merge(rail_bed_surroundings(&rail_beds, &decks, &unlaid));
-
+            // the railways as lines, so that what follows a line follows a railway the build moved
+            let half_of: BTreeMap<&str, f64> = rail_track
+                .beds
+                .iter()
+                .map(|bed| (bed.stretch.as_str(), bed.width_m / 2.0))
+                .collect();
+            around.lines.extend(rail_lines(
+                &rail_track.chains,
+                &rail_track.rails,
+                &features,
+                &|id| half_of.get(id).copied().unwrap_or(0.0),
+            ));
             if let Some(data) = osm_data.as_deref() {
                 let none = OsmLand::default();
                 around.merge(osm_surroundings(
