@@ -928,7 +928,13 @@ pub fn place_fills(
         o.scale *= if o.id.feature.starts_with(THICKET_PRESET) {
             // a small tree of a thicket is as small as one of a patch: the larger scale is for the bushes
             DWARF_TREE_SCALE * 2.0 / (THICKET_SCALE.0 + THICKET_SCALE.1)
-        } else if o.id.feature.starts_with("dwarf_pine") {
+        } else if o.id.feature.starts_with("dwarf_pine")
+            || site(input, (o.x, o.y))
+                .band
+                .and_then(|i| input.bands.get(i))
+                .is_some_and(is_belt)
+        {
+            // (a tree in a belt of bushes is a small pine of the belt, whichever fill it belongs to)
             DWARF_TREE_SCALE
         } else {
             tree_line_at(

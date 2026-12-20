@@ -268,6 +268,7 @@ impl Recipe {
             self,
             Recipe::DwarfPine
                 | Recipe::DwarfBrutia
+                | Recipe::ScrubTree
                 | Recipe::StandUndergrowth
                 | Recipe::StandEdgeBush
         )
@@ -321,13 +322,8 @@ impl Recipe {
             Recipe::StandEdgeBush => in_stand(bushes(None), rule),
             Recipe::Undergrowth => bushes(Some(Stand::Forest)),
             Recipe::EdgeBush | Recipe::DwarfBush => bushes(None),
-            Recipe::EdgeTree => trees(EDGE_TREE_SIZES, Stand::Solitary, false),
-            Recipe::ScrubTree => free(
-                Kind::Tree,
-                EDGE_TREE_SIZES,
-                Some(Stand::Solitary),
-                Role::Any,
-            ),
+            // (scrub trees: the band's own trees, weighted by their shares, design 9.7)
+            Recipe::EdgeTree | Recipe::ScrubTree => trees(EDGE_TREE_SIZES, Stand::Solitary, false),
             Recipe::ScrubBush => free(Kind::Bush, BUSH_SIZES, Some(Stand::Solitary), Role::Any),
             Recipe::Group | Recipe::Park | Recipe::Row => {
                 trees(SOLITARY_SIZES, Stand::Solitary, true)

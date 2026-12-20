@@ -469,15 +469,11 @@ pub fn check_vegetation(
             .is_some_and(|t| t.kind == Kind::Tree);
         if is_tree {
             let effective = effective_height_m(hm, scale, at, wander);
-            // only the small pines of the dwarf-pine fill stand in the belt (the Kampfzone's trees are the band's);
-            // the forest's trees do not
-            let dwarf_pine = tree
-                .id
-                .as_ref()
-                .is_some_and(|id| id.feature.starts_with("dwarf_pine"))
-                && tags
-                    .get(&tree.model.to_lowercase())
-                    .is_some_and(|t| t.species == DWARF_PINE_SPECIES);
+            // only the small pines of the belt stand in it, whichever fill they belong to (the dwarf-pine fill, scrub);
+            // the Kampfzone's trees are the band's and the forest's trees stay below the line
+            let dwarf_pine = tags
+                .get(&tree.model.to_lowercase())
+                .is_some_and(|t| t.species == DWARF_PINE_SPECIES);
             let allowed = tree_may_grow_at(bands, wander.profile, effective)
                 || (dwarf_pine && belt_may_hold_at(bands, effective));
             if !allowed {

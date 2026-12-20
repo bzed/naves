@@ -2909,3 +2909,44 @@ fn outside_belt_stands_nothing_changes() {
         }
     }
 }
+
+#[test]
+fn scrub_trees_come_from_the_band_at_the_place() {
+    // 1500 m at y = 0 to 2000 m at y = 1000; from 1960 m real no broadleaved band can be picked
+    let v = scrub_on(northward(1500.0, 0.5));
+    let objects = v.run(0.0, 0.0, 1000.0, 1000.0);
+    let high: Vec<_> = of(&objects, "scrub")
+        .into_iter()
+        .filter(|o| v.tag(o).kind == ModelKind::Tree && real_at(&v, o) >= 1960.0)
+        .collect();
+    assert!(high.len() > 5, "{} scrub trees", high.len());
+    for o in &high {
+        assert_eq!(
+            v.tag(o).leaf,
+            Leaf::Needleleaved,
+            "{} at {} m",
+            o.model,
+            real_at(&v, o)
+        );
+    }
+    // a band with broadleaved trees gives its own species, weighted by their shares
+    let lowland = scrub_on(northward(900.0, 0.3));
+    let objects = lowland.run(0.0, 0.0, 1000.0, 1000.0);
+    assert!(of(&objects, "scrub").iter().any(
+        |o| lowland.tag(o).kind == ModelKind::Tree && lowland.tag(o).leaf == Leaf::Broadleaved
+    ));
+}
+
+#[test]
+fn the_small_pines_of_belt_scrub_have_the_scale_of_the_belt() {
+    let v = scrub_on(northward(2150.0, 0.0));
+    let objects = v.run(0.0, 0.0, 1000.0, 1000.0);
+    let pines: Vec<_> = of(&objects, "scrub")
+        .into_iter()
+        .filter(|o| v.tag(o).kind == ModelKind::Tree)
+        .collect();
+    assert!(pines.len() > 20, "{} pines", pines.len());
+    for o in &pines {
+        assert!((0.45..0.75).contains(&o.scale), "scale {}", o.scale);
+    }
+}

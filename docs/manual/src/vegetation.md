@@ -91,7 +91,11 @@ band with broadleaved trees the scrub bushes (rose, elder, blackthorn, hawthorn,
 `broadleaved` and otherwise the band's own bushes; in a conifer band the band's bushes (or the small models of its
 trees); in the dwarf-pine belt the plants of the belt (without the trees of the Kampfzone); above the last band no
 scrub bush. Towards the tree line scrub thins out like the forest (to 0.3, in clumps), but not as a stand: scrub is
-no part of a stand.
+no part of a stand. The small trees of scrub (every sixteenth object) are the band's own trees of size 1 and 2, weighted
+by the band's species shares, so a conifer band has conifers only; above the last band with trees there are none, except
+the small Scots pines of the belt, which scrub has too and which have the belt's scale (0.5 to 0.7). If a band of your
+own has no bush model for its species, its scrub falls back to any bush of the climate (as the undergrowth does); the
+default bands have bush models.
 
 **The dwarf-pine belt.** A band with bushes and no trees (`bushes = { ... }` without `trees`) is a belt of bushes:
 the default temperate set has one from 2000 to 2300 m. Its bushes (the `dwarf_pine` preset: the spacing of the forest
@@ -99,7 +103,7 @@ edge, 2.5 m) stand in patches of about 20 to 80 m with open ground between them 
 cover about 70 % of the ground, on the boreal one 35 % and on the dry one 40 %), never on rock cells or on slopes
 above 45 degrees. On the alpine profile the stands of the belt are *closed thickets*: the same noise as the forest's
 stands, with larger plants (a scale of 1.4 to 1.8 instead of 0.9 to 1.1, because the bush models are small) at 0.8 of
-the spacing of a hedge (1.2 m, so that the crowns touch) and at the density that goes with it. In its lowest 100 m
+the spacing of a hedge (1.2 m, so that the crowns touch; the tags hold no crown size, so this is a factor on the hedge spacing, to be judged in the game) and at the density that goes with it. In its lowest 100 m
 a few single small trees of the last band with trees stand between the patches (the *Kampfzone*) at 0.6 of their
 scale; only the alpine profile has them. There is no forest in a belt of bushes. The game has no *Pinus mugo*.
 
@@ -174,6 +178,6 @@ an edit of any object (`orphaned_edit`) and kept as an object of its own.
 
 The build checks the result and reports (see [Troubleshooting](troubleshooting.md#vegetation)): a plant inside a
 road, path, water bank, rail bed, building, lot, bridge deck, placed model, ski piste or aeroway (`tree_on_road`, `tree_in_water`,
-`tree_on_rail`, `tree_in_building`), a tree above the tree line (`tree_above_tree_line`, measured at the effective height; the belt of bushes holds only the small pines of the `dwarf_pine` fill and, in its Kampfzone, the trees of the band below; bushes are not checked, they are not placed by band), hedges and rows that lost
+`tree_on_rail`, `tree_in_building`), a tree above the tree line (`tree_above_tree_line`, measured at the effective height; the belt of bushes holds only the small Scots pines of the belt (of the `dwarf_pine` fill or of scrub) and, in its Kampfzone, the trees of the band below; bushes are not checked, they are not placed by band), hedges and rows that lost
 room (`vegetation_followers_dropped`), and the two findings about the tag file (`vegetation_model_missing`,
 `vegetation_model_untagged`).

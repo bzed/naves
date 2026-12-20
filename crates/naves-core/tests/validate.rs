@@ -2860,6 +2860,39 @@ mod trees {
     }
 
     #[test]
+    fn a_small_pine_of_belt_scrub_is_fine_in_the_belt_only() {
+        let r = VegetationReport::default();
+        let pine = |fill: &str| PlacedObject {
+            model: PINE.to_string(),
+            ..of_fill(fill, (10.0, 10.0))
+        };
+        for fill in ["scrub", "corridor_scrub"] {
+            assert_eq!(
+                run(&[pine(fill)], Vec::new(), &bands(), 2200.0, &r),
+                Vec::<Rule>::new(),
+                "{fill}"
+            );
+            // above the belt the pine is a finding
+            assert_eq!(
+                run(&[pine(fill)], Vec::new(), &bands(), 2500.0, &r),
+                vec![Rule::TreeAboveTreeLine],
+                "{fill}"
+            );
+        }
+        // another tree of scrub in the belt is still a finding
+        assert_eq!(
+            run(
+                &[of_fill("scrub", (10.0, 10.0))],
+                Vec::new(),
+                &bands(),
+                2200.0,
+                &r
+            ),
+            vec![Rule::TreeAboveTreeLine]
+        );
+    }
+
+    #[test]
     fn a_bush_above_the_tree_line_is_no_finding() {
         let r = VegetationReport::default();
         let found = run(&[bush(10.0, 10.0)], Vec::new(), &bands(), 2500.0, &r);
