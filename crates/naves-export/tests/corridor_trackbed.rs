@@ -9,13 +9,17 @@
 
 mod common;
 
-use common::{quiet, setup, stages, trackbed_beside_road_project};
+use common::{
+    assert_golden, golden_text, quiet, setup, sloped_corridor_project, stages,
+    trackbed_beside_road_project, trackbed_beside_track_project,
+};
 use naves_core::catalog::Family;
 use naves_core::corridor::ROAD_MARGIN_M;
 use naves_core::features::FeatureKind;
 use naves_core::rail::TRACKBED_PATH_M;
 use naves_core::railclear::distance_to;
 use naves_core::roadfit::FitRules;
+use naves_core::validate::Rule;
 use naves_export::generate::{Generated, Stages, generate_with};
 
 /// The corridor step on, the rest of the build as it is.
@@ -107,33 +111,96 @@ fn a_road_that_gives_way_to_the_track_does_not_cross_the_trackbed_beside_it() {
 }
 
 #[test]
-fn the_road_keeps_the_room_of_a_path_from_the_trackbed_it_gives_way_beside() {
+fn the_step_never_takes_a_road_nearer_to_a_trackbed_than_its_room_or_than_it_was() {
     let (_dir, env, proj) = setup();
     let p = trackbed_beside_road_project(&proj);
+    let before = generate_with(&proj, &p, &env.tools(), off(), &quiet).unwrap();
     let after = generate_with(&proj, &p, &env.tools(), on(), &quiet).unwrap();
     let bed = trackbed_of(&after);
     // the room of a road next to a path (spec 4.2): the road's half width and the path's, and the verge of each; the fit keeps
-    // a piece within its tolerance of the line it was given. The trackbed runs towards the road and is nearer than that room at
-    // its far end, where the road keeps its side and the step reports the lack: the pieces of the first half of the line (the
-    // map's y runs against the fixture's) are those that can have it
+    // a piece within its tolerance of the line it was given
     let tolerance = FitRules::road().lateral_tolerance_m;
-    let mut checked = 0;
-    for piece in after
-        .pieces
-        .iter()
-        .filter(|p| p.family == Family::Asf1 && p.start.1 >= 500.0)
-    {
-        let middle = (
-            f64::midpoint(piece.start.0, piece.end.0),
-            f64::midpoint(piece.start.1, piece.end.1),
+    let pieces = |out: &Generated| -> Vec<(f64, (f64, f64))> {
+        out.pieces
+            .iter()
+            .filter(|p| p.family == Family::Asf1)
+            .map(|p| {
+                (
+                    p.width,
+                    (
+                        f64::midpoint(p.start.0, p.end.0),
+                        f64::midpoint(p.start.1, p.end.1),
+                    ),
+                )
+            })
+            .collect()
+    };
+    let (was, now) = (pieces(&before), pieces(&after));
+    assert!(!now.is_empty() && was.len() == now.len());
+    let mut kept = 0;
+    for (&(width, from), &(_, at)) in was.iter().zip(&now) {
+        let room = width / 2.0 + ROAD_MARGIN_M + ROAD_MARGIN_M + TRACKBED_PATH_M / 2.0;
+        let (gap_was, gap_now) = (
+            distance_to(from, &bed).unwrap(),
+            distance_to(at, &bed).unwrap(),
         );
-        let room = piece.width / 2.0 + ROAD_MARGIN_M + ROAD_MARGIN_M + TRACKBED_PATH_M / 2.0;
-        let gap = distance_to(middle, &bed).unwrap();
+        // the room it asks for, or what it had where the fixture never had that room
         assert!(
-            gap >= room - tolerance,
-            "the road piece at {middle:?} is {gap:.2} m from the trackbed, its room is {room:.2} m"
+            gap_now >= room.min(gap_was) - tolerance,
+            "the road piece at {at:?} is {gap_now:.2} m from the trackbed, it was {gap_was:.2} m and its room is {room:.2} m"
         );
-        checked += 1;
+        kept += 1;
     }
-    assert!(checked > 0, "the fixture has a road");
+    assert!(kept > 0);
+}
+
+#[test]
+fn a_road_still_short_of_the_room_of_a_trackbed_is_a_corridor_exception_held_by_it() {
+    let (_dir, env, proj) = setup();
+    let p = trackbed_beside_road_project(&proj);
+    let after = generate_with(&proj, &p, &env.tools(), on(), &quiet).unwrap();
+    let found: Vec<&str> = after
+        .violations
+        .iter()
+        .filter(|v| v.rule == Rule::CorridorException)
+        .map(|v| v.message.as_str())
+        .filter(|m| m.contains("what holds it is 212:"))
+        .collect();
+    assert!(!found.is_empty(), "{:?}", after.violations);
+    assert!(
+        found.iter().all(|m| m.contains("stays where it is drawn")),
+        "{found:?}"
+    );
+}
+
+#[test]
+fn a_trackbed_asks_no_room_of_a_live_track_beside_it() {
+    let (_dir, env, proj) = setup();
+    let p = trackbed_beside_track_project(&proj);
+    let after = generate_with(&proj, &p, &env.tools(), on(), &quiet).unwrap();
+    // no group is made of a track and a trackbed: nothing is moved, measured short or reported
+    // (a build with no group has no report at all)
+    if let Some(report) = after.corridor.as_ref() {
+        assert!(report.moved.is_empty(), "{:?}", report.moved);
+        assert!(
+            report.before.is_empty() && report.after.is_empty(),
+            "{:?}",
+            report.before
+        );
+        assert_eq!(report.exceptions.len(), 0);
+    }
+    // and the build is what it is with the step off
+    let off = generate_with(&proj, &p, &env.tools(), off(), &quiet).unwrap();
+    assert_eq!(golden_text(&off), golden_text(&after));
+}
+
+#[test]
+fn a_build_without_a_trackbed_is_what_it_was_before_the_trackbeds_were_members() {
+    // the road is moved for the track and no trackbed is there: the corridor step's whole output stands as the golden made at
+    // 8f3522a4, the commit before part B6
+    let (_dir, env, proj) = setup();
+    let p = sloped_corridor_project(&proj);
+    let out = generate_with(&proj, &p, &env.tools(), on(), &quiet).unwrap();
+    assert!(out.corridor.as_ref().is_some_and(|r| !r.moved.is_empty()));
+    assert_golden("corridor_no_trackbed_golden.txt", &golden_text(&out));
 }

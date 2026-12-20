@@ -217,12 +217,14 @@ as it finds it.
 - **An abandoned trackbed is a member** (maintainer's decision of 2026-12-19, results note point 14, which replaces the part of
   ruling R25 that said it asks for no room). The build lays it as a gravel path on the old line; the step takes that path
   as a held member: offset 0 over its whole length, never moved and never dropped, with the width of the painted path
-  (`TRACKBED_PATH_M`, 3 m) and a road's verge. It asks for the room of a path as a neighbour (4.2: the two half widths and the
-  two verges, the formula of two roads), so the room rows of 5.3 keep a road on its side of it: the distance between them
-  cannot go below zero, so no crossing with a trackbed appears or disappears. A crossing of a road with a trackbed is a
-  crossing like any other (R59, R61: 10 m held each side). Where a row cannot be met the road gives way as for any held member:
-  slack and a finding. A trackbed in a tunnel is no member. The height solves make no bank tie for it (they lay it as a path
-  from the start).
+  (`TRACKBED_PATH_M`, 3 m) and a road's verge. It asks **roads and nothing else** for room (ruling of 2026-12-20: the build's
+  track placement keeps no clearance from a trackbed): the room of a path as a neighbour (4.2: the two half widths and the two
+  verges, the formula of two roads), so the room rows of 5.3 keep a road on its side of it and the distance between them
+  cannot go below zero, so no crossing with a trackbed appears or disappears. A track, a waterway or another trackbed asks it
+  no room and gets none; their crossings are held as before. A crossing of a road with a trackbed is a crossing like any other
+  (R59, R61: 10 m held each side). Where a row cannot be met the road gives way as for any held member: slack, and a
+  `corridor_exception` of cause `Trackbed` that names the trackbed as the holder. A trackbed in a tunnel is no member. The height
+  solves make no bank tie for it (they lay it as a path from the start).
 
 ### 5.3 The solve
 

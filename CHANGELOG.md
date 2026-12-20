@@ -13,11 +13,6 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
-- **A road keeps its side of an abandoned trackbed when the corridor step moves it**: the trackbed (laid as a path on the
-  old line) is a member of the step, held where it is drawn, with the room of a path. Before, the step did not see it, and
-  a road moved for a railway or a river could weave across the old line (the example map: 7 more road-trackbed crossings, one
-  road crossing it 11 times instead of 5). The road now gives way with slack and a `corridor_exception` where the room is
-  not there; a build without an abandoned trackbed is unchanged.
 - **New finding `rail_stretch_lost` (warning, build only)**: a railway stretch that carried track in the build's first fit
   and of which nothing is laid when the track is fitted again after bridge spans were cut into the lines is reported with
   the stretch (or the part of it, such as the one after a new bridge) and its length; the `rail_gap` alone did not say that
@@ -223,6 +218,12 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- **A road keeps its side of an abandoned trackbed when the corridor step moves it**: the trackbed (laid as a path on the
+  old line) is a member of the step, held where it is drawn, and asks the roads for the room of a path. Before, the step did
+  not see it, and a road moved for a railway or a river could weave across the old line (the example map: 7 more
+  road-trackbed crossings, one road crossing it 11 times instead of 5). A road that still lacks that room after the step is a
+  `corridor_exception` that names the trackbed as the holder. The trackbed asks nothing of a track, a waterway or another
+  trackbed. A build without an abandoned trackbed is unchanged.
 - Builds are about a third faster again without changing the output: fitting road and railway pieces reuses the segment window and defers exact distance and heading calculations to the winning segment, and height-profile solving checks which junctions belong to a road once per road instead of at every joint.
 - Fitting road and railway pieces is about a third faster without changing the output: each step of the beam search drops candidates outside the cost margin before sorting and deduplicating, and skips the midpoint check when a piece makes no progress.
 - Builds are about three times faster: a road or railway stretch whose fit inputs are the same as an earlier one in the same build (a later round of the road placement, the depth search of an end under a road, the rounds of the rail fit) reuses that fit. The output does not change.

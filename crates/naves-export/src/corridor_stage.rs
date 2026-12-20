@@ -608,6 +608,8 @@ pub struct CorridorReport {
     pub dropped: Vec<Dropped>,
     /// The members in the order of the build, then the obstacles: what a [`Run`]'s indices name.
     pub ids: Vec<(Kind, String)>,
+    /// The ids of the members that are abandoned trackbeds (held, and a path's room for the roads beside them).
+    pub trackbeds: BTreeSet<String>,
     /// What the second pass of spec 5.3 did with each group of the step, in the order of the groups. Not written to
     /// `report.json` (the example `road-analysis` prints it); empty for a build in which no group was solved.
     pub pass2: Vec<Pass2Group>,
@@ -1274,6 +1276,11 @@ pub fn run(
         .iter()
         .map(|member| (member.kind, member.id.clone()))
         .collect();
+    let trackbeds: BTreeSet<String> = group_members
+        .iter()
+        .filter(|member| member.trackbed)
+        .map(|member| member.id.clone())
+        .collect();
     let ground = |p: Pt| f64::from(base.sample(p.0, p.1).height);
     let ground = Ground(&ground);
     let before = conflicts(&group_members, &[], Some(&ground));
@@ -1297,6 +1304,7 @@ pub fn run(
                 ),
                 after: before,
                 ids: report_ids,
+                trackbeds,
                 widen_memo: widen.borrow().counts(),
                 ..CorridorReport::default()
             },
@@ -1688,6 +1696,7 @@ pub fn run(
         moved,
         dropped,
         ids: report_ids,
+        trackbeds,
         pass2,
         reverted,
         crossing_sites,

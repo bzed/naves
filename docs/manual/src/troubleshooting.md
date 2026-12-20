@@ -308,7 +308,7 @@ the crossing, for as far as 25 m from the crossing reach, because a line that Op
 one line and its far side lies under the deck too. A bridge of one of the lines over a stream, a side arm at a bridge's end node, a hold that stops
 short of the crossing and a level crossing keep their ties, because a road has to come to the track's height there anyway.
 An active railway wins the ground over the road (it keeps its grade
-limits), so the road gives way; the bed of an abandoned line (a trackbed) ranks below every road and gives way itself. The message names the road stretch and the rail stretch. The road's own finding is
+limits), so the road gives way; the bed of an abandoned line (a trackbed) stays where it is drawn and asks the road for the room of a path (it asks nothing of a track or a waterway, and they ask nothing of it). The message names the road stretch and the rail stretch. The road's own finding is
 reported as well. Move the road or the railway in the data, or give the road a bridge. The same finding is made where
 a tight railway curve, widened outward, cuts across a road that runs beside the railway although no other candidate line
 would avoid it (the widening takes a line that crosses each road as often as the OpenStreetMap line does, and the

@@ -1,0 +1,74 @@
+rail/190:1800-1801/0 dz\structures\rail\tracks\rail_tracke_40.p3d 206.683 838.311 198.098 -178.503 0.000 1.000
+rail/190:1800-1801/1 dz\structures\rail\tracks\rail_tracke_40.p3d 205.638 798.324 198.098 -178.503 0.000 1.000
+rail/190:1800-1801/2 dz\structures\rail\tracks\rail_tracke_40.p3d 204.593 758.338 198.098 -178.503 0.000 1.000
+rail/190:1800-1801/3 dz\structures\rail\tracks\rail_tracke_40.p3d 203.548 718.352 198.099 -178.503 0.000 1.000
+rail/190:1800-1801/4 dz\structures\rail\tracks\rail_tracke_40.p3d 202.502 678.365 198.099 -178.503 0.000 1.000
+rail/190:1800-1801/5 dz\structures\rail\tracks\rail_tracke_40.p3d 201.457 638.379 198.099 -178.503 0.000 1.000
+rail/190:1800-1801/6 dz\structures\rail\tracks\rail_tracke_40.p3d 200.412 598.393 198.099 -178.503 0.000 1.000
+rail/190:1800-1801/7 dz\structures\rail\tracks\rail_tracke_40.p3d 199.366 558.406 198.099 -178.503 0.000 1.000
+rail/190:1800-1801/8 dz\structures\rail\tracks\rail_tracke_40.p3d 198.321 518.420 198.099 -178.503 0.000 1.000
+rail/190:1800-1801/9 dz\structures\rail\tracks\rail_tracke_40.p3d 197.276 478.434 198.099 -178.503 0.000 1.000
+rail/190:1800-1801/10 dz\structures\rail\tracks\rail_tracke_40.p3d 196.231 438.447 198.099 -178.503 0.000 1.000
+rail/190:1800-1801/11 dz\structures\rail\tracks\rail_tracke_40.p3d 195.185 398.461 198.099 -178.503 0.000 1.000
+rail/190:1800-1801/12 dz\structures\rail\tracks\rail_tracke_40.p3d 194.140 358.475 198.099 -178.503 0.000 1.000
+rail/190:1800-1801/13 dz\structures\rail\tracks\rail_tracke_40.p3d 193.095 318.488 198.099 -178.503 0.000 1.000
+rail/190:1800-1801/14 dz\structures\rail\tracks\rail_tracke_25.p3d 192.246 285.999 198.099 -178.503 0.000 1.000
+rail/190:1800-1801/15 dz\structures\rail\tracks\rail_tracke_8.p3d 191.814 269.505 198.099 -178.503 0.000 1.000
+rail/190:1800-1801/16 dz\structures\rail\tracks\rail_tracke_8.p3d 191.605 261.508 198.099 -178.503 0.000 1.000
+road/191:1810-1811/0 dz\structures\roads\parts\asf1_25.p3d 227.969 845.257 204.663 -178.503 0.000 1.000
+road/191:1810-1811/1 dz\structures\roads\parts\asf1_25.p3d 227.316 820.265 204.403 -178.503 0.000 1.000
+road/191:1810-1811/2 dz\structures\roads\parts\asf1_25.p3d 226.663 795.274 204.403 -178.503 0.000 1.000
+road/191:1810-1811/3 dz\structures\roads\parts\asf1_25.p3d 226.009 770.282 205.444 -178.503 0.000 1.000
+road/191:1810-1811/4 dz\structures\roads\parts\asf1_25.p3d 225.356 745.291 206.747 -178.503 0.000 1.000
+road/191:1810-1811/5 dz\structures\roads\parts\asf1_25.p3d 224.703 720.299 207.267 -178.503 0.000 1.000
+road/191:1810-1811/6 dz\structures\roads\parts\asf1_25.p3d 224.049 695.308 206.747 -178.503 0.000 1.000
+road/191:1810-1811/7 dz\structures\roads\parts\asf1_25.p3d 223.396 670.317 205.445 -178.503 0.000 1.000
+road/191:1810-1811/8 dz\structures\roads\parts\asf1_25.p3d 222.743 645.325 204.403 -178.503 0.000 1.000
+road/191:1810-1811/9 dz\structures\roads\parts\asf1_25.p3d 222.090 620.334 204.403 -178.503 0.000 1.000
+road/191:1810-1811/10 dz\structures\roads\parts\asf1_25.p3d 221.436 595.342 204.663 -178.503 0.000 1.000
+road/191:1810-1811/11 dz\structures\roads\parts\asf1_25.p3d 220.783 570.351 204.663 -178.503 0.000 1.000
+road/191:1810-1811/12 dz\structures\roads\parts\asf1_25.p3d 220.130 545.359 204.493 -178.503 0.000 1.000
+road/191:1810-1811/13 dz\structures\roads\parts\asf1_25.p3d 219.476 520.368 204.493 -178.503 0.000 1.000
+road/191:1810-1811/14 dz\structures\roads\parts\asf1_25.p3d 218.823 495.376 205.355 -178.503 0.000 1.000
+road/191:1810-1811/15 dz\structures\roads\parts\asf1_25.p3d 218.170 470.385 206.307 -178.503 0.000 1.000
+road/191:1810-1811/16 dz\structures\roads\parts\asf1_25.p3d 217.516 445.393 206.307 -178.503 0.000 1.000
+road/191:1810-1811/17 dz\structures\roads\parts\asf1_25.p3d 216.863 420.402 205.355 -178.503 0.000 1.000
+road/191:1810-1811/18 dz\structures\roads\parts\asf1_25.p3d 216.210 395.410 204.493 -178.503 0.000 1.000
+road/191:1810-1811/19 dz\structures\roads\parts\asf1_25.p3d 215.557 370.419 204.493 -178.503 0.000 1.000
+road/191:1810-1811/20 dz\structures\roads\parts\asf1_25.p3d 214.903 345.428 204.663 -178.503 0.000 1.000
+road/191:1810-1811/21 dz\structures\roads\parts\asf1_25.p3d 214.250 320.436 204.663 -178.503 0.000 1.000
+road/191:1810-1811/22 dz\structures\roads\parts\asf1_25.p3d 213.597 295.445 204.663 -178.503 0.000 1.000
+road/191:1810-1811/23 dz\structures\roads\parts\asf1_25.p3d 212.943 270.453 204.663 -178.503 0.000 1.000
+road/191:1810-1811/4294967294 dz\structures\roads\parts\asf1_6konec.p3d 228.378 860.876 204.744 -178.503 0.000 1.000
+road/191:1810-1811/4294967295 dz\structures\roads\parts\asf1_6konec.p3d 212.535 254.834 204.745 1.497 0.000 1.000
+RoadConflict road_conflict Two roads want heights 0.2 m apart here
+RoadConflict road_conflict Two roads want heights 0.2 m apart here
+RoadConflict road_conflict Two roads want heights 0.2 m apart here
+RoadConflict road_conflict Two roads want heights 1.9 m apart here
+RoadConflict road_conflict Two roads want heights 2.1 m apart here
+RoadConflict road_conflict Two roads want heights 0.7 m apart here
+RoadConflict road_conflict Two roads want heights 0.2 m apart here
+RoadConflict road_conflict Two roads want heights 0.2 m apart here
+RoadConflict road_conflict Two roads want heights 1.8 m apart here
+RoadConflict road_conflict Two roads want heights 2.8 m apart here
+RoadConflict road_conflict Two roads want heights 2.1 m apart here
+RoadConflict road_conflict Two roads want heights 0.2 m apart here
+EarthworksCapped earthworks_capped The earthworks stop at 60 m and leave a step: a steep slope meets the road here
+EarthworksCapped earthworks_capped The earthworks stop at 60 m and leave a step: a steep slope meets the road here
+EarthworksCapped earthworks_capped The earthworks stop at 60 m and leave a step: a steep slope meets the road here
+EarthworksCapped earthworks_capped The earthworks stop at 60 m and leave a step: a steep slope meets the road here
+EarthworksCapped earthworks_capped The earthworks stop at 60 m and leave a step: a steep slope meets the road here
+EarthworksCapped earthworks_capped The earthworks stop at 60 m and leave a step: a steep slope meets the road here
+EarthworksCapped earthworks_capped The earthworks stop at 60 m and leave a step: a steep slope meets the road here
+EarthworksCapped earthworks_capped The earthworks stop at 60 m and leave a step: a steep slope meets the road here
+EarthworksCapped earthworks_capped The earthworks stop at 60 m and leave a step: a steep slope meets the road here
+EarthworksCapped earthworks_capped The earthworks stop at 60 m and leave a step: a steep slope meets the road here
+EarthworksCapped earthworks_capped The earthworks stop at 60 m and leave a step: a steep slope meets the road here
+EarthworksCapped earthworks_capped The earthworks stop at 60 m and leave a step: a steep slope meets the road here
+EarthworksCapped earthworks_capped The earthworks stop at 60 m and leave a step: a steep slope meets the road here
+EarthworksCapped earthworks_capped The earthworks stop at 60 m and leave a step: a steep slope meets the road here
+EarthworksCapped earthworks_capped The earthworks stop at 60 m and leave a step: a steep slope meets the road here
+EarthworksCapped earthworks_capped The earthworks stop at 60 m and leave a step: a steep slope meets the road here
+EarthworksCapped earthworks_capped The earthworks stop at 60 m and leave a step: a steep slope meets the road here
+RailGap rail_gap railway stretch 190:1800-1801 ends 0.08 m from its line: the pieces of the standard set do not add up to its length; the track is kept
+CorridorEarthworkLarge corridor_earthwork_large road stretch 191:1810-1811 was moved 14.7 m aside to make room, and its surface there is 15.2 m below the original ground: the ground is shaped that deep for it, which is more than the 6.0 m a road may be carried

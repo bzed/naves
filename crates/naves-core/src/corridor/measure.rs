@@ -332,6 +332,10 @@ pub fn neighbours(members: &[Member]) -> Vec<(usize, usize, usize, usize)> {
                 if member.kind == Kind::Rail && other.kind == Kind::Rail {
                     continue;
                 }
+                // a trackbed asks room of roads only (spec 5.2)
+                if !super::asks_room(member, other) {
+                    continue;
+                }
                 let left = left_of(sample.dir, sample.at, foot);
                 let need = room(member, sample.along_m, other, along, left, 0.0).max(room(
                     other,

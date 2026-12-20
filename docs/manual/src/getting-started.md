@@ -894,7 +894,9 @@ whole, so that the track keeps its 6 m to the road's edge with the road's own ve
   next stretch where the arm is shorter than that), the 10 m each side of a place where two of the lines cross (the block
   and the barriers of a level crossing; a culvert where a stream runs under a road comes with the water stage), a
   roundabout, a road inside a lot, a way tagged `naves:keep=yes` (set in the editor or in `edits/ways.toml`, see
-  [Project files](project-file.md); and not `naves:plan=yes`), and an end at the map's edge.
+  [Project files](project-file.md); and not `naves:plan=yes`), an end at the map's edge, and the trackbed of an abandoned line (a gravel path on the old line: it stays where it is
+  drawn, and a road keeps its side of it with the room of a path, so a moved road does not weave across it; a road
+  that still lacks that room is a `corridor_exception` naming the trackbed).
 - **Junctions move with their road.** A T junction beside the track moves away with its through road and the side road
   ends earlier or later; the junction piece, the overlay rule and the junction angles are worked out again on the moved
   lines, so a moved junction still gets its piece and a road that ends under another one still ends under it.

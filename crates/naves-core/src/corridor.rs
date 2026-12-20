@@ -241,6 +241,7 @@ impl Exception {
             Cause::RailFitBreaks => "the railway's fit cannot follow the line it would be moved to",
             Cause::Platform => "a platform of a station needs the room",
             Cause::Water => "the room could only be made in a water area",
+            Cause::Trackbed => "an abandoned railway's path lies there and stays where it is drawn",
         }
     }
 
@@ -358,6 +359,11 @@ pub fn exceptions(
             if let Some((from, to)) = run.overlap_read_on(a, b, hold.from_m, hold.to_m) {
                 causes.push((from, to, hold.cause, hold.by.clone()));
             }
+        }
+        // a trackbed stays where it is drawn: a road short of its room beside it is told with the trackbed as the holder, over the
+        // whole run (it has no hold of its own: a member held whole joins no group)
+        for member in [a, b].into_iter().filter(|member| member.trackbed) {
+            causes.push((run.from_m, run.to_m, Cause::Trackbed, member.id.clone()));
         }
         // squeezed between two members, one on each side: as far as its own run and the run of the other side overlap, and
         // no further — a partner that lies beside the run without overlapping it covers nothing of it (fix round 1)
@@ -641,6 +647,9 @@ pub struct Extra {
 /// a `corridor_exception` finding, so the list is fixed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Cause {
+    /// An abandoned trackbed, a path that stays where it is drawn: the road beside it has no room to move into. It comes
+    /// first, so that where a run has several causes (`Ord`: the least names the part) the road is told what holds it.
+    Trackbed,
     /// A bridge: its ends are held ([`crate::reroute::PLAN_BRIDGE_HOLD_M`] each).
     Bridge,
     /// A tunnel: its ends are held ([`crate::reroute::PLAN_BRIDGE_HOLD_M`] each).
@@ -902,6 +911,9 @@ pub fn room(
     b_is_left_of_a: bool,
     dz: f64,
 ) -> f64 {
+    if !asks_room(a, b) {
+        return 0.0;
+    }
     let (side_a, side_b) = if b_is_left_of_a {
         (Side::Left, Side::Right)
     } else {
@@ -924,6 +936,19 @@ pub fn room(
                 + road_half
         }
         None => half_a + margins + half_b + width.min(SLOPE_ROOM_MAX_M),
+    }
+}
+
+/// Whether two members ask each other for room (spec 5.2): an abandoned trackbed asks it of roads and of nothing else, and
+/// nothing but a road asks it of a trackbed. The build keeps no clearance between a track, a waterway or another trackbed
+/// and a trackbed, so the step makes none (the maintainer's ruling of 2026-12-20); their crossings are held as before.
+#[must_use]
+pub fn asks_room(a: &Member, b: &Member) -> bool {
+    match (a.trackbed, b.trackbed) {
+        (false, false) => true,
+        (true, false) => b.kind == Kind::Road,
+        (false, true) => a.kind == Kind::Road,
+        (true, true) => false,
     }
 }
 

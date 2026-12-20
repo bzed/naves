@@ -962,6 +962,25 @@ pub fn trackbed_beside_road_project(proj: &Path) -> Project {
     write_project(proj, dem(), &by_place(&nodes), &[], &ways)
 }
 
+/// A single track from (200, 150) to (200, 750) and an abandoned line (way 222, a trackbed) 4 m beside it, with no road: a trackbed
+/// asks nothing of a track (spec 5.2), so the step has nothing to do. A road far away (way 223) is what makes the step run.
+pub fn trackbed_beside_track_project(proj: &Path) -> Project {
+    let nodes: Vec<(i64, f64, f64)> = vec![
+        (2200, 200.0, 150.0),
+        (2201, 200.0, 750.0),
+        (2210, 204.0, 150.0),
+        (2211, 204.0, 750.0),
+        (2220, 600.0, 150.0),
+        (2221, 600.0, 750.0),
+    ];
+    let ways: Vec<DrawnWay<'_>> = vec![
+        (221, vec![2200, 2201], vec![("railway", "rail")]),
+        (222, vec![2210, 2211], vec![("railway", "abandoned")]),
+        (223, vec![2220, 2221], vec![("highway", "primary")]),
+    ];
+    write_project(proj, dem(), &by_place(&nodes), &[], &ways)
+}
+
 /// `nodes` with their places in map metres turned into a latitude and a longitude around [`CENTRE`].
 fn by_place(nodes: &[(i64, f64, f64)]) -> Vec<(i64, f64, f64)> {
     nodes

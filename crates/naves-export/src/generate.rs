@@ -3031,6 +3031,30 @@ fn clearance_findings(
     out
 }
 
+/// The `corridor_exception` findings of the roads that are still short of the room of an abandoned trackbed after the step: the
+/// trackbed stays where it is drawn (spec 5.2), so the road has slack there and the finding names the trackbed as the holder.
+fn trackbed_findings(report: Option<&crate::corridor_stage::CorridorReport>) -> Vec<Violation> {
+    let Some(report) = report else {
+        return Vec::new();
+    };
+    let is_trackbed = |index: usize| {
+        report
+            .ids
+            .get(index)
+            .is_some_and(|(_, id)| report.trackbeds.contains(id))
+    };
+    report
+        .exceptions
+        .iter()
+        .filter(|exception| is_trackbed(exception.run.a) || is_trackbed(exception.run.b))
+        .map(|exception| Violation {
+            rule: Rule::CorridorException,
+            at: exception.run.at,
+            message: exception.message(&report.ids),
+        })
+        .collect()
+}
+
 /// What covers a piece of a clearance run ([`cut_clearance_run`]): the cause the corridor step names for it, if any.
 pub enum PieceCause<'a> {
     /// No cause of the corridor step holds the piece: it is a `road_rail_conflict`.
@@ -8154,6 +8178,7 @@ pub(crate) fn generate_in_pool(
             &rail_track.rails,
         );
         corridor_findings.extend(dropped_findings(report));
+        corridor_findings.extend(trackbed_findings(report));
         corridor_findings.extend(in_water_findings(report));
         corridor_findings.extend(knot_findings(report));
         corridor_findings.extend(earthwork_findings(report, &pieces, &roads.net.roads));
