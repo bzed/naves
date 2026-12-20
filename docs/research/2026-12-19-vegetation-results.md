@@ -700,3 +700,12 @@ view is a crown of about 2 m or less (the sink of 1.6 m already removes it, see 
 bare trunk or a tall thin top that cannot be seen against the sky and the herbs, or the model is smaller than its box.
 Not checked in the model itself. Sink depths in fractions of the box (a third, half, two thirds) were therefore too deep; the useful range is
 0.3 to 1.0 m.
+
+## Task 22: the belt pines as picked (1f, scale 1.0, sunk 0.6 to 1.0 m)
+
+Implemented (commit 4047bfb1): `belt_pine_sink_m` is a range, default `[0.6, 1.0]`, the depth uniform in it from a hash
+of the seed and the place (to a centimetre), the same for generated and edited pines; `belt_pine_scale` defaults to
+`[1.0, 1.0]`; the belt's own recipe takes the size-1 Scots pines of the forest stand (`1f`), and every small Scots pine
+where there are none. **The game check (Step 6) is open:** a DayZ client that was not started for this task (a
+connection to a public server) was running, so no game was started. Sites 4, 5, 7 and the close view of site 8 with the
+default belt are still to be photographed.
