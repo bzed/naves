@@ -21,7 +21,9 @@ All notable changes to this project are documented here. The format follows
   the alpine dwarf-pine belt has closed thickets and covers more ground, `b_pinusbrutia_1s` (Nasdara) is part of the
   belt (the belt names the model itself, the tag stays dry-only; without it the belt keeps its bushes), and the cold and dry climates have
   their own tree line with a belt of their own. `[vegetation] tree_line_profile = "alpine" | "boreal" | "dry"` sets
-  another profile than the climate's. `tree_above_tree_line` now accepts only the small pines in the belt.
+  another profile than the climate's. A stand grows only where the band has a tree the profile's rule accepts, so a
+  band of your own without spruce (cold, dry) or without conifers (alpine) has no stands and keeps its own species.
+  `tree_above_tree_line` now accepts only the small pines in the belt.
 - The vegetation stage's tree line wanders: bands use an effective height (real height plus a seeded noise and a slope aspect
   term), neighbouring bands mix over 100 m, the forest thins out and its trees shrink over the last 250 m, and above it a
   belt of dwarf pines (the new `dwarf_pine` preset; a `[[vegetation.band]]` may now hold `bushes` without `trees`) ends in

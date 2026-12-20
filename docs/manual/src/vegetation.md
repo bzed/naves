@@ -82,7 +82,10 @@ A dry map's lower tree line (the forest ending downwards into steppe) is not mod
 (250 m on the alpine profile), a stand keeps the band's full density and holds conifers only (the band's needleleaved
 trees on the alpine profile, spruce on the boreal one and pines on the dry one; no broadleaved tree), and the size
 limits above still apply, so a stand near the line is a thicket of small conifers. Outside the stands the thinning
-stays, so dense stands lie next to open ground and single trees. The bushes of a stand (the undergrowth and the bushes
+stays, so dense stands lie next to open ground and single trees. A place is a stand only where its band has a tree
+that the rule accepts (a needleleaved tree on the alpine profile, a tree of the profile's species, `picea` or `pinus`,
+on the other two). Your own bands are never replaced by the profile's species: a band of birch only on a cold map, or
+of beech only on an alpine one, has no stands and thins like the rest of the forest. The bushes of a stand (the undergrowth and the bushes
 of the forest edge) are needleleaved too, from the band's own bushes; where the band has none, a stand has no
 undergrowth.
 

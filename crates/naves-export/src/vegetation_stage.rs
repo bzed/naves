@@ -26,7 +26,7 @@ use naves_core::vegetation::bands::{
 };
 use naves_core::vegetation::edits::{TreeOrigin, edit_trees};
 use naves_core::vegetation::fills::{
-    Fills, VegetationInput, place_fills, project_presets, vegetation_fills,
+    Fills, VegetationInput, place_fills, project_presets, stand_bands, vegetation_fills,
 };
 use naves_core::vegetation::forest::{Forest, close_line_gaps, forest, paint_forest_floor};
 use naves_core::vegetation::tags::{Kind, TreeTags, project_tags, usable};
@@ -292,6 +292,7 @@ pub fn vegetation(p: &VegetationParams<'_>) -> Result<VegetationBuilt, BuildErro
     let project = &project;
     let mask = ExclusionMask::new(p.surroundings, p.frame.map_size_m());
     let followers = Followers::new(p.surroundings);
+    let stands = stand_bands(project, &p.ground.bands, &tags);
     let input = VegetationInput {
         project,
         osm: p.osm,
@@ -304,6 +305,7 @@ pub fn vegetation(p: &VegetationParams<'_>) -> Result<VegetationBuilt, BuildErro
         earth: &p.ground.earth,
         heightmap: p.heightmap,
         bands: &p.ground.bands,
+        stand_bands: &stands,
         tags: &tags,
     };
     let fills = vegetation_fills(&input);

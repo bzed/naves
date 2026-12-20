@@ -25,7 +25,7 @@ use crate::surround::{
     follow_line, follow_point,
 };
 use crate::vegetation::bands::{
-    Band, Wander, band_index_for, clump_noise, clumped_factor, effective_height_m,
+    Band, StandRule, Wander, band_index_for, clump_noise, clumped_factor, effective_height_m,
     faces_away_from_sun, has_trees, in_dense_stand, in_dwarf_patch, is_belt, position_roll,
     tree_line_at, tree_line_m,
 };
@@ -198,8 +198,43 @@ pub struct VegetationInput<'a> {
     pub heightmap: &'a Heightmap,
     /// The altitude bands.
     pub bands: &'a [Band],
+    /// Per band whether a dense stand can grow in it ([`stand_bands`] of the same bands and tags).
+    pub stand_bands: &'a [bool],
     /// What each model is.
     pub tags: &'a BTreeMap<String, TreeTags>,
+}
+
+/// Per band whether a dense stand (design 9.6) can grow in it: the band has a tree that the profile's stand rule
+/// accepts and that the tag file has a model for under the project's climate. A band without one never has stands,
+/// so a place there thins like the rest of the forest, and the stand never plants a species the band does not name.
+#[must_use]
+pub fn stand_bands(
+    project: &Project,
+    bands: &[Band],
+    tags: &BTreeMap<String, TreeTags>,
+) -> Vec<bool> {
+    let rule = Wander::of(project).profile.data().stand_rule;
+    bands
+        .iter()
+        .map(|band| {
+            let named: Vec<String> = band
+                .trees
+                .iter()
+                .filter(|(_, share)| *share > 0.0)
+                .map(|(name, _)| name.to_ascii_lowercase())
+                .collect();
+            tags.values().any(|t| {
+                t.kind == PlantKind::Tree
+                    && t.variant.is_none()
+                    && t.climate.contains(&project.climate)
+                    && match rule {
+                        StandRule::Conifers => t.leaf == Leaf::Needleleaved,
+                        StandRule::Species(prefix) => t.species.starts_with(prefix),
+                    }
+                    && named.iter().any(|n| t.species.starts_with(n.as_str()))
+            })
+        })
+        .collect()
 }
 
 fn area(id: String, rings: Vec<Vec<(f64, f64)>>, preset: &str, factor: f64) -> FillArea {
@@ -700,7 +735,10 @@ pub(super) fn in_forest_stand(input: &VegetationInput<'_>, site: Site, at: (f64,
     let Some(top) = tree_line_m(input.bands) else {
         return false;
     };
-    top - site.effective_m < data.thin_over_m
+    // (only where the band has a tree that the stand rule accepts)
+    site.band
+        .is_some_and(|i| input.stand_bands.get(i).copied().unwrap_or(false))
+        && top - site.effective_m < data.thin_over_m
         && in_stand_noise(input, at)
         && (!data.stands_on_shade_only
             || faces_away_from_sun(input.heightmap, &input.project.scale, wander.southern, at))

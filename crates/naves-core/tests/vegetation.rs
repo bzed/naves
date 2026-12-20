@@ -35,7 +35,7 @@ use naves_core::vegetation::bands::{
 };
 use naves_core::vegetation::fills::{
     ModelCache, PRESET_IDS, VegetationInput, choose_model, choose_model_with, place_fills, presets,
-    project_presets, share_at, vegetation_fills,
+    project_presets, share_at, stand_bands, vegetation_fills,
 };
 use naves_core::vegetation::forest::{Forest, close_line_gaps, forest, paint_forest_floor};
 use naves_core::vegetation::tags::{Kind as ModelKind, Leaf, SHIPPED_TAGS, TreeTags, read_tags};
@@ -813,6 +813,7 @@ struct Veg {
     earth: Earthwork,
     hm: Heightmap,
     bands: Vec<Band>,
+    stand_bands: Vec<bool>,
     tags: BTreeMap<String, TreeTags>,
 }
 
@@ -851,6 +852,8 @@ impl Veg {
         let followers = Followers::new(&surr);
         let earth = Earthwork::new(base, &hm);
         let bands = project_bands(&p);
+        let tags = read_tags(SHIPPED_TAGS).unwrap();
+        let stand_bands = stand_bands(&p, &bands, &tags);
         Veg {
             p,
             osm,
@@ -863,7 +866,8 @@ impl Veg {
             earth,
             hm,
             bands,
-            tags: read_tags(SHIPPED_TAGS).unwrap(),
+            stand_bands,
+            tags,
         }
     }
 
@@ -880,6 +884,7 @@ impl Veg {
             earth: &self.earth,
             heightmap: &self.hm,
             bands: &self.bands,
+            stand_bands: &self.stand_bands,
             tags: &self.tags,
         }
     }
@@ -2432,6 +2437,123 @@ fn a_stand_holds_conifers_only() {
         elsewhere.iter().any(|o| v.tag(o).leaf == Leaf::Broadleaved),
         "the open forest keeps its beech"
     );
+}
+
+/// A project with one band of the given trees up to `below_m`.
+fn one_band(p: &mut Project, below_m: f64, broadleaved: f64, trees: &[(&str, f64)]) {
+    p.vegetation.bands = vec![BandSetting {
+        below_m,
+        broadleaved,
+        density: 1.0,
+        trees: trees.iter().map(|(n, s)| ((*n).to_owned(), *s)).collect(),
+        bushes: BTreeMap::new(),
+    }];
+}
+
+/// The trees (of any fill) in the stand zone below `top`, in the stand noise: their number and their species.
+fn stand_trees(v: &Veg, objects: &[GeneratedObject], top: f64) -> Vec<String> {
+    objects
+        .iter()
+        .filter(|o| v.tag(o).kind == ModelKind::Tree)
+        .filter(|o| {
+            let (zone, stand) = in_stand_zone(v, top, (o.x, o.y));
+            zone && stand
+        })
+        .map(|o| v.tag(o).species.clone())
+        .collect()
+}
+
+#[test]
+fn a_cold_stand_never_replaces_a_band_without_spruce() {
+    // a band of birch only: the boreal profile's spruce stands have no tree to stand of, so no spruce grows anywhere
+    let mut p = project();
+    p.climate = Climate::Cold;
+    one_band(&mut p, 1200.0, 1.0, &[("betula", 100.0)]);
+    let v = Veg::new(
+        p,
+        Some(&forest_cover),
+        OsmData::default(),
+        Surroundings::default(),
+        northward(900.0, 0.5),
+    );
+    assert_eq!(v.stand_bands, [false]);
+    let objects = v.run(150.0, 200.0, 850.0, 900.0);
+    let in_zone = stand_trees(&v, &objects, 1200.0);
+    assert!(
+        in_zone.len() > 15,
+        "{} trees where stands would be",
+        in_zone.len()
+    );
+    let trees: Vec<_> = objects
+        .iter()
+        .filter(|o| v.tag(o).kind == ModelKind::Tree)
+        .map(|o| v.tag(o).species.clone())
+        .collect();
+    assert!(trees.len() > 300, "{} trees", trees.len());
+    assert!(
+        trees.iter().all(|s| s.starts_with("betula")),
+        "a tree that is no birch: {:?}",
+        trees.iter().find(|s| !s.starts_with("betula"))
+    );
+}
+
+#[test]
+fn an_alpine_stand_never_falls_through_to_a_conifer_the_band_lacks() {
+    // a band of beech only: no needleleaved tree of the band, so the stands plant none and the forest thins as usual
+    let mut p = project();
+    one_band(&mut p, 1500.0, 1.0, &[("fagus", 100.0)]);
+    let v = Veg::new(
+        p,
+        Some(&forest_cover),
+        OsmData::default(),
+        Surroundings::default(),
+        northward(1000.0, 0.6),
+    );
+    assert_eq!(v.stand_bands, [false]);
+    let objects = v.run(150.0, 300.0, 850.0, 900.0);
+    assert!(
+        objects
+            .iter()
+            .filter(|o| v.tag(o).kind == ModelKind::Tree)
+            .all(|o| v.tag(o).leaf == Leaf::Broadleaved),
+        "a conifer in a band of beech"
+    );
+    let in_zone = stand_trees(&v, &objects, 1500.0);
+    assert!(
+        in_zone.len() > 40,
+        "{} trees where stands would be",
+        in_zone.len()
+    );
+    // and the stand does not hold the density back there: the forest thins in the noise like everywhere else
+    let input = v.input();
+    let (mut marked, mut thinned) = (0, 0);
+    for i in 0..70 {
+        for j in 0..70 {
+            let at = (200.0 + 10.0 * f64::from(i), 300.0 + 10.0 * f64::from(j));
+            let (zone, stand) = in_stand_zone(&v, 1500.0, at);
+            if zone && stand && (1380.0..1440.0).contains(&eff(&v, at)) {
+                marked += 1;
+                thinned += usize::from(share_at(&input, "forest", at) < 0.999);
+            }
+        }
+    }
+    assert!(marked > 30, "{marked} places in the stand noise");
+    assert!(thinned * 2 > marked, "{thinned} of {marked} thinned");
+}
+
+#[test]
+fn a_band_with_the_stand_species_keeps_its_stands() {
+    let mut p = project();
+    p.climate = Climate::Cold;
+    one_band(&mut p, 1200.0, 0.5, &[("betula", 50.0), ("picea", 50.0)]);
+    let v = Veg::new(
+        p,
+        Some(&forest_cover),
+        OsmData::default(),
+        Surroundings::default(),
+        northward(900.0, 0.5),
+    );
+    assert_eq!(v.stand_bands, [true]);
 }
 
 #[test]

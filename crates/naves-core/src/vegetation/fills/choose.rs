@@ -260,15 +260,17 @@ impl Recipe {
         }
     }
 
-    /// A wish for one species by its prefix (the small pines, the Nasdara pine) or for the bushes of a stand (needle-
-    /// leaved only, the band's own bushes): it never gives the species or the leaf type up, so where the models are
-    /// missing it has no answer and the caller takes something else (a stand then has no bushes).
+    /// A wish for one species by its prefix (the small pines, the Nasdara pine) or for the plants of a stand (the
+    /// band's own species that the stand rule accepts): it never gives the species or the leaf type up, so where the
+    /// models are missing it has no answer and the caller takes something else (a stand then has no bushes).
     fn wants_species(self) -> bool {
         matches!(
             self,
             Recipe::DwarfPine
                 | Recipe::DwarfBrutia
                 | Recipe::ScrubTree
+                | Recipe::StandForest
+                | Recipe::StandEdgeTree
                 | Recipe::StandUndergrowth
                 | Recipe::StandEdgeBush
         )
@@ -349,18 +351,40 @@ impl Recipe {
     }
 }
 
-/// `spec` for a dense stand: the band's needleleaved trees, or the one species that the profile's rule names.
+/// `spec` for a dense stand: the band's needleleaved trees, or the band's trees of the species that the profile's
+/// rule names. The band's own species are never replaced: where the band names none that the rule accepts, nothing
+/// matches (such a band has no stands, see [`super::stand_bands`]).
 fn in_stand(spec: Spec, rule: StandRule) -> Spec {
     match rule {
         StandRule::Conifers => Spec {
             leaf: Some(Leaf::Needleleaved),
             ..spec
         },
-        StandRule::Species(prefix) => Spec {
-            leaf: None,
-            prefixes: vec![(prefix.to_owned(), 1.0)],
-            ..spec
-        },
+        StandRule::Species(prefix) => {
+            // a band prefix inside the rule's species stays, one that is shorter (`pi` for `pinus`) narrows to it
+            let mut prefixes: Vec<(String, f64)> = spec
+                .prefixes
+                .iter()
+                .filter_map(|(name, share)| {
+                    if name.starts_with(prefix) {
+                        Some((name.clone(), *share))
+                    } else {
+                        prefix
+                            .starts_with(name.as_str())
+                            .then(|| (prefix.to_owned(), *share))
+                    }
+                })
+                .collect();
+            if prefixes.is_empty() {
+                // a prefix with no weight matches nothing (an empty list would match every species)
+                prefixes.push((prefix.to_owned(), 0.0));
+            }
+            Spec {
+                leaf: None,
+                prefixes,
+                ..spec
+            }
+        }
     }
 }
 
