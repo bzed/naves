@@ -13,6 +13,9 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- Scrub follows the altitude bands (no lowland shrubs in the conifer bands, the belt's plants in the dwarf-pine belt,
+  none above the last band, thinning towards the tree line), the undergrowth and edge bushes of a dense stand are
+  needleleaved, and the closed thickets of the belt have larger plants (scale 1.4 to 1.8) at 0.8 of the hedge spacing.
 - Dense pine stands and a tree line for each climate: a second noise marks stands where the forest below the tree
   line keeps its full density and holds conifers only (spruce on a cold map, pines on a dry one, on its shady slopes),
   the alpine dwarf-pine belt has closed thickets and covers more ground, `b_pinusbrutia_1s` (Nasdara) is part of the

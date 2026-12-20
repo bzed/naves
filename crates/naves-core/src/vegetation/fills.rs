@@ -320,8 +320,12 @@ impl Builder<'_, '_> {
                     key.clone_into(&mut thicket.id);
                     // the density follows the spacing: the plants close up to the distance of a hedge's plants
                     // (never sparser than a patch, whatever a `[[fill]]` makes of the hedge)
-                    let spacing = self.spacing("hedge").min(base.spacing_m);
+                    // and closer (design 9.7): the plants are larger, so their crowns touch at a smaller spacing
+                    let hedge = self.spacing("hedge").min(base.spacing_m);
+                    let spacing =
+                        (hedge * THICKET_SPACING_FACTOR).max(crate::fill::poisson::MIN_SPACING_M);
                     let close = spacing / base.spacing_m;
+                    thicket.scale = THICKET_SCALE;
                     thicket.spacing_m = spacing;
                     thicket.density_per_ha = base.density_per_ha / (close * close);
                     self.out.extra_presets.insert(key.to_owned(), thicket);
@@ -604,6 +608,11 @@ pub(super) const KAMPF_TREE_SHARE: f64 = 0.04;
 const DWARF_TREE_SCALE: f64 = 0.6;
 /// The key of the preset of the belt's closed thickets: the dwarf-pine preset with the spacing of a hedge.
 pub(super) const THICKET_PRESET: &str = "dwarf_pine/thicket";
+/// The scale of the plants of a closed thicket (design 9.7): the bush models are too small to read as a thicket.
+const THICKET_SCALE: (f64, f64) = (1.4, 1.8);
+/// The spacing of a thicket as a share of the hedge spacing (design 9.7: about 0.8 of the scaled crown). The tags
+/// carry no crown radius, so this is a factor on the spacing the thicket had before.
+const THICKET_SPACING_FACTOR: f64 = 0.8;
 
 /// The fills of a map, in the order they take their places: the map-wide forest, edge, undergrowth and scrub,
 /// the tree groups, the strips (scrub under power lines, riparian), the parks, then the rows, hedges and trees.
@@ -730,6 +739,26 @@ fn band_density(input: &VegetationInput<'_>, at: (f64, f64)) -> f64 {
     band.density * clumped_factor(line.factor_density, clump)
 }
 
+/// The share of scrub that stays at `at` (design 9.7): scrub ground, nothing above the last band, all of it in a belt
+/// of bushes, and in a band with trees the thinning of the tree line (the forest's, in clumps, without the exemption
+/// of a stand: scrub is no part of a stand).
+fn scrub_share(input: &VegetationInput<'_>, at: (f64, f64)) -> f64 {
+    if input.surfaces.at(at.0, at.1) != SurfaceClass::Scrub {
+        return 0.0;
+    }
+    let site = site(input, at);
+    let Some(band) = site.band.and_then(|i| input.bands.get(i)) else {
+        return 0.0;
+    };
+    if !has_trees(band) {
+        return 1.0;
+    }
+    let profile = Wander::of(input.project).profile;
+    let line = tree_line_at(input.bands, profile, site.effective_m);
+    let clump = clump_noise(input.project.vegetation.seed, &input.project.scale, at);
+    clumped_factor(line.factor_density, clump)
+}
+
 /// The share of the dwarf-pine belt that stays at `at`: in a patch of a band with bushes and no trees all of it
 /// (nothing on rock), outside the patches only the single small trees of the Kampfzone. Where the belt has a closed
 /// thicket (`thicket`: the fill with the spacing of a hedge) the thicket takes the place of the patch.
@@ -790,7 +819,7 @@ pub fn share_at(input: &VegetationInput<'_>, preset: &str, at: (f64, f64)) -> f6
                 0.0
             }
         }
-        "scrub" => f64::from(input.surfaces.at(at.0, at.1) == SurfaceClass::Scrub),
+        "scrub" => scrub_share(input, at),
         "corridor_scrub" => {
             let d = CORRIDOR_FOREST_M;
             let near = [
@@ -896,7 +925,10 @@ pub fn place_fills(
         if !is_tree(&o.model) {
             continue;
         }
-        o.scale *= if o.id.feature.starts_with("dwarf_pine") {
+        o.scale *= if o.id.feature.starts_with(THICKET_PRESET) {
+            // a small tree of a thicket is as small as one of a patch: the larger scale is for the bushes
+            DWARF_TREE_SCALE * 2.0 / (THICKET_SCALE.0 + THICKET_SCALE.1)
+        } else if o.id.feature.starts_with("dwarf_pine") {
             DWARF_TREE_SCALE
         } else {
             tree_line_at(

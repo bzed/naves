@@ -2626,10 +2626,15 @@ fn pinus_brutia_is_part_of_the_default_belt() {
         .collect();
     let share = brutia.len() as f64 / belt.len() as f64;
     assert!((0.1..0.2).contains(&share), "{share} of {}", belt.len());
-    // a bush at the scale of any plant, not the small scale of the small pines
+    // a bush at the scale of any plant (larger in a thicket, design 9.7), not the small scale of the small pines
     for o in &brutia {
         assert_eq!(v.tag(o).kind, ModelKind::Bush);
-        assert!((0.89..1.11).contains(&o.scale), "scale {}", o.scale);
+        let range = if o.id.feature.starts_with("dwarf_pine/thicket") {
+            1.39..1.81
+        } else {
+            0.89..1.11
+        };
+        assert!(range.contains(&o.scale), "scale {}", o.scale);
     }
     // the small pines and the spruce bushes are still there
     assert!(belt.iter().any(|o| o.model.contains("pinussylvestris")));
@@ -2673,5 +2678,234 @@ fn pinus_brutia_stays_in_the_belt_of_a_temperate_map() {
             models.iter().all(|m| !m.to_lowercase().contains("brutia")),
             "{id}: {models:?}"
         );
+    }
+}
+
+// --- scrub with altitude, conifer-only stands, thickets that close (design 9.7) ----------------------------------------
+
+/// Scrub ground everywhere (`WorldCover` 20), on `hm`.
+fn scrub_on(hm: Heightmap) -> Veg {
+    Veg::new(
+        project(),
+        Some(&|_, _| 20),
+        OsmData::default(),
+        Surroundings::default(),
+        hm,
+    )
+}
+
+/// The bushes among `objects`.
+fn bushes<'a>(v: &Veg, objects: &[&'a GeneratedObject]) -> Vec<&'a GeneratedObject> {
+    objects
+        .iter()
+        .copied()
+        .filter(|o| v.tag(o).kind == ModelKind::Bush)
+        .collect()
+}
+
+/// The shrubs of the hedgerows of the lowlands.
+const LOWLAND_SHRUBS: [&str; 5] = ["rosa", "sambucus", "prunus", "crataegus", "corylus"];
+
+#[test]
+fn scrub_above_the_broadleaved_bands_has_no_lowland_shrubs() {
+    // 1500 m at y = 0 to 2000 m at y = 1000; from 1960 m real on no broadleaved band can be picked
+    let v = scrub_on(northward(1500.0, 0.5));
+    let objects = v.run(0.0, 0.0, 1000.0, 1000.0);
+    let scrub = of(&objects, "scrub");
+    let high = |o: &&&GeneratedObject| real_at(&v, o) >= 1960.0;
+    let plants: Vec<_> = bushes(&v, &scrub)
+        .into_iter()
+        .filter(|o| high(&o))
+        .collect();
+    assert!(plants.len() > 50, "{} bushes", plants.len());
+    for o in &plants {
+        let species = &v.tag(o).species;
+        assert!(
+            !LOWLAND_SHRUBS.iter().any(|s| species.starts_with(s)),
+            "{} at {} m",
+            o.model,
+            real_at(&v, o)
+        );
+        // (the belt can be picked from 50 m below the line of the band, at the effective height)
+        assert!(
+            ["picea", "betula", "pinusbrutia", "pinussylvestris"]
+                .iter()
+                .any(|s| species.starts_with(s)),
+            "{} at {} m",
+            o.model,
+            real_at(&v, o)
+        );
+    }
+    // the band of 800 to 1400 m (35 % broadleaved trees) keeps its shrubs
+    let lowland = scrub_on(northward(1000.0, 0.3));
+    let objects = lowland.run(0.0, 0.0, 1000.0, 1000.0);
+    let low = bushes(&lowland, &of(&objects, "scrub"));
+    assert!(
+        low.iter().any(|o| LOWLAND_SHRUBS
+            .iter()
+            .any(|s| lowland.tag(o).species.starts_with(s))),
+        "the lowland band keeps the scrub bushes"
+    );
+}
+
+#[test]
+fn scrub_in_the_belt_takes_the_belt_plants() {
+    // 2150 m everywhere: the middle of the belt
+    let v = scrub_on(northward(2150.0, 0.0));
+    let objects = v.run(0.0, 0.0, 1000.0, 1000.0);
+    let scrub = of(&objects, "scrub");
+    assert!(scrub.len() > 200, "{} scrub plants", scrub.len());
+    let belt_species = ["picea", "betula", "pinusbrutia", "pinussylvestris"];
+    for o in &scrub {
+        let species = &v.tag(o).species;
+        assert!(
+            belt_species.iter().any(|s| species.starts_with(s)),
+            "{}",
+            o.model
+        );
+    }
+    // the same mix as the belt: the Nasdara pine is among them
+    assert!(
+        scrub
+            .iter()
+            .any(|o| o.model.to_lowercase().contains("brutia"))
+    );
+    // no Kampfzone trees: the pines are not the small trees of the band below
+    assert!(
+        scrub
+            .iter()
+            .filter(|o| v.tag(o).kind == ModelKind::Tree)
+            .all(|o| v.tag(o).species.starts_with("pinussylvestris"))
+    );
+}
+
+#[test]
+fn no_scrub_bush_above_the_last_band() {
+    let v = scrub_on(northward(2600.0, 0.0));
+    let objects = v.run(0.0, 0.0, 1000.0, 1000.0);
+    assert!(
+        of(&objects, "scrub").is_empty(),
+        "{} scrub plants above the belt",
+        of(&objects, "scrub").len()
+    );
+    let input = v.input();
+    let all = presets(Climate::Temperate, &[]);
+    for i in 0..200 {
+        let r = f64::from(i) / 200.0;
+        assert_eq!(
+            choose_model(&input, &all["scrub"], (500.0, 500.0), r),
+            None,
+            "r = {r}"
+        );
+        assert_eq!(
+            choose_model(&input, &all["corridor_scrub"], (500.0, 500.0), r),
+            None
+        );
+    }
+}
+
+#[test]
+fn scrub_thins_towards_the_tree_line() {
+    // 1560 m at y = 100 to 2040 m at y = 900; the tree line is at 2000 m
+    let v = scrub_on(northward(1500.0, 0.6));
+    let objects = v.run(200.0, 100.0, 800.0, 900.0);
+    let scrub = of(&objects, "scrub");
+    let area = (200.0, 100.0, 800.0, 900.0);
+    let near_line = |at| (1900.0..1960.0).contains(&eff(&v, at));
+    let low = |at| (1560.0..1700.0).contains(&eff(&v, at));
+    let (thin, thin_area) = per_m2(&scrub, &near_line, area);
+    let (full, full_area) = per_m2(&scrub, &low, area);
+    assert!(thin_area > 5000.0 && full_area > 5000.0);
+    assert!(
+        thin < 0.7 * full,
+        "{thin} per m2 near the line, {full} below"
+    );
+}
+
+#[test]
+fn a_stand_has_conifer_undergrowth_only() {
+    // 1560 m at y = 100 to 2040 m at y = 900; the tree-line band's bushes are birch and spruce
+    let v = forest_on(northward(1500.0, 0.6));
+    let objects = v.run(200.0, 100.0, 800.0, 900.0);
+    let (mut in_stands, mut elsewhere) = (Vec::new(), Vec::new());
+    for name in ["undergrowth", "forest_edge"] {
+        for o in bushes(&v, &of(&objects, name)) {
+            if !(1850.0..1950.0).contains(&eff(&v, (o.x, o.y))) {
+                continue;
+            }
+            let (zone, stand) = in_stand_zone(&v, 2000.0, (o.x, o.y));
+            if zone && stand {
+                in_stands.push(o);
+            } else {
+                elsewhere.push(o);
+            }
+        }
+    }
+    assert!(in_stands.len() > 20, "{} bushes in stands", in_stands.len());
+    assert!(
+        in_stands
+            .iter()
+            .all(|o| v.tag(o).leaf == Leaf::Needleleaved),
+        "a broadleaved bush in a stand"
+    );
+    assert!(
+        elsewhere.iter().any(|o| v.tag(o).leaf == Leaf::Broadleaved),
+        "the open forest keeps its birch bushes"
+    );
+}
+
+#[test]
+fn belt_stand_plants_are_larger_and_closer() {
+    let v = forest_on(northward(2150.0, 0.0));
+    let objects = v.run(0.0, 0.0, 1000.0, 1000.0);
+    let belt = of(&objects, "dwarf_pine");
+    let thicket: Vec<_> = bushes(
+        &v,
+        &belt
+            .iter()
+            .copied()
+            .filter(|o| o.id.feature.starts_with("dwarf_pine/thicket"))
+            .collect::<Vec<_>>(),
+    );
+    assert!(thicket.len() > 1000, "{} plants", thicket.len());
+    for o in &thicket {
+        assert!((1.4 - 1e-9..=1.8 + 1e-9).contains(&o.scale), "{}", o.scale);
+    }
+    let mean = thicket.iter().map(|o| o.scale).sum::<f64>() / thicket.len() as f64;
+    assert!((1.5..1.7).contains(&mean), "mean scale {mean}");
+    // closer than the 1.5 m of a hedge, not closer than the spacing of a stand
+    let mut nearest = f64::INFINITY;
+    for (i, a) in thicket.iter().enumerate() {
+        for b in thicket[i + 1..].iter().take(300) {
+            nearest = nearest.min((a.x - b.x).hypot(a.y - b.y));
+        }
+    }
+    assert!((1.0..1.5).contains(&nearest), "nearest pair {nearest} m");
+}
+
+#[test]
+fn outside_belt_stands_nothing_changes() {
+    // the default presets keep their spacing and scale
+    let all = presets(Climate::Temperate, &[]);
+    assert!((all["dwarf_pine"].spacing_m - 2.5).abs() < 1e-9);
+    assert_eq!(all["dwarf_pine"].scale, (0.9, 1.1));
+    assert!((all["hedge"].spacing_m - 1.5).abs() < 1e-9);
+    // the patches of the belt: scale 0.9 to 1.1 and the spacing of 2.5 m
+    let v = forest_on(northward(2150.0, 0.0));
+    let objects = v.run(0.0, 0.0, 1000.0, 1000.0);
+    let patches: Vec<_> = of(&objects, "dwarf_pine")
+        .into_iter()
+        .filter(|o| {
+            !o.id.feature.starts_with("dwarf_pine/thicket") && v.tag(o).kind == ModelKind::Bush
+        })
+        .collect();
+    assert!(patches.len() > 500, "{} plants", patches.len());
+    for o in &patches {
+        assert!((0.9 - 1e-9..=1.1 + 1e-9).contains(&o.scale), "{}", o.scale);
+    }
+    for (i, a) in patches.iter().enumerate().take(300) {
+        for b in patches[i + 1..].iter().take(300) {
+            assert!((a.x - b.x).hypot(a.y - b.y) >= 2.5 - 1e-6);
+        }
     }
 }

@@ -17,7 +17,7 @@ use crate::fill::{FillPreset, weighted};
 use crate::surface::SurfaceClass;
 use crate::surround::{KeepKind, YOUNG_ONLY_FROM_M};
 use crate::vegetation::bands::{
-    Band, DWARF_PINE_SPECIES, StandRule, Wander, has_trees, tree_line_at,
+    Band, DWARF_PINE_SPECIES, StandRule, Wander, has_trees, is_belt, tree_line_at,
 };
 use crate::vegetation::tags::{Kind, Leaf, Stand, TreeTags, Variant};
 
@@ -182,10 +182,14 @@ enum Recipe {
     StandForest,
     /// The edge trees in a dense stand.
     StandEdgeTree,
+    /// The undergrowth in a dense stand: needleleaved bushes only (design 9.7).
+    StandUndergrowth,
+    /// The edge bushes in a dense stand.
+    StandEdgeBush,
 }
 
 impl Recipe {
-    const ALL: [Recipe; 20] = [
+    const ALL: [Recipe; 22] = [
         Recipe::Forest,
         Recipe::Undergrowth,
         Recipe::EdgeBush,
@@ -206,6 +210,8 @@ impl Recipe {
         Recipe::DwarfBrutia,
         Recipe::StandForest,
         Recipe::StandEdgeTree,
+        Recipe::StandUndergrowth,
+        Recipe::StandEdgeBush,
     ];
 
     /// The leaf type the recipe asks for, given the one that the place or the preset suggests.
@@ -248,14 +254,23 @@ impl Recipe {
         match self {
             Recipe::Forest => Recipe::StandForest,
             Recipe::EdgeTree => Recipe::StandEdgeTree,
+            Recipe::Undergrowth => Recipe::StandUndergrowth,
+            Recipe::EdgeBush => Recipe::StandEdgeBush,
             other => other,
         }
     }
 
-    /// A wish for one species by its prefix (the small pines, the Nasdara pine): it never gives the species up, so
-    /// where the models are missing it has no answer and the caller takes something else.
+    /// A wish for one species by its prefix (the small pines, the Nasdara pine) or for the bushes of a stand (needle-
+    /// leaved only, the band's own bushes): it never gives the species or the leaf type up, so where the models are
+    /// missing it has no answer and the caller takes something else (a stand then has no bushes).
     fn wants_species(self) -> bool {
-        matches!(self, Recipe::DwarfPine | Recipe::DwarfBrutia)
+        matches!(
+            self,
+            Recipe::DwarfPine
+                | Recipe::DwarfBrutia
+                | Recipe::StandUndergrowth
+                | Recipe::StandEdgeBush
+        )
     }
 
     /// What the recipe asks for in a band (`None` above the last one).
@@ -302,6 +317,8 @@ impl Recipe {
             Recipe::Forest => trees(FOREST_SIZES, Stand::Forest, false),
             Recipe::StandForest => in_stand(trees(FOREST_SIZES, Stand::Forest, false), rule),
             Recipe::StandEdgeTree => in_stand(trees(EDGE_TREE_SIZES, Stand::Solitary, false), rule),
+            Recipe::StandUndergrowth => in_stand(bushes(Some(Stand::Forest)), rule),
+            Recipe::StandEdgeBush => in_stand(bushes(None), rule),
             Recipe::Undergrowth => bushes(Some(Stand::Forest)),
             Recipe::EdgeBush | Recipe::DwarfBush => bushes(None),
             Recipe::EdgeTree => trees(EDGE_TREE_SIZES, Stand::Solitary, false),
@@ -759,10 +776,15 @@ pub(super) fn choose(
     let leaf = ctx.osm_leaf;
     match base {
         "forest" => ctx.recipe(ctx.in_stand(Recipe::Forest), leaf, at, r),
-        "undergrowth" => ctx.recipe(Recipe::Undergrowth, leaf, at, r),
+        "undergrowth" => ctx.recipe(ctx.in_stand(Recipe::Undergrowth), leaf, at, r),
         "forest_edge" => {
             if r < EDGE_BUSH_SHARE {
-                ctx.recipe(Recipe::EdgeBush, leaf, at, r / EDGE_BUSH_SHARE)
+                ctx.recipe(
+                    ctx.in_stand(Recipe::EdgeBush),
+                    leaf,
+                    at,
+                    r / EDGE_BUSH_SHARE,
+                )
             } else {
                 let r = (r - EDGE_BUSH_SHARE) / (1.0 - EDGE_BUSH_SHARE);
                 ctx.recipe(ctx.in_stand(Recipe::EdgeTree), leaf, at, r)
@@ -773,9 +795,9 @@ pub(super) fn choose(
         }
         "scrub" => {
             let r = (r - SCRUB_TREE_SHARE) / (1.0 - SCRUB_TREE_SHARE);
-            ctx.recipe(Recipe::ScrubBush, None, at, r)
+            scrub_bush(&ctx, at, r)
         }
-        "corridor_scrub" => ctx.recipe(Recipe::ScrubBush, None, at, r),
+        "corridor_scrub" => scrub_bush(&ctx, at, r),
         "tree_group" => ctx.recipe(Recipe::Group, leaf, at, r),
         "park" => ctx.recipe(Recipe::Park, None, at, r),
         "single_tree" | "tree_row" => single_or_row(&ctx, base, suffix, at, r),
@@ -785,6 +807,27 @@ pub(super) fn choose(
         "riparian" => ctx.recipe(Recipe::Riparian, None, at, r),
         "dwarf_pine" => dwarf_pine(&ctx, base_is_thicket(preset), at, r),
         _ => None,
+    }
+}
+
+/// A bush of scrub (design 9.7), by the altitude band at the place: none above the last band; in a belt of bushes the
+/// belt's plants (without the trees of the Kampfzone); in a band with trees the scrub bushes in the share of the band's
+/// broadleaved trees and otherwise the band's own bushes (or the small models of its trees).
+fn scrub_bush(ctx: &Ctx<'_>, at: (f64, f64), r: f64) -> Option<String> {
+    let band = ctx.band()?;
+    if is_belt(band) {
+        return belt_plant(ctx, false, false, at, r);
+    }
+    let broadleaved = band.broadleaved.clamp(0.0, 1.0);
+    if r < broadleaved {
+        ctx.recipe(Recipe::ScrubBush, None, at, r / broadleaved)
+    } else {
+        ctx.recipe(
+            Recipe::DwarfBush,
+            None,
+            at,
+            (r - broadleaved) / (1.0 - broadleaved),
+        )
     }
 }
 
@@ -824,11 +867,23 @@ fn base_is_thicket(preset: &FillPreset) -> bool {
 /// pine (design 9.6); in the Kampfzone, outside the patches a small tree of the last band with trees, and inside a
 /// few of them too. A closed `thicket` counts as a patch.
 fn dwarf_pine(ctx: &Ctx<'_>, thicket: bool, at: (f64, f64), r: f64) -> Option<String> {
+    belt_plant(ctx, thicket, true, at, r)
+}
+
+/// [`dwarf_pine`]; without `kampf_trees` the plants of the belt's Kampfzone are the same bushes and pines as higher up
+/// (the scrub of the belt has no trees of the band below).
+fn belt_plant(
+    ctx: &Ctx<'_>,
+    thicket: bool,
+    kampf_trees: bool,
+    at: (f64, f64),
+    r: f64,
+) -> Option<String> {
     let belt = ctx.band_index?;
     let data = Wander::of(ctx.input.project).profile.data();
     let bush = |r: f64| ctx.recipe(Recipe::DwarfBush, None, at, r);
     let tree = |r: f64| ctx.recipe_in(belt.checked_sub(1), Recipe::DwarfTree, None, at, r);
-    let kampf = in_kampfzone(ctx.input, ctx.site);
+    let kampf = kampf_trees && in_kampfzone(ctx.input, ctx.site);
     if kampf && !thicket && !in_patch(ctx.input, at) {
         return tree(r);
     }

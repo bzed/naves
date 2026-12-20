@@ -1494,6 +1494,27 @@ fn the_stage_builds_the_alpine_tree_line() {
     );
     // the Nasdara pine is in the install, so it is planted
     assert!(belt.iter().any(|o| o.model.contains("b_pinusbrutia_1s")));
+    // the Nasdara pine of a thicket is larger than that of a patch (design 9.7)
+    let brutia_scale = |thicket: bool| -> Vec<f64> {
+        belt.iter()
+            .filter(|o| o.model.contains("b_pinusbrutia_1s"))
+            .filter(|o| {
+                o.id.as_ref()
+                    .unwrap()
+                    .feature
+                    .starts_with("dwarf_pine/thicket")
+                    == thicket
+            })
+            .map(|o| o.scale)
+            .collect()
+    };
+    let (closed, open) = (brutia_scale(true), brutia_scale(false));
+    assert!(!closed.is_empty() && !open.is_empty());
+    assert!(
+        closed.iter().all(|s| (1.39..1.81).contains(s)),
+        "{closed:?}"
+    );
+    assert!(open.iter().all(|s| (0.89..1.11).contains(s)), "{open:?}");
     // the archive is there: nothing is said about it
     assert!(
         g.violations
