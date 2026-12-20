@@ -29,6 +29,12 @@ Open questions:
 4. **The crash pattern.** The clients die in many tries on both sound outputs (null sink 15 of 22, HyperX 6 of 16 before Task 18): glibc heap aborts (`corrupted size vs. prev_size`,
    `corrupted double-linked list`, `malloc(): unaligned tcache chunk detected`) and `radv/amdgpu: The CS has been rejected`; one kernel ring timeout
    in all of it. Cause not found.
+5. **The density figures from before Task 19 are not comparable.** The default `density_variation` 0.5 makes `density` the upper end of a
+   noise between `density x 0.5` and `density`, so the mean density of forest, edge, undergrowth, scrub and tree groups drops against the
+   uniform default. Measured on flat test terrain (1000 m map, `density` 1.0): the forest has 10322 plants at 0.5 against 15318 at 0 (0.67),
+   scrub 14940 against 22031 (0.68); the belt's `dwarf_pine` fill is not thinned (68375 both). Edge, undergrowth and tree groups were not
+   measured; they multiply by the same noise, so about 0.67 is an estimate for them. Counts and frame rates measured before Task 19 were
+   taken with the uniform density; set `density_variation = 0` to compare with them.
 
 ## Step 1: the build
 
@@ -572,7 +578,9 @@ The single shots and the logs are in `game-wv_d<depth>_s<scale>/shots` (sites 4 
 - The difference between scale 1.0 and 0.7 is small from above and a little larger at eye height; the difference between
   1.6 and 2.4 m is small in all views.
 
-A moved or replaced belt pine in the GUI stands at the slope sink only (the extra sink belongs to the generated pine).
+A belt pine that is moved or replaced in the GUI is sunk by what it is and where it stands now: a size-1 Scots pine standing in the
+belt gets `belt_pine_sink_m`, any other plant, or a pine standing outside the belt, only the slope sink (whichever fill its id names).
+The generated pines are sunk as before.
 
 ### Verification (the sheets looked identical: do the variants differ?)
 

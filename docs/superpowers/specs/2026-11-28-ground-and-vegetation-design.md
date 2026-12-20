@@ -585,6 +585,9 @@ a scale range of their own. The values are found in the game: a test build place
 third, half and two thirds of the model's height) and scales (1.0 and 0.7), and the maintainer picks from the
 pictures. Until then the belt is unchanged.
 
+The game check (results note, sections "Task 21" and "Task 21 shallow depths") found these fractions of the box height too
+deep: the visible crown of the `1f` is about 2 m of its 4.85 m box, so the useful range is 0.3 to 1.0 m.
+
 **The test client without sound and on one GPU.** The crashes of the in-game check (results note) are not tied to
 the sound output; the logs end in heap corruption and in the graphics driver rejecting work. The machine has two
 GPUs, and the headless sway, which has no screen, picks its render device itself (`Failed to get backend DRM FD` in
