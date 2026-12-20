@@ -2325,6 +2325,13 @@ fn the_belt_does_not_grow_on_rock_steeper_than_35_degrees() {
     );
     let on_steep = belt_count(&steep);
     assert_eq!(on_steep, 0, "{on_steep} belt plants on 40° rock");
+    // the same 40° slope as grass holds the belt: the rock, not the slope, keeps it off
+    let steep_grass = forest_on(northward(2150.0, 0.84));
+    let on_steep_grass = belt_count(&steep_grass);
+    assert!(
+        on_steep_grass > 20,
+        "{on_steep_grass} belt plants on 40° grass"
+    );
 }
 
 /// The areas of the belt (the patches and the thickets) of the fills of `v`.
