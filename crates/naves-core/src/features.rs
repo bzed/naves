@@ -880,7 +880,8 @@ fn mostly_inside(area: &WaterArea, points: &[(f64, f64)]) -> bool {
 /// lines, with the id `osm/way/<id>/<part>` (`user/way/<n>/<part>` for a way drawn by the user).
 ///
 /// A node of [`crate::osm::water_nodes_from`] is a [`FeatureKind::WaterPoint`] with the id `osm/node/<id>`: its one
-/// point is its place and its one node its id.
+/// point is its place and its one node its id. A point cannot be cut, so a node outside the map, or within
+/// [`CLIP_INSET_M`] of its edge where the lines are cut, is left out.
 ///
 /// `areas` are the water areas of the map, in map metres: a waterway that lies in an area of a river along more than
 /// half of its length is a [`WaterClass::River`], whatever its own tag says (spec 5.4, `mostly_inside`).
@@ -941,7 +942,7 @@ pub fn water_features(
         let Ok((x, y)) = frame.to_map(node.lat, node.lon) else {
             continue;
         };
-        if !x.is_finite() || !y.is_finite() {
+        if !x.is_finite() || !y.is_finite() || !(lo..=hi).contains(&x) || !(lo..=hi).contains(&y) {
             continue;
         }
         features.push(Feature {

@@ -104,7 +104,8 @@ impl WaterArea {
 ///
 /// A ring that cannot be closed (an extract cut it), that misses a node, or that cannot be projected is left out, as
 /// is an area none of whose points lies on the map. The rings are the ones [`crate::osm::land_from`] assembles, from
-/// the ways of the copy.
+/// the ways of the copy. A way that is a member of a water relation is no area of its own: the relation carries it,
+/// with its holes.
 #[must_use]
 pub fn water_areas(data: &OsmData, frame: &MapGeo) -> Vec<WaterArea> {
     // the nodes of the ways that are an area and of the members of an area relation, and those ways themselves
@@ -151,6 +152,11 @@ pub fn water_areas(data: &OsmData, frame: &MapGeo) -> Vec<WaterArea> {
         let Some(kind) = WaterAreaKind::of(&way.tags) else {
             continue;
         };
+        // an old-style multipolygon tags its outer way as well as the relation: the relation carries the holes, and the
+        // way must not become a second area on top of it without them
+        if members.contains_key(&way.id) {
+            continue;
+        }
         let raw = [RawWay {
             nodes: way.nodes.clone(),
             inner: false,

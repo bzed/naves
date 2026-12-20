@@ -7,7 +7,9 @@
 //! bridges and the concrete panels), `sakhal/addons/structures_sakhal.pbo` (`bridge_wood2`, `bridge_concrete3`),
 //! `addons/structures_industrial.pbo` (the concrete pipe), the rail models of `addons/structures_rail.pbo`
 //! (standard gauge) and `addons/structures_rail_bliss.pbo` (narrow gauge) and the water models of
-//! `addons/water.pbo` and `addons/water_bliss.pbo` (Livonia's; a missing one is a warning). Folder names are found in any case (`Addons` on a
+//! `addons/water.pbo` and `addons/water_bliss.pbo` (Livonia's, which holds only its own `enoch_*` models: they are
+//! shaped for Livonia's terrain, so none of them is used, and Sakhal's `sakhal/addons/water_sakhal.pbo` is not read for
+//! the same reason; a missing archive is a warning). Folder names are found in any case (`Addons` on a
 //! client install). Each archive is read in process with dayzmake-core: its header gives the prefix (the model
 //! paths are the prefix and the path inside the archive), and only the models the catalog uses are read out of
 //! it, without loading the whole archive. The parsed result is cached per user

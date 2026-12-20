@@ -483,6 +483,30 @@ fn water_areas_keep_their_ids_and_their_kinds() {
     assert!(with_island.contains((605.0, 105.0)));
 }
 
+#[test]
+fn an_old_style_multipolygon_is_one_area() {
+    // OpenStreetMap tags both the outer way and the relation of a lake drawn before multipolygons were the way to do
+    // it. The relation carries the holes, and the way must not become a second lake on top of it without them (review
+    // finding M1).
+    let (outer, outer_refs) = square(1, (100.0, 100.0), 40.0);
+    let (inner, inner_refs) = square(5, (110.0, 110.0), 20.0);
+    let nodes: Vec<(i64, (f64, f64))> = [outer, inner].concat();
+    let data = osm(
+        &nodes,
+        &[
+            (10, &outer_refs, &[("natural", "water")]),
+            (11, &inner_refs, &[]),
+        ],
+        &[(20, &[("natural", "water")], &[(10, false), (11, true)])],
+    );
+    let areas = water_areas(&data, &frame());
+    let found: Vec<(&str, usize)> = areas
+        .iter()
+        .map(|a| (a.id.as_str(), a.holes.len()))
+        .collect();
+    assert_eq!(found, vec![("osm/relation/20", 1)]);
+}
+
 // --- the features of the water of a map ----------------------------------------------------------------------------
 
 /// The water features of the data of a fixture.
@@ -673,6 +697,22 @@ fn a_waterway_inside_the_area_of_a_river_is_a_river_along_most_of_its_length() {
         FeatureKind::Waterway { class, .. } => assert_eq!(class, WaterClass::Stream),
         ref other => panic!("{other:?}"),
     }
+}
+
+#[test]
+fn a_water_point_outside_the_map_is_no_point() {
+    // A ford or a waterfall is a point, so it cannot be cut: a node outside the map is left out, and so is one within
+    // the inset the lines are cut at, so that no point stands where no line may run (review finding M2).
+    let mut data = osm(
+        &[(1, (-50.0, 300.0)), (2, (5.0, 300.0)), (3, (500.0, 500.0))],
+        &[],
+        &[],
+    );
+    for id in [1, 2, 3] {
+        data.nodes.get_mut(&id).unwrap().tags = tags(&[("ford", "yes")]);
+    }
+    let found: Vec<String> = features_of(&data).into_iter().map(|f| f.id).collect();
+    assert_eq!(found, vec!["osm/node/3"]);
 }
 
 #[test]
