@@ -2620,6 +2620,7 @@ mod trees {
 
     const BUSH: &str = "dz\\plants\\bush\\b_corylus.p3d";
     const PINE: &str = "dz\\plants\\tree\\t_pinussylvestris_1s.p3d";
+    const BIG_PINE: &str = "dz\\plants\\tree\\t_pinussylvestris_3f.p3d";
 
     fn tags() -> BTreeMap<String, TreeTags> {
         let tag = |kind| TreeTags {
@@ -2644,6 +2645,14 @@ mod trees {
                 PINE.to_string(),
                 TreeTags {
                     species: "pinussylvestris".to_string(),
+                    ..tag(Kind::Tree)
+                },
+            ),
+            (
+                BIG_PINE.to_string(),
+                TreeTags {
+                    species: "pinussylvestris".to_string(),
+                    size: 3,
                     ..tag(Kind::Tree)
                 },
             ),
@@ -2890,6 +2899,20 @@ mod trees {
             ),
             vec![Rule::TreeAboveTreeLine]
         );
+    }
+
+    #[test]
+    fn only_a_small_scots_pine_is_a_belt_plant() {
+        let r = VegetationReport::default();
+        // 2200 m is the middle of the belt: a Scots pine of size 3 is a forest tree, whichever fill it belongs to
+        for fill in ["dwarf_pine", "scrub", "single_tree"] {
+            let big = PlacedObject {
+                model: BIG_PINE.to_string(),
+                ..of_fill(fill, (10.0, 10.0))
+            };
+            let found = run(&[big], Vec::new(), &bands(), 2200.0, &r);
+            assert_eq!(found, vec![Rule::TreeAboveTreeLine], "{fill}");
+        }
     }
 
     #[test]

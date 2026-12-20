@@ -868,8 +868,12 @@ fn single_or_row(
     } else {
         ctx.osm_leaf
     });
-    // no band: above the tree line
-    ctx.band_index?;
+    // no band: above the tree line; a belt of bushes: no tree either, except in its Kampfzone (a species of the tags
+    // does not make a tree grow where the bands let none)
+    let band = ctx.band()?;
+    if !has_trees(band) && !in_kampfzone(ctx.input, ctx.site) {
+        return None;
+    }
     for name in species {
         if let Some(model) = ctx.species(recipe, name, at, r) {
             return Some(model);

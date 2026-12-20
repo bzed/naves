@@ -27,9 +27,9 @@ use crate::surround::{
     follow_line, follow_point,
 };
 use crate::vegetation::bands::{
-    Band, StandRule, Wander, band_index_for, belt_may_hold_between, clump_noise, clumped_factor,
-    effective_height_m, effective_margin_m, faces_away_from_sun, has_trees, in_dense_stand,
-    in_dwarf_patch, is_belt, position_roll, tree_line_at, tree_line_m,
+    Band, DWARF_PINE_SPECIES, StandRule, Wander, band_index_for, belt_may_hold_between,
+    clump_noise, clumped_factor, effective_height_m, effective_margin_m, faces_away_from_sun,
+    has_trees, in_dense_stand, in_dwarf_patch, is_belt, position_roll, tree_line_at, tree_line_m,
 };
 use crate::vegetation::forest::Forest;
 use crate::vegetation::tags::{Kind as PlantKind, Leaf, TreeTags};
@@ -728,6 +728,14 @@ pub fn vegetation_fills(input: &VegetationInput<'_>) -> Fills {
     b.groups();
     b.strips();
     if let Some(data) = input.osm {
+/// Whether the altitude band at `at` is a belt of bushes.
+fn in_belt(input: &VegetationInput<'_>, at: (f64, f64)) -> bool {
+    site(input, at)
+        .band
+        .and_then(|i| input.bands.get(i))
+        .is_some_and(is_belt)
+}
+
         b.osm(data);
     }
     b.out
@@ -1042,15 +1050,19 @@ pub fn place_fills(
             // a small tree of a thicket is as small as one of a patch: the larger scale is for the bushes
             DWARF_TREE_SCALE * 2.0 / (THICKET_SCALE.0 + THICKET_SCALE.1)
         } else if o.id.feature.starts_with("dwarf_pine")
-            || site(input, (o.x, o.y))
-                .band
-                .and_then(|i| input.bands.get(i))
-                .is_some_and(is_belt)
+            || (is_belt_pine(&o.model) && in_belt(input, (o.x, o.y)))
         {
-            // (a tree in a belt of bushes is a small pine of the belt, whichever fill it belongs to)
+            // (a small pine in a belt of bushes is a pine of the belt, whichever fill it belongs to; another tree
+            // there, a mapped one in the Kampfzone, has the scale of the tree line)
             DWARF_TREE_SCALE
         } else {
             tree_line_at(
+    let is_belt_pine = |model: &str| {
+        input
+            .tags
+            .get(&model.to_lowercase())
+            .is_some_and(|t| t.species == DWARF_PINE_SPECIES && t.size == 1)
+    };
                 input.bands,
                 Wander::of(input.project).profile,
                 site(input, (o.x, o.y)).effective_m,

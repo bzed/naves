@@ -109,7 +109,8 @@ so painting a place keeps the belt off it) and never on slopes above 45 degrees.
 stands, with larger plants (a scale of 1.4 to 1.8 instead of 0.9 to 1.1, because the bush models are small) at 0.8 of
 the spacing of a hedge (1.2 m, so that the crowns touch; the tags hold no crown size, so this is a factor on the hedge spacing, to be judged in the game) and at the density that goes with it. In its lowest 100 m
 a few single small trees of the last band with trees stand between the patches (the *Kampfzone*) at 0.6 of their
-scale; only the alpine profile has them. There is no forest in a belt of bushes. The game has no *Pinus mugo*.
+scale; only the alpine profile has them. There is no forest in a belt of bushes, and no tree of a mapped
+`natural=tree` either: it is not planted where the bands let none grow (the Kampfzone excepted). The game has no *Pinus mugo*.
 
 The plants of the alpine belt are chosen by code from the tag file: about 15 % are `b_pinusbrutia_1s` (Nasdara, a
 low pine, a bush, at 0.9 to 1.1 of its scale, 1.4 to 1.8 in a thicket; the tag stays dry-only, the belt names the model itself, so it appears nowhere else on a temperate map), about 30 % small Scots pines

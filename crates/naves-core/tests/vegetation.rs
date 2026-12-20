@@ -3251,3 +3251,83 @@ fn the_small_pines_of_belt_scrub_have_the_scale_of_the_belt() {
         assert!((0.45..0.75).contains(&o.scale), "scale {}", o.scale);
     }
 }
+
+// --- review fixes: mapped trees, parks in gaps, thicket scale, tile locality ----------------------------------------
+
+#[test]
+fn a_mapped_tree_is_not_planted_in_a_belt_of_bushes() {
+    let nodes = |p: &Project| {
+        let mut osm = Osm::new(p);
+        for i in 0..8 {
+            osm.node(
+                100.0 + 100.0 * f64::from(i),
+                300.0,
+                &[("natural", "tree"), ("species", "Picea abies")],
+            );
+        }
+        osm.data
+    };
+    // 2250 m is the middle of the belt, above its Kampfzone whatever the noise says: no species makes a tree grow there
+    let p = project();
+    let v = Veg::new(
+        p.clone(),
+        None,
+        nodes(&p),
+        Surroundings::default(),
+        northward(2250.0, 0.0),
+    );
+    let objects = v.run(0.0, 0.0, 1000.0, 1000.0);
+    assert_eq!(of(&objects, "single_tree").len(), 0);
+    // the same trees stand in the forest
+    let low = Veg::new(
+        p.clone(),
+        None,
+        nodes(&p),
+        Surroundings::default(),
+        northward(1500.0, 0.0),
+    );
+    let objects = low.run(0.0, 0.0, 1000.0, 1000.0);
+    assert_eq!(of(&objects, "single_tree").len(), 8);
+}
+
+#[test]
+fn a_mapped_tree_in_the_kampfzone_keeps_the_scale_of_the_tree_line() {
+    // 2040 m: the lowest 100 m of the belt and the top of the last tree band
+    let p = project();
+    let mut osm = Osm::new(&p);
+    for i in 0..60 {
+        osm.node(
+            20.0 + 15.0 * f64::from(i),
+            300.0,
+            &[("natural", "tree"), ("species", "Picea abies")],
+        );
+    }
+    let v = Veg::new(
+        p,
+        None,
+        osm.data,
+        Surroundings::default(),
+        northward(2040.0, 0.0),
+    );
+    let objects = v.run(0.0, 0.0, 1000.0, 1000.0);
+    let trees = of(&objects, "single_tree");
+    assert!(trees.len() > 10, "{} trees", trees.len());
+    // some of them stand at a height where the belt can be picked
+    assert!(
+        trees
+            .iter()
+            .filter(|o| effective_at(&v, o) >= 2010.0)
+            .count()
+            > 3
+    );
+    // the scale of a tree 0 m under the line is 0.8 of 0.9 to 1.1; the belt's small pines have 0.6 of it
+    for o in &trees {
+        assert!(
+            o.scale > 0.7,
+            "scale {} at {} m",
+            o.scale,
+            effective_at(&v, o)
+        );
+    }
+}
+

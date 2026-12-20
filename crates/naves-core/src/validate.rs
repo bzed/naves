@@ -469,11 +469,12 @@ pub fn check_vegetation(
             .is_some_and(|t| t.kind == Kind::Tree);
         if is_tree {
             let effective = effective_height_m(hm, scale, at, wander);
-            // only the small pines of the belt stand in it, whichever fill they belong to (the dwarf-pine fill, scrub);
-            // the Kampfzone's trees are the band's and the forest's trees stay below the line
+            // only the small pines of the belt (the Scots pines of size 1) stand in it, whichever fill they belong to
+            // (the dwarf-pine fill, scrub); the Kampfzone's trees are the band's and the forest's trees stay below the
+            // line
             let dwarf_pine = tags
                 .get(&tree.model.to_lowercase())
-                .is_some_and(|t| t.species == DWARF_PINE_SPECIES);
+                .is_some_and(|t| t.species == DWARF_PINE_SPECIES && t.size == 1);
             let allowed = tree_may_grow_at(bands, wander.profile, effective)
                 || (dwarf_pine && belt_may_hold_at(bands, effective));
             if !allowed {
