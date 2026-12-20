@@ -777,8 +777,8 @@ fn metres_of(tags: &BTreeMap<String, String>, key: &str) -> Option<f64> {
 }
 
 /// The class of a waterway (spec 5.4): a river and a canal are rivers; a stream and a brook are streams, but one that
-/// carries water part of the year, a ditch and a drain are creeks; and any waterway inside the area of a river is a
-/// river, whatever its own tag says (ruling F1).
+/// carries water part of the year, a ditch and a drain are creeks; and a waterway that lies in the area of a river
+/// along **most of its length** is a river, whatever its own tag says (ruling F1, review finding I2).
 ///
 /// This is the one class function of Náves: [`crate::water::WaterArea`] and the water stage read it, and so does the
 /// corridor step, which knows of no river area.
@@ -852,6 +852,27 @@ impl WaterStep {
     }
 }
 
+/// Whether more than half of the length of `points` lies inside `area`.
+///
+/// A segment counts as inside where its midpoint does: OpenStreetMap nodes a waterway densely and a river's area is far
+/// wider than the samples are apart, so the share of the segments' lengths is the share of the line's. A line that only
+/// **ends** in the area is outside it — a tributary ends on the centre line of its river, and its last node is inside
+/// the river's area — and so is a line that merely crosses it (review finding I2).
+fn mostly_inside(area: &WaterArea, points: &[(f64, f64)]) -> bool {
+    let (mut inside, mut total) = (0.0, 0.0);
+    for pair in points.windows(2) {
+        let &[a, b] = pair else {
+            continue;
+        };
+        let length = (b.0 - a.0).hypot(b.1 - a.1);
+        total += length;
+        if area.contains((f64::midpoint(a.0, b.0), f64::midpoint(a.1, b.1))) {
+            inside += length;
+        }
+    }
+    total > 0.0 && inside / total > 0.5
+}
+
 /// The waterways and the water points of `ways` and `nodes` that lie on the map, in map metres.
 ///
 /// A way is a waterway if its `waterway` tag names one of the six kinds and it is no road ([`water_kind`]). The lines
@@ -861,9 +882,9 @@ impl WaterStep {
 /// A node of [`crate::osm::water_nodes_from`] is a [`FeatureKind::WaterPoint`] with the id `osm/node/<id>`: its one
 /// point is its place and its one node its id.
 ///
-/// `areas` are the water areas of the map, in map metres: a waterway inside an area of a river is a
-/// [`WaterClass::River`], whatever its own tag says (spec 5.4). `map_size_m` is the side of the square map. The build
-/// calls this only with the water stage on.
+/// `areas` are the water areas of the map, in map metres: a waterway that lies in an area of a river along more than
+/// half of its length is a [`WaterClass::River`], whatever its own tag says (spec 5.4, `mostly_inside`).
+/// `map_size_m` is the side of the square map. The build calls this only with the water stage on.
 #[must_use]
 pub fn water_features(
     ways: &[OsmWay],
@@ -893,10 +914,10 @@ pub fn water_features(
         };
         let intermittent = is_intermittent(&way.tags);
         for (part, (points, nodes)) in runs.into_iter().enumerate() {
-            // the area of a river carries a river, whatever the line itself is tagged
-            let in_river_area = areas.iter().any(|area| {
-                area.kind == WaterAreaKind::RiverArea && points.iter().any(|&p| area.contains(p))
-            });
+            // the area of a river carries a river along the run that is in it, whatever the line itself is tagged
+            let in_river_area = areas
+                .iter()
+                .any(|area| area.kind == WaterAreaKind::RiverArea && mostly_inside(area, &points));
             features.push(Feature {
                 id: format!("{prefix}/{part}"),
                 way_id: way.id,

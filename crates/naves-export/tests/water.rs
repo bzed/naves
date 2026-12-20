@@ -192,7 +192,7 @@ fn the_fixture_holds_every_kind_of_water() {
         "{kinds:?}"
     );
     // the area of the river holds a line of the fixture, so the rule that a waterway inside it carries the water of a
-    // river is exercised here too: the ditch (way 404) runs through it and comes out a river
+    // river is exercised here too: the ditch (way 404) runs 40 of its 50 m through it and comes out a river
     let river = areas
         .iter()
         .find(|area| area.kind == WaterAreaKind::RiverArea)
@@ -212,5 +212,16 @@ fn the_fixture_holds_every_kind_of_water() {
             _ => false,
         }),
         "the ditch inside the river area is not a river: {features:?}"
+    );
+    // and a tributary that ends inside the area stays the stream it is: one point in the area is no reason for a river
+    // (review finding I2)
+    assert!(
+        features.iter().any(|feature| match feature.kind {
+            FeatureKind::Waterway { class, .. } => {
+                class == WaterClass::Stream && feature.way_id == 410
+            }
+            _ => false,
+        }),
+        "the tributary that ends in the river area is not a stream: {features:?}"
     );
 }

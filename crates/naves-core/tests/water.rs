@@ -588,34 +588,82 @@ fn the_waterways_of_a_map_come_out_with_their_class() {
 }
 
 #[test]
-fn a_waterway_inside_the_area_of_a_river_is_a_river() {
-    // a stream that runs through `water=river` carries the water of a river (spec 5.4)
-    let (area, refs) = square(50, (100.0, 280.0), 100.0);
-    let mut nodes = vec![(1, (150.0, 300.0)), (2, (600.0, 300.0))];
-    nodes.extend(area);
+fn a_waterway_inside_the_area_of_a_river_is_a_river_along_most_of_its_length() {
+    // A stream that runs through `water=river` carries the water of a river (spec 5.4) where **most of its length**
+    // lies in the area, not where one of its points does: a tributary ends on the centre line of its river, which is a
+    // node inside the area, and it must stay the stream it is (review finding I2).
+    let (area, area_refs) = square(50, (100.0, 280.0), 100.0);
+    let mut nodes = area;
+    let mut set = |ids: &[(i64, f64)]| {
+        for &(id, x) in ids {
+            nodes.push((id, (x, 300.0)));
+        }
+    };
+    // 50 m of the way's 150 m from (50, 300) to (200, 300) lie in the area: two of its three segments
+    set(&[(1, 50.0), (2, 100.0), (3, 150.0), (4, 200.0)]);
+    // the tributary from (400, 300) to (150, 300): its last node is inside the area, one of its five segments
+    set(&[
+        (5, 400.0),
+        (6, 350.0),
+        (7, 300.0),
+        (8, 250.0),
+        (9, 200.0),
+        (10, 150.0),
+    ]);
+    // two of the five segments of the way from (40, 300) to (290, 300) lie in the area: less than half
+    set(&[
+        (11, 40.0),
+        (12, 90.0),
+        (13, 140.0),
+        (14, 190.0),
+        (15, 240.0),
+        (16, 290.0),
+    ]);
     let data = osm(
         &nodes,
         &[
-            (40, &[1, 2], &[("waterway", "stream")]),
-            (41, &refs, &[("water", "river")]),
+            (40, &[1, 2, 3, 4], &[("waterway", "stream")]),
+            (41, &[5, 6, 7, 8, 9, 10], &[("waterway", "stream")]),
+            (42, &[11, 12, 13, 14, 15, 16], &[("waterway", "stream")]),
+            (45, &area_refs, &[("water", "river")]),
         ],
         &[],
     );
     let features = features_of(&data);
-    let stream = features.iter().find(|f| f.id == "osm/way/40/0").unwrap();
-    match stream.kind {
-        FeatureKind::Waterway { class, .. } => assert_eq!(class, WaterClass::River),
-        ref other => panic!("{other:?}"),
-    }
-    // the same line outside the area stays a stream
-    let (area, refs) = square(60, (700.0, 280.0), 100.0);
-    let mut nodes = vec![(1, (150.0, 300.0)), (2, (600.0, 300.0))];
-    nodes.extend(area);
+    let class_of = |id: &str| {
+        features
+            .iter()
+            .find(|f| f.id == id)
+            .map(|f| match f.kind {
+                FeatureKind::Waterway { class, .. } => class,
+                ref other => panic!("{id}: {other:?}"),
+            })
+            .unwrap()
+    };
+    assert_eq!(
+        class_of("osm/way/40/0"),
+        WaterClass::River,
+        "most of it inside"
+    );
+    assert_eq!(
+        class_of("osm/way/41/0"),
+        WaterClass::Stream,
+        "a tributary ending inside"
+    );
+    assert_eq!(
+        class_of("osm/way/42/0"),
+        WaterClass::Stream,
+        "less than half inside"
+    );
+    // the same line away from the area stays a stream
+    let (area, area_refs) = square(60, (700.0, 280.0), 100.0);
+    let mut nodes = area;
+    nodes.extend([(1, (150.0, 300.0)), (2, (600.0, 300.0))]);
     let data = osm(
         &nodes,
         &[
             (40, &[1, 2], &[("waterway", "stream")]),
-            (41, &refs, &[("water", "river")]),
+            (41, &area_refs, &[("water", "river")]),
         ],
         &[],
     );
