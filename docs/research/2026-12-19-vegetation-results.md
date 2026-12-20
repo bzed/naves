@@ -526,3 +526,50 @@ One run, the four sites of `sites-wm18.json` on the build `wm-t18d1` (out `/var/
 - Whether the game's Vulkan really ran on the RX 9070 was not read from the client's logs (the RPT names no
   adapter); only that `MESA_VK_DEVICE_SELECT` was set for it.
 - `NAVES_GAME_AUDIO=off` stays the default.
+
+## Task 21: sunk and scaled dwarf pines (design 9.8, HEAD b076358b)
+
+**Step 0, model heights.** From the bounding boxes of the game's models (the catalog cache `trees.json`, read from the
+binarized `.p3d` of the install by `tree_catalog`; the box is centred on the model, so its Y extent is the height):
+`t_pinussylvestris_1f` 4.85 m (crown 3.65 x 3.73 m), `t_pinussylvestris_1s` 2.67 m (2.15 x 2.19 m), and the
+`_summer` variants of both have the same boxes. dayzmake has no command for a bounding box, so the box of the
+catalog was used. The depths below are fractions of the 1f height (4.85 m): none, 1.6 m (a third), 2.4 m (half),
+3.2 m (two thirds), the same number of metres at both scales. At scale 0.7 a 1f pine is 3.4 m tall, at 1.0 4.85 m; the
+1s pine (2.67 m, 1.9 m at 0.7) is below the ground completely at 3.2 m.
+
+**Build and run.** The Watzmann small project (`wm-t18d1` of the scratch folder: 4096 m real at 0.5, terrain size 512,
+density 1.0, `density_variation` 0.5) built with the committed code and `VEGETATION_ENABLED` flipped locally (not
+committed), one project per variant with `belt_pine_sink_m` and `belt_pine_scale = [s, s]`: 8 builds of 15 s each. Sites:
+belt stands 4 (1155, 1695) and 5 (1395, 1695) of `sites-wm18.json`, and a new site 7 (450, 330, real height about
+2050 m, 66 small pines in 3600 m2 in the earlier build), shot looking uphill (yaw 20; the first try at yaw 200 looked down
+into the valley and was dropped). One eye and one 30 m top view per site. Client of Task 20 (no sound, RX 9070 pinned).
+One game per variant, so eight games; the sites 4 and 5 are from the first set of runs, site 7 from a second set of eight.
+
+**Starts** (`starts.tsv` of each run, collected in `starts-all.tsv` and `starts7-all.tsv` of the scratch folder): 19
+starts of the client, 16 connected and finished, 2 crashed after connecting (the second set at `d24_s10` and `d24_s07`,
+"the client did not acknowledge the camera"; both were done by the next try) and 1 kicked by the server (`d32_s10`,
+first set; done by the next try). No start failed to start.
+
+**Sheets**, one per depth, rows are the sites 4, 5, 7, columns are eye and top at scale 1.0, then eye and top at scale
+0.7 (2592 x 1179 px):
+- `/var/tmp/naves-veg21.UnSOCA/sheets/depth-0.png` (no sink)
+- `/var/tmp/naves-veg21.UnSOCA/sheets/depth-16.png` (1.6 m)
+- `/var/tmp/naves-veg21.UnSOCA/sheets/depth-24.png` (2.4 m)
+- `/var/tmp/naves-veg21.UnSOCA/sheets/depth-32.png` (3.2 m)
+
+The single shots and the logs are in `game-wv_d<depth>_s<scale>/shots` (sites 4 and 5) and `game7-wv_d<depth>_s<scale>/shots`
+(site 7) of the same folder.
+
+**What they look like** (plain words; the maintainer picks the defaults, none is set):
+- No sink: the pines stand as upright trees among the dark spruce-bush crowns and the lime Pinus brutia crowns; at scale
+  1.0 they stand clearly higher than the bushes at the eye views of site 4, at 0.7 they are lower and thinner.
+- 1.6 m and more: the dark crowns of the belt lie closer to the grass, in the top views as dark round patches between
+  the lime ones and the grass; the tall upright trunk is gone at the eye views. The lime brutia bushes are not touched,
+  so they now stand out above the pines at site 4.
+- 2.4 m and 3.2 m look alike from 30 m up and at eye height: little of the pine is left above the ground, only dark
+  tufts, more of them at scale 1.0 than at 0.7. Whether they read as a Latsche mat is for the maintainer to judge on
+  the sheets; the grass hides much of the lower crown at the eye views.
+- The difference between scale 1.0 and 0.7 is small from above and a little larger at eye height; the difference between
+  1.6 and 2.4 m is small in all views.
+
+A moved or replaced belt pine in the GUI stands at the slope sink only (the extra sink belongs to the generated pine).
