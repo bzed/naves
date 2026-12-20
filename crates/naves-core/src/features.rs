@@ -852,22 +852,123 @@ impl WaterStep {
     }
 }
 
-/// Whether more than half of the length of `points` lies inside `area`.
+/// An area of a river with the box of its outline, so that a line far from it costs one comparison and no geometry.
+struct RiverArea<'a> {
+    /// The area itself, for the ring test.
+    area: &'a WaterArea,
+    /// The lower corner of the box of its outline.
+    lo: (f64, f64),
+    /// The upper corner of the box of its outline.
+    hi: (f64, f64),
+}
+
+impl<'a> RiverArea<'a> {
+    /// The river area `area` and the box of its outline.
+    fn of(area: &'a WaterArea) -> RiverArea<'a> {
+        let (mut lo, mut hi) = (
+            (f64::INFINITY, f64::INFINITY),
+            (f64::NEG_INFINITY, f64::NEG_INFINITY),
+        );
+        for &(x, y) in &area.outline {
+            lo = (lo.0.min(x), lo.1.min(y));
+            hi = (hi.0.max(x), hi.1.max(y));
+        }
+        RiverArea { area, lo, hi }
+    }
+
+    /// Whether `p` lies in the water of the area: the box first, since the ring test costs its vertices.
+    fn holds(&self, p: (f64, f64)) -> bool {
+        p.0 >= self.lo.0
+            && p.0 <= self.hi.0
+            && p.1 >= self.lo.1
+            && p.1 <= self.hi.1
+            && self.area.contains(p)
+    }
+
+    /// Whether the box of the segment from `a` to `b` meets the box of the area.
+    fn meets(&self, a: (f64, f64), b: (f64, f64)) -> bool {
+        a.0.min(b.0) <= self.hi.0
+            && a.0.max(b.0) >= self.lo.0
+            && a.1.min(b.1) <= self.hi.1
+            && a.1.max(b.1) >= self.lo.1
+    }
+
+    /// The parameters along the segment from `a` to `b` where it crosses the outline or a hole, added to `cuts`.
+    fn crossings(&self, a: (f64, f64), b: (f64, f64), cuts: &mut Vec<f64>) {
+        let rings = std::iter::once(&self.area.outline).chain(self.area.holes.iter());
+        for ring in rings {
+            for pair in ring.windows(2) {
+                let &[c, d] = pair else {
+                    continue;
+                };
+                if let Some(t) = crossing(a, b, c, d) {
+                    cuts.push(t);
+                }
+            }
+        }
+    }
+}
+
+/// Where the segment from `from` to `to` crosses the segment from `edge_from` to `edge_to`, as the parameter of the
+/// crossing along `from`..`to`, for a crossing inside that segment. Two parallel segments, and a pair that only
+/// touches at an end, give nothing: a part that ends on an outline is decided by its own midpoint.
+fn crossing(
+    from: (f64, f64),
+    to: (f64, f64),
+    edge_from: (f64, f64),
+    edge_to: (f64, f64),
+) -> Option<f64> {
+    let along = (to.0 - from.0, to.1 - from.1);
+    let edge = (edge_to.0 - edge_from.0, edge_to.1 - edge_from.1);
+    let denom = along.0 * edge.1 - along.1 * edge.0;
+    // parallel segments cross nowhere, and a nearly parallel pair is left to the midpoints of its parts
+    if !denom.is_finite() || denom.abs() < 1e-12 {
+        return None;
+    }
+    let (dx, dy) = (edge_from.0 - from.0, edge_from.1 - from.1);
+    let cut = (dx * edge.1 - dy * edge.0) / denom;
+    let on_edge = (dx * along.1 - dy * along.0) / denom;
+    (cut > 0.0 && cut < 1.0 && (0.0..=1.0).contains(&on_edge)).then_some(cut)
+}
+
+/// Whether more than half of the length of `points` lies inside `rivers`.
 ///
-/// A segment counts as inside where its midpoint does: OpenStreetMap nodes a waterway densely and a river's area is far
-/// wider than the samples are apart, so the share of the segments' lengths is the share of the line's. A line that only
-/// **ends** in the area is outside it — a tributary ends on the centre line of its river, and its last node is inside
-/// the river's area — and so is a line that merely crosses it (review finding I2).
-fn mostly_inside(area: &WaterArea, points: &[(f64, f64)]) -> bool {
+/// Each segment is cut where it crosses an outline or a hole of a river area, and every part counts with its own
+/// midpoint and its own length. A part that any of the areas holds counts once, so a line that spans two adjoining
+/// river polygons is measured over both and an overlap of two areas is not counted twice. A line that only **ends**
+/// in an area is outside it — a tributary ends on the centre line of its river — and so is a line that merely crosses
+/// it (review finding I2).
+fn mostly_inside(rivers: &[RiverArea<'_>], points: &[(f64, f64)]) -> bool {
     let (mut inside, mut total) = (0.0, 0.0);
+    let mut cuts: Vec<f64> = Vec::new();
     for pair in points.windows(2) {
         let &[a, b] = pair else {
             continue;
         };
         let length = (b.0 - a.0).hypot(b.1 - a.1);
         total += length;
-        if area.contains((f64::midpoint(a.0, b.0), f64::midpoint(a.1, b.1))) {
-            inside += length;
+        if length <= 0.0 {
+            continue;
+        }
+        cuts.clear();
+        cuts.push(0.0);
+        cuts.push(1.0);
+        for river in rivers.iter().filter(|river| river.meets(a, b)) {
+            river.crossings(a, b, &mut cuts);
+        }
+        cuts.sort_by(f64::total_cmp);
+        for window in cuts.windows(2) {
+            let &[from, to] = window else {
+                continue;
+            };
+            if to <= from {
+                continue;
+            }
+            let along = f64::midpoint(from, to);
+            let at = (a.0 + (b.0 - a.0) * along, a.1 + (b.1 - a.1) * along);
+            if rivers.iter().any(|river| river.holds(at)) {
+                inside += length * (to - from);
+            }
         }
     }
     total > 0.0 && inside / total > 0.5
@@ -898,6 +999,12 @@ pub fn water_features(
     if hi <= lo {
         return Vec::new();
     }
+    // the areas of rivers with the box of each, read once: the share of every line is measured against them
+    let rivers: Vec<RiverArea<'_>> = areas
+        .iter()
+        .filter(|area| area.kind == WaterAreaKind::RiverArea)
+        .map(RiverArea::of)
+        .collect();
     let mut features = Vec::new();
     // in way id order whatever the order of the input, as the roads are read
     let mut ordered: Vec<&OsmWay> = ways.iter().collect();
@@ -915,10 +1022,8 @@ pub fn water_features(
         };
         let intermittent = is_intermittent(&way.tags);
         for (part, (points, nodes)) in runs.into_iter().enumerate() {
-            // the area of a river carries a river along the run that is in it, whatever the line itself is tagged
-            let in_river_area = areas
-                .iter()
-                .any(|area| area.kind == WaterAreaKind::RiverArea && mostly_inside(area, &points));
+            // the areas of rivers carry a river along the run that is in them, whatever the line itself is tagged
+            let in_river_area = mostly_inside(&rivers, &points);
             features.push(Feature {
                 id: format!("{prefix}/{part}"),
                 way_id: way.id,

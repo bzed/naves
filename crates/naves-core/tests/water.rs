@@ -623,7 +623,7 @@ fn a_waterway_inside_the_area_of_a_river_is_a_river_along_most_of_its_length() {
             nodes.push((id, (x, 300.0)));
         }
     };
-    // 50 m of the way's 150 m from (50, 300) to (200, 300) lie in the area: two of its three segments
+    // 100 m of the way's 150 m from (50, 300) to (200, 300) lie in the area: two of its three segments
     set(&[(1, 50.0), (2, 100.0), (3, 150.0), (4, 200.0)]);
     // the tributary from (400, 300) to (150, 300): its last node is inside the area, one of its five segments
     set(&[
@@ -713,6 +713,78 @@ fn a_water_point_outside_the_map_is_no_point() {
     }
     let found: Vec<String> = features_of(&data).into_iter().map(|f| f.id).collect();
     assert_eq!(found, vec!["osm/node/3"]);
+}
+
+#[test]
+fn the_share_of_a_line_is_the_length_of_its_parts_inside() {
+    // The share of a line in an area of a river is the share of its **length**, so a segment is cut where it crosses the
+    // outline and the holes. Counting a segment whole by its midpoint lets a line that merely crosses a wide river
+    // through, and undercounts a line that spans two adjoining river polygons (review finding I2, rest).
+    let class = |data: &OsmData, id: &str| {
+        features_of(data)
+            .into_iter()
+            .find(|f| f.id == id)
+            .map(|f| match f.kind {
+                FeatureKind::Waterway { class, .. } => class,
+                ref other => panic!("{id}: {other:?}"),
+            })
+            .unwrap()
+    };
+    // a river 100 m across, from y = 0 to y = 100
+    let (area, area_refs) = square(50, (100.0, 0.0), 100.0);
+    let mut nodes = area;
+    nodes.extend([
+        // a ditch of 400 m across it: 100 m, a quarter, inside
+        (1, (0.0, 50.0)),
+        (2, (400.0, 50.0)),
+        // a tributary of 50 m and 105 m whose last segment ends on the centre line: 55 m of 155 m inside
+        (3, (0.0, 70.0)),
+        (4, (50.0, 70.0)),
+        (5, (155.0, 70.0)),
+        // a sparse line of two nodes, 60 m long, 50 m of it inside
+        (6, (90.0, 90.0)),
+        (7, (150.0, 90.0)),
+        // two adjoining river polygons: 60 of 120 m in the first and 40 in the second
+        (8, (-20.0, 30.0)),
+        (9, (100.0, 30.0)),
+    ]);
+    let (first, first_refs) = square(60, (0.0, 0.0), 60.0);
+    let (second, second_refs) = square(70, (60.0, 0.0), 60.0);
+    nodes.extend(first);
+    nodes.extend(second);
+    let data = osm(
+        &nodes,
+        &[
+            (40, &[1, 2], &[("waterway", "ditch")]),
+            (41, &[3, 4, 5], &[("waterway", "stream")]),
+            (42, &[6, 7], &[("waterway", "stream")]),
+            (43, &[8, 9], &[("waterway", "stream")]),
+            (45, &area_refs, &[("water", "river")]),
+            (46, &first_refs, &[("water", "river")]),
+            (47, &second_refs, &[("water", "river")]),
+        ],
+        &[],
+    );
+    assert_eq!(
+        class(&data, "osm/way/40/0"),
+        WaterClass::Creek,
+        "a ditch across the river"
+    );
+    assert_eq!(
+        class(&data, "osm/way/41/0"),
+        WaterClass::Stream,
+        "a tributary ending on the centre line"
+    );
+    assert_eq!(
+        class(&data, "osm/way/42/0"),
+        WaterClass::River,
+        "a sparse line mostly inside"
+    );
+    assert_eq!(
+        class(&data, "osm/way/43/0"),
+        WaterClass::River,
+        "two adjoining areas"
+    );
 }
 
 #[test]
