@@ -4716,4 +4716,24 @@ fn a_road_short_of_a_trackbed_is_told_the_trackbed_holds_it_unless_its_own_cause
     let (found, _) = exceptions(&members, &one_run(), &[], &[]);
     assert_eq!(found.len(), 1);
     assert_eq!(found[0].cause, Cause::KeptByTag);
+    // a hold over part of the run: that part is the road's own cause and the rest of the run is the trackbed's
+    let mut part = beside();
+    part.holds.push(Hold {
+        from_m: 0.0,
+        to_m: 70.0,
+        cause: Cause::KeptByTag,
+        by: "road".to_owned(),
+    });
+    let members = vec![bed(), part];
+    let (found, unexplained) = exceptions(&members, &one_run(), &[], &[]);
+    assert_eq!(unexplained.len(), 0);
+    let parts: Vec<(Cause, String)> = found.iter().map(|e| (e.cause, e.held_by.clone())).collect();
+    assert_eq!(
+        parts,
+        vec![
+            (Cause::KeptByTag, "road".to_owned()),
+            (Cause::Trackbed, "bed".to_owned())
+        ]
+    );
+    assert!(found[0].run.to_m <= found[1].run.from_m + 1e-6);
 }

@@ -3306,6 +3306,17 @@ struct HoldSources {
 impl HoldSources {
     /// The holds of `built` and `rails` (spec 5.2).
     fn of(built: &RoadGraph, rails: &Rails) -> HoldSources {
+        HoldSources::with(built, rails, false)
+    }
+
+    /// [`HoldSources::of`] for the corridor step itself: a trackbed that is a bridge in OpenStreetMap holds no approach,
+    /// since the build lays no path over it (`rail_bridge_not_built`), so no road is told a bridge is built there. The height
+    /// solves ([`bridge_holds`]) keep their approaches as they were.
+    fn for_step(built: &RoadGraph, rails: &Rails) -> HoldSources {
+        HoldSources::with(built, rails, true)
+    }
+
+    fn with(built: &RoadGraph, rails: &Rails, step: bool) -> HoldSources {
         // the rings hold their stretches whole: a roundabout's arc and its connections are what a piece is built for
         let mut ring_of: BTreeMap<String, String> = BTreeMap::new();
         for ring in rings(built).iter().filter(|ring| ring.roundabout) {
@@ -3362,7 +3373,7 @@ impl HoldSources {
         }
         // the 25 m of line on each side of a bridge and of a tunnel: what leads up to it does not bend there either. The
         // arm may be shorter than that, so the metres carry on into the next stretch of a line that goes straight on
-        let approaches = approaches_of(built, rails);
+        let approaches = approaches_of(built, rails, step);
         HoldSources {
             ring_of,
             crossings,
@@ -3387,7 +3398,7 @@ fn hold_members(members: &mut [Member], built: &RoadGraph, rails: &Rails, held: 
         .chain(&rails.stretches)
         .map(|stretch| (stretch.id.as_str(), stretch))
         .collect();
-    let sources = HoldSources::of(built, rails);
+    let sources = HoldSources::for_step(built, rails);
     let mut holds: BTreeMap<String, Vec<Hold>> = BTreeMap::new();
     for member in members.iter() {
         let found = holds_of(
@@ -3500,6 +3511,7 @@ fn holds_of(
 fn approaches_of(
     built: &RoadGraph,
     rails: &Rails,
+    step: bool,
 ) -> BTreeMap<String, Vec<(f64, f64, Cause, String)>> {
     let stretches: Vec<&Stretch> = built.stretches.iter().chain(&rails.stretches).collect();
     // the arms that end at each node, by index, with whether the node is their start
@@ -3513,7 +3525,7 @@ fn approaches_of(
     }
     let mut out: BTreeMap<String, Vec<(f64, f64, Cause, String)>> = BTreeMap::new();
     for (i, stretch) in stretches.iter().enumerate() {
-        if !(stretch.bridge || stretch.tunnel) {
+        if !(stretch.bridge || stretch.tunnel) || (step && stretch.path && stretch.bridge) {
             continue;
         }
         let cause = if stretch.tunnel {
@@ -4243,6 +4255,47 @@ mod tests {
         assert!(
             with < 9.0,
             "the road is at y = {with} in the lake (it went to {without} without)"
+        );
+    }
+
+    #[test]
+    fn a_trackbed_that_is_a_bridge_holds_no_approach_in_the_step() {
+        // a road ends at the node of an abandoned railway's bridge, where no bridge is built (`rail_bridge_not_built`): the step
+        // tells no road a bridge is built there, and the height solves keep the approach they always had
+        let built = graph(vec![stretch(
+            "road:10-11",
+            vec![(0.0, 0.0), (100.0, 0.0)],
+            (10, 11),
+            false,
+            false,
+        )]);
+        let bridge = found_track(
+            "rail:20-10",
+            Family::Rail,
+            vec![(0.0, 0.0), (0.0, 40.0)],
+            (10, 20),
+            true,
+            false,
+        );
+        let rails = |path: bool| Rails {
+            stretches: vec![Stretch {
+                path,
+                ..bridge.clone()
+            }],
+            ..no_rails()
+        };
+        let live = HoldSources::for_step(&built, &rails(false));
+        assert!(live.approaches.contains_key("road:10-11"));
+        let abandoned = rails(true);
+        assert!(
+            !HoldSources::for_step(&built, &abandoned)
+                .approaches
+                .contains_key("road:10-11")
+        );
+        assert!(
+            HoldSources::of(&built, &abandoned)
+                .approaches
+                .contains_key("road:10-11")
         );
     }
 
