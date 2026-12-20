@@ -27,7 +27,8 @@ use naves_core::surface::SurfaceGrid;
 use naves_core::surround::{
     BuiltLine, Earthwork, ExclusionMask, FOLLOW_REAL_M, Followed, Followers, GROUND_FROM_M,
     KeepKind, KeptShape, LineKind, Outline, Surroundings, YOUNG_ONLY_FROM_M, area_surroundings,
-    earthwork_ground, follow_line, follow_point, keep_free_m, osm_surroundings, road_surroundings,
+    earthwork_ground, follow_line, follow_point, keep_free_m, osm_surroundings,
+    rail_bed_surroundings, road_surroundings,
 };
 use naves_formats::osm::{Node, OsmData, Way};
 
@@ -1284,4 +1285,32 @@ fn members_that_do_not_close_make_no_ring() {
     );
     let s = osm_surroundings(&data, &OsmLand::default(), &geo, &scale, false);
     assert_eq!(kinds_of(&s, KeepKind::Building).len(), 0);
+}
+
+#[test]
+fn the_bed_of_a_railway_keeps_trees_and_bushes_off() {
+    use naves_core::profile::RoadStrip;
+    let bed = RoadStrip {
+        slots: vec![0],
+        joints: vec![(0.0, 100.0, 10.0), (200.0, 100.0, 10.0)],
+        bridge: Vec::new(),
+        junction: Vec::new(),
+        side_slope: Vec::new(),
+        half_width: 2.5,
+        rank: 0,
+    };
+    // a strip with a single joint is no line
+    let single = RoadStrip {
+        joints: vec![(0.0, 300.0, 10.0)],
+        ..bed.clone()
+    };
+    let s = rail_bed_surroundings(&[bed, single]);
+    assert_eq!(s.kept.len(), 1);
+    assert_eq!(s.kept[0].kind, KeepKind::RailBed);
+    let mask = ExclusionMask::new(&s, 500.0);
+    // on the bed, and within the 4 m a tree keeps from it
+    assert!(mask.blocked((100.0, 101.0), Form::Tree));
+    assert!(mask.blocked((100.0, 105.0), Form::Tree));
+    assert!(!mask.blocked((100.0, 110.0), Form::Tree));
+    assert!(!mask.blocked((100.0, 300.0), Form::Bush));
 }

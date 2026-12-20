@@ -86,7 +86,9 @@ use naves_core::smooth::{
     SMOOTH_ENABLED, SmoothParams, SmoothReport, WaterTest, min_radius, smooth_graph_in_water,
 };
 use naves_core::surface::{LoadedSources, SurfaceClass, SurfaceGrid, build_surfaces};
-use naves_core::surround::{area_surroundings, osm_surroundings, road_surroundings};
+use naves_core::surround::{
+    area_surroundings, osm_surroundings, rail_bed_surroundings, road_surroundings,
+};
 use naves_core::validate::{
     Rule, Violation, check_roads, edit_violations, lot_violations, object_violations,
     rail_in_water_violations, rail_join_violations, rail_switch_violations, rail_tunnel_violations,
@@ -8124,6 +8126,9 @@ pub(crate) fn generate_in_pool(
                 &deck_outlines,
                 &placed_outlines,
             ));
+            // the beds of the railways as the terrain was shaped to them (the pieces of track are placed models above; the bed
+            // and its ballast are no model; an abandoned line's trackbed is a path, kept free with the other paths)
+            around.merge(rail_bed_surroundings(&rail_beds));
             if let Some(data) = osm_data.as_deref() {
                 let none = OsmLand::default();
                 around.merge(osm_surroundings(

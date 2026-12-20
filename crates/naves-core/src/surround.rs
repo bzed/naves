@@ -30,6 +30,7 @@ use crate::heightmap::MapGeo;
 use crate::lot::LotArea;
 use crate::osm::OsmLand;
 use crate::osmkind::{self, ElementRef, Kind};
+use crate::profile::RoadStrip;
 use crate::project::Scale;
 use crate::roadnet::{RoadGraph, slot_stretch_ids, stretch_ways};
 use crate::roadplace::{PlacedKind, PlacedNetwork};
@@ -482,6 +483,21 @@ pub fn area_surroundings(
     for outline in placed {
         out.kept
             .push(ring(KeepKind::PlacedModel, outline.clone(), Vec::new()));
+    }
+    out
+}
+
+/// The beds of the railways as the build shaped the terrain to them: every strip is a [`KeepKind::RailBed`] along its
+/// joints, as wide as the bed (a track's trackbed and the ballast hold no tree or bush).
+#[must_use]
+pub fn rail_bed_surroundings(beds: &[RoadStrip]) -> Surroundings {
+    let mut out = Surroundings::default();
+    for bed in beds {
+        let line: Vec<(f64, f64)> = bed.joints.iter().map(|&(x, y, _)| (x, y)).collect();
+        if line.len() >= 2 {
+            out.kept
+                .push(strip(KeepKind::RailBed, line, bed.half_width));
+        }
     }
     out
 }
