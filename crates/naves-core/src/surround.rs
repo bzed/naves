@@ -5,8 +5,8 @@
 //! free of vegetation around it.
 //!
 //! Vegetation never reads an OpenStreetMap road, rail or waterway line to decide where something is kept free; it
-//! reads a [`Surroundings`], which each stage that builds lines or areas fills (roads and lots now; rails and water
-//! when their stages are merged). The [`ExclusionMask`] answers "is this place free for a tree, for a bush" quickly.
+//! reads a [`Surroundings`], which each stage that builds lines or areas fills (roads, lots and rails now; water
+//! when its stage is merged). The [`ExclusionMask`] answers "is this place free for a tree, for a bush" quickly.
 
 mod earthwork;
 mod follow;

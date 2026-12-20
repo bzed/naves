@@ -208,7 +208,15 @@ enum Extras {
     Typed,
     /// A railway through the forest at [`RAIL_Y`], in three ways whose 40 m middle one is a bridge.
     Rail,
+    /// The railway of [`Extras::Rail`] and, at [`UNLAID_AT`], a stretch too short for any piece of track.
+    RailAndUnlaid,
+    /// A railway with a right-angled corner, which the rail stage widens, and a row of oaks along its first leg.
+    RailCorner,
 }
+
+/// Where the stretch of [`Extras::RailAndUnlaid`] starts, its length in metres.
+const UNLAID_AT: (f64, f64) = (300.0, 700.0);
+const UNLAID_LEN: f64 = 40.0;
 
 /// The railway of [`Extras::Rail`] runs from west to east at this y, its bridge between these x.
 const RAIL_Y: f64 = 500.0;
@@ -264,7 +272,7 @@ fn corner_of(base: i64, ((x0, x1), (y0, y1)): ((f64, f64), (f64, f64))) -> Nodes
 
 /// What `furniture` and `unrelated` of `opts` add to the OpenStreetMap data.
 fn add_extras(opts: Opts, nodes: &mut Nodes, ways: &mut Ways) {
-    if opts.extras == Extras::Rail {
+    if matches!(opts.extras, Extras::Rail | Extras::RailAndUnlaid) {
         let rail = vec![("railway", "rail")];
         let mut deck = rail.clone();
         deck.push(("bridge", "yes"));
@@ -278,7 +286,30 @@ fn add_extras(opts: Opts, nodes: &mut Nodes, ways: &mut Ways) {
         }
         ways.push((40, vec![80, 81], rail.clone()));
         ways.push((41, vec![81, 82], deck));
-        ways.push((42, vec![82, 83], rail));
+        ways.push((42, vec![82, 83], rail.clone()));
+        if opts.extras == Extras::RailAndUnlaid {
+            nodes.push((84, lat_of(UNLAID_AT.1), lon_of(UNLAID_AT.0)));
+            nodes.push((85, lat_of(UNLAID_AT.1), lon_of(UNLAID_AT.0 + UNLAID_LEN)));
+            nodes.push((86, lat_of(UNLAID_AT.1 + 3.0), lon_of(UNLAID_AT.0)));
+            ways.push((43, vec![84, 85, 86], rail));
+        }
+    }
+    if opts.extras == Extras::RailCorner {
+        for (id, x, y) in [
+            (90, 150.0, 650.0),
+            (91, 450.0, 650.0),
+            (92, 600.0, 800.0),
+            (93, 150.0, 656.0),
+            (94, 490.0, 656.0),
+        ] {
+            nodes.push((id, lat_of(y), lon_of(x)));
+        }
+        ways.push((50, vec![90, 91, 92], vec![("railway", "rail")]));
+        ways.push((
+            51,
+            vec![93, 94],
+            vec![("natural", "tree_row"), ("species", "Quercus robur")],
+        ));
     }
     if opts.extras == Extras::Typed {
         for way in ways.iter_mut().filter(|w| w.0 == 200) {
@@ -1721,5 +1752,81 @@ fn no_plant_stands_on_the_track_or_the_deck_of_a_rail_bridge() {
             .all(|v| v.rule != Rule::TreeOnRail),
         "{:?}",
         generated.violations
+    );
+}
+
+#[test]
+fn no_plant_stands_on_the_bed_of_a_railway_that_got_no_track() {
+    let (_dir, env, proj, p) = setup_with(Opts {
+        density: 2.0,
+        extras: Extras::RailAndUnlaid,
+        ..Opts::default()
+    });
+    let generated = generate_with(&proj, &p, &env.tools(), on(), &quiet).unwrap();
+    // the stretch is a hairpin that no track set follows: left out, no piece of track stands on it
+    assert!(
+        generated
+            .violations
+            .iter()
+            .any(|v| v.rule == Rule::RailGap && v.message.contains("is left out")),
+        "{:?}",
+        generated.violations
+    );
+    let frame = read_source(&proj, &p).unwrap().frame;
+    let at = |dx: f64, dy: f64| {
+        frame
+            .to_map(lat_of(UNLAID_AT.1 + dy), lon_of(UNLAID_AT.0 + dx))
+            .unwrap()
+    };
+    let line = [at(0.0, 0.0), at(UNLAID_LEN, 0.0), at(0.0, 3.0)];
+    assert!(
+        !generated
+            .objects
+            .iter()
+            .any(|o| o.model.contains("\\rail\\") && from_line(&line, o) < 30.0),
+        "a piece of track stands near the stretch"
+    );
+    // it is painted as a bed, so it is kept free like one: the bed's half width and the 4 m of a tree
+    let near = |within: f64| {
+        generated
+            .vegetation
+            .iter()
+            .filter(|o| from_line(&line, o) < within)
+            .count()
+    };
+    assert_eq!(near(2.5 + 4.0 - 0.05), 0, "plants on the bed");
+    assert!(near(40.0) > 20, "the forest stands around the bed");
+}
+
+#[test]
+fn a_row_of_trees_beside_a_railway_that_was_moved_follows_the_track() {
+    let (_dir, env, proj, p) = setup_with(Opts {
+        extras: Extras::RailCorner,
+        ..Opts::default()
+    });
+    let generated = generate_with(&proj, &p, &env.tools(), on(), &quiet).unwrap();
+    // the rail stage widens the corner: the track leaves the line of OpenStreetMap by more than 10 m there
+    let mut pieces: Vec<&PlacedObject> = generated
+        .objects
+        .iter()
+        .filter(|o| o.model.contains("\\rail\\"))
+        .collect();
+    pieces.sort_by(|a, b| a.x.total_cmp(&b.x));
+    let line: Vec<(f64, f64)> = pieces.iter().map(|o| (o.x, o.y)).collect();
+    assert!(line.len() > 20, "the railway is laid");
+    let oaks: Vec<&PlacedObject> = generated
+        .vegetation
+        .iter()
+        .filter(|o| o.model.contains("quercus"))
+        .collect();
+    // the row lies 6 m beside the line of OpenStreetMap: where the track was moved it follows the track, a row that
+    // did not would be left on the old line, 6 to 15 m from the track, and the part inside the bed dropped
+    let beside = oaks
+        .iter()
+        .filter(|o| o.x > 160.0 && o.x < 460.0 && from_line(&line, o) < 8.0)
+        .count();
+    assert!(
+        beside >= 35,
+        "{beside} oaks of the row stand beside the track"
     );
 }

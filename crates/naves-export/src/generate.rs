@@ -4347,7 +4347,9 @@ impl RailTrack {
     }
 
     /// What the vegetation keeps free besides the shaped beds (`shaped`, with the stretch of each piece in `ids`): the strips of
-    /// the bridges, which are not shaped (kept free like the deck of a road bridge), and the line and half width of every bed
+    /// the runs of track that contain a bridge (the bridge is not shaped, so these are the unshaped strips: a run holds the
+    /// whole of its track where the width does not change, not only the span; kept free as decks, the 2 m beside a deck
+    /// being narrower than the bed's 4 m, which is added first), and the line and half width of every bed
     /// of a track that is shaped but has no strip, because no piece of track was laid on it (it is painted as bed all the
     /// same). An abandoned line is a path and left out.
     #[must_use]

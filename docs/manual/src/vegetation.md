@@ -133,7 +133,8 @@ of the tag file, and Sakhal's dwarf birch only once the tag file says every inst
   holes smaller than 0.05 ha real close.
 - **Forest closes over dropped roads.** Where the build moved or left out a road, rail or waterway, the forest closes
   over the strip it leaves (the line's half width plus 5 m real), but only where forest lies within 15 m real on both
-  sides, so that no line of bare ground remains where nothing is.
+  sides, so that no line of bare ground remains where nothing is. A railway that was left without track (no piece fits
+  it) keeps its gravel bed free of plants, as the bed of a laid track is, and the forest does not close over it.
 - **Young growth and rock on earthwork.** Where the build moved the ground by 1 m or more, only small trees (size
   classes 1 and 2) stand, not full-grown ones. *This rule is provisional: it is an open question with the maintainer
   and may change.* From 0.5 m of earthwork the ground itself changes, and on steep earthwork it is rock. See

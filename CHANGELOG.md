@@ -124,6 +124,9 @@ All notable changes to this project are documented here. The format follows
   track; an abandoned line is kept free as a path is. The catalog now knows the size of a piece of track, a turnout and a
   rail bridge, so that their outline in the editor and in the keep-free mask is the piece and not a 2 m square (before,
   plants stood on the track between two pieces). The stage is still switched off.
+- A placed rail model (a piece of track, a turnout, a ramp or a rail bridge) with `earthwork = "fit"` in `edits/objects.toml` now
+  gets the ground levelled under its outline, also with the vegetation stage off, as a placed road bridge does: the catalog knows
+  the size of the rail pieces (before, such a model had no outline and got no shape). Without the setting nothing changes.
 - The vegetation stage knows the railways as lines: hedges, tree rows and single trees beside a railway that the build moved
   follow it, and the forest closes over its old line, as the chapter says (until now only roads were lines).
 - Scrub follows the altitude bands (no lowland shrubs in the conifer bands, the belt's plants in the dwarf-pine belt,
