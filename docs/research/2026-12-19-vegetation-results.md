@@ -137,6 +137,7 @@ Same project, `VEGETATION_ENABLED` flipped locally, wall times of one run each (
 | Source `.wrp` | 39.6 MB | 59.7 MB | 98.9 MB |
 | Binarized `.wrp` | 41.3 MB | 58.7 MB | 92.8 MB |
 | Mod PBO | 263.5 MB | 280.9 MB | 314.9 MB |
+| Binarize time | not re-measured; the first-round figures (58, 72, 90 s) stand | | |
 
 `followers_moved` 70, `followers_dropped` 177, `line_gap_cells` 5 377 (unchanged); `earthwork_cells` 3 377 819
 (3 383 263 before). The new `below_2300m` band holds 9 727, 19 614 and 39 159 plants: the dwarf-pine belt (spruce
@@ -154,15 +155,43 @@ Same builds as the rebuild table above, driven with `tools/ingame-check` (copies
 the 60 fps cap does not apply, camera mod logging `GetFPSStats`), 39 sites, eye view and top view, 4K. n = 1 run per
 density, static empty world, one machine.
 
-**Runs.** 1.0 passed on try 1 (the login timeout of the first round did not recur, cause still unproven), 0.5 on try 3,
-0.25 on try 1 after three failures. The failures were the known audio start crash: the client's RPT stops in the middle of
-`Loading SoundSet 'Impact_*'`, always at the same place, with no `crash_*.log`. The 0.25 and 0.5 tries ran while an orphan
-silent sink (`naves-ingame-check-3973187`, left by another session) existed, and the 0.25 try that passed ran after a
-`wireplumber` restart; the crash statistics of these runs (0.5: 2 of 3 tries failed, 0.25: 3 of 3 failed, then 1 of 1 passed
-after the restart) are therefore not clean. Later runs (Watzmann variants, `cold`, `dry`, Livonia) used the maintainer's
-HyperX output instead of a null sink and no restart: `cold` failed 3 times with the null sink and passed on try 2 with
-the HyperX output; the Watzmann variants and `dry` passed on try 1 to 3; Livonia passed on try 1. No pattern
-that tells map from client could be found: the failing tries die in the client's audio loading before the camera is reached.
+**Runs, audio output and failures.** Counted from the run logs (`game-*.log`, `game-*.tryN.log`, tries at HEAD 3064139a; one
+run is up to three tries). A failure is either the client dying before it acknowledges the camera (the log says "the client
+did not acknowledge the camera"; where the client's RPT was read, 0.25 and `cold`, it stops in the middle of
+`Loading SoundSet 'Impact_*'`, always at the same place, with no `crash_*.log`: the known audio start crash) or a server kick
+("the server kicked the client"). Which output each run used ("sound goes to ..." in the log):
+
+| run | output | tries | result |
+|---|---|---|---|
+| 1.0 (`game-100b`) | null sink | 1 | try 1 ok |
+| 0.5 (`game-050b`) | null sink | 3 | 2 client deaths (sites 30 and 15), try 3 ok |
+| 0.25 (`game-025b`) | null sink | 4 | 3 client deaths (sites 1, 2, 9), then ok after a `wireplumber` restart |
+| Watzmann `wm-def` | null sink | 3 | 2 server kicks, try 3 ok |
+| `wm-p100` | null sink | 2 | 1 client death, try 2 ok |
+| `wm-p070` | null sink | 3 | 2 client deaths, try 3 ok |
+| `wm-p050` | null sink | 1 | ok |
+| `cold` (first) | null sink | 3 | 3 client deaths, failed |
+| `dry` tries 1 and 2 | null sink | 2 | 2 client deaths |
+| `dry` try 3 | HyperX | 1 | ok |
+| `cold` again (`game-cold2`) | HyperX | 2 | 1 server kick, try 2 ok |
+| Livonia (`game-liv`) | HyperX | 1 | ok |
+
+**By output: null sink 15 failed of 22 tries (13 client deaths, 2 server kicks); HyperX 1 failed of 4 tries, and that one
+was a server kick.** The client deaths in the audio start (13 tries, every one of them) happened only with a null sink;
+none happened with the HyperX output. That is the data's answer, with n = 4 on the HyperX side and no control run
+(the same map was not run on both outputs in the same state), and the 0.25 and 0.5 tries ran while an orphan silent sink
+of another session (`naves-ingame-check-3973187`) existed, so they are not clean either. It fits the maintainer's rule
+(HyperX, no null sink). The server kicks (`wm-def` tries 1 and 2, `cold2` try 1, and the 1.0 login timeout of the first
+round) are a separate failure that appeared with both outputs; their cause is not found and no control run was made.
+
+**Did the Watzmann and `cold` runs restart `wireplumber` before each try?** Yes. The `game-run.sh` of those runs had the
+line `systemctl --user restart wireplumber` before every try (added for the 0.25 retry, removed 00:35 on 20 December); the user
+journal shows a restart at each try boundary (23:39, 23:43, 23:46, 23:50, 23:55, 23:59, 00:01, 00:02, 00:06, 00:12, 00:18,
+00:22, 00:29 and 00:36, the last for `dry` try 3, which was already running with the changed `run-veg.sh` and used the HyperX
+output). `cold2` and Livonia had no restart. So the null-sink client deaths of the Watzmann, `cold` and `dry` runs happened
+with a restart before each try: the restart did not prevent them. (The 0.25 try that passed was the first run with a
+restart; with one pass it says nothing.) The statement in the first version of this note that these runs used "no restart"
+and the HyperX output was wrong.
 
 **fps** (median 64-frame average, eye / top, first sample dropped), the six Task 0 views:
 
@@ -175,15 +204,26 @@ that tells map from client could be found: the failing tries die in the client's
 | 5 slope | 213 / 182 | 244 / 242 | 144 / 226 | |
 | 6 slope | 180 / 209 | 169 / 213 | 158 / 105 | |
 
-The output caps at about 245 fps. Worst single samples are 37 to 143 at every density (streaming while the camera
-moves). Within n = 1 the three densities are not separable on views 1 to 3; at 1.0 views 4 to 6 are lower in three
-cells (82, 144, 105) but the same views at 0.5 are high, and the first eye sample of every site includes loading.
-Everything stays above 80 fps in the medians, comparable with the Livonia forest (110 to 228 on its views).
+The output caps at about 245 fps. **Lows at 1.0, as measured** (the lowest single samples, `min` of a 1 s sample, and
+64-frame windows, after dropping the first sample of every site): at 1.0 the lowest single samples are 2.2 fps (view 6
+top, one sample), 21 (view 5 eye), 26 (view 4 eye) and 32 (view 6 eye); one 64-frame window at view 6 top averages 32 fps
+(the other kept window there 177), view 4 eye has three windows of 78 to 83 fps in a row (a run, not one loading sample),
+view 2 eye has windows of 97 to 125 (median 123, against 152 and 153 at 0.5 and 0.25), and view 5 eye one window of 85.
+Outside the six views the 1.0 run has more depressed sites too (a site at 4519/5978 with windows of 38, 43, 60 and 115 fps;
+several more with a lowest window of 85 to 139), where 0.5 and 0.25 stay at 183 or more. At 0.5 and 0.25 the lowest single
+samples are 37 to 143 and the lowest windows 137 or more. Livonia's forest has a 2.3 fps sample as well (view 1 eye, window
+median 110, lowest window 63), so a few deep single samples happen in the game's own forest too. Views 1 and 3 do not
+separate the densities; **at 1.0 four of the six views (2, 4, 5, 6) show lower medians or deep dips that 0.5 and 0.25 do not.**
+The cause is unknown: n = 1 per density, the 1.0 run was the first run of the session, the first sample of every site is dropped but streaming
+while the camera moves is not controlled. **For Step 3 this means:** 1.0 is not shown to be playable on these views, and the
+data does not rank 0.5 against 1.0 either; picking a "largest playable" density needs repeated runs at 0.5 and 1.0 on the slope
+views (4 to 6) and the two sites above. The medians of the other cells stay above 80 fps and near the Livonia forest
+(110 to 228 on its views).
 
 **By eye** (sheets `sheet1..7.png` per run; 1.0 all seven, 0.5 sheets 1 and 3, 0.25 sheets 3 and 4). The three densities look
 alike, thinner at 0.25. Forest: dense larch, spruce and deciduous mix, believable from the ground and from above.
-Forest edge: a rank of dark spruces along the edge with ragged deciduous behind it, not a staircase. Meadows: the
-clearing is kept, with a wall of trees beyond. Tree line (sites 11 to 19): grass and a few shrubs below, bare rock
+Forest edge: a rank of dark spruces along the edge with ragged deciduous behind it, not a staircase. Meadows: site 7 keeps its clearing with a wall
+of trees beyond; at site 8 (1.0 sheet 2) the clearing is dotted with young spruce and scrub. Tree line (sites 11 to 19): grass and a few shrubs below, bare rock
 or snow above; the belt shows as scattered small dark cones on the snow, evenly sprinkled, no dense patches, no clear
 thinning gradient from the ground. Sunny and shady side: the shady north side of the Watzmann (13, 14) has no plants
 at those points at all, the sunny side (11, 12) has shrubs. Dwarf pine close-up (20, 21): spruce bushes read as
@@ -226,6 +266,25 @@ four sites each: two close (12 m from the plants) and two wide (80 m).
 
 ## Step 3: default densities
 
-Nothing set. The fps data (n = 1, static, empty, capped at 245, 1.0 with lower cells at three views) does not support a
-"largest playable" value; Task 0's 1 000 000 trees (more than the 864 000 of density 1.0) ran at 100 to 237 fps. No
+Nothing set. The fps data (n = 1, static, empty, capped at 245, with the 1.0 lows listed above) does not support a
+"largest playable" value. Task 0's 1 000 000 trees (more than the 864 000 of density 1.0) ran at 100 to 237 fps on its views,
+but Task 0's layout differed (class-grid trees, and its view 3 was not the same place), so that is not a comparison. No
 default changes in `fills.rs`.
+
+## Open items for Step 4 (maintainer)
+
+1. **Default densities and the switch.** What would settle them: repeated runs at 0.5 and 1.0 on views 4 to 6 and the site at
+   4519/5978, on one output, to see whether the 1.0 dips are a density effect (see the fps section).
+2. **Rule 6** (young growth and rock on a steep road cut, no tree on the road): input at sites 26 to 29 (rock with sparse
+   young spruce and ferns, road clear); the decision is not made.
+3. **Navmesh time** was never measured (Task 0: 0 trees 1221 s, 250k 953 s, 1M 991 s, spike layout); binarize time is only in
+   the first-round table (58, 72, 90 s) and not re-measured at 3064139a.
+4. **Not looked at by eye:** 0.5 sheets 2 and 4 to 7, 0.25 sheets 1, 2 and 5 to 7.
+5. **Power line strip** at site 33: no strip seen, dense trees; a defect or a site off the line, not judged.
+6. **In-game map:** circles only at the 0.05 scale, no forest fill; not addressed.
+7. **Cold map:** the rectangular patch of white flowers with straight edges (site 4) looks artificial.
+8. **Follow-ups named by the maintainer:** random areas of dense pines at the tree line (the belt is an even sprinkle),
+   per-climate tree-line profiles, Pinus brutia and spruce bush mixed for a Latschen belt (not run), a denser, darker belt to judge it.
+9. **Failures not explained:** the server kicks (`wm-def` tries 1 and 2, `cold2` try 1, the old 1.0 login timeout); the
+   audio-start client deaths are tied to the null sink by the data but not proven.
+10. **Sites 23 and 39** show no hedge (followers dropped; the 156 m hedge is not there).
