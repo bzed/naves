@@ -25,8 +25,11 @@
 # Environment: STEAM_ROOT (default ~/.steam/debian-installation), DAYZ_DEV_SCRIPTS (the dayz-dev skill's
 # scripts folder, default ~/.claude/skills/dayz-dev/scripts), RES (the headless output's size; defaults to the
 # game window's size from the player's DayZ.cfg), SHOT_CROP (grim region, see drive.py), MIN_FREE_GB (free
-# memory needed to start, default 20), NAVES_GAME_SINK (the sound output for the game's sound, default: the
-# default output). SHOT_SIZE (the game window's size, see drive.py) is passed on by the
+# memory needed to start, default 20), NAVES_GAME_AUDIO (off, the default: the client's Wine gets no sound
+# driver, for this process only; on: the game plays into NAVES_GAME_SINK or the default output), NAVES_GAME_SINK
+# (the sound output when NAVES_GAME_AUDIO=on), NAVES_GAME_GPU (the PCI address, e.g. 0000:03:00.0, of the GPU sway
+# and the game use; default: the discrete one, see client_env.sh). Every start of the client adds a line to
+# <out dir>/starts.tsv (time, audio, GPU, outcome). SHOT_SIZE (the game window's size, see drive.py) is passed on by the
 # run itself and not meant to be set.
 set -euo pipefail
 
@@ -44,6 +47,8 @@ case "$OUT" in /var/tmp/* | /tmp/*) ;; *) die "the out dir must be below /var/tm
 HERE=$(cd "$(dirname "$0")" && pwd -P)
 # shellcheck source=tools/ingame-check/audio.sh
 . "$HERE/audio.sh"
+# shellcheck source=tools/ingame-check/client_env.sh
+. "$HERE/client_env.sh"
 STEAM_ROOT=${STEAM_ROOT:-$HOME/.steam/debian-installation}
 SCRIPTS=${DAYZ_DEV_SCRIPTS:-$HOME/.claude/skills/dayz-dev/scripts}
 INSTALL=$STEAM_ROOT/steamapps/common/DayZ
@@ -89,6 +94,7 @@ STATE=$OUT/client-state
 CAM=$OUT/cam
 LINKS=()
 SERVER_PID=
+START_OUTCOME=
 
 # --- the player's settings: copy before, compare after -------------------------------------------------
 rm -rf "$OUT/documents-before"
@@ -127,6 +133,11 @@ cleanup() {
   local status=$? l pid
   trap - EXIT INT TERM
   set +e
+  # the one line of this start for starts.tsv; a client that connected and is gone before a failed end crashed
+  if [ -n "$START_OUTCOME" ]; then
+    if [ "$START_OUTCOME" = connected ] && [ "$status" -ne 0 ] && [ -z "$(own_clients)" ]; then START_OUTCOME=crashed; fi
+    record_start "$OUT" "$START_OUTCOME" "$STATE/game.log"
+  fi
   "$SCRIPTS/dayz-client-headless.sh" stop "$STATE" 2>/dev/null
   if [ -n "$SERVER_PID" ]; then
     kill -- "-$SERVER_PID" 2>/dev/null || kill "$SERVER_PID" 2>/dev/null
@@ -253,11 +264,12 @@ else
 fi
 export SHOT_SIZE=$WINDOW
 
-# --- the game's sound output -----------------------------------------------------------------------------
-# No sink is made here (see audio.sh): the sound goes to NAVES_GAME_SINK or the default output; sinks that
-# killed earlier runs left behind are removed first.
+# --- the client's sound and GPU ----------------------------------------------------------------------------
+# No sink is made here (see audio.sh, client_env.sh): by default the client has no sound driver; sinks that
+# killed earlier runs left behind are removed first. sway and the game use one GPU.
 clear_orphan_sinks
-use_game_sink
+use_game_audio || exit 1
+use_game_gpu || exit 1
 
 # --- start the client, only inside headless sway -------------------------------------------------------
 for m in "$MOD_NAME" @NavesCam; do
@@ -268,10 +280,15 @@ for m in "$MOD_NAME" @NavesCam; do
 done
 rm -rf "$STATE"
 "$SCRIPTS/dayz-client-headless.sh" start "$STATE" "-mod=$MOD_NAME;@NavesCam" -connect=127.0.0.1 -port="$GAME"
+START_OUTCOME=timeout
 connected=0
+seen=0
 for _ in $(seq 1 120); do
-  if grep -qs 'has connected' "$TREE"/profiles/DayZServer_*.RPT; then connected=1; break; fi
-  grep -qs 'kicked' "$TREE"/profiles/DayZServer_*.RPT && die "the server kicked the client, see $TREE/profiles"
+  if grep -qs 'has connected' "$TREE"/profiles/DayZServer_*.RPT; then connected=1; START_OUTCOME=connected; break; fi
+  grep -qs 'kicked' "$TREE"/profiles/DayZServer_*.RPT && { START_OUTCOME=crashed; die "the server kicked the client, see $TREE/profiles"; }
+  if [ -n "$(own_clients)" ]; then seen=1
+  elif [ $seen -eq 1 ]; then START_OUTCOME=crashed; die "the client died before it connected, see $STATE and $CLIENT_PROFILE"
+  fi
   sleep 5
 done
 [ $connected -eq 1 ] || die "the client did not connect in 10 minutes, see $STATE and $CLIENT_PROFILE"
