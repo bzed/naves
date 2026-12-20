@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 Bernd Zeimetz <bernd@bzed.de>
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Tests of audio.sh (the game's sound output of run.sh), with stub pw-dump, pw-cli and wpctl on PATH."""
+"""Tests of audio.sh (the game's sound output of run.sh), with stub pw-dump, pw-cli, systemctl and pactl on PATH."""
 import json
 import os
 import subprocess
@@ -27,8 +27,8 @@ class Audio(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.dir = self.tmp.name
-        for name, body in (("pw-dump", PW_DUMP), ("pw-cli", LOGGER), ("wpctl", LOGGER),
-                           ("systemctl", LOGGER), ("pactl", LOGGER)):
+        for name, body in (("pw-dump", PW_DUMP), ("pw-cli", LOGGER), ("systemctl", LOGGER),
+                           ("pactl", LOGGER)):
             path = os.path.join(self.dir, name)
             with open(path, "w") as f:
                 f.write(body)
@@ -40,10 +40,10 @@ class Audio(unittest.TestCase):
         dead.wait()
         self.dead = dead.pid
 
-    def run_audio(self, graph, env=None):
+    def run_audio(self, graph, env=None, path=None):
         with open(os.path.join(self.dir, "graph.json"), "w") as f:
-            json.dump(graph, f)
-        e = {"PATH": self.dir + ":" + os.environ["PATH"], "STUB_DIR": self.dir, "HOME": self.dir}
+            f.write(graph if isinstance(graph, str) else json.dumps(graph))
+        e = {"PATH": path or (self.dir + ":" + os.environ["PATH"]), "STUB_DIR": self.dir, "HOME": self.dir}
         e.update(env or {})
         script = f'. "{AUDIO}"; clear_orphan_sinks; use_game_sink; echo "PULSE_SINK=${{PULSE_SINK-unset}}"'
         out = subprocess.run(["bash", "-c", script], env=e, capture_output=True, text=True, check=True)
@@ -63,19 +63,62 @@ class Audio(unittest.TestCase):
         _, calls = self.run_audio(graph)
         self.assertEqual(calls, ["pw-cli destroy 10"])
 
-    def test_no_sink_is_created_and_nothing_is_restarted(self):
-        _, calls = self.run_audio([node(12, "alsa_output.x")])
+    def test_a_clean_graph_makes_no_call_and_says_nothing(self):
+        out, calls = self.run_audio([node(12, "alsa_output.x")])
         self.assertEqual(calls, [])
-        with open(AUDIO) as f:
-            text = "".join(l for l in f if not l.lstrip().startswith("#"))
-        for word in ("create-node", "wireplumber", "pipewire.service", "set-default"):
-            self.assertNotIn(word, text)
+        self.assertEqual(out.stderr, "")
+
+    def test_each_destroyed_sink_is_reported(self):
+        out, _ = self.run_audio([node(10, f"naves-ingame-check-{self.dead}")])
+        self.assertIn(f"destroyed the orphaned sink naves-ingame-check-{self.dead} (node 10)", out.stderr)
+
+    def test_a_failed_destroy_is_reported_and_the_rest_goes_on(self):
+        with open(os.path.join(self.dir, "pw-cli"), "w") as f:
+            f.write('#!/bin/sh\necho "pw-cli $*" >> "$STUB_DIR/calls.log"\n[ "$2" != 10 ]\n')
+        out, calls = self.run_audio([node(10, f"naves-ingame-check-{self.dead}"),
+                                     node(11, f"naves-ingame-check-{self.dead}")])
+        self.assertEqual(calls, ["pw-cli destroy 10", "pw-cli destroy 11"])
+        self.assertIn("could not destroy the orphaned sink", out.stderr)
+        self.assertIn("(node 11)", out.stderr)
+
+    def test_missing_tools_are_reported_and_nothing_is_called(self):
+        bin_dir = os.path.join(self.dir, "bin")
+        os.mkdir(bin_dir)
+        for tool in ("python3", "bash"):
+            os.symlink(subprocess.run(["which", tool], capture_output=True, text=True).stdout.strip(),
+                       os.path.join(bin_dir, tool))
+        out, calls = self.run_audio([node(10, f"naves-ingame-check-{self.dead}")], path=bin_dir)
+        self.assertEqual(calls, [])
+        self.assertIn("pw-dump or pw-cli not found", out.stderr)
+
+    def test_empty_or_malformed_output_is_reported_and_nothing_is_destroyed(self):
+        for text in ("", "not json", "{}"):
+            with self.subTest(text=text):
+                out, calls = self.run_audio(text)
+                self.assertEqual(calls, [])
+                self.assertIn("gave no usable output", out.stderr)
+
+    def test_a_bad_object_does_not_hide_the_good_ones(self):
+        graph = [{"id": 1, "type": "PipeWire:Interface:Node", "info": {"props": None}},
+                 {"id": 2, "type": "PipeWire:Interface:Node", "info": {"props": {"node.name": 5}}},
+                 {"id": 3, "type": "PipeWire:Interface:Node", "info": None},
+                 "text", None,
+                 {"id": 4, "type": "PipeWire:Interface:Port",
+                  "info": {"props": {"node.name": f"naves-ingame-check-{self.dead}"}}},
+                 node(10, f"naves-ingame-check-{self.dead}")]
+        _, calls = self.run_audio(graph)
+        self.assertEqual(calls, ["pw-cli destroy 10"])
 
     def test_the_game_sink_is_used_only_when_asked_for(self):
         out, _ = self.run_audio([])
         self.assertIn("PULSE_SINK=unset", out.stdout)
-        out, _ = self.run_audio([], {"NAVES_GAME_SINK": "my-sink"})
+        out, _ = self.run_audio([node(7, "my-sink")], {"NAVES_GAME_SINK": "my-sink"})
         self.assertIn("PULSE_SINK=my-sink", out.stdout)
+        self.assertEqual(out.stderr, "")
+
+    def test_a_game_sink_that_does_not_exist_is_warned_about(self):
+        out, _ = self.run_audio([node(7, "other")], {"NAVES_GAME_SINK": "my-sink"})
+        self.assertIn("no sink named my-sink exists", out.stderr)
 
 
 if __name__ == "__main__":
