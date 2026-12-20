@@ -107,9 +107,11 @@ pub struct Lake {
     pub id: String,
     /// Its outline in map metres, closed.
     pub outline: Vec<Pt>,
-    /// The ring a level is read from: the outline cut to the map, so that a lake the map edge cuts is measured where it
-    /// lies on the map. Empty for the area of a river, which has no level of its own (plan Task 4).
-    pub level_from: Vec<Pt>,
+    /// The parts of the ring a level is read from, in outline order: the outline's own edges where they lie on the map,
+    /// so that a lake the map edge cuts is measured only where there is ground under it, and no level is read from an
+    /// edge along the cut. A lake the map edge crosses twice has two parts; one it does not cut at all has one, its
+    /// outline as it is. Empty for the area of a river, which has no level of its own (plan Task 4).
+    pub level_from: Vec<Vec<Pt>>,
 }
 
 impl Lake {
@@ -477,7 +479,7 @@ fn lakes_of(areas: &[WaterArea], base: &Heightmap) -> Vec<Lake> {
                     Some(Lake {
                         id: area.id.clone(),
                         outline,
-                        level_from: clip_ring(&area.outline, side),
+                        level_from: runs_on_map(&area.outline, side),
                     })
                 }
             }
@@ -485,70 +487,73 @@ fn lakes_of(areas: &[WaterArea], base: &Heightmap) -> Vec<Lake> {
         .collect()
 }
 
-/// The ring `ring` cut to the square from 0 to `side`, closed where it comes in closed; a ring that lies on the square
-/// as it is, as most do, is handed back unchanged.
-fn clip_ring(ring: &[Pt], side: f64) -> Vec<Pt> {
-    let inside = |(x, y): Pt| x >= 0.0 && x <= side && y >= 0.0 && y <= side;
-    if !side.is_finite() || side <= 0.0 || ring.iter().all(|&p| inside(p)) {
-        return ring.to_vec();
+/// The parts of the ring `ring` that lie on the map, the square from 0 to `side`: the outline's own edges where they
+/// are on the map, in outline order.
+///
+/// A ring that lies on the map as it is, as most do, is handed back as one part unchanged. A ring the edge of the map
+/// cuts gives one open part per stretch that lies on the map, with no edge along the cut, and only on the outline's own
+/// points and edges — whichever vertex of the ring comes first, and however often it leaves the map.
+fn runs_on_map(ring: &[Pt], side: f64) -> Vec<Vec<Pt>> {
+    if !side.is_finite() || side <= 0.0 || ring.len() < 2 {
+        return Vec::new();
     }
-    let mut clipped = ring.to_vec();
-    for edge in 0..4 {
-        clipped = clip_edge(&clipped, edge, side);
-        if clipped.is_empty() {
-            break;
-        }
+    let same = |a: Pt, b: Pt| (a.0 - b.0).abs() < 1e-9 && (a.1 - b.1).abs() < 1e-9;
+    let closed = ring
+        .first()
+        .zip(ring.last())
+        .is_some_and(|(&a, &b)| same(a, b));
+    if ring
+        .iter()
+        .all(|&(x, y)| x >= 0.0 && x <= side && y >= 0.0 && y <= side)
+    {
+        return vec![ring.to_vec()];
     }
-    clipped
-}
-
-/// `ring` cut to one side of the square from 0 to `side`: `edge` 0 is the west side, 1 the east, 2 the south and 3 the
-/// north.
-fn clip_edge(ring: &[Pt], edge: usize, side: f64) -> Vec<Pt> {
-    let (axis, keep_above, value) = match edge {
-        0 => (0, true, 0.0),
-        1 => (0, false, side),
-        2 => (1, true, 0.0),
-        _ => (1, false, side),
-    };
-    let coord = |p: Pt| if axis == 0 { p.0 } else { p.1 };
-    let inside = |p: Pt| {
-        let c = coord(p);
-        if keep_above { c >= value } else { c <= value }
-    };
-    let crossing = |a: Pt, b: Pt| -> Pt {
-        let (ea, eb) = (coord(a), coord(b));
-        let span = eb - ea;
-        let t = if span.abs() < f64::EPSILON {
-            0.0
-        } else {
-            (value - ea) / span
-        };
-        let (mut x, mut y) = (a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t);
-        // the crossing lies on this side of the square: the arithmetic of the other axis is all that may wobble
-        if axis == 0 {
-            x = value;
-        } else {
-            y = value;
-        }
-        (x, y)
-    };
-    let mut out: Vec<Pt> = Vec::with_capacity(ring.len() + 4);
-    for (i, &here) in ring.iter().enumerate() {
-        let before = ring.get(i.wrapping_sub(1) % ring.len().max(1)).copied();
-        let Some(before) = before else {
+    let mut parts: Vec<Vec<Pt>> = Vec::new();
+    let mut open: Vec<Pt> = Vec::new();
+    for pair in ring.windows(2) {
+        let (Some(&a), Some(&b)) = (pair.first(), pair.get(1)) else {
             continue;
         };
-        if inside(here) {
-            if !inside(before) {
-                out.push(crossing(before, here));
+        let Some((t0, t1)) = crate::features::clip_segment(a, b, 0.0, side) else {
+            continue;
+        };
+        let (p, q) = (
+            crate::features::lerp(a, b, t0),
+            crate::features::lerp(a, b, t1),
+        );
+        // the part goes on only where this edge starts at the point the last one ended on
+        if !open.last().is_some_and(|last| same(*last, p)) {
+            if open.len() > 1 {
+                parts.push(std::mem::take(&mut open));
+            } else {
+                open.clear();
             }
-            out.push(here);
-        } else if inside(before) {
-            out.push(crossing(before, here));
+            open.push(p);
+        }
+        if !same(p, q) {
+            open.push(q);
         }
     }
-    out
+    if open.len() > 1 {
+        // the ring closes: a run that only ends where the ring starts goes on into the first part
+        let joins = closed
+            && parts
+                .first()
+                .and_then(|first| first.first())
+                .zip(open.last())
+                .is_some_and(|(&head, &seam)| same(head, seam));
+        if let (true, Some(first)) = (joins, parts.first_mut()) {
+            // the seam point is in both, and it belongs in the part once
+            if !first.is_empty() {
+                first.remove(0);
+            }
+            open.append(first);
+            *first = open;
+        } else {
+            parts.push(open);
+        }
+    }
+    parts
 }
 
 /// The reaches of the waterways of `features`: the ways in id order, each cut where a node it shares with another way

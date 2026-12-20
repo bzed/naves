@@ -377,7 +377,7 @@ fn classify_track(
 
 /// The part of the segment `p` to `q` inside the square `[lo, hi]²` as parameters `(t0, t1)`
 /// (Liang–Barsky), or `None` if it lies outside.
-fn clip_segment(p: (f64, f64), q: (f64, f64), lo: f64, hi: f64) -> Option<(f64, f64)> {
+pub(crate) fn clip_segment(p: (f64, f64), q: (f64, f64), lo: f64, hi: f64) -> Option<(f64, f64)> {
     let (dx, dy) = (q.0 - p.0, q.1 - p.1);
     let (mut t0, mut t1) = (0.0_f64, 1.0_f64);
     for (direction, room) in [
@@ -408,7 +408,8 @@ fn clip_segment(p: (f64, f64), q: (f64, f64), lo: f64, hi: f64) -> Option<(f64, 
     Some((t0, t1))
 }
 
-fn lerp(p: (f64, f64), q: (f64, f64), t: f64) -> (f64, f64) {
+/// The point `t` of the way from `p` to `q`.
+pub(crate) fn lerp(p: (f64, f64), q: (f64, f64), t: f64) -> (f64, f64) {
     (p.0 + (q.0 - p.0) * t, p.1 + (q.1 - p.1) * t)
 }
 

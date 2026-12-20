@@ -1782,28 +1782,132 @@ fn lakes_and_river_areas_are_obstacles_and_their_reaches_do_not_move() {
     assert_eq!(moved.reaches[0].channel, net.reaches[0].channel);
 }
 
+/// A point in map metres.
+type Pt = (f64, f64);
+
+/// An edge between two points of a part, its ends in no particular order.
+type Edge = (Pt, Pt);
+
+/// A closed way of the outline `pts`, the way starting at `pts[start]`: the corners and the refs that close it.
+#[expect(
+    clippy::cast_possible_wrap,
+    reason = "a ring of four to eight corners, nowhere near 2^63 of them"
+)]
+fn ring_of(first: i64, pts: &[Pt], start: usize) -> (Vec<(i64, Pt)>, Vec<i64>) {
+    let n = pts.len().max(1);
+    let nodes: Vec<(i64, Pt)> = (0..pts.len())
+        .filter_map(|i| pts.get((start + i) % n).map(|p| (first + i as i64, *p)))
+        .collect();
+    let mut refs: Vec<i64> = nodes.iter().map(|(id, _)| *id).collect();
+    if let Some(&head) = refs.first() {
+        refs.push(head);
+    }
+    (nodes, refs)
+}
+
+/// Whether the two points are the same to a micrometre.
+fn same_point((ax, ay): Pt, (bx, by): Pt) -> bool {
+    (ax - bx).abs() < 1e-6 && (ay - by).abs() < 1e-6
+}
+
+/// Asserts that the edges of `parts` are exactly `want`, whatever point each part starts at and whichever way it is
+/// walked: no edge of a part that is not an edge of the outline, and none of `want` missing.
+fn assert_edges(parts: &[Vec<Pt>], want: &[Edge]) {
+    let mut edges: Vec<Edge> = Vec::new();
+    for pair in parts.iter().flat_map(|part| part.windows(2)) {
+        if let (Some(&a), Some(&b)) = (pair.first(), pair.get(1)) {
+            edges.push((a, b));
+        }
+    }
+    assert_eq!(edges.len(), want.len(), "edges of {parts:?}");
+    for &(wa, wb) in want {
+        let at = edges.iter().position(|&(a, b)| {
+            (same_point(a, wa) && same_point(b, wb)) || (same_point(a, wb) && same_point(b, wa))
+        });
+        let Some(at) = at else {
+            panic!("no edge {wa:?}-{wb:?} in {parts:?}");
+        };
+        edges.swap_remove(at);
+    }
+}
+
 #[test]
-fn a_lake_cut_by_the_map_edge_keeps_the_ring_its_level_comes_from_on_the_map() {
-    // A lake that runs past the edge of the map is still an area of it; the ring its level is read from is the part
-    // that lies on the map, so that no level is sampled where there is no ground (plan Task 4).
-    let (lake, lake_refs) = square(5, (-60.0, 500.0), 100.0);
-    let data = osm(&lake, &[(20, &lake_refs, &[("natural", "water")])], &[]);
+fn the_ring_a_lake_levels_from_is_the_outline_edges_on_the_map() {
+    // review finding I1: the ring a level is read from is the outline's own edges that lie on the map: no edge along
+    // the edge of the map where the outline was cut, and none of them missing, whichever vertex the outline starts at
+    let corners = [(-40.0, 100.0), (60.0, 100.0), (60.0, 200.0), (-40.0, 200.0)];
+    let want = [
+        ((0.0, 100.0), (60.0, 100.0)),
+        ((60.0, 100.0), (60.0, 200.0)),
+        ((60.0, 200.0), (0.0, 200.0)),
+    ];
+    for start in 0..corners.len() {
+        let (nodes, refs) = ring_of(100, &corners, start);
+        let data = osm(&nodes, &[(20, &refs, &[("natural", "water")])], &[]);
+        let (net, _) = network_of(&data);
+        let Some(lake) = net.lakes.first() else {
+            panic!("the lake of refs {refs:?} is missing");
+        };
+        let parts = lake.level_from.clone();
+        assert_eq!(parts.len(), 1, "start {start}: {parts:?}");
+        assert_edges(&parts, &want);
+        assert!(
+            parts
+                .iter()
+                .flatten()
+                .all(|(x, y)| *x >= 0.0 && *y >= 0.0 && *x <= MAP_M && *y <= MAP_M),
+            "start {start}: {parts:?}"
+        );
+    }
+}
+
+#[test]
+fn a_lake_the_map_edge_cuts_twice_levels_from_two_parts() {
+    // review finding I1: a concave lake that leaves the map and comes back gives two parts, each of them outline edges
+    // only, for every vertex the outline starts at
+    let corners = [
+        (-50.0, 100.0),
+        (50.0, 100.0),
+        (50.0, 200.0),
+        (-50.0, 200.0),
+        (-50.0, 150.0),
+        (20.0, 150.0),
+        (20.0, 120.0),
+        (-50.0, 120.0),
+    ];
+    let want = [
+        ((0.0, 100.0), (50.0, 100.0)),
+        ((50.0, 100.0), (50.0, 200.0)),
+        ((50.0, 200.0), (0.0, 200.0)),
+        ((0.0, 150.0), (20.0, 150.0)),
+        ((20.0, 150.0), (20.0, 120.0)),
+        ((20.0, 120.0), (0.0, 120.0)),
+    ];
+    for start in 0..corners.len() {
+        let (nodes, refs) = ring_of(200, &corners, start);
+        let data = osm(&nodes, &[(20, &refs, &[("natural", "water")])], &[]);
+        let (net, _) = network_of(&data);
+        let Some(lake) = net.lakes.first() else {
+            panic!("the lake of refs {refs:?} is missing");
+        };
+        let parts = lake.level_from.clone();
+        assert_eq!(parts.len(), 2, "start {start}: {parts:?}");
+        assert_edges(&parts, &want);
+    }
+}
+
+#[test]
+fn a_lake_wholly_on_the_map_levels_from_its_whole_outline() {
+    // a lake the map edge does not cut is handed back as it is: one part, its own outline, in its own order
+    let (nodes, refs) = square(300, (100.0, 100.0), 40.0);
+    let data = osm(&nodes, &[(20, &refs, &[("natural", "water")])], &[]);
     let (net, _) = network_of(&data);
-    assert_eq!(net.lakes.len(), 1);
-    let lake = &net.lakes[0];
-    assert!(lake.has_level());
-    assert!(
-        lake.outline.iter().any(|(x, _)| *x < 0.0),
-        "the outline is the whole lake"
-    );
-    assert!(lake.level_from.len() >= 4, "{:?}", lake.level_from);
-    assert!(
-        lake.level_from
-            .iter()
-            .all(|(x, y)| *x >= 0.0 && *y >= 0.0 && *x <= 1000.0 && *y <= 1000.0),
-        "{:?}",
-        lake.level_from
-    );
+    let Some(lake) = net.lakes.first() else {
+        panic!("the lake is missing");
+    };
+    let parts = lake.level_from.clone();
+    assert_eq!(parts.len(), 1, "{parts:?}");
+    assert_eq!(parts.first(), Some(&lake.outline));
 }
 
 #[test]
