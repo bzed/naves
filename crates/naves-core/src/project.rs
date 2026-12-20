@@ -69,6 +69,27 @@ pub struct VegetationSettings {
     /// Factor on every fill's density; 0 plants nothing, 1 is the default density of each fill.
     #[serde(default = "default_vegetation_density")]
     pub density: f64,
+    /// How much the density of the forest varies across the map, 0 to 1 (design 9.8): a noise gives every place a
+    /// factor between `1 - density_variation` and 1 on the density of the forest, its edge, the undergrowth, the
+    /// scrub and the tree groups. 0 gives the same density everywhere.
+    #[serde(default = "default_density_variation")]
+    pub density_variation: f64,
+    /// How deep the small Scots pines of the dwarf-pine belt stand in the ground, in metres below the terrain
+    /// (design 9.8): the smallest and the largest depth, `0 <= smallest <= largest <= 20`, on top of the sink by the
+    /// slope. Each pine gets a depth in the range from the seed and its place. `[0, 0]` sinks nothing. Default
+    /// `[0.6, 1.0]`.
+    #[serde(
+        default = "default_belt_pine_sink_m",
+        skip_serializing_if = "is_default_belt_pine_sink_m"
+    )]
+    pub belt_pine_sink_m: (f64, f64),
+    /// The scale of the belt's small Scots pines (design 9.8): the smallest and largest. Default
+    /// `[1.0, 1.0]`.
+    #[serde(
+        default = "default_belt_pine_scale",
+        skip_serializing_if = "is_default_belt_pine_scale"
+    )]
+    pub belt_pine_scale: (f64, f64),
     /// The altitude bands (`[[vegetation.band]]`); when there are any they replace the defaults of the climate.
     #[serde(default, rename = "band", skip_serializing_if = "Vec::is_empty")]
     pub bands: Vec<BandSetting>,
@@ -107,8 +128,40 @@ fn default_band_density() -> f64 {
 /// The values [`VegetationSettings::density`] accepts (a factor on every fill).
 pub const VEGETATION_DENSITY: RangeInclusive<f64> = 0.0..=4.0;
 
+/// The default of [`VegetationSettings::belt_pine_sink_m`], in metres.
+pub const BELT_PINE_SINK_DEFAULT_M: (f64, f64) = (0.6, 1.0);
+/// The default of [`VegetationSettings::belt_pine_scale`].
+pub const BELT_PINE_SCALE_DEFAULT: (f64, f64) = (1.0, 1.0);
+
+fn default_belt_pine_sink_m() -> (f64, f64) {
+    BELT_PINE_SINK_DEFAULT_M
+}
+
+fn default_belt_pine_scale() -> (f64, f64) {
+    BELT_PINE_SCALE_DEFAULT
+}
+
+fn is_default_belt_pine_sink_m(v: &(f64, f64)) -> bool {
+    same_pair(*v, BELT_PINE_SINK_DEFAULT_M)
+}
+
+fn is_default_belt_pine_scale(v: &(f64, f64)) -> bool {
+    same_pair(*v, BELT_PINE_SCALE_DEFAULT)
+}
+
+fn same_pair(a: (f64, f64), b: (f64, f64)) -> bool {
+    (a.0 - b.0).abs() < f64::EPSILON && (a.1 - b.1).abs() < f64::EPSILON
+}
+
+/// The deepest [`VegetationSettings::belt_pine_sink_m`] accepts, in metres.
+pub const BELT_PINE_SINK_MAX_M: f64 = 20.0;
+
 fn default_vegetation_density() -> f64 {
     1.0
+}
+
+fn default_density_variation() -> f64 {
+    0.5
 }
 
 impl Default for VegetationSettings {
@@ -116,6 +169,9 @@ impl Default for VegetationSettings {
         VegetationSettings {
             seed: 0,
             density: 1.0,
+            density_variation: default_density_variation(),
+            belt_pine_sink_m: BELT_PINE_SINK_DEFAULT_M,
+            belt_pine_scale: BELT_PINE_SCALE_DEFAULT,
             bands: Vec::new(),
             tree_line_profile: None,
         }
@@ -735,6 +791,21 @@ impl Project {
         }
         if !VEGETATION_DENSITY.contains(&self.vegetation.density) {
             return invalid("vegetation.density must be between 0 and 4");
+        }
+        if !(0.0..=1.0).contains(&self.vegetation.density_variation) {
+            return invalid("vegetation.density_variation must be between 0 and 1");
+        }
+        let (shallow, deep) = self.vegetation.belt_pine_sink_m;
+        if !(shallow >= 0.0 && shallow <= deep && deep <= BELT_PINE_SINK_MAX_M) {
+            return invalid(
+                "vegetation.belt_pine_sink_m must be two numbers 0 <= smallest <= largest <= 20",
+            );
+        }
+        let (low, high) = self.vegetation.belt_pine_scale;
+        if !(low > 0.0 && low <= high && high <= 10.0) {
+            return invalid(
+                "vegetation.belt_pine_scale must be two numbers 0 < smallest <= largest <= 10",
+            );
         }
         validate_bands(&self.vegetation.bands)?;
         validate_fills(&self.fills)?;

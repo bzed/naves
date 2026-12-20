@@ -26,7 +26,8 @@ use naves_core::vegetation::bands::{
 };
 use naves_core::vegetation::edits::{TreeOrigin, edit_trees};
 use naves_core::vegetation::fills::{
-    Fills, VegetationInput, place_fills, project_presets, stand_bands, vegetation_fills,
+    Fills, VegetationInput, belt_pine_sink_for, belt_pine_sink_m, place_fills, project_presets,
+    stand_bands, vegetation_fills,
 };
 use naves_core::vegetation::forest::{Forest, close_line_gaps, forest, paint_forest_floor};
 use naves_core::vegetation::tags::{Kind, TreeTags, project_tags, usable};
@@ -332,7 +333,11 @@ pub fn vegetation(p: &VegetationParams<'_>) -> Result<VegetationBuilt, BuildErro
         let tilt = preset_key
             .and_then(|key| presets.get(key))
             .map_or_else(Tilt::default, |preset| bush_tilt(seed, &object, preset));
-        built.heights.push(plant_height(p.heightmap, at));
+        built.heights.push(plant_height(
+            p.heightmap,
+            at,
+            belt_pine_sink_m(&input, &object),
+        ));
         built.tilts.push(tilt);
         built.objects.push(PlacedObject {
             id: Some(object.id),
@@ -343,7 +348,8 @@ pub fn vegetation(p: &VegetationParams<'_>) -> Result<VegetationBuilt, BuildErro
             scale: object.scale,
         });
     }
-    apply_tree_edits_to(&mut built, p.edits, &tags, p.heightmap);
+    let belt_sink = |o: &PlacedObject| belt_pine_sink_for(&input, &o.model, (o.x, o.y));
+    apply_tree_edits_to(&mut built, p.edits, &tags, p.heightmap, &belt_sink);
     // the numbers of the report count the plants as they stand after the edits
     let typed_by_osm = count_plants(&mut built.report, p, &preset_of, &built.objects);
     fill_report(&mut built, p, &fills, typed_by_osm);
@@ -461,22 +467,27 @@ fn fill_report(
     built.report.earthwork_cells = p.ground.earthwork_cells;
 }
 
-/// The height at which a plant stands at `at`: the finished terrain, sunk by [`SINK_PER_SLOPE_M`] times the slope.
-fn plant_height(heightmap: &Heightmap, at: (f64, f64)) -> f32 {
+/// The height at which a plant stands at `at`: the finished terrain, sunk by [`SINK_PER_SLOPE_M`] times the slope
+/// and by `extra_sink_m` (the belt's small pines, design 9.8).
+fn plant_height(heightmap: &Heightmap, at: (f64, f64), extra_sink_m: f64) -> f32 {
     let ground = heightmap.sample(at.0, at.1);
     let slope = f64::from(ground.dz_dx.hypot(ground.dz_dy));
-    narrow(heightmap.sample_game(at.0, at.1) - slope * SINK_PER_SLOPE_M)
+    narrow(heightmap.sample_game(at.0, at.1) - slope * SINK_PER_SLOPE_M - extra_sink_m)
 }
 
 /// Applies the user's edits to the plants of `built` (see [`naves_core::vegetation::edits`]) and keeps the heights
 /// and tilts in step. A moved plant stands at the terrain of its new place and keeps its lean; a replaced one keeps
 /// its place and lean when the new model is a bush (`tags`) and stands upright otherwise; a plant of an edit that
 /// found none is upright at the terrain. The edits that found no plant go to `built.orphans`.
+///
+/// A moved or replaced plant gets its height from the terrain at its place, the slope sink and `belt_sink_m` of
+/// the plant as it is now (a belt pine is sunk by the belt's depth, a bush that replaced one is not).
 pub fn apply_tree_edits_to(
     built: &mut VegetationBuilt,
     edits: &[PinnedEdit],
     tags: &BTreeMap<String, TreeTags>,
     heightmap: &Heightmap,
+    belt_sink_m: &dyn Fn(&PlacedObject) -> f64,
 ) {
     if edits.is_empty() {
         return;
@@ -495,14 +506,12 @@ pub fn apply_tree_edits_to(
                 let bush = tags
                     .get(&object.model.to_lowercase())
                     .is_some_and(|t| t.kind == Kind::Bush);
-                (
-                    heights.get(i).copied(),
-                    bush.then(|| tilts.get(i).copied()).flatten(),
-                )
+                (None, bush.then(|| tilts.get(i).copied()).flatten())
             }
             TreeOrigin::Orphan => (None, None),
         };
-        new_heights.push(height.unwrap_or_else(|| plant_height(heightmap, at)));
+        new_heights
+            .push(height.unwrap_or_else(|| plant_height(heightmap, at, belt_sink_m(object))));
         new_tilts.push(tilt.unwrap_or_default());
     }
     built.objects = edited.objects;

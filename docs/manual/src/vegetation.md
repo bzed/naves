@@ -96,7 +96,7 @@ trees); in the dwarf-pine belt the plants of the belt (without the trees of the 
 scrub bush. Towards the tree line scrub thins out like the forest (to 0.3, in clumps), but not as a stand: scrub is
 no part of a stand. The small trees of scrub (every sixteenth object) are the band's own trees of size 1 and 2, weighted
 by the band's species shares, so a conifer band has conifers only; above the last band with trees there are none, except
-the small Scots pines of the belt, which scrub has too and which have the belt's scale (0.5 to 0.7). If a band of your
+the small Scots pines of the belt, which scrub has too and which are the `1f` model at the belt's scale (`belt_pine_scale`, 1.0 by default). If a band of your
 own has no bush model for its species, its scrub falls back to any bush of the climate (as the undergrowth does); the
 default bands have bush models.
 
@@ -111,14 +111,14 @@ forest's stands, with larger plants (a scale of 1.4 to 1.8 instead of 0.9 to 1.1
 `[[fill]]` with the id `dwarf_pine` and a `scale` of its own raises that scale in the same proportion) at 0.8 of the
 spacing of a hedge (1.2 m, so that the crowns touch; the tags hold no crown size, so this is a factor on the hedge
 spacing, to be judged in the game) and at the density that goes with it. In its lowest 100 m a few single small trees
-of the last band with trees stand between the patches (the *Kampfzone*) at 0.6 of their scale; only the alpine profile
+of the last band with trees stand between the patches (the *Kampfzone*) at 0.6 of their scale (a small Scots pine there is a pine of the belt, see below); only the alpine profile
 has them. There is no forest in a belt of bushes, and no tree of a mapped `natural=tree` either: it is not planted
 where the bands let none grow (the Kampfzone excepted). The game has no *Pinus mugo*.
 
 The plants of the alpine belt are chosen by code from the tag file: about 15 % are `b_pinusbrutia_1s` (Nasdara, a
 low pine, a bush, at 0.9 to 1.1 of its scale, 1.4 to 1.8 in a thicket; the tag stays dry-only, the belt names the
 model itself, so it appears nowhere else on a temperate map), about 30 % small Scots pines
-(`t_pinussylvestris_1f` and `_1s`, size 1, at 0.6 of their scale, so 0.5 to 0.7) as stand-ins for the dwarf pine, the
+(`t_pinussylvestris_1f`, size 1, at `belt_pine_scale`, 1.0 by default, and sunk 0.6 to 1.0 m; any small Scots pine where that model is missing) as stand-ins for the dwarf pine, the
 rest are the bushes of the belt's band (`b_piceaabies_1f` and `b_piceaabies_1fb` by default). The pines need a tagged
 `pinussylvestris` of the climate and the Nasdara pine its archive; where a model is missing its share becomes bushes of
 the band, without a finding. A belt of your own (a `[[vegetation.band]]` with `bushes` only) gets the same mix when the
@@ -151,10 +151,30 @@ dropped part begins.
 
 ## The settings
 
+**Density that varies.** Real woods are loose in one place and closed in the next. A third seeded noise (wavelengths of
+about 600 m and 200 m real) gives every place a factor between `1 - density_variation` and 1, and the forest, its
+edge, the undergrowth, the scrub and the tree groups multiply their density by it. `density` is the upper end: the
+densest woods get it, the loosest get `density` times `1 - density_variation`. `density_variation` is 0 to 1 and
+0.5 by default; 0 gives the same density everywhere. Rows, lines, single trees, parks, orchards and vineyards keep
+their density, and so do the dense stands and the thickets of the belt. The thinning of the tree line and the halving
+on slopes multiply with it. The noise depends on the place and the seed only, so the same project gives the same
+plants.
+
+**Sunk dwarf pines.** The game has no *Pinus mugo*; the small Scots pines of the dwarf-pine belt (`pinussylvestris`,
+size 1) read as thin upright trees. The belt therefore uses the forest model `t_pinussylvestris_1f` at full size
+(`belt_pine_scale`, default `[1.0, 1.0]`) and sinks each pine into the ground by a random depth between 0.6 and 1.0 m
+(`belt_pine_sink_m`, a smallest and largest depth, default `[0.6, 1.0]`, `[0, 0]` for none). The depth follows from the
+seed and the place of the pine, so a build repeats. The box of the `1f` model is 4.85 m high and about 2 m of crown
+shows, so a sink of 1.6 m already hides it. Both are for the belt's small pines only; bushes and other trees are not
+touched. The scale applies to generated pines only, not to plants you place or replace in the editor. A plant you move or
+replace in the editor is sunk by what it is and where it stands now: a small Scots pine (size 1) standing in the belt
+gets the depth of that place, one anywhere else is not sunk, whichever fill it came from.
+
 All of them are in `naves.toml`; see [Project file](project-file.md#vegetation) for the fields.
 
 - `[vegetation]` has `seed` (every random choice starts from it, so the same inputs and the same seed give the same
-  trees), `density` (a factor on every fill; 0 plants nothing) and `tree_line_profile` (`"alpine"`, `"boreal"` or
+  trees), `density` (a factor on every fill; 0 plants nothing), `density_variation` (0 to 1, default 0.5: how much the
+  density of the forests varies across the map) and `tree_line_profile` (`"alpine"`, `"boreal"` or
   `"dry"`; without it the climate decides).
 - `[[vegetation.band]]` sets which species grow at which height.
 - `[[fill]]` replaces one of the thirteen presets (spacing, density, slope limits, scale, models).
