@@ -710,3 +710,23 @@ the sink in `NAVES_GAME_SINK` (an environment variable; without it, the default 
 removes sinks named `naves-ingame-check-<pid>` whose PID is gone, and only those. It never restarts `wireplumber` or
 `pipewire`. Test: a stub `pw-cli`/`wpctl` on `PATH` checks that no sink is created and that only orphaned sinks are
 destroyed. Commit `fix: the in-game check plays into a real output and clears orphaned silent sinks`.
+
+### Task 18: Scrub with altitude, conifer-only stands, thickets that close (spec 9.7)
+
+**Files:** Modify `crates/naves-core/src/vegetation/fills.rs` (scrub share follows the tree line; belt stand scale and
+spacing), `crates/naves-core/src/vegetation/fills/choose.rs` (`ScrubBush` by band; `Undergrowth`/`EdgeBush` needleleaved
+in a stand), `docs/manual/src/vegetation.md`, `CHANGELOG.md`; Test `crates/naves-core/tests/vegetation.rs` (or the
+tree-line tests of Tasks 15/16), `crates/naves-export/tests/vegetation.rs`.
+
+- [ ] **Step 1: failing tests:** `scrub_above_the_broadleaved_bands_has_no_lowland_shrubs`,
+  `scrub_in_the_belt_takes_the_belt_plants`, `no_scrub_bush_above_the_last_band`, `scrub_thins_towards_the_tree_line`,
+  `a_stand_has_conifer_undergrowth_only`, `belt_stand_plants_are_larger_and_closer`,
+  `outside_belt_stands_nothing_changes` (scale and spacing as before), and the pipeline test of Task 16 for the alpine
+  profile still passing.
+- [ ] **Step 2:** Run them: FAIL.
+- [ ] **Step 3:** Implement; manual (scrub with altitude, stand bushes, belt thickets); changelog line.
+- [ ] **Step 4:** Run again: PASS; the off digest unchanged; `make fastcheck`.
+- [ ] **Step 5:** Commit `feat: scrub follows the altitude, stands are conifers through, belt thickets close`.
+- [ ] **Step 6 (game):** Watzmann at 1.0 and 0.5: the real stand at map (1725, 1485) (`sites-wm16e.json` site 6), two
+  belt stands and one former scrub site at about 1,900 m real; eye and 30 m top views; verdict in the results note.
+  Same game rules as Task 16 Step 6.

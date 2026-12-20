@@ -538,3 +538,22 @@ tree line (forest ending downwards into steppe) is out of scope. The models for 
 
 **Checks.** `tree_above_tree_line` accepts the dwarf-pine plants of the belt only (the pine species and the belt's
 bushes), not every plant of a `dwarf_pine` fill.
+
+### 9.7 Scrub with altitude, conifer-only stands, thickets that close (game check of 9.6, 2026-12-20)
+
+The game check of 9.6 (results note, "Task 16 Step 6") found three things:
+
+- **The scrub fill ignores the altitude bands.** It follows the ground surface only, so on the Watzmann map about
+  2,300 lowland hedge shrubs (rose, elder, blackthorn, hawthorn, hazel) stand between 1,750 and 2,000 m real.
+  From now on the scrub fill takes its bushes from the altitude band at the place, like the forest's undergrowth:
+  in a band with broadleaved trees the scrub bushes as before (weighted by the band's broadleaved share); in a
+  conifer band the band's bushes (or the small models of its trees, 9.5); in the dwarf-pine belt the belt's plants;
+  above the last band no scrub bush. The tree-line thinning of 9.5 applies to scrub as it does to the forest.
+- **Stands hold conifer bushes too.** Inside a stand (9.6) the undergrowth and the edge bushes are limited to
+  needleleaved models, like the trees; where the band has no needleleaved bush, a stand has no undergrowth.
+- **The belt does not close at hedge spacing.** At density 1.0 the belt stands are already at the hedge spacing
+  (nearest neighbour about 1.8 to 2.1 m) and still read as single dark clumps: the bush models are too small.
+  Inside a belt stand the plants get a scale of 1.4 to 1.8 (instead of 1.0), and their spacing is reduced so that
+  neighbouring crowns touch (spacing about 0.8 of the scaled crown). Outside the stands the belt is unchanged.
+
+These are starting values to be judged in the game, like those of 9.5 and 9.6.
