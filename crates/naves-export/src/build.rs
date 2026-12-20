@@ -1377,6 +1377,24 @@ fn write_report(
         "osm": generated.osm.as_ref().map(OsmSummary::json),
         "violations": violations,
     });
+    add_stage_sections(&mut report, generated, layout)?;
+    let text = serde_json::to_string_pretty(&sorted_keys(report)).map_err(|e| BuildError::Io {
+        path: layout.project_dir.join("build/report.json"),
+        source: std::io::Error::other(e),
+    })?;
+    write_file(
+        &layout.project_dir.join("build/report.json"),
+        text.as_bytes(),
+    )
+}
+
+/// The sections of `build/report.json` that only a build with their stage has: without the stage the report is the
+/// one of a build without it.
+fn add_stage_sections(
+    report: &mut serde_json::Value,
+    generated: &Generated,
+    layout: &Layout,
+) -> Result<(), BuildError> {
     // the corridor section is there only for a build in which two members run side by side: a build without any such
     // pair has the report it had before the corridor step existed
     if let (Some(corridor), Some(object)) = (generated.corridor.as_ref(), report.as_object_mut()) {
@@ -1403,14 +1421,7 @@ fn write_report(
             })?,
         );
     }
-    let text = serde_json::to_string_pretty(&sorted_keys(report)).map_err(|e| BuildError::Io {
-        path: layout.project_dir.join("build/report.json"),
-        source: std::io::Error::other(e),
-    })?;
-    write_file(
-        &layout.project_dir.join("build/report.json"),
-        text.as_bytes(),
-    )
+    Ok(())
 }
 
 /// `value` with the keys of every object in sorted order. The report keeps its byte layout whether or
