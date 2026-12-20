@@ -573,3 +573,59 @@ The single shots and the logs are in `game-wv_d<depth>_s<scale>/shots` (sites 4 
   1.6 and 2.4 m is small in all views.
 
 A moved or replaced belt pine in the GUI stands at the slope sink only (the extra sink belongs to the generated pine).
+
+### Verification (the sheets looked identical: do the variants differ?)
+
+**Method.** The source `.wrp` of each build (`build/staging/P/naves/worlds/<w>/<w>.wrp`, the file the build writes before
+binarize) read with naves' own `EditableWorld::read` through a throw-away example (deleted again, not committed); the
+object's scale is the length of the first column of its transform, the height is the transform's y. The binarized
+`.wrp` of the three builds have different md5 sums too (d0 `93f91a48`, d16 `7a2cbcd1`, d32 `a298128e`), so the game
+loads different data. Plants are matched by their x, y.
+
+**Numbers** (all four builds have 16 184 objects):
+
+| | d0_s10 | d16_s10 | d32_s10 | d0_s07 |
+|---|---:|---:|---:|---:|
+| small Scots pines, whole map (1f 318, 1s 311) | 629 | 629 | 629 | 629 |
+| pines within 40 m of site 4 (all plants 425) | 132 | 132 | 132 | 132 |
+| pines within 40 m of site 5 (all plants 182) | 54 | 54 | 54 | 54 |
+| pines within 40 m of site 7 (all plants 294) | 83 | 83 | 83 | 83 |
+
+The same 629 pines stand at the same x, y in every build. Against d0_s10: d16 stands 1.600 m lower (mean 1.572, max
+1.600) and d32 3.200 m lower (mean 3.144, max 3.200), scale unchanged (ratio 1.0); d0_s07 has the same heights and a
+scale ratio of 0.7 (mean 0.705). The mean is a little under the setting because a few pines are not belt pines (pines of
+the tree line below the belt keep their scale and are not sunk: height difference 0, scale ratio 1.0).
+Examples (x, y: model, d0_s10 height and scale, then the other build):
+- (460.802, 254.156) `1s`: 986.385, 1.0; d16 984.785, d32 983.185, d0_s07 scale 0.7
+- (470.982, 252.034) `1f`: 985.099, 1.0; d16 983.499, d32 981.899, d0_s07 scale 0.7
+- (496.072, 213.049) `1f`: 955.083, 1.0; d16 953.483, d32 951.883, d0_s07 scale 0.7
+
+**So the setting does reach the placed pines, and they are many** (31 % of the plants within 40 m of site 4). The game
+shows the difference, but a small one. Share of pixels (fuzz 8 %) that differ from depth 0 at scale 1.0, from the
+single shots (the sheets scale them down to 640 px, which hides it):
+
+| site, view | d16 | d24 | d32 | d0, scale 0.7 |
+|---|---:|---:|---:|---:|
+| 4 eye | 1.86 % | 1.95 % | 1.89 % | 1.44 % |
+| 4 top | 0.83 % | 0.95 % | 0.93 % | 0.50 % |
+| 5 eye | 0.32 % | 0.32 % | 0.32 % | 0.23 % |
+| 5 top | 0.36 % | 0.40 % | 0.40 % | 0.23 % |
+| 7 eye | 0.23 % | 0.23 % | 0.23 % | 0.20 % |
+| 7 top | 0.52 % | 0.59 % | 0.59 % | 0.33 % |
+
+`/var/tmp/naves-veg21.UnSOCA/sheets/diff-depth0-vs-32.png` marks in red what differs between depth 0 and depth 3.2 m
+(scale 1.0), eye and top at the sites 4, 5, 7: each red patch is one pine (about 3 m across at the eye view of site 4)
+that is there at depth 0 and gone at 3.2 m. Individual files: `diffs/o-<site>-<view>.png` of the same folder.
+
+**What the shots show.** Within 40 m of site 4 the plants are spruce bushes (`b_piceaabies_1f`, `_1fb`: 210, 49 %), the
+small Scots pines (132, 31 %), Pinus brutia bushes (`b_pinusbrutia_1s`: 70, 16 %) and a few larch and spruce trees. The
+dark tufts in the shots are the spruce bushes and, the same dark green, the Scots pines; the light-green rosettes are
+the Pinus brutia bushes (inferred from the counts and the shapes, not checked by taking them out). The Pinus brutia
+bushes and the spruce bushes are not changed by the setting, so most of every picture stays the same. What changes is
+that the dark pine crowns vanish. At depth 1.6 m the pines are already almost all gone, which is why 1.6, 2.4 and
+3.2 m look alike (differences 1.86, 1.95, 1.89 % at site 4 eye): the visible mass of a 1f pine is low on the model, so a
+sink of a third of its height already takes it away. Sinking it deeper does not leave a low mat, it removes the plant.
+A shallower sink (0.3 to 1.0 m) would be the range in which a part of the crown stays visible; this has not been shot.
+Scale 1.0 against 0.7 changes about 1.4 % of the pixels at site 4 eye (smaller crowns).
+
+No code change was needed; no new commit besides the docs one.
