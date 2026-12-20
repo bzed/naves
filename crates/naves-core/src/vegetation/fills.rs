@@ -27,9 +27,10 @@ use crate::surround::{
     follow_line, follow_point,
 };
 use crate::vegetation::bands::{
-    Band, DWARF_PINE_SPECIES, StandRule, Wander, band_index_for, belt_may_hold_between,
-    clump_noise, clumped_factor, effective_height_m, effective_margin_m, faces_away_from_sun,
-    has_trees, in_dense_stand, in_dwarf_patch, is_belt, position_roll, tree_line_at, tree_line_m,
+    Band, DWARF_PINE_SPECIES, StandRule, TreeLineProfile, Wander, band_index_for,
+    belt_may_hold_between, clump_noise, clumped_factor, effective_height_m, effective_margin_m,
+    faces_away_from_sun, has_trees, in_dense_stand, in_dwarf_patch, is_belt, position_roll,
+    tree_line_at, tree_line_m,
 };
 use crate::vegetation::forest::Forest;
 use crate::vegetation::tags::{Kind as PlantKind, Leaf, TreeTags};
@@ -864,8 +865,8 @@ fn band_density(input: &VegetationInput<'_>, at: (f64, f64)) -> f64 {
     band.density * clumped_factor(line.factor_density, clump)
 }
 
-/// Whether the altitude band at `at` has trees (and a density above 0): a place below the tree line. Parks and tree groups ask this, not the
-/// density of the forest, which thins to nothing in the gaps of the tree line.
+/// Whether the altitude band at `at` has trees (and a density above 0): a place below the tree line. Parks and tree
+/// groups ask this, not the density of the forest, which thins to nothing in the gaps of the tree line.
 fn has_tree_band(input: &VegetationInput<'_>, at: (f64, f64)) -> bool {
     site(input, at)
         .band
@@ -894,8 +895,12 @@ fn scrub_share(input: &VegetationInput<'_>, at: (f64, f64)) -> f64 {
 }
 
 /// Whether the dwarf-pine belt grows on ground of `class` (design 9.5): on grass, meadow, scrub and forest ground, not
-/// on rock, snow, tarmac, settlement ground, water beds, farmland, orchard ground, sand or bare soil.
-fn belt_ground(class: SurfaceClass) -> bool {
+/// on rock, tarmac, settlement ground, water beds, farmland, orchard ground, sand or bare soil, and not on snow either,
+/// except on a cold map or with the boreal profile, whose belt lies above its snow line (the snow line and the top
+/// of the cold tree band are both 1200 m).
+fn belt_ground(input: &VegetationInput<'_>, class: SurfaceClass) -> bool {
+    let tundra = input.project.climate == Climate::Cold
+        || Wander::of(input.project).profile == TreeLineProfile::Boreal;
     matches!(
         class,
         SurfaceClass::Grass
@@ -903,19 +908,19 @@ fn belt_ground(class: SurfaceClass) -> bool {
             | SurfaceClass::Scrub
             | SurfaceClass::ForestConifer
             | SurfaceClass::ForestDeciduous
-    )
+    ) || (tundra && class == SurfaceClass::Snow)
 }
 
 /// The share of the dwarf-pine belt that stays at `at`: in a patch of a band with bushes and no trees all of it
-/// (on grass, meadow, scrub and forest ground only), outside the patches only the single small trees of the Kampfzone. Where the belt has a closed
-/// thicket (`thicket`: the fill with the spacing of a hedge) the thicket takes the place of the patch.
+/// (on the ground of [`belt_ground`] only), outside the patches only the single small trees of the Kampfzone. Where
+/// the belt has a closed thicket (`thicket`: the fill with the spacing of a hedge) the thicket takes the place of the patch.
 fn dwarf_pine_share(input: &VegetationInput<'_>, thicket: bool, at: (f64, f64)) -> f64 {
     let site = site(input, at);
     if !site
         .band
         .and_then(|i| input.bands.get(i))
         .is_some_and(is_belt)
-        || !belt_ground(input.surfaces.at(at.0, at.1))
+        || !belt_ground(input, input.surfaces.at(at.0, at.1))
     {
         return 0.0;
     }

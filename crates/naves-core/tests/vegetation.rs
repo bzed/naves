@@ -2213,6 +2213,30 @@ fn belt_keeps_off(class: SurfaceClass) {
     );
 }
 
+#[test]
+fn the_default_cold_belt_grows_on_snow() {
+    // the cold snow line (1200 m) is the top of the cold tree band: the whole boreal belt (1200 to 1350 m) lies above it
+    let mut p = project();
+    p.climate = Climate::Cold;
+    let mut v = Veg::new(
+        p,
+        Some(&forest_cover),
+        OsmData::default(),
+        Surroundings::default(),
+        northward(1275.0, 0.0),
+    );
+    assert_eq!(Wander::of(&v.p).profile, TreeLineProfile::Boreal);
+    for col in 0..1024 {
+        for row in 0..1024 {
+            let i = v.surfaces.cell_index(col, row).unwrap();
+            v.surfaces.set_class(i, SurfaceClass::Snow);
+        }
+    }
+    let objects = v.run(0.0, 0.0, 1000.0, 1000.0);
+    let belt = of(&objects, "dwarf_pine").len();
+    assert!(belt > 100, "{belt} belt plants on snow");
+}
+
 macro_rules! belt_ground_tests {
     ($($name:ident: $class:ident),* $(,)?) => {
         $(#[test]
@@ -2304,8 +2328,14 @@ fn the_belt_is_drawn_only_in_tiles_that_can_reach_it() {
 
 /// The belt's plants on `hm` are the same with the belt drawn in the tiles that can reach it as in every tile; the
 /// number of the belt's plants and of the tiles it is drawn in.
-fn belt_plants_and_tiles(hm: Heightmap) -> (usize, usize) {
-    let v = forest_on(hm);
+fn belt_plants_and_tiles(p: Project, hm: Heightmap) -> (usize, usize) {
+    let v = Veg::new(
+        p,
+        Some(&forest_cover),
+        OsmData::default(),
+        Surroundings::default(),
+        hm,
+    );
     let input = v.input();
     let limited = vegetation_fills(&input);
     let tiles = belt_areas(&limited)
@@ -2345,14 +2375,20 @@ fn belt_plants_and_tiles(hm: Heightmap) -> (usize, usize) {
 #[test]
 fn limiting_the_belt_to_its_tiles_changes_no_plant() {
     // 1500 m at y = 0 to 2400 m at y = 1000: the southern rows cannot reach the belt
-    let (plants, tiles) = belt_plants_and_tiles(northward(1500.0, 0.9));
+    let (plants, tiles) = belt_plants_and_tiles(project(), northward(1500.0, 0.9));
     assert!(plants > 300, "{plants} plants");
     assert!(tiles < 16, "{tiles} of 16 tiles");
     // flat ground 70 m under the belt: only where the noise lifts the effective height over 1950 m a plant grows, and
     // every tile keeps the belt that has one
-    let (plants, tiles) = belt_plants_and_tiles(northward(1930.0, 0.0));
+    let (plants, tiles) = belt_plants_and_tiles(project(), northward(1930.0, 0.0));
     assert!(plants > 10, "{plants} plants");
     assert_eq!(tiles, 16);
+    // the boreal profile (aspect 40 m): 600 m at y = 0 to 1500 m at y = 1000, the belt from 1200 to 1350 m
+    let mut cold = project();
+    cold.climate = Climate::Cold;
+    let (plants, tiles) = belt_plants_and_tiles(cold, northward(600.0, 0.9));
+    assert!(plants > 100, "{plants} plants");
+    assert!(tiles < 16, "{tiles} of 16 tiles");
 }
 
 #[test]

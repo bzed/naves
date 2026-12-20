@@ -486,8 +486,9 @@ same noise decides where a gap opens first.
 from the tree line (2000 m) to 2300 m real: low conifer bushes in patches (a thresholded noise gives patches of 20 to
 80 m with open ground between; within a patch the bush spacing of the forest edge), single small trees of the last
 tree band scattered at a low density in its lower 100 m (the *Kampfzone*). The belt (its patches, thickets and small
-trees) grows only on grass, meadow, scrub and forest ground, not on rock, snow, tarmac, settlement ground, water beds,
-farmland, orchard ground, sand or bare soil (the maintainer's ruling, 2026-12-20), and not on slopes above 45°. The game has no *Pinus mugo*. Candidates, to be judged in the game (Task 14 Step 2): the spruce bushes
+trees) grows only on grass, meadow, scrub and forest ground, not on rock, tarmac, settlement ground, water beds,
+farmland, orchard ground, sand or bare soil, and not on snow except on a cold map or with the boreal profile, whose belt
+lies above its snow line (the maintainer's ruling, 2026-12-20, and its correction), and not on slopes above 45°. The game has no *Pinus mugo*. Candidates, to be judged in the game (Task 14 Step 2): the spruce bushes
 `b_piceaabies_1f` and `b_piceaabies_1fb`, small pines `t_pinussylvestris_1f` and `_1s` at scale 0.5 to 0.7, the
 dwarf birches `betulanana` and `betulahumilis` (Sakhal), and `b_pinusbrutia_1s` (Nasdara, a low Mediterranean pine
 that may look the most like a dwarf pine; it needs that archive to be installed and a temperate climate entry in the

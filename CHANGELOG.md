@@ -31,8 +31,8 @@ All notable changes to this project are documented here. The format follows
 - The vegetation stage's tree line wanders: bands use an effective height (real height plus a seeded noise and a slope aspect
   term), neighbouring bands mix over 100 m, the forest thins out and its trees shrink over the last 250 m, and above it a
   belt of dwarf pines (the new `dwarf_pine` preset; a `[[vegetation.band]]` may now hold `bushes` without `trees`) ends in
-  nothing, which grows only on grass, meadow, scrub and forest ground (not on rock, snow, tarmac, settlement, water
-  beds, farmland, orchard ground, sand or bare soil); the default temperate bands gain the belt from 2000 to 2300 m and
+  nothing, which grows only on grass, meadow, scrub and forest ground (not on rock, tarmac, settlement, water
+  beds, farmland, orchard ground, sand or bare soil, nor on snow except on a cold map or with the boreal profile); the default temperate bands gain the belt from 2000 to 2300 m and
   the tree-line band has density 1.
 - A `vegetation-tags.toml` beside `naves.toml` replaces or adds entries for the game's own models in the shipped tag file that says what each game
   plant model is (species, size, stand, climate, hedge, fruit, riparian); `vegetation_model_missing` and

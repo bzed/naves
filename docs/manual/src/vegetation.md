@@ -85,9 +85,9 @@ limits above still apply, so a stand near the line is a thicket of small conifer
 stays, so dense stands lie next to open ground and single trees. A place is a stand only where its band has a tree
 that the rule accepts (a needleleaved tree on the alpine profile, a tree of the profile's species, `picea` or `pinus`,
 on the other two). Your own bands are never replaced by the profile's species: a band of birch only on a cold map, or
-of beech only on an alpine one, has no stands and thins like the rest of the forest. The bushes of a stand (the undergrowth and the bushes
-of the forest edge) are needleleaved too, from the band's own bushes; where the band has none, a stand has no
-undergrowth.
+of beech only on an alpine one, has no stands and thins like the rest of the forest. The bushes of a stand (the
+undergrowth and the bushes of the forest edge) are needleleaved too, from the band's own bushes; where the band has
+none, a stand has no undergrowth.
 
 **Scrub follows the altitude.** Scrub takes its plants from the altitude band at the place, like the undergrowth: in a
 band with broadleaved trees the scrub bushes (rose, elder, blackthorn, hawthorn, hazel) in the share of the band's
@@ -100,21 +100,24 @@ the small Scots pines of the belt, which scrub has too and which have the belt's
 own has no bush model for its species, its scrub falls back to any bush of the climate (as the undergrowth does); the
 default bands have bush models.
 
-**The dwarf-pine belt.** A band with bushes and no trees (`bushes = { ... }` without `trees`) is a belt of bushes:
-the default temperate set has one from 2000 to 2300 m. Its bushes (the `dwarf_pine` preset: the spacing of the forest
+**The dwarf-pine belt.** A band with bushes and no trees (`bushes = { ... }` without `trees`) is a belt of bushes: the
+default temperate set has one from 2000 to 2300 m. Its bushes (the `dwarf_pine` preset: the spacing of the forest
 edge, 2.5 m) stand in patches of about 20 to 80 m with open ground between them (on the alpine profile the patches
 cover about 70 % of the ground, on the boreal one 35 % and on the dry one 40 %), only on grass, meadow, scrub and
-forest ground (never on rock, snow, tarmac, settlement ground, water beds, farmland, orchard ground, sand or bare soil,
-so painting a place keeps the belt off it) and never on slopes above 45 degrees. On the alpine profile the stands of the belt are *closed thickets*: the same noise as the forest's
-stands, with larger plants (a scale of 1.4 to 1.8 instead of 0.9 to 1.1, because the bush models are small; a `[[fill]]` with
-the id `dwarf_pine` and a `scale` of its own raises that scale in the same proportion) at 0.8 of
-the spacing of a hedge (1.2 m, so that the crowns touch; the tags hold no crown size, so this is a factor on the hedge spacing, to be judged in the game) and at the density that goes with it. In its lowest 100 m
-a few single small trees of the last band with trees stand between the patches (the *Kampfzone*) at 0.6 of their
-scale; only the alpine profile has them. There is no forest in a belt of bushes, and no tree of a mapped
-`natural=tree` either: it is not planted where the bands let none grow (the Kampfzone excepted). The game has no *Pinus mugo*.
+forest ground (never on rock, tarmac, settlement ground, water beds, farmland, orchard ground, sand or bare soil, and
+not on snow except on a cold map or with the boreal profile, so painting a place keeps the belt off it) and never on
+slopes above 45 degrees. On the alpine profile the stands of the belt are *closed thickets*: the same noise as the
+forest's stands, with larger plants (a scale of 1.4 to 1.8 instead of 0.9 to 1.1, because the bush models are small; a
+`[[fill]]` with the id `dwarf_pine` and a `scale` of its own raises that scale in the same proportion) at 0.8 of the
+spacing of a hedge (1.2 m, so that the crowns touch; the tags hold no crown size, so this is a factor on the hedge
+spacing, to be judged in the game) and at the density that goes with it. In its lowest 100 m a few single small trees
+of the last band with trees stand between the patches (the *Kampfzone*) at 0.6 of their scale; only the alpine profile
+has them. There is no forest in a belt of bushes, and no tree of a mapped `natural=tree` either: it is not planted
+where the bands let none grow (the Kampfzone excepted). The game has no *Pinus mugo*.
 
 The plants of the alpine belt are chosen by code from the tag file: about 15 % are `b_pinusbrutia_1s` (Nasdara, a
-low pine, a bush, at 0.9 to 1.1 of its scale, 1.4 to 1.8 in a thicket; the tag stays dry-only, the belt names the model itself, so it appears nowhere else on a temperate map), about 30 % small Scots pines
+low pine, a bush, at 0.9 to 1.1 of its scale, 1.4 to 1.8 in a thicket; the tag stays dry-only, the belt names the
+model itself, so it appears nowhere else on a temperate map), about 30 % small Scots pines
 (`t_pinussylvestris_1f` and `_1s`, size 1, at 0.6 of their scale, so 0.5 to 0.7) as stand-ins for the dwarf pine, the
 rest are the bushes of the belt's band (`b_piceaabies_1f` and `b_piceaabies_1fb` by default). The pines need a tagged
 `pinussylvestris` of the climate and the Nasdara pine its archive; where a model is missing its share becomes bushes of
