@@ -664,3 +664,49 @@ existing bands test), `crates/naves-export/tests/vegetation.rs`
   pine and that the game has no *Pinus mugo*); changelog line.
 - [ ] **Step 4:** Run again: PASS; the off digest unchanged; `make fastcheck`.
 - [ ] **Step 5:** Commit `feat: a tree line that wanders, thins out and ends in dwarf pines`.
+
+### Task 16: Dense pine stands and a tree line per climate (spec 9.6; after Task 14 Steps 1–3)
+
+**Files:** Modify `crates/naves-core/src/vegetation/bands.rs` (profiles), `crates/naves-core/src/vegetation/fills.rs`,
+`crates/naves-core/src/vegetation/fills/choose.rs`, `crates/naves-core/src/validate.rs`, `crates/naves-core/src/project.rs`
+(an optional `tree_line_profile` override), `crates/naves-core/data/vegetation-tags.toml` (a temperate climate entry for
+`b_pinusbrutia_1s`), `docs/manual/src/vegetation.md`, `docs/manual/src/project-file.md`, `CHANGELOG.md`; Test
+`crates/naves-core/tests/` (the bands/tree-line tests of Task 15), `crates/naves-export/tests/vegetation.rs`.
+
+**Interfaces:**
+- `pub enum TreeLineProfile { Alpine, Boreal, Dry }` with `pub fn for_climate(Climate) -> Self` and the numbers of the
+  spec 9.6 table as associated data (wander, aspect sign and size, transition, thinning depth and floor, belt depth,
+  stand share, stand species rule). The Task 15 constants become the alpine profile's values.
+- A stand noise with its own salt (not the clump salt 5 and not the wander salts).
+- The project file: `[vegetation] tree_line_profile = "alpine" | "boreal" | "dry"` (optional; default from the climate).
+
+Also fix the deferred minors of Task 15 (ledger): `vegetation.md:784-785` (the belt pines are chosen in code and need a
+tagged `pinussylvestris` of the climate; say what a custom belt gets); the validator accepts only the belt's
+dwarf-pine plants (spec 9.6 Checks); the `tree_may_grow_at` upper-bound-only edge case; `too_many_arguments` on
+`check_vegetation` (a small struct).
+
+- [ ] **Step 1: failing tests:** `dense_stands_keep_full_density_below_the_tree_line`,
+  `a_stand_holds_conifers_only`, `outside_stands_the_forest_still_thins`, `the_belt_has_closed_thickets`,
+  `stands_are_reproducible_and_tile_local`, `pinus_brutia_is_part_of_the_default_belt`,
+  `the_belt_falls_back_without_the_nasdara_archive`, `each_climate_has_its_own_tree_line_profile`,
+  `a_dry_map_carries_trees_higher_on_north_slopes`, `the_profile_can_be_set_in_the_project_file`,
+  `tree_above_tree_line_accepts_only_belt_plants`; one pipeline test per profile through `generate_with` with the
+  stage on.
+- [ ] **Step 2:** Run them: FAIL.
+- [ ] **Step 3:** Implement; manual (stands, profiles and their table, the belt models, the override); changelog line.
+- [ ] **Step 4:** Run again: PASS; the off digest unchanged; `make fastcheck`.
+- [ ] **Step 5:** Commit `feat: dense pine stands and a tree line for each climate`.
+- [ ] **Step 6 (game, when the maintainer has freed it):** rebuild the Watzmann sites and the small cold and dry maps
+  at density 0.5 and photograph them (`game-run.sh` of Task 14; game sound to the output the maintainer names, never
+  a null sink, never a `wireplumber` restart); add the sheets and a verdict to the results note.
+
+### Task 17: The in-game check without a silent sink (maintainer, 2026-12-20)
+
+**Files:** Modify `tools/ingame-check/run.sh`, its README, and its Python tests if they cover the sink.
+
+The maintainer suspects that silent sinks left behind by killed runs cause the client's audio start crashes (the Task 14
+data agrees: every client death happened with a null sink). `run.sh` creates no sink any more: the game sound goes to
+the sink in `NAVES_GAME_SINK` (an environment variable; without it, the default sink), and before a start the script
+removes sinks named `naves-ingame-check-<pid>` whose PID is gone, and only those. It never restarts `wireplumber` or
+`pipewire`. Test: a stub `pw-cli`/`wpctl` on `PATH` checks that no sink is created and that only orphaned sinks are
+destroyed. Commit `fix: the in-game check plays into a real output and clears orphaned silent sinks`.

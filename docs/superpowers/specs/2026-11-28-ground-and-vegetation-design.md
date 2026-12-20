@@ -494,3 +494,47 @@ later is a tag change.
 
 **Checks.** `tree_above_tree_line` measures against the effective height, not the real height. A band with neither
 trees nor bushes is refused; a band with bushes only is the dwarf-pine belt and is allowed.
+
+### 9.6 Dense pine stands and a tree line per climate (maintainer, 2026-12-19)
+
+The game check of 9.5 (results note `docs/research/2026-12-19-vegetation-results.md`) showed the upper forest and
+the belt as an even, sparse sprinkle. The maintainer: the tree line can have random areas of really dense pine trees,
+which matches the Alps, and different areas of the world have different requirements.
+
+**Dense stands.** A second seeded noise (its own salt, value noise of two octaves, wavelengths about 150 m and 50 m
+real) marks **stands** where the forest does not thin out but closes up:
+
+- in the last 250 m below the tree line, a stand keeps the band's full density and its conifers only (the band's
+  needleleaved trees; no broadleaved tree in a stand), with the size limits of 9.5 still applying, so a stand near the
+  line is a thicket of small conifers rather than tall forest;
+- in the dwarf-pine belt, a stand is a closed thicket: the bush spacing falls to that of a hedge (the plants touch),
+  and the small pines and the dwarf-pine models stand inside it;
+- outside the stands the thinning of 9.5 stays as it is, so dense stands sit next to open ground and single trees.
+
+The share of the area in stands is a parameter of the tree-line profile (below). The thresholded noise gives stands
+of roughly 30 to 150 m real across. The belt as a whole also gets denser: the patches of 9.5 cover more ground (the
+game check found the default belt far too sparse to read as *Latschen*).
+
+**The dwarf-pine model.** The game check (Task 14) found the default spruce bush closer to *Pinus mugo* in colour and
+mass than `b_pinusbrutia_1s`, which reads as a light green upright rosette (best at scale 1.0, still visible at 0.7,
+lost in the grass at 0.5). The default belt therefore stays the spruce bushes with the small pines, and adds
+`b_pinusbrutia_1s` at scale 0.9 to 1.1 as a share of the dwarf-pine plants (a temperate entry for it in the tag
+file). It is part of the base game's files (in the Nasdara archive, which every install has: maintainer 2026-12-19);
+where the archive or the model is missing the belt falls back to the spruce bushes and small pines without a finding.
+
+**A tree line per climate.** The numbers of 9.5 (wander, aspect, transition, thinning, belt, stand share) are the
+**alpine** profile of the temperate climate. Each climate has its own profile, chosen by the project's climate and
+overridable in the project file:
+
+| Profile | Climate | Tree line | Towards the line | Above the line | Stands | Aspect |
+|---|---|---|---|---|---|---|
+| alpine | temperate | 2000 m, belt to 2300 m | as 9.5 | dwarf-pine belt | about 25 % of the last 250 m, dense in the belt | south higher |
+| boreal | cold | the last band's top (1200 m default) | thinning over 150 m, birch and spruce, size 1–2 | a belt of dwarf birch and low spruce bushes 150 m deep, sparse, in patches | about 10 %, spruce only | south higher, ±40 m |
+| dry | dry | the last band's top (1500 m default) | open pine woodland, thinning over 300 m to 0.2 | scrub (the band's bushes) in loose patches 200 m deep, no thicket | about 15 %, pines only, on north-facing slopes only | north higher (moisture), ±80 m |
+
+The boreal and dry rows are starting values to be judged in the game, like the alpine ones were. A dry map's lower
+tree line (forest ending downwards into steppe) is out of scope. The models for the boreal belt follow the tag file
+(cold climate bushes; Sakhal's dwarf birch only where the tag file says the archive is in every install).
+
+**Checks.** `tree_above_tree_line` accepts the dwarf-pine plants of the belt only (the pine species and the belt's
+bushes), not every plant of a `dwarf_pine` fill.
