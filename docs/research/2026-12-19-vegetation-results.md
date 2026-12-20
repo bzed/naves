@@ -629,3 +629,66 @@ A shallower sink (0.3 to 1.0 m) would be the range in which a part of the crown 
 Scale 1.0 against 0.7 changes about 1.4 % of the pixels at site 4 eye (smaller crowns).
 
 No code change was needed; no new commit besides the docs one.
+
+## Task 21 shallow depths (sink 0.3, 0.6 and 1.0 m, with close views)
+
+Same project, binary and client settings as the first Task 21 runs (Task 20 defaults: no sound, RX 9070 pinned);
+sink 0 is the reference. Per variant: sites 4, 5 and 7 (eye and 30 m top, as before) and two close views of belt
+Scots pines at 7 m, camera 1.7 m above the ground, shot at eye level:
+- site 8: a `t_pinussylvestris_1f` at map (485.008, 335.175), real height 1024 m in the game (1024.3), looked at from the
+  east-north-east side (yaw 240), pitch +1; 88 plants within 15 m of it;
+- site 9: a `t_pinussylvestris_1s` at (1121.398, 1775.065), height 1037.7, yaw 60, pitch -5; 23 plants within 15 m.
+Both x, y and heights come from the source `.wrp` of the build (scale 1.0, a belt pine, the same x, y in all builds); the
+pines were picked where the slope is below 0.6 and no other plant stands within 1 m of the line from the camera.
+(A first choice at (475.192, 396.928) was dropped after its first shot: the ground there is so steep that the camera
+stood 5 m above the pine and the shot showed snow; that run was stopped by hand and is not in `starts.tsv`.)
+
+**Starts** (`starts2-all.tsv` of the scratch folder): 10 starts of the client, 8 connected and finished, 2 crashed after
+connecting (`d0_s10` and `d03_s10`, both "the client did not acknowledge the camera", both fine on the next try), 0
+kicked, 0 failed to start.
+
+**Sheets** (`/var/tmp/naves-veg21.UnSOCA/sheets/`):
+- `shallow-0.png`, `shallow-03.png`, `shallow-06.png`, `shallow-10.png`: sink 0, 0.3, 0.6, 1.0 m; rows are the sites 4, 5, 7,
+  columns eye and top at scale 1.0, then eye and top at scale 0.7 (2592 x 1179 px).
+- `closeups.png`: the close views of all depths, rows are the depths 0, 0.3, 0.6, 1.0 m, columns are scale 1.0 `1f`, scale
+  1.0 `1s`, scale 0.7 `1f`, scale 0.7 `1s`.
+- `closeups-zoom.png`: the same, each cropped to the centre of the frame (427 x 240 px of 1280 x 720) so that the pine is
+  larger.
+Single shots: `game2-wv_d<depth>_s<scale>/shots` (depth 0, 03, 06, 10).
+
+**Pixels (fuzz 8 %) that differ from sink 0**, scale 1.0 (scale 0.7 at sink 0 in the last column):
+
+| site, view | 0.3 m | 0.6 m | 1.0 m | scale 0.7 |
+|---|---:|---:|---:|---:|
+| 4 eye | 1.13 % | 1.44 % | 1.73 % | 1.57 % |
+| 4 top | 0.29 % | 0.44 % | 0.62 % | 0.43 % |
+| 5 eye / top | 0.14 / 0.14 % | 0.20 / 0.21 % | 0.26 / 0.27 % | 0.24 / 0.22 % |
+| 7 eye / top | 0.12 / 0.22 % | 0.17 / 0.32 % | 0.22 / 0.42 % | 0.20 / 0.32 % |
+| 8 close 1f eye / top | 0.16 / 0.15 % | 0.19 / 0.25 % | 0.23 / 0.36 % | 0.22 / 0.27 % |
+| 9 close 1s eye / top | 0.04 / 0.05 % | 0.05 / 0.08 % | 0.05 / 0.11 % | 0.04 / 0.08 % |
+
+Unlike 1.6 to 3.2 m, the shallow depths differ from each other, and the difference grows with the depth.
+
+**What each depth looks like** (plain words; no default is picked):
+- *Sink 0:* the 1f pine at the close view is a dense, dark green, rounded conifer crown with branches down to the grass,
+  about the size of a large shrub (a bush about as tall as a standing person, seen from 7 m); at scale 0.7 the same
+  crown is smaller and lower. From 30 m up the pines are dark round blobs among the spruce bushes and the lime
+  Pinus brutia crowns. The 1s pine of site 9 is not visible at 7 m: it stands in tall grass and herbs, and only a
+  small dark bush shows on the horizon at the left. It reads as a young conifer, not as a Latsche mat.
+- *Sink 0.3 m:* the 1f crown is the same shape, but its lowest branches are in the grass; the crown looks a little
+  squatter. Top views: unchanged to the eye (0.3 % of pixels at site 4).
+- *Sink 0.6 m:* the 1f crown has lost about its lower third in the grass and the crown is wider than it is tall; it now looks
+  like a dense bush growing out of the herbs. At site 4 the pines are less conspicuous between the spruce bushes.
+- *Sink 1.0 m:* only the upper half of the 1f crown is above the herbs, a dark rounded top sitting in the grass, with no
+  trunk or lower branches; this is the nearest to a low mat in the set, but it is a single small dome per tree, not a
+  mat. At scale 0.7 little more than a handful of branch tips stands above the grass. Tops from above: the dark blobs of the
+  pines are smaller than at 0.
+- *Scale 0.7 against 1.0 at every depth:* the crown is smaller (about 1.5 % of the pixels at site 4 eye), the sunk part
+  is a larger share of it, so that 0.7 with 1.0 m looks like the deepest.
+- *All depths, site 9 (1s):* no visible difference; the pine is hidden in the grass already at 0.
+
+**A finding for the maintainer.** The bounding box of `t_pinussylvestris_1f` is 4.85 m high, but the pine in the close
+view is a crown of about 2 m or less (the sink of 1.6 m already removes it, see Verification). Either the box includes a
+bare trunk or a tall thin top that cannot be seen against the sky and the herbs, or the model is smaller than its box.
+Not checked in the model itself. Sink depths in fractions of the box (a third, half, two thirds) were therefore too deep; the useful range is
+0.3 to 1.0 m.
