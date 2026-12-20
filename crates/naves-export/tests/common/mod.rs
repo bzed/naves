@@ -1371,10 +1371,11 @@ pub fn copy_dir(from: &Path, to: &Path) {
 /// [`golden_text`] are not enough (review finding I1: a channel carved or a lake flattened with the water stage off
 /// moves no object and changes no warning, and a golden of the objects would not see it).
 ///
-/// The build's `report.json` is taken without its `osm` key, as the rail identity test takes it (it names the kinds of
-/// the input), and the signing keys and the tools' own logs are left out: they differ per run and are not the build's
-/// own work. `build` runs the build of `proj` itself, so the caller gives the generation it already made and the
-/// stages both were made with.
+/// The build's `report.json` is hashed whole, its `osm` key — the input inventory — included: it is the same on the
+/// commit the goldens were blessed on and on this one, so it says something about the build (the rail identity test
+/// leaves it out, because its two projects have different inputs). The signing keys and the tools' own logs are left
+/// out: they differ per run and are not the build's own work. `build` runs the build of `proj` itself, so the caller
+/// gives the generation it already made and the stages both were made with.
 pub fn build_digests(out: &Generated, proj: &Path, env: &FakeEnv, build_stages: Stages) -> String {
     use std::fmt::Write as _;
 
@@ -1411,10 +1412,10 @@ pub fn build_digests(out: &Generated, proj: &Path, env: &FakeEnv, build_stages: 
             continue;
         }
         let bytes = if name == "report.json" {
-            // the input inventory names the kinds of the map's ways, which a stage may add to: it is left out, and the
-            // keys are written in sorted order by this crate, whatever order the parsed map happens to keep
-            let mut report: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-            report.as_object_mut().unwrap().remove("osm");
+            // the report is hashed as it is written, with its keys in sorted order by this crate: the order the parsed
+            // map happens to keep is another crate's choice (`serde_json`'s `preserve_order`, which a whole-workspace
+            // test build turns on), and it is not part of what the build wrote
+            let report: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
             let mut canonical = Vec::new();
             sorted_json(&report, &mut canonical);
             canonical
@@ -1430,11 +1431,11 @@ pub fn build_digests(out: &Generated, proj: &Path, env: &FakeEnv, build_stages: 
 
 /// `value` as JSON bytes with the keys of every object in sorted order.
 ///
-/// The map `serde_json` parses into keeps its order only while its `preserve_order` feature is off, and another crate of
-/// the workspace turns that feature on for the tests of the whole workspace: `Map::remove` then moves the last field into
-/// the hole it leaves, and the bytes of a report would differ between `cargo test -p naves-export` and
-/// `cargo test --workspace` for the same build. Sorting the keys here makes the digest the bytes of the build, not the
-/// order they happen to be kept in.
+/// The order the map `serde_json` parses into keeps depends on its `preserve_order` feature, which another crate of the
+/// workspace turns on for the tests of the whole workspace: the same report would then hash differently under
+/// `cargo test -p naves-export` and `cargo test --workspace`. Sorting the keys here makes the digest the bytes of the
+/// build, not the order they happen to be kept in — the build writes them sorted in the first place (`sorted_keys` in
+/// `build.rs`).
 fn sorted_json(value: &serde_json::Value, out: &mut Vec<u8>) {
     use serde_json::Value;
     match value {
