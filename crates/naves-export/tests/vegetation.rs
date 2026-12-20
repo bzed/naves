@@ -1618,7 +1618,7 @@ fn the_export_sinks_the_belt_pines_by_the_set_depth() {
             nasdara: true,
             ..Opts::default()
         });
-        p.vegetation.belt_pine_sink_m = sink;
+        p.vegetation.belt_pine_sink_m = (sink, sink);
         let g = generate_with(&proj, &p, &env.tools(), on(), &quiet).unwrap();
         (dir, g)
     };
@@ -1656,7 +1656,7 @@ fn a_moved_belt_pine_keeps_the_sink_through_the_export() {
             nasdara: true,
             ..Opts::default()
         });
-        p.vegetation.belt_pine_sink_m = sink;
+        p.vegetation.belt_pine_sink_m = (sink, sink);
         let control = generate_with(&proj, &p, &env.tools(), on(), &quiet).unwrap();
         let frame = read_source(&proj, &p).unwrap().frame;
         // the pine nearest the middle of the map, where the belt is

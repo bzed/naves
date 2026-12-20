@@ -947,8 +947,8 @@ fn vegetation_settings_round_trip_and_default() {
 
     p.vegetation.seed = 123_456_789_012;
     p.vegetation.density = 2.5;
-    p.vegetation.belt_pine_sink_m = 1.0;
-    p.vegetation.belt_pine_scale = Some((0.7, 0.7));
+    p.vegetation.belt_pine_sink_m = (0.2, 1.5);
+    p.vegetation.belt_pine_scale = (0.7, 0.8);
     let dir = tempfile::tempdir().unwrap();
     p.save(dir.path()).unwrap();
     assert_eq!(Project::load(dir.path()).unwrap(), p);
@@ -1007,23 +1007,31 @@ fn density_variation_outside_0_to_1_is_rejected() {
 }
 
 #[test]
-fn belt_pine_sink_and_scale_are_checked() {
+fn belt_pine_sink_range_is_checked() {
     let text = base();
     let p = Project::parse(&text).unwrap();
-    assert!(p.vegetation.belt_pine_sink_m.abs() < 1e-12);
-    assert_eq!(p.vegetation.belt_pine_scale, None);
+    assert_eq!(p.vegetation.belt_pine_sink_m, (0.6, 1.0));
+    assert_eq!(p.vegetation.belt_pine_scale, (1.0, 1.0));
     let with = |line: &str| {
         text.replace(
             "density_variation = 0.5\n",
             &format!("density_variation = 0.5\n{line}\n"),
         )
     };
-    for bad in ["-1.0", "20.5", "nan"] {
+    for bad in [
+        "[-1.0, 1.0]",
+        "[0.5, 20.5]",
+        "[nan, 1.0]",
+        "[0.5, nan]",
+        "[1.0, 0.5]",
+    ] {
         invalid_field(
             &with(&format!("belt_pine_sink_m = {bad}")),
             "vegetation.belt_pine_sink_m",
         );
     }
+    // the single number of the unreleased key is not accepted any more
+    assert!(Project::parse(&with("belt_pine_sink_m = 1.0")).is_err());
     for bad in ["[0.0, 1.0]", "[1.2, 1.0]", "[1.0, 11.0]"] {
         invalid_field(
             &with(&format!("belt_pine_scale = {bad}")),
@@ -1031,9 +1039,11 @@ fn belt_pine_sink_and_scale_are_checked() {
         );
     }
     let ok = Project::parse(&with(
-        "belt_pine_sink_m = 20.0\nbelt_pine_scale = [0.7, 0.7]",
+        "belt_pine_sink_m = [0.0, 20.0]\nbelt_pine_scale = [0.7, 0.7]",
     ))
     .unwrap();
-    assert!((ok.vegetation.belt_pine_sink_m - 20.0).abs() < 1e-12);
-    assert_eq!(ok.vegetation.belt_pine_scale, Some((0.7, 0.7)));
+    assert_eq!(ok.vegetation.belt_pine_sink_m, (0.0, 20.0));
+    assert_eq!(ok.vegetation.belt_pine_scale, (0.7, 0.7));
+    let none = Project::parse(&with("belt_pine_sink_m = [0, 0]")).unwrap();
+    assert_eq!(none.vegetation.belt_pine_sink_m, (0.0, 0.0));
 }

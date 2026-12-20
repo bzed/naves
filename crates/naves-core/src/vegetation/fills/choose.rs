@@ -337,9 +337,10 @@ impl Recipe {
             Recipe::Riparian => free(Kind::Tree, ANY_SIZE, None, Role::Riparian),
             Recipe::DwarfTree => trees(ONE, Stand::Solitary, false),
             // the stand-in for the dwarf pine: the small Scots pines, whatever the band says
+            // (the forest models of size 1, `1f`; where there are none every small Scots pine)
             Recipe::DwarfPine => Spec {
                 prefixes: vec![(DWARF_PINE_SPECIES.to_owned(), 1.0)],
-                ..free(Kind::Tree, ONE, None, Role::Any)
+                ..free(Kind::Tree, ONE, Some(Stand::Forest), Role::Any)
             },
             // the low pine of the Nasdara archive, a bush
             Recipe::DwarfBrutia => Spec {

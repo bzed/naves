@@ -15,7 +15,7 @@ use naves_formats::osm::OsmData;
 
 use crate::climate::Climate;
 use crate::fill::{
-    FillArea, FillContext, FillLine, FillMode, FillPoint, FillPreset, Form, TILE_M, fill,
+    FillArea, FillContext, FillLine, FillMode, FillPoint, FillPreset, Form, TILE_M, fill, hash_of,
 };
 use crate::heightmap::{Heightmap, MapGeo};
 use crate::objects::GeneratedObject;
@@ -1107,7 +1107,8 @@ pub fn place_fills(
             )
             .scale
         };
-        if belt_pine && let Some(range) = input.project.vegetation.belt_pine_scale {
+        if belt_pine {
+            let range = input.project.vegetation.belt_pine_scale;
             let key = if o.id.feature.starts_with(THICKET_PRESET) {
                 THICKET_PRESET
             } else {
@@ -1138,29 +1139,62 @@ fn is_small_scots_pine(input: &VegetationInput<'_>, model: &str) -> bool {
 }
 
 /// How deep `object` stands in the ground below the terrain, in metres, besides the sink by the slope
-/// (design 9.8): `[vegetation] belt_pine_sink_m` for the small Scots pines of the dwarf-pine belt, 0 for every
-/// other plant.
+/// (design 9.8): for the small Scots pines of the dwarf-pine belt a depth in `[vegetation] belt_pine_sink_m` that
+/// follows from the seed and the place ([`belt_pine_depth_at`]), 0 for every other plant.
 #[must_use]
 pub fn belt_pine_sink_m(input: &VegetationInput<'_>, object: &GeneratedObject) -> f64 {
     if is_belt_pine_object(input, object) {
-        input.project.vegetation.belt_pine_sink_m
+        belt_pine_depth_at(input, (object.x, object.y))
     } else {
         0.0
     }
 }
 
 /// The sink of a plant of `model` that an edit moved or replaced, now standing at `at` (design 9.8): a small Scots
-/// pine standing in the belt is sunk by `[vegetation] belt_pine_sink_m`, any other plant, or a pine anywhere else,
-/// is not. Unlike [`belt_pine_sink_m`] this looks only at what the plant is and where it stands, not at the fill
+/// pine standing in the belt is sunk by the depth of its place ([`belt_pine_depth_at`]), any other plant, or a pine
+/// anywhere else, is not. Unlike [`belt_pine_sink_m`] this looks only at what the plant is and where it stands, not at the fill
 /// its id names.
 #[must_use]
 pub fn belt_pine_sink_for(input: &VegetationInput<'_>, model: &str, at: (f64, f64)) -> f64 {
     if is_small_scots_pine(input, model) && in_belt(input, at) {
-        input.project.vegetation.belt_pine_sink_m
+        belt_pine_depth_at(input, at)
     } else {
         0.0
     }
 }
+
+/// The depth of a belt pine standing at `at`, uniform in `[vegetation] belt_pine_sink_m`: from a hash of the
+/// vegetation seed and the place (to a centimetre, so that an edit that carries the place through a file hashes the
+/// same), with a key of its own. Generated and edited pines use this one function.
+#[must_use]
+pub fn belt_pine_depth_at(input: &VegetationInput<'_>, at: (f64, f64)) -> f64 {
+    let (shallow, deep) = input.project.vegetation.belt_pine_sink_m;
+    let cm = |v: f64| {
+        // (`as` saturates, and a place is far inside the range of an i32 in centimetres)
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "a place is far inside the range of an i32 in centimetres, and the cast saturates"
+        )]
+        let c = (v * 100.0).round() as i32;
+        c
+    };
+    let hash = hash_of(
+        input.project.vegetation.seed,
+        &[BELT_PINE_DEPTH_KEY],
+        (cm(at.0), cm(at.1)),
+        0,
+    );
+    // 53 bits, which an f64 holds exactly
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "53 bits are kept, which an f64 holds exactly"
+    )]
+    let unit = (hash >> 11) as f64 * (1.0 / 9_007_199_254_740_992.0);
+    shallow + unit * (deep - shallow)
+}
+
+/// The hash key of [`belt_pine_depth_at`], shared with no other random choice.
+const BELT_PINE_DEPTH_KEY: &str = "belt_pine_depth";
 
 /// The scale a belt pine gets from `range` (`[vegetation] belt_pine_scale`): the place that its rolled scale
 /// `rolled` has in the scale range of its preset, taken over to `range`.

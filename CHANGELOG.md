@@ -16,9 +16,11 @@ All notable changes to this project are documented here. The format follows
 - The forest density varies across the map (`[vegetation] density_variation`, 0 to 1, default 0.5): a seeded noise
   makes woods loose in one place and closed in the next. `density` is the upper end; dense stands, belt thickets,
   rows, lines, single trees, parks and orchards keep their density. 0 gives the uniform density of before.
-- The small Scots pines of the dwarf-pine belt can be sunk into the ground and scaled (`[vegetation] belt_pine_sink_m`,
-  0 to 20 m, and `belt_pine_scale`); the defaults change nothing. A pine you move or replace in the editor is sunk
-  when it is a small Scots pine standing in the belt, and not otherwise; `belt_pine_scale` is for generated pines only.
+- The small Scots pines of the dwarf-pine belt are the `1f` forest model at full size, sunk by a random depth between
+  0.6 and 1.0 m (`[vegetation] belt_pine_sink_m`, a smallest and largest depth, 0 to 20 m, default `[0.6, 1.0]`;
+  `belt_pine_scale`, default `[1.0, 1.0]`). The depth follows from the seed and the place. A pine you move or replace
+  in the editor gets the depth of its new place when it is a small Scots pine standing in the belt, and is not sunk
+  otherwise; `belt_pine_scale` is for generated pines only.
 - Scrub follows the altitude bands (no lowland shrubs in the conifer bands, the belt's plants in the dwarf-pine belt,
   none above the last band, thinning towards the tree line; its small trees are the band's own, and the belt's small pines of scrub have the belt's scale and pass `tree_above_tree_line`), the undergrowth and edge bushes of a dense stand are
   needleleaved, and the closed thickets of the belt have larger plants (scale 1.4 to 1.8, in proportion to a `[[fill]]
