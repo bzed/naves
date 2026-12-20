@@ -789,6 +789,14 @@ of this part: road_not_drivable at (6121.6, 6671.2) on road 28885429, 15 % over 
 weave across trackbed 1332632987 and keeps its steep drawn line); `junction_angle_overlaid` 271 to 272 is unexplained (the example prints no site lines for it). Side
 effects seen in the run, not judged: `RAIL platforms` 1 to 2 (the platform of 698715451 at (6178, 7097) is placed now) and `RAIL heights 698715451` 26 to 37 pieces.
 
+**14, fix round 2 (2026-12-20).** A trackbed that is a bridge in OpenStreetMap is no member (no path is built on it, `rail_bridge_not_built`; its crossings stay held), so
+road 28885465 at (6096, 6613) is no longer held off the gap and gets no false finding (1332632986 and 1332632988 have no run left). `Cause::Trackbed` is the last cause, so a
+road's own cause (`naves:keep=yes`, a bridge, a crossing) names its part first. Run `c18-b6r2.out`: road x trackbed crossings 21 (step off 24), `corridor_exception` **70**
+(64 before; the 16 road x trackbed runs left, one fewer than before, are cut into more findings because the run is split at the edges of the causes that now come first;
+the output prints only the 40 worst, so the split is not listed finding by finding), `corridor_road_dropped` 12, `track_m` 2937.50, second-pass shortfall 93224 m2, corridor stage 87.2 s
+(95.8 s in `c18-b6r1`, 91.6 s before B6). No other SUMMARY or RULE line changed against `c18-b6r1`. Known limit (spec 5.2): the parts of a trackbed that the build cuts out later
+(`Rails::interrupted`: in water, large cut or fill) are not known when the step runs, so a road is held off them like off the rest of the line (example: 1332632990 at (6088.7, 6603.8)).
+
 **15. Class C, the 46th exception (E46).** The widened curve of railway 157901080 ends up under the dead end of road
 1248745625: the road's end lies on the track at (5266.1, 7188.1), one end contact with no level crossing in the data.
 The drawn line does not touch the road, and the step's road moves do not cause it (the same contact is there on the
