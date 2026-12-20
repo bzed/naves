@@ -358,24 +358,30 @@ fn entry_result(result: Result<(serde_json::Value, Arc<Source>), String>) -> Cal
     }
 }
 
+/// The layers a request can name: every layer with a picture. The trees are marks of the editor, not a picture.
+fn pictured_layers() -> impl Iterator<Item = MapLayer> {
+    MapLayer::ALL
+        .iter()
+        .copied()
+        .filter(|layer| *layer != MapLayer::Trees)
+}
+
 /// The layers named in a request, in the order they are drawn.
 fn parse_layers(ids: Option<&[String]>) -> Result<Vec<MapLayer>, String> {
     let Some(ids) = ids else {
         return Ok(Vec::new());
     };
     for id in ids {
-        if !MapLayer::ALL.iter().any(|l| l.id() == id) {
-            let known: Vec<&str> = MapLayer::ALL.iter().map(|l| l.id()).collect();
+        if !pictured_layers().any(|l| l.id() == id) {
+            let known: Vec<&str> = pictured_layers().map(MapLayer::id).collect();
             return Err(format!(
                 "unknown layer {id:?}; the layers are: {}",
                 known.join(", ")
             ));
         }
     }
-    Ok(MapLayer::ALL
-        .iter()
+    Ok(pictured_layers()
         .filter(|l| ids.iter().any(|id| id == l.id()))
-        .copied()
         .collect())
 }
 

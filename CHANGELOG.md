@@ -13,6 +13,40 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- Scrub follows the altitude bands (no lowland shrubs in the conifer bands, the belt's plants in the dwarf-pine belt,
+  none above the last band, thinning towards the tree line; its small trees are the band's own, and the belt's small pines of scrub have the belt's scale and pass `tree_above_tree_line`), the undergrowth and edge bushes of a dense stand are
+  needleleaved, and the closed thickets of the belt have larger plants (scale 1.4 to 1.8, in proportion to a `[[fill]]
+  dwarf_pine` scale of your own) at 0.8 of the hedge spacing.
+  A mapped tree is not planted in a belt of bushes (the Kampfzone excepted), and only the small Scots pines of the belt
+  (size 1) pass `tree_above_tree_line` there. Parks and tree groups keep their trees in the gaps of the thinning forest
+  below the tree line.
+- Dense pine stands and a tree line for each climate: a second noise marks stands where the forest below the tree
+  line keeps its full density and holds conifers only (spruce on a cold map, pines on a dry one, on its shady slopes),
+  the alpine dwarf-pine belt has closed thickets and covers more ground, `b_pinusbrutia_1s` (Nasdara) is part of the
+  belt (the belt names the model itself, the tag stays dry-only; without it the belt keeps its bushes), and the cold and dry climates have
+  their own tree line with a belt of their own. `[vegetation] tree_line_profile = "alpine" | "boreal" | "dry"` sets
+  another profile than the climate's. A stand grows only where the band has a tree the profile's rule accepts, so a
+  band of your own without spruce (cold, dry) or without conifers (alpine) has no stands and keeps its own species.
+  `tree_above_tree_line` now accepts only the small pines in the belt.
+- The vegetation stage's tree line wanders: bands use an effective height (real height plus a seeded noise and a slope aspect
+  term), neighbouring bands mix over 100 m, the forest thins out and its trees shrink over the last 250 m, and above it a
+  belt of dwarf pines (the new `dwarf_pine` preset; a `[[vegetation.band]]` may now hold `bushes` without `trees`) ends in
+  nothing, which grows only on grass, meadow, scrub and forest ground (not on rock, tarmac, settlement, water
+  beds, farmland, orchard ground, sand or bare soil, nor on snow except on a cold map or with the boreal profile); the default temperate bands gain the belt from 2000 to 2300 m and
+  the tree-line band has density 1.
+- A `vegetation-tags.toml` beside `naves.toml` replaces or adds entries for the game's own models in the shipped tag file that says what each game
+  plant model is (species, size, stand, climate, hedge, fruit, riparian); `vegetation_model_missing` and
+  `vegetation_model_untagged` report tags and game models that do not match. It is read when the vegetation stage runs.
+- The vegetation stage (forests, scrub, orchards, vineyards, parks, tree rows, hedges, tree groups, single trees,
+  riparian strips and scrub under power lines, placed on the map as built, hedges and roadside trees moving with the
+  roads, edits of trees kept by place) is built but **switched off** in this version; the Vegetation chapter of the manual
+  documents it. Its settings in `naves.toml` are read and checked when the project is loaded: `[vegetation]` with `seed` and `density` (`naves new` writes it),
+  `[[vegetation.band]]` (which trees grow at which real height; replaces the default bands of the climate) and
+  `[[fill]]` (replaces one of the thirteen presets), and the build checks the result with `tree_on_road`,
+  `tree_in_water`, `tree_on_rail`, `tree_in_building`, `tree_above_tree_line` and `vegetation_followers_dropped`.
+- The map has a **Trees** layer (Objects level) that draws the generated trees as marks when the view is closer than
+  2 m per pixel, and a tree can be selected, moved and taken away there; it shows something once the vegetation stage
+  is switched on.
 - Short loops that leave a road and come back to it are not placed (`road_bypass_dropped`; `road_bypass_kept` names
   a loop that stays and why).
 - The finding `overlay_end_above` names the end of a road that does not lie the 5 cm under the road that runs on

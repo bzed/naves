@@ -1,0 +1,2 @@
+'dz\plants\tree\t_piceaabies_2f.p3d' = { species = 'piceaabies', leaf = 'needleleaved', kind = 'tree', size = 2, stand = 'forest', climate = ['temperate', 'cold'] }
+'dz\plants\bush\b_rosacanina_1s.p3d' = { species = 'rosacanina', leaf = 'broadleaved', kind = 'bush', size = 1, stand = 'solitary', climate = ['temperate'], variant = 'summer', hedge = true }

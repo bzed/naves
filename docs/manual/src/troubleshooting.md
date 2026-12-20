@@ -116,6 +116,41 @@ The map still uses the copy. Run `naves osm import --refresh` to bring a new ext
 what a moved or larger map needs, not a new file), or to rebuild the copy from the list as it is now. Only the build
 reports it, not the GUI or the MCP tools.
 
+## Vegetation
+
+The vegetation stage is not switched on yet (see [Vegetation](vegetation.md)); these findings are those it will give.
+
+**`tree_on_road`, `tree_in_water`, `tree_on_rail`, `tree_in_building` (warning)**
+A tree, bush or hedge plant stands inside the outline of a road or path, a water bank, a rail bed, or a building, lot,
+bridge deck, placed model, ski piste or aeroway (the last two are reported as `tree_in_building`). The plants are kept clear of all of these, so this means the exclusion went wrong at that
+place (an edit of yours that moved a tree there is not an error of the build, but is reported too). Move or delete the
+tree, and report the place if no edit of yours is near. Only the build reports it, not the GUI or the MCP tools.
+
+**`tree_above_tree_line` (warning)**
+A tree (not a bush) stands at an effective height (real height plus the tree-line noise and aspect, see the Vegetation
+chapter) where the altitude bands let no tree grow (above the last band with trees; the lowest 100 m of a belt of bushes
+above it allow single trees on the alpine profile, and only the small Scots pines of the belt (the `dwarf_pine` fill and scrub) may stand in the belt). Usually a tree edit that moved a tree up the slope, or `[[vegetation.band]]` entries that end below
+the terrain. Only the build reports it, not the GUI or the MCP tools.
+
+**`vegetation_followers_dropped` (information)**
+Hedges, tree rows or single trees beside a road, rail or waterway that the build moved lost a part or all of themselves
+for want of a free place. One finding per build with the count; its place is where the line with the longest dropped part begins. See
+[Vegetation](vegetation.md#hedges-and-roadside-trees-move-with-the-road). Only the build reports it, not the GUI or the
+MCP tools.
+
+**`vegetation_model_missing` (warning)**
+A model in the vegetation tag file (`vegetation-tags.toml` beside `naves.toml`, or the shipped one) or in the `models`
+of a `[[fill]]` is not in the game's plant archives of your install, or its size cannot be read. The entry is left out
+(a `[[fill]]` without a model left picks from the tag file). For an archive that is
+not installed at all (the Sakhal, Bliss or Nasdara DLC) there is one finding for the whole archive, with the number of
+models; ignore it if the map does not use that climate. Only the build reports it, not the GUI or the MCP tools.
+
+**`vegetation_model_untagged` (information)**
+The game has a tree, bush or dead-wood model (`t_`, `b_` or `d_` in its file name) that the tag file does not list,
+for example a model of a game update. It is never used. A few models are left out on purpose and not reported
+(low `w` models, models without a species, test and cut-tree models). Add a line for it to `vegetation-tags.toml` (see
+[the project file](project-file.md)). Only the build reports it, not the GUI or the MCP tools.
+
 ## Roads
 
 **`.../structures_roads.pbo not found; the road pieces are read from the DayZ Server install`**

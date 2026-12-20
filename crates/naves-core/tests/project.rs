@@ -922,3 +922,49 @@ fn project_invalid_weather_fails_to_load() {
     );
     invalid_field(&text, "wet_days");
 }
+
+#[test]
+fn vegetation_settings_round_trip_and_default() {
+    // A file without the section has the defaults.
+    let mut p = Project::new("Berchtesgaden", 47.585, 12.965, 12800.0);
+    assert_eq!((p.vegetation.seed, p.vegetation.density), (0, 1.0));
+    let text = toml::to_string(&p).unwrap();
+    assert!(
+        text.contains("[vegetation]"),
+        "a new project names its seed: {text}"
+    );
+    assert!(text.contains("seed = 0"));
+    let without: String = text.replace("[vegetation]\nseed = 0\ndensity = 1.0\n", "");
+    assert!(!without.contains("[vegetation]"));
+    assert_eq!(Project::parse(&without).unwrap().vegetation, p.vegetation);
+
+    p.vegetation.seed = 123_456_789_012;
+    p.vegetation.density = 2.5;
+    let dir = tempfile::tempdir().unwrap();
+    p.save(dir.path()).unwrap();
+    assert_eq!(Project::load(dir.path()).unwrap(), p);
+}
+
+#[test]
+fn a_density_outside_0_to_4_is_refused() {
+    let text = base();
+    for bad in ["-0.1", "4.5", "nan"] {
+        let t = text.replace("density = 1.0", &format!("density = {bad}"));
+        invalid_field(&t, "vegetation.density");
+    }
+    for ok in ["0.0", "4.0"] {
+        let t = text.replace("density = 1.0", &format!("density = {ok}"));
+        assert!(Project::parse(&t).is_ok(), "density {ok}");
+    }
+}
+
+#[test]
+fn a_seed_the_file_cannot_hold_is_refused() {
+    let p = Project::new("x", 0.0, 0.0, 12800.0);
+    let refused = p.with_value("vegetation.seed", serde_json::json!(u64::MAX));
+    assert!(matches!(refused, Err(ProjectError::Invalid(m)) if m.contains("vegetation.seed")));
+    let kept = p
+        .with_value("vegetation.seed", serde_json::json!(i64::MAX))
+        .unwrap();
+    assert_eq!(kept.vegetation.seed, u64::try_from(i64::MAX).unwrap());
+}

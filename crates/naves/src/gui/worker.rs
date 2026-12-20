@@ -349,8 +349,8 @@ pub enum RoadsState {
 pub enum RoadsMsg {
     /// A line about the step the generation is at.
     Progress(String),
-    /// The roads.
-    Ready(Box<Generated>),
+    /// The roads, and the index of their trees by tile (made on the thread of the job, once).
+    Ready(Box<Generated>, super::trees::TreeIndex),
     /// The tools are missing.
     ToolsMissing(String),
     /// The generation failed.
@@ -385,7 +385,10 @@ impl RoadJob {
                         source,
                         &report,
                     ) {
-                        Ok(generated) => RoadsMsg::Ready(Box::new(generated)),
+                        Ok(generated) => {
+                            let trees = super::trees::TreeIndex::new(&generated.vegetation);
+                            RoadsMsg::Ready(Box::new(generated), trees)
+                        }
                         Err(error) => RoadsMsg::Failed(error.to_string()),
                     },
                 },
@@ -531,7 +534,7 @@ mod tests {
                 }
             }
         };
-        assert!(matches!(end, RoadsMsg::Ready(_)), "{lines:?}");
+        assert!(matches!(end, RoadsMsg::Ready(..)), "{lines:?}");
         assert_eq!(
             lines.first().map(String::as_str),
             Some("Reading the elevation data")

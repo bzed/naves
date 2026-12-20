@@ -10,7 +10,8 @@ The **Settings** button at the right end of the dock, or **F2**, opens a window 
 belongs to you, not to the map: **it applies to every project**. It is stored per user in
 `settings.toml` in Náves' configuration folder (`$XDG_CONFIG_HOME/naves`, normally `~/.config/naves`; on Windows
 the `naves` folder of the user's configuration folder), never in a project's `naves.toml`, so that a project
-stays the same for everyone who opens it. A project's own values are in level 0. Every change is saved as soon as
+stays the same for everyone who opens it. The vegetation (seed, density, altitude bands, fills) is a setting of the
+map and so is in `naves.toml`, not here; see [Vegetation](vegetation.md). A project's own values are in level 0. Every change is saved as soon as
 you make it. **Esc** closes the window.
 
 ## Keyboard

@@ -18,7 +18,8 @@ use naves_core::edits::objects::{
 };
 use naves_core::edits::{By, Earthwork, ElementId, ObjectEdits};
 use naves_core::heightmap::MapGeo;
-use naves_core::objects::{GeneratedObject, ObjectId};
+use naves_core::objects::{GeneratedObject, ObjectId, PlacedObject};
+use naves_core::vegetation::TREE_PRESET;
 use naves_export::generate::{BRIDGE_MATCH_M, BuiltSpan};
 
 use super::EditSession;
@@ -87,7 +88,7 @@ pub fn built_properties(
     let mut change = None;
     ui.label(RichText::new(model_name(&object.model)).strong());
     ui.label(
-        RichText::new(format!("Built by the road stretch {}", object.id.feature))
+        RichText::new(origin_of(&object.id))
             .small()
             .color(tokens::INK_QUIET),
     );
@@ -198,6 +199,16 @@ pub fn span_properties(
     change
 }
 
+/// Where a generated object comes from, for the line under its name: the road stretch of a piece, the fill of a tree.
+fn origin_of(id: &ObjectId) -> String {
+    if id.preset == TREE_PRESET {
+        let fill = id.feature.split(':').next().unwrap_or(&id.feature);
+        format!("Planted by the vegetation fill {fill}")
+    } else {
+        format!("Built by the road stretch {}", id.feature)
+    }
+}
+
 /// A generated object of the last build, as a selection: its name, the stretch it was built for and where it is.
 fn selection_of(object: &GeneratedObject) -> Selection {
     Selection {
@@ -207,7 +218,7 @@ fn selection_of(object: &GeneratedObject) -> Selection {
             ("Model".to_string(), object.model.clone()),
             ("Generated from".to_string(), object.id.to_string()),
         ],
-        origin: Some(format!("Built by the road stretch {}.", object.id.feature)),
+        origin: Some(format!("{}.", origin_of(&object.id))),
         at: WorldPoint {
             x: object.x,
             y: object.y,
@@ -264,6 +275,30 @@ pub fn pick(app: &NavesApp, at: WorldPoint) -> Option<Selection> {
     }
     let (object, _) = found?;
     Some(selection_of(&object))
+}
+
+/// The tree of the last build that a click at `at` picks: the nearest within the hit tolerance, while the trees are
+/// shown (the layer is on and the view is close).
+#[must_use]
+pub fn pick_tree(app: &NavesApp, at: WorldPoint) -> Option<Selection> {
+    app.tree_view()?;
+    let generated = app.generated_roads()?;
+    let tree =
+        app.tree_index
+            .nearest(&generated.vegetation, (at.x, at.y), app.hit_tolerance_m())?;
+    Some(selection_of(&generated_of(tree)?))
+}
+
+/// A generated object of the build as the editor knows it; `None` for one without an id.
+fn generated_of(object: &PlacedObject) -> Option<GeneratedObject> {
+    Some(GeneratedObject {
+        id: object.id.clone()?,
+        model: object.model.clone(),
+        x: object.x,
+        y: object.y,
+        yaw: object.yaw,
+        scale: object.scale,
+    })
 }
 
 /// The bridge span of the last build that a click at `at` picks: inside its deck, or within the hit tolerance of its
@@ -348,12 +383,15 @@ fn removed_shapes(
     edits: &ObjectEdits,
     selected: Option<&ObjectId>,
     catalog: Option<&PieceCatalog>,
+    trees: bool,
 ) -> Vec<OverlayShape> {
     let mut shapes = Vec::new();
     for edit in edits
         .objects
         .iter()
         .filter(|edit| matches!(edit.edit, ObjectAction::Deleted))
+        // a tree that was taken away is outlined while the trees are shown
+        .filter(|edit| trees || edit.object.preset != TREE_PRESET)
     {
         let Ok((x, y)) = session
             .source
@@ -440,9 +478,7 @@ fn pinned(session: &EditSession, object: &GeneratedObject) -> Option<(String, (f
 pub fn move_event(app: &mut NavesApp, event: &ViewEvent) -> bool {
     match *event {
         ViewEvent::Press { at, .. } => {
-            let object = app
-                .selected_built()
-                .and_then(|id| app.built_objects().into_iter().find(|o| o.id == id));
+            let object = app.selected_built().and_then(|id| app.built_object(&id));
             let Some(object) = object else {
                 return false;
             };
@@ -506,26 +542,22 @@ fn moved(app: &mut NavesApp, drag: &Drag, to: WorldPoint) {
 
 impl NavesApp {
     /// The generated objects of the last build: the pieces, junctions and bridge parts it placed. Empty while the
-    /// roads are not built.
+    /// roads are not built. The trees are not among them (see [`NavesApp::tree`]).
     #[must_use]
     pub(in crate::gui) fn built_objects(&self) -> Vec<GeneratedObject> {
         let Some(generated) = self.generated_roads() else {
             return Vec::new();
         };
-        generated
-            .objects
-            .iter()
-            .filter_map(|object| {
-                Some(GeneratedObject {
-                    id: object.id.clone()?,
-                    model: object.model.clone(),
-                    x: object.x,
-                    y: object.y,
-                    yaw: object.yaw,
-                    scale: object.scale,
-                })
-            })
-            .collect()
+        generated.objects.iter().filter_map(generated_of).collect()
+    }
+
+    /// The generated object `id`: one of [`NavesApp::built_objects`], or a tree.
+    #[must_use]
+    pub(in crate::gui) fn built_object(&self, id: &ObjectId) -> Option<GeneratedObject> {
+        if id.preset == TREE_PRESET {
+            return self.tree(id).as_ref().and_then(generated_of);
+        }
+        self.built_objects().into_iter().find(|o| &o.id == id)
     }
 
     /// The generated object that is selected, when one is.
@@ -618,7 +650,22 @@ impl NavesApp {
             edits,
             selected_built.as_ref(),
             self.catalog.as_deref(),
+            self.tree_view().is_some(),
         ));
+        // the selected tree: the marks are drawn from the build, so it needs its own outline
+        if let Some(tree) = selected_built.as_ref().and_then(|id| self.tree(id)) {
+            let at = WorldPoint {
+                x: tree.x,
+                y: tree.y,
+            };
+            shapes.push(OverlayShape::Outline {
+                points: Vec::new(),
+                at,
+                selected: true,
+                removed: false,
+            });
+            shapes.push(OverlayShape::Handle(at));
+        }
         for span in &generated.spans {
             let selected = selected_span.as_deref() == Some(span.id.as_str());
             let replaced = replacement_of(edits, &session.source.frame, span).is_some();

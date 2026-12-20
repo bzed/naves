@@ -2386,3 +2386,44 @@ fn two_small_streams_under_one_bridge_get_a_culvert_each() {
     let (crossings, _) = culvert_of(&choice.kind);
     assert_eq!(crossings.len(), 2);
 }
+
+#[test]
+fn a_joined_bridge_is_made_of_the_ways_of_all_its_parts() {
+    // two bridge ways of different surfaces are two stretches until the fit joins them
+    let g = build_graph(&[
+        road(1, &[1, 2], &[(0.0, 0.0), (100.0, 0.0)]),
+        feature(
+            2,
+            Family::Asf3,
+            true,
+            1,
+            &[2, 3],
+            &[(100.0, 0.0), (110.0, 0.0)],
+        ),
+        feature(
+            5,
+            Family::Asf2,
+            true,
+            1,
+            &[3, 4],
+            &[(110.0, 0.0), (120.0, 0.0)],
+        ),
+        road(3, &[4, 5], &[(120.0, 0.0), (220.0, 0.0)]),
+    ]);
+    assert_eq!(g.stretches.iter().filter(|s| s.bridge).count(), 2);
+    let choice = |s: &BridgeSite| Choice {
+        kind: BridgeKind::Model {
+            model: "x".to_string(),
+            count: 1,
+        },
+        length: 20.0,
+        grown: (s.room.0.min(0.0), 0.0),
+        fallback: Vec::new(),
+        lead_radius: 15.0,
+        slid: 0.0,
+        below: Vec::new(),
+        on_embankment: false,
+    };
+    let (out, _) = fit_bridges(&g, &choice, &|_| 0.0);
+    assert_eq!(bridge_of(&out).ways, vec![2, 5]);
+}

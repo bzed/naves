@@ -1,0 +1,792 @@
+// SPDX-FileCopyrightText: 2026 Bernd Zeimetz <bernd@bzed.de>
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+//! The surroundings as built (design 9.2): the one description of what the build placed, and what has to be kept
+//! free of vegetation around it.
+//!
+//! Vegetation never reads an OpenStreetMap road, rail or waterway line to decide where something is kept free; it
+//! reads a [`Surroundings`], which each stage that builds lines or areas fills (roads and lots now; rails and water
+//! when their stages are merged). The [`ExclusionMask`] answers "is this place free for a tree, for a bush" quickly.
+
+mod earthwork;
+mod follow;
+mod mask;
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use naves_formats::osm::{MemberType, OsmData};
+
+pub use earthwork::{Earthwork, GROUND_FROM_M, YOUNG_ONLY_FROM_M, earthwork_ground};
+pub use follow::{
+    FOLLOW_ANGLE_DEG, FOLLOW_GAP_M, FOLLOW_REAL_M, FOLLOW_SEARCH_M, Followed, FollowedLine,
+    Followers, follow_line, follow_point,
+};
+pub use mask::ExclusionMask;
+
+use crate::catalog::PieceCatalog;
+use crate::features::{Feature, FeatureKind};
+use crate::fill::Form;
+use crate::heightmap::MapGeo;
+use crate::lot::LotArea;
+use crate::osm::OsmLand;
+use crate::osmkind::{self, ElementRef, Kind};
+use crate::project::Scale;
+use crate::roadnet::{RoadGraph, slot_stretch_ids, stretch_ways};
+use crate::roadplace::{PlacedKind, PlacedNetwork};
+use crate::surface::SurfaceClass;
+
+/// What a built line is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum LineKind {
+    /// A road.
+    Road,
+    /// A footpath.
+    Path,
+    /// A railway.
+    Rail,
+    /// A waterway.
+    Water,
+}
+
+/// One line of the map: where OpenStreetMap draws it, and where the build put it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct BuiltLine {
+    /// The id of the feature or way it comes from.
+    pub id: String,
+    /// What it is.
+    pub kind: LineKind,
+    /// The OpenStreetMap line (after the user's way edits), in map metres.
+    pub original: Vec<(f64, f64)>,
+    /// The runs of the centre line as built; empty when nothing was built.
+    pub built: Vec<Vec<(f64, f64)>>,
+    /// Half the width of what was built, in map metres.
+    pub half_width_m: f64,
+}
+
+/// What is kept free of vegetation, by what it is (the rows of the table of design 9.2, rule 5).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum KeepKind {
+    /// A road piece, junction, cap or an unplaced stretch.
+    Road,
+    /// A footpath.
+    Path,
+    /// A rail bed.
+    RailBed,
+    /// A water bank: a lake, a river area or a waterway.
+    WaterBank,
+    /// A lot (car park, camp site and the like).
+    Lot,
+    /// A building.
+    Building,
+    /// The deck of a bridge.
+    Deck,
+    /// A placed model of `edits/objects.toml`.
+    PlacedModel,
+    /// `power=line`.
+    PowerLine,
+    /// `power=minor_line`.
+    MinorPowerLine,
+    /// An aerialway.
+    Aerialway,
+    /// A ski piste.
+    Piste,
+    /// `man_made=cutline`.
+    Cutline,
+    /// A runway, taxiway, apron or helipad.
+    Aeroway,
+}
+
+/// The shape of something that is kept free.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Outline {
+    /// A line and the half width of what stands on it.
+    Strip {
+        /// The centre line, in map metres.
+        line: Vec<(f64, f64)>,
+        /// Half the width, in map metres.
+        half_m: f64,
+    },
+    /// An area: the outer ring and the holes in it (rings need not repeat their first point).
+    Ring {
+        /// The outer ring.
+        outer: Vec<(f64, f64)>,
+        /// The holes.
+        holes: Vec<Vec<(f64, f64)>>,
+    },
+}
+
+/// One shape that is kept free, and by how much: the distances are map metres from its edge (a distance of 0 keeps
+/// nothing free for that form).
+#[derive(Debug, Clone, PartialEq)]
+pub struct KeptShape {
+    /// What it is.
+    pub kind: KeepKind,
+    /// Where it lies.
+    pub outline: Outline,
+    /// How far from the edge trees are kept.
+    pub trees_m: f64,
+    /// How far from the edge bushes are kept.
+    pub bushes_m: f64,
+    /// The OpenStreetMap way the shape comes from (set for power lines and aerialways, whose scrub is named by it so
+    /// that a change anywhere else does not rename it); `None` for the rest.
+    pub way: Option<i64>,
+}
+
+/// The keep-free distance of design 9.2 rule 5 in map metres from the edge, for trees and for bushes. A cutline
+/// keeps trees off half its width; 4 m is the default, a shape made from a `width` tag carries its own distance.
+#[must_use]
+pub fn keep_free_m(kind: KeepKind, form: Form) -> f64 {
+    let (trees, bushes) = match kind {
+        KeepKind::Road | KeepKind::Building => (3.0, 1.0),
+        KeepKind::Path => (1.0, 0.5),
+        KeepKind::RailBed => (4.0, 4.0),
+        KeepKind::WaterBank => (2.0, 0.5),
+        KeepKind::Lot => (1.0, 1.0),
+        KeepKind::Deck => (2.0, 2.0),
+        KeepKind::PlacedModel => (2.0, 1.0),
+        KeepKind::PowerLine => (15.0, 0.0),
+        KeepKind::MinorPowerLine | KeepKind::Cutline => (4.0, 0.0),
+        KeepKind::Aerialway => (10.0, 0.0),
+        KeepKind::Piste => (15.0, 15.0),
+        KeepKind::Aeroway => (10.0, 10.0),
+    };
+    match form {
+        Form::Tree => trees,
+        Form::Bush => bushes,
+    }
+}
+
+fn shape(kind: KeepKind, outline: Outline) -> KeptShape {
+    KeptShape {
+        kind,
+        outline,
+        trees_m: keep_free_m(kind, Form::Tree),
+        bushes_m: keep_free_m(kind, Form::Bush),
+        way: None,
+    }
+}
+
+fn strip(kind: KeepKind, line: Vec<(f64, f64)>, half_m: f64) -> KeptShape {
+    shape(kind, Outline::Strip { line, half_m })
+}
+
+/// A strip of no width that comes from the OpenStreetMap way `way`.
+fn way_strip(kind: KeepKind, line: Vec<(f64, f64)>, way: i64) -> KeptShape {
+    KeptShape {
+        way: Some(way),
+        ..strip(kind, line, 0.0)
+    }
+}
+
+fn ring(kind: KeepKind, outer: Vec<(f64, f64)>, holes: Vec<Vec<(f64, f64)>>) -> KeptShape {
+    shape(kind, Outline::Ring { outer, holes })
+}
+
+/// Everything the build placed, as the lines it built and the shapes that are kept free.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Surroundings {
+    /// The lines, each with its OpenStreetMap course and its course as built.
+    pub lines: Vec<BuiltLine>,
+    /// The shapes that are kept free.
+    pub kept: Vec<KeptShape>,
+}
+
+impl Surroundings {
+    /// Adds what `other` describes.
+    pub fn merge(&mut self, other: Surroundings) {
+        self.lines.extend(other.lines);
+        self.kept.extend(other.kept);
+    }
+}
+
+/// How close the end of a piece and the start of the next must lie to be one run of the centre line.
+const RUN_JOIN_M: f64 = 0.05;
+
+fn segment_distance(at: (f64, f64), a: (f64, f64), b: (f64, f64)) -> f64 {
+    let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+    let length2 = dx * dx + dy * dy;
+    let along = if length2 > 0.0 {
+        (((at.0 - a.0) * dx + (at.1 - a.1) * dy) / length2).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    (at.0 - a.0 - along * dx).hypot(at.1 - a.1 - along * dy)
+}
+
+/// Adds the segment `from`-`to` to the runs: it goes on the last run when that ends where it starts.
+fn push_segment(runs: &mut Vec<Vec<(f64, f64)>>, from: (f64, f64), to: (f64, f64)) {
+    match runs.last_mut() {
+        Some(run)
+            if run
+                .last()
+                .is_some_and(|&(x, y)| (x - from.0).hypot(y - from.1) <= RUN_JOIN_M) =>
+        {
+            run.push(to);
+        }
+        _ => runs.push(vec![from, to]),
+    }
+}
+
+/// Two ways of a through road that meet in a junction have sums of end distances this close.
+const JUNCTION_TIE_M: f64 = 0.5;
+
+/// The point of `line` that is nearest to `at`.
+fn nearest_on(line: &[(f64, f64)], at: (f64, f64)) -> Option<(f64, f64)> {
+    let on = |a: (f64, f64), b: (f64, f64)| {
+        let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+        let length2 = dx * dx + dy * dy;
+        let t = if length2 > 0.0 {
+            (((at.0 - a.0) * dx + (at.1 - a.1) * dy) / length2).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        (a.0 + t * dx, a.1 + t * dy)
+    };
+    let dist = |p: (f64, f64)| (p.0 - at.0).hypot(p.1 - at.1);
+    match line {
+        [only] => Some(*only),
+        _ => line
+            .windows(2)
+            .filter_map(|w| match w {
+                [a, b] => Some(on(*a, *b)),
+                _ => None,
+            })
+            .min_by(|p, q| dist(*p).total_cmp(&dist(*q))),
+    }
+}
+
+fn line_distance(line: &[(f64, f64)], at: (f64, f64)) -> f64 {
+    match line {
+        [only] => (at.0 - only.0).hypot(at.1 - only.1),
+        _ => line
+            .windows(2)
+            .filter_map(|w| match w {
+                [a, b] => Some(segment_distance(at, *a, *b)),
+                _ => None,
+            })
+            .fold(f64::INFINITY, f64::min),
+    }
+}
+
+/// The width of the first piece of a family in the catalog, else the family's nominal width.
+fn family_width(catalog: Option<&PieceCatalog>, family: crate::catalog::Family) -> f64 {
+    catalog
+        .and_then(|c| c.pieces(family).first())
+        .map_or(family.width_m(), |p| p.width)
+}
+
+/// A feature (by index) and the segment of the centre line that lies on it.
+type Part = (usize, (f64, f64), (f64, f64));
+
+type Courses = (BTreeMap<usize, Vec<Vec<(f64, f64)>>>, BTreeMap<usize, f64>);
+
+/// The runs of the centre line as built and the largest half width, per road feature (by index).
+fn built_courses(
+    graph: &RoadGraph,
+    net: &PlacedNetwork,
+    features: &[Feature],
+    catalog: Option<&PieceCatalog>,
+    unplaced: &[&crate::roadnet::Stretch],
+) -> Courses {
+    // the road features by way id (a way that leaves the map and comes back has several parts)
+    let mut by_way: BTreeMap<i64, Vec<usize>> = BTreeMap::new();
+    for (i, f) in features.iter().enumerate() {
+        if matches!(f.kind, FeatureKind::Road { .. }) {
+            by_way.entry(f.way_id).or_default().push(i);
+        }
+    }
+    let by_id: BTreeMap<&str, &crate::roadnet::Stretch> =
+        graph.stretches.iter().map(|s| (s.id.as_str(), s)).collect();
+    // the features that a stretch (or the stretches of a slot) was made of
+    let candidates = |ids: &mut dyn Iterator<Item = &str>| -> Vec<usize> {
+        let mut found: Vec<usize> = Vec::new();
+        for id in ids {
+            let ways = match by_id.get(id) {
+                Some(s) if !s.ways.is_empty() => s.ways.clone(),
+                _ => stretch_ways(id),
+            };
+            for way in ways {
+                found.extend(by_way.get(&way).into_iter().flatten().copied());
+            }
+        }
+        found.sort_unstable();
+        found.dedup();
+        found
+    };
+    let nearest = |of: &[usize], at: (f64, f64)| -> Option<usize> {
+        of.iter().copied().min_by(|&a, &b| {
+            let d = |i: usize| {
+                features
+                    .get(i)
+                    .map_or(f64::INFINITY, |f| line_distance(&f.points, at))
+            };
+            d(a).total_cmp(&d(b))
+        })
+    };
+    let mut built: BTreeMap<usize, Vec<Vec<(f64, f64)>>> = BTreeMap::new();
+    let mut half: BTreeMap<usize, f64> = BTreeMap::new();
+    for road in &net.roads {
+        let (from, to) = ((road.start.x, road.start.y), (road.end.x, road.end.y));
+        let of = candidates(&mut slot_stretch_ids(&road.slot.stretch));
+        // a junction belongs to the way it runs along, not to the side ways that end in it; where two ways of a
+        // through road meet in it (a tie), each gets its half, cut where the first way ends
+        let parts: Vec<Part> = if road.kind == PlacedKind::Junction {
+            let along = |i: usize| {
+                features.get(i).map_or(f64::INFINITY, |f| {
+                    line_distance(&f.points, from) + line_distance(&f.points, to)
+                })
+            };
+            let best = of.iter().map(|&i| along(i)).fold(f64::INFINITY, f64::min);
+            let mut tied: Vec<usize> = of
+                .iter()
+                .copied()
+                .filter(|&i| along(i) <= best + JUNCTION_TIE_M)
+                .collect();
+            tied.sort_by(|&a, &b| {
+                let d = |i: usize| {
+                    features
+                        .get(i)
+                        .map_or(f64::INFINITY, |f| line_distance(&f.points, from))
+                };
+                d(a).total_cmp(&d(b))
+            });
+            match tied.as_slice() {
+                [first, second] => {
+                    let cut = features
+                        .get(*first)
+                        .and_then(|f| nearest_on(&f.points, to))
+                        .and_then(|p| nearest_on(&[from, to], p))
+                        .unwrap_or(from);
+                    vec![(*first, from, cut), (*second, cut, to)]
+                }
+                many => many.iter().map(|&i| (i, from, to)).collect(),
+            }
+        } else {
+            nearest(&of, (from.0.midpoint(to.0), from.1.midpoint(to.1)))
+                .map(|i| vec![(i, from, to)])
+                .unwrap_or_default()
+        };
+        for (i, a, b) in parts {
+            push_segment(built.entry(i).or_default(), a, b);
+            let h = half.entry(i).or_insert(0.0);
+            *h = h.max(road.width / 2.0);
+        }
+    }
+    for stretch in unplaced {
+        let of = candidates(&mut std::iter::once(stretch.id.as_str()));
+        for w in stretch.points.windows(2) {
+            let [a, b] = w else { continue };
+            let Some(i) = nearest(&of, (a.0.midpoint(b.0), a.1.midpoint(b.1))) else {
+                continue;
+            };
+            push_segment(built.entry(i).or_default(), *a, *b);
+            let h = half.entry(i).or_insert(0.0);
+            *h = h.max(family_width(catalog, stretch.family) / 2.0);
+        }
+    }
+    (built, half)
+}
+
+/// The roads and paths as built: a strip under every placed piece, junction and cap, the line of a stretch that got
+/// nothing placed (neither a bridge nor a tunnel) at its family's width, and every path at its width. This keeps free
+/// what `generate::paint_roads` paints, without its 2 m margin. A bridge is no road strip (its deck comes from
+/// [`area_surroundings`]), a tunnel keeps nothing, a line that is not in the graph keeps nothing.
+///
+/// One [`BuiltLine`] is made per feature: a road's `built` holds the runs of the pieces that lie on it. A stretch may be
+/// made of several ways ([`crate::roadnet::Stretch::ways`]); each piece goes to the nearest of them, and a junction to the
+/// way it runs along (split between the two ways of a through road that meet in it). A path's `built` is its own line.
+#[must_use]
+pub fn road_surroundings(
+    graph: &RoadGraph,
+    net: &PlacedNetwork,
+    features: &[Feature],
+    catalog: Option<&PieceCatalog>,
+) -> Surroundings {
+    let mut out = Surroundings::default();
+    let slots: BTreeSet<&str> = net.roads.iter().map(|r| r.slot.stretch.as_str()).collect();
+    let unplaced: Vec<&crate::roadnet::Stretch> = graph
+        .stretches
+        .iter()
+        .filter(|s| !s.tunnel && !s.bridge && !slots.contains(s.id.as_str()))
+        .collect();
+
+    for road in &net.roads {
+        if road.kind != PlacedKind::Bridge {
+            out.kept.push(strip(
+                KeepKind::Road,
+                vec![(road.start.x, road.start.y), (road.end.x, road.end.y)],
+                road.width / 2.0,
+            ));
+        }
+    }
+    for stretch in &unplaced {
+        out.kept.push(strip(
+            KeepKind::Road,
+            stretch.points.clone(),
+            family_width(catalog, stretch.family) / 2.0,
+        ));
+    }
+    for feature in features {
+        if let FeatureKind::Path { width_m, .. } = feature.kind {
+            out.kept
+                .push(strip(KeepKind::Path, feature.points.clone(), width_m / 2.0));
+        }
+    }
+
+    let (mut built, half) = built_courses(graph, net, features, catalog, &unplaced);
+    for (i, feature) in features.iter().enumerate() {
+        match feature.kind {
+            FeatureKind::Road { family, .. } => out.lines.push(BuiltLine {
+                id: feature.id.clone(),
+                kind: LineKind::Road,
+                original: feature.points.clone(),
+                built: built.remove(&i).unwrap_or_default(),
+                half_width_m: half
+                    .get(&i)
+                    .copied()
+                    .unwrap_or_else(|| family_width(catalog, family) / 2.0),
+            }),
+            FeatureKind::Path { width_m, .. } => out.lines.push(BuiltLine {
+                id: feature.id.clone(),
+                kind: LineKind::Path,
+                original: feature.points.clone(),
+                built: vec![feature.points.clone()],
+                half_width_m: width_m / 2.0,
+            }),
+        }
+    }
+    out
+}
+
+/// The areas as built: every lot (outer ring and holes), the deck of every bridge and the outline of every placed
+/// model (rings, which need not repeat their first point).
+#[must_use]
+pub fn area_surroundings(
+    lots: &[LotArea],
+    decks: &[Vec<(f64, f64)>],
+    placed: &[Vec<(f64, f64)>],
+) -> Surroundings {
+    let mut out = Surroundings::default();
+    for lot in lots {
+        out.kept
+            .push(ring(KeepKind::Lot, lot.outer.clone(), lot.holes.clone()));
+    }
+    for deck in decks {
+        out.kept
+            .push(ring(KeepKind::Deck, deck.clone(), Vec::new()));
+    }
+    for outline in placed {
+        out.kept
+            .push(ring(KeepKind::PlacedModel, outline.clone(), Vec::new()));
+    }
+    out
+}
+
+/// Nominal widths in real metres where the tags have none.
+const RUNWAY_WIDTH_M: f64 = 30.0;
+const TAXIWAY_WIDTH_M: f64 = 15.0;
+/// Half width of a cutline's keep-free distance where the tags give no width, map metres.
+const CUTLINE_TREES_M: f64 = 4.0;
+/// Nominal half widths of waterway lines, map metres (design 9.3).
+const RIVER_HALF_M: f64 = 3.0;
+const CANAL_HALF_M: f64 = 3.0;
+const STREAM_HALF_M: f64 = 1.0;
+const DITCH_HALF_M: f64 = 0.5;
+
+/// The number at the start of a `width` tag ("12", "12.5 m"), when it is positive and finite.
+fn width_tag(tags: &BTreeMap<String, String>) -> Option<f64> {
+    let text = tags.get("width")?.trim();
+    let end = text
+        .find(|c: char| !(c.is_ascii_digit() || c == '.'))
+        .unwrap_or(text.len());
+    let value: f64 = text.get(..end)?.parse().ok()?;
+    (value.is_finite() && value > 0.0).then_some(value)
+}
+
+/// The rings and holes of an element that is an area: a closed way, or the closed member ways of a multipolygon.
+pub(crate) type Rings = Vec<(Vec<(f64, f64)>, Vec<Vec<(f64, f64)>>)>;
+
+fn ring_contains(ring: &[(f64, f64)], p: (f64, f64)) -> bool {
+    let mut inside = false;
+    let mut j = ring.len().saturating_sub(1);
+    for (i, a) in ring.iter().enumerate() {
+        let Some(b) = ring.get(j) else { break };
+        if (a.1 > p.1) != (b.1 > p.1) && p.0 < (b.0 - a.0) * (p.1 - a.1) / (b.1 - a.1) + a.0 {
+            inside = !inside;
+        }
+        j = i;
+    }
+    inside
+}
+
+/// The closed rings (as node ids, ending at the first node) that the ways `ways` make: a way that is closed is a
+/// ring; open ways are joined at their end nodes (the first of those left that continues the chain, reversed when
+/// it must be) until the chain closes. A chain that cannot be closed makes no ring.
+fn join_rings(ways: Vec<Vec<i64>>) -> Vec<Vec<i64>> {
+    let mut rings = Vec::new();
+    let mut open: Vec<Vec<i64>> = Vec::new();
+    for way in ways {
+        if way.len() >= 4 && way.first() == way.last() {
+            rings.push(way);
+        } else if way.len() >= 2 {
+            open.push(way);
+        }
+    }
+    while !open.is_empty() {
+        let mut chain = open.remove(0);
+        while chain.first() != chain.last() {
+            let Some(end) = chain.last().copied() else {
+                break;
+            };
+            let next = open
+                .iter()
+                .position(|w| w.first() == Some(&end) || w.last() == Some(&end));
+            let Some(mut next) = next.map(|i| open.remove(i)) else {
+                break;
+            };
+            if next.first() != Some(&end) {
+                next.reverse();
+            }
+            chain.extend(next.into_iter().skip(1));
+        }
+        if chain.len() >= 4 && chain.first() == chain.last() {
+            rings.push(chain);
+        }
+    }
+    rings
+}
+
+/// OpenStreetMap elements projected onto the map.
+pub(crate) struct Projected<'a> {
+    pub(crate) data: &'a OsmData,
+    pub(crate) frame: &'a MapGeo,
+}
+
+impl Projected<'_> {
+    /// The nodes of a way as map positions; `None` if one of them is missing or cannot be projected.
+    pub(crate) fn line(&self, way: i64) -> Option<Vec<(f64, f64)>> {
+        let way = self.data.ways.get(&way)?;
+        way.nodes
+            .iter()
+            .map(|id| {
+                let node = self.data.nodes.get(id)?;
+                self.frame.to_map(node.lat, node.lon).ok()
+            })
+            .collect()
+    }
+
+    /// The map positions of the nodes `ids`; `None` if one is missing or cannot be projected.
+    fn nodes_at(&self, ids: &[i64]) -> Option<Vec<(f64, f64)>> {
+        ids.iter()
+            .map(|id| {
+                let node = self.data.nodes.get(id)?;
+                self.frame.to_map(node.lat, node.lon).ok()
+            })
+            .collect()
+    }
+
+    pub(crate) fn closed_ring(&self, way: i64) -> Option<Vec<(f64, f64)>> {
+        let w = self.data.ways.get(&way)?;
+        if w.nodes.len() < 4 || w.nodes.first() != w.nodes.last() {
+            return None;
+        }
+        self.line(way)
+    }
+
+    /// The outer rings (with their holes) of an element that is an area.
+    pub(crate) fn rings(&self, element: ElementRef) -> Rings {
+        match element {
+            ElementRef::Way(id) => self
+                .closed_ring(id)
+                .map(|r| vec![(r, Vec::new())])
+                .unwrap_or_default(),
+            ElementRef::Relation(id) => {
+                let Some(relation) = self.data.relations.get(&id) else {
+                    return Vec::new();
+                };
+                let members = |inner: bool| {
+                    relation
+                        .members
+                        .iter()
+                        .filter(|m| m.kind == MemberType::Way && (m.role == "inner") == inner)
+                        .filter_map(|m| self.data.ways.get(&m.id))
+                        .map(|w| w.nodes.clone())
+                        .collect::<Vec<_>>()
+                };
+                let mut outers: Rings = join_rings(members(false))
+                    .iter()
+                    .filter_map(|ring| self.nodes_at(ring))
+                    .map(|r| (r, Vec::new()))
+                    .collect();
+                for hole in join_rings(members(true))
+                    .iter()
+                    .filter_map(|ring| self.nodes_at(ring))
+                {
+                    let at = hole.first().copied().unwrap_or((0.0, 0.0));
+                    if let Some((_, holes)) = outers.iter_mut().find(|(o, _)| ring_contains(o, at))
+                    {
+                        holes.push(hole);
+                    }
+                }
+                outers
+            }
+            ElementRef::Node(_) => Vec::new(),
+        }
+    }
+}
+
+/// Cutlines and aeroways, which `osmkind` has no kind for.
+fn way_surroundings(out: &mut Surroundings, projected: &Projected<'_>, scale: &Scale) {
+    for (&id, way) in &projected.data.ways {
+        let tag = |key: &str| way.tags.get(key).map(String::as_str);
+        if tag("man_made") == Some("cutline") {
+            if let Some(line) = projected.line(id) {
+                let mut kept = strip(KeepKind::Cutline, line, 0.0);
+                kept.trees_m =
+                    width_tag(&way.tags).map_or(CUTLINE_TREES_M, |w| w * scale.horizontal / 2.0);
+                out.kept.push(kept);
+            }
+            continue;
+        }
+        match tag("aeroway") {
+            Some(kind @ ("runway" | "taxiway")) => {
+                let nominal = if kind == "runway" {
+                    RUNWAY_WIDTH_M
+                } else {
+                    TAXIWAY_WIDTH_M
+                };
+                let half = width_tag(&way.tags).unwrap_or(nominal) * scale.horizontal / 2.0;
+                if let Some(line) = projected.line(id) {
+                    out.kept.push(strip(KeepKind::Aeroway, line, half));
+                }
+            }
+            Some("apron" | "helipad") => {
+                if let Some(outer) = projected.closed_ring(id) {
+                    out.kept.push(ring(KeepKind::Aeroway, outer, Vec::new()));
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// What OpenStreetMap adds that the build does not place itself: buildings (rings), power lines (`power=line`,
+/// `minor_line`), aerialways, pistes (areas, and ways), `man_made=cutline` (trees kept off half its `width` tag times the
+/// scale, default 4 m), `aeroway=runway`, `taxiway`, `apron` and `helipad` (closed ways; a runway and a taxiway are
+/// strips of their `width` tag, else 30 and 15 m real), and the lakes and river areas (the water beds of `land`) as
+/// [`KeepKind::WaterBank`] rings.
+///
+/// Only with `water_lines` (true until the water stage supplies banks) the waterway lines are added too: as
+/// [`KeepKind::WaterBank`] strips and as [`BuiltLine`]s of [`LineKind::Water`] with `built` equal to `original`, at the
+/// nominal half widths of design 9.3 (a river half its `width` tag times the scale, else 3 m; a canal 3 m; a stream or brook
+/// 1 m; a ditch or drain 0.5 m, in map metres). A way with a node that cannot be projected is left out.
+#[must_use]
+pub fn osm_surroundings(
+    data: &OsmData,
+    land: &OsmLand,
+    frame: &MapGeo,
+    scale: &Scale,
+    water_lines: bool,
+) -> Surroundings {
+    let mut out = Surroundings::default();
+    let projected = Projected { data, frame };
+    let index = osmkind::index(data);
+    let elements = |kind: Kind| index.get(&kind).map_or(&[][..], Vec::as_slice);
+
+    for &element in elements(Kind::Building) {
+        for (outer, holes) in projected.rings(element) {
+            out.kept.push(ring(KeepKind::Building, outer, holes));
+        }
+    }
+    for &element in elements(Kind::Power) {
+        let ElementRef::Way(id) = element else {
+            continue;
+        };
+        let kind = match data
+            .ways
+            .get(&id)
+            .and_then(|w| w.tags.get("power"))
+            .map(String::as_str)
+        {
+            Some("line") => KeepKind::PowerLine,
+            Some("minor_line") => KeepKind::MinorPowerLine,
+            _ => continue,
+        };
+        if let Some(line) = projected.line(id) {
+            out.kept.push(way_strip(kind, line, id));
+        }
+    }
+    for &element in elements(Kind::Aerialway) {
+        if let ElementRef::Way(id) = element
+            && let Some(line) = projected.line(id)
+        {
+            out.kept.push(way_strip(KeepKind::Aerialway, line, id));
+        }
+    }
+    for &element in elements(Kind::Piste) {
+        let area = match element {
+            ElementRef::Way(id) => data
+                .ways
+                .get(&id)
+                .is_some_and(|w| w.tags.get("area").map(String::as_str) == Some("yes")),
+            _ => true,
+        };
+        if area {
+            for (outer, holes) in projected.rings(element) {
+                out.kept.push(ring(KeepKind::Piste, outer, holes));
+            }
+        } else if let ElementRef::Way(id) = element
+            && let Some(line) = projected.line(id)
+        {
+            out.kept.push(strip(KeepKind::Piste, line, 0.0));
+        }
+    }
+    way_surroundings(&mut out, &projected, scale);
+    // the water beds: the areas that osm.rs paints as water (`natural=water`, `landuse=reservoir`)
+    let to_map = |ring: &[(f64, f64)]| -> Option<Vec<(f64, f64)>> {
+        ring.iter()
+            .map(|&(lat, lon)| frame.to_map(lat, lon).ok())
+            .collect()
+    };
+    for polygon in land
+        .polygons
+        .iter()
+        .filter(|p| p.class == SurfaceClass::WaterBed)
+    {
+        if let Some(outer) = to_map(&polygon.outer) {
+            let holes = polygon.holes.iter().filter_map(|h| to_map(h)).collect();
+            out.kept.push(ring(KeepKind::WaterBank, outer, holes));
+        }
+    }
+    if water_lines {
+        for &element in elements(Kind::Waterway) {
+            let ElementRef::Way(id) = element else {
+                continue;
+            };
+            let Some(way) = data.ways.get(&id) else {
+                continue;
+            };
+            let half = match way.tags.get("waterway").map(String::as_str) {
+                Some("river") => {
+                    width_tag(&way.tags).map_or(RIVER_HALF_M, |w| w * scale.horizontal / 2.0)
+                }
+                Some("canal") => CANAL_HALF_M,
+                Some("stream" | "brook") => STREAM_HALF_M,
+                Some("ditch" | "drain") => DITCH_HALF_M,
+                _ => continue,
+            };
+            let Some(line) = projected.line(id) else {
+                continue;
+            };
+            out.lines.push(BuiltLine {
+                id: format!("osm/way/{id}"),
+                kind: LineKind::Water,
+                original: line.clone(),
+                built: vec![line.clone()],
+                half_width_m: half,
+            });
+            out.kept.push(strip(KeepKind::WaterBank, line, half));
+        }
+    }
+    out
+}

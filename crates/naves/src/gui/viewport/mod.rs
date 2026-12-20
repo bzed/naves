@@ -189,6 +189,10 @@ pub trait Viewport {
         expect(dead_code, reason = "the shortcut sheet names it (Task 4)")
     )]
     fn name(&self) -> &'static str;
+    /// What kind of view it is: the 2D map unless it says otherwise.
+    fn kind(&self) -> ViewKind {
+        ViewKind::Map
+    }
     /// Draws the view into `rect` and reports what happened there.
     fn show(
         &mut self,

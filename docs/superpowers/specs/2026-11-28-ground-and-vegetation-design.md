@@ -205,8 +205,9 @@ climate **[my call]**, the temperate ones fit the northern Alps):
 | below 800 m | broadleaved 60 % (beech, oak, ash, maple, birch), spruce 30 %, pine 10 % |
 | 800 to 1400 m | mixed: spruce 50 %, beech 35 %, larch 10 %, others 5 % |
 | 1400 to 1800 m | spruce 70 %, larch 30 % |
-| 1800 to 2000 m (tree line) | larch and spruce, sparse (density 30 %), bushes (dwarf birch, small spruce) as the dwarf-pine belt |
-| above 2000 m | none |
+| 1800 to 2000 m (tree line) | larch and spruce, density 1.0 in the band: the thinning towards the line is done by the code (9.5) |
+| 2000 to 2300 m (belt) | no trees; bushes (small spruce), small pines as dwarf-pine stand-ins, see 9.5 |
+| above 2300 m | none |
 
 Cold: birch and spruce (Sakhal's models), `winter`/`frozen` variants on snow cells. Dry: Aleppo pine and olive in
 forest, fig, oleander, date palm only near water and settlements **[my call]**. A `leaf_type` from OSM picks the
@@ -341,3 +342,221 @@ final road, rail and water beds.
 13. Spacing in map metres, land sizes in real metres (5.5).
 14. Tree edits matched by id, then by place within 3 m, else the orphan rule (5.5).
 15. A density field with flat defaults (5.5); small tree clusters get a group fill (5.3, 5.5).
+
+## 9. Review of 2026-12-18
+
+The design was read again against the code of `main` (2f43b047), the ground work that is merged (PR #55, #56, #58)
+and the corridor design on the branch `railways` (`2026-12-13-rail-road-corridor-design.md`, PR #60). Sections 5.1
+and 5.2 are built. Sections 5.3 to 5.8 are not. What follows changes or adds to them; where it disagrees with the
+text above, this section wins. Everything here is **[my call]** until the maintainer says otherwise. The plan is
+`docs/superpowers/plans/2026-12-18-naves-vegetation.md`.
+
+### 9.1 What changed since the design was written
+
+- **Lines are not where OpenStreetMap draws them.** The network clean-up drops side paths, stubs, islands and
+  bypasses and merges junctions; curves are widened outwards; lots take roads away; the corridor step moves a road up
+  to 20 m, a stream up to 10 m, a river 6 m and a track 8 m, and drops minor roads. The fitted pieces lie some metres
+  from the line anyway.
+- **Roads and tracks keep their real width on a map at half scale.** A hedge that stands 4 m from the middle of a
+  real road is 2 m from it on the map, under a 6 m road.
+- **Earthwork is wide.** A cut or fill reaches up to 60 m from the road (`conform::MAX_EARTHWORK_M`); the corridor
+  step adds slopes between members and dug channels.
+
+### 9.2 Rules that follow
+
+1. **Everything reads the map as built.** The exclusion mask (5.3) is made from the placed pieces, junctions, caps,
+   decks, rail beds and dug channels, never from OpenStreetMap lines. A line that was dropped keeps nothing free. A
+   tunnel that got no pieces keeps nothing free: the forest runs over it.
+2. **One description of the built surroundings** (`Surroundings`), filled by every stage that builds lines or areas
+   (roads now; rails and water when their stages are merged). Vegetation, and later fences, power lines and
+   buildings, read only this. Per line it holds the OpenStreetMap line, the line as built, the half width and the
+   kind.
+3. **What stands along a line follows it.** A hedge, a tree row or a single tree within 15 m real of a road, a track
+   or a waterway, and (for hedges and rows) running within 30° of its direction, is put on the same side of the line
+   as built, at the same station, at its own distance from the middle or at the edge of what the line keeps free plus
+   0.5 m, whichever is more. It is not deleted by the mask. One that finds no free place is dropped and counted
+   (`followers_dropped`).
+4. **Forest closes over a line that left.** Cells without tree cover within the old line's half width plus 5 m real
+   of a line that was dropped or moved by more than 3 m become forest when forest lies on both sides within 15 m.
+5. **Keep-free distances depend on what is placed**, trees and bushes apart (map metres from the edge):
+
+   | Kept free | Trees | Bushes |
+   |---|---|---|
+   | road | 3 | 1 |
+   | path | 1 | 0.5 |
+   | rail bed | 4 | 4 |
+   | water bank | 2 | 0.5 |
+   | lot | 1 | 1 |
+   | building | 3 | 1 |
+   | bridge deck (new) | 2 | 2 |
+   | placed model of `edits/objects.toml` (new) | 2 | 1 |
+   | `power=line` / `minor_line` | 15 / 4 | 0 |
+   | aerialway | 10 | 0 |
+   | piste | 15 | 15 |
+   | `man_made=cutline` (new) | half its width (default 4) | 0 |
+   | `aeroway` runway, taxiway, apron, helipad (new) | 10 | 10 |
+
+   Bushes under a power line or a cable car are what such a strip looks like; the strip gets the scrub fill at half
+   density where it crosses forest.
+6. **Earthwork.** Trees stand on reshaped ground; the slope rule of 5.3 is read from the finished terrain. Where the
+   terrain was moved by more than 1 m, only trees of size 1 and 2 and bushes are placed (a new slope carries young
+   growth). Where it was moved by more than 0.5 m and is steeper than 35°, the ground is rock whatever the data says;
+   where it was moved by more than 0.5 m and the data says farmland, meadow, orchard or settlement, the ground is
+   grass. Road beds, rail beds and channels keep their own ground.
+7. **Not done:** warping ground polygons to moved lines (road beds are painted along the pieces already, and
+   polygons are much larger than a move); sight triangles at junctions and level crossings.
+
+### 9.3 What was missing
+
+- **The object budget comes first, not last.** It is the largest risk of the design (section 4). The plan starts with
+  a spike that scatters 0.25, 0.5 and 1 million trees and measures the build, the world file, binarize, the navmesh
+  run, the frame rate and the forest on the in-game map, before anything else is written.
+- **Trees are kept apart from the other objects** in the build's result. `footprints`, `apply_overrides` and the
+  editor's object lists are written for some thousand road pieces, not for a million trees.
+- **Under bridges, on placed models, in cut lines and on runways** nothing was kept free (table above).
+- **Until the water stage is merged** there are no banks. Lakes and river areas are kept free at their outline;
+  waterway lines at a nominal half width (river: half its `width` × scale, else 3 m; canal 3 m; stream 1 m; ditch and
+  drain 0.5 m, map metres).
+- **The forest edge on a 10 m raster is a staircase** (5 m on the map). The outline is read as the share of tree
+  cover around a point (bilinear) and a tree is accepted with that probability, so the edge is ragged, not stepped.
+- **OSM forest against a WorldCover clearing.** 5.3 lets OSM add forest wherever WorldCover has none. OSM forest
+  areas are drawn coarsely and contain clearings, alpine pasture and storm damage. New rule: inside an OSM forest a
+  WorldCover area without trees of 0.25 ha real or more whose class is grass, shrub or bare stays open; a smaller one
+  is forest.
+- **The forest floor** follows only the OSM leaf type today, and is conifer without one. It follows the band where
+  OSM says nothing: deciduous floor where the band's broadleaved share is half or more.
+- **Tiles that join without a chain.** "Checked against the neighbour's" (5.5) must not let a change travel. Each
+  tile draws its own candidates from its own inputs; of two candidates of neighbouring tiles closer than the spacing,
+  the one with the lower hash is dropped, judged on the candidates as drawn. So a tile's trees depend on that tile
+  and its eight neighbours and on nothing else.
+- **The seed** cannot be `[world] seed` (the old plan): `world` is the map's name. It is `[vegetation] seed`.
+- **How a tree stands**: upright, at the terrain height of its trunk, sunk by slope × 0.3 m so that the downhill
+  side of the trunk is in the ground **[verify]** in the spike with the model's origin.
+- **Parks, gardens and cemeteries** are grass without a tree unless OSM maps each one. A `park` fill: one solitary
+  tree per 600 m² map, off where OSM has tree nodes inside the area.
+- **Vineyards** get the orchard's fruit trees. They get rows of small bushes, 2 m apart, unless the spike finds a
+  better model.
+- **The editor** has to show a forest without drawing a million outlines: an area tint, single trees only when
+  zoomed in.
+- **The rail and water seam.** The vegetation stage must run unchanged with those stages off, on, or not merged. One
+  function per stage adds its lines to the surroundings (rule 2); the plan has it as its own task after PR #60.
+
+### 9.4 Maintainer decisions (2026-12-18)
+
+1. **Rule 3 is right.** Hedges, rows and roadside trees move with the road and stand clear of it. Where there is
+   not enough space for them, they are cut away (and counted).
+2. **Rule 6 is open.** "Moved" means the ground height that the build changed for a road, a track, a channel or
+   a flattened lot (cut, fill, embankment), compared with the heightmap from the DEM. The maintainer asked what
+   moves the ground; no decision yet on young growth or full forest there. The plan keeps young growth until
+   then.
+3. **Clearings stay open.** A WorldCover clearing of 0.25 ha or more inside an OSM forest stays open. Such a
+   clearing is a good place for a hunting stand or a feeding shack: a later object rule may place one there
+   (not part of this plan; OSM `amenity=hunting_stand` and `amenity=game_feeding` are placed where mapped).
+4. **Under power lines and cable cars:** bushes are fine. Grass is fine too, and in steeper terrain pieces of
+   rock.
+
+### 9.5 The tree line (maintainer, 2026-12-19)
+
+The bands of 5.4 end at hard heights, so the forest stops along contour lines (at 800, 1400, 1800 and 2000 m real)
+and the last band simply ends. The maintainer asked for a tree line that does not look like a straight line around
+the map, and for the progression seen in the Alps: tall forest, then smaller and sparser trees (mostly conifers), then
+the dwarf-pine belt (*Latschen*, *Pinus mugo*), then nothing.
+
+**Where a band ends.** A plant does not use the real height of its point but an **effective height**:
+
+- real height, plus
+- a seeded, smooth **noise** over the map (value noise of two octaves, wavelengths about 400 m and 120 m real,
+  amplitude ±60 m real in total), so a boundary wanders up and down the slope instead of following one contour;
+- an **aspect term**: up to +80 m on a south-facing slope, −80 m on a north-facing one (the tree line in the northern
+  Alps lies higher on sunny slopes), scaled by the slope (none on flat ground); for a southern-hemisphere map
+  (negative latitude in our terms, that is positive `latitude` in the config) the signs swap.
+
+Between two bands a plant picks the upper or the lower band at random, with a probability that runs linearly over a
+**transition** of 100 m effective height centred on the boundary. The choice is a hash of the project seed and the plant's position (not a draw
+from the fill's stream), so every caller that asks about a place gets the same band and the share, the model and the
+validator agree; the build stays reproducible, and the noise is a pure function of the map position and the project seed, so a
+tile's trees still depend only on that tile and its neighbours (9.3).
+
+**Towards the tree line** (the top of the last band with trees): over the last 250 m below it the forest density falls
+smoothly to 0.3 of the band's, the size class shifts down (no size 3 in the last 150 m, size 1 preferred in the last
+50 m), and the scale of each tree falls to 0.8 of its normal at the line. Trees thin out in clumps, not evenly: the
+same noise decides where a gap opens first.
+
+**Above the tree line: the dwarf-pine belt.** A band may hold bushes and no trees; the default temperate set gets one
+from the tree line (2000 m) to 2300 m real: low conifer bushes in patches (a thresholded noise gives patches of 20 to
+80 m with open ground between; within a patch the bush spacing of the forest edge), single small trees of the last
+tree band scattered at a low density in its lower 100 m (the *Kampfzone*). The belt (its patches, thickets and small
+trees) grows only on grass, meadow, scrub and forest ground, not on rock, tarmac, settlement ground, water beds,
+farmland, orchard ground, sand or bare soil, and not on snow except on a cold map or with the boreal profile, whose belt
+lies above its snow line (the maintainer's ruling, 2026-12-20, and its correction), and not on slopes above 45°. The game has no *Pinus mugo*. Candidates, to be judged in the game (Task 14 Step 2): the spruce bushes
+`b_piceaabies_1f` and `b_piceaabies_1fb`, small pines `t_pinussylvestris_1f` and `_1s` at scale 0.5 to 0.7, the
+dwarf birches `betulanana` and `betulahumilis` (Sakhal), and `b_pinusbrutia_1s` (Nasdara, a low Mediterranean pine
+that may look the most like a dwarf pine; it needs that archive to be installed and a temperate climate entry in the
+tag file if chosen). The default takes the spruce bushes and the small pines; the tag file decides, so a better model
+later is a tag change.
+
+**Checks.** `tree_above_tree_line` measures against the effective height, not the real height. A band with neither
+trees nor bushes is refused; a band with bushes only is the dwarf-pine belt and is allowed.
+
+### 9.6 Dense pine stands and a tree line per climate (maintainer, 2026-12-19)
+
+The game check of 9.5 (results note `docs/research/2026-12-19-vegetation-results.md`) showed the upper forest and
+the belt as an even, sparse sprinkle. The maintainer: the tree line can have random areas of really dense pine trees,
+which matches the Alps, and different areas of the world have different requirements.
+
+**Dense stands.** A second seeded noise (its own salt, value noise of two octaves, wavelengths about 150 m and 50 m
+real) marks **stands** where the forest does not thin out but closes up:
+
+- in the last 250 m below the tree line, a stand keeps the band's full density and its conifers only (the band's
+  needleleaved trees; no broadleaved tree in a stand), with the size limits of 9.5 still applying, so a stand near the
+  line is a thicket of small conifers rather than tall forest;
+- in the dwarf-pine belt, a stand is a closed thicket: the bush spacing falls to that of a hedge (the plants touch),
+  and the small pines and the dwarf-pine models stand inside it;
+- outside the stands the thinning of 9.5 stays as it is, so dense stands sit next to open ground and single trees.
+
+The share of the area in stands is a parameter of the tree-line profile (below). The thresholded noise gives stands
+of roughly 30 to 150 m real across. The belt as a whole also gets denser: the patches of 9.5 cover more ground (the
+game check found the default belt far too sparse to read as *Latschen*).
+
+**The dwarf-pine model.** The game check (Task 14) found the default spruce bush closer to *Pinus mugo* in colour and
+mass than `b_pinusbrutia_1s`, which reads as a light green upright rosette (best at scale 1.0, still visible at 0.7,
+lost in the grass at 0.5). The default belt therefore stays the spruce bushes with the small pines, and adds
+`b_pinusbrutia_1s` at scale 0.9 to 1.1 as a share of the dwarf-pine plants. The belt names it directly; its tag
+stays dry-only, so it does not turn up in temperate scrub, vineyards or other bush fills. It is part of the base game's files (in the Nasdara archive, which every install has: maintainer 2026-12-19);
+where the archive or the model is missing the belt falls back to the spruce bushes and small pines without a finding.
+
+**A tree line per climate.** The numbers of 9.5 (wander, aspect, transition, thinning, belt, stand share) are the
+**alpine** profile of the temperate climate. Each climate has its own profile, chosen by the project's climate and
+overridable in the project file:
+
+| Profile | Climate | Tree line | Towards the line | Above the line | Stands | Aspect |
+|---|---|---|---|---|---|---|
+| alpine | temperate | 2000 m, belt to 2300 m | as 9.5 | dwarf-pine belt | about 25 % of the last 250 m, dense in the belt | south higher |
+| boreal | cold | the last band's top (1200 m default) | thinning over 150 m, birch and spruce, size 1–2 | a belt of dwarf birch and low spruce bushes 150 m deep, sparse, in patches | about 10 %, spruce only | south higher, ±40 m |
+| dry | dry | the last band's top (1500 m default) | open pine woodland, thinning over 300 m to 0.2 | scrub (the band's bushes) in loose patches 200 m deep, no thicket | about 15 %, pines only, on north-facing slopes only | north higher (moisture), ±80 m |
+
+The boreal and dry rows are starting values to be judged in the game, like the alpine ones were. A dry map's lower
+tree line (forest ending downwards into steppe) is out of scope. The models for the boreal belt follow the tag file
+(cold climate bushes; Sakhal's dwarf birch only where the tag file says the archive is in every install).
+
+**Checks.** `tree_above_tree_line` accepts the dwarf-pine plants of the belt only (the pine species and the belt's
+bushes), not every plant of a `dwarf_pine` fill.
+
+### 9.7 Scrub with altitude, conifer-only stands, thickets that close (game check of 9.6, 2026-12-20)
+
+The game check of 9.6 (results note, "Task 16 Step 6") found three things:
+
+- **The scrub fill ignores the altitude bands.** It follows the ground surface only, so on the Watzmann map about
+  2,300 lowland hedge shrubs (rose, elder, blackthorn, hawthorn, hazel) stand between 1,750 and 2,000 m real.
+  From now on the scrub fill takes its bushes from the altitude band at the place, like the forest's undergrowth:
+  in a band with broadleaved trees the scrub bushes as before (weighted by the band's broadleaved share); in a
+  conifer band the band's bushes (or the small models of its trees, 9.5); in the dwarf-pine belt the belt's plants;
+  above the last band no scrub bush. The tree-line thinning of 9.5 applies to scrub as it does to the forest.
+- **Stands hold conifer bushes too.** Inside a stand (9.6) the undergrowth and the edge bushes are limited to
+  needleleaved models, like the trees; where the band has no needleleaved bush, a stand has no undergrowth.
+- **The belt does not close at hedge spacing.** At density 1.0 the belt stands are already at the hedge spacing
+  (nearest neighbour about 1.8 to 2.1 m) and still read as single dark clumps: the bush models are too small.
+  Inside a belt stand the plants get a scale of 1.4 to 1.8 (instead of 1.0), and their spacing is reduced so that
+  neighbouring crowns touch (spacing about 0.8 of the scaled crown). Outside the stands the belt is unchanged.
+
+These are starting values to be judged in the game, like those of 9.5 and 9.6.

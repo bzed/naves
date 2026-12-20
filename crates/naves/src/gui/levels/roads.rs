@@ -356,6 +356,7 @@ pub fn needs_roads(layer: MapLayer) -> bool {
         MapLayer::Roads
             | MapLayer::Paths
             | MapLayer::Objects
+            | MapLayer::Trees
             | MapLayer::Drivable
             | MapLayer::TerrainChanges
     )

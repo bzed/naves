@@ -391,3 +391,17 @@ fn osm_select_seeds() {
         }
     }
 }
+
+#[test]
+fn fuzz_seeds_vegetation_tags() {
+    for (name, data) in seeds("vegetation_tags") {
+        let text = String::from_utf8(data).unwrap();
+        let result = naves_core::vegetation::tags::read_tags(&text);
+        // seeds are named by outcome; a file the fuzzer added only has to not panic
+        if name.starts_with("valid") {
+            assert!(result.is_ok(), "seed {name}");
+        } else if name.starts_with("invalid") {
+            assert!(result.is_err(), "seed {name}");
+        }
+    }
+}

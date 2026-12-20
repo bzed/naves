@@ -14,15 +14,16 @@ use crate::checks::{DriveState, PieceCheck, SteepPathSection};
 use crate::conform::{Buried, Conformed, Holder, POST_FLOATS_M, PostFloat};
 use crate::dips::{Dip, DipAction};
 use crate::edits::{EditIssue, EditReport, ElementId, TerrainIssue, TerrainReport};
-use crate::heightmap::MapGeo;
+use crate::heightmap::{Heightmap, MapGeo};
 use crate::junctions::{HOLD_M, Junction, JunctionKind, Junctions};
 use crate::limits::{CROSS_FALL_LIMIT, RAMP_JOINT_MIN_M, earthwork_allowance_m};
 use crate::lot::{LOT_MAX_MOVE_M, LOT_STEEP, LotReport, Outcome, centre, segment_distance};
 use crate::netclean::{ApproachKind, CleanReport};
-use crate::objects::OrphanedEdit;
+use crate::objects::{OrphanedEdit, PlacedObject};
 use crate::osm::LandPolygon;
 use crate::overlay_end::CapShape;
 use crate::profile::{CLEARANCE_TOLERANCE_M, GradeExcess, GradeExcessKind, Profiles};
+use crate::project::Scale;
 use crate::reroute::{RerouteReport, ZoneOutcome};
 use crate::roadnet::{
     DroppedDuplicate, Levelled, T_ARM_MAX_DEG, T_ARM_MIN_DEG, T_THROUGH_BEND_MAX_DEG,
@@ -30,6 +31,12 @@ use crate::roadnet::{
 use crate::roadplace::{JunctionRefused, OVERLAY_DROP_M, PlacedKind, PlacedNetwork, Underpass};
 use crate::smooth::SmoothReport;
 use crate::surface::SurfaceClass;
+use crate::surround::{ExclusionMask, KeepKind};
+use crate::vegetation::VegetationReport;
+use crate::vegetation::bands::{
+    Band, DWARF_PINE_SPECIES, Wander, belt_may_hold_at, effective_height_m, tree_may_grow_at,
+};
+use crate::vegetation::tags::{Kind, TreeTags};
 
 /// A bridge's deck that ends this far (metres) above or below the road or junction it joins is a finding.
 pub const END_STEP_TOL_M: f64 = 0.5;
@@ -191,11 +198,30 @@ pub enum Rule {
     OsmSourceChanged,
     /// The extracts listed in `[sources] osm` are not the ones the project's copy was imported from (information).
     OsmSourcesChanged,
+    /// A model in the vegetation tag file that the installed game does not have (or whose size cannot be read);
+    /// the entry is left out.
+    VegetationModelMissing,
+    /// A tree, bush or dead-wood model of the installed game that the vegetation tag file does not tag (information);
+    /// it is never chosen.
+    VegetationModelUntagged,
+    /// A plant that stands inside the outline of a road or a path: the exclusion mask failed.
+    TreeOnRoad,
+    /// A plant that stands inside a water bank: the exclusion mask failed.
+    TreeInWater,
+    /// A plant that stands inside a rail bed: the exclusion mask failed.
+    TreeOnRail,
+    /// A plant that stands inside a building, lot, bridge deck or placed model: the exclusion mask failed.
+    TreeInBuilding,
+    /// A plant at a height where the altitude bands let nothing grow.
+    TreeAboveTreeLine,
+    /// Hedges, rows and single trees that lost a part or all of themselves for want of a free place beside the road
+    /// as built (information; one per build).
+    VegetationFollowersDropped,
 }
 
 impl Rule {
     /// Every rule, in the order violations are sorted.
-    pub const ALL: [Rule; 61] = [
+    pub const ALL: [Rule; 69] = [
         Rule::RoadNotDrivable,
         Rule::RoadMissesTerrain,
         Rule::PathTooSteep,
@@ -257,13 +283,33 @@ impl Rule {
         Rule::EditOutsideMap,
         Rule::OsmSourceChanged,
         Rule::OsmSourcesChanged,
+        Rule::VegetationModelMissing,
+        Rule::VegetationModelUntagged,
+        Rule::TreeOnRoad,
+        Rule::TreeInWater,
+        Rule::TreeOnRail,
+        Rule::TreeInBuilding,
+        Rule::TreeAboveTreeLine,
+        Rule::VegetationFollowersDropped,
     ];
 
     /// Whether only `naves build` reports the rule (it needs work that the roads views do not do), so that the
     /// GUI findings and the MCP `validation_list` never list it.
     #[must_use]
     pub fn is_build_only(self) -> bool {
-        matches!(self, Rule::OsmSourceChanged | Rule::OsmSourcesChanged)
+        matches!(
+            self,
+            Rule::OsmSourceChanged
+                | Rule::OsmSourcesChanged
+                | Rule::VegetationModelMissing
+                | Rule::VegetationModelUntagged
+                | Rule::TreeOnRoad
+                | Rule::TreeInWater
+                | Rule::TreeOnRail
+                | Rule::TreeInBuilding
+                | Rule::TreeAboveTreeLine
+                | Rule::VegetationFollowersDropped
+        )
     }
 
     /// The stable id of the rule.
@@ -331,6 +377,14 @@ impl Rule {
             Rule::EditOutsideMap => "edit_outside_map",
             Rule::OsmSourceChanged => "osm_source_changed",
             Rule::OsmSourcesChanged => "osm_sources_changed",
+            Rule::VegetationModelMissing => "vegetation_model_missing",
+            Rule::VegetationModelUntagged => "vegetation_model_untagged",
+            Rule::TreeOnRoad => "tree_on_road",
+            Rule::TreeInWater => "tree_in_water",
+            Rule::TreeOnRail => "tree_on_rail",
+            Rule::TreeInBuilding => "tree_in_building",
+            Rule::TreeAboveTreeLine => "tree_above_tree_line",
+            Rule::VegetationFollowersDropped => "vegetation_followers_dropped",
         }
     }
 }
@@ -348,6 +402,117 @@ pub struct Violation {
 
 fn violation(rule: Rule, at: (f64, f64), message: String) -> Violation {
     Violation { rule, at, message }
+}
+
+/// What the vegetation checks read besides the plants: the altitude bands, the ground, the tree line and the tags.
+#[derive(Clone, Copy)]
+pub struct VegetationChecks<'a> {
+    /// The altitude bands of the project.
+    pub bands: &'a [Band],
+    /// The ground as built.
+    pub hm: &'a Heightmap,
+    /// The map's scales.
+    pub scale: &'a Scale,
+    /// The seed, hemisphere and tree-line profile.
+    pub wander: Wander,
+    /// The tags of the plant models.
+    pub tags: &'a BTreeMap<String, TreeTags>,
+}
+
+/// The findings about the vegetation of a finished build: a plant inside the outline of a road, path, water bank,
+/// rail bed, building, lot, bridge deck, placed model, ski piste or aeroway (the exclusion mask failed: `tree_on_road`,
+/// `tree_in_water`, `tree_on_rail`, `tree_in_building`; piste and aeroway count as `tree_in_building`), a tree
+/// where the altitude bands let none grow (`tree_above_tree_line`: no band with trees can be picked at its effective
+/// height, design 9.5; the Kampfzone of a belt of bushes over the last tree band allows single trees, and the belt holds the small pines of the `dwarf_pine` fill and nothing else with a trunk, design 9.6), and, when `report` counts any, one `vegetation_followers_dropped` at the worst site. Bushes get the
+/// mask findings only: scrub, hedges and the like are not placed by band. `tags` says which model is a tree; a model
+/// it does not know gets the mask findings only. Where shapes overlap the mask names the deepest one, so a plant is
+/// reported once. One mask query per plant.
+#[must_use]
+pub fn check_vegetation(
+    trees: &[PlacedObject],
+    mask: &ExclusionMask,
+    ground: &VegetationChecks<'_>,
+    report: &VegetationReport,
+) -> Vec<Violation> {
+    let VegetationChecks {
+        bands,
+        hm,
+        scale,
+        wander,
+        tags,
+    } = *ground;
+    let mut out = Vec::new();
+    for tree in trees {
+        let at = (tree.x, tree.y);
+        let inside = mask
+            .nearest(at, 0.0)
+            .filter(|&(_, distance)| distance < 0.0)
+            .and_then(|(kind, _)| match kind {
+                KeepKind::Road => Some((Rule::TreeOnRoad, "a road")),
+                KeepKind::Path => Some((Rule::TreeOnRoad, "a path")),
+                KeepKind::WaterBank => Some((Rule::TreeInWater, "water")),
+                KeepKind::RailBed => Some((Rule::TreeOnRail, "a rail bed")),
+                KeepKind::Building => Some((Rule::TreeInBuilding, "a building")),
+                KeepKind::Lot => Some((Rule::TreeInBuilding, "a lot")),
+                KeepKind::Deck => Some((Rule::TreeInBuilding, "a bridge deck")),
+                KeepKind::PlacedModel => Some((Rule::TreeInBuilding, "a placed model")),
+                KeepKind::Piste => Some((Rule::TreeInBuilding, "a ski piste")),
+                KeepKind::Aeroway => Some((Rule::TreeInBuilding, "an aeroway")),
+                // lines that plants may stand under (scrub under power lines) or that are kept free by distance only
+                KeepKind::PowerLine
+                | KeepKind::MinorPowerLine
+                | KeepKind::Aerialway
+                | KeepKind::Cutline => None,
+            });
+        if let Some((rule, what)) = inside {
+            out.push(violation(
+                rule,
+                at,
+                format!("A plant ({}) stands in {what}", tree.model),
+            ));
+        }
+        let is_tree = tags
+            .get(&tree.model.to_lowercase())
+            .is_some_and(|t| t.kind == Kind::Tree);
+        if is_tree {
+            let effective = effective_height_m(hm, scale, at, wander);
+            // only the small pines of the belt (the Scots pines of size 1) stand in it, whichever fill they belong to
+            // (the dwarf-pine fill, scrub); the Kampfzone's trees are the band's and the forest's trees stay below the
+            // line
+            let dwarf_pine = tags
+                .get(&tree.model.to_lowercase())
+                .is_some_and(|t| t.species == DWARF_PINE_SPECIES && t.size == 1);
+            let allowed = tree_may_grow_at(bands, wander.profile, effective)
+                || (dwarf_pine && belt_may_hold_at(bands, effective));
+            if !allowed {
+                out.push(violation(
+                    Rule::TreeAboveTreeLine,
+                    at,
+                    format!(
+                        "A tree ({}) stands at an effective height of {effective:.0} m, where the altitude bands let no tree grow",
+                        tree.model
+                    ),
+                ));
+            }
+        }
+    }
+    if report.followers_dropped > 0 {
+        let at = report.followers_dropped_site.unwrap_or((0.0, 0.0));
+        let count = report.followers_dropped;
+        let (things, verb) = if count == 1 {
+            ("hedge, row or single tree lost", "its")
+        } else {
+            ("hedges, rows or single trees lost", "their")
+        };
+        out.push(violation(
+            Rule::VegetationFollowersDropped,
+            at,
+            format!(
+                "{count} {things} a part or all of {verb} length for want of a free place beside the road, rail or water as built; the line with the longest dropped part begins here"
+            ),
+        ));
+    }
+    out
 }
 
 /// The findings about the hand-made edits: `edit_broken` (a way that uses a node with no position, left out),

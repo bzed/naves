@@ -368,6 +368,7 @@ mod tests {
             plan: false,
             earthwork: true,
             link: false,
+            ways: Vec::new(),
         }
     }
 
