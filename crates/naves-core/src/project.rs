@@ -83,8 +83,8 @@ pub struct VegetationSettings {
         skip_serializing_if = "is_default_belt_pine_sink_m"
     )]
     pub belt_pine_sink_m: (f64, f64),
-    /// The scale of the belt's small Scots pines (design 9.8): the smallest and largest, replacing the usual 0.54
-    /// to 0.66 (0.6 of the scale of a plant). Default `[1.0, 1.0]`.
+    /// The scale of the belt's small Scots pines (design 9.8): the smallest and largest. Default
+    /// `[1.0, 1.0]`.
     #[serde(
         default = "default_belt_pine_scale",
         skip_serializing_if = "is_default_belt_pine_scale"
