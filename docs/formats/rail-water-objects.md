@@ -280,9 +280,8 @@ arrow 6.0 × 11.9 m, short slanted 6.7 × 11.9 m. The beds have **no end points*
 of **three faces with the material `dz\water\streams\data\water_streambed.rvmat`** (a water material, like
 `water_river.rvmat` and `water_stream.rvmat`): in `streambed_long_straight_water` it spans z -9.98..10.00 at
 `y = 0.28..0.34` (the bed's box is 24 m long; the bed puts the proxy at `y = 0.46`). So the proxy **is a water
-surface of the streambed's width and about 20 m**, shorter than the piece. Whether it looks like water in game
-**cannot be told from the files**; the plan's "if not, a dry bed" stays open. All eight proxies have only a visual
-LOD. The `short_slanted` pair: proxy x offset 0.63.
+surface of the streambed's width and about 20 m**, shorter than the piece. In game it **is** water, for the eye and for
+the engine's water query (section 9.5). All eight proxies have only a visual LOD. The `short_slanted` pair: proxy x offset 0.63.
 
 ### Lakes and ponds (`water.pbo`, `Ponds\`; bliss: `ponds\`, `river\`)
 
@@ -298,8 +297,8 @@ LOD. The `short_slanted` pair: proxy x offset 0.63.
   `enoch_{sitnicke,grabinskie,wolisko,jantar}_N` (178 models, 50 × 50 m each), `enoch_male_N` (4, 19 to 37 × 28 to
   40 m), `river\enoch_river_N` (**804** model pieces, 0.19 to 92 × 0.14 to 61 m, one per bend or section of the
   Livonia river; no named memory points).
-- **Can planes be scaled and rotated, and do overlaps render? Not determinable from the models** (that is a question
-  to the game); what is known: the plane is flat, 52 × 52 m, 16 × 16 faces.
+- **Can planes be scaled and rotated, and do overlaps render?** Yes, all three, measured in game (section 9.6). The
+  plane is flat, 52 × 52 m, 16 × 16 faces.
 
 ## 7. Summary of what is not determinable
 
@@ -310,8 +309,8 @@ LOD. The `short_slanted` pair: proxy x offset 0.63.
 5. The platform segment pitch, the use of `Passing`, `SP`, `LB*`/`LE*`.
    Náves does not use `Rail_Track_Passing_*`: a passing loop is two turnouts and ordinary fitted track between them; the
    Passing pieces are left for the game check (Task 12).
-6. Exit points and angles of the curved water pieces; whether the streambed proxy looks like water; scaling of
-   water planes.
+6. Exit points and angles of the curved water pieces. (The streambed proxy and the scaling of water planes were
+   answered in game, section 9.)
 7. Which small-set curve direction a mirrored placement would give.
 
 ## 8. Heights of the track models, and how deep Náves sinks them (ruling R38)
@@ -339,3 +338,144 @@ sink of their set, so their top (1.058 m, small 0.27 m) is 0.11 m above the rail
 amount over the width of the road. The joint height solve ties the road that far above the rail; the grid height solve has one ground,
 so there the road and the rail meet at one height and the track is let down under the block by the same amount instead.
 The bed is 5.0 m wide (9.5 m for two tracks): the 3.6 m of ballast and a shoulder of 0.7 m on each side (ruling R49).
+
+## 9. Water pieces in the game (the spike of Task 1 of the water plan, 2026-12-20)
+
+How it was measured, and what each answer rests on. Every item is marked **measured in game** (a DayZ 1.30 server and
+the client, headless), **read from the engine's placements** (the engine's own report of Chernarus' objects, not the
+WRP file) or **not determined**.
+
+**Method.** A throw-away mod (not in the repository) gives the models classes (`HouseNoDestruct` with `model =` the
+water model's path; only the streambeds and `pond_50x50` have classes in the install, the river, stream and lake
+models have none) and a server script spawns them with `CreateObjectEx`, `SetOrientation` and `SetTransform` on a
+flat, perfectly level stretch of Chernarus (140.0 m, around x 12100, z 12700), at a height above the ground chosen per
+piece. There is no trench: a piece standing `d` m above the level ground is the same as a water surface `d` m over
+a bed. The depth is the engine's own: `HumanCommandSwim.WaterLevelCheck(player, position)` returns the total water
+depth at a point and the depth at the character; it was sampled on grids of 2 m by 4 m around each piece and read
+for the player after teleports onto chosen points (`IsSwimming()`, `GetCurrentWaterLevel()`,
+`DayZPlayerUtils.CheckWaterLevel`), on the server and in the client, which agreed within 0.07 m. Photographs: noon, clear
+weather, a static camera, eye level and from above (not kept in the repository; the numbers in "photograph 11" and so
+on are the spike's file numbers). The engine counts the spawned pieces as water without being told
+anything else: the query reports depth over a spawned `river_24_24`, `stream_14_24`, `lake_50x50`, `pond_50x50` and
+over a streambed's `_water` proxy.
+
+### 9.1 What Chernarus does (read from the engine's placements)
+
+The engine's object list of Chernarus (the whole map, scanned in 400 m tiles by a server script; 660 `river_24_*`,
+460 `stream_14_*`, 27 `lake_50x50`, 294 `pond_50x50`, 1 682 streambed pieces, 572 stone groups; the counts agree with
+the 2026-11-28 reading of the WRP in spec 4.2). The three axis lengths of every object's matrix, from the 3 by 3 part
+of `GetTransform`:
+
+| Model | Objects | Scale per axis | Non-uniform | Tilt p50 / p90 / max |
+|---|---|---|---|---|
+| `river_24_*` | 660 | 1.00 to 1.03 | **none** | 0.9 to 1.9 / 2.9 to 7.1 / 8.3 degrees (by model) |
+| `stream_14_*` | 460 | 0.63 to 1.16 (`stream_14_16_L90` up to 1.58) | **none** | 0.2 to 5.3 / 4.2 to 9.4 / 39 degrees (by model) |
+| streambed pieces | 1 682 | 0.51 to 1.55 | **none** | |
+| `lake_50x50` | 27 | 1.00 | none | 0 / 0 / 0.5 degrees |
+| `pond_50x50` | 294 | 0.59 to 1.00 | none | 0 / 0 / 6 degrees |
+| `stones_*` | 572 | 0.56 to 1.38 | the `_group_` ones: up to 36 % between the axes | |
+
+So **Chernarus scales every water piece uniformly** (all three axes, x, y and z the same). Across-only scaling is not
+used by the game's own map. The lowest scale of a stream in Chernarus is 0.63 (a `stream_14_24_L45`; 0.63 of 14 m is
+8.8 m). Pieces are tilted with the river (river p50 about 1 degree, up to 8; stream up to 15 degrees in steep reaches, one
+`stream_14_6` at 39).
+
+### 9.2 The vertical reference: where the water is against the model origin
+
+**Measured in game.** The water level of the engine's query, minus the piece's origin height, over flat ground, mean
+over the samples that are clearly in the water (depth over 0.3 m); the spread between points is 0.02 to 0.08 m and
+the level also moves by about 0.1 m in time (a wave term), so these are means to +-0.05 m:
+
+| Piece | water level above the origin | model's top (section 6) |
+|---|---|---|
+| `river_24_24` | +0.17 m | +0.07 m |
+| `stream_14_24` | +0.09 m | |
+| `lake_50x50`, `pond_50x50` | +0.10 m | 0 |
+| streambed `_water` proxy (any set) | +0.34 m | proxy at +0.28 .. +0.34, the bed puts it at +0.46 |
+
+So the water surface is **0.1 to 0.2 m above the origin of the model**, not at it: put the origin of a river or lake
+piece 0.1 m under the level the water is to have, and the streambeds 0.34 m under it. Uniform scaling did not change this
+(0.63, 0.5 and 0.4 gave +0.12, +0.18 and +0.12 m, all inside the spread). Pitching the piece tilts the water level
+with it: at 6 degrees the depth along a `river_24_24` grew 0.105 m per metre (tan 6 degrees = 0.105), at 1.5
+degrees a 24 m piece rose 0.63 m. A positive pitch (`SetOrientation` yaw, pitch, roll) raises the +z end. The water is
+only where the piece is: the query shows no water outside its footprint (the river's 24 m by 24 m, the stream's 14 m by
+24 m; a one-sample border of 2 to 4 m is the grid).
+
+### 9.3 Swim depth, wading (measured in game)
+
+A player teleported onto the bed of a piece, at depth `d` (total water depth at the feet, the character's depth is 0.05 m
+less):
+
+| `d` | state | note |
+|---|---|---|
+| up to 0.4 m | `EWaterLevels` 0 (low: ankles, calves) | |
+| 0.55 to 0.95 m | 1 (crouch: knees to thighs) | the step lies between 0.44 and 0.55 m |
+| 1.0 to 1.48 m | 2 (erect: waist to chest) | the step lies between 0.99 and 1.02 m |
+| **1.50 m and more** | **swimming** (`IsSwimming()`, `GetCurrentWaterLevel()` caps at 1.5) | |
+
+The swim threshold is **1.5 m of water depth**, the same for river, stream, and lake (river: 1.48 m walks, 1.50 m
+swims; lake: 1.40 m walks, 1.53 m swims; stream: 1.33 m walks, 1.63 m swims). With the wave term (+-0.1 m) a lake at
+1.38 to 1.47 m swam once, so the practical limit is 1.5 m with +-0.1 m. There was **no hysteresis**: a player who swam
+a moment before and was put at 1.25, 1.22, 0.9, 0.8 and 0.55 m depth stood and walked at once. **The player wades in the
+stream** like in the river: a stream deeper than 1.5 m is swum in as well, there is no separate rule for it. A
+stream the player must be able to cross on foot is therefore at most about 1.2 m deep (1.0 m: waist-deep). If the
+channel figures of the corridor model are water depths, the river's 2.0 m swims and the stream's 0.6 m and the creek's
+0.4 m wade.
+
+### 9.4 Scaling of the stream (measured in game)
+
+- **Uniformly** (`SetTransform` with the three axes scaled alike, or `SetScale`): 0.63, 0.5, 0.4, 0.3, 0.2 spawn,
+  render and carry water, the water as wide and as long as the scaled piece (0.63: 8.8 by 15.1 m; 0.5: 7 by 12 m; 0.4:
+  5.6 by 9.6 m; 0.2: 2.8 by 4.8 m). The length shrinks with the width, so a stream piece scaled to a narrow creek is a
+  short piece too. This is what Chernarus does.
+- **Across only** (the x axis of the matrix scaled, y and z kept): the engine takes it, but **only a local matrix is
+  honoured**. An object made on the server and sent to the clients arrives with one number (`GetScale()` reports the
+  root mean square of the three axes: 0.894 for an across scale of 0.63), so the client draws it 0.894 times as wide
+  *and as long* (12.5 by 21.5 m, measured in the photograph); the server's own water query was as narrow as the matrix
+  says (u +-4, +-2 and +-2 m on a 2 m grid for 0.63, 0.5 and 0.4), so the client's picture did not agree with it. An
+  object made *on the client* with the same matrix drew the right shape and gave the right water: 0.63, 0.5, 0.4, 0.3
+  and 0.2 gave water of 8.8, 7, 5.6, 4.2 and 2.8 m (nominal; the query on a 1 m grid found +-4, +-3, +-2, +-2 and
+  +-1 m), full length, clean rectangles in the photographs, 1.1 to 1.25 m deep at an origin 0.8 m over the ground. **The lowest scale that works is not limited by the model: 0.2 (2.8 m) across worked and
+  looked right**, and Chernarus uses no less than 0.63 (8.8 m). The vanilla map's WRP carries a full matrix per object,
+  as the local test did; whether a non-uniform WRP matrix is honoured in the world is **not determined** (the spike made
+  no WRP). Plan Task 6 therefore either keeps scaling uniform (shortens the piece with the width, as Chernarus does) or
+  needs a WRP test before it relies on an across-only scale.
+- A stream at 0.2 or 0.3 (a creek of 2.8 to 4.2 m) still gets a wading depth, so below the 14 m of the model the
+  stream/streambed choice of the plan is a matter of look and length, not of function.
+
+### 9.5 What the `_water` streambed shows (measured in game)
+
+A streambed piece (sand, moss, leaf; `long_straight` tried) shows a **sheet of shallow water over the bed** (a dark
+bed with stones piled at both ends and bright water glints over it; photographs 07 and 16), and the engine's water
+query counts it: depth 0.30 to 0.46 m at 0.34 m over the bed's origin, over a patch of about 12 m by 16 to 20 m, less
+than the piece's box, with an across scale of 0.5 narrowed to the same extent (u +-2). It is wading depth
+(level 0, ankles to calves). With the bed's origin 0.3 m under the ground the proxy lies 0.04 m over it: the picture
+still showed the dark bed with some glints, and the query found at most 0.14 m of water (in hollows). The sand, moss
+and leaf beds gave the same water level (+0.34, +0.35, +0.34 m) and looked alike, the moss one a little darker. The
+beds are slabs standing on the ground, not hollows: a bed placed in a carved channel needs the channel as deep as the
+water it is to hold.
+
+### 9.6 Lake planes (measured in game)
+
+- **Rotation:** a `lake_50x50` at 30 degrees yaw renders as the turned square, and its water covers the turned square
+  (257 of 882 grid points). A plane may be turned as is wished.
+- **Scale:** at a uniform 0.5 it is 26 by 26 m (water on 98 grid points, u +-13) and renders like the large one,
+  with the same level offset. A plane scales uniformly (across-only was not tried on a plane).
+- **Overlap:** two planes at the same level overlapping by 10 m render as one seamless surface (photograph 12) and the
+  query gives one level over the overlap (142.5 to 142.6 m on both sides and over the overlap, no doubled depth, no
+  seam). Two planes 1 m apart in level overlapping by 10 m: the water level over the overlap is the **higher** plane's, the lower
+  one's water ends under it, and the picture shows a step edge (photograph 11). So adjacent planes at one level join
+  without a seam, and a lake made of tiles needs the tiles at one level or accepts the step.
+- `pond_50x50` behaved as `lake_50x50` (level +0.10 m, 52 m wide).
+- **Shore:** the ground under a plane's edge is faded into the water with a soft line wherever it lies under the
+  surface (photographs 12 and 13): no extra shore models were needed to look right.
+
+### 9.7 What is left open
+
+- Whether a non-uniform WRP matrix (across-only scale) is honoured in a world: **not determined**, no WRP spike was made.
+- The exit points and angles of the curved water pieces (item 6 of section 7): **not determined**, this spike
+  only used straight pieces.
+- The visible water surface against the query's level: the 0.1 to 0.2 m above the origin is the query's value; the
+  distance of the rendered surface from it was not measured separately.
+- Stream and river flow (the visual shows ripples, nothing flows): not in the plan's questions.
+
