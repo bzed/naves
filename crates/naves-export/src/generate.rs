@@ -4346,6 +4346,36 @@ impl RailTrack {
         out
     }
 
+    /// What the vegetation keeps free besides the shaped beds (`shaped`, with the stretch of each piece in `ids`): the strips of
+    /// the bridges, which are not shaped (kept free like the deck of a road bridge), and the line and half width of every bed
+    /// of a track that is shaped but has no strip, because no piece of track was laid on it (it is painted as bed all the
+    /// same). An abandoned line is a path and left out.
+    #[must_use]
+    pub fn keep_free(
+        &self,
+        shaped: &[RoadStrip],
+        ids: &[String],
+    ) -> (Vec<RoadStrip>, Vec<naves_core::surround::BedLine>) {
+        let decks = self
+            .bed_strips(&self.strips, false)
+            .into_iter()
+            .filter(|strip| !shaped.contains(strip))
+            .collect();
+        let laid: BTreeSet<&str> = shaped
+            .iter()
+            .flat_map(|strip| &strip.slots)
+            .filter_map(|slot| ids.get(*slot))
+            .map(String::as_str)
+            .collect();
+        let unlaid = self
+            .beds
+            .iter()
+            .filter(|bed| bed.shaped && !bed.trackbed && !laid.contains(bed.stretch.as_str()))
+            .map(|bed| (bed.points.clone(), bed.width_m / 2.0))
+            .collect();
+        (decks, unlaid)
+    }
+
     /// [`RailTrack::bed_strips`] with no raise at the crossings.
     fn bed_strips_unraised(&self, strips: &[RoadStrip], shaped_only: bool) -> Vec<RoadStrip> {
         let widths: BTreeMap<&str, (f64, bool)> = self
@@ -8126,9 +8156,14 @@ pub(crate) fn generate_in_pool(
                 &deck_outlines,
                 &placed_outlines,
             ));
-            // the beds of the railways as the terrain was shaped to them (the pieces of track are placed models above; the bed
-            // and its ballast are no model; an abandoned line's trackbed is a path, kept free with the other paths)
-            around.merge(rail_bed_surroundings(&rail_beds));
+            // the beds of the railways as the terrain was shaped to them, the decks of their bridges and the beds that got no
+            // track. The pieces of track are placed models and keep their own outline free (the catalog knows the size of a
+            // piece of track), but that outline is the width of the rails at the sleepers: the bed and its ballast beside it
+            // and the bridges' decks are not part of it (before this, a rail model had no outline in the catalog at all and
+            // stood in a 2 m square at its origin, which left the track between two pieces to the trees)
+            let (decks, unlaid) = rail_track.keep_free(&rail_beds, &rail_ids);
+            around.merge(rail_bed_surroundings(&rail_beds, &decks, &unlaid));
+
             if let Some(data) = osm_data.as_deref() {
                 let none = OsmLand::default();
                 around.merge(osm_surroundings(

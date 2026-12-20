@@ -1051,6 +1051,26 @@ impl PieceCatalog {
         if let Some(bridge) = self.bridges.iter().find(|b| b.model == model) {
             return Some((bridge.length, bridge.width));
         }
+        if let Some((family, piece)) = Family::RAILS.into_iter().find_map(|family| {
+            self.rail(family)
+                .iter()
+                .find(|piece| piece.model == model)
+                .map(|piece| (family, piece))
+        }) {
+            // only what lies on the track's line has a size: the track, its turnouts and the bridges (a signal, a
+            // barrier or a platform has no width here, and the crossing block lies over a straight)
+            return match piece.part {
+                RailPart::Straight
+                | RailPart::Arc
+                | RailPart::Up
+                | RailPart::Down
+                | RailPart::TurnoutL
+                | RailPart::TurnoutR
+                | RailPart::Bridge
+                | RailPart::BridgeEnd => Some((piece.length_m, family.width_m())),
+                _ => None,
+            };
+        }
         self.panels
             .iter()
             .find(|panel| panel.model == model)

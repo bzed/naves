@@ -487,16 +487,36 @@ pub fn area_surroundings(
     out
 }
 
-/// The beds of the railways as the build shaped the terrain to them: every strip is a [`KeepKind::RailBed`] along its
-/// joints, as wide as the bed (a track's trackbed and the ballast hold no tree or bush).
+/// The line of a rail bed that has no strip and its half width in map metres (see [`rail_bed_surroundings`]).
+pub type BedLine = (Vec<(f64, f64)>, f64);
+
+/// What the rail stage keeps free: the beds of the railways as the terrain was shaped to them (`beds`, each strip as wide
+/// as its bed), the decks of its bridges (`decks`, strips of the same kind where the terrain is not shaped; kept free
+/// like the deck of a road bridge) and the lines of the beds that have no strip because no piece of track was laid on
+/// them (`lines`: the line and the half width of the bed), which are painted as bed all the same.
+///
+/// The strips of an abandoned line ([`crate::railbed::PATH_RANK`]) are left out: it is a path on the old line, kept
+/// free as every path is (see [`road_surroundings`]).
 #[must_use]
-pub fn rail_bed_surroundings(beds: &[RoadStrip]) -> Surroundings {
+pub fn rail_bed_surroundings(
+    beds: &[RoadStrip],
+    decks: &[RoadStrip],
+    lines: &[BedLine],
+) -> Surroundings {
     let mut out = Surroundings::default();
-    for bed in beds {
-        let line: Vec<(f64, f64)> = bed.joints.iter().map(|&(x, y, _)| (x, y)).collect();
+    let strip_of =
+        |s: &RoadStrip| -> Vec<(f64, f64)> { s.joints.iter().map(|&(x, y, _)| (x, y)).collect() };
+    for (strips, kind) in [(beds, KeepKind::RailBed), (decks, KeepKind::Deck)] {
+        for s in strips.iter().filter(|s| s.rank > crate::railbed::PATH_RANK) {
+            let line = strip_of(s);
+            if line.len() >= 2 {
+                out.kept.push(strip(kind, line, s.half_width));
+            }
+        }
+    }
+    for (line, half) in lines {
         if line.len() >= 2 {
-            out.kept
-                .push(strip(KeepKind::RailBed, line, bed.half_width));
+            out.kept.push(strip(KeepKind::RailBed, line.clone(), *half));
         }
     }
     out

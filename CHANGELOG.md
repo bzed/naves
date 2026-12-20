@@ -119,9 +119,11 @@ All notable changes to this project are documented here. The format follows
 - Railway fixes: a line cut cleanly at the map's edge no longer loses its last piece to a false `rail_gap` (the map's own size is used, not one terrain cell less); the report counts only stretches that carry pieces and the platforms that were made; no platform is laid beside a railway bridge and an abandoned line gets no signals, buffer stops or platforms; the buffer stop stands at its own height and a standard spur laid with the small set gets the small line break; a stretch before one that was left out reports its miss.
 - Railways keep gentle grades in the height solve: a new project setting `[rail] max_grade` (default 0.04, valid 0.005 to 0.10) limits the grade of the track, the grade changes by at most 0.5 % from one piece to the next, and a railway does not tilt across. Roads and rails are solved together, in the per-joint solve and in the grid solve, and the track pieces stand at the height of the rail's profile; `rail_grade` and `rail_grade_change` report where the limits could not be kept.
 - The catalog of game pieces also reads the rail models (`addons/structures_rail.pbo`, `addons/structures_rail_bliss.pbo`: straights, curves, turnouts, grades, bridges and the objects along a line), with their end points; nothing is built from them yet, and a missing or unreadable rail archive is a warning only of a build with the rail stage on (a road-only build does not mention it; a rail model that cannot be measured is still a warning). The cached catalog is rebuilt once.
-- The vegetation stage keeps clear of the beds of the railways as the terrain was shaped to them (4 m for a tree, as
-  from any rail bed), not only of the pieces of track: the bed and its ballast are no model, so nothing marked them
-  before. The stage is still switched off.
+- The vegetation stage keeps clear of railways: the bed of a track (half its width and 4 m for a tree or a bush, as for any
+  rail bed), the deck of a rail bridge (2 m beside it, like the deck of a road bridge) and the bed of a line that got no
+  track; an abandoned line is kept free as a path is. The catalog now knows the size of a piece of track, a turnout and a
+  rail bridge, so that their outline in the editor and in the keep-free mask is the piece and not a 2 m square (before,
+  plants stood on the track between two pieces). The stage is still switched off.
 - Scrub follows the altitude bands (no lowland shrubs in the conifer bands, the belt's plants in the dwarf-pine belt,
   none above the last band, thinning towards the tree line; its small trees are the band's own, and the belt's small pines of scrub have the belt's scale and pass `tree_above_tree_line`), the undergrowth and edge bushes of a dense stand are
   needleleaved, and the closed thickets of the belt have larger plants (scale 1.4 to 1.8, in proportion to a `[[fill]]

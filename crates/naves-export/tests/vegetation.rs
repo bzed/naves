@@ -206,7 +206,13 @@ enum Extras {
     FurnitureAndUnrelated,
     /// The forest has a leaf type from OpenStreetMap, a park lies in it and a row of oaks stands beside it.
     Typed,
+    /// A railway through the forest at [`RAIL_Y`], in three ways whose 40 m middle one is a bridge.
+    Rail,
 }
+
+/// The railway of [`Extras::Rail`] runs from west to east at this y, its bridge between these x.
+const RAIL_Y: f64 = 500.0;
+const RAIL_BRIDGE: (f64, f64) = (400.0, 440.0);
 
 /// What differs between the projects of the tests.
 #[derive(Clone, Copy)]
@@ -258,6 +264,22 @@ fn corner_of(base: i64, ((x0, x1), (y0, y1)): ((f64, f64), (f64, f64))) -> Nodes
 
 /// What `furniture` and `unrelated` of `opts` add to the OpenStreetMap data.
 fn add_extras(opts: Opts, nodes: &mut Nodes, ways: &mut Ways) {
+    if opts.extras == Extras::Rail {
+        let rail = vec![("railway", "rail")];
+        let mut deck = rail.clone();
+        deck.push(("bridge", "yes"));
+        for (id, x) in [
+            (80, 110.0),
+            (81, RAIL_BRIDGE.0),
+            (82, RAIL_BRIDGE.1),
+            (83, 890.0),
+        ] {
+            nodes.push((id, lat_of(RAIL_Y), lon_of(x)));
+        }
+        ways.push((40, vec![80, 81], rail.clone()));
+        ways.push((41, vec![81, 82], deck));
+        ways.push((42, vec![82, 83], rail));
+    }
     if opts.extras == Extras::Typed {
         for way in ways.iter_mut().filter(|w| w.0 == 200) {
             way.2.push(("leaf_type", "broadleaved"));
@@ -1612,4 +1634,92 @@ fn a_profile_of_the_project_file_changes_the_build() {
             .feature
             .starts_with("dwarf_pine/thicket")
     }));
+}
+
+// --- the railway ---------------------------------------------------------------------------------------------------
+
+/// The distance of `at` from the polyline `line`.
+fn from_line(line: &[(f64, f64)], at: &PlacedObject) -> f64 {
+    line.windows(2)
+        .map(|pair| {
+            let [a, b] = pair else { return f64::MAX };
+            let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+            let t = (((at.x - a.0) * dx + (at.y - a.1) * dy) / (dx * dx + dy * dy)).clamp(0.0, 1.0);
+            (at.x - a.0 - t * dx).hypot(at.y - a.1 - t * dy)
+        })
+        .fold(f64::MAX, f64::min)
+}
+
+#[test]
+fn no_plant_stands_on_the_track_or_the_deck_of_a_rail_bridge() {
+    let (_dir, env, proj, p) = setup_with(Opts {
+        density: 2.0,
+        extras: Extras::Rail,
+        ..Opts::default()
+    });
+    let generated = generate_with(&proj, &p, &env.tools(), on(), &quiet).unwrap();
+    assert!(
+        generated.rail.is_some(),
+        "the fixture has a railway that the rail stage lays"
+    );
+    assert!(
+        generated.vegetation.len() > 500,
+        "{} plants",
+        generated.vegetation.len()
+    );
+    // the map is a grid projection, so the line is not at the y of the latitude: the line is the one the pieces of track
+    // stand on (their origins are at their middles), the deck is where the bridge pieces are
+    let mut pieces: Vec<&PlacedObject> = generated
+        .objects
+        .iter()
+        .filter(|o| o.model.contains("\\rail\\"))
+        .collect();
+    pieces.sort_by(|a, b| a.x.total_cmp(&b.x));
+    let line: Vec<(f64, f64)> = pieces.iter().map(|o| (o.x, o.y)).collect();
+    let bridge: Vec<f64> = pieces
+        .iter()
+        .filter(|o| o.model.contains("bridge"))
+        .map(|o| o.x)
+        .collect();
+    assert!(bridge.len() >= 3, "the bridge is built: {bridge:?}");
+    let (deck_from, deck_to) = (
+        bridge.iter().copied().fold(f64::MAX, f64::min) + 8.0,
+        bridge.iter().copied().fold(f64::MIN, f64::max) - 8.0,
+    );
+    // the bed is 5 m wide and a tree keeps 4 m from it; a deck keeps 2 m from its own width, as a road bridge does
+    let (bed, deck) = (2.5 + 4.0, 2.5 + 2.0);
+    let near = |from: f64, to: f64, within: f64| -> Vec<(f64, f64)> {
+        generated
+            .vegetation
+            .iter()
+            .filter(|o| o.x > from && o.x < to && from_line(&line, o) < within - 0.05)
+            .map(|o| (o.x, o.y))
+            .collect()
+    };
+    let (first, last) = (line[0].0 + 10.0, line[line.len() - 1].0 - 10.0);
+    assert_eq!(
+        near(first, deck_from - 20.0, bed),
+        Vec::new(),
+        "plants on the bed"
+    );
+    assert_eq!(
+        near(deck_to + 20.0, last, bed),
+        Vec::new(),
+        "plants on the bed"
+    );
+    assert_eq!(
+        near(deck_from, deck_to, deck),
+        Vec::new(),
+        "plants on the deck"
+    );
+    // the stage still plants beside the line: the test would pass on a map with no forest
+    assert!(near(first, last, 30.0).len() > 20);
+    assert!(
+        generated
+            .violations
+            .iter()
+            .all(|v| v.rule != Rule::TreeOnRail),
+        "{:?}",
+        generated.violations
+    );
 }

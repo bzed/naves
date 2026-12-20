@@ -17,7 +17,9 @@ use std::f64::consts::{FRAC_PI_2, PI};
 use naves_core::catalog::testing::{
     SYNTHETIC_DECK_THICKNESS, synthetic_catalog, synthetic_models, synthetic_models_with_bridges,
 };
-use naves_core::catalog::{CatalogError, Family, PieceCatalog, PieceKind, ThicknessSource};
+use naves_core::catalog::{
+    CatalogError, Family, PieceCatalog, PieceKind, RailPart, ThicknessSource,
+};
 use naves_formats::odol::OdolModel;
 
 const PARTS: &str = "dz\\structures\\roads\\parts\\";
@@ -495,6 +497,34 @@ fn the_footprint_is_the_selector_outline() {
 }
 
 #[test]
+fn a_piece_of_track_and_a_rail_bridge_have_a_footprint_and_a_signal_has_none() {
+    let c = synthetic_catalog();
+    for part in [RailPart::Straight, RailPart::Arc, RailPart::Bridge] {
+        let piece = c
+            .rail(Family::Rail)
+            .iter()
+            .find(|piece| piece.part == part)
+            .unwrap_or_else(|| panic!("the synthetic catalog has a {part:?}"));
+        let outline = c.footprint(&piece.model).unwrap();
+        // the length of the piece along the track, the width of the track at its sleepers across it
+        let long = outline.iter().map(|p| p.0.abs()).fold(0.0, f64::max);
+        let wide = outline.iter().map(|p| p.1.abs()).fold(0.0, f64::max);
+        assert!(near(long, piece.length_m / 2.0, 1e-9), "{part:?} {long}");
+        assert!(
+            near(wide, Family::Rail.width_m() / 2.0, 1e-9),
+            "{part:?} {wide}"
+        );
+    }
+    let signal = c
+        .rail(Family::Rail)
+        .iter()
+        .find(|piece| piece.part == RailPart::Signal);
+    if let Some(signal) = signal {
+        assert!(c.footprint(&signal.model).is_none());
+    }
+}
+
+#[test]
 fn dirt_tracks_have_no_t_junction() {
     // the game's T for two dirt tracks is a white concrete slab; tracks meet overlaid instead
     let c = synthetic_catalog();
@@ -576,7 +606,6 @@ fn rail_names_classify_as_the_spike_found() {
 
 #[test]
 fn a_rail_piece_without_end_points_takes_its_ends_from_the_box() {
-    use naves_core::catalog::RailPart;
     let mut models = synthetic_models();
     // a crossing block: no memory points, a box 3.28 wide and 9.06 long off the origin; the name says 10 m
     let mut block = empty_model(&[]);
@@ -626,7 +655,6 @@ fn straights_of_rail_are_2_4_8_25_40() {
 
 #[test]
 fn rail_ends_come_from_the_points_of_each_piece() {
-    use naves_core::catalog::RailPart;
     let c = synthetic_catalog();
     // each hand has its own points: R25_5 is not the mirror of L25_5
     let l = rail_piece(&c, Family::Rail, "rail_tracke_l25_5");

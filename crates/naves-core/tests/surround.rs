@@ -1287,24 +1287,25 @@ fn members_that_do_not_close_make_no_ring() {
     assert_eq!(kinds_of(&s, KeepKind::Building).len(), 0);
 }
 
-#[test]
-fn the_bed_of_a_railway_keeps_trees_and_bushes_off() {
-    use naves_core::profile::RoadStrip;
-    let bed = RoadStrip {
+fn rail_strip(y: f64, half: f64, rank: u8) -> naves_core::profile::RoadStrip {
+    naves_core::profile::RoadStrip {
         slots: vec![0],
-        joints: vec![(0.0, 100.0, 10.0), (200.0, 100.0, 10.0)],
+        joints: vec![(0.0, y, 10.0), (200.0, y, 10.0)],
         bridge: Vec::new(),
         junction: Vec::new(),
         side_slope: Vec::new(),
-        half_width: 2.5,
-        rank: 0,
-    };
-    // a strip with a single joint is no line
-    let single = RoadStrip {
+        half_width: half,
+        rank,
+    }
+}
+
+#[test]
+fn the_bed_of_a_railway_keeps_trees_and_bushes_off() {
+    let single = naves_core::profile::RoadStrip {
         joints: vec![(0.0, 300.0, 10.0)],
-        ..bed.clone()
+        ..rail_strip(300.0, 2.5, 3)
     };
-    let s = rail_bed_surroundings(&[bed, single]);
+    let s = rail_bed_surroundings(&[rail_strip(100.0, 2.5, 3), single], &[], &[]);
     assert_eq!(s.kept.len(), 1);
     assert_eq!(s.kept[0].kind, KeepKind::RailBed);
     let mask = ExclusionMask::new(&s, 500.0);
@@ -1313,4 +1314,26 @@ fn the_bed_of_a_railway_keeps_trees_and_bushes_off() {
     assert!(mask.blocked((100.0, 105.0), Form::Tree));
     assert!(!mask.blocked((100.0, 110.0), Form::Tree));
     assert!(!mask.blocked((100.0, 300.0), Form::Bush));
+}
+
+#[test]
+fn the_deck_of_a_rail_bridge_and_a_bed_without_track_are_kept_free_and_an_abandoned_line_is_a_path()
+{
+    let deck = rail_strip(100.0, 2.5, 3);
+    let lines = [(vec![(0.0, 200.0), (200.0, 200.0)], 2.5)];
+    // the bed of an abandoned line (the rank of a path) is none of the bed's: it is kept as every path is
+    let abandoned = rail_strip(400.0, 2.5, naves_core::railbed::PATH_RANK);
+    let s = rail_bed_surroundings(std::slice::from_ref(&abandoned), &[deck], &lines);
+    let kinds: Vec<KeepKind> = s.kept.iter().map(|k| k.kind).collect();
+    assert_eq!(kinds, vec![KeepKind::Deck, KeepKind::RailBed]);
+    let mask = ExclusionMask::new(&s, 500.0);
+    // a deck keeps 2 m of trees and bushes from its edge, as a road bridge does
+    assert!(mask.blocked((100.0, 104.0), Form::Tree));
+    assert!(!mask.blocked((100.0, 105.0), Form::Tree));
+    assert!(mask.blocked((100.0, 104.0), Form::Bush));
+    // the bed of a line with no track
+    assert!(mask.blocked((100.0, 205.0), Form::Tree));
+    assert!(!mask.blocked((100.0, 210.0), Form::Tree));
+    // the abandoned line gets nothing from here
+    assert!(!mask.blocked((100.0, 400.0), Form::Tree));
 }
