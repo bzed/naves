@@ -348,10 +348,7 @@ pub fn vegetation(p: &VegetationParams<'_>) -> Result<VegetationBuilt, BuildErro
             scale: object.scale,
         });
     }
-    let belt_sink = |o: &PlacedObject| {
-        let feature = o.id.as_ref().map_or("", |id| id.feature.as_str());
-        belt_pine_sink_for(&input, &o.model, feature, (o.x, o.y))
-    };
+    let belt_sink = |o: &PlacedObject| belt_pine_sink_for(&input, &o.model, (o.x, o.y));
     apply_tree_edits_to(&mut built, p.edits, &tags, p.heightmap, &belt_sink);
     // the numbers of the report count the plants as they stand after the edits
     let typed_by_osm = count_plants(&mut built.report, p, &preset_of, &built.objects);

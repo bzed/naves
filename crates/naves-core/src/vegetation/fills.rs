@@ -1127,9 +1127,14 @@ fn is_belt_pine_object(input: &VegetationInput<'_>, o: &GeneratedObject) -> bool
 
 /// [`is_belt_pine_object`] for a plant of `model` of the fill `feature` standing at `at`.
 fn is_belt_pine(input: &VegetationInput<'_>, model: &str, feature: &str, at: (f64, f64)) -> bool {
+    is_small_scots_pine(input, model) && (feature.starts_with("dwarf_pine") || in_belt(input, at))
+}
+
+/// Whether `model` is a tree of [`DWARF_PINE_SPECIES`] of size 1.
+fn is_small_scots_pine(input: &VegetationInput<'_>, model: &str) -> bool {
     input.tags.get(&model.to_lowercase()).is_some_and(|t| {
         t.kind == PlantKind::Tree && t.species == DWARF_PINE_SPECIES && t.size == 1
-    }) && (feature.starts_with("dwarf_pine") || in_belt(input, at))
+    })
 }
 
 /// How deep `object` stands in the ground below the terrain, in metres, besides the sink by the slope
@@ -1137,24 +1142,20 @@ fn is_belt_pine(input: &VegetationInput<'_>, model: &str, feature: &str, at: (f6
 /// other plant.
 #[must_use]
 pub fn belt_pine_sink_m(input: &VegetationInput<'_>, object: &GeneratedObject) -> f64 {
-    belt_pine_sink_for(
-        input,
-        &object.model,
-        &object.id.feature,
-        (object.x, object.y),
-    )
+    if is_belt_pine_object(input, object) {
+        input.project.vegetation.belt_pine_sink_m
+    } else {
+        0.0
+    }
 }
 
-/// [`belt_pine_sink_m`] for a plant of `model` of the fill `feature` at `at`: what an edited plant (moved,
-/// replaced) is sunk by. An empty `feature` is a plant of no fill.
+/// The sink of a plant of `model` that an edit moved or replaced, now standing at `at` (design 9.8): a small Scots
+/// pine standing in the belt is sunk by `[vegetation] belt_pine_sink_m`, any other plant, or a pine anywhere else,
+/// is not. Unlike [`belt_pine_sink_m`] this looks only at what the plant is and where it stands, not at the fill
+/// its id names.
 #[must_use]
-pub fn belt_pine_sink_for(
-    input: &VegetationInput<'_>,
-    model: &str,
-    feature: &str,
-    at: (f64, f64),
-) -> f64 {
-    if is_belt_pine(input, model, feature, at) {
+pub fn belt_pine_sink_for(input: &VegetationInput<'_>, model: &str, at: (f64, f64)) -> f64 {
+    if is_small_scots_pine(input, model) && in_belt(input, at) {
         input.project.vegetation.belt_pine_sink_m
     } else {
         0.0

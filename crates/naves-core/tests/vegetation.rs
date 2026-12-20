@@ -3537,6 +3537,43 @@ fn keys(objects: &[&GeneratedObject]) -> Vec<(String, String, u64, u64, u64)> {
     objects.iter().map(|o| key_of(o)).collect()
 }
 
+#[test]
+fn varied_density_is_tile_local() {
+    // the density noise is a function of place and seed: a tile is the same alone, in the whole map and with the
+    // ground changed far away, for the forest below the belt, the belt and the scrub
+    let forest_varied = |hm: Heightmap| forest_with(varied(0.5), hm);
+    let scrub_varied = |hm: Heightmap| {
+        Veg::new(
+            varied(0.5),
+            Some(&|_, _| 20),
+            OsmData::default(),
+            Surroundings::default(),
+            hm,
+        )
+    };
+    assert_tile_local(
+        &forest_varied,
+        &northward(1500.0, 0.0),
+        60.0,
+        &["forest"],
+        100,
+    );
+    assert_tile_local(
+        &forest_varied,
+        &northward(2150.0, 0.0),
+        60.0,
+        &["dwarf_pine"],
+        50,
+    );
+    assert_tile_local(
+        &scrub_varied,
+        &northward(1900.0, 0.0),
+        60.0,
+        &["scrub"],
+        100,
+    );
+}
+
 /// The forest's trees per 100 m square (200 m real) of the squares between 150 m and 850 m, on flat ground.
 fn forest_counts(v: &Veg) -> Vec<usize> {
     let objects = v.run(100.0, 100.0, 900.0, 900.0);
@@ -3806,4 +3843,25 @@ fn defaults_change_nothing() {
     let scales: Vec<f64> = small_pines(&v, &objects).iter().map(|o| o.scale).collect();
     assert!(scales.len() > 20);
     assert!(scales.iter().all(|s| (0.45..0.75).contains(s)));
+}
+
+#[test]
+fn an_edited_pine_is_sunk_by_where_it_stands() {
+    use naves_core::vegetation::fills::belt_pine_sink_for;
+    const PINE: &str = "dz\\plants\\tree\\t_pinussylvestris_1f.p3d";
+    const TALL: &str = "dz\\plants\\tree\\t_pinussylvestris_3f.p3d";
+    let sink = |v: &Veg, model: &str| belt_pine_sink_for(&v.input(), model, (500.0, 500.0));
+    let in_belt = belt_with(sinking(1.5, None));
+    let below = Veg::new(
+        in_belt.p.clone(),
+        Some(&forest_cover),
+        OsmData::default(),
+        Surroundings::default(),
+        northward(500.0, 0.0),
+    );
+    // a size-1 Scots pine standing in the belt is sunk, one standing anywhere else is not
+    assert!((sink(&in_belt, PINE) - 1.5).abs() < 1e-12);
+    assert!(sink(&below, PINE).abs() < 1e-12);
+    // a taller pine is never sunk
+    assert!(sink(&in_belt, TALL).abs() < 1e-12);
 }
