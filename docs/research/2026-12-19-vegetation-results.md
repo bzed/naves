@@ -340,21 +340,29 @@ Only the three close top views are usable: projecting the build into `01-stand-c
 brutia, 15 small pines); the brutia read as lime tufts, the spruce bushes and pines only as small dark specks, so the "ten to fifteen
 clumps" I saw are about a fifth of what stands there (the models are small, not missing).
 
-**At 1.0, aimed at the stands** (`wmt16d1`, sites picked from the build's plant positions, the site point is the stand centre, top view from
-30 m up in the scratch harness; three stands just below the tree line at map heights 887 to 991, two in the belt at 1063 to 1074):
-- Below the tree line (sites 2 and 3, 41 and 44 plants per 900 m2): a clear shrub stand of rounded, autumn-coloured scrub (brown, orange, yellow)
-  with some dark pines, **next to open mown-looking grass** with a sharp change at the stand's edge (site 3 top view). It reads as a stand beside
-  open ground, and it is shrub, not pine. Site 1 (51 plants, height 991, the transition to the belt): grass with a few small plants, no stand
-  visible.
-- In the belt (sites 4 and 5, 75 and 44 plants per 900 m2): in the top views the dark clumps are clearly denser than at 0.5 (a few tens in frame,
-  clustered), among open grass and snow patches. At eye height one sees grass with the odd dark clump. **No closed thicket**, not even at the
-  densest cell (75 per 900 m2).
-So at 1.0 the stands below the tree line read; the belt stands still read as a sprinkle with clusters.
+**At 1.0, aimed at the stands** (`wmt16d1`, sites picked from the build's plant positions, the site point is the cell centre, top view
+from 30 m up in the scratch harness; three cells just below the tree line at map heights 887 to 991, two in the belt at 1063 to 1074).
+**Correction (re-review N1): the three "below the tree line" cells are not stands.** I picked them by plants per 900 m2 over all models.
+Sites 2 and 3 (44 and 41 plants) hold only broadleaved shrubs from the `scrub` fill (rosa, sambucus, prunus, crataegus, corylus, dwarf
+birch; no conifer, one beech at site 3), and site 1 is grass with few plants. The `scrub` fill depends on the ground surface only, not on the
+altitude band, the tree line or stands: on this map about 2 300 lowland hedge shrubs of that kind stand between map 875 and 1000 m
+(1 750 to 2 000 m real). So the autumn-coloured shrub patch beside mown-looking grass in `02-` and `03-stand-below-top.png` is the scrub
+fill and its surface edge, and the verdict "the stands below the tree line read at 1.0" is withdrawn. Lowland hedge shrubs at 1 900 m is
+a band question for the maintainer.
+- In the belt (sites 4 and 5, 75 and 44 plants per 900 m2, conifers only: spruce bushes, brutia, small pines): in the top views the dark
+  clumps are clearly denser than at 0.5 (a few tens in frame, clustered), among open grass and snow patches. At eye height one sees grass
+  with the odd dark clump. **No closed thicket**, not even at the densest cell (75 per 900 m2).
+- **A real forest stand below the tree line** (the densest forest-conifer cell on the map, (1725, 1485), 16 spruce and larch trees plus 8
+  spruce bushes per 900 m2, height about 886; picked from forest and forest-edge plants): site 6 of `sites-wm16e.json`, three tries at 1.0 all
+  failed, so it is **not photographed**: tries 1 and 3 the server kicked the client (RPT last line `ANIMATION (E): Failed to open file`; the
+  `game.log` of try 3 ends `corrupted size vs. prev_size`), try 2 the client died at site 6 (RPT last line an AUDIO line, no kernel line, no
+  `game.log` end). The open item stays open.
 
 **Does the belt read as Latschen thickets?** Not at 0.5, and at 1.0 only as clusters of dark clumps in grass, not as a closed carpet. In
 the build the stand plants are laid at the hedge spacing (nearest neighbour 1.51 m minimum) and then thinned by `density`: median nearest
 neighbour 2.19 m in stand A, 2.78 m in B and 3.87 m in C at 0.5. So the gap to a thicket at 0.5 is about a factor of two in plant count, not
-the "five to ten times" I first wrote; 1.0 closes about half of it, and the remaining gap is the small size of the bush models against the grass.
+the "five to ten times" I first wrote. At 1.0 the belt stands are at the hedge spacing (nearest neighbour median 1.78 m at site 4, 2.10 m at site 5, minimum
+1.50 m), so in plant count they are as dense as the rules make them, and what is left is the small size of the bush models against the grass.
 
 **The brutia share.** 120 `b_pinusbrutia_1s` of 10 883 plants on the whole 0.5 map (1.1 %), 8 to 20 per cent of the plants in the belt stands (34 of
 175, 41 of 250, 8 of 96). In close views they are light, lime green rosettes of long needles among the dark spruce bushes
