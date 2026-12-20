@@ -29,18 +29,22 @@ mod rail_input_case {
     /// At most this many lines of track go through the corridor solve: it is the slow part of the case.
     const MAX_SOLVED: usize = 4;
 
-    /// At most this long a line of track is fitted, in metres: 1 000.
+    /// At most this long a line of track is fitted, in metres: 700.
     ///
-    /// A fit's work grows with the square of the line up to `LINEAR_FROM_M` (3.5 km): the beam takes a step per piece
-    /// and keeps up to `BEAM_WIDTH` states per 5 m bucket of progress, so 3 km of rail cost 4.3 M states and 4 s in
-    /// release. A longer line is searched by progress and costs `SWEEP_WIDTH` states per 5 m, linear in its length
-    /// (20 km of rail in about two seconds). The target is built with `AddressSanitizer`, which costs a factor of 30 to
-    /// 90 on top, and the slow units of 2026-12-19 (730 m to 2 030 m of line) held it for 61 s to more than 120 s:
-    /// 1 000 m keeps a unit under about 10 s per line at the sanitizer's cost. The case is the bound for the beam's
-    /// lines; it stays far below the length of a whole map, because a unit of the target is worth more when it is fast,
-    /// and the fitting of long lines is what the golden file of `naves-core`'s fit tests pins. A longer line is counted
-    /// and not fitted.
-    const MAX_FIT_LINE_M: f64 = 1_000.0;
+    /// A fit of up to `LINEAR_FROM_M` (3.5 km) is the beam search, whose work grows with the square of the line: 3 km of
+    /// rail cost 4 s in release. The target is built with `AddressSanitizer`, which costs a factor of 30 to 90 on top,
+    /// and slow units of 2026-12-19 and 2026-12-20 (up to 11 s of 3.5 KB) held it for 10 s to more than 120 s. A longer
+    /// line is searched in linear work and is not fuzzed here (the unit tests of `roadfit` bound it). A longer line is
+    /// counted and not fitted.
+    const MAX_FIT_LINE_M: f64 = 700.0;
+
+    /// At most this much of the squared lengths of the lines fitted in one unit, in square metres: 490 000.
+    ///
+    /// The cost of a unit is the sum over its lines (up to `MAX_ELEMENTS`) of the square of each length, so a cap on one
+    /// line does not bound a unit of many. The sum stays within one line of `MAX_FIT_LINE_M`: the most a unit costs is
+    /// then what the slowest single line costs (0.2 s in release, 6 to 18 s at the sanitizer's factor in the worst case,
+    /// and the units of the corpus took 3 to 6 s). A line that would pass the sum is counted and not fitted.
+    const MAX_FIT_BUDGET_M2: f64 = 490_000.0;
 
     /// Where the road lies beside the track, in metres to the north.
     const ROAD_OFFSET_M: f64 = 3.0;
@@ -107,6 +111,7 @@ mod rail_input_case {
         let _ = rail_platforms_from(&osm, window);
         let catalog = synthetic_catalog();
         let (mut lines, mut fitted) = (0, 0);
+        let mut spent = 0.0;
         for feature in rail_features(&ways, &frame, project.map_size_m()) {
             let FeatureKind::Rail {
                 set, trackbed_only, ..
@@ -146,9 +151,10 @@ mod rail_input_case {
                     length += (b.0 - a.0).hypot(b.1 - a.1);
                 }
             }
-            if length > MAX_FIT_LINE_M {
+            if length > MAX_FIT_LINE_M || spent + length * length > MAX_FIT_BUDGET_M2 {
                 continue;
             }
+            spent += length * length;
             let start = Pose {
                 x: first.0,
                 y: first.1,

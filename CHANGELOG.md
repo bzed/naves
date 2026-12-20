@@ -290,7 +290,7 @@ All notable changes to this project are documented here. The format follows
   unchanged). The fits of the longer ones differ from the beam's; on 20 lines of each length of the golden's generator
   the mean largest deviation of rail is 1.43 m at 6 km against the beam's 1.39 m and 1.52 m at 12 km against 1.41 m
   (8 % worse), that of road 2.10 m against 2.37 m and 2.43 m against 2.70 m (better). Fits cached by an older version
-  are fitted again (`FIT_EPOCH` 3), and the golden's 6 km rail case changes. The fuzz case fits lines of up to 1 000 m (`MAX_FIT_LINE_M`):
+  are fitted again (`FIT_EPOCH` 3), and the golden's 6 km rail case changes. The fuzz case fits lines of up to 700 m and at most 490 000 m² of squared lengths per unit:
   a unit of the target is worth more when it is fast, and the three slow units of 2026-12-19 are seeds of the target now.
 - **A widened railway curve over the end of a road drawn ending at the track is a `corridor_exception`**: OpenStreetMap
   draws such a road as a dead end within its half width and 5 m of the track (the rule the clearance counts as a crossing

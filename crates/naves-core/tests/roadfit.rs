@@ -789,21 +789,36 @@ fn hex(bytes: &[u8]) -> String {
     })
 }
 
+/// Each pool fits its own lines (the golden is cached, so it cannot tell): short ones of the beam, and two of 3.7 km, over
+/// `LINEAR_FROM_M`, one with a point goal and one with a free end, so that the sweep's expansion on the threads and the
+/// closure of its candidates in batches are both run on the pool.
 #[test]
 fn a_fit_is_the_same_on_one_and_on_four_threads() {
-    let run = |threads: usize| -> String {
+    let (pcs, rules) = rail_set();
+    let mut lines = Vec::new();
+    for (seed, len, point) in [(1, 300.0, true), (2, 3_700.0, true), (3, 3_700.0, false)] {
+        let (path, start) = curved_line(seed, len, true);
+        lines.push((path, start, point));
+    }
+    let run = |threads: usize| -> Vec<StretchFit> {
         rayon::ThreadPoolBuilder::new()
             .num_threads(threads)
             .build()
             .unwrap()
-            .install(|| golden().to_string())
+            .install(|| {
+                lines
+                    .iter()
+                    .map(|(path, start, point)| {
+                        let goal = match (point, path.last()) {
+                            (true, Some(last)) => EndGoal::Point(*last),
+                            _ => EndGoal::Free,
+                        };
+                        fit_line_with(path, *start, goal, &pcs, &rules).unwrap()
+                    })
+                    .collect()
+            })
     };
-    let one = run(1);
-    let four = run(4);
-    assert_eq!(one, four);
-    if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
-        assert_eq!(one, FIT_GOLDEN);
-    }
+    assert_eq!(run(1), run(4));
 }
 
 #[test]
