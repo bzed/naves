@@ -177,8 +177,10 @@ did not acknowledge the camera"; where the client's RPT was read, 0.25 and `cold
 | Livonia (`game-liv`) | HyperX | 1 | ok |
 
 **By output: null sink 15 failed of 22 tries (13 client deaths, 2 server kicks); HyperX 1 failed of 4 tries, and that one
-was a server kick.** The client deaths in the audio start (13 tries, every one of them) happened only with a null sink;
-none happened with the HyperX output. That is the data's answer, with n = 4 on the HyperX side and no control run
+was a server kick.** The 13 client deaths happened only with a null sink; none happened with the HyperX output.
+Where the client's RPT was read (0.25 and `cold`) it was the audio-loading start crash; for the other deaths the RPT was not read.
+Six of the 13 died mid-run, after earlier sites had been shot (0.25 tries 2 and 3 at sites 2 and 9, 0.5 tries 1 and 2 at
+sites 30 and 15, `wm-p070` try 2 and `wm-p100` try 1 at site 3), so not all are start crashes. That is the data's answer, with n = 4 on the HyperX side and no control run
 (the same map was not run on both outputs in the same state), and the 0.25 and 0.5 tries ran while an orphan silent sink
 of another session (`naves-ingame-check-3973187`) existed, so they are not clean either. It fits the maintainer's rule
 (HyperX, no null sink). The server kicks (`wm-def` tries 1 and 2, `cold2` try 1, and the 1.0 login timeout of the first
@@ -186,11 +188,16 @@ round) are a separate failure that appeared with both outputs; their cause is no
 
 **Did the Watzmann and `cold` runs restart `wireplumber` before each try?** Yes. The `game-run.sh` of those runs had the
 line `systemctl --user restart wireplumber` before every try (added for the 0.25 retry, removed 00:35 on 20 December); the user
-journal shows a restart at each try boundary (23:39, 23:43, 23:46, 23:50, 23:55, 23:59, 00:01, 00:02, 00:06, 00:12, 00:18,
-00:22, 00:29 and 00:36, the last for `dry` try 3, which was already running with the changed `run-veg.sh` and used the HyperX
+journal shows a restart at each try boundary (23:34, 23:36, 23:39, 23:43, 23:46, 23:50, 23:55, 23:59, 00:02, 00:06, 00:12, 00:18,
+00:22, 00:29 and 00:36; a further restart at 00:01 falls inside `wm-p070` try 3 and is not a try boundary, the last for `dry` try 3, which was already running with the changed `run-veg.sh` and used the HyperX
 output). `cold2` and Livonia had no restart. So the null-sink client deaths of the Watzmann, `cold` and `dry` runs happened
 with a restart before each try: the restart did not prevent them. (The 0.25 try that passed was the first run with a
-restart; with one pass it says nothing.) The statement in the first version of this note that these runs used "no restart"
+restart; with one pass it says nothing.) **The 0.5 try 1 death** (site 30, log end 17:43:51) came about 50 s after three
+`wireplumber` restarts at 17:42:49, 17:42:55 and 17:43:00. Our scripts did not make them: `game-run.sh` of that run (started
+17:32 for 0.5 and 0.25) had no restart line (it had been removed earlier and was added again at 18:27), no run log or
+helper script contains one, and the journal does not record who asked for a restart. Most likely another session or the
+maintainer. That death probably followed a restart under a running client, not the null sink as such, and it is one of
+the 13 deaths counted against the null sink. The statement in the first version of this note that these runs used "no restart"
 and the HyperX output was wrong.
 
 **fps** (median 64-frame average, eye / top, first sample dropped), the six Task 0 views:
@@ -210,8 +217,9 @@ top, one sample), 21 (view 5 eye), 26 (view 4 eye) and 32 (view 6 eye); one 64-f
 (the other kept window there 177), view 4 eye has three windows of 78 to 83 fps in a row (a run, not one loading sample),
 view 2 eye has windows of 97 to 125 (median 123, against 152 and 153 at 0.5 and 0.25), and view 5 eye one window of 85.
 Outside the six views the 1.0 run has more depressed sites too (a site at 4519/5978 with windows of 38, 43, 60 and 115 fps;
-several more with a lowest window of 85 to 139), where 0.5 and 0.25 stay at 183 or more. At 0.5 and 0.25 the lowest single
-samples are 37 to 143 and the lowest windows 137 or more. Livonia's forest has a 2.3 fps sample as well (view 1 eye, window
+several more with a lowest window of 85 to 139). At 4519/5978 0.5 and 0.25 stay at 183 or more; the other sites are not always
+higher there: 4045/6101 eye has windows of 137 and 142 at 0.5, 3876/5514.8 eye one of 162 at 0.25. At 0.5 and 0.25 the lowest single
+samples are 37 to 143 and the lowest windows 137 (0.5, 4045/6101) and 143 (0.25). Livonia's forest has a 2.3 fps sample as well (view 1 eye, window
 median 110, lowest window 63), so a few deep single samples happen in the game's own forest too. Views 1 and 3 do not
 separate the densities; **at 1.0 four of the six views (2, 4, 5, 6) show lower medians or deep dips that 0.5 and 0.25 do not.**
 The cause is unknown: n = 1 per density, the 1.0 run was the first run of the session, the first sample of every site is dropped but streaming
