@@ -934,6 +934,10 @@ fn vegetation_settings_round_trip_and_default() {
         "a new project names its seed: {text}"
     );
     assert!(text.contains("seed = 0"));
+    assert!(
+        !text.contains("belt_pine_sink_m") && !text.contains("belt_pine_scale"),
+        "the belt pine settings stay out of a default file: {text}"
+    );
     let without: String = text.replace(
         "[vegetation]\nseed = 0\ndensity = 1.0\ndensity_variation = 0.5\n",
         "",
@@ -943,6 +947,8 @@ fn vegetation_settings_round_trip_and_default() {
 
     p.vegetation.seed = 123_456_789_012;
     p.vegetation.density = 2.5;
+    p.vegetation.belt_pine_sink_m = 1.0;
+    p.vegetation.belt_pine_scale = Some((0.7, 0.7));
     let dir = tempfile::tempdir().unwrap();
     p.save(dir.path()).unwrap();
     assert_eq!(Project::load(dir.path()).unwrap(), p);
