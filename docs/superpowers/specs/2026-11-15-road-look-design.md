@@ -148,10 +148,37 @@ thinks needs a look).
 - **The overlay rule where no piece exists (maintainer).** Ranking Asf1 > Asf2 > City > Asf3 > Grav > Mud (the
   placement rank of `roadnet::chains`); for equal families the longer through road (the chain length `chains` already
   computes) is the higher. The lower road is placed first, the higher one over it. A lower road that crosses or ends at
-  a higher one ends just under the higher road's edge and, where it goes on, starts again under the other edge, without
-  end caps there. A higher road that ends on a lower one that runs on lies on top of it, without an end cap. The higher
-  road keeps its surface height; the lower road meets it a few centimetres below (proposal: 5 cm) so the surfaces do
-  not flicker. Overlaps made this way are intended and are not `road_conflict`. "Placed first" is about which surface
+  a higher one ends just under the higher road's edge and, where it goes on, starts again under the other edge. A road
+  that ends there ends with its family's end cap, as the official maps do **(added 2026-12-19, placed deeper on
+  2026-12-19)**: the cap is placed by the line at which its road is still visible — the distance along it at which its
+  texture has faded to half of the road's alpha (3.39 m for Asf1, 2.30 for Asf2, 1.96 for Asf3, 1.97 for City) — or, for
+  the caps of the dirt and gravel roads, which fade out over their whole length, by its fully faded edge, at 0.45 of the
+  half width from the centre line (the median of the official maps; Livonia ends all 540 of its road ends that way).
+  Where the two surfaces look alike (`surfaces_look_alike`: the mean colours of their textures, `surface_lab`, differ
+  by no more than `SURFACES_ALIKE_DE` = 2 ΔE) that line goes into the middle of the band of the road it ends under,
+  between 1 m inside its near edge and its centre line, and the two read as one road (sites 1 and 12). Where they
+  differ it goes 0.5 m inside that road's near edge (`CAP_VISIBLE_INSIDE_M`): the ending road reaches that road
+  without a gap and only the nearly transparent part of the cap lies over it; deeper, the half-faded part read as a
+  hard line across that road (game check 2026-12-19, sites 2 and 4). Either way the cap's fully faded end stops at
+  that road's far edge. The earlier place (the opaque edge off the road, only the faded edge
+  on it) left the asphalt and city roads visibly short of the road they end on, without a word: their caps fade out
+  around 2 m along. Where the cap does not fit, the end is cut square under the edge as before. A road that ends on a road that runs on lies under it, whatever
+  its rank
+  **(changed by the maintainer on 2026-12-18: the ending road never lies on top of the road it ends on;
+  `docs/superpowers/plans/2026-12-18-t-end-under.md`)**: before, a higher road that ended on a lower one lay on top of
+  it. The higher road keeps its surface height; the lower road meets it a few centimetres below (proposal: 5 cm) so the surfaces do
+  not flicker. The heights follow the rule **(added 2026-12-18, Task 2 of the plan)**: the road that runs on lies on the
+  junction's plane where it passes the crossing, held at every joint of its own beside the patch (two joints of a piece on
+  the plane put the piece on the plane), and a road that ends there is held 5 cm under the plane at the edge of the top
+  road's band whatever earthwork that costs, so that its last metres follow the plane instead of rising through the road
+  above; a road that only passes keeps the metre limit. Where an end still lies above the road that runs on (or less than
+  5 cm under it) the height solve could not hold it there (a levelled crossing whose plane is given, a piece at the band's
+  edge that cannot take a joint) and the build reports `overlay_end_above` with the height. An end that an end cap ends
+  is judged where the cap's road is still visible (the line at which its texture has faded to half, or the cap's fully
+  faded edge for a dirt or gravel road), not at the cap's opaque edge, which lies on the road above by design, nor at
+  the faded tail behind that line, whose alpha is nearly nothing. The finding `overlay_end_shows` no longer reports a
+  capped end at all — such an end is placed so that the line lies on the road above — and a capped end whose visible
+  line stops short of that road is a `road_gap`. Overlaps made this way are intended and are not `road_conflict`. "Placed first" is about which surface
   lies on top, not the fitting order: the placement stays hierarchical as today (higher-ranked chains are fitted first
   and fix junctions and heights); only the lower road's end is shortened and lowered **(this document's call)**.
 - **Duplicate roads (maintainer).** Two roads along each other for at least 25 m with centre lines closer than half the
