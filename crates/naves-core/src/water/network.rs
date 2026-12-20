@@ -23,7 +23,7 @@ use crate::corridor::{Channel, Obstacle, Pt, WaterClass};
 use crate::features::{Feature, FeatureKind, WaterStep};
 use crate::heightmap::Heightmap;
 use crate::validate::{Rule, Violation};
-use crate::water::{WATER_AREA_MARGIN_M, WaterArea, WaterAreaKind};
+use crate::water::{WATER_AREA_MARGIN_M, WATERWAY_MIN_RISE_M, WaterArea, WaterAreaKind};
 
 /// What a reach flows into: another reach, or a lake.
 #[derive(Debug, Clone, PartialEq)]
@@ -231,8 +231,8 @@ pub fn flow_network(
     let lakes = lakes_of(areas, base);
     let lake_nodes = LakeNodes::of(&lakes);
     let mut violations = Vec::new();
-    let mut reaches = reaches_of(features, &rivers, &mut violations);
-    turn_against_the_terrain(&mut reaches, base, &mut violations);
+    let (mut reaches, runs) = reaches_of(features, &rivers, &mut violations);
+    turn_chains(&mut reaches, &runs, &lake_nodes, base, &mut violations);
     let links = break_loops(&reaches, &lake_nodes, base);
     // the ids are read before the links are written into the reaches: a link names its target by its index
     let ids: Vec<String> = reaches.iter().map(|reach| reach.id.clone()).collect();
@@ -557,7 +557,7 @@ fn reaches_of(
     features: &[Feature],
     rivers: &Rivers<'_>,
     violations: &mut Vec<Violation>,
-) -> Vec<Reach> {
+) -> (Vec<Reach>, Vec<LineRun>) {
     let mut lines: Vec<&Feature> = features
         .iter()
         .filter(|feature| matches!(feature.kind, FeatureKind::Waterway { .. }))
@@ -570,6 +570,7 @@ fn reaches_of(
     let counts = node_counts(&lines);
     let steps = point_steps(features);
     let mut reaches = Vec::new();
+    let mut runs: Vec<LineRun> = Vec::new();
     for line in lines {
         let FeatureKind::Waterway {
             class,
@@ -600,6 +601,7 @@ fn reaches_of(
         }
         let cuts = cuts_of(nodes, &counts);
         let pieces = cuts.len().saturating_sub(1);
+        let first_reach = reaches.len();
         for (k, cut) in cuts.windows(2).enumerate() {
             let &[first, last] = cut else {
                 continue;
@@ -630,8 +632,16 @@ fn reaches_of(
                 },
             });
         }
+        // the pieces of one line are its run: they lie along the way without a break
+        if reaches.len() > first_reach {
+            runs.push(LineRun {
+                first: first_reach,
+                last: reaches.len().saturating_sub(1),
+                way: line.way_id,
+            });
+        }
     }
-    reaches
+    (reaches, runs)
 }
 
 /// The id of the `k`-th of `pieces` pieces of the `part`-th line of way `way`: the corridor step's member id for the
@@ -762,30 +772,209 @@ fn turn(reach: &mut Reach) {
     }
 }
 
-/// Turns every reach of `reaches` that is drawn against the terrain, and reports it.
+/// A run of reaches along one way without a break: the pieces a junction cut, in the order of the way.
 ///
-/// A way whose direction contradicts the terrain over its whole length is an OpenStreetMap error: its water flows the
-/// other way (spec 5.4).
-fn turn_against_the_terrain(
+/// A way that a lake cuts apart has several runs; a way nothing cuts has one.
+#[derive(Debug, Clone, Copy)]
+struct LineRun {
+    /// The first reach of the run, as the index of [`FlowNetwork::reaches`].
+    first: usize,
+    /// The last one.
+    last: usize,
+    /// The OpenStreetMap way both belong to.
+    way: i64,
+}
+
+impl LineRun {
+    /// The node the run starts at, if it starts at a node at all.
+    fn start_node(&self, reaches: &[Reach]) -> Option<i64> {
+        reaches.get(self.first)?.nodes.first().copied()
+    }
+
+    /// The node it ends at.
+    fn end_node(&self, reaches: &[Reach]) -> Option<i64> {
+        reaches.get(self.last)?.nodes.get(1).copied()
+    }
+
+    /// The place it starts at.
+    fn start_point(&self, reaches: &[Reach]) -> Option<Pt> {
+        reaches.get(self.first)?.points.first().copied()
+    }
+
+    /// The place it ends at.
+    fn end_point(&self, reaches: &[Reach]) -> Option<Pt> {
+        reaches.get(self.last)?.points.last().copied()
+    }
+
+    /// The line of the run, from where the water enters to where it leaves.
+    fn points(&self, reaches: &[Reach]) -> Vec<Pt> {
+        let mut line: Vec<Pt> = Vec::new();
+        for reach in reaches.get(self.first..=self.last).unwrap_or_default() {
+            for &point in &reach.points {
+                line.push(point);
+            }
+        }
+        line
+    }
+}
+
+/// Turns every **chain** of `reaches` that is drawn against the terrain, and reports it once per way.
+///
+/// A chain is what the ways make together: the runs of whole ways joined where exactly one run ends and exactly one
+/// starts. The direction OpenStreetMap draws is kept unless the chain, as a whole, rises more than
+/// [`WATERWAY_MIN_RISE_M`] from its start to its end **and** the water does not both run into it at its start and out of
+/// it at its end as it is drawn — a stretch between two confluences receives flow and passes it on, so it keeps its
+/// direction however the terrain fights it, and the level solve cuts the bed there instead (review finding C1).
+///
+/// Turning turns every way of the chain and every piece of those ways, and the finding is made once per way, where that
+/// way lies.
+fn turn_chains(
     reaches: &mut [Reach],
+    runs: &[LineRun],
+    lake_nodes: &LakeNodes<'_>,
     base: &Heightmap,
     violations: &mut Vec<Violation>,
 ) {
-    for reach in reaches.iter_mut() {
-        let risen = rise(reach, base);
-        if !risen.is_finite() || risen <= 0.0 {
+    let mut starts: BTreeMap<i64, Vec<usize>> = BTreeMap::new();
+    let mut ends: BTreeMap<i64, Vec<usize>> = BTreeMap::new();
+    for (index, run) in runs.iter().enumerate() {
+        if let Some(node) = run.start_node(reaches) {
+            starts.entry(node).or_default().push(index);
+        }
+        if let Some(node) = run.end_node(reaches) {
+            ends.entry(node).or_default().push(index);
+        }
+    }
+    // the run a run runs on into: the one run that starts where this one alone ends
+    let successor: Vec<Option<usize>> = runs
+        .iter()
+        .enumerate()
+        .map(|(index, run)| {
+            let node = run.end_node(reaches)?;
+            if ends.get(&node).map_or(0, Vec::len) != 1
+                || starts.get(&node).map_or(0, Vec::len) != 1
+            {
+                return None;
+            }
+            let next = starts.get(&node)?.first().copied()?;
+            (next != index).then_some(next)
+        })
+        .collect();
+    let mut preceded = vec![false; runs.len()];
+    for next in successor.iter().flatten() {
+        if let Some(slot) = preceded.get_mut(*next) {
+            *slot = true;
+        }
+    }
+    let mut seen = vec![false; runs.len()];
+    for start in 0..runs.len() {
+        if preceded.get(start).copied().unwrap_or(true) {
             continue;
         }
-        turn(reach);
-        if let Some(at) = middle_of(&reach.points).map(|(at, _)| at) {
+        let chain = walk_chain(start, &successor, &mut seen);
+        judge_chain(
+            reaches, runs, &chain, &starts, &ends, lake_nodes, base, violations,
+        );
+    }
+    // a ring of runs has no first run: take what is left
+    for start in 0..runs.len() {
+        if seen.get(start).copied().unwrap_or(true) {
+            continue;
+        }
+        let chain = walk_chain(start, &successor, &mut seen);
+        judge_chain(
+            reaches, runs, &chain, &starts, &ends, lake_nodes, base, violations,
+        );
+    }
+}
+
+/// The chain of runs that `start` begins: the runs following each other, each one visited once.
+fn walk_chain(start: usize, successor: &[Option<usize>], seen: &mut [bool]) -> Vec<usize> {
+    let mut chain = Vec::new();
+    let mut at = Some(start);
+    while let Some(index) = at {
+        if seen.get(index).copied().unwrap_or(true) {
+            break;
+        }
+        if let Some(slot) = seen.get_mut(index) {
+            *slot = true;
+        }
+        chain.push(index);
+        at = successor.get(index).copied().flatten();
+    }
+    chain
+}
+
+/// Turns `chain` if it is drawn against the terrain, and reports each of its ways.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the runs, the reaches, the two node tables, the lakes and the terrain the chain is judged on"
+)]
+fn judge_chain(
+    reaches: &mut [Reach],
+    runs: &[LineRun],
+    chain: &[usize],
+    starts: &BTreeMap<i64, Vec<usize>>,
+    ends: &BTreeMap<i64, Vec<usize>>,
+    lake_nodes: &LakeNodes<'_>,
+    base: &Heightmap,
+    violations: &mut Vec<Violation>,
+) {
+    let (Some(first), Some(last)) = (
+        chain.first().and_then(|index| runs.get(*index)),
+        chain.last().and_then(|index| runs.get(*index)),
+    ) else {
+        return;
+    };
+    let (Some(from), Some(to)) = (first.start_point(reaches), last.end_point(reaches)) else {
+        return;
+    };
+    let rise =
+        f64::from(base.sample(to.0, to.1).height) - f64::from(base.sample(from.0, from.1).height);
+    if !rise.is_finite() || rise <= WATERWAY_MIN_RISE_M {
+        return;
+    }
+    // the water runs into the chain where it starts, and on out of it where it ends
+    let receives = first
+        .start_node(reaches)
+        .is_some_and(|node| ends.get(&node).map_or(0, Vec::len) > 0)
+        || lake_nodes.hold(from).is_some();
+    let passes = last
+        .end_node(reaches)
+        .is_some_and(|node| starts.get(&node).map_or(0, Vec::len) > 0)
+        || lake_nodes.hold(to).is_some();
+    if receives && passes {
+        return;
+    }
+    // each way of the chain is reported once, where it lies, before the line is turned
+    let mut ways: Vec<(i64, Vec<Pt>)> = Vec::new();
+    for &index in chain {
+        let Some(run) = runs.get(index) else {
+            continue;
+        };
+        let line = run.points(reaches);
+        match ways.iter_mut().find(|(way, _)| *way == run.way) {
+            Some((_, points)) => points.extend(line),
+            None => ways.push((run.way, line)),
+        }
+    }
+    for (way, line) in ways {
+        if let Some(at) = middle_of(&line).map(|(at, _)| at) {
             violations.push(violation(
                 Rule::WaterwayReversed,
                 at,
                 format!(
-                    "Waterway {} rises {risen:.1} m along its line, against the flow OpenStreetMap draws: it is turned",
-                    reach.id
+                    "Waterway osm/way/{way} rises {rise:.1} m along its line, against the flow OpenStreetMap draws: it is turned"
                 ),
             ));
+        }
+    }
+    for &index in chain {
+        let Some(run) = runs.get(index) else {
+            continue;
+        };
+        for reach in reaches.get_mut(run.first..=run.last).unwrap_or_default() {
+            turn(reach);
         }
     }
 }

@@ -1116,11 +1116,50 @@ fn terrain(f: impl Fn(f64, f64) -> f64) -> Heightmap {
 
 /// The flow network of a fixture over a terrain that falls to the south (`z = y`), with what it reported.
 fn network_of(data: &OsmData) -> (FlowNetwork, Vec<Violation>) {
-    flow_network(
-        &features_of(data),
-        &water_areas(data, &frame()),
-        &terrain(|_, y| y),
-    )
+    network_on(data, &terrain(|_, y| y))
+}
+
+/// The flow network of a fixture over `base`, with what it reported.
+fn network_on(data: &OsmData, base: &Heightmap) -> (FlowNetwork, Vec<Violation>) {
+    flow_network(&features_of(data), &water_areas(data, &frame()), base)
+}
+
+/// A terrain on a grid of `cell` metres over a square of `side` metres, so that a place on that grid is read exactly.
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "the test grids are whole and small, and the game's heightmap keeps its cell as an f32"
+)]
+fn grid(cell_m: f64, across_m: f64, f: impl Fn(f64, f64) -> f64) -> Heightmap {
+    let size = (across_m / cell_m).round() as u32 + 1;
+    let mut h = Vec::with_capacity(usize::try_from(size).unwrap_or_default().pow(2));
+    for row in 0..size {
+        for col in 0..size {
+            h.push(f(f64::from(col) * cell_m, f64::from(row) * cell_m) as f32);
+        }
+    }
+    Heightmap {
+        size,
+        cell_m: cell_m as f32,
+        h,
+    }
+}
+
+/// The value of the polyline `points` (first coordinate ascending) at `x`, held flat beyond its two ends.
+fn along(x: f64, points: &[(f64, f64)]) -> f64 {
+    let mut best = points.first().map_or(0.0, |&(_, value)| value);
+    for pair in points.windows(2) {
+        let &[(x0, v0), (x1, v1)] = pair else {
+            continue;
+        };
+        if x0 <= x && x <= x1 && (x1 - x0).abs() > f64::EPSILON {
+            return v0 + (v1 - v0) * (x - x0) / (x1 - x0);
+        }
+        if x >= x1 {
+            best = v1;
+        }
+    }
+    best
 }
 
 /// The ids of the reaches of a network.
@@ -1183,6 +1222,214 @@ fn ways_join_at_confluences_in_flow_direction() {
     assert_eq!(join.reaches, vec!["10#0/0", "10#0/1", "11#0"]);
 }
 
+/// A river drawn north to south with a tributary at either of the two nodes the terrain could make it rise at.
+fn a_river_with_two_tributaries() -> OsmData {
+    osm(
+        &[
+            (1, (100.0, 900.0)),
+            (2, (200.0, 700.0)),
+            (3, (200.0, 500.0)),
+            (4, (100.0, 300.0)),
+            (5, (400.0, 700.0)),
+            (6, (400.0, 500.0)),
+        ],
+        &[
+            (10, &[1, 2, 3, 4], &[("waterway", "river")]),
+            (11, &[5, 2], &[("waterway", "stream")]),
+            (12, &[6, 3], &[("waterway", "stream")]),
+        ],
+        &[],
+    )
+}
+
+#[test]
+fn a_short_rise_between_two_through_nodes_stays_as_drawn() {
+    // A river of 600 down to 400 m with a pit in the terrain at its first confluence: the piece between the two
+    // confluences rises 10 cm. The water runs on through it — it receives flow where it starts and passes it on where
+    // it ends — so the direction OpenStreetMap draws is kept and the monotone fit absorbs the rise (review finding C1).
+    let data = a_river_with_two_tributaries();
+    let base = grid(100.0, 1000.0, |_, y| {
+        along(
+            y,
+            &[
+                (300.0, 400.0),
+                (500.0, 500.1),
+                (700.0, 500.0),
+                (900.0, 600.0),
+            ],
+        )
+    });
+    let (net, found) = network_on(&data, &base);
+    assert!(found.is_empty(), "{found:?}");
+    assert_eq!(
+        reach_ids(&net),
+        vec!["10#0/0", "10#0/1", "10#0/2", "11#0", "12#0"]
+    );
+    // every reach keeps the direction it is drawn in
+    assert_eq!(net.reaches[0].nodes, [1, 2]);
+    assert_eq!(
+        net.reaches[1].nodes,
+        [2, 3],
+        "a 10 cm rise is no reason to turn a river"
+    );
+    assert_eq!(net.reaches[2].nodes, [3, 4]);
+    assert_eq!(net.reaches[3].nodes, [5, 2]);
+    // and no node of the river becomes a sink: the water runs on down to the mouth
+    let lower = Some(NodeRef::Reach("10#0/1".to_string(), 0.0));
+    assert_eq!(net.reaches[0].downstream, lower);
+    assert_eq!(
+        net.reaches[1].downstream,
+        Some(NodeRef::Reach("10#0/2".to_string(), 0.0))
+    );
+    assert_eq!(net.reaches[2].downstream, None);
+    assert_eq!(
+        net.reaches[3].downstream,
+        Some(NodeRef::Reach("10#0/1".to_string(), 0.0))
+    );
+}
+
+#[test]
+fn a_rise_between_two_through_nodes_stays_as_drawn() {
+    // The same with 3 m between the two confluences: more than the rise a flow direction is judged by, but the piece
+    // still receives flow where it starts and passes it on where it ends, so it is a stretch the terrain fights and
+    // Task 4's level solve cuts — not a way drawn the wrong way (review finding C1).
+    let data = a_river_with_two_tributaries();
+    let base = grid(100.0, 1000.0, |_, y| {
+        along(
+            y,
+            &[
+                (300.0, 400.0),
+                (500.0, 503.0),
+                (700.0, 500.0),
+                (900.0, 600.0),
+            ],
+        )
+    });
+    let (net, found) = network_on(&data, &base);
+    assert!(found.is_empty(), "{found:?}");
+    assert_eq!(net.reaches[1].nodes, [2, 3]);
+    assert_eq!(
+        net.reaches[1].downstream,
+        Some(NodeRef::Reach("10#0/2".to_string(), 0.0))
+    );
+}
+
+#[test]
+fn a_whole_way_that_rises_a_little_keeps_its_direction() {
+    // A short whole way that rises 40 cm as drawn: no more than the noise of a terrain model, so it is no way drawn the
+    // wrong way (the minimum rise of a turned chain).
+    let data = osm(
+        &[(1, (300.0, 400.0)), (2, (300.0, 500.0))],
+        &[(10, &[1, 2], &[("waterway", "stream")])],
+        &[],
+    );
+    let base = grid(100.0, 1000.0, |_, y| {
+        along(y, &[(400.0, 500.0), (500.0, 500.4), (900.0, 500.4)])
+    });
+    let (net, found) = network_on(&data, &base);
+    assert!(found.is_empty(), "{found:?}");
+    assert_eq!(net.reaches[0].nodes, [1, 2]);
+}
+
+#[test]
+fn a_chain_of_ways_drawn_uphill_is_turned_as_a_whole() {
+    // Three ways joined end to start, each rising a little and the three of them 2.6 m: the flow direction is judged by
+    // the line they make together, so all three are turned and each way is reported once (review finding C1).
+    let data = osm(
+        &[
+            (1, (100.0, 200.0)),
+            (2, (100.0, 400.0)),
+            (3, (100.0, 600.0)),
+            (4, (100.0, 900.0)),
+        ],
+        &[
+            (10, &[1, 2], &[("waterway", "stream")]),
+            (11, &[2, 3], &[("waterway", "stream")]),
+            (12, &[3, 4], &[("waterway", "stream")]),
+        ],
+        &[],
+    );
+    let base = grid(100.0, 1000.0, |_, y| {
+        along(
+            y,
+            &[
+                (100.0, 400.0),
+                (200.0, 400.0),
+                (400.0, 401.0),
+                (600.0, 401.5),
+                (900.0, 402.6),
+            ],
+        )
+    });
+    let (net, found) = network_on(&data, &base);
+    assert_eq!(reach_ids(&net), vec!["10#0", "11#0", "12#0"]);
+    for (reach, want) in net.reaches.iter().zip([[2, 1], [3, 2], [4, 3]]) {
+        assert_eq!(reach.nodes, want, "{} is turned", reach.id);
+    }
+    let reversed: Vec<&str> = found
+        .iter()
+        .filter(|v| v.rule == Rule::WaterwayReversed)
+        .map(|v| v.message.as_str())
+        .collect();
+    assert_eq!(reversed.len(), 3, "one finding per way: {found:?}");
+    for way in [10, 11, 12] {
+        assert!(
+            found
+                .iter()
+                .any(|v| v.message.contains(&format!("osm/way/{way}"))),
+            "way {way} is not named: {found:?}"
+        );
+    }
+    // and the water of the turned chain runs the other way: from the high end down, way by way
+    assert_eq!(
+        net.reaches[0].downstream, None,
+        "the way that is drawn first is the mouth now"
+    );
+    assert_eq!(
+        net.reaches[1].downstream,
+        Some(NodeRef::Reach("10#0".to_string(), 0.0))
+    );
+    assert_eq!(
+        net.reaches[2].downstream,
+        Some(NodeRef::Reach("11#0".to_string(), 0.0))
+    );
+}
+
+#[test]
+fn a_tributary_drawn_from_the_confluence_up_to_its_spring_is_turned() {
+    // A tributary drawn from the river up to its spring: it receives flow where it starts (the river ends there) and
+    // passes nothing on at its end, so the drawing is wrong and it is turned, while the river stays (review finding C1).
+    let data = osm(
+        &[
+            (1, (100.0, 900.0)),
+            (2, (100.0, 600.0)),
+            (3, (100.0, 300.0)),
+            (5, (400.0, 600.0)),
+        ],
+        &[
+            (10, &[1, 2, 3], &[("waterway", "river")]),
+            (11, &[2, 5], &[("waterway", "stream")]),
+        ],
+        &[],
+    );
+    // the spring at (400, 600) stands 50 m above the confluence
+    let base = grid(100.0, 1000.0, |x, y| {
+        along(y, &[(300.0, 400.0), (600.0, 500.0), (900.0, 600.0)]) + 50.0 * (x - 100.0) / 300.0
+    });
+    let (net, found) = network_on(&data, &base);
+    assert_eq!(reach_ids(&net), vec!["10#0/0", "10#0/1", "11#0"]);
+    assert_eq!(net.reaches[2].nodes, [5, 2], "the tributary is turned");
+    assert_eq!(net.reaches[0].nodes, [1, 2], "the river is not");
+    assert_eq!(net.reaches[1].nodes, [2, 3]);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].rule, Rule::WaterwayReversed);
+    assert!(
+        found[0].message.contains("osm/way/11"),
+        "{}",
+        found[0].message
+    );
+}
+
 #[test]
 fn a_reversed_way_is_turned_and_reported() {
     // The same river drawn against the terrain: it rises along its whole length, which is an OpenStreetMap error, so
@@ -1201,7 +1448,11 @@ fn a_reversed_way_is_turned_and_reported() {
     assert_eq!(found.len(), 1, "{found:?}");
     assert_eq!(found[0].rule, Rule::WaterwayReversed);
     assert_place(Some(found[0].at), (100.0, 650.0));
-    assert!(found[0].message.contains("10#0"), "{}", found[0].message);
+    assert!(
+        found[0].message.contains("osm/way/10"),
+        "{}",
+        found[0].message
+    );
     // the steps of a turned reach stay where they are on the line: a waterfall at the end is at the start afterwards
     let mut data = data;
     data.nodes.get_mut(&2).unwrap().tags = tags(&[("waterway", "waterfall")]);

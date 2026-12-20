@@ -33,6 +33,11 @@ pub const WATER_ENABLED: bool = false;
 /// cliff, and the level solve takes the terrain's own step instead (spec 2026-11-28, 5.4).
 pub const MAX_STEP_M: f64 = 100.0;
 
+/// How much a chain of waterways must rise from its start to its end, in metres, before the direction OpenStreetMap
+/// draws is read as wrong and the water is turned (spec 2026-11-28, 5.4): a terrain model is noisy by a metre or two,
+/// and a stretch between two confluences keeps its direction and gets a cut bed instead (review finding C1).
+pub const WATERWAY_MIN_RISE_M: f64 = 2.0;
+
 /// How far from a water area the corridor step keeps a road or a railway it moves, in metres: the piece of a road at a
 /// node stands that far past the end of its line, and the validator tests the origin of a piece (corridor plan Task 16,
 /// part B3a; the stand at (5612, 5046) was 4.2 m past the line).
