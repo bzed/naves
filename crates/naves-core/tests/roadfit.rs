@@ -1010,6 +1010,8 @@ struct Quality {
     within: usize,
     /// The mean of their largest deviation from the line.
     mean_max_m: f64,
+    /// How many end more than 5 m from their line's end.
+    failures: usize,
 }
 
 /// The quality of this code on the golden's own generator: `seeds` lines of each length, per family.
@@ -1024,6 +1026,7 @@ fn quality(length: f64, seeds: u64, is_rail: bool) -> Quality {
         lines: 0,
         within: 0,
         mean_max_m: 0.0,
+        failures: 0,
     };
     for seed in 1..=seeds {
         let (path, start) = curved_line(seed, length, is_rail);
@@ -1032,6 +1035,9 @@ fn quality(length: f64, seeds: u64, is_rail: bool) -> Quality {
         out.lines += 1;
         if fit.max_deviation_m <= rules.lateral_tolerance_m {
             out.within += 1;
+        }
+        if fit.gap_m > 5.0 {
+            out.failures += 1;
         }
         out.mean_max_m += fit.max_deviation_m;
     }
@@ -1042,38 +1048,54 @@ fn quality(length: f64, seeds: u64, is_rail: bool) -> Quality {
 }
 
 /// A change of the search is judged by these, not by one line: on the golden's generator the largest deviation of a
-/// single line is mostly noise (the whole beam is within the rail tolerance on 3 of 20 lines of 3 km and 2 of 10 of
-/// 6 km), so the count within the tolerance and the mean over many seeds are what tells a 3 km line from its sister.
+/// single line is mostly noise (the step-ordered beam is within the rail tolerance on 3 of 20 lines of 3 km and 4 of 20
+/// of 6 km), so the count within the tolerance and the mean over many seeds are what tells a line from its sister.
 ///
-/// Ignored by default: twenty lines of 3 km of a beam search cost 76 s in release, and the four lengths of the
-/// reference (`report` of 2026-12-19, §"Fix round 3") cost about five minutes. Run it with
+/// Lines up to `LINEAR_FROM_M` (3.5 km) are fitted by the step-ordered beam, so the 3 km lines are the beam's own
+/// numbers; the longer ones by the progress-ordered search. The reference of each length is the step-ordered beam on the
+/// same lines, measured 2026-12-20 (report, fix round 4; the 20 km reference is of 4 lines only, a beam search of 20 km
+/// costs 5 minutes): the limits leave the noise of 20 lines, 10 to 15 % of the mean. The rail's mean is 8 % worse than
+/// the beam's at 12 km, the road's 10 % better.
+///
+/// Ignored by default: twenty lines of 3 km of the beam cost 112 s in release, and the lengths together about five
+/// minutes. Run it with
 /// `cargo test -p naves-core --release --test roadfit -- --ignored the_fit_of_a_long_line`.
 #[test]
-#[ignore = "twenty lines of 3 km cost 76 s in release; the reference run is in the report"]
+#[ignore = "twenty lines of 3 km cost 112 s in release; the reference run is in the report"]
 fn the_fit_of_a_long_line_is_as_good_as_the_whole_beam() {
-    // the reference: the whole beam, release, measured 2026-12-19 (report §"Fix round 3")
-    let rail_3 = quality(3_000.0, 20, true);
-    assert!(
-        rail_3.within >= 3,
-        "3 km rail: {} of {} lines within the tolerance, the whole beam had 3",
-        rail_3.within,
-        rail_3.lines
-    );
-    assert!(
-        rail_3.mean_max_m <= 1.5,
-        "3 km rail: mean largest deviation {:.3} m, the whole beam had 1.326 m",
-        rail_3.mean_max_m
-    );
-    let rail_6 = quality(6_000.0, 10, true);
-    assert!(
-        rail_6.mean_max_m <= 1.8,
-        "6 km rail: mean largest deviation {:.3} m, the whole beam had 1.582 m",
-        rail_6.mean_max_m
-    );
-    let road_3 = quality(3_000.0, 20, false);
-    assert!(
-        road_3.mean_max_m <= 2.6,
-        "3 km road: mean largest deviation {:.3} m, the whole beam had 2.454 m",
-        road_3.mean_max_m
-    );
+    // (length, lines, family is rail, lines within the tolerance at least, mean largest deviation at most, beam's mean)
+    let cases = [
+        (3_000.0, 20, true, 3, 1.5, 1.326),
+        (3_000.0, 20, false, 0, 2.6, 2.454),
+        (6_000.0, 20, true, 2, 1.6, 1.391),
+        (6_000.0, 20, false, 0, 2.5, 2.365),
+        (12_000.0, 20, true, 0, 1.7, 1.406),
+        (12_000.0, 20, false, 0, 2.8, 2.702),
+        (20_000.0, 20, true, 0, 1.9, 1.498),
+        (20_000.0, 20, false, 0, 2.7, 2.597),
+    ];
+    for (length, seeds, rail, within, mean_max, beam) in cases {
+        let q = quality(length, seeds, rail);
+        let what = format!(
+            "{} km {}",
+            length / 1_000.0,
+            if rail { "rail" } else { "road" }
+        );
+        assert_eq!(
+            q.failures, 0,
+            "{what}: {} lines do not reach their end",
+            q.failures
+        );
+        assert!(
+            q.within >= within,
+            "{what}: {} of {} lines within the tolerance, at least {within} wanted",
+            q.within,
+            q.lines
+        );
+        assert!(
+            q.mean_max_m <= mean_max,
+            "{what}: mean largest deviation {:.3} m, at most {mean_max} wanted, the beam had {beam} m",
+            q.mean_max_m
+        );
+    }
 }

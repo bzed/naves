@@ -29,7 +29,7 @@ use crate::catalog::{Family, PieceCatalog, PieceKind, Port, RailPart, RoadPiece}
 
 /// Bumped by every change to `fit_line_with` (and what it calls) that changes a result: a [`FitStore`] is only read
 /// for the epoch it was written in.
-pub const FIT_EPOCH: u32 = 2;
+pub const FIT_EPOCH: u32 = 3;
 /// Every epoch so far, with the SHA-256 over the golden fits of `crates/naves-core/tests/data/fit_golden.txt` it was
 /// made with, oldest first: the last row is [`FIT_EPOCH`] and the hash of the golden file as it is now, so a change to
 /// a fit appends a row (`the_fit_epoch_is_bumped_when_fits_change`).
@@ -37,7 +37,7 @@ pub const FIT_EPOCH: u32 = 2;
 /// The table is what tells a store of an older epoch from one of this epoch when the epoch is bumped more than once,
 /// and it keeps the hashes of the fits a user's cache folder may still hold. A row is also appended when the golden
 /// gains a case and no fit changes: the hash of the golden is the witness, and a row per epoch keeps that readable.
-pub const FIT_HISTORY: [(u32, &str); 2] = [
+pub const FIT_HISTORY: [(u32, &str); 3] = [
     (
         1,
         "4fb776877d58e851d1e8db496581f7301ecb845a14ec4e5e015df475e9d24371",
@@ -45,6 +45,10 @@ pub const FIT_HISTORY: [(u32, &str); 2] = [
     (
         2,
         "323de8273121426a19185fbac4a4c180d629a6982a433b2e53cecb7c085bfc7c",
+    ),
+    (
+        3,
+        "e098b3c99110fd3e75d332a915b24a91fd330920a0736db1b2feaf9ff87cfa1d",
     ),
 ];
 /// Most pieces a fit read from a [`FitStore`] may have: anything longer is not the fit of a map's road or rail.
@@ -62,6 +66,16 @@ const CLOSURE_CANDIDATES: usize = 300;
 /// How many states are kept per bucket of progress.
 const BEAM_WIDTH: usize = 24;
 
+/// How many states the progress-ordered search keeps per bucket of progress. Over 100 the fits do not get better: the
+/// mean largest deviation of 20 lines of 3 km and of 10 of 6 km is the same within the noise of the lines (report of
+/// 2026-12-20, fix round 4).
+const SWEEP_WIDTH: usize = 150;
+/// A line up to this long is searched by the step-ordered beam, whose work grows with the square of the length (3 km of
+/// rail 4 s, 3.5 km 5.5 s in release); a longer one by the progress-ordered search, whose work is linear in it.
+///
+/// Every line of the example map is shorter, so the map is fitted as it was before the second search existed.
+const LINEAR_FROM_M: f64 = 3_500.0;
+
 /// A state is dropped when it costs this much more than the best one in its bucket of progress.
 const COST_MARGIN: f64 = 12.0;
 /// Metres of progress per bucket.
@@ -70,6 +84,8 @@ const BUCKET_M: f64 = 5.0;
 const WINDOW_M: f64 = 60.0;
 /// A state is finished when its progress is this close to the end of the line.
 const FINISH_M: f64 = 3.0;
+/// How many candidates of a line over [`LINEAR_FROM_M`] are closed at once on the threads.
+const CLOSURE_BATCH: usize = 16;
 /// Minimum frontier size before `search` expands states across `rayon` threads.
 const PAR_MIN_STATES: usize = 8;
 /// Over the last metres of a line with a fixed end, the heading is pulled towards the goal's.
@@ -941,7 +957,27 @@ fn expand(
     }
 }
 
-/// The cheapest candidates of a beam search over `line`, the cheapest first.
+/// The cheapest ways to lay pieces along `line`, the cheapest first.
+///
+/// A line up to [`LINEAR_FROM_M`] is searched by [`search_beam`], which keeps the fits of the map as they were and costs
+/// the square of the length; a longer one by [`search_sweep`], whose work is linear in it, so that a line of any length
+/// the caller hands over costs seconds and not minutes.
+fn search(line: &Line, start: Pose, goal: Option<Pose>, vars: &[Variant]) -> Vec<Found> {
+    if line.length() <= LINEAR_FROM_M {
+        search_beam(line, start, goal, vars)
+    } else {
+        let swept = search_sweep(line, start, goal, vars);
+        tracing::debug!(
+            states = swept.states,
+            length_m = line.length(),
+            "swept a long line"
+        );
+        swept.found
+    }
+}
+
+/// The cheapest candidates of the step-ordered beam search over `line`, the cheapest first: the search of a line up to
+/// [`LINEAR_FROM_M`] (see [`search`]).
 ///
 /// Every state of the frontier is expanded at every step and none is dropped for the progress it has made, so the work
 /// of a search is its states times its steps — about `L / 2` steps at `BEAM_WIDTH` states per bucket of progress, and
@@ -955,10 +991,8 @@ fn expand(
 /// beam's *extreme* states (the sprinter that is alone in its bucket, the straggler near the start), not of the state
 /// the fit ends up best with.
 ///
-/// A search ordered by progress has no such spread, and it was built and measured (report of 2026-12-19, fix round 3):
-/// it is linear — 3 km of rail 0.26 s, 12 km 0.70 s — and it fits the map worse, with 3 m less rail track and four more
-/// road/rail conflicts, so this search stays.
-fn search(line: &Line, start: Pose, goal: Option<Pose>, vars: &[Variant]) -> Vec<Found> {
+/// A search ordered by progress has no such spread: it is [`search_sweep`], which fits the longer lines.
+fn search_beam(line: &Line, start: Pose, goal: Option<Pose>, vars: &[Variant]) -> Vec<Found> {
     let _search_span = tracing::debug_span!("fn.roadfit.beam_search").entered();
     let total = line.length();
     #[expect(
@@ -994,6 +1028,16 @@ fn search(line: &Line, start: Pose, goal: Option<Pose>, vars: &[Variant]) -> Vec
             &mut best_partial,
         );
     }
+    finish_search(&arena, done, best_partial)
+}
+
+/// The ways the search found: the states that reached the end of the line, the cheapest first, and the furthest state
+/// if none of them did.
+fn finish_search(
+    arena: &[(u32, u16)],
+    mut done: Vec<(State, f64)>,
+    best_partial: State,
+) -> Vec<Found> {
     let rebuild = |state: &State| {
         let mut moves = Vec::new();
         let mut node = state.node;
@@ -1019,6 +1063,135 @@ fn search(line: &Line, start: Pose, goal: Option<Pose>, vars: &[Variant]) -> Vec
             cost: *cost,
         })
         .collect()
+}
+
+/// What [`search_sweep`] found, and how many states it kept to find it.
+struct Swept {
+    found: Vec<Found>,
+    /// The states that were kept and expanded (not those that reached the end): at most [`SWEEP_WIDTH`] for each bucket of progress of the line.
+    states: usize,
+}
+
+/// The progress-ordered search over `line`: the buckets of progress ([`BUCKET_M`]) are worked in ascending order, one
+/// at a time. A candidate waits in the bucket of its own progress; when its turn comes the bucket keeps its cheapest
+/// [`SWEEP_WIDTH`] candidates that share no pose with a cheaper one in it, and the pieces laid on them wait in the
+/// buckets after it. A candidate whose progress is in a bucket that is worked already waits in the next one.
+///
+/// Every state that reaches a bucket competes there, however many pieces it took to get there. That is what the beam of
+/// [`search_beam`] cannot do: it lets every state lay one piece per step, so the states that lay long pieces pull
+/// ahead of those that lay short ones and the frontier spreads over more of the line the longer it is. Here there are
+/// no steps, so the work is at most [`SWEEP_WIDTH`] states per bucket: linear in the length of the line, and there is
+/// no cap of any kind. There is no cost margin either: a band around the bucket's own best starves a long line (the
+/// cheapest states of a bucket are the ones that crawl, and the frontier collapses to one of them).
+fn search_sweep(line: &Line, start: Pose, goal: Option<Pose>, vars: &[Variant]) -> Swept {
+    let _search_span = tracing::debug_span!("fn.roadfit.sweep_search").entered();
+    let root = State {
+        node: u32::MAX,
+        pose: start,
+        s: line.nearest((start.x, start.y), 0.0, WINDOW_M).s,
+        cost: 0.0,
+    };
+    let mut sweep = Sweep {
+        total: line.length(),
+        arena: Vec::new(),
+        done: Vec::new(),
+        best_partial: root,
+        waiting: BTreeMap::new(),
+    };
+    for candidate in step_candidates(&[root], line, goal, vars) {
+        sweep.file(candidate, -1);
+    }
+    while let Some((bucket, batch)) = sweep.waiting.pop_first() {
+        let states = sweep.keep(batch);
+        for candidate in step_candidates(&states, line, goal, vars) {
+            sweep.file(candidate, bucket);
+        }
+    }
+    Swept {
+        states: sweep.arena.len().saturating_sub(sweep.done.len()),
+        found: finish_search(&sweep.arena, sweep.done, sweep.best_partial),
+    }
+}
+
+/// The state of one [`search_sweep`].
+struct Sweep {
+    /// The length of the line.
+    total: f64,
+    /// The last move of every state that was kept, by node: the node of its parent and the variant it laid.
+    arena: Vec<(u32, u16)>,
+    /// The states that reached the end of the line, with the cost they reached it at.
+    done: Vec<(State, f64)>,
+    /// The state that came furthest, for a line that nothing reaches the end of.
+    best_partial: State,
+    /// The candidates of the buckets that are not worked yet.
+    waiting: BTreeMap<i64, Vec<Candidate>>,
+}
+
+impl Sweep {
+    /// Files a candidate: as a state that reached the end of the line, or in the bucket of its progress. A candidate
+    /// whose progress is in the bucket being worked (`worked`, `-1` before the first) waits in the next one, and one
+    /// whose progress is behind it is dropped, so a bucket's index is at most one more than its states' progress.
+    fn file(&mut self, mut candidate: Candidate, worked: i64) {
+        if candidate.state.s >= self.total - FINISH_M {
+            let Ok(node) = u32::try_from(self.arena.len()) else {
+                return;
+            };
+            self.arena.push((candidate.parent, candidate.variant));
+            let state = State {
+                node,
+                ..candidate.state
+            };
+            self.note(state);
+            self.done.push((state, state.cost));
+            return;
+        }
+        if candidate.bucket < worked {
+            // behind the bucket that is being worked: the child of a state that was moved on, creeping less than a
+            // bucket per piece. Moving it on too would let the index run ahead of the progress by a bucket a piece.
+            return;
+        }
+        candidate.bucket = candidate.bucket.max(worked.saturating_add(1));
+        candidate.key.0 = candidate.bucket;
+        self.waiting
+            .entry(candidate.bucket)
+            .or_default()
+            .push(candidate);
+    }
+
+    /// Remembers the state that came furthest along the line, or the cheaper of two that came as far.
+    fn note(&mut self, state: State) {
+        if state.s > self.best_partial.s
+            || (state.s >= self.best_partial.s && state.cost < self.best_partial.cost)
+        {
+            self.best_partial = state;
+        }
+    }
+
+    /// The states a bucket keeps: its cheapest [`SWEEP_WIDTH`] candidates that share no pose with a cheaper one in it.
+    fn keep(&mut self, mut batch: Vec<Candidate>) -> Vec<State> {
+        let _span = tracing::debug_span!("fn.roadfit.sweep_keep").entered();
+        batch.sort_unstable_by(|x, y| {
+            x.state
+                .cost
+                .total_cmp(&y.state.cost)
+                .then(x.parent.cmp(&y.parent))
+                .then(x.variant.cmp(&y.variant))
+        });
+        let mut seen: BTreeSet<(i64, i64, i64, i64)> = BTreeSet::new();
+        batch.retain(|c| seen.insert(c.key));
+        batch.truncate(SWEEP_WIDTH);
+        let mut states: Vec<State> = Vec::with_capacity(batch.len());
+        for c in batch {
+            let Ok(node) = u32::try_from(self.arena.len()) else {
+                continue;
+            };
+            self.arena.push((c.parent, c.variant));
+            let state = State { node, ..c.state };
+            self.note(state);
+            states.push(state);
+        }
+        states
+    }
 }
 
 /// The candidates of one step: a piece laid on each state of the frontier.
@@ -1680,6 +1853,102 @@ fn snap_runs(
     true
 }
 
+/// A candidate closed on the goal, its runs covered, and scored.
+struct Closed {
+    score: f64,
+    elems: Vec<Element>,
+    end: Pose,
+    /// It meets the goal within the closure tolerance of a rail.
+    meets_goal: bool,
+}
+
+/// What closing the candidates of a search on the goal needs.
+struct Closing<'a> {
+    start: Pose,
+    vars: &'a [Variant],
+    straights: &'a [(String, Variant)],
+    lattice: Option<&'a Lattice>,
+    goal_pose: Option<Pose>,
+    goal_point: Option<(f64, f64)>,
+    rules: &'a FitRules,
+    line: &'a Line,
+    min_run: f64,
+    exact: bool,
+}
+
+impl Closing<'_> {
+    /// One candidate: closed on the goal, its runs covered, scored; `None` when a run cannot be covered.
+    fn close_one(&self, found: &Found) -> Option<Closed> {
+        let (start, vars) = (self.start, self.vars);
+        let elems = {
+            let _closure_span = tracing::debug_span!("fn.roadfit.closure").entered();
+            let mut elems = elements(found, vars);
+            if let Some(g) = self.goal_point {
+                close(start, &mut elems, vars, g, self.min_run);
+            }
+            if let Some(lattice) = self.lattice
+                && !snap_runs(
+                    start,
+                    &mut elems,
+                    vars,
+                    self.goal_point,
+                    lattice,
+                    self.straights,
+                    (self.min_run, self.rules.slack_m),
+                )
+            {
+                return None;
+            }
+            elems
+        };
+        let _score_span = tracing::debug_span!("fn.roadfit.score").entered();
+        let (_, end) = walk(start, &elems, vars);
+        let (gap_m, heading_error_deg) = miss(end, self.goal_pose, self.goal_point);
+        let score =
+            gap_m + 0.2 * heading_error_deg + 1e-3 * found.cost / self.line.length().max(1.0);
+        let closed = self.exact
+            && gap_m <= self.rules.end_closure_m
+            && heading_error_deg <= KINK_TOLERATED_DEG;
+        Some(Closed {
+            score,
+            elems,
+            end,
+            meets_goal: closed,
+        })
+    }
+
+    /// The best of the candidates, which come in the order of their cost: the first that closes is the cheapest that
+    /// does, and it is taken over a cheaper one that does not.
+    ///
+    /// A long line closes its candidates a batch at a time on the threads (the work of one grows with the line); the
+    /// batch is judged in the order of the candidates, so the result is the one the one-by-one loop gives.
+    fn best(&self, found_list: &[Found]) -> Option<(f64, Vec<Element>, Pose)> {
+        let _closure_loop_span = tracing::debug_span!("fn.roadfit.closure_loop").entered();
+        let batch = if self.line.length() > LINEAR_FROM_M {
+            CLOSURE_BATCH
+        } else {
+            1
+        };
+        let mut best: Option<(f64, Vec<Element>, Pose)> = None;
+        for chunk in found_list.chunks(batch) {
+            let tried: Vec<Option<Closed>> = if batch > 1 {
+                chunk.par_iter().map(|f| self.close_one(f)).collect()
+            } else {
+                chunk.iter().map(|f| self.close_one(f)).collect()
+            };
+            for c in tried.into_iter().flatten() {
+                if c.meets_goal {
+                    return Some((c.score, c.elems, c.end));
+                }
+                if best.as_ref().is_none_or(|(s, _, _)| c.score < *s) {
+                    best = Some((c.score, c.elems, c.end));
+                }
+            }
+        }
+        best
+    }
+}
+
 /// Fits pieces to `path`, starting at `start`, with the rules of roads ([`FitRules::road`]).
 ///
 /// A poor fit is a result, not an error: look at [`StretchFit::gap_m`] and the deviations.
@@ -1752,49 +2021,19 @@ pub fn fit_line_with(
         .fold(f64::INFINITY, f64::min);
     let min_run = if exact { shortest } else { MIN_RUN_M };
     let found_list = search(&line, start, goal_pose, &vars);
-    let mut best: Option<(f64, Vec<Element>, Pose)> = None;
-    {
-        let _closure_loop_span = tracing::debug_span!("fn.roadfit.closure_loop").entered();
-        for found in found_list {
-            let elems = {
-                let _closure_span = tracing::debug_span!("fn.roadfit.closure").entered();
-                let mut elems = elements(&found, &vars);
-                if let Some(g) = goal_point {
-                    close(start, &mut elems, &vars, g, min_run);
-                }
-                if let Some(lattice) = &lattice
-                    && !snap_runs(
-                        start,
-                        &mut elems,
-                        &vars,
-                        goal_point,
-                        lattice,
-                        &straights,
-                        (min_run, rules.slack_m),
-                    )
-                {
-                    continue;
-                }
-                elems
-            };
-            let _score_span = tracing::debug_span!("fn.roadfit.score").entered();
-            let (_, end) = walk(start, &elems, &vars);
-            let (gap_m, heading_error_deg) = miss(end, goal_pose, goal_point);
-            let score =
-                gap_m + 0.2 * heading_error_deg + 1e-3 * found.cost / line.length().max(1.0);
-            let closed =
-                exact && gap_m <= rules.end_closure_m && heading_error_deg <= KINK_TOLERATED_DEG;
-            // the candidates come in the order of their cost: the first that closes is the cheapest that does, and it is
-            // taken over a cheaper one that does not
-            if closed {
-                best = Some((score, elems, end));
-                break;
-            }
-            if best.as_ref().is_none_or(|(s, _, _)| score < *s) {
-                best = Some((score, elems, end));
-            }
-        }
-    }
+    let closing = Closing {
+        start,
+        vars: &vars,
+        straights: &straights,
+        lattice: lattice.as_ref(),
+        goal_pose,
+        goal_point,
+        rules,
+        line: &line,
+        min_run,
+        exact,
+    };
+    let best = closing.best(&found_list);
     let (_, elems, end) = best.ok_or(FitError::NoPieces)?;
     let _assemble_span = tracing::debug_span!("fn.roadfit.assemble").entered();
     let (pieces, _) = assemble(start, &elems, &vars, &straights);
@@ -2601,5 +2840,93 @@ mod tests {
                 "round {round}: best_partial"
             );
         }
+    }
+
+    /// A gently winding rail line of `length` metres, and the rail's variants.
+    fn winding_line(length: f64) -> (Line, Vec<Variant>) {
+        let catalog = crate::catalog::testing::synthetic_catalog();
+        let pieces = rail_pieces(&catalog, Family::Rail);
+        let mut path = vec![(0.0, 0.0)];
+        let mut at = 0.0;
+        while at < length {
+            at += 25.0;
+            path.push((60.0 * (at / 400.0).sin(), at));
+        }
+        (Line::new(&path), variants(&pieces, true))
+    }
+
+    fn start_of_winding_line() -> Pose {
+        Pose {
+            x: 0.0,
+            y: 0.0,
+            heading: 0.0,
+        }
+    }
+
+    #[test]
+    fn the_sweep_keeps_at_most_its_width_per_bucket_and_reaches_the_end() {
+        let (line, vars) = winding_line(1_000.0);
+        let swept = search_sweep(&line, start_of_winding_line(), None, &vars);
+        // a bucket of progress is 5 m; the last one of the line is not worked
+        let buckets = usize::try_from(bucket_of(line.length())).unwrap_or(0) + 1;
+        assert!(
+            swept.states <= SWEEP_WIDTH * buckets,
+            "{} states for {buckets} buckets of {SWEEP_WIDTH}",
+            swept.states
+        );
+        let best = swept.found.first().expect("a way");
+        let (_, end) = walk(start_of_winding_line(), &elements(best, &vars), &vars);
+        let reached = line.nearest((end.x, end.y), 0.0, line.length());
+        assert!(
+            reached.s >= line.length() - 2.0 * FINISH_M,
+            "the sweep ended at {:.1} m of {:.1}",
+            reached.s,
+            line.length()
+        );
+    }
+
+    #[test]
+    fn the_work_of_the_sweep_grows_with_the_length_not_its_square() {
+        let (short, vars) = winding_line(1_000.0);
+        let (long, _) = winding_line(2_000.0);
+        let a = search_sweep(&short, start_of_winding_line(), None, &vars).states;
+        let b = search_sweep(&long, start_of_winding_line(), None, &vars).states;
+        // twice the line: about twice the states, where the beam's four times
+        assert!(b < a * 5 / 2, "{a} states for 1 km, {b} for 2 km");
+    }
+
+    #[test]
+    fn a_line_up_to_the_limit_is_searched_by_the_beam_and_a_longer_one_by_the_sweep() {
+        let (line, vars) = winding_line(500.0);
+        assert!(line.length() < LINEAR_FROM_M);
+        let by_search = search(&line, start_of_winding_line(), None, &vars);
+        let by_beam = search_beam(&line, start_of_winding_line(), None, &vars);
+        assert_eq!(by_search.len(), by_beam.len());
+        for (x, y) in by_search.iter().zip(&by_beam) {
+            assert_eq!(x.moves, y.moves);
+            assert_eq!(x.cost.to_bits(), y.cost.to_bits());
+        }
+    }
+
+    #[test]
+    fn a_zigzag_line_costs_the_sweep_no_more_states_per_bucket_than_a_straight_one() {
+        // teeth of 4 m by 30 m: the states creep along the line and many of their pieces advance less than a bucket
+        let catalog = crate::catalog::testing::synthetic_catalog();
+        let vars = variants(&rail_pieces(&catalog, Family::Rail), true);
+        let mut path = vec![(0.0, 0.0)];
+        for i in 1..=100_u32 {
+            let along = f64::from(i) * 4.0;
+            path.push((if i % 2 == 0 { 0.0 } else { 30.0 }, along));
+        }
+        let line = Line::new(&path);
+        let swept = search_sweep(&line, start_of_winding_line(), None, &vars);
+        let buckets = usize::try_from(bucket_of(line.length())).unwrap_or(0) + 1;
+        assert!(
+            swept.states <= SWEEP_WIDTH * buckets,
+            "{} states, {buckets} buckets of {SWEEP_WIDTH} (the line is {:.0} m long)",
+            swept.states,
+            line.length()
+        );
+        assert!(!swept.found.is_empty());
     }
 }

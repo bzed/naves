@@ -406,6 +406,9 @@ fn rail_input_seeds() {
             // line of 1 km and more is counted and not fitted (`MAX_FIT_LINE_M`), so the case stays quick
             "slow-a5774d75" => Some((3, 2)),
             "slow-c6270ffd" | "slow-ce3d3929" => Some((4, 3)),
+            // the slow unit of the 10 minute run of 2026-12-20: 11 s under the sanitizer at a machine load of 15, the beam
+            // fit of lines of up to 1 km (`MAX_FIT_LINE_M`) and nothing the longer lines' search does
+            "slow-3bf2ec62" => Some((5, 4)),
             // a trackbed only, a way without its nodes, a way off the map: no track to fit
             _ => Some((0, 0)),
         };

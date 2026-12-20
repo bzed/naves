@@ -31,14 +31,15 @@ mod rail_input_case {
 
     /// At most this long a line of track is fitted, in metres: 1 000.
     ///
-    /// A fit's work grows with the square of the line: the search takes a step per piece and keeps up to `BEAM_WIDTH`
-    /// states per 5 m bucket of progress, so 3 km of rail cost 4.3 M states and 4 s in release, 6 km 16.5 M and 17 s,
-    /// 12 km 65.7 M and 68 s. The target is built with `AddressSanitizer`, which costs a factor of 30 to 90 on top, and
-    /// the slow units of 2026-12-19 (730 m to 2 030 m of line) held it for 61 s to more than 120 s: 1 000 m keeps a
-    /// unit under about 10 s per line at the sanitizer's cost. The library bounds no line, so the case is the bound; it
-    /// stays far below the length of a whole map, because a unit of the target is worth more when it is fast, and the
-    /// fitting of long lines is what the golden file of `naves-core`'s fit tests pins. A longer line is counted and not
-    /// fitted.
+    /// A fit's work grows with the square of the line up to `LINEAR_FROM_M` (3.5 km): the beam takes a step per piece
+    /// and keeps up to `BEAM_WIDTH` states per 5 m bucket of progress, so 3 km of rail cost 4.3 M states and 4 s in
+    /// release. A longer line is searched by progress and costs `SWEEP_WIDTH` states per 5 m, linear in its length
+    /// (20 km of rail in about two seconds). The target is built with `AddressSanitizer`, which costs a factor of 30 to
+    /// 90 on top, and the slow units of 2026-12-19 (730 m to 2 030 m of line) held it for 61 s to more than 120 s:
+    /// 1 000 m keeps a unit under about 10 s per line at the sanitizer's cost. The case is the bound for the beam's
+    /// lines; it stays far below the length of a whole map, because a unit of the target is worth more when it is fast,
+    /// and the fitting of long lines is what the golden file of `naves-core`'s fit tests pins. A longer line is counted
+    /// and not fitted.
     const MAX_FIT_LINE_M: f64 = 1_000.0;
 
     /// Where the road lies beside the track, in metres to the north.

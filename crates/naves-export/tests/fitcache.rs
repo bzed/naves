@@ -466,11 +466,13 @@ fn a_symlinked_folder_of_another_epoch_is_left_alone() {
     std::fs::write(elsewhere.path().join("keep.json"), b"{}").unwrap();
     let fit = dir.path().join("fit");
     std::fs::create_dir_all(&fit).unwrap();
-    std::os::unix::fs::symlink(elsewhere.path(), fit.join("2")).unwrap();
+    // two epochs after the cache's own: the test must not name its own epoch, whatever `FIT_EPOCH` is
+    let linked_epoch = fit.join((FIT_EPOCH + 1).to_string());
+    std::os::unix::fs::symlink(elsewhere.path(), &linked_epoch).unwrap();
     let other = fit.join("somebody-elses");
     std::fs::create_dir_all(&other).unwrap();
     std::fs::write(other.join("keep.json"), b"{}").unwrap();
-    let linked_file = fit.join("3");
+    let linked_file = fit.join((FIT_EPOCH + 2).to_string());
     std::fs::write(dir.path().join("a-file"), b"{}").unwrap();
     std::os::unix::fs::symlink(dir.path().join("a-file"), &linked_file).unwrap();
 
@@ -481,7 +483,7 @@ fn a_symlinked_folder_of_another_epoch_is_left_alone() {
         "the folder a symlink names was emptied"
     );
     assert!(
-        fit.join("2").is_symlink(),
+        linked_epoch.is_symlink(),
         "the symlink of another epoch was removed"
     );
     assert!(other.join("keep.json").is_file(), "another folder went");

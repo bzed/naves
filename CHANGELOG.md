@@ -278,19 +278,20 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
-- **A line of any length is fitted, and a long one costs the fit of its whole beam**: a fit refuses nothing for its
-  length, so a stretch of kilometres on a large map — terrains go up to 131 km a side and 32 km is common — is fitted
-  where a length cap used to end the build with an error, or leave the stretch without track. The search lays one piece
-  per step on every state it keeps, so a state that lays long pieces pulls ahead of one that lays short ones and the
-  frontier covers more of the line the longer the line is; the work grows with the square of the line's length.
-  Measured: 3 km of rail 4.1 s, 6 km 17 s, 12 km 68 s, and a 20 km line about two minutes. Bounding that spread costs
-  the fit: a window of 2 000 m behind the leader left every rail fit of 6 km and more two to three times as far from
-  its line (12 km: 2.03, 2.21 and 4.99 m against 0.92, 1.11 and 1.73 m), and holding the leaders back for the states
-  that lag changed 8 of the golden's 200 cases — either is a stretch without track. The fit of every line is what it was
-  before this release, bit for bit: the 4 114 fits of the Berchtesgaden example, the map's output and the golden's 200
-  cases are unchanged, and the golden gains one rail line of 6 km so that a change to what a long line costs is one too.
-  The fuzz case fits lines of up to 1 000 m (`MAX_FIT_LINE_M`): a unit of the target is worth more when it is fast, and
-  the three slow units of 2026-12-19 are seeds of the target now.
+- **A line of any length is fitted, and a long one costs seconds**: a fit refuses nothing for its length, so a stretch of
+  kilometres on a large map — terrains go up to 131 km a side and 32 km is common — is fitted where a length cap used
+  to end the build with an error, or leave the stretch without track. A line up to 3.5 km is searched by the step-ordered
+  beam as before (3 km of rail 4 s; the work grows with the square of the length, 12 km would take 68 s and 20 km two
+  minutes); a longer one by a search that works the line by progress, 150 states per 5 m, so the work is linear in the
+  length (6 km 0.35 s, 12 km 0.85 s, 20 km 2 s on four threads: the candidates of such a line are closed on the threads
+  too). Bounding the beam's spread by a window or by holding the leaders back cost the fit (a stretch without track),
+  and a search by progress that keeps a cost margin starves itself; neither is in it. The fits of lines up to 3.5 km
+  are what they were bit for bit, which is every line of the Berchtesgaden example (4 041 fits, the map's output
+  unchanged). The fits of the longer ones differ from the beam's; on 20 lines of each length of the golden's generator
+  the mean largest deviation of rail is 1.43 m at 6 km against the beam's 1.39 m and 1.52 m at 12 km against 1.41 m
+  (8 % worse), that of road 2.10 m against 2.37 m and 2.43 m against 2.70 m (better). Fits cached by an older version
+  are fitted again (`FIT_EPOCH` 3), and the golden's 6 km rail case changes. The fuzz case fits lines of up to 1 000 m (`MAX_FIT_LINE_M`):
+  a unit of the target is worth more when it is fast, and the three slow units of 2026-12-19 are seeds of the target now.
 - **A widened railway curve over the end of a road drawn ending at the track is a `corridor_exception`**: OpenStreetMap
   draws such a road as a dead end within its half width and 5 m of the track (the rule the clearance counts as a crossing
   at its foot); the widened curve passing over that end was reported as a `road_rail_conflict` (a defect of the step). It
