@@ -8,7 +8,7 @@ use naves_core::catalog::testing::synthetic_catalog;
 use naves_core::corridor::bank_ties;
 use naves_core::corridor::{Cause, Exception, Kind, Run, WaterClass};
 use naves_core::features::{Feature, FeatureKind, Oneway, Source, WaterKind, WaterLine};
-use naves_core::rail::{RAIL_BED_DOUBLE_M, RAIL_BED_SINGLE_M};
+use naves_core::rail::{RAIL_BED_DOUBLE_M, RAIL_BED_SINGLE_M, TRACKBED_PATH_M};
 use naves_core::roadnet::{NO_NODE, Rails, RoadGraph, build_graph, split_rails};
 use naves_export::corridor_stage::{CorridorReport, bridge_holds, class_of, kind_name, members};
 
@@ -135,28 +135,47 @@ fn the_members_are_the_rails_the_roads_and_the_waterways_in_the_order_of_the_bui
 }
 
 #[test]
-fn an_abandoned_trackbed_is_no_member() {
-    let features = vec![rail_way(2, &[3, 4], 300.0, false, 1)];
+fn an_abandoned_trackbed_is_a_held_member_with_the_room_of_a_path() {
+    let features = vec![
+        road_way(1, &[1, 2], Family::City, 100.0),
+        rail_way(2, &[3, 4], 300.0, false, 1),
+    ];
     let (graph, mut rails) = graph_of(&features);
+    let plain = members(&graph, &rails, &[], &synthetic_catalog(), &|_| 1, false);
+    assert_eq!(plain.len(), 2);
+    assert!(plain.iter().all(|m| !m.trackbed));
+    // the build marks an abandoned line's stretches as paths (the maintainer's decision of 2026-12-19, replacing ruling R25):
+    // the trackbed is a member that stays where it is drawn, and comes after the roads so that the railways stay first
+    rails.stretches[0].path = true;
+    let got = members(&graph, &rails, &[], &synthetic_catalog(), &|_| 1, false);
+    let kinds: Vec<Kind> = got.iter().map(|m| m.kind).collect();
+    assert_eq!(kinds, vec![Kind::Road, Kind::Road]);
+    let bed = &got[1];
+    assert!(bed.trackbed && !got[0].trackbed);
+    assert_eq!(bed.id, rails.stretches[0].id);
+    assert!(!bed.free && !bed.droppable);
+    // as wide as the painted path, with a road's verge: the room of a road next to a path
+    assert!(
+        (bed.half_m - TRACKBED_PATH_M / 2.0).abs() < 1e-12,
+        "{}",
+        bed.half_m
+    );
+    assert!((bed.margin_m - got[0].margin_m).abs() < 1e-12);
+    // a trackbed in a tunnel is under the ground and no member
+    rails.stretches[0].tunnel = true;
     assert_eq!(
         members(&graph, &rails, &[], &synthetic_catalog(), &|_| 1, false).len(),
         1
     );
-    // the build marks an abandoned line's stretches after the stage: a trackbed asks for no room (ruling R25)
-    rails.stretches[0].path = true;
-    assert_eq!(
-        members(&graph, &rails, &[], &synthetic_catalog(), &|_| 1, false),
-        Vec::new()
-    );
     // a bridge is a member: the corridor holds it whole
     let mut bridged = features;
-    if let FeatureKind::Rail { bridge, .. } = &mut bridged[0].kind {
+    if let FeatureKind::Rail { bridge, .. } = &mut bridged[1].kind {
         *bridge = true;
     }
     let (graph, rails) = graph_of(&bridged);
     assert_eq!(
         members(&graph, &rails, &[], &synthetic_catalog(), &|_| 1, false).len(),
-        1
+        2
     );
 }
 

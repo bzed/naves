@@ -694,6 +694,10 @@ pub struct Hold {
 
 /// A line that takes part in the corridor, with what moving it costs and what stops it (spec 4.1).
 #[derive(Debug, Clone, PartialEq)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "four independent facts of a member: free, droppable, whole and trackbed"
+)]
 pub struct Member {
     /// Its id: the OpenStreetMap way or the reach it comes from.
     pub id: String,
@@ -731,6 +735,9 @@ pub struct Member {
     /// Whether the whole line is a variable, not only the part near a neighbour: a railway freed as a whole (spec 5.3), where
     /// the stretches of its chain move together. It is only free where the pass lets a railway move at all.
     pub whole: bool,
+    /// An abandoned trackbed: a path on the old line, held where it is drawn ([`Member::trackbed`]). It is a road in the
+    /// room it asks for and a held line in everything else, and no tie of the height solves is made for it.
+    pub trackbed: bool,
 }
 
 impl Member {
@@ -764,6 +771,22 @@ impl Member {
             free: true,
             droppable: false,
             whole: false,
+            trackbed: false,
+        }
+    }
+
+    /// The abandoned trackbed of a railway, laid as a path of `width_m` on the old line (spec 5.2, the maintainer's decision of
+    /// 2026-12-19 that replaced ruling R25).
+    ///
+    /// It asks for the room of a path as a neighbour: it is a [`Kind::Road`] member of that width with a road's margin, so that
+    /// the room rows keep a road on its side of it ([`room`] of two roads) and the distance between the two cannot go below
+    /// zero. It never moves and is never dropped: it is not [`Member::free`] and not [`Member::droppable`].
+    #[must_use]
+    pub fn trackbed(id: &str, line: Vec<Pt>, nodes: [i64; 2], width_m: f64) -> Member {
+        Member {
+            free: false,
+            trackbed: true,
+            ..Member::road(id, line, nodes, width_m, f64::INFINITY)
         }
     }
 
@@ -790,6 +813,7 @@ impl Member {
             free: true,
             droppable: false,
             whole: false,
+            trackbed: false,
         }
     }
 
@@ -823,6 +847,7 @@ impl Member {
             free: true,
             droppable: false,
             whole: false,
+            trackbed: false,
         }
     }
 

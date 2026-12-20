@@ -940,6 +940,28 @@ pub fn leaning_road_project(proj: &Path) -> Project {
     p
 }
 
+/// A straight single track from (200, 150) to (200, 750), a primary road (way 211) 5 m from it, and an abandoned line (way
+/// 212, a trackbed) that runs from (230, 150) to (209, 750): on the far side of the road, 9 m from the track at its near end.
+///
+/// The track needs more room than the road has, so the road is moved east; where it goes it must not go across the trackbed,
+/// which lies east of it at the start and at x = 214 at y = 607. A step that does not see the trackbed makes the crossing.
+pub fn trackbed_beside_road_project(proj: &Path) -> Project {
+    let nodes: Vec<(i64, f64, f64)> = vec![
+        (2100, 200.0, 150.0),
+        (2101, 200.0, 750.0),
+        (2110, 205.0, 150.0),
+        (2111, 205.0, 750.0),
+        (2120, 230.0, 150.0),
+        (2121, 209.0, 750.0),
+    ];
+    let ways: Vec<DrawnWay<'_>> = vec![
+        (210, vec![2100, 2101], vec![("railway", "rail")]),
+        (211, vec![2110, 2111], vec![("highway", "primary")]),
+        (212, vec![2120, 2121], vec![("railway", "abandoned")]),
+    ];
+    write_project(proj, dem(), &by_place(&nodes), &[], &ways)
+}
+
 /// `nodes` with their places in map metres turned into a latitude and a longitude around [`CENTRE`].
 fn by_place(nodes: &[(i64, f64, f64)]) -> Vec<(i64, f64, f64)> {
     nodes

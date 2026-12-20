@@ -1019,6 +1019,9 @@ fn banks_of(
 ) -> Vec<naves_core::corridor::BankTie> {
     let mut lines =
         crate::corridor_stage::members(graph, rails, bridge_water, catalog, tracks, false);
+    // a trackbed is a member of the corridor step only: the height solves have laid it as a path from the start and make no
+    // bank tie for it, so a build's heights are what they were
+    lines.retain(|member| !member.trackbed);
     crate::corridor_stage::bridge_holds(&mut lines, graph, rails);
     naves_core::corridor::bank_ties(&lines)
 }

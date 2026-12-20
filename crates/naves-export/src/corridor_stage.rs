@@ -1109,8 +1109,19 @@ pub fn members(
         roads.push(member);
     }
     for stretch in &rails.stretches {
-        // an abandoned line asks for no room and a tunnel is under the ground: neither bends with the corridor
-        if stretch.path || stretch.tunnel || !stretch.family.is_rail() {
+        // a tunnel is under the ground and does not bend with the corridor
+        if stretch.tunnel || !stretch.family.is_rail() {
+            continue;
+        }
+        // an abandoned trackbed is laid as a path on its old line: it stays there, and a road keeps its side of it with the
+        // room of a path (spec 5.2). It comes after the roads, so that the railways stay first
+        if stretch.path {
+            roads.push(Member::trackbed(
+                &stretch.id,
+                stretch.points.clone(),
+                [stretch.start, stretch.end],
+                naves_core::rail::TRACKBED_PATH_M,
+            ));
             continue;
         }
         let bed_m = if tracks(stretch) >= 2 {
@@ -2994,7 +3005,8 @@ fn follow_moved_ends(
         *degree.entry(node).or_default() += 1;
     }
     for (i, member) in members.iter().enumerate() {
-        if member.kind != Kind::Road {
+        // a trackbed stays where it is drawn: no road's move takes its end along
+        if member.kind != Kind::Road || member.trackbed {
             continue;
         }
         let Some(was) = drawn.get(i) else {

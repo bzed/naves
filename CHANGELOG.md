@@ -13,6 +13,11 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- **A road keeps its side of an abandoned trackbed when the corridor step moves it**: the trackbed (laid as a path on the
+  old line) is a member of the step, held where it is drawn, with the room of a path. Before, the step did not see it, and
+  a road moved for a railway or a river could weave across the old line (the example map: 7 more road-trackbed crossings, one
+  road crossing it 11 times instead of 5). The road now gives way with slack and a `corridor_exception` where the room is
+  not there; a build without an abandoned trackbed is unchanged.
 - **New finding `rail_stretch_lost` (warning, build only)**: a railway stretch that carried track in the build's first fit
   and of which nothing is laid when the track is fitted again after bridge spans were cut into the lines is reported with
   the stretch (or the part of it, such as the one after a new bridge) and its length; the `rail_gap` alone did not say that
