@@ -209,14 +209,20 @@ impl FlowNetwork {
     /// of a river keeps the line it is drawn on — the area does not move. The ids, the classes, the channels, the steps
     /// and the downstream links stay as they are: a step is a share of its reach's length, so it stays on a moved line.
     ///
-    /// A line of fewer than two points, or with a point that is not a number, is not believed: the reach keeps its own.
+    /// A reach that the step did not move ends where the node it ends at now lies: a confluence the step moved takes
+    /// the ends of its reaches with it, and the rest of those lines stays as it is drawn (review finding M1).
+    ///
+    /// A line of fewer than two points, or with a point that is not a number, is not believed: the reach keeps its own,
+    /// and the line is logged with what is wrong with it rather than dropped in silence (review finding M5).
     #[must_use]
     pub fn with_lines(
         mut self,
         lines: &BTreeMap<String, Vec<Pt>>,
         nodes: &BTreeMap<i64, Pt>,
     ) -> FlowNetwork {
-        for reach in &mut self.reaches {
+        // a line the corridor step gives comes first, and a reach the step moved keeps the line it was given
+        let mut given: BTreeSet<usize> = BTreeSet::new();
+        for (index, reach) in self.reaches.iter_mut().enumerate() {
             if reach.in_area {
                 continue;
             }
@@ -224,14 +230,45 @@ impl FlowNetwork {
                 continue;
             };
             if line.len() < 2 || line.iter().any(|(x, y)| !x.is_finite() || !y.is_finite()) {
+                tracing::warn!(
+                    "the line the corridor step gives {} is no line ({} points): the reach keeps its own",
+                    reach.id,
+                    line.len()
+                );
                 continue;
             }
             reach.points.clone_from(line);
+            given.insert(index);
         }
         for confluence in &mut self.confluences {
             match nodes.get(&confluence.node) {
                 Some(&(x, y)) if x.is_finite() && y.is_finite() => confluence.at = (x, y),
                 _ => {}
+            }
+        }
+        // the ends of a reach that was not moved follow the node they end at, where the step moved it there
+        for (index, reach) in self.reaches.iter_mut().enumerate() {
+            if reach.in_area || given.contains(&index) {
+                continue;
+            }
+            for end in [0usize, 1] {
+                let Some(node) = reach.nodes.get(end).copied().filter(|node| joins(*node)) else {
+                    continue;
+                };
+                let Some(&(x, y)) = nodes.get(&node) else {
+                    continue;
+                };
+                if !x.is_finite() || !y.is_finite() || reach.points.len() < 2 {
+                    continue;
+                }
+                let slot = if end == 0 {
+                    reach.points.first_mut()
+                } else {
+                    reach.points.last_mut()
+                };
+                if let Some(point) = slot {
+                    *point = (x, y);
+                }
             }
         }
         self

@@ -2504,6 +2504,36 @@ fn an_island_in_a_lake_is_no_water_for_a_waterway_through_it() {
 }
 
 #[test]
+fn a_confluence_moved_by_the_corridor_takes_the_ends_of_its_reaches_with_it() {
+    // review finding M1: the reaches that meet at a node the corridor step moved end where the node is now, not where it
+    // was — the geometry, not only the confluence.
+    let data = osm(
+        &[
+            (1, (100.0, 100.0)),
+            (2, (200.0, 100.0)),
+            (3, (200.0, 200.0)),
+        ],
+        &[(10, &[1, 2], &STREAM), (11, &[3, 2], &STREAM)],
+        &[],
+    );
+    let (net, found) = network_on(&data, &terrain(|_, _| 100.0));
+    assert!(found.is_empty(), "{found:?}");
+    assert_eq!(reach_ids(&net), vec!["10#0", "11#0"]);
+    let mut nodes = BTreeMap::new();
+    nodes.insert(2, (500.0, 600.0));
+    let moved = net.clone().with_lines(&BTreeMap::new(), &nodes);
+    for reach in &moved.reaches {
+        assert_place(reach.points.last().copied(), (500.0, 600.0));
+    }
+    // the ends that are no confluence stay where they are drawn
+    assert_place(moved.reaches[0].points.first().copied(), (100.0, 100.0));
+    assert_place(moved.reaches[1].points.first().copied(), (200.0, 200.0));
+    // the confluence itself is there, and the ends of its reaches with it
+    assert_eq!(moved.confluences.len(), 1);
+    assert_place(Some(moved.confluences[0].at), (500.0, 600.0));
+}
+
+#[test]
 fn the_switch_is_off() {
     // the maintainer turns it on when the water stage has been checked in the game
     const { assert!(!WATER_ENABLED) };
