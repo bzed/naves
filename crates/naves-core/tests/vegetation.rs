@@ -3360,3 +3360,41 @@ fn parks_and_tree_groups_keep_their_trees_in_the_gaps_of_the_thinning_forest() {
     assert_eq!(empty, 0, "{empty} of {gaps} gaps have no park or group");
 }
 
+#[test]
+fn the_thicket_honours_a_fill_scale() {
+    let thicket_scale = |p: &Project| {
+        let v = Veg::new(
+            p.clone(),
+            None,
+            OsmData::default(),
+            Surroundings::default(),
+            northward(2150.0, 0.0),
+        );
+        let fills = vegetation_fills(&v.input());
+        fills.extra_presets["dwarf_pine/thicket"].scale
+    };
+    let (lo, hi) = thicket_scale(&project());
+    assert!(
+        (lo - 1.4).abs() < 1e-9 && (hi - 1.8).abs() < 1e-9,
+        "{lo} {hi}"
+    );
+    let mut p = project();
+    p.fills.push(FillSetting {
+        id: "dwarf_pine".into(),
+        form: FillForm::Bush,
+        spacing_m: 2.5,
+        density_per_ha: 400.0,
+        max_slope_deg: 45.0,
+        half_density_from_deg: 35.0,
+        scale: (0.45, 0.55),
+        tilt_deg: 8.0,
+        models: BTreeMap::new(),
+    });
+    // half the scale of the patch plants, half the scale of the thicket's: the same proportion
+    let (lo, hi) = thicket_scale(&p);
+    assert!(
+        (lo - 0.7).abs() < 1e-9 && (hi - 0.9).abs() < 1e-9,
+        "{lo} {hi}"
+    );
+}
+

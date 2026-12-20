@@ -15,7 +15,8 @@ All notable changes to this project are documented here. The format follows
 
 - Scrub follows the altitude bands (no lowland shrubs in the conifer bands, the belt's plants in the dwarf-pine belt,
   none above the last band, thinning towards the tree line; its small trees are the band's own, and the belt's small pines of scrub have the belt's scale and pass `tree_above_tree_line`), the undergrowth and edge bushes of a dense stand are
-  needleleaved, and the closed thickets of the belt have larger plants (scale 1.4 to 1.8) at 0.8 of the hedge spacing.
+  needleleaved, and the closed thickets of the belt have larger plants (scale 1.4 to 1.8, in proportion to a `[[fill]]
+  dwarf_pine` scale of your own) at 0.8 of the hedge spacing.
   A mapped tree is not planted in a belt of bushes (the Kampfzone excepted), and only the small Scots pines of the belt
   (size 1) pass `tree_above_tree_line` there. Parks and tree groups keep their trees in the gaps of the thinning forest
   below the tree line.
