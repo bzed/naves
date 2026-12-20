@@ -151,10 +151,20 @@ dropped part begins.
 
 ## The settings
 
+**Density that varies.** Real woods are loose in one place and closed in the next. A third seeded noise (wavelengths of
+about 600 m and 200 m real) gives every place a factor between `1 - density_variation` and 1, and the forest, its
+edge, the undergrowth, the scrub and the tree groups multiply their density by it. `density` is the upper end: the
+densest woods get it, the loosest get `density` times `1 - density_variation`. `density_variation` is 0 to 1 and
+0.5 by default; 0 gives the same density everywhere. Rows, lines, single trees, parks, orchards and vineyards keep
+their density, and so do the dense stands and the thickets of the belt. The thinning of the tree line and the halving
+on slopes multiply with it. The noise depends on the place and the seed only, so the same project gives the same
+plants.
+
 All of them are in `naves.toml`; see [Project file](project-file.md#vegetation) for the fields.
 
 - `[vegetation]` has `seed` (every random choice starts from it, so the same inputs and the same seed give the same
-  trees), `density` (a factor on every fill; 0 plants nothing) and `tree_line_profile` (`"alpine"`, `"boreal"` or
+  trees), `density` (a factor on every fill; 0 plants nothing), `density_variation` (0 to 1, default 0.5: how much the
+  density of the forests varies across the map) and `tree_line_profile` (`"alpine"`, `"boreal"` or
   `"dry"`; without it the climate decides).
 - `[[vegetation.band]]` sets which species grow at which height.
 - `[[fill]]` replaces one of the thirteen presets (spacing, density, slope limits, scale, models).

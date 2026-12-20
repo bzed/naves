@@ -522,6 +522,26 @@ fn stand_noise(seed: u64, h: f64, at: (f64, f64)) -> f64 {
     0.65 * value_noise(seed, 6, at, 150.0 * h) + 0.35 * value_noise(seed, 7, at, 50.0 * h)
 }
 
+/// The noise of the density across the map (design 9.8): its own lattices (lattices 8 and 9), wavelengths 600 m and
+/// 200 m real.
+fn density_noise(seed: u64, h: f64, at: (f64, f64)) -> f64 {
+    0.65 * value_noise(seed, 8, at, 600.0 * h) + 0.35 * value_noise(seed, 9, at, 200.0 * h)
+}
+
+/// The factor on the density of a forest at `at`, between `1 - variation` and 1 (design 9.8): 1 where the density
+/// noise is high, `1 - variation` where it is low. The noise of two octaves keeps near its middle, so it is
+/// stretched first, and the whole range is used. A pure function of the seed and the place; `variation` 0 gives 1
+/// everywhere.
+#[must_use]
+pub fn density_variation_factor(seed: u64, scale: &Scale, variation: f64, at: (f64, f64)) -> f64 {
+    let variation = variation.clamp(0.0, 1.0);
+    if variation <= 0.0 {
+        return 1.0;
+    }
+    let n = ((density_noise(seed, horizontal(scale), at) - 0.5) * 2.6 + 0.5).clamp(0.0, 1.0);
+    1.0 - variation * (1.0 - n)
+}
+
 /// The value that a noise exceeds over the share `cover` of the area: the quantile of the noise over a grid of
 /// 256 x 256 places (a fixed seed, a step of a fifth of the long wavelength, so about 50 long waves across).
 fn exceeded_by(

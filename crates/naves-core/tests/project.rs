@@ -934,7 +934,10 @@ fn vegetation_settings_round_trip_and_default() {
         "a new project names its seed: {text}"
     );
     assert!(text.contains("seed = 0"));
-    let without: String = text.replace("[vegetation]\nseed = 0\ndensity = 1.0\n", "");
+    let without: String = text.replace(
+        "[vegetation]\nseed = 0\ndensity = 1.0\ndensity_variation = 0.5\n",
+        "",
+    );
     assert!(!without.contains("[vegetation]"));
     assert_eq!(Project::parse(&without).unwrap().vegetation, p.vegetation);
 
@@ -967,4 +970,32 @@ fn a_seed_the_file_cannot_hold_is_refused() {
         .with_value("vegetation.seed", serde_json::json!(i64::MAX))
         .unwrap();
     assert_eq!(kept.vegetation.seed, u64::try_from(i64::MAX).unwrap());
+}
+
+#[test]
+fn density_variation_outside_0_to_1_is_rejected() {
+    let text = base();
+    for bad in ["-0.1", "1.5", "nan"] {
+        let t = text.replace(
+            "density_variation = 0.5",
+            &format!("density_variation = {bad}"),
+        );
+        invalid_field(&t, "vegetation.density_variation");
+    }
+    for ok in ["0.0", "1.0"] {
+        let t = text.replace(
+            "density_variation = 0.5",
+            &format!("density_variation = {ok}"),
+        );
+        assert!(Project::parse(&t).is_ok(), "density_variation {ok}");
+    }
+    assert!(
+        (Project::parse(&base())
+            .unwrap()
+            .vegetation
+            .density_variation
+            - 0.5)
+            .abs()
+            < 1e-12
+    );
 }

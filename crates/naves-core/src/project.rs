@@ -69,6 +69,11 @@ pub struct VegetationSettings {
     /// Factor on every fill's density; 0 plants nothing, 1 is the default density of each fill.
     #[serde(default = "default_vegetation_density")]
     pub density: f64,
+    /// How much the density of the forest varies across the map, 0 to 1 (design 9.8): a noise gives every place a
+    /// factor between `1 - density_variation` and 1 on the density of the forest, its edge, the undergrowth, the
+    /// scrub and the tree groups. 0 gives the same density everywhere.
+    #[serde(default = "default_density_variation")]
+    pub density_variation: f64,
     /// The altitude bands (`[[vegetation.band]]`); when there are any they replace the defaults of the climate.
     #[serde(default, rename = "band", skip_serializing_if = "Vec::is_empty")]
     pub bands: Vec<BandSetting>,
@@ -111,11 +116,16 @@ fn default_vegetation_density() -> f64 {
     1.0
 }
 
+fn default_density_variation() -> f64 {
+    0.5
+}
+
 impl Default for VegetationSettings {
     fn default() -> Self {
         VegetationSettings {
             seed: 0,
             density: 1.0,
+            density_variation: default_density_variation(),
             bands: Vec::new(),
             tree_line_profile: None,
         }
@@ -735,6 +745,9 @@ impl Project {
         }
         if !VEGETATION_DENSITY.contains(&self.vegetation.density) {
             return invalid("vegetation.density must be between 0 and 4");
+        }
+        if !(0.0..=1.0).contains(&self.vegetation.density_variation) {
+            return invalid("vegetation.density_variation must be between 0 and 1");
         }
         validate_bands(&self.vegetation.bands)?;
         validate_fills(&self.fills)?;

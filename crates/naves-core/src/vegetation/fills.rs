@@ -28,9 +28,9 @@ use crate::surround::{
 };
 use crate::vegetation::bands::{
     Band, DWARF_PINE_SPECIES, StandRule, TreeLineProfile, Wander, band_index_for,
-    belt_may_hold_between, clump_noise, clumped_factor, effective_height_m, effective_margin_m,
-    faces_away_from_sun, has_trees, in_dense_stand, in_dwarf_patch, is_belt, position_roll,
-    tree_line_at, tree_line_m,
+    belt_may_hold_between, clump_noise, clumped_factor, density_variation_factor,
+    effective_height_m, effective_margin_m, faces_away_from_sun, has_trees, in_dense_stand,
+    in_dwarf_patch, is_belt, position_roll, tree_line_at, tree_line_m,
 };
 use crate::vegetation::forest::Forest;
 use crate::vegetation::tags::{Kind as PlantKind, Leaf, TreeTags};
@@ -862,7 +862,18 @@ fn band_density(input: &VegetationInput<'_>, at: (f64, f64)) -> f64 {
     let profile = Wander::of(input.project).profile;
     let line = tree_line_at(input.bands, profile, site.effective_m);
     let clump = clump_noise(input.project.vegetation.seed, &input.project.scale, at);
-    band.density * clumped_factor(line.factor_density, clump)
+    band.density * clumped_factor(line.factor_density, clump) * varied_density(input, at)
+}
+
+/// The factor of the density that varies across the map (design 9.8) at `at`; the forest, its edge, the undergrowth,
+/// the scrub and the tree groups multiply their share by it. A dense stand and the belt's thickets do not ask.
+fn varied_density(input: &VegetationInput<'_>, at: (f64, f64)) -> f64 {
+    density_variation_factor(
+        input.project.vegetation.seed,
+        &input.project.scale,
+        input.project.vegetation.density_variation,
+        at,
+    )
 }
 
 /// Whether the altitude band at `at` has trees (and a density above 0): a place below the tree line. Parks and tree
@@ -886,12 +897,12 @@ fn scrub_share(input: &VegetationInput<'_>, at: (f64, f64)) -> f64 {
         return 0.0;
     };
     if !has_trees(band) {
-        return 1.0;
+        return varied_density(input, at);
     }
     let profile = Wander::of(input.project).profile;
     let line = tree_line_at(input.bands, profile, site.effective_m);
     let clump = clump_noise(input.project.vegetation.seed, &input.project.scale, at);
-    clumped_factor(line.factor_density, clump)
+    clumped_factor(line.factor_density, clump) * varied_density(input, at)
 }
 
 /// Whether the dwarf-pine belt grows on ground of `class` (design 9.5): on grass, meadow, scrub and forest ground, not
@@ -991,7 +1002,8 @@ pub fn share_at(input: &VegetationInput<'_>, preset: &str, at: (f64, f64)) -> f6
         }
         "riparian" => 1.0 - forest.share(at),
         "dwarf_pine" => dwarf_pine_share(input, preset.ends_with("/thicket"), at),
-        "tree_group" | "park" => f64::from(has_tree_band(input, at)),
+        "tree_group" => f64::from(has_tree_band(input, at)) * varied_density(input, at),
+        "park" => f64::from(has_tree_band(input, at)),
         _ => 1.0,
     }
 }

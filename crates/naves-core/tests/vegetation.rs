@@ -55,6 +55,8 @@ fn project() -> Project {
     p.grid.terrain_size = 256;
     p.grid.land_size = 32;
     p.scale.height = 1.0;
+    // the tests of other things count plants: the density does not vary there (design 9.8; the tests at the end set it)
+    p.vegetation.density_variation = 0.0;
     p
 }
 
@@ -3500,4 +3502,190 @@ fn scrub_is_tile_local() {
     for base in [1900.0, 2150.0] {
         assert_tile_local(&scrub_on, &northward(base, 0.0), 60.0, &["scrub"], 100);
     }
+}
+
+// --- density that varies across the map (design 9.8) ------------------------------------------------------------------
+
+fn varied(variation: f64) -> Project {
+    let mut p = project();
+    p.vegetation.density_variation = variation;
+    p
+}
+
+fn forest_with(p: Project, hm: Heightmap) -> Veg {
+    Veg::new(
+        p,
+        Some(&forest_cover),
+        OsmData::default(),
+        Surroundings::default(),
+        hm,
+    )
+}
+
+/// An object as a comparable value.
+fn key_of(o: &GeneratedObject) -> (String, String, u64, u64, u64) {
+    (
+        format!("{:?}", o.id),
+        o.model.clone(),
+        o.x.to_bits(),
+        o.y.to_bits(),
+        o.scale.to_bits(),
+    )
+}
+
+fn keys(objects: &[&GeneratedObject]) -> Vec<(String, String, u64, u64, u64)> {
+    objects.iter().map(|o| key_of(o)).collect()
+}
+
+/// The forest's trees per 100 m square (200 m real) of the squares between 150 m and 850 m, on flat ground.
+fn forest_counts(v: &Veg) -> Vec<usize> {
+    let objects = v.run(100.0, 100.0, 900.0, 900.0);
+    let forest = of(&objects, "forest");
+    let mut counts = Vec::new();
+    for i in 0..7 {
+        for j in 0..7 {
+            let (x0, y0) = (150.0 + 100.0 * f64::from(i), 150.0 + 100.0 * f64::from(j));
+            counts.push(
+                forest
+                    .iter()
+                    .filter(|o| within_box(o, x0, y0, x0 + 100.0, y0 + 100.0))
+                    .count(),
+            );
+        }
+    }
+    counts
+}
+
+#[test]
+fn density_variation_zero_gives_the_uniform_density() {
+    let uniform = forest_with(varied(0.0), flat_sized(1000.0));
+    let counts = forest_counts(&uniform);
+    let (lo, hi) = (
+        *counts.iter().min().unwrap() as f64,
+        *counts.iter().max().unwrap() as f64,
+    );
+    // the same density everywhere: only the thinning's chance differs between squares
+    assert!(lo > 0.0 && hi < 1.25 * lo, "{lo} to {hi} trees per square");
+    // varying the density only removes trees of the forest: never adds or moves one
+    let thinned = forest_with(varied(0.5), flat_sized(1000.0));
+    let all = uniform.run(100.0, 100.0, 900.0, 900.0);
+    let some = thinned.run(100.0, 100.0, 900.0, 900.0);
+    let all_keys = keys(&of(&all, "forest"));
+    let some_keys = keys(&of(&some, "forest"));
+    assert!(some_keys.len() < all_keys.len());
+    assert!(some_keys.iter().all(|k| all_keys.contains(k)));
+}
+
+#[test]
+fn forest_density_varies_between_loose_and_closed() {
+    let uniform = forest_counts(&forest_with(varied(0.0), flat_sized(1000.0)));
+    let varying = forest_counts(&forest_with(varied(0.5), flat_sized(1000.0)));
+    let (lo, hi) = (
+        *varying.iter().min().unwrap() as f64,
+        *varying.iter().max().unwrap() as f64,
+    );
+    assert!(lo > 0.0 && hi >= 1.6 * lo, "{lo} to {hi} trees per square");
+    assert!(
+        varying.iter().zip(&uniform).all(|(v, u)| v <= u),
+        "no square is denser than the uniform density"
+    );
+}
+
+#[test]
+fn the_density_noise_depends_on_place_and_seed_only() {
+    let hm = northward(1500.0, 0.6);
+    let run = |v: &Veg| -> Vec<_> {
+        v.run(0.0, 0.0, 255.0, 255.0)
+            .iter()
+            .filter(|o| within_box(o, 0.0, 0.0, 255.0, 255.0))
+            .map(key_of)
+            .collect()
+    };
+    let near = run(&forest_with(varied(0.5), hm.clone()));
+    assert!(near.len() > 300, "{} plants", near.len());
+    let mut far = hm.clone();
+    for row in 160..256 {
+        for col in 160..256 {
+            far.h[row * 256 + col] += 300.0;
+        }
+    }
+    assert_eq!(near, run(&forest_with(varied(0.5), far)));
+    let mut other = varied(0.5);
+    other.vegetation.seed = 99;
+    assert_ne!(near, run(&forest_with(other, hm)));
+}
+
+#[test]
+fn stands_and_belt_thickets_keep_their_full_density() {
+    // a stand: the same trees with and without the variation
+    let hm = northward(1500.0, 0.6);
+    let (a, b) = (
+        forest_with(varied(0.0), hm.clone()),
+        forest_with(varied(0.5), hm),
+    );
+    let area = (200.0, 100.0, 800.0, 900.0);
+    let (all, some) = (
+        a.run(area.0, area.1, area.2, area.3),
+        b.run(area.0, area.1, area.2, area.3),
+    );
+    let in_stand = |o: &&GeneratedObject| {
+        let at = (o.x, o.y);
+        (1850.0..1950.0).contains(&eff(&a, at)) && in_stand_zone(&a, 2000.0, at).1
+    };
+    let full: Vec<_> = of(&all, "forest").into_iter().filter(in_stand).collect();
+    let kept: Vec<_> = of(&some, "forest").into_iter().filter(in_stand).collect();
+    assert!(full.len() > 100, "{} trees in stands", full.len());
+    assert_eq!(keys(&full), keys(&kept));
+    // the thickets of the belt
+    let belt = |variation: f64| {
+        let v = forest_with(varied(variation), northward(2150.0, 0.0));
+        let objects = v.run(0.0, 0.0, 1000.0, 1000.0);
+        let thicket: Vec<_> = of(&objects, "dwarf_pine")
+            .into_iter()
+            .filter(|o| o.id.feature.starts_with("dwarf_pine/thicket"))
+            .map(key_of)
+            .collect();
+        thicket
+    };
+    let thicket = belt(0.0);
+    assert!(thicket.len() > 20, "{} thicket plants", thicket.len());
+    assert_eq!(thicket, belt(0.5));
+}
+
+#[test]
+fn rows_lines_single_trees_parks_orchards_are_not_varied() {
+    let build = |variation: f64| {
+        let p = varied(variation);
+        let mut osm = Osm::new(&p);
+        osm.rect(10, &[("landuse", "orchard")], 200.0, 300.0, 320.0, 348.0);
+        osm.rect(11, &[("landuse", "vineyard")], 400.0, 300.0, 480.0, 348.0);
+        osm.rect(20, &[("leisure", "park")], 100.0, 100.0, 220.0, 220.0);
+        osm.way(
+            12,
+            &[("barrier", "hedge")],
+            &[(300.0, 600.0), (460.0, 600.0)],
+            false,
+        );
+        osm.way(
+            13,
+            &[("natural", "tree_row")],
+            &[(100.0, 700.0), (360.0, 700.0)],
+            false,
+        );
+        osm.node(500.0, 800.0, &[("natural", "tree")]);
+        let v = Veg::new(
+            p,
+            None,
+            osm.data,
+            Surroundings::default(),
+            flat_sized(1000.0),
+        );
+        v.run(0.0, 0.0, 1000.0, 1000.0)
+            .iter()
+            .map(key_of)
+            .collect::<Vec<_>>()
+    };
+    let plain = build(0.0);
+    assert!(plain.len() > 200, "{} plants", plain.len());
+    assert_eq!(plain, build(0.5));
 }
