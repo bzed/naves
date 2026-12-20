@@ -3331,3 +3331,32 @@ fn a_mapped_tree_in_the_kampfzone_keeps_the_scale_of_the_tree_line() {
     }
 }
 
+#[test]
+fn parks_and_tree_groups_keep_their_trees_in_the_gaps_of_the_thinning_forest() {
+    // 1700 m at y = 0 to 2600 m at y = 1000; the slope faces south, so the effective height is the real one plus
+    // about 80 m: from 2000 m effective (y = 200 m) the forest has its lowest density, and nothing at all in the gaps
+    // of the clump noise
+    let v = forest_on(northward(1700.0, 0.9));
+    let input = v.input();
+    let park = project_presets(&v.p).remove("park").unwrap();
+    let (mut gaps, mut empty) = (0, 0);
+    for i in 0..160 {
+        for j in 0..60 {
+            let at = (100.0 + 5.0 * f64::from(i), 180.0 + 2.5 * f64::from(j));
+            // a gap of the forest below the tree line: the forest has no tree there, the band has trees
+            if v.forest.share(at) > 0.99
+                && share_at(&input, "forest", at) == 0.0
+                && v.forest.edge_distance_m(at) > 40.0
+                && choose_model(&input, &park, at, 0.5).is_some()
+            {
+                gaps += 1;
+                for preset in ["park", "tree_group"] {
+                    empty += usize::from(share_at(&input, preset, at) < 1.0);
+                }
+            }
+        }
+    }
+    assert!(gaps > 10, "{gaps} gaps");
+    assert_eq!(empty, 0, "{empty} of {gaps} gaps have no park or group");
+}
+

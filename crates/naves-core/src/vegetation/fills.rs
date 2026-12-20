@@ -864,6 +864,15 @@ fn scrub_share(input: &VegetationInput<'_>, at: (f64, f64)) -> f64 {
     let profile = Wander::of(input.project).profile;
     let line = tree_line_at(input.bands, profile, site.effective_m);
     let clump = clump_noise(input.project.vegetation.seed, &input.project.scale, at);
+/// Whether the altitude band at `at` has trees (and a density above 0): a place below the tree line. Parks and tree groups ask this, not the
+/// density of the forest, which thins to nothing in the gaps of the tree line.
+fn has_tree_band(input: &VegetationInput<'_>, at: (f64, f64)) -> bool {
+    site(input, at)
+        .band
+        .and_then(|i| input.bands.get(i))
+        .is_some_and(|b| has_trees(b) && b.density > 0.0)
+}
+
     clumped_factor(line.factor_density, clump)
 }
 
@@ -912,7 +921,7 @@ fn dwarf_pine_share(input: &VegetationInput<'_>, thicket: bool, at: (f64, f64)) 
 /// `forest`: tree cover (smooth over the edge) times the density of the altitude band, nothing above the last
 /// band and nothing within 15 m real of the forest's edge; `forest_edge`: that band inside the forest; `undergrowth`: inside forest;
 /// `scrub`: on scrub ground; `corridor_scrub`: where forest lies on or within 20 m of the strip; `riparian`: outside
-/// forest; `tree_group` and `park`: below the tree line; `dwarf_pine`: in the patches of a belt of bushes (and a few
+/// forest; `tree_group` and `park`: where the band has trees; `dwarf_pine`: in the patches of a belt of bushes (and a few
 /// single trees in its lowest 100 m).
 #[must_use]
 pub fn share_at(input: &VegetationInput<'_>, preset: &str, at: (f64, f64)) -> f64 {
@@ -960,7 +969,7 @@ pub fn share_at(input: &VegetationInput<'_>, preset: &str, at: (f64, f64)) -> f6
         }
         "riparian" => 1.0 - forest.share(at),
         "dwarf_pine" => dwarf_pine_share(input, preset.ends_with("/thicket"), at),
-        "tree_group" | "park" => f64::from(band_density(input, at) > 0.0),
+        "tree_group" | "park" => f64::from(has_tree_band(input, at)),
         _ => 1.0,
     }
 }
