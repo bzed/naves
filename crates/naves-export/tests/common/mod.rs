@@ -271,6 +271,40 @@ pub fn project_with(proj: &Path, with_rail: bool, short: bool) -> Project {
             station: None,
             tilt: None,
             corridor: false,
+            water: false,
+        },
+    )
+}
+
+/// [`project`] with the water of the map as well: the fixture the golden `rail_on_golden.txt` holds, and the one a build
+/// with the water stage off has to leave byte for byte as it is (`with_water_off_the_build_is_unchanged`).
+///
+/// It has every kind of water OpenStreetMap draws, from the classes of `docs/superpowers/specs/2026-11-28-rail-and-water-design.md`
+/// 5.4: a river (way 400) with the area of a river around it (way 401), a stream (way 402) with a waterfall on it (node
+/// 411), an intermittent stream (way 403), a ditch (way 404), a lake (way 405, `natural=water`), a wetland (way 406) and a
+/// ford (node 425).
+pub fn project_water(proj: &Path) -> Project {
+    project_full(
+        proj,
+        Ways {
+            rail: true,
+            road: true,
+            water: true,
+            short: false,
+            beside: false,
+            crossing: false,
+            bridges: false,
+            grade: false,
+            lake: false,
+            tunnel: false,
+            edge: None,
+            deep: false,
+            kinked: false,
+            trackbed_crossed: false,
+            hillside: None,
+            station: None,
+            tilt: None,
+            corridor: false,
         },
     )
 }
@@ -324,6 +358,11 @@ pub struct Ways {
     /// shared (its end cap has to stay hidden under the road as it moves). Needs `rail`, and is not
     /// combined with `bridges`: way 49 of that one runs along x = 350.
     pub corridor: bool,
+    /// The water of the map, every kind OpenStreetMap draws (see [`project_water`]): a river with its area, a stream
+    /// with a waterfall on it, an intermittent stream, a ditch, a lake, a wetland and a ford. All of it lies north of the
+    /// railway and away from every road, so that a water stage has something of each kind to read without crossing
+    /// anything.
+    pub water: bool,
 }
 
 /// [`project_with`], and with `beside` also a road (way 30) 4 m from the double track, inside its bed (way 20), the length of the map.
@@ -350,6 +389,7 @@ pub fn project_full(proj: &Path, ways: Ways) -> Project {
         station,
         tilt,
         corridor,
+        water,
     } = ways;
     let dem = if let Some(rise) = hillside {
         dem_tilted(rise / 9.5)
@@ -442,6 +482,36 @@ pub fn project_full(proj: &Path, ways: Ways) -> Project {
     ];
     let mut nodes = nodes;
     let mut node_tags: Vec<(i64, Vec<(&str, &str)>)> = Vec::new();
+    if water {
+        // the water lies north of the railway at y = 200 and away from every road: a river with the area of a river
+        // around it, a stream with a waterfall on it, an intermittent stream, a ditch, a lake, a wetland and a ford
+        nodes.extend([
+            (400, lat_of(120.0), lon_of(600.0)),
+            (401, lat_of(120.0), lon_of(950.0)),
+            (402, lat_of(100.0), lon_of(700.0)),
+            (403, lat_of(100.0), lon_of(760.0)),
+            (404, lat_of(140.0), lon_of(760.0)),
+            (405, lat_of(140.0), lon_of(700.0)),
+            (410, lat_of(100.0), lon_of(640.0)),
+            (411, lat_of(140.0), lon_of(640.0)),
+            (412, lat_of(180.0), lon_of(640.0)),
+            (413, lat_of(100.0), lon_of(690.0)),
+            (414, lat_of(180.0), lon_of(690.0)),
+            (415, lat_of(100.0), lon_of(740.0)),
+            (416, lat_of(180.0), lon_of(740.0)),
+            (417, lat_of(560.0), lon_of(850.0)),
+            (418, lat_of(560.0), lon_of(960.0)),
+            (419, lat_of(660.0), lon_of(960.0)),
+            (420, lat_of(660.0), lon_of(850.0)),
+            (421, lat_of(560.0), lon_of(100.0)),
+            (422, lat_of(560.0), lon_of(200.0)),
+            (423, lat_of(660.0), lon_of(200.0)),
+            (424, lat_of(660.0), lon_of(100.0)),
+            (425, lat_of(150.0), lon_of(900.0)),
+        ]);
+        node_tags.push((411, vec![("waterway", "waterfall"), ("height", "4")]));
+        node_tags.push((425, vec![("ford", "yes")]));
+    }
     if hillside.is_some() {
         // a signal in the middle of the line beside the road
         nodes.push((174, lat_of(500.0), lon_of(500.0)));
@@ -531,6 +601,27 @@ pub fn project_full(proj: &Path, ways: Ways) -> Project {
             53,
             vec![196, 198, 199, 200, 201, 202, 203, 204, 205, 206, 197],
             vec![("highway", "track")],
+        ));
+    }
+    if water {
+        ways.push((400, vec![400, 401], vec![("waterway", "river")]));
+        ways.push((401, vec![402, 403, 404, 405, 402], vec![("water", "river")]));
+        ways.push((402, vec![410, 411, 412], vec![("waterway", "stream")]));
+        ways.push((
+            403,
+            vec![413, 414],
+            vec![("waterway", "stream"), ("intermittent", "yes")],
+        ));
+        ways.push((404, vec![415, 416], vec![("waterway", "ditch")]));
+        ways.push((
+            405,
+            vec![417, 418, 419, 420, 417],
+            vec![("natural", "water")],
+        ));
+        ways.push((
+            406,
+            vec![421, 422, 423, 424, 421],
+            vec![("natural", "wetland")],
         ));
     }
     if bridges {
@@ -1057,6 +1148,7 @@ pub fn corridor_project(proj: &Path) -> Project {
         Ways {
             rail: true,
             corridor: true,
+            water: false,
             road: true,
             short: false,
             beside: false,

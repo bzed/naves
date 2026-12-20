@@ -876,6 +876,7 @@ fn check_platform_room(stages: Stages) {
             hillside: None,
             tilt: None,
             corridor: false,
+            water: false,
         },
     );
     let out = generate_with(&proj, &p, &env.tools(), stages, &quiet).unwrap();

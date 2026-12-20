@@ -224,6 +224,7 @@ fn moving_one_road_fits_only_what_reads_it() {
             station: None,
             tilt: None,
             corridor: false,
+            water: false,
         },
     );
     let tools = env.tools();

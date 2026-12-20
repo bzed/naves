@@ -12,8 +12,8 @@ mod common;
 use std::path::Path;
 
 use common::{
-    MAP_M, Ways, assert_golden, copy_dir, golden_text, project, project_full, project_with, quiet,
-    setup, stages, tree,
+    MAP_M, Ways, assert_golden, copy_dir, golden_text, project, project_full, project_water,
+    project_with, quiet, setup, stages, tree,
 };
 use naves_core::features::FeatureKind;
 use naves_core::project::Project;
@@ -86,7 +86,9 @@ fn with_rail_off_the_build_is_unchanged() {
 #[test]
 fn the_rail_fixture_builds_the_golden() {
     let (_dir, env, proj) = setup();
-    let p = project(&proj, true);
+    // the fixture carries every kind of water besides the railway and the road, so that a water stage has something of
+    // each kind to read and a build with it off has to leave all of it as it is
+    let p = project_water(&proj);
     let out = generate_with(&proj, &p, &env.tools(), Stages::DEFAULT, &quiet).unwrap();
     assert!(
         out.features
@@ -797,6 +799,7 @@ fn a_project_with_rails_and_no_road_shapes_the_terrain_to_them() {
             station: None,
             tilt: None,
             corridor: false,
+            water: false,
         },
     );
     let off = generate_with(&proj, &p, &env.tools(), stages(false), &quiet).unwrap();
@@ -846,6 +849,7 @@ fn a_level_crossing_gets_a_block_and_barriers_by_the_class_of_the_road() {
             station: None,
             tilt: None,
             corridor: false,
+            water: false,
         },
     );
     let on = generate_with(&proj, &p, &env.tools(), stages(true), &quiet).unwrap();
@@ -1199,6 +1203,7 @@ fn with_the_grid_solve_the_crossing_objects_are_made_too() {
             station: None,
             tilt: None,
             corridor: false,
+            water: false,
         },
     );
     p.roads.height_solve = naves_core::project::HeightSolve::Grid;
@@ -1227,6 +1232,7 @@ fn bridge_project(proj: &Path) -> Project {
             station: None,
             tilt: None,
             corridor: false,
+            water: false,
         },
     )
 }
@@ -1254,6 +1260,7 @@ fn a_rail_bridge_at_the_foot_of_a_slope_has_a_continuous_deck_and_pitched_ends()
             station: None,
             tilt: None,
             corridor: false,
+            water: false,
         },
     );
     let on = generate_with(&proj, &p, &env.tools(), stages(true), &quiet).unwrap();
@@ -1433,6 +1440,7 @@ fn a_rail_bridge_on_a_slope_keeps_the_rail_grade_in_the_grid_solve() {
             station: None,
             tilt: None,
             corridor: false,
+            water: false,
         },
     );
     p.roads.height_solve = naves_core::project::HeightSolve::Grid;
@@ -1480,6 +1488,7 @@ fn the_track_after_a_bridge_it_cannot_continue_restarts_where_the_bridge_ends() 
             station: None,
             tilt: None,
             corridor: false,
+            water: false,
         },
     );
     p.roads.height_solve = naves_core::project::HeightSolve::Grid;
@@ -1605,6 +1614,7 @@ fn check_pitched_joints(grid: bool) {
             station: None,
             tilt: None,
             corridor: false,
+            water: false,
         },
     );
     if grid {
@@ -1819,6 +1829,7 @@ fn rails_and(more: impl FnOnce(&mut Ways)) -> Ways {
         station: None,
         tilt: None,
         corridor: false,
+        water: false,
     };
     more(&mut ways);
     ways
