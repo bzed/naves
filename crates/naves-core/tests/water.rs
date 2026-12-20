@@ -2336,6 +2336,47 @@ fn the_loop_is_cut_at_the_reach_that_rises_most() {
 }
 
 #[test]
+fn the_lake_of_the_network_carries_its_holes_and_its_season() {
+    // review ruling R2: the lake the network knows is the area it was read from, with the island in it and the season it
+    // is drawn in, so that the level solve and the water pieces have them.
+    let (outer, outer_refs) = square(1, (100.0, 100.0), 100.0);
+    let (inner, inner_refs) = square(5, (140.0, 140.0), 20.0);
+    let nodes: Vec<(i64, Pt)> = [outer, inner].concat();
+    let data = osm(
+        &nodes,
+        &[
+            (
+                10,
+                &outer_refs,
+                &[("natural", "water"), ("intermittent", "yes")],
+            ),
+            (11, &inner_refs, &[]),
+        ],
+        &[(
+            20,
+            &[("natural", "water"), ("intermittent", "yes")],
+            &[(10, false), (11, true)],
+        )],
+    );
+    let (net, found) = network_on(&data, &terrain(|_, _| 100.0));
+    assert!(found.is_empty(), "{found:?}");
+    let Some(lake) = net.lakes.first() else {
+        panic!("the lake is missing");
+    };
+    assert_eq!(lake.id, "osm/relation/20");
+    assert_eq!(lake.holes.len(), 1, "the island is a hole");
+    assert_eq!(
+        lake.holes.first().map(Vec::len),
+        Some(5),
+        "the island ring is the hole"
+    );
+    assert!(lake.intermittent, "the lake is drawn intermittent");
+    // the island is no water of the lake, and the water around it is
+    assert!(!lake.holds((150.0, 150.0)), "the island is no water");
+    assert!(lake.holds((120.0, 150.0)), "the water around it is");
+}
+
+#[test]
 fn the_switch_is_off() {
     // the maintainer turns it on when the water stage has been checked in the game
     const { assert!(!WATER_ENABLED) };

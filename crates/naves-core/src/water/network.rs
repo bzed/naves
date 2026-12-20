@@ -119,6 +119,11 @@ pub struct Lake {
     /// edge along the cut. A lake the map edge crosses twice has two parts; one it does not cut at all has one, its
     /// outline as it is. Empty for the area of a river, which has no level of its own (plan Task 4).
     pub level_from: Vec<Vec<Pt>>,
+    /// The islands in it, closed rings: no water of the lake lies there (review ruling R2).
+    pub holes: Vec<Vec<Pt>>,
+    /// Whether OpenStreetMap draws it intermittent or seasonal: it holds its water part of the year, and gets no water
+    /// surface (spec 5.5, review ruling R2).
+    pub intermittent: bool,
 }
 
 impl Lake {
@@ -130,20 +135,30 @@ impl Lake {
         if !p.0.is_finite() || !p.1.is_finite() {
             return false;
         }
+        // the shore of the lake and the shore of an island in it are both the edge of its water
+        if self.shore_distance(p) <= LAKE_SHORE_TOLERANCE_M {
+            return true;
+        }
         crate::lot::ring_contains(&self.outline, p)
-            || self.shore_distance(p) <= LAKE_SHORE_TOLERANCE_M
+            && !self
+                .holes
+                .iter()
+                .any(|hole| crate::lot::ring_contains(hole, p))
     }
 
-    /// How far `p` lies from the outline of the lake, in metres: its distance to the nearest edge of the ring.
+    /// How far `p` lies from the edge of the lake, in metres: its distance to the nearest edge of its outline or of an
+    /// island in it.
     fn shore_distance(&self, p: Pt) -> f64 {
         let mut best = f64::INFINITY;
-        for pair in self.outline.windows(2) {
-            let &[a, b] = pair else {
-                continue;
-            };
-            let distance = crate::lot::segment_distance(p, a, b);
-            if distance.is_finite() && distance < best {
-                best = distance;
+        for ring in std::iter::once(&self.outline).chain(self.holes.iter()) {
+            for pair in ring.windows(2) {
+                let &[a, b] = pair else {
+                    continue;
+                };
+                let distance = crate::lot::segment_distance(p, a, b);
+                if distance.is_finite() && distance < best {
+                    best = distance;
+                }
             }
         }
         best
@@ -439,12 +454,16 @@ fn lakes_of(areas: &[WaterArea], base: &Heightmap) -> Vec<Lake> {
                     id: area.id.clone(),
                     outline,
                     level_from: Vec::new(),
+                    holes: area.holes.clone(),
+                    intermittent: area.intermittent,
                 }),
                 WaterAreaKind::Lake | WaterAreaKind::Pond | WaterAreaKind::Reservoir => {
                     Some(Lake {
                         id: area.id.clone(),
                         outline,
                         level_from: runs_on_map(&area.outline, side),
+                        holes: area.holes.clone(),
+                        intermittent: area.intermittent,
                     })
                 }
             }
