@@ -104,8 +104,11 @@ impl WaterArea {
 ///
 /// A ring that cannot be closed (an extract cut it), that misses a node, or that cannot be projected is left out, as
 /// is an area none of whose points lies on the map. The rings are the ones [`crate::osm::land_from`] assembles, from
-/// the ways of the copy. A way that is a member of a water relation is no area of its own: the relation carries it,
-/// with its holes.
+/// the ways of the copy.
+///
+/// A way that is the **outer** member of a water relation **of its own kind that gave an area** is no area of its own:
+/// the relation carries it, with its holes. Anything else keeps its own area — an `natural=water` pond in the inner
+/// role of a wetland's multipolygon, and the outer way of a relation that gave no area at all.
 #[must_use]
 pub fn water_areas(data: &OsmData, frame: &MapGeo) -> Vec<WaterArea> {
     // the nodes of the ways that are an area and of the members of an area relation, and those ways themselves
@@ -146,32 +149,11 @@ pub fn water_areas(data: &OsmData, frame: &MapGeo) -> Vec<WaterArea> {
         ring.iter()
             .any(|&(x, y)| x >= 0.0 && y >= 0.0 && x <= side && y <= side)
     };
-    let mut areas = Vec::new();
-    // a way that is an area itself, in id order
-    for way in data.ways.values() {
-        let Some(kind) = WaterAreaKind::of(&way.tags) else {
-            continue;
-        };
-        // an old-style multipolygon tags its outer way as well as the relation: the relation carries the holes, and the
-        // way must not become a second area on top of it without them
-        if members.contains_key(&way.id) {
-            continue;
-        }
-        let raw = [RawWay {
-            nodes: way.nodes.clone(),
-            inner: false,
-        }];
-        push_areas(
-            &mut areas,
-            &format!("osm/way/{}", way.id),
-            kind,
-            &way.tags,
-            assemble(&raw, &nodes),
-            &project,
-            &on_the_map,
-        );
-    }
-    // the multipolygon relations, in id order
+    // the multipolygon relations first, in id order, so that a way knows whether a relation of its own kind took it
+    // over; their areas come after the ways', as they always have
+    let mut from_relations = Vec::new();
+    // the outer ways an assembled relation carries, with the kind of water it holds
+    let mut carried: BTreeMap<i64, WaterAreaKind> = BTreeMap::new();
     for relation in data.relations.values() {
         let Some(kind) = WaterAreaKind::of(&relation.tags) else {
             continue;
@@ -188,8 +170,9 @@ pub fn water_areas(data: &OsmData, frame: &MapGeo) -> Vec<WaterArea> {
                 })
             })
             .collect();
+        let before = from_relations.len();
         push_areas(
-            &mut areas,
+            &mut from_relations,
             &format!("osm/relation/{}", relation.id),
             kind,
             &relation.tags,
@@ -197,7 +180,41 @@ pub fn water_areas(data: &OsmData, frame: &MapGeo) -> Vec<WaterArea> {
             &project,
             &on_the_map,
         );
+        // only a relation that did give an area has taken its outer ways over
+        if from_relations.len() > before {
+            for member in &relation.members {
+                if member.kind == MemberType::Way && member.role != "inner" {
+                    carried.insert(member.id, kind);
+                }
+            }
+        }
     }
+    let mut areas = Vec::new();
+    // a way that is an area itself, in id order
+    for way in data.ways.values() {
+        let Some(kind) = WaterAreaKind::of(&way.tags) else {
+            continue;
+        };
+        // an old-style multipolygon tags its outer way as well as the relation: the relation carries the holes, and the
+        // way must not become a second area on top of it without them
+        if carried.get(&way.id) == Some(&kind) {
+            continue;
+        }
+        let raw = [RawWay {
+            nodes: way.nodes.clone(),
+            inner: false,
+        }];
+        push_areas(
+            &mut areas,
+            &format!("osm/way/{}", way.id),
+            kind,
+            &way.tags,
+            assemble(&raw, &nodes),
+            &project,
+            &on_the_map,
+        );
+    }
+    areas.extend(from_relations);
     areas
 }
 

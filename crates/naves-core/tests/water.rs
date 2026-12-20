@@ -507,6 +507,59 @@ fn an_old_style_multipolygon_is_one_area() {
     assert_eq!(found, vec![("osm/relation/20", 1)]);
 }
 
+#[test]
+fn a_pond_cut_out_of_a_wetland_is_an_area_of_its_own() {
+    // A pond cut out of a wetland is mapped as a `natural=water` way in the inner role of the wetland's relation: the
+    // pond is water of its own and the wetland has the hole, so the skip of a relation's member must look at the role
+    // and at the kind (review finding N1).
+    let (wetland, wetland_refs) = square(1, (100.0, 100.0), 60.0);
+    let (pond, pond_refs) = square(5, (120.0, 120.0), 20.0);
+    let nodes: Vec<(i64, (f64, f64))> = [wetland, pond].concat();
+    let data = osm(
+        &nodes,
+        &[
+            (10, &wetland_refs, &[]),
+            (11, &pond_refs, &[("natural", "water")]),
+        ],
+        &[(20, &[("natural", "wetland")], &[(10, false), (11, true)])],
+    );
+    let areas = water_areas(&data, &frame());
+    let found: Vec<(&str, WaterAreaKind, usize)> = areas
+        .iter()
+        .map(|a| (a.id.as_str(), a.kind, a.holes.len()))
+        .collect();
+    assert_eq!(
+        found,
+        vec![
+            ("osm/way/11", WaterAreaKind::Lake, 0),
+            ("osm/relation/20", WaterAreaKind::Wetland, 1),
+        ]
+    );
+}
+
+#[test]
+fn an_outer_way_of_a_relation_that_gives_no_area_is_an_area() {
+    // A relation whose members are all in the inner role has no outline and gives no area: the closed, tagged outer way
+    // it names keeps its own, without the hole the relation would have made (review finding N1).
+    let (outer, outer_refs) = square(1, (100.0, 100.0), 40.0);
+    let (inner, inner_refs) = square(5, (110.0, 110.0), 20.0);
+    let nodes: Vec<(i64, (f64, f64))> = [outer, inner].concat();
+    let data = osm(
+        &nodes,
+        &[
+            (10, &outer_refs, &[("natural", "water")]),
+            (11, &inner_refs, &[]),
+        ],
+        &[(20, &[("natural", "water")], &[(10, true), (11, true)])],
+    );
+    let areas = water_areas(&data, &frame());
+    let found: Vec<(&str, usize)> = areas
+        .iter()
+        .map(|a| (a.id.as_str(), a.holes.len()))
+        .collect();
+    assert_eq!(found, vec![("osm/way/10", 0)]);
+}
+
 // --- the features of the water of a map ----------------------------------------------------------------------------
 
 /// The water features of the data of a fixture.
