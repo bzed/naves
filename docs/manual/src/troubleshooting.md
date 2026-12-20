@@ -395,6 +395,15 @@ ring); the build corrects it, so nothing has to be done unless the water of the 
 map does not draw. A braid that splits and rejoins is no loop and is not cut. Only the build reports it, not the GUI or
 the MCP tools.
 
+**`waterway_uphill` (warning)**
+The water of a waterway stands above the ground under it. That is allowed in one place only: where a reach flows into a
+lake over ground that lies below the lake's surface, the lake's water backs it up, and the bank of the reach stands as
+high above the terrain as the dip is deep. The finding names the reach, the metres it stands above its ground and where,
+once that is more than half a metre; a shallower dip is not reported. It also names a reach the terrain model has no
+height along at all, whose water is carried flat at the level it starts at: there is no ground to follow, so the level is
+a guess. A reach that is a cutting — water below its ground — is not this: that is earthwork, not water. Only the build
+reports it, not the GUI or the MCP tools.
+
 ## Vegetation
 
 The vegetation stage is not switched on yet (see [Vegetation](vegetation.md)); these findings are those it will give.

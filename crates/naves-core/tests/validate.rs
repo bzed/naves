@@ -649,6 +649,7 @@ fn the_rule_ids_are_distinct_snake_case_words() {
         Rule::WaterwayReversed,
         Rule::WaterwayTunnelOmitted,
         Rule::WaterwayLoopCut,
+        Rule::WaterwayUphill,
     ];
     assert_eq!(rules, Rule::ALL);
     let mut ids: Vec<&str> = rules.iter().map(|r| r.id()).collect();
@@ -714,6 +715,7 @@ fn the_water_rules_have_their_ids_and_are_build_only() {
         (Rule::WaterwayReversed, "waterway_reversed"),
         (Rule::WaterwayTunnelOmitted, "waterway_tunnel_omitted"),
         (Rule::WaterwayLoopCut, "waterway_loop_cut"),
+        (Rule::WaterwayUphill, "waterway_uphill"),
     ] {
         assert_eq!(rule.id(), id);
         assert!(rule.is_build_only(), "{id}");

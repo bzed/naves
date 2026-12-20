@@ -305,11 +305,16 @@ pub enum Rule {
     /// A loop of the water that leads back into itself: it is cut at the reach that fights the terrain most, so that
     /// the water has a direction the level solve can follow (spec 5.4).
     WaterwayLoopCut,
+    /// The water of a reach stands above its own ground by more than [`crate::water::levels::BACKWATER_REPORT_M`]: the
+    /// lake it flows into backs it up over ground that lies below the lake's level, and that is the one place the water
+    /// may stand higher than the terrain under it. Also a reach the terrain model has no height along, which is carried
+    /// flat at the level it starts at. The message names the reach, the metres and where.
+    WaterwayUphill,
 }
 
 impl Rule {
     /// Every rule, in the order violations are sorted.
-    pub const ALL: [Rule; 94] = [
+    pub const ALL: [Rule; 95] = [
         Rule::RoadNotDrivable,
         Rule::RoadMissesTerrain,
         Rule::PathTooSteep,
@@ -404,6 +409,7 @@ impl Rule {
         Rule::WaterwayReversed,
         Rule::WaterwayTunnelOmitted,
         Rule::WaterwayLoopCut,
+        Rule::WaterwayUphill,
     ];
 
     /// Whether only `naves build` reports the rule (it needs work that the roads views do not do), so that the
@@ -447,6 +453,7 @@ impl Rule {
                 | Rule::WaterwayReversed
                 | Rule::WaterwayTunnelOmitted
                 | Rule::WaterwayLoopCut
+                | Rule::WaterwayUphill
         )
     }
 
@@ -548,6 +555,7 @@ impl Rule {
             Rule::WaterwayReversed => "waterway_reversed",
             Rule::WaterwayTunnelOmitted => "waterway_tunnel_omitted",
             Rule::WaterwayLoopCut => "waterway_loop_cut",
+            Rule::WaterwayUphill => "waterway_uphill",
         }
     }
 }
