@@ -445,10 +445,10 @@ text above, this section wins. Everything here is **[my call]** until the mainta
 
 1. **Rule 3 is right.** Hedges, rows and roadside trees move with the road and stand clear of it. Where there is
    not enough space for them, they are cut away (and counted).
-2. **Rule 6 is open.** "Moved" means the ground height that the build changed for a road, a track, a channel or
-   a flattened lot (cut, fill, embankment), compared with the heightmap from the DEM. The maintainer asked what
-   moves the ground; no decision yet on young growth or full forest there. The plan keeps young growth until
-   then.
+2. **Rule 6: young growth.** "Moved" means the ground height that the build changed for a road, a track, a
+   channel or a flattened lot (cut, fill, embankment), compared with the heightmap from the DEM. Such ground gets
+   young growth, not full forest (maintainer 2026-12-20, after the game views of road cuts in the results note:
+   rock with sparse young spruce and ferns on the steep faces, trees at the top and the foot).
 3. **Clearings stay open.** A WorldCover clearing of 0.25 ha or more inside an OSM forest stays open. Such a
    clearing is a good place for a hunting stand or a feeding shack: a later object rule may place one there
    (not part of this plan; OSM `amenity=hunting_stand` and `amenity=game_feeding` are placed where mapped).
@@ -560,3 +560,36 @@ The game check of 9.6 (results note, "Task 16 Step 6") found three things:
   neighbouring crowns touch (spacing about 0.8 of the scaled crown). Outside the stands the belt is unchanged.
 
 These are starting values to be judged in the game, like those of 9.5 and 9.6.
+
+### 9.8 Density that varies, sunk dwarf pines, the test client (maintainer, 2026-12-20)
+
+**Density varies across the map.** One `[vegetation] density` for the whole map fills every forest alike. Real
+woods are loose in one place and closed in the next. A third seeded noise (its own lattices, value noise of two
+octaves, wavelengths about 600 m and 200 m real) gives every place a factor between `1 - density_variation` and 1,
+and the area fills that make up a forest multiply their density by it: `forest`, `forest_edge`, `undergrowth`,
+`scrub` and `tree_group`. Lines, rows, single trees, parks, orchards and vineyards keep their density.
+
+- `[vegetation] density` stays the overall factor and becomes the upper end: the densest woods get it, the loosest
+  get `density × (1 - density_variation)`.
+- `[vegetation] density_variation`, 0 to 1, default 0.5. 0 gives the uniform density of today.
+- The dense stands of 9.6 and the belt thickets of 9.7 are not thinned by it: a stand keeps the band's full density
+  wherever it lies.
+- The noise depends on the place and the seed only, so a tile still depends on itself and its eight neighbours
+  (9.3), and the same project gives the same plants.
+- The tree-line thinning of 9.5 and the slope halving of the presets multiply with it.
+
+**Sunk dwarf pines.** The game has no *Pinus mugo*, and the small Scots pines of the belt read as thin upright trees.
+A Scots pine sunk into the ground up to its crown may read as the low, dark mat of a *Latsche*. The belt's small
+pines (`pinussylvestris`, size 1, `t_pinussylvestris_1f` and its `_summer` variant among them) get a sink depth and
+a scale range of their own. The values are found in the game: a test build places them at a few depths (none, a
+third, half and two thirds of the model's height) and scales (1.0 and 0.7), and the maintainer picks from the
+pictures. Until then the belt is unchanged.
+
+**The test client without sound and on one GPU.** The crashes of the in-game check (results note) are not tied to
+the sound output; the logs end in heap corruption and in the graphics driver rejecting work. The machine has two
+GPUs, and the headless sway, which has no screen, picks its render device itself (`Failed to get backend DRM FD` in
+every sway log). `tools/ingame-check` therefore starts the client with Wine's sound drivers switched off for that
+process only (`WINEDLLOVERRIDES`, no change to the Wine prefix, no virtual sink), and pins sway and the game's Vulkan
+device to one GPU, chosen by an environment variable with the discrete GPU as the default. If the client runs
+without sound, that is the default from then on, and every later game check counts its starts and crashes, so that
+the crash rate can be compared between runs.
