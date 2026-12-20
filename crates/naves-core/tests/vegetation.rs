@@ -21,7 +21,7 @@ use naves_core::landcover::LandCover;
 use naves_core::lot::{LotArea, LotKind, Placement};
 use naves_core::objects::GeneratedObject;
 use naves_core::osm::{LandPolygon, OsmLand, land_from};
-use naves_core::project::{FillForm, FillSetting, Project};
+use naves_core::project::{BandSetting, FillForm, FillSetting, Project};
 use naves_core::surface::{
     SurfaceClass, SurfaceGrid, SurfaceSources, build_surfaces, osm_ground_polygons,
 };
@@ -30,7 +30,8 @@ use naves_core::surround::{
     Surroundings,
 };
 use naves_core::vegetation::bands::{
-    Band, Wander, band_at, default_bands, effective_height_m, project_bands,
+    Band, TreeLineProfile, Wander, band_at, default_bands, effective_height_m, in_dense_stand,
+    in_dwarf_patch, project_bands,
 };
 use naves_core::vegetation::fills::{
     ModelCache, PRESET_IDS, VegetationInput, choose_model, choose_model_with, place_fills, presets,
@@ -43,6 +44,7 @@ use naves_formats::osm::{Node, OsmData, Way};
 const WANDER: Wander = Wander {
     seed: 0,
     southern: false,
+    profile: TreeLineProfile::Alpine,
 };
 const LAT: f64 = 47.585;
 const LON: f64 = 12.965;
@@ -405,9 +407,17 @@ fn bands_pick_by_real_height() {
     assert!((band_at(&bands, 100.0).unwrap().broadleaved - 0.6).abs() < 1e-12);
     let cold = default_bands(Climate::Cold);
     assert_eq!(band_at(&cold, 1199.0).unwrap().trees.len(), 2);
-    assert!(band_at(&cold, 1200.0).is_none());
+    // the boreal belt of dwarf birch and low spruce, 150 m deep (design 9.6)
+    let cold_belt = band_at(&cold, 1200.0).unwrap();
+    assert!((cold_belt.below_m - 1350.0).abs() < 1e-9);
+    assert_eq!(cold_belt.trees.len(), 0);
+    assert!(band_at(&cold, 1350.0).is_none());
     let dry = default_bands(Climate::Dry);
     assert_eq!(band_at(&dry, 100.0).unwrap().trees[1].0, "olea");
+    // the dry belt of scrub, 200 m deep
+    let dry_belt = band_at(&dry, 1500.0).unwrap();
+    assert!((dry_belt.below_m - 1700.0).abs() < 1e-9);
+    assert_eq!(dry_belt.trees.len(), 0);
 }
 
 #[test]
@@ -2027,7 +2037,7 @@ fn real_at(v: &Veg, o: &GeneratedObject) -> f64 {
 }
 
 fn effective_at(v: &Veg, o: &GeneratedObject) -> f64 {
-    effective_height_m(&v.hm, &v.p.scale, (o.x, o.y), v.p.vegetation.seed, false)
+    effective_height_m(&v.hm, &v.p.scale, (o.x, o.y), Wander::of(&v.p))
 }
 
 #[test]
@@ -2285,4 +2295,358 @@ fn a_tree_of_the_belt_keeps_the_tree_distance_from_a_road() {
         "no bush near a road"
     );
     assert!(belt.iter().any(|o| v.tag(o).kind == ModelKind::Tree));
+}
+
+// --- dense stands and a tree line per climate (design 9.6) ----------------------------------------------------------
+
+/// Objects per square metre among those that `class` holds for, over the part of the box `class` holds for (a 5 m
+/// grid of sample places measures the area).
+fn per_m2(
+    objects: &[&GeneratedObject],
+    class: &dyn Fn((f64, f64)) -> bool,
+    (x0, y0, x1, y1): (f64, f64, f64, f64),
+) -> (f64, f64) {
+    let mut cells = 0.0_f64;
+    let mut at = (x0, y0);
+    while at.1 < y1 {
+        at.0 = x0;
+        while at.0 < x1 {
+            if class(at) {
+                cells += 1.0;
+            }
+            at.0 += 5.0;
+        }
+        at.1 += 5.0;
+    }
+    let count = objects
+        .iter()
+        .filter(|o| within_box(o, x0, y0, x1, y1) && class((o.x, o.y)))
+        .count();
+    (count as f64 / (cells * 25.0).max(1.0), cells * 25.0)
+}
+
+/// The effective height at a place of `v`.
+fn eff(v: &Veg, at: (f64, f64)) -> f64 {
+    effective_height_m(&v.hm, &v.p.scale, at, Wander::of(&v.p))
+}
+
+/// Whether `at` lies in the last `thin_m` real metres below `top` and in the stand noise of the profile.
+fn in_stand_zone(v: &Veg, top: f64, at: (f64, f64)) -> (bool, bool) {
+    let data = Wander::of(&v.p).profile.data();
+    let e = eff(v, at);
+    let zone = (top - data.thin_over_m..top).contains(&e);
+    (
+        zone,
+        in_dense_stand(v.p.vegetation.seed, &v.p.scale, data.stand_share, at),
+    )
+}
+
+#[test]
+fn dense_stands_keep_full_density_below_the_tree_line() {
+    // 1560 m at y = 100 to 2040 m at y = 900; the tree line is at 2000 m
+    let v = forest_on(northward(1500.0, 0.6));
+    let objects = v.run(200.0, 100.0, 800.0, 900.0);
+    let forest = of(&objects, "forest");
+    let area = (200.0, 100.0, 800.0, 900.0);
+    // the last stretch before the line, where the thinning is strong (50 to 150 m below it)
+    let near_line = |at| (1850.0..1950.0).contains(&eff(&v, at));
+    let stand = |at| near_line(at) && in_stand_zone(&v, 2000.0, at).1;
+    let open = |at| near_line(at) && !in_stand_zone(&v, 2000.0, at).1;
+    let (in_stands, stand_area) = per_m2(&forest, &stand, area);
+    let (outside, open_area) = per_m2(&forest, &open, area);
+    assert!(
+        stand_area > 4000.0 && open_area > 8000.0,
+        "{stand_area} {open_area}"
+    );
+    assert!(
+        in_stands > 1.3 * outside,
+        "{in_stands} per m2 in stands against {outside} outside"
+    );
+    // a stand keeps the band's density: about as dense as the forest well below the zone
+    let low = |at| (1560.0..1700.0).contains(&eff(&v, at));
+    let (below, _) = per_m2(&forest, &low, area);
+    assert!(
+        in_stands > 0.7 * below,
+        "{in_stands} in stands, {below} below"
+    );
+}
+
+#[test]
+fn outside_stands_the_forest_still_thins() {
+    let v = forest_on(northward(1500.0, 0.6));
+    let objects = v.run(200.0, 100.0, 800.0, 900.0);
+    let forest = of(&objects, "forest");
+    let area = (200.0, 100.0, 800.0, 900.0);
+    let open = |at| {
+        let (zone, stand) = in_stand_zone(&v, 2000.0, at);
+        zone && !stand && eff(&v, at) < 1960.0
+    };
+    let low = |at| (1560.0..1700.0).contains(&eff(&v, at));
+    let (thin, _) = per_m2(&forest, &open, area);
+    let (full, _) = per_m2(&forest, &low, area);
+    assert!(thin < 0.8 * full, "{thin} per m2 in the open, {full} below");
+}
+
+/// A project with one band of `fagus` and `picea` up to 1500 m and nothing above.
+fn mixed_forest_project() -> Project {
+    let mut p = project();
+    p.vegetation.bands = vec![BandSetting {
+        below_m: 1500.0,
+        broadleaved: 0.5,
+        density: 1.0,
+        trees: BTreeMap::from([("fagus".to_owned(), 50.0), ("picea".to_owned(), 50.0)]),
+        bushes: BTreeMap::new(),
+    }];
+    p
+}
+
+#[test]
+fn a_stand_holds_conifers_only() {
+    // 1000 m at y = 0 to 1600 m at y = 1000: the zone of the stands (1250 to 1500 m) lies at y = 420 to 830
+    let v = Veg::new(
+        mixed_forest_project(),
+        Some(&forest_cover),
+        OsmData::default(),
+        Surroundings::default(),
+        northward(1000.0, 0.6),
+    );
+    let objects = v.run(150.0, 300.0, 850.0, 900.0);
+    let forest = of(&objects, "forest");
+    let (mut in_stands, mut elsewhere) = (Vec::new(), Vec::new());
+    for o in forest.iter().filter(|o| v.tag(o).kind == ModelKind::Tree) {
+        let (zone, stand) = in_stand_zone(&v, 1500.0, (o.x, o.y));
+        if zone && stand {
+            in_stands.push(*o);
+        } else if zone {
+            elsewhere.push(*o);
+        }
+    }
+    assert!(in_stands.len() > 40, "{} trees in stands", in_stands.len());
+    assert!(
+        in_stands
+            .iter()
+            .all(|o| v.tag(o).leaf == Leaf::Needleleaved),
+        "a broadleaved tree in a stand"
+    );
+    assert!(
+        elsewhere.iter().any(|o| v.tag(o).leaf == Leaf::Broadleaved),
+        "the open forest keeps its beech"
+    );
+}
+
+#[test]
+fn a_boreal_stand_holds_spruce_only() {
+    let mut p = project();
+    p.climate = Climate::Cold;
+    // 1000 m at y = 0 to 1600 m at y = 1000; the boreal tree line is at 1200 m, stands in the last 150 m
+    let v = Veg::new(
+        p,
+        Some(&forest_cover),
+        OsmData::default(),
+        Surroundings::default(),
+        northward(900.0, 0.5),
+    );
+    assert_eq!(Wander::of(&v.p).profile, TreeLineProfile::Boreal);
+    let objects = v.run(150.0, 200.0, 850.0, 900.0);
+    let forest = of(&objects, "forest");
+    let (mut spruce, mut other_in_stands, mut birch_elsewhere) = (0, 0, 0);
+    for o in forest.iter().filter(|o| v.tag(o).kind == ModelKind::Tree) {
+        let (zone, stand) = in_stand_zone(&v, 1200.0, (o.x, o.y));
+        let species = &v.tag(o).species;
+        if zone && stand {
+            if species.starts_with("picea") {
+                spruce += 1;
+            } else {
+                other_in_stands += 1;
+            }
+        } else if species.starts_with("betula") {
+            birch_elsewhere += 1;
+        }
+    }
+    assert!(spruce > 15, "{spruce} spruces in stands");
+    assert_eq!(other_in_stands, 0);
+    assert!(birch_elsewhere > 0, "birch grows outside the stands");
+}
+
+#[test]
+fn a_dry_map_has_stands_on_north_slopes_only() {
+    // the share of a forest place that a stand holds back from the thinning, where the stand noise marks it
+    let held_back = |hm: Heightmap| -> (usize, usize) {
+        let mut p = project();
+        p.climate = Climate::Dry;
+        let v = Veg::new(
+            p,
+            Some(&forest_cover),
+            OsmData::default(),
+            Surroundings::default(),
+            hm,
+        );
+        assert_eq!(Wander::of(&v.p).profile, TreeLineProfile::Dry);
+        let input = v.input();
+        let (mut marked, mut full) = (0, 0);
+        for i in 0..70 {
+            for j in 0..70 {
+                let at = (200.0 + 10.0 * f64::from(i), 200.0 + 10.0 * f64::from(j));
+                let (zone, stand) = in_stand_zone(&v, 1500.0, at);
+                // (60 to 150 m below the line: nearer the transition may pick the belt, farther the thinning is mild)
+                if zone && stand && (1350.0..1440.0).contains(&eff(&v, at)) {
+                    marked += 1;
+                    // the whole share of the forest: not thinned
+                    if share_at(&input, "forest", at) > 0.999 {
+                        full += 1;
+                    }
+                }
+            }
+        }
+        (marked, full)
+    };
+    // a slope that falls to the north faces north: the shady side carries stands on a dry map
+    let (marked, full) = held_back(northward(1800.0, -0.5));
+    assert!(marked > 60, "{marked} places in the stand noise");
+    assert_eq!(
+        full, marked,
+        "every marked place on the shady side is a stand"
+    );
+    // the same slope turned round: the noise marks places, but no stand grows there
+    let (marked, full) = held_back(northward(1000.0, 0.5));
+    assert!(marked > 60, "{marked} places in the stand noise");
+    assert_eq!(full, 0);
+}
+
+#[test]
+fn stands_are_reproducible_and_tile_local() {
+    // 1800 m at y = 0 to 1951 m at y = 255: the first tile lies in the zone of the stands
+    let hm = northward(1800.0, 0.6);
+    let key = |o: &GeneratedObject| {
+        (
+            o.id.clone(),
+            o.model.clone(),
+            o.x.to_bits(),
+            o.scale.to_bits(),
+        )
+    };
+    let run = |v: &Veg| -> Vec<_> {
+        v.run(0.0, 0.0, 255.0, 255.0)
+            .iter()
+            .filter(|o| within_box(o, 0.0, 0.0, 255.0, 255.0))
+            .map(key)
+            .collect()
+    };
+    let a = forest_on(hm.clone());
+    let first = run(&a);
+    assert!(first.len() > 300, "{} plants", first.len());
+    assert_eq!(first, run(&forest_on(hm.clone())));
+    // ground two tiles away changes nothing in the tile
+    let mut far = hm.clone();
+    for row in 160..256 {
+        for col in 160..256 {
+            far.h[row * 256 + col] += 300.0;
+        }
+    }
+    assert_eq!(first, run(&forest_on(far)));
+    // the stands are the same noise at the same place, and another seed moves them
+    let at = |i: i32| (f64::from(i) * 17.0 + 3.0, f64::from(i) * 9.0 + 4.0);
+    let stands = |seed: u64| -> Vec<bool> {
+        (0..400)
+            .map(|i| in_dense_stand(seed, &a.p.scale, 0.25, at(i)))
+            .collect()
+    };
+    assert_eq!(stands(0), stands(0));
+    assert_ne!(stands(0), stands(5));
+}
+
+#[test]
+fn the_belt_has_closed_thickets() {
+    // 2150 m everywhere: the middle of the belt
+    let v = forest_on(northward(2150.0, 0.0));
+    let objects = v.run(0.0, 0.0, 1000.0, 1000.0);
+    let belt = of(&objects, "dwarf_pine");
+    let share = Wander::of(&v.p).profile.data();
+    let seed = v.p.vegetation.seed;
+    let stand = |at| in_dense_stand(seed, &v.p.scale, share.stand_share, at);
+    let patch = |at| !stand(at) && in_dwarf_patch(seed, &v.p.scale, share.patch_cover, at);
+    let area = (0.0, 0.0, 1000.0, 1000.0);
+    let (thicket, thicket_area) = per_m2(&belt, &stand, area);
+    let (patchy, patch_area) = per_m2(&belt, &patch, area);
+    assert!(thicket_area > 100_000.0 && patch_area > 100_000.0);
+    assert!(
+        thicket > 2.0 * patchy,
+        "{thicket} per m2 in thickets, {patchy} in patches"
+    );
+    // the plants of a thicket touch: closer than the 2.5 m of the patches
+    let thicket_plants: Vec<_> = belt
+        .iter()
+        .filter(|o| o.id.feature.starts_with("dwarf_pine/thicket"))
+        .collect();
+    assert!(thicket_plants.len() > 1000, "{}", thicket_plants.len());
+    let close = thicket_plants.iter().enumerate().any(|(i, a)| {
+        thicket_plants[i + 1..]
+            .iter()
+            .take(200)
+            .any(|b| (a.x - b.x).hypot(a.y - b.y) < 2.4)
+    });
+    assert!(close, "no two plants of a thicket within 2.4 m");
+    // the patches keep their own spacing
+    let plain: Vec<_> = belt
+        .iter()
+        .filter(|o| !o.id.feature.starts_with("dwarf_pine/thicket"))
+        .collect();
+    for (i, a) in plain.iter().enumerate().take(300) {
+        for b in plain[i + 1..].iter().take(300) {
+            assert!((a.x - b.x).hypot(a.y - b.y) >= 2.5 - 1e-6);
+        }
+    }
+    // a belt without stands (a boreal one) has no thicket fill
+    let mut p = project();
+    p.climate = Climate::Cold;
+    let cold = Veg::new(
+        p,
+        Some(&forest_cover),
+        OsmData::default(),
+        Surroundings::default(),
+        northward(1300.0, 0.0),
+    );
+    let objects = cold.run(0.0, 0.0, 1000.0, 1000.0);
+    assert!(of(&objects, "dwarf_pine").len() > 5);
+    assert!(
+        objects
+            .iter()
+            .all(|o| !o.id.feature.starts_with("dwarf_pine/thicket"))
+    );
+}
+
+#[test]
+fn pinus_brutia_is_part_of_the_default_belt() {
+    let v = forest_on(northward(2150.0, 0.0));
+    let objects = v.run(0.0, 0.0, 1000.0, 1000.0);
+    let belt = of(&objects, "dwarf_pine");
+    let brutia: Vec<_> = belt
+        .iter()
+        .filter(|o| o.model.to_lowercase().contains("b_pinusbrutia_1s"))
+        .collect();
+    let share = brutia.len() as f64 / belt.len() as f64;
+    assert!((0.1..0.2).contains(&share), "{share} of {}", belt.len());
+    // a bush at the scale of any plant, not the small scale of the small pines
+    for o in &brutia {
+        assert_eq!(v.tag(o).kind, ModelKind::Bush);
+        assert!((0.89..1.11).contains(&o.scale), "scale {}", o.scale);
+    }
+    // the small pines and the spruce bushes are still there
+    assert!(belt.iter().any(|o| o.model.contains("pinussylvestris")));
+    assert!(belt.iter().any(|o| o.model.contains("piceaabies")));
+}
+
+#[test]
+fn the_belt_falls_back_without_the_nasdara_archive() {
+    let mut v = forest_on(northward(2150.0, 0.0));
+    let with = v.run(0.0, 0.0, 1000.0, 1000.0);
+    let before = of(&with, "dwarf_pine").len();
+    // the tags of a game install without the archive have no model of Nasdara
+    v.tags.retain(|name, _| !name.contains("plants_takistan"));
+    let without = v.run(0.0, 0.0, 1000.0, 1000.0);
+    let belt = of(&without, "dwarf_pine");
+    assert_eq!(belt.len(), before, "every plant keeps its place");
+    assert!(belt.iter().all(|o| !o.model.contains("brutia")));
+    assert!(belt.iter().any(|o| o.model.contains("pinussylvestris")));
+    assert!(belt.iter().any(|o| v.tag(o).kind == ModelKind::Bush));
 }

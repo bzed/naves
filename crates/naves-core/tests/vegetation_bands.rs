@@ -11,9 +11,10 @@
 
 use naves_core::climate::Climate;
 use naves_core::heightmap::Heightmap;
-use naves_core::project::Scale;
+use naves_core::project::{Project, ProjectError, Scale};
 use naves_core::vegetation::bands::{
-    Band, TreeLine, band_for, default_bands, effective_height_m, position_roll, tree_line_m,
+    Band, TreeLine, TreeLineProfile, Wander, band_for, default_bands, effective_height_m,
+    faces_away_from_sun, in_dense_stand, in_dwarf_patch, position_roll, project_bands, tree_line_m,
     tree_may_grow_at,
 };
 
@@ -54,6 +55,15 @@ fn one_to_one() -> Scale {
     }
 }
 
+/// The tree line of the alpine profile for `seed`.
+fn wander(seed: u64, southern: bool) -> Wander {
+    Wander {
+        seed,
+        southern,
+        profile: TreeLineProfile::Alpine,
+    }
+}
+
 fn bands() -> Vec<Band> {
     default_bands(Climate::Temperate)
 }
@@ -71,7 +81,7 @@ fn the_boundary_of_a_band_is_not_one_contour() {
         let mut last = None;
         for i in 0..200 {
             let x = 5.0 * f64::from(i);
-            let eff = effective_height_m(&hm, &half_scale(), (x, y), 7, false);
+            let eff = effective_height_m(&hm, &half_scale(), (x, y), wander(7, false));
             lowest = lowest.min(eff);
             highest = highest.max(eff);
             let upper = band_for(&bands, eff, 0.5).map(|b| b.below_m) == Some(1400.0);
@@ -139,15 +149,15 @@ fn a_south_slope_carries_trees_higher() {
     let north_facing = ramp(1500.0 + rise * 512.0, 0.0, -rise);
     let at = (512.0, 512.0);
     let scale = one_to_one();
-    let sunny = effective_height_m(&south_facing, &scale, at, 3, false);
-    let shady = effective_height_m(&north_facing, &scale, at, 3, false);
+    let sunny = effective_height_m(&south_facing, &scale, at, wander(3, false));
+    let shady = effective_height_m(&north_facing, &scale, at, wander(3, false));
     assert!(
         sunny - shady > 150.0 && sunny - shady < 160.0 + 1e-6,
         "{sunny} against {shady}"
     );
     // a map of the southern hemisphere swaps the signs
-    let sunny_south = effective_height_m(&south_facing, &scale, at, 3, true);
-    let shady_south = effective_height_m(&north_facing, &scale, at, 3, true);
+    let sunny_south = effective_height_m(&south_facing, &scale, at, wander(3, true));
+    let shady_south = effective_height_m(&north_facing, &scale, at, wander(3, true));
     assert!(
         shady_south - sunny_south > 150.0,
         "{shady_south} {sunny_south}"
@@ -158,8 +168,7 @@ fn a_south_slope_carries_trees_higher() {
             &flat(1500.0),
             &scale,
             (10.0 * f64::from(i), 300.0),
-            3,
-            false,
+            wander(3, false),
         );
         assert!((eff - 1500.0).abs() <= 60.0 + 1e-6, "{eff}");
     }
@@ -210,12 +219,12 @@ fn the_default_temperate_bands_end_in_a_belt_of_bushes() {
     assert_eq!(belt.trees.len(), 0);
     assert_eq!(belt.bushes.len(), 1);
     // a tree may stand where a band with trees can still be picked, and in the lowest 100 m of the belt
-    assert!(tree_may_grow_at(&bands, 1500.0));
-    assert!(tree_may_grow_at(&bands, 2040.0));
-    assert!(tree_may_grow_at(&bands, 2099.0));
-    assert!(!tree_may_grow_at(&bands, 2101.0));
-    assert!(!tree_may_grow_at(&bands, 2500.0));
-    assert!(!tree_may_grow_at(&bands, f64::NAN));
+    assert!(tree_may_grow_at(&bands, TreeLineProfile::Alpine, 1500.0));
+    assert!(tree_may_grow_at(&bands, TreeLineProfile::Alpine, 2040.0));
+    assert!(tree_may_grow_at(&bands, TreeLineProfile::Alpine, 2099.0));
+    assert!(!tree_may_grow_at(&bands, TreeLineProfile::Alpine, 2101.0));
+    assert!(!tree_may_grow_at(&bands, TreeLineProfile::Alpine, 2500.0));
+    assert!(!tree_may_grow_at(&bands, TreeLineProfile::Alpine, f64::NAN));
     // no tree band below, no tree: the Kampfzone belongs to the trees under it
     let only_bushes = vec![Band {
         below_m: 3000.0,
@@ -224,20 +233,24 @@ fn the_default_temperate_bands_end_in_a_belt_of_bushes() {
         trees: Vec::new(),
         bushes: vec![("picea".to_owned(), 1.0)],
     }];
-    assert!(!tree_may_grow_at(&only_bushes, 100.0));
+    assert!(!tree_may_grow_at(
+        &only_bushes,
+        TreeLineProfile::Alpine,
+        100.0
+    ));
 }
 
 #[test]
 fn the_tree_line_is_a_pure_function_of_the_seed_and_the_place() {
     let hm = ramp(1900.0, 0.1, 0.2);
     let at = (333.3, 444.4);
-    let a = effective_height_m(&hm, &half_scale(), at, 11, false);
-    assert!((a - effective_height_m(&hm, &half_scale(), at, 11, false)).abs() < 1e-12);
+    let a = effective_height_m(&hm, &half_scale(), at, wander(11, false));
+    assert!((a - effective_height_m(&hm, &half_scale(), at, wander(11, false))).abs() < 1e-12);
     // another seed gives another noise at some places
     let differs = (0..40).any(|i| {
         let p = (20.0 * f64::from(i) + 5.0, 300.0);
-        (effective_height_m(&hm, &half_scale(), p, 11, false)
-            - effective_height_m(&hm, &half_scale(), p, 12, false))
+        (effective_height_m(&hm, &half_scale(), p, wander(11, false))
+            - effective_height_m(&hm, &half_scale(), p, wander(12, false)))
         .abs()
             > 1.0
     });
@@ -251,8 +264,8 @@ fn the_tree_line_is_a_pure_function_of_the_seed_and_the_place() {
     }
     let far = (900.0, 900.0);
     assert!(
-        (effective_height_m(&hm, &half_scale(), far, 11, false)
-            - effective_height_m(&changed, &half_scale(), far, 11, false))
+        (effective_height_m(&hm, &half_scale(), far, wander(11, false))
+            - effective_height_m(&changed, &half_scale(), far, wander(11, false)))
         .abs()
             < 1e-12
     );
@@ -265,4 +278,223 @@ fn the_tree_line_is_a_pure_function_of_the_seed_and_the_place() {
     let mean = rolls.iter().sum::<f64>() / 200.0;
     assert!((0.4..0.6).contains(&mean), "{mean}");
     assert!((position_roll(11, at) - position_roll(12, at)).abs() > 1e-9);
+}
+
+#[test]
+fn each_climate_has_its_own_tree_line_profile() {
+    assert_eq!(
+        TreeLineProfile::for_climate(Climate::Temperate),
+        TreeLineProfile::Alpine
+    );
+    assert_eq!(
+        TreeLineProfile::for_climate(Climate::Cold),
+        TreeLineProfile::Boreal
+    );
+    assert_eq!(
+        TreeLineProfile::for_climate(Climate::Dry),
+        TreeLineProfile::Dry
+    );
+    // the table of design 9.6
+    let [alpine, boreal, dry] = [
+        TreeLineProfile::Alpine,
+        TreeLineProfile::Boreal,
+        TreeLineProfile::Dry,
+    ]
+    .map(TreeLineProfile::data);
+    assert!((alpine.aspect_m - 80.0).abs() < 1e-9 && (boreal.aspect_m - 40.0).abs() < 1e-9);
+    assert!(
+        (dry.aspect_m + 80.0).abs() < 1e-9,
+        "the shady side is higher"
+    );
+    assert!((alpine.thin_over_m - 250.0).abs() < 1e-9);
+    assert!((boreal.thin_over_m - 150.0).abs() < 1e-9);
+    assert!((dry.thin_over_m - 300.0).abs() < 1e-9);
+    assert!((dry.thin_floor - 0.2).abs() < 1e-9 && (alpine.thin_floor - 0.3).abs() < 1e-9);
+    assert!((alpine.belt_m - 300.0).abs() < 1e-9);
+    assert!((boreal.belt_m - 150.0).abs() < 1e-9);
+    assert!((dry.belt_m - 200.0).abs() < 1e-9);
+    assert!((alpine.stand_share - 0.25).abs() < 1e-9);
+    assert!((boreal.stand_share - 0.10).abs() < 1e-9);
+    assert!((dry.stand_share - 0.15).abs() < 1e-9);
+    assert!(alpine.belt_thickets && !boreal.belt_thickets && !dry.belt_thickets);
+    // the thinning of each: the same at 0 m and far away, the profile's own in between
+    for profile in [
+        TreeLineProfile::Alpine,
+        TreeLineProfile::Boreal,
+        TreeLineProfile::Dry,
+    ] {
+        let data = profile.data();
+        let at_line = TreeLine::below_for(profile, 0.0);
+        assert!((at_line.factor_density - data.thin_floor).abs() < 1e-12);
+        assert!((at_line.scale - 0.8).abs() < 1e-12);
+        assert_eq!(at_line.max_size, 1);
+        let far = TreeLine::below_for(profile, data.thin_over_m + 1.0);
+        assert!((far.factor_density - 1.0).abs() < 1e-12);
+        assert_eq!(far.max_size, 3);
+    }
+    // the boreal forest thins over 150 m: 200 m below the line it is whole, 60 m below it is not
+    assert!(
+        (TreeLine::below_for(TreeLineProfile::Boreal, 200.0).factor_density - 1.0).abs() < 1e-12
+    );
+    assert!(TreeLine::below_for(TreeLineProfile::Boreal, 60.0).factor_density < 0.8);
+    assert!(TreeLine::below_for(TreeLineProfile::Dry, 250.0).factor_density < 0.99);
+    // the default bands of each climate end in the belt of its profile
+    let top = |climate: Climate| -> (f64, f64) {
+        let bands = default_bands(climate);
+        let line = tree_line_m(&bands).unwrap();
+        (line, bands.last().unwrap().below_m - line)
+    };
+    assert_eq!(top(Climate::Temperate), (2000.0, 300.0));
+    assert_eq!(top(Climate::Cold), (1200.0, 150.0));
+    assert_eq!(top(Climate::Dry), (1500.0, 200.0));
+}
+
+#[test]
+fn a_dry_map_carries_trees_higher_on_north_slopes() {
+    let rise = 0.577;
+    let south_facing = ramp(1500.0 - rise * 512.0, 0.0, rise);
+    let north_facing = ramp(1500.0 + rise * 512.0, 0.0, -rise);
+    let at = (512.0, 512.0);
+    let scale = one_to_one();
+    let dry = |southern| Wander {
+        seed: 3,
+        southern,
+        profile: TreeLineProfile::Dry,
+    };
+    let sunny = effective_height_m(&south_facing, &scale, at, dry(false));
+    let shady = effective_height_m(&north_facing, &scale, at, dry(false));
+    // up to 80 m the other way round than the alpine profile: 160 m between the two, less the noise
+    assert!(shady - sunny > 100.0, "{shady} {sunny}");
+    // in the southern hemisphere the sun is in the north
+    let sunny_south = effective_height_m(&north_facing, &scale, at, dry(true));
+    let shady_south = effective_height_m(&south_facing, &scale, at, dry(true));
+    assert!(
+        shady_south - sunny_south > 100.0,
+        "{shady_south} {sunny_south}"
+    );
+    // the boreal aspect is 40 m: half the alpine difference, in the alpine direction
+    let boreal = |hm: &Heightmap| {
+        effective_height_m(
+            hm,
+            &scale,
+            at,
+            Wander {
+                seed: 3,
+                southern: false,
+                profile: TreeLineProfile::Boreal,
+            },
+        )
+    };
+    let diff = boreal(&south_facing) - boreal(&north_facing);
+    assert!((50.0..100.0).contains(&diff), "{diff}");
+    // which slopes count as facing away from the sun
+    assert!(faces_away_from_sun(&north_facing, &scale, false, at));
+    assert!(!faces_away_from_sun(&south_facing, &scale, false, at));
+    assert!(faces_away_from_sun(&south_facing, &scale, true, at));
+    assert!(!faces_away_from_sun(&flat(1500.0), &scale, false, at));
+}
+
+#[test]
+fn the_stand_and_patch_noise_cover_their_share() {
+    let scale = half_scale();
+    let share = |f: &dyn Fn((f64, f64)) -> bool| -> f64 {
+        let mut hit = 0;
+        let n = 120;
+        for i in 0..n {
+            for j in 0..n {
+                if f((f64::from(i) * 23.0 + 3.0, f64::from(j) * 23.0 + 5.0)) {
+                    hit += 1;
+                }
+            }
+        }
+        f64::from(hit) / f64::from(n * n)
+    };
+    for want in [0.10, 0.15, 0.25] {
+        let got = share(&|at| in_dense_stand(17, &scale, want, at));
+        assert!(
+            (got - want).abs() < 0.04,
+            "stands: wanted {want}, got {got}"
+        );
+    }
+    for want in [0.35, 0.4, 0.7] {
+        let got = share(&|at| in_dwarf_patch(17, &scale, want, at));
+        assert!(
+            (got - want).abs() < 0.05,
+            "patches: wanted {want}, got {got}"
+        );
+    }
+    assert!(!in_dense_stand(17, &scale, 0.0, (10.0, 10.0)));
+    assert!(in_dense_stand(17, &scale, 1.0, (10.0, 10.0)));
+    // the stand noise is its own: it does not follow the patches
+    let both =
+        share(&|at| in_dense_stand(17, &scale, 0.25, at) && in_dwarf_patch(17, &scale, 0.25, at));
+    assert!(both < 0.15, "{both}");
+}
+
+#[test]
+fn the_profile_can_be_set_in_the_project_file() {
+    let base = Project::new("t", 47.585, 12.965, 2000.0);
+    assert_eq!(base.vegetation.tree_line_profile, None);
+    assert_eq!(Wander::of(&base).profile, TreeLineProfile::Alpine);
+    let text = toml::to_string(&base).unwrap();
+    assert!(!text.contains("tree_line_profile"), "{text}");
+    let with = |value: &str| {
+        let text = text.replace(
+            "[vegetation]",
+            &format!("[vegetation]\ntree_line_profile = \"{value}\""),
+        );
+        Project::parse(&text)
+    };
+    for (name, profile) in [
+        ("alpine", TreeLineProfile::Alpine),
+        ("boreal", TreeLineProfile::Boreal),
+        ("dry", TreeLineProfile::Dry),
+    ] {
+        let p = with(name).unwrap();
+        assert_eq!(p.vegetation.tree_line_profile, Some(profile));
+        assert_eq!(Wander::of(&p).profile, profile);
+        // it survives a round trip
+        let again = Project::parse(&toml::to_string(&p).unwrap()).unwrap();
+        assert_eq!(again.vegetation.tree_line_profile, Some(profile));
+    }
+    // the climate's default is used without it, and a profile overrides the climate's
+    let mut cold = base.clone();
+    cold.climate = Climate::Cold;
+    assert_eq!(Wander::of(&cold).profile, TreeLineProfile::Boreal);
+    cold.vegetation.tree_line_profile = Some(TreeLineProfile::Dry);
+    assert_eq!(Wander::of(&cold).profile, TreeLineProfile::Dry);
+    // the belt above the tree line takes the profile's depth
+    let mut temperate = base;
+    temperate.vegetation.tree_line_profile = Some(TreeLineProfile::Boreal);
+    let bands = project_bands(&temperate);
+    assert!((bands.last().unwrap().below_m - 2150.0).abs() < 1e-9);
+    // an unknown profile is refused
+    assert!(
+        matches!(with("tundra"), Err(ProjectError::Parse(_))),
+        "unknown name"
+    );
+}
+
+#[test]
+fn a_tree_does_not_grow_in_a_belt_between_two_tree_bands() {
+    let tree_band = |below_m: f64| Band {
+        below_m,
+        broadleaved: 0.0,
+        density: 1.0,
+        trees: vec![("picea".to_owned(), 1.0)],
+        bushes: Vec::new(),
+    };
+    let belt = Band {
+        trees: Vec::new(),
+        bushes: vec![("picea".to_owned(), 1.0)],
+        ..tree_band(1000.0)
+    };
+    // trees to 500 m, a belt of bushes to 1000 m, trees again to 1500 m
+    let bands = vec![tree_band(500.0), belt, tree_band(1500.0)];
+    let alpine = TreeLineProfile::Alpine;
+    assert!(tree_may_grow_at(&bands, alpine, 300.0));
+    assert!(tree_may_grow_at(&bands, alpine, 540.0));
+    // the upper band's own upper limit used to let a tree stand in the belt
+    assert!(!tree_may_grow_at(&bands, alpine, 800.0));
+    assert!(tree_may_grow_at(&bands, alpine, 1100.0));
 }

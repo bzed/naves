@@ -16,10 +16,15 @@ use crate::climate::Climate;
 use crate::fill::{FillPreset, weighted};
 use crate::surface::SurfaceClass;
 use crate::surround::{KeepKind, YOUNG_ONLY_FROM_M};
-use crate::vegetation::bands::{Band, has_trees, tree_line_at};
+use crate::vegetation::bands::{
+    Band, DWARF_PINE_SPECIES, StandRule, Wander, has_trees, tree_line_at,
+};
 use crate::vegetation::tags::{Kind, Leaf, Stand, TreeTags, Variant};
 
-use super::{DWARF_PINE_SHARE, KAMPF_TREE_SHARE, VegetationInput, in_kampfzone, in_patch, site};
+use super::{
+    KAMPF_TREE_SHARE, THICKET_PRESET, VegetationInput, in_forest_stand, in_kampfzone, in_patch,
+    site,
+};
 
 /// Palms, figs and oleander grow only this close to water or settlement ground in a dry climate (map metres).
 const WET_REACH_M: f64 = 200.0;
@@ -38,8 +43,8 @@ const SOLITARY_SIZES: &Sizes = &[(3, 50.0), (2, 40.0), (1, 10.0)];
 const ANY_SIZE: &Sizes = &[(1, 1.0), (2, 1.0), (3, 1.0)];
 const YOUNG_SIZES: &Sizes = &[(2, 60.0), (1, 40.0)];
 
-/// The species of the small trees that stand in a belt of bushes beside its bushes (the game has no *Pinus mugo*).
-const DWARF_PINE_SPECIES: &str = "pinussylvestris";
+/// The species of the low pine of the Nasdara archive that stands in the dwarf-pine belt (design 9.6).
+const BRUTIA_SPECIES: &str = "pinusbrutia";
 
 /// Share of the objects of the forest edge that are bushes.
 const EDGE_BUSH_SHARE: f64 = 0.6;
@@ -62,6 +67,11 @@ struct Spec {
     prefixes: Vec<(String, f64)>,
     role: Role,
     palms: bool,
+}
+
+/// The rule for the species of a dense stand in the project's tree-line profile.
+fn stand_rule(input: &VegetationInput<'_>) -> StandRule {
+    Wander::of(input.project).profile.data().stand_rule
 }
 
 /// How many wishes still hold in an attempt: 0 none are given up, 1 the winter variants, 2 also the stand, 3 also the
@@ -165,10 +175,15 @@ enum Recipe {
     DwarfBush,
     DwarfTree,
     DwarfPine,
+    DwarfBrutia,
+    /// The forest in a dense stand: conifers only (design 9.6).
+    StandForest,
+    /// The edge trees in a dense stand.
+    StandEdgeTree,
 }
 
 impl Recipe {
-    const ALL: [Recipe; 17] = [
+    const ALL: [Recipe; 20] = [
         Recipe::Forest,
         Recipe::Undergrowth,
         Recipe::EdgeBush,
@@ -186,6 +201,9 @@ impl Recipe {
         Recipe::DwarfBush,
         Recipe::DwarfTree,
         Recipe::DwarfPine,
+        Recipe::DwarfBrutia,
+        Recipe::StandForest,
+        Recipe::StandEdgeTree,
     ];
 
     /// The leaf type the recipe asks for, given the one that the place or the preset suggests.
@@ -199,6 +217,7 @@ impl Recipe {
             | Recipe::Single
             | Recipe::Row => suggested,
             Recipe::Park => Some(Leaf::Broadleaved),
+            // the stand decides the leaf type, not OpenStreetMap
             _ => None,
         }
     }
@@ -217,11 +236,28 @@ impl Recipe {
                 | Recipe::Riparian
                 | Recipe::DwarfTree
                 | Recipe::DwarfPine
+                | Recipe::StandForest
+                | Recipe::StandEdgeTree
         )
     }
 
+    /// The recipe for a plant in a dense stand: the same wish with conifers only.
+    fn in_stand(self) -> Recipe {
+        match self {
+            Recipe::Forest => Recipe::StandForest,
+            Recipe::EdgeTree => Recipe::StandEdgeTree,
+            other => other,
+        }
+    }
+
+    /// A wish for one species by its prefix (the small pines, the Nasdara pine): it never gives the species up, so
+    /// where the models are missing it has no answer and the caller takes something else.
+    fn wants_species(self) -> bool {
+        matches!(self, Recipe::DwarfPine | Recipe::DwarfBrutia)
+    }
+
     /// What the recipe asks for in a band (`None` above the last one).
-    fn spec(self, band: Option<&Band>, leaf: Option<Leaf>) -> Spec {
+    fn spec(self, band: Option<&Band>, leaf: Option<Leaf>, rule: StandRule) -> Spec {
         let leaf = self.leaf(leaf);
         let trees = |sizes: &Sizes, stand: Stand, palms: bool| Spec {
             kind: Kind::Tree,
@@ -259,6 +295,8 @@ impl Recipe {
         };
         match self {
             Recipe::Forest => trees(FOREST_SIZES, Stand::Forest, false),
+            Recipe::StandForest => in_stand(trees(FOREST_SIZES, Stand::Forest, false), rule),
+            Recipe::StandEdgeTree => in_stand(trees(EDGE_TREE_SIZES, Stand::Solitary, false), rule),
             Recipe::Undergrowth => bushes(Some(Stand::Forest)),
             Recipe::EdgeBush | Recipe::DwarfBush => bushes(None),
             Recipe::EdgeTree => trees(EDGE_TREE_SIZES, Stand::Solitary, false),
@@ -283,7 +321,27 @@ impl Recipe {
                 prefixes: vec![(DWARF_PINE_SPECIES.to_owned(), 1.0)],
                 ..free(Kind::Tree, ONE, None, Role::Any)
             },
+            // the low pine of the Nasdara archive, a bush
+            Recipe::DwarfBrutia => Spec {
+                prefixes: vec![(BRUTIA_SPECIES.to_owned(), 1.0)],
+                ..free(Kind::Bush, ONE, None, Role::Any)
+            },
         }
+    }
+}
+
+/// `spec` for a dense stand: the band's needleleaved trees, or the one species that the profile's rule names.
+fn in_stand(spec: Spec, rule: StandRule) -> Spec {
+    match rule {
+        StandRule::Conifers => Spec {
+            leaf: Some(Leaf::Needleleaved),
+            ..spec
+        },
+        StandRule::Species(prefix) => Spec {
+            leaf: None,
+            prefixes: vec![(prefix.to_owned(), 1.0)],
+            ..spec
+        },
     }
 }
 
@@ -475,12 +533,13 @@ impl ModelCache {
     #[must_use]
     pub fn new(input: &VegetationInput<'_>) -> ModelCache {
         let climate = input.project.climate;
+        let rule = stand_rule(input);
         let mut tables = BTreeMap::new();
         let mut wet = BTreeMap::new();
         let bands = std::iter::once(None).chain((0..input.bands.len()).map(Some));
         let bands: Vec<Option<usize>> = bands.collect();
         for recipe in Recipe::ALL {
-            let matters = wet_matters(input, &recipe.spec(None, None));
+            let matters = wet_matters(input, &recipe.spec(None, None, rule));
             wet.insert(recipe, matters);
             for &band in &bands {
                 for leaf in [None, Some(Leaf::Broadleaved), Some(Leaf::Needleleaved)] {
@@ -514,6 +573,8 @@ struct Ctx<'a> {
     site: super::Site,
     flags: Flags,
     osm_leaf: Option<Leaf>,
+    /// The place lies in a dense stand of the forest (design 9.6).
+    stand: bool,
 }
 
 impl<'a> Ctx<'a> {
@@ -524,8 +585,13 @@ impl<'a> Ctx<'a> {
     ) -> Ctx<'a> {
         let site = site(input, at);
         let climate = input.project.climate;
-        let line = tree_line_at(input.bands, site.effective_m);
+        let line = tree_line_at(
+            input.bands,
+            Wander::of(input.project).profile,
+            site.effective_m,
+        );
         Ctx {
+            stand: in_forest_stand(input, site, at),
             input,
             cache,
             band_index: site.band,
@@ -539,6 +605,15 @@ impl<'a> Ctx<'a> {
                     .min(if young_growth_only(input, at) { 2 } else { 3 }),
             },
             osm_leaf: input.forest.osm_leaf(at),
+        }
+    }
+
+    /// The recipe for a plant of the forest at the place: the stand's when the place lies in a dense stand.
+    fn in_stand(&self, recipe: Recipe) -> Recipe {
+        if self.stand {
+            recipe.in_stand()
+        } else {
+            recipe
         }
     }
 
@@ -561,6 +636,7 @@ impl<'a> Ctx<'a> {
         r: f64,
     ) -> Option<String> {
         let band = band_index.and_then(|i| self.input.bands.get(i));
+        let rule = stand_rule(self.input);
         if recipe.is_tree() && recipe != Recipe::DwarfPine && band.is_none_or(|b| !has_trees(b)) {
             // (the dwarf pines stand in the belt's own band)
             // above the tree line, or in a belt of bushes
@@ -568,13 +644,18 @@ impl<'a> Ctx<'a> {
         }
         let matters = match self.cache.and_then(|c| c.wet.get(&recipe)) {
             Some(m) => *m,
-            None => wet_matters(self.input, &recipe.spec(band, leaf)),
+            None => wet_matters(self.input, &recipe.spec(band, leaf, rule)),
         };
         let flags = Flags {
             wet: matters && near_wet(self.input, at),
             ..self.flags
         };
-        ATTEMPTS.iter().find_map(|&keep| {
+        let attempts = if recipe.wants_species() {
+            SPECIES_ATTEMPTS
+        } else {
+            ATTEMPTS.len()
+        };
+        ATTEMPTS.iter().take(attempts).find_map(|&keep| {
             if keep.0 == 0 && !flags.snowy {
                 // the same as the next attempt
                 return None;
@@ -582,10 +663,11 @@ impl<'a> Ctx<'a> {
             let k = key(recipe, band_index, leaf, flags, keep);
             let table = match self.cache.and_then(|c| c.tables.get(&k)) {
                 Some(cell) => cell.get_or_init(|| {
-                    Table::build(self.input, &recipe.spec(band, leaf), flags, keep)
+                    Table::build(self.input, &recipe.spec(band, leaf, rule), flags, keep)
                 }),
                 None => {
-                    return Table::build(self.input, &recipe.spec(band, leaf), flags, keep).pick(r);
+                    return Table::build(self.input, &recipe.spec(band, leaf, rule), flags, keep)
+                        .pick(r);
                 }
             };
             table.pick(r)
@@ -594,7 +676,7 @@ impl<'a> Ctx<'a> {
 
     /// The first `attempts` attempts for a wish for one species.
     fn species(&self, recipe: Recipe, name: String, at: (f64, f64), r: f64) -> Option<String> {
-        let mut spec = recipe.spec(self.band(), None);
+        let mut spec = recipe.spec(self.band(), None, stand_rule(self.input));
         spec.palms = false;
         spec.prefixes = vec![(name, 1.0)];
         let flags = Flags {
@@ -670,14 +752,14 @@ pub(super) fn choose(
     let ctx = Ctx::new(input, cache, at);
     let leaf = ctx.osm_leaf;
     match base {
-        "forest" => ctx.recipe(Recipe::Forest, leaf, at, r),
+        "forest" => ctx.recipe(ctx.in_stand(Recipe::Forest), leaf, at, r),
         "undergrowth" => ctx.recipe(Recipe::Undergrowth, leaf, at, r),
         "forest_edge" => {
             if r < EDGE_BUSH_SHARE {
                 ctx.recipe(Recipe::EdgeBush, leaf, at, r / EDGE_BUSH_SHARE)
             } else {
                 let r = (r - EDGE_BUSH_SHARE) / (1.0 - EDGE_BUSH_SHARE);
-                ctx.recipe(Recipe::EdgeTree, leaf, at, r)
+                ctx.recipe(ctx.in_stand(Recipe::EdgeTree), leaf, at, r)
             }
         }
         "scrub" if r < SCRUB_TREE_SHARE => {
@@ -695,7 +777,7 @@ pub(super) fn choose(
         "vineyard" => ctx.recipe(Recipe::Vineyard, None, at, r),
         "orchard" => ctx.recipe(Recipe::Orchard, None, at, r),
         "riparian" => ctx.recipe(Recipe::Riparian, None, at, r),
-        "dwarf_pine" => dwarf_pine(&ctx, at, r),
+        "dwarf_pine" => dwarf_pine(&ctx, base_is_thicket(preset), at, r),
         _ => None,
     }
 }
@@ -727,17 +809,24 @@ fn single_or_row(
     ctx.recipe(recipe, leaf, at, r)
 }
 
-/// A plant of the dwarf-pine belt: a low conifer bush of the belt's band; in the lowest 100 m of the belt, outside
-/// its patches a small tree of the last band with trees, and inside a few of them too.
-fn dwarf_pine(ctx: &Ctx<'_>, at: (f64, f64), r: f64) -> Option<String> {
+/// Whether `preset` is the belt's closed thicket.
+fn base_is_thicket(preset: &FillPreset) -> bool {
+    preset.id == THICKET_PRESET
+}
+
+/// A plant of the dwarf-pine belt: a low conifer bush of the belt's band, among them small pines and the Nasdara
+/// pine (design 9.6); in the Kampfzone, outside the patches a small tree of the last band with trees, and inside a
+/// few of them too. A closed `thicket` counts as a patch.
+fn dwarf_pine(ctx: &Ctx<'_>, thicket: bool, at: (f64, f64), r: f64) -> Option<String> {
     let belt = ctx.band_index?;
-    let pine = |r: f64| ctx.recipe(Recipe::DwarfPine, None, at, r);
+    let data = Wander::of(ctx.input.project).profile.data();
+    let bush = |r: f64| ctx.recipe(Recipe::DwarfBush, None, at, r);
     let tree = |r: f64| ctx.recipe_in(belt.checked_sub(1), Recipe::DwarfTree, None, at, r);
     let kampf = in_kampfzone(ctx.input, ctx.site);
-    if kampf && !in_patch(ctx.input, at) {
+    if kampf && !thicket && !in_patch(ctx.input, at) {
         return tree(r);
     }
-    // inside a patch: the single trees of the Kampfzone, then the small pines, then the bushes
+    // inside a patch: the single trees of the Kampfzone, then the Nasdara pine, the small pines, the bushes
     let r = if kampf {
         if r < KAMPF_TREE_SHARE {
             return tree(r / KAMPF_TREE_SHARE);
@@ -746,14 +835,19 @@ fn dwarf_pine(ctx: &Ctx<'_>, at: (f64, f64), r: f64) -> Option<String> {
     } else {
         r
     };
-    if r < DWARF_PINE_SHARE {
-        pine(r / DWARF_PINE_SHARE)
-    } else {
-        ctx.recipe(
-            Recipe::DwarfBush,
-            None,
-            at,
-            (r - DWARF_PINE_SHARE) / (1.0 - DWARF_PINE_SHARE),
-        )
+    let (brutia, pines) = (data.brutia_share, data.small_pine_share);
+    if r < brutia {
+        // where the archive or the model is missing the choice falls to a bush, without a finding
+        let r = r / brutia;
+        return ctx
+            .recipe(Recipe::DwarfBrutia, None, at, r)
+            .or_else(|| bush(r));
     }
+    if r < brutia + pines {
+        let r = (r - brutia) / pines;
+        return ctx
+            .recipe(Recipe::DwarfPine, None, at, r)
+            .or_else(|| bush(r));
+    }
+    bush((r - brutia - pines) / (1.0 - brutia - pines))
 }

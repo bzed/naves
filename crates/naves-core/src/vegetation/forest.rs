@@ -844,8 +844,7 @@ pub fn paint_forest_floor(
                     Some(Leaf::Broadleaved) => SurfaceClass::ForestDeciduous,
                     Some(Leaf::Needleleaved) => SurfaceClass::ForestConifer,
                     None => {
-                        let effective =
-                            effective_height_m(hm, scale, centre, wander.seed, wander.southern);
+                        let effective = effective_height_m(hm, scale, centre, wander);
                         let roll = position_roll(wander.seed, centre);
                         if band_for(bands, effective, roll).is_some_and(|b| b.broadleaved >= 0.5) {
                             SurfaceClass::ForestDeciduous

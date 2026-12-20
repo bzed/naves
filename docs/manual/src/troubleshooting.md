@@ -129,7 +129,7 @@ tree, and report the place if no edit of yours is near. Only the build reports i
 **`tree_above_tree_line` (warning)**
 A tree (not a bush) stands at an effective height (real height plus the tree-line noise and aspect, see the Vegetation
 chapter) where the altitude bands let no tree grow (above the last band with trees; the lowest 100 m of a belt of bushes
-above it allow single trees, and the small pines of the `dwarf_pine` fill may stand in the belt). Usually a tree edit that moved a tree up the slope, or `[[vegetation.band]]` entries that end below
+above it allow single trees on the alpine profile, and only the small pines of the `dwarf_pine` fill may stand in the belt). Usually a tree edit that moved a tree up the slope, or `[[vegetation.band]]` entries that end below
 the terrain. Only the build reports it, not the GUI or the MCP tools.
 
 **`vegetation_followers_dropped` (information)**

@@ -19,7 +19,7 @@ use naves_core::objects::{GeneratedObject, ObjectId, OrphanedEdit, PinnedEdit, P
 use naves_core::project::Project;
 use naves_core::surface::{SurfaceGrid, SurfaceSources};
 use naves_core::surround::{Earthwork, ExclusionMask, Followers, Surroundings, earthwork_ground};
-use naves_core::validate::{Rule, Violation, check_vegetation};
+use naves_core::validate::{Rule, VegetationChecks, Violation, check_vegetation};
 use naves_core::vegetation::VegetationReport;
 use naves_core::vegetation::bands::{
     Band, Wander, band_for, effective_height_m, position_roll, project_bands,
@@ -345,16 +345,14 @@ pub fn vegetation(p: &VegetationParams<'_>) -> Result<VegetationBuilt, BuildErro
     // the numbers of the report count the plants as they stand after the edits
     let typed_by_osm = count_plants(&mut built.report, p, &preset_of, &built.objects);
     fill_report(&mut built, p, &fills, typed_by_osm);
-    let found = check_vegetation(
-        &built.objects,
-        &mask,
-        &p.ground.bands,
-        p.heightmap,
-        &project.scale,
-        Wander::of(project),
-        &tags,
-        &built.report,
-    );
+    let ground = VegetationChecks {
+        bands: &p.ground.bands,
+        hm: p.heightmap,
+        scale: &project.scale,
+        wander: Wander::of(project),
+        tags: &tags,
+    };
+    let found = check_vegetation(&built.objects, &mask, &ground, &built.report);
     built.violations.extend(found);
     Ok(built)
 }
@@ -418,13 +416,7 @@ fn count_plants(
             .or(fill)
             .map_or("unknown", |k| k.split('/').next().unwrap_or(k));
         let wander = Wander::of(p.project);
-        let effective = effective_height_m(
-            p.heightmap,
-            &p.project.scale,
-            at,
-            wander.seed,
-            wander.southern,
-        );
+        let effective = effective_height_m(p.heightmap, &p.project.scale, at, wander);
         let band = band_for(&p.ground.bands, effective, position_roll(wander.seed, at));
         let band_name = band.map_or_else(
             || "above".to_owned(),

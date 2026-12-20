@@ -25,8 +25,9 @@ use crate::surround::{
     follow_line, follow_point,
 };
 use crate::vegetation::bands::{
-    Band, KAMPFZONE_M, Wander, band_index_for, clump_noise, clumped_factor, effective_height_m,
-    has_trees, in_dwarf_patch, is_belt, position_roll, tree_line_at,
+    Band, Wander, band_index_for, clump_noise, clumped_factor, effective_height_m,
+    faces_away_from_sun, has_trees, in_dense_stand, in_dwarf_patch, is_belt, position_roll,
+    tree_line_at, tree_line_m,
 };
 use crate::vegetation::forest::Forest;
 use crate::vegetation::tags::{Kind as PlantKind, Leaf, TreeTags};
@@ -311,6 +312,22 @@ impl Builder<'_, '_> {
                 "dwarf_pine",
                 1.0,
             ));
+            if Wander::of(self.input.project).profile.data().belt_thickets {
+                // the closed thickets of the belt (design 9.6): the plants touch, at the spacing of a hedge
+                let key = THICKET_PRESET;
+                if let Some(base) = self.base.get("dwarf_pine") {
+                    let mut thicket = base.clone();
+                    key.clone_into(&mut thicket.id);
+                    // the density follows the spacing: the plants close up to the distance of a hedge's plants
+                    let close = self.spacing("hedge") / base.spacing_m;
+                    thicket.spacing_m = self.spacing("hedge");
+                    thicket.density_per_ha = base.density_per_ha / (close * close);
+                    self.out.extra_presets.insert(key.to_owned(), thicket);
+                }
+                self.out
+                    .areas
+                    .push(area(key.to_owned(), vec![shapes::square(size)], key, 1.0));
+            }
         }
         if has_class(self.input.surfaces, SurfaceClass::Scrub) {
             self.out.areas.push(area(
@@ -575,17 +592,16 @@ fn has_class(grid: &SurfaceGrid, class: SurfaceClass) -> bool {
     (0..count).any(|i| grid.class_of(i) == Some(class))
 }
 
-/// The share of the candidates of the dwarf-pine belt outside its patches that stay, in the lowest [`KAMPFZONE_M`]
-/// of the belt (single small trees of the last tree band).
+/// The share of the candidates of the dwarf-pine belt outside its patches that stay, in the lowest Kampfzone of the
+/// belt (single small trees of the last tree band).
 const KAMPF_TREE_ACCEPT: f64 = 0.05;
-/// The share of the plants inside a patch of the belt's lowest [`KAMPFZONE_M`] that are small trees.
+/// The share of the plants inside a patch of the belt's Kampfzone that are small trees.
 pub(super) const KAMPF_TREE_SHARE: f64 = 0.04;
-/// The share of the plants in a patch of the belt that are small pines (stand-ins for the dwarf pine, which the
-/// game lacks); the rest are bushes.
-pub(super) const DWARF_PINE_SHARE: f64 = 0.3;
 /// The factor on the scale of the small trees of the belt (the spec says 0.5 to 0.7; the scale of a plant is 0.9 to
 /// 1.1 of this).
 const DWARF_TREE_SCALE: f64 = 0.6;
+/// The key of the preset of the belt's closed thickets: the dwarf-pine preset with the spacing of a hedge.
+pub(super) const THICKET_PRESET: &str = "dwarf_pine/thicket";
 
 /// The fills of a map, in the order they take their places: the map-wide forest, edge, undergrowth and scrub,
 /// the tree groups, the strips (scrub under power lines, riparian), the parks, then the rows, hedges and trees.
@@ -621,28 +637,68 @@ pub(super) struct Site {
 
 pub(super) fn site(input: &VegetationInput<'_>, at: (f64, f64)) -> Site {
     let p = input.project;
-    let Wander { seed, southern } = Wander::of(p);
-    let effective_m = effective_height_m(input.heightmap, &p.scale, at, seed, southern);
+    let wander = Wander::of(p);
+    let effective_m = effective_height_m(input.heightmap, &p.scale, at, wander);
     Site {
         effective_m,
-        band: band_index_for(input.bands, effective_m, position_roll(seed, at)),
+        band: band_index_for(input.bands, effective_m, position_roll(wander.seed, at)),
     }
 }
 
-/// Whether `site` lies in the lowest [`KAMPFZONE_M`] of a belt of bushes that has a band with trees under it.
+/// Whether `site` lies in the Kampfzone of the profile (the lowest 100 m of the alpine one) of a belt of bushes that
+/// has a band with trees under it.
 pub(super) fn in_kampfzone(input: &VegetationInput<'_>, site: Site) -> bool {
+    let kampf_m = Wander::of(input.project).profile.data().kampfzone_m;
     let Some(i) = site.band else { return false };
     let Some(under) = i.checked_sub(1).and_then(|k| input.bands.get(k)) else {
         return false;
     };
-    input.bands.get(i).is_some_and(is_belt)
+    kampf_m > 0.0
+        && input.bands.get(i).is_some_and(is_belt)
         && has_trees(under)
-        && site.effective_m < under.below_m + KAMPFZONE_M
+        && site.effective_m < under.below_m + kampf_m
 }
 
 /// Whether `at` lies in a patch of the dwarf-pine belt.
 pub(super) fn in_patch(input: &VegetationInput<'_>, at: (f64, f64)) -> bool {
-    in_dwarf_patch(input.project.vegetation.seed, &input.project.scale, at)
+    let cover = Wander::of(input.project).profile.data().patch_cover;
+    in_dwarf_patch(
+        input.project.vegetation.seed,
+        &input.project.scale,
+        cover,
+        at,
+    )
+}
+
+/// Whether `at` lies in a dense stand of the profile (design 9.6), without regard to the height.
+fn in_stand_noise(input: &VegetationInput<'_>, at: (f64, f64)) -> bool {
+    let share = Wander::of(input.project).profile.data().stand_share;
+    in_dense_stand(
+        input.project.vegetation.seed,
+        &input.project.scale,
+        share,
+        at,
+    )
+}
+
+/// Whether the forest at `at` stands in a dense stand (design 9.6): in the last stretch below the tree line where
+/// the forest thins out, in the stand noise and, on a dry map, on a slope that faces away from the sun.
+pub(super) fn in_forest_stand(input: &VegetationInput<'_>, site: Site, at: (f64, f64)) -> bool {
+    let wander = Wander::of(input.project);
+    let data = wander.profile.data();
+    let Some(top) = tree_line_m(input.bands) else {
+        return false;
+    };
+    top - site.effective_m < data.thin_over_m
+        && in_stand_noise(input, at)
+        && (!data.stands_on_shade_only
+            || faces_away_from_sun(input.heightmap, &input.project.scale, wander.southern, at))
+}
+
+/// Whether the belt at `at` has a closed thicket (design 9.6): the profile has them and the place is in the stand
+/// noise.
+fn in_thicket(input: &VegetationInput<'_>, at: (f64, f64)) -> bool {
+    Wander::of(input.project).profile.data().belt_thickets && in_stand_noise(input, at)
 }
 
 /// The width of the forest edge in map metres.
@@ -651,7 +707,8 @@ fn edge_reach_m(input: &VegetationInput<'_>) -> f64 {
 }
 
 /// The density factor of the altitude band at `at`, times the thinning of the tree line (design 9.5: from 250 m below
-/// the line the density falls to 0.3, in clumps); 0 above the last band (no trees).
+/// the line the density falls to 0.3, in clumps; design 9.6: not in a dense stand, which keeps the full density);
+/// 0 above the last band (no trees).
 fn band_density(input: &VegetationInput<'_>, at: (f64, f64)) -> f64 {
     let site = site(input, at);
     // a belt of bushes is no forest
@@ -662,14 +719,19 @@ fn band_density(input: &VegetationInput<'_>, at: (f64, f64)) -> f64 {
     else {
         return 0.0;
     };
-    let line = tree_line_at(input.bands, site.effective_m);
+    if in_forest_stand(input, site, at) {
+        return band.density;
+    }
+    let profile = Wander::of(input.project).profile;
+    let line = tree_line_at(input.bands, profile, site.effective_m);
     let clump = clump_noise(input.project.vegetation.seed, &input.project.scale, at);
     band.density * clumped_factor(line.factor_density, clump)
 }
 
 /// The share of the dwarf-pine belt that stays at `at`: in a patch of a band with bushes and no trees all of it
-/// (nothing on rock), outside the patches only the single small trees of the lowest 100 m.
-fn dwarf_pine_share(input: &VegetationInput<'_>, at: (f64, f64)) -> f64 {
+/// (nothing on rock), outside the patches only the single small trees of the Kampfzone. Where the belt has a closed
+/// thicket (`thicket`: the fill with the spacing of a hedge) the thicket takes the place of the patch.
+fn dwarf_pine_share(input: &VegetationInput<'_>, thicket: bool, at: (f64, f64)) -> f64 {
     let site = site(input, at);
     if !site
         .band
@@ -679,7 +741,12 @@ fn dwarf_pine_share(input: &VegetationInput<'_>, at: (f64, f64)) -> f64 {
     {
         return 0.0;
     }
-    if in_patch(input, at) {
+    let in_thicket = in_thicket(input, at);
+    if thicket {
+        f64::from(in_thicket)
+    } else if in_thicket {
+        0.0
+    } else if in_patch(input, at) {
         1.0
     } else if in_kampfzone(input, site) {
         KAMPF_TREE_ACCEPT
@@ -740,7 +807,7 @@ pub fn share_at(input: &VegetationInput<'_>, preset: &str, at: (f64, f64)) -> f6
                 .fold(0.0, f64::max)
         }
         "riparian" => 1.0 - forest.share(at),
-        "dwarf_pine" => dwarf_pine_share(input, at),
+        "dwarf_pine" => dwarf_pine_share(input, preset.ends_with("/thicket"), at),
         "tree_group" | "park" => f64::from(band_density(input, at) > 0.0),
         _ => 1.0,
     }
@@ -830,7 +897,12 @@ pub fn place_fills(
         o.scale *= if o.id.feature.starts_with("dwarf_pine") {
             DWARF_TREE_SCALE
         } else {
-            tree_line_at(input.bands, site(input, (o.x, o.y)).effective_m).scale
+            tree_line_at(
+                input.bands,
+                Wander::of(input.project).profile,
+                site(input, (o.x, o.y)).effective_m,
+            )
+            .scale
         };
     }
     objects

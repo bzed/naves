@@ -364,7 +364,8 @@
 'dz\plants_takistan\bush\b_peganumharmala_1s.p3d' = { species = 'peganumharmala', leaf = 'broadleaved', kind = 'bush', size = 1, stand = 'solitary', climate = ['dry'] }
 'dz\plants_takistan\bush\b_peganumharmala_2s.p3d' = { species = 'peganumharmala', leaf = 'broadleaved', kind = 'bush', size = 2, stand = 'solitary', climate = ['dry'] }
 'dz\plants_takistan\bush\b_peganumharmala_2sb.p3d' = { species = 'peganumharmala', leaf = 'broadleaved', kind = 'bush', size = 2, stand = 'solitary', climate = ['dry'] }
-'dz\plants_takistan\bush\b_pinusbrutia_1s.p3d' = { species = 'pinusbrutia', leaf = 'needleleaved', kind = 'bush', size = 1, stand = 'solitary', climate = ['dry'] }
+# b_pinusbrutia_1s also suits the temperate climate: it is a part of the dwarf-pine belt (design 9.6)
+'dz\plants_takistan\bush\b_pinusbrutia_1s.p3d' = { species = 'pinusbrutia', leaf = 'needleleaved', kind = 'bush', size = 1, stand = 'solitary', climate = ['temperate', 'dry'] }
 'dz\plants_takistan\tree\t_ficusbenjamina_1s.p3d' = { species = 'ficusbenjamina', leaf = 'broadleaved', kind = 'tree', size = 1, stand = 'solitary', climate = ['dry'] }
 'dz\plants_takistan\tree\t_ficusbenjamina_2d.p3d' = { species = 'ficusbenjamina', leaf = 'broadleaved', kind = 'dead', size = 2, stand = 'solitary', climate = ['dry'] }
 'dz\plants_takistan\tree\t_ficusbenjamina_2s.p3d' = { species = 'ficusbenjamina', leaf = 'broadleaved', kind = 'tree', size = 2, stand = 'solitary', climate = ['dry'] }

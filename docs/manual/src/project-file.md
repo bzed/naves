@@ -230,12 +230,15 @@ seed of a map is visible in its file.
 |---|---|---|
 | `seed` | 0 | 0 to 9223372036854775807; every random choice of the fills starts from it, so the same seed and the same inputs give the same trees |
 | `density` | 1.0 | 0 to 4; factor on the density of every fill, 0 plants nothing |
+| `tree_line_profile` | from the climate | `"alpine"`, `"boreal"` or `"dry"`; how the tree line wanders, thins out and ends, and how dense its stands are (the Vegetation chapter has the table). Without it a temperate climate uses `alpine`, a cold one `boreal` and a dry one `dry` |
 
 ### `[[vegetation.band]]`: altitude bands
 
 Which trees grow at which height. Without any `[[vegetation.band]]` the bands of the climate are used (for a
 temperate climate: beech, oak, ash, maple, birch, spruce and pine below 800 m, mostly spruce and beech to 1400 m,
-spruce and larch to 1800 m, a sparse larch and spruce tree line to 2000 m, nothing above). One or more
+spruce and larch to 1800 m, a sparse larch and spruce tree line to 2000 m, a belt of dwarf pines to 2300 m, nothing
+above; a cold climate has birch and spruce to 1200 m and a belt to 1350 m, a dry one pine and olive to 1500 m and a belt
+to 1700 m). One or more
 `[[vegetation.band]]` entries replace that whole table.
 
 ```toml

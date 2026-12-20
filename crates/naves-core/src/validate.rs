@@ -32,7 +32,7 @@ use crate::surface::SurfaceClass;
 use crate::surround::{ExclusionMask, KeepKind};
 use crate::vegetation::VegetationReport;
 use crate::vegetation::bands::{
-    Band, Wander, belt_may_hold_at, effective_height_m, tree_may_grow_at,
+    Band, DWARF_PINE_SPECIES, Wander, belt_may_hold_at, effective_height_m, tree_may_grow_at,
 };
 use crate::vegetation::tags::{Kind, TreeTags};
 
@@ -397,29 +397,43 @@ fn violation(rule: Rule, at: (f64, f64), message: String) -> Violation {
     Violation { rule, at, message }
 }
 
+/// What the vegetation checks read besides the plants: the altitude bands, the ground, the tree line and the tags.
+#[derive(Clone, Copy)]
+pub struct VegetationChecks<'a> {
+    /// The altitude bands of the project.
+    pub bands: &'a [Band],
+    /// The ground as built.
+    pub hm: &'a Heightmap,
+    /// The map's scales.
+    pub scale: &'a Scale,
+    /// The seed, hemisphere and tree-line profile.
+    pub wander: Wander,
+    /// The tags of the plant models.
+    pub tags: &'a BTreeMap<String, TreeTags>,
+}
+
 /// The findings about the vegetation of a finished build: a plant inside the outline of a road, path, water bank,
 /// rail bed, building, lot, bridge deck, placed model, ski piste or aeroway (the exclusion mask failed: `tree_on_road`,
 /// `tree_in_water`, `tree_on_rail`, `tree_in_building`; piste and aeroway count as `tree_in_building`), a tree
 /// where the altitude bands let none grow (`tree_above_tree_line`: no band with trees can be picked at its effective
-/// height, design 9.5; the lowest 100 m of a belt of bushes over the last tree band allow single trees), and, when `report` counts any, one `vegetation_followers_dropped` at the worst site. Bushes get the
+/// height, design 9.5; the Kampfzone of a belt of bushes over the last tree band allows single trees, and the belt holds the small pines of the `dwarf_pine` fill and nothing else with a trunk, design 9.6), and, when `report` counts any, one `vegetation_followers_dropped` at the worst site. Bushes get the
 /// mask findings only: scrub, hedges and the like are not placed by band. `tags` says which model is a tree; a model
 /// it does not know gets the mask findings only. Where shapes overlap the mask names the deepest one, so a plant is
 /// reported once. One mask query per plant.
 #[must_use]
-#[expect(
-    clippy::too_many_arguments,
-    reason = "the plants, what is kept free, the bands and the ground they read, the tags and the report: one finding list"
-)]
 pub fn check_vegetation(
     trees: &[PlacedObject],
     mask: &ExclusionMask,
-    bands: &[Band],
-    hm: &Heightmap,
-    scale: &Scale,
-    wander: Wander,
-    tags: &BTreeMap<String, TreeTags>,
+    ground: &VegetationChecks<'_>,
     report: &VegetationReport,
 ) -> Vec<Violation> {
+    let VegetationChecks {
+        bands,
+        hm,
+        scale,
+        wander,
+        tags,
+    } = *ground;
     let mut out = Vec::new();
     for tree in trees {
         let at = (tree.x, tree.y);
@@ -454,14 +468,18 @@ pub fn check_vegetation(
             .get(&tree.model.to_lowercase())
             .is_some_and(|t| t.kind == Kind::Tree);
         if is_tree {
-            let effective = effective_height_m(hm, scale, at, wander.seed, wander.southern);
-            // the small trees of the dwarf-pine fill stand in the belt, the forest's do not
-            let dwarf = tree
+            let effective = effective_height_m(hm, scale, at, wander);
+            // only the small pines of the dwarf-pine fill stand in the belt (the Kampfzone's trees are the band's);
+            // the forest's trees do not
+            let dwarf_pine = tree
                 .id
                 .as_ref()
-                .is_some_and(|id| id.feature.starts_with("dwarf_pine"));
-            let allowed =
-                tree_may_grow_at(bands, effective) || (dwarf && belt_may_hold_at(bands, effective));
+                .is_some_and(|id| id.feature.starts_with("dwarf_pine"))
+                && tags
+                    .get(&tree.model.to_lowercase())
+                    .is_some_and(|t| t.species == DWARF_PINE_SPECIES);
+            let allowed = tree_may_grow_at(bands, wander.profile, effective)
+                || (dwarf_pine && belt_may_hold_at(bands, effective));
             if !allowed {
                 out.push(violation(
                     Rule::TreeAboveTreeLine,

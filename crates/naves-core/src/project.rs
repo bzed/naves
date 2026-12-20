@@ -72,6 +72,10 @@ pub struct VegetationSettings {
     /// The altitude bands (`[[vegetation.band]]`); when there are any they replace the defaults of the climate.
     #[serde(default, rename = "band", skip_serializing_if = "Vec::is_empty")]
     pub bands: Vec<BandSetting>,
+    /// How the tree line wanders, thins out and ends (`"alpine"`, `"boreal"` or `"dry"`; design 9.6); without it
+    /// the climate decides (temperate: alpine, cold: boreal, dry: dry).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tree_line_profile: Option<crate::vegetation::bands::TreeLineProfile>,
 }
 
 /// One altitude band of `[[vegetation.band]]`: which trees grow below a real height.
@@ -113,6 +117,7 @@ impl Default for VegetationSettings {
             seed: 0,
             density: 1.0,
             bands: Vec::new(),
+            tree_line_profile: None,
         }
     }
 }

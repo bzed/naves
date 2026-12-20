@@ -2547,9 +2547,9 @@ mod trees {
     use naves_core::objects::PlacedObject;
     use naves_core::project::Scale;
     use naves_core::surround::{ExclusionMask, KeepKind, KeptShape, Outline, Surroundings};
-    use naves_core::validate::{Rule, check_vegetation};
+    use naves_core::validate::{Rule, VegetationChecks, Violation, check_vegetation};
     use naves_core::vegetation::VegetationReport;
-    use naves_core::vegetation::bands::{Band, Wander, default_bands};
+    use naves_core::vegetation::bands::{Band, TreeLineProfile, Wander, default_bands};
     use naves_core::vegetation::tags::{Kind, Leaf, Stand, TreeTags};
     use std::collections::BTreeMap;
 
@@ -2619,6 +2619,7 @@ mod trees {
     }
 
     const BUSH: &str = "dz\\plants\\bush\\b_corylus.p3d";
+    const PINE: &str = "dz\\plants\\tree\\t_pinussylvestris_1s.p3d";
 
     fn tags() -> BTreeMap<String, TreeTags> {
         let tag = |kind| TreeTags {
@@ -2639,7 +2640,37 @@ mod trees {
                 tag(Kind::Tree),
             ),
             (BUSH.to_string(), tag(Kind::Bush)),
+            (
+                PINE.to_string(),
+                TreeTags {
+                    species: "pinussylvestris".to_string(),
+                    ..tag(Kind::Tree)
+                },
+            ),
         ])
+    }
+
+    /// `check_vegetation` on a ground of `height` metres with the alpine tree line.
+    fn check(
+        trees: &[PlacedObject],
+        mask: &ExclusionMask,
+        bands: &[Band],
+        height: f32,
+        report: &VegetationReport,
+    ) -> Vec<Violation> {
+        let (hm, scale, tags) = (hm(height), scale(), tags());
+        let ground = VegetationChecks {
+            bands,
+            hm: &hm,
+            scale: &scale,
+            wander: Wander {
+                seed: 0,
+                southern: false,
+                profile: TreeLineProfile::Alpine,
+            },
+            tags: &tags,
+        };
+        check_vegetation(trees, mask, &ground, report)
     }
 
     fn bush(x: f64, y: f64) -> PlacedObject {
@@ -2656,22 +2687,10 @@ mod trees {
         height: f32,
         report: &VegetationReport,
     ) -> Vec<Rule> {
-        check_vegetation(
-            trees,
-            &mask(shapes),
-            bands,
-            &hm(height),
-            &scale(),
-            Wander {
-                seed: 0,
-                southern: false,
-            },
-            &tags(),
-            report,
-        )
-        .iter()
-        .map(|v| v.rule)
-        .collect()
+        check(trees, &mask(shapes), bands, height, report)
+            .iter()
+            .map(|v| v.rule)
+            .collect()
     }
 
     fn bands() -> Vec<Band> {
@@ -2766,19 +2785,7 @@ mod trees {
         let found = run(&[tree(10.0, 10.0)], Vec::new(), &bushes_only, 100.0, &r);
         assert_eq!(found, vec![Rule::TreeAboveTreeLine]);
         // the message says which height counted
-        let found = check_vegetation(
-            &[tree(10.0, 10.0)],
-            &mask(Vec::new()),
-            &bands(),
-            &hm(2500.0),
-            &scale(),
-            Wander {
-                seed: 0,
-                southern: false,
-            },
-            &tags(),
-            &r,
-        );
+        let found = check(&[tree(10.0, 10.0)], &mask(Vec::new()), &bands(), 2500.0, &r);
         assert!(
             found[0].message.contains("effective"),
             "{}",
@@ -2801,7 +2808,10 @@ mod trees {
     fn a_tree_of_the_dwarf_pine_fill_is_fine_in_the_belt_and_nowhere_else_above_the_line() {
         let r = VegetationReport::default();
         // 2200 m is the middle of the belt (2000 to 2300 m), whatever the noise says
-        let pine = of_fill("dwarf_pine", (10.0, 10.0));
+        let pine = PlacedObject {
+            model: PINE.to_string(),
+            ..of_fill("dwarf_pine", (10.0, 10.0))
+        };
         assert_eq!(
             run(
                 std::slice::from_ref(&pine),
@@ -2822,6 +2832,30 @@ mod trees {
         assert_eq!(
             run(&[pine], Vec::new(), &bands(), 2500.0, &r),
             vec![Rule::TreeAboveTreeLine]
+        );
+    }
+
+    #[test]
+    fn tree_above_tree_line_accepts_only_belt_plants() {
+        let r = VegetationReport::default();
+        // 2200 m: the middle of the belt. A spruce of the dwarf-pine fill is no dwarf pine
+        let spruce = of_fill("dwarf_pine", (10.0, 10.0));
+        assert_eq!(
+            run(&[spruce], Vec::new(), &bands(), 2200.0, &r),
+            vec![Rule::TreeAboveTreeLine]
+        );
+        // the small pine and the bushes of the belt are fine
+        let pine = PlacedObject {
+            model: PINE.to_string(),
+            ..of_fill("dwarf_pine/thicket", (10.0, 10.0))
+        };
+        let bush = PlacedObject {
+            model: BUSH.to_string(),
+            ..of_fill("dwarf_pine", (20.0, 10.0))
+        };
+        assert_eq!(
+            run(&[pine, bush], Vec::new(), &bands(), 2200.0, &r),
+            Vec::<Rule>::new()
         );
     }
 
@@ -2877,19 +2911,7 @@ mod trees {
             followers_dropped_site: Some((12.0, 34.0)),
             ..VegetationReport::default()
         };
-        let found = check_vegetation(
-            &[],
-            &mask(Vec::new()),
-            &bands(),
-            &hm(100.0),
-            &scale(),
-            Wander {
-                seed: 0,
-                southern: false,
-            },
-            &tags(),
-            &r,
-        );
+        let found = check(&[], &mask(Vec::new()), &bands(), 100.0, &r);
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].rule, Rule::VegetationFollowersDropped);
         assert_eq!(found[0].at, (12.0, 34.0));

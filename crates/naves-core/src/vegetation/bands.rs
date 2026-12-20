@@ -7,22 +7,150 @@ use crate::climate::Climate;
 use crate::fill::rng::hash_of;
 use crate::heightmap::Heightmap;
 use crate::project::{BandSetting, Project, Scale};
+use serde::{Deserialize, Serialize};
+use std::sync::OnceLock;
 
-/// Two bands mix over this many metres of effective height, centred on the boundary (design 9.5).
+/// Two bands mix over this many metres of effective height, centred on the boundary (design 9.5). Every tree-line
+/// profile uses it: the table of design 9.6 gives no other value.
 pub const TRANSITION_M: f64 = 100.0;
-/// The tree line wanders up and down by at most this many metres (real) with the noise.
-pub const WANDER_M: f64 = 60.0;
-/// A south-facing slope carries trees this many metres higher, a north-facing one lower (real metres).
-pub const ASPECT_M: f64 = 80.0;
 /// The slope (real degrees) from which the aspect term has its full size.
 const ASPECT_FULL_DEG: f64 = 25.0;
-/// The forest thins out over this many metres below the tree line.
-pub const THIN_OVER_M: f64 = 250.0;
-/// The trees of the last tree band stand singly this many metres into the belt above it (the Kampfzone).
-pub const KAMPFZONE_M: f64 = 100.0;
 /// Wavelengths of the noise in real metres.
 const LONG_WAVE_M: f64 = 400.0;
 const SHORT_WAVE_M: f64 = 120.0;
+/// The species of the small pines that stand in the dwarf-pine belt beside its bushes (the game has no *Pinus mugo*).
+pub const DWARF_PINE_SPECIES: &str = "pinussylvestris";
+
+/// Which species stand in a dense stand of the forest below the tree line (design 9.6).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StandRule {
+    /// The band's needleleaved trees, whatever the species.
+    Conifers,
+    /// The trees of this species prefix only (lower case).
+    Species(&'static str),
+}
+
+/// The numbers of one tree-line profile (design 9.6): how the tree line wanders, thins out and ends.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ProfileData {
+    /// The tree line wanders up and down by at most this many metres (real) with the noise.
+    pub wander_m: f64,
+    /// Metres (real) that a slope facing the sun carries trees higher at full slope; negative where the shady
+    /// (moist) slope carries them higher.
+    pub aspect_m: f64,
+    /// The forest thins out over this many metres below the tree line.
+    pub thin_over_m: f64,
+    /// The factor on the density at the tree line (the density falls to it).
+    pub thin_floor: f64,
+    /// No tree of size 3 stands within this many metres below the tree line.
+    pub no_big_trees_m: f64,
+    /// The depth of the belt of bushes above the tree line in the default bands (real metres).
+    pub belt_m: f64,
+    /// The bush species prefixes and shares of the belt in the default bands.
+    pub belt_bushes: &'static [(&'static str, f64)],
+    /// The trees of the last tree band stand singly this many metres into the belt above it (the Kampfzone); 0
+    /// for no trees in the belt.
+    pub kampfzone_m: f64,
+    /// The share (0 to 1) of the area, in the last [`ProfileData::thin_over_m`] below the line, that lies in dense
+    /// stands.
+    pub stand_share: f64,
+    /// What stands in those stands.
+    pub stand_rule: StandRule,
+    /// Stands only grow on the slopes where the tree line lies lower (the shady side of a dry map).
+    pub stands_on_shade_only: bool,
+    /// The belt has closed thickets in the same stands (hedge spacing).
+    pub belt_thickets: bool,
+    /// The share (0 to 1) of the belt's ground that its patches cover.
+    pub patch_cover: f64,
+    /// The share of the plants of a patch that are small pines.
+    pub small_pine_share: f64,
+    /// The share of the plants of a patch that are `b_pinusbrutia_1s`.
+    pub brutia_share: f64,
+}
+
+/// Which tree line a map has (design 9.6): the numbers of the alpine one are those of design 9.5.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TreeLineProfile {
+    /// The Alps: tall forest, small sparse conifers, dwarf-pine belt, nothing. The temperate climate's.
+    Alpine,
+    /// Northern forest: birch and spruce thin out over a short distance, a sparse belt of dwarf birch and spruce
+    /// bushes. The cold climate's.
+    Boreal,
+    /// Dry mountains: open pine woodland, scrub above, the moist (shady) slopes carry trees higher. The dry
+    /// climate's.
+    Dry,
+}
+
+impl TreeLineProfile {
+    /// The profile that a climate has unless the project says otherwise.
+    #[must_use]
+    pub fn for_climate(climate: Climate) -> TreeLineProfile {
+        match climate {
+            Climate::Temperate => TreeLineProfile::Alpine,
+            Climate::Cold => TreeLineProfile::Boreal,
+            Climate::Dry => TreeLineProfile::Dry,
+        }
+    }
+
+    /// The numbers of the profile.
+    #[must_use]
+    pub fn data(self) -> ProfileData {
+        match self {
+            TreeLineProfile::Alpine => ProfileData {
+                wander_m: 60.0,
+                aspect_m: 80.0,
+                thin_over_m: 250.0,
+                thin_floor: 0.3,
+                no_big_trees_m: 150.0,
+                belt_m: 300.0,
+                belt_bushes: &[("picea", 100.0)],
+                kampfzone_m: 100.0,
+                stand_share: 0.25,
+                stand_rule: StandRule::Conifers,
+                stands_on_shade_only: false,
+                belt_thickets: true,
+                patch_cover: 0.7,
+                small_pine_share: 0.3,
+                brutia_share: 0.15,
+            },
+            TreeLineProfile::Boreal => ProfileData {
+                wander_m: 60.0,
+                aspect_m: 40.0,
+                thin_over_m: 150.0,
+                thin_floor: 0.3,
+                no_big_trees_m: 150.0,
+                belt_m: 150.0,
+                belt_bushes: &[("betula", 50.0), ("picea", 50.0)],
+                kampfzone_m: 0.0,
+                stand_share: 0.10,
+                stand_rule: StandRule::Species("picea"),
+                stands_on_shade_only: false,
+                belt_thickets: false,
+                patch_cover: 0.35,
+                small_pine_share: 0.0,
+                brutia_share: 0.0,
+            },
+            TreeLineProfile::Dry => ProfileData {
+                wander_m: 60.0,
+                aspect_m: -80.0,
+                thin_over_m: 300.0,
+                thin_floor: 0.2,
+                no_big_trees_m: 150.0,
+                belt_m: 200.0,
+                belt_bushes: &[("pinus", 60.0), ("peganum", 40.0)],
+                kampfzone_m: 0.0,
+                stand_share: 0.15,
+                stand_rule: StandRule::Species("pinus"),
+                stands_on_shade_only: true,
+                belt_thickets: false,
+                patch_cover: 0.4,
+                small_pine_share: 0.0,
+                brutia_share: 0.0,
+            },
+        }
+    }
+}
 
 /// The trees of one altitude band.
 #[derive(Debug, Clone, PartialEq)]
@@ -53,17 +181,21 @@ fn own(list: &[(&str, f64)]) -> Vec<(String, f64)> {
     list.iter().map(|&(n, s)| (n.to_owned(), s)).collect()
 }
 
-/// The default bands of a climate (design 5.4), in ascending order of height.
+/// The default bands of a climate (design 5.4), in ascending order of height, with the belt of bushes above the tree
+/// line that the climate's own [`TreeLineProfile`] has.
 #[must_use]
 pub fn default_bands(climate: Climate) -> Vec<Band> {
-    match climate {
+    default_bands_for(climate, TreeLineProfile::for_climate(climate))
+}
+
+/// [`default_bands`] with the belt above the tree line of `profile` (its depth and bushes; design 9.6).
+#[must_use]
+pub fn default_bands_for(climate: Climate, profile: TreeLineProfile) -> Vec<Band> {
+    let mut bands = match climate {
         Climate::Temperate => {
             // the tree line thins out by itself (design 9.5), so the band has the full density
             let mut tree_line = band(2000.0, 0.0, 1.0, &[("larix", 50.0), ("picea", 50.0)]);
             tree_line.bushes = own(&[("betula", 50.0), ("picea", 50.0)]);
-            // the dwarf-pine belt: low conifer bushes (the game has no Pinus mugo), no trees
-            let mut belt = band(2300.0, 0.0, 1.0, &[]);
-            belt.bushes = own(&[("picea", 100.0)]);
             vec![
                 band(
                     800.0,
@@ -92,19 +224,28 @@ pub fn default_bands(climate: Climate) -> Vec<Band> {
                 ),
                 band(1800.0, 0.0, 1.0, &[("picea", 70.0), ("larix", 30.0)]),
                 tree_line,
-                belt,
             ]
         }
         Climate::Cold => vec![band(1200.0, 0.5, 1.0, &[("betula", 50.0), ("picea", 50.0)])],
         Climate::Dry => vec![band(1500.0, 0.3, 1.0, &[("pinus", 70.0), ("olea", 30.0)])],
+    };
+    // the belt above the last band: low bushes, no trees (the game has no Pinus mugo; design 9.5, 9.6)
+    let data = profile.data();
+    if let Some(top) = bands.last().map(|b| b.below_m)
+        && data.belt_m > 0.0
+    {
+        let mut belt = band(top + data.belt_m, 0.0, 1.0, &[]);
+        belt.bushes = own(data.belt_bushes);
+        bands.push(belt);
     }
+    bands
 }
 
 /// The bands of a project: its `[[vegetation.band]]` when it has any, else the defaults of its climate.
 #[must_use]
 pub fn project_bands(project: &Project) -> Vec<Band> {
     if project.vegetation.bands.is_empty() {
-        return default_bands(project.climate);
+        return default_bands_for(project.climate, Wander::of(project).profile);
     }
     project.vegetation.bands.iter().map(from_setting).collect()
 }
@@ -145,22 +286,29 @@ pub fn real_height_m(hm: &crate::heightmap::Heightmap, height_scale: f64, at: (f
         }
 }
 
-/// What the noise of the tree line depends on besides the place: the project's vegetation seed and the hemisphere.
+/// What the tree line depends on besides the place: the project's vegetation seed, the hemisphere and the profile.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Wander {
     /// `[vegetation] seed`.
     pub seed: u64,
     /// The map lies in the southern hemisphere (negative latitude), so that north-facing slopes carry trees higher.
     pub southern: bool,
+    /// The numbers of the tree line (design 9.6).
+    pub profile: TreeLineProfile,
 }
 
 impl Wander {
-    /// The seed and hemisphere of a project.
+    /// The seed, hemisphere and profile of a project: the `tree_line_profile` of its `[vegetation]` section, else
+    /// the profile of its climate.
     #[must_use]
     pub fn of(project: &Project) -> Wander {
         Wander {
             seed: project.vegetation.seed,
             southern: project.area.center_lat < 0.0,
+            profile: project
+                .vegetation
+                .tree_line_profile
+                .unwrap_or_else(|| TreeLineProfile::for_climate(project.climate)),
         }
     }
 }
@@ -178,23 +326,31 @@ pub struct TreeLine {
 }
 
 impl TreeLine {
-    /// The effect `distance_m` below the tree line: none from 250 m down, then a smooth fall to 0.3 of the
-    /// density and 0.8 of the scale at the line; no size 3 in the last 150 m, size 1 in the last 50 m. A distance
-    /// that is not above 0 (at or above the line) counts as 0, one that is not a number as far away.
+    /// The effect `distance_m` below the tree line of the alpine profile; see [`TreeLine::below_for`].
     #[must_use]
     pub fn below(distance_m: f64) -> TreeLine {
+        TreeLine::below_for(TreeLineProfile::Alpine, distance_m)
+    }
+
+    /// The effect `distance_m` below the tree line of `profile`: none from [`ProfileData::thin_over_m`] down (250 m
+    /// alpine), then a smooth fall to [`ProfileData::thin_floor`] of the density (0.3) and 0.8 of the scale at the
+    /// line; no size 3 in the last [`ProfileData::no_big_trees_m`], size 1 in the last 50 m. A distance that is not
+    /// above 0 (at or above the line) counts as 0, one that is not a number as far away.
+    #[must_use]
+    pub fn below_for(profile: TreeLineProfile, distance_m: f64) -> TreeLine {
+        let data = profile.data();
         let d = if distance_m.is_nan() {
-            THIN_OVER_M
+            data.thin_over_m
         } else {
             distance_m.max(0.0)
         };
-        let u = (d / THIN_OVER_M).min(1.0);
+        let u = (d / data.thin_over_m).min(1.0);
         let smooth = u * u * (3.0 - 2.0 * u);
         TreeLine {
-            factor_density: 0.3 + 0.7 * smooth,
+            factor_density: data.thin_floor + (1.0 - data.thin_floor) * smooth,
             max_size: if d < 50.0 {
                 1
-            } else if d < 150.0 {
+            } else if d < data.no_big_trees_m {
                 2
             } else {
                 3
@@ -222,26 +378,41 @@ pub fn tree_line_m(bands: &[Band]) -> Option<f64> {
     bands.iter().rev().find(|b| has_trees(b)).map(|b| b.below_m)
 }
 
-/// The effect of the tree line at an effective height; none when there is no tree band.
+/// The effect of the tree line of `profile` at an effective height; none when there is no tree band.
 #[must_use]
-pub fn tree_line_at(bands: &[Band], effective_m: f64) -> TreeLine {
+pub fn tree_line_at(bands: &[Band], profile: TreeLineProfile, effective_m: f64) -> TreeLine {
     tree_line_m(bands).map_or_else(
-        || TreeLine::below(THIN_OVER_M),
-        |top| TreeLine::below(top - effective_m),
+        || TreeLine::below_for(profile, profile.data().thin_over_m),
+        |top| TreeLine::below_for(profile, top - effective_m),
     )
 }
 
-/// Whether a tree may stand at an effective height: a band with trees can still be picked there (the transition
-/// reaches 50 m over its top), or it is in the lowest [`KAMPFZONE_M`] of a belt of bushes right above such a band.
+/// The lowest effective height at which band `i` can be picked: 50 m under the top of the band below it (the
+/// transition); no limit for the first band.
+fn picked_from(bands: &[Band], i: usize) -> f64 {
+    i.checked_sub(1)
+        .and_then(|k| bands.get(k))
+        .map_or(f64::NEG_INFINITY, |under| {
+            under.below_m - TRANSITION_M / 2.0
+        })
+}
+
+/// Whether a tree may stand at an effective height: a band with trees can still be picked there (from 50 m under
+/// the top of the band below it to 50 m over its own top; the transition), or it is in the lowest
+/// [`ProfileData::kampfzone_m`] of a belt of bushes right above such a band.
 #[must_use]
-pub fn tree_may_grow_at(bands: &[Band], effective_m: f64) -> bool {
+pub fn tree_may_grow_at(bands: &[Band], profile: TreeLineProfile, effective_m: f64) -> bool {
     if effective_m.is_nan() {
         return false;
     }
+    let kampf_m = profile.data().kampfzone_m;
     bands.iter().enumerate().any(|(i, b)| {
         has_trees(b)
+            && effective_m >= picked_from(bands, i)
             && (effective_m < b.below_m + TRANSITION_M / 2.0
-                || (effective_m < b.below_m + KAMPFZONE_M && bands.get(i + 1).is_some_and(is_belt)))
+                || (kampf_m > 0.0
+                    && effective_m < b.below_m + kampf_m
+                    && bands.get(i + 1).is_some_and(is_belt)))
     })
 }
 
@@ -250,13 +421,9 @@ pub fn tree_may_grow_at(bands: &[Band], effective_m: f64) -> bool {
 #[must_use]
 pub fn belt_may_hold_at(bands: &[Band], effective_m: f64) -> bool {
     bands.iter().enumerate().any(|(i, b)| {
-        let from = i
-            .checked_sub(1)
-            .and_then(|k| bands.get(k))
-            .map_or(f64::NEG_INFINITY, |under| {
-                under.below_m - TRANSITION_M / 2.0
-            });
-        is_belt(b) && effective_m >= from && effective_m < b.below_m + TRANSITION_M / 2.0
+        is_belt(b)
+            && effective_m >= picked_from(bands, i)
+            && effective_m < b.below_m + TRANSITION_M / 2.0
     })
 }
 
@@ -324,13 +491,67 @@ pub fn clumped_factor(factor: f64, clump: f64) -> f64 {
     (factor + (n - 0.5) * 2.0 * room).clamp(0.0, 1.0)
 }
 
+/// The noise of the patches of the dwarf-pine belt: 0 to 1, wavelengths 120 m and 40 m real.
+fn patch_noise(seed: u64, h: f64, at: (f64, f64)) -> f64 {
+    0.65 * value_noise(seed, 3, at, 120.0 * h) + 0.35 * value_noise(seed, 4, at, 40.0 * h)
+}
+
+/// The noise of the dense stands (design 9.6): its own lattices (salts 6 and 7), wavelengths 150 m and 50 m real.
+fn stand_noise(seed: u64, h: f64, at: (f64, f64)) -> f64 {
+    0.65 * value_noise(seed, 6, at, 150.0 * h) + 0.35 * value_noise(seed, 7, at, 50.0 * h)
+}
+
+/// The value that a noise exceeds over the share `cover` of the area: the quantile of the noise over a grid of
+/// 256 x 256 places (a fixed seed, a step of a fifth of the long wavelength, so about 50 long waves across).
+fn exceeded_by(
+    cache: &'static OnceLock<Vec<f64>>,
+    noise: fn(u64, f64, (f64, f64)) -> f64,
+    step_m: f64,
+    cover: f64,
+) -> f64 {
+    if cover.is_nan() || cover <= 0.0 {
+        return f64::INFINITY;
+    }
+    if cover >= 1.0 {
+        return f64::NEG_INFINITY;
+    }
+    let sorted = cache.get_or_init(|| {
+        let mut values = Vec::with_capacity(256 * 256);
+        for i in 0..256_u32 {
+            for j in 0..256_u32 {
+                let at = (f64::from(i) * step_m, f64::from(j) * step_m);
+                values.push(noise(0x5eed, 1.0, at));
+            }
+        }
+        values.sort_by(f64::total_cmp);
+        values
+    });
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::cast_precision_loss,
+        reason = "an index into 65536 values, from a number clamped to 0..1"
+    )]
+    let at = (((1.0 - cover) * sorted.len() as f64).floor() as usize).min(sorted.len() - 1);
+    sorted.get(at).copied().unwrap_or(f64::INFINITY)
+}
+
 /// Whether a place lies in a patch of the dwarf-pine belt: a thresholded noise of patches of about 20 to 80 m
-/// (real) with open ground between them.
+/// (real) with open ground between them; the patches cover the share `cover` of the ground (design 9.6).
 #[must_use]
-pub fn in_dwarf_patch(seed: u64, scale: &Scale, at: (f64, f64)) -> bool {
+pub fn in_dwarf_patch(seed: u64, scale: &Scale, cover: f64, at: (f64, f64)) -> bool {
+    static SORTED: OnceLock<Vec<f64>> = OnceLock::new();
     let h = horizontal(scale);
-    let n = 0.65 * value_noise(seed, 3, at, 120.0 * h) + 0.35 * value_noise(seed, 4, at, 40.0 * h);
-    n > 0.5
+    patch_noise(seed, h, at) > exceeded_by(&SORTED, patch_noise, 24.0, cover)
+}
+
+/// Whether a place lies in a dense stand (design 9.6): a thresholded noise of stands of about 30 to 150 m (real)
+/// across, which cover the share `share` of the ground.
+#[must_use]
+pub fn in_dense_stand(seed: u64, scale: &Scale, share: f64, at: (f64, f64)) -> bool {
+    static SORTED: OnceLock<Vec<f64>> = OnceLock::new();
+    let h = horizontal(scale);
+    stand_noise(seed, h, at) > exceeded_by(&SORTED, stand_noise, 30.0, share)
 }
 
 /// A number in `0..1` that belongs to a map position and the project seed: the roll that picks one of two bands in
@@ -347,19 +568,48 @@ pub fn position_roll(seed: u64, at: (f64, f64)) -> f64 {
     unit_of(hash_of(seed, &["band_roll"], (fold(at.0), fold(at.1)), 0))
 }
 
-/// The height at which a plant at `at` counts for the altitude bands: the real height, plus a smooth seeded noise
-/// (two octaves of 400 m and 120 m real, up to 60 m), plus up to 80 m on a south-facing slope and minus up to 80 m
-/// on a north-facing one, in proportion to the slope (full from 25 degrees; none on flat ground). On a map of the
-/// southern hemisphere (`southern`: the area's latitude is negative) the signs of the aspect swap. A pure function
-/// of the seed, the ground around the place and the place.
+/// How the ground around `at` faces: the cosine of the slope's direction towards the south (1 faces south, -1
+/// north) and the slope's strength, 0 on flat ground to 1 from 25 degrees real. The gradient is taken over about
+/// 15 m real either side (not one cell: a DEM is rough). `None` on flat ground.
+fn facing_of(hm: &Heightmap, scale: &Scale, at: (f64, f64)) -> Option<(f64, f64)> {
+    let height_scale = if scale.height > 0.0 {
+        scale.height
+    } else {
+        1.0
+    };
+    let h = horizontal(scale);
+    let d = (15.0 * h).max(f64::from(hm.cell_m));
+    let height = |x: f64, y: f64| f64::from(hm.sample(x, y).height);
+    let gx = (height(at.0 + d, at.1) - height(at.0 - d, at.1)) / (2.0 * d);
+    let gy = (height(at.0, at.1 + d) - height(at.0, at.1 - d)) / (2.0 * d);
+    let steep = gx.hypot(gy);
+    if steep > 0.0 && steep.is_finite() {
+        let slope_deg = (steep * h / height_scale).atan().to_degrees();
+        // the ground rises to the north where the slope faces south
+        Some((gy / steep, (slope_deg / ASPECT_FULL_DEG).clamp(0.0, 1.0)))
+    } else {
+        None
+    }
+}
+
+/// Whether the slope at `at` faces away from the sun (north in the northern hemisphere, south in the southern) and
+/// is steep enough to count: the shady, moist side that a dry map's stands grow on.
 #[must_use]
-pub fn effective_height_m(
-    hm: &Heightmap,
-    scale: &Scale,
-    at: (f64, f64),
-    seed: u64,
-    southern: bool,
-) -> f64 {
+pub fn faces_away_from_sun(hm: &Heightmap, scale: &Scale, southern: bool, at: (f64, f64)) -> bool {
+    let sign = if southern { -1.0 } else { 1.0 };
+    facing_of(hm, scale, at)
+        .is_some_and(|(south, strength)| sign * south < -0.25 && strength >= 0.2)
+}
+
+/// The height at which a plant at `at` counts for the altitude bands: the real height, plus a smooth seeded noise
+/// (two octaves of 400 m and 120 m real, up to the profile's wander, 60 m), plus up to the profile's aspect (80 m
+/// alpine) on a slope that faces the sun and minus that on one that faces away, in proportion to the slope (full
+/// from 25 degrees; none on flat ground). On a map of the southern hemisphere (`wander.southern`: the area's
+/// latitude is negative) the signs of the aspect swap. A pure function of the seed, the ground around the place
+/// and the place.
+#[must_use]
+pub fn effective_height_m(hm: &Heightmap, scale: &Scale, at: (f64, f64), wander: Wander) -> f64 {
+    let data = wander.profile.data();
     let height_scale = if scale.height > 0.0 {
         scale.height
     } else {
@@ -367,26 +617,14 @@ pub fn effective_height_m(
     };
     let h = horizontal(scale);
     let real = f64::from(hm.sample(at.0, at.1).height) / height_scale;
-    let long = value_noise(seed, 0, at, LONG_WAVE_M * h);
-    let short = value_noise(seed, 1, at, SHORT_WAVE_M * h);
-    let wander = WANDER_M * (0.6 * (2.0 * long - 1.0) + 0.4 * (2.0 * short - 1.0));
-    // the gradient over about 15 m real either side (not one cell: a DEM is rough)
-    let d = (15.0 * h).max(f64::from(hm.cell_m));
-    let height = |x: f64, y: f64| f64::from(hm.sample(x, y).height);
-    let gx = (height(at.0 + d, at.1) - height(at.0 - d, at.1)) / (2.0 * d);
-    let gy = (height(at.0, at.1 + d) - height(at.0, at.1 - d)) / (2.0 * d);
-    let steep = gx.hypot(gy);
-    let aspect = if steep > 0.0 && steep.is_finite() {
-        let slope_deg = (steep * h / height_scale).atan().to_degrees();
-        let strength = (slope_deg / ASPECT_FULL_DEG).clamp(0.0, 1.0);
-        // the ground rises to the north where the slope faces south
-        let facing_south = gy / steep;
-        let sign = if southern { -1.0 } else { 1.0 };
-        ASPECT_M * sign * facing_south * strength
-    } else {
-        0.0
-    };
-    real + wander + aspect
+    let long = value_noise(wander.seed, 0, at, LONG_WAVE_M * h);
+    let short = value_noise(wander.seed, 1, at, SHORT_WAVE_M * h);
+    let noise = data.wander_m * (0.6 * (2.0 * long - 1.0) + 0.4 * (2.0 * short - 1.0));
+    let aspect = facing_of(hm, scale, at).map_or(0.0, |(facing_south, strength)| {
+        let sign = if wander.southern { -1.0 } else { 1.0 };
+        data.aspect_m * sign * facing_south * strength
+    });
+    real + noise + aspect
 }
 
 /// The index of the band that a plant at an effective height belongs to: the band whose range holds it, except

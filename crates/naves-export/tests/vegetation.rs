@@ -20,6 +20,7 @@ use std::path::{Path, PathBuf};
 use dayzmake_core::pbo::{PBO, PackOptions};
 use dayzmake_core::warning::Warnings;
 use naves_core::catalog::testing::synthetic_catalog;
+use naves_core::climate::Climate;
 use naves_core::edits::{
     By, ClassSet, GroundEdits, HeightMode, NewGroundArea, NewModel, NewObjectEdit, ObjectAction,
     ObjectEdits,
@@ -30,6 +31,7 @@ use naves_core::objects::PlacedObject;
 use naves_core::project::Project;
 use naves_core::surface::SurfaceClass;
 use naves_core::validate::Rule;
+use naves_core::vegetation::bands::TreeLineProfile;
 use naves_core::vegetation::tags::{SHIPPED_TAGS, read_tags};
 use naves_export::build::build_with;
 use naves_export::generate::{Generated, Stages, generate_with, read_source};
@@ -219,6 +221,12 @@ struct Opts {
     bridge: bool,
     /// What the OpenStreetMap data has besides the forest, the road and the car park.
     extras: Extras,
+    /// The climate of the map.
+    climate: Climate,
+    /// `[vegetation] tree_line_profile`.
+    profile: Option<TreeLineProfile>,
+    /// The install has the Nasdara plant archive.
+    nasdara: bool,
 }
 
 impl Default for Opts {
@@ -229,6 +237,9 @@ impl Default for Opts {
             base_m: FLAT_M,
             bridge: false,
             extras: Extras::None,
+            climate: Climate::Temperate,
+            profile: None,
+            nasdara: false,
         }
     }
 }
@@ -355,6 +366,8 @@ fn project_with(proj: &Path, opts: Opts) -> Project {
     p.grid.terrain_size = 512;
     p.grid.land_size = 64;
     p.vegetation.density = opts.density;
+    p.climate = opts.climate;
+    p.vegetation.tree_line_profile = opts.profile;
     p.sources.dem = vec!["dem/flat.tif".into()];
     p.sources.osm = vec!["osm/forest.osm.pbf".into()];
     p.save(proj).unwrap();
@@ -393,12 +406,13 @@ fn plant_model() -> Vec<u8> {
     bytes
 }
 
-/// `addons/plants.pbo` of the fake server, with a model for every tag of the shipped tag file that lies in it.
-fn write_plants_archive(server: &Path) {
+/// The archive `rel` of the fake server, with prefix `prefix` and a model for every tag of the shipped tag file that
+/// lies in `inside` (the model path's start).
+fn write_archive(server: &Path, rel: &str, prefix: &str, models: &str) {
     let tree = tempfile::tempdir().unwrap();
-    std::fs::write(tree.path().join("$PBOPREFIX$"), "DZ\\plants").unwrap();
+    std::fs::write(tree.path().join("$PBOPREFIX$"), prefix).unwrap();
     for path in read_tags(SHIPPED_TAGS).unwrap().keys() {
-        let Some(inside) = path.strip_prefix("dz\\plants\\") else {
+        let Some(inside) = path.strip_prefix(models) else {
             continue;
         };
         let file = tree.path().join(inside.replace('\\', "/"));
@@ -410,9 +424,24 @@ fn write_plants_archive(server: &Path) {
         PBO::from_directory(tree.path(), &PackOptions::pack(), None, &mut warnings).unwrap();
     let mut bytes = Vec::new();
     packed.write(&mut bytes).unwrap();
-    let path = server.join("addons/plants.pbo");
+    let path = server.join(rel);
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(path, bytes).unwrap();
+}
+
+/// `addons/plants.pbo` of the fake server, with a model for every tag of the shipped tag file that lies in it.
+fn write_plants_archive(server: &Path) {
+    write_archive(server, "addons/plants.pbo", "DZ\\plants", "dz\\plants\\");
+}
+
+/// The Nasdara archive of the fake server.
+fn write_nasdara_archive(server: &Path) {
+    write_archive(
+        server,
+        "nasdara/addons/plants_nasdara.pbo",
+        "DZ\\plants_takistan",
+        "dz\\plants_takistan\\",
+    );
 }
 
 fn quiet(_: &str) {}
@@ -426,6 +455,9 @@ fn setup_with(opts: Opts) -> (tempfile::TempDir, FakeEnv, PathBuf, Project) {
     let dir = tempfile::tempdir().unwrap();
     let env = FakeEnv::new(&dir.path().join("fake")).unwrap();
     write_plants_archive(&env.server);
+    if opts.nasdara {
+        write_nasdara_archive(&env.server);
+    }
     let proj = dir.path().join("proj");
     std::fs::create_dir_all(&proj).unwrap();
     let p = project_with(&proj, opts);
@@ -1414,4 +1446,143 @@ fn the_stage_plants_a_forest_that_ends_in_a_belt_of_dwarf_pines() {
     // the same build twice gives the same plants
     let again = generate_with(&proj, &p, &env.tools(), on(), &quiet).unwrap();
     assert_eq!(g.vegetation, again.vegetation);
+}
+
+/// The plants of a build, split into the dwarf-pine fill's and the rest.
+fn belt_of(g: &Generated) -> Vec<&PlacedObject> {
+    g.vegetation
+        .iter()
+        .filter(|o| o.id.as_ref().unwrap().feature.starts_with("dwarf_pine"))
+        .collect()
+}
+
+/// One build of the stage at `opts`: its plants and the checks of the tree line.
+fn profile_build(opts: Opts) -> (tempfile::TempDir, Generated) {
+    let (dir, env, proj, p) = setup_with(opts);
+    let g = generate_with(&proj, &p, &env.tools(), on(), &quiet).unwrap();
+    let again = generate_with(&proj, &p, &env.tools(), on(), &quiet).unwrap();
+    assert_eq!(g.vegetation, again.vegetation, "the same build twice");
+    assert!(
+        !g.violations
+            .iter()
+            .any(|v| v.rule == Rule::TreeAboveTreeLine),
+        "{:?}",
+        g.violations
+    );
+    (dir, g)
+}
+
+#[test]
+fn the_stage_builds_the_alpine_tree_line() {
+    // about 1770 m at the west edge to 2370 m at the east: the forest, the belt and a thicket in it
+    let (_dir, g) = profile_build(Opts {
+        slope: 0.6,
+        base_m: 1400.0,
+        nasdara: true,
+        ..Opts::default()
+    });
+    let belt = belt_of(&g);
+    assert!(belt.len() > 100, "{} plants in the belt", belt.len());
+    assert!(
+        belt.iter().any(|o| o
+            .id
+            .as_ref()
+            .unwrap()
+            .feature
+            .starts_with("dwarf_pine/thicket")),
+        "the belt has thickets"
+    );
+    // the Nasdara pine is in the install, so it is planted
+    assert!(belt.iter().any(|o| o.model.contains("b_pinusbrutia_1s")));
+    // the archive is there: nothing is said about it
+    assert!(
+        g.violations
+            .iter()
+            .all(|v| !v.message.contains("plants_takistan")),
+        "{:?}",
+        g.violations
+    );
+}
+
+#[test]
+fn the_stage_builds_the_boreal_tree_line() {
+    // a cold map: 1000 m at x = 0 to 1450 m at x = 1000; the tree line is at 1200 m, the belt to 1350 m
+    let (_dir, g) = profile_build(Opts {
+        slope: 0.28,
+        base_m: 800.0,
+        climate: Climate::Cold,
+        ..Opts::default()
+    });
+    let belt = belt_of(&g);
+    assert!(belt.len() > 30, "{} plants in the belt", belt.len());
+    assert!(
+        belt.iter().all(|o| !o
+            .id
+            .as_ref()
+            .unwrap()
+            .feature
+            .starts_with("dwarf_pine/thicket")),
+        "a boreal belt is sparse and has no thickets"
+    );
+    assert!(belt.iter().all(|o| !o.model.contains("pinussylvestris")));
+    assert!(
+        g.vegetation.len() > belt.len() + 100,
+        "the forest below the line"
+    );
+}
+
+#[test]
+fn the_stage_builds_the_dry_tree_line() {
+    // a dry map with the Nasdara archive: 1100 m at x = 0 to 1620 m at x = 1000; the line is at 1500 m
+    let (_dir, g) = profile_build(Opts {
+        slope: 0.5,
+        base_m: 800.0,
+        climate: Climate::Dry,
+        nasdara: true,
+        ..Opts::default()
+    });
+    let belt = belt_of(&g);
+    assert!(belt.len() > 30, "{} plants in the belt", belt.len());
+    assert!(
+        belt.iter().all(|o| !o
+            .id
+            .as_ref()
+            .unwrap()
+            .feature
+            .starts_with("dwarf_pine/thicket")),
+        "scrub in loose patches, no thicket"
+    );
+    assert!(
+        g.vegetation.len() > belt.len() + 100,
+        "the woodland below the line"
+    );
+}
+
+#[test]
+fn a_profile_of_the_project_file_changes_the_build() {
+    // the same ground and climate, the boreal profile on a temperate map: its belt is 150 m deep
+    let ground = Opts {
+        slope: 0.6,
+        base_m: 1400.0,
+        ..Opts::default()
+    };
+    let (_a, alpine) = profile_build(ground);
+    let (_b, boreal) = profile_build(Opts {
+        profile: Some(TreeLineProfile::Boreal),
+        ..ground
+    });
+    assert_ne!(alpine.vegetation, boreal.vegetation);
+    let report = boreal.vegetation_report.as_ref().unwrap();
+    assert!(
+        report.by_band.contains_key("below_2150m"),
+        "{:?}",
+        report.by_band
+    );
+    assert!(belt_of(&boreal).iter().all(|o| {
+        !o.id
+            .as_ref()
+            .unwrap()
+            .feature
+            .starts_with("dwarf_pine/thicket")
+    }));
 }
