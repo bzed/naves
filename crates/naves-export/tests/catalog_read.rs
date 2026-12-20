@@ -222,6 +222,29 @@ fn the_catalog_is_cached() {
 }
 
 #[test]
+fn a_cache_of_an_older_format_is_rebuilt() {
+    // The reader of the beds of `water.pbo` reads more models than the one before it, so a cache it did not write is
+    // rebuilt rather than taken: its beds would be missing from a build (review finding D1).
+    let f = fixture();
+    let first = road_catalog(&f.env.tools(), &f.cache).unwrap();
+    let file = f.cache.join("catalog").join("roads.json");
+    let text = std::fs::read_to_string(&file).unwrap();
+    let older = text.replacen("\"format\":12", "\"format\":11", 1);
+    assert_ne!(
+        older,
+        text,
+        "the cache names the format of its reader: {}",
+        file.display()
+    );
+    std::fs::write(&file, &older).unwrap();
+    // the second call reads the archives again and writes the cache back in the format of this build
+    let second = road_catalog(&f.env.tools(), &f.cache).unwrap();
+    assert_eq!(second, first);
+    let text = std::fs::read_to_string(&file).unwrap();
+    assert!(text.starts_with("{\"format\":12"), "{text}");
+}
+
+#[test]
 fn a_changed_archive_rebuilds_the_cache() {
     let f = fixture();
     let tools = f.env.tools();
