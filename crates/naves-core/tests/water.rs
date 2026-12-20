@@ -5,6 +5,7 @@
 
 #![expect(
     clippy::unwrap_used,
+    clippy::panic,
     reason = "test helper code; failing loudly is the point"
 )]
 
@@ -18,10 +19,12 @@ use naves_core::features::{
     Feature, FeatureKind, WaterKind, WaterStep, is_intermittent, water_class, water_features,
     water_kind,
 };
-use naves_core::heightmap::MapGeo;
+use naves_core::heightmap::{Heightmap, MapGeo};
 use naves_core::osm::{water_nodes_from, water_ways_from};
 use naves_core::project::Project;
-use naves_core::water::{WATER_ENABLED, WaterAreaKind, water_areas};
+use naves_core::validate::{Rule, Violation};
+use naves_core::water::network::{FlowNetwork, NodeRef, flow_network};
+use naves_core::water::{WATER_AREA_MARGIN_M, WATER_ENABLED, WaterAreaKind, water_areas};
 use naves_formats::odol::OdolModel;
 use naves_formats::osm::{Member, MemberType, Node, OsmData, Relation, Way};
 
@@ -1085,6 +1088,471 @@ fn every_kind_has_its_name() {
     ] {
         assert_eq!(part.is_line(), line, "{part:?}");
     }
+}
+
+// --- the flow network of the water ---------------------------------------------------------------------------------
+
+/// A terrain of the height `f(x, y)` at every vertex of the map's grid.
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "the test heights are small, and the game's heightmap keeps its cell as an f32"
+)]
+fn terrain(f: impl Fn(f64, f64) -> f64) -> Heightmap {
+    let p = project();
+    let size = p.grid.terrain_size;
+    let cell = p.terrain_cell_m();
+    let mut h = Vec::with_capacity(usize::try_from(size).unwrap_or_default().pow(2));
+    for row in 0..size {
+        for col in 0..size {
+            h.push(f(f64::from(col) * cell, f64::from(row) * cell) as f32);
+        }
+    }
+    Heightmap {
+        size,
+        cell_m: cell as f32,
+        h,
+    }
+}
+
+/// The flow network of a fixture over a terrain that falls to the south (`z = y`), with what it reported.
+fn network_of(data: &OsmData) -> (FlowNetwork, Vec<Violation>) {
+    flow_network(
+        &features_of(data),
+        &water_areas(data, &frame()),
+        &terrain(|_, y| y),
+    )
+}
+
+/// The ids of the reaches of a network.
+fn reach_ids(net: &FlowNetwork) -> Vec<&str> {
+    net.reaches.iter().map(|reach| reach.id.as_str()).collect()
+}
+
+/// `got` is the place `want`, at the rounding of the projection the fixture goes through.
+fn assert_place(got: Option<(f64, f64)>, want: (f64, f64)) {
+    let Some(got) = got else {
+        panic!("no place at all, expected {want:?}");
+    };
+    assert!(
+        (got.0 - want.0).abs() < 1e-6 && (got.1 - want.1).abs() < 1e-6,
+        "{got:?} is not {want:?}"
+    );
+}
+
+/// `got` is the share `want`, at the rounding of the projection the fixture goes through.
+fn assert_share(got: f64, want: f64) {
+    assert!((got - want).abs() < 1e-6, "{got} is not {want}");
+}
+
+#[test]
+fn ways_join_at_confluences_in_flow_direction() {
+    // A river drawn from north to south and a tributary that ends on a node in the middle of it: the river is cut
+    // there, both reaches flow towards the junction, and the water goes on down the lower part of the river (spec 5.4).
+    let data = osm(
+        &[
+            (1, (100.0, 900.0)),
+            (2, (200.0, 700.0)),
+            (3, (100.0, 400.0)),
+            (4, (400.0, 700.0)),
+        ],
+        &[
+            (10, &[1, 2, 3], &[("waterway", "river")]),
+            (11, &[4, 2], &[("waterway", "stream")]),
+        ],
+        &[],
+    );
+    let (net, found) = network_of(&data);
+    assert!(found.is_empty(), "{found:?}");
+    assert_eq!(reach_ids(&net), vec!["10#0/0", "10#0/1", "11#0"]);
+    // each reach runs the way the water flows, from the nodes OpenStreetMap joins them at
+    assert_eq!(net.reaches[0].nodes, [1, 2]);
+    assert_eq!(net.reaches[1].nodes, [2, 3]);
+    assert_eq!(net.reaches[2].nodes, [4, 2]);
+    assert_place(net.reaches[0].points.first().copied(), (100.0, 900.0));
+    assert_place(net.reaches[0].points.last().copied(), (200.0, 700.0));
+    // the upper part and the tributary both go on down the lower part of the river, which ends in nothing
+    let lower = Some(NodeRef::Reach("10#0/1".to_string(), 0.0));
+    assert_eq!(net.reaches[0].downstream, lower);
+    assert_eq!(net.reaches[1].downstream, None);
+    assert_eq!(net.reaches[2].downstream, lower);
+    // the one node more than one reach touches is the confluence, with every reach that touches it
+    assert_eq!(net.confluences.len(), 1);
+    let join = &net.confluences[0];
+    assert_eq!(join.node, 2);
+    assert_place(Some(join.at), (200.0, 700.0));
+    assert_eq!(join.reaches, vec!["10#0/0", "10#0/1", "11#0"]);
+}
+
+#[test]
+fn a_reversed_way_is_turned_and_reported() {
+    // The same river drawn against the terrain: it rises along its whole length, which is an OpenStreetMap error, so
+    // the water is read the other way and the build says so (ruling on `waterway_reversed`, spec 5.4).
+    let data = osm(
+        &[(1, (100.0, 400.0)), (2, (100.0, 900.0))],
+        &[(10, &[1, 2], &[("waterway", "stream")])],
+        &[],
+    );
+    let (net, found) = network_of(&data);
+    assert_eq!(reach_ids(&net), vec!["10#0"]);
+    let reach = &net.reaches[0];
+    assert_eq!(reach.nodes, [2, 1], "the water runs from the high end");
+    assert_place(reach.points.first().copied(), (100.0, 900.0));
+    assert_place(reach.points.last().copied(), (100.0, 400.0));
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].rule, Rule::WaterwayReversed);
+    assert_place(Some(found[0].at), (100.0, 650.0));
+    assert!(found[0].message.contains("10#0"), "{}", found[0].message);
+    // the steps of a turned reach stay where they are on the line: a waterfall at the end is at the start afterwards
+    let mut data = data;
+    data.nodes.get_mut(&2).unwrap().tags = tags(&[("waterway", "waterfall")]);
+    let (net, _) = network_of(&data);
+    let steps = &net.reaches[0].steps;
+    assert_eq!(steps.len(), 1, "{steps:?}");
+    assert_share(steps[0].0, 0.0);
+    assert_eq!((steps[0].1, steps[0].2), (WaterStep::Waterfall, None));
+}
+
+#[test]
+fn a_braided_river_gets_monotone_levels_on_both_branches() {
+    // A river that splits at node 2 into two branches that rejoin at node 4 is a braid, not a loop: nothing is cut,
+    // and the rejoin keeps both branches, so the level solve takes the lower of their two levels (ruling F12).
+    let data = osm(
+        &[
+            (1, (100.0, 900.0)),
+            (2, (200.0, 700.0)),
+            (3, (400.0, 600.0)),
+            (5, (50.0, 600.0)),
+            (4, (200.0, 500.0)),
+            (6, (200.0, 300.0)),
+        ],
+        &[
+            (10, &[1, 2], &[("waterway", "river")]),
+            (11, &[2, 3, 4], &[("waterway", "river")]),
+            (12, &[2, 5, 4], &[("waterway", "river")]),
+            (13, &[4, 6], &[("waterway", "river")]),
+        ],
+        &[],
+    );
+    let (net, found) = network_of(&data);
+    assert!(found.is_empty(), "a braid is no loop: {found:?}");
+    assert_eq!(reach_ids(&net), vec!["10#0", "11#0", "12#0", "13#0"]);
+    // both branches go on into the lower river
+    let lower = Some(NodeRef::Reach("13#0".to_string(), 0.0));
+    for id in ["11#0", "12#0"] {
+        let branch = net.reaches.iter().find(|reach| reach.id == id).unwrap();
+        assert_eq!(branch.downstream, lower, "{id}");
+    }
+    // the split and the rejoin are two confluences, and each names the reaches the level solve has to compare
+    assert_eq!(net.confluences.len(), 2, "{:?}", net.confluences);
+    let split = net.confluences.iter().find(|c| c.node == 2).unwrap();
+    assert_eq!(split.reaches, vec!["10#0", "11#0", "12#0"]);
+    let rejoin = net.confluences.iter().find(|c| c.node == 4).unwrap();
+    assert_eq!(rejoin.reaches, vec!["11#0", "12#0", "13#0"]);
+}
+
+#[test]
+fn a_loop_of_waterways_is_cut_at_one_reach() {
+    // Three ways that lead back into each other are a loop, and a loop has no mouth the level solve could start from:
+    // it is cut at the reach that fights the terrain most, which becomes the mouth (ruling F12). On level ground no
+    // reach of the loop rises, so the first of them is the one.
+    let data = osm(
+        &[
+            (1, (100.0, 500.0)),
+            (2, (400.0, 500.0)),
+            (3, (250.0, 700.0)),
+        ],
+        &[
+            (10, &[1, 2], &[("waterway", "ditch")]),
+            (11, &[2, 3], &[("waterway", "ditch")]),
+            (12, &[3, 1], &[("waterway", "ditch")]),
+        ],
+        &[],
+    );
+    let (net, found) = flow_network(
+        &features_of(&data),
+        &water_areas(&data, &frame()),
+        &terrain(|_, _| 100.0),
+    );
+    assert!(found.is_empty(), "level ground turns nothing: {found:?}");
+    assert_eq!(reach_ids(&net), vec!["10#0", "11#0", "12#0"]);
+    // the loop runs on towards the reach that was cut, and stops there
+    let cut = &net.reaches[0];
+    assert_eq!(cut.downstream, None, "{} is the mouth", cut.id);
+    assert_eq!(
+        net.reaches[1].downstream,
+        Some(NodeRef::Reach("12#0".to_string(), 0.0))
+    );
+    assert_eq!(
+        net.reaches[2].downstream,
+        Some(NodeRef::Reach("10#0".to_string(), 0.0))
+    );
+    // a reach that ends in a lake is no loop, however its ways are joined
+    let (lake, lake_refs) = square(5, (100.0, 200.0), 200.0);
+    let mut nodes = lake;
+    nodes.extend([(1, (150.0, 700.0)), (2, (150.0, 250.0))]);
+    let data = osm(
+        &nodes,
+        &[
+            (10, &[1, 2], &[("waterway", "stream")]),
+            (20, &lake_refs, &[("natural", "water")]),
+        ],
+        &[],
+    );
+    let (net, _) = network_of(&data);
+    assert_eq!(
+        net.reaches[0].downstream,
+        Some(NodeRef::Lake("osm/way/20".to_string())),
+        "the lake ends the flow"
+    );
+}
+
+#[test]
+fn a_waterway_ending_in_a_lake_flows_into_it() {
+    // Lakes are nodes of the graph: a waterway that ends in the water of one flows into it (spec 5.4).
+    let (lake, lake_refs) = square(5, (100.0, 200.0), 100.0);
+    let mut nodes = lake;
+    nodes.extend([(1, (150.0, 800.0)), (2, (150.0, 250.0))]);
+    let data = osm(
+        &nodes,
+        &[
+            (10, &[1, 2], &[("waterway", "stream")]),
+            (20, &lake_refs, &[("natural", "water")]),
+        ],
+        &[],
+    );
+    let (net, found) = network_of(&data);
+    assert!(found.is_empty(), "{found:?}");
+    assert_eq!(net.lakes.len(), 1);
+    assert_eq!(net.lakes[0].id, "osm/way/20");
+    assert!(net.lakes[0].has_level(), "a lake has a level of its own");
+    assert_eq!(reach_ids(&net), vec!["10#0"]);
+    assert_eq!(
+        net.reaches[0].downstream,
+        Some(NodeRef::Lake("osm/way/20".to_string()))
+    );
+}
+
+#[test]
+fn a_tunnel_is_omitted_a_culvert_is_kept() {
+    // A waterway in a tunnel carries no water at the surface and is left out, with a finding; a culvert runs on under
+    // the road at its level, so its reach stays, and the run it lies in is written down (spec 5.4, 5.6).
+    let data = osm(
+        &[
+            (1, (100.0, 700.0)),
+            (2, (100.0, 300.0)),
+            (3, (400.0, 700.0)),
+            (4, (400.0, 300.0)),
+        ],
+        &[
+            (10, &[1, 2], &[("waterway", "stream"), ("tunnel", "yes")]),
+            (
+                11,
+                &[3, 4],
+                &[("waterway", "stream"), ("tunnel", "culvert")],
+            ),
+        ],
+        &[],
+    );
+    let (net, found) = network_of(&data);
+    assert_eq!(reach_ids(&net), vec!["11#0"]);
+    assert_eq!(net.reaches[0].culverts, vec![(0.0, 1.0)]);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].rule, Rule::WaterwayTunnelOmitted);
+    assert_place(Some(found[0].at), (100.0, 500.0));
+    assert!(
+        found[0].message.contains("osm/way/10"),
+        "{}",
+        found[0].message
+    );
+}
+
+#[test]
+fn a_moved_reach_keeps_its_id_its_steps_and_its_confluence() {
+    // The corridor step moves the lower part of a river 5 m aside. The line is replaced, and everything the level
+    // solve reads stays with it: the id, the link downstream, and the waterfall as a share of the length (ruling F5).
+    let mut data = osm(
+        &[
+            (1, (100.0, 900.0)),
+            (2, (300.0, 700.0)),
+            (3, (300.0, 600.0)),
+            (4, (300.0, 400.0)),
+            (5, (500.0, 700.0)),
+        ],
+        &[
+            (10, &[1, 2, 3, 4], &[("waterway", "river")]),
+            (11, &[5, 2], &[("waterway", "stream")]),
+        ],
+        &[],
+    );
+    data.nodes.get_mut(&3).unwrap().tags = tags(&[("waterway", "waterfall"), ("height", "2.5")]);
+    let (net, found) = network_of(&data);
+    assert!(found.is_empty(), "{found:?}");
+    assert_eq!(reach_ids(&net), vec!["10#0/0", "10#0/1", "11#0"]);
+    let lower = &net.reaches[1];
+    assert_eq!(lower.steps.len(), 1, "{:?}", lower.steps);
+    assert_share(lower.steps[0].0, 1.0 / 3.0);
+    assert_eq!(
+        (lower.steps[0].1, lower.steps[0].2),
+        (WaterStep::Waterfall, Some(2.5)),
+        "the waterfall is a third of the way down the lower part"
+    );
+    assert_eq!(net.confluences.len(), 1);
+    assert_place(Some(net.confluences[0].at), (300.0, 700.0));
+
+    let mut lines = BTreeMap::new();
+    lines.insert(
+        "10#0/1".to_string(),
+        vec![(305.0, 700.0), (305.0, 600.0), (305.0, 400.0)],
+    );
+    let mut nodes = BTreeMap::new();
+    nodes.insert(2, (305.0, 700.0));
+    let moved = net.clone().with_lines(&lines, &nodes);
+    assert_eq!(reach_ids(&moved), vec!["10#0/0", "10#0/1", "11#0"]);
+    let reached = &moved.reaches[1];
+    assert_eq!(
+        reached.points,
+        vec![(305.0, 700.0), (305.0, 600.0), (305.0, 400.0)]
+    );
+    assert_eq!(reached.steps.len(), 1, "{:?}", reached.steps);
+    assert_share(reached.steps[0].0, 1.0 / 3.0);
+    assert_eq!(
+        (reached.steps[0].1, reached.steps[0].2),
+        (WaterStep::Waterfall, Some(2.5)),
+        "the waterfall stays a third of the way down the moved line"
+    );
+    // the links are those of the network the corridor step was given
+    assert_eq!(moved.reaches[0].downstream, net.reaches[0].downstream);
+    assert_eq!(moved.reaches[1].downstream, net.reaches[1].downstream);
+    assert_eq!(
+        moved.reaches[0].downstream,
+        Some(NodeRef::Reach("10#0/1".to_string(), 0.0))
+    );
+    // the tributary still ends on the main reach, and the confluence it ends at moved with it
+    assert_eq!(
+        moved.reaches[2].downstream,
+        Some(NodeRef::Reach("10#0/1".to_string(), 0.0))
+    );
+    assert_eq!(
+        moved.confluences[0].at,
+        (305.0, 700.0),
+        "the moved place is used as it is"
+    );
+}
+
+#[test]
+fn with_lines_given_nothing_changes_nothing() {
+    // With the corridor step off, or with nothing moved, the network is the one that was made from the map (ruling F5).
+    let data = osm(
+        &[
+            (1, (100.0, 900.0)),
+            (2, (300.0, 700.0)),
+            (3, (100.0, 400.0)),
+            (4, (500.0, 700.0)),
+        ],
+        &[
+            (10, &[1, 2, 3], &[("waterway", "river")]),
+            (11, &[4, 2], &[("waterway", "stream")]),
+        ],
+        &[],
+    );
+    let (net, _) = network_of(&data);
+    let same = net.clone().with_lines(&BTreeMap::new(), &BTreeMap::new());
+    assert_eq!(same, net);
+    // a line that is no line is not believed either: one point, or a point that is no number
+    for line in [
+        vec![(0.0, 0.0)],
+        vec![(0.0, 0.0), (f64::NAN, 0.0)],
+        vec![(f64::INFINITY, 0.0), (10.0, 10.0)],
+        Vec::new(),
+    ] {
+        let mut lines = BTreeMap::new();
+        lines.insert("10#0/1".to_string(), line.clone());
+        let mut nodes = BTreeMap::new();
+        nodes.insert(2, (f64::NAN, 0.0));
+        assert_eq!(
+            net.clone().with_lines(&lines, &nodes),
+            net,
+            "{line:?} is no line"
+        );
+    }
+}
+
+#[test]
+fn lakes_and_river_areas_are_obstacles_and_their_reaches_do_not_move() {
+    // A lake and the area of a river: both are obstacles the corridor step keeps its roads clear of, and the reach that
+    // lies in the area of a river is as wide as the area and keeps its line (spec 4.3, 5.4).
+    let (lake, lake_refs) = square(5, (100.0, 700.0), 60.0);
+    let (area, area_refs) = square(9, (300.0, 100.0), 60.0);
+    let mut nodes = lake;
+    nodes.extend(area);
+    nodes.extend([(1, (250.0, 130.0)), (2, (450.0, 130.0))]);
+    let data = osm(
+        &nodes,
+        &[
+            (10, &[1, 2], &[("waterway", "stream")]),
+            (20, &lake_refs, &[("natural", "water")]),
+            (30, &area_refs, &[("water", "river")]),
+        ],
+        &[],
+    );
+    let (net, found) = network_of(&data);
+    assert!(found.is_empty(), "{found:?}");
+    assert_eq!(net.lakes.len(), 2);
+    assert!(net.lakes[0].has_level(), "a lake has a level of its own");
+    assert!(
+        !net.lakes[1].has_level(),
+        "the area of a river has no level: its reaches carry the water"
+    );
+    // the obstacles are the areas, with the ids the build reports them under and the build's margin
+    let obstacles = net.obstacles();
+    let ids: Vec<&str> = obstacles.iter().map(|o| o.id.as_str()).collect();
+    assert_eq!(ids, vec!["water-area-0", "water-area-1"]);
+    for (obstacle, lake) in obstacles.iter().zip(&net.lakes) {
+        assert_eq!(obstacle.outline, lake.outline, "{}", obstacle.id);
+        assert!(
+            (obstacle.margin_m - WATER_AREA_MARGIN_M).abs() < 1e-12,
+            "{}",
+            obstacle.id
+        );
+    }
+    // the reach in the area of a river is a river as wide as the area is across it, and it keeps its line
+    let reach = &net.reaches[0];
+    assert!(reach.in_area);
+    assert_eq!(reach.class, WaterClass::River);
+    assert!(
+        (reach.channel.bed_m - 60.0).abs() < 1e-9,
+        "{:?}",
+        reach.channel
+    );
+    let mut lines = BTreeMap::new();
+    lines.insert("10#0".to_string(), vec![(250.0, 400.0), (450.0, 400.0)]);
+    let moved = net.clone().with_lines(&lines, &BTreeMap::new());
+    assert_eq!(moved.reaches[0].points, net.reaches[0].points);
+    assert_eq!(moved.reaches[0].channel, net.reaches[0].channel);
+}
+
+#[test]
+fn a_lake_cut_by_the_map_edge_keeps_the_ring_its_level_comes_from_on_the_map() {
+    // A lake that runs past the edge of the map is still an area of it; the ring its level is read from is the part
+    // that lies on the map, so that no level is sampled where there is no ground (plan Task 4).
+    let (lake, lake_refs) = square(5, (-60.0, 500.0), 100.0);
+    let data = osm(&lake, &[(20, &lake_refs, &[("natural", "water")])], &[]);
+    let (net, _) = network_of(&data);
+    assert_eq!(net.lakes.len(), 1);
+    let lake = &net.lakes[0];
+    assert!(lake.has_level());
+    assert!(
+        lake.outline.iter().any(|(x, _)| *x < 0.0),
+        "the outline is the whole lake"
+    );
+    assert!(lake.level_from.len() >= 4, "{:?}", lake.level_from);
+    assert!(
+        lake.level_from
+            .iter()
+            .all(|(x, y)| *x >= 0.0 && *y >= 0.0 && *x <= 1000.0 && *y <= 1000.0),
+        "{:?}",
+        lake.level_from
+    );
 }
 
 #[test]

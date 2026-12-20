@@ -646,6 +646,8 @@ fn the_rule_ids_are_distinct_snake_case_words() {
         Rule::TreeInBuilding,
         Rule::TreeAboveTreeLine,
         Rule::VegetationFollowersDropped,
+        Rule::WaterwayReversed,
+        Rule::WaterwayTunnelOmitted,
     ];
     assert_eq!(rules, Rule::ALL);
     let mut ids: Vec<&str> = rules.iter().map(|r| r.id()).collect();
@@ -702,6 +704,19 @@ fn the_rule_ids_are_distinct_snake_case_words() {
     assert_eq!(Rule::RoadCurveTooTight.id(), "road_curve_too_tight");
     assert_eq!(Rule::RoadCurvePlanned.id(), "road_curve_planned");
     assert_eq!(Rule::RoadCurveNotPlanned.id(), "road_curve_not_planned");
+}
+
+#[test]
+fn the_water_rules_have_their_ids_and_are_build_only() {
+    // the water stage's findings are the build's: the GUI and the MCP tools have no water of a map to judge
+    for (rule, id) in [
+        (Rule::WaterwayReversed, "waterway_reversed"),
+        (Rule::WaterwayTunnelOmitted, "waterway_tunnel_omitted"),
+    ] {
+        assert_eq!(rule.id(), id);
+        assert!(rule.is_build_only(), "{id}");
+        assert!(Rule::ALL.contains(&rule), "{id}");
+    }
 }
 
 #[test]

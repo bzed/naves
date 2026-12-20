@@ -8,6 +8,10 @@
 //! latitude and longitude. A water area is what the flow network, the levels and the beds of the water plan read
 //! (spec 2026-11-28, 5.4 and 5.5): it has the id it has in OpenStreetMap, the kind of water it is, and its outline
 //! and holes in map metres.
+//!
+//! The flow network of those waterways is the [`network`] module.
+
+pub mod network;
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -28,6 +32,14 @@ pub const WATER_ENABLED: bool = false;
 /// The tallest step a waterfall's `height` tag is believed to name, in metres: a higher one is a broken tag, not a
 /// cliff, and the level solve takes the terrain's own step instead (spec 2026-11-28, 5.4).
 pub const MAX_STEP_M: f64 = 100.0;
+
+/// How far from a water area the corridor step keeps a road or a railway it moves, in metres: the piece of a road at a
+/// node stands that far past the end of its line, and the validator tests the origin of a piece (corridor plan Task 16,
+/// part B3a; the stand at (5612, 5046) was 4.2 m past the line).
+///
+/// It is the margin of the obstacles [`network::FlowNetwork::obstacles`] gives, and of the water areas the build keeps
+/// its roads clear of, which read the same areas.
+pub const WATER_AREA_MARGIN_M: f64 = 6.0;
 
 /// What kind of water an area holds (spec 2026-11-28, 5.4 and 5.5).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]

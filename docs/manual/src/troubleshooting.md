@@ -368,6 +368,24 @@ models") is made for an active railway whose bridge curves so tightly that not e
 no bridge is built and no track is laid over the gap; straighten the line in the OpenStreetMap data or in the project's
 edits. Only the build reports it, not the GUI or the MCP tools.
 
+## Water
+
+The water stage is not switched on yet: it is built and checked behind its switch, and a build with it off is the build
+it was before. These findings are those it will give.
+
+**`waterway_reversed` (warning)**
+A waterway whose direction in OpenStreetMap contradicts the terrain over its whole length: the ground at its end stands
+higher than at its start, so the water would have to run uphill. The line is read the other way round (the water flows
+from the high end), and the finding names the way and the metres it rises. It is an error of the OpenStreetMap data; the
+build corrects it, so nothing has to be done unless the terrain is the thing that is wrong. Only the build reports it,
+not the GUI or the MCP tools.
+
+**`waterway_tunnel_omitted` (warning)**
+A waterway tagged `tunnel=*` other than `culvert`: it runs through a tunnel, so no water of it is at the surface and no
+bed of it is dug. The finding names the way; the reaches it would have become are left out. A `tunnel=culvert` is not
+this: a culvert runs on under a road at its level, and its reach is kept (the crossing is the road's). Only the build
+reports it, not the GUI or the MCP tools.
+
 ## Vegetation
 
 The vegetation stage is not switched on yet (see [Vegetation](vegetation.md)); these findings are those it will give.

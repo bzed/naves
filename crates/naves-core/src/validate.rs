@@ -298,11 +298,15 @@ pub enum Rule {
     /// Hedges, rows and single trees that lost a part or all of themselves for want of a free place beside the road
     /// as built (information; one per build).
     VegetationFollowersDropped,
+    /// A waterway drawn against the terrain: it rises along its whole length, so it is read the other way (spec 5.4).
+    WaterwayReversed,
+    /// A waterway in a tunnel: no water of it is at the surface, so it is left out (spec 5.4).
+    WaterwayTunnelOmitted,
 }
 
 impl Rule {
     /// Every rule, in the order violations are sorted.
-    pub const ALL: [Rule; 91] = [
+    pub const ALL: [Rule; 93] = [
         Rule::RoadNotDrivable,
         Rule::RoadMissesTerrain,
         Rule::PathTooSteep,
@@ -394,6 +398,8 @@ impl Rule {
         Rule::TreeInBuilding,
         Rule::TreeAboveTreeLine,
         Rule::VegetationFollowersDropped,
+        Rule::WaterwayReversed,
+        Rule::WaterwayTunnelOmitted,
     ];
 
     /// Whether only `naves build` reports the rule (it needs work that the roads views do not do), so that the
@@ -434,6 +440,8 @@ impl Rule {
                 | Rule::TreeInBuilding
                 | Rule::TreeAboveTreeLine
                 | Rule::VegetationFollowersDropped
+                | Rule::WaterwayReversed
+                | Rule::WaterwayTunnelOmitted
         )
     }
 
@@ -532,6 +540,8 @@ impl Rule {
             Rule::TreeInBuilding => "tree_in_building",
             Rule::TreeAboveTreeLine => "tree_above_tree_line",
             Rule::VegetationFollowersDropped => "vegetation_followers_dropped",
+            Rule::WaterwayReversed => "waterway_reversed",
+            Rule::WaterwayTunnelOmitted => "waterway_tunnel_omitted",
         }
     }
 }

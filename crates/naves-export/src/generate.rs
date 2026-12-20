@@ -1898,11 +1898,6 @@ pub struct RailOptions<'a> {
     pub areas: &'a [naves_core::corridor::Obstacle],
 }
 
-/// How far from a water area the corridor step keeps a road or railway it moves, in metres: the piece of a road at a node
-/// stands that far past the end of its line, and the validator tests the origin of a piece (plan Task 16, part B3a; the
-/// stand at (5612, 5046) was 4.2 m past the line).
-const WATER_AREA_MARGIN_M: f64 = 6.0;
-
 /// The areas of water of the project (the priority of a lake, a pond or a river drawn as an area) as the outlines the
 /// corridor step keeps clear of, in map metres. An area whose outline cannot be projected is left out, as
 /// [`naves_core::validate::water_test`] does; the holes of an area are not kept clear of.
@@ -1920,7 +1915,7 @@ fn water_areas(lakes: &[LandPolygon], frame: &MapGeo) -> Vec<naves_core::corrido
             Some(naves_core::corridor::Obstacle {
                 id: format!("water-area-{i}"),
                 outline: outline?,
-                margin_m: WATER_AREA_MARGIN_M,
+                margin_m: naves_core::water::WATER_AREA_MARGIN_M,
             })
         })
         .collect()
@@ -8615,6 +8610,96 @@ fn earthwork_strips(
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    /// The tags of a fixture, as a way or a relation carries them.
+    fn fixture_tags(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
+        pairs
+            .iter()
+            .map(|(key, value)| ((*key).to_string(), (*value).to_string()))
+            .collect()
+    }
+
+    #[test]
+    fn the_water_obstacles_of_the_network_are_those_of_the_build() {
+        // The flow network gives the corridor step the water areas to keep clear of, and the build gives it the same
+        // ones: the margin of `WATER_AREA_MARGIN_M`, the ids `water-area-<i>` and the outlines of the areas, in the
+        // order the areas come in (ruling F6). Until the build reads them from the network, this is what holds the two
+        // in step.
+        use naves_core::heightmap::{Heightmap, MapGeo};
+        use naves_core::osm::land_from;
+        use naves_core::water::network::flow_network;
+        use naves_formats::osm::{Member, MemberType, Node, OsmData, Relation, Way};
+
+        let project = naves_core::project::Project::new("Water", 47.55, 12.975, 1000.0);
+        let frame = MapGeo::new(&project).expect("the fixture map projects");
+        let mut data = OsmData::default();
+        // two squares of water, the first a way and the second the outer ring of a multipolygon relation
+        let corners = [
+            (1, (100.0, 100.0)),
+            (2, (160.0, 100.0)),
+            (3, (160.0, 160.0)),
+            (4, (100.0, 160.0)),
+            (5, (300.0, 300.0)),
+            (6, (380.0, 300.0)),
+            (7, (380.0, 380.0)),
+            (8, (300.0, 380.0)),
+        ];
+        for (id, (x, y)) in corners {
+            let (lat, lon) = frame.to_geo(x, y).expect("the fixture place projects");
+            data.nodes.insert(
+                id,
+                Node {
+                    id,
+                    lat,
+                    lon,
+                    tags: BTreeMap::new(),
+                },
+            );
+        }
+        for (id, nodes, tags) in [
+            (
+                10,
+                vec![1, 2, 3, 4, 1],
+                fixture_tags(&[("natural", "water")]),
+            ),
+            (11, vec![5, 6, 7, 8, 5], BTreeMap::new()),
+        ] {
+            data.ways.insert(id, Way { id, nodes, tags });
+        }
+        data.relations.insert(
+            20,
+            Relation {
+                id: 20,
+                members: vec![Member {
+                    kind: MemberType::Way,
+                    id: 11,
+                    role: "outer".to_string(),
+                }],
+                tags: fixture_tags(&[("type", "multipolygon"), ("landuse", "reservoir")]),
+            },
+        );
+
+        let window = frame.window(150.0).expect("the fixture window");
+        let land = land_from(&data, window);
+        let areas = naves_core::water::water_areas(&data, &frame);
+        let base = Heightmap {
+            size: 1,
+            cell_m: 1.0,
+            h: vec![0.0],
+        };
+        let network = flow_network(&[], &areas, &base).0;
+        let of_the_network = network.obstacles();
+        let of_the_build = water_areas(&land.polygons, &frame);
+        assert_eq!(of_the_network.len(), 2, "{of_the_network:?}");
+        assert_eq!(of_the_build.len(), 2, "{of_the_build:?}");
+        assert_eq!(of_the_network, of_the_build);
+        assert!(
+            of_the_build
+                .iter()
+                .all(|area| (area.margin_m - naves_core::water::WATER_AREA_MARGIN_M).abs() < 1e-12),
+            "{of_the_build:?}"
+        );
+    }
 
     #[test]
     fn a_knot_the_corridor_step_left_is_one_corridor_knot_finding() {
