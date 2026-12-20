@@ -2365,6 +2365,7 @@ fn the_tree_line_is_reproducible_and_tile_local() {
             o.id.clone(),
             o.model.clone(),
             o.x.to_bits(),
+            o.y.to_bits(),
             o.scale.to_bits(),
         )
     };
@@ -2823,6 +2824,7 @@ fn stands_are_reproducible_and_tile_local() {
             o.id.clone(),
             o.model.clone(),
             o.x.to_bits(),
+            o.y.to_bits(),
             o.scale.to_bits(),
         )
     };
@@ -3398,3 +3400,68 @@ fn the_thicket_honours_a_fill_scale() {
     );
 }
 
+/// The plants of `names` in the tile (0, 0) of `make(hm)` are the same in a run of that tile, a run of the whole map,
+/// a second run and a run with the ground changed far from it (the rows and columns from 160 raised by `rise` m), and
+/// there are more than `min` of them.
+fn assert_tile_local(
+    make: &dyn Fn(Heightmap) -> Veg,
+    hm: &Heightmap,
+    rise: f32,
+    names: &[&str],
+    min: usize,
+) {
+    let key = |o: &GeneratedObject| {
+        (
+            o.id.clone(),
+            o.model.clone(),
+            o.x.to_bits(),
+            o.y.to_bits(),
+            o.scale.to_bits(),
+            o.yaw.to_bits(),
+        )
+    };
+    let in_tile = |v: &Veg, whole: bool| -> Vec<_> {
+        let objects = if whole {
+            v.run(0.0, 0.0, 1000.0, 1000.0)
+        } else {
+            v.run(0.0, 0.0, 255.0, 255.0)
+        };
+        names
+            .iter()
+            .flat_map(|n| of(&objects, n))
+            .filter(|o| within_box(o, 0.0, 0.0, 255.0, 255.0))
+            .map(key)
+            .collect()
+    };
+    let a = make(hm.clone());
+    let first = in_tile(&a, false);
+    assert!(first.len() > min, "{} plants in the tile", first.len());
+    assert_eq!(first, in_tile(&a, true), "the tile alone and the whole map");
+    assert_eq!(first, in_tile(&make(hm.clone()), false), "a second run");
+    let mut far = hm.clone();
+    for row in 160..256 {
+        for col in 160..256 {
+            far.h[row * 256 + col] += rise;
+        }
+    }
+    assert_eq!(first, in_tile(&make(far), false), "the ground far away");
+}
+
+#[test]
+fn the_belt_and_its_thickets_are_tile_local() {
+    // the belt (2000 to 2300 m) and its closed thickets: a map at 2150 m
+    let hm = northward(2150.0, 0.0);
+    assert_tile_local(&forest_on, &hm, 60.0, &["dwarf_pine"], 100);
+    // the thickets are among them
+    let objects = forest_on(hm).run(0.0, 0.0, 255.0, 255.0);
+    let thickets = of(&objects, "dwarf_pine/thicket");
+    assert!(thickets.len() > 30, "{} thicket plants", thickets.len());
+}
+
+#[test]
+fn scrub_is_tile_local() {
+    // scrub at the foot of the belt and in the thinning forest below it, and in the belt
+    for base in [1900.0, 2150.0] {
+        assert_tile_local(&scrub_on, &northward(base, 0.0), 60.0, &["scrub"], 100);
+    }
+}
