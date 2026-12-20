@@ -2534,6 +2534,33 @@ fn a_confluence_moved_by_the_corridor_takes_the_ends_of_its_reaches_with_it() {
 }
 
 #[test]
+fn a_tunnel_that_is_left_out_does_not_cut_a_way_it_touches() {
+    // review finding M3: a waterway in a tunnel is left out, so the node it shares with a way at the surface must not
+    // cut that way into pieces.
+    let data = osm(
+        &[
+            (1, (100.0, 100.0)),
+            (2, (200.0, 100.0)),
+            (3, (300.0, 100.0)),
+            (4, (200.0, 200.0)),
+        ],
+        &[
+            (10, &[1, 2, 3], &STREAM),
+            (11, &[2, 4], &[("waterway", "stream"), ("tunnel", "yes")]),
+        ],
+        &[],
+    );
+    let (net, found) = network_on(&data, &terrain(|_, _| 100.0));
+    assert_eq!(
+        reach_ids(&net),
+        vec!["10#0"],
+        "the water at the surface is no junction at the tunnel's node"
+    );
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].rule, Rule::WaterwayTunnelOmitted);
+}
+
+#[test]
 fn the_switch_is_off() {
     // the maintainer turns it on when the water stage has been checked in the game
     const { assert!(!WATER_ENABLED) };

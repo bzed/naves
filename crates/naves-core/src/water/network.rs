@@ -670,7 +670,7 @@ fn reaches_of(
             .cmp(&(b.way_id, part_of(&b.id)))
             .then_with(|| a.id.cmp(&b.id))
     });
-    let counts = node_counts(&lines);
+    let counts = node_counts(&at_the_surface(&lines));
     let steps = point_steps(features);
     let mut reaches = Vec::new();
     let mut runs: Vec<LineRun> = Vec::new();
@@ -919,6 +919,25 @@ fn part_of(id: &str) -> usize {
 /// The way a reach id belongs to: the part before the `#`.
 fn way_of(id: &str) -> &str {
     id.split_once('#').map_or(id, |(way, _)| way)
+}
+
+/// The lines of `lines` that carry water at the surface: a way in a tunnel is left out, so its nodes join nothing and
+/// they are no junction for the water that stays (review finding M3).
+fn at_the_surface<'a>(lines: &[&'a Feature]) -> Vec<&'a Feature> {
+    lines
+        .iter()
+        .copied()
+        .filter(|line| {
+            !matches!(
+                line.kind,
+                FeatureKind::Waterway {
+                    tunnel: true,
+                    culvert: false,
+                    ..
+                }
+            )
+        })
+        .collect()
 }
 
 /// How often each node id appears in the lines of `lines`: a node of two or more is a junction.
