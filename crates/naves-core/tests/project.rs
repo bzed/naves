@@ -999,3 +999,35 @@ fn density_variation_outside_0_to_1_is_rejected() {
             < 1e-12
     );
 }
+
+#[test]
+fn belt_pine_sink_and_scale_are_checked() {
+    let text = base();
+    let p = Project::parse(&text).unwrap();
+    assert!(p.vegetation.belt_pine_sink_m.abs() < 1e-12);
+    assert_eq!(p.vegetation.belt_pine_scale, None);
+    let with = |line: &str| {
+        text.replace(
+            "density_variation = 0.5\n",
+            &format!("density_variation = 0.5\n{line}\n"),
+        )
+    };
+    for bad in ["-1.0", "20.5", "nan"] {
+        invalid_field(
+            &with(&format!("belt_pine_sink_m = {bad}")),
+            "vegetation.belt_pine_sink_m",
+        );
+    }
+    for bad in ["[0.0, 1.0]", "[1.2, 1.0]", "[1.0, 11.0]"] {
+        invalid_field(
+            &with(&format!("belt_pine_scale = {bad}")),
+            "vegetation.belt_pine_scale",
+        );
+    }
+    let ok = Project::parse(&with(
+        "belt_pine_sink_m = 20.0\nbelt_pine_scale = [0.7, 0.7]",
+    ))
+    .unwrap();
+    assert!((ok.vegetation.belt_pine_sink_m - 20.0).abs() < 1e-12);
+    assert_eq!(ok.vegetation.belt_pine_scale, Some((0.7, 0.7)));
+}

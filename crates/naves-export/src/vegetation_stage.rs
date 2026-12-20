@@ -26,7 +26,8 @@ use naves_core::vegetation::bands::{
 };
 use naves_core::vegetation::edits::{TreeOrigin, edit_trees};
 use naves_core::vegetation::fills::{
-    Fills, VegetationInput, place_fills, project_presets, stand_bands, vegetation_fills,
+    Fills, VegetationInput, belt_pine_sink_m, place_fills, project_presets, stand_bands,
+    vegetation_fills,
 };
 use naves_core::vegetation::forest::{Forest, close_line_gaps, forest, paint_forest_floor};
 use naves_core::vegetation::tags::{Kind, TreeTags, project_tags, usable};
@@ -332,7 +333,11 @@ pub fn vegetation(p: &VegetationParams<'_>) -> Result<VegetationBuilt, BuildErro
         let tilt = preset_key
             .and_then(|key| presets.get(key))
             .map_or_else(Tilt::default, |preset| bush_tilt(seed, &object, preset));
-        built.heights.push(plant_height(p.heightmap, at));
+        built.heights.push(plant_height(
+            p.heightmap,
+            at,
+            belt_pine_sink_m(&input, &object),
+        ));
         built.tilts.push(tilt);
         built.objects.push(PlacedObject {
             id: Some(object.id),
@@ -461,11 +466,12 @@ fn fill_report(
     built.report.earthwork_cells = p.ground.earthwork_cells;
 }
 
-/// The height at which a plant stands at `at`: the finished terrain, sunk by [`SINK_PER_SLOPE_M`] times the slope.
-fn plant_height(heightmap: &Heightmap, at: (f64, f64)) -> f32 {
+/// The height at which a plant stands at `at`: the finished terrain, sunk by [`SINK_PER_SLOPE_M`] times the slope
+/// and by `extra_sink_m` (the belt's small pines, design 9.8).
+fn plant_height(heightmap: &Heightmap, at: (f64, f64), extra_sink_m: f64) -> f32 {
     let ground = heightmap.sample(at.0, at.1);
     let slope = f64::from(ground.dz_dx.hypot(ground.dz_dy));
-    narrow(heightmap.sample_game(at.0, at.1) - slope * SINK_PER_SLOPE_M)
+    narrow(heightmap.sample_game(at.0, at.1) - slope * SINK_PER_SLOPE_M - extra_sink_m)
 }
 
 /// Applies the user's edits to the plants of `built` (see [`naves_core::vegetation::edits`]) and keeps the heights
@@ -502,7 +508,7 @@ pub fn apply_tree_edits_to(
             }
             TreeOrigin::Orphan => (None, None),
         };
-        new_heights.push(height.unwrap_or_else(|| plant_height(heightmap, at)));
+        new_heights.push(height.unwrap_or_else(|| plant_height(heightmap, at, 0.0)));
         new_tilts.push(tilt.unwrap_or_default());
     }
     built.objects = edited.objects;

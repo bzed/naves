@@ -3689,3 +3689,121 @@ fn rows_lines_single_trees_parks_orchards_are_not_varied() {
     assert!(plain.len() > 200, "{} plants", plain.len());
     assert_eq!(plain, build(0.5));
 }
+
+// --- design 9.8: sunk dwarf pines ---------------------------------------------------------------------------------
+
+fn sinking(sink: f64, scale: Option<(f64, f64)>) -> Project {
+    let mut p = project();
+    p.vegetation.belt_pine_sink_m = sink;
+    p.vegetation.belt_pine_scale = scale;
+    p
+}
+
+fn belt_with(p: Project) -> Veg {
+    Veg::new(
+        p,
+        Some(&forest_cover),
+        OsmData::default(),
+        Surroundings::default(),
+        northward(2150.0, 0.0),
+    )
+}
+
+/// The small Scots pines among `objects`.
+fn small_pines<'a>(v: &Veg, objects: &'a [GeneratedObject]) -> Vec<&'a GeneratedObject> {
+    objects
+        .iter()
+        .filter(|o| {
+            let t = v.tag(o);
+            t.species == "pinussylvestris" && t.size == 1 && t.kind == ModelKind::Tree
+        })
+        .collect()
+}
+
+#[test]
+fn belt_pines_sink_by_the_set_depth() {
+    use naves_core::vegetation::fills::belt_pine_sink_m;
+    let v = belt_with(sinking(2.5, None));
+    let objects = v.run(0.0, 0.0, 1000.0, 1000.0);
+    let pines = small_pines(&v, &objects);
+    assert!(pines.len() > 20, "{} pines", pines.len());
+    for o in &pines {
+        assert!((belt_pine_sink_m(&v.input(), o) - 2.5).abs() < 1e-12);
+    }
+}
+
+#[test]
+fn belt_pines_take_the_set_scale() {
+    let v = belt_with(sinking(0.0, Some((0.7, 0.7))));
+    let objects = v.run(0.0, 0.0, 1000.0, 1000.0);
+    let pines = small_pines(&v, &objects);
+    assert!(pines.len() > 20, "{} pines", pines.len());
+    for o in &pines {
+        assert!((o.scale - 0.7).abs() < 1e-9, "scale {}", o.scale);
+    }
+    let v = belt_with(sinking(0.0, Some((0.5, 0.9))));
+    let objects = v.run(0.0, 0.0, 1000.0, 1000.0);
+    let scales: Vec<f64> = small_pines(&v, &objects).iter().map(|o| o.scale).collect();
+    assert!(scales.iter().all(|s| (0.5 - 1e-9..=0.9 + 1e-9).contains(s)));
+    assert!(scales.iter().any(|s| *s < 0.6) && scales.iter().any(|s| *s > 0.8));
+}
+
+#[test]
+fn other_plants_are_not_sunk() {
+    use naves_core::vegetation::fills::belt_pine_sink_m;
+    // the belt's bushes keep their scale and stand on the ground
+    let v = belt_with(sinking(5.0, Some((0.7, 0.7))));
+    let objects = v.run(0.0, 0.0, 1000.0, 1000.0);
+    let plain = belt_with(project()).run(0.0, 0.0, 1000.0, 1000.0);
+    let bushes = |v: &Veg, o: &[GeneratedObject]| -> Vec<f64> {
+        o.iter()
+            .filter(|o| v.tag(o).kind == ModelKind::Bush)
+            .map(|o| o.scale)
+            .collect()
+    };
+    assert!(bushes(&v, &objects).len() > 500);
+    assert_eq!(bushes(&v, &objects), bushes(&v, &plain));
+    for o in objects.iter().filter(|o| v.tag(o).kind == ModelKind::Bush) {
+        assert!(belt_pine_sink_m(&v.input(), o).abs() < 1e-12);
+    }
+    // the forest below the line keeps its pines at the ground, whatever the settings
+    let low = belt_with(sinking(5.0, Some((0.7, 0.7))));
+    let low = Veg::new(
+        low.p.clone(),
+        Some(&forest_cover),
+        OsmData::default(),
+        Surroundings::default(),
+        northward(500.0, 0.0),
+    );
+    let objects = low.run(0.0, 0.0, 1000.0, 1000.0);
+    assert!(objects.len() > 500);
+    for o in &objects {
+        assert!(belt_pine_sink_m(&low.input(), o).abs() < 1e-12);
+    }
+    let plain_low = Veg::new(
+        project(),
+        Some(&forest_cover),
+        OsmData::default(),
+        Surroundings::default(),
+        northward(500.0, 0.0),
+    )
+    .run(0.0, 0.0, 1000.0, 1000.0);
+    assert_eq!(objects, plain_low);
+}
+
+#[test]
+fn defaults_change_nothing() {
+    use naves_core::vegetation::fills::belt_pine_sink_m;
+    let v = belt_with(project());
+    assert!(v.p.vegetation.belt_pine_sink_m.abs() < 1e-12);
+    assert_eq!(v.p.vegetation.belt_pine_scale, None);
+    let objects = v.run(0.0, 0.0, 1000.0, 1000.0);
+    assert!(objects.len() > 1000);
+    for o in &objects {
+        assert!(belt_pine_sink_m(&v.input(), o).abs() < 1e-12);
+    }
+    // the pines have the scale of the belt (0.6 times the 0.9 to 1.1 of a plant; a thicket's a little wider)
+    let scales: Vec<f64> = small_pines(&v, &objects).iter().map(|o| o.scale).collect();
+    assert!(scales.len() > 20);
+    assert!(scales.iter().all(|s| (0.45..0.75).contains(s)));
+}

@@ -160,6 +160,12 @@ their density, and so do the dense stands and the thickets of the belt. The thin
 on slopes multiply with it. The noise depends on the place and the seed only, so the same project gives the same
 plants.
 
+**Sunk dwarf pines.** The game has no *Pinus mugo*; the small Scots pines of the dwarf-pine belt (`pinussylvestris`,
+size 1) read as thin upright trees. `belt_pine_sink_m` (0 to 20 m, default 0) puts them deeper into the ground and
+`belt_pine_scale` (a smallest and largest scale, default none: they keep their scale of 0.54 to 0.66) sets their
+scale. Both are for the belt's small pines only; bushes and other trees are not touched. Try values in the game and
+pick: the defaults change nothing.
+
 All of them are in `naves.toml`; see [Project file](project-file.md#vegetation) for the fields.
 
 - `[vegetation]` has `seed` (every random choice starts from it, so the same inputs and the same seed give the same

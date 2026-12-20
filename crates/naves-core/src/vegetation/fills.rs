@@ -1076,12 +1076,6 @@ pub fn place_fills(
             .get(&model.to_lowercase())
             .is_some_and(|t| t.kind == PlantKind::Tree)
     };
-    let is_belt_pine = |model: &str| {
-        input
-            .tags
-            .get(&model.to_lowercase())
-            .is_some_and(|t| t.species == DWARF_PINE_SPECIES && t.size == 1)
-    };
     // a tree of a preset of bushes (the single trees of scrub and of the dwarf-pine belt) keeps the distances of a
     // tree: the mask was asked for a bush before the model was chosen
     objects.retain(|o| {
@@ -1095,13 +1089,13 @@ pub fn place_fills(
         if !is_tree(&o.model) {
             continue;
         }
+        let belt_pine = is_belt_pine_object(input, o);
+        let scale_before = o.scale;
         o.scale *= if o.id.feature.starts_with(THICKET_PRESET) {
             // a small tree of a thicket is as small as one of a patch: the larger scale is for the bushes
             DWARF_TREE_SCALE * mean_scale(all.get("dwarf_pine"))
                 / mean_scale(all.get(THICKET_PRESET))
-        } else if o.id.feature.starts_with("dwarf_pine")
-            || (is_belt_pine(&o.model) && in_belt(input, (o.x, o.y)))
-        {
+        } else if o.id.feature.starts_with("dwarf_pine") || belt_pine {
             // (a small pine in a belt of bushes is a pine of the belt, whichever fill it belongs to; another tree
             // there, a mapped one in the Kampfzone, has the scale of the tree line)
             DWARF_TREE_SCALE
@@ -1113,6 +1107,46 @@ pub fn place_fills(
             )
             .scale
         };
+        if belt_pine && let Some(range) = input.project.vegetation.belt_pine_scale {
+            let key = if o.id.feature.starts_with(THICKET_PRESET) {
+                THICKET_PRESET
+            } else {
+                o.id.feature.split([':', '/']).next().unwrap_or_default()
+            };
+            o.scale = set_belt_pine_scale(range, scale_before, all.get(key));
+        }
     }
     objects
+}
+
+/// Whether `o` is one of the small Scots pines of the dwarf-pine belt (design 9.8): a tree of
+/// [`DWARF_PINE_SPECIES`] of size 1 that belongs to the belt's own fill or stands in a belt of bushes.
+fn is_belt_pine_object(input: &VegetationInput<'_>, o: &GeneratedObject) -> bool {
+    input.tags.get(&o.model.to_lowercase()).is_some_and(|t| {
+        t.kind == PlantKind::Tree && t.species == DWARF_PINE_SPECIES && t.size == 1
+    }) && (o.id.feature.starts_with("dwarf_pine") || in_belt(input, (o.x, o.y)))
+}
+
+/// How deep `object` stands in the ground below the terrain, in metres, besides the sink by the slope
+/// (design 9.8): `[vegetation] belt_pine_sink_m` for the small Scots pines of the dwarf-pine belt, 0 for every
+/// other plant.
+#[must_use]
+pub fn belt_pine_sink_m(input: &VegetationInput<'_>, object: &GeneratedObject) -> f64 {
+    if is_belt_pine_object(input, object) {
+        input.project.vegetation.belt_pine_sink_m
+    } else {
+        0.0
+    }
+}
+
+/// The scale a belt pine gets from `range` (`[vegetation] belt_pine_scale`): the place that its rolled scale
+/// `rolled` has in the scale range of its preset, taken over to `range`.
+fn set_belt_pine_scale(range: (f64, f64), rolled: f64, preset: Option<&FillPreset>) -> f64 {
+    let (low, high) = preset.map_or(DEFAULT_SCALE, |p| p.scale);
+    let at = if high > low {
+        ((rolled - low) / (high - low)).clamp(0.0, 1.0)
+    } else {
+        0.5
+    };
+    range.0 + at * (range.1 - range.0)
 }
