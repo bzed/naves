@@ -71,7 +71,7 @@ judged in the game.
 |---|---|---|---|---|---|---|
 | `alpine` | temperate | 2000 m, belt to 2300 m | thinning over 250 m to 0.3 | dwarf-pine belt with closed thickets | 25 % of the area, all conifers | south side higher, 80 m |
 | `boreal` | cold | top of the last band (1200 m), belt 150 m deep | thinning over 150 m to 0.3, no size 3 | sparse patches of dwarf birch and low spruce bushes | 10 %, spruce only | south side higher, 40 m |
-| `dry` | dry | top of the last band (1500 m), belt 200 m deep | open pine woodland, thinning over 300 m to 0.2 | scrub in loose patches (the small models of the band's pines and olives), no thicket | 15 %, pines only, on the north-facing (shady) slopes only | north side higher, 80 m (moisture) |
+| `dry` | dry | top of the last band (1500 m), belt 200 m deep | open pine woodland, thinning over 300 m to 0.2 | scrub in loose patches (the small models of the band's trees: with the default bands only the low Aleppo pine `b_pinusbrutia_1s`, the game has no small olive), no thicket | 15 %, pines only, on the north-facing (shady) slopes only | north side higher, 80 m (moisture) |
 
 The profile also sets how far the belt reaches in the default bands and what its bushes are. With your own
 `[[vegetation.band]]` the bands are yours and the profile only sets the noise, the aspect, the thinning and the stands.
