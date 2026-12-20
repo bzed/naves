@@ -1736,7 +1736,8 @@ fn lakes_and_river_areas_are_obstacles_and_their_reaches_do_not_move() {
     let (area, area_refs) = square(9, (300.0, 100.0), 60.0);
     let mut nodes = lake;
     nodes.extend(area);
-    nodes.extend([(1, (250.0, 130.0)), (2, (450.0, 130.0))]);
+    // the stream lies in the area of the river along its whole length, across the area's width
+    nodes.extend([(1, (310.0, 130.0)), (2, (350.0, 130.0))]);
     let data = osm(
         &nodes,
         &[
@@ -2004,6 +2005,56 @@ fn water_that_leaves_a_lake_receives_its_water() {
     );
     assert_eq!(net.lakes.len(), 1);
     assert_eq!(reach_ids(&net), vec!["10#0", "11#0", "12#0"]);
+}
+
+#[test]
+fn a_reach_of_a_river_is_in_the_area_by_the_length_of_it_inside() {
+    // review finding I3: a reach lies in an area of a river by the share of its length inside the areas, not by the
+    // place in its middle — a reach through a gap between two areas of the same river is in the river, and one that
+    // only touches an area in its middle is not.
+    let nodes = [
+        (1, (20.0, 500.0)),
+        (2, (350.0, 500.0)),
+        (3, (50.0, 450.0)),
+        (4, (170.0, 450.0)),
+        (5, (170.0, 550.0)),
+        (6, (50.0, 550.0)),
+        (7, (230.0, 450.0)),
+        (8, (350.0, 450.0)),
+        (9, (350.0, 550.0)),
+        (10, (230.0, 550.0)),
+        (11, (550.0, 450.0)),
+        (12, (550.0, 550.0)),
+        (13, (520.0, 490.0)),
+        (14, (580.0, 490.0)),
+        (15, (580.0, 530.0)),
+        (16, (520.0, 530.0)),
+    ];
+    let data = osm(
+        &nodes,
+        &[
+            (10, &[1, 2], &STREAM),
+            (11, &[11, 12], &STREAM),
+            (20, &[3, 4, 5, 6, 3], &[("water", "river")]),
+            (21, &[7, 8, 9, 10, 7], &[("water", "river")]),
+            (22, &[13, 14, 15, 16, 13], &[("water", "river")]),
+        ],
+        &[],
+    );
+    let (net, found) = network_on(&data, &terrain(|_, _| 100.0));
+    assert!(found.is_empty(), "{found:?}");
+    let ids = reach_ids(&net);
+    assert_eq!(ids, vec!["10#0", "11#0"], "{ids:?}");
+    // 240 of its 300 metres lie in one of the two areas, and the place in its middle lies in neither
+    let through = &net.reaches[0];
+    assert!(through.in_area, "the reach is in the river: {through:?}");
+    assert_eq!(through.class, WaterClass::River);
+    // 40 of its 100 metres lie in the area, and the place in its middle lies in it
+    let touches = &net.reaches[1];
+    assert!(
+        !touches.in_area,
+        "a reach that only crosses the river is not in it: {touches:?}"
+    );
 }
 
 #[test]

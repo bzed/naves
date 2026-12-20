@@ -932,6 +932,31 @@ fn crossing(
     (cut > 0.0 && cut < 1.0 && (0.0..=1.0).contains(&on_edge)).then_some(cut)
 }
 
+/// The areas of rivers of a map, read once with the box of each: a line asks them whether it lies in the water and,
+/// where it does, how wide the water is there.
+pub(crate) struct RiverAreas<'a> {
+    /// The areas of a river, boxed.
+    rivers: Vec<RiverArea<'a>>,
+}
+
+impl<'a> RiverAreas<'a> {
+    /// The areas of `areas` that are the areas of a river, each with the box of its outline.
+    pub(crate) fn of(areas: &'a [WaterArea]) -> RiverAreas<'a> {
+        RiverAreas {
+            rivers: areas
+                .iter()
+                .filter(|area| area.kind == WaterAreaKind::RiverArea)
+                .map(RiverArea::of)
+                .collect(),
+        }
+    }
+
+    /// Whether more than half of the length of `points` lies inside the areas.
+    pub(crate) fn mostly_inside(&self, points: &[(f64, f64)]) -> bool {
+        mostly_inside(&self.rivers, points)
+    }
+}
+
 /// Whether more than half of the length of `points` lies inside `rivers`.
 ///
 /// Each segment is cut where it crosses an outline or a hole of a river area, and every part counts with its own
@@ -1001,11 +1026,7 @@ pub fn water_features(
         return Vec::new();
     }
     // the areas of rivers with the box of each, read once: the share of every line is measured against them
-    let rivers: Vec<RiverArea<'_>> = areas
-        .iter()
-        .filter(|area| area.kind == WaterAreaKind::RiverArea)
-        .map(RiverArea::of)
-        .collect();
+    let rivers = RiverAreas::of(areas);
     let mut features = Vec::new();
     // in way id order whatever the order of the input, as the roads are read
     let mut ordered: Vec<&OsmWay> = ways.iter().collect();
@@ -1024,7 +1045,7 @@ pub fn water_features(
         let intermittent = is_intermittent(&way.tags);
         for (part, (points, nodes)) in runs.into_iter().enumerate() {
             // the areas of rivers carry a river along the run that is in them, whatever the line itself is tagged
-            let in_river_area = mostly_inside(&rivers, &points);
+            let in_river_area = rivers.mostly_inside(&points);
             features.push(Feature {
                 id: format!("{prefix}/{part}"),
                 way_id: way.id,

@@ -20,7 +20,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::corridor::{Channel, Obstacle, Pt, WaterClass};
-use crate::features::{Feature, FeatureKind, WaterStep};
+use crate::features::{Feature, FeatureKind, RiverAreas, WaterStep};
 use crate::heightmap::Heightmap;
 use crate::validate::{Rule, Violation};
 use crate::water::{
@@ -305,12 +305,14 @@ struct RiverBox<'a> {
 struct Rivers<'a> {
     /// The areas, in the order they came in.
     areas: Vec<RiverBox<'a>>,
+    /// The same areas as the features read them, for the share of a reach that lies in them.
+    inside: RiverAreas<'a>,
 }
 
 impl<'a> Rivers<'a> {
     /// The areas of `areas` that are the area of a river, with the box of each.
-    fn of(areas: &'a [WaterArea]) -> Rivers<'a> {
-        let areas = areas
+    fn of(areas_source: &'a [WaterArea]) -> Rivers<'a> {
+        let areas = areas_source
             .iter()
             .filter(|area| area.kind == WaterAreaKind::RiverArea)
             .map(|area| {
@@ -318,7 +320,10 @@ impl<'a> Rivers<'a> {
                 RiverBox { area, lo, hi }
             })
             .collect();
-        Rivers { areas }
+        Rivers {
+            areas,
+            inside: RiverAreas::of(areas_source),
+        }
     }
 
     /// The area of a river that holds `p`, the box first.
@@ -331,16 +336,19 @@ impl<'a> Rivers<'a> {
 
     /// Whether the reach of `points` lies in the area of a river, and the width of that area at the reach.
     ///
-    /// The middle of the reach decides, with the perpendicular of the line there: it is the place a reach is moved or
-    /// kept for, and one ring test per area whose box holds it costs nothing. A width that neither side of the
-    /// perpendicular closes is no width.
+    /// A reach lies in the river by the share of its length that is inside the areas, as the class of a waterway does
+    /// (spec 5.4, [`crate::features::RiverAreas::mostly_inside`]): the place in its middle says nothing about a reach
+    /// that runs through a gap between two areas of the same river. The width is read where the middle of the reach is.
     fn measure(&self, points: &[Pt]) -> (bool, Option<f64>) {
-        let Some((at, direction)) = middle_of(points) else {
+        if !self.inside.mostly_inside(points) {
             return (false, None);
+        }
+        let Some((at, direction)) = middle_of(points) else {
+            return (true, None);
         };
         match self.hold(at) {
             Some(area) => (true, width_across(area, at, direction)),
-            None => (false, None),
+            None => (true, None),
         }
     }
 }
