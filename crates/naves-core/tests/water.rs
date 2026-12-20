@@ -15,7 +15,8 @@ use naves_core::catalog::water::{BedGround, BedShape, WaterPart};
 use naves_core::catalog::{Family, PieceCatalog};
 use naves_core::corridor::{Channel, WaterClass};
 use naves_core::features::{
-    Feature, FeatureKind, WaterStep, is_intermittent, water_class, water_features, water_kind,
+    Feature, FeatureKind, WaterKind, WaterStep, is_intermittent, water_class, water_features,
+    water_kind,
 };
 use naves_core::heightmap::MapGeo;
 use naves_core::osm::{water_nodes_from, water_ways_from};
@@ -706,6 +707,70 @@ fn a_height_is_believed_only_inside_its_bound() {
         WaterStep::waterfall_height(&tags(&[("waterway", "weir"), ("height", "3")])),
         None
     );
+}
+
+#[test]
+fn every_kind_has_its_name() {
+    // the names are what a report, a finding and the manual say
+    for (kind, name) in [
+        (WaterAreaKind::Lake, "lake"),
+        (WaterAreaKind::Pond, "pond"),
+        (WaterAreaKind::Reservoir, "reservoir"),
+        (WaterAreaKind::RiverArea, "river area"),
+        (WaterAreaKind::Wetland, "wetland"),
+    ] {
+        assert_eq!(kind.name(), name);
+    }
+    for (kind, name) in [
+        (WaterStep::Waterfall, "waterfall"),
+        (WaterStep::Weir, "weir"),
+        (WaterStep::Dam, "dam"),
+        (WaterStep::LockGate, "lock gate"),
+        (WaterStep::Ford, "ford"),
+    ] {
+        assert_eq!(kind.name(), name);
+    }
+    for (kind, name) in [
+        (WaterKind::Stream, "stream"),
+        (WaterKind::Brook, "brook"),
+        (WaterKind::River, "river"),
+        (WaterKind::Canal, "canal"),
+        (WaterKind::Ditch, "ditch"),
+        (WaterKind::Drain, "drain"),
+    ] {
+        assert_eq!(kind.name(), name);
+        assert_eq!(water_kind(&tags(&[("waterway", name)])), Some(kind));
+    }
+    for (ground, name) in [
+        (BedGround::Sand, "sand"),
+        (BedGround::Moss, "moss"),
+        (BedGround::Leaf, "leaf"),
+    ] {
+        assert_eq!(ground.name(), name);
+    }
+    for (shape, name) in [
+        (BedShape::LongStraight, "long_straight"),
+        (BedShape::ShortStraight, "short_straight"),
+    ] {
+        assert_eq!(shape.name(), name);
+    }
+    // a plane and a stone group are laid over the ground, not fitted along a line
+    for (part, line) in [
+        (WaterPart::River, true),
+        (WaterPart::Stream, true),
+        (
+            WaterPart::Streambed {
+                ground: BedGround::Sand,
+                shape: BedShape::LongStraight,
+                water: true,
+            },
+            true,
+        ),
+        (WaterPart::Stones, false),
+        (WaterPart::Plane { size_m: 50.0 }, false),
+    ] {
+        assert_eq!(part.is_line(), line, "{part:?}");
+    }
 }
 
 #[test]
