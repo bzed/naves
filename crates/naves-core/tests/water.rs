@@ -613,6 +613,18 @@ fn features_of(data: &OsmData) -> Vec<Feature> {
     water_features(&ways, &nodes, &areas, &frame, MAP_M)
 }
 
+/// The class the feature `id` of a fixture's water features came out with.
+fn way_class(data: &OsmData, id: &str) -> WaterClass {
+    features_of(data)
+        .into_iter()
+        .find(|f| f.id == id)
+        .map(|f| match f.kind {
+            FeatureKind::Waterway { class, .. } => class,
+            ref other => panic!("{id}: {other:?}"),
+        })
+        .unwrap()
+}
+
 #[test]
 fn the_waterways_of_a_map_come_out_with_their_class() {
     let data = osm(
@@ -828,7 +840,8 @@ fn the_share_of_a_line_is_the_length_of_its_parts_inside() {
     let (area, area_refs) = square(50, (100.0, 0.0), 100.0);
     let mut nodes = area;
     nodes.extend([
-        // a ditch of 400 m across it: 100 m, a quarter, inside
+        // a ditch of 400 m across it, cut 13 m inside the map edge: 187 of its 387 m lie in a river area (the one
+        // below and the two that follow), about 48 %, so it stays a creek
         (1, (0.0, 50.0)),
         (2, (400.0, 50.0)),
         // a tributary of 50 m and 105 m whose last segment ends on the centre line: 55 m of 155 m inside
@@ -879,6 +892,50 @@ fn the_share_of_a_line_is_the_length_of_its_parts_inside() {
         WaterClass::River,
         "two adjoining areas"
     );
+}
+
+#[test]
+fn a_line_over_the_hole_of_a_river_area_is_outside_it() {
+    // The island of a lake and the hole of a river area are no water: the parts of a line over a hole do not count as
+    // inside, so the share of a line is the share of its length over water (review finding I2, rest).
+    let (outer, outer_refs) = square(50, (100.0, 0.0), 100.0);
+    let (island, island_refs) = square(60, (140.0, 20.0), 60.0);
+    let mut nodes = outer;
+    nodes.extend(island);
+    nodes.extend([(1, (0.0, 50.0)), (2, (200.0, 50.0))]);
+    let data = osm(
+        &nodes,
+        &[
+            (40, &[1, 2], &[("waterway", "stream")]),
+            (45, &outer_refs, &[]),
+            (46, &island_refs, &[]),
+        ],
+        &[(47, &[("water", "river")], &[(45, false), (46, true)])],
+    );
+    // 40 m of the 187 m that lie on the map are over water; over the island it would be all 187 m
+    assert_eq!(way_class(&data, "osm/way/40/0"), WaterClass::Stream);
+}
+
+#[test]
+fn an_overlap_of_two_river_areas_counts_its_length_once() {
+    // Two river areas that overlap: the part of a line that lies in both counts once, so a line that is less than half
+    // over water stays a stream although the shares of the two areas added together would make it a river.
+    let (first, first_refs) = square(50, (110.0, 0.0), 50.0);
+    let (second, second_refs) = square(60, (140.0, 0.0), 50.0);
+    let mut nodes = first;
+    nodes.extend(second);
+    nodes.extend([(1, (0.0, 25.0)), (2, (200.0, 25.0))]);
+    let data = osm(
+        &nodes,
+        &[
+            (40, &[1, 2], &[("waterway", "stream")]),
+            (45, &first_refs, &[("water", "river")]),
+            (46, &second_refs, &[("water", "river")]),
+        ],
+        &[],
+    );
+    // 80 of the 187 m that lie on the map are in one of the two areas, 100 m if the overlap counted twice
+    assert_eq!(way_class(&data, "osm/way/40/0"), WaterClass::Stream);
 }
 
 #[test]
