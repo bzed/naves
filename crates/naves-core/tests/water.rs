@@ -9,7 +9,7 @@
     reason = "test helper code; failing loudly is the point"
 )]
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use naves_core::catalog::testing::{WATER_PREFIX, synthetic_models};
 use naves_core::catalog::water::{BedGround, BedShape, WaterPart};
@@ -1524,19 +1524,24 @@ fn a_loop_of_waterways_is_cut_at_one_reach() {
         &water_areas(&data, &frame()),
         &terrain(|_, _| 100.0),
     );
-    assert!(found.is_empty(), "level ground turns nothing: {found:?}");
+    assert!(
+        found
+            .iter()
+            .all(|finding| finding.rule == Rule::WaterwayLoopCut),
+        "level ground turns nothing: {found:?}"
+    );
+    assert_eq!(found.len(), 1, "the one cut is reported: {found:?}");
     assert_eq!(reach_ids(&net), vec!["10#0", "11#0", "12#0"]);
     // the loop runs on towards the reach that was cut, and stops there
     let cut = &net.reaches[0];
+    assert!(cut.cut, "{} is the cut", cut.id);
     assert_eq!(cut.downstream, None, "{} is the mouth", cut.id);
     assert_eq!(
         net.reaches[1].downstream,
         Some(NodeRef::Reach("12#0".to_string(), 0.0))
     );
-    assert_eq!(
-        net.reaches[2].downstream,
-        Some(NodeRef::Reach("10#0".to_string(), 0.0))
-    );
+    // the water above the cut ends at it: a cut reach takes no water on
+    assert_eq!(net.reaches[2].downstream, None, "the cut takes no water");
     // a reach that ends in a lake is no loop, however its ways are joined
     let (lake, lake_refs) = square(5, (100.0, 200.0), 200.0);
     let mut nodes = lake;
@@ -2186,6 +2191,147 @@ fn two_areas_of_a_river_side_by_side_are_one_wider_river() {
         (reach.channel.bed_m - 60.0).abs() < 1e-6,
         "two areas of 30 m side by side are a river 60 m wide: {:?}",
         reach.channel
+    );
+}
+
+/// Asserts that the downstream links of `net` have a topological order: no reach leads back into itself, and every walk
+/// of the water ends at a lake or at nothing.
+fn assert_order(net: &FlowNetwork) {
+    let place: BTreeMap<&str, usize> = net
+        .reaches
+        .iter()
+        .enumerate()
+        .map(|(index, reach)| (reach.id.as_str(), index))
+        .collect();
+    for (start, reach) in net.reaches.iter().enumerate() {
+        let mut seen = BTreeSet::new();
+        let mut at = Some(start);
+        while let Some(index) = at {
+            assert!(
+                seen.insert(index),
+                "the water of {} leads back into itself",
+                reach.id
+            );
+            assert!(
+                seen.len() <= net.reaches.len(),
+                "the water of {} does not end",
+                reach.id
+            );
+            at = net
+                .reaches
+                .get(index)
+                .and_then(|reach| reach.downstream.as_ref())
+                .and_then(|link| match link {
+                    NodeRef::Reach(id, _) => place.get(id.as_str()).copied(),
+                    NodeRef::Lake(_) => None,
+                });
+        }
+    }
+}
+
+/// A way of a fixture as it owns its refs: its id, its node refs and its tags.
+type FixtureWay = (i64, Vec<i64>, &'static [(&'static str, &'static str)]);
+
+/// The two waterways of the loop of the review finding I5, with their nodes: way 10 runs 1-2-3-4 and way 11 runs 3-5-2,
+/// so that the water at node 2 goes back to node 3 and returns.
+fn loop_fixture() -> (Vec<(i64, Pt)>, Vec<FixtureWay>) {
+    let nodes = vec![
+        (1, (100.0, 100.0)),
+        (2, (200.0, 100.0)),
+        (3, (300.0, 100.0)),
+        (4, (400.0, 100.0)),
+        (5, (200.0, 200.0)),
+    ];
+    let ways = vec![
+        (10, vec![1, 2, 3, 4], &STREAM[..]),
+        (11, vec![3, 5, 2], &STREAM[..]),
+    ];
+    (nodes, ways)
+}
+
+#[test]
+fn a_loop_through_a_side_branch_is_cut_and_reported() {
+    // review finding I5: every directed loop of the water is cut, also one that runs through a branch that is not the
+    // one the water is followed along — the network must have a topological order afterwards — and the cut is reported
+    // with `waterway_loop_cut`.
+    let (nodes, ways) = loop_fixture();
+    let listed: Vec<WayRef<'_>> = ways
+        .iter()
+        .map(|(id, refs, tags)| (*id, refs.as_slice(), *tags))
+        .collect();
+    let data = osm(&nodes, &listed, &[]);
+    let (net, found) = network_on(&data, &terrain(|_, _| 100.0));
+    assert_eq!(
+        reach_ids(&net),
+        vec!["10#0/0", "10#0/1", "10#0/2", "11#0"],
+        "the ways are cut where they meet"
+    );
+    assert_order(&net);
+    // the two reaches of the loop are the middle piece of way 10 and way 11; the ground is level, so the id decides
+    let cut: Vec<&str> = net
+        .reaches
+        .iter()
+        .filter(|reach| reach.cut)
+        .map(|reach| reach.id.as_str())
+        .collect();
+    assert_eq!(cut, vec!["10#0/1"], "the cut reach");
+    let cut = &net.reaches[1];
+    assert_eq!(cut.downstream, None, "a cut reach has no mouth");
+    // one finding for the one cut
+    let cut_findings: Vec<&Violation> = found
+        .iter()
+        .filter(|found| found.rule == Rule::WaterwayLoopCut)
+        .collect();
+    assert_eq!(cut_findings.len(), 1, "{found:?}");
+    assert!(
+        cut_findings
+            .first()
+            .is_some_and(|finding| finding.message.contains("10#0/1")),
+        "{found:?}"
+    );
+    assert_place(
+        cut_findings.first().map(|finding| finding.at),
+        (250.0, 100.0),
+    );
+}
+
+#[test]
+fn the_loop_is_cut_at_the_reach_that_rises_most() {
+    // review finding I5: the reach of the loop that fights the terrain most is the one that is cut
+    let (nodes, ways) = loop_fixture();
+    let listed: Vec<WayRef<'_>> = ways
+        .iter()
+        .map(|(id, refs, tags)| (*id, refs.as_slice(), *tags))
+        .collect();
+    let data = osm(&nodes, &listed, &[]);
+    // the ground stands a metre and a half higher west of x = 250, so way 11 climbs from node 3 to node 2 and the middle
+    // piece of way 10 falls; no way of the loop rises enough to be turned as a whole
+    let (net, found) = network_on(&data, &terrain(|x, _| if x < 250.0 { 1.5 } else { 0.0 }));
+    assert_order(&net);
+    let cut: Vec<&str> = net
+        .reaches
+        .iter()
+        .filter(|reach| reach.cut)
+        .map(|reach| reach.id.as_str())
+        .collect();
+    assert_eq!(
+        cut,
+        vec!["11#0"],
+        "the reach that rises most is cut: {found:?}"
+    );
+    assert!(
+        found
+            .iter()
+            .all(|finding| finding.rule != Rule::WaterwayReversed),
+        "no way of the loop is turned: {found:?}"
+    );
+    assert_eq!(
+        found
+            .iter()
+            .filter(|finding| finding.rule == Rule::WaterwayLoopCut)
+            .count(),
+        1,
+        "{found:?}"
     );
 }
 

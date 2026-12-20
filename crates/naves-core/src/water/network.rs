@@ -11,7 +11,8 @@
 //!
 //! A loop that splits and rejoins is no loop: that is a braid, it stays, and its two branches are solved against each
 //! other (the lower of their levels wins at the rejoin, plan Task 4). A loop that leads back into itself has no mouth
-//! and is cut at the reach that fights the terrain most.
+//! and is cut at the reach that fights the terrain most, which is marked as [`Reach::cut`] and reported
+//! (`waterway_loop_cut`); a loop is looked for on the nodes, so one through a side branch is cut like any other.
 //!
 //! A waterway in a tunnel (`tunnel=*` other than `culvert`) carries no water at the surface and is left out
 //! (`waterway_tunnel_omitted`); a culvert runs on under a road at its level and keeps its reach, with the run it lies
@@ -61,6 +62,10 @@ pub struct Reach {
     pub steps: Vec<(f64, WaterStep, Option<f64>)>,
     /// The runs of it that lie in a culvert, as a share of its length.
     pub culverts: Vec<(f64, f64)>,
+    /// The water is cut here: it does not run on, because the reach is where a loop of the water that leads back into
+    /// itself was cut, or where the drawn direction stands and the level solve cuts the bed instead. A cut is no mouth:
+    /// the level solve reads it as the end of a line it follows, and reports it (`waterway_loop_cut`).
+    pub cut: bool,
 }
 
 impl Reach {
@@ -258,7 +263,7 @@ pub fn flow_network(
     let mut violations = Vec::new();
     let (mut reaches, runs) = reaches_of(features, &rivers, &mut violations);
     turn_chains(&mut reaches, &runs, &lake_nodes, base, &mut violations);
-    let links = break_loops(&reaches, &lake_nodes, base);
+    let links = break_loops(&mut reaches, &lake_nodes, base, &mut violations);
     // the ids are read before the links are written into the reaches: a link names its target by its index
     let ids: Vec<String> = reaches.iter().map(|reach| reach.id.clone()).collect();
     for (index, link) in links.iter().enumerate() {
@@ -601,6 +606,7 @@ fn reaches_of(
                 } else {
                     Vec::new()
                 },
+                cut: false,
             });
         }
         // the pieces of one line are its run: they lie along the way without a break
@@ -962,6 +968,9 @@ fn links_of(
 ) -> Vec<Option<Link>> {
     let mut starts: BTreeMap<i64, Vec<usize>> = BTreeMap::new();
     for (index, reach) in reaches.iter().enumerate() {
+        if broken.contains(&index) {
+            continue;
+        }
         if let Some(&node) = reach.nodes.first() {
             starts.entry(node).or_default().push(index);
         }
@@ -1003,85 +1012,151 @@ fn continue_order(a: &Reach, b: &Reach, from: &Reach) -> std::cmp::Ordering {
 
 /// Cuts the directed loops of `reaches` and hands back what each reach flows into.
 ///
-/// A loop of waterways has no mouth, so its water would have no direction the level solve could follow: it is cut at
-/// the reach that fights the terrain most — the one whose end stands highest above its start — which becomes a mouth,
-/// and the rest of the loop runs on towards it. A braid that splits and rejoins is no loop and stays as it is; only a
-/// reach that leads back into itself is one.
+/// A loop of waterways has no mouth, so its water would have no direction the level solve could follow: every loop is
+/// cut at the reach that fights the terrain most — the one whose end stands highest above its start, and where two of a
+/// loop rise alike the one whose id comes first — and that reach is reported (`waterway_loop_cut`) and marked as cut.
+/// The rest of the loop runs on towards it. A braid that splits and rejoins is no loop and stays as it is: only water
+/// that leads back into itself is one.
 ///
-/// Cutting is no finding of its own: the two rules of the water plan's Task 3 are the turned ways and the tunnels, and
-/// a loop is rare enough (an OpenStreetMap error) that the check for it waits for the water stage's own measures.
+/// A loop is looked for on the nodes, not on the one continuation the flow is followed along: water that arrives at a
+/// node may leave it by any reach that starts there, so a loop through a side branch is a loop like any other (review
+/// finding I5). Each pass over the graph is linear in the reaches and their joins; a map without a loop costs one pass,
+/// and every cut takes one reach out of the graph, so the passes of a map with loops are bounded by its reaches.
 fn break_loops(
-    reaches: &[Reach],
+    reaches: &mut [Reach],
     lake_nodes: &LakeNodes<'_>,
     base: &Heightmap,
+    violations: &mut Vec<Violation>,
 ) -> Vec<Option<Link>> {
     let mut broken: BTreeSet<usize> = BTreeSet::new();
-    let mut links = links_of(reaches, lake_nodes, &broken);
-    for _ in 0..=reaches.len() {
-        let edges: Vec<Option<usize>> = links
-            .iter()
-            .map(|link| match link {
-                Some(Link::Reach(index)) => Some(*index),
-                _ => None,
-            })
-            .collect();
-        let Some(loop_reaches) = find_loop(&edges) else {
+    loop {
+        let edges = carries_on(reaches, lake_nodes, &broken);
+        let Some(cycle) = find_loop(&edges) else {
             break;
         };
-        let worst =
-            loop_reaches
-                .iter()
-                .copied()
-                .max_by(|&a, &b| match (reaches.get(a), reaches.get(b)) {
-                    (Some(a), Some(b)) => rise(a, base)
-                        .total_cmp(&rise(b, base))
-                        .then_with(|| b.id.cmp(&a.id)),
-                    _ => std::cmp::Ordering::Equal,
-                });
+        let worst = cycle
+            .iter()
+            .copied()
+            .max_by(|&a, &b| match (reaches.get(a), reaches.get(b)) {
+                (Some(a), Some(b)) => rise(a, base)
+                    .total_cmp(&rise(b, base))
+                    .then_with(|| b.id.cmp(&a.id)),
+                _ => std::cmp::Ordering::Equal,
+            });
         let Some(worst) = worst else {
             break;
         };
+        let (id, at) = match reaches.get_mut(worst) {
+            Some(reach) => {
+                reach.cut = true;
+                (reach.id.clone(), middle_of(&reach.points).map(|(at, _)| at))
+            }
+            None => break,
+        };
+        if let Some(at) = at {
+            violations.push(violation(
+                Rule::WaterwayLoopCut,
+                at,
+                format!(
+                    "The water of {id} leads back into itself: the loop is cut at that reach, and the water below it is solved without it"
+                ),
+            ));
+        }
         broken.insert(worst);
-        links = links_of(reaches, lake_nodes, &broken);
     }
-    links
+    links_of(reaches, lake_nodes, &broken)
+}
+
+/// The reaches the water of each reach carries on into: every reach that starts at the node this one ends at, and no
+/// reach at all where it ends in a lake, where it was cut, or where nothing starts.
+fn carries_on(
+    reaches: &[Reach],
+    lake_nodes: &LakeNodes<'_>,
+    broken: &BTreeSet<usize>,
+) -> Vec<Vec<usize>> {
+    let mut starts: BTreeMap<i64, Vec<usize>> = BTreeMap::new();
+    for (index, reach) in reaches.iter().enumerate() {
+        if broken.contains(&index) {
+            continue;
+        }
+        if let Some(&node) = reach.nodes.first() {
+            starts.entry(node).or_default().push(index);
+        }
+    }
+    reaches
+        .iter()
+        .enumerate()
+        .map(|(index, reach)| {
+            if broken.contains(&index) {
+                return Vec::new();
+            }
+            // a reach that ends in a lake ends where the lake takes its water: it is no edge of a loop
+            if reach
+                .points
+                .last()
+                .is_some_and(|&end| lake_nodes.hold(end).is_some())
+            {
+                return Vec::new();
+            }
+            let Some(&node) = reach.nodes.get(1) else {
+                return Vec::new();
+            };
+            starts
+                .get(&node)
+                .map(|out| out.as_slice().to_vec())
+                .unwrap_or_default()
+        })
+        .collect()
 }
 
 /// The reaches of a directed loop of the graph `edges`, if there is one.
-fn find_loop(edges: &[Option<usize>]) -> Option<Vec<usize>> {
-    let mut done = vec![false; edges.len()];
+///
+/// The walk keeps the reaches it is on and how far along the edges of each it has come; a reach it meets again while it
+/// is still on the walk closes a loop, and the reaches from that place on are the loop. A reach the walk leaves is done
+/// for: no loop leads through it any more.
+fn find_loop(edges: &[Vec<usize>]) -> Option<Vec<usize>> {
     let mut place: Vec<Option<usize>> = vec![None; edges.len()];
-    for start in 0..edges.len() {
-        if done.get(start).copied().unwrap_or(true) {
+    let mut done = vec![false; edges.len()];
+    for root in 0..edges.len() {
+        if done.get(root).copied().unwrap_or(true) {
             continue;
         }
         let mut path: Vec<usize> = Vec::new();
-        let mut at = Some(start);
-        let mut found = None;
-        while let Some(here) = at {
-            if done.get(here).copied().unwrap_or(true) {
-                break;
-            }
-            if let Some(from) = place.get(here).copied().flatten() {
-                found = path.get(from..).map(<[usize]>::to_vec);
-                break;
-            }
-            if let Some(slot) = place.get_mut(here) {
-                *slot = Some(path.len());
-            }
-            path.push(here);
-            at = edges.get(here).copied().flatten();
+        let mut cursor: Vec<usize> = Vec::new();
+        if let Some(slot) = place.get_mut(root) {
+            *slot = Some(0);
         }
-        for reached in &path {
-            if let Some(slot) = place.get_mut(*reached) {
-                *slot = None;
+        path.push(root);
+        cursor.push(0);
+        while let Some(&here) = path.last() {
+            let along = cursor.last().copied().unwrap_or(0);
+            let next = edges.get(here).and_then(|out| out.get(along)).copied();
+            if let Some(there) = next {
+                if let Some(slot) = cursor.last_mut() {
+                    *slot = along.saturating_add(1);
+                }
+                if let Some(at) = place.get(there).copied().flatten() {
+                    return path.get(at..).map(<[usize]>::to_vec);
+                }
+                if done.get(there).copied().unwrap_or(true) {
+                    continue;
+                }
+                if let Some(slot) = place.get_mut(there) {
+                    *slot = Some(path.len());
+                }
+                path.push(there);
+                cursor.push(0);
+            } else {
+                if let Some(left) = path.pop() {
+                    if let Some(slot) = place.get_mut(left) {
+                        *slot = None;
+                    }
+                    if let Some(slot) = done.get_mut(left) {
+                        *slot = true;
+                    }
+                }
+                cursor.pop();
             }
-            if let Some(slot) = done.get_mut(*reached) {
-                *slot = true;
-            }
-        }
-        if found.is_some() {
-            return found;
         }
     }
     None

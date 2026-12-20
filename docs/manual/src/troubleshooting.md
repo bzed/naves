@@ -386,6 +386,15 @@ bed of it is dug. The finding names the way; the reaches it would have become ar
 this: a culvert runs on under a road at its level, and its reach is kept (the crossing is the road's). Only the build
 reports it, not the GUI or the MCP tools.
 
+**`waterway_loop_cut` (warning)**
+A loop of the water: waterways that lead back into each other, so that the water of the loop has no mouth to run out of
+and no direction the levels could follow. The loop is cut at the reach whose end stands highest above its start — the
+one that fights the terrain most, and where two of them rise alike the one whose id comes first — and the finding names
+that reach. It is an error of the OpenStreetMap data (a way drawn the wrong way round to a junction, a ditch mapped as a
+ring); the build corrects it, so nothing has to be done unless the water of the loop should run to a lake or a river the
+map does not draw. A braid that splits and rejoins is no loop and is not cut. Only the build reports it, not the GUI or
+the MCP tools.
+
 ## Vegetation
 
 The vegetation stage is not switched on yet (see [Vegetation](vegetation.md)); these findings are those it will give.

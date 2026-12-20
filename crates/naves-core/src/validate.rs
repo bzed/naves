@@ -302,11 +302,14 @@ pub enum Rule {
     WaterwayReversed,
     /// A waterway in a tunnel: no water of it is at the surface, so it is left out (spec 5.4).
     WaterwayTunnelOmitted,
+    /// A loop of the water that leads back into itself: it is cut at the reach that fights the terrain most, so that
+    /// the water has a direction the level solve can follow (spec 5.4).
+    WaterwayLoopCut,
 }
 
 impl Rule {
     /// Every rule, in the order violations are sorted.
-    pub const ALL: [Rule; 93] = [
+    pub const ALL: [Rule; 94] = [
         Rule::RoadNotDrivable,
         Rule::RoadMissesTerrain,
         Rule::PathTooSteep,
@@ -400,6 +403,7 @@ impl Rule {
         Rule::VegetationFollowersDropped,
         Rule::WaterwayReversed,
         Rule::WaterwayTunnelOmitted,
+        Rule::WaterwayLoopCut,
     ];
 
     /// Whether only `naves build` reports the rule (it needs work that the roads views do not do), so that the
@@ -442,6 +446,7 @@ impl Rule {
                 | Rule::VegetationFollowersDropped
                 | Rule::WaterwayReversed
                 | Rule::WaterwayTunnelOmitted
+                | Rule::WaterwayLoopCut
         )
     }
 
@@ -542,6 +547,7 @@ impl Rule {
             Rule::VegetationFollowersDropped => "vegetation_followers_dropped",
             Rule::WaterwayReversed => "waterway_reversed",
             Rule::WaterwayTunnelOmitted => "waterway_tunnel_omitted",
+            Rule::WaterwayLoopCut => "waterway_loop_cut",
         }
     }
 }
