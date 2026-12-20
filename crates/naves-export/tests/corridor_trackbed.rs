@@ -11,10 +11,10 @@ mod common;
 
 use common::{
     assert_golden, golden_text, quiet, setup, sloped_corridor_project, stages,
-    trackbed_beside_road_project, trackbed_beside_track_project,
+    trackbed_beside_road_project, trackbed_beside_track_project, trackbed_bridge_project,
 };
 use naves_core::catalog::Family;
-use naves_core::corridor::ROAD_MARGIN_M;
+use naves_core::corridor::{Cause, ROAD_MARGIN_M};
 use naves_core::features::FeatureKind;
 use naves_core::rail::TRACKBED_PATH_M;
 use naves_core::railclear::distance_to;
@@ -201,4 +201,31 @@ fn a_build_without_a_trackbed_is_what_it_was_before_the_trackbeds_were_members()
     let out = generate_with(&proj, &p, &env.tools(), on(), &quiet).unwrap();
     assert!(out.corridor.as_ref().is_some_and(|r| !r.moved.is_empty()));
     assert_golden("corridor_no_trackbed_golden.txt", &golden_text(&out));
+}
+
+#[test]
+fn an_abandoned_bridge_leads_nothing_up_to_it_in_the_step() {
+    // no bridge is built over a trackbed (`rail_bridge_not_built`): the road across the line before the bridge's end is not
+    // told that a bridge is built there, and no member of the step carries the approach of one
+    let (_dir, env, proj) = setup();
+    let p = trackbed_bridge_project(&proj);
+    let after = generate_with(&proj, &p, &env.tools(), on(), &quiet).unwrap();
+    let report = after.corridor.as_ref().expect("the corridor step ran");
+    // the fixture really has the road across the trackbed held there (the crossing)
+    assert!(
+        report
+            .holds
+            .values()
+            .flatten()
+            .any(|hold| hold.cause == Cause::Crossing),
+        "{:?}",
+        report.holds
+    );
+    let bridges: Vec<_> = report
+        .holds
+        .iter()
+        .flat_map(|(id, holds)| holds.iter().map(move |hold| (id, hold)))
+        .filter(|(_, hold)| hold.cause == Cause::Bridge)
+        .collect();
+    assert!(bridges.is_empty(), "{bridges:?}");
 }

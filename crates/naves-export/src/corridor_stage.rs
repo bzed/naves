@@ -610,6 +610,9 @@ pub struct CorridorReport {
     pub ids: Vec<(Kind, String)>,
     /// The ids of the members that are abandoned trackbeds (held, and a path's room for the roads beside them).
     pub trackbeds: BTreeSet<String>,
+    /// The holds the members carry into the step (spec 5.2), by member id: what the step is told stays where it is, and why.
+    /// Not written to `report.json`.
+    pub holds: BTreeMap<String, Vec<Hold>>,
     /// What the second pass of spec 5.3 did with each group of the step, in the order of the groups. Not written to
     /// `report.json` (the example `road-analysis` prints it); empty for a build in which no group was solved.
     pub pass2: Vec<Pass2Group>,
@@ -1119,7 +1122,7 @@ pub fn members(
         // room of a path (spec 5.2). It comes after the roads, so that the railways stay first
         // (no path is built over a trackbed that is a bridge in OpenStreetMap: `rail_bridge_not_built`, so it holds nothing; a
         // crossing with it is held all the same, from the stretches)
-        if stretch.path {
+        if is_trackbed(stretch) {
             if stretch.bridge {
                 continue;
             }
@@ -1276,7 +1279,18 @@ pub fn run(
     let fitted = with_fit(rails, &fit);
     let mut group_members = members(built, &fitted, water, catalog, tracks, held.water_free);
     platform_extras(&mut group_members, spec.platforms);
-    hold_members(&mut group_members, built, rails, held);
+    hold_members(
+        &mut group_members,
+        built,
+        rails,
+        &trackbed_bridges(&fitted),
+        held,
+    );
+    let member_holds: BTreeMap<String, Vec<Hold>> = group_members
+        .iter()
+        .filter(|member| !member.holds.is_empty())
+        .map(|member| (member.id.clone(), member.holds.clone()))
+        .collect();
     let report_ids: Vec<(Kind, String)> = group_members
         .iter()
         .map(|member| (member.kind, member.id.clone()))
@@ -1310,6 +1324,7 @@ pub fn run(
                 after: before,
                 ids: report_ids,
                 trackbeds,
+                holds: member_holds,
                 widen_memo: widen.borrow().counts(),
                 ..CorridorReport::default()
             },
@@ -1702,6 +1717,7 @@ pub fn run(
         dropped,
         ids: report_ids,
         trackbeds,
+        holds: member_holds,
         pass2,
         reverted,
         crossing_sites,
@@ -3290,6 +3306,23 @@ fn join(parent: &mut [usize], a: usize, b: usize) {
     }
 }
 
+/// Whether `stretch` is an abandoned trackbed: a path laid on its old line, no track. The fit marks it ([`fit_rails`]); the
+/// input of the step (`split_rails`) carries no mark, so everything that asks reads the **fitted** stretches.
+fn is_trackbed(stretch: &Stretch) -> bool {
+    stretch.family.is_rail() && stretch.path
+}
+
+/// The ids of the trackbeds of `fitted` that are bridges in OpenStreetMap: no bridge is built over them
+/// (`rail_bridge_not_built`), so nothing leads up to one in the step. The same test as [`members`], which leaves them out.
+fn trackbed_bridges(fitted: &Rails) -> BTreeSet<String> {
+    fitted
+        .stretches
+        .iter()
+        .filter(|stretch| is_trackbed(stretch) && stretch.bridge)
+        .map(|stretch| stretch.id.clone())
+        .collect()
+}
+
 /// What the holds of a build are read from: the roundabouts, the places where two lines cross, and the arms that lead up
 /// to a bridge or a tunnel.
 struct HoldSources {
@@ -3306,17 +3339,21 @@ struct HoldSources {
 impl HoldSources {
     /// The holds of `built` and `rails` (spec 5.2).
     fn of(built: &RoadGraph, rails: &Rails) -> HoldSources {
-        HoldSources::with(built, rails, false)
+        HoldSources::with(built, rails, &BTreeSet::new())
     }
 
     /// [`HoldSources::of`] for the corridor step itself: a trackbed that is a bridge in OpenStreetMap holds no approach,
     /// since the build lays no path over it (`rail_bridge_not_built`), so no road is told a bridge is built there. The height
     /// solves ([`bridge_holds`]) keep their approaches as they were.
-    fn for_step(built: &RoadGraph, rails: &Rails) -> HoldSources {
-        HoldSources::with(built, rails, true)
+    fn for_step(
+        built: &RoadGraph,
+        rails: &Rails,
+        trackbed_bridges: &BTreeSet<String>,
+    ) -> HoldSources {
+        HoldSources::with(built, rails, trackbed_bridges)
     }
 
-    fn with(built: &RoadGraph, rails: &Rails, step: bool) -> HoldSources {
+    fn with(built: &RoadGraph, rails: &Rails, no_approach: &BTreeSet<String>) -> HoldSources {
         // the rings hold their stretches whole: a roundabout's arc and its connections are what a piece is built for
         let mut ring_of: BTreeMap<String, String> = BTreeMap::new();
         for ring in rings(built).iter().filter(|ring| ring.roundabout) {
@@ -3373,7 +3410,7 @@ impl HoldSources {
         }
         // the 25 m of line on each side of a bridge and of a tunnel: what leads up to it does not bend there either. The
         // arm may be shorter than that, so the metres carry on into the next stretch of a line that goes straight on
-        let approaches = approaches_of(built, rails, step);
+        let approaches = approaches_of(built, rails, no_approach);
         HoldSources {
             ring_of,
             crossings,
@@ -3391,14 +3428,20 @@ impl HoldSources {
 /// out again on the moved lines, and a road that were held 10 m either side of every road it meets could never move away
 /// from the track beside it. A place where two lines cross, one over the other or at grade, is one (spec 5.2): the step may
 /// not make or remove a crossing, so a road that passes under a bridge stays where it passes.
-fn hold_members(members: &mut [Member], built: &RoadGraph, rails: &Rails, held: &Holds<'_>) {
+fn hold_members(
+    members: &mut [Member],
+    built: &RoadGraph,
+    rails: &Rails,
+    trackbed_bridges: &BTreeSet<String>,
+    held: &Holds<'_>,
+) {
     let stretches: BTreeMap<&str, &Stretch> = built
         .stretches
         .iter()
         .chain(&rails.stretches)
         .map(|stretch| (stretch.id.as_str(), stretch))
         .collect();
-    let sources = HoldSources::for_step(built, rails);
+    let sources = HoldSources::for_step(built, rails, trackbed_bridges);
     let mut holds: BTreeMap<String, Vec<Hold>> = BTreeMap::new();
     for member in members.iter() {
         let found = holds_of(
@@ -3511,7 +3554,7 @@ fn holds_of(
 fn approaches_of(
     built: &RoadGraph,
     rails: &Rails,
-    step: bool,
+    no_approach: &BTreeSet<String>,
 ) -> BTreeMap<String, Vec<(f64, f64, Cause, String)>> {
     let stretches: Vec<&Stretch> = built.stretches.iter().chain(&rails.stretches).collect();
     // the arms that end at each node, by index, with whether the node is their start
@@ -3525,7 +3568,9 @@ fn approaches_of(
     }
     let mut out: BTreeMap<String, Vec<(f64, f64, Cause, String)>> = BTreeMap::new();
     for (i, stretch) in stretches.iter().enumerate() {
-        if !(stretch.bridge || stretch.tunnel) || (step && stretch.path && stretch.bridge) {
+        if !(stretch.bridge || stretch.tunnel)
+            || (stretch.bridge && no_approach.contains(&stretch.id))
+        {
             continue;
         }
         let cause = if stretch.tunnel {
@@ -4259,9 +4304,9 @@ mod tests {
     }
 
     #[test]
-    fn a_trackbed_that_is_a_bridge_holds_no_approach_in_the_step() {
-        // a road ends at the node of an abandoned railway's bridge, where no bridge is built (`rail_bridge_not_built`): the step
-        // tells no road a bridge is built there, and the height solves keep the approach they always had
+    fn a_bridge_the_step_names_holds_no_approach_but_the_height_solves_keep_it() {
+        // the step is told which bridges are trackbeds (`trackbed_bridges`, read from the fitted stretches: the build's own test
+        // is `corridor_trackbed::an_abandoned_bridge_leads_nothing_up_to_it_in_the_step`); the height solves keep every approach
         let built = graph(vec![stretch(
             "road:10-11",
             vec![(0.0, 0.0), (100.0, 0.0)],
@@ -4269,31 +4314,31 @@ mod tests {
             false,
             false,
         )]);
-        let bridge = found_track(
-            "rail:20-10",
-            Family::Rail,
-            vec![(0.0, 0.0), (0.0, 40.0)],
-            (10, 20),
-            true,
-            false,
-        );
-        let rails = |path: bool| Rails {
-            stretches: vec![Stretch {
-                path,
-                ..bridge.clone()
-            }],
+        let rails = Rails {
+            stretches: vec![found_track(
+                "rail:20-10",
+                Family::Rail,
+                vec![(0.0, 0.0), (0.0, 40.0)],
+                (10, 20),
+                true,
+                false,
+            )],
             ..no_rails()
         };
-        let live = HoldSources::for_step(&built, &rails(false));
-        assert!(live.approaches.contains_key("road:10-11"));
-        let abandoned = rails(true);
+        let none = BTreeSet::new();
+        let named: BTreeSet<String> = ["rail:20-10".to_owned()].into();
         assert!(
-            !HoldSources::for_step(&built, &abandoned)
+            HoldSources::for_step(&built, &rails, &none)
                 .approaches
                 .contains_key("road:10-11")
         );
         assert!(
-            HoldSources::of(&built, &abandoned)
+            !HoldSources::for_step(&built, &rails, &named)
+                .approaches
+                .contains_key("road:10-11")
+        );
+        assert!(
+            HoldSources::of(&built, &rails)
                 .approaches
                 .contains_key("road:10-11")
         );

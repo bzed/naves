@@ -981,6 +981,30 @@ pub fn trackbed_beside_track_project(proj: &Path) -> Project {
     write_project(proj, dem(), &by_place(&nodes), &[], &ways)
 }
 
+/// An abandoned line of two ways, the second (way 232) a bridge (`bridge=yes`) that goes on from the end of the first (way
+/// 231) at (200, 450), and a primary road (way 233) across the first 20 m before that end: no bridge is built over a trackbed
+/// (`rail_bridge_not_built`), so nothing leads up to one.
+pub fn trackbed_bridge_project(proj: &Path) -> Project {
+    let nodes: Vec<(i64, f64, f64)> = vec![
+        (2300, 200.0, 150.0),
+        (2301, 200.0, 450.0),
+        (2302, 200.0, 600.0),
+        (2310, 201.0, 350.0),
+        (2311, 201.0, 445.0),
+        (2312, 120.0, 445.0),
+    ];
+    let ways: Vec<DrawnWay<'_>> = vec![
+        (231, vec![2300, 2301], vec![("railway", "abandoned")]),
+        (
+            232,
+            vec![2301, 2302],
+            vec![("railway", "abandoned"), ("bridge", "yes")],
+        ),
+        (233, vec![2310, 2311, 2312], vec![("highway", "primary")]),
+    ];
+    write_project(proj, dem(), &by_place(&nodes), &[], &ways)
+}
+
 /// `nodes` with their places in map metres turned into a latitude and a longitude around [`CENTRE`].
 fn by_place(nodes: &[(i64, f64, f64)]) -> Vec<(i64, f64, f64)> {
     nodes
