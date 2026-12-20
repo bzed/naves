@@ -669,8 +669,8 @@ existing bands test), `crates/naves-export/tests/vegetation.rs`
 
 **Files:** Modify `crates/naves-core/src/vegetation/bands.rs` (profiles), `crates/naves-core/src/vegetation/fills.rs`,
 `crates/naves-core/src/vegetation/fills/choose.rs`, `crates/naves-core/src/validate.rs`, `crates/naves-core/src/project.rs`
-(an optional `tree_line_profile` override), `crates/naves-core/data/vegetation-tags.toml` (a temperate climate entry for
-`b_pinusbrutia_1s`), `docs/manual/src/vegetation.md`, `docs/manual/src/project-file.md`, `CHANGELOG.md`; Test
+(an optional `tree_line_profile` override), `crates/naves-core/data/vegetation-tags.toml` (`b_pinusbrutia_1s` stays dry-only:
+the belt names the model itself, ruling of 2026-12-19), `docs/manual/src/vegetation.md`, `docs/manual/src/project-file.md`, `CHANGELOG.md`; Test
 `crates/naves-core/tests/` (the bands/tree-line tests of Task 15), `crates/naves-export/tests/vegetation.rs`.
 
 **Interfaces:**
@@ -704,8 +704,9 @@ dwarf-pine plants (spec 9.6 Checks); the `tree_may_grow_at` upper-bound-only edg
 
 **Files:** Modify `tools/ingame-check/run.sh`, its README, and its Python tests if they cover the sink.
 
-The maintainer suspects that silent sinks left behind by killed runs cause the client's audio start crashes (the Task 14
-data agrees: every client death happened with a null sink). `run.sh` creates no sink any more: the game sound goes to
+The maintainer's rule is that the game's sound goes to a real output. (The first idea was that silent sinks left behind
+by killed runs cause the client's audio start crashes; the results note found client deaths on both outputs, heap aborts
+and radv "CS rejected", so the cause is not tied to the sink and is open.) `run.sh` creates no sink any more: the game sound goes to
 the sink in `NAVES_GAME_SINK` (an environment variable; without it, the default sink), and before a start the script
 removes sinks named `naves-ingame-check-<pid>` whose PID is gone, and only those. It never restarts `wireplumber` or
 `pipewire`. Test: a stub `pw-cli`/`wpctl` on `PATH` checks that no sink is created and that only orphaned sinks are

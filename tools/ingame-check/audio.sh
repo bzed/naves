@@ -2,10 +2,10 @@
 # SPDX-FileCopyrightText: 2026 Bernd Zeimetz <bernd@bzed.de>
 # SPDX-License-Identifier: AGPL-3.0-or-later
 #
-# The game's sound output for run.sh (sourced, not run). The run makes no sound output of its own: a silent
-# PipeWire sink left behind by a killed run is the suspected cause of the client's audio start crashes. The game
-# plays into the sink named in NAVES_GAME_SINK, or into the default output when it is not set. It never restarts
-# wireplumber or pipewire.
+# The game's sound output for run.sh (sourced, not run). The run makes no sound output of its own, by the
+# maintainer's rule. The game plays into the sink named in NAVES_GAME_SINK, or into the default output when it is not
+# set. It never restarts wireplumber or pipewire. (The client's crashes are not tied to the sink: they happen on
+# real outputs too, as heap corruption and radv "CS rejected".)
 
 # Reads pw-dump's JSON on stdin and prints "<id> <node.name>" for each node: with "orphans", only those named
 # naves-ingame-check-<pid> whose process is gone; with "named <name>", only that name. An object that is not shaped

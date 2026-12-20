@@ -472,8 +472,9 @@ the dwarf-pine belt (*Latschen*, *Pinus mugo*), then nothing.
   (negative latitude in our terms, that is positive `latitude` in the config) the signs swap.
 
 Between two bands a plant picks the upper or the lower band at random, with a probability that runs linearly over a
-**transition** of 100 m effective height centred on the boundary. Every random choice uses the fill's seeded stream,
-so the build stays reproducible, and the noise is a pure function of the map position and the project seed, so a
+**transition** of 100 m effective height centred on the boundary. The choice is a hash of the project seed and the plant's position (not a draw
+from the fill's stream), so every caller that asks about a place gets the same band and the share, the model and the
+validator agree; the build stays reproducible, and the noise is a pure function of the map position and the project seed, so a
 tile's trees still depend only on that tile and its neighbours (9.3).
 
 **Towards the tree line** (the top of the last band with trees): over the last 250 m below it the forest density falls
