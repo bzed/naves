@@ -67,8 +67,8 @@ pub enum JunctionKind {
     Piece,
     /// Roads meet at a crossing without a junction piece and none of them lies on top (all end there).
     Join,
-    /// Roads meet at a crossing without a junction piece: the higher road runs on, the lower roads end under
-    /// it, [`crate::roadplace::OVERLAY_DROP_M`] below its surface.
+    /// Roads meet at a crossing without a junction piece: the road that runs on lies on top, the roads that end
+    /// there (or are interrupted) lie under it, [`crate::roadplace::OVERLAY_DROP_M`] below its surface.
     Overlay,
     /// A chain ends on another road without a crossing.
     EndOnRoad,
