@@ -155,22 +155,20 @@ fn the_step_never_takes_a_road_nearer_to_a_trackbed_than_its_room_or_than_it_was
 }
 
 #[test]
-fn a_road_still_short_of_the_room_of_a_trackbed_is_a_corridor_exception_held_by_it() {
+fn a_road_still_short_of_the_room_of_a_trackbed_is_a_corridor_exception_naming_it() {
     let (_dir, env, proj) = setup();
     let p = trackbed_beside_road_project(&proj);
     let after = generate_with(&proj, &p, &env.tools(), on(), &quiet).unwrap();
+    // the run of the road against the trackbed is a finding that names the pair; its holder is the trackbed, or a more useful
+    // cause of the road where it has one (here the crossing the drawn lines make)
     let found: Vec<&str> = after
         .violations
         .iter()
         .filter(|v| v.rule == Rule::CorridorException)
         .map(|v| v.message.as_str())
-        .filter(|m| m.contains("what holds it is 212:"))
+        .filter(|m| m.contains("road 212:"))
         .collect();
     assert!(!found.is_empty(), "{:?}", after.violations);
-    assert!(
-        found.iter().all(|m| m.contains("stays where it is drawn")),
-        "{found:?}"
-    );
 }
 
 #[test]

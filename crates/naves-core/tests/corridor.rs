@@ -4693,3 +4693,27 @@ fn a_junction_moves_no_further_than_the_arm_with_the_least_move_left() {
         "the junction moved {moved:.2} m ({node:?}), more than road a has left"
     );
 }
+
+#[test]
+fn a_road_short_of_a_trackbed_is_told_the_trackbed_holds_it_unless_its_own_cause_is_more_useful() {
+    let bed = || Member::trackbed("bed", across(0.0, 200.0, 0.0), NONE, 3.0);
+    // a free road beside a trackbed: the trackbed holds the whole run
+    let members = vec![bed(), beside()];
+    let (found, unexplained) = exceptions(&members, &one_run(), &[], &[]);
+    assert_eq!(unexplained.len(), 0);
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].cause, Cause::Trackbed);
+    assert_eq!(found[0].held_by, "bed");
+    // a road kept by its tag is told that first, over the part its hold covers
+    let mut kept = beside();
+    kept.holds.push(Hold {
+        from_m: 0.0,
+        to_m: 200.0,
+        cause: Cause::KeptByTag,
+        by: "road".to_owned(),
+    });
+    let members = vec![bed(), kept];
+    let (found, _) = exceptions(&members, &one_run(), &[], &[]);
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].cause, Cause::KeptByTag);
+}

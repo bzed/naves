@@ -647,9 +647,6 @@ pub struct Extra {
 /// a `corridor_exception` finding, so the list is fixed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Cause {
-    /// An abandoned trackbed, a path that stays where it is drawn: the road beside it has no room to move into. It comes
-    /// first, so that where a run has several causes (`Ord`: the least names the part) the road is told what holds it.
-    Trackbed,
     /// A bridge: its ends are held ([`crate::reroute::PLAN_BRIDGE_HOLD_M`] each).
     Bridge,
     /// A tunnel: its ends are held ([`crate::reroute::PLAN_BRIDGE_HOLD_M`] each).
@@ -685,6 +682,10 @@ pub enum Cause {
     Platform,
     /// A water area drawn as an area, which never moves: the line would have to go into it to give way.
     Water,
+    /// An abandoned trackbed, a path that stays where it is drawn: the road beside it has no room to move into. It comes
+    /// last (`Ord`: the least cause names a part), so that a more useful cause of the road, such as `naves:keep=yes`, is
+    /// named first; it covers the whole run, so no part is left without a cause.
+    Trackbed,
 }
 
 /// A part along a line that does not move, in metres from its start, with its cause and the id of what holds it (an

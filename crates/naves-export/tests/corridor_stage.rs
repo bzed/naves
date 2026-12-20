@@ -161,6 +161,13 @@ fn an_abandoned_trackbed_is_a_held_member_with_the_room_of_a_path() {
         bed.half_m
     );
     assert!((bed.margin_m - got[0].margin_m).abs() < 1e-12);
+    // a trackbed that is a bridge in OpenStreetMap has no path built on it (`rail_bridge_not_built`): no member
+    rails.stretches[0].bridge = true;
+    assert_eq!(
+        members(&graph, &rails, &[], &synthetic_catalog(), &|_| 1, false).len(),
+        1
+    );
+    rails.stretches[0].bridge = false;
     // a trackbed in a tunnel is under the ground and no member
     rails.stretches[0].tunnel = true;
     assert_eq!(

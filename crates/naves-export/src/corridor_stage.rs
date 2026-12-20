@@ -1117,7 +1117,12 @@ pub fn members(
         }
         // an abandoned trackbed is laid as a path on its old line: it stays there, and a road keeps its side of it with the
         // room of a path (spec 5.2). It comes after the roads, so that the railways stay first
+        // (no path is built over a trackbed that is a bridge in OpenStreetMap: `rail_bridge_not_built`, so it holds nothing; a
+        // crossing with it is held all the same, from the stretches)
         if stretch.path {
+            if stretch.bridge {
+                continue;
+            }
             roads.push(Member::trackbed(
                 &stretch.id,
                 stretch.points.clone(),

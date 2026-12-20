@@ -223,7 +223,7 @@ as it finds it.
   cannot go below zero, so no crossing with a trackbed appears or disappears. A track, a waterway or another trackbed asks it
   no room and gets none; their crossings are held as before. A crossing of a road with a trackbed is a crossing like any other
   (R59, R61: 10 m held each side). Where a row cannot be met the road gives way as for any held member: slack, and a
-  `corridor_exception` of cause `Trackbed` that names the trackbed as the holder. A trackbed in a tunnel is no member. The height
+  `corridor_exception` of cause `Trackbed` that names the trackbed as the holder. A trackbed in a tunnel or on a bridge is no member (no path is built on a bridge, `rail_bridge_not_built`; its crossings are held all the same). **Known limit:** the parts of a trackbed that the build cuts out afterwards (`Rails::interrupted`: in water, or needing a large cut or fill) are not known when the step runs, so a road is held off them as off the rest of the line. The height
   solves make no bank tie for it (they lay it as a path from the start).
 
 ### 5.3 The solve
