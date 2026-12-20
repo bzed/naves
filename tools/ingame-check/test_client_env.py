@@ -111,11 +111,17 @@ class ClientEnv(unittest.TestCase):
         self.assertEqual(e["WINEDLLOVERRIDES"], "mscoree=d;winepulse.drv,winealsa.drv=d")
 
     def test_audio_on_keeps_the_sink_way_and_touches_no_override(self):
-        r, e = self.env_of("use_game_audio", {"NAVES_GAME_AUDIO": "on", "NAVES_GAME_SINK": "my-sink",
+        stub = os.path.join(self.root, "bin")
+        os.mkdir(stub)
+        with open(os.path.join(stub, "pw-dump"), "w") as f:
+            f.write("#!/bin/sh\necho '[]'\n")
+        os.chmod(os.path.join(stub, "pw-dump"), 0o755)
+        path = stub + ":" + os.environ["PATH"]
+        r, e = self.env_of("use_game_audio", {"PATH": path, "NAVES_GAME_AUDIO": "on", "NAVES_GAME_SINK": "my-sink",
                                               "WINEDLLOVERRIDES": "mscoree=d"})
         self.assertEqual(e["WINEDLLOVERRIDES"], "mscoree=d")
         self.assertEqual(e["PULSE_SINK"], "my-sink")
-        r, e = self.env_of("use_game_audio", {"NAVES_GAME_AUDIO": "on"})
+        r, e = self.env_of("use_game_audio", {"PATH": path, "NAVES_GAME_AUDIO": "on"})
         self.assertNotIn("WINEDLLOVERRIDES", e)
         self.assertNotIn("PULSE_SINK", e)
 
@@ -148,6 +154,42 @@ class ClientEnv(unittest.TestCase):
         self.assertEqual(row[1:4], ["on", "0000:0e:00.0", "crashed"])
         self.assertIn("malloc(): corrupted top size", row[4])
         self.assertIn(log, row[4])
+
+    def test_the_start_time_and_the_newest_crash_log_are_recorded(self):
+        prof = os.path.join(self.root, "prof")
+        os.mkdir(prof)
+        old = os.path.join(prof, "crash_old.log")
+        new = os.path.join(prof, "crash_new.log")
+        for p, mtime in ((old, 1000), (new, 5000)):
+            open(p, "w").close()
+            os.utime(p, (mtime, mtime))
+        self.sh(f'record_start "{self.out}" crashed "" 3000 "{prof}"; record_start "{self.out}" connected "" 3000 "{prof}"')
+        rows = self.lines()
+        self.assertEqual(rows[0][0], "1970-01-01T00:50:00Z")
+        self.assertIn(f"[newest: {new}]", rows[0][4])
+        self.assertNotIn(old, rows[0][4])
+        self.assertEqual(rows[1][4], "")
+
+    def wait(self, *flags):
+        return self.sh("classify_wait " + " ".join(map(str, flags))).stdout.strip()
+
+    def test_the_wait_decides_the_outcome(self):
+        # connected kicked seen alive sway
+        self.assertEqual(self.wait(1, 0, 1, 1, 1), "connected")
+        self.assertEqual(self.wait(0, 1, 1, 1, 1), "kicked")
+        self.assertEqual(self.wait(0, 0, 1, 0, 1), "crashed")
+        self.assertEqual(self.wait(0, 0, 0, 0, 0), "failed_to_start")
+        self.assertEqual(self.wait(0, 0, 0, 0, 1), "")  # client not up yet: keep waiting
+        self.assertEqual(self.wait(0, 0, 1, 1, 1), "")  # up, not connected: keep waiting (timeout at the end)
+
+    def test_a_connected_start_whose_run_failed_and_client_is_gone_crashed(self):
+        def final(*a):
+            return self.sh("final_outcome " + " ".join(map(str, a))).stdout.strip()
+        self.assertEqual(final("connected", 0, 0), "connected")
+        self.assertEqual(final("connected", 1, 1), "connected")
+        self.assertEqual(final("connected", 1, 0), "crashed")
+        for o in ("kicked", "timeout", "failed_to_start", "crashed"):
+            self.assertEqual(final(o, 1, 0), o)
 
 
 if __name__ == "__main__":

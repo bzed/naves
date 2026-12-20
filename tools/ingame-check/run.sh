@@ -95,6 +95,7 @@ CAM=$OUT/cam
 LINKS=()
 SERVER_PID=
 START_OUTCOME=
+START_TIME=
 
 # --- the player's settings: copy before, compare after -------------------------------------------------
 rm -rf "$OUT/documents-before"
@@ -130,13 +131,15 @@ own_clients() {
 
 # --- clean up: always ----------------------------------------------------------------------------------
 cleanup() {
-  local status=$? l pid
+  local status=$? l pid alive
   trap - EXIT INT TERM
   set +e
   # the one line of this start for starts.tsv; a client that connected and is gone before a failed end crashed
   if [ -n "$START_OUTCOME" ]; then
-    if [ "$START_OUTCOME" = connected ] && [ "$status" -ne 0 ] && [ -z "$(own_clients)" ]; then START_OUTCOME=crashed; fi
-    record_start "$OUT" "$START_OUTCOME" "$STATE/game.log"
+    alive=0
+    [ -z "$(own_clients)" ] || alive=1
+    START_OUTCOME=$(final_outcome "$START_OUTCOME" "$status" "$alive")
+    record_start "$OUT" "$START_OUTCOME" "$STATE/game.log" "$START_TIME" "$CLIENT_PROFILE"
   fi
   "$SCRIPTS/dayz-client-headless.sh" stop "$STATE" 2>/dev/null
   if [ -n "$SERVER_PID" ]; then
@@ -279,16 +282,25 @@ for m in "$MOD_NAME" @NavesCam; do
   LINKS+=("$target")
 done
 rm -rf "$STATE"
+START_TIME=$(date +%s)
+START_OUTCOME=failed_to_start
 "$SCRIPTS/dayz-client-headless.sh" start "$STATE" "-mod=$MOD_NAME;@NavesCam" -connect=127.0.0.1 -port="$GAME"
 START_OUTCOME=timeout
 connected=0
 seen=0
 for _ in $(seq 1 120); do
-  if grep -qs 'has connected' "$TREE"/profiles/DayZServer_*.RPT; then connected=1; START_OUTCOME=connected; break; fi
-  grep -qs 'kicked' "$TREE"/profiles/DayZServer_*.RPT && { START_OUTCOME=crashed; die "the server kicked the client, see $TREE/profiles"; }
-  if [ -n "$(own_clients)" ]; then seen=1
-  elif [ $seen -eq 1 ]; then START_OUTCOME=crashed; die "the client died before it connected, see $STATE and $CLIENT_PROFILE"
-  fi
+  has_connected=0 kicked=0 alive=0 sway_alive=0
+  grep -qs 'has connected' "$TREE"/profiles/DayZServer_*.RPT && has_connected=1
+  grep -qs 'kicked' "$TREE"/profiles/DayZServer_*.RPT && kicked=1
+  [ -z "$(own_clients)" ] || { alive=1; seen=1; }
+  kill -0 "$(cat "$STATE/sway.pid" 2>/dev/null)" 2>/dev/null && sway_alive=1
+  outcome=$(classify_wait $has_connected $kicked $seen $alive $sway_alive)
+  case $outcome in
+    connected) connected=1; START_OUTCOME=connected; break ;;
+    kicked) START_OUTCOME=kicked; die "the server kicked the client, see $TREE/profiles" ;;
+    crashed) START_OUTCOME=crashed; die "the client died before it connected, see $STATE and $CLIENT_PROFILE" ;;
+    failed_to_start) START_OUTCOME=failed_to_start; die "the client did not start (sway is gone), see $STATE/sway.log" ;;
+  esac
   sleep 5
 done
 [ $connected -eq 1 ] || die "the client did not connect in 10 minutes, see $STATE and $CLIENT_PROFILE"

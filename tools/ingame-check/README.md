@@ -66,9 +66,11 @@ it, because it needs the game.
   with the most video memory (a discrete card has its own, the CPU's integrated GPU only a small carve-out), then
   the one with `boot_vga` 1, then the lowest card number. It stops with a message when the address has no render
   node.
-- Adds one line to `starts.tsv` in the out folder for every start of the client: UTC time, audio mode, GPU,
-  outcome (`connected`; `crashed`, with the last lines of the client's `game.log`, when the client died before it
-  connected or after it connected and the run failed; `timeout`), so that crash rates of runs can be compared.
+- Adds one line to `starts.tsv` in the out folder for every start of the client: UTC time the client was started, audio
+  mode, GPU, outcome (`connected`; `kicked` by the server; `crashed`, when the client died before it connected or
+  after it connected and the run failed, with the last lines of the client's `game.log` and the newest
+  `crash_*.log` or RPT of the client profile newer than the start; `failed_to_start`, e.g. sway refusing the render
+  device; `timeout`), so that crash rates of runs can be compared.
 - Waits 240 s for the first acknowledgement of a run and 40 s for the later ones. A map whose world class is
   `Sakhal` or `Nasdara` takes much longer to start than Livonia's (the client was still loading sound sets after
   40 s), so `NAVES_ACK_TIMEOUT` sets the first one (whole seconds, 240 when unset).

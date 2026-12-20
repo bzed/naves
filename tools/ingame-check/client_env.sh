@@ -86,15 +86,42 @@ use_game_audio() {
   esac
 }
 
-# record_start <out dir> <outcome> [log file]: appends one line to <out dir>/starts.tsv: UTC time, audio mode, GPU,
-# outcome (connected, crashed, timeout), and for a crash the last lines of the log file (tabs and newlines made
-# spaces, joined with " | ").
-record_start() {
-  local out=$1 outcome=$2 log=${3:-} tail=''
-  if [ "$outcome" = crashed ] && [ -n "$log" ] && [ -f "$log" ]; then
-    tail=$(tail -n 5 -- "$log" | tr '\t\r' '  ' | paste -sd'|' - | sed 's/|/ | /g')
-    tail="$tail ($log)"
+# classify_wait <connected> <kicked> <client_seen> <client_alive> <sway_alive> (each 1 or 0): one poll of the wait for
+# the client to connect. Prints the outcome when it is decided, nothing while the wait goes on: connected;
+# kicked (the server kicked the client); crashed (a client that was seen is gone); failed_to_start (no client was
+# ever seen and sway is gone, e.g. it refused the render device).
+classify_wait() {
+  local connected=$1 kicked=$2 seen=$3 alive=$4 sway=$5
+  if [ "$connected" = 1 ]; then echo connected
+  elif [ "$kicked" = 1 ]; then echo kicked
+  elif [ "$seen" = 1 ] && [ "$alive" = 0 ]; then echo crashed
+  elif [ "$seen" = 0 ] && [ "$sway" = 0 ]; then echo failed_to_start
   fi
-  printf '%s\t%s\t%s\t%s\t%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "${GAME_AUDIO:-?}" "${GAME_GPU:-?}" "$outcome" "$tail" \
-    >>"$out/starts.tsv"
+}
+
+# final_outcome <outcome> <exit status of the run> <client alive 1|0>: a start that connected, whose run failed
+# and whose client is gone, crashed; every other outcome stands.
+final_outcome() {
+  if [ "$1" = connected ] && [ "$2" -ne 0 ] && [ "$3" = 0 ]; then echo crashed; else echo "$1"; fi
+}
+
+# record_start <out dir> <outcome> [log file] [start epoch seconds] [client profile dir]: appends one line to
+# <out dir>/starts.tsv: UTC time of the start of the client, audio mode, GPU, outcome (connected, kicked, crashed,
+# failed_to_start, timeout), and for a crash the last lines of the log file (tabs and newlines made spaces,
+# joined with " | ") and the newest crash_*.log or *.RPT of the profile dir that is newer than the start.
+record_start() {
+  local out=$1 outcome=$2 log=${3:-} start=${4:-} prof=${5:-} tail='' newest=''
+  if [ "$outcome" = crashed ]; then
+    if [ -n "$log" ] && [ -f "$log" ]; then
+      tail=$(tail -n 5 -- "$log" | tr '\t\r' '  ' | paste -sd'|' - | sed 's/|/ | /g')
+      tail="$tail ($log)"
+    fi
+    if [ -n "$start" ] && [ -d "$prof" ]; then
+      newest=$(find "$prof" -maxdepth 1 -type f \( -name 'crash_*.log' -o -name '*.RPT' \) -newermt "@$start" \
+        -printf '%T@ %p\n' 2>/dev/null | sort -n | tail -n 1 | cut -d' ' -f2-)
+      [ -z "$newest" ] || tail="$tail [newest: $newest]"
+    fi
+  fi
+  printf '%s\t%s\t%s\t%s\t%s\n' "$(date -u ${start:+-d "@$start"} +%Y-%m-%dT%H:%M:%SZ)" "${GAME_AUDIO:-?}" \
+    "${GAME_GPU:-?}" "$outcome" "$tail" >>"$out/starts.tsv"
 }
