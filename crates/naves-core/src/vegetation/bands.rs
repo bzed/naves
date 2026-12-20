@@ -449,8 +449,8 @@ pub fn effective_margin_m(profile: TreeLineProfile) -> f64 {
 }
 
 /// The smooth value noise in 0..1 of a lattice with the given wavelength (map metres): the hash of the corners
-/// is blended with the smoothstep, so that the result is a pure function of the seed, the salt and the place.
-fn value_noise(seed: u64, salt: u32, at: (f64, f64), wavelength_m: f64) -> f64 {
+/// is blended with the smoothstep, so that the result is a pure function of the seed, the lattice and the place.
+fn value_noise(seed: u64, lattice: u32, at: (f64, f64), wavelength_m: f64) -> f64 {
     let wave = if wavelength_m > 0.0 {
         wavelength_m
     } else {
@@ -472,7 +472,7 @@ fn value_noise(seed: u64, salt: u32, at: (f64, f64), wavelength_m: f64) -> f64 {
             seed,
             &["tree_line"],
             (i.saturating_add(di), j.saturating_add(dj)),
-            salt,
+            lattice,
         );
         unit_of(h)
     };
@@ -517,7 +517,7 @@ fn patch_noise(seed: u64, h: f64, at: (f64, f64)) -> f64 {
     0.65 * value_noise(seed, 3, at, 120.0 * h) + 0.35 * value_noise(seed, 4, at, 40.0 * h)
 }
 
-/// The noise of the dense stands (design 9.6): its own lattices (salts 6 and 7), wavelengths 150 m and 50 m real.
+/// The noise of the dense stands (design 9.6): its own lattices (lattices 6 and 7), wavelengths 150 m and 50 m real.
 fn stand_noise(seed: u64, h: f64, at: (f64, f64)) -> f64 {
     0.65 * value_noise(seed, 6, at, 150.0 * h) + 0.35 * value_noise(seed, 7, at, 50.0 * h)
 }
