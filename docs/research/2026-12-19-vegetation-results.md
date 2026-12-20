@@ -467,3 +467,35 @@ measurable on these views; they are not the views where the first-round 1.0 run 
 
 **Open:** the lime Pinus brutia crowns in a Latschen belt (colour); whether the belt reads from eye level on steeper ground; client deaths on
 both outputs (heap and GPU faults, run to run).
+
+## Final-review-2 fix wave: the thicket stream and the belt's tiles (HEAD 60f4b961 and later), no game
+
+The second final review (finding 2) warned that the belt's two map-wide areas (`dwarf_pine`, 2.5 m, and
+`dwarf_pine/thicket`, 1.2 m) draw their Poisson candidates in every tile of the map, about 28 000 a tile for the thicket,
+also on tiles far below the belt, and that the last full-size figures predate the thicket stream. Since then the two
+areas carry the set of tiles whose real heights, moved by the most that the noise (60 m) and the aspect (80 m) add,
+meet the range a belt band can hold (from 50 m under the band below it to 50 m over its own top).
+
+**Measured without Wine.** The build's Binarize step runs `binarize.exe` under Proton, which this round did not start
+(no game, server or Wine). A scratch example (not committed) ran the generation of the Berchtesgaden project at
+`terrain_size` 2048 and `density` 0.5 (the project of the first round, `proj-050`) up to the plants and the road check,
+`VEGETATION_ENABLED` left false and the stage switched on in `Stages` for the call; one run each, on a machine
+that was also compiling at 4 jobs. So the wall times below are **not comparable with the "Build wall time" row** of the
+tables above (that row includes the imagery, the world file, Binarize and the packing); the stage times and the RSS
+are what compare.
+
+| 0.5, Berchtesgaden 2048, generation only | stage off | thicket and belt in every tile (before) | belt in its tiles (now) |
+|---|---:|---:|---:|
+| Plants placed | 0 | 471 730 | 471 730 |
+| Wall time, load to road check | 654 s | 674 s | 672 s |
+| of it "Planting the vegetation" | none | 19.8 s | 14.5 s |
+| Peak RSS (`ru_maxrss`) | 1 547 MB | 1 811 MB | 1 547 MB |
+
+- The plants are the same list (the test `limiting_the_belt_to_its_tiles_changes_no_plant` checks it on a small map; the
+  count agrees at full size). 471 730 against 438 444 at 3064139a is the later work (stands, thickets, scrub).
+- The candidates of the belt in every tile cost 264 MB of RSS above the stage-off peak and 5 s of the stage; with the
+  tiles limited the peak is the road planning's, the same as without the stage (1 547 MB), and the stage takes 14.5 s.
+  The review's 0.46 GB estimate was for 16 bytes a point; the measured step is smaller.
+- Binarize and the packing were not run, so the whole-build wall time and the full-process RSS (3.7 GB in the first
+  round, which holds the imagery and the world file as well) are not re-measured; they follow from the figures above
+  and from the first round's by the 264 MB and a few seconds at most.
