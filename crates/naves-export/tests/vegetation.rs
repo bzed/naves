@@ -1607,3 +1607,40 @@ fn a_profile_of_the_project_file_changes_the_build() {
             .starts_with("dwarf_pine/thicket")
     }));
 }
+
+#[test]
+fn the_export_sinks_the_belt_pines_by_the_set_depth() {
+    // the belt of the alpine tree line (see `the_stage_builds_the_alpine_tree_line`), built with and without a sink
+    let build = |sink: f64| {
+        let (dir, env, proj, mut p) = setup_with(Opts {
+            slope: 0.6,
+            base_m: 1400.0,
+            nasdara: true,
+            ..Opts::default()
+        });
+        p.vegetation.belt_pine_sink_m = sink;
+        let g = generate_with(&proj, &p, &env.tools(), on(), &quiet).unwrap();
+        (dir, g)
+    };
+    let (_a, plain) = build(0.0);
+    let (_b, sunk) = build(1.5);
+    assert_eq!(plain.vegetation, sunk.vegetation, "the sink moves no plant");
+    let mut pines = 0;
+    for ((o, h0), h1) in sunk
+        .vegetation
+        .iter()
+        .zip(&plain.vegetation_heights)
+        .zip(&sunk.vegetation_heights)
+    {
+        let is_pine = o.model.to_lowercase().contains("t_pinussylvestris_1")
+            && o.id.as_ref().unwrap().feature.starts_with("dwarf_pine");
+        let drop = f64::from(*h0) - f64::from(*h1);
+        if is_pine {
+            pines += 1;
+            assert!((drop - 1.5).abs() < 1e-3, "{} sinks by {drop}", o.model);
+        } else {
+            assert!(drop.abs() < 1e-6, "{} sinks by {drop}", o.model);
+        }
+    }
+    assert!(pines > 0, "no small pine in the belt");
+}

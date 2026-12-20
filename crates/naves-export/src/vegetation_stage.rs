@@ -26,8 +26,8 @@ use naves_core::vegetation::bands::{
 };
 use naves_core::vegetation::edits::{TreeOrigin, edit_trees};
 use naves_core::vegetation::fills::{
-    Fills, VegetationInput, belt_pine_sink_m, place_fills, project_presets, stand_bands,
-    vegetation_fills,
+    Fills, VegetationInput, belt_pine_sink_for, belt_pine_sink_m, place_fills, project_presets,
+    stand_bands, vegetation_fills,
 };
 use naves_core::vegetation::forest::{Forest, close_line_gaps, forest, paint_forest_floor};
 use naves_core::vegetation::tags::{Kind, TreeTags, project_tags, usable};
@@ -348,7 +348,11 @@ pub fn vegetation(p: &VegetationParams<'_>) -> Result<VegetationBuilt, BuildErro
             scale: object.scale,
         });
     }
-    apply_tree_edits_to(&mut built, p.edits, &tags, p.heightmap);
+    let belt_sink = |o: &PlacedObject| {
+        let feature = o.id.as_ref().map_or("", |id| id.feature.as_str());
+        belt_pine_sink_for(&input, &o.model, feature, (o.x, o.y))
+    };
+    apply_tree_edits_to(&mut built, p.edits, &tags, p.heightmap, &belt_sink);
     // the numbers of the report count the plants as they stand after the edits
     let typed_by_osm = count_plants(&mut built.report, p, &preset_of, &built.objects);
     fill_report(&mut built, p, &fills, typed_by_osm);
@@ -478,11 +482,15 @@ fn plant_height(heightmap: &Heightmap, at: (f64, f64), extra_sink_m: f64) -> f32
 /// and tilts in step. A moved plant stands at the terrain of its new place and keeps its lean; a replaced one keeps
 /// its place and lean when the new model is a bush (`tags`) and stands upright otherwise; a plant of an edit that
 /// found none is upright at the terrain. The edits that found no plant go to `built.orphans`.
+///
+/// A moved or replaced plant gets its height from the terrain at its place, the slope sink and `belt_sink_m` of
+/// the plant as it is now (a belt pine is sunk by the belt's depth, a bush that replaced one is not).
 pub fn apply_tree_edits_to(
     built: &mut VegetationBuilt,
     edits: &[PinnedEdit],
     tags: &BTreeMap<String, TreeTags>,
     heightmap: &Heightmap,
+    belt_sink_m: &dyn Fn(&PlacedObject) -> f64,
 ) {
     if edits.is_empty() {
         return;
@@ -501,14 +509,12 @@ pub fn apply_tree_edits_to(
                 let bush = tags
                     .get(&object.model.to_lowercase())
                     .is_some_and(|t| t.kind == Kind::Bush);
-                (
-                    heights.get(i).copied(),
-                    bush.then(|| tilts.get(i).copied()).flatten(),
-                )
+                (None, bush.then(|| tilts.get(i).copied()).flatten())
             }
             TreeOrigin::Orphan => (None, None),
         };
-        new_heights.push(height.unwrap_or_else(|| plant_height(heightmap, at, 0.0)));
+        new_heights
+            .push(height.unwrap_or_else(|| plant_height(heightmap, at, belt_sink_m(object))));
         new_tilts.push(tilt.unwrap_or_default());
     }
     built.objects = edited.objects;

@@ -135,7 +135,7 @@ fn each_origin_gets_its_height_and_lean() {
             },
         ),
     ];
-    apply_tree_edits_to(&mut built, &edits, &tags, &hm);
+    apply_tree_edits_to(&mut built, &edits, &tags, &hm, &|_| 0.0);
     assert_eq!(built.objects.len(), 5);
     assert_eq!(built.heights.len(), 5);
     assert_eq!(built.tilts.len(), 5);
@@ -144,8 +144,8 @@ fn each_origin_gets_its_height_and_lean() {
     // moved: the terrain of the new place, the lean kept
     assert!((built.heights[0] - terrain(&hm, 150.0)).abs() < 1e-4);
     assert_eq!(built.tilts[0], lean);
-    // replaced by a tree: stays at its height, upright
-    assert!((built.heights[1] - stale(200.0)).abs() < 1e-4);
+    // replaced by a tree: the terrain of its place (not the old plant's height), upright
+    assert!((built.heights[1] - terrain(&hm, 200.0)).abs() < 1e-4);
     assert_eq!(built.tilts[1], Tilt::default());
     // replaced by a bush: keeps its lean
     assert_eq!(built.tilts[2], lean);
@@ -154,4 +154,92 @@ fn each_origin_gets_its_height_and_lean() {
     // the orphan: the terrain, upright
     assert!((built.heights[4] - terrain(&hm, 500.0)).abs() < 1e-4);
     assert_eq!(built.tilts[4], Tilt::default());
+}
+
+const BELT_PINE: &str = "dz\\plants\\tree\\t_pinussylvestris_1f.p3d";
+const BELT_SINK_M: f64 = 2.0;
+
+/// The sink of the belt's small pines in these tests: what the stage's `belt_pine_sink_for` says for a belt.
+fn belt_sink(o: &PlacedObject) -> f64 {
+    if o.model.to_lowercase().contains("t_pinussylvestris_1") {
+        BELT_SINK_M
+    } else {
+        0.0
+    }
+}
+
+/// One sunk belt pine at x = 100 (standing `BELT_SINK_M` below the terrain) with the edit on it.
+fn sunk_pine_with(
+    edit_of: Override,
+    tags: &std::collections::BTreeMap<String, naves_core::vegetation::tags::TreeTags>,
+    hm: &Heightmap,
+) -> VegetationBuilt {
+    #[expect(clippy::cast_possible_truncation, reason = "a height")]
+    let sunk = terrain(hm, 100.0) - BELT_SINK_M as f32;
+    let mut built = VegetationBuilt {
+        objects: vec![plant(1, BELT_PINE, 100.0)],
+        heights: vec![sunk],
+        tilts: vec![Tilt::default()],
+        orphans: Vec::new(),
+        applied: Vec::new(),
+        report: VegetationReport::default(),
+        violations: Vec::new(),
+        warnings: Vec::new(),
+    };
+    apply_tree_edits_to(
+        &mut built,
+        &[edit(1, BELT_PINE, 100.0, edit_of)],
+        tags,
+        hm,
+        &belt_sink,
+    );
+    built
+}
+
+#[test]
+fn a_sunk_belt_pine_replaced_by_a_bush_is_not_sunk() {
+    let tags = read_tags(SHIPPED_TAGS).unwrap();
+    let bush = tags
+        .iter()
+        .find(|(_, t)| t.kind == Kind::Bush)
+        .map(|(m, _)| m.clone())
+        .unwrap();
+    let hm = ramp();
+    let built = sunk_pine_with(Override::Replaced { model: bush }, &tags, &hm);
+    assert_eq!(built.heights.len(), 1);
+    assert!((built.heights[0] - terrain(&hm, 100.0)).abs() < 1e-4);
+}
+
+#[test]
+fn a_sunk_belt_pine_replaced_by_another_belt_pine_stays_sunk() {
+    let tags = read_tags(SHIPPED_TAGS).unwrap();
+    let hm = ramp();
+    let built = sunk_pine_with(
+        Override::Replaced {
+            model: BELT_PINE.replace("_1f", "_1s"),
+        },
+        &tags,
+        &hm,
+    );
+    #[expect(clippy::cast_possible_truncation, reason = "a height")]
+    let want = terrain(&hm, 100.0) - BELT_SINK_M as f32;
+    assert!((built.heights[0] - want).abs() < 1e-4);
+}
+
+#[test]
+fn a_moved_belt_pine_keeps_the_belt_sink() {
+    let tags = read_tags(SHIPPED_TAGS).unwrap();
+    let hm = ramp();
+    let built = sunk_pine_with(
+        Override::Moved {
+            x: 150.0,
+            y: 100.0,
+            yaw: 0.0,
+        },
+        &tags,
+        &hm,
+    );
+    #[expect(clippy::cast_possible_truncation, reason = "a height")]
+    let want = terrain(&hm, 150.0) - BELT_SINK_M as f32;
+    assert!((built.heights[0] - want).abs() < 1e-4);
 }

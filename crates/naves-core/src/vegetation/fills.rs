@@ -1122,9 +1122,14 @@ pub fn place_fills(
 /// Whether `o` is one of the small Scots pines of the dwarf-pine belt (design 9.8): a tree of
 /// [`DWARF_PINE_SPECIES`] of size 1 that belongs to the belt's own fill or stands in a belt of bushes.
 fn is_belt_pine_object(input: &VegetationInput<'_>, o: &GeneratedObject) -> bool {
-    input.tags.get(&o.model.to_lowercase()).is_some_and(|t| {
+    is_belt_pine(input, &o.model, &o.id.feature, (o.x, o.y))
+}
+
+/// [`is_belt_pine_object`] for a plant of `model` of the fill `feature` standing at `at`.
+fn is_belt_pine(input: &VegetationInput<'_>, model: &str, feature: &str, at: (f64, f64)) -> bool {
+    input.tags.get(&model.to_lowercase()).is_some_and(|t| {
         t.kind == PlantKind::Tree && t.species == DWARF_PINE_SPECIES && t.size == 1
-    }) && (o.id.feature.starts_with("dwarf_pine") || in_belt(input, (o.x, o.y)))
+    }) && (feature.starts_with("dwarf_pine") || in_belt(input, at))
 }
 
 /// How deep `object` stands in the ground below the terrain, in metres, besides the sink by the slope
@@ -1132,7 +1137,24 @@ fn is_belt_pine_object(input: &VegetationInput<'_>, o: &GeneratedObject) -> bool
 /// other plant.
 #[must_use]
 pub fn belt_pine_sink_m(input: &VegetationInput<'_>, object: &GeneratedObject) -> f64 {
-    if is_belt_pine_object(input, object) {
+    belt_pine_sink_for(
+        input,
+        &object.model,
+        &object.id.feature,
+        (object.x, object.y),
+    )
+}
+
+/// [`belt_pine_sink_m`] for a plant of `model` of the fill `feature` at `at`: what an edited plant (moved,
+/// replaced) is sunk by. An empty `feature` is a plant of no fill.
+#[must_use]
+pub fn belt_pine_sink_for(
+    input: &VegetationInput<'_>,
+    model: &str,
+    feature: &str,
+    at: (f64, f64),
+) -> f64 {
+    if is_belt_pine(input, model, feature, at) {
         input.project.vegetation.belt_pine_sink_m
     } else {
         0.0

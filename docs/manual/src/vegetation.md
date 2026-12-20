@@ -163,7 +163,8 @@ plants.
 **Sunk dwarf pines.** The game has no *Pinus mugo*; the small Scots pines of the dwarf-pine belt (`pinussylvestris`,
 size 1) read as thin upright trees. `belt_pine_sink_m` (0 to 20 m, default 0) puts them deeper into the ground and
 `belt_pine_scale` (a smallest and largest scale, default none: they keep their scale of 0.54 to 0.66) sets their
-scale. Both are for the belt's small pines only; bushes and other trees are not touched. Try values in the game and
+scale. The sink is in metres whatever the scale. The box of the `1f` model is 4.85 m high, but the crown that shows is
+about 2 m, so a sink of 1.6 m already hides it; try 0.3 to 1.0 m. Both are for the belt's small pines only; bushes and other trees are not touched. Try values in the game and
 pick: the defaults change nothing.
 
 All of them are in `naves.toml`; see [Project file](project-file.md#vegetation) for the fields.
