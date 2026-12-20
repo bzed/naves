@@ -177,7 +177,7 @@ did not acknowledge the camera"; where the client's RPT was read, 0.25 and `cold
 | Livonia (`game-liv`) | HyperX | 1 | ok |
 
 **By output: null sink 15 failed of 22 tries (13 client deaths, 2 server kicks); HyperX 1 failed of 4 tries, and that one
-was a server kick.** The 13 client deaths happened only with a null sink; none happened with the HyperX output.
+was a server kick.** The 13 client deaths happened only with a null sink; none happened with the HyperX output (**superseded: the Task 16 runs below saw four client deaths with the HyperX output, so the audio crash is not tied to the null sink**).
 Where the client's RPT was read (0.25 and `cold`) it was the audio-loading start crash; for the other deaths the RPT was not read.
 Six of the 13 died mid-run, after earlier sites had been shot (0.25 tries 2 and 3 at sites 2 and 9, 0.5 tries 1 and 2 at
 sites 30 and 15, `wm-p070` try 2 and `wm-p100` try 1 at site 3), so not all are start crashes. That is the data's answer, with n = 4 on the HyperX side and no control run
@@ -296,3 +296,71 @@ default changes in `fills.rs`.
 9. **Failures not explained:** the server kicks (`wm-def` tries 1 and 2, `cold2` try 1, the old 1.0 login timeout); the
    audio-start client deaths are tied to the null sink by the data but not proven.
 10. **Sites 23 and 39** show no hedge (followers dropped; the 156 m hedge is not there).
+
+## Task 16 Step 6: dense stands, thickets, tree-line profiles (HEAD 53a04c7c)
+
+Build at HEAD 53a04c7c, `VEGETATION_ENABLED` flipped locally (not committed), `density = 0.5`: Watzmann small map `wm-t16`
+(same area, scale and grid as `wm-def`, but **0.5; `wm-def` was 1.0**, so the two are not the same density), `cold16`, `dry16`.
+Build times 13 s (wm) and 56 s (cold, dry). Plants: wm 10 928, cold 24 299, dry 18 413. Sheets: `game-wmt16/sheet1.png` (the four
+`sites-wm.json` views of the `wm-def` run), `game-wmt16b` (six new views at the densest stands), `game-cold16` and `game-dry16`
+(the earlier four and five sites), `game-cold16tl` and `game-dry16tl` (tree-line and belt sites picked from the build).
+
+**Tries** (all with PULSE_SINK set to the HyperX output by `run-veg.sh`, no restart, no null sink; failure kind and the last RPT line):
+
+| run | tries | result |
+|---|---|---|
+| `wmt16` (sites-wm.json) | 1 | ok |
+| `cold16` | 1 | ok |
+| `dry16` | 1 | ok |
+| `wmt16b` (sites-wm16.json) | 1 | ok |
+| `cold16tl` | 2 | try 1: client did not acknowledge the camera at site 1, last RPT line `AUDIO (E): Sound set 'Impact_plastic_sand_Soundset' references missing sound shader ...`; try 2 ok |
+| `dry16tl` | 3 | **failed**: try 1 and 2 client did not acknowledge at site 1, last RPT lines `AUDIO (E): Sound set 'Impact_plastic_textile_Soundset' ...`; try 3 reached site 5 (sites 1 to 4 shot), then died, last RPT line `AUDIO : Loading SoundSet 'Impact_organic_foliage_Soundset'`. Sites 5 and 6 (dry belt) were not photographed. |
+
+With the HyperX output in this task: 9 tries, 4 client deaths, all with an audio line last in the RPT (three at the start, one after
+four sites). Together with the 4 HyperX tries of the first round (1 kick) that is 13 tries, 5 failures. So the audio-start crash
+**does** happen with the HyperX output, and the earlier reading "only with a null sink" does not hold; the crash rate looks
+similar on both outputs and the cause stays unknown. The map is not the cause (the same builds passed on other tries).
+
+**Dense stands next to open ground near the tree line.** In the build yes: at 0.5 on the Watzmann map six 20 m cells hold 20 or
+more belt plants (up to 28 in 400 m2, 700 per ha) and 27 hold 10 or more, in a few stands (around map (1140, 1700), (470, 300) and
+(1410, 1700), roughly 120 m across, 96 to 250 plants each) with open grass between them. In the pictures (`game-wmt16b`, six
+views at those stands, 14 m and 90 m below their centres) the stands are not seen as stands: the close top views show ten to
+fifteen small dark bush clumps and a few light green tufts in a grass slope, the grass and the snow edge are open around them.
+Nothing closes up.
+
+**Does the belt read as Latschen thickets?** Not at these sites and at 0.5. The belt is a sprinkle of separate dark spruce-bush
+clumps with a few bright Pinus brutia tufts, in open alpine grass; there is no low, closed, dark carpet. The densest cell (one
+plant per 14 m2 at the very best) is too thin, and the bush models are small against the grass. A thicket would need roughly
+five to ten times the density, or larger bush scales; not judged at 1.0 (not built here). The views of `sites-wm.json` (the
+`wm-def` views, `game-wmt16`) differ little from `wm-def`: the same grass slope with a few clumps, a few more light tufts.
+
+**The brutia share.** It is there and visible: 120 `b_pinusbrutia_1s` of 10 928 plants on the whole map, 16 to 20 per cent of
+the plants in the belt stands (34 of 175, 41 of 250, 8 of 96). In close views they are light, lime green rosettes of long needles
+among the dark spruce bushes (`game-wmt16b/01-stand-close-top.png`); at 90 m they are lost. It fits as a second species by shape
+and colour, but not as Latschen: the light green is far from the dark mugo green, as judged in the Latschen section.
+
+**The boreal tree line** (`cold16tl`, `cold16`): trees thin out with height in the build (spruce and birch up to about map
+600 m, 1 to 2 trees per 50 m band above 600, then none; the belt of `b_betulahumilis_1s` from 650 to 950 m, 1 609 of them above 850).
+In the pictures (sites 1 to 4, height about 590): scattered birch and spruce over an autumn leaf-litter ground, getting sparser
+uphill, then grass; it reads as a thinning boreal tree line. The belt (sites 5 and 6, height about 820): low yellow-orange shrubs
+(dwarf birch) in loose grass, in the top view set in near-regular rows and spacing, which looks planted rather than natural.
+
+**The dry tree line** (`dry16tl` sites 1 to 4, height 660 to 710): scattered Aleppo pines and rounded grey-green shrubs on bare, brown,
+rocky ground with grass tufts; pines thin out uphill (no trees above 750 in the build, 1 tree at 750). It reads as a believable
+dry mountain tree line. The belt sites 5 and 6 were not photographed (three tries).
+
+**The default dry belt is 100 % `b_pinusbrutia_1s`: monotone?** The belt band alone was not measured; the plants above map 850 m
+are 216 `b_pinusbrutia_1s` among prickly pear (about 500 in three variants), gardenia (189) and `b_peganumharmala_1s` (173), since
+the scrub fill also reaches there. In the photographed tree-line sites (below the belt) the vegetation is mixed (pines, grey shrubs,
+grass tufts) and not monotone to the eye. What a belt of only that one rosette looks like was not photographed (sites 5 and 6
+missing): open.
+
+**The white-flower rectangle on the cold map** (site 4 of the cold sites, camera at (1500, 500) looking west): **still there,
+unchanged** in `game-cold16/04-small-cold-*.png`: a patch of white flowers about 60 m across with a straight east edge, centred
+roughly at (1440 to 1470, 500) by the view. The build has no plant for it: the 173 plants within 80 m of (1440, 500) are all spruce
+and birch (no flower model in any fill). So it is ground clutter of a ground class painted in whole cells, not a vegetation fill.
+Which class: not found. The mask tiles `m_005_006` and `m_005_005` (guessing the tile grid of the 2048 m map) show no rectangle, so the
+patch may lie in a different tile or in the satellite/clutter layer; not fixed, as asked.
+
+**Open from this section:** a closer look at stands at 1.0 or with larger bush scale; the dry belt above map 800 m by eye; the
+audio start crash with both outputs (cause unknown); the white-flower patch's ground class.
