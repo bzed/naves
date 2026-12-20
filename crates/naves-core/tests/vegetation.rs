@@ -3867,7 +3867,8 @@ fn an_edited_pine_is_sunk_by_where_it_stands() {
 
 #[test]
 fn belt_pines_sink_between_the_two_depths() {
-    use naves_core::vegetation::fills::belt_pine_sink_m;
+    use naves_core::vegetation::fills::{belt_pine_sink_for, belt_pine_sink_m};
+    const PINE: &str = "dz\\plants\\tree\\t_pinussylvestris_1f.p3d";
     let v = belt_with(project());
     assert_eq!(v.p.vegetation.belt_pine_sink_m, (0.6, 1.0));
     let objects = v.run(0.0, 0.0, 1000.0, 1000.0);
@@ -3898,16 +3899,16 @@ fn belt_pines_sink_between_the_two_depths() {
             (belt_pine_sink_m(&v.input(), o) - belt_pine_sink_m(&v.input(), same)).abs() < 1e-12
         );
     }
-    // another seed gives other depths
+    // another seed gives other depths at one fixed place
     let mut p = project();
     p.vegetation.seed = 99;
     let other = belt_with(p);
-    let o2 = other.run(0.0, 0.0, 1000.0, 1000.0);
-    let d2: Vec<f64> = small_pines(&other, &o2)
-        .iter()
-        .map(|o| belt_pine_sink_m(&other.input(), o))
-        .collect();
-    assert_ne!(depths, d2);
+    let depth = |v: &Veg| {
+        (0..20)
+            .map(|i| belt_pine_sink_for(&v.input(), PINE, (300.0 + f64::from(i), 400.0)))
+            .collect::<Vec<_>>()
+    };
+    assert_ne!(depth(&v), depth(&other));
 }
 
 #[test]
@@ -3931,6 +3932,8 @@ fn an_edited_pine_gets_the_depth_of_its_place() {
 
 #[test]
 fn the_belt_has_1f_pines_only() {
+    use naves_core::vegetation::fills::belt_pine_sink_for;
+    use naves_core::vegetation::tags::Stand;
     let v = belt_with(project());
     let objects = v.run(0.0, 0.0, 1000.0, 1000.0);
     let belt: Vec<&GeneratedObject> = small_pines(&v, &objects)
@@ -3939,9 +3942,41 @@ fn the_belt_has_1f_pines_only() {
         .collect();
     assert!(belt.len() > 50, "{} belt pines", belt.len());
     assert!(
-        belt.iter()
-            .all(|o| v.tag(o).stand == naves_core::vegetation::tags::Stand::Forest),
+        belt.iter().all(|o| v.tag(o).stand == Stand::Forest),
         "a belt pine is not a forest model"
+    );
+    // the small trees of scrub in the belt
+    let scrub = scrub_on(northward(2150.0, 0.0));
+    let objects = scrub.run(0.0, 0.0, 1000.0, 1000.0);
+    let pines = small_pines(&scrub, &objects);
+    assert!(pines.len() > 20, "{} scrub pines", pines.len());
+    assert!(pines.iter().all(|o| scrub.tag(o).stand == Stand::Forest));
+    // a mapped Scots pine in the Kampfzone (the lowest 100 m of the belt), and the other single trees there
+    let p = project();
+    let mut osm = Osm::new(&p);
+    for i in 0..60 {
+        osm.node(
+            20.0 + 15.0 * f64::from(i),
+            300.0,
+            &[("natural", "tree"), ("species", "Pinus sylvestris")],
+        );
+    }
+    let kampf = Veg::new(
+        p,
+        None,
+        osm.data,
+        Surroundings::default(),
+        northward(2040.0, 0.0),
+    );
+    let objects = kampf.run(0.0, 0.0, 1000.0, 1000.0);
+    let pines: Vec<_> = small_pines(&kampf, &objects)
+        .into_iter()
+        .filter(|o| belt_pine_sink_for(&kampf.input(), &o.model, (o.x, o.y)) > 0.0)
+        .collect();
+    assert!(!pines.is_empty(), "no small Scots pine in the Kampfzone");
+    assert!(
+        pines.iter().all(|o| kampf.tag(o).stand == Stand::Forest),
+        "a small Scots pine of the Kampfzone is not a forest model"
     );
 }
 

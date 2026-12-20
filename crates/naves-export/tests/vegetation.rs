@@ -1646,6 +1646,48 @@ fn the_export_sinks_the_belt_pines_by_the_set_depth() {
 }
 
 #[test]
+fn the_export_sinks_the_belt_pines_by_a_depth_in_the_range() {
+    // the default range 0.6 to 1.0 m against no sink at all: every belt pine stands in the range below, and they differ
+    let build = |sink: Option<(f64, f64)>| {
+        let (dir, env, proj, mut p) = setup_with(Opts {
+            slope: 0.6,
+            base_m: 1400.0,
+            nasdara: true,
+            ..Opts::default()
+        });
+        if let Some(sink) = sink {
+            p.vegetation.belt_pine_sink_m = sink;
+        }
+        let g = generate_with(&proj, &p, &env.tools(), on(), &quiet).unwrap();
+        (dir, g)
+    };
+    let (_a, plain) = build(Some((0.0, 0.0)));
+    let (_b, sunk) = build(None);
+    assert_eq!(plain.vegetation, sunk.vegetation, "the sink moves no plant");
+    let mut drops = Vec::new();
+    for ((o, h0), h1) in sunk
+        .vegetation
+        .iter()
+        .zip(&plain.vegetation_heights)
+        .zip(&sunk.vegetation_heights)
+    {
+        let drop = f64::from(*h0) - f64::from(*h1);
+        let is_pine = o.model.to_lowercase().contains("t_pinussylvestris_1")
+            && o.id.as_ref().unwrap().feature.starts_with("dwarf_pine");
+        if is_pine {
+            assert!((0.6 - 1e-3..=1.0 + 1e-3).contains(&drop), "{drop}");
+            drops.push(drop);
+        } else {
+            assert!(drop.abs() < 1e-6, "{} sinks by {drop}", o.model);
+        }
+    }
+    assert!(drops.len() > 5, "{} belt pines", drops.len());
+    let lo = drops.iter().copied().fold(f64::MAX, f64::min);
+    let hi = drops.iter().copied().fold(f64::MIN, f64::max);
+    assert!(hi - lo > 0.1, "the depths do not differ: {lo} to {hi}");
+}
+
+#[test]
 fn a_moved_belt_pine_keeps_the_sink_through_the_export() {
     // the stage's own sink for an edited plant, end to end: one belt pine moved 3 m inside the belt stands
     // `sink` below where the same edit puts it without a sink

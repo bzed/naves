@@ -96,7 +96,7 @@ trees); in the dwarf-pine belt the plants of the belt (without the trees of the 
 scrub bush. Towards the tree line scrub thins out like the forest (to 0.3, in clumps), but not as a stand: scrub is
 no part of a stand. The small trees of scrub (every sixteenth object) are the band's own trees of size 1 and 2, weighted
 by the band's species shares, so a conifer band has conifers only; above the last band with trees there are none, except
-the small Scots pines of the belt, which scrub has too and which have the belt's scale (0.5 to 0.7). If a band of your
+the small Scots pines of the belt, which scrub has too and which are the `1f` model at the belt's scale (`belt_pine_scale`, 1.0 by default). If a band of your
 own has no bush model for its species, its scrub falls back to any bush of the climate (as the undergrowth does); the
 default bands have bush models.
 
@@ -111,14 +111,14 @@ forest's stands, with larger plants (a scale of 1.4 to 1.8 instead of 0.9 to 1.1
 `[[fill]]` with the id `dwarf_pine` and a `scale` of its own raises that scale in the same proportion) at 0.8 of the
 spacing of a hedge (1.2 m, so that the crowns touch; the tags hold no crown size, so this is a factor on the hedge
 spacing, to be judged in the game) and at the density that goes with it. In its lowest 100 m a few single small trees
-of the last band with trees stand between the patches (the *Kampfzone*) at 0.6 of their scale; only the alpine profile
+of the last band with trees stand between the patches (the *Kampfzone*) at 0.6 of their scale (a small Scots pine there is a pine of the belt, see below); only the alpine profile
 has them. There is no forest in a belt of bushes, and no tree of a mapped `natural=tree` either: it is not planted
 where the bands let none grow (the Kampfzone excepted). The game has no *Pinus mugo*.
 
 The plants of the alpine belt are chosen by code from the tag file: about 15 % are `b_pinusbrutia_1s` (Nasdara, a
 low pine, a bush, at 0.9 to 1.1 of its scale, 1.4 to 1.8 in a thicket; the tag stays dry-only, the belt names the
 model itself, so it appears nowhere else on a temperate map), about 30 % small Scots pines
-(`t_pinussylvestris_1f` and `_1s`, size 1, at 0.6 of their scale, so 0.5 to 0.7) as stand-ins for the dwarf pine, the
+(`t_pinussylvestris_1f`, size 1, at `belt_pine_scale`, 1.0 by default, and sunk 0.6 to 1.0 m; any small Scots pine where that model is missing) as stand-ins for the dwarf pine, the
 rest are the bushes of the belt's band (`b_piceaabies_1f` and `b_piceaabies_1fb` by default). The pines need a tagged
 `pinussylvestris` of the climate and the Nasdara pine its archive; where a model is missing its share becomes bushes of
 the band, without a finding. A belt of your own (a `[[vegetation.band]]` with `bushes` only) gets the same mix when the

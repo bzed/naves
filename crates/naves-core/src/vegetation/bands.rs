@@ -484,7 +484,7 @@ fn value_noise(seed: u64, lattice: u32, at: (f64, f64), wavelength_m: f64) -> f6
 }
 
 /// A hash as a number in 0..1.
-fn unit_of(hash: u64) -> f64 {
+pub(crate) fn unit_of(hash: u64) -> f64 {
     f64::from(u32::try_from(hash >> 32).unwrap_or(0)) / 4_294_967_296.0
 }
 
