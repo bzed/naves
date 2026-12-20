@@ -106,9 +106,11 @@ impl WaterArea {
 /// is an area none of whose points lies on the map. The rings are the ones [`crate::osm::land_from`] assembles, from
 /// the ways of the copy.
 ///
-/// A way that is the **outer** member of a water relation **of its own kind that gave an area** is no area of its own:
-/// the relation carries it, with its holes. Anything else keeps its own area — an `natural=water` pond in the inner
-/// role of a wetland's multipolygon, and the outer way of a relation that gave no area at all.
+/// A way that is the **outer** member of a water relation **of its own class that gave an area** is no area of its own:
+/// the relation carries it, with its holes. The class is open water against wetland: a way
+/// tagged only `natural=water` that outlines a `water=river` relation is the river, not a lake on top of it. Anything
+/// else keeps its own area — an `natural=water` pond in the inner role of a wetland's multipolygon, and the outer way of
+/// a relation that gave no area at all.
 #[must_use]
 pub fn water_areas(data: &OsmData, frame: &MapGeo) -> Vec<WaterArea> {
     // the nodes of the ways that are an area and of the members of an area relation, and those ways themselves
@@ -152,8 +154,8 @@ pub fn water_areas(data: &OsmData, frame: &MapGeo) -> Vec<WaterArea> {
     // the multipolygon relations first, in id order, so that a way knows whether a relation of its own kind took it
     // over; their areas come after the ways', as they always have
     let mut from_relations = Vec::new();
-    // the outer ways an assembled relation carries, with the kind of water it holds
-    let mut carried: BTreeMap<i64, WaterAreaKind> = BTreeMap::new();
+    // the outer ways an assembled relation carries, with the class of water it holds
+    let mut carried: BTreeMap<i64, bool> = BTreeMap::new();
     for relation in data.relations.values() {
         let Some(kind) = WaterAreaKind::of(&relation.tags) else {
             continue;
@@ -184,7 +186,7 @@ pub fn water_areas(data: &OsmData, frame: &MapGeo) -> Vec<WaterArea> {
         if from_relations.len() > before {
             for member in &relation.members {
                 if member.kind == MemberType::Way && member.role != "inner" {
-                    carried.insert(member.id, kind);
+                    carried.insert(member.id, holds_open_water(kind));
                 }
             }
         }
@@ -197,7 +199,7 @@ pub fn water_areas(data: &OsmData, frame: &MapGeo) -> Vec<WaterArea> {
         };
         // an old-style multipolygon tags its outer way as well as the relation: the relation carries the holes, and the
         // way must not become a second area on top of it without them
-        if carried.get(&way.id) == Some(&kind) {
+        if carried.get(&way.id) == Some(&holds_open_water(kind)) {
             continue;
         }
         let raw = [RawWay {
@@ -216,6 +218,14 @@ pub fn water_areas(data: &OsmData, frame: &MapGeo) -> Vec<WaterArea> {
     }
     areas.extend(from_relations);
     areas
+}
+
+/// Whether an area of this kind holds open water, as opposed to a wetland: the **class** of a water area, which is what
+/// a relation and the outer ways it is made of must agree on. A lake, a pond, a reservoir and the area of a river are
+/// open water; a wetland is wet ground, not a water surface (ruling D7, spec 5.4).
+#[must_use]
+fn holds_open_water(kind: WaterAreaKind) -> bool {
+    kind != WaterAreaKind::Wetland
 }
 
 /// Adds the polygons of `rings` to `areas`: each as an area of its own, if it lies on the map.

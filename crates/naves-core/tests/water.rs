@@ -538,6 +538,22 @@ fn a_pond_cut_out_of_a_wetland_is_an_area_of_its_own() {
 }
 
 #[test]
+fn an_outer_way_of_a_river_area_is_no_lake() {
+    // A closed way tagged only `natural=water` that is the outer ring of a relation drawing a river as an area
+    // (`water=river`): the relation takes the way over, and the two are open water of the same class. The way must not
+    // become a lake on top of the river (ruling D7).
+    let (ring, refs) = square(1, (100.0, 100.0), 40.0);
+    let data = osm(
+        &ring,
+        &[(10, &refs, &[("natural", "water")])],
+        &[(20, &[("water", "river")], &[(10, false)])],
+    );
+    let areas = water_areas(&data, &frame());
+    let found: Vec<(&str, WaterAreaKind)> = areas.iter().map(|a| (a.id.as_str(), a.kind)).collect();
+    assert_eq!(found, vec![("osm/relation/20", WaterAreaKind::RiverArea)]);
+}
+
+#[test]
 fn an_outer_way_of_a_relation_that_gives_no_area_is_an_area() {
     // A relation whose members are all in the inner role has no outline and gives no area: the closed, tagged outer way
     // it names keeps its own, without the hole the relation would have made (review finding N1).
