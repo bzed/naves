@@ -71,7 +71,7 @@ judged in the game.
 |---|---|---|---|---|---|---|
 | `alpine` | temperate | 2000 m, belt to 2300 m | thinning over 250 m to 0.3 | dwarf-pine belt with closed thickets | 25 % of the area, all conifers | south side higher, 80 m |
 | `boreal` | cold | top of the last band (1200 m), belt 150 m deep | thinning over 150 m to 0.3, no size 3 | sparse patches of dwarf birch and low spruce bushes | 10 %, spruce only | south side higher, 40 m |
-| `dry` | dry | top of the last band (1500 m), belt 200 m deep | open pine woodland, thinning over 300 m to 0.2 | scrub in loose patches, no thicket | 15 %, pines only, on the north-facing (shady) slopes only | north side higher, 80 m (moisture) |
+| `dry` | dry | top of the last band (1500 m), belt 200 m deep | open pine woodland, thinning over 300 m to 0.2 | scrub in loose patches (the small models of the band's pines and olives), no thicket | 15 %, pines only, on the north-facing (shady) slopes only | north side higher, 80 m (moisture) |
 
 The profile also sets how far the belt reaches in the default bands and what its bushes are. With your own
 `[[vegetation.band]]` the bands are yours and the profile only sets the noise, the aspect, the thinning and the stands.
@@ -94,7 +94,7 @@ a few single small trees of the last band with trees stand between the patches (
 scale; only the alpine profile has them. There is no forest in a belt of bushes. The game has no *Pinus mugo*.
 
 The plants of the alpine belt are chosen by code from the tag file: about 15 % are `b_pinusbrutia_1s` (Nasdara, a
-low pine, a bush, at 0.9 to 1.1 of its scale; the tag file has a temperate entry for it), about 30 % small Scots pines
+low pine, a bush, at 0.9 to 1.1 of its scale; the tag stays dry-only, the belt names the model itself, so it appears nowhere else on a temperate map), about 30 % small Scots pines
 (`t_pinussylvestris_1f` and `_1s`, size 1, at 0.6 of their scale, so 0.5 to 0.7) as stand-ins for the dwarf pine, the
 rest are the bushes of the belt's band (`b_piceaabies_1f` and `b_piceaabies_1fb` by default). The pines need a tagged
 `pinussylvestris` of the climate and the Nasdara pine its archive; where a model is missing its share becomes bushes of

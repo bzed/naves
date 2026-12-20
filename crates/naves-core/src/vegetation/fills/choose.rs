@@ -67,6 +67,8 @@ struct Spec {
     prefixes: Vec<(String, f64)>,
     role: Role,
     palms: bool,
+    /// The wish names its model: the climate of the tag does not matter (the Nasdara pine of the belt).
+    any_climate: bool,
 }
 
 /// The rule for the species of a dense stand in the project's tree-line profile.
@@ -267,6 +269,7 @@ impl Recipe {
             prefixes: band.map(|b| band_prefixes(&b.trees)).unwrap_or_default(),
             role: Role::Any,
             palms,
+            any_climate: false,
         };
         // bushes of the band; a band without bushes gets the small models of its tree species
         let bushes = |stand: Option<Stand>| Spec {
@@ -283,6 +286,7 @@ impl Recipe {
             }),
             role: Role::Any,
             palms: false,
+            any_climate: false,
         };
         let free = |kind: Kind, sizes: &Sizes, stand: Option<Stand>, role: Role| Spec {
             kind,
@@ -292,6 +296,7 @@ impl Recipe {
             prefixes: Vec::new(),
             role,
             palms: false,
+            any_climate: false,
         };
         match self {
             Recipe::Forest => trees(FOREST_SIZES, Stand::Forest, false),
@@ -324,6 +329,7 @@ impl Recipe {
             // the low pine of the Nasdara archive, a bush
             Recipe::DwarfBrutia => Spec {
                 prefixes: vec![(BRUTIA_SPECIES.to_owned(), 1.0)],
+                any_climate: true,
                 ..free(Kind::Bush, ONE, None, Role::Any)
             },
         }
@@ -466,7 +472,7 @@ fn eligible(
     };
     t.kind == spec.kind
         && variant_ok
-        && t.climate.contains(&input.project.climate)
+        && (spec.any_climate || t.climate.contains(&input.project.climate))
         && (!keep.stand() || spec.stand.is_none_or(|s| s == t.stand))
         && (!keep.leaf() || spec.leaf.is_none_or(|l| l == t.leaf))
         && match spec.role {

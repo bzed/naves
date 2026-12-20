@@ -2650,3 +2650,28 @@ fn the_belt_falls_back_without_the_nasdara_archive() {
     assert!(belt.iter().any(|o| o.model.contains("pinussylvestris")));
     assert!(belt.iter().any(|o| v.tag(o).kind == ModelKind::Bush));
 }
+
+#[test]
+fn pinus_brutia_stays_in_the_belt_of_a_temperate_map() {
+    // the Nasdara pine is tagged dry; only the belt names it, so no other bush fill of a temperate map holds it
+    let v = forest_on(northward(500.0, 0.0));
+    let input = v.input();
+    let all = presets(Climate::Temperate, &[]);
+    for id in [
+        "vineyard",
+        "scrub",
+        "corridor_scrub",
+        "hedge",
+        "undergrowth",
+    ] {
+        let preset = &all[id];
+        let models: std::collections::BTreeSet<_> = (0..1000)
+            .filter_map(|i| choose_model(&input, preset, (400.0, 400.0), f64::from(i) / 1000.0))
+            .collect();
+        assert!(models.len() > 1, "{id}: {models:?}");
+        assert!(
+            models.iter().all(|m| !m.to_lowercase().contains("brutia")),
+            "{id}: {models:?}"
+        );
+    }
+}

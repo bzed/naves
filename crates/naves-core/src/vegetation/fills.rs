@@ -319,8 +319,10 @@ impl Builder<'_, '_> {
                     let mut thicket = base.clone();
                     key.clone_into(&mut thicket.id);
                     // the density follows the spacing: the plants close up to the distance of a hedge's plants
-                    let close = self.spacing("hedge") / base.spacing_m;
-                    thicket.spacing_m = self.spacing("hedge");
+                    // (never sparser than a patch, whatever a `[[fill]]` makes of the hedge)
+                    let spacing = self.spacing("hedge").min(base.spacing_m);
+                    let close = spacing / base.spacing_m;
+                    thicket.spacing_m = spacing;
                     thicket.density_per_ha = base.density_per_ha / (close * close);
                     self.out.extra_presets.insert(key.to_owned(), thicket);
                 }

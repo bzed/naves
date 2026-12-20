@@ -138,7 +138,8 @@ impl TreeLineProfile {
                 thin_floor: 0.2,
                 no_big_trees_m: 150.0,
                 belt_m: 200.0,
-                belt_bushes: &[("pinus", 60.0), ("peganum", 40.0)],
+                // the band has no bushes: its belt takes the small models of its trees (design 9.5)
+                belt_bushes: &[("pinus", 70.0), ("olea", 30.0)],
                 kampfzone_m: 0.0,
                 stand_share: 0.15,
                 stand_rule: StandRule::Species("pinus"),
