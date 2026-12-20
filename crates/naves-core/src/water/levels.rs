@@ -76,8 +76,8 @@ pub const RIVER_MAX_PITCH_DEG: f64 = 1.5;
 /// A creek's bed is a `stream_14` shape and keeps the same pitch.
 pub const STREAM_MAX_PITCH_DEG: f64 = 2.2;
 
-/// How far above its own ground the water of a reach may stand before the solve says so, in metres: the freeboard of a
-/// backed-up reach is the depth of the ground the lake fills, and a dip that shallow is no news (fix round 1, ruling 6).
+/// How far above its own ground the water of a reach may stand before the solve says so, in metres (fix round 1,
+/// ruling 6): a lake backs a reach up over the ground it fills, and a dip shallower than this is not worth a finding.
 pub const BACKWATER_REPORT_M: f64 = 0.5;
 
 /// How deep the bank top of a reach must lie below the ground it lies on before the solve writes the place down, in
@@ -107,8 +107,8 @@ pub struct Levels {
     /// The level of every lake that has one, by its id: a lake, a pond or a reservoir. The area of a river has no level of
     /// its own, and a lake the terrain model gives no height along its outline gets none either.
     pub lake_level: BTreeMap<String, f64>,
-    /// The reaches whose bank top lies below the ground they lie on, deepest place first per reach, by ascending reach
-    /// id: the water of them is in a cutting.
+    /// The reaches whose bank top lies below the ground they lie on, by ascending reach id: the deepest place of each
+    /// of them and how deep. The water of such a reach is in a cutting there.
     pub bed_cut: Vec<BedCut>,
 }
 
