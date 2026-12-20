@@ -797,6 +797,13 @@ the output prints only the 40 worst, so the split is not listed finding by findi
 (95.8 s in `c18-b6r1`, 91.6 s before B6). No other SUMMARY or RULE line changed against `c18-b6r1`. Known limit (spec 5.2): the parts of a trackbed that the build cuts out later
 (`Rails::interrupted`: in water, large cut or fill) are not known when the step runs, so a road is held off them like off the rest of the line (example: 1332632990 at (6088.7, 6603.8)).
 
+**14, fix round 3 (2026-12-20).** A trackbed that is a bridge in OpenStreetMap holds no 25 m approach in the step (`HoldSources::for_step`; the height solves keep theirs), so
+the findings at (6105.7, 6629.4) (road 28885429) and (6082.4, 6589.3) (road 28885466) no longer say "a bridge is built there" about the unbuilt bridge of 1332632986. Run
+`c18-b6r3.out` against `c18-b6r2.out`: every SUMMARY and RULE line is identical (`corridor_exception` 70, crossings road x trackbed 21, `corridor_road_dropped` 12, `track_m` 2937.50,
+second-pass shortfall 93224 m2); only the stage time differs, 90.8 s (87.2 s in `c18-b6r2`, 95.8 s in `c18-b6r1`, 91.6 s before B6: noise). The two parts stay findings, now with the
+cause `Trackbed`; the example prints only the 40 worst, so the two sites are not visible in the output and the change is shown by the unit test only.
+Deferred minors: findings per run (up to 6 for one road x trackbed run), the wording "a level crossing is held there" for a road x trackbed crossing, and the water reason on a trackbed finding.
+
 **15. Class C, the 46th exception (E46).** The widened curve of railway 157901080 ends up under the dead end of road
 1248745625: the road's end lies on the track at (5266.1, 7188.1), one end contact with no level crossing in the data.
 The drawn line does not touch the road, and the step's road moves do not cause it (the same contact is there on the
