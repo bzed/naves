@@ -1222,6 +1222,7 @@ fn stretch_of(id: &str, start: i64, end: i64, bridge: bool) -> Stretch {
         link: false,
         unclassified: false,
         path: false,
+        ways: Vec::new(),
     }
 }
 

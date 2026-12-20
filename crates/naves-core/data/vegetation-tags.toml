@@ -1,0 +1,382 @@
+# SPDX-FileCopyrightText: 2026 Bernd Zeimetz <bernd@bzed.de>
+# SPDX-License-Identifier: AGPL-3.0-or-later
+#
+# The vegetation tags: what each plant model of the game's four plant archives (plants, plants_bliss, plants_sakhal,
+# plants_takistan = Nasdara) is. Only model names and our tags are here, no game data. Names, digits and letters
+# are read as the spike's name rules say (docs/research/2026-12-18-vegetation-spike.md).
+#
+# Key: the model's path in the game in lower case, with the archive prefix and backslashes, in a TOML literal
+# string (single quotes). One line is one model. A project can replace entries or add models in a
+# `vegetation-tags.toml` beside its `naves.toml` (same format).
+#
+#   species    the Latin name of the model, lower case (Bliss "betulapendulae" and "fagussylvaticae" are the same species)
+#   leaf       broadleaved | needleleaved (larch is needle-leaved)
+#   kind       tree | bush | dead (dead tree, fallen wood) | stump
+#   size       the size class from the name's digit, 1 to 3; a class only, heights overlap between stands. Models
+#              without a digit (the reed bed) are 1; dead wood and stumps are 2 (they have no class)
+#   stand      forest (letter f, fb, ...) | solitary (letter s, sb, ...; also dead trees, `d`); dead wood is forest
+#   climate    the climates the model suits: temperate, cold, dry. Base conifers, birch, larch and poplar suit
+#              cold as well; Sakhal's variants are cold, Nasdara's models dry
+#   variant    absent for a base model; winter, frozen, late_fall, dark (Sakhal), summer (Bliss copies), spring
+#              (Nasdara), christmas (_xmas), trail_marker (_Trail_*). Variants other than winter and frozen are never
+#              chosen by default, and trail markers never
+#   hedge      a shrub that can be a plant of a hedge (hazel, blackthorn, dog rose, hawthorn, elder, birch dwarfs)
+#   fruit      a fruit tree (apple, pear, plum, walnut)
+#   riparian   a tree or reed that belongs along water (willow, poplar, reed)
+#
+# Left out on purpose (never chosen, and not reported as untagged; the list is `is_left_out` in
+# crates/naves-core/src/vegetation/tags.rs, keep the two in step):
+#   - `w` models (t_BetulaPendula_2w and others): low models, not full trees;
+#   - t_naked_*, b_naked_*, t_town_*: no species, unknown purpose;
+#   - the `_test` and `_swamp` models, and the `cutted_cut` and `cutted_stump` copies of a felled tree;
+#   - clutter (c_, l_), plants (p_), ivy and everything else that is not a tree, a bush or dead wood.
+
+'dz\plants\bush\b_betulahumilis_1s.p3d' = { species = 'betulahumilis', leaf = 'broadleaved', kind = 'bush', size = 1, stand = 'solitary', climate = ['temperate', 'cold'], hedge = true }
+'dz\plants\bush\b_corylusavellana_1f.p3d' = { species = 'corylusavellana', leaf = 'broadleaved', kind = 'bush', size = 1, stand = 'forest', climate = ['temperate'], hedge = true }
+'dz\plants\bush\b_corylusavellana_2s.p3d' = { species = 'corylusavellana', leaf = 'broadleaved', kind = 'bush', size = 2, stand = 'solitary', climate = ['temperate'], hedge = true }
+'dz\plants\bush\b_crataeguslaevigata_1s.p3d' = { species = 'crataeguslaevigata', leaf = 'broadleaved', kind = 'bush', size = 1, stand = 'solitary', climate = ['temperate'], hedge = true }
+'dz\plants\bush\b_crataeguslaevigata_2s.p3d' = { species = 'crataeguslaevigata', leaf = 'broadleaved', kind = 'bush', size = 2, stand = 'solitary', climate = ['temperate'], hedge = true }
+'dz\plants\bush\b_prunusspinosa_1s.p3d' = { species = 'prunusspinosa', leaf = 'broadleaved', kind = 'bush', size = 1, stand = 'solitary', climate = ['temperate'], hedge = true }
+'dz\plants\bush\b_prunusspinosa_2s.p3d' = { species = 'prunusspinosa', leaf = 'broadleaved', kind = 'bush', size = 2, stand = 'solitary', climate = ['temperate'], hedge = true }
+'dz\plants\bush\b_rosacanina_1s.p3d' = { species = 'rosacanina', leaf = 'broadleaved', kind = 'bush', size = 1, stand = 'solitary', climate = ['temperate'], hedge = true }
+'dz\plants\bush\b_rosacanina_2s.p3d' = { species = 'rosacanina', leaf = 'broadleaved', kind = 'bush', size = 2, stand = 'solitary', climate = ['temperate'], hedge = true }
+'dz\plants\bush\b_sambucusnigra_1s.p3d' = { species = 'sambucusnigra', leaf = 'broadleaved', kind = 'bush', size = 1, stand = 'solitary', climate = ['temperate'], hedge = true }
+'dz\plants\bush\b_sambucusnigra_2s.p3d' = { species = 'sambucusnigra', leaf = 'broadleaved', kind = 'bush', size = 2, stand = 'solitary', climate = ['temperate'], hedge = true }
+'dz\plants\tree\b_betulapendula_1f.p3d' = { species = 'betulapendula', leaf = 'broadleaved', kind = 'bush', size = 1, stand = 'forest', climate = ['temperate', 'cold'] }
+'dz\plants\tree\b_fagussylvatica_1f.p3d' = { species = 'fagussylvatica', leaf = 'broadleaved', kind = 'bush', size = 1, stand = 'forest', climate = ['temperate'] }
+'dz\plants\tree\b_piceaabies_1f.p3d' = { species = 'piceaabies', leaf = 'needleleaved', kind = 'bush', size = 1, stand = 'forest', climate = ['temperate', 'cold'] }
+'dz\plants\tree\b_piceaabies_1fb.p3d' = { species = 'piceaabies', leaf = 'needleleaved', kind = 'bush', size = 1, stand = 'forest', climate = ['temperate', 'cold'] }
+'dz\plants\tree\b_quercusrobur_1f.p3d' = { species = 'quercusrobur', leaf = 'broadleaved', kind = 'bush', size = 1, stand = 'forest', climate = ['temperate'] }
+'dz\plants\tree\d_fagussylvatica_fallen.p3d' = { species = 'fagussylvatica', leaf = 'broadleaved', kind = 'dead', size = 2, stand = 'forest', climate = ['temperate'] }
+'dz\plants\tree\d_fagussylvatica_fallenb.p3d' = { species = 'fagussylvatica', leaf = 'broadleaved', kind = 'dead', size = 2, stand = 'forest', climate = ['temperate'] }
+'dz\plants\tree\d_fagussylvatica_fallenc.p3d' = { species = 'fagussylvatica', leaf = 'broadleaved', kind = 'dead', size = 2, stand = 'forest', climate = ['temperate'] }
+'dz\plants\tree\d_fagussylvatica_stump.p3d' = { species = 'fagussylvatica', leaf = 'broadleaved', kind = 'stump', size = 2, stand = 'forest', climate = ['temperate'] }
+'dz\plants\tree\d_fagussylvatica_stumpb.p3d' = { species = 'fagussylvatica', leaf = 'broadleaved', kind = 'stump', size = 2, stand = 'forest', climate = ['temperate'] }
+'dz\plants\tree\d_fagussylvatica_stumpc.p3d' = { species = 'fagussylvatica', leaf = 'broadleaved', kind = 'stump', size = 2, stand = 'forest', climate = ['temperate'] }
+'dz\plants\tree\d_piceaabies_fallen.p3d' = { species = 'piceaabies', leaf = 'needleleaved', kind = 'dead', size = 2, stand = 'forest', climate = ['temperate', 'cold'] }
+'dz\plants\tree\d_piceaabies_fallenb.p3d' = { species = 'piceaabies', leaf = 'needleleaved', kind = 'dead', size = 2, stand = 'forest', climate = ['temperate', 'cold'] }
+'dz\plants\tree\d_piceaabies_fallenc.p3d' = { species = 'piceaabies', leaf = 'needleleaved', kind = 'dead', size = 2, stand = 'forest', climate = ['temperate', 'cold'] }
+'dz\plants\tree\d_piceaabies_stump.p3d' = { species = 'piceaabies', leaf = 'needleleaved', kind = 'stump', size = 2, stand = 'forest', climate = ['temperate', 'cold'] }
+'dz\plants\tree\d_piceaabies_stumpb.p3d' = { species = 'piceaabies', leaf = 'needleleaved', kind = 'stump', size = 2, stand = 'forest', climate = ['temperate', 'cold'] }
+'dz\plants\tree\d_pinussylvestris_fallen.p3d' = { species = 'pinussylvestris', leaf = 'needleleaved', kind = 'dead', size = 2, stand = 'forest', climate = ['temperate', 'cold'] }
+'dz\plants\tree\d_pinussylvestris_fallenb.p3d' = { species = 'pinussylvestris', leaf = 'needleleaved', kind = 'dead', size = 2, stand = 'forest', climate = ['temperate', 'cold'] }
+'dz\plants\tree\d_pinussylvestris_fallenc.p3d' = { species = 'pinussylvestris', leaf = 'needleleaved', kind = 'dead', size = 2, stand = 'forest', climate = ['temperate', 'cold'] }
+'dz\plants\tree\d_pinussylvestris_stump.p3d' = { species = 'pinussylvestris', leaf = 'needleleaved', kind = 'stump', size = 2, stand = 'forest', climate = ['temperate', 'cold'] }
+'dz\plants\tree\d_pinussylvestris_stumpb.p3d' = { species = 'pinussylvestris', leaf = 'needleleaved', kind = 'stump', size = 2, stand = 'forest', climate = ['temperate', 'cold'] }
+'dz\plants\tree\d_quercusrobur_fallenb.p3d' = { species = 'quercusrobur', leaf = 'broadleaved', kind = 'dead', size = 2, stand = 'forest', climate = ['temperate'] }
+'dz\plants\tree\d_quercusrobur_fallenc.p3d' = { species = 'quercusrobur', leaf = 'broadleaved', kind = 'dead', size = 2, stand = 'forest', climate = ['temperate'] }
+'dz\plants\tree\d_quercusrobur_stump.p3d' = { species = 'quercusrobur', leaf = 'broadleaved', kind = 'stump', size = 2, stand = 'forest', climate = ['temperate'] }
+'dz\plants\tree\d_quercusrobur_stumpb.p3d' = { species = 'quercusrobur', leaf = 'broadleaved', kind = 'stump', size = 2, stand = 'forest', climate = ['temperate'] }
+'dz\plants\tree\t_betulapendula_1f.p3d' = { species = 'betulapendula', leaf = 'broadleaved', kind = 'tree', size = 1, stand = 'forest', climate = ['temperate', 'cold'] }
+'dz\plants\tree\t_betulapendula_1fb.p3d' = { species = 'betulapendula', leaf = 'broadleaved', kind = 'tree', size = 1, stand = 'forest', climate = ['temperate', 'cold'] }
+'dz\plants\tree\t_betulapendula_1s.p3d' = { species = 'betulapendula', leaf = 'broadleaved', kind = 'tree', size = 1, stand = 'solitary', climate = ['temperate', 'cold'] }
+'dz\plants\tree\t_betulapendula_2f.p3d' = { species = 'betulapendula', leaf = 'broadleaved', kind = 'tree', size = 2, stand = 'forest', climate = ['temperate', 'cold'] }
+'dz\plants\tree\t_betulapendula_2fb.p3d' = { species = 'betulapendula', leaf = 'broadleaved', kind = 'tree', size = 2, stand = 'forest', climate = ['temperate', 'cold'] }
+'dz\plants\tree\t_betulapendula_2fc.p3d' = { species = 'betulapendula', leaf = 'broadleaved', kind = 'tree', size = 2, stand = 'forest', climate = ['temperate', 'cold'] }
+'dz\plants\tree\t_betulapendula_2s.p3d' = { species = 'betulapendula', leaf = 'broadleaved', kind = 'tree', size = 2, stand = 'solitary', climate = ['temperate', 'cold'] }
+'dz\plants\tree\t_betulapendula_3f.p3d' = { species = 'betulapendula', leaf = 'broadleaved', kind = 'tree', size = 3, stand = 'forest', climate = ['temperate', 'cold'] }
+'dz\plants\tree\t_betulapendula_3fb.p3d' = { species = 'betulapendula', leaf = 'broadleaved', kind = 'tree', size = 3, stand = 'forest', climate = ['temperate', 'cold'] }
+'dz\plants\tree\t_betulapendula_3fc.p3d' = { species = 'betulapendula', leaf = 'broadleaved', kind = 'tree', size = 3, stand = 'forest', climate = ['temperate', 'cold'] }
+'dz\plants\tree\t_betulapendula_3s.p3d' = { species = 'betulapendula', leaf = 'broadleaved', kind = 'tree', size = 3, stand = 'solitary', climate = ['temperate', 'cold'] }
+'dz\plants\tree\t_carpinus_2s.p3d' = { species = 'carpinus', leaf = 'broadleaved', kind = 'tree', size = 2, stand = 'solitary', climate = ['temperate'] }
+'dz\plants\tree\t_fagussylvatica_1f.p3d' = { species = 'fagussylvatica', leaf = 'broadleaved', kind = 'tree', size = 1, stand = 'forest', climate = ['temperate'] }
+'dz\plants\tree\t_fagussylvatica_1fb.p3d' = { species = 'fagussylvatica', leaf = 'broadleaved', kind = 'tree', size = 1, stand = 'forest', climate = ['temperate'] }
+'dz\plants\tree\t_fagussylvatica_1fc.p3d' = { species = 'fagussylvatica', leaf = 'broadleaved', kind = 'tree', size = 1, stand = 'forest', climate = ['temperate'] }
+'dz\plants\tree\t_fagussylvatica_1fd.p3d' = { species = 'fagussylvatica', leaf = 'broadleaved', kind = 'tree', size = 1, stand = 'forest', climate = ['temperate'] }
+'dz\plants\tree\t_fagussylvatica_1fe.p3d' = { species = 'fagussylvatica', leaf = 'broadleaved', kind = 'tree', size = 1, stand = 'forest', climate = ['temperate'] }
+'dz\plants\tree\t_fagussylvatica_1s.p3d' = { species = 'fagussylvatica', leaf = 'broadleaved', kind = 'tree', size = 1, stand = 'solitary', climate = ['temperate'] }
+'dz\plants\tree\t_fagussylvatica_2d.p3d' = { species = 'fagussylvatica', leaf = 'broadleaved', kind = 'dead', size = 2, stand = 'solitary', climate = ['temperate'] }
+'dz\plants\tree\t_fagussylvatica_2f.p3d' = { species = 'fagussylvatica', leaf = 'broadleaved', kind = 'tree', size = 2, stand = 'forest', climate = ['temperate'] }
+'dz\plants\tree\t_fagussylvatica_2fb.p3d' = { species = 'fagussylvatica', leaf = 'broadleaved', kind = 'tree', size = 2, stand = 'forest', climate = ['temperate'] }
+'dz\plants\tree\t_fagussylvatica_2fc.p3d' = { species = 'fagussylvatica', leaf = 'broadleaved', kind = 'tree', size = 2, stand = 'forest', climate = ['temperate'] }
+'dz\plants\tree\t_fagussylvatica_2s.p3d' = { species = 'fagussylvatica', leaf = 'broadleaved', kind = 'tree', size = 2, stand = 'solitary', climate = ['temperate'] }
+'dz\plants\tree\t_fagussylvatica_2sb.p3d' = { species = 'fagussylvatica', leaf = 'broadleaved', kind = 'tree', size = 2, stand = 'solitary', climate = ['temperate'] }
+'dz\plants\tree\t_fagussylvatica_2sb_trail_b.p3d' = { species = 'fagussylvatica', leaf = 'broadleaved', kind = 'tree', size = 2, stand = 'solitary', climate = ['temperate'], variant = 'trail_marker' }
+'dz\plants\tree\t_fagussylvatica_2sb_trail_g.p3d' = { species = 'fagussylvatica', leaf = 'broadleaved', kind = 'tree', size = 2, stand = 'solitary', climate = ['temperate'], variant = 'trail_marker' }
+'dz\plants\tree\t_fagussylvatica_2sb_trail_r.p3d' = { species = 'fagussylvatica', leaf = 'broadleaved', kind = 'tree', size = 2, stand = 'solitary', climate = ['temperate'], variant = 'trail_marker' }
+'dz\plants\tree\t_fagussylvatica_2sb_trail_y.p3d' = { species = 'fagussylvatica', leaf = 'broadleaved', kind = 'tree', size = 2, stand = 'solitary', climate = ['temperate'], variant = 'trail_marker' }
+'dz\plants\tree\t_fagussylvatica_3d.p3d' = { species = 'fagussylvatica', leaf = 'broadleaved', kind = 'dead', size = 3, stand = 'solitary', climate = ['temperate'] }
+'dz\plants\tree\t_fagussylvatica_3f.p3d' = { species = 'fagussylvatica', leaf = 'broadleaved', kind = 'tree', size = 3, stand = 'forest', climate = ['temperate'] }
+'dz\plants\tree\t_fagussylvatica_3fb.p3d' = { species = 'fagussylvatica', leaf = 'broadleaved', kind = 'tree', size = 3, stand = 'forest', climate = ['temperate'] }
+'dz\plants\tree\t_fagussylvatica_3s.p3d' = { species = 'fagussylvatica', leaf = 'broadleaved', kind = 'tree', size = 3, stand = 'solitary', climate = ['temperate'] }
+'dz\plants\tree\t_fraxinusexcelsior_2f.p3d' = { species = 'fraxinusexcelsior', leaf = 'broadleaved', kind = 'tree', size = 2, stand = 'forest', climate = ['temperate'] }
+'dz\plants\tree\t_fraxinusexcelsior_2s.p3d' = { species = 'fraxinusexcelsior', leaf = 'broadleaved', kind = 'tree', size = 2, stand = 'solitary', climate = ['temperate'] }
+'dz\plants\tree\t_fraxinusexcelsior_3s.p3d' = { species = 'fraxinusexcelsior', leaf = 'broadleaved', kind = 'tree', size = 3, stand = 'solitary', climate = ['temperate'] }
+'dz\plants\tree\t_juglansregia_2s.p3d' = { species = 'juglansregia', leaf = 'broadleaved', kind = 'tree', size = 2, stand = 'solitary', climate = ['temperate'], fruit = true }
+'dz\plants\tree\t_juglansregia_3s.p3d' = { species = 'juglansregia', leaf = 'broadleaved', kind = 'tree', size = 3, stand = 'solitary', climate = ['temperate'], fruit = true }
+'dz\plants\tree\t_larixdecidua_1f.p3d' = { species = 'larixdecidua', leaf = 'needleleaved', kind = 'tree', size = 1, stand = 'forest', climate = ['temperate', 'cold'] }
+'dz\plants\tree\t_larixdecidua_1s.p3d' = { species = 'larixdecidua', leaf = 'needleleaved', kind = 'tree', size = 1, stand = 'solitary', climate = ['temperate', 'cold'] }
+'dz\plants\tree\t_larixdecidua_2f.p3d' = { species = 'larixdecidua', leaf = 'needleleaved', kind = 'tree', size = 2, stand = 'forest', climate = ['temperate', 'cold'] }
+'dz\plants\tree\t_larixdecidua_2fb.p3d' = { species = 'larixdecidua', leaf = 'needleleaved', kind = 'tree', size = 2, stand = 'forest', climate = ['temperate', 'cold'] }
+'dz\plants\tree\t_larixdecidua_2s.p3d' = { species = 'larixdecidua', leaf = 'needleleaved', kind = 'tree', size = 2, stand = 'solitary', climate = ['temperate', 'cold'] }
+'dz\plants\tree\t_larixdecidua_3f.p3d' = { species = 'larixdecidua', leaf = 'needleleaved', kind = 'tree', size = 3, stand = 'forest', climate = ['temperate', 'cold'] }
+'dz\plants\tree\t_larixdecidua_3fb.p3d' = { species = 'larixdecidua', leaf = 'needleleaved', kind = 'tree', size = 3, stand = 'forest', climate = ['temperate', 'cold'] }
+'dz\plants\tree\t_malusdomestica_1s.p3d' = { species = 'malusdomestica', leaf = 'broadleaved', kind = 'tree', size = 1, stand = 'solitary', climate = ['temperate'], fruit = true }
+'dz\plants\tree\t_malusdomestica_2s.p3d' = { species = 'malusdomestica', leaf = 'broadleaved', kind = 'tree', size = 2, stand = 'solitary', climate = ['temperate'], fruit = true }
+'dz\plants\tree\t_malusdomestica_3s.p3d' = { species = 'malusdomestica', leaf = 'broadleaved', kind = 'tree', size = 3, stand = 'solitary', climate = ['temperate'], fruit = true }
+'dz\plants\tree\t_piceaabies_1f.p3d' = { species = 'piceaabies', leaf = 'needleleaved', kind = 'tree', size = 1, stand = 'forest', climate = ['temperate', 'cold'] }
+'dz\plants\tree\t_piceaabies_1s.p3d' = { species = 'piceaabies', leaf = 'needleleaved', kind = 'tree', size = 1, stand = 'solitary', climate = ['temperate', 'cold'] }
+'dz\plants\tree\t_piceaabies_1sb.p3d' = { species = 'piceaabies', leaf = 'needleleaved', kind = 'tree', size = 1, stand = 'solitary', climate = ['temperate', 'cold'] }
+'dz\plants\tree\t_piceaabies_2d.p3d' = { species = 'piceaabies', leaf = 'needleleaved', kind = 'dead', size = 2, stand = 'solitary', climate = ['temperate', 'cold'] }
+'dz\plants\tree\t_piceaabies_2f.p3d' = { species = 'piceaabies', leaf = 'needleleaved', kind = 'tree', size = 2, stand = 'forest', climate = ['temperate', 'cold'] }
+'dz\plants\tree\t_piceaabies_2fb.p3d' = { species = 'piceaabies', leaf = 'needleleaved', kind = 'tree', size = 2, stand = 'forest', climate = ['temperate', 'cold'] }
+'dz\plants\tree\t_piceaabies_2s.p3d' = { species = 'piceaabies', leaf = 'needleleaved', kind = 'tree', size = 2, stand = 'solitary', climate = ['temperate', 'cold'] }
+'dz\plants\tree\t_piceaabies_2s_green_xmas.p3d' = { species = 'piceaabies', leaf = 'needleleaved', kind = 'tree', size = 2, stand = 'solitary', climate = ['temperate'], variant = 'christmas' }
+'dz\plants\tree\t_piceaabies_2s_xmas.p3d' = { species = 'piceaabies', leaf = 'needleleaved', kind = 'tree', size = 2, stand = 'solitary', climate = ['temperate'], variant = 'christmas' }
+'dz\plants\tree\t_piceaabies_2sb.p3d' = { species = 'piceaabies', leaf = 'needleleaved', kind = 'tree', size = 2, stand = 'solitary', climate = ['temperate', 'cold'] }
+'dz\plants\tree\t_piceaabies_3d.p3d' = { species = 'piceaabies', leaf = 'needleleaved', kind = 'dead', size = 3, stand = 'solitary', climate = ['temperate', 'cold'] }
+'dz\plants\tree\t_piceaabies_3f.p3d' = { species = 'piceaabies', leaf = 'needleleaved', kind = 'tree', size = 3, stand = 'forest', climate = ['temperate', 'cold'] }
+'dz\plants\tree\t_piceaabies_3f_trail_b.p3d' = { species = 'piceaabies', leaf = 'needleleaved', kind = 'tree', size = 3, stand = 'forest', climate = ['temperate'], variant = 'trail_marker' }
+'dz\plants\tree\t_piceaabies_3f_trail_g.p3d' = { species = 'piceaabies', leaf = 'needleleaved', kind = 'tree', size = 3, stand = 'forest', climate = ['temperate'], variant = 'trail_marker' }
+'dz\plants\tree\t_piceaabies_3f_trail_r.p3d' = { species = 'piceaabies', leaf = 'needleleaved', kind = 'tree', size = 3, stand = 'forest', climate = ['temperate'], variant = 'trail_marker' }
+'dz\plants\tree\t_piceaabies_3f_trail_y.p3d' = { species = 'piceaabies', leaf = 'needleleaved', kind = 'tree', size = 3, stand = 'forest', climate = ['temperate'], variant = 'trail_marker' }
+'dz\plants\tree\t_piceaabies_3s.p3d' = { species = 'piceaabies', leaf = 'needleleaved', kind = 'tree', size = 3, stand = 'solitary', climate = ['temperate', 'cold'] }
+'dz\plants\tree\t_pinussylvestris_1f.p3d' = { species = 'pinussylvestris', leaf = 'needleleaved', kind = 'tree', size = 1, stand = 'forest', climate = ['temperate', 'cold'] }
+'dz\plants\tree\t_pinussylvestris_1s.p3d' = { species = 'pinussylvestris', leaf = 'needleleaved', kind = 'tree', size = 1, stand = 'solitary', climate = ['temperate', 'cold'] }
+'dz\plants\tree\t_pinussylvestris_2f.p3d' = { species = 'pinussylvestris', leaf = 'needleleaved', kind = 'tree', size = 2, stand = 'forest', climate = ['temperate', 'cold'] }
+'dz\plants\tree\t_pinussylvestris_2fb.p3d' = { species = 'pinussylvestris', leaf = 'needleleaved', kind = 'tree', size = 2, stand = 'forest', climate = ['temperate', 'cold'] }
+'dz\plants\tree\t_pinussylvestris_2s.p3d' = { species = 'pinussylvestris', leaf = 'needleleaved', kind = 'tree', size = 2, stand = 'solitary', climate = ['temperate', 'cold'] }
+'dz\plants\tree\t_pinussylvestris_2sb.p3d' = { species = 'pinussylvestris', leaf = 'needleleaved', kind = 'tree', size = 2, stand = 'solitary', climate = ['temperate', 'cold'] }
+'dz\plants\tree\t_pinussylvestris_3d.p3d' = { species = 'pinussylvestris', leaf = 'needleleaved', kind = 'dead', size = 3, stand = 'solitary', climate = ['temperate', 'cold'] }
+'dz\plants\tree\t_pinussylvestris_3f.p3d' = { species = 'pinussylvestris', leaf = 'needleleaved', kind = 'tree', size = 3, stand = 'forest', climate = ['temperate', 'cold'] }
+'dz\plants\tree\t_pinussylvestris_3fb.p3d' = { species = 'pinussylvestris', leaf = 'needleleaved', kind = 'tree', size = 3, stand = 'forest', climate = ['temperate', 'cold'] }
+'dz\plants\tree\t_pinussylvestris_3fc.p3d' = { species = 'pinussylvestris', leaf = 'needleleaved', kind = 'tree', size = 3, stand = 'forest', climate = ['temperate', 'cold'] }
+'dz\plants\tree\t_pinussylvestris_3s.p3d' = { species = 'pinussylvestris', leaf = 'needleleaved', kind = 'tree', size = 3, stand = 'solitary', climate = ['temperate', 'cold'] }
+'dz\plants\tree\t_populusalba_1f.p3d' = { species = 'populusalba', leaf = 'broadleaved', kind = 'tree', size = 1, stand = 'forest', climate = ['temperate', 'cold'], riparian = true }
+'dz\plants\tree\t_populusalba_2s.p3d' = { species = 'populusalba', leaf = 'broadleaved', kind = 'tree', size = 2, stand = 'solitary', climate = ['temperate', 'cold'], riparian = true }
+'dz\plants\tree\t_populusalba_3s.p3d' = { species = 'populusalba', leaf = 'broadleaved', kind = 'tree', size = 3, stand = 'solitary', climate = ['temperate', 'cold'], riparian = true }
+'dz\plants\tree\t_populusnigra_3s.p3d' = { species = 'populusnigra', leaf = 'broadleaved', kind = 'tree', size = 3, stand = 'solitary', climate = ['temperate', 'cold'], riparian = true }
+'dz\plants\tree\t_prunusdomestica_2s.p3d' = { species = 'prunusdomestica', leaf = 'broadleaved', kind = 'tree', size = 2, stand = 'solitary', climate = ['temperate'], fruit = true }
+'dz\plants\tree\t_pyruscommunis_2s.p3d' = { species = 'pyruscommunis', leaf = 'broadleaved', kind = 'tree', size = 2, stand = 'solitary', climate = ['temperate'], fruit = true }
+'dz\plants\tree\t_pyruscommunis_3s.p3d' = { species = 'pyruscommunis', leaf = 'broadleaved', kind = 'tree', size = 3, stand = 'solitary', climate = ['temperate'], fruit = true }
+'dz\plants\tree\t_pyruscommunis_3sb.p3d' = { species = 'pyruscommunis', leaf = 'broadleaved', kind = 'tree', size = 3, stand = 'solitary', climate = ['temperate'], fruit = true }
+'dz\plants\tree\t_quercusrobur_1f.p3d' = { species = 'quercusrobur', leaf = 'broadleaved', kind = 'tree', size = 1, stand = 'forest', climate = ['temperate'] }
+'dz\plants\tree\t_quercusrobur_1fb.p3d' = { species = 'quercusrobur', leaf = 'broadleaved', kind = 'tree', size = 1, stand = 'forest', climate = ['temperate'] }
+'dz\plants\tree\t_quercusrobur_1fc.p3d' = { species = 'quercusrobur', leaf = 'broadleaved', kind = 'tree', size = 1, stand = 'forest', climate = ['temperate'] }
+'dz\plants\tree\t_quercusrobur_1fd.p3d' = { species = 'quercusrobur', leaf = 'broadleaved', kind = 'tree', size = 1, stand = 'forest', climate = ['temperate'] }
+'dz\plants\tree\t_quercusrobur_1s.p3d' = { species = 'quercusrobur', leaf = 'broadleaved', kind = 'tree', size = 1, stand = 'solitary', climate = ['temperate'] }
+'dz\plants\tree\t_quercusrobur_2d.p3d' = { species = 'quercusrobur', leaf = 'broadleaved', kind = 'dead', size = 2, stand = 'solitary', climate = ['temperate'] }
+'dz\plants\tree\t_quercusrobur_2f.p3d' = { species = 'quercusrobur', leaf = 'broadleaved', kind = 'tree', size = 2, stand = 'forest', climate = ['temperate'] }
+'dz\plants\tree\t_quercusrobur_2fb.p3d' = { species = 'quercusrobur', leaf = 'broadleaved', kind = 'tree', size = 2, stand = 'forest', climate = ['temperate'] }
+'dz\plants\tree\t_quercusrobur_2fc.p3d' = { species = 'quercusrobur', leaf = 'broadleaved', kind = 'tree', size = 2, stand = 'forest', climate = ['temperate'] }
+'dz\plants\tree\t_quercusrobur_2s.p3d' = { species = 'quercusrobur', leaf = 'broadleaved', kind = 'tree', size = 2, stand = 'solitary', climate = ['temperate'] }
+'dz\plants\tree\t_quercusrobur_2sb.p3d' = { species = 'quercusrobur', leaf = 'broadleaved', kind = 'tree', size = 2, stand = 'solitary', climate = ['temperate'] }
+'dz\plants\tree\t_quercusrobur_2sc.p3d' = { species = 'quercusrobur', leaf = 'broadleaved', kind = 'tree', size = 2, stand = 'solitary', climate = ['temperate'] }
+'dz\plants\tree\t_quercusrobur_3d.p3d' = { species = 'quercusrobur', leaf = 'broadleaved', kind = 'dead', size = 3, stand = 'solitary', climate = ['temperate'] }
+'dz\plants\tree\t_quercusrobur_3f.p3d' = { species = 'quercusrobur', leaf = 'broadleaved', kind = 'tree', size = 3, stand = 'forest', climate = ['temperate'] }
+'dz\plants\tree\t_quercusrobur_3fb.p3d' = { species = 'quercusrobur', leaf = 'broadleaved', kind = 'tree', size = 3, stand = 'forest', climate = ['temperate'] }
+'dz\plants\tree\t_quercusrobur_3s.p3d' = { species = 'quercusrobur', leaf = 'broadleaved', kind = 'tree', size = 3, stand = 'solitary', climate = ['temperate'] }
+'dz\plants\tree\t_quercusrobur_3sb.p3d' = { species = 'quercusrobur', leaf = 'broadleaved', kind = 'tree', size = 3, stand = 'solitary', climate = ['temperate'] }
+'dz\plants\tree\t_robiniapseudoacacia_1f.p3d' = { species = 'robiniapseudoacacia', leaf = 'broadleaved', kind = 'tree', size = 1, stand = 'forest', climate = ['temperate'] }
+'dz\plants\tree\t_robiniapseudoacacia_2f.p3d' = { species = 'robiniapseudoacacia', leaf = 'broadleaved', kind = 'tree', size = 2, stand = 'forest', climate = ['temperate'] }
+'dz\plants\tree\t_robiniapseudoacacia_2s.p3d' = { species = 'robiniapseudoacacia', leaf = 'broadleaved', kind = 'tree', size = 2, stand = 'solitary', climate = ['temperate'] }
+'dz\plants\tree\t_robiniapseudoacacia_3f.p3d' = { species = 'robiniapseudoacacia', leaf = 'broadleaved', kind = 'tree', size = 3, stand = 'forest', climate = ['temperate'] }
+'dz\plants\tree\t_salixalba_2s.p3d' = { species = 'salixalba', leaf = 'broadleaved', kind = 'tree', size = 2, stand = 'solitary', climate = ['temperate'], riparian = true }
+'dz\plants\tree\t_salixalba_2sb.p3d' = { species = 'salixalba', leaf = 'broadleaved', kind = 'tree', size = 2, stand = 'solitary', climate = ['temperate'], riparian = true }
+'dz\plants\tree\t_sorbus_2s.p3d' = { species = 'sorbus', leaf = 'broadleaved', kind = 'tree', size = 2, stand = 'solitary', climate = ['temperate'] }
+'dz\plants_bliss\bush\b_betulanana_1s_summer.p3d' = { species = 'betulanana', leaf = 'broadleaved', kind = 'bush', size = 1, stand = 'solitary', climate = ['temperate'], variant = 'summer', hedge = true }
+'dz\plants_bliss\bush\b_caraganaarborescens_2s_summer.p3d' = { species = 'caraganaarborescens', leaf = 'broadleaved', kind = 'bush', size = 2, stand = 'solitary', climate = ['temperate'], variant = 'summer', hedge = true }
+'dz\plants_bliss\bush\b_corylusheterophylla_1s_summer.p3d' = { species = 'corylusheterophylla', leaf = 'broadleaved', kind = 'bush', size = 1, stand = 'solitary', climate = ['temperate'], variant = 'summer', hedge = true }
+'dz\plants_bliss\bush\b_corylusheterophylla_2s_summer.p3d' = { species = 'corylusheterophylla', leaf = 'broadleaved', kind = 'bush', size = 2, stand = 'solitary', climate = ['temperate'], variant = 'summer', hedge = true }
+'dz\plants_bliss\bush\b_fagussylvatica_1f_summer.p3d' = { species = 'fagussylvatica', leaf = 'broadleaved', kind = 'bush', size = 1, stand = 'forest', climate = ['temperate'], variant = 'summer' }
+'dz\plants_bliss\bush\b_phragmitesaustralis_summer.p3d' = { species = 'phragmitesaustralis', leaf = 'broadleaved', kind = 'bush', size = 1, stand = 'solitary', climate = ['temperate'], variant = 'summer', riparian = true }
+'dz\plants_bliss\bush\b_prunusspinosa_1s_summer.p3d' = { species = 'prunusspinosa', leaf = 'broadleaved', kind = 'bush', size = 1, stand = 'solitary', climate = ['temperate'], variant = 'summer', hedge = true }
+'dz\plants_bliss\bush\b_prunusspinosa_2s_summer.p3d' = { species = 'prunusspinosa', leaf = 'broadleaved', kind = 'bush', size = 2, stand = 'solitary', climate = ['temperate'], variant = 'summer', hedge = true }
+'dz\plants_bliss\bush\b_rosacanina_1s_summer.p3d' = { species = 'rosacanina', leaf = 'broadleaved', kind = 'bush', size = 1, stand = 'solitary', climate = ['temperate'], variant = 'summer', hedge = true }
+'dz\plants_bliss\bush\b_rosacanina_2s_summer.p3d' = { species = 'rosacanina', leaf = 'broadleaved', kind = 'bush', size = 2, stand = 'solitary', climate = ['temperate'], variant = 'summer', hedge = true }
+'dz\plants_bliss\bush\b_sambucusnigra_1s_summer.p3d' = { species = 'sambucusnigra', leaf = 'broadleaved', kind = 'bush', size = 1, stand = 'solitary', climate = ['temperate'], variant = 'summer', hedge = true }
+'dz\plants_bliss\bush\b_sambucusnigra_2s_summer.p3d' = { species = 'sambucusnigra', leaf = 'broadleaved', kind = 'bush', size = 2, stand = 'solitary', climate = ['temperate'], variant = 'summer', hedge = true }
+'dz\plants_bliss\tree\b_piceaabies_1f_summer.p3d' = { species = 'piceaabies', leaf = 'needleleaved', kind = 'bush', size = 1, stand = 'forest', climate = ['temperate'], variant = 'summer' }
+'dz\plants_bliss\tree\b_piceaabies_1fb_summer.p3d' = { species = 'piceaabies', leaf = 'needleleaved', kind = 'bush', size = 1, stand = 'forest', climate = ['temperate'], variant = 'summer' }
+'dz\plants_bliss\tree\d_betulapendula_fallen.p3d' = { species = 'betulapendula', leaf = 'broadleaved', kind = 'dead', size = 2, stand = 'forest', climate = ['temperate', 'cold'] }
+'dz\plants_bliss\tree\d_betulapendula_stump.p3d' = { species = 'betulapendula', leaf = 'broadleaved', kind = 'stump', size = 2, stand = 'forest', climate = ['temperate', 'cold'] }
+'dz\plants_bliss\tree\d_piceaabies_fallend.p3d' = { species = 'piceaabies', leaf = 'needleleaved', kind = 'dead', size = 2, stand = 'forest', climate = ['temperate', 'cold'] }
+'dz\plants_bliss\tree\d_piceaabies_fallene.p3d' = { species = 'piceaabies', leaf = 'needleleaved', kind = 'dead', size = 2, stand = 'forest', climate = ['temperate', 'cold'] }
+'dz\plants_bliss\tree\d_piceaabies_stumpc.p3d' = { species = 'piceaabies', leaf = 'needleleaved', kind = 'stump', size = 2, stand = 'forest', climate = ['temperate', 'cold'] }
+'dz\plants_bliss\tree\d_piceaabies_stumpd.p3d' = { species = 'piceaabies', leaf = 'needleleaved', kind = 'stump', size = 2, stand = 'forest', climate = ['temperate', 'cold'] }
+'dz\plants_bliss\tree\t_acer_2s_summer.p3d' = { species = 'acer', leaf = 'broadleaved', kind = 'tree', size = 2, stand = 'solitary', climate = ['temperate'], variant = 'summer' }
+'dz\plants_bliss\tree\t_betulapendulae_1s_summer.p3d' = { species = 'betulapendula', leaf = 'broadleaved', kind = 'tree', size = 1, stand = 'solitary', climate = ['temperate'], variant = 'summer' }
+'dz\plants_bliss\tree\t_betulapendulae_2f_summer.p3d' = { species = 'betulapendula', leaf = 'broadleaved', kind = 'tree', size = 2, stand = 'forest', climate = ['temperate'], variant = 'summer' }
+'dz\plants_bliss\tree\t_betulapendulae_2s_summer.p3d' = { species = 'betulapendula', leaf = 'broadleaved', kind = 'tree', size = 2, stand = 'solitary', climate = ['temperate'], variant = 'summer' }
+'dz\plants_bliss\tree\t_betulapendulae_3f_summer.p3d' = { species = 'betulapendula', leaf = 'broadleaved', kind = 'tree', size = 3, stand = 'forest', climate = ['temperate'], variant = 'summer' }
+'dz\plants_bliss\tree\t_betulapendulae_3s_summer.p3d' = { species = 'betulapendula', leaf = 'broadleaved', kind = 'tree', size = 3, stand = 'solitary', climate = ['temperate'], variant = 'summer' }
+'dz\plants_bliss\tree\t_fagussylvatica_1f_summer.p3d' = { species = 'fagussylvatica', leaf = 'broadleaved', kind = 'tree', size = 1, stand = 'forest', climate = ['temperate'], variant = 'summer' }
+'dz\plants_bliss\tree\t_fagussylvatica_1fb_summer.p3d' = { species = 'fagussylvatica', leaf = 'broadleaved', kind = 'tree', size = 1, stand = 'forest', climate = ['temperate'], variant = 'summer' }
+'dz\plants_bliss\tree\t_fagussylvatica_1fc_summer.p3d' = { species = 'fagussylvatica', leaf = 'broadleaved', kind = 'tree', size = 1, stand = 'forest', climate = ['temperate'], variant = 'summer' }
+'dz\plants_bliss\tree\t_fagussylvatica_1fd_summer.p3d' = { species = 'fagussylvatica', leaf = 'broadleaved', kind = 'tree', size = 1, stand = 'forest', climate = ['temperate'], variant = 'summer' }
+'dz\plants_bliss\tree\t_fagussylvatica_1fe_summer.p3d' = { species = 'fagussylvatica', leaf = 'broadleaved', kind = 'tree', size = 1, stand = 'forest', climate = ['temperate'], variant = 'summer' }
+'dz\plants_bliss\tree\t_fagussylvatica_1s_summer.p3d' = { species = 'fagussylvatica', leaf = 'broadleaved', kind = 'tree', size = 1, stand = 'solitary', climate = ['temperate'], variant = 'summer' }
+'dz\plants_bliss\tree\t_fagussylvatica_2d_summer.p3d' = { species = 'fagussylvatica', leaf = 'broadleaved', kind = 'dead', size = 2, stand = 'solitary', climate = ['temperate'], variant = 'summer' }
+'dz\plants_bliss\tree\t_fagussylvatica_2f_summer.p3d' = { species = 'fagussylvatica', leaf = 'broadleaved', kind = 'tree', size = 2, stand = 'forest', climate = ['temperate'], variant = 'summer' }
+'dz\plants_bliss\tree\t_fagussylvatica_2fb_summer.p3d' = { species = 'fagussylvatica', leaf = 'broadleaved', kind = 'tree', size = 2, stand = 'forest', climate = ['temperate'], variant = 'summer' }
+'dz\plants_bliss\tree\t_fagussylvatica_2fc_summer.p3d' = { species = 'fagussylvatica', leaf = 'broadleaved', kind = 'tree', size = 2, stand = 'forest', climate = ['temperate'], variant = 'summer' }
+'dz\plants_bliss\tree\t_fagussylvatica_2s_summer.p3d' = { species = 'fagussylvatica', leaf = 'broadleaved', kind = 'tree', size = 2, stand = 'solitary', climate = ['temperate'], variant = 'summer' }
+'dz\plants_bliss\tree\t_fagussylvatica_2sb_summer.p3d' = { species = 'fagussylvatica', leaf = 'broadleaved', kind = 'tree', size = 2, stand = 'solitary', climate = ['temperate'], variant = 'summer' }
+'dz\plants_bliss\tree\t_fagussylvatica_2sb_trail_b_summer.p3d' = { species = 'fagussylvatica', leaf = 'broadleaved', kind = 'tree', size = 2, stand = 'solitary', climate = ['temperate'], variant = 'trail_marker' }
+'dz\plants_bliss\tree\t_fagussylvatica_2sb_trail_g_summer.p3d' = { species = 'fagussylvatica', leaf = 'broadleaved', kind = 'tree', size = 2, stand = 'solitary', climate = ['temperate'], variant = 'trail_marker' }
+'dz\plants_bliss\tree\t_fagussylvatica_2sb_trail_r_summer.p3d' = { species = 'fagussylvatica', leaf = 'broadleaved', kind = 'tree', size = 2, stand = 'solitary', climate = ['temperate'], variant = 'trail_marker' }
+'dz\plants_bliss\tree\t_fagussylvatica_2sb_trail_y_summer.p3d' = { species = 'fagussylvatica', leaf = 'broadleaved', kind = 'tree', size = 2, stand = 'solitary', climate = ['temperate'], variant = 'trail_marker' }
+'dz\plants_bliss\tree\t_fagussylvatica_3d_summer.p3d' = { species = 'fagussylvatica', leaf = 'broadleaved', kind = 'dead', size = 3, stand = 'solitary', climate = ['temperate'], variant = 'summer' }
+'dz\plants_bliss\tree\t_fagussylvatica_3f_summer.p3d' = { species = 'fagussylvatica', leaf = 'broadleaved', kind = 'tree', size = 3, stand = 'forest', climate = ['temperate'], variant = 'summer' }
+'dz\plants_bliss\tree\t_fagussylvatica_3fb_summer.p3d' = { species = 'fagussylvatica', leaf = 'broadleaved', kind = 'tree', size = 3, stand = 'forest', climate = ['temperate'], variant = 'summer' }
+'dz\plants_bliss\tree\t_fagussylvatica_3s_summer.p3d' = { species = 'fagussylvatica', leaf = 'broadleaved', kind = 'tree', size = 3, stand = 'solitary', climate = ['temperate'], variant = 'summer' }
+'dz\plants_bliss\tree\t_fagussylvaticae_2s_summer.p3d' = { species = 'fagussylvatica', leaf = 'broadleaved', kind = 'tree', size = 2, stand = 'solitary', climate = ['temperate'], variant = 'summer' }
+'dz\plants_bliss\tree\t_fagussylvaticae_3f_summer.p3d' = { species = 'fagussylvatica', leaf = 'broadleaved', kind = 'tree', size = 3, stand = 'forest', climate = ['temperate'], variant = 'summer' }
+'dz\plants_bliss\tree\t_juglansregia_2s_summer.p3d' = { species = 'juglansregia', leaf = 'broadleaved', kind = 'tree', size = 2, stand = 'solitary', climate = ['temperate'], variant = 'summer', fruit = true }
+'dz\plants_bliss\tree\t_juglansregia_3s_summer.p3d' = { species = 'juglansregia', leaf = 'broadleaved', kind = 'tree', size = 3, stand = 'solitary', climate = ['temperate'], variant = 'summer', fruit = true }
+'dz\plants_bliss\tree\t_larixdecidua_1f_summer.p3d' = { species = 'larixdecidua', leaf = 'needleleaved', kind = 'tree', size = 1, stand = 'forest', climate = ['temperate'], variant = 'summer' }
+'dz\plants_bliss\tree\t_larixdecidua_1s_summer.p3d' = { species = 'larixdecidua', leaf = 'needleleaved', kind = 'tree', size = 1, stand = 'solitary', climate = ['temperate'], variant = 'summer' }
+'dz\plants_bliss\tree\t_larixdecidua_2f_summer.p3d' = { species = 'larixdecidua', leaf = 'needleleaved', kind = 'tree', size = 2, stand = 'forest', climate = ['temperate'], variant = 'summer' }
+'dz\plants_bliss\tree\t_larixdecidua_2fb_summer.p3d' = { species = 'larixdecidua', leaf = 'needleleaved', kind = 'tree', size = 2, stand = 'forest', climate = ['temperate'], variant = 'summer' }
+'dz\plants_bliss\tree\t_larixdecidua_2s_summer.p3d' = { species = 'larixdecidua', leaf = 'needleleaved', kind = 'tree', size = 2, stand = 'solitary', climate = ['temperate'], variant = 'summer' }
+'dz\plants_bliss\tree\t_larixdecidua_3f_summer.p3d' = { species = 'larixdecidua', leaf = 'needleleaved', kind = 'tree', size = 3, stand = 'forest', climate = ['temperate'], variant = 'summer' }
+'dz\plants_bliss\tree\t_larixdecidua_3fb_summer.p3d' = { species = 'larixdecidua', leaf = 'needleleaved', kind = 'tree', size = 3, stand = 'forest', climate = ['temperate'], variant = 'summer' }
+'dz\plants_bliss\tree\t_malusdomestica_2s_summer.p3d' = { species = 'malusdomestica', leaf = 'broadleaved', kind = 'tree', size = 2, stand = 'solitary', climate = ['temperate'], variant = 'summer', fruit = true }
+'dz\plants_bliss\tree\t_malusdomestica_3s_summer.p3d' = { species = 'malusdomestica', leaf = 'broadleaved', kind = 'tree', size = 3, stand = 'solitary', climate = ['temperate'], variant = 'summer', fruit = true }
+'dz\plants_bliss\tree\t_piceaabies_1f_summer.p3d' = { species = 'piceaabies', leaf = 'needleleaved', kind = 'tree', size = 1, stand = 'forest', climate = ['temperate'], variant = 'summer' }
+'dz\plants_bliss\tree\t_piceaabies_1s_summer.p3d' = { species = 'piceaabies', leaf = 'needleleaved', kind = 'tree', size = 1, stand = 'solitary', climate = ['temperate'], variant = 'summer' }
+'dz\plants_bliss\tree\t_piceaabies_1sb_summer.p3d' = { species = 'piceaabies', leaf = 'needleleaved', kind = 'tree', size = 1, stand = 'solitary', climate = ['temperate'], variant = 'summer' }
+'dz\plants_bliss\tree\t_piceaabies_2f_summer.p3d' = { species = 'piceaabies', leaf = 'needleleaved', kind = 'tree', size = 2, stand = 'forest', climate = ['temperate'], variant = 'summer' }
+'dz\plants_bliss\tree\t_piceaabies_2fb_summer.p3d' = { species = 'piceaabies', leaf = 'needleleaved', kind = 'tree', size = 2, stand = 'forest', climate = ['temperate'], variant = 'summer' }
+'dz\plants_bliss\tree\t_piceaabies_2s_summer.p3d' = { species = 'piceaabies', leaf = 'needleleaved', kind = 'tree', size = 2, stand = 'solitary', climate = ['temperate'], variant = 'summer' }
+'dz\plants_bliss\tree\t_piceaabies_2sb_summer.p3d' = { species = 'piceaabies', leaf = 'needleleaved', kind = 'tree', size = 2, stand = 'solitary', climate = ['temperate'], variant = 'summer' }
+'dz\plants_bliss\tree\t_piceaabies_3f_summer.p3d' = { species = 'piceaabies', leaf = 'needleleaved', kind = 'tree', size = 3, stand = 'forest', climate = ['temperate'], variant = 'summer' }
+'dz\plants_bliss\tree\t_piceaabies_3f_trail_b_summer.p3d' = { species = 'piceaabies', leaf = 'needleleaved', kind = 'tree', size = 3, stand = 'forest', climate = ['temperate'], variant = 'trail_marker' }
+'dz\plants_bliss\tree\t_piceaabies_3f_trail_g_summer.p3d' = { species = 'piceaabies', leaf = 'needleleaved', kind = 'tree', size = 3, stand = 'forest', climate = ['temperate'], variant = 'trail_marker' }
+'dz\plants_bliss\tree\t_piceaabies_3f_trail_r_summer.p3d' = { species = 'piceaabies', leaf = 'needleleaved', kind = 'tree', size = 3, stand = 'forest', climate = ['temperate'], variant = 'trail_marker' }
+'dz\plants_bliss\tree\t_piceaabies_3f_trail_y_summer.p3d' = { species = 'piceaabies', leaf = 'needleleaved', kind = 'tree', size = 3, stand = 'forest', climate = ['temperate'], variant = 'trail_marker' }
+'dz\plants_bliss\tree\t_piceaabies_3s_summer.p3d' = { species = 'piceaabies', leaf = 'needleleaved', kind = 'tree', size = 3, stand = 'solitary', climate = ['temperate'], variant = 'summer' }
+'dz\plants_bliss\tree\t_pinussylvestris_1f_summer.p3d' = { species = 'pinussylvestris', leaf = 'needleleaved', kind = 'tree', size = 1, stand = 'forest', climate = ['temperate'], variant = 'summer' }
+'dz\plants_bliss\tree\t_pinussylvestris_1s_summer.p3d' = { species = 'pinussylvestris', leaf = 'needleleaved', kind = 'tree', size = 1, stand = 'solitary', climate = ['temperate'], variant = 'summer' }
+'dz\plants_bliss\tree\t_pinussylvestris_2f_summer.p3d' = { species = 'pinussylvestris', leaf = 'needleleaved', kind = 'tree', size = 2, stand = 'forest', climate = ['temperate'], variant = 'summer' }
+'dz\plants_bliss\tree\t_pinussylvestris_2fb_summer.p3d' = { species = 'pinussylvestris', leaf = 'needleleaved', kind = 'tree', size = 2, stand = 'forest', climate = ['temperate'], variant = 'summer' }
+'dz\plants_bliss\tree\t_pinussylvestris_2s_summer.p3d' = { species = 'pinussylvestris', leaf = 'needleleaved', kind = 'tree', size = 2, stand = 'solitary', climate = ['temperate'], variant = 'summer' }
+'dz\plants_bliss\tree\t_pinussylvestris_2sb_summer.p3d' = { species = 'pinussylvestris', leaf = 'needleleaved', kind = 'tree', size = 2, stand = 'solitary', climate = ['temperate'], variant = 'summer' }
+'dz\plants_bliss\tree\t_pinussylvestris_3d_summer.p3d' = { species = 'pinussylvestris', leaf = 'needleleaved', kind = 'dead', size = 3, stand = 'solitary', climate = ['temperate'], variant = 'summer' }
+'dz\plants_bliss\tree\t_pinussylvestris_3f_summer.p3d' = { species = 'pinussylvestris', leaf = 'needleleaved', kind = 'tree', size = 3, stand = 'forest', climate = ['temperate'], variant = 'summer' }
+'dz\plants_bliss\tree\t_pinussylvestris_3fb_summer.p3d' = { species = 'pinussylvestris', leaf = 'needleleaved', kind = 'tree', size = 3, stand = 'forest', climate = ['temperate'], variant = 'summer' }
+'dz\plants_bliss\tree\t_pinussylvestris_3fc_summer.p3d' = { species = 'pinussylvestris', leaf = 'needleleaved', kind = 'tree', size = 3, stand = 'forest', climate = ['temperate'], variant = 'summer' }
+'dz\plants_bliss\tree\t_pinussylvestris_3s_summer.p3d' = { species = 'pinussylvestris', leaf = 'needleleaved', kind = 'tree', size = 3, stand = 'solitary', climate = ['temperate'], variant = 'summer' }
+'dz\plants_bliss\tree\t_populusnigra_3sb_summer.p3d' = { species = 'populusnigra', leaf = 'broadleaved', kind = 'tree', size = 3, stand = 'solitary', climate = ['temperate'], variant = 'summer', riparian = true }
+'dz\plants_bliss\tree\t_pyruscommunis_2s_summer.p3d' = { species = 'pyruscommunis', leaf = 'broadleaved', kind = 'tree', size = 2, stand = 'solitary', climate = ['temperate'], variant = 'summer', fruit = true }
+'dz\plants_bliss\tree\t_pyruscommunis_3s_summer.p3d' = { species = 'pyruscommunis', leaf = 'broadleaved', kind = 'tree', size = 3, stand = 'solitary', climate = ['temperate'], variant = 'summer', fruit = true }
+'dz\plants_bliss\tree\t_salixalba_2sb_summer.p3d' = { species = 'salixalba', leaf = 'broadleaved', kind = 'tree', size = 2, stand = 'solitary', climate = ['temperate'], variant = 'summer', riparian = true }
+'dz\plants_bliss\tree\t_sorbus_2s_summer.p3d' = { species = 'sorbus', leaf = 'broadleaved', kind = 'tree', size = 2, stand = 'solitary', climate = ['temperate'], variant = 'summer' }
+'dz\plants_sakhal\dark\b_piceaabies_1f_dark.p3d' = { species = 'piceaabies', leaf = 'needleleaved', kind = 'bush', size = 1, stand = 'forest', climate = ['cold'], variant = 'dark' }
+'dz\plants_sakhal\dark\b_piceaabies_1fb_dark.p3d' = { species = 'piceaabies', leaf = 'needleleaved', kind = 'bush', size = 1, stand = 'forest', climate = ['cold'], variant = 'dark' }
+'dz\plants_sakhal\dark\d_piceaabies_fallen_dark.p3d' = { species = 'piceaabies', leaf = 'needleleaved', kind = 'dead', size = 2, stand = 'forest', climate = ['cold'], variant = 'dark' }
+'dz\plants_sakhal\dark\d_piceaabies_fallenb_dark.p3d' = { species = 'piceaabies', leaf = 'needleleaved', kind = 'dead', size = 2, stand = 'forest', climate = ['cold'], variant = 'dark' }
+'dz\plants_sakhal\dark\d_piceaabies_fallenc_dark.p3d' = { species = 'piceaabies', leaf = 'needleleaved', kind = 'dead', size = 2, stand = 'forest', climate = ['cold'], variant = 'dark' }
+'dz\plants_sakhal\dark\d_piceaabies_fallend_dark.p3d' = { species = 'piceaabies', leaf = 'needleleaved', kind = 'dead', size = 2, stand = 'forest', climate = ['cold'], variant = 'dark' }
+'dz\plants_sakhal\dark\d_piceaabies_fallene_dark.p3d' = { species = 'piceaabies', leaf = 'needleleaved', kind = 'dead', size = 2, stand = 'forest', climate = ['cold'], variant = 'dark' }
+'dz\plants_sakhal\dark\d_piceaabies_stump_dark.p3d' = { species = 'piceaabies', leaf = 'needleleaved', kind = 'stump', size = 2, stand = 'forest', climate = ['cold'], variant = 'dark' }
+'dz\plants_sakhal\dark\d_piceaabies_stumpb_dark.p3d' = { species = 'piceaabies', leaf = 'needleleaved', kind = 'stump', size = 2, stand = 'forest', climate = ['cold'], variant = 'dark' }
+'dz\plants_sakhal\dark\d_piceaabies_stumpc_dark.p3d' = { species = 'piceaabies', leaf = 'needleleaved', kind = 'stump', size = 2, stand = 'forest', climate = ['cold'], variant = 'dark' }
+'dz\plants_sakhal\dark\t_piceaabies_1f_dark.p3d' = { species = 'piceaabies', leaf = 'needleleaved', kind = 'tree', size = 1, stand = 'forest', climate = ['cold'], variant = 'dark' }
+'dz\plants_sakhal\dark\t_piceaabies_1s_dark.p3d' = { species = 'piceaabies', leaf = 'needleleaved', kind = 'tree', size = 1, stand = 'solitary', climate = ['cold'], variant = 'dark' }
+'dz\plants_sakhal\dark\t_piceaabies_1sb_dark.p3d' = { species = 'piceaabies', leaf = 'needleleaved', kind = 'tree', size = 1, stand = 'solitary', climate = ['cold'], variant = 'dark' }
+'dz\plants_sakhal\dark\t_piceaabies_2d_dark.p3d' = { species = 'piceaabies', leaf = 'needleleaved', kind = 'dead', size = 2, stand = 'solitary', climate = ['cold'], variant = 'dark' }
+'dz\plants_sakhal\dark\t_piceaabies_2f_dark.p3d' = { species = 'piceaabies', leaf = 'needleleaved', kind = 'tree', size = 2, stand = 'forest', climate = ['cold'], variant = 'dark' }
+'dz\plants_sakhal\dark\t_piceaabies_2fb_dark.p3d' = { species = 'piceaabies', leaf = 'needleleaved', kind = 'tree', size = 2, stand = 'forest', climate = ['cold'], variant = 'dark' }
+'dz\plants_sakhal\dark\t_piceaabies_2s_dark.p3d' = { species = 'piceaabies', leaf = 'needleleaved', kind = 'tree', size = 2, stand = 'solitary', climate = ['cold'], variant = 'dark' }
+'dz\plants_sakhal\dark\t_piceaabies_2sb_dark.p3d' = { species = 'piceaabies', leaf = 'needleleaved', kind = 'tree', size = 2, stand = 'solitary', climate = ['cold'], variant = 'dark' }
+'dz\plants_sakhal\dark\t_piceaabies_3d_dark.p3d' = { species = 'piceaabies', leaf = 'needleleaved', kind = 'dead', size = 3, stand = 'solitary', climate = ['cold'], variant = 'dark' }
+'dz\plants_sakhal\frozen\b_piceaabies_1f_frozen.p3d' = { species = 'piceaabies', leaf = 'needleleaved', kind = 'bush', size = 1, stand = 'forest', climate = ['cold'], variant = 'frozen' }
+'dz\plants_sakhal\frozen\b_piceaabies_1fb_frozen.p3d' = { species = 'piceaabies', leaf = 'needleleaved', kind = 'bush', size = 1, stand = 'forest', climate = ['cold'], variant = 'frozen' }
+'dz\plants_sakhal\frozen\t_piceaabies_1f_frozen.p3d' = { species = 'piceaabies', leaf = 'needleleaved', kind = 'tree', size = 1, stand = 'forest', climate = ['cold'], variant = 'frozen' }
+'dz\plants_sakhal\frozen\t_piceaabies_1s_frozen.p3d' = { species = 'piceaabies', leaf = 'needleleaved', kind = 'tree', size = 1, stand = 'solitary', climate = ['cold'], variant = 'frozen' }
+'dz\plants_sakhal\frozen\t_piceaabies_1sb_frozen.p3d' = { species = 'piceaabies', leaf = 'needleleaved', kind = 'tree', size = 1, stand = 'solitary', climate = ['cold'], variant = 'frozen' }
+'dz\plants_sakhal\frozen\t_piceaabies_2f_frozen.p3d' = { species = 'piceaabies', leaf = 'needleleaved', kind = 'tree', size = 2, stand = 'forest', climate = ['cold'], variant = 'frozen' }
+'dz\plants_sakhal\frozen\t_piceaabies_2fb_frozen.p3d' = { species = 'piceaabies', leaf = 'needleleaved', kind = 'tree', size = 2, stand = 'forest', climate = ['cold'], variant = 'frozen' }
+'dz\plants_sakhal\frozen\t_piceaabies_2s_frozen.p3d' = { species = 'piceaabies', leaf = 'needleleaved', kind = 'tree', size = 2, stand = 'solitary', climate = ['cold'], variant = 'frozen' }
+'dz\plants_sakhal\frozen\t_piceaabies_2sb_frozen.p3d' = { species = 'piceaabies', leaf = 'needleleaved', kind = 'tree', size = 2, stand = 'solitary', climate = ['cold'], variant = 'frozen' }
+'dz\plants_sakhal\latefall\b_betulahumilis_1s_latefall.p3d' = { species = 'betulahumilis', leaf = 'broadleaved', kind = 'bush', size = 1, stand = 'solitary', climate = ['cold'], variant = 'late_fall', hedge = true }
+'dz\plants_sakhal\latefall\b_betulanana_1s_latefall.p3d' = { species = 'betulanana', leaf = 'broadleaved', kind = 'bush', size = 1, stand = 'solitary', climate = ['cold'], variant = 'late_fall', hedge = true }
+'dz\plants_sakhal\latefall\b_betulapendula_1f_latefall.p3d' = { species = 'betulapendula', leaf = 'broadleaved', kind = 'bush', size = 1, stand = 'forest', climate = ['cold'], variant = 'late_fall' }
+'dz\plants_sakhal\latefall\b_caraganaarborescens_2s_leafless.p3d' = { species = 'caraganaarborescens', leaf = 'broadleaved', kind = 'bush', size = 2, stand = 'solitary', climate = ['cold'], variant = 'late_fall', hedge = true }
+'dz\plants_sakhal\latefall\d_betulapendula_fallen_latefall.p3d' = { species = 'betulapendula', leaf = 'broadleaved', kind = 'dead', size = 2, stand = 'forest', climate = ['cold'], variant = 'late_fall' }
+'dz\plants_sakhal\latefall\d_betulapendula_stump_latefall.p3d' = { species = 'betulapendula', leaf = 'broadleaved', kind = 'stump', size = 2, stand = 'forest', climate = ['cold'], variant = 'late_fall' }
+'dz\plants_sakhal\latefall\t_betulapendula_1f_latefall.p3d' = { species = 'betulapendula', leaf = 'broadleaved', kind = 'tree', size = 1, stand = 'forest', climate = ['cold'], variant = 'late_fall' }
+'dz\plants_sakhal\latefall\t_betulapendula_1fb_latefall.p3d' = { species = 'betulapendula', leaf = 'broadleaved', kind = 'tree', size = 1, stand = 'forest', climate = ['cold'], variant = 'late_fall' }
+'dz\plants_sakhal\latefall\t_betulapendula_1s_latefall.p3d' = { species = 'betulapendula', leaf = 'broadleaved', kind = 'tree', size = 1, stand = 'solitary', climate = ['cold'], variant = 'late_fall' }
+'dz\plants_sakhal\latefall\t_betulapendula_2f_latefall.p3d' = { species = 'betulapendula', leaf = 'broadleaved', kind = 'tree', size = 2, stand = 'forest', climate = ['cold'], variant = 'late_fall' }
+'dz\plants_sakhal\latefall\t_betulapendula_2fb_latefall.p3d' = { species = 'betulapendula', leaf = 'broadleaved', kind = 'tree', size = 2, stand = 'forest', climate = ['cold'], variant = 'late_fall' }
+'dz\plants_sakhal\latefall\t_betulapendula_2fc_latefall.p3d' = { species = 'betulapendula', leaf = 'broadleaved', kind = 'tree', size = 2, stand = 'forest', climate = ['cold'], variant = 'late_fall' }
+'dz\plants_sakhal\latefall\t_betulapendula_2s_latefall.p3d' = { species = 'betulapendula', leaf = 'broadleaved', kind = 'tree', size = 2, stand = 'solitary', climate = ['cold'], variant = 'late_fall' }
+'dz\plants_sakhal\latefall\t_betulapendula_3f_latefall.p3d' = { species = 'betulapendula', leaf = 'broadleaved', kind = 'tree', size = 3, stand = 'forest', climate = ['cold'], variant = 'late_fall' }
+'dz\plants_sakhal\latefall\t_betulapendula_3fb_latefall.p3d' = { species = 'betulapendula', leaf = 'broadleaved', kind = 'tree', size = 3, stand = 'forest', climate = ['cold'], variant = 'late_fall' }
+'dz\plants_sakhal\latefall\t_betulapendula_3fc_latefall.p3d' = { species = 'betulapendula', leaf = 'broadleaved', kind = 'tree', size = 3, stand = 'forest', climate = ['cold'], variant = 'late_fall' }
+'dz\plants_sakhal\latefall\t_betulapendula_3s_latefall.p3d' = { species = 'betulapendula', leaf = 'broadleaved', kind = 'tree', size = 3, stand = 'solitary', climate = ['cold'], variant = 'late_fall' }
+'dz\plants_sakhal\latefall\t_populusalba_1f_latefall.p3d' = { species = 'populusalba', leaf = 'broadleaved', kind = 'tree', size = 1, stand = 'forest', climate = ['cold'], variant = 'late_fall', riparian = true }
+'dz\plants_sakhal\latefall\t_populusalba_2s_latefall.p3d' = { species = 'populusalba', leaf = 'broadleaved', kind = 'tree', size = 2, stand = 'solitary', climate = ['cold'], variant = 'late_fall', riparian = true }
+'dz\plants_sakhal\latefall\t_populusalba_3s_latefall.p3d' = { species = 'populusalba', leaf = 'broadleaved', kind = 'tree', size = 3, stand = 'solitary', climate = ['cold'], variant = 'late_fall', riparian = true }
+'dz\plants_sakhal\latefall\t_populusnigra_3s_latefall.p3d' = { species = 'populusnigra', leaf = 'broadleaved', kind = 'tree', size = 3, stand = 'solitary', climate = ['cold'], variant = 'late_fall', riparian = true }
+'dz\plants_sakhal\winter\b_betulahumilis_1s_winter.p3d' = { species = 'betulahumilis', leaf = 'broadleaved', kind = 'bush', size = 1, stand = 'solitary', climate = ['cold'], variant = 'winter', hedge = true }
+'dz\plants_sakhal\winter\b_betulanana_1s_winter.p3d' = { species = 'betulanana', leaf = 'broadleaved', kind = 'bush', size = 1, stand = 'solitary', climate = ['cold'], variant = 'winter', hedge = true }
+'dz\plants_sakhal\winter\b_betulapendula_1f_winter.p3d' = { species = 'betulapendula', leaf = 'broadleaved', kind = 'bush', size = 1, stand = 'forest', climate = ['cold'], variant = 'winter' }
+'dz\plants_sakhal\winter\b_caraganaarborescens_2s_winter.p3d' = { species = 'caraganaarborescens', leaf = 'broadleaved', kind = 'bush', size = 2, stand = 'solitary', climate = ['cold'], variant = 'winter', hedge = true }
+'dz\plants_sakhal\winter\b_piceaabies_1f_winter.p3d' = { species = 'piceaabies', leaf = 'needleleaved', kind = 'bush', size = 1, stand = 'forest', climate = ['cold'], variant = 'winter' }
+'dz\plants_sakhal\winter\b_piceaabies_1fb_winter.p3d' = { species = 'piceaabies', leaf = 'needleleaved', kind = 'bush', size = 1, stand = 'forest', climate = ['cold'], variant = 'winter' }
+'dz\plants_sakhal\winter\d_betulapendula_fallen_winter.p3d' = { species = 'betulapendula', leaf = 'broadleaved', kind = 'dead', size = 2, stand = 'forest', climate = ['cold'], variant = 'winter' }
+'dz\plants_sakhal\winter\d_betulapendula_stump_winter.p3d' = { species = 'betulapendula', leaf = 'broadleaved', kind = 'stump', size = 2, stand = 'forest', climate = ['cold'], variant = 'winter' }
+'dz\plants_sakhal\winter\d_piceaabies_fallen_winter.p3d' = { species = 'piceaabies', leaf = 'needleleaved', kind = 'dead', size = 2, stand = 'forest', climate = ['cold'], variant = 'winter' }
+'dz\plants_sakhal\winter\d_piceaabies_fallenb_winter.p3d' = { species = 'piceaabies', leaf = 'needleleaved', kind = 'dead', size = 2, stand = 'forest', climate = ['cold'], variant = 'winter' }
+'dz\plants_sakhal\winter\d_piceaabies_fallenc_winter.p3d' = { species = 'piceaabies', leaf = 'needleleaved', kind = 'dead', size = 2, stand = 'forest', climate = ['cold'], variant = 'winter' }
+'dz\plants_sakhal\winter\d_piceaabies_fallend_winter.p3d' = { species = 'piceaabies', leaf = 'needleleaved', kind = 'dead', size = 2, stand = 'forest', climate = ['cold'], variant = 'winter' }
+'dz\plants_sakhal\winter\d_piceaabies_fallene_winter.p3d' = { species = 'piceaabies', leaf = 'needleleaved', kind = 'dead', size = 2, stand = 'forest', climate = ['cold'], variant = 'winter' }
+'dz\plants_sakhal\winter\d_piceaabies_stump_winter.p3d' = { species = 'piceaabies', leaf = 'needleleaved', kind = 'stump', size = 2, stand = 'forest', climate = ['cold'], variant = 'winter' }
+'dz\plants_sakhal\winter\d_piceaabies_stumpb_winter.p3d' = { species = 'piceaabies', leaf = 'needleleaved', kind = 'stump', size = 2, stand = 'forest', climate = ['cold'], variant = 'winter' }
+'dz\plants_sakhal\winter\d_piceaabies_stumpc_winter.p3d' = { species = 'piceaabies', leaf = 'needleleaved', kind = 'stump', size = 2, stand = 'forest', climate = ['cold'], variant = 'winter' }
+'dz\plants_sakhal\winter\t_betulapendula_1f_winter.p3d' = { species = 'betulapendula', leaf = 'broadleaved', kind = 'tree', size = 1, stand = 'forest', climate = ['cold'], variant = 'winter' }
+'dz\plants_sakhal\winter\t_betulapendula_1fb_winter.p3d' = { species = 'betulapendula', leaf = 'broadleaved', kind = 'tree', size = 1, stand = 'forest', climate = ['cold'], variant = 'winter' }
+'dz\plants_sakhal\winter\t_betulapendula_1s_winter.p3d' = { species = 'betulapendula', leaf = 'broadleaved', kind = 'tree', size = 1, stand = 'solitary', climate = ['cold'], variant = 'winter' }
+'dz\plants_sakhal\winter\t_betulapendula_2f_winter.p3d' = { species = 'betulapendula', leaf = 'broadleaved', kind = 'tree', size = 2, stand = 'forest', climate = ['cold'], variant = 'winter' }
+'dz\plants_sakhal\winter\t_betulapendula_2fb_winter.p3d' = { species = 'betulapendula', leaf = 'broadleaved', kind = 'tree', size = 2, stand = 'forest', climate = ['cold'], variant = 'winter' }
+'dz\plants_sakhal\winter\t_betulapendula_2fc_winter.p3d' = { species = 'betulapendula', leaf = 'broadleaved', kind = 'tree', size = 2, stand = 'forest', climate = ['cold'], variant = 'winter' }
+'dz\plants_sakhal\winter\t_betulapendula_2s_winter.p3d' = { species = 'betulapendula', leaf = 'broadleaved', kind = 'tree', size = 2, stand = 'solitary', climate = ['cold'], variant = 'winter' }
+'dz\plants_sakhal\winter\t_betulapendula_3f_winter.p3d' = { species = 'betulapendula', leaf = 'broadleaved', kind = 'tree', size = 3, stand = 'forest', climate = ['cold'], variant = 'winter' }
+'dz\plants_sakhal\winter\t_betulapendula_3fb_winter.p3d' = { species = 'betulapendula', leaf = 'broadleaved', kind = 'tree', size = 3, stand = 'forest', climate = ['cold'], variant = 'winter' }
+'dz\plants_sakhal\winter\t_betulapendula_3fc_winter.p3d' = { species = 'betulapendula', leaf = 'broadleaved', kind = 'tree', size = 3, stand = 'forest', climate = ['cold'], variant = 'winter' }
+'dz\plants_sakhal\winter\t_betulapendula_3s_winter.p3d' = { species = 'betulapendula', leaf = 'broadleaved', kind = 'tree', size = 3, stand = 'solitary', climate = ['cold'], variant = 'winter' }
+'dz\plants_sakhal\winter\t_piceaabies_1f_winter.p3d' = { species = 'piceaabies', leaf = 'needleleaved', kind = 'tree', size = 1, stand = 'forest', climate = ['cold'], variant = 'winter' }
+'dz\plants_sakhal\winter\t_piceaabies_1s_winter.p3d' = { species = 'piceaabies', leaf = 'needleleaved', kind = 'tree', size = 1, stand = 'solitary', climate = ['cold'], variant = 'winter' }
+'dz\plants_sakhal\winter\t_piceaabies_1sb_winter.p3d' = { species = 'piceaabies', leaf = 'needleleaved', kind = 'tree', size = 1, stand = 'solitary', climate = ['cold'], variant = 'winter' }
+'dz\plants_sakhal\winter\t_piceaabies_2d_winter.p3d' = { species = 'piceaabies', leaf = 'needleleaved', kind = 'dead', size = 2, stand = 'solitary', climate = ['cold'], variant = 'winter' }
+'dz\plants_sakhal\winter\t_piceaabies_2f_winter.p3d' = { species = 'piceaabies', leaf = 'needleleaved', kind = 'tree', size = 2, stand = 'forest', climate = ['cold'], variant = 'winter' }
+'dz\plants_sakhal\winter\t_piceaabies_2fb_winter.p3d' = { species = 'piceaabies', leaf = 'needleleaved', kind = 'tree', size = 2, stand = 'forest', climate = ['cold'], variant = 'winter' }
+'dz\plants_sakhal\winter\t_piceaabies_2s_winter.p3d' = { species = 'piceaabies', leaf = 'needleleaved', kind = 'tree', size = 2, stand = 'solitary', climate = ['cold'], variant = 'winter' }
+'dz\plants_sakhal\winter\t_piceaabies_2sb_winter.p3d' = { species = 'piceaabies', leaf = 'needleleaved', kind = 'tree', size = 2, stand = 'solitary', climate = ['cold'], variant = 'winter' }
+'dz\plants_sakhal\winter\t_piceaabies_3d_winter.p3d' = { species = 'piceaabies', leaf = 'needleleaved', kind = 'dead', size = 3, stand = 'solitary', climate = ['cold'], variant = 'winter' }
+'dz\plants_takistan\bush\b_cycas_2s.p3d' = { species = 'cycas', leaf = 'broadleaved', kind = 'bush', size = 2, stand = 'solitary', climate = ['dry'] }
+'dz\plants_takistan\bush\b_ficusbenjamina_2d.p3d' = { species = 'ficusbenjamina', leaf = 'broadleaved', kind = 'dead', size = 2, stand = 'solitary', climate = ['dry'] }
+'dz\plants_takistan\bush\b_ficusbenjamina_2s.p3d' = { species = 'ficusbenjamina', leaf = 'broadleaved', kind = 'bush', size = 2, stand = 'solitary', climate = ['dry'] }
+'dz\plants_takistan\bush\b_ficusbenjamina_2sb.p3d' = { species = 'ficusbenjamina', leaf = 'broadleaved', kind = 'bush', size = 2, stand = 'solitary', climate = ['dry'] }
+'dz\plants_takistan\bush\b_gardenia_1s.p3d' = { species = 'gardenia', leaf = 'broadleaved', kind = 'bush', size = 1, stand = 'solitary', climate = ['dry'] }
+'dz\plants_takistan\bush\b_neriumoleander_1d.p3d' = { species = 'neriumoleander', leaf = 'broadleaved', kind = 'dead', size = 1, stand = 'solitary', climate = ['dry'] }
+'dz\plants_takistan\bush\b_neriumoleander_1s.p3d' = { species = 'neriumoleander', leaf = 'broadleaved', kind = 'bush', size = 1, stand = 'solitary', climate = ['dry'] }
+'dz\plants_takistan\bush\b_neriumoleander_1sb.p3d' = { species = 'neriumoleander', leaf = 'broadleaved', kind = 'bush', size = 1, stand = 'solitary', climate = ['dry'] }
+'dz\plants_takistan\bush\b_opuntiaficusindica_1s.p3d' = { species = 'opuntiaficusindica', leaf = 'broadleaved', kind = 'bush', size = 1, stand = 'solitary', climate = ['dry'] }
+'dz\plants_takistan\bush\b_opuntiaficusindica_1sb.p3d' = { species = 'opuntiaficusindica', leaf = 'broadleaved', kind = 'bush', size = 1, stand = 'solitary', climate = ['dry'] }
+'dz\plants_takistan\bush\b_opuntiaficusindica_2s.p3d' = { species = 'opuntiaficusindica', leaf = 'broadleaved', kind = 'bush', size = 2, stand = 'solitary', climate = ['dry'] }
+'dz\plants_takistan\bush\b_opuntiaficusindica_2sb.p3d' = { species = 'opuntiaficusindica', leaf = 'broadleaved', kind = 'bush', size = 2, stand = 'solitary', climate = ['dry'] }
+'dz\plants_takistan\bush\b_opuntiaficusindica_3s.p3d' = { species = 'opuntiaficusindica', leaf = 'broadleaved', kind = 'bush', size = 3, stand = 'solitary', climate = ['dry'] }
+'dz\plants_takistan\bush\b_opuntiaficusindica_3sb.p3d' = { species = 'opuntiaficusindica', leaf = 'broadleaved', kind = 'bush', size = 3, stand = 'solitary', climate = ['dry'] }
+'dz\plants_takistan\bush\b_peganumharmala_1s.p3d' = { species = 'peganumharmala', leaf = 'broadleaved', kind = 'bush', size = 1, stand = 'solitary', climate = ['dry'] }
+'dz\plants_takistan\bush\b_peganumharmala_2s.p3d' = { species = 'peganumharmala', leaf = 'broadleaved', kind = 'bush', size = 2, stand = 'solitary', climate = ['dry'] }
+'dz\plants_takistan\bush\b_peganumharmala_2sb.p3d' = { species = 'peganumharmala', leaf = 'broadleaved', kind = 'bush', size = 2, stand = 'solitary', climate = ['dry'] }
+'dz\plants_takistan\bush\b_pinusbrutia_1s.p3d' = { species = 'pinusbrutia', leaf = 'needleleaved', kind = 'bush', size = 1, stand = 'solitary', climate = ['dry'] }
+'dz\plants_takistan\tree\t_ficusbenjamina_1s.p3d' = { species = 'ficusbenjamina', leaf = 'broadleaved', kind = 'tree', size = 1, stand = 'solitary', climate = ['dry'] }
+'dz\plants_takistan\tree\t_ficusbenjamina_2d.p3d' = { species = 'ficusbenjamina', leaf = 'broadleaved', kind = 'dead', size = 2, stand = 'solitary', climate = ['dry'] }
+'dz\plants_takistan\tree\t_ficusbenjamina_2s.p3d' = { species = 'ficusbenjamina', leaf = 'broadleaved', kind = 'tree', size = 2, stand = 'solitary', climate = ['dry'] }
+'dz\plants_takistan\tree\t_fraxinusexcelsior_2s_spring.p3d' = { species = 'fraxinusexcelsior', leaf = 'broadleaved', kind = 'tree', size = 2, stand = 'solitary', climate = ['dry'], variant = 'spring' }
+'dz\plants_takistan\tree\t_oleaeuropaea_1s.p3d' = { species = 'oleaeuropaea', leaf = 'broadleaved', kind = 'tree', size = 1, stand = 'solitary', climate = ['dry'] }
+'dz\plants_takistan\tree\t_oleaeuropaea_2s.p3d' = { species = 'oleaeuropaea', leaf = 'broadleaved', kind = 'tree', size = 2, stand = 'solitary', climate = ['dry'] }
+'dz\plants_takistan\tree\t_phoenixrupicola_1s.p3d' = { species = 'phoenixrupicola', leaf = 'broadleaved', kind = 'tree', size = 1, stand = 'solitary', climate = ['dry'] }
+'dz\plants_takistan\tree\t_phoenixrupicola_3s.p3d' = { species = 'phoenixrupicola', leaf = 'broadleaved', kind = 'tree', size = 3, stand = 'solitary', climate = ['dry'] }
+'dz\plants_takistan\tree\t_pinusbrutia_1s.p3d' = { species = 'pinusbrutia', leaf = 'needleleaved', kind = 'tree', size = 1, stand = 'solitary', climate = ['dry'] }
+'dz\plants_takistan\tree\t_pinusbrutia_2s.p3d' = { species = 'pinusbrutia', leaf = 'needleleaved', kind = 'tree', size = 2, stand = 'solitary', climate = ['dry'] }
+'dz\plants_takistan\tree\t_pinusbrutia_2sb.p3d' = { species = 'pinusbrutia', leaf = 'needleleaved', kind = 'tree', size = 2, stand = 'solitary', climate = ['dry'] }
+'dz\plants_takistan\tree\t_populus_2s.p3d' = { species = 'populus', leaf = 'broadleaved', kind = 'tree', size = 2, stand = 'solitary', climate = ['dry'], riparian = true }
+'dz\plants_takistan\tree\t_populus_2sb.p3d' = { species = 'populus', leaf = 'broadleaved', kind = 'tree', size = 2, stand = 'solitary', climate = ['dry'], riparian = true }
+'dz\plants_takistan\tree\t_prunusdomestica_1s.p3d' = { species = 'prunusdomestica', leaf = 'broadleaved', kind = 'tree', size = 1, stand = 'solitary', climate = ['dry'], fruit = true }
+'dz\plants_takistan\tree\t_prunusdomestica_2s.p3d' = { species = 'prunusdomestica', leaf = 'broadleaved', kind = 'tree', size = 2, stand = 'solitary', climate = ['dry'], fruit = true }

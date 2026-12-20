@@ -365,6 +365,7 @@ fn stretch(id: &str, start: i64, end: i64, points: &[P]) -> Stretch {
         link: false,
         unclassified: false,
         path: false,
+        ways: Vec::new(),
     }
 }
 

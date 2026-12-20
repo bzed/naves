@@ -1,0 +1,192 @@
+<!--
+SPDX-FileCopyrightText: 2026 Bernd Zeimetz <bernd@bzed.de>
+
+SPDX-License-Identifier: AGPL-3.0-or-later
+-->
+
+# Vegetation
+
+> **Not switched on yet.** The vegetation stage is built, but it is off in this version (`VEGETATION_ENABLED` is
+> `false` in the code): a build places no trees, bushes or hedges, and the objects, ground classes, terrain and
+> report keys it makes are what they were without the stage (a test pins a digest of them). This page documents what
+> the stage does and how it is set, so that you can prepare a project. The settings in `naves.toml` are read and
+> checked when the project is loaded; `vegetation-tags.toml` is read only when the stage runs, so for now nothing
+> reads it.
+
+Náves plants forests, scrub, orchards, hedges, tree rows and single trees from land cover and OpenStreetMap, on the map
+**as built**: after the roads, rails, waterways, buildings, lots and your own objects are placed. Nothing is placed
+where one of them stands, and what grows beside a road, rail or river follows it when the build moved it.
+
+Trees are not objects of the build: they are written to the world after every other object, with the height of the
+terrain under them, and your edits of trees are kept by place (see below).
+
+## What is placed from which data
+
+| What | From | Placed as |
+|---|---|---|
+| Forest | WorldCover tree cover, and OpenStreetMap `landuse=forest`, `natural=wood` | about 250 trees per hectare at least 4.5 m apart (temperate climate; 200 for a cold and 120 for a dry one), size classes 3, 2 and 1 in 50:35:15 %; the species of the altitude band, or the leaf type of the OpenStreetMap area (`leaf_type`, `wood`) |
+| Forest edge | the outline of a forest | a band 15 m real wide with the smaller trees and bushes |
+| Undergrowth | inside a forest | bushes inside a forest, 50 per hectare (one per 200 m²) in a temperate or cold climate, 25 in a dry one |
+| Scrub | `natural=scrub`, WorldCover shrubland (`natural=heath` is grass ground and gets none) | about 400 objects per hectare at least 3 m apart, on scrub ground: bushes, and every sixteenth object is a small tree (one tree per 400 m²) |
+| Orchards | `landuse=orchard` | trees in rows 8 m apart and 6 m in the row, fruit trees |
+| Vineyards | `landuse=vineyard` | low bushes in rows 2 m apart. The game has no vine model, so a vineyard is rows of low bushes |
+| Parks | `leisure=park`, `leisure=garden`, `landuse=cemetery` | one tree per 600 m² |
+| Tree rows | `natural=tree_row` | a tree every 8 m |
+| Hedges | `barrier=hedge` | a shrub every 1.5 m along the line, each up to 0.3 m off it. The game has no hedge model, so a hedge is a line of shrubs |
+| Tree groups | small clusters of tree cover (under 0.1 ha real) | a few trees together instead of a forest |
+| Single trees | `natural=tree` | the tree itself, of its `species` or `leaf_type` if it has one |
+| Riparian strips | beside rivers and streams | a strip 10 m real wide with one plant per 150 m² |
+| Corridor scrub | under `power=line` and `power=minor_line` | low scrub (bushes at 200 per hectare, half the density of scrub) on and beside the line, so that the line is kept free of tall trees; also under cable cars and other aerialways |
+
+The spacing, the intervals and the densities are map metres; the width of an edge band, a cluster, a hole, a riparian
+strip and the follow distance are real metres times the horizontal scale. Altitudes are real metres (the height of the
+map divided by `scale.height`).
+
+**Slope.** There are no trees on ground steeper than 45 degrees, and from 35 degrees the density is halved.
+
+**Altitude bands.** Which species grow depends on the real height: for a temperate climate beech, oak, ash, maple,
+birch, spruce and pine below 800 m, spruce and beech to 1400 m, spruce and larch to 1800 m, a tree line of larch
+and spruce to 2000 m, a belt of dwarf pines to 2300 m, and nothing above. A cold climate has birch and spruce to
+1200 m and a belt to 1350 m, a dry one pine and olive to 1500 m and a belt to 1700 m. `[[vegetation.band]]` replaces
+the table.
+
+**The tree line.** A plant does not use the real height of its place but an *effective height*: the real height, plus
+a smooth noise (two octaves of about 400 m and 120 m real, at most 60 m in all) that makes a boundary wander up and
+down the slope instead of following one contour, plus an aspect term: on a temperate map up to 80 m on a south-facing
+slope and minus up to 80 m on a north-facing one, in proportion to the slope (nothing on flat ground; on a map of the
+southern hemisphere, a negative `area.center_lat`, the signs swap). The noise depends only on the project seed
+(`[vegetation] seed`) and the place, so a rebuild gives the same tree line and an edit elsewhere changes nothing here.
+Within 50 m of the boundary between two bands a plant picks the band above with a probability that runs linearly from
+0 to 1 over 100 m, so the bands mix instead of ending in a line. Over the last 250 m below the tree line (the top of
+the last band with trees) the forest density falls smoothly to 0.3 of the band's, in clumps (the gaps open where the
+noise is low), trees of size 3 stop 150 m below the line and only size 1 grows in the last 50 m (a model of size 1 is
+the only one asked for), and the scale of a tree falls to 0.8 of its normal at the line.
+
+**A tree line for each climate.** The numbers above are the *alpine* profile, which a temperate climate uses. A cold
+climate uses the *boreal* profile and a dry one the *dry* profile; `tree_line_profile` in the `[vegetation]` section
+of `naves.toml` (`"alpine"`, `"boreal"` or `"dry"`) takes another one for the map. The three are starting values to be
+judged in the game.
+
+| Profile | Climate | Tree line | Towards the line | Above the line | Stands | Aspect |
+|---|---|---|---|---|---|---|
+| `alpine` | temperate | 2000 m, belt to 2300 m | thinning over 250 m to 0.3 | dwarf-pine belt with closed thickets | 25 % of the area, all conifers | south side higher, 80 m |
+| `boreal` | cold | top of the last band (1200 m), belt 150 m deep | thinning over 150 m to 0.3, no size 3 | sparse patches of dwarf birch and low spruce bushes | 10 %, spruce only | south side higher, 40 m |
+| `dry` | dry | top of the last band (1500 m), belt 200 m deep | open pine woodland, thinning over 300 m to 0.2 | scrub in loose patches (the small models of the band's trees: with the default bands only the low Aleppo pine `b_pinusbrutia_1s`, the game has no small olive), no thicket | 15 %, pines only, on the north-facing (shady) slopes only | north side higher, 80 m (moisture) |
+
+The profile also sets how far the belt reaches in the default bands and what its bushes are. With your own
+`[[vegetation.band]]` the bands are yours and the profile only sets the noise, the aspect, the thinning and the stands.
+A dry map's lower tree line (the forest ending downwards into steppe) is not modelled.
+
+**Dense stands.** A second seeded noise (wavelengths of about 150 m and 50 m real) marks *stands*, of roughly 30 to
+150 m across, which cover the share of the table. In the last stretch below the tree line, where the forest thins out
+(250 m on the alpine profile), a stand keeps the band's full density and holds conifers only (the band's needleleaved
+trees on the alpine profile, spruce on the boreal one and pines on the dry one; no broadleaved tree), and the size
+limits above still apply, so a stand near the line is a thicket of small conifers. Outside the stands the thinning
+stays, so dense stands lie next to open ground and single trees. A place is a stand only where its band has a tree
+that the rule accepts (a needleleaved tree on the alpine profile, a tree of the profile's species, `picea` or `pinus`,
+on the other two). Your own bands are never replaced by the profile's species: a band of birch only on a cold map, or
+of beech only on an alpine one, has no stands and thins like the rest of the forest. The bushes of a stand (the
+undergrowth and the bushes of the forest edge) are needleleaved too, from the band's own bushes; where the band has
+none, a stand has no undergrowth.
+
+**Scrub follows the altitude.** Scrub takes its plants from the altitude band at the place, like the undergrowth: in a
+band with broadleaved trees the scrub bushes (rose, elder, blackthorn, hawthorn, hazel) in the share of the band's
+`broadleaved` and otherwise the band's own bushes; in a conifer band the band's bushes (or the small models of its
+trees); in the dwarf-pine belt the plants of the belt (without the trees of the Kampfzone); above the last band no
+scrub bush. Towards the tree line scrub thins out like the forest (to 0.3, in clumps), but not as a stand: scrub is
+no part of a stand. The small trees of scrub (every sixteenth object) are the band's own trees of size 1 and 2, weighted
+by the band's species shares, so a conifer band has conifers only; above the last band with trees there are none, except
+the small Scots pines of the belt, which scrub has too and which have the belt's scale (0.5 to 0.7). If a band of your
+own has no bush model for its species, its scrub falls back to any bush of the climate (as the undergrowth does); the
+default bands have bush models.
+
+**The dwarf-pine belt.** A band with bushes and no trees (`bushes = { ... }` without `trees`) is a belt of bushes: the
+default temperate set has one from 2000 to 2300 m. Its bushes (the `dwarf_pine` preset: the spacing of the forest
+edge, 2.5 m) stand in patches of about 20 to 80 m with open ground between them (on the alpine profile the patches
+cover about 70 % of the ground, on the boreal one 35 % and on the dry one 40 %), only on grass, meadow, scrub and
+forest ground (never on rock, tarmac, settlement ground, water beds, farmland, orchard ground, sand or bare soil, and
+not on snow except on a cold map or with the boreal profile, so painting a place keeps the belt off it) and never on
+slopes above 45 degrees. On the alpine profile the stands of the belt are *closed thickets*: the same noise as the
+forest's stands, with larger plants (a scale of 1.4 to 1.8 instead of 0.9 to 1.1, because the bush models are small; a
+`[[fill]]` with the id `dwarf_pine` and a `scale` of its own raises that scale in the same proportion) at 0.8 of the
+spacing of a hedge (1.2 m, so that the crowns touch; the tags hold no crown size, so this is a factor on the hedge
+spacing, to be judged in the game) and at the density that goes with it. In its lowest 100 m a few single small trees
+of the last band with trees stand between the patches (the *Kampfzone*) at 0.6 of their scale; only the alpine profile
+has them. There is no forest in a belt of bushes, and no tree of a mapped `natural=tree` either: it is not planted
+where the bands let none grow (the Kampfzone excepted). The game has no *Pinus mugo*.
+
+The plants of the alpine belt are chosen by code from the tag file: about 15 % are `b_pinusbrutia_1s` (Nasdara, a
+low pine, a bush, at 0.9 to 1.1 of its scale, 1.4 to 1.8 in a thicket; the tag stays dry-only, the belt names the
+model itself, so it appears nowhere else on a temperate map), about 30 % small Scots pines
+(`t_pinussylvestris_1f` and `_1s`, size 1, at 0.6 of their scale, so 0.5 to 0.7) as stand-ins for the dwarf pine, the
+rest are the bushes of the belt's band (`b_piceaabies_1f` and `b_piceaabies_1fb` by default). The pines need a tagged
+`pinussylvestris` of the climate and the Nasdara pine its archive; where a model is missing its share becomes bushes of
+the band, without a finding. A belt of your own (a `[[vegetation.band]]` with `bushes` only) gets the same mix when the
+profile is the alpine one, and only its bushes on the other two. A tree of the belt keeps the distances of a tree from
+roads, buildings and the like, not those of a bush. The other candidates to judge in the game, the dwarf birches
+`betulanana` and `betulahumilis` (Sakhal), are not part of the default: a boreal belt takes the cold climate's bushes
+of the tag file, and Sakhal's dwarf birch only once the tag file says every install has it.
+
+## What changes the forest
+
+- **Clearings** of 0.25 ha real or more inside an OpenStreetMap forest stay open (meadows, lakes, a cleared slope);
+  holes smaller than 0.05 ha real close.
+- **Forest closes over dropped roads.** Where the build moved or left out a road, rail or waterway, the forest closes
+  over the strip it leaves (the line's half width plus 5 m real), but only where forest lies within 15 m real on both
+  sides, so that no line of bare ground remains where nothing is.
+- **Young growth and rock on earthwork.** Where the build moved the ground by 1 m or more, only small trees (size
+  classes 1 and 2) stand, not full-grown ones. *This rule is provisional: it is an open question with the maintainer
+  and may change.* From 0.5 m of earthwork the ground itself changes, and on steep earthwork it is rock. See
+  [Ground](ground.md#ground-under-the-vegetation-not-yet-switched-on).
+
+## Hedges and roadside trees move with the road
+
+OpenStreetMap draws a hedge or a tree row beside a road. The build often moves that road (a smoother curve, a different
+junction, a bridge approach). A hedge, a tree row or a single tree that stands within 15 m real of a road, rail or
+waterway moves with it, keeping its side and its distance, as long as the line turns by no more than 30 degrees; the
+gap to the road's edge stays 0.5 m or more. Where there is no room (against a building, across another road) the part
+is cut and **counted**: the report holds `followers_dropped` and the finding
+[`vegetation_followers_dropped`](troubleshooting.md#vegetation) gives the count and where the line with the longest
+dropped part begins.
+
+## The settings
+
+All of them are in `naves.toml`; see [Project file](project-file.md#vegetation) for the fields.
+
+- `[vegetation]` has `seed` (every random choice starts from it, so the same inputs and the same seed give the same
+  trees), `density` (a factor on every fill; 0 plants nothing) and `tree_line_profile` (`"alpine"`, `"boreal"` or
+  `"dry"`; without it the climate decides).
+- `[[vegetation.band]]` sets which species grow at which height.
+- `[[fill]]` replaces one of the thirteen presets (spacing, density, slope limits, scale, models).
+- `vegetation-tags.toml` beside `naves.toml` says what each plant model of the game is (only the game's own plant archives are used, not the models of a mod).
+
+## Your edits
+
+A tree you moved, replaced or removed in the GUI is an edit with the id of the tree. A rebuild finds the tree again by
+its id (and by place, within 3 m, if the id changed) and applies the edit. An edit that finds no tree is reported like
+an edit of any object (`orphaned_edit`) and kept as an object of its own.
+
+## The report
+
+`report.json` has a `vegetation` section:
+
+| Field | Meaning |
+|---|---|
+| `trees` | plants placed (trees, bushes and hedge plants) |
+| `per_km2` | plants per square kilometre of the map |
+| `by_fill` | how many came from each preset |
+| `by_band` | how many stand in each altitude band (`below_800m`, ..., `above`) |
+| `forest_share` | the share of the ground that is forest |
+| `typed_by_osm`, `typed_by_band` | the share of all plants that belong to the forest (forest, edge, undergrowth, tree groups) and stand where OpenStreetMap gave the forest a leaf type, and the rest (one minus it): hedges, parks, rows and single trees count with the altitude band |
+| `followers_moved`, `followers_dropped` | hedges, rows and single trees that moved with a line, and that lost a part for want of room |
+| `followers_dropped_site` | where the line with the longest dropped part begins |
+| `line_gap_cells` | forest cells that closed over a line the build moved or left out |
+| `earthwork_cells` | ground cells that earthwork turned to rock or grass |
+
+## Findings
+
+The build checks the result and reports (see [Troubleshooting](troubleshooting.md#vegetation)): a plant inside a
+road, path, water bank, rail bed, building, lot, bridge deck, placed model, ski piste or aeroway (`tree_on_road`, `tree_in_water`,
+`tree_on_rail`, `tree_in_building`), a tree above the tree line (`tree_above_tree_line`, measured at the effective height; the belt of bushes holds only the small Scots pines of the belt (of the `dwarf_pine` fill or of scrub) and, in its Kampfzone, the trees of the band below; bushes are not checked, they are not placed by band), hedges and rows that lost
+room (`vegetation_followers_dropped`), and the two findings about the tag file (`vegetation_model_missing`,
+`vegetation_model_untagged`).

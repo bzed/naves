@@ -20,7 +20,8 @@ preview calls `fill::fill` on the stroke's tiles only. Single trees are placed m
 `viewport`), `naves-render` (stand-ins or real models for the preview).
 
 **Spec:** `docs/superpowers/specs/2026-12-01-3d-view-design.md` 5.8, 7 (phase 5); fill API in
-`docs/superpowers/plans/2026-12-05-naves-vegetation.md` Task 2.
+`docs/superpowers/plans/2026-12-18-naves-vegetation.md` Task 2 (it replaces the plan of 2026-12-05; `fill` takes the tiles to
+fill and closures for "blocked", "share" and "choose").
 
 **Blocked by:** the vegetation plan (Tasks 1, 2, 6 at least: `fill`, presets) and phase 3 (3D hits). Phase 4 makes the
 preview show real trees; without it the preview shows stand-ins.

@@ -125,6 +125,7 @@ fn the_stages_off_leave_the_graph_of_today() {
             reroute: false,
             smooth: false,
             lots: false,
+            vegetation: false,
             ..Stages::DEFAULT
         },
         &|_| false,
@@ -159,6 +160,7 @@ fn a_tight_corner_is_planned_and_only_its_chain_moves() {
             reroute: false,
             smooth: false,
             lots: false,
+            vegetation: false,
             ..Stages::DEFAULT
         },
         &|_| false,
@@ -174,6 +176,7 @@ fn a_tight_corner_is_planned_and_only_its_chain_moves() {
             reroute: true,
             smooth: false,
             lots: false,
+            vegetation: false,
             ..Stages::DEFAULT
         },
         &|_| false,
@@ -218,6 +221,7 @@ fn a_stream_beside_the_corner_is_not_crossed_by_a_planned_route() {
             reroute: true,
             smooth: false,
             lots: false,
+            vegetation: false,
             ..Stages::DEFAULT
         },
         &|_| false,
@@ -237,6 +241,7 @@ fn a_stream_beside_the_corner_is_not_crossed_by_a_planned_route() {
             reroute: true,
             smooth: false,
             lots: false,
+            vegetation: false,
             ..Stages::DEFAULT
         },
         &|_| false,
@@ -384,6 +389,7 @@ fn the_stage_prints_its_progress_line_with_its_time() {
             reroute: true,
             smooth: false,
             lots: false,
+            vegetation: false,
             ..Stages::DEFAULT
         },
         &[],

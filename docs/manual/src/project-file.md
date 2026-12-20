@@ -286,6 +286,118 @@ gets a 60 m platform of game size (not scaled with the map) centred on it, on bo
 the right for a halt or stop; beside a double track the platforms stand outside its bed. The objects are laid only where the
 track has a solved profile (not in a tunnel); an abandoned line (a trackbed) gets none, and no platform is laid beside a railway bridge.
 
+## `[vegetation]`
+
+The seed and the overall density of the vegetation fills; [Vegetation](vegetation.md) says what the stage places (it
+is not switched on yet). `naves new` writes the section with the defaults, so the
+seed of a map is visible in its file.
+
+| Field | Default | Valid values |
+|---|---|---|
+| `seed` | 0 | 0 to 9223372036854775807; every random choice of the fills starts from it, so the same seed and the same inputs give the same trees |
+| `density` | 1.0 | 0 to 4; factor on the density of every fill, 0 plants nothing |
+| `tree_line_profile` | from the climate | `"alpine"`, `"boreal"` or `"dry"`; how the tree line wanders, thins out and ends, and how dense its stands are (the Vegetation chapter has the table). Without it a temperate climate uses `alpine`, a cold one `boreal` and a dry one `dry` |
+
+### `[[vegetation.band]]`: altitude bands
+
+Which trees grow at which height. Without any `[[vegetation.band]]` the bands of the climate are used (for a
+temperate climate: beech, oak, ash, maple, birch, spruce and pine below 800 m, mostly spruce and beech to 1400 m,
+spruce and larch to 1800 m, a sparse larch and spruce tree line to 2000 m, a belt of dwarf pines to 2300 m, nothing
+above; a cold climate has birch and spruce to 1200 m and a belt to 1350 m, a dry one pine and olive to 1500 m and a belt
+to 1700 m). One or more
+`[[vegetation.band]]` entries replace that whole table.
+
+```toml
+[[vegetation.band]]
+below_m = 800.0
+broadleaved = 0.6
+trees = { fagus = 25, quercus = 12, picea = 30, pinus = 10 }
+
+[[vegetation.band]]
+below_m = 1800.0
+density = 0.3
+trees = { picea = 70, larix = 30 }
+bushes = { betula = 1 }
+```
+
+| Field | Default | Valid values |
+|---|---|---|
+| `below_m` | required | the band reaches up to this height in real metres; each band must be higher than the one before; above the last band there is nothing |
+| `broadleaved` | 0 | 0 to 1; a forest without an OpenStreetMap `leaf_type` gets the deciduous forest floor where this is 0.5 or more |
+| `density` | 1 | 0 to 1; factor on the density of the forest in the band |
+| `trees` | none | species prefixes and their shares (not negative; only the proportions count); a band needs `trees` or `bushes` with a share above 0; with `bushes` only it is a belt of bushes (the dwarf pines above the tree line, see the Vegetation chapter), with neither it is refused; a prefix matches the start of the species of a model in the tag file, without regard to case |
+| `bushes` | none | the same, for the bushes of the band |
+
+The forest floor of a forest cell is the deciduous one where OpenStreetMap says `leaf_type=broadleaved` (or
+`wood=deciduous`) for the forest area, the conifer one for `needleleaved`, and for an area without a leaf type or a
+mixed one the band of the cell's effective height decides (see the Vegetation chapter).
+
+### `[[fill]]`: vegetation presets
+
+The vegetation is placed by fourteen presets: `forest`, `forest_edge`, `undergrowth`, `scrub`, `corridor_scrub`,
+`orchard`, `vineyard`, `park`, `tree_row`, `hedge`, `tree_group`, `single_tree`, `riparian` and `dwarf_pine` (the bushes of a belt of bushes). A `[[fill]]` entry
+replaces the default preset with the same `id` as a whole (a field you leave out gets the default of the entry, not
+the default of the preset), so write down the figures you want to keep. Spacings and densities are map metres; the
+defaults of the temperate climate are a `forest` of about 250 trees per hectare at least 4.5 m apart, an `orchard` in
+rows 8 m apart and 6 m in the row, a `hedge` plant every 1.5 m, a `tree_row` tree every 8 m and a `park` tree per
+600 m².
+
+```toml
+[[fill]]
+id = "forest"
+form = "tree"
+spacing_m = 4.5
+density_per_ha = 180.0
+```
+
+| Field | Default | Valid values |
+|---|---|---|
+| `id` | required | one of the fourteen presets; a preset may be replaced once |
+| `form` | required | `tree` or `bush`; it decides how far the object keeps from roads, buildings and the like |
+| `spacing_m` | required | 0.5 to 1000; no two objects of the preset are nearer than this; along a row (`orchard`, `vineyard`, `tree_row`, `hedge`) the distance between the objects. The spacing limits the density: it cannot exceed about 0.6 objects per square spacing |
+| `density_per_ha` | required | 0 to 1000000; objects per hectare of map at `[vegetation] density = 1`; rows and single trees do not use it |
+| `max_slope_deg` | 45 | 0 to 90; steeper ground gets nothing |
+| `half_density_from_deg` | 35 | 0 to 90; from this slope the density halves |
+| `scale` | `[0.9, 1.1]` | smallest and largest scale of a model, `0 < smallest <= largest <= 10` |
+| `tilt_deg` | 0 | 0 to 90; the largest tilt of a bush |
+| `models` | none | model names and weights; without any the preset picks from the tag file (species of the altitude band, leaf type of the forest, stand, size, climate). A model that the game's plant archives of your install lack is left out and reported (`vegetation_model_missing`) |
+
+Under a dry climate the default `forest` is sparser (120 trees per hectare). Trees and bushes of the dry climate that
+need water (date palms, figs, oleander) stand only within 200 m of water or settlement ground.
+
+### `vegetation-tags.toml`
+
+Náves knows what each of the game's plant models is (species, leaf type, size class, stand, climate, and whether it
+suits a hedge, an orchard or a river bank) from a tag file shipped with it. A `vegetation-tags.toml` beside
+`naves.toml` replaces or adds entries for the game's own models in that file, for example to call a model a different size or species. Only models of the
+game's own plant archives (`plants.pbo` and the Bliss, Sakhal and Nasdara ones) can be used: the trees of a mod are
+not placed, because the world file would need the mod's addon. It is optional.
+
+One line is one model. The key is the model's path in the game, in lower case, with the archive prefix and
+backslashes, as a TOML literal string (single quotes, so the backslashes need no escaping). Names that differ only in
+case are the same model; listing a model twice is an error that names both lines.
+
+```toml
+'dz\plants\tree\t_piceaabies_2f.p3d' = { species = 'piceaabies', leaf = 'needleleaved', kind = 'tree', size = 2, stand = 'forest', climate = ['temperate', 'cold'] }
+'dz\plants\tree\t_piceaabies_1f.p3d' = { species = 'piceaabies', leaf = 'needleleaved', kind = 'tree', size = 2, stand = 'forest', climate = ['temperate', 'cold'], riparian = true }
+```
+
+| Field | Valid values |
+|---|---|
+| `species` | 1 to 64 characters; the Latin name in lower case |
+| `leaf` | `broadleaved` or `needleleaved` |
+| `kind` | `tree`, `bush`, `dead` (dead tree, fallen wood) or `stump` |
+| `size` | 1, 2 or 3; a size class, not a height |
+| `stand` | `forest` or `solitary` |
+| `climate` | a list of `temperate`, `cold`, `dry` |
+| `variant` | optional: `winter`, `frozen`, `late_fall`, `dark`, `trail_marker`, `summer`, `spring`, `christmas`; a model with a variant is never chosen by default (winter and frozen only in a cold climate) |
+| `hedge`, `fruit`, `riparian` | optional, `false` by default: the model can be a hedge plant, is a fruit tree, belongs along water |
+
+A name longer than 256 characters, a file with more than 100 000 models or a size outside 1 to 3 is an error that
+names the file and the line. Models of the game that the file does not tag are never used (see
+[`vegetation_model_untagged`](troubleshooting.md)); a tagged model that the installed game does not have is skipped
+(`vegetation_model_missing`).
+
 ## `[weather]`
 
 The weather of the map: the temperature limits the base temperature is clamped into, and the real monthly weather of

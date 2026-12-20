@@ -2679,6 +2679,7 @@ fn join(graph: &RoadGraph, chain: &[usize]) -> Option<Stretch> {
         points,
         start,
         end,
+        ways: crate::roadnet::union_ways(parts.iter().copied()),
         ..(*first).clone()
     };
     if joined.start > joined.end {

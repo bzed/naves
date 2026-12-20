@@ -259,3 +259,10 @@ path = "fuzz_targets/rail_input.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "vegetation_tags"
+path = "fuzz_targets/vegetation_tags.rs"
+test = false
+doc = false
+bench = false

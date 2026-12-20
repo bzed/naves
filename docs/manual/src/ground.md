@@ -34,7 +34,7 @@ The first source that has an answer decides a cell:
 
 **OpenStreetMap wins over the land cover.** A drawn meadow is a statement about that field; WorldCover is a classifier
 that guesses from a satellite image. This decides the ground class of a cell only: the outline of a forest that
-vegetation fills still comes from WorldCover (the design's section 5.3), and that stage comes later. OpenStreetMap is
+vegetation fills still comes from WorldCover (the design's section 5.3), and that stage is described in [Vegetation](vegetation.md) and is not switched on yet. OpenStreetMap is
 decided before the land cover, and the snow line reaches only its rock: a ridge drawn as `natural=bare_rock`,
 `natural=scree` or `natural=shingle` above the line is snow, a meadow drawn above the line stays a meadow.
 
@@ -144,6 +144,24 @@ The DLC data folders come with the game and are installed in every player's inst
 or not. Whether a player whose account does not own **Frostline** (the DLC that brings Sakhal) or the **Nasdara** DLC
 can join a server of such a map is **not verified**; nothing in Náves changes the answer, and a map for such players is
 one with `climate = "temperate"`, no sand and no glacier.
+
+## Ground under the vegetation (not yet switched on)
+
+> **Coming:** the [vegetation stage](vegetation.md) (forests, hedges and trees) is built but switched off in this
+> release, so a build does not do what this section describes yet. The section says what the ground will get when it
+> is switched on.
+
+Two rules of the vegetation stage change the ground, before the lots, the paths, your own ground edits and the road
+beds are painted over it, so those still win:
+
+- **Earthwork ground.** Where the build moved the terrain by half a metre or more (a road cut or fill, an embankment,
+  the pad of a placed model), the ground is **rock** where the finished slope is steeper than 35 degrees and **grass**
+  where it is flatter and the ground was open (grass, meadow, farmland, orchard or settlement ground). Other classes,
+  tarmac and water beds stay as they are. Cells you edited by hand are never touched.
+- **The forest floor.** A cell that is forest gets the deciduous or the conifer forest floor: the leaf type of the
+  OpenStreetMap forest area if it gives one, else the deciduous floor where the altitude band of the cell is at least
+  half broad-leaved trees, else the conifer floor. A cluster of trees too small to be a forest (under 0.1 ha real) is
+  grass, not forest floor.
 
 ## Soft edges
 

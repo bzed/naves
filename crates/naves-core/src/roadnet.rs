@@ -93,9 +93,22 @@ pub struct Stretch {
     /// An abandoned railway (a trackbed): a path on the old line. It keeps the rail's profile limits but ranks below
     /// every road and asks no more clearance than a road. Set by the build's rail stage.
     pub path: bool,
+    /// The OpenStreetMap ways the stretch was made of, ascending (two ways are one stretch where they meet at a
+    /// plain joint). Empty where it is not known: read the way from the id then (see [`stretch_ways`]).
+    pub ways: Vec<i64>,
 }
 
 impl Stretch {
+    /// The ways the stretch was made of: [`Stretch::ways`], or the ways its id names where that is empty.
+    #[must_use]
+    pub fn made_of(&self) -> Vec<i64> {
+        if self.ways.is_empty() {
+            stretch_ways(&self.id)
+        } else {
+            self.ways.clone()
+        }
+    }
+
     /// The metres of the line that no way tags paved or unpaved: the line's length less [`Stretch::paved_m`] and
     /// [`Stretch::unpaved_m`], never below 0 (the sums are made in a different order from the length's, so a fully
     /// tagged stretch can come out about 1e-13 short).
@@ -135,6 +148,23 @@ impl Stretch {
         self.paved_m *= factor;
         self.unpaved_m *= factor;
     }
+}
+
+/// The stretch ids that the stretch of a placed object's slot names: a junction's slot is `<id>|<id>`, and a slot may
+/// carry a `/<part>` after an id. What lies before the `/` is the id of a stretch of the graph.
+pub fn slot_stretch_ids(slot_stretch: &str) -> impl Iterator<Item = &str> {
+    slot_stretch
+        .split('|')
+        .map(|id| id.split('/').next().unwrap_or(id))
+}
+
+/// The ways of all `parts` ([`Stretch::made_of`]), ascending, without repeats: the `ways` of a stretch made from them.
+#[must_use]
+pub fn union_ways<'a>(parts: impl IntoIterator<Item = &'a Stretch>) -> Vec<i64> {
+    let mut ways: Vec<i64> = parts.into_iter().flat_map(Stretch::made_of).collect();
+    ways.sort_unstable();
+    ways.dedup();
+    ways
 }
 
 /// A node where stretches meet.
@@ -397,6 +427,8 @@ struct Walked {
     points: Vec<(f64, f64)>,
     attrs: Attrs,
     way: i64,
+    /// Every way the segments come from, ascending.
+    ways: Vec<i64>,
     use_sidepath: bool,
     /// Relative to the walked order of `points`.
     oneway: Oneway,
@@ -1032,6 +1064,7 @@ fn assemble(seq: &VecDeque<(usize, bool)>, segs: &[Seg], ring: bool) -> Walked {
     let mut nodes = Vec::new();
     let mut points = Vec::new();
     let mut way = i64::MAX;
+    let mut ways: Vec<i64> = Vec::new();
     let (mut paved_m, mut unpaved_m) = (0.0, 0.0);
     let attrs = first.map(|x| x.attrs);
     let oneway = seq
@@ -1041,6 +1074,7 @@ fn assemble(seq: &VecDeque<(usize, bool)>, segs: &[Seg], ring: bool) -> Walked {
     for &(i, forward) in seq {
         let Some(seg) = segs.get(i) else { continue };
         way = way.min(seg.way);
+        ways.push(seg.way);
         let length = polyline_length(&[seg.pa, seg.pb]);
         match seg.paving {
             Some(Paving::Paved) => paved_m += length,
@@ -1077,6 +1111,11 @@ fn assemble(seq: &VecDeque<(usize, bool)>, segs: &[Seg], ring: bool) -> Walked {
             tracks: 1,
         }),
         way,
+        ways: {
+            ways.sort_unstable();
+            ways.dedup();
+            ways
+        },
         oneway,
         use_sidepath: seq
             .iter()
@@ -1153,6 +1192,7 @@ fn canonical(mut w: Walked) -> Option<Stretch> {
         unclassified: w.unclassified,
         service: w.service,
         path: false,
+        ways: w.ways,
     })
 }
 
@@ -2844,6 +2884,7 @@ pub(crate) fn grow_into(graph: &mut RoadGraph, i: usize, bridge_at_start: bool, 
         return;
     };
     let from_node = neighbour.start == node;
+    let neighbour_ways = neighbour.made_of();
     let mut away = neighbour.points.clone();
     if !from_node {
         away.reverse();
@@ -2861,6 +2902,12 @@ pub(crate) fn grow_into(graph: &mut RoadGraph, i: usize, bridge_at_start: bool, 
         moved = (before.1 - s.paved_m, before.2 - s.unpaved_m);
     }
     if let Some(b) = graph.stretches.get_mut(i) {
+        // the moved metres are the neighbour's: the bridge is made of its ways as well
+        let mut ways = b.made_of();
+        ways.extend(neighbour_ways);
+        ways.sort_unstable();
+        ways.dedup();
+        b.ways = ways;
         b.paved_m += moved.0;
         b.unpaved_m += moved.1;
         if bridge_at_start {
@@ -3558,6 +3605,7 @@ mod tests {
             link: false,
             unclassified: false,
             path: false,
+            ways: Vec::new(),
         }
     }
 

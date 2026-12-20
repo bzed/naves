@@ -352,7 +352,7 @@ fn the_objects_level_has_a_layer_of_the_generated_objects() {
         .find(|d| d.level == crate::gui::levels::Level::Objects)
         .unwrap();
     let names: Vec<&str> = def.layers.iter().map(|l| l.name).collect();
-    assert_eq!(names, ["Objects"]);
+    assert_eq!(names, ["Objects", "Trees"]);
     assert_eq!(def.layers[0].layer, MapLayer::Objects);
 }
 

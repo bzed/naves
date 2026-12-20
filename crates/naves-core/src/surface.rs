@@ -19,10 +19,10 @@ use crate::projection::ProjectionError;
 
 pub mod osm_ground;
 
-pub use self::osm_ground::{GROUND_TAGS, osm_ground_class, osm_ground_polygons};
+pub use self::osm_ground::{GROUND_TAGS, osm_ground_class, osm_ground_polygons, osm_leaf};
 
 /// Slope in degrees above which ground counts as rock.
-const ROCK_SLOPE_DEG: f32 = 35.0;
+pub(crate) const ROCK_SLOPE_DEG: f32 = 35.0;
 
 /// Largest side of a [`SurfaceGrid`] in cells.
 const MAX_GRID_SIZE: u32 = 8192;
@@ -696,13 +696,17 @@ const LATTICE_STEP: u32 = 16;
 
 /// Latitude and longitude of the cell centres, from a coarse lattice of exact conversions that is
 /// interpolated: over a few tens of metres the conversion is linear to well below a millimetre.
-struct GeoLattice {
+pub(crate) struct GeoLattice {
     side: usize,
     points: Vec<(f64, f64)>,
 }
 
 impl GeoLattice {
-    fn new(project: &Project, size: u32, cell_m: f64) -> Result<GeoLattice, SurfaceError> {
+    pub(crate) fn new(
+        project: &Project,
+        size: u32,
+        cell_m: f64,
+    ) -> Result<GeoLattice, SurfaceError> {
         let points_per_side = size / LATTICE_STEP + 2;
         let step_m = f64::from(LATTICE_STEP) * cell_m;
         let rows: Vec<Result<Vec<(f64, f64)>, SurfaceError>> = (0..points_per_side)
@@ -731,7 +735,7 @@ impl GeoLattice {
     }
 
     /// Latitude and longitude of the centre of cell (`col`, `row`).
-    fn at(&self, col: u32, row: u32) -> Option<(f64, f64)> {
+    pub(crate) fn at(&self, col: u32, row: u32) -> Option<(f64, f64)> {
         let locate = |cell: u32| {
             let u = (f64::from(cell) + 0.5) / f64::from(LATTICE_STEP);
             (usize::try_from(cell / LATTICE_STEP).ok(), u - u.floor())
@@ -1107,6 +1111,40 @@ pub fn build_surfaces(
         grid,
         uncovered_share,
     })
+}
+
+/// The class that OpenStreetMap decides for every cell of a grid of `size` cells of `cell_m` metres, `None` where no
+/// OSM area covers it: the water beds of `osm` first, then the smallest ground area of `areas` (the same layers and
+/// order as [`build_surfaces`]). Row by row, south row first.
+///
+/// # Errors
+///
+/// [`SurfaceError::Projection`] if a position cannot be converted.
+pub(crate) fn osm_decided_classes(
+    project: &Project,
+    osm: Option<&OsmLand>,
+    areas: &[(LandPolygon, SurfaceClass)],
+    size: u32,
+    cell_m: f64,
+) -> Result<Vec<Option<SurfaceClass>>, SurfaceError> {
+    let water = osm
+        .map(|land| OsmLayer::new(project, land, size, cell_m))
+        .transpose()?;
+    let ground = GroundLayer::new(project, areas, size, cell_m)?;
+    let rows: Vec<Vec<Option<SurfaceClass>>> = (0..size)
+        .into_par_iter()
+        .map(|row| {
+            (0..size)
+                .map(|col| {
+                    water
+                        .as_ref()
+                        .and_then(|layer| layer.at(col, row))
+                        .or_else(|| ground.as_ref().and_then(|layer| layer.at(col, row)))
+                })
+                .collect()
+        })
+        .collect();
+    Ok(rows.into_iter().flatten().collect())
 }
 
 /// The land cover and OSM data of a project, read for the window of its map.

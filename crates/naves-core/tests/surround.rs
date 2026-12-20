@@ -1,0 +1,1287 @@
+// SPDX-FileCopyrightText: 2026 Bernd Zeimetz <bernd@bzed.de>
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+//! The surroundings as built, and the exclusion mask that is made from them.
+
+#![expect(
+    clippy::unwrap_used,
+    clippy::cast_precision_loss,
+    reason = "test helper code; failing loudly is the point"
+)]
+
+use std::collections::BTreeMap;
+
+use naves_core::catalog::Family;
+use naves_core::features::{Feature, FeatureKind, Oneway, Source};
+use naves_core::fill::Form;
+use naves_core::heightmap::Heightmap;
+use naves_core::heightmap::MapGeo;
+use naves_core::lot::{LotArea, LotKind, Placement};
+use naves_core::osm::{LandPolygon, OsmLand};
+use naves_core::project::{Project, Scale};
+use naves_core::roadfit::Pose;
+use naves_core::roadnet::build_graph;
+use naves_core::roadplace::{PlacedKind, PlacedNetwork, PlacedRoad, Slot};
+use naves_core::surface::SurfaceClass;
+use naves_core::surface::SurfaceGrid;
+use naves_core::surround::{
+    BuiltLine, Earthwork, ExclusionMask, FOLLOW_REAL_M, Followed, Followers, GROUND_FROM_M,
+    KeepKind, KeptShape, LineKind, Outline, Surroundings, YOUNG_ONLY_FROM_M, area_surroundings,
+    earthwork_ground, follow_line, follow_point, keep_free_m, osm_surroundings, road_surroundings,
+};
+use naves_formats::osm::{Node, OsmData, Way};
+
+const MAP: f64 = 2000.0;
+
+fn frame(horizontal: f64) -> (MapGeo, Scale) {
+    let mut p = Project::new("S", 47.601, 12.985, MAP);
+    p.scale.horizontal = horizontal;
+    let geo = MapGeo::new(&p).unwrap();
+    (geo, p.scale)
+}
+
+fn road_feature(way: i64, family: Family, tunnel: bool, points: &[(f64, f64)]) -> Feature {
+    Feature {
+        id: format!("osm/way/{way}/0"),
+        way_id: way,
+        source: Source::Osm,
+        kind: FeatureKind::Road {
+            family,
+            drivable: true,
+            bridge: false,
+            tunnel,
+            roundabout: false,
+            layer: 0,
+            use_sidepath: false,
+            oneway: Oneway::No,
+            paving: None,
+            held: false,
+            plan: false,
+            earthwork: true,
+            link: false,
+            unclassified: false,
+            service: false,
+        },
+        points: points.to_vec(),
+        nodes: (0..points.len())
+            .map(|i| way * 100 + i64::try_from(i).unwrap())
+            .collect(),
+    }
+}
+
+fn pose(x: f64, y: f64) -> Pose {
+    Pose { x, y, heading: 0.0 }
+}
+
+fn placed(
+    stretch: &str,
+    index: u32,
+    kind: PlacedKind,
+    from: (f64, f64),
+    to: (f64, f64),
+) -> PlacedRoad {
+    PlacedRoad {
+        slot: Slot {
+            stretch: stretch.to_string(),
+            index,
+        },
+        kind,
+        family: Family::Asf3,
+        drivable: true,
+        model: "m".to_string(),
+        origin: pose(from.0, from.1),
+        start: pose(from.0, from.1),
+        end: pose(to.0, to.1),
+        width: 7.0,
+        scale: 1.0,
+        abreast: 1,
+    }
+}
+
+fn kinds_of(s: &Surroundings, kind: KeepKind) -> Vec<&naves_core::surround::KeptShape> {
+    s.kept.iter().filter(|k| k.kind == kind).collect()
+}
+
+fn tags(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
+    pairs
+        .iter()
+        .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
+        .collect()
+}
+
+/// Adds a way through map positions to `data`, with its nodes (ids from `1000 * id`).
+fn add_way(
+    data: &mut OsmData,
+    geo: &MapGeo,
+    id: i64,
+    points: &[(f64, f64)],
+    pairs: &[(&str, &str)],
+) {
+    let mut ids = Vec::new();
+    for (i, &(x, y)) in points.iter().enumerate() {
+        // a closed way ends at its first node
+        let at = if i > 0 && points.first() == Some(&(x, y)) {
+            0
+        } else {
+            i
+        };
+        let node = id * 1000 + i64::try_from(at).unwrap();
+        let (lat, lon) = geo.to_geo(x, y).unwrap();
+        data.nodes.insert(
+            node,
+            Node {
+                id: node,
+                lat,
+                lon,
+                tags: BTreeMap::new(),
+            },
+        );
+        ids.push(node);
+    }
+    data.ways.insert(
+        id,
+        Way {
+            id,
+            nodes: ids,
+            tags: tags(pairs),
+        },
+    );
+}
+
+fn square(x: f64, y: f64, side: f64) -> Vec<(f64, f64)> {
+    vec![
+        (x, y),
+        (x + side, y),
+        (x + side, y + side),
+        (x, y + side),
+        (x, y),
+    ]
+}
+
+#[test]
+fn keep_free_m_is_the_table() {
+    let rows = [
+        (KeepKind::Road, 3.0, 1.0),
+        (KeepKind::Path, 1.0, 0.5),
+        (KeepKind::RailBed, 4.0, 4.0),
+        (KeepKind::WaterBank, 2.0, 0.5),
+        (KeepKind::Lot, 1.0, 1.0),
+        (KeepKind::Building, 3.0, 1.0),
+        (KeepKind::Deck, 2.0, 2.0),
+        (KeepKind::PlacedModel, 2.0, 1.0),
+        (KeepKind::PowerLine, 15.0, 0.0),
+        (KeepKind::MinorPowerLine, 4.0, 0.0),
+        (KeepKind::Aerialway, 10.0, 0.0),
+        (KeepKind::Piste, 15.0, 15.0),
+        (KeepKind::Cutline, 4.0, 0.0),
+        (KeepKind::Aeroway, 10.0, 10.0),
+    ];
+    for (kind, trees, bushes) in rows {
+        assert!(
+            (keep_free_m(kind, Form::Tree) - trees).abs() < 1e-12,
+            "{kind:?} trees"
+        );
+        assert!(
+            (keep_free_m(kind, Form::Bush) - bushes).abs() < 1e-12,
+            "{kind:?} bushes"
+        );
+    }
+}
+
+#[test]
+fn a_placed_piece_keeps_its_strip_free() {
+    let features = [road_feature(
+        1,
+        Family::Asf3,
+        false,
+        &[(0.0, 0.0), (100.0, 0.0)],
+    )];
+    let graph = build_graph(&features);
+    let id = graph.stretches[0].id.clone();
+    let net = PlacedNetwork {
+        roads: vec![placed(&id, 0, PlacedKind::Piece, (0.0, 0.0), (50.0, 0.0))],
+        ..PlacedNetwork::default()
+    };
+    let s = road_surroundings(&graph, &net, &features, None);
+    let roads = kinds_of(&s, KeepKind::Road);
+    // the placed piece only: the stretch has something placed, so its own line keeps nothing
+    assert_eq!(roads.len(), 1);
+    let Outline::Strip { line, half_m } = &roads[0].outline else {
+        panic!("a strip");
+    };
+    assert_eq!(line, &vec![(0.0, 0.0), (50.0, 0.0)]);
+    assert!((half_m - 3.5).abs() < 1e-12);
+    assert!((roads[0].trees_m - 3.0).abs() < 1e-12 && (roads[0].bushes_m - 1.0).abs() < 1e-12);
+
+    let mask = ExclusionMask::new(&s, MAP);
+    // 5 m from the middle is 1.5 m from the edge: a tree needs 3, a bush 1
+    assert!(mask.blocked((25.0, 5.0), Form::Tree));
+    assert!(!mask.blocked((25.0, 5.0), Form::Bush));
+    assert!(mask.blocked((25.0, 4.4), Form::Bush));
+    assert!(!mask.blocked((25.0, 7.0), Form::Tree));
+    // the unplaced rest of the OSM line keeps nothing
+    assert!(!mask.blocked((80.0, 0.0), Form::Tree));
+    let (kind, distance) = mask.nearest((25.0, 5.0), 10.0).unwrap();
+    assert_eq!(kind, KeepKind::Road);
+    assert!((distance - 1.5).abs() < 1e-9);
+    assert!(mask.nearest((25.0, 50.0), 10.0).is_none());
+    let (_, inside) = mask.nearest((25.0, 1.0), 10.0).unwrap();
+    assert!(inside < 0.0);
+}
+
+#[test]
+fn a_dropped_line_and_a_tunnel_keep_nothing_free() {
+    let tunnel = road_feature(2, Family::Asf3, true, &[(0.0, 100.0), (100.0, 100.0)]);
+    let dropped = road_feature(3, Family::Asf3, false, &[(0.0, 200.0), (100.0, 200.0)]);
+    let graph = build_graph(std::slice::from_ref(&tunnel));
+    assert!(graph.stretches[0].tunnel);
+    let features = [tunnel, dropped];
+    let s = road_surroundings(&graph, &PlacedNetwork::default(), &features, None);
+    assert_eq!(kinds_of(&s, KeepKind::Road).len(), 0);
+    assert_eq!(s.lines.len(), 2);
+    assert!(
+        s.lines
+            .iter()
+            .all(|l| l.built.is_empty() && l.kind == LineKind::Road)
+    );
+    let mask = ExclusionMask::new(&s, MAP);
+    assert!(!mask.blocked((50.0, 100.0), Form::Tree));
+    assert!(!mask.blocked((50.0, 200.0), Form::Bush));
+}
+
+#[test]
+fn a_deck_keeps_trees_from_under_the_bridge() {
+    let deck = vec![(0.0, 0.0), (20.0, 0.0), (20.0, 6.0), (0.0, 6.0)];
+    let s = area_surroundings(&[], &[deck], &[]);
+    let mask = ExclusionMask::new(&s, MAP);
+    assert!(mask.blocked((10.0, 3.0), Form::Tree));
+    assert!(mask.blocked((10.0, 3.0), Form::Bush));
+    assert!(mask.blocked((10.0, 7.5), Form::Tree));
+    assert!(mask.blocked((10.0, 7.5), Form::Bush));
+    assert!(!mask.blocked((10.0, 9.0), Form::Tree));
+    assert!(!mask.blocked((10.0, 9.0), Form::Bush));
+}
+
+#[test]
+fn bushes_grow_under_a_power_line_and_trees_do_not() {
+    let (geo, scale) = frame(1.0);
+    let mut data = OsmData::default();
+    add_way(
+        &mut data,
+        &geo,
+        10,
+        &[(100.0, 500.0), (300.0, 500.0)],
+        &[("power", "line")],
+    );
+    add_way(
+        &mut data,
+        &geo,
+        11,
+        &[(100.0, 800.0), (300.0, 800.0)],
+        &[("power", "minor_line")],
+    );
+    let s = osm_surroundings(&data, &OsmLand::default(), &geo, &scale, false);
+    let mask = ExclusionMask::new(&s, MAP);
+    assert!(mask.blocked((200.0, 510.0), Form::Tree));
+    assert!(!mask.blocked((200.0, 520.0), Form::Tree));
+    assert!(!mask.blocked((200.0, 500.0), Form::Bush));
+    assert!(mask.blocked((200.0, 803.0), Form::Tree));
+    assert!(!mask.blocked((200.0, 806.0), Form::Tree));
+    assert_eq!(kinds_of(&s, KeepKind::PowerLine).len(), 1);
+    assert_eq!(kinds_of(&s, KeepKind::MinorPowerLine).len(), 1);
+}
+
+#[test]
+fn a_built_line_pairs_the_osm_line_with_its_pieces() {
+    let features = [
+        road_feature(1, Family::Asf3, false, &[(0.0, 0.0), (100.0, 0.0)]),
+        road_feature(2, Family::Asf3, false, &[(50.0, -50.0), (50.0, 50.0)]),
+    ];
+    let graph = build_graph(&features);
+    let way1 = graph
+        .stretches
+        .iter()
+        .find(|s| s.id.starts_with("1:"))
+        .unwrap()
+        .id
+        .clone();
+    let way2 = graph
+        .stretches
+        .iter()
+        .find(|s| s.id.starts_with("2:"))
+        .unwrap()
+        .id
+        .clone();
+    let net = PlacedNetwork {
+        roads: vec![
+            placed(&way1, 0, PlacedKind::Piece, (0.0, 0.0), (25.0, 1.0)),
+            placed(&way1, 1, PlacedKind::Piece, (25.0, 1.0), (45.0, 0.0)),
+            placed(
+                &format!("{way1}|{way2}"),
+                0,
+                PlacedKind::Junction,
+                (45.0, 0.0),
+                (55.0, 0.0),
+            ),
+            placed(&way1, 2, PlacedKind::Piece, (70.0, 0.0), (100.0, 0.0)),
+            placed(&way2, 0, PlacedKind::Piece, (50.0, -50.0), (50.0, -10.0)),
+        ],
+        ..PlacedNetwork::default()
+    };
+    let s = road_surroundings(&graph, &net, &features, None);
+    let line = |id: &str| -> &BuiltLine { s.lines.iter().find(|l| l.id == id).unwrap() };
+    let one = line("osm/way/1/0");
+    assert_eq!(one.kind, LineKind::Road);
+    assert_eq!(one.original, features[0].points);
+    assert!((one.half_width_m - 3.5).abs() < 1e-12);
+    // the first pieces and the junction join into one run; the gap starts a second
+    assert_eq!(
+        one.built,
+        vec![
+            vec![(0.0, 0.0), (25.0, 1.0), (45.0, 0.0), (55.0, 0.0)],
+            vec![(70.0, 0.0), (100.0, 0.0)],
+        ]
+    );
+    // the junction runs along way 1: the side way keeps its own course and width
+    let two = line("osm/way/2/0");
+    assert_eq!(two.built, vec![vec![(50.0, -50.0), (50.0, -10.0)]]);
+    assert!((two.half_width_m - 3.5).abs() < 1e-12);
+}
+
+/// Two collinear ways that meet at a plain joint are one stretch, named by the lower way.
+fn two_ways_one_stretch() -> [Feature; 2] {
+    let mut a = road_feature(5, Family::Asf3, false, &[(0.0, 0.0), (50.0, 0.0)]);
+    let mut b = road_feature(6, Family::Asf3, false, &[(50.0, 0.0), (100.0, 0.0)]);
+    a.nodes = vec![1, 2];
+    b.nodes = vec![2, 3];
+    [a, b]
+}
+
+#[test]
+fn a_way_merged_into_a_stretch_gets_its_own_pieces() {
+    let features = two_ways_one_stretch();
+    let graph = build_graph(&features);
+    assert_eq!(graph.stretches.len(), 1);
+    let id = graph.stretches[0].id.clone();
+    let net = PlacedNetwork {
+        roads: vec![
+            placed(&id, 0, PlacedKind::Piece, (0.0, 0.0), (50.0, 0.0)),
+            placed(&id, 1, PlacedKind::Piece, (50.0, 0.0), (100.0, 0.0)),
+        ],
+        ..PlacedNetwork::default()
+    };
+    let s = road_surroundings(&graph, &net, &features, None);
+    let line = |id: &str| s.lines.iter().find(|l| l.id == id).unwrap();
+    assert_eq!(
+        line("osm/way/5/0").built,
+        vec![vec![(0.0, 0.0), (50.0, 0.0)]]
+    );
+    assert_eq!(
+        line("osm/way/6/0").built,
+        vec![vec![(50.0, 0.0), (100.0, 0.0)]]
+    );
+}
+
+#[test]
+fn an_unplaced_stretch_of_two_ways_is_split_between_them() {
+    let features = two_ways_one_stretch();
+    let graph = build_graph(&features);
+    let s = road_surroundings(&graph, &PlacedNetwork::default(), &features, None);
+    let line = |id: &str| s.lines.iter().find(|l| l.id == id).unwrap();
+    assert_eq!(
+        line("osm/way/5/0").built,
+        vec![vec![(0.0, 0.0), (50.0, 0.0)]]
+    );
+    assert_eq!(
+        line("osm/way/6/0").built,
+        vec![vec![(50.0, 0.0), (100.0, 0.0)]]
+    );
+}
+
+#[test]
+fn an_unplaced_stretch_keeps_its_own_line() {
+    let features = [
+        road_feature(
+            3,
+            Family::Grav,
+            false,
+            &[(0.0, 0.0), (60.0, 0.0), (100.0, 30.0)],
+        ),
+        Feature {
+            id: "osm/way/4/0".to_string(),
+            way_id: 4,
+            source: Source::Osm,
+            kind: FeatureKind::Path {
+                width_m: 1.5,
+                street: false,
+                trackbed: false,
+            },
+            points: vec![(0.0, 300.0), (100.0, 300.0)],
+            nodes: vec![1, 2],
+        },
+    ];
+    let graph = build_graph(&features);
+    let s = road_surroundings(&graph, &PlacedNetwork::default(), &features, None);
+    let roads = kinds_of(&s, KeepKind::Road);
+    assert_eq!(roads.len(), 1);
+    let Outline::Strip { line, half_m } = &roads[0].outline else {
+        panic!("a strip");
+    };
+    assert_eq!(line, &features[0].points);
+    assert!((half_m - Family::Grav.width_m() / 2.0).abs() < 1e-12);
+    let paths = kinds_of(&s, KeepKind::Path);
+    assert_eq!(paths.len(), 1);
+    assert!(
+        matches!(&paths[0].outline, Outline::Strip { half_m, .. } if (half_m - 0.75).abs() < 1e-12)
+    );
+    let road_line = s.lines.iter().find(|l| l.id == "osm/way/3/0").unwrap();
+    assert_eq!(road_line.built, vec![features[0].points.clone()]);
+    let path_line = s.lines.iter().find(|l| l.id == "osm/way/4/0").unwrap();
+    assert_eq!(path_line.kind, LineKind::Path);
+    assert_eq!(path_line.built, vec![features[1].points.clone()]);
+}
+
+fn lot(outer: Vec<(f64, f64)>) -> LotArea {
+    LotArea {
+        id: "osm/way/9".to_string(),
+        kind: LotKind::CarPark,
+        placement: Placement::Ground,
+        outer,
+        holes: Vec::new(),
+        area_m2: 0.0,
+        surface_tag: None,
+        holes_dropped: 0,
+    }
+}
+
+#[test]
+fn buildings_lakes_lots_and_placed_models_are_kept_free() {
+    let (geo, scale) = frame(1.0);
+    let mut data = OsmData::default();
+    add_way(
+        &mut data,
+        &geo,
+        20,
+        &square(100.0, 100.0, 20.0),
+        &[("building", "yes")],
+    );
+    let ring: Vec<(f64, f64)> = square(500.0, 500.0, 100.0)
+        .iter()
+        .map(|&(x, y)| geo.to_geo(x, y).unwrap())
+        .collect();
+    let land = OsmLand {
+        polygons: vec![LandPolygon {
+            class: SurfaceClass::WaterBed,
+            priority: 3,
+            outer: ring,
+            holes: Vec::new(),
+        }],
+        ..OsmLand::default()
+    };
+    let mut s = osm_surroundings(&data, &land, &geo, &scale, true);
+    s.merge(area_surroundings(
+        &[lot(square(1000.0, 1000.0, 30.0))],
+        &[],
+        &[square(1500.0, 1500.0, 5.0)],
+    ));
+    assert_eq!(kinds_of(&s, KeepKind::Building).len(), 1);
+    assert_eq!(kinds_of(&s, KeepKind::WaterBank).len(), 1);
+    assert_eq!(kinds_of(&s, KeepKind::Lot).len(), 1);
+    assert_eq!(kinds_of(&s, KeepKind::PlacedModel).len(), 1);
+    let mask = ExclusionMask::new(&s, MAP);
+    // building: 3 m for trees, 1 m for bushes
+    assert!(mask.blocked((110.0, 98.0), Form::Tree));
+    assert!(!mask.blocked((110.0, 98.0), Form::Bush));
+    assert!(!mask.blocked((110.0, 95.0), Form::Tree));
+    // a lake is kept free all through, not only at its outline
+    assert!(mask.blocked((550.0, 550.0), Form::Tree));
+    assert!(mask.blocked((550.0, 550.0), Form::Bush));
+    assert!(mask.blocked((550.0, 498.5), Form::Tree));
+    assert!(!mask.blocked((550.0, 497.0), Form::Tree));
+    // lot: 1 m
+    assert!(mask.blocked((1015.0, 1015.0), Form::Bush));
+    assert!(mask.blocked((1015.0, 999.5), Form::Tree));
+    assert!(!mask.blocked((1015.0, 998.0), Form::Tree));
+    // placed model: 2 m trees, 1 m bushes
+    assert!(mask.blocked((1502.0, 1498.5), Form::Tree));
+    assert!(!mask.blocked((1502.0, 1498.5), Form::Bush));
+}
+
+#[test]
+fn waterway_lines_have_nominal_widths_until_the_water_stage() {
+    let (geo, scale) = frame(0.5);
+    let mut data = OsmData::default();
+    let lines = [
+        (30, "river", Some("10")),
+        (31, "river", None),
+        (32, "canal", None),
+        (33, "stream", None),
+        (34, "ditch", None),
+        (35, "drain", None),
+    ];
+    for (i, (id, kind, width)) in lines.iter().enumerate() {
+        let y = 100.0 + 100.0 * i as f64;
+        let mut pairs = vec![("waterway", *kind)];
+        if let Some(w) = width {
+            pairs.push(("width", *w));
+        }
+        add_way(&mut data, &geo, *id, &[(100.0, y), (300.0, y)], &pairs);
+    }
+    let s = osm_surroundings(&data, &OsmLand::default(), &geo, &scale, true);
+    let halves: Vec<f64> = kinds_of(&s, KeepKind::WaterBank)
+        .iter()
+        .map(|k| match &k.outline {
+            Outline::Strip { half_m, .. } => *half_m,
+            Outline::Ring { .. } => f64::NAN,
+        })
+        .collect();
+    let expected = [2.5, 3.0, 3.0, 1.0, 0.5, 0.5];
+    assert_eq!(halves.len(), expected.len());
+    for (got, want) in halves.iter().zip(expected) {
+        assert!((got - want).abs() < 1e-9, "{halves:?}");
+    }
+    assert_eq!(s.lines.len(), 6);
+    assert!(
+        s.lines
+            .iter()
+            .all(|l| l.kind == LineKind::Water && l.built == vec![l.original.clone()])
+    );
+    let river = s.lines.iter().find(|l| l.id == "osm/way/30").unwrap();
+    assert!((river.half_width_m - 2.5).abs() < 1e-9);
+    // once the water stage supplies banks, the lines are no longer added
+    let without = osm_surroundings(&data, &OsmLand::default(), &geo, &scale, false);
+    assert!(without.lines.is_empty() && without.kept.is_empty());
+}
+
+#[test]
+fn cutlines_aeroways_pistes_and_aerialways_are_kept_free() {
+    let (geo, scale) = frame(0.5);
+    let mut data = OsmData::default();
+    add_way(
+        &mut data,
+        &geo,
+        40,
+        &[(100.0, 100.0), (300.0, 100.0)],
+        &[("man_made", "cutline")],
+    );
+    add_way(
+        &mut data,
+        &geo,
+        41,
+        &[(100.0, 300.0), (300.0, 300.0)],
+        &[("man_made", "cutline"), ("width", "20")],
+    );
+    add_way(
+        &mut data,
+        &geo,
+        42,
+        &[(100.0, 500.0), (300.0, 500.0)],
+        &[("aeroway", "runway")],
+    );
+    add_way(
+        &mut data,
+        &geo,
+        43,
+        &square(100.0, 700.0, 40.0),
+        &[("aeroway", "apron")],
+    );
+    add_way(
+        &mut data,
+        &geo,
+        44,
+        &[(100.0, 900.0), (300.0, 900.0)],
+        &[("piste:type", "downhill")],
+    );
+    add_way(
+        &mut data,
+        &geo,
+        45,
+        &[(100.0, 1100.0), (300.0, 1100.0)],
+        &[("aerialway", "gondola")],
+    );
+    let s = osm_surroundings(&data, &OsmLand::default(), &geo, &scale, false);
+    let cut = kinds_of(&s, KeepKind::Cutline);
+    assert_eq!(cut.len(), 2);
+    // default 4 m; a 20 m wide cutline on a half scale map keeps 5 m
+    assert!((cut[0].trees_m - 4.0).abs() < 1e-9);
+    assert!((cut[1].trees_m - 5.0).abs() < 1e-9);
+    assert_eq!(kinds_of(&s, KeepKind::Aeroway).len(), 2);
+    assert_eq!(kinds_of(&s, KeepKind::Piste).len(), 1);
+    assert_eq!(kinds_of(&s, KeepKind::Aerialway).len(), 1);
+    let mask = ExclusionMask::new(&s, MAP);
+    assert!(mask.blocked((200.0, 103.0), Form::Tree));
+    assert!(!mask.blocked((200.0, 105.0), Form::Tree));
+    assert!(mask.blocked((200.0, 304.0), Form::Tree));
+    assert!(!mask.blocked((200.0, 306.0), Form::Tree));
+    assert!(mask.blocked((200.0, 912.0), Form::Bush));
+    assert!(mask.blocked((200.0, 1108.0), Form::Tree));
+    assert!(!mask.blocked((200.0, 1108.0), Form::Bush));
+    assert!(mask.blocked((120.0, 745.0), Form::Bush));
+}
+
+#[test]
+fn the_mask_answers_a_million_points_in_a_second() {
+    let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+    let mut next = move || {
+        state = state
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        (state >> 11) as f64 / (1_u64 << 53) as f64
+    };
+    let size = 10_000.0;
+    let mut s = Surroundings::default();
+    for i in 0..10_000 {
+        let (x, y) = (next() * size, next() * size);
+        let (dx, dy) = (next() * 60.0 - 30.0, next() * 60.0 - 30.0);
+        let outline = if i % 3 == 0 {
+            Outline::Ring {
+                outer: vec![(x, y), (x + 10.0, y), (x + 10.0, y + 10.0), (x, y + 10.0)],
+                holes: Vec::new(),
+            }
+        } else {
+            Outline::Strip {
+                line: vec![(x, y), (x + dx, y + dy)],
+                half_m: 3.0,
+            }
+        };
+        let kind = if i % 3 == 0 {
+            KeepKind::Building
+        } else {
+            KeepKind::Road
+        };
+        s.kept.push(naves_core::surround::KeptShape {
+            kind,
+            outline,
+            trees_m: keep_free_m(kind, Form::Tree),
+            bushes_m: keep_free_m(kind, Form::Bush),
+            way: None,
+        });
+    }
+    let mask = ExclusionMask::new(&s, size);
+    let points: Vec<(f64, f64)> = (0..1_000_000)
+        .map(|_| (next() * size, next() * size))
+        .collect();
+    let started = std::time::Instant::now();
+    let blocked = points
+        .iter()
+        .filter(|&&p| mask.blocked(p, Form::Tree))
+        .count();
+    let took = started.elapsed();
+    let limit = if cfg!(debug_assertions) { 10.0 } else { 1.0 };
+    assert!(blocked > 0 && blocked < 1_000_000);
+    assert!(took.as_secs_f64() < limit, "a million points took {took:?}");
+}
+
+#[test]
+fn a_junction_between_two_ways_of_a_through_road_is_split_between_them() {
+    let mut a = road_feature(1, Family::Asf3, false, &[(0.0, 0.0), (50.0, 0.0)]);
+    let mut b = road_feature(2, Family::Asf3, false, &[(50.0, 0.0), (100.0, 0.0)]);
+    let mut side = road_feature(3, Family::Asf3, false, &[(50.0, 0.0), (50.0, 50.0)]);
+    a.nodes = vec![1, 2];
+    b.nodes = vec![2, 3];
+    side.nodes = vec![2, 4];
+    let features = [a, b, side];
+    let graph = build_graph(&features);
+    let id = |way: &str| {
+        graph
+            .stretches
+            .iter()
+            .find(|s| s.id.starts_with(way))
+            .unwrap()
+            .id
+            .clone()
+    };
+    let (one, two, three) = (id("1:"), id("2:"), id("3:"));
+    let net = PlacedNetwork {
+        roads: vec![
+            placed(&one, 0, PlacedKind::Piece, (0.0, 0.0), (45.0, 0.0)),
+            placed(
+                &format!("{one}|{two}|{three}"),
+                0,
+                PlacedKind::Junction,
+                (45.0, 0.0),
+                (55.0, 0.0),
+            ),
+            placed(&two, 0, PlacedKind::Piece, (55.0, 0.0), (100.0, 0.0)),
+        ],
+        ..PlacedNetwork::default()
+    };
+    let s = road_surroundings(&graph, &net, &features, None);
+    let line = |id: &str| s.lines.iter().find(|l| l.id == id).unwrap();
+    assert_eq!(
+        line("osm/way/1/0").built,
+        vec![vec![(0.0, 0.0), (45.0, 0.0), (50.0, 0.0)]]
+    );
+    assert_eq!(
+        line("osm/way/2/0").built,
+        vec![vec![(50.0, 0.0), (55.0, 0.0), (100.0, 0.0)]]
+    );
+    // the side way has nothing placed: its own line, without the junction
+    assert_eq!(
+        line("osm/way/3/0").built,
+        vec![vec![(50.0, 0.0), (50.0, 50.0)]]
+    );
+}
+
+// ---- roadside features follow the line (design 9.2 rule 3) ----
+
+fn strip_shape(line: &[(f64, f64)], half_m: f64) -> KeptShape {
+    KeptShape {
+        kind: KeepKind::Road,
+        outline: Outline::Strip {
+            line: line.to_vec(),
+            half_m,
+        },
+        trees_m: keep_free_m(KeepKind::Road, Form::Tree),
+        bushes_m: keep_free_m(KeepKind::Road, Form::Bush),
+        way: None,
+    }
+}
+
+/// A road OSM draws at y = 100 and the build put at `built_y` (`None`: nothing built).
+fn road_world(built_y: Option<f64>) -> (Surroundings, ExclusionMask) {
+    let built: Vec<Vec<(f64, f64)>> = built_y
+        .map(|y| vec![vec![(0.0, y), (200.0, y)]])
+        .unwrap_or_default();
+    let mut s = Surroundings::default();
+    s.lines.push(BuiltLine {
+        id: "w1".to_string(),
+        kind: LineKind::Road,
+        original: vec![(0.0, 100.0), (200.0, 100.0)],
+        built: built.clone(),
+        half_width_m: 3.5,
+    });
+    for run in &built {
+        s.kept.push(strip_shape(run, 3.5));
+    }
+    let mask = ExclusionMask::new(&s, 400.0);
+    (s, mask)
+}
+
+fn hedge(y: f64) -> Vec<(f64, f64)> {
+    (0..=40).map(|i| (f64::from(i) * 5.0, y)).collect()
+}
+
+#[test]
+fn a_hedge_beside_a_moved_road_follows_it_on_its_side() {
+    let (s, mask) = road_world(Some(120.0));
+    for (y, sign) in [(102.0, 1.0), (98.0, -1.0)] {
+        let followed = follow_line(&hedge(y), Form::Bush, &Followers::new(&s), &mask, 1.0);
+        assert_eq!(followed.runs.len(), 1, "the run is unbroken");
+        assert!(followed.dropped_m.abs() < 1e-9);
+        assert!(followed.moved_m > 100.0);
+        for p in &followed.runs[0] {
+            let off = (p.1 - 120.0) * sign;
+            assert!(off >= 3.5 + 1.5 - 1e-9, "{p:?} is {off} m from the centre");
+        }
+    }
+}
+
+#[test]
+fn a_tree_too_close_to_a_real_width_road_is_pushed_to_its_edge() {
+    let mut s = Surroundings::default();
+    s.lines.push(BuiltLine {
+        id: "w1".to_string(),
+        kind: LineKind::Road,
+        original: vec![(0.0, 100.0), (200.0, 100.0)],
+        built: vec![vec![(0.0, 100.0), (200.0, 100.0)]],
+        half_width_m: 3.5,
+    });
+    s.kept
+        .push(strip_shape(&[(0.0, 100.0), (200.0, 100.0)], 3.5));
+    let mask = ExclusionMask::new(&s, 400.0);
+    // half width 3.5 + keep 3 + gap 0.5
+    match follow_point((50.0, 101.0), Form::Tree, &Followers::new(&s), &mask, 1.0) {
+        Followed::Moved(p) => {
+            assert!(
+                (p.0 - 50.0).abs() < 1e-9 && (p.1 - 107.0).abs() < 1e-9,
+                "{p:?}"
+            );
+        }
+        other => panic!("{other:?}"),
+    }
+    // a tree that is far enough stays
+    assert_eq!(
+        follow_point((50.0, 110.0), Form::Tree, &Followers::new(&s), &mask, 1.0),
+        Followed::Stays
+    );
+}
+
+#[test]
+fn a_feature_far_from_any_line_stays() {
+    let (s, mask) = road_world(Some(120.0));
+    let at = (50.0, 100.0 + FOLLOW_REAL_M + 1.0);
+    assert_eq!(
+        follow_point(at, Form::Tree, &Followers::new(&s), &mask, 1.0),
+        Followed::Stays
+    );
+    // the follow distance is real metres times the horizontal scale
+    assert!(matches!(
+        follow_point(at, Form::Tree, &Followers::new(&s), &mask, 1.1),
+        Followed::Moved(_)
+    ));
+    let far = follow_line(&hedge(160.0), Form::Bush, &Followers::new(&s), &mask, 1.0);
+    assert_eq!(far.runs.len(), 1);
+    assert!(far.runs[0].iter().all(|p| (p.1 - 160.0).abs() < 1e-9));
+    assert!(far.moved_m.abs() < 1e-9);
+}
+
+#[test]
+fn a_feature_beside_a_dropped_road_stays() {
+    let (s, mask) = road_world(None);
+    assert_eq!(
+        follow_point((50.0, 102.0), Form::Tree, &Followers::new(&s), &mask, 1.0),
+        Followed::Stays
+    );
+    let line = follow_line(&hedge(102.0), Form::Bush, &Followers::new(&s), &mask, 1.0);
+    assert_eq!(line.runs.len(), 1);
+    assert!(line.runs[0].iter().all(|p| (p.1 - 102.0).abs() < 1e-9));
+    // a road that was built more than the search distance away is a road that left
+    let (s, mask) = road_world(Some(100.0 + 40.0));
+    assert_eq!(
+        follow_point((50.0, 102.0), Form::Tree, &Followers::new(&s), &mask, 1.0),
+        Followed::Stays
+    );
+}
+
+#[test]
+fn a_hedge_that_ends_at_a_road_is_not_bent_along_it() {
+    let (s, mask) = road_world(Some(100.0));
+    let across: Vec<(f64, f64)> = vec![(100.0, 140.0), (100.0, 101.0)];
+    let followed = follow_line(&across, Form::Bush, &Followers::new(&s), &mask, 1.0);
+    assert!(followed.moved_m.abs() < 1e-9);
+    assert_eq!(followed.runs.len(), 1);
+    for p in &followed.runs[0] {
+        assert!((p.0 - 100.0).abs() < 1e-9, "{p:?} was bent");
+        assert!(p.1 >= 100.0 + 3.5 + 1.0 - 1e-9, "{p:?} is on the road");
+    }
+    assert!(followed.dropped_m > 0.0, "the part on the road is cut");
+}
+
+#[test]
+fn a_follower_with_no_free_place_is_dropped_and_counted() {
+    let (mut s, _) = road_world(Some(100.0));
+    s.kept.push(KeptShape {
+        kind: KeepKind::Building,
+        outline: Outline::Ring {
+            outer: square(40.0, 104.0, 30.0),
+            holes: Vec::new(),
+        },
+        trees_m: 3.0,
+        bushes_m: 1.0,
+        way: None,
+    });
+    let mask = ExclusionMask::new(&s, 400.0);
+    assert_eq!(
+        follow_point((50.0, 101.0), Form::Tree, &Followers::new(&s), &mask, 1.0),
+        Followed::Dropped
+    );
+    let line = follow_line(
+        &[(45.0, 101.0), (55.0, 101.0)],
+        Form::Tree,
+        &Followers::new(&s),
+        &mask,
+        1.0,
+    );
+    assert_eq!(line.runs.len(), 0);
+    assert!((line.dropped_m - 10.0).abs() < 1e-9, "{}", line.dropped_m);
+    assert!(line.dropped_m >= 9.0, "{}", line.dropped_m);
+}
+
+// ---- earthwork ----
+
+fn flat(size: u32, cell: f32, f: impl Fn(u32, u32) -> f32) -> Heightmap {
+    let mut h = Vec::new();
+    for row in 0..size {
+        for col in 0..size {
+            h.push(f(col, row));
+        }
+    }
+    Heightmap {
+        size,
+        cell_m: cell,
+        h,
+    }
+}
+
+#[test]
+fn earthwork_is_the_height_difference() {
+    let base = flat(5, 10.0, |_, _| 10.0);
+    let shaped = flat(5, 10.0, |c, r| match (c, r) {
+        (1, 1) => 13.0,
+        (3, 3) => f32::NAN,
+        (4, 0) => 7.0,
+        _ => 10.0,
+    });
+    let earth = Earthwork::new(&base, &shaped);
+    assert!((earth.moved_m((10.0, 10.0)) - 3.0).abs() < 1e-6);
+    assert!(
+        (earth.moved_m((12.0, 14.0)) - 3.0).abs() < 1e-6,
+        "the cell it lies in"
+    );
+    assert!(
+        (earth.moved_m((40.0, 0.0)) - 3.0).abs() < 1e-6,
+        "lowered counts too"
+    );
+    assert!(earth.moved_m((30.0, 30.0)).abs() < 1e-9, "NaN is no move");
+    assert!(earth.moved_m((f64::NAN, 3.0)).abs() < 1e-9);
+    assert!(earth.moved_m((-50.0, 1e9)).is_finite());
+    const { assert!(YOUNG_ONLY_FROM_M > GROUND_FROM_M) };
+}
+
+/// 9 vertices of 10 m (a map of 90 m, 36 surface cells of 2.5 m): the columns 0 and 1 are cut by 20 m, the
+/// columns 5 to 8 are filled by 1 m.
+fn cut_and_fill() -> (Heightmap, Heightmap) {
+    let base = flat(9, 10.0, |_, _| 50.0);
+    let shaped = flat(9, 10.0, |c, _| match c {
+        0 | 1 => 30.0,
+        5..=8 => 51.0,
+        _ => 50.0,
+    });
+    (base, shaped)
+}
+
+fn grid_of(class: SurfaceClass) -> SurfaceGrid {
+    SurfaceGrid::from_fn(36, 2.5, |_, _| class)
+}
+
+#[test]
+fn a_steep_cut_in_a_meadow_is_rock_and_a_flat_fill_is_grass() {
+    let (base, shaped) = cut_and_fill();
+    let earth = Earthwork::new(&base, &shaped);
+    let mut grid = grid_of(SurfaceClass::Meadow);
+    let edited = grid.cell_index(30, 18).unwrap();
+    grid.mark_edited(edited);
+    let changed = earthwork_ground(&mut grid, &earth, &shaped);
+    assert_eq!(grid.at(15.0, 45.0), SurfaceClass::Rock, "the cut face");
+    assert_eq!(
+        grid.at(5.0, 45.0),
+        SurfaceClass::Grass,
+        "the flat floor of the cut"
+    );
+    assert_eq!(grid.at(66.0, 45.0), SurfaceClass::Grass, "the fill");
+    assert_eq!(
+        grid.at(30.0, 45.0),
+        SurfaceClass::Meadow,
+        "untouched ground"
+    );
+    assert_eq!(
+        grid.class_of(edited),
+        Some(SurfaceClass::Meadow),
+        "an edited cell"
+    );
+    let meadow = (0..36 * 36)
+        .filter(|i| grid.class_of(*i) == Some(SurfaceClass::Meadow))
+        .count();
+    assert_eq!(changed, 36 * 36 - meadow);
+    // a second run changes nothing
+    assert_eq!(earthwork_ground(&mut grid, &earth, &shaped), 0);
+    for class in [
+        SurfaceClass::Farmland,
+        SurfaceClass::Orchard,
+        SurfaceClass::Settlement,
+    ] {
+        let mut g = grid_of(class);
+        earthwork_ground(&mut g, &earth, &shaped);
+        assert_eq!(g.at(5.0, 45.0), SurfaceClass::Grass);
+    }
+}
+
+#[test]
+fn forest_floor_on_earthwork_stays() {
+    // only the flat fill (columns 5 to 8 raised by 1 m) and a flat cut
+    let base = flat(9, 10.0, |_, _| 50.0);
+    let shaped = flat(9, 10.0, |c, _| if c >= 5 { 51.0 } else { 50.0 });
+    let earth = Earthwork::new(&base, &shaped);
+    for class in [
+        SurfaceClass::ForestConifer,
+        SurfaceClass::ForestDeciduous,
+        SurfaceClass::Tarmac,
+        SurfaceClass::WaterBed,
+        SurfaceClass::Snow,
+    ] {
+        let mut grid = grid_of(class);
+        assert_eq!(earthwork_ground(&mut grid, &earth, &shaped), 0);
+        assert_eq!(grid, grid_of(class));
+    }
+}
+
+#[test]
+fn steep_earthwork_is_rock_whatever_the_class_but_not_tarmac_or_water() {
+    let (base, shaped) = cut_and_fill();
+    let earth = Earthwork::new(&base, &shaped);
+    for class in [
+        SurfaceClass::ForestConifer,
+        SurfaceClass::ForestDeciduous,
+        SurfaceClass::Snow,
+        SurfaceClass::Soil,
+    ] {
+        let mut grid = grid_of(class);
+        assert!(earthwork_ground(&mut grid, &earth, &shaped) > 0);
+        assert_eq!(grid.at(15.0, 45.0), SurfaceClass::Rock, "{class:?}");
+        assert_eq!(grid.at(5.0, 45.0), class, "flat cut floor keeps {class:?}");
+    }
+    for class in [SurfaceClass::Tarmac, SurfaceClass::WaterBed] {
+        let mut grid = grid_of(class);
+        assert_eq!(earthwork_ground(&mut grid, &earth, &shaped), 0);
+    }
+    let mut grid = grid_of(SurfaceClass::ForestConifer);
+    let edited = grid.cell_index(6, 18).unwrap();
+    grid.mark_edited(edited);
+    earthwork_ground(&mut grid, &earth, &shaped);
+    assert_eq!(grid.class_of(edited), Some(SurfaceClass::ForestConifer));
+}
+
+// ---- round 1 of the review ----
+
+#[test]
+fn an_l_shaped_hedge_is_cut_where_it_turns_away_from_the_road() {
+    let (s, mask) = road_world(Some(120.0));
+    // along the road at y = 102, then away from it (north) at x = 200 across the built road
+    let mut line = hedge(102.0);
+    line.extend((1..=20).map(|i| (200.0, 102.0 + f64::from(i) * 2.0)));
+    let followed = follow_line(&line, Form::Bush, &Followers::new(&s), &mask, 1.0);
+    for run in &followed.runs {
+        for w in run.windows(2) {
+            let step = (w[1].0 - w[0].0).hypot(w[1].1 - w[0].1);
+            assert!(step <= 4.0 + 1e-9, "{w:?} jumps {step} m");
+            // no segment crosses the strip of the built road
+            let (lo, hi) = (w[0].1.min(w[1].1), w[0].1.max(w[1].1));
+            assert!(!(lo < 116.5 && hi > 123.5), "{w:?} crosses the road");
+        }
+    }
+    assert!(followed.runs.len() >= 2);
+}
+
+#[test]
+fn a_hedge_longer_than_the_road_is_cut_where_the_road_ends() {
+    let (s, mask) = road_world(Some(120.0));
+    // runs on past the end of the road at x = 200 (the road is 200 m long)
+    let line: Vec<(f64, f64)> = (0..=60).map(|i| (f64::from(i) * 5.0, 102.0)).collect();
+    let followed = follow_line(&line, Form::Bush, &Followers::new(&s), &mask, 1.0);
+    for run in &followed.runs {
+        for w in run.windows(2) {
+            let step = (w[1].0 - w[0].0).hypot(w[1].1 - w[0].1);
+            assert!(step > 0.01, "duplicate point {w:?}");
+            assert!(step <= 4.0 + 1e-9, "{w:?} jumps {step} m");
+        }
+    }
+    assert!(followed.runs.len() >= 2, "moved part and the part beyond");
+}
+
+#[test]
+fn the_lengths_add_up() {
+    let (s, mask) = road_world(Some(120.0));
+    let f = Followers::new(&s);
+    let followed = follow_line(&[(10.0, 102.0), (20.0, 102.0)], Form::Bush, &f, &mask, 1.0);
+    assert!(
+        (followed.moved_m - 10.0).abs() < 1e-9,
+        "{}",
+        followed.moved_m
+    );
+    assert!(followed.dropped_m.abs() < 1e-9);
+}
+
+#[test]
+fn a_built_line_that_runs_the_other_way_keeps_the_side() {
+    let mut s = Surroundings::default();
+    s.lines.push(BuiltLine {
+        id: "w1".to_string(),
+        kind: LineKind::Road,
+        original: vec![(0.0, 100.0), (200.0, 100.0)],
+        built: vec![vec![(200.0, 120.0), (0.0, 120.0)]],
+        half_width_m: 3.5,
+    });
+    s.kept
+        .push(strip_shape(&[(0.0, 120.0), (200.0, 120.0)], 3.5));
+    let mask = ExclusionMask::new(&s, 400.0);
+    let f = Followers::new(&s);
+    for (y, side) in [(102.0, 1.0), (98.0, -1.0)] {
+        match follow_point((50.0, y), Form::Bush, &f, &mask, 1.0) {
+            Followed::Moved(p) => assert!((p.1 - 120.0) * side >= 5.0 - 1e-9, "{p:?}"),
+            other => panic!("{other:?}"),
+        }
+    }
+}
+
+#[test]
+fn rails_and_waterways_are_followed_with_their_own_strips() {
+    for (kind, keep, tree_keep) in [
+        (LineKind::Rail, KeepKind::RailBed, 4.0),
+        (LineKind::Water, KeepKind::WaterBank, 2.0),
+    ] {
+        let mut s = Surroundings::default();
+        s.lines.push(BuiltLine {
+            id: "l".to_string(),
+            kind,
+            original: vec![(0.0, 100.0), (200.0, 100.0)],
+            built: vec![vec![(0.0, 110.0), (200.0, 110.0)]],
+            half_width_m: 2.0,
+        });
+        s.kept.push(KeptShape {
+            kind: keep,
+            outline: Outline::Strip {
+                line: vec![(0.0, 110.0), (200.0, 110.0)],
+                half_m: 2.0,
+            },
+            trees_m: keep_free_m(keep, Form::Tree),
+            bushes_m: keep_free_m(keep, Form::Bush),
+            way: None,
+        });
+        let mask = ExclusionMask::new(&s, 400.0);
+        match follow_point((50.0, 101.0), Form::Tree, &Followers::new(&s), &mask, 1.0) {
+            Followed::Moved(p) => assert!(
+                (p.1 - (110.0 + 2.0 + tree_keep + 0.5)).abs() < 1e-9,
+                "{kind:?} {p:?}"
+            ),
+            other => panic!("{other:?}"),
+        }
+    }
+    // a footpath is not followed
+    let mut s = Surroundings::default();
+    s.lines.push(BuiltLine {
+        id: "p".to_string(),
+        kind: LineKind::Path,
+        original: vec![(0.0, 100.0), (200.0, 100.0)],
+        built: vec![vec![(0.0, 110.0), (200.0, 110.0)]],
+        half_width_m: 1.0,
+    });
+    let mask = ExclusionMask::new(&s, 400.0);
+    assert_eq!(
+        follow_point((50.0, 101.0), Form::Tree, &Followers::new(&s), &mask, 1.0),
+        Followed::Stays
+    );
+}
+
+#[test]
+fn followers_find_their_line_fast() {
+    let mut state = 0x1234_5678_9abc_def0_u64;
+    let mut next = move || {
+        state = state
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        (state >> 11) as f64 / (1_u64 << 53) as f64
+    };
+    let size = 4000.0;
+    let mut s = Surroundings::default();
+    for i in 0..5000 {
+        let (x, y) = (next() * size, next() * size);
+        let (dx, dy) = (next() * 200.0 - 100.0, next() * 200.0 - 100.0);
+        s.lines.push(BuiltLine {
+            id: format!("w{i}"),
+            kind: LineKind::Road,
+            original: vec![(x, y), (x + dx, y + dy)],
+            built: vec![vec![(x + 3.0, y + 3.0), (x + dx + 3.0, y + dy + 3.0)]],
+            half_width_m: 3.5,
+        });
+    }
+    let mask = ExclusionMask::new(&s, size);
+    let f = Followers::new(&s);
+    let start = std::time::Instant::now();
+    let mut moved = 0;
+    for _ in 0..50_000 {
+        let at = (next() * size, next() * size);
+        if matches!(
+            follow_point(at, Form::Tree, &f, &mask, 1.0),
+            Followed::Moved(_)
+        ) {
+            moved += 1;
+        }
+    }
+    assert!(moved > 0);
+    assert!(start.elapsed().as_secs() < 10, "{:?}", start.elapsed());
+}
+
+/// Adds nodes at map positions with the given ids to `data`.
+fn add_nodes(data: &mut OsmData, geo: &MapGeo, nodes: &[(i64, (f64, f64))]) {
+    for &(id, (x, y)) in nodes {
+        let (lat, lon) = geo.to_geo(x, y).unwrap();
+        data.nodes.insert(
+            id,
+            Node {
+                id,
+                lat,
+                lon,
+                tags: BTreeMap::new(),
+            },
+        );
+    }
+}
+
+fn open_way(id: i64, nodes: &[i64]) -> Way {
+    Way {
+        id,
+        nodes: nodes.to_vec(),
+        tags: BTreeMap::new(),
+    }
+}
+
+#[test]
+fn a_multipolygon_of_open_members_is_joined_into_a_ring() {
+    use naves_formats::osm::{Member, MemberType, Relation};
+    let (geo, scale) = frame(1.0);
+    let mut data = OsmData::default();
+    add_nodes(
+        &mut data,
+        &geo,
+        &[
+            (1, (100.0, 100.0)),
+            (2, (200.0, 100.0)),
+            (3, (200.0, 200.0)),
+            (4, (100.0, 200.0)),
+        ],
+    );
+    // the ring is cut in two at the nodes 1 and 3; the second half runs the other way round
+    data.ways.insert(20, open_way(20, &[1, 2, 3]));
+    data.ways.insert(21, open_way(21, &[1, 4, 3]));
+    data.relations.insert(
+        30,
+        Relation {
+            id: 30,
+            members: [20, 21]
+                .map(|id| Member {
+                    kind: MemberType::Way,
+                    id,
+                    role: "outer".to_owned(),
+                })
+                .to_vec(),
+            tags: tags(&[("type", "multipolygon"), ("building", "yes")]),
+        },
+    );
+    let s = osm_surroundings(&data, &OsmLand::default(), &geo, &scale, false);
+    assert_eq!(kinds_of(&s, KeepKind::Building).len(), 1, "one building");
+    let mask = ExclusionMask::new(&s, MAP);
+    assert!(mask.blocked((150.0, 150.0), Form::Tree), "inside the ring");
+    assert!(!mask.blocked((300.0, 150.0), Form::Tree), "outside it");
+}
+
+#[test]
+fn members_that_do_not_close_make_no_ring() {
+    use naves_formats::osm::{Member, MemberType, Relation};
+    let (geo, scale) = frame(1.0);
+    let mut data = OsmData::default();
+    add_nodes(
+        &mut data,
+        &geo,
+        &[
+            (1, (100.0, 100.0)),
+            (2, (200.0, 100.0)),
+            (3, (200.0, 200.0)),
+        ],
+    );
+    data.ways.insert(20, open_way(20, &[1, 2, 3]));
+    data.relations.insert(
+        30,
+        Relation {
+            id: 30,
+            members: vec![Member {
+                kind: MemberType::Way,
+                id: 20,
+                role: "outer".to_owned(),
+            }],
+            tags: tags(&[("type", "multipolygon"), ("building", "yes")]),
+        },
+    );
+    let s = osm_surroundings(&data, &OsmLand::default(), &geo, &scale, false);
+    assert_eq!(kinds_of(&s, KeepKind::Building).len(), 0);
+}

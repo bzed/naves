@@ -46,8 +46,8 @@ use naves_core::lot::{
 };
 use naves_core::netclean::{self, CleanReport, CutAccess, surviving_entries};
 use naves_core::objects::{
-    GeneratedObject, ObjectId, Overrides, PlacedObject, apply_overrides, bridge_object_height,
-    panel_object_height, road_object_id, road_objects,
+    GeneratedObject, ObjectId, Overrides, PinnedEdit, PlacedObject, apply_overrides,
+    bridge_object_height, panel_object_height, road_object_id, road_objects,
 };
 use naves_core::osm::{
     LandPolygon, OsmLand, OsmRailNode, OsmWay, OsmWays, rail_nodes_from, rail_platforms_from,
@@ -86,11 +86,13 @@ use naves_core::smooth::{
     SMOOTH_ENABLED, SmoothParams, SmoothReport, WaterTest, min_radius, smooth_graph_in_water,
 };
 use naves_core::surface::{LoadedSources, SurfaceClass, SurfaceGrid, build_surfaces};
+use naves_core::surround::{area_surroundings, osm_surroundings, road_surroundings};
 use naves_core::validate::{
     Rule, Violation, check_roads, edit_violations, lot_violations, object_violations,
     rail_in_water_violations, rail_join_violations, rail_switch_violations, rail_tunnel_violations,
     sort_violations, water_test,
 };
+use naves_core::vegetation::{VEGETATION_ENABLED, VegetationReport};
 use naves_formats::osm::OsmData;
 use serde::Serialize;
 
@@ -99,6 +101,9 @@ use crate::catalog_read::road_catalog;
 use crate::fitcache::FitCache;
 use crate::osm_report::{OsmSummary, summarize};
 use crate::tools::Tools;
+use crate::vegetation_stage::{
+    GroundInput, Tilt, VegetationParams, ground_for_vegetation, vegetation,
+};
 
 /// Share of the map that the land cover may leave undecided before the build says so.
 const UNCOVERED_WARN_SHARE: f64 = 0.01;
@@ -529,6 +534,15 @@ pub struct Generated {
     /// Counts of line fits `(asked, made, stored)` from the build's [`naves_core::roadfit::FitMemo`]: how many were
     /// asked for, how many of those were made, and how many the fits kept from earlier builds held.
     pub fit_memo: (u64, u64, u64),
+    /// The trees, bushes and hedge plants of the vegetation stage: not part of `objects`, written to the world after
+    /// every other object. Empty when the stage is off.
+    pub vegetation: Vec<PlacedObject>,
+    /// The height at which each of `vegetation` stands, in the same order.
+    pub vegetation_heights: Vec<f32>,
+    /// How far each of `vegetation` leans (bushes only), in the same order.
+    pub vegetation_tilts: Vec<Tilt>,
+    /// What the vegetation stage did; `None` when the stage is off.
+    pub vegetation_report: Option<VegetationReport>,
 }
 
 /// The roads of a project: nothing when it has none.
@@ -1245,11 +1259,13 @@ pub struct Stages {
     /// Keep the fits of this build for the next one (`naves build --no-cache`, `NAVES_CACHE=off`): the memo of the
     /// build stays either way, only the folder is not used.
     pub cache: bool,
+    /// The vegetation stage: forests, hedges and trees (`VEGETATION_ENABLED`).
+    pub vegetation: bool,
 }
 
 impl Stages {
-    /// The stages as their switches say: road planning and the smoothing are off until they were judged, the lot
-    /// stage is on (`REROUTE_ENABLED`, `SMOOTH_ENABLED`, `LOTS_ENABLED`).
+    /// The stages as their switches say: road planning, the smoothing and the vegetation are off until they were
+    /// judged, the lot stage is on (`REROUTE_ENABLED`, `SMOOTH_ENABLED`, `LOTS_ENABLED`, `VEGETATION_ENABLED`).
     pub const DEFAULT: Stages = Stages {
         rail: RAIL_ENABLED,
         reroute: REROUTE_ENABLED,
@@ -1260,6 +1276,7 @@ impl Stages {
         threads: None,
         crossing_rounds: None,
         cache: true,
+        vegetation: VEGETATION_ENABLED,
     };
 }
 
@@ -7993,9 +8010,20 @@ pub(crate) fn generate_in_pool(
         project.scale.height,
         roads.catalog.as_ref(),
     );
-    let (placed, orphans, applied) = apply_overrides(&generated, &overrides);
+    // the edits of trees go to the vegetation stage, which follows them by place (design 9.3); with the stage off
+    // nothing changes
+    let tree_edits: Vec<PinnedEdit> = if stages.vegetation {
+        let (trees, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut overrides.edits)
+            .into_iter()
+            .partition(|edit| edit.id.preset == naves_core::vegetation::TREE_PRESET);
+        overrides.edits = rest;
+        trees
+    } else {
+        Vec::new()
+    };
+    let (placed, mut orphans, applied) = apply_overrides(&generated, &overrides);
     // what the build applied of these objects: the edits of the old `edits/overrides.toml` are not objects.toml entries
-    let edited = applied.iter().filter(|id| new_ids.contains(id)).count();
+    let mut edited = applied.iter().filter(|id| new_ids.contains(id)).count();
     let mut objects = sorted(placed);
     let mut heights = object_heights(
         &objects,
@@ -8048,6 +8076,17 @@ pub(crate) fn generate_in_pool(
                 })
         })
         .collect();
+    // what the vegetation keeps free of the objects as they end up in the world (the user's models and replaced
+    // bridges, the road pieces the user moved or replaced, the orphaned edits that became objects of their own, the
+    // pipes) and of the decks, as outlines; only for the stage
+    let (placed_outlines, deck_outlines) = if stages.vegetation {
+        (
+            footprints(&objects, &[], roads.catalog.as_ref()),
+            footprints(&[], &spans, roads.catalog.as_ref()),
+        )
+    } else {
+        (Vec::new(), Vec::new())
+    };
 
     let (mut surfaces, mut warnings) = decide_ground(project, &sources, &heightmap, progress)?;
     if !unprojected.is_empty() {
@@ -8066,18 +8105,66 @@ pub(crate) fn generate_in_pool(
     }
     // the decided ground, then the lots (largest first), then the paths (a street that lies in painted lots is not
     // painted), then the road beds. The classes are the ones `paint_lots` is given: exactly the lots with a decision.
-    let ground = {
+    let (ground, planted) = {
         let _span = tracing::debug_span!("stage.paint_surfaces").entered();
         let classes = roads.net.lots.as_ref().map_or_else(Vec::new, lot_classes);
-        // the railways' beds first: a lot's own surface (a car park a line crosses) and the road beds are painted over
-        // them, so a lot wins over a road and a road over a bed
-        paint_rails(&mut surfaces, &rail_track.beds);
-        paint_lots(&mut surfaces, &lots, &classes);
         let painted: Vec<LotArea> = lots
             .iter()
             .filter(|area| classes.iter().any(|(id, _)| *id == area.id))
             .cloned()
             .collect();
+        // the vegetation stage: the map as built (what the build placed and what OpenStreetMap adds), and the ground
+        // under the trees, before the lots, the paths, the user's ground edits and the road beds are painted over it
+        let planted = if stages.vegetation {
+            progress("Deciding where the forest grows");
+            let mut around =
+                road_surroundings(&roads.graph, &roads.net, &features, roads.catalog.as_ref());
+            around.merge(area_surroundings(
+                &painted,
+                &deck_outlines,
+                &placed_outlines,
+            ));
+            if let Some(data) = osm_data.as_deref() {
+                let none = OsmLand::default();
+                around.merge(osm_surroundings(
+                    data,
+                    sources.osm.as_ref().unwrap_or(&none),
+                    &frame,
+                    &project.scale,
+                    true,
+                ));
+            }
+            // the user's ground edits on a copy (their report comes from the real application below): the forest stays off
+            // what the user painted to a class that is no forest
+            let mut edited = surfaces.clone();
+            let _ = apply_ground_edits(
+                &mut edited,
+                &ground_edits,
+                &frame,
+                &project.scale,
+                project.ground.edge_m,
+            );
+            let ground = ground_for_vegetation(
+                &GroundInput {
+                    edited: &edited,
+                    project,
+                    sources: &sources.as_sources(),
+                    base: &base,
+                    heightmap: &heightmap,
+                    surroundings: &around,
+                    lots: &painted,
+                },
+                &mut surfaces,
+            )?;
+            Some((around, ground))
+        } else {
+            None
+        };
+
+        // the railways' beds first: a lot's own surface (a car park a line crosses) and the road beds are painted over
+        // them, so a lot wins over a road and a road over a bed
+        paint_rails(&mut surfaces, &rail_track.beds);
+        paint_lots(&mut surfaces, &lots, &classes);
         paint_paths_with(&mut surfaces, &features, &painted);
         // the user's ground edits, after the lots and the paths (which do not win over what the user decided) and
         // before the road beds (which the placement decided and which are what the pieces stand on)
@@ -8090,17 +8177,17 @@ pub(crate) fn generate_in_pool(
         );
         if !ground.off_map.is_empty() {
             warnings.push(format!(
-                "{} ground edit(s) in edits/ground.toml cover no cell of this map; they are kept in the file and \
-                 apply again when the map covers them",
-                ground.off_map.len()
-            ));
+            "{} ground edit(s) in edits/ground.toml cover no cell of this map; they are kept in the file and \
+             apply again when the map covers them",
+            ground.off_map.len()
+        ));
         }
         if !ground.unprojected.is_empty() {
             warnings.push(format!(
-                "{} ground edit(s) in edits/ground.toml cannot be placed: a position cannot be projected; they are \
-                 kept in the file and are not applied",
-                ground.unprojected.len()
-            ));
+            "{} ground edit(s) in edits/ground.toml cannot be placed: a position cannot be projected; they are \
+             kept in the file and are not applied",
+            ground.unprojected.len()
+        ));
         }
         paint_roads(
             &mut surfaces,
@@ -8108,7 +8195,35 @@ pub(crate) fn generate_in_pool(
             &roads.net,
             roads.catalog.as_ref(),
         );
-        ground
+
+        let planted = match planted {
+            Some((around, ground)) => {
+                progress("Planting the vegetation");
+                let built = vegetation(&VegetationParams {
+                    project,
+                    project_dir,
+                    tools,
+                    osm: osm_data.as_deref(),
+                    frame: &frame,
+                    ground: &ground,
+                    surfaces: &surfaces,
+                    surroundings: &around,
+                    heightmap: &heightmap,
+                    edits: &tree_edits,
+                })?;
+                // the edits that found no tree are reported like those of the road objects
+                orphans.extend(built.orphans.iter().cloned());
+                // and the edits that took a tree count as applied
+                edited += built
+                    .applied
+                    .iter()
+                    .filter(|id| new_ids.contains(id))
+                    .count();
+                Some(built)
+            }
+            None => None,
+        };
+        (ground, planted)
     };
 
     progress("Checking the roads");
@@ -8154,6 +8269,10 @@ pub(crate) fn generate_in_pool(
         // shaping above
         if !roads.grid_findings.is_empty() {
             violations.append(&mut roads.grid_findings);
+            sort_violations(&mut violations);
+        }
+        if let Some(built) = planted.as_ref().filter(|b| !b.violations.is_empty()) {
+            violations.extend(built.violations.iter().cloned());
             sort_violations(&mut violations);
         }
         // what no real bridge can be: a deck end far above its ground, a road far below a deck (both only reported)
@@ -8278,6 +8397,9 @@ pub(crate) fn generate_in_pool(
             }
         }
     }
+    if let Some(built) = planted.as_ref() {
+        warnings.extend(built.warnings.iter().cloned());
+    }
     let stats = statistics(&roads, &pieces, &steep_paths);
     // the entries that were kept in the file and not built, by id, models and replacements together
     let mut outside: Vec<u64> = placed_edits
@@ -8297,6 +8419,15 @@ pub(crate) fn generate_in_pool(
         broken,
     };
     let footprints = footprints(&objects, &spans, roads.catalog.as_ref());
+    let (vegetation, vegetation_heights, vegetation_tilts, vegetation_report) = match planted {
+        Some(built) => (
+            built.objects,
+            built.heights,
+            built.tilts,
+            Some(built.report),
+        ),
+        None => (Vec::new(), Vec::new(), Vec::new(), None),
+    };
     Ok(Generated {
         dem: dem_map,
         base,
@@ -8329,6 +8460,10 @@ pub(crate) fn generate_in_pool(
         rail,
         corridor,
         fit_memo: roads.fit_memo,
+        vegetation,
+        vegetation_heights,
+        vegetation_tilts,
+        vegetation_report,
     })
 }
 
@@ -8403,10 +8538,8 @@ fn earthwork_strips(
         !strip.slots.is_empty()
             && strip.slots.iter().all(|&slot| {
                 net.roads.get(slot).is_some_and(|road| {
-                    road.slot
-                        .stretch
-                        .split('|')
-                        .all(|id| off.contains(id.split('/').next().unwrap_or(id)))
+                    naves_core::roadnet::slot_stretch_ids(&road.slot.stretch)
+                        .all(|id| off.contains(id))
                 })
             })
     };
@@ -9754,6 +9887,7 @@ mod tests {
             link: false,
             unclassified: false,
             path: false,
+            ways: Vec::new(),
         }
     }
 

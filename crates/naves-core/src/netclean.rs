@@ -1410,6 +1410,7 @@ mod tests {
                 link: false,
                 unclassified: false,
                 path: false,
+                ways: Vec::new(),
             }],
             crossings: Vec::new(),
         }

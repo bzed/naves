@@ -290,6 +290,54 @@ pub struct OrphanedEdit {
     pub at: (f64, f64),
 }
 
+/// What an edit does to the object it took: `false` if it deleted it.
+pub(crate) fn apply_override(object: &mut PlacedObject, edit: &Override) -> bool {
+    match edit {
+        Override::Deleted => return false,
+        Override::Moved { x, y, yaw } => (object.x, object.y, object.yaw) = (*x, *y, *yaw),
+        Override::Replaced { model } => {
+            object.model.clone_from(model);
+            // the scale was made for the old model
+            object.scale = 1.0;
+        }
+    }
+    true
+}
+
+/// The object of its own that an edit that found no object becomes; `None` for a deletion.
+pub(crate) fn orphan_object(edit: &PinnedEdit) -> Option<PlacedObject> {
+    match &edit.edit {
+        Override::Deleted => None,
+        Override::Moved { x, y, yaw } => Some(PlacedObject {
+            id: None,
+            model: edit.generated_model.clone(),
+            x: *x,
+            y: *y,
+            yaw: *yaw,
+            scale: 1.0,
+        }),
+        Override::Replaced { model } => Some(PlacedObject {
+            id: None,
+            model: model.clone(),
+            x: edit.generated_at.0,
+            y: edit.generated_at.1,
+            yaw: edit.generated_yaw,
+            scale: 1.0,
+        }),
+    }
+}
+
+/// A pair of an edit and an object that could take it: the distance, the edit's id, the object's id, the object's index.
+pub(crate) type EditPair<'a> = (f64, &'a ObjectId, &'a ObjectId, usize);
+
+/// Nearest pair first; on the same distance the edit whose id sorts first, then the object.
+pub(crate) fn pair_order(a: &EditPair<'_>, b: &EditPair<'_>) -> std::cmp::Ordering {
+    a.0.total_cmp(&b.0)
+        .then_with(|| a.1.cmp(b.1))
+        .then_with(|| a.2.cmp(b.2))
+        .then_with(|| a.3.cmp(&b.3))
+}
+
 /// Applies the edits to the generated objects.
 ///
 /// An edit takes the object it names when that object still is the one the edit was made for: the same model, within
@@ -328,7 +376,7 @@ pub fn apply_overrides(
     // then by place, for the edits that did not find their object: every pair of an untaken edit and an untaken
     // object of its model within reach, nearest first, and each takes what is still free, so that the nearer edit
     // wins and not the one whose id sorts first
-    let mut pairs: Vec<(f64, &ObjectId, &ObjectId, usize)> = Vec::new();
+    let mut pairs: Vec<EditPair<'_>> = Vec::new();
     for (&id, &edit) in &edits {
         if taken.contains(&id) {
             continue;
@@ -343,12 +391,7 @@ pub fn apply_overrides(
             }
         }
     }
-    pairs.sort_by(|a, b| {
-        a.0.total_cmp(&b.0)
-            .then_with(|| a.1.cmp(b.1))
-            .then_with(|| a.2.cmp(b.2))
-            .then_with(|| a.3.cmp(&b.3))
-    });
+    pairs.sort_by(pair_order);
     for (_, id, _, index) in pairs {
         if taken.contains(&id) {
             continue;
@@ -371,16 +414,10 @@ pub fn apply_overrides(
             yaw: object.yaw,
             scale: object.scale,
         };
-        if let Some(edit) = edit {
-            match &edit.edit {
-                Override::Deleted => continue,
-                Override::Moved { x, y, yaw } => (object.x, object.y, object.yaw) = (*x, *y, *yaw),
-                Override::Replaced { model } => {
-                    object.model.clone_from(model);
-                    // the scale was made for the old model
-                    object.scale = 1.0;
-                }
-            }
+        if let Some(edit) = edit
+            && !apply_override(&mut object, &edit.edit)
+        {
+            continue;
         }
         placed.push(object);
     }
@@ -389,25 +426,9 @@ pub fn apply_overrides(
         if taken.contains(&id) {
             continue;
         }
-        let object = match &edit.edit {
-            // nothing to keep
-            Override::Deleted => continue,
-            Override::Moved { x, y, yaw } => PlacedObject {
-                id: None,
-                model: edit.generated_model.clone(),
-                x: *x,
-                y: *y,
-                yaw: *yaw,
-                scale: 1.0,
-            },
-            Override::Replaced { model } => PlacedObject {
-                id: None,
-                model: model.clone(),
-                x: edit.generated_at.0,
-                y: edit.generated_at.1,
-                yaw: edit.generated_yaw,
-                scale: 1.0,
-            },
+        // a deletion has nothing to keep
+        let Some(object) = orphan_object(edit) else {
+            continue;
         };
         orphans.push(OrphanedEdit {
             id: id.clone(),

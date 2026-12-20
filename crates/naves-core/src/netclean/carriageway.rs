@@ -927,6 +927,7 @@ fn merge_pair(
             bridge_offset: 0.0,
             paved_m: all_paved * share,
             unpaved_m: all_unpaved * share,
+            ways: crate::roadnet::union_ways(m.a.iter().chain(&m.b)),
             ..lowest.clone()
         };
         if piece.start > piece.end {

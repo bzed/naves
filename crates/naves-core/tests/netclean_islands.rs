@@ -685,3 +685,15 @@ fn a_boundary_that_is_one_road_is_kept_with_a_reason() {
     assert_eq!(kept.len(), 1, "{kept:?}");
     assert_eq!(kept[0].reason, "no_spine");
 }
+
+#[test]
+fn the_middle_line_is_made_of_the_ways_of_both_twins() {
+    let g = build_graph(&lens());
+    let (out, _, _) = collapse_islands(&g, &widths);
+    let mid = out
+        .stretches
+        .iter()
+        .find(|s| s.id == "2/island1")
+        .expect("the middle line");
+    assert_eq!(mid.ways, vec![2, 3]);
+}

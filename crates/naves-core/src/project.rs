@@ -3,6 +3,7 @@
 
 //! The project file `naves.toml`.
 
+use std::collections::BTreeMap;
 use std::io::Write;
 use std::ops::RangeInclusive;
 use std::path::{Component, Path, PathBuf};
@@ -51,6 +52,129 @@ pub struct Project {
     /// without the section keeps the weather of its climate.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub weather: Option<WeatherSettings>,
+    /// The seed and the overall density of the vegetation fills. Always written, so that a map's seed is visible
+    /// and does not change with a later default.
+    #[serde(default)]
+    pub vegetation: VegetationSettings,
+    /// Vegetation presets of the project (`[[fill]]`): each replaces the default preset with the same `id`.
+    #[serde(default, rename = "fill", skip_serializing_if = "Vec::is_empty")]
+    pub fills: Vec<FillSetting>,
+}
+
+/// The seed every random choice of the vegetation fills starts from, and their overall density.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct VegetationSettings {
+    /// The seed: the same seed and the same inputs give the same trees. At most `i64::MAX`, the largest integer
+    /// a TOML file holds.
+    #[serde(default)]
+    pub seed: u64,
+    /// Factor on every fill's density; 0 plants nothing, 1 is the default density of each fill.
+    #[serde(default = "default_vegetation_density")]
+    pub density: f64,
+    /// The altitude bands (`[[vegetation.band]]`); when there are any they replace the defaults of the climate.
+    #[serde(default, rename = "band", skip_serializing_if = "Vec::is_empty")]
+    pub bands: Vec<BandSetting>,
+    /// How the tree line wanders, thins out and ends (`"alpine"`, `"boreal"` or `"dry"`; design 9.6); without it
+    /// the climate decides (temperate: alpine, cold: boreal, dry: dry).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tree_line_profile: Option<crate::vegetation::bands::TreeLineProfile>,
+}
+
+/// One altitude band of `[[vegetation.band]]`: which trees grow below a real height.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct BandSetting {
+    /// The band reaches up to this real height in metres (the next band starts there).
+    pub below_m: f64,
+    /// The share of broadleaved trees, 0 to 1; 0.5 or more makes a forest floor without an OSM leaf type
+    /// deciduous.
+    #[serde(default)]
+    pub broadleaved: f64,
+    /// Factor on the density of the forest in this band, 0 to 1.
+    #[serde(default = "default_band_density")]
+    pub density: f64,
+    /// Tree species prefixes and their shares (any positive numbers; only the proportions count). A band without
+    /// trees but with bushes is a belt of bushes (the dwarf pines above the tree line).
+    #[serde(default)]
+    pub trees: BTreeMap<String, f64>,
+    /// Bush species prefixes and their shares.
+    #[serde(default)]
+    pub bushes: BTreeMap<String, f64>,
+}
+
+fn default_band_density() -> f64 {
+    1.0
+}
+
+/// The values [`VegetationSettings::density`] accepts (a factor on every fill).
+pub const VEGETATION_DENSITY: RangeInclusive<f64> = 0.0..=4.0;
+
+fn default_vegetation_density() -> f64 {
+    1.0
+}
+
+impl Default for VegetationSettings {
+    fn default() -> Self {
+        VegetationSettings {
+            seed: 0,
+            density: 1.0,
+            bands: Vec::new(),
+            tree_line_profile: None,
+        }
+    }
+}
+
+/// What grows: the keep-free distances of a preset follow from it.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum FillForm {
+    /// A tree.
+    Tree,
+    /// A bush.
+    Bush,
+}
+
+/// One `[[fill]]` of the project file: a vegetation preset that replaces the default one with the same `id`.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct FillSetting {
+    /// The preset it replaces (one of [`crate::vegetation::fills::PRESET_IDS`]).
+    pub id: String,
+    /// Whether the preset places trees or bushes.
+    pub form: FillForm,
+    /// No two objects of the preset are nearer than this, in map metres (at least 0.5); along a row (orchard,
+    /// vineyard, tree row, hedge) it is the distance between the objects.
+    pub spacing_m: f64,
+    /// Objects per hectare of map at density 1; 0 for none.
+    pub density_per_ha: f64,
+    /// Steeper ground gets nothing, in degrees (0 to 90).
+    #[serde(default = "default_max_slope")]
+    pub max_slope_deg: f64,
+    /// From this slope the density is halved, in degrees (0 to 90).
+    #[serde(default = "default_half_density_slope")]
+    pub half_density_from_deg: f64,
+    /// The smallest and largest scale of a model.
+    #[serde(default = "default_fill_scale")]
+    pub scale: (f64, f64),
+    /// The largest tilt of a bush in degrees (0 to 90).
+    #[serde(default)]
+    pub tilt_deg: f64,
+    /// Models and their weights. Without any, the preset picks its models from the tag file.
+    #[serde(default)]
+    pub models: BTreeMap<String, f64>,
+}
+
+fn default_max_slope() -> f64 {
+    45.0
+}
+
+fn default_half_density_slope() -> f64 {
+    35.0
+}
+
+fn default_fill_scale() -> (f64, f64) {
+    (0.9, 1.1)
 }
 
 /// The steepest grade a railway may have when a project does not say: 4 % (see [`crate::rail::RAIL_MAX_GRADE`]).
@@ -408,6 +532,8 @@ impl Project {
             rail: RailSettings::default(),
             ground: GroundSettings::default(),
             weather: None,
+            vegetation: VegetationSettings::default(),
+            fills: Vec::new(),
         }
     }
 
@@ -653,8 +779,119 @@ impl Project {
         if let Some(weather) = &self.weather {
             weather.validate()?;
         }
+        if i64::try_from(self.vegetation.seed).is_err() {
+            return invalid("vegetation.seed must be at most 9223372036854775807");
+        }
+        if !VEGETATION_DENSITY.contains(&self.vegetation.density) {
+            return invalid("vegetation.density must be between 0 and 4");
+        }
+        validate_bands(&self.vegetation.bands)?;
+        validate_fills(&self.fills)?;
         Ok(())
     }
+}
+
+/// Checks `[[vegetation.band]]`: every band has trees, heights ascend (a band may lie at or below 0 m, for a map below sea level), numbers are finite and shares are not negative.
+fn validate_bands(bands: &[BandSetting]) -> Result<(), ProjectError> {
+    let mut last = f64::NEG_INFINITY;
+    for (index, band) in bands.iter().enumerate() {
+        let number = index + 1;
+        if !(band.below_m.is_finite() && band.below_m > last) {
+            return invalid(format!(
+                "vegetation.band {number}: below_m must be finite and above the one before it"
+            ));
+        }
+        last = band.below_m;
+        if !(0.0..=1.0).contains(&band.broadleaved) {
+            return invalid(format!(
+                "vegetation.band {number}: broadleaved must be between 0 and 1"
+            ));
+        }
+        if !(0.0..=1.0).contains(&band.density) {
+            return invalid(format!(
+                "vegetation.band {number}: density must be between 0 and 1"
+            ));
+        }
+        let any_share = |m: &BTreeMap<String, f64>| m.values().any(|v| *v > 0.0);
+        if !any_share(&band.trees) && !any_share(&band.bushes) {
+            return invalid(format!(
+                "vegetation.band {number}: a band needs trees or bushes with a share above 0 (a band with trees only \
+                 is a forest, one with bushes only is a belt of dwarf pines; a band with neither would place trees of \
+                 any species; above the last band nothing grows)"
+            ));
+        }
+        for (what, shares) in [("trees", &band.trees), ("bushes", &band.bushes)] {
+            if shares.keys().any(|name| name.trim().is_empty()) {
+                return invalid(format!(
+                    "vegetation.band {number}: a species in {what} has no name"
+                ));
+            }
+            if shares.values().any(|v| !(v.is_finite() && *v >= 0.0)) {
+                return invalid(format!(
+                    "vegetation.band {number}: the shares in {what} must be finite and not negative"
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Checks `[[fill]]`: a known preset, finite numbers in range, and every preset at most once.
+fn validate_fills(fills: &[FillSetting]) -> Result<(), ProjectError> {
+    for (index, fill) in fills.iter().enumerate() {
+        let number = index + 1;
+        if !crate::vegetation::fills::PRESET_IDS.contains(&fill.id.as_str()) {
+            return invalid(format!(
+                "fill {number}: id \"{}\" is not a preset (one of {})",
+                fill.id,
+                crate::vegetation::fills::PRESET_IDS.join(", ")
+            ));
+        }
+        if fills.iter().take(index).any(|other| other.id == fill.id) {
+            return invalid(format!(
+                "fill {number}: the preset {} is replaced twice",
+                fill.id
+            ));
+        }
+        if !(fill.spacing_m.is_finite() && (0.5..=1000.0).contains(&fill.spacing_m)) {
+            return invalid(format!(
+                "fill {number}: spacing_m must be between 0.5 and 1000"
+            ));
+        }
+        if !(fill.density_per_ha.is_finite() && (0.0..=1.0e6).contains(&fill.density_per_ha)) {
+            return invalid(format!(
+                "fill {number}: density_per_ha must be between 0 and 1000000"
+            ));
+        }
+        for (name, degrees) in [
+            ("max_slope_deg", fill.max_slope_deg),
+            ("half_density_from_deg", fill.half_density_from_deg),
+            ("tilt_deg", fill.tilt_deg),
+        ] {
+            if !(degrees.is_finite() && (0.0..=90.0).contains(&degrees)) {
+                return invalid(format!("fill {number}: {name} must be between 0 and 90"));
+            }
+        }
+        let (low, high) = fill.scale;
+        if !(low.is_finite() && high.is_finite() && 0.0 < low && low <= high && high <= 10.0) {
+            return invalid(format!(
+                "fill {number}: scale must be two numbers 0 < smallest <= largest <= 10"
+            ));
+        }
+        for (model, weight) in &fill.models {
+            if model.trim().is_empty() || model.chars().any(char::is_control) {
+                return invalid(format!(
+                    "fill {number}: a model name is empty or has control characters"
+                ));
+            }
+            if !(weight.is_finite() && *weight >= 0.0) {
+                return invalid(format!(
+                    "fill {number}: the weights of the models must be finite and not negative"
+                ));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// The longest credit line; it ends up in `mod.cpp` and `ATTRIBUTION.txt`.

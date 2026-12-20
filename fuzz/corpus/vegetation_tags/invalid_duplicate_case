@@ -1,0 +1,2 @@
+'a' = { species = 'x', leaf = 'broadleaved', kind = 'tree', size = 2, stand = 'forest', climate = [] }
+'A' = { species = 'x', leaf = 'broadleaved', kind = 'tree', size = 2, stand = 'forest', climate = [] }

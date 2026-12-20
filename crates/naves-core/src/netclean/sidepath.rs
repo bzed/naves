@@ -1649,6 +1649,7 @@ mod tests {
                 link: false,
                 unclassified: false,
                 path: false,
+                ways: Vec::new(),
             })
             .collect();
         rebuilt(stretches)

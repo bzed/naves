@@ -75,6 +75,14 @@ fn new_project(home: &Path) -> PathBuf {
 }
 
 #[test]
+fn new_writes_the_vegetation_seed() {
+    let home = tempfile::tempdir().unwrap();
+    let proj = new_project(home.path());
+    let toml = std::fs::read_to_string(proj.join("naves.toml")).unwrap();
+    assert!(toml.contains("[vegetation]\nseed = 0\n"), "{toml}");
+}
+
+#[test]
 fn fetch_help_names_the_project_folder() {
     let home = tempfile::tempdir().unwrap();
     let out = naves(home.path())

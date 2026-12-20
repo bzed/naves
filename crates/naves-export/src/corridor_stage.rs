@@ -3718,6 +3718,7 @@ mod tests {
             unclassified: false,
             service: false,
             path: false,
+            ways: Vec::new(),
         }
     }
 

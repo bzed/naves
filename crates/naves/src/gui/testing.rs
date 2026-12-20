@@ -34,6 +34,8 @@ pub struct FakeState {
     pub queued: Vec<ViewEvent>,
     /// What `project` answers.
     pub projected: Option<egui::Pos2>,
+    /// Whether it says it is a 3D view.
+    pub three_d: bool,
 }
 
 /// Shared access to a [`FakeViewport`] that the app owns.
@@ -66,6 +68,14 @@ impl Viewport for FakeViewport {
         state.generations.push(frame.generation);
         state.layers = frame.layers.to_vec();
         std::mem::take(&mut state.queued)
+    }
+
+    fn kind(&self) -> super::viewport::ViewKind {
+        if self.0.borrow().three_d {
+            super::viewport::ViewKind::ThreeD
+        } else {
+            super::viewport::ViewKind::Map
+        }
     }
 
     fn focus(&self) -> Option<ViewFocus> {

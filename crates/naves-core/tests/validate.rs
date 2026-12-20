@@ -638,6 +638,14 @@ fn the_rule_ids_are_distinct_snake_case_words() {
         Rule::CorridorException,
         Rule::BridgeDeckFarFromGround,
         Rule::BridgeClearanceImplausible,
+        Rule::VegetationModelMissing,
+        Rule::VegetationModelUntagged,
+        Rule::TreeOnRoad,
+        Rule::TreeInWater,
+        Rule::TreeOnRail,
+        Rule::TreeInBuilding,
+        Rule::TreeAboveTreeLine,
+        Rule::VegetationFollowersDropped,
     ];
     assert_eq!(rules, Rule::ALL);
     let mut ids: Vec<&str> = rules.iter().map(|r| r.id()).collect();
@@ -650,6 +658,14 @@ fn the_rule_ids_are_distinct_snake_case_words() {
     assert_eq!(ids.len(), rules.len());
     assert_eq!(Rule::OsmSourceChanged.id(), "osm_source_changed");
     assert_eq!(Rule::OsmSourcesChanged.id(), "osm_sources_changed");
+    assert_eq!(
+        Rule::VegetationModelMissing.id(),
+        "vegetation_model_missing"
+    );
+    assert_eq!(
+        Rule::VegetationModelUntagged.id(),
+        "vegetation_model_untagged"
+    );
     assert_eq!(Rule::RoadNotDrivable.id(), "road_not_drivable");
     assert_eq!(Rule::RoadDuplicateDropped.id(), "road_duplicate_dropped");
     assert_eq!(Rule::BridgeClearance.id(), "bridge_clearance");
@@ -2959,4 +2975,476 @@ fn a_family_is_a_rail_by_its_line_kind() {
         );
     }
     assert!(Family::RailSmall.is_rail() && !Family::Asf3.is_rail());
+}
+
+// ---- the tree checks ----
+
+mod trees {
+    use naves_core::climate::Climate;
+    use naves_core::heightmap::Heightmap;
+    use naves_core::objects::PlacedObject;
+    use naves_core::project::Scale;
+    use naves_core::surround::{ExclusionMask, KeepKind, KeptShape, Outline, Surroundings};
+    use naves_core::validate::{Rule, VegetationChecks, Violation, check_vegetation};
+    use naves_core::vegetation::VegetationReport;
+    use naves_core::vegetation::bands::{Band, TreeLineProfile, Wander, default_bands};
+    use naves_core::vegetation::tags::{Kind, Leaf, Stand, TreeTags};
+    use std::collections::BTreeMap;
+
+    fn tree(x: f64, y: f64) -> PlacedObject {
+        PlacedObject {
+            id: None,
+            model: "dz\\plants\\tree\\t_piceaabies_2f.p3d".to_string(),
+            x,
+            y,
+            yaw: 0.0,
+            scale: 1.0,
+        }
+    }
+
+    fn square(kind: KeepKind, at: (f64, f64), half: f64) -> KeptShape {
+        KeptShape {
+            kind,
+            outline: Outline::Ring {
+                outer: vec![
+                    (at.0 - half, at.1 - half),
+                    (at.0 + half, at.1 - half),
+                    (at.0 + half, at.1 + half),
+                    (at.0 - half, at.1 + half),
+                ],
+                holes: Vec::new(),
+            },
+            trees_m: 3.0,
+            bushes_m: 1.0,
+            way: None,
+        }
+    }
+
+    fn strip(kind: KeepKind, y: f64) -> KeptShape {
+        KeptShape {
+            kind,
+            outline: Outline::Strip {
+                line: vec![(0.0, y), (400.0, y)],
+                half_m: 3.5,
+            },
+            trees_m: 3.0,
+            bushes_m: 1.0,
+            way: None,
+        }
+    }
+
+    fn mask(shapes: Vec<KeptShape>) -> ExclusionMask {
+        let s = Surroundings {
+            lines: Vec::new(),
+            kept: shapes,
+        };
+        ExclusionMask::new(&s, 500.0)
+    }
+
+    fn hm(height: f32) -> Heightmap {
+        Heightmap {
+            size: 64,
+            cell_m: 500.0 / 64.0,
+            h: vec![height; 64 * 64],
+        }
+    }
+
+    fn scale() -> Scale {
+        Scale {
+            horizontal: 1.0,
+            height: 1.0,
+        }
+    }
+
+    const BUSH: &str = "dz\\plants\\bush\\b_corylus.p3d";
+    const PINE: &str = "dz\\plants\\tree\\t_pinussylvestris_1s.p3d";
+    const BIG_PINE: &str = "dz\\plants\\tree\\t_pinussylvestris_3f.p3d";
+
+    fn tags() -> BTreeMap<String, TreeTags> {
+        let tag = |kind| TreeTags {
+            species: "x".to_string(),
+            leaf: Leaf::Broadleaved,
+            kind,
+            size: 1,
+            stand: Stand::Forest,
+            climate: Vec::new(),
+            variant: None,
+            hedge: false,
+            fruit: false,
+            riparian: false,
+        };
+        BTreeMap::from([
+            (
+                "dz\\plants\\tree\\t_piceaabies_2f.p3d".to_string(),
+                tag(Kind::Tree),
+            ),
+            (BUSH.to_string(), tag(Kind::Bush)),
+            (
+                PINE.to_string(),
+                TreeTags {
+                    species: "pinussylvestris".to_string(),
+                    ..tag(Kind::Tree)
+                },
+            ),
+            (
+                BIG_PINE.to_string(),
+                TreeTags {
+                    species: "pinussylvestris".to_string(),
+                    size: 3,
+                    ..tag(Kind::Tree)
+                },
+            ),
+        ])
+    }
+
+    /// `check_vegetation` on a ground of `height` metres with the alpine tree line.
+    fn check(
+        trees: &[PlacedObject],
+        mask: &ExclusionMask,
+        bands: &[Band],
+        height: f32,
+        report: &VegetationReport,
+    ) -> Vec<Violation> {
+        let (hm, scale, tags) = (hm(height), scale(), tags());
+        let ground = VegetationChecks {
+            bands,
+            hm: &hm,
+            scale: &scale,
+            wander: Wander {
+                seed: 0,
+                southern: false,
+                profile: TreeLineProfile::Alpine,
+            },
+            tags: &tags,
+        };
+        check_vegetation(trees, mask, &ground, report)
+    }
+
+    fn bush(x: f64, y: f64) -> PlacedObject {
+        PlacedObject {
+            model: BUSH.to_string(),
+            ..tree(x, y)
+        }
+    }
+
+    fn run(
+        trees: &[PlacedObject],
+        shapes: Vec<KeptShape>,
+        bands: &[Band],
+        height: f32,
+        report: &VegetationReport,
+    ) -> Vec<Rule> {
+        check(trees, &mask(shapes), bands, height, report)
+            .iter()
+            .map(|v| v.rule)
+            .collect()
+    }
+
+    fn bands() -> Vec<Band> {
+        default_bands(Climate::Temperate)
+    }
+
+    #[test]
+    fn a_tree_on_a_road_or_path_is_reported() {
+        let r = VegetationReport::default();
+        for kind in [KeepKind::Road, KeepKind::Path] {
+            let found = run(
+                &[tree(100.0, 100.5)],
+                vec![strip(kind, 100.0)],
+                &bands(),
+                100.0,
+                &r,
+            );
+            assert_eq!(found, vec![Rule::TreeOnRoad], "{kind:?}");
+        }
+    }
+
+    #[test]
+    fn a_tree_in_water_is_reported() {
+        let r = VegetationReport::default();
+        let found = run(
+            &[tree(50.0, 50.0)],
+            vec![square(KeepKind::WaterBank, (50.0, 50.0), 20.0)],
+            &bands(),
+            100.0,
+            &r,
+        );
+        assert_eq!(found, vec![Rule::TreeInWater]);
+    }
+
+    #[test]
+    fn a_tree_on_a_rail_bed_is_reported() {
+        let r = VegetationReport::default();
+        let found = run(
+            &[tree(100.0, 101.0)],
+            vec![strip(KeepKind::RailBed, 100.0)],
+            &bands(),
+            100.0,
+            &r,
+        );
+        assert_eq!(found, vec![Rule::TreeOnRail]);
+    }
+
+    #[test]
+    fn a_tree_in_a_building_lot_deck_or_placed_model_is_reported() {
+        let r = VegetationReport::default();
+        for kind in [
+            KeepKind::Building,
+            KeepKind::Lot,
+            KeepKind::Deck,
+            KeepKind::PlacedModel,
+        ] {
+            let found = run(
+                &[tree(50.0, 50.0)],
+                vec![square(kind, (50.0, 50.0), 10.0)],
+                &bands(),
+                100.0,
+                &r,
+            );
+            assert_eq!(found, vec![Rule::TreeInBuilding], "{kind:?}");
+        }
+    }
+
+    #[test]
+    fn a_tree_above_the_tree_line_is_reported() {
+        let r = VegetationReport::default();
+        let found = run(&[tree(10.0, 10.0)], Vec::new(), &bands(), 2500.0, &r);
+        assert_eq!(found, vec![Rule::TreeAboveTreeLine]);
+    }
+
+    #[test]
+    fn tree_above_tree_line_uses_the_effective_height() {
+        let r = VegetationReport::default();
+        // 2040 m real is in the dwarf-pine belt, but within its lowest 100 m, where single trees stand
+        let found = run(&[tree(10.0, 10.0)], Vec::new(), &bands(), 2040.0, &r);
+        assert_eq!(found, Vec::<Rule>::new());
+        // 2160 m is above the belt's Kampfzone whatever the noise (60 m) says
+        let found = run(&[tree(10.0, 10.0)], Vec::new(), &bands(), 2160.0, &r);
+        assert_eq!(found, vec![Rule::TreeAboveTreeLine]);
+        // a band without trees never has a Kampfzone of its own
+        let bushes_only = vec![Band {
+            below_m: 3000.0,
+            broadleaved: 0.0,
+            density: 1.0,
+            trees: Vec::new(),
+            bushes: vec![("picea".to_string(), 1.0)],
+        }];
+        let found = run(&[tree(10.0, 10.0)], Vec::new(), &bushes_only, 100.0, &r);
+        assert_eq!(found, vec![Rule::TreeAboveTreeLine]);
+        // the message says which height counted
+        let found = check(&[tree(10.0, 10.0)], &mask(Vec::new()), &bands(), 2500.0, &r);
+        assert!(
+            found[0].message.contains("effective"),
+            "{}",
+            found[0].message
+        );
+    }
+
+    fn of_fill(fill: &str, at: (f64, f64)) -> PlacedObject {
+        PlacedObject {
+            id: Some(naves_core::objects::ObjectId {
+                feature: format!("{fill}:1:2"),
+                preset: "veg".to_string(),
+                slot: 0,
+            }),
+            ..tree(at.0, at.1)
+        }
+    }
+
+    #[test]
+    fn a_tree_of_the_dwarf_pine_fill_is_fine_in_the_belt_and_nowhere_else_above_the_line() {
+        let r = VegetationReport::default();
+        // 2200 m is the middle of the belt (2000 to 2300 m), whatever the noise says
+        let pine = PlacedObject {
+            model: PINE.to_string(),
+            ..of_fill("dwarf_pine", (10.0, 10.0))
+        };
+        assert_eq!(
+            run(
+                std::slice::from_ref(&pine),
+                Vec::new(),
+                &bands(),
+                2200.0,
+                &r
+            ),
+            Vec::<Rule>::new()
+        );
+        // a tree of the forest at the same height is a finding
+        let forest = of_fill("forest", (10.0, 10.0));
+        assert_eq!(
+            run(&[forest], Vec::new(), &bands(), 2200.0, &r),
+            vec![Rule::TreeAboveTreeLine]
+        );
+        // and the pine is a finding above the belt
+        assert_eq!(
+            run(&[pine], Vec::new(), &bands(), 2500.0, &r),
+            vec![Rule::TreeAboveTreeLine]
+        );
+    }
+
+    #[test]
+    fn tree_above_tree_line_accepts_only_belt_plants() {
+        let r = VegetationReport::default();
+        // 2200 m: the middle of the belt. A spruce of the dwarf-pine fill is no dwarf pine
+        let spruce = of_fill("dwarf_pine", (10.0, 10.0));
+        assert_eq!(
+            run(&[spruce], Vec::new(), &bands(), 2200.0, &r),
+            vec![Rule::TreeAboveTreeLine]
+        );
+        // the small pine and the bushes of the belt are fine
+        let pine = PlacedObject {
+            model: PINE.to_string(),
+            ..of_fill("dwarf_pine/thicket", (10.0, 10.0))
+        };
+        let bush = PlacedObject {
+            model: BUSH.to_string(),
+            ..of_fill("dwarf_pine", (20.0, 10.0))
+        };
+        assert_eq!(
+            run(&[pine, bush], Vec::new(), &bands(), 2200.0, &r),
+            Vec::<Rule>::new()
+        );
+    }
+
+    #[test]
+    fn a_small_pine_of_belt_scrub_is_fine_in_the_belt_only() {
+        let r = VegetationReport::default();
+        let pine = |fill: &str| PlacedObject {
+            model: PINE.to_string(),
+            ..of_fill(fill, (10.0, 10.0))
+        };
+        for fill in ["scrub", "corridor_scrub"] {
+            assert_eq!(
+                run(&[pine(fill)], Vec::new(), &bands(), 2200.0, &r),
+                Vec::<Rule>::new(),
+                "{fill}"
+            );
+            // above the belt the pine is a finding
+            assert_eq!(
+                run(&[pine(fill)], Vec::new(), &bands(), 2500.0, &r),
+                vec![Rule::TreeAboveTreeLine],
+                "{fill}"
+            );
+        }
+        // another tree of scrub in the belt is still a finding
+        assert_eq!(
+            run(
+                &[of_fill("scrub", (10.0, 10.0))],
+                Vec::new(),
+                &bands(),
+                2200.0,
+                &r
+            ),
+            vec![Rule::TreeAboveTreeLine]
+        );
+    }
+
+    #[test]
+    fn only_a_small_scots_pine_is_a_belt_plant() {
+        let r = VegetationReport::default();
+        // 2200 m is the middle of the belt: a Scots pine of size 3 is a forest tree, whichever fill it belongs to
+        for fill in ["dwarf_pine", "scrub", "single_tree"] {
+            let big = PlacedObject {
+                model: BIG_PINE.to_string(),
+                ..of_fill(fill, (10.0, 10.0))
+            };
+            let found = run(&[big], Vec::new(), &bands(), 2200.0, &r);
+            assert_eq!(found, vec![Rule::TreeAboveTreeLine], "{fill}");
+        }
+    }
+
+    #[test]
+    fn a_bush_above_the_tree_line_is_no_finding() {
+        let r = VegetationReport::default();
+        let found = run(&[bush(10.0, 10.0)], Vec::new(), &bands(), 2500.0, &r);
+        assert_eq!(found, Vec::<Rule>::new());
+    }
+
+    #[test]
+    fn a_tree_in_a_band_with_bushes_only_is_reported() {
+        let r = VegetationReport::default();
+        let bushes_only = vec![Band {
+            below_m: 3000.0,
+            broadleaved: 0.0,
+            density: 1.0,
+            trees: Vec::new(),
+            bushes: vec![("betula".to_string(), 1.0)],
+        }];
+        let found = run(&[tree(10.0, 10.0)], Vec::new(), &bushes_only, 2500.0, &r);
+        assert_eq!(found, vec![Rule::TreeAboveTreeLine]);
+    }
+
+    #[test]
+    fn a_tree_in_a_piste_or_aeroway_is_reported_and_the_tree_line_still_runs() {
+        let r = VegetationReport::default();
+        for kind in [KeepKind::Piste, KeepKind::Aeroway] {
+            let found = run(
+                &[tree(50.0, 50.0)],
+                vec![square(kind, (50.0, 50.0), 20.0)],
+                &bands(),
+                2500.0,
+                &r,
+            );
+            assert_eq!(found, vec![Rule::TreeInBuilding, Rule::TreeAboveTreeLine]);
+        }
+        // under a power line, where only the tree line can speak
+        let found = run(
+            &[tree(100.0, 100.5)],
+            vec![strip(KeepKind::PowerLine, 100.0)],
+            &bands(),
+            2500.0,
+            &r,
+        );
+        assert_eq!(found, vec![Rule::TreeAboveTreeLine]);
+    }
+
+    #[test]
+    fn dropped_followers_are_one_finding_with_the_worst_site() {
+        let r = VegetationReport {
+            followers_dropped: 3,
+            followers_dropped_site: Some((12.0, 34.0)),
+            ..VegetationReport::default()
+        };
+        let found = check(&[], &mask(Vec::new()), &bands(), 100.0, &r);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].rule, Rule::VegetationFollowersDropped);
+        assert_eq!(found[0].at, (12.0, 34.0));
+        assert!(
+            found[0].message.starts_with("3 hedges"),
+            "{}",
+            found[0].message
+        );
+    }
+
+    #[test]
+    fn a_clean_build_has_no_tree_findings() {
+        let r = VegetationReport::default();
+        let trees = [tree(100.0, 120.0), tree(300.0, 300.0), tree(60.0, 400.0)];
+        let shapes = vec![
+            strip(KeepKind::Road, 100.0),
+            square(KeepKind::Building, (300.0, 100.0), 10.0),
+            square(KeepKind::WaterBank, (400.0, 400.0), 20.0),
+        ];
+        let found: Vec<Rule> = run(&trees, shapes, &bands(), 100.0, &r);
+        assert_eq!(found, Vec::<Rule>::new());
+    }
+
+    #[test]
+    fn the_rules_are_build_only_with_their_ids() {
+        for (rule, id) in [
+            (Rule::TreeOnRoad, "tree_on_road"),
+            (Rule::TreeInWater, "tree_in_water"),
+            (Rule::TreeOnRail, "tree_on_rail"),
+            (Rule::TreeInBuilding, "tree_in_building"),
+            (Rule::TreeAboveTreeLine, "tree_above_tree_line"),
+            (
+                Rule::VegetationFollowersDropped,
+                "vegetation_followers_dropped",
+            ),
+        ] {
+            assert_eq!(rule.id(), id);
+            assert!(rule.is_build_only());
+            assert!(Rule::ALL.contains(&rule));
+        }
+    }
 }
