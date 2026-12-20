@@ -22,6 +22,7 @@ use naves_core::features::{
 use naves_core::heightmap::{Heightmap, MapGeo};
 use naves_core::osm::{water_nodes_from, water_ways_from};
 use naves_core::project::Project;
+use naves_core::roadnet::NO_NODE;
 use naves_core::validate::{Rule, Violation};
 use naves_core::water::network::{FlowNetwork, NodeRef, flow_network};
 use naves_core::water::{WATER_AREA_MARGIN_M, WATER_ENABLED, WaterAreaKind, water_areas};
@@ -2374,6 +2375,132 @@ fn the_lake_of_the_network_carries_its_holes_and_its_season() {
     // the island is no water of the lake, and the water around it is
     assert!(!lake.holds((150.0, 150.0)), "the island is no water");
     assert!(lake.holds((120.0, 150.0)), "the water around it is");
+}
+
+#[test]
+fn a_waterway_drawn_through_a_lake_is_cut_at_the_shore() {
+    // review ruling R1: the water inside a lake is the lake's, so a waterway drawn through one gives the part before it,
+    // which flows into the lake, and the part after it, which starts in the lake — and nothing in between.
+    let (lake, lake_refs) = square(5, (100.0, 100.0), 100.0);
+    let mut nodes = lake;
+    nodes.extend([(1, (150.0, 50.0)), (2, (150.0, 150.0)), (3, (150.0, 250.0))]);
+    let data = osm(
+        &nodes,
+        &[
+            (10, &[1, 2, 3], &STREAM),
+            (30, &lake_refs, &[("natural", "water")]),
+        ],
+        &[],
+    );
+    let (net, found) = network_on(&data, &terrain(|_, _| 100.0));
+    assert!(found.is_empty(), "{found:?}");
+    assert_eq!(net.lakes.len(), 1);
+    let ids = reach_ids(&net);
+    assert_eq!(
+        ids,
+        vec!["10#0/0", "10#0/1"],
+        "the parts of the line: {ids:?}"
+    );
+    let before = &net.reaches[0];
+    let after = &net.reaches[1];
+    // the part before ends on the south shore and flows into the lake
+    assert_place(before.points.last().copied(), (150.0, 100.0));
+    assert_eq!(
+        before.downstream,
+        Some(NodeRef::Lake("osm/way/30".to_string()))
+    );
+    // the part after starts on the north shore, in the lake
+    assert_place(after.points.first().copied(), (150.0, 200.0));
+    assert!(
+        net.lakes[0].holds((150.0, 200.0)),
+        "the water it starts in is the lake's"
+    );
+    // a shore end is no OpenStreetMap node
+    assert_eq!(before.nodes, [1, NO_NODE]);
+    assert_eq!(after.nodes, [NO_NODE, 3]);
+    // and nothing of the line inside the lake is left
+    assert!(
+        net.reaches.iter().all(|reach| reach
+            .points
+            .iter()
+            .all(|&p| p.1 <= 100.0 + 1.0 || p.1 >= 200.0 - 1.0)),
+        "no reach lies in the lake: {:?}",
+        net.reaches
+            .iter()
+            .map(|r| r.points.clone())
+            .collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn a_waterway_only_short_in_a_lake_runs_on_through_it() {
+    // review ruling R1: a stretch inside a lake shorter than 2 m is no lake to cross, so the line runs on through it
+    let (lake, lake_refs) = square(5, (100.0, 100.0), 100.0);
+    let mut nodes = lake;
+    // a way that dips half a metre into the lake's south shore and comes out again: a metre and a half of water
+    nodes.extend([(1, (150.0, 99.5)), (2, (151.0, 100.5)), (3, (152.0, 99.5))]);
+    let data = osm(
+        &nodes,
+        &[
+            (10, &[1, 2, 3], &STREAM),
+            (30, &lake_refs, &[("natural", "water")]),
+        ],
+        &[],
+    );
+    let (net, found) = network_on(&data, &terrain(|_, _| 100.0));
+    assert!(found.is_empty(), "{found:?}");
+    assert_eq!(reach_ids(&net), vec!["10#0"], "one reach runs through");
+    assert_eq!(
+        net.reaches[0].nodes,
+        [1, 3],
+        "the line keeps its own two nodes"
+    );
+}
+
+#[test]
+fn a_waterway_wholly_in_a_lake_gives_no_reach() {
+    // review ruling R1: the water of a line that never leaves a lake is the lake's, so it is no reach of its own
+    let (lake, lake_refs) = square(5, (100.0, 100.0), 100.0);
+    let mut nodes = lake;
+    nodes.extend([(1, (120.0, 120.0)), (2, (180.0, 180.0))]);
+    let data = osm(
+        &nodes,
+        &[
+            (10, &[1, 2], &STREAM),
+            (30, &lake_refs, &[("natural", "water")]),
+        ],
+        &[],
+    );
+    let (net, found) = network_on(&data, &terrain(|_, _| 100.0));
+    assert!(found.is_empty(), "{found:?}");
+    assert!(net.reaches.is_empty(), "{:?}", reach_ids(&net));
+    assert_eq!(net.lakes.len(), 1);
+}
+
+#[test]
+fn an_island_in_a_lake_is_no_water_for_a_waterway_through_it() {
+    // review ruling R1: an island counts as outside, so a waterway that crosses one has a reach over the island
+    let (outer, outer_refs) = square(1, (100.0, 100.0), 100.0);
+    let (inner, inner_refs) = square(5, (140.0, 140.0), 20.0);
+    let mut nodes: Vec<(i64, Pt)> = [outer, inner].concat();
+    nodes.extend([(20, (150.0, 50.0)), (21, (150.0, 250.0))]);
+    let data = osm(
+        &nodes,
+        &[
+            (10, &[20, 21], &STREAM),
+            (30, &outer_refs, &[("natural", "water")]),
+            (31, &inner_refs, &[]),
+        ],
+        &[(40, &[("natural", "water")], &[(30, false), (31, true)])],
+    );
+    let (net, found) = network_on(&data, &terrain(|_, _| 100.0));
+    assert!(found.is_empty(), "{found:?}");
+    // the part before the lake, the part over the island, and the part after the lake
+    let ids = reach_ids(&net);
+    assert_eq!(ids, vec!["10#0/0", "10#0/1", "10#0/2"], "{ids:?}");
+    let over = &net.reaches[1];
+    assert_place(over.points.first().copied(), (150.0, 140.0));
+    assert_place(over.points.last().copied(), (150.0, 160.0));
 }
 
 #[test]

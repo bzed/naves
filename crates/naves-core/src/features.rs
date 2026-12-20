@@ -913,7 +913,7 @@ impl<'a> RiverArea<'a> {
 /// Where the segment from `from` to `to` crosses the segment from `edge_from` to `edge_to`, as the parameter of the
 /// crossing along `from`..`to`, for a crossing inside that segment. Two parallel segments, and a pair that only
 /// touches at an end, give nothing: a part that ends on an outline is decided by its own midpoint.
-fn crossing(
+pub(crate) fn crossing(
     from: (f64, f64),
     to: (f64, f64),
     edge_from: (f64, f64),

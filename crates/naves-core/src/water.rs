@@ -43,6 +43,10 @@ pub const WATERWAY_MIN_RISE_M: f64 = 2.0;
 /// (review finding I2).
 pub const LAKE_SHORE_TOLERANCE_M: f64 = 1.0;
 
+/// How long a stretch of a waterway inside a lake must be, in metres, before the lake is a lake the water is cut out of:
+/// a way that only clips the shore of a lake runs on through it (review ruling R1).
+pub const LAKE_MIN_INSIDE_M: f64 = 2.0;
+
 /// How far from a water area the corridor step keeps a road or a railway it moves, in metres: the piece of a road at a
 /// node stands that far past the end of its line, and the validator tests the origin of a piece (corridor plan Task 16,
 /// part B3a; the stand at (5612, 5046) was 4.2 m past the line).

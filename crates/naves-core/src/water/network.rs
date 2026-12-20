@@ -23,9 +23,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::corridor::{Channel, Obstacle, Pt, WaterClass};
 use crate::features::{Feature, FeatureKind, RiverAreas, WaterStep};
 use crate::heightmap::Heightmap;
+use crate::roadnet::NO_NODE;
 use crate::validate::{Rule, Violation};
 use crate::water::{
-    LAKE_SHORE_TOLERANCE_M, WATER_AREA_MARGIN_M, WATERWAY_MIN_RISE_M, WaterArea, WaterAreaKind,
+    LAKE_MIN_INSIDE_M, LAKE_SHORE_TOLERANCE_M, WATER_AREA_MARGIN_M, WATERWAY_MIN_RISE_M, WaterArea,
+    WaterAreaKind,
 };
 
 /// What a reach flows into: another reach, or a lake.
@@ -136,9 +138,14 @@ impl Lake {
             return false;
         }
         // the shore of the lake and the shore of an island in it are both the edge of its water
-        if self.shore_distance(p) <= LAKE_SHORE_TOLERANCE_M {
-            return true;
-        }
+        self.shore_distance(p) <= LAKE_SHORE_TOLERANCE_M || self.in_water(p)
+    }
+
+    /// Whether `p` lies in the water of the lake itself: inside its outline and on no island, with no slack at the
+    /// shore. A waterway that only clips the shore of a lake needs this strict test, or its whole length would be near
+    /// enough to the water to count (review ruling R1).
+    #[must_use]
+    pub fn in_water(&self, p: Pt) -> bool {
         crate::lot::ring_contains(&self.outline, p)
             && !self
                 .holes
@@ -276,7 +283,7 @@ pub fn flow_network(
     let lakes = lakes_of(areas, base);
     let lake_nodes = LakeNodes::of(&lakes);
     let mut violations = Vec::new();
-    let (mut reaches, runs) = reaches_of(features, &rivers, &mut violations);
+    let (mut reaches, runs) = reaches_of(features, &rivers, &lake_nodes, &mut violations);
     turn_chains(&mut reaches, &runs, &lake_nodes, base, &mut violations);
     let links = break_loops(&mut reaches, &lake_nodes, base, &mut violations);
     // the ids are read before the links are written into the reaches: a link names its target by its index
@@ -349,6 +356,16 @@ struct LakeBox {
     hi: Pt,
 }
 
+impl LakeBox {
+    /// Whether the box of the segment from `a` to `b` meets the box of the lake.
+    fn meets(&self, a: Pt, b: Pt) -> bool {
+        a.0.min(b.0) <= self.hi.0
+            && a.0.max(b.0) >= self.lo.0
+            && a.1.min(b.1) <= self.hi.1
+            && a.1.max(b.1) >= self.lo.1
+    }
+}
+
 /// The lakes a reach may end in, with the box of each outline: a lake, a pond or a reservoir, never the area of a river.
 struct LakeNodes<'a> {
     /// The lakes themselves, for the ring test.
@@ -387,9 +404,68 @@ impl<'a> LakeNodes<'a> {
             .map(|boxed| boxed.lake)
     }
 
+    /// The index of the lake whose water `p` lies in, the box first: the strict test, no slack at the shore.
+    fn wets(&self, p: Pt) -> Option<usize> {
+        self.boxes
+            .iter()
+            .find(|boxed| {
+                in_box(boxed.lo, boxed.hi, p)
+                    && self
+                        .lakes
+                        .get(boxed.lake)
+                        .is_some_and(|lake| lake.in_water(p))
+            })
+            .map(|boxed| boxed.lake)
+    }
+
     /// The id of the lake at `index`.
     fn id(&self, index: usize) -> Option<&str> {
         self.lakes.get(index).map(|lake| lake.id.as_str())
+    }
+
+    /// The stretches of the segment from `a` to `b` that lie in the water of a lake, as parameters `(t0, t1)` in order.
+    ///
+    /// The crossings of the outlines and of the islands are the only places the water can begin or end, and the middle
+    /// of a stretch between two of them decides which it is: two lakes that meet are one stretch of water, and an
+    /// island in a lake is no water.
+    fn inside_spans(&self, a: Pt, b: Pt) -> Vec<(f64, f64)> {
+        let mut cuts: Vec<f64> = vec![0.0, 1.0];
+        for boxed in self.boxes.iter().filter(|boxed| boxed.meets(a, b)) {
+            let Some(lake) = self.lakes.get(boxed.lake) else {
+                continue;
+            };
+            for ring in std::iter::once(&lake.outline).chain(lake.holes.iter()) {
+                for pair in ring.windows(2) {
+                    let &[c, d] = pair else {
+                        continue;
+                    };
+                    if let Some(t) = crate::features::crossing(a, b, c, d) {
+                        cuts.push(t);
+                    }
+                }
+            }
+        }
+        cuts.sort_by(f64::total_cmp);
+        cuts.dedup_by(|one, other| (*one - *other).abs() < 1e-9);
+        let mut spans: Vec<(f64, f64)> = Vec::new();
+        for window in cuts.windows(2) {
+            let &[from, to] = window else {
+                continue;
+            };
+            if to <= from {
+                continue;
+            }
+            let at = crate::features::lerp(a, b, f64::midpoint(from, to));
+            if self.wets(at).is_none() {
+                continue;
+            }
+            match spans.last_mut() {
+                // the same water goes on: the crossing was the seam of two lakes or the corner of a ring
+                Some(last) if from <= last.1 + 1e-9 => last.1 = last.1.max(to),
+                _ => spans.push((from, to)),
+            }
+        }
+        spans
     }
 }
 
@@ -545,6 +621,7 @@ fn runs_on_map(ring: &[Pt], side: f64) -> Vec<Vec<Pt>> {
 fn reaches_of(
     features: &[Feature],
     rivers: &Rivers<'_>,
+    lake_nodes: &LakeNodes<'_>,
     violations: &mut Vec<Violation>,
 ) -> (Vec<Reach>, Vec<LineRun>) {
     let mut lines: Vec<&Feature> = features
@@ -588,56 +665,199 @@ fn reaches_of(
             }
             continue;
         }
-        let cuts = cuts_of(nodes, &counts);
-        let pieces = cuts.len().saturating_sub(1);
-        let first_reach = reaches.len();
-        for (k, cut) in cuts.windows(2).enumerate() {
-            let &[first, last] = cut else {
-                continue;
-            };
-            let (Some(line_points), Some(line_nodes)) =
-                (points.get(first..=last), nodes.get(first..=last))
-            else {
-                continue;
-            };
-            let (Some(&from), Some(&to)) = (line_nodes.first(), line_nodes.last()) else {
-                continue;
-            };
-            let (in_area, area_width) = rivers.measure(line_points);
-            if in_area && area_width.is_none() {
-                tracing::warn!(
-                    "the area of a river that holds {} is no width the map builds: the bed of its class stays",
-                    line.id
-                );
+        // the water inside a lake is the lake's: the line gives the parts outside the lakes, each cut where it meets
+        // another waterway
+        let parts = outside_parts(points, nodes, lake_nodes);
+        let cut_up: Vec<Vec<(usize, usize)>> = parts
+            .iter()
+            .map(|(_, part_nodes)| ranges_of(part_nodes, &counts))
+            .collect();
+        let pieces: usize = cut_up.iter().map(Vec::len).sum();
+        let mut k = 0;
+        for ((part_points, part_nodes), ranges) in parts.iter().zip(&cut_up) {
+            let first_reach = reaches.len();
+            for &(first, last) in ranges {
+                let (Some(line_points), Some(line_nodes)) =
+                    (part_points.get(first..=last), part_nodes.get(first..=last))
+                else {
+                    continue;
+                };
+                let (Some(&from), Some(&to)) = (line_nodes.first(), line_nodes.last()) else {
+                    continue;
+                };
+                let (in_area, area_width) = rivers.measure(line_points);
+                if in_area && area_width.is_none() {
+                    tracing::warn!(
+                        "the area of a river that holds {} is no width the map builds: the bed of its class stays",
+                        line.id
+                    );
+                }
+                let class = if in_area { WaterClass::River } else { class };
+                reaches.push(Reach {
+                    id: reach_id(line.way_id, part_of(&line.id), k, pieces),
+                    class,
+                    points: line_points.to_vec(),
+                    channel: Channel::of(class, area_width.or(width_m)),
+                    nodes: [from, to],
+                    in_area,
+                    downstream: None,
+                    steps: steps_on(line_nodes, line_points, &steps),
+                    culverts: if culvert {
+                        vec![(0.0, 1.0)]
+                    } else {
+                        Vec::new()
+                    },
+                    cut: false,
+                });
+                k = k.saturating_add(1);
             }
-            let class = if in_area { WaterClass::River } else { class };
-            reaches.push(Reach {
-                id: reach_id(line.way_id, part_of(&line.id), k, pieces),
-                class,
-                points: line_points.to_vec(),
-                channel: Channel::of(class, area_width.or(width_m)),
-                nodes: [from, to],
-                in_area,
-                downstream: None,
-                steps: steps_on(line_nodes, line_points, &steps),
-                culverts: if culvert {
-                    vec![(0.0, 1.0)]
-                } else {
-                    Vec::new()
-                },
-                cut: false,
-            });
-        }
-        // the pieces of one line are its run: they lie along the way without a break
-        if reaches.len() > first_reach {
-            runs.push(LineRun {
-                first: first_reach,
-                last: reaches.len().saturating_sub(1),
-                way: line.way_id,
-            });
+            // the pieces of one part of a line are its run: they lie along the way without a break
+            if reaches.len() > first_reach {
+                runs.push(LineRun {
+                    first: first_reach,
+                    last: reaches.len().saturating_sub(1),
+                    way: line.way_id,
+                });
+            }
         }
     }
     (reaches, runs)
+}
+
+/// The parts of the line `points` that lie outside the lakes that have a level, cut at their shores.
+///
+/// The water inside a lake is the lake's, so a way drawn through one gives the part before it and the part after it, and
+/// nothing in between (review ruling R1). A stretch inside a lake shorter than [`LAKE_MIN_INSIDE_M`] is no lake to
+/// cross and the line runs on through it, an island is no water and the line runs over it, and a line that never
+/// leaves a lake gives no part at all.
+///
+/// The ends of a part that are not points of the way are shallow ends of no OpenStreetMap node, and the ends that are
+/// keep the node they have.
+fn outside_parts(
+    points: &[Pt],
+    nodes: &[i64],
+    lake_nodes: &LakeNodes<'_>,
+) -> Vec<(Vec<Pt>, Vec<i64>)> {
+    let along = distances(points);
+    let total = along.last().copied().unwrap_or(0.0);
+    if !total.is_finite() || total <= 0.0 {
+        return Vec::new();
+    }
+    let mut wet: Vec<(f64, f64)> = Vec::new();
+    for (index, pair) in points.windows(2).enumerate() {
+        let &[a, b] = pair else {
+            continue;
+        };
+        let (Some(&from), Some(&to)) = (along.get(index), along.get(index.saturating_add(1)))
+        else {
+            continue;
+        };
+        for (t0, t1) in lake_nodes.inside_spans(a, b) {
+            wet.push((from + (to - from) * t0, from + (to - from) * t1));
+        }
+    }
+    // a lake the line crosses twice in a row is one lake, and a stretch too short to cross is no lake at all
+    let mut lakes: Vec<(f64, f64)> = Vec::new();
+    for (from, to) in wet {
+        match lakes.last_mut() {
+            Some(last) if from <= last.1 + 1e-9 => last.1 = last.1.max(to),
+            _ => lakes.push((from, to)),
+        }
+    }
+    lakes.retain(|(from, to)| to - from > LAKE_MIN_INSIDE_M);
+    let mut parts = Vec::new();
+    let mut at = 0.0;
+    for (from, to) in lakes.into_iter().chain(std::iter::once((total, total))) {
+        let until = from.min(total);
+        if until > at + 1e-9
+            && let Some(part) = slice_of(points, nodes, &along, at, until)
+        {
+            parts.push(part);
+        }
+        at = at.max(to);
+    }
+    parts
+}
+
+/// How far each point of `points` lies from the first, in metres.
+fn distances(points: &[Pt]) -> Vec<f64> {
+    let mut along: Vec<f64> = Vec::with_capacity(points.len());
+    let mut met = 0.0;
+    for (index, pair) in points.windows(2).enumerate() {
+        if index == 0 {
+            along.push(0.0);
+        }
+        let &[a, b] = pair else {
+            continue;
+        };
+        met += (b.0 - a.0).hypot(b.1 - a.1);
+        along.push(met);
+    }
+    if along.len() < points.len() {
+        along.push(met);
+    }
+    along.truncate(points.len());
+    along
+}
+
+/// The part of the line `points` from `from` to `to` metres along it, with the nodes of its ends: the nodes of the
+/// points it begins and ends at, and [`NO_NODE`] where it begins or ends between two points.
+fn slice_of(
+    points: &[Pt],
+    nodes: &[i64],
+    along: &[f64],
+    from: f64,
+    to: f64,
+) -> Option<(Vec<Pt>, Vec<i64>)> {
+    if !to.is_finite() || !from.is_finite() || to <= from {
+        return None;
+    }
+    let mut part_points: Vec<Pt> = Vec::new();
+    let mut part_nodes: Vec<i64> = Vec::new();
+    for index in 0..points.len().saturating_sub(1) {
+        let (Some(&a), Some(&b)) = (points.get(index), points.get(index.saturating_add(1))) else {
+            continue;
+        };
+        let (Some(&start), Some(&end)) = (along.get(index), along.get(index.saturating_add(1)))
+        else {
+            continue;
+        };
+        if end <= from || start >= to {
+            continue;
+        }
+        let span = end - start;
+        let at = |metres: f64| {
+            let t = if span > 0.0 {
+                ((metres - start) / span).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            crate::features::lerp(a, b, t)
+        };
+        if part_points.is_empty() {
+            if from <= start {
+                part_points.push(a);
+                part_nodes.push(nodes.get(index).copied().unwrap_or(NO_NODE));
+            } else {
+                part_points.push(at(from));
+                part_nodes.push(NO_NODE);
+            }
+        }
+        if to >= end {
+            part_points.push(b);
+            part_nodes.push(
+                nodes
+                    .get(index.saturating_add(1))
+                    .copied()
+                    .unwrap_or(NO_NODE),
+            );
+        } else {
+            part_points.push(at(to));
+            part_nodes.push(NO_NODE);
+            break;
+        }
+    }
+    (part_points.len() >= 2).then_some((part_points, part_nodes))
 }
 
 /// The id of the `k`-th of `pieces` pieces of the `part`-th line of way `way`: the corridor step's member id for the
@@ -668,7 +888,7 @@ fn way_of(id: &str) -> &str {
 fn node_counts(lines: &[&Feature]) -> BTreeMap<i64, u32> {
     let mut counts: BTreeMap<i64, u32> = BTreeMap::new();
     for line in lines {
-        for &node in &line.nodes {
+        for &node in line.nodes.iter().filter(|node| joins(**node)) {
             counts
                 .entry(node)
                 .and_modify(|count| *count = count.saturating_add(1))
@@ -676,6 +896,23 @@ fn node_counts(lines: &[&Feature]) -> BTreeMap<i64, u32> {
         }
     }
     counts
+}
+
+/// Whether a way joins another at `node`: a shore of a lake is no node of OpenStreetMap, and two ways that end at a
+/// shore meet in the lake, not in each other.
+fn joins(node: i64) -> bool {
+    node != NO_NODE
+}
+
+/// The index ranges of the pieces of the line with `nodes`: its own two ends and every junction node cut it.
+fn ranges_of(nodes: &[i64], counts: &BTreeMap<i64, u32>) -> Vec<(usize, usize)> {
+    let cuts = cuts_of(nodes, counts);
+    cuts.windows(2)
+        .filter_map(|cut| match cut {
+            &[first, last] => Some((first, last)),
+            _ => None,
+        })
+        .collect()
 }
 
 /// The indices of `nodes` a line is cut at: its own two ends and every junction node, in order.
@@ -834,10 +1071,10 @@ fn turn_chains(
     let mut starts: BTreeMap<i64, Vec<usize>> = BTreeMap::new();
     let mut ends: BTreeMap<i64, Vec<usize>> = BTreeMap::new();
     for (index, run) in runs.iter().enumerate() {
-        if let Some(node) = run.start_node(reaches) {
+        if let Some(node) = run.start_node(reaches).filter(|node| joins(*node)) {
             starts.entry(node).or_default().push(index);
         }
-        if let Some(node) = run.end_node(reaches) {
+        if let Some(node) = run.end_node(reaches).filter(|node| joins(*node)) {
             ends.entry(node).or_default().push(index);
         }
     }
@@ -933,10 +1170,12 @@ fn judge_chain(
     // the water runs into the chain where it starts, and on out of it where it ends
     let receives = first
         .start_node(reaches)
+        .filter(|node| joins(*node))
         .is_some_and(|node| ends.get(&node).map_or(0, Vec::len) > 0)
         || lake_nodes.hold(from).is_some();
     let passes = last
         .end_node(reaches)
+        .filter(|node| joins(*node))
         .is_some_and(|node| starts.get(&node).map_or(0, Vec::len) > 0)
         || lake_nodes.hold(to).is_some();
     if receives && passes {
@@ -990,7 +1229,7 @@ fn links_of(
         if broken.contains(&index) {
             continue;
         }
-        if let Some(&node) = reach.nodes.first() {
+        if let Some(node) = reach.nodes.first().copied().filter(|node| joins(*node)) {
             starts.entry(node).or_default().push(index);
         }
     }
@@ -1007,7 +1246,7 @@ fn links_of(
             {
                 return Some(Link::Lake(lake));
             }
-            let node = reach.nodes.get(1).copied()?;
+            let node = reach.nodes.get(1).copied().filter(|node| joins(*node))?;
             let next = starts
                 .get(&node)?
                 .iter()
@@ -1098,7 +1337,7 @@ fn carries_on(
         if broken.contains(&index) {
             continue;
         }
-        if let Some(&node) = reach.nodes.first() {
+        if let Some(node) = reach.nodes.first().copied().filter(|node| joins(*node)) {
             starts.entry(node).or_default().push(index);
         }
     }
@@ -1117,7 +1356,7 @@ fn carries_on(
             {
                 return Vec::new();
             }
-            let Some(&node) = reach.nodes.get(1) else {
+            let Some(node) = reach.nodes.get(1).copied().filter(|node| joins(*node)) else {
                 return Vec::new();
             };
             starts
@@ -1186,10 +1425,10 @@ fn confluences_of(reaches: &[Reach]) -> Vec<Confluence> {
     let mut into: BTreeMap<i64, Vec<usize>> = BTreeMap::new();
     let mut out: BTreeMap<i64, Vec<usize>> = BTreeMap::new();
     for (index, reach) in reaches.iter().enumerate() {
-        if let Some(&node) = reach.nodes.first() {
+        if let Some(node) = reach.nodes.first().copied().filter(|node| joins(*node)) {
             out.entry(node).or_default().push(index);
         }
-        if let Some(&node) = reach.nodes.get(1) {
+        if let Some(node) = reach.nodes.get(1).copied().filter(|node| joins(*node)) {
             into.entry(node).or_default().push(index);
         }
     }
