@@ -291,65 +291,31 @@ enum Link {
     Lake(usize),
 }
 
-/// A water area of a river with the box of its outline, so that a reach far from it costs one comparison.
-struct RiverBox<'a> {
-    /// The area itself, for the ring test.
-    area: &'a WaterArea,
-    /// The lower corner of the box of its outline.
-    lo: Pt,
-    /// The upper corner of it.
-    hi: Pt,
-}
-
 /// The areas of rivers of a map, read once: every reach asks them for its class and its width.
 struct Rivers<'a> {
-    /// The areas, in the order they came in.
-    areas: Vec<RiverBox<'a>>,
-    /// The same areas as the features read them, for the share of a reach that lies in them.
-    inside: RiverAreas<'a>,
+    /// The areas as the features read them, boxed: the share of a reach that lies in them, and the water's width there.
+    areas: RiverAreas<'a>,
 }
 
 impl<'a> Rivers<'a> {
-    /// The areas of `areas` that are the area of a river, with the box of each.
-    fn of(areas_source: &'a [WaterArea]) -> Rivers<'a> {
-        let areas = areas_source
-            .iter()
-            .filter(|area| area.kind == WaterAreaKind::RiverArea)
-            .map(|area| {
-                let (lo, hi) = bounds(&area.outline);
-                RiverBox { area, lo, hi }
-            })
-            .collect();
+    /// The areas of `areas` that are the area of a river.
+    fn of(areas: &'a [WaterArea]) -> Rivers<'a> {
         Rivers {
-            areas,
-            inside: RiverAreas::of(areas_source),
+            areas: RiverAreas::of(areas),
         }
     }
 
-    /// The area of a river that holds `p`, the box first.
-    fn hold(&self, p: Pt) -> Option<&'a WaterArea> {
-        self.areas
-            .iter()
-            .find(|river| in_box(river.lo, river.hi, p) && river.area.contains(p))
-            .map(|river| river.area)
-    }
-
-    /// Whether the reach of `points` lies in the area of a river, and the width of that area at the reach.
+    /// Whether the reach of `points` lies in the area of a river, and the width of the water there.
     ///
     /// A reach lies in the river by the share of its length that is inside the areas, as the class of a waterway does
-    /// (spec 5.4, [`crate::features::RiverAreas::mostly_inside`]): the place in its middle says nothing about a reach
-    /// that runs through a gap between two areas of the same river. The width is read where the middle of the reach is.
+    /// (spec 5.4, [`RiverAreas::mostly_inside`]): the place in its middle says nothing about a reach that runs through a
+    /// gap between two areas of the same river. The width is the median of the cross-sections along the reach, measured
+    /// over the union of the areas ([`RiverAreas::width_along`]).
     fn measure(&self, points: &[Pt]) -> (bool, Option<f64>) {
-        if !self.inside.mostly_inside(points) {
+        if !self.areas.mostly_inside(points) {
             return (false, None);
         }
-        let Some((at, direction)) = middle_of(points) else {
-            return (true, None);
-        };
-        match self.hold(at) {
-            Some(area) => (true, width_across(area, at, direction)),
-            None => (true, None),
-        }
+        (true, self.areas.width_along(points))
     }
 }
 
@@ -453,44 +419,6 @@ fn middle_of(points: &[Pt]) -> Option<(Pt, Pt)> {
         met += length;
     }
     points.last().map(|&p| (p, (1.0, 0.0)))
-}
-
-/// The width of `area` across the line through `at` that is perpendicular to `direction`, in metres: how far the water
-/// reaches on each side.
-///
-/// `None` where one of the two sides does not reach a ring, where the width is no number, or where it is no width.
-fn width_across(area: &WaterArea, at: Pt, direction: Pt) -> Option<f64> {
-    let across = (-direction.1, direction.0);
-    let first = distance_to_ring(area, at, across)?;
-    let second = distance_to_ring(area, at, (-across.0, -across.1))?;
-    let width = first + second;
-    (width.is_finite() && width > 0.0).then_some(width)
-}
-
-/// How far `from` lies from the first crossing of its ring with the ray in `direction`, in metres.
-fn distance_to_ring(area: &WaterArea, from: Pt, direction: Pt) -> Option<f64> {
-    let mut best: Option<f64> = None;
-    let rings = std::iter::once(&area.outline).chain(area.holes.iter());
-    for ring in rings {
-        for pair in ring.windows(2) {
-            let &[c, d] = pair else {
-                continue;
-            };
-            let edge = (d.0 - c.0, d.1 - c.1);
-            let denom = direction.0 * edge.1 - direction.1 * edge.0;
-            // a ray parallel to the edge crosses it nowhere, and a nearly parallel pair is left alone
-            if !denom.is_finite() || denom.abs() < 1e-12 {
-                continue;
-            }
-            let to = (c.0 - from.0, c.1 - from.1);
-            let along = (to.0 * edge.1 - to.1 * edge.0) / denom;
-            let on_edge = (to.0 * direction.1 - to.1 * direction.0) / denom;
-            if along > 0.0 && (0.0..=1.0).contains(&on_edge) && along.is_finite() {
-                best = Some(best.map_or(along, |first: f64| first.min(along)));
-            }
-        }
-    }
-    best.filter(|distance| *distance > 0.0 && distance.is_finite())
 }
 
 /// The lakes, the ponds, the reservoirs and the areas of rivers of `areas`, in the order of the areas.
@@ -652,6 +580,12 @@ fn reaches_of(
                 continue;
             };
             let (in_area, area_width) = rivers.measure(line_points);
+            if in_area && area_width.is_none() {
+                tracing::warn!(
+                    "the area of a river that holds {} is no width the map builds: the bed of its class stays",
+                    line.id
+                );
+            }
             let class = if in_area { WaterClass::River } else { class };
             reaches.push(Reach {
                 id: reach_id(line.way_id, part_of(&line.id), k, pieces),

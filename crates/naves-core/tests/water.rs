@@ -2058,6 +2058,138 @@ fn a_reach_of_a_river_is_in_the_area_by_the_length_of_it_inside() {
 }
 
 #[test]
+fn a_river_wider_than_a_channel_can_be_is_measured_at_the_channels_limit() {
+    // review finding I4: the width of a reach in the area of a river is the water's own width there, and a water wider
+    // than a channel the map builds is measured at the limit of `Channel::of`
+    let data = osm(
+        &[
+            (1, (650.0, 205.0)),
+            (2, (850.0, 205.0)),
+            (3, (600.0, 100.0)),
+            (4, (900.0, 100.0)),
+            (5, (900.0, 310.0)),
+            (6, (600.0, 310.0)),
+        ],
+        &[
+            (10, &[1, 2], &STREAM),
+            (20, &[3, 4, 5, 6, 3], &[("water", "river")]),
+        ],
+        &[],
+    );
+    let (net, found) = network_on(&data, &terrain(|_, _| 100.0));
+    assert!(found.is_empty(), "{found:?}");
+    let reach = &net.reaches[0];
+    assert!(reach.in_area);
+    assert!(
+        (reach.channel.bed_m - 200.0).abs() < 1e-6,
+        "a 210 m wide river is no channel the map builds: {:?}",
+        reach.channel
+    );
+}
+
+#[test]
+fn the_width_of_a_river_with_a_bend_is_its_own_width_along_it() {
+    // review finding I4: the width is read at several places along the reach that lie inside the water, so the place at
+    // the corner of a bend, where a cross-section runs off down the river, does not decide it
+    let data = osm(
+        &[
+            (1, (100.0, 90.0)),
+            (2, (100.0, 300.0)),
+            (3, (300.0, 300.0)),
+            (4, (80.0, 100.0)),
+            (5, (120.0, 100.0)),
+            (6, (120.0, 280.0)),
+            (7, (300.0, 280.0)),
+            (8, (300.0, 320.0)),
+            (9, (80.0, 320.0)),
+        ],
+        &[
+            (10, &[1, 2, 3], &STREAM),
+            (20, &[4, 5, 6, 7, 8, 9, 4], &[("water", "river")]),
+        ],
+        &[],
+    );
+    let (net, found) = network_on(&data, &terrain(|_, _| 100.0));
+    assert!(found.is_empty(), "{found:?}");
+    let reach = &net.reaches[0];
+    assert!(reach.in_area);
+    assert!(
+        (reach.channel.bed_m - 40.0).abs() < 1e-6,
+        "a river 40 m across a bend is 40 m wide: {:?}",
+        reach.channel
+    );
+}
+
+#[test]
+fn two_areas_of_a_river_joined_lengthwise_are_one_width() {
+    // review finding I4: the water is measured over the union of the areas of the river, so the seam between two of them
+    // cuts no cross-section in two
+    let data = osm(
+        &[
+            (1, (115.0, 90.0)),
+            (2, (115.0, 210.0)),
+            (3, (100.0, 100.0)),
+            (4, (130.0, 100.0)),
+            (5, (130.0, 150.0)),
+            (6, (100.0, 150.0)),
+            (7, (100.0, 150.0)),
+            (8, (130.0, 150.0)),
+            (9, (130.0, 200.0)),
+            (10, (100.0, 200.0)),
+        ],
+        &[
+            (10, &[1, 2], &STREAM),
+            (20, &[3, 4, 5, 6, 3], &[("water", "river")]),
+            (21, &[7, 8, 9, 10, 7], &[("water", "river")]),
+        ],
+        &[],
+    );
+    let (net, found) = network_on(&data, &terrain(|_, _| 100.0));
+    assert!(found.is_empty(), "{found:?}");
+    let reach = &net.reaches[0];
+    assert!(reach.in_area);
+    assert!(
+        (reach.channel.bed_m - 30.0).abs() < 1e-6,
+        "two areas of 30 m in a line are one river 30 m wide: {:?}",
+        reach.channel
+    );
+}
+
+#[test]
+fn two_areas_of_a_river_side_by_side_are_one_wider_river() {
+    // review finding I4: two areas side by side are one water of their two widths, not the width of one of them
+    let data = osm(
+        &[
+            (1, (115.0, 90.0)),
+            (2, (115.0, 210.0)),
+            (3, (100.0, 100.0)),
+            (4, (130.0, 100.0)),
+            (5, (130.0, 200.0)),
+            (6, (100.0, 200.0)),
+            (7, (130.0, 100.0)),
+            (8, (160.0, 100.0)),
+            (9, (160.0, 200.0)),
+            (10, (130.0, 200.0)),
+        ],
+        &[
+            (10, &[1, 2], &STREAM),
+            (20, &[3, 4, 5, 6, 3], &[("water", "river")]),
+            (21, &[7, 8, 9, 10, 7], &[("water", "river")]),
+        ],
+        &[],
+    );
+    let (net, found) = network_on(&data, &terrain(|_, _| 100.0));
+    assert!(found.is_empty(), "{found:?}");
+    let reach = &net.reaches[0];
+    assert!(reach.in_area);
+    assert!(
+        (reach.channel.bed_m - 60.0).abs() < 1e-6,
+        "two areas of 30 m side by side are a river 60 m wide: {:?}",
+        reach.channel
+    );
+}
+
+#[test]
 fn the_switch_is_off() {
     // the maintainer turns it on when the water stage has been checked in the game
     const { assert!(!WATER_ENABLED) };

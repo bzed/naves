@@ -16,7 +16,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use crate::catalog::Family;
-use crate::corridor::WaterClass;
+use crate::corridor::{MAX_BED_M, WaterClass};
 use crate::edits::ElementId;
 use crate::heightmap::MapGeo;
 use crate::lot::{Paving, paving};
@@ -951,10 +951,130 @@ impl<'a> RiverAreas<'a> {
         }
     }
 
+    /// Whether `p` lies in the water of any of the areas.
+    pub(crate) fn holds(&self, p: (f64, f64)) -> bool {
+        self.rivers.iter().any(|river| river.holds(p))
+    }
+
     /// Whether more than half of the length of `points` lies inside the areas.
     pub(crate) fn mostly_inside(&self, points: &[(f64, f64)]) -> bool {
         mostly_inside(&self.rivers, points)
     }
+
+    /// How wide the water of the areas is along the line `points`, in metres: the median of the cross-sections at
+    /// several places along the line that lie inside it, capped at [`MAX_BED_M`] (review finding I4).
+    ///
+    /// Each cross-section is measured over the **union** of the areas, so that two areas side by side are one water and
+    /// the seam between two areas in a line cuts no cross-section in two. A place where the line is not in the water
+    /// gives no cross-section at all, and a line that lies in no water at any of its places gives `None`: the class's own
+    /// bed is not silently the answer to a river the map drew wide.
+    pub(crate) fn width_along(&self, points: &[(f64, f64)]) -> Option<f64> {
+        let mut widths: Vec<f64> = Vec::new();
+        for share in CROSS_SECTIONS {
+            let Some((at, direction)) = at_and_direction(points, share) else {
+                continue;
+            };
+            if !self.holds(at) {
+                continue;
+            }
+            if let Some(width) = self.width_across(at, direction) {
+                widths.push(width);
+            }
+        }
+        if widths.is_empty() {
+            return None;
+        }
+        widths.sort_by(f64::total_cmp);
+        let middle = widths.len() / 2;
+        let width = if widths.len() % 2 == 1 {
+            widths.get(middle).copied()
+        } else {
+            let (low, high) = (widths.get(middle - 1), widths.get(middle));
+            match (low, high) {
+                (Some(low), Some(high)) => Some(f64::midpoint(*low, *high)),
+                _ => None,
+            }
+        }?;
+        (width.is_finite() && width > 0.0).then(|| width.min(MAX_BED_M))
+    }
+
+    /// How wide the water of the areas is across the line at `at` that runs in `direction`, in metres.
+    pub(crate) fn width_across(&self, at: (f64, f64), direction: (f64, f64)) -> Option<f64> {
+        let across = (-direction.1, direction.0);
+        let first = self.side(at, across)?;
+        let second = self.side(at, (-across.0, -across.1))?;
+        let width = first + second;
+        (width.is_finite() && width > 0.0).then(|| width.min(MAX_BED_M))
+    }
+
+    /// How far the water of the areas reaches from `at` in `direction`, in metres: the far end of the run of water the
+    /// place lies in, with the crossings of the areas' rings the only places it can end.
+    fn side(&self, at: (f64, f64), direction: (f64, f64)) -> Option<f64> {
+        let far = (at.0 + direction.0 * SEARCH_M, at.1 + direction.1 * SEARCH_M);
+        if !far.0.is_finite() || !far.1.is_finite() {
+            return None;
+        }
+        let mut cuts: Vec<f64> = vec![0.0, 1.0];
+        for river in self.rivers.iter().filter(|river| river.meets(at, far)) {
+            river.crossings(at, far, &mut cuts);
+        }
+        cuts.sort_by(f64::total_cmp);
+        let mut ended: Option<f64> = None;
+        for window in cuts.windows(2) {
+            let &[from, to] = window else {
+                continue;
+            };
+            if to <= from {
+                continue;
+            }
+            let along = f64::midpoint(from, to);
+            let here = (at.0 + (far.0 - at.0) * along, at.1 + (far.1 - at.1) * along);
+            if self.holds(here) {
+                ended = Some(to);
+            } else {
+                break;
+            }
+        }
+        let length = ended? * SEARCH_M;
+        (length.is_finite() && length > 0.0).then_some(length)
+    }
+}
+
+/// The shares of a line at which the width of the water along it is read: enough places that one bad place — the corner
+/// of a bend, where a cross-section runs off down the river — is outvoted by the others.
+const CROSS_SECTIONS: [f64; 7] = [0.05, 0.2, 0.35, 0.5, 0.65, 0.8, 0.95];
+
+/// How far a cross-section searches for the edge of the water, in metres: twice the widest bed the map builds, so that
+/// no cross-section of a channel the map holds is cut short.
+const SEARCH_M: f64 = 2.0 * MAX_BED_M;
+
+/// The place at `share` of the length of the line `points` and the unit direction of the line there.
+fn at_and_direction(points: &[(f64, f64)], share: f64) -> Option<((f64, f64), (f64, f64))> {
+    let total: f64 = points
+        .windows(2)
+        .map(|pair| match pair {
+            &[a, b] => (b.0 - a.0).hypot(b.1 - a.1),
+            _ => 0.0,
+        })
+        .sum();
+    if !total.is_finite() || total <= 0.0 || !share.is_finite() {
+        return points.first().map(|&p| (p, (1.0, 0.0)));
+    }
+    let want = share.clamp(0.0, 1.0) * total;
+    let mut met = 0.0;
+    for pair in points.windows(2) {
+        let &[a, b] = pair else {
+            continue;
+        };
+        let length = (b.0 - a.0).hypot(b.1 - a.1);
+        if length > 0.0 && met + length >= want {
+            let t = ((want - met) / length).clamp(0.0, 1.0);
+            let at = (a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t);
+            return Some((at, ((b.0 - a.0) / length, (b.1 - a.1) / length)));
+        }
+        met += length;
+    }
+    points.last().map(|&p| (p, (1.0, 0.0)))
 }
 
 /// Whether more than half of the length of `points` lies inside `rivers`.
