@@ -13,6 +13,23 @@ default density was set: the game was needed by the maintainer, so there is no b
 0.25, 0.5 and 1.0. Build under `nice -n 19 ionice -c3` and a scope with `CPUQuota=400%`, on a shared, loaded machine
 (times are good to a few percent).
 
+## For the maintainer
+
+The game checks were done after this first part of the note (sections "Game runs at HEAD 3064139a", "Task 16 Step 6", "Task 18 Step 6"
+below). To see the latest state (HEAD 090d7785), look at these sheets in the scratch folder `/var/tmp/naves-veg14.JoCJ4U`:
+- the real conifer stand at 1.0: `game-wmt18d1/sheet1.png`, first row (`06-stand-real-eye.png`, `06-stand-real-top.png`);
+- the same stand at 0.5: `game-wmt18d5/sheet1.png`, first row;
+- belt sites 4 and 5 at 1.0: `game-wmt18d1/sheet1.png`, second and third rows (`04-stand-belt-*`, `05-stand-belt-*`).
+
+Open questions:
+1. **Is the belt dense enough?** At 1.0 the belt stands are at the 1.2 m spacing, but they read as distinct clumps, not as closed thickets.
+2. **Is the Pinus brutia colour acceptable?** The crowns are light, lime green next to the dark spruce bushes; far from the dark green of mugo pine.
+3. **0.5 against 1.0.** At 0.5 the stand is loose and the belt an open sprinkle; the frame rate showed no difference (205 to 244 fps at all views, n = 1).
+   No default density is set.
+4. **The crash pattern.** The clients die in many tries on both sound outputs (null sink 15 of 22, HyperX 6 of 16 before Task 18): glibc heap aborts (`corrupted size vs. prev_size`,
+   `corrupted double-linked list`, `malloc(): unaligned tcache chunk detected`) and `radv/amdgpu: The CS has been rejected`; one kernel ring timeout
+   in all of it. Cause not found.
+
 ## Step 1: the build
 
 | `density` | 0 (stage on, nothing planted) | 0.25 | 0.5 | 1.0 |
@@ -400,38 +417,40 @@ clutter of a ground surface, not a vegetation fill. **Class and cause not found*
 **Open from this section:** the cold belt's clutter-heavy ground (ground question); the dry belt's emptiness at 0.5 (density or model size);
 client deaths on both outputs (GPU or heap faults; run-to-run, no cause found); the white-flower patch's ground class.
 
-## Task 18 Step 6: scrub follows the band, conifer stands, closed belt thickets (HEAD 090d7785)
+## Task 18 Step 6: scrub follows the band, conifer stands, belt thickets (HEAD 090d7785)
 
 Build at HEAD 090d7785 (`VEGETATION_ENABLED` flipped locally, not committed): Watzmann small map at 1.0 (`wm-t18d1`, 21 928 plants, 15 s) and
 0.5 (`wm-t18d5`, 11 138 objects), same data as `wm-t16d1`. Sites of `sites-wm18.json` (eye view and a 30 m top view in the scratch harness): the real
 stand at map (1725, 1485), the two belt stands (the earlier sites 4 at (1155, 1695) and 5 at (1395, 1695)), and the former scrub site 3 at (1185, 2025)
-(map height about 895, about 1 900 m real). Sheets `game-wmt18d1/sheet1.png` and `game-wmt18d5/sheet1.png`. HyperX output, no restart.
+(map height 894, about 1 790 m real). Sheets `game-wmt18d1/sheet1.png` and `game-wmt18d5/sheet1.png`. HyperX output, no restart.
 
 **Tries** (failure, last `game.log` line, last RPT line, kernel excerpt of the 15 minutes before):
 
 | run | tries | result |
 |---|---|---|
 | 1.0 `wmt18d1` | 2 | try 1 died at site 4: `game.log` ends `corrupted size vs. prev_size`, RPT last line an AUDIO line, kernel excerpt empty; try 2 ok |
-| 0.5 `wmt18d5` | 3 | try 1 died at site 4: `corrupted double-linked list`, RPT AUDIO line, no kernel line; try 2 died at site 6: `radv/amdgpu: The CS has been rejected ... (-22)`, RPT AUDIO line, no kernel line; try 3 ok |
+| 0.5 `wmt18d5` | 3 | try 1 died at site 4: `radv/amdgpu: The CS has been rejected ... (-22)` and then `corrupted double-linked list`, RPT AUDIO line, no kernel line; try 2 died at site 6: `radv/amdgpu: The CS has been rejected ... (-22)`, RPT AUDIO line, no kernel line; try 3 ok |
 
 Same picture as before: heap aborts and one rejected command submission, no output dependence, no kernel GPU event.
 
 **Does the stand read as a dense conifer stand next to open ground?** Yes at 1.0 (`06-stand-real-*`). From above: spruce and larch crowns close
-together on one side with dark green and light green undergrowth patches, a pale open slope on the other; from eye level a dark wall of spruce
+together on one side with dark spruce-bush undergrowth (the light green straight-edged rectangles next to a white square are clutter or surface patches, the same at 0.5, not undergrowth), a pale open slope on the other; from eye level a dark wall of spruce
 branches, ferns and larch needles with fallen branches on the ground. At 0.5 it is the same stand with the trees further apart (five or six trees
 in the top view) and much more open ground; it reads as a loose stand, not as dense.
 
-**Do the belt stands read as closed Latschen thickets?** Better than at 0.5 before, still not closed. The belt plants are at 1.2 m spacing
-(nearest neighbour minimum 1.20 m, median 1.44 m at site 4, 1.82 m at site 5; 373 plants within a 60 m square at site 4 against about 233
-before) and bigger. From 30 m up at 1.0, site 5 shows an almost continuous dark green carpet over the grass with a few gaps against the snow edge,
-site 4 shows crowns touching in clusters with lime brutia crowns between the dark spruce bushes. At eye height (site 4) the near crowns are large
-and read as shrubs, a few metres further the grass and the horizon dominate; at site 5 the eye view is grass with a few dark clumps. So the
-thicket reads from above, less from the ground, and at 0.5 it is an open sprinkle again (the same sites, half the plants). The colour of the
-Pinus brutia crowns (light green) next to the spruce bushes is still the main difference from Latschen.
+**Do the belt stands read as closed Latschen thickets?** **No, not even at 1.0.** The belt plants are at 1.2 m spacing (nearest neighbour
+minimum 1.20 m, median 1.44 m at site 4, 1.82 m at site 5; 373 plants within a 60 m square at site 4 against about 233 before) and bigger than
+before, but in the pictures they are distinct clumps, mostly not touching. Site 4 (30 m up, 1.0): dark spruce-bush crowns and lime brutia crowns in
+clusters with grass and snow patches between them, a dense sprinkle. Site 5: the belt plants are the scattered dark and lime clumps (156 plants in
+the 60 m square, 11 within 10 m of the site, 73 within 20 m, one per 17 m2); **the green "carpet" in its top view is grass clutter**, present
+identically at 0.5 (the 1.0 and 0.5 top views differ in 0.9 % of their pixels, although the 0.5 build has half the plants) and not belt
+plants. At eye height the near crowns at site 4 are large and read as shrubs, beyond them the grass dominates; site 5 is grass with a few dark
+clumps. At 0.5 the belt is an open sprinkle. So the belt closes nowhere in these views. The light green of the Pinus brutia crowns next to the spruce
+bushes is still the main difference from Latschen.
 
 **Is the high scrub free of lowland shrubs?** In the build, yes: between map 800 and 1250 m there is no rosa, sambucus, prunus, crataegus, corylus or beech
-at 1.0 (0, 0 and 0 in the bands 800 to 875, 875 to 1000 and above; at `wm-t16d1` there were about 2 300 between 875 and 1 000); the scrub there is now
-spruce bushes, dwarf and silver birch (157 and 151 in 875 to 1 000) and the belt models. In the pictures (`03-stand-below-*`, 1 900 m real): grass slope with small
+at 1.0 (0, 0 and 0 in the bands 800 to 875, 875 to 1000 and above; at `wm-t16d1` there were 1 637 lowland shrubs between 875 and 1 000 and 3 221 between 800 and 1 000); the scrub there is now
+spruce bushes, dwarf and silver birch (151 and 157 in 875 to 1 000) and the belt models. In the pictures (`03-stand-below-*`, map height 894, about 1 790 m real): grass slope with small
 spruce and a few larch and low orange shrubs (the band's dwarf birch); no rounded hedge shrubs, no autumn-coloured shrub patch. It reads as a high alpine slope.
 
 **Frame rate at the thickets** (median 64-frame average, eye / top, first sample dropped, n = 1, output capped near 245 fps, static empty world):
