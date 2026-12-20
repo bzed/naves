@@ -177,3 +177,60 @@ fn print_rail_and_water_models() {
         }
     }
 }
+
+/// The catalog of the real install has every kind of water piece, the beds of every ground among them: what the
+/// names of `docs/formats/rail-water-objects.md` section 6 promise, checked against the archive (review finding C1: a
+/// ground read from a folder instead of the file name leaves every real bed out, with no warning).
+#[test]
+#[ignore = "needs DayZ"]
+fn the_real_install_has_every_kind_of_water() {
+    use naves_core::catalog::water::{BedGround, WaterPart};
+    use naves_export::catalog_read::road_catalog;
+
+    let tools = Tools::locate().unwrap();
+    let cache = tempfile::tempdir().unwrap();
+    let catalog = road_catalog(&tools, cache.path()).unwrap();
+    let parts: Vec<(&str, WaterPart)> = catalog
+        .water()
+        .iter()
+        .map(|p| (p.model.as_str(), p.part))
+        .collect();
+    for (part, name) in [
+        (WaterPart::River, "a river"),
+        (WaterPart::Stream, "a stream"),
+        (WaterPart::Stones, "the stones"),
+    ] {
+        assert!(
+            parts.iter().any(|(_, got)| *got == part),
+            "{name}: {parts:?}"
+        );
+    }
+    assert!(
+        parts
+            .iter()
+            .any(|(_, part)| matches!(part, WaterPart::Plane { .. })),
+        "a plane: {parts:?}"
+    );
+    for ground in [BedGround::Sand, BedGround::Moss, BedGround::Leaf] {
+        let beds = parts
+            .iter()
+            .filter(
+                |(_, part)| matches!(part, WaterPart::Streambed { ground: g, .. } if *g == ground),
+            )
+            .count();
+        assert!(beds >= 2, "{} has {beds} beds: {parts:?}", ground.name());
+    }
+    assert!(
+        catalog
+            .water_fit()
+            .iter()
+            .any(|piece| piece.family == naves_core::catalog::Family::Water),
+        "no water fit piece"
+    );
+    assert!(
+        parts
+            .iter()
+            .all(|(model, _)| !model.contains("proxy") && !model.contains("enoch_")),
+        "{parts:?}"
+    );
+}

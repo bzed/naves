@@ -12,12 +12,19 @@
 //!   its name (the width and the length of `river_24_24`, the square of `lake_50x50`) or from the set it belongs to
 //!   (a long bed is 24 m long, a short one 12 m, both 14 m wide).
 //! - **Which models are pieces.** The straights: `river_24_{6,12,24}`, `stream_14_{6,12,24}`, the straight beds
-//!   (`long_straight`, `short_straight`, in the three grounds) with `_2` and `_water` variants, the stone groups, and
-//!   the planes (`lake_*`, `pond_*`) as pieces of the size an area is covered with. Everything else is left out: a
-//!   curve, a snake, an arrow and a slanted bed need their exit edge measured, and that was not done for water (as it
-//!   was for the rail curves in section 3), so they are not pieces until it is; a `_water` model under `proxy` is the
-//!   water surface of the bed that carries it, not a piece of its own; and Livonia's own models (`enoch_*`, its lakes
-//!   and its river) are shaped for Livonia's terrain and are never used (spec 5.2, ruling F18).
+//!   (`streambed_<ground>_long_straight` and `..._short_straight`, in the three grounds, the moss and leaf sets also as
+//!   `_2`), the stone groups, and the planes (`lake_*`, `pond_*`) as pieces of the size an area is covered with.
+//!   Everything else is left out: a curve, a snake, an arrow and a slanted bed need their exit edge measured, and that
+//!   was not done for water (as it was for the rail curves in section 3), so they are not pieces until it is; a `_water`
+//!   model is the sheet of water a bed carries as its proxy (section 6, and section 9.5 for what it holds in the game),
+//!   not a piece of its own; Livonia's own models (`enoch_*`, its lakes and its river) are shaped for Livonia's terrain
+//!   and are never used (spec 5.2, ruling F18); and so is Sakhal's water (`sakhal/addons/water_sakhal.pbo`: its ice
+//!   lakes, its sea ice and its springs are shaped for Sakhal's terrain, like Livonia's).
+//!
+//! The ground of a bed is in its **file name**, not in a folder of its own: `addons/water.pbo` holds
+//! `Streambed\streambed_sand_long_straight.p3d`, `streambed_moss_long_straight_2.p3d` and so on, and the only models
+//! below `Streambed\Proxy\` are the eight `streambed_<shape>_water.p3d` sheets (the entries of the archive, read in
+//! `catalog_rail_water_real`). A bed has no `_water` model of its own: the bed's proxy carries the water.
 //!
 //! Coordinates are model coordinates: x across, z along the river. A piece's two ports run from its lower-z end to its
 //! higher-z end, heading 0 (which is +z). [`WaterPiece::angle_deg`] is 0 for every piece here: a curving one is not a
@@ -42,7 +49,7 @@ pub enum BedGround {
 }
 
 impl BedGround {
-    /// The set of this ground, as the model's folder names it.
+    /// The set of this ground, as the model's file name spells it (`streambed_sand_long_straight`).
     #[must_use]
     pub fn name(self) -> &'static str {
         match self {
@@ -52,12 +59,8 @@ impl BedGround {
         }
     }
 
-    /// The ground a folder name is, if it is one of the three.
-    fn of(folder: &str) -> Option<BedGround> {
-        [BedGround::Sand, BedGround::Moss, BedGround::Leaf]
-            .into_iter()
-            .find(|ground| ground.name() == folder)
-    }
+    /// Every ground, in the order of the file names.
+    const ALL: [BedGround; 3] = [BedGround::Sand, BedGround::Moss, BedGround::Leaf];
 }
 
 /// The shape of a streambed piece. Only the straights are pieces: the ends of a curved or a slanted bed were never
@@ -103,14 +106,13 @@ pub enum WaterPart {
     River,
     /// A stream piece (`stream_14_*`): 14 m of water across.
     Stream,
-    /// A streambed piece, dry or carrying its own water surface.
+    /// A streambed piece: the ground it is drawn in and the shape that fixes its length. Its sheet of water comes with
+    /// it as the model's proxy.
     Streambed {
         /// The set it is drawn in.
         ground: BedGround,
         /// Its shape, which fixes its length.
         shape: BedShape,
-        /// A model with its own water surface (the `_water` variant of a bed).
-        water: bool,
     },
     /// A stone group along a bed (`stones_*`).
     Stones,
@@ -160,10 +162,6 @@ pub struct WaterPiece {
 pub fn classify(path: &str) -> Option<WaterPart> {
     let lower = path.replace('/', "\\").to_ascii_lowercase();
     let folders: Vec<&str> = lower.split('\\').collect();
-    // a proxy belongs to the bed it is drawn with
-    if folders.contains(&"proxy") {
-        return None;
-    }
     let name = stem(&lower).to_string();
     // Livonia's own water models are shaped for Livonia's terrain and are not used
     if name.starts_with("enoch_") {
@@ -182,19 +180,20 @@ pub fn classify(path: &str) -> Option<WaterPart> {
             size_m: square_size(&name),
         });
     }
-    // a streambed: the ground is its folder, the shape its name, with the `_2` variant and the `_water` surface
-    let ground = folders.iter().find_map(|folder| BedGround::of(folder))?;
-    let rest = name.strip_prefix("streambed_").unwrap_or(&name);
-    let (rest, water) = match rest.strip_suffix("_water") {
-        Some(rest) => (rest, true),
-        None => (rest, false),
-    };
+    // the sheet of water a bed carries is its proxy: it comes with the bed, so it is no piece of its own
+    if folders.contains(&"proxy") || name.contains("_water") {
+        return None;
+    }
+    // a streambed: `streambed_<ground>_<shape>`, and `_2` for the second variant of the moss and leaf sets
+    let rest = name.strip_prefix("streambed_")?;
     let rest = rest.strip_suffix("_2").unwrap_or(rest);
-    let shape = BedShape::of(rest)?;
+    let (ground, shape) = BedGround::ALL.into_iter().find_map(|ground| {
+        let shape = rest.strip_prefix(ground.name())?.strip_prefix('_')?;
+        Some((ground, shape))
+    })?;
     Some(WaterPart::Streambed {
         ground,
-        shape,
-        water,
+        shape: BedShape::of(shape)?,
     })
 }
 

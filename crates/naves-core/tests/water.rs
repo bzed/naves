@@ -164,48 +164,52 @@ fn water_names_classify() {
         ("streams\\stream_14_24", Some(WaterPart::Stream)),
         ("streams\\stream_14_24_l45", None),
         ("streams\\stream_14_16_r90", None),
+        // a streambed names its ground in its file name, not in a folder of its own: `addons/water.pbo` holds
+        // `Streambed\streambed_sand_long_straight.p3d` and `streambed_moss_long_straight_2.p3d`
         (
-            "streambed\\sand\\long_straight",
+            "streambed\\streambed_sand_long_straight",
             Some(WaterPart::Streambed {
                 ground: BedGround::Sand,
                 shape: BedShape::LongStraight,
-                water: false,
             }),
         ),
         (
-            "streambed\\moss\\short_straight",
+            "streambed\\streambed_moss_short_straight",
             Some(WaterPart::Streambed {
                 ground: BedGround::Moss,
                 shape: BedShape::ShortStraight,
-                water: false,
             }),
         ),
-        // the second variant of the moss and leaf beds is the same piece
+        // the second variant of the moss and leaf beds (`_2`) is the same piece; the sand set has none
         (
-            "streambed\\leaf\\long_straight_2",
+            "streambed\\streambed_leaf_long_straight_2",
             Some(WaterPart::Streambed {
                 ground: BedGround::Leaf,
                 shape: BedShape::LongStraight,
-                water: false,
             }),
         ),
-        // a bed model that carries its own water surface
-        (
-            "streambed\\sand\\short_straight_water",
-            Some(WaterPart::Streambed {
-                ground: BedGround::Sand,
-                shape: BedShape::ShortStraight,
-                water: true,
-            }),
-        ),
-        ("streambed\\sand\\long_curve_left", None),
-        ("streambed\\sand\\long_snake", None),
-        ("streambed\\sand\\short_arrow", None),
-        ("streambed\\sand\\short_slanted", None),
-        // a proxy is not a piece: the bed it belongs to carries it
+        ("streambed\\streambed_moss_long_curve_left_2", None),
+        // a curved, a snaking, an arrow and a slanted bed are no pieces
+        ("streambed\\streambed_sand_long_curve_left", None),
+        ("streambed\\streambed_moss_long_snake", None),
+        ("streambed\\streambed_leaf_short_arrow", None),
+        ("streambed\\streambed_sand_short_slanted", None),
+        ("streambed\\streambed_moss_short_slanted_inv", None),
+        // the `_water` models are the sheets of water a bed carries as its proxy: they come with the bed, so they
+        // are no pieces of their own
         ("streambed\\proxy\\streambed_long_straight_water", None),
-        ("stones\\stones_1_bar", Some(WaterPart::Stones)),
-        ("stones\\stones_group_2", Some(WaterPart::Stones)),
+        ("streambed\\proxy\\streambed_short_straight_water", None),
+        ("streambed\\streambed_sand_short_straight_water", None),
+        // the stones are laid along a bed
+        ("streambed\\misc\\stones_sand_bar", Some(WaterPart::Stones)),
+        (
+            "streambed\\misc\\stones_moss_bar_curve",
+            Some(WaterPart::Stones),
+        ),
+        (
+            "streambed\\misc\\stones_leaf_group_1",
+            Some(WaterPart::Stones),
+        ),
         ("ponds\\lake_50x50", Some(WaterPart::Plane { size_m: 50.0 })),
         ("ponds\\pond_50x50", Some(WaterPart::Plane { size_m: 50.0 })),
         // a pond shaped for its place has no size in its name: its box is the size
@@ -263,7 +267,7 @@ fn the_water_pieces_are_measured_from_their_box() {
         ("streams\\river_24_24", boxed(24.0, 24.0)),
         ("streams\\river_24_6", boxed(24.0, 6.03)),
         ("streams\\stream_14_12", boxed(14.0, 12.01)),
-        ("streambed\\sand\\long_straight", boxed(14.0, 24.0)),
+        ("streambed\\streambed_sand_long_straight", boxed(14.0, 24.0)),
         ("ponds\\lake_50x50", boxed(52.0, 52.0)),
     ]);
     let found: Vec<(String, f64, f64)> = catalog
@@ -276,7 +280,7 @@ fn the_water_pieces_are_measured_from_their_box() {
         (model("streams\\river_24_24"), 24.0, 24.0),
         (model("streams\\river_24_6"), 24.0, 6.03),
         (model("streams\\stream_14_12"), 14.0, 12.01),
-        (model("streambed\\sand\\long_straight"), 14.0, 24.0),
+        (model("streambed\\streambed_sand_long_straight"), 14.0, 24.0),
     ];
     assert_eq!(found.len(), want.len(), "{found:?}");
     let mut ordered = want;
@@ -762,7 +766,6 @@ fn every_kind_has_its_name() {
             WaterPart::Streambed {
                 ground: BedGround::Sand,
                 shape: BedShape::LongStraight,
-                water: true,
             },
             true,
         ),

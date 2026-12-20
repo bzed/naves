@@ -1651,8 +1651,9 @@ pub mod testing {
     }
 
     /// Synthetic water models, keyed like the game's paths of `water.pbo`: the straights of the rivers and the
-    /// streams, the straight beds of the three grounds with one `_water` variant, a proxy of a bed, a stone group
-    /// and two planes (the names of `docs/formats/rail-water-objects.md`, section 6). A model of a test has no
+    /// streams, the straight beds of the three grounds (the ground in the file name, as the archive has it) with one
+    /// `_2` variant, the water sheet a bed carries as its proxy, a stone group and two planes (the names of
+    /// `docs/formats/rail-water-objects.md`, section 6, and the entries of the archive). A model of a test has no
     /// bounding box (the archive writer of the tests does not write one), so a piece takes its size from its name or
     /// its set.
     #[must_use]
@@ -1668,13 +1669,16 @@ pub mod testing {
             add("streams", name);
         }
         for ground in ["sand", "moss", "leaf"] {
-            add(&format!("streambed\\{ground}"), "long_straight");
-            add(&format!("streambed\\{ground}"), "short_straight");
+            add("streambed", &format!("streambed_{ground}_long_straight"));
+            add("streambed", &format!("streambed_{ground}_short_straight"));
         }
-        add("streambed\\sand", "short_straight_water");
-        // the water surface of a bed: a part of the bed it belongs to, not a piece
+        // the second variant of the moss and leaf beds; the sand set has none
+        for ground in ["moss", "leaf"] {
+            add("streambed", &format!("streambed_{ground}_long_straight_2"));
+        }
+        // the sheet of water a bed carries as its proxy: a part of the bed it belongs to, not a piece
         add("streambed\\proxy", "streambed_long_straight_water");
-        add("stones", "stones_1_bar");
+        add("streambed\\misc", "stones_sand_bar");
         for name in ["lake_50x50", "pond_50x50"] {
             add("ponds", name);
         }

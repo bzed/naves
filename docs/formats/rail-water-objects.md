@@ -268,15 +268,21 @@ rail curves in section 3), which this spike did not do for water. The visual mat
 
 ### Streambeds (`Streambed\`)
 
-Sets `sand`, `moss`, `leaf` × `long_curve_left`, `long_curve_right`, `long_snake`, `long_straight` (+ `_2`
-variants for moss and leaf), `short_arrow`, `short_slanted`, `short_slanted_inv`, `short_straight`; boxes: long
-straight and snake 14 × 24 m, short straight 14 × 12 m, `long_curve_left/right` 21.1 / 21.5 × 26.9 / 27.3 m, short
-arrow 6.0 × 11.9 m, short slanted 6.7 × 11.9 m. The beds have **no end points**: memory points are
-`sound_waterstream_1`/`_2` only (and `boundingbox_offset` on `short_slanted`). The ends come from the bounding box
-(14 m wide straight pieces: centre line at x ≈ 0, ends at z = ±12 or ±6).
+The ground is in the **file name**, not in a folder per ground: `water.pbo` holds
+`Streambed\streambed_<ground>_<shape>.p3d`, with the ground `sand`, `moss` or `leaf`. The shapes of `sand` are
+`long_curve_left`, `long_curve_right`, `long_snake`, `long_straight`, `short_arrow`, `short_slanted`,
+`short_slanted_inv`, `short_straight`; `moss` and `leaf` have the same eight, and `long_curve_left`,
+`long_curve_right` and `long_straight` of those two also as `_2` (`streambed_moss_long_straight_2`), which is the same
+piece and adds no shape. That is 30 beds. Boxes: long straight and snake 14 × 24 m, short straight 14 × 12 m,
+`long_curve_left/right` 21.1 / 21.5 × 26.9 / 27.3 m, short arrow 6.0 × 11.9 m, short slanted 6.7 × 11.9 m. The beds
+have **no end points**: memory points are `sound_waterstream_1`/`_2` only (and `boundingbox_offset` on
+`short_slanted`). The ends come from the bounding box (14 m wide straight pieces: centre line at x ≈ 0, ends at
+z = ±12 or ±6). The stone groups are beside them, `Streambed\misc\stones_<ground>_{bar,bar_curve,group_N}.p3d`.
 
-**The `_water` proxies.** Each bed has one **proxy** whose model is under `\dz\water\streambed\proxy\`
-(`streambed_long_straight_water` etc., 8 models, same names as the beds with `_water`). The proxy is a flat slab
+**The `_water` proxies.** There is **one proxy per shape**, eight in all, under `Streambed\Proxy\`:
+`streambed_<shape>_water.p3d` (`streambed_long_straight_water`, …). Their names carry **no ground** — the moss, leaf
+and sand beds of one shape share the one sheet — and `streambed_<ground>_<shape>_water` is **not** in the archive. The
+bed that carries it puts it in its own visual LOD. The proxy is a flat slab
 of **three faces with the material `dz\water\streams\data\water_streambed.rvmat`** (a water material, like
 `water_river.rvmat` and `water_stream.rvmat`): in `streambed_long_straight_water` it spans z -9.98..10.00 at
 `y = 0.28..0.34` (the bed's box is 24 m long; the bed puts the proxy at `y = 0.46`). So the proxy **is a water
@@ -391,7 +397,7 @@ the level also moves by about 0.1 m in time (a wave term), so these are means to
 | `river_24_24` | +0.17 m | +0.07 m |
 | `stream_14_24` | +0.09 m | |
 | `lake_50x50`, `pond_50x50` | +0.10 m | 0 |
-| streambed `_water` proxy (any set) | +0.34 m | proxy at +0.28 .. +0.34, the bed puts it at +0.46 |
+| streambed `_water` proxy (any ground) | +0.34 m | proxy at +0.28 .. +0.34, the bed puts it at +0.46 |
 
 So the water surface is **0.1 to 0.2 m above the origin of the model**, not at it: put the origin of a river or lake
 piece 0.1 m under the level the water is to have, and the streambeds 0.34 m under it. Uniform scaling did not change this

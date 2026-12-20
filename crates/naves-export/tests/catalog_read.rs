@@ -644,15 +644,13 @@ fn the_catalog_reads_the_water_archives() {
         "{found:?}"
     );
     assert!(
-        found.iter().any(
-            |(model, part)| model.ends_with("streambed\\moss\\short_straight.p3d")
-                && *part
-                    == WaterPart::Streambed {
-                        ground: BedGround::Moss,
-                        shape: BedShape::ShortStraight,
-                        water: false,
-                    }
-        ),
+        found.iter().any(|(model, part)| model
+            .ends_with("streambed\\streambed_moss_short_straight.p3d")
+            && *part
+                == WaterPart::Streambed {
+                    ground: BedGround::Moss,
+                    shape: BedShape::ShortStraight,
+                }),
         "{found:?}"
     );
     assert!(
