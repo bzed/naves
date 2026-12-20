@@ -9,8 +9,9 @@
 //! (spec 2026-11-28, 5.4 and 5.5): it has the id it has in OpenStreetMap, the kind of water it is, and its outline
 //! and holes in map metres.
 //!
-//! The flow network of those waterways is the [`network`] module.
+//! The flow network of those waterways is the [`network`] module, and the water levels along it are [`levels`].
 
+pub mod levels;
 pub mod network;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -46,6 +47,16 @@ pub const LAKE_SHORE_TOLERANCE_M: f64 = 1.0;
 /// How long a stretch of a waterway inside a lake must be, in metres, before the lake is a lake the water is cut out of:
 /// a way that only clips the shore of a lake runs on through it (review ruling R1).
 pub const LAKE_MIN_INSIDE_M: f64 = 2.0;
+
+/// How far the top of a channel's banks stands above the water surface of the reach, in metres (corridor design 4.3,
+/// water plan Task 4): the surface of a reach is this far below its bank top, and the bank top is what the corridor
+/// plan's bank ties hold roads and tracks to.
+///
+/// It is defined here once and read by [`levels::Levels::bank_top`], by the carved beds (water plan Task 5) and by the
+/// corridor plan's bank ties (Task 19). The water a reach carries is therefore
+/// `Channel::depth_m - BANK_FREEBOARD_M` deep: 1.7 m for a river, 0.3 m for a stream, and a creek, whose channel is
+/// 0.4 m deep, has no water surface at all (ruling F2).
+pub const BANK_FREEBOARD_M: f64 = 0.3;
 
 /// How far from a water area the corridor step keeps a road or a railway it moves, in metres: the piece of a road at a
 /// node stands that far past the end of its line, and the validator tests the origin of a piece (corridor plan Task 16,
