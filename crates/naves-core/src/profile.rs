@@ -63,8 +63,9 @@ pub(crate) fn rank(family: Family) -> u8 {
         Family::Asf3 => 3,
         Family::Grav => 2,
         Family::Mud => 1,
-        // a railway holds the ground against a road (design 5.3)
-        Family::Rail | Family::RailSmall => RAIL_RANK,
+        // a railway holds the ground against a road (design 5.3); a water piece is no strip of the solve and is
+        // answered as one (the water stage gives a channel its own rank, above this)
+        Family::Rail | Family::RailSmall | Family::Water => RAIL_RANK,
     }
 }
 

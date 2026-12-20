@@ -243,7 +243,11 @@ fn the_roads_level_lists_the_road_classes() {
         let width = match naves_core::features::classify(&tags).unwrap() {
             naves_core::features::FeatureKind::Road { family, .. } => family.width_m(),
             naves_core::features::FeatureKind::Path { width_m, .. } => width_m,
-            naves_core::features::FeatureKind::Rail { .. } => unreachable!("a highway class"),
+            naves_core::features::FeatureKind::Rail { .. }
+            | naves_core::features::FeatureKind::Waterway { .. }
+            | naves_core::features::FeatureKind::WaterPoint { .. } => {
+                unreachable!("a highway class")
+            }
         };
         let item = items
             .iter()

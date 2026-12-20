@@ -14,6 +14,7 @@
 
 pub mod rail;
 pub mod shape;
+pub mod water;
 
 use std::collections::BTreeMap;
 use std::f64::consts::{FRAC_PI_2, PI, TAU};
@@ -31,6 +32,7 @@ pub use shape::{
     Ceiling, MAX_COORDINATE_M, MAX_PART_LENGTH_M, PartShape, Pipe, SLICE_M, STAND_TOL_M, Slab,
     Solid, Underside,
 };
+pub use water::{BedGround, BedShape, WaterPart, WaterPiece};
 
 /// The folder of the road pieces inside the game, as a model path prefix.
 pub const PARTS_PREFIX: &str = "dz\\structures\\roads\\parts\\";
@@ -70,6 +72,12 @@ pub enum Family {
     Rail,
     /// Narrow-gauge railway (`Rail_TrackSmall_*`, Livonia). Not a road: it is not in [`Family::ALL`].
     RailSmall,
+    /// The water pieces of the game ([`water`]). Not a line of the graph at all: no road, no railway and no stretch
+    /// is built from it. It is a family because a water straight is fitted with
+    /// [`crate::roadfit::fit_line_with`], whose pieces are [`RoadPiece`]s, and a piece needs one; it is in neither
+    /// [`Family::ALL`] nor [`Family::RAILS`], and no piece of it reaches a placement, a rank, a limit or a height
+    /// solve.
+    Water,
 }
 
 /// What a line of the graph is: a road a vehicle drives on, or a railway.
@@ -79,6 +87,8 @@ pub enum LineKind {
     Road,
     /// A railway ([`Family::RAILS`]).
     Rail,
+    /// A water piece ([`Family::Water`]). Neither a road nor a railway: nothing of the graph is built from one.
+    Water,
 }
 
 impl Family {
@@ -100,6 +110,7 @@ impl Family {
     pub fn line_kind(self) -> LineKind {
         match self {
             Family::Rail | Family::RailSmall => LineKind::Rail,
+            Family::Water => LineKind::Water,
             _ => LineKind::Road,
         }
     }
@@ -122,6 +133,7 @@ impl Family {
             Family::Mud => "mud",
             Family::Rail => "rail",
             Family::RailSmall => "railsmall",
+            Family::Water => "water",
         }
     }
 
@@ -137,6 +149,9 @@ impl Family {
             Family::Mud => 5.0,
             // the track at the sleepers; the widths of the beds come with the rail stages
             Family::Rail | Family::RailSmall => 4.5,
+            // the water pieces have two widths, 24 m of a river and 14 m of a stream: the width of one is on the
+            // piece ([`WaterPiece::width_m`])
+            Family::Water => 0.0,
         }
     }
 
@@ -389,6 +404,8 @@ pub struct PieceCatalog {
     pipe: Option<Pipe>,
     #[serde(default)]
     rail: BTreeMap<Family, Vec<RailPiece>>,
+    #[serde(default)]
+    water: Vec<WaterPiece>,
     #[serde(default)]
     warnings: Vec<String>,
     #[serde(skip)]
@@ -764,10 +781,22 @@ impl PieceCatalog {
             panels: Vec::new(),
             pipe: None,
             rail: Family::RAILS.into_iter().map(|f| (f, Vec::new())).collect(),
+            water: Vec::new(),
             warnings: Vec::new(),
             fits: FitMemoHandle::default(),
         };
         for (path, m) in models {
+            // the water models are read from their own archives and are no road piece; their kind is decided on the
+            // whole path, since the ground of a bed is its folder (see [`water`])
+            if let Some(part) = water::classify(path) {
+                match water::piece(m, path, part) {
+                    Ok(piece) => catalog.water.push(piece),
+                    Err(why) => catalog
+                        .warnings
+                        .push(format!("water model {why}; it is not used")),
+                }
+                continue;
+            }
             let Some(class) = classify(stem(path)) else {
                 continue;
             };
@@ -882,6 +911,20 @@ impl PieceCatalog {
     #[must_use]
     pub fn rail(&self, family: Family) -> &[RailPiece] {
         self.rail.get(&family).map_or(&[], Vec::as_slice)
+    }
+
+    /// The water pieces of the game, in the order of their model paths.
+    #[must_use]
+    pub fn water(&self) -> &[WaterPiece] {
+        &self.water
+    }
+
+    /// The water pieces a line is fitted with, as [`crate::roadfit::fit_line_with`] takes them: one [`RoadPiece`] per
+    /// river, stream and bed piece, under [`Family::Water`]. A plane covers an area and a stone group is laid along a
+    /// bed, so neither is in the list.
+    #[must_use]
+    pub fn water_fit(&self) -> Vec<RoadPiece> {
+        water::fit_pieces(&self.water)
     }
 
     /// The lengths of the straight pieces of a rail family in metres, shortest first (the distance between the
@@ -1053,6 +1096,11 @@ pub mod testing {
     /// The folder of the narrow-gauge rail models (`structures_rail_bliss.pbo`) as a model path prefix.
     pub const RAIL_BLISS_PREFIX: &str = "dz\\structures_bliss\\rail\\";
 
+    /// The folder of the water models (`water.pbo`) as a model path prefix.
+    pub const WATER_PREFIX: &str = "dz\\water\\";
+    /// The folder of Livonia's water models (`water_bliss.pbo`) as a model path prefix.
+    pub const WATER_BLISS_PREFIX: &str = "dz\\water_bliss\\";
+
     /// How far below its deck the plain synthetic bridges of [`synthetic_models_with_bridges`] reach.
     pub const SYNTHETIC_DECK_THICKNESS: f64 = 1.5;
 
@@ -1103,6 +1151,8 @@ pub mod testing {
             Family::Grav => 6.0,
             Family::Mud => 5.0,
             Family::Rail | Family::RailSmall => 4.5,
+            // a water piece has the width of its own model
+            Family::Water => 0.0,
         }
     }
 
@@ -1600,11 +1650,48 @@ pub mod testing {
         );
     }
 
+    /// Synthetic water models, keyed like the game's paths of `water.pbo`: the straights of the rivers and the
+    /// streams, the straight beds of the three grounds with one `_water` variant, a proxy of a bed, a stone group
+    /// and two planes (the names of `docs/formats/rail-water-objects.md`, section 6). A model of a test has no
+    /// bounding box (the archive writer of the tests does not write one), so a piece takes its size from its name or
+    /// its set.
+    #[must_use]
+    pub fn synthetic_water_models() -> BTreeMap<String, OdolModel> {
+        let mut models = BTreeMap::new();
+        let mut add = |folder: &str, name: &str| {
+            models.insert(format!("{WATER_PREFIX}{folder}\\{name}.p3d"), model(&[]));
+        };
+        for name in ["river_24_6", "river_24_12", "river_24_24"] {
+            add("streams", name);
+        }
+        for name in ["stream_14_6", "stream_14_12", "stream_14_24"] {
+            add("streams", name);
+        }
+        for ground in ["sand", "moss", "leaf"] {
+            add(&format!("streambed\\{ground}"), "long_straight");
+            add(&format!("streambed\\{ground}"), "short_straight");
+        }
+        add("streambed\\sand", "short_straight_water");
+        // the water surface of a bed: a part of the bed it belongs to, not a piece
+        add("streambed\\proxy", "streambed_long_straight_water");
+        add("stones", "stones_1_bar");
+        for name in ["lake_50x50", "pond_50x50"] {
+            add("ponds", name);
+        }
+        // Livonia's own water, in its own archive: the catalog reads none of it (see `water::classify`)
+        models.insert(
+            format!("{WATER_BLISS_PREFIX}ponds\\enoch_50x50.p3d"),
+            model(&[]),
+        );
+        models
+    }
+
     /// Models for all six families, with junctions and three bridges, keyed like the game's paths, and the
-    /// rail models of [`synthetic_rail_models`].
+    /// rail models of [`synthetic_rail_models`] and the water models of [`synthetic_water_models`].
     #[must_use]
     pub fn synthetic_models() -> BTreeMap<String, OdolModel> {
         let mut models = synthetic_rail_models();
+        models.extend(synthetic_water_models());
         let mut add = |prefix: &str, name: String, m: OdolModel| {
             models.insert(format!("{prefix}{name}.p3d"), m);
         };

@@ -623,6 +623,143 @@ fn the_catalog_reads_the_rail_archives() {
 }
 
 #[test]
+fn the_catalog_reads_the_water_archives() {
+    use naves_core::catalog::water::{BedGround, BedShape, WaterPart};
+    let f = fixture();
+    let catalog = road_catalog(&f.env.tools(), &f.cache).unwrap();
+    assert_eq!(catalog.warnings().len(), 0, "{:?}", catalog.warnings());
+    assert_eq!(catalog, synthetic_catalog());
+    // the straights of the rivers and the streams, the straight beds and the planes; the proxy of a bed and Livonia's
+    // own water are not pieces
+    let found: Vec<(String, WaterPart)> = catalog
+        .water()
+        .iter()
+        .map(|p| (p.model.clone(), p.part))
+        .collect();
+    assert!(
+        found
+            .iter()
+            .any(|(model, part)| model.ends_with("streams\\river_24_24.p3d")
+                && *part == WaterPart::River),
+        "{found:?}"
+    );
+    assert!(
+        found.iter().any(
+            |(model, part)| model.ends_with("streambed\\moss\\short_straight.p3d")
+                && *part
+                    == WaterPart::Streambed {
+                        ground: BedGround::Moss,
+                        shape: BedShape::ShortStraight,
+                        water: false,
+                    }
+        ),
+        "{found:?}"
+    );
+    assert!(
+        found
+            .iter()
+            .any(|(model, part)| model.ends_with("ponds\\lake_50x50.p3d")
+                && matches!(part, WaterPart::Plane { .. })),
+        "{found:?}"
+    );
+    assert!(
+        found
+            .iter()
+            .all(|(model, _)| !model.contains("proxy") && !model.contains("enoch_")),
+        "{found:?}"
+    );
+    // and from the cache
+    assert_eq!(road_catalog(&f.env.tools(), &f.cache).unwrap(), catalog);
+}
+
+#[test]
+fn a_missing_water_archive_is_a_warning_not_an_error() {
+    use naves_core::catalog::water::WaterPart;
+    let f = fixture();
+    for pbo in ["water.pbo", "water_bliss.pbo"] {
+        std::fs::remove_file(f.env.server.join("addons").join(pbo)).unwrap();
+        let catalog = road_catalog(&f.env.tools(), &f.cache).unwrap();
+        let warnings: Vec<&String> = catalog
+            .warnings()
+            .iter()
+            .filter(|w| w.contains(pbo))
+            .collect();
+        assert_eq!(warnings.len(), 1, "{pbo}: {:?}", catalog.warnings());
+        assert!(naves_export::catalog_read::is_water_warning(warnings[0]));
+        // what the archive held is gone, and what the other one holds stays
+        assert_eq!(
+            catalog.water().iter().any(|p| p.part == WaterPart::River),
+            pbo == "water_bliss.pbo",
+            "{pbo}"
+        );
+        f.env.repack().unwrap();
+    }
+    assert_eq!(
+        road_catalog(&f.env.tools(), &f.cache).unwrap(),
+        synthetic_catalog()
+    );
+}
+
+#[test]
+fn a_damaged_water_model_is_a_warning_that_names_its_archive_first() {
+    let f = fixture();
+    // the tree is in the game's mixed case; the water pieces keep their lower-case names
+    let model = walk(&f.trees.join("water"))
+        .into_iter()
+        .find(|p| {
+            p.file_name()
+                .is_some_and(|n| n.eq_ignore_ascii_case("river_24_6.p3d"))
+        })
+        .unwrap();
+    std::fs::write(&model, b"ODOL damaged").unwrap();
+    f.env.repack().unwrap();
+    let catalog = road_catalog(&f.env.tools(), &f.cache).unwrap();
+    let water: Vec<&String> = catalog
+        .warnings()
+        .iter()
+        .filter(|w| w.contains("river_24_6"))
+        .collect();
+    assert_eq!(water.len(), 1, "{:?}", catalog.warnings());
+    assert!(water[0].starts_with("addons/water.pbo: "), "{}", water[0]);
+    assert!(naves_export::catalog_read::is_water_warning(water[0]));
+    // the rest of the catalog is read as ever
+    assert_ne!(catalog.water(), []);
+    assert!(
+        catalog
+            .water()
+            .iter()
+            .all(|p| !p.model.contains("river_24_6"))
+    );
+}
+
+#[test]
+fn a_cached_catalog_without_a_water_field_still_reads() {
+    use naves_core::catalog::Family;
+    let f = fixture();
+    let catalog = road_catalog(&f.env.tools(), &f.cache).unwrap();
+    assert_ne!(catalog.water(), []);
+    // a cache written before the water models were read holds no water field: it reads, with no water piece
+    let file = walk(&f.cache)
+        .into_iter()
+        .find(|p| p.ends_with("catalog/roads.json"))
+        .unwrap();
+    let mut json: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    json["catalog"]
+        .as_object_mut()
+        .unwrap()
+        .remove("water")
+        .unwrap();
+    std::fs::write(&file, serde_json::to_string(&json).unwrap()).unwrap();
+    let older = road_catalog(&f.env.tools(), &f.cache).unwrap();
+    assert!(older.water().is_empty(), "{:?}", older.water());
+    assert_eq!(
+        older.pieces(Family::Asf1).len(),
+        synthetic_catalog().pieces(Family::Asf1).len()
+    );
+}
+
+#[test]
 fn a_missing_rail_archive_is_a_warning_not_an_error() {
     use naves_core::catalog::Family;
     let f = fixture();

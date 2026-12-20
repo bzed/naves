@@ -1232,6 +1232,9 @@ pub struct Stages {
     /// The corridor step: roads give way to the railway beside them (`CORRIDOR_ENABLED`). Without the rail stage it has
     /// nothing to do.
     pub corridor: bool,
+    /// The water stage: the rivers, streams, creeks and lakes of the map (`WATER_ENABLED`, which is off). With it off no
+    /// water-derived feature reaches the build and no water warning is its concern.
+    pub water: bool,
     /// The lot stage: car parks, camp sites and similar areas (`LOTS_ENABLED`).
     pub lots: bool,
     /// Maximum worker threads for the build (`None`: `NAVES_THREADS`, else half the available cores, at least 1).
@@ -1252,6 +1255,7 @@ impl Stages {
         reroute: REROUTE_ENABLED,
         smooth: SMOOTH_ENABLED,
         corridor: naves_core::corridor::CORRIDOR_ENABLED,
+        water: naves_core::water::WATER_ENABLED,
         lots: LOTS_ENABLED,
         threads: None,
         crossing_rounds: None,
@@ -8242,12 +8246,14 @@ pub(crate) fn generate_in_pool(
         None => None,
     };
     if let Some(catalog) = roads.catalog.as_ref() {
-        // with the rail stage off no rail model is used: a missing or damaged rail archive is no concern of the build
+        // with the rail or the water stage off no model of it is used: a missing or damaged archive of it is no
+        // concern of the build
         warnings.extend(
             catalog
                 .warnings()
                 .iter()
                 .filter(|w| stages.rail || !crate::catalog_read::is_rail_warning(w))
+                .filter(|w| stages.water || !crate::catalog_read::is_water_warning(w))
                 .cloned(),
         );
     }

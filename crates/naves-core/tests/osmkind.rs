@@ -297,7 +297,10 @@ fn highway_kinds_match_features_classify() {
                 Some(FeatureKind::Road { .. }) => vec![Kind::Road],
                 Some(FeatureKind::Path { .. }) => vec![Kind::Path],
                 Some(FeatureKind::Rail { .. }) => vec![Kind::Railway],
-                None => vec![],
+                // the water features come from the water stage's own reader; `classify` never makes one
+                Some(FeatureKind::Waterway { .. } | FeatureKind::WaterPoint { .. }) | None => {
+                    vec![]
+                }
             };
             assert_eq!(kinds(&t, Shape::Way), expected, "{pairs:?} as Way");
             // a closed way that lot_tags_of takes (highway=rest_area) is also a lot

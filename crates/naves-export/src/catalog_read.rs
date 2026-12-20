@@ -1,12 +1,13 @@
 // SPDX-FileCopyrightText: 2026 Bernd Zeimetz <bernd@bzed.de>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! Reads the catalog of road pieces, bridge parts and rail pieces from the game's archives.
+//! Reads the catalog of road pieces, bridge parts, rail pieces and water pieces from the game's archives.
 //!
-//! Five archives of the DayZ Server install are read: `addons/structures_roads.pbo` (the road pieces, the
+//! Seven archives of the DayZ Server install are read: `addons/structures_roads.pbo` (the road pieces, the
 //! bridges and the concrete panels), `sakhal/addons/structures_sakhal.pbo` (`bridge_wood2`, `bridge_concrete3`),
-//! `addons/structures_industrial.pbo` (the concrete pipe), and the rail models of `addons/structures_rail.pbo`
-//! (standard gauge) and `addons/structures_rail_bliss.pbo` (narrow gauge; a missing one is a warning). Folder names are found in any case (`Addons` on a
+//! `addons/structures_industrial.pbo` (the concrete pipe), the rail models of `addons/structures_rail.pbo`
+//! (standard gauge) and `addons/structures_rail_bliss.pbo` (narrow gauge) and the water models of
+//! `addons/water.pbo` and `addons/water_bliss.pbo` (Livonia's; a missing one is a warning). Folder names are found in any case (`Addons` on a
 //! client install). Each archive is read in process with dayzmake-core: its header gives the prefix (the model
 //! paths are the prefix and the path inside the archive), and only the models the catalog uses are read out of
 //! it, without loading the whole archive. The parsed result is cached per user
@@ -18,7 +19,7 @@ use std::time::UNIX_EPOCH;
 
 use dayzmake_core::pbo::{PBO, TolerantRead, UnpackOptions, unpack};
 use dayzmake_core::warning::Warnings;
-use naves_core::catalog::{CatalogError, PieceCatalog, is_catalog_model, rail};
+use naves_core::catalog::{CatalogError, PieceCatalog, is_catalog_model, rail, water};
 use naves_formats::odol::{OdolError, OdolModel, read_odol};
 use serde::{Deserialize, Serialize};
 
@@ -26,8 +27,8 @@ use crate::tools::Tools;
 
 /// Bumped when the cached shape changes, or when the model reader reads more or other models (6 to 7: the
 /// models are read with `dayzmake-core`; 7 to 8: the dirt-track T is left out; 8 to 9: the road enters an end cap
-/// at `le`/`pe`; 9 to 10: the rail archives).
-const CACHE_FORMAT: u32 = 10;
+/// at `le`/`pe`; 9 to 10: the rail archives; 10 to 11: the water archives).
+const CACHE_FORMAT: u32 = 11;
 
 /// Errors from reading the catalog.
 #[derive(Debug, thiserror::Error)]
@@ -171,6 +172,23 @@ fn rail_needs(path: &str) -> Need {
     }
 }
 
+/// The water models of a water archive (`streams`, `streambed` and `stones` folders, and the `ponds` and `river` of
+/// Livonia's) that the catalog uses. One that cannot be read is a warning; a model the catalog does not use (a curve,
+/// a proxy) is not read at all.
+fn water_needs(path: &str) -> Need {
+    if !path
+        .rsplit_once('.')
+        .is_some_and(|(_, extension)| extension.eq_ignore_ascii_case("p3d"))
+    {
+        return Need::No;
+    }
+    if water::classify(path).is_some() {
+        Need::Part
+    } else {
+        Need::No
+    }
+}
+
 /// The archives of the rail models, as their labels (the path in the install) spell them: what a warning about them
 /// starts with (see [`is_rail_warning`]).
 const RAIL_ARCHIVES: [&str; 2] = [
@@ -186,8 +204,22 @@ pub fn is_rail_warning(warning: &str) -> bool {
     RAIL_ARCHIVES.iter().any(|label| warning.starts_with(label))
 }
 
+/// The archives of the water models, as their labels (the path in the install) spell them: what a warning about them
+/// starts with (see [`is_water_warning`]).
+const WATER_ARCHIVES: [&str; 2] = ["addons/water.pbo", "addons/water_bliss.pbo"];
+
+/// Whether `warning` of [`PieceCatalog::warnings`] is about a water archive or one of its models: a water archive that
+/// is missing or cannot be read, or a water model that cannot be read. Each such warning starts with the archive's path
+/// in the install. A build with the water stage off uses no water model and leaves these out of its warnings.
+#[must_use]
+pub fn is_water_warning(warning: &str) -> bool {
+    WATER_ARCHIVES
+        .iter()
+        .any(|label| warning.starts_with(label))
+}
+
 /// The archives, in the order they are read.
-const ARCHIVES: [Archive; 5] = [
+const ARCHIVES: [Archive; 7] = [
     Archive {
         path: &["addons", "structures_roads.pbo"],
         required: true,
@@ -212,6 +244,16 @@ const ARCHIVES: [Archive; 5] = [
         path: &["addons", "structures_rail_bliss.pbo"],
         required: false,
         needs: rail_needs,
+    },
+    Archive {
+        path: &["addons", "water.pbo"],
+        required: false,
+        needs: water_needs,
+    },
+    Archive {
+        path: &["addons", "water_bliss.pbo"],
+        required: false,
+        needs: water_needs,
     },
 ];
 
@@ -349,8 +391,9 @@ pub fn road_catalog(tools: &Tools, cache_dir: &Path) -> Result<PieceCatalog, Cat
             )),
             other => other?,
         }
-        // a rail model's warning names its archive first, so that a build without rails can leave it out
-        if RAIL_ARCHIVES.contains(&label.as_str()) {
+        // a rail or a water model's warning names its archive first, so that a build without that stage can leave it
+        // out
+        if RAIL_ARCHIVES.contains(&label.as_str()) || WATER_ARCHIVES.contains(&label.as_str()) {
             for warning in warnings.iter_mut().skip(first) {
                 if !warning.starts_with(&label) {
                     *warning = format!("{label}: {warning}");

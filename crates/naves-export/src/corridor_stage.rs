@@ -31,7 +31,7 @@ use naves_core::corridor::{
     Kind, Member, Obstacle, Params, Pt, Run, RunClass, Side, Solution, TAPER_M, WaterClass,
     classify_runs, conflicts, crossings, folds, obstacles_near, solve, water_intrusions,
 };
-use naves_core::features::{WaterKind, WaterLine};
+use naves_core::features::WaterLine;
 use naves_core::heightmap::Heightmap;
 use naves_core::lot::{LotArea, contains};
 use naves_core::rail::{RAIL_BED_DOUBLE_M, RAIL_BED_SINGLE_M, along_line, point_along};
@@ -1170,16 +1170,15 @@ pub fn members(
     out
 }
 
-/// The cross-section class of a water line (spec 4.3): a river and a canal are a river, a stream is a stream unless it is
-/// marked `intermittent`, and a ditch, a drain and an intermittent stream are a creek.
+/// The cross-section class of a water line (spec 4.3), as [`naves_core::features::water_class`] gives it: a river and
+/// a canal are a river, a stream and a brook are streams unless they are marked `intermittent` or `seasonal`, and a
+/// ditch, a drain and an intermittent stream are creeks.
+///
+/// The corridor step knows of no area of a river, so the one input it cannot give is whether the line lies in one
+/// (`false` here): the water stage reads the areas and passes them to the same function (ruling F1).
 #[must_use]
 pub fn class_of(line: &WaterLine) -> WaterClass {
-    match line.kind {
-        WaterKind::River | WaterKind::Canal => WaterClass::River,
-        WaterKind::Stream if line.intermittent => WaterClass::Creek,
-        WaterKind::Stream => WaterClass::Stream,
-        WaterKind::Ditch | WaterKind::Drain => WaterClass::Creek,
-    }
+    line.class(false)
 }
 
 /// The holds a bridge and a tunnel set on the members of a build, each over the whole stretch and over the

@@ -2418,6 +2418,8 @@ pub(crate) fn family_rank(f: Family) -> u8 {
         Family::Mud => 5,
         Family::Rail => 6,
         Family::RailSmall => 7,
+        // a water piece is no line of the graph and is never placed: it is answered last
+        Family::Water => 8,
     }
 }
 

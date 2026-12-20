@@ -207,6 +207,8 @@ impl FakeEnv {
             ("structures_sakhal", "sakhal/addons/structures_sakhal.pbo"),
             ("structures_rail", "addons/structures_rail.pbo"),
             ("structures_rail_bliss", "addons/structures_rail_bliss.pbo"),
+            ("water", "addons/water.pbo"),
+            ("water_bliss", "addons/water_bliss.pbo"),
         ] {
             let tree = self.root.join("pbo-trees").join(tree);
             if !tree.is_dir() {
@@ -295,6 +297,8 @@ fn archive_of(path: &str) -> Option<(&'static str, &'static str, &str)> {
             "DZ\\structures_bliss\\rail",
             "dz\\structures_bliss\\rail\\",
         ),
+        ("water", "DZ\\water", "dz\\water\\"),
+        ("water_bliss", "DZ\\water_bliss", "dz\\water_bliss\\"),
     ]
     .into_iter()
     .find_map(|(pbo, prefix, key)| path.strip_prefix(key).map(|rest| (pbo, prefix, rest)))
@@ -317,9 +321,10 @@ fn game_case(name: &str, capitalise: bool) -> String {
         .join("_")
 }
 
-/// Writes the content of the five archives the catalog reads, with synthetic models of all pieces,
-/// junctions, bridges, panels and the pipe, below `dir/<archive>/` (`structures_roads/Parts/`, `.../Bridges/`
-/// and so on, in the mixed case of the game's files), each tree with its prefix in a file `$PBOPREFIX$`.
+/// Writes the content of the seven archives the catalog reads, with synthetic models of all pieces,
+/// junctions, bridges, panels, the pipe and the water models, below `dir/<archive>/` (`structures_roads/Parts/`,
+/// `.../Bridges/` and so on, in the mixed case of the game's files), each tree with its prefix in a file
+/// `$PBOPREFIX$`.
 ///
 /// # Errors
 ///
@@ -336,7 +341,8 @@ pub fn write_pbo_trees(dir: &Path) -> std::io::Result<()> {
         let mut target = tree.clone();
         for (i, part) in parts.iter().enumerate() {
             let is_file = i + 1 == parts.len();
-            let piece = is_file && rest.starts_with("parts\\");
+            // the road and the water pieces keep their lower-case names
+            let piece = is_file && (rest.starts_with("parts\\") || pbo.starts_with("water"));
             let part = part.strip_suffix(".p3d").unwrap_or(part);
             // the Sakhal archive spells its folders in lower case
             let folder_case = is_file || pbo != "structures_sakhal";

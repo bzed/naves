@@ -53,4 +53,5 @@ pub mod sideslope;
 pub mod smooth;
 pub mod surface;
 pub mod validate;
+pub mod water;
 pub mod weather;

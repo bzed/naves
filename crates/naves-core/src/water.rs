@@ -1,0 +1,233 @@
+// SPDX-FileCopyrightText: 2026 Bernd Zeimetz <bernd@bzed.de>
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+//! The water of a map: the switch of the water stage, the areas OpenStreetMap draws as water, and the reading of
+//! them from the project's own OpenStreetMap copy.
+//!
+//! The areas are not [`crate::osm::LandPolygon`]s: those paint a ground class, have no id and no tags, and are in
+//! latitude and longitude. A water area is what the flow network, the levels and the beds of the water plan read
+//! (spec 2026-11-28, 5.4 and 5.5): it has the id it has in OpenStreetMap, the kind of water it is, and its outline
+//! and holes in map metres.
+
+use std::collections::BTreeMap;
+
+use naves_formats::osm::{MemberType, OsmData};
+
+use crate::features::is_intermittent;
+use crate::heightmap::MapGeo;
+use crate::lot::ring_contains;
+use crate::osm::{RawWay, Rings, assemble};
+
+/// Whether the water stage runs in a build (spec 2026-11-28, 5.1).
+///
+/// The switch is a constant, not a project setting, as the rail and the corridor stage have theirs. It is off: the
+/// water stage is built and checked behind it, and a build with it off is byte for byte the build it was before
+/// (`with_water_off_the_build_is_unchanged`).
+pub const WATER_ENABLED: bool = false;
+
+/// The tallest step a waterfall's `height` tag is believed to name, in metres: a higher one is a broken tag, not a
+/// cliff, and the level solve takes the terrain's own step instead (spec 2026-11-28, 5.4).
+pub const MAX_STEP_M: f64 = 100.0;
+
+/// What kind of water an area holds (spec 2026-11-28, 5.4 and 5.5).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum WaterAreaKind {
+    /// A lake: still water with a level of its own.
+    Lake,
+    /// A pond: a lake the map draws smaller.
+    Pond,
+    /// A reservoir: a lake held back by a dam.
+    Reservoir,
+    /// The area of a river (`water=river`): a waterway drawn as its own width, and every waterway inside it is a
+    /// river (spec 5.4).
+    RiverArea,
+    /// A wetland: no water surface, wet ground.
+    Wetland,
+}
+
+impl WaterAreaKind {
+    /// The kind of water the tags of an area name, or `None` if the area is no water.
+    #[must_use]
+    pub fn of(tags: &BTreeMap<String, String>) -> Option<WaterAreaKind> {
+        let get = |key: &str| tags.get(key).map(String::as_str);
+        match get("water") {
+            Some("river") => Some(WaterAreaKind::RiverArea),
+            Some("lake") => Some(WaterAreaKind::Lake),
+            Some("pond") => Some(WaterAreaKind::Pond),
+            Some("reservoir") => Some(WaterAreaKind::Reservoir),
+            _ if get("natural") == Some("wetland") => Some(WaterAreaKind::Wetland),
+            _ if get("natural") == Some("water") => Some(WaterAreaKind::Lake),
+            _ if get("landuse") == Some("reservoir") => Some(WaterAreaKind::Reservoir),
+            _ => None,
+        }
+    }
+
+    /// The kind in words, for a report.
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            WaterAreaKind::Lake => "lake",
+            WaterAreaKind::Pond => "pond",
+            WaterAreaKind::Reservoir => "reservoir",
+            WaterAreaKind::RiverArea => "river area",
+            WaterAreaKind::Wetland => "wetland",
+        }
+    }
+}
+
+/// An area of water or of wet ground, in map metres.
+#[derive(Debug, Clone, PartialEq)]
+pub struct WaterArea {
+    /// Its identity in OpenStreetMap: `osm/way/<id>`, or `osm/relation/<id>/<part>` for a multipolygon.
+    pub id: String,
+    /// What kind of water it holds.
+    pub kind: WaterAreaKind,
+    /// The outer ring in map metres, closed (the first point is repeated at the end).
+    pub outline: Vec<(f64, f64)>,
+    /// The holes in it, closed rings, in map metres.
+    pub holes: Vec<Vec<(f64, f64)>>,
+    /// Tagged `intermittent=yes` or `seasonal=yes`: it holds water part of the year. An intermittent lake and a
+    /// wetland get no water surface (spec 5.5).
+    pub intermittent: bool,
+}
+
+impl WaterArea {
+    /// Whether `p`, in map metres, lies in the water: inside the outer ring and in none of the holes.
+    #[must_use]
+    pub fn contains(&self, p: (f64, f64)) -> bool {
+        ring_contains(&self.outline, p) && !self.holes.iter().any(|hole| ring_contains(hole, p))
+    }
+}
+
+/// The water areas of `data` that lie on the map of `frame`: the ways first and the multipolygon relations after
+/// them, each in id order.
+///
+/// A ring that cannot be closed (an extract cut it), that misses a node, or that cannot be projected is left out, as
+/// is an area none of whose points lies on the map. The rings are the ones [`crate::osm::land_from`] assembles, from
+/// the ways of the copy.
+#[must_use]
+pub fn water_areas(data: &OsmData, frame: &MapGeo) -> Vec<WaterArea> {
+    // the nodes of the ways that are an area and of the members of an area relation, and those ways themselves
+    let members: BTreeMap<i64, &[i64]> = data
+        .relations
+        .values()
+        .filter(|relation| WaterAreaKind::of(&relation.tags).is_some())
+        .flat_map(|relation| {
+            relation
+                .members
+                .iter()
+                .filter(|member| member.kind == MemberType::Way)
+        })
+        .filter_map(|member| {
+            data.ways
+                .get(&member.id)
+                .map(|way| (way.id, way.nodes.as_slice()))
+        })
+        .collect();
+    let nodes: BTreeMap<i64, (f64, f64)> = data
+        .ways
+        .values()
+        .filter(|way| WaterAreaKind::of(&way.tags).is_some() || members.contains_key(&way.id))
+        .flat_map(|way| way.nodes.iter())
+        .filter_map(|id| data.nodes.get(id).map(|n| (*id, (n.lat, n.lon))))
+        .collect();
+    let side = frame.map_size_m();
+    let project = |ring: &[(f64, f64)]| -> Option<Vec<(f64, f64)>> {
+        let points: Vec<(f64, f64)> = ring
+            .iter()
+            .map(|&(lat, lon)| frame.to_map(lat, lon))
+            .collect::<Result<_, _>>()
+            .ok()?;
+        let finite = points.iter().all(|(x, y)| x.is_finite() && y.is_finite());
+        finite.then_some(points)
+    };
+    let on_the_map = |ring: &[(f64, f64)]| {
+        ring.iter()
+            .any(|&(x, y)| x >= 0.0 && y >= 0.0 && x <= side && y <= side)
+    };
+    let mut areas = Vec::new();
+    // a way that is an area itself, in id order
+    for way in data.ways.values() {
+        let Some(kind) = WaterAreaKind::of(&way.tags) else {
+            continue;
+        };
+        let raw = [RawWay {
+            nodes: way.nodes.clone(),
+            inner: false,
+        }];
+        push_areas(
+            &mut areas,
+            &format!("osm/way/{}", way.id),
+            kind,
+            &way.tags,
+            assemble(&raw, &nodes),
+            &project,
+            &on_the_map,
+        );
+    }
+    // the multipolygon relations, in id order
+    for relation in data.relations.values() {
+        let Some(kind) = WaterAreaKind::of(&relation.tags) else {
+            continue;
+        };
+        let raw: Vec<RawWay> = relation
+            .members
+            .iter()
+            .filter(|member| member.kind == MemberType::Way)
+            .filter_map(|member| {
+                let nodes = members.get(&member.id)?;
+                Some(RawWay {
+                    nodes: nodes.to_vec(),
+                    inner: member.role == "inner",
+                })
+            })
+            .collect();
+        push_areas(
+            &mut areas,
+            &format!("osm/relation/{}", relation.id),
+            kind,
+            &relation.tags,
+            assemble(&raw, &nodes),
+            &project,
+            &on_the_map,
+        );
+    }
+    areas
+}
+
+/// Adds the polygons of `rings` to `areas`: each as an area of its own, if it lies on the map.
+fn push_areas(
+    areas: &mut Vec<WaterArea>,
+    id: &str,
+    kind: WaterAreaKind,
+    tags: &BTreeMap<String, String>,
+    rings: Rings,
+    project: &impl Fn(&[(f64, f64)]) -> Option<Vec<(f64, f64)>>,
+    on_the_map: &impl Fn(&[(f64, f64)]) -> bool,
+) {
+    for (part, (outer, holes)) in rings.polygons.into_iter().enumerate() {
+        let Some(outline) = project(&outer).filter(|ring| ring.len() >= 4) else {
+            continue;
+        };
+        if !on_the_map(&outline) {
+            continue;
+        }
+        let holes: Vec<Vec<(f64, f64)>> = holes
+            .iter()
+            .filter_map(|hole| project(hole))
+            .filter(|hole| hole.len() >= 4)
+            .collect();
+        areas.push(WaterArea {
+            // a way has one ring; a relation that is cut into several parts has one area per part
+            id: if part == 0 {
+                id.to_string()
+            } else {
+                format!("{id}/{part}")
+            },
+            kind,
+            outline,
+            holes,
+            intermittent: is_intermittent(tags),
+        });
+    }
+}

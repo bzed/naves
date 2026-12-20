@@ -44,7 +44,7 @@ fn channels_have_the_design_s_top_widths() {
 }
 
 #[test]
-fn odd_widths_fall_back_to_the_class() {
+fn unbelievable_widths_fall_back_to_the_class_default() {
     for width in [Some(0.0), Some(-1.0), Some(f64::NAN), Some(1e9)] {
         assert_close(Channel::of(WaterClass::Stream, width).top_m(), 4.2);
         assert_close(Channel::of(WaterClass::River, width).top_m(), 21.0);
@@ -57,6 +57,9 @@ fn odd_widths_fall_back_to_the_class() {
     );
     // a believable one replaces the bed, and the banks stay the class's
     assert_close(Channel::of(WaterClass::River, Some(200.0)).top_m(), 206.0);
+    // and a narrow one is believed too: a stream of half a metre is half a metre wide, not 3 m (ruling F15)
+    assert_close(Channel::of(WaterClass::Stream, Some(0.5)).bed_m, 0.5);
+    assert_close(Channel::of(WaterClass::Stream, Some(0.5)).top_m(), 1.7);
 }
 
 #[test]

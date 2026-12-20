@@ -16,11 +16,13 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use crate::catalog::Family;
+use crate::corridor::WaterClass;
 use crate::edits::ElementId;
 use crate::heightmap::MapGeo;
 use crate::lot::{Paving, paving};
-use crate::osm::{OsmWay, OsmWays};
+use crate::osm::{OsmWaterNode, OsmWay, OsmWays};
 use crate::rail::{STANDARD_GAUGE_MM, TRACKBED_PATH_M};
+use crate::water::{MAX_STEP_M, WaterArea, WaterAreaKind};
 
 /// How far inside the map's edge ways are cut, in metres: half the longest straight piece (12.5 m)
 /// and a little more.
@@ -161,6 +163,32 @@ pub enum FeatureKind {
         /// The number of tracks (`tracks=*`): 1 when absent or not a number from 1 to 8.
         tracks: u8,
     },
+    /// A waterway: a river, a stream or a creek ([`WaterClass`], spec 5.4). Made only by [`water_features`], which
+    /// the build calls only with the water stage on.
+    Waterway {
+        /// The channel of the line: its bed, its depth and its banks, and what it gives way to in a corridor
+        /// ([`crate::corridor::Channel::of`]).
+        class: WaterClass,
+        /// The `width` tag exactly as it is read, in metres; `None` where there is none or it is no number. Never the
+        /// width of the class: [`crate::corridor::Channel::of`] is where a width becomes a bed.
+        width_m: Option<f64>,
+        /// `tunnel=culvert`: the line runs on under a road, with no water and no bed at the surface (spec 5.6).
+        culvert: bool,
+        /// `tunnel=*` other than `no`: the line is in a tunnel, so nothing of it is at the surface.
+        tunnel: bool,
+        /// `intermittent=yes` or `seasonal=yes`: the line carries water part of the year, and a creek is drawn dry
+        /// where its bed is too steep for water (spec 5.5).
+        intermittent: bool,
+    },
+    /// A point where the surface of a waterway may drop, or where a road fords it (spec 5.4, 5.6). Made only by
+    /// [`water_features`].
+    WaterPoint {
+        /// What the point is.
+        kind: WaterStep,
+        /// A waterfall's `height` in metres, if the tag is a number above zero and at most [`MAX_STEP_M`]; `None`
+        /// otherwise, and for every other step.
+        height_m: Option<f64>,
+    },
 }
 
 /// One stretch of a road or path on the map.
@@ -168,7 +196,7 @@ pub enum FeatureKind {
 pub struct Feature {
     /// Stable identity: `osm/way/<id>/<part>`, or `user/way/<n>/<part>` for a way drawn by the user; a way that leaves the map and comes back has several parts.
     pub id: String,
-    /// The OSM way this comes from.
+    /// The OSM way this comes from, or the OSM node for a [`FeatureKind::WaterPoint`].
     pub way_id: i64,
     /// Where it comes from.
     pub source: Source,
@@ -586,6 +614,8 @@ pub fn water_lines(ways: &OsmWays, frame: &MapGeo, map_size_m: f64) -> Vec<Vec<(
 pub enum WaterKind {
     /// `waterway=stream`.
     Stream,
+    /// `waterway=brook`: a small stream, of the class of a stream (spec 5.4).
+    Brook,
     /// `waterway=river`.
     River,
     /// `waterway=canal`.
@@ -597,11 +627,12 @@ pub enum WaterKind {
 }
 
 impl WaterKind {
-    /// The `waterway` tag value of this kind: `stream`, `river`, `canal`, `ditch` or `drain`.
+    /// The `waterway` tag value of this kind: `stream`, `brook`, `river`, `canal`, `ditch` or `drain`.
     #[must_use]
     pub fn name(self) -> &'static str {
         match self {
             WaterKind::Stream => "stream",
+            WaterKind::Brook => "brook",
             WaterKind::River => "river",
             WaterKind::Canal => "canal",
             WaterKind::Ditch => "ditch",
@@ -614,7 +645,7 @@ impl WaterKind {
         match self {
             WaterKind::River => 10.0,
             WaterKind::Canal => 6.0,
-            WaterKind::Stream | WaterKind::Ditch | WaterKind::Drain => 2.0,
+            WaterKind::Stream | WaterKind::Brook | WaterKind::Ditch | WaterKind::Drain => 2.0,
         }
     }
 }
@@ -630,12 +661,18 @@ pub struct WaterLine {
     pub kind: WaterKind,
     /// The `width` tag read as metres, if it reads as metres: a number, with or without a trailing `m`.
     pub width_m: Option<f64>,
-    /// A stream tagged `intermittent`, which carries water only part of the year: a creek in the corridor
-    /// ([`crate::corridor::WaterClass::Creek`]), with a creek's narrower and shallower bank.
+    /// Tagged `intermittent=yes` or `seasonal=yes`: the line carries water only part of the year, so it is a creek in
+    /// the corridor ([`crate::corridor::WaterClass::Creek`]), with a creek's narrower and shallower bank.
     pub intermittent: bool,
 }
 
 impl WaterLine {
+    /// The corridor class of the line ([`water_class`]); `in_river_area` says whether it lies in an area of a river.
+    #[must_use]
+    pub fn class(&self, in_river_area: bool) -> WaterClass {
+        water_class(self.kind, self.intermittent, in_river_area)
+    }
+
     /// The width in metres: [`WaterLine::width_m`] if it is a finite number above zero, else the width of the line's
     /// kind (a stream, a ditch and a drain 2 m, a canal 6 m, a river 10 m).
     #[must_use]
@@ -691,17 +728,24 @@ fn water_lines_of(
                 points,
                 kind,
                 width_m,
-                intermittent: flagged(&way.tags, "intermittent"),
+                intermittent: is_intermittent(&way.tags),
             });
         }
     }
     lines
 }
 
-/// What the `waterway` tag of a way says, if it names one of the five kinds of water line.
-fn water_kind(tags: &BTreeMap<String, String>) -> Option<WaterKind> {
+/// What the `waterway` tag of a way says, if it names one of the six kinds of water line.
+///
+/// A way that is a road is that road, whatever else it is tagged: it carries no waterway of its own, so `None`.
+#[must_use]
+pub fn water_kind(tags: &BTreeMap<String, String>) -> Option<WaterKind> {
+    if tags.contains_key("highway") {
+        return None;
+    }
     match tags.get("waterway").map(String::as_str) {
         Some("stream") => Some(WaterKind::Stream),
+        Some("brook") => Some(WaterKind::Brook),
         Some("river") => Some(WaterKind::River),
         Some("canal") => Some(WaterKind::Canal),
         Some("ditch") => Some(WaterKind::Ditch),
@@ -710,10 +754,186 @@ fn water_kind(tags: &BTreeMap<String, String>) -> Option<WaterKind> {
     }
 }
 
+/// Whether a water line carries water only part of the year: tagged `intermittent=yes` or `seasonal=yes`.
+#[must_use]
+pub fn is_intermittent(tags: &BTreeMap<String, String>) -> bool {
+    ["intermittent", "seasonal"]
+        .into_iter()
+        .any(|key| tags.get(key).is_some_and(|value| value != "no"))
+}
+
 /// The `width` tag of a way read as metres: a number (`4.5`), with a trailing `m` (`3m`) or a trailing ` m`
 /// (`3 m`). Anything else is no width.
 fn width_of(tags: &BTreeMap<String, String>) -> Option<f64> {
-    let raw = tags.get("width")?.trim();
+    metres_of(tags, "width")
+}
+
+/// The tag `key` read as metres, in the forms a `width` is written in: a number (`4.5`), with a trailing `m` (`3m`)
+/// or a trailing ` m` (`3 m`). Anything else is no length.
+fn metres_of(tags: &BTreeMap<String, String>, key: &str) -> Option<f64> {
+    let raw = tags.get(key)?.trim();
     let number = raw.strip_suffix('m').unwrap_or(raw).trim_end();
     number.parse().ok()
+}
+
+/// The class of a waterway (spec 5.4): a river and a canal are rivers; a stream and a brook are streams, but one that
+/// carries water part of the year, a ditch and a drain are creeks; and any waterway inside the area of a river is a
+/// river, whatever its own tag says (ruling F1).
+///
+/// This is the one class function of Náves: [`crate::water::WaterArea`] and the water stage read it, and so does the
+/// corridor step, which knows of no river area.
+#[must_use]
+pub fn water_class(kind: WaterKind, intermittent: bool, in_river_area: bool) -> WaterClass {
+    if in_river_area {
+        return WaterClass::River;
+    }
+    match kind {
+        WaterKind::River | WaterKind::Canal => WaterClass::River,
+        WaterKind::Stream | WaterKind::Brook if !intermittent => WaterClass::Stream,
+        WaterKind::Stream | WaterKind::Brook | WaterKind::Ditch | WaterKind::Drain => {
+            WaterClass::Creek
+        }
+    }
+}
+
+/// A step of a waterway: a point where its surface may drop (spec 5.4), or where a road fords it (spec 5.6).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum WaterStep {
+    /// `waterway=waterfall`.
+    Waterfall,
+    /// `waterway=weir`.
+    Weir,
+    /// `waterway=dam`.
+    Dam,
+    /// `waterway=lock_gate`.
+    LockGate,
+    /// `ford=*` other than `no`.
+    Ford,
+}
+
+impl WaterStep {
+    /// The step a node's tags make, if they make one.
+    #[must_use]
+    pub fn of(tags: &BTreeMap<String, String>) -> Option<WaterStep> {
+        match tags.get("waterway").map(String::as_str) {
+            Some("waterfall") => Some(WaterStep::Waterfall),
+            Some("weir") => Some(WaterStep::Weir),
+            Some("dam") => Some(WaterStep::Dam),
+            Some("lock_gate") => Some(WaterStep::LockGate),
+            _ => {
+                let ford = tags.get("ford")?;
+                (ford != "no").then_some(WaterStep::Ford)
+            }
+        }
+    }
+
+    /// The step in words, for a report.
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            WaterStep::Waterfall => "waterfall",
+            WaterStep::Weir => "weir",
+            WaterStep::Dam => "dam",
+            WaterStep::LockGate => "lock gate",
+            WaterStep::Ford => "ford",
+        }
+    }
+
+    /// The `height` of a waterfall in metres, if the tag is a number above zero and at most [`MAX_STEP_M`]: a higher
+    /// step or no step at all is a broken tag, not a cliff, and the level solve takes the terrain's own step there
+    /// instead (spec 5.4, ruling F15). A weir, a dam, a lock gate and a ford have no height of their own.
+    #[must_use]
+    pub fn waterfall_height(tags: &BTreeMap<String, String>) -> Option<f64> {
+        if WaterStep::of(tags) != Some(WaterStep::Waterfall) {
+            return None;
+        }
+        metres_of(tags, "height")
+            .filter(|height| height.is_finite() && *height > 0.0 && *height <= MAX_STEP_M)
+    }
+}
+
+/// The waterways and the water points of `ways` and `nodes` that lie on the map, in map metres.
+///
+/// A way is a waterway if its `waterway` tag names one of the six kinds and it is no road ([`water_kind`]). The lines
+/// are cut at the map as [`road_features`] cuts roads, so a way that leaves the map and comes back gives several
+/// lines, with the id `osm/way/<id>/<part>` (`user/way/<n>/<part>` for a way drawn by the user).
+///
+/// A node of [`crate::osm::water_nodes_from`] is a [`FeatureKind::WaterPoint`] with the id `osm/node/<id>`: its one
+/// point is its place and its one node its id.
+///
+/// `areas` are the water areas of the map, in map metres: a waterway inside an area of a river is a
+/// [`WaterClass::River`], whatever its own tag says (spec 5.4). `map_size_m` is the side of the square map. The build
+/// calls this only with the water stage on.
+#[must_use]
+pub fn water_features(
+    ways: &[OsmWay],
+    nodes: &[OsmWaterNode],
+    areas: &[WaterArea],
+    frame: &MapGeo,
+    map_size_m: f64,
+) -> Vec<Feature> {
+    let (lo, hi) = (CLIP_INSET_M, map_size_m - CLIP_INSET_M);
+    if hi <= lo {
+        return Vec::new();
+    }
+    let mut features = Vec::new();
+    // in way id order whatever the order of the input, as the roads are read
+    let mut ordered: Vec<&OsmWay> = ways.iter().collect();
+    ordered.sort_by_key(|way| way.id);
+    for way in ordered {
+        let Some(kind) = water_kind(&way.tags) else {
+            continue;
+        };
+        let Some(runs) = clipped_runs(way, frame, lo, hi) else {
+            continue;
+        };
+        let (source, prefix) = match ElementId::from_raw(way.id) {
+            Some(ElementId::User(n)) => (Source::User, format!("user/way/{n}")),
+            _ => (Source::Osm, format!("osm/way/{}", way.id)),
+        };
+        let intermittent = is_intermittent(&way.tags);
+        for (part, (points, nodes)) in runs.into_iter().enumerate() {
+            // the area of a river carries a river, whatever the line itself is tagged
+            let in_river_area = areas.iter().any(|area| {
+                area.kind == WaterAreaKind::RiverArea && points.iter().any(|&p| area.contains(p))
+            });
+            features.push(Feature {
+                id: format!("{prefix}/{part}"),
+                way_id: way.id,
+                source,
+                kind: FeatureKind::Waterway {
+                    class: water_class(kind, intermittent, in_river_area),
+                    width_m: width_of(&way.tags),
+                    culvert: way.tags.get("tunnel").map(String::as_str) == Some("culvert"),
+                    tunnel: flagged(&way.tags, "tunnel"),
+                    intermittent,
+                },
+                points,
+                nodes,
+            });
+        }
+    }
+    for node in nodes {
+        let Some(kind) = WaterStep::of(&node.tags) else {
+            continue;
+        };
+        let Ok((x, y)) = frame.to_map(node.lat, node.lon) else {
+            continue;
+        };
+        if !x.is_finite() || !y.is_finite() {
+            continue;
+        }
+        features.push(Feature {
+            id: format!("osm/node/{}", node.id),
+            way_id: node.id,
+            source: Source::Osm,
+            kind: FeatureKind::WaterPoint {
+                kind,
+                height_m: WaterStep::waterfall_height(&node.tags),
+            },
+            points: vec![(x, y)],
+            nodes: vec![node.id],
+        });
+    }
+    features
 }

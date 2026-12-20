@@ -6401,6 +6401,8 @@ fn fam_rank(f: Family) -> usize {
         Family::Mud => 5,
         Family::Rail => 6,
         Family::RailSmall => 7,
+        // a water piece is no line of the analysis' graph
+        Family::Water => 8,
     }
 }
 

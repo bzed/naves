@@ -1,0 +1,715 @@
+// SPDX-FileCopyrightText: 2026 Bernd Zeimetz <bernd@bzed.de>
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+//! The water of a map: the class of a waterway, the pieces the game's water models give, and the areas water lies in.
+
+#![expect(
+    clippy::unwrap_used,
+    reason = "test helper code; failing loudly is the point"
+)]
+
+use std::collections::BTreeMap;
+
+use naves_core::catalog::testing::{WATER_PREFIX, synthetic_models};
+use naves_core::catalog::water::{BedGround, BedShape, WaterPart};
+use naves_core::catalog::{Family, PieceCatalog};
+use naves_core::corridor::{Channel, WaterClass};
+use naves_core::features::{
+    Feature, FeatureKind, WaterStep, is_intermittent, water_class, water_features, water_kind,
+};
+use naves_core::heightmap::MapGeo;
+use naves_core::osm::{water_nodes_from, water_ways_from};
+use naves_core::project::Project;
+use naves_core::water::{WATER_ENABLED, WaterAreaKind, water_areas};
+use naves_formats::odol::OdolModel;
+use naves_formats::osm::{Member, MemberType, Node, OsmData, Relation, Way};
+
+fn tags(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
+    pairs
+        .iter()
+        .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
+        .collect()
+}
+
+const MAP_M: f64 = 1000.0;
+
+fn project() -> Project {
+    let mut p = Project::new("Water", 47.55, 12.975, MAP_M);
+    p.scale.horizontal = 1.0;
+    p
+}
+
+fn frame() -> MapGeo {
+    MapGeo::new(&project()).unwrap()
+}
+
+/// `got` is `want` to the rounding of the arithmetic and of the models' `f32`.
+fn assert_close(got: f64, want: f64) {
+    assert!((got - want).abs() < 1e-5, "{got} is not {want}");
+}
+
+// --- the class of a waterway ---------------------------------------------------------------------------------------
+
+/// The class the tags of a water way give, inside the area of a river (`in_river_area`) or not.
+fn class_of(pairs: &[(&str, &str)], in_river_area: bool) -> Option<WaterClass> {
+    let tags = tags(pairs);
+    let kind = water_kind(&tags)?;
+    Some(water_class(kind, is_intermittent(&tags), in_river_area))
+}
+
+#[test]
+fn waterway_tags_make_classes() {
+    // a river and a canal are rivers; a stream and a brook are streams
+    assert_eq!(
+        class_of(&[("waterway", "river")], false),
+        Some(WaterClass::River)
+    );
+    assert_eq!(
+        class_of(&[("waterway", "canal")], false),
+        Some(WaterClass::River)
+    );
+    assert_eq!(
+        class_of(&[("waterway", "stream")], false),
+        Some(WaterClass::Stream)
+    );
+    assert_eq!(
+        class_of(&[("waterway", "brook")], false),
+        Some(WaterClass::Stream)
+    );
+    // one that carries water part of the year, a ditch and a drain are creeks
+    for waterway in ["stream", "brook"] {
+        for tag in ["intermittent", "seasonal"] {
+            assert_eq!(
+                class_of(&[("waterway", waterway), (tag, "yes")], false),
+                Some(WaterClass::Creek),
+                "{waterway} {tag}"
+            );
+            // `no` says the line runs all year
+            assert_eq!(
+                class_of(&[("waterway", waterway), (tag, "no")], false),
+                Some(WaterClass::Stream),
+                "{waterway} {tag}=no"
+            );
+        }
+    }
+    assert_eq!(
+        class_of(&[("waterway", "ditch")], false),
+        Some(WaterClass::Creek)
+    );
+    assert_eq!(
+        class_of(&[("waterway", "drain")], false),
+        Some(WaterClass::Creek)
+    );
+    // a river stays a river, also where it dries out
+    assert_eq!(
+        class_of(&[("waterway", "river"), ("intermittent", "yes")], false),
+        Some(WaterClass::River)
+    );
+    // any waterway inside an area of a river is a river (spec 5.4): the area carries the water of a river
+    for waterway in ["stream", "brook", "ditch", "drain"] {
+        assert_eq!(
+            class_of(&[("waterway", waterway)], true),
+            Some(WaterClass::River),
+            "{waterway} in a river area"
+        );
+        assert_eq!(
+            class_of(&[("waterway", waterway), ("intermittent", "yes")], true),
+            Some(WaterClass::River),
+            "an intermittent {waterway} in a river area"
+        );
+    }
+    // not water: a way that is a road, and a `waterway` the map draws nothing of
+    assert_eq!(
+        class_of(&[("highway", "service"), ("waterway", "stream")], false),
+        None
+    );
+    assert_eq!(class_of(&[("waterway", "fish_pass")], false), None);
+    assert_eq!(class_of(&[("highway", "primary")], false), None);
+}
+
+#[test]
+fn a_believed_width_is_the_bed_and_the_banks_stay_the_class_s() {
+    // half a metre is believed: a stream of half a metre is half a metre wide, not the class's 3 m (ruling F15)
+    assert_close(Channel::of(WaterClass::Stream, Some(0.5)).bed_m, 0.5);
+    assert_close(Channel::of(WaterClass::Stream, Some(0.5)).top_m(), 1.7);
+    assert_close(Channel::of(WaterClass::River, Some(200.0)).bed_m, 200.0);
+    // and no width at all leaves the class's own bed
+    assert_close(Channel::of(WaterClass::River, None).bed_m, 15.0);
+    assert_close(Channel::of(WaterClass::Stream, None).bed_m, 3.0);
+    assert_close(Channel::of(WaterClass::Creek, None).bed_m, 1.5);
+}
+
+// --- the water models of the game ----------------------------------------------------------------------------------
+
+/// The model path of a water model, as the archive reader keys it: lower case, backslashes.
+fn model(name: &str) -> String {
+    format!("dz\\water\\{name}.p3d")
+}
+
+#[test]
+fn water_names_classify() {
+    // The table of `docs/formats/rail-water-objects.md` section 6, as it stands (ruling F18). A curve, a snake, an
+    // arrow and a slanted bed are not pieces: their exit edge was never measured, so they are left out until it is
+    // (ruling F8). A proxy belongs to the bed it is drawn with, and Livonia's own models (`enoch_*`, `enoch_50x50`
+    // among them) are not used at all.
+    let cases: Vec<(&str, Option<WaterPart>)> = vec![
+        ("streams\\river_24_6", Some(WaterPart::River)),
+        ("streams\\river_24_12", Some(WaterPart::River)),
+        ("streams\\river_24_24", Some(WaterPart::River)),
+        ("streams\\river_24_24_l10", None),
+        ("streams\\river_24_24_r30", None),
+        ("streams\\stream_14_6", Some(WaterPart::Stream)),
+        ("streams\\stream_14_12", Some(WaterPart::Stream)),
+        ("streams\\stream_14_24", Some(WaterPart::Stream)),
+        ("streams\\stream_14_24_l45", None),
+        ("streams\\stream_14_16_r90", None),
+        (
+            "streambed\\sand\\long_straight",
+            Some(WaterPart::Streambed {
+                ground: BedGround::Sand,
+                shape: BedShape::LongStraight,
+                water: false,
+            }),
+        ),
+        (
+            "streambed\\moss\\short_straight",
+            Some(WaterPart::Streambed {
+                ground: BedGround::Moss,
+                shape: BedShape::ShortStraight,
+                water: false,
+            }),
+        ),
+        // the second variant of the moss and leaf beds is the same piece
+        (
+            "streambed\\leaf\\long_straight_2",
+            Some(WaterPart::Streambed {
+                ground: BedGround::Leaf,
+                shape: BedShape::LongStraight,
+                water: false,
+            }),
+        ),
+        // a bed model that carries its own water surface
+        (
+            "streambed\\sand\\short_straight_water",
+            Some(WaterPart::Streambed {
+                ground: BedGround::Sand,
+                shape: BedShape::ShortStraight,
+                water: true,
+            }),
+        ),
+        ("streambed\\sand\\long_curve_left", None),
+        ("streambed\\sand\\long_snake", None),
+        ("streambed\\sand\\short_arrow", None),
+        ("streambed\\sand\\short_slanted", None),
+        // a proxy is not a piece: the bed it belongs to carries it
+        ("streambed\\proxy\\streambed_long_straight_water", None),
+        ("stones\\stones_1_bar", Some(WaterPart::Stones)),
+        ("stones\\stones_group_2", Some(WaterPart::Stones)),
+        ("ponds\\lake_50x50", Some(WaterPart::Plane { size_m: 50.0 })),
+        ("ponds\\pond_50x50", Some(WaterPart::Plane { size_m: 50.0 })),
+        // a pond shaped for its place has no size in its name: its box is the size
+        (
+            "ponds\\pond_big_37_01",
+            Some(WaterPart::Plane { size_m: 0.0 }),
+        ),
+        (
+            "ponds\\pond_small_1",
+            Some(WaterPart::Plane { size_m: 0.0 }),
+        ),
+        // Livonia's own models are shaped for Livonia's terrain and are not used
+        ("bliss\\ponds\\enoch_50x50", None),
+        ("bliss\\ponds\\enoch_sitnicke_1", None),
+        ("bliss\\river\\enoch_river_1", None),
+        // not water at all
+        ("streams\\river_24_24_water", None),
+        ("tracks\\rail_tracke_25", None),
+    ];
+    for (name, want) in cases {
+        let got = naves_core::catalog::water::classify(&model(name));
+        assert_eq!(got, want, "{name}");
+    }
+}
+
+/// A model whose bounding box spans `x` by `z` metres around its origin.
+fn boxed(x: f32, z: f32) -> OdolModel {
+    OdolModel {
+        version: 56,
+        bbox_min: [-x / 2.0, -0.07, -z / 2.0],
+        bbox_max: [x / 2.0, 0.07, z / 2.0],
+        memory: BTreeMap::new(),
+        properties: BTreeMap::new(),
+        geometry: None,
+        geometry_faces: Vec::new(),
+        geometry_faces_error: None,
+        roadway: Vec::new(),
+    }
+}
+
+/// The catalog of the synthetic road models and the water models `water` adds, without the water models the
+/// synthetic set has of its own.
+fn catalog_with(water: &[(&str, OdolModel)]) -> PieceCatalog {
+    let mut models = synthetic_models();
+    models.retain(|path, _| !path.starts_with(WATER_PREFIX));
+    for (name, m) in water {
+        models.insert(model(name), m.clone());
+    }
+    PieceCatalog::from_models(&models).unwrap()
+}
+
+#[test]
+fn the_water_pieces_are_measured_from_their_box() {
+    let catalog = catalog_with(&[
+        ("streams\\river_24_24", boxed(24.0, 24.0)),
+        ("streams\\river_24_6", boxed(24.0, 6.03)),
+        ("streams\\stream_14_12", boxed(14.0, 12.01)),
+        ("streambed\\sand\\long_straight", boxed(14.0, 24.0)),
+        ("ponds\\lake_50x50", boxed(52.0, 52.0)),
+    ]);
+    let found: Vec<(String, f64, f64)> = catalog
+        .water()
+        .iter()
+        .map(|p| (p.model.clone(), p.width_m, p.length_m))
+        .collect();
+    let want = [
+        (model("ponds\\lake_50x50"), 52.0, 52.0),
+        (model("streams\\river_24_24"), 24.0, 24.0),
+        (model("streams\\river_24_6"), 24.0, 6.03),
+        (model("streams\\stream_14_12"), 14.0, 12.01),
+        (model("streambed\\sand\\long_straight"), 14.0, 24.0),
+    ];
+    assert_eq!(found.len(), want.len(), "{found:?}");
+    let mut ordered = want;
+    ordered.sort_by(|a, b| a.0.cmp(&b.0));
+    for ((name, width, length), (want_name, want_width, want_length)) in found.iter().zip(ordered) {
+        assert_eq!(name, &want_name);
+        assert_close(*width, want_width);
+        assert_close(*length, want_length);
+    }
+    // the straights are fit pieces, a plane is not: a plane is an object of its own size
+    let fit: Vec<(String, f64)> = catalog
+        .water_fit()
+        .into_iter()
+        .map(|p| (p.model, p.width))
+        .collect();
+    assert_eq!(fit.len(), 4, "{fit:?}");
+    assert!(
+        fit.iter().all(|(name, _)| !name.contains("lake_50x50")),
+        "{fit:?}"
+    );
+    // every fit piece is a water piece with two ends, and the ends are its model's
+    for piece in catalog.water_fit() {
+        assert_eq!(piece.family, Family::Water, "{}", piece.model);
+        assert!(piece.chord() > 0.0, "{}", piece.model);
+        assert_close(piece.start.heading, 0.0);
+    }
+}
+
+#[test]
+fn a_water_model_without_a_box_takes_its_length_from_its_name() {
+    // the archive writer of the tests writes no bounding box, so a test piece has none
+    let catalog = catalog_with(&[("streams\\river_24_6", boxed(0.0, 0.0))]);
+    let river = catalog
+        .water()
+        .iter()
+        .find(|p| p.model == model("streams\\river_24_6"))
+        .unwrap();
+    assert_close(river.width_m, 24.0);
+    assert_close(river.length_m, 6.0);
+    assert_close(river.angle_deg, 0.0);
+    assert_eq!(river.ports.len(), 2);
+    assert_close(river.ports[1].y - river.ports[0].y, 6.0);
+}
+
+#[test]
+fn a_water_piece_that_cannot_be_measured_is_a_warning() {
+    // no size in its name and no box: the catalog does not use it, and says so
+    let catalog = catalog_with(&[("ponds\\pond_big_37_01", boxed(0.0, 0.0))]);
+    assert!(
+        catalog.warnings().iter().any(|w| w.contains("water model")),
+        "{:?}",
+        catalog.warnings()
+    );
+    assert!(catalog.water().is_empty(), "{:?}", catalog.water());
+}
+
+// --- the areas of water --------------------------------------------------------------------------------------------
+
+/// An OpenStreetMap element set of `nodes` (id and place), `ways` (id, nodes, tags) and `relations` (id, tags and
+/// members, each a way and whether it is a hole).
+#[expect(
+    clippy::type_complexity,
+    reason = "the node, way and relation tables of a fixture"
+)]
+fn osm(
+    nodes: &[(i64, (f64, f64))],
+    ways: &[(i64, &[i64], &[(&str, &str)])],
+    relations: &[(i64, &[(&str, &str)], &[(i64, bool)])],
+) -> OsmData {
+    let frame = frame();
+    let mut data = OsmData::default();
+    for (id, (x, y)) in nodes {
+        let (lat, lon) = frame.to_geo(*x, *y).unwrap();
+        data.nodes.insert(
+            *id,
+            Node {
+                id: *id,
+                lat,
+                lon,
+                tags: BTreeMap::new(),
+            },
+        );
+    }
+    for (id, refs, way_tags) in ways {
+        data.ways.insert(
+            *id,
+            Way {
+                id: *id,
+                nodes: refs.to_vec(),
+                tags: tags(way_tags),
+            },
+        );
+    }
+    for (id, relation_tags, members) in relations {
+        let mut all = vec![("type", "multipolygon")];
+        all.extend_from_slice(relation_tags);
+        data.relations.insert(
+            *id,
+            Relation {
+                id: *id,
+                members: members
+                    .iter()
+                    .map(|&(way, inner)| Member {
+                        kind: MemberType::Way,
+                        id: way,
+                        role: if inner { "inner" } else { "outer" }.to_string(),
+                    })
+                    .collect(),
+                tags: tags(&all),
+            },
+        );
+    }
+    data
+}
+
+/// The corners of a square and the closed ring of its node ids: an area of `size` metres with its south-west corner
+/// at (`x`, `y`), its first node being `first`.
+type Square = (Vec<(i64, (f64, f64))>, Vec<i64>);
+
+/// A closed square of `size` metres with its south-west corner at (`x`, `y`): its corners and the way's node ids.
+fn square(first: i64, (x, y): (f64, f64), size: f64) -> Square {
+    let corners = vec![
+        (first, (x, y)),
+        (first + 1, (x + size, y)),
+        (first + 2, (x + size, y + size)),
+        (first + 3, (x, y + size)),
+    ];
+    let refs = vec![first, first + 1, first + 2, first + 3, first];
+    (corners, refs)
+}
+
+#[test]
+fn water_areas_keep_their_ids_and_their_kinds() {
+    let (lake, lake_refs) = square(1, (100.0, 100.0), 40.0);
+    let (wetland, wetland_refs) = square(5, (200.0, 100.0), 40.0);
+    let (river, river_refs) = square(9, (300.0, 100.0), 40.0);
+    let (reservoir, reservoir_refs) = square(13, (400.0, 100.0), 40.0);
+    let (pond, pond_refs) = square(17, (500.0, 100.0), 40.0);
+    let (outer, outer_refs) = square(21, (600.0, 100.0), 40.0);
+    let (inner, inner_refs) = square(25, (610.0, 110.0), 20.0);
+    let (cut, cut_refs) = square(29, (700.0, 100.0), 40.0);
+    let (wood, wood_refs) = square(33, (800.0, 100.0), 40.0);
+    let nodes: Vec<(i64, (f64, f64))> = [
+        lake, wetland, river, reservoir, pond, outer, inner, cut, wood,
+    ]
+    .concat();
+    let data = osm(
+        &nodes,
+        &[
+            (
+                10,
+                &lake_refs,
+                &[("natural", "water"), ("intermittent", "yes")],
+            ),
+            (11, &wetland_refs, &[("natural", "wetland")]),
+            (12, &river_refs, &[("water", "river")]),
+            (13, &reservoir_refs, &[("landuse", "reservoir")]),
+            (14, &pond_refs, &[("natural", "water"), ("water", "pond")]),
+            // the members of a water relation carry their water on the relation
+            (21, &outer_refs, &[]),
+            (22, &inner_refs, &[]),
+            // an extract cut this one: no ring, so no area
+            (15, &cut_refs[..4], &[("natural", "water")]),
+            (16, &wood_refs, &[("natural", "wood")]),
+        ],
+        &[(20, &[("natural", "water")], &[(21, false), (22, true)])],
+    );
+    let areas = water_areas(&data, &frame());
+    let found: Vec<(&str, WaterAreaKind, bool, usize)> = areas
+        .iter()
+        .map(|a| (a.id.as_str(), a.kind, a.intermittent, a.holes.len()))
+        .collect();
+    assert_eq!(
+        found,
+        vec![
+            ("osm/way/10", WaterAreaKind::Lake, true, 0),
+            ("osm/way/11", WaterAreaKind::Wetland, false, 0),
+            ("osm/way/12", WaterAreaKind::RiverArea, false, 0),
+            ("osm/way/13", WaterAreaKind::Reservoir, false, 0),
+            ("osm/way/14", WaterAreaKind::Pond, false, 0),
+            ("osm/relation/20", WaterAreaKind::Lake, false, 1),
+        ]
+    );
+    // an area is closed, in map metres, and a place inside it is inside it
+    for area in &areas {
+        assert_eq!(area.outline.first(), area.outline.last(), "{}", area.id);
+        assert!(area.outline.len() >= 4, "{}", area.id);
+        assert!(
+            area.outline
+                .iter()
+                .all(|(x, y)| x.is_finite() && y.is_finite()),
+            "{}",
+            area.id
+        );
+        assert!(area.contains((area.outline[0].0 + 1.0, area.outline[0].1 + 1.0)));
+    }
+    // the island of the lake is no water
+    let with_island = areas.iter().find(|a| a.id == "osm/relation/20").unwrap();
+    assert!(!with_island.contains((620.0, 120.0)));
+    assert!(with_island.contains((605.0, 105.0)));
+}
+
+// --- the features of the water of a map ----------------------------------------------------------------------------
+
+/// The water features of the data of a fixture.
+fn features_of(data: &OsmData) -> Vec<Feature> {
+    let frame = frame();
+    let window = frame.window(150.0).unwrap();
+    let ways = water_ways_from(data, window);
+    let nodes = water_nodes_from(data, window);
+    let areas = water_areas(data, &frame);
+    water_features(&ways, &nodes, &areas, &frame, MAP_M)
+}
+
+#[test]
+fn the_waterways_of_a_map_come_out_with_their_class() {
+    let data = osm(
+        &[
+            (1, (100.0, 300.0)),
+            (2, (300.0, 300.0)),
+            (3, (100.0, 400.0)),
+            (4, (300.0, 400.0)),
+            (5, (100.0, 500.0)),
+            (6, (300.0, 500.0)),
+            (7, (100.0, 600.0)),
+            (8, (300.0, 600.0)),
+            (9, (100.0, 700.0)),
+            (10, (300.0, 700.0)),
+        ],
+        &[
+            (30, &[1, 2], &[("waterway", "stream")]),
+            (
+                31,
+                &[3, 4],
+                &[
+                    ("waterway", "stream"),
+                    ("width", "4.5"),
+                    ("tunnel", "culvert"),
+                ],
+            ),
+            (32, &[5, 6], &[("waterway", "river"), ("width", "abc")]),
+            (33, &[7, 8], &[("waterway", "ditch")]),
+            (
+                34,
+                &[9, 10],
+                &[("highway", "service"), ("waterway", "stream")],
+            ),
+        ],
+        &[],
+    );
+    let found: Vec<(String, FeatureKind)> = features_of(&data)
+        .into_iter()
+        .map(|f| (f.id, f.kind))
+        .collect();
+    let want = vec![
+        (
+            "osm/way/30/0",
+            FeatureKind::Waterway {
+                class: WaterClass::Stream,
+                width_m: None,
+                culvert: false,
+                tunnel: false,
+                intermittent: false,
+            },
+        ),
+        // a culvert says so, and the width is kept exactly as the tag has it
+        (
+            "osm/way/31/0",
+            FeatureKind::Waterway {
+                class: WaterClass::Stream,
+                width_m: Some(4.5),
+                culvert: true,
+                tunnel: true,
+                intermittent: false,
+            },
+        ),
+        // a width that is no number is no width: no default replaces it here
+        (
+            "osm/way/32/0",
+            FeatureKind::Waterway {
+                class: WaterClass::River,
+                width_m: None,
+                culvert: false,
+                tunnel: false,
+                intermittent: false,
+            },
+        ),
+        // a ditch is a creek, and a way that is a road is no water way
+        (
+            "osm/way/33/0",
+            FeatureKind::Waterway {
+                class: WaterClass::Creek,
+                width_m: None,
+                culvert: false,
+                tunnel: false,
+                intermittent: false,
+            },
+        ),
+    ];
+    assert_eq!(found.len(), want.len(), "{found:?}");
+    for ((id, kind), (want_id, want_kind)) in found.iter().zip(&want) {
+        assert_eq!(id.as_str(), *want_id);
+        assert_eq!(kind, want_kind);
+    }
+}
+
+#[test]
+fn a_waterway_inside_the_area_of_a_river_is_a_river() {
+    // a stream that runs through `water=river` carries the water of a river (spec 5.4)
+    let (area, refs) = square(50, (100.0, 280.0), 100.0);
+    let mut nodes = vec![(1, (150.0, 300.0)), (2, (600.0, 300.0))];
+    nodes.extend(area);
+    let data = osm(
+        &nodes,
+        &[
+            (40, &[1, 2], &[("waterway", "stream")]),
+            (41, &refs, &[("water", "river")]),
+        ],
+        &[],
+    );
+    let features = features_of(&data);
+    let stream = features.iter().find(|f| f.id == "osm/way/40/0").unwrap();
+    match stream.kind {
+        FeatureKind::Waterway { class, .. } => assert_eq!(class, WaterClass::River),
+        ref other => panic!("{other:?}"),
+    }
+    // the same line outside the area stays a stream
+    let (area, refs) = square(60, (700.0, 280.0), 100.0);
+    let mut nodes = vec![(1, (150.0, 300.0)), (2, (600.0, 300.0))];
+    nodes.extend(area);
+    let data = osm(
+        &nodes,
+        &[
+            (40, &[1, 2], &[("waterway", "stream")]),
+            (41, &refs, &[("water", "river")]),
+        ],
+        &[],
+    );
+    let features = features_of(&data);
+    let stream = features.iter().find(|f| f.id == "osm/way/40/0").unwrap();
+    match stream.kind {
+        FeatureKind::Waterway { class, .. } => assert_eq!(class, WaterClass::Stream),
+        ref other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn the_steps_of_a_waterway_are_points_of_their_own() {
+    let mut data = osm(
+        &[
+            (1, (100.0, 300.0)),
+            (2, (200.0, 300.0)),
+            // a waterfall on the stream, a weir beside it and a ford; a crossing is no water
+            (3, (150.0, 300.0)),
+            (4, (400.0, 400.0)),
+            (5, (500.0, 500.0)),
+            (6, (500.0, 600.0)),
+        ],
+        &[(30, &[1, 3, 2], &[("waterway", "stream")])],
+        &[],
+    );
+    let mut set = |id: i64, pairs: &[(&str, &str)]| {
+        data.nodes.get_mut(&id).unwrap().tags = tags(pairs);
+    };
+    set(3, &[("waterway", "waterfall"), ("height", "3.5")]);
+    set(4, &[("waterway", "weir")]);
+    set(5, &[("highway", "crossing")]);
+    set(6, &[("ford", "yes")]);
+    let features = features_of(&data);
+    let found: Vec<(String, FeatureKind)> = features
+        .into_iter()
+        .filter(|f| matches!(f.kind, FeatureKind::WaterPoint { .. }))
+        .map(|f| (f.id, f.kind))
+        .collect();
+    let want: Vec<(String, FeatureKind)> = vec![
+        (
+            "osm/node/3",
+            FeatureKind::WaterPoint {
+                kind: WaterStep::Waterfall,
+                height_m: Some(3.5),
+            },
+        ),
+        (
+            "osm/node/4",
+            FeatureKind::WaterPoint {
+                kind: WaterStep::Weir,
+                height_m: None,
+            },
+        ),
+        (
+            "osm/node/6",
+            FeatureKind::WaterPoint {
+                kind: WaterStep::Ford,
+                height_m: None,
+            },
+        ),
+    ]
+    .into_iter()
+    .map(|(id, kind)| (id.to_string(), kind))
+    .collect();
+    assert_eq!(found, want);
+}
+
+#[test]
+fn a_height_is_believed_only_inside_its_bound() {
+    // a step of no metres or of more than 100 m is a broken tag, not a cliff (ruling F15)
+    for (height, want) in [
+        ("3.5", Some(3.5)),
+        ("100", Some(100.0)),
+        ("0.5", Some(0.5)),
+        ("0", None),
+        ("-2", None),
+        ("101", None),
+        ("1e6", None),
+        ("abc", None),
+        ("NaN", None),
+        ("inf", None),
+    ] {
+        let tags = tags(&[("waterway", "waterfall"), ("height", height)]);
+        assert_eq!(WaterStep::waterfall_height(&tags), want, "height={height}");
+    }
+    assert_eq!(
+        WaterStep::waterfall_height(&tags(&[("waterway", "waterfall")])),
+        None
+    );
+    // the height belongs to a waterfall: a weir has none of its own
+    assert_eq!(
+        WaterStep::waterfall_height(&tags(&[("waterway", "weir"), ("height", "3")])),
+        None
+    );
+}
+
+#[test]
+fn the_switch_is_off() {
+    // the maintainer turns it on when the water stage has been checked in the game
+    const { assert!(!WATER_ENABLED) };
+}
