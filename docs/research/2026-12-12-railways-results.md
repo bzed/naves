@@ -802,7 +802,17 @@ the findings at (6105.7, 6629.4) (road 28885429) and (6082.4, 6589.3) (road 2888
 `c18-b6r3.out` against `c18-b6r2.out`: every SUMMARY and RULE line is identical (`corridor_exception` 70, crossings road x trackbed 21, `corridor_road_dropped` 12, `track_m` 2937.50,
 second-pass shortfall 93224 m2); only the stage time differs, 90.8 s (87.2 s in `c18-b6r2`, 95.8 s in `c18-b6r1`, 91.6 s before B6: noise). The two parts stay findings, now with the
 cause `Trackbed`; the example prints only the 40 worst, so the two sites are not visible in the output and the change is shown by the unit test only.
+**This claim was wrong** (re-review 3): the skip tested `Stretch::path` on the step's input rails, where `split_rails` never sets it, so it never applied in a build and the two
+sites still named the bridge; the unit test set `path` by hand. Fixed in round 4 below.
 Deferred minors: findings per run (up to 6 for one road x trackbed run), the wording "a level crossing is held there" for a road x trackbed crossing, and the water reason on a trackbed finding.
+
+**14, fix round 4 (2026-12-20).** The trackbed bridges are now read from the fitted stretches (`trackbed_bridges`, with the `is_trackbed` test `members` uses) and passed to `hold_members`, so the
+step's 25 m approach is left out for them in a real build; `HoldSources::of` (the height solves) is unchanged and the crossing holds stay on the drawn lines. `CorridorReport::holds` carries the
+members' holds so that a build test can assert on them: `corridor_trackbed::an_abandoned_bridge_leads_nothing_up_to_it_in_the_step` (an abandoned way with `bridge=yes` after another, a road across
+the first 5 m before its end; red on 41a48d99: trackbed `231` held 25 m, cause Bridge, by `232`; green). Run `c18-b6r4.out` (with the 40-line limit of the EXCEPTION print raised in a build
+that is not committed) against `c18-b6r3.out`: every SUMMARY and RULE line is identical (`corridor_exception` 70, `corridor_road_dropped` 12, second-pass shortfall as before); stage time 91.5 s (90.8 s).
+The two sites no longer name 1332632986: (6082.4, 6589.3) road 28885466 and (6105.7, 6629.4) road 28885429 now say the bridge is `28885465:317500125-317500126`, a road bridge that is built
+(`OSMBRIDGEFIT bridge_wood2` at (6096, 6613)); the rail bridge 1332632986 stays only in `rail_bridge_not_built`. The counts do not move: the two parts stay findings, with another cause.
 
 **15. Class C, the 46th exception (E46).** The widened curve of railway 157901080 ends up under the dead end of road
 1248745625: the road's end lies on the track at (5266.1, 7188.1), one end contact with no level crossing in the data.
