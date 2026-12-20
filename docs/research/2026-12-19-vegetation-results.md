@@ -499,3 +499,30 @@ are what compare.
 - Binarize and the packing were not run, so the whole-build wall time and the full-process RSS (3.7 GB in the first
   round, which holds the imagery and the world file as well) are not re-measured; they follow from the figures above
   and from the first round's by the 264 MB and a few seconds at most.
+
+## Task 20: the test client without sound and on one GPU (commit 4f164237)
+
+`tools/ingame-check/run.sh` now starts the client with `NAVES_GAME_AUDIO=off` (Wine's `winepulse.drv` and
+`winealsa.drv` switched off by `WINEDLLOVERRIDES`, for the process only) and pins sway and the game to the discrete
+GPU (`NAVES_GAME_GPU` unset: the card with the most video memory, here the RX 9070 at `0000:03:00.0`), and every
+start adds a line to `starts.tsv`.
+
+One run, the four sites of `sites-wm18.json` on the build `wm-t18d1` (out `/var/tmp/naves-t20/try1`):
+
+| Starts | Outcome (`starts.tsv`) | Audio | GPU |
+|---:|---|---|---|
+| 1 | `connected` | off | `0000:03:00.0` (1002:7550) |
+
+- The client started without sound on the first try, connected to the server and took all eight shots (eye and
+  overhead, four sites); the run ended with exit 0 and no sink, link or sway of ours was left behind. One start is
+  not a crash rate: the earlier deaths came after minutes to hours, and more runs are needed before "no sound and
+  the discrete GPU" can be called a fix.
+- The variables reached the client: `/proc/<pid>/environ` of the `DayZ_x64.exe` of our sway holds
+  `WINEDLLOVERRIDES=winepulse.drv,winealsa.drv=d`, `MESA_VK_DEVICE_SELECT=1002:7550` and
+  `WLR_RENDER_DRM_DEVICE=/dev/dri/by-path/pci-0000:03:00.0-render`, and no `PULSE_SINK`.
+- sway's log still says `Failed to get backend DRM FD` (four times) with `WLR_RENDER_DRM_DEVICE` set: the message
+  comes from the dmabuf protocol of the headless backend, which has no DRM FD of its own, so it is no sign of the
+  wrong render device and the pin does not remove it.
+- Whether the game's Vulkan really ran on the RX 9070 was not read from the client's logs (the RPT names no
+  adapter); only that `MESA_VK_DEVICE_SELECT` was set for it.
+- `NAVES_GAME_AUDIO=off` stays the default.
