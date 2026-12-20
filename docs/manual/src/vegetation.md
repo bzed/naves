@@ -104,9 +104,10 @@ default bands have bush models.
 default temperate set has one from 2000 to 2300 m. Its bushes (the `dwarf_pine` preset: the spacing of the forest
 edge, 2.5 m) stand in patches of about 20 to 80 m with open ground between them (on the alpine profile the patches
 cover about 70 % of the ground, on the boreal one 35 % and on the dry one 40 %), only on grass, meadow, scrub and
-forest ground (never on rock, tarmac, settlement ground, water beds, farmland, orchard ground, sand or bare soil, and
-not on snow except on a cold map or with the boreal profile, so painting a place keeps the belt off it) and never on
-slopes above 45 degrees. On the alpine profile the stands of the belt are *closed thickets*: the same noise as the
+forest ground and on rock where the ground rises no more than 35 degrees (real mountain pine grows on limestone and
+scree; steeper rock stays bare), and never on tarmac, settlement ground, water beds, farmland, orchard ground, sand or
+bare soil, and not on snow except on a cold map or with the boreal profile, so painting a place keeps the belt off it,
+and never on slopes above 45 degrees. On the alpine profile the stands of the belt are *closed thickets*: the same noise as the
 forest's stands, with larger plants (a scale of 1.4 to 1.8 instead of 0.9 to 1.1, because the bush models are small; a
 `[[fill]]` with the id `dwarf_pine` and a `scale` of its own raises that scale in the same proportion) at 0.8 of the
 spacing of a hedge (1.2 m, so that the crowns touch; the tags hold no crown size, so this is a factor on the hedge

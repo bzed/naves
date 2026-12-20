@@ -21,7 +21,7 @@ use crate::heightmap::{Heightmap, MapGeo};
 use crate::objects::GeneratedObject;
 use crate::osmkind::{self, ElementRef, Kind};
 use crate::project::{FillForm, Project};
-use crate::surface::{SurfaceClass, SurfaceGrid, osm_leaf};
+use crate::surface::{ROCK_SLOPE_DEG, SurfaceClass, SurfaceGrid, osm_leaf};
 use crate::surround::{
     Earthwork, ExclusionMask, Followed, Followers, KeepKind, LineKind, Outline, Surroundings,
     follow_line, follow_point,
@@ -905,13 +905,17 @@ fn scrub_share(input: &VegetationInput<'_>, at: (f64, f64)) -> f64 {
     clumped_factor(line.factor_density, clump) * varied_density(input, at)
 }
 
-/// Whether the dwarf-pine belt grows on ground of `class` (design 9.5): on grass, meadow, scrub and forest ground, not
-/// on rock, tarmac, settlement ground, water beds, farmland, orchard ground, sand or bare soil, and not on snow either,
-/// except on a cold map or with the boreal profile, whose belt lies above its snow line (the snow line and the top
-/// of the cold tree band are both 1200 m).
-fn belt_ground(input: &VegetationInput<'_>, class: SurfaceClass) -> bool {
+/// Whether the dwarf-pine belt grows on ground of `class` at `at` (design 9.5): on grass, meadow, scrub and forest
+/// ground, and on rock where the ground rises no more than [`ROCK_SLOPE_DEG`] (35°, the slope above which the ground
+/// counts as rock: real mountain pine grows on limestone and scree, steeper rock stays bare), but not on tarmac,
+/// settlement ground, water beds, farmland, orchard ground, sand or bare soil, and not on snow either, except on a cold
+/// map or with the boreal profile, whose belt lies above its snow line (the snow line and the top of the cold tree band
+/// are both 1200 m).
+fn belt_ground(input: &VegetationInput<'_>, class: SurfaceClass, at: (f64, f64)) -> bool {
     let tundra = input.project.climate == Climate::Cold
         || Wander::of(input.project).profile == TreeLineProfile::Boreal;
+    let rock = class == SurfaceClass::Rock
+        && input.heightmap.sample(at.0, at.1).slope_deg() <= ROCK_SLOPE_DEG;
     matches!(
         class,
         SurfaceClass::Grass
@@ -919,7 +923,8 @@ fn belt_ground(input: &VegetationInput<'_>, class: SurfaceClass) -> bool {
             | SurfaceClass::Scrub
             | SurfaceClass::ForestConifer
             | SurfaceClass::ForestDeciduous
-    ) || (tundra && class == SurfaceClass::Snow)
+    ) || rock
+        || (tundra && class == SurfaceClass::Snow)
 }
 
 /// The share of the dwarf-pine belt that stays at `at`: in a patch of a band with bushes and no trees all of it
@@ -931,7 +936,7 @@ fn dwarf_pine_share(input: &VegetationInput<'_>, thicket: bool, at: (f64, f64)) 
         .band
         .and_then(|i| input.bands.get(i))
         .is_some_and(is_belt)
-        || !belt_ground(input, input.surfaces.at(at.0, at.1))
+        || !belt_ground(input, input.surfaces.at(at.0, at.1), at)
     {
         return 0.0;
     }
