@@ -554,6 +554,31 @@ fn an_outer_way_of_a_river_area_is_no_lake() {
 }
 
 #[test]
+fn an_outer_way_of_two_relations_gives_its_area_once() {
+    // The same closed way is the outer ring of a lake relation (20) and of a wetland relation of a higher id (21).
+    // Both relations give an area and both take the way over, so the way must not become a lake of its own on top of
+    // the lake relation's area: every relation that carries it counts, not only the last one read (ruling D8).
+    let (ring, refs) = square(1, (100.0, 100.0), 40.0);
+    let data = osm(
+        &ring,
+        &[(10, &refs, &[("natural", "water")])],
+        &[
+            (20, &[("natural", "water")], &[(10, false)]),
+            (21, &[("natural", "wetland")], &[(10, false)]),
+        ],
+    );
+    let areas = water_areas(&data, &frame());
+    let found: Vec<(&str, WaterAreaKind)> = areas.iter().map(|a| (a.id.as_str(), a.kind)).collect();
+    assert_eq!(
+        found,
+        vec![
+            ("osm/relation/20", WaterAreaKind::Lake),
+            ("osm/relation/21", WaterAreaKind::Wetland),
+        ]
+    );
+}
+
+#[test]
 fn an_outer_way_of_a_relation_that_gives_no_area_is_an_area() {
     // A relation whose members are all in the inner role has no outline and gives no area: the closed, tagged outer way
     // it names keeps its own, without the hole the relation would have made (review finding N1).

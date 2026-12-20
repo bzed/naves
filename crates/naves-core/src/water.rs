@@ -9,7 +9,7 @@
 //! (spec 2026-11-28, 5.4 and 5.5): it has the id it has in OpenStreetMap, the kind of water it is, and its outline
 //! and holes in map metres.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use naves_formats::osm::{MemberType, OsmData};
 
@@ -110,7 +110,8 @@ impl WaterArea {
 /// the relation carries it, with its holes. The class is open water against wetland: a way
 /// tagged only `natural=water` that outlines a `water=river` relation is the river, not a lake on top of it. Anything
 /// else keeps its own area — an `natural=water` pond in the inner role of a wetland's multipolygon, and the outer way of
-/// a relation that gave no area at all.
+/// a relation that gave no area at all. A way that is the outer ring of several relations that gave an area is carried
+/// by every one of them, so it gives no area of its own either.
 #[must_use]
 pub fn water_areas(data: &OsmData, frame: &MapGeo) -> Vec<WaterArea> {
     // the nodes of the ways that are an area and of the members of an area relation, and those ways themselves
@@ -154,8 +155,9 @@ pub fn water_areas(data: &OsmData, frame: &MapGeo) -> Vec<WaterArea> {
     // the multipolygon relations first, in id order, so that a way knows whether a relation of its own kind took it
     // over; their areas come after the ways', as they always have
     let mut from_relations = Vec::new();
-    // the outer ways an assembled relation carries, with the class of water it holds
-    let mut carried: BTreeMap<i64, bool> = BTreeMap::new();
+    // the outer ways an assembled relation carries, each with the class of water it holds: a way that is the outer ring
+    // of two relations is carried by both, and every one of them counts
+    let mut carried: BTreeSet<(i64, bool)> = BTreeSet::new();
     for relation in data.relations.values() {
         let Some(kind) = WaterAreaKind::of(&relation.tags) else {
             continue;
@@ -186,7 +188,7 @@ pub fn water_areas(data: &OsmData, frame: &MapGeo) -> Vec<WaterArea> {
         if from_relations.len() > before {
             for member in &relation.members {
                 if member.kind == MemberType::Way && member.role != "inner" {
-                    carried.insert(member.id, holds_open_water(kind));
+                    carried.insert((member.id, holds_open_water(kind)));
                 }
             }
         }
@@ -199,7 +201,7 @@ pub fn water_areas(data: &OsmData, frame: &MapGeo) -> Vec<WaterArea> {
         };
         // an old-style multipolygon tags its outer way as well as the relation: the relation carries the holes, and the
         // way must not become a second area on top of it without them
-        if carried.get(&way.id) == Some(&holds_open_water(kind)) {
+        if carried.contains(&(way.id, holds_open_water(kind))) {
             continue;
         }
         let raw = [RawWay {
