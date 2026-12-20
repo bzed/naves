@@ -17,7 +17,9 @@ mod common;
 
 use std::collections::BTreeSet;
 
-use common::{MAP_M, assert_golden, golden_text, project_water, quiet, setup, stages};
+use common::{
+    MAP_M, assert_golden, build_digests, golden_text, project_water, quiet, setup, stages,
+};
 use naves_core::corridor::WaterClass;
 use naves_core::features::{FeatureKind, WaterStep, water_features};
 use naves_core::heightmap::MapGeo;
@@ -60,6 +62,12 @@ fn with_water_off_the_build_is_unchanged() {
     };
     let out = generate_with(&proj, &p, &env.tools(), water_off, &quiet).unwrap();
     assert_golden("rail_on_golden.txt", &golden_text(&out));
+    // the objects, the findings and the warnings are not the whole build: the heightmap, the surface masks and every
+    // file the build writes are the same bytes as well, as they were blessed on `399e8ed7` before any water code
+    assert_golden(
+        "water_off_digests.txt",
+        &build_digests(&out, &proj, &env, water_off),
+    );
     // the water archive is read and its models are in the catalog, but none of its warnings is the build's concern
     // while the stage is off: the build is the same with the archive taken out of the install
     std::fs::remove_file(env.server.join("addons").join("water.pbo")).unwrap();

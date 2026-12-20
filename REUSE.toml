@@ -181,3 +181,12 @@ path = "crates/naves-export/tests/data/corridor_no_trackbed_golden.txt"
 precedence = "aggregate"
 SPDX-FileCopyrightText = "2026 Bernd Zeimetz <bernd@bzed.de>"
 SPDX-License-Identifier = "AGPL-3.0-or-later"
+
+# The digests of the heightmap, the surfaces and the build tree of the water fixture with the water stage off
+# (crates/naves-export/tests/water.rs, with_water_off_the_build_is_unchanged), blessed on the commit before any water
+# code: a header would change the text the test compares against.
+[[annotations]]
+path = "crates/naves-export/tests/data/water_off_digests.txt"
+precedence = "aggregate"
+SPDX-FileCopyrightText = "2026 Bernd Zeimetz <bernd@bzed.de>"
+SPDX-License-Identifier = "AGPL-3.0-or-later"

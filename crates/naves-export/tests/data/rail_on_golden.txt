@@ -77,5 +77,9 @@ rail/22:80-81/40 dz\structures_bliss\rail\tracks\rail_tracksmall_3m.p3d 881.333 
 rail/22:80-81/41 dz\structures_bliss\rail\tracks\rail_tracksmall_3m.p3d 884.332 139.331 499.920 91.494 0.002 1.000
 rail/22:80-81/42 dz\structures_bliss\rail\tracks\rail_tracksmall_3m.p3d 887.331 139.252 499.920 91.494 0.002 1.000
 rail/22:80-81/43 dz\structures_bliss\rail\tracks\rail_tracksmall_3m.p3d 890.330 139.174 499.920 91.494 0.002 1.000
+road/409:426-427/0 dz\structures\roads\parts\mud_25.p3d 910.827 877.535 500.000 -178.509 0.000 1.000
+road/409:426-427/1 dz\structures\roads\parts\mud_12.p3d 910.339 858.791 500.000 -178.509 0.000 1.000
+road/409:426-427/4294967294 dz\structures\roads\parts\mud_6konec.p3d 911.234 893.155 500.000 -178.509 0.000 1.000
+road/409:426-427/4294967295 dz\structures\roads\parts\mud_6konec.p3d 910.095 849.420 500.000 1.491 0.000 1.000
 RailGap rail_gap railway stretch 22:80-81 ends 0.22 m from its line: the pieces of the small set do not add up to its length; the track is kept
 RailGap rail_gap railway stretch 20:60-61 ends 0.31 m from its line: the pieces of the standard set do not add up to its length; the track is kept

@@ -281,8 +281,10 @@ pub fn project_with(proj: &Path, with_rail: bool, short: bool) -> Project {
 ///
 /// It has every kind of water OpenStreetMap draws, from the classes of `docs/superpowers/specs/2026-11-28-rail-and-water-design.md`
 /// 5.4: a river (way 400) with the area of a river around it (way 401), a stream (way 402) with a waterfall on it (node
-/// 411), an intermittent stream (way 403), a ditch (way 404), a lake (way 405, `natural=water`), a wetland (way 406) and a
-/// ford (node 425).
+/// 411), an intermittent stream (way 403), a ditch (way 404) that lies inside the river's area for most of its length, a
+/// lake (way 405, `natural=water`), a wetland (way 406), a stream under the road (way 407), a culvert under the road (way
+/// 408), a track across the river with a ford on it (way 409, node 425) and a tributary that ends inside the river's area
+/// and stays a stream (way 410).
 pub fn project_water(proj: &Path) -> Project {
     project_full(
         proj,
@@ -359,9 +361,11 @@ pub struct Ways {
     /// combined with `bridges`: way 49 of that one runs along x = 350.
     pub corridor: bool,
     /// The water of the map, every kind OpenStreetMap draws (see [`project_water`]): a river with its area, a stream
-    /// with a waterfall on it, an intermittent stream, a ditch, a lake, a wetland and a ford. All of it lies north of the
-    /// railway and away from every road, so that a water stage has something of each kind to read without crossing
-    /// anything.
+    /// with a waterfall on it, an intermittent stream, a ditch that runs mostly inside the river's area, a lake, a
+    /// wetland, a stream and a culvert under the road of way 10 at y = 500, a track across the river with a ford on it
+    /// and a tributary that ends inside the river's area. The lines at y = 100..190 lie north of the railway (y = 200)
+    /// and away from every road; the stream, the culvert and the track are the crossings a water stage has to know
+    /// about.
     pub water: bool,
 }
 
@@ -483,8 +487,10 @@ pub fn project_full(proj: &Path, ways: Ways) -> Project {
     let mut nodes = nodes;
     let mut node_tags: Vec<(i64, Vec<(&str, &str)>)> = Vec::new();
     if water {
-        // the water lies north of the railway at y = 200 and away from every road: a river with the area of a river
-        // around it, a stream with a waterfall on it, an intermittent stream, a ditch, a lake, a wetland and a ford
+        // The water of the map: a river (way 400) with the area of a river around it (way 401), a stream with a
+        // waterfall on it (way 402), an intermittent stream (403), a ditch (404) that runs through most of the river's
+        // area, a lake (405), a wetland (406), a stream under the road (407), a culvert under the road (408), a track
+        // across the river with a ford on it (409, node 425) and a tributary that ends inside the river's area (410)
         nodes.extend([
             (400, lat_of(120.0), lon_of(600.0)),
             (401, lat_of(120.0), lon_of(950.0)),
@@ -498,7 +504,8 @@ pub fn project_full(proj: &Path, ways: Ways) -> Project {
             (413, lat_of(100.0), lon_of(690.0)),
             (414, lat_of(180.0), lon_of(690.0)),
             (415, lat_of(100.0), lon_of(740.0)),
-            (416, lat_of(180.0), lon_of(740.0)),
+            // the ditch runs 50 m, 40 of them inside the river's area (y = 100..140)
+            (416, lat_of(150.0), lon_of(740.0)),
             (417, lat_of(560.0), lon_of(850.0)),
             (418, lat_of(560.0), lon_of(960.0)),
             (419, lat_of(660.0), lon_of(960.0)),
@@ -507,7 +514,18 @@ pub fn project_full(proj: &Path, ways: Ways) -> Project {
             (422, lat_of(560.0), lon_of(200.0)),
             (423, lat_of(660.0), lon_of(200.0)),
             (424, lat_of(660.0), lon_of(100.0)),
-            (425, lat_of(150.0), lon_of(900.0)),
+            // the ford, on the track (way 409) that crosses the river at y = 120
+            (425, lat_of(120.0), lon_of(900.0)),
+            (426, lat_of(100.0), lon_of(900.0)),
+            (427, lat_of(140.0), lon_of(900.0)),
+            // the stream (way 407) and the culvert (way 408) under the road of way 10 at y = 500
+            (428, lat_of(450.0), lon_of(250.0)),
+            (429, lat_of(550.0), lon_of(250.0)),
+            (430, lat_of(450.0), lon_of(350.0)),
+            (431, lat_of(550.0), lon_of(350.0)),
+            // the tributary (way 410), from outside the river's area to its end inside it
+            (432, lat_of(130.0), lon_of(800.0)),
+            (433, lat_of(130.0), lon_of(750.0)),
         ]);
         node_tags.push((411, vec![("waterway", "waterfall"), ("height", "4")]));
         node_tags.push((425, vec![("ford", "yes")]));
@@ -623,6 +641,19 @@ pub fn project_full(proj: &Path, ways: Ways) -> Project {
             vec![421, 422, 423, 424, 421],
             vec![("natural", "wetland")],
         ));
+        // a stream that crosses the road of way 10 at (250, 500) with no bridge and no shared node, its water below
+        // the surface of the road
+        ways.push((407, vec![428, 429], vec![("waterway", "stream")]));
+        // a ditch in a culvert under the same road
+        ways.push((
+            408,
+            vec![430, 431],
+            vec![("waterway", "ditch"), ("tunnel", "culvert")],
+        ));
+        // a track across the river at (900, 120) with a ford on it
+        ways.push((409, vec![426, 425, 427], vec![("highway", "track")]));
+        // a tributary that ends inside the river's area: 10 m of its 50 m lie in it, so it stays a stream
+        ways.push((410, vec![432, 433], vec![("waterway", "stream")]));
     }
     if bridges {
         ways.push((28, vec![100, 101], vec![("railway", "rail")]));
@@ -1331,6 +1362,109 @@ pub fn copy_dir(from: &Path, to: &Path) {
     for entry in std::fs::read_dir(from).unwrap() {
         let entry = entry.unwrap();
         std::fs::copy(entry.path(), to.join(entry.file_name())).unwrap();
+    }
+}
+
+/// The digests of everything a generation and a build of it make, as one text of `what sha256` lines: the heightmap's
+/// samples, the surface grid's classes, edges and edited bits, and every file the build writes, in name order. What a
+/// stage that is off must leave byte for byte as it is, where the objects, the findings and the warnings of
+/// [`golden_text`] are not enough (review finding I1: a channel carved or a lake flattened with the water stage off
+/// moves no object and changes no warning, and a golden of the objects would not see it).
+///
+/// The build's `report.json` is taken without its `osm` key, as the rail identity test takes it (it names the kinds of
+/// the input), and the signing keys and the tools' own logs are left out: they differ per run and are not the build's
+/// own work. `build` runs the build of `proj` itself, so the caller gives the generation it already made and the
+/// stages both were made with.
+pub fn build_digests(out: &Generated, proj: &Path, env: &FakeEnv, build_stages: Stages) -> String {
+    use std::fmt::Write as _;
+
+    use sha2::{Digest, Sha256};
+    let mut text = String::new();
+    let hex = |digest: &[u8]| {
+        digest.iter().fold(String::new(), |mut s, byte| {
+            write!(s, "{byte:02x}").unwrap();
+            s
+        })
+    };
+    let mut heights = Sha256::new();
+    for sample in &out.heightmap.h {
+        heights.update(sample.to_le_bytes());
+    }
+    writeln!(text, "heightmap {}", hex(&heights.finalize())).unwrap();
+    let mut surfaces = Sha256::new();
+    let cells = usize::try_from(out.surfaces.size).unwrap_or(0).pow(2);
+    for index in 0..cells {
+        let class = out.surfaces.class_of(index).map_or("", |c| c.id());
+        surfaces.update(class.as_bytes());
+        surfaces.update([
+            out.surfaces.edge_of(index),
+            u8::from(out.surfaces.is_edited(index)),
+        ]);
+    }
+    writeln!(text, "surfaces {}", hex(&surfaces.finalize())).unwrap();
+    naves_export::build::build_with(proj, &env.tools(), build_stages, &quiet).unwrap();
+    for (name, bytes) in tree(&proj.join("build")) {
+        let signed = Path::new(&name).extension().is_some_and(|extension| {
+            extension.eq_ignore_ascii_case("bisign") || extension.eq_ignore_ascii_case("bikey")
+        });
+        if name.starts_with("logs/") || signed {
+            continue;
+        }
+        let bytes = if name == "report.json" {
+            // the input inventory names the kinds of the map's ways, which a stage may add to: it is left out, and the
+            // keys are written in sorted order by this crate, whatever order the parsed map happens to keep
+            let mut report: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            report.as_object_mut().unwrap().remove("osm");
+            let mut canonical = Vec::new();
+            sorted_json(&report, &mut canonical);
+            canonical
+        } else {
+            bytes
+        };
+        let mut file = Sha256::new();
+        file.update(&bytes);
+        writeln!(text, "{name} {}", hex(&file.finalize())).unwrap();
+    }
+    text
+}
+
+/// `value` as JSON bytes with the keys of every object in sorted order.
+///
+/// The map `serde_json` parses into keeps its order only while its `preserve_order` feature is off, and another crate of
+/// the workspace turns that feature on for the tests of the whole workspace: `Map::remove` then moves the last field into
+/// the hole it leaves, and the bytes of a report would differ between `cargo test -p naves-export` and
+/// `cargo test --workspace` for the same build. Sorting the keys here makes the digest the bytes of the build, not the
+/// order they happen to be kept in.
+fn sorted_json(value: &serde_json::Value, out: &mut Vec<u8>) {
+    use serde_json::Value;
+    match value {
+        Value::Object(map) => {
+            let mut keys: Vec<&String> = map.keys().collect();
+            keys.sort();
+            out.push(b'{');
+            for (i, key) in keys.into_iter().enumerate() {
+                if i > 0 {
+                    out.push(b',');
+                }
+                out.extend_from_slice(serde_json::to_string(key).unwrap().as_bytes());
+                out.push(b':');
+                if let Some(child) = map.get(key) {
+                    sorted_json(child, out);
+                }
+            }
+            out.push(b'}');
+        }
+        Value::Array(items) => {
+            out.push(b'[');
+            for (i, item) in items.iter().enumerate() {
+                if i > 0 {
+                    out.push(b',');
+                }
+                sorted_json(item, out);
+            }
+            out.push(b']');
+        }
+        other => out.extend_from_slice(&serde_json::to_vec(other).unwrap()),
     }
 }
 
