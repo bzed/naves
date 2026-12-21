@@ -15,7 +15,7 @@ use naves_formats::osm::OsmData;
 
 use crate::climate::Climate;
 use crate::fill::{
-    FillArea, FillContext, FillLine, FillMode, FillPoint, FillPreset, Form, TILE_M, fill,
+    FillArea, FillContext, FillLine, FillMode, FillPoint, FillPreset, Form, TILE_M, fill, hash_of,
 };
 use crate::heightmap::{Heightmap, MapGeo};
 use crate::objects::GeneratedObject;
@@ -28,12 +28,12 @@ use crate::surround::{
 };
 use crate::vegetation::bands::{
     Band, DWARF_PINE_SPECIES, StandRule, TreeLineProfile, Wander, band_index_for,
-    belt_may_hold_between, clump_noise, clumped_factor, effective_height_m, effective_margin_m,
-    faces_away_from_sun, has_trees, in_dense_stand, in_dwarf_patch, is_belt, position_roll,
-    tree_line_at, tree_line_m,
+    belt_may_hold_between, clump_noise, clumped_factor, density_variation_factor,
+    effective_height_m, effective_margin_m, faces_away_from_sun, has_trees, in_dense_stand,
+    in_dwarf_patch, is_belt, position_roll, tree_line_at, tree_line_m, unit_of,
 };
 use crate::vegetation::forest::Forest;
-use crate::vegetation::tags::{Kind as PlantKind, Leaf, TreeTags};
+use crate::vegetation::tags::{Kind as PlantKind, Leaf, Stand, TreeTags};
 
 /// Rows of an orchard are this far apart (map metres, design 5.5); the distance in a row is the preset's spacing.
 const ORCHARD_ROW_M: f64 = 8.0;
@@ -862,7 +862,18 @@ fn band_density(input: &VegetationInput<'_>, at: (f64, f64)) -> f64 {
     let profile = Wander::of(input.project).profile;
     let line = tree_line_at(input.bands, profile, site.effective_m);
     let clump = clump_noise(input.project.vegetation.seed, &input.project.scale, at);
-    band.density * clumped_factor(line.factor_density, clump)
+    band.density * clumped_factor(line.factor_density, clump) * varied_density(input, at)
+}
+
+/// The factor of the density that varies across the map (design 9.8) at `at`; the forest, its edge, the undergrowth,
+/// the scrub and the tree groups multiply their share by it. A dense stand and the belt's thickets do not ask.
+fn varied_density(input: &VegetationInput<'_>, at: (f64, f64)) -> f64 {
+    density_variation_factor(
+        input.project.vegetation.seed,
+        &input.project.scale,
+        input.project.vegetation.density_variation,
+        at,
+    )
 }
 
 /// Whether the altitude band at `at` has trees (and a density above 0): a place below the tree line. Parks and tree
@@ -886,12 +897,12 @@ fn scrub_share(input: &VegetationInput<'_>, at: (f64, f64)) -> f64 {
         return 0.0;
     };
     if !has_trees(band) {
-        return 1.0;
+        return varied_density(input, at);
     }
     let profile = Wander::of(input.project).profile;
     let line = tree_line_at(input.bands, profile, site.effective_m);
     let clump = clump_noise(input.project.vegetation.seed, &input.project.scale, at);
-    clumped_factor(line.factor_density, clump)
+    clumped_factor(line.factor_density, clump) * varied_density(input, at)
 }
 
 /// Whether the dwarf-pine belt grows on ground of `class` (design 9.5): on grass, meadow, scrub and forest ground, not
@@ -991,7 +1002,8 @@ pub fn share_at(input: &VegetationInput<'_>, preset: &str, at: (f64, f64)) -> f6
         }
         "riparian" => 1.0 - forest.share(at),
         "dwarf_pine" => dwarf_pine_share(input, preset.ends_with("/thicket"), at),
-        "tree_group" | "park" => f64::from(has_tree_band(input, at)),
+        "tree_group" => f64::from(has_tree_band(input, at)) * varied_density(input, at),
+        "park" => f64::from(has_tree_band(input, at)),
         _ => 1.0,
     }
 }
@@ -1064,12 +1076,6 @@ pub fn place_fills(
             .get(&model.to_lowercase())
             .is_some_and(|t| t.kind == PlantKind::Tree)
     };
-    let is_belt_pine = |model: &str| {
-        input
-            .tags
-            .get(&model.to_lowercase())
-            .is_some_and(|t| t.species == DWARF_PINE_SPECIES && t.size == 1)
-    };
     // a tree of a preset of bushes (the single trees of scrub and of the dwarf-pine belt) keeps the distances of a
     // tree: the mask was asked for a bush before the model was chosen
     objects.retain(|o| {
@@ -1083,15 +1089,31 @@ pub fn place_fills(
         if !is_tree(&o.model) {
             continue;
         }
+        let belt_pine = is_belt_pine_object(input, o);
+        if belt_pine {
+            // a small Scots pine of the belt is the forest model, whichever recipe chose it (the Kampfzone, a
+            // mapped tree); this changes the model only, so no other choice moves
+            if let Some(model) = belt_forest_model(input, &o.model) {
+                o.model = model;
+            }
+            let key = if o.id.feature.starts_with(THICKET_PRESET) {
+                THICKET_PRESET
+            } else {
+                o.id.feature.split([':', '/']).next().unwrap_or_default()
+            };
+            o.scale = set_belt_pine_scale(
+                input.project.vegetation.belt_pine_scale,
+                o.scale,
+                all.get(key),
+            );
+            continue;
+        }
         o.scale *= if o.id.feature.starts_with(THICKET_PRESET) {
             // a small tree of a thicket is as small as one of a patch: the larger scale is for the bushes
             DWARF_TREE_SCALE * mean_scale(all.get("dwarf_pine"))
                 / mean_scale(all.get(THICKET_PRESET))
-        } else if o.id.feature.starts_with("dwarf_pine")
-            || (is_belt_pine(&o.model) && in_belt(input, (o.x, o.y)))
-        {
-            // (a small pine in a belt of bushes is a pine of the belt, whichever fill it belongs to; another tree
-            // there, a mapped one in the Kampfzone, has the scale of the tree line)
+        } else if o.id.feature.starts_with("dwarf_pine") {
+            // (another tree in a belt of bushes, a mapped one in the Kampfzone, has the scale of the tree line)
             DWARF_TREE_SCALE
         } else {
             tree_line_at(
@@ -1103,4 +1125,106 @@ pub fn place_fills(
         };
     }
     objects
+}
+
+/// The forest model (`1f`) of the same variant as the small Scots pine `model`, when `model` is not one and the
+/// catalogue has one for the climate; `None` keeps the model.
+fn belt_forest_model(input: &VegetationInput<'_>, model: &str) -> Option<String> {
+    let own = input.tags.get(&model.to_lowercase())?;
+    if own.stand == Stand::Forest {
+        return None;
+    }
+    input
+        .tags
+        .iter()
+        .find(|(_, t)| {
+            t.kind == PlantKind::Tree
+                && t.species == DWARF_PINE_SPECIES
+                && t.size == 1
+                && t.stand == Stand::Forest
+                && t.variant == own.variant
+                && t.climate.contains(&input.project.climate)
+        })
+        .map(|(m, _)| m.clone())
+}
+
+/// Whether `o` is one of the small Scots pines of the dwarf-pine belt (design 9.8): a tree of
+/// [`DWARF_PINE_SPECIES`] of size 1 that belongs to the belt's own fill or stands in a belt of bushes.
+fn is_belt_pine_object(input: &VegetationInput<'_>, o: &GeneratedObject) -> bool {
+    is_belt_pine(input, &o.model, &o.id.feature, (o.x, o.y))
+}
+
+/// [`is_belt_pine_object`] for a plant of `model` of the fill `feature` standing at `at`.
+fn is_belt_pine(input: &VegetationInput<'_>, model: &str, feature: &str, at: (f64, f64)) -> bool {
+    is_small_scots_pine(input, model) && (feature.starts_with("dwarf_pine") || in_belt(input, at))
+}
+
+/// Whether `model` is a tree of [`DWARF_PINE_SPECIES`] of size 1.
+fn is_small_scots_pine(input: &VegetationInput<'_>, model: &str) -> bool {
+    input.tags.get(&model.to_lowercase()).is_some_and(|t| {
+        t.kind == PlantKind::Tree && t.species == DWARF_PINE_SPECIES && t.size == 1
+    })
+}
+
+/// How deep `object` stands in the ground below the terrain, in metres, besides the sink by the slope
+/// (design 9.8): for the small Scots pines of the dwarf-pine belt a depth in `[vegetation] belt_pine_sink_m` that
+/// follows from the seed and the place ([`belt_pine_depth_at`]), 0 for every other plant.
+#[must_use]
+pub fn belt_pine_sink_m(input: &VegetationInput<'_>, object: &GeneratedObject) -> f64 {
+    if is_belt_pine_object(input, object) {
+        belt_pine_depth_at(input, (object.x, object.y))
+    } else {
+        0.0
+    }
+}
+
+/// The sink of a plant of `model` that an edit moved or replaced, now standing at `at` (design 9.8): a small Scots
+/// pine standing in the belt is sunk by the depth of its place ([`belt_pine_depth_at`]), any other plant, or a pine
+/// anywhere else, is not. Unlike [`belt_pine_sink_m`] this looks only at what the plant is and where it stands, not at the fill
+/// its id names.
+#[must_use]
+pub fn belt_pine_sink_for(input: &VegetationInput<'_>, model: &str, at: (f64, f64)) -> f64 {
+    if is_small_scots_pine(input, model) && in_belt(input, at) {
+        belt_pine_depth_at(input, at)
+    } else {
+        0.0
+    }
+}
+
+/// The depth of a belt pine standing at `at`, uniform in `[vegetation] belt_pine_sink_m`: from a hash of the
+/// vegetation seed and the place (to a centimetre, so that an edit that carries the place through a file hashes the
+/// same), with a key of its own. Generated and edited pines use this one function.
+#[must_use]
+pub fn belt_pine_depth_at(input: &VegetationInput<'_>, at: (f64, f64)) -> f64 {
+    let (shallow, deep) = input.project.vegetation.belt_pine_sink_m;
+    let cm = |v: f64| {
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "a place is far inside the range of an i32 in centimetres, and the cast saturates"
+        )]
+        let c = (v * 100.0).round() as i32;
+        c
+    };
+    let hash = hash_of(
+        input.project.vegetation.seed,
+        &[BELT_PINE_DEPTH_KEY],
+        (cm(at.0), cm(at.1)),
+        0,
+    );
+    shallow + unit_of(hash) * (deep - shallow)
+}
+
+/// The hash key of [`belt_pine_depth_at`], shared with no other random choice.
+const BELT_PINE_DEPTH_KEY: &str = "belt_pine_depth";
+
+/// The scale a belt pine gets from `range` (`[vegetation] belt_pine_scale`): the place that its rolled scale
+/// `rolled` has in the scale range of its preset, taken over to `range`.
+fn set_belt_pine_scale(range: (f64, f64), rolled: f64, preset: Option<&FillPreset>) -> f64 {
+    let (low, high) = preset.map_or(DEFAULT_SCALE, |p| p.scale);
+    let at = if high > low {
+        ((rolled - low) / (high - low)).clamp(0.0, 1.0)
+    } else {
+        0.5
+    };
+    range.0 + at * (range.1 - range.0)
 }

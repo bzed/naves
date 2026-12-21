@@ -731,3 +731,92 @@ tree-line tests of Tasks 15/16), `crates/naves-export/tests/vegetation.rs`.
 - [ ] **Step 6 (game):** Watzmann at 1.0 and 0.5: the real stand at map (1725, 1485) (`sites-wm16e.json` site 6), two
   belt stands and one former scrub site at about 1,900 m real; eye and 30 m top views; verdict in the results note.
   Same game rules as Task 16 Step 6.
+
+### Task 19: Density that varies across the map (spec 9.8)
+
+**Files:** Modify `crates/naves-core/src/project.rs` (`[vegetation] density_variation`, 0 to 1, default 0.5, checked
+like `density`), `crates/naves-core/src/vegetation/bands.rs` (the density noise, lattices 8 and 9, wavelengths 600 m and
+200 m real, scaled with `horizontal(scale)` like the other noises), the place where a fill's acceptance is computed
+(`crates/naves-core/src/fill.rs`, the `keep` probability, through the context like `share`, or in
+`crates/naves-core/src/vegetation/fills.rs`; the implementer picks the seam that keeps `fill.rs` free of vegetation
+knowledge), `docs/manual/src/project-file.md`, `docs/manual/src/vegetation.md`, `CHANGELOG.md`; Test
+`crates/naves-core/tests/vegetation.rs`, `crates/naves-core/tests/project.rs` (or where `[vegetation]` is tested),
+`crates/naves-export/tests/vegetation.rs`.
+
+- [ ] **Step 1: failing tests:** `density_variation_zero_gives_the_uniform_density` (the plants of today, same count and
+  places), `forest_density_varies_between_loose_and_closed` (on a large flat forest the counts per 200 m real square
+  spread over at least a factor 1.6 at variation 0.5, and no square exceeds the uniform density),
+  `the_density_noise_depends_on_place_and_seed_only` (tile-locality: one tile's plants unchanged when a far tile's input
+  changes), `stands_and_belt_thickets_keep_their_full_density`, `rows_lines_single_trees_parks_orchards_are_not_varied`,
+  `density_variation_outside_0_to_1_is_rejected` (project file error names the key).
+- [ ] **Step 2:** Run them: FAIL.
+- [ ] **Step 3:** Implement; manual (both pages) and changelog line.
+- [ ] **Step 4:** Run again: PASS; the off digest unchanged; `make fastcheck`.
+- [ ] **Step 5:** Commit `feat: the forest density varies across the map`.
+
+### Task 20: The test client without sound and on one GPU (spec 9.8)
+
+**Files:** Modify `tools/ingame-check/run.sh`, `tools/ingame-check/audio.sh` (or a new `env.sh`), its README and Python
+tests.
+
+- `NAVES_GAME_AUDIO=off` (the default) starts the client with `WINEDLLOVERRIDES` switching off `winepulse.drv` and
+  `winealsa.drv` for this process only; `NAVES_GAME_AUDIO=on` keeps today's way (`NAVES_GAME_SINK`). Nothing is written to
+  the Wine prefix, no sink is made, `wireplumber` and `pipewire` are never restarted. An existing `WINEDLLOVERRIDES` in the
+  environment is extended, not replaced.
+- `NAVES_GAME_GPU` names the GPU as a PCI address (`0000:03:00.0`); without it the script picks the discrete GPU (the
+  first `/sys/class/drm/card*` whose PCI device is not the CPU's integrated GPU; on this machine the RX 9070 at
+  `0000:03:00.0`). The script exports `WLR_RENDER_DRM_DEVICE=/dev/dri/by-path/pci-<addr>-render` for sway and
+  `MESA_VK_DEVICE_SELECT=<vendor>:<device>` for the game, read from sysfs, and fails with a clear message if the address
+  has no render node.
+- Every start of the client appends one line to `starts.tsv` in the run's output folder: time, audio mode, GPU, outcome
+  (`connected`, `crashed` with the last lines of the log named, `timeout`), so crash rates can be compared between runs.
+- Tests: a stub `sway`/`proton` (or the existing seam of `test_audio.py`) checks the environment the client gets in both
+  audio modes and with and without `NAVES_GAME_GPU`, that an existing `WINEDLLOVERRIDES` is kept, and the `starts.tsv`
+  line.
+- Commit `fix: the in-game check runs the client without sound and on one GPU`.
+- **Game step:** one run of the `road-sites` example (or the Task 18 sites) with the defaults: does the client start and
+  connect without sound? Note the result in the results note; if it does not start, `NAVES_GAME_AUDIO=on` becomes the
+  default and the note says why.
+
+### Task 21: Sunk dwarf pines, judged in the game (spec 9.8)
+
+**Files:** Modify `crates/naves-core/src/project.rs` (`[vegetation] belt_pine_sink_m`, 0 to 20, default 0, and
+`belt_pine_scale`, a range like the presets' scale, default today's), `crates/naves-core/src/vegetation/fills.rs` (the
+belt's small pines, `DWARF_PINE_SPECIES` size 1, get that sink below the terrain height on top of the slope sink, and
+that scale), manual, changelog; Test `crates/naves-core/tests/vegetation.rs`.
+
+- [ ] **Step 0:** Measure the height of `t_pinussylvestris_1f` and `t_pinussylvestris_1s` (and the `_summer` variant) from
+  the game's model (bounding box through dayzmake), and write it into the results note.
+- [ ] **Step 1: failing tests:** `belt_pines_sink_by_the_set_depth`, `belt_pines_take_the_set_scale`,
+  `other_plants_are_not_sunk` (belt bushes, forest pines below the line), `defaults_change_nothing` (off digest and the
+  stage-on plants as before).
+- [ ] **Step 2–4:** FAIL, implement, PASS, `make fastcheck`.
+- [ ] **Step 5:** Commit `feat: the dwarf-pine belt's small pines can be sunk and scaled`.
+- [ ] **Step 6 (game):** Watzmann at 1.0 with the client of Task 20: belt sites 4 and 5 and one belt stand, at sink 0, a
+  third, half and two thirds of the measured height, each at scale 1.0 and 0.7; eye and 30 m top views; a sheet per depth.
+  The maintainer picks; the picked values become the defaults in a follow-up commit.
+
+### Task 22: The belt pines as picked: 1f, scale 1.0, sunk 0.6 to 1.0 m (spec 9.8, "The pick")
+
+**Files:** Modify `crates/naves-core/src/project.rs`, `crates/naves-core/src/vegetation/fills.rs` (and `fills/choose.rs`
+or wherever the belt's small pines are chosen), `crates/naves-export/src/vegetation_stage.rs` if a signature changes,
+`docs/manual/src/project-file.md`, `docs/manual/src/vegetation.md`, `CHANGELOG.md`, the results note's open questions;
+Test `crates/naves-core/tests/{project,vegetation}.rs`, `crates/naves-export/tests/vegetation.rs`.
+
+- `belt_pine_sink_m` becomes two numbers, `0 <= smallest <= largest <= 20`, default `[0.6, 1.0]`. The key was never
+  released, so the single number is not accepted any more. `[0, 0]` gives unsunk pines.
+- `belt_pine_scale` default becomes `[1.0, 1.0]` (today's default, none, gives 0.54 to 0.66).
+- The depth is uniform in the range, from a hash of the vegetation seed and the place (its own salt-free lattice or hash
+  key, not shared with another random choice), the same function for generated and edited pines.
+- The belt's own recipe picks size-1 Scots pines with `stand = 'forest'` (`1f` and variants) only; where the catalogue has
+  none it falls back to every size-1 Scots pine as today. The forest, scrub below the belt and every other plant keep
+  their models, places and scales.
+
+- [ ] **Step 1: failing tests:** `belt_pines_sink_between_the_two_depths` (all inside 0.6 to 1.0 m at the defaults, spread
+  over at least 80 % of the range, the same in a second run, tile-local), `an_edited_pine_gets_the_depth_of_its_place`,
+  `the_belt_has_1f_pines_only`, `without_a_1f_model_the_belt_keeps_the_small_pines`, `belt_pines_stand_at_scale_one`,
+  `belt_pine_sink_range_is_checked` (NaN, negative, reversed, too deep, a single number), round trip.
+- [ ] **Step 2–4:** FAIL, implement, PASS; the off digest unchanged; no new `tree_above_tree_line` finding; `make fastcheck`.
+- [ ] **Step 5:** Commit `feat: the belt's small pines are 1f at full size, sunk 0.6 to 1.0 m`.
+- [ ] **Step 6 (game):** the small Watzmann project of Task 21 with no belt keys set: sites 4, 5, 7 and the close view of
+  site 8, eye and 30 m top; one sheet; a line in the results note. Game rules and client defaults as in Task 21.

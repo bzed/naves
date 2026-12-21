@@ -296,6 +296,9 @@ seed of a map is visible in its file.
 |---|---|---|
 | `seed` | 0 | 0 to 9223372036854775807; every random choice of the fills starts from it, so the same seed and the same inputs give the same trees |
 | `density` | 1.0 | 0 to 4; factor on the density of every fill, 0 plants nothing |
+| `density_variation` | 0.5 | 0 to 1; how much the density of the forest varies across the map: every place gets a factor between `1 - density_variation` and 1 on the density of the forest, its edge, the undergrowth, the scrub and the tree groups (`density` is the upper end). 0 gives the same density everywhere |
+| `belt_pine_sink_m` | `[0.6, 1.0]` | two numbers, `0 <= smallest <= largest <= 20`; how deep, in metres below the terrain, the small Scots pines of the dwarf-pine belt stand, on top of the sink by the slope. Each pine gets a depth in the range, from the seed and its place, so a build repeats. `[0, 0]` sinks nothing. The depth is in metres whatever `belt_pine_scale` is. The belt's pines are the forest model `t_pinussylvestris_1f` (4.85 m box, about 2 m of crown show); where the model catalogue has no such model the belt takes every small Scots pine. Other plants are never sunk. A plant you move or replace in the editor is sunk by what it is and where it stands now: a small Scots pine (size 1) standing in the belt gets the depth of that place, anywhere else, and any other plant, it does not |
+| `belt_pine_scale` | `[1.0, 1.0]` | two numbers, `0 < smallest <= largest <= 10`; the scale of the belt's small Scots pines. It applies to the generated belt pines only, not to plants you place or replace in the editor |
 | `tree_line_profile` | from the climate | `"alpine"`, `"boreal"` or `"dry"`; how the tree line wanders, thins out and ends, and how dense its stands are (the Vegetation chapter has the table). Without it a temperate climate uses `alpine`, a cold one `boreal` and a dry one `dry` |
 
 ### `[[vegetation.band]]`: altitude bands
@@ -360,7 +363,7 @@ density_per_ha = 180.0
 | `half_density_from_deg` | 35 | 0 to 90; from this slope the density halves |
 | `scale` | `[0.9, 1.1]` | smallest and largest scale of a model, `0 < smallest <= largest <= 10` |
 | `tilt_deg` | 0 | 0 to 90; the largest tilt of a bush |
-| `models` | none | model names and weights; without any the preset picks from the tag file (species of the altitude band, leaf type of the forest, stand, size, climate). A model that the game's plant archives of your install lack is left out and reported (`vegetation_model_missing`) |
+| `models` | none | model names and weights; without any the preset picks from the tag file (species of the altitude band, leaf type of the forest, stand, size, climate). A model that the game's plant archives of your install lack is left out and reported (`vegetation_model_missing`). In the dwarf-pine belt any small Scots pine you name here, such as `t_pinussylvestris_1s`, is planted as `t_pinussylvestris_1f` |
 
 Under a dry climate the default `forest` is sparser (120 trees per hectare). Trees and bushes of the dry climate that
 need water (date palms, figs, oleander) stand only within 200 m of water or settlement ground.
