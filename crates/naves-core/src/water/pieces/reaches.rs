@@ -135,7 +135,7 @@ impl Chord {
 
 /// The value of a profile of (metres along, height) knots at `along` metres, held flat beyond its two ends. `None` for no
 /// knots and for a position that is not a number.
-fn profile_at(knots: &[(f64, f64)], along: f64) -> Option<f64> {
+pub(super) fn profile_at(knots: &[(f64, f64)], along: f64) -> Option<f64> {
     if !along.is_finite() {
         return None;
     }

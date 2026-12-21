@@ -18,7 +18,7 @@ All notable changes to this project are documented here. The format follows
   and pitched to the water surface up to 8° for a river and 35° for a stream, the game's own limits. The chain is the
   cheapest way along the reach: a piece is as long as the profile, the line and the trough let it be, ends where the
   profile or the line bends, overlaps its neighbour by what the turn takes out of it (0.2 m at least), and stands within
-  0.15 m under and 0.10 m over the profile except where the profile is steeper than the pitch limit, where the water
+  0.20 m under and 0.10 m over the profile except where the profile is steeper than the pitch limit, where the water
   falls at a joint and never rises downstream. A 24 m river with one bend of a right angle takes 5 pieces, a winding
   kilometre of stream about 110. Each piece is as wide as the trough its own stretch needs, measured on the ground the
   carve left, plus 0.3 m each side hidden in the bank; a side of the trough that does not close within the channel's
@@ -31,7 +31,10 @@ All notable changes to this project are documented here. The format follows
   under 2 % for more than 20 m. Two findings are added. `river_wider_than_pieces` names a river that even 4 rows cannot
   cover over 20 m or more of its length; `water_leak` names a lake (one finding with the area and the worst place) or a
   reach whose pieces, as laid, stand 0.3 m or more over dry ground at their edges for 4 m or more. The water stage is
-  still off, so nothing of this reaches a build yet.
+  still off, so nothing of this reaches a build yet. The profile the pieces follow is limited by the ground the build
+  finished: where a deeper channel beside a reach dug its bed away, the surface is taken down to the bed that is there plus
+  the channel's own water depth, never rises downstream, and ends where the reach it flows into begins (not under a
+  lake's backwater); the level solve, the carve and the ties of roads and rails are not changed.
 
 - **A `lake_too_shallow` finding stands on the map**: its place was the first point of the lake's outline, which can lie
   beyond the map's edge (2 of 68 on a real map). It is now the first point of the outline the map holds, or where an edge

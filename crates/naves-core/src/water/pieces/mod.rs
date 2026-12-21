@@ -57,9 +57,13 @@
 //! along it, so that an edit of the user's survives a rebuild of the rest of the map. The work is bounded per reach and
 //! per lake — the chords of one line, the squares of one outline — and the output is the same for the same input.
 
+mod clamp;
 mod lakes;
 mod reaches;
 
+pub use clamp::{
+    LOWER_MIN_M, LOWER_STATION_M, LOWER_STATIONS_MAX, lowered_levels, lowered_surface,
+};
 pub(crate) use lakes::lake_leaks;
 pub use lakes::{Frame, LAKE_LEAK_MIN_AREA_M2, LakePlanes, Plane, lake_planes};
 
@@ -357,6 +361,10 @@ pub fn surface_objects(
     spans: &BTreeMap<String, Vec<(f64, f64)>>,
 ) -> Surfaces {
     let _span = tracing::debug_span!("fn.water.pieces").entered();
+    // the surface the pieces follow, lowered to the bed the carve finished (and the roads and rails left): one function for
+    // the pieces, the wet stretches of a creek and the leak measurement
+    let lowered = lowered_levels(base, net, levels);
+    let levels = &lowered;
     let mut out = Surfaces::default();
     // the models of each class, once; a class the catalog holds none of is reported once and its reaches get no water
     let models: BTreeMap<WaterClass, Vec<(String, f64, f64)>> =
