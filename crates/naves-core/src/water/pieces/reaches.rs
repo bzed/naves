@@ -8,9 +8,9 @@
 use std::collections::BTreeSet;
 
 use super::{
-    CHORD_SIDEWAYS_M, CREEK_WATER_MAX_GRADE, CREEK_WATER_MIN_RUN_M, END_OVERSHOOT_M,
-    LEAK_MIN_RISE_M, LEAK_MIN_RUN_M, Level, MAX_LAID, NODE_STEP_M, NODES_MAX, OVERLAP_MIN_M,
-    PROFILE_ABOVE_M, PROFILE_BELOW_M, RIVER_MAX_SCALE, RIVER_MIN_SCALE,
+    CHORD_SIDEWAYS_M, CREEK_WATER_MAX_GRADE, CREEK_WATER_MIN_RUN_M, END_OVERSHOOT_M, Level,
+    MAX_LAID, NODE_STEP_M, NODES_MAX, OVERLAP_MIN_M, PROFILE_ABOVE_M, PROFILE_BELOW_M,
+    REACH_LEAK_MIN_RISE_M, REACH_LEAK_MIN_RUN_M, RIVER_MAX_SCALE, RIVER_MIN_SCALE,
     RIVER_ORIGIN_BELOW_SURFACE_M, RIVER_WIDER_MIN_RUN_M, ROW_OVERLAP_M, ROWS_MAX, SAMPLE_STEP_M,
     STEP_JOINT_M, STONES_EVERY_M, STREAM_MAX_SCALE, STREAM_MIN_SCALE,
     STREAM_ORIGIN_BELOW_SURFACE_M, Surfaces, WIDTH_SURPLUS_M, line_at, line_length,
@@ -887,21 +887,37 @@ fn laid_of(run: &Run, ctx: &Ctx<'_>, path: &[Cand]) -> Vec<Laid> {
 /// What the edges of the pieces of one reach say about the water standing over the ground.
 #[derive(Debug, Default)]
 struct Leak {
-    /// The metres of the reach (whole metres of its length) where an edge floats over the ground by [`LEAK_MIN_RISE_M`] or
+    /// The metres of the reach (whole metres of its length) where an edge floats over the ground by [`REACH_LEAK_MIN_RISE_M`] or
     /// more.
     bins: BTreeSet<i64>,
     /// The most it floats, and where.
     worst: Option<(f64, Pt)>,
 }
 
-/// Measures the edges of `laid` against `base`: along each long edge of every piece, every metre.
+/// The surface of `piece` at `p` when `p` lies within its footprint (its length and its half width), else `None`.
+fn surface_within(piece: &Laid, p: Pt) -> Option<f64> {
+    let (dx, dy) = piece.chord.direction();
+    let centre = piece.chord.middle(0.0);
+    let (rx, ry) = (p.0 - centre.0, p.1 - centre.1);
+    let along = rx * dx + ry * dy;
+    let across = -rx * dy + ry * dx;
+    let length = piece.plan.max(piece.chord.length_m());
+    (along.abs() <= length / 2.0 && across.abs() <= piece.half_width)
+        .then(|| piece.mid() + along * piece.tan_pitch())
+}
+
+/// Measures the visible edges of `laid` against `base`: along each long edge of every piece, every metre, leaving out the
+/// ends of a piece and what a neighbouring piece that stands as high covers.
 fn leaks_of(base: &Heightmap, laid: &[Laid], leak: &mut Leak) {
-    for piece in laid {
+    for (index, piece) in laid.iter().enumerate() {
         let length = piece.plan.max(piece.chord.length_m());
         let steps = count_of((length / 1.0).ceil()).max(1);
         let tan = piece.tan_pitch();
         let mid_arc = f64::midpoint(piece.arc.0, piece.arc.1);
-        for k in 0..=steps {
+        let near = laid
+            .get(index.saturating_sub(2)..laid.len().min(index.saturating_add(3)))
+            .unwrap_or(&[]);
+        for k in 1..steps {
             let t = -length / 2.0
                 + length * f64::from(u32::try_from(k).unwrap_or(0))
                     / f64::from(u32::try_from(steps).unwrap_or(1));
@@ -915,7 +931,16 @@ fn leaks_of(base: &Heightmap, laid: &[Laid], leak: &mut Leak) {
                     centre.1 + dy * t + dx * across,
                 );
                 let over = surface - f64::from(base.sample(p.0, p.1).height);
-                if over.is_finite() && over > LEAK_MIN_RISE_M {
+                if over.is_finite() && over > REACH_LEAK_MIN_RISE_M {
+                    // an edge a neighbour covers with water at least as high is not seen
+                    let hidden = near
+                        .iter()
+                        .filter(|other| !std::ptr::eq(*other, piece))
+                        .filter_map(|other| surface_within(other, p))
+                        .any(|height| height >= surface - 0.05);
+                    if hidden {
+                        continue;
+                    }
                     #[expect(
                         clippy::cast_possible_truncation,
                         reason = "a whole metre of a reach's length"
@@ -1135,7 +1160,7 @@ fn lay_chain(
     }
     // the water that floats over the ground at the edges of its pieces (ruling 13)
     let metres = f64::from(u32::try_from(leak.bins.len()).unwrap_or(u32::MAX));
-    if metres >= LEAK_MIN_RUN_M
+    if metres >= REACH_LEAK_MIN_RUN_M
         && let Some((over, at)) = leak.worst
     {
         out.findings.push(Violation {

@@ -442,11 +442,12 @@ bank. Only the build reports it, not the GUI or the MCP tools.
 **`water_leak` (warning)**
 Water where it should not be seen. Two cases give the finding:
 
-- **A reach.** The edge of the pieces, as they are laid, stands 0.3 m or more over dry ground, for 4 m of the reach's
-  length or more: the ground beside the water lies under the water surface, so the edge of the water sheet lies on the
-  bank. A bank cut away by less than that makes no finding. The finding names the reach, how far the water stands over
-  the ground at the worst place (which is the place of the finding) and how long the run is. Often it is a reach on a cross slope or beside a lake that backs it up; the level solve's finding
-  `waterway_uphill` then says why.
+- **A reach.** The visible edge of the pieces, as they are laid, stands more than 1.0 m over dry ground, along 10 m of
+  the reach's length or more: the ground beside the water lies far under the water surface, so the edge of the water
+  sheet hangs in the air. The edge under a neighbouring piece that stands as high, and the ends of a piece, do not count;
+  a bank cut away by less than that makes no finding. The finding names the reach, how far the water stands over the
+  ground at the worst place (which is the place of the finding) and how long the run is. Often it is a reach on a cross
+  slope or beside a lake that backs it up; the level solve's finding `waterway_uphill` then says why.
 - **A lake.** A lake is covered with square planes of the game (`lake_50x50`) turned to the narrowest rectangle around its
   outline, and only where they meet the map and touch the lake's water. The ground inside a plane but outside the lake's
   outline is raised to 0.1 m over the water so that no water is seen on land, but only where that raises it by 1 m or

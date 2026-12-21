@@ -161,8 +161,12 @@ pub const CREEK_WATER_MIN_RUN_M: f64 = 20.0;
 /// How far the water must stand over the ground outside its trough before it counts as a leak, in metres (ruling 13).
 pub const LEAK_MIN_RISE_M: f64 = 0.3;
 
-/// How long a leak must run along a reach before it is reported, in metres (ruling 13).
-pub const LEAK_MIN_RUN_M: f64 = 4.0;
+/// How far the visible edge of a reach's pieces must stand over dry ground before it counts as a leak, in metres (fix round 2;
+/// lakes keep [`LEAK_MIN_RISE_M`]).
+pub const REACH_LEAK_MIN_RISE_M: f64 = 1.0;
+
+/// How long such an edge must run along a reach before it is reported, in metres (fix round 2).
+pub const REACH_LEAK_MIN_RUN_M: f64 = 10.0;
 
 /// How far the water surface may drop at a joint of two pieces before the step is counted, in metres (ruling 6).
 pub const STEP_JOINT_M: f64 = 0.5;

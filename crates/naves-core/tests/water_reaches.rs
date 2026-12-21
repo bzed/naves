@@ -403,7 +403,7 @@ fn water_over_dry_ground_is_one_finding_that_names_the_worst_place() {
     let base = grid(2.0, 800.0, |x, y| {
         500.0
             - 0.01 * y
-            - if (x - 400.0).abs() >= 5.0 && (200.0..260.0).contains(&y) {
+            - if (x - 400.0).abs() >= 2.0 && (200.0..260.0).contains(&y) {
                 12.0
             } else {
                 0.0
@@ -415,11 +415,13 @@ fn water_over_dry_ground_is_one_finding_that_names_the_worst_place() {
         20.0,
         bent_line((400.0, 100.0), &[0.0], 300.0),
     );
-    // laid on the ground as it is, with no bed dug: the pieces stand where the ground falls away under their edges
-    let catalog = water_catalog();
-    let levels = levels_of(&net, &base);
-    let planes = lake_planes(&base, &net, &levels, &catalog);
-    let surfaces = surface_objects(&base, &net, &levels, &planes, &catalog, 7, &BTreeMap::new());
+    // laid on the ground as it is, with no bed dug and the water 1 m under the line's ground: the pieces stand where the
+    // ground falls away under their edges
+    let mut levels = levels_of(&net, &base);
+    levels
+        .reach_surface
+        .insert("1#0".to_string(), vec![(0.0, 498.0), (300.0, 495.0)]);
+    let surfaces = lay_raw(&net, &base, &levels);
     let leaks: Vec<_> = surfaces
         .findings
         .iter()
@@ -761,4 +763,47 @@ fn a_hairpin_is_not_covered_by_the_piece_of_its_upper_leg() {
             worst.1
         );
     }
+}
+
+/// A stream on a level line with a pit of `depth` m beside it along `run` m, the water standing 1 m over the line's ground;
+/// the water findings about leaks.
+fn leaks_beside_pit(depth: f64, run: f64) -> Vec<String> {
+    let base = grid(1.0, 800.0, |x, y| {
+        500.0
+            - if x - 400.0 >= 1.5 && (300.0..300.0 + run).contains(&y) {
+                depth
+            } else {
+                0.0
+            }
+    });
+    let net = one_reach(
+        "1#0",
+        WaterClass::Stream,
+        3.0,
+        bent_line((400.0, 100.0), &[0.0], 400.0),
+    );
+    let mut levels = levels_of(&net, &base);
+    levels
+        .reach_surface
+        .insert("1#0".to_string(), vec![(0.0, 501.0), (400.0, 501.0)]);
+    lay_raw(&net, &base, &levels)
+        .findings
+        .iter()
+        .filter(|v| v.rule == naves_core::validate::Rule::WaterLeak)
+        .map(|v| v.message.clone())
+        .collect()
+}
+
+#[test]
+fn a_reach_leaks_only_where_the_edge_stands_a_metre_over_the_ground_for_ten_metres() {
+    // the water stands 1 m over the line's ground, so a pit of `depth` shows `depth + 1` m
+    assert!(leaks_beside_pit(-0.5, 60.0).is_empty(), "0.5 m over");
+    assert!(leaks_beside_pit(-0.1, 60.0).is_empty(), "0.9 m over");
+    assert_eq!(leaks_beside_pit(0.5, 60.0).len(), 1, "1.5 m over");
+    assert_eq!(leaks_beside_pit(3.0, 60.0).len(), 1, "4 m over for 60 m");
+    assert!(
+        leaks_beside_pit(3.0, 6.0).is_empty(),
+        "a pit of 6 m is no leak"
+    );
+    assert_eq!(leaks_beside_pit(3.0, 14.0).len(), 1, "a pit of 14 m is");
 }

@@ -30,7 +30,7 @@ All notable changes to this project are documented here. The format follows
   stay dry, with stone groups along the bed seeded from the project's seed, and water only on stretches whose bed runs
   under 2 % for more than 20 m. Two findings are added. `river_wider_than_pieces` names a river that even 4 rows cannot
   cover over 20 m or more of its length; `water_leak` names a lake (one finding with the area and the worst place) or a
-  reach whose pieces, as laid, stand 0.3 m or more over dry ground at their edges for 4 m or more. The water stage is
+  reach whose visible piece edges, as laid, stand more than 1 m over dry ground for 10 m or more (a lake: 0.3 m and 16 m2). The water stage is
   still off, so nothing of this reaches a build yet. The profile the pieces follow is limited by the ground the build
   finished: where a deeper channel beside a reach dug its bed away, the surface is taken down to the bed that is there plus
   the channel's own water depth, never rises downstream, and ends where the reach it flows into begins (not under a
