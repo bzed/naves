@@ -165,6 +165,13 @@ pub struct GridSolved {
     pub profiles: Profiles,
     /// What the solve could not keep, one finding per rule and 50 m square: see [`GridFinding`].
     pub findings: Vec<GridFinding>,
+    /// The vertices the corridor shaped, sorted and without repetition: the unknowns of the solve, which are the road
+    /// and rail footprints and their slopes on the vertices around them, and the vertices a road edit holds. Every
+    /// other vertex of [`GridSolved::heightmap`] carries the height `base` gives it.
+    ///
+    /// It is what a build takes its ground from: outside these vertices the terrain it starts from is not the original
+    /// ground but whatever else shaped it, such as the beds the water dug (water plan Task 5, ruling N1).
+    pub shaped: Vec<usize>,
     /// The size of the problem and the time the solver took: measurement only, never part of the result.
     pub size: SolveSize,
 }
@@ -344,6 +351,10 @@ pub fn solve_grid_with(
         .collect();
     let profiles = solved_profiles(input, &heightmap, &decks);
     let findings = findings::of_slacks(input.net, &slacks);
+    let mut shaped = corridor.vertices.clone();
+    shaped.extend(corridor.fixed.iter().copied());
+    shaped.sort_unstable();
+    shaped.dedup();
     let size = SolveSize {
         unknowns: builder.problem.unknowns,
         rows: builder.problem.rows.len(),
@@ -358,6 +369,7 @@ pub fn solve_grid_with(
         decks,
         profiles,
         findings,
+        shaped,
         size,
     })
 }

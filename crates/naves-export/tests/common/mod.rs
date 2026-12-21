@@ -956,6 +956,38 @@ pub fn project_water_crest(proj: &Path) -> Project {
     write_project(proj, dem_ridge(), &by_place(&nodes), &[], &ways)
 }
 
+/// A river across the rise of [`dem_ridge`] at right angles, on the crest's own line (review finding N1, fix round 2):
+/// the same ground as [`project_water_crest`], with a river 15 m across instead of a stream.
+///
+/// The river's channel is wider than the crest is flat ([`CREST_FLAT_HALF_M`]), so its water comes down to the lower
+/// bank, the flat ground beside the rise, and the carve cuts a trench through it. The trench is the water's ground but
+/// not one it holds: it is the cutting a grid build must take from the dug ground.
+pub fn project_water_crest_river(proj: &Path) -> Project {
+    let nodes: Vec<(i64, f64, f64)> = vec![
+        (200, 200.0, 600.0),
+        (201, 400.0, 600.0),
+        (202, 470.0, 600.0),
+        (203, 497.0, 600.0),
+        (204, 503.0, 600.0),
+        (205, 530.0, 600.0),
+        (206, 600.0, 600.0),
+        (207, 800.0, 600.0),
+        (210, 500.0, 250.0),
+        (211, 500.0, 450.0),
+        (212, 500.0, 650.0),
+        (213, 500.0, 850.0),
+    ];
+    let ways: Vec<DrawnWay<'_>> = vec![
+        (
+            500,
+            vec![200, 201, 202, 203, 204, 205, 206, 207],
+            vec![("highway", "tertiary")],
+        ),
+        (510, vec![210, 211, 212, 213], vec![("waterway", "river")]),
+    ];
+    write_project(proj, dem_ridge(), &by_place(&nodes), &[], &ways)
+}
+
 /// A GeoTIFF of the flat ground of [`dem`] with a rise along x = 500: the crest, [`CREST_M`] above the flat ground and
 /// falling [`CREST_FALL`] a metre to the south, flat for [`CREST_FLAT_HALF_M`] m either side of x = 500 and down to the
 /// flat ground [`CREST_FOOT_HALF_M`] m from it.

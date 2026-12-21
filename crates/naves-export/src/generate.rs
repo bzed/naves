@@ -6978,6 +6978,10 @@ type GridSolved = (
 /// built, and the findings of the solve: one per rule and 50 m square, for the build's violations. A bridge over a
 /// road keeps its clearance in the solve with the deck's thickness from the catalog.
 ///
+/// With `beds` the solve reads the original ground and the ground of the build is the dug one: the vertices the corridor
+/// shapes carry the solve's heights, and every other vertex that the carve changed carries the dug ground, so a cutting
+/// or a bank away from the roads is not undone (water plan Task 5, rulings I4 and N1).
+///
 /// # Errors
 /// [`BuildError::Conform`] when the lots' ground cannot be shaped, [`BuildError::GridSolve`] when the solve cannot be
 /// worked on or has no solution.
@@ -7076,13 +7080,29 @@ fn solved_grid(
         banks: &banks,
         water_level,
     })?;
-    // the beds are the water's: where one holds a vertex the solved ground is the bed's, so the solve cannot fill it
+    // the beds are the water's: where one holds a vertex the solved ground is the bed's, so the solve cannot fill it,
+    // and where the carve changed the ground the corridor did not shape the game gets the dug ground: the solve reads
+    // the original ground (ruling I4), but a cutting or a lake away from the road is not the road's to undo (ruling N1)
     let mut heightmap = solved.heightmap;
     if let Some((beds, water)) = beds {
-        for ((shaped, bed), &held_by_water) in heightmap.h.iter_mut().zip(&beds.h).zip(water.iter())
+        let mut shaped = vec![false; heightmap.h.len()];
+        for vertex in &solved.shaped {
+            if let Some(slot) = shaped.get_mut(*vertex) {
+                *slot = true;
+            }
+        }
+        for (index, ((solved_here, (bed, ground)), &held_by_water)) in heightmap
+            .h
+            .iter_mut()
+            .zip(beds.h.iter().zip(&base.h))
+            .zip(water.iter())
+            .enumerate()
         {
-            if held_by_water {
-                *shaped = *bed;
+            // the carve writes a vertex only where it digs or builds it: the rest keep the bits of the ground's height
+            let dug = bed.to_bits() != ground.to_bits();
+            let by_corridor = shaped.get(index).copied().unwrap_or(false);
+            if held_by_water || (dug && !by_corridor) {
+                *solved_here = *bed;
             }
         }
     }

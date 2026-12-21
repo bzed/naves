@@ -399,6 +399,12 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- **The ground the water dug away from the roads stands in a grid build**: the grid height solve reads the original
+  ground, and outside the ground it held for the water the build took the original ground as well, so a cutting the carve
+  dug through a rise was put back (8 of the 2,417 vertices a river cut through a crest on a test map, the worst 1.09 m
+  over its bed; 74 of 5,642 on the map of the review, the worst 0.94 m). The solve now returns the vertices the corridor
+  shaped, and everywhere else the build takes the dug ground. With the water stage on only.
+
 - **The slope between a railway's bed and the road beside it keeps the beds it crosses**: that ground is shaped to one
   slope from the one to the other after the grid height solve, and it read only the ground the user shaped by hand, so the
   vertices the water had dug under it were filled back to the ground's height (30 of the 72 the water holds there on the

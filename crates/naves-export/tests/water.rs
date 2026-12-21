@@ -977,3 +977,139 @@ fn the_slope_between_a_track_and_its_road_keeps_the_bed_it_crosses() {
         &raised[..raised.len().min(5)]
     );
 }
+
+/// The vertices the carve lowered by more than half a metre whose ground in the build lies above the ground it dug,
+/// with the original ground, the dug ground and the built ground of each.
+fn filled_back(
+    on: &naves_core::heightmap::Heightmap,
+    base: &naves_core::heightmap::Heightmap,
+    carved: &naves_core::water::beds::Carved,
+) -> Vec<(usize, f64, f64, f64)> {
+    base.h
+        .iter()
+        .zip(&carved.heightmap.h)
+        .enumerate()
+        .filter(|(_, (ground, dug))| f64::from(**ground) - f64::from(**dug) > 0.5)
+        .filter_map(|(vertex, (ground, dug))| {
+            let built = on.h.get(vertex).copied().unwrap_or(0.0);
+            (f64::from(built) > f64::from(*dug) + 0.05).then(|| {
+                (
+                    vertex,
+                    f64::from(*ground),
+                    f64::from(*dug),
+                    f64::from(built),
+                )
+            })
+        })
+        .collect()
+}
+
+#[test]
+fn a_lake_s_dug_ground_is_in_the_final_ground_of_a_grid_build() {
+    // The grid height solve reads the original ground, but a lake's bed and the shore the carve dug are the water's
+    // ground and stand in the build's terrain as they were dug, not only where the water holds them (water plan Task 5,
+    // ruling N1). The lake fixture's roads lie far enough from the lake that the corridor shapes none of it.
+    let (_dir, env, proj) = setup();
+    let mut p = common::project_water_lake(&proj);
+    p.roads.height_solve = naves_core::project::HeightSolve::Grid;
+    let water_on = Stages {
+        water: true,
+        rail: false,
+        ..Stages::DEFAULT
+    };
+    let on = generate_with(&proj, &p, &env.tools(), water_on, &quiet).unwrap();
+    let off = generate_with(
+        &proj,
+        &p,
+        &env.tools(),
+        Stages {
+            water: false,
+            ..water_on
+        },
+        &quiet,
+    )
+    .unwrap();
+    let plan = plan_of(&proj, &p, &env, &off.base, water_on);
+    let water_plan = plan.water.as_ref().expect("the plan has the water");
+    let (carved, _findings) = naves_core::water::beds::carve(
+        &off.base,
+        &water_plan.network,
+        &water_plan.levels,
+        &std::collections::BTreeMap::new(),
+        p.water.lake_depth_m,
+    );
+    let dug = off
+        .base
+        .h
+        .iter()
+        .zip(&carved.heightmap.h)
+        .filter(|(ground, dig)| f64::from(**ground) - f64::from(**dig) > 0.5)
+        .count();
+    assert!(
+        dug > 1_000,
+        "the lake dug only {dug} vertices: the test shows nothing"
+    );
+    let filled = filled_back(&on.heightmap, &off.base, &carved);
+    assert!(
+        filled.is_empty(),
+        "{} of the {dug} vertices the lake dug are filled back up with the water on: {:?}",
+        filled.len(),
+        &filled[..filled.len().min(5)]
+    );
+}
+
+#[test]
+fn the_cutting_of_a_river_across_a_crest_is_in_the_final_ground_of_a_grid_build() {
+    // A river wider than the crest it crosses comes down to the lower bank and is cut through the rise: the trench is
+    // the water's ground but not one it holds, so a grid build that reads only the original ground outside what it holds
+    // puts the crest back (water plan Task 5, ruling N1). The river cuts 2.17 m through the crest here, and before the
+    // dug ground was taken outside the corridor 8 of the 2,417 vertices it dug stood at the original ground again, the
+    // worst 1.09 m over its bed.
+    let (_dir, env, proj) = setup();
+    let mut p = common::project_water_crest_river(&proj);
+    p.roads.height_solve = naves_core::project::HeightSolve::Grid;
+    let water_on = Stages {
+        water: true,
+        rail: false,
+        ..Stages::DEFAULT
+    };
+    let on = generate_with(&proj, &p, &env.tools(), water_on, &quiet).unwrap();
+    let off = generate_with(
+        &proj,
+        &p,
+        &env.tools(),
+        Stages {
+            water: false,
+            ..water_on
+        },
+        &quiet,
+    )
+    .unwrap();
+    let plan = plan_of(&proj, &p, &env, &off.base, water_on);
+    let water_plan = plan.water.as_ref().expect("the plan has the water");
+    let (carved, _findings) = naves_core::water::beds::carve(
+        &off.base,
+        &water_plan.network,
+        &water_plan.levels,
+        &std::collections::BTreeMap::new(),
+        p.water.lake_depth_m,
+    );
+    let deepest = off
+        .base
+        .h
+        .iter()
+        .zip(&carved.heightmap.h)
+        .map(|(ground, dug)| f64::from(*ground) - f64::from(*dug))
+        .fold(0.0, f64::max);
+    assert!(
+        deepest > 2.0,
+        "the river cuts only {deepest:.2} m through the crest: the test shows nothing"
+    );
+    let filled = filled_back(&on.heightmap, &off.base, &carved);
+    assert!(
+        filled.is_empty(),
+        "{} vertices of the trench are filled back up with the water on, the deepest cut in the ground is {deepest:.2} m:          {:?}",
+        filled.len(),
+        &filled[..filled.len().min(5)]
+    );
+}
