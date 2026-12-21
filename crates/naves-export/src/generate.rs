@@ -6751,6 +6751,16 @@ fn place_roads(
                 dug.water(),
             )?);
         }
+        // the water's pieces are read off the same catalog the roads take, and a map of water only, of water and rails
+        // or of water and lots has no road stage to read it: without it the water would have no model to lay (water plan
+        // Task 6, item 2)
+        if stages.water && roads.catalog.is_none() {
+            progress("Reading the road pieces of the game");
+            roads.catalog = Some(catalog_with_fits(
+                road_catalog(tools, &tools.cache_dir)?,
+                fits.as_ref(),
+            ));
+        }
         roads.water = dug.plan;
         return Ok(roads);
     }

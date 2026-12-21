@@ -313,6 +313,33 @@ pub fn project_water_no_roads(proj: &Path) -> Project {
     )
 }
 
+/// A map of water and nothing to place on it: a river down the map and a lake beside it, with no road and no railway.
+///
+/// The water stage hangs its beds and its visible water on the corridor step's placement, and a map that has none of it
+/// still gets its pieces and its lake planes (water plan Task 6, item 2).
+pub fn project_water_lake_no_roads(proj: &Path) -> Project {
+    let nodes: Vec<(i64, f64, f64)> = vec![
+        // the river, north to south
+        (230, 500.0, 250.0),
+        (231, 500.0, 600.0),
+        (232, 500.0, 750.0),
+        // the lake, 80 m across, east of the river
+        (220, 560.0, 400.0),
+        (221, 640.0, 400.0),
+        (222, 640.0, 480.0),
+        (223, 560.0, 480.0),
+    ];
+    let ways: Vec<DrawnWay<'_>> = vec![
+        (630, vec![230, 231, 232], vec![("waterway", "river")]),
+        (
+            620,
+            vec![220, 221, 222, 223, 220],
+            vec![("natural", "water")],
+        ),
+    ];
+    write_project(proj, dem_sloped(0.0, 0.0), &by_place(&nodes), &[], &ways)
+}
+
 pub fn project_water(proj: &Path) -> Project {
     project_full(
         proj,

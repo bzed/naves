@@ -420,6 +420,11 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- **The water of a map with nothing to place is laid as well**: a project with no road and no lots to shape never read
+  the catalog of the game's pieces, so the water stage's pieces and lake planes were made against no model at all and the
+  map came out with no visible water: the catalog is now read for the water stage alone too. With the water stage on
+  only.
+
 - **A water tie the grid height solve cannot keep is the water's finding, not the corridor's**: a tie of the water that
   the solve gave way on was reported through the rule of the corridor's bank ties, as a road that cannot come to a
   track's height, with the track's words (40 of the 66 such findings of a real map stood at a water tie). It has its own

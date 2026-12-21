@@ -23,6 +23,7 @@ use common::{
     MAP_M, assert_golden, build_digests, golden_text, project_water, project_water_no_roads, quiet,
     setup, stages,
 };
+use naves_core::edits::{By, NewObjectEdit, ObjectAction, ObjectEdits};
 use naves_core::corridor::WaterClass;
 use naves_core::features::{FeatureKind, WaterStep, water_features};
 use naves_core::heightmap::MapGeo;
@@ -1389,3 +1390,319 @@ fn a_road_that_shapes_the_ring_of_a_bank_under_the_water_is_the_water_s_finding(
         );
     }
 }
+
+/// Whether `object` is a piece the water stage made: its preset is one of the water's.
+fn is_water_object(object: &naves_core::objects::PlacedObject) -> bool {
+    object
+        .id
+        .as_ref()
+        .is_some_and(|id| id.preset.starts_with("water"))
+}
+
+#[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one build, its three edits and the build after them, read top to bottom"
+)]
+fn an_edit_on_a_water_object_survives_a_rebuild() {
+    // The water pieces are objects of the build with an identity of their own, made before the user's edits reach them
+    // (water plan Task 6, ruling 10): an edit pinned to that identity — moved, deleted, replaced — is what the next build
+    // applies, and the stage does not make its object back.
+    let (_dir, env, proj) = setup();
+    let p = project_water(&proj);
+    let water_on = Stages {
+        water: true,
+        ..stages(true)
+    };
+    let before = generate_with(&proj, &p, &env.tools(), water_on, &quiet).unwrap();
+    let frame = MapGeo::new(&p).unwrap();
+    let find = |needle: &str| {
+        before
+            .objects
+            .iter()
+            .find(|object| is_water_object(object) && object.model.contains(needle))
+            .cloned()
+    };
+    let piece = find("streams").expect("a piece of a reach");
+    let stone = before
+        .objects
+        .iter()
+        .find(|object| object.model.contains("stones"))
+        .cloned()
+        .expect("a stone");
+    let plane = find("lake_").expect("a lake plane");
+    let made = before.objects.iter().filter(|o| is_water_object(o)).count();
+    let mut edits = ObjectEdits::default();
+    let (lat, lon) = frame.to_geo(piece.x, piece.y).unwrap();
+    let at = frame.to_geo(piece.x + 20.0, piece.y + 20.0).unwrap();
+    edits
+        .set_object_edit(NewObjectEdit {
+            object: piece.id.clone().expect("the piece has an id"),
+            generated_model: piece.model.clone(),
+            generated_at: (lat, lon),
+            generated_yaw_deg: piece.yaw.to_degrees(),
+            edit: ObjectAction::Moved { at, yaw_deg: 45.0 },
+            by: By::User,
+        })
+        .unwrap();
+    let (lat, lon) = frame.to_geo(stone.x, stone.y).unwrap();
+    edits
+        .set_object_edit(NewObjectEdit {
+            object: stone.id.clone().expect("the stone has an id"),
+            generated_model: stone.model.clone(),
+            generated_at: (lat, lon),
+            generated_yaw_deg: stone.yaw.to_degrees(),
+            edit: ObjectAction::Deleted,
+            by: By::User,
+        })
+        .unwrap();
+    let (lat, lon) = frame.to_geo(plane.x, plane.y).unwrap();
+    let other = r"dz\water\ponds\pond_small_20_20.p3d".to_string();
+    edits
+        .set_object_edit(NewObjectEdit {
+            object: plane.id.clone().expect("the plane has an id"),
+            generated_model: plane.model.clone(),
+            generated_at: (lat, lon),
+            generated_yaw_deg: plane.yaw.to_degrees(),
+            edit: ObjectAction::Replaced {
+                model: other.clone(),
+            },
+            by: By::User,
+        })
+        .unwrap();
+    edits.save(&proj).unwrap();
+
+    let after = generate_with(&proj, &p, &env.tools(), water_on, &quiet).unwrap();
+    // the moved one is where the edit put it, turned as the edit says
+    let moved = after
+        .objects
+        .iter()
+        .find(|object| object.id.as_ref() == piece.id.as_ref())
+        .expect("the moved piece is still there");
+    let here = frame.to_map(at.0, at.1).unwrap();
+    assert!(
+        (moved.x - here.0).hypot(moved.y - here.1) < 0.5,
+        "the moved piece stands at ({:.1}, {:.1}), not at the ({:.1}, {:.1}) the edit gave",
+        moved.x,
+        moved.y,
+        here.0,
+        here.1
+    );
+    assert!(
+        (moved.yaw.to_degrees() - 45.0).abs() < 0.01,
+        "the moved piece is turned {:.1} degrees",
+        moved.yaw.to_degrees()
+    );
+    // the deleted one is gone, and nothing of the stage makes it back
+    assert!(
+        after
+            .objects
+            .iter()
+            .all(|object| object.id.as_ref() != stone.id.as_ref()),
+        "the deleted stone is back"
+    );
+    // the replaced one has the model the edit gave it
+    let replaced = after
+        .objects
+        .iter()
+        .find(|object| object.id.as_ref() == plane.id.as_ref())
+        .expect("the replaced plane is still there");
+    assert_eq!(replaced.model, other, "the plane kept its own model");
+    // and the rest of the water is what it was: the stage made its pieces again
+    let now = after.objects.iter().filter(|o| is_water_object(o)).count();
+    assert_eq!(
+        now,
+        made - 1,
+        "the build made {now} water objects after the edits, not the {made} before them less the deleted one"
+    );
+    assert_eq!(
+        after.objects_report.edited, 3,
+        "the build applied the edits of {} objects",
+        after.objects_report.edited
+    );
+}
+
+#[test]
+fn a_map_with_no_road_gets_its_water_pieces_and_planes() {
+    // The visible water does not wait for the corridor step (water plan Task 6, item 2): a map of a river and a lake with
+    // no road and no railway to place gets its pieces and its planes, and with the stage off it gets none of them.
+    let (_dir, env, proj) = setup();
+    let p = common::project_water_lake_no_roads(&proj);
+    let on = generate_with(
+        &proj,
+        &p,
+        &env.tools(),
+        Stages {
+            water: true,
+            rail: false,
+            ..stages(false)
+        },
+        &quiet,
+    )
+    .unwrap();
+    let off = generate_with(
+        &proj,
+        &p,
+        &env.tools(),
+        Stages {
+            water: false,
+            ..Stages::DEFAULT
+        },
+        &quiet,
+    )
+    .unwrap();
+    let pieces = on
+        .objects
+        .iter()
+        .filter(|object| is_water_object(object) && object.model.contains("streams"))
+        .count();
+    let planes = on
+        .objects
+        .iter()
+        .filter(|object| is_water_object(object) && object.model.contains("lake_"))
+        .count();
+    assert!(
+        pieces >= 2,
+        "the river of a map with no road got {pieces} pieces"
+    );
+    assert!(
+        planes >= 1,
+        "the lake of a map with no road got {planes} planes"
+    );
+    assert!(
+        off.objects
+            .iter()
+            .all(|object| !object.model.contains("ds\\water") && !object.model.contains("water\\")),
+        "the water stage is off and the build has water objects: {:?}",
+        off.objects
+            .iter()
+            .filter(|object| object.model.contains("water"))
+            .collect::<Vec<_>>()
+    );
+    // and the ground under them is dug: the river's bed is below the ground the map gives
+    let dug = off
+        .heightmap
+        .h
+        .iter()
+        .zip(&on.heightmap.h)
+        .filter(|(before, after)| f64::from(**before) - f64::from(**after) > 0.05)
+        .count();
+    assert!(dug > 100, "the water dug {dug} vertices of the river's bed");
+}
+
+/// How a piece of the water stands, for comparing the build's own objects with a second measurement: id, model, place,
+/// the yaw in degrees and the scale, to the millimetre and the thousandth.
+fn laid(
+    id: Option<&naves_core::objects::ObjectId>,
+    model: &str,
+    x: f64,
+    y: f64,
+    yaw: f64,
+    scale: f64,
+) -> String {
+    format!(
+        "{} {model} {x:.3} {y:.3} {:.3} {scale:.4}",
+        id.map_or_else(String::new, ToString::to_string),
+        yaw.to_degrees()
+    )
+}
+
+#[test]
+fn the_pieces_are_measured_on_the_final_ground() {
+    // The width a piece takes is read off the ground the build ends with, after the roads and the railways have shaped it
+    // (water plan Task 6, ruling 3): the build's own pieces are the ones that ground gives, and on a fixture where the
+    // corridor reshapes the banks they are not the ones the ground the build started from gives.
+    let mut differed: Vec<&str> = Vec::new();
+    for (name, rail, make) in [
+        (
+            "rail pair",
+            true,
+            common::project_water_rail_pair as fn(&std::path::Path) -> naves_core::project::Project,
+        ),
+        ("hillside", false, common::project_water_hillside),
+    ] {
+        let (_dir, env, proj) = setup();
+        let mut p = make(&proj);
+        p.roads.height_solve = naves_core::project::HeightSolve::Grid;
+        let water_on = Stages {
+            water: true,
+            rail,
+            ..Stages::DEFAULT
+        };
+        let on = generate_with(&proj, &p, &env.tools(), water_on, &quiet).unwrap();
+        let off = generate_with(
+            &proj,
+            &p,
+            &env.tools(),
+            Stages {
+                water: false,
+                ..water_on
+            },
+            &quiet,
+        )
+        .unwrap();
+        let plan = plan_of(&proj, &p, &env, &off.base, water_on);
+        let water_plan = plan.water.as_ref().expect("the plan has the water");
+        let catalog =
+            naves_export::catalog_read::road_catalog(&env.tools(), &env.tools().cache_dir).unwrap();
+        let measured_on =
+            |ground: &naves_core::heightmap::Heightmap| -> Vec<String> {
+                let mut found: Vec<String> = naves_core::water::pieces::surface_objects(
+                    ground,
+                    &water_plan.network,
+                    &water_plan.levels,
+                    &water_plan.planes,
+                    &catalog,
+                    p.vegetation.seed,
+                    &std::collections::BTreeMap::new(),
+                )
+                .objects
+                .iter()
+                .map(|object| {
+                    laid(
+                        Some(&object.id),
+                        &object.model,
+                        object.x,
+                        object.y,
+                        object.yaw,
+                        object.scale,
+                    )
+                })
+                .collect();
+                found.sort();
+                found
+            };
+        let final_ground = measured_on(&on.heightmap);
+        let start = measured_on(&off.base);
+        let mut built: Vec<String> = on
+            .objects
+            .iter()
+            .filter(|object| is_water_object(object))
+            .map(|object| {
+                laid(
+                    object.id.as_ref(),
+                    &object.model,
+                    object.x,
+                    object.y,
+                    object.yaw,
+                    object.scale,
+                )
+            })
+            .collect();
+        built.sort();
+        assert!(!built.is_empty(), "{name}: the build has no water");
+        assert_eq!(
+            built, final_ground,
+            "{name}: the build's pieces are not the ones the final ground gives"
+        );
+        if built != start {
+            differed.push(name);
+        }
+    }
+    assert!(
+        !differed.is_empty(),
+        "no fixture of the two shows the corridor reshaping a bank: the test would pass with the pieces measured on \
+         the ground the build started from"
+    );
+}
+
