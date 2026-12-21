@@ -38,10 +38,10 @@ mod structures;
 
 use corridor::corridor_widths;
 pub use corridor::{Corridor, corridor, corridor_limited};
-pub use findings::{GridFinding, SQUARE_M as FINDING_SQUARE_M, violations};
+pub use findings::{GridFinding, SQUARE_M as FINDING_SQUARE_M, rail_water_violations, violations};
 pub use structures::GridCrossing;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::Instant;
 
 use crate::bridgeground::BridgeSpan;
@@ -62,6 +62,12 @@ pub struct GridInput<'a> {
     pub strips: &'a [RoadStrip],
     /// Empty, or one flag per vertex of `base.h`: a held vertex keeps its height.
     pub held: &'a [bool],
+    /// Empty, or one flag per vertex of `base.h`: the vertices of `held` that are the water's beds and not the hand's
+    /// (a subset of `held`). A railway's height is a constant for the water: the beds hold no vertex of a railway's bed,
+    /// the railways' own solve does not see them, and no row of the water binds them (water plan Task 5, review finding
+    /// I4). A road still keeps to them, and a place where a railway or a road parts from a bed is a finding of the
+    /// water's ([`GridSolved::held_footprint`], [`GridSolved::rails_in_water`]).
+    pub water_held: &'a [bool],
     /// The junctions of the network: a junction, a ring and a lot hold the ground they cover on one surface.
     pub junctions: &'a Junctions,
     /// The decks of the placed bridges, as [`crate::bridgeground`] gives them.
@@ -87,6 +93,7 @@ impl std::fmt::Debug for GridInput<'_> {
             .field("roads", &self.net.roads.len())
             .field("strips", &self.strips.len())
             .field("held", &self.held.len())
+            .field("water_held", &self.water_held.len())
             .field("junctions", &self.junctions.points.len())
             .field("spans", &self.spans.len())
             .field("crossings", &self.crossings.len())
@@ -176,8 +183,42 @@ pub struct GridSolved {
     /// It is what a build takes its ground from: outside these vertices the terrain it starts from is not the original
     /// ground but whatever else shaped it, such as the beds the water dug (water plan Task 5, ruling N1).
     pub shaped: Vec<usize>,
+    /// The vertices of the beds of the railways (within the rail's half width of a segment that is no deck and no
+    /// abandoned line's path), sorted: a railway's height is a constant, so a build that puts the ground the water dug
+    /// back after the solve leaves these vertices as the solve made them.
+    pub rail_beds: Vec<usize>,
+    /// Every vertex of a road's or a railway's footprint that the water holds ([`GridInput::water_held`]), with the height
+    /// the line wants there, sorted by vertex: the solve cannot move such a vertex of a road, so a build compares these
+    /// heights with the beds the water dug (see [`crate::conform::held_bed_conflicts`]).
+    pub held_footprint: Vec<HeldFootprint>,
+    /// The places where a railway's bed lies under the water surface ([`GridInput::water_level`]), one per 50 m square at
+    /// its worst, sorted by place: the track does not give way, so the water is the one that loses.
+    pub rails_in_water: Vec<RailInWater>,
     /// The size of the problem and the time the solver took: measurement only, never part of the result.
     pub size: SolveSize,
+}
+
+/// A vertex of a footprint that the water holds, and the height the line wants over it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct HeldFootprint {
+    /// The vertex, an index into [`Heightmap::h`].
+    pub vertex: usize,
+    /// The height the line wants at the vertex, in metres: a road's own height at the nearest point of its strip, a
+    /// railway's the height the solve gave its bed.
+    pub height: f64,
+    /// Whether the line is a railway.
+    pub rail: bool,
+}
+
+/// A place where a railway's bed lies under the water surface.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RailInWater {
+    /// The vertex of the bed, in map metres.
+    pub at: (f64, f64),
+    /// The height of the bed there, in metres.
+    pub height: f64,
+    /// The height of the water surface there, in metres.
+    pub surface: f64,
 }
 
 /// How large the quadratic program of one grid height solve was, and how long the solver took on it.
@@ -228,6 +269,8 @@ pub fn solve_grid(input: &GridInput<'_>) -> Result<GridSolved, GridSolveError> {
 struct RailsAlone {
     /// The strips of the railways.
     strips: Vec<RoadStrip>,
+    /// The vertices the hand holds: the water's beds are not among them, a railway never sees them.
+    held: Vec<bool>,
 }
 
 impl RailsAlone {
@@ -237,15 +280,22 @@ impl RailsAlone {
             base: input.base,
             net: input.net,
             strips: &self.strips,
-            held: input.held,
+            held: &self.held,
+            water_held: &[],
             junctions: &NO_JUNCTIONS,
             spans: &[],
             crossings: &[],
             ties: input.ties,
             banks: &[],
-            water_level: input.water_level,
+            // the railways alone are solved as they are with no water at all
+            water_level: &no_water,
         }
     }
+}
+
+/// No water anywhere: the level of the railways' own solve.
+fn no_water(_: f64, _: f64) -> Option<f64> {
+    None
 }
 
 /// No junctions: the solve of the railways alone has none (a railway is none of the road network's junctions).
@@ -261,17 +311,12 @@ static NO_JUNCTIONS: Junctions = Junctions {
 /// The railways' strips of `input` where it has a road as well, `None` where it has none of either: with no road there
 /// is nothing that could pull a railway, and with no railway nothing to hold.
 fn rails_alone_input(input: &GridInput<'_>) -> Option<RailsAlone> {
-    let is_rail = |strip: &RoadStrip| {
-        strip
-            .slots
-            .first()
-            .and_then(|slot| input.net.roads.get(*slot))
-            .is_some_and(|road| road.family.is_rail())
-    };
+    let is_rail = |strip: &RoadStrip| strip_is_rail(input.net, strip);
     let (rails, roads): (Vec<&RoadStrip>, Vec<&RoadStrip>) =
         input.strips.iter().partition(|strip| is_rail(strip));
     (!rails.is_empty() && !roads.is_empty()).then(|| RailsAlone {
         strips: rails.into_iter().cloned().collect(),
+        held: hand_held(input),
     })
 }
 
@@ -287,12 +332,20 @@ pub fn solve_grid_with(
     solver: &dyn Fn(&qp::Problem) -> Result<Vec<f64>, qp::QpError>,
 ) -> Result<GridSolved, GridSolveError> {
     let _span = tracing::debug_span!("fn.gridsolve.solve_grid").entered();
+    // the beds of the railways: a track never gives way, so the water holds none of its vertices
+    let rail_footprint = corridor::rail_footprint(
+        input.base,
+        input.strips,
+        &|strip, k| rules::half_width_of(input.net, strip, k),
+        &|strip, k| is_track(input.net, strip, k),
+    );
+    let held = held_without_rail_beds(input, &rail_footprint);
     let corridor = corridor_widths(
         input.base,
         input.strips,
         &|strip, k| rules::half_width_of(input.net, strip, k),
         input.spans,
-        input.held,
+        &held,
         constants::MAX_UNKNOWNS,
     )?;
     let mut builder = rules::Builder::new(input.base, input.net, input.strips, &corridor)?;
@@ -304,7 +357,7 @@ pub fn solve_grid_with(
         let alone = solve_grid_with(&rails.input(input), solver)?;
         builder.hold_rail_beds(&alone.heightmap);
     }
-    let decks = builder.add_structures(input, &corridor)?;
+    let decks = builder.add_structures(input, &corridor, &rail_footprint)?;
     let started = Instant::now();
     let x = {
         let _qp = tracing::debug_span!("fn.gridsolve.qp_solve").entered();
@@ -335,7 +388,7 @@ pub fn solve_grid_with(
         }
     }
     let mut slacks = Vec::new();
-    for slack in builder.slacks {
+    for slack in std::mem::take(&mut builder.slacks) {
         let amount = x.get(slack.unknown).copied().unwrap_or(0.0);
         if !amount.is_finite() {
             continue;
@@ -355,6 +408,8 @@ pub fn solve_grid_with(
         .collect();
     let profiles = solved_profiles(input, &heightmap, &decks);
     let findings = findings::of_slacks(input.net, &slacks);
+    let held_footprint = held_footprint(input, &builder, &heightmap, &rail_footprint);
+    let rails_in_water = rails_in_water(input, &builder, &heightmap, &rail_footprint);
     let mut shaped = corridor.vertices.clone();
     shaped.extend(corridor.fixed.iter().copied());
     shaped.sort_unstable();
@@ -374,8 +429,129 @@ pub fn solve_grid_with(
         profiles,
         findings,
         shaped,
+        rail_beds: rail_footprint.into_iter().collect(),
+        held_footprint,
+        rails_in_water,
         size,
     })
+}
+
+/// Whether segment `k` of `strip` is a railway's: a rail family that is no abandoned line's path (which has a road's
+/// weight and a road's finding).
+fn is_track(net: &PlacedNetwork, strip: &RoadStrip, k: usize) -> bool {
+    strip.slots.get(k).is_some_and(|&slot| {
+        net.roads
+            .get(slot)
+            .is_some_and(|road| road.family.is_rail())
+            && !net.path_roads.contains(&slot)
+    })
+}
+
+/// The flags the corridor is made with: `input.held` without the water's beds where a railway does not keep to them. With
+/// no road among the strips that is every bed (the solve is the railways' own, and a bed that fixes a vertex beside the track
+/// bends the track's heights through the rows of the banks); with roads, the beds under a railway's bed (the railways' own
+/// solve, [`rails_alone_input`], has none of them, and the bed is held at what it gave).
+fn held_without_rail_beds<'a>(
+    input: &GridInput<'a>,
+    rail_footprint: &BTreeSet<usize>,
+) -> std::borrow::Cow<'a, [bool]> {
+    let wet = |vertex: usize| input.water_held.get(vertex).copied().unwrap_or(false);
+    let only_rails = input
+        .strips
+        .iter()
+        .all(|strip| strip_is_rail(input.net, strip));
+    if only_rails {
+        return std::borrow::Cow::Owned(hand_held(input));
+    }
+    if !rail_footprint.iter().any(|&vertex| wet(vertex)) {
+        return std::borrow::Cow::Borrowed(input.held);
+    }
+    let mut held = input.held.to_vec();
+    for &vertex in rail_footprint {
+        if let Some(flag) = held.get_mut(vertex).filter(|_| wet(vertex)) {
+            *flag = false;
+        }
+    }
+    std::borrow::Cow::Owned(held)
+}
+
+/// `input.held` without the water's beds: the vertices the hand holds.
+fn hand_held(input: &GridInput<'_>) -> Vec<bool> {
+    input
+        .held
+        .iter()
+        .enumerate()
+        .map(|(vertex, &held)| held && !input.water_held.get(vertex).copied().unwrap_or(false))
+        .collect()
+}
+
+/// Whether the strip is a railway's: its first segment lies on a road of a rail family.
+fn strip_is_rail(net: &PlacedNetwork, strip: &RoadStrip) -> bool {
+    strip
+        .slots
+        .first()
+        .and_then(|slot| net.roads.get(*slot))
+        .is_some_and(|road| road.family.is_rail())
+}
+
+/// The footprint vertices of `input` that the water holds, with the height each line wants there: the strip's own height
+/// at the nearest point for a road, the solved height of the bed for a railway.
+fn held_footprint(
+    input: &GridInput<'_>,
+    builder: &rules::Builder<'_>,
+    solved: &Heightmap,
+    rail_footprint: &BTreeSet<usize>,
+) -> Vec<HeldFootprint> {
+    if input.water_held.is_empty() {
+        return Vec::new();
+    }
+    let mut out = builder.held_footprint(input.water_held);
+    for point in &mut out {
+        if point.rail && rail_footprint.contains(&point.vertex) {
+            point.height = solved
+                .h
+                .get(point.vertex)
+                .map_or(point.height, |&h| f64::from(h));
+        }
+    }
+    out
+}
+
+/// The places where the bed of a railway lies more than [`constants::SLACK_REPORT`] under the water surface, one per 50 m
+/// square at the deepest.
+fn rails_in_water(
+    input: &GridInput<'_>,
+    builder: &rules::Builder<'_>,
+    solved: &Heightmap,
+    rail_footprint: &BTreeSet<usize>,
+) -> Vec<RailInWater> {
+    let mut squares: BTreeMap<(i64, i64), (f64, RailInWater)> = BTreeMap::new();
+    for &vertex in rail_footprint {
+        let (Some(at), Some(&height)) = (builder.position(vertex), solved.h.get(vertex)) else {
+            continue;
+        };
+        let Some(surface) = (input.water_level)(at.0, at.1).filter(|level| level.is_finite())
+        else {
+            continue;
+        };
+        let under = surface - f64::from(height);
+        if under <= constants::SLACK_REPORT {
+            continue;
+        }
+        let Some(square) = findings::square_of(at) else {
+            continue;
+        };
+        let found = RailInWater {
+            at,
+            height: f64::from(height),
+            surface,
+        };
+        let worst = squares.entry(square).or_insert((under, found));
+        if under > worst.0 {
+            *worst = (under, found);
+        }
+    }
+    squares.into_values().map(|(_, found)| found).collect()
 }
 
 /// The roads as the solved `heightmap` carries them: every joint of `input`'s strips keeps its x and y, and its z is

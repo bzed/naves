@@ -148,6 +148,42 @@ pub(super) fn corridor_widths(
     })
 }
 
+/// The vertices of the beds of the railways of `strips`: within the half width of a segment of a railway that is no bridge
+/// deck and no abandoned line's path (`is_track(k)` says it of segment `k` of a strip), sorted.
+///
+/// A railway's height is a constant for the water and for the roads (the maintainer's rule: the track never gives way), so
+/// no row of the water binds these vertices and no bed the water holds fixes them.
+pub(super) fn rail_footprint(
+    base: &Heightmap,
+    strips: &[RoadStrip],
+    half_width: &dyn Fn(&RoadStrip, usize) -> f64,
+    is_track: &dyn Fn(&RoadStrip, usize) -> bool,
+) -> BTreeSet<usize> {
+    let cell = f64::from(base.cell_m);
+    let mut set = BTreeSet::new();
+    if !cell.is_finite() || cell <= 0.0 {
+        return set;
+    }
+    for strip in strips {
+        for k in 0..strip.joints.len().saturating_sub(1) {
+            if strip.bridge.get(k).copied().unwrap_or(false) || !is_track(strip, k) {
+                continue;
+            }
+            let (Some(a), Some(b)) = (strip.joints.get(k), strip.joints.get(k + 1)) else {
+                continue;
+            };
+            if !(a.0.is_finite() && a.1.is_finite() && b.0.is_finite() && b.1.is_finite()) {
+                continue;
+            }
+            let radius = half_width(strip, k);
+            if radius.is_finite() {
+                capsule(&mut set, base, cell, (a.0, a.1), (b.0, b.1), radius);
+            }
+        }
+    }
+    set
+}
+
 /// The number of vertices a side and the cell size of `base` in metres, checked against the heights it carries and
 /// against `held`.
 fn grid_of(base: &Heightmap, held: &[bool]) -> Result<(usize, f64), GridSolveError> {

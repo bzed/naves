@@ -98,6 +98,26 @@ fn merged(found: Vec<GridFinding>) -> Vec<GridFinding> {
     squares.into_iter().map(|(_, finding)| finding).collect()
 }
 
+/// The `rail_in_water` violations of the beds of railways that lie under the water: where the track is, how high, and how high
+/// the surface stands there. The track does not give way, so the finding is the water's.
+#[must_use]
+pub fn rail_water_violations(places: &[super::RailInWater]) -> Vec<Violation> {
+    places
+        .iter()
+        .map(|place| Violation {
+            rule: Rule::RailInWater,
+            at: place.at,
+            message: format!(
+                "The railway's bed is at {:.2} m here, {:.2} m under the water surface ({:.2} m): the track keeps its \
+                 height and the water is not held away from it",
+                place.height,
+                place.surface - place.height,
+                place.surface
+            ),
+        })
+        .collect()
+}
+
 /// The violations `findings` make, one each, in the order they are given.
 #[must_use]
 pub fn violations(findings: &[GridFinding]) -> Vec<Violation> {
@@ -192,7 +212,7 @@ fn message(finding: &GridFinding) -> String {
 }
 
 /// The 50 m square the map point `at` falls into, `None` where it is no position (a row written at a NaN).
-fn square_of(at: (f64, f64)) -> Option<(i64, i64)> {
+pub(super) fn square_of(at: (f64, f64)) -> Option<(i64, i64)> {
     Some((axis_of(at.0)?, axis_of(at.1)?))
 }
 

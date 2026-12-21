@@ -387,6 +387,7 @@ fn plain_input<'a>(
         net,
         strips,
         held,
+        water_held: &[],
         junctions: &EMPTY_JUNCTIONS,
         spans: &[],
         crossings: &[],
@@ -1822,6 +1823,7 @@ mod banks {
             net,
             strips,
             held,
+            water_held: &[],
             junctions: &Junctions::default(),
             spans: &[],
             crossings: &[],
@@ -2009,5 +2011,210 @@ mod banks {
             })
             .collect();
         assert!(near.is_empty(), "{near:?}");
+    }
+
+    /// The solve of `net` with the water's level, the vertices it holds (`held`, which `water_held` is a subset of) and
+    /// nothing else.
+    fn solve_wet(
+        base: &Heightmap,
+        net: &PlacedNetwork,
+        strips: &[RoadStrip],
+        held: &[bool],
+        water_held: &[bool],
+        level: &dyn Fn(f64, f64) -> Option<f64>,
+    ) -> GridSolved {
+        solve_grid(&GridInput {
+            base,
+            net,
+            strips,
+            held,
+            water_held,
+            junctions: &Junctions::default(),
+            spans: &[],
+            crossings: &[],
+            ties: &[],
+            banks: &[],
+            water_level: level,
+        })
+        .unwrap()
+    }
+
+    /// The most the terrain of `a` and `b` differ within 3 m of the track along y = 128 between x = 110 and x = 170.
+    fn bed_difference(a: &GridSolved, b: &GridSolved) -> (f64, f64) {
+        let mut worst = (0.0_f64, 0.0_f64);
+        for (k, x, y) in cells() {
+            if (y - 128.0).abs() <= 3.0 && (110.0..=170.0).contains(&x) {
+                let d = f64::from((a.heightmap.h[k] - b.heightmap.h[k]).abs());
+                if d > worst.0 {
+                    worst = (d, x);
+                }
+            }
+        }
+        worst
+    }
+
+    #[test]
+    fn a_track_takes_no_row_of_the_water_and_is_reported_under_it() {
+        // the water stands 2 m over the ground the track lies on: a road is raised out of it, a track never gives way (the
+        // maintainer's rule), so the solve leaves its bed alone and says where the water stands over it (water plan Task 5,
+        // review finding I4, fix round 2 item 4c)
+        let base = hillside(64);
+        let net = network(vec![straight(
+            "rail/1",
+            Family::Rail,
+            (100.0, 128.0),
+            (180.0, 128.0),
+        )]);
+        let strips = strips_of(&net, &base);
+        let dry = solve_wet(&base, &net, &strips, &[], &[], &|_, _| None);
+        let level = |x: f64, y: f64| Some(ground(x, y) + 2.0);
+        let wet = solve_wet(&base, &net, &strips, &[], &[], &level);
+        let (difference, at) = bed_difference(&dry, &wet);
+        assert!(
+            difference <= 0.01,
+            "the track's bed differs by {difference} m at x = {at} with the water"
+        );
+        assert!(
+            wet.slacks
+                .iter()
+                .all(|used| used.slack.rule != SlackRule::Water),
+            "the water bound the track: {:?}",
+            wet.slacks
+        );
+        assert!(
+            !wet.rails_in_water.is_empty(),
+            "no place of the track under the water"
+        );
+        for place in &wet.rails_in_water {
+            assert!(
+                place.surface - place.height > 1.0,
+                "the report says {place:?}: the water stands 2 m over the ground"
+            );
+        }
+        let found = naves_core::gridsolve::rail_water_violations(&wet.rails_in_water);
+        assert_eq!(found.len(), wet.rails_in_water.len());
+        assert!(found.iter().all(|v| v.rule == Rule::RailInWater));
+        assert!(dry.rails_in_water.is_empty(), "{:?}", dry.rails_in_water);
+    }
+
+    #[test]
+    fn a_road_beside_the_track_still_keeps_out_of_the_water() {
+        // the other half of the rule: the road is the one that gives way, the track beside it is not
+        let base = hillside(64);
+        let net = both();
+        let strips = strips_of(&net, &base);
+        let level = |x: f64, y: f64| Some(ground(x, y) + 2.0);
+        let wet = solve_wet(&base, &net, &strips, &[], &[], &level);
+        let bound = wet
+            .slacks
+            .iter()
+            .filter(|used| used.slack.rule == SlackRule::Water)
+            .count();
+        let road = f64::from(wet.heightmap.h[34 * 64 + 40]);
+        assert!(
+            road >= ground(160.0, 136.0) + 2.0 - 0.01,
+            "the road at 136 m is {road} m, under the water ({bound} water slacks)"
+        );
+        let dry = solve_wet(&base, &net, &strips, &[], &[], &|_, _| None);
+        let (difference, at) = bed_difference(&dry, &wet);
+        assert!(
+            difference <= 0.01,
+            "the track's bed differs by {difference} m at x = {at} beside a road in the water"
+        );
+    }
+
+    /// The flags of the vertices the water holds under the track between x = 130 and x = 150, and the same as `held`.
+    fn river_under_the_track() -> Vec<bool> {
+        let mut flags = vec![false; 64 * 64];
+        for (k, x, y) in cells() {
+            if (y - 128.0).abs() <= 8.0 && (130.0..=150.0).contains(&x) {
+                flags[k] = true;
+            }
+        }
+        flags
+    }
+
+    #[test]
+    fn a_bed_the_water_holds_under_a_track_does_not_bend_the_track() {
+        // a river bed across the track on a hillside: the vertices stay at the ground the solve reads, which the track
+        // would cut or fill, so held they bent the track's own heights (the railways' own solve was given them too). The
+        // track keeps its heights, with a road beside it and without
+        let base = hillside(64);
+        let held = river_under_the_track();
+        for net in [
+            both(),
+            network(vec![straight(
+                "rail/1",
+                Family::Rail,
+                (100.0, 128.0),
+                (180.0, 128.0),
+            )]),
+        ] {
+            let strips = strips_of(&net, &base);
+            let dry = solve_wet(&base, &net, &strips, &[], &[], &|_, _| None);
+            let wet = solve_wet(&base, &net, &strips, &held, &held, &|_, _| None);
+            let (difference, at) = bed_difference(&dry, &wet);
+            assert!(
+                difference <= 0.01,
+                "{} lines: the track's bed differs by {difference} m at x = {at} over a river bed",
+                net.chains.len()
+            );
+        }
+    }
+
+    #[test]
+    fn the_hands_ground_under_a_track_is_still_held() {
+        // only the water's beds are let go of: a vertex the hand shaped is the user's whatever lies on it
+        let base = hillside(64);
+        let held = river_under_the_track();
+        let net = both();
+        let strips = strips_of(&net, &base);
+        let solved = solve_wet(&base, &net, &strips, &held, &[], &|_, _| None);
+        for (k, x, y) in cells() {
+            if (y - 128.0).abs() <= 8.0 && (130.0..=150.0).contains(&x) {
+                assert!(
+                    (solved.heightmap.h[k] - base.h[k]).abs() <= 1e-6,
+                    "the hand's vertex at ({x}, {y}) moved"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_road_over_a_bed_the_water_holds_reports_what_it_wants_there() {
+        // the road is held by the bed, so the solve cannot move it: it says which heights the lines want over the beds,
+        // for the build to compare with the ground the water dug (review finding N3, second half)
+        let base = hillside(64);
+        let held = river_under_the_track();
+        let net = both();
+        let strips = strips_of(&net, &base);
+        let solved = solve_wet(&base, &net, &strips, &held, &held, &|_, _| None);
+        let roads: Vec<_> = solved.held_footprint.iter().filter(|p| !p.rail).collect();
+        let rails: Vec<_> = solved.held_footprint.iter().filter(|p| p.rail).collect();
+        assert!(
+            !roads.is_empty() && !rails.is_empty(),
+            "{roads:?} {rails:?}"
+        );
+        let wanted = stretch_height_at(&net, &strips, "road/1", (140.0, 137.0)).unwrap();
+        let (col, row) = (35_usize, 34_usize);
+        let at = roads
+            .iter()
+            .find(|p| p.vertex == row * 64 + col)
+            .expect("the road's vertex over the bed");
+        assert!((at.height - wanted).abs() <= 0.5, "{at:?} against {wanted}");
+        let rail = rails
+            .iter()
+            .find(|p| p.vertex == 32 * 64 + 35)
+            .expect("the track's vertex over the bed");
+        assert!(
+            (rail.height - f64::from(solved.heightmap.h[32 * 64 + 35])).abs() <= 1e-9,
+            "{rail:?}"
+        );
+        assert!(solved.rail_beds.binary_search(&(32 * 64 + 35)).is_ok());
+        let sorted = solved
+            .held_footprint
+            .windows(2)
+            .all(|w| (w[0].vertex, w[0].rail) < (w[1].vertex, w[1].rail));
+        assert!(sorted, "not sorted by vertex");
     }
 }

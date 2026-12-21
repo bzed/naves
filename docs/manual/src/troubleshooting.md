@@ -263,7 +263,7 @@ A railway (its track, or the trackbed of an abandoned line) lies on ground that 
 OpenStreetMap, with no bridge over it, or its height here is more than 0.3 m away from the bed the water dug (the water
 holds the ground of its bed). The line is looked at every 5 m and there is one finding for each run in the water,
 at its first point, naming the stretch; a lake narrower than 5 m may slip between two looks. Give the line a bridge in the
-data or move it. The trackbed of an abandoned line that stands in water is interrupted there (no profile, no bed, no
+data or move it. A track never gives way to the water in either height solve: in the grid height solve its bed keeps the height it has without water, and `rail_in_water` also stands where that bed lies under the water surface (the message gives its height and the surface's). The trackbed of an abandoned line that stands in water is interrupted there (no profile, no bed, no
 path, 10 m more on both sides) and the finding says so; the track of an active line stays and only reports. Only the build
 reports it, not the GUI or the MCP tools.
 

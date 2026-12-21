@@ -6816,6 +6816,15 @@ fn place_roads(
     };
     let beds_ground: &Heightmap = dug.ground(base);
     let beds_water: &[bool] = dug.water();
+    // the beds apart from the hand's ground: where both hold a vertex the hand's stays (ruling I1)
+    let beds_only: Vec<bool> = if held.is_empty() {
+        beds_water.to_vec()
+    } else {
+        held.iter()
+            .zip(beds_water)
+            .map(|(shaped, bed)| *bed && !*shaped)
+            .collect()
+    };
     let water_at = dug.at();
     let patches = level_patches(&junctions, f64::from(base.cell_m));
     // the lots' smooth ground is a polygon patch beside the discs of the junctions
@@ -6888,8 +6897,9 @@ fn place_roads(
                 // the water's own rule: no ground of a road's footprint lies below the surface of the water there
                 // (ruling F9, the same levels the beds and the water ties read)
                 &|x, y| water_level_at(water_at.as_ref(), x, y),
-                // the ground the game gets and the vertices the water holds, so the beds are not filled again
-                Some((beds_ground, beds_water)),
+                // the ground the game gets and the vertices the water holds (the hand's win a vertex they share with a
+                // bed, ruling I1), so the beds are not filled again
+                Some((beds_ground, &beds_only)),
             )?;
             progress(&format!(
                 "Grid height solve: {} after {} iterations, {} unknowns, {:.1} s",
@@ -7073,6 +7083,7 @@ fn solved_grid(
         net: &joint,
         strips: &strips,
         held,
+        water_held: beds.map_or(&[], |(_, water)| water),
         junctions,
         spans,
         crossings: &crossings,
@@ -7101,7 +7112,10 @@ fn solved_grid(
             // the carve writes a vertex only where it digs or builds it: the rest keep the bits of the ground's height
             let dug = bed.to_bits() != ground.to_bits();
             let by_corridor = shaped.get(index).copied().unwrap_or(false);
-            if held_by_water || (dug && !by_corridor) {
+            // a railway's bed is the track's: its height is a constant, and the water is the one that gives way there
+            // (the finding is made below)
+            let by_rail = solved.rail_beds.binary_search(&index).is_ok();
+            if (held_by_water && !by_rail) || (dug && !by_corridor) {
                 *solved_here = *bed;
             }
         }
@@ -7129,10 +7143,14 @@ fn solved_grid(
         buried,
         floating,
     };
+    let mut violations = grid_violations(&solved.findings);
+    violations.extend(naves_core::gridsolve::rail_water_violations(
+        &solved.rails_in_water,
+    ));
     Ok((
         conformed,
         solved_profiles,
-        grid_violations(&solved.findings),
+        violations,
         solved_rails,
         solved.size,
     ))

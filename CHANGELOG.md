@@ -404,6 +404,13 @@ All notable changes to this project are documented here. The format follows
   track's height, with the track's words (40 of the 66 such findings of a real map stood at a water tie). It has its own
   slack rule now, `road_in_water`, and says how far the road lies below the bank top. With the water stage on only.
 
+- **A railway's height does not depend on the water in the grid height solve**: the solve bound every footprint vertex
+  to the water surface, railways included, and gave the railways' own solve the vertices the water holds, so the ground
+  under a track followed a river's bed (371 of 416 rail joints of a real map differed from a build without water, up to
+  5.72 m; 2.00 m at the river on the test map). A track is a constant for the water and for the roads: the water gives
+  its bed no row, the beds hold none of its vertices, and the build leaves its bed as the solve made it. Where the
+  track's bed lies under the water surface, `rail_in_water` says where and how high. With the water stage on only.
+
 - **The ground the water dug away from the roads stands in a grid build**: the grid height solve reads the original
   ground, and outside the ground it held for the water the build took the original ground as well, so a cutting the carve
   dug through a rise was put back (8 of the 2,417 vertices a river cut through a crest on a test map, the worst 1.09 m

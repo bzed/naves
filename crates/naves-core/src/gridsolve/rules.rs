@@ -37,7 +37,7 @@ use super::constants::{
     W_GROUND, W_LEAN_AIM, W_SMOOTH,
 };
 use super::corridor::{Corridor, near_segment};
-use super::{GridSolveError, Slack, SlackRule};
+use super::{GridSolveError, HeldFootprint, Slack, SlackRule};
 
 /// The lateral offsets of the samples across a road, as fractions of its half width: left edge, left quarter,
 /// centre, right quarter, right edge.
@@ -231,6 +231,8 @@ pub(crate) struct Builder<'a> {
     rail_grade: f64,
     /// The pieces of the network that are the path of an abandoned railway ([`PlacedNetwork::path_roads`]).
     paths: BTreeSet<usize>,
+    /// The segments of every strip, as [`Builder::new`] made them: what the footprints and their heights are read from.
+    segments: Vec<Vec<Seg>>,
 }
 
 impl<'a> Builder<'a> {
@@ -263,6 +265,7 @@ impl<'a> Builder<'a> {
             rail_bed: BTreeSet::new(),
             rail_grade: net.rail_max_grade.unwrap_or(RAIL_MAX_GRADE),
             paths: net.path_roads.clone(),
+            segments: Vec::new(),
         };
         let segments = builder.add_strips(net, strips)?;
         let footprint = builder.footprints(&segments);
@@ -271,12 +274,52 @@ impl<'a> Builder<'a> {
         builder.footprint = footprint;
         builder.add_edges(corridor);
         builder.add_ground_cost();
+        builder.segments = segments;
         Ok(builder)
     }
 
     /// The vertices within a road's half width of one of its segments that is no bridge, sorted.
     pub(crate) fn footprint(&self) -> &BTreeSet<usize> {
         &self.footprint
+    }
+
+    /// The vertices of the footprint that `water` flags (one flag per vertex), with the height the nearest segment of a road
+    /// or of a railway wants there, sorted by vertex and then roads before railways. A bridge deck has no footprint.
+    pub(crate) fn held_footprint(&self, water: &[bool]) -> Vec<HeldFootprint> {
+        let cell = self.cell();
+        // per vertex and kind: the distance to the nearest segment and its height there
+        let mut nearest: BTreeMap<(usize, bool), (f64, f64)> = BTreeMap::new();
+        for seg in self.segments.iter().flatten() {
+            if seg.bridge {
+                continue;
+            }
+            let rail = seg.family.is_rail() && !self.paths.contains(&seg.road);
+            near_segment(
+                self.base,
+                cell,
+                seg.a,
+                seg.b,
+                seg.half_width,
+                &mut |vertex, distance, along| {
+                    if !water.get(vertex).copied().unwrap_or(false) {
+                        return;
+                    }
+                    let height = seg.za + along * (seg.zb - seg.za);
+                    let entry = nearest.entry((vertex, rail)).or_insert((distance, height));
+                    if distance < entry.0 {
+                        *entry = (distance, height);
+                    }
+                },
+            );
+        }
+        nearest
+            .into_iter()
+            .map(|((vertex, rail), (_, height))| HeldFootprint {
+                vertex,
+                height,
+                rail,
+            })
+            .collect()
     }
 
     /// The map position of the vertex `vertex` of the grid, `None` if the grid has no usable size.

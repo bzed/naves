@@ -70,6 +70,7 @@ impl Builder<'_> {
         &mut self,
         input: &GridInput<'_>,
         corridor: &Corridor,
+        rails: &BTreeSet<usize>,
     ) -> Result<Vec<(String, usize)>, GridSolveError> {
         // the rows below are added through `&mut self`, so the footprint the road rules found is taken once
         let footprint = self.footprint().clone();
@@ -77,7 +78,7 @@ impl Builder<'_> {
         self.add_junctions(input.junctions, &footprint)?;
         self.add_rings(input.junctions, &footprint)?;
         self.add_lots(input.junctions, corridor)?;
-        self.add_water(input, &footprint)?;
+        self.add_water(input, &footprint, rails)?;
         Ok(decks)
     }
 
@@ -345,8 +346,14 @@ impl Builder<'_> {
         &mut self,
         input: &GridInput<'_>,
         footprint: &BTreeSet<usize>,
+        rails: &BTreeSet<usize>,
     ) -> Result<(), GridSolveError> {
         for &vertex in footprint {
+            // a railway's height is a constant: the water gives it no row, and a track under the surface is the water's
+            // finding after the solve (water plan Task 5, review finding I4)
+            if rails.contains(&vertex) {
+                continue;
+            }
             // ground that keeps its height is nobody's to raise to the water: a bed the water dug is held below the
             // surface on purpose, and hand-shaped ground is the user's (water plan Task 5, ruling I4)
             if input.held.get(vertex).copied().unwrap_or(false) {

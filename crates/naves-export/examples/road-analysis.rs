@@ -4303,6 +4303,7 @@ fn grid_solve(
         net,
         strips: &profiles.strips,
         held: &[],
+        water_held: &[],
         junctions,
         spans,
         crossings: &crossings,

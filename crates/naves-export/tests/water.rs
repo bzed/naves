@@ -895,6 +895,10 @@ fn the_water_stage_s_findings_reach_the_report() {
     );
 }
 
+/// How far from the track's line the ground is the track's bed and not the water's, in metres: the bed's half width and a
+/// cell.
+const TRACK_BED_HALF_M: f64 = 4.0;
+
 #[test]
 fn the_slope_between_a_track_and_its_road_keeps_the_bed_it_crosses() {
     // The ground between a railway's bed and the road beside it is shaped to one slope from the one to the other after
@@ -944,13 +948,18 @@ fn the_slope_between_a_track_and_its_road_keeps_the_bed_it_crosses() {
     let (west, _) = in_the_build(&frame, 460.0, 500.0);
     let (east, _) = in_the_build(&frame, 540.0, 500.0);
     let tol = naves_core::water::beds::HELD_TOL_M;
+    // the track's own bed is the track's, not the water's: its height is a constant (fix round 2, item 4c)
+    let track_y = in_the_build(&frame, 500.0, 300.0).1;
     let mut in_band = 0_usize;
     let mut raised: Vec<(f64, f64, f64, f64)> = Vec::new();
     for (vertex, _) in carved.held.iter().enumerate().filter(|(_, held)| **held) {
         let col = u32::try_from(vertex % size).unwrap_or(0);
         let row = u32::try_from(vertex / size).unwrap_or(0);
         let (x, y) = (f64::from(col) * cell, f64::from(row) * cell);
-        if !(west..=east).contains(&x) || !(band_lo..=band_hi).contains(&y) {
+        if !(west..=east).contains(&x)
+            || !(band_lo..=band_hi).contains(&y)
+            || (y - track_y).abs() <= TRACK_BED_HALF_M
+        {
             continue;
         }
         in_band = in_band.saturating_add(1);
@@ -1111,5 +1120,55 @@ fn the_cutting_of_a_river_across_a_crest_is_in_the_final_ground_of_a_grid_build(
         "{} vertices of the trench are filled back up with the water on, the deepest cut in the ground is {deepest:.2} m:          {:?}",
         filled.len(),
         &filled[..filled.len().min(5)]
+    );
+}
+
+#[test]
+fn the_rail_heights_of_the_grid_solve_do_not_depend_on_the_water() {
+    // A railway's height is a constant for the water and for the roads: the track never gives way (maintainer's rule).
+    // The grid solve put its water row on every footprint vertex, rails included, and gave the railways' own solve the
+    // vertices the water holds, so the ground under the track followed the river's bed (water plan Task 5, review
+    // finding I4, fix round 2 item 4c). On the rail-pair fixture the track crosses a 12 m river with a road beside it.
+    let (_dir, env, proj) = setup();
+    let mut p = common::project_water_rail_pair(&proj);
+    p.roads.height_solve = naves_core::project::HeightSolve::Grid;
+    let frame = MapGeo::new(&p).unwrap();
+    let water_on = Stages {
+        water: true,
+        rail: true,
+        ..Stages::DEFAULT
+    };
+    let on = generate_with(&proj, &p, &env.tools(), water_on, &quiet).unwrap();
+    let off = generate_with(
+        &proj,
+        &p,
+        &env.tools(),
+        Stages {
+            water: false,
+            ..water_on
+        },
+        &quiet,
+    )
+    .unwrap();
+    let mut worst = (0.0_f64, 0.0_f64);
+    let mut checked = 0_usize;
+    let mut x = 300.0;
+    while x <= 700.0 {
+        let at = in_the_build(&frame, x, 300.0);
+        let with = f64::from(on.heightmap.sample(at.0, at.1).height);
+        let without = f64::from(off.heightmap.sample(at.0, at.1).height);
+        let difference = (with - without).abs();
+        if difference > worst.0 {
+            worst = (difference, x);
+        }
+        checked += 1;
+        x += 4.0;
+    }
+    assert!(checked > 50);
+    assert!(
+        worst.0 <= 0.01,
+        "the track's ground differs from the water-off build by {:.3} m at x = {} (water on and off, 1 cm allowed)",
+        worst.0,
+        worst.1
     );
 }
