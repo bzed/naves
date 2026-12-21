@@ -23,7 +23,11 @@ All notable changes to this project are documented here. The format follows
   side. The origin of a piece stands below the water it shows by the amount the game shows
   (`river_24` 0.17 m, `stream_14` 0.09 m, a lake plane 0.10 m). Lakes are covered with `lake_50x50` planes turned to the
   narrowest rectangle around the outline, and the ground inside a plane but outside the outline is raised 0.1 m over the
-  water by the carve, the plans of the planes being made with it. Creeks stay dry, with stone groups along the bed
+  water by the carve, the plans of the planes being made with it. A piece is never wider than the crest of its channel
+  plus the two cells a terrain grid rounds the dug channel by, and a row of a wide river is only added while it lies
+  inside that crest, so `river_wider_than_pieces` now says when the water cannot be covered within its own banks rather
+  than that the outermost rows stand on them. `water_leak` reports only what a player would see: the edge of the sheet
+  0.3 m or more over the ground for 4 m of a reach's length or more. Creeks stay dry, with stone groups along the bed
   seeded from the project's seed, and water only on stretches whose bed runs under 2 % for more than 20 m. No streambed
   model is used: each of them carries a sheet of water, so a bed cannot be dry. Two findings are added,
   `river_wider_than_pieces` and `water_leak`. The water stage is still off, so nothing of this reaches a build yet.

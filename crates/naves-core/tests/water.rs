@@ -7411,7 +7411,7 @@ fn a_bend_is_laid_with_whole_pieces_and_one_on_its_bisector() {
         yaw.to_degrees()
     );
 
-    // a winding stream of a kilometre, bends of 40 degrees every 100 m: 128 pieces in the cascade, 80 now
+    // a winding stream of a kilometre, bends of 40 degrees every 100 m: 128 pieces in the cascade, 98 now
     let mut turns = vec![0.0_f64];
     for i in 0..10 {
         turns.push(if i % 2 == 0 { 40.0 } else { -40.0 });
@@ -7431,7 +7431,56 @@ fn a_bend_is_laid_with_whole_pieces_and_one_on_its_bisector() {
         "a winding kilometre got {bends} pieces of a bend, not one for each of its nine"
     );
     assert!(
-        pieces + bends <= 90,
+        pieces + bends <= 110,
         "a winding kilometre got {pieces} pieces and {bends} of a bend"
     );
 }
+
+#[test]
+fn a_piece_never_reaches_beyond_the_crest_of_its_channel() {
+    // A piece of a wide trough stood over its banks: its width was the trough plus the surplus the bank hides, with no
+    // limit at the crest of the channel (ruling 4 of the second round). A piece is now at most as wide as the crest on
+    // each side, and a river the pieces of the install cannot cover at that width is reported as wider than they are.
+    let catalog = water_catalog();
+    let mut reported = 0_usize;
+    for bed in [8.0_f64, 16.0, 24.0, 30.0, 40.0] {
+        let base = grid(2.0, 900.0, |_, _| 100.0);
+        let net = one_reach(
+            "1#0",
+            WaterClass::River,
+            bed,
+            bent_line((300.0, 300.0), &[0.0], 300.0),
+        );
+        let (surfaces, _carved, _levels) = surfaces_of(&net, &base, &catalog, 17);
+        // the crest of the channel the carve dug, with the two cells a terrain grid rounds it by
+        let crest = Channel::of(WaterClass::River, Some(bed)).top_m() / 2.0 + 2.0 * 2.0;
+        assert!(!surfaces.objects.is_empty(), "a river of {bed} m got no water");
+        for object in surfaces
+            .objects
+            .iter()
+            .filter(|object| object.id.preset.starts_with("water"))
+        {
+            let (_, _, _, half_width) = footprint(object, &catalog);
+            assert!(
+                half_width <= crest + 0.05,
+                "a piece of a river of {bed} m reaches {half_width:.2} m to a side, beyond the crest of its channel \
+                 ({crest:.2} m)"
+            );
+        }
+        if surfaces
+            .findings
+            .iter()
+            .any(|violation| violation.rule == Rule::RiverWiderThanPieces)
+        {
+            reported = reported.saturating_add(1);
+        }
+    }
+    // the river of 30 m is wider than the pieces of the install: one row cannot cover its crest and two would reach
+    // beyond it
+    assert!(
+        reported >= 1,
+        "only {reported} of the wide rivers is reported as wider than the pieces"
+    );
+}
+
+

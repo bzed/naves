@@ -430,12 +430,45 @@ fn scale_bounds(class: WaterClass) -> (f64, f64) {
 /// A piece is laid as wide as the trough plus [`WIDTH_SURPLUS_M`] each side, and the game scales a water piece alike in
 /// all three axes, so one number covers both (ruling 2): the trough of a stream 4.1 m to each side of its line is 8.8 m
 /// of piece, and a `stream_14` takes the scale 0.63 for it — the narrowest a stream is laid at on the game's own map.
-fn scale_for(widest: f64, model_width: f64, class: WaterClass) -> f64 {
+fn scale_for(widest: f64, crest: f64, model_width: f64, class: WaterClass) -> f64 {
     let (min_scale, max_scale) = scale_bounds(class);
     if !(widest.is_finite() && model_width.is_finite() && model_width > 0.0) {
         return min_scale;
     }
-    (2.0 * (widest + WIDTH_SURPLUS_M) / model_width).clamp(min_scale, max_scale)
+    (2.0 * (piece_half(widest, crest) / model_width)).clamp(min_scale, max_scale)
+}
+
+/// How far to one side of its centre line a piece of the water may reach, in metres (ruling 4 of the second round): the
+/// trough plus [`WIDTH_SURPLUS_M`] for the bank to hide the edge in, and never beyond the crest of the channel.
+fn piece_half(widest: f64, crest: f64) -> f64 {
+    let wanted = widest + WIDTH_SURPLUS_M;
+    if !(wanted.is_finite() && wanted > 0.0) {
+        return 0.0;
+    }
+    if crest.is_finite() && crest > 0.0 {
+        wanted.min(crest)
+    } else {
+        wanted
+    }
+}
+
+/// Where the crest of the channel of `channel` lies from its centre line, in metres: the furthest the water of the reach
+/// may reach to a side.
+fn crest_of(channel: Channel, cell: f64) -> f64 {
+    let top = channel.top_m() / 2.0;
+    // a channel narrower than two cells is dug as the V of the cells its line crosses (spec 5.4), and the ground the
+    // carve leaves under the water reaches a cell past the bed on such a grid: the same two cells the trough itself is
+    // measured over, so that a piece is never wider than the ground it is measured on
+    let slack = if cell.is_finite() && cell > 0.0 {
+        2.0 * cell
+    } else {
+        0.0
+    };
+    if top.is_finite() && top > 0.0 {
+        top + slack
+    } else {
+        channel.bed_m / 2.0 + slack
+    }
 }
 
 /// The straight pieces of `class` the catalog holds, longest first, as (model, length, width).
@@ -482,14 +515,33 @@ fn stone_pieces(catalog: &PieceCatalog) -> Vec<String> {
 fn sideways_of(chord: Chord, points: &[Pt], from: f64, to: f64) -> f64 {
     let mut worst = 0.0_f64;
     let mut at = from;
+    let mut apart = |p: Pt| {
+        let (_, across) = chord.project(p);
+        if across.is_finite() {
+            worst = worst.max(across);
+        }
+    };
     while at <= to {
         if let Some(p) = line_at(points, at) {
-            let (_, across) = chord.project(p);
-            if across.is_finite() {
-                worst = worst.max(across);
-            }
+            apart(p);
         }
         at += SAMPLE_STEP_M;
+    }
+    // the corners of the line, which the samples every SAMPLE_STEP_M can miss: the place a chord leaves the line the
+    // most is a corner's, and a chord laid over one that the samples step past is a chord off the line
+    let mut met = 0.0_f64;
+    for pair in points.windows(2) {
+        let &[a, b] = pair else {
+            continue;
+        };
+        let length = (b.0 - a.0).hypot(b.1 - a.1);
+        if !(length.is_finite() && length > 0.0) {
+            continue;
+        }
+        met += length;
+        if met >= from && met <= to {
+            apart(b);
+        }
     }
     worst
 }
@@ -931,6 +983,15 @@ impl Trough {
     }
 }
 
+/// Whether a trough is a leak a player would see (ruling 13 of the second round): the edge of the water sheet stands
+/// [`LEAK_MIN_RISE_M`] or more over the ground outside the trough, and it does so along [`LEAK_MIN_RUN_M`] of the
+/// reach's length or more. A bank cut away by less than that is no finding.
+fn is_leak(trough: &Trough) -> bool {
+    trough.leak_at.is_some()
+        && trough.leak_m >= LEAK_MIN_RUN_M
+        && trough.leak_rise_m >= LEAK_MIN_RISE_M
+}
+
 /// The stretches of a creek that carry water: the runs of its bed whose grade is under [`CREEK_WATER_MAX_GRADE`] and
 /// that are longer than [`CREEK_WATER_MIN_RUN_M`] metres, as (from, to) in metres from where its water enters (ruling 7).
 fn creek_runs(levels: &Levels, reach: &Reach, total: f64) -> Vec<(f64, f64)> {
@@ -1109,6 +1170,9 @@ fn lay_reach(
         return;
     };
     let profile = |t: f64| surface_of(levels, reach, t);
+    // the crest of the reach's channel: the furthest a piece of its water may reach to a side (ruling 4 of the second
+    // round), for a piece whose trough would be wider than the banks that hold it
+    let crest = crest_of(reach.channel, f64::from(base.cell_m));
     // the scale is grown until the pieces are wide enough for the trough they are laid over (ruling 3)
     let (min_scale, _) = scale_bounds(reach.class);
     let mut scale = min_scale;
@@ -1121,7 +1185,7 @@ fn lay_reach(
             measure_chain(base, reach, levels, &profile, &pieces, scale, spans, total);
         laid = chain;
         trough = measured;
-        let want = scale_for(trough.widest(), model_width, reach.class);
+        let want = scale_for(trough.widest(), crest, model_width, reach.class);
         if !(want.is_finite() && want > scale) {
             break;
         }
@@ -1134,13 +1198,11 @@ fn lay_reach(
         laid = chain;
         trough = measured;
     }
-    let widest = trough.widest() + WIDTH_SURPLUS_M;
-    // how many rows of pieces the water needs at this scale (ruling 4)
+    let widest = piece_half(trough.widest(), crest);
+    // how many rows of pieces the water needs at this scale (ruling 4), and no row that would reach beyond the crest of
+    // the channel on the outside: a water wider than the pieces may cover within its own banks is reported instead
     let row_width = model_width * scale;
-    let mut rows = 1_usize;
-    while rows < ROWS_MAX && row_coverage(rows, row_width) < widest {
-        rows = rows.saturating_add(1);
-    }
+    let rows = rows_for(widest, crest, row_width);
     if row_coverage(rows, row_width) < widest
         && let Some(at) = trough.leak_at.or_else(|| reach.points.first().copied())
     {
@@ -1166,7 +1228,7 @@ fn lay_reach(
         }
     }
     // the water that stands over its bank (ruling 13)
-    if trough.leak_m >= LEAK_MIN_RUN_M
+    if is_leak(&trough)
         && let Some(at) = trough.leak_at
     {
         out.findings.push(Violation {
@@ -1184,6 +1246,19 @@ fn lay_reach(
     if reach.class != WaterClass::River {
         lay_stones(reach, catalog, seed, spans, total, out);
     }
+}
+
+/// How many rows of pieces of `row_width` metres the water needs to reach `widest` metres to a side of its centre line,
+/// adding no row that would reach beyond the crest of the channel (ruling 4 of the second round).
+fn rows_for(widest: f64, crest: f64, row_width: f64) -> usize {
+    let mut rows = 1_usize;
+    while rows < ROWS_MAX
+        && row_coverage(rows, row_width) < widest
+        && row_coverage(rows.saturating_add(1), row_width) <= crest
+    {
+        rows = rows.saturating_add(1);
+    }
+    rows
 }
 
 /// How far to one side of its centre a row of `rows` pieces of `row_width` metres reaches, in metres.
@@ -1660,14 +1735,39 @@ pub fn surface_objects(
 
 #[cfg(test)]
 mod tests {
-    use super::{STREAM_MAX_SCALE, STREAM_MIN_SCALE, WaterClass, scale_for};
+    use super::{
+        Channel, Fit, Heightmap, Laid, LEAK_MIN_RISE_M, LEAK_MIN_RUN_M, Trough,
+        STREAM_MIN_SCALE, STREAM_MAX_SCALE, WaterClass, is_leak, scale_for, trough_of,
+    };
+
+    /// A grid of `side` metres at `cell` metres, its whole ground `ground` metres, for the unit tests of the measurement.
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "a test grid of a few hundred metres at a cell of a metre"
+    )]
+    fn flat(cell: f64, side: f64, ground: f64) -> Heightmap {
+        let count = u32::try_from((side / cell).round() as u64).unwrap_or(1) + 1;
+        let vertices = usize::try_from(count).unwrap_or(0).pow(2);
+        let mut h = Vec::with_capacity(vertices);
+        for _ in 0..count {
+            for _ in 0..count {
+                h.push(ground as f32);
+            }
+        }
+        Heightmap {
+            size: count,
+            cell_m: cell as f32,
+            h,
+        }
+    }
 
     #[test]
     fn a_trough_8_8_m_wide_gives_a_scale_of_0_63() {
         // Ruling 3, and the mapping the manual states: a trough reaching 4.1 m to each side of the reach's line is 8.8 m
         // of piece once the 0.3 m each side that hides in the bank is added, and a `stream_14` at the scale 0.63 is 8.8 m
         // wide — the narrowest a stream is laid at on the game's own map (rail-water-objects.md section 9).
-        let scale = scale_for(4.1, 14.0, WaterClass::Stream);
+        let scale = scale_for(4.1, 4.4, 14.0, WaterClass::Stream);
         assert!(
             (scale - 0.63).abs() < 0.005,
             "a trough of 8.8 m took the scale {scale}"
@@ -1678,19 +1778,151 @@ mod tests {
             scale * 14.0
         );
         // wider troughs take larger scales, up to the class's own top
-        assert!(scale > scale_for(2.6, 14.0, WaterClass::Stream));
-        assert!((scale_for(80.0, 14.0, WaterClass::Stream) - STREAM_MAX_SCALE).abs() < f64::EPSILON);
-        assert!((scale_for(0.0, 14.0, WaterClass::Stream) - STREAM_MIN_SCALE).abs() < f64::EPSILON);
+        assert!(scale > scale_for(2.6, 4.4, 14.0, WaterClass::Stream));
+        assert!(
+            (scale_for(80.0, 80.4, 14.0, WaterClass::Stream) - STREAM_MAX_SCALE).abs() < f64::EPSILON
+        );
+        assert!((scale_for(0.0, 4.4, 14.0, WaterClass::Stream) - STREAM_MIN_SCALE).abs() < f64::EPSILON);
+    }
+
+    #[test]
+    fn a_piece_is_never_wider_than_the_crest_of_its_channel() {
+        // Ruling 4 of the second round: the surplus is hidden in the bank only as far as the bank goes, so a trough wider
+        // than its channel asks for the same piece as a trough that just reaches the crest.
+        let at_the_crest = scale_for(4.4 - 0.3, 4.4, 14.0, WaterClass::Stream);
+        assert!(
+            (scale_for(90.0, 4.4, 14.0, WaterClass::Stream) - at_the_crest).abs() < f64::EPSILON,
+            "a trough of 90 m took a wider piece than the crest of 4.4 m holds"
+        );
     }
 
     #[test]
     fn a_scale_of_no_piece_is_the_class_floor_and_no_panic() {
         // A catalog figure of zero, or a trough that is not a number, gives the class's floor rather than a panic or a
         // scale of infinity (ruling 15).
-        assert!((scale_for(4.1, 0.0, WaterClass::Stream) - STREAM_MIN_SCALE).abs() < f64::EPSILON);
-        assert!((scale_for(f64::NAN, 14.0, WaterClass::River) - 0.5).abs() < f64::EPSILON);
+        assert!((scale_for(4.1, 4.4, 0.0, WaterClass::Stream) - STREAM_MIN_SCALE).abs() < f64::EPSILON);
+        assert!((scale_for(f64::NAN, 4.4, 14.0, WaterClass::River) - 0.5).abs() < f64::EPSILON);
         // a trough that is not a number, or is infinite, takes the floor and not the top: a piece too wide shows water
         // where there is ground, which is worse than one too narrow
-        assert!((scale_for(f64::INFINITY, 14.0, WaterClass::Stream) - STREAM_MIN_SCALE).abs() < f64::EPSILON);
+        assert!(
+            (scale_for(f64::INFINITY, 4.4, 14.0, WaterClass::Stream) - STREAM_MIN_SCALE).abs()
+                < f64::EPSILON
+        );
+    }
+
+    #[test]
+    fn a_leak_is_counted_only_where_a_player_sees_it() {
+        // Ruling 13 of the second round: the rule counts the water a player sees standing over the ground — the edge of
+        // the sheet LEAK_MIN_RISE_M over it for LEAK_MIN_RUN_M of length — and nothing less.
+        let at = Some((0.0, 0.0));
+        let seen = Trough {
+            leak_m: LEAK_MIN_RUN_M,
+            leak_rise_m: LEAK_MIN_RISE_M,
+            leak_at: at,
+            ..Trough::default()
+        };
+        assert!(is_leak(&seen));
+        // a metre less of it, or a centimetre less high, is no finding
+        assert!(!is_leak(&Trough {
+            leak_m: LEAK_MIN_RUN_M - 0.01,
+            ..seen.clone()
+        }));
+        assert!(!is_leak(&Trough {
+            leak_rise_m: LEAK_MIN_RISE_M - 0.01,
+            ..seen.clone()
+        }));
+        // and a trough that leaked nowhere has no place to stand a finding on
+        assert!(!is_leak(&Trough {
+            leak_at: None,
+            ..seen
+        }));
+    }
+
+    #[test]
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "a test grid of a few hundred metres: its columns are small and exact in an f64"
+    )]
+    fn a_bank_cut_away_is_a_leak_of_its_own_length() {
+        // The measurement the rule stands on: a piece of the water laid along a straight channel whose ground lies a
+        // metre under the surface beside it reads a leak of exactly the length it stands over.
+        let level = 100.0;
+        let cell = 1.0;
+        let base = flat(cell, 200.0, 100.0);
+        // the ground beyond 4 m of the line at y = 100, 1 m under the water, from y = 60 to y = 100
+        let mut ground = base.clone();
+        let size = usize::try_from(ground.size).unwrap_or(0);
+        for row in 0..size {
+            for col in 0..size {
+                let x = col as f64 * cell - 100.0;
+                let y = row as f64 * cell;
+                if x.abs() > 4.0
+                    && (60.0..100.0).contains(&y)
+                    && let Some(slot) = ground.h.get_mut(row * size + col)
+                {
+                    *slot = 99.0;
+                }
+            }
+        }
+        let laid = Laid {
+            model: String::new(),
+            chord: super::Chord {
+                a: (0.0, 60.0),
+                b: (0.0, 100.0),
+            },
+            along_m: 0.0,
+            scale: 1.0,
+            fit: Fit {
+                up: level,
+                down: level,
+                pitch: 0.0,
+            },
+            bend: false,
+        };
+        let trough = trough_of(&ground, &laid, Channel::of(WaterClass::Stream, Some(3.0)));
+        assert!(
+            (trough.leak_m - 40.0).abs() <= 2.0 * super::SAMPLE_STEP_M,
+            "a bank cut away along 40 m is measured as {:.1} m",
+            trough.leak_m
+        );
+        assert!(
+            (trough.leak_rise_m - 1.0).abs() < 0.2,
+            "the sheet's edge stands {:.2} m over the ground, not 1",
+            trough.leak_rise_m
+        );
+        assert!(is_leak(&trough), "a metre under the water for 40 m is no leak");
+        // the same cut over 1 m of its length is under LEAK_MIN_RUN_M and no leak
+        let mut short = ground.clone();
+        for row in 0..size {
+            for col in 0..size {
+                let x = col as f64 * cell - 100.0;
+                let y = row as f64 * cell;
+                if let Some(slot) = short.h.get_mut(row * size + col) {
+                    *slot = if x.abs() > 4.0 && y < 100.0 {
+                        99.0
+                    } else {
+                        100.0
+                    };
+                }
+            }
+        }
+        if let Some(slot) = short.h.get_mut(99 * size + 100) {
+            *slot = 100.0;
+        }
+        let one = super::Chord {
+            a: (0.0, 98.0),
+            b: (0.0, 99.0),
+        };
+        let laid = Laid {
+            chord: one,
+            along_m: 0.0,
+            ..laid
+        };
+        let trough = trough_of(&short, &laid, Channel::of(WaterClass::Stream, Some(3.0)));
+        assert!(
+            !is_leak(&trough),
+            "a bank cut away along 1 m is a leak of {:.1} m",
+            trough.leak_m
+        );
     }
 }
