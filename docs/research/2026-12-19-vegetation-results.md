@@ -29,6 +29,12 @@ Open questions:
 4. **The crash pattern.** The clients die in many tries on both sound outputs (null sink 15 of 22, HyperX 6 of 16 before Task 18): glibc heap aborts (`corrupted size vs. prev_size`,
    `corrupted double-linked list`, `malloc(): unaligned tcache chunk detected`) and `radv/amdgpu: The CS has been rejected`; one kernel ring timeout
    in all of it. Cause not found.
+5. **The density figures from before Task 19 are not comparable.** The default `density_variation` 0.5 makes `density` the upper end of a
+   noise between `density x 0.5` and `density`, so the mean density of forest, edge, undergrowth, scrub and tree groups drops against the
+   uniform default. Measured on flat test terrain (1000 m map, `density` 1.0): the forest has 10322 plants at 0.5 against 15318 at 0 (0.67),
+   scrub 14940 against 22031 (0.68); the belt's `dwarf_pine` fill is not thinned (68375 both). Edge, undergrowth and tree groups were not
+   measured; they multiply by the same noise, so about 0.67 is an estimate for them. Counts and frame rates measured before Task 19 were
+   taken with the uniform density; set `density_variation = 0` to compare with them.
 
 ## Step 1: the build
 
@@ -499,3 +505,207 @@ are what compare.
 - Binarize and the packing were not run, so the whole-build wall time and the full-process RSS (3.7 GB in the first
   round, which holds the imagery and the world file as well) are not re-measured; they follow from the figures above
   and from the first round's by the 264 MB and a few seconds at most.
+
+## Task 20: the test client without sound and on one GPU (commit 4f164237)
+
+`tools/ingame-check/run.sh` now starts the client with `NAVES_GAME_AUDIO=off` (Wine's `winepulse.drv` and
+`winealsa.drv` switched off by `WINEDLLOVERRIDES`, for the process only) and pins sway and the game to the discrete
+GPU (`NAVES_GAME_GPU` unset: the card with the most video memory, here the RX 9070 at `0000:03:00.0`), and every
+start adds a line to `starts.tsv`.
+
+One run, the four sites of `sites-wm18.json` on the build `wm-t18d1` (out `/var/tmp/naves-t20/try1`):
+
+| Starts | Outcome (`starts.tsv`) | Audio | GPU |
+|---:|---|---|---|
+| 1 | `connected` | off | `0000:03:00.0` (1002:7550) |
+
+- The client started without sound on the first try, connected to the server and took all eight shots (eye and
+  overhead, four sites); the run ended with exit 0 and no sink, link or sway of ours was left behind. One start is
+  not a crash rate: the earlier deaths came after minutes to hours, and more runs are needed before "no sound and
+  the discrete GPU" can be called a fix.
+- The variables reached the client: `/proc/<pid>/environ` of the `DayZ_x64.exe` of our sway holds
+  `WINEDLLOVERRIDES=winepulse.drv,winealsa.drv=d`, `MESA_VK_DEVICE_SELECT=1002:7550` and
+  `WLR_RENDER_DRM_DEVICE=/dev/dri/by-path/pci-0000:03:00.0-render`, and no `PULSE_SINK`.
+- sway's log still says `Failed to get backend DRM FD` (four times) with `WLR_RENDER_DRM_DEVICE` set: the message
+  comes from the dmabuf protocol of the headless backend, which has no DRM FD of its own, so it is no sign of the
+  wrong render device and the pin does not remove it.
+- Whether the game's Vulkan really ran on the RX 9070 was not read from the client's logs (the RPT names no
+  adapter); only that `MESA_VK_DEVICE_SELECT` was set for it.
+- `NAVES_GAME_AUDIO=off` stays the default.
+
+## Task 21: sunk and scaled dwarf pines (design 9.8, HEAD b076358b)
+
+**Step 0, model heights.** From the bounding boxes of the game's models (the catalog cache `trees.json`, read from the
+binarized `.p3d` of the install by `tree_catalog`; the box is centred on the model, so its Y extent is the height):
+`t_pinussylvestris_1f` 4.85 m (crown 3.65 x 3.73 m), `t_pinussylvestris_1s` 2.67 m (2.15 x 2.19 m), and the
+`_summer` variants of both have the same boxes. dayzmake has no command for a bounding box, so the box of the
+catalog was used. The depths below are fractions of the 1f height (4.85 m): none, 1.6 m (a third), 2.4 m (half),
+3.2 m (two thirds), the same number of metres at both scales. At scale 0.7 a 1f pine is 3.4 m tall, at 1.0 4.85 m; the
+1s pine (2.67 m, 1.9 m at 0.7) is below the ground completely at 3.2 m.
+
+**Build and run.** The Watzmann small project (`wm-t18d1` of the scratch folder: 4096 m real at 0.5, terrain size 512,
+density 1.0, `density_variation` 0.5) built with the committed code and `VEGETATION_ENABLED` flipped locally (not
+committed), one project per variant with `belt_pine_sink_m` and `belt_pine_scale = [s, s]`: 8 builds of 15 s each. Sites:
+belt stands 4 (1155, 1695) and 5 (1395, 1695) of `sites-wm18.json`, and a new site 7 (450, 330, real height about
+2050 m, 66 small pines in 3600 m2 in the earlier build), shot looking uphill (yaw 20; the first try at yaw 200 looked down
+into the valley and was dropped). One eye and one 30 m top view per site. Client of Task 20 (no sound, RX 9070 pinned).
+One game per variant, so eight games; the sites 4 and 5 are from the first set of runs, site 7 from a second set of eight.
+
+**Starts** (`starts.tsv` of each run, collected in `starts-all.tsv` and `starts7-all.tsv` of the scratch folder): 19
+starts of the client, 16 connected and finished, 2 crashed after connecting (the second set at `d24_s10` and `d24_s07`,
+"the client did not acknowledge the camera"; both were done by the next try) and 1 kicked by the server (`d32_s10`,
+first set; done by the next try). No start failed to start.
+
+**Sheets**, one per depth, rows are the sites 4, 5, 7, columns are eye and top at scale 1.0, then eye and top at scale
+0.7 (2592 x 1179 px):
+- `/var/tmp/naves-veg21.UnSOCA/sheets/depth-0.png` (no sink)
+- `/var/tmp/naves-veg21.UnSOCA/sheets/depth-16.png` (1.6 m)
+- `/var/tmp/naves-veg21.UnSOCA/sheets/depth-24.png` (2.4 m)
+- `/var/tmp/naves-veg21.UnSOCA/sheets/depth-32.png` (3.2 m)
+
+The single shots and the logs are in `game-wv_d<depth>_s<scale>/shots` (sites 4 and 5) and `game7-wv_d<depth>_s<scale>/shots`
+(site 7) of the same folder.
+
+**What they look like** (plain words; the maintainer picks the defaults, none is set):
+- No sink: the pines stand as upright trees among the dark spruce-bush crowns and the lime Pinus brutia crowns; at scale
+  1.0 they stand clearly higher than the bushes at the eye views of site 4, at 0.7 they are lower and thinner.
+- 1.6 m and more: the dark crowns of the belt lie closer to the grass, in the top views as dark round patches between
+  the lime ones and the grass; the tall upright trunk is gone at the eye views. The lime brutia bushes are not touched,
+  so they now stand out above the pines at site 4.
+- 2.4 m and 3.2 m look alike from 30 m up and at eye height: little of the pine is left above the ground, only dark
+  tufts, more of them at scale 1.0 than at 0.7. Whether they read as a Latsche mat is for the maintainer to judge on
+  the sheets; the grass hides much of the lower crown at the eye views.
+- The difference between scale 1.0 and 0.7 is small from above and a little larger at eye height; the difference between
+  1.6 and 2.4 m is small in all views.
+
+A belt pine that is moved or replaced in the GUI is sunk by what it is and where it stands now: a size-1 Scots pine standing in the
+belt gets `belt_pine_sink_m`, any other plant, or a pine standing outside the belt, only the slope sink (whichever fill its id names).
+The generated pines are sunk as before.
+
+### Verification (the sheets looked identical: do the variants differ?)
+
+**Method.** The source `.wrp` of each build (`build/staging/P/naves/worlds/<w>/<w>.wrp`, the file the build writes before
+binarize) read with naves' own `EditableWorld::read` through a throw-away example (deleted again, not committed); the
+object's scale is the length of the first column of its transform, the height is the transform's y. The binarized
+`.wrp` of the three builds have different md5 sums too (d0 `93f91a48`, d16 `7a2cbcd1`, d32 `a298128e`), so the game
+loads different data. Plants are matched by their x, y.
+
+**Numbers** (all four builds have 16 184 objects):
+
+| | d0_s10 | d16_s10 | d32_s10 | d0_s07 |
+|---|---:|---:|---:|---:|
+| small Scots pines, whole map (1f 318, 1s 311) | 629 | 629 | 629 | 629 |
+| pines within 40 m of site 4 (all plants 425) | 132 | 132 | 132 | 132 |
+| pines within 40 m of site 5 (all plants 182) | 54 | 54 | 54 | 54 |
+| pines within 40 m of site 7 (all plants 294) | 83 | 83 | 83 | 83 |
+
+The same 629 pines stand at the same x, y in every build. Against d0_s10: d16 stands 1.600 m lower (mean 1.572, max
+1.600) and d32 3.200 m lower (mean 3.144, max 3.200), scale unchanged (ratio 1.0); d0_s07 has the same heights and a
+scale ratio of 0.7 (mean 0.705). The mean is a little under the setting because a few pines are not belt pines (pines of
+the tree line below the belt keep their scale and are not sunk: height difference 0, scale ratio 1.0).
+Examples (x, y: model, d0_s10 height and scale, then the other build):
+- (460.802, 254.156) `1s`: 986.385, 1.0; d16 984.785, d32 983.185, d0_s07 scale 0.7
+- (470.982, 252.034) `1f`: 985.099, 1.0; d16 983.499, d32 981.899, d0_s07 scale 0.7
+- (496.072, 213.049) `1f`: 955.083, 1.0; d16 953.483, d32 951.883, d0_s07 scale 0.7
+
+**So the setting does reach the placed pines, and they are many** (31 % of the plants within 40 m of site 4). The game
+shows the difference, but a small one. Share of pixels (fuzz 8 %) that differ from depth 0 at scale 1.0, from the
+single shots (the sheets scale them down to 640 px, which hides it):
+
+| site, view | d16 | d24 | d32 | d0, scale 0.7 |
+|---|---:|---:|---:|---:|
+| 4 eye | 1.86 % | 1.95 % | 1.89 % | 1.44 % |
+| 4 top | 0.83 % | 0.95 % | 0.93 % | 0.50 % |
+| 5 eye | 0.32 % | 0.32 % | 0.32 % | 0.23 % |
+| 5 top | 0.36 % | 0.40 % | 0.40 % | 0.23 % |
+| 7 eye | 0.23 % | 0.23 % | 0.23 % | 0.20 % |
+| 7 top | 0.52 % | 0.59 % | 0.59 % | 0.33 % |
+
+`/var/tmp/naves-veg21.UnSOCA/sheets/diff-depth0-vs-32.png` marks in red what differs between depth 0 and depth 3.2 m
+(scale 1.0), eye and top at the sites 4, 5, 7: each red patch is one pine (about 3 m across at the eye view of site 4)
+that is there at depth 0 and gone at 3.2 m. Individual files: `diffs/o-<site>-<view>.png` of the same folder.
+
+**What the shots show.** Within 40 m of site 4 the plants are spruce bushes (`b_piceaabies_1f`, `_1fb`: 210, 49 %), the
+small Scots pines (132, 31 %), Pinus brutia bushes (`b_pinusbrutia_1s`: 70, 16 %) and a few larch and spruce trees. The
+dark tufts in the shots are the spruce bushes and, the same dark green, the Scots pines; the light-green rosettes are
+the Pinus brutia bushes (inferred from the counts and the shapes, not checked by taking them out). The Pinus brutia
+bushes and the spruce bushes are not changed by the setting, so most of every picture stays the same. What changes is
+that the dark pine crowns vanish. At depth 1.6 m the pines are already almost all gone, which is why 1.6, 2.4 and
+3.2 m look alike (differences 1.86, 1.95, 1.89 % at site 4 eye): the visible mass of a 1f pine is low on the model, so a
+sink of a third of its height already takes it away. Sinking it deeper does not leave a low mat, it removes the plant.
+A shallower sink (0.3 to 1.0 m) would be the range in which a part of the crown stays visible; this has not been shot.
+Scale 1.0 against 0.7 changes about 1.4 % of the pixels at site 4 eye (smaller crowns).
+
+No code change was needed; no new commit besides the docs one.
+
+## Task 21 shallow depths (sink 0.3, 0.6 and 1.0 m, with close views)
+
+Same project, binary and client settings as the first Task 21 runs (Task 20 defaults: no sound, RX 9070 pinned);
+sink 0 is the reference. Per variant: sites 4, 5 and 7 (eye and 30 m top, as before) and two close views of belt
+Scots pines at 7 m, camera 1.7 m above the ground, shot at eye level:
+- site 8: a `t_pinussylvestris_1f` at map (485.008, 335.175), real height 1024 m in the game (1024.3), looked at from the
+  east-north-east side (yaw 240), pitch +1; 88 plants within 15 m of it;
+- site 9: a `t_pinussylvestris_1s` at (1121.398, 1775.065), height 1037.7, yaw 60, pitch -5; 23 plants within 15 m.
+Both x, y and heights come from the source `.wrp` of the build (scale 1.0, a belt pine, the same x, y in all builds); the
+pines were picked where the slope is below 0.6 and no other plant stands within 1 m of the line from the camera.
+(A first choice at (475.192, 396.928) was dropped after its first shot: the ground there is so steep that the camera
+stood 5 m above the pine and the shot showed snow; that run was stopped by hand and is not in `starts.tsv`.)
+
+**Starts** (`starts2-all.tsv` of the scratch folder): 10 starts of the client, 8 connected and finished, 2 crashed after
+connecting (`d0_s10` and `d03_s10`, both "the client did not acknowledge the camera", both fine on the next try), 0
+kicked, 0 failed to start.
+
+**Sheets** (`/var/tmp/naves-veg21.UnSOCA/sheets/`):
+- `shallow-0.png`, `shallow-03.png`, `shallow-06.png`, `shallow-10.png`: sink 0, 0.3, 0.6, 1.0 m; rows are the sites 4, 5, 7,
+  columns eye and top at scale 1.0, then eye and top at scale 0.7 (2592 x 1179 px).
+- `closeups.png`: the close views of all depths, rows are the depths 0, 0.3, 0.6, 1.0 m, columns are scale 1.0 `1f`, scale
+  1.0 `1s`, scale 0.7 `1f`, scale 0.7 `1s`.
+- `closeups-zoom.png`: the same, each cropped to the centre of the frame (427 x 240 px of 1280 x 720) so that the pine is
+  larger.
+Single shots: `game2-wv_d<depth>_s<scale>/shots` (depth 0, 03, 06, 10).
+
+**Pixels (fuzz 8 %) that differ from sink 0**, scale 1.0 (scale 0.7 at sink 0 in the last column):
+
+| site, view | 0.3 m | 0.6 m | 1.0 m | scale 0.7 |
+|---|---:|---:|---:|---:|
+| 4 eye | 1.13 % | 1.44 % | 1.73 % | 1.57 % |
+| 4 top | 0.29 % | 0.44 % | 0.62 % | 0.43 % |
+| 5 eye / top | 0.14 / 0.14 % | 0.20 / 0.21 % | 0.26 / 0.27 % | 0.24 / 0.22 % |
+| 7 eye / top | 0.12 / 0.22 % | 0.17 / 0.32 % | 0.22 / 0.42 % | 0.20 / 0.32 % |
+| 8 close 1f eye / top | 0.16 / 0.15 % | 0.19 / 0.25 % | 0.23 / 0.36 % | 0.22 / 0.27 % |
+| 9 close 1s eye / top | 0.04 / 0.05 % | 0.05 / 0.08 % | 0.05 / 0.11 % | 0.04 / 0.08 % |
+
+Unlike 1.6 to 3.2 m, the shallow depths differ from each other, and the difference grows with the depth.
+
+**What each depth looks like** (plain words; no default is picked):
+- *Sink 0:* the 1f pine at the close view is a dense, dark green, rounded conifer crown with branches down to the grass,
+  about the size of a large shrub (a bush about as tall as a standing person, seen from 7 m); at scale 0.7 the same
+  crown is smaller and lower. From 30 m up the pines are dark round blobs among the spruce bushes and the lime
+  Pinus brutia crowns. The 1s pine of site 9 is not visible at 7 m: it stands in tall grass and herbs, and only a
+  small dark bush shows on the horizon at the left. It reads as a young conifer, not as a Latsche mat.
+- *Sink 0.3 m:* the 1f crown is the same shape, but its lowest branches are in the grass; the crown looks a little
+  squatter. Top views: unchanged to the eye (0.3 % of pixels at site 4).
+- *Sink 0.6 m:* the 1f crown has lost about its lower third in the grass and the crown is wider than it is tall; it now looks
+  like a dense bush growing out of the herbs. At site 4 the pines are less conspicuous between the spruce bushes.
+- *Sink 1.0 m:* only the upper half of the 1f crown is above the herbs, a dark rounded top sitting in the grass, with no
+  trunk or lower branches; this is the nearest to a low mat in the set, but it is a single small dome per tree, not a
+  mat. At scale 0.7 little more than a handful of branch tips stands above the grass. Tops from above: the dark blobs of the
+  pines are smaller than at 0.
+- *Scale 0.7 against 1.0 at every depth:* the crown is smaller (about 1.5 % of the pixels at site 4 eye), the sunk part
+  is a larger share of it, so that 0.7 with 1.0 m looks like the deepest.
+- *All depths, site 9 (1s):* no visible difference; the pine is hidden in the grass already at 0.
+
+**A finding for the maintainer.** The bounding box of `t_pinussylvestris_1f` is 4.85 m high, but the pine in the close
+view is a crown of about 2 m or less (the sink of 1.6 m already removes it, see Verification). Either the box includes a
+bare trunk or a tall thin top that cannot be seen against the sky and the herbs, or the model is smaller than its box.
+Not checked in the model itself. Sink depths in fractions of the box (a third, half, two thirds) were therefore too deep; the useful range is
+0.3 to 1.0 m.
+
+## Task 22: the belt pines as picked (1f, scale 1.0, sunk 0.6 to 1.0 m)
+
+Implemented (commit 4047bfb1): `belt_pine_sink_m` is a range, default `[0.6, 1.0]`, the depth uniform in it from a hash
+of the seed and the place (to a centimetre), the same for generated and edited pines; `belt_pine_scale` defaults to
+`[1.0, 1.0]`; the belt's own recipe takes the size-1 Scots pines of the forest stand (`1f`), and every small Scots pine
+where there are none. **The game check (Step 6) is open:** a DayZ client that was not started for this task (a
+connection to a public server) was running, so no game was started. Sites 4, 5, 7 and the close view of site 8 with the
+default belt are still to be photographed.

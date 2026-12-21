@@ -1830,3 +1830,139 @@ fn a_row_of_trees_beside_a_railway_that_was_moved_follows_the_track() {
         "{beside} oaks of the row stand beside the track"
     );
 }
+
+#[test]
+fn the_export_sinks_the_belt_pines_by_the_set_depth() {
+    // the belt of the alpine tree line (see `the_stage_builds_the_alpine_tree_line`), built with and without a sink
+    let build = |sink: f64| {
+        let (dir, env, proj, mut p) = setup_with(Opts {
+            slope: 0.6,
+            base_m: 1400.0,
+            nasdara: true,
+            ..Opts::default()
+        });
+        p.vegetation.belt_pine_sink_m = (sink, sink);
+        let g = generate_with(&proj, &p, &env.tools(), on(), &quiet).unwrap();
+        (dir, g)
+    };
+    let (_a, plain) = build(0.0);
+    let (_b, sunk) = build(1.5);
+    assert_eq!(plain.vegetation, sunk.vegetation, "the sink moves no plant");
+    let mut pines = 0;
+    for ((o, h0), h1) in sunk
+        .vegetation
+        .iter()
+        .zip(&plain.vegetation_heights)
+        .zip(&sunk.vegetation_heights)
+    {
+        let is_pine = o.model.to_lowercase().contains("t_pinussylvestris_1")
+            && o.id.as_ref().unwrap().feature.starts_with("dwarf_pine");
+        let drop = f64::from(*h0) - f64::from(*h1);
+        if is_pine {
+            pines += 1;
+            assert!((drop - 1.5).abs() < 1e-3, "{} sinks by {drop}", o.model);
+        } else {
+            assert!(drop.abs() < 1e-6, "{} sinks by {drop}", o.model);
+        }
+    }
+    assert!(pines > 0, "no small pine in the belt");
+}
+
+#[test]
+fn the_export_sinks_the_belt_pines_by_a_depth_in_the_range() {
+    // the default range 0.6 to 1.0 m against no sink at all: every belt pine stands in the range below, and they differ
+    let build = |sink: Option<(f64, f64)>| {
+        let (dir, env, proj, mut p) = setup_with(Opts {
+            slope: 0.6,
+            base_m: 1400.0,
+            nasdara: true,
+            ..Opts::default()
+        });
+        if let Some(sink) = sink {
+            p.vegetation.belt_pine_sink_m = sink;
+        }
+        let g = generate_with(&proj, &p, &env.tools(), on(), &quiet).unwrap();
+        (dir, g)
+    };
+    let (_a, plain) = build(Some((0.0, 0.0)));
+    let (_b, sunk) = build(None);
+    assert_eq!(plain.vegetation, sunk.vegetation, "the sink moves no plant");
+    let mut drops = Vec::new();
+    for ((o, h0), h1) in sunk
+        .vegetation
+        .iter()
+        .zip(&plain.vegetation_heights)
+        .zip(&sunk.vegetation_heights)
+    {
+        let drop = f64::from(*h0) - f64::from(*h1);
+        let is_pine = o.model.to_lowercase().contains("t_pinussylvestris_1")
+            && o.id.as_ref().unwrap().feature.starts_with("dwarf_pine");
+        if is_pine {
+            assert!((0.6 - 1e-3..=1.0 + 1e-3).contains(&drop), "{drop}");
+            drops.push(drop);
+        } else {
+            assert!(drop.abs() < 1e-6, "{} sinks by {drop}", o.model);
+        }
+    }
+    assert!(drops.len() > 5, "{} belt pines", drops.len());
+    let lo = drops.iter().copied().fold(f64::MAX, f64::min);
+    let hi = drops.iter().copied().fold(f64::MIN, f64::max);
+    assert!(hi - lo > 0.1, "the depths do not differ: {lo} to {hi}");
+}
+
+#[test]
+fn a_moved_belt_pine_keeps_the_sink_through_the_export() {
+    // the stage's own sink for an edited plant, end to end: one belt pine moved 3 m inside the belt stands
+    // `sink` below where the same edit puts it without a sink
+    let height_of_moved = |sink: f64| {
+        let (_dir, env, proj, mut p) = setup_with(Opts {
+            slope: 0.6,
+            base_m: 1400.0,
+            nasdara: true,
+            ..Opts::default()
+        });
+        p.vegetation.belt_pine_sink_m = (sink, sink);
+        let control = generate_with(&proj, &p, &env.tools(), on(), &quiet).unwrap();
+        let frame = read_source(&proj, &p).unwrap().frame;
+        // the pine nearest the middle of the map, where the belt is
+        let pine = control
+            .vegetation
+            .iter()
+            .filter(|o| {
+                o.model.to_lowercase().contains("t_pinussylvestris_1")
+                    && o.id.as_ref().unwrap().feature.starts_with("dwarf_pine")
+            })
+            .min_by(|a, b| {
+                let d = |o: &&PlacedObject| (o.x - 500.0).hypot(o.y - 500.0);
+                d(a).total_cmp(&d(b))
+            })
+            .expect("a small pine in the belt")
+            .clone();
+        let to_geo = |x: f64, y: f64| frame.to_geo(x, y).unwrap();
+        let to = (pine.x + 3.0, pine.y);
+        let mut edits = ObjectEdits::load(&proj).unwrap();
+        edits
+            .set_object_edit(NewObjectEdit {
+                object: pine.id.clone().unwrap(),
+                generated_model: pine.model.clone(),
+                generated_at: to_geo(pine.x, pine.y),
+                generated_yaw_deg: pine.yaw.to_degrees(),
+                edit: ObjectAction::Moved {
+                    at: to_geo(to.0, to.1),
+                    yaw_deg: 0.0,
+                },
+                by: By::User,
+            })
+            .unwrap();
+        edits.save(&proj).unwrap();
+        let edited = generate_with(&proj, &p, &env.tools(), on(), &quiet).unwrap();
+        let i = edited
+            .vegetation
+            .iter()
+            .position(|o| o.id == pine.id && (o.x - to.0).abs() < 0.1)
+            .expect("the moved pine");
+        f64::from(edited.vegetation_heights[i])
+    };
+    let drop = height_of_moved(0.0) - height_of_moved(1.5);
+    assert!((drop - 1.5).abs() < 1e-3, "the moved pine sinks by {drop}");
+}

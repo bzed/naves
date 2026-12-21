@@ -934,12 +934,21 @@ fn vegetation_settings_round_trip_and_default() {
         "a new project names its seed: {text}"
     );
     assert!(text.contains("seed = 0"));
-    let without: String = text.replace("[vegetation]\nseed = 0\ndensity = 1.0\n", "");
+    assert!(
+        !text.contains("belt_pine_sink_m") && !text.contains("belt_pine_scale"),
+        "the belt pine settings stay out of a default file: {text}"
+    );
+    let without: String = text.replace(
+        "[vegetation]\nseed = 0\ndensity = 1.0\ndensity_variation = 0.5\n",
+        "",
+    );
     assert!(!without.contains("[vegetation]"));
     assert_eq!(Project::parse(&without).unwrap().vegetation, p.vegetation);
 
     p.vegetation.seed = 123_456_789_012;
     p.vegetation.density = 2.5;
+    p.vegetation.belt_pine_sink_m = (0.2, 1.5);
+    p.vegetation.belt_pine_scale = (0.7, 0.8);
     let dir = tempfile::tempdir().unwrap();
     p.save(dir.path()).unwrap();
     assert_eq!(Project::load(dir.path()).unwrap(), p);
@@ -967,4 +976,74 @@ fn a_seed_the_file_cannot_hold_is_refused() {
         .with_value("vegetation.seed", serde_json::json!(i64::MAX))
         .unwrap();
     assert_eq!(kept.vegetation.seed, u64::try_from(i64::MAX).unwrap());
+}
+
+#[test]
+fn density_variation_outside_0_to_1_is_rejected() {
+    let text = base();
+    for bad in ["-0.1", "1.5", "nan"] {
+        let t = text.replace(
+            "density_variation = 0.5",
+            &format!("density_variation = {bad}"),
+        );
+        invalid_field(&t, "vegetation.density_variation");
+    }
+    for ok in ["0.0", "1.0"] {
+        let t = text.replace(
+            "density_variation = 0.5",
+            &format!("density_variation = {ok}"),
+        );
+        assert!(Project::parse(&t).is_ok(), "density_variation {ok}");
+    }
+    assert!(
+        (Project::parse(&base())
+            .unwrap()
+            .vegetation
+            .density_variation
+            - 0.5)
+            .abs()
+            < 1e-12
+    );
+}
+
+#[test]
+fn belt_pine_sink_range_is_checked() {
+    let text = base();
+    let p = Project::parse(&text).unwrap();
+    assert_eq!(p.vegetation.belt_pine_sink_m, (0.6, 1.0));
+    assert_eq!(p.vegetation.belt_pine_scale, (1.0, 1.0));
+    let with = |line: &str| {
+        text.replace(
+            "density_variation = 0.5\n",
+            &format!("density_variation = 0.5\n{line}\n"),
+        )
+    };
+    for bad in [
+        "[-1.0, 1.0]",
+        "[0.5, 20.5]",
+        "[nan, 1.0]",
+        "[0.5, nan]",
+        "[1.0, 0.5]",
+    ] {
+        invalid_field(
+            &with(&format!("belt_pine_sink_m = {bad}")),
+            "vegetation.belt_pine_sink_m",
+        );
+    }
+    // the single number of the unreleased key is not accepted any more
+    assert!(Project::parse(&with("belt_pine_sink_m = 1.0")).is_err());
+    for bad in ["[0.0, 1.0]", "[1.2, 1.0]", "[1.0, 11.0]"] {
+        invalid_field(
+            &with(&format!("belt_pine_scale = {bad}")),
+            "vegetation.belt_pine_scale",
+        );
+    }
+    let ok = Project::parse(&with(
+        "belt_pine_sink_m = [0.0, 20.0]\nbelt_pine_scale = [0.7, 0.7]",
+    ))
+    .unwrap();
+    assert_eq!(ok.vegetation.belt_pine_sink_m, (0.0, 20.0));
+    assert_eq!(ok.vegetation.belt_pine_scale, (0.7, 0.7));
+    let none = Project::parse(&with("belt_pine_sink_m = [0, 0]")).unwrap();
+    assert_eq!(none.vegetation.belt_pine_sink_m, (0.0, 0.0));
 }
