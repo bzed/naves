@@ -292,6 +292,8 @@ fn the_other_rules_each_give_a_violation() {
         height_difference_m: 4.0,
         held: false,
         lot: false,
+        water: false,
+        rail: false,
     });
     c.capped = vec![(90.0, 100.0), (91.0, 100.0), (500.0, 500.0)];
     let orphan = OrphanedEdit {
@@ -2215,6 +2217,8 @@ fn a_conflict_that_the_cut_under_a_bridge_causes_names_the_bridge() {
         bridge: true,
         held: false,
         lot: false,
+        water: false,
+        rail: false,
     });
     c.conflicts.push(RoadConflict {
         at: (30.0, 40.0),
@@ -2222,6 +2226,8 @@ fn a_conflict_that_the_cut_under_a_bridge_causes_names_the_bridge() {
         bridge: false,
         held: false,
         lot: false,
+        water: false,
+        rail: false,
     });
     let v = run(&net(vec![]), &Profiles::default(), &c, &[], &[], &[], &[]);
     let found = only(Rule::RoadConflict, &v);
@@ -2716,6 +2722,8 @@ fn a_conflict_with_hand_shaped_ground_says_so() {
         bridge: false,
         held: true,
         lot: false,
+        water: false,
+        rail: false,
     });
     let v = run(&net(vec![]), &Profiles::default(), &c, &[], &[], &[], &[]);
     let found = only(Rule::RoadConflict, &v);
@@ -2723,6 +2731,52 @@ fn a_conflict_with_hand_shaped_ground_says_so() {
         found[0].message,
         "A road meets ground you shaped by hand 3.0 m away from its height here"
     );
+}
+
+#[test]
+fn a_conflict_with_the_water_s_bed_says_so_and_is_the_water_s_finding() {
+    // A road or a railway that parts from the bed the water dug stands in water: the finding is `road_in_water` or
+    // `rail_in_water`, never "ground you shaped by hand" (water plan Task 5, ruling I1).
+    let mut c = conformed();
+    c.conflicts.push(RoadConflict {
+        at: (10.0, 20.0),
+        height_difference_m: 1.24,
+        bridge: false,
+        held: true,
+        lot: false,
+        water: true,
+        rail: false,
+    });
+    let v = run(&net(vec![]), &Profiles::default(), &c, &[], &[], &[], &[]);
+    let found = only(Rule::RoadInWater, &v);
+    assert_eq!(found.len(), 1, "{v:?}");
+    assert_eq!(found[0].at, (10.0, 20.0));
+    assert!(
+        found[0].message.contains("the bed the water dug"),
+        "{}",
+        found[0].message
+    );
+    assert!(!found[0].message.contains("by hand"), "{}", found[0].message);
+    // the same for a railway
+    let mut c = conformed();
+    c.conflicts.push(RoadConflict {
+        at: (30.0, 40.0),
+        height_difference_m: 8.6,
+        bridge: false,
+        held: true,
+        lot: false,
+        water: true,
+        rail: true,
+    });
+    let v = run(&net(vec![]), &Profiles::default(), &c, &[], &[], &[], &[]);
+    let found = only(Rule::RailInWater, &v);
+    assert_eq!(found.len(), 1, "{v:?}");
+    assert!(
+        found[0].message.contains("railway"),
+        "{}",
+        found[0].message
+    );
+    assert!(!found[0].message.contains("by hand"), "{}", found[0].message);
 }
 
 #[test]
@@ -2734,6 +2788,8 @@ fn a_lot_over_hand_shaped_ground_says_so() {
         bridge: false,
         held: true,
         lot: true,
+        water: false,
+        rail: false,
     });
     let v = run(&net(vec![]), &Profiles::default(), &c, &[], &[], &[], &[]);
     let found = only(Rule::RoadConflict, &v);

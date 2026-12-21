@@ -6593,7 +6593,7 @@ fn place_roads(
                 .lots
                 .as_ref()
                 .map_or_else(Vec::new, |report| area_patches(&report.surfaces));
-            roads.conformed = Some(conform_held(base, &beds, &[], &lot_patches, &[], held)?);
+            roads.conformed = Some(conform_held(base, &beds, &[], &lot_patches, &[], held, &[])?);
         }
         return Ok(roads);
     }
@@ -6689,6 +6689,9 @@ fn place_roads(
     } else {
         &held_beds
     };
+    // the same vertices, told apart: a place the water holds and the user's hand does not is the water's finding
+    // (ruling I1), and a shaping after a solve holds the union without asking again
+    let beds_water: &[bool] = carved.as_ref().map_or(&[], |(carved, _)| carved.held.as_slice());
     let patches = level_patches(&junctions, f64::from(base.cell_m));
     // the lots' smooth ground is a polygon patch beside the discs of the junctions
     let lot_patches = net
@@ -6717,7 +6720,8 @@ fn place_roads(
                     &patches,
                     &lot_patches,
                     &spans,
-                    held_any,
+                    held,
+                    beds_water,
                 )?,
                 profiles,
                 Vec::new(),
@@ -6784,7 +6788,7 @@ fn place_roads(
                 let (humped, ground) = track.crossing_humps(&net, &profiles.strips);
                 if !ground.is_empty() {
                     conformed.heightmap =
-                        conform_held(&conformed.heightmap, &ground, &[], &[], &[], held)?.heightmap;
+                        conform_held(&conformed.heightmap, &ground, &[], &[], &[], held_any, &[])?.heightmap;
                 }
                 // and the ground between a bed and a road beside it is one slope from the one to the other; nothing else is
                 // shaped again (the solve's road keeps its cross fall)
@@ -6793,7 +6797,7 @@ fn place_roads(
                     let only =
                         naves_core::conform::held_but_under(&conformed.heightmap, &between, held);
                     conformed.heightmap =
-                        conform_held(&conformed.heightmap, &between, &[], &[], &[], &only)?
+                        conform_held(&conformed.heightmap, &between, &[], &[], &[], &only, &[])?
                             .heightmap;
                 }
                 // (the ties were read again on the grid's heights there, so the findings and the blocks follow them)
@@ -6863,7 +6867,7 @@ fn solved_grid(
     water_level: &dyn Fn(f64, f64) -> Option<f64>,
 ) -> Result<GridSolved, BuildError> {
     let _span = tracing::debug_span!("stage.grid_solve").entered();
-    let lot_shaped = conform_held(base, &[], &[], lot_patches, &[], held)?;
+    let lot_shaped = conform_held(base, &[], &[], lot_patches, &[], held, &[])?;
     // the rails' track after the roads' pieces, and their strips after the roads' strips: one solve
     let roads = net.roads.len();
     // the branches of the turnouts are tied to their turnouts' height, as the joint solve ties them
@@ -7084,7 +7088,7 @@ fn lots_only(
         lots_time.as_secs_f64()
     ));
     let patches = area_patches(&report.surfaces);
-    let conformed = conform_held(base, &[], &[], &patches, &[], held)?;
+    let conformed = conform_held(base, &[], &[], &patches, &[], held, &[])?;
     Ok(Roads {
         net: PlacedNetwork {
             lots: Some(report),

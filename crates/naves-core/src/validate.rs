@@ -2887,9 +2887,31 @@ pub fn check_roads(
     out.extend(water_violations(net, water, frame));
     out.extend(conformed.conflicts.iter().map(|c| {
         violation(
-            Rule::RoadConflict,
+            // a place where the water holds the ground is the water's finding, not a conflict of the corridor
+            // (water plan Task 5, ruling I1)
+            if c.water {
+                if c.rail {
+                    Rule::RailInWater
+                } else {
+                    Rule::RoadInWater
+                }
+            } else {
+                Rule::RoadConflict
+            },
             c.at,
-            if c.held && c.lot {
+            if c.water {
+                format!(
+                    "A {}'s height here is {:.1} m away from the bed the water dug: the water holds the ground",
+                    if c.rail {
+                        "railway"
+                    } else if c.lot {
+                        "lot"
+                    } else {
+                        "road"
+                    },
+                    c.height_difference_m
+                )
+            } else if c.held && c.lot {
                 format!(
                     "A lot meets ground you shaped by hand {:.1} m away from its height here",
                     c.height_difference_m

@@ -260,7 +260,8 @@ crossing, closes it. Only the build reports it, not the GUI or the MCP tools.
 
 **`rail_in_water` (warning)**
 A railway (its track, or the trackbed of an abandoned line) lies on ground that is in a lake or other water area of
-OpenStreetMap, with no bridge over it. The line is looked at every 5 m and there is one finding for each run in the water,
+OpenStreetMap, with no bridge over it, or its height here is more than 0.3 m away from the bed the water dug (the water
+holds the ground of its bed). The line is looked at every 5 m and there is one finding for each run in the water,
 at its first point, naming the stretch; a lake narrower than 5 m may slip between two looks. Give the line a bridge in the
 data or move it. The trackbed of an abandoned line that stands in water is interrupted there (no profile, no bed, no
 path, 10 m more on both sides) and the finding says so; the track of an active line stays and only reports. Only the build
@@ -759,7 +760,10 @@ meets ground you shaped by hand ...").
 **Other road findings: `road_not_drivable`, `path_too_steep`, `road_in_water`, `earthworks_capped`, `orphaned_edit`, `join_without_junction`, `tunnel_omitted`, `tunnel_made_underpass`, `bridge_levelled`, `bridge_culverted`, `ramp_dropped`, `road_duplicate_dropped`**
 Each finding names its rule and a position in map metres. `road_not_drivable` is explained above (steeper or more tilted
 than a vehicle manages) and `path_too_steep` is a path that is too steep to walk. `road_in_water` is a road piece
-standing in water, `earthworks_capped` a place where the earthworks stop at their cap and leave a step (reported once
+standing in water, or a road whose height here is more than 0.3 m away from the bed the water dug: the water holds the
+ground of its bed, so the road would stand in it (the message names how far off it is and says that the water holds the
+ground; a railway in the same place is `rail_in_water`). Ground you shaped by hand wins over a bed where both hold a
+vertex, and such a place is still reported as yours. `earthworks_capped` a place where the earthworks stop at their cap and leave a step (reported once
 per square), `orphaned_edit` an edit that outlived its object (the road it was made on was removed, replaced or moved to
 another stretch), `join_without_junction` roads that all end at one point without a junction piece, `tunnel_omitted` a
 tunnel that got no pieces, `tunnel_made_underpass` a tunnel of at most 40 m that a bridge crosses and that is built as

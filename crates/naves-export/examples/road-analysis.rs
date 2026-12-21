@@ -4271,7 +4271,7 @@ fn grid_solve(
         println!("NOTE grid: lots not shaped");
         base.clone()
     } else {
-        conform_held(base, &[], &[], lot_patches, &[], &[])
+        conform_held(base, &[], &[], lot_patches, &[], &[], &[])
             .expect("the lots' ground")
             .heightmap
     };
