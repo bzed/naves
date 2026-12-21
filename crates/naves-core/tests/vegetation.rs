@@ -3093,7 +3093,12 @@ fn no_temperate_fill_picks_the_nasdara_pine() {
     let models: std::collections::BTreeSet<_> = (0..1000)
         .filter_map(|i| choose_model(&input, preset, (400.0, 400.0), f64::from(i) / 1000.0))
         .collect();
-    assert!(models.len() > 1, "dwarf_pine: {models:?}");
+    for name in ["b_piceaabies", "pinussylvestris"] {
+        assert!(
+            models.iter().any(|m| m.to_lowercase().contains(name)),
+            "no {name}: not a place in a patch of the belt: {models:?}"
+        );
+    }
     assert!(
         models.iter().all(|m| !m.to_lowercase().contains("brutia")),
         "dwarf_pine: {models:?}"
@@ -4075,6 +4080,27 @@ fn without_a_1f_model_the_belt_keeps_the_small_pines() {
     assert!(
         belt.iter()
             .all(|o| v.tag(o).stand == naves_core::vegetation::tags::Stand::Solitary)
+    );
+}
+
+#[test]
+fn without_scots_pines_the_belt_takes_bushes_in_their_place() {
+    let mut v = belt_with(project());
+    let with = v.run(0.0, 0.0, 1000.0, 1000.0);
+    let before = of(&with, "dwarf_pine").len();
+    v.tags.retain(|_, t| t.species != "pinussylvestris");
+    let without = v.run(0.0, 0.0, 1000.0, 1000.0);
+    let belt = of(&without, "dwarf_pine");
+    assert_eq!(belt.len(), before, "every plant keeps its place");
+    let bushes = belt
+        .iter()
+        .filter(|o| v.tag(o).kind == ModelKind::Bush)
+        .count();
+    // (the few others are the single trees of the Kampfzone)
+    assert!(
+        bushes * 10 > belt.len() * 9,
+        "{bushes} bushes of {}",
+        belt.len()
     );
 }
 

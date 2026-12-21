@@ -545,7 +545,7 @@ bushes), not every plant of a `dwarf_pine` fill.
 **The Nasdara pine out of the alpine belt (maintainer, 2026-12-21).** In the game pictures the lime green crowns of
 `b_pinusbrutia_1s` read wrong beside the dark spruce bushes; it is no *Latsche*. The default alpine belt therefore
 holds no *Pinus brutia* at all: a patch is about 35 % small Scots pines and 65 % spruce bushes of the belt's band
-(the former 15 % of brutia go to the pines, 30 % became 35 %). The brutia models stay tagged for the dry climate, so
+(of the former 15 % of brutia 5 go to the pines and 10 to the bushes). The brutia models stay tagged for the dry climate, so
 the dry belt and a fill of a project that names the model still plant it, and the alpine belt needs no archive beyond
 the base game.
 
