@@ -408,6 +408,8 @@ pub fn solve_grid_with(
         .collect();
     let profiles = solved_profiles(input, &heightmap, &decks);
     let findings = findings::of_slacks(input.net, &slacks);
+    // a water tie with no joint to hold it is reported where the road ends under the bank top, as the joint solve does
+    let findings = findings::with_dropped_ties(findings, builder.dropped_water(), &heightmap);
     let held_footprint = held_footprint(input, &builder, &heightmap, &rail_footprint);
     let rails_in_water = rails_in_water(input, &builder, &heightmap, &rail_footprint);
     let mut shaped = corridor.vertices.clone();

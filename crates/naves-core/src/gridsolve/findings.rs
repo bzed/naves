@@ -67,6 +67,34 @@ pub(crate) fn of_slacks(net: &PlacedNetwork, used: &[UsedSlack]) -> Vec<GridFind
     merged(found)
 }
 
+/// The findings of the water ties that snapped to no joint: where the solved terrain at the tie's place lies more than
+/// [`crate::rail::LEVEL_STEP_TOLERANCE_M`] under the bank top the road was to be held at, the road stands in the water
+/// there, as the joint solve reports it. They are merged with `findings`: one per rule and 50 m square, the largest.
+pub(crate) fn with_dropped_ties(
+    findings: Vec<GridFinding>,
+    dropped: &[super::rules::DroppedTie],
+    solved: &crate::heightmap::Heightmap,
+) -> Vec<GridFinding> {
+    let found: Vec<GridFinding> = dropped
+        .iter()
+        .filter_map(|tie| {
+            let height = solved.sample_game(tie.at.0, tie.at.1);
+            let under = tie.bank_top - height;
+            (under.is_finite() && under > crate::rail::LEVEL_STEP_TOLERANCE_M).then(|| {
+                GridFinding {
+                    rule: Rule::RoadInWater,
+                    at: tie.at,
+                    amount: under,
+                    road: Some(tie.stretch.clone()),
+                    slack: SlackRule::WaterTie,
+                }
+            })
+        })
+        .chain(findings)
+        .collect();
+    merged(found)
+}
+
 /// `found` merged into one finding per [`Rule`] and 50 m square, holding the largest of that square, sorted by rule id
 /// and then by the square.
 fn merged(found: Vec<GridFinding>) -> Vec<GridFinding> {

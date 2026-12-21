@@ -233,6 +233,20 @@ pub(crate) struct Builder<'a> {
     paths: BTreeSet<usize>,
     /// The segments of every strip, as [`Builder::new`] made them: what the footprints and their heights are read from.
     segments: Vec<Vec<Seg>>,
+    /// The ties of the water that snapped to no joint of the road and so make no row: the place, the road's stretch and
+    /// the bank top the road was to be held at. The solve only reports them ([`Builder::dropped_water`]).
+    dropped_water: Vec<DroppedTie>,
+}
+
+/// A tie of the water that holds no row because no joint of the road lies within the snap radius of it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DroppedTie {
+    /// Where the road crosses or runs beside the water, in map metres.
+    pub at: (f64, f64),
+    /// The stretch of the road.
+    pub stretch: String,
+    /// The bank top of the water there, in metres.
+    pub bank_top: f64,
 }
 
 impl<'a> Builder<'a> {
@@ -266,6 +280,7 @@ impl<'a> Builder<'a> {
             rail_grade: net.rail_max_grade.unwrap_or(RAIL_MAX_GRADE),
             paths: net.path_roads.clone(),
             segments: Vec::new(),
+            dropped_water: Vec::new(),
         };
         let segments = builder.add_strips(net, strips)?;
         let footprint = builder.footprints(&segments);
@@ -320,6 +335,11 @@ impl<'a> Builder<'a> {
                 rail,
             })
             .collect()
+    }
+
+    /// The ties of the water that made no row for want of a joint ([`DroppedTie`]), in the order of the ties.
+    pub(crate) fn dropped_water(&self) -> &[DroppedTie] {
+        &self.dropped_water
     }
 
     /// The map position of the vertex `vertex` of the grid, `None` if the grid has no usable size.
@@ -425,6 +445,17 @@ impl<'a> Builder<'a> {
         };
         for tie in banks {
             let Some(at_a) = near(&tie.a, tie.at_a) else {
+                // a water tie that snaps to no joint still says something, as in the joint solve: the road at its own place
+                // may lie under the bank top (water plan Task 5, ruling I2)
+                if tie.water
+                    && let crate::corridor::TieEnd::Fixed(bank_top) = &tie.b
+                {
+                    self.dropped_water.push(DroppedTie {
+                        at: tie.at_a,
+                        stretch: tie.a.clone(),
+                        bank_top: *bank_top,
+                    });
+                }
                 continue;
             };
             let a = self.sample(at_a.0, at_a.1);

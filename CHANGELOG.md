@@ -416,6 +416,11 @@ All notable changes to this project are documented here. The format follows
   The build now compares what each line wants over the held beds with the ground the water dug, with the joint solve's
   tolerance and words, one finding per 50 m square. With the water stage on only.
 
+- **The grid height solve reports a water tie that lands on no joint**: a tie of the water more than 4 m from any joint of
+  the road made no row and was dropped in silence (92 of the 360 ties of a real map), while the joint solve reports it. The
+  grid solve now says `road_in_water` where the solved ground at the tie's place lies under the bank top of the water. With
+  the water stage on only.
+
 - **The ground the water dug away from the roads stands in a grid build**: the grid height solve reads the original
   ground, and outside the ground it held for the water the build took the original ground as well, so a cutting the carve
   dug through a rise was put back (8 of the 2,417 vertices a river cut through a crest on a test map, the worst 1.09 m

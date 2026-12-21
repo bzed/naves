@@ -1989,6 +1989,38 @@ mod banks {
     }
 
     #[test]
+    fn a_water_tie_with_no_joint_within_four_metres_is_reported_as_in_the_joint_solve() {
+        // the tie holds nothing for want of a joint, but the road at its place lies 6 m under the bank top of the water:
+        // the joint solve says so (water plan Task 5, ruling I2), and so does the grid solve (fix round 3, item 6). A tie
+        // that is no water's is dropped in silence in both
+        let base = hillside(64);
+        let net = both();
+        let strips = strips_of(&net, &base);
+        let tie = |water: bool| BankTie {
+            at_a: (110.0, 137.0),
+            a: "road/1".to_owned(),
+            at_b: (110.0, 128.0),
+            b: TieEnd::Fixed(ground(110.0, 137.0) + 6.0),
+            below_m: 0.0,
+            above_m: 0.0,
+            water,
+        };
+        let found = |water: bool| -> Vec<_> {
+            violations(&solve(&base, &net, &strips, &[], &[tie(water)]).findings)
+                .into_iter()
+                .filter(|v| v.rule == Rule::RoadInWater)
+                .collect()
+        };
+        let wet = found(true);
+        assert_eq!(wet.len(), 1, "{wet:?}");
+        assert!(
+            (wet[0].at.0 - 110.0).abs() < 1e-9 && wet[0].message.contains("below it"),
+            "{wet:?}"
+        );
+        assert!(found(false).is_empty());
+    }
+
+    #[test]
     fn a_road_over_a_level_crossing_meets_the_held_bed_without_a_finding() {
         // the road climbs 8 % along y across a track along x that the ground does not carry level: the bed is held at
         // the track's solved terrain, and the road meets it
