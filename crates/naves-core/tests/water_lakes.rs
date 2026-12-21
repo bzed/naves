@@ -20,8 +20,8 @@ use naves_core::water::beds::{Carved, carve};
 use naves_core::water::levels::Levels;
 use naves_core::water::network::{FlowNetwork, Lake};
 use naves_core::water::pieces::{
-    LAKE_GROUND_ABOVE_M, LAKE_PLANE_MIN_SIDE_M, LAKE_PLANES_MAX, LAKE_RAISE_MAX_M, LakePlanes,
-    Plane,
+    LAKE_GROUND_ABOVE_M, LAKE_PLANE_MIN_SIDE_M, LAKE_PLANE_OVERLAP_M, LAKE_PLANE_SIDE_M,
+    LAKE_PLANES_MAX, LAKE_RAISE_MAX_M, LakePlanes, Plane,
 };
 use waterfix::{
     circle, grid, l_shape, lake_of, lakes_net, levels_of, one_reach, rectangle, water_catalog,
@@ -98,8 +98,17 @@ fn a_long_lake_is_covered_at_every_turn() {
 fn no_plane_lies_on_dry_ground() {
     // A plane that touches no water of the outline is dropped, also after a split, and none is smaller than 6.5 m.
     let base = grid(4.0, 800.0, |_, _| 100.0);
-    for degrees in [0.0, 30.0, 45.0, 60.0, 90.0] {
-        let lake = lake_of("osm/way/9", rectangle((400.0, 400.0), 300.0, 60.0, degrees));
+    for (degrees, shape) in [0.0, 30.0, 45.0, 60.0, 90.0]
+        .into_iter()
+        .flat_map(|d| [(d, 0), (d, 1)])
+    {
+        // the L has squares of its rectangle that lie wholly in the notch, which touch no water
+        let outline = if shape == 0 {
+            rectangle((400.0, 400.0), 300.0, 60.0, degrees)
+        } else {
+            l_shape((350.0, 250.0), 300.0, 60.0, degrees)
+        };
+        let lake = lake_of("osm/way/9", outline);
         let net = lakes_net(vec![lake.clone()]);
         let planes = plan_of(&base, &net, &levels_of(&net, &base));
         assert_ne!(planes.planes.len(), 0);
@@ -198,11 +207,11 @@ fn the_raise_of_the_plan_is_the_raise_of_the_carve() {
     for (&vertex, &target) in &planes.raised {
         let got = f64::from(carved.heightmap.h[vertex]);
         let own = f64::from(base.h[vertex]);
+        // no channel in this map: the carve ends exactly where the plan said, not merely above the old ground
         assert!(
-            (got - target).abs() < 1e-3 || got >= own,
+            (got - target).abs() < 1e-3,
             "vertex {vertex}: ground {own}, planned {target}, carved {got}"
         );
-        assert!(got >= own.min(target) - 1e-3);
     }
     // nothing outside the plan is built up within the planes
     let size = base.size as usize;
@@ -358,4 +367,144 @@ fn the_planes_hold_what_the_plane_type_says() {
         100.0 - 10.5 * sin + 10.5 * cos,
     );
     assert!(!plane.holds(beyond));
+}
+
+#[test]
+fn a_steep_shore_splits_squares_and_the_children_cover_all_the_water() {
+    // Where raising a vertex would take more than a metre, a square is split into four; the children overlap, so no point
+    // of the water between them is missed. A plane of the plan is smaller than the full 52 m, and all the water is covered.
+    let base = grid(2.0, 800.0, steep_shore);
+    let lake = lake_of("osm/way/9", circle((400.0, 400.0), 60.0, 96));
+    let net = lakes_net(vec![lake.clone()]);
+    let planes = plan_of(&base, &net, &levels_of(&net, &base));
+    assert!(
+        planes.planes.iter().any(|plane| plane.side_m < 40.0),
+        "no square was split: sides {:?}",
+        planes.planes.iter().map(|p| p.side_m).collect::<Vec<_>>()
+    );
+    // the children of a split square are half of it and the overlap of the plan, so that the water between them is not missed
+    let child = LAKE_PLANE_SIDE_M / 2.0 + LAKE_PLANE_OVERLAP_M;
+    assert!(
+        planes
+            .planes
+            .iter()
+            .any(|plane| (plane.side_m - child).abs() < 1e-9),
+        "no child of {child} m: sides {:?}",
+        planes.planes.iter().map(|p| p.side_m).collect::<Vec<_>>()
+    );
+    let wet = water_points(&lake, 800.0, 0.5);
+    let missing: Vec<&Pt> = wet.iter().filter(|p| !covered(&planes, **p)).collect();
+    assert!(
+        missing.is_empty(),
+        "{} of {} points of the water lie in no plane, e.g. {:?}",
+        missing.len(),
+        wet.len(),
+        missing.first()
+    );
+}
+
+#[test]
+fn a_ring_of_300_000_km_is_cut_to_the_map_before_the_squares_are_counted() {
+    // The grid of squares is clipped to the map before the loop: a ring that would take 10^17 squares ends at once with
+    // the squares of the map only (a test that did not clip would not end).
+    let base = grid(8.0, 2048.0, |_, _| 100.0);
+    let lake = lake_of("osm/way/9", circle((1024.0, 1024.0), 3.0e8, 500));
+    let net = lakes_net(vec![lake]);
+    let levels = levels_of(&net, &base);
+    let started = std::time::Instant::now();
+    let planes = plan_of(&base, &net, &levels);
+    assert_ne!(planes.planes.len(), 0);
+    assert!(planes.planes.len() < 2_000, "{}", planes.planes.len());
+    // a debug build of the plan takes a few hundredths of a second; one that walks 10^7 squares of an axis takes seconds
+    assert!(
+        started.elapsed().as_secs_f64() < 2.0,
+        "the plan took {:?}",
+        started.elapsed()
+    );
+}
+
+/// What a reader of the lake's leak counts on the carved ground, worked out the plain way: the vertices inside a plane and
+/// outside the water whose ground lies more than 0.3 m under the level, their number, and the deepest.
+fn leak_by_hand(
+    lake: &Lake,
+    level: f64,
+    planes: &LakePlanes,
+    ground: &Heightmap,
+) -> (usize, f64, Pt) {
+    let cell = f64::from(ground.cell_m);
+    let mut count = 0;
+    let mut worst = (0.0_f64, (0.0, 0.0));
+    for row in 0..ground.size {
+        for col in 0..ground.size {
+            let p = (f64::from(col) * cell, f64::from(row) * cell);
+            if lake.in_water(p) || !planes.planes.iter().any(|plane| plane.holds(p)) {
+                continue;
+            }
+            let depth = level - f64::from(ground.sample(p.0, p.1).height);
+            if depth > 0.3 {
+                count += 1;
+                if depth > worst.0 {
+                    worst = (depth, p);
+                }
+            }
+        }
+    }
+    (count, worst.0, worst.1)
+}
+
+#[test]
+fn the_leak_of_a_lake_is_counted_once_per_vertex_and_named_at_the_deepest_one() {
+    // The finding says how many square metres lie under the water (each vertex once, 16 m2 or more) and where the worst
+    // place is: worked out here the plain way on the carved ground, over ground that falls away from the lake at different
+    // grades (the deeper the slope, the further the planes reach over ground that cannot be raised by a metre).
+    let mut named = 0;
+    let mut small = 0;
+    for step in 0..40_u32 {
+        let grade = 0.018 + 0.0004 * f64::from(step);
+        let base = grid(1.0, 600.0, |x, y| {
+            100.0 - grade * (x - 300.0).max(0.0) - 0.4 * grade * (y - 300.0).max(0.0)
+        });
+        let lake = lake_of("osm/way/9", rectangle((300.0, 300.0), 100.0, 60.0, 30.0));
+        let net = lakes_net(vec![lake.clone()]);
+        let levels = levels_of(&net, &base);
+        let planes = plan_of(&base, &net, &levels);
+        let (carved, found) = carved_of(&base, &net, &levels, &planes);
+        let level = levels.lake_level["osm/way/9"];
+        let (count, depth, place) = leak_by_hand(&lake, level, &planes, &carved.heightmap);
+        let leaks: Vec<&Violation> = found
+            .iter()
+            .filter(|v| v.rule == Rule::WaterLeak && v.message.contains("osm/way/9"))
+            .collect();
+        if count >= 16 {
+            named += 1;
+            assert_eq!(leaks.len(), 1, "grade {grade}: {count} m2: {found:?}");
+            let message = &leaks[0].message;
+            assert!(
+                message.contains(&format!("over {count} m2")),
+                "grade {grade}: {count} m2 by hand, the finding says: {message}"
+            );
+            assert!(
+                message.contains(&format!("up to {depth:.2} m")),
+                "grade {grade}: deepest {depth:.2} m by hand, the finding says: {message}"
+            );
+            let at = leaks[0].at;
+            let got = level - f64::from(carved.heightmap.sample(at.0, at.1).height);
+            assert!(
+                (got - depth).abs() < 1e-3,
+                "grade {grade}: the finding is at {at:?} ({got:.2} m deep), the worst is at {place:?} ({depth:.2} m)"
+            );
+        } else {
+            if count > 0 {
+                small += 1;
+            }
+            assert!(
+                leaks.is_empty(),
+                "grade {grade}: {count} m2 is under the 16 m2 limit: {leaks:?}"
+            );
+        }
+    }
+    assert!(
+        named >= 10 && small >= 1,
+        "named {named}, under the limit but not none {small}"
+    );
 }

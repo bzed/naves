@@ -431,3 +431,240 @@ fn a_reach_on_level_ground_has_no_leak_and_no_wider_than_finding() {
     let (surfaces, _) = lay(&net, &base, &water_catalog());
     assert!(surfaces.findings.is_empty(), "{:?}", surfaces.findings);
 }
+
+/// The surfaces of `net` over `base` as they are, with no bed dug and the levels `levels`.
+fn lay_raw(net: &FlowNetwork, base: &Heightmap, levels: &Levels) -> Surfaces {
+    let catalog = water_catalog();
+    let planes = lake_planes(base, net, levels, &catalog);
+    surface_objects(base, net, levels, &planes, &catalog, 7, &BTreeMap::new())
+}
+
+#[test]
+fn no_piece_is_pitched_beyond_the_limit_of_its_class() {
+    // The game tilts a stream piece to 35 degrees and a river piece to 8 degrees, no more. On a slope steeper than that, the
+    // water falls at the joints; the pitch of every laid piece is asserted here, not only the shape of the result.
+    for (class, grade, limit_deg) in [
+        (WaterClass::Stream, 1.2, STREAM_MAX_PITCH_DEG),
+        (WaterClass::River, 0.3, RIVER_MAX_PITCH_DEG),
+    ] {
+        let base = grid(2.0, 600.0, |_, y| 800.0 - grade * (y - 100.0).max(0.0));
+        let net = one_reach(
+            "1#0",
+            class,
+            if class == WaterClass::River {
+                20.0
+            } else {
+                3.0
+            },
+            bent_line((300.0, 100.0), &[0.0], 150.0),
+        );
+        let (surfaces, _) = lay(&net, &base, &water_catalog());
+        let limit = limit_deg.to_radians();
+        let pitches: Vec<f64> = surfaces
+            .levels
+            .iter()
+            .filter(|(id, _)| id.preset.starts_with("water") && id.preset != "water-stones")
+            .map(|(_, level)| level.pitch.abs())
+            .collect();
+        assert!(pitches.len() > 5, "{class:?}: {} pieces", pitches.len());
+        let worst = pitches.iter().copied().fold(0.0, f64::max);
+        assert!(
+            worst <= limit + 1e-9,
+            "{class:?}: a piece is pitched {:.1} degrees, the limit is {limit_deg}",
+            worst.to_degrees()
+        );
+        assert!(
+            worst >= limit - 0.02,
+            "{class:?}: no piece uses the limit on a slope of {grade}: {:.1} degrees",
+            worst.to_degrees()
+        );
+    }
+}
+
+#[test]
+fn a_uniform_slope_is_laid_without_a_gap_at_the_joints() {
+    // A piece on a slope is shorter on the map than its model by the cosine of its pitch; a chain that forgot it would
+    // leave a gap at every joint, most for the narrow streams, whose pieces are short, on the steepest slope.
+    for grade in [0.58, 0.69] {
+        for bed in [1.0, 3.0, 8.0] {
+            let base = grid(2.0, 600.0, |_, y| 800.0 - grade * (y - 100.0).max(0.0));
+            let net = one_reach(
+                "1#0",
+                WaterClass::Stream,
+                bed,
+                bent_line((300.0, 100.0), &[0.0], 200.0),
+            );
+            let report = measure(&net, &base, WaterClass::Stream);
+            assert_clean(&format!("slope {grade}, bed {bed}"), &report);
+        }
+    }
+}
+
+#[test]
+fn the_outer_bank_of_a_bend_is_covered_at_every_turn() {
+    // A river of 24 m turns by 30, 60 and 90 degrees, after legs of 12 to 48 m (so that a joint of the pieces falls on the
+    // corner): the pieces overlap by what the turn takes out of them, so points on both banks (12 m from the line) are
+    // covered at the bend, where a wedge opens on the outside.
+    for turn in [30.0_f64, 60.0, 90.0] {
+        for leg in [12.0, 24.0, 36.0, 48.0] {
+            let base = grid(2.0, 800.0, |_, _| 500.0);
+            let first = (300.0, 300.0);
+            let corner = (first.0, first.1 + leg);
+            let last = (
+                corner.0 + turn.to_radians().sin() * 60.0,
+                corner.1 + turn.to_radians().cos() * 60.0,
+            );
+            let points = vec![first, corner, last];
+            let net = one_reach("1#0", WaterClass::River, 24.0, points.clone());
+            let catalog = water_catalog();
+            let (surfaces, _) = lay(&net, &base, &catalog);
+            let sheets = sheets_of(&surfaces, &catalog, "1#0", WaterClass::River);
+            let mut missing = Vec::new();
+            let mut a = leg - 15.0_f64.min(leg - 1.0);
+            while a <= leg + 15.0 {
+                let p = line_at(&points, a);
+                let q = line_at(&points, a + 0.5);
+                let (dx, dy) = (q.0 - p.0, q.1 - p.1);
+                let len = dx.hypot(dy);
+                for sign in [1.0, -1.0] {
+                    let at = (p.0 - sign * dy / len * 12.0, p.1 + sign * dx / len * 12.0);
+                    if !sheets.iter().any(|s| s.at(at).is_some()) {
+                        missing.push((a, sign));
+                    }
+                }
+                a += 0.5;
+            }
+            // the wedge on the outside of the corner: the points 11 m from it between the normals of the two legs
+            let (d1, d2) = (
+                (corner.0 - first.0, corner.1 - first.1),
+                (last.0 - corner.0, last.1 - corner.1),
+            );
+            let (l1, l2) = (d1.0.hypot(d1.1), d2.0.hypot(d2.1));
+            let (n1, n2) = ((-d1.1 / l1, d1.0 / l1), (-d2.1 / l2, d2.0 / l2));
+            for sign in [1.0, -1.0] {
+                for i in 0..=20 {
+                    let t = f64::from(i) / 20.0;
+                    let n = (
+                        sign * ((1.0 - t) * n1.0 + t * n2.0),
+                        sign * ((1.0 - t) * n1.1 + t * n2.1),
+                    );
+                    let len = n.0.hypot(n.1);
+                    let at = (corner.0 + n.0 / len * 11.0, corner.1 + n.1 / len * 11.0);
+                    if !sheets.iter().any(|s| s.at(at).is_some()) {
+                        missing.push((-1.0, sign));
+                    }
+                }
+            }
+            assert!(
+                missing.is_empty(),
+                "turn {turn}, leg {leg}: {} bank points at the bend are covered by no piece, e.g. {:?}",
+                missing.len(),
+                missing.iter().take(3).collect::<Vec<_>>()
+            );
+        }
+    }
+}
+
+#[test]
+fn a_leak_names_its_worst_place_on_either_side_and_not_the_first() {
+    // Two pits beside a stream: a shallow one upstream on the west side, a deep one downstream on the east side. One
+    // finding for the reach, at the deep one and with its height.
+    let pit = |x: f64, y: f64| {
+        let dx = x - 400.0;
+        if dx <= -1.5 && (200.0..240.0).contains(&y) {
+            2.0
+        } else if dx >= 1.5 && (300.0..340.0).contains(&y) {
+            9.0
+        } else {
+            0.0
+        }
+    };
+    let base = grid(1.0, 800.0, |x, y| 500.0 - 0.001 * y - pit(x, y));
+    let net = one_reach(
+        "1#0",
+        WaterClass::Stream,
+        3.0,
+        bent_line((400.0, 100.0), &[0.0], 400.0),
+    );
+    let catalog = water_catalog();
+    let mut levels = levels_of(&net, &base);
+    // the water stands 1 m over the line's ground, so every pit shows its depth plus the metre
+    levels
+        .reach_surface
+        .insert("1#0".to_string(), vec![(0.0, 499.0), (400.0, 498.6)]);
+    let _ = &catalog;
+    let surfaces = lay_raw(&net, &base, &levels);
+    let leaks: Vec<_> = surfaces
+        .findings
+        .iter()
+        .filter(|v| v.rule == naves_core::validate::Rule::WaterLeak)
+        .collect();
+    assert_eq!(leaks.len(), 1, "{:?}", surfaces.findings);
+    let at = leaks[0].at;
+    assert!(
+        at.0 > 400.0 && (300.0..340.0).contains(&at.1),
+        "the finding is at {at:?}, the deep pit is at x > 405, y 300 to 340"
+    );
+    assert!(leaks[0].message.contains("up to"), "{}", leaks[0].message);
+}
+
+#[test]
+fn a_pool_of_ten_metres_is_no_wider_than_the_pieces_but_one_of_forty_is() {
+    // A river of 120 m bed: the trough needs more than four rows of pieces only where the ground really is that wide. A pool
+    // of 10 m is not a finding (the run must be 20 m), one of 40 m is.
+    for (pool, expect) in [(10.0, false), (40.0, true)] {
+        // the water stands at 499; the ground is above it except in the pool, which is 60 m to each side of the line
+        let base = grid(2.0, 900.0, |x, y| {
+            if (400.0..400.0 + pool).contains(&y) && (x - 450.0).abs() < 60.0 {
+                498.0
+            } else {
+                500.0
+            }
+        });
+        let net = one_reach(
+            "1#0",
+            WaterClass::River,
+            120.0,
+            bent_line((450.0, 100.0), &[0.0], 700.0),
+        );
+        let mut levels = levels_of(&net, &base);
+        levels
+            .reach_surface
+            .insert("1#0".to_string(), vec![(0.0, 499.0), (700.0, 499.0)]);
+        let surfaces = lay_raw(&net, &base, &levels);
+        let found = surfaces
+            .findings
+            .iter()
+            .any(|v| v.rule == naves_core::validate::Rule::RiverWiderThanPieces);
+        assert_eq!(found, expect, "pool {pool}: {:?}", surfaces.findings);
+    }
+}
+
+#[test]
+fn a_side_that_does_not_close_gives_the_top_half_width() {
+    // The water stands over flat ground on both sides, so no side closes: a piece takes the channel's own top half width,
+    // not the narrowest scale.
+    let base = grid(1.0, 600.0, |_, _| 100.0);
+    let net = one_reach(
+        "1#0",
+        WaterClass::Stream,
+        6.0,
+        bent_line((300.0, 100.0), &[0.0], 200.0),
+    );
+    let mut levels = levels_of(&net, &base);
+    levels
+        .reach_surface
+        .insert("1#0".to_string(), vec![(0.0, 101.0), (200.0, 101.0)]);
+    let surfaces = lay_raw(&net, &base, &levels);
+    let top_half = net.reaches[0].channel.top_m() / 2.0;
+    let catalog = water_catalog();
+    let sheets = sheets_of(&surfaces, &catalog, "1#0", WaterClass::Stream);
+    assert!(sheets.len() > 3);
+    for s in &sheets {
+        assert!(
+            s.half_width >= top_half - 0.05,
+            "a piece reaches {:.2} m to a side, the top half width is {top_half:.2}",
+            s.half_width
+        );
+    }
+}

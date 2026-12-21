@@ -1003,9 +1003,16 @@ fn lay_chain(
         }
         leaks_of(base, &laid, &mut leak);
         for piece in &laid {
-            if piece.short_rows {
+            // the metres of the piece whose own trough its rows cannot cover: a pool of 10 m inside a longer piece is 10 m
+            let wide_m = run
+                .nodes
+                .iter()
+                .filter(|node| node.arc >= piece.arc.0 && node.arc <= piece.arc.1)
+                .filter(|node| 2.0 * node.need.unwrap_or(ctx.top_half) > rows_cover(piece))
+                .count();
+            if piece.short_rows && wide_m > 0 {
                 let deficit = 2.0 * piece.need - rows_cover(piece);
-                short_run += piece.arc.1 - piece.arc.0;
+                short_run += f64::from(u32::try_from(wide_m).unwrap_or(u32::MAX)) * run.step;
                 if short_worst.is_none_or(|(have, _, _)| deficit > have) {
                     short_worst = Some((deficit, piece.need, piece.chord.middle(0.0)));
                 }
