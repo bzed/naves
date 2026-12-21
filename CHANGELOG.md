@@ -398,6 +398,14 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- **A bank on a hillside stands on the first vertices outside its bed, and the apron falls from there**: the crest of a
+  channel used to be wherever the class's 1:1 or 1:1.5 profile reached the grid, so on a cross slope of 20 % or more the
+  downhill bank was left on the falling apron, under the water's surface (1,182 of 13,746 samples of a real map had the
+  water more than 0.5 m over the lower side). The crest now lies on the ring of vertices just outside the bed, at the bank
+  top and at most `BANK_BUILD_MAX_M` above their own ground, and the apron of a built bank falls from it at the class's
+  slope. Where a lake's backwater holds the water above the ground the cap does not apply: the channel is built to the
+  water's own surface, which is the lake's. With the water stage on only.
+
 - **A lake's dug bed and shore are held against the roads and the rails**: the carve dug the bed, but no lake vertex was
   marked as the water's ground, so a road across a lake filled the bed back up (972 lake vertices by more than 0.3 m on a
   real map, 717 of them above the lake's level) and a road beside it shaped the shore, with nothing said about it. A lake's

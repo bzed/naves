@@ -612,6 +612,17 @@ impl Bed {
     }
 }
 
+/// How high the ground of a vertex may be built up, in metres: [`BANK_BUILD_MAX_M`] above its own ground, and no limit
+/// where the water itself stands above that ground, which is the backwater of a lake or the first knot of an outflow —
+/// there the water's own surface holds the ground and the bank is not a bank but the bed (ruling I5, review finding N4).
+fn built_cap(bank_top: f64, depth_m: f64, ground: f64) -> f64 {
+    if bank_top - depth_m > ground {
+        f64::INFINITY
+    } else {
+        ground + BANK_BUILD_MAX_M
+    }
+}
+
 /// The figures of a channel, made safe: a bed of no width, a depth that is no depth and a slope that is no slope leave a
 /// channel that digs nothing rather than one that digs everything.
 fn figures(channel: Channel) -> (f64, f64, f64) {
@@ -676,6 +687,45 @@ fn dig_reach(
             .any(|&(from, to)| from.is_finite() && to.is_finite() && along >= from && along <= to)
     };
     let size = base.size;
+    // the vertices in the bed, and the ones just outside it: the crest of the banks stands on those, at the bank top
+    // (review finding N4). A channel on a hillside used to have its downhill crest left on the falling apron, under the
+    // water's surface, because a V of one cell width took the whole cell and the next vertex was already the apron
+    let mut in_bed: BTreeSet<usize> = BTreeSet::new();
+    for (&vertex, &(distance, along)) in &nearest {
+        if left_out(along) {
+            continue;
+        }
+        let (col, row) = vertex_column_and_row(size, vertex);
+        if (narrow && corner_of_a_crossed_cell(&crossed, col, row)) || distance <= bed_half {
+            in_bed.insert(vertex);
+        }
+    }
+    let mut crest: BTreeSet<usize> = BTreeSet::new();
+    for &vertex in &in_bed {
+        let (col, row) = vertex_column_and_row(size, vertex);
+        let (col, row) = (i64::from(col), i64::from(row));
+        let last = i64::from(size).saturating_sub(1);
+        for (col, row) in [
+            (col, row - 1),
+            (col, row + 1),
+            (col - 1, row),
+            (col + 1, row),
+        ] {
+            if col < 0 || row < 0 || col > last || row > last {
+                continue;
+            }
+            #[expect(
+                clippy::cast_possible_truncation,
+                clippy::cast_sign_loss,
+                reason = "a column and a row of the grid, checked not to be negative and within it"
+            )]
+            let neighbour = (col as u32, row as u32);
+            let index = vertex_index(base, neighbour.0, neighbour.1);
+            if !in_bed.contains(&index) {
+                crest.insert(index);
+            }
+        }
+    }
     for (&vertex, &(distance, along)) in &nearest {
         if left_out(along) {
             continue;
@@ -683,34 +733,33 @@ fn dig_reach(
         let Some(&ground) = base.h.get(vertex) else {
             continue;
         };
-        let (col, row) = vertex_column_and_row(size, vertex);
         let Some(bank_top) = levels.bank_top(&reach.id, along) else {
             continue;
         };
         let line = bank_top - depth_m + (distance - bed_half).max(0.0) * slope;
         let ground = f64::from(ground);
-        if narrow && corner_of_a_crossed_cell(&crossed, col, row) {
+        let cap = built_cap(bank_top, depth_m, ground);
+        if in_bed.contains(&vertex) {
             // the bed of a narrow channel is the V of the cells its line crosses, at the bed depth, held, and a bank
             // is as low here as everywhere: the cap of BANK_BUILD_MAX_M holds a level far above its ground back
-            bed.claim(vertex, (bank_top - depth_m).min(ground + BANK_BUILD_MAX_M));
+            bed.claim(vertex, (bank_top - depth_m).min(cap));
             bed.inside.insert(vertex);
             continue;
         }
-        if distance <= top_half {
-            // inside the channel: the bank is built up where the level stands above the ground, and cut where it
-            // stands below it; no bank is built more than BANK_BUILD_MAX_M above its own ground (ruling I5)
-            bed.claim(vertex, line.min(ground + BANK_BUILD_MAX_M));
+        if crest.contains(&vertex) {
+            // the crest of the bank, on the first vertices outside the bed
+            bed.claim(vertex, bank_top.min(cap));
             bed.inside.insert(vertex);
-        } else {
-            // beyond the top of the banks the cut goes on at the class's slope up to the ground, never above it,
-            // and a bank that was built falls away at the class's slope to the ground instead of standing as a wall
-            bed.cut(vertex, line, ground);
-            bed.fill(
-                vertex,
-                (bank_top - (distance - top_half) * slope).min(ground + BANK_BUILD_MAX_M),
-                ground,
-            );
+            continue;
         }
+        // beyond the crest the cut goes on at the class's slope up to the ground, never above it, and the apron of a
+        // bank that was built falls away from the crest at that slope instead of standing as a wall (ruling I5, N4)
+        bed.cut(vertex, line, ground);
+        bed.fill(
+            vertex,
+            (bank_top - (distance - bed_half - cell).max(0.0) * slope).min(cap),
+            ground,
+        );
     }
     if let Some(strip) = channel_strip(reach, levels, bed_half) {
         bed.strips.push(strip);

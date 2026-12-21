@@ -4968,8 +4968,10 @@ fn a_river_bed_is_surface_minus_depth_with_1_5_banks() {
     for row in 43..=57 {
         assert_close(vertex_at(&carved.heightmap, 50, row), bed);
     }
-    // the bank at 1:1.5: 1 m up for every 1.5 m out, from the bed's edge
-    assert_close(vertex_at(&carved.heightmap, 50, 59), 98.0 + 2.0 / 3.0);
+    // the crest of the bank stands on the first vertex outside the bed, at the bank top (review finding N4): the 1:1.5
+    // of the class is a step of one cell there, and the ground beyond it is not cut
+    assert_close(vertex_at(&carved.heightmap, 50, 59), 100.0);
+    assert_close(vertex_at(&carved.heightmap, 50, 42), 100.0);
     assert_close(vertex_at(&carved.heightmap, 50, 61), 100.0);
     // and beyond the top of the banks nothing is cut: the cut only follows the ground up
     assert_close(vertex_at(&carved.heightmap, 50, 62), 100.0);
@@ -5024,23 +5026,14 @@ fn the_channel_s_figures_are_the_corridor_s() {
     // the bed is the class's 3 m wide and the banks reach the bank top 2.1 m from the centre line
     assert_close(channel.top_m(), 4.2);
     let bed = bed_of(WaterClass::Stream, 100.0);
-    for row in [49_u32, 51] {
+    for row in [49_u32, 50, 51] {
         assert_close(vertex_at(&carved.heightmap, 50, row), bed);
     }
-    // the outermost vertex the water lowers is 2 m out, and the next one keeps the ground: the top width the carved
-    // ground shows is 4 m, which is the corridor's 4.2 m within a cell
-    let mut half = 0.0_f64;
-    for row in 40..60 {
-        if vertex_at(&carved.heightmap, 50, row) < 100.0 - 1e-6 {
-            half = half.max((f64::from(row) - 50.0).abs());
-        }
+    // the crest of the banks stands on the first vertices outside the bed, 2 m from the centre line, which is the
+    // corridor's 2.1 m within a cell (review finding N4)
+    for row in [48_u32, 52] {
+        assert_close(vertex_at(&carved.heightmap, 50, row), 100.0);
     }
-    assert!(
-        (2.0 * half - channel.top_m()).abs() <= 1.0,
-        "the carved top width is {} m, not the {} m of the corridor",
-        2.0 * half,
-        channel.top_m()
-    );
 }
 
 #[test]
@@ -5058,26 +5051,27 @@ fn a_level_above_the_ground_gets_built_banks() {
     )]);
     let levels = flat_bank(&net, 103.0);
     let (carved, _findings) = carve(&base, &net, &levels, &BTreeMap::new(), DEFAULT_LAKE_DEPTH_M);
-    // the bed is filled 1 m up, which is the most a bank may be built above its ground
+    // the bed is filled to the channel's figures, 2 m under the bank top, and the crest of the banks stands on the
+    // first vertices outside it at that top: where the water stands above its ground the cap of a bank does not apply
+    // (ruling I5, review finding N4)
     let most = 101.0;
     assert_close(vertex_at(&carved.heightmap, 50, 60), most);
     assert_close(vertex_at(&carved.heightmap, 50, 54), most);
-    assert_close(vertex_at(&carved.heightmap, 50, 51), most);
-    // the top of the banks stands 10.5 m from the centre line, and its figures would be 103 m: the cap holds it at 101
-    assert_close(vertex_at(&carved.heightmap, 50, 50), most);
-    assert_close(vertex_at(&carved.heightmap, 50, 71), most);
-    // outside the top of the banks the apron falls away at the class's slope down to the ground: 5 m out it is under it
+    assert_close(vertex_at(&carved.heightmap, 50, 52), 103.0);
+    assert_close(vertex_at(&carved.heightmap, 50, 69), 103.0);
+    // the apron falls away from the crest at the class's slope: 1:1.5, so 2 m out of the crest it is 1.33 m down
+    assert_close(vertex_at(&carved.heightmap, 50, 51), 103.0 - 1.0 / 1.5);
+    assert_close(vertex_at(&carved.heightmap, 50, 50), 103.0 - 2.0 / 1.5);
+    assert_close(vertex_at(&carved.heightmap, 50, 49), most);
+    // and past the apron the ground is not raised at all: the water above its ground is the lake's
     assert_close(vertex_at(&carved.heightmap, 50, 76), 100.0);
     assert_close(vertex_at(&carved.heightmap, 50, 45), 100.0);
-    // and the apron is a slope, not a step: two cells out of the top of the banks it lies on the way down to the ground
-    let apron = vertex_at(&carved.heightmap, 50, 75);
+    // the apron is a slope, not a step
+    let apron = vertex_at(&carved.heightmap, 50, 71);
     assert!(
-        apron > 100.0 && apron < most,
+        apron > 100.0 && apron < 103.0,
         "the apron outside the banks is {apron:.2} m, not between the ground and the bank top"
     );
-    // the first cell outside the top of the banks is the apron at the cap, and past it the ground is not raised at all:
-    // the water above its ground is the lake's and the planes of the surface cover it
-    assert_close(vertex_at(&carved.heightmap, 50, 49), most);
     assert!(carved.fill_m3 > 0.0);
     assert_close(carved.cut_m3, 0.0);
 }
@@ -5109,6 +5103,114 @@ fn a_moved_reach_is_dug_where_it_was_moved_to_and_not_where_it_was_drawn() {
     assert_close(vertex_at(&carved.heightmap, 50, 70), bed);
     // and the line it was drawn on keeps its ground
     assert_close(vertex_at(&carved.heightmap, 50, 50), 100.0);
+}
+
+#[test]
+fn a_bank_on_a_cross_slope_has_its_crest_on_the_first_vertices_outside_the_bed() {
+    // The crest of a channel on a hillside lies on the first vertices outside the bed, at the bank top and at most
+    // [`naves_core::water::beds::BANK_BUILD_MAX_M`] above their own ground; from there the apron falls at the class's
+    // slope (water plan Task 5, ruling I5, review finding N4). A V of one cell width that took the whole cell left the
+    // downhill crest on the falling apron, under the water's surface: on a 20 % slope the downhill side was no higher
+    // than the bed.
+    let cell = 2.0_f64;
+    let tol = 0.02;
+    for slope in [0.10_f64, 0.20, 0.40] {
+        let base = grid(cell, MAP_M, |_, y| 100.0 + y * slope);
+        for (id, line) in [
+            ("stream#0", vec![(40.0, 300.0), (400.0, 300.0)]),
+            ("stream#1", vec![(40.0, 60.0), (400.0, 100.0)]),
+        ] {
+            let net = net_of(vec![line_of(id, WaterClass::Stream, line.clone(), [1, 2])]);
+            let (levels, _found) = water_levels(&net, &base);
+            let (carved, _findings) =
+                carve(&base, &net, &levels, &BTreeMap::new(), DEFAULT_LAKE_DEPTH_M);
+            let (a, b) = (line[0], line[1]);
+            let (run_x, run_y) = (b.0 - a.0, b.1 - a.1);
+            let run = run_x.hypot(run_y);
+            let along_of = |col: u32, row: u32| {
+                let at = (f64::from(col) * cell, f64::from(row) * cell);
+                ((at.0 - a.0) * run_x + (at.1 - a.1) * run_y) / run
+            };
+            let inside = |col: u32, row: u32| {
+                let along = along_of(col, row);
+                along >= 2.0 && along <= run - 2.0
+            };
+            // the bed the carve dug: the ground it lowered
+            let mut bed: BTreeSet<(u32, u32)> = BTreeSet::new();
+            for row in 0..base.size {
+                for col in 0..base.size {
+                    if !inside(col, row) {
+                        continue;
+                    }
+                    let dug = vertex_at(&base, col, row) - vertex_at(&carved.heightmap, col, row);
+                    if dug > 0.01 {
+                        bed.insert((col, row));
+                    }
+                }
+            }
+            assert!(
+                bed.len() > 50,
+                "{id} on a {slope} slope: no bed was dug, {bed:?}"
+            );
+            // the first vertices outside the bed, which is where the crest of the bank stands
+            let mut crest: BTreeSet<(u32, u32)> = BTreeSet::new();
+            for &(col, row) in &bed {
+                for (dc, dr) in [(1_i32, 0_i32), (-1, 0), (0, 1), (0, -1)] {
+                    let (Some(col), Some(row)) = (
+                        col.checked_add_signed(dc).filter(|c| *c < base.size),
+                        row.checked_add_signed(dr).filter(|r| *r < base.size),
+                    ) else {
+                        continue;
+                    };
+                    if inside(col, row) && !bed.contains(&(col, row)) {
+                        crest.insert((col, row));
+                    }
+                }
+            }
+            assert!(
+                !crest.is_empty(),
+                "{id} on a {slope} slope read no crest at all"
+            );
+            // every one of them is at or above the water's surface
+            let mut faults: Vec<(u32, u32, f64, f64)> = Vec::new();
+            for &(col, row) in &crest {
+                let Some(bank_top) = levels.bank_top(id, along_of(col, row)) else {
+                    continue;
+                };
+                let surface = bank_top - BANK_FREEBOARD_M;
+                let ground = vertex_at(&carved.heightmap, col, row);
+                if ground < surface - tol {
+                    faults.push((col, row, ground, surface));
+                }
+            }
+            assert!(
+                faults.is_empty(),
+                "{id} on a {slope} slope: {} of {} vertices of the crest lie under the water's surface: {:?}",
+                faults.len(),
+                crest.len(),
+                &faults[..faults.len().min(6)]
+            );
+            // and no vertex is filled more than a bank may be built up
+            let most = naves_core::water::beds::BANK_BUILD_MAX_M + tol;
+            let over: Vec<(usize, f64)> = carved
+                .heightmap
+                .h
+                .iter()
+                .zip(&base.h)
+                .enumerate()
+                .filter_map(|(index, (after, before))| {
+                    let fill = f64::from(*after) - f64::from(*before);
+                    (fill > most).then_some((index, fill))
+                })
+                .collect();
+            assert!(
+                over.is_empty(),
+                "{id} on a {slope} slope: {} vertices are filled more than {most:.2} m: {:?}",
+                over.len(),
+                &over[..over.len().min(6)]
+            );
+        }
+    }
 }
 
 #[test]
@@ -5151,18 +5253,20 @@ fn a_stream_on_a_cross_slope_comes_down_instead_of_a_wall_going_up() {
     let allowed = naves_core::water::beds::BANK_BUILD_MAX_M + slope * 2.0 + 0.05;
     let mut highest = 0.0_f64;
     let mut worst = 0_usize;
-    for (index, (&before, &after)) in carved.heightmap.h.iter().zip(&base.h).enumerate() {
+    // `carved.heightmap` zipped with the ground: `after` is what the carve made, `before` its own ground
+    for (index, (&after, &before)) in carved.heightmap.h.iter().zip(&base.h).enumerate() {
         let fill = f64::from(after) - f64::from(before);
         if fill > highest {
             highest = fill;
             worst = index;
         }
     }
+    let side = usize::try_from(base.size).unwrap_or(1);
     #[expect(
         clippy::cast_possible_truncation,
         reason = "the index of a grid vertex of a small test grid"
     )]
-    let (col, row) = ((worst % 401) as u32, (worst / 401) as u32);
+    let (col, row) = ((worst % side) as u32, (worst / side) as u32);
     assert!(
         highest <= allowed,
         "a vertex was filled {highest:.2} m at ({col}, {row}), more than the {allowed:.2} m a bank may be"
@@ -5725,8 +5829,10 @@ fn only_the_bed_and_its_banks_are_held_not_the_cutting_above_them() {
     assert!(carved.held.get(index(60, 50)).copied().unwrap_or(false));
     // the bank: 1.5 m out is the stream's bed's edge, still inside the channel (its top is 2.1 m out)
     assert!(carved.held.get(index(60, 52)).copied().unwrap_or(false));
-    // and just beyond the top of the banks nothing is held
-    assert!(!carved.held.get(index(60, 53)).copied().unwrap_or(false));
+    // and the crest of the bank, on the first vertices outside the bed, is the channel's as well (review finding N4)
+    assert!(carved.held.get(index(60, 53)).copied().unwrap_or(false));
+    // while the cutting beyond the crest is not held
+    assert!(!carved.held.get(index(60, 55)).copied().unwrap_or(false));
     // the cutting beyond the top of the banks is dug (its ground is lower than it was) but not held
     let size_row = index(60, 58);
     let cut = f64::from(base.h.get(size_row).copied().unwrap_or(0.0))
