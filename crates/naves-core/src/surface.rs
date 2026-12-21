@@ -1156,31 +1156,24 @@ pub(crate) fn osm_decided_classes(
     Ok(rows.into_iter().flatten().collect())
 }
 
-/// The index (in `areas`) of the area that decides every cell of a grid of `size` cells of `cell_m` metres, `None`
-/// where no area covers it: the smallest area, of two equal ones the first. Row by row, south row first.
+/// The payload of the smallest area that covers every cell of a grid of `size` cells of `cell_m` metres (of two equal
+/// areas the one that comes first), `T::default()` where no area covers it. Row by row, south row first.
 ///
 /// # Errors
 ///
 /// [`SurfaceError::Projection`] if a position cannot be converted.
-pub(crate) fn osm_deciding_areas(
+pub(crate) fn osm_painted<T: Copy + Default>(
     project: &Project,
-    areas: &[LandPolygon],
+    areas: &[(LandPolygon, T)],
     size: u32,
     cell_m: f64,
-) -> Result<Vec<Option<u32>>, SurfaceError> {
-    let numbered: Vec<(LandPolygon, u32)> = areas
-        .iter()
-        .enumerate()
-        .map(|(i, a)| (a.clone(), u32::try_from(i).unwrap_or(u32::MAX)))
-        .collect();
-    let Some(layer) = GroundLayer::new(project, &numbered, size, cell_m, 0)? else {
-        return Ok(vec![None; usize::try_from(size).unwrap_or(0).pow(2)]);
-    };
-    let rows: Vec<Vec<Option<u32>>> = (0..size)
-        .into_par_iter()
-        .map(|row| (0..size).map(|col| layer.at(col, row)).collect())
-        .collect();
-    Ok(rows.into_iter().flatten().collect())
+) -> Result<Vec<T>, SurfaceError> {
+    Ok(
+        match GroundLayer::new(project, areas, size, cell_m, T::default())? {
+            Some(layer) => layer.class,
+            None => vec![T::default(); usize::try_from(size).unwrap_or(0).pow(2)],
+        },
+    )
 }
 
 /// The land cover and OSM data of a project, read for the window of its map.

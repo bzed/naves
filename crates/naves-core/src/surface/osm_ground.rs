@@ -128,7 +128,7 @@ const SPECIES_KEY_LETTERS: usize = 64;
 /// The most names kept from one `species` or `genus` list: the tags are untrusted and a list may be anything long.
 pub const MAX_SPECIES_NAMES: usize = 8;
 
-/// `Quercus robur` as `quercusrobur`: the first two words, letters only, lower case (at most 64 letters).
+/// `Quercus robur` as `quercusrobur`: the first two words, letters only, lower case.
 #[must_use]
 pub fn species_key(text: &str) -> Option<String> {
     let key: String = text
@@ -137,7 +137,6 @@ pub fn species_key(text: &str) -> Option<String> {
         .flat_map(str::chars)
         .filter(char::is_ascii_alphabetic)
         .map(|c| c.to_ascii_lowercase())
-        .take(SPECIES_KEY_LETTERS)
         .collect();
     (!key.is_empty()).then_some(key)
 }
@@ -145,7 +144,7 @@ pub fn species_key(text: &str) -> Option<String> {
 /// The species an area names: `species`, or `genus` when `species` gives no usable name; each is a list separated
 /// by `;` and every name is a [`species_key`] (`Quercus robur; Fagus sylvatica` is `["quercusrobur",
 /// "fagussylvatica"]`). Unusable parts are skipped, a name that came before is not repeated, and at most
-/// [`MAX_SPECIES_NAMES`] parts of a list are read. Empty when the tags name nothing.
+/// [`MAX_SPECIES_NAMES`] parts of a list are read, each cut to 64 letters. Empty when the tags name nothing.
 #[must_use]
 pub fn osm_species(tags: &BTreeMap<String, String>) -> Vec<String> {
     for key in ["species", "genus"] {
@@ -155,6 +154,10 @@ pub fn osm_species(tags: &BTreeMap<String, String>) -> Vec<String> {
             .split(';')
             .take(MAX_SPECIES_NAMES)
             .filter_map(species_key)
+            .map(|mut name| {
+                name.truncate(SPECIES_KEY_LETTERS);
+                name
+            })
         {
             if !names.contains(&name) {
                 names.push(name);

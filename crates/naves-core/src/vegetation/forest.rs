@@ -24,15 +24,16 @@ use crate::osm::LandPolygon;
 use crate::project::{Project, Scale};
 use crate::surface::GeoLattice;
 use crate::surface::{
-    SurfaceClass, SurfaceError, SurfaceGrid, SurfaceSources, osm_decided_classes,
-    osm_deciding_areas, osm_leaf,
+    SurfaceClass, SurfaceError, SurfaceGrid, SurfaceSources, osm_decided_classes, osm_leaf,
+    osm_painted,
 };
 
-pub use crate::surface::osm_species;
 use crate::surround::Surroundings;
 
 use super::bands::{Band, Wander, band_for, effective_height_m, position_roll};
 use super::tags::Leaf;
+
+pub use crate::surface::osm_species;
 
 /// Connected forest under this many real hectares is a tree group, not forest.
 pub const GROUP_BELOW_HA: f64 = 0.1;
@@ -266,8 +267,8 @@ impl Forest {
             .map_or(&[], Vec::as_slice)
     }
 
-    /// The wood at the position. For a place that is no forest the wood of the nearest forest: of the 8 cells (the
-    /// 4 along the axes, then the 4 diagonals) at the cell distance of the place, or one cell further (the chamfer
+    /// The wood at the position. For a place that is no forest the wood of the nearest forest: of the 8 directions (the
+    /// 4 along the axes, then the 4 diagonals, each at the rounded down and the rounded up offset) at the cell distance of the place, or one cell further (the chamfer
     /// distance is rounded up), the first that is forest. `None` when nothing is found there, and when the
     /// distance is capped at 255 cells.
     #[must_use]
@@ -284,17 +285,22 @@ impl Forest {
             return None;
         }
         for reach in [d, d + 1] {
-            // a diagonal step costs 4/3 of a cell
-            let diagonal = (reach * 3).div_ceil(4);
+            // a diagonal step costs 4/3 of a cell: the diagonal offset lies between these two
+            let low = ((reach * 3) / 4).max(1);
+            let high = (reach * 3).div_ceil(4).max(1);
             let probes = [
                 (1, 0, reach),
                 (-1, 0, reach),
                 (0, 1, reach),
                 (0, -1, reach),
-                (1, 1, diagonal),
-                (-1, 1, diagonal),
-                (1, -1, diagonal),
-                (-1, -1, diagonal),
+                (1, 1, low),
+                (-1, 1, low),
+                (1, -1, low),
+                (-1, -1, low),
+                (1, 1, high),
+                (-1, 1, high),
+                (1, -1, high),
+                (-1, -1, high),
             ];
             for (sx, sy, n) in probes {
                 let (Some(c), Some(r)) =
@@ -897,45 +903,28 @@ impl Forest {
             return Ok(());
         }
         let size = u32::try_from(self.size).unwrap_or(0);
-        let (polygons, rest): (Vec<LandPolygon>, Vec<(u8, Vec<String>)>) = areas
-            .into_iter()
-            .map(|a| (a.polygon, (a.leaf, a.species)))
-            .unzip();
-        let winners = osm_deciding_areas(project, &polygons, size, self.cell_m)?;
-        drop(polygons);
-        self.leaf = winners
-            .iter()
-            .map(|w| {
-                w.and_then(|i| rest.get(usize::try_from(i).ok()?))
-                    .map_or(0, |(leaf, _)| *leaf)
-            })
-            .collect();
         // the distinct non-empty lists, numbered from 1 (a map with more than 65535 of them leaves the rest unnamed)
-        let mut numbered: BTreeMap<&[String], u16> = BTreeMap::new();
-        let mut area_list: Vec<u16> = Vec::with_capacity(rest.len());
-        for (_, names) in &rest {
-            let id = if names.is_empty() {
+        let mut numbered: BTreeMap<Vec<String>, u16> = BTreeMap::new();
+        let mut painted: Vec<(LandPolygon, (u8, u16))> = Vec::with_capacity(areas.len());
+        for area in areas {
+            let id = if area.species.is_empty() {
                 0
-            } else if let Some(&id) = numbered.get(names.as_slice()) {
+            } else if let Some(&id) = numbered.get(&area.species) {
                 id
             } else if let Ok(id) = u16::try_from(numbered.len() + 1) {
-                numbered.insert(names.as_slice(), id);
-                self.lists.push(names.clone());
+                numbered.insert(area.species.clone(), id);
+                self.lists.push(area.species);
                 id
             } else {
                 0
             };
-            area_list.push(id);
+            painted.push((area.polygon, (area.leaf, id)));
         }
+        let layer = osm_painted(project, &painted, size, self.cell_m)?;
+        drop(painted);
+        self.leaf = layer.iter().map(|&(leaf, _)| leaf).collect();
         if !self.lists.is_empty() {
-            self.species = winners
-                .iter()
-                .map(|w| {
-                    w.and_then(|i| area_list.get(usize::try_from(i).ok()?))
-                        .copied()
-                        .unwrap_or(0)
-                })
-                .collect();
+            self.species = layer.iter().map(|&(_, list)| list).collect();
         }
         Ok(())
     }

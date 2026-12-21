@@ -737,6 +737,100 @@ fn the_signed_distance_is_positive_inside_and_negative_outside() {
 }
 
 #[test]
+fn a_wood_that_is_only_diagonally_near_is_found() {
+    // one forest cell at (30, 30); the places around it are one and two cells away on the diagonal
+    let f = Forest::from_fn(60, 1.0, |col, row| col == 30 && row == 30);
+    let w = f.wood((30.5, 30.5)).unwrap();
+    for (x, y) in [(29.5, 29.5), (31.5, 29.5), (29.5, 31.5), (31.5, 31.5)] {
+        assert_eq!(f.wood((x, y)), Some(w), "one diagonal step from {x},{y}");
+    }
+    for (x, y) in [(28.5, 28.5), (32.5, 32.5), (28.5, 32.5), (32.5, 28.5)] {
+        assert_eq!(f.wood((x, y)), Some(w), "two diagonal steps from {x},{y}");
+    }
+}
+
+#[test]
+fn the_signed_distance_is_right_on_a_slanted_outline() {
+    // forest below the line x + y = 400.5 (between the cell centres)
+    let f = Forest::from_fn(400, 1.0, |col, row| col + row < 400);
+    for (x, y) in [
+        (150.5, 220.5),
+        (170.5, 200.5),
+        (190.5, 190.5),
+        (120.5, 280.5),
+        (200.5, 250.5),
+        (100.5, 100.5),
+    ] {
+        let truth = (400.5 - (x + y)) / std::f64::consts::SQRT_2;
+        if truth.abs() > 40.0 {
+            continue;
+        }
+        let got = f.signed_edge_m((x, y));
+        assert!(
+            (got - truth).abs() <= 1.5,
+            "at {x},{y}: {got} against {truth}"
+        );
+    }
+}
+
+#[test]
+fn the_signed_distance_is_right_on_a_round_outline() {
+    // forest inside a circle of 150 m around (200, 200)
+    let radius = 150.0;
+    let f = Forest::from_fn(400, 1.0, |col, row| {
+        (f64::from(col) + 0.5 - 200.0).hypot(f64::from(row) + 0.5 - 200.0) < radius
+    });
+    let mut checked = 0;
+    for deg in (0..360).step_by(15) {
+        let a = f64::from(deg).to_radians();
+        for d in [132.0, 140.0, 145.0, 155.0, 160.0, 168.0] {
+            let (x, y) = (200.0 + d * a.cos(), 200.0 + d * a.sin());
+            let got = f.signed_edge_m((x, y));
+            assert!(
+                (got - (radius - d)).abs() <= 1.5,
+                "at {x},{y}: {got} against {}",
+                radius - d
+            );
+            checked += 1;
+        }
+    }
+    assert_eq!(checked, 24 * 6);
+}
+
+#[test]
+fn equal_areas_with_different_species_have_the_winner_of_the_leaf_type() {
+    let tagged = |a: &'static str, b: &'static str| -> Vec<Area<'static>> {
+        let first: &'static [(&'static str, &'static str)] = Box::leak(
+            vec![
+                ("landuse", "forest"),
+                ("leaf_type", "broadleaved"),
+                ("species", a),
+            ]
+            .into_boxed_slice(),
+        );
+        let second: &'static [(&'static str, &'static str)] = Box::leak(
+            vec![
+                ("landuse", "forest"),
+                ("leaf_type", "needleleaved"),
+                ("species", b),
+            ]
+            .into_boxed_slice(),
+        );
+        vec![
+            (1, 500.0, 500.0, 100.0, first),
+            (2, 500.0, 500.0, 100.0, second),
+        ]
+    };
+    let f = World::new(Some(&|_, _| 10), &tagged("Quercus robur", "Picea abies")).forest();
+    // the area read first wins both
+    assert_eq!(f.osm_leaf((500.0, 500.0)), Some(Leaf::Broadleaved));
+    assert_eq!(f.osm_species((500.0, 500.0)), ["quercusrobur"]);
+    let f = World::new(Some(&|_, _| 10), &tagged("Picea abies", "Quercus robur")).forest();
+    assert_eq!(f.osm_leaf((500.0, 500.0)), Some(Leaf::Broadleaved));
+    assert_eq!(f.osm_species((500.0, 500.0)), ["piceaabies"]);
+}
+
+#[test]
 fn an_all_forest_map_has_no_edge() {
     let f = Forest::from_fn(50, 1.0, |_, _| true);
     assert!(f.signed_edge_m((25.0, 25.0)) > 100.0);
