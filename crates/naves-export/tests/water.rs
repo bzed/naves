@@ -481,3 +481,210 @@ fn a_water_model_that_cannot_be_measured_is_no_warning_with_the_stage_off() {
         on.warnings
     );
 }
+
+/// The plan the build's placement makes for `p`, with `stages`, on the ground `base` the water stage starts from.
+fn plan_of(
+    proj: &std::path::Path,
+    p: &naves_core::project::Project,
+    env: &common::FakeEnv,
+    base: &naves_core::heightmap::Heightmap,
+    stages: Stages,
+) -> naves_export::generate::RoadPlan {
+    let frame = MapGeo::new(p).unwrap();
+    let tools = env.tools();
+    let data = naves_core::osmcopy::project_data(proj, p).unwrap();
+    let read = naves_export::generate::read_as_built(
+        proj,
+        p,
+        &frame,
+        stages.rail,
+        stages.water,
+        data.as_deref(),
+        &quiet,
+    )
+    .unwrap();
+    let catalog = naves_export::catalog_read::road_catalog(&tools, &tools.cache_dir).unwrap();
+    naves_export::generate::plan_roads_as_built(
+        &read,
+        p,
+        &catalog,
+        base,
+        &[],
+        &frame,
+        stages,
+        &[],
+        &quiet,
+    )
+    .unwrap()
+}
+
+#[test]
+fn roads_near_water_stay_above_its_level() {
+    // The water of a build holds the road where the road runs inside a channel or crosses a reach (water plan Task 5,
+    // ruling I2): every joint of a road inside the channel of a reach is at or above that reach's bank top, unless a
+    // finding says the road could not be held there. Without the ties the fixture's crossings stand in the beds.
+    let (_dir, env, proj) = setup();
+    let p = project_water(&proj);
+    let water_on = Stages {
+        water: true,
+        rail: false,
+        ..Stages::DEFAULT
+    };
+    // the ground the water stage starts from: the build without it
+    let off = generate_with(
+        &proj,
+        &p,
+        &env.tools(),
+        Stages {
+            water: false,
+            ..water_on
+        },
+        &quiet,
+    )
+    .unwrap();
+    let plan = plan_of(&proj, &p, &env, &off.base, water_on);
+    let water_plan = plan.water.as_ref().expect("the plan has the water");
+    let water = naves_core::water::beds::Water::of(&water_plan.network, &water_plan.levels);
+    let tol = naves_core::water::beds::HELD_TOL_M;
+    let (mut inside, mut under) = (0_usize, Vec::new());
+    for strip in &plan.placed.profiles.strips {
+        for (k, &(x, y, z)) in strip.joints.iter().enumerate() {
+            // a deck is over the water, not in it: only the ground's own joints are held to the bank top
+            let bridge = strip.bridge.get(k).copied().unwrap_or(false)
+                || k.checked_sub(1)
+                    .and_then(|i| strip.bridge.get(i))
+                    .copied()
+                    .unwrap_or(false);
+            if bridge {
+                continue;
+            }
+            let Some((bank_top, _)) = water.channel_at((x, y)) else {
+                continue;
+            };
+            inside = inside.saturating_add(1);
+            if z < bank_top - tol {
+                under.push(((x, y), z, bank_top));
+            }
+        }
+    }
+    assert!(
+        inside > 0,
+        "no joint of a road lies inside a channel of the fixture's water"
+    );
+    assert!(
+        under.is_empty(),
+        "{} joints of the roads lie under the bank top of the water they are in: {:?}",
+        under.len(),
+        &under[..under.len().min(5)]
+    );
+}
+
+#[test]
+fn every_crossing_of_a_road_and_a_reach_is_tied_to_its_bank_top() {
+    // The height solve holds a road at the place it crosses a reach (water plan Task 5, ruling I2): the plan's ties carry
+    // one per crossing, at the crossing's own place on the road and at the bank top there. Without them, most crossings
+    // of the map are held by nothing but the terrain (review finding I2: 61 of 97 had no tie).
+    let (_dir, env, proj) = setup();
+    let p = project_water(&proj);
+    let water_on = Stages {
+        water: true,
+        rail: false,
+        ..Stages::DEFAULT
+    };
+    let off = generate_with(
+        &proj,
+        &p,
+        &env.tools(),
+        Stages {
+            water: false,
+            ..water_on
+        },
+        &quiet,
+    )
+    .unwrap();
+    let plan = plan_of(&proj, &p, &env, &off.base, water_on);
+    let water_plan = plan.water.as_ref().expect("the plan has the water");
+    let water = naves_core::water::beds::Water::of(&water_plan.network, &water_plan.levels);
+    let mut crossings = 0_usize;
+    let mut untied = Vec::new();
+    for stretch in plan
+        .graph
+        .stretches
+        .iter()
+        .filter(|stretch| !stretch.tunnel && !stretch.bridge)
+    {
+        for (at, bank_top) in water.crossings(&stretch.points) {
+            crossings = crossings.saturating_add(1);
+            let tied = plan.banks.iter().any(|tie| {
+                tie.water
+                    && (tie.at_a.0 - at.0).hypot(tie.at_a.1 - at.1) < 0.5
+                    && (tie.at_b == at).then_some(true).unwrap_or_else(|| {
+                        matches!(tie.b, naves_core::corridor::TieEnd::Fixed(z) if (z - bank_top).abs() < 1e-6)
+                    })
+            });
+            if !tied {
+                untied.push((stretch.id.clone(), at, bank_top));
+            }
+        }
+    }
+    assert!(crossings > 0, "the fixture's road crosses no reach");
+    assert!(
+        untied.is_empty(),
+        "{crossings} crossings of a road and a reach, {} of them with no water tie: {:?}",
+        untied.len(),
+        &untied[..untied.len().min(5)]
+    );
+}
+
+#[test]
+fn a_road_in_a_bed_is_reported_as_the_water_s_and_never_as_by_hand() {
+    // A road the water could not hold above the bank top is a finding of the water's (water plan Task 5, ruling I1): the
+    // message says the water holds the ground, never that ground was shaped by hand, because none of the fixture's ground
+    // was (review findings I1 and M1).
+    let (_dir, env, proj) = setup();
+    let p = project_water(&proj);
+    let on = generate_with(
+        &proj,
+        &p,
+        &env.tools(),
+        Stages {
+            water: true,
+            rail: false,
+            ..Stages::DEFAULT
+        },
+        &quiet,
+    )
+    .unwrap();
+    let found: Vec<&naves_core::validate::Violation> = on
+        .violations
+        .iter()
+        .filter(|v| v.rule == Rule::RoadInWater)
+        .collect();
+    assert!(
+        !found.is_empty(),
+        "the fixture's road stands in a bed and nothing says so: {:?}",
+        on.violations
+    );
+    for violation in &found {
+        assert!(
+            violation.message.contains("the water holds the ground"),
+            "{}",
+            violation.message
+        );
+        assert!(
+            !violation.message.contains("shaped by hand"),
+            "{}",
+            violation.message
+        );
+    }
+    assert!(
+        on.violations
+            .iter()
+            .all(|v| !v.message.contains("shaped by hand")),
+        "no ground of the fixture was shaped by hand: {:?}",
+        on.violations
+            .iter()
+            .filter(|v| v.message.contains("shaped by hand"))
+            .collect::<Vec<_>>()
+    );
+}

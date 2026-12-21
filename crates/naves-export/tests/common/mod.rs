@@ -23,7 +23,7 @@ use std::sync::{Arc, Mutex};
 use naves_core::edits::{By, ElementId, WayAction, WayEdit, WayEdits};
 use naves_core::project::Project;
 use naves_export::generate::{Generated, Stages};
-use naves_export::testing::FakeEnv;
+pub use naves_export::testing::FakeEnv;
 use tiff::encoder::{TiffEncoder, colortype};
 use tiff::tags::Tag;
 use tracing::field::{Field, Visit};
