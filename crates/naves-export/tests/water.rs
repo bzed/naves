@@ -1236,15 +1236,12 @@ fn a_footprint_over_a_held_bed_is_the_water_s_finding_in_a_grid_build() {
 }
 
 #[test]
-fn a_road_across_the_pit_of_a_lake_keeps_to_the_water_and_to_the_beds_in_a_grid_build() {
-    // The grid solve's own water rule and the flags of the beds it is given (review finding T1, fix round 3 item C). The
-    // lake lies over a hollow that is lower than its bed (`lake_depth_m` 1.5), so the carve digs nothing in the middle,
-    // the water holds no vertex there and stands up to 4 m over the ground the road across it lies on: only the water's
-    // row keeps the road out of it. Measured on the fixture, the road's ground at the middle of the lake is
-    //   500.00 m with the rule, 496.80 m with the closure of the build back to `|_, _| None`;
-    // and 15 m to either side, beside the shore the water holds, 499.70 m with the beds among the vertices that keep their
-    // height and 500.01 m with the hand's flags only (the solve then moves the beds and raises the road's ground
-    // beside them).
+fn a_road_across_the_pit_of_a_lake_keeps_the_ground_the_water_holds_in_a_grid_build() {
+    // Every vertex in a lake's water is held, also one whose ground lies below the bed (review finding N12), so a road
+    // across a hollow that is lower than the lake's bed (`lake_depth_m` 1.5, the lake at 500 m) keeps the hollow's own
+    // ground in a grid build too: 496.25 m at the middle, rising with the hollow to 500 m outside the shore. The grid solve's
+    // own water row (`GridInput::water_level`) is then redundant for a lake: with it taken out the ground differs by
+    // millimetres only (checked, T1 of fix round 3), so what this test shows is the hold, not the row.
     let (_dir, env, proj) = setup();
     let mut p = common::project_water_lake_pit(&proj);
     p.roads.height_solve = naves_core::project::HeightSolve::Grid;
@@ -1266,16 +1263,48 @@ fn a_road_across_the_pit_of_a_lake_keeps_to_the_water_and_to_the_beds_in_a_grid_
         let at = in_the_build(&frame, x, 500.0);
         f64::from(on.heightmap.sample(at.0, at.1).height)
     };
+    let middle = road_at(500.0);
     assert!(
-        road_at(500.0) >= 499.9,
-        "the road at the middle of the lake is {:.2} m, under the water's 500 m",
-        road_at(500.0)
+        (496.0..=496.5).contains(&middle),
+        "the road at the middle of the lake is {middle:.2} m, not the hollow's 496.25 m"
     );
-    for x in [485.0, 515.0] {
+    for (x, low, high) in [(485.0, 497.8, 498.2), (515.0, 497.8, 498.2)] {
         let height = road_at(x);
         assert!(
-            (499.5..=499.9).contains(&height),
-            "the road at x = {x} is {height:.2} m: not the 499.70 m it has beside the beds the water holds"
+            (low..=high).contains(&height),
+            "the road at x = {x} is {height:.2} m: not the held bed's 498.00 m"
+        );
+    }
+}
+
+#[test]
+fn the_beds_the_water_holds_are_among_the_vertices_the_grid_solve_keeps_in_a_build() {
+    // The grid solve is given the vertices the beds hold as well as the hand's (review finding T1, fix round 3). The
+    // river across the crest of the ridge has its trench cut through the flat ground beside the rise: handed the hand's
+    // flags only, the solve moves the ground of the trench and raises it by 1.9 m at (238, 206) and its neighbours
+    // (500.15 m with the beds held, 502.00 m without); 493 vertices differ by more than 0.1 m.
+    let (_dir, env, proj) = setup();
+    let mut p = common::project_water_crest_river(&proj);
+    p.roads.height_solve = naves_core::project::HeightSolve::Grid;
+    let on = generate_with(
+        &proj,
+        &p,
+        &env.tools(),
+        Stages {
+            water: true,
+            rail: false,
+            ..Stages::DEFAULT
+        },
+        &quiet,
+    )
+    .unwrap();
+    let size = usize::try_from(on.heightmap.size).unwrap();
+    let at = |col: usize, row: usize| f64::from(*on.heightmap.h.get(row * size + col).unwrap());
+    for col in [238, 239, 240] {
+        let height = at(col, 206);
+        assert!(
+            (499.9..=501.0).contains(&height),
+            "the ground at ({col}, 206) is {height:.2} m: the beds the water holds were not held in the grid solve"
         );
     }
 }
