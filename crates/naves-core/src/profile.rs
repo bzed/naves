@@ -54,6 +54,12 @@ const SMOOTHNESS: f64 = 30.0;
 /// ground over a road of a lower rank (design 5.3: water, then rails, then roads).
 pub const RAIL_RANK: u8 = 7;
 
+/// The rank of a channel's strip: above every road family and above a railway's strip. A channel holds the ground it
+/// dug against both (design 5.7: water, then rails, then roads), and its strip carries no road slots — it is no road of
+/// the network, only the cross-section of a waterway for the bank between a channel and a line beside it (corridor plan
+/// Task 19, water plan [`crate::water::beds`]).
+pub const CHANNEL_RANK: u8 = RAIL_RANK + 1;
+
 /// The importance of a road when two want the same ground: higher wins.
 pub(crate) fn rank(family: Family) -> u8 {
     match family {

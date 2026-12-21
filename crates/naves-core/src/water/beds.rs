@@ -1,0 +1,572 @@
+// SPDX-FileCopyrightText: 2026 Bernd Zeimetz <bernd@bzed.de>
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+//! The beds the water digs (spec 2026-11-28, 5.4 and 5.7; water plan Task 5): the channel of every reach and the bed
+//! and the shore of every lake, carved into the terrain, and which vertices they set.
+//!
+//! **Every reach is dug over its whole length**, on the line the network has it on — the moved one where the corridor
+//! step moved it — from the reach's [`Channel`]: a level bed [`Channel::bed_m`] wide, its banks at the class's
+//! [`Channel::bank_slope`], and the bank top of [`Levels::bank_top`] at the top of the banks. The bed lies
+//! [`Channel::depth_m`] below the bank top, and the water surface
+//! [`BANK_FREEBOARD_M`](crate::water::BANK_FREEBOARD_M) below it (ruling F2). Where the
+//! bank top stands above the ground the banks are built up, where it stands below the channel is cut, and beyond the top
+//! of the banks the cut goes on at the class's slope up to the ground — as far as [`MAX_CUT_REACH_M`] from the centre,
+//! so that a reach through a spur cannot take the whole spur with it.
+//!
+//! **A bed narrower than two cells** cannot be shaped exactly on the terrain grid: it is a V of one cell width at the bed
+//! depth instead, and it is counted in [`Carved::narrow`] per class (spec 5.4).
+//!
+//! **A lake** is lowered to its level less the lake's depth inside its outline, and its shore runs at 1:5 from the
+//! outline down to the bed (spec 5.5, ruling 5), so the bed is flat where the lake is deeper than its depth times [`SHORE_RUN`]
+//! metres inside. An island stays land, and an intermittent lake gets no bed at all.
+//!
+//! **The lowest claim wins a vertex** (ruling 4): where two reaches meet, the lower of their beds is the ground at the
+//! vertices both of them cover, so that no wall of ground is left in the mouth of a confluence.
+//!
+//! **The water holds the ground it dug** (ruling F14). The vertices a bed set come back in [`Carved::held`], one flag per
+//! vertex of [`Heightmap::h`], for `conform_held` to hold them against the roads and the railways: water, then rails,
+//! then roads (design 5.7). The channels themselves come back as [`RoadStrip`]s, [`CHANNEL_RANK`] above a railway's
+//! strip, for the banks between a channel and a road or track beside it (corridor plan Task 19).
+//!
+//! No input makes it panic: a reach of one point, a bank top that is not a number, a channel of no depth and a lake of
+//! no outline are all carried, the work is bounded by the box of each reach and of each lake plus what their banks reach,
+//! and the output is the same for the same input.
+
+use std::collections::BTreeMap;
+
+use crate::corridor::{Channel, Pt, WaterClass};
+use crate::heightmap::Heightmap;
+use crate::lot::segment_distance;
+use crate::profile::{CHANNEL_RANK, RoadStrip};
+use crate::water::levels::Levels;
+use crate::water::network::{FlowNetwork, Lake, Reach};
+
+/// How far from the centre line of a channel its cut may reach, in metres: beyond the top of its banks a cutting goes
+/// up to the original ground at the class's slope, and a reach that crosses a spur would otherwise take the ridge with
+/// it. Only the deepest cuts are stopped by it — a river's own top width is 21 m — so the limit is generous on purpose;
+/// what it leaves is a face, and the bed cut of the reach reports the place ([`Levels::bed_cut`]).
+pub const MAX_CUT_REACH_M: f64 = 30.0;
+
+/// How deep a cut counts as a deep one, in metres (ruling 3): the number of them and the deepest are what a report says
+/// about the cuttings the water makes ([`Carved::deep_cuts`], [`Carved::deepest_cut_m`]; water plan Task 8).
+pub const DEEP_CUT_M: f64 = 5.0;
+
+/// How far a lake's shore runs for every metre it rises, in metres: 1:5 from the outline down to the bed (spec 5.5,
+/// ruling 5).
+pub const SHORE_RUN: f64 = 5.0;
+
+/// How much a vertex must change, in metres, before the bed holds it: a vertex the carve leaves within this of its own
+/// ground is the ground's and not the bed's.
+pub const HELD_TOL_M: f64 = 0.05;
+
+/// The depth a lake's bed is taken at when the project gives none or one no bed can have, in metres: the default of the
+/// setting (`[water] lake_depth_m`, spec 5.5).
+pub const DEFAULT_LAKE_DEPTH_M: f64 = 3.0;
+
+/// What [`carve`] made: the terrain with its beds, and what the carve took and set.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Carved {
+    /// The terrain with the beds dug into it; [`Heightmap::h`] keeps its length.
+    pub heightmap: Heightmap,
+    /// One flag per vertex of [`Heightmap::h`], in the same order: the vertices a bed set, which `conform_held` holds
+    /// against the roads and the railways (ruling F14).
+    pub held: Vec<bool>,
+    /// The reaches whose bed is narrower than two cells, by class: their bed is a V of one cell width (spec 5.4).
+    pub narrow: BTreeMap<WaterClass, usize>,
+    /// What the carve dug away, in cubic metres: every vertex counts for the square of a cell.
+    pub cut_m3: f64,
+    /// What it built up, in cubic metres, by the same measure.
+    pub fill_m3: f64,
+    /// The channels as strips, one per reach that has a level: its bed as the strip's line, the class's bank slope as
+    /// its side and [`CHANNEL_RANK`] so that it holds the ground against a road and a railway. They carry no road slots,
+    /// and no height solve reads them yet (corridor plan Task 19).
+    pub strips: Vec<RoadStrip>,
+    /// How many vertices were cut deeper than [`DEEP_CUT_M`].
+    pub deep_cuts: usize,
+    /// The deepest cut of the map, in metres: 0 where nothing was cut that deep.
+    pub deepest_cut_m: f64,
+}
+
+/// Digs the beds of `net` into `base` (spec 2026-11-28, 5.4 and 5.7): a channel along every reach [`Levels`] has a bank
+/// top for, and a bed and a shore in every lake that has a level. `lake_depth_m` is the project's
+/// `[water] lake_depth_m`, the depth of a lake's bed below its level.
+///
+/// A span a reach leaves out at a culvert or a ford is empty here: the crossings are the next task's (water plan
+/// Task 7), and every reach is dug over its whole length today.
+#[must_use]
+pub fn carve(base: &Heightmap, net: &FlowNetwork, levels: &Levels, lake_depth_m: f64) -> Carved {
+    let _span = tracing::debug_span!("fn.water.carve").entered();
+    let cell = f64::from(base.cell_m);
+    let depth = if lake_depth_m.is_finite() && lake_depth_m > 0.0 {
+        lake_depth_m
+    } else {
+        DEFAULT_LAKE_DEPTH_M
+    };
+    let size = usize::try_from(base.size).unwrap_or(0);
+    let mut bed = Bed {
+        targets: BTreeMap::new(),
+        strips: Vec::new(),
+        narrow: BTreeMap::new(),
+    };
+    for reach in &net.reaches {
+        dig_reach(base, reach, levels, cell, &mut bed);
+    }
+    for lake in &net.lakes {
+        dig_lake(base, lake, levels, depth, cell, &mut bed);
+    }
+    // the lowest claim wins a vertex, which `Bed::claim` already keeps: the ground is written once per vertex
+    let mut heightmap = base.clone();
+    let mut held = vec![false; size.saturating_mul(size)];
+    let mut cut_m3 = 0.0_f64;
+    let mut fill_m3 = 0.0_f64;
+    let mut deep_cuts = 0_usize;
+    let mut deepest_cut_m = 0.0_f64;
+    let area_m2 = cell * cell;
+    for (&vertex, &target) in &bed.targets {
+        let Some(&ground) = base.h.get(vertex) else {
+            continue;
+        };
+        let ground = f64::from(ground);
+        if !target.is_finite() || !ground.is_finite() {
+            continue;
+        }
+        let cut = ground - target;
+        if cut > 0.0 {
+            cut_m3 += cut * area_m2;
+            if cut > DEEP_CUT_M {
+                deep_cuts = deep_cuts.saturating_add(1);
+                deepest_cut_m = deepest_cut_m.max(cut);
+            }
+        } else {
+            fill_m3 += -cut * area_m2;
+        }
+        if cut.abs() > HELD_TOL_M
+            && let Some(flag) = held.get_mut(vertex)
+        {
+            *flag = true;
+        }
+        if let Some(height) = heightmap.h.get_mut(vertex) {
+            *height = narrow(target);
+        }
+    }
+    Carved {
+        heightmap,
+        held,
+        narrow: bed.narrow,
+        cut_m3,
+        fill_m3,
+        strips: bed.strips,
+        deep_cuts,
+        deepest_cut_m,
+    }
+}
+
+/// What the carve collects over the reaches and the lakes, before the ground is written.
+struct Bed {
+    /// The lowest height every claimed vertex takes, by its index in [`Heightmap::h`].
+    targets: BTreeMap<usize, f64>,
+    /// The channels as strips, in the order of the reaches.
+    strips: Vec<RoadStrip>,
+    /// The reaches whose bed is narrower than two cells, by class.
+    narrow: BTreeMap<WaterClass, usize>,
+}
+
+impl Bed {
+    /// Claims `vertex` at `height`, keeping the lowest of what was claimed there before (ruling 4).
+    fn claim(&mut self, vertex: usize, height: f64) {
+        if !height.is_finite() {
+            return;
+        }
+        match self.targets.get_mut(&vertex) {
+            Some(have) if *have <= height => {}
+            Some(have) => *have = height,
+            None => {
+                self.targets.insert(vertex, height);
+            }
+        }
+    }
+
+    /// Claims `vertex` at `height` only where that lies below its own ground: beyond the top of the banks the carve
+    /// only digs, and never builds the ground up.
+    fn cut(&mut self, vertex: usize, height: f64, ground: f64) {
+        if height < ground {
+            self.claim(vertex, height);
+        }
+    }
+}
+
+/// The figures of a channel, made safe: a bed of no width, a depth that is no depth and a slope that is no slope leave a
+/// channel that digs nothing rather than one that digs everything.
+fn figures(channel: Channel) -> (f64, f64, f64) {
+    let sensible = |value: f64| value.is_finite() && value > 0.0;
+    let bed_m = if sensible(channel.bed_m) {
+        channel.bed_m
+    } else {
+        0.0
+    };
+    let depth_m = if sensible(channel.depth_m) {
+        channel.depth_m
+    } else {
+        0.0
+    };
+    // a bank that is no slope is as steep as a stream's, so that a broken channel still has banks
+    let slope = if sensible(channel.bank_slope) {
+        channel.bank_slope
+    } else {
+        1.0
+    };
+    (bed_m, depth_m, slope)
+}
+
+/// Digs the channel of `reach` into the terrain of `base` from the bank top of `levels`, over its whole length.
+///
+/// Nothing is dug for a reach of no points or one the solve has no bank top for: there is no line and no level to dig to.
+fn dig_reach(base: &Heightmap, reach: &Reach, levels: &Levels, cell: f64, bed: &mut Bed) {
+    let (bed_m, depth_m, slope) = figures(reach.channel);
+    let narrow = bed_m < 2.0 * cell;
+    let bed_half = if narrow { cell / 2.0 } else { bed_m / 2.0 };
+    let top_half = bed_half + depth_m / slope;
+    let reach_out = MAX_CUT_REACH_M.max(top_half);
+    let Some((lo, hi)) = line_box(&reach.points) else {
+        return;
+    };
+    let Some(box_) = grid_box(
+        base,
+        (lo.0 - reach_out, lo.1 - reach_out),
+        (hi.0 + reach_out, hi.1 + reach_out),
+    ) else {
+        return;
+    };
+    // a bed narrower than two cells is a V of one cell width (spec 5.4), and it is counted once it is dug
+    if narrow {
+        *bed.narrow.entry(reach.class).or_insert(0) += 1;
+    }
+    for row in box_.rows.0..=box_.rows.1 {
+        for col in box_.cols.0..=box_.cols.1 {
+            let vertex = vertex_index(base, col, row);
+            let Some(&ground) = base.h.get(vertex) else {
+                continue;
+            };
+            let at = (f64::from(col) * cell, f64::from(row) * cell);
+            let Some((distance, along)) = nearest_on(&reach.points, at) else {
+                continue;
+            };
+            if distance > reach_out {
+                continue;
+            }
+            let Some(bank_top) = levels.bank_top(&reach.id, along) else {
+                continue;
+            };
+            let line = bank_top - depth_m + (distance - bed_half).max(0.0) * slope;
+            if distance <= top_half {
+                // inside the channel: the bank is built up where the level stands above the ground, and cut where it
+                // stands below it
+                bed.claim(vertex, line);
+            } else {
+                // beyond the top of the banks the cut goes on at the class's slope up to the ground, never above it
+                bed.cut(vertex, line, f64::from(ground));
+            }
+        }
+    }
+    if let Some(strip) = channel_strip(reach, levels, bed_half) {
+        bed.strips.push(strip);
+    }
+}
+
+/// The channel of `reach` as a strip: its bed as the line, the class's bank slope as its side.
+///
+/// `half_width` is what the carve took as the bed's half width, which is half a cell where the bed is narrower than two
+/// cells. The strip carries no road slots and ranks [`CHANNEL_RANK`]: it is no road, and it holds the ground against one.
+fn channel_strip(reach: &Reach, levels: &Levels, half_width: f64) -> Option<RoadStrip> {
+    let mut joints: Vec<(f64, f64, f64)> = Vec::new();
+    let mut side_slope: Vec<f64> = Vec::new();
+    let mut along = 0.0_f64;
+    for (index, &(x, y)) in reach.points.iter().enumerate() {
+        let bank_top = levels.bank_top(&reach.id, along)?;
+        joints.push((x, y, bank_top - reach.channel.depth_m));
+        if index > 0 {
+            side_slope.push(reach.channel.bank_slope);
+        }
+        if let Some(next) = reach.points.get(index.saturating_add(1)) {
+            let span = (next.0 - x).hypot(next.1 - y);
+            if span.is_finite() {
+                along += span;
+            }
+        }
+    }
+    if joints.len() < 2 {
+        return None;
+    }
+    Some(RoadStrip {
+        slots: Vec::new(),
+        joints,
+        bridge: Vec::new(),
+        junction: Vec::new(),
+        side_slope,
+        half_width,
+        rank: CHANNEL_RANK,
+    })
+}
+
+/// Digs the bed and the shore of `lake` into the terrain of `base`: the bed `depth_m` below the lake's level inside its
+/// outline, the shore at 1:5 from the outline down to it (spec 5.5, ruling 5).
+///
+/// An island stays land: the rings of the holes are shores like the outline's, so the ground rises to them. An
+/// intermittent lake gets no bed: it holds its water only part of the year (ruling 5).
+fn dig_lake(
+    base: &Heightmap,
+    lake: &Lake,
+    levels: &Levels,
+    depth_m: f64,
+    cell: f64,
+    bed: &mut Bed,
+) {
+    let Some(&level) = levels.lake_level.get(&lake.id) else {
+        return;
+    };
+    if lake.intermittent || !level.is_finite() || lake.outline.len() < 4 {
+        return;
+    }
+    let Some((lo, hi)) = line_box(&lake.outline) else {
+        return;
+    };
+    let Some(box_) = grid_box(base, lo, hi) else {
+        return;
+    };
+    let width = usize::try_from(box_.cols.1.saturating_sub(box_.cols.0))
+        .unwrap_or(0)
+        .saturating_add(1);
+    let height = usize::try_from(box_.rows.1.saturating_sub(box_.rows.0))
+        .unwrap_or(0)
+        .saturating_add(1);
+    let Some(cells) = width.checked_mul(height) else {
+        return;
+    };
+    // what lies in the water, even-odd over the outline and the islands
+    let mut inside = vec![false; cells];
+    fill_inside(lake, box_, cell, width, &mut inside);
+    // how far the vertices in the water lie from their shore, for the ones within a shore's run of it
+    let run_m = depth_m * SHORE_RUN;
+    let mut near: BTreeMap<usize, f64> = BTreeMap::new();
+    for ring in std::iter::once(&lake.outline).chain(lake.holes.iter()) {
+        for pair in ring.windows(2) {
+            let &[a, b] = pair else {
+                continue;
+            };
+            mark_shore(base, box_, (a, b), run_m, cell, width, &inside, &mut near);
+        }
+    }
+    for row in box_.rows.0..=box_.rows.1 {
+        for col in box_.cols.0..=box_.cols.1 {
+            let offset = offset_of(box_, col, row, width);
+            if !inside.get(offset).copied().unwrap_or(false) {
+                continue;
+            }
+            let vertex = vertex_index(base, col, row);
+            let Some(&ground) = base.h.get(vertex) else {
+                continue;
+            };
+            let reached = near
+                .get(&vertex)
+                .map_or(depth_m, |distance| depth_m.min(distance / SHORE_RUN));
+            bed.cut(vertex, level - reached, f64::from(ground));
+        }
+    }
+}
+
+/// Marks the vertices of the box in `box_` that lie in the water of `lake`, row by row and even-odd over its outline
+/// and its islands: the crossings of every ring with the row are the places the water begins and ends.
+fn fill_inside(lake: &Lake, box_: Box, cell: f64, width: usize, inside: &mut [bool]) {
+    let mut crossings: Vec<f64> = Vec::new();
+    for row in box_.rows.0..=box_.rows.1 {
+        let y = f64::from(row) * cell;
+        crossings.clear();
+        for ring in std::iter::once(&lake.outline).chain(lake.holes.iter()) {
+            for pair in ring.windows(2) {
+                let &[a, b] = pair else {
+                    continue;
+                };
+                // the half-open rule: a point of the ring counts for the edge above it, so that a corner crosses once
+                if (a.1 > y) != (b.1 > y) {
+                    let x = a.0 + (y - a.1) * (b.0 - a.0) / (b.1 - a.1);
+                    if x.is_finite() {
+                        crossings.push(x);
+                    }
+                }
+            }
+        }
+        crossings.sort_by(f64::total_cmp);
+        for &[from, to] in crossings.as_chunks::<2>().0 {
+            for col in box_.cols.0..=box_.cols.1 {
+                let x = f64::from(col) * cell;
+                if x >= from && x < to {
+                    let offset = offset_of(box_, col, row, width);
+                    if let Some(flag) = inside.get_mut(offset) {
+                        *flag = true;
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Marks how far the vertices in the water near the edge `(a, b)` of a lake lie from it, where that is closer than what
+/// they have: the shore of the lake is every edge of its outline and of its islands (ruling 5).
+#[expect(
+    clippy::too_many_arguments,
+    reason = "one input per part of the shore: the map, its box, the edge, the run, the water and where the distances go"
+)]
+fn mark_shore(
+    base: &Heightmap,
+    box_: Box,
+    (a, b): (Pt, Pt),
+    run_m: f64,
+    cell: f64,
+    width: usize,
+    inside: &[bool],
+    near: &mut BTreeMap<usize, f64>,
+) {
+    if !run_m.is_finite() || run_m <= 0.0 {
+        return;
+    }
+    let Some(edge) = grid_box(
+        base,
+        (a.0.min(b.0) - run_m, a.1.min(b.1) - run_m),
+        (a.0.max(b.0) + run_m, a.1.max(b.1) + run_m),
+    ) else {
+        return;
+    };
+    for row in edge.rows.0.max(box_.rows.0)..=edge.rows.1.min(box_.rows.1) {
+        for col in edge.cols.0.max(box_.cols.0)..=edge.cols.1.min(box_.cols.1) {
+            let offset = offset_of(box_, col, row, width);
+            if !inside.get(offset).copied().unwrap_or(false) {
+                continue;
+            }
+            let at = (f64::from(col) * cell, f64::from(row) * cell);
+            let distance = segment_distance(at, a, b);
+            if !distance.is_finite() || distance > run_m {
+                continue;
+            }
+            let vertex = vertex_index(base, col, row);
+            match near.get(&vertex) {
+                Some(have) if *have <= distance => {}
+                _ => {
+                    near.insert(vertex, distance);
+                }
+            }
+        }
+    }
+}
+
+/// The columns and the rows of `base` that lie in the box from `lo` to `hi`, clamped to the grid.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Box {
+    /// The first and the last column.
+    cols: (u32, u32),
+    /// The first and the last row.
+    rows: (u32, u32),
+}
+
+/// The columns and rows of `base` inside the box from `lo` to `hi`, or `None` where it lies off the grid.
+fn grid_box(base: &Heightmap, lo: Pt, hi: Pt) -> Option<Box> {
+    if !(lo.0.is_finite() && lo.1.is_finite() && hi.0.is_finite() && hi.1.is_finite()) {
+        return None;
+    }
+    let last = base.size.saturating_sub(1);
+    if base.size == 0 || base.h.len() != usize::try_from(base.size).unwrap_or(0).pow(2) {
+        return None;
+    }
+    let cell = f64::from(base.cell_m).max(f64::MIN_POSITIVE);
+    let clamped = |value: f64| -> u32 {
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "the value is clamped to the grid, whose side is 8192 at most"
+        )]
+        let index = (value / cell).floor().clamp(0.0, f64::from(last)) as u32;
+        index
+    };
+    let cols = (clamped(lo.0), clamped(hi.0));
+    let rows = (clamped(lo.1), clamped(hi.1));
+    if cols.0 > cols.1 || rows.0 > rows.1 {
+        return None;
+    }
+    // a box that lies wholly beside the grid claims nothing
+    if lo.0 > f64::from(last) * cell || lo.1 > f64::from(last) * cell || hi.0 < 0.0 || hi.1 < 0.0 {
+        return None;
+    }
+    Some(Box { cols, rows })
+}
+
+/// The index of the vertex at `col` and `row` in [`Heightmap::h`].
+fn vertex_index(base: &Heightmap, col: u32, row: u32) -> usize {
+    let size = u64::from(base.size);
+    let index = u64::from(row) * size + u64::from(col);
+    usize::try_from(index).unwrap_or(usize::MAX)
+}
+
+/// Where `col` and `row` lie in a box of `width` columns, counted from [`Box::cols`].
+fn offset_of(box_: Box, col: u32, row: u32, width: usize) -> usize {
+    let dx = usize::try_from(col.saturating_sub(box_.cols.0)).unwrap_or(0);
+    let dy = usize::try_from(row.saturating_sub(box_.rows.0)).unwrap_or(0);
+    dy.saturating_mul(width).saturating_add(dx)
+}
+
+/// The lower and the upper corner of the box of `points`, or `None` for no point at all.
+fn line_box(points: &[Pt]) -> Option<(Pt, Pt)> {
+    let mut lo = (f64::INFINITY, f64::INFINITY);
+    let mut hi = (f64::NEG_INFINITY, f64::NEG_INFINITY);
+    let mut seen = false;
+    for &(x, y) in points {
+        if !x.is_finite() || !y.is_finite() {
+            continue;
+        }
+        seen = true;
+        lo = (lo.0.min(x), lo.1.min(y));
+        hi = (hi.0.max(x), hi.1.max(y));
+    }
+    seen.then_some((lo, hi))
+}
+
+/// How far `p` lies from the line `points`, and how far along it the nearest place is, in metres from its first point.
+///
+/// `None` for a line of no points. A line of one point is that place, and the distance to it.
+fn nearest_on(points: &[Pt], p: Pt) -> Option<(f64, f64)> {
+    let &first = points.first()?;
+    if points.len() < 2 {
+        return Some(((p.0 - first.0).hypot(p.1 - first.1), 0.0));
+    }
+    let mut best: Option<(f64, f64)> = None;
+    let mut met = 0.0_f64;
+    for pair in points.windows(2) {
+        let &[a, b] = pair else {
+            continue;
+        };
+        let span = (b.0 - a.0).hypot(b.1 - a.1);
+        if !span.is_finite() {
+            continue;
+        }
+        let (distance, t) = if span > 0.0 {
+            let t = (((p.0 - a.0) * (b.0 - a.0) + (p.1 - a.1) * (b.1 - a.1)) / (span * span))
+                .clamp(0.0, 1.0);
+            let at = (a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t);
+            ((p.0 - at.0).hypot(p.1 - at.1), t)
+        } else {
+            ((p.0 - a.0).hypot(p.1 - a.1), 0.0)
+        };
+        if best.is_none_or(|(closest, _)| distance < closest) {
+            best = Some((distance, met + span * t));
+        }
+        met += span;
+    }
+    best
+}
+
+/// A height of the map as the terrain grid keeps it, far inside the range the game reads.
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "a height of a map in metres, far inside the f32 range the game keeps"
+)]
+fn narrow(value: f64) -> f32 {
+    value as f32
+}
