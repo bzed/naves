@@ -13,6 +13,11 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- **A `lake_too_shallow` finding stands on the map**: its place was the first point of the lake's outline, which can lie
+  beyond the map's edge (2 of 68 on a real map). It is now the first point of the outline the map holds, or where an edge
+  of the outline enters the map; a lake wholly off the map gets no finding at all, since there is nowhere to walk to.
+  The water stage is still off, so nothing of this reaches a build yet.
+
 - **A lake's shore runs 1:5 for its first 5 m and then 1:2 down to the bed**: the shore used to run at 1:5 all the way
   down, so the bed of a lake 3 m deep lay 15 m inside its outline and a pond 14 m across never reached the depth a player
   swims in. The first 5 m from the outline now drop 1 m at 1:5, and the rest of the way to the bed is at 1:2, so a 3 m bed

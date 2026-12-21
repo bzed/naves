@@ -188,8 +188,8 @@ pub fn carve(
         }
     }
     let mut found: Vec<Violation> = Vec::new();
-    for (lake, reached_m) in &bed.shallow {
-        found.push(too_shallow(lake, *reached_m, depth, levels));
+    for (lake, reached_m, at) in &bed.shallow {
+        found.push(too_shallow(lake, *reached_m, *at, depth, levels));
     }
     (
         Carved {
@@ -204,6 +204,65 @@ pub fn carve(
         },
         found,
     )
+}
+
+/// A place of the ring `outline` that lies on the map `base`, in its own metres: the first of its points the map holds, or
+/// where one of its edges meets the map's edge, if that comes first. `None` for a ring wholly off the map, which gets no
+/// finding at all — a finding must stand somewhere a reader can walk to (review finding M4).
+fn on_the_map(outline: &[Pt], base: &Heightmap) -> Option<Pt> {
+    let cell = f64::from(base.cell_m);
+    let extent = f64::from(base.size.saturating_sub(1)) * cell;
+    if !(cell.is_finite() && cell > 0.0 && extent.is_finite() && extent > 0.0) {
+        return None;
+    }
+    let inside = |p: Pt| p.0 >= 0.0 && p.0 <= extent && p.1 >= 0.0 && p.1 <= extent;
+    if let Some(&p) = outline.iter().find(|&&p| inside(p)) {
+        return Some(p);
+    }
+    // no point on the map: the places an edge enters it are where the finding can stand
+    for pair in outline.windows(2) {
+        let &[a, b] = pair else {
+            continue;
+        };
+        if let Some(p) = clip_to_map(a, b, extent)
+            && inside(p)
+        {
+            return Some(p);
+        }
+    }
+    None
+}
+
+/// The place where the edge `a`–`b` first enters the square of `extent` metres from the map's origin, if it does: the
+/// largest of the parameters at which it is still inside on each axis, from the first to the second point.
+fn clip_to_map(a: Pt, b: Pt, extent: f64) -> Option<Pt> {
+    let direction = (b.0 - a.0, b.1 - a.1);
+    if !(direction.0.is_finite() && direction.1.is_finite()) {
+        return None;
+    }
+    let mut enter = 0.0_f64;
+    let mut leave = 1.0_f64;
+    for (start, step) in [(a.0, direction.0), (a.1, direction.1)] {
+        if !step.is_finite() {
+            return None;
+        }
+        if step.abs() < 1e-12 {
+            // the edge does not move along this axis: it is in or out for its whole length
+            if start < 0.0 || start > extent {
+                return None;
+            }
+            continue;
+        }
+        let (from, to) = ((0.0 - start) / step, (extent - start) / step);
+        let (low, high) = if from <= to { (from, to) } else { (to, from) };
+        enter = enter.max(low);
+        leave = leave.min(high);
+        if enter > leave {
+            return None;
+        }
+    }
+    let point = (a.0 + direction.0 * enter, a.1 + direction.1 * enter);
+    (point.0.is_finite() && point.1.is_finite()).then_some(point)
 }
 
 /// How deep the water of a lake of `depth_m` is `distance_m` inside its outline, by the profile of its shore: [`SHORE_RUN`]
@@ -237,11 +296,11 @@ fn shore_reach_m(depth_m: f64) -> f64 {
 
 /// The finding of a lake whose bed cannot reach the depth a player swims in: the lake, how deep its water is at its
 /// deepest, and the depth of the bed its setting asks for.
-fn too_shallow(lake: &Lake, reached_m: f64, depth_m: f64, levels: &Levels) -> Violation {
+fn too_shallow(lake: &Lake, reached_m: f64, at: Pt, depth_m: f64, levels: &Levels) -> Violation {
     let level = levels.lake_level.get(&lake.id).copied().unwrap_or(0.0);
     Violation {
         rule: Rule::LakeTooShallow,
-        at: lake.outline.first().copied().unwrap_or((0.0, 0.0)),
+        at,
         message: format!(
             "Lake {} has {reached_m:.1} m of water at its deepest, less than the {SWIM_DEPTH_M:.1} m a player swims \
              in: its shore runs 1:{SHORE_RUN:.0} for the first {SHORE_SHALLOW_M:.0} m from the {level:.1} m of its level \
@@ -516,8 +575,9 @@ struct Bed {
     strips: Vec<RoadStrip>,
     /// The reaches whose bed is narrower than two cells, by class.
     narrow: BTreeMap<WaterClass, usize>,
-    /// The lakes whose bed reaches less than [`SWIM_DEPTH_M`] of water, with the place it reaches.
-    shallow: Vec<(Lake, f64)>,
+    /// The lakes whose bed reaches less than [`SWIM_DEPTH_M`] of water, how deep it reaches, and the place on the map
+    /// the finding stands at.
+    shallow: Vec<(Lake, f64, Pt)>,
 }
 
 impl Bed {
@@ -759,8 +819,10 @@ fn dig_lake(
             bed.cut(vertex, level - reached, f64::from(ground));
         }
     }
-    if deepest_m < SWIM_DEPTH_M {
-        bed.shallow.push((lake.clone(), deepest_m));
+    if deepest_m < SWIM_DEPTH_M
+        && let Some(at) = on_the_map(&lake.outline, base)
+    {
+        bed.shallow.push((lake.clone(), deepest_m, at));
     }
 }
 
@@ -1143,7 +1205,7 @@ fn narrow(value: f64) -> f32 {
 mod tests {
     //! The walk of a reach by its segments: the same bed as the walk over the whole line (review finding I7).
 
-    use super::{nearest_by_vertex, nearest_on, vertex_index};
+    use super::{nearest_by_vertex, nearest_on, on_the_map, vertex_index};
     use crate::corridor::Pt;
     use crate::heightmap::Heightmap;
 
@@ -1154,6 +1216,44 @@ mod tests {
             cell_m: cell,
             h: vec![100.0; usize::try_from(size).unwrap_or(0).pow(2)],
         }
+    }
+
+    #[test]
+    fn a_ring_off_the_map_stands_where_it_meets_the_map() {
+        // A finding stands on the map (review finding M4): a ring whose outline is wholly off it, but which reaches over
+        // its edge, stands where an edge of it enters the map; one that never comes near it has nowhere to stand.
+        let base = flat(201, 1.0); // 201 vertices a metre apart: 0 to 200 m
+        let over_the_edge = vec![
+            (-10.0, 100.0),
+            (201.5, 90.0),
+            (201.5, 110.0),
+            (-10.0, 100.0),
+        ];
+        let at = on_the_map(&over_the_edge, &base).expect("the ring reaches over the map's edge");
+        assert!(
+            (0.0..=200.0).contains(&at.0) && (0.0..=200.0).contains(&at.1),
+            "the place {at:?} is not on the map"
+        );
+        // and it is a place of the ring: one of its edges passes through it, where the ring meets the map's edge
+        let nearest = over_the_edge
+            .windows(2)
+            .filter_map(|pair| match pair {
+                &[a, b] => Some(crate::lot::segment_distance(at, a, b)),
+                _ => None,
+            })
+            .fold(f64::INFINITY, f64::min);
+        assert!(
+            nearest < 1e-6,
+            "the place {at:?} is {nearest} m off the ring"
+        );
+        // wholly off the map, and out of reach of its edge
+        let away = vec![(210.0, 90.0), (240.0, 90.0), (240.0, 110.0), (210.0, 90.0)];
+        assert_eq!(on_the_map(&away, &base), None);
+        // a ring with a point on the map takes that point, whatever its first point is
+        let mut partly = away.clone();
+        partly.insert(0, (210.0, 95.0));
+        partly.push((195.0, 95.0));
+        assert_eq!(on_the_map(&partly, &base), Some((195.0, 95.0)));
     }
 
     #[test]

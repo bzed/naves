@@ -5486,6 +5486,46 @@ fn the_shore_runs_1_to_5_for_its_first_5_m_and_then_1_to_2() {
 }
 
 #[test]
+fn a_shallow_lake_s_finding_stands_on_the_map() {
+    // A finding stands somewhere a reader can walk to (review finding M4): the place of `lake_too_shallow` is a point of
+    // the lake's outline that the map holds, and a lake wholly off the map gets no finding at all — the first point of
+    // the outline is not good enough, it is where OpenStreetMap starts drawing, which can be beyond the map.
+    let base = grid(1.0, 200.0, |_, _| 100.0); // 201 vertices a metre apart: 0 to 200 m
+    let mut net = net_of(Vec::new());
+    // a pond whose outline is drawn from 10 m beyond the map's edge, with 5 m of it on the map
+    let mut pond = lake_around("osm/way/30", (100.0, 100.0), 10.0);
+    pond.outline = vec![
+        (210.0, 90.0),
+        (195.0, 90.0),
+        (195.0, 110.0),
+        (210.0, 110.0),
+        (210.0, 90.0),
+    ];
+    pond.level_from = vec![pond.outline.clone()];
+    net.lakes.push(pond);
+    // and a lake wholly off the map, drawn from 50 m beyond it
+    net.lakes
+        .push(lake_around("osm/way/31", (260.0, 100.0), 20.0));
+    let levels = beds_levels(
+        &net,
+        |_, _| 100.0,
+        &[("osm/way/30", 100.0), ("osm/way/31", 100.0)],
+    );
+    let (_carved, findings) = carve(&base, &net, &levels, &BTreeMap::new(), DEFAULT_LAKE_DEPTH_M);
+    assert_eq!(findings.len(), 1, "one finding, for the pond: {findings:?}");
+    let finding = findings.first().expect("no finding for the pond");
+    assert_eq!(finding.rule, Rule::LakeTooShallow);
+    assert!(
+        (0.0..=200.0).contains(&finding.at.0) && (0.0..=200.0).contains(&finding.at.1),
+        "the finding stands at {:?}, off the map",
+        finding.at
+    );
+    // the first point of the outline the map holds: its second, at (195, 90)
+    assert_close(finding.at.0, 195.0);
+    assert_close(finding.at.1, 90.0);
+}
+
+#[test]
 fn a_lake_that_swims_now_did_not_with_its_shore_at_1_to_5_all_the_way() {
     // The steeper second part of the shore is what makes a small lake reach the depth a player swims in: a lake 14 m
     // across has no place more than 7 m from its outline, which is 1.4 m of water at 1:5 and 2.0 m with the two parts of
