@@ -5405,6 +5405,39 @@ fn a_span_is_left_undug_for_a_crossing() {
 }
 
 #[test]
+fn only_the_bed_and_its_banks_are_held_not_the_cutting_above_them() {
+    // The bed and its banks keep their ground; the cutting above the top of the banks is dug and left to the roads and
+    // the rails, which shape it as they need (water plan Task 5, ruling I3). A stream 20 m under the ground beside it is
+    // a cutting: its channel is held, what lies beyond the top of its banks is not.
+    // the ground is 20 m above the reach's bank top all round it: a channel in a cutting
+    let base = grid(1.0, 120.0, |_, _| 120.0);
+    let net = net_of(vec![line_of(
+        "31#0",
+        WaterClass::Stream,
+        vec![(10.0, 50.5), (110.0, 50.5)],
+        [1, 2],
+    )]);
+    let levels = flat_bank(&net, 100.0);
+    let (carved, _findings) = carve(&base, &net, &levels, &BTreeMap::new(), DEFAULT_LAKE_DEPTH_M);
+    let size = usize::try_from(base.size).unwrap_or(0);
+    let index = |col: u32, row: u32| {
+        usize::try_from(row).unwrap_or(0) * size + usize::try_from(col).unwrap_or(0)
+    };
+    // the bed and the bank are held
+    assert!(carved.held.get(index(60, 50)).copied().unwrap_or(false));
+    // the bank: 1.5 m out is the stream's bed's edge, still inside the channel (its top is 2.1 m out)
+    assert!(carved.held.get(index(60, 52)).copied().unwrap_or(false));
+    // and just beyond the top of the banks nothing is held
+    assert!(!carved.held.get(index(60, 53)).copied().unwrap_or(false));
+    // the cutting beyond the top of the banks is dug (its ground is lower than it was) but not held
+    let size_row = index(60, 58);
+    let cut = f64::from(base.h.get(size_row).copied().unwrap_or(0.0))
+        - f64::from(carved.heightmap.h.get(size_row).copied().unwrap_or(0.0));
+    assert!(cut > 0.5, "the cutting there is {cut:.2} m deep");
+    assert!(!carved.held.get(size_row).copied().unwrap_or(false));
+}
+
+#[test]
 fn a_bed_holds_the_vertices_it_set_and_the_channels_come_back_as_strips() {
     // The vertices a bed set are held for the height solve (ruling F14), one flag per vertex of the terrain, and the
     // channels come back as strips above a railway's rank with no road slots (corridor plan Task 19).

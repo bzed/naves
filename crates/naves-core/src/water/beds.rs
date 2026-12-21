@@ -32,7 +32,7 @@
 //! no outline are all carried, the work is bounded by the box of each reach and of each lake plus what their banks reach,
 //! and the output is the same for the same input.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::corridor::{BankExcess, Channel, Pt, WaterClass};
 use crate::heightmap::Heightmap;
@@ -114,6 +114,7 @@ pub fn carve(
     let size = usize::try_from(base.size).unwrap_or(0);
     let mut bed = Bed {
         targets: BTreeMap::new(),
+        inside: BTreeSet::new(),
         strips: Vec::new(),
         narrow: BTreeMap::new(),
         shallow: Vec::new(),
@@ -134,6 +135,7 @@ pub fn carve(
     let mut deepest_cut_m = 0.0_f64;
     let area_m2 = cell * cell;
     for (&vertex, &target) in &bed.targets {
+        let in_channel = bed.inside.contains(&vertex);
         let Some(&ground) = base.h.get(vertex) else {
             continue;
         };
@@ -151,7 +153,10 @@ pub fn carve(
         } else {
             fill_m3 += -cut * area_m2;
         }
-        if cut.abs() > HELD_TOL_M
+        // the bed and its banks keep their ground; the cutting above the top of the banks does not, so a road or a rail
+        // beside the channel shapes it as it needs (ruling I3)
+        if in_channel
+            && cut.abs() > HELD_TOL_M
             && let Some(flag) = held.get_mut(vertex)
         {
             *flag = true;
@@ -366,6 +371,9 @@ pub fn water_tie_message(excess: &BankExcess) -> String {
 struct Bed {
     /// The lowest height every claimed vertex takes, by its index in [`Heightmap::h`].
     targets: BTreeMap<usize, f64>,
+    /// The vertices inside the channel of a reach, up to the top of its banks: only these are held against the roads and
+    /// the rails, the cutting above the bank top is theirs to shape (water plan Task 5, ruling I3).
+    inside: BTreeSet<usize>,
     /// The channels as strips, in the order of the reaches.
     strips: Vec<RoadStrip>,
     /// The reaches whose bed is narrower than two cells, by class.
@@ -482,6 +490,7 @@ fn dig_reach(
                 // inside the channel: the bank is built up where the level stands above the ground, and cut where it
                 // stands below it
                 bed.claim(vertex, line);
+                bed.inside.insert(vertex);
             } else {
                 // beyond the top of the banks the cut goes on at the class's slope up to the ground, never above it
                 bed.cut(vertex, line, f64::from(ground));
