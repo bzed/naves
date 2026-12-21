@@ -29,7 +29,7 @@ fn the_shift_stays_within_six_metres_and_moves_both_ways() {
         .fold((f64::INFINITY, f64::NEG_INFINITY), |(l, h), v| {
             (l.min(*v), h.max(*v))
         });
-    assert!(lo < -2.0 && hi > 2.0, "{lo} to {hi}");
+    assert!(lo < -5.0 && hi > 5.0, "{lo} to {hi}");
 }
 
 #[test]

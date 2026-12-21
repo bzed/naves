@@ -542,10 +542,13 @@ pub const EDGE_SHIFT_REAL_M: f64 = 6.0;
 
 /// How far the noise of the forest edge moves the distance to the outline at `at`, in real metres, between
 /// `-EDGE_SHIFT_REAL_M` and `EDGE_SHIFT_REAL_M` (design 9.9): two octaves of 45 m and 17 m real on lattices 32 and 33.
+/// The noise of two octaves keeps near its middle, so it is stretched (like the density noise) and clamped, and the
+/// whole range is used.
 #[must_use]
 pub fn edge_shift_real_m(seed: u64, scale: &Scale, at: (f64, f64)) -> f64 {
     let h = horizontal(scale);
     let n = 0.65 * value_noise(seed, 32, at, 45.0 * h) + 0.35 * value_noise(seed, 33, at, 17.0 * h);
+    let n = ((n - 0.5) * 2.6 + 0.5).clamp(0.0, 1.0);
     (n - 0.5) * 2.0 * EDGE_SHIFT_REAL_M
 }
 

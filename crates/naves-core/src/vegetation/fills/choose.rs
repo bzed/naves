@@ -645,6 +645,10 @@ pub struct ModelCache {
     names: BTreeMap<String, usize>,
     species: BTreeMap<SpeciesKey, OnceLock<Table>>,
     has: BTreeMap<HasKey, bool>,
+    /// The wild fruit trees by the size cap of the place.
+    fruit: BTreeMap<u8, OnceLock<Vec<String>>>,
+    /// The smallest-crown models of the edge by band, leaf type, wet and size cap of the place.
+    smallest: BTreeMap<(usize, u8, bool, u8), OnceLock<Vec<String>>>,
 }
 
 impl ModelCache {
@@ -686,12 +690,33 @@ impl ModelCache {
             species,
             has,
         } = species_tables(input);
+        let fruit = [3, 2, 1]
+            .map(|cap| (cap, OnceLock::new()))
+            .into_iter()
+            .collect();
+        let wets: &[bool] = if climate == Climate::Dry {
+            &[false, true]
+        } else {
+            &[false]
+        };
+        let mut smallest = BTreeMap::new();
+        for band in 0..input.bands.len() {
+            for leaf in [None, Some(Leaf::Broadleaved), Some(Leaf::Needleleaved)] {
+                for &wetness in wets {
+                    for cap in [3, 2, 1] {
+                        smallest.insert((band, leaf_code(leaf), wetness, cap), OnceLock::new());
+                    }
+                }
+            }
+        }
         ModelCache {
             tables,
             wet,
             names,
             species,
             has,
+            fruit,
+            smallest,
         }
     }
 }
@@ -1120,27 +1145,20 @@ impl Ctx<'_> {
         } else {
             FRUIT_SHARE_NEAR
         };
-        let models: Vec<&String> = input
-            .tags
-            .iter()
-            .filter(|(name, t)| {
-                t.kind == Kind::Tree
-                    && t.fruit
-                    && t.variant.is_none()
-                    && t.climate.contains(&input.project.climate)
-                    && t.size <= self.flags.cap
-                    && FRUIT_SPECIES.iter().any(|p| t.species.starts_with(p))
-                    && crown_fits(input, name, Some(EDGE_CROWN_MAX_M))
-            })
-            .map(|(name, _)| name)
-            .collect();
+        let cap = self.flags.cap;
+        let owned;
+        let cell = self.cache.and_then(|c| c.fruit.get(&cap));
+        let models: &[String] = if let Some(cell) = cell {
+            cell.get_or_init(|| fruit_models(input, cap))
+        } else {
+            owned = fruit_models(input, cap);
+            &owned
+        };
         if models.is_empty() {
             return (None, other);
         }
         (
-            models
-                .get(index_below(r / share, models.len()))
-                .map(|m| (*m).clone()),
+            models.get(index_below(r / share, models.len())).cloned(),
             other,
         )
     }
@@ -1150,53 +1168,99 @@ impl Ctx<'_> {
     /// largest; of equal ones `r` picks).
     fn smallest_crown(&self, at: (f64, f64), r: f64) -> Option<String> {
         let input = self.input;
+        let band_index = self.band_index?;
         let band = self.band().filter(|b| has_trees(b))?;
-        let names: Vec<String> = band_prefixes(&band.trees)
-            .into_iter()
-            .filter(|(_, s)| s.is_finite() && *s > 0.0)
-            .map(|(n, _)| n)
-            .collect();
-        let matters = wet_matters(
-            input,
-            &Recipe::EdgeTree.spec(Some(band), None, stand_rule(input)),
-        );
+        let matters = match self.cache.and_then(|c| c.wet.get(&Recipe::EdgeTree)) {
+            Some(m) => *m,
+            None => wet_matters(
+                input,
+                &Recipe::EdgeTree.spec(Some(band), None, stand_rule(input)),
+            ),
+        };
         let flags = Flags {
             wet: matters && near_wet(input, at),
             ..self.flags
         };
-        let spec = Spec {
-            kind: Kind::Tree,
-            sizes: Vec::new(),
-            stand: None,
-            leaf: self.osm_leaf,
-            prefixes: Vec::new(),
-            role: Role::Any,
-            palms: false,
-            max_crown: None,
+        let owned;
+        let cell = self.cache.and_then(|c| {
+            c.smallest
+                .get(&(band_index, leaf_code(self.osm_leaf), flags.wet, flags.cap))
+        });
+        let best: &[String] = if let Some(cell) = cell {
+            cell.get_or_init(|| smallest_models(input, band, self.osm_leaf, flags))
+        } else {
+            owned = smallest_models(input, band, self.osm_leaf, flags);
+            &owned
         };
-        let size = |c: f64| if c.is_nan() { f64::INFINITY } else { c };
-        let mut best: Vec<&String> = Vec::new();
-        let mut least = f64::INFINITY;
-        for (name, t) in input.tags {
-            if !names.iter().any(|n| t.species.starts_with(n.as_str()))
-                || t.size > flags.cap
-                || !eligible(input, t, &spec, flags, Keep(2))
-            {
-                continue;
-            }
-            let c = size(crown_of(input, name));
-            match c.total_cmp(&least) {
-                std::cmp::Ordering::Less => {
-                    least = c;
-                    best.clear();
-                    best.push(name);
-                }
-                std::cmp::Ordering::Equal => best.push(name),
-                std::cmp::Ordering::Greater => {}
-            }
-        }
-        best.get(index_below(r, best.len())).map(|m| (*m).clone())
+        best.get(index_below(r, best.len())).cloned()
     }
+}
+
+/// The wild fruit trees of the edge (design 9.9) for a place whose size cap is `cap`: models of `malus`, `pyrus` and
+/// `prunus` marked `fruit`, without a variant, of the climate, with a crown of at most [`EDGE_CROWN_MAX_M`], in the
+/// order of the tag file.
+fn fruit_models(input: &VegetationInput<'_>, cap: u8) -> Vec<String> {
+    input
+        .tags
+        .iter()
+        .filter(|(name, t)| {
+            t.kind == Kind::Tree
+                && t.fruit
+                && t.variant.is_none()
+                && t.climate.contains(&input.project.climate)
+                && t.size <= cap
+                && FRUIT_SPECIES.iter().any(|p| t.species.starts_with(p))
+                && crown_fits(input, name, Some(EDGE_CROWN_MAX_M))
+        })
+        .map(|(name, _)| name.clone())
+        .collect()
+}
+
+/// The models of the edge tree of last resort: of the band's trees that have a model at a place with `flags` and the
+/// leaf type `leaf`, those with the smallest crown (an unknown radius counts as the largest).
+fn smallest_models(
+    input: &VegetationInput<'_>,
+    band: &Band,
+    leaf: Option<Leaf>,
+    flags: Flags,
+) -> Vec<String> {
+    let names: Vec<String> = band_prefixes(&band.trees)
+        .into_iter()
+        .filter(|(_, s)| s.is_finite() && *s > 0.0)
+        .map(|(n, _)| n)
+        .collect();
+    let spec = Spec {
+        kind: Kind::Tree,
+        sizes: Vec::new(),
+        stand: None,
+        leaf,
+        prefixes: Vec::new(),
+        role: Role::Any,
+        palms: false,
+        max_crown: None,
+    };
+    let size = |c: f64| if c.is_nan() { f64::INFINITY } else { c };
+    let mut best: Vec<String> = Vec::new();
+    let mut least = f64::INFINITY;
+    for (name, t) in input.tags {
+        if !names.iter().any(|n| t.species.starts_with(n.as_str()))
+            || t.size > flags.cap
+            || !eligible(input, t, &spec, flags, Keep(2))
+        {
+            continue;
+        }
+        let c = size(crown_of(input, name));
+        match c.total_cmp(&least) {
+            std::cmp::Ordering::Less => {
+                least = c;
+                best.clear();
+                best.push(name.clone());
+            }
+            std::cmp::Ordering::Equal => best.push(name.clone()),
+            std::cmp::Ordering::Greater => {}
+        }
+    }
+    best
 }
 
 /// Splits the roll that chose among a few cases into an independent roll for the next choice: the fraction of a

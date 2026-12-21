@@ -53,6 +53,9 @@ const HEDGE_OUT_REAL_M: f64 = 10.0;
 /// The edge of the forest holds its full share up to this distance inside (real metres), then it fades out until
 /// [`FOREST_FULL_REAL_M`].
 const EDGE_FULL_REAL_M: f64 = 10.0;
+/// Inside the forest cells the shifted distance is never below the plain one or this, whichever is smaller (real
+/// metres, design 9.9): a narrow wood keeps its trees.
+const NARROW_WOOD_REAL_M: f64 = 4.0;
 /// The riparian strip is this wide (real metres).
 const RIPARIAN_REAL_M: f64 = 10.0;
 /// A power line or cable car counts as crossing forest where forest lies this near (map metres).
@@ -86,7 +89,9 @@ pub const PRESET_IDS: [&str; 14] = [
 /// The default presets of a climate (the spacings are minimum distances, so that the density asked for is within
 /// what the spacing allows, about `0.62 / spacing²` per square metre); `overrides` replace the preset with the same
 /// id. `forest` and `tree_group` are spaced by their crowns (`crowns`, design 9.9): their spacing is the least
-/// distance of 3 m and their density is not used; an override of them is not. Along a line or a row the spacing is the distance between objects, and the density is not used.
+/// distance of 3 m and their density is not used; an override of them in `overrides` is not spaced by crowns and
+/// keeps its own spacing and density. Along a line or a row the spacing is the distance between objects, and the
+/// density is not used.
 #[must_use]
 pub fn presets(climate: Climate, overrides: &[FillPreset]) -> BTreeMap<String, FillPreset> {
     let (forest_density, undergrowth_density) = match climate {
@@ -109,7 +114,7 @@ pub fn presets(climate: Climate, overrides: &[FillPreset]) -> BTreeMap<String, F
     let mut out: BTreeMap<String, FillPreset> = [
         // spaced by the crowns (design 9.9); the spacing is the least distance, the density is not used
         make("forest", Form::Tree, CROWNED_SPACING_M, forest_density),
-        make("forest_edge", Form::Tree, 2.5, 400.0),
+        make("forest_edge", Form::Tree, 2.5, 800.0),
         // one bush per 200 m2
         make("undergrowth", Form::Bush, 3.0, undergrowth_density),
         make("scrub", Form::Bush, 3.0, 400.0),
@@ -901,11 +906,19 @@ fn spacing_at(input: &VegetationInput<'_>, key: &str, at: (f64, f64)) -> StandSp
 
 /// The distance from the forest's outline at `at` in real metres, shifted by noise (design 9.9): positive inside,
 /// negative outside, `signed_edge_m / scale.horizontal` plus up to 6 m either way (two octaves of 45 m and 17 m
-/// real). The forest, its edge and its undergrowth are cut by this distance, so that the outline wanders.
+/// real). Inside the forest cells it is never below the smaller of the plain distance and 4 m, so that a narrow wood
+/// keeps its trees. The forest, its edge and its undergrowth are cut by this distance, so that the outline wanders.
 #[must_use]
 pub fn edge_real_m(input: &VegetationInput<'_>, at: (f64, f64)) -> f64 {
-    let plain = input.forest.signed_edge_m(at) / horizontal(&input.project.scale);
-    plain + edge_shift_real_m(input.project.vegetation.seed, &input.project.scale, at)
+    let signed = input.forest.signed_edge_m(at);
+    let plain = signed / horizontal(&input.project.scale);
+    let shifted =
+        plain + edge_shift_real_m(input.project.vegetation.seed, &input.project.scale, at);
+    if signed >= 0.0 {
+        shifted.max(plain.min(NARROW_WOOD_REAL_M))
+    } else {
+        shifted
+    }
 }
 
 /// Where a place lies to the forest's shifted outline.
@@ -933,11 +946,12 @@ pub(super) fn zone(input: &VegetationInput<'_>, at: (f64, f64)) -> Zone {
     }
 }
 
-/// Whether the ground at `at` lets the edge and its hedge grow outside the forest cells: grass, meadow and scrub.
+/// Whether the ground at `at` lets the edge and its hedge grow outside the forest cells: grass and meadow (scrub has
+/// its own fill).
 fn open_ground(input: &VegetationInput<'_>, at: (f64, f64)) -> bool {
     matches!(
         input.surfaces.at(at.0, at.1),
-        SurfaceClass::Grass | SurfaceClass::Meadow | SurfaceClass::Scrub
+        SurfaceClass::Grass | SurfaceClass::Meadow
     )
 }
 
@@ -1089,9 +1103,9 @@ fn dwarf_pine_share(input: &VegetationInput<'_>, thicket: bool, at: (f64, f64)) 
 ///
 /// The edge is cut by the shifted distance to the outline ([`edge_real_m`], design 9.9). `forest`: 0 up to 10 m real
 /// inside, linear to 1 at 18 m, times the density of the altitude band, nothing above the last band; `forest_edge`:
-/// outside the outline a hedge in clumps (0 at 10 m outside, 1 at the outline, on grass, meadow and scrub only), 1 up
+/// outside the outline a hedge in clumps (0 at 10 m outside, 1 at the outline, on grass and meadow only), 1 up
 /// to 10 m inside, linear to 0 at 18 m, times the band; `undergrowth`: from the outline inward (outside the forest
-/// cells on grass, meadow and scrub only);
+/// cells on grass and meadow only);
 /// `scrub`: on scrub ground; `corridor_scrub`: where forest lies on or within 20 m of the strip; `riparian`: outside
 /// forest; `tree_group` and `park`: where the band has trees; `dwarf_pine`: in the patches of a belt of bushes (and a few
 /// single trees in its lowest 100 m).

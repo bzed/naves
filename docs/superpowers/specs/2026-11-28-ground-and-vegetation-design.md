@@ -656,7 +656,9 @@ tree line and the slope as before.
 - Tree groups use the crown spacing too, around their centre tree.
 
 **The edge.** The distance to the forest's outline is shifted by noise of up to 6 m real either way (wavelengths
-45 m and 17 m real), so that the outline wanders. Measured from the shifted outline, in real metres:
+45 m and 17 m real), so that the outline wanders. Inside the forest the shifted distance is never below the smaller of
+the true distance and 4 m, so that a narrow wood keeps its trees. The edge has 800 plants per ha at 2.5 m spacing.
+Measured from the shifted outline, in real metres:
 
 | Distance | What grows |
 |---|---|
@@ -664,8 +666,8 @@ tree line and the slope as before.
 | 0 to 15 m inside | bushes, 90 % at the outline falling to 30 %, and small trees (sizes 1 and 2, crown radius up to 5 m) |
 | 10 to 18 m inside | the edge fades out and the forest fades in |
 
-Outside the forest cells nothing of the forest or its edge grows except on grass, meadow and scrub ground: not on
-fields, orchards, settlement ground or roads. In the lowest band of a temperate map 6 % of the edge's trees are wild apple, pear or plum
+Outside the forest cells nothing of the forest or its edge grows except on grass and meadow: not on scrub (which
+has its own fill), fields, orchards, settlement ground or roads. In the lowest band of a temperate map 6 % of the edge's trees are wild apple, pear or plum
 trees, 20 % within 300 m real of settlement ground.
 
 **Determinism.** Tiles are filled in four interleaved passes, so that a tile sees the finished trees of its

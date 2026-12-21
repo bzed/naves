@@ -99,8 +99,13 @@ metres, so that a map at half scale has an edge half as wide:
 | 0 to 10 m inside | the edge in full: bushes, 90 % of its plants at the outline, falling to 30 % at 15 m, and small trees (size 1 and 2, crown radius up to 5 m, of the species of the stand) |
 | 10 to 18 m inside | the edge fades out and the forest's own trees fade in; undergrowth grows from the outline inward |
 
-Outside the forest nothing of the forest, its edge or its undergrowth grows except on grass, meadow and scrub ground:
-not on fields, orchards, settlement ground, roads or water. A wood of 0.15 ha real still has bushes and trees. In the
+The edge has 800 plants per hectare at 2.5 m spacing. Inside the forest the shifted distance is never below the
+smaller of the plain distance and 4 m, so that a narrow wood keeps its trees (a strip of 12 m real has about 12 trees
+per 100 m of its length and no stretch of more than 50 m without one).
+
+Outside the forest nothing of the forest, its edge or its undergrowth grows except on grass and meadow:
+not on scrub (it has its own fill), fields, orchards, settlement ground, roads or water. A wood of 0.12 ha real still
+has bushes and at least one tree. In the
 lowest altitude band of a temperate map (below 800 m with the default bands, where the band has broadleaved trees),
 6 % of the edge's trees are wild apple, pear or plum trees (`malus`, `pyrus`, `prunus` models of the tag file marked
 `fruit`, crown radius up to 5 m), 20 % where settlement ground lies within 300 m real; a cold or dry map has none. If a

@@ -1390,13 +1390,9 @@ fn the_report_counts_the_plants_as_they_stand_after_the_edits() {
         .iter()
         .filter(forest_plant)
         .filter(|o| {
-            (FOREST.0 - 10.0..FOREST.1 + 10.0).contains(&o.x)
-                && (FOREST.0 - 10.0..FOREST.1 + 10.0).contains(&o.y)
-                // the forest cells have the forest ground class (the hedge outside them has none)
-                && matches!(
-                    g.surfaces.at(o.x, o.y),
-                    SurfaceClass::ForestConifer | SurfaceClass::ForestDeciduous
-                )
+            // the OSM area and the 2 m its leaf raster reaches beyond it (the hedge of the soft edge outside has no leaf type)
+            (FOREST.0 - 2.0..FOREST.1 + 2.0).contains(&o.x)
+                && (FOREST.0 - 2.0..FOREST.1 + 2.0).contains(&o.y)
         })
         .count();
     let count = |n: usize| f64::from(u32::try_from(n).unwrap());

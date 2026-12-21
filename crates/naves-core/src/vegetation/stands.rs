@@ -28,7 +28,7 @@ const JITTER: f64 = 0.4;
 const WARP_M: f64 = 25.0;
 /// The wavelength of the bending noise, in real metres.
 const WARP_WAVE_M: f64 = 80.0;
-/// The lattices of the bending noises (the tree line and the bands use 0 and 1 and 3 to 9).
+/// The lattices of the bending noises (the tree line and the bands use 0 and 1 and 3 to 9, the forest edge 32 to 35).
 const WARP_LATTICE_X: u32 = 30;
 const WARP_LATTICE_Y: u32 = 31;
 /// The share of the main species in a monoculture; the rest goes to the other species.
