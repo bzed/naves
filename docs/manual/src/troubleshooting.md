@@ -396,13 +396,23 @@ map does not draw. A braid that splits and rejoins is no loop and is not cut. On
 the MCP tools.
 
 **`waterway_uphill` (warning)**
-The water of a waterway stands above the ground under it. That is allowed in one place only: where a reach flows into a
-lake over ground that lies below the lake's surface, the lake's water backs it up, and the bank of the reach stands as
-high above the terrain as the dip is deep. The finding names the reach, the metres it stands above its ground and where,
-once that is more than half a metre; a shallower dip is not reported. It also names a reach the terrain model has no
-height along at all, whose water is carried flat at the level it starts at: there is no ground to follow, so the level is
-a guess. A reach that is a cutting — water below its ground — is not this: that is earthwork, not water. Only the build
-reports it, not the GUI or the MCP tools.
+The water of a waterway is out of step with the ground under it, or with the water it flows into. Two cases give the
+finding, and it names the reach first:
+
+- **Backwater.** A reach flows into a lake over ground that lies below the lake's surface: the lake's water backs it up,
+  and the bank of the reach stands as high above the terrain as the dip is deep. The finding names the metres it stands
+  above its ground and where, once that is more than half a metre; a shallower dip is not reported. This is the one case
+  where the water of a reach stands above its own ground.
+- **Ending under its lake.** A reach arrives at its lake more than half a metre under its surface and never meets it: the
+  lake's water stands over the reach's mouth. The finding names the metres it is short. Before that is said, the lake is
+  lowered by up to two metres to meet the lowest water that arrives at it, because the elevation data is a surface model
+  and a wooded or built-up shore stands above the water. A lake the pass had to release out of a loop of the water — a
+  mill race of two reaches, or two lakes that feed each other — is taken at the median of its own outline instead, and
+  what arrives under it is reported rather than met.
+
+It also names a reach the terrain model has no height along at all, whose water is carried flat at the level it starts at:
+there is no ground to follow, so the level is a guess. A reach that is a cutting — water below its ground — is not this:
+that is earthwork, not water. Only the build reports it, not the GUI or the MCP tools.
 
 ## Vegetation
 
