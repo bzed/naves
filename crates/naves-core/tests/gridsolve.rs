@@ -2017,7 +2017,7 @@ mod banks {
             (wet[0].at.0 - 110.0).abs() < 1e-9 && wet[0].message.contains("below it"),
             "{wet:?}"
         );
-        assert!(found(false).is_empty());
+        assert_eq!(found(false), Vec::<_>::new());
     }
 
     #[test]

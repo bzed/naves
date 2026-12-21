@@ -1279,3 +1279,81 @@ fn a_road_across_the_pit_of_a_lake_keeps_to_the_water_and_to_the_beds_in_a_grid_
         );
     }
 }
+
+#[test]
+fn a_water_tie_the_road_cannot_keep_reaches_the_report_in_every_build() {
+    // The finding of a tie the height solve gave up reaches the build's violations, with the rail stage off and on (review
+    // finding N11; the grid solve's own report is tested in naves-core). The river across the crest is wider than the crest is flat, so the
+    // road, which has to climb 2 m to its bank top in a few metres, lies 0.17 m under it at the crossing.
+    for (rail, grid) in [(false, false), (true, false)] {
+        let (_dir, env, proj) = setup();
+        let mut p = common::project_water_crest_river(&proj);
+        if grid {
+            p.roads.height_solve = naves_core::project::HeightSolve::Grid;
+        }
+        let on = generate_with(
+            &proj,
+            &p,
+            &env.tools(),
+            Stages {
+                water: true,
+                rail,
+                ..Stages::DEFAULT
+            },
+            &quiet,
+        )
+        .unwrap();
+        let tied: Vec<&naves_core::validate::Violation> = on
+            .violations
+            .iter()
+            .filter(|v| v.rule == Rule::RoadInWater && v.message.contains("bank top of the water"))
+            .collect();
+        assert!(
+            !tied.is_empty(),
+            "rail stage {rail}, grid {grid}: no finding of a tie the road cannot keep: {:?}",
+            on.violations
+                .iter()
+                .filter(|v| v.rule == Rule::RoadInWater)
+                .collect::<Vec<_>>()
+        );
+    }
+}
+
+#[test]
+fn a_road_that_shapes_the_ring_of_a_bank_under_the_water_is_the_water_s_finding() {
+    // The crest of a bank beyond the channel's own top width is dug but not held, so a road may shape it; where it ends
+    // under the water's surface that is the water's finding, in a joint build and in a grid build (review finding N9).
+    // The road 9 m downhill of the stream cuts its ring to its own ground, 2 m under the surface.
+    for grid in [false, true] {
+        let (_dir, env, proj) = setup();
+        let mut p = common::project_water_hillside(&proj);
+        if grid {
+            p.roads.height_solve = naves_core::project::HeightSolve::Grid;
+        }
+        let on = generate_with(
+            &proj,
+            &p,
+            &env.tools(),
+            Stages {
+                water: true,
+                rail: false,
+                ..Stages::DEFAULT
+            },
+            &quiet,
+        )
+        .unwrap();
+        let ring: Vec<&naves_core::validate::Violation> = on
+            .violations
+            .iter()
+            .filter(|v| v.rule == Rule::RoadInWater && v.message.contains("shaped the bank"))
+            .collect();
+        assert!(
+            !ring.is_empty(),
+            "grid {grid}: nothing says a road shaped the bank under the water"
+        );
+        assert!(
+            ring.iter().all(|v| v.message.contains("under its surface")),
+            "{ring:?}"
+        );
+    }
+}

@@ -298,8 +298,12 @@ once it is turned on. A project without the section has the defaults.
 
 A reach's level follows the ground it runs on, and it follows the **lower** of its two bank tops as well as its centre
 line: a stream on a hillside therefore comes down the slope instead of a bank being built up beside it, and a bank that is
-still built is at most a metre above its own ground and falls away outside at its class's slope. A level can come down this
-way, never up.
+still built is at most a metre above the ground it stands on, wherever its crest really stands on the terrain grid, and falls
+away outside at its class's slope; only where a lake backs the reach up may a bank stand higher. A level can come down this
+way, never up. The bed, the banks within the channel's own top width and every vertex in a lake's water are held against
+roads and tracks; the crest ring outside that width is dug but not held, so a road may shape it, and where it ends under
+the water's surface there that is reported as `road_in_water` (`rail_in_water` for a railway). The cut beyond a bank
+starts at its crest, so no ditch is left behind a bank on a fine grid.
 
 `lake_depth_m` is the depth of every lake's bed below the lake's level: the bed is dug inside the outline and the shore
 runs down to it — at 1:5 for its first 5 m from the outline, then at 1:2 — and a lake whose water cannot reach 1.5 m — the

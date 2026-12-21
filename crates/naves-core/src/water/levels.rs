@@ -64,7 +64,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::corridor::{Channel, Pt, WaterClass};
+use crate::corridor::{Pt, WaterClass};
 use crate::heightmap::Heightmap;
 use crate::roadnet::NO_NODE;
 use crate::validate::{Rule, Violation};
@@ -139,9 +139,24 @@ pub struct Levels {
     /// The reaches whose bank top lies below the ground they lie on, by ascending reach id: the deepest place of each
     /// of them and how deep. The water of such a reach is in a cutting there.
     pub bed_cut: Vec<BedCut>,
+    /// The stretches of a reach where a lake holds its water up, by the id of the reach, as (from, to) in metres from where
+    /// the water enters it: the backwater of the lake it flows into, and the first stretch of an outflow, whose water is the
+    /// lake's. There the water stands over its own ground and the banks are built for it without the limit of
+    /// [`crate::water::beds::BANK_BUILD_MAX_M`] (review finding N8).
+    pub backed: BTreeMap<String, Vec<(f64, f64)>>,
 }
 
 impl Levels {
+    /// Whether a lake holds the water of the reach `reach` up at `along_m` metres from where the water enters it.
+    #[must_use]
+    pub fn is_backed_up(&self, reach: &str, along_m: f64) -> bool {
+        self.backed.get(reach).is_some_and(|spans| {
+            spans
+                .iter()
+                .any(|&(from, to)| along_m >= from && along_m <= to)
+        })
+    }
+
     /// The bank top of the reach `reach` at `along_m` metres from where the water enters it, in metres: the surface of
     /// the reach plus [`BANK_FREEBOARD_M`], and for a creek, which carries no surface, the top of its banks.
     ///
@@ -261,7 +276,20 @@ fn settle(
         // itself still ends under the water, and that is said out loud (ruling N1)
         let mut short = None;
         if let Some((_, level)) = lake {
-            backed_up(&mut fit.bank, level + BANK_FREEBOARD_M);
+            if let Some(from) = backed_up(&mut fit.bank, level + BANK_FREEBOARD_M) {
+                // the stretch from the knot before the first one raised: the bank top climbs to the lake's between them
+                let first = fit
+                    .along
+                    .get(from.saturating_sub(1))
+                    .copied()
+                    .unwrap_or(0.0);
+                let last = fit.along.last().copied().unwrap_or(first);
+                levels
+                    .backed
+                    .entry(reach.id.clone())
+                    .or_default()
+                    .push((first, last));
+            }
             // surface against surface: what the reach arrives at the shore with, against the water it arrives in, and
             // only once it is more than the backwater of a dip short — a lake released out of a loop never tried to meet
             // it, so the finding says what happens and not why (ruling R6)
@@ -324,6 +352,16 @@ fn settle(
                 along_m: at,
                 depth_m: depth,
             });
+        }
+        // the water of the first knot of an outflow is the lake's own, standing over its ground: up to the second knot
+        if start_lake.get(index).copied().flatten().is_some() {
+            let first = fit.along.first().copied().unwrap_or(0.0);
+            let second = fit.along.get(1).copied().unwrap_or(first);
+            levels
+                .backed
+                .entry(reach.id.clone())
+                .or_default()
+                .push((first, second));
         }
         let bank = fit.knots();
         if !matches!(reach.class, WaterClass::Creek) {
@@ -760,13 +798,13 @@ impl Fit {
     ///
     /// `None` for a reach of no samples at all: no level can be fitted there, and none is made up.
     fn of(reach: &Reach, base: &Heightmap) -> Option<Fit> {
-        let (along, places, mut ground) = samples(&reach.points, base);
+        let (along, _places, mut ground) = samples(&reach.points, base);
         if along.is_empty() {
             return None;
         }
         // the bank of a reach on a cross slope: the lower of its two bank tops holds the level down, so the water comes
         // down the slope instead of a wall going up beside it (water plan Task 5, ruling I5)
-        lower_to_the_banks(&places, reach.channel, base, &mut ground);
+        lower_to_the_crest(&along, reach, base, &mut ground);
         // a reach the terrain model has no height along at all has no ground to follow; its neighbours' gaps it fills
         if ground.iter().any(|height| height.is_finite()) {
             fill_gaps(&mut ground);
@@ -872,55 +910,50 @@ fn water_margin(class: WaterClass) -> f64 {
 /// the lake's level (ruling 5). The profile is non-increasing, so the knots below `top` are a stretch at its end.
 ///
 /// Nothing is raised when the whole reach lies below `top`: there is no ground of the lake's level along the reach at
-/// all, and raising its start would put its water above the level it arrives with. Such a reach is reported instead.
-fn backed_up(bank: &mut [f64], top: f64) {
-    let Some(from) = bank.iter().position(|&z| z < top).filter(|from| *from > 0) else {
-        return;
-    };
+/// all, and raising its start would put its water above the level it arrives with. Such a reach is reported instead. The
+/// index of the first knot raised is returned.
+fn backed_up(bank: &mut [f64], top: f64) -> Option<usize> {
+    let from = bank
+        .iter()
+        .position(|&z| z < top)
+        .filter(|from| *from > 0)?;
     for z in bank.iter_mut().skip(from) {
         *z = top;
     }
+    Some(from)
 }
 
-/// Brings the ground of each knot down to the lower of the two bank tops of `channel` plus [`BANK_BUILD_MAX_M`]: a reach
-/// on a cross slope comes down the slope instead of a wall going up beside it, and a bank it does build is low. The two
-/// bank tops are the places half the channel's top width to either side of the knot, across the line's own direction.
+/// Brings the ground of each knot down to the lowest ground of the crest of the banks near it plus
+/// [`BANK_BUILD_MAX_M`]: the crest stands on the first vertices outside the bed on this grid ([`crest_ground`], the same
+/// place the carve builds it), and no bank stands more than that above its own ground, so a reach on a cross slope comes
+/// down the slope instead of a wall going up beside it (water plan Task 5, ruling I5, review finding N8).
 ///
-/// This only ever lowers a sample, and so only ever lowers a level (water plan Task 5, ruling I5): where a lake backs a
-/// reach up the bank may still be higher, and the levels of a flat reach do not move at all.
-fn lower_to_the_banks(places: &[Pt], channel: Channel, base: &Heightmap, ground: &mut [f64]) {
-    let top_half = channel.top_m() / 2.0;
-    if !top_half.is_finite() || top_half <= 0.0 {
+/// This only ever lowers a sample, and so only ever lowers a level: where a lake backs a reach up the bank may still be
+/// higher ([`Levels::backed`]), and the levels of a flat reach do not move at all. A crest vertex counts for the knot nearest it.
+fn lower_to_the_crest(along: &[f64], reach: &Reach, base: &Heightmap, ground: &mut [f64]) {
+    let crest = crate::water::beds::crest_ground(base, &reach.points, reach.channel);
+    if crest.is_empty() {
         return;
     }
-    for (index, &place) in places.iter().enumerate() {
-        let before = index
+    for (index, slot) in ground.iter_mut().enumerate() {
+        // the crest vertices nearest this knot: half way to the knot before and to the one after
+        let here = along.get(index).copied().unwrap_or(0.0);
+        let from = index
             .checked_sub(1)
-            .and_then(|i| places.get(i))
-            .copied()
-            .unwrap_or(place);
-        let after = places
+            .and_then(|i| along.get(i))
+            .map_or(f64::NEG_INFINITY, |before| (before + here) / 2.0);
+        let to = along
             .get(index.saturating_add(1))
-            .copied()
-            .unwrap_or(place);
-        let (run_x, run_y) = (after.0 - before.0, after.1 - before.1);
-        let len = run_x.hypot(run_y);
-        if !len.is_finite() || len <= 0.0 {
-            continue;
-        }
-        let (across_x, across_y) = (-run_y / len * top_half, run_x / len * top_half);
-        let lowest = [
-            (place.0 + across_x, place.1 + across_y),
-            (place.0 - across_x, place.1 - across_y),
-        ]
-        .into_iter()
-        .map(|p| f64::from(base.sample(p.0, p.1).height))
-        .filter(|height| height.is_finite())
-        .reduce(f64::min);
-        let Some(lowest) = lowest else {
-            continue;
-        };
-        if let Some(slot) = ground.get_mut(index) {
+            .map_or(f64::INFINITY, |after| (here + after) / 2.0);
+        let start = crest.partition_point(|&(at, _)| at < from);
+        let lowest = crest
+            .get(start..)
+            .unwrap_or(&[])
+            .iter()
+            .take_while(|&&(at, _)| at < to)
+            .map(|&(_, height)| height)
+            .reduce(f64::min);
+        if let Some(lowest) = lowest {
             *slot = slot.min(lowest + BANK_BUILD_MAX_M);
         }
     }

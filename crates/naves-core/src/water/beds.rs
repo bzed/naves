@@ -14,10 +14,12 @@
 //! so that a reach through a spur cannot take the whole spur with it.
 //!
 //! **A bank is allowed, but low** (fix round 1, ruling I5). The level solve reads the lower of a reach's two bank tops,
-//! so a reach on a cross slope comes down instead of a wall going up beside it; what is left to build is capped at
-//! [`BANK_BUILD_MAX_M`] above the vertex's own ground, and a bank that was built falls away outside the channel at the
-//! class's slope to the ground instead of standing as a wall of one cell. A level that still stands far above its ground
-//! — a lake backing a reach up — therefore leaves a low bank and a finding, not a dam.
+//! so a reach on a cross slope comes down instead of a wall going up beside it; the level solve lowers each knot to the lowest
+//! ground at the crest where it really stands on the grid (the first vertices outside the bed, on both sides) plus
+//! [`BANK_BUILD_MAX_M`], and what is left to build is capped at that above the vertex's own ground — except where the
+//! level solve says a lake backs the reach up ([`Levels::is_backed_up`]), where the bank stands as high as the lake needs
+//! (review finding N8). A bank that was built falls away outside the channel at the class's slope to the ground, and the
+//! cut beyond it starts at the crest, so no ditch is left behind a bank on a fine grid (N10).
 //!
 //! **A bed narrower than two cells** cannot be shaped exactly on the terrain grid: it is a V of one cell width at the bed
 //! depth instead, and it is counted in [`Carved::narrow`] per class (spec 5.4). The V takes every vertex of the cells the
@@ -32,7 +34,10 @@
 //! **The lowest claim wins a vertex** (ruling 4): where two reaches meet, the lower of their beds is the ground at the
 //! vertices both of them cover, so that no wall of ground is left in the mouth of a confluence.
 //!
-//! **The water holds the ground it dug** (ruling F14). The vertices a bed set come back in [`Carved::held`], one flag per
+//! **The water holds the ground it dug** (ruling F14), but only the bed, the banks within the channel's own top width and
+//! every vertex in a lake's water, also one whose ground already lies below the bed (N12). The crest ring and the apron
+//! outside the top width are dug or built but not held ([`Carved::ring`]): a road or track may shape them, and the build
+//! reports where that leaves them under the surface (N9). The vertices a bed set come back in [`Carved::held`], one flag per
 //! vertex of [`Heightmap::h`], for `conform_held` to hold them against the roads and the railways: water, then rails,
 //! then roads (design 5.7). The channels themselves come back as [`RoadStrip`]s, [`CHANNEL_RANK`] above a railway's
 //! strip, for the banks between a channel and a road or track beside it (corridor plan Task 19).
@@ -101,6 +106,10 @@ pub struct Carved {
     /// its side and [`CHANNEL_RANK`] so that it holds the ground against a road and a railway. They carry no road slots,
     /// and no height solve reads them yet (corridor plan Task 19).
     pub strips: Vec<RoadStrip>,
+    /// The vertices of the crest of a bank beyond the channel's own top width, not held, in ascending order, with the height of
+    /// the water surface they keep in: a road or a track may shape them, and where the ground ends under the surface the build
+    /// reports it as the water's finding (review finding N9).
+    pub ring: Vec<(usize, f64)>,
     /// How many vertices were cut deeper than [`DEEP_CUT_M`].
     pub deep_cuts: usize,
     /// The deepest cut of the map, in metres: 0 where nothing was cut that deep.
@@ -140,6 +149,8 @@ pub fn carve(
         strips: Vec::new(),
         narrow: BTreeMap::new(),
         shallow: Vec::new(),
+        lake: BTreeSet::new(),
+        ring: BTreeMap::new(),
     };
     for reach in &net.reaches {
         let out = spans.get(&reach.id).map_or(&[][..], Vec::as_slice);
@@ -187,6 +198,17 @@ pub fn carve(
             *height = narrow(target);
         }
     }
+    for &vertex in &bed.lake {
+        if let Some(flag) = held.get_mut(vertex) {
+            *flag = true;
+        }
+    }
+    let ring: Vec<(usize, f64)> = bed
+        .ring
+        .iter()
+        .filter(|(vertex, _)| !held.get(**vertex).copied().unwrap_or(false))
+        .map(|(&vertex, &surface)| (vertex, surface))
+        .collect();
     let mut found: Vec<Violation> = Vec::new();
     for (lake, reached_m, at) in &bed.shallow {
         found.push(too_shallow(lake, *reached_m, *at, depth, levels));
@@ -199,6 +221,7 @@ pub fn carve(
             cut_m3,
             fill_m3,
             strips: bed.strips,
+            ring,
             deep_cuts,
             deepest_cut_m,
         },
@@ -578,6 +601,11 @@ struct Bed {
     /// The lakes whose bed reaches less than [`SWIM_DEPTH_M`] of water, how deep it reaches, and the place on the map
     /// the finding stands at.
     shallow: Vec<(Lake, f64, Pt)>,
+    /// Every vertex in the water of a lake, dug or not: the water holds them all (review finding N12).
+    lake: BTreeSet<usize>,
+    /// The vertices of the crest of a bank that lie beyond the channel's own top width, with the surface of the water they
+    /// keep in: the water does not hold them, and a road or a track may shape them (review finding N9).
+    ring: BTreeMap<usize, f64>,
 }
 
 impl Bed {
@@ -613,10 +641,11 @@ impl Bed {
 }
 
 /// How high the ground of a vertex may be built up, in metres: [`BANK_BUILD_MAX_M`] above its own ground, and no limit
-/// where the water itself stands above that ground, which is the backwater of a lake or the first knot of an outflow —
-/// there the water's own surface holds the ground and the bank is not a bank but the bed (ruling I5, review finding N4).
-fn built_cap(bank_top: f64, depth_m: f64, ground: f64) -> f64 {
-    if bank_top - depth_m > ground {
+/// where a lake holds the reach up (`backed`, a fact of [`Levels::is_backed_up`] and not a comparison with the ground of the
+/// vertex): there the water's own surface holds the ground and the bank is not a bank but the bed (ruling I5, review
+/// findings N4 and N8).
+fn built_cap(backed: bool, ground: f64) -> f64 {
+    if backed {
         f64::INFINITY
     } else {
         ground + BANK_BUILD_MAX_M
@@ -644,6 +673,100 @@ fn figures(channel: Channel) -> (f64, f64, f64) {
         1.0
     };
     (bed_m, depth_m, slope)
+}
+
+/// The vertices of a reach's bed and the first vertices outside it, where the crest of its banks stands.
+pub(crate) struct BedShape {
+    /// The vertices in the bed: within half its width of the line, or for a bed narrower than two cells the corners of the
+    /// cells the line crosses.
+    pub(crate) in_bed: BTreeSet<usize>,
+    /// The vertices next to those of the bed that are not in it.
+    pub(crate) crest: BTreeSet<usize>,
+}
+
+/// Where the bed and the crest of a reach stand on the grid of `base`: the one place that says it, for the carve and for the
+/// level solve, which holds the water under the lowest crest (review finding N8).
+///
+/// `nearest` is the place of the line nearest each vertex ([`nearest_by_vertex`]), at least as far out as the crest;
+/// `left_out(along)` says where a crossing takes the line instead.
+pub(crate) fn bed_and_crest(
+    base: &Heightmap,
+    points: &[Pt],
+    channel: Channel,
+    nearest: &BTreeMap<usize, (f64, f64)>,
+    left_out: &dyn Fn(f64) -> bool,
+) -> BedShape {
+    let cell = f64::from(base.cell_m);
+    let (bed_m, _, _) = figures(channel);
+    let narrow = bed_m < 2.0 * cell;
+    let bed_half = if narrow { cell / 2.0 } else { bed_m / 2.0 };
+    let crossed = if narrow {
+        crossed_cells(points, cell)
+    } else {
+        BTreeSet::new()
+    };
+    let size = base.size;
+    let mut in_bed: BTreeSet<usize> = BTreeSet::new();
+    for (&vertex, &(distance, along)) in nearest {
+        if left_out(along) {
+            continue;
+        }
+        let (col, row) = vertex_column_and_row(size, vertex);
+        if (narrow && corner_of_a_crossed_cell(&crossed, col, row)) || distance <= bed_half {
+            in_bed.insert(vertex);
+        }
+    }
+    let mut crest: BTreeSet<usize> = BTreeSet::new();
+    let last = i64::from(size).saturating_sub(1);
+    for &vertex in &in_bed {
+        let (col, row) = vertex_column_and_row(size, vertex);
+        let (col, row) = (i64::from(col), i64::from(row));
+        for (col, row) in [
+            (col, row - 1),
+            (col, row + 1),
+            (col - 1, row),
+            (col + 1, row),
+        ] {
+            if col < 0 || row < 0 || col > last || row > last {
+                continue;
+            }
+            #[expect(
+                clippy::cast_possible_truncation,
+                clippy::cast_sign_loss,
+                reason = "a column and a row of the grid, checked not to be negative and within it"
+            )]
+            let neighbour = (col as u32, row as u32);
+            let index = vertex_index(base, neighbour.0, neighbour.1);
+            if !in_bed.contains(&index) {
+                crest.insert(index);
+            }
+        }
+    }
+    BedShape { in_bed, crest }
+}
+
+/// The ground of every vertex of the crest of the reach `points` of `channel` over `base`, with how far along the line
+/// each lies, sorted by that: where the water of the reach must stay inside its banks (review finding N8).
+#[must_use]
+pub(crate) fn crest_ground(base: &Heightmap, points: &[Pt], channel: Channel) -> Vec<(f64, f64)> {
+    let cell = f64::from(base.cell_m);
+    let (bed_m, _, _) = figures(channel);
+    let narrow = bed_m < 2.0 * cell;
+    let bed_half = if narrow { cell / 2.0 } else { bed_m / 2.0 };
+    // the bed lies within half a cell and a cell of the line for a narrow one, the crest one cell beyond it
+    let nearest = nearest_by_vertex(base, points, cell, bed_half + 3.0 * cell);
+    let shape = bed_and_crest(base, points, channel, &nearest, &|_| false);
+    let mut out: Vec<(f64, f64)> = shape
+        .crest
+        .iter()
+        .filter_map(|vertex| {
+            let &(_, along) = nearest.get(vertex)?;
+            let ground = f64::from(*base.h.get(*vertex)?);
+            (along.is_finite() && ground.is_finite()).then_some((along, ground))
+        })
+        .collect();
+    out.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)));
+    out
 }
 
 /// Digs the channel of `reach` into the terrain of `base` from the bank top of `levels`, over its whole length less the
@@ -674,58 +797,19 @@ fn dig_reach(
     // a bed narrower than two cells is a V of one cell width (spec 5.4), and it is counted once it is dug; the V takes
     // every vertex of the cells its centre line crosses, so that a line between two rows of vertices or on a diagonal
     // still has its bed on both sides of it (review finding I6)
-    let crossed = if narrow {
+    if narrow {
         *bed.narrow.entry(reach.class).or_insert(0) += 1;
-        crossed_cells(&reach.points, cell)
-    } else {
-        BTreeSet::new()
-    };
+    }
     // the parts a crossing takes are its own (water plan Task 7): no bed, no bank and no cut there
     let left_out = |along: f64| {
         spans
             .iter()
             .any(|&(from, to)| from.is_finite() && to.is_finite() && along >= from && along <= to)
     };
-    let size = base.size;
     // the vertices in the bed, and the ones just outside it: the crest of the banks stands on those, at the bank top
-    // (review finding N4). A channel on a hillside used to have its downhill crest left on the falling apron, under the
-    // water's surface, because a V of one cell width took the whole cell and the next vertex was already the apron
-    let mut in_bed: BTreeSet<usize> = BTreeSet::new();
-    for (&vertex, &(distance, along)) in &nearest {
-        if left_out(along) {
-            continue;
-        }
-        let (col, row) = vertex_column_and_row(size, vertex);
-        if (narrow && corner_of_a_crossed_cell(&crossed, col, row)) || distance <= bed_half {
-            in_bed.insert(vertex);
-        }
-    }
-    let mut crest: BTreeSet<usize> = BTreeSet::new();
-    for &vertex in &in_bed {
-        let (col, row) = vertex_column_and_row(size, vertex);
-        let (col, row) = (i64::from(col), i64::from(row));
-        let last = i64::from(size).saturating_sub(1);
-        for (col, row) in [
-            (col, row - 1),
-            (col, row + 1),
-            (col - 1, row),
-            (col + 1, row),
-        ] {
-            if col < 0 || row < 0 || col > last || row > last {
-                continue;
-            }
-            #[expect(
-                clippy::cast_possible_truncation,
-                clippy::cast_sign_loss,
-                reason = "a column and a row of the grid, checked not to be negative and within it"
-            )]
-            let neighbour = (col as u32, row as u32);
-            let index = vertex_index(base, neighbour.0, neighbour.1);
-            if !in_bed.contains(&index) {
-                crest.insert(index);
-            }
-        }
-    }
+    // (review finding N4)
+    let BedShape { in_bed, crest } =
+        bed_and_crest(base, &reach.points, reach.channel, &nearest, &left_out);
     for (&vertex, &(distance, along)) in &nearest {
         if left_out(along) {
             continue;
@@ -736,12 +820,14 @@ fn dig_reach(
         let Some(bank_top) = levels.bank_top(&reach.id, along) else {
             continue;
         };
-        let line = bank_top - depth_m + (distance - bed_half).max(0.0) * slope;
         let ground = f64::from(ground);
-        let cap = built_cap(bank_top, depth_m, ground);
+        // a bank is low (1 m over its own ground) everywhere but where a lake holds the reach up (review finding N8)
+        let cap = built_cap(levels.is_backed_up(&reach.id, along), ground);
+        // the water holds the bed and the banks within the channel's own top width; beyond it the ring of the crest and
+        // the cutting are dug or built and a road or a track may shape them (review finding N9)
+        let held = distance <= top_half;
         if in_bed.contains(&vertex) {
-            // the bed of a narrow channel is the V of the cells its line crosses, at the bed depth, held, and a bank
-            // is as low here as everywhere: the cap of BANK_BUILD_MAX_M holds a level far above its ground back
+            // the bed of a narrow channel is the V of the cells its line crosses, at the bed depth, held
             bed.claim(vertex, (bank_top - depth_m).min(cap));
             bed.inside.insert(vertex);
             continue;
@@ -749,17 +835,26 @@ fn dig_reach(
         if crest.contains(&vertex) {
             // the crest of the bank, on the first vertices outside the bed
             bed.claim(vertex, bank_top.min(cap));
-            bed.inside.insert(vertex);
+            if held {
+                bed.inside.insert(vertex);
+            } else if !matches!(reach.class, WaterClass::Creek) {
+                let surface = bank_top - BANK_FREEBOARD_M;
+                bed.ring
+                    .entry(vertex)
+                    .and_modify(|have| *have = have.min(surface))
+                    .or_insert(surface);
+            }
             continue;
         }
-        // beyond the crest the cut goes on at the class's slope up to the ground, never above it, and the apron of a
-        // bank that was built falls away from the crest at that slope instead of standing as a wall (ruling I5, N4)
-        bed.cut(vertex, line, ground);
-        bed.fill(
-            vertex,
-            (bank_top - (distance - bed_half - cell).max(0.0) * slope).min(cap),
-            ground,
-        );
+        // beyond the crest the cut goes on from the bank top at the class's slope up to the ground, never above it, and the
+        // apron of a bank that was built falls away from the crest at that slope instead of standing as a wall (ruling I5,
+        // N4); starting at the crest and not at the bed's edge leaves no ditch behind a bank on a fine grid (N10)
+        let from_crest = (distance - bed_half - cell).max(0.0) * slope;
+        bed.cut(vertex, bank_top + from_crest, ground);
+        bed.fill(vertex, (bank_top - from_crest).min(cap), ground);
+        if held && bed.targets.contains_key(&vertex) {
+            bed.inside.insert(vertex);
+        }
     }
     if let Some(strip) = channel_strip(reach, levels, bed_half) {
         bed.strips.push(strip);
@@ -872,6 +967,9 @@ fn dig_lake(
                 bed.cut(vertex, level - reached, f64::from(ground));
                 bed.inside.insert(vertex);
             }
+            // the ground under the water of a lake is the water's, whether the lake dug it or not: a vertex that already
+            // lies under the bed keeps its own ground and a road may not fill it (review finding N12)
+            bed.lake.insert(vertex);
         }
     }
     if deepest_m < SWIM_DEPTH_M

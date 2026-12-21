@@ -913,6 +913,29 @@ pub fn project_water_lake_pit(proj: &Path) -> Project {
     write_project(proj, dem_with(4.0, 60.0), &by_place(&nodes), &[], &ways)
 }
 
+/// A stream along a hillside that rises 30 % to the north, with a road 9 m south of it, downhill, and one 40 m south
+/// (review finding N9, fix round 3).
+///
+/// The stream runs west to east along the contour at y = 500; its channel is 2.1 m to each side, so the crest of its banks
+/// stands beyond the channel's own top width, where the water does not hold the ground. The road 9 m away has its edge
+/// where that crest ring is, and the one 40 m away is far from every bank.
+pub fn project_water_hillside(proj: &Path) -> Project {
+    let nodes: Vec<(i64, f64, f64)> = vec![
+        (800, 150.0, 500.0),
+        (801, 850.0, 500.0),
+        (810, 250.0, 509.0),
+        (811, 750.0, 509.0),
+        (820, 250.0, 540.0),
+        (821, 750.0, 540.0),
+    ];
+    let ways: Vec<DrawnWay<'_>> = vec![
+        (800, vec![800, 801], vec![("waterway", "stream")]),
+        (810, vec![810, 811], vec![("highway", "tertiary")]),
+        (820, vec![820, 821], vec![("highway", "tertiary")]),
+    ];
+    write_project(proj, dem_sloped(0.3, 0.0), &by_place(&nodes), &[], &ways)
+}
+
 /// A river across a railway and the road beside it, on ground that is 500 m everywhere (review finding I4, fix round
 /// 2). The track runs west to east at y = 300 and a tertiary road 15 m south of it at y = 315, so the build shapes one
 /// slope between the track's bed and the road after the solve

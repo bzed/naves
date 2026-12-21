@@ -6951,6 +6951,14 @@ fn place_roads(
     };
     let fit_memo = catalog.fits().counts();
     trim_fits(fits.as_ref());
+    // the ring of a bank the water does not hold: where a road or a track shaped it under the water's surface it is the
+    // water's finding (review finding N9)
+    let mut water = dug.plan;
+    if let (Some(plan), Some(carved)) = (water.as_mut(), dug.carved.as_ref()) {
+        let rails = rail_track.as_ref().map_or(&[][..], |track| &track.strips);
+        plan.findings
+            .extend(ring_findings(carved, &conformed.heightmap, rails));
+    }
     Ok(Roads {
         rail_track,
         net,
@@ -6963,8 +6971,92 @@ fn place_roads(
         dips: plan.dips,
         grid_findings,
         corridor: plan.corridor,
-        water: dug.plan,
+        water,
     })
+}
+
+/// The distance from `p` to the closed segment `a`–`b`, in metres.
+fn distance_to_segment(p: (f64, f64), a: (f64, f64), b: (f64, f64)) -> f64 {
+    let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+    let len2 = dx * dx + dy * dy;
+    let t = if len2 > 0.0 {
+        (((p.0 - a.0) * dx + (p.1 - a.1) * dy) / len2).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    (p.0 - (a.0 + t * dx)).hypot(p.1 - (a.1 + t * dy))
+}
+
+/// How far under the water's surface the ground of a bank's ring may end before it is told, in metres.
+const RING_UNDER_M: f64 = 0.05;
+
+/// The lowest place of a 50 m square: how far under, where, the ground now and the surface.
+type Lowest = (f64, (f64, f64), f64, f64);
+
+/// The findings of the ring of the banks (the crest beyond the channel's own top width, which the water does not hold):
+/// where the final ground `ground` ends more than [`RING_UNDER_M`] under the surface the bank keeps in, and differs from
+/// what the carve made of it, a road or a track shaped it so, and the water stands out of its bank there. One finding per
+/// 50 m square, at the lowest place: `rail_in_water` where a railway of `rails` lies by it, else `road_in_water`.
+fn ring_findings(
+    carved: &naves_core::water::beds::Carved,
+    ground: &Heightmap,
+    rails: &[RoadStrip],
+) -> Vec<Violation> {
+    let size = usize::try_from(ground.size).unwrap_or(0);
+    let cell = f64::from(ground.cell_m);
+    if size == 0 {
+        return Vec::new();
+    }
+    // the lowest place of every 50 m square: how far under the surface, where, and the surface there
+    let mut squares: BTreeMap<(i64, i64), Lowest> = BTreeMap::new();
+    for &(vertex, surface) in &carved.ring {
+        let (Some(&now), Some(&dug)) = (ground.h.get(vertex), carved.heightmap.h.get(vertex))
+        else {
+            continue;
+        };
+        let (now, dug) = (f64::from(now), f64::from(dug));
+        let under = surface - now;
+        if under <= RING_UNDER_M || (now - dug).abs() <= naves_core::water::beds::HELD_TOL_M {
+            continue;
+        }
+        let (col, row) = (vertex % size, vertex / size);
+        #[expect(
+            clippy::cast_precision_loss,
+            reason = "a column and a row of a grid far below 2^53"
+        )]
+        let at = (col as f64 * cell, row as f64 * cell);
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "a square number of a map position"
+        )]
+        let square = ((at.0 / 50.0).floor() as i64, (at.1 / 50.0).floor() as i64);
+        let worst = squares.entry(square).or_insert((under, at, surface, now));
+        if under > worst.0 {
+            *worst = (under, at, surface, now);
+        }
+    }
+    squares
+        .into_values()
+        .map(|(under, at, surface, now)| {
+            let rail = rails.iter().any(|strip| {
+                strip.joints.windows(2).any(|pair| match pair {
+                    [a, b] => {
+                        distance_to_segment(at, (a.0, a.1), (b.0, b.1))
+                            <= strip.half_width + 2.0 * cell
+                    }
+                    _ => false,
+                })
+            });
+            Violation {
+                rule: if rail { Rule::RailInWater } else { Rule::RoadInWater },
+                at,
+                message: format!(
+                    "The ground beside the water ends at {now:.2} m here, {under:.2} m under its surface ({surface:.2} m): a {} shaped the bank, which the water does not hold",
+                    if rail { "railway" } else { "road" }
+                ),
+            }
+        })
+        .collect()
 }
 
 /// The rails of a grid solve: their chains of pieces, the strips of the joint solve and the steepest grade.

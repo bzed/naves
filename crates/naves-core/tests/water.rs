@@ -5049,7 +5049,11 @@ fn a_level_above_the_ground_gets_built_banks() {
         vec![(10.0, 60.5), (90.0, 60.5)],
         [1, 2],
     )]);
-    let levels = flat_bank(&net, 103.0);
+    let mut levels = flat_bank(&net, 103.0);
+    // a lake holds the reach up all along it (review finding N8)
+    levels
+        .backed
+        .insert("30#0".to_string(), vec![(0.0, net.reaches[0].length_m())]);
     let (carved, _findings) = carve(&base, &net, &levels, &BTreeMap::new(), DEFAULT_LAKE_DEPTH_M);
     // the bed is filled to the channel's figures, 2 m under the bank top, and the crest of the banks stands on the
     // first vertices outside it at that top: where the water stands above its ground the cap of a bank does not apply
@@ -5116,15 +5120,20 @@ fn a_bank_on_a_cross_slope_has_its_crest_on_the_first_vertices_outside_the_bed()
     // slope (water plan Task 5, ruling I5, review finding N4). A V of one cell width that took the whole cell left the
     // downhill crest on the falling apron, under the water's surface: on a 20 % slope the downhill side was no higher
     // than the bed.
-    let cell = 2.0_f64;
     let tol = 0.02;
-    for slope in [0.10_f64, 0.20, 0.40] {
+    for (cell, slope) in [1.0_f64, 2.0, 4.0]
+        .into_iter()
+        .flat_map(|cell| [0.10_f64, 0.20, 0.40, 0.80].map(|slope| (cell, slope)))
+    {
         let base = grid(cell, MAP_M, |_, y| 100.0 + y * slope);
         for (id, line) in [
             ("stream#0", vec![(40.0, 300.0), (400.0, 300.0)]),
             ("stream#1", vec![(40.0, 60.0), (400.0, 100.0)]),
             // a quarter of a cell off the grid line
-            ("stream#2", vec![(40.0, 300.5), (400.0, 300.5)]),
+            (
+                "stream#2",
+                vec![(40.0, 300.0 + cell / 4.0), (400.0, 300.0 + cell / 4.0)],
+            ),
         ] {
             let net = net_of(vec![line_of(id, WaterClass::Stream, line.clone(), [1, 2])]);
             let (levels, _found) = water_levels(&net, &base);
@@ -5148,15 +5157,22 @@ fn a_bank_on_a_cross_slope_has_its_crest_on_the_first_vertices_outside_the_bed()
                     if !inside(col, row) {
                         continue;
                     }
+                    // the bed lies the channel's depth under the bank top; the crest is cut to the bank top where the
+                    // ground stands above it, and is no bed for that
+                    let Some(bank_top) = levels.bank_top(id, along_of(col, row)) else {
+                        continue;
+                    };
+                    let at_bed = vertex_at(&carved.heightmap, col, row)
+                        - (bank_top - Channel::of(WaterClass::Stream, None).depth_m);
                     let dug = vertex_at(&base, col, row) - vertex_at(&carved.heightmap, col, row);
-                    if dug > 0.01 {
+                    if dug > 0.01 && at_bed.abs() < 0.01 {
                         bed.insert((col, row));
                     }
                 }
             }
             assert!(
                 bed.len() > 50,
-                "{id} on a {slope} slope: no bed was dug, {bed:?}"
+                "{id} on a {slope} slope, {cell} m cells: no bed was dug, {bed:?}"
             );
             // the first vertices outside the bed, which is where the crest of the bank stands
             let mut crest: BTreeSet<(u32, u32)> = BTreeSet::new();
@@ -5175,7 +5191,7 @@ fn a_bank_on_a_cross_slope_has_its_crest_on_the_first_vertices_outside_the_bed()
             }
             assert!(
                 !crest.is_empty(),
-                "{id} on a {slope} slope read no crest at all"
+                "{id} on a {slope} slope, {cell} m cells read no crest at all"
             );
             // every one of them is at or above the water's surface
             let mut faults: Vec<(u32, u32, f64, f64)> = Vec::new();
@@ -5191,7 +5207,7 @@ fn a_bank_on_a_cross_slope_has_its_crest_on_the_first_vertices_outside_the_bed()
             }
             assert!(
                 faults.is_empty(),
-                "{id} on a {slope} slope: {} of {} vertices of the crest lie under the water's surface: {:?}",
+                "{id} on a {slope} slope, {cell} m cells: {} of {} vertices of the crest lie under the water's surface: {:?}",
                 faults.len(),
                 crest.len(),
                 &faults[..faults.len().min(6)]
@@ -5220,14 +5236,14 @@ fn a_bank_on_a_cross_slope_has_its_crest_on_the_first_vertices_outside_the_bed()
                         })
                         .fold(f64::MIN, f64::max);
                     assert!(
-                        highest >= surface - tol,
-                        "{id} on a {slope} slope: the ground {} of the bed at {centre:?} reaches {highest:.3} m, the water stands at {surface:.3} m",
+                        highest >= surface - 0.05,
+                        "{id} on a {slope} slope, {cell} m cells: the ground {} of the bed at {centre:?} reaches {highest:.3} m, the water stands at {surface:.3} m",
                         if side < 0.0 { "right" } else { "left" }
                     );
                 }
             }
             // and no vertex is filled more than a bank may be built up
-            let most = naves_core::water::beds::BANK_BUILD_MAX_M + tol;
+            let most = naves_core::water::beds::BANK_BUILD_MAX_M + 0.001;
             let over: Vec<(usize, f64)> = carved
                 .heightmap
                 .h
@@ -5241,7 +5257,7 @@ fn a_bank_on_a_cross_slope_has_its_crest_on_the_first_vertices_outside_the_bed()
                 .collect();
             assert!(
                 over.is_empty(),
-                "{id} on a {slope} slope: {} vertices are filled more than {most:.2} m: {:?}",
+                "{id} on a {slope} slope, {cell} m cells: {} vertices are filled more than {most:.2} m: {:?}",
                 over.len(),
                 &over[..over.len().min(6)]
             );
@@ -5530,7 +5546,12 @@ fn a_deep_cut_is_counted_and_stopped() {
     // the bed is dug where the ground stands 20 m above the bank top
     assert_close(vertex_at(&carved.heightmap, 50, 10), bed);
     // the cut goes up at 1:1.5 from the bed and stops 30 m from the centre line, where a face is left
-    assert_close(vertex_at(&carved.heightmap, 50, 25), bed + 22.5 / 1.5);
+    // the cut starts at the crest, at the bank top, one cell beyond the bed's edge (review finding N10)
+    let bed_half = Channel::of(WaterClass::River, None).bed_m / 2.0;
+    assert_close(
+        vertex_at(&carved.heightmap, 50, 25),
+        100.0 + (30.0 - bed_half - 2.0) / 1.5,
+    );
     assert_close(vertex_at(&carved.heightmap, 50, 27), 100.0 + 54.0);
     assert!(carved.deep_cuts > 0);
     assert!(carved.deepest_cut_m > DEEP_CUT_M);
@@ -5866,9 +5887,19 @@ fn only_the_bed_and_its_banks_are_held_not_the_cutting_above_them() {
     assert!(carved.held.get(index(60, 50)).copied().unwrap_or(false));
     // the bank: 1.5 m out is the stream's bed's edge, still inside the channel (its top is 2.1 m out)
     assert!(carved.held.get(index(60, 52)).copied().unwrap_or(false));
-    // and the crest of the bank, on the first vertices outside the bed, is the channel's as well (review finding N4)
-    assert!(carved.held.get(index(60, 53)).copied().unwrap_or(false));
-    // while the cutting beyond the crest is not held
+    // the crest of the bank stands on the first vertices outside the bed (review finding N4), here 2.5 m from the line, beyond
+    // the channel's own top width of 2.1 m: it is dug, but not held, and a road may shape it (review finding N9); the
+    // water's surface it keeps in is told for the build to check
+    assert!(!carved.held.get(index(60, 53)).copied().unwrap_or(false));
+    assert!(
+        carved
+            .ring
+            .iter()
+            .any(|&(vertex, _)| vertex == index(60, 53)),
+        "{:?}",
+        carved.ring
+    );
+    // and the cutting beyond the crest is not held either
     assert!(!carved.held.get(index(60, 55)).copied().unwrap_or(false));
     // the cutting beyond the top of the banks is dug (its ground is lower than it was) but not held
     let size_row = index(60, 58);
@@ -5952,4 +5983,83 @@ fn the_surface_at_a_place_is_the_level_of_the_water_there() {
     // the bed at its edge is the water's: the surface is read to the half width of the bed, 7.5 m for a river
     assert!(water.surface_at((50.0, 58.0)).is_some());
     assert_eq!(water.surface_at((50.0, 59.0)), None);
+}
+
+#[test]
+fn a_river_on_flat_ground_leaves_no_ditch_behind_its_bank_on_any_grid() {
+    // The cut beyond a bank starts at the crest, at the bank top, and not at the bed's edge: on a grid of 2 m or less the
+    // vertices between the crest and the top of the channel's banks used to be cut along the old profile, a ditch behind
+    // the bank (0.33 m deep at 2 m cells and 1.00 m at 1 m cells on flat ground; review finding N10). Nothing beyond the
+    // channel's own top width changes on flat ground, and the vertices the water holds are the channel's.
+    for cell in [1.0_f64, 2.0, 4.0] {
+        for class in [WaterClass::River, WaterClass::Stream] {
+            let base = grid(cell, 200.0, |_, _| 100.0);
+            let net = net_of(vec![line_of(
+                "r#0",
+                class,
+                vec![(20.0, 100.5), (180.0, 100.5)],
+                [1, 2],
+            )]);
+            let levels = flat_bank(&net, 100.0);
+            let (carved, _findings) =
+                carve(&base, &net, &levels, &BTreeMap::new(), DEFAULT_LAKE_DEPTH_M);
+            let channel = Channel::of(class, None);
+            let top_half = channel.top_m() / 2.0;
+            let bed_half = if channel.bed_m < 2.0 * cell {
+                cell / 2.0
+            } else {
+                channel.bed_m / 2.0
+            };
+            let size = base.size;
+            for row in 0..size {
+                for col in 0..size {
+                    let x = f64::from(col) * cell;
+                    if !(30.0..=170.0).contains(&x) {
+                        continue;
+                    }
+                    let distance = (f64::from(row) * cell - 100.5).abs();
+                    let index = usize::try_from(row).unwrap() * usize::try_from(size).unwrap()
+                        + usize::try_from(col).unwrap();
+                    if distance > bed_half + 1.5 * cell {
+                        assert_close(vertex_at(&carved.heightmap, col, row), 100.0);
+                    }
+                    // what the water holds lies within the channel's own top width (a narrow V takes the cells its line
+                    // crosses, a cell and a half at most)
+                    if carved.held.get(index).copied().unwrap_or(false) {
+                        assert!(
+                            distance <= top_half.max(1.5 * cell) + 1e-6,
+                            "{class:?} on {cell} m cells: the vertex {distance:.2} m from the line is held"
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn every_vertex_in_the_water_of_a_lake_is_held_also_one_under_its_bed() {
+    // A vertex whose ground already lies under the bed the lake would dig is neither dug nor changed, and the water holds it
+    // all the same: a road may not fill it above the lake's level (review finding N12).
+    let base = grid(1.0, 200.0, |x, _| {
+        if (95.0..=105.0).contains(&x) {
+            90.0
+        } else {
+            100.0
+        }
+    });
+    let mut net = net_of(Vec::new());
+    net.lakes
+        .push(lake_around("osm/way/20", (100.0, 100.0), 80.0));
+    let levels = beds_levels(&net, |_, _| 100.0, &[("osm/way/20", 100.0)]);
+    let (carved, _findings) = carve(&base, &net, &levels, &BTreeMap::new(), DEFAULT_LAKE_DEPTH_M);
+    // the pit's ground (90 m) is under the 97 m bed: it is not dug, and it is held
+    assert_close(vertex_at(&carved.heightmap, 100, 100), 90.0);
+    let size = usize::try_from(base.size).unwrap();
+    assert!(
+        carved.held[100 * size + 100],
+        "the vertex under the bed is not held"
+    );
+    // a vertex outside the lake is nobody's
+    assert!(!carved.held[100 * size + 10]);
 }

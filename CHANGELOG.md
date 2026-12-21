@@ -316,6 +316,8 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- The water's banks stand at most a metre above the ground at their crest on the terrain grid, whatever the grid, the cross slope or the angle of the river (a lake backing a reach up excepts); the cut beyond a bank starts at its crest so no ditch forms behind it; only the bed, the banks within the channel's top width and every lake vertex are held, and a road or track that shapes the ring outside it under the surface is reported as `road_in_water` / `rail_in_water`.
+
 - **A road keeps its side of an abandoned trackbed when the corridor step moves it**: the trackbed (laid as a path on the
   old line) is a member of the step, held where it is drawn, and asks the roads for the room of a path. Before, the step did
   not see it, and a road moved for a railway or a river could weave across the old line (the example map: 7 more
