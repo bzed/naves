@@ -427,6 +427,11 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- **A catalog without a water piece of a class says so for each class**: the message was de-duplicated on "holds no"
+  alone, so a catalog that held no river piece and no stream piece told the reader only of the river, and the stream's
+  reaches were laid without water without a word. One line per class now, as the field's doc already said. With the
+  water stage on only.
+
 - **The findings of the visible water reach the build's report**: the pieces stage made its `water_leak` findings — the
   trough that does not close within the crest of its channel — and its `river_wider_than_pieces`, and they were dropped
   on the way into the report: on a real map 184 of the one and 244 of the other were made and none was said. They are
