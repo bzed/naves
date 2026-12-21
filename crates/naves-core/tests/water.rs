@@ -6063,3 +6063,166 @@ fn every_vertex_in_the_water_of_a_lake_is_held_also_one_under_its_bed() {
     // a vertex outside the lake is nobody's
     assert!(!carved.held[100 * size + 10]);
 }
+
+/// The ground at `at` of a mesh that cuts every cell of `hm` along the other diagonal than the game does, from the corner
+/// (0, 0) to the corner (1, 1): the second reading of a cell that has two triangles, true on the half it lies in.
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "a place on a small test grid"
+)]
+fn other_diagonal_at(hm: &Heightmap, at: (f64, f64)) -> f64 {
+    let cell = f64::from(hm.cell_m);
+    let last = hm.size.saturating_sub(1);
+    let (col, row) = (
+        ((at.0 / cell).floor().max(0.0) as u32).min(last.saturating_sub(1)),
+        ((at.1 / cell).floor().max(0.0) as u32).min(last.saturating_sub(1)),
+    );
+    let (u, v) = (at.0 / cell - f64::from(col), at.1 / cell - f64::from(row));
+    let h00 = vertex_at(hm, col, row);
+    let h10 = vertex_at(hm, col.saturating_add(1), row);
+    let h01 = vertex_at(hm, col, row.saturating_add(1));
+    let h11 = vertex_at(hm, col.saturating_add(1), row.saturating_add(1));
+    if u >= v {
+        h00 + (h10 - h00) * u + (h11 - h10) * v
+    } else {
+        h00 + (h11 - h01) * u + (h01 - h00) * v
+    }
+}
+
+/// The ground of a steep reach: `fall` metres per metre along the line that runs from `from` in the direction `dir`
+/// (a unit vector), for the first `ramp_m` metres of a reach `ramp_at` metres in (`None`: the whole line falls), and
+/// `cross` metres per metre across it.
+fn steep_ground(
+    from: (f64, f64),
+    dir: (f64, f64),
+    fall: f64,
+    ramp: Option<(f64, f64)>,
+    cross: f64,
+) -> impl Fn(f64, f64) -> f64 {
+    move |x, y| {
+        let (dx, dy) = (x - from.0, y - from.1);
+        let along = dx * dir.0 + dy * dir.1;
+        let across = -dx * dir.1 + dy * dir.0;
+        let fallen = match ramp {
+            None => along.max(0.0) * fall,
+            Some((at, length)) => (along - at).clamp(0.0, length) * fall,
+        };
+        500.0 - fallen + across * cross
+    }
+}
+
+#[test]
+fn the_ground_on_the_centre_line_of_a_steep_reach_stays_under_its_water() {
+    // A reach that falls 20, 50 or 100 % along its own line, or that drops over a ramp of 20 m, on cells of 1, 2 and 4 m,
+    // on a grid line and across it, with and without a slope across: the ground the game reads on the centre line stays at
+    // or under the water's surface (a creek, which carries no water, under its bank top) at every sample, by the bilinear
+    // reading and by both triangles of the cell (water plan Task 5, re-review round 3, finding R1). The bank tops fell in
+    // steps of up to 20 m between two knots, which a 4 m grid cannot follow: the bed vertex above a step kept its high
+    // target and the ground between it and the next stood over the water below.
+    // the samples over their water by case: how many, and the most
+    let mut worst: BTreeMap<String, (usize, f64)> = BTreeMap::new();
+    for cell in [1.0_f64, 2.0, 4.0] {
+        for (name, from, dir) in [
+            ("on a grid line", (60.0, 100.0), (1.0_f64, 0.0_f64)),
+            (
+                "oblique",
+                (60.0, 60.0),
+                (1.0_f64.atan2(0.6).sin(), 1.0_f64.atan2(0.6).cos()),
+            ),
+        ] {
+            for fall in [0.2_f64, 0.5, 1.0] {
+                for ramp in [None, Some((60.0, 20.0))] {
+                    for cross in [0.0_f64, 0.4] {
+                        for class in [WaterClass::Stream, WaterClass::Creek] {
+                            let base =
+                                grid(cell, 400.0, steep_ground(from, dir, fall, ramp, cross));
+                            let run = 240.0;
+                            let line = vec![from, (from.0 + dir.0 * run, from.1 + dir.1 * run)];
+                            let net = net_of(vec![line_of("s#0", class, line, [1, 2])]);
+                            let (levels, _found) = water_levels(&net, &base);
+                            let (carved, _findings) =
+                                carve(&base, &net, &levels, &BTreeMap::new(), DEFAULT_LAKE_DEPTH_M);
+                            let freeboard = match class {
+                                WaterClass::Creek => 0.0,
+                                _ => BANK_FREEBOARD_M,
+                            };
+                            let mut along = 2.0 * cell;
+                            while along <= run - 2.0 * cell {
+                                let at = (from.0 + dir.0 * along, from.1 + dir.1 * along);
+                                let surface = levels.bank_top("s#0", along).unwrap() - freeboard;
+                                let reads = [
+                                    (
+                                        "bilinear",
+                                        f64::from(carved.heightmap.sample(at.0, at.1).height),
+                                    ),
+                                    ("game triangles", carved.heightmap.sample_game(at.0, at.1)),
+                                    ("other diagonal", other_diagonal_at(&carved.heightmap, at)),
+                                ];
+                                for (how, ground) in reads {
+                                    if ground > surface + 0.02 {
+                                        let case = format!(
+                                            "{class:?} {name}, {cell} m cells, falling {fall}, ramp {ramp:?}, across {cross}, {how}"
+                                        );
+                                        let entry = worst.entry(case).or_insert((0, 0.0));
+                                        entry.0 += 1;
+                                        entry.1 = entry.1.max(ground - surface);
+                                    }
+                                }
+                                along += cell / 4.0;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(
+        worst.is_empty(),
+        "{} cases have samples that stand over their water (how many, the most in metres): {:#?}",
+        worst.len(),
+        {
+            let mut cases: Vec<_> = worst.iter().collect();
+            cases.sort_by(|a, b| b.1.1.total_cmp(&a.1.1));
+            cases.truncate(12);
+            cases
+        }
+    );
+}
+
+#[test]
+fn a_vertex_of_the_crest_binds_the_bank_top_where_it_lies_between_two_knots() {
+    // The crest of the banks is held to the bank top at the place along the reach where each vertex lies, between the two knots
+    // around it (re-review round 3, finding R1). The vertex at 3 m along the reach has ground 480 m, so the bank top there may
+    // stand at 481 m at most. The knots lie 2 m apart. Limiting only the nearest knot (the one at 4 m) left the one before it
+    // at 500 m, and the bank top at 3 m stood at 490 m, 9 m above what the vertex allows. The knot before is brought down
+    // to what the line from it to the knot after still needs to pass at 481 m there: to 481 m where the knot after stands
+    // at 481 m, and not at all where it stands so low (450 m) that the line passes under 481 m at 3 m from 500 m: a vertex
+    // further down a steep reach does not pull the level further up down more than its own place asks for.
+    for (low, knot_before, at_vertex) in [(440.0_f64, 481.0_f64, 481.0_f64), (300.0, 500.0, 475.0)]
+    {
+        let hole = |x: f64, y: f64| (x - 64.0).abs() < 1e-9 && (y - 96.0).abs() < 1e-9;
+        let base = grid(4.0, 400.0, |x, y| {
+            if hole(x, y) {
+                return 480.0;
+            }
+            // the line's own ground falls from 500 m at x = 64 to `low` at x = 68
+            500.0 - (500.0 - low) * ((x - 64.0) / 4.0).clamp(0.0, 1.0)
+        });
+        let net = net_of(vec![line_of(
+            "s#0",
+            WaterClass::Stream,
+            vec![(61.0, 102.0), (301.0, 102.0)],
+            [1, 2],
+        )]);
+        let (levels, _found) = water_levels(&net, &base);
+        let bank = |along: f64| levels.bank_top("s#0", along).unwrap();
+        assert!(
+            bank(3.0) <= 481.0 + 1e-6,
+            "the bank top stands {:.2} m at the vertex, which allows 481 m (the knot below falls to {low} m)",
+            bank(3.0)
+        );
+        assert_close(bank(2.0), knot_before);
+        assert_close(bank(3.0), at_vertex);
+    }
+}

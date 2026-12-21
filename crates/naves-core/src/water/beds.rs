@@ -21,6 +21,14 @@
 //! (review finding N8). A bank that was built falls away outside the channel at the class's slope to the ground, and the
 //! cut beyond it starts at the crest, so no ditch is left behind a bank on a fine grid (N10).
 //!
+//! **The bed is dug deeper where a reach falls fast** (re-review round 3, finding R1): the bed vertices take the bank top where
+//! they lie less the depth, and the ground a mesh reads on the centre line between them is only the bank top less the
+//! depth where the profile is straight. Where the bank top falls faster than a straight line, at a step of the profile
+//! or at a bend of it, [`dig_centre`] reads the ground at every place of the line where it can be highest over the water
+//! (the lines of the grid, both diagonals of the cells, the knots of the bank top and half way between) by the bilinear
+//! reading and by the triangles of either diagonal, and lowers the vertices of the bed among the four corners by what it
+//! stands over the surface (a creek: over its bank top). Nothing else changes, and a bed is never raised by it.
+//!
 //! **A bed narrower than two cells** cannot be shaped exactly on the terrain grid: it is a V of one cell width at the bed
 //! depth instead, and it is counted in [`Carved::narrow`] per class (spec 5.4). The V takes every vertex of the cells the
 //! centre line crosses, so that a line drawn between two rows of vertices or on a diagonal has its bed on both sides of it
@@ -53,7 +61,7 @@ use crate::heightmap::Heightmap;
 use crate::lot::segment_distance;
 use crate::profile::{CHANNEL_RANK, RoadStrip};
 use crate::validate::{Rule, Violation};
-use crate::water::levels::Levels;
+use crate::water::levels::{Levels, water_margin};
 use crate::water::network::{FlowNetwork, Lake, Reach};
 use crate::water::{BANK_FREEBOARD_M, DEFAULT_LAKE_DEPTH_M, SWIM_DEPTH_M};
 
@@ -856,8 +864,227 @@ fn dig_reach(
             bed.inside.insert(vertex);
         }
     }
+    dig_centre(base, reach, levels, &in_bed, &left_out, bed);
     if let Some(strip) = channel_strip(reach, levels, bed_half) {
         bed.strips.push(strip);
+    }
+}
+
+/// How much the ground read on the centre line of a reach may stand over its water before the bed is dug deeper, in metres:
+/// the rounding of the arithmetic.
+const CENTRE_TOL_M: f64 = 1e-6;
+
+/// How many times the bed under one place of the line is dug deeper before it is left as it is: each time takes the whole
+/// excess of what the vertices that may be lowered carry, so a place whose other corners are not the bed's converges
+/// quickly.
+const CENTRE_PASSES: usize = 6;
+
+/// The weights of the four corners `[(0, 0), (1, 0), (0, 1), (1, 1)]` of a cell in the three readings of the ground at the place
+/// (`u`, `v`) of it: the bilinear one, the game's two triangles (the diagonal from (1, 0) to (0, 1)) and the two triangles
+/// of the other diagonal, from (0, 0) to (1, 1) (water plan Task 5, review finding R1).
+fn corner_weights(u: f64, v: f64) -> [[f64; 4]; 3] {
+    let game = if u + v <= 1.0 {
+        [1.0 - u - v, u, v, 0.0]
+    } else {
+        [0.0, 1.0 - v, 1.0 - u, u + v - 1.0]
+    };
+    let other = if u >= v {
+        [1.0 - u, u - v, 0.0, v]
+    } else {
+        [1.0 - v, 0.0, v - u, u]
+    };
+    [
+        [(1.0 - u) * (1.0 - v), u * (1.0 - v), (1.0 - u) * v, u * v],
+        game,
+        other,
+    ]
+}
+
+/// The part of the segment `a`–`b` that lies on the map of `extent` metres, as the two shares of it it enters and leaves at;
+/// `None` for a segment that is not on it.
+fn segment_on_the_map(a: Pt, b: Pt, extent: f64) -> Option<(f64, f64)> {
+    let (mut enter, mut leave) = (0.0_f64, 1.0_f64);
+    for (start, step) in [(a.0, b.0 - a.0), (a.1, b.1 - a.1)] {
+        if !start.is_finite() || !step.is_finite() {
+            return None;
+        }
+        if step.abs() < 1e-12 {
+            if start < 0.0 || start > extent {
+                return None;
+            }
+            continue;
+        }
+        let (from, to) = ((0.0 - start) / step, (extent - start) / step);
+        enter = enter.max(from.min(to));
+        leave = leave.min(from.max(to));
+        if enter > leave {
+            return None;
+        }
+    }
+    Some((enter, leave))
+}
+
+/// The places of `points`, as (metres along it, place), where the ground a mesh reads on a line can reach its highest over
+/// the water: where the line enters a cell and leaves it, where it crosses either diagonal of one, where the bank top has a
+/// knot, and half way between those, since the ground along a line is a straight run between them for the triangles and a curve for the bilinear
+/// reading. Only the part of the line on the map counts.
+fn centre_places(points: &[Pt], cell: f64, extent: f64, knots: &[(f64, f64)]) -> Vec<(f64, Pt)> {
+    let mut out: Vec<(f64, Pt)> = Vec::new();
+    let mut run = 0.0_f64;
+    for pair in points.windows(2) {
+        let &[a, b] = pair else {
+            continue;
+        };
+        let length = (b.0 - a.0).hypot(b.1 - a.1);
+        if !length.is_finite() || length <= 0.0 {
+            continue;
+        }
+        if let Some((enter, leave)) = segment_on_the_map(a, b, extent) {
+            let mut shares = vec![enter, leave];
+            // the knots of the bank top, where the water's own surface bends
+            let first = knots.partition_point(|&(at, _)| at < run);
+            for &(at, _) in knots.get(first..).unwrap_or(&[]) {
+                let share = (at - run) / length;
+                if share > leave {
+                    break;
+                }
+                if share >= enter {
+                    shares.push(share);
+                }
+            }
+            // the lines of the grid, and the diagonals of its cells, in units of a cell
+            for (from, to) in [
+                (a.0 / cell, b.0 / cell),
+                (a.1 / cell, b.1 / cell),
+                ((a.0 - a.1) / cell, (b.0 - b.1) / cell),
+                ((a.0 + a.1) / cell, (b.0 + b.1) / cell),
+            ] {
+                let step = to - from;
+                if !step.is_finite() || step.abs() < 1e-12 {
+                    continue;
+                }
+                let (first, second) = (from + step * enter, from + step * leave);
+                let (low, high) = (first.min(second).ceil(), first.max(second).floor());
+                let mut line = low;
+                while line <= high {
+                    shares.push((line - from) / step);
+                    line += 1.0;
+                }
+            }
+            shares.sort_by(f64::total_cmp);
+            shares.dedup_by(|x, y| (*x - *y).abs() < 1e-9);
+            let halves: Vec<f64> = shares
+                .windows(2)
+                .filter_map(|pair| match pair {
+                    &[x, y] => Some(f64::midpoint(x, y)),
+                    _ => None,
+                })
+                .collect();
+            shares.extend(halves);
+            shares.sort_by(f64::total_cmp);
+            for share in shares {
+                out.push((
+                    run + share * length,
+                    (a.0 + (b.0 - a.0) * share, a.1 + (b.1 - a.1) * share),
+                ));
+            }
+        }
+        run += length;
+    }
+    out
+}
+
+/// Digs the bed of `reach` deeper where the ground a mesh reads on its centre line would stand over its water: the bank top
+/// of a steep reach falls fast along the line, and a vertex of the bed upstream of a step keeps the height of the bank top
+/// where it lies, so the ground between it and the next vertex lies over the water below it (re-review round 3, finding R1).
+///
+/// Every place [`centre_places`] names is read three ways ([`corner_weights`]), and where the ground stands over the water's
+/// surface (a creek, which carries none, over its bank top) the vertices of the bed among the four corners are lowered by what
+/// it stands over. Only the vertices of the reach's own bed are lowered, and only lower: a bed is never raised, and no
+/// bank changes. The work is the length of the line over the width of a cell, times a few.
+fn dig_centre(
+    base: &Heightmap,
+    reach: &Reach,
+    levels: &Levels,
+    in_bed: &BTreeSet<usize>,
+    left_out: &dyn Fn(f64) -> bool,
+    bed: &mut Bed,
+) {
+    let cell = f64::from(base.cell_m);
+    let last = base.size.saturating_sub(1);
+    let extent = f64::from(last) * cell;
+    if last == 0 || !(cell.is_finite() && cell > 0.0) {
+        return;
+    }
+    let margin = water_margin(reach.class);
+    let knots = levels
+        .reach_bank_top
+        .get(&reach.id)
+        .map_or(&[][..], Vec::as_slice);
+    for (along, place) in centre_places(&reach.points, cell, extent, knots) {
+        if left_out(along) {
+            continue;
+        }
+        let Some(top) = levels.bank_top(&reach.id, along) else {
+            continue;
+        };
+        let surface = top - margin;
+        let (gx, gy) = (place.0 / cell, place.1 / cell);
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "a column and a row of the grid, clamped to it"
+        )]
+        let (col, row) = (
+            (gx.floor().max(0.0) as u32).min(last.saturating_sub(1)),
+            (gy.floor().max(0.0) as u32).min(last.saturating_sub(1)),
+        );
+        let (u, v) = (gx - f64::from(col), gy - f64::from(row));
+        let weights = corner_weights(u, v);
+        let corners = [
+            vertex_index(base, col, row),
+            vertex_index(base, col + 1, row),
+            vertex_index(base, col, row + 1),
+            vertex_index(base, col + 1, row + 1),
+        ];
+        for _ in 0..CENTRE_PASSES {
+            let mut heights = [f64::NAN; 4];
+            for (height, &vertex) in heights.iter_mut().zip(&corners) {
+                *height = bed
+                    .targets
+                    .get(&vertex)
+                    .copied()
+                    .or_else(|| base.h.get(vertex).map(|h| f64::from(*h)))
+                    .unwrap_or(f64::NAN);
+            }
+            let worst = weights
+                .iter()
+                .map(|w| {
+                    let read: f64 = w.iter().zip(&heights).map(|(w, h)| w * h).sum();
+                    (read - surface, w)
+                })
+                .filter(|(excess, _)| excess.is_finite() && *excess > CENTRE_TOL_M)
+                .max_by(|a, b| a.0.total_cmp(&b.0));
+            let Some((excess, w)) = worst else {
+                break;
+            };
+            // what the vertices of the bed among the corners carry of the reading
+            let lowerable: f64 = corners
+                .iter()
+                .zip(w)
+                .filter(|(vertex, _)| in_bed.contains(vertex))
+                .map(|(_, weight)| *weight)
+                .sum();
+            if lowerable < 1e-9 {
+                break;
+            }
+            let drop = excess / lowerable;
+            for ((&vertex, &height), &weight) in corners.iter().zip(&heights).zip(w) {
+                if weight > 1e-9 && in_bed.contains(&vertex) {
+                    bed.claim(vertex, height - drop);
+                }
+            }
+        }
     }
 }
 

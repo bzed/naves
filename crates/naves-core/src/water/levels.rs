@@ -899,7 +899,7 @@ impl Fit {
 
 /// How far the water of a reach of `class` stands below its bank top, in metres: the freeboard of a reach that carries
 /// water, and nothing for a creek, whose bank top is the top of its dry bed.
-fn water_margin(class: WaterClass) -> f64 {
+pub(crate) fn water_margin(class: WaterClass) -> f64 {
     match class {
         WaterClass::River | WaterClass::Stream => BANK_FREEBOARD_M,
         WaterClass::Creek => 0.0,
@@ -923,38 +923,75 @@ fn backed_up(bank: &mut [f64], top: f64) -> Option<usize> {
     Some(from)
 }
 
-/// Brings the ground of each knot down to the lowest ground of the crest of the banks near it plus
-/// [`BANK_BUILD_MAX_M`]: the crest stands on the first vertices outside the bed on this grid ([`crest_ground`], the same
-/// place the carve builds it), and no bank stands more than that above its own ground, so a reach on a cross slope comes
-/// down the slope instead of a wall going up beside it (water plan Task 5, ruling I5, review finding N8).
+/// Brings the ground of the knots down so that the bank top stays within [`BANK_BUILD_MAX_M`] of the ground of every vertex of
+/// the crest of the banks, where that vertex lies: the crest stands on the first vertices outside the bed on this grid
+/// ([`crest_ground`], the same place the carve builds it), and no bank stands more than that above its own ground, so a
+/// reach on a cross slope comes down the slope instead of a wall going up beside it (water plan Task 5, ruling I5, review
+/// finding N8).
+///
+/// A vertex binds the profile at its own place along the reach (review finding R1): the bank top there is read between the two
+/// knots around it, so it limits the knot after it to its own limit `c`, and the knot before it to what the line from that
+/// knot to the knot after it still needs to pass at or under `c` where the vertex lies. The one after it is the one the
+/// water gets to from the one before it, so a vertex further down a steep reach never pulls the level further up down
+/// more than its own place asks for, and the bank top between two knots never stands over what the vertex allows (a
+/// steep reach fell in steps of up to 20 m between two knots when only the nearest knot was limited).
 ///
 /// This only ever lowers a sample, and so only ever lowers a level: where a lake backs a reach up the bank may still be
-/// higher ([`Levels::backed`]), and the levels of a flat reach do not move at all. A crest vertex counts for the knot nearest it.
+/// higher ([`Levels::backed`]), and the levels of a flat reach do not move at all.
 fn lower_to_the_crest(along: &[f64], reach: &Reach, base: &Heightmap, ground: &mut [f64]) {
     let crest = crate::water::beds::crest_ground(base, &reach.points, reach.channel);
-    if crest.is_empty() {
+    if crest.is_empty() || along.len() != ground.len() {
         return;
     }
-    for (index, slot) in ground.iter_mut().enumerate() {
-        // the crest vertices nearest this knot: half way to the knot before and to the one after
-        let here = along.get(index).copied().unwrap_or(0.0);
-        let from = index
-            .checked_sub(1)
-            .and_then(|i| along.get(i))
-            .map_or(f64::NEG_INFINITY, |before| (before + here) / 2.0);
-        let to = along
-            .get(index.saturating_add(1))
-            .map_or(f64::INFINITY, |after| (here + after) / 2.0);
-        let start = crest.partition_point(|&(at, _)| at < from);
-        let lowest = crest
-            .get(start..)
-            .unwrap_or(&[])
+    let limit = |height: f64| height + BANK_BUILD_MAX_M;
+    // the vertices past the last knot limit the last one, and the ones before the first limit the first
+    let last = along.len().saturating_sub(1);
+    let last_at = along.get(last).copied().unwrap_or(0.0);
+    let past = crest.partition_point(|&(at, _)| at < last_at);
+    for &(_, height) in crest.get(past..).unwrap_or(&[]) {
+        if let Some(slot) = ground.get_mut(last) {
+            *slot = slot.min(limit(height));
+        }
+    }
+    // the intervals from the last to the first: the knot after an interval is final once its own interval is done
+    for knot in (0..last).rev() {
+        let (Some(&from), Some(&to)) = (along.get(knot), along.get(knot + 1)) else {
+            continue;
+        };
+        let start = if knot == 0 {
+            0
+        } else {
+            crest.partition_point(|&(at, _)| at < from)
+        };
+        let end = crest.partition_point(|&(at, _)| at < to);
+        let inside = crest.get(start..end).unwrap_or(&[]);
+        // the knot after: at most the lowest limit of the interval
+        let lowest = inside
             .iter()
-            .take_while(|&&(at, _)| at < to)
-            .map(|&(_, height)| height)
+            .map(|&(_, height)| limit(height))
             .reduce(f64::min);
-        if let Some(lowest) = lowest {
-            *slot = slot.min(lowest + BANK_BUILD_MAX_M);
+        let Some(lowest) = lowest else {
+            continue;
+        };
+        let next = match ground.get_mut(knot + 1) {
+            Some(slot) => {
+                *slot = slot.min(lowest);
+                *slot
+            }
+            None => continue,
+        };
+        // the knot before: the line from it to the knot after passes every vertex at or under its limit
+        let span = to - from;
+        for &(at, height) in inside {
+            let c = limit(height);
+            let t = if span > 0.0 { (at - from) / span } else { 0.0 };
+            if !(0.0..1.0).contains(&t) {
+                continue;
+            }
+            let bound = c + t / (1.0 - t) * (c - next).max(0.0);
+            if let Some(slot) = ground.get_mut(knot) {
+                *slot = slot.min(bound);
+            }
         }
     }
 }

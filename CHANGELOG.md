@@ -317,6 +317,7 @@ All notable changes to this project are documented here. The format follows
 ### Changed
 
 - The water's banks stand at most a metre above the ground at their crest on the terrain grid, whatever the grid, the cross slope or the angle of the river (a lake backing a reach up excepts); the cut beyond a bank starts at its crest so no ditch forms behind it; only the bed, the banks within the channel's top width and every lake vertex are held, and a road or track that shapes the ring outside it under the surface is reported as `road_in_water` / `rail_in_water`.
+- On a steep reach the ground on the centre line of a stream or a creek no longer stands over its water: a vertex of the bank's crest holds the bank top where it lies along the reach instead of the nearest sample only, and the bed is dug deeper under the places where the mesh of the game would read the ground over the water (the bank top falls fast there). The Berchtesgaden example at `terrain_size = 2048`: stream samples over the surface 653 to 0 of 19,793, creek samples over the bank top 1,669 to 0 of 28,678, 0.37 million m3 more cut. The water stage is still off, so nothing of this reaches a build yet.
 
 - **A road keeps its side of an abandoned trackbed when the corridor step moves it**: the trackbed (laid as a path on the
   old line) is a member of the step, held where it is drawn, and asks the roads for the room of a path. Before, the step did
