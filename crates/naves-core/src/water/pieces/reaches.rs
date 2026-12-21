@@ -7,6 +7,8 @@
 
 use std::collections::BTreeSet;
 
+use super::clamp::on_map;
+
 use super::{
     CHORD_SIDEWAYS_M, CREEK_WATER_MAX_GRADE, CREEK_WATER_MIN_RUN_M, END_OVERSHOOT_M, Level,
     MAX_LAID, NODE_STEP_M, NODES_MAX, OVERLAP_MIN_M, PROFILE_ABOVE_M, PROFILE_BELOW_M,
@@ -1077,7 +1079,15 @@ pub(super) fn lay_reach(
     }
     // the stones along a stream's and a creek's bed (ruling 8)
     if reach.class != WaterClass::River {
-        lay_stones(reach, stones, seed, spans, total, out);
+        lay_stones(
+            reach,
+            stones,
+            seed,
+            spans,
+            total,
+            f64::from(base.size.saturating_sub(1)) * f64::from(base.cell_m),
+            out,
+        );
     }
 }
 
@@ -1097,6 +1107,7 @@ fn lay_chain(
     out: &mut Surfaces,
 ) {
     let mut leak = Leak::default();
+    let mut too_long = false;
     let mut slot = 0_u32;
     // the longest run of a river that its rows cannot cover, and the worst place of it
     let mut short_run = 0.0_f64;
@@ -1107,8 +1118,22 @@ fn lay_chain(
         let Some(run) = build_run(base, reach, levels, ctx, (from, to), ends) else {
             continue;
         };
+        if (to - from) / NODE_STEP_M > f64::from(u32::try_from(NODES_MAX - 1).unwrap_or(u32::MAX))
+            && !too_long
+        {
+            too_long = true;
+            out.warnings.push(format!(
+                "the reach {} is longer than {:.0} m between two ends of its water: its pieces are chained over nodes further \
+                 than {NODE_STEP_M:.0} m apart, so gaps may be left",
+                reach.id,
+                NODE_STEP_M * f64::from(u32::try_from(NODES_MAX - 1).unwrap_or(u32::MAX)),
+            ));
+        }
         let path = chain(&run, ctx);
-        let laid = laid_of(&run, ctx, &path);
+        let mut laid = laid_of(&run, ctx, &path);
+        // no piece off the map
+        let extent = f64::from(base.size.saturating_sub(1)) * f64::from(base.cell_m);
+        laid.retain(|piece| on_map(piece.chord.middle(0.0), extent));
         for pair in laid.windows(2) {
             if let (Some(before), Some(after)) = (pair.first(), pair.get(1))
                 && before.down - after.up > STEP_JOINT_M
@@ -1245,6 +1270,7 @@ fn lay_stones(
     seed: u64,
     spans: &[(f64, f64)],
     total: f64,
+    extent: f64,
     out: &mut Surfaces,
 ) {
     let count = u64::try_from(stones.len()).unwrap_or(0);
@@ -1256,6 +1282,7 @@ fn lay_stones(
     while at < total && slot < u32::try_from(MAX_LAID).unwrap_or(u32::MAX) {
         if !span_holds(spans, at, at)
             && let Some(p) = line_at(&reach.points, at)
+            && on_map(p, extent)
         {
             let pick = seeded(seed, &format!("{}:{at:.3}", reach.id));
             // the place across the bed, and the turn of the group

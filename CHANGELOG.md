@@ -34,7 +34,9 @@ All notable changes to this project are documented here. The format follows
   still off, so nothing of this reaches a build yet. The profile the pieces follow is limited by the ground the build
   finished: where a deeper channel beside a reach dug its bed away, the surface is taken down to the bed that is there plus
   the channel's own water depth, never rises downstream, and ends where the reach it flows into begins (not under a
-  lake's backwater); the level solve, the carve and the ties of roads and rails are not changed.
+  lake's backwater); the level solve, the carve and the ties of roads and rails are not changed. No piece or stone
+  group is laid off the map, and a reach longer than 4 km between two ends of its water gets a warning instead of silent
+  gaps.
 
 - **A `lake_too_shallow` finding stands on the map**: its place was the first point of the lake's outline, which can lie
   beyond the map's edge (2 of 68 on a real map). It is now the first point of the outline the map holds, or where an edge

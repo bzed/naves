@@ -183,7 +183,7 @@ pub fn lowered_levels(base: &Heightmap, net: &FlowNetwork, levels: &Levels) -> L
 }
 
 /// Whether `p` lies on the map.
-fn on_map(p: Pt, extent: f64) -> bool {
+pub(super) fn on_map(p: Pt, extent: f64) -> bool {
     p.0.is_finite() && p.1.is_finite() && p.0 >= 0.0 && p.1 >= 0.0 && p.0 <= extent && p.1 <= extent
 }
 

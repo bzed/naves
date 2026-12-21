@@ -807,3 +807,67 @@ fn a_reach_leaks_only_where_the_edge_stands_a_metre_over_the_ground_for_ten_metr
     );
     assert_eq!(leaks_beside_pit(3.0, 14.0).len(), 1, "a pit of 14 m is");
 }
+
+#[test]
+fn a_reach_that_leaves_the_map_gets_no_piece_outside_it() {
+    // 900 m of a stream, 500 m of which lie west of the map: nothing is laid there
+    let base = grid(2.0, 800.0, |_, y| 500.0 - 0.01 * y);
+    let net = one_reach(
+        "1#0",
+        WaterClass::Stream,
+        3.0,
+        vec![(-500.0, 400.0), (400.0, 400.0)],
+    );
+    let mut levels = levels_of(&net, &base);
+    levels
+        .reach_surface
+        .insert("1#0".to_string(), vec![(0.0, 497.0), (900.0, 496.0)]);
+    let surfaces = lay_raw(&net, &base, &levels);
+    assert!(!surfaces.objects.is_empty(), "the part on the map is laid");
+    for o in &surfaces.objects {
+        assert!(
+            o.x >= 0.0 && o.y >= 0.0 && o.x <= 800.0 && o.y <= 800.0,
+            "a piece {:?} at ({}, {}) is off the map",
+            o.id,
+            o.x,
+            o.y
+        );
+    }
+}
+
+#[test]
+fn a_reach_longer_than_the_nodes_can_follow_gives_a_warning() {
+    // 4,200 m with a node every metre needs more than the 4,096 nodes a run may have: the nodes are further apart, and the
+    // build says so instead of leaving gaps unannounced
+    let base = grid(8.0, 5000.0, |_, y| 500.0 - 0.01 * y);
+    let net = one_reach(
+        "1#0",
+        WaterClass::Stream,
+        3.0,
+        vec![(2500.0, 100.0), (2500.0, 4300.0)],
+    );
+    let mut levels = levels_of(&net, &base);
+    levels
+        .reach_surface
+        .insert("1#0".to_string(), vec![(0.0, 499.0), (4200.0, 457.0)]);
+    let surfaces = lay_raw(&net, &base, &levels);
+    assert!(
+        surfaces.warnings.iter().any(|w| w.contains("1#0")),
+        "{:?}",
+        surfaces.warnings
+    );
+    let short = one_reach(
+        "2#0",
+        WaterClass::Stream,
+        3.0,
+        vec![(2500.0, 100.0), (2500.0, 1100.0)],
+    );
+    let mut levels = levels_of(&short, &base);
+    levels
+        .reach_surface
+        .insert("2#0".to_string(), vec![(0.0, 499.0), (1000.0, 489.0)]);
+    assert_eq!(
+        lay_raw(&short, &base, &levels).warnings,
+        Vec::<String>::new()
+    );
+}

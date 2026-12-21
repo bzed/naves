@@ -78,7 +78,7 @@ use crate::objects::{GeneratedObject, ObjectId};
 use crate::roadnet::NO_NODE;
 use crate::validate::Violation;
 use crate::water::levels::Levels;
-use crate::water::network::{FlowNetwork, Reach};
+use crate::water::network::{FlowNetwork, Lake, Reach};
 
 /// How far the origin of a river piece stands below the water surface it shows, in metres (section 9.2 of
 /// `docs/formats/rail-water-objects.md`: `river_24_24` gives +0.17 m against the engine's water query).
@@ -400,6 +400,7 @@ pub fn surface_objects(
         .filter(|confluence| confluence.reaches.len() >= 2)
         .map(|confluence| confluence.node)
         .collect();
+    let lake_index = LakeIndex::of(&net.lakes, base);
     let goes_on = |reach: &Reach, end: usize| -> bool {
         let id_at_end = reach.nodes.get(end).copied().unwrap_or(NO_NODE);
         let point = if end == 0 {
@@ -409,7 +410,7 @@ pub fn surface_objects(
         };
         (id_at_end != NO_NODE && joined.contains(&id_at_end))
             || (end == 1 && reach.downstream.is_some())
-            || point.is_some_and(|&p| net.lakes.iter().any(|lake| lake.holds(p)))
+            || point.is_some_and(|&p| lake_index.holding(&net.lakes, p))
     };
     let parts: Vec<Surfaces> = net
         .reaches
@@ -436,6 +437,7 @@ pub fn surface_objects(
         out.objects.extend(part.objects);
         out.levels.extend(part.levels);
         out.findings.extend(part.findings);
+        out.warnings.extend(part.warnings);
         for (model, count) in part.counts.pieces {
             let entry = out.counts.pieces.entry(model).or_insert(0);
             *entry = entry.saturating_add(count);
@@ -448,4 +450,84 @@ pub fn surface_objects(
     lay_planes(net, levels, planes, catalog, &mut out);
     out.counts.findings = out.findings.len();
     out
+}
+
+/// The lakes of a network by the kilometre of the map they reach, so that the question whether a point lies in the water of
+/// some lake looks at the few lakes near it, not at all of them. A lake or a point beyond the map's edge is put at the
+/// edge's cell: the answer is the same as asking every lake, only found sooner.
+struct LakeIndex {
+    /// The metres of a cell.
+    cell: f64,
+    /// The cells per side.
+    cells: i64,
+    /// The lakes (indices into the network's) that reach each cell, within the shore tolerance.
+    by_cell: BTreeMap<(i64, i64), Vec<usize>>,
+}
+
+impl LakeIndex {
+    /// The cell of a coordinate, clamped to the map.
+    fn at(&self, v: f64) -> i64 {
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "a cell number, clamped to the map's cells"
+        )]
+        let n = if v.is_finite() {
+            (v / self.cell).floor().clamp(-1.0e9, 1.0e9) as i64
+        } else {
+            0
+        };
+        n.clamp(0, self.cells - 1)
+    }
+
+    /// The index of `lakes` for a map `base`.
+    fn of(lakes: &[Lake], base: &Heightmap) -> Self {
+        let extent = f64::from(base.size.saturating_sub(1)) * f64::from(base.cell_m);
+        let cell = 1_024.0;
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "a few cells for a map of kilometres"
+        )]
+        let cells = ((extent / cell).ceil() as i64).max(1);
+        let mut index = Self {
+            cell,
+            cells,
+            by_cell: BTreeMap::new(),
+        };
+        for (n, lake) in lakes.iter().enumerate() {
+            let (mut lo, mut hi) = (
+                (f64::INFINITY, f64::INFINITY),
+                (f64::NEG_INFINITY, f64::NEG_INFINITY),
+            );
+            for &(x, y) in &lake.outline {
+                if x.is_finite() && y.is_finite() {
+                    lo = (lo.0.min(x), lo.1.min(y));
+                    hi = (hi.0.max(x), hi.1.max(y));
+                }
+            }
+            if lo.0 > hi.0 {
+                continue;
+            }
+            let reach = crate::water::LAKE_SHORE_TOLERANCE_M;
+            for cx in index.at(lo.0 - reach)..=index.at(hi.0 + reach) {
+                for cy in index.at(lo.1 - reach)..=index.at(hi.1 + reach) {
+                    index.by_cell.entry((cx, cy)).or_default().push(n);
+                }
+            }
+        }
+        index
+    }
+
+    /// Whether some lake of `lakes` holds `p`.
+    fn holding(&self, lakes: &[Lake], p: Pt) -> bool {
+        if !(p.0.is_finite() && p.1.is_finite()) {
+            return false;
+        }
+        self.by_cell
+            .get(&(self.at(p.0), self.at(p.1)))
+            .is_some_and(|near| {
+                near.iter()
+                    .filter_map(|&n| lakes.get(n))
+                    .any(|lake| lake.holds(p))
+            })
+    }
 }
