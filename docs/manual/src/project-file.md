@@ -296,6 +296,11 @@ once it is turned on. A project without the section has the defaults.
 |---|---|---|
 | `lake_depth_m` | 3.0 | 1.5 to 30, finite; how far a lake's bed lies below its level, in metres |
 
+A reach's level follows the ground it runs on, and it follows the **lower** of its two bank tops as well as its centre
+line: a stream on a hillside therefore comes down the slope instead of a bank being built up beside it, and a bank that is
+still built is at most a metre above its own ground and falls away outside at its class's slope. A level can come down this
+way, never up.
+
 `lake_depth_m` is the depth of every lake's bed below the lake's level: the bed is dug inside the outline, the shore runs
 down to it (1:5), and a lake whose water cannot reach 1.5 m — the depth a player swims in — is reported
 ([`lake_too_shallow`](troubleshooting.md)) once the stage is on. 1.5 is the shallowest value; a deeper bed is a longer

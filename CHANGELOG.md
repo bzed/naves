@@ -13,6 +13,13 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- **A reach on a cross slope comes down instead of a bank going up beside it, and a built bank is low**: the level solve
+  now samples the ground at the lower of a reach's two bank tops as well as at its centre line, so the banks of a channel
+  on a hillside hold the water down rather than being filled up. What is left to build is capped at
+  `BANK_BUILD_MAX_M` (1.0 m) above the vertex's own ground, and a bank that is built falls away outside the channel at its
+  class's slope to the ground instead of standing as a wall one cell wide. The water stage is still off, so nothing of
+  this reaches a build yet.
+
 - **`road_in_water` and `rail_in_water` report a line whose height parts from a bed the water dug**: the beds the water
   stage carves are held ground, as hand-shaped ground is, but a place where one of them keeps its height is the water's
   finding and not "ground you shaped by hand". Where hand-shaped ground and a bed hold the same vertex, the hand's stays

@@ -109,6 +109,10 @@ pub struct AreaPatch {
 
 /// Two roads that want different heights at the same place.
 #[derive(Debug, Clone, PartialEq)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each flag says who holds the place: a bridge deck, the user's hand, the water's bed, or a railway"
+)]
 pub struct RoadConflict {
     /// Where.
     pub at: (f64, f64),

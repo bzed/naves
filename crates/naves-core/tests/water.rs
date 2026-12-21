@@ -5043,9 +5043,10 @@ fn the_channel_s_figures_are_the_corridor_s() {
 
 #[test]
 fn a_level_above_the_ground_gets_built_banks() {
-    // Where the level stands above the ground — the backwater of a lake, and the first knot of an outflow — the carve
-    // builds the channel up: the bed and both banks are filled to the channel's figures, and the ground outside the top
-    // of the banks is left alone (ruling 3).
+    // Where the level stands above the ground — the backwater of a lake, the first knot of an outflow — the carve builds
+    // the channel up, but a bank is low (water plan Task 5, ruling I5): the bed and the banks are filled to the channel's
+    // figures up to BANK_BUILD_MAX_M above the ground, no further, and the bank falls away outside at the class's slope
+    // to the ground instead of standing as a wall.
     let base = grid(1.0, 100.0, |_, _| 100.0);
     let net = net_of(vec![line_of(
         "30#0",
@@ -5055,15 +5056,26 @@ fn a_level_above_the_ground_gets_built_banks() {
     )]);
     let levels = flat_bank(&net, 103.0);
     let (carved, _findings) = carve(&base, &net, &levels, &BTreeMap::new(), DEFAULT_LAKE_DEPTH_M);
-    // the bed is filled 1 m up, to the bank top less the depth
-    assert_close(vertex_at(&carved.heightmap, 50, 60), 101.0);
-    assert_close(vertex_at(&carved.heightmap, 50, 54), 101.0);
-    assert_close(vertex_at(&carved.heightmap, 50, 51), 101.0 + 2.0 / 1.5);
-    // the top of the banks stands 10.5 m from the centre line, and there the ground is the bank top
-    assert_close(vertex_at(&carved.heightmap, 50, 50), 103.0);
-    assert_close(vertex_at(&carved.heightmap, 50, 71), 103.0);
-    // the ground beyond it is not raised: the water above its ground is the lake's and the planes of the surface cover it
-    assert_close(vertex_at(&carved.heightmap, 50, 49), 100.0);
+    // the bed is filled 1 m up, which is the most a bank may be built above its ground
+    let most = 101.0;
+    assert_close(vertex_at(&carved.heightmap, 50, 60), most);
+    assert_close(vertex_at(&carved.heightmap, 50, 54), most);
+    assert_close(vertex_at(&carved.heightmap, 50, 51), most);
+    // the top of the banks stands 10.5 m from the centre line, and its figures would be 103 m: the cap holds it at 101
+    assert_close(vertex_at(&carved.heightmap, 50, 50), most);
+    assert_close(vertex_at(&carved.heightmap, 50, 71), most);
+    // outside the top of the banks the apron falls away at the class's slope down to the ground: 5 m out it is under it
+    assert_close(vertex_at(&carved.heightmap, 50, 76), 100.0);
+    assert_close(vertex_at(&carved.heightmap, 50, 45), 100.0);
+    // and the apron is a slope, not a step: two cells out of the top of the banks it lies on the way down to the ground
+    let apron = vertex_at(&carved.heightmap, 50, 75);
+    assert!(
+        apron > 100.0 && apron < most,
+        "the apron outside the banks is {apron:.2} m, not between the ground and the bank top"
+    );
+    // the first cell outside the top of the banks is the apron at the cap, and past it the ground is not raised at all:
+    // the water above its ground is the lake's and the planes of the surface cover it
+    assert_close(vertex_at(&carved.heightmap, 50, 49), most);
     assert!(carved.fill_m3 > 0.0);
     assert_close(carved.cut_m3, 0.0);
 }
@@ -5095,6 +5107,142 @@ fn a_moved_reach_is_dug_where_it_was_moved_to_and_not_where_it_was_drawn() {
     assert_close(vertex_at(&carved.heightmap, 50, 70), bed);
     // and the line it was drawn on keeps its ground
     assert_close(vertex_at(&carved.heightmap, 50, 50), 100.0);
+}
+
+#[test]
+fn a_stream_on_a_cross_slope_comes_down_instead_of_a_wall_going_up() {
+    // A reach along a slope used to be held at the ground of its centre line, so the downhill bank was built up in one
+    // cell with nothing outside it (review finding I5). Now the level solve reads the lower of the two bank tops, so the
+    // water comes down instead of a wall going up, and a bank the carve does build falls away outside at the class's
+    // slope. No vertex is filled more than a bank may be built up, plus the rounding of one cell on the slope, and the
+    // surface the solve made lies below the ground on both sides of the channel after the carve.
+    let slope = 0.6_f64;
+    let base = grid(2.0, MAP_M, |_, y| 100.0 + y * slope);
+    let net = net_of(vec![line_of(
+        "stream#0",
+        WaterClass::Stream,
+        vec![(100.0, 300.0), (500.0, 300.0)],
+        [1, 2],
+    )]);
+    // the levels the solve itself makes of that slope, not a bank top made up by hand
+    let (levels, _found) = water_levels(&net, &base);
+    let bank = |along: f64| levels.bank_top("stream#0", along).unwrap_or(f64::NAN);
+    assert!(
+        bank(0.0).is_finite() && bank(400.0).is_finite(),
+        "the solve has no bank top along the reach"
+    );
+    // the level follows the low bank, not the centre line: the water comes down to what a bank of a metre can hold
+    let centre = 100.0 + 300.0 * slope;
+    let low_bank = centre - Channel::of(WaterClass::Stream, None).top_m() / 2.0 * slope;
+    assert!(
+        bank(0.0) < centre,
+        "the bank top {:.2} m is still the ground of the centre line ({centre:.2} m)",
+        bank(0.0)
+    );
+    assert!(
+        bank(0.0) >= low_bank - 1e-9,
+        "the bank top {:.2} m stands below the low bank of the slope ({low_bank:.2} m)",
+        bank(0.0)
+    );
+    let channel_depth = Channel::of(WaterClass::Stream, None).depth_m;
+    let (carved, _findings) = carve(&base, &net, &levels, &BTreeMap::new(), DEFAULT_LAKE_DEPTH_M);
+    // no vertex is filled more than a bank may be built up, plus the rounding of one cell on the slope
+    let allowed = naves_core::water::beds::BANK_BUILD_MAX_M + slope * 2.0 + 0.05;
+    let mut highest = 0.0_f64;
+    let mut worst = 0_usize;
+    for (index, (&before, &after)) in carved.heightmap.h.iter().zip(&base.h).enumerate() {
+        let fill = f64::from(after) - f64::from(before);
+        if fill > highest {
+            highest = fill;
+            worst = index;
+        }
+    }
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "the index of a grid vertex of a small test grid"
+    )]
+    let (col, row) = ((worst % 401) as u32, (worst / 401) as u32);
+    assert!(
+        highest <= allowed,
+        "a vertex was filled {highest:.2} m at ({col}, {row}), more than the {allowed:.2} m a bank may be"
+    );
+    assert!(
+        highest > 0.0,
+        "nothing was filled: the test reads no bank at all"
+    );
+    // and no step stands where a bank is built: the difference between two neighbouring vertices is what a channel's
+    // depth and one bank make, not the wall of the ground once was (review finding I5: 5.1 m at one creek)
+    let size = usize::try_from(carved.heightmap.size).unwrap_or(0);
+    let step_allowed =
+        channel_depth + naves_core::water::beds::BANK_BUILD_MAX_M + slope * 2.0 + 0.05;
+    let mut step = 0.0_f64;
+    let mut steepest_at = (0_usize, 0_usize);
+    for row in 0..size.saturating_sub(1) {
+        for col in 0..size.saturating_sub(1) {
+            let here = f64::from(carved.heightmap.at(
+                u32::try_from(col).unwrap_or(0),
+                u32::try_from(row).unwrap_or(0),
+            ));
+            for (next_col, next_row) in [(col.saturating_add(1), row), (col, row.saturating_add(1))]
+            {
+                let beside = f64::from(carved.heightmap.at(
+                    u32::try_from(next_col).unwrap_or(0),
+                    u32::try_from(next_row).unwrap_or(0),
+                ));
+                let difference = (beside - here).abs();
+                if difference > step {
+                    step = difference;
+                    steepest_at = (col, row);
+                }
+            }
+        }
+    }
+    assert!(
+        step <= step_allowed,
+        "two neighbouring vertices of the bed differ by {step:.2} m at ({}, {}), more than the {step_allowed:.2} m a \
+         channel and a bank make",
+        steepest_at.0,
+        steepest_at.1
+    );
+}
+
+#[test]
+fn a_bank_is_never_built_higher_than_a_metre() {
+    // Where a level stands far above the ground it runs on — a lake backing a reach up, a reach carried flat over a
+    // hollow — the carve builds no wall: a bank is built up to BANK_BUILD_MAX_M above its own ground and no further, and
+    // the rest is left to the report (water plan Task 5, ruling I5). The bed itself is still dug, of course.
+    let base = grid(2.0, MAP_M, |_, _| 100.0);
+    let net = net_of(vec![line_of(
+        "stream#1",
+        WaterClass::Stream,
+        vec![(100.0, 300.0), (500.0, 300.0)],
+        [1, 2],
+    )]);
+    // a bank top three metres above the ground the reach runs on
+    let levels = flat_bank(&net, 103.0);
+    let (carved, _findings) = carve(&base, &net, &levels, &BTreeMap::new(), DEFAULT_LAKE_DEPTH_M);
+    let allowed = naves_core::water::beds::BANK_BUILD_MAX_M + 0.01;
+    let mut highest = 0.0_f64;
+    let mut at = (0_u32, 0_u32);
+    for row in 0..carved.heightmap.size {
+        for col in 0..carved.heightmap.size {
+            let fill = f64::from(carved.heightmap.at(col, row)) - f64::from(base.at(col, row));
+            if fill > highest {
+                highest = fill;
+                at = (col, row);
+            }
+        }
+    }
+    assert!(
+        highest <= allowed,
+        "a bank was built {highest:.2} m above the ground at ({}, {}), more than the {allowed:.2} m a bank may be",
+        at.0,
+        at.1
+    );
+    assert!(
+        highest > 0.0,
+        "nothing was built: the test reads no bank at all"
+    );
 }
 
 #[test]
@@ -5348,7 +5496,7 @@ fn a_road_across_a_reach_is_tied_where_it_crosses_it() {
     // the bank top is the reach's at 20 m along it
     assert_close(bank_top, levels.bank_top("30#0", 20.0).unwrap_or(f64::NAN));
     // a line that runs beside the river crosses nothing
-    assert!(water.crossings(&[(10.0, 60.0), (90.0, 60.0)]).is_empty());
+    assert_eq!(water.crossings(&[(10.0, 60.0), (90.0, 60.0)]), Vec::new());
 }
 
 #[test]

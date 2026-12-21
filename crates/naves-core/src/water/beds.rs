@@ -13,6 +13,12 @@
 //! of the banks the cut goes on at the class's slope up to the ground — as far as [`MAX_CUT_REACH_M`] from the centre,
 //! so that a reach through a spur cannot take the whole spur with it.
 //!
+//! **A bank is allowed, but low** (fix round 1, ruling I5). The level solve reads the lower of a reach's two bank tops,
+//! so a reach on a cross slope comes down instead of a wall going up beside it; what is left to build is capped at
+//! [`BANK_BUILD_MAX_M`] above the vertex's own ground, and a bank that was built falls away outside the channel at the
+//! class's slope to the ground instead of standing as a wall of one cell. A level that still stands far above its ground
+//! — a lake backing a reach up — therefore leaves a low bank and a finding, not a dam.
+//!
 //! **A bed narrower than two cells** cannot be shaped exactly on the terrain grid: it is a V of one cell width at the bed
 //! depth instead, and it is counted in [`Carved::narrow`] per class (spec 5.4).
 //!
@@ -56,6 +62,11 @@ pub const DEEP_CUT_M: f64 = 5.0;
 /// How many metres a lake's shore runs for every metre it rises: 1:5 from the outline down to the bed (spec 5.5,
 /// ruling 5).
 pub const SHORE_RUN: f64 = 5.0;
+
+/// How far a bank may be built up above its own ground, in metres (water plan Task 5, ruling I5): the water of a reach
+/// comes down to its lower bank instead of a wall going up beside it ([`crate::water::levels`]), so what is left to build
+/// is low, and a low bank is allowed. Beyond the top of the banks a bank falls away at the class's slope to the ground.
+pub const BANK_BUILD_MAX_M: f64 = 1.0;
 
 /// How much a vertex must change, in metres, before the bed holds it: a vertex the carve leaves within this of its own
 /// ground is the ground's and not the bed's.
@@ -482,10 +493,18 @@ impl Bed {
         }
     }
 
-    /// Claims `vertex` at `height` only where that lies below its own ground: beyond the top of the banks the carve
-    /// only digs, and never builds the ground up.
+    /// Claims `vertex` at `height` only where that lies below its own ground: the cutting and the shore only dig, and
+    /// never build the ground up.
     fn cut(&mut self, vertex: usize, height: f64, ground: f64) {
         if height < ground {
+            self.claim(vertex, height);
+        }
+    }
+
+    /// Claims `vertex` at `height` only where that lies above its own ground: the apron a built bank falls away in, which
+    /// is never a cut. A cut claimed for the same vertex wins, because [`Bed::claim`] keeps the lowest (ruling 4).
+    fn fill(&mut self, vertex: usize, height: f64, ground: f64) {
+        if height > ground {
             self.claim(vertex, height);
         }
     }
@@ -571,14 +590,21 @@ fn dig_reach(
                 continue;
             };
             let line = bank_top - depth_m + (distance - bed_half).max(0.0) * slope;
+            let ground = f64::from(ground);
             if distance <= top_half {
                 // inside the channel: the bank is built up where the level stands above the ground, and cut where it
-                // stands below it
-                bed.claim(vertex, line);
+                // stands below it; no bank is built more than BANK_BUILD_MAX_M above its own ground (ruling I5)
+                bed.claim(vertex, line.min(ground + BANK_BUILD_MAX_M));
                 bed.inside.insert(vertex);
             } else {
-                // beyond the top of the banks the cut goes on at the class's slope up to the ground, never above it
-                bed.cut(vertex, line, f64::from(ground));
+                // beyond the top of the banks the cut goes on at the class's slope up to the ground, never above it,
+                // and a bank that was built falls away at the class's slope to the ground instead of standing as a wall
+                bed.cut(vertex, line, ground);
+                bed.fill(
+                    vertex,
+                    (bank_top - (distance - top_half) * slope).min(ground + BANK_BUILD_MAX_M),
+                    ground,
+                );
             }
         }
     }
@@ -850,6 +876,10 @@ fn line_box(points: &[Pt]) -> Option<(Pt, Pt)> {
 
 /// Where the segments `a`–`b` and `c`–`d` cross, if they do at a single point: `None` for parallel segments and for
 /// ones that only touch at an end (a road that ends on a bank does not cross the channel there).
+#[expect(
+    clippy::many_single_char_names,
+    reason = "the two segments are a-b and c-d, and t and u are how far along each the crossing lies"
+)]
 fn segment_crossing(a: Pt, b: Pt, c: Pt, d: Pt) -> Option<Pt> {
     let (r, s) = ((b.0 - a.0, b.1 - a.1), (d.0 - c.0, d.1 - c.1));
     let denominator = r.0 * s.1 - r.1 * s.0;

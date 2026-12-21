@@ -16,7 +16,10 @@
 //! ground nor higher than the knot before it. The samples are the terrain's own: a running median over them was tried
 //! and taken out again, because it let the water stand above ground the terrain does report, and on real data it left
 //! the deep cuts where they were (fix round 3, ruling R2). Crests are cut, never filled, and the drops of a profile are
-//! the ground's own drops. The
+//! the ground's own drops. What a knot is held to is the lower of the ground at the centre line and the ground at the
+//! lower of the reach's two bank tops plus [`crate::water::beds::BANK_BUILD_MAX_M`], the most a bank may be built up: a
+//! reach on a cross slope therefore comes down the slope instead of a wall going up beside it (fix round 1, ruling I5),
+//! which only ever lowers a level. The
 //! pieces the water is laid with (water plan Task 6) follow the profile within the pitch of their class
 //! ([`RIVER_MAX_PITCH_DEG`], [`STREAM_MAX_PITCH_DEG`]) and put the drops at their joints; the solve does not shape the
 //! profile to them, and a tagged step — a waterfall, a weir, a dam, a lock gate, a ford — changes nothing about the
@@ -61,11 +64,12 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::corridor::{Pt, WaterClass};
+use crate::corridor::{Channel, Pt, WaterClass};
 use crate::heightmap::Heightmap;
 use crate::roadnet::NO_NODE;
 use crate::validate::{Rule, Violation};
 use crate::water::BANK_FREEBOARD_M;
+use crate::water::beds::BANK_BUILD_MAX_M;
 use crate::water::network::{FlowNetwork, NodeRef, Reach};
 
 /// How often the terrain is sampled along a reach, in metres: fine enough to find a scarp, coarse enough for a whole
@@ -362,7 +366,7 @@ fn lake_medians(net: &FlowNetwork, base: &Heightmap) -> Vec<Option<f64>> {
             }
             let mut heights: Vec<f64> = Vec::new();
             for part in &lake.level_from {
-                let (along, ground) = samples(part, base);
+                let (along, _places, ground) = samples(part, base);
                 heights.extend(
                     along
                         .iter()
@@ -756,10 +760,13 @@ impl Fit {
     ///
     /// `None` for a reach of no samples at all: no level can be fitted there, and none is made up.
     fn of(reach: &Reach, base: &Heightmap) -> Option<Fit> {
-        let (along, mut ground) = samples(&reach.points, base);
+        let (along, places, mut ground) = samples(&reach.points, base);
         if along.is_empty() {
             return None;
         }
+        // the bank of a reach on a cross slope: the lower of its two bank tops holds the level down, so the water comes
+        // down the slope instead of a wall going up beside it (water plan Task 5, ruling I5)
+        lower_to_the_banks(&places, reach.channel, base, &mut ground);
         // a reach the terrain model has no height along at all has no ground to follow; its neighbours' gaps it fills
         if ground.iter().any(|height| height.is_finite()) {
             fill_gaps(&mut ground);
@@ -877,17 +884,62 @@ fn backed_up(bank: &mut [f64], top: f64) {
 
 /// The knots along the line `points`: where each lies, in metres from the first, and the ground there of `base`.
 ///
+/// Brings the ground of each knot down to the lower of the two bank tops of `channel` plus [`BANK_BUILD_MAX_M`]: a reach
+/// on a cross slope comes down the slope instead of a wall going up beside it, and a bank it does build is low. The two
+/// bank tops are the places half the channel's top width to either side of the knot, across the line's own direction.
+///
+/// This only ever lowers a sample, and so only ever lowers a level (water plan Task 5, ruling I5): where a lake backs a
+/// reach up the bank may still be higher, and the levels of a flat reach do not move at all.
+fn lower_to_the_banks(places: &[Pt], channel: Channel, base: &Heightmap, ground: &mut [f64]) {
+    let top_half = channel.top_m() / 2.0;
+    if !top_half.is_finite() || top_half <= 0.0 {
+        return;
+    }
+    for (index, &place) in places.iter().enumerate() {
+        let before = index
+            .checked_sub(1)
+            .and_then(|i| places.get(i))
+            .copied()
+            .unwrap_or(place);
+        let after = places
+            .get(index.saturating_add(1))
+            .copied()
+            .unwrap_or(place);
+        let (run_x, run_y) = (after.0 - before.0, after.1 - before.1);
+        let len = run_x.hypot(run_y);
+        if !len.is_finite() || len <= 0.0 {
+            continue;
+        }
+        let (across_x, across_y) = (-run_y / len * top_half, run_x / len * top_half);
+        let lowest = [
+            (place.0 + across_x, place.1 + across_y),
+            (place.0 - across_x, place.1 - across_y),
+        ]
+        .into_iter()
+        .map(|p| f64::from(base.sample(p.0, p.1).height))
+        .filter(|height| height.is_finite())
+        .reduce(f64::min);
+        let Some(lowest) = lowest else {
+            continue;
+        };
+        if let Some(slot) = ground.get_mut(index) {
+            *slot = slot.min(lowest + BANK_BUILD_MAX_M);
+        }
+    }
+}
+
 /// The knots are every [`SAMPLE_M`] metres, the first and the last of the line among them, and never more than
 /// [`MAX_SAMPLES`] of them: a longer line is sampled further apart. A knot the terrain model has no height for is a
 /// number that is not one, which the fit fills from its neighbours ([`fill_gaps`]); a line of no length is one knot.
 #[must_use]
-fn samples(points: &[Pt], base: &Heightmap) -> (Vec<f64>, Vec<f64>) {
+fn samples(points: &[Pt], base: &Heightmap) -> (Vec<f64>, Vec<Pt>, Vec<f64>) {
     let Some(&first) = points.first() else {
-        return (Vec::new(), Vec::new());
+        return (Vec::new(), Vec::new(), Vec::new());
     };
     if points.len() < 2 {
         return (
             vec![0.0],
+            vec![first],
             vec![f64::from(base.sample(first.0, first.1).height)],
         );
     }
@@ -902,6 +954,7 @@ fn samples(points: &[Pt], base: &Heightmap) -> (Vec<f64>, Vec<f64>) {
     if !length.is_finite() || length <= 0.0 {
         return (
             vec![0.0],
+            vec![first],
             vec![f64::from(base.sample(first.0, first.1).height)],
         );
     }
@@ -916,11 +969,12 @@ fn samples(points: &[Pt], base: &Heightmap) -> (Vec<f64>, Vec<f64>) {
     if along.last().is_some_and(|&last| last < length - 1e-9) {
         along.push(length);
     }
+    let mut places: Vec<Pt> = Vec::with_capacity(along.len());
     let mut ground: Vec<f64> = Vec::with_capacity(along.len());
     let mut segment = 0_usize;
     let mut met = 0.0;
     for &wanted in &along {
-        let mut placed: Option<Pt> = None;
+        let mut met_place: Option<Pt> = None;
         while let Some(pair) = points.get(segment..segment.saturating_add(2)) {
             let (Some(&a), Some(&b)) = (pair.first(), pair.get(1)) else {
                 break;
@@ -932,16 +986,19 @@ fn samples(points: &[Pt], base: &Heightmap) -> (Vec<f64>, Vec<f64>) {
             }
             if met + span >= wanted - 1e-9 {
                 let t = ((wanted - met) / span).clamp(0.0, 1.0);
-                placed = Some((a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t));
+                met_place = Some((a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t));
                 break;
             }
             met += span;
             segment = segment.saturating_add(1);
         }
-        let at = placed.or_else(|| points.last().copied()).unwrap_or(first);
+        let at = met_place
+            .or_else(|| points.last().copied())
+            .unwrap_or(first);
+        places.push(at);
         ground.push(f64::from(base.sample(at.0, at.1).height));
     }
-    (along, ground)
+    (along, places, ground)
 }
 
 /// How many knots a reach of `length` metres is sampled at, the lattice being `step` metres.

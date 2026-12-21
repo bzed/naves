@@ -1629,6 +1629,10 @@ fn joint_index<'a>(chains: &'a [ModelChain], net: &PlacedNetwork) -> JointIndex<
 /// ([`crate::corridor::road_sided`]), the road's height against a constant, and the first end of a tie snaps to a joint
 /// of a road chain only (see [`joint_index`]), never to a rail's. A tie whose end has no joint of its stretch within
 /// [`crate::corridor::TIE_SNAP_M`] is dropped; the grid solve snaps as before and does not read the road between joints.
+#[expect(
+    clippy::too_many_lines,
+    reason = "one pass per tie: the snap of each end, the water's own place, and the dropped ones"
+)]
 pub(crate) fn add_bank_ties(model: &mut Model, net: &PlacedNetwork, banks: &[BankTie]) {
     // the height of a road end at its own place on the road, between the two joints that bracket it
     let at_place = |id: &str, at: (f64, f64)| {
