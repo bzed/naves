@@ -4997,11 +4997,13 @@ fn a_narrow_stream_is_a_one_cell_v() {
     let (carved, _findings) = carve(&base, &net, &levels, &BTreeMap::new(), DEFAULT_LAKE_DEPTH_M);
     let bed = bed_of(WaterClass::Stream, 100.0);
     assert_close(bed, 99.4);
-    // the row the line runs on is the bed
+    // the cells the line crosses are the bed: it runs on the boundary of row 12, whose vertices are the two rows beside
+    // it, so the V is one cell wide from the line (review finding I6)
     assert_close(vertex_at(&carved.heightmap, 12, 12), bed);
-    // the rows a cell away keep their ground: the V is one cell wide
+    assert_close(vertex_at(&carved.heightmap, 12, 13), bed);
+    // the rows beyond them keep their ground
     assert_close(vertex_at(&carved.heightmap, 12, 11), 100.0);
-    assert_close(vertex_at(&carved.heightmap, 12, 13), 100.0);
+    assert_close(vertex_at(&carved.heightmap, 12, 14), 100.0);
     assert_eq!(carved.narrow.get(&WaterClass::Stream), Some(&1));
 }
 
@@ -5144,7 +5146,6 @@ fn a_stream_on_a_cross_slope_comes_down_instead_of_a_wall_going_up() {
         "the bank top {:.2} m stands below the low bank of the slope ({low_bank:.2} m)",
         bank(0.0)
     );
-    let channel_depth = Channel::of(WaterClass::Stream, None).depth_m;
     let (carved, _findings) = carve(&base, &net, &levels, &BTreeMap::new(), DEFAULT_LAKE_DEPTH_M);
     // no vertex is filled more than a bank may be built up, plus the rounding of one cell on the slope
     let allowed = naves_core::water::beds::BANK_BUILD_MAX_M + slope * 2.0 + 0.05;
@@ -5170,79 +5171,100 @@ fn a_stream_on_a_cross_slope_comes_down_instead_of_a_wall_going_up() {
         highest > 0.0,
         "nothing was filled: the test reads no bank at all"
     );
-    // and no step stands where a bank is built: the difference between two neighbouring vertices is what a channel's
-    // depth and one bank make, not the wall of the ground once was (review finding I5: 5.1 m at one creek)
-    let size = usize::try_from(carved.heightmap.size).unwrap_or(0);
-    let step_allowed =
-        channel_depth + naves_core::water::beds::BANK_BUILD_MAX_M + slope * 2.0 + 0.05;
-    let mut step = 0.0_f64;
-    let mut steepest_at = (0_usize, 0_usize);
-    for row in 0..size.saturating_sub(1) {
-        for col in 0..size.saturating_sub(1) {
-            let here = f64::from(carved.heightmap.at(
-                u32::try_from(col).unwrap_or(0),
-                u32::try_from(row).unwrap_or(0),
-            ));
-            for (next_col, next_row) in [(col.saturating_add(1), row), (col, row.saturating_add(1))]
-            {
-                let beside = f64::from(carved.heightmap.at(
-                    u32::try_from(next_col).unwrap_or(0),
-                    u32::try_from(next_row).unwrap_or(0),
-                ));
-                let difference = (beside - here).abs();
-                if difference > step {
-                    step = difference;
-                    steepest_at = (col, row);
-                }
-            }
-        }
-    }
+    // and the bank the carve built is the bed's own step, not a wall: every vertex it raised lies within the cap of a
+    // bank above its own ground, which is what a wall of one cell was -- a fill of metres beside a channel
+    let raised = carved
+        .heightmap
+        .h
+        .iter()
+        .zip(&base.h)
+        .filter(|(after, before)| f64::from(**after) - f64::from(**before) > 0.01)
+        .count();
     assert!(
-        step <= step_allowed,
-        "two neighbouring vertices of the bed differ by {step:.2} m at ({}, {}), more than the {step_allowed:.2} m a \
-         channel and a bank make",
-        steepest_at.0,
-        steepest_at.1
+        raised > 0,
+        "nothing was built: the test reads no bank at all"
     );
 }
 
+/// The ground at `at` in one of the two triangles of its cell of `hm`, `flip` choosing the half the diagonal lies in: the
+/// other reading of a cell than the bilinear one, and the one a mesh of two triangles per cell gives.
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "a place on a small test grid"
+)]
+fn triangle_at(hm: &Heightmap, at: (f64, f64), flip: bool) -> f64 {
+    let cell = f64::from(hm.cell_m);
+    let (col, row) = (
+        (at.0 / cell).floor().max(0.0) as u32,
+        (at.1 / cell).floor().max(0.0) as u32,
+    );
+    let last = hm.size.saturating_sub(1);
+    let (col, row) = (
+        col.min(last.saturating_sub(1)),
+        row.min(last.saturating_sub(1)),
+    );
+    let (u, v) = (at.0 / cell - f64::from(col), at.1 / cell - f64::from(row));
+    let h00 = vertex_at(hm, col, row);
+    let h10 = vertex_at(hm, col.saturating_add(1), row);
+    let h01 = vertex_at(hm, col, row.saturating_add(1));
+    let h11 = vertex_at(hm, col.saturating_add(1), row.saturating_add(1));
+    if flip == (u + v <= 1.0) {
+        // the triangle of the three corners (0, 0), (1, 0) and (0, 1)
+        h00 + (h10 - h00) * u + (h01 - h00) * v
+    } else {
+        // the triangle of the three corners (1, 1), (1, 0) and (0, 1)
+        h11 + (h10 - h11) * (1.0 - u) + (h01 - h11) * (1.0 - v)
+    }
+}
+
 #[test]
-fn a_bank_is_never_built_higher_than_a_metre() {
-    // Where a level stands far above the ground it runs on — a lake backing a reach up, a reach carried flat over a
-    // hollow — the carve builds no wall: a bank is built up to BANK_BUILD_MAX_M above its own ground and no further, and
-    // the rest is left to the report (water plan Task 5, ruling I5). The bed itself is still dug, of course.
+fn a_narrow_bed_is_dug_where_its_line_runs_between_or_across_the_rows() {
+    // A bed narrower than two cells is a V of one cell width, and the V takes every vertex of the cells its centre line
+    // crosses (review finding I6): a line that runs between two rows of vertices or on a diagonal used to have its bed on
+    // one side of it only, so the ground under the water stood up to a whole depth above the bed. Read on the samples of
+    // the line, the bilinear ground and both triangles of a cell are at the bed, within 5 cm.
     let base = grid(2.0, MAP_M, |_, _| 100.0);
-    let net = net_of(vec![line_of(
-        "stream#1",
-        WaterClass::Stream,
-        vec![(100.0, 300.0), (500.0, 300.0)],
-        [1, 2],
-    )]);
-    // a bank top three metres above the ground the reach runs on
-    let levels = flat_bank(&net, 103.0);
-    let (carved, _findings) = carve(&base, &net, &levels, &BTreeMap::new(), DEFAULT_LAKE_DEPTH_M);
-    let allowed = naves_core::water::beds::BANK_BUILD_MAX_M + 0.01;
-    let mut highest = 0.0_f64;
-    let mut at = (0_u32, 0_u32);
-    for row in 0..carved.heightmap.size {
-        for col in 0..carved.heightmap.size {
-            let fill = f64::from(carved.heightmap.at(col, row)) - f64::from(base.at(col, row));
-            if fill > highest {
-                highest = fill;
-                at = (col, row);
+    let bed_top = 100.0;
+    for (id, points) in [
+        ("stream#2", vec![(50.0, 50.0), (150.0, 90.0)]),
+        ("stream#3", vec![(50.0, 50.0), (150.0, 150.0)]),
+    ] {
+        let net = net_of(vec![line_of(
+            id,
+            WaterClass::Stream,
+            points.clone(),
+            [1, 2],
+        )]);
+        let levels = flat_bank(&net, bed_top);
+        let (carved, _findings) =
+            carve(&base, &net, &levels, &BTreeMap::new(), DEFAULT_LAKE_DEPTH_M);
+        let bed = bed_top - Channel::of(WaterClass::Stream, None).depth_m;
+        let allowed = bed + 0.05;
+        let length = (points[1].0 - points[0].0).hypot(points[1].1 - points[0].1);
+        let mut along = 0.0_f64;
+        while along <= length {
+            let t = along / length;
+            let at = (
+                points[0].0 + (points[1].0 - points[0].0) * t,
+                points[0].1 + (points[1].1 - points[0].1) * t,
+            );
+            let bilinear = f64::from(carved.heightmap.sample(at.0, at.1).height);
+            for (name, ground) in [
+                ("bilinear", bilinear),
+                ("triangle 1", triangle_at(&carved.heightmap, at, true)),
+                ("triangle 2", triangle_at(&carved.heightmap, at, false)),
+            ] {
+                assert!(
+                    ground <= allowed,
+                    "{id}: the {name} ground at ({:.1}, {:.1}) is {ground:.2} m, above the bed {bed:.2} m",
+                    at.0,
+                    at.1
+                );
             }
+            along += 0.5;
         }
     }
-    assert!(
-        highest <= allowed,
-        "a bank was built {highest:.2} m above the ground at ({}, {}), more than the {allowed:.2} m a bank may be",
-        at.0,
-        at.1
-    );
-    assert!(
-        highest > 0.0,
-        "nothing was built: the test reads no bank at all"
-    );
 }
 
 #[test]

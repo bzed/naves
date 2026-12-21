@@ -20,7 +20,9 @@
 //! — a lake backing a reach up — therefore leaves a low bank and a finding, not a dam.
 //!
 //! **A bed narrower than two cells** cannot be shaped exactly on the terrain grid: it is a V of one cell width at the bed
-//! depth instead, and it is counted in [`Carved::narrow`] per class (spec 5.4).
+//! depth instead, and it is counted in [`Carved::narrow`] per class (spec 5.4). The V takes every vertex of the cells the
+//! centre line crosses, so that a line drawn between two rows of vertices or on a diagonal has its bed on both sides of it
+//! and the ground under the water is no higher than the bed (review finding I6).
 //!
 //! **A lake** is lowered to its level less the lake's depth inside its outline, and its shore runs at 1:5 from the
 //! outline down to the bed (spec 5.5, ruling 5), so the bed is flat where the lake is deeper than its depth times [`SHORE_RUN`]
@@ -560,10 +562,15 @@ fn dig_reach(
     ) else {
         return;
     };
-    // a bed narrower than two cells is a V of one cell width (spec 5.4), and it is counted once it is dug
-    if narrow {
+    // a bed narrower than two cells is a V of one cell width (spec 5.4), and it is counted once it is dug; the V takes
+    // every vertex of the cells its centre line crosses, so that a line between two rows of vertices or on a diagonal
+    // still has its bed on both sides of it (review finding I6)
+    let crossed = if narrow {
         *bed.narrow.entry(reach.class).or_insert(0) += 1;
-    }
+        crossed_cells(&reach.points, cell)
+    } else {
+        BTreeSet::new()
+    };
     // the parts a crossing takes are its own (water plan Task 7): no bed, no bank and no cut there
     let left_out = |along: f64| {
         spans
@@ -591,6 +598,13 @@ fn dig_reach(
             };
             let line = bank_top - depth_m + (distance - bed_half).max(0.0) * slope;
             let ground = f64::from(ground);
+            if narrow && corner_of_a_crossed_cell(&crossed, col, row) {
+                // the bed of a narrow channel is the V of the cells its line crosses, at the bed depth, held, and a bank
+                // is as low here as everywhere: the cap of BANK_BUILD_MAX_M holds a level far above its ground back
+                bed.claim(vertex, (bank_top - depth_m).min(ground + BANK_BUILD_MAX_M));
+                bed.inside.insert(vertex);
+                continue;
+            }
             if distance <= top_half {
                 // inside the channel: the bank is built up where the level stands above the ground, and cut where it
                 // stands below it; no bank is built more than BANK_BUILD_MAX_M above its own ground (ruling I5)
@@ -872,6 +886,63 @@ fn line_box(points: &[Pt]) -> Option<(Pt, Pt)> {
         hi = (hi.0.max(x), hi.1.max(y));
     }
     seen.then_some((lo, hi))
+}
+
+/// The cells of a grid of `cell` metres that the line `points` crosses, as `(col, row)`.
+///
+/// The line is walked in steps of an eighth of a cell and marks the cell of every place it meets; a cell is named by its
+/// lower-left corner on the grid, so a vertex that is a corner of a crossed cell is one of the bed's (review finding I6).
+/// A line drawn along a row so names the cells above it, and their corners are the two rows of vertices beside it. A cell
+/// of no number and a line of no point mark nothing.
+fn crossed_cells(points: &[Pt], cell: f64) -> BTreeSet<(u32, u32)> {
+    let mut cells: BTreeSet<(u32, u32)> = BTreeSet::new();
+    if !cell.is_finite() || cell <= 0.0 || points.is_empty() {
+        return cells;
+    }
+    let step = cell / 8.0;
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "a place on the grid, checked not to be negative and far below u32::MAX"
+    )]
+    let mark = |cells: &mut BTreeSet<(u32, u32)>, x: f64, y: f64| {
+        let (at_x, at_y) = (x / cell, y / cell);
+        if !(at_x.is_finite() && at_y.is_finite()) || at_x < 0.0 || at_y < 0.0 {
+            return;
+        }
+        cells.insert((at_x.floor() as u32, at_y.floor() as u32));
+    };
+    let first = points.first().copied().unwrap_or((0.0, 0.0));
+    mark(&mut cells, first.0, first.1);
+    for pair in points.windows(2) {
+        let &[a, b] = pair else {
+            continue;
+        };
+        let span = (b.0 - a.0).hypot(b.1 - a.1);
+        if !span.is_finite() {
+            continue;
+        }
+        let steps = (span / step).ceil().max(1.0);
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "the number of steps of a line inside the grid, far below u32::MAX"
+        )]
+        let steps = steps.min(1.0e6) as u32;
+        for step_index in 0..=steps {
+            let t = f64::from(step_index) / f64::from(steps);
+            mark(&mut cells, a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t);
+        }
+    }
+    cells
+}
+
+/// Whether the vertex (`col`, `row`) is a corner of any of the `crossed` cells: a cell is named by its lower-left corner
+/// on the grid, so the four cells around a vertex are the ones to look at.
+fn corner_of_a_crossed_cell(crossed: &BTreeSet<(u32, u32)>, col: u32, row: u32) -> bool {
+    [(0_u32, 0_u32), (1, 0), (0, 1), (1, 1)]
+        .iter()
+        .any(|&(right, up)| crossed.contains(&(col.saturating_sub(right), row.saturating_sub(up))))
 }
 
 /// Where the segments `a`–`b` and `c`–`d` cross, if they do at a single point: `None` for parallel segments and for

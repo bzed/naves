@@ -13,6 +13,12 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- **A bed narrower than two cells takes every vertex of the cells its centre line crosses**: a stream or creek drawn
+  between two rows of terrain vertices, or on a diagonal, used to be dug into the vertices on one side of its line only,
+  so the ground under the water could stand a whole channel depth above the bed (68 % of the stream samples of a real map
+  were above the bed, 7 % by more than 25 cm). The V of a narrow channel is now as wide as the cells the line crosses on
+  both sides. The water stage is still off, so nothing of this reaches a build yet.
+
 - **A reach on a cross slope comes down instead of a bank going up beside it, and a built bank is low**: the level solve
   now samples the ground at the lower of a reach's two bank tops as well as at its centre line, so the banks of a channel
   on a hillside hold the water down rather than being filled up. What is left to build is capped at
