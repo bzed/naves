@@ -27,7 +27,7 @@
 //! or at a bend of it, `dig_centre` reads the ground at every place of the line where it can be highest over the water
 //! (the lines of the grid, both diagonals of the cells, the knots of the bank top and half way between) by the bilinear
 //! reading and by the triangles of either diagonal, and lowers the vertices of the bed among the four corners by what it
-//! stands over the surface (a creek: over its bank top). Nothing else changes, and a bed is never raised by it.
+//! stands over the bank top less the channel's depth (S1: the bed keeps its full depth, so the water on it keeps its own). Nothing else changes, and a bed is never raised by it.
 //!
 //! **A bed narrower than two cells** cannot be shaped exactly on the terrain grid: it is a V of one cell width at the bed
 //! depth instead, and it is counted in [`Carved::narrow`] per class (spec 5.4). The V takes every vertex of the cells the
@@ -61,7 +61,7 @@ use crate::heightmap::Heightmap;
 use crate::lot::segment_distance;
 use crate::profile::{CHANNEL_RANK, RoadStrip};
 use crate::validate::{Rule, Violation};
-use crate::water::levels::{Levels, water_margin};
+use crate::water::levels::Levels;
 use crate::water::network::{FlowNetwork, Lake, Reach};
 use crate::water::{BANK_FREEBOARD_M, DEFAULT_LAKE_DEPTH_M, SWIM_DEPTH_M};
 
@@ -1024,7 +1024,9 @@ fn dig_centre(
     if last == 0 || !(cell.is_finite() && cell > 0.0) {
         return;
     }
-    let margin = water_margin(reach.class);
+    // the centre is dug to the channel's full depth under the bank top, not only to the water's surface: a bed that just
+    // clears the surface has no water on it (review finding S1)
+    let (_, depth, _) = figures(reach.channel);
     let knots = levels
         .reach_bank_top
         .get(&reach.id)
@@ -1036,7 +1038,7 @@ fn dig_centre(
         let Some(top) = levels.bank_top(&reach.id, along) else {
             continue;
         };
-        let surface = top - margin;
+        let surface = top - depth;
         let (gx, gy) = (place.0 / cell, place.1 / cell);
         #[expect(
             clippy::cast_possible_truncation,

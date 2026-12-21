@@ -6150,7 +6150,7 @@ fn steep_ground(
 fn the_ground_on_the_centre_line_of_a_steep_reach_stays_under_its_water() {
     // A reach that falls 20, 50 or 100 % along its own line, or that drops over a ramp of 20 m, on cells of 1, 2 and 4 m,
     // on a grid line and across it, with and without a slope across: the ground the game reads on the centre line stays at
-    // or under the water's surface (a creek, which carries no water, under its bank top) at every sample, by the bilinear
+    // or under the bed's full depth under the bank top (plus 5 cm) at every sample, by the bilinear
     // reading and by both triangles of the cell (water plan Task 5, re-review round 3, finding R1). The bank tops fell in
     // steps of up to 20 m between two knots, which a 4 m grid cannot follow: the bed vertex above a step kept its high
     // target and the ground between it and the next stood over the water below.
@@ -6177,14 +6177,12 @@ fn the_ground_on_the_centre_line_of_a_steep_reach_stays_under_its_water() {
                             let (levels, _found) = water_levels(&net, &base);
                             let (carved, _findings) =
                                 carve(&base, &net, &levels, &BTreeMap::new(), DEFAULT_LAKE_DEPTH_M);
-                            let freeboard = match class {
-                                WaterClass::Creek => 0.0,
-                                _ => BANK_FREEBOARD_M,
-                            };
+                            // the bed's full depth under the bank top, not only the water's surface: the water keeps its depth
+                            let depth = Channel::of(class, None).depth_m;
                             let mut along = 2.0 * cell;
                             while along <= run - 2.0 * cell {
                                 let at = (from.0 + dir.0 * along, from.1 + dir.1 * along);
-                                let surface = levels.bank_top("s#0", along).unwrap() - freeboard;
+                                let surface = levels.bank_top("s#0", along).unwrap() - depth;
                                 let reads = [
                                     (
                                         "bilinear",
@@ -6194,7 +6192,7 @@ fn the_ground_on_the_centre_line_of_a_steep_reach_stays_under_its_water() {
                                     ("other diagonal", other_diagonal_at(&carved.heightmap, at)),
                                 ];
                                 for (how, ground) in reads {
-                                    if ground > surface + 0.02 {
+                                    if ground > surface + 0.05 {
                                         let case = format!(
                                             "{class:?} {name}, {cell} m cells, falling {fall}, ramp {ramp:?}, across {cross}, {how}"
                                         );

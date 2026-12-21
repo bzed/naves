@@ -308,7 +308,8 @@ roads and tracks; the crest ring outside that width is dug but not held, so a ro
 the water's surface there that is reported as `road_in_water` (`rail_in_water` for a railway). The cut beyond a bank
 starts at its crest, so no ditch is left behind a bank on a fine grid. Where a reach falls fast, the bed is dug deeper
 than its depth under the bank top, so that the ground the game reads on the centre line (by the bilinear reading and by
-the triangles of either diagonal) stays under the water's surface (a creek: under its bank top).
+the triangles of either diagonal) is nowhere higher than the bed's depth under the bank top, and the water keeps its
+depth there.
 
 `lake_depth_m` is the depth of every lake's bed below the lake's level: the bed is dug inside the outline and the shore
 runs down to it — at 1:5 for its first 5 m from the outline, then at 1:2 — and a lake whose water cannot reach 1.5 m — the

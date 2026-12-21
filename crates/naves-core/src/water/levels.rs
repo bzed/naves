@@ -899,7 +899,7 @@ impl Fit {
 
 /// How far the water of a reach of `class` stands below its bank top, in metres: the freeboard of a reach that carries
 /// water, and nothing for a creek, whose bank top is the top of its dry bed.
-pub(crate) fn water_margin(class: WaterClass) -> f64 {
+fn water_margin(class: WaterClass) -> f64 {
     match class {
         WaterClass::River | WaterClass::Stream => BANK_FREEBOARD_M,
         WaterClass::Creek => 0.0,
