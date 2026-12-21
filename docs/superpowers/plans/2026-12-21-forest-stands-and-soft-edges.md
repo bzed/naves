@@ -72,14 +72,15 @@ pub struct StandSpacing { pub key: u64, pub closeness: f64 }
 
 **The algorithm** (tests do not determine it):
 
-- Candidate pool of a tile: `poisson::sample_square` at `spacing_m`, as today; `n` in an id stays the pool index.
+- Candidate pool of a tile: `poisson::sample_square` at a part of `spacing_m` (fine enough that small crowns reach the
+  cover, measured in this task), at least 0.5 m; `n` in an id stays the pool index.
   A pool point is dropped when it is outside the map or the rings, in a `Clear` area, `blocked`, steeper than
   `max_slope_deg`, or its `share` is 0. Overlap of areas of one preset: first in the list wins, factors multiply.
 - Tiles have the colour `(x mod 2) + 2 (y mod 2)`; colours are done in the order 0 to 3, tiles of one colour in
   parallel. The asked tiles are widened first: a tile of colour c needs its neighbours of colours below c, and those
   theirs. Widened tiles are computed and not returned.
 - In a tile, stands go in ascending key. A stand's points are ordered by `hash_of` of their index. Repeat: draw the
-  next model number `u` of the stand (stream keyed by preset, stand key and tile); walk up to 64 live points; at each,
+  next model number `u` of the stand (stream keyed by preset, stand key and tile); walk the live points; at each,
   `choose(preset, at, u)` (`None`: the point dies), scale from the point's own hash, radius = `radius_m × scale`; the
   first point where every placed tree of the preset is at least `max(spacing_m, (k1 + k2)/2 × (r1 + r2))` away takes
   it. No point found: the stand is full in this tile. A placed tree kills the points nearer than `spacing_m`.

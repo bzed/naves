@@ -788,6 +788,13 @@ struct Crowned {
     density: f64,
     /// Stands are squares of this side in metres.
     stand_m: f64,
+    seed: u64,
+    /// The slope of the ground in degrees.
+    slope_deg: f64,
+    /// From this x the stands have this closeness instead.
+    closeness_east: Option<(f64, f64)>,
+    /// The radius of every model, when it is not the one in the name.
+    radius: Option<f64>,
 }
 
 impl Crowned {
@@ -798,6 +805,18 @@ impl Crowned {
             closeness,
             density: 1.0,
             stand_m: 1.0e9,
+            seed: 11,
+            slope_deg: 0.0,
+            closeness_east: None,
+            radius: None,
+        }
+    }
+
+    /// The closeness of the stand at `x`.
+    fn closeness_at(&self, x: f64) -> f64 {
+        match self.closeness_east {
+            Some((from, k)) if x >= from => k,
+            _ => self.closeness,
         }
     }
 
@@ -808,14 +827,31 @@ impl Crowned {
         points: &[FillPoint],
         tiles: Option<&[(i32, i32)]>,
     ) -> Vec<GeneratedObject> {
-        let hm = flat(self.map);
-        let presets = presets(self.preset.clone());
+        let area = square("f", 0.0, 0.0, self.map, self.map, 1.0, FillMode::Add);
+        self.run_areas(choose, share, &[area], &[], points, tiles)
+    }
+
+    fn run_areas(
+        &self,
+        choose: &ChooseTest,
+        share: &(dyn Fn(&str, (f64, f64)) -> f64 + Sync),
+        areas: &[FillArea],
+        others: &[(&str, FillPreset)],
+        points: &[FillPoint],
+        tiles: Option<&[(i32, i32)]>,
+    ) -> Vec<GeneratedObject> {
+        let hm = ramp_map(self.map, self.slope_deg);
+        let mut presets = presets(self.preset.clone());
+        for (key, p) in others {
+            presets.insert((*key).to_string(), p.clone());
+        }
         let stand = |_: &str, at: (f64, f64)| StandSpacing {
             key: (at.0 / self.stand_m).floor() as u64 * 1000 + (at.1 / self.stand_m).floor() as u64,
-            closeness: self.closeness,
+            closeness: self.closeness_at(at.0),
         };
+        let radius = |m: &str| self.radius.unwrap_or_else(|| test_radius(m));
         let ctx = FillContext {
-            seed: 11,
+            seed: self.seed,
             density: self.density,
             map_size_m: self.map,
             heightmap: &hm,
@@ -825,11 +861,10 @@ impl Crowned {
             choose,
             crowns: Some(CrownSpacing {
                 stand: &stand,
-                radius_m: &test_radius,
+                radius_m: &radius,
             }),
         };
-        let area = square("f", 0.0, 0.0, self.map, self.map, 1.0, FillMode::Add);
-        fill(&ctx, &[area], &[], points, tiles)
+        fill(&ctx, areas, &[], points, tiles)
     }
 }
 
@@ -845,17 +880,23 @@ fn crown_of(o: &GeneratedObject) -> f64 {
 
 /// Every pair of trees is at least `k (r1 + r2)` apart.
 fn assert_crowns_apart(objects: &[GeneratedObject], k: f64) {
+    assert_crowns_apart_by(objects, &|_| k);
+}
+
+/// Every pair of trees is at least `(k1 + k2) / 2 (r1 + r2)` apart, `k` of each from `k_of`.
+fn assert_crowns_apart_by(objects: &[GeneratedObject], k_of: &dyn Fn(&GeneratedObject) -> f64) {
     let mut sorted: Vec<&GeneratedObject> = objects.iter().collect();
     sorted.sort_by(|a, b| a.x.total_cmp(&b.x));
     let widest = sorted.iter().map(|o| crown_of(o)).fold(0.0, f64::max);
+    let k_max = sorted.iter().map(|o| k_of(o)).fold(0.0, f64::max);
     for (i, a) in sorted.iter().enumerate() {
         for b in sorted
             .get(i + 1..)
             .unwrap_or_default()
             .iter()
-            .take_while(|b| b.x - a.x < 2.0 * k * widest)
+            .take_while(|b| b.x - a.x < 2.0 * k_max * widest)
         {
-            let need = k * (crown_of(a) + crown_of(b));
+            let need = f64::midpoint(k_of(a), k_of(b)) * (crown_of(a) + crown_of(b));
             assert!(
                 dist(a, b) >= need - 1e-9,
                 "{a:?} {b:?} are {} apart, {need} needed",
@@ -954,17 +995,23 @@ fn no_seam_at_tile_borders() {
     );
 }
 
-/// The share of a square of `side` m (from `from`) that the crowns cover (1 m grid, overlaps once).
-fn covered(objects: &[GeneratedObject], from: f64, side: f64) -> f64 {
+/// The share of a square of `side` m (from `from_x`, `from_y`) that the crowns cover (1 m grid, overlaps once).
+fn covered(objects: &[GeneratedObject], from_x: f64, from_y: f64, side: f64) -> f64 {
     let n = side as usize;
     let mut hit = vec![false; n * n];
     for o in objects {
         let r = crown_of(o);
-        let (x0, x1) = ((o.x - r - from).floor().max(0.0), (o.x + r - from).ceil());
-        let (y0, y1) = ((o.y - r - from).floor().max(0.0), (o.y + r - from).ceil());
+        let (x0, x1) = (
+            (o.x - r - from_x).floor().max(0.0),
+            (o.x + r - from_x).ceil(),
+        );
+        let (y0, y1) = (
+            (o.y - r - from_y).floor().max(0.0),
+            (o.y + r - from_y).ceil(),
+        );
         for gy in y0 as usize..(y1 as usize).min(n) {
             for gx in x0 as usize..(x1 as usize).min(n) {
-                let (cx, cy) = (from + gx as f64 + 0.5, from + gy as f64 + 0.5);
+                let (cx, cy) = (from_x + gx as f64 + 0.5, from_y + gy as f64 + 0.5);
                 if (cx - o.x).hypot(cy - o.y) <= r
                     && let Some(cell) = hit.get_mut(gy * n + gx)
                 {
@@ -976,15 +1023,77 @@ fn covered(objects: &[GeneratedObject], from: f64, side: f64) -> f64 {
     hit.iter().filter(|h| **h).count() as f64 / (n * n) as f64
 }
 
+/// A mix of models by the share of the first, then the second.
+fn mix_of(
+    first: &'static str,
+    second: &'static str,
+    share_of_first: f64,
+) -> impl Fn(&FillPreset, (f64, f64), f64) -> Option<String> + Sync {
+    move |_, _, u| Some(if u < share_of_first { first } else { second }.to_string())
+}
+
+/// The cover of the four middle tiles of a map of 4 x 4 tiles, for 4 seeds: (mean, worst tile, ms per tile).
+fn cover_of(preset: &FillPreset, choose: &ChooseTest) -> (f64, f64, f64) {
+    let mut shares = Vec::new();
+    let mut spent = Vec::new();
+    for seed in [3, 11, 29, 47] {
+        let mut c = Crowned::new(1024.0, preset.clone(), 0.85);
+        c.seed = seed;
+        let start = std::time::Instant::now();
+        let objects = c.run(choose, &|_, _| 1.0, &[], None);
+        spent.push(start.elapsed().as_secs_f64() / 16.0);
+        for (tx, ty) in [(1, 1), (2, 1), (1, 2), (2, 2)] {
+            shares.push(covered(
+                &objects,
+                f64::from(tx) * TILE_M,
+                f64::from(ty) * TILE_M,
+                256.0,
+            ));
+        }
+    }
+    let mean = shares.iter().sum::<f64>() / shares.len() as f64;
+    let ms = spent.iter().sum::<f64>() / spent.len() as f64 * 1000.0;
+    (mean, shares.iter().copied().fold(1.0, f64::min), ms)
+}
+
 #[test]
+#[expect(
+    clippy::print_stderr,
+    reason = "the table of the measured cover, shown with --nocapture"
+)]
 fn crowns_cover_half_the_ground() {
+    let mut cases: Vec<(String, FillPreset, Box<ChooseTest>)> = Vec::new();
     for radius in [2_u32, 4, 7, 10] {
-        let mut p = crowned_preset(2.5, &[radius]);
-        p.scale = (1.0, 1.0);
-        let c = Crowned::new(512.0, p, 0.85);
-        let objects = c.run(&by_weight, &|_, _| 1.0, &[], None);
-        let share = covered(&objects, 64.0, 384.0);
-        assert!(share >= 0.5, "radius {radius}: {share}");
+        let p = FillPreset {
+            scale: (0.9, 1.1),
+            ..crowned_preset(3.0, &[radius])
+        };
+        cases.push((format!("radius {radius}"), p, Box::new(by_weight)));
+    }
+    let young = FillPreset {
+        models: vec![("s2.p3d".into(), 1.0), ("s3.6.p3d".into(), 1.0)],
+        scale: (0.9, 1.1),
+        ..crowned_preset(3.0, &[])
+    };
+    cases.push((
+        "young 2 and 3.6 at 80:20".into(),
+        young,
+        Box::new(mix_of("s2.p3d", "s3.6.p3d", 0.8)),
+    ));
+    let wide = FillPreset {
+        scale: (0.9, 1.1),
+        ..crowned_preset(3.0, &[2, 10])
+    };
+    cases.push((
+        "2 and 10 at 50:50".into(),
+        wide,
+        Box::new(mix_of("s2.p3d", "s10.p3d", 0.5)),
+    ));
+    for (name, preset, choose) in &cases {
+        let (mean, worst, ms) = cover_of(preset, choose.as_ref());
+        eprintln!("{name}: mean {mean:.3}, worst tile {worst:.3}, {ms:.1} ms per tile");
+        assert!(mean >= 0.5, "{name}: mean {mean}");
+        assert!(worst >= 0.45, "{name}: worst tile {worst}");
     }
 }
 
@@ -1050,4 +1159,228 @@ fn without_crown_spacing_a_crowned_preset_is_empty() {
     };
     let area = square("f", 0.0, 0.0, 512.0, 512.0, 1.0, FillMode::Add);
     assert_eq!(fill(&ctx, &[area], &[], &[], None).len(), 0);
+}
+
+#[test]
+fn stands_of_different_closeness_keep_the_mean() {
+    let mut c = Crowned::new(768.0, crowned_preset(3.0, &[4, 10]), 0.5);
+    c.closeness_east = Some((384.0, 0.9));
+    c.stand_m = 384.0;
+    let objects = c.run(&by_weight, &|_, _| 1.0, &[], None);
+    let k_of = |o: &GeneratedObject| c.closeness_at(o.x);
+    assert_crowns_apart_by(&objects, &k_of);
+    let west = objects.iter().filter(|o| o.x < 384.0).count();
+    let east = objects.len() - west;
+    assert!(
+        west > east && east > 50,
+        "{west} trees in the close stand, {east} in the wide one"
+    );
+    // a pair across the border is further apart than a pair of the close stand needs
+    let across = |a: &&GeneratedObject, b: &&GeneratedObject| (a.x < 384.0) != (b.x < 384.0);
+    let near: Vec<&GeneratedObject> = objects
+        .iter()
+        .filter(|o| (o.x - 384.0).abs() < 25.0)
+        .collect();
+    let mut pairs = 0;
+    for (i, a) in near.iter().enumerate() {
+        for b in near.iter().skip(i + 1).filter(|b| across(a, b)) {
+            pairs += 1;
+            assert!(dist(a, b) >= 0.7 * (crown_of(a) + crown_of(b)) - 1e-9);
+        }
+    }
+    assert!(pairs > 0);
+}
+
+#[test]
+fn a_point_across_a_tile_border_keeps_the_trees_of_the_asked_tile_away() {
+    let c = Crowned::new(512.0, crowned_preset(3.0, &[10]), 0.7);
+    let point = FillPoint {
+        id: "centre".into(),
+        at: (260.0, 100.0),
+        preset: "forest".into(),
+    };
+    let own = c.run(
+        &by_weight,
+        &|_, _| 1.0,
+        std::slice::from_ref(&point),
+        Some(&[(1, 0)]),
+    );
+    let me = own
+        .iter()
+        .find(|o| o.id.feature.starts_with("centre:"))
+        .unwrap();
+    let west = c.run(
+        &by_weight,
+        &|_, _| 1.0,
+        std::slice::from_ref(&point),
+        Some(&[(0, 0)]),
+    );
+    assert!(west.iter().all(|o| o.x < TILE_M));
+    let close = west.iter().filter(|o| dist(o, me) < 60.0).count();
+    assert!(close > 2, "{close} trees near the point");
+    for o in &west {
+        let need = 0.7 * (crown_of(o) + crown_of(me));
+        assert!(
+            dist(o, me) >= need - 1e-9,
+            "{o:?} is {} from the point, {need} needed",
+            dist(o, me)
+        );
+    }
+    // and without the point those places are taken
+    let without = c.run(&by_weight, &|_, _| 1.0, &[], Some(&[(0, 0)]));
+    assert!(
+        without
+            .iter()
+            .any(|o| dist(o, me) < 0.7 * (crown_of(o) + crown_of(me)) - 1e-9),
+        "the point changes nothing"
+    );
+}
+
+#[test]
+fn overlapping_crowned_areas_and_a_clear_area() {
+    let c = Crowned::new(768.0, crowned_preset(3.0, &[4]), 0.7);
+    let areas = [
+        square("a", 0.0, 0.0, 300.0, 300.0, 1.0, FillMode::Add),
+        square("b", 200.0, 0.0, 500.0, 300.0, 4.0, FillMode::Add),
+        square("hole", 100.0, 100.0, 160.0, 160.0, 1.0, FillMode::Clear),
+    ];
+    let objects = c.run_areas(&by_weight, &|_, _| 1.0, &areas, &[], &[], None);
+    assert!(objects.len() > 300, "{} trees", objects.len());
+    for o in &objects {
+        assert!(
+            !(o.x >= 100.0 && o.x < 160.0 && o.y >= 100.0 && o.y < 160.0),
+            "{o:?} in the hole"
+        );
+        assert!(o.y < 300.0 && o.x < 500.0, "{o:?} outside the areas");
+        let owner = o.id.feature.split(':').next().unwrap();
+        // the first area of the list owns the overlap
+        assert_eq!(owner, if o.x < 300.0 { "a" } else { "b" }, "{o:?}");
+    }
+    // k is 0.7 in a alone and 0.7 / sqrt(4) where b holds the place (alone or in the overlap)
+    let k_of = |o: &GeneratedObject| if o.x < 200.0 { 0.7 } else { 0.35 };
+    assert_crowns_apart_by(&objects, &k_of);
+    let dense = objects.iter().filter(|o| o.x >= 320.0).count() as f64 / (180.0 * 300.0);
+    let loose = objects
+        .iter()
+        .filter(|o| o.x < 180.0 && !(o.y > 80.0 && o.y < 180.0 && o.x > 80.0))
+        .count() as f64
+        / (180.0 * 300.0 - 100.0 * 100.0);
+    assert!(dense > 1.5 * loose, "dense {dense}, loose {loose}");
+}
+
+#[test]
+fn steep_ground_halves_the_trees_that_stay() {
+    let mut c = Crowned::new(512.0, crowned_preset(3.0, &[4]), 0.7);
+    c.slope_deg = 40.0;
+    let halved = c.run(&by_weight, &|_, _| 1.0, &[], None);
+    c.preset.half_density_from_deg = 50.0;
+    let full = c.run(&by_weight, &|_, _| 1.0, &[], None);
+    assert!(full.len() > 300, "{} trees", full.len());
+    let ratio = halved.len() as f64 / full.len() as f64;
+    assert!(
+        (0.42..0.58).contains(&ratio),
+        "{} of {}",
+        halved.len(),
+        full.len()
+    );
+    for o in &halved {
+        assert!(full.contains(o), "{o:?} is not among the unhalved trees");
+    }
+    // above max_slope_deg nothing grows
+    c.slope_deg = 50.0;
+    assert_eq!(c.run(&by_weight, &|_, _| 1.0, &[], None).len(), 0);
+}
+
+#[test]
+fn crowned_trees_do_not_stand_on_an_earlier_fills_objects() {
+    let c = Crowned::new(512.0, crowned_preset(3.0, &[4]), 0.7);
+    let park = FillPreset {
+        id: "park".into(),
+        ..preset(4.0, 300.0)
+    };
+    let mut early = square("park", 0.0, 0.0, 512.0, 512.0, 1.0, FillMode::Add);
+    early.preset = "park".into();
+    let late = square("f", 0.0, 0.0, 512.0, 512.0, 1.0, FillMode::Add);
+    let objects = c.run_areas(
+        &by_weight,
+        &|_, _| 1.0,
+        &[early, late],
+        &[("park", park)],
+        &[],
+        None,
+    );
+    let (parks, trees): (Vec<&GeneratedObject>, Vec<&GeneratedObject>) = objects
+        .iter()
+        .partition(|o| o.id.feature.starts_with("park:"));
+    assert!(
+        parks.len() > 500 && trees.len() > 100,
+        "{} and {}",
+        parks.len(),
+        trees.len()
+    );
+    for t in &trees {
+        // the check is made inside a tile, like for every fill
+        let tile_of =
+            |o: &GeneratedObject| ((o.x / TILE_M).floor() as i32, (o.y / TILE_M).floor() as i32);
+        for p in parks
+            .iter()
+            .filter(|p| tile_of(p) == tile_of(t) && (p.x - t.x).abs() < 1.5)
+        {
+            assert!(dist(t, p) >= 1.5, "{t:?} stands on {p:?}");
+        }
+    }
+}
+
+#[test]
+fn a_crown_beyond_a_tile_keeps_the_tile_size_and_an_infinite_one_still_spaces() {
+    for (radius, closeness) in [(400.0, 0.7), (1.0e200, 0.7), (1.0e200, 1.0e200)] {
+        let mut c = Crowned::new(768.0, crowned_preset(3.0, &[4]), closeness);
+        c.radius = Some(radius);
+        let objects = c.run(&by_weight, &|_, _| 1.0, &[], None);
+        assert!(
+            objects.len() > 4 && objects.len() < 40,
+            "radius {radius}, k {closeness}: {} trees",
+            objects.len()
+        );
+        for (i, a) in objects.iter().enumerate() {
+            for b in objects.iter().skip(i + 1) {
+                assert!(
+                    dist(a, b) >= TILE_M - 1e-9,
+                    "radius {radius}: {a:?} {b:?} are {} apart",
+                    dist(a, b)
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_point_with_an_invalid_closeness_counts_with_half_the_closeness_of_the_tree() {
+    // the stand of the point has no usable closeness, the stand east of x = 300 has 0.7
+    let mut c = Crowned::new(512.0, crowned_preset(3.0, &[10]), f64::NAN);
+    c.closeness_east = Some((300.0, 0.7));
+    let point = FillPoint {
+        id: "centre".into(),
+        at: (299.0, 100.0),
+        preset: "forest".into(),
+    };
+    let objects = c.run(&by_weight, &|_, _| 1.0, std::slice::from_ref(&point), None);
+    let me = objects
+        .iter()
+        .find(|o| o.id.feature.starts_with("centre:"))
+        .unwrap();
+    let near: Vec<&GeneratedObject> = objects
+        .iter()
+        .filter(|o| o.x >= 300.0 && dist(o, me) < 40.0)
+        .collect();
+    assert_ne!(near.len(), 0);
+    for o in near {
+        // k of the point counts as 0
+        let need = 0.35 * (crown_of(o) + crown_of(me));
+        assert!(
+            dist(o, me) >= need - 1e-9,
+            "{o:?} is {} from the point, {need} needed",
+            dist(o, me)
+        );
+    }
 }

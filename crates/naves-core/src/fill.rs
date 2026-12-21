@@ -447,6 +447,15 @@ fn scale_of(preset: &FillPreset, u: f64) -> f64 {
 /// points are only checked with `blocked` and the `Clear` areas, and only the ones that touch an asked tile are
 /// walked.
 ///
+/// Areas of a preset with `crowns` work differently (see [`crowns`]): there is no density thinning (`density_per_ha`
+/// is unused; `density * density_factor` only closes the spacing), the candidates are drawn at a part of the
+/// spacing, and the trees are placed one at a time, so that a tile depends on its eight neighbours: on the finished
+/// trees of the neighbours of lower colour `(x mod 2) + 2 (y mod 2)`, and through them on theirs. The result of a
+/// tile is the same whichever tiles are asked for (the tiles it needs are computed and not returned). A tree
+/// within 1.5 m of an earlier area's object is dropped like in every other fill, but it keeps its place for the
+/// spacing. Its `FillPoint`s of the same preset key keep their crowns free. With `crowns: None` in the context the
+/// areas of such a preset place nothing, while its lines and points are placed as for any preset.
+///
 /// A NaN or infinite position, density or slope places nothing.
 #[must_use]
 pub fn fill(
@@ -567,6 +576,28 @@ fn overlap_factor(
     Some(factor)
 }
 
+/// The kept trees of the crowned area `ai` in the tile, but those within 1.5 m of an earlier fill's object; the others
+/// fill `occupied` for the areas after it.
+fn emit_crowned(
+    crowned: &crowns::Kept,
+    tile: Tile,
+    ai: usize,
+    occupied: &mut Occupied,
+    out: &mut Vec<GeneratedObject>,
+) {
+    let mut taken = Vec::new();
+    for object in crowns::of_area(crowned, tile, ai) {
+        let at = (object.x, object.y);
+        if !occupied.near(at) {
+            taken.push(at);
+            out.push(object.clone());
+        }
+    }
+    for at in taken {
+        occupied.add(at);
+    }
+}
+
 fn tile_objects(
     ctx: &FillContext<'_>,
     adds: &[Prepared<'_>],
@@ -581,11 +612,9 @@ fn tile_objects(
     for (ai, prep) in adds.iter().enumerate() {
         let (area, preset) = (prep.area, prep.preset);
         if preset.crowns {
-            // placed beforehand by `crowns::place`; they fill `occupied` for the areas after them
-            for object in crowns::of_area(crowned, tile, ai) {
-                occupied.add((object.x, object.y));
-                out.push(object.clone());
-            }
+            // placed beforehand by `crowns::place`; one within 1.5 m of an earlier fill's object is dropped, the rest
+            // fill `occupied` for the areas after them
+            emit_crowned(crowned, tile, ai, &mut occupied, &mut out);
             continue;
         }
         let Some((raw, cache)) = stream_of(prep, caches, tile) else {

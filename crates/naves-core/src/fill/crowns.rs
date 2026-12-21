@@ -6,7 +6,12 @@
 //! A preset with [`FillPreset::crowns`](super::FillPreset::crowns) draws a tree first and then looks for a place
 //! for it: two trees stand at least `max(spacing, (k1 + k2) / 2 * (r1 + r2))` apart, `r` the crown radii and `k`
 //! the closeness of their stands. The places are the Poisson candidates of the tile (the same stream as every other
-//! fill), the stands of the places come from [`CrownSpacing::stand`].
+//! fill, drawn at a part of `spacing_m`), the stands of the places come from [`CrownSpacing::stand`].
+//!
+//! The distance two trees keep is at most [`TILE_M`], because only the adjacent tiles are seen. A `FillPoint` of the
+//! preset whose closeness is not finite or is negative counts with `k = 0` (the least distance and its crown
+//! only). A place whose `k` is not finite and positive (a density of 0, a factor of 0, a NaN closeness) takes
+//! no tree. The `share` of a place is asked when it is first tried.
 //!
 //! Tiles are done in four passes by the colour `(x mod 2) + 2 (y mod 2)`: no two tiles of one colour touch, and a
 //! tile sees the finished trees of its neighbours of lower colour, so no seam shows and the result does not depend
@@ -46,8 +51,10 @@ pub struct StandSpacing {
 /// The kept trees of the asked tiles: tile, then the index of the area that owns them and the tree.
 pub(super) type Kept = BTreeMap<Tile, Vec<(usize, GeneratedObject)>>;
 
-/// How many live places are tried for one drawn tree before the stand counts as full in the tile.
-const WALK: usize = 64;
+/// The candidate pool of a crowned preset is drawn at this part of `spacing_m` (never below the sampler's least
+/// spacing): with the pool at the spacing small crowns found too few places to cover the ground. Measured in the
+/// fix round of Task 1 (see the report); `spacing_m` stays the least distance between trees.
+const POOL_FACTOR: f64 = 0.6;
 /// The cell of the grid of placed trees (metres).
 const TREE_CELL_M: f64 = 8.0;
 /// The side of a grid of areas (metres).
@@ -68,16 +75,18 @@ struct Tree {
     kept: Option<(usize, GeneratedObject)>,
 }
 
-/// The kept trees of the tile that the area `ai` owns, in the order of their candidates.
+/// The kept trees of the tile that the area `ai` owns, in the order of their candidates (the list of a tile is
+/// sorted by owner).
 pub(super) fn of_area(
     kept: &Kept,
     tile: Tile,
     ai: usize,
 ) -> impl Iterator<Item = &GeneratedObject> {
-    kept.get(&tile)
-        .into_iter()
-        .flatten()
-        .filter(move |(a, _)| *a == ai)
+    let list = kept.get(&tile).map_or(&[][..], Vec::as_slice);
+    let from = list.partition_point(|(a, _)| *a < ai);
+    list.iter()
+        .skip(from)
+        .take_while(move |(a, _)| *a == ai)
         .map(|(_, o)| o)
 }
 
@@ -120,9 +129,13 @@ fn crown_radius(crown: &CrownSpacing<'_>, model: &str, scale: f64, spacing: f64)
     }
 }
 
-/// The distance two trees keep.
+/// The distance two trees keep: at least the spacing, `(k1 + k2) / 2 * (r1 + r2)`, and at most [`TILE_M`] (only
+/// the trees of the adjacent tiles are seen, so a larger distance is not kept).
 fn needed(spacing: f64, a: &Placed, b: &Placed) -> f64 {
-    spacing.max(f64::midpoint(a.k, b.k) * (a.r + b.r))
+    let crowns = f64::midpoint(a.k, b.k) * (a.r + b.r);
+    // a NaN counts as the largest distance seen, and no distance is kept beyond the neighbour tiles
+    let crowns = if crowns.is_nan() { TILE_M } else { crowns };
+    spacing.max(crowns).min(TILE_M)
 }
 
 /// The trees around a tile in a grid of cells.
@@ -229,8 +242,11 @@ struct Spot {
     owner: usize,
     k: f64,
     stand: u64,
-    /// The probability that a tree here stays after the thinning.
-    keep: f64,
+    /// The probability that a tree here stays after the thinning, from the `share`, which is asked when the place is
+    /// first tried.
+    keep: Option<f64>,
+    /// The slope halves the probability.
+    steep: bool,
     alive: bool,
 }
 
@@ -412,26 +428,28 @@ fn spots_of(
         if !within(slope, preset.max_slope_deg) || (ctx.blocked)(at, preset.form) {
             continue;
         }
-        let share = (ctx.share)(s.key, at);
-        if share.is_nan() || share <= 0.0 {
-            continue;
-        }
-        let keep = if slope >= preset.half_density_from_deg {
-            share * 0.5
-        } else {
-            share
-        };
         spots.push(Spot {
             n,
             at,
             owner,
             k,
             stand: stand.key,
-            keep,
+            keep: None,
+            steep: slope >= preset.half_density_from_deg,
             alive: true,
         });
     }
     spots
+}
+
+/// What a drawn tree does on a place.
+enum Try {
+    /// The place is dead.
+    Dead,
+    /// The tree takes the place: model, scale and the tree.
+    Fits(String, f64, Placed),
+    /// Another tree is too near.
+    Fails,
 }
 
 /// A tile of a stream while its trees are placed.
@@ -456,7 +474,7 @@ impl Work<'_, '_, '_> {
 
     /// Places the trees of one stand until it is full in this tile.
     fn fill_stand(&mut self, stand: u64, mut list: Vec<usize>, trees: &mut Vec<Tree>) {
-        let (ctx, preset) = (self.s.ctx, self.s.preset);
+        let ctx = self.s.ctx;
         list.sort_by_key(|&i| {
             let n = self.spots.get(i).map_or(0, |s| s.n);
             (self.order_of(n), n)
@@ -476,36 +494,57 @@ impl Work<'_, '_, '_> {
             let u = poisson::unit(&mut draws);
             let mut found = None;
             let mut failed: Vec<usize> = Vec::new();
-            while failed.len() < WALK {
-                let Some(i) = list.pop_front() else { break };
-                let Some(spot) = self.spots.get_mut(i) else {
-                    continue;
-                };
-                if !spot.alive {
-                    continue;
+            while let Some(i) = list.pop_front() {
+                match self.try_spot(i, u) {
+                    Try::Dead => {}
+                    Try::Fits(model, scale, placed) => {
+                        found = Some((i, model, scale, placed));
+                        break;
+                    }
+                    Try::Fails => failed.push(i),
                 }
-                let (at, k, n) = (spot.at, spot.k, spot.n);
-                let Some(model) = (ctx.choose)(preset, at, u) else {
-                    spot.alive = false;
-                    continue;
-                };
-                let scale = scale_of(preset, self.unit("scale", n));
-                let placed = Placed {
-                    at,
-                    r: crown_radius(self.s.crown, &model, scale, preset.spacing_m),
-                    k,
-                };
-                if self.grid.fits(&placed, preset.spacing_m) {
-                    found = Some((i, model, scale, placed));
-                    break;
-                }
-                failed.push(i);
             }
             list.extend(failed);
             let Some((i, model, scale, placed)) = found else {
                 break;
             };
             trees.extend(self.put(i, model, scale, placed));
+        }
+    }
+
+    /// Whether the drawn tree `u` takes the place `i`. The `share` of a place is asked the first time it is tried and
+    /// remembered; a share of 0 or NaN, and a model of `None`, kill the place.
+    fn try_spot(&mut self, i: usize, u: f64) -> Try {
+        let (ctx, preset) = (self.s.ctx, self.s.preset);
+        let Some(spot) = self.spots.get_mut(i) else {
+            return Try::Dead;
+        };
+        if !spot.alive {
+            return Try::Dead;
+        }
+        let (at, k, n) = (spot.at, spot.k, spot.n);
+        if spot.keep.is_none() {
+            let share = (ctx.share)(self.s.key, at);
+            if share.is_nan() || share <= 0.0 {
+                spot.alive = false;
+                return Try::Dead;
+            }
+            spot.keep = Some(if spot.steep { share * 0.5 } else { share });
+        }
+        let Some(model) = (ctx.choose)(preset, at, u) else {
+            spot.alive = false;
+            return Try::Dead;
+        };
+        let scale = scale_of(preset, self.unit("scale", n));
+        let placed = Placed {
+            at,
+            r: crown_radius(self.s.crown, &model, scale, preset.spacing_m),
+            k,
+        };
+        if self.grid.fits(&placed, preset.spacing_m) {
+            Try::Fits(model, scale, placed)
+        } else {
+            Try::Fails
         }
     }
 
@@ -526,7 +565,7 @@ impl Work<'_, '_, '_> {
         self.spot_grid.kill(&mut self.spots, placed.at, spacing);
         let spot = self.spots.get_mut(i)?;
         spot.alive = false;
-        let (n, owner, keep) = (spot.n, spot.owner, spot.keep);
+        let (n, owner, keep) = (spot.n, spot.owner, spot.keep.unwrap_or(0.0));
         let kept = accepts(self.unit("thin", n), keep).then(|| {
             let area_id = self.s.adds.get(owner).map_or("", |p| p.area.id.as_str());
             let yaw = self.unit("yaw", n) * std::f64::consts::TAU;
@@ -558,7 +597,8 @@ fn place_tile(s: &Stream<'_, '_, '_>, tile: Tile, around: &[&Placed]) -> Vec<Tre
         .collect();
     let spacing = s.preset.spacing_m;
     let mut rng = rng_for(s.ctx.seed, &[s.key], tile);
-    let pool = poisson::sample_square(&mut rng, TILE_M, spacing);
+    let pool_spacing = (spacing * POOL_FACTOR).max(poisson::MIN_SPACING_M);
+    let pool = poisson::sample_square(&mut rng, TILE_M, pool_spacing);
     let spots = spots_of(s, tile, &area_grid, &clears, pool);
     let mut work = Work {
         s,
@@ -655,6 +695,8 @@ pub(super) fn place(
             let list = objects.iter().map(|o| {
                 let at = (o.x, o.y);
                 let k = (crown.stand)(s.key, at).closeness / ctx.density.sqrt();
+                // a closeness that is not usable counts as 0: the point keeps the spacing and its crown only
+                let k = if k.is_finite() && k >= 0.0 { k } else { 0.0 };
                 Placed {
                     at,
                     r: crown_radius(crown, &o.model, o.scale, s.preset.spacing_m),
