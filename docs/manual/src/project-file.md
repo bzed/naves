@@ -301,10 +301,11 @@ line: a stream on a hillside therefore comes down the slope instead of a bank be
 still built is at most a metre above its own ground and falls away outside at its class's slope. A level can come down this
 way, never up.
 
-`lake_depth_m` is the depth of every lake's bed below the lake's level: the bed is dug inside the outline, the shore runs
-down to it (1:5), and a lake whose water cannot reach 1.5 m — the depth a player swims in — is reported
-([`lake_too_shallow`](troubleshooting.md)) once the stage is on. 1.5 is the shallowest value; a deeper bed is a longer
-shore, since the shore's run grows with the depth.
+`lake_depth_m` is the depth of every lake's bed below the lake's level: the bed is dug inside the outline and the shore
+runs down to it — at 1:5 for its first 5 m from the outline, then at 1:2 — and a lake whose water cannot reach 1.5 m — the
+depth a player swims in — is reported ([`lake_too_shallow`](troubleshooting.md)) once the stage is on. 1.5 is the
+shallowest value; a deeper bed is a longer shore, since the shore's run grows with the depth (a 3 m bed is reached 9 m
+inside the outline, a 30 m one at 63 m).
 
 ## `[vegetation]`
 

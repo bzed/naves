@@ -422,9 +422,9 @@ that is earthwork, not water. Only the build reports it, not the GUI or the MCP 
 
 **`lake_too_shallow` (warning)**
 A lake has no place deep enough for a player to swim. Its bed is dug inside its outline to the level less
-`[water] lake_depth_m` (3 m by default) and its shore runs 1:5 from the outline down to the bed, so a lake narrower than
-five times that depth from its outline inward never reaches it: the finding names the lake, the depth its water reaches
-at its deepest and the depth of the bed it asks for. Nothing is wrong with the map — a pond is a pond — but a lake that
+`[water] lake_depth_m` (3 m by default) and its shore runs down to it — 1:5 for the first 5 m from the outline, which drop
+1 m, and then 1:2 — so a lake with no place 9 m inside its outline (at the default depth) never reaches the bed: the
+finding names the lake, the depth its water reaches at its deepest and the depth of the bed it asks for. Nothing is wrong with the map — a pond is a pond — but a lake that
 should be swimmable is drawn too small in OpenStreetMap, or the project's depth is deeper than the lake can take. Lower
 `lake_depth_m` (no lower than 1.5 m, the depth a player swims in) or accept the shallow water. Only the build reports it,
 not the GUI or the MCP tools.

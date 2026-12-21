@@ -13,6 +13,13 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- **A lake's shore runs 1:5 for its first 5 m and then 1:2 down to the bed**: the shore used to run at 1:5 all the way
+  down, so the bed of a lake 3 m deep lay 15 m inside its outline and a pond 14 m across never reached the depth a player
+  swims in. The first 5 m from the outline now drop 1 m at 1:5, and the rest of the way to the bed is at 1:2, so a 3 m bed
+  is reached 9 m inside and only lakes with no place that far in are reported by `lake_too_shallow`. Both parts are named
+  constants (`SHORE_RUN`, `SHORE_SHALLOW_M`, `SHORE_RUN_DEEP`). The water stage is still off, so nothing of this reaches
+  a build yet.
+
 - **A bed narrower than two cells takes every vertex of the cells its centre line crosses**: a stream or creek drawn
   between two rows of terrain vertices, or on a diagonal, used to be dug into the vertices on one side of its line only,
   so the ground under the water could stand a whole channel depth above the bed (68 % of the stream samples of a real map

@@ -24,9 +24,10 @@
 //! centre line crosses, so that a line drawn between two rows of vertices or on a diagonal has its bed on both sides of it
 //! and the ground under the water is no higher than the bed (review finding I6).
 //!
-//! **A lake** is lowered to its level less the lake's depth inside its outline, and its shore runs at 1:5 from the
-//! outline down to the bed (spec 5.5, ruling 5), so the bed is flat where the lake is deeper than its depth times [`SHORE_RUN`]
-//! metres inside. An island stays land, and an intermittent lake gets no bed at all.
+//! **A lake** is lowered to its level less the lake's depth inside its outline. Its shore runs at [`SHORE_RUN`] (1:5) for
+//! its first [`SHORE_SHALLOW_M`] metres — which drop 1 m — and then at [`SHORE_RUN_DEEP`] (1:2) down to the bed (spec 5.5,
+//! ruling 5; water plan Task 5, fix round 1, ruling M2), so a bed 3 m deep is reached 9 m inside the outline and the bed
+//! is flat beyond that. An island stays land, and an intermittent lake gets no bed at all.
 //!
 //! **The lowest claim wins a vertex** (ruling 4): where two reaches meet, the lower of their beds is the ground at the
 //! vertices both of them cover, so that no wall of ground is left in the mouth of a confluence.
@@ -61,9 +62,17 @@ pub const MAX_CUT_REACH_M: f64 = 30.0;
 /// about the cuttings the water makes ([`Carved::deep_cuts`], [`Carved::deepest_cut_m`]; water plan Task 8).
 pub const DEEP_CUT_M: f64 = 5.0;
 
-/// How many metres a lake's shore runs for every metre it rises: 1:5 from the outline down to the bed (spec 5.5,
-/// ruling 5).
+/// How many metres a lake's shore runs for every metre it rises over the first [`SHORE_SHALLOW_M`] metres of it: 1:5
+/// (spec 5.5, ruling 5).
 pub const SHORE_RUN: f64 = 5.0;
+
+/// How far from its outline a lake's shore runs at [`SHORE_RUN`], in metres: the first 5 m of it, which drop 1 m
+/// (water plan Task 5, fix round 1, ruling M2).
+pub const SHORE_SHALLOW_M: f64 = 5.0;
+
+/// How many metres a lake's shore runs for every metre it rises below that first part and down to the bed: 1:2, so that
+/// a lake of the usual 3 m reaches its bed 9 m inside instead of 15 (water plan Task 5, fix round 1, ruling M2).
+pub const SHORE_RUN_DEEP: f64 = 2.0;
 
 /// How far a bank may be built up above its own ground, in metres (water plan Task 5, ruling I5): the water of a reach
 /// comes down to its lower bank instead of a wall going up beside it ([`crate::water::levels`]), so what is left to build
@@ -197,6 +206,35 @@ pub fn carve(
     )
 }
 
+/// How deep the water of a lake of `depth_m` is `distance_m` inside its outline, by the profile of its shore: [`SHORE_RUN`]
+/// for the first [`SHORE_SHALLOW_M`] metres — which drop 1 m — and [`SHORE_RUN_DEEP`] from there down to the bed (ruling
+/// M2). Never deeper than the bed, and no depth at all for a distance or a depth that is not a number.
+fn shore_depth(distance_m: f64, depth_m: f64) -> f64 {
+    if !distance_m.is_finite() || !depth_m.is_finite() || distance_m < 0.0 {
+        return 0.0;
+    }
+    let first = SHORE_SHALLOW_M / SHORE_RUN;
+    if distance_m <= SHORE_SHALLOW_M {
+        depth_m.min(distance_m / SHORE_RUN)
+    } else {
+        depth_m.min(first + (distance_m - SHORE_SHALLOW_M) / SHORE_RUN_DEEP)
+    }
+}
+
+/// How far inside its outline a lake of `depth_m` reaches its bed, in metres: the first part of the shore and then the
+/// steeper one (ruling M2). 0 for a depth that is no depth.
+fn shore_reach_m(depth_m: f64) -> f64 {
+    if !depth_m.is_finite() || depth_m <= 0.0 {
+        return 0.0;
+    }
+    let first = SHORE_SHALLOW_M / SHORE_RUN;
+    if depth_m <= first {
+        depth_m * SHORE_RUN
+    } else {
+        SHORE_SHALLOW_M + (depth_m - first) * SHORE_RUN_DEEP
+    }
+}
+
 /// The finding of a lake whose bed cannot reach the depth a player swims in: the lake, how deep its water is at its
 /// deepest, and the depth of the bed its setting asks for.
 fn too_shallow(lake: &Lake, reached_m: f64, depth_m: f64, levels: &Levels) -> Violation {
@@ -206,9 +244,11 @@ fn too_shallow(lake: &Lake, reached_m: f64, depth_m: f64, levels: &Levels) -> Vi
         at: lake.outline.first().copied().unwrap_or((0.0, 0.0)),
         message: format!(
             "Lake {} has {reached_m:.1} m of water at its deepest, less than the {SWIM_DEPTH_M:.1} m a player swims \
-             in: its shore runs 1:{SHORE_RUN:.0} from the {level:.1} m of its level down to a bed {depth_m:.1} m deep, \
-             and no place of it lies that far from its shore",
-            lake.id
+             in: its shore runs 1:{SHORE_RUN:.0} for the first {SHORE_SHALLOW_M:.0} m from the {level:.1} m of its level \
+             and then 1:{SHORE_RUN_DEEP:.0} down to a bed {depth_m:.1} m deep, and no place of it lies {:.1} m inside \
+             its outline",
+            lake.id,
+            shore_reach_m(depth_m)
         ),
     }
 }
@@ -689,8 +729,8 @@ fn dig_lake(
     // what lies in the water, even-odd over the outline and the islands
     let mut inside = vec![false; cells];
     fill_inside(lake, box_, cell, width, &mut inside);
-    // how far the vertices in the water lie from their shore, for the ones within a shore's run of it
-    let run_m = depth_m * SHORE_RUN;
+    // how far the vertices in the water lie from their shore, for the ones within the shore's reach of it
+    let run_m = shore_reach_m(depth_m);
     let mut near: BTreeMap<usize, f64> = BTreeMap::new();
     for ring in std::iter::once(&lake.outline).chain(lake.holes.iter()) {
         for pair in ring.windows(2) {
@@ -714,7 +754,7 @@ fn dig_lake(
             };
             let reached = near
                 .get(&vertex)
-                .map_or(depth_m, |distance| depth_m.min(distance / SHORE_RUN));
+                .map_or(depth_m, |distance| shore_depth(*distance, depth_m));
             deepest_m = deepest_m.max(reached);
             bed.cut(vertex, level - reached, f64::from(ground));
         }

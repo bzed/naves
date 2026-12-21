@@ -5398,20 +5398,22 @@ fn a_deep_cut_is_counted_and_stopped() {
 
 #[test]
 fn a_lake_bed_is_deep_enough_to_swim() {
-    // A lake is lowered to its level less the lake's depth inside its outline, and its shore runs at 1:5 from the
-    // outline down to the bed (spec 5.5, ruling 5). 3 m is well over the 1.5 m a player swims in.
+    // A lake is lowered to its level less the lake's depth inside its outline, and its shore runs down to the bed at 1:5
+    // for its first 5 m and then at 1:2 (spec 5.5, ruling 5; fix round 1, ruling M2). 3 m is well over the 1.5 m a
+    // player swims in.
     let base = grid(1.0, 200.0, |_, _| 100.0);
     let mut net = net_of(Vec::new());
     net.lakes
         .push(lake_around("osm/way/20", (100.0, 100.0), 80.0));
     let levels = beds_levels(&net, |_, _| 100.0, &[("osm/way/20", 100.0)]);
     let (carved, findings) = carve(&base, &net, &levels, &BTreeMap::new(), DEFAULT_LAKE_DEPTH_M);
-    // the bed is the level less the depth, from 15 m inside the outline on
+    // the bed is the level less the depth, from 9 m inside the outline on: 1 m over the first 5 m, then 2 m more at 1:2
     assert_close(vertex_at(&carved.heightmap, 100, 100), 97.0);
     assert_close(vertex_at(&carved.heightmap, 100, 125), 97.0);
-    // the shore rises at 1:5 from the outline
+    assert_close(vertex_at(&carved.heightmap, 100, 130), 97.0);
+    // the shore rises at 1:5 over its first 5 m from the outline
     assert_close(vertex_at(&carved.heightmap, 100, 135), 99.0);
-    assert_close(vertex_at(&carved.heightmap, 100, 130), 98.0);
+    assert_close(vertex_at(&carved.heightmap, 100, 137), 99.4);
     // and the ground at the outline itself is the level, unchanged
     assert_close(vertex_at(&carved.heightmap, 100, 140), 100.0);
     // nothing of the lake is built up: a bed is lowered and never filled
@@ -5452,21 +5454,56 @@ fn a_lake_too_shallow_to_swim_in_is_reported() {
 }
 
 #[test]
-fn the_shore_slopes_1_to_5() {
-    // The first 5 m of a lake's shore run 1:5 and no steeper: the drop between two places on it is a fifth of their
-    // distance apart.
+fn the_shore_runs_1_to_5_for_its_first_5_m_and_then_1_to_2() {
+    // A lake's shore runs 1:5 for the first 5 m from its outline — which drops 1 m — and then 1:2 down to the bed (spec
+    // 5.5, ruling 5; water plan Task 5, fix round 1, ruling M2). The lake's edge lies at y = 140, its level is 100 m and
+    // its bed 3 m below it, so the bed is reached 9 m inside and is flat beyond.
     let base = grid(1.0, 200.0, |_, _| 100.0);
     let mut net = net_of(Vec::new());
     net.lakes
         .push(lake_around("osm/way/20", (100.0, 100.0), 80.0));
     let levels = beds_levels(&net, |_, _| 100.0, &[("osm/way/20", 100.0)]);
     let (carved, _findings) = carve(&base, &net, &levels, &BTreeMap::new(), DEFAULT_LAKE_DEPTH_M);
-    let shore = |row: u32| vertex_at(&carved.heightmap, 100, row);
-    // 5 m and 10 m inside the outline of a lake whose edge lies at y = 140
-    let (near, far) = (shore(135), shore(130));
-    assert_close(100.0 - near, 1.0);
-    assert_close(100.0 - far, 2.0);
-    assert_close((far - near) / 5.0, -1.0 / 5.0);
+    let drop = |row: u32| 100.0 - vertex_at(&carved.heightmap, 100, row);
+    // 5 m inside: 1 m of water, the first part of the shore at 1:5
+    assert_close(drop(135), 1.0);
+    // 7 m inside: 2 m, which is the first metre and then 1:2 over the two metres past it
+    assert_close(drop(133), 2.0);
+    // 9 m inside: the bed, 3 m below the level
+    assert_close(drop(131), 3.0);
+    // and 20 m inside it is the bed still: the deepest a lake of this depth gets
+    assert_close(drop(120), 3.0);
+    // the slope past the first part is a half, from one place to the next
+    assert_close(
+        (drop(131) - drop(133)) / 2.0,
+        1.0 / naves_core::water::beds::SHORE_RUN_DEEP,
+    );
+    // and the first part is a fifth: 5 m in it is 1 m down
+    assert_close(
+        (drop(135) - drop(140)) / 5.0,
+        1.0 / naves_core::water::beds::SHORE_RUN,
+    );
+}
+
+#[test]
+fn a_lake_that_swims_now_did_not_with_its_shore_at_1_to_5_all_the_way() {
+    // The steeper second part of the shore is what makes a small lake reach the depth a player swims in: a lake 14 m
+    // across has no place more than 7 m from its outline, which is 1.4 m of water at 1:5 and 2.0 m with the two parts of
+    // the profile (water plan Task 5, fix round 1, ruling M2).
+    let base = grid(1.0, 200.0, |_, _| 100.0);
+    let mut net = net_of(Vec::new());
+    net.lakes
+        .push(lake_around("osm/way/22", (100.0, 100.0), 14.0));
+    let levels = beds_levels(&net, |_, _| 100.0, &[("osm/way/22", 100.0)]);
+    let (carved, findings) = carve(&base, &net, &levels, &BTreeMap::new(), DEFAULT_LAKE_DEPTH_M);
+    assert!(
+        findings.is_empty(),
+        "a lake 7 m from its outline to its middle is deep enough to swim in: {findings:?}"
+    );
+    // and the water of it is 2 m deep at its middle
+    assert_close(100.0 - vertex_at(&carved.heightmap, 100, 100), 2.0);
+    // what the shore at 1:5 all the way would have given there, for the record: 1.4 m, under the 1.5 m a player swims in
+    assert_close(7.0 / naves_core::water::beds::SHORE_RUN, 1.4);
 }
 
 #[test]
