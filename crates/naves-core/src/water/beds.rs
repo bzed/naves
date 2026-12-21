@@ -24,7 +24,7 @@
 //! **The bed is dug deeper where a reach falls fast** (re-review round 3, finding R1): the bed vertices take the bank top where
 //! they lie less the depth, and the ground a mesh reads on the centre line between them is only the bank top less the
 //! depth where the profile is straight. Where the bank top falls faster than a straight line, at a step of the profile
-//! or at a bend of it, [`dig_centre`] reads the ground at every place of the line where it can be highest over the water
+//! or at a bend of it, `dig_centre` reads the ground at every place of the line where it can be highest over the water
 //! (the lines of the grid, both diagonals of the cells, the knots of the bank top and half way between) by the bilinear
 //! reading and by the triangles of either diagonal, and lowers the vertices of the bed among the four corners by what it
 //! stands over the surface (a creek: over its bank top). Nothing else changes, and a bed is never raised by it.
