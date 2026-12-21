@@ -100,11 +100,11 @@ metres, so that a map at half scale has an edge half as wide:
 | 10 to 18 m inside | the edge fades out and the forest's own trees fade in; undergrowth grows from the outline inward |
 
 The edge has 800 plants per hectare of the map at 2.5 m spacing. Inside the forest the shifted distance is never below
-the smaller of the plain distance and 4 m, so that a narrow wood keeps its trees. The zones shrink with a narrow wood:
+the smaller of the plain distance and 4 m (times the factor below), so that a narrow wood keeps its trees. The zones shrink with a narrow wood:
 where the widest distance to the outline inside, found at the place and around it within 18 m real, is `w` and below
 16.6 m real, the distance inside is multiplied by 18 / max(`w`, 4) before the noise is added, so that the middle of a
 wood narrower than 33 m real lies at 18 m (at least 12 m with the noise) and is forest and not only edge. A wood 12 m real wide has at least 3 forest trees per 100 m of map along it (and
-11 trees with those of the edge), and no stretch of more than 35 m of map without a tree.
+11 trees with those of the edge), and no stretch of more than 40 m of map without a tree.
 
 Outside the forest nothing of the forest, its edge or its undergrowth grows except on grass and meadow:
 not on scrub (it has its own fill), fields, orchards, settlement ground, roads or water. A wood of 0.12 ha real still

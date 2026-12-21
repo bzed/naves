@@ -918,3 +918,85 @@ most games) without a dip problem in these views. n = 3.
 **Starts in total** (first part, A and B): 22 starts, 14 connected, 7 crashed, 1 kicked,
 0 failed to start. At the end no DayZ process and no `@naves_*` or `@NavesCam` link was left in the install; `nc_fps.txt` was
 removed from the client profile after every game.
+
+## Stands, crown spacing and soft edges (design 9.9, HEAD ae9784a1 and badcde83)
+
+Berchtesgaden example, `terrain_size` 2048 (map 8192 m, scale 0.5), density 1.0, `density_variation` 0.5, seed 0, stage
+flipped locally (not committed). Two builds: `bg-st10` (ae9784a1, all measurements below) and `bg-st11` (badcde83, narrow
+woods and frame rate). **The last fix, 6ef448ac (the noise is added after the stretch in a narrow wood, the main species
+under a size cap), is in neither build**: it is covered by tests only. "Map ha" is a hectare of the map, which is
+four real hectares at this scale.
+
+### Plants, time and memory
+
+| | before (08b460f0) | ae9784a1 | badcde83 |
+|---|---:|---:|---:|
+| plants | 868 366 | 934 004 | 932 670 |
+| `forest` | 378 498 | 351 547 | 353 102 |
+| `forest_edge` | 67 047 | 159 555 | 156 669 |
+| planting the vegetation | not measured | 25.7 s | 23.1 s |
+| peak memory of the program | not measured | 3 861 MB | 3 842 MB |
+
+The ae9784a1 build ran on a loaded machine. The other fills are the same but for a few plants (`tree_group` 454 to 637).
+
+### Against the design (ae9784a1)
+
+- **Cover**: median 0.73 of the ground in 3 347 undisturbed stands of 0.5 ha real or more. 9 are under the limit of 0.5
+  (lowest 0.46), at the margin of steep or cut ground; on clean ground none is (lowest 0.501).
+- **Trees per map ha** (median): spruce monocultures young, middle and old 383, 199 and 158; beech 131, 76 and 72; oak 109,
+  47 and 44; mixed stands 123.
+- **Monocultures**: 50.7 % of the stands, main species 95 % (median). In 33 of 1 841 groups of one stand and one band it is
+  under 90 % (lowest 52 %), worst in the band of 1 800 to 2 000 m real.
+- **Edge**: 271 bushes per map ha in the first 2 m inside the outline, 137 in the first 2 m outside, 20 at 10 to 12 m
+  outside; small trees peak at 125 at 8 to 10 m inside. The forest's own trees rise from 5 at 4 to 6 m to 124 at 24 m.
+  No plant of the edge stands outside the forest on ground other than grass and meadow.
+- **Fruit trees**: 5.5 % of the edge's trees in the lowest band, 16 % within 300 m real of settlement ground (20 % asked;
+  the search samples rings and misses small settlements).
+- **Narrow woods**: at ae9784a1 woods under 20 m real had almost no trees (0.7 per 100 m real under 10 m wide, 2.6 at 10 to
+  20 m). badcde83 and 6ef448ac changed that; the counts were not repeated on the full map. In the tests at 6ef448ac a wood
+  of 12 to 24 m real has at least 3 forest trees per 100 m of map in every one of five seeds.
+
+### In the game
+
+Noon, clear, 1.7 m above the ground and from the air. What the pictures show:
+
+- The edge at a meadow is a ramp from bushes over small trees to the tall stand, in clumps and not in rows.
+- No rows and no packing pattern of the crowns from the ground, though the plan drawn from above looks evenly packed.
+- Borders between stands are irregular; a spruce stand against a broadleaved one is abrupt.
+- Two of three spruce monocultures read as such; the third has a birch or beech and larches in view.
+- The two old oak views show a thicket with trunks 3 to 5 m apart, against 44 trees per map ha in the numbers. Both may
+  show the edge of the stand; not resolved, one oak stand should be looked at from above.
+- The floor under some spruce stands is leaf litter with ivy: the ground follows the altitude band, not the stand.
+- Narrow woods (badcde83) have trees along their length but are thin: a wood of 20 m real reads as one row of trees.
+- No floating or sunk plants and none on roads were seen.
+
+### Frame rate (badcde83, sites, driver and statistic of Follow-up B)
+
+Median of each of three games; the last column is one game of the old density 1.0 build on the same day.
+
+| site | badcde83 | 08b460f0, same day (n = 1) |
+|---|---|---:|
+| 4 | 245, 238, 244 | 244 |
+| 5 | 244, 244, 244 | 244 |
+| 6 | 237, 238, 238 | 190 |
+| 7 | 241, 220, 238 | 191 |
+
+The output ceiling is about 245. No window was under 204 fps; the lowest single sample was 59. The old build was much slower
+in Follow-up B (148 to 240) than on this day, so the machine made most of that difference, and the numbers of the two days
+must not be compared. The new forest is not slower than the old one at these sites.
+
+14 starts were needed for 7 finished runs; the others crashed, were kicked or stopped answering, as in earlier sessions.
+
+### Found on the way
+
+`binarize` cannot open `dz\structures\industrial\misc\misc_concretepipe.p3d` (4 pipes placed). The check of its log stops
+the `bg-st11` build because of it; `bg-st10` passed only because the line was garbled by other output. For the game run the
+check was patched in a scratch copy. This is not part of the vegetation work and is open.
+
+### Open for the maintainer
+
+1. Should the forest floor follow the stand (needles under spruce) instead of the band?
+2. Cold and dry forests lost their lower density: they close like temperate ones now.
+3. A tree's place now depends on tiles up to three away, so a changed road or building moves more trees around it and more
+   tree edits lose their tree.
+4. The oak stands (see above), before the stage is switched on.
