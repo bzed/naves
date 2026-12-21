@@ -747,6 +747,83 @@ fn write_project(
     p
 }
 
+/// A trench of [`dem_with`] 4 m deep and 40 m wide around x = 500, on ground that is 500 m elsewhere:
+///
+/// - a lake in the trench at (500, 500), 30 m across, whose outline is drawn where the ground is 499 m, so its level is
+///   499 m: the stream that ends in it starts on the 500 m of the flat ground, so the lake backs its water up to 499.3 m
+///   and the water stands more than 3 m above the ground where the road crosses the trench at (500, 600). Without the
+///   water tie the road lies in that bed, and without the water's level in the grid solve the road is shaped into it,
+/// - a stream at x = 800 that the road crosses on the flat ground, whose bed is dug 0.6 m below it: the grid solve has to
+///   keep that bed rather than raise it to the road,
+/// - a pond at (700, 300), 10 m across, too small to swim in.
+///
+/// This is the fixture where a water tie is what keeps a road out of a bed, and where the water stage has findings of its
+/// own (`waterway_uphill` from the backed-up stream, `lake_too_shallow` from the pond).
+pub fn project_water_dip(proj: &Path) -> Project {
+    let nodes: Vec<(i64, f64, f64)> = vec![
+        // the road, east to west across the trench at y = 600
+        (300, 300.0, 600.0),
+        (301, 470.0, 600.0),
+        (302, 490.0, 600.0),
+        (303, 510.0, 600.0),
+        (304, 530.0, 600.0),
+        (305, 700.0, 600.0),
+        (306, 830.0, 600.0),
+        (307, 870.0, 600.0),
+        // the lake in the trench, 60 m across: its outline lies on the 500 m of the flat ground beside the trench, and
+        // its water is lowered 2 m to the 496 m the stream arrives with, so its level is 498 m. Its northern edge
+        // carries the node the stream ends at
+        (320, 470.0, 470.0),
+        (321, 530.0, 470.0),
+        (322, 530.0, 530.0),
+        (323, 500.0, 530.0),
+        (324, 470.0, 530.0),
+        // the stream from the flat ground in the west, down into the trench and into the lake at node 323, across the road
+        // on its way: it starts above the lake's level and ends below it, so the lake backs its water up
+        (310, 400.0, 700.0),
+        (311, 500.0, 700.0),
+        (312, 500.0, 640.0),
+        (323, 500.0, 530.0),
+        // the stream the road crosses on the flat ground at x = 800
+        (330, 800.0, 450.0),
+        (331, 800.0, 750.0),
+        // the pond on the flat ground south of the road, 10 m across
+        (340, 700.0, 300.0),
+        (341, 710.0, 300.0),
+        (342, 710.0, 310.0),
+        (343, 700.0, 310.0),
+    ];
+    let ways: Vec<DrawnWay<'_>> = vec![
+        (
+            400,
+            vec![300, 301, 302, 303, 304, 305, 306, 307],
+            vec![("highway", "tertiary")],
+        ),
+        (410, vec![310, 311, 312, 323], vec![("waterway", "stream")]),
+        (412, vec![330, 331], vec![("waterway", "stream")]),
+        (
+            420,
+            vec![320, 321, 322, 323, 324, 320],
+            vec![("natural", "water")],
+        ),
+        (
+            430,
+            vec![340, 341, 342, 343, 340],
+            vec![("natural", "water")],
+        ),
+    ];
+    write_project(
+        proj,
+        dem_with(DIP_DEPTH_M, 40.0),
+        &by_place(&nodes),
+        &[],
+        &ways,
+    )
+}
+
+/// How deep the trench of [`project_water_dip`] is, in metres.
+pub const DIP_DEPTH_M: f64 = 4.0;
+
 /// How far the held road of [`kept_road_project`] is drawn from the track, in metres.
 pub const KEPT_ROAD_GAP_M: f64 = 3.0;
 

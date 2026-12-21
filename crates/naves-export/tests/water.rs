@@ -521,67 +521,6 @@ fn plan_of(
 }
 
 #[test]
-fn roads_near_water_stay_above_its_level() {
-    // The water of a build holds the road where the road runs inside a channel or crosses a reach (water plan Task 5,
-    // ruling I2): every joint of a road inside the channel of a reach is at or above that reach's bank top, unless a
-    // finding says the road could not be held there. Without the ties the fixture's crossings stand in the beds.
-    let (_dir, env, proj) = setup();
-    let p = project_water(&proj);
-    let water_on = Stages {
-        water: true,
-        rail: false,
-        ..Stages::DEFAULT
-    };
-    // the ground the water stage starts from: the build without it
-    let off = generate_with(
-        &proj,
-        &p,
-        &env.tools(),
-        Stages {
-            water: false,
-            ..water_on
-        },
-        &quiet,
-    )
-    .unwrap();
-    let plan = plan_of(&proj, &p, &env, &off.base, water_on);
-    let water_plan = plan.water.as_ref().expect("the plan has the water");
-    let water = naves_core::water::beds::Water::of(&water_plan.network, &water_plan.levels);
-    let tol = naves_core::water::beds::HELD_TOL_M;
-    let (mut inside, mut under) = (0_usize, Vec::new());
-    for strip in &plan.placed.profiles.strips {
-        for (k, &(x, y, z)) in strip.joints.iter().enumerate() {
-            // a deck is over the water, not in it: only the ground's own joints are held to the bank top
-            let bridge = strip.bridge.get(k).copied().unwrap_or(false)
-                || k.checked_sub(1)
-                    .and_then(|i| strip.bridge.get(i))
-                    .copied()
-                    .unwrap_or(false);
-            if bridge {
-                continue;
-            }
-            let Some((bank_top, _)) = water.channel_at((x, y)) else {
-                continue;
-            };
-            inside = inside.saturating_add(1);
-            if z < bank_top - tol {
-                under.push(((x, y), z, bank_top));
-            }
-        }
-    }
-    assert!(
-        inside > 0,
-        "no joint of a road lies inside a channel of the fixture's water"
-    );
-    assert!(
-        under.is_empty(),
-        "{} joints of the roads lie under the bank top of the water they are in: {:?}",
-        under.len(),
-        &under[..under.len().min(5)]
-    );
-}
-
-#[test]
 fn every_crossing_of_a_road_and_a_reach_is_tied_to_its_bank_top() {
     // The height solve holds a road at the place it crosses a reach (water plan Task 5, ruling I2): the plan's ties carry
     // one per crossing, at the crossing's own place on the road and at the bank top there. Without them, most crossings
@@ -687,6 +626,164 @@ fn a_road_in_a_bed_is_reported_as_the_water_s_and_never_as_by_hand() {
         on.violations
             .iter()
             .filter(|v| v.message.contains("shaped by hand"))
+            .collect::<Vec<_>>()
+    );
+}
+
+/// The place in the build's own metres of the fixture's `(x, y)` map metres, for [`common::project_water_dip`].
+fn in_the_build(frame: &MapGeo, x: f64, y: f64) -> (f64, f64) {
+    // the fixture draws its nodes in the map's own metres, which the frame turns into the build's
+    frame
+        .to_map(common::lat_of(y), common::lon_of(x))
+        .unwrap()
+}
+
+#[test]
+fn roads_near_water_stay_above_its_level() {
+    // The water of a build holds the road where the road runs inside a channel or crosses a reach (water plan Task 5,
+    // ruling I2): every joint of a road inside the channel of a reach is at or above that reach's bank top. On the dip
+    // fixture the road crosses a stream in a trench, where the village's own road dips below the water's bank top.
+    let (_dir, env, proj) = setup();
+    let p = common::project_water_dip(&proj);
+    let water_on = Stages {
+        water: true,
+        rail: false,
+        ..Stages::DEFAULT
+    };
+    let off = generate_with(
+        &proj,
+        &p,
+        &env.tools(),
+        Stages {
+            water: false,
+            ..water_on
+        },
+        &quiet,
+    )
+    .unwrap();
+    let plan = plan_of(&proj, &p, &env, &off.base, water_on);
+    let water_plan = plan.water.as_ref().expect("the plan has the water");
+    let water = naves_core::water::beds::Water::of(&water_plan.network, &water_plan.levels);
+    let tol = naves_core::water::beds::HELD_TOL_M;
+    let (mut inside, mut under) = (0_usize, Vec::new());
+    for strip in &plan.placed.profiles.strips {
+        for (k, &(x, y, z)) in strip.joints.iter().enumerate() {
+            let bridge = strip.bridge.get(k).copied().unwrap_or(false)
+                || k.checked_sub(1)
+                    .and_then(|i| strip.bridge.get(i))
+                    .copied()
+                    .unwrap_or(false);
+            if bridge {
+                continue;
+            }
+            let Some((bank_top, _)) = water.channel_at((x, y)) else {
+                continue;
+            };
+            inside = inside.saturating_add(1);
+            if z < bank_top - tol {
+                under.push(((x, y), z, bank_top));
+            }
+        }
+    }
+    assert!(
+        inside > 0,
+        "no joint of the road lies inside a channel of the dip fixture's water"
+    );
+    assert!(
+        under.is_empty(),
+        "{} joints of the road lie under the bank top of the water they are in: {:?}",
+        under.len(),
+        &under[..under.len().min(5)]
+    );
+}
+
+#[test]
+fn the_grid_solve_keeps_the_bed_under_the_road() {
+    // The grid height solve is given the beds among the vertices that keep their height (water plan Task 5, ruling I4):
+    // the bed of the stream the road crosses stays dug under the road, and is not raised to the road's surface. Without
+    // the water's own level handed to the solve the bed is raised and the water of the stream would stand in a hollow of
+    // the road's own making (review finding T1).
+    let (_dir, env, proj) = setup();
+    let mut p = common::project_water_dip(&proj);
+    p.roads.height_solve = naves_core::project::HeightSolve::Grid;
+    let frame = MapGeo::new(&p).unwrap();
+    let at = in_the_build(&frame, 800.0, 600.0);
+    let water_on = Stages {
+        water: true,
+        rail: false,
+        ..Stages::DEFAULT
+    };
+    let on = generate_with(&proj, &p, &env.tools(), water_on, &quiet).unwrap();
+    let off = generate_with(
+        &proj,
+        &p,
+        &env.tools(),
+        Stages {
+            water: false,
+            ..water_on
+        },
+        &quiet,
+    )
+    .unwrap();
+    let dug = f64::from(on.heightmap.sample(at.0, at.1).height);
+    let plain = f64::from(off.heightmap.sample(at.0, at.1).height);
+    // the stream's bed is 0.6 m below the ground the road lies on
+    let depth =
+        naves_core::corridor::Channel::of(naves_core::corridor::WaterClass::Stream, None).depth_m;
+    assert!(
+        plain > dug + 0.3,
+        "the bed under the road is {dug:.2} m with the water on and {plain:.2} m without it: no bed is kept"
+    );
+    assert!(
+        (plain - dug - depth).abs() < 0.3,
+        "the bed under the road is {dug:.2} m, not the {depth:.2} m below the {plain:.2} m of the ground"
+    );
+}
+
+#[test]
+fn the_water_stage_s_findings_reach_the_report() {
+    // What the water stage itself finds reaches the build's violations (water plan Task 5; review finding T1): the dip
+    // fixture has a pond too small to swim in and a stream that arrives under the lake it flows into. Neither is there
+    // with the stage off.
+    let (_dir, env, proj) = setup();
+    let p = common::project_water_dip(&proj);
+    let water_on = Stages {
+        water: true,
+        rail: false,
+        ..Stages::DEFAULT
+    };
+    let on = generate_with(&proj, &p, &env.tools(), water_on, &quiet).unwrap();
+    let off = generate_with(
+        &proj,
+        &p,
+        &env.tools(),
+        Stages {
+            water: false,
+            ..water_on
+        },
+        &quiet,
+    )
+    .unwrap();
+    let found: Vec<Rule> = on
+        .violations
+        .iter()
+        .map(|v| v.rule)
+        .filter(|&rule| is_water_rule(rule))
+        .collect();
+    assert!(
+        found.contains(&Rule::LakeTooShallow),
+        "the pond is too small to swim in and nothing says so: {found:?}"
+    );
+    assert!(
+        found.contains(&Rule::WaterwayUphill),
+        "the stream arrives under its lake and nothing says so: {found:?}"
+    );
+    assert!(
+        off.violations.iter().all(|v| !is_water_rule(v.rule)),
+        "the water stage is off: {:?}",
+        off.violations
+            .iter()
+            .filter(|v| is_water_rule(v.rule))
             .collect::<Vec<_>>()
     );
 }
