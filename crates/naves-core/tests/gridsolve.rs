@@ -2044,7 +2044,9 @@ mod banks {
         let mut worst = (0.0_f64, 0.0_f64);
         for (k, x, y) in cells() {
             if (y - 128.0).abs() <= 3.0 && (110.0..=170.0).contains(&x) {
-                let d = f64::from((a.heightmap.h[k] - b.heightmap.h[k]).abs());
+                let d = f64::from(
+                    (a.heightmap.h.get(k).unwrap() - b.heightmap.h.get(k).unwrap()).abs(),
+                );
                 if d > worst.0 {
                     worst = (d, x);
                 }
@@ -2128,7 +2130,7 @@ mod banks {
         let mut flags = vec![false; 64 * 64];
         for (k, x, y) in cells() {
             if (y - 128.0).abs() <= 8.0 && (130.0..=150.0).contains(&x) {
-                flags[k] = true;
+                *flags.get_mut(k).unwrap() = true;
             }
         }
         flags
