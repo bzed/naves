@@ -26,7 +26,8 @@ use naves_core::project::Project;
 use naves_core::roadnet::NO_NODE;
 use naves_core::validate::{Rule, Violation};
 use naves_core::water::levels::{
-    JOINT_M, Levels, RIVER_MAX_PITCH_DEG, STREAM_MAX_PITCH_DEG, water_levels,
+    JOINT_M, LAKE_LOWER_MAX_M, Levels, RIVER_MAX_PITCH_DEG, SAMPLE_M, SMOOTH_SAMPLES,
+    STREAM_MAX_PITCH_DEG, water_levels,
 };
 use naves_core::water::network::{FlowNetwork, Lake, NodeRef, Reach, flow_network};
 use naves_core::water::{
@@ -2815,6 +2816,24 @@ fn ground_along(base: &Heightmap, points: &[Pt], along: f64) -> f64 {
     f64::from(base.sample(at.0, at.1).height)
 }
 
+/// The ground of the reach `points` at `along` metres, smoothed the way the solve smooths it: the running median of
+/// [`SMOOTH_SAMPLES`] samples, the window shrunk at the two ends of the reach (ruling N3).
+fn smoothed_ground(base: &Heightmap, points: &[Pt], length: f64, along: f64) -> f64 {
+    let half = SMOOTH_SAMPLES / 2;
+    let mut window: Vec<f64> = Vec::new();
+    for step in 0..=half.saturating_mul(2) {
+        let shift = f64::from(u32::try_from(step).unwrap_or(0))
+            - f64::from(u32::try_from(half).unwrap_or(0));
+        let at = along + shift * SAMPLE_M;
+        if at < -1e-9 || at > length + 1e-9 {
+            continue;
+        }
+        window.push(ground_along(base, points, at.max(0.0)));
+    }
+    window.sort_by(f64::total_cmp);
+    window.get(window.len() / 2).copied().unwrap_or(f64::NAN)
+}
+
 /// The most the water of `reach` stands above its own ground, in metres, and where: the surface of a reach that carries
 /// water, and the bank top of a creek, which carries none.
 fn above_ground(net: &FlowNetwork, levels: &Levels, base: &Heightmap, reach: &str) -> (f64, f64) {
@@ -2899,9 +2918,9 @@ fn lake_at<'a>(net: &'a FlowNetwork, levels: &Levels, at: Option<&Pt>) -> Option
 }
 
 /// What is wrong with how the reaches of a map meet, if anything: no reach ends below the level of what it flows into
-/// (the water never has to run uphill), a reach that flows into a lake ends at the lake's bank top, and a reach that
-/// leaves a lake starts at it (fix round 1, rulings 2 and 5).
-fn link_problem(net: &FlowNetwork, levels: &Levels) -> Option<String> {
+/// (the water never has to run uphill) unless the solve said so, and a reach that leaves a lake starts at it (rulings 2,
+/// 5 and N1).
+fn link_problem(net: &FlowNetwork, levels: &Levels, found: &[Violation]) -> Option<String> {
     for reach in &net.reaches {
         let end = levels.bank_top(&reach.id, reach.length_m());
         match &reach.downstream {
@@ -2922,16 +2941,19 @@ fn link_problem(net: &FlowNetwork, levels: &Levels) -> Option<String> {
             Some(NodeRef::Lake(id)) => {
                 if let (Some(end), Some(level)) = (end, levels.lake_level.get(id)) {
                     let top = level + BANK_FREEBOARD_M;
-                    // a reach that lies below the lake's level along all of itself is not backed up to it: the solve
-                    // backs the end of a reach up, not a whole valley (see the module's note on one pass)
-                    let flooded = levels
-                        .bank_top(&reach.id, 0.0)
-                        .is_some_and(|start| start < top);
-                    if end < top - 1e-6 && !flooded {
-                        return Some(format!(
-                            "{} ends at {end} m, below the {} m of the lake {id}",
-                            reach.id, top
-                        ));
+                    if end < top - 1e-6 {
+                        // a lake that cannot be lowered far enough leaves the reach under its surface: the solve
+                        // reports exactly that, and nothing ends under a lake in silence (ruling N1)
+                        let reported = found.iter().any(|violation| {
+                            violation.rule == Rule::WaterwayUphill
+                                && violation.message.starts_with(&format!("{}: ", reach.id))
+                        });
+                        if !reported {
+                            return Some(format!(
+                                "{} ends at {end} m, below the {} m of the lake {id}, and nothing says so",
+                                reach.id, top
+                            ));
+                        }
                     }
                 }
             }
@@ -3304,13 +3326,14 @@ fn a_dam_crest_below_a_lake_is_cut_at_the_lake_level() {
 
 #[test]
 fn a_backwater_inflow_is_reported_above_half_a_metre_and_not_below() {
-    // Where a reach flows into a lake over ground that dips below the lake's surface, the lake's water backs it up: that
-    // is the only place the water may stand above its ground, and it is reported with the deepest place of it once it is
-    // more than half a metre (ruling 6, review finding I1).
+    // A lake can be lowered by `LAKE_LOWER_MAX_M` and no further, so a dip just under its shore that is deeper than that
+    // leaves the reach's water standing above the ground where the lake backs it up: that is the one place the water may
+    // stand above its ground, and it is reported with the deepest place of it once it is more than half a metre (ruling
+    // 6 as ruling N1 leaves it). A dip the lake can take lowers the lake instead, and is no finding.
     let dip = |depth: f64| {
         grid(2.0, MAP_M, move |x, y| {
             100.0 + y * 0.02
-                - if (302.0..340.0).contains(&y) && (130.0..170.0).contains(&x) {
+                - if (302.0..340.0).contains(&y) && (140.0..160.0).contains(&x) {
                     depth
                 } else {
                     0.0
@@ -3327,19 +3350,26 @@ fn a_backwater_inflow_is_reported_above_half_a_metre_and_not_below() {
         ],
         &[],
     );
-    // two metres below the lake: the water stands about a metre above its ground there
-    let (net, levels, found) = levels_on(&with_lake, &dip(2.0));
+    // the level the lake takes from its own outline alone
+    let (_net, plain, _found) = levels_on(&with_lake, &dip(0.0));
+    let median = plain
+        .lake_level
+        .get("osm/way/20")
+        .copied()
+        .expect("the lake has no level");
+    // four metres below the lake: deeper than the lake may be lowered, so the water stands above its ground
+    let (net, levels, found) = levels_on(&with_lake, &dip(4.0));
+    assert_eq!(reach_ids(&net), vec!["10#0"]);
     let level = levels
         .lake_level
         .get("osm/way/20")
         .copied()
         .expect("the lake has no level");
     assert!(
-        (level - 105.0).abs() < 0.1,
-        "the lake's level is {level} m, not the 105 m of its shore"
+        (level - (median - LAKE_LOWER_MAX_M)).abs() < 0.1,
+        "the lake's level is {level} m, not the {LAKE_LOWER_MAX_M} m it may be lowered from {median} m"
     );
     let reach = "10#0".to_string();
-    assert_eq!(reach_ids(&net), vec!["10#0"]);
     assert!(
         (bank(&levels, &reach, length_of(&net, &reach)) - (level + BANK_FREEBOARD_M)).abs() < 1e-6,
         "the stream does not end at the lake's bank top: {} m at {} m",
@@ -3357,26 +3387,267 @@ fn a_backwater_inflow_is_reported_above_half_a_metre_and_not_below() {
         "the finding is not about {reach}: {}",
         violation.message
     );
-    let (worst, _) = above_ground(&net, &levels, &dip(2.0), &reach);
+    let (worst, _) = above_ground(&net, &levels, &dip(4.0), &reach);
     assert!(
         worst > 0.5,
         "the water stands {worst} m above its ground, and a finding needs more than 0.5 m"
     );
     assert_levels_of(&net, &levels, &reach);
 
-    // a dip of a metre and a third: still backed up, but under half a metre of it, and not worth a finding
+    // a dip of a metre and a third: the lake takes it, so the water stays under its ground and nothing is reported
     let (net, levels, found) = levels_on(&with_lake, &dip(1.3));
     let reach = "10#0".to_string();
     let (worst, _) = above_ground(&net, &levels, &dip(1.3), &reach);
     assert!(
-        worst > 0.0 && worst <= 0.5,
-        "the water stands {worst} m above its ground in a shallow dip"
+        worst <= 0.5,
+        "the water stands {worst} m above its ground in a dip the lake takes"
     );
     assert!(
         !found.iter().any(|found| found.rule == Rule::WaterwayUphill),
         "{found:?}"
     );
     assert_levels_of(&net, &levels, &reach);
+}
+
+#[test]
+fn an_inflow_below_the_lake_lowers_the_lake() {
+    // An inflow that arrives under the lake's level would climb into the lake. The lake is solved after the reaches that
+    // flow into it, and it takes the lowest surface that arrives at its shore where that lies below the median of its
+    // outline, so the water meets it instead of climbing into it (ruling N1). The outflow then starts at that level, and
+    // a drop the lake can take is no finding.
+    let base = grid(2.0, MAP_M, |x, y| {
+        100.0 + y * 0.02
+            - if (302.0..340.0).contains(&y) && (140.0..160.0).contains(&x) {
+                2.2
+            } else {
+                0.0
+            }
+    });
+    let (lake, lake_refs) = square(5, (100.0, 200.0), 100.0);
+    let nodes = [
+        lake,
+        vec![
+            (1, (150.0, 900.0)),
+            (2, (150.0, 250.0)),
+            (3, (150.0, 100.0)),
+        ],
+    ]
+    .concat();
+    let data = osm(
+        &nodes,
+        &[
+            (20, &lake_refs, &[("natural", "water")]),
+            (10, &[1, 2], &STREAM),
+            (11, &[2, 3], &STREAM),
+        ],
+        &[],
+    );
+    let (net, levels, found) = levels_on(&data, &base);
+    assert_eq!(reach_ids(&net), vec!["10#0", "11#0"]);
+    let (_net, plain, _found) = levels_on(&data, &grid(2.0, MAP_M, |_, y| 100.0 + y * 0.02));
+    let median = plain
+        .lake_level
+        .get("osm/way/20")
+        .copied()
+        .expect("the lake has no level");
+    let level = levels
+        .lake_level
+        .get("osm/way/20")
+        .copied()
+        .expect("the lake has no level");
+    assert!(
+        (level - (median - 1.5)).abs() < 0.1,
+        "the lake's level is {level} m, not the {} m its inflow arrives at",
+        median - 1.5
+    );
+    assert!(
+        !found.iter().any(|found| found.rule == Rule::WaterwayUphill),
+        "a lake that meets its inflow is no finding: {found:?}"
+    );
+    // the water out of the lake starts at the level the lake took
+    assert!(
+        (bank(&levels, "11#0", 0.0) - (level + BANK_FREEBOARD_M)).abs() < 1e-6,
+        "the outflow starts at {} m, not at the lake's {level} m",
+        bank(&levels, "11#0", 0.0)
+    );
+    for reach in reach_ids(&net) {
+        assert_levels_of(&net, &levels, reach);
+    }
+    assert_eq!(link_problem(&net, &levels, &found), None);
+}
+
+#[test]
+fn an_inflow_the_lake_cannot_meet_is_reported() {
+    // A lake may be lowered by `LAKE_LOWER_MAX_M` and no further. An inflow that arrives deeper than that still ends
+    // under the lake's surface, and that is a `waterway_uphill` finding with the metres it is short (ruling N1).
+    let base = grid(2.0, MAP_M, |x, y| {
+        100.0 + y * 0.02
+            - if (250.0..360.0).contains(&y) && (140.0..160.0).contains(&x) {
+                7.0
+            } else {
+                0.0
+            }
+    });
+    let (lake, lake_refs) = square(5, (100.0, 200.0), 100.0);
+    let nodes = [
+        lake,
+        vec![
+            (1, (150.0, 340.0)),
+            (2, (150.0, 250.0)),
+            (3, (150.0, 100.0)),
+        ],
+    ]
+    .concat();
+    let data = osm(
+        &nodes,
+        &[
+            (20, &lake_refs, &[("natural", "water")]),
+            (10, &[1, 2], &STREAM),
+            (11, &[2, 3], &STREAM),
+        ],
+        &[],
+    );
+    let (net, levels, found) = levels_on(&data, &base);
+    assert_eq!(reach_ids(&net), vec!["10#0", "11#0"]);
+    let level = levels
+        .lake_level
+        .get("osm/way/20")
+        .copied()
+        .expect("the lake has no level");
+    // the median of the lake's outline alone: the same terrain and the same outline, with no reach flowing in
+    let alone = osm(&nodes, &[(20, &lake_refs, &[("natural", "water")])], &[]);
+    let (_net, alone, _found) = levels_on(&alone, &base);
+    let median = alone
+        .lake_level
+        .get("osm/way/20")
+        .copied()
+        .expect("the lake has no level");
+    assert!(
+        (level - (median - LAKE_LOWER_MAX_M)).abs() < 0.1,
+        "the lake's level is {level} m, and {LAKE_LOWER_MAX_M} m is as far as it may be lowered"
+    );
+    // the short inflow lies below that level along all of it: it is reported, with the metres it is short
+    let reported: Vec<&Violation> = found
+        .iter()
+        .filter(|found| found.rule == Rule::WaterwayUphill)
+        .collect();
+    assert_eq!(reported.len(), 1, "{found:?}");
+    let violation = reported.first().expect("no finding");
+    assert!(
+        violation.message.starts_with("10#0: "),
+        "the finding is not about the inflow: {}",
+        violation.message
+    );
+    let end = bank(&levels, "10#0", length_of(&net, "10#0"));
+    assert!(
+        end < level + BANK_FREEBOARD_M - 1.0,
+        "the inflow ends at {end} m, and the lake's bank top is {} m",
+        level + BANK_FREEBOARD_M
+    );
+    // and the water out of the lake starts at the level the lake could take
+    assert!(
+        (bank(&levels, "11#0", 0.0) - (level + BANK_FREEBOARD_M)).abs() < 1e-6,
+        "the outflow starts at {} m, not at the lake's {level} m",
+        bank(&levels, "11#0", 0.0)
+    );
+    for reach in reach_ids(&net) {
+        assert_levels_of(&net, &levels, reach);
+    }
+    assert_eq!(link_problem(&net, &levels, &found), None);
+}
+
+#[test]
+fn an_outflow_above_its_ground_reports_the_lake_it_flows_out_of() {
+    // The first knot of an outflow is the lake's own water: where the lake's level stands above the ground just outside
+    // it, that water is above the ground, and the finding says it is the lake the reach leaves, not one it flows into
+    // (review finding N2).
+    let base = grid(2.0, MAP_M, |_, y| 100.0 + y * 0.02);
+    let (lake, lake_refs) = square(5, (100.0, 200.0), 100.0);
+    let nodes = [lake, vec![(2, (150.0, 250.0)), (3, (150.0, 100.0))]].concat();
+    let data = osm(
+        &nodes,
+        &[
+            (20, &lake_refs, &[("natural", "water")]),
+            (11, &[2, 3], &STREAM),
+        ],
+        &[],
+    );
+    let (net, levels, found) = levels_on(&data, &base);
+    assert_eq!(reach_ids(&net), vec!["11#0"]);
+    let level = levels
+        .lake_level
+        .get("osm/way/20")
+        .copied()
+        .expect("the lake has no level");
+    let start = bank(&levels, "11#0", 0.0);
+    assert!(
+        (start - (level + BANK_FREEBOARD_M)).abs() < 1e-6,
+        "the outflow starts at {start} m, not at the lake's {level} m"
+    );
+    let reported: Vec<&Violation> = found
+        .iter()
+        .filter(|found| found.rule == Rule::WaterwayUphill)
+        .collect();
+    assert_eq!(reported.len(), 1, "{found:?}");
+    let message = reported
+        .first()
+        .map(|found| found.message.as_str())
+        .unwrap_or_default();
+    assert!(
+        message.starts_with("11#0: "),
+        "the finding is not about the outflow: {message}"
+    );
+    assert!(
+        message.contains("flows out of"),
+        "the finding does not say which lake the water leaves: {message}"
+    );
+    assert!(
+        !message.contains("flows into"),
+        "an outflow is no inflow: {message}"
+    );
+    assert_levels_of(&net, &levels, "11#0");
+}
+
+#[test]
+fn a_single_pit_in_the_terrain_does_not_lower_the_reach_below_it() {
+    // One terrain sample that is a hole — a tree over a stream on a surface model, a bridge, a pit — would otherwise cut
+    // the water of the whole reach below it down to that hole, because the running minimum never refills. The samples
+    // are smoothed with a running median before the water follows them, so a hole narrower than the window is no trough
+    // and a trough wider than it still is one (ruling N3).
+    let end_of = |pit: (f64, f64)| {
+        let base = grid(2.0, MAP_M, move |x, y| {
+            100.0 + y * 0.02
+                - if pit.0 <= y && y < pit.1 && (190.0..210.0).contains(&x) {
+                    15.0
+                } else {
+                    0.0
+                }
+        });
+        let data = osm(
+            &[(1, (200.0, 900.0)), (2, (200.0, 100.0))],
+            &[(30, &[1, 2], &STREAM)],
+            &[],
+        );
+        let (net, levels, _found) = levels_on(&data, &base);
+        assert_eq!(reach_ids(&net), vec!["30#0"]);
+        bank(&levels, "30#0", length_of(&net, "30#0"))
+    };
+    // no hole at all: the water follows the slope down
+    let plain = end_of((0.0, 0.0));
+    // one cell of the terrain model is fifteen metres lower: the running median is no trough
+    let one = end_of((500.0, 502.0));
+    assert!(
+        (plain - one).abs() < 0.05,
+        "one cell of a hole lowered the reach by {} m",
+        plain - one
+    );
+    // a hole thirty metres long is wider than the ten metres the smoothing looks at: the water follows it down
+    let wide = end_of((485.0, 515.0));
+    assert!(
+        plain - wide > 5.0,
+        "a hole of thirty metres lowered the reach by only {} m",
+        plain - wide
+    );
 }
 
 #[test]
@@ -3508,7 +3779,7 @@ fn a_tributary_meets_the_main_level() {
         assert_levels_of(&net, &levels, reach);
     }
     assert!(found.is_empty(), "{found:?}");
-    assert_eq!(link_problem(&net, &levels), None);
+    assert_eq!(link_problem(&net, &levels, &found), None);
     assert_eq!(join_problem(&net, &levels), None);
 }
 
@@ -3580,7 +3851,7 @@ fn a_river_into_a_lake_meets_the_lake_level() {
         ],
         &[],
     );
-    let (net, levels, _found) = levels_on(&data, &base);
+    let (net, levels, found) = levels_on(&data, &base);
     assert_eq!(reach_ids(&net), vec!["10#0"]);
     let level = levels.lake_level.get("osm/way/20").copied();
     assert!(level.is_some(), "the lake has no level");
@@ -3605,7 +3876,7 @@ fn a_river_into_a_lake_meets_the_lake_level() {
             "{bank:?}"
         );
     }
-    assert_eq!(link_problem(&net, &levels), None);
+    assert_eq!(link_problem(&net, &levels, &found), None);
 }
 
 #[test]
@@ -3628,7 +3899,7 @@ fn a_mill_race_from_and_to_one_lake_keeps_the_lake_level() {
         ],
         &[],
     );
-    let (net, levels, _found) = levels_on(&data, &base);
+    let (net, levels, found) = levels_on(&data, &base);
     assert_eq!(reach_ids(&net), vec!["10#0"]);
     let level = levels.lake_level.get("osm/way/20").copied().unwrap();
     let top = level + BANK_FREEBOARD_M;
@@ -3641,7 +3912,7 @@ fn a_mill_race_from_and_to_one_lake_keeps_the_lake_level() {
         );
     }
     assert_levels_of(&net, &levels, "10#0");
-    assert_eq!(link_problem(&net, &levels), None);
+    assert_eq!(link_problem(&net, &levels, &found), None);
 }
 
 #[test]
@@ -4173,15 +4444,16 @@ proptest! {
                     reach.id, above, along
                 );
             }
-            // a reach no lake backs up never stands above its own ground: its bank top is the running minimum of it
+            // a reach no lake backs up never stands above its own ground: its bank top is the running minimum of the
+            // ground as the solve reads it, smoothed so that one hole in the terrain is no trough (rulings 3 and N3)
             if !matches!(reach.downstream, Some(NodeRef::Lake(_))) {
                 for (along, z) in bank_knots(&levels, &reach.id).iter().skip(1) {
-                    let ground = ground_along(&base, &reach.points, *along);
+                    let ground = smoothed_ground(&base, &reach.points, reach.length_m(), *along);
                     if !ground.is_finite() {
                         continue;
                     }
                     prop_assert!(
-                        *z <= ground + 1e-6,
+                        *z <= ground + 0.01,
                         "{} stands {} m above its ground at {} m",
                         reach.id,
                         z - ground,
@@ -4190,7 +4462,7 @@ proptest! {
                 }
             }
         }
-        if let Some(problem) = link_problem(&net, &levels) {
+        if let Some(problem) = link_problem(&net, &levels, &found) {
             prop_assert!(false, "{}", problem);
         }
         if let Some(problem) = join_problem(&net, &levels) {

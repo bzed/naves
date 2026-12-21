@@ -10,11 +10,13 @@
 //! deep, none at all — which is why it has no surface. The bank top is what the corridor plan's bank ties hold roads and
 //! tracks to, [`Levels::bank_top`].
 //!
-//! **A level never rises going downstream.** The reaches are solved in topological order, from the sources to the
-//! mouths, and each gets the profile that is the **running minimum of its own ground** (fix round 1, ruling 3): sampled
-//! every [`SAMPLE_M`] metres from the level it starts at, no knot stands higher than its own ground nor higher than the
-//! knot before it. Crests are cut, never filled, and the drops of a profile are the ground's own drops. The pieces the
-//! water is laid with (water plan Task 6) follow the profile within the pitch of their class
+//! **A level never rises going downstream.** The reaches and the lakes are solved in one topological order, from the
+//! sources to the mouths, and every reach gets the profile that is the **running minimum of its own ground** (fix round
+//! 1, ruling 3): sampled every [`SAMPLE_M`] metres from the level it starts at, no knot stands higher than its own
+//! ground nor higher than the knot before it. The samples are smoothed with a running median of [`SMOOTH_SAMPLES`]
+//! first, so that one cell of the terrain model that is a hole under a stream does not cut the whole reach below it down
+//! to that hole (ruling N3). Crests are cut, never filled, and the drops of a profile are the ground's own drops. The
+//! pieces the water is laid with (water plan Task 6) follow the profile within the pitch of their class
 //! ([`RIVER_MAX_PITCH_DEG`], [`STREAM_MAX_PITCH_DEG`]) and put the drops at their joints; the solve does not shape the
 //! profile to them, and a tagged step — a waterfall, a weir, a dam, a lock gate, a ford — changes nothing about the
 //! profile (ruling 4).
@@ -25,10 +27,15 @@
 //! lake's level plus the freeboard, whatever arrives there, so the water of an outflow never stands above its lake
 //! (review finding I2).
 //!
-//! **Lakes** (ruling 5): the level of a lake is the median of the terrain along the parts of its outline that lie on the
-//! map. A reach that flows into a lake is backed up by it: where its own profile at the shore lies below the lake's bank
-//! top, its end part stands at that top instead. That is the only place the water may stand above the ground under it,
-//! and it is reported ([`Rule::WaterwayUphill`]).
+//! **A lake is solved after the reaches that flow into it** (ruling N1), because what arrives there is part of its
+//! level: it takes the **lowest surface that arrives at its shore** where that lies below the median of the terrain
+//! along the parts of its outline that lie on the map, and it may take no level more than [`LAKE_LOWER_MAX_M`] below
+//! that median — a terrain model is a surface model, and a wooded shore pushes its median up. A reach that still ends
+//! under the lake's level after that (it lies below the lake along all of itself, and the lake cannot reach it) is
+//! reported ([`Rule::WaterwayUphill`]). A reach that both leaves a lake and returns to it is the lake's own water: it
+//! measures nothing, and it starts at the level the lake took. A lake backs every reach that ends in it up to its level
+//! ([`BANK_FREEBOARD_M`] above it), which is the one place the water may stand above the ground under it; that is
+//! reported too.
 //!
 //! **What is written down** (ruling 7): where the bank top of a reach lies deeper than [`BED_CUT_REPORT_M`] below the
 //! ground it lies on — the deepest place and how deep — the water of it is in a cutting there, [`Levels::bed_cut`]. A
@@ -41,8 +48,8 @@
 //!
 //! No input makes it panic: a reach of no length is one knot, a terrain model with cells of no height fills those from
 //! their neighbours, a reach whose every sample is missing is carried flat, and the work is linear in the length of the
-//! reaches — bounded by [`MAX_SAMPLES`] knots each — with one pass over the reaches to order them. The result is the
-//! same for the same input.
+//! reaches — bounded by [`MAX_SAMPLES`] knots each — with one pass over the reaches and the lakes to order them. The
+//! result is the same for the same input.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -59,6 +66,15 @@ pub const SAMPLE_M: f64 = 2.0;
 /// How many knots a reach gets at most. A reach longer than [`SAMPLE_M`] × this is sampled further apart, so that a line
 /// that is no line cannot buy unbounded work (the map of an 8 km terrain is far below it).
 pub const MAX_SAMPLES: usize = 40_000;
+
+/// Over how many terrain samples the water looks before it follows them, in samples: five of the two metres of
+/// [`SAMPLE_M`], so ten metres either side of a knot (ruling N3).
+///
+/// The water of a reach is the running minimum of its ground, and a running minimum never refills: one cell of the
+/// terrain model that lies in a hole — a tree over a stream on a surface model, a bridge, a pit — would otherwise cut
+/// the whole reach below it down to that hole. A running median of five samples drops a hole narrower than the window
+/// (it is the minority there) and keeps a trough wider than it, which is the ground the water really runs in.
+pub const SMOOTH_SAMPLES: usize = 5;
 
 /// The lattice the pieces of a reach meet on, in metres: the longest line piece of the water catalog, `river_24_24` and
 /// `stream_14_24`, whose shorter siblings (6 m and 12 m) cut a piece of that length into whole pieces.
@@ -83,6 +99,14 @@ pub const BACKWATER_REPORT_M: f64 = 0.5;
 /// How deep the bank top of a reach must lie below the ground it lies on before the solve writes the place down, in
 /// metres: below this a pool behind a sill and the noise of the terrain model are one (fix round 1, ruling 7).
 pub const BED_CUT_REPORT_M: f64 = 0.1;
+
+/// How far below the median of its outline a lake's level may be taken, in metres (ruling N1).
+///
+/// The median is measured on the elevation data, which is a surface model: a shore with trees on it stands above the
+/// water, and so does a bridge or a house drawn over the shore. The water that arrives at a lake is the better measure
+/// of where its surface is, but only by so much: a lake is not a basin that empties itself for a stream that comes in
+/// fifteen metres under its shore.
+pub const LAKE_LOWER_MAX_M: f64 = 2.0;
 
 /// A reach whose bank top lies below the ground it lies on.
 #[derive(Debug, Clone, PartialEq)]
@@ -154,11 +178,8 @@ impl Levels {
 /// a surface as well.
 #[must_use]
 pub fn water_levels(net: &FlowNetwork, base: &Heightmap) -> (Levels, Vec<Violation>) {
-    let lake_level = lake_levels(net, base);
-    let mut levels = Levels {
-        lake_level,
-        ..Levels::default()
-    };
+    let medians = lake_medians(net, base);
+    let mut levels = Levels::default();
     let mut found: Vec<Violation> = Vec::new();
     let mut fits: Vec<Option<Fit>> = net
         .reaches
@@ -166,44 +187,124 @@ pub fn water_levels(net: &FlowNetwork, base: &Heightmap) -> (Levels, Vec<Violati
         .map(|reach| Fit::of(reach, base))
         .collect();
     let arriving = upstreams(net);
-    for index in topological(net, &arriving) {
-        let Some(reach) = net.reaches.get(index) else {
-            continue;
+    let into = into_lakes(net);
+    let start_lake = start_lakes(net, &medians);
+    for step in order(net, &arriving, &into, &start_lake) {
+        match step {
+            Step::Lake(index) => {
+                let Some(lake) = net.lakes.get(index) else {
+                    continue;
+                };
+                let Some(median) = medians.get(index).copied().flatten() else {
+                    continue;
+                };
+                let ups = into.get(index).map_or(&[][..], Vec::as_slice);
+                // the lowest water that arrives here: a reach that leaves the lake and comes back is its own water
+                let lowest = ups
+                    .iter()
+                    .filter(|up| start_lake.get(**up).copied().flatten() != Some(index))
+                    .filter_map(|&up| fits.get(up).and_then(Option::as_ref).and_then(Fit::end))
+                    .reduce(f64::min);
+                let level = lowest
+                    .map_or(median, |lowest| median.min(lowest - BANK_FREEBOARD_M))
+                    .max(median - LAKE_LOWER_MAX_M);
+                levels.lake_level.insert(lake.id.clone(), level);
+            }
+            Step::Reach(index) => {
+                let Some(_reach) = net.reaches.get(index) else {
+                    continue;
+                };
+                let start = start_level(net, &levels, &fits, &arriving, &start_lake, index);
+                let Some(fit) = fits.get_mut(index).and_then(Option::as_mut) else {
+                    continue;
+                };
+                if let Some(start) = start.filter(|start| start.is_finite()) {
+                    fit.solve(start);
+                }
+            }
+        }
+    }
+    settle(net, &start_lake, &mut fits, &mut levels, &mut found);
+    levels.bed_cut.sort_by(|a, b| a.reach.cmp(&b.reach));
+    (levels, found)
+}
+
+/// The final pass of the solve, over the reaches once their levels are known: the backwater of the lake a reach flows
+/// into, the findings the water of the reach earns, the cut its bed takes, and the bank top and the surface it is left
+/// with (rulings 2, 3, N1 and N2).
+///
+/// `levels.lake_level` has to be complete when this runs. A reach that lies below the lake it flows into from its first
+/// knot on cannot be backed up to it — that water would flow uphill along all of the reach — so it is left as it is and
+/// reported instead.
+fn settle(
+    net: &FlowNetwork,
+    start_lake: &[Option<usize>],
+    fits: &mut [Option<Fit>],
+    levels: &mut Levels,
+    found: &mut Vec<Violation>,
+) {
+    for (index, reach) in net.reaches.iter().enumerate() {
+        let lake = match &reach.downstream {
+            Some(NodeRef::Lake(id)) => levels.lake_level.get(id).map(|level| (id.as_str(), *level)),
+            Some(NodeRef::Reach(_, _)) | None => None,
         };
-        let start = start_level(net, &levels, &fits, &arriving, index);
-        let tail = lake_end(&levels, reach);
-        let dark = fits
-            .get(index)
-            .and_then(Option::as_ref)
-            .is_some_and(Fit::is_dark);
         let Some(fit) = fits.get_mut(index).and_then(Option::as_mut) else {
             continue;
         };
-        let Some(start) = start.filter(|start| start.is_finite()) else {
+        // the lake the reach flows into backs its water up to its own level; a reach that lies below that along all of
+        // itself still ends under the water, and that is said out loud (ruling N1)
+        let mut short = None;
+        if let Some((_, level)) = lake {
+            let top = level + BANK_FREEBOARD_M;
+            backed_up(&mut fit.bank, top);
+            if let Some(end) = fit.end().filter(|end| *end < top - 1e-6) {
+                short = Some(top - end);
+            }
+        }
+        if fit.bank.is_empty() {
             // nothing to start at and nothing to follow: the reach has no level, and that is said out loud
+            if fit.is_dark() {
+                found.push(finding(
+                    reach,
+                    reach.points.first().copied(),
+                    0.0,
+                    "the terrain model has no height along it and no water arrives where it starts, so it gets no level",
+                ));
+            }
+            continue;
+        }
+        if fit.is_dark() {
             found.push(finding(
                 reach,
                 reach.points.first().copied(),
                 0.0,
-                "the terrain model has no height along it and no water arrives where it starts, so it gets no level",
-            ));
-            continue;
-        };
-        fit.solve(start, tail);
-        if dark {
-            found.push(finding(
-                reach,
-                reach.points.first().copied(),
-                fit.along.first().copied().unwrap_or(0.0),
                 "the terrain model has no height along it, so its water is carried flat at the level it starts at",
             ));
-        } else if let Some((above, at)) = fit.backwater(water_margin(reach.class)) {
+        } else if let Some((above, knot)) = fit.backwater(water_margin(reach.class)) {
+            let at = fit.along.get(knot).copied().unwrap_or(0.0);
+            // the water of the first knot of an outflow is the lake's own, and it is the lake it leaves that puts it
+            // there, not one it flows into (review finding N2)
+            let what = if knot == 0 && start_lake.get(index).copied().flatten().is_some() {
+                format!(
+                    "the water stands {above:.1} m above its ground, which is the water of the lake it flows out of"
+                )
+            } else {
+                format!(
+                    "the water stands {above:.1} m above its ground, where the lake it flows into backs it up"
+                )
+            };
+            found.push(finding(reach, reach.at(at / reach.length_m()), at, &what));
+        }
+        if let Some((id, _)) = lake
+            && let Some(short) = short
+        {
             found.push(finding(
                 reach,
-                reach.at(at / reach.length_m()),
-                at,
+                reach.at(1.0),
+                reach.length_m(),
                 &format!(
-                    "the water stands {above:.1} m above its ground, where the lake it flows into backs it up"
+                    "the water ends {short:.1} m below the surface of the lake {id} it flows into, and no level that \
+                     lake can take reaches it"
                 ),
             ));
         }
@@ -224,8 +325,6 @@ pub fn water_levels(net: &FlowNetwork, base: &Heightmap) -> (Levels, Vec<Violati
         }
         levels.reach_bank_top.insert(reach.id.clone(), bank);
     }
-    levels.bed_cut.sort_by(|a, b| a.reach.cmp(&b.reach));
-    (levels, found)
 }
 
 /// The finding that the water of `reach` had to give way, at `at` metres along it, about the place `place`.
@@ -242,33 +341,33 @@ fn finding(reach: &Reach, place: Option<Pt>, at: f64, what: &str) -> Violation {
     }
 }
 
-/// The level of every lake of `net` that has one: the median of the terrain along the parts of its outline that lie on
-/// the map (spec 2026-11-28, 5.5).
+/// The median of the terrain along the parts of the outline of every lake that lie on the map, by lake index: what a
+/// lake's level starts from before the water that arrives there is read (spec 2026-11-28, 5.5, ruling N1).
 ///
-/// A lake the terrain model has no height along gets no level: no reach of it is held to a level that is not there.
+/// `None` for a lake that has no level of its own (the area of a river) and for one the terrain model has no height
+/// along.
 #[must_use]
-fn lake_levels(net: &FlowNetwork, base: &Heightmap) -> BTreeMap<String, f64> {
-    let mut levels = BTreeMap::new();
-    for lake in &net.lakes {
-        if !lake.has_level() {
-            continue;
-        }
-        let mut heights: Vec<f64> = Vec::new();
-        for part in &lake.level_from {
-            let (along, ground) = samples(part, base);
-            heights.extend(
-                along
-                    .iter()
-                    .zip(&ground)
-                    .filter_map(|(_, height)| height.is_finite().then_some(*height)),
-            );
-        }
-        heights.sort_by(f64::total_cmp);
-        if let Some(level) = median(&heights) {
-            levels.insert(lake.id.clone(), level);
-        }
-    }
-    levels
+fn lake_medians(net: &FlowNetwork, base: &Heightmap) -> Vec<Option<f64>> {
+    net.lakes
+        .iter()
+        .map(|lake| {
+            if !lake.has_level() {
+                return None;
+            }
+            let mut heights: Vec<f64> = Vec::new();
+            for part in &lake.level_from {
+                let (along, ground) = samples(part, base);
+                heights.extend(
+                    along
+                        .iter()
+                        .zip(&ground)
+                        .filter_map(|(_, height)| height.is_finite().then_some(*height)),
+                );
+            }
+            heights.sort_by(f64::total_cmp);
+            median(&heights)
+        })
+        .collect()
 }
 
 /// The median of `sorted`, or `None` when there is nothing to take the median of. An even number of heights gives the
@@ -311,63 +410,166 @@ fn upstreams(net: &FlowNetwork) -> Vec<Vec<usize>> {
     arriving
 }
 
-/// The reaches of `net` ordered from the sources downstream (ruling 1): every reach comes after the reaches that flow
-/// into it, and among those that could come next the one that comes first in the network does.
-///
-/// One pass over the reaches and one over their joins (Kahn's order). A loop the network did not cut cannot happen; if
-/// one is there all the same, the reaches left are taken in the order of the network rather than left out.
-fn topological(net: &FlowNetwork, arriving: &[Vec<usize>]) -> Vec<usize> {
+/// The reaches that end in each lake, by lake index: the water that arrives at its shore.
+fn into_lakes(net: &FlowNetwork) -> Vec<Vec<usize>> {
     let places: BTreeMap<&str, usize> = net
-        .reaches
+        .lakes
         .iter()
         .enumerate()
-        .map(|(index, reach)| (reach.id.as_str(), index))
+        .map(|(index, lake)| (lake.id.as_str(), index))
         .collect();
-    let mut awaiting: Vec<usize> = arriving.iter().map(Vec::len).collect();
+    let mut into: Vec<Vec<usize>> = vec![Vec::new(); net.lakes.len()];
+    for (index, reach) in net.reaches.iter().enumerate() {
+        let Some(NodeRef::Lake(id)) = &reach.downstream else {
+            continue;
+        };
+        let Some(&lake) = places.get(id.as_str()) else {
+            continue;
+        };
+        if let Some(list) = into.get_mut(lake) {
+            list.push(index);
+        }
+    }
+    into
+}
+
+/// The lake every reach starts in, by reach index: the one whose water holds the reach's first point, if it has a
+/// level. An outflow starts at the level of the lake it leaves, so it is solved after that lake.
+#[must_use]
+fn start_lakes(net: &FlowNetwork, medians: &[Option<f64>]) -> Vec<Option<usize>> {
+    net.reaches
+        .iter()
+        .map(|reach| {
+            let at = reach.points.first().copied()?;
+            net.lakes
+                .iter()
+                .enumerate()
+                .find(|(index, lake)| {
+                    medians.get(*index).copied().flatten().is_some() && lake.holds(at)
+                })
+                .map(|(index, _)| index)
+        })
+        .collect()
+}
+
+/// One thing the solve walks in order: a reach, or a lake after the reaches that flow into it and before the reaches
+/// that leave it (rulings 1 and N1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Step {
+    /// The reach at this index of [`FlowNetwork::reaches`].
+    Reach(usize),
+    /// The lake at this index of [`FlowNetwork::lakes`].
+    Lake(usize),
+}
+
+/// The reaches and the lakes of `net` in one topological order, from the sources downstream: a reach comes after the
+/// reaches and the lake it starts from, and a lake after the reaches that flow into it (ruling N1).
+///
+/// One pass over the reaches and their joins and one over the lakes (Kahn's order). A reach that both leaves a lake and
+/// returns to it is that lake's own water and measures nothing, so it puts no edge on the lake and no loop in the graph
+/// (a mill race). A loop the network did not cut cannot happen; if one is there all the same, what is left is taken in
+/// the order of the network and logged rather than left out.
+fn order(
+    net: &FlowNetwork,
+    arriving: &[Vec<usize>],
+    into: &[Vec<usize>],
+    start_lake: &[Option<usize>],
+) -> Vec<Step> {
+    let reaches = net.reaches.len();
+    let total = reaches.saturating_add(net.lakes.len());
+    let mut after: Vec<Vec<usize>> = vec![Vec::new(); total];
+    let mut awaiting: Vec<usize> = vec![0; total];
+    for (down, ups) in arriving.iter().enumerate() {
+        for &up in ups {
+            connect(&mut after, &mut awaiting, up, down);
+        }
+    }
+    for (lake, ups) in into.iter().enumerate() {
+        let node = reaches.saturating_add(lake);
+        for &up in ups {
+            if start_lake.get(up).copied().flatten() == Some(lake) {
+                continue;
+            }
+            connect(&mut after, &mut awaiting, up, node);
+        }
+    }
+    for (index, lake) in start_lake.iter().enumerate() {
+        if let Some(lake) = *lake {
+            connect(
+                &mut after,
+                &mut awaiting,
+                reaches.saturating_add(lake),
+                index,
+            );
+        }
+    }
     let mut ready: BTreeSet<usize> = awaiting
         .iter()
         .enumerate()
         .filter(|&(_, &count)| count == 0)
         .map(|(index, _)| index)
         .collect();
-    let mut order: Vec<usize> = Vec::with_capacity(net.reaches.len());
-    let mut taken: Vec<bool> = vec![false; net.reaches.len()];
-    while let Some(&index) = ready.iter().next() {
-        ready.remove(&index);
-        order.push(index);
-        if let Some(slot) = taken.get_mut(index) {
+    let mut walked: Vec<bool> = vec![false; total];
+    let mut order: Vec<Step> = Vec::with_capacity(total);
+    while let Some(&node) = ready.iter().next() {
+        ready.remove(&node);
+        if let Some(slot) = walked.get_mut(node) {
             *slot = true;
         }
-        let Some(NodeRef::Reach(id, _)) = net
-            .reaches
-            .get(index)
-            .and_then(|reach| reach.downstream.as_ref())
-        else {
-            continue;
-        };
-        let Some(&down) = places.get(id.as_str()) else {
-            continue;
-        };
-        if down == index {
-            continue;
+        if let Some(step) = step_of(node, reaches) {
+            order.push(step);
         }
-        if let Some(count) = awaiting.get_mut(down) {
-            *count = count.saturating_sub(1);
-            if *count == 0 {
-                ready.insert(down);
+        for &down in after.get(node).map_or(&[][..], Vec::as_slice) {
+            if let Some(count) = awaiting.get_mut(down) {
+                *count = count.saturating_sub(1);
+                if *count == 0 {
+                    ready.insert(down);
+                }
             }
         }
     }
-    for (index, was) in taken.iter().enumerate() {
-        if !was && let Some(reach) = net.reaches.get(index) {
+    // what a loop kept out is taken in the order of the network, the lakes first: an outflow that was left out must
+    // still be solved after the lake it leaves, or it would start at a level the lake has not taken yet
+    for was_lake in [true, false] {
+        for (node, was) in walked.iter().enumerate() {
+            if *was {
+                continue;
+            }
+            let Some(step) = step_of(node, reaches) else {
+                continue;
+            };
+            if matches!(step, Step::Lake(_)) != was_lake {
+                continue;
+            }
+            let what = match step {
+                Step::Reach(index) => net.reaches.get(index).map(|reach| reach.id.as_str()),
+                Step::Lake(index) => net.lakes.get(index).map(|lake| lake.id.as_str()),
+            };
             tracing::warn!(
                 "{} is in a loop the network did not cut; its level is solved in the order of the network",
-                reach.id
+                what.unwrap_or("?")
             );
-            order.push(index);
+            order.push(step);
         }
     }
     order
+}
+
+/// The step of the node `node` of the order's node space: the reaches first, then the lakes.
+fn step_of(node: usize, reaches: usize) -> Option<Step> {
+    if node < reaches {
+        Some(Step::Reach(node))
+    } else {
+        node.checked_sub(reaches).map(Step::Lake)
+    }
+}
+
+/// The edge `from` → `to` of the order's graph.
+fn connect(after: &mut [Vec<usize>], awaiting: &mut [usize], from: usize, to: usize) {
+    if let (Some(list), Some(count)) = (after.get_mut(from), awaiting.get_mut(to)) {
+        list.push(to);
+        *count = count.saturating_add(1);
+    }
 }
 
 /// The level the reach `index` starts at (ruling 2): the lake it leaves, else the lowest level of the reaches that
@@ -377,10 +579,15 @@ fn start_level(
     levels: &Levels,
     fits: &[Option<Fit>],
     arriving: &[Vec<usize>],
+    start_lake: &[Option<usize>],
     index: usize,
 ) -> Option<f64> {
-    let reach = net.reaches.get(index)?;
-    if let Some(level) = lake_at(net, levels, reach.points.first().copied()) {
+    if let Some(lake) = start_lake.get(index).copied().flatten()
+        && let Some(level) = net
+            .lakes
+            .get(lake)
+            .and_then(|lake| levels.lake_level.get(&lake.id))
+    {
         return Some(level + BANK_FREEBOARD_M);
     }
     let lowest = arriving
@@ -394,28 +601,6 @@ fn start_level(
             .and_then(Option::as_ref)
             .and_then(Fit::ground_start)
     })
-}
-
-/// The bank top of the lake the reach `reach` flows into, if it flows into one that has a level: the level the water of
-/// the reach is backed up to at its end (ruling 5).
-fn lake_end(levels: &Levels, reach: &Reach) -> Option<f64> {
-    match &reach.downstream {
-        Some(NodeRef::Lake(id)) => levels
-            .lake_level
-            .get(id)
-            .map(|level| level + BANK_FREEBOARD_M),
-        Some(NodeRef::Reach(_, _)) | None => None,
-    }
-}
-
-/// The water level of the lake that holds `at`, in metres, if a lake with a level holds it.
-fn lake_at(net: &FlowNetwork, levels: &Levels, at: Option<Pt>) -> Option<f64> {
-    let at = at?;
-    net.lakes
-        .iter()
-        .filter(|lake| levels.lake_level.contains_key(&lake.id))
-        .find(|lake| lake.holds(at))
-        .and_then(|lake| levels.lake_level.get(&lake.id).copied())
 }
 
 /// One reach with its samples and the profile the solve makes of them.
@@ -456,7 +641,7 @@ impl Fit {
         self.ground.is_empty()
     }
 
-    /// The bank top the reach starts at, once it is solved.
+    /// The bank top the reach ends at, once it is solved.
     fn end(&self) -> Option<f64> {
         self.bank.last().copied()
     }
@@ -466,40 +651,38 @@ impl Fit {
         self.ground.first().copied().filter(|z| z.is_finite())
     }
 
-    /// Makes the profile of the reach (ruling 3): the running minimum of its own ground from the level `start` at, and
-    /// with the part at its end backed up to `tail` where it flows into a lake (ruling 5).
-    fn solve(&mut self, start: f64, tail: Option<f64>) {
+    /// Makes the profile of the reach (ruling 3): the running minimum of its own ground — smoothed with a running median
+    /// of [`SMOOTH_SAMPLES`], so that one hole in the terrain is no trough (ruling N3) — from the level `start` at.
+    fn solve(&mut self, start: f64) {
         let count = self.along.len();
         if self.is_dark() {
             // no ground to follow: the water is carried flat at the level it starts at
             self.bank = vec![start; count];
             return;
         }
+        let smooth = running_median(&self.ground, SMOOTH_SAMPLES);
         let mut bank: Vec<f64> = Vec::with_capacity(count);
         bank.push(start);
         for index in 1..count {
-            let ground = self.ground.get(index).copied().unwrap_or(start);
+            let ground = smooth.get(index).copied().unwrap_or(start);
             let above = bank.last().copied().unwrap_or(start);
             bank.push(above.min(ground));
-        }
-        if let Some(tail) = tail.filter(|tail| tail.is_finite()) {
-            backed_up(&mut bank, tail);
         }
         self.bank = bank;
     }
 
-    /// The most the water of the reach stands above its own ground, and where, once that is more than
+    /// The most the water of the reach stands above its own ground, and the knot it does so at, once that is more than
     /// [`BACKWATER_REPORT_M`]: `margin` is what the water of its class stands below its bank top, so the surface of a
     /// river or a stream and the bed top of a creek, which carries no water, are compared with the ground (ruling 6).
-    fn backwater(&self, margin: f64) -> Option<(f64, f64)> {
-        let mut worst: Option<(f64, f64)> = None;
+    fn backwater(&self, margin: f64) -> Option<(f64, usize)> {
+        let mut worst: Option<(f64, usize)> = None;
         for (index, &bank) in self.bank.iter().enumerate() {
             let Some(&ground) = self.ground.get(index) else {
                 continue;
             };
             let above = bank - margin - ground;
-            if worst.is_none_or(|(deepest, _)| above > deepest) {
-                worst = Some((above, self.along.get(index).copied().unwrap_or(0.0)));
+            if worst.is_none_or(|(highest, _)| above > highest) {
+                worst = Some((above, index));
             }
         }
         worst.filter(|(above, _)| *above > BACKWATER_REPORT_M)
@@ -531,6 +714,37 @@ impl Fit {
     }
 }
 
+/// The running median of `values` over `width` samples, centred on each knot: the smoothing the water follows instead of
+/// the samples themselves (ruling N3).
+///
+/// The window shrinks at the two ends of the series rather than leaning inwards, so that a knot near an end keeps its
+/// own height: a window cut off on one side would take the median of the samples of the other side and pull the end of
+/// the reach up (or down) by one sample.
+fn running_median(values: &[f64], width: usize) -> Vec<f64> {
+    let half = width.max(1) / 2;
+    let last = values.len().saturating_sub(1);
+    let mut out: Vec<f64> = Vec::with_capacity(values.len());
+    for index in 0..values.len() {
+        let side = half.min(index).min(last.saturating_sub(index));
+        let from = index.saturating_sub(side);
+        let to = index
+            .saturating_add(side)
+            .saturating_add(1)
+            .min(values.len());
+        let mut window: Vec<f64> = values.get(from..to).unwrap_or(&[]).to_vec();
+        window.sort_by(f64::total_cmp);
+        let middle = window.len() / 2;
+        out.push(
+            window
+                .get(middle)
+                .copied()
+                .or_else(|| values.get(index).copied())
+                .unwrap_or(f64::NAN),
+        );
+    }
+    out
+}
+
 /// How far the water of a reach of `class` stands below its bank top, in metres: the freeboard of a reach that carries
 /// water, and nothing for a creek, whose bank top is the top of its dry bed.
 fn water_margin(class: WaterClass) -> f64 {
@@ -544,7 +758,7 @@ fn water_margin(class: WaterClass) -> f64 {
 /// the lake's level (ruling 5). The profile is non-increasing, so the knots below `top` are a stretch at its end.
 ///
 /// Nothing is raised when the whole reach lies below `top`: there is no ground of the lake's level along the reach at
-/// all, and raising its start would put its water above the level it arrives with.
+/// all, and raising its start would put its water above the level it arrives with. Such a reach is reported instead.
 fn backed_up(bank: &mut [f64], top: f64) {
     let Some(from) = bank.iter().position(|&z| z < top).filter(|from| *from > 0) else {
         return;
@@ -668,7 +882,7 @@ fn fill_gaps(ground: &mut [f64]) {
 
 #[cfg(test)]
 mod tests {
-    use super::{backed_up, median};
+    use super::{backed_up, median, running_median};
 
     #[test]
     fn the_median_of_an_outline() {
@@ -677,6 +891,30 @@ mod tests {
         assert_eq!(median(&[1.0, 2.0]), Some(1.5));
         assert_eq!(median(&[1.0, 2.0, 3.0]), Some(2.0));
         assert_eq!(median(&[1.0, 2.0, 3.0, 4.0]), Some(2.5));
+    }
+
+    #[test]
+    fn a_running_median_drops_a_single_hole_and_keeps_a_trough() {
+        // one knot far below its neighbours is the minority of its window, and the median of it is no trough
+        let mut one: Vec<f64> = (0..9).map(f64::from).collect();
+        if let Some(slot) = one.get_mut(4) {
+            *slot = -15.0;
+        }
+        let smoothed = running_median(&one, 5);
+        assert_eq!(smoothed.len(), 9);
+        // the window is the five samples around the hole, the hole among them, so the median is the third of them
+        // (-15, 2, 3, 5, 6) and not the hole: the trough is gone, and one sample of the ramp with it
+        assert!((smoothed.get(4).copied().unwrap_or(f64::NAN) - 3.0).abs() < 1e-12);
+        // a trough wider than the window is the majority there, and stays
+        let mut wide: Vec<f64> = (0..9).map(f64::from).collect();
+        for slot in wide.iter_mut().skip(2).take(5) {
+            *slot = -15.0;
+        }
+        let smoothed = running_median(&wide, 5);
+        assert!((smoothed.get(4).copied().unwrap_or(f64::NAN) + 15.0).abs() < 1e-12);
+        // the ends are cut off, not wrapped
+        assert_eq!(running_median(&[7.0], 5), vec![7.0]);
+        assert_eq!(running_median(&[], 5), Vec::<f64>::new());
     }
 
     #[test]
