@@ -43,9 +43,6 @@ const SOLITARY_SIZES: &Sizes = &[(3, 50.0), (2, 40.0), (1, 10.0)];
 const ANY_SIZE: &Sizes = &[(1, 1.0), (2, 1.0), (3, 1.0)];
 const YOUNG_SIZES: &Sizes = &[(2, 60.0), (1, 40.0)];
 
-/// The species of the low pine of the Nasdara archive that stands in the dwarf-pine belt (design 9.6).
-const BRUTIA_SPECIES: &str = "pinusbrutia";
-
 /// Share of the objects of the forest edge that are bushes.
 const EDGE_BUSH_SHARE: f64 = 0.6;
 /// Share of the objects of scrub that are small trees: one tree per 400 m2 among 16 objects per 400 m2 (400 per ha).
@@ -67,8 +64,6 @@ struct Spec {
     prefixes: Vec<(String, f64)>,
     role: Role,
     palms: bool,
-    /// The wish names its model: the climate of the tag does not matter (the Nasdara pine of the belt).
-    any_climate: bool,
 }
 
 /// The rule for the species of a dense stand in the project's tree-line profile.
@@ -177,7 +172,6 @@ enum Recipe {
     DwarfBush,
     DwarfTree,
     DwarfPine,
-    DwarfBrutia,
     /// The forest in a dense stand: conifers only (design 9.6).
     StandForest,
     /// The edge trees in a dense stand.
@@ -189,7 +183,7 @@ enum Recipe {
 }
 
 impl Recipe {
-    const ALL: [Recipe; 22] = [
+    const ALL: [Recipe; 21] = [
         Recipe::Forest,
         Recipe::Undergrowth,
         Recipe::EdgeBush,
@@ -207,7 +201,6 @@ impl Recipe {
         Recipe::DwarfBush,
         Recipe::DwarfTree,
         Recipe::DwarfPine,
-        Recipe::DwarfBrutia,
         Recipe::StandForest,
         Recipe::StandEdgeTree,
         Recipe::StandUndergrowth,
@@ -260,14 +253,13 @@ impl Recipe {
         }
     }
 
-    /// A wish for one species by its prefix (the small pines, the Nasdara pine) or for the plants of a stand (the
-    /// band's own species that the stand rule accepts): it never gives the species or the leaf type up, so where the
-    /// models are missing it has no answer and the caller takes something else (a stand then has no bushes).
+    /// A wish for one species by its prefix (the small pines) or for the plants of a stand (the band's own species
+    /// that the stand rule accepts): it never gives the species or the leaf type up, so where the models are missing
+    /// it has no answer and the caller takes something else (a stand then has no bushes).
     fn wants_species(self) -> bool {
         matches!(
             self,
             Recipe::DwarfPine
-                | Recipe::DwarfBrutia
                 | Recipe::ScrubTree
                 | Recipe::StandForest
                 | Recipe::StandEdgeTree
@@ -287,7 +279,6 @@ impl Recipe {
             prefixes: band.map(|b| band_prefixes(&b.trees)).unwrap_or_default(),
             role: Role::Any,
             palms,
-            any_climate: false,
         };
         // bushes of the band; a band without bushes gets the small models of its tree species
         let bushes = |stand: Option<Stand>| Spec {
@@ -304,7 +295,6 @@ impl Recipe {
             }),
             role: Role::Any,
             palms: false,
-            any_climate: false,
         };
         let free = |kind: Kind, sizes: &Sizes, stand: Option<Stand>, role: Role| Spec {
             kind,
@@ -314,7 +304,6 @@ impl Recipe {
             prefixes: Vec::new(),
             role,
             palms: false,
-            any_climate: false,
         };
         match self {
             Recipe::Forest => trees(FOREST_SIZES, Stand::Forest, false),
@@ -341,12 +330,6 @@ impl Recipe {
             Recipe::DwarfPine => Spec {
                 prefixes: vec![(DWARF_PINE_SPECIES.to_owned(), 1.0)],
                 ..free(Kind::Tree, ONE, Some(Stand::Forest), Role::Any)
-            },
-            // the low pine of the Nasdara archive, a bush
-            Recipe::DwarfBrutia => Spec {
-                prefixes: vec![(BRUTIA_SPECIES.to_owned(), 1.0)],
-                any_climate: true,
-                ..free(Kind::Bush, ONE, None, Role::Any)
             },
         }
     }
@@ -510,7 +493,7 @@ fn eligible(
     };
     t.kind == spec.kind
         && variant_ok
-        && (spec.any_climate || t.climate.contains(&input.project.climate))
+        && t.climate.contains(&input.project.climate)
         && (!keep.stand() || spec.stand.is_none_or(|s| s == t.stand))
         && (!keep.leaf() || spec.leaf.is_none_or(|l| l == t.leaf))
         && match spec.role {
@@ -888,9 +871,9 @@ fn base_is_thicket(preset: &FillPreset) -> bool {
     preset.id == THICKET_PRESET
 }
 
-/// A plant of the dwarf-pine belt: a low conifer bush of the belt's band, among them small pines and the Nasdara
-/// pine (design 9.6); in the Kampfzone, outside the patches a small tree of the last band with trees, and inside a
-/// few of them too. A closed `thicket` counts as a patch.
+/// A plant of the dwarf-pine belt: a low conifer bush of the belt's band, among them small pines (design 9.6); in the
+/// Kampfzone, outside the patches a small tree of the last band with trees, and inside a few of them too. A closed
+/// `thicket` counts as a patch.
 fn dwarf_pine(ctx: &Ctx<'_>, thicket: bool, at: (f64, f64), r: f64) -> Option<String> {
     belt_plant(ctx, thicket, true, at, r)
 }
@@ -912,7 +895,7 @@ fn belt_plant(
     if kampf && !thicket && !in_patch(ctx.input, at) {
         return tree(r);
     }
-    // inside a patch: the single trees of the Kampfzone, then the Nasdara pine, the small pines, the bushes
+    // inside a patch: the single trees of the Kampfzone, then the small pines, the bushes
     let r = if kampf {
         if r < KAMPF_TREE_SHARE {
             return tree(r / KAMPF_TREE_SHARE);
@@ -921,19 +904,12 @@ fn belt_plant(
     } else {
         r
     };
-    let (brutia, pines) = (data.brutia_share, data.small_pine_share);
-    if r < brutia {
-        // where the archive or the model is missing the choice falls to a bush, without a finding
-        let r = r / brutia;
-        return ctx
-            .recipe(Recipe::DwarfBrutia, None, at, r)
-            .or_else(|| bush(r));
-    }
-    if r < brutia + pines {
-        let r = (r - brutia) / pines;
+    let pines = data.small_pine_share;
+    if r < pines {
+        let r = r / pines;
         return ctx
             .recipe(Recipe::DwarfPine, None, at, r)
             .or_else(|| bush(r));
     }
-    bush((r - brutia - pines) / (1.0 - brutia - pines))
+    bush((r - pines) / (1.0 - pines))
 }
