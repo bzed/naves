@@ -824,6 +824,102 @@ pub fn project_water_dip(proj: &Path) -> Project {
 /// How deep the trench of [`project_water_dip`] is, in metres.
 pub const DIP_DEPTH_M: f64 = 4.0;
 
+/// How high the crest of [`project_water_crest`] stands above the flat ground around it, in metres.
+pub const CREST_M: f64 = 5.0;
+
+/// How far from the middle of the crest of [`project_water_crest`] the ground is still at the crest, in metres: wider
+/// than half the top of a stream's channel (2.1 m), so that the lower of the stream's two banks is the crest itself.
+pub const CREST_FLAT_HALF_M: f64 = 6.0;
+
+/// How far from the middle of the crest of [`project_water_crest`] the rise meets the flat ground, in metres: the rise is
+/// 50 m across at its foot.
+pub const CREST_FOOT_HALF_M: f64 = 25.0;
+
+/// How far the crest of [`project_water_crest`] falls for each metre along the stream, in metres (2 m over the map).
+pub const CREST_FALL: f64 = 0.002;
+
+/// A stream along the crest of a rise [`CREST_M`] high and 50 m across at its foot, a road across the rise at right
+/// angles at y = 600, and a railway on the flat ground to the north (review finding I2, fix round 1).
+///
+/// The road cuts through the crest: the ground at the crossing is `CREST_M` above the flat ground the road comes from,
+/// and a road that keeps to a 12 % aim and a 250 m vertical radius cannot follow a crest 12 m wide. Its joint at the
+/// crossing then lies below the stream's bank top, which is the crest itself: the water's tie is what holds it there, and
+/// measured on this fixture the joint is 2.77 m under the bank top without the tie and 0.03 m above it with the tie.
+///
+/// The crest falls [`CREST_FALL`] a metre to the south, so the stream has a fall and the reach has a level at the crossing
+/// rather than a flat one.
+///
+/// **The railway is there for the height solve.** `place_once_rails_shared` gives the bank ties to the tied solve
+/// (`solve_clearing_tied`) and drops them when there is no track, calling `solve_clearing`, which takes none: with the
+/// rail stage off, no bank tie of any kind reaches the joint solve, and the water's tie changes nothing at all (measured:
+/// the same joint at 501.43 m with the tie and without it). A test of the tie therefore needs a track in the build. That
+/// the road-only path drops every bank tie is a gap of the wiring, not of this fixture (water plan Task 5, fix round 1,
+/// reported).
+pub fn project_water_crest(proj: &Path) -> Project {
+    let nodes: Vec<(i64, f64, f64)> = vec![
+        // the road, west to east across the rise at y = 600, with vertices either side of the stream's line so that a
+        // joint lies inside the channel: the crossing itself is where the lines meet, and no node is shared
+        (200, 200.0, 600.0),
+        (201, 400.0, 600.0),
+        (202, 470.0, 600.0),
+        (203, 497.0, 600.0),
+        (204, 503.0, 600.0),
+        (205, 530.0, 600.0),
+        (206, 600.0, 600.0),
+        (207, 800.0, 600.0),
+        // the stream along the crest, from the north down to the south
+        (210, 500.0, 250.0),
+        (211, 500.0, 450.0),
+        (212, 500.0, 650.0),
+        (213, 500.0, 850.0),
+        // a railway on the flat ground to the north, clear of the stream and of the road
+        (220, 200.0, 150.0),
+        (221, 400.0, 150.0),
+        (222, 800.0, 150.0),
+    ];
+    let ways: Vec<DrawnWay<'_>> = vec![
+        (
+            500,
+            vec![200, 201, 202, 203, 204, 205, 206, 207],
+            vec![("highway", "tertiary")],
+        ),
+        (510, vec![210, 211, 212, 213], vec![("waterway", "stream")]),
+        (520, vec![220, 221, 222], vec![("railway", "rail")]),
+    ];
+    write_project(proj, dem_ridge(), &by_place(&nodes), &[], &ways)
+}
+
+/// A GeoTIFF of the flat ground of [`dem`] with a rise along x = 500: the crest, [`CREST_M`] above the flat ground and
+/// falling [`CREST_FALL`] a metre to the south, flat for [`CREST_FLAT_HALF_M`] m either side of x = 500 and down to the
+/// flat ground [`CREST_FOOT_HALF_M`] m from it.
+fn dem_ridge() -> Vec<u8> {
+    let (west, top, pixel) = (12.96, 47.56, 0.00005);
+    let (columns, rows) = (600_u32, 400_u32);
+    let mut data = Vec::new();
+    for r in 0..rows {
+        let lat = top - (f64::from(r) + 0.5) * pixel;
+        let y = (CENTRE.0 - lat) * 111_000.0 + MAP_M / 2.0;
+        let crest = CREST_M - CREST_FALL * (y - 200.0);
+        for c in 0..columns {
+            let lon = west + (f64::from(c) + 0.5) * pixel;
+            let x = (lon - CENTRE.1) * 75_100.0 + MAP_M / 2.0;
+            let from_crest = (x - 500.0).abs();
+            let rise = if from_crest <= CREST_FLAT_HALF_M {
+                crest
+            } else if from_crest <= CREST_FOOT_HALF_M {
+                crest
+                    * (1.0
+                        - (from_crest - CREST_FLAT_HALF_M)
+                            / (CREST_FOOT_HALF_M - CREST_FLAT_HALF_M))
+            } else {
+                0.0
+            };
+            data.push(FLAT_M + rise as f32);
+        }
+    }
+    tiff_of(&data, columns, rows, west, top, pixel)
+}
+
 /// How far the held road of [`kept_road_project`] is drawn from the track, in metres.
 pub const KEPT_ROAD_GAP_M: f64 = 3.0;
 

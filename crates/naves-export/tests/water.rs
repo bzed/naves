@@ -638,14 +638,16 @@ fn in_the_build(frame: &MapGeo, x: f64, y: f64) -> (f64, f64) {
 
 #[test]
 fn roads_near_water_stay_above_its_level() {
-    // The water of a build holds the road where the road runs inside a channel or crosses a reach (water plan Task 5,
-    // ruling I2): every joint of a road inside the channel of a reach is at or above that reach's bank top. On the dip
-    // fixture the road crosses a stream in a trench, where the village's own road dips below the water's bank top.
+    // The water of a build holds the road where the road crosses a reach or runs inside a channel (water plan Task 5,
+    // ruling I2): every joint of a road inside the channel of a reach is at or above that reach's bank top. On the crest
+    // fixture the road's own grade and curvature limits cut the joint at the crossing below the crest the stream runs
+    // along, and the tie is what lifts it back: 2.77 m under without the tie, 0.03 m above with it.
     let (_dir, env, proj) = setup();
-    let p = common::project_water_dip(&proj);
+    let p = common::project_water_crest(&proj);
     let water_on = Stages {
         water: true,
-        rail: false,
+        // the joint solve takes the bank ties only with a track in the build (see `common::project_water_crest`)
+        rail: true,
         ..Stages::DEFAULT
     };
     let off = generate_with(
@@ -685,7 +687,7 @@ fn roads_near_water_stay_above_its_level() {
     }
     assert!(
         inside > 0,
-        "no joint of the road lies inside a channel of the dip fixture's water"
+        "no joint of the road lies inside a channel of the crest fixture's water"
     );
     assert!(
         under.is_empty(),
