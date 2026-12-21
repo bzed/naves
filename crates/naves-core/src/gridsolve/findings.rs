@@ -42,11 +42,8 @@ pub struct GridFinding {
 /// The findings of `used`, the slacks the solution took: one per [`Rule`] and 50 m square, holding the largest
 /// slack of that square, sorted by rule id and then by the square.
 pub(crate) fn of_slacks(net: &PlacedNetwork, used: &[UsedSlack]) -> Vec<GridFinding> {
-    let mut merged: BTreeMap<(Rule, i64, i64), GridFinding> = BTreeMap::new();
+    let mut found = Vec::new();
     for used in used {
-        let Some(square) = square_of(used.slack.at) else {
-            continue;
-        };
         let slack = used.slack.rule;
         let placed = used.slack.road.and_then(|road| net.roads.get(road));
         // the bed of an abandoned line keeps the limits of a road: it is no railway for the rail rules
@@ -59,16 +56,28 @@ pub(crate) fn of_slacks(net: &PlacedNetwork, used: &[UsedSlack]) -> Vec<GridFind
         });
         let rule = rule_of(slack, rail);
         let road = placed.map(|road| road.slot.stretch.clone());
-        let finding = GridFinding {
+        found.push(GridFinding {
             rule,
             at: used.slack.at,
             amount: used.amount,
             road,
             slack,
+        });
+    }
+    merged(found)
+}
+
+/// `found` merged into one finding per [`Rule`] and 50 m square, holding the largest of that square, sorted by rule id
+/// and then by the square.
+fn merged(found: Vec<GridFinding>) -> Vec<GridFinding> {
+    let mut squares: BTreeMap<(Rule, i64, i64), GridFinding> = BTreeMap::new();
+    for finding in found {
+        let Some(square) = square_of(finding.at) else {
+            continue;
         };
-        match merged.entry((rule, square.0, square.1)) {
+        match squares.entry((finding.rule, square.0, square.1)) {
             Entry::Occupied(mut kept) => {
-                // the first slack of a square wins a tie, so the report does not depend on the order of the solution
+                // the first finding of a square wins a tie, so the report does not depend on the order of the solution
                 if finding.amount > kept.get().amount {
                     kept.insert(finding);
                 }
@@ -78,7 +87,7 @@ pub(crate) fn of_slacks(net: &PlacedNetwork, used: &[UsedSlack]) -> Vec<GridFind
             }
         }
     }
-    let mut squares: Vec<((Rule, i64, i64), GridFinding)> = merged.into_iter().collect();
+    let mut squares: Vec<((Rule, i64, i64), GridFinding)> = squares.into_iter().collect();
     squares.sort_by(|((rule_a, x_a, y_a), _), ((rule_b, x_b, y_b), _)| {
         rule_a
             .id()
@@ -114,7 +123,7 @@ fn rule_of(slack: SlackRule, rail: bool) -> Rule {
         SlackRule::Clearance => Rule::BridgeClearance,
         SlackRule::RailClearance => Rule::RailClearance,
         SlackRule::DeckEnd => Rule::BridgeEndStep,
-        SlackRule::Water => Rule::RoadInWater,
+        SlackRule::Water | SlackRule::WaterTie => Rule::RoadInWater,
         SlackRule::BranchTie => Rule::RailLevelCrossingStep,
         SlackRule::BankTie => Rule::RoadRailConflict,
     }
@@ -166,6 +175,11 @@ fn message(finding: &GridFinding) -> String {
         ),
         SlackRule::Water => format!(
             "The grid height solve could not keep the road above the water here: it lies {:.2} m below the surface",
+            finding.amount
+        ),
+        SlackRule::WaterTie => format!(
+            "The grid height solve could not hold the road at the bank top of the water here: it lies {:.2} m below \
+             it",
             finding.amount
         ),
         SlackRule::BankTie => format!(

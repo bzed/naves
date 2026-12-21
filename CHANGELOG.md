@@ -399,6 +399,11 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- **A water tie the grid height solve cannot keep is the water's finding, not the corridor's**: a tie of the water that
+  the solve gave way on was reported through the rule of the corridor's bank ties, as a road that cannot come to a
+  track's height, with the track's words (40 of the 66 such findings of a real map stood at a water tie). It has its own
+  slack rule now, `road_in_water`, and says how far the road lies below the bank top. With the water stage on only.
+
 - **The ground the water dug away from the roads stands in a grid build**: the grid height solve reads the original
   ground, and outside the ground it held for the water the build took the original ground as well, so a cutting the carve
   dug through a rise was put back (8 of the 2,417 vertices a river cut through a crest on a test map, the worst 1.09 m

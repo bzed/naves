@@ -1927,6 +1927,44 @@ mod banks {
     }
 
     #[test]
+    fn a_water_tie_the_road_cannot_keep_is_a_water_finding_and_not_a_track_one() {
+        // the cells of the road are held at the ground and the ties are the water's: the road cannot come to the bank
+        // tops, and what the solve reports is the water's own rule in the water's own words, never the track's (water
+        // plan Task 5, review finding N3)
+        let base = hillside(64);
+        let net = both();
+        let strips = strips_of(&net, &base);
+        let banks: Vec<BankTie> = road_sided_ties(&net, &strips, &member_ties())
+            .into_iter()
+            .map(|tie| BankTie { water: true, ..tie })
+            .collect();
+        assert!(!banks.is_empty(), "the two run side by side");
+        let mut held = vec![false; 64 * 64];
+        for (k, x, y) in cells() {
+            if (y - 137.0).abs() <= 9.0 && (90.0..=190.0).contains(&x) {
+                held[k] = true;
+            }
+        }
+        let solved = solve(&base, &net, &strips, &held, &banks);
+        let found: Vec<_> = violations(&solved.findings)
+            .into_iter()
+            .filter(|v| v.rule == Rule::RoadInWater)
+            .collect();
+        assert!(!found.is_empty(), "{:?}", solved.findings);
+        assert!(
+            found.iter().all(|v| v.message.contains("water")),
+            "not the water's words: {found:?}"
+        );
+        assert!(
+            violations(&solved.findings)
+                .iter()
+                .all(|v| v.rule != Rule::RoadRailConflict),
+            "a water tie is reported as the track's: {:?}",
+            solved.findings
+        );
+    }
+
+    #[test]
     fn a_tie_end_with_no_joint_within_four_metres_is_dropped_as_in_the_joint_solve() {
         let base = hillside(64);
         let net = both();

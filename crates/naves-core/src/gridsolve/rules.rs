@@ -348,7 +348,8 @@ impl<'a> Builder<'a> {
     /// road strip only, never to a railway's, so that no tie has the terrain under a rail for an unknown. An end snaps
     /// to the nearest joint of its stretch within [`crate::corridor::TIE_SNAP_M`], as the joint solve does, and a tie
     /// with an end that has none is dropped. The bed of a railway is held at the rail's solved height too
-    /// ([`Builder::hold_rail_beds`]). A water member has no tie until the water stage gives bank tops (Tasks 17, 19).
+    /// ([`Builder::hold_rail_beds`]). A tie of the water ([`crate::corridor::BankTie::water`]) is reported as
+    /// [`SlackRule::WaterTie`], the water's own finding.
     pub(crate) fn add_bank_ties(
         &mut self,
         net: &PlacedNetwork,
@@ -398,9 +399,16 @@ impl<'a> Builder<'a> {
             if difference.terms.is_empty() && kept {
                 continue;
             }
-            let above = self.new_slack(SlackRule::BankTie, tie.at_a, None, SLACK_COST);
+            // a tie of the water is the water's finding: it is reported as `road_in_water` and never as a conflict
+            // of the corridor's (review finding N3)
+            let rule = if tie.water {
+                SlackRule::WaterTie
+            } else {
+                SlackRule::BankTie
+            };
+            let above = self.new_slack(rule, tie.at_a, None, SLACK_COST);
             self.bound_upper(&difference, tie.above_m, above, 1.0);
-            let below = self.new_slack(SlackRule::BankTie, tie.at_a, None, SLACK_COST);
+            let below = self.new_slack(rule, tie.at_a, None, SLACK_COST);
             self.bound_lower(&difference, -tie.below_m, below, 1.0);
         }
     }

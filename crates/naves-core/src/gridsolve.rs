@@ -139,6 +139,10 @@ pub enum SlackRule {
     BranchTie,
     /// Two members side by side differ in height by more than the slope between them takes (metres).
     BankTie,
+    /// A tie of a road to the bank top of the water it crosses could not be held: the road is that far below the bank
+    /// top (metres). The water's ties are the water's finding, not a conflict of the corridor's (water plan Task 5,
+    /// review finding N3).
+    WaterTie,
 }
 
 /// A slack with the amount of it the solution used, in the rule's own unit: rise over run for
