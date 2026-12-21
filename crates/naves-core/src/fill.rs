@@ -19,8 +19,11 @@ use rayon::prelude::*;
 use crate::heightmap::Heightmap;
 use crate::objects::{GeneratedObject, ObjectId};
 
+pub mod crowns;
 pub mod poisson;
 pub mod rng;
+
+pub use crowns::{CrownSpacing, StandSpacing};
 
 pub use rng::{FillRng, hash_of, rng_for};
 
@@ -67,6 +70,9 @@ pub struct FillPreset {
     /// The largest tilt of a bush in degrees. The fill does not apply it ([`GeneratedObject`] has no tilt); the
     /// stage that writes the world derives a bush's tilt from the object's id, which is stable.
     pub tilt_deg: f64,
+    /// Trees are spaced by their crowns (see [`CrownSpacing`]); `spacing_m` is then the least distance between two
+    /// trees and `density_per_ha` is unused.
+    pub crowns: bool,
 }
 
 /// Whether an area adds objects or removes them.
@@ -146,6 +152,8 @@ pub struct FillContext<'a> {
     pub share: &'a (dyn Fn(&str, (f64, f64)) -> f64 + Sync),
     /// The model for a place and a random number in `0..1`, or `None` for nothing.
     pub choose: &'a ChooseFn<'a>,
+    /// The stands and crown radii for the presets with `crowns`; `None`: the areas of such presets place nothing.
+    pub crowns: Option<CrownSpacing<'a>>,
 }
 
 /// The model of `models` that the number `r` in `0..1` picks, in proportion to the weights; `None` when there
@@ -507,12 +515,13 @@ pub fn fill(
     asked.dedup();
 
     let caches = candidate_caches(ctx, &adds, &asked, &valid);
+    let crowned = crowns::place(ctx, &adds, &clears, points, &asked);
 
     let mut by_tile = line_and_point_objects(ctx, lines, points, &clears, &asked, &valid);
 
     let per_tile: Vec<Vec<GeneratedObject>> = asked
         .par_iter()
-        .map(|t| tile_objects(ctx, &adds, &caches, &clears, *t))
+        .map(|t| tile_objects(ctx, &adds, &caches, &crowned, &clears, *t))
         .collect();
     let mut out = Vec::new();
     for (t, mut objects) in asked.iter().zip(per_tile) {
@@ -537,10 +546,32 @@ fn stream_of<'c>(
     Some((cache.get(&tile)?, cache))
 }
 
+/// The product of the factors of the areas of one preset that hold `p`, or `None` when an earlier area of the list
+/// holds it (that one fills the overlap).
+fn overlap_factor(
+    adds: &[Prepared<'_>],
+    prep: &Prepared<'_>,
+    ai: usize,
+    p: (f64, f64),
+) -> Option<f64> {
+    let mut factor = prep.area.density_factor;
+    for &j in &prep.same {
+        let Some(other) = adds.get(j) else { continue };
+        if in_bounds(other.bounds, p) && in_rings(&other.area.rings, p.0, p.1) {
+            if j < ai {
+                return None;
+            }
+            factor *= other.area.density_factor;
+        }
+    }
+    Some(factor)
+}
+
 fn tile_objects(
     ctx: &FillContext<'_>,
     adds: &[Prepared<'_>],
     caches: &Streams<'_>,
+    crowned: &crowns::Kept,
     clears: &[(&FillArea, Bounds)],
     tile: Tile,
 ) -> Vec<GeneratedObject> {
@@ -549,6 +580,14 @@ fn tile_objects(
     let hectares = TILE_M * TILE_M / 10_000.0;
     for (ai, prep) in adds.iter().enumerate() {
         let (area, preset) = (prep.area, prep.preset);
+        if preset.crowns {
+            // placed beforehand by `crowns::place`; they fill `occupied` for the areas after them
+            for object in crowns::of_area(crowned, tile, ai) {
+                occupied.add((object.x, object.y));
+                out.push(object.clone());
+            }
+            continue;
+        }
         let Some((raw, cache)) = stream_of(prep, caches, tile) else {
             continue;
         };
@@ -580,21 +619,9 @@ fn tile_objects(
             {
                 continue;
             }
-            let mut factor = area.density_factor;
-            let mut shadowed = false;
-            for &j in &prep.same {
-                let Some(other) = adds.get(j) else { continue };
-                if in_bounds(other.bounds, *p) && in_rings(&other.area.rings, p.0, p.1) {
-                    if j < ai {
-                        shadowed = true;
-                        break;
-                    }
-                    factor *= other.area.density_factor;
-                }
-            }
-            if shadowed {
+            let Some(factor) = overlap_factor(adds, prep, ai, *p) else {
                 continue;
-            }
+            };
             if clears
                 .iter()
                 .any(|(c, b)| in_bounds(*b, *p) && in_rings(&c.rings, p.0, p.1))
@@ -759,7 +786,7 @@ fn candidate_caches<'a>(
 ) -> Streams<'a> {
     let mut need: BTreeMap<&str, BTreeSet<Tile>> = BTreeMap::new();
     let mut spacing: BTreeMap<&str, f64> = BTreeMap::new();
-    for prep in adds {
+    for prep in adds.iter().filter(|p| !p.preset.crowns) {
         spacing.entry(prep.stream).or_insert(prep.preset.spacing_m);
         let tiles = need.entry(prep.stream).or_default();
         for t in asked.iter().filter(|t| reaches(prep, **t)) {
@@ -815,6 +842,7 @@ mod tests {
             half_density_from_deg: 35.0,
             scale: (0.9, 1.1),
             tilt_deg: 0.0,
+            crowns: false,
         }
     }
 

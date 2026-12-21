@@ -59,7 +59,8 @@ use std::collections::BTreeMap;
 use std::str::FromStr;
 
 use naves_core::fill::{
-    FillArea, FillContext, FillLine, FillMode, FillPoint, FillPreset, Form, TILE_M, fill, weighted,
+    CrownSpacing, FillArea, FillContext, FillLine, FillMode, FillPoint, FillPreset, Form,
+    StandSpacing, TILE_M, fill, weighted,
 };
 use naves_core::heightmap::Heightmap;
 use naves_core::objects::{GeneratedObject, ObjectId};
@@ -92,6 +93,7 @@ fn preset(spacing: f64, density: f64) -> FillPreset {
         half_density_from_deg: 35.0,
         scale: (0.9, 1.1),
         tilt_deg: 0.0,
+        crowns: false,
     }
 }
 
@@ -145,6 +147,7 @@ impl Setup {
             blocked,
             share,
             choose: &choose,
+            crowns: None,
         };
         fill(&ctx, areas, lines, points, tiles)
     }
@@ -756,4 +759,295 @@ fn small_areas_of_one_preset_share_one_stream_and_keep_the_spacing_across_their_
             );
         }
     }
+}
+
+// ---- crown spacing ----
+
+/// The crown radius of the test models: `s<r>.p3d` has the radius `r`.
+fn test_radius(model: &str) -> f64 {
+    model
+        .strip_prefix('s')
+        .and_then(|m| m.strip_suffix(".p3d"))
+        .and_then(|m| m.parse().ok())
+        .unwrap_or(1.0)
+}
+
+fn crowned_preset(spacing: f64, radii: &[u32]) -> FillPreset {
+    FillPreset {
+        models: radii.iter().map(|r| (format!("s{r}.p3d"), 1.0)).collect(),
+        crowns: true,
+        ..preset(spacing, 0.0)
+    }
+}
+
+/// A run of a crowned preset in `forest` areas.
+struct Crowned {
+    map: f64,
+    preset: FillPreset,
+    closeness: f64,
+    density: f64,
+    /// Stands are squares of this side in metres.
+    stand_m: f64,
+}
+
+impl Crowned {
+    fn new(map: f64, preset: FillPreset, closeness: f64) -> Self {
+        Crowned {
+            map,
+            preset,
+            closeness,
+            density: 1.0,
+            stand_m: 1.0e9,
+        }
+    }
+
+    fn run(
+        &self,
+        choose: &ChooseTest,
+        share: &(dyn Fn(&str, (f64, f64)) -> f64 + Sync),
+        points: &[FillPoint],
+        tiles: Option<&[(i32, i32)]>,
+    ) -> Vec<GeneratedObject> {
+        let hm = flat(self.map);
+        let presets = presets(self.preset.clone());
+        let stand = |_: &str, at: (f64, f64)| StandSpacing {
+            key: (at.0 / self.stand_m).floor() as u64 * 1000 + (at.1 / self.stand_m).floor() as u64,
+            closeness: self.closeness,
+        };
+        let ctx = FillContext {
+            seed: 11,
+            density: self.density,
+            map_size_m: self.map,
+            heightmap: &hm,
+            presets: &presets,
+            blocked: &|_, _| false,
+            share,
+            choose,
+            crowns: Some(CrownSpacing {
+                stand: &stand,
+                radius_m: &test_radius,
+            }),
+        };
+        let area = square("f", 0.0, 0.0, self.map, self.map, 1.0, FillMode::Add);
+        fill(&ctx, &[area], &[], points, tiles)
+    }
+}
+
+type ChooseTest = dyn Fn(&FillPreset, (f64, f64), f64) -> Option<String> + Sync;
+
+fn by_weight(p: &FillPreset, _: (f64, f64), u: f64) -> Option<String> {
+    weighted(&p.models, u)
+}
+
+fn crown_of(o: &GeneratedObject) -> f64 {
+    test_radius(&o.model) * o.scale
+}
+
+/// Every pair of trees is at least `k (r1 + r2)` apart.
+fn assert_crowns_apart(objects: &[GeneratedObject], k: f64) {
+    let mut sorted: Vec<&GeneratedObject> = objects.iter().collect();
+    sorted.sort_by(|a, b| a.x.total_cmp(&b.x));
+    let widest = sorted.iter().map(|o| crown_of(o)).fold(0.0, f64::max);
+    for (i, a) in sorted.iter().enumerate() {
+        for b in sorted
+            .get(i + 1..)
+            .unwrap_or_default()
+            .iter()
+            .take_while(|b| b.x - a.x < 2.0 * k * widest)
+        {
+            let need = k * (crown_of(a) + crown_of(b));
+            assert!(
+                dist(a, b) >= need - 1e-9,
+                "{a:?} {b:?} are {} apart, {need} needed",
+                dist(a, b)
+            );
+        }
+    }
+}
+
+#[test]
+fn crowned_trees_keep_the_distance_of_their_crowns() {
+    let c = Crowned::new(768.0, crowned_preset(3.0, &[4, 10]), 0.7);
+    let objects = c.run(&by_weight, &|_, _| 1.0, &[], None);
+    assert!(objects.len() > 300, "{} trees", objects.len());
+    assert!(objects.iter().any(|o| test_radius(&o.model) > 9.0));
+    assert!(objects.iter().any(|o| test_radius(&o.model) < 5.0));
+    assert_crowns_apart(&objects, 0.7);
+    // the border at x = 256 is crossed by pairs, which the check above covers
+    let near_border = objects
+        .iter()
+        .filter(|o| (o.x - 256.0).abs() < 12.0)
+        .count();
+    assert!(near_border > 0);
+}
+
+#[test]
+fn a_mix_keeps_its_proportions() {
+    let c = Crowned::new(1024.0, crowned_preset(3.0, &[10, 2]), 0.7);
+    let choose = |_: &FillPreset, _: (f64, f64), u: f64| {
+        Some(if u < 0.9 { "s10.p3d" } else { "s2.p3d" }.to_string())
+    };
+    let objects = c.run(&choose, &|_, _| 1.0, &[], None);
+    let large = objects
+        .iter()
+        .filter(|o| test_radius(&o.model) > 5.0)
+        .count();
+    let share = large as f64 / objects.len() as f64;
+    assert!(
+        share >= 0.85,
+        "{large} of {} are large: {share}",
+        objects.len()
+    );
+}
+
+#[test]
+fn crowned_tiles_are_the_same_alone_and_together() {
+    let mut c = Crowned::new(1024.0, crowned_preset(3.0, &[13]), 0.7);
+    c.stand_m = 100.0;
+    let all = c.run(&by_weight, &|_, _| 1.0, &[], None);
+    assert!(all.len() > 200, "{} trees", all.len());
+    let tile_of =
+        |o: &GeneratedObject| ((o.x / TILE_M).floor() as i32, (o.y / TILE_M).floor() as i32);
+    for tx in 0..4 {
+        for ty in 0..4 {
+            let alone = c.run(&by_weight, &|_, _| 1.0, &[], Some(&[(tx, ty)]));
+            let together: Vec<&GeneratedObject> =
+                all.iter().filter(|o| tile_of(o) == (tx, ty)).collect();
+            assert!(!alone.is_empty(), "tile {tx},{ty} is empty");
+            assert_eq!(alone.len(), together.len(), "tile {tx},{ty}");
+            for (a, b) in alone.iter().zip(together) {
+                assert_eq!(a, b, "tile {tx},{ty}");
+            }
+        }
+    }
+}
+
+#[test]
+fn no_seam_at_tile_borders() {
+    let map = 1024.0;
+    let c = Crowned::new(map, crowned_preset(3.0, &[4]), 0.7);
+    let objects = c.run(&by_weight, &|_, _| 1.0, &[], None);
+    let on_border = |v: f64| {
+        let m = v.rem_euclid(TILE_M);
+        v > 5.0 && v < map - 5.0 && (m < 5.0 || m > TILE_M - 5.0)
+    };
+    let inner = |v: f64| v > 20.0 && v < map - 20.0;
+    let strip =
+        |o: &GeneratedObject| inner(o.x) && inner(o.y) && (on_border(o.x) || on_border(o.y));
+    let rest = |o: &GeneratedObject| {
+        inner(o.x)
+            && inner(o.y)
+            && !(o.x.rem_euclid(TILE_M) < 5.0
+                || o.x.rem_euclid(TILE_M) > TILE_M - 5.0
+                || o.y.rem_euclid(TILE_M) < 5.0
+                || o.y.rem_euclid(TILE_M) > TILE_M - 5.0)
+    };
+    // areas of the inner square [20, map - 20) in m2: strips of 10 m on the 3 inner borders of each axis
+    let inner_side = map - 40.0;
+    let strip_area = 2.0 * 3.0 * 10.0 * inner_side - 9.0 * 100.0;
+    let rest_area = inner_side * inner_side - strip_area;
+    let d_strip = objects.iter().filter(|o| strip(o)).count() as f64 / strip_area;
+    let d_rest = objects.iter().filter(|o| rest(o)).count() as f64 / rest_area;
+    assert!(
+        (d_strip - d_rest).abs() <= 0.15 * d_rest,
+        "strips {d_strip} per m2, rest {d_rest}"
+    );
+}
+
+/// The share of a square of `side` m (from `from`) that the crowns cover (1 m grid, overlaps once).
+fn covered(objects: &[GeneratedObject], from: f64, side: f64) -> f64 {
+    let n = side as usize;
+    let mut hit = vec![false; n * n];
+    for o in objects {
+        let r = crown_of(o);
+        let (x0, x1) = ((o.x - r - from).floor().max(0.0), (o.x + r - from).ceil());
+        let (y0, y1) = ((o.y - r - from).floor().max(0.0), (o.y + r - from).ceil());
+        for gy in y0 as usize..(y1 as usize).min(n) {
+            for gx in x0 as usize..(x1 as usize).min(n) {
+                let (cx, cy) = (from + gx as f64 + 0.5, from + gy as f64 + 0.5);
+                if (cx - o.x).hypot(cy - o.y) <= r
+                    && let Some(cell) = hit.get_mut(gy * n + gx)
+                {
+                    *cell = true;
+                }
+            }
+        }
+    }
+    hit.iter().filter(|h| **h).count() as f64 / (n * n) as f64
+}
+
+#[test]
+fn crowns_cover_half_the_ground() {
+    for radius in [2_u32, 4, 7, 10] {
+        let mut p = crowned_preset(2.5, &[radius]);
+        p.scale = (1.0, 1.0);
+        let c = Crowned::new(512.0, p, 0.85);
+        let objects = c.run(&by_weight, &|_, _| 1.0, &[], None);
+        let share = covered(&objects, 64.0, 384.0);
+        assert!(share >= 0.5, "radius {radius}: {share}");
+    }
+}
+
+#[test]
+fn density_zero_plants_nothing_with_crowns() {
+    let mut c = Crowned::new(512.0, crowned_preset(3.0, &[4]), 0.7);
+    assert_ne!(c.run(&by_weight, &|_, _| 1.0, &[], None).len(), 0);
+    c.density = 0.0;
+    assert_eq!(c.run(&by_weight, &|_, _| 1.0, &[], None).len(), 0);
+    c.density = f64::NAN;
+    assert_eq!(c.run(&by_weight, &|_, _| 1.0, &[], None).len(), 0);
+}
+
+#[test]
+fn a_thinned_share_keeps_the_places() {
+    let c = Crowned::new(512.0, crowned_preset(3.0, &[4, 10]), 0.7);
+    let all = c.run(&by_weight, &|_, _| 1.0, &[], None);
+    let half = c.run(&by_weight, &|_, _| 0.5, &[], None);
+    assert!(half.len() < all.len() * 3 / 4 && half.len() > all.len() / 4);
+    for o in &half {
+        assert!(all.contains(o), "{o:?} is not among the trees of share 1");
+    }
+    assert_eq!(c.run(&by_weight, &|_, _| 0.0, &[], None).len(), 0);
+    assert_eq!(c.run(&by_weight, &|_, _| f64::NAN, &[], None).len(), 0);
+}
+
+#[test]
+fn a_centre_point_keeps_its_crown_free() {
+    let c = Crowned::new(512.0, crowned_preset(3.0, &[10]), 0.7);
+    let centre = FillPoint {
+        id: "centre".into(),
+        at: (300.0, 200.0),
+        preset: "forest".into(),
+    };
+    let objects = c.run(&by_weight, &|_, _| 1.0, std::slice::from_ref(&centre), None);
+    let mine: Vec<&GeneratedObject> = objects
+        .iter()
+        .filter(|o| o.id.feature.starts_with("centre:"))
+        .collect();
+    assert_eq!(mine.len(), 1);
+    assert!(
+        objects.iter().filter(|o| dist(o, mine[0]) < 40.0).count() > 3,
+        "the wood reaches the point"
+    );
+    assert_crowns_apart(&objects, 0.7);
+}
+
+#[test]
+fn without_crown_spacing_a_crowned_preset_is_empty() {
+    let hm = flat(512.0);
+    let presets = presets(crowned_preset(3.0, &[4]));
+    let choose = |p: &FillPreset, _at, r| weighted(&p.models, r);
+    let ctx = FillContext {
+        seed: 11,
+        density: 1.0,
+        map_size_m: 512.0,
+        heightmap: &hm,
+        presets: &presets,
+        blocked: &|_, _| false,
+        share: &|_, _| 1.0,
+        choose: &choose,
+        crowns: None,
+    };
+    let area = square("f", 0.0, 0.0, 512.0, 512.0, 1.0, FillMode::Add);
+    assert_eq!(fill(&ctx, &[area], &[], &[], None).len(), 0);
 }

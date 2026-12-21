@@ -90,6 +90,7 @@ pub fn presets(climate: Climate, overrides: &[FillPreset]) -> BTreeMap<String, F
         half_density_from_deg: 35.0,
         scale: (0.9, 1.1),
         tilt_deg: if form == Form::Bush { 8.0 } else { 0.0 },
+        crowns: false,
     };
     let mut out: BTreeMap<String, FillPreset> = [
         // about 250 trees per hectare: the sampler yields about 0.62 / spacing² per square metre, so 4.5 m allows 300
@@ -149,6 +150,7 @@ pub fn project_presets(project: &Project) -> BTreeMap<String, FillPreset> {
             half_density_from_deg: f.half_density_from_deg,
             scale: f.scale,
             tilt_deg: f.tilt_deg,
+            crowns: false,
         })
         .collect();
     presets(project.climate, &overrides)
@@ -1073,6 +1075,7 @@ pub fn place_fills(
         blocked: &blocked,
         share: &share,
         choose: &choose,
+        crowns: None,
     };
     let mut objects = fill(&ctx, &fills.areas, &fills.lines, &fills.points, tiles);
     let is_tree = |model: &str| {
