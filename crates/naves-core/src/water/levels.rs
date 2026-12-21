@@ -37,11 +37,13 @@
 //! ([`Rule::WaterwayUphill`]) with the water it is short, and the finding claims nothing about why: a lake released out
 //! of a loop never tried to meet it (ruling R6). A reach that both leaves a lake and returns to it is the lake's own
 //! water: it measures nothing, and it starts at the level the lake took. A race that takes two reaches through a lake, or
-//! two lakes that feed each other, is a loop the network does not cut: when the ordering pass stalls, the waiting lake
-//! with the smallest id is released at the median of its outline and the pass carries on, so that everything below the
-//! loop is still solved in flow order (ruling R1). A lake backs every reach that ends in it up to its level
-//! ([`BANK_FREEBOARD_M`] above it), which is the one place the water may stand above the ground under it; that is
-//! reported too.
+//! two lakes that feed each other, is a loop the network does not cut: when the ordering pass stalls, the lake **on**
+//! that loop with the smallest id is released — at the lower of the median of its outline and the water already solved
+//! that arrives at it, so a released lake still meets what comes in — and the pass carries on, so that everything below
+//! the loop is still solved in flow order (ruling R1). A lake backs every reach that ends in it up to its level
+//! ([`BANK_FREEBOARD_M`] above it), which is the one place the water of a reach may stand above the ground under it —
+//! the other is the first knot of a reach that leaves a lake, where the water of that lake forms the reach's own start;
+//! both are reported.
 //!
 //! **What is written down** (ruling 7): where the bank top of a reach lies deeper than [`BED_CUT_REPORT_M`] below the
 //! ground it lies on — the deepest place and how deep — the water of it is in a cutting there, [`Levels::bed_cut`]. A
@@ -501,9 +503,8 @@ enum Step {
 /// One pass over the reaches and their joins and one over the lakes (Kahn's order). A reach that both leaves a lake and
 /// returns to it is that lake's own water and measures nothing, so it puts no edge on the lake and no loop in the graph
 /// (a mill race of one piece). A race of two pieces, or two lakes that feed each other, is a loop the network does not
-/// cut: when the pass stalls, the waiting lake with the smallest id is released at its median instead of stalling
-/// everything below it, and the pass carries on (ruling R1). A loop of reaches alone is still taken in the order of the
-/// network and logged.
+/// cut: when the pass stalls, a lake on that loop is released instead of stalling everything below it, and the pass
+/// carries on (ruling R1). A loop of reaches alone is still taken in the order of the network and logged.
 fn order(
     net: &FlowNetwork,
     arriving: &[Vec<usize>],
@@ -513,10 +514,11 @@ fn order(
     let reaches = net.reaches.len();
     let total = reaches.saturating_add(net.lakes.len());
     let mut after: Vec<Vec<usize>> = vec![Vec::new(); total];
+    let mut before: Vec<Vec<usize>> = vec![Vec::new(); total];
     let mut awaiting: Vec<usize> = vec![0; total];
     for (down, ups) in arriving.iter().enumerate() {
         for &up in ups {
-            connect(&mut after, &mut awaiting, up, down);
+            connect(&mut after, &mut before, &mut awaiting, up, down);
         }
     }
     for (lake, ups) in into.iter().enumerate() {
@@ -525,13 +527,14 @@ fn order(
             if start_lake.get(up).copied().flatten() == Some(lake) {
                 continue;
             }
-            connect(&mut after, &mut awaiting, up, node);
+            connect(&mut after, &mut before, &mut awaiting, up, node);
         }
     }
     for (index, lake) in start_lake.iter().enumerate() {
         if let Some(lake) = *lake {
             connect(
                 &mut after,
+                &mut before,
                 &mut awaiting,
                 reaches.saturating_add(lake),
                 index,
@@ -547,19 +550,21 @@ fn order(
     let mut walked: Vec<bool> = vec![false; total];
     let mut order: Vec<Step> = Vec::with_capacity(total);
     loop {
-        // when the pass has nothing ready it is stalled on a loop through a lake: release the lake with the smallest id
-        // among those still waiting, at the median of its own outline, so that everything below the loop is still solved
-        // in flow order — and so that what ends under it is reported instead of silently climbing into it (ruling R1)
+        // when the pass has nothing ready it is stalled on a loop through a lake: release the lake on that loop, at the
+        // lower of the median of its own outline and the water already solved that arrives at it, so that everything
+        // below the loop is still solved in flow order — and so that what ends under it is reported instead of silently
+        // climbing into it (ruling R1)
         let node = if let Some(node) = ready.iter().next().copied() {
             node
-        } else if let Some(lake) = stalled_lake(net, &walked, reaches) {
+        } else if let Some(lake) = stalled_lake(net, &walked, &before, reaches) {
             let node = reaches.saturating_add(lake);
             if let Some(count) = awaiting.get_mut(node) {
                 *count = 0;
             }
             tracing::warn!(
-                "the water of the lake {} runs in a loop the network did not cut; its level is taken at the median of \
-                 its outline and what ends under it is reported",
+                "the water of the lake {} runs in a loop the network did not cut; its level is taken at the lower of \
+                 the median of its outline and the water already solved that arrives at it, and what ends under it is \
+                 reported",
                 net.lakes.get(lake).map_or("?", |lake| lake.id.as_str())
             );
             node
@@ -611,19 +616,70 @@ fn order(
     order
 }
 
-/// The lake with the smallest id among those the pass has not walked yet: the one to release when it stalls on a loop
-/// through a lake (ruling R1). The smallest id keeps the choice out of the network's order, so that the same map gives
-/// the same levels twice.
-fn stalled_lake(net: &FlowNetwork, walked: &[bool], reaches: usize) -> Option<usize> {
-    net.lakes
+/// The lake the pass releases when it stalls on a loop through a lake (ruling R1): a lake **on** the loop, never a lake
+/// that only lies downstream of it (review finding m1).
+///
+/// The walk starts at the waiting lake with the smallest id and steps back over the nodes the pass still waits for,
+/// taking the smallest of a node's waiting predecessors each time, until a node repeats: the stretch of the walk from
+/// the repeat on is the loop, and its lake with the smallest id is released. A lake downstream of the loop waits on a
+/// reach that waits on the loop, so it is on no walk back from itself and is solved after the loop, with the water that
+/// arrives at it — releasing it there instead would keep it at the median of its own outline and leave the water that
+/// arrives at it standing under the surface. A loop of reaches alone holds no lake to release, and then the starting
+/// lake is taken as it was.
+///
+/// Every choice is by the smallest index or the smallest id, out of the network's order, so that the same map gives the
+/// same levels twice.
+fn stalled_lake(
+    net: &FlowNetwork,
+    walked: &[bool],
+    before: &[Vec<usize>],
+    reaches: usize,
+) -> Option<usize> {
+    let waiting = |node: usize| !walked.get(node).copied().unwrap_or(true);
+    let (start, _) = net
+        .lakes
         .iter()
         .enumerate()
-        .filter(|(index, _)| {
-            let node = reaches.saturating_add(*index);
-            !walked.get(node).copied().unwrap_or(true)
-        })
-        .min_by(|left, right| left.1.id.cmp(&right.1.id))
-        .map(|(index, _)| index)
+        .filter(|(index, _)| waiting(reaches.saturating_add(*index)))
+        .min_by(|left, right| left.1.id.cmp(&right.1.id))?;
+    let start_node = reaches.saturating_add(start);
+    // the walk back, the node it is on and where in the walk each node was first met
+    let mut place: Vec<Option<usize>> = vec![None; walked.len()];
+    let mut path: Vec<usize> = vec![start_node];
+    if let Some(slot) = place.get_mut(start_node) {
+        *slot = Some(0);
+    }
+    let mut at = start_node;
+    let mut closed = None;
+    while closed.is_none() {
+        let back = before
+            .get(at)
+            .map_or(&[][..], Vec::as_slice)
+            .iter()
+            .copied()
+            .filter(|node| waiting(*node))
+            .min();
+        let Some(back) = back else {
+            break;
+        };
+        if let Some(from) = place.get(back).copied().flatten() {
+            closed = Some(from);
+            break;
+        }
+        if let Some(slot) = place.get_mut(back) {
+            *slot = Some(path.len());
+        }
+        path.push(back);
+        at = back;
+    }
+    let looped: &[usize] = closed.and_then(|from| path.get(from..)).unwrap_or_default();
+    let on_the_loop = net
+        .lakes
+        .iter()
+        .enumerate()
+        .filter(|(index, _)| looped.contains(&reaches.saturating_add(*index)))
+        .min_by(|left, right| left.1.id.cmp(&right.1.id));
+    Some(on_the_loop.map_or(start, |(index, _)| index))
 }
 
 /// The step of the node `node` of the order's node space: the reaches first, then the lakes.
@@ -635,11 +691,21 @@ fn step_of(node: usize, reaches: usize) -> Option<Step> {
     }
 }
 
-/// The edge `from` → `to` of the order's graph.
-fn connect(after: &mut [Vec<usize>], awaiting: &mut [usize], from: usize, to: usize) {
+/// The edge `from` → `to` of the order's graph, in both directions: `after` from a node to what it frees, `before`
+/// from a node to what holds it back, which is the way the pass walks back to the loop it is stalled on.
+fn connect(
+    after: &mut [Vec<usize>],
+    before: &mut [Vec<usize>],
+    awaiting: &mut [usize],
+    from: usize,
+    to: usize,
+) {
     if let (Some(list), Some(count)) = (after.get_mut(from), awaiting.get_mut(to)) {
         list.push(to);
         *count = count.saturating_add(1);
+    }
+    if let Some(list) = before.get_mut(to) {
+        list.push(from);
     }
 }
 

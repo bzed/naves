@@ -3009,9 +3009,10 @@ fn node_problem(net: &FlowNetwork, levels: &Levels) -> Option<String> {
 /// there — by the reach its water goes into, and by the node it starts at, which is the same link and the one a fork adds
 /// (fix round 1, ruling 2 and fix round 3, ruling R4).
 ///
-/// The level a reach starts at is compared with the arrivals that were solved before it: a lake released out of a loop
-/// is solved before the water that arrives at it, so there the level can only be checked for a rise, which is what is
-/// asked for across a link.
+/// The level a reach starts at is exactly the lowest of the arrivals — not only no higher: a reach that starts under the
+/// water that arrives at it is as wrong as one that starts above it, and is what a random map would otherwise hide. A
+/// reach that leaves a lake starts at the lake, whatever arrives where it starts, and is skipped: a released lake is
+/// solved before the water that arrives at it, and only its own outflows are read at its level (review finding m2).
 fn join_problem(net: &FlowNetwork, levels: &Levels) -> Option<String> {
     for reach in &net.reaches {
         let Some(mine) = levels.bank_top(&reach.id, 0.0) else {
@@ -3044,9 +3045,9 @@ fn join_problem(net: &FlowNetwork, levels: &Levels) -> Option<String> {
         let Some(lowest) = arriving.iter().copied().reduce(f64::min) else {
             continue;
         };
-        if mine > lowest + 1e-6 {
+        if mine > lowest + 1e-6 || mine < lowest - 1e-6 {
             return Some(format!(
-                "{} starts at {mine} m, above the lowest of the {arriving:?} that arrives there, {lowest} m",
+                "{} starts at {mine} m, not at the lowest of the {arriving:?} that arrives there, {lowest} m",
                 reach.id
             ));
         }
@@ -3496,6 +3497,85 @@ fn a_two_piece_mill_race_keeps_the_chain_below_it_in_flow_order() {
         levels, again,
         "the same network gives the same levels twice"
     );
+}
+
+#[test]
+fn a_stall_releases_the_lake_on_the_loop_not_one_downstream_of_it() {
+    // A loop through a lake stalls the pass, and the lake that has to be released is one **on** the loop. A lake that
+    // only lies downstream of it waits on the loop from outside: releasing it instead keeps it at the median of its own
+    // outline, so the water that runs into it ends up to two metres under its surface (review finding m1).
+    //
+    // Here the downstream lake comes first in id order (89 against 90), which is what the old rule took.
+    let base = grid(2.0, MAP_M, |_, y| 100.0 + y * 0.02);
+    let looped = lake_around("osm/way/90", (150.0, 250.0), 100.0);
+    let below = lake_around("osm/way/89", (150.0, 600.0), 200.0);
+    // the ordinary outflow of the loop's lake, out of it and into the second lake
+    let out = wire(
+        "out#0",
+        WaterClass::Stream,
+        (150.0, 250.0),
+        (150.0, 520.0),
+        [1, 2],
+        Some(NodeRef::Lake("osm/way/89".to_string())),
+    );
+    // the race: out of the same lake and back into it in two pieces, which is a loop the pass cannot enter
+    let out_again = wire(
+        "race#1",
+        WaterClass::Stream,
+        (150.0, 250.0),
+        (150.0, 450.0),
+        [1, 3],
+        Some(NodeRef::Reach("race#2".to_string(), 0.0)),
+    );
+    let back = wire(
+        "race#2",
+        WaterClass::Stream,
+        (150.0, 450.0),
+        (150.0, 250.0),
+        [3, 1],
+        Some(NodeRef::Lake("osm/way/90".to_string())),
+    );
+    let net = FlowNetwork {
+        reaches: vec![out, out_again, back],
+        lakes: vec![looped, below],
+        confluences: Vec::new(),
+    };
+    let (levels, found) = levels_of(&net, &base);
+    let level = |id: &str| {
+        levels
+            .lake_level
+            .get(id)
+            .copied()
+            .unwrap_or_else(|| panic!("the lake {id} has no level: {:?}", levels.lake_level))
+    };
+    // the loop's lake keeps the 105 m of its outline, and the outflow leaves it there
+    assert!(
+        (level("osm/way/90") - 105.0).abs() < 0.1,
+        "the released lake is at {} m, not at the 105 m of its outline",
+        level("osm/way/90")
+    );
+    let arrives = bank(&levels, "out#0", length_of(&net, "out#0"));
+    // the second lake meets the water that arrives at it, as far down as a lake may be taken from its own outline: its
+    // outline is at 112 m, and LAKE_LOWER_MAX_M is 2 m. Released first it would keep its 112 m.
+    assert!(
+        (level("osm/way/89") - (112.0 - LAKE_LOWER_MAX_M)).abs() < 0.1,
+        "the lake below the loop is at {} m, not at the {} m the water arriving at it asks for ({arrives} m of bank top)",
+        level("osm/way/89"),
+        112.0 - LAKE_LOWER_MAX_M
+    );
+    // what it could not meet is said out loud, and the outflow itself stands above no ground of its own
+    assert!(
+        found.iter().any(|found| found.rule == Rule::WaterwayUphill
+            && found.message.contains("osm/way/89")),
+        "{found:?}"
+    );
+    for reach in ["out#0", "race#1", "race#2"] {
+        assert_levels_of(&net, &levels, reach);
+    }
+    assert_eq!(node_problem(&net, &levels), None);
+    // the same network gives the same levels twice
+    let (again, _) = levels_of(&net, &base);
+    assert_eq!(levels, again);
 }
 
 #[test]
