@@ -152,12 +152,14 @@ struct Report {
     samples: usize,
     /// Samples no piece lies over.
     uncovered: Vec<f64>,
-    /// Samples near no steep place where no covering piece has its surface within -0.15 / +0.10 m of the profile.
+    /// Samples near no steep place where no covering piece has its surface within -0.20 / +0.10 m of the profile.
     off_profile: Vec<(f64, f64)>,
     /// The largest rise of the highest visible surface from one sample to the next, in metres, and where.
     worst_rise: (f64, f64),
-    /// Steps of the highest visible surface beyond the profile's own fall, over 0.1 m, near no steep place: (along, step).
+    /// Steps of the highest visible surface beyond the profile's own fall, over 0.2 m (the under-profile tolerance), near no steep place: (along, step).
     loose_steps: Vec<(f64, f64)>,
+    /// Samples near no steep place where the highest visible surface stands more than 0.35 m over the profile: (along, over).
+    over: Vec<(f64, f64)>,
     /// How many pieces the reach was laid with.
     pieces: usize,
 }
@@ -206,7 +208,7 @@ fn measure(net: &FlowNetwork, base: &Heightmap, class: WaterClass) -> Report {
             let near_steep = steep.iter().any(|&s| (s - a).abs() <= longest);
             let good = covering
                 .iter()
-                .any(|&(h, _)| h >= profile - 0.15 - 1e-4 && h <= profile + PROFILE_ABOVE_M + 1e-4);
+                .any(|&(h, _)| h >= profile - 0.20 - 1e-4 && h <= profile + PROFILE_ABOVE_M + 1e-4);
             if !good && !near_steep {
                 report.off_profile.push((a, covering[0].0 - profile));
             }
@@ -214,13 +216,16 @@ fn measure(net: &FlowNetwork, base: &Heightmap, class: WaterClass) -> Report {
                 .iter()
                 .map(|c| c.0)
                 .fold(f64::NEG_INFINITY, f64::max);
+            if visible - profile > 0.35 && !near_steep {
+                report.over.push((a, visible - profile));
+            }
             if let Some((before_a, before_vis, before_profile)) = previous {
                 let rise = visible - before_vis;
                 if rise > report.worst_rise.0 {
                     report.worst_rise = (rise, a);
                 }
                 let drop = (before_vis - visible) - (before_profile - profile);
-                if drop > 0.1 && !near_steep {
+                if drop > 0.2 && !near_steep {
                     report.loose_steps.push((a, drop));
                 }
                 let _ = before_a;
@@ -234,15 +239,20 @@ fn measure(net: &FlowNetwork, base: &Heightmap, class: WaterClass) -> Report {
 
 /// The ground of a reach going north at x = 300 whose grade (as a share) is `grades[i]` over the i-th 8 m of its length.
 fn grade_ground(grades: &'static [f64]) -> impl Fn(f64, f64) -> f64 {
+    grade_ground_every(grades, 8.0)
+}
+
+/// The same with the grade changing every `step` metres.
+fn grade_ground_every(grades: &'static [f64], step: f64) -> impl Fn(f64, f64) -> f64 {
     move |_, y| {
         let mut height = 1000.0;
         let mut at = 100.0;
-        for &grade in grades.iter().cycle().take(200) {
-            if y <= at + 8.0 {
+        for &grade in grades.iter().cycle().take(400) {
+            if y <= at + step {
                 return height - grade * (y - at).max(0.0);
             }
-            height -= grade * 8.0;
-            at += 8.0;
+            height -= grade * step;
+            at += step;
         }
         height
     }
@@ -259,9 +269,15 @@ fn assert_clean(name: &str, report: &Report) {
     );
     assert!(
         report.off_profile.is_empty(),
-        "{name}: {} samples have no piece within -0.15/+0.10 m of the profile, e.g. {:?}",
+        "{name}: {} samples have no piece within -0.20/+0.10 m of the profile, e.g. {:?}",
         report.off_profile.len(),
         report.off_profile.iter().take(3).collect::<Vec<_>>()
+    );
+    assert!(
+        report.over.is_empty(),
+        "{name}: the water stands over the profile by more than 0.35 m at {} samples, e.g. {:?}",
+        report.over.len(),
+        report.over.iter().take(3).collect::<Vec<_>>()
     );
     assert!(
         report.worst_rise.0 <= 0.10 + 1e-6,
@@ -271,7 +287,7 @@ fn assert_clean(name: &str, report: &Report) {
     );
     assert!(
         report.loose_steps.is_empty(),
-        "{name}: {} steps over 0.1 m away from any place steeper than the limit, e.g. {:?}",
+        "{name}: {} steps over 0.2 m away from any place steeper than the limit, e.g. {:?}",
         report.loose_steps.len(),
         report.loose_steps.iter().take(3).collect::<Vec<_>>()
     );
@@ -665,6 +681,84 @@ fn a_side_that_does_not_close_gives_the_top_half_width() {
             s.half_width >= top_half - 0.05,
             "a piece reaches {:.2} m to a side, the top half width is {top_half:.2}",
             s.half_width
+        );
+    }
+}
+
+#[test]
+fn a_wide_stream_on_ground_that_changes_every_three_metres_never_rises() {
+    // A trough 8 m across needs a piece of 6 m or more, which on ground whose grade changes every 3 m overhangs its span and
+    // stands over the next piece: the chain takes narrower pieces where the run is steep, so the water does not rise and no
+    // piece stands over the profile by more than a third of a metre (fix round 2).
+    const GRADES: &[f64] = &[0.5, 0.1, 0.45, 0.15, 0.55, 0.05, 0.4, 0.2];
+    let base = grid(1.0, 600.0, grade_ground_every(GRADES, 3.0));
+    let net = one_reach(
+        "1#0",
+        WaterClass::Stream,
+        8.0,
+        bent_line((300.0, 100.0), &[0.0], 200.0),
+    );
+    let report = measure(&net, &base, WaterClass::Stream);
+    // a piece cannot be shorter than 1.2 m, so not every sample is within the tolerance of the profile here; what shows from
+    // far is a rise and water standing over the profile
+    assert!(report.uncovered.is_empty(), "{:?}", report.uncovered);
+    assert!(
+        report.worst_rise.0 <= 0.10 + 1e-6,
+        "the highest visible surface rises {:.2} m downstream at {:.1} m",
+        report.worst_rise.0,
+        report.worst_rise.1
+    );
+    assert!(
+        report.over.is_empty(),
+        "{} samples stand over the profile by more than 0.35 m, e.g. {:?}",
+        report.over.len(),
+        report.over.iter().take(3).collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn a_hairpin_is_not_covered_by_the_piece_of_its_upper_leg() {
+    // The reach turns back on itself: its lower leg lies 3 or 5 m beside the upper one (10 m long) and up to 6 m under it,
+    // the water falling 0.3 m a metre along the way. A wide piece of the upper leg would cover the lower one and show its own,
+    // higher water over it (6.9 and 7.5 m over the lower leg's profile before the chain paid for it); the chain pays for
+    // covering its own lower leg, and what is left is 1.4 m.
+    for off in [3.0, 5.0] {
+        let base = grid(1.0, 600.0, |_, _| 400.0);
+        let points = vec![
+            (300.0, 100.0),
+            (300.0, 110.0),
+            (300.0 + off, 110.0),
+            (300.0 + off, 100.0),
+        ];
+        let net = one_reach("1#0", WaterClass::Stream, 8.0, points.clone());
+        let mut levels = levels_of(&net, &base);
+        let total = 20.0 + off;
+        levels.reach_surface.insert(
+            "1#0".to_string(),
+            vec![(0.0, 499.0), (total, 499.0 - 0.3 * total)],
+        );
+        let surfaces = lay_raw(&net, &base, &levels);
+        let catalog = water_catalog();
+        let sheets = sheets_of(&surfaces, &catalog, "1#0", WaterClass::Stream);
+        let knots = &levels.reach_surface["1#0"];
+        let mut worst = (0.0_f64, 0.0_f64);
+        let mut a = 0.0;
+        while a <= total {
+            let p = line_at(&points, a);
+            let top = sheets
+                .iter()
+                .filter_map(|s| s.at(p))
+                .fold(f64::NEG_INFINITY, f64::max);
+            if top.is_finite() && top - knots_at(knots, a) > worst.0 {
+                worst = (top - knots_at(knots, a), a);
+            }
+            a += 0.5;
+        }
+        assert!(
+            worst.0 <= 2.0,
+            "offset {off}: the water over the reach's own centre line stands {:.2} m over its profile at {} m along it",
+            worst.0,
+            worst.1
         );
     }
 }

@@ -49,11 +49,33 @@ const WIDE_ALLOWED_M: f64 = 0.5;
 /// The spans a model is tried over, as shares of its full usable length.
 const SPAN_FRACTIONS: [f64; 5] = [1.0, 0.85, 0.7, 0.5, 0.3];
 
+/// The shares of the needed half width a piece is also tried at on a steep run.
+const SHARES: [f64; 3] = [1.0, 0.7, 0.45];
+
+/// The pitch (rise over run) over which a piece narrower than the trough is tried: a wide piece overhangs its span over
+/// the next one on a run that steep.
+const NARROW_MIN_PITCH: f64 = 0.15;
+
+/// What a metre of the trough's half width left uncovered by a narrower piece costs per metre of its span, in objects.
+const PENALTY_NARROW: f64 = 5.0;
+
+/// What a metre of surface over the own profile (past [`HAIRPIN_OVER_M`]) at another place of the reach, within
+/// [`HAIRPIN_WINDOW_M`] of the span and inside the piece's rectangle, costs per metre of length: a hairpin covered by the
+/// piece of its upper leg.
+const PENALTY_HAIRPIN: f64 = 20.0;
+
+/// How far over the own profile the surface of a piece may stand at another place of the reach before [`PENALTY_HAIRPIN`].
+const HAIRPIN_OVER_M: f64 = 0.3;
+
+/// How far past its span, in metres of the reach, the nodes under a piece's rectangle are looked at.
+const HAIRPIN_WINDOW_M: f64 = 20.0;
+
+/// What a metre of surface over the profile costs at the very edge of a footprint, per metre of length: the neighbour that
+/// ends there stands on the profile, and what stands over it is a rise of the water downstream.
+const PENALTY_EDGE: f64 = 100.0;
+
 /// How many of the nodes that bend the grade or the line the most a piece is also tried to end at, besides the shares of
 /// its length.
-/// What a metre of surface over the profile costs at the very edge of a footprint.
-const PENALTY_EDGE: f64 = 20.0;
-
 const BENDS_TRIED: usize = 2;
 
 /// How much a node has to bend the grade and the line before a piece is tried to end there (a grade in metres per metre
@@ -534,7 +556,13 @@ fn span_ends(run: &Run, ctx: &Ctx<'_>, from: usize, model: usize) -> Vec<usize> 
 }
 
 /// The candidate piece of model `model` laid from node `from` to node `to`. `None` for a span that goes nowhere.
-fn candidate(run: &Run, ctx: &Ctx<'_>, from: usize, model: usize, to: usize) -> Option<Cand> {
+fn candidate(
+    run: &Run,
+    ctx: &Ctx<'_>,
+    (from, to): (usize, usize),
+    model: usize,
+    share: f64,
+) -> Option<Cand> {
     let (_, model_length, model_width) = ctx.models.get(model)?;
     let last = run.len() - 1;
     let start = run.at(from);
@@ -559,7 +587,11 @@ fn candidate(run: &Run, ctx: &Ctx<'_>, from: usize, model: usize, to: usize) -> 
     let cos_pitch = tan_pitch.atan().cos();
     // what the span needs, and the overlap at both joints from how much the line turns past them (half the turn, at the
     // half width of the piece)
-    let half = widest_need(run, from, to).unwrap_or(ctx.top_half);
+    let full_half = widest_need(run, from, to).unwrap_or(ctx.top_half);
+    if share < 1.0 && tan_pitch.abs() < NARROW_MIN_PITCH {
+        return None;
+    }
+    let half = full_half * share;
     let need_scale = scale_for(half, *model_width, ctx.class);
     let reach_w = count_of((TURN_WINDOW_M / run.step).ceil()).max(1);
     let after = run.at((to + reach_w).min(last)).pos;
@@ -610,21 +642,20 @@ fn candidate(run: &Run, ctx: &Ctx<'_>, from: usize, model: usize, to: usize) -> 
         let over = surface - run.prof_at(edge);
         cost += PENALTY_EDGE * over.max(0.0) * run.step;
     }
-    // the line against the chord, over the span
-    for k in from..=to {
-        let p = run.at(k).pos;
-        let cross = ((p.0 - start.pos.0) * dir.1 - (p.1 - start.pos.1) * dir.0).abs();
-        cost += PENALTY_SIDEWAYS * (cross - CHORD_SIDEWAYS_M).max(0.0) * run.step;
-    }
-    // a piece that reaches past the end of a run where the water does not go on
-    if !run.continues[0] {
+    cost += line_and_end_cost(run, (from, to), (start.pos, dir), reach_out);
+    // a narrower piece than the trough needs, on a steep run, where a wide one would overhang its span over the next piece:
+    // what is left uncovered at its sides costs
+    if share < 1.0 {
         cost +=
-            PENALTY_OVERSHOOT * (reach_out - (start.arc - first_arc) - END_OVERSHOOT_M).max(0.0);
+            PENALTY_NARROW * (full_half + WIDTH_SURPLUS_M - scale * model_width / 2.0).max(0.0) * d;
     }
-    if !run.continues[1] {
-        cost += PENALTY_OVERSHOOT
-            * (reach_out - (run.at(last).arc - end.arc) - END_OVERSHOOT_M).max(0.0);
-    }
+    cost += hairpin_cost(
+        run,
+        (from, to),
+        (dir, chord.middle(0.0)),
+        (plan, scale * model_width),
+        (mid_height, tan_pitch),
+    );
     // wider than the trough needs
     let wide = scale * model_width / 2.0 - half - WIDE_ALLOWED_M;
     if wide > 0.0 && scale < max_scale {
@@ -640,6 +671,63 @@ fn candidate(run: &Run, ctx: &Ctx<'_>, from: usize, model: usize, to: usize) -> 
         half,
         cost,
     })
+}
+
+/// The cost of the line's sideways distance from the chord of a span and of a piece that reaches `reach_out` metres past the
+/// end of a run where the water does not go on.
+fn line_and_end_cost(
+    run: &Run,
+    (from, to): (usize, usize),
+    (start, dir): (Pt, Pt),
+    reach_out: f64,
+) -> f64 {
+    let last = run.len() - 1;
+    let first_arc = run.at(0).arc;
+    let (start_arc, end_arc) = (run.at(from).arc, run.at(to).arc);
+    let mut cost = 0.0;
+    // the line against the chord, over the span
+    for k in from..=to {
+        let p = run.at(k).pos;
+        let cross = ((p.0 - start.0) * dir.1 - (p.1 - start.1) * dir.0).abs();
+        cost += PENALTY_SIDEWAYS * (cross - CHORD_SIDEWAYS_M).max(0.0) * run.step;
+    }
+    // a piece that reaches past the end of a run where the water does not go on
+    if !run.continues[0] {
+        cost +=
+            PENALTY_OVERSHOOT * (reach_out - (start_arc - first_arc) - END_OVERSHOOT_M).max(0.0);
+    }
+    if !run.continues[1] {
+        cost += PENALTY_OVERSHOOT
+            * (reach_out - (run.at(last).arc - end_arc) - END_OVERSHOOT_M).max(0.0);
+    }
+    cost
+}
+
+/// The cost of the nodes of the reach inside the rectangle of a piece, within [`HAIRPIN_WINDOW_M`] of its span, over which
+/// its surface stands more than [`HAIRPIN_OVER_M`] over their own profile: where the reach turns back on itself, a wide
+/// piece of the upper leg shows its higher water over the lower leg.
+fn hairpin_cost(
+    run: &Run,
+    (from, to): (usize, usize),
+    (dir, middle): (Pt, Pt),
+    (plan, across): (f64, f64),
+    (mid_height, tan_pitch): (f64, f64),
+) -> f64 {
+    let last = run.len() - 1;
+    let far = count_of((HAIRPIN_WINDOW_M / run.step).ceil());
+    let (half_length, half_across) = (plan / 2.0, across / 2.0);
+    let mut cost = 0.0;
+    for k in from.saturating_sub(far)..=to.saturating_add(far).min(last) {
+        let node = run.at(k);
+        let (px, py) = (node.pos.0 - middle.0, node.pos.1 - middle.1);
+        let along = px * dir.0 + py * dir.1;
+        if along.abs() > half_length || (px * dir.1 - py * dir.0).abs() > half_across {
+            continue;
+        }
+        let surface = mid_height + tan_pitch * along;
+        cost += PENALTY_HAIRPIN * (surface - node.prof - HAIRPIN_OVER_M).max(0.0) * run.step;
+    }
+    cost
 }
 
 /// The cheapest chain of pieces over a run: a shortest path over its nodes, ties to the first candidate in the fixed
@@ -660,15 +748,18 @@ fn chain(run: &Run, ctx: &Ctx<'_>) -> Vec<Cand> {
         }
         for model in 0..ctx.models.len() {
             for to in span_ends(run, ctx, from, model) {
-                let Some(found) = candidate(run, ctx, from, model, to) else {
-                    continue;
-                };
-                let total = have + found.cost;
-                if let (Some(slot), Some(link)) = (best.get_mut(found.to), via.get_mut(found.to))
-                    && total < *slot - 1e-9
-                {
-                    *slot = total;
-                    *link = Some(found);
+                for share in SHARES {
+                    let Some(found) = candidate(run, ctx, (from, to), model, share) else {
+                        continue;
+                    };
+                    let total = have + found.cost;
+                    if let (Some(slot), Some(link)) =
+                        (best.get_mut(found.to), via.get_mut(found.to))
+                        && total < *slot - 1e-9
+                    {
+                        *slot = total;
+                        *link = Some(found);
+                    }
                 }
             }
         }
@@ -773,7 +864,6 @@ fn laid_of(run: &Run, ctx: &Ctx<'_>, path: &[Cand]) -> Vec<Laid> {
                 b: end.pos,
             };
             let slope = (c.down - c.up) / chord.length_m().max(1e-6);
-            let _ = length;
             Some(Laid {
                 model: model.clone(),
                 scale: c.scale,
