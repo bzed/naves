@@ -154,6 +154,9 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- The dwarf-pine belt grows on rock up to 35° of slope, not only on grass, meadow, scrub and forest ground: above the
+  grass line the procedural ground is rock, so the belt now reaches its top (2300 m) on the alpine profile. Steeper rock
+  stays bare.
 - The road that runs on at a crossing without a junction piece is held on the junction's plane where it passes, at
   every joint of its own that stands in for an entry or an exit of the junction's patch: before, only the nearest of
   two such joints was held and the other kept the road's own grade, so that the road was up to half a metre off the
