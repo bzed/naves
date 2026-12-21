@@ -64,8 +64,6 @@ pub struct ProfileData {
     pub patch_cover: f64,
     /// The share of the plants of a patch that are small pines.
     pub small_pine_share: f64,
-    /// The share of the plants of a patch that are `b_pinusbrutia_1s`.
-    pub brutia_share: f64,
 }
 
 /// Which tree line a map has (design 9.6): the numbers of the alpine one are those of design 9.5.
@@ -111,8 +109,7 @@ impl TreeLineProfile {
                 stands_on_shade_only: false,
                 belt_thickets: true,
                 patch_cover: 0.7,
-                small_pine_share: 0.3,
-                brutia_share: 0.15,
+                small_pine_share: 0.35,
             },
             TreeLineProfile::Boreal => ProfileData {
                 wander_m: 60.0,
@@ -129,7 +126,6 @@ impl TreeLineProfile {
                 belt_thickets: false,
                 patch_cover: 0.35,
                 small_pine_share: 0.0,
-                brutia_share: 0.0,
             },
             TreeLineProfile::Dry => ProfileData {
                 wander_m: 60.0,
@@ -147,7 +143,6 @@ impl TreeLineProfile {
                 belt_thickets: false,
                 patch_cover: 0.4,
                 small_pine_share: 0.0,
-                brutia_share: 0.0,
             },
         }
     }

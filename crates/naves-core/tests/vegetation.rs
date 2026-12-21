@@ -3006,49 +3006,66 @@ fn the_belt_has_closed_thickets() {
 }
 
 #[test]
-fn pinus_brutia_is_part_of_the_default_belt() {
+fn the_default_alpine_belt_has_no_pinus_brutia() {
     let v = forest_on(northward(2150.0, 0.0));
     let objects = v.run(0.0, 0.0, 1000.0, 1000.0);
     let belt = of(&objects, "dwarf_pine");
-    let brutia: Vec<_> = belt
+    assert!(belt.len() > 100, "{} plants in the belt", belt.len());
+    // the maintainer's ruling of 2026-12-21: the lime green crowns of the Nasdara pine are out of the alpine belt
+    for o in &belt {
+        assert!(
+            !o.model.to_lowercase().contains("brutia"),
+            "{} in the belt",
+            o.model
+        );
+    }
+    // about 35 % small Scots pines, the rest are the spruce bushes
+    let pines = belt
         .iter()
-        .filter(|o| o.model.to_lowercase().contains("b_pinusbrutia_1s"))
+        .filter(|o| o.model.to_lowercase().contains("pinussylvestris"))
+        .count();
+    let share = pines as f64 / belt.len() as f64;
+    assert!((0.3..0.4).contains(&share), "{share} of {}", belt.len());
+    let bushes: Vec<_> = belt
+        .iter()
+        .filter(|o| v.tag(o).kind == ModelKind::Bush)
         .collect();
-    let share = brutia.len() as f64 / belt.len() as f64;
-    assert!((0.1..0.2).contains(&share), "{share} of {}", belt.len());
+    assert!(bushes.iter().any(|o| o.model.contains("piceaabies")));
     // a bush at the scale of any plant (larger in a thicket, design 9.7), not the small scale of the small pines
-    for o in &brutia {
-        assert_eq!(v.tag(o).kind, ModelKind::Bush);
+    for o in &bushes {
         let range = if o.id.feature.starts_with("dwarf_pine/thicket") {
             1.39..1.81
         } else {
             0.89..1.11
         };
-        assert!(range.contains(&o.scale), "scale {}", o.scale);
+        assert!(range.contains(&o.scale), "{}: scale {}", o.model, o.scale);
     }
-    // the small pines and the spruce bushes are still there
-    assert!(belt.iter().any(|o| o.model.contains("pinussylvestris")));
-    assert!(belt.iter().any(|o| o.model.contains("piceaabies")));
 }
 
 #[test]
-fn the_belt_falls_back_without_the_nasdara_archive() {
+fn the_belt_does_not_need_the_nasdara_archive() {
+    // one plant as the test compares it: the same list of these is the same belt
+    let plant = |o: &GeneratedObject| (o.model.clone(), o.x, o.y, o.scale);
     let mut v = forest_on(northward(2150.0, 0.0));
     let with = v.run(0.0, 0.0, 1000.0, 1000.0);
-    let before = of(&with, "dwarf_pine").len();
+    let before: Vec<_> = of(&with, "dwarf_pine").iter().map(|o| plant(o)).collect();
+    assert!(before.len() > 100, "{} plants in the belt", before.len());
     // the tags of a game install without the archive have no model of Nasdara
     v.tags.retain(|name, _| !name.contains("plants_takistan"));
     let without = v.run(0.0, 0.0, 1000.0, 1000.0);
-    let belt = of(&without, "dwarf_pine");
-    assert_eq!(belt.len(), before, "every plant keeps its place");
-    assert!(belt.iter().all(|o| !o.model.contains("brutia")));
-    assert!(belt.iter().any(|o| o.model.contains("pinussylvestris")));
-    assert!(belt.iter().any(|o| v.tag(o).kind == ModelKind::Bush));
+    let after: Vec<_> = of(&without, "dwarf_pine")
+        .iter()
+        .map(|o| plant(o))
+        .collect();
+    assert_eq!(before.len(), after.len(), "the same plants in the belt");
+    for (i, (a, b)) in before.iter().zip(&after).enumerate() {
+        assert_eq!(a, b, "plant {i} differs");
+    }
 }
 
 #[test]
-fn pinus_brutia_stays_in_the_belt_of_a_temperate_map() {
-    // the Nasdara pine is tagged dry; only the belt names it, so no other bush fill of a temperate map holds it
+fn no_temperate_fill_picks_the_nasdara_pine() {
+    // the Nasdara pine is tagged dry, so no fill of a temperate map holds it, the belt included
     let v = forest_on(northward(500.0, 0.0));
     let input = v.input();
     let all = presets(Climate::Temperate, &[]);
@@ -3069,6 +3086,18 @@ fn pinus_brutia_stays_in_the_belt_of_a_temperate_map() {
             "{id}: {models:?}"
         );
     }
+    // the belt, at a place in it
+    let belt_on = forest_on(northward(2150.0, 0.0));
+    let input = belt_on.input();
+    let preset = &presets(Climate::Temperate, &[])["dwarf_pine"];
+    let models: std::collections::BTreeSet<_> = (0..1000)
+        .filter_map(|i| choose_model(&input, preset, (400.0, 400.0), f64::from(i) / 1000.0))
+        .collect();
+    assert!(models.len() > 1, "dwarf_pine: {models:?}");
+    assert!(
+        models.iter().all(|m| !m.to_lowercase().contains("brutia")),
+        "dwarf_pine: {models:?}"
+    );
 }
 
 // --- scrub with altitude, conifer-only stands, thickets that close (design 9.7) ----------------------------------------
@@ -3118,7 +3147,7 @@ fn scrub_above_the_broadleaved_bands_has_no_lowland_shrubs() {
         );
         // (the belt can be picked from 50 m below the line of the band, at the effective height)
         assert!(
-            ["picea", "betula", "pinusbrutia", "pinussylvestris"]
+            ["picea", "betula", "pinussylvestris"]
                 .iter()
                 .any(|s| species.starts_with(s)),
             "{} at {} m",
@@ -3145,7 +3174,7 @@ fn scrub_in_the_belt_takes_the_belt_plants() {
     let objects = v.run(0.0, 0.0, 1000.0, 1000.0);
     let scrub = of(&objects, "scrub");
     assert!(scrub.len() > 200, "{} scrub plants", scrub.len());
-    let belt_species = ["picea", "betula", "pinusbrutia", "pinussylvestris"];
+    let belt_species = ["picea", "betula", "pinussylvestris"];
     for o in &scrub {
         let species = &v.tag(o).species;
         assert!(
@@ -3154,11 +3183,11 @@ fn scrub_in_the_belt_takes_the_belt_plants() {
             o.model
         );
     }
-    // the same mix as the belt: the Nasdara pine is among them
+    // the same mix as the belt: no pine of the Nasdara archive there or here
     assert!(
         scrub
             .iter()
-            .any(|o| o.model.to_lowercase().contains("brutia"))
+            .all(|o| !o.model.to_lowercase().contains("brutia"))
     );
     // no Kampfzone trees: the pines are not the small trees of the band below
     assert!(
