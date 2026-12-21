@@ -1172,3 +1172,65 @@ fn the_rail_heights_of_the_grid_solve_do_not_depend_on_the_water() {
         worst.1
     );
 }
+
+#[test]
+fn a_footprint_over_a_held_bed_is_the_water_s_finding_in_a_grid_build() {
+    // The grid height solve cannot move a vertex the water holds, so a road or a track over a bed said nothing there, while
+    // the joint solve reports `road_in_water` / `rail_in_water` where a line's height is more than 0.3 m from the bed it lies
+    // on (review finding N3, second half). The fixture's road crosses a stream on the flat ground whose bed lies 0.6 m
+    // below it; the rail-pair fixture's track crosses a river 2 m deep. One finding per place, in the joint solve's words.
+    for (name, rail, at, rule) in [
+        (
+            "stream under a road",
+            false,
+            (800.0, 600.0),
+            Rule::RoadInWater,
+        ),
+        (
+            "river under a track",
+            true,
+            (500.0, 300.0),
+            Rule::RailInWater,
+        ),
+    ] {
+        // a project of its own each: the import is kept in the project's folder
+        let (_dir, env, proj) = setup();
+        let mut p = if rail {
+            common::project_water_rail_pair(&proj)
+        } else {
+            common::project_water_dip(&proj)
+        };
+        p.roads.height_solve = naves_core::project::HeightSolve::Grid;
+        let frame = MapGeo::new(&p).unwrap();
+        let place = in_the_build(&frame, at.0, at.1);
+        let on = generate_with(
+            &proj,
+            &p,
+            &env.tools(),
+            Stages {
+                water: true,
+                rail,
+                ..Stages::DEFAULT
+            },
+            &quiet,
+        )
+        .unwrap();
+        let near: Vec<&naves_core::validate::Violation> = on
+            .violations
+            .iter()
+            .filter(|v| v.rule == rule)
+            .filter(|v| (v.at.0 - place.0).hypot(v.at.1 - place.1) < 60.0)
+            .collect();
+        assert!(
+            near.iter()
+                .any(|v| v.message.contains("the water holds the ground")),
+            "{name}: no finding of the water at {place:?}: {near:?} all {:?}",
+            on.violations
+                .iter()
+                .filter(|v| (v.at.0 - place.0).hypot(v.at.1 - place.1) < 80.0)
+                .collect::<Vec<_>>()
+        );
+        // one per place: the 50 m squares around the crossing hold few, not one for every vertex of the footprint
+        assert!(near.len() <= 4, "{name}: {} findings: {near:?}", near.len());
+    }
+}

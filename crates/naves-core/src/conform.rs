@@ -1139,16 +1139,71 @@ fn record_held(
     let at = grid.position(vertex);
     for other in wanting.iter().filter(|c| c.edge <= 0.0) {
         let difference = f64::from((other.height - ground).abs());
-        if difference <= CONFLICT_M {
-            continue;
-        }
         let key = (other.owner >= area_start, water, region(at.0), region(at.1));
         let rail = other.rank >= crate::profile::RAIL_RANK;
-        let worst = clashes.entry(key).or_insert((difference, at, rail));
-        if difference > worst.0 {
-            *worst = (difference, at, rail);
-        }
+        record_difference(clashes, key, difference, at, rail);
     }
+}
+
+/// Keeps `difference` at `at` as the worst of `key`'s square when it is more than the tolerance ([`CONFLICT_M`]) and more
+/// than what the square has.
+fn record_difference(
+    clashes: &mut HeldClashes,
+    key: (bool, bool, i64, i64),
+    difference: f64,
+    at: (f64, f64),
+    rail: bool,
+) {
+    if difference <= CONFLICT_M {
+        return;
+    }
+    let worst = clashes.entry(key).or_insert((difference, at, rail));
+    if difference > worst.0 {
+        *worst = (difference, at, rail);
+    }
+}
+
+/// The conflicts of road and railway footprints with the beds the water holds, for a solve that works on the whole grid
+/// (the grid height solve, which cannot move a held vertex of a road): `points` are the footprint vertices the water holds
+/// as `(vertex, height the line wants there, whether it is a railway's)`, `bed` the ground the water dug.
+///
+/// This is the rule of [`conform_held`] for ground the water holds: a line that wants a height more than the conflict
+/// tolerance (0.3 m) from the bed is a conflict of the water's ([`RoadConflict::water`]), one record per 50 m square at its
+/// worst, at the vertex where it is worst. The report words it as the joint solve's.
+#[must_use]
+pub fn held_bed_conflicts(bed: &Heightmap, points: &[(usize, f64, bool)]) -> Vec<RoadConflict> {
+    let size = usize::try_from(bed.size).unwrap_or(0);
+    let grid = Grid {
+        size,
+        cell: f64::from(bed.cell_m),
+    };
+    let mut clashes = HeldClashes::new();
+    for &(vertex, wanted, rail) in points {
+        let Some(&ground) = bed.h.get(vertex) else {
+            continue;
+        };
+        let at = grid.position(vertex);
+        let key = (false, true, region(at.0), region(at.1));
+        record_difference(
+            &mut clashes,
+            key,
+            (wanted - f64::from(ground)).abs(),
+            at,
+            rail,
+        );
+    }
+    clashes
+        .into_values()
+        .map(|(difference, at, rail)| RoadConflict {
+            at,
+            height_difference_m: difference,
+            bridge: false,
+            held: true,
+            lot: false,
+            water: true,
+            rail,
+        })
+        .collect()
 }
 
 /// Gives every vertex near a road or a patch the height of what claims it. Where two want different heights

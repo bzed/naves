@@ -7138,7 +7138,16 @@ fn solved_grid(
         max_fill_m: max_fill,
         // the solve reports what it could not keep as findings, not as conflicts, and it has no earthwork that could
         // be capped; what is buried in a deck and which post floats are measured above, on the solved terrain
-        conflicts: Vec::new(),
+        // what the water holds under a road or a railway is not the solve's to move: where the line wants a height other
+        // than the bed's, the place is the water's finding, as in the joint solve (review finding N3)
+        conflicts: beds.map_or_else(Vec::new, |(bed, _)| {
+            let points: Vec<(usize, f64, bool)> = solved
+                .held_footprint
+                .iter()
+                .map(|p| (p.vertex, p.height, p.rail))
+                .collect();
+            naves_core::conform::held_bed_conflicts(bed, &points)
+        }),
         capped: Vec::new(),
         buried,
         floating,

@@ -411,6 +411,11 @@ All notable changes to this project are documented here. The format follows
   its bed no row, the beds hold none of its vertices, and the build leaves its bed as the solve made it. Where the
   track's bed lies under the water surface, `rail_in_water` says where and how high. With the water stage on only.
 
+- **The grid height solve reports a road or a track over a bed the water holds**: it cannot move such a vertex, and said
+  nothing where the joint solve reports `road_in_water` / `rail_in_water` (a line's height more than 0.3 m from the bed).
+  The build now compares what each line wants over the held beds with the ground the water dug, with the joint solve's
+  tolerance and words, one finding per 50 m square. With the water stage on only.
+
 - **The ground the water dug away from the roads stands in a grid build**: the grid height solve reads the original
   ground, and outside the ground it held for the water the build took the original ground as well, so a cutting the carve
   dug through a rise was put back (8 of the 2,417 vertices a river cut through a crest on a test map, the worst 1.09 m
