@@ -399,6 +399,12 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- **The slope between a railway's bed and the road beside it keeps the beds it crosses**: that ground is shaped to one
+  slope from the one to the other after the grid height solve, and it read only the ground the user shaped by hand, so the
+  vertices the water had dug under it were filled back to the ground's height (30 of the 72 the water holds there on the
+  fixture of the fix, the bed 2 m deep). It now reads the water's beds as well, and a bed keeps the height the water gave
+  it. With the water stage on only.
+
 - **A bank on a hillside stands on the first vertices outside its bed, and the apron falls from there**: the crest of a
   channel used to be wherever the class's 1:1 or 1:1.5 profile reached the grid, so on a cross slope of 20 % or more the
   downhill bank was left on the falling apron, under the water's surface (1,182 of 13,746 samples of a real map had the

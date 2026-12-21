@@ -6922,8 +6922,13 @@ fn place_roads(
                 // shaped again (the solve's road keeps its cross fall)
                 let between = track.earthwork_between(&humped);
                 if !between.is_empty() {
-                    let only =
-                        naves_core::conform::held_but_under(&conformed.heightmap, &between, held);
+                    // the beds among the vertices that keep their height, not the hand's ground alone: the slope must not
+                    // fill a bed the water dug (water plan Task 5, ruling I4)
+                    let only = naves_core::conform::held_but_under(
+                        &conformed.heightmap,
+                        &between,
+                        held_any,
+                    );
                     conformed.heightmap =
                         conform_held(&conformed.heightmap, &between, &[], &[], &[], &only, &[])?
                             .heightmap;

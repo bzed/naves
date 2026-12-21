@@ -880,6 +880,40 @@ pub fn project_water_lake(proj: &Path) -> Project {
     write_project(proj, dem_sloped(0.0, 0.0), &by_place(&nodes), &[], &ways)
 }
 
+/// A river across a railway and the road beside it, on ground that is 500 m everywhere (review finding I4, fix round
+/// 2). The track runs west to east at y = 300 and a tertiary road 15 m south of it at y = 315, so the build shapes one
+/// slope between the track's bed and the road after the solve
+/// ([`naves_export::generate::RailTrack::earthwork_between`]); the river, 12 m wide, runs north to south at x = 500,
+/// across both.
+///
+/// The water's own figures on this ground: the river's bank top is the 500 m of it, its surface 499.7 m and its bed
+/// 498 m, while the slope between the track and the road stands at the same 500 m. A bed vertex that slope shapes
+/// without the water holding it is lifted 2 m back into the ground, and the river is buried where it crosses the
+/// corridor.
+pub fn project_water_rail_pair(proj: &Path) -> Project {
+    let nodes: Vec<(i64, f64, f64)> = vec![
+        // the track, west to east
+        (700, 200.0, 300.0),
+        (701, 800.0, 300.0),
+        // the road 15 m south of it
+        (710, 200.0, 315.0),
+        (711, 800.0, 315.0),
+        // the stream, north to south, across both
+        (720, 500.0, 200.0),
+        (721, 500.0, 400.0),
+    ];
+    let ways: Vec<DrawnWay<'_>> = vec![
+        (700, vec![700, 701], vec![("railway", "rail")]),
+        (710, vec![710, 711], vec![("highway", "tertiary")]),
+        (
+            720,
+            vec![720, 721],
+            vec![("waterway", "river"), ("width", "12")],
+        ),
+    ];
+    write_project(proj, dem_sloped(0.0, 0.0), &by_place(&nodes), &[], &ways)
+}
+
 /// A stream along the crest of a rise [`CREST_M`] high and 50 m across at its foot, and a road across the rise at right
 /// angles at y = 600 (review finding I2, fix round 1).
 ///

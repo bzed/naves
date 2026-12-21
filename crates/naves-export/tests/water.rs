@@ -894,3 +894,86 @@ fn the_water_stage_s_findings_reach_the_report() {
             .collect::<Vec<_>>()
     );
 }
+
+#[test]
+fn the_slope_between_a_track_and_its_road_keeps_the_bed_it_crosses() {
+    // The ground between a railway's bed and the road beside it is shaped to one slope from the one to the other after
+    // the grid solve, and that shape runs over ground the water has dug (water plan Task 5, ruling I4). The bed the
+    // river leaves there is the water's and keeps its height: the flags the shape reads are the hand's ground and the
+    // beds, not the hand's alone. On the rail-pair fixture the shape lifted 30 of the 72 vertices the water holds under
+    // the slope back from the 498 m of the bed to the 500 m of the ground.
+    let (_dir, env, proj) = setup();
+    let mut p = common::project_water_rail_pair(&proj);
+    p.roads.height_solve = naves_core::project::HeightSolve::Grid;
+    let frame = MapGeo::new(&p).unwrap();
+    let water_on = Stages {
+        water: true,
+        rail: true,
+        ..Stages::DEFAULT
+    };
+    let on = generate_with(&proj, &p, &env.tools(), water_on, &quiet).unwrap();
+    let off = generate_with(
+        &proj,
+        &p,
+        &env.tools(),
+        Stages {
+            water: false,
+            ..water_on
+        },
+        &quiet,
+    )
+    .unwrap();
+    let plan = plan_of(&proj, &p, &env, &off.base, water_on);
+    let water_plan = plan.water.as_ref().expect("the plan has the water");
+    let (carved, _findings) = naves_core::water::beds::carve(
+        &off.base,
+        &water_plan.network,
+        &water_plan.levels,
+        &std::collections::BTreeMap::new(),
+        p.water.lake_depth_m,
+    );
+    let cell = f64::from(on.heightmap.cell_m);
+    let size = usize::try_from(on.heightmap.size).unwrap();
+    // the band the slope covers: the track at y = 300 of the fixture, the road 15 m south of it, and the river in
+    // between
+    let band: Vec<f64> = [296.0, 320.0]
+        .iter()
+        .map(|y| in_the_build(&frame, 500.0, *y).1)
+        .collect();
+    let (band_lo, band_hi) = (band[0].min(band[1]), band[0].max(band[1]));
+    let (west, _) = in_the_build(&frame, 460.0, 500.0);
+    let (east, _) = in_the_build(&frame, 540.0, 500.0);
+    let tol = naves_core::water::beds::HELD_TOL_M;
+    let mut in_band = 0_usize;
+    let mut raised: Vec<(f64, f64, f64, f64)> = Vec::new();
+    for (vertex, _) in carved.held.iter().enumerate().filter(|(_, held)| **held) {
+        let col = u32::try_from(vertex % size).unwrap_or(0);
+        let row = u32::try_from(vertex / size).unwrap_or(0);
+        let (x, y) = (f64::from(col) * cell, f64::from(row) * cell);
+        if !(west..=east).contains(&x) || !(band_lo..=band_hi).contains(&y) {
+            continue;
+        }
+        in_band = in_band.saturating_add(1);
+        let dug = carved
+            .heightmap
+            .h
+            .get(vertex)
+            .copied()
+            .map_or(0.0, f64::from);
+        let built = on.heightmap.h.get(vertex).copied().map_or(0.0, f64::from);
+        if built > dug + tol {
+            raised.push((x, y, dug, built));
+        }
+    }
+    assert!(
+        in_band > 20,
+        "the water holds only {in_band} vertices under the slope between the track and the road: the test shows \
+         nothing"
+    );
+    assert!(
+        raised.is_empty(),
+        "{} of the {in_band} vertices the water holds under the slope are filled back up by it: {:?}",
+        raised.len(),
+        &raised[..raised.len().min(5)]
+    );
+}
