@@ -6844,7 +6844,7 @@ fn place_roads(
                     (chains, track.strips.as_slice(), rail_max_grade, ties)
                 });
             let (conformed, profiles, findings, rail_strips, size) = solved_grid(
-                beds_ground,
+                base,
                 &net,
                 &grid_graph,
                 &profiles,
@@ -6858,6 +6858,8 @@ fn place_roads(
                 // the water's own rule: no ground of a road's footprint lies below the surface of the water there
                 // (ruling F9, the same levels the beds and the water ties read)
                 &|x, y| water_level_at(water_at.as_ref(), x, y),
+                // the ground the game gets and the vertices the water holds, so the beds are not filled again
+                Some((beds_ground, beds_water)),
             )?;
             progress(&format!(
                 "Grid height solve: {} after {} iterations, {} unknowns, {:.1} s",
@@ -6961,9 +6963,20 @@ fn solved_grid(
     rails: Option<RailsSolved<'_>>,
     banks: &[naves_core::corridor::BankTie],
     water_level: &dyn Fn(f64, f64) -> Option<f64>,
+    beds: Option<(&Heightmap, &[bool])>,
 ) -> Result<GridSolved, BuildError> {
     let _span = tracing::debug_span!("stage.grid_solve").entered();
-    let lot_shaped = conform_held(base, &[], &[], lot_patches, &[], held, &[])?;
+    // the solve is given the original ground, with the beds among the vertices that keep their height (ruling I4): the
+    // roads and the rails take their heights from the terrain they lie on, not from the dug beds
+    let lot_shaped = conform_held(
+        base,
+        &[],
+        &[],
+        lot_patches,
+        &[],
+        held,
+        beds.map(|(_, w)| w).unwrap_or(&[]),
+    )?;
     // the rails' track after the roads' pieces, and their strips after the roads' strips: one solve
     let roads = net.roads.len();
     // the branches of the turnouts are tied to their turnouts' height, as the joint solve ties them
@@ -7027,9 +7040,19 @@ fn solved_grid(
         banks: &banks,
         water_level,
     })?;
+    // the beds are the water's: where one holds a vertex the solved ground is the bed's, so the solve cannot fill it
+    let mut heightmap = solved.heightmap;
+    if let Some((beds, water)) = beds {
+        for ((shaped, bed), &held_by_water) in heightmap.h.iter_mut().zip(&beds.h).zip(water.iter())
+        {
+            if held_by_water {
+                *shaped = *bed;
+            }
+        }
+    }
     let mut max_cut = 0.0_f32;
     let mut max_fill = 0.0_f32;
-    for (shaped, ground) in solved.heightmap.h.iter().zip(&base.h) {
+    for (shaped, ground) in heightmap.h.iter().zip(&base.h) {
         max_cut = max_cut.max(ground - shaped);
         max_fill = max_fill.max(shaped - ground);
     }
@@ -7037,10 +7060,10 @@ fn solved_grid(
     // against them, the same way they measure the shaped terrain of the per-joint solve
     let (solved_profiles, solved_rails) = split_rail_strips(solved.profiles, roads);
     let solved_spans = bridge_spans(net, &solved_profiles.strips, catalog, graph);
-    let buried = buried_in_decks(&solved_spans, &solved.heightmap)?;
-    let floating = floating_posts(&solved_spans, &solved.heightmap);
+    let buried = buried_in_decks(&solved_spans, &heightmap)?;
+    let floating = floating_posts(&solved_spans, &heightmap);
     let conformed = Conformed {
-        heightmap: solved.heightmap,
+        heightmap,
         max_cut_m: max_cut,
         max_fill_m: max_fill,
         // the solve reports what it could not keep as findings, not as conflicts, and it has no earthwork that could

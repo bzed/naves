@@ -347,6 +347,11 @@ impl Builder<'_> {
         footprint: &BTreeSet<usize>,
     ) -> Result<(), GridSolveError> {
         for &vertex in footprint {
+            // ground that keeps its height is nobody's to raise to the water: a bed the water dug is held below the
+            // surface on purpose, and hand-shaped ground is the user's (water plan Task 5, ruling I4)
+            if input.held.get(vertex).copied().unwrap_or(false) {
+                continue;
+            }
             let Some(p) = self.position(vertex) else {
                 continue;
             };

@@ -1063,6 +1063,57 @@ fn a_road_beside_water_stays_above_it() {
 }
 
 #[test]
+fn a_held_vertex_is_not_raised_to_the_water_over_it() {
+    // A bed the water dug is held below the surface on purpose, and hand-shaped ground is the user's: neither is raised
+    // to the water over it (water plan Task 5, ruling I4). The road's other vertices beside the bed still are.
+    let size = 64;
+    let mut base = flat(size);
+    let net = network(vec![straight(
+        "a",
+        Family::Asf2,
+        (128.0, 40.0),
+        (128.0, 212.0),
+    )]);
+    let road = strip_on(0, &[(128.0, 40.0, 100.0), (128.0, 212.0, 100.0)], &[], 3.5);
+    let water = |_: f64, _: f64| Some(101.0);
+    let mut input = plain_input(&base, &net, std::slice::from_ref(&road), &[]);
+    input.water_level = &water;
+    let result = solve_grid(&input).unwrap();
+    // everything is raised to the water without a held vertex
+    for &vertex in &footprint_of(size, std::slice::from_ref(&road)) {
+        assert!(
+            f64::from(result.heightmap.h[vertex]) >= 101.0 - 1e-6,
+            "the road at {:?} is below the water",
+            position_of(size, vertex)
+        );
+    }
+    // the bed keeps its own ground, 2 m under the water, wherever the water holds it
+    let bed = index(size, 32, 30);
+    base.h[bed] = 99.0;
+    let mut held = vec![false; base.h.len()];
+    held[bed] = true;
+    let mut input = plain_input(&base, &net, std::slice::from_ref(&road), &held);
+    input.water_level = &water;
+    let result = solve_grid(&input).unwrap();
+    assert!(
+        (f64::from(result.heightmap.h[bed]) - 99.0).abs() < 1e-6,
+        "the held bed is at {} m, not its own 99",
+        result.heightmap.h[bed]
+    );
+    // and the water does not ask it to rise: no `road_in_water` finding stands at the bed itself (the vertex beside it,
+    // which is nobody's, may still be short of the surface)
+    let at_bed = naves_core::gridsolve::violations(&result.findings)
+        .iter()
+        .filter(|v| v.rule == naves_core::validate::Rule::RoadInWater)
+        .any(|v| v.at == position_of(size, bed));
+    assert!(
+        !at_bed,
+        "the water claimed the bed's own vertex: {:?}",
+        naves_core::gridsolve::violations(&result.findings)
+    );
+}
+
+#[test]
 fn a_held_vertex_wins_and_the_slack_is_reported() {
     let size = 64;
     let mut base = flat(size);
