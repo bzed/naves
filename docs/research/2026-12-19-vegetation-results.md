@@ -709,3 +709,112 @@ of the seed and the place (to a centimetre), the same for generated and edited p
 where there are none. **The game check (Step 6) is open:** a DayZ client that was not started for this task (a
 connection to a public server) was running, so no game was started. Sites 4, 5, 7 and the close view of site 8 with the
 default belt are still to be photographed.
+
+## Belt on rock, brutia and density runs (HEAD 08b460f0)
+
+Scratch folder `/var/tmp/naves-veg23.4vMbXx` (not kept by the repo). `VEGETATION_ENABLED` was flipped to true locally for the
+builds and restored afterwards (not committed). Task 20 client settings (`NAVES_GAME_AUDIO=off`, `NAVES_GAME_GPU=0000:03:00.0`),
+every game in a `systemd-run` scope (client 14 G, server 8 G), one game at a time, own headless sway.
+
+**What was built** (Watzmann small map, 4096 m real at 0.5, terrain size 512, so the map is 2048 m; seed 0, default
+`density_variation` 0.5; the data files came from `examples/berchtesgaden`, because the data folders of the earlier scratch
+projects were empty):
+
+| map | binary | setting | plants (`report.json`) | `dwarf_pine` |
+|---|---|---|---:|---:|
+| `def10` | HEAD 08b460f0 | density 1.0, defaults | 29 808 | 15 743 |
+| `def05` | HEAD | density 0.5 | 15 038 | 7 890 |
+| `nobrutia` | HEAD | density 1.0, `[[fill]] dwarf_pine` with `models` | 29 806 | 15 741 |
+| `def10main` (counts only) | main ac664da9 | density 1.0, defaults | 16 138 | 2 073 |
+
+`nobrutia` is a project setting, no code change: `[[fill]] id = "dwarf_pine"` with the preset's own default values
+(`form = "bush"`, 2.5 m, 400 per hectare, scale 0.9 to 1.1, tilt 8) and `[fill.models]` of `b_piceaabies_1f` 0.325,
+`b_piceaabies_1fb` 0.325 and `t_pinussylvestris_1f` 0.35 (the default shares are 15 % brutia, about 30 % pines, the rest
+bushes). A model has to be named with its full archive path with backslashes (`'dz\plants\tree\b_piceaabies_1f.p3d'`); the
+short name is dropped with a `vegetation_model_missing` warning (first build: identical to `def10`), and a path with `/`
+made `binarize` fail on it (second build). The model list replaces the belt's whole recipe, so the Kampfzone's small
+trees of the band below are gone too; the belt plants at 2000 m real and above are 13 413 against 13 164 in `def10`.
+The `main` build for the comparison is the same binary with `fills.rs` of ac664da9 (built in the worktree, file restored).
+
+**Counts** (from the source `.wrp` of each build, which carries no fill ids: belt plants are counted as the models
+`b_piceaabies_1f`, `b_piceaabies_1fb`, `b_pinusbrutia_1s`, `t_pinussylvestris_1f` standing where the terrain of the
+world file is at or above the real height; other plants in that zone: 65 at 2100 m in `def10`, 25 in main). Real height is
+twice the map height here:
+
+| terrain at or above (real) | `def10` HEAD | main ac664da9 | `def05` HEAD |
+|---|---:|---:|---:|
+| 2000 m | 13 164 | 1 389 | 6 572 |
+| 2100 m | 7 480 | 647 | 3 743 |
+| 2150 m | 4 583 | 227 | 2 311 |
+| 2300 m | 440 | 0 | 237 |
+
+At 2100 m and above, 6 833 of the 7 480 plants of `def10` have no plant of main within 0.1 m, so they are the new ones on
+rock (647 are the old ones); main's belt stops at the grass line, HEAD's goes up to 2300 m real. Shares in the belt of
+`def10` (2000 m and above): brutia 15.2 %, small Scots pines 30.2 %, spruce bushes the rest; `nobrutia`: brutia 0, pines
+34.2 %, spruce bushes 65.8 %.
+
+**Small pines** (`t_pinussylvestris_1f`, 2000 m real and above, `def10`): 3 972, all of them scale 1.0, no other Scots
+pine model in the zone. Depth below the terrain (terrain height at the plant, bilinear from the world file's 4 m grid, minus
+the plant's height): min 0.61, median 0.95, max 1.26 m (5th and 95th percentile 0.75 and 1.16). On ground below 10 degrees
+(134 pines) it is 0.61, 0.85 and 1.08 m, so the 0.6 to 1.0 m draw is there; the larger values stand on steep ground, where
+the slope sink adds, and where the bilinear interpolation of a coarse grid is also off by some centimetres. Above 2100 m:
+2 239 pines, 0.61 / 0.95 / 1.26 m. `nobrutia` and `def05` give the same (0.63 / 0.96 / 1.27 and 0.61 / 0.94 / 1.26 m).
+
+**Sites** (`sites23.json`): 4 (1155, 1695), 5 (1395, 1695), 7 (450, 330) yaw 20, the close view 8 (a `1f` pine at (485.008,
+335.175), 7 m, in `def10` and `nobrutia` at the same place), and two new ones in the belt on rock above 2100 m, picked from the
+`def10` world file: grid of 15 m, terrain 2150 to 2300 m real, at least 20 belt plants within 30 m, then the cells with the most
+plants within 30 m whose plants are (nearly) all new against main (no main plant within 0.1 m: the ground was rock), taken
+by hand from the top of that list with a gentle ground under the camera and the two sites far apart: site 11 at (385, 460), 2 211 m real, 492
+belt plants within 30 m, all new, slope within 8 m of the site 17 to 21 degrees, yaw 300; site 12 at (1810, 1210), 2 200 m real, 323 within 30 m, all
+new, slope within 8 m up to 27 degrees, yaw 180. Yaw was the one of 36 with the most belt plants in front of the camera. Rock is
+inferred from "new against main"; the surface class itself is not in the build's files.
+
+**Starts** (`starts-all.tsv`): 12 starts of the client, 7 connected, 4 crashed, 1 kicked, 0 failed to start.
+- `shots-def10`: 1 start, connected, all 6 sites.
+- `shots-nobrutia`: **3 starts, none finished**: try 1 crashed before connecting, try 2 kicked by the server (reason not
+  looked at: the run's folder was removed), try 3 crashed after site 4 (shots 04 eye and top were taken, then "the client did not
+  acknowledge the camera" at site 5; the folder with the two shots was removed by my retry script). After three tries
+  I went on, as the rules say. **There is no `nobrutia` sheet and no photograph of the belt without brutia.**
+- `fps-d10-1` 2 starts (try 1 crashed, try 2 connected), `fps-d05-1` 1, `fps-d10-2` 1, `fps-d05-2` 1, `fps-d10-3` 2
+  (try 1 crashed, try 2 connected), `fps-d05-3` 1; all six games finished.
+At the end no DayZ process and no `@naves_*` or `@NavesCam` link was left in the install; `nc_fps.txt` was removed from
+the client profile after every game.
+
+**Sheet**: `/var/tmp/naves-veg23.4vMbXx/sheets/sheet-def10.png` (6 rows, eye and 30 m top; rows 4, 5, 7, 8, 11, 12);
+the same file is `game-shots-def10/sheet1.png`. Single shots: `game-shots-def10/shots/`.
+
+**Frame rate**, six games alternating `def10`, `def05` (3 each), the slope views 4 (1155, 1695), 5 (1395, 1695) and 6 (1725, 1485)
+of `sites-wm18.json`, eye and top, 64-frame average per 2 s sample, the first sample of every view dropped. The site at
+4519/5978 is not on this map (the map is 2048 m, coordinates up to 2048), so only the slope views were measured.
+In this session the output stood at **60 to 62 fps everywhere** (the earlier Task 18 runs reached 245), so the frame rate is
+capped and cannot show a difference above about 62 fps; I did not look for the cause.
+
+| view | density | samples | median | 5th percentile | lowest window | lowest single sample |
+|---|---|---:|---:|---:|---:|---:|
+| 4 eye | 1.0 | 36 | 62 | 61 | 45 | 2 |
+| 4 eye | 0.5 | 37 | 62 | 60 | 46 | 3 |
+| 4 top | 1.0 / 0.5 | 6 / 5 | 62 / 61 | 60 / 60 | 60 / 60 | 29 / 36 |
+| 5 eye | 1.0 / 0.5 | 12 / 12 | 62 / 62 | 61 / 61 | 60 / 61 | 31 / 31 |
+| 5 top | 1.0 / 0.5 | 6 / 6 | 62 / 62 | 62 / 60 | 62 / 60 | 38 / 24 |
+| 6 eye | 1.0 / 0.5 | 11 / 12 | 62 / 62 | 62 / 60 | 62 / 60 | 38 / 29 |
+| 6 top | 1.0 / 0.5 | 4 / 3 | 62 / 62 | 62 / 61 | 62 / 61 | 50 / 43 |
+
+Per site (eye and top together) the medians are 62 at both densities everywhere (site 4: 62 / 62, 5: 62 / 62, 6: 62 / 62), the
+5th percentiles 61 and 60 (4), 61 and 61 (5), 62 and 61 (6) for 1.0 and 0.5. Dips: one 64-frame window of 45 at 1.0 (game 2,
+view 4 eye) and one of 46 at 0.5 (game 1, view 4 eye), both in a single game out of three; the single-sample lows of 2 and 3 fps
+at view 4 eye occur at both densities. The earlier 1.0 dips (windows of 32 to 83 fps on views 4 to 6) did **not** repeat,
+and 1.0 was not slower than 0.5 on these views (n = 3 games each, output capped at 62).
+
+**What I saw** (sheet `sheet-def10.png`, n = 1 start per site):
+- *Does the belt reach above 2100 m on rock?* Yes. Sites 11 and 12 (2 200 m real) stand on bare grey rock with plants on it:
+  at site 11 the eye view is cracked grey rock in the foreground, light green brutia crowns and dark spruce bushes and pines
+  scattered up the slope, thicker further down; the top view shows round crowns, many of them lime green, spread over the
+  rock ridge with open rock between them. Site 12: grey rock slab at the left, small dark conifers on it and a patch of
+  thicket to the right; from above the plants are scattered clumps on a white (snow-textured) ground, not a closed cover.
+  A dark, blurred patch of the ground texture beside the ridge at site 12 (top view) is not a plant; I did not look into it.
+- *Sites 4, 5, 7, 8*: grass slopes with the belt as in the earlier runs (site 4 a dense sprinkle of dark and lime clumps; site 5
+  mostly grass with a few clumps; site 7 and 8 a few dark pines in the grass; the pines are sunk, the crowns sit low in the
+  grass). The 1f pines read as dark round bushes, not as upright trees.
+- *With and without brutia*: **not seen** (no `nobrutia` shots, see the starts). From the `def10` pictures only: the brutia crowns
+  are the light, lime green ones, the spruce bushes and pines the dark green ones, as before.
+- *1.0 against 0.5*: no frame-rate difference on these views (above); no `def05` pictures were taken in this run.
