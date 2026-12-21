@@ -7520,3 +7520,52 @@ fn a_piece_never_reaches_beyond_the_crest_of_its_channel() {
         "only {reported} of the wide rivers is reported as wider than the pieces"
     );
 }
+
+#[test]
+fn a_catalog_without_a_water_piece_is_reported_once_per_class() {
+    // Ruling 15: a catalog that holds no water piece for a class gives no pieces for it and one clear message, and
+    // nothing panics. The messages are per class — a map whose catalog has neither a river nor a stream piece is told
+    // of both — but a map of a hundred reaches is told once, not a hundred times.
+    let catalog = catalog_with(&[("ponds\\lake_50x50", boxed(52.0, 52.0))]);
+    let base = grid(2.0, 900.0, |_, _| 100.0);
+    let mut net = one_reach(
+        "1#0",
+        WaterClass::River,
+        20.0,
+        bent_line((200.0, 200.0), &[0.0], 300.0),
+    );
+    net.reaches.extend(
+        one_reach(
+            "2#0",
+            WaterClass::Stream,
+            4.0,
+            bent_line((600.0, 200.0), &[0.0], 300.0),
+        )
+        .reaches,
+    );
+    let (surfaces, _carved, _levels) = surfaces_of(&net, &base, &catalog, 5);
+    assert!(
+        surfaces
+            .objects
+            .iter()
+            .all(|object| !object.id.preset.starts_with("water")),
+        "a catalog with no water piece laid {}",
+        surfaces.objects.len()
+    );
+    assert_eq!(
+        surfaces.warnings.len(),
+        2,
+        "the two classes without a piece give {:?}",
+        surfaces.warnings
+    );
+    assert!(
+        surfaces.warnings[0].contains("no river piece") && surfaces.warnings[0].contains("1#0"),
+        "the river's message is {:?}",
+        surfaces.warnings[0]
+    );
+    assert!(
+        surfaces.warnings[1].contains("no stream piece") && surfaces.warnings[1].contains("2#0"),
+        "the stream's message is {:?}",
+        surfaces.warnings[1]
+    );
+}

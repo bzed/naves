@@ -1150,7 +1150,8 @@ fn lay_reach(
             WaterClass::River => "river",
             _ => "stream",
         };
-        if !out.warnings.iter().any(|have| have.contains("holds no")) {
+        let once = format!("holds no {name} piece");
+        if !out.warnings.iter().any(|have| have.contains(&once)) {
             out.warnings.push(format!(
                 "the catalog holds no {name} piece, so the {name} reach {} is laid without water",
                 reach.id
