@@ -951,15 +951,10 @@ pub fn plan_roads_as_built_switched(
         .collect();
     let areas = water_areas(lakes, frame);
     // the water stage's network is the build's own reading of the OpenStreetMap copy
-    let water_in = stages.water.then(|| {
-        let (network, findings) =
-            naves_core::water::network::flow_network(&read.water_features, &read.water_areas, base);
-        WaterIn {
-            network,
-            findings,
-            lake_depth_m: project.water.lake_depth_m,
-        }
-    });
+    let water_in = stages
+        .water
+        .then(|| water_in_reading(read, base, project.water.lake_depth_m, progress))
+        .flatten();
     plan_roads_from(
         &read.features,
         catalog,
@@ -1111,6 +1106,37 @@ fn water_level_at(
     y: f64,
 ) -> Option<f64> {
     water.and_then(|water| water.surface_at((x, y)))
+}
+
+/// The water the build reads before the corridor step (water plan Task 5, ruling 8), from the build's own reading of the
+/// map: the flow network of its waterways and areas, and what reading it found. `None` with the water stage off.
+///
+/// The build and [`plan_roads_as_built`] both take it from here, so a measurement and a build read the same water (review
+/// finding M8).
+fn water_in_reading(
+    read: &Read,
+    base: &Heightmap,
+    lake_depth_m: f64,
+    progress: &dyn Fn(&str),
+) -> Option<WaterIn> {
+    let _span = tracing::debug_span!("stage.water_network").entered();
+    if read.water_features.is_empty() && read.water_areas.is_empty() {
+        return None;
+    }
+    let started = std::time::Instant::now();
+    let (network, findings) =
+        naves_core::water::network::flow_network(&read.water_features, &read.water_areas, base);
+    progress(&format!(
+        "Water network: {} reaches, {} areas ({:.2} s)",
+        network.reaches.len(),
+        network.lakes.len(),
+        started.elapsed().as_secs_f64()
+    ));
+    Some(WaterIn {
+        network,
+        findings,
+        lake_depth_m,
+    })
 }
 
 /// The water lines the corridor step moved, keyed the way the flow network names a reach
@@ -6525,23 +6551,10 @@ fn place_roads(
     let features = &read.features;
     // the water of the map is read before the corridor step (water plan Task 5, ruling 8), which moves the roads beside
     // it: the network is the build's, the levels come after the step
-    let water_in = stages.water.then(|| {
-        let _span = tracing::debug_span!("stage.water_network").entered();
-        let started = std::time::Instant::now();
-        let (network, findings) =
-            naves_core::water::network::flow_network(&read.water_features, &read.water_areas, base);
-        progress(&format!(
-            "Water network: {} reaches, {} areas ({:.2} s)",
-            network.reaches.len(),
-            network.lakes.len(),
-            started.elapsed().as_secs_f64()
-        ));
-        WaterIn {
-            network,
-            findings,
-            lake_depth_m,
-        }
-    });
+    let water_in = stages
+        .water
+        .then(|| water_in_reading(read, base, lake_depth_m, progress))
+        .flatten();
     // the fits of this build are kept for the next one, in the user's cache folder
     let fits = crate::fitcache::store(tools.durable_cache_dir(), stages.cache, &|key| {
         std::env::var_os(key)

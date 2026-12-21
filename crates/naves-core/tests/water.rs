@@ -5328,6 +5328,47 @@ fn an_island_stays_land_and_an_intermittent_lake_gets_no_bed() {
 }
 
 #[test]
+fn the_bank_top_lookup_reads_the_levels_at_every_place_of_a_bed() {
+    // The lookup asks each reach's box before its line (ruling I7), so the box must never hide a place that is in the bed:
+    // along the whole reach the bank top is the level's, and beside it there is none.
+    let net = net_of(vec![
+        line_of(
+            "30#0",
+            WaterClass::River,
+            vec![(10.0, 30.0), (90.0, 30.0)],
+            [1, 2],
+        ),
+        line_of(
+            "31#0",
+            WaterClass::Stream,
+            vec![(10.0, 300.0), (90.0, 300.0)],
+            [3, 4],
+        ),
+    ]);
+    // a bank that rises along each reach, so a wrong place or a wrong along would show
+    let levels = beds_levels(
+        &net,
+        |id, along| if id == "30#0" { 100.0 } else { 200.0 + along },
+        &[],
+    );
+    let water = Water::of(&net, &levels);
+    for x in [12.0, 30.0, 50.0, 72.0, 88.0] {
+        let along = x - 10.0;
+        assert_close(
+            water.bank_top_at((x, 30.0)).unwrap_or(f64::NAN),
+            levels.bank_top("30#0", along).unwrap_or(f64::NAN),
+        );
+        assert_close(
+            water.bank_top_at((x, 300.0)).unwrap_or(f64::NAN),
+            levels.bank_top("31#0", along).unwrap_or(f64::NAN),
+        );
+    }
+    // beside the second reach's bed there is no water, though the first reach's box is elsewhere
+    assert_eq!(water.bank_top_at((50.0, 200.0)), None);
+    assert_eq!(water.bank_top_at((-500.0, -500.0)), None);
+}
+
+#[test]
 fn a_span_is_left_undug_for_a_crossing() {
     // The spans are the parts of a reach the crossings take (water plan Task 7): a culvert or a ford is the road's, and
     // the bed is not dug there. They are given in metres along the reach from where the water enters it, by reach id; the

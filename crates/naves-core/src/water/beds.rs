@@ -301,7 +301,17 @@ impl<'a> Water<'a> {
         }
         let mut best: Option<f64> = self.lake_level_at(p);
         for (reach, box_) in self.net.reaches.iter().zip(&self.reaches) {
-            let Some((_, _, half)) = box_ else {
+            // the box of the reach first, as the doc promises: a point outside it cannot be in its bed
+            let Some(half) = box_
+                .as_ref()
+                .filter(|(lo, hi, half)| {
+                    p.0 >= lo.0 - half
+                        && p.0 <= hi.0 + half
+                        && p.1 >= lo.1 - half
+                        && p.1 <= hi.1 + half
+                })
+                .map(|(_, _, half)| half)
+            else {
                 continue;
             };
             let Some((distance, along)) = nearest_on(&reach.points, p) else {
