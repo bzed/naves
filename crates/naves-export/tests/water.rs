@@ -633,9 +633,7 @@ fn a_road_in_a_bed_is_reported_as_the_water_s_and_never_as_by_hand() {
 /// The place in the build's own metres of the fixture's `(x, y)` map metres, for [`common::project_water_dip`].
 fn in_the_build(frame: &MapGeo, x: f64, y: f64) -> (f64, f64) {
     // the fixture draws its nodes in the map's own metres, which the frame turns into the build's
-    frame
-        .to_map(common::lat_of(y), common::lon_of(x))
-        .unwrap()
+    frame.to_map(common::lat_of(y), common::lon_of(x)).unwrap()
 }
 
 #[test]
