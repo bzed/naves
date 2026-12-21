@@ -311,6 +311,7 @@ fn road_analysis_rest(dir: &Path, project: &Project, tools: &Tools, solve: Solve
         project,
         &frame,
         stages.rail,
+        stages.water,
         data.as_deref(),
         &|_| {},
     )
@@ -384,6 +385,7 @@ fn road_analysis_rest(dir: &Path, project: &Project, tools: &Tools, solve: Solve
         lots: _,
         lots_time,
         bridges,
+        water_lines: _,
         corridor,
         rail_fit,
     } = fitted_graph_switched(

@@ -4174,6 +4174,7 @@ mod banks {
             b: TieEnd::Fixed(130.0),
             below_m: 0.0,
             above_m: 0.0,
+            water: false,
         };
         let mut junctions = Junctions::default();
         for x in [150.0, 250.0] {
@@ -4203,6 +4204,7 @@ mod banks {
             b: TieEnd::Fixed(top),
             below_m: 0.0,
             above_m: 0.0,
+            water: false,
         };
         let mut junctions = Junctions::default();
         for x in [150.0, 250.0] {
@@ -4240,6 +4242,7 @@ mod banks {
             b: TieEnd::Fixed(top),
             below_m: 0.0,
             above_m: 0.0,
+            water: false,
         };
         let mut junctions = Junctions::default();
         for x in [150.0, 250.0] {
@@ -4277,6 +4280,7 @@ mod banks {
                     b: TieEnd::Fixed(120.0),
                     below_m: 0.0,
                     above_m: 0.0,
+                    water: false,
                 }
             })
             .collect();

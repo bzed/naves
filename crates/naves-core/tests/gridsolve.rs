@@ -1888,6 +1888,7 @@ mod banks {
             b: TieEnd::Fixed(ground(x, 137.0) + 6.0),
             below_m: 0.0,
             above_m: 0.0,
+            water: false,
         };
         let far = solve(&base, &net, &strips, &[], &[tie(110.0)]);
         let alone = solve(&base, &net, &strips, &[], &[]);

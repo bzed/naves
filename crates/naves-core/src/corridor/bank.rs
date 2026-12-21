@@ -67,6 +67,10 @@ pub struct BankTie {
     pub below_m: f64,
     /// How far `z_a` may lie above `z_b`, in metres: the fill slope of the higher side over the gap.
     pub above_m: f64,
+    /// Whether the constant end of the tie is the **water**'s bank top rather than a line's height (water plan Task 5,
+    /// corridor plan Task 19). A road or a track the solve cannot hold at or above it stands in water, so its excess is
+    /// the water's finding and the message says so ([`BankExcess::water`]).
+    pub water: bool,
 }
 
 /// A [`BankTie`] the height solve could not keep: the two heights differ by more than the slope between them takes.
@@ -83,6 +87,9 @@ pub struct BankExcess {
     /// How far the difference `z_a − z_b` is over its band, in metres: positive where `a` stands too high, negative
     /// where it stands too low.
     pub over_m: f64,
+    /// Whether the tie holds the line above the water's bank top ([`BankTie::water`]): the line then stands in water, and
+    /// the finding is the water's, not the corridor's.
+    pub water: bool,
 }
 
 /// What a `road_rail_conflict` finding says where a road beside a track cannot come to the track's height (spec 6.2):
@@ -197,6 +204,7 @@ pub fn bank_ties(members: &[Member]) -> Vec<BankTie> {
             b: TieEnd::Member(b.id.clone()),
             below_m: (cut * gap).max(0.0),
             above_m: (fill * gap).max(0.0),
+            water: false,
         });
     }
     out
@@ -250,6 +258,7 @@ pub fn road_sided(
                         b: TieEnd::Fixed(rail_height(&tie.a, tie.at_a)?),
                         below_m: tie.above_m,
                         above_m: tie.below_m,
+                        water: tie.water,
                     }),
                     (false, true) => Some(BankTie {
                         at_a: tie.at_a,
@@ -258,6 +267,7 @@ pub fn road_sided(
                         b: TieEnd::Fixed(rail_height(b, tie.at_b)?),
                         below_m: tie.below_m,
                         above_m: tie.above_m,
+                        water: tie.water,
                     }),
                     (true, true) => None,
                 },

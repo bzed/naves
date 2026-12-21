@@ -79,19 +79,140 @@ fn with_water_off_the_build_is_unchanged() {
         without.warnings
     );
     env.repack().unwrap();
-    // with the stage on, for now, the same: nothing of the water stage is wired into the build yet
+    // with the stage on the build is another one: the beds of the water are dug into it (water plan Task 5, ruling 12).
+    // Its own golden holds what it makes, and two builds of it are the same bytes: the stage is deterministic
+    let water_on = Stages {
+        water: true,
+        ..water_off
+    };
+    let on = generate_with(&proj, &p, &env.tools(), water_on, &quiet).unwrap();
+    assert_golden(
+        "water_on_digests.txt",
+        &build_digests(&on, &proj, &env, water_on),
+    );
+    let again = generate_with(&proj, &p, &env.tools(), water_on, &quiet).unwrap();
+    assert_eq!(
+        build_digests(&on, &proj, &env, water_on),
+        build_digests(&again, &proj, &env, water_on),
+        "two builds with the water stage on are the same bytes"
+    );
+}
+
+#[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one walk over the fixture's terrain with the two builds, read top to bottom"
+)]
+fn the_water_stage_digs_the_beds_of_the_fixture() {
+    // The stage's own work on the build (water plan Task 5): the ground of every reach's channel and of every lake's bed is
+    // dug, and nothing else of the terrain moves for it. A vertex the stage lowered therefore lies near a waterway or in a
+    // lake of the fixture, and the deepest of them is a channel's depth, not a noise of the terrain model.
+    let (_dir, env, proj) = setup();
+    let p = project_water(&proj);
+    let off = generate_with(
+        &proj,
+        &p,
+        &env.tools(),
+        Stages {
+            water: false,
+            ..Stages::DEFAULT
+        },
+        &quiet,
+    )
+    .unwrap();
     let on = generate_with(
         &proj,
         &p,
         &env.tools(),
         Stages {
             water: true,
-            ..water_off
+            ..Stages::DEFAULT
         },
         &quiet,
     )
     .unwrap();
-    assert_eq!(golden_text(&on), golden_text(&out));
+    let (data, _manifest) = naves_core::osmcopy::load_copy(&proj).unwrap().unwrap();
+    let frame = MapGeo::new(&p).unwrap();
+    let window = frame.window(0.0).unwrap();
+    let ways = water_ways_from(&data, window);
+    let areas = water_areas(&data, &frame);
+    // the lines of the fixture's water and the outlines of its areas, in map metres
+    let mut lines: Vec<Vec<(f64, f64)>> = ways
+        .iter()
+        .filter_map(|way| {
+            let points: Option<Vec<(f64, f64)>> = way
+                .points
+                .iter()
+                .map(|&(lat, lon)| frame.to_map(lat, lon).ok())
+                .collect();
+            points.filter(|points| points.len() >= 2)
+        })
+        .collect();
+    lines.extend(areas.iter().map(|area| area.outline.clone()));
+    // how far a map vertex lies from the nearest water of the fixture, in metres
+    let distance = |p: (f64, f64)| {
+        lines
+            .iter()
+            .flat_map(|line| line.windows(2))
+            .filter_map(|pair| match pair {
+                &[a, b] => {
+                    let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+                    let len2 = dx * dx + dy * dy;
+                    let t = if len2 > 0.0 {
+                        (((p.0 - a.0) * dx + (p.1 - a.1) * dy) / len2).clamp(0.0, 1.0)
+                    } else {
+                        0.0
+                    };
+                    Some((p.0 - (a.0 + t * dx)).hypot(p.1 - (a.1 + t * dy)))
+                }
+                _ => None,
+            })
+            .fold(f64::INFINITY, f64::min)
+    };
+    let size = usize::try_from(off.heightmap.size).unwrap_or(0);
+    let mut lowered = 0_usize;
+    let mut deepest = 0.0_f64;
+    let mut far = Vec::new();
+    for index in 0..size.saturating_mul(size) {
+        let (Some(&before), Some(&after)) = (off.heightmap.h.get(index), on.heightmap.h.get(index))
+        else {
+            continue;
+        };
+        let drop = f64::from(before) - f64::from(after);
+        if drop <= 0.05 {
+            continue;
+        }
+        lowered = lowered.saturating_add(1);
+        deepest = deepest.max(drop);
+        let col = u32::try_from(index % size).unwrap_or(0);
+        let row = u32::try_from(index / size).unwrap_or(0);
+        let at = (
+            f64::from(col) * f64::from(on.heightmap.cell_m),
+            f64::from(row) * f64::from(on.heightmap.cell_m),
+        );
+        // the bed of a reach runs as far as the cut of a channel does, and a lake's bed is inside its outline
+        let near = areas.iter().any(|area| area.contains(at))
+            || distance(at)
+                <= naves_core::water::beds::MAX_CUT_REACH_M + 2.0 * f64::from(on.heightmap.cell_m);
+        if !near {
+            far.push((at, drop));
+        }
+    }
+    assert!(
+        lowered > 100,
+        "the water dug {lowered} vertices: {:?}",
+        &far[..far.len().min(5)]
+    );
+    assert!(
+        far.is_empty(),
+        "{} vertices the stage lowered lie nowhere near a waterway or a lake: {:?}",
+        far.len(),
+        &far[..far.len().min(5)]
+    );
+    assert!(
+        deepest > 1.0,
+        "the deepest the water dug is {deepest:.2} m, less than a channel's bed"
+    );
 }
 
 #[test]

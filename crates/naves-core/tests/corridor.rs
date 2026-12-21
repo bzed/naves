@@ -2960,6 +2960,7 @@ mod earthwork {
             b: TieEnd::Member("a".to_owned()),
             below_m: 4.0,
             above_m: 3.0,
+            water: false,
         };
         let is_rail = |id: &str| id == "r";
         let height = |id: &str, at: Pt| (id == "r").then_some(100.0 + at.0);
@@ -2974,6 +2975,7 @@ mod earthwork {
                 // z_road - z_rail lies between -above and +below: the two bounds swap
                 below_m: 3.0,
                 above_m: 4.0,
+                water: false,
             }]
         );
         // a track without a height gives no tie, two tracks give none, two roads keep theirs
@@ -3008,6 +3010,7 @@ mod earthwork {
             b: String::new(),
             at_b: (120.0, 0.0),
             over_m: -2.5,
+            water: false,
         };
         let message = tie_conflict_message(&excess);
         assert!(message.contains("the track at (120, 0)"), "{message}");

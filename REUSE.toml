@@ -190,3 +190,11 @@ path = "crates/naves-export/tests/data/water_off_digests.txt"
 precedence = "aggregate"
 SPDX-FileCopyrightText = "2026 Bernd Zeimetz <bernd@bzed.de>"
 SPDX-License-Identifier = "AGPL-3.0-or-later"
+
+# The same digests with the water stage on (crates/naves-export/tests/water.rs, with_water_off_the_build_is_unchanged),
+# blessed once the beds are dug into the build: a header would change the text the test compares against.
+[[annotations]]
+path = "crates/naves-export/tests/data/water_on_digests.txt"
+precedence = "aggregate"
+SPDX-FileCopyrightText = "2026 Bernd Zeimetz <bernd@bzed.de>"
+SPDX-License-Identifier = "AGPL-3.0-or-later"

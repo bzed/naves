@@ -8,7 +8,7 @@
 //! step moved it — from the reach's [`Channel`]: a level bed [`Channel::bed_m`] wide, its banks at the class's
 //! [`Channel::bank_slope`], and the bank top of [`Levels::bank_top`] at the top of the banks. The bed lies
 //! [`Channel::depth_m`] below the bank top, and the water surface
-//! [`BANK_FREEBOARD_M`](crate::water::BANK_FREEBOARD_M) below it (ruling F2). Where the
+//! [`BANK_FREEBOARD_M`] below it (ruling F2). Where the
 //! bank top stands above the ground the banks are built up, where it stands below the channel is cut, and beyond the top
 //! of the banks the cut goes on at the class's slope up to the ground — as far as [`MAX_CUT_REACH_M`] from the centre,
 //! so that a reach through a spur cannot take the whole spur with it.
@@ -34,14 +34,14 @@
 
 use std::collections::BTreeMap;
 
-use crate::corridor::{Channel, Pt, WaterClass};
+use crate::corridor::{BankExcess, Channel, Pt, WaterClass};
 use crate::heightmap::Heightmap;
 use crate::lot::segment_distance;
 use crate::profile::{CHANNEL_RANK, RoadStrip};
 use crate::validate::{Rule, Violation};
 use crate::water::levels::Levels;
 use crate::water::network::{FlowNetwork, Lake, Reach};
-use crate::water::{DEFAULT_LAKE_DEPTH_M, SWIM_DEPTH_M};
+use crate::water::{BANK_FREEBOARD_M, DEFAULT_LAKE_DEPTH_M, SWIM_DEPTH_M};
 
 /// How far from the centre line of a channel its cut may reach, in metres: beyond the top of its banks a cutting goes
 /// up to the original ground at the class's slope, and a reach that crosses a spur would otherwise take the ridge with
@@ -189,6 +189,163 @@ fn too_shallow(lake: &Lake, reached_m: f64, depth_m: f64, levels: &Levels) -> Vi
             lake.id
         ),
     }
+}
+
+/// How far above the water's bank top a road may stand and still be held by the water tie, in metres: the tie only holds
+/// a line at or above the bank top and never pulls it down, so the band above it is as good as open. 50 m is far above
+/// any fill a road under its grade limit can make over a channel.
+pub const WATER_TIE_ABOVE_M: f64 = 50.0;
+
+/// The water of a map as a lookup by place: the surface and the bank top of the reach or the lake that stands at a point.
+///
+/// This is what the height solves read (ruling F9: the grid solve's `water_level` and the joint solve's water ties take
+/// the same levels). It reads [`Levels`] only, so a bed the carve made and the level a road is held to cannot disagree.
+///
+/// The lookup walks every reach and every lake for a point, with the box of each as a prefilter and the bed's half width
+/// (or the lake's outline) as the test: it is meant for the places a height solve asks about (the knots of a road, the
+/// vertices of a road's footprint), not for every vertex of a map (ruling 13).
+pub struct Water<'a> {
+    /// The network the beds are dug along: the lines and the widths.
+    net: &'a FlowNetwork,
+    /// The levels the carve reads.
+    levels: &'a Levels,
+    /// The box of every reach of [`Water::net`] and the half width of its bed, in the order of the reaches; `None` for a
+    /// reach of no point a number.
+    reaches: Vec<Option<(Pt, Pt, f64)>>,
+    /// The box of every lake of [`Water::net`], in the order of the lakes, `None` as above.
+    lakes: Vec<Option<(Pt, Pt)>>,
+}
+
+impl<'a> Water<'a> {
+    /// The water of `net` at the levels of `levels`.
+    #[must_use]
+    pub fn of(net: &'a FlowNetwork, levels: &'a Levels) -> Water<'a> {
+        let reaches = net
+            .reaches
+            .iter()
+            .map(|reach| {
+                let (bed_m, _, _) = figures(reach.channel);
+                line_box(&reach.points).map(|(lo, hi)| (lo, hi, bed_m / 2.0))
+            })
+            .collect();
+        let lakes = net
+            .lakes
+            .iter()
+            .map(|lake| line_box(&lake.outline))
+            .collect();
+        Water {
+            net,
+            levels,
+            reaches,
+            lakes,
+        }
+    }
+
+    /// The water surface at `p`, in metres, or `None` where no reach or lake holds water there.
+    ///
+    /// A creek carries no surface (ruling F2) and gives none. Where two reaches overlap, the lower surface is the water:
+    /// the higher one is a bank in between.
+    #[must_use]
+    pub fn surface_at(&self, p: Pt) -> Option<f64> {
+        if !p.0.is_finite() || !p.1.is_finite() {
+            return None;
+        }
+        let mut best: Option<f64> = None;
+        if let Some(level) = self.lake_level_at(p) {
+            best = Some(level);
+        }
+        for (reach, box_) in self.net.reaches.iter().zip(&self.reaches) {
+            let Some(half) = box_
+                .as_ref()
+                .filter(|(lo, hi, half)| {
+                    p.0 >= lo.0 - half
+                        && p.0 <= hi.0 + half
+                        && p.1 >= lo.1 - half
+                        && p.1 <= hi.1 + half
+                })
+                .map(|(_, _, half)| half)
+            else {
+                continue;
+            };
+            if !self.levels.reach_surface.contains_key(&reach.id) {
+                continue;
+            }
+            let Some((distance, along)) = nearest_on(&reach.points, p) else {
+                continue;
+            };
+            if distance > *half {
+                continue;
+            }
+            let Some(bank_top) = self.levels.bank_top(&reach.id, along) else {
+                continue;
+            };
+            let surface = bank_top - BANK_FREEBOARD_M;
+            best = Some(best.map_or(surface, |found: f64| found.min(surface)));
+        }
+        best
+    }
+
+    /// The bank top at `p`, in metres, or `None` where no reach of the network holds its bed there.
+    ///
+    /// It is what the corridor plan holds a road or a track to (Task 19) and what the water ties of the height solve read
+    /// (water plan Task 5). For a lake, whose shore rises out of its level, it is the level itself: there is no bank to
+    /// hold a line to, and the ground the carve made outside the outline runs up from there.
+    #[must_use]
+    pub fn bank_top_at(&self, p: Pt) -> Option<f64> {
+        if !p.0.is_finite() || !p.1.is_finite() {
+            return None;
+        }
+        let mut best: Option<f64> = self.lake_level_at(p);
+        for (reach, box_) in self.net.reaches.iter().zip(&self.reaches) {
+            let Some((_, _, half)) = box_ else {
+                continue;
+            };
+            let Some((distance, along)) = nearest_on(&reach.points, p) else {
+                continue;
+            };
+            if distance > *half {
+                continue;
+            }
+            let Some(bank_top) = self.levels.bank_top(&reach.id, along) else {
+                continue;
+            };
+            best = Some(best.map_or(bank_top, |found: f64| found.min(bank_top)));
+        }
+        best
+    }
+
+    /// The level of the lake that holds `p`, if one does.
+    fn lake_level_at(&self, p: Pt) -> Option<f64> {
+        self.net
+            .lakes
+            .iter()
+            .zip(&self.lakes)
+            .filter(|(lake, box_)| {
+                box_.as_ref().is_some_and(|(lo, hi)| {
+                    p.0 >= lo.0 && p.0 <= hi.0 && p.1 >= lo.1 && p.1 <= hi.1
+                }) && !lake.intermittent
+            })
+            .filter(|(lake, _)| lake.holds(p))
+            .filter_map(|(lake, _)| self.levels.lake_level.get(&lake.id).copied())
+            .filter(|level| level.is_finite())
+            .fold(None, |best: Option<f64>, level| {
+                Some(best.map_or(level, |found: f64| found.min(level)))
+            })
+    }
+}
+
+/// What a water tie's finding says (water plan Task 5, ruling 9): the road could not be held at the bank top of the water
+/// it lies in, so it stands in the water's bed.
+#[must_use]
+pub fn water_tie_message(excess: &BankExcess) -> String {
+    format!(
+        "the road {} lies {:.2} m below the bank top of the water at ({:.0}, {:.0}), which its own limits do not let it \
+         climb: it stands in the water's bed",
+        excess.a,
+        excess.over_m.abs(),
+        excess.at.0,
+        excess.at.1
+    )
 }
 
 /// What the carve collects over the reaches and the lakes, before the ground is written.

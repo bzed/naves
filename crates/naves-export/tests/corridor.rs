@@ -605,9 +605,16 @@ fn the_placement_as_built_runs_the_corridor_step_the_build_runs() {
     assert!(!built.moved.is_empty(), "the fixture's road moves aside");
     let frame = frame_of(&p);
     let data = naves_core::osmcopy::project_data(&proj, &p).unwrap();
-    let read =
-        naves_export::generate::read_as_built(&proj, &p, &frame, true, data.as_deref(), &quiet)
-            .unwrap();
+    let read = naves_export::generate::read_as_built(
+        &proj,
+        &p,
+        &frame,
+        true,
+        false,
+        data.as_deref(),
+        &quiet,
+    )
+    .unwrap();
     let catalog = naves_export::catalog_read::road_catalog(&tools, &tools.cache_dir).unwrap();
     let plan = naves_export::generate::plan_roads_as_built(
         &read,

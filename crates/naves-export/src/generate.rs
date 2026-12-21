@@ -566,6 +566,8 @@ struct Roads {
     rail_track: Option<RailTrack>,
     /// What the corridor step made of the graph; `None` when the stage is off or no two members are neighbours.
     corridor: Option<crate::corridor_stage::CorridorReport>,
+    /// The water of the map as the stage read, solved and dug it; `None` with the water stage off.
+    water: Option<WaterPlan>,
 }
 
 /// The roads and streams read from OpenStreetMap, with the hand-made edits applied.
@@ -577,6 +579,12 @@ struct Read {
     /// width (see [`bridge_water_lines`]). A dip over one of these is reported rather than filled; road planning
     /// keeps `water`, because a ditch is a shallow cut that a road crosses anywhere.
     bridge_water: Vec<WaterLine>,
+    /// The waterways and their points as the water stage reads them, in map metres; empty with the stage off. They are
+    /// not in `features`: no road stage sees them (water plan Task 5).
+    water_features: Vec<Feature>,
+    /// The areas water lies in (lakes, ponds, reservoirs, the areas of rivers and the wetlands) with their ids and their
+    /// holes, in map metres; empty with the stage off (water plan Task 5).
+    water_areas: Vec<naves_core::water::WaterArea>,
     /// What the edits of `edits/ways.toml` did.
     edits: EditReport,
     /// The added or modified ways none of whose nodes lies on the map, with the `(lat, lon)` of their first node.
@@ -716,11 +724,16 @@ pub(crate) fn read_source_with(
     })
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "one input per source and switch, as the reads of the build need them"
+)]
 fn read_features(
     project: &Project,
     project_dir: &Path,
     frame: &MapGeo,
     rail: bool,
+    water: bool,
     source: Option<Source>,
     data: Option<&OsmData>,
     progress: &dyn Fn(&str),
@@ -739,8 +752,35 @@ fn read_features(
     if rail {
         features.extend(rail_features(&source.rails, frame, map_size));
     }
+    // the water of the map: its waterways and their points, and the areas water lies in. They are read here and nowhere
+    // else, and only with the stage on, so that a build with it off is the build it was
+    // (`with_water_off_the_build_is_unchanged`)
+    let (water_features, water_areas) = if water {
+        data.map_or_else(
+            || (Vec::new(), Vec::new()),
+            |data| {
+                let window = match frame.window(0.0) {
+                    Ok(window) => window,
+                    Err(error) => {
+                        tracing::warn!("the map has no window on the globe: {error}");
+                        return (Vec::new(), Vec::new());
+                    }
+                };
+                let ways = naves_core::osm::water_ways_from(data, window);
+                let nodes = naves_core::osm::water_nodes_from(data, window);
+                let areas = naves_core::water::water_areas(data, frame);
+                let features =
+                    naves_core::features::water_features(&ways, &nodes, &areas, frame, map_size);
+                (features, areas)
+            },
+        )
+    } else {
+        (Vec::new(), Vec::new())
+    };
     Ok(Read {
         features,
+        water_features,
+        water_areas,
         water: water_lines(&source.ways, frame, map_size),
         bridge_water: bridge_water_lines(&source.ways, frame, map_size),
         outside: ways_outside(&source.ways, &source.edits, frame, map_size),
@@ -827,8 +867,8 @@ impl BuildRead {
     }
 }
 
-/// Reads the project like the build does (`edits/ways.toml` applied; the railways only with `rail`), for
-/// [`plan_roads_as_built`].
+/// Reads the project like the build does (`edits/ways.toml` applied; the railways only with `rail`, the water only with
+/// `water`), for [`plan_roads_as_built`].
 ///
 /// # Errors
 /// [`BuildError`] as the build's own read: a damaged edits file, a projection that cannot be made.
@@ -837,11 +877,21 @@ pub fn read_as_built(
     project: &Project,
     frame: &MapGeo,
     rail: bool,
+    water: bool,
     data: Option<&OsmData>,
     progress: &dyn Fn(&str),
 ) -> Result<BuildRead, BuildError> {
-    read_features(project, project_dir, frame, rail, None, data, progress)
-        .map(|read| BuildRead { read })
+    read_features(
+        project,
+        project_dir,
+        frame,
+        rail,
+        water,
+        None,
+        data,
+        progress,
+    )
+    .map(|read| BuildRead { read })
 }
 
 /// [`plan_roads_with`] with exactly the inputs the build gives its placement: the water under bridges, the railways and
@@ -900,6 +950,16 @@ pub fn plan_roads_as_built_switched(
         .map(|line| line.points.clone())
         .collect();
     let areas = water_areas(lakes, frame);
+    // the water stage's network is the build's own reading of the OpenStreetMap copy
+    let water_in = stages.water.then(|| {
+        let (network, findings) =
+            naves_core::water::network::flow_network(&read.water_features, &read.water_areas, base);
+        WaterIn {
+            network,
+            findings,
+            lake_depth_m: project.water.lake_depth_m,
+        }
+    });
     plan_roads_from(
         &read.features,
         catalog,
@@ -918,6 +978,7 @@ pub fn plan_roads_as_built_switched(
             platforms: &read.rail_platforms,
             areas: &areas,
         }),
+        water_in,
         switches,
         progress,
     )
@@ -1040,6 +1101,101 @@ fn banks_of(
     lines.retain(|member| !member.trackbed);
     crate::corridor_stage::bridge_holds(&mut lines, graph, rails);
     naves_core::corridor::bank_ties(&lines)
+}
+
+/// The water surface at a map point, for the grid solve's own rule (`GridInput::water_level`, water plan Task 5,
+/// ruling F9): `None` with the water stage off, so that the rule makes no row and the build is the build it was.
+fn water_level_at(
+    water: Option<&naves_core::water::beds::Water<'_>>,
+    x: f64,
+    y: f64,
+) -> Option<f64> {
+    water.and_then(|water| water.surface_at((x, y)))
+}
+
+/// The water lines the corridor step moved, keyed the way the flow network names a reach
+/// ([`FlowNetwork::with_lines`](naves_core::water::network::FlowNetwork::with_lines)): by the id of the reach the line
+/// lies on, `<way>#<piece>`.
+///
+/// **This is the one place the two are converted** (water plan Task 5, ruling F5). A [`WaterLine`] carries the way it was
+/// read from and its points and no piece number, so a way the network cut into several reaches is read as its first; the
+/// corridor step gives no line back until the corridor plan's Task 17 moves water, so this map is empty today and no reach
+/// is given a line.
+fn water_line_map(lines: &[WaterLine]) -> BTreeMap<String, Vec<(f64, f64)>> {
+    let _span = tracing::debug_span!("fn.water_line_map").entered();
+    lines
+        .iter()
+        .map(|line| (format!("{}#0", line.way), line.points.clone()))
+        .collect()
+}
+
+/// The water's floor for the lines as they are placed (water plan Task 5, ruling 9): every road that lies in the bed of a
+/// reach or in a lake is held at or above its bank top, and the roads the solve cannot hold there are the water's
+/// findings (see [`bank_tie_findings`]).
+///
+/// One tie every [`naves_core::corridor::TIE_STEP_M`] metres along the line, as the ties of two members are spaced. A rail
+/// is not tied: rail heights stay the constants the rail stage gives them (the maintainer's rule), and a track that cannot
+/// stand clear of a bed comes out of the ground the water holds against the track's own strips.
+fn water_ties(
+    graph: &RoadGraph,
+    water: &naves_core::water::beds::Water<'_>,
+) -> Vec<naves_core::corridor::BankTie> {
+    let _span = tracing::debug_span!("fn.water_ties").entered();
+    let mut out = Vec::new();
+    for stretch in graph
+        .stretches
+        .iter()
+        .filter(|stretch| !stretch.tunnel && !stretch.bridge)
+    {
+        for p in points_along(&stretch.points, naves_core::corridor::TIE_STEP_M) {
+            let Some(bank_top) = water.bank_top_at(p) else {
+                continue;
+            };
+            out.push(naves_core::corridor::BankTie {
+                at_a: p,
+                a: stretch.id.clone(),
+                at_b: p,
+                b: naves_core::corridor::TieEnd::Fixed(bank_top),
+                // the road may stand as high above the bank top as it likes and never below it: the band above is open
+                below_m: 0.0,
+                above_m: naves_core::water::beds::WATER_TIE_ABOVE_M,
+                water: true,
+            });
+        }
+    }
+    out
+}
+
+/// The points of `points` every `step_m` metres along the line, and its last point.
+fn points_along(points: &[(f64, f64)], step_m: f64) -> Vec<(f64, f64)> {
+    let mut out: Vec<(f64, f64)> = Vec::new();
+    if points.len() < 2 || !(step_m.is_finite() && step_m > 0.0) {
+        out.extend(points.iter().copied().take(1));
+        return out;
+    }
+    let mut walked = 0.0_f64;
+    if let Some(&first) = points.first() {
+        out.push(first);
+    }
+    for pair in points.windows(2) {
+        let &[a, b] = pair else {
+            continue;
+        };
+        let span = (b.0 - a.0).hypot(b.1 - a.1);
+        if !span.is_finite() || span <= 0.0 {
+            continue;
+        }
+        let mut at = step_m - walked;
+        while at < span {
+            out.push((a.0 + (b.0 - a.0) * at / span, a.1 + (b.1 - a.1) * at / span));
+            at += step_m;
+        }
+        walked = (walked + span) % step_m;
+    }
+    if let Some(&last) = points.last() {
+        out.push(last);
+    }
+    out
 }
 
 /// [`place_once_with`] with the railways: with `rails` their track pieces come into the network the height solve works
@@ -1207,6 +1363,11 @@ pub struct FittedGraph {
     pub lots_time: std::time::Duration,
     /// What every OpenStreetMap bridge was built from, and why.
     pub bridges: Vec<BridgeFit>,
+    /// The water lines as the corridor step moved them, in map metres: what
+    /// [`FlowNetwork::with_lines`](naves_core::water::network::FlowNetwork::with_lines) takes, keyed by the id of the
+    /// reach a line belongs to. Empty until the corridor step moves water (corridor plan Task 17), which is the only
+    /// place that gives them back.
+    pub water_lines: Vec<WaterLine>,
     /// What the corridor step made of the graph: where the members were short of each other, what moved and what it
     /// dropped; `None` when the stage is off or no two members are neighbours, so that a build in which nothing runs side
     /// by side has the `report.json` it had before (see [`crate::corridor_stage::CorridorReport`]).
@@ -1578,7 +1739,7 @@ pub fn fitted_graph_switched(
     };
     // the corridor step: the track is fitted plainly, then the roads beside it give way and, where that is not enough, the
     // railway moves as a whole (spec 5.1 to 5.3, `CORRIDOR_ENABLED`)
-    let (built, rails, corridor, rail_fit) = if stages.rail {
+    let (built, rails, corridor, rail_fit, water_lines) = if stages.rail {
         // how many tracks each stretch of the railway carries: the most of its ways (see `place_rails`)
         let tracks = tracks_per_stretch(features);
         // the map's extent as the terrain covers it: an end that lies that close to a side leaves the map there
@@ -1634,12 +1795,13 @@ pub fn fitted_graph_switched(
                 moved_rails,
                 report.touched().then_some(report),
                 carry.rail_fit,
+                carry.water_lines,
             )
         } else {
-            (built, rails, None, None)
+            (built, rails, None, None, Vec::new())
         }
     } else {
-        (built, rails, None, None)
+        (built, rails, None, None, Vec::new())
     };
     let (graph, bridges) = {
         let _span = tracing::debug_span!("stage.bridges").entered();
@@ -1668,6 +1830,7 @@ pub fn fitted_graph_switched(
         lots: lot_report,
         lots_time,
         bridges,
+        water_lines,
         corridor,
         rail_fit,
     }
@@ -1747,6 +1910,33 @@ fn model_length(catalog: &PieceCatalog, family: naves_core::catalog::Family) -> 
     longest_bridge(catalog, family).map(|model| model.length)
 }
 
+/// The water of the build's map as the water stage reads it before the corridor step (water plan Task 5, ruling 8): the
+/// flow network of its waterways and areas, and what reading it found.
+pub struct WaterIn {
+    /// The flow network of the waterways, over the terrain the beds are dug into.
+    pub network: naves_core::water::network::FlowNetwork,
+    /// What [`flow_network`](naves_core::water::network::flow_network) could not take: a way in a tunnel, a reach it
+    /// turned.
+    pub findings: Vec<Violation>,
+    /// The project's `[water] lake_depth_m`: the depth of a lake's bed below its level.
+    pub lake_depth_m: f64,
+}
+
+/// The water of a build's map: the flow network on the lines the corridor step moved, the levels along it, and what
+/// reading them found. It is what [`naves_core::water::beds::carve`] digs and what the height solves hold the roads to.
+pub struct WaterPlan {
+    /// The flow network, with the lines of the reaches the corridor step moved
+    /// ([`with_lines`](naves_core::water::network::FlowNetwork::with_lines)).
+    pub network: naves_core::water::network::FlowNetwork,
+    /// The water surface and the bank top of every reach, and the level of every lake.
+    pub levels: naves_core::water::levels::Levels,
+    /// The project's `[water] lake_depth_m`.
+    pub lake_depth_m: f64,
+    /// What the network and the levels found (`waterway_uphill` and the network's own findings): the findings of the
+    /// stage, which the next task brings into the report.
+    pub findings: Vec<Violation>,
+}
+
 /// The roads as they are built: the final graph, its placement and what was decided about the dips.
 pub struct RoadPlan {
     /// The graph the roads were placed from: with the bridge spans over dips cut in.
@@ -1770,6 +1960,8 @@ pub struct RoadPlan {
     /// The bank ties of the lines as they are placed ([`naves_core::corridor::bank_ties`]): the members that run side
     /// by side, whose heights the slope between them holds together (spec 6.2). Both height solves take them.
     pub banks: Vec<naves_core::corridor::BankTie>,
+    /// The water of the map, with the water stage on; `None` with it off.
+    pub water: Option<WaterPlan>,
 }
 
 /// Places the roads and decides what to do about each dip: the order is fixed. Place the graph with the
@@ -1875,6 +2067,9 @@ pub fn plan_roads_switched(
         stages,
         lots,
         None,
+        // the water stage's network is the build's own reading of the OpenStreetMap copy
+        // ([`plan_roads_as_built`]), not what this measurement has in hand
+        None,
         switches,
         progress,
     )
@@ -1943,6 +2138,7 @@ fn plan_roads_from(
     stages: Stages,
     lots: &[LotArea],
     rail_options: Option<RailOptions<'_>>,
+    water_in: Option<WaterIn>,
     switches: netclean::Switches,
     progress: &dyn Fn(&str),
 ) -> Result<RoadPlan, BuildError> {
@@ -1960,6 +2156,7 @@ fn plan_roads_from(
         lots: lot_report,
         lots_time,
         bridges,
+        water_lines,
         corridor,
         rail_fit,
         mut rails,
@@ -1979,6 +2176,33 @@ fn plan_roads_from(
             rail_options,
         )
     };
+    // the water of the map, on the lines the corridor step made (ruling 8): the network is joined to the lines it moved,
+    // the levels are solved along it, and the beds, the water ties and the grid solve's own rule all read these levels
+    // (ruling F9). The corridor step gives no line back yet (corridor plan Task 17), so the network keeps its own lines
+    let water = water_in.map(|input| {
+        let _span = tracing::debug_span!("stage.water_levels").entered();
+        let started = std::time::Instant::now();
+        let network = input
+            .network
+            .with_lines(&water_line_map(&water_lines), &BTreeMap::new());
+        let (levels, mut findings) = naves_core::water::levels::water_levels(&network, base);
+        findings.extend(input.findings);
+        progress(&format!(
+            "Water levels: {} reaches, {} lakes ({:.2} s)",
+            network.reaches.len(),
+            network.lakes.len(),
+            started.elapsed().as_secs_f64()
+        ));
+        WaterPlan {
+            network,
+            levels,
+            lake_depth_m: input.lake_depth_m,
+            findings,
+        }
+    });
+    let water_at = water
+        .as_ref()
+        .map(|plan| naves_core::water::beds::Water::of(&plan.network, &plan.levels));
     if reroute.is_some() {
         progress(&format!(
             "Planning the tight curves ({:.1} s)",
@@ -2095,7 +2319,12 @@ fn plan_roads_from(
     // given, so that a tie and the rows it joins come from the same place
     let tracks = tracks_per_stretch(features);
     let bank_ties_of = |graph: &RoadGraph, rails: &naves_core::roadnet::Rails| {
-        banks_of(graph, rails, bridge_water, catalog, &tracks)
+        let mut ties = banks_of(graph, rails, bridge_water, catalog, &tracks);
+        // and the water's own floor: a road that lies in the bed of a reach or a lake is held at or above its bank top
+        if let Some(water) = water_at.as_ref() {
+            ties.extend(water_ties(graph, water));
+        }
+        ties
     };
     let banks = bank_ties_of(&widened, &rails);
     let (first, first_rails) = {
@@ -2330,6 +2559,7 @@ fn plan_roads_from(
         rails,
         rail_track,
         banks,
+        water,
     })
 }
 
@@ -2986,9 +3216,18 @@ fn bank_tie_findings(excesses: &[naves_core::corridor::BankExcess]) -> Vec<Viola
     excesses
         .iter()
         .map(|excess| Violation {
-            rule: Rule::RoadRailConflict,
+            // a tie the water holds is the water's finding, not the corridor's (water plan Task 5, ruling 9)
+            rule: if excess.water {
+                Rule::RoadInWater
+            } else {
+                Rule::RoadRailConflict
+            },
             at: excess.at,
-            message: naves_core::corridor::tie_conflict_message(excess),
+            message: if excess.water {
+                naves_core::water::beds::water_tie_message(excess)
+            } else {
+                naves_core::corridor::tie_conflict_message(excess)
+            },
         })
         .collect()
 }
@@ -6280,9 +6519,29 @@ fn place_roads(
     stages: Stages,
     height_solve: HeightSolve,
     rail_max_grade: f64,
+    lake_depth_m: f64,
     progress: &dyn Fn(&str),
 ) -> Result<Roads, BuildError> {
     let features = &read.features;
+    // the water of the map is read before the corridor step (water plan Task 5, ruling 8), which moves the roads beside
+    // it: the network is the build's, the levels come after the step
+    let water_in = stages.water.then(|| {
+        let _span = tracing::debug_span!("stage.water_network").entered();
+        let started = std::time::Instant::now();
+        let (network, findings) =
+            naves_core::water::network::flow_network(&read.water_features, &read.water_areas, base);
+        progress(&format!(
+            "Water network: {} reaches, {} areas ({:.2} s)",
+            network.reaches.len(),
+            network.lakes.len(),
+            started.elapsed().as_secs_f64()
+        ));
+        WaterIn {
+            network,
+            findings,
+            lake_depth_m,
+        }
+    });
     // the fits of this build are kept for the next one, in the user's cache folder
     let fits = crate::fitcache::store(tools.durable_cache_dir(), stages.cache, &|key| {
         std::env::var_os(key)
@@ -6372,6 +6631,7 @@ fn place_roads(
                 platforms: &read.rail_platforms,
                 areas: &areas,
             }),
+            water_in,
             netclean::Switches::DEFAULT,
             progress,
         )?
@@ -6384,7 +6644,51 @@ fn place_roads(
         ..
     } = plan.placed;
     let banks = plan.banks;
+    let mut water = plan.water;
     let mut rail_track = plan.rail_track;
+    // the beds the water digs (water plan Task 5, ruling 8's last step): every reach and every lake is dug into the
+    // original ground, and the ground the beds set is held against the roads and the railways, which are shaped on top of
+    // it in this order: water, then rails, then roads (design 5.7, ruling F14)
+    let carved = water.as_ref().map(|plan| {
+        let _span = tracing::debug_span!("stage.water_beds").entered();
+        let started = std::time::Instant::now();
+        let (carved, findings) = naves_core::water::beds::carve(
+            base,
+            &plan.network,
+            &plan.levels,
+            plan.lake_depth_m,
+        );
+        progress(&format!(
+            "Water beds: {} strips, {:.0} m3 cut, {:.0} m3 fill, {} deep cuts, the deepest {:.1} m ({:.2} s)",
+            carved.strips.len(),
+            carved.cut_m3,
+            carved.fill_m3,
+            carved.deep_cuts,
+            carved.deepest_cut_m,
+            started.elapsed().as_secs_f64()
+        ));
+        (carved, findings)
+    });
+    if let (Some((_, findings)), Some(plan)) = (carved.as_ref(), water.as_mut()) {
+        plan.findings.extend(findings.iter().cloned());
+    }
+    let water_at = water
+        .as_ref()
+        .map(|plan| naves_core::water::beds::Water::of(&plan.network, &plan.levels));
+    let beds_ground: &Heightmap = carved
+        .as_ref()
+        .map_or(base, |(carved, _)| &carved.heightmap);
+    let held_beds: Vec<bool> = carved.as_ref().map_or_else(Vec::new, |(carved, _)| {
+        held.iter()
+            .zip(&carved.held)
+            .map(|(shaped, bed)| *shaped || *bed)
+            .collect()
+    });
+    let held_any: &[bool] = if held_beds.is_empty() {
+        held
+    } else {
+        &held_beds
+    };
     let patches = level_patches(&junctions, f64::from(base.cell_m));
     // the lots' smooth ground is a polygon patch beside the discs of the junctions
     let lot_patches = net
@@ -6398,7 +6702,7 @@ fn place_roads(
             let _span = tracing::debug_span!("stage.conform").entered();
             (
                 conform_held(
-                    base,
+                    beds_ground,
                     &{
                         // the roads' strips, then the rails' beds (which rank above every road); the bridges refer to the
                         // roads' strips by index, so the beds come last
@@ -6413,7 +6717,7 @@ fn place_roads(
                     &patches,
                     &lot_patches,
                     &spans,
-                    held,
+                    held_any,
                 )?,
                 profiles,
                 Vec::new(),
@@ -6441,7 +6745,7 @@ fn place_roads(
                     (chains, track.strips.as_slice(), rail_max_grade, ties)
                 });
             let (conformed, profiles, findings, rail_strips, size) = solved_grid(
-                base,
+                beds_ground,
                 &net,
                 &grid_graph,
                 &profiles,
@@ -6449,9 +6753,12 @@ fn place_roads(
                 &lot_patches,
                 &spans,
                 &catalog,
-                held,
+                held_any,
                 rails,
                 &banks,
+                // the water's own rule: no ground of a road's footprint lies below the surface of the water there
+                // (ruling F9, the same levels the beds and the water ties read)
+                &|x, y| water_level_at(water_at.as_ref(), x, y),
             )?;
             progress(&format!(
                 "Grid height solve: {} after {} iterations, {} unknowns, {:.1} s",
@@ -6509,6 +6816,7 @@ fn place_roads(
         dips: plan.dips,
         grid_findings,
         corridor: plan.corridor,
+        water,
     })
 }
 
@@ -6552,6 +6860,7 @@ fn solved_grid(
     held: &[bool],
     rails: Option<RailsSolved<'_>>,
     banks: &[naves_core::corridor::BankTie],
+    water_level: &dyn Fn(f64, f64) -> Option<f64>,
 ) -> Result<GridSolved, BuildError> {
     let _span = tracing::debug_span!("stage.grid_solve").entered();
     let lot_shaped = conform_held(base, &[], &[], lot_patches, &[], held)?;
@@ -6606,7 +6915,6 @@ fn solved_grid(
         &|id| naves_core::profile::is_rail_stretch(&joint, id),
         &|id, at| naves_core::profile::stretch_height_at(&joint, &strips, id, at),
     );
-    // Náves has no water surfaces yet, so the solve is given none: a road in water is found by the checks
     let solved = solve_grid(&GridInput {
         base: &lot_shaped.heightmap,
         net: &joint,
@@ -6617,7 +6925,7 @@ fn solved_grid(
         crossings: &crossings,
         ties,
         banks: &banks,
-        water_level: &|_, _| None,
+        water_level,
     })?;
     let mut max_cut = 0.0_f32;
     let mut max_fill = 0.0_f32;
@@ -6724,6 +7032,7 @@ fn empty_roads() -> Roads {
         grid_findings: Vec::new(),
         rail_track: None,
         corridor: None,
+        water: None,
     }
 }
 
@@ -7874,6 +8183,7 @@ pub(crate) fn generate_in_pool(
         project_dir,
         &frame,
         stages.rail,
+        stages.water,
         source,
         osm_data.as_deref(),
         progress,
@@ -7944,6 +8254,7 @@ pub(crate) fn generate_in_pool(
         stages,
         project.roads.height_solve,
         project.rail.max_grade,
+        project.water.lake_depth_m,
         progress,
     )?;
     let mut heightmap = roads
@@ -8317,6 +8628,15 @@ pub(crate) fn generate_in_pool(
         // shaping above
         if !roads.grid_findings.is_empty() {
             violations.append(&mut roads.grid_findings);
+            sort_violations(&mut violations);
+        }
+        // and the water stage's own: the network, the levels and the beds (`waterway_uphill`, `lake_too_shallow`)
+        if let Some(water) = roads
+            .water
+            .as_mut()
+            .filter(|plan| !plan.findings.is_empty())
+        {
+            violations.append(&mut water.findings);
             sort_violations(&mut violations);
         }
         if let Some(built) = planted.as_ref().filter(|b| !b.violations.is_empty()) {
@@ -9802,6 +10122,7 @@ mod tests {
             b: String::new(),
             at_b: (120.0, 0.0),
             over_m: 2.5,
+            water: false,
         }];
         let found = bank_tie_findings(&excesses);
         assert_eq!(found.len(), 1, "one tie, one finding: {found:?}");
@@ -9817,6 +10138,37 @@ mod tests {
         );
         assert!(
             finding.message.contains("the track at (120, 0)"),
+            "{}",
+            finding.message
+        );
+    }
+
+    #[test]
+    fn a_road_the_water_cannot_hold_at_its_bank_top_is_reported_as_standing_in_water() {
+        // A water tie the solve gave up is the water's finding, not a conflict of the corridor (water plan Task 5,
+        // ruling 9): the road stands in the bed of the reach or the lake it lies in, and the message says how far below
+        // the bank top it is.
+        use naves_core::corridor::BankExcess;
+        let excesses = [BankExcess {
+            at: (60.0, 40.0),
+            a: "road/7".to_owned(),
+            b: String::new(),
+            at_b: (60.0, 40.0),
+            over_m: -1.25,
+            water: true,
+        }];
+        let found = bank_tie_findings(&excesses);
+        assert_eq!(found.len(), 1, "one tie, one finding: {found:?}");
+        let finding = found.first().unwrap();
+        assert_eq!(finding.rule, Rule::RoadInWater);
+        assert_eq!(finding.at, (60.0, 40.0));
+        assert!(
+            finding.message.contains("1.25 m below the bank top"),
+            "{}",
+            finding.message
+        );
+        assert!(
+            finding.message.contains("stands in the water's bed"),
             "{}",
             finding.message
         );

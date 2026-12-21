@@ -201,6 +201,8 @@ struct PlacedTie {
     at_b: (f64, f64),
     above: usize,
     below: usize,
+    /// Whether this tie is the water's bank top (see [`BankTie::water`]).
+    water: bool,
 }
 
 fn invalid(what: String) -> ProfileError {
@@ -1707,6 +1709,7 @@ pub(crate) fn add_bank_ties(model: &mut Model, net: &PlacedNetwork, banks: &[Ban
             at_b: tie.at_b,
             above,
             below,
+            water: tie.water,
         });
     }
     builder.problem.unknowns = builder.next;
@@ -1734,6 +1737,7 @@ fn bank_excesses(model: &Model, x: &[f64]) -> Vec<BankExcess> {
                 b: tie.b.clone(),
                 at_b: tie.at_b,
                 over_m: over,
+                water: tie.water,
             })
         })
         .collect()

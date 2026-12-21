@@ -26,7 +26,7 @@ use naves_core::profile::{CHANNEL_RANK, RAIL_RANK};
 use naves_core::project::Project;
 use naves_core::roadnet::NO_NODE;
 use naves_core::validate::{Rule, Violation};
-use naves_core::water::beds::{DEEP_CUT_M, carve};
+use naves_core::water::beds::{DEEP_CUT_M, Water, carve};
 use naves_core::water::levels::{
     BACKWATER_REPORT_M, JOINT_M, LAKE_LOWER_MAX_M, Levels, RIVER_MAX_PITCH_DEG,
     STREAM_MAX_PITCH_DEG, water_levels,
@@ -4889,6 +4889,14 @@ fn beds_levels(
             (0.0, bank(&reach.id, 0.0)),
             (length, bank(&reach.id, length)),
         ];
+        // a creek carries no surface ([`BANK_FREEBOARD_M`] below its bank top), as the level solve gives it none
+        if !matches!(reach.class, WaterClass::Creek) {
+            let surface: Vec<(f64, f64)> = knots
+                .iter()
+                .map(|&(along, z)| (along, z - BANK_FREEBOARD_M))
+                .collect();
+            levels.reach_surface.insert(reach.id.clone(), surface);
+        }
         levels.reach_bank_top.insert(reach.id.clone(), knots);
     }
     for (id, level) in lakes {
@@ -5343,4 +5351,48 @@ fn a_bed_holds_the_vertices_it_set_and_the_channels_come_back_as_strips() {
     assert_close(strip.half_width, 7.5);
     assert_close(strip.joints.first().map_or(0.0, |&(_, _, z)| z), 98.0);
     assert_close(strip.side_slope.first().copied().unwrap_or(0.0), 1.0 / 1.5);
+}
+
+#[test]
+fn the_surface_at_a_place_is_the_level_of_the_water_there() {
+    // Ruling F9: the grid height solve's `water_level` and the joint solve's lower bounds read the same levels. The
+    // lookup gives the surface of the water that stands at a place: that of the reach whose bed the place lies in, that
+    // of the lake whose outline holds it, and nothing where there is no water.
+    let net = net_of(vec![
+        line_of(
+            "30#0",
+            WaterClass::River,
+            vec![(10.0, 50.5), (90.0, 50.5)],
+            [1, 2],
+        ),
+        line_of(
+            "31#0",
+            WaterClass::Creek,
+            vec![(10.0, 80.5), (90.0, 80.5)],
+            [3, 4],
+        ),
+    ]);
+    let mut net = net;
+    net.lakes
+        .push(lake_around("osm/way/20", (50.0, 130.0), 40.0));
+    let levels = beds_levels(&net, |_, _| 100.0, &[("osm/way/20", 121.0)]);
+    let water = Water::of(&net, &levels);
+    // the river's surface is its bank top less the freeboard, 3 m out from its centre line and inside its bed
+    assert_close(
+        water.surface_at((50.0, 50.5)).unwrap_or(f64::NAN),
+        100.0 - BANK_FREEBOARD_M,
+    );
+    // the bank top is what the corridor plan holds roads to
+    assert_close(water.bank_top_at((50.0, 50.5)).unwrap_or(f64::NAN), 100.0);
+    // a creek carries no surface (ruling F2), but it has a bank top
+    assert_eq!(water.surface_at((50.0, 80.5)), None);
+    assert_close(water.bank_top_at((50.0, 80.5)).unwrap_or(f64::NAN), 100.0);
+    // a lake's surface is its level
+    assert_close(water.surface_at((50.0, 130.0)).unwrap_or(f64::NAN), 121.0);
+    // and beside the water there is none
+    assert_eq!(water.surface_at((50.0, 20.0)), None);
+    assert_eq!(water.bank_top_at((50.0, 20.0)), None);
+    // the bed at its edge is the water's: the surface is read to the half width of the bed, 7.5 m for a river
+    assert!(water.surface_at((50.0, 58.0)).is_some());
+    assert_eq!(water.surface_at((50.0, 59.0)), None);
 }
