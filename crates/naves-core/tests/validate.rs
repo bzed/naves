@@ -650,6 +650,7 @@ fn the_rule_ids_are_distinct_snake_case_words() {
         Rule::WaterwayTunnelOmitted,
         Rule::WaterwayLoopCut,
         Rule::WaterwayUphill,
+        Rule::LakeTooShallow,
     ];
     assert_eq!(rules, Rule::ALL);
     let mut ids: Vec<&str> = rules.iter().map(|r| r.id()).collect();
@@ -672,6 +673,7 @@ fn the_rule_ids_are_distinct_snake_case_words() {
     );
     assert_eq!(Rule::RoadNotDrivable.id(), "road_not_drivable");
     assert_eq!(Rule::RoadDuplicateDropped.id(), "road_duplicate_dropped");
+    assert_eq!(Rule::LakeTooShallow.id(), "lake_too_shallow");
     assert_eq!(Rule::BridgeClearance.id(), "bridge_clearance");
     assert_eq!(Rule::BridgeNotBuilt.id(), "bridge_not_built");
     assert_eq!(Rule::BridgeBlocksRoad.id(), "bridge_blocks_road");

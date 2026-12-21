@@ -59,6 +59,15 @@ pub const LAKE_MIN_INSIDE_M: f64 = 2.0;
 /// 0.4 m deep, has no water surface at all (ruling F2).
 pub const BANK_FREEBOARD_M: f64 = 0.3;
 
+/// The depth of water a player swims in, in metres (spec 2026-11-28, 5.4): measured in the game for the water plan
+/// (Task 1), ~1.5 m. A lake whose bed cannot reach it with the 1:5 run of its shore is reported
+/// ([`crate::validate::Rule::LakeTooShallow`]), and it is the shallowest depth a project may give its lakes.
+pub const SWIM_DEPTH_M: f64 = 1.5;
+
+/// The depth of a lake's bed below its level when a project does not say, in metres: the project's
+/// `[water] lake_depth_m`, and what [`crate::water::beds::carve`] takes for one no bed can have.
+pub const DEFAULT_LAKE_DEPTH_M: f64 = 3.0;
+
 /// How far from a water area the corridor step keeps a road or a railway it moves, in metres: the piece of a road at a
 /// node stands that far past the end of its line, and the validator tests the origin of a piece (corridor plan Task 16,
 /// part B3a; the stand at (5612, 5046) was 4.2 m past the line).

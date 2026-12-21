@@ -306,15 +306,19 @@ pub enum Rule {
     /// the water has a direction the level solve can follow (spec 5.4).
     WaterwayLoopCut,
     /// The water of a reach stands above its own ground by more than [`crate::water::levels::BACKWATER_REPORT_M`]: the
-    /// lake it flows into backs it up over ground that lies below the lake's level, and that is the one place the water
-    /// may stand higher than the terrain under it. Also a reach the terrain model has no height along, which is carried
-    /// flat at the level it starts at. The message names the reach, the metres and where.
+    /// lake it flows into backs it up over ground that lies below the lake's level, and that is one of the two places the
+    /// water may stand higher than the terrain under it. Also a reach the terrain model has no height along, which is
+    /// carried flat at the level it starts at. The message names the reach, the metres and where.
     WaterwayUphill,
+    /// A lake whose bed cannot reach the depth a player swims in: its shore runs 1:5 down to the bed, so a lake smaller
+    /// than that run times its depth twice over has water at its deepest that a player wades through instead of swimming
+    /// (spec 5.5, water plan Task 5). The message names the lake, the depth its bed reaches and the depth of its bed.
+    LakeTooShallow,
 }
 
 impl Rule {
     /// Every rule, in the order violations are sorted.
-    pub const ALL: [Rule; 95] = [
+    pub const ALL: [Rule; 96] = [
         Rule::RoadNotDrivable,
         Rule::RoadMissesTerrain,
         Rule::PathTooSteep,
@@ -410,6 +414,7 @@ impl Rule {
         Rule::WaterwayTunnelOmitted,
         Rule::WaterwayLoopCut,
         Rule::WaterwayUphill,
+        Rule::LakeTooShallow,
     ];
 
     /// Whether only `naves build` reports the rule (it needs work that the roads views do not do), so that the
@@ -454,6 +459,7 @@ impl Rule {
                 | Rule::WaterwayTunnelOmitted
                 | Rule::WaterwayLoopCut
                 | Rule::WaterwayUphill
+                | Rule::LakeTooShallow
         )
     }
 
@@ -556,6 +562,7 @@ impl Rule {
             Rule::WaterwayTunnelOmitted => "waterway_tunnel_omitted",
             Rule::WaterwayLoopCut => "waterway_loop_cut",
             Rule::WaterwayUphill => "waterway_uphill",
+            Rule::LakeTooShallow => "lake_too_shallow",
         }
     }
 }

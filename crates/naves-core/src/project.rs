@@ -45,6 +45,9 @@ pub struct Project {
     /// How railways are built (`[rail]`).
     #[serde(default, skip_serializing_if = "RailSettings::is_default")]
     pub rail: RailSettings,
+    /// How the water is built (`[water]`).
+    #[serde(default, skip_serializing_if = "WaterSettings::is_default")]
+    pub water: WaterSettings,
     /// How the ground is decided where no source says anything.
     #[serde(default, skip_serializing_if = "GroundSettings::is_default")]
     pub ground: GroundSettings,
@@ -267,6 +270,43 @@ impl Default for RailSettings {
 impl RailSettings {
     fn is_default(&self) -> bool {
         *self == RailSettings::default()
+    }
+}
+
+/// The shallowest `water.lake_depth_m` a project may ask for, in metres: the depth a player swims in
+/// ([`crate::water::SWIM_DEPTH_M`]), below which no lake holds enough water to swim in at all.
+pub const MIN_LAKE_DEPTH_M: f64 = crate::water::SWIM_DEPTH_M;
+
+/// The deepest `water.lake_depth_m` a project may ask for, in metres: deeper than this a lake is a hole in the map, not
+/// a lake.
+pub const MAX_LAKE_DEPTH_M: f64 = 30.0;
+
+/// How the water is built. The water stage is off in this version, so the settings have no effect on a build yet.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct WaterSettings {
+    /// How far a lake's bed lies below its level, in metres: `1.5..=30`, 3 by default. The bed is dug inside the lake's
+    /// outline and its shore runs 1:5 from the outline down to it, so a lake smaller than five times this depth around
+    /// has less than the depth a player swims in ([`crate::validate::Rule::LakeTooShallow`]).
+    #[serde(default = "default_lake_depth_m")]
+    pub lake_depth_m: f64,
+}
+
+fn default_lake_depth_m() -> f64 {
+    crate::water::DEFAULT_LAKE_DEPTH_M
+}
+
+impl Default for WaterSettings {
+    fn default() -> Self {
+        WaterSettings {
+            lake_depth_m: default_lake_depth_m(),
+        }
+    }
+}
+
+impl WaterSettings {
+    fn is_default(&self) -> bool {
+        *self == WaterSettings::default()
     }
 }
 
@@ -586,6 +626,7 @@ impl Project {
             imagery: ImagerySettings::default(),
             roads: RoadSettings::default(),
             rail: RailSettings::default(),
+            water: WaterSettings::default(),
             ground: GroundSettings::default(),
             weather: None,
             vegetation: VegetationSettings::default(),
@@ -707,6 +748,9 @@ impl Project {
                 .or_insert_with(|| serde_json::json!({ "height_solve": HeightSolve::Joints }));
             root.entry("rail")
                 .or_insert_with(|| serde_json::json!({ "max_grade": DEFAULT_RAIL_MAX_GRADE }));
+            root.entry("water").or_insert_with(
+                || serde_json::json!({ "lake_depth_m": crate::water::DEFAULT_LAKE_DEPTH_M }),
+            );
             root.entry("climate")
                 .or_insert_with(|| serde_json::json!(Climate::Temperate));
             root.entry("ground").or_insert_with(|| {
@@ -831,6 +875,11 @@ impl Project {
             && (MIN_RAIL_MAX_GRADE..=MAX_RAIL_MAX_GRADE).contains(&rail_grade))
         {
             return invalid("rail.max_grade must be in 0.005..=0.10 (rise over run)");
+        }
+        let lake_depth = self.water.lake_depth_m;
+        if !(lake_depth.is_finite() && (MIN_LAKE_DEPTH_M..=MAX_LAKE_DEPTH_M).contains(&lake_depth))
+        {
+            return invalid("water.lake_depth_m must be in 1.5..=30 (metres)");
         }
         if let Some(weather) = &self.weather {
             weather.validate()?;

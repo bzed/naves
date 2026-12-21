@@ -13,6 +13,13 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- **New project setting `[water] lake_depth_m` (default 3.0, 1.5 to 30)**: how far a lake's bed lies below its level, in
+  metres. The bed is dug inside the lake's outline and its shore runs 1:5 down to it, so the bed is flat where the lake is
+  more than five times this depth wide inside; the shallowest value is the depth a player swims in (~1.5 m). The water
+  stage is still off, so the setting has no effect on a build yet.
+- **New finding `lake_too_shallow` (warning, build only)**: a lake with no place deep enough for a player to swim, because
+  its outline is too small for the 1:5 shore to reach the depth the project asks for. It names the lake, the depth its
+  water reaches and the depth of its bed. Only the build reports it, and only with the water stage on.
 - **New finding `rail_stretch_lost` (warning, build only)**: a railway stretch that carried track in the build's first fit
   and of which nothing is laid when the track is fitted again after bridge spans were cut into the lines is reported with
   the stretch (or the part of it, such as the one after a new bridge) and its length; the `rail_gap` alone did not say that

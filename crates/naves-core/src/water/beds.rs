@@ -38,8 +38,10 @@ use crate::corridor::{Channel, Pt, WaterClass};
 use crate::heightmap::Heightmap;
 use crate::lot::segment_distance;
 use crate::profile::{CHANNEL_RANK, RoadStrip};
+use crate::validate::{Rule, Violation};
 use crate::water::levels::Levels;
 use crate::water::network::{FlowNetwork, Lake, Reach};
+use crate::water::{DEFAULT_LAKE_DEPTH_M, SWIM_DEPTH_M};
 
 /// How far from the centre line of a channel its cut may reach, in metres: beyond the top of its banks a cutting goes
 /// up to the original ground at the class's slope, and a reach that crosses a spur would otherwise take the ridge with
@@ -51,17 +53,13 @@ pub const MAX_CUT_REACH_M: f64 = 30.0;
 /// about the cuttings the water makes ([`Carved::deep_cuts`], [`Carved::deepest_cut_m`]; water plan Task 8).
 pub const DEEP_CUT_M: f64 = 5.0;
 
-/// How far a lake's shore runs for every metre it rises, in metres: 1:5 from the outline down to the bed (spec 5.5,
+/// How many metres a lake's shore runs for every metre it rises: 1:5 from the outline down to the bed (spec 5.5,
 /// ruling 5).
 pub const SHORE_RUN: f64 = 5.0;
 
 /// How much a vertex must change, in metres, before the bed holds it: a vertex the carve leaves within this of its own
 /// ground is the ground's and not the bed's.
 pub const HELD_TOL_M: f64 = 0.05;
-
-/// The depth a lake's bed is taken at when the project gives none or one no bed can have, in metres: the default of the
-/// setting (`[water] lake_depth_m`, spec 5.5).
-pub const DEFAULT_LAKE_DEPTH_M: f64 = 3.0;
 
 /// What [`carve`] made: the terrain with its beds, and what the carve took and set.
 #[derive(Debug, Clone, PartialEq)]
@@ -93,8 +91,16 @@ pub struct Carved {
 ///
 /// A span a reach leaves out at a culvert or a ford is empty here: the crossings are the next task's (water plan
 /// Task 7), and every reach is dug over its whole length today.
+///
+/// What could not be made is reported: a lake whose bed cannot reach [`SWIM_DEPTH_M`]
+/// ([`Rule::LakeTooShallow`]).
 #[must_use]
-pub fn carve(base: &Heightmap, net: &FlowNetwork, levels: &Levels, lake_depth_m: f64) -> Carved {
+pub fn carve(
+    base: &Heightmap,
+    net: &FlowNetwork,
+    levels: &Levels,
+    lake_depth_m: f64,
+) -> (Carved, Vec<Violation>) {
     let _span = tracing::debug_span!("fn.water.carve").entered();
     let cell = f64::from(base.cell_m);
     let depth = if lake_depth_m.is_finite() && lake_depth_m > 0.0 {
@@ -107,6 +113,7 @@ pub fn carve(base: &Heightmap, net: &FlowNetwork, levels: &Levels, lake_depth_m:
         targets: BTreeMap::new(),
         strips: Vec::new(),
         narrow: BTreeMap::new(),
+        shallow: Vec::new(),
     };
     for reach in &net.reaches {
         dig_reach(base, reach, levels, cell, &mut bed);
@@ -149,15 +156,38 @@ pub fn carve(base: &Heightmap, net: &FlowNetwork, levels: &Levels, lake_depth_m:
             *height = narrow(target);
         }
     }
-    Carved {
-        heightmap,
-        held,
-        narrow: bed.narrow,
-        cut_m3,
-        fill_m3,
-        strips: bed.strips,
-        deep_cuts,
-        deepest_cut_m,
+    let mut found: Vec<Violation> = Vec::new();
+    for (lake, reached_m) in &bed.shallow {
+        found.push(too_shallow(lake, *reached_m, depth, levels));
+    }
+    (
+        Carved {
+            heightmap,
+            held,
+            narrow: bed.narrow,
+            cut_m3,
+            fill_m3,
+            strips: bed.strips,
+            deep_cuts,
+            deepest_cut_m,
+        },
+        found,
+    )
+}
+
+/// The finding of a lake whose bed cannot reach the depth a player swims in: the lake, how deep its water is at its
+/// deepest, and the depth of the bed its setting asks for.
+fn too_shallow(lake: &Lake, reached_m: f64, depth_m: f64, levels: &Levels) -> Violation {
+    let level = levels.lake_level.get(&lake.id).copied().unwrap_or(0.0);
+    Violation {
+        rule: Rule::LakeTooShallow,
+        at: lake.outline.first().copied().unwrap_or((0.0, 0.0)),
+        message: format!(
+            "Lake {} has {reached_m:.1} m of water at its deepest, less than the {SWIM_DEPTH_M:.1} m a player swims \
+             in: its shore runs 1:{SHORE_RUN:.0} from the {level:.1} m of its level down to a bed {depth_m:.1} m deep, \
+             and no place of it lies that far from its shore",
+            lake.id
+        ),
     }
 }
 
@@ -169,6 +199,8 @@ struct Bed {
     strips: Vec<RoadStrip>,
     /// The reaches whose bed is narrower than two cells, by class.
     narrow: BTreeMap<WaterClass, usize>,
+    /// The lakes whose bed reaches less than [`SWIM_DEPTH_M`] of water, with the place it reaches.
+    shallow: Vec<(Lake, f64)>,
 }
 
 impl Bed {
@@ -356,6 +388,8 @@ fn dig_lake(
             mark_shore(base, box_, (a, b), run_m, cell, width, &inside, &mut near);
         }
     }
+    // the most water the lake holds anywhere: less than the swim depth is a lake a player wades through
+    let mut deepest_m = 0.0_f64;
     for row in box_.rows.0..=box_.rows.1 {
         for col in box_.cols.0..=box_.cols.1 {
             let offset = offset_of(box_, col, row, width);
@@ -369,8 +403,12 @@ fn dig_lake(
             let reached = near
                 .get(&vertex)
                 .map_or(depth_m, |distance| depth_m.min(distance / SHORE_RUN));
+            deepest_m = deepest_m.max(reached);
             bed.cut(vertex, level - reached, f64::from(ground));
         }
+    }
+    if deepest_m < SWIM_DEPTH_M {
+        bed.shallow.push((lake.clone(), deepest_m));
     }
 }
 
