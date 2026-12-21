@@ -552,16 +552,14 @@ fn dig_reach(
     let bed_half = if narrow { cell / 2.0 } else { bed_m / 2.0 };
     let top_half = bed_half + depth_m / slope;
     let reach_out = MAX_CUT_REACH_M.max(top_half);
-    let Some((lo, hi)) = line_box(&reach.points) else {
+    // the place of the line nearest each vertex, and how far along it: the walk goes segment by segment, each with its
+    // own box, so that a reach of many points does not read every vertex of its box against every segment of it (review
+    // finding I7). A vertex the walk reaches twice keeps the first of two equally near places, as the walk over the whole
+    // line does, so the two give the same bed.
+    let nearest = nearest_by_vertex(base, &reach.points, cell, reach_out);
+    if nearest.is_empty() {
         return;
-    };
-    let Some(box_) = grid_box(
-        base,
-        (lo.0 - reach_out, lo.1 - reach_out),
-        (hi.0 + reach_out, hi.1 + reach_out),
-    ) else {
-        return;
-    };
+    }
     // a bed narrower than two cells is a V of one cell width (spec 5.4), and it is counted once it is dug; the V takes
     // every vertex of the cells its centre line crosses, so that a line between two rows of vertices or on a diagonal
     // still has its bed on both sides of it (review finding I6)
@@ -577,49 +575,41 @@ fn dig_reach(
             .iter()
             .any(|&(from, to)| from.is_finite() && to.is_finite() && along >= from && along <= to)
     };
-    for row in box_.rows.0..=box_.rows.1 {
-        for col in box_.cols.0..=box_.cols.1 {
-            let vertex = vertex_index(base, col, row);
-            let Some(&ground) = base.h.get(vertex) else {
-                continue;
-            };
-            let at = (f64::from(col) * cell, f64::from(row) * cell);
-            let Some((distance, along)) = nearest_on(&reach.points, at) else {
-                continue;
-            };
-            if distance > reach_out {
-                continue;
-            }
-            if left_out(along) {
-                continue;
-            }
-            let Some(bank_top) = levels.bank_top(&reach.id, along) else {
-                continue;
-            };
-            let line = bank_top - depth_m + (distance - bed_half).max(0.0) * slope;
-            let ground = f64::from(ground);
-            if narrow && corner_of_a_crossed_cell(&crossed, col, row) {
-                // the bed of a narrow channel is the V of the cells its line crosses, at the bed depth, held, and a bank
-                // is as low here as everywhere: the cap of BANK_BUILD_MAX_M holds a level far above its ground back
-                bed.claim(vertex, (bank_top - depth_m).min(ground + BANK_BUILD_MAX_M));
-                bed.inside.insert(vertex);
-                continue;
-            }
-            if distance <= top_half {
-                // inside the channel: the bank is built up where the level stands above the ground, and cut where it
-                // stands below it; no bank is built more than BANK_BUILD_MAX_M above its own ground (ruling I5)
-                bed.claim(vertex, line.min(ground + BANK_BUILD_MAX_M));
-                bed.inside.insert(vertex);
-            } else {
-                // beyond the top of the banks the cut goes on at the class's slope up to the ground, never above it,
-                // and a bank that was built falls away at the class's slope to the ground instead of standing as a wall
-                bed.cut(vertex, line, ground);
-                bed.fill(
-                    vertex,
-                    (bank_top - (distance - top_half) * slope).min(ground + BANK_BUILD_MAX_M),
-                    ground,
-                );
-            }
+    let size = base.size;
+    for (&vertex, &(distance, along)) in &nearest {
+        if left_out(along) {
+            continue;
+        }
+        let Some(&ground) = base.h.get(vertex) else {
+            continue;
+        };
+        let (col, row) = vertex_column_and_row(size, vertex);
+        let Some(bank_top) = levels.bank_top(&reach.id, along) else {
+            continue;
+        };
+        let line = bank_top - depth_m + (distance - bed_half).max(0.0) * slope;
+        let ground = f64::from(ground);
+        if narrow && corner_of_a_crossed_cell(&crossed, col, row) {
+            // the bed of a narrow channel is the V of the cells its line crosses, at the bed depth, held, and a bank
+            // is as low here as everywhere: the cap of BANK_BUILD_MAX_M holds a level far above its ground back
+            bed.claim(vertex, (bank_top - depth_m).min(ground + BANK_BUILD_MAX_M));
+            bed.inside.insert(vertex);
+            continue;
+        }
+        if distance <= top_half {
+            // inside the channel: the bank is built up where the level stands above the ground, and cut where it
+            // stands below it; no bank is built more than BANK_BUILD_MAX_M above its own ground (ruling I5)
+            bed.claim(vertex, line.min(ground + BANK_BUILD_MAX_M));
+            bed.inside.insert(vertex);
+        } else {
+            // beyond the top of the banks the cut goes on at the class's slope up to the ground, never above it,
+            // and a bank that was built falls away at the class's slope to the ground instead of standing as a wall
+            bed.cut(vertex, line, ground);
+            bed.fill(
+                vertex,
+                (bank_top - (distance - top_half) * slope).min(ground + BANK_BUILD_MAX_M),
+                ground,
+            );
         }
     }
     if let Some(strip) = channel_strip(reach, levels, bed_half) {
@@ -942,7 +932,106 @@ fn crossed_cells(points: &[Pt], cell: f64) -> BTreeSet<(u32, u32)> {
 fn corner_of_a_crossed_cell(crossed: &BTreeSet<(u32, u32)>, col: u32, row: u32) -> bool {
     [(0_u32, 0_u32), (1, 0), (0, 1), (1, 1)]
         .iter()
-        .any(|&(right, up)| crossed.contains(&(col.saturating_sub(right), row.saturating_sub(up))))
+        .any(|&(left, below)| {
+            crossed.contains(&(col.saturating_sub(left), row.saturating_sub(below)))
+        })
+}
+
+/// The column and the row of a vertex index of a grid of `size` vertices a side.
+fn vertex_column_and_row(size: u32, vertex: usize) -> (u32, u32) {
+    let cells_a_side = usize::try_from(size).unwrap_or(0).max(1);
+    let col = vertex.checked_rem(cells_a_side).unwrap_or(0);
+    let row = vertex.checked_div(cells_a_side).unwrap_or(0);
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "a column and a row of a grid of at most u32::MAX vertices a side"
+    )]
+    let at = (col as u32, row as u32);
+    at
+}
+
+/// The place of `points` nearest every vertex that lies within `reach_out` of it, and how far along the line that place
+/// is, by the index of the vertex.
+///
+/// The line is walked segment by segment, each segment with its own box of the grid, so that the work is bounded by the
+/// box of each segment and not by the box of the whole line (review finding I7). A vertex two segments reach equally
+/// nearly keeps the first, as [`nearest_on`] does, so a bed dug this way is the bed of the walk over the whole line.
+fn nearest_by_vertex(
+    base: &Heightmap,
+    points: &[Pt],
+    cell: f64,
+    reach_out: f64,
+) -> BTreeMap<usize, (f64, f64)> {
+    let mut nearest: BTreeMap<usize, (f64, f64)> = BTreeMap::new();
+    if points.is_empty() || !reach_out.is_finite() || reach_out < 0.0 {
+        return nearest;
+    }
+    let mut met = 0.0_f64;
+    for pair in points.windows(2) {
+        let &[a, b] = pair else {
+            continue;
+        };
+        let span = (b.0 - a.0).hypot(b.1 - a.1);
+        if !span.is_finite() {
+            continue;
+        }
+        let Some(box_) = grid_box(
+            base,
+            (a.0.min(b.0) - reach_out, a.1.min(b.1) - reach_out),
+            (a.0.max(b.0) + reach_out, a.1.max(b.1) + reach_out),
+        ) else {
+            continue;
+        };
+        for row in box_.rows.0..=box_.rows.1 {
+            for col in box_.cols.0..=box_.cols.1 {
+                let vertex = vertex_index(base, col, row);
+                let at = (f64::from(col) * cell, f64::from(row) * cell);
+                let (distance, t) = if span > 0.0 {
+                    let t = (((at.0 - a.0) * (b.0 - a.0) + (at.1 - a.1) * (b.1 - a.1))
+                        / (span * span))
+                        .clamp(0.0, 1.0);
+                    let on = (a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t);
+                    ((at.0 - on.0).hypot(at.1 - on.1), t)
+                } else {
+                    ((at.0 - a.0).hypot(at.1 - a.1), 0.0)
+                };
+                if distance > reach_out {
+                    continue;
+                }
+                let along = met + span * t;
+                match nearest.get(&vertex) {
+                    Some(&(closest, _)) if closest <= distance => {}
+                    _ => {
+                        nearest.insert(vertex, (distance, along));
+                    }
+                }
+            }
+        }
+        met += span;
+    }
+    if points.len() == 1 {
+        // a reach of one point is that place, and the distance to it
+        let Some(&first) = points.first() else {
+            return nearest;
+        };
+        let Some(box_) = grid_box(
+            base,
+            (first.0 - reach_out, first.1 - reach_out),
+            (first.0 + reach_out, first.1 + reach_out),
+        ) else {
+            return nearest;
+        };
+        for row in box_.rows.0..=box_.rows.1 {
+            for col in box_.cols.0..=box_.cols.1 {
+                let at = (f64::from(col) * cell, f64::from(row) * cell);
+                let distance = (at.0 - first.0).hypot(at.1 - first.1);
+                if distance <= reach_out {
+                    nearest.insert(vertex_index(base, col, row), (distance, 0.0));
+                }
+            }
+        }
+    }
+    nearest
 }
 
 /// Where the segments `a`–`b` and `c`–`d` cross, if they do at a single point: `None` for parallel segments and for
@@ -1008,4 +1097,79 @@ fn nearest_on(points: &[Pt], p: Pt) -> Option<(f64, f64)> {
 )]
 fn narrow(value: f64) -> f32 {
     value as f32
+}
+
+#[cfg(test)]
+mod tests {
+    //! The walk of a reach by its segments: the same bed as the walk over the whole line (review finding I7).
+
+    use super::{nearest_by_vertex, nearest_on, vertex_index};
+    use crate::corridor::Pt;
+    use crate::heightmap::Heightmap;
+
+    /// A flat grid of `size` vertices a side, `cell` metres apart.
+    fn flat(size: u32, cell: f32) -> Heightmap {
+        Heightmap {
+            size,
+            cell_m: cell,
+            h: vec![100.0; usize::try_from(size).unwrap_or(0).pow(2)],
+        }
+    }
+
+    #[test]
+    fn the_segment_walk_finds_the_place_the_whole_line_finds() {
+        let cell = 4.0_f64;
+        let base = flat(41, 4.0);
+        let reach_out = 30.0_f64;
+        let shapes: Vec<Vec<Pt>> = vec![
+            // a straight line
+            vec![(20.0, 60.0), (140.0, 60.0)],
+            // a diagonal
+            vec![(20.0, 20.0), (140.0, 140.0)],
+            // a V, whose corner two segments reach equally nearly
+            vec![(20.0, 20.0), (80.0, 140.0), (140.0, 20.0)],
+            // a zigzag of several points, one of them repeated (no length at all)
+            vec![
+                (20.0, 20.0),
+                (20.0, 20.0),
+                (60.0, 120.0),
+                (100.0, 40.0),
+                (140.0, 130.0),
+            ],
+            // a line that leaves the grid on both sides
+            vec![(-50.0, 60.0), (200.0, 90.0)],
+            // a reach of one point
+            vec![(80.0, 80.0)],
+        ];
+        for points in shapes {
+            let walked = nearest_by_vertex(&base, &points, cell, reach_out);
+            for row in 0..base.size {
+                for col in 0..base.size {
+                    let at = (f64::from(col) * cell, f64::from(row) * cell);
+                    let whole = nearest_on(&points, at);
+                    let step = walked.get(&vertex_index(&base, col, row)).copied();
+                    match (step, whole) {
+                        (Some((walked_m, walked_along)), Some((whole_m, whole_along))) => {
+                            assert!(
+                                (walked_m - whole_m).abs() < 1e-12,
+                                "{points:?}: at {at:?} the walk is {walked_m} m away, the line {whole_m} m"
+                            );
+                            assert!(
+                                (walked_along - whole_along).abs() < 1e-9,
+                                "{points:?}: at {at:?} the walk is {walked_along} m along, the line {whole_along} m"
+                            );
+                        }
+                        (None, Some((whole_m, _))) => assert!(
+                            whole_m > reach_out,
+                            "{points:?}: at {at:?} the walk found nothing, the line is {whole_m} m away"
+                        ),
+                        (Some(_), None) => {
+                            panic!("{points:?}: the line has no nearest place at {at:?}")
+                        }
+                        (None, None) => {}
+                    }
+                }
+            }
+        }
+    }
 }
