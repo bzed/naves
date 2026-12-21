@@ -816,7 +816,12 @@ fn dig_lake(
                 .get(&vertex)
                 .map_or(depth_m, |distance| shore_depth(*distance, depth_m));
             deepest_m = deepest_m.max(reached);
-            bed.cut(vertex, level - reached, f64::from(ground));
+            // what the lake digs is the water's ground, held against the roads and the rails as a channel's bed is
+            // (review finding N2): a road across the bed may not fill it back up
+            if level - reached < f64::from(ground) {
+                bed.cut(vertex, level - reached, f64::from(ground));
+                bed.inside.insert(vertex);
+            }
         }
     }
     if deepest_m < SWIM_DEPTH_M

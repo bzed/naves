@@ -743,6 +743,111 @@ fn the_grid_solve_keeps_the_bed_under_the_road() {
 }
 
 #[test]
+fn a_lake_s_dug_vertices_are_held_below_its_level() {
+    // What the carve digs in a lake is the water's ground, as a channel's bed is (water plan Task 5, review finding N2):
+    // a road across the lake or beside it may not fill the bed and the shore back up, and what it does there is the
+    // water's finding, not a conflict of the corridor's.
+    let (_dir, env, proj) = setup();
+    let p = common::project_water_lake(&proj);
+    let water_on = Stages {
+        water: true,
+        rail: false,
+        ..Stages::DEFAULT
+    };
+    let on = generate_with(&proj, &p, &env.tools(), water_on, &quiet).unwrap();
+    let off = generate_with(
+        &proj,
+        &p,
+        &env.tools(),
+        Stages {
+            water: false,
+            ..water_on
+        },
+        &quiet,
+    )
+    .unwrap();
+    let plan = plan_of(&proj, &p, &env, &off.base, water_on);
+    let water_plan = plan.water.as_ref().expect("the plan has the water");
+    let (carved, _findings) = naves_core::water::beds::carve(
+        &off.base,
+        &water_plan.network,
+        &water_plan.levels,
+        &std::collections::BTreeMap::new(),
+        p.water.lake_depth_m,
+    );
+    let level = water_plan
+        .levels
+        .lake_level
+        .values()
+        .copied()
+        .next()
+        .expect("the lake has a level");
+    let tol = naves_core::water::beds::HELD_TOL_M;
+    // the vertices the water dug: the carved ground lies below the ground the map gives
+    let dug: Vec<usize> = carved
+        .heightmap
+        .h
+        .iter()
+        .enumerate()
+        .filter(|(vertex, z)| {
+            off.base
+                .h
+                .get(*vertex)
+                .is_some_and(|ground| f64::from(**z) < f64::from(*ground) - tol)
+        })
+        .map(|(vertex, _)| vertex)
+        .collect();
+    let raised: Vec<(usize, f64, f64)> = dug
+        .iter()
+        .filter_map(|vertex| {
+            let &bed = carved.heightmap.h.get(*vertex)?;
+            let &built = on.heightmap.h.get(*vertex)?;
+            (f64::from(built) > f64::from(bed) + tol)
+                .then(|| (*vertex, f64::from(bed), f64::from(built)))
+        })
+        .collect();
+    assert!(
+        dug.len() > 100,
+        "the lake dug {} vertices, too few to tell: {:?}",
+        dug.len(),
+        level
+    );
+    assert!(
+        raised.is_empty(),
+        "{} of {} vertices the lake dug are filled back up by the roads: {:?}",
+        raised.len(),
+        dug.len(),
+        &raised[..raised.len().min(5)]
+    );
+    // and no vertex of the lake ends above its level
+    let above: Vec<(usize, f64)> = dug
+        .iter()
+        .filter_map(|vertex| {
+            let &built = on.heightmap.h.get(*vertex)?;
+            (f64::from(built) > level + tol).then(|| (*vertex, f64::from(built)))
+        })
+        .collect();
+    assert!(
+        above.is_empty(),
+        "{} of {} vertices the lake dug end above its level {level:.2} m: {:?}",
+        above.len(),
+        dug.len(),
+        &above[..above.len().min(5)]
+    );
+    // the road across the lake's bed is the water's finding
+    assert!(
+        on.violations
+            .iter()
+            .any(|v| matches!(v.rule, Rule::RoadInWater)),
+        "the road fills the lake's bed and nothing says so: {:?}",
+        on.violations
+            .iter()
+            .filter(|v| matches!(v.rule, Rule::RoadInWater | Rule::RoadConflict))
+            .collect::<Vec<_>>()
+    );
+}
+
+#[test]
 fn the_water_stage_s_findings_reach_the_report() {
     // What the water stage itself finds reaches the build's violations (water plan Task 5; review finding T1): the dip
     // fixture has a pond too small to swim in and a stream that arrives under the lake it flows into. Neither is there

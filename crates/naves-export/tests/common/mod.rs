@@ -838,6 +838,48 @@ pub const CREST_FOOT_HALF_M: f64 = 25.0;
 /// How far the crest of [`project_water_crest`] falls for each metre along the stream, in metres (2 m over the map).
 pub const CREST_FALL: f64 = 0.002;
 
+/// A lake 80 m across at (500, 500) on ground that is 500 m everywhere, a road across it at y = 500 and a road beside
+/// it at y = 445, 15 m from its outline (review finding N2, fix round 2).
+///
+/// The flat ground makes the lake's level 500 m, so its bed is the project's `water.lake_depth_m` below that, and the
+/// roads meet a bed 3 m below the ground they come from. The road across the lake fills the bed back up unless the water's
+/// dug vertices are held, and the road beside it shapes the lake's shore.
+pub fn project_water_lake(proj: &Path) -> Project {
+    let nodes: Vec<(i64, f64, f64)> = vec![
+        // the road across the lake, west to east
+        (200, 250.0, 500.0),
+        (201, 400.0, 500.0),
+        (202, 460.0, 500.0),
+        (203, 540.0, 500.0),
+        (204, 600.0, 500.0),
+        (205, 750.0, 500.0),
+        // the road beside the lake, 15 m from its outline
+        (210, 250.0, 445.0),
+        (211, 400.0, 445.0),
+        (212, 600.0, 445.0),
+        (213, 750.0, 445.0),
+        // the lake, 80 m across
+        (220, 460.0, 460.0),
+        (221, 540.0, 460.0),
+        (222, 540.0, 540.0),
+        (223, 460.0, 540.0),
+    ];
+    let ways: Vec<DrawnWay<'_>> = vec![
+        (
+            600,
+            vec![200, 201, 202, 203, 204, 205],
+            vec![("highway", "tertiary")],
+        ),
+        (610, vec![210, 211, 212, 213], vec![("highway", "tertiary")]),
+        (
+            620,
+            vec![220, 221, 222, 223, 220],
+            vec![("natural", "water")],
+        ),
+    ];
+    write_project(proj, dem_sloped(0.0, 0.0), &by_place(&nodes), &[], &ways)
+}
+
 /// A stream along the crest of a rise [`CREST_M`] high and 50 m across at its foot, and a road across the rise at right
 /// angles at y = 600 (review finding I2, fix round 1).
 ///

@@ -398,6 +398,12 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- **A lake's dug bed and shore are held against the roads and the rails**: the carve dug the bed, but no lake vertex was
+  marked as the water's ground, so a road across a lake filled the bed back up (972 lake vertices by more than 0.3 m on a
+  real map, 717 of them above the lake's level) and a road beside it shaped the shore, with nothing said about it. A lake's
+  dug vertices now stand as a channel's bed does, and a road that fills one is reported as `road_in_water`. With the water
+  stage on only.
+
 - **The water's bank ties reach the height solve of a build with no railway**: they were handed to the solve only when a
   track was placed, so with the rail stage off — the default — no tie of the water reached any road: a road cut through a
   stream's bank top stood in the water with nothing holding it and nothing said. They now reach that solve in every
