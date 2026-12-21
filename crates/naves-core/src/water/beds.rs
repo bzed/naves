@@ -116,7 +116,8 @@ pub struct Carved {
     pub strips: Vec<RoadStrip>,
     /// The vertices of the crest of a bank beyond the channel's own top width, not held, in ascending order, with the height of
     /// the water surface they keep in: a road or a track may shape them, and where the ground ends under the surface the build
-    /// reports it as the water's finding (review finding N9).
+    /// reports it as the water's finding (review finding N9). A creek has no entry: it carries no water, so there is no surface
+    /// that its bank could end under; the bank top of a creek is the top of its dry bed.
     pub ring: Vec<(usize, f64)>,
     /// How many vertices were cut deeper than [`DEEP_CUT_M`].
     pub deep_cuts: usize,

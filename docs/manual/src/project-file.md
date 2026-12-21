@@ -300,7 +300,10 @@ A reach's level follows the ground it runs on, and it follows the **lower** of i
 line: a stream on a hillside therefore comes down the slope instead of a bank being built up beside it, and a bank that is
 still built is at most a metre above the ground it stands on, wherever its crest really stands on the terrain grid, and falls
 away outside at its class's slope; only where a lake backs the reach up may a bank stand higher. A level can come down this
-way, never up. The bed, the banks within the channel's own top width and every vertex in a lake's water are held against
+way, never up. The limit has a price on steep ground: the bank on the
+downhill side is built a metre high at most and falls away at its class's slope, so where the ground falls faster than
+that across the reach, the water can stand over the ground beside the foot of its lower bank; the level is not taken
+further down for that. The bed, the banks within the channel's own top width and every vertex in a lake's water are held against
 roads and tracks; the crest ring outside that width is dug but not held, so a road may shape it, and where it ends under
 the water's surface there that is reported as `road_in_water` (`rail_in_water` for a railway). The cut beyond a bank
 starts at its crest, so no ditch is left behind a bank on a fine grid. Where a reach falls fast, the bed is dug deeper
