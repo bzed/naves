@@ -1310,16 +1310,15 @@ fn the_beds_the_water_holds_are_among_the_vertices_the_grid_solve_keeps_in_a_bui
 }
 
 #[test]
-fn a_water_tie_the_road_cannot_keep_reaches_the_report_in_every_build() {
-    // The finding of a tie the height solve gave up reaches the build's violations, with the rail stage off and on (review
-    // finding N11; the grid solve's own report is tested in naves-core). The river across the crest is wider than the crest is flat, so the
-    // road, which has to climb 2 m to its bank top in a few metres, lies 0.17 m under it at the crossing.
-    for (rail, grid) in [(false, false), (true, false)] {
+fn a_water_tie_the_road_cannot_keep_reaches_the_report_in_a_joint_build() {
+    // The finding of a tie the height solve gave up reaches the build's violations in a joint build, with the rail stage off
+    // and on (review finding N11). The river across the crest is wider than the crest is flat, so the road, which has to
+    // climb 2 m to its bank top in a few metres, lies 0.17 m under it at the crossing. The grid solve holds the road at its
+    // bank top on this fixture and has nothing to give up; its report of a tie that lands on no joint is tested in
+    // naves-core (`a_water_tie_with_no_joint_within_four_metres_is_reported_as_in_the_joint_solve`).
+    for rail in [false, true] {
         let (_dir, env, proj) = setup();
-        let mut p = common::project_water_crest_river(&proj);
-        if grid {
-            p.roads.height_solve = naves_core::project::HeightSolve::Grid;
-        }
+        let p = common::project_water_crest_river(&proj);
         let on = generate_with(
             &proj,
             &p,
@@ -1339,7 +1338,7 @@ fn a_water_tie_the_road_cannot_keep_reaches_the_report_in_every_build() {
             .collect();
         assert!(
             !tied.is_empty(),
-            "rail stage {rail}, grid {grid}: no finding of a tie the road cannot keep: {:?}",
+            "rail stage {rail}: no finding of a tie the road cannot keep: {:?}",
             on.violations
                 .iter()
                 .filter(|v| v.rule == Rule::RoadInWater)
