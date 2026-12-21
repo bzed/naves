@@ -89,8 +89,10 @@ pub struct Carved {
 /// top for, and a bed and a shore in every lake that has a level. `lake_depth_m` is the project's
 /// `[water] lake_depth_m`, the depth of a lake's bed below its level.
 ///
-/// A span a reach leaves out at a culvert or a ford is empty here: the crossings are the next task's (water plan
-/// Task 7), and every reach is dug over its whole length today.
+/// `spans` are the parts of a reach to leave undug, by the id of the reach, as `(from, to)` in metres along it from where
+/// the water enters it: a crossing that takes the bed, a culvert or a ford, is the crossing's (water plan Task 7). A span
+/// that is not a number, or one that ends before it starts, is not believed and the reach is dug there. Empty digs every
+/// reach over its whole length, which is what the build does today.
 ///
 /// What could not be made is reported: a lake whose bed cannot reach [`SWIM_DEPTH_M`]
 /// ([`Rule::LakeTooShallow`]).
@@ -99,6 +101,7 @@ pub fn carve(
     base: &Heightmap,
     net: &FlowNetwork,
     levels: &Levels,
+    spans: &BTreeMap<String, Vec<(f64, f64)>>,
     lake_depth_m: f64,
 ) -> (Carved, Vec<Violation>) {
     let _span = tracing::debug_span!("fn.water.carve").entered();
@@ -116,7 +119,8 @@ pub fn carve(
         shallow: Vec::new(),
     };
     for reach in &net.reaches {
-        dig_reach(base, reach, levels, cell, &mut bed);
+        let out = spans.get(&reach.id).map_or(&[][..], Vec::as_slice);
+        dig_reach(base, reach, levels, cell, out, &mut bed);
     }
     for lake in &net.lakes {
         dig_lake(base, lake, levels, depth, cell, &mut bed);
@@ -407,10 +411,18 @@ fn figures(channel: Channel) -> (f64, f64, f64) {
     (bed_m, depth_m, slope)
 }
 
-/// Digs the channel of `reach` into the terrain of `base` from the bank top of `levels`, over its whole length.
+/// Digs the channel of `reach` into the terrain of `base` from the bank top of `levels`, over its whole length less the
+/// `spans` it leaves to a crossing.
 ///
 /// Nothing is dug for a reach of no points or one the solve has no bank top for: there is no line and no level to dig to.
-fn dig_reach(base: &Heightmap, reach: &Reach, levels: &Levels, cell: f64, bed: &mut Bed) {
+fn dig_reach(
+    base: &Heightmap,
+    reach: &Reach,
+    levels: &Levels,
+    cell: f64,
+    spans: &[(f64, f64)],
+    bed: &mut Bed,
+) {
     let (bed_m, depth_m, slope) = figures(reach.channel);
     let narrow = bed_m < 2.0 * cell;
     let bed_half = if narrow { cell / 2.0 } else { bed_m / 2.0 };
@@ -430,6 +442,12 @@ fn dig_reach(base: &Heightmap, reach: &Reach, levels: &Levels, cell: f64, bed: &
     if narrow {
         *bed.narrow.entry(reach.class).or_insert(0) += 1;
     }
+    // the parts a crossing takes are its own (water plan Task 7): no bed, no bank and no cut there
+    let left_out = |along: f64| {
+        spans
+            .iter()
+            .any(|&(from, to)| from.is_finite() && to.is_finite() && along >= from && along <= to)
+    };
     for row in box_.rows.0..=box_.rows.1 {
         for col in box_.cols.0..=box_.cols.1 {
             let vertex = vertex_index(base, col, row);
@@ -441,6 +459,9 @@ fn dig_reach(base: &Heightmap, reach: &Reach, levels: &Levels, cell: f64, bed: &
                 continue;
             };
             if distance > reach_out {
+                continue;
+            }
+            if left_out(along) {
                 continue;
             }
             let Some(bank_top) = levels.bank_top(&reach.id, along) else {

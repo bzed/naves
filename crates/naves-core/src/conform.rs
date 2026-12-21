@@ -1138,12 +1138,7 @@ fn record_held(
         if difference <= CONFLICT_M {
             continue;
         }
-        let key = (
-            other.owner >= area_start,
-            water,
-            region(at.0),
-            region(at.1),
-        );
+        let key = (other.owner >= area_start, water, region(at.0), region(at.1));
         let rail = other.rank >= crate::profile::RAIL_RANK;
         let worst = clashes.entry(key).or_insert((difference, at, rail));
         if difference > worst.0 {
@@ -1252,9 +1247,7 @@ fn claim_cores(
         // finding is the hand's (water plan Task 5, ruling I1). `held` is the union of the two masks
         let is_held = held.get(vertex).copied().unwrap_or(false);
         let by_hand = is_held && hand.get(vertex).copied().unwrap_or(false);
-        let by_water = is_held
-            && !by_hand
-            && water.get(vertex).copied().unwrap_or(false);
+        let by_water = is_held && !by_hand && water.get(vertex).copied().unwrap_or(false);
         if is_held {
             record_held(
                 &mut held_clashes,
@@ -1506,8 +1499,9 @@ pub fn conform_held(
     };
     let under = bridge_ceilings(bridges, grid);
     let own = own_strips(bridges, strips);
-    let (cores, clashes, lot_clashes, held_clashes) =
-        claim_cores(strips, patches, areas, grid, base, &under, &own, held, hand, water);
+    let (cores, clashes, lot_clashes, held_clashes) = claim_cores(
+        strips, patches, areas, grid, base, &under, &own, held, hand, water,
+    );
     if cores.iter().all(Option::is_none) && under.iter().all(Option::is_none) {
         return Ok(unchanged(base));
     }

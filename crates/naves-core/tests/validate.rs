@@ -2756,7 +2756,11 @@ fn a_conflict_with_the_water_s_bed_says_so_and_is_the_water_s_finding() {
         "{}",
         found[0].message
     );
-    assert!(!found[0].message.contains("by hand"), "{}", found[0].message);
+    assert!(
+        !found[0].message.contains("by hand"),
+        "{}",
+        found[0].message
+    );
     // the same for a railway
     let mut c = conformed();
     c.conflicts.push(RoadConflict {
@@ -2771,12 +2775,12 @@ fn a_conflict_with_the_water_s_bed_says_so_and_is_the_water_s_finding() {
     let v = run(&net(vec![]), &Profiles::default(), &c, &[], &[], &[], &[]);
     let found = only(Rule::RailInWater, &v);
     assert_eq!(found.len(), 1, "{v:?}");
+    assert!(found[0].message.contains("railway"), "{}", found[0].message);
     assert!(
-        found[0].message.contains("railway"),
+        !found[0].message.contains("by hand"),
         "{}",
         found[0].message
     );
-    assert!(!found[0].message.contains("by hand"), "{}", found[0].message);
 }
 
 #[test]

@@ -286,6 +286,21 @@ gets a 60 m platform of game size (not scaled with the map) centred on it, on bo
 the right for a halt or stop; beside a double track the platforms stand outside its bed. The objects are laid only where the
 track has a solved profile (not in a tunnel); an abandoned line (a trackbed) gets none, and no platform is laid beside a railway bridge.
 
+## `[water]`
+
+How the water of the map is built. The water stage itself is off (`WATER_ENABLED` in
+`crates/naves-core/src/water.rs`), so nothing of it reaches a build yet and the section only sets what the stage will do
+once it is turned on. A project without the section has the defaults.
+
+| Field | Default | Valid values |
+|---|---|---|
+| `lake_depth_m` | 3.0 | 1.5 to 30, finite; how far a lake's bed lies below its level, in metres |
+
+`lake_depth_m` is the depth of every lake's bed below the lake's level: the bed is dug inside the outline, the shore runs
+down to it (1:5), and a lake whose water cannot reach 1.5 m — the depth a player swims in — is reported
+([`lake_too_shallow`](troubleshooting.md)) once the stage is on. 1.5 is the shallowest value; a deeper bed is a longer
+shore, since the shore's run grows with the depth.
+
 ## `[vegetation]`
 
 The seed and the overall density of the vegetation fills; [Vegetation](vegetation.md) says what the stage places (it

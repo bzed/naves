@@ -6593,7 +6593,15 @@ fn place_roads(
                 .lots
                 .as_ref()
                 .map_or_else(Vec::new, |report| area_patches(&report.surfaces));
-            roads.conformed = Some(conform_held(base, &beds, &[], &lot_patches, &[], held, &[])?);
+            roads.conformed = Some(conform_held(
+                base,
+                &beds,
+                &[],
+                &lot_patches,
+                &[],
+                held,
+                &[],
+            )?);
         }
         return Ok(roads);
     }
@@ -6652,10 +6660,12 @@ fn place_roads(
     let carved = water.as_ref().map(|plan| {
         let _span = tracing::debug_span!("stage.water_beds").entered();
         let started = std::time::Instant::now();
+        // no span is left out yet: the crossings that take a bed are Task 7's
         let (carved, findings) = naves_core::water::beds::carve(
             base,
             &plan.network,
             &plan.levels,
+            &BTreeMap::new(),
             plan.lake_depth_m,
         );
         progress(&format!(
@@ -6691,7 +6701,9 @@ fn place_roads(
     };
     // the same vertices, told apart: a place the water holds and the user's hand does not is the water's finding
     // (ruling I1), and a shaping after a solve holds the union without asking again
-    let beds_water: &[bool] = carved.as_ref().map_or(&[], |(carved, _)| carved.held.as_slice());
+    let beds_water: &[bool] = carved
+        .as_ref()
+        .map_or(&[], |(carved, _)| carved.held.as_slice());
     let patches = level_patches(&junctions, f64::from(base.cell_m));
     // the lots' smooth ground is a polygon patch beside the discs of the junctions
     let lot_patches = net
@@ -6788,7 +6800,8 @@ fn place_roads(
                 let (humped, ground) = track.crossing_humps(&net, &profiles.strips);
                 if !ground.is_empty() {
                     conformed.heightmap =
-                        conform_held(&conformed.heightmap, &ground, &[], &[], &[], held_any, &[])?.heightmap;
+                        conform_held(&conformed.heightmap, &ground, &[], &[], &[], held_any, &[])?
+                            .heightmap;
                 }
                 // and the ground between a bed and a road beside it is one slope from the one to the other; nothing else is
                 // shaped again (the solve's road keeps its cross fall)

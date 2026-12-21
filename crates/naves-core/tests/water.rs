@@ -4961,7 +4961,7 @@ fn a_river_bed_is_surface_minus_depth_with_1_5_banks() {
         [1, 2],
     )]);
     let levels = flat_bank(&net, 100.0);
-    let (carved, _findings) = carve(&base, &net, &levels, DEFAULT_LAKE_DEPTH_M);
+    let (carved, _findings) = carve(&base, &net, &levels, &BTreeMap::new(), DEFAULT_LAKE_DEPTH_M);
     let bed = bed_of(WaterClass::River, 100.0);
     assert_close(bed, 98.0);
     // the bed across its width, from the centre line out to its 7.5 m
@@ -4994,7 +4994,7 @@ fn a_narrow_stream_is_a_one_cell_v() {
         [1, 2],
     )]);
     let levels = flat_bank(&net, 100.0);
-    let (carved, _findings) = carve(&base, &net, &levels, DEFAULT_LAKE_DEPTH_M);
+    let (carved, _findings) = carve(&base, &net, &levels, &BTreeMap::new(), DEFAULT_LAKE_DEPTH_M);
     let bed = bed_of(WaterClass::Stream, 100.0);
     assert_close(bed, 99.4);
     // the row the line runs on is the bed
@@ -5017,7 +5017,7 @@ fn the_channel_s_figures_are_the_corridor_s() {
         [1, 2],
     )]);
     let levels = flat_bank(&net, 100.0);
-    let (carved, _findings) = carve(&base, &net, &levels, DEFAULT_LAKE_DEPTH_M);
+    let (carved, _findings) = carve(&base, &net, &levels, &BTreeMap::new(), DEFAULT_LAKE_DEPTH_M);
     let channel = Channel::of(WaterClass::Stream, None);
     // the bed is the class's 3 m wide and the banks reach the bank top 2.1 m from the centre line
     assert_close(channel.top_m(), 4.2);
@@ -5054,7 +5054,7 @@ fn a_level_above_the_ground_gets_built_banks() {
         [1, 2],
     )]);
     let levels = flat_bank(&net, 103.0);
-    let (carved, _findings) = carve(&base, &net, &levels, DEFAULT_LAKE_DEPTH_M);
+    let (carved, _findings) = carve(&base, &net, &levels, &BTreeMap::new(), DEFAULT_LAKE_DEPTH_M);
     // the bed is filled 1 m up, to the bank top less the depth
     assert_close(vertex_at(&carved.heightmap, 50, 60), 101.0);
     assert_close(vertex_at(&carved.heightmap, 50, 54), 101.0);
@@ -5083,7 +5083,13 @@ fn a_moved_reach_is_dug_where_it_was_moved_to_and_not_where_it_was_drawn() {
     let mut lines: BTreeMap<String, Vec<Pt>> = BTreeMap::new();
     lines.insert("30#0".to_string(), vec![(20.0, 70.0), (80.0, 70.0)]);
     let moved = drawn.clone().with_lines(&lines, &BTreeMap::new());
-    let (carved, _findings) = carve(&base, &moved, &levels, DEFAULT_LAKE_DEPTH_M);
+    let (carved, _findings) = carve(
+        &base,
+        &moved,
+        &levels,
+        &BTreeMap::new(),
+        DEFAULT_LAKE_DEPTH_M,
+    );
     let bed = bed_of(WaterClass::Stream, 100.0);
     // the bed is where the reach was moved to
     assert_close(vertex_at(&carved.heightmap, 50, 70), bed);
@@ -5126,7 +5132,7 @@ fn no_reach_is_left_undug() {
         },
         &[],
     );
-    let (carved, _findings) = carve(&base, &net, &levels, DEFAULT_LAKE_DEPTH_M);
+    let (carved, _findings) = carve(&base, &net, &levels, &BTreeMap::new(), DEFAULT_LAKE_DEPTH_M);
     for reach in &net.reaches {
         let depth = reach.channel.depth_m;
         let length = reach.length_m();
@@ -5174,7 +5180,7 @@ fn the_lower_bed_wins_at_a_confluence_and_leaves_no_wall() {
     );
     let net = net_of(vec![high, low]);
     let levels = beds_levels(&net, |id, _| if id == "up#0" { 100.0 } else { 96.0 }, &[]);
-    let (carved, _findings) = carve(&base, &net, &levels, DEFAULT_LAKE_DEPTH_M);
+    let (carved, _findings) = carve(&base, &net, &levels, &BTreeMap::new(), DEFAULT_LAKE_DEPTH_M);
     let lower = bed_of(WaterClass::Stream, 96.0);
     let higher = bed_of(WaterClass::Stream, 100.0);
     // the vertex the two beds both cover takes the lower of them
@@ -5209,7 +5215,7 @@ fn a_deep_cut_is_counted_and_stopped() {
         [1, 2],
     )]);
     let levels = flat_bank(&net, 100.0);
-    let (carved, _findings) = carve(&base, &net, &levels, DEFAULT_LAKE_DEPTH_M);
+    let (carved, _findings) = carve(&base, &net, &levels, &BTreeMap::new(), DEFAULT_LAKE_DEPTH_M);
     let bed = bed_of(WaterClass::River, 100.0);
     // the bed is dug where the ground stands 20 m above the bank top
     assert_close(vertex_at(&carved.heightmap, 50, 10), bed);
@@ -5229,7 +5235,7 @@ fn a_lake_bed_is_deep_enough_to_swim() {
     net.lakes
         .push(lake_around("osm/way/20", (100.0, 100.0), 80.0));
     let levels = beds_levels(&net, |_, _| 100.0, &[("osm/way/20", 100.0)]);
-    let (carved, findings) = carve(&base, &net, &levels, DEFAULT_LAKE_DEPTH_M);
+    let (carved, findings) = carve(&base, &net, &levels, &BTreeMap::new(), DEFAULT_LAKE_DEPTH_M);
     // the bed is the level less the depth, from 15 m inside the outline on
     assert_close(vertex_at(&carved.heightmap, 100, 100), 97.0);
     assert_close(vertex_at(&carved.heightmap, 100, 125), 97.0);
@@ -5243,7 +5249,7 @@ fn a_lake_bed_is_deep_enough_to_swim() {
     // an 80 m lake is deep enough to swim in, so nothing is reported
     assert!(findings.is_empty(), "{findings:?}");
     // the depth is the project's, not a constant of the carve
-    let (deeper, _) = carve(&base, &net, &levels, 5.0);
+    let (deeper, _) = carve(&base, &net, &levels, &BTreeMap::new(), 5.0);
     assert_close(vertex_at(&deeper.heightmap, 100, 100), 95.0);
 }
 
@@ -5257,7 +5263,7 @@ fn a_lake_too_shallow_to_swim_in_is_reported() {
     net.lakes
         .push(lake_around("osm/way/20", (100.0, 100.0), 10.0));
     let levels = beds_levels(&net, |_, _| 100.0, &[("osm/way/20", 100.0)]);
-    let (carved, findings) = carve(&base, &net, &levels, DEFAULT_LAKE_DEPTH_M);
+    let (carved, findings) = carve(&base, &net, &levels, &BTreeMap::new(), DEFAULT_LAKE_DEPTH_M);
     assert_eq!(findings.len(), 1, "{findings:?}");
     let finding = findings.first().expect("no finding for the shallow lake");
     assert_eq!(finding.rule, Rule::LakeTooShallow);
@@ -5284,7 +5290,7 @@ fn the_shore_slopes_1_to_5() {
     net.lakes
         .push(lake_around("osm/way/20", (100.0, 100.0), 80.0));
     let levels = beds_levels(&net, |_, _| 100.0, &[("osm/way/20", 100.0)]);
-    let (carved, _findings) = carve(&base, &net, &levels, DEFAULT_LAKE_DEPTH_M);
+    let (carved, _findings) = carve(&base, &net, &levels, &BTreeMap::new(), DEFAULT_LAKE_DEPTH_M);
     let shore = |row: u32| vertex_at(&carved.heightmap, 100, row);
     // 5 m and 10 m inside the outline of a lake whose edge lies at y = 140
     let (near, far) = (shore(135), shore(130));
@@ -5310,7 +5316,7 @@ fn an_island_stays_land_and_an_intermittent_lake_gets_no_bed() {
         |_, _| 100.0,
         &[("osm/way/20", 100.0), ("osm/way/21", 100.0)],
     );
-    let (carved, _findings) = carve(&base, &net, &levels, DEFAULT_LAKE_DEPTH_M);
+    let (carved, _findings) = carve(&base, &net, &levels, &BTreeMap::new(), DEFAULT_LAKE_DEPTH_M);
     // the island's own ground is land: the level there, and the bed nowhere near it
     assert_close(vertex_at(&carved.heightmap, 100, 100), 100.0);
     // the water around it is the bed, where the lake is more than a shore's run from every ring of it
@@ -5319,6 +5325,42 @@ fn an_island_stays_land_and_an_intermittent_lake_gets_no_bed() {
     assert_close(vertex_at(&carved.heightmap, 100, 85), 99.0);
     // the intermittent lake is untouched
     assert_close(vertex_at(&carved.heightmap, 60, 160), 100.0);
+}
+
+#[test]
+fn a_span_is_left_undug_for_a_crossing() {
+    // The spans are the parts of a reach the crossings take (water plan Task 7): a culvert or a ford is the road's, and
+    // the bed is not dug there. They are given in metres along the reach from where the water enters it, by reach id; the
+    // build gives none today, so every reach is dug over its whole length.
+    let base = grid(1.0, 100.0, |_, _| 100.0);
+    let net = net_of(vec![line_of(
+        "30#0",
+        WaterClass::River,
+        vec![(10.0, 50.5), (90.0, 50.5)],
+        [1, 2],
+    )]);
+    let levels = flat_bank(&net, 100.0);
+    let bed = bed_of(WaterClass::River, 100.0);
+    let mut spans: BTreeMap<String, Vec<(f64, f64)>> = BTreeMap::new();
+    spans.insert("30#0".to_string(), vec![(30.0, 40.0)]);
+    let (carved, _findings) = carve(&base, &net, &levels, &spans, DEFAULT_LAKE_DEPTH_M);
+    // 30 to 40 m along the reach is x 40 to 50: the bed there is the ground's own height
+    for col in 40..=50 {
+        assert_close(vertex_at(&carved.heightmap, col, 50), 100.0);
+    }
+    // and dug before and after it
+    assert_close(vertex_at(&carved.heightmap, 30, 50), bed);
+    assert_close(vertex_at(&carved.heightmap, 60, 50), bed);
+    // the held vertices follow the dig
+    let size = usize::try_from(base.size).unwrap_or(0);
+    let index = |col: u32, row: u32| {
+        usize::try_from(row).unwrap_or(0) * size + usize::try_from(col).unwrap_or(0)
+    };
+    assert!(carved.held.get(index(30, 50)).copied().unwrap_or(false));
+    assert!(!carved.held.get(index(45, 50)).copied().unwrap_or(false));
+    // no spans at all is the whole reach, as the build does it
+    let (whole, _findings) = carve(&base, &net, &levels, &BTreeMap::new(), DEFAULT_LAKE_DEPTH_M);
+    assert_close(vertex_at(&whole.heightmap, 45, 50), bed);
 }
 
 #[test]
@@ -5333,7 +5375,7 @@ fn a_bed_holds_the_vertices_it_set_and_the_channels_come_back_as_strips() {
         [1, 2],
     )]);
     let levels = flat_bank(&net, 100.0);
-    let (carved, _findings) = carve(&base, &net, &levels, DEFAULT_LAKE_DEPTH_M);
+    let (carved, _findings) = carve(&base, &net, &levels, &BTreeMap::new(), DEFAULT_LAKE_DEPTH_M);
     let size = usize::try_from(base.size).unwrap_or(0);
     assert_eq!(carved.held.len(), size * size);
     // the bed is held and the ground beside it is not

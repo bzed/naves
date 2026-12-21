@@ -17,6 +17,9 @@ All notable changes to this project are documented here. The format follows
   stage carves are held ground, as hand-shaped ground is, but a place where one of them keeps its height is the water's
   finding and not "ground you shaped by hand". Where hand-shaped ground and a bed hold the same vertex, the hand's stays
   and the finding is yours. The water stage is still off, so nothing of this reaches a build yet.
+- **`carve` takes the spans of a reach it leaves undug** (water plan Task 7): `beds::carve` takes the parts of a reach a
+  crossing takes, by reach id and in metres along it, and digs no bed, bank or cut there. The build gives none yet, so
+  every reach is dug over its whole length.
 - **New project setting `[water] lake_depth_m` (default 3.0, 1.5 to 30)**: how far a lake's bed lies below its level, in
   metres. The bed is dug inside the lake's outline and its shore runs 1:5 down to it, so the bed is flat where the lake is
   more than five times this depth wide inside; the shallowest value is the depth a player swims in (~1.5 m). The water
