@@ -206,8 +206,8 @@ gets the depth of that place, one anywhere else is not sunk, whichever fill it c
 All of them are in `naves.toml`; see [Project file](project-file.md#vegetation) for the fields.
 
 - `[vegetation]` has `seed` (every random choice starts from it, so the same inputs and the same seed give the same
-  trees), `density` (a factor on every fill; 0 plants nothing), `density_variation` (0 to 1, default 0.5: how much the
-  density of the forests varies across the map) and `tree_line_profile` (`"alpine"`, `"boreal"` or
+  trees), `density` (a factor on every fill; 0 plants nothing), `density_variation` (0 to 1, default 0.5: how loose the stands of
+  the forest and the tree groups may be, and how much the density of the edge, undergrowth and scrub varies) and `tree_line_profile` (`"alpine"`, `"boreal"` or
   `"dry"`; without it the climate decides).
 - `[[vegetation.band]]` sets which species grow at which height.
 - `[[fill]]` replaces one of the fourteen presets (spacing, density, slope limits, scale, models).

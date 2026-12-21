@@ -41,7 +41,7 @@ use naves_core::vegetation::fills::{
 use naves_core::vegetation::forest::{
     Forest, Wood, close_line_gaps, forest, osm_species, paint_forest_floor,
 };
-use naves_core::vegetation::stands::stand_at;
+use naves_core::vegetation::stands::{Age, stand_at};
 use naves_core::vegetation::tags::{Kind as ModelKind, Leaf, SHIPPED_TAGS, TreeTags, read_tags};
 use naves_formats::osm::{Node, OsmData, Way};
 
@@ -1240,29 +1240,112 @@ fn plain(p: Project, code: Option<&dyn Fn(f64, f64) -> u8>) -> Veg {
     Veg::new(p, code, osm, Surroundings::default(), hm)
 }
 
+/// The species that have forest models of all three size classes under the project's climate: only their trees show
+/// the shares of the sizes of an age.
+fn species_with_all_sizes(v: &Veg) -> Vec<String> {
+    let has = |species: &str, size: u8| {
+        v.tags.values().any(|t| {
+            t.species == species
+                && t.kind == ModelKind::Tree
+                && t.variant.is_none()
+                && t.size == size
+                && t.stand == naves_core::vegetation::tags::Stand::Forest
+                && t.climate.contains(&v.p.climate)
+        })
+    };
+    let all: std::collections::BTreeSet<&str> =
+        v.tags.values().map(|t| t.species.as_str()).collect();
+    all.into_iter()
+        .filter(|s| (1..=3).all(|size| has(s, size)))
+        .map(str::to_owned)
+        .collect()
+}
+
 #[test]
 fn a_default_forest_is_spaced_by_its_crowns() {
     // design 9.9 replaced the 250 trees per ha and the sizes 50:35:15 of 5.5: the trees stand a crown apart and the
     // sizes follow the age of the stand (the fill of a project keeps the old numbers, see
     // `a_fill_of_the_project_keeps_its_spacing`)
     let v = plain(project(), Some(&forest_cover));
-    let objects = v.run(300.0, 300.0, 500.0, 500.0);
+    let objects = v.run(100.0, 100.0, 900.0, 900.0);
     assert_unique_ids(&objects);
-    let trees: Vec<_> = of(&objects, "forest")
-        .into_iter()
-        .filter(|o| within_box(o, 300.0, 300.0, 500.0, 500.0))
-        .collect();
-    let per_ha = trees.len() as f64 / 4.0;
-    assert!(
-        (60.0..=400.0).contains(&per_ha),
-        "{per_ha} trees per ha ({} in 4 ha)",
-        trees.len()
-    );
-    // every size of a stand's age stands somewhere
-    for size in 1..=3 {
-        assert!(trees.iter().any(|o| v.tag(o).size == size), "size {size}");
-    }
+    let trees = forest_trees(&objects, 300.0, 556.0);
     assert!(trees.iter().all(|o| v.tag(o).kind == ModelKind::Tree));
+    // at the closest k (the project has no variation) every pair keeps 0.65 of its crowns, and at least 3 m; the
+    // old 250 trees per hectare at 4.5 m do not
+    let mut nearest = f64::INFINITY;
+    for (i, a) in trees.iter().enumerate() {
+        for b in trees.iter().skip(i + 1) {
+            let d = (a.x - b.x).hypot(a.y - b.y);
+            assert!(d >= 3.0 - 1.0e-9, "two trees {d} m apart");
+            nearest = nearest.min(d / (crown_of(&v, a) + crown_of(&v, b)));
+        }
+    }
+    assert!(
+        (0.65 - 1.0e-9..=0.65 * 1.15).contains(&nearest),
+        "the nearest pair keeps {nearest} of its crowns"
+    );
+    // the sizes follow the age of the stand, in the trees of species that have all three sizes
+    let qualified = species_with_all_sizes(&v);
+    assert!(qualified.len() >= 3, "{qualified:?}");
+    let seed = v.p.vegetation.seed;
+    // per age: trees by size, pooled over the stands with enough such trees
+    let mut by_stand: BTreeMap<u64, (Age, [usize; 3])> = BTreeMap::new();
+    for o in of(&objects, "forest") {
+        let t = v.tag(o);
+        if !qualified.contains(&t.species) {
+            continue;
+        }
+        let at = (o.x, o.y);
+        let s = stand_at(seed, &v.p.scale, v.forest.wood(at), at);
+        let entry = by_stand.entry(s.key).or_insert((s.age, [0; 3]));
+        entry.1[usize::from(t.size - 1)] += 1;
+    }
+    let mut pooled: BTreeMap<&str, [usize; 3]> = BTreeMap::new();
+    for (age, sizes) in by_stand
+        .values()
+        .filter(|(_, s)| s.iter().sum::<usize>() >= 60)
+    {
+        let name = match age {
+            Age::Young => "young",
+            Age::Middle => "middle",
+            Age::Old => "old",
+        };
+        let sum = sizes.iter().sum::<usize>() as f64;
+        let share: Vec<f64> = sizes.iter().map(|n| *n as f64 / sum).collect();
+        let wanted: [f64; 3] = match age {
+            Age::Young => [0.80, 0.20, 0.0],
+            Age::Middle => [0.15, 0.70, 0.15],
+            Age::Old => [0.05, 0.25, 0.70],
+        };
+        for (got, want) in share.iter().zip(wanted) {
+            assert!(
+                (got - want).abs() <= 0.2,
+                "a {name} stand has sizes {share:?}, wanted {wanted:?}"
+            );
+        }
+        let pool = pooled.entry(name).or_default();
+        for (p, n) in pool.iter_mut().zip(sizes) {
+            *p += n;
+        }
+    }
+    for (name, wanted) in [
+        ("young", [0.80, 0.20, 0.0]),
+        ("middle", [0.15, 0.70, 0.15]),
+        ("old", [0.05, 0.25, 0.70]),
+    ] {
+        let sizes = pooled
+            .get(name)
+            .unwrap_or_else(|| panic!("no {name} stand"));
+        let sum = sizes.iter().sum::<usize>() as f64;
+        for (n, want) in sizes.iter().zip(wanted) {
+            let got = *n as f64 / sum;
+            assert!(
+                (got - want).abs() <= 0.1,
+                "{name} stands have the size shares {sizes:?}, wanted {wanted:?}"
+            );
+        }
+    }
     // nothing but meadow outside
     assert!(
         of(&v.run(0.0, 0.0, 90.0, 90.0), "forest")
@@ -4019,8 +4102,12 @@ fn density_variation_zero_gives_every_stand_the_closest_k() {
         ratio
     };
     let closest = forest_with(varied(0.0), flat_sized(1000.0));
-    // (the least distance of 3 m only widens the pairs of small crowns)
-    assert!(nearest_ratio(&closest) >= 0.65 - 1.0e-9);
+    // (the least distance of 3 m only widens the pairs of small crowns; a k that is too large keeps more)
+    let nearest = nearest_ratio(&closest);
+    assert!(
+        (0.65 - 1.0e-9..=0.65 * 1.15).contains(&nearest),
+        "the nearest pair keeps {nearest} of its crowns"
+    );
     let count = |v: &Veg| forest_trees(&v.run(100.0, 100.0, 900.0, 900.0), 150.0, 850.0).len();
     let loose = forest_with(varied(1.0), flat_sized(1000.0));
     let (all, some) = (count(&closest), count(&loose));
@@ -4796,4 +4883,38 @@ fn density_scales_the_forest() {
     let (none, half, one, two) = (count(0.0), count(0.5), count(1.0), count(2.0));
     assert_eq!(none, 0);
     assert!(0 < half && half < one && one < two, "{half} {one} {two}");
+}
+
+#[test]
+fn a_tree_groups_disc_has_a_hole_only_with_a_fill_of_the_project() {
+    let discs = |p: Project| {
+        let v = plain(p, Some(&group_cover));
+        let fills = vegetation_fills(&v.input());
+        let groups: Vec<_> = fills
+            .areas
+            .iter()
+            .filter(|a| a.preset == "tree_group")
+            .map(|a| (a.rings.len(), a.density_factor))
+            .collect();
+        let centres = fills
+            .points
+            .iter()
+            .filter(|p| p.preset == "tree_group")
+            .count();
+        (groups, centres)
+    };
+    // the crowns keep the centre tree's own crown free: no hole, factor 1
+    let (default, centres) = discs(stand_project(0.0));
+    assert!(
+        !default.is_empty() && centres >= default.len(),
+        "{default:?} {centres}"
+    );
+    assert!(default.iter().all(|d| *d == (1, 1.0)), "{default:?}");
+    // a `[[fill]]` keeps the hole around the centre tree and a factor above 1
+    let mut p = stand_project(0.0);
+    p.fills.push(override_fill("tree_group", 4.5, 250.0));
+    let (own, own_centres) = discs(p);
+    assert_eq!(own.len(), default.len());
+    assert_eq!(own_centres, centres);
+    assert!(own.iter().all(|d| *d == (2, 2.0)), "{own:?}");
 }

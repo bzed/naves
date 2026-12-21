@@ -77,7 +77,8 @@ pub const PRESET_IDS: [&str; 14] = [
 
 /// The default presets of a climate (the spacings are minimum distances, so that the density asked for is within
 /// what the spacing allows, about `0.62 / spacing²` per square metre); `overrides` replace the preset with the same
-/// id. Along a line or a row the spacing is the distance between objects, and the density is not used.
+/// id. `forest` and `tree_group` are spaced by their crowns (`crowns`, design 9.9): their spacing is the least
+/// distance of 3 m and their density is not used; an override of them is not. Along a line or a row the spacing is the distance between objects, and the density is not used.
 #[must_use]
 pub fn presets(climate: Climate, overrides: &[FillPreset]) -> BTreeMap<String, FillPreset> {
     let (forest_density, undergrowth_density) = match climate {
@@ -934,8 +935,9 @@ fn crowned(input: &VegetationInput<'_>, id: &str) -> bool {
     !input.project.fills.iter().any(|f| f.id == id)
 }
 
-/// The factor of the density that varies across the map (design 9.8) at `at`; the forest, its edge, the undergrowth,
-/// the scrub and the tree groups multiply their share by it. A dense stand and the belt's thickets do not ask.
+/// The factor of the density that varies across the map (design 9.8) at `at`; the forest edge, the undergrowth, the
+/// scrub and the forest and tree groups of a project's `[[fill]]` multiply their share by it. The default forest and
+/// tree groups have their closeness from the stand instead (design 9.9), a dense stand and the belt's thickets do not ask.
 fn varied_density(input: &VegetationInput<'_>, at: (f64, f64)) -> f64 {
     density_variation_factor(
         input.project.vegetation.seed,
@@ -1093,7 +1095,10 @@ pub fn share_at(input: &VegetationInput<'_>, preset: &str, at: (f64, f64)) -> f6
 ///
 /// For `forest`, `forest_edge`, `undergrowth`, `tree_group`, `tree_row`, `park` and `single_tree` without a
 /// species the choice follows the altitude band at the place (its real height), the leaf type that OSM gives the
-/// forest there, the preset's size classes and stand, and the climate. Only models without a variant are chosen,
+/// forest there, the preset's size classes and stand, and the climate. The default `forest` and `tree_group` (with
+/// `crowns`) choose by the stand of the place instead (design 9.9): the species from the stand's weights over the
+/// band's trees and the species OpenStreetMap names, the size from the stand's age, a dense stand (design 9.6) by its
+/// conifer recipe, and the recipe above where no species has a model. Only models without a variant are chosen,
 /// except `Winter` and `Frozen` on snow under a cold climate. Where the build moved the ground by one metre or
 /// more only trees of size 1 and 2 stand (design 9.4, rule 6, switched in one place). A single tree takes a model
 /// of its `species` or `genus` if the tag file has one. Under a dry climate palms, figs and oleander stand only

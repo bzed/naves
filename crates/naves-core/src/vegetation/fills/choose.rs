@@ -676,10 +676,12 @@ fn species_tables(input: &VegetationInput<'_>) -> SpeciesTables {
                         wet,
                         cap,
                     };
-                    has.insert(
-                        (n, leaf_code(leaf), wet, cap),
-                        has_model(input, name, leaf, flags),
-                    );
+                    let any = has_model(input, name, leaf, flags);
+                    has.insert((n, leaf_code(leaf), wet, cap), any);
+                    // a name that no model matches (a species of OpenStreetMap, which is untrusted) gets no tables
+                    if !any {
+                        continue;
+                    }
                     for snowy in [false, climate == Climate::Cold] {
                         for group in [false, true] {
                             for age in AGES {

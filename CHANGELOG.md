@@ -21,9 +21,11 @@ All notable changes to this project are documented here. The format follows
   area name the species of its stands. `density` divides `k` by its square root. A `[[fill]]` of `forest` or
   `tree_group` keeps its spacing and density; the old 250 trees per hectare and the size shares 50:35:15 are gone from
   the default forest.
-- The forest density varies across the map (`[vegetation] density_variation`, 0 to 1, default 0.5): a seeded noise
-  makes woods loose in one place and closed in the next. `density` is the upper end; dense stands, belt thickets,
-  rows, lines, single trees, parks and orchards keep their density. 0 gives the uniform density of before.
+- The density of the forest edge, the undergrowth, the scrub and a `[[fill]]` of `forest` or `tree_group` varies across
+  the map (`[vegetation] density_variation`, 0 to 1, default 0.5): a seeded noise makes woods loose in one place and
+  closed in the next. `density` is the upper end; dense stands, belt thickets, rows, lines, single trees, parks and
+  orchards keep their density. 0 gives the uniform density of before. The default forest and tree groups use
+  `density_variation` for the closeness of their stands instead (see the entry on stands above).
 - The small Scots pines of the dwarf-pine belt are the `1f` forest model at full size, sunk by a random depth between
   0.6 and 1.0 m (`[vegetation] belt_pine_sink_m`, a smallest and largest depth, 0 to 20 m, default `[0.6, 1.0]`;
   `belt_pine_scale`, default `[1.0, 1.0]`). The depth follows from the seed and the place. A pine you move or replace
