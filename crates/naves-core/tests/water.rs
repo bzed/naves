@@ -5106,6 +5106,10 @@ fn a_moved_reach_is_dug_where_it_was_moved_to_and_not_where_it_was_drawn() {
 }
 
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "three slopes and three lines, each with its checks, read in one place"
+)]
 fn a_bank_on_a_cross_slope_has_its_crest_on_the_first_vertices_outside_the_bed() {
     // The crest of a channel on a hillside lies on the first vertices outside the bed, at the bank top and at most
     // [`naves_core::water::beds::BANK_BUILD_MAX_M`] above their own ground; from there the apron falls at the class's
@@ -5119,6 +5123,8 @@ fn a_bank_on_a_cross_slope_has_its_crest_on_the_first_vertices_outside_the_bed()
         for (id, line) in [
             ("stream#0", vec![(40.0, 300.0), (400.0, 300.0)]),
             ("stream#1", vec![(40.0, 60.0), (400.0, 100.0)]),
+            // a quarter of a cell off the grid line
+            ("stream#2", vec![(40.0, 300.5), (400.0, 300.5)]),
         ] {
             let net = net_of(vec![line_of(id, WaterClass::Stream, line.clone(), [1, 2])]);
             let (levels, _found) = water_levels(&net, &base);
@@ -5190,6 +5196,36 @@ fn a_bank_on_a_cross_slope_has_its_crest_on_the_first_vertices_outside_the_bed()
                 crest.len(),
                 &faults[..faults.len().min(6)]
             );
+            // the ground the game reads (interpolated between the vertices) rises to the water's surface on both sides of
+            // the bed, within a cell and a half of the line: the bank is there, whichever way the line lies on the grid
+            let (nx, ny) = (-run_y / run, run_x / run);
+            for k in 1..24 {
+                let t = f64::from(k) / 24.0;
+                let along = 2.0 + t * (run - 4.0);
+                let Some(bank_top) = levels.bank_top(id, along) else {
+                    continue;
+                };
+                let surface = bank_top - BANK_FREEBOARD_M;
+                let centre = (
+                    a.0 + (b.0 - a.0) * (along / run),
+                    a.1 + (b.1 - a.1) * (along / run),
+                );
+                for side in [-1.0_f64, 1.0] {
+                    let highest = (1..=12)
+                        .map(|step| {
+                            let offset = side * f64::from(step) * 0.25 * cell;
+                            carved
+                                .heightmap
+                                .sample_game(centre.0 + nx * offset, centre.1 + ny * offset)
+                        })
+                        .fold(f64::MIN, f64::max);
+                    assert!(
+                        highest >= surface - tol,
+                        "{id} on a {slope} slope: the ground {} of the bed at {centre:?} reaches {highest:.3} m, the water stands at {surface:.3} m",
+                        if side < 0.0 { "right" } else { "left" }
+                    );
+                }
+            }
             // and no vertex is filled more than a bank may be built up
             let most = naves_core::water::beds::BANK_BUILD_MAX_M + tol;
             let over: Vec<(usize, f64)> = carved
