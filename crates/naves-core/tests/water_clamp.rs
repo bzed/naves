@@ -76,14 +76,10 @@ fn a_deeper_channel_digging_a_higher_bed_away_takes_the_surface_down_with_it() {
     let reach = &net.reaches[0];
     let knots = &levels.reach_surface["1#0"];
     let low = lowered_surface(&ground, reach, knots, &[], knots[knots.len() - 1].1);
-    let depth = reach.channel.depth_m - 0.3;
     let mut lowered = 0;
-    let mut worst_over = f64::NEG_INFINITY;
     let mut previous = f64::INFINITY;
     for along in (0..=300).map(f64::from) {
         let q = at(&low, along);
-        let p = (300.0, 100.0 + along);
-        let own = f64::from(ground.sample(p.0, p.1).height) + depth;
         // never higher than what the level solve gave, never rising downstream
         assert!(
             q <= at(knots, along) + 1e-9,
@@ -94,8 +90,6 @@ fn a_deeper_channel_digging_a_higher_bed_away_takes_the_surface_down_with_it() {
             "{along}: the surface rises downstream"
         );
         previous = q;
-        // not over the bed that is there plus the water depth, but for the 0.5 m that is left alone
-        worst_over = worst_over.max(q - own);
         if q < at(knots, along) - 0.01 {
             lowered += 1;
         }
@@ -103,10 +97,23 @@ fn a_deeper_channel_digging_a_higher_bed_away_takes_the_surface_down_with_it() {
         assert!(q >= knots.last().unwrap().1 - 1e-9);
     }
     assert!(lowered > 20, "only {lowered} m of the stream are lowered");
-    assert!(
-        worst_over <= LOWER_MIN_M + 0.05,
-        "the surface stands {worst_over:.2} m over the bed and the water depth"
-    );
+    // the dug stretch holds its water up to the sill at its downstream end, and the bed that is intact again past it
+    // (the river ends at y = 250) carries the water the level solve gave
+    for along in (160..=300).map(f64::from) {
+        assert!(
+            (at(&low, along) - at(knots, along)).abs() < 1e-6,
+            "{along}: the intact bed carries {} instead of {}",
+            at(&low, along),
+            at(knots, along)
+        );
+    }
+    let sill = at(&low, 160.0);
+    for along in (0..=140).map(f64::from) {
+        assert!(
+            at(&low, along) >= sill - 1e-9,
+            "{along}: the water is under the sill"
+        );
+    }
 }
 
 #[test]
@@ -220,8 +227,8 @@ fn the_pieces_follow_the_lowered_surface_and_never_stand_higher_than_planned() {
         &BTreeMap::new(),
     );
     let knots = &levels.reach_surface["1#0"];
-    let mut worst_over_bed = f64::NEG_INFINITY;
     let mut checked = 0;
+    let mut on_intact_bed = 0;
     for object in surfaces
         .objects
         .iter()
@@ -236,15 +243,145 @@ fn the_pieces_follow_the_lowered_surface_and_never_stand_higher_than_planned() {
             "the piece at {along:.0} m stands {:.2} m over the planned level",
             surface_at_centre - at(knots, along)
         );
-        let own = f64::from(ground.sample(300.0, object.y).height) + 0.3;
-        worst_over_bed = worst_over_bed.max(surface_at_centre - own);
+        // the bed is intact again from y = 260: the water is on it, not sunk under it
+        if along > 170.0 {
+            let own = f64::from(ground.sample(300.0, object.y).height) + 0.3;
+            assert!(
+                (surface_at_centre - own).abs() < 0.5,
+                "the piece at {along:.0} m stands {:.2} m from its own bed and water depth",
+                surface_at_centre - own
+            );
+            on_intact_bed += 1;
+        }
         checked += 1;
     }
     assert!(checked > 5);
     assert!(
-        worst_over_bed < 1.0,
-        "a piece stands {worst_over_bed:.2} m over its own bed and water depth"
+        on_intact_bed > 3,
+        "{on_intact_bed} pieces on the intact bed"
     );
+}
+
+/// A stream whose bed is dug 3 m deeper from 60 m to the end of a 200 m reach (a mouth that has been lowered), on ground that
+/// falls at 2 %.
+fn stream_dug_to_the_end(dug_from: f64, dug_to: f64) -> (Heightmap, FlowNetwork, Vec<(f64, f64)>) {
+    let base = grid(1.0, 600.0, |x, y| {
+        let ground = 500.0 - 0.02 * y;
+        if (x - 300.0).abs() < 8.0 && (dug_from + 100.0..dug_to + 100.0).contains(&y) {
+            ground - 3.0
+        } else {
+            ground
+        }
+    });
+    let net = one_reach(
+        "1#0",
+        WaterClass::Stream,
+        3.0,
+        bent_line((300.0, 100.0), &[0.0], 200.0),
+    );
+    let depth = net.reaches[0].channel.depth_m - 0.3;
+    // the level solve's surface: the intact ground's own line plus the water depth
+    let knots = vec![(0.0, 498.0 + depth), (200.0, 494.0 + depth)];
+    (base, net, knots)
+}
+
+#[test]
+fn the_water_stands_at_the_bed_plus_the_waters_own_depth_where_the_bed_is_dug_to_the_end() {
+    // pins the height of the clamp: ground on the centre line + depth_m - 0.3 (not depth_m)
+    let (base, net, knots) = stream_dug_to_the_end(60.0, 210.0);
+    let depth = net.reaches[0].channel.depth_m - 0.3;
+    let low = lowered_surface(&base, &net.reaches[0], &knots, &[], 480.0);
+    for along in [80.0, 100.0, 140.0, 180.0] {
+        let want = f64::from(base.sample(300.0, 100.0 + along).height) + depth;
+        // the dug stretch runs to the end of the reach: its sill is its own end
+        assert!(
+            (at(&low, along) - want).abs() < 0.05,
+            "{along}: {} against the bed plus the water depth {want}",
+            at(&low, along)
+        );
+    }
+}
+
+#[test]
+fn a_pit_followed_by_an_intact_bed_keeps_the_water_on_the_intact_bed() {
+    // 60 to 80 m dug 3 m, the rest intact: the water past the pit is the level solve's, the pit holds it up to its sill
+    let (base, net, knots) = stream_dug_to_the_end(60.0, 80.0);
+    let low = lowered_surface(&base, &net.reaches[0], &knots, &[], 494.0);
+    for along in (80..=199).map(f64::from) {
+        assert!(
+            (at(&low, along) - at(&knots, along)).abs() < 1e-6,
+            "{along}: {} against {}",
+            at(&low, along),
+            at(&knots, along)
+        );
+    }
+    let sill = at(&knots, 80.0);
+    for along in (60..80).map(f64::from) {
+        assert!(
+            (at(&low, along) - sill).abs() < 1e-6,
+            "{along}: the pit does not hold its water up to the sill, {} against {sill}",
+            at(&low, along)
+        );
+    }
+    for along in (0..60).map(f64::from) {
+        assert!((at(&low, along) - at(&knots, along)).abs() < 1e-6);
+    }
+}
+
+#[test]
+fn a_creek_on_a_dug_away_ridge_is_taken_down_with_its_ground() {
+    // The creek's banks were read from a ridge at 800 m that the build has dug away: the final ground along it is 760 m.
+    let ridge = grid(2.0, 600.0, |_, y| if y < 300.0 { 800.0 } else { 750.0 });
+    let mut net = one_reach(
+        "1#0",
+        WaterClass::Creek,
+        2.0,
+        bent_line((300.0, 100.0), &[0.0], 200.0),
+    );
+    net.reaches[0].nodes = [1, 2];
+    // it flows into a stream, which the dug-away ground takes down as well
+    let mut stream = one_reach(
+        "2#0",
+        WaterClass::Stream,
+        3.0,
+        bent_line((300.0, 300.0), &[0.0], 100.0),
+    )
+    .reaches;
+    stream[0].nodes = [2, 3];
+    net.reaches.extend(stream);
+    let levels = levels_of(&net, &ridge);
+    assert!(
+        !levels.reach_surface.contains_key("1#0"),
+        "a creek has no surface"
+    );
+    let dug = grid(2.0, 600.0, |_, y| if y < 300.0 { 760.0 } else { 750.0 });
+    let lowered = lowered_levels(&dug, &net, &levels);
+    let knots = lowered
+        .reach_surface
+        .get("1#0")
+        .expect("the dug-away creek gets a surface");
+    let depth = net.reaches[0].channel.depth_m - 0.3;
+    for &(along, height) in knots.iter().filter(|k| k.0 < 190.0) {
+        assert!(
+            height <= 760.0 + depth + 1e-6 && height > 759.0,
+            "{height} at {along} is not the ground plus the water depth"
+        );
+    }
+    // a creek on intact ground keeps no surface of its own
+    assert!(
+        !lowered_levels(&ridge, &net, &levels)
+            .reach_surface
+            .contains_key("1#0")
+    );
+    // and its wet stretch is laid on it
+    let catalog = water_catalog();
+    let planes = lake_planes(&dug, &net, &lowered, &catalog);
+    let surfaces = surface_objects(&dug, &net, &levels, &planes, &catalog, 7, &BTreeMap::new());
+    for (id, level) in &surfaces.levels {
+        if id.preset == "water" {
+            assert!(level.height < 765.0, "a piece stands at {}", level.height);
+        }
+    }
 }
 
 /// A river (`1#0`) that flows into a stream (`1#1`) at y = 250, where another river digs the stream's bed away: the stream's

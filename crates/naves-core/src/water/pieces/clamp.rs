@@ -8,7 +8,9 @@
 //! over its own ground: 2,193 m of the streams of a real map had a bed more than 1 m deeper under the water than designed.
 //! [`lowered_surface`] takes the surface down to the bed that is there: at no place higher than the finished ground on the
 //! centre line plus the water depth of the channel ([`Channel::depth_m`] less [`BANK_FREEBOARD_M`]) once it stands more than
-//! [`LOWER_MIN_M`] over that, never rising downstream, and never lower than the level the reach ends at (a confluence or a
+//! [`LOWER_MIN_M`] over that, except that a pit holds the water up to its sill: the surface at a station is the highest
+//! capped value at or below it downstream, so that a bed that is intact again past a dug-away stretch carries its own water
+//! (fix round 3). Creeks, which carry no surface, are clamped from their bank profile less the freeboard. It never rises downstream, and never lower than the level the reach ends at (a confluence or a
 //! lake), nor within the stretches a lake holds the water of the reach up in. Where a reach flows into another, the level it
 //! ends at is where the lowered surface of that one begins, so that a tributary meets the main water; [`lowered_levels`] works
 //! from the mouth upstream for it. The level solve, the carve and the ties of roads
@@ -18,7 +20,7 @@ use std::collections::BTreeMap;
 
 use super::reaches::profile_at;
 use super::{line_at, line_length};
-use crate::corridor::Pt;
+use crate::corridor::{Pt, WaterClass};
 use crate::heightmap::Heightmap;
 use crate::roadnet::NO_NODE;
 use crate::water::BANK_FREEBOARD_M;
@@ -64,26 +66,40 @@ pub fn lowered_surface(
     let extent = f64::from(base.size - 1) * f64::from(base.cell_m);
     let mut lowered: Vec<(f64, f64)> = Vec::with_capacity(stations.len());
     let mut changed = false;
-    let mut running = f64::INFINITY;
+    // the level a stretch holds is the one its sill downstream holds up: the highest capped value at or below it
+    let cap_at = |along: f64, level: f64| -> f64 {
+        let held = backed
+            .iter()
+            .any(|&(from, to)| along >= from && along <= to);
+        match line_at(&reach.points, along) {
+            Some(p) if !held && on_map(p, extent) => {
+                let cap = f64::from(base.sample(p.0, p.1).height) + depth;
+                if level - cap > LOWER_MIN_M {
+                    cap
+                } else {
+                    level
+                }
+            }
+            _ => level,
+        }
+    };
+    let mut sills: Vec<f64> = Vec::with_capacity(stations.len());
+    for &along in &stations {
+        let Some(level) = profile_at(knots, along) else {
+            return knots.to_vec();
+        };
+        sills.push(cap_at(along, level));
+    }
+    let mut sill = f64::NEG_INFINITY;
+    for value in sills.iter_mut().rev() {
+        sill = sill.max(*value);
+        *value = sill;
+    }
     for (n, &along) in stations.iter().enumerate() {
         let Some(level) = profile_at(knots, along) else {
             return knots.to_vec();
         };
-        let held = backed
-            .iter()
-            .any(|&(from, to)| along >= from && along <= to);
-        let cap = match line_at(&reach.points, along) {
-            Some(p) if !held && on_map(p, extent) => {
-                f64::from(base.sample(p.0, p.1).height) + depth
-            }
-            _ => f64::INFINITY,
-        };
-        let wanted = if level - cap > LOWER_MIN_M {
-            cap
-        } else {
-            level
-        };
-        running = running.min(wanted);
+        let running = sills.get(n).copied().unwrap_or(level);
         // never under the level the reach ends at, and never above what the level solve gave
         let surface = if n + 1 == stations.len() {
             // the end is where the next reach begins
@@ -155,8 +171,23 @@ pub fn lowered_levels(base: &Heightmap, net: &FlowNetwork, levels: &Levels) -> L
         let Some(reach) = net.reaches.get(index) else {
             continue;
         };
-        let Some(knots) = levels.reach_surface.get(&reach.id) else {
-            continue;
+        // a creek carries no surface: its banks' top less the freeboard is the bed its water would hold
+        let creek: Vec<(f64, f64)>;
+        let (knots, is_creek) = if let Some(knots) = levels.reach_surface.get(&reach.id) {
+            (knots, false)
+        } else {
+            let Some(bank) = levels
+                .reach_bank_top
+                .get(&reach.id)
+                .filter(|_| reach.class == WaterClass::Creek)
+            else {
+                continue;
+            };
+            creek = bank
+                .iter()
+                .map(|&(along, top)| (along, top - BANK_FREEBOARD_M))
+                .collect();
+            (&creek, true)
         };
         let own_end = knots.last().map_or(f64::NEG_INFINITY, |k| k.1);
         // the lowest start among the reaches it flows into that are lowered, but not above its own end
@@ -174,10 +205,11 @@ pub fn lowered_levels(base: &Heightmap, net: &FlowNetwork, levels: &Levels) -> L
             own_end
         };
         let backed = levels.backed.get(&reach.id).map_or(&[][..], Vec::as_slice);
-        out.reach_surface.insert(
-            reach.id.clone(),
-            lowered_surface(base, reach, knots, backed, floor),
-        );
+        let surface = lowered_surface(base, reach, knots, backed, floor);
+        // a creek keeps no surface of its own unless it was taken down
+        if !is_creek || surface != *knots {
+            out.reach_surface.insert(reach.id.clone(), surface);
+        }
     }
     out
 }

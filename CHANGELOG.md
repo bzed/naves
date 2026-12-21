@@ -33,8 +33,9 @@ All notable changes to this project are documented here. The format follows
   reach whose visible piece edges, as laid, stand more than 1 m over dry ground for 10 m or more (a lake: 0.3 m and 16 m2). The water stage is
   still off, so nothing of this reaches a build yet. The profile the pieces follow is limited by the ground the build
   finished: where a deeper channel beside a reach dug its bed away, the surface is taken down to the bed that is there plus
-  the channel's own water depth, never rises downstream, and ends where the reach it flows into begins (not under a
-  lake's backwater); the level solve, the carve and the ties of roads and rails are not changed. No piece or stone
+  the channel's own water depth, with a pit holding its water up to its sill downstream (a bed that is intact again past a
+  dug-away stretch carries its own water), never rises downstream, and ends where the reach it flows into begins (not under a
+  lake's backwater); creeks are taken down with their ground the same way; the level solve, the carve and the ties of roads and rails are not changed. No piece or stone
   group is laid off the map, and a reach longer than 4 km between two ends of its water gets a warning instead of silent
   gaps.
 
