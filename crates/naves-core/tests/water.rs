@@ -7358,3 +7358,80 @@ fn the_same_input_gives_the_same_water() {
     );
     assert_eq!(first.0.counts, second.0.counts);
 }
+
+/// How many pieces of a preset the water of a map laid.
+fn piece_count(surfaces: &naves_core::water::pieces::Surfaces, preset: &str) -> usize {
+    surfaces
+        .objects
+        .iter()
+        .filter(|object| object.id.preset == preset)
+        .count()
+}
+
+#[test]
+fn a_bend_is_laid_with_whole_pieces_and_one_on_its_bisector() {
+    // A bend used to be walked in a cascade of short pieces, each reaching back over 80 % of its own length (ruling 1 of
+    // the second round): "dozens of short pieces" for a single corner. A piece now overlaps its neighbour by at most half
+    // of itself, and where no whole piece can follow the line, one piece is laid on the bend's bisector with a window as
+    // long as the 0.5 m of the chord tolerance allow and no shorter.
+    let catalog = water_catalog();
+    // a 24 m river of a bend of a right angle in the middle: 11 pieces in the cascade, 5 now
+    let base = grid(2.0, 700.0, |_, _| 100.0);
+    let net = one_reach(
+        "1#0",
+        WaterClass::River,
+        24.0,
+        bent_line((300.0, 300.0), &[0.0, 90.0], 12.0),
+    );
+    let (surfaces, _carved, _levels) = surfaces_of(&net, &base, &catalog, 11);
+    let pieces = piece_count(&surfaces, "water");
+    let bends = piece_count(&surfaces, "water-bend");
+    assert_eq!(bends, 1, "a river of one bend got {bends} pieces of a bend");
+    assert!(
+        pieces + bends <= 6,
+        "a 24 m river of one bend got {pieces} pieces and {bends} of a bend"
+    );
+    // the piece of the bend stands on the bisector: half a right angle between the two branches
+    let reach = net.reaches.first().unwrap();
+    let bend = surfaces
+        .objects
+        .iter()
+        .find(|object| object.id.preset == "water-bend")
+        .unwrap();
+    let corner = along_line(&reach.points, 12.0);
+    let (_, yaw, ..) = footprint(bend, &catalog);
+    let distance = (bend.x - corner.0).hypot(bend.y - corner.1);
+    assert!(
+        distance < 15.0,
+        "the piece of the bend stands {distance:.1} m from the corner of the river"
+    );
+    assert!(
+        (yaw.to_degrees() - 45.0).abs() < 5.0,
+        "the piece of the bend is turned {:.1} degrees, not the 45 of the bisector",
+        yaw.to_degrees()
+    );
+
+    // a winding stream of a kilometre, bends of 40 degrees every 100 m: 128 pieces in the cascade, 80 now
+    let mut turns = vec![0.0_f64];
+    for i in 0..10 {
+        turns.push(if i % 2 == 0 { 40.0 } else { -40.0 });
+    }
+    let base = grid(2.0, 2048.0, |_, _| 100.0);
+    let net = one_reach(
+        "2#0",
+        WaterClass::Stream,
+        5.0,
+        bent_line((400.0, 300.0), &turns, 100.0),
+    );
+    let (surfaces, _carved, _levels) = surfaces_of(&net, &base, &catalog, 13);
+    let pieces = piece_count(&surfaces, "water");
+    let bends = piece_count(&surfaces, "water-bend");
+    assert!(
+        bends >= 9,
+        "a winding kilometre got {bends} pieces of a bend, not one for each of its nine"
+    );
+    assert!(
+        pieces + bends <= 90,
+        "a winding kilometre got {pieces} pieces and {bends} of a bend"
+    );
+}

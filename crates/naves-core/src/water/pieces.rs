@@ -10,7 +10,11 @@
 //! line is taken whose own span stays within [`CHORD_SIDEWAYS_M`] of the line and whose surface stays within
 //! [`PROFILE_ABOVE_M`] over the profile. Water overlaps without a seam (section 9.6), so the pieces need no exact ends;
 //! a piece is centred on its chord, so it reaches past the joint at both ends and no wedge opens on the outside of a
-//! bend.
+//! bend, where a piece overlaps its neighbour by what the bend takes out of it — by at most half of itself (ruling 1 of
+//! the second round), which bounds how many pieces a bend spends. A bend no whole piece can follow is laid with **one
+//! piece on the bend's own bisector**, its window as long as [`CHORD_SIDEWAYS_M`] allows and no shorter: 1.4 m at a
+//! right angle, 3.9 m at 30 degrees. Its own sheet is longer than its window, so it covers the corner and the wedge
+//! outside it, and no cascade of short pieces is needed.
 //!
 //! **Everything is scaled uniformly** (ruling 2): Chernarus scales every water piece the same on all three axes
 //! (section 9.1), and an across-only scale is lost between the server and the client (section 9.4). A stream piece is
@@ -612,6 +616,9 @@ struct Laid {
     scale: f64,
     /// Where its surface runs and how it is tilted.
     fit: Fit,
+    /// Whether it is the piece of a bend, laid on the bend's own bisector rather than along a chord of the line: its
+    /// chord cuts the corner, so its trough is the corner's and not the reach's.
+    bend: bool,
 }
 
 impl Laid {
@@ -672,6 +679,7 @@ fn chain(
                     along_m: at,
                     scale,
                     fit: forced,
+                    bend: false,
                 });
             }
             let Some(fit) = fit_span(&|t| profile(offset + t), length, class) else {
@@ -685,26 +693,130 @@ fn chain(
                     along_m: at,
                     scale,
                     fit,
+                    bend: false,
                 });
                 break;
             }
         }
-        let Some(one) = chosen.or(fallback) else {
+        let (one, next) = if let Some(one) = chosen {
+            let length = one.length_m().max(ACROSS_STEP_M);
+            // the next piece starts early enough that the wedge on the outside of a bend does not open at the water's
+            // width: the pieces overlap by what the bend takes out of them (ruling 1)
+            // a point `piece_half` to the side of the joint lies `piece_half * tan(turn)` past the end edge of the piece
+            // that ends there, so that is what the next piece has to reach back; the turn is the one of the chord the
+            // next piece is laid along, which is not the line's direction at the joint. A piece overlaps another by at
+            // most half of it (ruling 1 of the second round), which bounds how many pieces a bend spends.
+            let turn = two_chord_turn(points, at + length, length, one.chord.direction());
+            let overlap = (piece_half * turn.tan()).clamp(0.0, 0.5 * length);
+            (one, (at + length - overlap).max(at + ACROSS_STEP_M))
+        } else if let Some(bend) = bend_piece(points, profile, pieces, scale, class, at, to) {
+            // a bend no whole piece can follow: one piece on the bend's bisector, its window as long as the 0.5 m of
+            // the chord tolerance allow and no shorter, and the walk goes on past the bend (ruling 1 of the second
+            // round). Its own sheet is longer than its window, so it covers the corner and the wedge outside it.
+            let length = bend.length_m().max(ACROSS_STEP_M);
+            let joint = bend.along_m + length;
+            (bend, (joint - length / 2.0).max(at + ACROSS_STEP_M))
+        } else if let Some(one) = fallback {
+            let length = one.length_m().max(ACROSS_STEP_M);
+            let turn = two_chord_turn(points, at + length, length, one.chord.direction());
+            let overlap = (piece_half * turn.tan()).clamp(0.0, 0.5 * length);
+            (one, (at + length - overlap).max(at + ACROSS_STEP_M))
+        } else {
             break;
         };
-        let length = one.length_m().max(ACROSS_STEP_M);
-        let direction = one.chord.direction();
         laid.push(one);
-        // the next piece starts early enough that the wedge on the outside of a bend does not open at the water's
-        // width: the pieces overlap by what the bend takes out of them (ruling 1)
-        // a point `piece_half` to the side of the joint lies `piece_half * tan(turn)` past the end edge of the piece
-        // that ends there, so that is what the next piece has to reach back; the turn is the one of the chord the next
-        // piece is laid along, which is not the line's direction at the joint
-        let turn = two_chord_turn(points, at + length, length, direction);
-        let overlap = (piece_half * turn.tan()).clamp(0.0, 0.8 * length);
-        at += (length - overlap).max(ACROSS_STEP_M);
+        at = next;
     }
     laid
+}
+
+/// The piece of a bend: the water of a corner no whole piece can follow, laid on the bend's own bisector, with the
+/// longest window the chord tolerance allows and no shorter, or `None` where the line turns nowhere between `from` and
+/// `to` (ruling 1 of the second round).
+///
+/// The straight water pieces of the game cannot follow a bend: a chord of a whole piece over a corner of a right angle
+/// leaves the line by metres. What follows it is the corner-cutting chord — its direction is the bisector of the two
+/// branches — as long as the tolerance allows: a corner of a turn `t` needs a window of
+/// `2 * CHORD_SIDEWAYS_M / sin(t / 2)`, which is 1.4 m for a right angle and 3.9 m for 30 degrees. That is one piece
+/// where the pieces of a bend used to be laid in a cascade, each reaching back over 80 % of its own length, and the
+/// sheet of the piece, longer than its window, covers the wedge on the outside of the bend.
+fn bend_piece(
+    points: &[Pt],
+    profile: &dyn Fn(f64) -> Option<f64>,
+    pieces: &[(String, f64, f64)],
+    scale: f64,
+    class: WaterClass,
+    from: f64,
+    to: f64,
+) -> Option<Laid> {
+    let (model, model_length, _) = pieces.last()?;
+    let reach = (model_length * scale).max(2.0 * ACROSS_STEP_M);
+    let (bend_at, turn) = sharpest_bend(points, from, (from + reach).min(to))?;
+    let half_sin = (turn / 2.0).sin();
+    if !(half_sin.is_finite() && half_sin > 0.0) {
+        return None;
+    }
+    let window = (2.0 * CHORD_SIDEWAYS_M / half_sin).clamp(2.0 * ACROSS_STEP_M, reach);
+    let start = (bend_at - window / 2.0).max(from);
+    let end = (start + window).min(to);
+    let length = end - start;
+    if !(length.is_finite() && length > 0.0) {
+        return None;
+    }
+    let (a, b) = (line_at(points, start)?, line_at(points, end)?);
+    let chord = Chord { a, b };
+    if !(chord.length_m().is_finite() && chord.length_m() > 0.0) {
+        return None;
+    }
+    let fit = fit_span(&|t| profile(start + t), length, class)
+        .or_else(|| fit_span_forced(&|t| profile(start + t), length, class))?;
+    Some(Laid {
+        model: model.clone(),
+        chord,
+        along_m: start,
+        scale,
+        fit,
+        bend: true,
+    })
+}
+
+/// The place between `from` and `to` metres where the line of `points` turns the most, with the turn in radians: where a
+/// straight piece of the water cannot follow it.
+fn sharpest_bend(points: &[Pt], from: f64, to: f64) -> Option<(f64, f64)> {
+    let mut best: Option<(f64, f64)> = None;
+    let mut met = 0.0_f64;
+    for pair in points.windows(2) {
+        let &[a, b] = pair else {
+            continue;
+        };
+        let length = (b.0 - a.0).hypot(b.1 - a.1);
+        if !(length.is_finite() && length > 0.0) {
+            continue;
+        }
+        met += length;
+        // a bend at the very place the walk reached is the bend to lay a piece on
+        if !(met >= from && met < to) {
+            continue;
+        }
+        let Some(after) = line_at(points, met + SAMPLE_STEP_M) else {
+            continue;
+        };
+        let Some(here) = line_at(points, met) else {
+            continue;
+        };
+        let (ux, uy) = ((b.0 - a.0) / length, (b.1 - a.1) / length);
+        let (vx, vy) = (after.0 - here.0, after.1 - here.1);
+        let v = vx.hypot(vy);
+        if !(v.is_finite() && v > 0.0) {
+            continue;
+        }
+        let dot = (ux * vx / v + uy * vy / v).clamp(-1.0, 1.0);
+        let turn = dot.acos();
+        if turn.is_finite() && best.is_none_or(|(have, _)| turn > have) {
+            best = Some((turn, met));
+        }
+    }
+    best.map(|(turn, at)| (at, turn))
 }
 
 /// How far the chord of the span `span` metres long that starts `along` metres along `points` turns against the
@@ -895,6 +1007,12 @@ fn measure_chain(
             if span_holds(spans, one.along_m, one.along_m + one.length_m()) {
                 continue;
             }
+            // the piece of a bend cuts the corner: the ground it spans is the corner's, not the reach's, so it is no
+            // part of what the reach's own width is read from
+            if one.bend {
+                laid.push(one);
+                continue;
+            }
             let measured = trough_of(base, &one, reach.channel);
             trough.left = trough.left.max(measured.left);
             trough.right = trough.right.max(measured.right);
@@ -924,10 +1042,11 @@ fn lay_objects(reach: &Reach, laid: &[Laid], rows: usize, row_width: f64, out: &
                 * step;
             let at = one.chord.offset(length / 2.0, across);
             let id = ObjectId {
-                preset: if row == 0 {
-                    "water".to_string()
-                } else {
-                    format!("water-{row}")
+                preset: match (one.bend, row) {
+                    (true, 0) => "water-bend".to_string(),
+                    (true, _) => format!("water-bend-{row}"),
+                    (false, 0) => "water".to_string(),
+                    (false, _) => format!("water-{row}"),
                 },
                 feature: reach.id.clone(),
                 slot,

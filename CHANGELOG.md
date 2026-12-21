@@ -16,8 +16,11 @@ All notable changes to this project are documented here. The format follows
 - **The water of a map is the game's own pieces**: every reach of a river or a stream is laid with a chain of the
   straight water pieces of the install (`river_24_*`, `stream_14_*`), scaled uniformly as the vanilla map scales them,
   pitched to the water surface up to 8° for a river and 35° for a stream — the game's own limits, up from 1.5° and 2.2°
-  — and as wide as the trough the carve dug, plus 0.3 m each side hidden in the bank. A river is laid with up to 4 rows
-  of `river_24` side by side. The origin of a piece stands below the water it shows by the amount the game shows
+  — and as wide as the trough the carve dug, plus 0.3 m each side hidden in the bank. A piece overlaps its neighbour by
+  what a bend takes out of it, by at most half of itself, and a bend no whole piece can follow is laid with one piece on
+  the bend's own bisector rather than with a cascade of short ones: a 24 m river with one bend of a right angle takes 5
+  pieces, not 11, and a winding kilometre of stream 80, not 128. A river is laid with up to 4 rows of `river_24` side by
+  side. The origin of a piece stands below the water it shows by the amount the game shows
   (`river_24` 0.17 m, `stream_14` 0.09 m, a lake plane 0.10 m). Lakes are covered with `lake_50x50` planes turned to the
   narrowest rectangle around the outline, and the ground inside a plane but outside the outline is raised 0.1 m over the
   water by the carve, the plans of the planes being made with it. Creeks stay dry, with stone groups along the bed
