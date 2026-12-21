@@ -1139,6 +1139,37 @@ fn water_in_reading(
     })
 }
 
+/// The water of the map with the levels along it: the network joined to the lines the corridor step made (water plan
+/// Task 5, ruling 8), and the levels solved on it. The beds, the water ties and the grid solve's own rule all read these
+/// levels (ruling F9). The corridor step gives no line back yet (corridor plan Task 17), so the build's network keeps its
+/// own lines.
+fn water_plan(
+    input: WaterIn,
+    lines: &[WaterLine],
+    base: &Heightmap,
+    progress: &dyn Fn(&str),
+) -> WaterPlan {
+    let _span = tracing::debug_span!("stage.water_levels").entered();
+    let started = std::time::Instant::now();
+    let network = input
+        .network
+        .with_lines(&water_line_map(lines), &BTreeMap::new());
+    let (levels, mut findings) = naves_core::water::levels::water_levels(&network, base);
+    findings.extend(input.findings);
+    progress(&format!(
+        "Water levels: {} reaches, {} lakes ({:.2} s)",
+        network.reaches.len(),
+        network.lakes.len(),
+        started.elapsed().as_secs_f64()
+    ));
+    WaterPlan {
+        network,
+        levels,
+        lake_depth_m: input.lake_depth_m,
+        findings,
+    }
+}
+
 /// The water lines the corridor step moved, keyed the way the flow network names a reach
 /// ([`FlowNetwork::with_lines`](naves_core::water::network::FlowNetwork::with_lines)): by the id of the reach the line
 /// lies on, `<way>#<piece>`.
@@ -2202,30 +2233,8 @@ fn plan_roads_from(
             rail_options,
         )
     };
-    // the water of the map, on the lines the corridor step made (ruling 8): the network is joined to the lines it moved,
-    // the levels are solved along it, and the beds, the water ties and the grid solve's own rule all read these levels
-    // (ruling F9). The corridor step gives no line back yet (corridor plan Task 17), so the network keeps its own lines
-    let water = water_in.map(|input| {
-        let _span = tracing::debug_span!("stage.water_levels").entered();
-        let started = std::time::Instant::now();
-        let network = input
-            .network
-            .with_lines(&water_line_map(&water_lines), &BTreeMap::new());
-        let (levels, mut findings) = naves_core::water::levels::water_levels(&network, base);
-        findings.extend(input.findings);
-        progress(&format!(
-            "Water levels: {} reaches, {} lakes ({:.2} s)",
-            network.reaches.len(),
-            network.lakes.len(),
-            started.elapsed().as_secs_f64()
-        ));
-        WaterPlan {
-            network,
-            levels,
-            lake_depth_m: input.lake_depth_m,
-            findings,
-        }
-    });
+    // the water of the map, on the lines the corridor step made (ruling 8)
+    let water = water_in.map(|input| water_plan(input, &water_lines, base, progress));
     let water_at = water
         .as_ref()
         .map(|plan| naves_core::water::beds::Water::of(&plan.network, &plan.levels));
@@ -6529,6 +6538,75 @@ fn place_rails_from(
     track
 }
 
+/// The water of a build as the stage made it: the plan (the network on the lines the corridor step made, the levels and
+/// the findings) and the beds it dug into the ground.
+///
+/// It is what the shaping reads: [`Dug::ground`] is the terrain the roads and the rails are laid on (the beds where they
+/// were dug, else the original ground), [`Dug::held`] the vertices that keep their height, and [`Dug::water`] the beds
+/// among them, which are the water's findings and not the user's (water plan Task 5, rulings F14 and I1).
+struct Dug {
+    /// The water of the map; `None` with the water stage off.
+    plan: Option<WaterPlan>,
+    /// What the carve made of it; `None` with the water stage off.
+    carved: Option<naves_core::water::beds::Carved>,
+}
+
+impl Dug {
+    /// The beds of `plan` dug into `base`, with what the carve found added to the plan's findings.
+    fn dig(plan: Option<WaterPlan>, base: &Heightmap, progress: &dyn Fn(&str)) -> Dug {
+        let carved = plan.as_ref().map(|plan| {
+            let _span = tracing::debug_span!("stage.water_beds").entered();
+            let started = std::time::Instant::now();
+            // no span is left out yet: the crossings that take a bed are Task 7's
+            let (carved, findings) = naves_core::water::beds::carve(
+                base,
+                &plan.network,
+                &plan.levels,
+                &BTreeMap::new(),
+                plan.lake_depth_m,
+            );
+            progress(&format!(
+                "Water beds: {} strips, {:.0} m3 cut, {:.0} m3 fill, {} deep cuts, the deepest {:.1} m ({:.2} s)",
+                carved.strips.len(),
+                carved.cut_m3,
+                carved.fill_m3,
+                carved.deep_cuts,
+                carved.deepest_cut_m,
+                started.elapsed().as_secs_f64()
+            ));
+            (carved, findings)
+        });
+        let (carved, findings) = match carved {
+            Some((carved, findings)) => (Some(carved), findings),
+            None => (None, Vec::new()),
+        };
+        let mut plan = plan;
+        if let Some(plan) = plan.as_mut() {
+            plan.findings.extend(findings);
+        }
+        Dug { plan, carved }
+    }
+
+    /// The ground the roads and the rails are laid on: the beds where they were dug, else `base`.
+    fn ground<'a>(&'a self, base: &'a Heightmap) -> &'a Heightmap {
+        self.carved
+            .as_ref()
+            .map_or(base, |carved| &carved.heightmap)
+    }
+
+    /// The vertices the water holds, or nothing with the stage off.
+    fn water(&self) -> &[bool] {
+        self.carved.as_ref().map_or(&[], |carved| &carved.held)
+    }
+
+    /// The water of the map the height solves and the ties read.
+    fn at(&self) -> Option<naves_core::water::beds::Water<'_>> {
+        self.plan
+            .as_ref()
+            .map(|plan| naves_core::water::beds::Water::of(&plan.network, &plan.levels))
+    }
+}
+
 #[expect(
     clippy::too_many_arguments,
     clippy::too_many_lines,
@@ -6551,7 +6629,7 @@ fn place_roads(
     let features = &read.features;
     // the water of the map is read before the corridor step (water plan Task 5, ruling 8), which moves the roads beside
     // it: the network is the build's, the levels come after the step
-    let water_in = stages
+    let mut water_in = stages
         .water
         .then(|| water_in_reading(read, base, lake_depth_m, progress))
         .flatten();
@@ -6562,6 +6640,17 @@ fn place_roads(
     let has_roads = features
         .iter()
         .any(|f| matches!(f.kind, FeatureKind::Road { .. }));
+    // a map without roads runs no corridor step, so nothing moves a line and the water is solved and dug before the
+    // branch below: a map of water only, of rails and water, or of lots and water gets its beds and its findings too
+    // (review finding I8). With roads the water comes out of the placement, once the corridor step has run
+    let no_roads_water = if has_roads {
+        None
+    } else {
+        water_in
+            .take()
+            .map(|input| water_plan(input, &[], base, progress))
+    };
+    let dug = Dug::dig(no_roads_water, base, progress);
     if !has_roads {
         // a project with railways and no road: there is no road stage to run, the rails are the ones the graph holds;
         // they are solved alone
@@ -6583,7 +6672,17 @@ fn place_roads(
         trim_fits(fits.as_ref());
         // the stage is on: the lots (or their absence) are reported like any other build, never as "off"
         let roads = if stages.lots {
-            lots_only(lots, features, lakes, base, held, frame, progress)?
+            // the lots' ground is shaped on the ground the water dug, as the rails and the roads are
+            lots_only(
+                lots,
+                features,
+                lakes,
+                dug.ground(base),
+                held,
+                dug.water(),
+                frame,
+                progress,
+            )?
         } else {
             empty_roads()
         };
@@ -6600,22 +6699,23 @@ fn place_roads(
             .map(|track| track.bed_strips(&track.strips, true))
             .unwrap_or_default();
         if !beds.is_empty() {
-            // the lots' ground and the beds are shaped together from the original ground, as the joint solve does
+            // the lots' ground and the beds are shaped together from the ground the water dug, as the joint solve does
             let lot_patches = roads
                 .net
                 .lots
                 .as_ref()
                 .map_or_else(Vec::new, |report| area_patches(&report.surfaces));
             roads.conformed = Some(conform_held(
-                base,
+                dug.ground(base),
                 &beds,
                 &[],
                 &lot_patches,
                 &[],
                 held,
-                &[],
+                dug.water(),
             )?);
         }
+        roads.water = dug.plan;
         return Ok(roads);
     }
     progress("Reading the road pieces of the game");
@@ -6665,58 +6765,28 @@ fn place_roads(
         ..
     } = plan.placed;
     let banks = plan.banks;
-    let mut water = plan.water;
     let mut rail_track = plan.rail_track;
     // the beds the water digs (water plan Task 5, ruling 8's last step): every reach and every lake is dug into the
     // original ground, and the ground the beds set is held against the roads and the railways, which are shaped on top of
     // it in this order: water, then rails, then roads (design 5.7, ruling F14)
-    let carved = water.as_ref().map(|plan| {
-        let _span = tracing::debug_span!("stage.water_beds").entered();
-        let started = std::time::Instant::now();
-        // no span is left out yet: the crossings that take a bed are Task 7's
-        let (carved, findings) = naves_core::water::beds::carve(
-            base,
-            &plan.network,
-            &plan.levels,
-            &BTreeMap::new(),
-            plan.lake_depth_m,
-        );
-        progress(&format!(
-            "Water beds: {} strips, {:.0} m3 cut, {:.0} m3 fill, {} deep cuts, the deepest {:.1} m ({:.2} s)",
-            carved.strips.len(),
-            carved.cut_m3,
-            carved.fill_m3,
-            carved.deep_cuts,
-            carved.deepest_cut_m,
-            started.elapsed().as_secs_f64()
-        ));
-        (carved, findings)
-    });
-    if let (Some((_, findings)), Some(plan)) = (carved.as_ref(), water.as_mut()) {
-        plan.findings.extend(findings.iter().cloned());
-    }
-    let water_at = water
-        .as_ref()
-        .map(|plan| naves_core::water::beds::Water::of(&plan.network, &plan.levels));
-    let beds_ground: &Heightmap = carved
-        .as_ref()
-        .map_or(base, |(carved, _)| &carved.heightmap);
-    let held_beds: Vec<bool> = carved.as_ref().map_or_else(Vec::new, |(carved, _)| {
+    let dug = Dug::dig(plan.water, base, progress);
+    // what the height solves hold: the hand's vertices and the beds', and the beds apart from them
+    let held_beds: Vec<bool> = if dug.water().is_empty() {
+        Vec::new()
+    } else {
         held.iter()
-            .zip(&carved.held)
+            .zip(dug.water())
             .map(|(shaped, bed)| *shaped || *bed)
             .collect()
-    });
+    };
     let held_any: &[bool] = if held_beds.is_empty() {
         held
     } else {
         &held_beds
     };
-    // the same vertices, told apart: a place the water holds and the user's hand does not is the water's finding
-    // (ruling I1), and a shaping after a solve holds the union without asking again
-    let beds_water: &[bool] = carved
-        .as_ref()
-        .map_or(&[], |(carved, _)| carved.held.as_slice());
+    let beds_ground: &Heightmap = dug.ground(base);
+    let beds_water: &[bool] = dug.water();
+    let water_at = dug.at();
     let patches = level_patches(&junctions, f64::from(base.cell_m));
     // the lots' smooth ground is a polygon patch beside the discs of the junctions
     let lot_patches = net
@@ -6846,7 +6916,7 @@ fn place_roads(
         dips: plan.dips,
         grid_findings,
         corridor: plan.corridor,
-        water,
+        water: dug.plan,
     })
 }
 
@@ -7077,12 +7147,17 @@ fn lot_time(span: std::time::Duration, clean: Option<std::time::Duration>) -> st
 /// The lots of a project without any road: their surface classes and their smooth ground, without a placement. The
 /// class is decided like the build's, on an empty graph, so a lot with no road of its own is grass unless its tag
 /// says otherwise.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "one input per source, and the ground the water dug with the vertices it holds"
+)]
 fn lots_only(
     lots: &[LotArea],
     features: &[Feature],
     lakes: &[LandPolygon],
     base: &Heightmap,
     held: &[bool],
+    water: &[bool],
     frame: &MapGeo,
     progress: &dyn Fn(&str),
 ) -> Result<Roads, BuildError> {
@@ -7114,7 +7189,7 @@ fn lots_only(
         lots_time.as_secs_f64()
     ));
     let patches = area_patches(&report.surfaces);
-    let conformed = conform_held(base, &[], &[], &patches, &[], held, &[])?;
+    let conformed = conform_held(base, &[], &[], &patches, &[], held, water)?;
     Ok(Roads {
         net: PlacedNetwork {
             lots: Some(report),

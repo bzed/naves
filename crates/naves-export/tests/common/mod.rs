@@ -285,6 +285,34 @@ pub fn project_with(proj: &Path, with_rail: bool, short: bool) -> Project {
 /// lake (way 405, `natural=water`), a wetland (way 406), a stream under the road (way 407), a culvert under the road (way
 /// 408), a track across the river with a ford on it (way 409, node 425) and a tributary that ends inside the river's area
 /// and stays a stream (way 410).
+/// The golden water fixture without any road: a map of water only, for the water stage's own work on a map no road
+/// stage runs on (review finding I8).
+pub fn project_water_no_roads(proj: &Path) -> Project {
+    project_full(
+        proj,
+        Ways {
+            rail: true,
+            road: false,
+            water: true,
+            short: false,
+            beside: false,
+            crossing: false,
+            bridges: false,
+            grade: false,
+            lake: false,
+            tunnel: false,
+            edge: None,
+            deep: false,
+            kinked: false,
+            trackbed_crossed: false,
+            hillside: None,
+            station: None,
+            tilt: None,
+            corridor: false,
+        },
+    )
+}
+
 pub fn project_water(proj: &Path) -> Project {
     project_full(
         proj,
@@ -650,8 +678,10 @@ pub fn project_full(proj: &Path, ways: Ways) -> Project {
             vec![430, 431],
             vec![("waterway", "ditch"), ("tunnel", "culvert")],
         ));
-        // a track across the river at (900, 120) with a ford on it
-        ways.push((409, vec![426, 425, 427], vec![("highway", "track")]));
+        // a track across the river at (900, 120) with a ford on it (only where a road stage runs at all)
+        if road {
+            ways.push((409, vec![426, 425, 427], vec![("highway", "track")]));
+        }
         // a tributary that ends inside the river's area: 10 m of its 50 m lie in it, so it stays a stream
         ways.push((410, vec![432, 433], vec![("waterway", "stream")]));
     }

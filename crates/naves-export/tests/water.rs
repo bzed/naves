@@ -18,12 +18,14 @@ mod common;
 use std::collections::BTreeSet;
 
 use common::{
-    MAP_M, assert_golden, build_digests, golden_text, project_water, quiet, setup, stages,
+    MAP_M, assert_golden, build_digests, golden_text, project_water, project_water_no_roads, quiet,
+    setup, stages,
 };
 use naves_core::corridor::WaterClass;
 use naves_core::features::{FeatureKind, WaterStep, water_features};
 use naves_core::heightmap::MapGeo;
 use naves_core::osm::{water_nodes_from, water_ways_from};
+use naves_core::validate::Rule;
 use naves_core::water::{WATER_ENABLED, WaterAreaKind, water_areas};
 use naves_export::catalog_read::is_water_warning;
 use naves_export::generate::{Stages, generate_with};
@@ -95,6 +97,88 @@ fn with_water_off_the_build_is_unchanged() {
         build_digests(&on, &proj, &env, water_on),
         build_digests(&again, &proj, &env, water_on),
         "two builds with the water stage on are the same bytes"
+    );
+}
+
+/// Whether a rule is one the water stage reports (the network, the levels and the beds).
+fn is_water_rule(rule: Rule) -> bool {
+    matches!(
+        rule,
+        Rule::WaterwayReversed
+            | Rule::WaterwayTunnelOmitted
+            | Rule::WaterwayLoopCut
+            | Rule::WaterwayUphill
+            | Rule::LakeTooShallow
+    )
+}
+
+#[test]
+fn a_map_with_water_and_no_road_still_gets_its_beds() {
+    // The water work does not wait for the road stage (review finding I8): a map of water without a road has no road
+    // placement to hang the beds on, and the first round returned before the levels and the carve, so such a map got no
+    // bed and no finding at all.
+    let (_dir, env, proj) = setup();
+    let p = project_water_no_roads(&proj);
+    let off = generate_with(
+        &proj,
+        &p,
+        &env.tools(),
+        Stages {
+            water: false,
+            ..Stages::DEFAULT
+        },
+        &quiet,
+    )
+    .unwrap();
+    assert!(
+        off.features
+            .iter()
+            .all(|f| !matches!(f.kind, FeatureKind::Road { .. })),
+        "the fixture has no road"
+    );
+    let on = generate_with(
+        &proj,
+        &p,
+        &env.tools(),
+        Stages {
+            water: true,
+            ..Stages::DEFAULT
+        },
+        &quiet,
+    )
+    .unwrap();
+    let dug = off
+        .heightmap
+        .h
+        .iter()
+        .zip(&on.heightmap.h)
+        .filter(|(before, after)| f64::from(**before) - f64::from(**after) > 0.05)
+        .count();
+    assert!(
+        dug > 100,
+        "the water dug {dug} vertices of a map with no road"
+    );
+    // the deepest of them is a channel's or a lake's bed, not a rounding
+    let deepest = off
+        .heightmap
+        .h
+        .iter()
+        .zip(&on.heightmap.h)
+        .map(|(before, after)| f64::from(*before) - f64::from(*after))
+        .fold(0.0_f64, f64::max);
+    assert!(
+        deepest > 1.0,
+        "the deepest the water dug here is {deepest:.2} m"
+    );
+    // the fixture's water has no finding of its own to make (its levels follow the terrain and its lake is deep
+    // enough), so nothing of the stage is in the report here; what the stage does report is in the fixture with roads
+    assert!(
+        on.violations.iter().all(|v| !is_water_rule(v.rule)),
+        "{:?}",
+        on.violations
+            .iter()
+            .filter(|v| is_water_rule(v.rule))
+            .collect::<Vec<_>>()
     );
 }
 
