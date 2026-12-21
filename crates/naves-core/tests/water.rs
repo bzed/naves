@@ -6485,7 +6485,7 @@ fn surfaces_of(
     Levels,
 ) {
     let (levels, _found) = levels_of(net, base);
-    let planes = naves_core::water::pieces::lake_planes(base, net, &levels);
+    let planes = naves_core::water::pieces::lake_planes(base, net, &levels, &water_catalog());
     let (carved, _) = carve(
         base,
         net,
@@ -7100,7 +7100,7 @@ fn stones_are_seeded_and_stable() {
     );
     let stones_of = |net: &FlowNetwork, seed: u64| -> Vec<(String, f64, f64, f64, String)> {
         let (levels, _) = levels_of(net, &base);
-        let planes = naves_core::water::pieces::lake_planes(&base, net, &levels);
+        let planes = naves_core::water::pieces::lake_planes(&base, net, &levels, &water_catalog());
         let (carved, _) = carve(
             &base,
             net,
@@ -7186,7 +7186,7 @@ fn an_island_stays_dry() {
     };
     let (levels, found) = levels_of(&net, &base);
     let level = levels.lake_level.get("osm/way/9").copied().unwrap();
-    let planes = naves_core::water::pieces::lake_planes(&base, &net, &levels);
+    let planes = naves_core::water::pieces::lake_planes(&base, &net, &levels, &water_catalog());
     let (carved, findings) = carve(
         &base,
         &net,
@@ -7291,7 +7291,7 @@ proptest! {
             .get("osm/way/9")
             .copied()
             .unwrap();
-        let planes = naves_core::water::pieces::lake_planes(&base, &net, &levels);
+        let planes = naves_core::water::pieces::lake_planes(&base, &net, &levels, &water_catalog());
         let (carved, _) = carve(
             &base,
             &net,

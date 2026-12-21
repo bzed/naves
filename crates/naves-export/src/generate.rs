@@ -1147,6 +1147,7 @@ fn water_plan(
     input: WaterIn,
     lines: &[WaterLine],
     base: &Heightmap,
+    catalog: &PieceCatalog,
     progress: &dyn Fn(&str),
 ) -> WaterPlan {
     let _span = tracing::debug_span!("stage.water_levels").entered();
@@ -1162,7 +1163,7 @@ fn water_plan(
         network.lakes.len(),
         started.elapsed().as_secs_f64()
     ));
-    let planes = naves_core::water::pieces::lake_planes(base, &network, &levels);
+    let planes = naves_core::water::pieces::lake_planes(base, &network, &levels, catalog);
     WaterPlan {
         network,
         levels,
@@ -2269,7 +2270,7 @@ fn plan_roads_from(
         )
     };
     // the water of the map, on the lines the corridor step made (ruling 8)
-    let water = water_in.map(|input| water_plan(input, &water_lines, base, progress));
+    let water = water_in.map(|input| water_plan(input, &water_lines, base, catalog, progress));
     let water_at = water
         .as_ref()
         .map(|plan| naves_core::water::beds::Water::of(&plan.network, &plan.levels));
@@ -6679,12 +6680,23 @@ fn place_roads(
     // a map without roads runs no corridor step, so nothing moves a line and the water is solved and dug before the
     // branch below: a map of water only, of rails and water, or of lots and water gets its beds and its findings too
     // (review finding I8). With roads the water comes out of the placement, once the corridor step has run
-    let no_roads_water = if has_roads {
-        None
+    // the water's pieces are read off the same catalog the roads take, and a map of water only, of water and rails or of
+    // water and lots has no road stage to read it: without it the water would have no model to lay (water plan Task 6,
+    // item 2), and the plan of the lake planes would not know whether the catalog holds a plane (fix round 1)
+    let no_roads_catalog = if !has_roads && stages.water {
+        progress("Reading the road pieces of the game");
+        Some(catalog_with_fits(
+            road_catalog(tools, &tools.cache_dir)?,
+            fits.as_ref(),
+        ))
     } else {
-        water_in
+        None
+    };
+    let no_roads_water = match (has_roads, no_roads_catalog.as_ref()) {
+        (false, Some(catalog)) => water_in
             .take()
-            .map(|input| water_plan(input, &[], base, progress))
+            .map(|input| water_plan(input, &[], base, catalog, progress)),
+        _ => None,
     };
     let dug = Dug::dig(no_roads_water, base, progress);
     if !has_roads {
@@ -6751,15 +6763,8 @@ fn place_roads(
                 dug.water(),
             )?);
         }
-        // the water's pieces are read off the same catalog the roads take, and a map of water only, of water and rails
-        // or of water and lots has no road stage to read it: without it the water would have no model to lay (water plan
-        // Task 6, item 2)
-        if stages.water && roads.catalog.is_none() {
-            progress("Reading the road pieces of the game");
-            roads.catalog = Some(catalog_with_fits(
-                road_catalog(tools, &tools.cache_dir)?,
-                fits.as_ref(),
-            ));
+        if roads.catalog.is_none() {
+            roads.catalog = no_roads_catalog;
         }
         roads.water = dug.plan;
         return Ok(roads);

@@ -63,7 +63,7 @@ use crate::profile::{CHANNEL_RANK, RoadStrip};
 use crate::validate::{Rule, Violation};
 use crate::water::levels::Levels;
 use crate::water::network::{FlowNetwork, Lake, Reach};
-use crate::water::pieces::{LAKE_GROUND_ABOVE_M, LakePlanes};
+use crate::water::pieces::{LakePlanes, lake_leaks};
 use crate::water::{BANK_FREEBOARD_M, DEFAULT_LAKE_DEPTH_M, SWIM_DEPTH_M};
 
 /// How far from the centre line of a channel its cut may reach, in metres: beyond the top of its banks a cutting goes
@@ -168,12 +168,14 @@ pub fn carve(
         let out = spans.get(&reach.id).map_or(&[][..], Vec::as_slice);
         dig_reach(base, reach, levels, cell, out, &mut bed);
     }
-    let mut leaks: Vec<Violation> = Vec::new();
     for lake in &net.lakes {
-        if let Some(found) = dig_lake(base, lake, levels, depth, cell, &mut bed, planes) {
-            leaks.push(found);
-        }
+        dig_lake(base, lake, levels, depth, cell, &mut bed);
     }
+    raise_by_planes(base, planes, &mut bed);
+    // what still lies under the water of a lake, from the ground as it ends up
+    let leaks = lake_leaks(base, net, levels, planes, &|vertex| {
+        bed.ground(base, vertex)
+    });
     // the lowest claim wins a vertex, which `Bed::claim` already keeps: the ground is written once per vertex
     let mut heightmap = base.clone();
     let mut held = vec![false; size.saturating_mul(size)];
@@ -633,6 +635,14 @@ struct Bed {
 }
 
 impl Bed {
+    /// The ground of `vertex` as the carve leaves it: its claim, or its own ground where nothing claimed it.
+    fn ground(&self, base: &Heightmap, vertex: usize) -> Option<f64> {
+        self.targets
+            .get(&vertex)
+            .copied()
+            .or_else(|| base.h.get(vertex).map(|&own| f64::from(own)))
+    }
+
     /// Claims `vertex` at `height`, keeping the lowest of what was claimed there before (ruling 4).
     fn claim(&mut self, vertex: usize, height: f64) {
         if !height.is_finite() {
@@ -1148,6 +1158,22 @@ fn channel_strip(reach: &Reach, levels: &Levels, half_width: f64) -> Option<Road
     })
 }
 
+/// Raises the ground the planes of the lakes raise, as the plan of the planes says it (one computation, fix round 1): a
+/// vertex of a channel or of the water of a lake keeps its own ground, and the rest is held as a lake's bed is.
+fn raise_by_planes(base: &Heightmap, planes: &LakePlanes, bed: &mut Bed) {
+    for (&vertex, &target) in &planes.raised {
+        if bed.inside.contains(&vertex) {
+            continue;
+        }
+        if let Some(&own) = base.h.get(vertex)
+            && target > f64::from(own)
+        {
+            bed.fill(vertex, target, f64::from(own));
+            bed.raised.insert(vertex);
+        }
+    }
+}
+
 /// Digs the bed and the shore of `lake` into the terrain of `base`: the bed `depth_m` below the lake's level inside its
 /// outline, the shore at [`SHORE_RUN`] for its first [`SHORE_SHALLOW_M`] metres and then at [`SHORE_RUN_DEEP`] down to
 /// the bed (spec 5.5, ruling 5; fix round 1, ruling M2).
@@ -1161,21 +1187,28 @@ fn dig_lake(
     depth_m: f64,
     cell: f64,
     bed: &mut Bed,
-    planes: &LakePlanes,
-) -> Option<Violation> {
-    let &level = levels.lake_level.get(&lake.id)?;
+) {
+    let Some(&level) = levels.lake_level.get(&lake.id) else {
+        return;
+    };
     if lake.intermittent || !level.is_finite() || lake.outline.len() < 4 {
-        return None;
+        return;
     }
-    let (lo, hi) = line_box(&lake.outline)?;
-    let box_ = grid_box(base, lo, hi)?;
+    let Some((lo, hi)) = line_box(&lake.outline) else {
+        return;
+    };
+    let Some(box_) = grid_box(base, lo, hi) else {
+        return;
+    };
     let width = usize::try_from(box_.cols.1.saturating_sub(box_.cols.0))
         .unwrap_or(0)
         .saturating_add(1);
     let height = usize::try_from(box_.rows.1.saturating_sub(box_.rows.0))
         .unwrap_or(0)
         .saturating_add(1);
-    let cells = width.checked_mul(height)?;
+    let Some(cells) = width.checked_mul(height) else {
+        return;
+    };
     // what lies in the water, even-odd over the outline and the islands
     let mut inside = vec![false; cells];
     fill_inside(lake, box_, cell, width, &mut inside);
@@ -1222,83 +1255,6 @@ fn dig_lake(
     {
         bed.shallow.push((lake.clone(), deepest_m, at));
     }
-    raise_planes(base, lake, level, planes, cell, box_, width, &inside, bed)
-}
-
-/// Raises the ground of `lake` inside the planes that cover it and outside its water to
-/// [`LAKE_GROUND_ABOVE_M`] over the surface, holds it as a lake's bed is held, and reports what still lies under the
-/// water (water plan Task 6, ruling 9).
-///
-/// A channel that flows in or out of the lake keeps its own ground, and so does the cell of a shore no square reaches.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "one input per part of the lake: the map, its box, its water, the level and the plan"
-)]
-fn raise_planes(
-    base: &Heightmap,
-    lake: &Lake,
-    level: f64,
-    planes: &LakePlanes,
-    cell: f64,
-    box_: Box,
-    width: usize,
-    inside: &[bool],
-    bed: &mut Bed,
-) -> Option<Violation> {
-    let mut leak: Option<(f64, Pt)> = None;
-    for plane in planes.of_lake(&lake.id) {
-        let Some(plane_box) = grid_box(
-            base,
-            (plane.centre.0 - plane.side_m, plane.centre.1 - plane.side_m),
-            (plane.centre.0 + plane.side_m, plane.centre.1 + plane.side_m),
-        ) else {
-            continue;
-        };
-        for row in plane_box.rows.0..=plane_box.rows.1 {
-            for col in plane_box.cols.0..=plane_box.cols.1 {
-                let at = (f64::from(col) * cell, f64::from(row) * cell);
-                if !plane.holds(at) {
-                    continue;
-                }
-                // the water the lake dug is its own: nothing is raised there, and it is no leak
-                if holds_water(box_, inside, width, col, row) {
-                    continue;
-                }
-                let vertex = vertex_index(base, col, row);
-                // a channel that flows in or out keeps its own ground
-                if bed.inside.contains(&vertex) {
-                    continue;
-                }
-                let Some(&own) = base.h.get(vertex) else {
-                    continue;
-                };
-                let own = f64::from(own);
-                let target = level + LAKE_GROUND_ABOVE_M;
-                if target > own {
-                    bed.fill(vertex, target, own);
-                    bed.raised.insert(vertex);
-                }
-                // what still lies under the surface after that is the water standing over land
-                let after = bed.targets.get(&vertex).copied().unwrap_or(own);
-                if after.is_finite() && after < level {
-                    let depth = level - after;
-                    if leak.is_none_or(|(worst, _)| depth > worst) {
-                        leak = Some((depth, at));
-                    }
-                }
-            }
-        }
-    }
-    leak.map(|(depth, at)| Violation {
-        rule: Rule::WaterLeak,
-        at,
-        message: format!(
-            "the water of lake {} lies up to {depth:.2} m over the ground outside its outline, inside one of its \
-             planes: the ground there stands only {LAKE_GROUND_ABOVE_M:.1} m over the water where a plane reaches \
-             beyond the shore, and the channel of a waterway that flows in or out of the lake keeps its own ground",
-            lake.id
-        ),
-    })
 }
 
 /// Marks the vertices of the box in `box_` that lie in the water of `lake`, row by row and even-odd over its outline
@@ -1433,21 +1389,6 @@ fn vertex_index(base: &Heightmap, col: u32, row: u32) -> usize {
 }
 
 /// Where `col` and `row` lie in a box of `width` columns, counted from [`Box::cols`].
-/// Whether the vertex at (`col`, `row`) lies in the water the box `box_` holds, whose bitmap is `inside`, `width` rows
-/// wide.
-///
-/// A vertex outside the box is no water of it: its offset would be a clamped one, the cell of another row or column, and
-/// a plane that reaches past the box of a lake's outline would read the wrong water there.
-fn holds_water(box_: Box, inside: &[bool], width: usize, col: u32, row: u32) -> bool {
-    if col < box_.cols.0 || col > box_.cols.1 || row < box_.rows.0 || row > box_.rows.1 {
-        return false;
-    }
-    inside
-        .get(offset_of(box_, col, row, width))
-        .copied()
-        .unwrap_or(false)
-}
-
 fn offset_of(box_: Box, col: u32, row: u32, width: usize) -> usize {
     let dx = usize::try_from(col.saturating_sub(box_.cols.0)).unwrap_or(0);
     let dy = usize::try_from(row.saturating_sub(box_.rows.0)).unwrap_or(0);

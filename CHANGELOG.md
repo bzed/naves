@@ -22,8 +22,10 @@ All notable changes to this project are documented here. The format follows
   pieces, not 11, and a winding kilometre of stream 80, not 128. A river is laid with up to 4 rows of `river_24` side by
   side. The origin of a piece stands below the water it shows by the amount the game shows
   (`river_24` 0.17 m, `stream_14` 0.09 m, a lake plane 0.10 m). Lakes are covered with `lake_50x50` planes turned to the
-  narrowest rectangle around the outline, and the ground inside a plane but outside the outline is raised 0.1 m over the
-  water by the carve, the plans of the planes being made with it. A piece is never wider than the crest of its channel
+  narrowest rectangle around the outline, only where they meet the map and touch the water, and the ground inside a plane
+  but outside the outline is raised 0.1 m over the water by the carve, the plans of the planes being made with it, but
+  only where that takes 1 m or less: elsewhere the ground stays and the lake is reported (`water_leak`, one finding per
+  lake with the area and the worst place). A piece is never wider than the crest of its channel
   plus the two cells a terrain grid rounds the dug channel by, and a row of a wide river is only added while it lies
   inside that crest, so `river_wider_than_pieces` now says when the water cannot be covered within its own banks rather
   than that the outermost rows stand on them. `water_leak` reports only what a player would see: the edge of the sheet

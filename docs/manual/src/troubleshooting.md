@@ -449,12 +449,14 @@ Water where it should not be seen. Two cases give the finding:
   less than that makes no finding. The finding names the reach, how far the water stands over that ground and how long
   the run is. It is the level solve's water standing over the ground — a lake backing a reach up, or a reach on a cross
   slope — and it is the level solve's finding as well (`waterway_uphill`); what to do is what that one says.
-- **A lake.** A lake is covered with square planes of the game (`lake_50x50`), and the ground inside a plane but outside
-  the lake's outline is raised 0.1 m over the water so that no water is seen on land. Where that would raise the ground
-  by more than 1 m the square is split into four, down to about 6.5 m, but where it still lies under the water — a
-  waterway that flows in or out keeps its own ground, and so does the last square of a lake with a ragged shore — the
-  water is seen over the land there. The finding names the lake and how far the water lies over the ground. Draw the
-  lake's outline more closely in OpenStreetMap, or accept the water at its shore.
+- **A lake.** A lake is covered with square planes of the game (`lake_50x50`) turned to the narrowest rectangle around its
+  outline, and only where they meet the map and touch the lake's water. The ground inside a plane but outside the lake's
+  outline is raised to 0.1 m over the water so that no water is seen on land, but only where that raises it by 1 m or
+  less. Where it would take more, a square is split into four, down to about 7 m, and what is still under the water
+  stays as it is: the water is seen over the land there. A waterway that flows in or out of the lake keeps its own
+  ground too. One finding per lake names it, how many square metres of ground outside the outline lie under its water
+  (more than 0.3 m, 16 m2 or more) and how deep the worst place is, which is the place of the finding. Draw the lake's
+  outline more closely in OpenStreetMap, or accept the water at its shore.
 
 Only the build reports it, not the GUI or the MCP tools.
 

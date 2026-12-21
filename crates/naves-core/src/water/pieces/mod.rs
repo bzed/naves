@@ -54,7 +54,8 @@
 mod lakes;
 mod reaches;
 
-pub use lakes::{LakePlanes, Plane, lake_planes};
+pub(crate) use lakes::lake_leaks;
+pub use lakes::{Frame, LAKE_LEAK_MIN_AREA_M2, LakePlanes, Plane, lake_planes};
 use reaches::lay_reach;
 
 use std::collections::BTreeMap;
@@ -157,6 +158,10 @@ pub const LAKE_GROUND_ABOVE_M: f64 = 0.1;
 /// How many pieces and stones a single reach is laid with at most, so that a line of no sense cannot buy unbounded
 /// work: at the shortest piece of 1.2 m this is 120 km of water in one reach.
 pub const MAX_LAID: usize = 100_000;
+
+/// How many planes the lakes of a map are covered with at most, in total: the map's own area bounds the number, and this bounds
+/// it again for a map of the largest size with a lake that fills it with the smallest squares.
+pub const LAKE_PLANES_MAX: usize = 40_000;
 
 /// The surface and the pitch of one water object.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -280,7 +285,8 @@ pub fn surface_objects(
         let leave_out = spans.get(&reach.id).map_or(&[][..], Vec::as_slice);
         lay_reach(ground, reach, levels, catalog, seed, leave_out, &mut out);
     }
-    // the planes of the lakes, at one level each
+    // the planes of the lakes, at one level each; what the plan said of them (a cap, a catalog with no plane) is the stage's
+    out.warnings.extend(planes.warnings.iter().cloned());
     let models = plane_pieces(catalog);
     let Some((plane_model, plane_width)) = models
         .iter()
@@ -288,11 +294,6 @@ pub fn surface_objects(
         .or_else(|| models.first())
         .map(|(model, width)| (model.clone(), *width))
     else {
-        if !planes.planes.is_empty() {
-            out.warnings.push(
-                "the catalog holds no water plane, so the lakes of the map are laid without a water surface".to_string(),
-            );
-        }
         out.counts.findings = out.findings.len();
         return out;
     };
