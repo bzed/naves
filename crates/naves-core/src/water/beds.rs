@@ -333,6 +333,91 @@ impl<'a> Water<'a> {
         best
     }
 
+    /// The bank top and the half width of the channel at `p`, for a point anywhere inside the top of the banks, in
+    /// metres: the half width is half the channel's [`Channel::top_m`], which is what a road that runs *beside* the water
+    /// is held to (water plan Task 5, ruling I2).
+    ///
+    /// Where two reaches overlap, the lowest bank top with its own half width is given.
+    #[must_use]
+    pub fn channel_at(&self, p: Pt) -> Option<(f64, f64)> {
+        if !p.0.is_finite() || !p.1.is_finite() {
+            return None;
+        }
+        let mut best: Option<(f64, f64)> = None;
+        for (reach, box_) in self.net.reaches.iter().zip(&self.reaches) {
+            let (bed_m, depth_m, slope) = figures(reach.channel);
+            let top_half = bed_m / 2.0 + depth_m / slope;
+            let Some((lo, hi, _)) = box_ else {
+                continue;
+            };
+            if p.0 < lo.0 - top_half
+                || p.0 > hi.0 + top_half
+                || p.1 < lo.1 - top_half
+                || p.1 > hi.1 + top_half
+            {
+                continue;
+            }
+            let Some((distance, along)) = nearest_on(&reach.points, p) else {
+                continue;
+            };
+            if distance > top_half {
+                continue;
+            }
+            let Some(bank_top) = self.levels.bank_top(&reach.id, along) else {
+                continue;
+            };
+            if best.is_none_or(|(found, _)| bank_top < found) {
+                best = Some((bank_top, top_half));
+            }
+        }
+        best
+    }
+
+    /// Where the line `points` crosses a reach of the network, in map metres, with the bank top of the reach there: one
+    /// point for each crossing, in the order of the line. A crossing of a lake's outline is no crossing: the water there
+    /// is the lake's, and a road in it is the checks' business.
+    ///
+    /// Every reach is only looked at where its box meets the box of `points`, so a long line does not meet every reach
+    /// (water plan Task 5, ruling I2).
+    #[must_use]
+    pub fn crossings(&self, points: &[Pt]) -> Vec<(Pt, f64)> {
+        let Some((line_lo, line_hi)) = line_box(points) else {
+            return Vec::new();
+        };
+        let mut out: Vec<(Pt, f64)> = Vec::new();
+        for (reach, box_) in self.net.reaches.iter().zip(&self.reaches) {
+            let Some((lo, hi, _)) = box_ else {
+                continue;
+            };
+            if hi.0 < line_lo.0 || lo.0 > line_hi.0 || hi.1 < line_lo.1 || lo.1 > line_hi.1 {
+                continue;
+            }
+            for pair in reach.points.windows(2) {
+                let &[a, b] = pair else {
+                    continue;
+                };
+                for line in points.windows(2) {
+                    let &[c, d] = line else {
+                        continue;
+                    };
+                    let Some(at) = segment_crossing(a, b, c, d) else {
+                        continue;
+                    };
+                    let Some(bank_top) = self.bank_top_at(at) else {
+                        continue;
+                    };
+                    if !out
+                        .iter()
+                        .any(|&(q, _)| (q.0 - at.0).hypot(q.1 - at.1) < 0.5)
+                    {
+                        out.push((at, bank_top));
+                    }
+                }
+            }
+        }
+        out
+    }
+
     /// The level of the lake that holds `p`, if one does.
     fn lake_level_at(&self, p: Pt) -> Option<f64> {
         self.net
@@ -761,6 +846,24 @@ fn line_box(points: &[Pt]) -> Option<(Pt, Pt)> {
         hi = (hi.0.max(x), hi.1.max(y));
     }
     seen.then_some((lo, hi))
+}
+
+/// Where the segments `a`–`b` and `c`–`d` cross, if they do at a single point: `None` for parallel segments and for
+/// ones that only touch at an end (a road that ends on a bank does not cross the channel there).
+fn segment_crossing(a: Pt, b: Pt, c: Pt, d: Pt) -> Option<Pt> {
+    let (r, s) = ((b.0 - a.0, b.1 - a.1), (d.0 - c.0, d.1 - c.1));
+    let denominator = r.0 * s.1 - r.1 * s.0;
+    if !denominator.is_finite() || denominator.abs() < 1e-12 {
+        return None;
+    }
+    let (dx, dy) = (c.0 - a.0, c.1 - a.1);
+    let t = (dx * s.1 - dy * s.0) / denominator;
+    let u = (dx * r.1 - dy * r.0) / denominator;
+    if !(0.0..=1.0).contains(&t) || !(0.0..=1.0).contains(&u) {
+        return None;
+    }
+    let at = (a.0 + t * r.0, a.1 + t * r.1);
+    (at.0.is_finite() && at.1.is_finite()).then_some(at)
 }
 
 /// How far `p` lies from the line `points`, and how far along it the nearest place is, in metres from its first point.

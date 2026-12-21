@@ -190,6 +190,18 @@ pub(crate) struct Model {
     pub(crate) pairs: NearbyPairs,
     /// The bank ties the rows (T2) were made from, in the order they were given.
     banks: Vec<PlacedTie>,
+    /// The water ties that snapped to no joint of their road (see [`PlacedWater`]): their places are read after the solve.
+    dropped_water: Vec<PlacedWater>,
+}
+
+/// A water tie that snapped to no joint of its road: kept with the place and the height the road has there, so that a
+/// road under the bank top is still reported after the solve (water plan Task 5, ruling I2).
+struct PlacedWater {
+    at: (f64, f64),
+    a: String,
+    /// The road's height at its own place, between the joints that bracket it.
+    height: Expr,
+    bank_top: f64,
 }
 
 /// A [`BankTie`] as a model placed it: where it is, which two lines it holds together, and the two slack unknowns its
@@ -1160,6 +1172,7 @@ pub(crate) fn build(
         problem: builder.problem,
         pairs,
         banks: Vec::new(),
+        dropped_water: Vec::new(),
     })
 }
 
@@ -1632,6 +1645,7 @@ pub(crate) fn add_bank_ties(model: &mut Model, net: &PlacedNetwork, banks: &[Ban
         chains,
         problem,
         banks: placed,
+        dropped_water: unresolved,
         ..
     } = model;
     let mut builder = Builder {
@@ -1680,9 +1694,26 @@ pub(crate) fn add_bank_ties(model: &mut Model, net: &PlacedNetwork, banks: &[Ban
     };
     for (tie, own_a) in banks.iter().zip(own) {
         let Some(a) = near(&tie.a, tie.at_a) else {
+            // a water tie that snaps to no joint still says something: the road at its own place may lie under the bank
+            // top, and then it stands in the water there (water plan Task 5, ruling I2)
+            if tie.water
+                && let (TieEnd::Fixed(bank_top), Some(own_a)) = (&tie.b, own_a.as_ref())
+            {
+                unresolved.push(PlacedWater {
+                    at: tie.at_a,
+                    a: tie.a.clone(),
+                    height: own_a.clone(),
+                    bank_top: *bank_top,
+                });
+            }
             continue;
         };
-        let a = own_a.as_ref().filter(|_| one_bench(tie)).unwrap_or(a);
+        // a water tie holds the road at its own place, between the joints that bracket it, not at the joint it snaps to
+        let a = if tie.water {
+            own_a.as_ref().unwrap_or(a)
+        } else {
+            own_a.as_ref().filter(|_| one_bench(tie)).unwrap_or(a)
+        };
         let (b, name) = match &tie.b {
             TieEnd::Member(id) => match near(id, tie.at_b) {
                 Some(height) => (height.clone(), id.clone()),
@@ -1724,23 +1755,36 @@ const SNAPPED_TIES_SPREAD_M: f64 = crate::rail::RAIL_MAX_GRADE * 2.0 * crate::co
 /// The bank ties of `model` that the solution `x` gave up: the larger of the two slacks of each, signed by the side it
 /// was used on. Only what is over [`LEVEL_STEP_TOLERANCE_M`] is a finding; below that it is the solver's tolerance.
 fn bank_excesses(model: &Model, x: &[f64]) -> Vec<BankExcess> {
-    model
-        .banks
+    let mut found: Vec<BankExcess> = model
+        .dropped_water
         .iter()
-        .filter_map(|tie| {
-            let above = x.get(tie.above).copied().unwrap_or(0.0).max(0.0);
-            let below = x.get(tie.below).copied().unwrap_or(0.0).max(0.0);
-            let over = if above >= below { above } else { -below };
-            (over.abs() > LEVEL_STEP_TOLERANCE_M).then(|| BankExcess {
-                at: tie.at,
-                a: tie.a.clone(),
-                b: tie.b.clone(),
-                at_b: tie.at_b,
+        .filter_map(|placed| {
+            // the road's own height at the tie's place, after the solve
+            let over = placed.height.value(x) - placed.bank_top;
+            (over < -LEVEL_STEP_TOLERANCE_M).then(|| BankExcess {
+                at: placed.at,
+                a: placed.a.clone(),
+                b: String::new(),
+                at_b: placed.at,
                 over_m: over,
-                water: tie.water,
+                water: true,
             })
         })
-        .collect()
+        .collect();
+    found.extend(model.banks.iter().filter_map(|tie| {
+        let above = x.get(tie.above).copied().unwrap_or(0.0).max(0.0);
+        let below = x.get(tie.below).copied().unwrap_or(0.0).max(0.0);
+        let over = if above >= below { above } else { -below };
+        (over.abs() > LEVEL_STEP_TOLERANCE_M).then(|| BankExcess {
+            at: tie.at,
+            a: tie.a.clone(),
+            b: tie.b.clone(),
+            at_b: tie.at_b,
+            over_m: over,
+            water: tie.water,
+        })
+    }));
+    found
 }
 
 /// The rows (C) of every crossing in `crossings` that is placed.

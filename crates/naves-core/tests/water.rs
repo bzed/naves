@@ -5328,6 +5328,57 @@ fn an_island_stays_land_and_an_intermittent_lake_gets_no_bed() {
 }
 
 #[test]
+fn a_road_across_a_reach_is_tied_where_it_crosses_it() {
+    // The crossings of a line and the water are what the height solve ties (water plan Task 5, ruling I2): the place the
+    // two lines meet, with the bank top of the reach there. A line that only touches a bank crosses nothing.
+    let net = net_of(vec![line_of(
+        "30#0",
+        WaterClass::River,
+        vec![(10.0, 50.0), (90.0, 50.0)],
+        [1, 2],
+    )]);
+    let levels = beds_levels(&net, |_, along| 100.0 + along * 0.1, &[]);
+    let water = Water::of(&net, &levels);
+    // a road across the river at x = 30, along its own line from south to north
+    let crossings = water.crossings(&[(30.0, 0.0), (30.0, 100.0)]);
+    assert_eq!(crossings.len(), 1, "{crossings:?}");
+    let ((x, y), bank_top) = crossings[0];
+    assert_close(x, 30.0);
+    assert_close(y, 50.0);
+    // the bank top is the reach's at 20 m along it
+    assert_close(bank_top, levels.bank_top("30#0", 20.0).unwrap_or(f64::NAN));
+    // a line that runs beside the river crosses nothing
+    assert!(water.crossings(&[(10.0, 60.0), (90.0, 60.0)]).is_empty());
+}
+
+#[test]
+fn a_road_beside_a_stream_is_tied_up_to_the_top_of_its_banks() {
+    // A road that runs along a stream is held for as long as it lies inside the top of the banks: half the top width,
+    // not half the bed, which is what the first round tested (water plan Task 5, ruling I2).
+    let net = net_of(vec![line_of(
+        "31#0",
+        WaterClass::Stream,
+        vec![(10.0, 50.0), (90.0, 50.0)],
+        [1, 2],
+    )]);
+    let levels = flat_bank(&net, 100.0);
+    let water = Water::of(&net, &levels);
+    let channel = Channel::of(WaterClass::Stream, None);
+    let top_half = channel.top_m() / 2.0;
+    assert_close(top_half, 1.5 + 0.6);
+    // inside the top of the banks, and outside the bed
+    let (bank_top, half) = water
+        .channel_at((50.0, 50.0 + 1.8))
+        .unwrap_or((f64::NAN, f64::NAN));
+    assert_close(bank_top, 100.0);
+    assert_close(half, top_half);
+    // the bed's own test is narrower: 1.8 m out is no bed
+    assert_eq!(water.bank_top_at((50.0, 51.8)), None);
+    // and beyond the top of the banks there is no channel
+    assert_eq!(water.channel_at((50.0, 53.0)), None);
+}
+
+#[test]
 fn the_bank_top_lookup_reads_the_levels_at_every_place_of_a_bed() {
     // The lookup asks each reach's box before its line (ruling I7), so the box must never hide a place that is in the bed:
     // along the whole reach the bank top is the level's, and beside it there is none.

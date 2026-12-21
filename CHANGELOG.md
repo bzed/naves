@@ -17,6 +17,12 @@ All notable changes to this project are documented here. The format follows
   stage carves are held ground, as hand-shaped ground is, but a place where one of them keeps its height is the water's
   finding and not "ground you shaped by hand". Where hand-shaped ground and a bed hold the same vertex, the hand's stays
   and the finding is yours. The water stage is still off, so nothing of this reaches a build yet.
+- **A road is tied to the water where it crosses a reach, and where it runs inside one's channel**: the height solve holds
+  a road to the bank top at each point where the road's line crosses a reach's centre line, and at samples taken while the
+  road lies inside the channel of a reach up to the top of its banks (half the top width, not half the bed). A tie holds at
+  its own place on the road, and a tie that lands on no joint of the road profile is reported with `road_in_water` when the
+  road ends up under the bank top there instead of being dropped in silence. Bridges and tunnels are not tied. The water
+  stage is still off, so nothing of this reaches a build yet.
 - **`carve` takes the spans of a reach it leaves undug** (water plan Task 7): `beds::carve` takes the parts of a reach a
   crossing takes, by reach id and in metres along it, and digs no bed, bank or cut there. The build gives none yet, so
   every reach is dug over its whole length.

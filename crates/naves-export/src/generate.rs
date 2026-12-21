@@ -1198,20 +1198,37 @@ fn water_ties(
     water: &naves_core::water::beds::Water<'_>,
 ) -> Vec<naves_core::corridor::BankTie> {
     let _span = tracing::debug_span!("fn.water_ties").entered();
-    let mut out = Vec::new();
+    let mut out: Vec<naves_core::corridor::BankTie> = Vec::new();
     for stretch in graph
         .stretches
         .iter()
         .filter(|stretch| !stretch.tunnel && !stretch.bridge)
     {
+        // a tie at every place the road crosses a reach: the crossing is where the bed is in the road's way
+        let mut places: Vec<(f64, f64, f64)> = water
+            .crossings(&stretch.points)
+            .into_iter()
+            .map(|(at, bank_top)| (at.0, at.1, bank_top))
+            .collect();
+        // and one wherever the road runs inside the channel, up to the top of its banks: a road along a stream is held to
+        // the bank top for as long as it is beside it (ruling I2)
         for p in points_along(&stretch.points, naves_core::corridor::TIE_STEP_M) {
-            let Some(bank_top) = water.bank_top_at(p) else {
+            let Some((bank_top, _)) = water.channel_at(p) else {
                 continue;
             };
+            if places
+                .iter()
+                .any(|&(x, y, _)| (x - p.0).hypot(y - p.1) < naves_core::corridor::TIE_STEP_M / 2.0)
+            {
+                continue;
+            }
+            places.push((p.0, p.1, bank_top));
+        }
+        for (x, y, bank_top) in places {
             out.push(naves_core::corridor::BankTie {
-                at_a: p,
+                at_a: (x, y),
                 a: stretch.id.clone(),
-                at_b: p,
+                at_b: (x, y),
                 b: naves_core::corridor::TieEnd::Fixed(bank_top),
                 // the road may stand as high above the bank top as it likes and never below it: the band above is open
                 below_m: 0.0,
