@@ -6965,7 +6965,8 @@ type GridSolved = (
 /// worked on or has no solution.
 #[expect(
     clippy::too_many_arguments,
-    reason = "one input per part of the network"
+    clippy::too_many_lines,
+    reason = "one input per part of the network, and the steps read in the order the solve takes them"
 )]
 fn solved_grid(
     base: &Heightmap,
@@ -6992,7 +6993,7 @@ fn solved_grid(
         lot_patches,
         &[],
         held,
-        beds.map(|(_, w)| w).unwrap_or(&[]),
+        beds.map_or(&[], |(_, water)| water),
     )?;
     // the rails' track after the roads' pieces, and their strips after the roads' strips: one solve
     let roads = net.roads.len();

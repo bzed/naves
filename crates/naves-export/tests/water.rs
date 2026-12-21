@@ -10,7 +10,9 @@
 #![cfg(unix)]
 #![expect(
     clippy::assertions_on_constants,
-    reason = "the switch the water stage is built behind is a constant, and checking it is the point"
+    clippy::unwrap_used,
+    reason = "the switch the water stage is built behind is a constant, and checking it is the point; test code fails \
+              loudly"
 )]
 
 mod common;
@@ -618,9 +620,9 @@ fn every_crossing_of_a_road_and_a_reach_is_tied_to_its_bank_top() {
             let tied = plan.banks.iter().any(|tie| {
                 tie.water
                     && (tie.at_a.0 - at.0).hypot(tie.at_a.1 - at.1) < 0.5
-                    && (tie.at_b == at).then_some(true).unwrap_or_else(|| {
-                        matches!(tie.b, naves_core::corridor::TieEnd::Fixed(z) if (z - bank_top).abs() < 1e-6)
-                    })
+                    && (tie.at_b == at
+                        || matches!(tie.b, naves_core::corridor::TieEnd::Fixed(z)
+                            if (z - bank_top).abs() < 1e-6))
             });
             if !tied {
                 untied.push((stretch.id.clone(), at, bank_top));
