@@ -838,8 +838,8 @@ pub const CREST_FOOT_HALF_M: f64 = 25.0;
 /// How far the crest of [`project_water_crest`] falls for each metre along the stream, in metres (2 m over the map).
 pub const CREST_FALL: f64 = 0.002;
 
-/// A stream along the crest of a rise [`CREST_M`] high and 50 m across at its foot, a road across the rise at right
-/// angles at y = 600, and a railway on the flat ground to the north (review finding I2, fix round 1).
+/// A stream along the crest of a rise [`CREST_M`] high and 50 m across at its foot, and a road across the rise at right
+/// angles at y = 600 (review finding I2, fix round 1).
 ///
 /// The road cuts through the crest: the ground at the crossing is `CREST_M` above the flat ground the road comes from,
 /// and a road that keeps to a 12 % aim and a 250 m vertical radius cannot follow a crest 12 m wide. Its joint at the
@@ -849,12 +849,8 @@ pub const CREST_FALL: f64 = 0.002;
 /// The crest falls [`CREST_FALL`] a metre to the south, so the stream has a fall and the reach has a level at the crossing
 /// rather than a flat one.
 ///
-/// **The railway is there for the height solve.** `place_once_rails_shared` gives the bank ties to the tied solve
-/// (`solve_clearing_tied`) and drops them when there is no track, calling `solve_clearing`, which takes none: with the
-/// rail stage off, no bank tie of any kind reaches the joint solve, and the water's tie changes nothing at all (measured:
-/// the same joint at 501.43 m with the tie and without it). A test of the tie therefore needs a track in the build. That
-/// the road-only path drops every bank tie is a gap of the wiring, not of this fixture (water plan Task 5, fix round 1,
-/// reported).
+/// No railway: the tie has to reach the joint solve with the rail stage off as well (review finding N0, fix round 2), so
+/// a test of it wants the plainest build there is.
 pub fn project_water_crest(proj: &Path) -> Project {
     let nodes: Vec<(i64, f64, f64)> = vec![
         // the road, west to east across the rise at y = 600, with vertices either side of the stream's line so that a
@@ -872,10 +868,6 @@ pub fn project_water_crest(proj: &Path) -> Project {
         (211, 500.0, 450.0),
         (212, 500.0, 650.0),
         (213, 500.0, 850.0),
-        // a railway on the flat ground to the north, clear of the stream and of the road
-        (220, 200.0, 150.0),
-        (221, 400.0, 150.0),
-        (222, 800.0, 150.0),
     ];
     let ways: Vec<DrawnWay<'_>> = vec![
         (
@@ -884,7 +876,6 @@ pub fn project_water_crest(proj: &Path) -> Project {
             vec![("highway", "tertiary")],
         ),
         (510, vec![210, 211, 212, 213], vec![("waterway", "stream")]),
-        (520, vec![220, 221, 222], vec![("railway", "rail")]),
     ];
     write_project(proj, dem_ridge(), &by_place(&nodes), &[], &ways)
 }

@@ -398,6 +398,13 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- **The water's bank ties reach the height solve of a build with no railway**: they were handed to the solve only when a
+  track was placed, so with the rail stage off — the default — no tie of the water reached any road: a road cut through a
+  stream's bank top stood in the water with nothing holding it and nothing said. They now reach that solve in every
+  build, in the second solve of a build with dips as well, and a tie the road cannot keep is reported as
+  `road_in_water`. The corridor's own ties between two roads stay the track's solve's alone, so a build the water stage
+  has not touched is unchanged byte for byte. With the water stage on only.
+
 - **A line of any length is fitted, and a long one costs seconds**: a fit refuses nothing for its length, so a stretch of
   kilometres on a large map — terrains go up to 131 km a side and 32 km is common — is fitted where a length cap used
   to end the build with an error, or leave the stretch without track. A line up to 3.5 km is searched by the step-ordered

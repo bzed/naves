@@ -1334,8 +1334,21 @@ fn place_once_rails_shared(
     // what the catalog could not measure it says in its own warnings
     let thickness = |c: &naves_core::roadnet::BridgeOverRoad| crossing_thickness(catalog, c);
     let Some(rails) = rails.filter(|r| r.chains.iter().any(|chain| !chain.is_empty())) else {
-        let (profiles, junctions) =
-            solve_clearing(&net, base, &junctions, &side, graph, &thickness)?;
+        // the water's ties reach this solve as well, or a road is dug into a bed with nothing holding it out (water plan
+        // Task 5, review finding N0). The corridor's own ties between two roads are left to the track's solve: they are
+        // work of the corridor step, and passing them here would change a build the water stage has not touched
+        let water_ties: Vec<naves_core::corridor::BankTie> =
+            banks.iter().filter(|tie| tie.water).cloned().collect();
+        let (profiles, junctions) = solve_clearing_tied(
+            &net,
+            base,
+            &junctions,
+            &side,
+            graph,
+            &thickness,
+            &[],
+            &water_ties,
+        )?;
         return Ok((
             Placed {
                 net,

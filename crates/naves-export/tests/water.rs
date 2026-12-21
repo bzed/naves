@@ -644,57 +644,59 @@ fn roads_near_water_stay_above_its_level() {
     // along, and the tie is what lifts it back: 2.77 m under without the tie, 0.03 m above with it.
     let (_dir, env, proj) = setup();
     let p = common::project_water_crest(&proj);
-    let water_on = Stages {
-        water: true,
-        // the joint solve takes the bank ties only with a track in the build (see `common::project_water_crest`)
-        rail: true,
-        ..Stages::DEFAULT
-    };
-    let off = generate_with(
-        &proj,
-        &p,
-        &env.tools(),
-        Stages {
-            water: false,
-            ..water_on
-        },
-        &quiet,
-    )
-    .unwrap();
-    let plan = plan_of(&proj, &p, &env, &off.base, water_on);
-    let water_plan = plan.water.as_ref().expect("the plan has the water");
-    let water = naves_core::water::beds::Water::of(&water_plan.network, &water_plan.levels);
-    let tol = naves_core::water::beds::HELD_TOL_M;
-    let (mut inside, mut under) = (0_usize, Vec::new());
-    for strip in &plan.placed.profiles.strips {
-        for (k, &(x, y, z)) in strip.joints.iter().enumerate() {
-            let bridge = strip.bridge.get(k).copied().unwrap_or(false)
-                || k.checked_sub(1)
-                    .and_then(|i| strip.bridge.get(i))
-                    .copied()
-                    .unwrap_or(false);
-            if bridge {
-                continue;
-            }
-            let Some((bank_top, _)) = water.channel_at((x, y)) else {
-                continue;
-            };
-            inside = inside.saturating_add(1);
-            if z < bank_top - tol {
-                under.push(((x, y), z, bank_top));
+    // the tie reaches the joint solve with the rail stage off, and with it on and no track placed to solve (N0)
+    for rail in [false, true] {
+        let water_on = Stages {
+            water: true,
+            rail,
+            ..Stages::DEFAULT
+        };
+        let off = generate_with(
+            &proj,
+            &p,
+            &env.tools(),
+            Stages {
+                water: false,
+                ..water_on
+            },
+            &quiet,
+        )
+        .unwrap();
+        let plan = plan_of(&proj, &p, &env, &off.base, water_on);
+        let water_plan = plan.water.as_ref().expect("the plan has the water");
+        let water = naves_core::water::beds::Water::of(&water_plan.network, &water_plan.levels);
+        let tol = naves_core::water::beds::HELD_TOL_M;
+        let (mut inside, mut under) = (0_usize, Vec::new());
+        for strip in &plan.placed.profiles.strips {
+            for (k, &(x, y, z)) in strip.joints.iter().enumerate() {
+                let bridge = strip.bridge.get(k).copied().unwrap_or(false)
+                    || k.checked_sub(1)
+                        .and_then(|i| strip.bridge.get(i))
+                        .copied()
+                        .unwrap_or(false);
+                if bridge {
+                    continue;
+                }
+                let Some((bank_top, _)) = water.channel_at((x, y)) else {
+                    continue;
+                };
+                inside = inside.saturating_add(1);
+                if z < bank_top - tol {
+                    under.push(((x, y), z, bank_top));
+                }
             }
         }
+        assert!(
+            inside > 0,
+            "no joint of the road lies inside a channel of the crest fixture's water, rail stage {rail}"
+        );
+        assert!(
+            under.is_empty(),
+            "{} joints of the road lie under the bank top of the water they are in, rail stage {rail}: {:?}",
+            under.len(),
+            &under[..under.len().min(5)]
+        );
     }
-    assert!(
-        inside > 0,
-        "no joint of the road lies inside a channel of the crest fixture's water"
-    );
-    assert!(
-        under.is_empty(),
-        "{} joints of the road lie under the bank top of the water they are in: {:?}",
-        under.len(),
-        &under[..under.len().min(5)]
-    );
 }
 
 #[test]
