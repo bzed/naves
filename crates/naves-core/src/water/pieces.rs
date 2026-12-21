@@ -420,6 +420,20 @@ fn scale_bounds(class: WaterClass) -> (f64, f64) {
     }
 }
 
+/// The scale a piece of `model_width` metres takes to cover a trough that reaches `widest` metres to one side of its
+/// centre line, clamped to the bounds of `class` (rulings 2, 3).
+///
+/// A piece is laid as wide as the trough plus [`WIDTH_SURPLUS_M`] each side, and the game scales a water piece alike in
+/// all three axes, so one number covers both (ruling 2): the trough of a stream 4.1 m to each side of its line is 8.8 m
+/// of piece, and a `stream_14` takes the scale 0.63 for it — the narrowest a stream is laid at on the game's own map.
+fn scale_for(widest: f64, model_width: f64, class: WaterClass) -> f64 {
+    let (min_scale, max_scale) = scale_bounds(class);
+    if !(widest.is_finite() && model_width.is_finite() && model_width > 0.0) {
+        return min_scale;
+    }
+    (2.0 * (widest + WIDTH_SURPLUS_M) / model_width).clamp(min_scale, max_scale)
+}
+
 /// The straight pieces of `class` the catalog holds, longest first, as (model, length, width).
 ///
 /// A river takes the river pieces, a stream and a creek the stream pieces. A catalog that holds none of them gives an
@@ -977,7 +991,7 @@ fn lay_reach(
     };
     let profile = |t: f64| surface_of(levels, reach, t);
     // the scale is grown until the pieces are wide enough for the trough they are laid over (ruling 3)
-    let (min_scale, max_scale) = scale_bounds(reach.class);
+    let (min_scale, _) = scale_bounds(reach.class);
     let mut scale = min_scale;
     let mut laid_scale = scale;
     let mut laid: Vec<Laid> = Vec::new();
@@ -988,8 +1002,7 @@ fn lay_reach(
             measure_chain(base, reach, levels, &profile, &pieces, scale, spans, total);
         laid = chain;
         trough = measured;
-        let need = trough.widest() + WIDTH_SURPLUS_M;
-        let want = (2.0 * need / model_width).clamp(min_scale, max_scale);
+        let want = scale_for(trough.widest(), model_width, reach.class);
         if !(want.is_finite() && want > scale) {
             break;
         }
@@ -1524,4 +1537,41 @@ pub fn surface_objects(
     }
     out.counts.findings = out.findings.len();
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{STREAM_MAX_SCALE, STREAM_MIN_SCALE, WaterClass, scale_for};
+
+    #[test]
+    fn a_trough_8_8_m_wide_gives_a_scale_of_0_63() {
+        // Ruling 3, and the mapping the manual states: a trough reaching 4.1 m to each side of the reach's line is 8.8 m
+        // of piece once the 0.3 m each side that hides in the bank is added, and a `stream_14` at the scale 0.63 is 8.8 m
+        // wide — the narrowest a stream is laid at on the game's own map (rail-water-objects.md section 9).
+        let scale = scale_for(4.1, 14.0, WaterClass::Stream);
+        assert!(
+            (scale - 0.63).abs() < 0.005,
+            "a trough of 8.8 m took the scale {scale}"
+        );
+        assert!(
+            (scale * 14.0 - 8.8).abs() < 0.1,
+            "{} m of piece, not 8.8",
+            scale * 14.0
+        );
+        // wider troughs take larger scales, up to the class's own top
+        assert!(scale > scale_for(2.6, 14.0, WaterClass::Stream));
+        assert!((scale_for(80.0, 14.0, WaterClass::Stream) - STREAM_MAX_SCALE).abs() < f64::EPSILON);
+        assert!((scale_for(0.0, 14.0, WaterClass::Stream) - STREAM_MIN_SCALE).abs() < f64::EPSILON);
+    }
+
+    #[test]
+    fn a_scale_of_no_piece_is_the_class_floor_and_no_panic() {
+        // A catalog figure of zero, or a trough that is not a number, gives the class's floor rather than a panic or a
+        // scale of infinity (ruling 15).
+        assert!((scale_for(4.1, 0.0, WaterClass::Stream) - STREAM_MIN_SCALE).abs() < f64::EPSILON);
+        assert!((scale_for(f64::NAN, 14.0, WaterClass::River) - 0.5).abs() < f64::EPSILON);
+        // a trough that is not a number, or is infinite, takes the floor and not the top: a piece too wide shows water
+        // where there is ground, which is worse than one too narrow
+        assert!((scale_for(f64::INFINITY, 14.0, WaterClass::Stream) - STREAM_MIN_SCALE).abs() < f64::EPSILON);
+    }
 }

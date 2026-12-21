@@ -1261,8 +1261,7 @@ fn raise_planes(
                     continue;
                 }
                 // the water the lake dug is its own: nothing is raised there, and it is no leak
-                let offset = offset_of(box_, col, row, width);
-                if inside.get(offset).copied().unwrap_or(false) {
+                if holds_water(box_, inside, width, col, row) {
                     continue;
                 }
                 let vertex = vertex_index(base, col, row);
@@ -1434,6 +1433,21 @@ fn vertex_index(base: &Heightmap, col: u32, row: u32) -> usize {
 }
 
 /// Where `col` and `row` lie in a box of `width` columns, counted from [`Box::cols`].
+/// Whether the vertex at (`col`, `row`) lies in the water the box `box_` holds, whose bitmap is `inside`, `width` rows
+/// wide.
+///
+/// A vertex outside the box is no water of it: its offset would be a clamped one, the cell of another row or column, and
+/// a plane that reaches past the box of a lake's outline would read the wrong water there.
+fn holds_water(box_: Box, inside: &[bool], width: usize, col: u32, row: u32) -> bool {
+    if col < box_.cols.0 || col > box_.cols.1 || row < box_.rows.0 || row > box_.rows.1 {
+        return false;
+    }
+    inside
+        .get(offset_of(box_, col, row, width))
+        .copied()
+        .unwrap_or(false)
+}
+
 fn offset_of(box_: Box, col: u32, row: u32, width: usize) -> usize {
     let dx = usize::try_from(col.saturating_sub(box_.cols.0)).unwrap_or(0);
     let dy = usize::try_from(row.saturating_sub(box_.rows.0)).unwrap_or(0);

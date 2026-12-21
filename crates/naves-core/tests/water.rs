@@ -6906,3 +6906,455 @@ fn along_at(along: f64, knots: &[(f64, f64)]) -> f64 {
         before.1
     }
 }
+
+// --- the pieces of a trough, the creeks, the stones and the lakes (water plan Task 6, second round) -----------------
+
+/// A stream of `bed` metres on a fine grid, its trough measured on the carved ground: the scale the pieces take.
+fn stream_scale(bed: f64) -> (f64, String) {
+    let catalog = water_catalog();
+    let base = grid(1.0, 300.0, |_, _| 100.0);
+    let net = one_reach("5#0", WaterClass::Stream, bed, bent_line((50.0, 50.0), &[0.0], 200.0));
+    let (surfaces, _carved, _levels) = surfaces_of(&net, &base, &catalog, 3);
+    let first = surfaces
+        .objects
+        .iter()
+        .find(|object| object.id.preset == "water")
+        .unwrap();
+    (first.scale, first.model.clone())
+}
+
+#[test]
+fn the_scale_of_a_reach_comes_from_its_carved_trough() {
+    // The width is read off the ground the carve left, not taken from the class (ruling 3): the same stream of three
+    // beds takes three scales, and the trough of the bed is what decides. The exact mapping — a trough 4.1 m to each
+    // side of the line, 8.8 m of piece, `stream_14` at 0.63 — is unit-tested in `water/pieces.rs`, where the arithmetic
+    // does not have to be read back through a grid.
+    let (narrow, model) = stream_scale(2.0);
+    let (middle, _) = stream_scale(7.6);
+    let (wide, _) = stream_scale(12.0);
+    assert!(
+        model.contains("stream_14_"),
+        "{model} is no stream piece"
+    );
+    assert!(
+        narrow < middle && middle < wide,
+        "the scale of a stream of 2, 7.6 and 12 m of bed is {narrow} / {middle} / {wide}, not growing"
+    );
+    // and the piece laid over the ground reaches past the water on both sides: the trough the carve left reaches 3.5 m
+    // to each side of the line, and the piece covers 0.3 m more to hide its own edge in the bank
+    let catalog = water_catalog();
+    let base = grid(1.0, 300.0, |_, _| 100.0);
+    let net = one_reach(
+        "5#0",
+        WaterClass::Stream,
+        7.6,
+        bent_line((50.0, 50.0), &[0.0], 200.0),
+    );
+    let (surfaces, carved, levels) = surfaces_of(&net, &base, &catalog, 3);
+    let knots = levels.reach_surface.get("5#0").unwrap();
+    let level = along(50.0, knots);
+    let (left, right) = trough_across(
+        &carved.heightmap,
+        level,
+        (50.0, 150.0),
+        (1.0, 0.0),
+        3.8 + 2.0 + 0.3,
+    )
+    .unwrap();
+    let water = max_of(left, right);
+    let piece = surfaces
+        .objects
+        .iter()
+        .find(|object| object.id.preset == "water")
+        .unwrap();
+    let half_width = footprint(piece, &catalog);
+    assert!(
+        (half_width.3 - (water + 0.3)).abs() < 0.1,
+        "the water reaches {water:.2} m to a side, the piece {:.2} m",
+        half_width.3
+    );
+}
+
+/// The stretches of a reach a piece covers, as (from, to) metres along it.
+fn covered(
+    surfaces: &naves_core::water::pieces::Surfaces,
+    catalog: &PieceCatalog,
+    reach: &Reach,
+) -> Vec<(f64, f64)> {
+    pieces_in_order(surfaces, reach)
+        .into_iter()
+        .map(|(along, object, _)| {
+            let (_, _, half, _) = footprint(&object, catalog);
+            (along - half, along + half)
+        })
+        .collect()
+}
+
+#[test]
+fn creek_water_only_on_flat_stretches_longer_than_20_m() {
+    // A creek is dry by the maintainer's class rule: water goes only where its bed runs under 2 % for more than 20 m
+    // (ruling 7). The fixture is flat for 40 m, then falls 8 % for 100 m, then flat for 40 m; the pieces are in the two
+    // flat stretches and nowhere in the steep one, and the stones are along the whole bed.
+    let catalog = water_catalog();
+    let base = grid(2.0, 400.0, |_, y| {
+        if y <= 140.0 {
+            100.0
+        } else if y >= 240.0 {
+            92.0
+        } else {
+            100.0 - (y - 140.0) * 0.08
+        }
+    });
+    let net = one_reach(
+        "6#0",
+        WaterClass::Creek,
+        1.5,
+        bent_line((100.0, 100.0), &[0.0], 240.0),
+    );
+    let (surfaces, _carved, _levels) = surfaces_of(&net, &base, &catalog, 5);
+    let reach = net.reaches.first().unwrap();
+    let runs = covered(&surfaces, &catalog, reach);
+    // the two flat stretches carry water, the fall between them carries none
+    assert!(!runs.is_empty(), "the creek got no water in its flat stretches");
+    let first = runs.iter().map(|(from, _)| *from).fold(f64::INFINITY, f64::min);
+    let last = runs
+        .iter()
+        .map(|(_, to)| *to)
+        .fold(f64::NEG_INFINITY, f64::max);
+    assert!(first.abs() < 2.5, "the water starts at {first:.1} m");
+    assert!(last > 228.0, "the water ends at {last:.1} m");
+    for (from, to) in &runs {
+        // a piece is centred where its span starts, so its own half length may reach a piece's width past the run's end
+        let centre = 0.5 * (from + to);
+        let flat = (0.0..=41.0).contains(&centre) || (139.0..=241.0).contains(&centre);
+        assert!(
+            flat,
+            "a piece of the creek is centred at {centre:.1} m (covering {from:.1}..{to:.1}), in the steep stretch"
+        );
+    }
+    // stones along the whole bed, water or not
+    let stones = surfaces
+        .objects
+        .iter()
+        .filter(|object| object.id.preset == "water-stones")
+        .count();
+    assert!(stones >= 14, "only {stones} stone groups along 240 m of creek");
+
+    // a flat stretch of 15 m is too short for water
+    let short = grid(2.0, 400.0, |_, y| if y <= 115.0 { 100.0 } else { 100.0 - (y - 115.0) * 0.08 });
+    let net = one_reach(
+        "6#0",
+        WaterClass::Creek,
+        1.5,
+        bent_line((100.0, 100.0), &[0.0], 240.0),
+    );
+    let (surfaces, _carved, _levels) = surfaces_of(&net, &short, &catalog, 5);
+    assert!(
+        surfaces.objects.iter().all(|object| object.id.preset != "water"),
+        "a 15 m stretch of flat creek bed got water: {:?}",
+        surfaces.objects.iter().map(|object| object.id.to_string()).collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn stones_are_seeded_and_stable() {
+    // The stones are seeded from the project's seed and the reach's id (ruling 8): the same seed gives the same stones,
+    // another seed gives others, and a reach that changes elsewhere moves none of them.
+    let catalog = water_catalog();
+    let base = grid(4.0, 600.0, |_, y| 100.0 + y * 0.01);
+    let here = one_reach(
+        "1#0",
+        WaterClass::Stream,
+        3.0,
+        bent_line((100.0, 100.0), &[0.0], 200.0),
+    );
+    let elsewhere = one_reach(
+        "2#0",
+        WaterClass::Stream,
+        3.0,
+        bent_line((400.0, 100.0), &[0.0], 200.0),
+    );
+    let stones_of = |net: &FlowNetwork, seed: u64| -> Vec<(String, f64, f64, f64, String)> {
+        let (levels, _) = levels_of(net, &base);
+        let planes = naves_core::water::pieces::lake_planes(&base, net, &levels);
+        let (carved, _) = carve(
+            &base,
+            net,
+            &levels,
+            &BTreeMap::new(),
+            DEFAULT_LAKE_DEPTH_M,
+            &planes,
+        );
+        let surfaces = naves_core::water::pieces::surface_objects(
+            &carved.heightmap,
+            net,
+            &levels,
+            &planes,
+            &catalog,
+            seed,
+            &BTreeMap::new(),
+        );
+        surfaces
+            .objects
+            .iter()
+            .filter(|object| object.id.preset == "water-stones" && object.id.feature == "1#0")
+            .map(|object| {
+                (
+                    object.id.to_string(),
+                    object.x,
+                    object.y,
+                    object.yaw,
+                    object.model.clone(),
+                )
+            })
+            .collect()
+    };
+    let alone = stones_of(&here, 21);
+    assert!(alone.len() > 8, "only {} stone groups", alone.len());
+    assert_eq!(alone, stones_of(&here, 21), "the same seed gives other stones");
+    // another reach in the same map moves none of them
+    let both = FlowNetwork {
+        reaches: vec![here.reaches[0].clone(), elsewhere.reaches[0].clone()],
+        lakes: Vec::new(),
+        confluences: Vec::new(),
+    };
+    assert_eq!(alone, stones_of(&both, 21), "another reach moved the stones of this one");
+    assert_ne!(alone, stones_of(&here, 22), "another seed gives the same stones");
+    // every stone stands on the bed of its reach, within the bed's own width
+    for (_, x, _y, _, _) in &alone {
+        let distance = (x - 100.0).abs();
+        assert!(distance < 2.0, "a stone stands {distance:.1} m off the bed's centre line");
+    }
+}
+
+#[test]
+fn an_island_stays_dry() {
+    // A lake with an island: the planes cover the water, the island is land, the ground under it is raised out of the
+    // water (review ruling R2), and no leak is reported for it.
+    let base = grid(2.0, 400.0, |x, y| {
+        if (134.0..166.0).contains(&x) && (134.0..166.0).contains(&y) {
+            99.5
+        } else {
+            100.0
+        }
+    });
+    let mut lake = lake_around("osm/way/9", (150.0, 150.0), 120.0);
+    lake.holes.push(square_ring((150.0, 150.0), 30.0));
+    let net = FlowNetwork {
+        reaches: Vec::new(),
+        lakes: vec![lake],
+        confluences: Vec::new(),
+    };
+    let (levels, found) = levels_of(&net, &base);
+    let level = levels
+        .lake_level
+        .get("osm/way/9")
+        .copied()
+        .unwrap();
+    let planes = naves_core::water::pieces::lake_planes(&base, &net, &levels);
+    let (carved, findings) = carve(
+        &base,
+        &net,
+        &levels,
+        &BTreeMap::new(),
+        DEFAULT_LAKE_DEPTH_M,
+        &planes,
+    );
+    assert!(!planes.planes.is_empty(), "the lake has no plane");
+    // the island lies inside the planes, so the water would show over it unless the carve raised the ground
+    let cell = f64::from(carved.heightmap.cell_m);
+    let mut checked = 0_usize;
+    for row in 0..carved.heightmap.size {
+        for col in 0..carved.heightmap.size {
+            let at = (f64::from(col) * cell, f64::from(row) * cell);
+            if !(136.0..164.0).contains(&at.0) || !(136.0..164.0).contains(&at.1) {
+                continue;
+            }
+            if !planes.planes.iter().any(|plane| plane.holds(at)) {
+                continue;
+            }
+            checked = checked.saturating_add(1);
+            let ground = f64::from(carved.heightmap.sample(at.0, at.1).height);
+            assert!(
+                ground >= level + 0.1 - 1e-3,
+                "the island at {at:?} stands {:.2} m over the water, not 0.1",
+                ground - level
+            );
+        }
+    }
+    assert!(
+        checked >= 50,
+        "only {checked} island vertices lie inside a plane"
+    );
+    // the island is no leak: it is land, and the water is not seen over it
+    for violation in findings.iter().chain(found.iter()) {
+        assert_ne!(
+            violation.rule,
+            Rule::WaterLeak,
+            "the island is reported as a leak: {}",
+            violation.message
+        );
+    }
+}
+
+/// How far `p` lies from the nearest place of the line `points`, in metres.
+fn distance_to(points: &[Pt], p: Pt) -> f64 {
+    let mut best = f64::INFINITY;
+    for pair in points.windows(2) {
+        let &[a, b] = pair else {
+            continue;
+        };
+        let length = (b.0 - a.0).hypot(b.1 - a.1);
+        if length <= 0.0 {
+            continue;
+        }
+        let (dx, dy) = ((b.0 - a.0) / length, (b.1 - a.1) / length);
+        let t = ((p.0 - a.0) * dx + (p.1 - a.1) * dy).clamp(0.0, length);
+        let at = (a.0 + dx * t, a.1 + dy * t);
+        best = best.min((p.0 - at.0).hypot(p.1 - at.1));
+    }
+    best
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig {
+        cases: 24,
+        rng_seed: RngSeed::Fixed(0x6e61_7665_735f_7036),
+        failure_persistence: Some(Box::new(FileFailurePersistence::Direct(
+            "tests/proptest-regressions/water-pieces.txt",
+        ))),
+        ..ProptestConfig::default()
+    })]
+
+    /// On a lake drawn at random on ground that tilts under it, every vertex of the grid that lies inside one of the
+    /// lake's planes, outside its water and outside the channel of the stream that flows in and out of it ends at least
+    /// 0.1 m above the lake's own level (ruling 9): the ground a plane reaches over is raised, and only the water and the
+    /// channel keep their own ground.
+    #[test]
+    fn terrain_outside_a_lake_inside_its_planes_stays_above_water(
+        centre_x in 90.0_f64..110.0,
+        centre_y in 90.0_f64..110.0,
+        side in 20.0_f64..40.0,
+        offset in -0.3_f64..0.3,
+        slope in -0.004_f64..0.004,
+        bed in 4.0_f64..8.0,
+    ) {
+        let base = grid(2.0, 200.0, move |x, _| 100.0 + offset + slope * (x - 100.0));
+        let centre = (centre_x, centre_y);
+        let lake = lake_around("osm/way/9", centre, side);
+        // a stream that flows in on one side of the lake and out on the other
+        let mut net = one_reach(
+            "8#0",
+            WaterClass::Stream,
+            bed,
+            vec![(centre.0 - side, centre.1), (centre.0 + side, centre.1)],
+        );
+        net.lakes.push(lake.clone());
+        let (levels, _) = levels_of(&net, &base);
+        let level = levels
+            .lake_level
+            .get("osm/way/9")
+            .copied()
+            .unwrap();
+        let planes = naves_core::water::pieces::lake_planes(&base, &net, &levels);
+        let (carved, _) = carve(
+            &base,
+            &net,
+            &levels,
+            &BTreeMap::new(),
+            DEFAULT_LAKE_DEPTH_M,
+            &planes,
+        );
+        let cell = f64::from(carved.heightmap.cell_m);
+        let reach = net.reaches.first().unwrap();
+        let channel = Channel::of(WaterClass::Stream, Some(bed));
+        let crest = channel.top_m() / 2.0 + 3.0 * cell;
+        let mut in_planes = 0_usize;
+        let mut in_channel_under_water = 0_usize;
+        for row in 0..carved.heightmap.size {
+            for col in 0..carved.heightmap.size {
+                let at = (f64::from(col) * cell, f64::from(row) * cell);
+                if !planes.planes.iter().any(|plane| plane.holds(at)) {
+                    continue;
+                }
+                // the channel that flows in and out keeps its own ground, as does the crest around it
+                if distance_to(&reach.points, at) <= crest {
+                    let ground = f64::from(carved.heightmap.sample(at.0, at.1).height);
+                    if ground < level {
+                        in_channel_under_water = in_channel_under_water.saturating_add(1);
+                    }
+                    continue;
+                }
+                // the water of the lake is its own
+                if lake.holds(at) {
+                    continue;
+                }
+                in_planes = in_planes.saturating_add(1);
+                let ground = f64::from(carved.heightmap.sample(at.0, at.1).height);
+                prop_assert!(
+                    ground >= level + 0.1 - 1e-3,
+                    "the ground at {at:?} of the lake at {centre:?} side {side:.1}, ground {:.2} over the water, \
+                     inside a plane and outside the water",
+                    ground - level
+                );
+            }
+        }
+        // the case has to have ground of its own to check, and a channel that is water and not raised land
+        prop_assert!(in_planes > 20, "only {in_planes} vertices outside the water in planes");
+        prop_assert!(
+            in_channel_under_water > 3,
+            "only {in_channel_under_water} channel vertices stand under the lake's level"
+        );
+    }
+}
+
+#[test]
+fn the_same_input_gives_the_same_water() {
+    // A map laid twice gives the same pieces, levels and findings: no hash order and no clock reaches the output
+    // (ruling 10). A river with a bend, a stream, a creek and a lake with an island, all in one network.
+    let catalog = water_catalog();
+    let base = grid(2.0, 800.0, |x, y| 100.0 + y * 0.01 + (x * 0.02).sin());
+    let mut net = one_reach(
+        "1#0",
+        WaterClass::River,
+        24.0,
+        bent_line((100.0, 100.0), &[0.0, 20.0], 300.0),
+    );
+    net.reaches.extend(
+        one_reach(
+            "2#0",
+            WaterClass::Stream,
+            5.0,
+            bent_line((300.0, 100.0), &[0.0, -15.0], 200.0),
+        )
+        .reaches,
+    );
+    net.reaches.extend(
+        one_reach(
+            "3#0",
+            WaterClass::Creek,
+            2.0,
+            bent_line((500.0, 100.0), &[0.0], 150.0),
+        )
+        .reaches,
+    );
+    let mut lake = lake_around("osm/way/9", (700.0, 400.0), 80.0);
+    lake.holes.push(square_ring((700.0, 400.0), 20.0));
+    net.lakes.push(lake);
+    let first = surfaces_of(&net, &base, &catalog, 31);
+    let second = surfaces_of(&net, &base, &catalog, 31);
+    assert!(!first.0.objects.is_empty(), "the map has no water");
+    assert_eq!(
+        first.0.objects, second.0.objects,
+        "the same map gave other pieces"
+    );
+    assert_eq!(
+        first.0.levels, second.0.levels,
+        "the same map gave other water levels"
+    );
+    assert_eq!(
+        first.0.findings, second.0.findings,
+        "the same map gave other findings"
+    );
+    assert_eq!(first.0.counts, second.0.counts);
+}
