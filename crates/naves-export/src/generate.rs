@@ -6994,8 +6994,9 @@ const RING_UNDER_M: f64 = 0.05;
 type Lowest = (f64, (f64, f64), f64, f64);
 
 /// The findings of the ring of the banks (the crest beyond the channel's own top width, which the water does not hold):
-/// where the final ground `ground` ends more than [`RING_UNDER_M`] under the surface the bank keeps in, and differs from
-/// what the carve made of it, a road or a track shaped it so, and the water stands out of its bank there. One finding per
+/// where the final ground `ground` ends more than [`RING_UNDER_M`] under the surface the bank keeps in, and lower than what
+/// the carve made of it, a road or a track shaped it so, and the water stands out of its bank there. Where the carve itself left
+/// it under the surface, and a road raised it or left it be, the road is not the reason and there is no finding. One finding per
 /// 50 m square, at the lowest place: `rail_in_water` where a railway of `rails` lies by it, else `road_in_water`.
 fn ring_findings(
     carved: &naves_core::water::beds::Carved,
@@ -7016,7 +7017,9 @@ fn ring_findings(
         };
         let (now, dug) = (f64::from(now), f64::from(dug));
         let under = surface - now;
-        if under <= RING_UNDER_M || (now - dug).abs() <= naves_core::water::beds::HELD_TOL_M {
+        // only where the road or the track lowered the ground: where the carve left it under the surface and the road raised
+        // it, or left it be, the road did not make the bank low (review finding M4)
+        if under <= RING_UNDER_M || now >= dug - naves_core::water::beds::HELD_TOL_M {
             continue;
         }
         let (col, row) = (vertex % size, vertex / size);
@@ -9240,6 +9243,48 @@ mod tests {
             .iter()
             .map(|(key, value)| ((*key).to_string(), (*value).to_string()))
             .collect()
+    }
+
+    /// The carve of a 4 by 4 terrain whose only ring vertex (vertex 5) the carve left at `dug`, under a surface of 101 m, and
+    /// the terrain a road or a track left at `final_height` there.
+    fn ring_of_one(dug: f32, final_height: f32) -> Vec<Violation> {
+        use naves_core::heightmap::Heightmap;
+        let flat = |height: f32| Heightmap {
+            size: 4,
+            cell_m: 4.0,
+            h: (0..16)
+                .map(|k| if k == 5 { height } else { 100.0 })
+                .collect(),
+        };
+        let carved = naves_core::water::beds::Carved {
+            heightmap: flat(dug),
+            held: vec![false; 16],
+            narrow: BTreeMap::new(),
+            cut_m3: 0.0,
+            fill_m3: 0.0,
+            strips: Vec::new(),
+            ring: vec![(5, 101.0)],
+            deep_cuts: 0,
+            deepest_cut_m: 0.0,
+        };
+        ring_findings(&carved, &flat(final_height), &[])
+    }
+
+    #[test]
+    fn the_ring_of_a_bank_is_the_roads_finding_only_where_a_road_lowered_it() {
+        // a road or a track shaped the bank only where it lowered it: where the carve had already left the vertex under the
+        // surface and the road raised it, the road did not make the bank low (review finding M4)
+        let lowered = ring_of_one(102.0, 100.0);
+        assert_eq!(lowered.len(), 1, "{lowered:?}");
+        assert!(
+            lowered
+                .iter()
+                .all(|v| v.message.contains("shaped the bank"))
+        );
+        let raised = ring_of_one(100.0, 100.5);
+        assert!(raised.is_empty(), "{raised:?}");
+        let untouched = ring_of_one(100.0, 100.0);
+        assert!(untouched.is_empty(), "{untouched:?}");
     }
 
     #[test]
