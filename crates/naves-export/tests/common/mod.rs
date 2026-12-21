@@ -880,6 +880,39 @@ pub fn project_water_lake(proj: &Path) -> Project {
     write_project(proj, dem_sloped(0.0, 0.0), &by_place(&nodes), &[], &ways)
 }
 
+/// The lake of [`project_water_lake`] over a hollow 4 m deep and 60 m across, with the road across it (fix round 3, item C).
+///
+/// The lake's level is the 500 m of its outline; with `water.lake_depth_m` at 1.5 its bed lies at 498.5 m, so the middle of
+/// the hollow (down to 496 m) is lower than the bed: the carve digs nothing there, the water holds no vertex, and the
+/// water stands up to 4 m over the ground a road across it lies on.
+pub fn project_water_lake_pit(proj: &Path) -> Project {
+    let nodes: Vec<(i64, f64, f64)> = vec![
+        (200, 250.0, 500.0),
+        (201, 400.0, 500.0),
+        (202, 460.0, 500.0),
+        (203, 540.0, 500.0),
+        (204, 600.0, 500.0),
+        (205, 750.0, 500.0),
+        (220, 460.0, 460.0),
+        (221, 540.0, 460.0),
+        (222, 540.0, 540.0),
+        (223, 460.0, 540.0),
+    ];
+    let ways: Vec<DrawnWay<'_>> = vec![
+        (
+            600,
+            vec![200, 201, 202, 203, 204, 205],
+            vec![("highway", "tertiary")],
+        ),
+        (
+            620,
+            vec![220, 221, 222, 223, 220],
+            vec![("natural", "water")],
+        ),
+    ];
+    write_project(proj, dem_with(4.0, 60.0), &by_place(&nodes), &[], &ways)
+}
+
 /// A river across a railway and the road beside it, on ground that is 500 m everywhere (review finding I4, fix round
 /// 2). The track runs west to east at y = 300 and a tertiary road 15 m south of it at y = 315, so the build shapes one
 /// slope between the track's bed and the road after the solve

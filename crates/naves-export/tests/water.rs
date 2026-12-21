@@ -1234,3 +1234,48 @@ fn a_footprint_over_a_held_bed_is_the_water_s_finding_in_a_grid_build() {
         assert!(near.len() <= 4, "{name}: {} findings: {near:?}", near.len());
     }
 }
+
+#[test]
+fn a_road_across_the_pit_of_a_lake_keeps_to_the_water_and_to_the_beds_in_a_grid_build() {
+    // The grid solve's own water rule and the flags of the beds it is given (review finding T1, fix round 3 item C). The
+    // lake lies over a hollow that is lower than its bed (`lake_depth_m` 1.5), so the carve digs nothing in the middle,
+    // the water holds no vertex there and stands up to 4 m over the ground the road across it lies on: only the water's
+    // row keeps the road out of it. Measured on the fixture, the road's ground at the middle of the lake is
+    //   500.00 m with the rule, 496.80 m with the closure of the build back to `|_, _| None`;
+    // and 15 m to either side, beside the shore the water holds, 499.70 m with the beds among the vertices that keep their
+    // height and 500.01 m with the hand's flags only (the solve then moves the beds and raises the road's ground
+    // beside them).
+    let (_dir, env, proj) = setup();
+    let mut p = common::project_water_lake_pit(&proj);
+    p.roads.height_solve = naves_core::project::HeightSolve::Grid;
+    p.water.lake_depth_m = 1.5;
+    let frame = MapGeo::new(&p).unwrap();
+    let on = generate_with(
+        &proj,
+        &p,
+        &env.tools(),
+        Stages {
+            water: true,
+            rail: false,
+            ..Stages::DEFAULT
+        },
+        &quiet,
+    )
+    .unwrap();
+    let road_at = |x: f64| {
+        let at = in_the_build(&frame, x, 500.0);
+        f64::from(on.heightmap.sample(at.0, at.1).height)
+    };
+    assert!(
+        road_at(500.0) >= 499.9,
+        "the road at the middle of the lake is {:.2} m, under the water's 500 m",
+        road_at(500.0)
+    );
+    for x in [485.0, 515.0] {
+        let height = road_at(x);
+        assert!(
+            (499.5..=499.9).contains(&height),
+            "the road at x = {x} is {height:.2} m: not the 499.70 m it has beside the beds the water holds"
+        );
+    }
+}
