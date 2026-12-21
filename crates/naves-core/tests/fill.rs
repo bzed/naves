@@ -923,22 +923,39 @@ fn crowned_trees_keep_the_distance_of_their_crowns() {
 }
 
 #[test]
+#[expect(
+    clippy::print_stderr,
+    reason = "the table of the measured proportions, shown with --nocapture"
+)]
 fn a_mix_keeps_its_proportions() {
-    let c = Crowned::new(1024.0, crowned_preset(3.0, &[10, 2]), 0.7);
-    let choose = |_: &FillPreset, _: (f64, f64), u: f64| {
-        Some(if u < 0.9 { "s10.p3d" } else { "s2.p3d" }.to_string())
-    };
-    let objects = c.run(&choose, &|_, _| 1.0, &[], None);
-    let large = objects
-        .iter()
-        .filter(|o| test_radius(&o.model) > 5.0)
-        .count();
-    let share = large as f64 / objects.len() as f64;
-    assert!(
-        share >= 0.85,
-        "{large} of {} are large: {share}",
-        objects.len()
-    );
+    for small in [2_u32, 4] {
+        for k in [0.65, 0.85] {
+            let c = Crowned::new(1024.0, crowned_preset(3.0, &[10, small]), k);
+            let (large, little) = ("s10.p3d".to_string(), format!("s{small}.p3d"));
+            for (name, share_large) in [("large", 0.95), ("small", 0.05)] {
+                let (a, b) = (large.clone(), little.clone());
+                let choose = move |_: &FillPreset, _: (f64, f64), u: f64| {
+                    Some(if u < share_large {
+                        a.clone()
+                    } else {
+                        b.clone()
+                    })
+                };
+                let objects = c.run(&choose, &|_, _| 1.0, &[], None);
+                let n_large = objects
+                    .iter()
+                    .filter(|o| test_radius(&o.model) > 5.0)
+                    .count();
+                let big = n_large as f64 / objects.len() as f64;
+                let kept = if name == "large" { big } else { 1.0 - big };
+                eprintln!(
+                    "10 and {small} at k {k}, {name} 95 %: {kept:.3} of {} trees",
+                    objects.len()
+                );
+                assert!(kept >= 0.90, "10 and {small}, k {k}, {name} 95 %: {kept}");
+            }
+        }
+    }
 }
 
 #[test]
@@ -1080,15 +1097,21 @@ fn crowns_cover_half_the_ground() {
         young,
         Box::new(mix_of("s2.p3d", "s3.6.p3d", 0.8)),
     ));
-    let wide = FillPreset {
-        scale: (0.9, 1.1),
-        ..crowned_preset(3.0, &[2, 10])
-    };
-    cases.push((
-        "2 and 10 at 50:50".into(),
-        wide,
-        Box::new(mix_of("s2.p3d", "s10.p3d", 0.5)),
-    ));
+    let mixes: [(&str, &[u32], &'static str, &'static str, f64); 6] = [
+        ("2 and 10 at 50:50", &[2, 10], "s2.p3d", "s10.p3d", 0.5),
+        ("2 and 10 at 95:5", &[2, 10], "s2.p3d", "s10.p3d", 0.95),
+        ("2 and 10 at 99:1", &[2, 10], "s2.p3d", "s10.p3d", 0.99),
+        ("4 and 10 at 95:5", &[4, 10], "s4.p3d", "s10.p3d", 0.95),
+        ("2 and 13 at 90:10", &[2, 13], "s2.p3d", "s13.p3d", 0.9),
+        ("10 and 2 at 95:5", &[2, 10], "s10.p3d", "s2.p3d", 0.95),
+    ];
+    for (name, radii, first, second, share) in mixes {
+        let p = FillPreset {
+            scale: (0.9, 1.1),
+            ..crowned_preset(3.0, radii)
+        };
+        cases.push((name.into(), p, Box::new(mix_of(first, second, share))));
+    }
     for (name, preset, choose) in &cases {
         let (mean, worst, ms) = cover_of(preset, choose.as_ref());
         eprintln!("{name}: mean {mean:.3}, worst tile {worst:.3}, {ms:.1} ms per tile");
@@ -1259,6 +1282,21 @@ fn overlapping_crowned_areas_and_a_clear_area() {
     // k is 0.7 in a alone and 0.7 / sqrt(4) where b holds the place (alone or in the overlap)
     let k_of = |o: &GeneratedObject| if o.x < 200.0 { 0.7 } else { 0.35 };
     assert_crowns_apart_by(&objects, &k_of);
+    let in_overlap = objects
+        .iter()
+        .filter(|o| o.x >= 210.0 && o.x < 290.0)
+        .count() as f64
+        / (80.0 * 300.0);
+    let single = objects
+        .iter()
+        .filter(|o| o.x >= 320.0 && o.x < 490.0)
+        .count() as f64
+        / (170.0 * 300.0);
+    // the overlap holds the product of the factors (4), like the area b alone, not the factor of its owner a
+    assert!(
+        (in_overlap - single).abs() < 0.15 * single,
+        "overlap {in_overlap}, b alone {single}"
+    );
     let dense = objects.iter().filter(|o| o.x >= 320.0).count() as f64 / (180.0 * 300.0);
     let loose = objects
         .iter()
@@ -1374,13 +1412,55 @@ fn a_point_with_an_invalid_closeness_counts_with_half_the_closeness_of_the_tree(
         .filter(|o| o.x >= 300.0 && dist(o, me) < 40.0)
         .collect();
     assert_ne!(near.len(), 0);
+    let mut closest = f64::INFINITY;
     for o in near {
-        // k of the point counts as 0
+        // k of the point counts as 0, so the pair keeps (0 + 0.7) / 2 of the crowns
         let need = 0.35 * (crown_of(o) + crown_of(me));
         assert!(
             dist(o, me) >= need - 1e-9,
             "{o:?} is {} from the point, {need} needed",
             dist(o, me)
         );
+        closest = closest.min(dist(o, me) / (crown_of(o) + crown_of(me)));
     }
+    // and not the 0.7 of a valid stand: some tree stands nearer than that
+    assert!(
+        closest < 0.7 - 1e-6,
+        "the nearest tree keeps {closest} of the crowns"
+    );
+}
+
+/// Trees per m2 in the box.
+fn density_in(objects: &[GeneratedObject], area: (f64, f64, f64, f64)) -> f64 {
+    let n = objects.iter().filter(|o| in_box(o, area)).count() as f64;
+    n / ((area.2 - area.0) * (area.3 - area.1))
+}
+
+#[test]
+#[expect(
+    clippy::print_stderr,
+    reason = "the measured ratio, shown with --nocapture"
+)]
+fn a_share_of_zero_kills_the_place() {
+    let hole = |at: (f64, f64)| at.0 >= 100.0 && at.0 < 200.0 && at.1 >= 100.0 && at.1 < 200.0;
+    let share = move |_: &str, at: (f64, f64)| if hole(at) { 0.0 } else { 1.0 };
+    let (mut around, mut elsewhere, mut inside) = (0.0, 0.0, 0.0);
+    for seed in [3, 11, 29, 47] {
+        let mut c = Crowned::new(512.0, crowned_preset(3.0, &[4]), 0.85);
+        c.seed = seed;
+        let objects = c.run(&by_weight, &share, &[], None);
+        inside += objects.iter().filter(|o| hole((o.x, o.y))).count() as f64;
+        // the ring of 6 m around the hole
+        around += density_in(&objects, (94.0, 94.0, 206.0, 100.0))
+            + density_in(&objects, (94.0, 200.0, 206.0, 206.0))
+            + density_in(&objects, (94.0, 100.0, 100.0, 200.0))
+            + density_in(&objects, (200.0, 100.0, 206.0, 200.0));
+        elsewhere += 4.0 * density_in(&objects, (300.0, 300.0, 450.0, 450.0));
+    }
+    eprintln!("hole: ring {around}, elsewhere {elsewhere}, inside {inside}");
+    assert!(inside < 1.0, "{inside} trees in the hole");
+    assert!(
+        around >= 0.9 * elsewhere,
+        "ring {around}, elsewhere {elsewhere}"
+    );
 }

@@ -52,9 +52,15 @@ pub struct StandSpacing {
 pub(super) type Kept = BTreeMap<Tile, Vec<(usize, GeneratedObject)>>;
 
 /// The candidate pool of a crowned preset is drawn at this part of `spacing_m` (never below the sampler's least
-/// spacing): with the pool at the spacing small crowns found too few places to cover the ground. Measured in the
-/// fix round of Task 1 (see the report); `spacing_m` stays the least distance between trees.
+/// spacing): with the pool at the spacing small crowns found too few places to cover the ground. Measured (spacing 3,
+/// k 0.85, scale 0.9 to 1.1, ground covered in the middle tiles of a map, mean / worst tile) for the factors 0.5, 0.6
+/// and 0.7: radius 2 0.589/0.580, 0.548/0.540, 0.524/0.517; radius 4 0.658/0.649, 0.645/0.636, 0.626/0.616; radii 2
+/// and 3.6 at 80:20 0.548/0.533, 0.536/0.527, 0.522/0.515. 0.6 is the coarsest with a margin of 0.03 over 0.5 in the
+/// mean. `spacing_m` stays the least distance between trees.
 const POOL_FACTOR: f64 = 0.6;
+/// A stand is full when this many draws in a row found no place (or when its cover target is reached after a draw
+/// that found none).
+const MISSES: u32 = 8;
 /// The cell of the grid of placed trees (metres).
 const TREE_CELL_M: f64 = 8.0;
 /// The side of a grid of areas (metres).
@@ -88,6 +94,20 @@ pub(super) fn of_area(
         .skip(from)
         .take_while(move |(a, _)| *a == ai)
         .map(|(_, o)| o)
+}
+
+/// The cover (share of the stand's places under a crown) from which a draw that finds no place ends the stand,
+/// for the closeness `k` of its places (the mean): `0.38 / k^2`, at most 0.7. About what trees of one size cover when
+/// the stand is full of them (k 0.85: 0.53, k 0.65: 0.9 and so 0.7); a stand of large trees with a few small ones
+/// stops when its large trees are done and is not filled up with small ones, while a stand of small trees in
+/// which a rare large tree finds no place goes on until it is covered.
+fn cover_target(ks: impl Iterator<Item = f64>) -> f64 {
+    let (sum, n) = ks.fold((0.0, 0_u32), |(sum, n), k| (sum + k, n + 1));
+    if n == 0 {
+        return 0.0;
+    }
+    let k = sum / f64::from(n);
+    (0.38 / sq(k)).min(0.7)
 }
 
 fn colour(t: Tile) -> i32 {
@@ -235,6 +255,10 @@ impl TreeGrid {
 }
 
 /// A candidate of the tile that can still take a tree.
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "four independent facts of a place: slope, life, usable for the cover, under a crown"
+)]
 struct Spot {
     n: usize,
     at: (f64, f64),
@@ -248,6 +272,10 @@ struct Spot {
     /// The slope halves the probability.
     steep: bool,
     alive: bool,
+    /// Not killed by a share of 0 or a `choose` of `None`: counts for the cover of the stand.
+    usable: bool,
+    /// Lies under the crown of a tree (of this tile or of a neighbour's).
+    covered: bool,
 }
 
 /// The spots of a tile in a grid of the preset's spacing, to kill those near a tree.
@@ -299,14 +327,19 @@ impl SpotGrid {
         )
     }
 
-    /// Kills the spots nearer than `r` to `p`.
-    fn kill(&self, spots: &mut [Spot], p: (f64, f64), r: f64) {
-        let (cx, cy) = (
-            cell_of(p.0 - self.x0, self.cell, self.n),
-            cell_of(p.1 - self.y0, self.cell, self.n),
-        );
-        for y in cy.saturating_sub(1)..=(cy + 1).min(self.n - 1) {
-            for x in cx.saturating_sub(1)..=(cx + 1).min(self.n - 1) {
+    /// Calls `f` for the spots nearer than `r` to `p`.
+    fn near(&self, spots: &mut [Spot], p: (f64, f64), r: f64, mut f: impl FnMut(&mut Spot)) {
+        let r = r.min(TILE_M);
+        let range = |v: f64, o: f64| {
+            (
+                cell_of(v - r - o, self.cell, self.n),
+                cell_of(v + r - o, self.cell, self.n),
+            )
+        };
+        let (x0, x1) = range(p.0, self.x0);
+        let (y0, y1) = range(p.1, self.y0);
+        for y in y0..=y1 {
+            for x in x0..=x1 {
                 let mut at = self.head.get(slot(self.n, x, y)).copied().unwrap_or(NONE);
                 while at != NONE {
                     let Some(i) = usize::try_from(at).ok() else {
@@ -315,7 +348,7 @@ impl SpotGrid {
                     if let Some(s) = spots.get_mut(i)
                         && sq(s.at.0 - p.0) + sq(s.at.1 - p.1) < sq(r)
                     {
-                        s.alive = false;
+                        f(s);
                     }
                     at = self.next.get(i).copied().unwrap_or(NONE);
                 }
@@ -437,6 +470,8 @@ fn spots_of(
             keep: None,
             steep: slope >= preset.half_density_from_deg,
             alive: true,
+            usable: true,
+            covered: false,
         });
     }
     spots
@@ -459,6 +494,9 @@ struct Work<'p, 'a, 'c> {
     spots: Vec<Spot>,
     spot_grid: SpotGrid,
     grid: TreeGrid,
+    /// The usable places of the stand being filled and how many of them lie under a crown.
+    usable: usize,
+    covered: usize,
 }
 
 impl Work<'_, '_, '_> {
@@ -484,12 +522,17 @@ impl Work<'_, '_, '_> {
             &["crowns", self.s.key, "model", &stand.to_string()],
             self.tile,
         );
+        let mine: Vec<&Spot> = list.iter().filter_map(|&i| self.spots.get(i)).collect();
+        self.usable = mine.iter().filter(|s| s.usable).count();
+        self.covered = mine.iter().filter(|s| s.usable && s.covered).count();
+        let target = cover_target(mine.iter().map(|s| s.k));
         // The live places in order. A place that took no tree of this draw goes to the back (a smaller crown may
         // fit it later and the next walk looks at others first); a dead one leaves the list.
         let mut list: VecDeque<usize> = list
             .into_iter()
             .filter(|&i| self.spots.get(i).is_some_and(|s| s.alive))
             .collect();
+        let mut misses = 0;
         loop {
             let u = poisson::unit(&mut draws);
             let mut found = None;
@@ -505,10 +548,43 @@ impl Work<'_, '_, '_> {
                 }
             }
             list.extend(failed);
-            let Some((i, model, scale, placed)) = found else {
+            if let Some((i, model, scale, placed)) = found {
+                misses = 0;
+                trees.extend(self.put(i, model, scale, placed));
+                continue;
+            }
+            // This draw found no place and is skipped; a rare large tree must not end a stand of small ones.
+            misses += 1;
+            if misses >= MISSES || list.is_empty() || self.cover() >= target {
                 break;
-            };
-            trees.extend(self.put(i, model, scale, placed));
+            }
+        }
+    }
+
+    /// The share of the usable places of the stand that lie under a crown.
+    fn cover(&self) -> f64 {
+        if self.usable == 0 {
+            return 1.0;
+        }
+        #[expect(
+            clippy::cast_precision_loss,
+            reason = "a tile holds far fewer places than 2^52"
+        )]
+        let share = self.covered as f64 / self.usable as f64;
+        share
+    }
+
+    /// Kills the place `i` for good: it no longer counts for the cover of the stand.
+    fn retire(&mut self, i: usize) {
+        if let Some(spot) = self.spots.get_mut(i)
+            && spot.usable
+        {
+            spot.alive = false;
+            spot.usable = false;
+            self.usable = self.usable.saturating_sub(1);
+            if spot.covered {
+                self.covered = self.covered.saturating_sub(1);
+            }
         }
     }
 
@@ -526,13 +602,13 @@ impl Work<'_, '_, '_> {
         if spot.keep.is_none() {
             let share = (ctx.share)(self.s.key, at);
             if share.is_nan() || share <= 0.0 {
-                spot.alive = false;
+                self.retire(i);
                 return Try::Dead;
             }
             spot.keep = Some(if spot.steep { share * 0.5 } else { share });
         }
         let Some(model) = (ctx.choose)(preset, at, u) else {
-            spot.alive = false;
+            self.retire(i);
             return Try::Dead;
         };
         let scale = scale_of(preset, self.unit("scale", n));
@@ -561,8 +637,19 @@ impl Work<'_, '_, '_> {
     /// thinned out.
     fn put(&mut self, i: usize, model: String, scale: f64, placed: Placed) -> Option<Tree> {
         let spacing = self.s.preset.spacing_m;
+        let stand = self.spots.get(i)?.stand;
         self.grid.insert(placed);
-        self.spot_grid.kill(&mut self.spots, placed.at, spacing);
+        self.spot_grid
+            .near(&mut self.spots, placed.at, spacing, |s| s.alive = false);
+        let mut newly = 0;
+        self.spot_grid
+            .near(&mut self.spots, placed.at, placed.r, |s| {
+                if !s.covered {
+                    s.covered = true;
+                    newly += usize::from(s.stand == stand && s.usable);
+                }
+            });
+        self.covered += newly;
         let spot = self.spots.get_mut(i)?;
         spot.alive = false;
         let (n, owner, keep) = (spot.n, spot.owner, spot.keep.unwrap_or(0.0));
@@ -606,10 +693,15 @@ fn place_tile(s: &Stream<'_, '_, '_>, tile: Tile, around: &[&Placed]) -> Vec<Tre
         spot_grid: SpotGrid::new(tile, spacing, &spots),
         spots,
         grid: TreeGrid::around(tile),
+        usable: 0,
+        covered: 0,
     };
     for t in around {
         work.grid.insert(**t);
-        work.spot_grid.kill(&mut work.spots, t.at, spacing);
+        work.spot_grid
+            .near(&mut work.spots, t.at, spacing, |s| s.alive = false);
+        work.spot_grid
+            .near(&mut work.spots, t.at, t.r, |s| s.covered = true);
     }
     let mut stands: BTreeMap<u64, Vec<usize>> = BTreeMap::new();
     for (i, spot) in work.spots.iter().enumerate() {

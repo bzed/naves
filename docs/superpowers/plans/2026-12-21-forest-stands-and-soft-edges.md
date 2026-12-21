@@ -83,7 +83,9 @@ pub struct StandSpacing { pub key: u64, pub closeness: f64 }
   next model number `u` of the stand (stream keyed by preset, stand key and tile); walk the live points; at each,
   `choose(preset, at, u)` (`None`: the point dies), scale from the point's own hash, radius = `radius_m × scale`; the
   first point where every placed tree of the preset is at least `max(spacing_m, (k1 + k2)/2 × (r1 + r2))` away takes
-  it. No point found: the stand is full in this tile. A placed tree kills the points nearer than `spacing_m`.
+  it. No point found: the draw is skipped; the stand is full in this tile
+  when its cover target is reached or 8 draws in a row found no place (a rare large tree must not end a stand of small
+  ones). A placed tree kills the points nearer than `spacing_m`.
 - `k` = closeness ÷ sqrt(`density` × the area's factor); a `k` that is not finite and positive places nothing. A radius
   that is not finite and positive counts as `spacing_m / 2`.
 - Placed trees see: those of the tile so far, of the finished neighbour tiles, and the `FillPoint`s of the same preset
