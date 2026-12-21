@@ -1389,7 +1389,9 @@ fn the_report_counts_the_plants_as_they_stand_after_the_edits() {
     // (the box FOREST) rasterised in cells of about 1 m, so it reaches at most 3 m beyond the box and covers at least
     // all of it but 1 m at its rim: the report lies between the share of the forest's plants within the box grown by
     // 3 m and that within the box shrunk by 1 m. (The hedge of the soft edge further out has no leaf type, and the
-    // ground class cannot stand in for the raster: the forest ground reaches beyond the OSM area.)
+    // ground class cannot stand in for the raster: the forest ground reaches beyond the OSM area.) Measured: the
+    // share within the box grown by -1, 0, 1, 2 and 3 m is 0.789, 0.802, 0.813, 0.826 and 0.832 against the report's
+    // 0.828, so the raster reaches about 2 m out; the bounds stay at -1 and 3 m because the 2 m is not derived.
     let count = |n: usize| f64::from(u32::try_from(n).unwrap());
     let share_within = |margin: f64| {
         let n = g

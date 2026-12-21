@@ -906,31 +906,37 @@ fn spacing_at(input: &VegetationInput<'_>, key: &str, at: (f64, f64)) -> StandSp
 
 /// The distance from the forest's outline at `at` in real metres, shifted by noise (design 9.9): positive inside,
 /// negative outside, `signed_edge_m / scale.horizontal` plus up to 6 m either way (two octaves of 45 m and 17 m
-/// real). Inside the forest cells it is never below the smaller of the plain distance and 4 m, so that a narrow wood
-/// keeps its trees, and in a wood narrower than 36 m real (the widest plain inside distance within 18 m real is
-/// `w < 18`) the inside distance is multiplied by `18 / max(w, 4)`: the zones of the edge shrink with the wood, so
-/// that its middle is forest. The forest, its edge and its undergrowth are cut by this distance, so that the outline
-/// wanders.
+/// real). In a wood narrower than about 33 m real (the widest plain inside distance within 18 m real is
+/// `w < 16.6`) the plain inside distance is multiplied by `f = 18 / max(w, 4)` before the shift is added: the zones
+/// of the edge shrink with the wood, so that its middle is forest and the outline still wanders by the full 6 m.
+/// Inside the forest cells the distance is never below the smaller of the plain distance and 4 m, times `f`, so that
+/// a narrow wood keeps its trees. The forest, its edge and its undergrowth are cut by this distance, so that the
+/// outline wanders.
 #[must_use]
 pub fn edge_real_m(input: &VegetationInput<'_>, at: (f64, f64)) -> f64 {
     let signed = input.forest.signed_edge_m(at);
     let scale = &input.project.scale;
     let plain = signed / horizontal(scale);
-    let shifted = plain + edge_shift_real_m(input.project.vegetation.seed, scale, at);
+    let shift = edge_shift_real_m(input.project.vegetation.seed, scale, at);
     if signed < 0.0 {
-        return shifted;
+        return plain + shift;
     }
-    let inside = shifted.max(plain.min(NARROW_WOOD_REAL_M));
-    if inside >= FOREST_FULL_REAL_M {
-        return inside;
-    }
-    inside * narrow_wood_factor(input, at, plain)
+    let f = narrow_wood_factor(input, at, plain);
+    (plain * f + shift).max(plain.min(NARROW_WOOD_REAL_M) * f)
 }
 
-/// The factor `18 / max(w, 4)` (1 for `w >= 18`) of a place inside the forest cells at the plain distance `plain`
+/// A wood whose `w` (see [`narrow_wood_factor`]) reaches this is wide: 18 m real times the cosine of 22.5 degrees,
+/// the least that the eight directions find at a straight outline at any angle.
+const WIDE_WOOD_REAL_M: f64 = 16.6;
+
+/// The factor `18 / max(w, 4)` (1 for a wide wood) of a place inside the forest cells at the plain distance `plain`
 /// from the outline: `w` is the largest plain inside distance at the place and at 24 points around it, on rings of 6,
-/// 12 and 18 m real in 8 directions (the width of a wood is the inside distance at its middle).
+/// 12 and 18 m real in 8 directions (the width of a wood is the inside distance at its middle). A place at
+/// [`WIDE_WOOD_REAL_M`] or more from the outline is in a wide wood, without a look around.
 fn narrow_wood_factor(input: &VegetationInput<'_>, at: (f64, f64), plain: f64) -> f64 {
+    if plain >= WIDE_WOOD_REAL_M {
+        return 1.0;
+    }
     let h = horizontal(&input.project.scale);
     let mut w = plain;
     'rings: for ring in [6.0, 12.0, 18.0] {
@@ -938,12 +944,12 @@ fn narrow_wood_factor(input: &VegetationInput<'_>, at: (f64, f64), plain: f64) -
             let d = ring * h;
             let d_plain = input.forest.signed_edge_m((at.0 + dx * d, at.1 + dy * d)) / h;
             w = w.max(d_plain);
-            if w >= FOREST_FULL_REAL_M {
+            if w >= WIDE_WOOD_REAL_M {
                 break 'rings;
             }
         }
     }
-    if w >= FOREST_FULL_REAL_M {
+    if w >= WIDE_WOOD_REAL_M {
         1.0
     } else {
         FOREST_FULL_REAL_M / w.max(NARROW_WOOD_REAL_M)

@@ -5693,7 +5693,7 @@ fn a_narrow_wood_keeps_its_trees() {
     // strips of 12, 20 and 30 m real between farmland, five seeds each: the trees per 100 m of the strip and the
     // longest stretch without one (without the floor of design 9.9 the noise strips the narrow wood: 8 to 11 trees
     // per 100 m and 59 to 94 m without one at 12 m, 30 to 35 per 100 m at 30 m)
-    for (width, least, longest) in [(12.0, 11.0, 35.0), (20.0, 21.5, 28.0), (30.0, 32.0, 20.0)] {
+    for (width, least, longest) in [(12.0, 11.0, 40.0), (20.0, 21.5, 28.0), (30.0, 32.0, 20.0)] {
         for seed in 0..5 {
             let (per_100, run) = strip_trees(&strip_veg(width, seed));
             assert!(
@@ -5712,7 +5712,7 @@ fn a_narrow_wood_keeps_its_trees() {
 fn a_narrow_wood_has_trees_of_the_forest_itself() {
     // the edge zone shrinks with the wood (design 9.9): in a wood of 12 or 24 m real the forest's own trees stand
     // along its whole length, not only the small trees of the edge
-    for (width, least, longest) in [(12.0, 3.5, 70.0), (24.0, 2.5, 130.0)] {
+    for (width, least, longest) in [(12.0, 3.5, 80.0), (16.0, 3.0, 95.0), (24.0, 3.0, 115.0)] {
         for seed in 0..5 {
             let (per_100, run) = strip_trees_of(&strip_veg(width, seed), &["forest"]);
             assert!(
@@ -6026,4 +6026,163 @@ fn the_smallest_crowns_are_the_same_cached_and_uncached() {
         }
     }
     assert!(smallest > 3000, "{smallest} models chosen");
+}
+
+#[test]
+fn the_middle_of_a_narrow_wood_is_forest_whatever_the_noise() {
+    // the stretch applies to the plain distance and the shift comes after it (design 9.9): the middle of a wood of
+    // 16 to 24 m real is at 18 m shifted by at most 6 m, so never under 12 m (the forest starts at 10 m)
+    for width in [16.0, 20.0, 24.0] {
+        for seed in 0..5 {
+            let v = strip_veg(width, seed);
+            let input = v.input();
+            let x = 500.0 + width * v.p.scale.horizontal / 2.0;
+            let least = (0..250)
+                .map(|i| edge_real_m(&input, (x, 200.0 + f64::from(i) * 2.4)))
+                .fold(f64::INFINITY, f64::min);
+            assert!(
+                least >= 11.5,
+                "{width} m, seed {seed}: the middle is {least} m in"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_straight_outline_at_any_angle_is_no_narrow_wood() {
+    // a large wood turned by 22.5 degrees (the worst angle for eight directions): along its straight edges the
+    // shifted distance is the plain one plus the shift, floored at 4 m, with no stretch
+    let (cos, sin) = (0.923_879_532_5, 0.382_683_432_4);
+    let half = 350.0;
+    let proj = project();
+    let mut osm = Osm::new(&proj);
+    let corners: Vec<(f64, f64)> = [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)]
+        .iter()
+        .map(|(u, w)| {
+            let (u, w) = (u * half, w * half);
+            (500.0 + cos * u - sin * w, 500.0 + sin * u + cos * w)
+        })
+        .collect();
+    osm.way(1, &[("landuse", "forest")], &corners, true);
+    let v = Veg::new(
+        proj,
+        None,
+        osm.data,
+        Surroundings::default(),
+        flat_sized(1000.0),
+    );
+    let input = v.input();
+    let h = v.p.scale.horizontal;
+    let mut checked = 0;
+    // along the edge w = -half (the bottom one in the turned frame), 250 m of it, at 0.3 to 16 m real inside
+    for i in 0..50 {
+        for depth in [0.6, 2.0, 5.0, 9.0, 13.0, 16.0] {
+            let (u, w) = (-125.0 + f64::from(i) * 5.0, -half + depth * h);
+            let at = (500.0 + cos * u - sin * w, 500.0 + sin * u + cos * w);
+            let plain_m = v.forest.signed_edge_m(at) / h;
+            if plain_m < 0.5 {
+                continue;
+            }
+            let shift = naves_core::vegetation::bands::edge_shift_real_m(
+                v.p.vegetation.seed,
+                &v.p.scale,
+                at,
+            );
+            let want = (plain_m + shift).max(plain_m.min(4.0));
+            assert!(
+                (edge_real_m(&input, at) - want).abs() < 1e-9,
+                "{at:?}: {} against {want}",
+                edge_real_m(&input, at)
+            );
+            checked += 1;
+        }
+    }
+    assert!(checked > 200, "{checked} places checked");
+}
+
+#[test]
+fn a_stand_keeps_its_main_species_where_the_size_cap_is_lower() {
+    // earthwork of 2 m allows trees of sizes 1 and 2 only (design 9.4): the species are still drawn from the whole
+    // list, so a stand does not change its main species there; only a species with no model of size 1 or 2 falls
+    // back to another
+    let code: &dyn Fn(f64, f64) -> u8 = &forest_cover;
+    // the band's trees are oak, spruce and beech; every oak model is of size 3, so that oak has none under a cap of 2
+    let mut p = project();
+    one_band(
+        &mut p,
+        1500.0,
+        0.5,
+        &[("quercus", 40.0), ("picea", 30.0), ("fagus", 30.0)],
+    );
+    let mut free = Veg::new(
+        p.clone(),
+        Some(code),
+        OsmData::default(),
+        Surroundings::default(),
+        flat_sized(1000.0),
+    );
+    let mut capped = Veg::with_base(
+        p,
+        Some(code),
+        OsmData::default(),
+        Surroundings::default(),
+        flat_sized_at(1000.0, 102.0),
+        &flat_sized(1000.0),
+    );
+    for v in [&mut free, &mut capped] {
+        for t in v
+            .tags
+            .values_mut()
+            .filter(|t| t.species.starts_with("quercus"))
+        {
+            t.size = 3;
+        }
+    }
+    let small_species: std::collections::BTreeSet<&str> = free
+        .tags
+        .values()
+        .filter(|t| t.kind == ModelKind::Tree && t.variant.is_none() && t.size <= 2)
+        .map(|t| t.species.as_str())
+        .collect();
+    let (a, b) = (free.input(), capped.input());
+    let preset = project_presets(&free.p)["forest"].clone();
+    let (mut same, mut differ, mut lost) = (0, 0, 0);
+    for i in 0..80 {
+        for j in 0..40 {
+            let at = (150.0 + 9.0 * f64::from(i), 150.0 + 18.0 * f64::from(j));
+            let r = (f64::from(i * 40 + j) * 0.618_033_988_749_894_9).fract();
+            let (Some(m1), Some(m2)) = (
+                choose_model(&a, &preset, at, r),
+                choose_model(&b, &preset, at, r),
+            ) else {
+                continue;
+            };
+            let (s1, s2) = (&free.tag_of(&m1).species, &capped.tag_of(&m2).species);
+            if !small_species.contains(s1.as_str()) {
+                lost += 1;
+            } else if s1 == s2 {
+                same += 1;
+            } else {
+                differ += 1;
+            }
+        }
+    }
+    assert!(same > 1000, "{same} draws compared");
+    assert_eq!(
+        differ, 0,
+        "{differ} draws changed the species ({lost} lost, {same} same)"
+    );
+}
+
+#[test]
+fn a_name_of_a_letter_or_two_names_no_species() {
+    // `P` would match every species that starts with it (picea, pinus, populus, prunus): it is no name, and the
+    // genus is used instead where the species gives none
+    assert_eq!(osm_species(&tags(&[("species", "P")])).len(), 0);
+    assert_eq!(osm_species(&tags(&[("genus", "Qu")])).len(), 0);
+    assert_eq!(
+        osm_species(&tags(&[("species", "P"), ("genus", "Fagus")])),
+        ["fagus"]
+    );
+    assert_eq!(osm_species(&tags(&[("genus", "Acer")])), ["acer"]);
 }

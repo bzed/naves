@@ -645,7 +645,7 @@ type. Altitude decides the rest, but not whether a named species may grow, excep
 **Spacing.** Two forest trees stand at least `k × (r1 + r2)` apart, `r` the crown radii and `k` the mean closeness of
 their stands, and never less than 3 m. `k` is uniform between 0.65 and `0.65 + 0.4 × density_variation`; values above
 0.85 are cut to 0.85. A tree is drawn first and then a place is looked for, so that small trees do not take over a wood of large
-ones; when a tree finds no place the stand is full. A placed tree is then thinned by the altitude band's density, the
+ones; a stand is full when its crowns cover the target of its cover and a draw found no place, or when 8 draws in a row found none. A placed tree is then thinned by the altitude band's density, the
 tree line and the slope as before.
 
 - **Lower limit:** at `density` 1 or more the crowns cover at least 50 % of the ground of a closed forest (measured as
@@ -658,12 +658,15 @@ tree line and the slope as before.
 
 **The edge.** The distance to the forest's outline is shifted by noise of up to 6 m real either way (wavelengths
 45 m and 17 m real), so that the outline wanders. Inside the forest the shifted distance is never below the smaller of
-the true distance and 4 m, so that a narrow wood keeps its trees. The edge zone shrinks with a narrow wood: `w` is
-the largest unshifted distance to the outline inside (real metres) found at the place and on rings of 6, 12 and 18 m
-real around it (8 directions each); where `w` is below 18 the shifted inside distance is multiplied by 18 / max(`w`,
-4) before the shares (forest, edge, bushes, undergrowth) use it, so that the middle of a wood narrower than 36 m real
-is forest. `w` of 18 or more changes nothing, and outside distances are unchanged. It is sampled only where the shifted
-distance is inside and below 18 m, and it lives in one function (`edge_real_m`) for the shares and the choices. The
+the true distance and 4 m (times the factor below), so that a narrow wood keeps its trees. The edge zone shrinks with
+a narrow wood: `w` is the largest unshifted distance to the outline inside (real metres) found at the place and on
+rings of 6, 12 and 18 m real around it (8 directions each). Where `w` is below 16.6 (18 m times the cosine of 22.5
+degrees, the least that 8 directions find at a straight outline at any angle; a place 16.6 m or more inside is wide
+without a look around) the unshifted inside distance is multiplied by `f = 18 / max(`w`, 4)`, and the shift is added
+after that, so that the middle of a wood narrower than 33 m real lies at 18 m and the shift moves it to 12 m at
+least: it is forest, and the outline still wanders by the full 6 m. A wide wood changes nothing (up to the few metres
+at a convex corner, where the ring does not reach 16.6 m inside), and outside distances are unchanged. It lives in
+one function (`edge_real_m`) for the shares and the choices. The
 edge has 800 plants per ha at 2.5 m spacing. Measured from the shifted outline, in real metres:
 
 | Distance | What grows |

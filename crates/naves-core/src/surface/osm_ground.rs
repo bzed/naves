@@ -128,7 +128,12 @@ const SPECIES_KEY_LETTERS: usize = 64;
 /// The most names kept from one `species` or `genus` list: the tags are untrusted and a list may be anything long.
 pub const MAX_SPECIES_NAMES: usize = 8;
 
-/// `Quercus robur` as `quercusrobur`: the first two words, letters only, lower case.
+/// The fewest letters of a usable name: a shorter one (`P`) would match every species that starts with the letter.
+/// The shortest genus names have four (`Acer`).
+const SPECIES_KEY_LEAST_LETTERS: usize = 4;
+
+/// `Quercus robur` as `quercusrobur`: the first two words, letters only, lower case. A name of fewer than four
+/// letters is no name (`None`).
 #[must_use]
 pub fn species_key(text: &str) -> Option<String> {
     let key: String = text
@@ -138,7 +143,7 @@ pub fn species_key(text: &str) -> Option<String> {
         .filter(char::is_ascii_alphabetic)
         .map(|c| c.to_ascii_lowercase())
         .collect();
-    (!key.is_empty()).then_some(key)
+    (key.len() >= SPECIES_KEY_LEAST_LETTERS).then_some(key)
 }
 
 /// The species an area names: `species`, or `genus` when `species` gives no usable name; each is a list separated

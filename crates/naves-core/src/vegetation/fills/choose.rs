@@ -1071,25 +1071,44 @@ impl Ctx<'_> {
         if grown == Grown::Group && flags.wet {
             species.extend(DRY_EXTRAS.iter().map(|(p, s)| ((*p).to_owned(), *s)));
         }
-        species.retain(|(n, s)| s.is_finite() && *s > 0.0 && self.has(n, leaf, flags, grown));
-        let named: Vec<String> = input
-            .forest
-            .osm_species(at)
-            .iter()
-            .filter(|n| self.has(n, leaf, flags, grown))
-            .cloned()
-            .collect();
-        let weights = stand.weights(&species, &named);
-        let numbers: Vec<f64> = weights.iter().map(|(_, w)| *w).collect();
-        let (i, r) = pick_index(&numbers, r)?;
-        let (name, _) = weights.get(i)?;
+        species.retain(|(_, s)| s.is_finite() && *s > 0.0);
         // (the sizes of the edge do not depend on the age: one table for every stand)
         let age = if grown == Grown::Edge {
             Age::Middle
         } else {
             stand.age
         };
-        self.species_model(name, grown, age, leaf, flags, r)
+        // The species is drawn from the list that the size cap of the place does not cut (earthwork, the tree line),
+        // so that a stand keeps its main species where the cap changes; a species with no model that fits the cap
+        // falls back to the draw over the species that have one.
+        let free = Flags { cap: 3, ..flags };
+        let pick = |flags: Flags, r: f64| -> Option<(String, f64)> {
+            let list: Vec<(String, f64)> = species
+                .iter()
+                .filter(|(n, _)| self.has(n, leaf, flags, grown))
+                .cloned()
+                .collect();
+            let named: Vec<String> = input
+                .forest
+                .osm_species(at)
+                .iter()
+                .filter(|n| self.has(n, leaf, flags, grown))
+                .cloned()
+                .collect();
+            let weights = stand.weights(&list, &named);
+            let numbers: Vec<f64> = weights.iter().map(|(_, w)| *w).collect();
+            let (i, r) = pick_index(&numbers, r)?;
+            let (name, _) = weights.get(i)?;
+            Some((name.clone(), r))
+        };
+        if flags.cap < 3
+            && let Some((name, r2)) = pick(free, r)
+            && let Some(model) = self.species_model(&name, grown, age, leaf, flags, r2)
+        {
+            return Some(model);
+        }
+        let (name, r) = pick(flags, r)?;
+        self.species_model(&name, grown, age, leaf, flags, r)
     }
 
     /// The model of a tree of the forest or of a tree group of a crowned preset: by the stand of the place; in a
