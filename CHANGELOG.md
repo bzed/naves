@@ -331,6 +331,9 @@ All notable changes to this project are documented here. The format follows
 - Builds are about a third faster again without changing the output: fitting road and railway pieces reuses the segment window and defers exact distance and heading calculations to the winning segment, and height-profile solving checks which junctions belong to a road once per road instead of at every joint.
 - Fitting road and railway pieces is about a third faster without changing the output: each step of the beam search drops candidates outside the cost margin before sorting and deduplicating, and skips the midpoint check when a piece makes no progress.
 - Builds are about three times faster: a road or railway stretch whose fit inputs are the same as an earlier one in the same build (a later round of the road placement, the depth search of an end under a road, the rounds of the rail fit) reuses that fit. The output does not change.
+- The dwarf-pine belt grows on rock up to 35° of slope, not only on grass, meadow, scrub and forest ground: above the
+  grass line the procedural ground is rock, so the belt now reaches its top (2300 m) on the alpine profile. Steeper rock
+  stays bare.
 - The road that runs on at a crossing without a junction piece is held on the junction's plane where it passes, at
   every joint of its own that stands in for an entry or an exit of the junction's patch: before, only the nearest of
   two such joints was held and the other kept the road's own grade, so that the road was up to half a metre off the

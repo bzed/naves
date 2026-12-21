@@ -709,3 +709,212 @@ of the seed and the place (to a centimetre), the same for generated and edited p
 where there are none. **The game check (Step 6) is open:** a DayZ client that was not started for this task (a
 connection to a public server) was running, so no game was started. Sites 4, 5, 7 and the close view of site 8 with the
 default belt are still to be photographed.
+
+## Belt on rock, brutia and density runs (HEAD 08b460f0)
+
+Scratch folder `/var/tmp/naves-veg23.4vMbXx` (not kept by the repo). `VEGETATION_ENABLED` was flipped to true locally for the
+builds and restored afterwards (not committed). Task 20 client settings (`NAVES_GAME_AUDIO=off`, `NAVES_GAME_GPU=0000:03:00.0`),
+every game in a `systemd-run` scope (client 14 G, server 8 G), one game at a time, own headless sway.
+
+**What was built** (Watzmann small map, 4096 m real at 0.5, terrain size 512, so the map is 2048 m; seed 0, default
+`density_variation` 0.5; the data files came from `examples/berchtesgaden`, because the data folders of the earlier scratch
+projects were empty):
+
+| map | binary | setting | plants (`report.json`) | `dwarf_pine` |
+|---|---|---|---:|---:|
+| `def10` | HEAD 08b460f0 | density 1.0, defaults | 29 808 | 15 743 |
+| `def05` | HEAD | density 0.5 | 15 038 | 7 890 |
+| `nobrutia` | HEAD | density 1.0, `[[fill]] dwarf_pine` with `models` | 29 806 | 15 741 |
+| `def10main` (counts only) | main ac664da9 | density 1.0, defaults | 16 138 | 2 073 |
+
+`nobrutia` is a project setting, no code change: `[[fill]] id = "dwarf_pine"` with the preset's own default values
+(`form = "bush"`, 2.5 m, 400 per hectare, scale 0.9 to 1.1, tilt 8) and `[fill.models]` of `b_piceaabies_1f` 0.325,
+`b_piceaabies_1fb` 0.325 and `t_pinussylvestris_1f` 0.35 (the default shares are 15 % brutia, about 30 % pines, the rest
+bushes). A model has to be named with its full archive path with backslashes (`'dz\plants\tree\b_piceaabies_1f.p3d'`); the
+short name is dropped with a `vegetation_model_missing` warning (first build: identical to `def10`), and a path with `/`
+made `binarize` fail on it (second build). The model list replaces the belt's whole recipe, so the Kampfzone's small
+trees of the band below are gone too; the belt plants at 2000 m real and above are 13 413 against 13 164 in `def10`.
+The `main` build for the comparison is the same binary with `fills.rs` of ac664da9 (built in the worktree, file restored).
+
+**Counts** (from the source `.wrp` of each build, which carries no fill ids: belt plants are counted as the models
+`b_piceaabies_1f`, `b_piceaabies_1fb`, `b_pinusbrutia_1s`, `t_pinussylvestris_1f` standing where the terrain of the
+world file is at or above the real height; other plants in that zone: 65 at 2100 m in `def10`, 25 in main). Real height is
+twice the map height here:
+
+| terrain at or above (real) | `def10` HEAD | main ac664da9 | `def05` HEAD |
+|---|---:|---:|---:|
+| 2000 m | 13 164 | 1 389 | 6 572 |
+| 2100 m | 7 480 | 647 | 3 743 |
+| 2150 m | 4 583 | 227 | 2 311 |
+| 2300 m | 440 | 0 | 237 |
+
+At 2100 m and above, 6 833 of the 7 480 plants of `def10` have no plant of main within 0.1 m, so they are the new ones on
+rock (647 are the old ones); main's belt stops at the grass line, HEAD's goes up to 2300 m real. Shares in the belt of
+`def10` (2000 m and above): brutia 15.2 %, small Scots pines 30.2 %, spruce bushes the rest; `nobrutia`: brutia 0, pines
+34.2 %, spruce bushes 65.8 %.
+
+**Small pines** (`t_pinussylvestris_1f`, 2000 m real and above, `def10`): 3 972, all of them scale 1.0, no other Scots
+pine model in the zone. Depth below the terrain (terrain height at the plant, bilinear from the world file's 4 m grid, minus
+the plant's height): min 0.61, median 0.95, max 1.26 m (5th and 95th percentile 0.75 and 1.16). On ground below 10 degrees
+(134 pines) it is 0.61, 0.85 and 1.08 m, so the 0.6 to 1.0 m draw is there; the larger values stand on steep ground, where
+the slope sink adds, and where the bilinear interpolation of a coarse grid is also off by some centimetres. Above 2100 m:
+2 239 pines, 0.61 / 0.95 / 1.26 m. `nobrutia` and `def05` give the same (0.63 / 0.96 / 1.27 and 0.61 / 0.94 / 1.26 m).
+
+**Sites** (`sites23.json`): 4 (1155, 1695), 5 (1395, 1695), 7 (450, 330) yaw 20, the close view 8 (a `1f` pine at (485.008,
+335.175), 7 m, in `def10` and `nobrutia` at the same place), and two new ones in the belt on rock above 2100 m, picked from the
+`def10` world file: grid of 15 m, terrain 2150 to 2300 m real, at least 20 belt plants within 30 m, then the cells with the most
+plants within 30 m whose plants are (nearly) all new against main (no main plant within 0.1 m: the ground was rock), taken
+by hand from the top of that list with a gentle ground under the camera and the two sites far apart: site 11 at (385, 460), 2 211 m real, 492
+belt plants within 30 m, all new, slope within 8 m of the site 17 to 21 degrees, yaw 300; site 12 at (1810, 1210), 2 200 m real, 323 within 30 m, all
+new, slope within 8 m up to 27 degrees, yaw 180. Yaw was the one of 36 with the most belt plants in front of the camera. Rock is
+inferred from "new against main"; the surface class itself is not in the build's files.
+
+**Starts of this first part** (`starts-all.tsv`; the follow-up runs A and B below have their own starts and the total is
+given after them): 12 starts of the client, 7 connected, 4 crashed, 1 kicked, 0 failed to start.
+- `shots-def10`: 1 start, connected, all 6 sites.
+- `shots-nobrutia`: **3 starts, none finished**: try 1 crashed before connecting, try 2 kicked by the server (reason not
+  looked at: the run's folder was removed), try 3 crashed after site 4 (shots 04 eye and top were taken, then "the client did not
+  acknowledge the camera" at site 5; the folder with the two shots was removed by my retry script). After three tries
+  I went on, as the rules say. There was no `nobrutia` sheet after this part; follow-up A below has it.
+- `fps-d10-1` 2 starts (try 1 crashed, try 2 connected), `fps-d05-1` 1, `fps-d10-2` 1, `fps-d05-2` 1, `fps-d10-3` 2
+  (try 1 crashed, try 2 connected), `fps-d05-3` 1; all six games finished.
+At the end no DayZ process and no `@naves_*` or `@NavesCam` link was left in the install; `nc_fps.txt` was removed from
+the client profile after every game.
+
+**Sheet**: `/var/tmp/naves-veg23.4vMbXx/sheets/sheet-def10.png` (6 rows, eye and 30 m top; rows 4, 5, 7, 8, 11, 12);
+the same file is `game-shots-def10/sheet1.png`. Single shots: `game-shots-def10/shots/`.
+
+**Frame rate of the small map: this table does not answer the density question.** It is the wrong map (the open question is about
+the full Berchtesgaden example) and the output was capped at 60 Hz (follow-up B explains the cap and has the answer). Six games alternating `def10`, `def05` (3 each), the slope views 4 (1155, 1695), 5 (1395, 1695) and 6 (1725, 1485)
+of `sites-wm18.json`, eye and top, 64-frame average per 2 s sample, the first sample of every view dropped. The site at
+4519/5978 is not on this map (the map is 2048 m, coordinates up to 2048), so only the slope views were measured.
+In this session the output stood at **60 to 62 fps everywhere** (the earlier Task 18 runs reached 245), so the frame rate is
+capped and cannot show a difference above about 62 fps; I did not look for the cause.
+
+| view | density | samples | median | 5th percentile | lowest window | lowest single sample |
+|---|---|---:|---:|---:|---:|---:|
+| 4 eye | 1.0 | 36 | 62 | 61 | 45 | 2 |
+| 4 eye | 0.5 | 37 | 62 | 60 | 46 | 3 |
+| 4 top | 1.0 / 0.5 | 6 / 5 | 62 / 61 | 60 / 60 | 60 / 60 | 29 / 36 |
+| 5 eye | 1.0 / 0.5 | 12 / 12 | 62 / 62 | 61 / 61 | 60 / 61 | 31 / 31 |
+| 5 top | 1.0 / 0.5 | 6 / 6 | 62 / 62 | 62 / 60 | 62 / 60 | 38 / 24 |
+| 6 eye | 1.0 / 0.5 | 11 / 12 | 62 / 62 | 62 / 60 | 62 / 60 | 38 / 29 |
+| 6 top | 1.0 / 0.5 | 4 / 3 | 62 / 62 | 62 / 61 | 62 / 61 | 50 / 43 |
+
+Per site (eye and top together) the medians are 62 at both densities everywhere (site 4: 62 / 62, 5: 62 / 62, 6: 62 / 62), the
+5th percentiles 61 and 60 (4), 61 and 61 (5), 62 and 61 (6) for 1.0 and 0.5. Dips: one 64-frame window of 45 at 1.0 (game 2,
+view 4 eye) and one of 46 at 0.5 (game 1, view 4 eye), both in a single game out of three; the single-sample lows of 2 and 3 fps
+at view 4 eye occur at both densities. The earlier 1.0 dips (windows of 32 to 83 fps on views 4 to 6) did **not** repeat,
+and 1.0 was not slower than 0.5 on these views (n = 3 games each, output capped at 62).
+
+**What I saw** (sheet `sheet-def10.png`, n = 1 start per site):
+- *Does the belt reach above 2100 m on rock?* Yes. Sites 11 and 12 (2 200 m real) stand on bare grey rock with plants on it:
+  at site 11 the eye view is cracked grey rock in the foreground, light green brutia crowns and dark spruce bushes and pines
+  scattered up the slope, thicker further down; the top view shows round crowns, many of them lime green, spread over the
+  rock ridge with open rock between them. Site 12: grey rock slab at the left, small dark conifers on it and a patch of
+  thicket to the right; from above the plants are scattered clumps on a white (snow-textured) ground, not a closed cover.
+  A dark, blurred patch of the ground texture beside the ridge at site 12 (top view) is not a plant; I did not look into it.
+- *Sites 4, 5, 7, 8*: grass slopes with the belt as in the earlier runs (site 4 a dense sprinkle of dark and lime clumps; site 5
+  mostly grass with a few clumps; site 7 and 8 a few dark pines in the grass; the pines are sunk, the crowns sit low in the
+  grass). The 1f pines read as dark round bushes, not as upright trees.
+- *With and without brutia*: see follow-up A. In the `def10` pictures the brutia crowns are the light, lime green ones, the
+  spruce bushes and pines the dark green ones, as before.
+- *1.0 against 0.5*: the 62 fps cap hid any difference on these views (above); see follow-up B for the answer. No `def05`
+  pictures were taken.
+
+### Follow-up A: the belt with and without Pinus brutia (same sites, `def10` against `nobrutia`)
+
+Binary and project as above; only the starts were repeated. Up to 3 more tries were allowed, each with only the sites still
+missing, every try in its own folder, nothing deleted (`game-nb-try1`, `game-nb-try2`, `fail-nb-try1`, ... in the scratch folder).
+
+**Starts**: 2. Try 1 (00:40 UTC): the client died before it connected (the run: "the client died before it connected"); the last
+lines of the client's `game.log` are `WARNING: radv is not a conformant Vulkan implementation, testing use only.` and a
+`Fossilize INFO: Overriding serialization path` line; the last RPT lines (at 1:41:29) are `PARTICLES (E): ParticleEffect
+graphics/particles/smoking_barrel.ptc cannot find material Graphics/Particles/materials/smoke/gunsmoke_muzzle_1.emat`, still
+in the start-up resource loading; the server's RPT ends with the normal shutdown the run caused (`Player dpid=... index not
+removed`, `~DayZGame()`). Try 2 (00:42 UTC) connected and photographed all six sites; no site was missing, so no third try. The
+`nobrutia` run is therefore complete in one folder (`game-nb-try2/shots`).
+
+**The three failed tries of the first part** (their folders were deleted by my retry script, so only what survives is quoted):
+- try 1 (23:58 UTC), "client died before it connected": `game.log` ends with the same radv warnings and the `Fossilize INFO`
+  line; the client RPT `DayZ_x64_2026-12-21_00-58-15.RPT` ends at 0:58:24 in the start-up loading with `PARTICLES (E):
+  ParticleEffect graphics/particles/smoking_barrel.ptc cannot find material ...gunsmoke_muzzle_1.emat`.
+- try 2 (23:59 UTC), "the server kicked the client": the server's folder is gone, so the kick reason is not known; the client
+  RPT `DayZ_x64_2026-12-21_00-59-28.RPT` ends at 0:59:33 with `ANIMATION (E): Can't load sakhal/Anims/cfg/skeletons.anim.xml` /
+  `Failed to open file, line 0, column 0`, again in the start-up loading.
+- try 3 (00:02 UTC), crashed after site 4: the run's last lines are `site 5 eye: player 5.7 m from the camera` and `site 5: the
+  client did not acknowledge the camera`; `game.log` ends with the radv warnings; the client RPT `DayZ_x64_2026-12-21_01-02-49.RPT`
+  ends at 1:03:20 with `AUDIO (E): Sound set 'Impact_plastic_textile_Soundset' references missing sound shader
+  'Impact_Item_plastic_SoundShader'` (sound sets loading), no crash line.
+In all three the last RPT lines are start-up resource and sound-set loading, as in the earlier session's start crashes; nothing in
+them names a cause. The same start crash happened with `def10` (B-d05-1 tries 1 and 2 below), so I see no sign that the
+`nobrutia` map is the cause; that is not proven.
+
+**Sheet**: `/var/tmp/naves-veg23.4vMbXx/sheets/sheet-def10-vs-nobrutia.png`, rows are the sites 4, 5, 7, 8, 11, 12, columns left to
+right: eye `def10`, eye `nobrutia`, top `def10`, top `nobrutia` (each 640 x 360). `sheets/sheet-nobrutia.png` is the run's own sheet.
+
+**Kampfzone**: my `[[fill]]` with `models` replaced the belt's whole recipe, so the few single small trees of the band below
+(the Kampfzone, lowest 100 m of the belt) are gone from `nobrutia`. Counted in the world files within 40 m of each site: trees
+other than the `1f` pine, `def10` against `nobrutia`: site 4 15 against 0, site 5 14 against 0, site 8 1 against 0, sites 7, 11
+and 12 0 against 0. The total plants within 40 m are the same at sites 4, 7, 8, 11, 12 (529, 294, 319, 697, 381) and 304 against
+309 at site 5. So sites 4 and 5 differ in this too, apart from brutia; at 7, 8, 11, 12 the difference is the models only.
+
+**What I saw** (n = 1 per map and site): in `nobrutia` there are no lime green crowns anywhere; the foreground tufts at site 11
+(eye) that are bright light green in `def10` are dark spruce bushes and a pine in `nobrutia`, and the light-green dots in the top
+views of sites 4, 5, 7, 11 and 12 are all dark green. The plants stand at the same places (the same sprinkle in the top views); the
+crowns at a place differ because the model there differs (at site 5, eye, a dark pine stands in the foreground in `nobrutia`;
+in `def10` that spot is grass and a distant bush). The belt reads darker and more uniform green without brutia, and more like
+the spruce and pine of the rest of the slope; with brutia the lime crowns are the one colour that stands out, in the
+eye views as light tufts. I did not judge which one reads as mountain pine.
+
+### Follow-up B: frame rate on the full Berchtesgaden example, 0.5 against 1.0
+
+**The cap.** The small-map runs were at 60 to 62 fps because the client's headless sway output ran at 60 Hz: the runs used the
+dayz-dev skill's `dayz-client-headless.sh` (`output HEADLESS-1 resolution $RES`), while the Task 0 and Task 18 runs used the
+scratch copy `scripts/dayz-client-headless.sh` of `/var/tmp/naves-veg14.JoCJ4U`, whose sway config has `output HEADLESS-1 mode
+--custom $RES@240Hz` (and starts sway in a `systemd-run` scope). `DAYZ_DEV_SCRIPTS` pointed to the copy in these runs; nothing
+was changed in the user's client settings or in the skill, only our own headless output. The first game confirmed the
+cap was gone: samples of 150 to 245 fps, singles up to 333 (`max`), after 60 to 62 on the same machine before.
+
+**Builds** (full example, `terrain_size` 2048, map 8192 m, HEAD 08b460f0 with the stage flipped locally, `seed` 0, default
+`density_variation` 0.5; the data came from `examples/berchtesgaden`): density 1.0: **868 366 plants** (`dwarf_pine` 256 286);
+density 0.5: **438 132 plants** (`dwarf_pine` 127 985).
+
+**Sites**: slope views 4 (4708.6, 7030.1), 5 (4311.1, 1222.6), 6 (2650.3, 5286.7) and the meadow site 7 (4531, 5978, camera at
+4519/5978), eye and 30 m top, of `sites-veg2.json`; 6 games, alternating 1.0, 0.5 (1.0 first), at 3840 x 2160, 240 Hz output, no sound,
+RX 9070.
+
+**Starts**: 8 starts, 6 connected, 2 crashed (the first two tries of the second game, `B-d05-1` tries 1 and 2, the client died
+before it connected; try 3 connected). All six games finished.
+
+**Frame rate** (64-frame average per 2 s sample; per game: number of samples n / median / 5th percentile / lowest window; eye and
+top views of a site together; the lowest single sample of a game in brackets; the output ceiling is about 245):
+
+| site | density | game 1 | game 2 | game 3 |
+|---|---|---|---|---|
+| 4 | 1.0 | 14 / 148 / 138 / 134 (38) | 14 / 183 / 177 / 176 (77) | 14 / 180 / 164 / 158 (83) |
+| 4 | 0.5 | 14 / 244 / 234 / 228 (111) | 14 / 171 / 144 / 139 (67) | 14 / 244 / 239 / 231 (50) |
+| 5 | 1.0 | 6 / 167 / 128 / 121 (71) | 6 / 240 / 218 / 213 (91) | 6 / 207 / 177 / 172 (100) |
+| 5 | 0.5 | 6 / 245 / 239 / 237 (143) | 6 / 195 / 159 / 155 (48) | 6 / 245 / 232 / 229 (45) |
+| 6 | 1.0 | 6 / 170 / 138 / 132 (12) | 6 / 164 / 125 / 121 (38) | 5 / 194 / 187 / 185 (53) |
+| 6 | 0.5 | 5 / 237 / 236 / 236 (200) | 6 / 224 / 191 / 187 (100) | 5 / 239 / 238 / 238 (167) |
+| 7 | 1.0 | 5 / 161 / 144 / 142 (59) | 5 / 160 / 159 / 158 (111) | 6 / 192 / 144 / 131 (67) |
+| 7 | 0.5 | 6 / 229 / 221 / 219 (59) | 5 / 196 / 169 / 165 (100) | 6 / 243 / 221 / 219 (67) |
+
+**Reading** (measured, n = 3 games per density and site, static views in an empty world): at 1.0 the median of a game is 148 to
+240 fps and the lowest window 121 to 213; at 0.5 the median is 171 to 245 and the lowest window 139 to 237. Comparing game
+with game of the same number (1 with 1, 2 with 2, 3 with 3) at each of the four sites, 0.5 has the higher median in 10 of 12
+pairs (by 36 to 96 fps) and the lower in 2: site 4 game 2 (171 against 183) and site 5 game 2 (195 against 240). Game 2 of 0.5 is the
+low one at sites 4 and 5 (site 4 at 0.5 in the three games: 244, 171, 244), so there is a spread between games of the size of the
+difference at some sites, and the machine's load was not controlled. 0.5 reached 237 fps or more in 7 of its 12 site-games,
+1.0 in 1 (240, site 5 game 2). The lowest windows are 121 (site 6, game 2) at 1.0 and 139 (site 4, game 2) at 0.5; the lowest single
+samples are 12 fps (site 6 game 1) and 38 fps (site 4 game 1) at 1.0 against 45 to 50 at 0.5. The windows of 32 to 83 fps that
+the first round showed at 1.0 did not appear at either density in these six games.
+
+**Whether 1.0 is playable against 0.5** (this machine, static views, no player or animals): at 1.0, 868 000 plants, no window of
+any game fell below 121 fps, and 0.5 is faster in most pairs of games; so 1.0 costs frame rate against 0.5 (the medians are lower in
+most games) without a dip problem in these views. n = 3.
+
+**Starts in total** (first part, A and B): 22 starts, 14 connected, 7 crashed, 1 kicked,
+0 failed to start. At the end no DayZ process and no `@naves_*` or `@NavesCam` link was left in the install; `nc_fps.txt` was
+removed from the client profile after every game.

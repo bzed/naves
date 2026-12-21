@@ -2137,7 +2137,7 @@ fn above_the_tree_line_only_dwarf_pine_patches() {
 }
 
 #[test]
-fn no_dwarf_pine_on_rock_or_above_45_degrees() {
+fn no_dwarf_pine_above_45_degrees() {
     // 2100 m, with a wall of about 61 degrees between x = 600 and x = 700
     let cell = 1000.0 / 256.0;
     let mut h = Vec::new();
@@ -2152,21 +2152,10 @@ fn no_dwarf_pine_on_rock_or_above_45_degrees() {
         cell_m: cell as f32,
         h,
     };
-    let mut v = forest_on(hm);
-    for col in 200..400 {
-        for row in 200..400 {
-            let i = v.surfaces.cell_index(col, row).unwrap();
-            v.surfaces.set_class(i, SurfaceClass::Rock);
-        }
-    }
+    let v = forest_on(hm);
     let objects = v.run(0.0, 0.0, 1000.0, 1000.0);
     let belt = of(&objects, "dwarf_pine");
     assert!(belt.len() > 100, "{} plants", belt.len());
-    assert!(
-        belt.iter()
-            .all(|o| !within_box(o, 200.0, 200.0, 385.0, 385.0)),
-        "a plant on rock"
-    );
     assert!(
         belt.iter()
             .all(|o| !within_box(o, 610.0, 0.0, 690.0, 1000.0)),
@@ -2249,7 +2238,6 @@ macro_rules! belt_ground_tests {
 }
 
 belt_ground_tests! {
-    the_belt_does_not_grow_on_rock: Rock,
     the_belt_does_not_grow_on_snow: Snow,
     the_belt_does_not_grow_on_tarmac: Tarmac,
     the_belt_does_not_grow_on_settlement_ground: Settlement,
@@ -2283,6 +2271,67 @@ fn the_belt_grows_on_grass_meadow_scrub_and_forest_ground() {
             .count();
         assert!(inside > 20, "{inside} belt plants on {class:?}");
     }
+}
+
+#[test]
+fn the_belt_grows_on_flat_rock_ground() {
+    // above the grass line (2100 m) the ground of the alpine profile is rock, and real mountain pine (Latschen) grows
+    // on it: flat rock holds the belt
+    let mut v = forest_on(northward(2150.0, 0.0));
+    for col in 200..400 {
+        for row in 200..400 {
+            let i = v.surfaces.cell_index(col, row).unwrap();
+            v.surfaces.set_class(i, SurfaceClass::Rock);
+        }
+    }
+    let objects = v.run(0.0, 0.0, 1000.0, 1000.0);
+    let inside = of(&objects, "dwarf_pine")
+        .iter()
+        .filter(|o| within_box(o, 200.0, 200.0, 385.0, 385.0))
+        .count();
+    assert!(inside > 20, "{inside} belt plants on flat rock");
+}
+
+/// The belt plants of `v` over the whole map.
+fn belt_count(v: &Veg) -> usize {
+    of(&v.run(0.0, 0.0, 1000.0, 1000.0), "dwarf_pine").len()
+}
+
+#[test]
+fn the_belt_does_not_grow_on_rock_steeper_than_35_degrees() {
+    // 2150 m at y = 0, all of it rock, rising 0.577 m per metre: 30°, and the belt grows on that rock; 0.84 m per
+    // metre is 40°, steeper than the 35° up to which rock still holds the belt and under the 45° the fills allow,
+    // and it holds none
+    let rock_belt = |rise: f32| -> Veg {
+        let mut v = forest_on(northward(2150.0, rise));
+        for col in 0..1024 {
+            for row in 0..1024 {
+                let i = v.surfaces.cell_index(col, row).unwrap();
+                v.surfaces.set_class(i, SurfaceClass::Rock);
+            }
+        }
+        v
+    };
+    let gentle = rock_belt(0.577);
+    assert_eq!(gentle.surfaces.at(500.0, 100.0), SurfaceClass::Rock);
+    let on_gentle = belt_count(&gentle);
+    assert!(on_gentle > 20, "{on_gentle} belt plants on 30° rock");
+    let steep = rock_belt(0.84);
+    assert_eq!(steep.surfaces.at(500.0, 100.0), SurfaceClass::Rock);
+    assert!(
+        steep.hm.sample(500.0, 100.0).slope_deg() > 35.0,
+        "{}°",
+        steep.hm.sample(500.0, 100.0).slope_deg()
+    );
+    let on_steep = belt_count(&steep);
+    assert_eq!(on_steep, 0, "{on_steep} belt plants on 40° rock");
+    // the same 40° slope as grass holds the belt: the rock, not the slope, keeps it off
+    let steep_grass = forest_on(northward(2150.0, 0.84));
+    let on_steep_grass = belt_count(&steep_grass);
+    assert!(
+        on_steep_grass > 20,
+        "{on_steep_grass} belt plants on 40° grass"
+    );
 }
 
 /// The areas of the belt (the patches and the thickets) of the fills of `v`.
