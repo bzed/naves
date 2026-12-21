@@ -643,8 +643,8 @@ usable name counts as untagged. `leaf_type` limits every stand in the area, its 
 type. Altitude decides the rest, but not whether a named species may grow, except above the tree line.
 
 **Spacing.** Two forest trees stand at least `k × (r1 + r2)` apart, `r` the crown radii and `k` the mean closeness of
-their stands, and never less than 3 m. `k` is uniform between 0.65 and `0.65 + 0.4 × density_variation`, at most
-0.85. A tree is drawn first and then a place is looked for, so that small trees do not take over a wood of large
+their stands, and never less than 3 m. `k` is uniform between 0.65 and `0.65 + 0.4 × density_variation`; values above
+0.85 are cut to 0.85. A tree is drawn first and then a place is looked for, so that small trees do not take over a wood of large
 ones; when a tree finds no place the stand is full. A placed tree is then thinned by the altitude band's density, the
 tree line and the slope as before.
 

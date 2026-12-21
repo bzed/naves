@@ -217,6 +217,9 @@ impl Stand {
     ///   name takes an equal part of 0.95, the other 0.05 go to the species of the list that are not named. A list
     ///   entry whose prefix a name starts with is that species: it gets 0 and the name is appended at the end.
     /// - Zero total shares and no names give zeros.
+    /// - Only the ratios count: a monoculture's and a named stand's weights sum to 1, but a mixed stand's do not
+    ///   (share of the total times its factor), so a caller divides by the sum of the weights it uses.
+    /// - A species listed twice gives a named species its part to the first entry only, 0 to later ones.
     #[must_use]
     pub fn weights(&self, species: &[(String, f64)], named: &[String]) -> Vec<(String, f64)> {
         let named: Vec<&str> = {
@@ -302,10 +305,14 @@ impl Stand {
         for (n, s) in species {
             let exact = named.iter().position(|m| m.eq_ignore_ascii_case(n));
             let w = if let Some(k) = exact {
-                if let Some(p) = placed.get_mut(k) {
-                    *p = true;
+                // a species listed twice gives the name its part to the first entry only
+                match placed.get_mut(k) {
+                    Some(p) if !*p => {
+                        *p = true;
+                        each
+                    }
+                    _ => 0.0,
                 }
-                each
             } else if covered(n) {
                 0.0
             } else {

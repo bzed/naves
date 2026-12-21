@@ -79,7 +79,7 @@ fn a_small_wood_is_one_stand() {
         stand_at(SEED, &scale(1.0), Some(wood), (0.0, 0.0)).key,
         stand_at(SEED, &scale(1.0), Some(other), (0.0, 0.0)).key
     );
-    // the 5 ha limit is real: the same map area at scale 0.5 is 4x the real area
+    // the 5 ha limit is real metres: 3 ha real at scale 0.5 is 0.75 ha of map, still one stand
     let wood_half = Wood {
         first_cell: (10, 20),
         area_m2: 3.0 * 10_000.0 * 0.25,
@@ -87,6 +87,15 @@ fn a_small_wood_is_one_stand() {
     assert_eq!(
         stand_at(SEED, &scale(0.5), Some(wood_half), (0.0, 0.0)).key,
         stand_at(SEED, &scale(0.5), Some(wood_half), (500.0, 300.0)).key
+    );
+    // 2 ha of map at scale 0.5 is 8 ha real: split
+    let wood_large = Wood {
+        first_cell: (10, 20),
+        area_m2: 2.0 * 10_000.0,
+    };
+    assert_ne!(
+        stand_at(SEED, &scale(0.5), Some(wood_large), (0.0, 0.0)).key,
+        stand_at(SEED, &scale(0.5), Some(wood_large), (500.0, 300.0)).key
     );
 }
 
@@ -217,6 +226,38 @@ fn a_mixed_stand_keeps_every_species() {
             assert!((of(&w, n) - weight).abs() < 1e-12);
         }
     }
+    assert!(lo < 0.4 && hi > 1.6, "factors only span {lo} .. {hi}");
+}
+
+#[test]
+fn the_rolls_are_independent() {
+    let stands = many(4000);
+    for mono in [true, false] {
+        let group: Vec<&Stand> = stands.iter().filter(|s| s.monoculture == mono).collect();
+        let n = group.len() as f64;
+        let share = |a: Age| group.iter().filter(|s| s.age == a).count() as f64 / n;
+        assert!((share(Age::Young) - 0.20).abs() <= 0.04, "{mono}");
+        assert!((share(Age::Middle) - 0.35).abs() <= 0.04, "{mono}");
+        assert!((share(Age::Old) - 0.45).abs() <= 0.04, "{mono}");
+        // closeness 0.65 + 0.4 * 0.5 * roll, roll uniform: the mean is 0.75
+        let mean = group.iter().map(|s| s.closeness(0.5)).sum::<f64>() / n;
+        assert!((mean - 0.75).abs() < 0.01, "{mono} {mean}");
+    }
+}
+
+#[test]
+fn a_species_listed_twice_gives_a_name_its_part_once() {
+    let s = many(400).into_iter().find(|s| !s.monoculture).unwrap();
+    let list = [
+        ("fagus".to_owned(), 30.0),
+        ("fagus".to_owned(), 20.0),
+        ("picea".to_owned(), 50.0),
+    ];
+    let w = s.weights(&list, &["fagus".to_owned()]);
+    assert_eq!(w.len(), 3);
+    assert!((w[0].1 - 0.95).abs() < 1e-9);
+    assert!(w[1].1.abs() < 1e-12);
+    assert!((w[2].1 - 0.05).abs() < 1e-9);
 }
 
 #[test]
