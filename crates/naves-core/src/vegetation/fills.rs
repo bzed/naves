@@ -907,19 +907,60 @@ fn spacing_at(input: &VegetationInput<'_>, key: &str, at: (f64, f64)) -> StandSp
 /// The distance from the forest's outline at `at` in real metres, shifted by noise (design 9.9): positive inside,
 /// negative outside, `signed_edge_m / scale.horizontal` plus up to 6 m either way (two octaves of 45 m and 17 m
 /// real). Inside the forest cells it is never below the smaller of the plain distance and 4 m, so that a narrow wood
-/// keeps its trees. The forest, its edge and its undergrowth are cut by this distance, so that the outline wanders.
+/// keeps its trees, and in a wood narrower than 36 m real (the widest plain inside distance within 18 m real is
+/// `w < 18`) the inside distance is multiplied by `18 / max(w, 4)`: the zones of the edge shrink with the wood, so
+/// that its middle is forest. The forest, its edge and its undergrowth are cut by this distance, so that the outline
+/// wanders.
 #[must_use]
 pub fn edge_real_m(input: &VegetationInput<'_>, at: (f64, f64)) -> f64 {
     let signed = input.forest.signed_edge_m(at);
-    let plain = signed / horizontal(&input.project.scale);
-    let shifted =
-        plain + edge_shift_real_m(input.project.vegetation.seed, &input.project.scale, at);
-    if signed >= 0.0 {
-        shifted.max(plain.min(NARROW_WOOD_REAL_M))
+    let scale = &input.project.scale;
+    let plain = signed / horizontal(scale);
+    let shifted = plain + edge_shift_real_m(input.project.vegetation.seed, scale, at);
+    if signed < 0.0 {
+        return shifted;
+    }
+    let inside = shifted.max(plain.min(NARROW_WOOD_REAL_M));
+    if inside >= FOREST_FULL_REAL_M {
+        return inside;
+    }
+    inside * narrow_wood_factor(input, at, plain)
+}
+
+/// The factor `18 / max(w, 4)` (1 for `w >= 18`) of a place inside the forest cells at the plain distance `plain`
+/// from the outline: `w` is the largest plain inside distance at the place and at 24 points around it, on rings of 6,
+/// 12 and 18 m real in 8 directions (the width of a wood is the inside distance at its middle).
+fn narrow_wood_factor(input: &VegetationInput<'_>, at: (f64, f64), plain: f64) -> f64 {
+    let h = horizontal(&input.project.scale);
+    let mut w = plain;
+    'rings: for ring in [6.0, 12.0, 18.0] {
+        for (dx, dy) in RING_DIRECTIONS {
+            let d = ring * h;
+            let d_plain = input.forest.signed_edge_m((at.0 + dx * d, at.1 + dy * d)) / h;
+            w = w.max(d_plain);
+            if w >= FOREST_FULL_REAL_M {
+                break 'rings;
+            }
+        }
+    }
+    if w >= FOREST_FULL_REAL_M {
+        1.0
     } else {
-        shifted
+        FOREST_FULL_REAL_M / w.max(NARROW_WOOD_REAL_M)
     }
 }
+
+/// The eight directions of the rings of [`narrow_wood_factor`] (unit vectors; the diagonals are 0.7071 long).
+const RING_DIRECTIONS: [(f64, f64); 8] = [
+    (1.0, 0.0),
+    (0.707_106_781_186_547_5, 0.707_106_781_186_547_5),
+    (0.0, 1.0),
+    (-0.707_106_781_186_547_5, 0.707_106_781_186_547_5),
+    (-1.0, 0.0),
+    (-0.707_106_781_186_547_5, -0.707_106_781_186_547_5),
+    (0.0, -1.0),
+    (0.707_106_781_186_547_5, -0.707_106_781_186_547_5),
+];
 
 /// Where a place lies to the forest's shifted outline.
 #[derive(Clone, Copy)]

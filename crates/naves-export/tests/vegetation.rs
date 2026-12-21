@@ -1385,28 +1385,35 @@ fn the_report_counts_the_plants_as_they_stand_after_the_edits() {
             .iter()
             .any(|f| feature.starts_with(f))
     };
-    let typed = g
-        .vegetation
-        .iter()
-        .filter(forest_plant)
-        .filter(|o| {
-            // the OSM area and the 2 m its leaf raster reaches beyond it (the hedge of the soft edge outside has no leaf type)
-            (FOREST.0 - 2.0..FOREST.1 + 2.0).contains(&o.x)
-                && (FOREST.0 - 2.0..FOREST.1 + 2.0).contains(&o.y)
-        })
-        .count();
+    // The report counts a plant as typed where the leaf raster of the forest says so. The raster is the OSM area
+    // (the box FOREST) rasterised in cells of about 1 m, so it reaches at most 3 m beyond the box and covers at least
+    // all of it but 1 m at its rim: the report lies between the share of the forest's plants within the box grown by
+    // 3 m and that within the box shrunk by 1 m. (The hedge of the soft edge further out has no leaf type, and the
+    // ground class cannot stand in for the raster: the forest ground reaches beyond the OSM area.)
     let count = |n: usize| f64::from(u32::try_from(n).unwrap());
-    let expected = count(typed) / count(g.vegetation.len());
-    assert!(expected > 0.5, "{expected}");
+    let share_within = |margin: f64| {
+        let n = g
+            .vegetation
+            .iter()
+            .filter(forest_plant)
+            .filter(|o| {
+                (FOREST.0 - margin..FOREST.1 + margin).contains(&o.x)
+                    && (FOREST.0 - margin..FOREST.1 + margin).contains(&o.y)
+            })
+            .count();
+        count(n) / count(g.vegetation.len())
+    };
+    let (least, most) = (share_within(-1.0), share_within(3.0));
+    assert!(least > 0.5, "{least}");
     // the fixture tells the counting after the edits from the one before them (the control run's)
     let before = control.vegetation_report.as_ref().unwrap().typed_by_osm;
     assert!(
-        (before - expected).abs() > 0.02,
-        "the edits must move the share: {before} against {expected}"
+        (before - most).abs() > 0.02,
+        "the edits must move the share: {before} against {most}"
     );
     assert!(
-        (report.typed_by_osm - expected).abs() < 0.002,
-        "typed_by_osm {} against {expected}",
+        (least..=most).contains(&report.typed_by_osm),
+        "typed_by_osm {} not between {least} and {most}",
         report.typed_by_osm
     );
     assert!((report.typed_by_osm + report.typed_by_band - 1.0).abs() < 1e-9);

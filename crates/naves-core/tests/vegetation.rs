@@ -3685,7 +3685,7 @@ fn a_stand_has_conifer_undergrowth_only() {
             }
         }
     }
-    assert!(in_stands.len() > 10, "{} bushes in stands", in_stands.len());
+    assert!(in_stands.len() > 20, "{} bushes in stands", in_stands.len());
     assert!(
         in_stands
             .iter()
@@ -5617,6 +5617,7 @@ fn an_osm_leaf_type_limits_edge_trees_but_not_fruit_trees() {
     );
 }
 
+/// A forest strip of `width_real` real metres (x from 500 on), 800 m long, between two farmlands; the seed of the
 /// project is `seed`.
 fn strip_veg(width_real: f64, seed: u64) -> Veg {
     let mut p = project();
@@ -5660,12 +5661,17 @@ fn strip_veg(width_real: f64, seed: u64) -> Veg {
 /// The trees of the forest and of its edge along the strip from y = 150 to 850: how many per 100 m of the strip and
 /// the longest stretch of it (map metres) without one.
 fn strip_trees(v: &Veg) -> (f64, f64) {
+    strip_trees_of(v, &["forest", "forest_edge"])
+}
+
+/// [`strip_trees`] for the trees of the fills `families` only.
+fn strip_trees_of(v: &Veg, families: &[&str]) -> (f64, f64) {
     let objects = v.run(400.0, 100.0, 700.0, 900.0);
     let mut ys: Vec<f64> = objects
         .iter()
         .filter(|o| {
             let n = o.id.feature.split([':', '/']).next().unwrap_or_default();
-            matches!(n, "forest" | "forest_edge")
+            families.contains(&n)
                 && v.tag(o).kind == ModelKind::Tree
                 && (480.0..560.0).contains(&o.x)
         })
@@ -5687,7 +5693,7 @@ fn a_narrow_wood_keeps_its_trees() {
     // strips of 12, 20 and 30 m real between farmland, five seeds each: the trees per 100 m of the strip and the
     // longest stretch without one (without the floor of design 9.9 the noise strips the narrow wood: 8 to 11 trees
     // per 100 m and 59 to 94 m without one at 12 m, 30 to 35 per 100 m at 30 m)
-    for (width, least, longest) in [(12.0, 11.5, 50.0), (20.0, 21.5, 28.0), (30.0, 32.0, 20.0)] {
+    for (width, least, longest) in [(12.0, 11.0, 35.0), (20.0, 21.5, 28.0), (30.0, 32.0, 20.0)] {
         for seed in 0..5 {
             let (per_100, run) = strip_trees(&strip_veg(width, seed));
             assert!(
@@ -5697,6 +5703,25 @@ fn a_narrow_wood_keeps_its_trees() {
             assert!(
                 run <= longest,
                 "{width} m, seed {seed}: {run} m without a tree"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_narrow_wood_has_trees_of_the_forest_itself() {
+    // the edge zone shrinks with the wood (design 9.9): in a wood of 12 or 24 m real the forest's own trees stand
+    // along its whole length, not only the small trees of the edge
+    for (width, least, longest) in [(12.0, 3.5, 70.0), (24.0, 2.5, 130.0)] {
+        for seed in 0..5 {
+            let (per_100, run) = strip_trees_of(&strip_veg(width, seed), &["forest"]);
+            assert!(
+                per_100 >= least,
+                "{width} m, seed {seed}: {per_100} forest trees per 100 m"
+            );
+            assert!(
+                run <= longest,
+                "{width} m, seed {seed}: {run} m without a forest tree"
             );
         }
     }
@@ -5945,4 +5970,60 @@ fn fruit_trees_ask_for_settlements_up_to_300_m_real() {
     let (far, n) = share_for(&[(272.0, 278.0), (222.0, 228.0)]);
     assert!(n > 100, "{n} edge trees");
     assert!(far <= 0.10, "{far} of {n} at 250 and 350 m real");
+}
+
+#[test]
+fn no_hedge_grows_on_scrub() {
+    // scrub has its own fill: a scrub area beside the forest gets none of the forest's edge plants outside the cells
+    let v = edge_veg(project(), flat_sized(1000.0), |osm| {
+        ground_rect(osm, 1, &[("natural", "scrub")], 40.0, 300.0, 100.0, 700.0);
+    });
+    assert_eq!(v.surfaces.at(70.0, 500.0), SurfaceClass::Scrub);
+    let objects = v.run(0.0, 100.0, 300.0, 900.0);
+    let outside = |o: &&&GeneratedObject| v.forest.signed_edge_m((o.x, o.y)) < 0.0;
+    let on_scrub = |o: &&&GeneratedObject| v.surfaces.at(o.x, o.y) == SurfaceClass::Scrub;
+    for family in ["forest_edge", "undergrowth", "forest"] {
+        let plants = of(&objects, family);
+        assert!(
+            plants.iter().filter(outside).filter(on_scrub).count() == 0,
+            "{family} plants on scrub"
+        );
+    }
+    // beside the scrub the hedge grows
+    let hedge = of(&objects, "forest_edge")
+        .into_iter()
+        .filter(|o| (o.y < 290.0 || o.y > 710.0) && v.forest.signed_edge_m((o.x, o.y)) < 0.0)
+        .count();
+    assert!(hedge > 5, "{hedge} hedge plants beside the scrub");
+}
+
+#[test]
+fn the_smallest_crowns_are_the_same_cached_and_uncached() {
+    // every crown above 5 m: the edge falls back to the smallest crown of the band, from the cache or computed
+    let mut v = plain_edge();
+    // the bigger the size class the smaller the crown, so that the cap on the size decides which models are smallest
+    let sizes: Vec<(String, u8)> = v.tags.iter().map(|(m, t)| (m.clone(), t.size)).collect();
+    for (m, size) in sizes {
+        v.crowns.insert(m, 10.0 - f64::from(size));
+    }
+    let input = v.input();
+    let presets = project_presets(&v.p);
+    let edge = &presets["forest_edge"];
+    let cache = ModelCache::new(&input);
+    let mut smallest = 0;
+    for i in 0..40 {
+        for j in 0..20 {
+            let at = (90.0 + 0.7 * f64::from(i), 120.0 + 35.0 * f64::from(j));
+            for r in [0.2, 0.4, 0.6, 0.75, 0.9, 0.99] {
+                let plain = choose_model(&input, edge, at, r);
+                assert_eq!(
+                    plain,
+                    choose_model_with(&input, &cache, edge, at, r),
+                    "{at:?} {r}"
+                );
+                smallest += usize::from(plain.is_some());
+            }
+        }
+    }
+    assert!(smallest > 3000, "{smallest} models chosen");
 }

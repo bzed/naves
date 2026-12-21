@@ -25,7 +25,8 @@ All notable changes to this project are documented here. The format follows
   so that the edge wanders. From 10 m outside it, hedge bushes grow in clumps on grass and meadow (not on scrub,
   fields, orchards, settlement ground or roads); the edge has 800 plants per hectare at 2.5 m spacing, and inside the
   forest the shifted distance never falls below the smaller of the plain distance and 4 m, so that a narrow wood keeps
-  its trees; inside it the bushes fall from 90 % to 30 % of the edge's plants over
+  its trees; the zones shrink with a wood narrower than 36 m real (the inside distance is multiplied by 18 / its
+  half width, at least 4 m), so that its middle is forest; inside it the bushes fall from 90 % to 30 % of the edge's plants over
   15 m and small trees (sizes 1 and 2, crown radius up to 5 m, of the stand's species) join them; the forest's own
   trees fade in between 10 and 18 m inside, and the undergrowth begins at the outline. In the lowest band of a temperate
   map 6 % of the edge's trees are wild apple, pear or plum trees, 20 % within 300 m real of settlement ground. The edge

@@ -649,7 +649,8 @@ ones; when a tree finds no place the stand is full. A placed tree is then thinne
 tree line and the slope as before.
 
 - **Lower limit:** at `density` 1 or more the crowns cover at least 50 % of the ground of a closed forest (measured as
-  covered ground, overlaps counted once), except where the tree line, a steep slope or a keep-free distance thins it.
+  covered ground, overlaps counted once), except where the tree line, a steep slope, earthwork or a keep-free distance
+  thins it (a stand at the margin of steep or cut ground can fall just under 50 %).
 - `[vegetation] density` divides `k` by its square root; below 1 the lower limit does not hold, 0 plants nothing.
 - `density_variation` 0 gives every stand the closest `k`. Undergrowth, scrub and edge keep the noise of 9.8.
 - A project's `[[fill]]` with the id `forest` or `tree_group` keeps its fixed spacing and density.
@@ -657,8 +658,13 @@ tree line and the slope as before.
 
 **The edge.** The distance to the forest's outline is shifted by noise of up to 6 m real either way (wavelengths
 45 m and 17 m real), so that the outline wanders. Inside the forest the shifted distance is never below the smaller of
-the true distance and 4 m, so that a narrow wood keeps its trees. The edge has 800 plants per ha at 2.5 m spacing.
-Measured from the shifted outline, in real metres:
+the true distance and 4 m, so that a narrow wood keeps its trees. The edge zone shrinks with a narrow wood: `w` is
+the largest unshifted distance to the outline inside (real metres) found at the place and on rings of 6, 12 and 18 m
+real around it (8 directions each); where `w` is below 18 the shifted inside distance is multiplied by 18 / max(`w`,
+4) before the shares (forest, edge, bushes, undergrowth) use it, so that the middle of a wood narrower than 36 m real
+is forest. `w` of 18 or more changes nothing, and outside distances are unchanged. It is sampled only where the shifted
+distance is inside and below 18 m, and it lives in one function (`edge_real_m`) for the shares and the choices. The
+edge has 800 plants per ha at 2.5 m spacing. Measured from the shifted outline, in real metres:
 
 | Distance | What grows |
 |---|---|
@@ -668,7 +674,8 @@ Measured from the shifted outline, in real metres:
 
 Outside the forest cells nothing of the forest or its edge grows except on grass and meadow: not on scrub (which
 has its own fill), fields, orchards, settlement ground or roads. In the lowest band of a temperate map 6 % of the edge's trees are wild apple, pear or plum
-trees, 20 % within 300 m real of settlement ground.
+trees, 20 % within 300 m real of settlement ground (looked for on rings at 100, 200 and 300 m real in 8
+directions, so that a small settlement between the rings can be missed).
 
 **Determinism.** Tiles are filled in four interleaved passes, so that a tile sees the finished trees of its
 neighbours and no seam shows. A tile depends on the tiles up to three away (9.3 said one), the result stays the same
