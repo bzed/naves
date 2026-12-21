@@ -683,12 +683,13 @@ fn figures(channel: Channel) -> (f64, f64, f64) {
     (bed_m, depth_m, slope)
 }
 
-/// The vertices of a reach's bed and the first vertices outside it, where the crest of its banks stands.
+/// The vertices of a reach's bed and the first vertices outside it, among them the diagonal neighbours of the bed's, where the
+/// crest of its banks stands.
 pub(crate) struct BedShape {
     /// The vertices in the bed: within half its width of the line, or for a bed narrower than two cells the corners of the
     /// cells the line crosses.
     pub(crate) in_bed: BTreeSet<usize>,
-    /// The vertices next to those of the bed that are not in it.
+    /// The vertices next to those of the bed that are not in it, on the sides and on the diagonals.
     pub(crate) crest: BTreeSet<usize>,
 }
 
@@ -734,6 +735,12 @@ pub(crate) fn bed_and_crest(
             (col, row + 1),
             (col - 1, row),
             (col + 1, row),
+            // the diagonal neighbours too: where an oblique bed steps from one vertex to the next on a diagonal, a crest of
+            // the four neighbours has a gap there (review finding M2)
+            (col - 1, row - 1),
+            (col + 1, row - 1),
+            (col - 1, row + 1),
+            (col + 1, row + 1),
         ] {
             if col < 0 || row < 0 || col > last || row > last {
                 continue;

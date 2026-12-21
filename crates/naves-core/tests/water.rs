@@ -5212,6 +5212,40 @@ fn a_bank_on_a_cross_slope_has_its_crest_on_the_first_vertices_outside_the_bed()
                 crest.len(),
                 &faults[..faults.len().min(6)]
             );
+            // where an oblique bed steps from one vertex to the next on a diagonal, the vertices diagonal to the bed are the
+            // crest as well (review finding M2): a gap in the crest left the ground there under the surface
+            let mut diagonal: BTreeSet<(u32, u32)> = BTreeSet::new();
+            for &(col, row) in &bed {
+                for (dc, dr) in [(1_i32, 1_i32), (-1, 1), (1, -1), (-1, -1)] {
+                    let (Some(col), Some(row)) = (
+                        col.checked_add_signed(dc).filter(|c| *c < base.size),
+                        row.checked_add_signed(dr).filter(|r| *r < base.size),
+                    ) else {
+                        continue;
+                    };
+                    if inside(col, row)
+                        && !bed.contains(&(col, row))
+                        && !crest.contains(&(col, row))
+                    {
+                        diagonal.insert((col, row));
+                    }
+                }
+            }
+            let gaps: Vec<(u32, u32, f64, f64)> = diagonal
+                .iter()
+                .filter_map(|&(col, row)| {
+                    let surface = levels.bank_top(id, along_of(col, row))? - BANK_FREEBOARD_M;
+                    let ground = vertex_at(&carved.heightmap, col, row);
+                    (ground < surface - tol).then_some((col, row, ground, surface))
+                })
+                .collect();
+            assert!(
+                gaps.is_empty(),
+                "{id} on a {slope} slope, {cell} m cells: {} of {} vertices diagonal to the bed lie under the water's surface: {:?}",
+                gaps.len(),
+                diagonal.len(),
+                &gaps[..gaps.len().min(6)]
+            );
             // the ground the game reads (interpolated between the vertices) rises to the water's surface on both sides of
             // the bed, within a cell and a half of the line: the bank is there, whichever way the line lies on the grid
             let (nx, ny) = (-run_y / run, run_x / run);
