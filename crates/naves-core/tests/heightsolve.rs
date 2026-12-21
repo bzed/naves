@@ -4190,6 +4190,54 @@ mod banks {
     }
 
     #[test]
+    fn a_water_tie_with_no_joint_near_is_reported_rather_than_held() {
+        // the joints of the road are 25 m apart. A water tie 10 m from the nearest of them (185 m, from the joint at
+        // 175 m) has no joint to hold it, and the road's own height at the tie's own place is what then stands in the
+        // water: it is reported with the bank top the tie asked for and the metres it is short (water plan Task 5,
+        // ruling I2). A tie of the corridor plan's is dropped in silence, as before.
+        let hm = terrain(64, 6.25, |_, _| 110.0);
+        let road = pieces("road/1", Family::Asf3, (150.0, 109.0), (250.0, 109.0), 25.0);
+        let net = network(vec![road]);
+        let tie = |water: bool| BankTie {
+            at_a: (185.0, 109.0),
+            a: "road/1".to_owned(),
+            at_b: (185.0, 109.0),
+            b: TieEnd::Fixed(130.0),
+            below_m: 0.0,
+            above_m: 0.0,
+            water,
+        };
+        let mut junctions = Junctions::default();
+        for x in [150.0, 250.0] {
+            junctions.points.push(entry((x, 109.0), 106.0, "road/1"));
+        }
+        // the road's own height at the tie's place, with no tie at all to move it
+        let plain = solve_banks(&net, &hm, &junctions, &[]);
+        let own = height_at_x(&plain, 0, 185.0);
+        assert!(
+            own < 130.0 - LEVEL_STEP_TOLERANCE_M,
+            "the road at 185 m is at {own}, not under the 130 m bank top: the test would show nothing"
+        );
+        let water = solve_banks(&net, &hm, &junctions, &[tie(true)]);
+        assert_eq!(water.banks.len(), 1, "{:?}", water.banks);
+        let reported = water.banks.first().expect("the tie without a joint");
+        assert!(reported.water, "reported as the water's own: {reported:?}");
+        assert!(
+            (reported.at.0 - 185.0).abs() < 1e-9 && (reported.at.1 - 109.0).abs() < 1e-9,
+            "the finding stands where the tie does, not at {:?}",
+            reported.at
+        );
+        assert!(
+            (reported.over_m - (own - 130.0)).abs() <= 1e-6,
+            "the road is {:.2} m from the bank top, and its own height at the place is {own}",
+            reported.over_m
+        );
+        // the same tie without the water's flag: no joint, so it is dropped and nothing is reported
+        let dry = solve_banks(&net, &hm, &junctions, &[tie(false)]);
+        assert!(dry.banks.is_empty(), "{:?}", dry.banks);
+    }
+
+    #[test]
     fn two_ties_that_snap_to_one_joint_are_each_held_at_their_own_place_on_the_road() {
         // the joints of the road are 25 m apart; the two ties at 172 m and 178 m both snap to the joint at 175 m and ask it for
         // heights 0.3 m apart (a track that rises 5 % past them). One joint cannot be at both, so each tie was 0.15 m short
