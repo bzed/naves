@@ -2196,6 +2196,66 @@ mod banks {
         }
     }
 
+    /// The flags of the vertices the water holds beside the track along y = 129, between x = 120 and x = 160: a river that
+    /// runs parallel to it from y = 132 to y = 144. The first row of it, y = 132, is 3 m from the track, outside the 2.5 m of
+    /// its bed, and a corner of the cells the track's bed crosses.
+    fn river_beside_the_track() -> Vec<bool> {
+        let mut flags = vec![false; 64 * 64];
+        for (k, x, y) in cells() {
+            if (132.0..=144.0).contains(&y) && (120.0..=160.0).contains(&x) {
+                *flags.get_mut(k).unwrap() = true;
+            }
+        }
+        flags
+    }
+
+    #[test]
+    fn a_bed_the_water_holds_beside_a_track_does_not_bend_the_track() {
+        // the track's height is read between the four corners of the cell it runs in: a corner that lies outside the half
+        // width of its bed, but belongs to the river beside it, was held at its own ground and pulled the track to it (review
+        // finding R2, 5 to 9 m on the map where a track ran along a river). Every corner of the cells the bed crosses is the
+        // track's where the water holds one of them, so the track keeps its heights and the vertices round it follow
+        let base = hillside(64);
+        let held = river_beside_the_track();
+        let net = network(vec![
+            straight("rail/1", Family::Rail, (100.0, 129.0), (180.0, 129.0)),
+            straight("road/1", Family::Asf3, (130.0, 60.0), (130.0, 200.0)),
+        ]);
+        let strips = strips_of(&net, &base);
+        let dry = solve_wet(&base, &net, &strips, &[], &[], &|_, _| None);
+        let wet = solve_wet(&base, &net, &strips, &held, &held, &|_, _| None);
+        // the ground the game reads along the track
+        let mut worst = (0.0_f64, 0.0_f64);
+        for step in 0..=30 {
+            let x = 110.0 + 2.0 * f64::from(step);
+            let d =
+                (dry.heightmap.sample_game(x, 129.0) - wet.heightmap.sample_game(x, 129.0)).abs();
+            if d > worst.0 {
+                worst = (d, x);
+            }
+        }
+        // and the vertices of the cells its bed crosses, along the river, which the solve may still move by the rows of the
+        // held vertices beside them (a centimetre on this hillside; the corner held at its ground moved the track by 0.46 m)
+        let mut corners = (0.0_f64, 0.0_f64, 0.0_f64);
+        for (k, x, y) in cells() {
+            if (124.0..=132.0).contains(&y) && (130.0..=150.0).contains(&x) {
+                let d = f64::from((dry.heightmap.h[k] - wet.heightmap.h[k]).abs());
+                if d > corners.0 {
+                    corners = (d, x, y);
+                }
+            }
+        }
+        assert!(
+            worst.0 <= 0.01 && corners.0 <= 0.05,
+            "the ground under the track differs by {:.3} m at x = {} beside a river bed, a vertex of its cells by {:.3} m at ({}, {})",
+            worst.0,
+            worst.1,
+            corners.0,
+            corners.1,
+            corners.2
+        );
+    }
+
     #[test]
     fn the_hands_ground_under_a_track_is_still_held() {
         // only the water's beds are let go of: a vertex the hand shaped is the user's whatever lies on it

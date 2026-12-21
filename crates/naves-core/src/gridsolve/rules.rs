@@ -517,6 +517,22 @@ impl<'a> Builder<'a> {
         bed
     }
 
+    /// Adds `extra`, the corners of the cells a railway's bed crosses that the water holds one of (see
+    /// [`corridor::rail_footprint`]), to the vertices of the railways' beds, unknowns of the solve but for the ones the
+    /// corridor holds to the ground at its edge.
+    pub(crate) fn widen_rail_beds(&mut self, extra: &BTreeSet<usize>, corridor: &Corridor) {
+        let edge: BTreeSet<usize> = corridor.edge.iter().copied().collect();
+        for &vertex in extra {
+            if self
+                .unknown_of
+                .get(&vertex)
+                .is_some_and(|unknown| !edge.contains(unknown))
+            {
+                self.rail_bed.insert(vertex);
+            }
+        }
+    }
+
     /// The rows that hold the bed of every railway at the height the rails alone were solved to (`solved`, the terrain of
     /// a solve of the railways with no road): a railway's height is never pulled toward a road (the maintainer's
     /// decision). Without them the banks of a road beside the track and the track's own rows moved the terrain under the

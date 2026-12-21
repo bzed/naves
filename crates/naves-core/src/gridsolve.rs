@@ -333,12 +333,7 @@ pub fn solve_grid_with(
 ) -> Result<GridSolved, GridSolveError> {
     let _span = tracing::debug_span!("fn.gridsolve.solve_grid").entered();
     // the beds of the railways: a track never gives way, so the water holds none of its vertices
-    let rail_footprint = corridor::rail_footprint(
-        input.base,
-        input.strips,
-        &|strip, k| rules::half_width_of(input.net, strip, k),
-        &|strip, k| is_track(input.net, strip, k),
-    );
+    let (rail_footprint, rail_widened) = rail_beds_of(input);
     let held = held_without_rail_beds(input, &rail_footprint);
     let corridor = corridor_widths(
         input.base,
@@ -349,6 +344,7 @@ pub fn solve_grid_with(
         constants::MAX_UNKNOWNS,
     )?;
     let mut builder = rules::Builder::new(input.base, input.net, input.strips, &corridor)?;
+    builder.widen_rail_beds(&rail_widened, &corridor);
     builder.add_ties(input.net, input.strips, input.ties);
     builder.add_bank_ties(input.net, input.strips, input.banks);
     // a railway's height is never pulled toward a road: with both in the solve, the railways are solved alone first (their
@@ -447,6 +443,18 @@ fn is_track(net: &PlacedNetwork, strip: &RoadStrip, k: usize) -> bool {
             .is_some_and(|road| road.family.is_rail())
             && !net.path_roads.contains(&slot)
     })
+}
+
+/// The vertices of the beds of the railways of `input` and, of them, the ones the water's beds widen it by
+/// ([`corridor::rail_footprint`]).
+fn rail_beds_of(input: &GridInput<'_>) -> (BTreeSet<usize>, BTreeSet<usize>) {
+    corridor::rail_footprint(
+        input.base,
+        input.strips,
+        &|strip, k| rules::half_width_of(input.net, strip, k),
+        &|strip, k| is_track(input.net, strip, k),
+        &|vertex| input.water_held.get(vertex).copied().unwrap_or(false),
+    )
 }
 
 /// The flags the corridor is made with: `input.held` without the water's beds where a railway does not keep to them. With
