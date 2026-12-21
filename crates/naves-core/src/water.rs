@@ -60,8 +60,9 @@ pub const LAKE_MIN_INSIDE_M: f64 = 2.0;
 pub const BANK_FREEBOARD_M: f64 = 0.3;
 
 /// The depth of water a player swims in, in metres (spec 2026-11-28, 5.4): measured in the game for the water plan
-/// (Task 1), ~1.5 m. A lake whose bed cannot reach it with the 1:5 run of its shore is reported
-/// ([`crate::validate::Rule::LakeTooShallow`]), and it is the shallowest depth a project may give its lakes.
+/// (Task 1), ~1.5 m. A lake whose shore cannot reach it is reported ([`crate::validate::Rule::LakeTooShallow`]): the
+/// first [`beds::SHORE_SHALLOW_M`] metres of its shore drop 1 m at [`beds::SHORE_RUN`] and the rest falls at
+/// [`beds::SHORE_RUN_DEEP`]. It is also the shallowest depth a project may give its lakes.
 pub const SWIM_DEPTH_M: f64 = 1.5;
 
 /// The depth of a lake's bed below its level when a project does not say, in metres: the project's

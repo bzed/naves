@@ -763,8 +763,8 @@ Each finding names its rule and a position in map metres. `road_not_drivable` is
 than a vehicle manages) and `path_too_steep` is a path that is too steep to walk. `road_in_water` is a road piece
 standing in water, or a road whose height here is more than 0.3 m away from the bed the water dug: the water holds the
 ground of its bed where a road crosses a reach and where it runs inside the channel of one, up to the top of its banks,
-and a tie that lands on no joint of the road is still held there, so the road would stand in the water (the message names
-how far off it is and says that the water holds the
+and a tie that lands on no joint of the road cannot hold it, so the road may still stand in the water there and is
+reported (the message names how far off it is and says that the water holds the
 ground; a railway in the same place is `rail_in_water`). Ground you shaped by hand wins over a bed where both hold a
 vertex, and such a place is still reported as yours. `earthworks_capped` a place where the earthworks stop at their cap and leave a step (reported once
 per square), `orphaned_edit` an edit that outlived its object (the road it was made on was removed, replaced or moved to

@@ -310,9 +310,10 @@ pub enum Rule {
     /// water may stand higher than the terrain under it. Also a reach the terrain model has no height along, which is
     /// carried flat at the level it starts at. The message names the reach, the metres and where.
     WaterwayUphill,
-    /// A lake whose bed cannot reach the depth a player swims in: its shore runs 1:5 down to the bed, so a lake smaller
-    /// than that run times its depth twice over has water at its deepest that a player wades through instead of swimming
-    /// (spec 5.5, water plan Task 5). The message names the lake, the depth its bed reaches and the depth of its bed.
+    /// A lake whose bed cannot reach the depth a player swims in: its shore runs 1:5 for its first 5 m — which drop 1 m
+    /// — and then 1:2 down to the bed, so a lake with no place 9 m inside its outline (a 3 m bed) has water at its
+    /// deepest that a player wades through instead of swimming (spec 5.5, water plan Task 5). The message names the
+    /// lake, the depth its water reaches and the depth of the bed its setting asks for.
     LakeTooShallow,
 }
 

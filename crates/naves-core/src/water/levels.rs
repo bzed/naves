@@ -882,8 +882,6 @@ fn backed_up(bank: &mut [f64], top: f64) {
     }
 }
 
-/// The knots along the line `points`: where each lies, in metres from the first, and the ground there of `base`.
-///
 /// Brings the ground of each knot down to the lower of the two bank tops of `channel` plus [`BANK_BUILD_MAX_M`]: a reach
 /// on a cross slope comes down the slope instead of a wall going up beside it, and a bank it does build is low. The two
 /// bank tops are the places half the channel's top width to either side of the knot, across the line's own direction.
@@ -928,7 +926,9 @@ fn lower_to_the_banks(places: &[Pt], channel: Channel, base: &Heightmap, ground:
     }
 }
 
-/// The knots are every [`SAMPLE_M`] metres, the first and the last of the line among them, and never more than
+/// The knots along the line `points`: where each lies, in metres from the first, and the ground there of `base`.
+///
+/// They are every [`SAMPLE_M`] metres, the first and the last of the line among them, and never more than
 /// [`MAX_SAMPLES`] of them: a longer line is sampled further apart. A knot the terrain model has no height for is a
 /// number that is not one, which the fit fills from its neighbours ([`fill_gaps`]); a line of no length is one knot.
 #[must_use]

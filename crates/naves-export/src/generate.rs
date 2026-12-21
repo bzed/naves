@@ -6572,8 +6572,8 @@ fn place_rails_from(
 /// the findings) and the beds it dug into the ground.
 ///
 /// It is what the shaping reads: [`Dug::ground`] is the terrain the roads and the rails are laid on (the beds where they
-/// were dug, else the original ground), [`Dug::held`] the vertices that keep their height, and [`Dug::water`] the beds
-/// among them, which are the water's findings and not the user's (water plan Task 5, rulings F14 and I1).
+/// were dug, else the original ground), and [`Dug::water`] the vertices of the beds, which keep their height and are the
+/// water's findings and not the user's (water plan Task 5, rulings F14 and I1).
 struct Dug {
     /// The water of the map; `None` with the water stage off.
     plan: Option<WaterPlan>,

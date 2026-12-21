@@ -802,7 +802,8 @@ fn channel_strip(reach: &Reach, levels: &Levels, half_width: f64) -> Option<Road
 }
 
 /// Digs the bed and the shore of `lake` into the terrain of `base`: the bed `depth_m` below the lake's level inside its
-/// outline, the shore at 1:5 from the outline down to it (spec 5.5, ruling 5).
+/// outline, the shore at [`SHORE_RUN`] for its first [`SHORE_SHALLOW_M`] metres and then at [`SHORE_RUN_DEEP`] down to
+/// the bed (spec 5.5, ruling 5; fix round 1, ruling M2).
 ///
 /// An island stays land: the rings of the holes are shores like the outline's, so the ground rises to them. An
 /// intermittent lake gets no bed: it holds its water only part of the year (ruling 5).
@@ -1191,7 +1192,8 @@ fn nearest_by_vertex(
 }
 
 /// Where the segments `a`–`b` and `c`–`d` cross, if they do at a single point: `None` for parallel segments and for
-/// ones that only touch at an end (a road that ends on a bank does not cross the channel there).
+/// ones that cross outside the two. An end counts: two segments that only touch at one end cross there, and a road that
+/// ends on a reach's line crosses it.
 #[expect(
     clippy::many_single_char_names,
     reason = "the two segments are a-b and c-d, and t and u are how far along each the crossing lies"

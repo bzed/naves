@@ -5531,8 +5531,9 @@ fn a_lake_bed_is_deep_enough_to_swim() {
 
 #[test]
 fn a_lake_too_shallow_to_swim_in_is_reported() {
-    // A lake's shore runs 1:5 down to its bed, so a lake whose widest place is less than five times the depth a player
-    // swims in has no place deep enough to swim: rulings 5 and 6.
+    // A lake's shore runs 1:5 for the first 5 m from its outline — which drop 1 m — and then 1:2, so a lake whose
+    // widest place is less than 6 m from its outline has no place deeper than the 1.5 m a player swims in: rulings 5
+    // and 6.
     let base = grid(1.0, 200.0, |_, _| 100.0);
     let mut net = net_of(Vec::new());
     // 10 m across: no place of it lies more than 5 m from its shore, so its bed reaches 1 m

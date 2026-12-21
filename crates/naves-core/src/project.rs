@@ -286,8 +286,9 @@ pub const MAX_LAKE_DEPTH_M: f64 = 30.0;
 #[serde(deny_unknown_fields)]
 pub struct WaterSettings {
     /// How far a lake's bed lies below its level, in metres: `1.5..=30`, 3 by default. The bed is dug inside the lake's
-    /// outline and its shore runs 1:5 from the outline down to it, so a lake smaller than five times this depth around
-    /// has less than the depth a player swims in ([`crate::validate::Rule::LakeTooShallow`]).
+    /// outline and its shore runs down to it, at 1:5 for its first 5 m from the outline — which drop 1 m — and at 1:2
+    /// from there, so a 3 m bed is reached 9 m inside and a lake with no place that far in has less than the depth a
+    /// player swims in ([`crate::validate::Rule::LakeTooShallow`]).
     #[serde(default = "default_lake_depth_m")]
     pub lake_depth_m: f64,
 }
