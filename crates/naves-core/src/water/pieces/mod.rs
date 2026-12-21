@@ -4,33 +4,39 @@
 //! The visible water of a map (spec 2026-11-28, 5.5; water plan Task 6): the river and stream pieces of the game laid
 //! along every reach, the planes a lake is covered with, the ground raised inside a plane, and the stones along a bed.
 //!
-//! **A reach is a chain of chords** (ruling 1 of Task 6). The straight water pieces of the game carry no end points
-//! (`docs/formats/rail-water-objects.md`, section 6): only their bounding box is known, so a curved piece cannot be
-//! chained at all. A reach is therefore walked along its length, and at every step the longest straight chord of the
-//! line is taken whose own span stays within [`CHORD_SIDEWAYS_M`] of the line and whose surface stays within
-//! [`PROFILE_ABOVE_M`] over the profile. Water overlaps without a seam (section 9.6), so the pieces need no exact ends;
-//! a piece is centred on its chord, so it reaches past the joint at both ends and no wedge opens on the outside of a
-//! bend, where a piece overlaps its neighbour by what the bend takes out of it — by at most half of itself (ruling 1 of
-//! the second round), which bounds how many pieces a bend spends. A bend no whole piece can follow is laid with **one
-//! piece on the bend's own bisector**, its window as long as [`CHORD_SIDEWAYS_M`] allows and no shorter: 1.4 m at a
-//! right angle, 3.9 m at 30 degrees. Its own sheet is longer than its window, so it covers the corner and the wedge
-//! outside it, and no cascade of short pieces is needed.
+//! **A reach is a shortest path over nodes** (ruling 1 of Task 6, replaced in fix round 1). The straight water pieces of
+//! the game carry no end points (`docs/formats/rail-water-objects.md`, section 6): only their bounding box is known, so a
+//! curved piece cannot be chained at all, but water overlaps without a seam (section 9.6), so the pieces need no exact
+//! ends. A run of a reach is cut into nodes about every [`NODE_STEP_M`] along the line, each with the height of the
+//! profile and the width of the trough on the final ground. A piece from node *i* to node *j* is a candidate: one of the
+//! model lengths, over a few spans from the full usable length down to a short one, **scaled to the width its own span
+//! needs**, laid on the chord from *i* to *j*, centred on it, so that it reaches past both joints by an overlap of at
+//! least [`OVERLAP_MIN_M`] and more at a bend. Its surface runs through the profile at both nodes, so neighbours meet at
+//! the node without a step; only where the fall between them is steeper than the class's pitch limit does the piece keep
+//! the limit and pass through the lower node, which leaves the drop at its upstream joint. The cost of a candidate is one
+//! per object plus penalties, measured over its whole footprint, overlaps included: the surface over the profile by more
+//! than [`PROFILE_ABOVE_M`], under it by more than [`PROFILE_BELOW_M`], the line further than [`CHORD_SIDEWAYS_M`] from
+//! the chord, a piece reaching more than [`END_OVERSHOOT_M`] past a run's end where the water does not go on. The
+//! penalties grow with the excess and are finite, so a path always exists and the cheapest one is the chain; ties go to
+//! the first candidate in a fixed order, so the output is deterministic.
 //!
 //! **Everything is scaled uniformly** (ruling 2): Chernarus scales every water piece the same on all three axes
 //! (section 9.1), and an across-only scale is lost between the server and the client (section 9.4). A stream piece is
 //! scaled from [`STREAM_MIN_SCALE`] to [`STREAM_MAX_SCALE`], a river piece from [`RIVER_MIN_SCALE`] to
 //! [`RIVER_MAX_SCALE`], and its length shrinks with its width.
 //!
-//! **The width comes from the carved ground** (ruling 3), not from the class: at samples along a chord the trough is
-//! measured on the final ground, how far it lies under the piece's surface on each side, and the piece is made as wide
-//! as the wider side plus [`WIDTH_SURPLUS_M`] each side — the surplus is hidden in the bank. Where a side does not
-//! close within the crest of the channel, the water stands over the bank there and the reach is reported
-//! ([`Rule::WaterLeak`]).
+//! **The width comes from the carved ground** (ruling 3, fix round 1): at every node the trough is measured on the final
+//! ground, on each side the distance to where the ground rises over the surface, plus [`WIDTH_SURPLUS_M`] that hides in
+//! the bank. A side that does not close within the channel's top half width and one cell is open and gives no width of its
+//! own; a piece takes the widest closed node of its span, else the top half width. A river piece wider than its widest
+//! scale is laid with up to [`ROWS_MAX`] rows side by side ([`ROW_OVERLAP_M`] at least); where even they cannot cover a run
+//! of [`RIVER_WIDER_MIN_RUN_M`] or more, it is reported ([`crate::validate::Rule::RiverWiderThanPieces`]). The edges of the pieces as laid
+//! are measured against the ground, and an edge that floats over it is a leak ([`crate::validate::Rule::WaterLeak`]).
 //!
 //! **The heights are the game's own** (ruling 5, section 9.2): the origin of a piece lies below the water surface it
 //! shows — [`RIVER_ORIGIN_BELOW_SURFACE_M`] for a river, [`STREAM_ORIGIN_BELOW_SURFACE_M`] for a stream,
 //! [`PLANE_ORIGIN_BELOW_SURFACE_M`] for a plane. **The pitch** follows the profile up to the pitch the class's pieces
-//! take in the game ([`RIVER_MAX_PITCH_DEG`], [`STREAM_MAX_PITCH_DEG`], section 9.1); where the profile falls faster,
+//! take in the game ([`crate::water::levels::RIVER_MAX_PITCH_DEG`], [`crate::water::levels::STREAM_MAX_PITCH_DEG`], section 9.1); where the profile falls faster,
 //! the piece keeps the level of its downstream end and the drop is left at the joint above it.
 //!
 //! **A lake is covered with planes** (ruling 9): squares of [`LAKE_PLANE_SIDE_M`] metres times a uniform scale, turned
@@ -56,17 +62,19 @@ mod reaches;
 
 pub(crate) use lakes::lake_leaks;
 pub use lakes::{Frame, LAKE_LEAK_MIN_AREA_M2, LakePlanes, Plane, lake_planes};
-use reaches::lay_reach;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+
+use rayon::prelude::*;
 
 use crate::catalog::{PieceCatalog, WaterPart, WaterPiece};
-use crate::corridor::Pt;
+use crate::corridor::{Pt, WaterClass};
 use crate::heightmap::Heightmap;
 use crate::objects::{GeneratedObject, ObjectId};
+use crate::roadnet::NO_NODE;
 use crate::validate::Violation;
 use crate::water::levels::Levels;
-use crate::water::network::FlowNetwork;
+use crate::water::network::{FlowNetwork, Reach};
 
 /// How far the origin of a river piece stands below the water surface it shows, in metres (section 9.2 of
 /// `docs/formats/rail-water-objects.md`: `river_24_24` gives +0.17 m against the engine's water query).
@@ -106,13 +114,29 @@ pub const RIVER_MAX_SCALE: f64 = 1.0;
 pub const ROW_OVERLAP_M: f64 = 2.0;
 
 /// How many rows of river pieces a river may be laid with (ruling 4): 4 rows cover 90 m of water. A river wider than
-/// that is reported ([`Rule::RiverWiderThanPieces`]) and laid with the widest the pieces allow.
+/// that is reported ([`crate::validate::Rule::RiverWiderThanPieces`]) and laid with the widest the pieces allow.
 pub const ROWS_MAX: usize = 4;
 
-/// How often the scale of a reach's pieces is solved again before it is taken as it is: each pass chains the reach
-/// once, measures the trough against its own chords and takes the scale the trough asks for. Four passes are enough
-/// for the scale to settle on a trough of one map, and bound the work per reach.
-pub const SCALE_PASSES: usize = 4;
+/// How far apart the nodes of a run lie along its line, in metres (fix round 1, part C). A run longer than
+/// [`NODES_MAX`] of these has fewer, further apart.
+pub const NODE_STEP_M: f64 = 1.0;
+
+/// How many nodes a run has at most, so that a very long reach costs a bounded amount of work.
+pub const NODES_MAX: usize = 4_096;
+
+/// How far a piece may stand under the profile of its reach, in metres (fix round 1): the water in the trough is a little
+/// under the profile at worst, which the bank hides.
+pub const PROFILE_BELOW_M: f64 = 0.15;
+
+/// How far a piece reaches past each end of the span it is laid on, at least, in metres: the overlap of two neighbours.
+pub const OVERLAP_MIN_M: f64 = 0.2;
+
+/// How far a piece may reach past the end of a run where the water does not go on, in metres: a reach end that is neither
+/// a confluence nor a lake, a creek's wet stretch, a stretch a crossing leaves out.
+pub const END_OVERSHOOT_M: f64 = 1.0;
+
+/// How long a run of a river the rows cannot cover must be before it is reported, in metres.
+pub const RIVER_WIDER_MIN_RUN_M: f64 = 20.0;
 
 /// How far apart the line and the trough are sampled, in metres.
 pub const SAMPLE_STEP_M: f64 = 2.0;
@@ -183,7 +207,7 @@ pub struct Counts {
     pub planes: usize,
     /// How many joints of the pieces are a step deeper than [`STEP_JOINT_M`].
     pub steps: usize,
-    /// How many findings the pieces made ([`Rule::WaterLeak`], [`Rule::RiverWiderThanPieces`]).
+    /// How many findings the pieces made ([`crate::validate::Rule::WaterLeak`], [`crate::validate::Rule::RiverWiderThanPieces`]).
     pub findings: usize,
 }
 
@@ -258,35 +282,14 @@ fn plane_pieces(catalog: &PieceCatalog) -> Vec<(String, f64)> {
         .collect()
 }
 
-/// The water surfaces of a map (water plan Task 6): the pieces of every reach, the stones along the beds, and the planes
-/// of every lake.
-///
-/// `base` is the ground the pieces are laid on — the terrain the carve left, so that the trough they measure is the one
-/// the player sees — and `planes` the plan of the lake planes that [`crate::water::beds::carve`] raised the ground with,
-/// so that the planes and the ground under them are one plan. `spans` are the parts of a reach a crossing leaves out
-/// (ruling 11), and `seed` the project's seed, which picks the stone groups and their places.
-///
-/// No piece is laid where the catalog holds no model for the class of a reach: the reach is reported once
-/// ([`Surfaces::warnings`]) and nothing panics (ruling 15).
-#[must_use]
-pub fn surface_objects(
-    base: &Heightmap,
+/// Lays the planes of the lakes of `net`, one level each, into `out`.
+fn lay_planes(
     net: &FlowNetwork,
     levels: &Levels,
     planes: &LakePlanes,
     catalog: &PieceCatalog,
-    seed: u64,
-    spans: &BTreeMap<String, Vec<(f64, f64)>>,
-) -> Surfaces {
-    let _span = tracing::debug_span!("fn.water.pieces").entered();
-    let mut out = Surfaces::default();
-    let ground = base;
-    for reach in &net.reaches {
-        let leave_out = spans.get(&reach.id).map_or(&[][..], Vec::as_slice);
-        lay_reach(ground, reach, levels, catalog, seed, leave_out, &mut out);
-    }
-    // the planes of the lakes, at one level each; what the plan said of them (a cap, a catalog with no plane) is the stage's
-    out.warnings.extend(planes.warnings.iter().cloned());
+    out: &mut Surfaces,
+) {
     let models = plane_pieces(catalog);
     let Some((plane_model, plane_width)) = models
         .iter()
@@ -294,8 +297,7 @@ pub fn surface_objects(
         .or_else(|| models.first())
         .map(|(model, width)| (model.clone(), *width))
     else {
-        out.counts.findings = out.findings.len();
-        return out;
+        return;
     };
     for lake in &net.lakes {
         let Some(&level) = levels.lake_level.get(&lake.id) else {
@@ -332,6 +334,106 @@ pub fn surface_objects(
             });
         }
     }
+}
+
+/// The water surfaces of a map (water plan Task 6): the pieces of every reach, the stones along the beds, and the planes
+/// of every lake.
+///
+/// `base` is the ground the pieces are laid on — the terrain the carve left, so that the trough they measure is the one
+/// the player sees — and `planes` the plan of the lake planes that [`crate::water::beds::carve`] raised the ground with,
+/// so that the planes and the ground under them are one plan. `spans` are the parts of a reach a crossing leaves out
+/// (ruling 11), and `seed` the project's seed, which picks the stone groups and their places.
+///
+/// No piece is laid where the catalog holds no model for the class of a reach: the reach is reported once
+/// ([`Surfaces::warnings`]) and nothing panics (ruling 15).
+#[must_use]
+pub fn surface_objects(
+    base: &Heightmap,
+    net: &FlowNetwork,
+    levels: &Levels,
+    planes: &LakePlanes,
+    catalog: &PieceCatalog,
+    seed: u64,
+    spans: &BTreeMap<String, Vec<(f64, f64)>>,
+) -> Surfaces {
+    let _span = tracing::debug_span!("fn.water.pieces").entered();
+    let mut out = Surfaces::default();
+    // the models of each class, once; a class the catalog holds none of is reported once and its reaches get no water
+    let models: BTreeMap<WaterClass, Vec<(String, f64, f64)>> =
+        [WaterClass::River, WaterClass::Stream, WaterClass::Creek]
+            .into_iter()
+            .map(|class| (class, reaches::line_pieces(catalog, class)))
+            .collect();
+    let stones = reaches::stone_pieces(catalog);
+    let none: Vec<(String, f64, f64)> = Vec::new();
+    for class in [WaterClass::River, WaterClass::Stream] {
+        let name = if class == WaterClass::River {
+            "river"
+        } else {
+            "stream"
+        };
+        if models.get(&class).is_none_or(Vec::is_empty)
+            && let Some(first) = net.reaches.iter().find(|reach| reach.class == class)
+        {
+            out.warnings.push(format!(
+                "the catalog holds no {name} piece, so the {name} reach {} is laid without water",
+                first.id
+            ));
+        }
+    }
+    // the ends of a reach where the water goes on: a confluence or a lake
+    let joined: BTreeSet<i64> = net
+        .confluences
+        .iter()
+        .filter(|confluence| confluence.reaches.len() >= 2)
+        .map(|confluence| confluence.node)
+        .collect();
+    let goes_on = |reach: &Reach, end: usize| -> bool {
+        let id_at_end = reach.nodes.get(end).copied().unwrap_or(NO_NODE);
+        let point = if end == 0 {
+            reach.points.first()
+        } else {
+            reach.points.last()
+        };
+        (id_at_end != NO_NODE && joined.contains(&id_at_end))
+            || (end == 1 && reach.downstream.is_some())
+            || point.is_some_and(|&p| net.lakes.iter().any(|lake| lake.holds(p)))
+    };
+    let parts: Vec<Surfaces> = net
+        .reaches
+        .par_iter()
+        .map(|reach| {
+            let mut part = Surfaces::default();
+            let leave_out = spans.get(&reach.id).map_or(&[][..], Vec::as_slice);
+            let here = models.get(&reach.class).unwrap_or(&none);
+            reaches::lay_reach(
+                base,
+                reach,
+                levels,
+                here,
+                &stones,
+                seed,
+                leave_out,
+                [goes_on(reach, 0), goes_on(reach, 1)],
+                &mut part,
+            );
+            part
+        })
+        .collect();
+    for part in parts {
+        out.objects.extend(part.objects);
+        out.levels.extend(part.levels);
+        out.findings.extend(part.findings);
+        for (model, count) in part.counts.pieces {
+            let entry = out.counts.pieces.entry(model).or_insert(0);
+            *entry = entry.saturating_add(count);
+        }
+        out.counts.stones = out.counts.stones.saturating_add(part.counts.stones);
+        out.counts.steps = out.counts.steps.saturating_add(part.counts.steps);
+    }
+    // the planes of the lakes, at one level each; what the plan said of them (a cap, a catalog with no plane) is the stage's
+    out.warnings.extend(planes.warnings.iter().cloned());
+    lay_planes(net, levels, planes, catalog, &mut out);
     out.counts.findings = out.findings.len();
     out
 }

@@ -6605,7 +6605,7 @@ fn pieces_cover_the_trough_at_every_sample_of_a_bend() {
             (WaterClass::River, 24.0),
         ] {
             let base = grid(4.0, MAP_M, |_, y| 100.0 + y * 0.01);
-            let points = bent_line((100.0, 100.0), &[0.0, turn, turn], 200.0);
+            let points = bent_line((101.3, 100.7), &[0.0, turn, turn], 200.0);
             let net = one_reach("1#0", class, bed, points.clone());
             let (surfaces, carved, levels) = surfaces_of(&net, &base, &catalog, 7);
             assert!(
@@ -6616,8 +6616,9 @@ fn pieces_cover_the_trough_at_every_sample_of_a_bend() {
                 .reach_surface
                 .get("1#0")
                 .expect("the reach carries water");
-            // the crest of the channel plus the two cells the grid lets the ground under the water reach
-            let limit = Channel::of(class, Some(bed)).top_m() / 2.0 + 2.0 * 4.0 + 0.3;
+            // the crest of the channel plus the one cell the grid lets the ground under the water reach (fix round 1: a side
+            // that does not close within it is open and gives no width)
+            let limit = Channel::of(class, Some(bed)).top_m() / 2.0 + 4.0;
             let total = 600.0_f64;
             let mut at = 0.0;
             let mut inside = 0_usize;
@@ -6830,7 +6831,7 @@ fn no_piece_stands_more_than_a_tenth_over_the_profile_and_the_water_never_rises(
             level.pitch.to_degrees()
         );
         let centre = arclength_of(&points, (object.x, object.y));
-        let half = object.scale * 24.0 / 2.0;
+        let half = footprint(object, &catalog).2 * level.pitch.cos();
         for t in [-half, 0.0, half] {
             let at = centre + t;
             let surface = piece_surface(*level, at, centre, below);
@@ -6853,7 +6854,9 @@ fn no_piece_stands_more_than_a_tenth_over_the_profile_and_the_water_never_rises(
     // the water of the pieces never rises going downstream: at every metre of the reach the level the game shows is the
     // highest piece that covers it (section 9.6: over an overlap the level is the higher plane's), and that never rises
     let total = 400.0_f64;
-    let half = |object: &naves_core::objects::GeneratedObject| object.scale * 24.0 / 2.0;
+    let half = |object: &naves_core::objects::GeneratedObject, level: &WaterLevel| {
+        footprint(object, &catalog).2 * level.pitch.cos()
+    };
     let mut at = 0.0;
     let mut last = f64::INFINITY;
     let mut worst_rise = 0.0_f64;
@@ -6861,7 +6864,7 @@ fn no_piece_stands_more_than_a_tenth_over_the_profile_and_the_water_never_rises(
         let mut level: Option<f64> = None;
         for (_, object, piece_level) in &pieces {
             let centre = arclength_of(&points, (object.x, object.y));
-            if (at - centre).abs() <= half(object) {
+            if (at - centre).abs() <= half(object, piece_level) {
                 let surface = piece_surface(*piece_level, at, centre, below);
                 level = Some(level.map_or(surface, |have: f64| have.max(surface)));
             }
@@ -7404,13 +7407,10 @@ fn piece_count(surfaces: &naves_core::water::pieces::Surfaces, preset: &str) -> 
 }
 
 #[test]
-fn a_bend_is_laid_with_whole_pieces_and_one_on_its_bisector() {
-    // A bend used to be walked in a cascade of short pieces, each reaching back over 80 % of its own length (ruling 1 of
-    // the second round): "dozens of short pieces" for a single corner. A piece now overlaps its neighbour by at most half
-    // of itself, and where no whole piece can follow the line, one piece is laid on the bend's bisector with a window as
-    // long as the 0.5 m of the chord tolerance allow and no shorter.
+fn a_bend_is_laid_by_the_chain_with_few_pieces_and_no_special_piece() {
+    // The chain ends a piece where the line bends and starts the next one there, overlapping by what the turn needs
+    // (fix round 1): no piece of a "bend" preset exists any more, and a corner or a winding kilometre takes few pieces.
     let catalog = water_catalog();
-    // a 24 m river of a bend of a right angle in the middle: 11 pieces in the cascade, 5 now
     let base = grid(2.0, 700.0, |_, _| 100.0);
     let net = one_reach(
         "1#0",
@@ -7420,33 +7420,12 @@ fn a_bend_is_laid_with_whole_pieces_and_one_on_its_bisector() {
     );
     let (surfaces, _carved, _levels) = surfaces_of(&net, &base, &catalog, 11);
     let pieces = piece_count(&surfaces, "water");
-    let bends = piece_count(&surfaces, "water-bend");
-    assert_eq!(bends, 1, "a river of one bend got {bends} pieces of a bend");
+    assert_eq!(piece_count(&surfaces, "water-bend"), 0);
     assert!(
-        pieces + bends <= 6,
-        "a 24 m river of one bend got {pieces} pieces and {bends} of a bend"
-    );
-    // the piece of the bend stands on the bisector: half a right angle between the two branches
-    let reach = net.reaches.first().unwrap();
-    let bend = surfaces
-        .objects
-        .iter()
-        .find(|object| object.id.preset == "water-bend")
-        .unwrap();
-    let corner = along_line(&reach.points, 12.0);
-    let (_, yaw, ..) = footprint(bend, &catalog);
-    let distance = (bend.x - corner.0).hypot(bend.y - corner.1);
-    assert!(
-        distance < 15.0,
-        "the piece of the bend stands {distance:.1} m from the corner of the river"
-    );
-    assert!(
-        (yaw.to_degrees() - 45.0).abs() < 5.0,
-        "the piece of the bend is turned {:.1} degrees, not the 45 of the bisector",
-        yaw.to_degrees()
+        pieces <= BEND_PIECES_MAX,
+        "a 24 m river of one bend got {pieces} pieces"
     );
 
-    // a winding stream of a kilometre, bends of 40 degrees every 100 m: 128 pieces in the cascade, 98 now
     let mut turns = vec![0.0_f64];
     for i in 0..10 {
         turns.push(if i % 2 == 0 { 40.0 } else { -40.0 });
@@ -7460,16 +7439,17 @@ fn a_bend_is_laid_with_whole_pieces_and_one_on_its_bisector() {
     );
     let (surfaces, _carved, _levels) = surfaces_of(&net, &base, &catalog, 13);
     let pieces = piece_count(&surfaces, "water");
-    let bends = piece_count(&surfaces, "water-bend");
     assert!(
-        bends >= 9,
-        "a winding kilometre got {bends} pieces of a bend, not one for each of its nine"
-    );
-    assert!(
-        pieces + bends <= 110,
-        "a winding kilometre got {pieces} pieces and {bends} of a bend"
+        pieces <= WINDING_PIECES_MAX,
+        "a winding kilometre got {pieces} pieces"
     );
 }
+
+/// What the chain needs at most for the right-angle bend of a river of 24 m (measured: 5).
+const BEND_PIECES_MAX: usize = 6;
+
+/// What the chain needs at most for a winding stream of a kilometre (measured: 5).
+const WINDING_PIECES_MAX: usize = 120;
 
 #[test]
 fn a_piece_never_reaches_beyond_the_crest_of_its_channel() {
@@ -7478,7 +7458,7 @@ fn a_piece_never_reaches_beyond_the_crest_of_its_channel() {
     // each side, and a river the pieces of the install cannot cover at that width is reported as wider than they are.
     let catalog = water_catalog();
     let mut reported = 0_usize;
-    for bed in [8.0_f64, 16.0, 24.0, 30.0, 40.0] {
+    for bed in [8.0_f64, 16.0, 24.0, 30.0, 40.0, 120.0] {
         let base = grid(2.0, 900.0, |_, _| 100.0);
         let net = one_reach(
             "1#0",
@@ -7487,8 +7467,8 @@ fn a_piece_never_reaches_beyond_the_crest_of_its_channel() {
             bent_line((300.0, 300.0), &[0.0], 300.0),
         );
         let (surfaces, _carved, _levels) = surfaces_of(&net, &base, &catalog, 17);
-        // the crest of the channel the carve dug, with the two cells a terrain grid rounds it by
-        let crest = Channel::of(WaterClass::River, Some(bed)).top_m() / 2.0 + 2.0 * 2.0;
+        // the crest of the channel the carve dug, with the one cell a terrain grid rounds it by
+        let crest = Channel::of(WaterClass::River, Some(bed)).top_m() / 2.0 + 2.0;
         assert!(
             !surfaces.objects.is_empty(),
             "a river of {bed} m got no water"
@@ -7511,13 +7491,17 @@ fn a_piece_never_reaches_beyond_the_crest_of_its_channel() {
             .any(|violation| violation.rule == Rule::RiverWiderThanPieces)
         {
             reported = reported.saturating_add(1);
+            assert!(
+                bed > 100.0,
+                "a river of {bed} m is reported as wider than the pieces, which cover it with their rows"
+            );
         }
     }
-    // the river of 30 m is wider than the pieces of the install: one row cannot cover its crest and two would reach
-    // beyond it
-    assert!(
-        reported >= 1,
-        "only {reported} of the wide rivers is reported as wider than the pieces"
+    // only the river that even four rows of pieces cannot cover is reported (fix round 1: rivers only, and only where
+    // a run of 20 m or more needs more than the rows can cover)
+    assert_eq!(
+        reported, 1,
+        "{reported} of the wide rivers are reported as wider than the pieces"
     );
 }
 

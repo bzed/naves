@@ -14,25 +14,24 @@ All notable changes to this project are documented here. The format follows
 ### Added
 
 - **The water of a map is the game's own pieces**: every reach of a river or a stream is laid with a chain of the
-  straight water pieces of the install (`river_24_*`, `stream_14_*`), scaled uniformly as the vanilla map scales them,
-  pitched to the water surface up to 8° for a river and 35° for a stream — the game's own limits, up from 1.5° and 2.2°
-  — and as wide as the trough the carve dug, plus 0.3 m each side hidden in the bank. A piece overlaps its neighbour by
-  what a bend takes out of it, by at most half of itself, and a bend no whole piece can follow is laid with one piece on
-  the bend's own bisector rather than with a cascade of short ones: a 24 m river with one bend of a right angle takes 5
-  pieces, not 11, and a winding kilometre of stream 80, not 128. A river is laid with up to 4 rows of `river_24` side by
-  side. The origin of a piece stands below the water it shows by the amount the game shows
-  (`river_24` 0.17 m, `stream_14` 0.09 m, a lake plane 0.10 m). Lakes are covered with `lake_50x50` planes turned to the
-  narrowest rectangle around the outline, only where they meet the map and touch the water, and the ground inside a plane
-  but outside the outline is raised 0.1 m over the water by the carve, the plans of the planes being made with it, but
-  only where that takes 1 m or less: elsewhere the ground stays and the lake is reported (`water_leak`, one finding per
-  lake with the area and the worst place). A piece is never wider than the crest of its channel
-  plus the two cells a terrain grid rounds the dug channel by, and a row of a wide river is only added while it lies
-  inside that crest, so `river_wider_than_pieces` now says when the water cannot be covered within its own banks rather
-  than that the outermost rows stand on them. `water_leak` reports only what a player would see: the edge of the sheet
-  0.3 m or more over the ground for 4 m of a reach's length or more. Creeks stay dry, with stone groups along the bed
-  seeded from the project's seed, and water only on stretches whose bed runs under 2 % for more than 20 m. No streambed
-  model is used: each of them carries a sheet of water, so a bed cannot be dry. Two findings are added,
-  `river_wider_than_pieces` and `water_leak`. The water stage is still off, so nothing of this reaches a build yet.
+  straight water pieces of the install (`river_24_*`, `stream_14_*`), scaled uniformly as the vanilla map scales them
+  and pitched to the water surface up to 8° for a river and 35° for a stream, the game's own limits. The chain is the
+  cheapest way along the reach: a piece is as long as the profile, the line and the trough let it be, ends where the
+  profile or the line bends, overlaps its neighbour by what the turn takes out of it (0.2 m at least), and stands within
+  0.15 m under and 0.10 m over the profile except where the profile is steeper than the pitch limit, where the water
+  falls at a joint and never rises downstream. A 24 m river with one bend of a right angle takes 5 pieces, a winding
+  kilometre of stream about 110. Each piece is as wide as the trough its own stretch needs, measured on the ground the
+  carve left, plus 0.3 m each side hidden in the bank; a side of the trough that does not close within the channel's
+  crest and one more terrain cell is open and gives no width. A river wider than a piece is laid with up to 4 rows
+  side by side that overlap by 2 m at least. The origin of a piece stands below the water it shows by the amount the
+  game shows (`river_24` 0.17 m, `stream_14` 0.09 m, a lake plane 0.10 m). Lakes are covered with `lake_50x50` planes
+  turned to the narrowest rectangle around the outline, only where they meet the map and touch the water, and the ground
+  inside a plane but outside the outline is raised 0.1 m over the water by the carve, where that takes 1 m or less. Creeks
+  stay dry, with stone groups along the bed seeded from the project's seed, and water only on stretches whose bed runs
+  under 2 % for more than 20 m. Two findings are added. `river_wider_than_pieces` names a river that even 4 rows cannot
+  cover over 20 m or more of its length; `water_leak` names a lake (one finding with the area and the worst place) or a
+  reach whose pieces, as laid, stand 0.3 m or more over dry ground at their edges for 4 m or more. The water stage is
+  still off, so nothing of this reaches a build yet.
 
 - **A `lake_too_shallow` finding stands on the map**: its place was the first point of the lake's outline, which can lie
   beyond the map's edge (2 of 68 on a real map). It is now the first point of the outline the map holds, or where an edge

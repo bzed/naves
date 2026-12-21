@@ -430,25 +430,23 @@ should be swimmable is drawn too small in OpenStreetMap, or the project's depth 
 not the GUI or the MCP tools.
 
 **`river_wider_than_pieces` (warning)**
-A reach of water is wider than the rows of the game's water pieces can cover within its own banks. A piece is never
-laid wider than the crest of its channel — the trough plus the 0.3 m each side that the bank hides the edge in, and no
-further than the top of the bank, plus the two cells a terrain grid rounds the dug channel by — save where the narrowest
-piece of the class is wider than that on its own. A river is laid with rows
-of `river_24` pieces side by side, 4 rows at most, and a row is only added while the next one still lies inside the
-crest: where the water needs more rows than its banks hold, the finding names the reach, the width the water needs on
-one side of its centre line and the width one row reaches. Narrow the waterway in OpenStreetMap (a `width` tag on the
-way, or a smaller area of a river), or accept water that does not reach the far bank. Only the build reports it, not
-the GUI or the MCP tools.
+A river is wider than the rows of the game's water pieces can cover. Each piece is as wide as the trough of its own
+stretch needs (the ground's width at the water level plus 0.3 m a side); a side that does not close within the top of
+the channel and one more terrain cell is open and counts as the channel's own width. A river is laid with rows of
+`river_24` pieces side by side, 4 at most, each overlapping the next by at least 2 m, and the finding is made only for a
+river (not a stream) and only where a run of 20 m or more needs more than those rows cover. It names the reach, the
+width the water needs on one side of its centre line and how much of it is left without a piece. Narrow the waterway in
+OpenStreetMap (a `width` tag on the way, or a smaller area of a river), or accept water that does not reach the far
+bank. Only the build reports it, not the GUI or the MCP tools.
 
 **`water_leak` (warning)**
 Water where it should not be seen. Two cases give the finding:
 
-- **A reach.** The trough of a reach does not close within the crest of its channel: the ground beside the water lies
-  under the water surface, so the edge of the water sheet lies on the bank. Only what a player would see is reported:
-  the edge of the sheet 0.3 m or more over the ground, and for 4 m of the reach's length or more — a bank cut away by
-  less than that makes no finding. The finding names the reach, how far the water stands over that ground and how long
-  the run is. It is the level solve's water standing over the ground — a lake backing a reach up, or a reach on a cross
-  slope — and it is the level solve's finding as well (`waterway_uphill`); what to do is what that one says.
+- **A reach.** The edge of the pieces, as they are laid, stands 0.3 m or more over dry ground, for 4 m of the reach's
+  length or more: the ground beside the water lies under the water surface, so the edge of the water sheet lies on the
+  bank. A bank cut away by less than that makes no finding. The finding names the reach, how far the water stands over
+  the ground at the worst place (which is the place of the finding) and how long the run is. Often it is a reach on a cross slope or beside a lake that backs it up; the level solve's finding
+  `waterway_uphill` then says why.
 - **A lake.** A lake is covered with square planes of the game (`lake_50x50`) turned to the narrowest rectangle around its
   outline, and only where they meet the map and touch the lake's water. The ground inside a plane but outside the lake's
   outline is raised to 0.1 m over the water so that no water is seen on land, but only where that raises it by 1 m or
