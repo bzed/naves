@@ -405,22 +405,16 @@ fn a_steep_shore_splits_squares_and_the_children_cover_all_the_water() {
 
 #[test]
 fn a_ring_of_300_000_km_is_cut_to_the_map_before_the_squares_are_counted() {
-    // The grid of squares is clipped to the map before the loop: a ring that would take 10^17 squares ends at once with
-    // the squares of the map only (a test that did not clip would not end).
+    // The grid of squares is clipped to the map, on both axes, before the loop: a ring of 3 * 10^12 m would take 10^11 squares
+    // along an axis that is not clipped and the test would not end; clipped, it ends with the squares of the map only. The
+    // check is the count, not a clock.
     let base = grid(8.0, 2048.0, |_, _| 100.0);
-    let lake = lake_of("osm/way/9", circle((1024.0, 1024.0), 3.0e8, 500));
+    let lake = lake_of("osm/way/9", circle((1024.0, 1024.0), 3.0e12, 500));
     let net = lakes_net(vec![lake]);
     let levels = levels_of(&net, &base);
-    let started = std::time::Instant::now();
     let planes = plan_of(&base, &net, &levels);
     assert_ne!(planes.planes.len(), 0);
     assert!(planes.planes.len() < 2_000, "{}", planes.planes.len());
-    // a debug build of the plan takes a few hundredths of a second; one that walks 10^7 squares of an axis takes seconds
-    assert!(
-        started.elapsed().as_secs_f64() < 2.0,
-        "the plan took {:?}",
-        started.elapsed()
-    );
 }
 
 /// What a reader of the lake's leak counts on the carved ground, worked out the plain way: the vertices inside a plane and

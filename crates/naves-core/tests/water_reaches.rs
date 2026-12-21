@@ -724,7 +724,14 @@ fn a_hairpin_is_not_covered_by_the_piece_of_its_upper_leg() {
     // the water falling 0.3 m a metre along the way. A wide piece of the upper leg would cover the lower one and show its own,
     // higher water over it (6.9 and 7.5 m over the lower leg's profile before the chain paid for it); the chain pays for
     // covering its own lower leg, and what is left is 1.4 m.
-    for off in [3.0, 5.0] {
+    // (offset, fall per metre, the most the water over the lower leg may stand over its profile): at 0.3 the narrow pieces
+    // the chain tries on steep runs also help; at 0.1 only the cost of covering one's own lower leg keeps the upper piece off it
+    for (off, fall, limit) in [
+        (3.0, 0.3, 2.0),
+        (5.0, 0.3, 2.0),
+        (3.0, 0.1, 2.5),
+        (5.0, 0.1, 2.5),
+    ] {
         let base = grid(1.0, 600.0, |_, _| 400.0);
         let points = vec![
             (300.0, 100.0),
@@ -737,8 +744,10 @@ fn a_hairpin_is_not_covered_by_the_piece_of_its_upper_leg() {
         let total = 20.0 + off;
         levels.reach_surface.insert(
             "1#0".to_string(),
-            vec![(0.0, 499.0), (total, 499.0 - 0.3 * total)],
+            vec![(0.0, 499.0), (total, 499.0 - fall * total)],
         );
+        // a lake backs the whole reach up, so that the clamp leaves the surface as given
+        levels.backed.insert("1#0".to_string(), vec![(0.0, total)]);
         let surfaces = lay_raw(&net, &base, &levels);
         let catalog = water_catalog();
         let sheets = sheets_of(&surfaces, &catalog, "1#0", WaterClass::Stream);
@@ -757,8 +766,8 @@ fn a_hairpin_is_not_covered_by_the_piece_of_its_upper_leg() {
             a += 0.5;
         }
         assert!(
-            worst.0 <= 2.0,
-            "offset {off}: the water over the reach's own centre line stands {:.2} m over its profile at {} m along it",
+            worst.0 <= limit,
+            "offset {off}, fall {fall}: the water over the reach's own centre line stands {:.2} m over its profile at {} m along it",
             worst.0,
             worst.1
         );
