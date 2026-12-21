@@ -427,6 +427,11 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- **The findings of the visible water reach the build's report**: the pieces stage made its `water_leak` findings — the
+  trough that does not close within the crest of its channel — and its `river_wider_than_pieces`, and they were dropped
+  on the way into the report: on a real map 184 of the one and 244 of the other were made and none was said. They are
+  the build's findings now, sorted with the rest. With the water stage on only.
+
 - **The water of a map with nothing to place is laid as well**: a project with no road and no lots to shape never read
   the catalog of the game's pieces, so the water stage's pieces and lake planes were made against no model at all and the
   map came out with no visible water: the catalog is now read for the water stage alone too. With the water stage on

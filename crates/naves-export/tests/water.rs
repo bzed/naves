@@ -1704,3 +1704,78 @@ fn the_pieces_are_measured_on_the_final_ground() {
          the ground the build started from"
     );
 }
+
+#[test]
+fn the_findings_of_the_visible_water_reach_the_build() {
+    // The pieces stage's own findings — a trough that does not close within the crest of its channel (`water_leak`), and
+    // water wider than the pieces may cover within its own banks (`river_wider_than_pieces`) — are the build's, not a
+    // measurement it keeps to itself (water plan Task 6, ruling 13).
+    let mut checked = 0_usize;
+    for (name, make) in [
+        (
+            "golden",
+            common::project_water as fn(&std::path::Path) -> naves_core::project::Project,
+        ),
+        ("crest river", common::project_water_crest_river),
+        ("hillside", common::project_water_hillside),
+        ("lake", common::project_water_lake),
+    ] {
+        let (_dir, env, proj) = setup();
+        let mut p = make(&proj);
+        p.roads.height_solve = naves_core::project::HeightSolve::Grid;
+        let water_on = Stages {
+            water: true,
+            ..Stages::DEFAULT
+        };
+        let on = generate_with(&proj, &p, &env.tools(), water_on, &quiet).unwrap();
+        let off = generate_with(
+            &proj,
+            &p,
+            &env.tools(),
+            Stages {
+                water: false,
+                ..water_on
+            },
+            &quiet,
+        )
+        .unwrap();
+        let plan = plan_of(&proj, &p, &env, &off.base, water_on);
+        let water_plan = plan.water.as_ref().unwrap();
+        let catalog =
+            naves_export::catalog_read::road_catalog(&env.tools(), &env.tools().cache_dir).unwrap();
+        let surfaces = naves_core::water::pieces::surface_objects(
+            &on.heightmap,
+            &water_plan.network,
+            &water_plan.levels,
+            &water_plan.planes,
+            &catalog,
+            p.vegetation.seed,
+            &std::collections::BTreeMap::new(),
+        );
+        let made: Vec<&naves_core::validate::Violation> = surfaces
+            .findings
+            .iter()
+            .filter(|violation| {
+                matches!(violation.rule, Rule::WaterLeak | Rule::RiverWiderThanPieces)
+            })
+            .collect();
+        if made.is_empty() {
+            continue;
+        }
+        checked = checked.saturating_add(1);
+        for finding in made {
+            assert!(
+                on.violations.iter().any(|violation| {
+                    violation.rule == finding.rule
+                        && violation.at == finding.at
+                        && violation.message == finding.message
+                }),
+                "{name}: the water's finding is not in the build: {finding:?}"
+            );
+        }
+    }
+    assert!(
+        checked > 0,
+        "no fixture of the four makes a finding of the visible water"
+    );
+}

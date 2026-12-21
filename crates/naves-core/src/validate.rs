@@ -315,9 +315,10 @@ pub enum Rule {
     /// deepest that a player wades through instead of swimming (spec 5.5, water plan Task 5). The message names the
     /// lake, the depth its water reaches and the depth of the bed its setting asks for.
     LakeTooShallow,
-    /// A river wider than the rows of pieces may cover, or a reach of any class wider than its pieces at the largest
-    /// scale: the outermost rows reach over the bank (spec 5.5, water plan Task 6). The message names the reach, the
-    /// width the water needs and the width the rows cover.
+    /// A reach of water wider than the rows of pieces its own banks hold: the water cannot be covered without a row
+    /// reaching over the crest of its channel, or without a piece wider than its class's largest scale (spec 5.5, water
+    /// plan Task 6, ruling 4 of the second round). The message names the reach, the width the water needs and the width
+    /// the rows cover.
     RiverWiderThanPieces,
     /// Water where it should not be seen: the water of a reach standing over the ground outside its banks along a run
     /// of the reach, or the ground inside a lake's plane and outside its outline lying under the surface (spec 5.5,

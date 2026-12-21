@@ -1210,8 +1210,8 @@ fn lay_reach(
             rule: Rule::RiverWiderThanPieces,
             at,
             message: format!(
-                "the water of {} reaches {widest:.1} m to one side of its centre line, wider than {rows} rows of the \
-                 water pieces cover ({:.1} m): the outermost rows reach over the bank",
+                "the water of {} reaches {widest:.1} m to one side of its centre line, wider than the {rows} row(s) of \
+                 water pieces its banks hold ({:.1} m): another row would reach over them",
                 reach.id,
                 row_coverage(rows, row_width)
             ),

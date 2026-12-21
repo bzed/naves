@@ -9000,6 +9000,12 @@ pub(crate) fn generate_in_pool(
             violations.append(&mut water.findings);
             sort_violations(&mut violations);
         }
+        // and what the visible water found: the trough that does not close within the crest of its channel, and the
+        // water wider than the pieces may cover within its own banks (water plan Task 6, ruling 13)
+        if !water_findings.is_empty() {
+            violations.append(&mut water_findings);
+            sort_violations(&mut violations);
+        }
         if let Some(built) = planted.as_ref().filter(|b| !b.violations.is_empty()) {
             violations.extend(built.violations.iter().cloned());
             sort_violations(&mut violations);
