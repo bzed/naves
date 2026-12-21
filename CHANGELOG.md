@@ -13,6 +13,14 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- Forests and tree groups grow in stands and are spaced by their crowns: a connected wood under 5 ha real, or an
+  irregular stand of about 3.6 ha, is a monoculture (95 % of one species) or mixed, young, middle-aged or old, and its
+  trees stand `k` times the sum of their crown radii apart (the radius is read from the model's bounding box in your
+  install; `k` 0.65 to 0.85, set by `density_variation`; at least 3 m), so oaks stand further apart than spruces and at
+  `density` 1 the crowns cover at least half the ground. OpenStreetMap `species`, `genus` and `leaf_type` of a forest
+  area name the species of its stands. `density` divides `k` by its square root. A `[[fill]]` of `forest` or
+  `tree_group` keeps its spacing and density; the old 250 trees per hectare and the size shares 50:35:15 are gone from
+  the default forest.
 - The forest density varies across the map (`[vegetation] density_variation`, 0 to 1, default 0.5): a seeded noise
   makes woods loose in one place and closed in the next. `density` is the upper end; dense stands, belt thickets,
   rows, lines, single trees, parks and orchards keep their density. 0 gives the uniform density of before.

@@ -19,11 +19,12 @@ use crate::surround::{KeepKind, YOUNG_ONLY_FROM_M};
 use crate::vegetation::bands::{
     Band, DWARF_PINE_SPECIES, StandRule, Wander, has_trees, is_belt, tree_line_at,
 };
+use crate::vegetation::stands::Age;
 use crate::vegetation::tags::{Kind, Leaf, Stand, TreeTags, Variant};
 
 use super::{
     KAMPF_TREE_SHARE, THICKET_PRESET, VegetationInput, in_forest_stand, in_kampfzone, in_patch,
-    site,
+    site, stand_for,
 };
 
 /// Palms, figs and oleander grow only this close to water or settlement ground in a dry climate (map metres).
@@ -548,11 +549,34 @@ fn key(recipe: Recipe, band: Option<usize>, leaf: Option<Leaf>, flags: Flags, ke
     )
 }
 
+/// The key of the table of one species in a stand: the number of the name, whether it is for a tree group, the
+/// age of the stand, the leaf type, and the flags and attempt like in [`Key`].
+type SpeciesKey = (usize, bool, u8, u8, bool, bool, u8, u8);
+
+/// The key of whether a species has a model at a place: the number of the name, the leaf type, wet and the cap.
+type HasKey = (usize, u8, bool, u8);
+
+const AGES: [Age; 3] = [Age::Young, Age::Middle, Age::Old];
+
+fn age_code(age: Age) -> u8 {
+    match age {
+        Age::Young => 0,
+        Age::Middle => 1,
+        Age::Old => 2,
+    }
+}
+
 /// The tables of every combination a place can have, each made when it is first needed (and then kept), and which
 /// recipes care whether water is near. It changes no result, it saves making the same list for every tree.
+///
+/// The forest and the tree groups choose a species first (design 9.9): the tables of the species that the bands, the
+/// dry climate's extras and the forest areas of OpenStreetMap name are kept too.
 pub struct ModelCache {
     tables: BTreeMap<Key, OnceLock<Table>>,
     wet: BTreeMap<Recipe, bool>,
+    names: BTreeMap<String, usize>,
+    species: BTreeMap<SpeciesKey, OnceLock<Table>>,
+    has: BTreeMap<HasKey, bool>,
 }
 
 impl ModelCache {
@@ -589,7 +613,138 @@ impl ModelCache {
                 }
             }
         }
-        ModelCache { tables, wet }
+        let SpeciesTables {
+            names,
+            species,
+            has,
+        } = species_tables(input);
+        ModelCache {
+            tables,
+            wet,
+            names,
+            species,
+            has,
+        }
+    }
+}
+
+/// The species whose tables the forest and the tree groups may need: those of the bands, the extras of the dry
+/// climate and those that forest areas name.
+fn species_names(input: &VegetationInput<'_>) -> BTreeMap<String, usize> {
+    let mut all: Vec<String> = input
+        .bands
+        .iter()
+        .flat_map(|b| b.trees.iter().map(|(n, _)| n.to_ascii_lowercase()))
+        .chain(DRY_EXTRAS.iter().map(|(n, _)| (*n).to_owned()))
+        .chain(
+            input
+                .forest
+                .osm_species_names()
+                .into_iter()
+                .map(str::to_owned),
+        )
+        .collect();
+    all.sort();
+    all.dedup();
+    all.into_iter().enumerate().map(|(i, n)| (n, i)).collect()
+}
+
+/// The names of the species and the empty tables and answers for every combination a place can have.
+struct SpeciesTables {
+    names: BTreeMap<String, usize>,
+    species: BTreeMap<SpeciesKey, OnceLock<Table>>,
+    has: BTreeMap<HasKey, bool>,
+}
+
+fn species_tables(input: &VegetationInput<'_>) -> SpeciesTables {
+    let climate = input.project.climate;
+    let names = species_names(input);
+    let wets: &[bool] = if climate == Climate::Dry {
+        &[false, true]
+    } else {
+        &[false]
+    };
+    let leaves = [None, Some(Leaf::Broadleaved), Some(Leaf::Needleleaved)];
+    let mut species = BTreeMap::new();
+    let mut has = BTreeMap::new();
+    for (name, &n) in &names {
+        for leaf in leaves {
+            for &wet in wets {
+                for cap in [3, 2, 1] {
+                    let flags = Flags {
+                        snowy: false,
+                        wet,
+                        cap,
+                    };
+                    has.insert(
+                        (n, leaf_code(leaf), wet, cap),
+                        has_model(input, name, leaf, flags),
+                    );
+                    for snowy in [false, climate == Climate::Cold] {
+                        for group in [false, true] {
+                            for age in AGES {
+                                for keep in ATTEMPTS.iter().take(SPECIES_ATTEMPTS) {
+                                    species
+                                        .entry((
+                                            n,
+                                            group,
+                                            age_code(age),
+                                            leaf_code(leaf),
+                                            snowy,
+                                            wet,
+                                            cap,
+                                            keep.0,
+                                        ))
+                                        .or_insert_with(OnceLock::new);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    SpeciesTables {
+        names,
+        species,
+        has,
+    }
+}
+
+/// Whether the species with the prefix `name` has a tree model at a place with `flags` and the leaf type `leaf`:
+/// one that the climate, the leaf type, the wet rule of the dry climate and the size cap of the place allow.
+fn has_model(input: &VegetationInput<'_>, name: &str, leaf: Option<Leaf>, flags: Flags) -> bool {
+    let spec = Spec {
+        kind: Kind::Tree,
+        sizes: Vec::new(),
+        stand: None,
+        leaf,
+        prefixes: Vec::new(),
+        role: Role::Any,
+        palms: false,
+    };
+    input.tags.values().any(|t| {
+        t.species.starts_with(name)
+            && (flags.cap >= 3 || t.size <= flags.cap)
+            && eligible(input, t, &spec, flags, Keep(2))
+    })
+}
+
+/// The spec of a tree of one species in a stand of this age: the sizes follow the age, the forest wants forest
+/// models and a tree group solitary ones.
+fn species_spec(name: &str, group: bool, age: Age, leaf: Option<Leaf>) -> Spec {
+    Spec {
+        kind: Kind::Tree,
+        sizes: age.sizes().to_vec(),
+        stand: Some(if group {
+            Stand::Solitary
+        } else {
+            Stand::Forest
+        }),
+        leaf,
+        prefixes: vec![(name.to_owned(), 1.0)],
+        role: Role::Any,
+        palms: false,
     }
 }
 
@@ -717,6 +872,113 @@ impl<'a> Ctx<'a> {
     }
 }
 
+impl Ctx<'_> {
+    /// Whether the species `name` has a model here (see [`has_model`]).
+    fn has(&self, name: &str, leaf: Option<Leaf>, flags: Flags) -> bool {
+        let cached = self.cache.and_then(|c| {
+            let n = *c.names.get(name)?;
+            c.has
+                .get(&(n, leaf_code(leaf), flags.wet, flags.cap))
+                .copied()
+        });
+        cached.unwrap_or_else(|| has_model(self.input, name, leaf, flags))
+    }
+
+    /// A model of the species `name` for a stand of this age (a tree of the forest, or of a group when `group`).
+    fn species_model(
+        &self,
+        name: &str,
+        group: bool,
+        age: Age,
+        leaf: Option<Leaf>,
+        flags: Flags,
+        r: f64,
+    ) -> Option<String> {
+        ATTEMPTS.iter().take(SPECIES_ATTEMPTS).find_map(|&keep| {
+            if keep.0 == 0 && !flags.snowy {
+                return None;
+            }
+            let build = || {
+                Table::build(
+                    self.input,
+                    &species_spec(name, group, age, leaf),
+                    flags,
+                    keep,
+                )
+            };
+            let cell = self.cache.and_then(|c| {
+                let n = *c.names.get(name)?;
+                c.species.get(&(
+                    n,
+                    group,
+                    age_code(age),
+                    leaf_code(leaf),
+                    flags.snowy,
+                    flags.wet,
+                    flags.cap,
+                    keep.0,
+                ))
+            });
+            match cell {
+                Some(cell) => cell.get_or_init(build).pick(r),
+                None => build().pick(r),
+            }
+        })
+    }
+
+    /// A tree of the forest or of a tree group chosen by the stand of the place (design 9.9): the species from the
+    /// stand's weights over the band's trees and the species OpenStreetMap names (those with a model here), then
+    /// the size by the stand's age, then the model. `None` when no species has a model.
+    fn by_stand(&self, group: bool, at: (f64, f64), r: f64) -> Option<String> {
+        let input = self.input;
+        let band = self.band().filter(|b| has_trees(b))?;
+        let recipe = if group { Recipe::Group } else { Recipe::Forest };
+        let matters = match self.cache.and_then(|c| c.wet.get(&recipe)) {
+            Some(m) => *m,
+            None => wet_matters(input, &recipe.spec(Some(band), None, stand_rule(input))),
+        };
+        let flags = Flags {
+            wet: matters && near_wet(input, at),
+            ..self.flags
+        };
+        let leaf = self.osm_leaf;
+        let stand = stand_for(input, if group { "tree_group" } else { "forest" }, at);
+        let mut species: Vec<(String, f64)> = band_prefixes(&band.trees);
+        if group && flags.wet {
+            species.extend(DRY_EXTRAS.iter().map(|(p, s)| ((*p).to_owned(), *s)));
+        }
+        species.retain(|(n, s)| s.is_finite() && *s > 0.0 && self.has(n, leaf, flags));
+        let named: Vec<String> = input
+            .forest
+            .osm_species(at)
+            .iter()
+            .filter(|n| self.has(n, leaf, flags))
+            .cloned()
+            .collect();
+        let weights = stand.weights(&species, &named);
+        let numbers: Vec<f64> = weights.iter().map(|(_, w)| *w).collect();
+        let (i, r) = pick_index(&numbers, r)?;
+        let (name, _) = weights.get(i)?;
+        self.species_model(name, group, stand.age, leaf, flags, r)
+    }
+
+    /// The model of a tree of the forest or of a tree group of a crowned preset: by the stand of the place; in a
+    /// dense stand of design 9.6 the recipe of the stand; the old recipe when no species has a model.
+    fn grown(&self, group: bool, at: (f64, f64), r: f64) -> Option<String> {
+        let recipe = if group {
+            Recipe::Group
+        } else {
+            self.in_stand(Recipe::Forest)
+        };
+        if (group || !self.stand)
+            && let Some(model) = self.by_stand(group, at, r)
+        {
+            return Some(model);
+        }
+        self.recipe(recipe, self.osm_leaf, at, r)
+    }
+}
+
 /// Rule 6 of design 9.4 (young growth against full forest on earthwork) is open with the maintainer. For now
 /// trees of size 1 and 2 only stand where the build moved the ground by [`YOUNG_ONLY_FROM_M`] or more. To let
 /// full-grown trees stand there, make this return `false`.
@@ -779,6 +1041,7 @@ pub(super) fn choose(
     let ctx = Ctx::new(input, cache, at);
     let leaf = ctx.osm_leaf;
     match base {
+        "forest" if preset.crowns => ctx.grown(false, at, r),
         "forest" => ctx.recipe(ctx.in_stand(Recipe::Forest), leaf, at, r),
         "undergrowth" => ctx.recipe(ctx.in_stand(Recipe::Undergrowth), leaf, at, r),
         "forest_edge" => {
@@ -802,6 +1065,7 @@ pub(super) fn choose(
             scrub_bush(&ctx, at, r)
         }
         "corridor_scrub" => scrub_bush(&ctx, at, r),
+        "tree_group" if preset.crowns => ctx.grown(true, at, r),
         "tree_group" => ctx.recipe(Recipe::Group, leaf, at, r),
         "park" => ctx.recipe(Recipe::Park, None, at, r),
         "single_tree" | "tree_row" => single_or_row(&ctx, base, suffix, at, r),

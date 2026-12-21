@@ -389,15 +389,15 @@ fn project_with(proj: &Path, opts: Opts) -> Project {
     p
 }
 
-/// A model whose bounding box is a tree's.
-fn plant_model() -> Vec<u8> {
+/// A model whose bounding box is a tree's: `half` m to either side of its foot and 10 m above and below it.
+fn plant_model_of(half: f32) -> Vec<u8> {
     let mut bytes = model_bytes(&[("x", [0.0; 3])]);
     let lods = usize::try_from(u32::from_le_bytes(
         bytes.get(8..12).unwrap().try_into().unwrap(),
     ))
     .unwrap();
     let at = 12 + 4 * lods + 48;
-    for (i, v) in [-3.0_f32, -10.0, -3.0, 3.0, 10.0, 3.0].iter().enumerate() {
+    for (i, v) in [-half, -10.0, -half, half, 10.0, half].iter().enumerate() {
         bytes
             .get_mut(at + 4 * i..at + 4 * i + 4)
             .unwrap()
@@ -409,6 +409,11 @@ fn plant_model() -> Vec<u8> {
 /// The archive `rel` of the fake server, with prefix `prefix` and a model for every tag of the shipped tag file that
 /// lies in `inside` (the model path's start).
 fn write_archive(server: &Path, rel: &str, prefix: &str, models: &str) {
+    write_archive_of(server, rel, prefix, models, 3.0);
+}
+
+/// [`write_archive`] with models of `half` m to either side of their foot.
+fn write_archive_of(server: &Path, rel: &str, prefix: &str, models: &str, half: f32) {
     let tree = tempfile::tempdir().unwrap();
     std::fs::write(tree.path().join("$PBOPREFIX$"), prefix).unwrap();
     for path in read_tags(SHIPPED_TAGS).unwrap().keys() {
@@ -417,7 +422,7 @@ fn write_archive(server: &Path, rel: &str, prefix: &str, models: &str) {
         };
         let file = tree.path().join(inside.replace('\\', "/"));
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
-        std::fs::write(file, plant_model()).unwrap();
+        std::fs::write(file, plant_model_of(half)).unwrap();
     }
     let mut warnings = Warnings::new();
     let packed =
@@ -1747,4 +1752,61 @@ fn a_moved_belt_pine_keeps_the_sink_through_the_export() {
     };
     let drop = height_of_moved(0.0) - height_of_moved(1.5);
     assert!((drop - 1.5).abs() < 1e-3, "the moved pine sinks by {drop}");
+}
+
+/// The trees of the forest fill of a build whose plant models are `half` m wide on either side, at `[vegetation]
+/// density` 1.
+fn forest_with_models_of(half: f32) -> Vec<PlacedObject> {
+    let dir = tempfile::tempdir().unwrap();
+    let env = FakeEnv::new(&dir.path().join("fake")).unwrap();
+    write_archive_of(
+        &env.server,
+        "addons/plants.pbo",
+        "DZ\\plants",
+        "dz\\plants\\",
+        half,
+    );
+    let proj = dir.path().join("proj");
+    std::fs::create_dir_all(&proj).unwrap();
+    let opts = Opts {
+        density: 1.0,
+        ..Opts::default()
+    };
+    let p = project_with(&proj, opts);
+    let generated = generate_with(&proj, &p, &env.tools(), on(), &quiet).unwrap();
+    generated
+        .vegetation
+        .into_iter()
+        .filter(|o| {
+            o.id.as_ref()
+                .is_some_and(|id| id.feature.starts_with("forest:"))
+        })
+        .collect()
+}
+
+#[test]
+fn the_stage_hands_over_the_crowns() {
+    // the radius of a crown is half the larger side of the model's box (design 9.9): trees of 2 m and of 8 m radius
+    // stand a crown apart, so the wide ones stand much further apart
+    let narrow = forest_with_models_of(2.0);
+    let wide = forest_with_models_of(8.0);
+    assert!(narrow.len() > 300, "{} narrow trees", narrow.len());
+    assert!(
+        narrow.len() > 3 * wide.len(),
+        "{} narrow and {} wide trees",
+        narrow.len(),
+        wide.len()
+    );
+    assert!(wide.len() > 20, "{} wide trees", wide.len());
+    for (trees, radius) in [(&narrow, 2.0), (&wide, 8.0)] {
+        let mut nearest = f64::INFINITY;
+        for (i, a) in trees.iter().enumerate() {
+            for b in trees.iter().skip(i + 1) {
+                let d = (a.x - b.x).hypot(a.y - b.y) / (radius * (a.scale + b.scale));
+                nearest = nearest.min(d);
+            }
+        }
+        // the closest stands keep 0.65 of the crowns (and 3 m: more than that for the narrow trees)
+        assert!(nearest >= 0.65 - 1.0e-9, "{nearest} crowns apart");
+    }
 }

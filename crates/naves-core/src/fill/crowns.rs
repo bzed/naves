@@ -61,6 +61,8 @@ const POOL_FACTOR: f64 = 0.6;
 /// A stand is full when this many draws in a row found no place (or when its cover target is reached after a draw
 /// that found none).
 const MISSES: u32 = 8;
+/// The step of the draws of a stand: the golden ratio, which spreads a sequence of draws most evenly over `0..1`.
+const GOLDEN_STEP: f64 = 0.618_033_988_749_894_9;
 /// The cell of the grid of placed trees (metres).
 const TREE_CELL_M: f64 = 8.0;
 /// The side of a grid of areas (metres).
@@ -521,11 +523,14 @@ impl Work<'_, '_, '_> {
             let n = self.spots.get(i).map_or(0, |s| s.n);
             (self.order_of(n), n)
         });
-        let mut draws = rng_for(
+        let mut rng = rng_for(
             ctx.seed,
             &["crowns", self.s.key, "model", &stand.to_string()],
             self.tile,
         );
+        // the draws of a stand are spread evenly (an additive recurrence from a random start), not independent: a
+        // stand of a few dozen trees then has the shares of its species that its weights give, within a tree or two
+        let mut draw = poisson::unit(&mut rng);
         let mine: Vec<&Spot> = list.iter().filter_map(|&i| self.spots.get(i)).collect();
         self.usable = mine.iter().filter(|s| s.usable).count();
         self.covered = mine.iter().filter(|s| s.usable && s.covered).count();
@@ -538,7 +543,8 @@ impl Work<'_, '_, '_> {
             .collect();
         let mut misses = 0;
         loop {
-            let u = poisson::unit(&mut draws);
+            draw = (draw + GOLDEN_STEP).fract();
+            let u = draw;
             let mut found = None;
             let mut failed: Vec<usize> = Vec::new();
             while let Some(i) = list.pop_front() {

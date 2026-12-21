@@ -15,7 +15,8 @@ use naves_formats::osm::OsmData;
 
 use crate::climate::Climate;
 use crate::fill::{
-    FillArea, FillContext, FillLine, FillMode, FillPoint, FillPreset, Form, TILE_M, fill, hash_of,
+    CrownSpacing, FillArea, FillContext, FillLine, FillMode, FillPoint, FillPreset, Form,
+    StandSpacing, TILE_M, fill, hash_of,
 };
 use crate::heightmap::{Heightmap, MapGeo};
 use crate::objects::GeneratedObject;
@@ -33,6 +34,7 @@ use crate::vegetation::bands::{
     in_dwarf_patch, is_belt, position_roll, tree_line_at, tree_line_m, unit_of,
 };
 use crate::vegetation::forest::Forest;
+use crate::vegetation::stands::{self, CLOSEST};
 use crate::vegetation::tags::{Kind as PlantKind, Leaf, Stand, TreeTags};
 
 /// Rows of an orchard are this far apart (map metres, design 5.5); the distance in a row is the preset's spacing.
@@ -49,8 +51,11 @@ const RIPARIAN_REAL_M: f64 = 10.0;
 const CORRIDOR_FOREST_M: f64 = 20.0;
 /// A tree group of at least this many square map metres gets a disc of trees around its centre tree.
 const GROUP_POINT_BELOW_M2: f64 = 100.0;
-/// The density factor of a tree group's disc: above 1 so that every candidate of the disc is kept.
+/// The density factor of the disc of a tree group of a preset without crowns: above 1 so that every candidate of the
+/// disc is kept. A crowned preset has no density thinning and its disc has factor 1.
 const GROUP_FACTOR: f64 = 2.0;
+/// The least distance between two trees of the forest and of the tree groups (map metres, design 9.9).
+const CROWNED_SPACING_M: f64 = 3.0;
 
 /// The ids of the presets.
 pub const PRESET_IDS: [&str; 14] = [
@@ -93,8 +98,8 @@ pub fn presets(climate: Climate, overrides: &[FillPreset]) -> BTreeMap<String, F
         crowns: false,
     };
     let mut out: BTreeMap<String, FillPreset> = [
-        // about 250 trees per hectare: the sampler yields about 0.62 / spacing² per square metre, so 4.5 m allows 300
-        make("forest", Form::Tree, 4.5, forest_density),
+        // spaced by the crowns (design 9.9); the spacing is the least distance, the density is not used
+        make("forest", Form::Tree, CROWNED_SPACING_M, forest_density),
         make("forest_edge", Form::Tree, 2.5, 400.0),
         // one bush per 200 m2
         make("undergrowth", Form::Bush, 3.0, undergrowth_density),
@@ -112,7 +117,7 @@ pub fn presets(climate: Climate, overrides: &[FillPreset]) -> BTreeMap<String, F
         make("park", Form::Tree, 12.0, 10_000.0 / 600.0),
         make("tree_row", Form::Tree, 8.0, 0.0),
         make("hedge", Form::Bush, 1.5, 0.0),
-        make("tree_group", Form::Tree, 4.5, forest_density),
+        make("tree_group", Form::Tree, CROWNED_SPACING_M, forest_density),
         make("single_tree", Form::Tree, 1.0, 0.0),
         // one tree per 150 m2
         make("riparian", Form::Tree, 6.0, 10_000.0 / 150.0),
@@ -122,6 +127,11 @@ pub fn presets(climate: Climate, overrides: &[FillPreset]) -> BTreeMap<String, F
     .into_iter()
     .map(|p| (p.id.clone(), p))
     .collect();
+    for id in ["forest", "tree_group"] {
+        if let Some(p) = out.get_mut(id) {
+            p.crowns = true;
+        }
+    }
     for o in overrides {
         if PRESET_IDS.contains(&o.id.as_str()) {
             out.insert(o.id.clone(), o.clone());
@@ -207,6 +217,10 @@ pub struct VegetationInput<'a> {
     pub stand_bands: &'a [bool],
     /// What each model is.
     pub tags: &'a BTreeMap<String, TreeTags>,
+    /// The crown radius of every model at scale 1 in metres, by the model's path in lower case (half the larger
+    /// horizontal side of its bounding box). A model without an entry has an unknown radius, and the fill then
+    /// takes half the spacing.
+    pub crowns: &'a BTreeMap<String, f64>,
 }
 
 /// Per band whether a dense stand (design 9.6) can grow in it: the band has a tree that the profile's stand rule
@@ -373,9 +387,12 @@ impl Builder<'_, '_> {
     }
 
     /// A tree group: the tree at its centre, which no density can thin out (so a group always has a tree), and for
-    /// a larger one a disc of trees around it, kept the spacing away from the centre tree.
+    /// a larger one a disc of trees around it. With crowns (design 9.9) the disc has no hole: the centre tree keeps
+    /// its own crown free. Without them (a `[[fill]]` of the project) the disc keeps the spacing away from the
+    /// centre tree and a density factor above 1, so that every candidate of the disc is kept.
     fn groups(&mut self) {
         let spacing = self.spacing("tree_group");
+        let crowned = self.base.get("tree_group").is_some_and(|p| p.crowns);
         for group in self.input.forest.groups() {
             // named by its place (centimetres), not by its number among the groups, which any group elsewhere shifts
             let name = format!(
@@ -388,12 +405,17 @@ impl Builder<'_, '_> {
             // radius of the spacing), its corners further out
             let hole = spacing / (std::f64::consts::PI / 16.0).cos();
             if group.area_m2 >= GROUP_POINT_BELOW_M2 && radius > hole {
-                self.out.areas.push(area(
-                    name.clone(),
-                    vec![shapes::disc(group.at, radius), shapes::disc(group.at, hole)],
-                    "tree_group",
-                    GROUP_FACTOR,
-                ));
+                let (rings, factor) = if crowned {
+                    (vec![shapes::disc(group.at, radius)], 1.0)
+                } else {
+                    (
+                        vec![shapes::disc(group.at, radius), shapes::disc(group.at, hole)],
+                        GROUP_FACTOR,
+                    )
+                };
+                self.out
+                    .areas
+                    .push(area(name.clone(), rings, "tree_group", factor));
             }
             self.out.points.push(FillPoint {
                 id: format!("{name}/centre"),
@@ -828,6 +850,46 @@ fn in_thicket(input: &VegetationInput<'_>, at: (f64, f64)) -> bool {
     Wander::of(input.project).profile.data().belt_thickets && in_stand_noise(input, at)
 }
 
+/// The stand of a forest tree or tree group of the preset `base` at `at` (design 9.9): the wood's or the cell of the
+/// grid for the forest, the cell of the grid for a tree group (it has no wood). The spacing and the choice of the
+/// model ask this one function, so that they agree.
+pub(super) fn stand_for(input: &VegetationInput<'_>, base: &str, at: (f64, f64)) -> stands::Stand {
+    let wood = if base == "forest" {
+        input.forest.wood(at)
+    } else {
+        None
+    };
+    stands::stand_at(
+        input.project.vegetation.seed,
+        &input.project.scale,
+        wood,
+        at,
+    )
+}
+
+/// The stand of a place and how closely its trees stand, for the preset key `key` (`forest`, `tree_group`): the
+/// stand's closeness with the project's `density_variation`, the closest one in a dense stand of design 9.6, and 0
+/// (nothing grows) where the forest has no share at all.
+fn spacing_at(input: &VegetationInput<'_>, key: &str, at: (f64, f64)) -> StandSpacing {
+    let base = key.split('/').next().unwrap_or(key);
+    let stand = stand_for(input, base, at);
+    let closeness = if base == "forest" {
+        if input.forest.share(at) <= 0.0 {
+            0.0
+        } else if in_forest_stand(input, site(input, at), at) {
+            CLOSEST
+        } else {
+            stand.closeness(input.project.vegetation.density_variation)
+        }
+    } else {
+        stand.closeness(input.project.vegetation.density_variation)
+    };
+    StandSpacing {
+        key: stand.key,
+        closeness,
+    }
+}
+
 /// The width of the forest edge in map metres.
 fn edge_reach_m(input: &VegetationInput<'_>) -> f64 {
     EDGE_REAL_M * input.project.scale.horizontal
@@ -837,6 +899,12 @@ fn edge_reach_m(input: &VegetationInput<'_>) -> f64 {
 /// the line the density falls to 0.3, in clumps; design 9.6: not in a dense stand, which keeps the full density);
 /// 0 above the last band (no trees).
 fn band_density(input: &VegetationInput<'_>, at: (f64, f64)) -> f64 {
+    band_density_by(input, at, true)
+}
+
+/// [`band_density`]; without `varied` the density that varies across the map (design 9.8) is left out: the crowned
+/// forest has its closeness from the stand instead (design 9.9).
+fn band_density_by(input: &VegetationInput<'_>, at: (f64, f64), varied: bool) -> f64 {
     let site = site(input, at);
     // a belt of bushes is no forest
     let Some(band) = site
@@ -852,7 +920,18 @@ fn band_density(input: &VegetationInput<'_>, at: (f64, f64)) -> f64 {
     let profile = Wander::of(input.project).profile;
     let line = tree_line_at(input.bands, profile, site.effective_m);
     let clump = clump_noise(input.project.vegetation.seed, &input.project.scale, at);
-    band.density * clumped_factor(line.factor_density, clump) * varied_density(input, at)
+    let varied = if varied {
+        varied_density(input, at)
+    } else {
+        1.0
+    };
+    band.density * clumped_factor(line.factor_density, clump) * varied
+}
+
+/// Whether the preset `id` is the default, crowned one: the project has no `[[fill]]` of that id (an override
+/// keeps its fixed spacing and the density that varies, design 9.9).
+fn crowned(input: &VegetationInput<'_>, id: &str) -> bool {
+    !input.project.fills.iter().any(|f| f.id == id)
 }
 
 /// The factor of the density that varies across the map (design 9.8) at `at`; the forest, its edge, the undergrowth,
@@ -960,7 +1039,7 @@ pub fn share_at(input: &VegetationInput<'_>, preset: &str, at: (f64, f64)) -> f6
             if forest.edge_distance_m(at) <= edge_reach_m(input) {
                 0.0
             } else {
-                forest.share(at) * band_density(input, at)
+                forest.share(at) * band_density_by(input, at, !crowned(input, "forest"))
             }
         }
         "forest_edge" => {
@@ -997,7 +1076,14 @@ pub fn share_at(input: &VegetationInput<'_>, preset: &str, at: (f64, f64)) -> f6
         }
         "riparian" => 1.0 - forest.share(at),
         "dwarf_pine" => dwarf_pine_share(input, preset.ends_with("/thicket"), at),
-        "tree_group" => f64::from(has_tree_band(input, at)) * varied_density(input, at),
+        "tree_group" => {
+            let varied = if crowned(input, "tree_group") {
+                1.0
+            } else {
+                varied_density(input, at)
+            };
+            f64::from(has_tree_band(input, at)) * varied
+        }
         "park" => f64::from(has_tree_band(input, at)),
         _ => 1.0,
     }
@@ -1054,6 +1140,15 @@ pub fn place_fills(
     let choose = |preset: &FillPreset, at: (f64, f64), r: f64| {
         choose::choose(input, Some(&cache), preset, at, r)
     };
+    let stand = |key: &str, at: (f64, f64)| spacing_at(input, key, at);
+    let radius = |model: &str| {
+        input
+            .crowns
+            .get(model)
+            .or_else(|| input.crowns.get(&model.to_lowercase()))
+            .copied()
+            .unwrap_or(f64::NAN)
+    };
     let ctx = FillContext {
         seed: input.project.vegetation.seed,
         density: input.project.vegetation.density,
@@ -1063,7 +1158,10 @@ pub fn place_fills(
         blocked: &blocked,
         share: &share,
         choose: &choose,
-        crowns: None,
+        crowns: Some(CrownSpacing {
+            stand: &stand,
+            radius_m: &radius,
+        }),
     };
     let mut objects = fill(&ctx, &fills.areas, &fills.lines, &fills.points, tiles);
     let is_tree = |model: &str| {

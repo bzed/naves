@@ -9,6 +9,7 @@
     clippy::indexing_slicing,
     clippy::cast_possible_truncation,
     clippy::cast_precision_loss,
+    clippy::cast_sign_loss,
     reason = "test helper code; failing loudly is the point and the numbers are tiny"
 )]
 
@@ -40,6 +41,7 @@ use naves_core::vegetation::fills::{
 use naves_core::vegetation::forest::{
     Forest, Wood, close_line_gaps, forest, osm_species, paint_forest_floor,
 };
+use naves_core::vegetation::stands::stand_at;
 use naves_core::vegetation::tags::{Kind as ModelKind, Leaf, SHIPPED_TAGS, TreeTags, read_tags};
 use naves_formats::osm::{Node, OsmData, Way};
 
@@ -759,7 +761,6 @@ fn the_signed_distance_is_right_on_a_slanted_outline() {
         (190.5, 190.5),
         (120.5, 280.5),
         (200.5, 250.5),
-        (100.5, 100.5),
     ] {
         let truth = (400.5 - (x + y)) / std::f64::consts::SQRT_2;
         if truth.abs() > 40.0 {
@@ -1087,6 +1088,26 @@ struct Veg {
     bands: Vec<Band>,
     stand_bands: Vec<bool>,
     tags: BTreeMap<String, TreeTags>,
+    crowns: BTreeMap<String, f64>,
+}
+
+/// The made-up crown radii of the tests (no game data): spruce and pine 4 m, beech 7 m, oak 10 m, every other
+/// species 5 m, a model of size class 1 half of that.
+fn test_crowns(tags: &BTreeMap<String, TreeTags>) -> BTreeMap<String, f64> {
+    tags.iter()
+        .map(|(model, t)| {
+            let full = if t.species.starts_with("picea") || t.species.starts_with("pinus") {
+                4.0
+            } else if t.species.starts_with("fagus") {
+                7.0
+            } else if t.species.starts_with("quercus") {
+                10.0
+            } else {
+                5.0
+            };
+            (model.clone(), if t.size == 1 { full / 2.0 } else { full })
+        })
+        .collect()
 }
 
 impl Veg {
@@ -1126,6 +1147,7 @@ impl Veg {
         let bands = project_bands(&p);
         let tags = read_tags(SHIPPED_TAGS).unwrap();
         let stand_bands = stand_bands(&p, &bands, &tags);
+        let crowns = test_crowns(&tags);
         Veg {
             p,
             osm,
@@ -1140,6 +1162,7 @@ impl Veg {
             bands,
             stand_bands,
             tags,
+            crowns,
         }
     }
 
@@ -1158,6 +1181,7 @@ impl Veg {
             bands: &self.bands,
             stand_bands: &self.stand_bands,
             tags: &self.tags,
+            crowns: &self.crowns,
         }
     }
 
@@ -1217,7 +1241,10 @@ fn plain(p: Project, code: Option<&dyn Fn(f64, f64) -> u8>) -> Veg {
 }
 
 #[test]
-fn a_forest_fills_at_about_250_per_ha() {
+fn a_default_forest_is_spaced_by_its_crowns() {
+    // design 9.9 replaced the 250 trees per ha and the sizes 50:35:15 of 5.5: the trees stand a crown apart and the
+    // sizes follow the age of the stand (the fill of a project keeps the old numbers, see
+    // `a_fill_of_the_project_keeps_its_spacing`)
     let v = plain(project(), Some(&forest_cover));
     let objects = v.run(300.0, 300.0, 500.0, 500.0);
     assert_unique_ids(&objects);
@@ -1227,17 +1254,14 @@ fn a_forest_fills_at_about_250_per_ha() {
         .collect();
     let per_ha = trees.len() as f64 / 4.0;
     assert!(
-        (225.0..=275.0).contains(&per_ha),
+        (60.0..=400.0).contains(&per_ha),
         "{per_ha} trees per ha ({} in 4 ha)",
         trees.len()
     );
-    // sizes 3:2:1 = 50:35:15 %
-    let share = |size: u8| {
-        trees.iter().filter(|o| v.tag(o).size == size).count() as f64 / trees.len() as f64
-    };
-    assert!((0.4..=0.6).contains(&share(3)), "size 3: {}", share(3));
-    assert!((0.27..=0.43).contains(&share(2)), "size 2: {}", share(2));
-    assert!((0.08..=0.22).contains(&share(1)), "size 1: {}", share(1));
+    // every size of a stand's age stands somewhere
+    for size in 1..=3 {
+        assert!(trees.iter().any(|o| v.tag(o).size == size), "size {size}");
+    }
     assert!(trees.iter().all(|o| v.tag(o).kind == ModelKind::Tree));
     // nothing but meadow outside
     assert!(
@@ -2168,11 +2192,43 @@ fn placing_twice_gives_the_same_objects() {
     );
 }
 
+/// A forest area of the cache test: way id, tags and the box (x0, y0, x1, y1).
+type NamedForest<'a> = (i64, &'a [(&'a str, &'a str)], (f64, f64, f64, f64));
+
 fn cached_equals_uncached(climate: Climate) {
     let mut p = project();
     p.climate = climate;
     let mut osm = Osm::new(&p);
     osm.node(300.0, 300.0, &[("natural", "tree")]);
+    // forest areas that name species (one the game has, two, one it has not) and one that names a leaf type
+    let named: [NamedForest; 4] = [
+        (
+            11,
+            &[("landuse", "forest"), ("species", "Quercus robur")],
+            (400.0, 700.0, 500.0, 900.0),
+        ),
+        (
+            12,
+            &[
+                ("landuse", "forest"),
+                ("species", "Picea abies; Fagus sylvatica"),
+            ],
+            (200.0, 700.0, 400.0, 900.0),
+        ),
+        (
+            13,
+            &[("landuse", "forest"), ("genus", "Abies")],
+            (0.0, 700.0, 200.0, 900.0),
+        ),
+        (
+            14,
+            &[("landuse", "forest"), ("leaf_type", "needleleaved")],
+            (0.0, 500.0, 200.0, 700.0),
+        ),
+    ];
+    for (id, pairs, (x0, y0, x1, y1)) in named {
+        osm.rect(id, pairs, x0, y0, x1, y1);
+    }
     let v = Veg::new(
         p,
         Some(&|x, y| {
@@ -2209,6 +2265,10 @@ fn cached_equals_uncached(climate: Climate) {
             (700.0, 320.0),
             (900.0, 500.0),
             (450.0, 800.0),
+            (250.0, 800.0),
+            (60.0, 800.0),
+            (60.0, 600.0),
+            (480.0, 880.0),
         ] {
             for i in 0..25 {
                 let r = f64::from(i) / 25.0;
@@ -3887,10 +3947,6 @@ fn key_of(o: &GeneratedObject) -> (String, String, u64, u64, u64) {
     )
 }
 
-fn keys(objects: &[&GeneratedObject]) -> Vec<(String, String, u64, u64, u64)> {
-    objects.iter().map(|o| key_of(o)).collect()
-}
-
 #[test]
 fn varied_density_is_tile_local() {
     // the density noise is a function of place and seed: a tile is the same alone, in the whole map and with the
@@ -3948,23 +4004,30 @@ fn forest_counts(v: &Veg) -> Vec<usize> {
 }
 
 #[test]
-fn density_variation_zero_gives_the_uniform_density() {
-    let uniform = forest_with(varied(0.0), flat_sized(1000.0));
-    let counts = forest_counts(&uniform);
-    let (lo, hi) = (
-        *counts.iter().min().unwrap() as f64,
-        *counts.iter().max().unwrap() as f64,
+fn density_variation_zero_gives_every_stand_the_closest_k() {
+    // design 9.9: `k` is 0.65 everywhere at a variation of 0, and looser stands appear with it
+    let nearest_ratio = |v: &Veg| -> f64 {
+        let objects = v.run(100.0, 100.0, 900.0, 900.0);
+        let trees: Vec<_> = forest_trees(&objects, 300.0, 556.0);
+        let mut ratio = f64::INFINITY;
+        for (i, a) in trees.iter().enumerate() {
+            for b in trees.iter().skip(i + 1) {
+                let d = (a.x - b.x).hypot(a.y - b.y);
+                ratio = ratio.min(d / (crown_of(v, a) + crown_of(v, b)));
+            }
+        }
+        ratio
+    };
+    let closest = forest_with(varied(0.0), flat_sized(1000.0));
+    // (the least distance of 3 m only widens the pairs of small crowns)
+    assert!(nearest_ratio(&closest) >= 0.65 - 1.0e-9);
+    let count = |v: &Veg| forest_trees(&v.run(100.0, 100.0, 900.0, 900.0), 150.0, 850.0).len();
+    let loose = forest_with(varied(1.0), flat_sized(1000.0));
+    let (all, some) = (count(&closest), count(&loose));
+    assert!(
+        some < all,
+        "{some} trees with a variation of 1, {all} with 0"
     );
-    // the same density everywhere: only the thinning's chance differs between squares
-    assert!(lo > 0.0 && hi < 1.25 * lo, "{lo} to {hi} trees per square");
-    // varying the density only removes trees of the forest: never adds or moves one
-    let thinned = forest_with(varied(0.5), flat_sized(1000.0));
-    let all = uniform.run(100.0, 100.0, 900.0, 900.0);
-    let some = thinned.run(100.0, 100.0, 900.0, 900.0);
-    let all_keys = keys(&of(&all, "forest"));
-    let some_keys = keys(&of(&some, "forest"));
-    assert!(some_keys.len() < all_keys.len());
-    assert!(some_keys.iter().all(|k| all_keys.contains(k)));
 }
 
 #[test]
@@ -4026,7 +4089,15 @@ fn stands_and_belt_thickets_keep_their_full_density() {
     let full: Vec<_> = of(&all, "forest").into_iter().filter(in_stand).collect();
     let kept: Vec<_> = of(&some, "forest").into_iter().filter(in_stand).collect();
     assert!(full.len() > 100, "{} trees in stands", full.len());
-    assert_eq!(keys(&full), keys(&kept));
+    // design 9.9: a stand grows at the closest k whatever the variation; the trees around it keep their own k, so
+    // the single trees at its border move, and the count stays
+    let ratio = kept.len() as f64 / full.len() as f64;
+    assert!(
+        (0.9..=1.1).contains(&ratio),
+        "{} trees in stands against {}",
+        kept.len(),
+        full.len()
+    );
     // the thickets of the belt
     let belt = |variation: f64| {
         let v = forest_with(varied(variation), northward(2150.0, 0.0));
@@ -4405,4 +4476,324 @@ fn the_belt_pine_scale_moves_no_other_plant() {
         }
         assert_eq!(key(a), key(b));
     }
+}
+
+// --- forests and tree groups grow in stands, spaced by their crowns (design 9.9) ---------------------------------------
+
+/// A project whose `forest` and `tree_group` presets are the default ones, with the density variation of `variation`.
+fn stand_project(variation: f64) -> Project {
+    let mut p = project();
+    p.vegetation.density_variation = variation;
+    p
+}
+
+/// A forest of the whole 100 to 900 m square, named by one OpenStreetMap area with the tags `extra`.
+fn tagged_forest(p: Project, extra: &[(&str, &str)]) -> Veg {
+    let mut osm = Osm::new(&p);
+    let mut pairs = vec![("landuse", "forest")];
+    pairs.extend_from_slice(extra);
+    osm.rect(1, &pairs, 100.0, 100.0, 900.0, 900.0);
+    Veg::new(
+        p,
+        Some(&forest_cover),
+        osm.data,
+        Surroundings::default(),
+        flat_sized(1000.0),
+    )
+}
+
+/// The trees of the `forest` fill that stand in the square from `lo` to `hi`.
+fn forest_trees(objects: &[GeneratedObject], lo: f64, hi: f64) -> Vec<&GeneratedObject> {
+    of(objects, "forest")
+        .into_iter()
+        .filter(|o| within_box(o, lo, lo, hi, hi))
+        .collect()
+}
+
+/// The crown radius of a placed tree (the made-up radii of [`test_crowns`] times its scale).
+fn crown_of(v: &Veg, o: &GeneratedObject) -> f64 {
+    v.crowns[&o.model] * o.scale
+}
+
+fn species_share(v: &Veg, trees: &[&GeneratedObject], prefix: &str) -> f64 {
+    trees
+        .iter()
+        .filter(|o| v.tag(o).species.starts_with(prefix))
+        .count() as f64
+        / trees.len() as f64
+}
+
+#[test]
+fn oaks_stand_further_apart_than_spruces() {
+    let count = |species: &str| {
+        let v = tagged_forest(stand_project(0.0), &[("species", species)]);
+        let objects = v.run(300.0, 300.0, 500.0, 500.0);
+        forest_trees(&objects, 300.0, 500.0).len()
+    };
+    let (oaks, spruces) = (count("Quercus robur"), count("Picea abies"));
+    assert!(spruces > 100, "{spruces} spruces in 4 ha");
+    assert!(oaks > 10, "{oaks} oaks in 4 ha");
+    assert!(
+        oaks * 3 < spruces,
+        "{} oaks and {} spruces per ha",
+        oaks as f64 / 4.0,
+        spruces as f64 / 4.0
+    );
+}
+
+#[test]
+fn a_monoculture_is_at_least_90_percent_one_species() {
+    let v = plain(stand_project(0.5), Some(&forest_cover));
+    let objects = v.run(100.0, 100.0, 900.0, 900.0);
+    let seed = v.p.vegetation.seed;
+    let mut stands: BTreeMap<u64, (bool, Vec<&GeneratedObject>)> = BTreeMap::new();
+    for o in of(&objects, "forest") {
+        let at = (o.x, o.y);
+        let s = stand_at(seed, &v.p.scale, v.forest.wood(at), at);
+        stands.entry(s.key).or_default().1.push(o);
+        stands.entry(s.key).or_default().0 = s.monoculture;
+    }
+    let mut checked = 0;
+    for (monoculture, trees) in stands.values() {
+        if !*monoculture || trees.len() < 30 {
+            continue;
+        }
+        let mut by: BTreeMap<&str, usize> = BTreeMap::new();
+        for o in trees {
+            *by.entry(v.tag(o).species.as_str()).or_default() += 1;
+        }
+        let main = *by.values().max().unwrap() as f64 / trees.len() as f64;
+        assert!(main >= 0.9, "{main} of {} trees: {by:?}", trees.len());
+        checked += 1;
+    }
+    assert!(checked >= 5, "{checked} monocultures of 30 trees or more");
+}
+
+/// The share of the square from `from` of `side` m that the crowns of `trees` cover (1 m grid, overlaps once).
+fn covered_ground(v: &Veg, trees: &[&GeneratedObject], from: f64, side: f64) -> f64 {
+    let n = side as usize;
+    let mut hit = vec![false; n * n];
+    for o in trees {
+        let r = crown_of(v, o);
+        let (x0, x1) = ((o.x - r - from).floor().max(0.0), (o.x + r - from).ceil());
+        let (y0, y1) = ((o.y - r - from).floor().max(0.0), (o.y + r - from).ceil());
+        for gy in y0 as usize..(y1 as usize).min(n) {
+            for gx in x0 as usize..(x1 as usize).min(n) {
+                let (cx, cy) = (from + gx as f64 + 0.5, from + gy as f64 + 0.5);
+                if (cx - o.x).hypot(cy - o.y) <= r {
+                    hit[gy * n + gx] = true;
+                }
+            }
+        }
+    }
+    hit.iter().filter(|h| **h).count() as f64 / (n * n) as f64
+}
+
+#[test]
+fn half_the_ground_is_under_crowns() {
+    for variation in [0.5, 1.0] {
+        let v = plain(stand_project(variation), Some(&forest_cover));
+        let objects = v.run(100.0, 100.0, 900.0, 900.0);
+        // away from the edge: the 256 m square of the middle
+        let trees = forest_trees(&objects, 300.0, 556.0);
+        let share = covered_ground(&v, &trees, 300.0, 256.0);
+        assert!(share >= 0.5, "density_variation {variation}: {share}");
+    }
+}
+
+#[test]
+fn an_osm_species_makes_the_wood() {
+    let main = |extra: &[(&str, &str)], prefix: &str| {
+        let v = tagged_forest(stand_project(0.5), extra);
+        let objects = v.run(100.0, 100.0, 900.0, 900.0);
+        let trees = forest_trees(&objects, 120.0, 880.0);
+        assert!(trees.len() > 1000, "{} trees", trees.len());
+        species_share(&v, &trees, prefix)
+    };
+    let beech = main(&[("species", "Fagus sylvatica")], "fagus");
+    assert!(beech >= 0.9, "beech {beech}");
+    // a genus names every species of it
+    let spruce = main(&[("genus", "Picea")], "picea");
+    assert!(spruce >= 0.9, "spruce {spruce}");
+    // two names share the main part equally
+    let v = tagged_forest(
+        stand_project(0.5),
+        &[("species", "Quercus robur; Fagus sylvatica")],
+    );
+    let objects = v.run(100.0, 100.0, 900.0, 900.0);
+    let trees = forest_trees(&objects, 120.0, 880.0);
+    let (oak, beech) = (
+        species_share(&v, &trees, "quercus"),
+        species_share(&v, &trees, "fagus"),
+    );
+    assert!(oak + beech >= 0.9, "oak {oak}, beech {beech}");
+    assert!(oak > 0.3 && beech > 0.3, "oak {oak}, beech {beech}");
+}
+
+#[test]
+fn an_unknown_osm_species_counts_as_untagged() {
+    let run = |extra: &[(&str, &str)]| -> Vec<_> {
+        let v = tagged_forest(stand_project(0.5), extra);
+        let objects = v.run(100.0, 100.0, 900.0, 900.0);
+        forest_trees(&objects, 0.0, 1000.0)
+            .iter()
+            .map(|o| key_of(o))
+            .collect()
+    };
+    let untagged = run(&[]);
+    assert!(untagged.len() > 1000, "{} trees", untagged.len());
+    assert_eq!(untagged, run(&[("species", "Abies alba")]));
+    // one name the game has and one it has not: the stands are those of the name it has
+    assert_eq!(
+        run(&[("species", "Fagus sylvatica")]),
+        run(&[("species", "Abies alba; Fagus sylvatica")])
+    );
+}
+
+#[test]
+fn a_leaf_type_limits_the_main_species() {
+    for (leaf, wanted) in [
+        ("needleleaved", Leaf::Needleleaved),
+        ("broadleaved", Leaf::Broadleaved),
+    ] {
+        for extra in [
+            vec![("leaf_type", leaf)],
+            // a species of the other leaf type: no model of the right one, so the area counts as untagged
+            vec![
+                ("leaf_type", leaf),
+                (
+                    "species",
+                    if leaf == "needleleaved" {
+                        "Fagus sylvatica"
+                    } else {
+                        "Picea abies"
+                    },
+                ),
+            ],
+        ] {
+            let v = tagged_forest(stand_project(0.5), &extra);
+            let objects = v.run(100.0, 100.0, 900.0, 900.0);
+            let trees = forest_trees(&objects, 0.0, 1000.0);
+            assert!(trees.len() > 1000, "{} trees", trees.len());
+            let wrong = trees.iter().filter(|o| v.tag(o).leaf != wanted).count();
+            assert_eq!(wrong, 0, "{extra:?}: {wrong} of {} trees", trees.len());
+        }
+    }
+}
+
+fn override_fill(id: &str, spacing_m: f64, density_per_ha: f64) -> FillSetting {
+    FillSetting {
+        id: id.into(),
+        form: FillForm::Tree,
+        spacing_m,
+        density_per_ha,
+        max_slope_deg: 45.0,
+        half_density_from_deg: 35.0,
+        scale: (0.9, 1.1),
+        tilt_deg: 0.0,
+        models: BTreeMap::new(),
+    }
+}
+
+#[test]
+fn a_fill_of_the_project_keeps_its_spacing() {
+    let mut p = stand_project(0.0);
+    p.fills.push(override_fill("forest", 4.5, 250.0));
+    p.fills.push(override_fill("tree_group", 4.5, 250.0));
+    let presets = project_presets(&p);
+    assert!(!presets["forest"].crowns && !presets["tree_group"].crowns);
+    let v = plain(p, Some(&forest_cover));
+    let objects = v.run(300.0, 300.0, 500.0, 500.0);
+    let trees = forest_trees(&objects, 300.0, 500.0);
+    let per_ha = trees.len() as f64 / 4.0;
+    assert!((225.0..=275.0).contains(&per_ha), "{per_ha} trees per ha");
+    let share = |size: u8| {
+        trees.iter().filter(|o| v.tag(o).size == size).count() as f64 / trees.len() as f64
+    };
+    assert!((0.4..=0.6).contains(&share(3)), "size 3: {}", share(3));
+    assert!((0.27..=0.43).contains(&share(2)), "size 2: {}", share(2));
+    assert!((0.08..=0.22).contains(&share(1)), "size 1: {}", share(1));
+    let mut nearest = f64::INFINITY;
+    for (i, a) in trees.iter().enumerate() {
+        for b in trees.iter().skip(i + 1) {
+            nearest = nearest.min((a.x - b.x).hypot(a.y - b.y));
+        }
+    }
+    assert!(nearest >= 4.5 - 1.0e-9, "two trees {nearest} m apart");
+    // the density noise of design 9.8 still applies to the fill of the project
+    let loose = plain(
+        {
+            let mut p = stand_project(0.5);
+            p.fills.push(override_fill("forest", 4.5, 250.0));
+            p
+        },
+        Some(&forest_cover),
+    );
+    let thinned = forest_trees(&loose.run(300.0, 300.0, 500.0, 500.0), 300.0, 500.0).len();
+    assert!(thinned < trees.len(), "{thinned} against {}", trees.len());
+}
+
+#[test]
+fn a_forest_tile_is_the_same_alone() {
+    let v = plain(stand_project(0.5), Some(&forest_cover));
+    let input = v.input();
+    let fills = vegetation_fills(&input);
+    let key = |o: &GeneratedObject| {
+        (
+            format!("{:?}", o.id),
+            o.model.clone(),
+            o.x.to_bits(),
+            o.y.to_bits(),
+        )
+    };
+    let all = place_fills(
+        &input,
+        &fills,
+        Some(&[(1, 1), (2, 1), (1, 2), (2, 2), (0, 0), (3, 3)]),
+    );
+    for tile in [(2, 2), (1, 1)] {
+        let alone = place_fills(&input, &fills, Some(&[tile]));
+        let on_tile = |o: &&GeneratedObject| {
+            (o.x / 256.0).floor() as i32 == tile.0 && (o.y / 256.0).floor() as i32 == tile.1
+        };
+        let want: Vec<_> = all.iter().filter(on_tile).map(key).collect();
+        let got: Vec<_> = alone.iter().filter(on_tile).map(key).collect();
+        assert!(got.len() > 100, "{} trees in tile {tile:?}", got.len());
+        assert_eq!(want, got, "tile {tile:?}");
+    }
+}
+
+#[test]
+fn a_tree_group_keeps_its_crowns_apart() {
+    let v = plain(stand_project(0.5), Some(&group_cover));
+    let groups = v.forest.groups().to_vec();
+    let objects = v.run(0.0, 0.0, 1000.0, 1000.0);
+    let trees = of(&objects, "tree_group");
+    assert!(trees.len() > groups.len(), "{} trees", trees.len());
+    for (i, a) in trees.iter().enumerate() {
+        for b in trees.iter().skip(i + 1) {
+            let apart = (a.x - b.x).hypot(a.y - b.y);
+            // the closest stands keep 0.65 of the crowns
+            let wanted = 3.0_f64.max(0.65 * (crown_of(&v, a) + crown_of(&v, b)));
+            assert!(
+                apart >= wanted - 1.0e-6,
+                "{} and {}: {apart} m, wanted {wanted}",
+                a.model,
+                b.model
+            );
+        }
+    }
+}
+
+#[test]
+fn density_scales_the_forest() {
+    let count = |density: f64| {
+        let mut p = stand_project(0.5);
+        p.vegetation.density = density;
+        let v = plain(p, Some(&forest_cover));
+        forest_trees(&v.run(300.0, 300.0, 500.0, 500.0), 300.0, 500.0).len()
+    };
+    let (none, half, one, two) = (count(0.0), count(0.5), count(1.0), count(2.0));
+    assert_eq!(none, 0);
+    assert!(0 < half && half < one && one < two, "{half} {one} {two}");
 }

@@ -185,6 +185,14 @@ fn crown_radius(min: [f32; 3], max: [f32; 3]) -> f64 {
     extent(0).max(extent(2)) / 2.0
 }
 
+/// The crown radius of every model at scale 1 by the model's path in lower case, from the catalogue's sizes.
+fn crowns_of(sizes: &[(String, f64)]) -> BTreeMap<String, f64> {
+    sizes
+        .iter()
+        .map(|(path, radius)| (path.to_lowercase(), *radius))
+        .collect()
+}
+
 /// The fill id and the tile of an id of an object that a fill made: `<fill id>:<tile x>:<tile y>`.
 fn split_fill_id(feature: &str) -> Option<(&str, (i32, i32))> {
     let mut parts = feature.rsplitn(3, ':');
@@ -294,6 +302,7 @@ pub fn vegetation(p: &VegetationParams<'_>) -> Result<VegetationBuilt, BuildErro
     let mask = ExclusionMask::new(p.surroundings, p.frame.map_size_m());
     let followers = Followers::new(p.surroundings);
     let stands = stand_bands(project, &p.ground.bands, &tags);
+    let crowns = crowns_of(&sizes);
     let input = VegetationInput {
         project,
         osm: p.osm,
@@ -308,6 +317,7 @@ pub fn vegetation(p: &VegetationParams<'_>) -> Result<VegetationBuilt, BuildErro
         bands: &p.ground.bands,
         stand_bands: &stands,
         tags: &tags,
+        crowns: &crowns,
     };
     let fills = vegetation_fills(&input);
     let placed = place_fills(&input, &fills, None);

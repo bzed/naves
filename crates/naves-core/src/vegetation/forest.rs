@@ -267,10 +267,16 @@ impl Forest {
             .map_or(&[], Vec::as_slice)
     }
 
-    /// The wood at the position. For a place that is no forest the wood of the nearest forest: of the 8 directions (the
-    /// 4 along the axes, then the 4 diagonals, each at the rounded down and the rounded up offset) at the cell distance of the place, or one cell further (the chamfer
-    /// distance is rounded up), the first that is forest. `None` when nothing is found there, and when the
-    /// distance is capped at 255 cells.
+    /// Every species name that some area of the map gives its forest, sorted and without repeats.
+    #[must_use]
+    pub fn osm_species_names(&self) -> std::collections::BTreeSet<&str> {
+        self.lists.iter().flatten().map(String::as_str).collect()
+    }
+
+    /// The wood at the position. For a place that is no forest the wood of the nearest forest: of the 8 directions
+    /// (the 4 along the axes, then the 4 diagonals, each at the rounded down and the rounded up offset) at the cell
+    /// distance of the place, or one cell further (the chamfer distance is rounded up), the first that is forest.
+    /// `None` when nothing is found there, and when the distance is capped at 255 cells.
     #[must_use]
     pub fn wood(&self, at: (f64, f64)) -> Option<Wood> {
         if !(at.0.is_finite() && at.1.is_finite()) || self.size == 0 {
