@@ -20,14 +20,16 @@ use crate::vegetation::tags::Leaf;
 
 use super::SurfaceClass;
 
-/// The tags of an area that decide its ground class.
-pub const GROUND_TAGS: [&str; 6] = [
+/// The tags of an area that decide its ground class or that a forest area keeps for its trees (`species`, `genus`).
+pub const GROUND_TAGS: [&str; 8] = [
     "natural",
     "landuse",
     "leisure",
     "grassland",
     "leaf_type",
     "wood",
+    "species",
+    "genus",
 ];
 
 /// The ground class of an area with these tags: the first row of the table of design 5.2 that matches, `None` if no
@@ -119,6 +121,50 @@ pub fn osm_leaf(tags: &BTreeMap<String, String>) -> Option<Leaf> {
     } else {
         None
     }
+}
+
+/// The longest species key kept, in letters.
+const SPECIES_KEY_LETTERS: usize = 64;
+/// The most names kept from one `species` or `genus` list: the tags are untrusted and a list may be anything long.
+pub const MAX_SPECIES_NAMES: usize = 8;
+
+/// `Quercus robur` as `quercusrobur`: the first two words, letters only, lower case (at most 64 letters).
+#[must_use]
+pub fn species_key(text: &str) -> Option<String> {
+    let key: String = text
+        .split_whitespace()
+        .take(2)
+        .flat_map(str::chars)
+        .filter(char::is_ascii_alphabetic)
+        .map(|c| c.to_ascii_lowercase())
+        .take(SPECIES_KEY_LETTERS)
+        .collect();
+    (!key.is_empty()).then_some(key)
+}
+
+/// The species an area names: `species`, or `genus` when `species` gives no usable name; each is a list separated
+/// by `;` and every name is a [`species_key`] (`Quercus robur; Fagus sylvatica` is `["quercusrobur",
+/// "fagussylvatica"]`). Unusable parts are skipped, a name that came before is not repeated, and at most
+/// [`MAX_SPECIES_NAMES`] parts of a list are read. Empty when the tags name nothing.
+#[must_use]
+pub fn osm_species(tags: &BTreeMap<String, String>) -> Vec<String> {
+    for key in ["species", "genus"] {
+        let Some(text) = tags.get(key) else { continue };
+        let mut names: Vec<String> = Vec::new();
+        for name in text
+            .split(';')
+            .take(MAX_SPECIES_NAMES)
+            .filter_map(species_key)
+        {
+            if !names.contains(&name) {
+                names.push(name);
+            }
+        }
+        if !names.is_empty() {
+            return names;
+        }
+    }
+    Vec::new()
 }
 
 /// Whether these tags make a ground area at all.

@@ -13,6 +13,8 @@
 //! Distances to the lines are map metres, as the lines are, and those of the forest edge are real metres times
 //! `scale.horizontal`.
 
+use std::collections::BTreeMap;
+
 use rayon::prelude::*;
 
 use crate::heightmap::Heightmap;
@@ -22,8 +24,11 @@ use crate::osm::LandPolygon;
 use crate::project::{Project, Scale};
 use crate::surface::GeoLattice;
 use crate::surface::{
-    SurfaceClass, SurfaceError, SurfaceGrid, SurfaceSources, osm_decided_classes, osm_leaf,
+    SurfaceClass, SurfaceError, SurfaceGrid, SurfaceSources, osm_decided_classes,
+    osm_deciding_areas, osm_leaf,
 };
+
+pub use crate::surface::osm_species;
 use crate::surround::Surroundings;
 
 use super::bands::{Band, Wander, band_for, effective_height_m, position_roll};
@@ -64,8 +69,28 @@ pub struct TreeGroup {
     pub area_m2: f64,
 }
 
-/// The forest outline: for every cell of the surface grid whether it is forest, how far it lies from the edge and
-/// which leaf type OSM gives it.
+/// A connected forest (4-neighbours).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Wood {
+    /// The first cell (column, row) of the wood in the order of the cells, south row first.
+    pub first_cell: (u32, u32),
+    /// The area in map square metres.
+    pub area_m2: f64,
+}
+
+/// The cells `from..to` of one row that belong to one wood.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct WoodRun {
+    from: u32,
+    to: u32,
+    wood: u32,
+}
+
+/// The forest outline: for every cell of the surface grid whether it is forest, how far it lies from the edge
+/// (inside and outside), which leaf type and species OSM gives it, and which connected wood it belongs to.
+///
+/// Memory per cell: the flags, the distance inside, the distance outside and the leaf type, 4 bytes; the species
+/// (2 bytes) only when some forest area names one; the woods as runs per row, not per cell.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Forest {
     size: usize,
@@ -74,8 +99,18 @@ pub struct Forest {
     cells: Vec<u8>,
     /// Cells to the nearest cell that is no forest (chamfer distance, at most 255).
     dist: Vec<u8>,
+    /// Cells to the nearest forest cell, 0 for a forest cell (chamfer distance, at most 255).
+    outside: Vec<u8>,
     leaf: Vec<u8>,
+    /// The species list of the area of every cell (an index into `lists` plus one, 0 for none); empty when no
+    /// area names a species.
+    species: Vec<u16>,
+    lists: Vec<Vec<String>>,
     groups: Vec<TreeGroup>,
+    /// `size + 1` offsets into `runs`: the runs of row `r` are `runs[row_start[r]..row_start[r + 1]]`.
+    row_start: Vec<u32>,
+    runs: Vec<WoodRun>,
+    woods: Vec<Wood>,
 }
 
 /// `v` as an index in `0..=max`; NaN counts as 0.
@@ -123,8 +158,14 @@ impl Forest {
             cell_m,
             cells,
             dist: vec![0; count],
+            outside: vec![0; count],
             leaf: vec![0; count],
+            species: Vec::new(),
+            lists: Vec::new(),
             groups: Vec::new(),
+            row_start: Vec::new(),
+            runs: Vec::new(),
+            woods: Vec::new(),
         }
     }
 
@@ -206,55 +247,284 @@ impl Forest {
         }
     }
 
-    /// Chamfer distance transform (3 for a step, 4 for a diagonal) to the nearest cell that is no forest.
-    fn refresh_distances(&mut self) {
-        let side = self.size;
-        let mut d: Vec<u16> = self
-            .cells
-            .iter()
-            .map(|&c| if c & FOREST == 0 { 0 } else { u16::MAX })
-            .collect();
-        let relax = |d: &mut [u16], at: usize, from: Option<usize>, cost: u16| {
-            let Some(from) = from else { return };
-            let Some(&other) = d.get(from) else { return };
-            let candidate = other.saturating_add(cost);
-            if let Some(cell) = d.get_mut(at)
-                && candidate < *cell
-            {
-                *cell = candidate;
+    /// The species OSM names for the forest area at the position (see [`osm_species`]): empty for no area, an
+    /// area that names none (also one on top of an area that does) and a position that is not a number.
+    #[must_use]
+    pub fn osm_species(&self, at: (f64, f64)) -> &[String] {
+        if !(at.0.is_finite() && at.1.is_finite()) || self.size == 0 {
+            return &[];
+        }
+        let (col, row) = self.cell_of(at);
+        let id = self
+            .species
+            .get(row * self.size + col)
+            .copied()
+            .unwrap_or(0);
+        usize::from(id)
+            .checked_sub(1)
+            .and_then(|i| self.lists.get(i))
+            .map_or(&[], Vec::as_slice)
+    }
+
+    /// The wood at the position. For a place that is no forest the wood of the nearest forest: of the 8 cells (the
+    /// 4 along the axes, then the 4 diagonals) at the cell distance of the place, or one cell further (the chamfer
+    /// distance is rounded up), the first that is forest. `None` when nothing is found there, and when the
+    /// distance is capped at 255 cells.
+    #[must_use]
+    pub fn wood(&self, at: (f64, f64)) -> Option<Wood> {
+        if !(at.0.is_finite() && at.1.is_finite()) || self.size == 0 {
+            return None;
+        }
+        let (col, row) = self.cell_of(at);
+        if self.flags(col, row) & FOREST != 0 {
+            return self.wood_of_cell(col, row);
+        }
+        let d = usize::from(self.outside.get(row * self.size + col).copied()?);
+        if d == 0 || d >= usize::from(u8::MAX) {
+            return None;
+        }
+        for reach in [d, d + 1] {
+            // a diagonal step costs 4/3 of a cell
+            let diagonal = (reach * 3).div_ceil(4);
+            let probes = [
+                (1, 0, reach),
+                (-1, 0, reach),
+                (0, 1, reach),
+                (0, -1, reach),
+                (1, 1, diagonal),
+                (-1, 1, diagonal),
+                (1, -1, diagonal),
+                (-1, -1, diagonal),
+            ];
+            for (sx, sy, n) in probes {
+                let (Some(c), Some(r)) =
+                    (offset(col, sx, n, self.size), offset(row, sy, n, self.size))
+                else {
+                    continue;
+                };
+                if self.flags(c, r) & FOREST != 0 {
+                    return self.wood_of_cell(c, r);
+                }
+            }
+        }
+        None
+    }
+
+    fn wood_of_cell(&self, col: usize, row: usize) -> Option<Wood> {
+        let from = usize::try_from(*self.row_start.get(row)?).ok()?;
+        let to = usize::try_from(*self.row_start.get(row + 1)?).ok()?;
+        let runs = self.runs.get(from..to)?;
+        let col = u32::try_from(col).ok()?;
+        let run = runs.get(runs.partition_point(|r| r.to <= col))?;
+        if run.from > col {
+            return None;
+        }
+        self.woods.get(usize::try_from(run.wood).ok()?).copied()
+    }
+
+    /// The distance to the forest outline in map metres, positive inside the forest and negative outside, bilinear
+    /// between the cell centres. A forest cell next to a cell that is no forest is half a cell inside, that one half
+    /// a cell outside, so the value is 0 on the outline and has no jump there. The map border is no outline; the
+    /// distances are capped at 255 cells. 0 for a position that is not a number.
+    #[must_use]
+    pub fn signed_edge_m(&self, at: (f64, f64)) -> f64 {
+        if !(at.0.is_finite() && at.1.is_finite()) || self.size == 0 {
+            return 0.0;
+        }
+        let last = self.last();
+        let axis = |v: f64| {
+            let c = (v / self.cell_m - 0.5).clamp(0.0, as_f64(last));
+            let c0 = to_index(c.floor(), last);
+            (c0, (c0 + 1).min(last), c - as_f64(c0))
+        };
+        let (c0, c1, tx) = axis(at.0);
+        let (r0, r1, ty) = axis(at.1);
+        let v = |c: usize, r: usize| {
+            let i = r * self.size + c;
+            if self.flags(c, r) & FOREST != 0 {
+                f64::from(self.dist.get(i).copied().unwrap_or(0)) - 0.5
+            } else {
+                0.5 - f64::from(self.outside.get(i).copied().unwrap_or(0))
             }
         };
-        for row in 0..side {
-            for col in 0..side {
-                let at = row * side + col;
-                let up = row.checked_sub(1).map(|r| r * side);
-                let left = col.checked_sub(1);
-                relax(&mut d, at, left.map(|c| row * side + c), 3);
-                if let Some(u) = up {
-                    relax(&mut d, at, Some(u + col), 3);
-                    relax(&mut d, at, left.map(|c| u + c), 4);
-                    relax(&mut d, at, (col + 1 < side).then_some(u + col + 1), 4);
-                }
-            }
-        }
-        for row in (0..side).rev() {
-            for col in (0..side).rev() {
-                let at = row * side + col;
-                let down = (row + 1 < side).then(|| (row + 1) * side);
-                let right = (col + 1 < side).then_some(col + 1);
-                relax(&mut d, at, right.map(|c| row * side + c), 3);
-                if let Some(u) = down {
-                    relax(&mut d, at, Some(u + col), 3);
-                    relax(&mut d, at, right.map(|c| u + c), 4);
-                    relax(&mut d, at, col.checked_sub(1).map(|c| u + c), 4);
-                }
-            }
-        }
-        self.dist = d
-            .iter()
-            .map(|&v| u8::try_from(u32::from(v).div_ceil(3).min(255)).unwrap_or(u8::MAX))
-            .collect();
+        let south = v(c0, r0) * (1.0 - tx) + v(c1, r0) * tx;
+        let north = v(c0, r1) * (1.0 - tx) + v(c1, r1) * tx;
+        (south * (1.0 - ty) + north * ty) * self.cell_m
     }
+
+    /// The distances inside and outside, and the woods.
+    fn refresh_distances(&mut self) {
+        self.dist = chamfer(&self.cells, self.size, |c| c & FOREST == 0);
+        self.outside = chamfer(&self.cells, self.size, |c| c & FOREST != 0);
+        self.refresh_woods();
+    }
+
+    /// The connected woods as runs per row: runs of consecutive forest cells, joined where a run overlaps one of the
+    /// row before (union-find over the runs, the earliest run is the root).
+    fn refresh_woods(&mut self) {
+        let side = self.size;
+        let cell_area = self.cell_m * self.cell_m;
+        self.runs.clear();
+        self.woods.clear();
+        self.row_start.clear();
+        let mut parent: Vec<u32> = Vec::new();
+        let mut prev = 0..0;
+        for row in 0..side {
+            let start = self.runs.len();
+            self.row_start
+                .push(u32::try_from(start).unwrap_or(u32::MAX));
+            let mut col = 0;
+            while col < side {
+                if self.flags(col, row) & FOREST == 0 {
+                    col += 1;
+                    continue;
+                }
+                let from = col;
+                while col < side && self.flags(col, row) & FOREST != 0 {
+                    col += 1;
+                }
+                let id = u32::try_from(self.runs.len()).unwrap_or(u32::MAX);
+                parent.push(id);
+                self.runs.push(WoodRun {
+                    from: u32::try_from(from).unwrap_or(u32::MAX),
+                    to: u32::try_from(col).unwrap_or(u32::MAX),
+                    wood: 0,
+                });
+            }
+            let current = start..self.runs.len();
+            let mut p = prev.start;
+            for i in current.clone() {
+                let Some(&run) = self.runs.get(i) else {
+                    continue;
+                };
+                while p < prev.end && self.runs.get(p).is_some_and(|r| r.to <= run.from) {
+                    p += 1;
+                }
+                let mut k = p;
+                while k < prev.end && self.runs.get(k).is_some_and(|o| o.from < run.to) {
+                    join(&mut parent, k, i);
+                    k += 1;
+                }
+            }
+            prev = current;
+        }
+        self.row_start
+            .push(u32::try_from(self.runs.len()).unwrap_or(u32::MAX));
+        // number the woods in the order of their first runs
+        for row in 0..side {
+            let from = self.row_start.get(row).copied().unwrap_or(0);
+            let to = self.row_start.get(row + 1).copied().unwrap_or(0);
+            for i in usize::try_from(from).unwrap_or(0)..usize::try_from(to).unwrap_or(0) {
+                let root = find(&mut parent, i);
+                let Some(&run) = self.runs.get(i) else {
+                    continue;
+                };
+                let id = if root == i {
+                    self.woods.push(Wood {
+                        first_cell: (run.from, u32::try_from(row).unwrap_or(u32::MAX)),
+                        area_m2: 0.0,
+                    });
+                    self.woods.len() - 1
+                } else {
+                    self.runs
+                        .get(root)
+                        .and_then(|r| usize::try_from(r.wood).ok())
+                        .unwrap_or(0)
+                };
+                if let Some(r) = self.runs.get_mut(i) {
+                    r.wood = u32::try_from(id).unwrap_or(u32::MAX);
+                }
+                if let Some(w) = self.woods.get_mut(id) {
+                    w.area_m2 += f64::from(run.to - run.from) * cell_area;
+                }
+            }
+        }
+    }
+}
+
+/// The root of the run `i` (the earliest run of its wood), with path halving.
+fn find(parent: &mut [u32], mut i: usize) -> usize {
+    loop {
+        let Some(&p) = parent.get(i) else { return i };
+        let p = usize::try_from(p).unwrap_or(i);
+        if p == i {
+            return i;
+        }
+        let grand = parent.get(p).copied().unwrap_or(0);
+        if let Some(slot) = parent.get_mut(i) {
+            *slot = grand;
+        }
+        i = usize::try_from(grand).unwrap_or(p);
+    }
+}
+
+/// Joins the woods of the runs `a` and `b`; the earlier root stays the root.
+fn join(parent: &mut [u32], a: usize, b: usize) {
+    let (ra, rb) = (find(parent, a), find(parent, b));
+    let (low, high) = (ra.min(rb), ra.max(rb));
+    if low != high
+        && let Some(slot) = parent.get_mut(high)
+    {
+        *slot = u32::try_from(low).unwrap_or(u32::MAX);
+    }
+}
+
+/// `v` moved by `n` cells in the direction `sign` (1 or -1), `None` outside `0..size`.
+fn offset(v: usize, sign: i8, n: usize, size: usize) -> Option<usize> {
+    let moved = match sign {
+        0 => Some(v),
+        1 => v.checked_add(n),
+        _ => v.checked_sub(n),
+    }?;
+    (moved < size).then_some(moved)
+}
+
+/// Chamfer distance transform (3 for a step, 4 for a diagonal) to the nearest cell for which `seed` is true, in
+/// cells rounded up, at most 255. 255 where there is no such cell.
+fn chamfer(cells: &[u8], side: usize, seed: impl Fn(u8) -> bool) -> Vec<u8> {
+    let mut d: Vec<u16> = cells
+        .iter()
+        .map(|&c| if seed(c) { 0 } else { u16::MAX })
+        .collect();
+    let relax = |d: &mut [u16], at: usize, from: Option<usize>, cost: u16| {
+        let Some(from) = from else { return };
+        let Some(&other) = d.get(from) else { return };
+        let candidate = other.saturating_add(cost);
+        if let Some(cell) = d.get_mut(at)
+            && candidate < *cell
+        {
+            *cell = candidate;
+        }
+    };
+    for row in 0..side {
+        for col in 0..side {
+            let at = row * side + col;
+            let up = row.checked_sub(1).map(|r| r * side);
+            let left = col.checked_sub(1);
+            relax(&mut d, at, left.map(|c| row * side + c), 3);
+            if let Some(u) = up {
+                relax(&mut d, at, Some(u + col), 3);
+                relax(&mut d, at, left.map(|c| u + c), 4);
+                relax(&mut d, at, (col + 1 < side).then_some(u + col + 1), 4);
+            }
+        }
+    }
+    for row in (0..side).rev() {
+        for col in (0..side).rev() {
+            let at = row * side + col;
+            let down = (row + 1 < side).then(|| (row + 1) * side);
+            let right = (col + 1 < side).then_some(col + 1);
+            relax(&mut d, at, right.map(|c| row * side + c), 3);
+            if let Some(u) = down {
+                relax(&mut d, at, Some(u + col), 3);
+                relax(&mut d, at, right.map(|c| u + c), 4);
+                relax(&mut d, at, col.checked_sub(1).map(|c| u + c), 4);
+            }
+        }
+    }
+    d.iter()
+        .map(|&v| u8::try_from(u32::from(v).div_ceil(3).min(255)).unwrap_or(u8::MAX))
+        .collect()
 }
 
 /// A connected area found by [`label`].
@@ -365,19 +635,24 @@ const F_OSM_FOREST: u8 = 2;
 const F_OPEN: u8 = 4;
 const F_BLOCK: u8 = 8;
 
-/// The forest areas with a pseudo class that carries their leaf type (broadleaved: deciduous floor, needleleaved:
-/// conifer floor, anything else: grass).
-fn leaf_areas(sources: &SurfaceSources<'_>) -> Vec<(LandPolygon, SurfaceClass)> {
-    let pseudo = |leaf: Option<Leaf>| match leaf {
-        Some(Leaf::Broadleaved) => SurfaceClass::ForestDeciduous,
-        Some(Leaf::Needleleaved) => SurfaceClass::ForestConifer,
-        None => SurfaceClass::Grass,
-    };
-    let polygon = |class, outer: &[(f64, f64)], holes: &[Vec<(f64, f64)>]| LandPolygon {
-        class,
-        priority: 0,
-        outer: outer.to_vec(),
-        holes: holes.to_vec(),
+/// A forest area of OSM with what it says about its trees.
+struct LeafArea {
+    polygon: LandPolygon,
+    leaf: u8,
+    species: Vec<String>,
+}
+
+/// The forest areas with the leaf type and the species they name.
+fn leaf_areas(sources: &SurfaceSources<'_>) -> Vec<LeafArea> {
+    let area = |class, outer: &[(f64, f64)], holes: &[Vec<(f64, f64)>], leaf, species| LeafArea {
+        polygon: LandPolygon {
+            class,
+            priority: 0,
+            outer: outer.to_vec(),
+            holes: holes.to_vec(),
+        },
+        leaf,
+        species,
     };
     if let Some(land) = sources.osm {
         land.ground
@@ -387,8 +662,12 @@ fn leaf_areas(sources: &SurfaceSources<'_>) -> Vec<(LandPolygon, SurfaceClass)> 
                     || a.tags.get("natural").map(String::as_str) == Some("wood")
             })
             .map(|a| {
-                let class = pseudo(osm_leaf(&a.tags));
-                (polygon(class, &a.outer, &a.holes), class)
+                let (class, leaf) = match osm_leaf(&a.tags) {
+                    Some(Leaf::Broadleaved) => (SurfaceClass::ForestDeciduous, LEAF_BROAD),
+                    Some(Leaf::Needleleaved) => (SurfaceClass::ForestConifer, LEAF_NEEDLE),
+                    None => (SurfaceClass::Grass, 0),
+                };
+                area(class, &a.outer, &a.holes, leaf, osm_species(&a.tags))
             })
             .collect()
     } else {
@@ -398,7 +677,7 @@ fn leaf_areas(sources: &SurfaceSources<'_>) -> Vec<(LandPolygon, SurfaceClass)> 
             .osm_ground
             .iter()
             .filter(|(_, class)| *class == SurfaceClass::ForestDeciduous)
-            .map(|(p, class)| (polygon(*class, &p.outer, &p.holes), *class))
+            .map(|(p, class)| area(*class, &p.outer, &p.holes, LEAF_BROAD, Vec::new()))
             .collect()
     }
 }
@@ -607,6 +886,7 @@ fn u64_f64(v: u64) -> f64 {
 }
 
 impl Forest {
+    /// Gives every cell the leaf type and the species of the smallest forest area that covers it.
     fn fill_leaves(
         &mut self,
         project: &Project,
@@ -617,15 +897,46 @@ impl Forest {
             return Ok(());
         }
         let size = u32::try_from(self.size).unwrap_or(0);
-        let decided = osm_decided_classes(project, None, &areas, size, self.cell_m)?;
-        self.leaf = decided
+        let (polygons, rest): (Vec<LandPolygon>, Vec<(u8, Vec<String>)>) = areas
+            .into_iter()
+            .map(|a| (a.polygon, (a.leaf, a.species)))
+            .unzip();
+        let winners = osm_deciding_areas(project, &polygons, size, self.cell_m)?;
+        drop(polygons);
+        self.leaf = winners
             .iter()
-            .map(|c| match c {
-                Some(SurfaceClass::ForestDeciduous) => LEAF_BROAD,
-                Some(SurfaceClass::ForestConifer) => LEAF_NEEDLE,
-                _ => 0,
+            .map(|w| {
+                w.and_then(|i| rest.get(usize::try_from(i).ok()?))
+                    .map_or(0, |(leaf, _)| *leaf)
             })
             .collect();
+        // the distinct non-empty lists, numbered from 1 (a map with more than 65535 of them leaves the rest unnamed)
+        let mut numbered: BTreeMap<&[String], u16> = BTreeMap::new();
+        let mut area_list: Vec<u16> = Vec::with_capacity(rest.len());
+        for (_, names) in &rest {
+            let id = if names.is_empty() {
+                0
+            } else if let Some(&id) = numbered.get(names.as_slice()) {
+                id
+            } else if let Ok(id) = u16::try_from(numbered.len() + 1) {
+                numbered.insert(names.as_slice(), id);
+                self.lists.push(names.clone());
+                id
+            } else {
+                0
+            };
+            area_list.push(id);
+        }
+        if !self.lists.is_empty() {
+            self.species = winners
+                .iter()
+                .map(|w| {
+                    w.and_then(|i| area_list.get(usize::try_from(i).ok()?))
+                        .copied()
+                        .unwrap_or(0)
+                })
+                .collect();
+        }
         Ok(())
     }
 }

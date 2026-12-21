@@ -21,7 +21,7 @@ use crate::heightmap::{Heightmap, MapGeo};
 use crate::objects::GeneratedObject;
 use crate::osmkind::{self, ElementRef, Kind};
 use crate::project::{FillForm, Project};
-use crate::surface::{ROCK_SLOPE_DEG, SurfaceClass, SurfaceGrid, osm_leaf};
+use crate::surface::{ROCK_SLOPE_DEG, SurfaceClass, SurfaceGrid, osm_leaf, species_key};
 use crate::surround::{
     Earthwork, ExclusionMask, Followed, Followers, KeepKind, LineKind, Outline, Surroundings,
     follow_line, follow_point,
@@ -277,18 +277,6 @@ fn tags_of(data: &OsmData, e: ElementRef) -> Option<&BTreeMap<String, String>> {
         ElementRef::Way(id) => data.ways.get(&id).map(|w| &w.tags),
         ElementRef::Relation(id) => data.relations.get(&id).map(|r| &r.tags),
     }
-}
-
-/// `Quercus robur` as `quercusrobur`: the first two words, letters only, lower case.
-fn species_key(text: &str) -> Option<String> {
-    let key: String = text
-        .split_whitespace()
-        .take(2)
-        .flat_map(str::chars)
-        .filter(char::is_ascii_alphabetic)
-        .map(|c| c.to_ascii_lowercase())
-        .collect();
-    (!key.is_empty()).then_some(key)
 }
 
 /// The suffix of the preset of a single tree or a row: its species, genus and leaf type (`quercusrobur,quercus,

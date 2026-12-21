@@ -37,7 +37,9 @@ use naves_core::vegetation::fills::{
     ModelCache, PRESET_IDS, VegetationInput, choose_model, choose_model_with, place_fills, presets,
     project_presets, share_at, stand_bands, vegetation_fills,
 };
-use naves_core::vegetation::forest::{Forest, close_line_gaps, forest, paint_forest_floor};
+use naves_core::vegetation::forest::{
+    Forest, Wood, close_line_gaps, forest, osm_species, paint_forest_floor,
+};
 use naves_core::vegetation::tags::{Kind as ModelKind, Leaf, SHIPPED_TAGS, TreeTags, read_tags};
 use naves_formats::osm::{Node, OsmData, Way};
 
@@ -581,6 +583,180 @@ fn edge_distance_counts_to_the_nearest_clearing() {
     assert!((f.edge_distance_m((40.5, 50.5)) - 1.0).abs() < 0.001);
     // the border of the map is no edge
     assert!(f.edge_distance_m((99.5, 99.5)) > 50.0);
+}
+
+#[test]
+fn a_wood_knows_its_area_and_its_first_cell() {
+    // a 100 x 100 m block and a 20 x 20 m one on a map of 400 m, cells of 1 m
+    let f = Forest::from_fn(400, 1.0, |col, row| {
+        ((10..110).contains(&col) && (10..110).contains(&row))
+            || ((200..220).contains(&col) && (50..70).contains(&row))
+    });
+    let a = f.wood((60.5, 60.5)).unwrap();
+    let b = f.wood((210.5, 60.5)).unwrap();
+    assert!((a.area_m2 - 10_000.0).abs() < 500.0, "{a:?}");
+    assert!((b.area_m2 - 400.0).abs() < 20.0, "{b:?}");
+    assert_eq!(a.first_cell, (10, 10));
+    assert_eq!(b.first_cell, (200, 50));
+    assert_ne!(a, b);
+    // a place just outside has the wood of the nearest forest
+    let near: Option<Wood> = f.wood((115.5, 60.5));
+    assert_eq!(near, Some(a));
+    // far outside: the distance is capped
+    assert_eq!(f.wood((395.5, 395.5)), None);
+}
+
+#[test]
+fn woods_joined_by_a_closed_line_gap_are_one() {
+    let w = World::new(
+        Some(&|_, y| if (y - 500.0).abs() < 4.0 { 30 } else { 10 }),
+        &[],
+    );
+    let mut f = w.forest();
+    let north = f.wood((200.0, 700.0)).unwrap();
+    let south = f.wood((200.0, 300.0)).unwrap();
+    assert_ne!(north, south, "the corridor splits the forest");
+    let s = Surroundings {
+        lines: vec![line("gone", &[(0.0, 500.0), (1000.0, 500.0)], Vec::new())],
+        kept: Vec::new(),
+    };
+    assert!(close_line_gaps(&mut f, &s, 0.5) > 0);
+    assert_eq!(f.wood((200.0, 700.0)), f.wood((200.0, 300.0)));
+    assert!(f.wood((200.0, 700.0)).unwrap().area_m2 > north.area_m2 + south.area_m2);
+    // the signed distance follows: the corridor is inside now
+    assert!(f.signed_edge_m((200.0, 500.0)) > 10.0);
+}
+
+const NONE: [&str; 0] = [];
+
+fn species_world() -> World {
+    let wood =
+        |extra: &'static [(&'static str, &'static str)]| -> Vec<(&'static str, &'static str)> {
+            let mut v = vec![("landuse", "forest")];
+            v.extend_from_slice(extra);
+            v
+        };
+    let tagged: Vec<Vec<(&str, &str)>> = vec![
+        wood(&[("species", "Quercus robur")]),
+        wood(&[("genus", "Fagus")]),
+        wood(&[("species", "Picea abies"), ("genus", "Fagus")]),
+        wood(&[("species", "Quercus robur; Fagus sylvatica")]),
+        wood(&[]),
+    ];
+    let areas: Vec<Area<'_>> = tagged
+        .iter()
+        .enumerate()
+        .map(|(i, t)| {
+            (
+                i64::try_from(i).unwrap() + 1,
+                100.0 + 200.0 * f64::from(u32::try_from(i).unwrap()),
+                500.0,
+                80.0,
+                t.as_slice(),
+            )
+        })
+        .collect();
+    World::new(Some(&|_, _| 10), &areas)
+}
+
+#[test]
+fn osm_names_the_species_of_a_forest() {
+    let f = species_world().forest();
+    assert_eq!(f.osm_species((100.0, 500.0)), ["quercusrobur"]);
+    assert_eq!(f.osm_species((300.0, 500.0)), ["fagus"], "genus only");
+    assert_eq!(
+        f.osm_species((500.0, 500.0)),
+        ["piceaabies"],
+        "the species wins over the genus"
+    );
+    assert_eq!(
+        f.osm_species((700.0, 500.0)),
+        ["quercusrobur", "fagussylvatica"]
+    );
+    assert!(f.osm_species((900.0, 500.0)).is_empty(), "untagged");
+    assert!(f.osm_species((500.0, 900.0)).is_empty(), "no area");
+    assert_eq!(f.osm_species((f64::NAN, 1.0)), NONE);
+}
+
+#[test]
+fn the_species_follow_the_area_that_wins() {
+    // a small untagged forest on top of a large one that names pines: it clears the species
+    let w = World::new(
+        Some(&|_, _| 10),
+        &[
+            (
+                1,
+                500.0,
+                500.0,
+                400.0,
+                &[("landuse", "forest"), ("species", "Pinus sylvestris")],
+            ),
+            (2, 500.0, 500.0, 50.0, FOREST_TAGS),
+        ],
+    );
+    let f = w.forest();
+    assert_eq!(f.osm_species((200.0, 500.0)), ["pinussylvestris"]);
+    assert_eq!(f.osm_species((500.0, 500.0)), NONE);
+}
+
+#[test]
+fn the_species_of_tags_are_bounded_and_skip_the_unusable() {
+    let t = tags(&[("species", "; 12 ; Abies alba L.;;Abies  alba")]);
+    assert_eq!(osm_species(&t), ["abiesalba"]);
+    let long = (0..100)
+        .map(|i| format!("Genus{}", "x".repeat(i)))
+        .collect::<Vec<_>>()
+        .join(";");
+    // digits are not letters: every part is "genus" plus x: distinct names, at most 8 of them
+    let t = tags(&[("species", long.as_str())]);
+    assert_eq!(osm_species(&t).len(), 8);
+    // no usable species: the genus is read
+    let t = tags(&[("species", "1;2"), ("genus", "Larix")]);
+    assert_eq!(osm_species(&t), ["larix"]);
+    assert_eq!(osm_species(&tags(&[("name", "Quercus")])), NONE);
+}
+
+#[test]
+fn the_signed_distance_is_positive_inside_and_negative_outside() {
+    // forest west of x = 500, cells of 1 m
+    let f = Forest::from_fn(1000, 1.0, |col, _| col < 500);
+    let at = |x: f64| f.signed_edge_m((x, 500.0));
+    assert!((at(490.0) - 10.0).abs() < 1.5, "{}", at(490.0));
+    assert!((at(510.0) + 10.0).abs() < 1.5, "{}", at(510.0));
+    // half a cell from 0 at both sides of the outline, and no jump across it
+    assert!((at(499.5) - 0.5).abs() < 0.01 && (at(500.5) + 0.5).abs() < 0.01);
+    assert!((at(499.9) - at(500.1)).abs() < 0.5);
+    // monotone between
+    let mut last = f64::INFINITY;
+    for i in 0..=80 {
+        let v = at(480.0 + f64::from(i) * 0.5);
+        assert!(v <= last + 1e-9, "{v} after {last} at step {i}");
+        last = v;
+    }
+    assert!(f.signed_edge_m((f64::NAN, 1.0)).abs() < 1e-9);
+}
+
+#[test]
+fn an_all_forest_map_has_no_edge() {
+    let f = Forest::from_fn(50, 1.0, |_, _| true);
+    assert!(f.signed_edge_m((25.0, 25.0)) > 100.0);
+    assert!(f.signed_edge_m((0.2, 0.2)) > 100.0, "the border is no edge");
+    let w = f.wood((10.5, 10.5)).unwrap();
+    assert_eq!(w.first_cell, (0, 0));
+    assert!((w.area_m2 - 2500.0).abs() < 1e-6);
+    let empty = Forest::from_fn(50, 1.0, |_, _| false);
+    assert!(empty.signed_edge_m((25.0, 25.0)) < -100.0);
+    assert_eq!(empty.wood((25.0, 25.0)), None);
+}
+
+#[test]
+fn a_wood_one_cell_wide_is_found() {
+    let f = Forest::from_fn(100, 1.0, |col, _| col == 50);
+    let w = f.wood((50.5, 20.5)).unwrap();
+    assert!((w.area_m2 - 100.0).abs() < 1e-6);
+    assert_eq!(w.first_cell, (50, 0));
+    assert_eq!(f.wood((53.5, 20.5)), Some(w), "from a few cells away");
+    assert_eq!(f.wood((47.5, 99.5)), Some(w));
 }
 
 fn unpaved_lot(x: f64, y: f64, half: f64) -> LotArea {
