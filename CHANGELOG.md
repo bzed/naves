@@ -13,6 +13,18 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- **The water of a map is the game's own pieces**: every reach of a river or a stream is laid with a chain of the
+  straight water pieces of the install (`river_24_*`, `stream_14_*`), scaled uniformly as the vanilla map scales them,
+  pitched to the water surface up to 8° for a river and 35° for a stream — the game's own limits, up from 1.5° and 2.2°
+  — and as wide as the trough the carve dug, plus 0.3 m each side hidden in the bank. A river is laid with up to 4 rows
+  of `river_24` side by side. The origin of a piece stands below the water it shows by the amount the game shows
+  (`river_24` 0.17 m, `stream_14` 0.09 m, a lake plane 0.10 m). Lakes are covered with `lake_50x50` planes turned to the
+  narrowest rectangle around the outline, and the ground inside a plane but outside the outline is raised 0.1 m over the
+  water by the carve, the plans of the planes being made with it. Creeks stay dry, with stone groups along the bed
+  seeded from the project's seed, and water only on stretches whose bed runs under 2 % for more than 20 m. No streambed
+  model is used: each of them carries a sheet of water, so a bed cannot be dry. Two findings are added,
+  `river_wider_than_pieces` and `water_leak`. The water stage is still off, so nothing of this reaches a build yet.
+
 - **A `lake_too_shallow` finding stands on the map**: its place was the first point of the lake's outline, which can lie
   beyond the map's edge (2 of 68 on a real map). It is now the first point of the outline the map holds, or where an edge
   of the outline enters the map; a lake wholly off the map gets no finding at all, since there is nowhere to walk to.

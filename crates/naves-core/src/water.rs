@@ -14,6 +14,7 @@
 pub mod beds;
 pub mod levels;
 pub mod network;
+pub mod pieces;
 
 use std::collections::{BTreeMap, BTreeSet};
 

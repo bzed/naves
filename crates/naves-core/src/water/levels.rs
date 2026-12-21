@@ -87,14 +87,15 @@ pub const MAX_SAMPLES: usize = 40_000;
 /// puts the drops of the profile at (water plan Task 6), which reads it from here so that the two stages agree.
 pub const JOINT_M: f64 = 24.0;
 
-/// The steepest a river's water surface may run, in degrees: about the median pitch of the vanilla `river_24` pieces
-/// (spec 2026-11-28, 5.4). The water pieces follow it (water plan Task 6); a profile that falls faster than this is a
-/// drop at a joint of the pieces, not a surface of its own.
-pub const RIVER_MAX_PITCH_DEG: f64 = 1.5;
+/// The steepest a river's water surface may run, in degrees: Chernarus tilts its `river_24` pieces up to 8.3°, so the
+/// water pieces of a river follow their profile up to 8° (section 9.1 of `docs/formats/rail-water-objects.md`, water
+/// plan Task 6, ruling 6). A profile that falls faster is a drop at a joint of the pieces, not a surface of its own.
+pub const RIVER_MAX_PITCH_DEG: f64 = 8.0;
 
-/// The steepest a stream's water surface may run, in degrees: about the median pitch of the vanilla `stream_14` pieces.
-/// A creek's bed is a `stream_14` shape and keeps the same pitch.
-pub const STREAM_MAX_PITCH_DEG: f64 = 2.2;
+/// The steepest a stream's water surface may run, in degrees: Chernarus tilts its `stream_14` pieces up to 39° on the
+/// steepest stretch and up to about 15° in a steep reach, so a stream follows its profile up to 35° and the drops beyond
+/// that are left at the joints (section 9.1, ruling 6). A creek lays the same pieces and keeps the same pitch.
+pub const STREAM_MAX_PITCH_DEG: f64 = 35.0;
 
 /// How far the water of a reach may give way before the solve says so, in metres (fix round 1, ruling 6): a lake backs a
 /// reach up over the ground it fills, and a dip shallower than this is not worth a finding. The same metre is the most a

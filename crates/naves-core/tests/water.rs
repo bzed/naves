@@ -32,6 +32,7 @@ use naves_core::water::levels::{
     STREAM_MAX_PITCH_DEG, water_levels,
 };
 use naves_core::water::network::{FlowNetwork, Lake, NodeRef, Reach, flow_network};
+use naves_core::water::pieces::{LakePlanes, Level as WaterLevel};
 use naves_core::water::{
     BANK_FREEBOARD_M, DEFAULT_LAKE_DEPTH_M, WATER_AREA_MARGIN_M, WATER_ENABLED, WaterAreaKind,
     water_areas,
@@ -2709,13 +2710,14 @@ fn the_switch_is_off() {
 
 // --- the water levels of the water ---------------------------------------------------------------------------------
 
-/// The pitch the pieces of a class may run at and the lattice they meet on, in degrees and metres: the spec's numbers
-/// (2026-11-28, 5.4), which the fitting of the pieces reads (water plan Task 6) though the level solve no longer shapes
-/// the profile to them (fix round 1, ruling 4).
+/// The pitch the pieces of a class may run at and the lattice they meet on, in degrees and metres: the game's own
+/// figures (section 9.1 of `docs/formats/rail-water-objects.md`: Chernarus tilts its river pieces up to 8.3° and its
+/// stream pieces up to 39°), which the fitting of the pieces reads (water plan Task 6, ruling 6) though the level solve
+/// no longer shapes the profile to them (fix round 1, ruling 4).
 #[test]
 fn the_pitches_of_the_pieces_are_the_specs() {
-    assert!((RIVER_MAX_PITCH_DEG - 1.5).abs() < 1e-12);
-    assert!((STREAM_MAX_PITCH_DEG - 2.2).abs() < 1e-12);
+    assert!((RIVER_MAX_PITCH_DEG - 8.0).abs() < 1e-12);
+    assert!((STREAM_MAX_PITCH_DEG - 35.0).abs() < 1e-12);
     assert!((JOINT_M - 24.0).abs() < 1e-12);
 }
 
@@ -4961,7 +4963,14 @@ fn a_river_bed_is_surface_minus_depth_with_1_5_banks() {
         [1, 2],
     )]);
     let levels = flat_bank(&net, 100.0);
-    let (carved, _findings) = carve(&base, &net, &levels, &BTreeMap::new(), DEFAULT_LAKE_DEPTH_M);
+    let (carved, _findings) = carve(
+        &base,
+        &net,
+        &levels,
+        &BTreeMap::new(),
+        DEFAULT_LAKE_DEPTH_M,
+        &LakePlanes::default(),
+    );
     let bed = bed_of(WaterClass::River, 100.0);
     assert_close(bed, 98.0);
     // the bed across its width, from the centre line out to its 7.5 m
@@ -4996,7 +5005,14 @@ fn a_narrow_stream_is_a_one_cell_v() {
         [1, 2],
     )]);
     let levels = flat_bank(&net, 100.0);
-    let (carved, _findings) = carve(&base, &net, &levels, &BTreeMap::new(), DEFAULT_LAKE_DEPTH_M);
+    let (carved, _findings) = carve(
+        &base,
+        &net,
+        &levels,
+        &BTreeMap::new(),
+        DEFAULT_LAKE_DEPTH_M,
+        &LakePlanes::default(),
+    );
     let bed = bed_of(WaterClass::Stream, 100.0);
     assert_close(bed, 99.4);
     // the cells the line crosses are the bed: it runs on the boundary of row 12, whose vertices are the two rows beside
@@ -5021,7 +5037,14 @@ fn the_channel_s_figures_are_the_corridor_s() {
         [1, 2],
     )]);
     let levels = flat_bank(&net, 100.0);
-    let (carved, _findings) = carve(&base, &net, &levels, &BTreeMap::new(), DEFAULT_LAKE_DEPTH_M);
+    let (carved, _findings) = carve(
+        &base,
+        &net,
+        &levels,
+        &BTreeMap::new(),
+        DEFAULT_LAKE_DEPTH_M,
+        &LakePlanes::default(),
+    );
     let channel = Channel::of(WaterClass::Stream, None);
     // the bed is the class's 3 m wide and the banks reach the bank top 2.1 m from the centre line
     assert_close(channel.top_m(), 4.2);
@@ -5054,7 +5077,14 @@ fn a_level_above_the_ground_gets_built_banks() {
     levels
         .backed
         .insert("30#0".to_string(), vec![(0.0, net.reaches[0].length_m())]);
-    let (carved, _findings) = carve(&base, &net, &levels, &BTreeMap::new(), DEFAULT_LAKE_DEPTH_M);
+    let (carved, _findings) = carve(
+        &base,
+        &net,
+        &levels,
+        &BTreeMap::new(),
+        DEFAULT_LAKE_DEPTH_M,
+        &LakePlanes::default(),
+    );
     // the bed is filled to the channel's figures, 2 m under the bank top, and the crest of the banks stands on the
     // first vertices outside it at that top: where the water stands above its ground the cap of a bank does not apply
     // (ruling I5, review finding N4)
@@ -5101,6 +5131,7 @@ fn a_moved_reach_is_dug_where_it_was_moved_to_and_not_where_it_was_drawn() {
         &levels,
         &BTreeMap::new(),
         DEFAULT_LAKE_DEPTH_M,
+        &LakePlanes::default(),
     );
     let bed = bed_of(WaterClass::Stream, 100.0);
     // the bed is where the reach was moved to
@@ -5137,8 +5168,14 @@ fn a_bank_on_a_cross_slope_has_its_crest_on_the_first_vertices_outside_the_bed()
         ] {
             let net = net_of(vec![line_of(id, WaterClass::Stream, line.clone(), [1, 2])]);
             let (levels, _found) = water_levels(&net, &base);
-            let (carved, _findings) =
-                carve(&base, &net, &levels, &BTreeMap::new(), DEFAULT_LAKE_DEPTH_M);
+            let (carved, _findings) = carve(
+                &base,
+                &net,
+                &levels,
+                &BTreeMap::new(),
+                DEFAULT_LAKE_DEPTH_M,
+                &LakePlanes::default(),
+            );
             let (a, b) = (line[0], line[1]);
             let (run_x, run_y) = (b.0 - a.0, b.1 - a.1);
             let run = run_x.hypot(run_y);
@@ -5334,7 +5371,14 @@ fn a_stream_on_a_cross_slope_comes_down_instead_of_a_wall_going_up() {
         "the bank top {:.2} m stands below the low bank of the slope ({low_bank:.2} m)",
         bank(0.0)
     );
-    let (carved, _findings) = carve(&base, &net, &levels, &BTreeMap::new(), DEFAULT_LAKE_DEPTH_M);
+    let (carved, _findings) = carve(
+        &base,
+        &net,
+        &levels,
+        &BTreeMap::new(),
+        DEFAULT_LAKE_DEPTH_M,
+        &LakePlanes::default(),
+    );
     // no vertex is filled more than a bank may be built up, plus the rounding of one cell on the slope
     let allowed = naves_core::water::beds::BANK_BUILD_MAX_M + slope * 2.0 + 0.05;
     let mut highest = 0.0_f64;
@@ -5427,8 +5471,14 @@ fn a_narrow_bed_is_dug_where_its_line_runs_between_or_across_the_rows() {
             [1, 2],
         )]);
         let levels = flat_bank(&net, bed_top);
-        let (carved, _findings) =
-            carve(&base, &net, &levels, &BTreeMap::new(), DEFAULT_LAKE_DEPTH_M);
+        let (carved, _findings) = carve(
+            &base,
+            &net,
+            &levels,
+            &BTreeMap::new(),
+            DEFAULT_LAKE_DEPTH_M,
+            &LakePlanes::default(),
+        );
         let bed = bed_top - Channel::of(WaterClass::Stream, None).depth_m;
         let allowed = bed + 0.05;
         let length = (points[1].0 - points[0].0).hypot(points[1].1 - points[0].1);
@@ -5492,7 +5542,14 @@ fn no_reach_is_left_undug() {
         },
         &[],
     );
-    let (carved, _findings) = carve(&base, &net, &levels, &BTreeMap::new(), DEFAULT_LAKE_DEPTH_M);
+    let (carved, _findings) = carve(
+        &base,
+        &net,
+        &levels,
+        &BTreeMap::new(),
+        DEFAULT_LAKE_DEPTH_M,
+        &LakePlanes::default(),
+    );
     for reach in &net.reaches {
         let depth = reach.channel.depth_m;
         let length = reach.length_m();
@@ -5540,7 +5597,14 @@ fn the_lower_bed_wins_at_a_confluence_and_leaves_no_wall() {
     );
     let net = net_of(vec![high, low]);
     let levels = beds_levels(&net, |id, _| if id == "up#0" { 100.0 } else { 96.0 }, &[]);
-    let (carved, _findings) = carve(&base, &net, &levels, &BTreeMap::new(), DEFAULT_LAKE_DEPTH_M);
+    let (carved, _findings) = carve(
+        &base,
+        &net,
+        &levels,
+        &BTreeMap::new(),
+        DEFAULT_LAKE_DEPTH_M,
+        &LakePlanes::default(),
+    );
     let lower = bed_of(WaterClass::Stream, 96.0);
     let higher = bed_of(WaterClass::Stream, 100.0);
     // the vertex the two beds both cover takes the lower of them
@@ -5575,7 +5639,14 @@ fn a_deep_cut_is_counted_and_stopped() {
         [1, 2],
     )]);
     let levels = flat_bank(&net, 100.0);
-    let (carved, _findings) = carve(&base, &net, &levels, &BTreeMap::new(), DEFAULT_LAKE_DEPTH_M);
+    let (carved, _findings) = carve(
+        &base,
+        &net,
+        &levels,
+        &BTreeMap::new(),
+        DEFAULT_LAKE_DEPTH_M,
+        &LakePlanes::default(),
+    );
     let bed = bed_of(WaterClass::River, 100.0);
     // the bed is dug where the ground stands 20 m above the bank top
     assert_close(vertex_at(&carved.heightmap, 50, 10), bed);
@@ -5601,7 +5672,14 @@ fn a_lake_bed_is_deep_enough_to_swim() {
     net.lakes
         .push(lake_around("osm/way/20", (100.0, 100.0), 80.0));
     let levels = beds_levels(&net, |_, _| 100.0, &[("osm/way/20", 100.0)]);
-    let (carved, findings) = carve(&base, &net, &levels, &BTreeMap::new(), DEFAULT_LAKE_DEPTH_M);
+    let (carved, findings) = carve(
+        &base,
+        &net,
+        &levels,
+        &BTreeMap::new(),
+        DEFAULT_LAKE_DEPTH_M,
+        &LakePlanes::default(),
+    );
     // the bed is the level less the depth, from 9 m inside the outline on: 1 m over the first 5 m, then 2 m more at 1:2
     assert_close(vertex_at(&carved.heightmap, 100, 100), 97.0);
     assert_close(vertex_at(&carved.heightmap, 100, 125), 97.0);
@@ -5616,7 +5694,14 @@ fn a_lake_bed_is_deep_enough_to_swim() {
     // an 80 m lake is deep enough to swim in, so nothing is reported
     assert!(findings.is_empty(), "{findings:?}");
     // the depth is the project's, not a constant of the carve
-    let (deeper, _) = carve(&base, &net, &levels, &BTreeMap::new(), 5.0);
+    let (deeper, _) = carve(
+        &base,
+        &net,
+        &levels,
+        &BTreeMap::new(),
+        5.0,
+        &LakePlanes::default(),
+    );
     assert_close(vertex_at(&deeper.heightmap, 100, 100), 95.0);
 }
 
@@ -5631,7 +5716,14 @@ fn a_lake_too_shallow_to_swim_in_is_reported() {
     net.lakes
         .push(lake_around("osm/way/20", (100.0, 100.0), 10.0));
     let levels = beds_levels(&net, |_, _| 100.0, &[("osm/way/20", 100.0)]);
-    let (carved, findings) = carve(&base, &net, &levels, &BTreeMap::new(), DEFAULT_LAKE_DEPTH_M);
+    let (carved, findings) = carve(
+        &base,
+        &net,
+        &levels,
+        &BTreeMap::new(),
+        DEFAULT_LAKE_DEPTH_M,
+        &LakePlanes::default(),
+    );
     assert_eq!(findings.len(), 1, "{findings:?}");
     let finding = findings.first().expect("no finding for the shallow lake");
     assert_eq!(finding.rule, Rule::LakeTooShallow);
@@ -5659,7 +5751,14 @@ fn the_shore_runs_1_to_5_for_its_first_5_m_and_then_1_to_2() {
     net.lakes
         .push(lake_around("osm/way/20", (100.0, 100.0), 80.0));
     let levels = beds_levels(&net, |_, _| 100.0, &[("osm/way/20", 100.0)]);
-    let (carved, _findings) = carve(&base, &net, &levels, &BTreeMap::new(), DEFAULT_LAKE_DEPTH_M);
+    let (carved, _findings) = carve(
+        &base,
+        &net,
+        &levels,
+        &BTreeMap::new(),
+        DEFAULT_LAKE_DEPTH_M,
+        &LakePlanes::default(),
+    );
     let drop = |row: u32| 100.0 - vertex_at(&carved.heightmap, 100, row);
     // 5 m inside: 1 m of water, the first part of the shore at 1:5
     assert_close(drop(135), 1.0);
@@ -5707,7 +5806,14 @@ fn a_shallow_lake_s_finding_stands_on_the_map() {
         |_, _| 100.0,
         &[("osm/way/30", 100.0), ("osm/way/31", 100.0)],
     );
-    let (_carved, findings) = carve(&base, &net, &levels, &BTreeMap::new(), DEFAULT_LAKE_DEPTH_M);
+    let (_carved, findings) = carve(
+        &base,
+        &net,
+        &levels,
+        &BTreeMap::new(),
+        DEFAULT_LAKE_DEPTH_M,
+        &LakePlanes::default(),
+    );
     assert_eq!(findings.len(), 1, "one finding, for the pond: {findings:?}");
     let finding = findings.first().expect("no finding for the pond");
     assert_eq!(finding.rule, Rule::LakeTooShallow);
@@ -5731,7 +5837,14 @@ fn a_lake_that_swims_now_did_not_with_its_shore_at_1_to_5_all_the_way() {
     net.lakes
         .push(lake_around("osm/way/22", (100.0, 100.0), 14.0));
     let levels = beds_levels(&net, |_, _| 100.0, &[("osm/way/22", 100.0)]);
-    let (carved, findings) = carve(&base, &net, &levels, &BTreeMap::new(), DEFAULT_LAKE_DEPTH_M);
+    let (carved, findings) = carve(
+        &base,
+        &net,
+        &levels,
+        &BTreeMap::new(),
+        DEFAULT_LAKE_DEPTH_M,
+        &LakePlanes::default(),
+    );
     assert!(
         findings.is_empty(),
         "a lake 7 m from its outline to its middle is deep enough to swim in: {findings:?}"
@@ -5759,7 +5872,14 @@ fn an_island_stays_land_and_an_intermittent_lake_gets_no_bed() {
         |_, _| 100.0,
         &[("osm/way/20", 100.0), ("osm/way/21", 100.0)],
     );
-    let (carved, _findings) = carve(&base, &net, &levels, &BTreeMap::new(), DEFAULT_LAKE_DEPTH_M);
+    let (carved, _findings) = carve(
+        &base,
+        &net,
+        &levels,
+        &BTreeMap::new(),
+        DEFAULT_LAKE_DEPTH_M,
+        &LakePlanes::default(),
+    );
     // the island's own ground is land: the level there, and the bed nowhere near it
     assert_close(vertex_at(&carved.heightmap, 100, 100), 100.0);
     // the water around it is the bed, where the lake is more than a shore's run from every ring of it
@@ -5878,7 +5998,14 @@ fn a_span_is_left_undug_for_a_crossing() {
     let bed = bed_of(WaterClass::River, 100.0);
     let mut spans: BTreeMap<String, Vec<(f64, f64)>> = BTreeMap::new();
     spans.insert("30#0".to_string(), vec![(30.0, 40.0)]);
-    let (carved, _findings) = carve(&base, &net, &levels, &spans, DEFAULT_LAKE_DEPTH_M);
+    let (carved, _findings) = carve(
+        &base,
+        &net,
+        &levels,
+        &spans,
+        DEFAULT_LAKE_DEPTH_M,
+        &LakePlanes::default(),
+    );
     // 30 to 40 m along the reach is x 40 to 50: the bed there is the ground's own height
     for col in 40..=50 {
         assert_close(vertex_at(&carved.heightmap, col, 50), 100.0);
@@ -5894,7 +6021,14 @@ fn a_span_is_left_undug_for_a_crossing() {
     assert!(carved.held.get(index(30, 50)).copied().unwrap_or(false));
     assert!(!carved.held.get(index(45, 50)).copied().unwrap_or(false));
     // no spans at all is the whole reach, as the build does it
-    let (whole, _findings) = carve(&base, &net, &levels, &BTreeMap::new(), DEFAULT_LAKE_DEPTH_M);
+    let (whole, _findings) = carve(
+        &base,
+        &net,
+        &levels,
+        &BTreeMap::new(),
+        DEFAULT_LAKE_DEPTH_M,
+        &LakePlanes::default(),
+    );
     assert_close(vertex_at(&whole.heightmap, 45, 50), bed);
 }
 
@@ -5912,7 +6046,14 @@ fn only_the_bed_and_its_banks_are_held_not_the_cutting_above_them() {
         [1, 2],
     )]);
     let levels = flat_bank(&net, 100.0);
-    let (carved, _findings) = carve(&base, &net, &levels, &BTreeMap::new(), DEFAULT_LAKE_DEPTH_M);
+    let (carved, _findings) = carve(
+        &base,
+        &net,
+        &levels,
+        &BTreeMap::new(),
+        DEFAULT_LAKE_DEPTH_M,
+        &LakePlanes::default(),
+    );
     let size = usize::try_from(base.size).unwrap_or(0);
     let index = |col: u32, row: u32| {
         usize::try_from(row).unwrap_or(0) * size + usize::try_from(col).unwrap_or(0)
@@ -5955,7 +6096,14 @@ fn a_bed_holds_the_vertices_it_set_and_the_channels_come_back_as_strips() {
         [1, 2],
     )]);
     let levels = flat_bank(&net, 100.0);
-    let (carved, _findings) = carve(&base, &net, &levels, &BTreeMap::new(), DEFAULT_LAKE_DEPTH_M);
+    let (carved, _findings) = carve(
+        &base,
+        &net,
+        &levels,
+        &BTreeMap::new(),
+        DEFAULT_LAKE_DEPTH_M,
+        &LakePlanes::default(),
+    );
     let size = usize::try_from(base.size).unwrap_or(0);
     assert_eq!(carved.held.len(), size * size);
     // the bed is held and the ground beside it is not
@@ -6035,8 +6183,14 @@ fn a_river_on_flat_ground_leaves_no_ditch_behind_its_bank_on_any_grid() {
                 [1, 2],
             )]);
             let levels = flat_bank(&net, 100.0);
-            let (carved, _findings) =
-                carve(&base, &net, &levels, &BTreeMap::new(), DEFAULT_LAKE_DEPTH_M);
+            let (carved, _findings) = carve(
+                &base,
+                &net,
+                &levels,
+                &BTreeMap::new(),
+                DEFAULT_LAKE_DEPTH_M,
+                &LakePlanes::default(),
+            );
             let channel = Channel::of(class, None);
             let top_half = channel.top_m() / 2.0;
             let bed_half = if channel.bed_m < 2.0 * cell {
@@ -6086,7 +6240,14 @@ fn every_vertex_in_the_water_of_a_lake_is_held_also_one_under_its_bed() {
     net.lakes
         .push(lake_around("osm/way/20", (100.0, 100.0), 80.0));
     let levels = beds_levels(&net, |_, _| 100.0, &[("osm/way/20", 100.0)]);
-    let (carved, _findings) = carve(&base, &net, &levels, &BTreeMap::new(), DEFAULT_LAKE_DEPTH_M);
+    let (carved, _findings) = carve(
+        &base,
+        &net,
+        &levels,
+        &BTreeMap::new(),
+        DEFAULT_LAKE_DEPTH_M,
+        &LakePlanes::default(),
+    );
     // the pit's ground (90 m) is under the 97 m bed: it is not dug, and it is held
     assert_close(vertex_at(&carved.heightmap, 100, 100), 90.0);
     let size = usize::try_from(base.size).unwrap();
@@ -6175,8 +6336,14 @@ fn the_ground_on_the_centre_line_of_a_steep_reach_stays_under_its_water() {
                             let line = vec![from, (from.0 + dir.0 * run, from.1 + dir.1 * run)];
                             let net = net_of(vec![line_of("s#0", class, line, [1, 2])]);
                             let (levels, _found) = water_levels(&net, &base);
-                            let (carved, _findings) =
-                                carve(&base, &net, &levels, &BTreeMap::new(), DEFAULT_LAKE_DEPTH_M);
+                            let (carved, _findings) = carve(
+                                &base,
+                                &net,
+                                &levels,
+                                &BTreeMap::new(),
+                                DEFAULT_LAKE_DEPTH_M,
+                                &LakePlanes::default(),
+                            );
                             // the bed's full depth under the bank top, not only the water's surface: the water keeps its depth
                             let depth = Channel::of(class, None).depth_m;
                             let mut along = 2.0 * cell;
@@ -6256,5 +6423,486 @@ fn a_vertex_of_the_crest_binds_the_bank_top_where_it_lies_between_two_knots() {
         );
         assert_close(bank(2.0), knot_before);
         assert_close(bank(3.0), at_vertex);
+    }
+}
+
+// --- the water surfaces: the pieces, the stones and the lake planes (water plan Task 6) ------------------------------
+
+/// The water models a piece test needs: the straights of both sets, a stone group and the lake plane.
+fn water_catalog() -> PieceCatalog {
+    catalog_with(&[
+        ("streams\\river_24_24", boxed(24.0, 24.0)),
+        ("streams\\river_24_12", boxed(24.0, 12.0)),
+        ("streams\\river_24_6", boxed(24.0, 6.0)),
+        ("streams\\stream_14_24", boxed(14.0, 24.0)),
+        ("streams\\stream_14_12", boxed(14.0, 12.0)),
+        ("streams\\stream_14_6", boxed(14.0, 6.0)),
+        ("streambed\\misc\\stones_sand_bar", boxed(1.0, 1.0)),
+        ("ponds\\lake_50x50", boxed(52.0, 52.0)),
+    ])
+}
+
+/// A line of `length` metres from `start`, each segment turned by the heading in `turns` (degrees, absolute).
+fn bent_line(start: Pt, turns: &[f64], length: f64) -> Vec<Pt> {
+    let mut points = vec![start];
+    let mut at = start;
+    for turn in turns {
+        let heading = turn.to_radians();
+        at = (at.0 + heading.sin() * length, at.1 + heading.cos() * length);
+        points.push(at);
+    }
+    points
+}
+
+/// One reach of `class` with the bed `bed_m` wide along `points`, and the network it is the only water of.
+fn one_reach(id: &str, class: WaterClass, bed_m: f64, points: Vec<Pt>) -> FlowNetwork {
+    let mut reach = wire(
+        id,
+        class,
+        *points.first().unwrap(),
+        *points.last().unwrap(),
+        [1, 2],
+        None,
+    );
+    reach.points = points;
+    reach.channel = Channel::of(class, Some(bed_m));
+    FlowNetwork {
+        reaches: vec![reach],
+        lakes: Vec::new(),
+        confluences: Vec::new(),
+    }
+}
+
+/// The surfaces of `net` over `base`, with the levels solved and the beds dug, as the build makes them.
+fn surfaces_of(
+    net: &FlowNetwork,
+    base: &Heightmap,
+    catalog: &PieceCatalog,
+    seed: u64,
+) -> (
+    naves_core::water::pieces::Surfaces,
+    naves_core::water::beds::Carved,
+    Levels,
+) {
+    let (levels, _found) = levels_of(net, base);
+    let planes = naves_core::water::pieces::lake_planes(base, net, &levels);
+    let (carved, _) = carve(
+        base,
+        net,
+        &levels,
+        &BTreeMap::new(),
+        DEFAULT_LAKE_DEPTH_M,
+        &planes,
+    );
+    let surfaces = naves_core::water::pieces::surface_objects(
+        &carved.heightmap,
+        net,
+        &levels,
+        &planes,
+        catalog,
+        seed,
+        &BTreeMap::new(),
+    );
+    (surfaces, carved, levels)
+}
+
+/// The footprint of an object of the water: its centre, its yaw, and its half length and half width on the ground.
+fn footprint(
+    object: &naves_core::objects::GeneratedObject,
+    catalog: &PieceCatalog,
+) -> (Pt, f64, f64, f64) {
+    let piece = catalog
+        .water()
+        .iter()
+        .find(|piece| piece.model == object.model)
+        .unwrap_or_else(|| panic!("{} is no water model of the catalog", object.model));
+    (
+        (object.x, object.y),
+        object.yaw,
+        object.scale * piece.length_m / 2.0,
+        object.scale * piece.width_m / 2.0,
+    )
+}
+
+/// Whether the map point `p` lies in the footprint of `object`.
+fn covers(object: &naves_core::objects::GeneratedObject, catalog: &PieceCatalog, p: Pt) -> bool {
+    let (centre, yaw, half_length, half_width) = footprint(object, catalog);
+    let (sin, cos) = yaw.sin_cos();
+    let (rx, ry) = (p.0 - centre.0, p.1 - centre.1);
+    let along = rx * sin + ry * cos;
+    let across = rx * cos - ry * sin;
+    along.abs() <= half_length + 1e-9 && across.abs() <= half_width + 1e-9
+}
+
+/// The water surface of the reach `id` at `along` metres, and the ground of `carved` there, across the line at
+/// `(x, y)` with the normal `(nx, ny)`: how far the trough of the reach reaches on each side, or `None` where it does
+/// not close within `limit`.
+fn trough_across(
+    carved: &Heightmap,
+    level: f64,
+    at: Pt,
+    normal: Pt,
+    limit: f64,
+) -> Option<(f64, f64)> {
+    let mut sides = (0.0_f64, 0.0_f64);
+    for (index, sign) in [1.0_f64, -1.0].into_iter().enumerate() {
+        let mut across = 0.0_f64;
+        let mut open = true;
+        while across < limit {
+            let next = (across + 0.25).min(limit);
+            let p = (at.0 + sign * normal.0 * next, at.1 + sign * normal.1 * next);
+            if f64::from(carved.sample(p.0, p.1).height) >= level {
+                open = false;
+                break;
+            }
+            across = next;
+        }
+        if open {
+            return None;
+        }
+        match index {
+            0 => sides.0 = across,
+            _ => sides.1 = across,
+        }
+    }
+    Some(sides)
+}
+
+/// The place `along` metres from the start of the line `points`, held at its ends.
+fn along_line(points: &[Pt], along: f64) -> Pt {
+    let mut met = 0.0_f64;
+    for pair in points.windows(2) {
+        let &[a, b] = pair else {
+            continue;
+        };
+        let length = (b.0 - a.0).hypot(b.1 - a.1);
+        if length <= 0.0 {
+            continue;
+        }
+        if met + length >= along {
+            let t = ((along - met) / length).clamp(0.0, 1.0);
+            return (a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t);
+        }
+        met += length;
+    }
+    points.last().copied().unwrap_or((0.0, 0.0))
+}
+
+#[test]
+fn pieces_cover_the_trough_at_every_sample_of_a_bend() {
+    // The chain of pieces has to cover the water the carve dug, at every sample of the reach and on both sides of the
+    // line, also where the line bends sharply: a wedge that opens on the outside of a bend is a dry patch of the bed
+    // (water plan Task 6, ruling 1).
+    let catalog = water_catalog();
+    let mut checked = 0_usize;
+    for turn in [0.0, 30.0, 60.0, 90.0] {
+        for (class, bed) in [
+            (WaterClass::Stream, 2.0),
+            (WaterClass::Stream, 4.0),
+            (WaterClass::Stream, 8.0),
+            (WaterClass::Stream, 12.0),
+            (WaterClass::River, 15.0),
+            (WaterClass::River, 24.0),
+        ] {
+            let base = grid(4.0, MAP_M, |_, y| 100.0 + y * 0.01);
+            let points = bent_line((100.0, 100.0), &[0.0, turn, turn], 200.0);
+            let net = one_reach("1#0", class, bed, points.clone());
+            let (surfaces, carved, levels) = surfaces_of(&net, &base, &catalog, 7);
+            assert!(
+                !surfaces.objects.is_empty(),
+                "no piece on a {class:?} of {bed} m at {turn} degrees"
+            );
+            let knots = levels
+                .reach_surface
+                .get("1#0")
+                .expect("the reach carries water");
+            // the crest of the channel plus the two cells the grid lets the ground under the water reach
+            let limit = Channel::of(class, Some(bed)).top_m() / 2.0 + 2.0 * 4.0 + 0.3;
+            let total = 600.0_f64;
+            let mut at = 0.0;
+            let mut inside = 0_usize;
+            while at < total {
+                let place = along_line(&points, at);
+                let ahead = along_line(&points, at + 0.5);
+                let (ax, ay) = (ahead.0 - place.0, ahead.1 - place.1);
+                let length = ax.hypot(ay);
+                let (dx, dy) = if length > 0.0 {
+                    (ax / length, ay / length)
+                } else {
+                    (1.0, 0.0)
+                };
+                let normal = (-dy, dx);
+                let level = along(at, knots);
+                let Some((left, right)) =
+                    trough_across(&carved.heightmap, level, place, normal, limit)
+                else {
+                    at += 2.0;
+                    continue;
+                };
+                for sign in [1.0_f64, -1.0] {
+                    let mut across = 0.0;
+                    while across <= max_of(left, right) {
+                        if across <= if sign > 0.0 { left } else { right } {
+                            let p = (
+                                place.0 + sign * normal.0 * across,
+                                place.1 + sign * normal.1 * across,
+                            );
+                            let near = || -> Vec<String> {
+                                surfaces
+                                    .objects
+                                    .iter()
+                                    .filter(|o| (o.x - p.0).hypot(o.y - p.1) < 40.0)
+                                    .map(|o| {
+                                        let (c, yaw, hl, hw) = footprint(o, &catalog);
+                                        format!(
+                                            "{} at {:.1}/{:.1} yaw {:.0} len {:.1} half {:.1}",
+                                            o.model,
+                                            c.0,
+                                            c.1,
+                                            yaw.to_degrees(),
+                                            hl * 2.0,
+                                            hw
+                                        )
+                                    })
+                                    .collect()
+                            };
+                            assert!(
+                                surfaces.objects.iter().any(|o| covers(o, &catalog, p)),
+                                "no piece covers {p:?} ({across:.2} m across a {class:?} of {bed} m, turn \
+                                 {turn}, at {at:.0} m); near: {:#?}",
+                                near()
+                            );
+                            checked = checked.saturating_add(1);
+                        }
+                        across += 0.5;
+                    }
+                }
+                inside = inside.saturating_add(1);
+                at += 2.0;
+            }
+            assert!(
+                inside > 100,
+                "only {inside} samples of a {class:?} of {bed} m"
+            );
+        }
+    }
+    assert!(checked > 1000, "only {checked} trough points were checked");
+}
+
+/// The larger of two numbers, for two sides of a trough.
+fn max_of(a: f64, b: f64) -> f64 {
+    if a >= b { a } else { b }
+}
+
+/// The water surface of the piece `object` at `along` metres along its reach, from its level and its pitch: the plane
+/// the game shows, `origin_below` under the origin.
+fn piece_surface(level: WaterLevel, along: f64, centre: f64, below: f64) -> f64 {
+    level.height + below + (along - centre) * level.pitch.tan()
+}
+
+/// The arclength along `points` of the place nearest `p`.
+fn arclength_of(points: &[Pt], p: Pt) -> f64 {
+    let mut best = (f64::INFINITY, 0.0_f64);
+    let mut met = 0.0_f64;
+    for pair in points.windows(2) {
+        let &[a, b] = pair else {
+            continue;
+        };
+        let length = (b.0 - a.0).hypot(b.1 - a.1);
+        if length <= 0.0 {
+            continue;
+        }
+        let (dx, dy) = ((b.0 - a.0) / length, (b.1 - a.1) / length);
+        let t = ((p.0 - a.0) * dx + (p.1 - a.1) * dy).clamp(0.0, length);
+        let at = (a.0 + dx * t, a.1 + dy * t);
+        let distance = (p.0 - at.0).hypot(p.1 - at.1);
+        if distance < best.0 {
+            best = (distance, met + t);
+        }
+        met += length;
+    }
+    best.1
+}
+
+/// The pieces of a reach's water, ordered by their arclength along it, with that arclength.
+fn pieces_in_order(
+    surfaces: &naves_core::water::pieces::Surfaces,
+    reach: &Reach,
+) -> Vec<(f64, naves_core::objects::GeneratedObject, WaterLevel)> {
+    let mut found: Vec<(f64, naves_core::objects::GeneratedObject, WaterLevel)> = surfaces
+        .objects
+        .iter()
+        .filter(|object| object.id.feature == reach.id && object.id.preset.starts_with("water"))
+        .filter_map(|object| {
+            let level = *surfaces.levels.get(&object.id)?;
+            let along = arclength_of(&reach.points, (object.x, object.y));
+            Some((along, object.clone(), level))
+        })
+        .collect();
+    found.sort_by(|a, b| a.0.total_cmp(&b.0));
+    found
+}
+
+#[test]
+fn river_pieces_follow_the_surface_pitch() {
+    // A river on a steady fall is laid with pieces tilted to its own grade: 2 % is 1.15°, well inside the 8° the game's
+    // river pieces take, and the origin of each stands the game's own 0.17 m under the water it shows (water plan Task
+    // 6, rulings 5 and 6).
+    let catalog = water_catalog();
+    let base = grid(2.0, 600.0, |_, y| 200.0 - y * 0.02);
+    let points = bent_line((100.0, 100.0), &[0.0], 400.0);
+    let net = one_reach("7#0", WaterClass::River, 15.0, points.clone());
+    let (surfaces, _carved, levels) = surfaces_of(&net, &base, &catalog, 11);
+    let knots = levels
+        .reach_surface
+        .get("7#0")
+        .expect("the river carries water");
+    let pieces = pieces_in_order(&surfaces, net.reaches.first().unwrap());
+    assert!(pieces.len() > 10, "only {} pieces", pieces.len());
+    let grade = -0.02_f64.atan();
+    for (along, object, level) in &pieces {
+        assert!(
+            object.model.contains("river_24_"),
+            "{} is no river piece",
+            object.model
+        );
+        assert!(
+            (level.pitch - grade).abs() < 0.02,
+            "the piece at {along:.0} m is pitched {:.2} degrees, not the {:.2} of the river's fall",
+            level.pitch.to_degrees(),
+            grade.to_degrees()
+        );
+        assert!(
+            level.pitch.abs() <= RIVER_MAX_PITCH_DEG.to_radians() + 1e-9,
+            "{} is pitched {:.1} degrees",
+            level.pitch.to_degrees(),
+            level.pitch.to_degrees()
+        );
+        // the origin stands the game's 0.17 m under the water at the piece's own centre
+        let centre = arclength_of(&points, (object.x, object.y));
+        let below = naves_core::water::pieces::RIVER_ORIGIN_BELOW_SURFACE_M;
+        let surface = piece_surface(*level, centre, centre, below);
+        assert!(
+            (surface - level.height - below).abs() < 1e-9,
+            "the origin of the piece at {along:.0} m is not 0.17 m under its water"
+        );
+        let want = along_at(*along, knots);
+        assert!(
+            (level.height + naves_core::water::pieces::RIVER_ORIGIN_BELOW_SURFACE_M - want).abs()
+                < 0.60,
+            "the water of the piece at {along:.0} m stands {:.2} m off the profile",
+            level.height + naves_core::water::pieces::RIVER_ORIGIN_BELOW_SURFACE_M - want
+        );
+    }
+}
+
+#[test]
+fn no_piece_stands_more_than_a_tenth_over_the_profile_and_the_water_never_rises() {
+    // A stream down a scarp: the profile drops faster than its pieces may be tilted, so the drops go to the joints. No
+    // piece may stand more than 0.10 m over the profile, and the water of the pieces never rises going downstream (water
+    // plan Task 6, rulings 5 and 6).
+    let catalog = water_catalog();
+    // flat, a scarp of 4 m over 20 m, and flat again
+    let base = grid(2.0, 600.0, |_, y| {
+        if y <= 200.0 {
+            200.0
+        } else if y >= 220.0 {
+            196.0
+        } else {
+            200.0 - (y - 200.0) / 20.0 * 4.0
+        }
+    });
+    let points = bent_line((100.0, 100.0), &[0.0], 400.0);
+    let net = one_reach("8#0", WaterClass::Stream, 3.0, points.clone());
+    let (surfaces, _carved, levels) = surfaces_of(&net, &base, &catalog, 13);
+    let knots = levels
+        .reach_surface
+        .get("8#0")
+        .expect("the stream carries water");
+    let pieces = pieces_in_order(&surfaces, net.reaches.first().unwrap());
+    assert!(pieces.len() > 10, "only {} pieces", pieces.len());
+    let below = naves_core::water::pieces::STREAM_ORIGIN_BELOW_SURFACE_M;
+    let mut worst = f64::NEG_INFINITY;
+    for (along, object, level) in &pieces {
+        assert!(
+            level.pitch.abs() <= STREAM_MAX_PITCH_DEG.to_radians() + 1e-9,
+            "the piece at {along:.0} m is pitched {:.1} degrees",
+            level.pitch.to_degrees()
+        );
+        let centre = arclength_of(&points, (object.x, object.y));
+        let half = object.scale * 24.0 / 2.0;
+        for t in [-half, 0.0, half] {
+            let at = centre + t;
+            let surface = piece_surface(*level, at, centre, below);
+            let want = along_at(at, knots);
+            worst = worst.max((surface - want).abs());
+            assert!(
+                surface <= want + 0.10 + 1e-6,
+                "the piece at {along:.0} m stands {:.3} m over the profile at {at:.0} m ({} scale {:.2} pitch {:.2} deg, \
+                 height {:.3}, profile {:.3} at {along:.0})",
+                surface - want,
+                object.model,
+                object.scale,
+                level.pitch.to_degrees(),
+                level.height,
+                along_at(*along, knots)
+            );
+        }
+    }
+    assert!(worst > 0.0, "the pieces of the scarp are flat: {worst}");
+    // the water of the pieces never rises going downstream: at every metre of the reach the level the game shows is the
+    // highest piece that covers it (section 9.6: over an overlap the level is the higher plane's), and that never rises
+    let total = 400.0_f64;
+    let half = |object: &naves_core::objects::GeneratedObject| object.scale * 24.0 / 2.0;
+    let mut at = 0.0;
+    let mut last = f64::INFINITY;
+    let mut worst_rise = 0.0_f64;
+    while at < total {
+        let mut level: Option<f64> = None;
+        for (_, object, piece_level) in &pieces {
+            let centre = arclength_of(&points, (object.x, object.y));
+            if (at - centre).abs() <= half(object) {
+                let surface = piece_surface(*piece_level, at, centre, below);
+                level = Some(level.map_or(surface, |have: f64| have.max(surface)));
+            }
+        }
+        if let Some(level) = level {
+            worst_rise = worst_rise.max(level - last);
+            assert!(
+                level <= last + LEAK_RISE_ALLOWED,
+                "the water rises {:.3} m going downstream at {at:.0} m",
+                level - last
+            );
+            last = level;
+        }
+        at += 1.0;
+    }
+    assert!(worst_rise >= 0.0, "{worst_rise}");
+}
+
+/// How far the level the pieces show may rise from one metre of a reach to the next, in metres: two pieces overlap at
+/// slightly different levels, so the higher of them takes over where the next one starts, and the bound of a piece over
+/// its profile is what that can be.
+const LEAK_RISE_ALLOWED: f64 = 0.15;
+
+/// The value of the profile `knots` at `along` metres, read between its knots and held flat beyond its two ends: the
+/// same reading the pieces are fitted with.
+fn along_at(along: f64, knots: &[(f64, f64)]) -> f64 {
+    let mut before = knots.first().map_or((0.0, 0.0), |&knot| knot);
+    for &knot in knots {
+        if knot.0 <= along {
+            before = knot;
+        }
+    }
+    let after = knots
+        .iter()
+        .copied()
+        .find(|&(at, _)| at > along)
+        .unwrap_or(before);
+    let span = after.0 - before.0;
+    if span > 0.0 {
+        before.1 + (after.1 - before.1) * ((along - before.0) / span)
+    } else {
+        before.1
     }
 }

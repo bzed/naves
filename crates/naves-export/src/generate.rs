@@ -1162,9 +1162,11 @@ fn water_plan(
         network.lakes.len(),
         started.elapsed().as_secs_f64()
     ));
+    let planes = naves_core::water::pieces::lake_planes(base, &network, &levels);
     WaterPlan {
         network,
         levels,
+        planes,
         lake_depth_m: input.lake_depth_m,
         findings,
     }
@@ -2019,6 +2021,9 @@ pub struct WaterPlan {
     pub levels: naves_core::water::levels::Levels,
     /// The project's `[water] lake_depth_m`.
     pub lake_depth_m: f64,
+    /// The plan of the lake planes, made before the beds are dug so that the carve raises the ground inside a plane and
+    /// outside the outline above the water (water plan Task 6, ruling 9).
+    pub planes: naves_core::water::pieces::LakePlanes,
     /// What the network and the levels found (`waterway_uphill` and the network's own findings): the findings of the
     /// stage, which the next task brings into the report.
     pub findings: Vec<Violation>,
@@ -6594,6 +6599,7 @@ impl Dug {
                 &plan.levels,
                 &BTreeMap::new(),
                 plan.lake_depth_m,
+                &plan.planes,
             );
             progress(&format!(
                 "Water beds: {} strips, {:.0} m3 cut, {:.0} m3 fill, {} deep cuts, the deepest {:.1} m ({:.2} s)",
@@ -8649,6 +8655,20 @@ pub(crate) fn generate_in_pool(
     }
     let mut generated = road_objects(&roads.net);
     generated.extend(std::mem::take(&mut rail_track.objects));
+    // the visible water of the map: the pieces of every reach, the stones and the lake planes (water plan Task 6). They
+    // go in before the user's edits, so that an edit may be pinned to the identity of a water object
+    let water_surfaces = roads.water.as_ref().and_then(|plan| {
+        let catalog = roads.catalog.as_ref()?;
+        Some(naves_core::water::pieces::surface_objects(
+            &heightmap,
+            &plan.network,
+            &plan.levels,
+            &plan.planes,
+            catalog,
+            project.vegetation.seed,
+            &BTreeMap::new(),
+        ))
+    });
     let placed_edits = apply_object_edits(
         &mut generated,
         resolved,
@@ -8667,6 +8687,13 @@ pub(crate) fn generate_in_pool(
     } else {
         Vec::new()
     };
+    let mut water_findings: Vec<Violation> = Vec::new();
+    let mut water_warnings: Vec<String> = Vec::new();
+    if let Some(surfaces) = water_surfaces.as_ref() {
+        generated.extend(surfaces.objects.iter().cloned());
+        water_findings.clone_from(&surfaces.findings);
+        water_warnings.clone_from(&surfaces.warnings);
+    }
     let (placed, mut orphans, applied) = apply_overrides(&generated, &overrides);
     // what the build applied of these objects: the edits of the old `edits/overrides.toml` are not objects.toml entries
     let mut edited = applied.iter().filter(|id| new_ids.contains(id)).count();
@@ -8679,6 +8706,15 @@ pub(crate) fn generate_in_pool(
         roads.catalog.as_ref(),
         &generated,
     );
+    // a water piece stands with its origin below the water surface it shows, and a lake plane with its origin under the
+    // level of its lake: the game's own figures, which `surface_objects` has solved (water plan Task 6, ruling 5)
+    if let Some(surfaces) = water_surfaces.as_ref() {
+        for (object, height) in objects.iter().zip(heights.iter_mut()) {
+            if let Some(level) = object.id.as_ref().and_then(|id| surfaces.levels.get(id)) {
+                *height = narrow(level.height);
+            }
+        }
+    }
     // a rail bridge stands with its rail top where the track's rail heads are, `RAIL_HEAD_ABOVE_PROFILE_M` above the profile: its
     // origin is the deck's height below that
     for (object, height) in objects.iter().zip(heights.iter_mut()) {
@@ -8711,6 +8747,14 @@ pub(crate) fn generate_in_pool(
     let pitches: Vec<f64> = objects
         .iter()
         .map(|object| {
+            // a water piece is tilted to the water surface of its reach
+            if let Some(level) = object
+                .id
+                .as_ref()
+                .and_then(|id| water_surfaces.as_ref()?.levels.get(id))
+            {
+                return level.pitch;
+            }
             object
                 .id
                 .as_ref()
@@ -8735,6 +8779,7 @@ pub(crate) fn generate_in_pool(
     };
 
     let (mut surfaces, mut warnings) = decide_ground(project, &sources, &heightmap, progress)?;
+    warnings.extend(water_warnings);
     if !unprojected.is_empty() {
         warnings.push(format!(
             "{} edit(s) in edits/objects.toml cannot be placed on the map: their position cannot be projected; they \

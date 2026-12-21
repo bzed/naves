@@ -315,11 +315,19 @@ pub enum Rule {
     /// deepest that a player wades through instead of swimming (spec 5.5, water plan Task 5). The message names the
     /// lake, the depth its water reaches and the depth of the bed its setting asks for.
     LakeTooShallow,
+    /// A river wider than the rows of pieces may cover, or a reach of any class wider than its pieces at the largest
+    /// scale: the outermost rows reach over the bank (spec 5.5, water plan Task 6). The message names the reach, the
+    /// width the water needs and the width the rows cover.
+    RiverWiderThanPieces,
+    /// Water where it should not be seen: the water of a reach standing over the ground outside its banks along a run
+    /// of the reach, or the ground inside a lake's plane and outside its outline lying under the surface (spec 5.5,
+    /// water plan Task 6). The message names the water, how far it stands over and how long the run is.
+    WaterLeak,
 }
 
 impl Rule {
     /// Every rule, in the order violations are sorted.
-    pub const ALL: [Rule; 96] = [
+    pub const ALL: [Rule; 98] = [
         Rule::RoadNotDrivable,
         Rule::RoadMissesTerrain,
         Rule::PathTooSteep,
@@ -416,6 +424,8 @@ impl Rule {
         Rule::WaterwayLoopCut,
         Rule::WaterwayUphill,
         Rule::LakeTooShallow,
+        Rule::RiverWiderThanPieces,
+        Rule::WaterLeak,
     ];
 
     /// Whether only `naves build` reports the rule (it needs work that the roads views do not do), so that the
@@ -461,6 +471,8 @@ impl Rule {
                 | Rule::WaterwayLoopCut
                 | Rule::WaterwayUphill
                 | Rule::LakeTooShallow
+                | Rule::RiverWiderThanPieces
+                | Rule::WaterLeak
         )
     }
 
@@ -564,6 +576,8 @@ impl Rule {
             Rule::WaterwayLoopCut => "waterway_loop_cut",
             Rule::WaterwayUphill => "waterway_uphill",
             Rule::LakeTooShallow => "lake_too_shallow",
+            Rule::RiverWiderThanPieces => "river_wider_than_pieces",
+            Rule::WaterLeak => "water_leak",
         }
     }
 }

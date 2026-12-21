@@ -774,6 +774,7 @@ fn a_lake_s_dug_vertices_are_held_below_its_level() {
         &water_plan.levels,
         &std::collections::BTreeMap::new(),
         p.water.lake_depth_m,
+        &water_plan.planes,
     );
     let level = water_plan
         .levels
@@ -935,6 +936,7 @@ fn the_slope_between_a_track_and_its_road_keeps_the_bed_it_crosses() {
         &water_plan.levels,
         &std::collections::BTreeMap::new(),
         p.water.lake_depth_m,
+        &water_plan.planes,
     );
     let cell = f64::from(on.heightmap.cell_m);
     let size = usize::try_from(on.heightmap.size).unwrap();
@@ -1046,6 +1048,7 @@ fn a_lake_s_dug_ground_is_in_the_final_ground_of_a_grid_build() {
         &water_plan.levels,
         &std::collections::BTreeMap::new(),
         p.water.lake_depth_m,
+        &water_plan.planes,
     );
     let dug = off
         .base
@@ -1102,6 +1105,7 @@ fn the_cutting_of_a_river_across_a_crest_is_in_the_final_ground_of_a_grid_build(
         &water_plan.levels,
         &std::collections::BTreeMap::new(),
         p.water.lake_depth_m,
+        &water_plan.planes,
     );
     let deepest = off
         .base

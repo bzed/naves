@@ -429,6 +429,31 @@ should be swimmable is drawn too small in OpenStreetMap, or the project's depth 
 `lake_depth_m` (no lower than 1.5 m, the depth a player swims in) or accept the shallow water. Only the build reports it,
 not the GUI or the MCP tools.
 
+**`river_wider_than_pieces` (warning)**
+A reach of water is wider than the rows of the game's water pieces cover. A river is laid with rows of `river_24`
+pieces side by side, 4 rows at most, which reach 90 m across; a stream is laid with one `stream_14` piece, 16.8 m wide at
+the largest scale. The finding names the reach, the width the water needs on one side of its centre line and the width
+the rows reach. The water is laid as wide as the pieces allow, so the outermost rows reach over the bank: narrow the
+waterway in OpenStreetMap (a `width` tag on the way, or a smaller area of a river) or accept the wider water. Only the
+build reports it, not the GUI or the MCP tools.
+
+**`water_leak` (warning)**
+Water where it should not be seen. Two cases give the finding:
+
+- **A reach.** The trough of a reach does not close within the crest of its channel: the ground beside the water lies
+  under the water surface along a run of the reach, so the edge of the water sheet lies on the bank. The finding names
+  the reach, how far the water stands over that ground and how long the run is. It is the level solve's water standing
+  over the ground — a lake backing a reach up, or a reach on a cross slope — and it is the level solve's finding as
+  well (`waterway_uphill`); what to do is what that one says.
+- **A lake.** A lake is covered with square planes of the game (`lake_50x50`), and the ground inside a plane but outside
+  the lake's outline is raised 0.1 m over the water so that no water is seen on land. Where that would raise the ground
+  by more than 1 m the square is split into four, down to about 6.5 m, but where it still lies under the water — a
+  waterway that flows in or out keeps its own ground, and so does the last square of a lake with a ragged shore — the
+  water is seen over the land there. The finding names the lake and how far the water lies over the ground. Draw the
+  lake's outline more closely in OpenStreetMap, or accept the water at its shore.
+
+Only the build reports it, not the GUI or the MCP tools.
+
 ## Vegetation
 
 The vegetation stage is not switched on yet (see [Vegetation](vegetation.md)); these findings are those it will give.

@@ -63,6 +63,7 @@ use crate::profile::{CHANNEL_RANK, RoadStrip};
 use crate::validate::{Rule, Violation};
 use crate::water::levels::Levels;
 use crate::water::network::{FlowNetwork, Lake, Reach};
+use crate::water::pieces::{LAKE_GROUND_ABOVE_M, LakePlanes};
 use crate::water::{BANK_FREEBOARD_M, DEFAULT_LAKE_DEPTH_M, SWIM_DEPTH_M};
 
 /// How far from the centre line of a channel its cut may reach, in metres: beyond the top of its banks a cutting goes
@@ -143,6 +144,7 @@ pub fn carve(
     levels: &Levels,
     spans: &BTreeMap<String, Vec<(f64, f64)>>,
     lake_depth_m: f64,
+    planes: &LakePlanes,
 ) -> (Carved, Vec<Violation>) {
     let _span = tracing::debug_span!("fn.water.carve").entered();
     let cell = f64::from(base.cell_m);
@@ -159,14 +161,18 @@ pub fn carve(
         narrow: BTreeMap::new(),
         shallow: Vec::new(),
         lake: BTreeSet::new(),
+        raised: BTreeSet::new(),
         ring: BTreeMap::new(),
     };
     for reach in &net.reaches {
         let out = spans.get(&reach.id).map_or(&[][..], Vec::as_slice);
         dig_reach(base, reach, levels, cell, out, &mut bed);
     }
+    let mut leaks: Vec<Violation> = Vec::new();
     for lake in &net.lakes {
-        dig_lake(base, lake, levels, depth, cell, &mut bed);
+        if let Some(found) = dig_lake(base, lake, levels, depth, cell, &mut bed, planes) {
+            leaks.push(found);
+        }
     }
     // the lowest claim wins a vertex, which `Bed::claim` already keeps: the ground is written once per vertex
     let mut heightmap = base.clone();
@@ -212,13 +218,19 @@ pub fn carve(
             *flag = true;
         }
     }
+    // the ground the lake planes raised is held as a lake's bed is: a road may not fill it back under the water
+    for &vertex in &bed.raised {
+        if let Some(flag) = held.get_mut(vertex) {
+            *flag = true;
+        }
+    }
     let ring: Vec<(usize, f64)> = bed
         .ring
         .iter()
         .filter(|(vertex, _)| !held.get(**vertex).copied().unwrap_or(false))
         .map(|(&vertex, &surface)| (vertex, surface))
         .collect();
-    let mut found: Vec<Violation> = Vec::new();
+    let mut found: Vec<Violation> = leaks;
     for (lake, reached_m, at) in &bed.shallow {
         found.push(too_shallow(lake, *reached_m, *at, depth, levels));
     }
@@ -612,6 +624,9 @@ struct Bed {
     shallow: Vec<(Lake, f64, Pt)>,
     /// Every vertex in the water of a lake, dug or not: the water holds them all (review finding N12).
     lake: BTreeSet<usize>,
+    /// The vertices a lake's plane raised out of its water: the ground inside a plane and outside the outline, which is
+    /// held as a lake's bed is (water plan Task 6, ruling 9).
+    raised: BTreeSet<usize>,
     /// The vertices of the crest of a bank that lie beyond the channel's own top width, with the surface of the water they
     /// keep in: the water does not hold them, and a road or a track may shape them (review finding N9).
     ring: BTreeMap<usize, f64>,
@@ -1146,28 +1161,21 @@ fn dig_lake(
     depth_m: f64,
     cell: f64,
     bed: &mut Bed,
-) {
-    let Some(&level) = levels.lake_level.get(&lake.id) else {
-        return;
-    };
+    planes: &LakePlanes,
+) -> Option<Violation> {
+    let &level = levels.lake_level.get(&lake.id)?;
     if lake.intermittent || !level.is_finite() || lake.outline.len() < 4 {
-        return;
+        return None;
     }
-    let Some((lo, hi)) = line_box(&lake.outline) else {
-        return;
-    };
-    let Some(box_) = grid_box(base, lo, hi) else {
-        return;
-    };
+    let (lo, hi) = line_box(&lake.outline)?;
+    let box_ = grid_box(base, lo, hi)?;
     let width = usize::try_from(box_.cols.1.saturating_sub(box_.cols.0))
         .unwrap_or(0)
         .saturating_add(1);
     let height = usize::try_from(box_.rows.1.saturating_sub(box_.rows.0))
         .unwrap_or(0)
         .saturating_add(1);
-    let Some(cells) = width.checked_mul(height) else {
-        return;
-    };
+    let cells = width.checked_mul(height)?;
     // what lies in the water, even-odd over the outline and the islands
     let mut inside = vec![false; cells];
     fill_inside(lake, box_, cell, width, &mut inside);
@@ -1214,6 +1222,84 @@ fn dig_lake(
     {
         bed.shallow.push((lake.clone(), deepest_m, at));
     }
+    raise_planes(base, lake, level, planes, cell, box_, width, &inside, bed)
+}
+
+/// Raises the ground of `lake` inside the planes that cover it and outside its water to
+/// [`LAKE_GROUND_ABOVE_M`] over the surface, holds it as a lake's bed is held, and reports what still lies under the
+/// water (water plan Task 6, ruling 9).
+///
+/// A channel that flows in or out of the lake keeps its own ground, and so does the cell of a shore no square reaches.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "one input per part of the lake: the map, its box, its water, the level and the plan"
+)]
+fn raise_planes(
+    base: &Heightmap,
+    lake: &Lake,
+    level: f64,
+    planes: &LakePlanes,
+    cell: f64,
+    box_: Box,
+    width: usize,
+    inside: &[bool],
+    bed: &mut Bed,
+) -> Option<Violation> {
+    let mut leak: Option<(f64, Pt)> = None;
+    for plane in planes.of_lake(&lake.id) {
+        let Some(plane_box) = grid_box(
+            base,
+            (plane.centre.0 - plane.side_m, plane.centre.1 - plane.side_m),
+            (plane.centre.0 + plane.side_m, plane.centre.1 + plane.side_m),
+        ) else {
+            continue;
+        };
+        for row in plane_box.rows.0..=plane_box.rows.1 {
+            for col in plane_box.cols.0..=plane_box.cols.1 {
+                let at = (f64::from(col) * cell, f64::from(row) * cell);
+                if !plane.holds(at) {
+                    continue;
+                }
+                // the water the lake dug is its own: nothing is raised there, and it is no leak
+                let offset = offset_of(box_, col, row, width);
+                if inside.get(offset).copied().unwrap_or(false) {
+                    continue;
+                }
+                let vertex = vertex_index(base, col, row);
+                // a channel that flows in or out keeps its own ground
+                if bed.inside.contains(&vertex) {
+                    continue;
+                }
+                let Some(&own) = base.h.get(vertex) else {
+                    continue;
+                };
+                let own = f64::from(own);
+                let target = level + LAKE_GROUND_ABOVE_M;
+                if target > own {
+                    bed.fill(vertex, target, own);
+                    bed.raised.insert(vertex);
+                }
+                // what still lies under the surface after that is the water standing over land
+                let after = bed.targets.get(&vertex).copied().unwrap_or(own);
+                if after.is_finite() && after < level {
+                    let depth = level - after;
+                    if leak.is_none_or(|(worst, _)| depth > worst) {
+                        leak = Some((depth, at));
+                    }
+                }
+            }
+        }
+    }
+    leak.map(|(depth, at)| Violation {
+        rule: Rule::WaterLeak,
+        at,
+        message: format!(
+            "the water of lake {} lies up to {depth:.2} m over the ground outside its outline, inside one of its \
+             planes: the ground there stands only {LAKE_GROUND_ABOVE_M:.1} m over the water where a plane reaches \
+             beyond the shore, and the channel of a waterway that flows in or out of the lake keeps its own ground",
+            lake.id
+        ),
+    })
 }
 
 /// Marks the vertices of the box in `box_` that lie in the water of `lake`, row by row and even-odd over its outline
