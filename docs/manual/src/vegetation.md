@@ -25,7 +25,7 @@ terrain under them, and your edits of trees are kept by place (see below).
 | What | From | Placed as |
 |---|---|---|
 | Forest | WorldCover tree cover, and OpenStreetMap `landuse=forest`, `natural=wood` | trees in stands, each tree spaced by its crown and at least 3 m from the next (see *Stands and crowns* below); the species of the stand, which come from the altitude band or from the `species`, `genus` and `leaf_type` of the OpenStreetMap area |
-| Forest edge | the outline of a forest | a band 15 m real wide with the smaller trees and bushes |
+| Forest edge | the outline of a forest | a soft edge that wanders with the outline: hedge bushes in clumps outside it, bushes, small trees and a few wild fruit trees inside it (see *The forest edge* below) |
 | Undergrowth | inside a forest | bushes inside a forest, 50 per hectare (one per 200 m²) in a temperate or cold climate, 25 in a dry one |
 | Scrub | `natural=scrub`, WorldCover shrubland (`natural=heath` is grass ground and gets none) | about 400 objects per hectare at least 3 m apart, on scrub ground: bushes, and every sixteenth object is a small tree (one tree per 400 m²) |
 | Orchards | `landuse=orchard` | trees in rows 8 m apart and 6 m in the row, fruit trees |
@@ -88,6 +88,25 @@ on the other two). Your own bands are never replaced by the profile's species: a
 of beech only on an alpine one, has no stands and thins like the rest of the forest. The bushes of a stand (the
 undergrowth and the bushes of the forest edge) are needleleaved too, from the band's own bushes; where the band has
 none, a stand has no undergrowth.
+
+**The forest edge.** The outline of a forest is not a line: the distance to it is shifted by noise of up to 6 m real
+either way (wavelengths of 45 m and 17 m real), so that the edge wanders. Measured from that shifted outline, in real
+metres, so that a map at half scale has an edge half as wide:
+
+| Distance | What grows |
+|---|---|
+| 10 to 0 m outside | hedge bushes in clumps, from none at 10 m to as many as at the outline (about 40 % of the ground has none) |
+| 0 to 10 m inside | the edge in full: bushes, 90 % of its plants at the outline, falling to 30 % at 15 m, and small trees (size 1 and 2, crown radius up to 5 m, of the species of the stand) |
+| 10 to 18 m inside | the edge fades out and the forest's own trees fade in; undergrowth grows from the outline inward |
+
+Outside the forest nothing of the forest, its edge or its undergrowth grows except on grass, meadow and scrub ground:
+not on fields, orchards, settlement ground, roads or water. A wood of 0.15 ha real still has bushes and trees. In the
+lowest altitude band of a temperate map (below 800 m with the default bands, where the band has broadleaved trees),
+6 % of the edge's trees are wild apple, pear or plum trees (`malus`, `pyrus`, `prunus` models of the tag file marked
+`fruit`, crown radius up to 5 m), 20 % where settlement ground lies within 300 m real; a cold or dry map has none. If a
+band's trees all have a crown larger than 5 m, the edge takes the smallest crown there is. A `[[fill]]` of
+`forest_edge`, `undergrowth` or `forest` keeps its models, spacing and density, and the zones above apply to it too.
+In a dense stand the edge keeps the needleleaved rule.
 
 **Scrub follows the altitude.** Scrub takes its plants from the altitude band at the place, like the undergrowth: in a
 band with broadleaved trees the scrub bushes (rose, elder, blackthorn, hawthorn, hazel) in the share of the band's

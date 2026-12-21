@@ -32,11 +32,11 @@ use naves_core::surround::{
 };
 use naves_core::vegetation::bands::{
     Band, TreeLineProfile, Wander, band_at, default_bands, effective_height_m, in_dense_stand,
-    in_dwarf_patch, project_bands,
+    in_dwarf_patch, in_edge_clump, project_bands,
 };
 use naves_core::vegetation::fills::{
-    ModelCache, PRESET_IDS, VegetationInput, choose_model, choose_model_with, place_fills, presets,
-    project_presets, share_at, stand_bands, vegetation_fills,
+    ModelCache, PRESET_IDS, VegetationInput, choose_model, choose_model_with, edge_real_m,
+    place_fills, presets, project_presets, share_at, stand_bands, vegetation_fills,
 };
 use naves_core::vegetation::forest::{
     Forest, Wood, close_line_gaps, forest, osm_species, paint_forest_floor,
@@ -1363,38 +1363,37 @@ fn edges_get_bushes_and_small_trees() {
         .filter(|o| within_box(o, 0.0, 300.0, 400.0, 700.0))
         .collect();
     assert!(edge.len() >= 8, "{} edge objects", edge.len());
-    // the outer 15 m real are 7.5 m on the map (half scale); the outline is a raster whose forest cells start at
-    // x = 99.6, so nothing stands outside it
+    // design 9.9: the edge reaches from 10 m real outside the shifted outline to 18 m inside it, the forest's own
+    // trees begin 10 m inside it; the outline is a raster whose forest cells start at x = 99.6 (the noise moves the
+    // outline by up to 6 m real, 3 m on the map)
+    let input = v.input();
     assert!(
-        edge.iter().all(|o| (99.5..=109.5).contains(&o.x)),
+        edge.iter()
+            .all(|o| (99.6 - 8.0 - 0.1..=99.6 + 12.0 + 0.1).contains(&o.x)),
         "{:?}",
         edge.iter().map(|o| o.x).fold(f64::MAX, f64::min)
     );
     assert!(edge.iter().any(|o| v.tag(o).kind == ModelKind::Bush));
-    // the forest proper starts where the edge band ends: 15 m real are 7.5 m map from the outline at 99.6
     let inner: Vec<_> = of(&objects, "forest")
         .into_iter()
         .filter(|o| within_box(o, 0.0, 300.0, 400.0, 700.0))
         .collect();
     assert!(inner.len() > 100);
-
-    // the outline is a raster, so its edge is not a straight line: measure from the outline itself
-    let reach = 15.0 * v.p.scale.horizontal;
     assert!(
         inner
             .iter()
-            .all(|o| v.forest.edge_distance_m((o.x, o.y)) > reach),
-        "forest trees in the edge band"
+            .all(|o| edge_real_m(&input, (o.x, o.y)) >= 10.0),
+        "forest trees closer than 10 m real to the shifted outline"
     );
     assert!(
         edge.iter()
-            .all(|o| v.forest.edge_distance_m((o.x, o.y)) <= reach),
-        "edge objects deeper in the forest than the band"
+            .all(|o| (-10.0..=18.0).contains(&edge_real_m(&input, (o.x, o.y)))),
+        "edge objects farther from the shifted outline than the edge reaches"
     );
     assert!(
         edge.iter()
             .filter(|o| v.tag(o).kind == ModelKind::Tree)
-            .all(|o| v.tag(o).size <= 2)
+            .all(|o| v.tag(o).size <= 2 || is_fruit(&v, o))
     );
     // the undergrowth lies inside the forest and is bushes only
     let under: Vec<_> = of(&objects, "undergrowth")
@@ -3067,7 +3066,7 @@ fn outside_stands_the_forest_still_thins() {
         let (zone, stand) = in_stand_zone(&v, 2000.0, at);
         zone && !stand && eff(&v, at) < 1960.0
     };
-    let low = |at| (1560.0..1700.0).contains(&eff(&v, at));
+    let low = |at: (f64, f64)| (1560.0..1700.0).contains(&eff(&v, at)) && at.1 > 130.0;
     let (thin, _) = per_m2(&forest, &open, area);
     let (full, _) = per_m2(&forest, &low, area);
     assert!(thin < 0.8 * full, "{thin} per m2 in the open, {full} below");
@@ -3287,12 +3286,18 @@ fn a_dry_map_has_stands_on_north_slopes_only() {
         assert_eq!(Wander::of(&v.p).profile, TreeLineProfile::Dry);
         let input = v.input();
         let (mut marked, mut full) = (0, 0);
+        // (the forest's own share is below 1 within 18 m real of the shifted outline: places 24 m real or more
+        // inside it only, design 9.9)
         for i in 0..70 {
             for j in 0..70 {
                 let at = (200.0 + 10.0 * f64::from(i), 200.0 + 10.0 * f64::from(j));
                 let (zone, stand) = in_stand_zone(&v, 1500.0, at);
                 // (60 to 150 m below the line: nearer the transition may pick the belt, farther the thinning is mild)
-                if zone && stand && (1350.0..1440.0).contains(&eff(&v, at)) {
+                if zone
+                    && stand
+                    && (1350.0..1440.0).contains(&eff(&v, at))
+                    && edge_real_m(&input, at) >= 24.0
+                {
                     marked += 1;
                     // the whole share of the forest: not thinned
                     if share_at(&input, "forest", at) > 0.999 {
@@ -4917,4 +4922,670 @@ fn a_tree_groups_disc_has_a_hole_only_with_a_fill_of_the_project() {
     assert_eq!(own.len(), default.len());
     assert_eq!(own_centres, centres);
     assert!(own.iter().all(|d| *d == (2, 2.0)), "{own:?}");
+}
+
+// --- the soft forest edge (design 9.9) ------------------------------------------------------------------------------
+
+/// The distance of an object from the outline of the forest in real metres, positive inside, without the noise that
+/// shifts the outline.
+fn plain_real_m(v: &Veg, o: &GeneratedObject) -> f64 {
+    v.forest.signed_edge_m((o.x, o.y)) / v.p.scale.horizontal
+}
+
+/// The forest of 100 to 900 m (`forest_cover`) with the OpenStreetMap areas `osm` laid out by `lay`.
+fn edge_veg(p: Project, hm: Heightmap, lay: impl FnOnce(&mut Osm)) -> Veg {
+    let mut osm = Osm::new(&p);
+    lay(&mut osm);
+    Veg::new(
+        p,
+        Some(&forest_cover),
+        osm.data,
+        Surroundings::default(),
+        hm,
+    )
+}
+
+fn plain_edge() -> Veg {
+    edge_veg(project(), flat_sized(1000.0), |_| {})
+}
+
+/// The edge objects of the square beside the western outline.
+fn west_edge(v: &Veg) -> Vec<GeneratedObject> {
+    v.run(40.0, 100.0, 300.0, 900.0)
+}
+
+#[test]
+fn the_edge_wanders() {
+    // the outline of the forest is the straight line x = 100; the innermost forest tree of every 10 m of it lies at a
+    // distance that varies by more than 4 m real over 400 m
+    let v = plain_edge();
+    let objects = v.run(100.0, 100.0, 300.0, 900.0);
+    let mut innermost: BTreeMap<i64, f64> = BTreeMap::new();
+    for o in of(&objects, "forest")
+        .into_iter()
+        .filter(|o| within_box(o, 0.0, 100.0, 400.0, 900.0))
+    {
+        let strip = ((o.y - 100.0) / 10.0).floor() as i64;
+        let d = plain_real_m(&v, o);
+        let e = innermost.entry(strip).or_insert(d);
+        *e = e.min(d);
+    }
+    let middle: Vec<f64> = (20..60)
+        .filter_map(|s| innermost.get(&s).copied())
+        .collect();
+    assert!(middle.len() >= 38, "{} strips with trees", middle.len());
+    let lo = middle.iter().copied().fold(f64::INFINITY, f64::min);
+    let hi = middle.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    assert!(
+        hi - lo > 4.0,
+        "the innermost trees lie {lo} to {hi} m real inside"
+    );
+    // the forest begins 10 m real from the outline shifted by up to 6 m: where the noise pulls the outline in, trees
+    // stand closer than 10 m to the plain outline (the plain outline allows none)
+    let nearest = innermost.values().copied().fold(f64::INFINITY, f64::min);
+    assert!(
+        nearest < 10.0,
+        "the innermost tree of all stands {nearest} m real inside"
+    );
+}
+
+#[test]
+fn the_edge_goes_from_bushes_to_small_trees_to_forest() {
+    let v = plain_edge();
+    let objects = west_edge(&v);
+    let edge = of(&objects, "forest_edge");
+    let bush_share = |from: f64, to: f64| {
+        let in_range: Vec<_> = edge
+            .iter()
+            .filter(|o| (from..to).contains(&plain_real_m(&v, o)))
+            .collect();
+        assert!(
+            in_range.len() > 30,
+            "{} edge plants at {from} to {to}",
+            in_range.len()
+        );
+        in_range
+            .iter()
+            .filter(|o| v.tag(o).kind == ModelKind::Bush)
+            .count() as f64
+            / in_range.len() as f64
+    };
+    let (at_outline, middle, inside) = (
+        bush_share(0.0, 4.0),
+        bush_share(6.0, 10.0),
+        bush_share(14.0, 24.0),
+    );
+    assert!(at_outline > 0.75, "bushes at the outline: {at_outline}");
+    assert!(
+        at_outline > middle + 0.1 && middle > inside + 0.1,
+        "{at_outline} {middle} {inside}"
+    );
+    assert!(inside < 0.55, "bushes deep in the edge: {inside}");
+    // outside the outline (and the noise) only bushes
+    assert!(
+        edge.iter()
+            .filter(|o| plain_real_m(&v, o) < -6.0)
+            .all(|o| v.tag(o).kind == ModelKind::Bush)
+    );
+    // no tree of size 3 within 4 m real inside the unshifted outline (the forest starts 10 m shifted by up to 6)
+    let trees: Vec<_> = objects
+        .iter()
+        .filter(|o| v.tag(o).kind == ModelKind::Tree && (0.0..4.0).contains(&plain_real_m(&v, o)))
+        .collect();
+    assert!(trees.len() > 5, "{} trees in the first 4 m", trees.len());
+    assert!(trees.iter().all(|o| v.tag(o).size <= 2 || is_fruit(&v, o)));
+    // and the forest proper is there further in, with size 3 trees
+    assert!(
+        of(&objects, "forest")
+            .iter()
+            .any(|o| v.tag(o).size == 3 && plain_real_m(&v, o) > 18.0)
+    );
+}
+
+/// A square of ground of the class `tags` at the given corners, laid beside the forest of 100 to 900 m.
+fn ground_rect(osm: &mut Osm, id: i64, tags: &[(&str, &str)], x0: f64, y0: f64, x1: f64, y1: f64) {
+    osm.rect(id, tags, x0, y0, x1, y1);
+}
+
+#[test]
+fn bushes_reach_into_a_meadow_but_not_onto_a_field() {
+    // a meadow to the west, farmland to the east, a settlement to the north and an orchard to the south
+    let v = edge_veg(project(), flat_sized(1000.0), |osm| {
+        ground_rect(osm, 1, &[("landuse", "meadow")], 0.0, 100.0, 100.0, 900.0);
+        ground_rect(
+            osm,
+            2,
+            &[("landuse", "farmland")],
+            900.0,
+            100.0,
+            1000.0,
+            900.0,
+        );
+        ground_rect(
+            osm,
+            3,
+            &[("landuse", "residential")],
+            100.0,
+            900.0,
+            900.0,
+            1000.0,
+        );
+        ground_rect(osm, 4, &[("landuse", "orchard")], 100.0, 0.0, 900.0, 100.0);
+    });
+    let class_at = |x: f64, y: f64| v.surfaces.at(x, y);
+    assert_eq!(class_at(60.0, 500.0), SurfaceClass::Meadow);
+    assert_eq!(class_at(950.0, 500.0), SurfaceClass::Farmland);
+    assert_eq!(class_at(500.0, 950.0), SurfaceClass::Settlement);
+    assert_eq!(class_at(500.0, 50.0), SurfaceClass::Orchard);
+    let objects = v.run(0.0, 0.0, 1000.0, 1000.0);
+    let outside: Vec<&GeneratedObject> = objects
+        .iter()
+        .filter(|o| {
+            let n = o.id.feature.split([':', '/']).next().unwrap_or_default();
+            matches!(n, "forest" | "forest_edge" | "undergrowth")
+                && v.forest.signed_edge_m((o.x, o.y)) < 0.0
+        })
+        .collect();
+    // on the meadow: some, and none beyond 16 m real (8 m on the map), bushes only
+    let on_meadow = |o: &GeneratedObject| o.x < 100.0 && o.y > 100.0 && o.y < 900.0;
+    let west: Vec<_> = outside.iter().filter(|o| on_meadow(o)).collect();
+    assert!(west.len() > 20, "{} plants on the meadow", west.len());
+    assert!(
+        west.iter().all(|o| o.x > 99.6 - 8.0 - 0.1),
+        "a plant beyond 16 m real"
+    );
+    assert!(west.iter().all(|o| v.tag(o).kind == ModelKind::Bush));
+    // outside the forest cells on grass, meadow and scrub only: nothing on the field, the settlement, the orchard
+    // (the cells at the corners of the areas are grass)
+    let bad: Vec<_> = outside
+        .iter()
+        .filter(|o| {
+            !matches!(
+                v.surfaces.at(o.x, o.y),
+                SurfaceClass::Grass | SurfaceClass::Meadow | SurfaceClass::Scrub
+            )
+        })
+        .map(|o| (o.x, o.y, v.surfaces.at(o.x, o.y)))
+        .collect();
+    assert!(bad.is_empty(), "{:?}", bad.first());
+}
+
+#[test]
+fn the_hedge_outside_grows_in_clumps() {
+    let v = plain_edge();
+    let input = v.input();
+    let (seed, scale) = (v.p.vegetation.seed, v.p.scale.clone());
+    let objects = west_edge(&v);
+    // every plant of the edge that stands outside the shifted outline stands in a clump
+    let outside: Vec<_> = of(&objects, "forest_edge")
+        .into_iter()
+        .filter(|o| edge_real_m(&input, (o.x, o.y)) < 0.0)
+        .collect();
+    assert!(
+        outside.len() > 20,
+        "{} plants outside the outline",
+        outside.len()
+    );
+    assert!(
+        outside
+            .iter()
+            .all(|o| in_edge_clump(seed, &scale, (o.x, o.y)))
+    );
+    // the clumps leave the lower 40 % of the noise bare
+    let mut clumps = 0_i32;
+    let mut total = 0_i32;
+    for i in 0..400 {
+        for j in 0..400 {
+            let at = (2.0 * f64::from(i), 2.0 * f64::from(j));
+            clumps += i32::from(in_edge_clump(seed, &scale, at));
+            total += 1;
+        }
+    }
+    let share = f64::from(clumps) / f64::from(total);
+    assert!(
+        (0.5..=0.7).contains(&share),
+        "{share} of the ground in clumps"
+    );
+}
+
+#[test]
+fn nothing_of_the_edge_stands_on_a_road() {
+    let v = Veg::new(
+        project(),
+        Some(&forest_cover),
+        OsmData::default(),
+        road_strip(500.0, 3.0),
+        flat_sized(1000.0),
+    );
+    let objects = v.run(40.0, 400.0, 300.0, 600.0);
+    let edge = of(&objects, "forest_edge");
+    assert!(
+        edge.iter().filter(|o| (o.y - 500.0).abs() < 40.0).count() > 20,
+        "edge plants beside the road"
+    );
+    for o in objects.iter().filter(|o| o.x < 300.0) {
+        let keep = if v.tag(o).kind == ModelKind::Tree {
+            6.0
+        } else {
+            4.0
+        };
+        let d = (o.y - 500.0).abs();
+        assert!(
+            d >= keep - 1.0e-6,
+            "{} of {} at {d} m from the road",
+            o.model,
+            o.id.feature
+        );
+    }
+}
+
+#[test]
+fn edge_trees_are_small() {
+    let v = plain_edge();
+    let objects = west_edge(&v);
+    let trees: Vec<_> = of(&objects, "forest_edge")
+        .into_iter()
+        .filter(|o| v.tag(o).kind == ModelKind::Tree)
+        .collect();
+    assert!(trees.len() > 100, "{} edge trees", trees.len());
+    assert!(
+        trees.iter().all(|o| v.crowns[&o.model] <= 5.0),
+        "{:?}",
+        trees
+            .iter()
+            .find(|o| v.crowns[&o.model] > 5.0)
+            .map(|o| (&o.model, v.crowns[&o.model]))
+    );
+    // (a wild fruit tree has no size limit, only the crown's)
+    assert!(trees.iter().all(|o| v.tag(o).size <= 2 || is_fruit(&v, o)));
+}
+
+#[test]
+fn a_band_whose_trees_are_all_large_gets_its_smallest_crown() {
+    // every model has a crown of more than 5 m, one model of the band's spruce has the least: the edge takes it
+    let mut v = plain_edge();
+    let small = v
+        .tags
+        .iter()
+        .find(|(_, t)| {
+            t.species.starts_with("picea")
+                && t.kind == ModelKind::Tree
+                && t.size == 1
+                && t.variant.is_none()
+                && t.climate.contains(&Climate::Temperate)
+        })
+        .map(|(m, _)| m.clone())
+        .unwrap();
+    for (m, r) in &mut v.crowns {
+        *r = if *m == small { 6.0 } else { 9.0 };
+    }
+    let objects = west_edge(&v);
+    let trees: Vec<_> = of(&objects, "forest_edge")
+        .into_iter()
+        .filter(|o| v.tag(o).kind == ModelKind::Tree)
+        .collect();
+    assert!(trees.len() > 50, "{} edge trees", trees.len());
+    assert!(
+        trees.iter().all(|o| o.model == small),
+        "{:?}",
+        trees.iter().find(|o| o.model != small).map(|o| &o.model)
+    );
+}
+
+fn is_fruit(v: &Veg, o: &GeneratedObject) -> bool {
+    let t = v.tag(o);
+    t.kind == ModelKind::Tree
+        && t.fruit
+        && ["malus", "pyrus", "prunus"]
+            .iter()
+            .any(|p| t.species.starts_with(p))
+}
+
+/// The share of fruit trees among the edge trees of `objects` that satisfy `keep`, and how many trees that is.
+fn fruit_share(
+    v: &Veg,
+    objects: &[GeneratedObject],
+    keep: impl Fn(&GeneratedObject) -> bool,
+) -> (f64, usize) {
+    let trees: Vec<_> = of(objects, "forest_edge")
+        .into_iter()
+        .filter(|o| v.tag(o).kind == ModelKind::Tree && keep(o))
+        .collect();
+    let fruit = trees.iter().filter(|o| is_fruit(v, o)).count();
+    (fruit as f64 / trees.len().max(1) as f64, trees.len())
+}
+
+#[test]
+fn fruit_trees_stand_at_lowland_edges() {
+    // settlement ground to the west and the north (within 300 m real = 150 m of the outline), none near the others
+    let v = edge_veg(project(), flat_sized(1000.0), |osm| {
+        ground_rect(
+            osm,
+            1,
+            &[("landuse", "residential")],
+            0.0,
+            100.0,
+            90.0,
+            900.0,
+        );
+        ground_rect(
+            osm,
+            2,
+            &[("landuse", "residential")],
+            100.0,
+            910.0,
+            900.0,
+            1000.0,
+        );
+    });
+    let objects = v.run(0.0, 0.0, 1000.0, 1000.0);
+    // the western and the northern edge lie within 150 m of it, the southern and the eastern one do not
+    let (near, near_n) = fruit_share(&v, &objects, |o| {
+        (o.x < 200.0 && o.y > 110.0) || o.y > 800.0
+    });
+    let (far, far_n) = fruit_share(&v, &objects, |o| o.x > 300.0 && o.y < 750.0);
+    assert!(
+        near_n > 100 && far_n > 100,
+        "{near_n} and {far_n} edge trees"
+    );
+    assert!(
+        (0.13..=0.27).contains(&near),
+        "near a village: {near} of {near_n}"
+    );
+    assert!(
+        (0.03..=0.10).contains(&far),
+        "far from villages: {far} of {far_n}"
+    );
+    // wild apple, pear and plum only, none with a variant, none with a crown above 5 m
+    assert!(
+        of(&objects, "forest_edge")
+            .iter()
+            .filter(|o| is_fruit(&v, o))
+            .all(|o| v.tag(o).variant.is_none() && v.crowns[&o.model] <= 5.0)
+    );
+    // none above the lowest band (800 m), and none on a cold or a dry map
+    let high = edge_veg(project(), flat_sized_at(1000.0, 1100.0), |_| {});
+    let objects = high.run(40.0, 100.0, 300.0, 900.0);
+    let (fruit, n) = fruit_share(&high, &objects, |_| true);
+    assert!(n > 50, "{n} edge trees at 1100 m");
+    assert!(fruit.abs() < f64::EPSILON, "{fruit} fruit trees at 1100 m");
+    for climate in [Climate::Cold, Climate::Dry] {
+        let mut p = project();
+        p.climate = climate;
+        let v = edge_veg(p, flat_sized(1000.0), |_| {});
+        let objects = v.run(40.0, 100.0, 300.0, 900.0);
+        let (fruit, n) = fruit_share(&v, &objects, |_| true);
+        assert!(n > 50, "{n} edge trees under {climate:?}");
+        assert!(
+            fruit.abs() < f64::EPSILON,
+            "{fruit} fruit trees under {climate:?}"
+        );
+    }
+}
+
+fn flat_sized_at(size_m: f64, height: f32) -> Heightmap {
+    Heightmap {
+        size: 256,
+        cell_m: (size_m / 256.0) as f32,
+        h: vec![height; 256 * 256],
+    }
+}
+
+#[test]
+fn an_all_forest_map_has_no_edge_plants() {
+    let p = project();
+    let v = Veg::new(
+        p,
+        Some(&|_, _| 10),
+        OsmData::default(),
+        Surroundings::default(),
+        flat_sized(1000.0),
+    );
+    let objects = v.run(0.0, 0.0, 1000.0, 1000.0);
+    assert_eq!(of(&objects, "forest_edge").len(), 0);
+    assert!(of(&objects, "forest").len() > 1000);
+    assert!(of(&objects, "undergrowth").len() > 100);
+}
+
+#[test]
+fn a_tiny_wood_still_has_plants() {
+    // 0.15 ha real is 375 m2 on the map at half scale: a square of 19.4 m
+    let side = (0.15_f64 * 10_000.0 * 0.25).sqrt();
+    let (x0, y0) = (500.0, 500.0);
+    let v = Veg::new(
+        project(),
+        Some(&move |x, y| {
+            if inside(x, y, x0, x0 + side, y0, y0 + side) {
+                10
+            } else {
+                30
+            }
+        }),
+        OsmData::default(),
+        Surroundings::default(),
+        flat_sized(1000.0),
+    );
+    assert!(
+        v.forest.is_forest((x0 + side / 2.0, y0 + side / 2.0)),
+        "the wood is no tree group"
+    );
+    let objects = v.run(450.0, 450.0, 600.0, 600.0);
+    let plants: Vec<_> = objects
+        .iter()
+        .filter(|o| within_box(o, x0 - 20.0, y0 - 20.0, x0 + side + 20.0, y0 + side + 20.0))
+        .filter(|o| {
+            let n = o.id.feature.split([':', '/']).next().unwrap_or_default();
+            matches!(n, "forest" | "forest_edge" | "undergrowth")
+        })
+        .collect();
+    assert!(
+        plants.len() >= 10,
+        "{} plants of a 0.15 ha wood",
+        plants.len()
+    );
+    assert!(
+        plants
+            .iter()
+            .any(|o| within_box(o, x0, y0, x0 + side, y0 + side))
+    );
+}
+
+#[test]
+fn the_soft_edge_is_tile_local() {
+    let make = |hm: Heightmap| forest_on(hm);
+    assert_tile_local(
+        &make,
+        &flat_sized(1000.0),
+        60.0,
+        &["forest_edge", "undergrowth", "forest"],
+        200,
+    );
+    // and the fruit trees of a village's edge too
+    let village = |hm: Heightmap| {
+        edge_veg(project(), hm, |osm| {
+            ground_rect(osm, 1, &[("landuse", "residential")], 0.0, 0.0, 90.0, 300.0);
+        })
+    };
+    assert_tile_local(&village, &flat_sized(1000.0), 60.0, &["forest_edge"], 100);
+}
+
+#[test]
+fn half_scale_halves_the_edge() {
+    // the same forest at the scales 0.5 and 0.25: the plants of the edge reach as far in real metres, so half as far
+    // on the map at the smaller scale
+    let reach = |scale: f64| {
+        let mut p = project();
+        p.scale.horizontal = scale;
+        let lo = 200.0 * scale;
+        let hi = 1800.0 * scale;
+        let v = Veg::new(
+            p,
+            Some(&move |x, y| if inside(x, y, lo, hi, lo, hi) { 10 } else { 30 }),
+            OsmData::default(),
+            Surroundings::default(),
+            flat_sized(2000.0 * scale),
+        );
+        let objects = v.run(0.0, 0.0, 2000.0 * scale, 2000.0 * scale);
+        let edge = of(&objects, "forest_edge");
+        let signed: Vec<f64> = edge
+            .iter()
+            .map(|o| v.forest.signed_edge_m((o.x, o.y)))
+            .collect();
+        assert!(
+            signed.len() > 200,
+            "{} edge plants at {scale}",
+            signed.len()
+        );
+        (
+            signed.iter().copied().fold(f64::NEG_INFINITY, f64::max),
+            -signed.iter().copied().fold(f64::INFINITY, f64::min),
+        )
+    };
+    let (in_half, out_half) = reach(0.5);
+    let (in_quarter, out_quarter) = reach(0.25);
+    for (half, quarter, what) in [
+        (in_half, in_quarter, "inside"),
+        (out_half, out_quarter, "outside"),
+    ] {
+        let ratio = quarter / half;
+        assert!(
+            (0.42..=0.58).contains(&ratio),
+            "{what}: {quarter} m against {half} m"
+        );
+    }
+    // in real metres the edge reaches the shifted 18 m inside (24 m at most) and 10 m outside (16 m at most)
+    assert!(
+        (12.0..=24.5).contains(&(in_half / 0.5)),
+        "{}",
+        in_half / 0.5
+    );
+    assert!(
+        (6.0..=16.5).contains(&(out_half / 0.5)),
+        "{}",
+        out_half / 0.5
+    );
+}
+
+#[test]
+fn a_fill_named_forest_edge_keeps_its_models_and_the_zones_apply() {
+    let mut p = project();
+    let mut f = override_fill("forest_edge", 2.0, 400.0);
+    f.form = FillForm::Bush;
+    f.models = BTreeMap::from([("dz\\plants\\bush\\b_corylusavellana_1f.p3d".to_owned(), 1.0)]);
+    p.fills.push(f);
+    let v = edge_veg(p, flat_sized(1000.0), |osm| {
+        ground_rect(
+            osm,
+            2,
+            &[("landuse", "farmland")],
+            900.0,
+            100.0,
+            1000.0,
+            900.0,
+        );
+    });
+    let objects = v.run(0.0, 100.0, 1000.0, 900.0);
+    let edge = of(&objects, "forest_edge");
+    assert!(edge.len() > 100, "{} plants", edge.len());
+    assert!(
+        edge.iter()
+            .all(|o| o.model.to_lowercase().contains("corylusavellana"))
+    );
+    // the zones: none on the farmland, none deeper than the edge reaches
+    assert!(edge.iter().all(|o| o.x < 901.0));
+    assert!(
+        edge.iter()
+            .all(|o| (-16.5..=24.5).contains(&plain_real_m(&v, o)))
+    );
+}
+
+#[test]
+fn edge_choices_are_the_same_cached_and_uncached() {
+    // a village to the west, so that the fruit trees need the ring probe; osm leaf types and species of the forest
+    let v = edge_veg(project(), flat_sized(1000.0), |osm| {
+        ground_rect(
+            osm,
+            1,
+            &[("landuse", "residential")],
+            0.0,
+            100.0,
+            90.0,
+            400.0,
+        );
+        osm.rect(
+            2,
+            &[("landuse", "forest"), ("leaf_type", "broadleaved")],
+            100.0,
+            500.0,
+            900.0,
+            900.0,
+        );
+    });
+    let input = v.input();
+    let presets = project_presets(&v.p);
+    let edge = &presets["forest_edge"];
+    let cache = ModelCache::new(&input);
+    let mut fruit = 0;
+    let mut chosen = 0;
+    for i in 0..60 {
+        for j in 0..30 {
+            let at = (88.0 + 0.5 * f64::from(i), 120.0 + 25.0 * f64::from(j));
+            for r in [0.01, 0.05, 0.1, 0.17, 0.3, 0.55, 0.8, 0.97] {
+                let plain = choose_model(&input, edge, at, r);
+                assert_eq!(
+                    plain,
+                    choose_model_with(&input, &cache, edge, at, r),
+                    "{at:?} {r}"
+                );
+                if let Some(m) = plain {
+                    chosen += 1;
+                    fruit += usize::from(v.tags[&m].fruit);
+                }
+            }
+        }
+    }
+    assert!(chosen > 5000, "{chosen} models chosen");
+    assert!(fruit > 100, "{fruit} fruit trees chosen");
+}
+
+#[test]
+fn a_crown_of_unknown_size_is_small_enough() {
+    // without the crown radii every model counts as allowed: the edge has trees of the species the stand names, also
+    // those whose models would have crowns above 5 m
+    let mut v = plain_edge();
+    v.crowns.clear();
+    let objects = west_edge(&v);
+    let trees: Vec<_> = of(&objects, "forest_edge")
+        .into_iter()
+        .filter(|o| v.tag(o).kind == ModelKind::Tree)
+        .collect();
+    assert!(trees.len() > 100, "{} edge trees", trees.len());
+    let big = plain_edge();
+    assert!(
+        trees
+            .iter()
+            .any(|o| big.crowns.get(&o.model).is_some_and(|r| *r > 5.0)),
+        "no tree of a large crown"
+    );
+}
+
+#[test]
+fn an_osm_leaf_type_limits_edge_trees_but_not_fruit_trees() {
+    let v = tagged_forest(stand_project(0.0), &[("leaf_type", "needleleaved")]);
+    let objects = v.run(40.0, 100.0, 300.0, 900.0);
+    let trees: Vec<_> = of(&objects, "forest_edge")
+        .into_iter()
+        .filter(|o| v.tag(o).kind == ModelKind::Tree && o.x > 99.6)
+        .collect();
+    assert!(trees.len() > 100, "{} edge trees", trees.len());
+    let fruit = trees.iter().filter(|o| is_fruit(&v, o)).count();
+    assert!(fruit > 0, "no fruit tree beside a needleleaved wood");
+    // the other edge trees are conifers
+    assert!(
+        trees
+            .iter()
+            .filter(|o| !is_fruit(&v, o))
+            .all(|o| v.tag(o).leaf == Leaf::Needleleaved),
+        "a broadleaved edge tree beside a needleleaved wood"
+    );
 }

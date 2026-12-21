@@ -17,14 +17,14 @@ use crate::fill::{FillPreset, weighted};
 use crate::surface::SurfaceClass;
 use crate::surround::{KeepKind, YOUNG_ONLY_FROM_M};
 use crate::vegetation::bands::{
-    Band, DWARF_PINE_SPECIES, StandRule, Wander, has_trees, is_belt, tree_line_at,
+    Band, DWARF_PINE_SPECIES, StandRule, Wander, has_trees, horizontal, is_belt, tree_line_at,
 };
 use crate::vegetation::stands::Age;
 use crate::vegetation::tags::{Kind, Leaf, Stand, TreeTags, Variant};
 
 use super::{
     KAMPF_TREE_SHARE, THICKET_PRESET, VegetationInput, in_forest_stand, in_kampfzone, in_patch,
-    site, stand_for,
+    site, stand_for, zone,
 };
 
 /// Palms, figs and oleander grow only this close to water or settlement ground in a dry climate (map metres).
@@ -44,8 +44,20 @@ const SOLITARY_SIZES: &Sizes = &[(3, 50.0), (2, 40.0), (1, 10.0)];
 const ANY_SIZE: &Sizes = &[(1, 1.0), (2, 1.0), (3, 1.0)];
 const YOUNG_SIZES: &Sizes = &[(2, 60.0), (1, 40.0)];
 
-/// Share of the objects of the forest edge that are bushes.
-const EDGE_BUSH_SHARE: f64 = 0.6;
+/// The trees of the forest edge have a crown radius (at scale 1) of at most this many metres (design 9.9).
+const EDGE_CROWN_MAX_M: f64 = 5.0;
+/// The share of the bushes among the plants of the edge at the outline, and where it has fallen to
+/// [`EDGE_BUSH_FAR`] ([`EDGE_BUSH_FALL_REAL_M`] real metres inside the shifted outline); it stays there.
+const EDGE_BUSH_NEAR: f64 = 0.9;
+const EDGE_BUSH_FAR: f64 = 0.3;
+const EDGE_BUSH_FALL_REAL_M: f64 = 15.0;
+/// The share of wild fruit trees among the edge trees of the lowest band of a temperate map, and where settlement
+/// ground lies within [`FRUIT_NEAR_REAL_M`] real metres of the place.
+const FRUIT_SHARE: f64 = 0.06;
+const FRUIT_SHARE_NEAR: f64 = 0.20;
+const FRUIT_NEAR_REAL_M: f64 = 300.0;
+/// The species of the wild fruit trees (prefixes).
+const FRUIT_SPECIES: [&str; 3] = ["malus", "pyrus", "prunus"];
 /// Share of the objects of scrub that are small trees: one tree per 400 m2 among 16 objects per 400 m2 (400 per ha).
 const SCRUB_TREE_SHARE: f64 = 1.0 / 16.0;
 
@@ -65,6 +77,8 @@ struct Spec {
     prefixes: Vec<(String, f64)>,
     role: Role,
     palms: bool,
+    /// The largest crown radius of a model at scale 1 (an unknown radius counts as small enough).
+    max_crown: Option<f64>,
 }
 
 /// The rule for the species of a dense stand in the project's tree-line profile.
@@ -280,6 +294,7 @@ impl Recipe {
             prefixes: band.map(|b| band_prefixes(&b.trees)).unwrap_or_default(),
             role: Role::Any,
             palms,
+            max_crown: None,
         };
         // bushes of the band; a band without bushes gets the small models of its tree species
         let bushes = |stand: Option<Stand>| Spec {
@@ -296,6 +311,7 @@ impl Recipe {
             }),
             role: Role::Any,
             palms: false,
+            max_crown: None,
         };
         let free = |kind: Kind, sizes: &Sizes, stand: Option<Stand>, role: Role| Spec {
             kind,
@@ -305,6 +321,7 @@ impl Recipe {
             prefixes: Vec::new(),
             role,
             palms: false,
+            max_crown: None,
         };
         match self {
             Recipe::Forest => trees(FOREST_SIZES, Stand::Forest, false),
@@ -425,7 +442,7 @@ impl Table {
         // models[size][group]
         let mut models: Vec<Vec<Vec<String>>> = vec![vec![Vec::new(); groups_n]; sizes.len()];
         for (name, t) in input.tags {
-            if !eligible(input, t, spec, flags, keep) {
+            if !eligible(input, t, spec, flags, keep) || !crown_fits(input, name, spec.max_crown) {
                 continue;
             }
             let Some(si) = sizes.iter().position(|s| s.0 == t.size) else {
@@ -478,6 +495,24 @@ impl Table {
         let list = &groups.get(gi)?.1;
         list.get(index_below(r, list.len())).cloned()
     }
+}
+
+/// Whether the crown radius of the model `name` is at most `max` (always when there is no limit; a model with no
+/// known radius fits).
+fn crown_fits(input: &VegetationInput<'_>, name: &str, max: Option<f64>) -> bool {
+    let Some(max) = max else { return true };
+    let radius = crown_of(input, name);
+    radius.is_nan() || radius <= max
+}
+
+/// The crown radius of the model `name` at scale 1, `NaN` when unknown.
+fn crown_of(input: &VegetationInput<'_>, name: &str) -> f64 {
+    input
+        .crowns
+        .get(name)
+        .or_else(|| input.crowns.get(&name.to_lowercase()))
+        .copied()
+        .unwrap_or(f64::NAN)
 }
 
 fn eligible(
@@ -549,12 +584,45 @@ fn key(recipe: Recipe, band: Option<usize>, leaf: Option<Leaf>, flags: Flags, ke
     )
 }
 
-/// The key of the table of one species in a stand: the number of the name, whether it is for a tree group, the
+/// The key of the table of one species in a stand: the number of the name, the code of the [`Grown`] kind, the
 /// age of the stand, the leaf type, and the flags and attempt like in [`Key`].
-type SpeciesKey = (usize, bool, u8, u8, bool, bool, u8, u8);
+type SpeciesKey = (usize, u8, u8, u8, bool, bool, u8, u8);
 
-/// The key of whether a species has a model at a place: the number of the name, the leaf type, wet and the cap.
-type HasKey = (usize, u8, bool, u8);
+/// The key of whether a species has a model at a place: the number of the name, the code of the [`Grown`] kind, the
+/// leaf type, wet and the cap.
+type HasKey = (usize, u8, u8, bool, u8);
+
+/// What a tree chosen by the stand of its place is (design 9.9).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Grown {
+    /// A tree of the forest: forest models, the sizes of the stand's age.
+    Forest,
+    /// A tree of a tree group: solitary models, the sizes of the stand's age.
+    Group,
+    /// A tree of the forest edge: solitary models of sizes 1 and 2 at 50:50 with a crown of at most
+    /// [`EDGE_CROWN_MAX_M`].
+    Edge,
+}
+
+impl Grown {
+    const ALL: [Grown; 3] = [Grown::Forest, Grown::Group, Grown::Edge];
+
+    fn code(self) -> u8 {
+        match self {
+            Grown::Forest => 0,
+            Grown::Group => 1,
+            Grown::Edge => 2,
+        }
+    }
+
+    fn recipe(self) -> Recipe {
+        match self {
+            Grown::Forest => Recipe::Forest,
+            Grown::Group => Recipe::Group,
+            Grown::Edge => Recipe::EdgeTree,
+        }
+    }
+}
 
 const AGES: [Age; 3] = [Age::Young, Age::Middle, Age::Old];
 
@@ -676,20 +744,21 @@ fn species_tables(input: &VegetationInput<'_>) -> SpeciesTables {
                         wet,
                         cap,
                     };
-                    let any = has_model(input, name, leaf, flags);
-                    has.insert((n, leaf_code(leaf), wet, cap), any);
-                    // a name that no model matches (a species of OpenStreetMap, which is untrusted) gets no tables
-                    if !any {
-                        continue;
-                    }
-                    for snowy in [false, climate == Climate::Cold] {
-                        for group in [false, true] {
+                    for grown in Grown::ALL {
+                        let any = has_model(input, name, leaf, flags, grown);
+                        has.insert((n, grown.code(), leaf_code(leaf), wet, cap), any);
+                        // a name that no model matches (a species of OpenStreetMap, which is untrusted) gets no
+                        // tables
+                        if !any {
+                            continue;
+                        }
+                        for snowy in [false, climate == Climate::Cold] {
                             for age in AGES {
                                 for keep in ATTEMPTS.iter().take(SPECIES_ATTEMPTS) {
                                     species
                                         .entry((
                                             n,
-                                            group,
+                                            grown.code(),
                                             age_code(age),
                                             leaf_code(leaf),
                                             snowy,
@@ -714,8 +783,15 @@ fn species_tables(input: &VegetationInput<'_>) -> SpeciesTables {
 }
 
 /// Whether the species with the prefix `name` has a tree model at a place with `flags` and the leaf type `leaf`:
-/// one that the climate, the leaf type, the wet rule of the dry climate and the size cap of the place allow.
-fn has_model(input: &VegetationInput<'_>, name: &str, leaf: Option<Leaf>, flags: Flags) -> bool {
+/// one that the climate, the leaf type, the wet rule of the dry climate and the size cap of the place allow, and for
+/// an edge tree a small enough crown.
+fn has_model(
+    input: &VegetationInput<'_>,
+    name: &str,
+    leaf: Option<Leaf>,
+    flags: Flags,
+    grown: Grown,
+) -> bool {
     let spec = Spec {
         kind: Kind::Tree,
         sizes: Vec::new(),
@@ -724,29 +800,41 @@ fn has_model(input: &VegetationInput<'_>, name: &str, leaf: Option<Leaf>, flags:
         prefixes: Vec::new(),
         role: Role::Any,
         palms: false,
+        max_crown: edge_crown(grown),
     };
-    input.tags.values().any(|t| {
+    input.tags.iter().any(|(model, t)| {
         t.species.starts_with(name)
             && (flags.cap >= 3 || t.size <= flags.cap)
             && eligible(input, t, &spec, flags, Keep(2))
+            && crown_fits(input, model, spec.max_crown)
     })
 }
 
+/// The crown limit of a kind of tree: only an edge tree has one.
+fn edge_crown(grown: Grown) -> Option<f64> {
+    (grown == Grown::Edge).then_some(EDGE_CROWN_MAX_M)
+}
+
 /// The spec of a tree of one species in a stand of this age: the sizes follow the age, the forest wants forest
-/// models and a tree group solitary ones.
-fn species_spec(name: &str, group: bool, age: Age, leaf: Option<Leaf>) -> Spec {
+/// models, a tree group solitary ones, and the edge solitary ones of sizes 1 and 2 with a small crown.
+fn species_spec(name: &str, grown: Grown, age: Age, leaf: Option<Leaf>) -> Spec {
     Spec {
         kind: Kind::Tree,
-        sizes: age.sizes().to_vec(),
-        stand: Some(if group {
-            Stand::Solitary
+        sizes: if grown == Grown::Edge {
+            EDGE_TREE_SIZES.to_vec()
         } else {
+            age.sizes().to_vec()
+        },
+        stand: Some(if grown == Grown::Forest {
             Stand::Forest
+        } else {
+            Stand::Solitary
         }),
         leaf,
         prefixes: vec![(name.to_owned(), 1.0)],
         role: Role::Any,
         palms: false,
+        max_crown: edge_crown(grown),
     }
 }
 
@@ -876,21 +964,21 @@ impl<'a> Ctx<'a> {
 
 impl Ctx<'_> {
     /// Whether the species `name` has a model here (see [`has_model`]).
-    fn has(&self, name: &str, leaf: Option<Leaf>, flags: Flags) -> bool {
+    fn has(&self, name: &str, leaf: Option<Leaf>, flags: Flags, grown: Grown) -> bool {
         let cached = self.cache.and_then(|c| {
             let n = *c.names.get(name)?;
             c.has
-                .get(&(n, leaf_code(leaf), flags.wet, flags.cap))
+                .get(&(n, grown.code(), leaf_code(leaf), flags.wet, flags.cap))
                 .copied()
         });
-        cached.unwrap_or_else(|| has_model(self.input, name, leaf, flags))
+        cached.unwrap_or_else(|| has_model(self.input, name, leaf, flags, grown))
     }
 
-    /// A model of the species `name` for a stand of this age (a tree of the forest, or of a group when `group`).
+    /// A model of the species `name` for a stand of this age (a tree of the forest, of a group or of the edge).
     fn species_model(
         &self,
         name: &str,
-        group: bool,
+        grown: Grown,
         age: Age,
         leaf: Option<Leaf>,
         flags: Flags,
@@ -903,7 +991,7 @@ impl Ctx<'_> {
             let build = || {
                 Table::build(
                     self.input,
-                    &species_spec(name, group, age, leaf),
+                    &species_spec(name, grown, age, leaf),
                     flags,
                     keep,
                 )
@@ -912,7 +1000,7 @@ impl Ctx<'_> {
                 let n = *c.names.get(name)?;
                 c.species.get(&(
                     n,
-                    group,
+                    grown.code(),
                     age_code(age),
                     leaf_code(leaf),
                     flags.snowy,
@@ -928,13 +1016,14 @@ impl Ctx<'_> {
         })
     }
 
-    /// A tree of the forest or of a tree group chosen by the stand of the place (design 9.9): the species from the
-    /// stand's weights over the band's trees and the species OpenStreetMap names (those with a model here), then
-    /// the size by the stand's age, then the model. `None` when no species has a model.
-    fn by_stand(&self, group: bool, at: (f64, f64), r: f64) -> Option<String> {
+    /// A tree of the forest, of a tree group or of the forest edge chosen by the stand of the place (design 9.9): the
+    /// species from the stand's weights over the band's trees and the species OpenStreetMap names (those with a model
+    /// here), then the size by the stand's age (the edge: sizes 1 and 2 at 50:50, crown radius up to 5 m), then the
+    /// model. `None` when no species has a model.
+    fn by_stand(&self, grown: Grown, at: (f64, f64), r: f64) -> Option<String> {
         let input = self.input;
         let band = self.band().filter(|b| has_trees(b))?;
-        let recipe = if group { Recipe::Group } else { Recipe::Forest };
+        let recipe = grown.recipe();
         let matters = match self.cache.and_then(|c| c.wet.get(&recipe)) {
             Some(m) => *m,
             None => wet_matters(input, &recipe.spec(Some(band), None, stand_rule(input))),
@@ -944,24 +1033,38 @@ impl Ctx<'_> {
             ..self.flags
         };
         let leaf = self.osm_leaf;
-        let stand = stand_for(input, if group { "tree_group" } else { "forest" }, at);
+        let stand = stand_for(
+            input,
+            if grown == Grown::Group {
+                "tree_group"
+            } else {
+                "forest"
+            },
+            at,
+        );
         let mut species: Vec<(String, f64)> = band_prefixes(&band.trees);
-        if group && flags.wet {
+        if grown == Grown::Group && flags.wet {
             species.extend(DRY_EXTRAS.iter().map(|(p, s)| ((*p).to_owned(), *s)));
         }
-        species.retain(|(n, s)| s.is_finite() && *s > 0.0 && self.has(n, leaf, flags));
+        species.retain(|(n, s)| s.is_finite() && *s > 0.0 && self.has(n, leaf, flags, grown));
         let named: Vec<String> = input
             .forest
             .osm_species(at)
             .iter()
-            .filter(|n| self.has(n, leaf, flags))
+            .filter(|n| self.has(n, leaf, flags, grown))
             .cloned()
             .collect();
         let weights = stand.weights(&species, &named);
         let numbers: Vec<f64> = weights.iter().map(|(_, w)| *w).collect();
         let (i, r) = pick_index(&numbers, r)?;
         let (name, _) = weights.get(i)?;
-        self.species_model(name, group, stand.age, leaf, flags, r)
+        // (the sizes of the edge do not depend on the age: one table for every stand)
+        let age = if grown == Grown::Edge {
+            Age::Middle
+        } else {
+            stand.age
+        };
+        self.species_model(name, grown, age, leaf, flags, r)
     }
 
     /// The model of a tree of the forest or of a tree group of a crowned preset: by the stand of the place; in a
@@ -972,20 +1075,164 @@ impl Ctx<'_> {
         } else {
             self.in_stand(Recipe::Forest)
         };
+        let grown = if group { Grown::Group } else { Grown::Forest };
         if (group || !self.stand)
-            && let Some(model) = self.by_stand(group, at, r)
+            && let Some(model) = self.by_stand(grown, at, r)
         {
             return Some(model);
         }
         self.recipe(recipe, self.osm_leaf, at, r)
     }
+
+    /// A tree of the forest edge (design 9.9) at `at`, `r` in `0..1`. In a dense stand the stand's recipe; else a wild
+    /// fruit tree in the lowest band of a temperate map, else a tree of a species of the stand's weights with a crown
+    /// of at most 5 m, else the smallest crown there is among the band's trees of the leaf type.
+    fn edge_tree(&self, at: (f64, f64), r: f64) -> Option<String> {
+        if self.stand {
+            return self.recipe(self.in_stand(Recipe::EdgeTree), self.osm_leaf, at, r);
+        }
+        let (fruit, r) = self.fruit_tree(at, r);
+        if fruit.is_some() {
+            return fruit;
+        }
+        self.by_stand(Grown::Edge, at, r)
+            .or_else(|| self.smallest_crown(at, r))
+    }
+
+    /// A wild fruit tree for the roll `r` (design 9.9) and the roll that is left for the other trees. Only in the
+    /// lowest band of a temperate map, and only where that band has broadleaved trees: [`FRUIT_SHARE`] of the edge's
+    /// trees, [`FRUIT_SHARE_NEAR`] where settlement ground lies within 300 m real. The settlement is looked for (it
+    /// costs) only when the roll could make a fruit tree. Without a fruit model nothing is chosen.
+    fn fruit_tree(&self, at: (f64, f64), r: f64) -> (Option<String>, f64) {
+        let input = self.input;
+        let other = (r * RESPLIT).fract();
+        let lowest = self.band_index == Some(0)
+            && self.band().is_some_and(|b| b.broadleaved > 0.0)
+            && input.project.climate == Climate::Temperate;
+        if !lowest || r >= FRUIT_SHARE_NEAR {
+            return (None, other);
+        }
+        if r >= FRUIT_SHARE && !near_settlement(input, at) {
+            return (None, other);
+        }
+        let share = if r < FRUIT_SHARE {
+            FRUIT_SHARE
+        } else {
+            FRUIT_SHARE_NEAR
+        };
+        let models: Vec<&String> = input
+            .tags
+            .iter()
+            .filter(|(name, t)| {
+                t.kind == Kind::Tree
+                    && t.fruit
+                    && t.variant.is_none()
+                    && t.climate.contains(&input.project.climate)
+                    && t.size <= self.flags.cap
+                    && FRUIT_SPECIES.iter().any(|p| t.species.starts_with(p))
+                    && crown_fits(input, name, Some(EDGE_CROWN_MAX_M))
+            })
+            .map(|(name, _)| name)
+            .collect();
+        if models.is_empty() {
+            return (None, other);
+        }
+        (
+            models
+                .get(index_below(r / share, models.len()))
+                .map(|m| (*m).clone()),
+            other,
+        )
+    }
+
+    /// The edge tree of last resort: of the band's trees that have a model here (the leaf type of the area, the
+    /// climate and the size cap of the place), the one with the smallest crown (an unknown radius counts as the
+    /// largest; of equal ones `r` picks).
+    fn smallest_crown(&self, at: (f64, f64), r: f64) -> Option<String> {
+        let input = self.input;
+        let band = self.band().filter(|b| has_trees(b))?;
+        let names: Vec<String> = band_prefixes(&band.trees)
+            .into_iter()
+            .filter(|(_, s)| s.is_finite() && *s > 0.0)
+            .map(|(n, _)| n)
+            .collect();
+        let matters = wet_matters(
+            input,
+            &Recipe::EdgeTree.spec(Some(band), None, stand_rule(input)),
+        );
+        let flags = Flags {
+            wet: matters && near_wet(input, at),
+            ..self.flags
+        };
+        let spec = Spec {
+            kind: Kind::Tree,
+            sizes: Vec::new(),
+            stand: None,
+            leaf: self.osm_leaf,
+            prefixes: Vec::new(),
+            role: Role::Any,
+            palms: false,
+            max_crown: None,
+        };
+        let size = |c: f64| if c.is_nan() { f64::INFINITY } else { c };
+        let mut best: Vec<&String> = Vec::new();
+        let mut least = f64::INFINITY;
+        for (name, t) in input.tags {
+            if !names.iter().any(|n| t.species.starts_with(n.as_str()))
+                || t.size > flags.cap
+                || !eligible(input, t, &spec, flags, Keep(2))
+            {
+                continue;
+            }
+            let c = size(crown_of(input, name));
+            match c.total_cmp(&least) {
+                std::cmp::Ordering::Less => {
+                    least = c;
+                    best.clear();
+                    best.push(name);
+                }
+                std::cmp::Ordering::Equal => best.push(name),
+                std::cmp::Ordering::Greater => {}
+            }
+        }
+        best.get(index_below(r, best.len())).map(|m| (*m).clone())
+    }
 }
+
+/// Splits the roll that chose among a few cases into an independent roll for the next choice: the fraction of a
+/// large multiple (a roll below 0.2 is spread over `0..1` again).
+const RESPLIT: f64 = 1_000_003.0;
 
 /// Rule 6 of design 9.4 (young growth against full forest on earthwork) is open with the maintainer. For now
 /// trees of size 1 and 2 only stand where the build moved the ground by [`YOUNG_ONLY_FROM_M`] or more. To let
 /// full-grown trees stand there, make this return `false`.
 fn young_growth_only(input: &VegetationInput<'_>, at: (f64, f64)) -> bool {
     input.earth.moved_m(at) >= YOUNG_ONLY_FROM_M
+}
+
+/// The 8 directions of a ring probe: along the axes and the diagonals.
+fn ring_directions() -> [(f64, f64); 8] {
+    let diagonal = std::f64::consts::FRAC_1_SQRT_2;
+    [
+        (1.0, 0.0),
+        (diagonal, diagonal),
+        (0.0, 1.0),
+        (-diagonal, diagonal),
+        (-1.0, 0.0),
+        (-diagonal, -diagonal),
+        (0.0, -1.0),
+        (diagonal, -diagonal),
+    ]
+}
+
+/// Whether `hit` is true at `at` or at a point of the rings of the given radii around it (8 directions each).
+fn ring_probe(at: (f64, f64), radii: &[f64], hit: impl Fn((f64, f64)) -> bool) -> bool {
+    hit(at)
+        || radii.iter().any(|&d| {
+            ring_directions()
+                .iter()
+                .any(|(dx, dy)| hit((at.0 + dx * d, at.1 + dy * d)))
+        })
 }
 
 /// Whether water or settlement ground lies within [`WET_REACH_M`] of `at`: the nearest shape that is kept free is
@@ -998,29 +1245,21 @@ fn near_wet(input: &VegetationInput<'_>, at: (f64, f64)) -> bool {
     ) {
         return true;
     }
-    let wet = |p: (f64, f64)| {
+    ring_probe(at, &[WET_REACH_M / 2.0, WET_REACH_M], |p| {
         matches!(
             input.surfaces.at(p.0, p.1),
             SurfaceClass::Settlement | SurfaceClass::WaterBed
         )
-    };
-    if wet(at) {
-        return true;
-    }
-    let diagonal = std::f64::consts::FRAC_1_SQRT_2;
-    [WET_REACH_M / 2.0, WET_REACH_M].iter().any(|&d| {
-        [
-            (1.0, 0.0),
-            (diagonal, diagonal),
-            (0.0, 1.0),
-            (-diagonal, diagonal),
-            (-1.0, 0.0),
-            (-diagonal, -diagonal),
-            (0.0, -1.0),
-            (diagonal, -diagonal),
-        ]
-        .iter()
-        .any(|(dx, dy)| wet((at.0 + dx * d, at.1 + dy * d)))
+    })
+}
+
+/// Whether ground of the settlement class lies at `at` or on the rings of 100, 200 and 300 m real around it
+/// (design 9.9: [`FRUIT_NEAR_REAL_M`]; the radii are map metres times the horizontal scale).
+fn near_settlement(input: &VegetationInput<'_>, at: (f64, f64)) -> bool {
+    let h = horizontal(&input.project.scale);
+    let step = FRUIT_NEAR_REAL_M / 3.0 * h;
+    ring_probe(at, &[step, 2.0 * step, 3.0 * step], |p| {
+        input.surfaces.at(p.0, p.1) == SurfaceClass::Settlement
     })
 }
 
@@ -1047,16 +1286,18 @@ pub(super) fn choose(
         "forest" => ctx.recipe(ctx.in_stand(Recipe::Forest), leaf, at, r),
         "undergrowth" => ctx.recipe(ctx.in_stand(Recipe::Undergrowth), leaf, at, r),
         "forest_edge" => {
-            if r < EDGE_BUSH_SHARE {
-                ctx.recipe(
-                    ctx.in_stand(Recipe::EdgeBush),
-                    leaf,
-                    at,
-                    r / EDGE_BUSH_SHARE,
-                )
+            // outside the shifted outline only bushes; from it the share of the bushes falls from 0.9 to 0.3 over 15 m
+            let inside = zone(input, at).real_m;
+            let bushes = if inside < 0.0 {
+                1.0
             } else {
-                let r = (r - EDGE_BUSH_SHARE) / (1.0 - EDGE_BUSH_SHARE);
-                ctx.recipe(ctx.in_stand(Recipe::EdgeTree), leaf, at, r)
+                EDGE_BUSH_NEAR
+                    - (EDGE_BUSH_NEAR - EDGE_BUSH_FAR) * (inside / EDGE_BUSH_FALL_REAL_M).min(1.0)
+            };
+            if r < bushes {
+                ctx.recipe(ctx.in_stand(Recipe::EdgeBush), leaf, at, r / bushes)
+            } else {
+                ctx.edge_tree(at, (r - bushes) / (1.0 - bushes))
             }
         }
         "scrub" if r < SCRUB_TREE_SHARE => {

@@ -21,6 +21,13 @@ All notable changes to this project are documented here. The format follows
   area name the species of its stands. `density` divides `k` by its square root. A `[[fill]]` of `forest` or
   `tree_group` keeps its spacing and density; the old 250 trees per hectare and the size shares 50:35:15 are gone from
   the default forest.
+- The forest edge is soft (design 9.9): the distance to the outline is shifted by noise of up to 6 m real either way,
+  so that the edge wanders. From 10 m outside it, hedge bushes grow in clumps on grass, meadow and scrub ground (not on
+  fields, orchards, settlement ground or roads); inside it the bushes fall from 90 % to 30 % of the edge's plants over
+  15 m and small trees (sizes 1 and 2, crown radius up to 5 m, of the stand's species) join them; the forest's own
+  trees fade in between 10 and 18 m inside, and the undergrowth begins at the outline. In the lowest band of a temperate
+  map 6 % of the edge's trees are wild apple, pear or plum trees, 20 % within 300 m real of settlement ground. The edge
+  is no longer a band of 15 m real; at half scale it is half as wide on the map.
 - The density of the forest edge, the undergrowth, the scrub and a `[[fill]]` of `forest` or `tree_group` varies across
   the map (`[vegetation] density_variation`, 0 to 1, default 0.5): a seeded noise makes woods loose in one place and
   closed in the next. `density` is the upper end; dense stands, belt thickets, rows, lines, single trees, parks and

@@ -30,8 +30,9 @@ use crate::surround::{
 use crate::vegetation::bands::{
     Band, DWARF_PINE_SPECIES, StandRule, TreeLineProfile, Wander, band_index_for,
     belt_may_hold_between, clump_noise, clumped_factor, density_variation_factor,
-    effective_height_m, effective_margin_m, faces_away_from_sun, has_trees, in_dense_stand,
-    in_dwarf_patch, is_belt, position_roll, tree_line_at, tree_line_m, unit_of,
+    edge_shift_real_m, effective_height_m, effective_margin_m, faces_away_from_sun, has_trees,
+    horizontal, in_dense_stand, in_dwarf_patch, in_edge_clump, is_belt, position_roll,
+    tree_line_at, tree_line_m, unit_of,
 };
 use crate::vegetation::forest::Forest;
 use crate::vegetation::stands::{self, CLOSEST};
@@ -43,8 +44,15 @@ const ORCHARD_ROW_M: f64 = 8.0;
 const VINEYARD_ROW_M: f64 = 2.0;
 /// The plants of a hedge stand this far to either side of its line (map metres).
 const HEDGE_SIDE_M: f64 = 0.3;
-/// The forest edge is this wide (real metres).
-const EDGE_REAL_M: f64 = 15.0;
+/// The forest's own trees grow from this shifted distance inside the outline (real metres, design 9.9) ...
+const FOREST_FROM_REAL_M: f64 = 10.0;
+/// ... and are at their full share from this one.
+const FOREST_FULL_REAL_M: f64 = 18.0;
+/// The hedge outside the forest begins this far outside the shifted outline (real metres).
+const HEDGE_OUT_REAL_M: f64 = 10.0;
+/// The edge of the forest holds its full share up to this distance inside (real metres), then it fades out until
+/// [`FOREST_FULL_REAL_M`].
+const EDGE_FULL_REAL_M: f64 = 10.0;
 /// The riparian strip is this wide (real metres).
 const RIPARIAN_REAL_M: f64 = 10.0;
 /// A power line or cable car counts as crossing forest where forest lies this near (map metres).
@@ -875,7 +883,7 @@ fn spacing_at(input: &VegetationInput<'_>, key: &str, at: (f64, f64)) -> StandSp
     let base = key.split('/').next().unwrap_or(key);
     let stand = stand_for(input, base, at);
     let closeness = if base == "forest" {
-        if input.forest.share(at) <= 0.0 {
+        if zone(input, at).real_m < FOREST_FROM_REAL_M {
             0.0
         } else if in_forest_stand(input, site(input, at), at) {
             CLOSEST
@@ -891,9 +899,61 @@ fn spacing_at(input: &VegetationInput<'_>, key: &str, at: (f64, f64)) -> StandSp
     }
 }
 
-/// The width of the forest edge in map metres.
-fn edge_reach_m(input: &VegetationInput<'_>) -> f64 {
-    EDGE_REAL_M * input.project.scale.horizontal
+/// The distance from the forest's outline at `at` in real metres, shifted by noise (design 9.9): positive inside,
+/// negative outside, `signed_edge_m / scale.horizontal` plus up to 6 m either way (two octaves of 45 m and 17 m
+/// real). The forest, its edge and its undergrowth are cut by this distance, so that the outline wanders.
+#[must_use]
+pub fn edge_real_m(input: &VegetationInput<'_>, at: (f64, f64)) -> f64 {
+    let plain = input.forest.signed_edge_m(at) / horizontal(&input.project.scale);
+    plain + edge_shift_real_m(input.project.vegetation.seed, &input.project.scale, at)
+}
+
+/// Where a place lies to the forest's shifted outline.
+#[derive(Clone, Copy)]
+pub(super) struct Zone {
+    /// [`edge_real_m`], but the unshifted distance where the noise cannot change any share or choice (farther than
+    /// the noise reaches from every limit of a zone).
+    pub real_m: f64,
+    /// The place is outside the forest cells, whatever the noise says.
+    pub outside: bool,
+}
+
+pub(super) fn zone(input: &VegetationInput<'_>, at: (f64, f64)) -> Zone {
+    let signed = input.forest.signed_edge_m(at);
+    let plain = signed / horizontal(&input.project.scale);
+    let reach = crate::vegetation::bands::EDGE_SHIFT_REAL_M;
+    let real_m = if plain < -(HEDGE_OUT_REAL_M + reach) || plain > FOREST_FULL_REAL_M + reach {
+        plain
+    } else {
+        edge_real_m(input, at)
+    };
+    Zone {
+        real_m,
+        outside: signed < 0.0,
+    }
+}
+
+/// Whether the ground at `at` lets the edge and its hedge grow outside the forest cells: grass, meadow and scrub.
+fn open_ground(input: &VegetationInput<'_>, at: (f64, f64)) -> bool {
+    matches!(
+        input.surfaces.at(at.0, at.1),
+        SurfaceClass::Grass | SurfaceClass::Meadow | SurfaceClass::Scrub
+    )
+}
+
+/// The share of the forest's own trees at the shifted distance `real_m`: 0 up to 10 m, linear to 1 at 18 m.
+fn forest_zone(real_m: f64) -> f64 {
+    ((real_m - FOREST_FROM_REAL_M) / (FOREST_FULL_REAL_M - FOREST_FROM_REAL_M)).clamp(0.0, 1.0)
+}
+
+/// The share of the forest edge at the shifted distance `real_m`, without the clumps and the band: linear from 0 at
+/// 10 m outside to 1 at the outline, 1 up to 10 m inside, linear to 0 at 18 m.
+fn edge_zone(real_m: f64) -> f64 {
+    if real_m < 0.0 {
+        ((real_m + HEDGE_OUT_REAL_M) / HEDGE_OUT_REAL_M).clamp(0.0, 1.0)
+    } else {
+        ((FOREST_FULL_REAL_M - real_m) / (FOREST_FULL_REAL_M - EDGE_FULL_REAL_M)).clamp(0.0, 1.0)
+    }
 }
 
 /// The density factor of the altitude band at `at`, times the thinning of the tree line (design 9.5: from 250 m below
@@ -1027,8 +1087,11 @@ fn dwarf_pine_share(input: &VegetationInput<'_>, thicket: bool, at: (f64, f64)) 
 
 /// The share of the candidates of `preset` that stay at `at`, 0 to 1 (only the fills of areas ask).
 ///
-/// `forest`: tree cover (smooth over the edge) times the density of the altitude band, nothing above the last
-/// band and nothing within 15 m real of the forest's edge; `forest_edge`: that band inside the forest; `undergrowth`: inside forest;
+/// The edge is cut by the shifted distance to the outline ([`edge_real_m`], design 9.9). `forest`: 0 up to 10 m real
+/// inside, linear to 1 at 18 m, times the density of the altitude band, nothing above the last band; `forest_edge`:
+/// outside the outline a hedge in clumps (0 at 10 m outside, 1 at the outline, on grass, meadow and scrub only), 1 up
+/// to 10 m inside, linear to 0 at 18 m, times the band; `undergrowth`: from the outline inward (outside the forest
+/// cells on grass, meadow and scrub only);
 /// `scrub`: on scrub ground; `corridor_scrub`: where forest lies on or within 20 m of the strip; `riparian`: outside
 /// forest; `tree_group` and `park`: where the band has trees; `dwarf_pine`: in the patches of a belt of bushes (and a few
 /// single trees in its lowest 100 m).
@@ -1038,24 +1101,34 @@ pub fn share_at(input: &VegetationInput<'_>, preset: &str, at: (f64, f64)) -> f6
     let forest = input.forest;
     match base {
         "forest" => {
-            if forest.edge_distance_m(at) <= edge_reach_m(input) {
+            // (outside the forest cells the shifted distance is below 10 m: no tree stands there)
+            let ramp = forest_zone(zone(input, at).real_m);
+            if ramp <= 0.0 {
                 0.0
             } else {
-                forest.share(at) * band_density_by(input, at, !crowned(input, "forest"))
+                ramp * band_density_by(input, at, !crowned(input, "forest"))
             }
         }
         "forest_edge" => {
-            if forest.is_forest(at) && forest.edge_distance_m(at) <= edge_reach_m(input) {
-                band_density(input, at)
-            } else {
+            let z = zone(input, at);
+            let share = edge_zone(z.real_m);
+            // outside the forest cells only on open ground, and outside the outline in clumps
+            let blocked = share <= 0.0
+                || (z.outside && !open_ground(input, at))
+                || (z.real_m < 0.0
+                    && !in_edge_clump(input.project.vegetation.seed, &input.project.scale, at));
+            if blocked {
                 0.0
+            } else {
+                share * band_density(input, at)
             }
         }
         "undergrowth" => {
-            if forest.is_forest(at) {
-                band_density(input, at)
-            } else {
+            let z = zone(input, at);
+            if z.real_m < 0.0 || (z.outside && !open_ground(input, at)) {
                 0.0
+            } else {
+                band_density(input, at)
             }
         }
         "scrub" => scrub_share(input, at),
@@ -1098,7 +1171,11 @@ pub fn share_at(input: &VegetationInput<'_>, preset: &str, at: (f64, f64)) -> f6
 /// forest there, the preset's size classes and stand, and the climate. The default `forest` and `tree_group` (with
 /// `crowns`) choose by the stand of the place instead (design 9.9): the species from the stand's weights over the
 /// band's trees and the species OpenStreetMap names, the size from the stand's age, a dense stand (design 9.6) by its
-/// conifer recipe, and the recipe above where no species has a model. Only models without a variant are chosen,
+/// conifer recipe, and the recipe above where no species has a model. The trees of `forest_edge` (design 9.9) take the
+/// species of the same stand weights with models of sizes 1 and 2 at 50:50 and a crown radius of at most 5 m (else the
+/// smallest crown of the band's trees of the leaf type); in the lowest band of a temperate map 6 % of them (20 % near
+/// settlement ground) are wild fruit trees. Its bushes are 90 % of its plants at the shifted outline, falling to 30 % at
+/// 15 m inside, and all of them outside it. Only models without a variant are chosen,
 /// except `Winter` and `Frozen` on snow under a cold climate. Where the build moved the ground by one metre or
 /// more only trees of size 1 and 2 stand (design 9.4, rule 6, switched in one place). A single tree takes a model
 /// of its `species` or `genus` if the tag file has one. Under a dry climate palms, figs and oleander stand only

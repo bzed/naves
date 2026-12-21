@@ -1199,10 +1199,18 @@ fn a_ground_edit_to_meadow_keeps_the_forest_off_it() {
     edits.save(&proj).unwrap();
     let edited = generate_with(&proj, &p, &env.tools(), on(), &quiet).unwrap();
     assert_eq!(edited.surfaces.at(spot.0, spot.1), SurfaceClass::Meadow);
+    // the hedge of the forest's soft edge (design 9.9) reaches onto meadow ground by 16 m real, so only the middle
+    // of the meadow stays free of plants
+    let reach = 16.0 * p.scale.horizontal;
     assert_eq!(
-        trees_within(&edited, spot, 56.0),
+        trees_within(&edited, spot, 56.0 - reach - 1.0),
         0,
         "trees stand on the meadow the user painted"
+    );
+    // and the hedge does grow onto the meadow's rim
+    assert!(
+        trees_within(&edited, spot, 56.0) > 0,
+        "no hedge on the meadow's rim"
     );
     // the forest around it is still there
     assert!(trees_within(&edited, (300.0, 800.0), 50.0) > 50);
@@ -1369,7 +1377,8 @@ fn the_report_counts_the_plants_as_they_stand_after_the_edits() {
         report.by_fill
     );
     // the share of the forest's plants (the forest, its edge and undergrowth, the groups) that stand where OSM
-    // gave the forest a leaf type: the park and the row in or beside it do not count
+    // gave the forest a leaf type: the park and the row in or beside it do not count, nor the hedge of the soft edge
+    // (design 9.9) outside the forest
     let forest_plant = |o: &&PlacedObject| {
         let feature = &o.id.as_ref().unwrap().feature;
         ["forest:", "forest_edge:", "undergrowth:", "tree_group/"]
@@ -1383,6 +1392,11 @@ fn the_report_counts_the_plants_as_they_stand_after_the_edits() {
         .filter(|o| {
             (FOREST.0 - 10.0..FOREST.1 + 10.0).contains(&o.x)
                 && (FOREST.0 - 10.0..FOREST.1 + 10.0).contains(&o.y)
+                // the forest cells have the forest ground class (the hedge outside them has none)
+                && matches!(
+                    g.surfaces.at(o.x, o.y),
+                    SurfaceClass::ForestConifer | SurfaceClass::ForestDeciduous
+                )
         })
         .count();
     let count = |n: usize| f64::from(u32::try_from(n).unwrap());
