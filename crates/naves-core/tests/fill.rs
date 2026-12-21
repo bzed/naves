@@ -1460,7 +1460,7 @@ fn a_share_of_zero_kills_the_place() {
     eprintln!("hole: ring {around}, elsewhere {elsewhere}, inside {inside}");
     assert!(inside < 1.0, "{inside} trees in the hole");
     assert!(
-        around >= 0.9 * elsewhere,
+        around >= 1.1 * elsewhere,
         "ring {around}, elsewhere {elsewhere}"
     );
 }

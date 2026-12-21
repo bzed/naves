@@ -276,6 +276,9 @@ struct Spot {
     usable: bool,
     /// Lies under the crown of a tree (of this tile or of a neighbour's).
     covered: bool,
+    /// The smallest crown radius that found no room here. Trees are only added, so this and every larger one never
+    /// will.
+    too_large: f64,
 }
 
 /// The spots of a tile in a grid of the preset's spacing, to kill those near a tree.
@@ -472,6 +475,7 @@ fn spots_of(
             alive: true,
             usable: true,
             covered: false,
+            too_large: f64::INFINITY,
         });
     }
     spots
@@ -617,11 +621,16 @@ impl Work<'_, '_, '_> {
             r: crown_radius(self.s.crown, &model, scale, preset.spacing_m),
             k,
         };
-        if self.grid.fits(&placed, preset.spacing_m) {
-            Try::Fits(model, scale, placed)
-        } else {
-            Try::Fails
+        if self.spots.get(i).is_some_and(|s| placed.r >= s.too_large) {
+            return Try::Fails;
         }
+        if self.grid.fits(&placed, preset.spacing_m) {
+            return Try::Fits(model, scale, placed);
+        }
+        if let Some(spot) = self.spots.get_mut(i) {
+            spot.too_large = placed.r;
+        }
+        Try::Fails
     }
 
     fn order_of(&self, n: usize) -> u64 {
