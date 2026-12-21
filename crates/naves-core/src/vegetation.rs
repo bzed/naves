@@ -11,6 +11,7 @@ pub mod bands;
 pub mod edits;
 pub mod fills;
 pub mod forest;
+pub mod stands;
 pub mod tags;
 
 /// Whether the vegetation stage runs in a build (the default of `naves_export::generate::Stages`).
