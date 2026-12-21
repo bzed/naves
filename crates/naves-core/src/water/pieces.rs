@@ -1736,8 +1736,8 @@ pub fn surface_objects(
 #[cfg(test)]
 mod tests {
     use super::{
-        Channel, Fit, Heightmap, Laid, LEAK_MIN_RISE_M, LEAK_MIN_RUN_M, Trough,
-        STREAM_MIN_SCALE, STREAM_MAX_SCALE, WaterClass, is_leak, scale_for, trough_of,
+        Channel, Fit, Heightmap, LEAK_MIN_RISE_M, LEAK_MIN_RUN_M, Laid, STREAM_MAX_SCALE,
+        STREAM_MIN_SCALE, Trough, WaterClass, is_leak, scale_for, trough_of,
     };
 
     /// A grid of `side` metres at `cell` metres, its whole ground `ground` metres, for the unit tests of the measurement.
@@ -1780,9 +1780,12 @@ mod tests {
         // wider troughs take larger scales, up to the class's own top
         assert!(scale > scale_for(2.6, 4.4, 14.0, WaterClass::Stream));
         assert!(
-            (scale_for(80.0, 80.4, 14.0, WaterClass::Stream) - STREAM_MAX_SCALE).abs() < f64::EPSILON
+            (scale_for(80.0, 80.4, 14.0, WaterClass::Stream) - STREAM_MAX_SCALE).abs()
+                < f64::EPSILON
         );
-        assert!((scale_for(0.0, 4.4, 14.0, WaterClass::Stream) - STREAM_MIN_SCALE).abs() < f64::EPSILON);
+        assert!(
+            (scale_for(0.0, 4.4, 14.0, WaterClass::Stream) - STREAM_MIN_SCALE).abs() < f64::EPSILON
+        );
     }
 
     #[test]
@@ -1800,7 +1803,9 @@ mod tests {
     fn a_scale_of_no_piece_is_the_class_floor_and_no_panic() {
         // A catalog figure of zero, or a trough that is not a number, gives the class's floor rather than a panic or a
         // scale of infinity (ruling 15).
-        assert!((scale_for(4.1, 4.4, 0.0, WaterClass::Stream) - STREAM_MIN_SCALE).abs() < f64::EPSILON);
+        assert!(
+            (scale_for(4.1, 4.4, 0.0, WaterClass::Stream) - STREAM_MIN_SCALE).abs() < f64::EPSILON
+        );
         assert!((scale_for(f64::NAN, 4.4, 14.0, WaterClass::River) - 0.5).abs() < f64::EPSILON);
         // a trough that is not a number, or is infinite, takes the floor and not the top: a piece too wide shows water
         // where there is ground, which is worse than one too narrow
@@ -1890,7 +1895,10 @@ mod tests {
             "the sheet's edge stands {:.2} m over the ground, not 1",
             trough.leak_rise_m
         );
-        assert!(is_leak(&trough), "a metre under the water for 40 m is no leak");
+        assert!(
+            is_leak(&trough),
+            "a metre under the water for 40 m is no leak"
+        );
         // the same cut over 1 m of its length is under LEAK_MIN_RUN_M and no leak
         let mut short = ground.clone();
         for row in 0..size {

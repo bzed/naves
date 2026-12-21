@@ -23,8 +23,8 @@ use common::{
     MAP_M, assert_golden, build_digests, golden_text, project_water, project_water_no_roads, quiet,
     setup, stages,
 };
-use naves_core::edits::{By, NewObjectEdit, ObjectAction, ObjectEdits};
 use naves_core::corridor::WaterClass;
+use naves_core::edits::{By, NewObjectEdit, ObjectAction, ObjectEdits};
 use naves_core::features::{FeatureKind, WaterStep, water_features};
 use naves_core::heightmap::MapGeo;
 use naves_core::osm::{water_nodes_from, water_ways_from};
@@ -1645,33 +1645,32 @@ fn the_pieces_are_measured_on_the_final_ground() {
         let water_plan = plan.water.as_ref().expect("the plan has the water");
         let catalog =
             naves_export::catalog_read::road_catalog(&env.tools(), &env.tools().cache_dir).unwrap();
-        let measured_on =
-            |ground: &naves_core::heightmap::Heightmap| -> Vec<String> {
-                let mut found: Vec<String> = naves_core::water::pieces::surface_objects(
-                    ground,
-                    &water_plan.network,
-                    &water_plan.levels,
-                    &water_plan.planes,
-                    &catalog,
-                    p.vegetation.seed,
-                    &std::collections::BTreeMap::new(),
+        let measured_on = |ground: &naves_core::heightmap::Heightmap| -> Vec<String> {
+            let mut found: Vec<String> = naves_core::water::pieces::surface_objects(
+                ground,
+                &water_plan.network,
+                &water_plan.levels,
+                &water_plan.planes,
+                &catalog,
+                p.vegetation.seed,
+                &std::collections::BTreeMap::new(),
+            )
+            .objects
+            .iter()
+            .map(|object| {
+                laid(
+                    Some(&object.id),
+                    &object.model,
+                    object.x,
+                    object.y,
+                    object.yaw,
+                    object.scale,
                 )
-                .objects
-                .iter()
-                .map(|object| {
-                    laid(
-                        Some(&object.id),
-                        &object.model,
-                        object.x,
-                        object.y,
-                        object.yaw,
-                        object.scale,
-                    )
-                })
-                .collect();
-                found.sort();
-                found
-            };
+            })
+            .collect();
+            found.sort();
+            found
+        };
         let final_ground = measured_on(&on.heightmap);
         let start = measured_on(&off.base);
         let mut built: Vec<String> = on
@@ -1705,4 +1704,3 @@ fn the_pieces_are_measured_on_the_final_ground() {
          the ground the build started from"
     );
 }
-

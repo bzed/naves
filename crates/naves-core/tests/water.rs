@@ -6913,7 +6913,12 @@ fn along_at(along: f64, knots: &[(f64, f64)]) -> f64 {
 fn stream_scale(bed: f64) -> (f64, String) {
     let catalog = water_catalog();
     let base = grid(1.0, 300.0, |_, _| 100.0);
-    let net = one_reach("5#0", WaterClass::Stream, bed, bent_line((50.0, 50.0), &[0.0], 200.0));
+    let net = one_reach(
+        "5#0",
+        WaterClass::Stream,
+        bed,
+        bent_line((50.0, 50.0), &[0.0], 200.0),
+    );
     let (surfaces, _carved, _levels) = surfaces_of(&net, &base, &catalog, 3);
     let first = surfaces
         .objects
@@ -6932,10 +6937,7 @@ fn the_scale_of_a_reach_comes_from_its_carved_trough() {
     let (narrow, model) = stream_scale(2.0);
     let (middle, _) = stream_scale(7.6);
     let (wide, _) = stream_scale(12.0);
-    assert!(
-        model.contains("stream_14_"),
-        "{model} is no stream piece"
-    );
+    assert!(model.contains("stream_14_"), "{model} is no stream piece");
     assert!(
         narrow < middle && middle < wide,
         "the scale of a stream of 2, 7.6 and 12 m of bed is {narrow} / {middle} / {wide}, not growing"
@@ -7015,8 +7017,14 @@ fn creek_water_only_on_flat_stretches_longer_than_20_m() {
     let reach = net.reaches.first().unwrap();
     let runs = covered(&surfaces, &catalog, reach);
     // the two flat stretches carry water, the fall between them carries none
-    assert!(!runs.is_empty(), "the creek got no water in its flat stretches");
-    let first = runs.iter().map(|(from, _)| *from).fold(f64::INFINITY, f64::min);
+    assert!(
+        !runs.is_empty(),
+        "the creek got no water in its flat stretches"
+    );
+    let first = runs
+        .iter()
+        .map(|(from, _)| *from)
+        .fold(f64::INFINITY, f64::min);
     let last = runs
         .iter()
         .map(|(_, to)| *to)
@@ -7038,10 +7046,19 @@ fn creek_water_only_on_flat_stretches_longer_than_20_m() {
         .iter()
         .filter(|object| object.id.preset == "water-stones")
         .count();
-    assert!(stones >= 14, "only {stones} stone groups along 240 m of creek");
+    assert!(
+        stones >= 14,
+        "only {stones} stone groups along 240 m of creek"
+    );
 
     // a flat stretch of 15 m is too short for water
-    let short = grid(2.0, 400.0, |_, y| if y <= 115.0 { 100.0 } else { 100.0 - (y - 115.0) * 0.08 });
+    let short = grid(2.0, 400.0, |_, y| {
+        if y <= 115.0 {
+            100.0
+        } else {
+            100.0 - (y - 115.0) * 0.08
+        }
+    });
     let net = one_reach(
         "6#0",
         WaterClass::Creek,
@@ -7050,9 +7067,16 @@ fn creek_water_only_on_flat_stretches_longer_than_20_m() {
     );
     let (surfaces, _carved, _levels) = surfaces_of(&net, &short, &catalog, 5);
     assert!(
-        surfaces.objects.iter().all(|object| object.id.preset != "water"),
+        surfaces
+            .objects
+            .iter()
+            .all(|object| object.id.preset != "water"),
         "a 15 m stretch of flat creek bed got water: {:?}",
-        surfaces.objects.iter().map(|object| object.id.to_string()).collect::<Vec<_>>()
+        surfaces
+            .objects
+            .iter()
+            .map(|object| object.id.to_string())
+            .collect::<Vec<_>>()
     );
 }
 
@@ -7111,19 +7135,34 @@ fn stones_are_seeded_and_stable() {
     };
     let alone = stones_of(&here, 21);
     assert!(alone.len() > 8, "only {} stone groups", alone.len());
-    assert_eq!(alone, stones_of(&here, 21), "the same seed gives other stones");
+    assert_eq!(
+        alone,
+        stones_of(&here, 21),
+        "the same seed gives other stones"
+    );
     // another reach in the same map moves none of them
     let both = FlowNetwork {
         reaches: vec![here.reaches[0].clone(), elsewhere.reaches[0].clone()],
         lakes: Vec::new(),
         confluences: Vec::new(),
     };
-    assert_eq!(alone, stones_of(&both, 21), "another reach moved the stones of this one");
-    assert_ne!(alone, stones_of(&here, 22), "another seed gives the same stones");
+    assert_eq!(
+        alone,
+        stones_of(&both, 21),
+        "another reach moved the stones of this one"
+    );
+    assert_ne!(
+        alone,
+        stones_of(&here, 22),
+        "another seed gives the same stones"
+    );
     // every stone stands on the bed of its reach, within the bed's own width
     for (_, x, _y, _, _) in &alone {
         let distance = (x - 100.0).abs();
-        assert!(distance < 2.0, "a stone stands {distance:.1} m off the bed's centre line");
+        assert!(
+            distance < 2.0,
+            "a stone stands {distance:.1} m off the bed's centre line"
+        );
     }
 }
 
@@ -7146,11 +7185,7 @@ fn an_island_stays_dry() {
         confluences: Vec::new(),
     };
     let (levels, found) = levels_of(&net, &base);
-    let level = levels
-        .lake_level
-        .get("osm/way/9")
-        .copied()
-        .unwrap();
+    let level = levels.lake_level.get("osm/way/9").copied().unwrap();
     let planes = naves_core::water::pieces::lake_planes(&base, &net, &levels);
     let (carved, findings) = carve(
         &base,
@@ -7454,7 +7489,10 @@ fn a_piece_never_reaches_beyond_the_crest_of_its_channel() {
         let (surfaces, _carved, _levels) = surfaces_of(&net, &base, &catalog, 17);
         // the crest of the channel the carve dug, with the two cells a terrain grid rounds it by
         let crest = Channel::of(WaterClass::River, Some(bed)).top_m() / 2.0 + 2.0 * 2.0;
-        assert!(!surfaces.objects.is_empty(), "a river of {bed} m got no water");
+        assert!(
+            !surfaces.objects.is_empty(),
+            "a river of {bed} m got no water"
+        );
         for object in surfaces
             .objects
             .iter()
@@ -7482,5 +7520,3 @@ fn a_piece_never_reaches_beyond_the_crest_of_its_channel() {
         "only {reported} of the wide rivers is reported as wider than the pieces"
     );
 }
-
-
