@@ -1045,17 +1045,23 @@ fn a_curve_chain_is_laid_chord_by_chord() {
 
 /// A panel row 24 m long `approach` metres from a T junction, the road going on for `beyond` metres to another one.
 fn between_junctions(approach: f64, beyond: f64) -> (RoadGraph, String) {
+    bent_between_junctions(approach, beyond, 0.0)
+}
+
+/// [`between_junctions`] where the roads turn at the row: each leaves it `bend` metres sideways per metre.
+fn bent_between_junctions(approach: f64, beyond: f64, bend: f64) -> (RoadGraph, String) {
     let road = |way, nodes: &[i64], points: &[(f64, f64)]| {
         feature(way, Family::Asf1, false, nodes, points)
     };
     let (start, end) = (500.0 + approach, 500.0 + approach + 24.0);
+    let (near, far) = (400.0 - bend * approach, 400.0 + bend * beyond);
     let mut features = vec![
         road(
             1,
             &[10, 1, 11],
-            &[(100.0, 500.0), (400.0, 500.0), (700.0, 500.0)],
+            &[(near - 300.0, 500.0), (near, 500.0), (near + 300.0, 500.0)],
         ),
-        road(2, &[1, 2], &[(400.0, 500.0), (400.0, start)]),
+        road(2, &[1, 2], &[(near, 500.0), (400.0, start)]),
         feature(
             3,
             Family::Asf1,
@@ -1063,15 +1069,15 @@ fn between_junctions(approach: f64, beyond: f64) -> (RoadGraph, String) {
             &[2, 3],
             &[(400.0, start), (400.0, end)],
         ),
-        road(4, &[3, 4], &[(400.0, end), (400.0, end + beyond)]),
+        road(4, &[3, 4], &[(400.0, end), (far, end + beyond)]),
     ];
     features.push(road(
         5,
         &[12, 4, 13],
         &[
-            (100.0, end + beyond),
-            (400.0, end + beyond),
-            (700.0, end + beyond),
+            (far - 300.0, end + beyond),
+            (far, end + beyond),
+            (far + 300.0, end + beyond),
         ],
     ));
     let catalog = synthetic_catalog();
@@ -1121,4 +1127,72 @@ fn no_gap_stays_beside_a_row_that_was_added_and_an_openstreetmap_one_stays() {
         }
     }
     assert!(without > 0, "nothing to close");
+}
+
+#[test]
+fn a_row_moved_to_where_the_pieces_stop_tells_what_they_miss_beside_it() {
+    let catalog = synthetic_catalog();
+    let net = |approach: f64| {
+        let (graph, row) = bent_between_junctions(approach, 9.0, 0.15);
+        place_network_over(&graph, &catalog, &BTreeSet::from([row])).unwrap()
+    };
+    // the road bends at the row: the pieces end 1.5 m beside the line, where the row cannot follow them
+    let beside = net(16.6);
+    assert!(
+        beside.gaps.iter().any(|g| (g.gap_m - 1.51).abs() < 0.1),
+        "{:?}",
+        beside.gaps
+    );
+    // here they stop short along the line, and the row goes back to them: nothing is left to tell
+    let short = net(19.4);
+    assert!(short.gaps.is_empty(), "{:?}", short.gaps);
+}
+
+#[test]
+fn a_row_goes_on_to_a_junction_that_less_road_than_a_piece_would_be_left_to() {
+    let catalog = synthetic_catalog();
+    // the road goes through the row and on to a junction where a side road joins it
+    for beyond in (21..=32).map(|i| f64::from(i) * 0.3 + 1.0) {
+        let road = |way, bridge, nodes: &[i64], a: f64, b: f64| {
+            feature(way, Family::Asf1, bridge, nodes, &[(400.0, a), (400.0, b)])
+        };
+        let node = 524.0 + beyond;
+        let graph = build_graph(&[
+            road(1, false, &[1, 2], 300.0, 500.0),
+            road(2, true, &[2, 3], 500.0, 524.0),
+            road(3, false, &[3, 4], 524.0, node),
+            road(5, false, &[4, 6], node, node + 176.0),
+            feature(
+                9,
+                Family::Asf3,
+                false,
+                &[4, 7],
+                &[(400.0, node), (520.0, node)],
+            ),
+        ]);
+        let panels = |site: &BridgeSite| {
+            let mut choice = choose(&catalog, site);
+            choice.kind = BridgeKind::Panels {
+                count: 8,
+                abreast: 2,
+                scale: 1.0,
+            };
+            choice.length = site.length;
+            choice.grown = (0.0, 0.0);
+            choice.slid = 0.0;
+            choice.below.clear();
+            choice.on_embankment = false;
+            choice
+        };
+        let (graph, _) = fit_bridges(&graph, &panels, &flat);
+        let row = graph
+            .stretches
+            .iter()
+            .find(|s| s.bridge)
+            .unwrap()
+            .id
+            .clone();
+        let net = place_network_over(&graph, &catalog, &BTreeSet::from([row])).unwrap();
+        assert!(net.gaps.is_empty(), "{beyond:.1}: {:?}", net.gaps);
+    }
 }

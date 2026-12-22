@@ -312,8 +312,8 @@ pub fn classify_crossings(
 }
 
 /// [`classify_crossings`] on a graph whose lines were cut for bridges: the ground of an untagged crossing is read along
-/// the line of `uncut` that the piece was cut from (its id, or the one before the first `/`), so that a cut near the
-/// crossing does not shorten the window and change its class.
+/// the line of `uncut` that the piece was cut from (the longest start of its id, up to a `/`, that `uncut` has), so that
+/// a cut near the crossing does not shorten the window and change its class.
 #[must_use]
 pub fn classify_crossings_of(
     graph: &RoadGraph,
@@ -323,14 +323,17 @@ pub fn classify_crossings_of(
     junctions: &[Junction],
 ) -> Vec<RailCrossing> {
     let points = rail_points(graph, nodes);
+    // the line itself first, then its id with the last part taken off, step by step: the uncut graph may hold the
+    // line in pieces already (`<id>/after`, `<id>/after0`), and each is read on its own
     let whole = |id: &str| {
-        let parent = id
-            .find("/bridge")
-            .into_iter()
-            .chain(id.find("/after"))
-            .min()
-            .map_or(id, |end| id.split_at(end).0);
-        uncut.and_then(|g| g.stretches.iter().find(|s| s.id == parent))
+        let graph = uncut?;
+        let mut id = id;
+        loop {
+            if let Some(found) = graph.stretches.iter().find(|s| s.id == id) {
+                return Some(found);
+            }
+            id = id.rsplit_once('/')?.0;
+        }
     };
     let mut out = Vec::new();
     for c in &graph.crossings {

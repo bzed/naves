@@ -5900,3 +5900,71 @@ fn rail_fits_are_unchanged_by_the_thread_count() {
     assert_eq!(one, two);
     assert_eq!(one, three);
 }
+
+/// The class is read on the line of the uncut graph that the piece was cut from, also where that line was already a
+/// piece there: of a bridge on an embankment (`/after`) or of an abandoned line cut at water (`/after0`).
+#[test]
+fn the_class_of_a_cut_piece_is_read_on_the_uncut_line_it_came_from() {
+    use naves_core::heightmap::Heightmap;
+    use naves_core::rail::{RailCrossing, classify_crossings, classify_crossings_of};
+    let ground = Heightmap {
+        size: 256,
+        cell_m: 2.0,
+        h: (0..256 * 256)
+            .map(|i| if (i % 256) < 115 { 90.0 } else { 100.0 })
+            .collect(),
+    };
+    let feat = |way: i64, tags: &[(&str, &str)], nodes: &[i64], points: &[(f64, f64)]| {
+        naves_core::features::Feature {
+            id: format!("osm/way/{way}/0"),
+            way_id: way,
+            source: naves_core::features::Source::Osm,
+            kind: naves_core::features::classify(
+                &tags
+                    .iter()
+                    .map(|(a, b)| ((*a).to_string(), (*b).to_string()))
+                    .collect(),
+            )
+            .unwrap(),
+            points: points.to_vec(),
+            nodes: nodes.to_vec(),
+        }
+    };
+    for suffix in ["after", "after0"] {
+        let mut graph = naves_core::roadnet::build_graph(&[
+            feat(
+                1,
+                &[("highway", "tertiary"), ("bridge", "yes")],
+                &[1, 2],
+                &[(100.0, 250.0), (220.0, 250.0)],
+            ),
+            feat(
+                3,
+                &[("highway", "tertiary")],
+                &[2, 3],
+                &[(220.0, 250.0), (400.0, 250.0)],
+            ),
+            feat(
+                2,
+                &[("railway", "rail")],
+                &[5, 6],
+                &[(320.0, 100.0), (320.0, 400.0)],
+            ),
+        ]);
+        let bridge = graph.stretches.iter().position(|s| s.bridge).unwrap();
+        let after = graph
+            .stretches
+            .iter()
+            .position(|s| !s.bridge && s.id.starts_with('3'))
+            .unwrap();
+        let id = graph.stretches[bridge].id.clone();
+        graph.stretches[after].id = format!("{id}/{suffix}");
+        let plain = classify_crossings(&graph, &ground, &[], &[]);
+        let of = classify_crossings_of(&graph, Some(&graph), &ground, &[], &[]);
+        assert_eq!(plain, of, "{suffix}");
+        assert!(
+            matches!(of.as_slice(), [RailCrossing::Level { .. }]),
+            "{suffix}: {of:?}"
+        );
+    }
+}

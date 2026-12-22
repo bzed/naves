@@ -369,3 +369,29 @@ fn the_grid_solve_keeps_the_deck_of_a_dirt_track_half_a_metre_over_the_water() {
         assert!(stands >= 0.45, "{}", finding.message);
     }
 }
+
+/// A side road ends on a road a little before the river: less road than the shortest piece is left between the
+/// junction and the added bridge. The bridge starts at the junction, and no gap stays.
+#[test]
+fn an_added_bridge_beside_a_junction_leaves_no_gap() {
+    let mut nodes = vec![
+        (1, 678.0, 500.0),
+        (2, 900.0, 500.0),
+        (5, 678.0, 300.0),
+        (6, 678.0, 700.0),
+    ];
+    nodes.extend(RIVER_NODES);
+    let ways = [
+        (12, vec![5, 1, 6], vec![("highway", "secondary")]),
+        river(),
+        (10, vec![1, 2], vec![("highway", "tertiary")]),
+    ];
+    let built = built(|_, _| 0.0, &nodes, &ways, HeightSolve::Joints);
+    assert!(built.bridges.iter().any(|f| f.added), "{:?}", built.bridges);
+    let gaps: Vec<_> = built
+        .violations
+        .iter()
+        .filter(|v| v.rule == Rule::RoadGap)
+        .collect();
+    assert!(gaps.is_empty(), "{gaps:?}");
+}

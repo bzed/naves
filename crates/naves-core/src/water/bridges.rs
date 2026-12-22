@@ -824,10 +824,15 @@ pub fn roads_without_opening(
                 id.strip_prefix(crossing.line.as_str())
                     .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
             };
+            // a bridge joined of this line and another has the id of either
+            let joined = |id: &str| {
+                fits.iter()
+                    .any(|fit| fit.stretch == id && fit.stretches.iter().any(|x| of_line(x)))
+            };
             let piece = graph
                 .stretches
                 .iter()
-                .filter(|s| of_line(&s.id))
+                .filter(|s| of_line(&s.id) || joined(&s.id))
                 .filter_map(|s| nearest_on(&s.points, crossing.at).map(|(gap, _)| (gap, s)))
                 .filter(|(gap, _)| *gap <= ON_PIECE_M)
                 .min_by(|a, b| a.0.total_cmp(&b.0))

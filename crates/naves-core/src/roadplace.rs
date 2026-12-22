@@ -2494,6 +2494,8 @@ impl<'a> Placer<'a> {
         let back = row.start - line.project((end.x, end.y)).max(*s_cur);
         if shortest.is_some_and(|s| miss > GAP_TOLERATED_M && back > 0.0 && back <= s) {
             row.back_to(row.start - back);
+            // the row starts on the line: what the pieces miss beside it stays, and is told
+            self.report_gap(id, row.chord(line, 0).0, end);
         } else {
             self.report_gap(id, arrive, end);
         }

@@ -10136,6 +10136,69 @@ mod tests {
         );
     }
 
+    /// The crossing is on one road, and the deck that lies over it was laid for the road that goes on into it: the
+    /// spans are taken with what each line goes on in.
+    #[test]
+    fn a_deck_of_the_road_that_goes_on_into_a_line_covers_its_crossing() {
+        use naves_core::water::crossings::{CrossingKind, WaterCrossing};
+        let (mut plan, _, _) = river_and_road();
+        let way = |id: i64, class: &str, points: [(i64, (f64, f64)); 2]| Feature {
+            id: format!("osm/way/{id}/0"),
+            way_id: id,
+            source: naves_core::features::Source::Osm,
+            kind: naves_core::features::classify(&fixture_tags(&[("highway", class)]))
+                .expect("a road"),
+            points: points.iter().map(|p| p.1).collect(),
+            nodes: points.iter().map(|p| p.0).collect(),
+        };
+        let graph = naves_core::roadnet::build_graph(&[
+            way(2, "tertiary", [(21, (200.0, 120.0)), (23, (200.0, 198.0))]),
+            way(3, "secondary", [(23, (200.0, 198.0)), (22, (200.0, 280.0))]),
+        ]);
+        let line = |way: &str| {
+            let found = graph.stretches.iter().find(|s| s.id.starts_with(way));
+            found.expect("a stretch of each way").id.clone()
+        };
+        plan.crossings = vec![WaterCrossing {
+            line: line("3:"),
+            rail: false,
+            reach: plan.network.reaches[0].id.clone(),
+            at: (200.0, 200.0),
+            along_m: 2.0,
+            angle_deg: 90.0,
+            kind: CrossingKind::Bridge { added: true },
+        }];
+        plan.findings.clear();
+        let decks = Decks {
+            road: vec![naves_core::water::bridges::Deck {
+                stretch: line("2:"),
+                a: (200.0, 170.0),
+                b: (200.0, 230.0),
+                width: 6.0,
+            }],
+            rail: Vec::new(),
+        };
+        take_spans(
+            &mut plan,
+            &graph,
+            &naves_core::roadnet::Rails::default(),
+            &decks,
+            &[],
+            &[],
+            &[],
+            2.0,
+            &|_| {},
+        );
+        assert!(
+            !plan
+                .findings
+                .iter()
+                .any(|f| f.message.contains("could not be laid")),
+            "{:?}",
+            plan.findings
+        );
+    }
+
     #[test]
     fn a_deck_over_water_of_unknown_thickness_is_told() {
         let (plan, mut graph, _) = river_and_road();

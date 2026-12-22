@@ -2134,3 +2134,40 @@ fn a_model_that_would_end_high_over_the_ground_beyond_its_cut_is_left_out() {
         added.fallback
     );
 }
+
+#[test]
+fn the_reason_of_a_fill_joined_of_two_ways_is_told() {
+    // the ways meet before the middle of the river, so the crossing is read on the second while the joined bridge
+    // has the id of the first
+    for node in [196.0, 198.5] {
+        let south = road(2, &[], &[(20, (200.0, 100.0)), (22, (200.0, node))]);
+        let north = road(
+            3,
+            &[("highway", "unclassified")],
+            &[(22, (200.0, node)), (21, (200.0, 390.0))],
+        );
+        let map = Map::new(vec![eastward(WaterClass::River), south, north]);
+        let rivers = cuts(&map);
+        let cut = cut_roads(&map.graph, &rivers, &[], &[]).cut;
+        let catalog = water_catalog();
+        let (graph, fits) = fit_spanning_bridges(
+            &cut.graph,
+            &|site| {
+                let mut plain = choose(&catalog, site);
+                plain.kind = BridgeKind::Fill;
+                plain
+            },
+            &|p| height(&map, p),
+            &BridgeWater {
+                lines: &[],
+                in_water: &|_| false,
+            },
+            &[],
+            &map.rails,
+            &cut.over_water,
+            &cut.dry,
+        );
+        let told = roads_without_opening(&rivers, &graph, &fits);
+        assert_eq!(told.len(), 1, "{node}: {told:?} {fits:?}");
+    }
+}
