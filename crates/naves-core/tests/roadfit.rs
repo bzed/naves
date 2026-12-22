@@ -703,34 +703,125 @@ fn golden_fits_text() -> String {
 
 const FIT_GOLDEN: &str = include_str!("data/fit_golden.txt");
 
-/// The golden, computed once per test binary: the long case is the most expensive fit of the suite, and three tests
-/// read the text.
-fn golden() -> &'static str {
-    static GOLDEN: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    GOLDEN.get_or_init(golden_fits_text)
+/// How far a number of a fit may be from the golden's, in its own unit (metres, radians or degrees): the maths
+/// libraries of two machines differ in the last bits of `sin`, `cos`, `atan2` and `hypot`. Measured 2026-12-22, the
+/// amd64 against the amd64v3 build of glibc 2.43 (the CI runner's) over the whole golden: at most 5.1e-14. A
+/// micrometre, or a millionth of a radian or degree, is far above that and far below anything that shows in a world,
+/// where the fit rules work in centimetres and tenths of a degree.
+const FIT_TOLERANCE: f64 = 1e-6;
+
+/// The number a golden token holds: the 16 hex digits of the bits of an `f64`, alone or after `name=`.
+fn golden_number(token: &str) -> Option<(&str, f64)> {
+    let (name, value) = token.split_once('=').unwrap_or(("", token));
+    if value.len() != 16 {
+        return None;
+    }
+    let bits = u64::from_str_radix(value, 16).ok()?;
+    Some((name, f64::from_bits(bits)))
 }
 
-/// The pieces of 200 random road and rail fits, and of one rail line of 6 km, stay bitwise unchanged
-/// (`NAVES_BLESS_GOLDEN=<path>` rewrites it).
+fn same_number(got: f64, want: f64) -> bool {
+    (got - want).abs() <= FIT_TOLERANCE
+}
+
+/// Whether two rows of the golden say the same: every word (the case, the length, the piece model, the counts) equal
+/// and in the same order, and every number within [`FIT_TOLERANCE`]. The one exception is [`same_twin_row`].
+fn same_row(got: &str, want: &str) -> bool {
+    let got: Vec<&str> = got.split(' ').collect();
+    let want: Vec<&str> = want.split(' ').collect();
+    got.len() == want.len()
+        && (got
+            .iter()
+            .zip(&want)
+            .all(|(g, w)| match (golden_number(g), golden_number(w)) {
+                (Some((gn, g)), Some((wn, w))) => gn == wn && same_number(g, w),
+                _ => g == w,
+            })
+            || same_twin_row(&got, &want))
+}
+
+/// The one choice the last bit decides: a rail curve to the left, turned by half a circle about its origin (the middle
+/// of the piece), is the curve of the same radius and angle to the right. Both cost the fit exactly the same, so the
+/// maths library picks (cases 93 and 155, amd64v3 glibc). The rows are the same track when the models differ in the
+/// side only, the origin headings by pi, and the origin, start and end poses not at all.
+fn same_twin_row(got: &[&str], want: &[&str]) -> bool {
+    // two spaces of indent, the model, then the origin, start and end poses
+    let (["", "", g_model, g @ ..], ["", "", w_model, w @ ..]) = (got, want) else {
+        return false;
+    };
+    let mirrored = g_model.replacen("\\rail_tracke_l", "\\rail_tracke_r", 1)
+        == w_model.replacen("\\rail_tracke_l", "\\rail_tracke_r", 1)
+        && g_model != w_model;
+    mirrored
+        && g.len() == 9
+        && w.len() == 9
+        && g.iter().zip(w).enumerate().all(|(i, (g, w))| {
+            let (Some((_, g)), Some((_, w))) = (golden_number(g), golden_number(w)) else {
+                return false;
+            };
+            if i == 2 {
+                same_number((g - w).rem_euclid(2.0 * PI), PI)
+            } else {
+                same_number(g, w)
+            }
+        })
+}
+
+/// The comparison of the golden lets the last bits and the mirrored twin differ, and nothing that matters.
+#[test]
+fn a_golden_row_tolerates_the_last_bits_only() {
+    let row = |model: &str, numbers: [f64; 9]| {
+        numbers.iter().fold(
+            format!("  dz\\structures\\rail\\tracks\\{model}"),
+            |row, n| format!("{row} {:016x}", n.to_bits()),
+        )
+    };
+    let numbers = [1.0, 2.0, 0.5, 3.0, 4.0, 0.25, 5.0, 6.0, 0.75];
+    let with = |i: usize, value: f64| {
+        let mut n = numbers;
+        n[i] = value;
+        n
+    };
+    let want = row("rail_tracke_l30_20.p3d", numbers);
+    let same = |model: &str, numbers| same_row(&row(model, numbers), &want);
+
+    assert!(same("rail_tracke_l30_20.p3d", with(0, 1.0_f64.next_up())));
+    assert!(!same("rail_tracke_l30_20.p3d", with(0, 1.0 + 1e-5)));
+    assert!(!same("rail_tracke_l30_20.p3d", with(0, -1.0)));
+    assert!(!same("rail_tracke_l30_20.p3d", with(0, f64::NAN)));
+    assert!(!same("rail_tracke_l25_10.p3d", numbers));
+    assert!(!same_row(&format!("{want} 1"), &want));
+    // the twin: turned by half a circle, everything else where it was
+    assert!(same("rail_tracke_r30_20.p3d", with(2, 0.5 - PI)));
+    assert!(same("rail_tracke_r30_20.p3d", with(2, 0.5 + PI)));
+    assert!(!same("rail_tracke_r30_20.p3d", numbers));
+    assert!(!same("rail_tracke_l30_20.p3d", with(2, 0.5 + PI)));
+    assert!(!same("rail_tracke_r25_10.p3d", with(2, 0.5 + PI)));
+    let mut moved = with(2, 0.5 + PI);
+    moved[6] += 1e-5;
+    assert!(!same("rail_tracke_r30_20.p3d", moved));
+}
+
+/// The pieces of 200 random road and rail fits, and of one rail line of 6 km, stay unchanged: the same pieces in the
+/// same order (see [`same_row`]), with their numbers within [`FIT_TOLERANCE`] (`NAVES_BLESS_GOLDEN=<path>` rewrites the golden).
 ///
-/// Only on Linux `x86_64`: the golden was written there, and `sin`, `cos`, `atan2` and `hypot` of another C library
-/// may differ in the last bit.
+/// Only on Linux `x86_64`: the golden was written there and the tolerance is measured there.
 #[test]
 #[cfg_attr(
     not(all(target_os = "linux", target_arch = "x86_64")),
-    ignore = "the golden holds Linux x86_64 libm results bit for bit"
+    ignore = "the golden's numbers are verified against Linux x86_64 maths libraries only"
 )]
-fn fits_are_bitwise_unchanged() {
+fn fits_are_unchanged() {
     if let Ok(path) = std::env::var("NAVES_BLESS_GOLDEN") {
         std::fs::write(path, golden_fits_text()).unwrap();
         return;
     }
-    let text = golden();
+    let text = golden_fits_text();
     let first_difference = text
         .lines()
         .zip(FIT_GOLDEN.lines())
         .enumerate()
-        .find(|(_, (got, want))| got != want);
+        .find(|(_, (got, want))| !same_row(got, want));
     if let Some((line, (got, want))) = first_difference {
         panic!("golden line {}: got {got:?}, want {want:?}", line + 1);
     }
@@ -741,19 +832,15 @@ fn fits_are_bitwise_unchanged() {
     );
 }
 
-/// The fits of the golden file are the fits of this code: a change to one appends a row to [`FIT_HISTORY`] with a new
-/// [`FIT_EPOCH`] and the hash of the new golden, so a store written by the old code is not read by the new one.
-///
-/// Only on Linux `x86_64`, like the golden itself (see `fits_are_bitwise_unchanged`).
+/// The fits of the golden file are the fits of this code (`fits_are_unchanged`): a change to one rewrites the golden,
+/// and a new golden appends a row to [`FIT_HISTORY`] with a new [`FIT_EPOCH`] and the hash of the file, so a store
+/// written by the old code is not read by the new one. The hash is of the file and not of computed text, which differs
+/// in the last bits between maths libraries.
 #[test]
-#[cfg_attr(
-    not(all(target_os = "linux", target_arch = "x86_64")),
-    ignore = "the golden holds Linux x86_64 libm results bit for bit"
-)]
 fn the_fit_epoch_is_bumped_when_fits_change() {
     use sha2::{Digest, Sha256};
 
-    let hash = hex(&Sha256::digest(golden().as_bytes()));
+    let hash = hex(&Sha256::digest(FIT_GOLDEN.as_bytes()));
     let (epoch, sha) = FIT_HISTORY.last().copied().unwrap_or_else(|| {
         panic!("the fits changed: bump FIT_EPOCH and append a row to FIT_HISTORY")
     });
@@ -789,7 +876,7 @@ fn hex(bytes: &[u8]) -> String {
     })
 }
 
-/// Each pool fits its own lines (the golden is cached, so it cannot tell): short ones of the beam, and two of 3.7 km, over
+/// Each pool fits its own lines: short ones of the beam, and two of 3.7 km, over
 /// `LINEAR_FROM_M`, one with a point goal and one with a free end, so that the sweep's expansion on the threads and the
 /// closure of its candidates in batches are both run on the pool.
 #[test]
