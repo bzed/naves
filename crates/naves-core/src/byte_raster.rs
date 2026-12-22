@@ -63,8 +63,8 @@ fn check_complete(file: &GeoTiffFile) -> Result<(), RasterError> {
     ];
     if tables.iter().flatten().any(|table| table.contains(&0)) {
         return unsupported(
-            "parts of the image are missing (a sparse file); rewrite it with \
-             `gdal_translate -co SPARSE_OK=FALSE in.tif out.tif`",
+            "parts of the image are missing (a sparse file); give it a NoData value above 100 (for example \
+             `-a_nodata 255` with gdal_edit.py), then `gdal_translate -co SPARSE_OK=FALSE in.tif out.tif`",
         );
     }
     Ok(())

@@ -190,8 +190,9 @@ non_commercial = true
 ### `[[sources.tree_cover]]`
 
 Measured tree cover density: how much of the ground is under tree crowns. One block per file, in order of
-preference: at a place, the first file that has a measurement there counts. [`naves treecover fetch`](cli.md#naves-treecover-fetch) gets a file for places between 80° N and 60° S. The
-build does not read these files yet.
+preference: at a place, the first file that has a measurement there counts.
+[`naves treecover fetch`](cli.md#naves-treecover-fetch) gets a file for places between 80° N and 60° S. The build does
+not read these files yet.
 
 ```toml
 [[sources.tree_cover]]
@@ -219,7 +220,9 @@ ground under crowns in percent, everything above 100 means **no measurement** (N
 of your own, for example from a national forest survey, in front of the others.
 
 A **sparse** GeoTIFF, one that leaves out strips or tiles (GDAL's `SPARSE_OK=TRUE`), is refused: the missing parts
-would read as 0 % tree cover. Rewrite it with `gdal_translate -co SPARSE_OK=FALSE in.tif out.tif`.
+would read as 0 % tree cover. First make sure that the file has a NoData value above 100, which GDAL fills the gaps
+with (`gdal_edit.py -a_nodata 255 in.tif` sets one; without it the gaps are filled with 0, no trees). Then rewrite it
+with `gdal_translate -co SPARSE_OK=FALSE in.tif out.tif`.
 
 ## `[imagery]`
 
@@ -439,10 +442,10 @@ A table from `naves weather fetch` comes with two notices, which the finished ma
 (https://open-meteo.com/), CC BY 4.0` and `Generated using Copernicus Climate Change Service information <year>`, with
 the year of `fetched_year`. The free Open-Meteo API is for non-commercial use only.
 
-These sections (`[[sources.imagery]]`, `[[sources.tree_cover]]`, `[imagery]`, `[roads]`, `[ground]`) and the `climate` line are left
-out of the file while they are empty or default, so a project of before them loads and saves as it did. `[weather]`
-is left out only while the project has none; once it is written, it is saved back, also when it only holds the default
-limits.
+These sections (`[[sources.imagery]]`, `[[sources.tree_cover]]`, `[imagery]`, `[roads]`, `[ground]`) and the
+`climate` line are left out of the file while they are empty or default, so a project of before them loads and saves as
+it did. `[weather]` is left out only while the project has none; once it is written, it is saved back, also when it only
+holds the default limits.
 
 ## `edits/overrides.toml`
 
