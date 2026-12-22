@@ -5,7 +5,7 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 
 # Náves: forest density from satellite data
 
-Status: design, 2026-12-22, waiting for the maintainer's approval. It builds on section 9.9 (stands, spacing by crown,
+Status: design, 2026-12-22, approved by the maintainer. It builds on section 9.9 (stands, spacing by crown,
 soft edges) of `2026-11-28-ground-and-vegetation-design.md`. That section and its code are on the branch
 `veg-climate-density` and not on `main` yet: **the implementation starts after that branch is merged.** Function names
 below are those of that branch at f863034f.
@@ -150,7 +150,9 @@ licence = "CC BY 4.0"
 - `--source eu` and `--source hansen` fetch only the one named. The default is both.
 - If a source cannot be reached the command fails, says which source, and names `--source` as the way around it. It never
   quietly takes the worse data. Files already complete stay, `naves.toml` is changed only at the end.
-- A file that is there is not fetched again, `--refresh` does so and replaces it.
+- A file that is there and covers the map's window is not fetched again, `--refresh` does so and replaces it. After the
+  area was moved or grown the file no longer covers the window and is fetched again without being asked.
+- The EU service is asked only for maps that touch its extent (27.0 to 72.4° N, 32.0° W to 46.3° E).
 - `naves fetch` and the editor's **Get missing data** get tree cover as a further kind of input, after the land cover,
   with the behaviour of the others (one failure does not stop the rest).
 - Answers are untrusted: size limits, `https` only, checked sizes and offsets, atomic writes, as in the other fetches.
@@ -214,6 +216,8 @@ place counts as 0 if a measurement lies within 5 km.
   ground, and it is no more than 400 m below the profile's tree line. A hill with a meadow on top is no tree line. It may be
   any height above the profile's line (the Rocky Mountains). Otherwise the profile's line and belt stay.
 - A project with its own `[[vegetation.band]]` keeps its bands.
+- The bands are one table for the whole map, so on a map across the EU's border they move only if EU data covers less
+  than half of it.
 
 **Without data** the belt keeps the noise of 9.6 and 9.7.
 
