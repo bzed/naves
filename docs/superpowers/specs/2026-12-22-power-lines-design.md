@@ -135,7 +135,7 @@ byte the one of today, including the strips.
      a road stays on its side;
    - along the line, up to a third of the span;
    - sideways, up to 4 m;
-   - it is dropped, if the joined span is at most 90 m.
+   - it is dropped, if the joined span is at most 90 m (`line`: 300 m).
 
    If nothing works, the line ends there with end poles on both sides, and the build reports it.
 5. A pole stands upright. Its foot goes to the lowest terrain height under its base, so that no edge floats on a slope. How
