@@ -54,4 +54,10 @@ pub struct VegetationReport {
     pub line_gap_cells: usize,
     /// How many ground cells the earthwork turned to rock or grass.
     pub earthwork_cells: usize,
+    /// The share of the forest cells whose density comes from measured tree cover, 0 to 1.
+    pub density_measured_share: f64,
+    /// Per file of `sources.tree_cover`, by its path as listed, the share of the forest cells that it measures.
+    pub density_by_source: BTreeMap<String, f64>,
+    /// The real height of the highest measured trees, in metres, where the build moved the tree line to it.
+    pub tree_limit_m: Option<f64>,
 }

@@ -13,12 +13,16 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
-- A project can list tree cover files in `[[sources.tree_cover]]` (GeoTIFF, 0 to 100 percent of the ground under
-  crowns, above 100 no measurement) with their credit, licence and `low_growth` flag. The build does not use them yet.
-- `naves treecover fetch` downloads the tree cover of the map from the worldwide Hansen Global Forest Change data
-  (CC BY 4.0, 30 m) into the `treecover` folder and lists it in `sources.tree_cover`. The build does not use it yet.
-- `naves fetch` and the editor's **Get missing data** fetch the tree cover too, after the land cover, when no listed
-  file covers the map; the source lists of the editor show the tree cover files.
+- Measured tree cover for the forests of the vegetation stage (the stage is not switched on yet, so a build of this
+  version does not read the files). A project lists GeoTIFF files in `[[sources.tree_cover]]` (0 to 100 percent of the
+  ground under crowns, above 100 no measurement) with their credit, licence, `non_commercial` and `low_growth` flags.
+  `naves treecover fetch` downloads the tree cover of the map from the worldwide Hansen Global Forest Change data
+  (CC BY 4.0, 30 m) into the `treecover` folder and lists it; `naves fetch` and the editor's **Get missing data** do so
+  too, after the land cover, when no listed file covers the map, and the editor's source lists show the files.
+  With the stage on, the default forest is as closed or open as the data says, the dwarf-pine belt follows it or is
+  assumed above the highest measured trees (the tree line moves there), every listed file is credited in
+  `ATTRIBUTION.txt` (non-commercial ones also in `mod.cpp`), `report.json` gets `density_measured_share`,
+  `density_by_source` and `tree_limit_m`, and a listed file that is missing or unreadable stops the build.
 - The forest floor follows the stand: a cell of forest without an OpenStreetMap `leaf_type` gets the deciduous or the
   conifer floor by the leaf type of most of the species of its stand (dense conifer stands: conifer); the altitude
   band's `broadleaved` share decides only on a tie, for species of unknown leaf type and where a `[[fill]]` of

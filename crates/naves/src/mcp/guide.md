@@ -45,8 +45,8 @@ object ids are numbers.
   steep slopes and above 2100 m of real altitude.
 - **Tree cover** (`[[sources.tree_cover]]`): GeoTIFF files with the share of the ground under tree crowns, each with
   an attribution and a licence. `naves treecover fetch` downloads one on the command line, and `naves fetch` and the
-  editor's **Get missing data** do so too when no listed file covers the map (there is no tool for it). The build
-  does not read these files yet.
+  editor's **Get missing data** do so too when no listed file covers the map (there is no tool for it). The
+  forests of the vegetation stage use these files; the stage is not switched on yet, so a build does not read them.
 - **Imagery** (`[[sources.imagery]]`): satellite or aerial GeoTIFF files with an attribution and a licence, which
   become the satellite image the game shows from a distance. `imagery_options` lists the catalogue of sources that
   have something for the area of the project, best first, each with its licence, its credit and whether it may be

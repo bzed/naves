@@ -95,8 +95,8 @@ keeps them and gets the rest.
 Tree cover is the exception: it needs a listed file that covers the map, so it is also fetched when the listed files
 are for another area (for example after the area was moved) or cannot be read. Those files stay listed, and the
 fetched one is added after them. Where no tree cover is measured anywhere on the map, no file is written, the report
-says `tree cover: nothing measured here, no file written`, and every later run asks again. The build does not use
-tree cover files yet.
+says `tree cover: nothing measured here, no file written`, and every later run asks again. The files are for the
+forests of the [vegetation stage](vegetation.md#measured-tree-cover), which is not switched on yet.
 
 A listed file that is **not** on disk is reported by name with the command that writes a new one (except for tree
 cover where nothing is measured: there is nothing to write, so no command is named), and a run never writes over the
@@ -209,8 +209,9 @@ naves treecover fetch [DIR] [--source hansen] [--refresh]
 
 Fetches the measured tree cover (the share of the ground under crowns) of the area of the project in `DIR` (default: the
 current folder) plus a margin of 2 km, and lists the file in `sources.tree_cover` of `naves.toml`.
-[`naves fetch`](#naves-fetch) does the same when no listed file covers the map. **`naves build` does not use tree cover
-files yet.**
+[`naves fetch`](#naves-fetch) does the same when no listed file covers the map. **The forests of the
+[vegetation stage](vegetation.md#measured-tree-cover) use the file; the stage is not switched on yet, so `naves build`
+does not read it.**
 
 `--source` names where the data comes from. There is one source, `hansen` (the default): the worldwide
 [Hansen Global Forest Change](https://glad.earthengine.app/view/global-forest-change) data version 1.13, at 30 m, the

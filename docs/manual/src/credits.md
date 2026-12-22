@@ -48,7 +48,11 @@ the year 2000 and the years of forest loss).
 
 The data is licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/): name the source, link the licence
 and say that the data was changed (Náves takes out the lost forest and the zeros far from any tree). The fetch writes
-this credit into `naves.toml`; the build does not use tree cover yet. The publication of the data is Hansen, M. C. et
+this credit into `naves.toml`. When the vegetation stage plants the forests (it is not switched on yet, see
+[Vegetation](vegetation.md#measured-tree-cover)), `naves build` writes the credit and licence of every listed tree cover
+file, used or not, to `ATTRIBUTION.txt` in the mod folder and the mission, with the licence link for CC BY 4.0. A file
+of your own with `non_commercial = true` marks the map as for non-commercial use only, in `ATTRIBUTION.txt` and
+`mod.cpp`. The publication of the data is Hansen, M. C. et
 al. (2013), High-Resolution Global Maps of 21st-Century Forest Cover Change, Science 342: 850-853.
 
 ## Map data: OpenStreetMap

@@ -125,7 +125,8 @@ The fields of [`naves.toml`](project-file.md), in four sections:
   distance between heightmap vertices.
 - **Satellite imagery**: the brightness of the imagery, its files, and the imagery you can fetch for the area.
 - **Sources**: the elevation, land cover, tree cover and OpenStreetMap files. They are edited in `naves.toml` for now; see
-  [the project file](project-file.md#sources). Changing a list reloads the map.
+  [the project file](project-file.md#sources). Changing a list reloads the map. The tree cover files are for the forests
+  of the [vegetation stage](vegetation.md#measured-tree-cover), which is not switched on yet.
 
 A change is checked at once and saved to `naves.toml` when it is valid. A value that is out of range is **not**
 saved; a red line under the head of the panel says which field and why, and the file stays as it was. A saved change
