@@ -53,6 +53,9 @@ pub struct GridCrossing {
     pub wanted: f64,
     /// Whether one of the two lines is a rail: a shortage is `rail_clearance`, not `bridge_clearance`.
     pub rail: bool,
+    /// The height of the water below the deck there, in metres, where the deck crosses water and not a road: the
+    /// clearance is over this fixed level, and a shortage is `water_clearance`.
+    pub level: Option<f64>,
 }
 
 impl Builder<'_> {
@@ -214,11 +217,22 @@ impl Builder<'_> {
                 crossing.at.0, crossing.at.1, crossing.thickness
             )));
         }
-        // the road below lies on the terrain there
+        // the road below lies on the terrain there, water stands at its level
+        let below = match crossing.level {
+            Some(level) if !level.is_finite() => {
+                return Err(invalid(format!(
+                    "the water under bridge {stretch} is at {level}, which is no height"
+                )));
+            }
+            Some(level) => Expr::constant(level),
+            None => self.sample(crossing.at.0, crossing.at.1),
+        };
         let clear = Expr::unknown(deck)
             .sub(&Expr::constant(crossing.thickness))
-            .sub(&self.sample(crossing.at.0, crossing.at.1));
-        let rule = if crossing.rail {
+            .sub(&below);
+        let rule = if crossing.level.is_some() {
+            SlackRule::WaterClearance
+        } else if crossing.rail {
             SlackRule::RailClearance
         } else {
             SlackRule::Clearance

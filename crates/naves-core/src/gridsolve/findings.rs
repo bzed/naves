@@ -170,6 +170,7 @@ fn rule_of(slack: SlackRule, rail: bool) -> Rule {
         SlackRule::Bank => Rule::BankTooSteep,
         SlackRule::Clearance => Rule::BridgeClearance,
         SlackRule::RailClearance => Rule::RailClearance,
+        SlackRule::WaterClearance => Rule::WaterClearance,
         SlackRule::DeckEnd => Rule::BridgeEndStep,
         SlackRule::Water | SlackRule::WaterTie => Rule::RoadInWater,
         SlackRule::BranchTie => Rule::RailLevelCrossingStep,
@@ -211,6 +212,11 @@ fn message(finding: &GridFinding) -> String {
         ),
         SlackRule::Clearance => format!(
             "The grid height solve could not keep the clearance here: {:.2} m are missing under the deck",
+            finding.amount
+        ),
+        SlackRule::WaterClearance => format!(
+            "The grid height solve could not keep the clearance over the water here: {:.2} m are missing under the \
+             deck",
             finding.amount
         ),
         SlackRule::DeckEnd => format!(

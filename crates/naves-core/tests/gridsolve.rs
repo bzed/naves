@@ -991,6 +991,39 @@ fn a_deck_end_meets_the_terrain() {
 }
 
 #[test]
+fn a_bridge_over_water_keeps_its_clearance_above_the_surface() {
+    let base = flat(64);
+    let net = network(vec![straight(
+        "b",
+        Family::Asf2,
+        (100.0, 128.0),
+        (180.0, 128.0),
+    )]);
+    let deck_road = strip_on(
+        0,
+        &[(100.0, 128.0, 100.0), (180.0, 128.0, 100.0)],
+        &[true],
+        3.5,
+    );
+    let span = level_span("b", (100.0, 128.0, 100.0), (180.0, 128.0, 100.0), 3.5);
+    let crossing = GridCrossing {
+        stretch: "b".to_string(),
+        at: (140.0, 128.0),
+        thickness: 1.0,
+        wanted: 2.0,
+        rail: false,
+        level: Some(99.7),
+    };
+    let roads = [deck_road];
+    let mut input = plain_input(&base, &net, &roads, &[]);
+    input.spans = std::slice::from_ref(&span);
+    input.crossings = std::slice::from_ref(&crossing);
+    let result = solve_grid(&input).unwrap();
+    let deck = *result.decks.get("b").unwrap();
+    assert!(deck - 1.0 - 99.7 >= 2.0 - 1e-4, "the deck is at {deck} m");
+}
+
+#[test]
 fn a_bridge_over_a_road_keeps_its_clearance() {
     let size = 64;
     let base = flat(size);
@@ -1013,6 +1046,7 @@ fn a_bridge_over_a_road_keeps_its_clearance() {
         thickness: 1.0,
         wanted: naves_core::profile::BRIDGE_CLEARANCE_M,
         rail: false,
+        level: None,
     };
     let roads = [below, deck_road];
     let mut input = plain_input(&base, &net, &roads, &[]);
@@ -1482,6 +1516,7 @@ fn profiles_take_the_deck_level_at_a_deck_port() {
         thickness: 1.0,
         wanted: naves_core::profile::BRIDGE_CLEARANCE_M,
         rail: false,
+        level: None,
     };
     let roads = [below, deck_road];
     let mut input = plain_input(&base, &net, &roads, &[]);

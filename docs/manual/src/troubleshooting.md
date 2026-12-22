@@ -367,7 +367,8 @@ finding for each gap (a run of such stretches that meet end to end), naming the 
 bridge should stand, tag the line as an active railway. The same finding (with the reason "curve too tight for the bridge
 models") is made for an active railway whose bridge curves so tightly that not even the short bridge models follow it:
 no bridge is built and no track is laid over the gap; straighten the line in the OpenStreetMap data or in the project's
-edits. Only the build reports it, not the GUI or the MCP tools.
+edits. With the water stage on, a railway over a river that gets no bridge is reported under this rule too: its track
+runs on over a causeway. Only the build reports it, not the GUI or the MCP tools.
 
 ## Water
 
@@ -384,8 +385,19 @@ from the size of the water:
 | bridge that the build makes as a fill, embankment or pipes | a culvert |
 | `ford=*` (not `no`) on the road way, or a `ford` node on the road or the water | a ford: the bed under the road is raised to 0.5 m of water (a shallower class keeps its depth), with ramps of 1:3 along the water, and the road is tied to that bed and shapes the ground under itself |
 | `tunnel=culvert` run of the water | a culvert, also where no road crosses it |
-| river, none of the above | a bridge that Náves will add; not built yet, so the bed stays dug under the road |
+| river, none of the above | a bridge that Náves adds, with the bed dug under it; where none fits, a causeway |
 | stream or creek, none of the above | a culvert |
+
+**Bridges that Náves adds.** A road or an active railway that crosses a river without a bridge in OpenStreetMap gets
+one: as long as the river's channel at the top of its banks (longer for a flat crossing), grown to whole models of the
+longest bridge of the line's kind, centred on the crossing. Where no bridge fits (the game has no model, a junction,
+the end of the line, another bridge or a bend is in the way, or the rail bridge models cannot follow the track) the line
+crosses on a **causeway**: it keeps its own ground, and bed and water stop beside it as at a culvert. A road's causeway
+is reported as `road_over_water`, a railway's as `rail_bridge_not_built`, each with the reason.
+
+Every bridge over water, added or from OpenStreetMap, keeps 2 m from the water surface to the underside of its deck. Both
+height solves raise a road's bridge for it; a railway's height is never changed for water. What is not reached is
+reported as `water_clearance`.
 
 At a culvert the bed and the water pieces stop half the road's width plus 2 m from its line (half the rail bed's for a
 railway), at most 40 m along the water from the crossing, and the ground there is left as it was; no pipe is placed,
@@ -396,6 +408,14 @@ never to more than 80 m from where the first one starts; what lies beyond stays 
 or railway itself at each of its crossings, so that none is dug through. No bed of another reach is dug into the channel the culvert covers. A railway never fords, an abandoned line gets no bridge, a tunnel
 and a place inside a lake cross nothing. The progress output counts the crossings of each kind. In the grid height
 solve the ground at a ford comes down to the bed over a few metres only, so look at `road_misses_terrain` there.
+
+**`water_clearance` (warning)**
+The deck of a bridge stands less than 2 m over the water under it, measured from the water surface to the underside of
+the deck. The message names the bridge and the height (negative where the deck is in the water). A road gets this where
+its grade limits, a junction or a bridge end held to its ground do not let it rise; an OpenStreetMap bridge that stands
+low over a small water keeps its kind and is only reported. A track keeps its height for the water, so a railway bridge
+on low ground is reported as it is. Move the junction or the line in the OpenStreetMap data, or accept it. Only the build
+reports it, not the GUI or the MCP tools.
 
 **`waterway_reversed` (warning)**
 A waterway whose direction in OpenStreetMap contradicts the terrain over its whole length: the ground at its end stands
@@ -621,6 +641,8 @@ measured. It usually means a road held to a height far from its ground, for inst
 different slope, or a wrong node of the OSM data. Move the junction or fix the data, or accept the finding.
 
 **`road_over_water`: "Road crosses water 6 m below it without a bridge; look at it"**
+With the water stage on it also reads "no bridge over the river ... for road ...: it goes over on a causeway and the
+water stops beside it", with the reason no bridge fits (see *Water* above).
 The road stands more than 3 m above the original ground over a run where a stream, a river, a canal or a lake lies
 under it, and it gets no bridge: the dip is less than 8 m deep (a bridge is built from 8 m), the run is shorter than
 half a bridge model, a model would reach a junction or the end of the road, or the road bends more than 2 m off the

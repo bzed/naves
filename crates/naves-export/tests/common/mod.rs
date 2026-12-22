@@ -929,6 +929,56 @@ pub fn project_water_crossings(proj: &Path, roads: bool) -> Project {
     write_project(proj, dem_sloped(0.0, 0.0), &by_place(&nodes), &[], &ways)
 }
 
+/// A river down the map at x = 300, 500 m ground everywhere, and crossings of it that OpenStreetMap gives no bridge or one:
+/// a tertiary road at y = 500 (untagged), with `side` a second road that joins it 6 m from the bank (no room for a bridge),
+/// with `osm` a road at y = 650 on an OpenStreetMap bridge, and with `rail` a standard gauge line at y = 800.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Bridges {
+    pub side: bool,
+    pub osm: bool,
+    pub rail: bool,
+}
+
+pub fn project_water_bridges(proj: &Path, what: Bridges) -> Project {
+    let mut nodes: Vec<(i64, f64, f64)> = vec![
+        (500, 300.0, 200.0),
+        (501, 300.0, 900.0),
+        (520, 100.0, 500.0),
+        (521, 290.0, 500.0),
+        (522, 500.0, 500.0),
+        (523, 290.0, 420.0),
+        (530, 100.0, 650.0),
+        (531, 280.0, 650.0),
+        (532, 320.0, 650.0),
+        (533, 500.0, 650.0),
+        (540, 100.0, 800.0),
+        (541, 500.0, 800.0),
+    ];
+    let tertiary = || vec![("highway", "tertiary")];
+    let mut ways: Vec<DrawnWay<'_>> = vec![
+        (700, vec![500, 501], vec![("waterway", "river")]),
+        (710, vec![520, 521, 522], tertiary()),
+    ];
+    if what.side {
+        ways.push((711, vec![521, 523], tertiary()));
+    } else {
+        nodes.retain(|n| n.0 != 523);
+    }
+    if what.osm {
+        ways.push((712, vec![530, 531], tertiary()));
+        ways.push((
+            713,
+            vec![531, 532],
+            vec![("highway", "tertiary"), ("bridge", "yes"), ("layer", "1")],
+        ));
+        ways.push((714, vec![532, 533], tertiary()));
+    }
+    if what.rail {
+        ways.push((720, vec![540, 541], vec![("railway", "rail")]));
+    }
+    write_project(proj, dem_sloped(0.0, 0.0), &by_place(&nodes), &[], &ways)
+}
+
 /// How deep the trench of [`project_water_dip`] is, in metres.
 pub const DIP_DEPTH_M: f64 = 4.0;
 
@@ -1078,6 +1128,55 @@ pub fn project_water_rail_pair(proj: &Path) -> Project {
     write_project(proj, dem_sloped(0.0, 0.0), &by_place(&nodes), &[], &ways)
 }
 
+/// [`project_water_rail_pair`] with both lines ending at x = 497, inside the river's bed: a track and a road that stand
+/// in a bed without crossing the river, so that no bridge is built for them (water plan Task 7).
+pub fn project_water_rail_pair_dead_end(proj: &Path) -> Project {
+    let nodes: Vec<(i64, f64, f64)> = vec![
+        (700, 200.0, 300.0),
+        (701, 497.0, 300.0),
+        (710, 200.0, 315.0),
+        (711, 497.0, 315.0),
+        (720, 500.0, 200.0),
+        (721, 500.0, 400.0),
+    ];
+    let ways: Vec<DrawnWay<'_>> = vec![
+        (700, vec![700, 701], vec![("railway", "rail")]),
+        (710, vec![710, 711], vec![("highway", "tertiary")]),
+        (
+            720,
+            vec![720, 721],
+            vec![("waterway", "river"), ("width", "12")],
+        ),
+    ];
+    write_project(proj, dem_sloped(0.0, 0.0), &by_place(&nodes), &[], &ways)
+}
+
+/// [`project_water_crest_river`] with the road ending 8 m past the river: no bridge fits, and the road goes over the
+/// river on a causeway (water plan Task 7).
+pub fn project_water_crest_river_short_end(proj: &Path) -> Project {
+    let nodes: Vec<(i64, f64, f64)> = vec![
+        (200, 200.0, 600.0),
+        (201, 400.0, 600.0),
+        (202, 470.0, 600.0),
+        (203, 497.0, 600.0),
+        (204, 503.0, 600.0),
+        (205, 508.0, 600.0),
+        (210, 500.0, 250.0),
+        (211, 500.0, 450.0),
+        (212, 500.0, 650.0),
+        (213, 500.0, 850.0),
+    ];
+    let ways: Vec<DrawnWay<'_>> = vec![
+        (
+            500,
+            vec![200, 201, 202, 203, 204, 205],
+            vec![("highway", "tertiary")],
+        ),
+        (510, vec![210, 211, 212, 213], vec![("waterway", "river")]),
+    ];
+    write_project(proj, dem_ridge(), &by_place(&nodes), &[], &ways)
+}
+
 /// A stream along the crest of a rise [`CREST_M`] high and 50 m across at its foot, and a road across the rise at right
 /// angles at y = 600 (review finding I2, fix round 1).
 ///
@@ -1147,6 +1246,26 @@ pub fn project_water_crest_river(proj: &Path) -> Project {
             vec![200, 201, 202, 203, 204, 205, 206, 207],
             vec![("highway", "tertiary")],
         ),
+        (510, vec![210, 211, 212, 213], vec![("waterway", "river")]),
+    ];
+    write_project(proj, dem_ridge(), &by_place(&nodes), &[], &ways)
+}
+
+/// [`project_water_crest_river`] with the road ending at x = 497, inside the river's bed: a road that stands in a bed
+/// without crossing the river, so that no bridge and no causeway is built for it (water plan Task 7).
+pub fn project_water_crest_river_dead_end(proj: &Path) -> Project {
+    let nodes: Vec<(i64, f64, f64)> = vec![
+        (200, 200.0, 600.0),
+        (201, 400.0, 600.0),
+        (202, 470.0, 600.0),
+        (203, 497.0, 600.0),
+        (210, 500.0, 250.0),
+        (211, 500.0, 450.0),
+        (212, 500.0, 650.0),
+        (213, 500.0, 850.0),
+    ];
+    let ways: Vec<DrawnWay<'_>> = vec![
+        (500, vec![200, 201, 202, 203], vec![("highway", "tertiary")]),
         (510, vec![210, 211, 212, 213], vec![("waterway", "river")]),
     ];
     write_project(proj, dem_ridge(), &by_place(&nodes), &[], &ways)

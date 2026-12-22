@@ -4294,6 +4294,7 @@ fn grid_solve(
                 thickness,
                 wanted: naves_core::profile::clearance_wanted(upper, lower),
                 rail: naves_core::profile::involves_rail(upper, lower),
+                level: None,
             })
         })
         .collect();

@@ -112,6 +112,7 @@ fn is_water_rule(rule: Rule) -> bool {
             | Rule::WaterwayLoopCut
             | Rule::WaterwayUphill
             | Rule::LakeTooShallow
+            | Rule::WaterClearance
     )
 }
 
@@ -602,7 +603,7 @@ fn a_road_in_a_bed_is_reported_as_the_water_s_and_never_as_by_hand() {
     // was (review findings I1 and M1).
     let (_dir, env, proj) = setup();
     // a river under a road with no bridge: its added bridge is not built yet, so the bed stays dug under the road
-    let p = common::project_water_crest_river(&proj);
+    let p = common::project_water_crest_river_dead_end(&proj);
     let on = generate_with(
         &proj,
         &p,
@@ -1184,6 +1185,10 @@ fn the_rail_heights_of_the_grid_solve_do_not_depend_on_the_water() {
         }
         checked += 1;
         x += 4.0;
+        // the river at x = 500 goes under a rail bridge: the ground there is the bed with the water on
+        if (x - 500.0_f64).abs() < 30.0 {
+            x = 532.0;
+        }
     }
     assert!(checked > 50);
     assert!(
@@ -1217,9 +1222,9 @@ fn a_footprint_over_a_held_bed_is_the_water_s_finding_in_a_grid_build() {
         // a project of its own each: the import is kept in the project's folder
         let (_dir, env, proj) = setup();
         let mut p = if rail {
-            common::project_water_rail_pair(&proj)
+            common::project_water_rail_pair_dead_end(&proj)
         } else {
-            common::project_water_crest_river(&proj)
+            common::project_water_crest_river_dead_end(&proj)
         };
         p.roads.height_solve = naves_core::project::HeightSolve::Grid;
         let frame = MapGeo::new(&p).unwrap();
@@ -1305,7 +1310,7 @@ fn the_beds_the_water_holds_are_among_the_vertices_the_grid_solve_keeps_in_a_bui
     // flags only, the solve moves the ground of the trench and raises it by 1.9 m at (238, 206) and its neighbours
     // (500.15 m with the beds held, 502.00 m without); 493 vertices differ by more than 0.1 m.
     let (_dir, env, proj) = setup();
-    let mut p = common::project_water_crest_river(&proj);
+    let mut p = common::project_water_crest_river_dead_end(&proj);
     p.roads.height_solve = naves_core::project::HeightSolve::Grid;
     let on = generate_with(
         &proj,
@@ -1339,7 +1344,7 @@ fn a_water_tie_the_road_cannot_keep_reaches_the_report_in_a_joint_build() {
     // naves-core (`a_water_tie_with_no_joint_within_four_metres_is_reported_as_in_the_joint_solve`).
     for rail in [false, true] {
         let (_dir, env, proj) = setup();
-        let p = common::project_water_crest_river(&proj);
+        let p = common::project_water_crest_river_short_end(&proj);
         let on = generate_with(
             &proj,
             &p,

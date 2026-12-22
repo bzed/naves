@@ -419,6 +419,21 @@ impl<'a> Water<'a> {
     /// the higher one is a bank in between.
     #[must_use]
     pub fn surface_at(&self, p: Pt) -> Option<f64> {
+        self.surface_within(p, |half, _, _| half)
+    }
+
+    /// The water surface at `p` for a point anywhere over the water sheet of a reach, or in a lake: wider than the bed
+    /// ([`Water::surface_at`]) by the run of the banks up to the surface. What a bridge over the water has to clear.
+    #[must_use]
+    pub fn surface_over(&self, p: Pt) -> Option<f64> {
+        self.surface_within(p, |half, depth, slope| {
+            half + (depth - BANK_FREEBOARD_M).max(0.0) / slope
+        })
+    }
+
+    /// The lowest surface of the lake at `p` and of the reaches whose line is within `half(bed half, depth, bank slope)`
+    /// of it.
+    fn surface_within(&self, p: Pt, half: impl Fn(f64, f64, f64) -> f64) -> Option<f64> {
         if !p.0.is_finite() || !p.1.is_finite() {
             return None;
         }
@@ -427,25 +442,20 @@ impl<'a> Water<'a> {
             best = Some(level);
         }
         for (reach, box_) in self.net.reaches.iter().zip(&self.reaches) {
-            let Some(half) = box_
-                .as_ref()
-                .filter(|(lo, hi, half)| {
-                    p.0 >= lo.0 - half
-                        && p.0 <= hi.0 + half
-                        && p.1 >= lo.1 - half
-                        && p.1 <= hi.1 + half
-                })
-                .map(|(_, _, half)| half)
-            else {
+            let (bed_m, depth_m, slope) = figures(reach.channel);
+            let half = half(bed_m / 2.0, depth_m, slope);
+            if !box_.as_ref().is_some_and(|(lo, hi, _)| {
+                p.0 >= lo.0 - half && p.0 <= hi.0 + half && p.1 >= lo.1 - half && p.1 <= hi.1 + half
+            }) {
                 continue;
-            };
+            }
             if !self.levels.reach_surface.contains_key(&reach.id) {
                 continue;
             }
             let Some((distance, along)) = nearest_on(&reach.points, p) else {
                 continue;
             };
-            if distance > *half {
+            if distance > half {
                 continue;
             }
             let Some(bank_top) = self.levels.bank_top(&reach.id, along) else {

@@ -12,6 +12,7 @@
 //! The flow network of those waterways is the [`network`] module, and the water levels along it are [`levels`].
 
 pub mod beds;
+pub mod bridges;
 pub mod crossings;
 pub mod levels;
 pub mod network;
@@ -82,6 +83,10 @@ pub const DEFAULT_LAKE_DEPTH_M: f64 = 3.0;
 /// It is the margin of the obstacles [`network::FlowNetwork::obstacles`] gives, and of the water areas the build keeps
 /// its roads clear of, which read the same areas.
 pub const WATER_AREA_MARGIN_M: f64 = 6.0;
+
+/// The room a bridge keeps over water: from the water's surface to the underside of its deck, in metres (spec
+/// 2026-11-28, 5.6).
+pub const WATER_CLEARANCE_M: f64 = 2.0;
 
 /// What kind of water an area holds (spec 2026-11-28, 5.4 and 5.5).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]

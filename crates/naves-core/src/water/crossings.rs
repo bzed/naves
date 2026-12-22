@@ -13,8 +13,8 @@
 //!
 //! [`leave_out`] turns the culverts and the fords into the spans of the reaches that
 //! [`carve`](crate::water::beds::carve) and [`surface_objects`](crate::water::pieces::surface_objects) read. A river
-//! crossing without an OpenStreetMap bridge is an added bridge that nothing builds yet: it gets no span, so its bed
-//! is dug through, as before.
+//! crossing without an OpenStreetMap bridge is an added bridge ([`bridges`](crate::water::bridges)); where none fits,
+//! the same spans make a causeway: the road keeps its ground and the water stops beside it.
 //!
 //! No input makes it panic, and the work of a crossing is bounded by the boxes of the segments near it: the crossings
 //! are found through an R-tree of the segments of the lines, and a span reaches no further than
@@ -61,8 +61,8 @@ const WALK_STEP_M: f64 = 0.25;
 /// What is made of a crossing of a road or a railway and a reach.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CrossingKind {
-    /// The line goes over the water on a bridge. `added` is a bridge OpenStreetMap does not have: nothing builds it
-    /// yet, so the bed is dug through there.
+    /// The line goes over the water on a bridge. `added` is a bridge OpenStreetMap does not have: it is built where one fits
+    /// ([`bridges`](crate::water::bridges)) and is a causeway where none does.
     Bridge {
         /// Whether Náves adds the bridge (a river without one in OpenStreetMap).
         added: bool,
@@ -166,12 +166,17 @@ impl CrossLine<'_> {
     fn closed_bridge(&self) -> bool {
         // the pieces of a road cut at a levelled junction carry `/level` too, so the bridge is asked for
         // and a bridge the fit closed is no bridge of the graph any more: its kind still says what it was
-        (self.stretch.bridge && self.stretch.id.contains("/level"))
-            || matches!(
-                self.stretch.bridge_kind,
-                Some(BridgeKind::Fill | BridgeKind::Embankment | BridgeKind::Culvert { .. })
-            )
+        closes_water(self.stretch)
     }
+}
+
+/// Whether the stretch is a part of an OpenStreetMap bridge that closes what is under it.
+pub(super) fn closes_water(stretch: &Stretch) -> bool {
+    (stretch.bridge && stretch.id.contains("/level"))
+        || matches!(
+            stretch.bridge_kind,
+            Some(BridgeKind::Fill | BridgeKind::Embankment | BridgeKind::Culvert { .. })
+        )
 }
 
 /// The roads and rails that cross water at the surface: no tunnels, no interrupted trackbed.

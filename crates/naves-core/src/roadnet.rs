@@ -2782,6 +2782,15 @@ pub fn rails_with_bridge_spans(rails: &Rails, spans: &[BridgeSpan]) -> Rails {
     }
 }
 
+/// The rails as a graph of their own, for the questions a road graph answers (the room of a bridge).
+pub(crate) fn rail_graph(rails: &Rails) -> RoadGraph {
+    let stretches = rails.stretches.clone();
+    RoadGraph {
+        crossings: crossings(&stretches),
+        stretches,
+    }
+}
+
 /// [`with_bridge_spans`] with the new nodes numbered from at least `min_node`.
 fn with_bridge_spans_from(graph: &RoadGraph, spans: &[BridgeSpan], min_node: i64) -> RoadGraph {
     let mut next_node = first_free_node(graph).max(min_node);

@@ -138,6 +138,8 @@ pub enum SlackRule {
     Clearance,
     /// As [`SlackRule::Clearance`], at a crossing of a road and a rail.
     RailClearance,
+    /// As [`SlackRule::Clearance`], over the water under the deck.
+    WaterClearance,
     /// The terrain at the end of a bridge deck does not meet the deck (metres).
     DeckEnd,
     /// The ground of a road lies below the water surface beside it (metres).
@@ -596,6 +598,10 @@ fn solved_profiles(
         .iter()
         .filter_map(|crossing| {
             let deck = *decks.get(&crossing.stretch)?;
+            // the water's clearance is measured by the build against the water
+            if crossing.level.is_some() {
+                return None;
+            }
             Some(Clearance {
                 at: crossing.at,
                 reached: deck

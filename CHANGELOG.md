@@ -19,7 +19,11 @@ All notable changes to this project are documented here. The format follows
   fill take the bed and the water pieces out under the line, so that the road stays on its own ground; a ford raises the
   bed to 0.5 m of water with ramps of 1:3 and ties the road to it, which shapes the ford's bed under itself; where the
   water over the road is more than 0.75 m deep it is reported as `road_in_water`. Where the water at the end of a culvert
-  stands more than 0.3 m over the ground, `water_leak` says where it ends in the air. A river without a bridge keeps its dug bed for now; the bridge Náves will add there is not built yet.
+  stands more than 0.3 m over the ground, `water_leak` says where it ends in the air. 
+  A road or a railway over a river without a bridge gets one (as long as the channel at the top of its banks, in whole
+  models); where none fits it crosses on a causeway, reported as `road_over_water` or `rail_bridge_not_built` with the
+  reason. Every bridge over water keeps 2 m from the surface to the underside of its deck: a road is raised for it in
+  both height solves, a track never is, and what is missing is the new finding `water_clearance`.
 
 - **The water of a map is the game's own pieces**: every reach of a river or a stream is laid with a chain of the
   straight water pieces of the install (`river_24_*`, `stream_14_*`), scaled uniformly as the vanilla map scales them

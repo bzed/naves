@@ -27,6 +27,7 @@ use crate::junctions::{Junctions, RingPlane};
 use crate::qp::{Problem, QpError};
 use crate::roadnet::{BridgeOverRoad, OverCrossing, RoadGraph, Roads, over_crossings};
 use crate::roadplace::{PlacedKind, PlacedNetwork, PlacedRoad};
+use crate::water::bridges::WaterUnderDeck;
 
 mod holds;
 mod model;
@@ -1016,7 +1017,18 @@ pub fn solve_clearing_with(
     thickness: &dyn Fn(&BridgeOverRoad) -> Option<f64>,
     solver: &dyn Fn(&Problem) -> Result<Vec<f64>, QpError>,
 ) -> Result<(Profiles, Junctions), ProfileError> {
-    solve_tied_with(net, hm, junctions, side, graph, thickness, &[], &[], solver)
+    solve_tied_with(
+        net,
+        hm,
+        junctions,
+        side,
+        graph,
+        thickness,
+        &[],
+        &[],
+        &[],
+        solver,
+    )
 }
 
 /// A level crossing of a road and a rail that the height solve holds at one height: where, and the ids of the two
@@ -1124,6 +1136,44 @@ pub fn solve_clearing_tied(
         thickness,
         ties,
         banks,
+        &[],
+        &crate::qp::solve,
+    )
+}
+
+/// [`solve_clearing_tied`] with the water under the bridges (`water`, see [`crate::water::bridges::under_bridges`]):
+/// the deck of a road bridge keeps [`crate::water::WATER_CLEARANCE_M`] between the water and its underside, a
+/// constraint like the one over a road with a fixed level below. A railway is never raised for water (rail heights
+/// are constants): its stations make no row.
+///
+/// # Errors
+///
+/// As [`solve_clearing`].
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the inputs of the solve, the level ties, the bank ties and the water"
+)]
+pub fn solve_clearing_water(
+    net: &PlacedNetwork,
+    hm: &Heightmap,
+    junctions: &Junctions,
+    side: &[f64],
+    graph: &RoadGraph,
+    thickness: &dyn Fn(&BridgeOverRoad) -> Option<f64>,
+    ties: &[LevelTie],
+    banks: &[crate::corridor::BankTie],
+    water: &[WaterUnderDeck],
+) -> Result<(Profiles, Junctions), ProfileError> {
+    solve_tied_with(
+        net,
+        hm,
+        junctions,
+        side,
+        graph,
+        thickness,
+        ties,
+        banks,
+        water,
         &crate::qp::solve,
     )
 }
@@ -1141,6 +1191,7 @@ fn solve_tied_with(
     thickness: &dyn Fn(&BridgeOverRoad) -> Option<f64>,
     ties: &[LevelTie],
     banks: &[crate::corridor::BankTie],
+    water: &[WaterUnderDeck],
     solver: &dyn Fn(&Problem) -> Result<Vec<f64>, QpError>,
 ) -> Result<(Profiles, Junctions), ProfileError> {
     let _span = tracing::debug_span!("fn.profile.solve_clearing_tied").entered();
@@ -1153,7 +1204,7 @@ fn solve_tied_with(
             Some(model::Crossing {
                 at: c.at,
                 upper: upper.id.clone(),
-                lower: roads.through(&lower.id),
+                lower: model::Lower::Road(roads.through(&lower.id)),
                 thickness: thickness(&BridgeOverRoad {
                     upper,
                     lower,
@@ -1162,6 +1213,13 @@ fn solve_tied_with(
                 wanted: clearance_wanted(upper, lower),
             })
         })
+        .chain(water.iter().filter(|w| !w.rail).map(|w| model::Crossing {
+            at: w.at,
+            upper: w.stretch.clone(),
+            lower: model::Lower::Water(w.surface),
+            thickness: w.thickness,
+            wanted: crate::water::WATER_CLEARANCE_M,
+        }))
         .collect();
     let level: Vec<model::Tie> = ties
         .iter()
@@ -1508,6 +1566,32 @@ pub fn measure_clearances(
                 wanted: clearance_wanted(upper, lower),
                 rail: involves_rail(upper, lower),
             })
+        })
+        .collect()
+}
+
+/// The room from the water to the underside of the deck at every station of `waters` whose bridge piece is among
+/// `roads` and solved in `strips`, with the station, in the order of the stations.
+#[must_use]
+pub fn water_clearances<'a>(
+    roads: &[crate::roadplace::PlacedRoad],
+    strips: &[RoadStrip],
+    waters: &'a [WaterUnderDeck],
+) -> Vec<(&'a WaterUnderDeck, f64)> {
+    waters
+        .iter()
+        .filter_map(|station| {
+            let deck = surface_near(strips, station.at, &|si, k| {
+                strips
+                    .get(si)
+                    .and_then(|s| s.slots.get(k))
+                    .and_then(|r| roads.get(*r))
+                    .is_some_and(|road| {
+                        road.kind == crate::roadplace::PlacedKind::Bridge
+                            && road_on_stretch(road, &station.stretch)
+                    })
+            })?;
+            Some((station, deck - station.thickness - station.surface))
         })
         .collect()
 }

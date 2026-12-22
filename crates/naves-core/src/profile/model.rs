@@ -1437,14 +1437,22 @@ pub(crate) struct Crossing {
     pub at: (f64, f64),
     /// The id of the stretch of the bridge.
     pub upper: String,
-    /// The ids of the road below: its own stretch and the stretches it continues (see [`crate::roadnet::Roads`]),
-    /// since a road shorter than a piece is covered by pieces that carry their own ids.
-    pub lower: Vec<String>,
+    /// What is below the deck.
+    pub lower: Lower,
     /// The distance from the surface of the deck to its underside.
     pub thickness: f64,
     /// The room to keep between the surface of the line below and the underside of the deck: [`super::BRIDGE_CLEARANCE_M`] over a
     /// road, [`crate::rail::RAIL_CLEARANCE_M`] for a road over a rail.
     pub wanted: f64,
+}
+
+/// What a bridge passes over.
+pub(crate) enum Lower {
+    /// A road or a railway: the ids of its own stretch and the stretches it continues (see
+    /// [`crate::roadnet::Roads`]), since a road shorter than a piece is covered by pieces that carry their own ids.
+    Road(Vec<String>),
+    /// Water, at this fixed height.
+    Water(f64),
 }
 
 /// A level crossing of a road and a rail: the two lines at one height at `at`.
@@ -1805,9 +1813,11 @@ pub(crate) fn add_clearances(model: &mut Model, net: &PlacedNetwork, crossings: 
     };
     for crossing in crossings {
         let place = |ids: &[String]| place_near(model, net, crossing.at, ids);
-        let heights = place(std::slice::from_ref(&crossing.upper))
-            .zip(place(&crossing.lower))
-            .and_then(|(upper, lower)| height_at(model, &upper).zip(height_at(model, &lower)));
+        let surface = |ids: &[String]| place(ids).and_then(|p| height_at(model, &p));
+        let heights = surface(std::slice::from_ref(&crossing.upper)).zip(match &crossing.lower {
+            Lower::Road(ids) => surface(ids),
+            Lower::Water(level) => Some(Expr::constant(*level)),
+        });
         let Some((deck, low)) = heights else {
             continue;
         };

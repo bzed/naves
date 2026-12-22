@@ -324,11 +324,14 @@ pub enum Rule {
     /// of the reach, or the ground inside a lake's plane and outside its outline lying under the surface (spec 5.5,
     /// water plan Task 6). The message names the water, how far it stands over and how long the run is.
     WaterLeak,
+    /// The underside of a bridge's deck less than [`crate::water::WATER_CLEARANCE_M`] over the water under it (spec 5.6,
+    /// water plan Task 7). The message names the bridge and what is left.
+    WaterClearance,
 }
 
 impl Rule {
     /// Every rule, in the order violations are sorted.
-    pub const ALL: [Rule; 98] = [
+    pub const ALL: [Rule; 99] = [
         Rule::RoadNotDrivable,
         Rule::RoadMissesTerrain,
         Rule::PathTooSteep,
@@ -427,6 +430,7 @@ impl Rule {
         Rule::LakeTooShallow,
         Rule::RiverWiderThanPieces,
         Rule::WaterLeak,
+        Rule::WaterClearance,
     ];
 
     /// Whether only `naves build` reports the rule (it needs work that the roads views do not do), so that the
@@ -474,10 +478,12 @@ impl Rule {
                 | Rule::LakeTooShallow
                 | Rule::RiverWiderThanPieces
                 | Rule::WaterLeak
+                | Rule::WaterClearance
         )
     }
 
     /// The stable id of the rule.
+    #[expect(clippy::too_many_lines, reason = "one arm for every rule")]
     #[must_use]
     pub fn id(self) -> &'static str {
         match self {
@@ -579,6 +585,7 @@ impl Rule {
             Rule::LakeTooShallow => "lake_too_shallow",
             Rule::RiverWiderThanPieces => "river_wider_than_pieces",
             Rule::WaterLeak => "water_leak",
+            Rule::WaterClearance => "water_clearance",
         }
     }
 }

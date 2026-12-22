@@ -313,9 +313,11 @@ fn take(
     } = index;
     let cell = *cell;
     let kind = match crossing.kind {
-        CrossingKind::Culvert => SpanKind::LeftOut,
+        // a bridge that was not built is a causeway, left out like a culvert
+        CrossingKind::Culvert | CrossingKind::Bridge { added: true } => SpanKind::LeftOut,
         CrossingKind::Ford => SpanKind::Ford,
-        CrossingKind::Bridge { .. } => return,
+        // an OpenStreetMap bridge leaves the water open
+        CrossingKind::Bridge { added: false } => return,
     };
     let (Some(&line), Some(&reach_index)) = (
         by_id.get(&(crossing.rail, crossing.line.as_str())),
