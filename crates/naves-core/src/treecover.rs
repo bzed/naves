@@ -77,7 +77,7 @@ impl TreeCover {
     /// # Errors
     ///
     /// [`TreeCoverError::File`], naming the first file that is not a single-band GeoTIFF in EPSG:4326, cannot
-    /// be decoded, or needs a window above 16 000 pixels per side.
+    /// be decoded, is sparse (strips or tiles left out), or needs a window above 16 000 pixels per side.
     pub fn open(
         project_dir: &Path,
         files: &[TreeCoverFile],
@@ -86,9 +86,11 @@ impl TreeCover {
         let mut layers = Vec::new();
         for (file, listed) in files.iter().enumerate() {
             let path = project_dir.join(&listed.path);
-            let tile = byte_raster::open(&path, window).map_err(|source| TreeCoverError::File {
-                path: path.clone(),
-                source: Box::new(source.into()),
+            let tile = byte_raster::open_complete(&path, window).map_err(|source| {
+                TreeCoverError::File {
+                    path: path.clone(),
+                    source: Box::new(source.into()),
+                }
             })?;
             layers.extend(tile.map(|tile| Layer {
                 file,

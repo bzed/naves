@@ -8,6 +8,9 @@
     reason = "test helper code; failing loudly is the point"
 )]
 
+#[path = "common/sparse.rs"]
+mod sparse;
+
 use std::io::Cursor;
 use std::path::PathBuf;
 
@@ -223,4 +226,31 @@ fn a_damaged_file_is_named() {
         error.to_string().contains(&path.display().to_string()),
         "{error}"
     );
+}
+
+#[test]
+fn a_sparse_file_is_refused_and_named() {
+    for tiled in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sparse.tif");
+        std::fs::write(
+            &path,
+            sparse::geotiff((WEST, NORTH), PIXEL, 30, tiled, Some(1)),
+        )
+        .unwrap();
+        std::fs::write(dir.path().join("b.tif"), geotiff(|_| 70)).unwrap();
+        let files = [listed("sparse.tif", false), listed("b.tif", false)];
+        let error = TreeCover::open(dir.path(), &files, window()).unwrap_err();
+        let text = error.to_string();
+        assert!(text.contains(&path.display().to_string()), "{text}");
+        assert!(text.contains("sparse"), "{text}");
+        assert!(text.contains("SPARSE_OK=FALSE"), "{text}");
+
+        // the same file with every block stored is read
+        let full = sparse::geotiff((WEST, NORTH), PIXEL, 30, tiled, None);
+        std::fs::write(&path, full).unwrap();
+        let cover = TreeCover::open(dir.path(), &files, window()).unwrap();
+        let (lat, lon) = place(48);
+        assert_eq!(cover.at(lat, lon).map(|m| m.percent), Some(30));
+    }
 }

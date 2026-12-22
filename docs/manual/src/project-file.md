@@ -217,6 +217,9 @@ A file is a GeoTIFF with one 8-bit band in EPSG:4326 (latitude and longitude on 
 ground under crowns in percent, everything above 100 means **no measurement** (Náves writes 255). You can list a file
 of your own, for example from a national forest survey, in front of the others.
 
+A **sparse** GeoTIFF, one that leaves out strips or tiles (GDAL's `SPARSE_OK=TRUE`), is refused: the missing parts
+would read as 0 % tree cover. Rewrite it with `gdal_translate -co SPARSE_OK=FALSE in.tif out.tif`.
+
 ## `[imagery]`
 
 | Field | Default | Valid values |

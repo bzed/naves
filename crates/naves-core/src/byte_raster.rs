@@ -41,6 +41,35 @@ pub(crate) fn open(path: &Path, window: GeoWindow) -> Result<Option<Tile>, Raste
     read_window(&file, window)
 }
 
+/// Like [`open`], but refuses a sparse file, whether or not the hole is inside the window: the decoder ignores
+/// the `NoData` tag and reads a missing block as zeros, which would pass for data.
+pub(crate) fn open_complete(path: &Path, window: GeoWindow) -> Result<Option<Tile>, RasterError> {
+    let file = GeoTiffFile::open(path).map_err(geotiff_error)?;
+    check_complete(&file)?;
+    read_window(&file, window)
+}
+
+/// Every strip or tile of the image has data in the file (an offset and a byte count that are not 0).
+fn check_complete(file: &GeoTiffFile) -> Result<(), RasterError> {
+    let ifd = file
+        .tiff()
+        .ifd(file.base_ifd_index())
+        .map_err(|e| RasterError::Unsupported(e.to_string()))?;
+    let tables = [
+        ifd.strip_offsets(),
+        ifd.strip_byte_counts(),
+        ifd.tile_offsets(),
+        ifd.tile_byte_counts(),
+    ];
+    if tables.iter().flatten().any(|table| table.contains(&0)) {
+        return unsupported(
+            "parts of the image are missing (a sparse file); rewrite it with \
+             `gdal_translate -co SPARSE_OK=FALSE in.tif out.tif`",
+        );
+    }
+    Ok(())
+}
+
 /// Like [`open`] for a file that is already in memory.
 pub(crate) fn from_bytes(bytes: Vec<u8>, window: GeoWindow) -> Result<Option<Tile>, RasterError> {
     let file = GeoTiffFile::from_bytes(bytes).map_err(geotiff_error)?;
