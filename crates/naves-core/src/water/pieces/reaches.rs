@@ -23,6 +23,7 @@ use crate::heightmap::Heightmap;
 use crate::objects::{GeneratedObject, ObjectId};
 use crate::validate::{Rule, Violation};
 use crate::water::BANK_FREEBOARD_M;
+use crate::water::crossings::{ReachSpan, SpanKind};
 use crate::water::levels::{Levels, RIVER_MAX_PITCH_DEG, STREAM_MAX_PITCH_DEG};
 use crate::water::network::Reach;
 
@@ -1029,7 +1030,7 @@ fn lay_objects(reach: &Reach, laid: &[Laid], first_slot: u32, out: &mut Surfaces
 fn runs_of(
     reach: &Reach,
     levels: &Levels,
-    spans: &[(f64, f64)],
+    spans: &[ReachSpan],
     total: f64,
     reach_continues: [bool; 2],
 ) -> Vec<((f64, f64), [bool; 2])> {
@@ -1038,10 +1039,11 @@ fn runs_of(
     } else {
         vec![(0.0, total)]
     };
+    // a ford raises the bed and the water goes on; only a left-out span cuts it
     let mut cuts: Vec<(f64, f64)> = spans
         .iter()
-        .filter(|(a, b)| a.is_finite() && b.is_finite())
-        .map(|&(a, b)| if a <= b { (a, b) } else { (b, a) })
+        .filter(|s| s.kind == SpanKind::LeftOut && s.from_m.is_finite() && s.to_m.is_finite())
+        .map(|s| (s.from_m.min(s.to_m), s.from_m.max(s.to_m)))
         .collect();
     cuts.sort_by(|a, b| a.0.total_cmp(&b.0));
     let mut out = Vec::new();
@@ -1080,7 +1082,7 @@ pub(super) fn lay_reach(
     models: &[(String, f64, f64)],
     stones: &[String],
     seed: u64,
-    spans: &[(f64, f64)],
+    spans: &[ReachSpan],
     continues: [bool; 2],
     out: &mut Surfaces,
 ) {
@@ -1127,7 +1129,7 @@ fn lay_chain(
     reach: &Reach,
     levels: &Levels,
     ctx: &Ctx<'_>,
-    spans: &[(f64, f64)],
+    spans: &[ReachSpan],
     total: f64,
     continues: [bool; 2],
     out: &mut Surfaces,
@@ -1276,13 +1278,9 @@ fn seeded(seed: u64, name: &str) -> u64 {
 
 /// Whether the stretch from `from` to `to` metres along a reach lies in one of the spans a crossing leaves out (ruling
 /// 11).
-fn span_holds(spans: &[(f64, f64)], from: f64, to: f64) -> bool {
-    spans.iter().any(|&(start, end)| {
-        let (start, end) = if start <= end {
-            (start, end)
-        } else {
-            (end, start)
-        };
+fn span_holds(spans: &[ReachSpan], from: f64, to: f64) -> bool {
+    spans.iter().any(|s| {
+        let (start, end) = (s.from_m.min(s.to_m), s.from_m.max(s.to_m));
         start.is_finite() && end.is_finite() && from < end && to > start
     })
 }
@@ -1294,7 +1292,7 @@ fn lay_stones(
     reach: &Reach,
     stones: &[String],
     seed: u64,
-    spans: &[(f64, f64)],
+    spans: &[ReachSpan],
     total: f64,
     extent: f64,
     out: &mut Surfaces,

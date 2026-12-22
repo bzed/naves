@@ -1,0 +1,843 @@
+// SPDX-FileCopyrightText: 2026 Bernd Zeimetz <bernd@bzed.de>
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+//! Where roads and railways cross water (water plan Task 7): the table of the crossings, and the spans of the water
+//! the culverts and the fords take.
+
+#![expect(
+    clippy::unwrap_used,
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::indexing_slicing,
+    reason = "test code fails loudly, and casts small map positions"
+)]
+
+use std::collections::{BTreeMap, BTreeSet};
+
+mod waterfix;
+use naves_core::corridor::WaterClass;
+use naves_core::features::{Feature, FeatureKind, Source, WaterStep, classify as classify_tags};
+use naves_core::heightmap::Heightmap;
+use naves_core::roadnet::{Rails, RoadGraph, Stretch, build_graph, split_rails};
+use naves_core::water::BANK_FREEBOARD_M;
+use naves_core::water::beds::carve;
+use naves_core::water::crossings::{
+    CROSSING_REACH_MAX_M, Crossed, CrossingKind, LeftOut, SpanKind, Spans, WaterCrossing, classify,
+    ford_depth, leave_out,
+};
+use naves_core::water::levels::{Levels, water_levels};
+use naves_core::water::network::{FlowNetwork, Lake, flow_network};
+use naves_core::water::pieces::{LakePlanes, surface_objects};
+use waterfix::water_catalog;
+
+type Pt = (f64, f64);
+
+fn tags(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
+    pairs
+        .iter()
+        .map(|&(k, v)| (k.to_string(), v.to_string()))
+        .collect()
+}
+
+/// A road way of the given highway tag (and more) with these nodes.
+fn road(way: i64, extra: &[(&str, &str)], points: &[(i64, Pt)]) -> Feature {
+    let mut all = vec![("highway", "residential")];
+    all.extend_from_slice(extra);
+    feature(way, classify_tags(&tags(&all)).unwrap(), points)
+}
+
+fn feature(way: i64, kind: FeatureKind, points: &[(i64, Pt)]) -> Feature {
+    Feature {
+        id: format!("osm/way/{way}/0"),
+        way_id: way,
+        source: Source::Osm,
+        kind,
+        points: points.iter().map(|p| p.1).collect(),
+        nodes: points.iter().map(|p| p.0).collect(),
+    }
+}
+
+fn rail(way: i64, trackbed: bool, points: &[(i64, Pt)]) -> Feature {
+    let kind = FeatureKind::Rail {
+        set: naves_core::catalog::Family::Rail,
+        tracks: 1,
+        service: None,
+        bridge: false,
+        tunnel: false,
+        layer: 0,
+        trackbed_only: trackbed,
+    };
+    feature(way, kind, points)
+}
+
+fn water(way: i64, class: WaterClass, points: &[(i64, Pt)]) -> Feature {
+    water_tagged(way, class, false, points)
+}
+
+fn water_tagged(way: i64, class: WaterClass, culvert: bool, points: &[(i64, Pt)]) -> Feature {
+    let kind = FeatureKind::Waterway {
+        class,
+        width_m: None,
+        culvert,
+        tunnel: culvert,
+        intermittent: false,
+    };
+    feature(way, kind, points)
+}
+
+fn ford_node(node: i64, at: Pt) -> Feature {
+    Feature {
+        id: format!("osm/node/{node}"),
+        way_id: node,
+        source: Source::Osm,
+        kind: FeatureKind::WaterPoint {
+            kind: WaterStep::Ford,
+            height_m: None,
+        },
+        points: vec![at],
+        nodes: vec![node],
+    }
+}
+
+/// A heightmap of `cell_m` cells covering `across_m` metres each way, its height by map position.
+fn grid(cell_m: f64, across_m: f64, f: impl Fn(f64, f64) -> f64) -> Heightmap {
+    let size = (across_m / cell_m) as u32 + 1;
+    let mut h = Vec::new();
+    for row in 0..size {
+        for col in 0..size {
+            h.push(f(f64::from(col) * cell_m, f64::from(row) * cell_m) as f32);
+        }
+    }
+    Heightmap {
+        size,
+        cell_m: cell_m as f32,
+        h,
+    }
+}
+
+fn vertex(map: &Heightmap, x: f64, y: f64) -> f64 {
+    let cell = f64::from(map.cell_m);
+    let index = (y / cell).round() as usize * map.size as usize + (x / cell).round() as usize;
+    f64::from(map.h[index])
+}
+
+/// Ground falling gently to the east, so that a west-to-east water keeps its direction.
+fn sloped() -> Heightmap {
+    grid(2.0, 400.0, |x, _| 100.0 - x * 0.001)
+}
+
+struct Map {
+    graph: RoadGraph,
+    rails: Rails,
+    net: FlowNetwork,
+    features: Vec<Feature>,
+    ford_ways: BTreeSet<i64>,
+    base: Heightmap,
+}
+
+impl Map {
+    fn new(features: Vec<Feature>) -> Map {
+        Map::on(features, sloped())
+    }
+
+    fn on(features: Vec<Feature>, base: Heightmap) -> Map {
+        let (net, _) = flow_network(&features, &[], &base);
+        let (graph, rails) = split_rails(&build_graph(&features));
+        Map {
+            graph,
+            rails,
+            net,
+            features,
+            ford_ways: BTreeSet::new(),
+            base,
+        }
+    }
+
+    fn crossings(&self) -> Vec<WaterCrossing> {
+        classify(
+            &self.graph,
+            &self.rails,
+            &self.net,
+            &self.features,
+            &self.ford_ways,
+        )
+    }
+
+    fn left_out(&self) -> LeftOut {
+        self.left_out_but(&|_| false)
+    }
+
+    fn left_out_but(&self, covered: &dyn Fn(&WaterCrossing) -> bool) -> LeftOut {
+        let crossed = Crossed {
+            graph: &self.graph,
+            rails: &self.rails,
+            net: &self.net,
+            features: &self.features,
+            tracks: &|_: &Stretch| 1,
+            cell_m: f64::from(self.base.cell_m),
+        };
+        leave_out(&self.crossings(), &crossed, covered)
+    }
+
+    fn levels(&self) -> Levels {
+        water_levels(&self.net, &self.base).0
+    }
+}
+
+/// A west-to-east water of `class` at y = 200, way 1.
+fn eastward(class: WaterClass) -> Feature {
+    water(1, class, &[(1, (20.0, 200.0)), (2, (380.0, 200.0))])
+}
+
+/// A road straight north across it at `x`, way `way`.
+fn northward(way: i64, x: f64) -> Feature {
+    road(
+        way,
+        &[],
+        &[(way * 10, (x, 120.0)), (way * 10 + 1, (x, 280.0))],
+    )
+}
+
+fn kinds(crossings: &[WaterCrossing]) -> Vec<CrossingKind> {
+    crossings.iter().map(|c| c.kind).collect()
+}
+
+#[test]
+fn an_untagged_road_over_a_river_gets_a_bridge() {
+    let map = Map::new(vec![eastward(WaterClass::River), northward(2, 200.0)]);
+    let found = map.crossings();
+    assert_eq!(kinds(&found), [CrossingKind::Bridge { added: true }]);
+    let c = &found[0];
+    assert!(!c.rail);
+    assert!(c.line.starts_with("2:"), "{}", c.line);
+    assert_eq!(c.reach, "1#0");
+    assert!((c.at.0 - 200.0).abs() < 1e-6 && (c.at.1 - 200.0).abs() < 1e-6);
+    assert!((c.along_m - 180.0).abs() < 1e-6, "{}", c.along_m);
+    assert!((c.angle_deg - 90.0).abs() < 1e-6);
+    // no bridge is built for it yet, so it takes nothing of the water
+    assert_eq!(map.left_out().spans, Spans::new());
+}
+
+#[test]
+fn an_untagged_road_over_a_stream_is_a_culvert() {
+    for class in [WaterClass::Stream, WaterClass::Creek] {
+        let map = Map::new(vec![eastward(class), northward(2, 200.0)]);
+        assert_eq!(kinds(&map.crossings()), [CrossingKind::Culvert]);
+        let taken = map.left_out();
+        let spans = &taken.spans["1#0"];
+        assert_eq!(spans.len(), 1);
+        assert_eq!(spans[0].kind, SpanKind::LeftOut);
+        // half of the road and 2 m, to each side of the crossing at 180 m
+        let half = map.graph.stretches[0].family.width_m() / 2.0 + 2.0;
+        assert!((spans[0].from_m - (180.0 - half)).abs() <= 0.3, "{spans:?}");
+        assert!((spans[0].to_m - (180.0 + half)).abs() <= 0.3, "{spans:?}");
+    }
+}
+
+#[test]
+fn a_rail_over_a_river_gets_a_rail_bridge() {
+    let track = rail(2, false, &[(21, (200.0, 120.0)), (22, (200.0, 280.0))]);
+    let map = Map::new(vec![eastward(WaterClass::River), track.clone()]);
+    let found = map.crossings();
+    assert_eq!(kinds(&found), [CrossingKind::Bridge { added: true }]);
+    assert!(found[0].rail);
+    // a stream without a bridge goes under the track, and the track's own width says how far
+    let map = Map::new(vec![eastward(WaterClass::Stream), track]);
+    assert_eq!(kinds(&map.crossings()), [CrossingKind::Culvert]);
+    let spans = map.left_out().spans.remove("1#0").unwrap();
+    assert!(
+        (spans[0].to_m - spans[0].from_m - 2.0 * 4.5).abs() <= 0.5,
+        "{spans:?}"
+    );
+}
+
+#[test]
+fn an_abandoned_trackbed_gets_no_bridge_and_a_culvert_under_a_stream() {
+    let track = rail(2, true, &[(21, (200.0, 120.0)), (22, (200.0, 280.0))]);
+    let map = Map::new(vec![eastward(WaterClass::River), track.clone()]);
+    assert_eq!(map.crossings(), []);
+    let map = Map::new(vec![eastward(WaterClass::Stream), track]);
+    assert_eq!(kinds(&map.crossings()), [CrossingKind::Culvert]);
+}
+
+#[test]
+fn a_tunnel_and_a_crossing_in_a_lake_are_none() {
+    let tunnel = road(
+        2,
+        &[("tunnel", "yes")],
+        &[(21, (200.0, 120.0)), (22, (200.0, 280.0))],
+    );
+    let map = Map::new(vec![eastward(WaterClass::Stream), tunnel]);
+    assert_eq!(map.crossings(), []);
+    let mut map = Map::new(vec![eastward(WaterClass::Stream), northward(2, 200.0)]);
+    map.net.lakes.push(Lake {
+        id: "9".to_string(),
+        outline: vec![
+            (150.0, 150.0),
+            (250.0, 150.0),
+            (250.0, 250.0),
+            (150.0, 250.0),
+            (150.0, 150.0),
+        ],
+        level_from: vec![vec![(150.0, 150.0), (250.0, 150.0)]],
+        holes: Vec::new(),
+        intermittent: false,
+    });
+    assert_eq!(map.crossings(), []);
+}
+
+#[test]
+fn the_deck_spans_the_bed_under_an_osm_bridge() {
+    let bridge = road(
+        2,
+        &[("bridge", "yes")],
+        &[(21, (200.0, 180.0)), (22, (200.0, 220.0))],
+    );
+    for class in [WaterClass::River, WaterClass::Stream, WaterClass::Creek] {
+        let map = Map::new(vec![eastward(class), bridge.clone()]);
+        assert_eq!(
+            kinds(&map.crossings()),
+            [CrossingKind::Bridge { added: false }]
+        );
+        assert_eq!(
+            map.left_out().spans,
+            Spans::new(),
+            "the bed is dug under the deck"
+        );
+    }
+    // a bridge the build makes as a filled embankment closes the bed: it is a culvert
+    let mut map = Map::new(vec![eastward(WaterClass::River), bridge]);
+    for stretch in &mut map.graph.stretches {
+        stretch.bridge_kind = Some(naves_core::bridgekind::BridgeKind::Embankment);
+    }
+    assert_eq!(kinds(&map.crossings()), [CrossingKind::Culvert]);
+    assert!(!map.left_out().spans.is_empty());
+}
+
+#[test]
+fn a_ford_tag_follows_its_crossing_when_the_stream_was_moved() {
+    // the node is shared by the road and the stream
+    let stream = water(
+        1,
+        WaterClass::River,
+        &[(1, (20.0, 200.0)), (5, (200.0, 200.0)), (2, (380.0, 200.0))],
+    );
+    let way = road(
+        2,
+        &[],
+        &[
+            (21, (200.0, 120.0)),
+            (5, (200.0, 200.0)),
+            (22, (200.0, 280.0)),
+        ],
+    );
+    let other = northward(3, 300.0);
+    let features = vec![stream, way, other, ford_node(5, (200.0, 200.0))];
+    let mut map = Map::new(features);
+    // the corridor step moved the water 30 m north
+    let lines = BTreeMap::from([("1#0".to_string(), vec![(20.0, 230.0), (380.0, 230.0)])]);
+    map.net = map.net.with_lines(&lines, &BTreeMap::new());
+    let found = map.crossings();
+    assert_eq!(
+        kinds(&found),
+        [CrossingKind::Ford, CrossingKind::Bridge { added: true }]
+    );
+    assert!(found[0].line.starts_with("2:"));
+}
+
+#[test]
+fn a_ford_of_a_way_or_of_the_waters_node_is_that_crossing_and_a_bridge_wins() {
+    // the road way is tagged, the node is on neither way
+    let mut map = Map::new(vec![
+        eastward(WaterClass::River),
+        northward(2, 200.0),
+        northward(3, 300.0),
+    ]);
+    map.ford_ways = BTreeSet::from([2]);
+    assert_eq!(
+        kinds(&map.crossings()),
+        [CrossingKind::Ford, CrossingKind::Bridge { added: true }]
+    );
+    // a ford on the water's node only, matched along the water
+    let stream = water(
+        1,
+        WaterClass::Stream,
+        &[(1, (20.0, 200.0)), (5, (200.0, 200.0)), (2, (380.0, 200.0))],
+    );
+    let map = Map::new(vec![
+        stream,
+        northward(2, 200.0),
+        ford_node(5, (200.0, 200.0)),
+    ]);
+    assert_eq!(kinds(&map.crossings()), [CrossingKind::Ford]);
+    // a bridge over the same place wins
+    let bridge = road(
+        2,
+        &[("bridge", "yes")],
+        &[(21, (200.0, 180.0)), (22, (200.0, 220.0))],
+    );
+    let mut map = Map::new(vec![eastward(WaterClass::River), bridge]);
+    map.ford_ways = BTreeSet::from([2]);
+    assert_eq!(
+        kinds(&map.crossings()),
+        [CrossingKind::Bridge { added: false }]
+    );
+    // a railway never fords
+    let mut map = Map::new(vec![
+        eastward(WaterClass::River),
+        rail(2, false, &[(21, (200.0, 120.0)), (22, (200.0, 280.0))]),
+    ]);
+    map.ford_ways = BTreeSet::from([2]);
+    assert_eq!(
+        kinds(&map.crossings()),
+        [CrossingKind::Bridge { added: true }]
+    );
+}
+
+#[test]
+fn a_road_node_on_the_water_is_one_crossing_and_a_dead_end_is_none() {
+    // two stretches that end on the water at one node (a side road joins there)
+    let map = Map::new(vec![
+        eastward(WaterClass::Stream),
+        road(2, &[], &[(21, (200.0, 120.0)), (5, (200.0, 200.0))]),
+        road(3, &[], &[(5, (200.0, 200.0)), (22, (200.0, 280.0))]),
+        road(4, &[], &[(5, (200.0, 200.0)), (23, (260.0, 260.0))]),
+    ]);
+    let found = map.crossings();
+    assert_eq!(found.len(), 1, "{found:?}");
+    // a road that stops at the water does not cross it
+    let map = Map::new(vec![
+        eastward(WaterClass::Stream),
+        road(2, &[], &[(21, (200.0, 120.0)), (5, (200.0, 200.0))]),
+    ]);
+    assert_eq!(map.crossings(), []);
+}
+
+#[test]
+fn a_flat_angle_gives_a_longer_span_and_is_cut_off() {
+    let angled = |degrees: f64| {
+        let (sin, cos) = degrees.to_radians().sin_cos();
+        let map = Map::new(vec![
+            eastward(WaterClass::Stream),
+            road(
+                2,
+                &[],
+                &[
+                    (21, (200.0 - 150.0 * cos, 200.0 - 150.0 * sin)),
+                    (22, (200.0 + 150.0 * cos, 200.0 + 150.0 * sin)),
+                ],
+            ),
+        ]);
+        let half = map.graph.stretches[0].family.width_m() / 2.0 + 2.0;
+        let taken = map.left_out();
+        let span = taken.spans["1#0"][0].clone();
+        (span.to_m - span.from_m, taken.capped, half)
+    };
+    let (square, capped, half) = angled(90.0);
+    assert!((square - 2.0 * half).abs() <= 0.6, "{square}");
+    assert_eq!(capped, 0);
+    let (at30, capped, _) = angled(30.0);
+    assert!((at30 - 2.0 * half / 0.5).abs() <= 0.6, "{at30}");
+    assert_eq!(capped, 0);
+    // at 3 degrees the road runs along the stream: the span stops at the limit on each side
+    let (flat, capped, _) = angled(3.0);
+    assert!((flat - 2.0 * CROSSING_REACH_MAX_M).abs() <= 0.6, "{flat}");
+    assert_eq!(capped, 1);
+}
+
+#[test]
+fn two_roads_close_together_over_one_stream_join_their_spans() {
+    let map = Map::new(vec![
+        eastward(WaterClass::Stream),
+        northward(2, 200.0),
+        northward(3, 208.0),
+    ]);
+    assert_eq!(map.crossings().len(), 2);
+    let taken = map.left_out();
+    let spans = &taken.spans["1#0"];
+    assert_eq!(spans.len(), 1, "{spans:?}");
+    let half = map.graph.stretches[0].family.width_m() / 2.0 + 2.0;
+    assert!((spans[0].from_m - (180.0 - half)).abs() <= 0.3);
+    assert!((spans[0].to_m - (188.0 + half)).abs() <= 0.3);
+}
+
+#[test]
+fn a_crossing_at_a_confluence_takes_every_reach_that_joins_there() {
+    // two streams meet at node 5 and go on; the road crosses there
+    let map = Map::new(vec![
+        water(
+            1,
+            WaterClass::Stream,
+            &[(1, (100.0, 200.0)), (5, (200.0, 200.0))],
+        ),
+        water(
+            2,
+            WaterClass::Stream,
+            &[(2, (200.0, 100.0)), (5, (200.0, 200.0))],
+        ),
+        water(
+            3,
+            WaterClass::Stream,
+            &[(5, (200.0, 200.0)), (3, (300.0, 200.0))],
+        ),
+        road(9, &[], &[(91, (150.0, 250.0)), (92, (250.0, 150.0))]),
+    ]);
+    let found = map.crossings();
+    assert_eq!(found.len(), 1, "{found:?}");
+    let taken = map.left_out();
+    let ids: BTreeSet<&str> = taken.spans.keys().map(String::as_str).collect();
+    assert_eq!(
+        ids,
+        BTreeSet::from(["1#0", "2#0", "3#0"]),
+        "{:?}",
+        taken.spans
+    );
+    // the joined reaches are taken from their end at the node as far as the rule says
+    for spans in taken.spans.values() {
+        assert_eq!(spans.len(), 1);
+        assert!(spans[0].to_m - spans[0].from_m > 3.0, "{spans:?}");
+    }
+}
+
+#[test]
+fn a_very_short_reach_under_a_road_is_taken_whole() {
+    let map = Map::new(vec![
+        water(
+            1,
+            WaterClass::Stream,
+            &[(1, (100.0, 200.0)), (5, (199.0, 200.0))],
+        ),
+        water(
+            2,
+            WaterClass::Stream,
+            &[(5, (199.0, 200.0)), (6, (201.0, 200.0))],
+        ),
+        water(
+            3,
+            WaterClass::Stream,
+            &[(6, (201.0, 200.0)), (3, (300.0, 200.0))],
+        ),
+        northward(9, 200.0),
+    ]);
+    let taken = map.left_out();
+    let short = &taken.spans["2#0"];
+    assert!((short[0].from_m - 0.0).abs() < 1e-9 && (short[0].to_m - 2.0).abs() < 1e-9);
+    assert!(taken.spans.contains_key("1#0") && taken.spans.contains_key("3#0"));
+}
+
+#[test]
+fn a_crossing_at_the_edge_of_the_map_ends_at_the_reach() {
+    let map = Map::new(vec![
+        water(
+            1,
+            WaterClass::Stream,
+            &[(1, (20.0, 200.0)), (2, (400.0, 200.0))],
+        ),
+        northward(2, 397.0),
+    ]);
+    let taken = map.left_out();
+    let span = &taken.spans["1#0"][0];
+    assert!((span.to_m - 380.0).abs() < 1e-6, "{span:?}");
+}
+
+#[test]
+fn a_turned_reach_is_measured_from_where_the_water_enters_it() {
+    // drawn uphill: the ground rises to the west, so the water is turned and runs east
+    let map = Map::on(
+        vec![
+            water(
+                1,
+                WaterClass::Stream,
+                &[(2, (380.0, 200.0)), (1, (20.0, 200.0))],
+            ),
+            northward(2, 100.0),
+        ],
+        grid(2.0, 400.0, |x, _| 100.0 - x * 0.02),
+    );
+    assert!(
+        (map.net.reaches[0].points[0].0 - 20.0).abs() < 1e-9,
+        "not turned"
+    );
+    let found = map.crossings();
+    assert!((found[0].along_m - 80.0).abs() < 1e-6, "{found:?}");
+    let taken = map.left_out();
+    let span = &taken.spans["1#0"][0];
+    assert!(span.from_m < 80.0 && span.to_m > 80.0, "{span:?}");
+}
+
+#[test]
+fn a_culvert_run_with_no_road_on_it_is_left_out() {
+    let map = Map::new(vec![
+        water(
+            1,
+            WaterClass::Stream,
+            &[(1, (20.0, 200.0)), (5, (200.0, 200.0))],
+        ),
+        water_tagged(
+            2,
+            WaterClass::Stream,
+            true,
+            &[(5, (200.0, 200.0)), (6, (220.0, 200.0))],
+        ),
+        water(
+            3,
+            WaterClass::Stream,
+            &[(6, (220.0, 200.0)), (3, (380.0, 200.0))],
+        ),
+    ]);
+    let taken = map.left_out();
+    assert_eq!(taken.spans.len(), 1, "{:?}", taken.spans);
+    let spans = &taken.spans["2#0"];
+    assert!(spans[0].from_m.abs() < 1e-9 && (spans[0].to_m - 20.0).abs() < 1e-9);
+}
+
+#[test]
+fn a_culvert_leaves_the_ground_as_it_was_and_the_water_stops_at_both_sides() {
+    let map = Map::new(vec![eastward(WaterClass::Stream), northward(2, 200.0)]);
+    let levels = map.levels();
+    let taken = map.left_out();
+    let (carved, _) = carve(
+        &map.base,
+        &map.net,
+        &levels,
+        &taken.spans,
+        3.0,
+        &LakePlanes::default(),
+    );
+    // the road's corridor keeps its ground
+    for x in [194.0, 200.0, 206.0] {
+        for y in [196.0, 200.0, 204.0] {
+            assert!(
+                (vertex(&carved.heightmap, x, y) - vertex(&map.base, x, y)).abs() < 1e-6,
+                "dug at {x}, {y}"
+            );
+        }
+    }
+    // and the bed is there on both sides
+    for x in [150.0, 250.0] {
+        assert!(vertex(&carved.heightmap, x, 200.0) < vertex(&map.base, x, 200.0) - 0.4);
+    }
+    let half = map.graph.stretches[0].family.width_m() / 2.0 + 2.0;
+    let surfaces = surface_objects(
+        &carved.heightmap,
+        &map.net,
+        &levels,
+        &LakePlanes::default(),
+        &water_catalog(),
+        7,
+        &taken.spans,
+    );
+    let pieces: Vec<f64> = surfaces
+        .objects
+        .iter()
+        .filter(|o| o.model.contains("stream_"))
+        .map(|o| o.x)
+        .collect();
+    assert!(pieces.iter().any(|&x| x < 180.0) && pieces.iter().any(|&x| x > 220.0));
+    // no piece has its middle inside the span; its end overshoots by a metre into the ground
+    assert!(
+        pieces.iter().all(|&x| (x - 200.0).abs() > half - 1.5),
+        "{pieces:?}"
+    );
+}
+
+#[test]
+fn a_flat_crossing_holds_no_vertex_under_the_road() {
+    let (sin, cos) = 20.0_f64.to_radians().sin_cos();
+    let way = road(
+        2,
+        &[],
+        &[
+            (21, (200.0 - 150.0 * cos, 200.0 - 150.0 * sin)),
+            (22, (200.0 + 150.0 * cos, 200.0 + 150.0 * sin)),
+        ],
+    );
+    let map = Map::new(vec![eastward(WaterClass::Stream), way]);
+    let levels = map.levels();
+    let taken = map.left_out();
+    let (carved, _) = carve(
+        &map.base,
+        &map.net,
+        &levels,
+        &taken.spans,
+        3.0,
+        &LakePlanes::default(),
+    );
+    let half = map.graph.stretches[0].family.width_m() / 2.0;
+    let size = map.base.size as usize;
+    let mut held = 0;
+    for (i, _) in carved.held.iter().enumerate().filter(|(_, h)| **h) {
+        let at = |n: usize| f64::from(u32::try_from(n).unwrap()) * 2.0;
+        let p = (at(i % size), at(i / size));
+        // distance from the road's line through (200, 200) at 20 degrees
+        let off = ((p.0 - 200.0) * sin - (p.1 - 200.0) * cos).abs();
+        assert!(
+            off > half,
+            "a held vertex at {p:?}, {off:.1} m from the road's middle"
+        );
+        held += 1;
+    }
+    assert!(held > 0);
+}
+
+#[test]
+fn a_ford_raises_the_bed_to_wading_depth_with_ramps_of_one_in_three() {
+    // the ground rises away from the river, so that the banks are dug and seen
+    let mut map = Map::on(
+        vec![eastward(WaterClass::River), northward(2, 200.0)],
+        grid(2.0, 400.0, |x, y| {
+            100.0 - x * 0.001 + ((y - 200.0).abs() - 7.5).clamp(0.0, 4.0) * 0.3
+        }),
+    );
+    map.ford_ways = BTreeSet::from([2]);
+    let levels = map.levels();
+    let taken = map.left_out();
+    let span = taken.spans["1#0"][0].clone();
+    assert_eq!(span.kind, SpanKind::Ford);
+    let (carved, _) = carve(
+        &map.base,
+        &map.net,
+        &levels,
+        &taken.spans,
+        3.0,
+        &LakePlanes::default(),
+    );
+    let channel = map.net.reaches[0].channel;
+    let bank = |along: f64| levels.bank_top("1#0", along).unwrap();
+    // in the ford the bed lies 0.5 m under the surface
+    let surface = bank(180.0) - BANK_FREEBOARD_M;
+    let got = vertex(&carved.heightmap, 200.0, 200.0);
+    assert!(
+        (got - (surface - 0.5)).abs() < 0.01,
+        "{got} against {surface}"
+    );
+    // outside it the bed falls at 1:3 to the river's own depth
+    let x = 2.0 * f64::midpoint(20.0, span.to_m).floor() + 2.0;
+    let along = x - 20.0;
+    let want = bank(along) - channel.depth_m
+        + (channel.depth_m - ford_depth(channel.depth_m) - (along - span.to_m) / 3.0);
+    let got = vertex(&carved.heightmap, x, 200.0);
+    assert!((got - want).abs() < 0.01, "{got} against {want}");
+    let got = vertex(&carved.heightmap, 260.0, 200.0);
+    assert!(
+        (got - (bank(240.0) - channel.depth_m)).abs() < 0.01,
+        "{got}"
+    );
+    // the banks under the road are the road's to shape: nothing there is held, as it is away from the road
+    let edge = 10.0;
+    let held = |x: f64, y: f64| {
+        carved.held[(y / 2.0) as usize * map.base.size as usize + (x / 2.0) as usize]
+    };
+    assert!(!held(200.0, 200.0 + edge) && held(150.0, 200.0 + edge));
+    assert!(held(200.0, 200.0), "the bed of the ford is the water's");
+    assert!(
+        (vertex(&carved.heightmap, 200.0, 200.0 + edge) - vertex(&map.base, 200.0, 200.0 + edge))
+            .abs()
+            < 1e-6
+    );
+    let surfaces = surface_objects(
+        &carved.heightmap,
+        &map.net,
+        &levels,
+        &LakePlanes::default(),
+        &water_catalog(),
+        7,
+        &taken.spans,
+    );
+    assert!(
+        surfaces
+            .objects
+            .iter()
+            .any(|o| o.model.contains("river_") && (o.x - 200.0).abs() < 12.0),
+        "the water goes on through the ford"
+    );
+    // the zone says what of the ground is the road's: wet in the bed, the banks beside it, and nothing off the road
+    let zone = &taken.fords[0];
+    assert!(zone.wet((200.0, 200.0)) && zone.holds((200.0, 200.0)));
+    assert!(!zone.wet((200.0, 200.0 + edge)) && zone.holds((200.0, 200.0 + edge)));
+    assert!(!zone.holds((230.0, 200.0)));
+    let floor = zone.floor(&levels, (200.0, 200.0)).unwrap();
+    assert!((floor - (surface - 0.5)).abs() < 0.01);
+}
+
+#[test]
+fn a_stream_ford_keeps_its_own_depth() {
+    let mut map = Map::new(vec![eastward(WaterClass::Stream), northward(2, 200.0)]);
+    map.ford_ways = BTreeSet::from([2]);
+    let levels = map.levels();
+    let taken = map.left_out();
+    let (carved, _) = carve(
+        &map.base,
+        &map.net,
+        &levels,
+        &taken.spans,
+        3.0,
+        &LakePlanes::default(),
+    );
+    let depth = map.net.reaches[0].channel.depth_m;
+    let got = vertex(&carved.heightmap, 200.0, 200.0);
+    assert!((got - (levels.bank_top("1#0", 180.0).unwrap() - depth)).abs() < 0.01);
+    assert!((ford_depth(depth) - depth).abs() < 1e-9);
+}
+
+#[test]
+fn a_closed_bridge_wins_over_a_ford_and_a_cut_road_is_no_bridge() {
+    use naves_core::bridgekind::BridgeKind;
+    let bridge = road(
+        2,
+        &[("bridge", "yes")],
+        &[(21, (200.0, 180.0)), (22, (200.0, 220.0))],
+    );
+    let mut map = Map::new(vec![eastward(WaterClass::River), bridge]);
+    for stretch in &mut map.graph.stretches {
+        stretch.bridge_kind = Some(BridgeKind::Fill);
+    }
+    map.ford_ways = BTreeSet::from([2]);
+    assert_eq!(kinds(&map.crossings()), [CrossingKind::Culvert]);
+    // a plain road cut at a levelled junction carries the piece's id, and is no bridge
+    let mut map = Map::new(vec![eastward(WaterClass::River), northward(2, 200.0)]);
+    for stretch in &mut map.graph.stretches {
+        stretch.id.push_str("/level1");
+    }
+    assert_eq!(
+        kinds(&map.crossings()),
+        [CrossingKind::Bridge { added: true }]
+    );
+}
+
+#[test]
+fn a_road_over_a_culvert_run_of_a_river_is_a_culvert() {
+    let culverted = water_tagged(
+        1,
+        WaterClass::River,
+        true,
+        &[(1, (20.0, 200.0)), (2, (380.0, 200.0))],
+    );
+    let map = Map::new(vec![culverted, northward(2, 200.0)]);
+    assert_eq!(kinds(&map.crossings()), [CrossingKind::Culvert]);
+}
+
+#[test]
+fn a_railway_over_the_waters_ford_node_gets_its_bridge() {
+    let stream = water(
+        1,
+        WaterClass::River,
+        &[(1, (20.0, 200.0)), (5, (200.0, 200.0)), (2, (380.0, 200.0))],
+    );
+    let map = Map::new(vec![
+        stream,
+        rail(2, false, &[(21, (200.0, 120.0)), (22, (200.0, 280.0))]),
+        ford_node(5, (200.0, 200.0)),
+    ]);
+    assert_eq!(
+        kinds(&map.crossings()),
+        [CrossingKind::Bridge { added: true }]
+    );
+}
+
+#[test]
+fn a_crossing_bridged_later_takes_no_span() {
+    let map = Map::new(vec![eastward(WaterClass::Stream), northward(2, 200.0)]);
+    let left = map.left_out_but(&|_| true);
+    assert_eq!(left.spans, Spans::new());
+}

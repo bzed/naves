@@ -280,8 +280,9 @@ the surface), `crates/naves-core/src/dips.rs` (a crossing the table decided is n
   `pub fn classify(graph: &RoadGraph, net: &FlowNetwork, features: &[Feature]) -> Vec<WaterCrossing>`, on the graph
   and the network **after the corridor step**: a crossing is where the moved lines cross (the step keeps their number,
   corridor design 5.3), and a tag from OpenStreetMap (`ford`, a culvert, a bridge) is matched to the crossing of its
-  two ways, not to a position. A culvert is the one that exists (`bridgekind::BridgeKind::Culvert`, the pipes of
-  `naves_core::culvert`); this task adds no second kind. Per the table of design 5.6: river → OSM bridge or added bridge (length = bed width + banks), ford if tagged; stream → OSM bridge, ford
+  two ways, not to a position. The pipes of a culvert are the ones that exist (`bridgekind::BridgeKind::Culvert`,
+  `naves_core::culvert`), for OpenStreetMap bridges only; an untagged stream or creek crossing is a span left out of the
+  bed and the water pieces, with the road on its own ground and no pipe (pre-flight F11). Per the table of design 5.6: river → OSM bridge or added bridge (length = bed width + banks), ford if tagged; stream → OSM bridge, ford
   if tagged, else culvert (pieces and bed stop 2 m from the road edge); creek → culvert; under an OSM bridge the deck
   spans the bed. Rails: river → rail bridge; stream → rail bridge if OSM, else culvert.
 

@@ -61,6 +61,9 @@ use crate::heightmap::Heightmap;
 use crate::lot::segment_distance;
 use crate::profile::{CHANNEL_RANK, RoadStrip};
 use crate::validate::{Rule, Violation};
+use crate::water::crossings::{
+    CROSSING_REACH_MAX_M, FORD_RAMP_RUN, ReachSpan, SpanKind, Spans, ford_depth,
+};
 use crate::water::levels::Levels;
 use crate::water::network::{FlowNetwork, Lake, Reach};
 use crate::water::pieces::{LakePlanes, lake_leaks};
@@ -130,10 +133,10 @@ pub struct Carved {
 /// top for, and a bed and a shore in every lake that has a level. `lake_depth_m` is the project's
 /// `[water] lake_depth_m`, the depth of a lake's bed below its level.
 ///
-/// `spans` are the parts of a reach to leave undug, by the id of the reach, as `(from, to)` in metres along it from where
-/// the water enters it: a crossing that takes the bed, a culvert or a ford, is the crossing's (water plan Task 7). A span
-/// that is not a number, or one that ends before it starts, is not believed and the reach is dug there. Empty digs every
-/// reach over its whole length, which is what the build does today.
+/// `spans` are what crossings take of a reach, by the id of the reach (water plan Task 7, [`crate::water::crossings`]):
+/// a [`SpanKind::LeftOut`] is not dug at all, a [`SpanKind::Ford`] is raised to the depth a car fords, with ramps along
+/// the water, and its banks under the road are left to the road. A span that is not a number, or one that ends before it
+/// starts, is not believed and the reach is dug there. Empty digs every reach over its whole length.
 ///
 /// What could not be made is reported: a lake whose bed cannot reach [`SWIM_DEPTH_M`]
 /// ([`Rule::LakeTooShallow`]).
@@ -142,7 +145,7 @@ pub fn carve(
     base: &Heightmap,
     net: &FlowNetwork,
     levels: &Levels,
-    spans: &BTreeMap<String, Vec<(f64, f64)>>,
+    spans: &Spans,
     lake_depth_m: f64,
     planes: &LakePlanes,
 ) -> (Carved, Vec<Violation>) {
@@ -819,7 +822,7 @@ fn dig_reach(
     reach: &Reach,
     levels: &Levels,
     cell: f64,
-    spans: &[(f64, f64)],
+    spans: &[ReachSpan],
     bed: &mut Bed,
 ) {
     let (bed_m, depth_m, slope) = figures(reach.channel);
@@ -842,15 +845,17 @@ fn dig_reach(
         *bed.narrow.entry(reach.class).or_insert(0) += 1;
     }
     // the parts a crossing takes are its own (water plan Task 7): no bed, no bank and no cut there
-    let left_out = |along: f64| {
-        spans
-            .iter()
-            .any(|&(from, to)| from.is_finite() && to.is_finite() && along >= from && along <= to)
-    };
+    let taken = Taken::of(spans, depth_m, base);
+    let left_out = |along: f64| taken.left_out(along);
     // the vertices in the bed, and the ones just outside it: the crest of the banks stands on those, at the bank top
     // (review finding N4)
-    let BedShape { in_bed, crest } =
+    let BedShape { mut in_bed, crest } =
         bed_and_crest(base, &reach.points, reach.channel, &nearest, &left_out);
+    in_bed.retain(|&vertex| {
+        nearest
+            .get(&vertex)
+            .is_none_or(|&(_, along)| !taken.clears(vertex, along, SpanKind::LeftOut))
+    });
     for (&vertex, &(distance, along)) in &nearest {
         if left_out(along) {
             continue;
@@ -867,9 +872,15 @@ fn dig_reach(
         // the water holds the bed and the banks within the channel's own top width; beyond it the ring of the crest and
         // the cutting are dug or built and a road or a track may shape them (review finding N9)
         let held = distance <= top_half;
+        // the ground under a road or a rail at a crossing is the road's (or the rail's) to shape; a ford keeps only its bed
+        if taken.clears(vertex, along, SpanKind::LeftOut)
+            || (!in_bed.contains(&vertex) && taken.clears(vertex, along, SpanKind::Ford))
+        {
+            continue;
+        }
         if in_bed.contains(&vertex) {
             // the bed of a narrow channel is the V of the cells its line crosses, at the bed depth, held
-            bed.claim(vertex, (bank_top - depth_m).min(cap));
+            bed.claim(vertex, (bank_top - depth_m + taken.lift(along)).min(cap));
             bed.inside.insert(vertex);
             continue;
         }
@@ -897,9 +908,68 @@ fn dig_reach(
             bed.inside.insert(vertex);
         }
     }
-    dig_centre(base, reach, levels, &in_bed, &left_out, bed);
+    dig_centre(base, reach, levels, &in_bed, &taken, bed);
     if let Some(strip) = channel_strip(reach, levels, bed_half) {
         bed.strips.push(strip);
+    }
+}
+
+/// What the crossings take of one reach.
+struct Taken<'a> {
+    spans: &'a [ReachSpan],
+    /// How far above the bed of the class a ford raises the bed, in metres.
+    rise_m: f64,
+    cell: f64,
+    width: u32,
+}
+
+impl<'a> Taken<'a> {
+    fn of(spans: &'a [ReachSpan], depth_m: f64, base: &Heightmap) -> Taken<'a> {
+        Taken {
+            spans,
+            rise_m: depth_m - ford_depth(depth_m),
+            cell: f64::from(base.cell_m),
+            width: base.size,
+        }
+    }
+
+    /// Whether the reach is not dug at all `along` metres of it.
+    fn left_out(&self, along: f64) -> bool {
+        self.spans
+            .iter()
+            .any(|s| s.kind == SpanKind::LeftOut && along >= s.from_m && along <= s.to_m)
+    }
+
+    /// How far above the bed of the class a ford raises the bed `along` metres of the reach: all of the way up in the
+    /// ford, and back down at 1:3 along the water beyond it.
+    fn lift(&self, along: f64) -> f64 {
+        self.spans
+            .iter()
+            .filter(|s| s.kind == SpanKind::Ford && s.from_m <= s.to_m)
+            .map(|s| {
+                let outside = (s.from_m - along).max(along - s.to_m).max(0.0);
+                (self.rise_m - outside / FORD_RAMP_RUN).max(0.0)
+            })
+            .fold(0.0, f64::max)
+    }
+
+    /// Whether `vertex`, whose nearest place on the reach is `along`, lies on the road or the rail of a span of `kind`
+    /// near it: a flat crossing's bed would reach into the road otherwise.
+    fn clears(&self, vertex: usize, along: f64, kind: SpanKind) -> bool {
+        let (col, row) = vertex_column_and_row(self.width, vertex);
+        let p = (f64::from(col) * self.cell, f64::from(row) * self.cell);
+        self.spans
+            .iter()
+            .filter(|s| {
+                s.kind == kind
+                    && along >= s.from_m - CROSSING_REACH_MAX_M
+                    && along <= s.to_m + CROSSING_REACH_MAX_M
+            })
+            .any(|s| {
+                s.line
+                    .iter()
+                    .any(|&(a, b)| segment_distance(p, a, b) <= s.clear_m)
+            })
     }
 }
 
@@ -1040,7 +1110,7 @@ fn dig_centre(
     reach: &Reach,
     levels: &Levels,
     in_bed: &BTreeSet<usize>,
-    left_out: &dyn Fn(f64) -> bool,
+    taken: &Taken<'_>,
     bed: &mut Bed,
 ) {
     let cell = f64::from(base.cell_m);
@@ -1057,13 +1127,13 @@ fn dig_centre(
         .get(&reach.id)
         .map_or(&[][..], Vec::as_slice);
     for (along, place) in centre_places(&reach.points, cell, extent, knots) {
-        if left_out(along) {
+        if taken.left_out(along) {
             continue;
         }
         let Some(top) = levels.bank_top(&reach.id, along) else {
             continue;
         };
-        let surface = top - depth;
+        let surface = top - depth + taken.lift(along);
         let (gx, gy) = (place.0 / cell, place.1 / cell);
         #[expect(
             clippy::cast_possible_truncation,
@@ -1574,7 +1644,7 @@ fn nearest_by_vertex(
     clippy::many_single_char_names,
     reason = "the two segments are a-b and c-d, and t and u are how far along each the crossing lies"
 )]
-fn segment_crossing(a: Pt, b: Pt, c: Pt, d: Pt) -> Option<Pt> {
+pub(crate) fn segment_crossing(a: Pt, b: Pt, c: Pt, d: Pt) -> Option<Pt> {
     let (r, s) = ((b.0 - a.0, b.1 - a.1), (d.0 - c.0, d.1 - c.1));
     let denominator = r.0 * s.1 - r.1 * s.0;
     if !denominator.is_finite() || denominator.abs() < 1e-12 {

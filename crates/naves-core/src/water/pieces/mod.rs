@@ -77,6 +77,7 @@ use crate::heightmap::Heightmap;
 use crate::objects::{GeneratedObject, ObjectId};
 use crate::roadnet::NO_NODE;
 use crate::validate::Violation;
+use crate::water::crossings::Spans;
 use crate::water::levels::Levels;
 use crate::water::network::{FlowNetwork, Lake, Reach};
 
@@ -362,7 +363,7 @@ pub fn surface_objects(
     planes: &LakePlanes,
     catalog: &PieceCatalog,
     seed: u64,
-    spans: &BTreeMap<String, Vec<(f64, f64)>>,
+    spans: &Spans,
 ) -> Surfaces {
     let _span = tracing::debug_span!("fn.water.pieces").entered();
     // the surface the pieces follow, lowered to the bed the carve finished (and the roads and rails left): one function for

@@ -12,6 +12,7 @@
 //! The flow network of those waterways is the [`network`] module, and the water levels along it are [`levels`].
 
 pub mod beds;
+pub mod crossings;
 pub mod levels;
 pub mod network;
 pub mod pieces;
@@ -59,6 +60,10 @@ pub const LAKE_MIN_INSIDE_M: f64 = 2.0;
 /// `Channel::depth_m - BANK_FREEBOARD_M` deep: 1.7 m for a river, 0.3 m for a stream, and a creek, whose channel is
 /// 0.4 m deep, has no water surface at all (ruling F2).
 pub const BANK_FREEBOARD_M: f64 = 0.3;
+
+/// The depth of water a car fords, in metres (spec 2026-11-28, 5.6): the bed of a ford is raised to this far below the
+/// surface; a class whose water is shallower keeps its own depth.
+pub const FORD_DEPTH_M: f64 = 0.5;
 
 /// The depth of water a player swims in, in metres (spec 2026-11-28, 5.4): measured in the game for the water plan
 /// (Task 1), ~1.5 m. A lake whose shore cannot reach it is reported ([`crate::validate::Rule::LakeTooShallow`]): the

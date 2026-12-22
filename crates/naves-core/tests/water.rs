@@ -27,6 +27,7 @@ use naves_core::project::Project;
 use naves_core::roadnet::NO_NODE;
 use naves_core::validate::{Rule, Violation};
 use naves_core::water::beds::{DEEP_CUT_M, Water, carve};
+use naves_core::water::crossings::ReachSpan;
 use naves_core::water::levels::{
     BACKWATER_REPORT_M, JOINT_M, LAKE_LOWER_MAX_M, Levels, RIVER_MAX_PITCH_DEG,
     STREAM_MAX_PITCH_DEG, water_levels,
@@ -5986,7 +5987,7 @@ fn the_bank_top_lookup_reads_the_levels_at_every_place_of_a_bed() {
 fn a_span_is_left_undug_for_a_crossing() {
     // The spans are the parts of a reach the crossings take (water plan Task 7): a culvert or a ford is the road's, and
     // the bed is not dug there. They are given in metres along the reach from where the water enters it, by reach id; the
-    // build gives none today, so every reach is dug over its whole length.
+    // crossings give them (water plan Task 7).
     let base = grid(1.0, 100.0, |_, _| 100.0);
     let net = net_of(vec![line_of(
         "30#0",
@@ -5996,8 +5997,8 @@ fn a_span_is_left_undug_for_a_crossing() {
     )]);
     let levels = flat_bank(&net, 100.0);
     let bed = bed_of(WaterClass::River, 100.0);
-    let mut spans: BTreeMap<String, Vec<(f64, f64)>> = BTreeMap::new();
-    spans.insert("30#0".to_string(), vec![(30.0, 40.0)]);
+    let mut spans = naves_core::water::crossings::Spans::new();
+    spans.insert("30#0".to_string(), vec![ReachSpan::left_out(30.0, 40.0)]);
     let (carved, _findings) = carve(
         &base,
         &net,
@@ -6020,7 +6021,7 @@ fn a_span_is_left_undug_for_a_crossing() {
     };
     assert!(carved.held.get(index(30, 50)).copied().unwrap_or(false));
     assert!(!carved.held.get(index(45, 50)).copied().unwrap_or(false));
-    // no spans at all is the whole reach, as the build does it
+    // no spans at all is the whole reach
     let (whole, _findings) = carve(
         &base,
         &net,
