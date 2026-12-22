@@ -236,6 +236,8 @@ impl Default for Endpoints<'_> {
 pub struct KindOutcome {
     /// Which kind of input this is.
     pub kind: Kind,
+    /// The run asked the kind's source for it.
+    pub fetched: bool,
     /// The listed files that were on disk: the run left them alone.
     pub kept: Vec<PathBuf>,
     /// The listed files that are not on disk and stayed on the list: their kind was left alone, or its fetch
@@ -251,6 +253,63 @@ pub struct KindOutcome {
 }
 
 impl KindOutcome {
+    /// The run asked for this kind, nothing failed and no file came of it: only the tree cover can end so, where
+    /// none is measured on the whole map.
+    #[must_use]
+    pub fn nothing_measured(&self) -> bool {
+        self.kind == Kind::TreeCover
+            && self.fetched
+            && self.failed.is_none()
+            && self.added.is_empty()
+    }
+
+    /// The line a report shows for a kind that the run added nothing to without failing: it was left alone, or
+    /// [nothing was measured](Self::nothing_measured). [`None`] when there is nothing to say.
+    #[must_use]
+    pub fn state_line(&self) -> Option<String> {
+        if self.nothing_measured() {
+            return Some(format!(
+                "{}: nothing measured here, no file written",
+                self.kind.name()
+            ));
+        }
+        if self.fetched || self.kept.is_empty() {
+            return None;
+        }
+        let files: Vec<String> = self
+            .kept
+            .iter()
+            .map(|file| file.display().to_string())
+            .collect();
+        Some(format!(
+            "{}: left alone ({} on disk)",
+            self.kind.name(),
+            files.join(", ")
+        ))
+    }
+
+    /// One line per listed file that is not on disk and stayed on the list, with the command that writes a new one
+    /// unless the run has just found that there is nothing to write.
+    #[must_use]
+    pub fn gone_lines(&self) -> Vec<String> {
+        self.gone
+            .iter()
+            .map(|file| {
+                let missing = format!(
+                    "{}: {} is missing (listed in {})",
+                    self.kind.name(),
+                    file.display(),
+                    self.kind.field()
+                );
+                if self.nothing_measured() {
+                    missing
+                } else {
+                    format!("{missing}; `{}` writes a new one", self.kind.command())
+                }
+            })
+            .collect()
+    }
+
     /// The line a report shows for the listed files that a successful fetch replaced, e.g. `elevation: replaced
     /// dem/a.tif, dem/b.tif (not on disk)`; [`None`] when nothing was replaced.
     #[must_use]
@@ -303,18 +362,17 @@ impl FetchReport {
             .sum()
     }
 
-    /// Whether the run had nothing to fetch at all: every kind had a file on disk and the real weather table was
-    /// there. A weather table a run wrote is not a file, so [`added`](Self::added) does not count it.
+    /// Whether the run had nothing to fetch at all: it asked for no kind and the real weather table was there.
     #[must_use]
     pub fn nothing_to_fetch(&self) -> bool {
-        self.weather.is_none() && self.added() == 0
+        self.weather.is_none() && !self.kinds.iter().any(|outcome| outcome.fetched)
     }
 }
 
 /// Fetches every input of the project in `dir` that is missing, and leaves the kinds that have a file on disk
 /// alone (tree cover: a file that covers the map). `tiles` and `http` are the network; `note` gets the progress
 /// lines of every kind. A kind that fails is reported in the [`FetchReport`] and the remaining kinds are fetched
-/// anyway, so the error here is only the project file itself.
+/// anyway, so the error here is only the project file itself, read before anything is fetched.
 ///
 /// When a kind was fetched and wrote a file, the listed files of it that are not on disk come off the list and the
 /// report names them in [`KindOutcome::replaced`]. A kind whose fetch failed keeps its list as it was.
@@ -339,27 +397,30 @@ pub fn fetch_missing(
     for state in plan(dir, &project) {
         let fetched = if state.fetch {
             // read again: an earlier kind has saved the project, and a fetch saves what it is given
-            let project = Project::load(dir)?;
-            match state.kind {
-                Kind::Elevation => {
-                    fetch_dem(dir, endpoints.dem, &endpoints.dem_request, tiles, note)
-                        .map_err(|error| error.to_string())
-                }
-                Kind::LandCover => fetch_landcover(dir, &project, endpoints.land_cover_base, note)
+            Project::load(dir)
+                .map_err(|error| error.to_string())
+                .and_then(|project| match state.kind {
+                    Kind::Elevation => {
+                        fetch_dem(dir, endpoints.dem, &endpoints.dem_request, tiles, note)
+                            .map_err(|error| error.to_string())
+                    }
+                    Kind::LandCover => {
+                        fetch_landcover(dir, &project, endpoints.land_cover_base, note)
+                            .map_err(|error| error.to_string())
+                    }
+                    Kind::TreeCover => fetch_treecover(
+                        dir,
+                        &project,
+                        &endpoints.tree_cover,
+                        &TreeCoverRequest::default(),
+                        note,
+                    )
                     .map_err(|error| error.to_string()),
-                Kind::TreeCover => fetch_treecover(
-                    dir,
-                    &project,
-                    &endpoints.tree_cover,
-                    &TreeCoverRequest::default(),
-                    note,
-                )
-                .map_err(|error| error.to_string()),
-                Kind::OpenStreetMap => fetch_osm(dir, &project, endpoints.overpass, note)
-                    .map(|file| vec![file])
-                    .map_err(|error| error.to_string()),
-                Kind::Imagery => imagery(dir, endpoints, http, note),
-            }
+                    Kind::OpenStreetMap => fetch_osm(dir, &project, endpoints.overpass, note)
+                        .map(|file| vec![file])
+                        .map_err(|error| error.to_string()),
+                    Kind::Imagery => imagery(dir, endpoints, http, note),
+                })
         } else {
             Ok(Vec::new())
         };
@@ -385,6 +446,7 @@ pub fn fetch_missing(
         }
         kinds.push(KindOutcome {
             kind: state.kind,
+            fetched: state.fetch,
             kept: state.kept,
             gone,
             replaced,

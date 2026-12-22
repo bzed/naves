@@ -12,7 +12,7 @@ use std::thread::JoinHandle;
 
 use eframe::egui::{self, RichText};
 use naves_export::dem_fetch::RealTiles;
-use naves_export::fetch_missing::{Endpoints, FetchReport, fetch_missing};
+use naves_export::fetch_missing::{Endpoints, FetchReport, KindOutcome, fetch_missing};
 use naves_export::imagery_fetch::Http;
 use naves_export::weather_fetch::archive_base;
 
@@ -187,33 +187,15 @@ impl NavesApp {
                     if let Some(line) = outcome.replaced_line() {
                         self.log.push(Line::Result(line));
                     }
-                    for file in &outcome.gone {
-                        self.log.push(Line::Warning(format!(
-                            "{}: {} is missing (listed in {}); `{}` writes a new one",
-                            outcome.kind.name(),
-                            file.display(),
-                            outcome.kind.field(),
-                            outcome.kind.command()
-                        )));
+                    for line in outcome.gone_lines() {
+                        self.log.push(Line::Warning(line));
                     }
                     if let Some(error) = &outcome.failed {
                         self.log
                             .push(Line::Error(format!("{}: {error}", outcome.kind.name())));
                     }
-                    if outcome.added.is_empty()
-                        && outcome.failed.is_none()
-                        && !outcome.kept.is_empty()
-                    {
-                        let files: Vec<String> = outcome
-                            .kept
-                            .iter()
-                            .map(|file| file.display().to_string())
-                            .collect();
-                        self.log.push(Line::Info(format!(
-                            "{}: left alone ({} on disk)",
-                            outcome.kind.name(),
-                            files.join(", ")
-                        )));
+                    if let Some(line) = outcome.state_line() {
+                        self.log.push(Line::Info(line));
                     }
                 }
                 match &report.weather {
@@ -285,17 +267,22 @@ fn summary(report: &FetchReport) -> (bool, String) {
     }
     let gone: usize = report.kinds.iter().map(|outcome| outcome.gone.len()).sum();
     let mut text = if failed.is_empty() {
+        let weather = if report.weather.is_some() {
+            ", the real weather written"
+        } else {
+            ""
+        };
         if report.nothing_to_fetch() {
             "Every input is there; nothing to fetch.".to_string()
+        } else if report.kinds.iter().any(KindOutcome::nothing_measured) {
+            format!(
+                "No tree cover is measured here; nothing else is missing ({} added{weather}).",
+                report.added()
+            )
         } else {
             format!(
-                "The project has every input now ({} added{}).",
-                report.added(),
-                if report.weather.is_some() {
-                    ", the real weather written"
-                } else {
-                    ""
-                }
+                "The project has every input now ({} added{weather}).",
+                report.added()
             )
         }
     } else {
@@ -305,4 +292,34 @@ fn summary(report: &FetchReport) -> (bool, String) {
         text = format!("{text} {gone} listed file(s) are missing; see the log.");
     }
     (!failed.is_empty(), text)
+}
+
+#[cfg(test)]
+mod tests {
+    use naves_export::fetch_missing::{FetchReport, Kind, KindOutcome};
+
+    use super::summary;
+
+    #[test]
+    fn the_summary_says_when_no_tree_cover_is_measured() {
+        let report = FetchReport {
+            kinds: vec![KindOutcome {
+                kind: Kind::TreeCover,
+                fetched: true,
+                kept: Vec::new(),
+                gone: Vec::new(),
+                replaced: Vec::new(),
+                added: Vec::new(),
+                failed: None,
+            }],
+            weather: None,
+        };
+        assert_eq!(
+            summary(&report),
+            (
+                false,
+                "No tree cover is measured here; nothing else is missing (0 added).".to_string()
+            )
+        );
+    }
 }

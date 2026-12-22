@@ -90,16 +90,20 @@ file on disk alone. The five kinds, in this order, each with the command that fe
 | imagery | `sources.imagery` | `naves imagery fetch sentinel2-scenes` | one Sentinel-2 scene |
 
 A kind that has at least one listed file on disk is left alone, so a project that brings its own Copernicus tiles
-keeps them and gets the rest. Tree cover is the exception: it needs a listed file that covers the map, so it is also
-fetched when the listed files are for another area (for example after the area was moved) or cannot be read. Those
-files stay listed, and the fetched one is added after them. Where no tree cover is measured anywhere on the map, no
-file is written. The build does not use tree cover files yet. A listed file that is **not** on disk is reported by
-name with the command that writes a new one, and a run never writes over the file of a user, who may have moved it
-somewhere else. When the kind of a gone file is fetched anyway — it lists nothing that is on disk — the file that the
-fetch writes takes its place and the gone entry comes off the list, and the report says so per kind (`elevation:
-replaced dem/Copernicus_E012_00_DEM.tif (not on disk)`); that way a later `naves build` does not stop on a line that
-points at nothing. A kind that fails is reported with its reason, keeps its list as it was, and the other kinds are
-fetched anyway; the command then ends with an error naming them.
+keeps them and gets the rest.
+
+Tree cover is the exception: it needs a listed file that covers the map, so it is also fetched when the listed files
+are for another area (for example after the area was moved) or cannot be read. Those files stay listed, and the
+fetched one is added after them. Where no tree cover is measured anywhere on the map, no file is written, the report
+says `tree cover: nothing measured here, no file written`, and every later run asks again. The build does not use
+tree cover files yet.
+
+A listed file that is **not** on disk is reported by name with the command that writes a new one, and a run never
+writes over the file of a user, who may have moved it somewhere else. When the kind of a gone file is fetched anyway
+— it lists nothing that is on disk — the file that the fetch writes takes its place and the gone entry comes off the
+list, and the report says so per kind (`elevation: replaced dem/Copernicus_E012_00_DEM.tif (not on disk)`); that way
+a later `naves build` does not stop on a line that points at nothing. A kind that fails is reported with its reason,
+keeps its list as it was, and the other kinds are fetched anyway; the command then ends with an error naming them.
 
 The last input has no file: the real monthly weather of the area, `[weather.real]`. A project that has the table is
 left alone; one without it gets it after the kinds, from Open-Meteo, exactly as [`naves weather

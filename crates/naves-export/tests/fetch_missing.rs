@@ -1147,6 +1147,19 @@ fn a_tree_cover_file_for_another_area_counts_as_missing() {
     assert_eq!(before.kept.len(), 2, "{before:?}");
     assert!(before.gone.is_empty(), "{before:?}");
 
+    // the fetched file's own name is no proof either: the area may have moved
+    let mut project = Project::load(dir.path()).unwrap();
+    project
+        .sources
+        .tree_cover
+        .push(tree_cover_entry(HANSEN_FILE));
+    project.save(dir.path()).unwrap();
+    tree_cover_at(dir.path(), HANSEN_FILE, 20.0);
+    let moved = state(dir.path());
+    assert!(moved.fetch, "{moved:?}");
+    project.sources.tree_cover.pop();
+    project.save(dir.path()).unwrap();
+
     // the fetched file is added at the end and the others stay
     tree_cover_at(dir.path(), HANSEN_FILE, 12.0);
     let report = run_with_hansen(dir.path(), "http://127.0.0.1:1");
@@ -1190,4 +1203,43 @@ fn a_gone_tree_cover_file_stays_listed_when_nothing_is_measured() {
     assert_eq!(tree_cover.gone, vec![PathBuf::from("treecover/gone.tif")]);
     let listed = Project::load(dir.path()).unwrap().sources.tree_cover;
     assert_eq!(listed, vec![tree_cover_entry("treecover/gone.tif")]);
+    assert!(!report.nothing_to_fetch(), "the tree cover was asked for");
+    // the report says what happened, and does not send the user to the command that just wrote nothing
+    assert_eq!(
+        tree_cover.state_line().as_deref(),
+        Some("tree cover: nothing measured here, no file written")
+    );
+    assert_eq!(
+        tree_cover.gone_lines(),
+        ["tree cover: treecover/gone.tif is missing (listed in sources.tree_cover)"]
+    );
+}
+
+#[test]
+fn a_project_file_that_breaks_during_a_run_fails_the_kinds_after_it() {
+    // nothing is listed; the elevation fails and leaves a project file that cannot be read behind
+    let (dir, _) = small_project();
+    let project_file = dir.path().join("naves.toml");
+    let broken = tiles(move |_, _, _| {
+        std::fs::write(&project_file, "not a project [").unwrap();
+        Err(FetchError::Other("the tiles are down".to_string()))
+    });
+    let endpoints = Endpoints {
+        dem_request: DemFetchRequest {
+            zoom: Some(14),
+            ..DemFetchRequest::default()
+        },
+        ..unreachable()
+    };
+    let report = fetch_missing(
+        dir.path(),
+        &endpoints,
+        FETCHED_YEAR,
+        &broken,
+        &Wms::default(),
+        &|_| {},
+    )
+    .expect("the outcomes of the run are not thrown away");
+    assert_eq!(report.failures().count(), 5, "{report:?}");
+    assert!(report.weather.as_ref().is_some_and(Result::is_err));
 }

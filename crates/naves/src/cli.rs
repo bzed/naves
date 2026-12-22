@@ -21,7 +21,7 @@ use naves_export::build::{BuildOutput, build};
 use naves_export::dem_fetch::{
     DemFetchRequest, MAPTERHORN, RealTiles, describe_dem_fetch, fetch_dem,
 };
-use naves_export::fetch_missing::{Endpoints, fetch_missing};
+use naves_export::fetch_missing::{Endpoints, FetchReport, KindOutcome, fetch_missing};
 use naves_export::imagery_fetch::{FetchRequest, RealHttp, describe_fetch, fetch};
 use naves_export::landcover_fetch::{WORLDCOVER_BASE, fetch_landcover};
 use naves_export::navmesh::{
@@ -833,30 +833,14 @@ fn fetch_project(dir: &Path) -> Result<()> {
         if let Some(line) = kind.replaced_line() {
             output::result(&line);
         }
-        for file in &kind.gone {
-            output::result(&format!(
-                "{}: {} is missing (listed in {}); `{}` writes a new one",
-                kind.kind.name(),
-                file.display(),
-                kind.kind.field(),
-                kind.kind.command()
-            ));
+        for line in kind.gone_lines() {
+            output::result(&line);
         }
         if let Some(error) = &kind.failed {
             output::note(&format!("{}: failed: {error}", kind.kind.name()));
         }
-        let left_alone = kind.added.is_empty() && kind.failed.is_none() && !kind.kept.is_empty();
-        if left_alone {
-            let files: Vec<String> = kind
-                .kept
-                .iter()
-                .map(|file| file.display().to_string())
-                .collect();
-            output::note(&format!(
-                "{}: left alone ({} on disk)",
-                kind.kind.name(),
-                files.join(", ")
-            ));
+        if let Some(line) = kind.state_line() {
+            output::note(&line);
         }
     }
     match &report.weather {
@@ -871,12 +855,19 @@ fn fetch_project(dir: &Path) -> Result<()> {
     if !failed.is_empty() {
         bail!("the fetch failed for: {}", failed.join(", "));
     }
-    output::result(if report.nothing_to_fetch() {
-        "Every input of the project is there; nothing to fetch."
-    } else {
-        "The project has every input now; `naves build` uses them."
-    });
+    output::result(closing_line(&report));
     Ok(())
+}
+
+/// The last line of a `naves fetch` in which nothing failed.
+fn closing_line(report: &FetchReport) -> &'static str {
+    if report.nothing_to_fetch() {
+        "Every input of the project is there; nothing to fetch."
+    } else if report.kinds.iter().any(KindOutcome::nothing_measured) {
+        "No tree cover is measured here; nothing else is missing."
+    } else {
+        "The project has every input now; `naves build` does not read the tree cover yet."
+    }
 }
 
 /// The Open-Meteo API key from [`API_KEY_ENV`], or [`None`] when the variable is unset, empty or blank.
@@ -1176,7 +1167,37 @@ fn imagery_fetch(dir: &Path, id: &str, request: &FetchRequest) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::year_of_day;
+    use naves_export::fetch_missing::{FetchReport, Kind, KindOutcome};
+
+    use super::{closing_line, year_of_day};
+
+    /// A run that asked for the tree cover and for nothing else, and got `added`.
+    fn tree_cover_run(added: &[&str]) -> FetchReport {
+        FetchReport {
+            kinds: vec![KindOutcome {
+                kind: Kind::TreeCover,
+                fetched: true,
+                kept: Vec::new(),
+                gone: Vec::new(),
+                replaced: Vec::new(),
+                added: added.iter().map(Into::into).collect(),
+                failed: None,
+            }],
+            weather: None,
+        }
+    }
+
+    #[test]
+    fn the_closing_line_claims_no_input_that_was_not_measured() {
+        assert_eq!(
+            closing_line(&tree_cover_run(&[])),
+            "No tree cover is measured here; nothing else is missing."
+        );
+        assert_eq!(
+            closing_line(&tree_cover_run(&["treecover/a.tif"])),
+            "The project has every input now; `naves build` does not read the tree cover yet."
+        );
+    }
 
     #[test]
     fn year_of_day_reads_the_calendar() {
