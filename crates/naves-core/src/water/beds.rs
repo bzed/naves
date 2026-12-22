@@ -908,7 +908,13 @@ fn dig_reach(
             bed.inside.insert(vertex);
         }
     }
-    dig_centre(base, reach, levels, &in_bed, &taken, bed);
+    // a vertex the crossing took, each by its own place on the line: `dig_centre` reads no cell that has one
+    let kept = |vertex: usize| {
+        nearest.get(&vertex).is_some_and(|&(_, along)| {
+            left_out(along) || taken.clears(vertex, along, SpanKind::LeftOut)
+        })
+    };
+    dig_centre(base, reach, levels, (&in_bed, &kept), &taken, bed);
     if let Some(strip) = channel_strip(reach, levels, bed_half) {
         bed.strips.push(strip);
     }
@@ -977,10 +983,53 @@ impl<'a> Taken<'a> {
 /// the rounding of the arithmetic.
 const CENTRE_TOL_M: f64 = 1e-6;
 
+/// The most the correction of the centre line lowers a vertex below the bed the reach wants at the place, in metres. A
+/// place that needs more has its corners at a share of the reading too small to make up for.
+const CENTRE_UNDER_M: f64 = 1.0;
+
 /// How many times the bed under one place of the line is dug deeper before it is left as it is: each time takes the whole
 /// excess of what the vertices that may be lowered carry, so a place whose other corners are not the bed's converges
 /// quickly.
 const CENTRE_PASSES: usize = 6;
+
+/// The heights the four corners of a cell are lowered to so that a reading of weights `weights` comes down by
+/// `excess`: only the corners `lowered` says are the bed's, each by the same drop. `None`, and nothing is lowered, where
+/// they carry nothing of the reading or one would have to go more than [`CENTRE_UNDER_M`] below `surface`, the bed the
+/// reach wants at the place.
+fn centre_claims(
+    surface: f64,
+    excess: f64,
+    heights: &[f64; 4],
+    weights: &[f64; 4],
+    lowered: [bool; 4],
+) -> Option<[Option<f64>; 4]> {
+    // what the vertices of the bed among the corners carry of the reading
+    let lowerable: f64 = weights
+        .iter()
+        .zip(lowered)
+        .filter(|(_, lowered)| *lowered)
+        .map(|(weight, _)| *weight)
+        .sum();
+    if lowerable < 1e-9 {
+        return None;
+    }
+    let drop = excess / lowerable;
+    let mut claims = [None; 4];
+    for (claim, (&height, (&weight, lowered))) in claims
+        .iter_mut()
+        .zip(heights.iter().zip(weights.iter().zip(lowered)))
+    {
+        if weight > 1e-9 && lowered {
+            *claim = Some(height - drop);
+        }
+    }
+    let floor = surface - CENTRE_UNDER_M;
+    claims
+        .iter()
+        .flatten()
+        .all(|&claim| claim >= floor)
+        .then_some(claims)
+}
 
 /// The weights of the four corners `[(0, 0), (1, 0), (0, 1), (1, 1)]` of a cell in the three readings of the ground at the place
 /// (`u`, `v`) of it: the bilinear one, the game's two triangles (the diagonal from (1, 0) to (0, 1)) and the two triangles
@@ -1109,7 +1158,7 @@ fn dig_centre(
     base: &Heightmap,
     reach: &Reach,
     levels: &Levels,
-    in_bed: &BTreeSet<usize>,
+    (in_bed, kept): (&BTreeSet<usize>, &dyn Fn(usize) -> bool),
     taken: &Taken<'_>,
     bed: &mut Bed,
 ) {
@@ -1134,6 +1183,13 @@ fn dig_centre(
             continue;
         };
         let surface = top - depth + taken.lift(along);
+        // the lowest bed the reach wants within a cell and a half of the place: on a steep reach the vertices that carry
+        // the reading lie that far down the fall
+        let wanted = [-1.5 * cell, 1.5 * cell]
+            .iter()
+            .filter_map(|&step| levels.bank_top(&reach.id, along + step))
+            .map(|near| near - depth + taken.lift(along))
+            .fold(surface, f64::min);
         let (gx, gy) = (place.0 / cell, place.1 / cell);
         #[expect(
             clippy::cast_possible_truncation,
@@ -1154,10 +1210,7 @@ fn dig_centre(
         ];
         // a cell with a corner on the road of a culvert is read from ground that is not the water's: what is left of
         // the corners would be dug out of all proportion to make up for it
-        if corners
-            .iter()
-            .any(|&vertex| taken.clears(vertex, along, SpanKind::LeftOut))
-        {
+        if corners.iter().any(|&vertex| kept(vertex)) {
             continue;
         }
         for _ in 0..CENTRE_PASSES {
@@ -1181,20 +1234,13 @@ fn dig_centre(
             let Some((excess, w)) = worst else {
                 break;
             };
-            // what the vertices of the bed among the corners carry of the reading
-            let lowerable: f64 = corners
-                .iter()
-                .zip(w)
-                .filter(|(vertex, _)| in_bed.contains(vertex))
-                .map(|(_, weight)| *weight)
-                .sum();
-            if lowerable < 1e-9 {
+            let lowered: [bool; 4] = corners.map(|vertex| in_bed.contains(&vertex));
+            let Some(claims) = centre_claims(wanted, excess, &heights, w, lowered) else {
                 break;
-            }
-            let drop = excess / lowerable;
-            for ((&vertex, &height), &weight) in corners.iter().zip(&heights).zip(w) {
-                if weight > 1e-9 && in_bed.contains(&vertex) {
-                    bed.claim(vertex, height - drop);
+            };
+            for (&vertex, claim) in corners.iter().zip(claims) {
+                if let Some(height) = claim {
+                    bed.claim(vertex, height);
                 }
             }
         }
@@ -1713,6 +1759,7 @@ fn narrow(value: f64) -> f32 {
 
 #[cfg(test)]
 mod tests {
+
     //! The walk of a reach by its segments: the same bed as the walk over the whole line (review finding I7).
 
     use super::{nearest_by_vertex, nearest_on, on_the_map, vertex_index};
@@ -1821,5 +1868,21 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_small_share_of_a_cell_does_not_dig_a_vertex_far_below_the_bed() {
+        // the bed wants the reading at 10 m; only one corner is the bed's, with 1 % of the reading
+        let heights = [12.0, 10.0, 12.0, 12.0];
+        let weights = [0.49, 0.01, 0.25, 0.25];
+        let lowered = [false, true, false, false];
+        assert_eq!(
+            super::centre_claims(10.0, 1.98, &heights, &weights, lowered),
+            None
+        );
+        // half of the reading digs it no further than the bound
+        let weights = [0.2, 0.5, 0.15, 0.15];
+        let claims = super::centre_claims(10.0, 0.3, &heights, &weights, lowered).unwrap();
+        assert_eq!(claims, [None, Some(9.4), None, None]);
     }
 }

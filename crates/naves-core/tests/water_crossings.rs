@@ -847,44 +847,55 @@ fn the_bed_beside_a_culvert_is_never_dug_out_of_all_proportion() {
     // the centre line of a reach is dug from the corners of its cell, and the corners under the road are not the
     // water's: what is left may carry a very small share of the reading, which must not dig it away
     let depth = naves_core::corridor::Channel::of(WaterClass::Stream, None).depth_m;
-    for degrees in [15.0_f64, 30.0, 45.0, 60.0, 75.0, 90.0] {
-        for shift in [0.0, 0.3, 0.7, 1.1, 1.6] {
-            let (sin, cos) = degrees.to_radians().sin_cos();
-            let at = (200.0 + shift, 200.0 + shift / 2.0);
-            let way = road(
-                2,
-                &[],
-                &[
-                    (21, (at.0 - 150.0 * cos, at.1 - 150.0 * sin)),
-                    (22, (at.0 + 150.0 * cos, at.1 + 150.0 * sin)),
-                ],
-            );
-            let stream = water(
-                1,
-                WaterClass::Stream,
-                &[(1, (20.0, 190.0 + shift)), (2, (380.0, 211.0))],
-            );
-            let map = Map::new(vec![stream, way]);
-            let levels = map.levels();
-            let (carved, _) = carve(
-                &map.base,
-                &map.net,
-                &levels,
-                &map.left_out().spans,
-                3.0,
-                &LakePlanes::default(),
-            );
-            let deepest = map
-                .base
-                .h
-                .iter()
-                .zip(&carved.heightmap.h)
-                .map(|(was, is)| f64::from(was - is))
-                .fold(0.0, f64::max);
-            assert!(
-                deepest < depth + 1.0,
-                "{degrees} degrees, shift {shift}: dug {deepest:.1} m"
-            );
+    let mut worst = (0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64);
+    for cell in [2.0, 4.0, 5.0] {
+        for degrees in [3.0_f64, 4.0, 6.0, 8.0, 10.0, 15.0, 30.0, 45.0, 60.0, 90.0] {
+            for shift in [0.0, 0.3, 0.7, 1.1, 1.6, 2.3, 3.1] {
+                let (sin, cos) = degrees.to_radians().sin_cos();
+                let at = (200.0 + shift, 200.0 + shift / 2.0);
+                let way = road(
+                    2,
+                    &[],
+                    &[
+                        (21, (at.0 - 150.0 * cos, at.1 - 150.0 * sin)),
+                        (22, (at.0 + 150.0 * cos, at.1 + 150.0 * sin)),
+                    ],
+                );
+                let stream = water(
+                    1,
+                    WaterClass::Stream,
+                    &[(1, (20.0, 199.0 + shift)), (2, (380.0, 201.0))],
+                );
+                let ground = grid(cell, 400.0, |x, _| 100.0 - x * 0.001);
+                let map = Map::on(vec![stream, way], ground);
+                let levels = map.levels();
+                let (carved, _) = carve(
+                    &map.base,
+                    &map.net,
+                    &levels,
+                    &map.left_out().spans,
+                    3.0,
+                    &LakePlanes::default(),
+                );
+                let deepest = map
+                    .base
+                    .h
+                    .iter()
+                    .zip(&carved.heightmap.h)
+                    .map(|(was, is)| f64::from(was - is))
+                    .fold(0.0, f64::max);
+                if deepest > worst.0 {
+                    worst = (deepest, cell, degrees, shift);
+                }
+            }
         }
     }
+    assert!(
+        worst.0 <= depth + 0.1,
+        "dug {:.1} m on {} m cells at {} degrees, shift {}",
+        worst.0,
+        worst.1,
+        worst.2,
+        worst.3
+    );
 }
