@@ -628,6 +628,63 @@ struct Item {
     link: Option<usize>,
 }
 
+/// A row of panels along a line: where it starts, in metres along it, and how many panels of `step` metres.
+struct PanelRow {
+    start: f64,
+    count: usize,
+    step: f64,
+}
+
+impl PanelRow {
+    fn steps(n: usize) -> f64 {
+        f64::from(u32::try_from(n).unwrap_or(u32::MAX))
+    }
+
+    fn length(&self) -> f64 {
+        Self::steps(self.count) * self.step
+    }
+
+    /// The panels that make up `length` metres, at least one.
+    fn panels(&self, length: f64) -> usize {
+        let mut n = 1;
+        while Self::steps(n) * self.step < length - 1e-9 && n < 64 {
+            n += 1;
+        }
+        n
+    }
+
+    /// Where the road beyond the row has less than a piece left to the port it has to meet, the row goes on to it,
+    /// its start never before `from`.
+    fn reach(&mut self, port: Option<f64>, shortest: f64, from: f64) {
+        let Some(port) = port else {
+            return;
+        };
+        let left = port - (self.start + self.length());
+        if left > GAP_TOLERATED_M && left < shortest {
+            self.count += self.panels(left);
+            self.start = (port - self.length()).max(from);
+        }
+    }
+
+    /// Moves the start back to `to` and lengthens the row so that it ends no sooner.
+    fn back_to(&mut self, to: f64) {
+        self.count += self.panels(self.start - to);
+        self.start = to;
+    }
+
+    /// The ports of panel `i`: every step runs chord to chord, from the line's point at its start to the one at its
+    /// end, on the heading of that chord.
+    fn chord(&self, line: &Polyline, i: usize) -> (Pose, Pose) {
+        let n = Self::steps(i);
+        let (from, to) = (
+            line.pose_at(self.start + n * self.step),
+            line.pose_at(self.start + (n + 1.0) * self.step),
+        );
+        let heading = (to.x - from.x).atan2(to.y - from.y);
+        (Pose { heading, ..from }, Pose { heading, ..to })
+    }
+}
+
 /// The analysis of the network and the state of the placement.
 struct Placer<'a> {
     graph: &'a RoadGraph,
@@ -670,6 +727,8 @@ struct Placer<'a> {
     found: Shifts,
     /// How far the through road's fit ended from the goal before each junction, by `(chain, link)`.
     through_gaps: Shifts,
+    /// The stretches of the bridges Náves added over water ([`place_network_over`]).
+    added: Option<&'a BTreeSet<String>>,
 }
 
 fn bits(p: (f64, f64)) -> (u64, u64) {
@@ -741,6 +800,7 @@ impl<'a> Placer<'a> {
             fixed_from: BTreeMap::new(),
             found: BTreeMap::new(),
             through_gaps: BTreeMap::new(),
+            added: None,
         }
     }
 
@@ -1453,6 +1513,24 @@ impl<'a> Placer<'a> {
         Ok(())
     }
 
+    /// The length of the shortest straight of `family`, the measure of what a road can be made of.
+    fn shortest_straight(&self, family: Family) -> f64 {
+        self.pieces(family)
+            .iter()
+            .filter(|p| p.kind == PieceKind::Straight)
+            .map(|p| (p.end.x - p.start.x).hypot(p.end.z - p.start.z))
+            .fold(f64::INFINITY, f64::min)
+    }
+
+    /// The length of the shortest piece of `family` that a road is made of.
+    fn shortest_piece(&self, family: Family) -> f64 {
+        self.pieces(family)
+            .iter()
+            .filter(|p| p.kind != PieceKind::EndCap)
+            .map(|p| (p.end.x - p.start.x).hypot(p.end.z - p.start.z))
+            .fold(f64::INFINITY, f64::min)
+    }
+
     fn report_gap(&mut self, stretch: &str, goal: Pose, end: Pose) {
         let gap = (end.x - goal.x).hypot(end.y - goal.y);
         if gap > GAP_TOLERATED_M {
@@ -1477,12 +1555,7 @@ impl<'a> Placer<'a> {
                 _ => None,
             })
             .sum();
-        let shortest = self
-            .pieces(family)
-            .iter()
-            .filter(|p| p.kind != PieceKind::EndCap)
-            .map(|p| (p.end.x - p.start.x).hypot(p.end.z - p.start.z))
-            .fold(f64::INFINITY, f64::min);
+        let shortest = self.shortest_piece(family);
         if let Some(&(x, y)) = path.first()
             && length >= shortest
         {
@@ -1722,6 +1795,8 @@ impl<'a> Placer<'a> {
         events.sort_by(|x, y| x.0.total_cmp(&y.0));
         let mut dropped: Vec<usize> = Vec::new();
         let starts: Vec<f64> = events.iter().map(|e| e.0).collect();
+        // where the road after a bridge has to meet a port: the next junction, or the one the run ends at
+        let end_port = fixed_end.map(|port| line.project((port.x, port.y)));
         for (i, (s_event, event)) in events.into_iter().enumerate() {
             let plan_id = match event {
                 Event::Junction(plan_id) => plan_id,
@@ -1738,6 +1813,7 @@ impl<'a> Placer<'a> {
                         &mut s_cur,
                         exit_port,
                         starts.get(i + 1).copied().unwrap_or_else(|| line.total()) - s_event - 1.0,
+                        starts.get(i + 1).copied().or(end_port),
                     )?;
                     for p in &placed.fit {
                         let s = line.project((
@@ -2177,6 +2253,7 @@ impl<'a> Placer<'a> {
         s_cur: &mut f64,
         exit_port: Option<Pose>,
         deck_limit: f64,
+        next_port: Option<f64>,
     ) -> Result<PlacedBridge, PlaceError> {
         let mut out = PlacedBridge {
             fit: Vec::new(),
@@ -2199,7 +2276,14 @@ impl<'a> Placer<'a> {
         }) = kind
         {
             let grid = (count, abreast, scale);
-            return self.place_panels(line, k, (family, drivable), grid, (pose, s_cur), &id);
+            return self.place_panels(
+                line,
+                k,
+                (family, drivable),
+                grid,
+                (pose, s_cur),
+                (&id, next_port),
+            );
         }
         if let Some(BridgeKind::Curve { model, count }) = &kind
             && let Some(placed) = self.place_curve(
@@ -2370,6 +2454,54 @@ impl<'a> Placer<'a> {
         if reversed { gap - stored } else { stored }
     }
 
+    /// The road from where the run is to the start of the panel row `row`, fitted to the row's own heading; what is
+    /// left is told as a gap or a kink. A row Náves added (`shortest` straight given) moves its start to where the road
+    /// ends, when less than a straight is left to it or the pieces stop that far short.
+    fn approach_row(
+        &mut self,
+        line: &Polyline,
+        row: &mut PanelRow,
+        shortest: Option<f64>,
+        (family, id): (Family, &str),
+        (pose, s_cur): (&mut Pose, &mut f64),
+    ) -> Result<Vec<FitPiece>, PlaceError> {
+        if let Some(shortest) = shortest
+            && row.start - *s_cur > 0.0
+            && row.start - *s_cur < shortest
+        {
+            row.back_to(*s_cur);
+        }
+        if row.start - *s_cur <= 1.0 {
+            // no approach: the road is where the chain is, and the grid starts on the line; say so if they differ
+            let first_step = row.chord(line, 0).0;
+            self.report_gap(id, first_step, *pose);
+            self.report_kink(id, first_step, *pose);
+            return Ok(Vec::new());
+        }
+        // the approach is fitted to the grid's start on its own heading (with a lead that is the deck's axis),
+        // so that it closes in position; what turn is left is a kink
+        let path = line.slice(*s_cur, row.start);
+        let first_step = row.chord(line, 0).0;
+        let arrive = match path.as_slice() {
+            [.., a, b] if a != b => Pose {
+                heading: (b.0 - a.0).atan2(b.1 - a.1),
+                ..first_step
+            },
+            _ => first_step,
+        };
+        let (pieces, end) = self.fit_quiet(&path, *pose, EndGoal::Fixed(arrive), family, id)?;
+        let miss = (end.x - arrive.x).hypot(end.y - arrive.y);
+        let back = row.start - line.project((end.x, end.y)).max(*s_cur);
+        if shortest.is_some_and(|s| miss > GAP_TOLERATED_M && back > 0.0 && back <= s) {
+            row.back_to(row.start - back);
+        } else {
+            self.report_gap(id, arrive, end);
+        }
+        self.report_kink(id, row.chord(line, 0).0, end);
+        *pose = end;
+        Ok(pieces)
+    }
+
     /// Lays a grid of `count` steps along link `k` of the run, each `abreast` panels of their own size: a step is
     /// one panel long (`slab.along`) and the grid, `count` of them, is centred on the bridge's link, so that it
     /// reaches past each end by what the bridge lacks of a whole number of panels. Where the road before the link
@@ -2383,7 +2515,7 @@ impl<'a> Placer<'a> {
         (family, drivable): (Family, bool),
         (count, abreast, scale): (usize, usize, f64),
         (pose, s_cur): (&mut Pose, &mut f64),
-        id: &str,
+        (id, next_port): (&str, Option<f64>),
     ) -> Result<PlacedBridge, PlaceError> {
         let mut out = PlacedBridge {
             fit: Vec::new(),
@@ -2399,52 +2531,36 @@ impl<'a> Placer<'a> {
             .copied()
             .unwrap_or_else(|| line.total());
         let count = count.max(1);
-        let steps = f64::from(u32::try_from(count).unwrap_or(u32::MAX));
         let step = slab.along;
         if !(step.is_finite() && step > 0.0) {
             return Ok(out);
         }
         // the grid is a whole number of steps long but centred on the link: what the link lacks reaches into the
         // road at both ends, unless there is less road than that before it
-        let over = (steps * step - (s1 - s0)) / 2.0;
-        let start = if s0 - over < *s_cur {
+        let mut row = PanelRow {
+            start: 0.0,
+            count,
+            step,
+        };
+        let over = (row.length() - (s1 - s0)) / 2.0;
+        row.start = if s0 - over < *s_cur {
             *s_cur
         } else {
             s0 - over
         };
-        // every step runs chord to chord: from the line's point at its start to the one at its end, on the
-        // heading of that chord; the grid's two ends are ports with the heading of the first and last step
-        let chord = |i: usize| {
-            let n = f64::from(u32::try_from(i).unwrap_or(u32::MAX));
-            let (from, to) = (
-                line.pose_at(start + n * step),
-                line.pose_at(start + (n + 1.0) * step),
-            );
-            let heading = (to.x - from.x).atan2(to.y - from.y);
-            (Pose { heading, ..from }, Pose { heading, ..to })
-        };
-        let first_step = chord(0).0;
-        let last_step = chord(count - 1).1;
-        if start - *s_cur > 1.0 {
-            // the approach is fitted to the grid's start on its own heading (with a lead that is the deck's axis),
-            // so that it closes in position; what turn is left is a kink
-            let path = line.slice(*s_cur, start);
-            let arrive = match path.as_slice() {
-                [.., a, b] if a != b => Pose {
-                    heading: (b.0 - a.0).atan2(b.1 - a.1),
-                    ..first_step
-                },
-                _ => first_step,
-            };
-            let (pieces, end) = self.fit_part(&path, *pose, EndGoal::Fixed(arrive), family, id)?;
-            self.report_kink(id, first_step, end);
-            out.fit = pieces;
-            *pose = end;
-        } else {
-            // no approach: the road is where the chain is, and the grid starts on the line; say so if they differ
-            self.report_gap(id, first_step, *pose);
-            self.report_kink(id, first_step, *pose);
+        // a row over water that Náves added moves its ends to where the road pieces reach
+        let shortest = self
+            .added
+            .is_some_and(|added| added.contains(id))
+            .then(|| self.shortest_straight(family));
+        if let Some(shortest) = shortest {
+            row.reach(next_port, shortest, *s_cur);
         }
+        out.fit = self.approach_row(line, &mut row, shortest, (family, id), (pose, s_cur))?;
+        let count = row.count;
+        let start = row.start;
+        let chord = |i: usize| row.chord(line, i);
+        let last_step = chord(count - 1).1;
         let turn = if slab.along_x { PI / 2.0 } else { 0.0 };
         let width =
             f64::from(u32::try_from(abreast.max(1)).unwrap_or(u32::MAX)) * slab.across * scale;
@@ -2481,7 +2597,7 @@ impl<'a> Placer<'a> {
             });
         }
         *pose = last_step;
-        *s_cur = start + steps * step;
+        *s_cur = start + row.length();
         Ok(out)
     }
 
@@ -3017,8 +3133,23 @@ pub fn place_network(
     graph: &RoadGraph,
     catalog: &PieceCatalog,
 ) -> Result<PlacedNetwork, PlaceError> {
+    place_network_over(graph, catalog, &BTreeSet::new())
+}
+
+/// [`place_network`] where `added` are the stretches of the bridges that Náves added over water. A panel row of such a
+/// stretch moves its ends outwards to where the road pieces beside it reach, at most one panel, or to the end of the
+/// room where less than the shortest road piece is left, so that no gap stays beside it; a bridge of
+/// OpenStreetMap stays as it is.
+///
+/// # Errors
+/// [`PlaceError`] if a stretch cannot be fitted at all.
+pub fn place_network_over(
+    graph: &RoadGraph,
+    catalog: &PieceCatalog,
+    added: &BTreeSet<String>,
+) -> Result<PlacedNetwork, PlaceError> {
     let _span = tracing::debug_span!("fn.roadplace.place_network").entered();
-    let mut base = place_with_shifts(graph, catalog, BTreeMap::new())?;
+    let mut base = place_with_shifts(graph, catalog, BTreeMap::new(), added)?;
     let mut shifts = base.found.clone();
     // the shifts found while placing the side roads are placed for real; if a through road's gap before
     // a junction grew, the shifts on that chain are taken back and the network is placed once more
@@ -3026,7 +3157,7 @@ pub fn place_network(
         if shifts.is_empty() {
             break;
         }
-        let moved = match place_with_shifts(graph, catalog, shifts.clone()) {
+        let moved = match place_with_shifts(graph, catalog, shifts.clone(), added) {
             Ok(moved) => moved,
             Err(error) => {
                 base.net
@@ -3140,9 +3271,11 @@ fn place_with_shifts(
     graph: &RoadGraph,
     catalog: &PieceCatalog,
     shifts: Shifts,
+    added: &BTreeSet<String>,
 ) -> Result<Run, PlaceError> {
     let _span = tracing::debug_span!("fn.roadplace.place_with_shifts").entered();
     let mut placer = Placer::new(graph, catalog, shifts);
+    placer.added = Some(added);
     placer.analyse();
     let mut state = vec![0u8; placer.chains.len()];
     for c in 0..placer.chains.len() {

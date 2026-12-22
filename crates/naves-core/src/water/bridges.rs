@@ -69,6 +69,8 @@ const AWAY_MIN: f64 = 0.7;
 /// A span stops this far short of a junction, a dead end or a bend (see
 /// [`with_bridge_spans`](crate::roadnet::with_bridge_spans)).
 const END_CLEAR_M: f64 = 1.0;
+/// The length of the shortest straight road piece, in metres: a cut outside the bed shorter than it is not made.
+const ROAD_PIECE_M: f64 = 6.25;
 
 /// The length of the rail models a bridge on stretch `s` is laid with.
 fn model_length(catalog: &PieceCatalog, s: &Stretch) -> Option<f64> {
@@ -181,6 +183,17 @@ pub fn road_cuts(
                 why,
             });
         } else {
+            // a crumb of a few metres beyond a node, outside the bed, is no bridge and would leave a gap
+            spans.retain(|span| {
+                let Some(s) = graph.stretches.get(span.stretch) else {
+                    return true;
+                };
+                span.stretch == index
+                    || span.to_m - span.from_m >= ROAD_PIECE_M.min(polyline_length(&s.points))
+                    || slice_points(&s.points, span.from_m, span.to_m)
+                        .into_iter()
+                        .any(|p| nearest_on(&reach.points, p).is_some_and(|(d, _)| d <= bed_half))
+            });
             out.spans.append(&mut joined_up(spans));
             out.planned.push(crossing.clone());
         }

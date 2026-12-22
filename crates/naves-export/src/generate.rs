@@ -63,7 +63,7 @@ use naves_core::profile::{
 use naves_core::project::{HeightSolve, Project, Scale};
 use naves_core::rail::{
     PITCH_PIECES, RAIL_BED_DOUBLE_M, RAIL_BED_SINGLE_M, RAIL_ENABLED, RailCrossing,
-    classify_crossings, pitch_of_grade,
+    classify_crossings, classify_crossings_of, pitch_of_grade,
 };
 use naves_core::railbed::{
     bed_strips_with_paths, claim_at, earthwork_volumes, large_earthwork, profile_height_at,
@@ -78,8 +78,8 @@ use naves_core::roadnet::{
     level_low_crossings, open_underpasses, over_crossings, split_rails, stretch_ways,
 };
 use naves_core::roadplace::{
-    PlacedKind, PlacedNetwork, PlacedRoad, RailLevel, Underpass, longest_bridge, place_network,
-    rail_chains, rail_levels,
+    PlacedKind, PlacedNetwork, PlacedRoad, RailLevel, Underpass, longest_bridge,
+    place_network_over, rail_chains, rail_levels,
 };
 use naves_core::sideslope::side_slopes;
 use naves_core::smooth::{
@@ -1093,6 +1093,8 @@ pub struct RailInput<'a> {
     pub branch_ties: &'a [LevelTie],
     /// The railway points of the extract, for the tags of level crossings ([`classify_crossings`]).
     pub nodes: &'a [naves_core::railgraph::RailNode],
+    /// The graph of the roads and rails before the water cut them, or `None`: the class of a crossing is read on it.
+    pub uncut: Option<&'a RoadGraph>,
 }
 
 /// The bank ties of the lines as the two height solves take them (spec 6.2): two members side by side may differ in height by
@@ -1750,6 +1752,7 @@ pub fn place_once_rails(
         rails,
         &[],
         None,
+        &BTreeSet::new(),
     )
 }
 
@@ -1768,8 +1771,9 @@ fn place_once_rails_shared(
     rails: Option<RailInput<'_>>,
     banks: &[naves_core::corridor::BankTie],
     water: Option<&naves_core::water::beds::Water<'_>>,
+    added: &BTreeSet<String>,
 ) -> Result<(Placed, Vec<RoadStrip>), BuildError> {
-    let net = place_network(graph, catalog)?;
+    let net = place_network_over(graph, catalog, added)?;
     let mut junctions = find_junctions(&net, graph, base);
     junctions.bridge_lines = lines.to_vec();
     hold_levelled_crossings(&mut junctions, &net, levelled, base);
@@ -1820,7 +1824,7 @@ fn place_once_rails_shared(
     // a road and a rail that cross level are held at one height
     let mut ties = level_ties(
         &joined,
-        &classify_crossings(&joined, base, rails.nodes, &junctions.points),
+        &classify_crossings_of(&joined, rails.uncut, base, rails.nodes, &junctions.points),
     );
     ties.extend_from_slice(rails.branch_ties);
     let decks = water.map_or_else(Vec::new, |water| {
@@ -2896,9 +2900,11 @@ fn plan_roads_from(
                     max_grade: o.max_grade,
                     branch_ties: &track.branch_ties,
                     nodes: o.nodes,
+                    uncut: None,
                 }),
             &banks,
             water_at.as_ref(),
+            &BTreeSet::new(),
         )?
     };
     let dips = |graph: &RoadGraph, placed: &Placed, bridges: bool| {
@@ -3044,6 +3050,8 @@ fn plan_roads_from(
     let spans_left = !(dip_spans.len() == cut.dropped.len()
         && separations.is_empty()
         && rivers.spans.is_empty());
+    // the class of a level crossing is read on the lines the water has not cut
+    let uncut = water.as_ref().map(|_| join_rails(&widened, &crossed_rails));
     let mut refused_roads = rivers.refused.clone();
     let mut lines = lines;
     let mut bridges = bridges;
@@ -3104,6 +3112,12 @@ fn plan_roads_from(
             // `<id>/after<n>`, and a rail's stretch is cut the same way). A tie of the stretch it was cut from would
             // find no joint there, so the ties are made again from the lines as they are placed now
             let banks = bank_ties_of(&graph, &rails);
+            // the panel rows over water that Náves added may move their ends to where the roads reach
+            let added_bridges: BTreeSet<String> = bridges
+                .iter()
+                .filter(|fit| fit.added)
+                .map(|fit| fit.stretch.clone())
+                .collect();
             let (placed, rail_strips) = place_once_rails_shared(
                 &graph,
                 catalog,
@@ -3121,9 +3135,11 @@ fn plan_roads_from(
                         max_grade: o.max_grade,
                         branch_ties: &track.branch_ties,
                         nodes: o.nodes,
+                        uncut: uncut.as_ref(),
                     }),
                 &banks,
                 water_at.as_ref(),
+                &added_bridges,
             )?;
             // the dips that are left cannot be bridged any more
             let left = dips(&graph, &placed, false)
@@ -3146,7 +3162,13 @@ fn plan_roads_from(
             track
                 .violations
                 .extend(false_crossing_violations(&graph, &rails));
-            let crossings = classify_crossings(&joined, base, o.nodes, &placed.junctions.points);
+            let crossings = classify_crossings_of(
+                &joined,
+                uncut.as_ref(),
+                base,
+                o.nodes,
+                &placed.junctions.points,
+            );
             track.set_crossings(
                 &joined,
                 &crossings,
@@ -10598,9 +10620,11 @@ mod tests {
                 max_grade: 0.05,
                 branch_ties: &[],
                 nodes: &[],
+                uncut: None,
             }),
             banks,
             None,
+            &BTreeSet::new(),
         )
         .unwrap()
     }
@@ -10803,9 +10827,11 @@ mod tests {
                     max_grade: 0.05,
                     branch_ties: &[],
                     nodes: &[],
+                    uncut: None,
                 }),
                 banks,
                 None,
+                &BTreeSet::new(),
             )
             .unwrap()
         };
@@ -10869,9 +10895,11 @@ mod tests {
                     max_grade: 0.05,
                     branch_ties: &[],
                     nodes: &[],
+                    uncut: None,
                 }),
                 banks,
                 None,
+                &BTreeSet::new(),
             )
             .unwrap()
         };

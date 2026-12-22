@@ -2093,6 +2093,28 @@ fn a_bridge_that_leaves_nothing_open_is_told_even_beside_an_open_one_of_the_same
 }
 
 #[test]
+fn a_cut_leaves_no_crumb_of_a_bridge_in_the_next_stretch() {
+    let whole = Map::new(vec![eastward(WaterClass::River), northward(2, 200.0)]);
+    let span = cuts(&whole).spans[0].clone();
+    // two ways of one road that meet half a metre short of where the cut ends
+    let end = 120.0 + span.to_m - 0.5;
+    let south = road(2, &[], &[(20, (200.0, 120.0)), (22, (200.0, end))]);
+    let north = road(
+        3,
+        &[("highway", "tertiary")],
+        &[(22, (200.0, end)), (21, (200.0, 280.0))],
+    );
+    let map = Map::new(vec![eastward(WaterClass::River), south, north]);
+    let found = cuts(&map);
+    assert_eq!(found.spans.len(), 1, "{:?}", found.spans);
+    assert!(
+        found.spans[0].to_m >= end - 120.0 - 1e-6,
+        "{:?}",
+        found.spans
+    );
+}
+
+#[test]
 fn a_model_that_would_end_high_over_the_ground_beyond_its_cut_is_left_out() {
     // the ground falls 8 m away just beyond the river: a model longer than the cut would end in the air
     let falls = |p: Pt| {

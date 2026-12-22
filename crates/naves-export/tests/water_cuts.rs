@@ -154,6 +154,29 @@ fn a_railway_bridge_over_a_road_stays_and_one_that_ends_in_the_river_is_told() {
 }
 
 #[test]
+fn a_level_crossing_beside_a_river_stays_level_with_its_block_and_barriers() {
+    // both lines run over a hump 6 m high whose top is 18 m from the river: the road's piece beside the river is
+    // short, and the ground the lines keep around the crossing is still the one of the whole road
+    let ground = |x: f64, y: f64| (6.0 * (1.0 - (x - 682.0).hypot(y - 500.0) / 14.0)).max(0.0);
+    let mut nodes = vec![
+        (1, 300.0, 500.0),
+        (2, 900.0, 500.0),
+        (5, 682.0, 300.0),
+        (6, 682.0, 700.0),
+    ];
+    nodes.extend(RIVER_NODES);
+    let ways = [
+        (10, vec![1, 2], vec![("highway", "tertiary")]),
+        (12, vec![5, 6], vec![("railway", "rail")]),
+        river(),
+    ];
+    let built = built(ground, &nodes, &ways, HeightSolve::Joints);
+    let count = |model: &str| built.objects.iter().filter(|o| o.model == model).count();
+    assert_eq!(count(naves_core::rail::CROSSING_BLOCK_10), 1);
+    assert_eq!(count(naves_core::rail::CROSSING_BARRIER), 2);
+}
+
+#[test]
 fn a_bridge_of_two_ways_over_a_river_covers_the_crossing_of_either() {
     // the river runs under the second of the two bridge ways
     let mut nodes = vec![

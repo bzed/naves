@@ -11,6 +11,7 @@
     reason = "test helper code; failing loudly is the point"
 )]
 
+use std::collections::BTreeSet;
 use std::f64::consts::{FRAC_PI_2, PI, TAU};
 
 use naves_core::bridgekind::{
@@ -22,7 +23,9 @@ use naves_core::catalog::{Family, PieceCatalog, Slab};
 use naves_core::features::{Feature, FeatureKind, Source, WaterKind, WaterLine};
 use naves_core::objects::road_objects;
 use naves_core::roadnet::{RoadGraph, build_graph};
-use naves_core::roadplace::{PlacedKind, PlacedNetwork, PlacedRoad, place_network};
+use naves_core::roadplace::{
+    PlacedKind, PlacedNetwork, PlacedRoad, place_network, place_network_over,
+};
 
 fn feature(way: i64, family: Family, bridge: bool, nodes: &[i64], pts: &[(f64, f64)]) -> Feature {
     Feature {
@@ -1038,4 +1041,84 @@ fn a_curve_chain_is_laid_chord_by_chord() {
         .abs()
         .to_degrees();
     assert!(close(turn, 6.05, 0.05), "{turn}");
+}
+
+/// A panel row 24 m long `approach` metres from a T junction, the road going on for `beyond` metres to another one.
+fn between_junctions(approach: f64, beyond: f64) -> (RoadGraph, String) {
+    let road = |way, nodes: &[i64], points: &[(f64, f64)]| {
+        feature(way, Family::Asf1, false, nodes, points)
+    };
+    let (start, end) = (500.0 + approach, 500.0 + approach + 24.0);
+    let mut features = vec![
+        road(
+            1,
+            &[10, 1, 11],
+            &[(100.0, 500.0), (400.0, 500.0), (700.0, 500.0)],
+        ),
+        road(2, &[1, 2], &[(400.0, 500.0), (400.0, start)]),
+        feature(
+            3,
+            Family::Asf1,
+            true,
+            &[2, 3],
+            &[(400.0, start), (400.0, end)],
+        ),
+        road(4, &[3, 4], &[(400.0, end), (400.0, end + beyond)]),
+    ];
+    features.push(road(
+        5,
+        &[12, 4, 13],
+        &[
+            (100.0, end + beyond),
+            (400.0, end + beyond),
+            (700.0, end + beyond),
+        ],
+    ));
+    let catalog = synthetic_catalog();
+    let panels = |site: &BridgeSite| {
+        let mut choice = choose(&catalog, site);
+        choice.kind = BridgeKind::Panels {
+            count: 8,
+            abreast: 2,
+            scale: 1.0,
+        };
+        choice.length = site.length;
+        choice.grown = (0.0, 0.0);
+        choice.slid = 0.0;
+        choice.below.clear();
+        choice.on_embankment = false;
+        choice
+    };
+    let (graph, _) = fit_bridges(&build_graph(&features), &panels, &flat);
+    let row = graph
+        .stretches
+        .iter()
+        .find(|s| s.bridge)
+        .unwrap()
+        .id
+        .clone();
+    (graph, row)
+}
+
+#[test]
+fn no_gap_stays_beside_a_row_that_was_added_and_an_openstreetmap_one_stays() {
+    let catalog = synthetic_catalog();
+    let mut without = 0;
+    // from a few metres behind the junction, as on the map at (2910, 5964) and (3084, 5938), to roads that
+    // the pieces fill all but a rest of, as at (6846, 7680)
+    for approach in (6..60).map(|i| f64::from(i) * 0.7) {
+        for beyond in [30.0, 7.0, 4.0] {
+            let (graph, row) = between_junctions(approach, beyond);
+            let osm = place_network(&graph, &catalog).unwrap();
+            without += osm.gaps.len();
+            let added = BTreeSet::from([row]);
+            let net = place_network_over(&graph, &catalog, &added).unwrap();
+            assert!(
+                net.gaps.is_empty(),
+                "{approach:.1} {beyond}: {:?}",
+                net.gaps
+            );
+        }
+    }
+    assert!(without > 0, "nothing to close");
 }

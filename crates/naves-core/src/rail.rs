@@ -308,7 +308,30 @@ pub fn classify_crossings(
     nodes: &[RailNode],
     junctions: &[Junction],
 ) -> Vec<RailCrossing> {
+    classify_crossings_of(graph, None, base, nodes, junctions)
+}
+
+/// [`classify_crossings`] on a graph whose lines were cut for bridges: the ground of an untagged crossing is read along
+/// the line of `uncut` that the piece was cut from (its id, or the one before the first `/`), so that a cut near the
+/// crossing does not shorten the window and change its class.
+#[must_use]
+pub fn classify_crossings_of(
+    graph: &RoadGraph,
+    uncut: Option<&RoadGraph>,
+    base: &Heightmap,
+    nodes: &[RailNode],
+    junctions: &[Junction],
+) -> Vec<RailCrossing> {
     let points = rail_points(graph, nodes);
+    let whole = |id: &str| {
+        let parent = id
+            .find("/bridge")
+            .into_iter()
+            .chain(id.find("/after"))
+            .min()
+            .map_or(id, |end| id.split_at(end).0);
+        uncut.and_then(|g| g.stretches.iter().find(|s| s.id == parent))
+    };
     let mut out = Vec::new();
     for c in &graph.crossings {
         if c.kinds != (LineKind::Road, LineKind::Rail) {
@@ -350,8 +373,8 @@ pub fn classify_crossings(
                 && (j.stretches.is_empty() || j.stretches.contains(&r.id))
         });
         let bridged = r.bridge || t.bridge;
-        let road_ground = ground_near(base, &r.points, at);
-        let rail_ground = ground_near(base, &t.points, at);
+        let road_ground = ground_near(base, &whole(&r.id).unwrap_or(r).points, at);
+        let rail_ground = ground_near(base, &whole(&t.id).unwrap_or(t).points, at);
         let higher_road = || match (r.bridge, t.bridge) {
             (true, false) => true,
             (false, true) => false,

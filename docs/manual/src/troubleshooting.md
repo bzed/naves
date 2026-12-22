@@ -405,6 +405,11 @@ follow the track, or what was built does not reach from one side of the bed to t
 `road_over_water`, a railway's as `rail_bridge_not_built`, each with the reason. No dip bridge is built over such a
 crossing; a bridge over a railway stays.
 
+A panel bridge that Náves adds may reach a few metres further than the cut, so that no gap stays where less road than
+the shortest straight piece would be left beside it or the pieces stop short of it; it may then end on a junction. A
+crumb of a cut beyond a node, out of the bed and shorter than a straight piece, is not made. A road that crosses a
+railway beside the river is read level or not on the whole line, as without the river.
+
 Both height solves raise a road's bridge until the underside of its deck is 0.5 m over the water, for a bridge that
 Náves adds as for one from OpenStreetMap, so that it is not lifted at the cost of the roads beside it; a railway's height
 is never changed for water. Every deck under 2 m is reported as `water_clearance`, and so is a bridge over water whose
