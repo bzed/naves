@@ -17,6 +17,9 @@ use super::{
     STEP_JOINT_M, STONES_EVERY_M, STREAM_MAX_SCALE, STREAM_MIN_SCALE,
     STREAM_ORIGIN_BELOW_SURFACE_M, Surfaces, WIDTH_SURPLUS_M, line_at, line_length,
 };
+use rstar::RTree;
+use rstar::primitives::{GeomWithData, Rectangle};
+
 use crate::catalog::{PieceCatalog, WaterPart, WaterPiece};
 use crate::corridor::{Pt, WaterClass};
 use crate::heightmap::Heightmap;
@@ -921,19 +924,101 @@ struct Leak {
     bins: BTreeSet<i64>,
     /// The most it floats, and where.
     worst: Option<(f64, Pt)>,
-    /// The most an end of the water at a culvert stands over the ground of the span by more than [`FACE_LEAK_M`], and where.
-    face: Option<(f64, Pt)>,
+    /// For each end of the water at a culvert that stands more than [`FACE_LEAK_M`] over the ground just inside it, the
+    /// places where it does.
+    ends: Vec<Vec<Face>>,
+}
+
+/// One place at an end of the water that stands over the ground: by how much, where, and the height of the water there.
+#[derive(Debug, Clone, Copy)]
+struct Face {
+    over: f64,
+    at: Pt,
+    surface: f64,
+}
+
+/// What one reach laid and what shows of it over the ground, read once all reaches are laid ([`leak_findings`]).
+#[derive(Debug, Default)]
+pub(super) struct Sheet {
+    pieces: Vec<Laid>,
+    leak: Leak,
+}
+
+/// How much lower than the end of a water another sheet may stand over it and still hide the end, in metres.
+const COVER_TOL_M: f64 = 0.05;
+
+/// How far apart the places are read across the end of a sheet, in metres.
+const ACROSS_STEP_M: f64 = 0.5;
+
+/// The box around a laid piece, with the indices of its reach and of itself there.
+type PieceBox = GeomWithData<Rectangle<[f64; 2]>, (usize, usize)>;
+
+/// The [`Rule::WaterLeak`] finding of each reach, in the order of `reaches` and their `sheets`. A place at an end of one
+/// reach that lies under the sheet of another, no lower than [`COVER_TOL_M`] under it, is not open.
+pub(super) fn leak_findings(reaches: &[Reach], sheets: &[Sheet]) -> Vec<Option<Violation>> {
+    let pieces: Vec<PieceBox> = sheets
+        .iter()
+        .enumerate()
+        .flat_map(|(i, sheet)| {
+            sheet.pieces.iter().enumerate().map(move |(k, piece)| {
+                let c = piece.chord.middle(0.0);
+                let out = (piece.plan.max(piece.chord.length_m()) / 2.0).hypot(piece.half_width);
+                GeomWithData::new(
+                    Rectangle::from_corners([c.0 - out, c.1 - out], [c.0 + out, c.1 + out]),
+                    (i, k),
+                )
+            })
+        })
+        .collect();
+    let tree = RTree::bulk_load(pieces);
+    let covered = |own: usize, face: &Face| {
+        tree.locate_all_at_point([face.at.0, face.at.1])
+            .any(|found| {
+                let (i, k) = found.data;
+                i != own
+                    && sheets
+                        .get(i)
+                        .and_then(|sheet| sheet.pieces.get(k))
+                        .and_then(|piece| surface_within(piece, face.at))
+                        .is_some_and(|surface| surface >= face.surface - COVER_TOL_M)
+            })
+    };
+    reaches
+        .iter()
+        .zip(sheets)
+        .enumerate()
+        .map(|(own, (reach, sheet))| {
+            let open: Vec<Face> = sheet
+                .leak
+                .ends
+                .iter()
+                .filter_map(|places| {
+                    places
+                        .iter()
+                        .filter(|face| !covered(own, face))
+                        .copied()
+                        .max_by(|a, b| a.over.total_cmp(&b.over))
+                })
+                .collect();
+            leak_finding(reach, &sheet.leak, &open)
+        })
+        .collect()
 }
 
 /// How much an end of the water may stand over the ground just inside the culvert it ends at before it is told, in metres.
 const FACE_LEAK_M: f64 = 0.3;
 
-/// Reads the two ends of the run of `from` to `to` metres of `reach` that end at a span a culvert takes: how far the
-/// water of `laid` stands there over the ground just inside the span.
+/// How far beyond the edge of a sheet, toward the culvert, the ground under its end is read, in metres.
+const FACE_INSIDE_M: f64 = 0.25;
+
+/// Reads the two ends of the run of `from` to `to` metres of `reach` that end at a culvert, a span of the reach or (`shut`)
+/// its own end where all other water of the node is in one: where the edge of the sheet of `laid` stands over the ground
+/// just beyond it.
 fn faces_of(
     base: &Heightmap,
     reach: &Reach,
     spans: &[ReachSpan],
+    shut: [bool; 2],
     (from, to): (f64, f64),
     laid: &[Laid],
     leak: &mut Leak,
@@ -948,61 +1033,43 @@ fn faces_of(
     };
     let ends = [
         (
-            laid.first().map(|p| (p.arc.0, p.up, p.half_width)),
+            laid.first(),
             -1.0,
-            culvert(from, |s| s.to_m),
+            culvert(from, |s| s.to_m) || (shut[0] && from <= 0.5),
         ),
         (
-            laid.last().map(|p| (p.arc.1, p.down, p.half_width)),
+            laid.last(),
             1.0,
-            culvert(to, |s| s.from_m),
+            culvert(to, |s| s.from_m) || (shut[1] && to >= total - 0.5),
         ),
     ];
-    for (piece, into, at_span) in ends {
-        let (Some((along, surface, half)), true) = (piece, at_span) else {
+    for (piece, into, at_culvert) in ends {
+        let (Some(piece), true) = (piece, at_culvert) else {
             continue;
         };
-        for p in face_places(reach, along, into, half) {
-            let over = surface - f64::from(base.sample(p.0, p.1).height);
-            if over.is_finite()
-                && over > FACE_LEAK_M
-                && leak.face.is_none_or(|(have, _)| over > have)
-            {
-                leak.face = Some((over, p));
+        // the edge of the sheet: a piece reaches past the span it is centred on
+        let (dx, dy) = piece.chord.direction();
+        let centre = piece.chord.middle(0.0);
+        let half_length = into * piece.plan.max(piece.chord.length_m()) / 2.0;
+        let beyond = half_length + into * FACE_INSIDE_M;
+        let surface = piece.mid() + half_length * piece.tan_pitch();
+        let mut places = Vec::new();
+        let mut across = -piece.half_width;
+        while across <= piece.half_width + 1e-9 {
+            let at = (
+                centre.0 + dx * beyond - dy * across,
+                centre.1 + dy * beyond + dx * across,
+            );
+            let over = surface - f64::from(base.sample(at.0, at.1).height);
+            if over.is_finite() && over > FACE_LEAK_M {
+                places.push(Face { over, at, surface });
             }
+            across += ACROSS_STEP_M;
+        }
+        if !places.is_empty() {
+            leak.ends.push(places);
         }
     }
-}
-
-/// How far inside a span, from its end, the water's end face is read, in metres.
-const FACE_INSIDE_M: f64 = 0.25;
-
-/// The spacing of the places read across a water sheet, in metres.
-const ACROSS_STEP_M: f64 = 0.5;
-
-/// The places across an end of the water of `reach`, `along` metres of it, of a sheet `half` metres to each side, read
-/// [`FACE_INSIDE_M`] into the span that lies in direction `into` (1 downstream, -1 upstream).
-fn face_places(reach: &Reach, along: f64, into: f64, half: f64) -> Vec<Pt> {
-    let total = reach.length_m();
-    let (Some(at), Some(next)) = (
-        reach.at((along + into * FACE_INSIDE_M) / total),
-        reach.at((along + into * (FACE_INSIDE_M + 0.5)) / total),
-    ) else {
-        return Vec::new();
-    };
-    let (dx, dy) = (next.0 - at.0, next.1 - at.1);
-    let length = dx.hypot(dy);
-    if !(length > 0.0 && half.is_finite() && half > 0.0) {
-        return Vec::new();
-    }
-    let (nx, ny) = (-dy / length, dx / length);
-    let mut places = Vec::new();
-    let mut across = -half;
-    while across <= half + 1e-9 {
-        places.push((at.0 + nx * across, at.1 + ny * across));
-        across += ACROSS_STEP_M;
-    }
-    places
 }
 
 /// The surface of `piece` at `p` when `p` lies within its footprint (its length and its half width), else `None`.
@@ -1166,7 +1233,9 @@ pub(super) fn lay_reach(
     seed: u64,
     spans: &[ReachSpan],
     continues: [bool; 2],
+    shut: [bool; 2],
     out: &mut Surfaces,
+    sheet: &mut Sheet,
 ) {
     let total = line_length(&reach.points);
     if !(total.is_finite() && total > 0.0) {
@@ -1185,7 +1254,9 @@ pub(super) fn lay_reach(
                 reach.channel.bed_m / 2.0
             },
         };
-        lay_chain(base, reach, levels, &ctx, spans, total, continues, out);
+        lay_chain(
+            base, reach, levels, &ctx, spans, total, continues, shut, out, sheet,
+        );
     }
     // the stones along a stream's and a creek's bed (ruling 8)
     if reach.class != WaterClass::River {
@@ -1214,9 +1285,10 @@ fn lay_chain(
     spans: &[ReachSpan],
     total: f64,
     continues: [bool; 2],
+    shut: [bool; 2],
     out: &mut Surfaces,
+    sheet: &mut Sheet,
 ) {
-    let mut leak = Leak::default();
     let mut too_long = false;
     let mut slot = 0_u32;
     // the longest run of a river that its rows cannot cover, and the worst place of it
@@ -1251,8 +1323,8 @@ fn lay_chain(
                 out.counts.steps = out.counts.steps.saturating_add(1);
             }
         }
-        leaks_of(base, &laid, &mut leak);
-        faces_of(base, reach, spans, (from, to), &laid, &mut leak);
+        leaks_of(base, &laid, &mut sheet.leak);
+        faces_of(base, reach, spans, shut, (from, to), &laid, &mut sheet.leak);
         for piece in &laid {
             // the metres of the piece whose own trough its rows cannot cover: a pool of 10 m inside a longer piece is 10 m
             let wide_m = run
@@ -1280,6 +1352,7 @@ fn lay_chain(
         short_run = 0.0;
         short_worst = None;
         slot = lay_objects(reach, &laid, slot, out);
+        sheet.pieces.append(&mut laid);
     }
     if reach.class == WaterClass::River
         && let Some((deficit, need, at)) = short_report
@@ -1294,11 +1367,10 @@ fn lay_chain(
             ),
         });
     }
-    out.findings.extend(leak_finding(reach, &leak));
 }
 
 /// The one finding of the water of `reach` that shows over the ground: at its edges, at an end at a culvert, or both.
-fn leak_finding(reach: &Reach, leak: &Leak) -> Option<Violation> {
+fn leak_finding(reach: &Reach, leak: &Leak, open: &[Face]) -> Option<Violation> {
     // the water that floats over the ground at the edges of its pieces (ruling 13)
     let metres = f64::from(u32::try_from(leak.bins.len()).unwrap_or(u32::MAX));
     let edge = leak
@@ -1315,12 +1387,17 @@ fn leak_finding(reach: &Reach, leak: &Leak) -> Option<Violation> {
                 ),
             )
         });
-    let face = leak.face.map(|(over, at)| {
+    let worst = open.iter().max_by(|a, b| a.over.total_cmp(&b.over));
+    let face = worst.map(|&Face { over, at, .. }| {
+        let ends = match open.len() {
+            1 => "1 end of the reach is open".to_owned(),
+            n => format!("{n} ends of the reach are open"),
+        };
         (
             at,
             format!(
                 "the water of {} ends in the air at a culvert: its end stands {over:.2} m over the ground at ({:.0}, {:.0}), \
-                 which lies below the water there",
+                 which lies below the water there ({ends})",
                 reach.id, at.0, at.1
             ),
         )

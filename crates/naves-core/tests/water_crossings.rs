@@ -1145,6 +1145,92 @@ fn a_culvert_inside_the_bed_of_a_river_leaves_no_ridge_there() {
     assert!(on < beside + 0.2, "{on} against {beside}");
 }
 
+/// A stream under no road that goes on in a `tunnel=culvert` way of its own from x = 200 to x = 230, with the ground from
+/// there on `drop_m` lower, and `beside` further waters. The findings of water standing open at an end.
+fn node_faces(drop_m: f32, beside: Vec<Feature>) -> Vec<Violation> {
+    let mut features = vec![
+        water(
+            1,
+            WaterClass::Stream,
+            &[(1, (20.0, 200.0)), (2, (200.0, 200.0))],
+        ),
+        water_tagged(
+            2,
+            WaterClass::Stream,
+            true,
+            &[(2, (200.0, 200.0)), (3, (230.0, 200.0))],
+        ),
+        water(
+            3,
+            WaterClass::Stream,
+            &[(3, (230.0, 200.0)), (4, (380.0, 200.0))],
+        ),
+    ];
+    features.extend(beside);
+    let map = Map::new(features);
+    let spans = map.left_out().spans;
+    let mut ground = map.base.clone();
+    let size = ground.size as usize;
+    for (i, h) in ground.h.iter_mut().enumerate() {
+        let x = f64::from(u32::try_from(i % size).unwrap()) * 2.0;
+        // the vertices on the line of the first stream only
+        if i / size == 100 && (202.0..=228.0).contains(&x) {
+            *h -= drop_m;
+        }
+    }
+    surface_objects(
+        &ground,
+        &map.net,
+        &map.levels(),
+        &LakePlanes::default(),
+        &water_catalog(),
+        7,
+        &spans,
+    )
+    .findings
+    .into_iter()
+    .filter(|v| v.rule == Rule::WaterLeak && v.message.contains("ends in the air"))
+    .collect()
+}
+
+#[test]
+fn water_that_ends_at_the_node_of_a_culvert_way_is_told() {
+    let found = node_faces(2.0, Vec::new());
+    assert!(
+        found
+            .iter()
+            .any(|v| v.message.contains("1#0") && (195.0..=215.0).contains(&v.at.0)),
+        "{found:?}"
+    );
+}
+
+#[test]
+fn an_end_at_a_node_that_lies_in_the_ground_is_not_told() {
+    assert_eq!(node_faces(0.0, Vec::new()), []);
+}
+
+#[test]
+fn an_end_under_the_sheet_of_another_water_is_not_told() {
+    // a second stream 1 m beside the first runs past the culvert and covers the end of its sheet
+    let past = water(
+        9,
+        WaterClass::Stream,
+        &[(91, (60.0, 201.5)), (92, (340.0, 201.5))],
+    );
+    let found = node_faces(2.0, vec![past]);
+    assert!(
+        !found.iter().any(|v| v.message.contains("1#0")),
+        "{found:?}"
+    );
+}
+
+#[test]
+fn the_finding_counts_the_open_ends_of_the_reach() {
+    // the culvert of a road: the stream ends over the hollow on both sides
+    let found = faces(2.0);
+    assert!(found[0].message.contains("2 ends"), "{found:?}");
+}
+
 /// The findings of water standing open at a span's end: the stream of [`eastward`] under a road, its ground over the
 /// whole culvert `drop_m` lower.
 fn faces(drop_m: f32) -> Vec<Violation> {

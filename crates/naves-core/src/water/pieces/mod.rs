@@ -77,7 +77,7 @@ use crate::heightmap::Heightmap;
 use crate::objects::{GeneratedObject, ObjectId};
 use crate::roadnet::NO_NODE;
 use crate::validate::Violation;
-use crate::water::crossings::Spans;
+use crate::water::crossings::{SpanKind, Spans};
 use crate::water::levels::Levels;
 use crate::water::network::{FlowNetwork, Lake, Reach};
 
@@ -345,6 +345,43 @@ fn lay_planes(
     }
 }
 
+/// For each reach, whether all the other water at the node of its start and of its end is in a culvert: the sheet ends
+/// there as at a span of its own.
+fn shut_ends<'a>(net: &'a FlowNetwork, spans: &Spans) -> BTreeMap<&'a String, [bool; 2]> {
+    let mut at_node: BTreeMap<i64, Vec<(&Reach, usize)>> = BTreeMap::new();
+    for reach in &net.reaches {
+        for (end, &node) in reach.nodes.iter().enumerate() {
+            if node != NO_NODE {
+                at_node.entry(node).or_default().push((reach, end));
+            }
+        }
+    }
+    let left_out = |&(other, end): &(&Reach, usize)| {
+        let at = if end == 0 { 0.0 } else { other.length_m() };
+        spans.get(&other.id).is_some_and(|taken| {
+            taken
+                .iter()
+                .any(|s| s.kind == SpanKind::LeftOut && at >= s.from_m - 0.5 && at <= s.to_m + 0.5)
+        })
+    };
+    net.reaches
+        .iter()
+        .map(|reach| {
+            let shut = |end: usize| {
+                let Some(there) = reach.nodes.get(end).and_then(|node| at_node.get(node)) else {
+                    return false;
+                };
+                let mut others = there
+                    .iter()
+                    .filter(|(other, _)| other.id != reach.id)
+                    .peekable();
+                others.peek().is_some() && others.all(left_out)
+            };
+            (&reach.id, [shut(0), shut(1)])
+        })
+        .collect()
+}
+
 /// The water surfaces of a map (water plan Task 6): the pieces of every reach, the stones along the beds, and the planes
 /// of every lake.
 ///
@@ -413,11 +450,13 @@ pub fn surface_objects(
             || (end == 1 && reach.downstream.is_some())
             || point.is_some_and(|&p| lake_index.holding(&net.lakes, p))
     };
-    let parts: Vec<Surfaces> = net
+    let shut = shut_ends(net, spans);
+    let parts: Vec<(Surfaces, reaches::Sheet)> = net
         .reaches
         .par_iter()
         .map(|reach| {
             let mut part = Surfaces::default();
+            let mut sheet = reaches::Sheet::default();
             let leave_out = spans.get(&reach.id).map_or(&[][..], Vec::as_slice);
             let here = models.get(&reach.class).unwrap_or(&none);
             reaches::lay_reach(
@@ -429,12 +468,18 @@ pub fn surface_objects(
                 seed,
                 leave_out,
                 [goes_on(reach, 0), goes_on(reach, 1)],
+                shut.get(&reach.id).copied().unwrap_or_default(),
                 &mut part,
+                &mut sheet,
             );
-            part
+            (part, sheet)
         })
         .collect();
-    for part in parts {
+    let (parts, sheets): (Vec<Surfaces>, Vec<reaches::Sheet>) = parts.into_iter().unzip();
+    // what each reach shows over the ground, told once every sheet is laid: an end under another one is not open
+    let leaks = reaches::leak_findings(&net.reaches, &sheets);
+    for (mut part, leak) in parts.into_iter().zip(leaks) {
+        part.findings.extend(leak);
         out.objects.extend(part.objects);
         out.levels.extend(part.levels);
         out.findings.extend(part.findings);
