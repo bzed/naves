@@ -5,7 +5,8 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 
 # Náves: power lines
 
-Status: **draft**, 2026-12-22, waiting for the maintainer's approval. Nothing is implemented.
+Status: design, 2026-12-22, approved by the maintainer. Plan: `docs/superpowers/plans/2026-12-22-power-lines.md`.
+Nothing is implemented yet.
 
 ## 1. Intent
 
@@ -37,7 +38,7 @@ Read from the object lists of Livonia and Chernarus and from the headers of the 
 | slope of a wire: median / 95 % / 99 % | 2.6 / 9.8 / 14.8° | 1.0 / 9.1 / 15.1° |
 | wire above a road piece under it: 1 % / 5 % / median | 6.0 / 7.2 / 8.5 m | 5.6 / 7.1 / 8.0 m |
 
-(The road heights are taken from the straight line between the ends of the wire, so the sag is not subtracted.)
+(Measured from the centre of the wire model; its lowest point hangs about 0.4 m lower.)
 
 - **A wire is one conductor of 50 m along the model's z axis.** Each span has one piece per conductor, turned and tilted
   from one pole to the next and **scaled evenly to the span**: scales from 0.23 to 2.52, that is spans of 12 to 126 m.
@@ -45,9 +46,13 @@ Read from the object lists of Livonia and Chernarus and from the headers of the 
   `power lines`, so it probably draws the line on the in-game map.
 - **Poles stand upright and keep their size** (scale 1), with few exceptions.
 - The common three-wire pole is `Power_Pole_Wood5` (Livonia) and `Power_Pole_Wood5_rus` (Chernarus): 9.2 m tall, the wires side by
-  side at x = -1.5, 0 and 1.5 m, about 8.9 m above the foot of the model. `Power_Pole_Wood4_A` is 10.9 m tall, wires at about 10.5 m.
+  side at x = -1.4, 0 and 1.4 m, 9.2 m above the foot of the model. `Power_Pole_Wood4_A` is 10.9 m tall, wires at 10.8 m.
   Lines end at `Power_Pole_Wood5_End`; three lines meet at `Power_Pole_Wood5_J`.
-- The models name no attachment points. The positions above come from where the official wires end.
+- The models name no attachment points. The positions above come from where the official wires end. They are the same to
+  about 1 cm on hundreds of poles; the ends of a wire lie 0.41 m above the centre of its model (times the scale).
+- `Power_Pole_Wood5_J` carries the through line on its **lower** arm, along the model's x axis, 7.4 m above the foot, and the branch
+  on the upper arm, along z.
+- Poles beside flat roads stand with the foot of the model at the ground (0 to 0.06 m sunk): there is no sinking to copy.
 - High voltage uses `Power_HV_Tower` (18.6 m) with the 100 m piece `Power_HV_Line`, and `Power_VHV_Tower` (43.6 m) with pieces of
   about 250 m, mostly at spans of 239 to 243 m. These line pieces are never scaled or tilted, although the towers of a span
   differ by 6 m (HV) and 13 m (VHV) in height at the median. **How they meet the towers on a slope is not understood.** The
@@ -107,7 +112,7 @@ byte the one of today, including the strips.
 
 - One wire of each span is `_Main`, for the in-game map.
 - All wires are `Power_Wire_50`/`_Main`, also at the towers: the game's own HV pieces are not understood on slopes (3.1).
-  **The first task of the plan is a test in the game** with a tower on flat ground and on a slope, with single wires, a 300 m chain (5.4) and
+  **The work on `power=line` comes last and begins with a test in the game** with a tower on flat ground and on a slope, with single wires, a 300 m chain (5.4) and
   with `Power_HV_Line`, to find the attachment points. If single wires look wrong at a tower, `power=line` is left out of the first
   version and reported, and `minor_line` goes ahead. `Power_HV_Line` is only the comparison: it would need towers exactly
   100 m apart, which is a design of its own.
@@ -138,9 +143,9 @@ byte the one of today, including the strips.
    - it is dropped, if the joined span is at most 90 m (`line`: 300 m).
 
    If nothing works, the line ends there with end poles on both sides, and the build reports it.
-5. A pole stands upright. Its foot goes to the lowest terrain height under its base, so that no edge floats on a slope. How
-   deep the official maps sink their poles is measured in the plan.
-6. In a bend a pole faces the middle of the two directions. A joint pole faces the straighter pair of its lines.
+5. A pole stands upright. Its foot goes to the lowest terrain height under its base, so that no edge floats on a slope.
+6. In a bend a pole faces the middle of the two directions. A joint pole takes the straighter pair of its
+   lines on its lower arm and faces the third with the upper one.
 
 ### 5.4 The wires
 
@@ -166,8 +171,8 @@ subtracted**, is checked along the whole span:
 
 Where the height is missing, in this order: move one of the two poles along the line (up to a third of the span) to the higher
 ground; add a pole; use the taller pole on both sides. If that is not enough, the span gets no wires and the build reports the
-place. A missing wire is better than one that stops a truck. A `Power_Pole_Wood5` line on flat ground hangs at 7.4 m
-or more, so this concerns embankments, bridges and crests.
+place. A missing wire is better than one that stops a truck. A `Power_Pole_Wood5` line on flat ground hangs at 7.7 m
+or more (6.7 m beside a joint pole, whose arm is lower), so this concerns embankments, bridges and crests.
 
 ### 5.6 Crossing buildings
 
