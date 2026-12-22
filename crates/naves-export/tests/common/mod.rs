@@ -774,6 +774,45 @@ fn write_project(
     p
 }
 
+/// A road north to south over a stream that flows east at y = 500, on ground that falls gently to the east and has a
+/// narrow hollow 5 m deep under the crossing: beside the road, the ground within the culvert lies below the water.
+pub fn project_water_hollow(proj: &Path) -> Project {
+    let (west, north, pixel) = (12.96, 47.56, 0.00002);
+    let (columns, rows) = (1500_u32, 1000_u32);
+    let mut data = Vec::new();
+    for r in 0..rows {
+        let lat = north - (f64::from(r) + 0.5) * pixel;
+        let y = (CENTRE.0 - lat) * 111_000.0 + MAP_M / 2.0;
+        for c in 0..columns {
+            let lon = west + (f64::from(c) + 0.5) * pixel;
+            let x = (lon - CENTRE.1) * 75_100.0 + MAP_M / 2.0;
+            let hollow = if (x - 500.0).abs() < 2.0 && (y - 500.0).abs() < 15.0 {
+                5.0
+            } else {
+                0.0
+            };
+            data.push((f64::from(FLAT_M) - 0.002 * (x - 500.0) - hollow) as f32);
+        }
+    }
+    let nodes: Vec<(i64, f64, f64)> = vec![
+        (500, 500.0, 350.0),
+        (501, 500.0, 650.0),
+        (510, 300.0, 500.0),
+        (511, 700.0, 500.0),
+    ];
+    let ways: Vec<DrawnWay<'_>> = vec![
+        (600, vec![500, 501], vec![("highway", "tertiary")]),
+        (610, vec![510, 511], vec![("waterway", "stream")]),
+    ];
+    write_project(
+        proj,
+        tiff_of(&data, columns, rows, west, north, pixel),
+        &by_place(&nodes),
+        &[],
+        &ways,
+    )
+}
+
 /// A trench of [`dem_with`] 4 m deep and 40 m wide around x = 500, on ground that is 500 m elsewhere:
 ///
 /// - a lake in the trench at (500, 500), 30 m across, whose outline is drawn where the ground is 499 m, so its level is

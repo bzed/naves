@@ -23,6 +23,7 @@ use crate::heightmap::Heightmap;
 use crate::objects::{GeneratedObject, ObjectId};
 use crate::validate::{Rule, Violation};
 use crate::water::BANK_FREEBOARD_M;
+use crate::water::banks::face_places;
 use crate::water::crossings::{ReachSpan, SpanKind};
 use crate::water::levels::{Levels, RIVER_MAX_PITCH_DEG, STREAM_MAX_PITCH_DEG};
 use crate::water::network::Reach;
@@ -921,6 +922,57 @@ struct Leak {
     bins: BTreeSet<i64>,
     /// The most it floats, and where.
     worst: Option<(f64, Pt)>,
+    /// The most an end of the water at a culvert stands over the ground of the span by more than [`FACE_LEAK_M`], and where.
+    face: Option<(f64, Pt)>,
+}
+
+/// How much an end of the water may stand over the ground just inside the culvert it ends at before it is told, in metres.
+const FACE_LEAK_M: f64 = 0.3;
+
+/// Reads the two ends of the run of `from` to `to` metres of `reach` that end at a span a culvert takes: how far the
+/// water of `laid` stands there over the ground just inside the span.
+fn faces_of(
+    base: &Heightmap,
+    reach: &Reach,
+    spans: &[ReachSpan],
+    (from, to): (f64, f64),
+    laid: &[Laid],
+    leak: &mut Leak,
+) {
+    let total = reach.length_m();
+    let culvert = |at: f64, end: fn(&ReachSpan) -> f64| {
+        at > 0.5
+            && at < total - 0.5
+            && spans
+                .iter()
+                .any(|s| s.kind == SpanKind::LeftOut && (end(s) - at).abs() < 1e-6)
+    };
+    let ends = [
+        (
+            laid.first().map(|p| (p.arc.0, p.up, p.half_width)),
+            -1.0,
+            culvert(from, |s| s.to_m),
+        ),
+        (
+            laid.last().map(|p| (p.arc.1, p.down, p.half_width)),
+            1.0,
+            culvert(to, |s| s.from_m),
+        ),
+    ];
+    for (piece, into, at_span) in ends {
+        let (Some((along, surface, half)), true) = (piece, at_span) else {
+            continue;
+        };
+        for p in face_places(reach, along, into, half) {
+            let over = surface - f64::from(base.sample(p.0, p.1).height);
+            if over.is_finite()
+                && over > FACE_LEAK_M
+                && leak.face.is_none_or(|(have, _)| over > have)
+            {
+                leak.face = Some((over, p));
+            }
+        }
+    }
 }
 
 /// The surface of `piece` at `p` when `p` lies within its footprint (its length and its half width), else `None`.
@@ -1170,6 +1222,7 @@ fn lay_chain(
             }
         }
         leaks_of(base, &laid, &mut leak);
+        faces_of(base, reach, spans, (from, to), &laid, &mut leak);
         for piece in &laid {
             // the metres of the piece whose own trough its rows cannot cover: a pool of 10 m inside a longer piece is 10 m
             let wide_m = run
@@ -1211,22 +1264,47 @@ fn lay_chain(
             ),
         });
     }
+    out.findings.extend(leak_finding(reach, &leak));
+}
+
+/// The one finding of the water of `reach` that shows over the ground: at its edges, at an end at a culvert, or both.
+fn leak_finding(reach: &Reach, leak: &Leak) -> Option<Violation> {
     // the water that floats over the ground at the edges of its pieces (ruling 13)
     let metres = f64::from(u32::try_from(leak.bins.len()).unwrap_or(u32::MAX));
-    if metres >= REACH_LEAK_MIN_RUN_M
-        && let Some((over, at)) = leak.worst
-    {
-        out.findings.push(Violation {
-            rule: Rule::WaterLeak,
-            at,
-            message: format!(
-                "the water of {} stands up to {over:.2} m over the ground at the edge of its pieces along {metres:.0} m of its \
-                 length: the trough does not close within the pieces' width there, so the edge of the water sheet lies on \
-                 the bank",
-                reach.id
-            ),
+    let edge = leak
+        .worst
+        .filter(|_| metres >= REACH_LEAK_MIN_RUN_M)
+        .map(|(over, at)| {
+            (
+                at,
+                format!(
+                    "the water of {} stands up to {over:.2} m over the ground at the edge of its pieces along {metres:.0} m of \
+                     its length: the trough does not close within the pieces' width there, so the edge of the water sheet lies \
+                     on the bank",
+                    reach.id
+                ),
+            )
         });
-    }
+    let face = leak.face.map(|(over, at)| {
+        (
+            at,
+            format!(
+                "the water of {} ends in the air at a culvert: its end stands {over:.2} m over the ground at ({:.0}, {:.0}), \
+                 which lies below the water there",
+                reach.id, at.0, at.1
+            ),
+        )
+    });
+    let (at, message) = match (face, edge) {
+        (Some((at, face)), Some((_, edge))) => (at, format!("{face}; and {edge}")),
+        (Some(one), None) | (None, Some(one)) => one,
+        (None, None) => return None,
+    };
+    Some(Violation {
+        rule: Rule::WaterLeak,
+        at,
+        message,
+    })
 }
 
 /// The stretches of a creek that carry water: the runs of its bed whose grade is under [`CREEK_WATER_MAX_GRADE`] and

@@ -18,8 +18,11 @@ mod waterfix;
 use naves_core::corridor::WaterClass;
 use naves_core::features::{Feature, FeatureKind, Source, WaterStep, classify as classify_tags};
 use naves_core::heightmap::Heightmap;
+use naves_core::profile::RoadStrip;
 use naves_core::roadnet::{Rails, RoadGraph, Stretch, build_graph, split_rails};
+use naves_core::validate::{Rule, Violation};
 use naves_core::water::BANK_FREEBOARD_M;
+use naves_core::water::banks::bank_span_ends;
 use naves_core::water::beds::carve;
 use naves_core::water::crossings::{
     CROSSING_REACH_MAX_M, Crossed, CrossingKind, LeftOut, SpanKind, Spans, WaterCrossing, classify,
@@ -27,7 +30,7 @@ use naves_core::water::crossings::{
 };
 use naves_core::water::levels::{Levels, water_levels};
 use naves_core::water::network::{FlowNetwork, Lake, flow_network};
-use naves_core::water::pieces::{LakePlanes, surface_objects};
+use naves_core::water::pieces::{LakePlanes, lowered_levels, surface_objects};
 use waterfix::water_catalog;
 
 type Pt = (f64, f64);
@@ -998,4 +1001,136 @@ fn a_road_that_goes_on_in_another_way_counts_although_it_bends_there() {
     assert!(
         (vertex(&carved.heightmap, 206.0, 200.0) - vertex(&map.base, 206.0, 200.0)).abs() < 1e-6
     );
+}
+
+/// The stream of [`eastward`] under a road, its ground dropped 2 m over the whole culvert, and the road's strip at
+/// `road_m`; and the same ground after the span's ends were banked.
+fn banked(road_m: f64, held: &[(f64, f64)]) -> (Map, Heightmap, Heightmap, f64) {
+    let map = Map::new(vec![eastward(WaterClass::Stream), northward(2, 200.0)]);
+    let levels = map.levels();
+    let taken = map.left_out();
+    let span = taken.spans["1#0"][0].clone();
+    let mut hollow = map.base.clone();
+    let size = hollow.size as usize;
+    for (i, h) in hollow.h.iter_mut().enumerate() {
+        let x = f64::from(u32::try_from(i % size).unwrap()) * 2.0;
+        if x >= 20.0 + span.from_m && x <= 20.0 + span.to_m {
+            *h -= 2.0;
+        }
+    }
+    let strip = RoadStrip {
+        slots: vec![0],
+        joints: vec![(200.0, 120.0, road_m), (200.0, 280.0, road_m)],
+        bridge: Vec::new(),
+        junction: Vec::new(),
+        side_slope: Vec::new(),
+        half_width: map.graph.stretches[0].family.width_m() / 2.0,
+        rank: 0,
+    };
+    let mut kept = vec![false; hollow.h.len()];
+    for &(x, y) in held {
+        kept[(y / 2.0) as usize * size + (x / 2.0) as usize] = true;
+    }
+    let mut ground = hollow.clone();
+    bank_span_ends(
+        &mut ground,
+        &map.net,
+        &lowered_levels(&hollow, &map.net, &levels),
+        &taken.spans,
+        &[std::slice::from_ref(&strip)],
+        &kept,
+    );
+    let top = levels.bank_top("1#0", span.from_m).unwrap();
+    (map, hollow, ground, top)
+}
+
+#[test]
+fn the_ground_at_the_ends_of_a_culvert_is_raised_to_the_bank_top_beside_the_road() {
+    let (map, hollow, ground, top) = banked(101.0, &[(194.0, 198.0)]);
+    let span = map.left_out().spans["1#0"][0].clone();
+    // the first vertex inside each end, on the line of the stream
+    for x in [194.0, 206.0] {
+        assert!((20.0 + span.from_m..=20.0 + span.to_m).contains(&x));
+        assert!(vertex(&hollow, x, 200.0) < top - 1.0);
+        assert!((vertex(&ground, x, 200.0) - top).abs() < 0.05, "at {x}");
+    }
+    // the road's own ground stays, and so does what the hand holds
+    for (x, y) in [
+        (196.0, 200.0),
+        (200.0, 200.0),
+        (204.0, 200.0),
+        (194.0, 198.0),
+    ] {
+        assert!(
+            (vertex(&ground, x, y) - vertex(&hollow, x, y)).abs() < 1e-6,
+            "at {x}, {y}"
+        );
+    }
+    // nothing outside the span changes
+    for x in [190.0, 192.0, 208.0, 210.0] {
+        assert!((vertex(&ground, x, 200.0) - vertex(&hollow, x, 200.0)).abs() < 1e-6);
+    }
+}
+
+#[test]
+fn beside_a_road_below_the_water_the_bank_is_no_higher_than_the_road() {
+    let (_, _, ground, _) = banked(99.0, &[]);
+    assert!((vertex(&ground, 194.0, 200.0) - 99.0).abs() < 0.05);
+}
+
+#[test]
+fn a_stream_beside_another_one_is_not_dug_into_its_culvert() {
+    // the second stream runs 1 m north of the first, and no road crosses it: the road ends between them
+    let first = eastward(WaterClass::Stream);
+    let second = water(
+        3,
+        WaterClass::Stream,
+        &[(31, (60.0, 201.0)), (32, (340.0, 201.0))],
+    );
+    let way = road(2, &[], &[(20, (200.0, 120.0)), (21, (200.0, 200.5))]);
+    let map = Map::new(vec![first, second, way]);
+    let taken = map.left_out();
+    assert_eq!(taken.spans.len(), 1, "{:?}", taken.spans);
+    let (carved, _) = carve(
+        &map.base,
+        &map.net,
+        &map.levels(),
+        &taken.spans,
+        3.0,
+        &LakePlanes::default(),
+    );
+    assert!(
+        (vertex(&carved.heightmap, 200.0, 200.0) - vertex(&map.base, 200.0, 200.0)).abs() < 1e-6
+    );
+}
+
+/// The findings of water standing open at a span's end, on the ground [`banked`] made.
+fn faces(road_m: f64) -> Vec<Violation> {
+    let (map, _, ground, _) = banked(road_m, &[]);
+    surface_objects(
+        &ground,
+        &map.net,
+        &map.levels(),
+        &LakePlanes::default(),
+        &water_catalog(),
+        7,
+        &map.left_out().spans,
+    )
+    .findings
+    .into_iter()
+    .filter(|v| v.rule == Rule::WaterLeak && v.message.contains("ends in the air"))
+    .collect()
+}
+
+#[test]
+fn water_that_ends_over_a_road_below_it_is_told_with_its_place() {
+    let found = faces(98.0);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!((192.0..=208.0).contains(&found[0].at.0), "{found:?}");
+    assert!(found[0].message.contains("1#0"), "{found:?}");
+}
+
+#[test]
+fn a_banked_end_of_the_water_is_no_finding() {
+    assert_eq!(faces(101.0), []);
 }

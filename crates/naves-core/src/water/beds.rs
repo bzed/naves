@@ -167,9 +167,11 @@ pub fn carve(
         raised: BTreeSet::new(),
         ring: BTreeMap::new(),
     };
+    // no bed of another reach is dug into the channel a culvert's span covers
+    let culverts = culvert_vertices(base, net, spans, cell);
     for reach in &net.reaches {
         let out = spans.get(&reach.id).map_or(&[][..], Vec::as_slice);
-        dig_reach(base, reach, levels, cell, out, &mut bed);
+        dig_reach(base, reach, levels, cell, (out, &culverts), &mut bed);
     }
     for lake in &net.lakes {
         dig_lake(base, lake, levels, depth, cell, &mut bed);
@@ -822,7 +824,7 @@ fn dig_reach(
     reach: &Reach,
     levels: &Levels,
     cell: f64,
-    spans: &[ReachSpan],
+    (spans, culverts): (&[ReachSpan], &BTreeMap<usize, f64>),
     bed: &mut Bed,
 ) {
     let (bed_m, depth_m, slope) = figures(reach.channel);
@@ -844,6 +846,12 @@ fn dig_reach(
     if narrow {
         *bed.narrow.entry(reach.class).or_insert(0) += 1;
     }
+    // a vertex that is nearer to the line of a culvert than to this reach's own is the culvert's: no bed of this one
+    let apart = |vertex: usize| {
+        culverts
+            .get(&vertex)
+            .is_some_and(|&theirs| nearest.get(&vertex).is_none_or(|&(own, _)| theirs < own))
+    };
     // the parts a crossing takes are its own (water plan Task 7): no bed, no bank and no cut there
     let taken = Taken::of(spans, depth_m, base);
     let left_out = |along: f64| taken.left_out(along);
@@ -852,9 +860,10 @@ fn dig_reach(
     let BedShape { mut in_bed, crest } =
         bed_and_crest(base, &reach.points, reach.channel, &nearest, &left_out);
     in_bed.retain(|&vertex| {
-        nearest
-            .get(&vertex)
-            .is_none_or(|&(_, along)| !taken.clears(vertex, along, SpanKind::LeftOut))
+        !apart(vertex)
+            && nearest
+                .get(&vertex)
+                .is_none_or(|&(_, along)| !taken.clears(vertex, along, SpanKind::LeftOut))
     });
     for (&vertex, &(distance, along)) in &nearest {
         if left_out(along) {
@@ -910,14 +919,43 @@ fn dig_reach(
     }
     // a vertex the crossing took, each by its own place on the line: `dig_centre` reads no cell that has one
     let kept = |vertex: usize| {
-        nearest.get(&vertex).is_some_and(|&(_, along)| {
-            left_out(along) || taken.clears(vertex, along, SpanKind::LeftOut)
-        })
+        apart(vertex)
+            || nearest.get(&vertex).is_some_and(|&(_, along)| {
+                left_out(along) || taken.clears(vertex, along, SpanKind::LeftOut)
+            })
     };
     dig_centre(base, reach, levels, (&in_bed, &kept), &taken, bed);
     if let Some(strip) = channel_strip(reach, levels, bed_half) {
         bed.strips.push(strip);
     }
+}
+
+/// The vertices within the channel of a reach where a culvert's span covers it, with the distance to the nearest such
+/// line.
+fn culvert_vertices(
+    base: &Heightmap,
+    net: &FlowNetwork,
+    spans: &Spans,
+    cell: f64,
+) -> BTreeMap<usize, f64> {
+    let mut out: BTreeMap<usize, f64> = BTreeMap::new();
+    for reach in &net.reaches {
+        let Some(taken) = spans.get(&reach.id) else {
+            continue;
+        };
+        let (bed_m, depth_m, slope) = figures(reach.channel);
+        let half = bed_m.max(cell) / 2.0 + depth_m / slope;
+        for (vertex, (distance, along)) in nearest_by_vertex(base, &reach.points, cell, half) {
+            if taken
+                .iter()
+                .any(|s| s.kind == SpanKind::LeftOut && along > s.from_m && along < s.to_m)
+            {
+                let have = out.entry(vertex).or_insert(distance);
+                *have = have.min(distance);
+            }
+        }
+    }
+    out
 }
 
 /// What the crossings take of one reach.
