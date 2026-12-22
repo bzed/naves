@@ -404,15 +404,23 @@ struct Extra {
     to: &'static [&'static str],
 }
 
-/// The archives of [`unpack_used`]: the Sakhal bridges. The concrete panels are in the road archive.
-const EXTRA_ARCHIVES: [Extra; 1] = [Extra {
-    models: "dz\\structures_sakhal\\",
-    pbo: &["sakhal", "addons", "structures_sakhal.pbo"],
-    to: &["dz", "structures_sakhal"],
-}];
+/// The archives of [`unpack_used`]: the Sakhal bridges and the concrete pipe. The concrete panels are in the road
+/// archive. Every archive of [`ARCHIVES`] besides the road one has its entry here.
+const EXTRA_ARCHIVES: [Extra; 2] = [
+    Extra {
+        models: "dz\\structures_sakhal\\",
+        pbo: &["sakhal", "addons", "structures_sakhal.pbo"],
+        to: &["dz", "structures_sakhal"],
+    },
+    Extra {
+        models: "dz\\structures\\industrial\\",
+        pbo: &["addons", "structures_industrial.pbo"],
+        to: &["dz", "structures", "industrial"],
+    },
+];
 
 /// Unpacks, below `dest` (the `P:` drive), every archive besides the road one that holds one of the `models` the
-/// world uses (`dz/structures_sakhal` for the Sakhal bridges), where `binarize`
+/// world uses (`dz/structures_sakhal` for the Sakhal bridges, `dz/structures/industrial` for the pipe), where `binarize`
 /// looks for them. The models are in the order of their archives, each archive is unpacked once.
 ///
 /// # Errors
@@ -565,6 +573,18 @@ mod tests {
             industrial_needs("misc\\misc_concretepipe_gate.p3d"),
             Need::No
         );
+    }
+
+    #[test]
+    fn every_archive_the_catalog_reads_is_unpacked_for_binarize() {
+        // a model of an archive that is not unpacked cannot be opened by binarize, which fails the build
+        for archive in ARCHIVES.iter().filter(|a| !a.required) {
+            assert!(
+                EXTRA_ARCHIVES.iter().any(|e| e.pbo == archive.path),
+                "{:?} is read but not unpacked",
+                archive.path
+            );
+        }
     }
 
     #[test]

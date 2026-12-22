@@ -60,9 +60,11 @@ Notes:
 - Vanilla **road models** (`dz\structures\roads\...`) do have to be there when the world places road pieces:
   otherwise binarize logs `Cannot open object <model>` for each model, finishes with exit 0, and every `Road N dirs`
   line of its log is 0, so no road is drawn in the game. `naves build` unpacks `structures_roads.pbo` of the DayZ
-  Server install (dayzmake-core) to `P:\dz\structures\roads\` before binarize, removes `P:\dz` afterwards, and fails when the
+  Server install (dayzmake-core) to `P:\dz\structures\roads\` before binarize, and the archives of the Sakhal bridges and
+  the concrete pipe (`structures_industrial.pbo`) when the world uses them, removes `P:\dz` afterwards, and fails when the
   log names a model it could not open or has no road directions. The models never reach the mod. A build logs one
-  `Cannot open object` with an empty name even without roads; that one is ignored.
+  `Cannot open object` with an empty name even without roads; that one is ignored. The
+  message can start in the middle of a progress line (`... object "dz\Cannot open object dz\...`).
 - Nothing is written into Steam directories. Everything lives under `/var/tmp`.
 
 ## What binarize needs from the config

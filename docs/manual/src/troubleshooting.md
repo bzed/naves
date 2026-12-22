@@ -160,7 +160,8 @@ External tools.
 
 **`binarize could not open N road model(s) (...)`**
 `binarize` looks for the road models below its `P:` drive, where `naves build` unpacks them from
-`addons/structures_roads.pbo` and removes them again after the run. If it still cannot open one, the game's files are
+`addons/structures_roads.pbo` (and, when the map uses them, the Sakhal bridges and the concrete pipe from their
+archives) and removes them again after the run. If it still cannot open one, the game's files are
 not what Náves expects (a game update, a damaged PBO); the message names the models and the binarize log
 (`build/logs/binarize.log`). The one `Cannot open object` line with an empty name that every build logs is harmless.
 

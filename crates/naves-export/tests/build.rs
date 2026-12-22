@@ -1680,6 +1680,21 @@ fn a_road_model_binarize_cannot_open_is_an_error_naming_it() {
 }
 
 #[test]
+fn a_cannot_open_message_in_the_middle_of_another_line_is_found() {
+    // binarize writes its progress and its errors through two buffers, so an error can start inside a line
+    let log = "id: 7, processing object \"dz\\Cannot open object dz\\structures\\industrial\\misc\\misc_concretepipe.p3d\n\
+               Road 2 dirs: 7\n";
+    let err = check_binarize_log(log, Path::new(LOG), true).unwrap_err();
+    let BuildError::RoadModelsMissing { models, .. } = &err else {
+        panic!("{err}");
+    };
+    assert_eq!(
+        models,
+        &["dz\\structures\\industrial\\misc\\misc_concretepipe.p3d"]
+    );
+}
+
+#[test]
 fn the_nameless_cannot_open_line_of_every_build_is_ignored() {
     assert!(
         check_binarize_log(
@@ -1713,6 +1728,32 @@ fn road_models_are_staged_for_binarize_and_gone_afterwards() {
         .filter_map(Result::ok)
         .any(|e| e.path().extension().is_some_and(|x| x == "p3d"));
     assert!(!found);
+    // nor are they packed: the mod never holds the game's models
+    let names = pbo_names(&out.mod_dir.join("addons/naves_test.pbo"));
+    assert!(names.iter().any(|n| n == "test.wrp"), "{names:?}");
+    assert!(
+        !names
+            .iter()
+            .any(|n| n.to_ascii_lowercase().ends_with(".p3d")),
+        "{names:?}"
+    );
+}
+
+#[test]
+fn the_road_archive_is_found_in_any_case() {
+    // Windows does not care how the install spells its folders; the DayZ client's is `Addons`
+    let (_dir, env, proj) = setup();
+    roads_project(&proj);
+    let addons = env.server.join("Addons");
+    std::fs::rename(env.server.join("addons"), &addons).unwrap();
+    std::fs::rename(
+        addons.join("structures_roads.pbo"),
+        addons.join("Structures_Roads.PBO"),
+    )
+    .unwrap();
+    build(&proj, &env.tools(), &quiet).unwrap();
+    let log = std::fs::read_to_string(proj.join("build/logs/binarize.log")).unwrap();
+    assert!(log.contains("road models on P: yes"), "{log}");
 }
 
 #[test]

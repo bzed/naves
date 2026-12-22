@@ -45,7 +45,7 @@ use naves_formats::wrp8::{EditableWorld, WorldObject};
 use rayon::prelude::*;
 
 use crate::bridge::copy_tree;
-use crate::catalog_read::{CatalogReadError, unpack_roads, unpack_used};
+use crate::catalog_read::{CatalogReadError, find_ci, unpack_roads, unpack_used};
 use crate::config::{navmesh_seed, prefix, world_config_with};
 use crate::generate::{Generated, Stages, generate_with};
 use crate::layers::{LayerSet, build_layers, climate_materials, missing_world_pack};
@@ -1407,7 +1407,8 @@ fn sorted_keys(value: serde_json::Value) -> serde_json::Value {
 
 /// Checks the log of `binarize` for road models it could not open and for a missing road network.
 ///
-/// Every build logs one "Cannot open object" line with an empty name; that line is ignored. `log_path` is the
+/// Every build logs one "Cannot open object" line with an empty name; that line is ignored. The message can start
+/// in the middle of a progress line, because `binarize` writes the two through different buffers. `log_path` is the
 /// file `log` was read from; the errors name it.
 ///
 /// # Errors
@@ -1420,8 +1421,8 @@ pub fn check_binarize_log(
 ) -> Result<(), BuildError> {
     let mut models: Vec<String> = log
         .lines()
-        .filter_map(|l| l.trim().strip_prefix("Cannot open object"))
-        .map(|name| name.trim().to_string())
+        .filter_map(|l| l.split_once("Cannot open object"))
+        .map(|(_, name)| name.trim().to_string())
         .filter(|name| !name.is_empty())
         .collect();
     models.sort();
@@ -1465,10 +1466,10 @@ fn binarize(
         let drive = layout.staging.join("P");
         let unpacked = (|| {
             if has_roads {
-                unpack_roads(
-                    &tools.dayz_server.join("addons/structures_roads.pbo"),
-                    &drive,
-                )?;
+                // in any case, as the catalog finds it; the plain path names the file in the error
+                let roads = find_ci(&tools.dayz_server, &["addons", "structures_roads.pbo"])
+                    .unwrap_or_else(|| tools.dayz_server.join("addons/structures_roads.pbo"));
+                unpack_roads(&roads, &drive)?;
                 // the archives besides the road one that hold models the world uses (the Sakhal bridges)
                 unpack_used(
                     &tools.dayz_server,
