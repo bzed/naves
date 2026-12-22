@@ -190,8 +190,8 @@ non_commercial = true
 ### `[[sources.tree_cover]]`
 
 Measured tree cover density: how much of the ground is under tree crowns. One block per file, in order of
-preference: at a place, the first file that has a measurement there counts. [`naves treecover fetch`](cli.md#naves-treecover-fetch) gets a file for any place on earth. The build does not
-read these files yet.
+preference: at a place, the first file that has a measurement there counts. [`naves treecover fetch`](cli.md#naves-treecover-fetch) gets a file for places between 80° N and 60° S. The
+build does not read these files yet.
 
 ```toml
 [[sources.tree_cover]]

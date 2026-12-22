@@ -206,7 +206,7 @@ not use tree cover files yet**, and `naves fetch` does not get them.
 [Hansen Global Forest Change](https://glad.earthengine.app/view/global-forest-change) data version 1.13, at 30 m, the
 cover of the year 2000. Only the rows of the map are downloaded from its 10° tiles (about 400 MB each), by range
 requests from `https://storage.googleapis.com/earthenginepartners-hansen/GFC-2025-v1.13/`; for a map of 16 km that is
-about 30 MB. One fetch downloads at most 1 GiB.
+about 17 MB. One fetch downloads at most 1 GiB.
 
 It writes, inside the project:
 
@@ -218,7 +218,8 @@ No measurement means: forest was lost after 2000 (up to 2025), there is no tile 
 value is 0 and there is no tree cover within 1 km. If nothing is measured in the whole area, no file is written.
 
 A file that is there and covers the map is not fetched again; `--refresh` fetches it again. After the area was moved or
-grown the file no longer covers it and is fetched again. An error leaves `naves.toml` as it was.
+grown the file no longer covers it and is fetched again. A file is judged by the area it covers: one that was damaged
+inside is kept until `--refresh`. An error leaves `naves.toml` as it was.
 
 ## `naves mcp`
 

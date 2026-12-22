@@ -35,10 +35,9 @@ const TILE_DEG: u32 = 10;
 /// Tiles around the earth, west to east, and from the north pole to the south.
 const COLUMNS: u32 = 36;
 const ROWS: u32 = 18;
-/// Range blocks kept of a file.
+/// Range blocks kept of a file. The decoder reads the tables of the first block once and then the rows in order,
+/// going back at most to the block before the current one, so no block is asked for twice.
 const BLOCKS: usize = 4;
-/// Most bytes of all range answers of a fetch.
-const MAX_FETCH_BYTES: u64 = 1 << 30;
 /// Largest side of the window in pixels, the limit of the reader of the files.
 const MAX_SIDE: u32 = 16_000;
 /// Largest buffer the decoder may allocate for a strip or a tag.
@@ -51,13 +50,16 @@ pub struct TileShape {
     pub side: u32,
     /// Bytes per range request.
     pub block: u64,
+    /// Most bytes of all range answers of a fetch.
+    pub max_bytes: u64,
 }
 
 impl TileShape {
-    /// The real tiles: 40000 pixels, asked for in blocks of 4 MiB.
+    /// The real tiles: 40000 pixels, asked for in blocks of 1 MiB, at most 1 GiB per fetch.
     pub(crate) const HANSEN: TileShape = TileShape {
         side: 40_000,
-        block: 4 << 20,
+        block: 1 << 20,
+        max_bytes: 1 << 30,
     };
 }
 
@@ -65,16 +67,20 @@ impl TileShape {
 /// of finite edges needs none.
 #[must_use]
 pub fn hansen_tiles(window: &GeoWindow) -> Vec<String> {
-    let mut tiles = Vec::new();
-    if let Some((rows, cols)) = pixel_range(window, TILE_DEG) {
-        // with one pixel per tile side, a pixel is a degree
-        let degrees = |r: Range<u32>| (r.start / TILE_DEG)..r.end.div_ceil(TILE_DEG);
-        for row in degrees(rows) {
-            tiles.extend(degrees(cols.clone()).map(|col| tile_name(row, col)));
-        }
-    }
+    // with `TILE_DEG` pixels per tile side, a pixel is a degree
+    let mut tiles: Vec<String> = pixel_range(window, TILE_DEG)
+        .into_iter()
+        .flat_map(|(rows, cols)| tiles_of(rows, cols, TILE_DEG))
+        .map(|(row, col)| tile_name(row, col))
+        .collect();
     tiles.sort_unstable();
     tiles
+}
+
+/// The tiles (row, column) that hold the pixels `rows` x `cols`, with `per_tile` pixels per tile side.
+fn tiles_of(rows: Range<u32>, cols: Range<u32>, per_tile: u32) -> impl Iterator<Item = (u32, u32)> {
+    let touched = move |r: Range<u32>| (r.start / per_tile)..r.end.div_ceil(per_tile);
+    touched(rows).flat_map(move |row| touched(cols.clone()).map(move |col| (row, col)))
 }
 
 /// The address of the layer of a tile: `{base}/Hansen_GFC-2025-v1.13_{layer}_{tile}.tif`.
@@ -169,48 +175,46 @@ pub(crate) fn fetch_cover(
     let agent = agent_for(base);
     let downloaded = Cell::new(0);
     let side = shape.side;
-    for tile_row in rows.start / side..rows.end.div_ceil(side) {
-        for tile_col in cols.start / side..cols.end.div_ceil(side) {
-            let name = tile_name(tile_row, tile_col);
-            // the part of the window in this tile, in the pixels of the tile
-            let (top, left) = (tile_row * side, tile_col * side);
-            let part_rows = rows.start.max(top) - top..(rows.end - top).min(side);
-            let part_cols = cols.start.max(left) - left..(cols.end - left).min(side);
-            let read = |layer: &str| {
-                let url = hansen_url(base, layer, &name);
-                progress(&format!("{name}: reading {url}"));
-                read_layer(
-                    &agent,
-                    url,
-                    shape,
-                    part_rows.clone(),
-                    part_cols.clone(),
-                    &downloaded,
-                )
-            };
-            let Some(mut cover) = read("treecover2000")? else {
-                progress(&format!("{name}: no tile, no measurement there"));
-                continue;
-            };
-            let Some(lost) = read("lossyear")? else {
-                progress(&format!(
-                    "{name}: no loss tile, so no measurement there either"
-                ));
-                continue;
-            };
-            for (value, year) in cover.iter_mut().zip(lost) {
-                if *value > 100 || year > 0 {
-                    *value = 255;
-                }
+    for (tile_row, tile_col) in tiles_of(rows.clone(), cols.clone(), side) {
+        let name = tile_name(tile_row, tile_col);
+        // the part of the window in this tile, in the pixels of the tile
+        let (top, left) = (tile_row * side, tile_col * side);
+        let part_rows = rows.start.max(top) - top..(rows.end - top).min(side);
+        let part_cols = cols.start.max(left) - left..(cols.end - left).min(side);
+        let read = |layer: &str| {
+            let url = hansen_url(base, layer, &name);
+            progress(&format!("{name}: reading {url}"));
+            read_layer(
+                &agent,
+                url,
+                shape,
+                part_rows.clone(),
+                part_cols.clone(),
+                &downloaded,
+            )
+        };
+        let Some(mut cover) = read("treecover2000")? else {
+            progress(&format!("{name}: no tile, no measurement there"));
+            continue;
+        };
+        let Some(lost) = read("lossyear")? else {
+            progress(&format!(
+                "{name}: no loss tile, so no measurement there either"
+            ));
+            continue;
+        };
+        for (value, year) in cover.iter_mut().zip(lost) {
+            if *value > 100 || year > 0 {
+                *value = 255;
             }
-            paste(
-                &mut mosaic,
-                &cover,
-                part_cols.end - part_cols.start,
-                top + part_rows.start - rows.start,
-                left + part_cols.start - cols.start,
-            );
         }
+        paste(
+            &mut mosaic,
+            &cover,
+            part_cols.end - part_cols.start,
+            top + part_rows.start - rows.start,
+            left + part_cols.start - cols.start,
+        );
     }
     progress(&format!(
         "Hansen: {:.1} MB downloaded",
@@ -257,7 +261,7 @@ fn read_layer(
     cols: Range<u32>,
     downloaded: &Cell<u64>,
 ) -> Result<Option<Vec<u8>>, FetchError> {
-    let Some(mut file) = RangeFile::open(agent, url, shape.block, downloaded)? else {
+    let Some(mut file) = RangeFile::open(agent, url, shape, downloaded)? else {
         return Ok(None);
     };
     let read = read_tile(&mut file, shape.side, rows, cols);
@@ -332,6 +336,7 @@ struct RangeFile<'a> {
     agent: &'a ureq::Agent,
     url: String,
     block: u64,
+    max_bytes: u64,
     size: u64,
     at: u64,
     /// The blocks as (index, bytes), the latest last.
@@ -346,13 +351,14 @@ impl<'a> RangeFile<'a> {
     fn open(
         agent: &'a ureq::Agent,
         url: String,
-        block: u64,
+        shape: TileShape,
         downloaded: &'a Cell<u64>,
     ) -> Result<Option<Self>, FetchError> {
         let mut file = RangeFile {
             agent,
             url,
-            block: block.max(1),
+            block: shape.block.max(1),
+            max_bytes: shape.max_bytes,
             size: 0,
             at: 0,
             blocks: VecDeque::new(),
@@ -372,10 +378,13 @@ impl<'a> RangeFile<'a> {
         }
         let asked = end.saturating_sub(start).saturating_add(1);
         let total = self.downloaded.get().saturating_add(asked);
-        if total > MAX_FETCH_BYTES {
+        if total > self.max_bytes {
             return Err(http_error(
                 &self.url,
-                format!("the fetch would download more than {MAX_FETCH_BYTES} bytes"),
+                format!(
+                    "the fetch would download more than {} bytes",
+                    self.max_bytes
+                ),
             ));
         }
         let (bytes, size) = match self.request(start, end)? {

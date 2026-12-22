@@ -385,6 +385,39 @@ fn treecover_fetch_help_names_the_source_option() {
 }
 
 #[test]
+fn treecover_fetch_does_not_call_a_kept_file_added() {
+    use naves_core::landcover::GeoWindow;
+    use naves_export::geotiff_write::{CoverMosaic, write_cover};
+    let home = tempfile::tempdir().unwrap();
+    let proj = home.path().join("p");
+    std::fs::create_dir(&proj).unwrap();
+    naves_core::project::Project::new("T", 47.57, 12.95, 4096.0)
+        .save(&proj)
+        .unwrap();
+    // a file that covers the map: nothing is asked of the network
+    let cover = CoverMosaic {
+        width: 4,
+        height: 4,
+        data: vec![50; 16],
+    };
+    let bounds = GeoWindow {
+        south: 47.0,
+        west: 12.0,
+        north: 48.0,
+        east: 14.0,
+    };
+    write_cover(&proj.join("treecover/hansen_gfc_v1.13.tif"), &cover, bounds).unwrap();
+    let out = naves(home.path())
+        .args(["treecover", "fetch"])
+        .arg(&proj)
+        .assert()
+        .success();
+    let text = stdout(&out);
+    assert!(text.contains("hansen_gfc_v1.13.tif"), "{text}");
+    assert!(!text.contains("Added"), "{text}");
+}
+
+#[test]
 fn weather_fetch_help() {
     let home = tempfile::tempdir().unwrap();
     let out = naves(home.path())

@@ -137,6 +137,13 @@ fn fetch(
         unmeasure_far_zeros(&mut cover, (east_m, north_m), REACH_M);
         if cover.data.iter().all(|&v| v > 100) {
             progress("Hansen: no measurement anywhere in the window, no file written");
+            let listed = project.sources.tree_cover.iter();
+            if path.is_file() && listed.map(|f| &f.path).any(|p| *p == relative) {
+                progress(&format!(
+                    "the old {} and its entry in naves.toml stay",
+                    relative.display()
+                ));
+            }
             return Ok(Vec::new());
         }
         write_cover(&path, &cover, bounds)?;

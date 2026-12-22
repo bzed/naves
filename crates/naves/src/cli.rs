@@ -1142,7 +1142,7 @@ fn treecover_fetch(dir: &Path, source: TreecoverSource, refresh: bool) -> Result
         },
     )?;
     for file in &files {
-        output::result(&format!("Added {}", file.display()));
+        output::result(&format!("Tree cover in {}", file.display()));
     }
     if !files.is_empty() {
         output::result("naves.toml lists the files; `naves build` does not use them yet.");

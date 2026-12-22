@@ -26,6 +26,7 @@ use naves_core::project::{Project, TreeCoverFile};
 use naves_core::treecover::TreeCover;
 use naves_export::dem_fetch::fetch_window;
 use naves_export::imagery_fetch::FetchError;
+use naves_export::treecover_fetch::hansen::read_tile;
 use naves_export::treecover_fetch::{
     Endpoints, HANSEN_BASE, Source, TileShape, TreeCoverRequest, fetch_treecover_with_tiles,
     hansen_tiles, hansen_url,
@@ -117,12 +118,16 @@ enum Behaviour {
     Ranges,
     NoRanges,
     ErrorPage,
+    /// A `Content-Range` one byte further than asked.
+    ShiftedRange,
+    /// A body one byte shorter than its `Content-Range` says.
+    ShortBody,
 }
 
 struct Server {
     base: String,
-    /// The path and the byte count of every request.
-    asked: Arc<Mutex<Vec<(String, u64)>>>,
+    /// The path, the first byte and the byte count of every request.
+    asked: Arc<Mutex<Vec<(String, usize, u64)>>>,
     tiles: Arc<Mutex<BTreeMap<String, Arc<Vec<u8>>>>>,
 }
 
@@ -165,19 +170,27 @@ impl Server {
                     _ => match find_tile(&world, &made, &path) {
                         None => ("404 Not Found", String::new(), Vec::new()),
                         Some(tile) => match range {
-                            Some((a, b)) if behaviour == Behaviour::Ranges => {
+                            Some((a, b)) if behaviour != Behaviour::NoRanges => {
                                 let b = b.min(tile.len() - 1);
+                                let shift = usize::from(behaviour == Behaviour::ShiftedRange);
+                                let short = usize::from(behaviour == Behaviour::ShortBody);
                                 (
                                     "206 Partial Content",
-                                    format!("content-range: bytes {a}-{b}/{}\r\n", tile.len()),
-                                    tile[a..=b].to_vec(),
+                                    format!(
+                                        "content-range: bytes {}-{}/{}\r\n",
+                                        a + shift,
+                                        b + shift,
+                                        tile.len()
+                                    ),
+                                    tile[a..=b - short].to_vec(),
                                 )
                             }
                             _ => ("200 OK", String::new(), tile.to_vec()),
                         },
                     },
                 };
-                seen.lock().unwrap().push((path, body.len() as u64));
+                let first = range.map_or(0, |(a, _)| a);
+                seen.lock().unwrap().push((path, first, body.len() as u64));
                 let header = format!(
                     "HTTP/1.1 {status}\r\n{extra}content-length: {}\r\nconnection: close\r\n\r\n",
                     body.len()
@@ -202,9 +215,18 @@ impl Server {
         let asked = self.asked.lock().unwrap();
         asked
             .iter()
-            .filter(|(path, _)| path.contains(layer))
-            .map(|(_, n)| n)
+            .filter(|(path, ..)| path.contains(layer))
+            .map(|(.., n)| n)
             .sum()
+    }
+
+    /// Whether some block of some file was asked for more than once.
+    fn asked_twice(&self) -> bool {
+        let asked = self.asked.lock().unwrap();
+        let mut seen = std::collections::BTreeSet::new();
+        !asked
+            .iter()
+            .all(|(path, first, _)| seen.insert((path.clone(), *first)))
     }
 
     fn tile_len(&self, layer: &str) -> u64 {
@@ -251,6 +273,20 @@ fn run(
     side: u32,
     refresh: bool,
 ) -> (Result<Vec<PathBuf>, FetchError>, Vec<String>) {
+    let shape = TileShape {
+        side,
+        block: 4096,
+        max_bytes: 1 << 30,
+    };
+    run_shaped(dir, server, shape, refresh)
+}
+
+fn run_shaped(
+    dir: &Path,
+    server: &Server,
+    shape: TileShape,
+    refresh: bool,
+) -> (Result<Vec<PathBuf>, FetchError>, Vec<String>) {
     let project = Project::load(dir).unwrap();
     let lines = Mutex::new(Vec::new());
     let result = fetch_treecover_with_tiles(
@@ -264,7 +300,7 @@ fn run(
             refresh,
         },
         &|line| lines.lock().unwrap().push(line.to_string()),
-        TileShape { side, block: 4096 },
+        shape,
     );
     (result, lines.into_inner().unwrap())
 }
@@ -372,6 +408,7 @@ fn only_the_rows_of_the_window_are_asked() {
     let asked = server.served("treecover2000");
     let whole = server.tile_len("treecover2000");
     assert!(asked < whole / 10, "{asked} of {whole} bytes");
+    assert!(!server.asked_twice());
 }
 
 #[test]
@@ -515,10 +552,10 @@ fn refresh_fetches_again() {
 #[test]
 fn a_moved_area_is_fetched_again() {
     let server = Server::serve(World::new(400, |_, _| 80), Behaviour::Ranges);
-    let (dir, mut project) = project_dir(example_project());
+    let (dir, _) = project_dir(example_project());
     run(dir.path(), &server, 400, false).0.unwrap();
     let asked = server.asked();
-    project = Project::load(dir.path()).unwrap_or(project);
+    let mut project = Project::load(dir.path()).unwrap();
     project.area.center_lon += 0.5;
     project.save(dir.path()).unwrap();
     run(dir.path(), &server, 400, false).0.unwrap();
@@ -560,4 +597,113 @@ fn the_file_reads_back_through_tree_cover() {
     let w = fetch_window(&Project::load(dir.path()).unwrap()).unwrap();
     let cover = TreeCover::open(dir.path(), &[hansen], w).unwrap();
     assert_eq!(cover.at(47.571_769, 12.946_451).unwrap().percent, 80);
+}
+
+#[test]
+fn a_window_over_four_tiles_around_the_origin() {
+    fn value(lat: f64, lon: f64) -> u8 {
+        (1 + ((lat * 40.0).floor() as i64 * 7 + (lon * 40.0).floor() as i64).rem_euclid(100)) as u8
+    }
+    let mut project = example_project();
+    project.area.center_lat = 0.0;
+    project.area.center_lon = 0.0;
+    let server = Server::serve(World::new(400, value), Behaviour::Ranges);
+    let (dir, _) = project_dir(project);
+    run(dir.path(), &server, 400, false).0.unwrap();
+    let mosaic = Mosaic::read(dir.path());
+    let b = mosaic.bounds;
+    assert!(b.south < 0.0 && b.north > 0.0 && b.west < 0.0 && b.east > 0.0);
+    for (lat, lon, v) in mosaic.centres() {
+        assert_eq!(v, value(lat, lon), "at {lat} {lon}");
+    }
+}
+
+#[test]
+fn a_moved_area_without_measurement_says_that_the_old_file_stays() {
+    let mut world = World::new(400, |_, _| 80);
+    world.missing = vec!["50N_020E"];
+    let server = Server::serve(world, Behaviour::Ranges);
+    let (dir, _) = project_dir(example_project());
+    run(dir.path(), &server, 400, false).0.unwrap();
+    let mut project = Project::load(dir.path()).unwrap();
+    project.area.center_lon += 10.0;
+    project.save(dir.path()).unwrap();
+    let toml = std::fs::read(dir.path().join("naves.toml")).unwrap();
+    let (result, lines) = run(dir.path(), &server, 400, false);
+    assert_eq!(result.unwrap(), Vec::<PathBuf>::new());
+    assert!(dir.path().join(FILE).exists());
+    assert_eq!(std::fs::read(dir.path().join("naves.toml")).unwrap(), toml);
+    assert!(
+        lines.iter().any(|l| l.contains(FILE) && l.contains("stay")),
+        "{lines:?}"
+    );
+}
+
+/// The error of a fetch from a server that answers wrongly; nothing is written.
+fn refused(behaviour: Behaviour) -> String {
+    let server = Server::serve(World::new(400, |_, _| 80), behaviour);
+    let (dir, _) = project_dir(example_project());
+    let error = run(dir.path(), &server, 400, false).0.unwrap_err();
+    assert!(!dir.path().join(FILE).exists());
+    error.to_string()
+}
+
+#[test]
+fn a_shifted_content_range_is_refused() {
+    let text = refused(Behaviour::ShiftedRange);
+    assert!(text.contains("Content-Range \"bytes 1-"), "{text}");
+}
+
+#[test]
+fn a_body_of_the_wrong_length_is_refused() {
+    let text = refused(Behaviour::ShortBody);
+    assert!(text.contains("4095 bytes for a range of 4096"), "{text}");
+}
+
+#[test]
+fn a_fetch_stops_at_its_byte_limit() {
+    let server = Server::serve(World::new(400, |_, _| 80), Behaviour::Ranges);
+    let (dir, _) = project_dir(example_project());
+    let shape = TileShape {
+        side: 400,
+        block: 4096,
+        max_bytes: 4096,
+    };
+    let error = run_shaped(dir.path(), &server, shape, false).0.unwrap_err();
+    let text = error.to_string();
+    assert!(text.contains("more than 4096 bytes"), "{text}");
+    assert!(server.served("Hansen") <= 4096);
+    assert!(!dir.path().join(FILE).exists());
+}
+
+/// A tile of 16 x 16 pixels, LZW with one row per strip, of the sample type `C`.
+fn small_tile<C: colortype::ColorType>(samples: usize) -> Vec<u8>
+where
+    C::Inner: Default + Clone,
+    [C::Inner]: tiff::encoder::TiffValue,
+{
+    let mut cursor = Cursor::new(Vec::new());
+    let mut encoder = TiffEncoder::new(&mut cursor)
+        .unwrap()
+        .with_compression(Compression::Lzw);
+    let mut image = encoder.new_image::<C>(16, 16).unwrap();
+    image.rows_per_strip(1).unwrap();
+    image
+        .write_data(&vec![C::Inner::default(); 16 * 16 * samples])
+        .unwrap();
+    cursor.into_inner()
+}
+
+#[test]
+fn a_tile_of_another_sample_type_or_band_count_is_refused() {
+    let read = |tile: Vec<u8>| read_tile(Cursor::new(tile), 16, 0..16, 0..16);
+    assert_eq!(read(small_tile::<colortype::Gray8>(1)).unwrap().len(), 256);
+    for tile in [
+        small_tile::<colortype::RGB8>(3),
+        small_tile::<colortype::Gray16>(1),
+        small_tile::<colortype::GrayI8>(1),
+    ] {
+        let why = read(tile).unwrap_err();
+        assert!(why.contains("one band of unsigned 8-bit"), "{why}");
+    }
 }
