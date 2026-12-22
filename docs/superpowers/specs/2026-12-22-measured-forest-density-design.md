@@ -23,7 +23,9 @@ Decided by the maintainer (2026-12-22):
 - places without satellite data keep the random density of 9.9;
 - dwarf pine that the data shows as dense is right to be dense: real thickets are nearly impossible to cross;
 - the low values high up are real, from the maintainer's own experience of the area: above about 1800 m the growth is not
-  dense any more and goes down to 0, with more rock and grass.
+  dense any more and goes down to 0, with more rock and grass;
+- where only Hansen has data, a belt of low trees and pines is assumed above the highest trees it registers, with an
+  assumed density and randomness.
 
 ## 2. Goals, non-goals, anti-goals
 
@@ -66,9 +68,25 @@ What follows from the measurements:
   place looks like. The belt of 9.6, with patches on about 70 % of the ground, is much too green there.
 - **EU answers 0 outside its area** (0 around Kyiv and in most of a box in Belarus), and 255 only in part of it. A 0 is therefore
   ambiguous and the fetch has to resolve it (5.2).
-- **Hansen counts plants over 5 m only**, so it never says anything about dwarf pine.
+- **Hansen is defined as plants over 5 m, but registers some dwarf pine as trees**: in the Tatra it gives tree cover on 69 % of
+  the ground 200 to 300 m below its highest trees, where EU averages 6 %. So EU also misses dwarf pine in places.
 - **Hansen's files are 400 MB per 10° tile**, but every row is a strip of its own and the strips lie in order. The 530 rows
   of the example are one range of 8 MB.
+
+Hansen and EU around the *tree limit*, the highest 50 m step of real height in which Hansen has trees (cover of 30 % or more,
+no loss) on at least 10 % of the ground. Four areas of about 15 × 13 km:
+
+| | Berchtesgaden | Dolomites | Tatra | Pyrenees |
+|---|---|---|---|---|
+| tree limit | 1900 m | 2150 m | 1900 m | 2250 m |
+| ground with Hansen trees, 100 to 0 m below | 16 % | 18 % | 21 % | 17 % |
+| the same, 0 to 100 m above | 5 % | 4 % | 8 % | 5 % |
+| EU mean cover, 100 to 0 m below | 5 % | 17 % | 0 % | 17 % |
+| the same, 0 to 100 m above | 1 % | 3 % | 0 % | 5 % |
+| the same, 100 to 200 m above | 0 % | 0 % | 0 % | 1 % |
+
+Above the limit there is a belt, but it is thin: it has faded out 100 to 200 m higher. The fixed tree line of the alpine profile
+(2000 m) is 100 m too high for two of the areas and 150 to 250 m too low for the others.
 
 **Licences.** Hansen: CC BY 4.0, commercial use and changes allowed, with credit, licence link and a note of changes.
 EU: the data policy of the Copernicus Land Monitoring Service (<https://land.copernicus.eu/en/data-policy>) gives "full, open
@@ -107,7 +125,7 @@ attribution = "Hansen/UMD/Google/USGS/NASA, Global Forest Change v1.13; changed 
 licence = "CC BY 4.0"
 ```
 
-- `low_growth` (default `false`): the data also counts plants under 5 m, so it may be used in the dwarf-pine belt.
+- `low_growth` (default `false`): the data also counts low growth, so where it has a measurement no belt is assumed (5.5).
 - `non_commercial` (default `false`) as for imagery.
 - At a place, the **first file that has a measurement there** counts. A map across the border of the EU data therefore
   uses both.
@@ -124,14 +142,12 @@ licence = "CC BY 4.0"
    (15000 × 4100). A 0 counts as a measurement only if a value of 1 to 100 lies within 1 km (real); every other 0 becomes
    "no measurement". The window is fetched 1 km wider for this. If no value of 1 to 100 is left, the file is not
    written and not listed.
-2. **Hansen**, only if the EU data leaves forest without a measurement (or was not asked for). Forest here means the tree
-   cells of the land cover files the project lists, so that a lake or bare rock inside the EU causes no second download;
-   if the project lists none, any gap in the map's window counts.
+2. **Hansen**, always, because the belt uses it beside EU (5.5) and it is a download of a few MB.
    Only the rows of the window are downloaded, by range requests, from every 10° tile it touches. A pixel with a loss
    year becomes "no measurement", because the forest of the year 2000 is gone; the 1 km rule for a 0 applies as well.
    A tile that does not exist (404: sea, or beyond 80° N and 60° S) is no measurement.
 
-- `--source eu` and `--source hansen` fetch only the one named. The default is both, as above.
+- `--source eu` and `--source hansen` fetch only the one named. The default is both.
 - If a source cannot be reached the command fails, says which source, and names `--source` as the way around it. It never
   quietly takes the worse data. Files already complete stay, `naves.toml` is changed only at the end.
 - A file that is there is not fetched again, `--refresh` does so and replaces it.
@@ -181,16 +197,29 @@ What the data already contains is not applied a second time at a measured place:
 
 ### 5.5 The dwarf-pine belt
 
-Where a file with `low_growth` has a measurement, the belt follows it, in both directions. The cover here is the mean of the
-50 m disc over all ground, not only forest cells:
-
-- 60 % or more: a closed thicket, on the profiles that have thickets;
-- below 60 %: patches that cover the measured share of the ground, instead of the fixed share of the profile (70 % on the
-  alpine one); at 0 nothing but the few single trees of the Kampfzone.
+**Where EU has data** (a file with `low_growth`) the belt follows the measured cover, up and down. It is the larger of the
+values of all files at the place, because EU misses some dwarf pine that Hansen has. The cover is the mean of the 50 m disc over
+all ground, not only forest cells. The heights of the belt stay those of the bands.
 
 A 0 more than 1 km from any tree is "no measurement" in the file (5.2), which high ground often is. For the belt such a
-place counts as 0 if a measurement lies within 5 km; beyond that, and without a `low_growth` file, the belt keeps the noise
-of 9.6 and 9.7. The altitude and the grounds on which the belt may grow stay as they are.
+place counts as 0 if a measurement lies within 5 km.
+
+**Where only Hansen has data** the belt is assumed from the highest trees:
+
+- The *tree limit* of the map is found as in section 3, on the cells without EU data. The highest trees become the tree
+  line: the top band with trees ends there (it is stretched or cut), and the belt begins there.
+- The assumed cover is 30 % at the limit and falls evenly to 0 at 150 m real above it. A seeded noise (about 150 m real)
+  multiplies it by 0.5 to 1.5, so that the belt is patchy and its upper edge wanders. Where Hansen has more, its value counts.
+- The limit is used only if it is a real one: at least 100 m of height lie above it on the map, with trees on less than 10 % of that
+  ground, and it is no more than 400 m below the profile's tree line. A hill with a meadow on top is no tree line. It may be
+  any height above the profile's line (the Rocky Mountains). Otherwise the profile's line and belt stay.
+- A project with its own `[[vegetation.band]]` keeps its bands.
+
+**Without data** the belt keeps the noise of 9.6 and 9.7.
+
+In all measured or assumed belts, 60 % or more is a closed thicket (on the profiles that have thickets) and less gives
+patches that cover that share of the ground, instead of the profile's fixed share (70 % on the alpine one). At 0 only the
+few single trees of the Kampfzone stand. The grounds on which the belt may grow stay as they are.
 
 In the Berchtesgaden example the belt becomes mostly rock and grass, as in reality. The dense dwarf pine lies between 1400
 and 1800 m, below the belt's 2000 m: it becomes forest of the density measured, with the trees of its altitude band.
@@ -223,7 +252,9 @@ and 1800 m, below the belt's 2000 m: it becomes forest of the density measured, 
 - A meadow beside a wood does not thin the wood's edge. A half-measured map is random in the other half.
 - No tree cover file: the plants are the same, byte for byte, as before this feature.
 - Belt: 60 % and more gives a thicket, 20 % gives patches on about 20 % of the ground, a 0 near a measurement gives none; no
-  measurement within 5 km keeps the noise; a file without `low_growth` is ignored.
+  data at all keeps the noise; the larger of EU and Hansen counts.
+- Assumed belt: a synthetic mountain with trees up to 1700 m and up to 2600 m gets its belt right above them, about 30 % at the
+  bottom and none 150 m higher (plus the noise); a wooded hill, a hill with a meadow on top and own bands change nothing.
 - By hand, in the game (`tools/ingame-check`, Berchtesgaden): one loose and one closed wood beside the aerial photo, one
   place near the tree line, and the frame rate at the sites of the stands work.
 
@@ -249,4 +280,6 @@ These are my proposals, not decisions of the maintainer:
 7. The numbers: 50 m smoothing, 30 m clumps, 60 % for thickets, 1 km for a real 0.
 8. The data never changes species, not even in the dense conifer stands below the tree line: they stay where the noise puts
    them, and only their closeness is measured.
-9. Hansen is fetched for a map inside the EU only when real forest there has no measurement.
+9. The assumed belt: 30 % at the tree limit, gone 150 m above, noise of 0.5 to 1.5. The measurements would allow about 5 %; I
+   took more because EU misses dwarf pine. To be judged in the game.
+10. On maps with only Hansen the tree line itself moves to the highest trees, which also raises or lowers the forest's top.
