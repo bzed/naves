@@ -868,6 +868,9 @@ impl Span<'_> {
 }
 
 /// The half width of what the line of a crossing takes: half the road, or half the rail bed.
+/// The cosine of the most a road may turn at a node and still go straight on (60 degrees).
+const THROUGH_COS: f64 = 0.5;
+
 fn half_width(line: &CrossLine<'_>, tracks: &dyn Fn(&Stretch) -> u8) -> f64 {
     if !line.rail {
         line.stretch.family.width_m() / 2.0
@@ -1029,14 +1032,10 @@ fn take(out: &mut LeftOut, crossed: &Crossed<'_>, index: &LineIndex<'_>, crossin
             SpanKind::Ford => cell,
         };
     let clear_m = half + cell;
-    // the line of the crossing and the lines that go on from its two ends, as far as the span can reach
+    // the line of the crossing and, where it lies on or next to an end of the line, the lines that carry the road on
+    // from there, as far as the span can reach
     let far = CROSSING_REACH_MAX_M + clear_m + cell;
-    let mut members: BTreeSet<usize> = BTreeSet::from([line]);
-    for node in [l.stretch.start, l.stretch.end] {
-        if let Some(next) = at_node.get(&(l.rail, node)) {
-            members.extend(next.iter().copied());
-        }
-    }
+    let members = crossing_road(lines, at_node, line, crossing.at, clear_m + cell);
     let near: Vec<(Pt, Pt)> = members
         .iter()
         .filter_map(|&i| lines.get(i))
@@ -1081,6 +1080,71 @@ fn take(out: &mut LeftOut, crossed: &Crossed<'_>, index: &LineIndex<'_>, crossin
     {
         out.fords.push(zone);
     }
+}
+
+/// The line `line` and the lines that carry its road on through an end node at most `next_m` from the crossing `at`:
+/// those that go straight on there, and the only other line of the same family at a node, however it bends. A road or
+/// path that leaves the node to run beside the water is none of them.
+fn crossing_road(
+    lines: &[CrossLine<'_>],
+    at_node: &BTreeMap<(bool, i64), Vec<usize>>,
+    line: usize,
+    at: Pt,
+    next_m: f64,
+) -> BTreeSet<usize> {
+    let mut members = BTreeSet::from([line]);
+    let Some(l) = lines.get(line) else {
+        return members;
+    };
+    for (node, from_start) in [(l.stretch.start, true), (l.stretch.end, false)] {
+        let Some(next) = at_node.get(&(l.rail, node)) else {
+            continue;
+        };
+        let points = &l.stretch.points;
+        let Some(&end) = (if from_start {
+            points.first()
+        } else {
+            points.last()
+        }) else {
+            continue;
+        };
+        if (end.0 - at.0).hypot(end.1 - at.1) > next_m {
+            continue;
+        }
+        let Some(back) = heading_from(points, from_start, next_m) else {
+            continue;
+        };
+        let others: Vec<usize> = next.iter().copied().filter(|&i| i != line).collect();
+        for &i in &others {
+            let Some(other) = lines.get(i) else {
+                continue;
+            };
+            let only = others.len() == 1 && other.stretch.family == l.stretch.family;
+            let straight = heading_from(&other.stretch.points, other.stretch.start == node, next_m)
+                .is_some_and(|out| -(out.0 * back.0 + out.1 * back.1) >= THROUGH_COS);
+            if only || straight {
+                members.insert(i);
+            }
+        }
+    }
+    members
+}
+
+/// The unit heading in which a line leaves its first (`from_start`) or last point, read to the first point `reach_m`
+/// away, or to its other end.
+fn heading_from(points: &[Pt], from_start: bool, reach_m: f64) -> Option<Pt> {
+    let mut ordered: Vec<Pt> = points.to_vec();
+    if !from_start {
+        ordered.reverse();
+    }
+    let (&first, rest) = ordered.split_first()?;
+    let far = rest
+        .iter()
+        .find(|p| (p.0 - first.0).hypot(p.1 - first.1) >= reach_m)
+        .or_else(|| rest.last())?;
+    let (dx, dy) = (far.0 - first.0, far.1 - first.1);
+    let length = dx.hypot(dy);
+    (length > 0.0).then(|| (dx / length, dy / length))
 }
 
 fn ford_zone(

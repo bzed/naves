@@ -389,7 +389,9 @@ from the size of the water:
 
 At a culvert the bed and the water pieces stop half the road's width plus 2 m from its line (half the rail bed's for a
 railway), at most 40 m along the water from the crossing, and the ground there is left as it was; no pipe is placed,
-except under an OpenStreetMap bridge that becomes one. A railway never fords, an abandoned line gets no bridge, a tunnel
+except under an OpenStreetMap bridge that becomes one. Further along the water than two cells from that stretch only the
+ground under the road itself is kept from the bed, and a road or a path that leaves the road at a node to run beside the
+water takes nothing of it. A railway never fords, an abandoned line gets no bridge, a tunnel
 and a place inside a lake cross nothing. The progress output counts the crossings of each kind. In the grid height
 solve the ground at a ford comes down to the bed over a few metres only, so look at `road_misses_terrain` there.
 

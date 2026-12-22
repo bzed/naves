@@ -972,12 +972,23 @@ impl<'a> Taken<'a> {
                     && along <= s.to_m + CROSSING_REACH_MAX_M
             })
             .any(|s| {
+                // beside the span all the road's footprint reads is kept, further along the water what lies under it
+                let beside = along >= s.from_m - CLEAR_PAST_CELLS * self.cell
+                    && along <= s.to_m + CLEAR_PAST_CELLS * self.cell;
+                let clear = if beside {
+                    s.clear_m
+                } else {
+                    s.clear_m - self.cell
+                };
                 s.line
                     .iter()
-                    .any(|&(a, b)| segment_distance(p, a, b) <= s.clear_m)
+                    .any(|&(a, b)| segment_distance(p, a, b) <= clear)
             })
     }
 }
+
+/// How many cells past a span the ground a road reads beside its own width is still kept from the bed.
+const CLEAR_PAST_CELLS: f64 = 2.0;
 
 /// How much the ground read on the centre line of a reach may stand over its water before the bed is dug deeper, in metres:
 /// the rounding of the arithmetic.

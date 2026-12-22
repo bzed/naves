@@ -901,3 +901,101 @@ fn the_bed_beside_a_culvert_is_never_dug_out_of_all_proportion() {
         worst.3
     );
 }
+
+#[test]
+fn a_road_beside_the_water_that_shares_a_node_with_the_crossing_one_is_no_part_of_the_culvert() {
+    // the second road leaves the crossing one 4 m beside the stream and runs along it
+    let crossing = road(
+        2,
+        &[],
+        &[
+            (21, (200.0, 120.0)),
+            (5, (200.0, 204.0)),
+            (22, (200.0, 280.0)),
+        ],
+    );
+    let beside = road(3, &[], &[(5, (200.0, 204.0)), (31, (280.0, 204.0))]);
+    let map = Map::new(vec![eastward(WaterClass::Stream), crossing, beside]);
+    let spans = map.left_out().spans.remove("1#0").unwrap();
+    assert!(
+        spans[0].to_m - spans[0].from_m < 15.0,
+        "the span runs along the road beside the water: {spans:?}"
+    );
+    let levels = map.levels();
+    let (carved, _) = carve(
+        &map.base,
+        &map.net,
+        &levels,
+        &map.left_out().spans,
+        3.0,
+        &LakePlanes::default(),
+    );
+    assert!(vertex(&carved.heightmap, 226.0, 200.0) < vertex(&map.base, 226.0, 200.0) - 0.4);
+}
+
+#[test]
+fn a_road_cut_next_to_the_water_keeps_the_span_of_the_whole_road() {
+    let whole = Map::new(vec![eastward(WaterClass::Stream), northward(2, 200.0)]);
+    let south = road(2, &[], &[(20, (200.0, 120.0)), (5, (200.0, 201.0))]);
+    let north = road(3, &[], &[(5, (200.0, 201.0)), (31, (200.0, 280.0))]);
+    let cut = Map::new(vec![eastward(WaterClass::Stream), south, north]);
+    let span = |map: &Map| {
+        let spans = map.left_out().spans.remove("1#0").unwrap();
+        assert_eq!(spans.len(), 1, "{spans:?}");
+        (spans[0].from_m, spans[0].to_m)
+    };
+    let (want, got) = (span(&whole), span(&cut));
+    assert!(
+        (want.0 - got.0).abs() < 0.5 && (want.1 - got.1).abs() < 0.5,
+        "{got:?}, not {want:?}"
+    );
+}
+
+#[test]
+fn beyond_two_cells_of_a_span_only_the_ground_under_the_road_is_kept() {
+    // the road crosses the stream and turns to run 8 m beside it: past the span only its own width is held
+    let way = road(
+        2,
+        &[],
+        &[
+            (21, (200.0, 120.0)),
+            (22, (200.0, 208.0)),
+            (23, (280.0, 208.0)),
+        ],
+    );
+    let base = grid(4.0, 400.0, |x, _| 100.0 - x * 0.001);
+    let map = Map::on(vec![eastward(WaterClass::Stream), way], base);
+    let taken = map.left_out();
+    let (carved, _) = carve(
+        &map.base,
+        &map.net,
+        &map.levels(),
+        &taken.spans,
+        3.0,
+        &LakePlanes::default(),
+    );
+    assert!(
+        vertex(&carved.heightmap, 228.0, 200.0) < vertex(&map.base, 228.0, 200.0) - 0.4,
+        "the stream is not dug 8 m beside the road: {:?}",
+        taken.spans
+    );
+}
+
+#[test]
+fn a_road_that_goes_on_in_another_way_counts_although_it_bends_there() {
+    // no junction: the second way is the same road, and its footprint beside the crossing keeps its ground
+    let south = road(2, &[], &[(20, (200.0, 120.0)), (5, (200.0, 202.0))]);
+    let east = road(3, &[], &[(5, (200.0, 202.0)), (31, (280.0, 202.0))]);
+    let map = Map::new(vec![eastward(WaterClass::Stream), south, east]);
+    let (carved, _) = carve(
+        &map.base,
+        &map.net,
+        &map.levels(),
+        &map.left_out().spans,
+        3.0,
+        &LakePlanes::default(),
+    );
+    assert!(
+        (vertex(&carved.heightmap, 206.0, 200.0) - vertex(&map.base, 206.0, 200.0)).abs() < 1e-6
+    );
+}
