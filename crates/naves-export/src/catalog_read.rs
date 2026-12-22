@@ -716,6 +716,13 @@ mod tests {
     }
 
     #[test]
+    fn an_extra_archive_is_unpacked_into_the_folder_its_models_name() {
+        for extra in &EXTRA_ARCHIVES {
+            assert_eq!(format!("{}\\", extra.to.join("\\")), extra.models);
+        }
+    }
+
+    #[test]
     fn every_archive_the_catalog_reads_is_unpacked_for_binarize() {
         // a model of an archive that is not unpacked cannot be opened by binarize, which fails the build
         for archive in ARCHIVES.iter().filter(|a| !a.required) {
