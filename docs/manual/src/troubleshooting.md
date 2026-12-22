@@ -473,8 +473,8 @@ Water where it should not be seen. Three cases give the finding:
   slope or beside a lake that backs it up; the level solve's finding `waterway_uphill` then says why.
 - **An end at a culvert.** The water sheet stops where a road or a railway takes it under, or where all the other water
   at a node runs in a culvert (a `tunnel=culvert` way of its own). Where the edge of the sheet there stands more than
-  0.3 m over the ground, which is where the road or its earthwork lies lower than the water, and no other water lies
-  over that place, the finding says "ends in the air at a culvert" with the worst place and how many ends of the reach
+  0.3 m over the ground, which is where the road or its earthwork lies lower than the water, and no other piece of
+  water lies over that place, the finding says "ends in the air at a culvert" with the worst place and how many ends of the reach
   are open.
 - **A lake.** A lake is covered with square planes of the game (`lake_50x50`) turned to the narrowest rectangle around its
   outline, and only where they meet the map and touch the lake's water. The ground inside a plane but outside the lake's

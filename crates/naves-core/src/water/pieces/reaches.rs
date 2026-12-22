@@ -954,7 +954,7 @@ const ACROSS_STEP_M: f64 = 0.5;
 type PieceBox = GeomWithData<Rectangle<[f64; 2]>, (usize, usize)>;
 
 /// The [`Rule::WaterLeak`] finding of each reach, in the order of `reaches` and their `sheets`. A place at an end of one
-/// reach that lies under the sheet of another, no lower than [`COVER_TOL_M`] under it, is not open.
+/// reach that lies under another piece of water, no lower than [`COVER_TOL_M`] under it, is not open.
 pub(super) fn leak_findings(reaches: &[Reach], sheets: &[Sheet]) -> Vec<Option<Violation>> {
     let pieces: Vec<PieceBox> = sheets
         .iter()
@@ -971,23 +971,22 @@ pub(super) fn leak_findings(reaches: &[Reach], sheets: &[Sheet]) -> Vec<Option<V
         })
         .collect();
     let tree = RTree::bulk_load(pieces);
-    let covered = |own: usize, face: &Face| {
+    // the piece whose end it is does not reach the place, so that any piece there is another one
+    let covered = |face: &Face| {
         tree.locate_all_at_point([face.at.0, face.at.1])
             .any(|found| {
                 let (i, k) = found.data;
-                i != own
-                    && sheets
-                        .get(i)
-                        .and_then(|sheet| sheet.pieces.get(k))
-                        .and_then(|piece| surface_within(piece, face.at))
-                        .is_some_and(|surface| surface >= face.surface - COVER_TOL_M)
+                sheets
+                    .get(i)
+                    .and_then(|sheet| sheet.pieces.get(k))
+                    .and_then(|piece| surface_within(piece, face.at))
+                    .is_some_and(|surface| surface >= face.surface - COVER_TOL_M)
             })
     };
     reaches
         .iter()
         .zip(sheets)
-        .enumerate()
-        .map(|(own, (reach, sheet))| {
+        .map(|(reach, sheet)| {
             let open: Vec<Face> = sheet
                 .leak
                 .ends
@@ -995,7 +994,7 @@ pub(super) fn leak_findings(reaches: &[Reach], sheets: &[Sheet]) -> Vec<Option<V
                 .filter_map(|places| {
                     places
                         .iter()
-                        .filter(|face| !covered(own, face))
+                        .filter(|face| !covered(face))
                         .copied()
                         .max_by(|a, b| a.over.total_cmp(&b.over))
                 })

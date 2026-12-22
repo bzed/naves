@@ -444,7 +444,7 @@ All notable changes to this project are documented here. The format follows
 ### Fixed
 
 - **A water sheet that ends in the air at a `tunnel=culvert` way is told**: only the ends a road's culvert made were
-  read. An end that lies under another water's sheet is not told, and the finding says how many ends of the reach are
+  read. An end that lies under another piece of water is not told, and the finding says how many ends of the reach are
   open. With the water stage on only.
 
 - **A culvert inside the bed of a wide river leaves no ridge there**: the ground on the culvert's line was kept out of

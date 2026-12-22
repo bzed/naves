@@ -1148,12 +1148,18 @@ fn a_culvert_inside_the_bed_of_a_river_leaves_no_ridge_there() {
 /// A stream under no road that goes on in a `tunnel=culvert` way of its own from x = 200 to x = 230, with the ground from
 /// there on `drop_m` lower, and `beside` further waters. The findings of water standing open at an end.
 fn node_faces(drop_m: f32, beside: Vec<Feature>) -> Vec<Violation> {
+    let first = water(
+        1,
+        WaterClass::Stream,
+        &[(1, (20.0, 200.0)), (2, (200.0, 200.0))],
+    );
+    node_faces_of(first, drop_m, beside)
+}
+
+/// [`node_faces`] with `first` as the stream that ends at the culvert's node (200, 200).
+fn node_faces_of(first: Feature, drop_m: f32, beside: Vec<Feature>) -> Vec<Violation> {
     let mut features = vec![
-        water(
-            1,
-            WaterClass::Stream,
-            &[(1, (20.0, 200.0)), (2, (200.0, 200.0))],
-        ),
+        first,
         water_tagged(
             2,
             WaterClass::Stream,
@@ -1218,6 +1224,28 @@ fn an_end_under_the_sheet_of_another_water_is_not_told() {
         &[(91, (60.0, 201.5)), (92, (340.0, 201.5))],
     );
     let found = node_faces(2.0, vec![past]);
+    assert!(
+        !found.iter().any(|v| v.message.contains("1#0")),
+        "{found:?}"
+    );
+}
+
+#[test]
+fn an_end_under_another_stretch_of_its_own_water_is_not_told() {
+    // the stream runs past the place where it ends, turns and comes back to the culvert
+    let first = water(
+        1,
+        WaterClass::Stream,
+        &[
+            (11, (60.0, 201.5)),
+            (12, (300.0, 201.5)),
+            (13, (300.0, 240.0)),
+            (14, (170.0, 240.0)),
+            (15, (170.0, 200.0)),
+            (2, (200.0, 200.0)),
+        ],
+    );
+    let found = node_faces_of(first, 2.0, Vec::new());
     assert!(
         !found.iter().any(|v| v.message.contains("1#0")),
         "{found:?}"
