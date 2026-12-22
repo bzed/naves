@@ -31,6 +31,9 @@ use naves_export::navmesh_server::{DATA_PORT, DataServer, ServerOptions, Stopper
 use naves_export::osm_fetch::{OVERPASS_ENDPOINT, fetch_osm};
 use naves_export::osm_import::{ImportOutcome, import_with};
 use naves_export::tools::Tools;
+use naves_export::treecover_fetch::{
+    Endpoints as TreecoverEndpoints, Source, TreeCoverRequest, fetch_treecover,
+};
 use naves_export::weather_fetch::{API_KEY_ENV, archive_base, fetch_weather};
 
 use crate::output;
@@ -147,6 +150,11 @@ enum Command {
         #[command(subcommand)]
         action: LandcoverAction,
     },
+    /// Fetch measured tree cover (Hansen Global Forest Change) for the area of a project.
+    Treecover {
+        #[command(subcommand)]
+        action: TreecoverAction,
+    },
     /// Keep the project's own copy of the OpenStreetMap data of its area.
     Osm {
         #[command(subcommand)]
@@ -187,6 +195,27 @@ enum LandcoverAction {
         /// The project folder (default: the current folder).
         dir: Option<PathBuf>,
     },
+}
+
+#[derive(Subcommand)]
+enum TreecoverAction {
+    /// Fetch the tree cover of the map into the `treecover` folder and list it in `sources.tree_cover`.
+    Fetch {
+        /// The project folder (default: the current folder).
+        dir: Option<PathBuf>,
+        /// Where the tree cover comes from.
+        #[arg(long, value_enum, default_value = "hansen")]
+        source: TreecoverSource,
+        /// Fetch again what is already there.
+        #[arg(long)]
+        refresh: bool,
+    },
+}
+
+#[derive(Clone, Copy, clap::ValueEnum)]
+enum TreecoverSource {
+    /// Hansen Global Forest Change, worldwide, 30 m.
+    Hansen,
 }
 
 #[derive(Subcommand)]
@@ -318,6 +347,13 @@ pub fn run(cli: Cli) -> Result<()> {
             LandcoverAction::Fetch { dir } => {
                 landcover_fetch(&dir.unwrap_or_else(|| PathBuf::from(".")))
             }
+        },
+        Command::Treecover { action } => match action {
+            TreecoverAction::Fetch {
+                dir,
+                source,
+                refresh,
+            } => treecover_fetch(&dir.unwrap_or_else(|| PathBuf::from(".")), source, refresh),
         },
         Command::Osm { action } => match action {
             OsmAction::Import { dir, refresh } => {
@@ -1081,6 +1117,36 @@ fn landcover_fetch(dir: &Path) -> Result<()> {
         output::result(&format!("Added {}", file.display()));
     }
     output::result("naves.toml lists the files; `naves build` uses them.");
+    Ok(())
+}
+
+/// `naves treecover fetch`: downloads the tree cover of the project and lists it in `sources.tree_cover`.
+fn treecover_fetch(dir: &Path, source: TreecoverSource, refresh: bool) -> Result<()> {
+    let project = Project::load(dir)?;
+    output::note(
+        "Tree cover from Hansen Global Forest Change (https://glad.earthengine.app/view/global-forest-change), \
+         CC BY 4.0; the share of the ground under crowns at 30 m",
+    );
+    let TreecoverSource::Hansen = source;
+    let request = TreeCoverRequest {
+        source: Some(Source::Hansen),
+        refresh,
+    };
+    let files = fetch_treecover(
+        dir,
+        &project,
+        &TreecoverEndpoints::default(),
+        &request,
+        &|line| {
+            output::note(line);
+        },
+    )?;
+    for file in &files {
+        output::result(&format!("Added {}", file.display()));
+    }
+    if !files.is_empty() {
+        output::result("naves.toml lists the files; `naves build` does not use them yet.");
+    }
     Ok(())
 }
 

@@ -102,3 +102,26 @@ fn osm_overpass_json_seeds() {
     }
     assert!(seen >= 4, "seeds in {}", dir.display());
 }
+
+#[test]
+fn hansen_tile_seeds() {
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fuzz/corpus/hansen_tile");
+    let mut seen = 0;
+    for entry in std::fs::read_dir(&dir).unwrap() {
+        let path = entry.unwrap().path();
+        let name = path.file_name().unwrap().to_string_lossy().into_owned();
+        let bytes = std::fs::read(&path).unwrap();
+        let result = naves_export::treecover_fetch::hansen::read_tile(
+            std::io::Cursor::new(bytes),
+            16,
+            2..14,
+            3..11,
+        );
+        match name.as_str() {
+            "valid" => assert_eq!(result.unwrap().len(), 12 * 8),
+            _ => assert!(result.is_err(), "seed {name}"),
+        }
+        seen += 1;
+    }
+    assert!(seen >= 4, "seeds in {}", dir.display());
+}

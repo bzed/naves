@@ -190,7 +190,8 @@ non_commercial = true
 ### `[[sources.tree_cover]]`
 
 Measured tree cover density: how much of the ground is under tree crowns. One block per file, in order of
-preference: at a place, the first file that has a measurement there counts. The build does not read these files yet.
+preference: at a place, the first file that has a measurement there counts. [`naves treecover fetch`](cli.md#naves-treecover-fetch) gets a file for any place on earth. The build does not
+read these files yet.
 
 ```toml
 [[sources.tree_cover]]
@@ -201,7 +202,7 @@ low_growth = true
 
 [[sources.tree_cover]]
 path = "treecover/hansen_gfc_v1.13.tif"
-attribution = "Hansen/UMD/Google/USGS/NASA, Global Forest Change v1.13; changed by Náves"
+attribution = "Hansen/UMD/Google/USGS/NASA, Global Forest Change v1.13, https://glad.earthengine.app/view/global-forest-change; changed by Náves"
 licence = "CC BY 4.0"
 ```
 

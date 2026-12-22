@@ -38,6 +38,19 @@ small crop of it.
 WorldCover is licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). If you publish a map made
 from it, keep this attribution with the map (`naves build` writes it to `ATTRIBUTION.txt` in the mod folder).
 
+## Tree cover: Hansen Global Forest Change
+
+`naves treecover fetch` downloads the area of the project from the Global Forest Change data, version 1.13 (tree cover of
+the year 2000 and the years of forest loss).
+
+> Hansen/UMD/Google/USGS/NASA, Global Forest Change v1.13,
+> https://glad.earthengine.app/view/global-forest-change; changed by Náves
+
+The data is licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/): name the source, link the licence
+and say that the data was changed (Náves takes out the lost forest and the zeros far from any tree). The fetch writes
+this credit into `naves.toml`; the build does not use tree cover yet. The publication of the data is Hansen, M. C. et
+al. (2013), High-Resolution Global Maps of 21st-Century Forest Cover Change, Science 342: 850-853.
+
 ## Map data: OpenStreetMap
 
 Náves can read OpenStreetMap extracts to paint water, rock and built-up areas, and its test files contain a small

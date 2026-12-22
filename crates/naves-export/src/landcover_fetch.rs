@@ -105,7 +105,7 @@ pub fn worldcover_url(base: &str, tile: &str) -> String {
 
 /// The agent the tiles are fetched with: `https` only, unless `base` is a plain `http` address (a mirror, or the
 /// server the tests run on this machine).
-fn agent_for(base: &str) -> ureq::Agent {
+pub(crate) fn agent_for(base: &str) -> ureq::Agent {
     ureq::Agent::config_builder()
         .https_only(!base.starts_with("http://"))
         .max_redirects(5)

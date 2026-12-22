@@ -371,6 +371,20 @@ fn landcover_fetch_without_a_project_names_the_folder() {
 }
 
 #[test]
+fn treecover_fetch_help_names_the_source_option() {
+    let home = tempfile::tempdir().unwrap();
+    let out = naves(home.path())
+        .args(["treecover", "fetch", "--help"])
+        .assert()
+        .success();
+    let text = stdout(&out);
+    assert!(text.contains("[DIR]"), "{text}");
+    assert!(text.contains("--source"), "{text}");
+    assert!(text.contains("hansen"), "{text}");
+    assert!(text.contains("--refresh"), "{text}");
+}
+
+#[test]
 fn weather_fetch_help() {
     let home = tempfile::tempdir().unwrap();
     let out = naves(home.path())

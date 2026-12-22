@@ -155,6 +155,12 @@ roads, buildings and the like, not those of a bush. The other candidates to judg
 `betulanana` and `betulahumilis` (Sakhal), are not part of the default: a boreal belt takes the cold climate's bushes
 of the tag file, and Sakhal's dwarf birch only once the tag file says every install has it.
 
+## Measured tree cover
+
+[`naves treecover fetch`](cli.md#naves-treecover-fetch) gets the share of the ground under crowns that satellites
+measured, and lists it in [`sources.tree_cover`](project-file.md#sourcestree_cover). The build does not use it yet: the
+density of a forest is still the one described below.
+
 ## Stands and crowns
 
 The forest is not one even carpet. It consists of **stands**: a connected wood under 5 ha real is one stand, a larger

@@ -192,6 +192,34 @@ An error leaves the files that were written in place and `naves.toml` as it was.
 project 2021, CC BY 4.0, which the built map credits. See [Getting started](getting-started.md#ground-from-real-data)
 and [Project file](project-file.md).
 
+## `naves treecover fetch`
+
+```sh
+naves treecover fetch [DIR] [--source hansen] [--refresh]
+```
+
+Fetches the measured tree cover (the share of the ground under crowns) of the area of the project in `DIR` (default: the
+current folder) plus a margin of 2 km, and lists the file in `sources.tree_cover` of `naves.toml`. **`naves build` does
+not use tree cover files yet**, and `naves fetch` does not get them.
+
+`--source` names where the data comes from. There is one source, `hansen` (the default): the worldwide
+[Hansen Global Forest Change](https://glad.earthengine.app/view/global-forest-change) data version 1.13, at 30 m, the
+cover of the year 2000. Only the rows of the map are downloaded from its 10° tiles (about 400 MB each), by range
+requests from `https://storage.googleapis.com/earthenginepartners-hansen/GFC-2025-v1.13/`; for a map of 16 km that is
+about 30 MB. One fetch downloads at most 1 GiB.
+
+It writes, inside the project:
+
+- `treecover/hansen_gfc_v1.13.tif`: 0 to 100 percent of the ground under crowns, 255 for **no measurement**;
+- the entry of that file in `sources.tree_cover`, with its credit and the licence CC BY 4.0, at the end of the list (an
+  entry with the same path is replaced where it stands).
+
+No measurement means: forest was lost after 2000 (up to 2025), there is no tile (sea, beyond 80° N or 60° S), or the
+value is 0 and there is no tree cover within 1 km. If nothing is measured in the whole area, no file is written.
+
+A file that is there and covers the map is not fetched again; `--refresh` fetches it again. After the area was moved or
+grown the file no longer covers it and is fetched again. An error leaves `naves.toml` as it was.
+
 ## `naves mcp`
 
 ```sh
