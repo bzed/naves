@@ -1077,6 +1077,43 @@ fn a_stream_beside_another_one_is_not_dug_into_its_culvert() {
     );
 }
 
+#[test]
+fn a_culvert_inside_the_bed_of_a_river_leaves_no_ridge_there() {
+    // a stream ends in the river, and a road crosses it just before its mouth, inside the river's bed
+    let river = water(
+        1,
+        WaterClass::River,
+        &[
+            (1, (20.0, 200.0)),
+            (100, (200.0, 200.0)),
+            (2, (380.0, 200.0)),
+        ],
+    );
+    let stream = water(
+        3,
+        WaterClass::Stream,
+        &[(31, (200.0, 280.0)), (100, (200.0, 200.0))],
+    );
+    let way = road(2, &[], &[(20, (190.0, 212.0)), (21, (210.0, 212.0))]);
+    let map = Map::new(vec![river, stream, way]);
+    let taken = map.left_out();
+    assert!(taken.spans.keys().eq(["3#0"]), "{:?}", taken.spans);
+    let (carved, _) = carve(
+        &map.base,
+        &map.net,
+        &map.levels(),
+        &taken.spans,
+        3.0,
+        &LakePlanes::default(),
+    );
+    // the river's bed is as deep on the stream's line as beside it
+    let (on, beside) = (
+        vertex(&carved.heightmap, 200.0, 206.0),
+        vertex(&carved.heightmap, 150.0, 206.0),
+    );
+    assert!(on < beside + 0.2, "{on} against {beside}");
+}
+
 /// The findings of water standing open at a span's end: the stream of [`eastward`] under a road, its ground over the
 /// whole culvert `drop_m` lower.
 fn faces(drop_m: f32) -> Vec<Violation> {

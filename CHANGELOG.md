@@ -443,6 +443,9 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- **A culvert inside the bed of a wide river leaves no ridge there**: the ground on the culvert's line was kept out of
+  the river's bed and stood 2 m over it. With the water stage on only.
+
 - **The stream pieces beside a culvert no longer move with the maths library**: where a road crosses a stream squarely,
   the end of the stretch left out fell exactly on its limit, and the last bits decided it, so two machines built worlds
   whose pieces stood 0.25 m apart. With the water stage on only.

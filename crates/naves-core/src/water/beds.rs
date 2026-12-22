@@ -853,9 +853,10 @@ fn dig_reach(
     }
     // a vertex that is nearer to the line of a culvert than to this reach's own is the culvert's: no bed of this one
     let apart = |vertex: usize| {
-        culverts
-            .get(&vertex)
-            .is_some_and(|&theirs| nearest.get(&vertex).is_none_or(|&(own, _)| theirs < own))
+        narrow
+            && culverts
+                .get(&vertex)
+                .is_some_and(|&theirs| nearest.get(&vertex).is_none_or(|&(own, _)| theirs < own))
     };
     // the parts a crossing takes are its own (water plan Task 7): no bed, no bank and no cut there
     let taken = Taken::of(spans, depth_m, base);
