@@ -885,11 +885,17 @@ fn a_reach_longer_than_the_nodes_can_follow_gives_a_warning() {
 fn a_river_with_one_open_side_reaches_to_the_top_half_width_and_a_stream_does_not() {
     // The ground closes 3 m east of the line and never to the west. A river's open side counts as its channel's crest, so
     // the piece is as wide as the channel; a stream takes the closed side alone.
-    let base = grid(1.0, 600.0, |x, _| if x >= 303.0 { 103.0 } else { 100.0 });
-    for (class, bed, wide) in [
-        (WaterClass::River, 14.0, true),
-        (WaterClass::Stream, 12.0, false),
+    // Where the open side lies more than half a metre under the water, a river's piece stays off it too.
+    for (class, bed, open_ground, wide) in [
+        (WaterClass::River, 14.0, 100.6, true),
+        (WaterClass::River, 14.0, 100.0, false),
+        (WaterClass::Stream, 12.0, 100.6, false),
     ] {
+        let base = grid(
+            1.0,
+            600.0,
+            |x, _| if x >= 303.0 { 103.0 } else { open_ground },
+        );
         let net = one_reach("1#0", class, bed, bent_line((300.0, 100.0), &[0.0], 200.0));
         let mut levels = levels_of(&net, &base);
         levels

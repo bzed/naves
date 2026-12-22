@@ -360,9 +360,14 @@ fn points_at(points: &[Pt], arcs: &[f64]) -> Vec<Pt> {
     out
 }
 
+/// How far under the water the ground at the design crest of an open side of a river may lie for the piece to reach there, in
+/// metres: over ground that falls away further the edge of the piece would stand in the air.
+const OPEN_CREST_DROP_M: f64 = 0.5;
+
 /// How far to one side of `p` the ground stays under `level` (the piece adds [`WIDTH_SURPLUS_M`] in [`scale_for`]), for the side that closes within
-/// `limit` metres; the wider closed side, or `None` where neither closes. An `open` side, where the other one closes,
-/// counts as `open` metres wide (a river's design crest), or not at all where it is `None`.
+/// `limit` metres; the wider closed side, or `None` where neither closes. A side that does not close, where the other one
+/// does, counts as `open` metres wide (a river's design crest) if the ground there is at most [`OPEN_CREST_DROP_M`] under
+/// `level`, and else, or where `open` is `None`, not at all.
 fn closed_half(
     base: &Heightmap,
     p: Pt,
@@ -373,7 +378,7 @@ fn closed_half(
 ) -> Option<f64> {
     let normal = (-tangent.1, tangent.0);
     let mut best: Option<f64> = None;
-    let mut one_open = false;
+    let mut open_half: Option<f64> = None;
     for sign in [1.0_f64, -1.0] {
         let mut across = 0.0_f64;
         let mut closed = false;
@@ -389,13 +394,14 @@ fn closed_half(
         if closed {
             let half = across;
             best = Some(best.map_or(half, |have: f64| have.max(half)));
+        } else if let Some(crest) = open {
+            let at = (p.0 + sign * normal.0 * crest, p.1 + sign * normal.1 * crest);
+            if level - f64::from(base.sample(at.0, at.1).height) <= OPEN_CREST_DROP_M {
+                open_half = Some(crest);
+            }
         }
-        one_open |= !closed;
     }
-    match open.filter(|_| one_open) {
-        Some(crest) => best.map(|half| half.max(crest)),
-        None => best,
-    }
+    best.map(|half| open_half.map_or(half, |crest| half.max(crest)))
 }
 
 /// The run from `from` to `to` metres along `reach`, or `None` for one too short or one with no surface.

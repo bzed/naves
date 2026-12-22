@@ -472,11 +472,9 @@ fn a_creek_ends_where_the_creek_it_flows_into_begins_also_where_that_one_is_not_
         .reach_surface
         .get("1#0")
         .expect("the creek is not taken down to where the next one begins");
-    assert!(
-        at(surface, 150.0) < 501.0,
-        "the creek hangs at {}",
-        at(surface, 150.0)
-    );
+    // the next creek's water starts at its banks' top less the freeboard of 0.3 m
+    let end = surface[surface.len() - 1].1;
+    assert!((end - 499.7).abs() < 1e-6, "the creek ends at {end}");
 }
 
 /// A stream that goes on past a fork where a creek, dug 10 m down, branches off: the creek carries no water and does not
