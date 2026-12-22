@@ -20,7 +20,9 @@ env:
 
 jobs:
   check:
-    runs-on: ubuntu-latest
+    # 24.04, not latest: the maths library of the 26.04 runner (amd64v3 build of glibc) rounds the last bits differently,
+    # and the digest goldens of naves-export (report.json, test.wrp) hold those bits.
+    runs-on: ubuntu-24.04
     env:
       # The drawing tests of naves-render run on lavapipe and fail without an adapter.
       NAVES_GPU_TESTS: "1"
@@ -44,7 +46,9 @@ jobs:
       - run: make ca-bundle
 
   coverage:
-    runs-on: ubuntu-latest
+    # 24.04, not latest: the maths library of the 26.04 runner (amd64v3 build of glibc) rounds the last bits differently,
+    # and the digest goldens of naves-export (report.json, test.wrp) hold those bits.
+    runs-on: ubuntu-24.04
     env:
       NAVES_GPU_TESTS: "1"
     steps:
