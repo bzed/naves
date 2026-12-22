@@ -22,7 +22,8 @@ All notable changes to this project are documented here. The format follows
   falls at a joint and never rises downstream. A 24 m river with one bend of a right angle takes 5 pieces, a winding
   kilometre of stream about 110. Each piece is as wide as the trough its own stretch needs, measured on the ground the
   carve left, plus 0.3 m each side hidden in the bank; a side of the trough that does not close within the channel's
-  crest and one more terrain cell is open and gives no width. A river wider than a piece is laid with up to 4 rows
+  crest and one more terrain cell is open and gives no width (on a river, where the other side closes, it counts as the
+  channel's crest). A river wider than a piece is laid with up to 4 rows
   side by side that overlap by 2 m at least. The origin of a piece stands below the water it shows by the amount the
   game shows (`river_24` 0.17 m, `stream_14` 0.09 m, a lake plane 0.10 m). Lakes are covered with `lake_50x50` planes
   turned to the narrowest rectangle around the outline, only where they meet the map and touch the water, and the ground

@@ -361,10 +361,19 @@ fn points_at(points: &[Pt], arcs: &[f64]) -> Vec<Pt> {
 }
 
 /// How far to one side of `p` the ground stays under `level` (the piece adds [`WIDTH_SURPLUS_M`] in [`scale_for`]), for the side that closes within
-/// `limit` metres; the wider closed side, or `None` where neither closes.
-fn closed_half(base: &Heightmap, p: Pt, tangent: Pt, level: f64, limit: f64) -> Option<f64> {
+/// `limit` metres; the wider closed side, or `None` where neither closes. An `open` side, where the other one closes,
+/// counts as `open` metres wide (a river's design crest), or not at all where it is `None`.
+fn closed_half(
+    base: &Heightmap,
+    p: Pt,
+    tangent: Pt,
+    level: f64,
+    limit: f64,
+    open: Option<f64>,
+) -> Option<f64> {
     let normal = (-tangent.1, tangent.0);
     let mut best: Option<f64> = None;
+    let mut one_open = false;
     for sign in [1.0_f64, -1.0] {
         let mut across = 0.0_f64;
         let mut closed = false;
@@ -381,8 +390,12 @@ fn closed_half(base: &Heightmap, p: Pt, tangent: Pt, level: f64, limit: f64) -> 
             let half = across;
             best = Some(best.map_or(half, |have: f64| have.max(half)));
         }
+        one_open |= !closed;
     }
-    best
+    match open.filter(|_| one_open) {
+        Some(crest) => best.map(|half| half.max(crest)),
+        None => best,
+    }
 }
 
 /// The run from `from` to `to` metres along `reach`, or `None` for one too short or one with no surface.
@@ -431,7 +444,14 @@ fn build_run(
             pos,
             arc,
             prof,
-            need: closed_half(base, pos, tangent, prof, limit),
+            need: closed_half(
+                base,
+                pos,
+                tangent,
+                prof,
+                limit,
+                (reach.class == WaterClass::River).then_some(ctx.top_half),
+            ),
             bend: 0.0,
         });
     }
