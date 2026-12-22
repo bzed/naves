@@ -424,7 +424,8 @@ text above, this section wins. Everything here is **[my call]** until the mainta
   WorldCover area without trees of 0.25 ha real or more whose class is grass, shrub or bare stays open; a smaller one
   is forest.
 - **The forest floor** follows only the OSM leaf type today, and is conifer without one. It follows the band where
-  OSM says nothing: deciduous floor where the band's broadleaved share is half or more.
+  OSM says nothing: deciduous floor where the band's broadleaved share is half or more. (Superseded for the default
+  forest, maintainer 2026-12-22: the floor follows the stand, see 9.9.)
 - **Tiles that join without a chain.** "Checked against the neighbour's" (5.5) must not let a change travel. Each
   tile draws its own candidates from its own inputs; of two candidates of neighbouring tiles closer than the spacing,
   the one with the lower hash is dropped, judged on the candidates as drawn. So a tile's trees depend on that tile
@@ -609,3 +610,107 @@ process only (`WINEDLLOVERRIDES`, no change to the Wine prefix, no virtual sink)
 device to one GPU, chosen by an environment variable with the discrete GPU as the default. If the client runs
 without sound, that is the default from then on, and every later game check counts its starts and crashes, so that
 the crash rate can be compared between runs.
+
+### 9.9 Stands, spacing by crown, soft forest edges (maintainer, 2026-12-21)
+
+The maintainer: not every forest is equally dense; there is a lower limit; large oaks need much more room, so the
+density depends on the size of the trees; monocultures and mixed woods both exist; what OpenStreetMap says about the
+trees is honoured; the forest edge should be soft, with some fruit trees, small trees and hedges. This section
+replaces the density noise of 9.8 for the forest and the tree groups, and the edge band of 5.5. The rest of 9.5 to
+9.8 stays.
+
+**Crowns.** The radius of a model's crown is half the larger horizontal side of its bounding box (read from the
+install, never stored in the repo) times the scale of the plant. Measured for the temperate forest models: spruce
+2.0, 3.6 and 4.3 m (sizes 1 to 3), pine 1.9 to 4.4 m, beech 6.3 to 7.5 m (sizes 2 and 3), oak 9.5 to 10.6 m.
+
+**Stands.** Forest consists of stands. A connected wood under 5 ha real is one stand. A larger forest is split into
+irregular stands of about 3.6 ha real on average (a jittered grid of 190 m real, its borders bent by noise). Every
+stand draws, from the vegetation seed and its own key only:
+
+- **monoculture or mixed**, half and half. In a monoculture 95 % of the trees drawn are the main species, so that at
+  least 90 % stand; the main species is drawn from the altitude band's trees in proportion to their shares, with
+  spruce (`picea`) counted three times. A mixed stand has the band's trees, each share times a factor of 0.3 to 1.7
+  of the stand;
+- **age**: young (20 % of the stands; sizes 1 and 2 at 80:20), middle (35 %; sizes 1 to 3 at 15:70:15), old (45 %;
+  5:25:70). The size limits of the tree line and of earthwork still apply;
+- **closeness** `k`, see below.
+
+A stand that crosses into another altitude band takes that band's species with the same draws. The dense stands of
+9.6 keep their conifers and grow at the closest `k`.
+
+**OpenStreetMap.** `species`, else `genus`, of a forest area names the main species of all its stands (a list
+separated by `;` shares the 95 % equally); names for which the game has no model are skipped, and an area without a
+usable name counts as untagged. `leaf_type` limits every stand in the area, its main species included, to that leaf
+type. Altitude decides the rest, but not whether a named species may grow, except above the tree line.
+
+**Spacing.** Two forest trees stand at least `k × (r1 + r2)` apart, `r` the crown radii and `k` the mean closeness of
+their stands, and never less than 3 m. `k` is uniform between 0.65 and `0.65 + 0.4 × density_variation`; values above
+0.85 are cut to 0.85. The climate then thins the forest and the tree groups like `density` does (maintainer
+2026-12-22: cold and dry forests are thinner): `k` is divided by the square root of 1.0 in a temperate climate, 0.8 in
+a cold one and 0.48 in a dry one (the old 250, 200 and 120 trees per ha of 5.5), so `k` reaches 0.95 and 1.23. The
+dense stands of 9.6 keep 0.65 without the factor, and a `[[fill]]` of the project does not use it. A tree is drawn first and then a place is looked for, so that small trees do not take over a wood of large
+ones; a stand is full when its crowns cover the target of its cover and a draw found no place, or when 8 draws in a row found none. A placed tree is then thinned by the altitude band's density, the
+tree line and the slope as before.
+
+- **Lower limit:** in a temperate climate, at `density` 1 or more the crowns cover at least 50 % of the ground of a closed forest (measured as
+  covered ground, overlaps counted once), except where the tree line, a steep slope, earthwork or a keep-free distance
+  thins it (a stand at the margin of steep or cut ground can fall just under 50 %). A cold or dry climate is thinner
+  and has no such limit (measured with crowns of 4 m: 73 % cover temperate, 63 % cold, 40 % dry, with 0.81 and 0.51
+  of the temperate trees).
+- `[vegetation] density` divides `k` by its square root (on top of the climate's factor); below 1 the lower limit
+  does not hold, 0 plants nothing.
+- `density_variation` 0 gives every stand the closest `k`. Undergrowth, scrub and edge keep the noise of 9.8.
+- A project's `[[fill]]` with the id `forest` or `tree_group` keeps its fixed spacing and density.
+- Tree groups use the crown spacing too, around their centre tree.
+
+**The edge.** The distance to the forest's outline is shifted by noise of up to 6 m real either way (wavelengths
+45 m and 17 m real), so that the outline wanders. Inside the forest the shifted distance is never below the smaller of
+the true distance and 4 m (times the factor below), so that a narrow wood keeps its trees. The edge zone shrinks with
+a narrow wood: `w` is the largest unshifted distance to the outline inside (real metres) found at the place and on
+rings of 6, 12 and 18 m real around it (8 directions each). Where `w` is below 16.6 (18 m times the cosine of 22.5
+degrees, the least that 8 directions find at a straight outline at any angle; a place 16.6 m or more inside is wide
+without a look around) the unshifted inside distance is multiplied by `f = 18 / max(`w`, 4)`, and the shift is added
+after that, so that the middle of a wood narrower than 33 m real lies at 18 m and the shift moves it to 12 m at
+least: it is forest, and the outline still wanders by the full 6 m. A wide wood changes nothing (up to the few metres
+at a convex corner, where the ring does not reach 16.6 m inside), and outside distances are unchanged. It lives in
+one function (`edge_real_m`) for the shares and the choices. The
+edge has 800 plants per ha at 2.5 m spacing. Measured from the shifted outline, in real metres:
+
+| Distance | What grows |
+|---|---|
+| 10 to 0 m outside | hedge bushes in clumps, from none at 10 m to dense at the outline |
+| 0 to 15 m inside | bushes, 90 % at the outline falling to 30 %, and small trees (sizes 1 and 2, crown radius up to 5 m) |
+| 10 to 18 m inside | the edge fades out and the forest fades in |
+
+Outside the forest cells nothing of the forest or its edge grows except on grass and meadow: not on scrub (which
+has its own fill), fields, orchards, settlement ground or roads. In the lowest band of a temperate map 6 % of the edge's trees are wild apple, pear or plum
+trees, 20 % within 300 m real of settlement ground (looked for on rings at 100, 200 and 300 m real in 8
+directions, so that a small settlement between the rings can be missed).
+
+**Determinism.** Tiles are filled in four interleaved passes, so that a tile sees the finished trees of its
+neighbours and no seam shows. A tile depends on the tiles up to three away (9.3 said one), the result stays the same
+whichever tiles are asked for.
+
+**Approaches considered.** (a) Spacing per stand from the average crown: simpler, but a mixed stand of oak and spruce
+is wrong for both. (b) A dense Poisson set thinned by crown conflicts: small trees fill every gap between large ones
+and a monoculture of oak would end up mostly spruce. (c) Draw a tree, then find it a place: chosen.
+
+**The floor under the stands** (maintainer, 2026-12-22; supersedes the band rule of 5.4 and 9.2 for stands). The
+ground of a forest cell is chosen in this order; cells you edited are not touched, and tree groups stand on no floor:
+
+1. the OpenStreetMap `leaf_type` of the area (broadleaved: deciduous floor, needleleaved: conifer floor);
+2. else the conifer floor in a dense stand of 9.6 (not where a `[[fill]]` of `forest` has models of its own, whose
+   trees the dense stands do not choose);
+3. else the stand at the cell: the weights of the species of the stand there (the same stand, band and OpenStreetMap
+   species names as the trees use) summed per leaf type, the larger sum decides, so a monoculture is decided by its
+   main species. The leaf type of a species comes from the tags (the shipped file and the project's
+   `vegetation-tags.toml`); larch counts by its tag;
+4. else, on a tie or with species of unknown leaf type only, the band rule: deciduous where the band's broadleaved
+   share is 0.5 or more. The band rule also holds where a `[[fill]]` of `forest` replaces the default (no stands).
+
+The floor is painted before the plant catalogue of the install is read, so where a species of the list has no model in
+the install the floor can differ from the trees. It also does not ask the water rule of the dry climate (palms, figs
+and oleander do not count).
+
+**Left out.** The floor is one of two classes per cell; a mixed stand near half and half gets the floor of the slightly
+larger share. Not yet judged in the game.

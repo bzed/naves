@@ -122,13 +122,13 @@ skill has `make-server-tree.sh`, `free-ports.sh` and `dayz-client-headless.sh`).
     to 1 %;
   - `project`, `main`: `target: auto`, `threshold: 0.1%`. A push to `main` may differ from its parent by the
     noise of a run (a few lines are reached or not depending on timing; 0.02 % has been seen), not by more
-    (and `make coverage-check` still enforces the 85 % floor);
+    (and `make cover` in CI still enforces the 85 % floor);
   - `patch`: `target: auto`, `threshold: 5%`. The changed lines may fall slightly below the base
     coverage, but no further.
 - Never lower the floor or widen these thresholds without the maintainer's word, and never exclude code (`--ignore-filename-regex`, `#[coverage(off)]`,
   moving code into untested crates) to reach it.
 - Vendored upstream crates (`crates/naves-ui`) are held to their upstream tests plus tests for our
-  modifications, not to the 85 % floor; `make coverage-check` excludes them. The exclusion is for
+  modifications, not to the 85 % floor; `make cover` and `make coverage-check` exclude them. The exclusion is for
   vendored third-party code only — never for code we wrote.
 
 ## Safe Rust

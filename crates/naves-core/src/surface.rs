@@ -19,7 +19,10 @@ use crate::projection::ProjectionError;
 
 pub mod osm_ground;
 
-pub use self::osm_ground::{GROUND_TAGS, osm_ground_class, osm_ground_polygons, osm_leaf};
+pub use self::osm_ground::{
+    GROUND_TAGS, MAX_SPECIES_NAMES, osm_ground_class, osm_ground_polygons, osm_leaf, osm_species,
+    species_key,
+};
 
 /// Slope in degrees above which ground counts as rock.
 pub(crate) const ROCK_SLOPE_DEG: f32 = 35.0;
@@ -904,20 +907,21 @@ impl OsmLayer {
 
 /// The ground areas of OpenStreetMap as a class per cell: among the areas that cover a cell the smallest decides, and
 /// of two equal areas the one that was read first.
-struct GroundLayer {
+struct GroundLayer<T: Copy> {
     size: usize,
     filled: Vec<bool>,
-    class: Vec<SurfaceClass>,
+    class: Vec<T>,
 }
 
-impl GroundLayer {
+impl<T: Copy> GroundLayer<T> {
     /// Projects and sorts the areas, then paints them: `None` when there is no area at all.
     fn new(
         project: &Project,
-        areas: &[(LandPolygon, SurfaceClass)],
+        areas: &[(LandPolygon, T)],
         size: u32,
         cell_m: f64,
-    ) -> Result<Option<GroundLayer>, SurfaceError> {
+        unpainted: T,
+    ) -> Result<Option<GroundLayer<T>>, SurfaceError> {
         if areas.is_empty() {
             return Ok(None);
         }
@@ -925,10 +929,10 @@ impl GroundLayer {
         let mut layer = GroundLayer {
             size: cells,
             filled: vec![false; cells * cells],
-            class: vec![SurfaceClass::Grass; cells * cells],
+            class: vec![unpainted; cells * cells],
         };
         let geo = MapGeo::new(project)?;
-        let mut projected: Vec<ProjectedArea> = Vec::new();
+        let mut projected: Vec<ProjectedArea<T>> = Vec::new();
         for (polygon, class) in areas {
             let mut rings: Vec<Vec<(f64, f64)>> = Vec::new();
             for ring in std::iter::once(&polygon.outer).chain(&polygon.holes) {
@@ -956,7 +960,7 @@ impl GroundLayer {
     }
 
     /// Paints `class` on the cells that no area painted yet, inside the rings as a whole (even-odd over all of them).
-    fn paint(&mut self, rings: &[Vec<(f64, f64)>], class: SurfaceClass, cell_m: f64) {
+    fn paint(&mut self, rings: &[Vec<(f64, f64)>], class: T, cell_m: f64) {
         let edges: Vec<Edge> = rings
             .iter()
             .flat_map(|points| points.windows(2))
@@ -987,7 +991,7 @@ impl GroundLayer {
         }
     }
 
-    fn at(&self, col: u32, row: u32) -> Option<SurfaceClass> {
+    fn at(&self, col: u32, row: u32) -> Option<T> {
         let at = usize::try_from(row).ok()? * self.size + usize::try_from(col).ok()?;
         self.filled
             .get(at)
@@ -999,7 +1003,7 @@ impl GroundLayer {
 }
 
 /// One ground area in map metres: the area of its outer ring, its class and its rings (the outer one first).
-type ProjectedArea = (f64, SurfaceClass, Vec<Vec<(f64, f64)>>);
+type ProjectedArea<T> = (f64, T, Vec<Vec<(f64, f64)>>);
 
 /// The area a closed ring encloses in map metres squared.
 fn ring_area(ring: &[(f64, f64)]) -> f64 {
@@ -1040,7 +1044,13 @@ pub fn build_surfaces(
         .osm
         .map(|land| OsmLayer::new(project, land, size, cell_m))
         .transpose()?;
-    let ground = GroundLayer::new(project, sources.osm_ground, size, cell_m)?;
+    let ground = GroundLayer::new(
+        project,
+        sources.osm_ground,
+        size,
+        cell_m,
+        SurfaceClass::Grass,
+    )?;
     let lattice = sources
         .land_cover
         .map(|_| GeoLattice::new(project, size, cell_m))
@@ -1129,7 +1139,7 @@ pub(crate) fn osm_decided_classes(
     let water = osm
         .map(|land| OsmLayer::new(project, land, size, cell_m))
         .transpose()?;
-    let ground = GroundLayer::new(project, areas, size, cell_m)?;
+    let ground = GroundLayer::new(project, areas, size, cell_m, SurfaceClass::Grass)?;
     let rows: Vec<Vec<Option<SurfaceClass>>> = (0..size)
         .into_par_iter()
         .map(|row| {
@@ -1144,6 +1154,26 @@ pub(crate) fn osm_decided_classes(
         })
         .collect();
     Ok(rows.into_iter().flatten().collect())
+}
+
+/// The payload of the smallest area that covers every cell of a grid of `size` cells of `cell_m` metres (of two equal
+/// areas the one that comes first), `T::default()` where no area covers it. Row by row, south row first.
+///
+/// # Errors
+///
+/// [`SurfaceError::Projection`] if a position cannot be converted.
+pub(crate) fn osm_painted<T: Copy + Default>(
+    project: &Project,
+    areas: &[(LandPolygon, T)],
+    size: u32,
+    cell_m: f64,
+) -> Result<Vec<T>, SurfaceError> {
+    Ok(
+        match GroundLayer::new(project, areas, size, cell_m, T::default())? {
+            Some(layer) => layer.class,
+            None => vec![T::default(); usize::try_from(size).unwrap_or(0).pow(2)],
+        },
+    )
 }
 
 /// The land cover and OSM data of a project, read for the window of its map.

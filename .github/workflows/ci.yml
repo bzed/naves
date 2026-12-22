@@ -29,13 +29,10 @@ jobs:
       - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends mesa-vulkan-drivers
       - uses: taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39 # v2.90.3
         with:
-          tool: cargo-deny,cargo-llvm-cov,mdbook,lychee
+          tool: cargo-deny,mdbook,lychee
       - run: pip install --user reuse
       - run: make fmt-check lint doc reuse deny test docs
-      # The coverage build goes to target/llvm-cov-target and does not use the test build; both together fill the
-      # runner's disk (the linker then dies with a bus error).
-      - run: rm -rf target/debug
-      - run: make coverage-check
+      # The 85 % floor is enforced by `make cover` in the coverage job: a second instrumented run here takes hours.
 
   ca-bundle:
     runs-on: ubuntu-latest
@@ -59,7 +56,7 @@ jobs:
           files: lcov.info
           token: ${{ secrets.CODECOV_TOKEN }}
           # Dependabot runs get no repository secrets, so there is no token and the upload of a
-          # protected branch is refused. The 85 % floor is still enforced by `make coverage-check`.
+          # protected branch is refused. The 85 % floor is still enforced by `make cover`.
           fail_ci_if_error: ${{ github.actor != 'dependabot[bot]' }}
 
   fuzz:

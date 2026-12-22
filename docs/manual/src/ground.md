@@ -158,10 +158,15 @@ beds are painted over it, so those still win:
   the pad of a placed model), the ground is **rock** where the finished slope is steeper than 35 degrees and **grass**
   where it is flatter and the ground was open (grass, meadow, farmland, orchard or settlement ground). Other classes,
   tarmac and water beds stay as they are. Cells you edited by hand are never touched.
-- **The forest floor.** A cell that is forest gets the deciduous or the conifer forest floor: the leaf type of the
-  OpenStreetMap forest area if it gives one, else the deciduous floor where the altitude band of the cell is at least
-  half broad-leaved trees, else the conifer floor. A cluster of trees too small to be a forest (under 0.1 ha real) is
-  grass, not forest floor.
+- **The forest floor.** A cell that is forest gets the deciduous or the conifer forest floor, decided in this order:
+  the `leaf_type` of the OpenStreetMap forest area, if it has one; the conifer floor in a dense conifer stand near the
+  tree line; else the trees of the stand at the cell (see *Stands and crowns* in the Vegetation chapter): the shares of
+  the stand's species are added up per leaf type, which is taken from the tag file, and the larger side decides, so a
+  spruce monoculture stands on needles even where the altitude band is mostly broad-leaved. Where the two sides are
+  equal or no species has one leaf type, and where a `[[fill]]` of `forest` replaces the default forest, the deciduous
+  floor is used where the altitude band of the cell has a `broadleaved` share of 0.5 or more, else the conifer floor. A
+  species the tags list but your install has no model for still counts for the floor. A cluster of trees too small to
+  be a forest (under 0.1 ha real) is grass, not forest floor.
 
 ## Soft edges
 

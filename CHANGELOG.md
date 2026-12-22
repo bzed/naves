@@ -13,9 +13,34 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
-- The forest density varies across the map (`[vegetation] density_variation`, 0 to 1, default 0.5): a seeded noise
-  makes woods loose in one place and closed in the next. `density` is the upper end; dense stands, belt thickets,
-  rows, lines, single trees, parks and orchards keep their density. 0 gives the uniform density of before.
+- The forest floor follows the stand: a cell of forest without an OpenStreetMap `leaf_type` gets the deciduous or the
+  conifer floor by the leaf type of most of the species of its stand (dense conifer stands: conifer); the altitude
+  band's `broadleaved` share decides only on a tie, for species of unknown leaf type and where a `[[fill]]` of
+  `forest` replaces the default.
+- Forests and tree groups grow in stands and are spaced by their crowns: a connected wood under 5 ha real, or an
+  irregular stand of about 3.6 ha, is a monoculture (95 % of one species) or mixed, young, middle-aged or old, and its
+  trees stand `k` times the sum of their crown radii apart (the radius is read from the model's bounding box in your
+  install; `k` 0.65 to 0.85, set by `density_variation`; at least 3 m), so oaks stand further apart than spruces and at
+  `density` 1 the crowns of a temperate map cover at least half the ground. Cold and dry forests are thinner (`k` divided
+  by the square root of 0.8 or 0.48, about 80 % and 50 % of the temperate trees; dense stands are not thinned). OpenStreetMap `species`, `genus` and `leaf_type` of a forest
+  area name the species of its stands (a name of fewer than four letters is ignored; a stand keeps its main species where earthwork or the tree line allows smaller trees only). `density` divides `k` by its square root. A `[[fill]]` of `forest` or
+  `tree_group` keeps its spacing and density; the old 250 trees per hectare and the size shares 50:35:15 are gone from
+  the default forest.
+- The forest edge is soft (design 9.9): the distance to the outline is shifted by noise of up to 6 m real either way,
+  so that the edge wanders. From 10 m outside it, hedge bushes grow in clumps on grass and meadow (not on scrub,
+  fields, orchards, settlement ground or roads); the edge has 800 plants per hectare at 2.5 m spacing, and inside the
+  forest the shifted distance never falls below the smaller of the plain distance and 4 m, so that a narrow wood keeps
+  its trees; the zones shrink with a wood narrower than 33 m real (the inside distance is multiplied by 18 / its
+  half width, at least 4 m, before the noise is added), so that its middle is forest; inside it the bushes fall from 90 % to 30 % of the edge's plants over
+  15 m and small trees (sizes 1 and 2, crown radius up to 5 m, of the stand's species) join them; the forest's own
+  trees fade in between 10 and 18 m inside, and the undergrowth begins at the outline. In the lowest band of a temperate
+  map 6 % of the edge's trees are wild apple, pear or plum trees, 20 % within 300 m real of settlement ground. The edge
+  is no longer a band of 15 m real; at half scale it is half as wide on the map.
+- The density of the forest edge, the undergrowth, the scrub and a `[[fill]]` of `forest` or `tree_group` varies across
+  the map (`[vegetation] density_variation`, 0 to 1, default 0.5): a seeded noise makes woods loose in one place and
+  closed in the next. `density` is the upper end; dense stands, belt thickets, rows, lines, single trees, parks and
+  orchards keep their density. 0 gives the uniform density of before. The default forest and tree groups use
+  `density_variation` for the closeness of their stands instead (see the entry on stands above).
 - The small Scots pines of the dwarf-pine belt are the `1f` forest model at full size, sunk by a random depth between
   0.6 and 1.0 m (`[vegetation] belt_pine_sink_m`, a smallest and largest depth, 0 to 20 m, default `[0.6, 1.0]`;
   `belt_pine_scale`, default `[1.0, 1.0]`). The depth follows from the seed and the place. A pine you move or replace

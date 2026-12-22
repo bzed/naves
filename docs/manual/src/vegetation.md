@@ -24,8 +24,8 @@ terrain under them, and your edits of trees are kept by place (see below).
 
 | What | From | Placed as |
 |---|---|---|
-| Forest | WorldCover tree cover, and OpenStreetMap `landuse=forest`, `natural=wood` | about 250 trees per hectare at least 4.5 m apart (temperate climate; 200 for a cold and 120 for a dry one), size classes 3, 2 and 1 in 50:35:15 %; the species of the altitude band, or the leaf type of the OpenStreetMap area (`leaf_type`, `wood`) |
-| Forest edge | the outline of a forest | a band 15 m real wide with the smaller trees and bushes |
+| Forest | WorldCover tree cover, and OpenStreetMap `landuse=forest`, `natural=wood` | trees in stands, each tree spaced by its crown and at least 3 m from the next (see *Stands and crowns* below); the species of the stand, which come from the altitude band or from the `species`, `genus` and `leaf_type` of the OpenStreetMap area |
+| Forest edge | the outline of a forest | a soft edge that wanders with the outline: hedge bushes in clumps outside it, bushes, small trees and a few wild fruit trees inside it (see *The forest edge* below) |
 | Undergrowth | inside a forest | bushes inside a forest, 50 per hectare (one per 200 m²) in a temperate or cold climate, 25 in a dry one |
 | Scrub | `natural=scrub`, WorldCover shrubland (`natural=heath` is grass ground and gets none) | about 400 objects per hectare at least 3 m apart, on scrub ground: bushes, and every sixteenth object is a small tree (one tree per 400 m²) |
 | Orchards | `landuse=orchard` | trees in rows 8 m apart and 6 m in the row, fruit trees |
@@ -33,7 +33,7 @@ terrain under them, and your edits of trees are kept by place (see below).
 | Parks | `leisure=park`, `leisure=garden`, `landuse=cemetery` | one tree per 600 m² |
 | Tree rows | `natural=tree_row` | a tree every 8 m |
 | Hedges | `barrier=hedge` | a shrub every 1.5 m along the line, each up to 0.3 m off it. The game has no hedge model, so a hedge is a line of shrubs |
-| Tree groups | small clusters of tree cover (under 0.1 ha real) | a few trees together instead of a forest |
+| Tree groups | small clusters of tree cover (under 0.1 ha real) | a few trees together instead of a forest, spaced by their crowns like the forest |
 | Single trees | `natural=tree` | the tree itself, of its `species` or `leaf_type` if it has one |
 | Riparian strips | beside rivers and streams | a strip 10 m real wide with one plant per 150 m² |
 | Corridor scrub | under `power=line` and `power=minor_line` | low scrub (bushes at 200 per hectare, half the density of scrub) on and beside the line, so that the line is kept free of tall trees; also under cable cars and other aerialways |
@@ -89,6 +89,33 @@ of beech only on an alpine one, has no stands and thins like the rest of the for
 undergrowth and the bushes of the forest edge) are needleleaved too, from the band's own bushes; where the band has
 none, a stand has no undergrowth.
 
+**The forest edge.** The outline of a forest is not a line: the distance to it is shifted by noise of up to 6 m real
+either way (wavelengths of 45 m and 17 m real), so that the edge wanders. Measured from that shifted outline, in real
+metres, so that a map at half scale has an edge half as wide:
+
+| Distance | What grows |
+|---|---|
+| 10 to 0 m outside | hedge bushes in clumps, from none at 10 m to as many as at the outline (about 40 % of the ground has none) |
+| 0 to 10 m inside | the edge in full: bushes, 90 % of its plants at the outline, falling to 30 % at 15 m, and small trees (size 1 and 2, crown radius up to 5 m, of the species of the stand) |
+| 10 to 18 m inside | the edge fades out and the forest's own trees fade in; undergrowth grows from the outline inward |
+
+The edge has 800 plants per hectare of the map at 2.5 m spacing. Inside the forest the shifted distance is never below
+the smaller of the plain distance and 4 m (times the factor below), so that a narrow wood keeps its trees. The zones shrink with a narrow wood:
+where the widest distance to the outline inside, found at the place and around it within 18 m real, is `w` and below
+16.6 m real, the distance inside is multiplied by 18 / max(`w`, 4) before the noise is added, so that the middle of a
+wood narrower than 33 m real lies at 18 m (at least 12 m with the noise) and is forest and not only edge. A wood 12 m real wide has at least 3 forest trees per 100 m of map along it (and
+11 trees with those of the edge), and no stretch of more than 40 m of map without a tree.
+
+Outside the forest nothing of the forest, its edge or its undergrowth grows except on grass and meadow:
+not on scrub (it has its own fill), fields, orchards, settlement ground, roads or water. A wood of 0.12 ha real still
+has bushes and at least one tree. In the
+lowest altitude band of a temperate map (below 800 m with the default bands, where the band has broadleaved trees),
+6 % of the edge's trees are wild apple, pear or plum trees (`malus`, `pyrus`, `prunus` models of the tag file marked
+`fruit`, crown radius up to 5 m), 20 % where settlement ground lies within 300 m real (looked for on rings at 100, 200 and 300 m real, so a small settlement between them can be missed); a cold or dry map has none. If a
+band's trees all have a crown larger than 5 m, the edge takes the smallest crown there is. A `[[fill]]` of
+`forest_edge`, `undergrowth` or `forest` keeps its models, spacing and density, and the zones above apply to it too.
+In a dense stand the edge keeps the needleleaved rule.
+
 **Scrub follows the altitude.** Scrub takes its plants from the altitude band at the place, like the undergrowth: in a
 band with broadleaved trees the scrub bushes (rose, elder, blackthorn, hawthorn, hazel) in the share of the band's
 `broadleaved` and otherwise the band's own bushes; in a conifer band the band's bushes (or the small models of its
@@ -128,6 +155,43 @@ roads, buildings and the like, not those of a bush. The other candidates to judg
 `betulanana` and `betulahumilis` (Sakhal), are not part of the default: a boreal belt takes the cold climate's bushes
 of the tag file, and Sakhal's dwarf birch only once the tag file says every install has it.
 
+## Stands and crowns
+
+The forest is not one even carpet. It consists of **stands**: a connected wood under 5 ha real is one stand, a larger
+forest is split into irregular stands of about 3.6 ha real on average. Every stand draws, from the seed and its own
+place, what it is made of:
+
+- **Monoculture or mixed**, half and half. In a monoculture 95 % of the trees are the main species (so that at least
+  90 % stand), drawn from the trees of the altitude band in proportion to their shares, with spruce counted three
+  times. A mixed stand has the band's trees, each at its share times a factor of 0.3 to 1.7.
+- **Age**: young (20 % of the stands; size classes 1 and 2), middle (35 %; mostly size 2) or old (45 %; mostly size 3).
+  The size limits of the tree line and of earthwork still apply.
+- **Closeness**, see below.
+
+**OpenStreetMap** is honoured: `species` (else `genus`) of a forest area names the main species of all its stands (a
+list separated by `;` shares the main part equally), `leaf_type` limits every stand in the area, its main species
+included, to that leaf type. A name the game has no model for is skipped, and an area without a usable name counts as
+untagged. A `genus` such as `Picea` matches every species of the genus. Altitude decides the rest, but not whether a
+named species may grow, except above the tree line.
+
+**The ground under a stand** is the needle or the leaf floor of its trees (see *The forest floor* in the Ground
+chapter).
+
+**Crowns.** A tree is drawn first and then a place is looked for: two trees of the forest or of a tree group stand at
+least `k` times the sum of their crown radii apart, and never less than 3 m. The radius of a crown is half the larger
+horizontal side of the model's bounding box, read from your install, times the scale of the tree, so a large oak needs
+much more room than a spruce. `k` is the closeness of the stand, between 0.65 and 0.65 + 0.4 times `density_variation`
+(at most 0.85); 0 gives every stand the closest `k`. Cold and dry forests are thinner: `k` is then divided by the
+square root of 0.8 (cold) or 0.48 (dry), which gives about 80 % and 50 % of the temperate number of trees. In a
+temperate climate at `density` 1 the crowns of a closed forest cover at least half of the ground, except where the
+tree line, a steep slope or a keep-free distance thins it; cold and dry forests have no such limit. `density` divides
+`k` by its square root as well (the lower limit then holds from `density` 1 up only); 0 plants nothing. The dense
+stands near the tree line keep their conifers and grow at the closest `k`, in every climate. Tree groups use the same
+spacing around their centre tree.
+
+A `[[fill]]` with the id `forest` or `tree_group` keeps its own spacing and density (and the density that varies, see
+below): it is not spaced by crowns, and the climate does not thin it.
+
 ## What changes the forest
 
 - **Clearings** of 0.25 ha real or more inside an OpenStreetMap forest stay open (meadows, lakes, a cleared slope);
@@ -153,8 +217,9 @@ dropped part begins.
 ## The settings
 
 **Density that varies.** Real woods are loose in one place and closed in the next. A third seeded noise (wavelengths of
-about 600 m and 200 m real) gives every place a factor between `1 - density_variation` and 1, and the forest, its
-edge, the undergrowth, the scrub and the tree groups multiply their density by it. `density` is the upper end: the
+about 600 m and 200 m real) gives every place a factor between `1 - density_variation` and 1, and the forest edge,
+the undergrowth, the scrub and the `[[fill]]` presets of the forest and the tree groups multiply their density by it
+(the default forest and tree groups have their closeness from the stand instead, see *Stands and crowns*). `density` is the upper end: the
 densest woods get it, the loosest get `density` times `1 - density_variation`. `density_variation` is 0 to 1 and
 0.5 by default; 0 gives the same density everywhere. Rows, lines, single trees, parks, orchards and vineyards keep
 their density, and so do the dense stands and the thickets of the belt. The thinning of the tree line and the halving
@@ -174,11 +239,11 @@ gets the depth of that place, one anywhere else is not sunk, whichever fill it c
 All of them are in `naves.toml`; see [Project file](project-file.md#vegetation) for the fields.
 
 - `[vegetation]` has `seed` (every random choice starts from it, so the same inputs and the same seed give the same
-  trees), `density` (a factor on every fill; 0 plants nothing), `density_variation` (0 to 1, default 0.5: how much the
-  density of the forests varies across the map) and `tree_line_profile` (`"alpine"`, `"boreal"` or
+  trees), `density` (a factor on every fill; 0 plants nothing), `density_variation` (0 to 1, default 0.5: how loose the stands of
+  the forest and the tree groups may be, and how much the density of the edge, undergrowth and scrub varies) and `tree_line_profile` (`"alpine"`, `"boreal"` or
   `"dry"`; without it the climate decides).
 - `[[vegetation.band]]` sets which species grow at which height.
-- `[[fill]]` replaces one of the thirteen presets (spacing, density, slope limits, scale, models).
+- `[[fill]]` replaces one of the fourteen presets (spacing, density, slope limits, scale, models).
 - `vegetation-tags.toml` beside `naves.toml` says what each plant model of the game is (only the game's own plant archives are used, not the models of a mod).
 
 ## Your edits
