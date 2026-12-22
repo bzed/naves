@@ -1957,3 +1957,19 @@ fn a_ford_road_that_cannot_come_down_to_its_bed_is_told() {
         built.violations
     );
 }
+
+#[test]
+fn the_grid_solve_leaves_the_road_of_a_ford_under_the_water() {
+    // the grid solve's rule that no ground of a road lies below the water does not hold in a ford
+    let (_dir, env, proj) = setup();
+    let mut p = common::project_water_fords_apart(&proj);
+    p.roads.height_solve = naves_core::project::HeightSolve::Grid;
+    let water_on = Stages {
+        water: true,
+        ..Stages::DEFAULT
+    };
+    let built = generate_with(&proj, &p, &env.tools(), water_on, &quiet).unwrap();
+    // the river at x = 498 stands 0.3 m under the ground of 500 m, and the road goes through it
+    let road = built.heightmap.sample(498.0, 500.0).height;
+    assert!(road < 499.2, "{road}");
+}
