@@ -386,24 +386,9 @@ pub struct Water<'a> {
     reaches: Vec<Option<(Pt, Pt, f64)>>,
     /// The box of every lake of [`Water::net`], in the order of the lakes, `None` as above.
     lakes: Vec<Option<(Pt, Pt)>>,
-    /// The ids of the road bridge stretches Náves added over the rivers ([`Water::with_added_decks`]).
-    added_decks: Option<&'a BTreeSet<String>>,
 }
 
 impl<'a> Water<'a> {
-    /// The same water, for a graph on which the bridge stretches of `ids` are ones Náves added for the roads (see
-    /// [`under_bridges`](crate::water::bridges::under_bridges)).
-    #[must_use]
-    pub fn with_added_decks(mut self, ids: &'a BTreeSet<String>) -> Water<'a> {
-        self.added_decks = Some(ids);
-        self
-    }
-
-    /// Whether the bridge stretch `id` is one Náves added.
-    pub(super) fn is_added_deck(&self, id: &str) -> bool {
-        self.added_decks.is_some_and(|ids| ids.contains(id))
-    }
-
     /// The water of `net` at the levels of `levels`.
     #[must_use]
     pub fn of(net: &'a FlowNetwork, levels: &'a Levels) -> Water<'a> {
@@ -425,7 +410,6 @@ impl<'a> Water<'a> {
             levels,
             reaches,
             lakes,
-            added_decks: None,
         }
     }
 

@@ -390,24 +390,27 @@ from the size of the water:
 
 **Bridges that Náves adds.** A road or an active railway that crosses a river without a bridge in OpenStreetMap gets
 one. A road is cut from bank to bank, as far as the river's bed and banks take the ground along it and at least as far
-as the channel is wide at the top of its banks; beyond that width only while the road still leads away from the water
-(45 degrees or more), so a bridge does not follow a road that runs beside the river (longer for a flat crossing), across the points where the road goes on
-as another stretch; that cut then gets its part as an OpenStreetMap bridge does (panels, a model or a curve, growing
-into the road beside it). An added road bridge does not take a model whose underside would hang into the ground under
-it, as the river's bed and banks leave it, with the deck 2 m over the water, or whose parts would run past the cut and
-off the ground it goes through, their end more than 3 m in the air; a flatter model or panels stand there. Cuts that
-meet become one bridge. A railway's bridge is as long as the channel, in whole
-models of the longest rail bridge. Where no bridge can be built (a junction, the end of the road, another bridge or a
-tunnel stands in the ground the river takes, the fit leaves nothing open underneath, the game has no rail bridge model
-or the models cannot follow the track) the line crosses on a **causeway**: it keeps its own ground, and bed and water
-stop beside it as at a culvert. A road's causeway is reported as `road_over_water`, a railway's as
-`rail_bridge_not_built`, each with the reason.
+as the channel is wide at the top of its banks (longer for a flat crossing); beyond that width only while the road still
+leads away from the water (45 degrees or more), so a bridge does not follow a road that runs beside the river. The cut
+goes on into the road that continues it, whatever the turn at that point, and is made one with a bridge over a dip or a
+railway that meets it or is less than 6 m away. That cut then gets its part as an OpenStreetMap bridge does (panels, a
+model or a curve, growing into the road beside it). An added road bridge does not take a model whose underside would
+hang into the ground under it, as the river's bed and banks leave it, with the deck 0.5 m over the water, or whose parts
+would run past the cut and off the ground it goes through, their end more than 3 m in the air; a flatter model or panels
+stand there. On flat land that is usually panels. A railway's bridge is as long as the channel, in whole models of the
+longest rail bridge. Where no bridge can be built (a junction, the end of the road, another bridge or a tunnel stands in
+the ground the river takes, the fit leaves nothing open underneath, the game has no rail bridge model, the models cannot
+follow the track, or what was built does not reach from one side of the bed to the other) the line crosses on a
+**causeway**: it keeps its own ground, and bed and water stop beside it as at a culvert. A road's causeway is reported as
+`road_over_water`, a railway's as `rail_bridge_not_built`, each with the reason. No dip bridge is built over such a
+crossing; a bridge over a railway stays.
 
-A bridge that Náves adds keeps 2 m from the water surface to the underside of its deck; one from OpenStreetMap keeps
-0.5 m, so that it is not lifted at the cost of the roads beside it. Both height solves raise a road's bridge for it; a
-railway's height is never changed for water. Every deck under 2 m is reported as `water_clearance`. An arch bridge needs
-much room under its deck: where the road then has to stand high above the banks, its ends may not be met by the ground
-(see `bridge_buried` and `road_misses_terrain`).
+Both height solves raise a road's bridge until the underside of its deck is 0.5 m over the water, for a bridge that
+Náves adds as for one from OpenStreetMap, so that it is not lifted at the cost of the roads beside it; a railway's height
+is never changed for water. Every deck under 2 m is reported as `water_clearance`, and so is a bridge over water whose
+model's thickness is not known. The thickness is one figure for the whole bridge, so under an arch the room near its
+ends is less than the finding says. An arch bridge needs much room under its deck: where the road then has to stand high
+above the banks, its ends may not be met by the ground (see `bridge_buried` and `road_misses_terrain`).
 
 At a culvert the bed and the water pieces stop half the road's width plus 2 m from its line (half the rail bed's for a
 railway), at most 40 m along the water from the crossing, and the ground there is left as it was; no pipe is placed,
@@ -421,8 +424,9 @@ solve the ground at a ford comes down to the bed over a few metres only, so look
 
 **`water_clearance` (warning)**
 The deck of a bridge stands less than 2 m over the water under it, measured from the water surface to the underside of
-the deck. The message names the bridge and the height (negative where the deck is in the water). An OpenStreetMap bridge
-is only lifted until it has 0.5 m, so one that stands low is reported; a road gets this as well where its grade limits, a
+the deck. The message names the bridge and the height (negative where the deck is in the water). A road bridge is only
+lifted until it has 0.5 m, so one that stands low is reported; it is also the finding for a bridge over water whose
+model's thickness is not known; a road gets this as well where its grade limits, a
 junction or a bridge end held to its ground do not let it rise. A track keeps its height for the water, so a railway bridge
 on low ground is reported as it is. Move the junction or the line in the OpenStreetMap data, or accept it. Only the build
 reports it, not the GUI or the MCP tools.

@@ -2317,6 +2317,8 @@ pub struct BridgeFit {
     pub stretches: Vec<String>,
     /// Its stretch in the graph [`fit_bridges`] returns.
     pub stretch: String,
+    /// Whether Náves added it over water, where OpenStreetMap has no bridge.
+    pub added: bool,
     /// The middle of its line, in map metres.
     pub at: (f64, f64),
     /// The road's surface.
@@ -2999,12 +3001,20 @@ pub fn fit_bridges_with_water(
     )
 }
 
-/// Whether stretch `id`, or a stretch it was joined from (`members`), is one of `spanned`.
-fn spans_all(id: &str, members: &[(String, Vec<String>)], spanned: &BTreeSet<String>) -> bool {
+/// Whether the bridge `id`, or one of the stretches it was joined from (`members`), is one of `spanned`.
+fn spans_any(id: &str, members: &[(String, Vec<String>)], spanned: &BTreeSet<String>) -> bool {
     spanned.contains(id)
         || members
             .iter()
             .any(|(joined, ids)| joined == id && ids.iter().any(|id| spanned.contains(id)))
+}
+
+/// Whether the bridge `id` is made of stretches of `set` alone.
+fn all_of(id: &str, members: &[(String, Vec<String>)], set: &BTreeSet<String>) -> bool {
+    members.iter().find(|(joined, _)| joined == id).map_or_else(
+        || set.contains(id),
+        |(_, ids)| ids.iter().all(|id| set.contains(id)),
+    )
 }
 
 /// The shortest bridge, in metres, that [`clear_of_level_rails`] leaves.
@@ -3130,14 +3140,20 @@ pub fn fit_bridges_with_rails(
         levelled,
         rails,
         &BTreeSet::new(),
+        &BTreeSet::new(),
     )
 }
 
 /// [`fit_bridges_with_rails`] on a graph that got bridge stretches after the first fit (the bridges Náves adds over
-/// rivers, see [`crate::water::bridges::road_cuts`]): only the stretches without a kind are fitted, and those of
-/// `spanned` must be spanned from end to end, as what passes underneath them fills them (the cut of a river's bed
-/// and banks).
+/// rivers, see [`crate::water::bridges::road_cuts`]): only the stretches without a kind are fitted, a bridge made of
+/// stretches of `dry` alone is left as it is (a span over no water, see [`crate::roadnet::WaterCut`]), and one with a
+/// stretch of `spanned` must be spanned from end to end, as what passes underneath it fills it (the cut of a river's
+/// bed and banks).
 #[must_use]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the inputs of the fit and what of the graph it fits"
+)]
 pub fn fit_spanning_bridges(
     graph: &RoadGraph,
     choose: &dyn Fn(&BridgeSite) -> Choice,
@@ -3146,12 +3162,14 @@ pub fn fit_spanning_bridges(
     levelled: &[Levelled],
     rails: &crate::roadnet::Rails,
     spanned: &BTreeSet<String>,
+    dry: &BTreeSet<String>,
 ) -> (RoadGraph, Vec<BridgeFit>) {
     let _span = tracing::debug_span!("fn.bridgekind.fit_spanning_bridges").entered();
-    fit(graph, choose, ground, water, levelled, rails, spanned)
+    fit(graph, choose, ground, water, levelled, rails, spanned, dry)
 }
 
 #[expect(
+    clippy::too_many_arguments,
     clippy::too_many_lines,
     reason = "the steps of one bridge's fit, in the order they are taken"
 )]
@@ -3163,6 +3181,7 @@ fn fit(
     levelled: &[Levelled],
     rails: &crate::roadnet::Rails,
     spanned: &BTreeSet<String>,
+    dry: &BTreeSet<String>,
 ) -> (RoadGraph, Vec<BridgeFit>) {
     let (mut g, members) = join_bridges(graph);
     // the line of the whole bridge, for every piece of a levelled crossing that keeps its height
@@ -3178,7 +3197,7 @@ fn fit(
         let Some(s) = g.stretches.get(i) else {
             continue;
         };
-        if !s.bridge || s.tunnel || s.bridge_kind.is_some() {
+        if !s.bridge || s.tunnel || s.bridge_kind.is_some() || all_of(&s.id, &members, dry) {
             continue;
         }
         // a railway that the road crosses at one height beyond an end: the bridge ends clear of its block (R62)
@@ -3210,13 +3229,13 @@ fn fit(
         let site = BridgeSite {
             length,
             family: s.family,
-            added: spans_all(&s.id, &members, spanned),
+            added: spans_any(&s.id, &members, spanned),
             room,
             at_bridge_node: room_end.0 == RoomEnd::BridgeNode || room_end.1 == RoomEnd::BridgeNode,
             points: &s.points,
             line: &line,
             line_offset: offset,
-            crossings: if spans_all(&s.id, &members, spanned) {
+            crossings: if spans_any(&s.id, &members, spanned) {
                 vec![(0.0, length)]
             } else {
                 water_crossings(&s.points, length, water)
@@ -3275,7 +3294,9 @@ fn fit(
             .iter()
             .find(|(m, _)| *m == id)
             .map_or_else(|| vec![id.clone()], |(_, ids)| ids.clone());
+        let added = spans_any(&id, &members, spanned);
         fits.push(BridgeFit {
+            added,
             stretches,
             stretch: id,
             at,

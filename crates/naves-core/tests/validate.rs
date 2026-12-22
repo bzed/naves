@@ -1193,6 +1193,7 @@ fn a_carriageway_pair_is_a_finding() {
 fn an_osm_bridge_without_parts_is_a_finding_and_a_fill_is_not() {
     use naves_core::bridgekind::{BridgeFit, BridgeKind, Fallback, Lead, RoomEnd};
     let fit = |id: &str, fallback: Vec<Fallback>, at: (f64, f64)| BridgeFit {
+        added: false,
         stretches: vec![id.to_string()],
         stretch: id.to_string(),
         at,
@@ -1235,6 +1236,7 @@ fn a_junction_on_the_end_of_plain_road_is_no_finding() {
     use naves_core::bridgekind::{BridgeFit, BridgeKind, Lead, RoomEnd};
     use naves_core::netclean::NoApproach;
     let fit = |id: &str, kind: BridgeKind| BridgeFit {
+        added: false,
         stretches: vec![id.to_string()],
         stretch: id.to_string(),
         at: (1.0, 2.0),
@@ -1302,6 +1304,7 @@ fn a_bridge_on_the_road_below_is_a_finding_with_the_missing_metres_where_the_roa
         placed: true,
     };
     let fit = |id: &str, below: Vec<BelowFit>| BridgeFit {
+        added: false,
         stretches: vec![id.to_string()],
         stretch: id.to_string(),
         at: (0.0, 0.0),
@@ -2884,6 +2887,7 @@ fn culvert_violations_of(crossings: Vec<CulvertCrossing>) -> Vec<Violation> {
     use naves_core::catalog::Pipe;
     let mut n = net(vec![]);
     n.bridge_fits = vec![BridgeFit {
+        added: false,
         stretches: vec!["5:1-2".to_string()],
         stretch: "5:1-2".to_string(),
         at: (1.0, 2.0),

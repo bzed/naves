@@ -2746,6 +2746,35 @@ pub fn with_bridge_spans(graph: &RoadGraph, spans: &[BridgeSpan]) -> RoadGraph {
     with_bridge_spans_from(graph, spans, 0)
 }
 
+/// What [`with_water_spans`] made of the roads.
+#[derive(Debug, Clone)]
+pub struct WaterCut {
+    /// The graph, cut once for all its spans.
+    pub graph: RoadGraph,
+    /// The ids of the bridge pieces that stand over water.
+    pub over_water: BTreeSet<String>,
+    /// The ids of the bridge pieces that do not.
+    pub dry: BTreeSet<String>,
+    /// For every stretch cut for water, its id and the ids of the road pieces cut from it.
+    pub roads: BTreeMap<String, Vec<String>>,
+}
+
+/// Spans over water and other spans that are less than this apart on a stretch are one bridge, in metres: the
+/// shortest road piece would not fit between them.
+pub const WATER_SPAN_GAP_M: f64 = 6.0;
+
+/// [`with_bridge_spans`] with the spans over water (`water`) cut in the same go as the other `spans`, so that the
+/// ids of the pieces are counted once.
+///
+/// Unlike another span, a span over water reaches the end of its stretch wherever the road goes on there, whatever the
+/// turn, so that the bridge has no gap over the bed; and it is made one with any span less than
+/// [`WATER_SPAN_GAP_M`] from it. The road left of an embankment that is cut stays marked as one. With no `water`
+/// the graph is the one [`with_bridge_spans`] makes.
+#[must_use]
+pub fn with_water_spans(graph: &RoadGraph, spans: &[BridgeSpan], water: &[BridgeSpan]) -> WaterCut {
+    cut_spans(graph, spans, water, 0)
+}
+
 /// The first node id the pieces cut from the rails get ([`rails_with_bridge_spans`]): far above any id the roads' own
 /// cuts ([`with_bridge_spans`]) hand out, so that a rail's new node is never a road's.
 pub const RAIL_CUT_NODE_BASE: i64 = 1 << 52;
@@ -2793,29 +2822,67 @@ pub(crate) fn rail_graph(rails: &Rails) -> RoadGraph {
 
 /// [`with_bridge_spans`] with the new nodes numbered from at least `min_node`.
 fn with_bridge_spans_from(graph: &RoadGraph, spans: &[BridgeSpan], min_node: i64) -> RoadGraph {
+    cut_spans(graph, spans, &[], min_node).graph
+}
+
+/// [`with_water_spans`] with the new nodes numbered from at least `min_node`.
+#[expect(clippy::too_many_lines, reason = "the one walk that cuts a stretch")]
+fn cut_spans(
+    graph: &RoadGraph,
+    spans: &[BridgeSpan],
+    water: &[BridgeSpan],
+    min_node: i64,
+) -> WaterCut {
     let mut next_node = first_free_node(graph).max(min_node);
     let mut stretches: Vec<Stretch> = Vec::new();
+    let mut over_water = BTreeSet::new();
+    let mut dry = BTreeSet::new();
+    let mut roads: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for (i, s) in graph.stretches.iter().enumerate() {
         let total = polyline_length(&s.points);
-        let (lo, hi) = span_room(graph, i).unwrap_or((0.0, total));
-        let mut mine: Vec<(f64, f64)> = spans
-            .iter()
-            .filter(|sp| sp.stretch == i && sp.from_m.is_finite() && sp.to_m.is_finite())
-            .map(|sp| (sp.from_m.max(lo), sp.to_m.min(hi)))
-            .filter(|(f, t)| t - f > EPS_M)
-            .collect();
+        let within = |list: &[BridgeSpan], (lo, hi): (f64, f64), wet: bool| {
+            list.iter()
+                .filter(|sp| sp.stretch == i && sp.from_m.is_finite() && sp.to_m.is_finite())
+                .map(|sp| (sp.from_m.max(lo), sp.to_m.min(hi), wet))
+                .filter(|(f, t, _)| t - f > EPS_M)
+                .collect::<Vec<_>>()
+        };
+        let mut mine = within(spans, span_room(graph, i).unwrap_or((0.0, total)), false);
+        let goes_on = |at_start: bool| crate::bridgekind::continuation(graph, i, at_start).is_ok();
+        let clear = |on: bool| if on { 0.0 } else { CLEARANCE_M };
+        let wet = within(
+            water,
+            (clear(goes_on(true)), total - clear(goes_on(false))),
+            true,
+        );
+        let cut_for_water = !wet.is_empty();
+        mine.extend(wet);
         if s.bridge || s.tunnel || built_as_bridge(s) || mine.is_empty() {
             stretches.push(s.clone());
             continue;
         }
         mine.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)));
-        let mut merged: Vec<(f64, f64)> = Vec::new();
-        for (f, t) in mine {
+        let mut merged: Vec<(f64, f64, bool)> = Vec::new();
+        for (f, t, wet) in mine {
             match merged.last_mut() {
-                Some(last) if f <= last.1 + EPS_M => last.1 = last.1.max(t),
-                _ => merged.push((f, t)),
+                Some(last)
+                    if f <= last.1
+                        + if wet || last.2 {
+                            WATER_SPAN_GAP_M
+                        } else {
+                            EPS_M
+                        } =>
+                {
+                    last.1 = last.1.max(t);
+                    last.2 |= wet;
+                }
+                _ => merged.push((f, t, wet)),
             }
         }
+        let embankment = s
+            .bridge_kind
+            .clone()
+            .filter(|k| cut_for_water && *k == BridgeKind::Embankment);
         let mut node = s.start;
         let mut cursor = 0.0;
         let mut piece = |from: f64, to: f64, id: String, bridge: bool, node: &mut i64| {
@@ -2826,6 +2893,9 @@ fn with_bridge_spans_from(graph: &RoadGraph, spans: &[BridgeSpan], min_node: i64
                 next_node = next_node.saturating_add(1);
                 n
             };
+            if cut_for_water && !bridge {
+                roads.entry(s.id.clone()).or_default().push(id.clone());
+            }
             stretches.push(
                 Stretch {
                     id,
@@ -2833,7 +2903,7 @@ fn with_bridge_spans_from(graph: &RoadGraph, spans: &[BridgeSpan], min_node: i64
                     points: slice_points(&s.points, from, to),
                     start: *node,
                     end,
-                    bridge_kind: None,
+                    bridge_kind: embankment.clone().filter(|_| !bridge),
                     bridge_offset: 0.0,
                     ..s.clone()
                 }
@@ -2841,7 +2911,7 @@ fn with_bridge_spans_from(graph: &RoadGraph, spans: &[BridgeSpan], min_node: i64
             );
             *node = end;
         };
-        for (k, &(f, t)) in merged.iter().enumerate() {
+        for (k, &(f, t, wet)) in merged.iter().enumerate() {
             if f - cursor > EPS_M {
                 let id = if k == 0 {
                     s.id.clone()
@@ -2850,7 +2920,9 @@ fn with_bridge_spans_from(graph: &RoadGraph, spans: &[BridgeSpan], min_node: i64
                 };
                 piece(cursor, f, id, false, &mut node);
             }
-            piece(f, t, format!("{}/bridge{k}", s.id), true, &mut node);
+            let id = format!("{}/bridge{k}", s.id);
+            if wet { &mut over_water } else { &mut dry }.insert(id.clone());
+            piece(f, t, id, true, &mut node);
             cursor = t;
         }
         if total - cursor > EPS_M {
@@ -2860,9 +2932,14 @@ fn with_bridge_spans_from(graph: &RoadGraph, spans: &[BridgeSpan], min_node: i64
     }
     stretches.sort_by(|a, b| a.id.cmp(&b.id));
     let crossings = crossings(&stretches);
-    RoadGraph {
-        stretches,
-        crossings,
+    WaterCut {
+        graph: RoadGraph {
+            stretches,
+            crossings,
+        },
+        over_water,
+        dry,
+        roads,
     }
 }
 

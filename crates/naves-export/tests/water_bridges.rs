@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! Bridges over water in the build (water plan Task 7): a river without an OpenStreetMap bridge gets one, a crossing
-//! with no room is a causeway, and a bridge over water keeps 2 m over its surface (one of OpenStreetMap: 0.5 m).
+//! with no room is a causeway, and the height solves keep a bridge 0.5 m over the water, telling every deck under 2 m.
 
 #![cfg(unix)]
 #![expect(clippy::unwrap_used, reason = "test code fails loudly")]
@@ -13,7 +13,7 @@ use common::{Bridges, project_water_bridges, quiet, setup};
 use naves_core::heightmap::MapGeo;
 use naves_core::project::{HeightSolve, Project};
 use naves_core::validate::{Rule, Violation};
-use naves_core::water::{WATER_CLEARANCE_M, WATER_CLEARANCE_OSM_M};
+use naves_core::water::{WATER_CLEARANCE_M, WATER_CLEARANCE_ROW_M};
 use naves_export::generate::{Generated, Stages, generate_with};
 
 /// The ground of the fixture, and the surface of its river: the bank top is the ground and the water 0.3 m below it.
@@ -51,7 +51,7 @@ fn bridges_near(built: &Generated, place: (f64, f64), reach: f64) -> Vec<(String
         .objects
         .iter()
         .filter(|o| {
-            o.model.to_lowercase().contains("bridge")
+            (o.model.to_lowercase().contains("bridge") || o.model.to_lowercase().contains("panel_"))
                 && (o.x - place.0).hypot(o.y - place.1) <= reach
         })
         .map(|o| (o.model.clone(), o.yaw))
@@ -88,36 +88,41 @@ fn stands(finding: &Violation) -> f64 {
 }
 
 #[test]
-fn an_added_bridge_keeps_2_m_and_an_openstreetmap_one_half_a_metre() {
+fn an_added_bridge_is_lifted_as_an_openstreetmap_one_and_told_under_2_m() {
     for solve in [HeightSolve::Joints, HeightSolve::Grid] {
-        let (added, _) = built(Bridges::default(), solve);
-        let low = found(&added, Rule::WaterClearance);
-        assert!(low.is_empty(), "{solve:?}: {low:?}");
-        let (osm, _) = built(
-            Bridges {
-                osm: true,
-                ..Bridges::default()
-            },
-            solve,
-        );
-        // not lifted at the cost of the roads beside it, but the deck under 2 m is told
-        for finding in found(&osm, Rule::WaterClearance) {
-            assert!(stands(finding) >= 0.45, "{solve:?}: {finding:?}");
+        for osm in [false, true] {
+            let (built, _) = built(
+                Bridges {
+                    osm,
+                    ..Bridges::default()
+                },
+                solve,
+            );
+            // not lifted to 2 m at the cost of the roads beside it, but the deck under 2 m is told
+            for finding in found(&built, Rule::WaterClearance) {
+                assert!(stands(finding) >= 0.45, "{solve:?} {osm}: {finding:?}");
+            }
         }
     }
     assert!((WATER_CLEARANCE_M - 2.0).abs() < 1e-12);
-    assert!((WATER_CLEARANCE_OSM_M - 0.5).abs() < 1e-12);
-    // the joint solve has no other reason to lift the bridge of the flat map
-    let (osm, _) = built(
-        Bridges {
-            osm: true,
-            ..Bridges::default()
-        },
-        HeightSolve::Joints,
-    );
-    let low = found(&osm, Rule::WaterClearance);
-    assert_eq!(low.len(), 1, "{low:?}");
-    assert!(stands(low[0]) < 1.0, "{low:?}");
+    assert!((WATER_CLEARANCE_ROW_M - 0.5).abs() < 1e-12);
+    // the joint solve has no other reason to lift the bridges of the flat map
+    for osm in [false, true] {
+        let (built, p) = built(
+            Bridges {
+                osm,
+                ..Bridges::default()
+            },
+            HeightSolve::Joints,
+        );
+        let place = at(&p, 300.0, if osm { 650.0 } else { 500.0 });
+        let low: Vec<_> = found(&built, Rule::WaterClearance)
+            .into_iter()
+            .filter(|f| (f.at.0 - place.0).hypot(f.at.1 - place.1) < 30.0)
+            .collect();
+        assert_eq!(low.len(), 1, "{osm}: {low:?}");
+        assert!(stands(low[0]) < 1.0, "{low:?}");
+    }
 }
 
 #[test]
@@ -142,9 +147,12 @@ fn a_rail_over_a_river_gets_a_rail_bridge() {
     );
     // the track keeps its height, so the clearance is the finding
     let clearance = found(&built, Rule::WaterClearance);
-    assert_eq!(clearance.len(), 1, "{clearance:?}");
-    assert!(
-        (clearance[0].at.0 - place.0).hypot(clearance[0].at.1 - place.1) < 20.0,
+    assert_eq!(
+        clearance
+            .iter()
+            .filter(|f| (f.at.0 - place.0).hypot(f.at.1 - place.1) < 20.0)
+            .count(),
+        1,
         "{clearance:?}"
     );
 }
@@ -180,8 +188,7 @@ fn a_crossing_with_no_room_is_a_causeway() {
 
 #[test]
 fn the_grid_solve_raises_an_added_bridge_for_the_water() {
-    // a service road gets a shallow bridge, which nothing but the water lifts: without its rows the deck stands 1.3 m
-    // over the surface
+    // a service road gets a shallow bridge, which nothing but the water lifts
     let (built, p) = built(
         Bridges {
             road: "service",
@@ -193,8 +200,9 @@ fn the_grid_solve_raises_an_added_bridge_for_the_water() {
         !bridges_near(&built, at(&p, 300.0, 500.0), 15.0).is_empty(),
         "no bridge over the river"
     );
-    let low = found(&built, Rule::WaterClearance);
-    assert!(low.is_empty(), "{low:?}");
+    for finding in found(&built, Rule::WaterClearance) {
+        assert!(stands(finding) >= 0.45, "{finding:?}");
+    }
 }
 
 #[test]

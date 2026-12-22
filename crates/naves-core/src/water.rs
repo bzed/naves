@@ -88,10 +88,10 @@ pub const WATER_AREA_MARGIN_M: f64 = 6.0;
 /// 2026-11-28, 5.6).
 pub const WATER_CLEARANCE_M: f64 = 2.0;
 
-/// The room the height solves keep under the deck of a bridge of OpenStreetMap over water, in metres: less than
-/// [`WATER_CLEARANCE_M`], since lifting such a bridge to the full room costs the roads beside it their grade. A deck
+/// The room the height solves keep under the deck of a bridge over water, in metres: less than
+/// [`WATER_CLEARANCE_M`], since lifting a bridge to the full room costs the roads beside it their grade. A deck
 /// under [`WATER_CLEARANCE_M`] is told either way.
-pub const WATER_CLEARANCE_OSM_M: f64 = 0.5;
+pub const WATER_CLEARANCE_ROW_M: f64 = 0.5;
 
 /// What kind of water an area holds (spec 2026-11-28, 5.4 and 5.5).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]

@@ -21,18 +21,18 @@ use naves_core::bridgekind::{
 };
 use naves_core::catalog::PieceCatalog;
 use naves_core::corridor::WaterClass;
-use naves_core::dips::fit_span;
 use naves_core::features::{Feature, FeatureKind, Source, WaterStep, classify as classify_tags};
 use naves_core::heightmap::Heightmap;
 use naves_core::roadnet::BridgeSpan;
-use naves_core::roadnet::{Rails, RoadGraph, Stretch, build_graph, split_rails, with_bridge_spans};
-use naves_core::roadplace::longest_bridge;
+use naves_core::roadnet::{
+    Rails, RoadGraph, Stretch, build_graph, polyline_length, split_rails, with_bridge_spans,
+};
 use naves_core::validate::{Rule, Violation};
 use naves_core::water::BANK_FREEBOARD_M;
 use naves_core::water::beds::{Water, carve};
 use naves_core::water::bridges::{
-    Added, Planned, Refused, RoadCuts, added_bridges, choose_over_water, join_spans, road_cuts,
-    under_bridges,
+    Added, Deck, OverWater, Planned, Refused, RoadCuts, added_bridges, choose_over_water,
+    crossing_covered, cut_roads, join_rail_spans, road_cuts, under_bridges, unknown_decks,
 };
 use naves_core::water::crossings::{
     CROSSING_REACH_MAX_M, Crossed, CrossingKind, LeftOut, SpanKind, Spans, WaterCrossing,
@@ -1497,50 +1497,262 @@ fn a_rail_over_a_river_gets_a_span_on_the_rails() {
     assert!(span.from_m < 100.0 && span.to_m > 100.0, "{span:?}");
 }
 
+/// Whether no two stretches of `graph` have one id.
+fn unique(graph: &RoadGraph) -> bool {
+    let ids: BTreeSet<&str> = graph.stretches.iter().map(|s| s.id.as_str()).collect();
+    ids.len() == graph.stretches.len()
+}
+
 #[test]
-fn a_water_span_takes_in_the_span_it_meets_and_no_dip_stands_over_a_causeway() {
-    let catalog = water_catalog();
+fn a_road_is_cut_once_for_its_river_its_dips_and_its_railway() {
+    // the road crosses the river 80 m from its start and is one stretch
     let map = Map::new(vec![eastward(WaterClass::River), northward(2, 200.0)]);
-    let length = longest_bridge(&catalog, map.graph.stretches[0].family)
-        .unwrap()
-        .length;
-    let water = fit_span(&map.graph, 0, 68.0, 92.0, length).unwrap();
-    let planned = [Planned {
-        crossing: map.crossings()[0].clone(),
-        span: water.clone(),
-    }];
-    // a dip that reaches into the water span: one span of whole models covers both
-    let dip = fit_span(
-        &map.graph,
-        0,
-        water.to_m - 1.0,
-        water.to_m + length - 1.0,
-        length,
-    )
-    .unwrap();
-    // (the lengths of the rail models are asked for a join, so on a road the water span stays alone)
-    let joined = join_spans(&planned, vec![dip], &[], &map.graph, &catalog);
-    assert_eq!(joined, std::slice::from_ref(&water), "{joined:?}");
-    // a dip elsewhere stays its own
-    let other = BridgeSpan {
+    let found = cuts(&map);
+    let river = &found.spans[0];
+    let span = |from_m: f64, to_m: f64| BridgeSpan {
         stretch: 0,
-        from_m: 120.0,
-        to_m: 145.0,
+        from_m,
+        to_m,
     };
-    let joined = join_spans(&planned, vec![other], &[], &map.graph, &catalog);
-    assert_eq!(joined.len(), 2, "{joined:?}");
-    // over a crossing with no bridge no dip is one either: it is a causeway
-    let refused = Refused {
-        crossing: map.crossings()[0].clone(),
-        why: "none".to_string(),
+    let dip = span(10.0, 35.0);
+    // a railway beside the river: what its bridge leaves to the river's is too short for a road
+    let beside = span(river.to_m + 4.0, river.to_m + 30.0);
+    let made = cut_roads(
+        &map.graph,
+        &found,
+        std::slice::from_ref(&dip),
+        std::slice::from_ref(&beside),
+    );
+    assert_eq!(made.dropped.len(), 0);
+    assert!(unique(&made.cut.graph), "{:?}", made.cut.graph.stretches);
+    assert_eq!(
+        (made.cut.over_water.len(), made.cut.dry.len()),
+        (1, 1),
+        "{:?}",
+        made.cut
+    );
+    let over = made
+        .cut
+        .graph
+        .stretches
+        .iter()
+        .find(|s| made.cut.over_water.contains(&s.id))
+        .unwrap();
+    let length = polyline_length(&over.points);
+    assert!(
+        (length - (beside.to_m - river.from_m)).abs() < 1e-6,
+        "{length}"
+    );
+}
+
+#[test]
+fn over_a_river_without_a_bridge_a_dip_falls_and_a_bridge_over_a_railway_stays() {
+    let map = Map::new(vec![eastward(WaterClass::River), northward(2, 200.0)]);
+    let found = RoadCuts {
+        refused: vec![Refused {
+            crossing: map.crossings()[0].clone(),
+            why: "none".to_string(),
+        }],
+        ..RoadCuts::default()
     };
     let over = BridgeSpan {
         stretch: 0,
         from_m: 70.0,
         to_m: 95.0,
     };
-    let joined = join_spans(&[], vec![over], &[&refused], &map.graph, &catalog);
-    assert!(joined.is_empty(), "{joined:?}");
+    let made = cut_roads(&map.graph, &found, std::slice::from_ref(&over), &[]);
+    assert_eq!(made.dropped, [0]);
+    assert!(made.cut.graph.stretches.iter().all(|s| !s.bridge));
+    let made = cut_roads(&map.graph, &found, &[], std::slice::from_ref(&over));
+    assert!(made.cut.graph.stretches.iter().any(|s| s.bridge));
+}
+
+#[test]
+fn a_river_cut_goes_across_a_bend_at_a_node() {
+    // two ways meet 2 m beside the river's middle and turn by 27 degrees there
+    let south = road(2, &[], &[(20, (200.0, 120.0)), (22, (200.0, 202.0))]);
+    let north = road(
+        3,
+        &[("highway", "tertiary")],
+        &[(22, (200.0, 202.0)), (21, (240.0, 280.0))],
+    );
+    let map = Map::new(vec![eastward(WaterClass::River), south, north]);
+    let made = cut_roads(&map.graph, &cuts(&map), &[], &[]);
+    let bridges: Vec<_> = made
+        .cut
+        .graph
+        .stretches
+        .iter()
+        .filter(|s| s.bridge)
+        .collect();
+    assert_eq!(bridges.len(), 2, "{bridges:?}");
+    let (a, b) = (bridges[0], bridges[1]);
+    assert!(
+        [a.start, a.end]
+            .iter()
+            .any(|n| *n == b.start || *n == b.end),
+        "{bridges:?}"
+    );
+}
+
+#[test]
+fn a_road_left_of_an_embankment_that_is_cut_stays_one() {
+    let map = Map::new(vec![eastward(WaterClass::River), northward(2, 200.0)]);
+    let mut graph = map.graph.clone();
+    graph.stretches[0].bridge_kind = Some(BridgeKind::Embankment);
+    let made = cut_roads(&graph, &cuts(&map), &[], &[]);
+    let roads: Vec<_> = made
+        .cut
+        .graph
+        .stretches
+        .iter()
+        .filter(|s| !s.bridge)
+        .collect();
+    assert_eq!(roads.len(), 2);
+    assert!(
+        roads
+            .iter()
+            .all(|s| s.bridge_kind == Some(BridgeKind::Embankment)),
+        "{roads:?}"
+    );
+    let ids: Vec<String> = roads.iter().map(|s| s.id.clone()).collect();
+    assert_eq!(made.cut.roads[&graph.stretches[0].id], ids);
+}
+
+#[test]
+fn a_flat_crossing_that_leaves_the_water_is_cut_no_further_than_the_channel() {
+    // the road crosses at a shallow angle and turns away at once
+    let turning = road(
+        2,
+        &[],
+        &[
+            (20, (120.0, 160.0)),
+            (22, (190.0, 198.0)),
+            (23, (210.0, 202.0)),
+            (21, (215.0, 290.0)),
+        ],
+    );
+    let map = Map::new(vec![eastward(WaterClass::River), turning]);
+    let found = cuts(&map);
+    let top = map.net.reaches[0].channel.top_m();
+    let sin = map.crossings()[0].angle_deg.to_radians().sin();
+    assert!(found.refused.is_empty(), "{found:?}");
+    assert!(total(&found.spans) < top / sin - 10.0, "{found:?} {sin}");
+}
+
+#[test]
+fn rail_spans_that_one_span_meets_become_one() {
+    let track = rail(2, false, &[(21, (200.0, 20.0)), (22, (200.0, 380.0))]);
+    let map = Map::new(vec![eastward(WaterClass::River), track]);
+    let span = |from_m: f64, to_m: f64| BridgeSpan {
+        stretch: 0,
+        from_m,
+        to_m,
+    };
+    let planned: Vec<Planned> = [span(150.0, 175.0), span(200.0, 225.0)]
+        .into_iter()
+        .map(|span| Planned {
+            crossing: map.crossings()[0].clone(),
+            span,
+        })
+        .collect();
+    let joined = join_rail_spans(
+        &planned,
+        vec![span(170.0, 205.0)],
+        &map.rails,
+        &water_catalog(),
+    );
+    assert_eq!(joined.len(), 1, "{joined:?}");
+    assert!(
+        joined[0].from_m <= 150.0 && joined[0].to_m >= 225.0,
+        "{joined:?}"
+    );
+}
+
+#[test]
+fn only_a_deck_of_its_own_line_over_the_whole_bed_covers_a_crossing() {
+    let map = Map::new(vec![eastward(WaterClass::River), northward(2, 200.0)]);
+    let crossing = map.crossings()[0].clone();
+    let line = &map.graph.stretches[0].points;
+    let id = map.graph.stretches[0].id.clone();
+    let deck = |stretch: &str, x: f64, from: f64, to: f64| Deck {
+        stretch: stretch.to_string(),
+        a: (x, from),
+        b: (x, to),
+        width: 6.0,
+    };
+    let covered = |decks: &[Deck], joined: &[Vec<String>]| {
+        crossing_covered(&crossing, line, &map.net, 2.0, decks, joined)
+    };
+    let own = format!("{id}/bridge0");
+    assert!(covered(&[deck(&own, 200.0, 185.0, 215.0)], &[]));
+    // one that ends in the bed
+    assert!(!covered(&[deck(&own, 200.0, 185.0, 201.0)], &[]));
+    // the deck of another road 2 m beside it
+    assert!(!covered(&[deck("9:1-2", 202.0, 185.0, 215.0)], &[]));
+    // a bridge joined of this road and another is this road's too
+    let group = vec![own.clone(), "9:1-2/bridge0".to_string()];
+    assert!(covered(
+        &[deck("9:1-2/bridge0", 200.0, 185.0, 215.0)],
+        std::slice::from_ref(&group)
+    ));
+}
+
+#[test]
+fn the_models_over_water_are_chosen_for_the_carved_ground() {
+    let map = Map::new(vec![eastward(WaterClass::River), northward(2, 200.0)]);
+    let levels = map.levels();
+    let over = OverWater::new(&map.base, &map.net, &levels, 3.0, &LakePlanes::default());
+    let middle = (200.0, 200.0);
+    assert!(
+        over.ground(middle) < height(&map, middle) - 1.0,
+        "{} {}",
+        over.ground(middle),
+        height(&map, middle)
+    );
+}
+
+#[test]
+fn a_model_is_held_against_the_ground_under_its_edges_too() {
+    // the ground has room under the road's middle and stands high 2 m beside it
+    let sides = |p: Pt| {
+        if (p.0 - 200.0).abs() > 2.0 {
+            10.0
+        } else {
+            -2.0
+        }
+    };
+    let (osm, added) = chosen_beside("residential", 0.0, true, sloped(), &sides);
+    assert_ne!(
+        added.kind.to_string(),
+        osm.to_string(),
+        "{:?}",
+        added.fallback
+    );
+    assert!(
+        added
+            .fallback
+            .iter()
+            .any(|f| matches!(f, Fallback::ModelTooDeep { .. })),
+        "{:?}",
+        added.fallback
+    );
+}
+
+#[test]
+fn a_bridge_over_water_with_a_deck_of_unknown_thickness_is_named() {
+    let way = road(
+        2,
+        &[("bridge", "yes")],
+        &[(20, (200.0, 160.0)), (21, (200.0, 240.0))],
+    );
+    let map = Map::new(vec![eastward(WaterClass::River), way]);
+    let levels = map.levels();
+    let water = Water::of(&map.net, &levels);
+    assert_eq!(under_bridges(&map.graph, &water, &|_| None).len(), 0);
+    let named = unknown_decks(&map.graph, &water, &|_| None);
+    assert_eq!(named.len(), 1, "{named:?}");
+    assert_eq!(unknown_decks(&map.graph, &water, &|_| Some(1.5)).len(), 0);
 }
 
 #[test]
@@ -1555,21 +1767,6 @@ fn the_water_under_an_open_bridge_is_read_and_a_closed_one_has_none() {
     let water = Water::of(&map.net, &levels);
     let found = under_bridges(&map.graph, &water, &|_| Some(1.5));
     assert!(!found.is_empty(), "no water under the bridge");
-    // a bridge of OpenStreetMap is held less high over the water than one that was added
-    assert!(
-        found.iter().all(|s| (s.wanted - 0.5).abs() < 1e-9),
-        "{found:?}"
-    );
-    let ids: BTreeSet<String> = [map.graph.stretches[0].id.clone()].into();
-    let added = under_bridges(
-        &map.graph,
-        &Water::of(&map.net, &levels).with_added_decks(&ids),
-        &|_| Some(1.5),
-    );
-    assert!(
-        added.iter().all(|s| (s.wanted - 2.0).abs() < 1e-9),
-        "{added:?}"
-    );
     let top = map.net.reaches[0].channel.top_m() / 2.0;
     let surface = water.surface_over((200.0, 200.0)).unwrap();
     for station in &found {
@@ -1650,6 +1847,7 @@ fn a_spanning_bridge_is_fitted_as_wide_as_its_stretch_whatever_lies_under_it() {
         &[],
         &map.rails,
         &spanned,
+        &BTreeSet::new(),
     );
     let seen = seen.into_inner();
     assert_eq!(seen.len(), 1, "{seen:?}");
@@ -1659,6 +1857,17 @@ fn a_spanning_bridge_is_fitted_as_wide_as_its_stretch_whatever_lies_under_it() {
 /// The model each of the two choices gives the cut of a road over a river on `ground`: the one of an
 /// OpenStreetMap bridge and the one of a bridge Náves adds.
 fn chosen(highway: &str, dx: f64, added: bool, ground: Heightmap) -> (BridgeKind, Choice) {
+    chosen_beside(highway, dx, added, ground, &|_| 0.0)
+}
+
+/// [`chosen`] with `beside` added to the ground the added bridge's models are held against.
+fn chosen_beside(
+    highway: &str,
+    dx: f64,
+    added: bool,
+    ground: Heightmap,
+    beside: &dyn Fn(Pt) -> f64,
+) -> (BridgeKind, Choice) {
     let map = Map::on(
         vec![
             eastward(WaterClass::River),
@@ -1695,7 +1904,7 @@ fn chosen(highway: &str, dx: f64, added: bool, ground: Heightmap) -> (BridgeKind
             let choice = choose_over_water(
                 &catalog,
                 site,
-                &|p| f64::from(carved.heightmap.sample(p.0, p.1).height),
+                &|p| f64::from(carved.heightmap.sample(p.0, p.1).height) + beside(p),
                 &|p| water.surface_over(p),
                 f64::from(map.base.cell_m),
             );
@@ -1711,6 +1920,7 @@ fn chosen(highway: &str, dx: f64, added: bool, ground: Heightmap) -> (BridgeKind
         &[],
         &map.rails,
         &if added { spanned } else { BTreeSet::new() },
+        &BTreeSet::new(),
     );
     seen.into_inner().remove(0)
 }
@@ -1736,8 +1946,8 @@ fn an_added_bridge_takes_no_model_that_hangs_into_the_ground() {
         "{:?}",
         added.fallback
     );
-    // a flat model has the room, and stays
-    let (osm, added) = chosen("residential", 0.0, true, sloped());
+    // over ground 2 m lower a flat model has the room, and stays
+    let (osm, added) = chosen_beside("residential", 0.0, true, sloped(), &|_| -2.0);
     assert_eq!(added.kind, osm, "{:?}", added.fallback);
     // a bridge of OpenStreetMap keeps its model, whatever room it has
     let (osm, mapped) = chosen("tertiary", 30.0, false, sloped());

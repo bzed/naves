@@ -20,13 +20,13 @@ All notable changes to this project are documented here. The format follows
   bed to 0.5 m of water with ramps of 1:3 and ties the road to it, which shapes the ford's bed under itself; where the
   water over the road is more than 0.75 m deep it is reported as `road_in_water`. Where the water at the end of a culvert
   stands more than 0.3 m over the ground, `water_leak` says where it ends in the air. 
-  A road or a railway over a river without a bridge gets one: a road is cut from bank to bank and gets its part as an
-  OpenStreetMap bridge does, a railway a chain of rail bridge models; where none can be built it crosses on a causeway,
-  reported as `road_over_water` or `rail_bridge_not_built` with the reason. An added road bridge takes no model that
-  would hang into the ground under it or run past its cut into the air; panels or a flatter model stand there. It is not
-  cut along a road that runs beside the water. An added bridge keeps 2 m from the surface to
-  the underside of its deck and an OpenStreetMap bridge 0.5 m: a road is raised for it in both height solves, a track
-  never is, and a deck under 2 m is the new finding `water_clearance`.
+  A road or a railway over a river without a bridge gets one: a road is cut from bank to bank (not along a road that
+  runs beside the water, and as one bridge with a bridge over a dip or a railway it meets) and gets its part as an
+  OpenStreetMap bridge does, a railway a chain of rail bridge models; where none can be built, or what was built does not
+  reach over the bed, it crosses on a causeway, reported as `road_over_water` or `rail_bridge_not_built` with the reason.
+  An added road bridge takes no model that would hang into the ground under it or run past its cut into the air. A road
+  is raised in both height solves until a bridge's deck is 0.5 m over the water, a track never is, and a deck under 2 m
+  is the new finding `water_clearance`.
 
 - **The water of a map is the game's own pieces**: every reach of a river or a stream is laid with a chain of the
   straight water pieces of the install (`river_24_*`, `stream_14_*`), scaled uniformly as the vanilla map scales them

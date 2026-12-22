@@ -2119,3 +2119,32 @@ impl Message<'_> {
         }
     }
 }
+
+/// A project on flat ground [`FLAT_M`] high with `f` of the map's x and y added, and the ways `ways` over the nodes
+/// `nodes`, both in map metres.
+pub fn project_on(
+    proj: &Path,
+    f: impl Fn(f64, f64) -> f64,
+    nodes: &[(i64, f64, f64)],
+    ways: &[DrawnWay<'_>],
+) -> Project {
+    let (west, top, pixel) = (12.96, 47.56, 0.00005);
+    let (columns, rows) = (600_u32, 400_u32);
+    let mut data = Vec::new();
+    for r in 0..rows {
+        let lat = top - (f64::from(r) + 0.5) * pixel;
+        let y = (CENTRE.0 - lat) * 111_000.0 + MAP_M / 2.0;
+        for c in 0..columns {
+            let lon = west + (f64::from(c) + 0.5) * pixel;
+            let x = (lon - CENTRE.1) * 75_100.0 + MAP_M / 2.0;
+            data.push(FLAT_M + f(x, y) as f32);
+        }
+    }
+    write_project(
+        proj,
+        tiff_of(&data, columns, rows, west, top, pixel),
+        &by_place(nodes),
+        &[],
+        ways,
+    )
+}

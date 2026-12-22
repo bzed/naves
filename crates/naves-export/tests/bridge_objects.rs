@@ -379,6 +379,7 @@ fn a_panel_grid_and_a_fallback_are_told_in_the_summary() {
     use naves_core::bridgekind::{BridgeFit, Fallback, Lead, RoomEnd};
     use naves_core::catalog::Family;
     let fit = BridgeFit {
+        added: false,
         stretches: vec!["1:1-2".into(), "2:2-3".into()],
         stretch: "1:1-2".into(),
         at: (10.4, 20.6),
