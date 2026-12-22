@@ -592,6 +592,26 @@ fn unpack_used_provides_the_rail_and_pipe_archives_of_the_models_a_world_uses() 
 }
 
 #[test]
+fn unpack_used_provides_the_concrete_pipe() {
+    let f = fixture();
+    let dest = f.root.join("p");
+    // the path as the catalog gives it to the world
+    let catalog = road_catalog(&f.env.tools(), &f.root.join("pipe-cache")).unwrap();
+    let pipe = catalog.pipe().unwrap().model.clone();
+    unpack_used(&f.env.server, [pipe.as_str()], &dest).unwrap();
+    // the archive's names are mixed case; Wine finds them in any case
+    let wanted = pipe.replace('\\', "/").to_ascii_lowercase();
+    let found = walkdir::WalkDir::new(&dest)
+        .into_iter()
+        .map(|e| e.unwrap().into_path())
+        .any(|p| {
+            let below = p.strip_prefix(&dest).unwrap();
+            below.to_string_lossy().to_ascii_lowercase() == wanted
+        });
+    assert!(found, "{wanted} is not below {}", dest.display());
+}
+
+#[test]
 fn a_missing_archive_names_the_model_that_needs_it() {
     let f = fixture();
     std::fs::remove_file(f.env.server.join("sakhal/addons/structures_sakhal.pbo")).unwrap();

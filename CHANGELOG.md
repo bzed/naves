@@ -701,6 +701,12 @@ All notable changes to this project are documented here. The format follows
 - A road that crosses or ends at a railway at less than 11.5 degrees runs along it: it is a road beside the track there and has no crossing zone (it was given the zone of a crossing at 11.5 degrees, up to 50 m on each side, so a road wandering across the track close beside it was not short).
 - `clearance_after` in `build/report.json` (`rail`) is measured with the crossings of the lines of OpenStreetMap, as `clearance_before`: a laid line that cuts a road it did not cross is no longer excused there by a crossing of its own.
 - A build of a world with railways (rail stage on) or with a culvert pipe no longer stops at `binarize`: the archives of the rail models (`structures_rail`, `structures_rail_bliss`) and of the pipe (`structures_industrial`) are unpacked on `binarize`'s `P:` drive like the road archive, and the signals, platforms, crossing blocks, barriers and line breaks are placed by the path of their model, not by a class name `binarize` cannot open.
+- A map with a concrete pipe under a road builds: `binarize` could not open `misc_concretepipe.p3d`, because
+  `addons/structures_industrial.pbo` was not unpacked for it, and the build stopped. It now also finds a model that
+  `binarize` could not open when the message starts in the middle of another line of its log; such a build passed with
+  the model unread.
+- The road models are unpacked for `binarize` from `addons/structures_roads.pbo` in any case (`Addons`, `.PBO`), as the
+  catalog of road pieces already reads them; such an install stopped the build.
 - A road that ends under another one with its end cap and whose visible end does not reach that road is reported as a
   `road_gap` ("The end of road ... does not reach the road it ends under: 1.4 m short"), with the distance from that
   road's edge and the position of the cap's visible end: before, only the cap's faded edge was compared, so an

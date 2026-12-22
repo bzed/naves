@@ -705,6 +705,18 @@ mod tests {
     }
 
     #[test]
+    fn every_archive_the_catalog_reads_is_unpacked_for_binarize() {
+        // a model of an archive that is not unpacked cannot be opened by binarize, which fails the build
+        for archive in ARCHIVES.iter().filter(|a| !a.required) {
+            assert!(
+                EXTRA_ARCHIVES.iter().any(|e| e.pbo == archive.path),
+                "{:?} is read but not unpacked",
+                archive.path
+            );
+        }
+    }
+
+    #[test]
     fn an_optional_archive_that_cannot_be_stated_is_absent_with_a_warning() {
         // found by its name and gone (or unreadable) when its size and time are read
         let dir = tempfile::tempdir().unwrap();
