@@ -797,7 +797,8 @@ the road before the chain is fitted up to the first deck. `build/report.json` ha
 list with, for every OpenStreetMap bridge, its ways (and the stretch it is reported under, the bridge's own id), its
 position, what it was built from (`fill`, `embankment`, `panels 3 x 2 at scale 1.00`, `bridge_wood2 x 1`,
 `bridge_concrete3 x 2 on a curve`), whether the road around it is an embankment held to its line (`on_embankment`) and
-why it is not the part the table gives first; the build prints the same, one line per bridge. The bridge models of the Sakhal archive (`sakhal/addons/structures_sakhal.pbo`) are unpacked for
+why it is not the part the table gives first; the build prints the same, one line per bridge. The bridge models of the Sakhal archive (`sakhal/addons/structures_sakhal.pbo`) and the concrete pipe of
+`addons/structures_industrial.pbo` are unpacked for
 `binarize` next to the road models when the map uses them, and removed again; a build that needs such an archive
 that the install does not have stops and names the model.
 

@@ -256,6 +256,12 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- A map with a concrete pipe under a road builds: `binarize` could not open `misc_concretepipe.p3d`, because
+  `addons/structures_industrial.pbo` was not unpacked for it, and the build stopped. It now also finds a model that
+  `binarize` could not open when the message starts in the middle of another line of its log; such a build passed with
+  the model unread.
+- The road models are unpacked for `binarize` from `addons/structures_roads.pbo` in any case (`Addons`, `.PBO`), as the
+  catalog of road pieces already reads them; such an install stopped the build.
 - A road that ends under another one with its end cap and whose visible end does not reach that road is reported as a
   `road_gap` ("The end of road ... does not reach the road it ends under: 1.4 m short"), with the distance from that
   road's edge and the position of the cap's visible end: before, only the cap's faded edge was compared, so an
