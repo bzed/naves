@@ -248,6 +248,23 @@ impl fmt::Display for BridgeKind {
 /// Why a bridge is not built from the part the table gives first.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Fallback {
+    /// Over water that Náves bridges itself: what hangs under the model would stand in the ground there, which
+    /// the deck at its wanted height over the water leaves no room for (see
+    /// [`choose_over_water`](crate::water::bridges::choose_over_water)). The next model is tried.
+    ModelTooDeep {
+        /// The model's path.
+        model: String,
+        /// How much room is missing, in metres, at the worst place.
+        missing_m: f64,
+    },
+    /// Over water that Náves bridges itself: an end of the model would stand higher over the ground than a deck end
+    /// that the ground reaches, [`FILL_MAX_M`]. The next model is tried.
+    ModelEndsHigh {
+        /// The model's path.
+        model: String,
+        /// How high the end stands, in metres.
+        above_m: f64,
+    },
     /// The model has no room along the straight road: the next model is tried.
     ModelNoRoom {
         /// The model's path.
@@ -312,6 +329,16 @@ pub enum Fallback {
 impl fmt::Display for Fallback {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Fallback::ModelTooDeep { model, missing_m } => write!(
+                f,
+                "{} hangs {missing_m:.1} m into the ground under it",
+                model.rsplit(['\\', '/']).next().unwrap_or(model)
+            ),
+            Fallback::ModelEndsHigh { model, above_m } => write!(
+                f,
+                "an end of {} would stand {above_m:.1} m over the ground",
+                model.rsplit(['\\', '/']).next().unwrap_or(model)
+            ),
             Fallback::ModelNoRoom { model } => write!(
                 f,
                 "{} has no room along the straight road",
@@ -474,6 +501,8 @@ pub struct WaterUnder {
 
 /// An OpenStreetMap bridge as [`choose`] sees it.
 pub struct BridgeSite<'a> {
+    /// Whether Náves adds it over water (all of the stretch was cut for it), where OpenStreetMap has no bridge.
+    pub added: bool,
     /// Its length along its line, before any growth.
     pub length: f64,
     /// The road's surface.
@@ -3181,6 +3210,7 @@ fn fit(
         let site = BridgeSite {
             length,
             family: s.family,
+            added: spans_all(&s.id, &members, spanned),
             room,
             at_bridge_node: room_end.0 == RoomEnd::BridgeNode || room_end.1 == RoomEnd::BridgeNode,
             points: &s.points,
@@ -3467,6 +3497,7 @@ mod tests {
             length: part,
             family: Family::Asf3,
             room: (0.0, 0.0),
+            added: false,
             at_bridge_node: false,
             points: &line,
             line: &[],

@@ -16,7 +16,9 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 
 mod waterfix;
-use naves_core::bridgekind::{BridgeWater, choose, fit_spanning_bridges};
+use naves_core::bridgekind::{
+    BridgeKind, BridgeWater, Choice, Fallback, choose, fit_spanning_bridges,
+};
 use naves_core::catalog::PieceCatalog;
 use naves_core::corridor::WaterClass;
 use naves_core::dips::fit_span;
@@ -29,7 +31,8 @@ use naves_core::validate::{Rule, Violation};
 use naves_core::water::BANK_FREEBOARD_M;
 use naves_core::water::beds::{Water, carve};
 use naves_core::water::bridges::{
-    Added, Planned, Refused, RoadCuts, added_bridges, join_spans, road_cuts, under_bridges,
+    Added, Planned, Refused, RoadCuts, added_bridges, choose_over_water, join_spans, road_cuts,
+    under_bridges,
 };
 use naves_core::water::crossings::{
     CROSSING_REACH_MAX_M, Crossed, CrossingKind, LeftOut, SpanKind, Spans, WaterCrossing,
@@ -1412,6 +1415,29 @@ fn a_road_through_a_deep_cut_is_cut_as_far_as_the_ground_is_taken() {
 }
 
 #[test]
+fn a_cut_does_not_follow_a_road_that_runs_beside_the_water() {
+    // the road crosses the river and turns to run beside it, 18 m off, under a bank that the carve takes all along
+    let bank = grid(2.0, 400.0, |x, y| {
+        100.0 - x * 0.001 + if y > 208.0 { 10.0 } else { 0.0 }
+    });
+    let turning = road(
+        2,
+        &[],
+        &[
+            (20, (200.0, 120.0)),
+            (21, (200.0, 218.0)),
+            (22, (380.0, 218.0)),
+        ],
+    );
+    let map = Map::on(vec![eastward(WaterClass::River), turning], bank);
+    let found = cuts(&map);
+    assert!(found.refused.is_empty(), "{found:?}");
+    let length = total(&found.spans);
+    let top = map.net.reaches[0].channel.top_m();
+    assert!(length >= top && length < top + 20.0, "{length} {top}");
+}
+
+#[test]
 fn a_cut_goes_on_into_the_road_that_continues_it() {
     // the road is two ways that meet 4 m beside the river's middle
     let south = road(2, &[], &[(20, (200.0, 120.0)), (22, (200.0, 204.0))]);
@@ -1628,4 +1654,92 @@ fn a_spanning_bridge_is_fitted_as_wide_as_its_stretch_whatever_lies_under_it() {
     let seen = seen.into_inner();
     assert_eq!(seen.len(), 1, "{seen:?}");
     assert_eq!(seen[0].1, [(0.0, seen[0].0)], "{seen:?}");
+}
+
+/// The model each of the two choices gives the cut of a road over a river on `ground`: the one of an
+/// OpenStreetMap bridge and the one of a bridge Náves adds.
+fn chosen(highway: &str, dx: f64, added: bool, ground: Heightmap) -> (BridgeKind, Choice) {
+    let map = Map::on(
+        vec![
+            eastward(WaterClass::River),
+            feature(
+                2,
+                classify_tags(&tags(&[("highway", highway)])).unwrap(),
+                &[(20, (200.0 - dx, 120.0)), (21, (200.0 + dx, 280.0))],
+            ),
+        ],
+        ground,
+    );
+    let cut = with_bridge_spans(&map.graph, &cuts(&map).spans);
+    let spanned: BTreeSet<String> = cut
+        .stretches
+        .iter()
+        .filter(|s| s.bridge)
+        .map(|s| s.id.clone())
+        .collect();
+    let catalog = water_catalog();
+    let levels = map.levels();
+    let water = Water::of(&map.net, &levels);
+    let (carved, _) = carve(
+        &map.base,
+        &map.net,
+        &levels,
+        &Spans::new(),
+        3.0,
+        &LakePlanes::default(),
+    );
+    let seen = RefCell::new(Vec::new());
+    let _ = fit_spanning_bridges(
+        &cut,
+        &|site| {
+            let choice = choose_over_water(
+                &catalog,
+                site,
+                &|p| f64::from(carved.heightmap.sample(p.0, p.1).height),
+                &|p| water.surface_over(p),
+                f64::from(map.base.cell_m),
+            );
+            seen.borrow_mut()
+                .push((choose(&catalog, site).kind, choice.clone()));
+            choice
+        },
+        &|p| height(&map, p),
+        &BridgeWater {
+            lines: &[],
+            in_water: &|_| false,
+        },
+        &[],
+        &map.rails,
+        &if added { spanned } else { BTreeSet::new() },
+    );
+    seen.into_inner().remove(0)
+}
+
+#[test]
+fn an_added_bridge_takes_no_model_that_hangs_into_the_ground() {
+    // on flat ground the river is shallow: the deck 2 m over the water has no room under it for the arch, which is
+    // OpenStreetMap's choice for this road
+    let (osm, added) = chosen("tertiary", 30.0, true, sloped());
+    let BridgeKind::Model { model, .. } = &osm else {
+        panic!("{osm}");
+    };
+    assert!(model.contains("stone"), "{model}");
+    assert!(
+        added.kind.to_string() != osm.to_string(),
+        "{:?}",
+        added.fallback
+    );
+    assert!(
+        added.fallback.iter().any(
+            |f| matches!(f, Fallback::ModelTooDeep { model: m, missing_m } if m == model && *missing_m > 1.0)
+        ),
+        "{:?}",
+        added.fallback
+    );
+    // a flat model has the room, and stays
+    let (osm, added) = chosen("residential", 0.0, true, sloped());
+    assert_eq!(added.kind, osm, "{:?}", added.fallback);
+    // a bridge of OpenStreetMap keeps its model, whatever room it has
+    let (osm, mapped) = chosen("tertiary", 30.0, false, sloped());
+    assert_eq!(mapped.kind, osm, "{:?}", mapped.fallback);
 }

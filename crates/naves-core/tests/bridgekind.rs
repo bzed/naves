@@ -97,6 +97,7 @@ fn site_line<'a>(
         length,
         family,
         room,
+        added: false,
         at_bridge_node: false,
         ground,
         below: Vec::new(),

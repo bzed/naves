@@ -22,7 +22,9 @@ All notable changes to this project are documented here. The format follows
   stands more than 0.3 m over the ground, `water_leak` says where it ends in the air. 
   A road or a railway over a river without a bridge gets one: a road is cut from bank to bank and gets its part as an
   OpenStreetMap bridge does, a railway a chain of rail bridge models; where none can be built it crosses on a causeway,
-  reported as `road_over_water` or `rail_bridge_not_built` with the reason. An added bridge keeps 2 m from the surface to
+  reported as `road_over_water` or `rail_bridge_not_built` with the reason. An added road bridge takes no model that
+  would hang into the ground under it or run past its cut into the air; panels or a flatter model stand there. It is not
+  cut along a road that runs beside the water. An added bridge keeps 2 m from the surface to
   the underside of its deck and an OpenStreetMap bridge 0.5 m: a road is raised for it in both height solves, a track
   never is, and a deck under 2 m is the new finding `water_clearance`.
 

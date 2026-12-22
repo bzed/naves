@@ -982,6 +982,13 @@ impl PieceCatalog {
         &self.bridges
     }
 
+    /// The catalog without the bridge model `model`, for a place where that model cannot stand.
+    pub(crate) fn without_bridge(&self, model: &str) -> PieceCatalog {
+        let mut less = self.clone();
+        less.bridges.retain(|b| b.model != model);
+        less
+    }
+
     /// The fit memo carried by this catalog.
     #[must_use]
     pub fn fits(&self) -> &FitMemo {

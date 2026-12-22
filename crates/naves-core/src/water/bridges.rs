@@ -17,8 +17,11 @@
 
 use std::collections::BTreeMap;
 
-use crate::bridgekind::continuation;
-use crate::catalog::{Family, LineKind, PieceCatalog, RailPart};
+use crate::bridgekind::{
+    BridgeKind, BridgeSite, Choice, FILL_MAX_M, Fallback, choose, continuation,
+};
+use crate::catalog::{BridgeModel, Family, LineKind, PieceCatalog, RailPart, SLICE_M};
+use crate::conform::BRIDGE_AIR_M;
 use crate::dips::fit_span;
 use crate::rail::along_line;
 use crate::roadnet::{
@@ -56,6 +59,10 @@ const CUT_WALK_M: f64 = 150.0;
 const CUT_STEP_M: f64 = 0.5;
 /// Ground lowered by less than this is no cut a bridge has to span, in metres.
 const CUT_MIN_M: f64 = 0.5;
+
+/// Beyond the channel a road is still on its way out of the water while its distance to it grows by at least this much
+/// per metre of road: 45 degrees to the water or steeper.
+const AWAY_MIN: f64 = 0.7;
 /// A span stops this far short of a junction, a dead end or a bend (see
 /// [`with_bridge_spans`](crate::roadnet::with_bridge_spans)).
 const END_CLEAR_M: f64 = 1.0;
@@ -121,16 +128,25 @@ pub fn road_cuts(
             bed_m / 2.0
         };
         let reach_out = MAX_CUT_REACH_M.max(reach.channel.top_m() / 2.0);
+        let channel = reach.channel.top_m() / 2.0 + cell_m;
         // whether the carve lowers the ground at `p`, as `dig_reach` shapes it: the bed, then the bank top one cell
-        // out, then up at the class's slope
-        let lowered = |p: Pt| {
+        // out, then up at the class's slope. Beyond the channel the road may shape that ground itself, so there it
+        // counts only while the road, from `behind` to `ahead`, still leads away from the water
+        let lowered = |p: Pt, behind: Pt, ahead: Pt| {
             let Some((distance, along)) = nearest_on(&reach.points, p) else {
                 return false;
             };
             if distance <= bed_half {
                 return true;
             }
+            let leads_away = || {
+                let off = |q: Pt| nearest_on(&reach.points, q).map(|(d, _)| d);
+                off(behind).zip(off(ahead)).is_some_and(|(near, far)| {
+                    far - near >= AWAY_MIN * (ahead.0 - behind.0).hypot(ahead.1 - behind.1)
+                })
+            };
             distance <= reach_out
+                && (distance <= channel || leads_away())
                 && levels.bank_top(&reach.id, along).is_some_and(|bank| {
                     ground(p) > bank + (distance - bed_half - cell_m).max(0.0) * slope + CUT_MIN_M
                 })
@@ -189,7 +205,7 @@ fn walk(
     (mut index, mut from_m): (usize, f64),
     mut forward: bool,
     half: f64,
-    lowered: &dyn Fn(Pt) -> bool,
+    lowered: &dyn Fn(Pt, Pt, Pt) -> bool,
     spans: &mut Vec<BridgeSpan>,
 ) -> Result<(), String> {
     let mut walked = 0.0_f64;
@@ -206,9 +222,20 @@ fn walk(
         let clear = if next.is_ok() { 0.0 } else { END_CLEAR_M };
         let end = if forward { total - clear } else { clear };
         let mut at = from_m;
+        // whether the ground the road takes at `at` is lowered under it
+        let taken = |at: f64| {
+            let step = if forward { CUT_STEP_M } else { -CUT_STEP_M };
+            let point = |m: f64| {
+                let m = m.clamp(0.0, total);
+                slice_points(&stretch.points, m, m).first().copied()
+            };
+            point(at)
+                .zip(point(at - step))
+                .zip(point(at + step))
+                .is_some_and(|((p, behind), ahead)| lowered(p, behind, ahead))
+        };
         let done = loop {
-            let p = slice_points(&stretch.points, at, at).first().copied();
-            let wanted = walked < half || p.is_some_and(lowered);
+            let wanted = walked < half || taken(at);
             if !wanted {
                 break true;
             }
@@ -253,8 +280,7 @@ fn walk(
             Err(why) => {
                 // the clearance before a junction or an end may be all that is missing of the channel's width: only
                 // lowered ground has to be spanned
-                let p = slice_points(&stretch.points, end, end).first().copied();
-                return if p.is_some_and(lowered) {
+                return if taken(end) {
                     Err(format!(
                         "the river cuts the ground up to {why}, which no bridge may span"
                     ))
@@ -367,6 +393,130 @@ fn plan_one(
         return Err("the rail bridge models cannot follow the line".to_string());
     }
     Ok(span)
+}
+
+/// Ground this much over the underside of a model is not held against it, in metres.
+const HANG_TOL_M: f64 = 0.05;
+
+/// [`choose`], and for a bridge Náves adds over water ([`BridgeSite::added`]): a model that cannot stand in the room the water leaves it is left
+/// out, and the next one, or panels, takes its place.
+///
+/// The room is that between the deck and `ground`, the terrain as the carve leaves it, along the whole model: the
+/// deck stands [`WATER_CLEARANCE_M`] and its thickness over the water (`water`, the surface at a place, if there is
+/// water there), or higher where the line between the ground at the part's two ends does. What hangs under the model
+/// must have that room, and at each end the ground must be no more than [`FILL_MAX_M`] under the deck. What hangs
+/// within a cell (`cell_m`) of an end is where the deck meets the ground and is not asked about.
+#[must_use]
+pub fn choose_over_water(
+    catalog: &PieceCatalog,
+    site: &BridgeSite,
+    ground: &dyn Fn(Pt) -> f64,
+    water: &dyn Fn(Pt) -> Option<f64>,
+    cell_m: f64,
+) -> Choice {
+    if !site.added {
+        return choose(catalog, site);
+    }
+    let mut less = catalog.clone();
+    let mut left_out = Vec::new();
+    loop {
+        let mut choice = choose(&less, site);
+        let unfit = match &choice.kind {
+            BridgeKind::Model { model, .. } | BridgeKind::Curve { model, .. } => less
+                .bridges()
+                .iter()
+                .find(|b| &b.model == model)
+                .and_then(|b| unfit(b, site, &choice, ground, water, cell_m)),
+            _ => None,
+        };
+        let Some(why) = unfit else {
+            left_out.append(&mut choice.fallback);
+            choice.fallback = left_out;
+            return choice;
+        };
+        if let Fallback::ModelTooDeep { model, .. } | Fallback::ModelEndsHigh { model, .. } = &why {
+            less = less.without_bridge(model);
+        }
+        left_out.push(why);
+    }
+}
+
+/// Why the part `choice` of `model` on `site` cannot stand there; `None` where it can, or where nothing can be read
+/// (no water, a site of no length).
+fn unfit(
+    model: &BridgeModel,
+    site: &BridgeSite,
+    choice: &Choice,
+    ground: &dyn Fn(Pt) -> f64,
+    water: &dyn Fn(Pt) -> Option<f64>,
+    cell_m: f64,
+) -> Option<Fallback> {
+    let (&a, &b) = (site.points.first()?, site.points.last()?);
+    let chord = (b.0 - a.0).hypot(b.1 - a.1);
+    let (length, part) = (model.length, choice.length);
+    if !(chord > 1e-6 && length > 1e-6 && part.is_finite() && part > 0.0) {
+        return None;
+    }
+    let u = ((b.0 - a.0) / chord, (b.1 - a.1) / chord);
+    let at = |along: f64, across: f64| {
+        let s = along - choice.grown.0;
+        (a.0 + u.0 * s - u.1 * across, a.1 + u.1 * s + u.0 * across)
+    };
+    let stations = std::iter::successors(Some(0.0_f64), move |x| {
+        (*x < part).then(|| (x + CUT_STEP_M).min(part))
+    });
+    let surface = stations
+        .clone()
+        .filter_map(|x| water(at(x, 0.0)))
+        .reduce(f64::max)?;
+    let over_water = surface + WATER_CLEARANCE_M + model.deck_thickness;
+    let (first, second) = (ground(at(0.0, 0.0)), ground(at(part, 0.0)));
+    let deck = |x: f64| over_water.max(first + (second - first) * x / part);
+    let too_deep = stations
+        .filter(|x| *x > cell_m && *x < part - cell_m)
+        .flat_map(|x| {
+            let under = deck(x) - hang_at(model, x % length) - BRIDGE_AIR_M;
+            [-model.width / 2.0, 0.0, model.width / 2.0].map(|across| ground(at(x, across)) - under)
+        })
+        .reduce(f64::max)
+        .filter(|missing| *missing > HANG_TOL_M);
+    if let Some(missing_m) = too_deep {
+        return Some(Fallback::ModelTooDeep {
+            model: model.model.clone(),
+            missing_m,
+        });
+    }
+    // the parts run past the cut and off the rise the cut goes through: no embankment fills up under their end
+    [(a, 0.0, first), (b, part, second)]
+        .into_iter()
+        .filter(|(cut_end, _, end)| ground(*cut_end) - end > BRIDGE_AIR_M)
+        .map(|(_, x, end)| deck(x) - end)
+        .reduce(f64::max)
+        .filter(|above| *above > FILL_MAX_M)
+        .map(|above_m| Fallback::ModelEndsHigh {
+            model: model.model.clone(),
+            above_m,
+        })
+}
+
+/// What hangs under `model` at `along` metres from its first port, without what stands.
+fn hang_at(model: &BridgeModel, along: f64) -> f64 {
+    let under = &model.underside;
+    let slices = under.depth.len();
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "a slice index, clamped to the slices"
+    )]
+    let slice =
+        ((along.max(0.0) / SLICE_M).floor().min(1.0e9) as usize).min(slices.saturating_sub(1));
+    under
+        .hang
+        .get(slice)
+        .or_else(|| under.depth.get(slice))
+        .copied()
+        .unwrap_or(0.0)
+        .max(0.0)
 }
 
 /// The spans of the water bridges `water` of one kind of line with the spans of other reasons (dips, separations)

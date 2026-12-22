@@ -214,3 +214,38 @@ fn an_added_bridge_is_counted_as_one_and_not_as_openstreetmaps() {
         "{lines:?}"
     );
 }
+
+/// The first number before ` m` in the finding's message after `before`.
+fn metres(finding: &Violation, before: &str) -> f64 {
+    let (_, after) = finding.message.split_once(before).unwrap();
+    after.split_once(" m").unwrap().0.parse().unwrap()
+}
+
+#[test]
+fn an_added_bridge_in_a_shallow_cut_meets_the_road_at_both_ends() {
+    // the river cuts 2 m through a crest: an arch would need the deck metres higher than the road can come, and two
+    // concrete bridges end to end would end beyond the crest, high over the ground
+    for solve in [HeightSolve::Grid, HeightSolve::Joints] {
+        let (_dir, env, proj) = setup();
+        let mut p = common::project_water_crest_river(&proj);
+        p.roads.height_solve = solve;
+        let built = generate_with(&proj, &p, &env.tools(), water_stages(true), &quiet).unwrap();
+        assert!(
+            found(&built, Rule::BridgeBuried).is_empty(),
+            "{solve:?}: {:?}",
+            found(&built, Rule::BridgeBuried)
+        );
+        // the last vertex under a deck is the water's and is not filled: less than a metre is left at an end
+        for finding in found(&built, Rule::BridgeEndStep) {
+            assert!(
+                metres(finding, "terrain is ") < 0.5,
+                "{solve:?}: {finding:?}"
+            );
+        }
+        if solve == HeightSolve::Joints {
+            for finding in found(&built, Rule::RoadMissesTerrain) {
+                assert!(metres(finding, "terrain by ") < 1.0, "{finding:?}");
+            }
+        }
+    }
+}

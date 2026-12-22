@@ -390,9 +390,13 @@ from the size of the water:
 
 **Bridges that Náves adds.** A road or an active railway that crosses a river without a bridge in OpenStreetMap gets
 one. A road is cut from bank to bank, as far as the river's bed and banks take the ground along it and at least as far
-as the channel is wide at the top of its banks (longer for a flat crossing), across the points where the road goes on
+as the channel is wide at the top of its banks; beyond that width only while the road still leads away from the water
+(45 degrees or more), so a bridge does not follow a road that runs beside the river (longer for a flat crossing), across the points where the road goes on
 as another stretch; that cut then gets its part as an OpenStreetMap bridge does (panels, a model or a curve, growing
-into the road beside it). Cuts that meet become one bridge. A railway's bridge is as long as the channel, in whole
+into the road beside it). An added road bridge does not take a model whose underside would hang into the ground under
+it, as the river's bed and banks leave it, with the deck 2 m over the water, or whose parts would run past the cut and
+off the ground it goes through, their end more than 3 m in the air; a flatter model or panels stand there. Cuts that
+meet become one bridge. A railway's bridge is as long as the channel, in whole
 models of the longest rail bridge. Where no bridge can be built (a junction, the end of the road, another bridge or a
 tunnel stands in the ground the river takes, the fit leaves nothing open underneath, the game has no rail bridge model
 or the models cannot follow the track) the line crosses on a **causeway**: it keeps its own ground, and bed and water

@@ -1298,15 +1298,35 @@ fn add_road_bridges(
     let before = bridges_of(graph);
     let cut = naves_core::roadnet::with_bridge_spans(graph, &cuts.spans);
     let spanned: BTreeSet<String> = bridges_of(&cut).difference(&before).cloned().collect();
+    // the ground as the water will leave it: what the underside of a model has to stay over
+    let (carved, _) = naves_core::water::beds::carve(
+        base,
+        &plan.network,
+        &plan.levels,
+        &naves_core::water::crossings::Spans::new(),
+        plan.lake_depth_m,
+        &plan.planes,
+    );
+    let dug = |p: (f64, f64)| f64::from(carved.heightmap.sample(p.0, p.1).height);
+    let water_of = plan.water();
     let (fitted, fits) = fit_spanning_bridges(
         &cut,
-        &|site| choose(catalog, site),
+        &|site| {
+            naves_core::water::bridges::choose_over_water(
+                catalog,
+                site,
+                &dug,
+                &|p| water_of.surface_over(p),
+                cell_m,
+            )
+        },
         &ground,
         water,
         levelled,
         rails,
         &spanned,
     );
+    drop(water_of);
     let added: BTreeSet<String> = bridges_of(&fitted).difference(&before).cloned().collect();
     let asked =
         |crossing: &naves_core::water::crossings::WaterCrossing, why: Option<String>| RoadBridge {
