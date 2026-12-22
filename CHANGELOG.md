@@ -13,6 +13,8 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- A project can list tree cover files in `[[sources.tree_cover]]` (GeoTIFF, 0 to 100 percent of the ground under
+  crowns, above 100 no measurement) with their credit, licence and `low_growth` flag. The build does not use them yet.
 - The forest floor follows the stand: a cell of forest without an OpenStreetMap `leaf_type` gets the deciduous or the
   conifer floor by the leaf type of most of the species of its stand (dense conifer stands: conifer); the altitude
   band's `broadleaved` share decides only on a tie, for species of unknown leaf type and where a `[[fill]]` of
