@@ -58,6 +58,37 @@ An entry that failed a check was not added.
   "Bayerische Vermessungsverwaltung, https://geoservices.bayern.de (DOP40)" with CC BY 4.0. Please check the wording
   against the terms of the open geodata before a release.
 
+## Tree cover (checked 2026-12-22)
+
+**Copernicus HRL Tree Cover Density 2018, 10 m** ("EU"; used by `naves treecover fetch` in Europe)
+
+- **Endpoint.** Image service `HRL_TreeCoverDensity_2018` on `image.discomap.eea.europa.eu`, no account. Its description
+  names the catalogue record 486f77da-d605-423e-93a9-680760ab6791.
+- **Read.** The user manual, "High Resolution land cover characteristics, Tree-cover/forest and change 2015-2018"
+  (<https://land.copernicus.eu/en/technical-library/hrl-forest-2018/@@download/file>), and the data policy
+  (<https://land.copernicus.eu/en/data-policy>). **Not readable:** the catalogue record (503) and the product page (404).
+- **Licence, manual, page 55.** "The products can be used following the Copernicus full free and open data policy, which
+  allows the use of the products also for any commercial purpose. Derived products created by end users from the products
+  described in this document are owned by the end users, who have all intellectual rights to the derived products."
+- **Conditions, data policy.** When distributing, "users shall inform the public of the source"; where products "have been
+  adapted or modified by the user, the user shall clearly state this"; users must not "convey the impression to the public
+  that the user's activities are officially endorsed by the European Union".
+- **Credit.** Manual: "© European Union, Copernicus Land Monitoring Service <year>, European Environment Agency (EEA)". Data
+  policy, for derived works: "Generated using European Union's Copernicus Land Monitoring Service information; <insert all
+  relevant DOI links here, if applicable>". Náves writes both, with "changed by Náves". The `<year>` is taken as 2018, the
+  reference year.
+- **DOI.** <https://doi.org/10.2909/486f77da-d605-423e-93a9-680760ab6791> (DataCite: "Tree Cover Density 2018 (raster 10 m),
+  Europe, 3-yearly, Sep. 2020", version 02.00). A search result calls this edition superseded by
+  10.2909/e677441e-fb94-431c-b4f9-304f10e4dfd8; not checked at the source.
+- **Values, manual.** 0 "all non-tree covered areas", 1-100 "tree cover density in %", 254 "unclassifiable (no satellite
+  image available, or clouds, shadows, or snow)", 255 "outside area".
+- **Left out, manual, page 13.** "Dwarf pine / green alder in alpine areas" and shrubland, "if no tree cover can be detected
+  from the 10m imagery".
+- The maintainer agreed to the use on 2026-12-23.
+
+**Hansen Global Forest Change v1.13** (used everywhere): CC BY 4.0, commercial use and changes allowed, with credit, licence link
+and a note of changes; see the credits page of the manual.
+
 ## Not in the catalogue
 
 The first notes of the plan also named the NRW `wms_nw_dop`, swisstopo `ch.swisstopo.swissimage`, IGN
