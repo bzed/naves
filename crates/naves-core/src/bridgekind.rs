@@ -30,7 +30,7 @@
 //!
 //! All lengths are metres on the map.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::f64::consts::{PI, TAU};
 use std::fmt;
 
@@ -1902,7 +1902,7 @@ fn is_bridge(s: &Stretch) -> bool {
 /// The stretch that continues stretch `i` at its start or end and that a bridge may grow into: the only other
 /// one at a crossing of exactly two stretches, if it is plain road (not a bridge, not a tunnel, not a loop);
 /// else why there is none.
-fn continuation(graph: &RoadGraph, i: usize, at_start: bool) -> Result<usize, RoomEnd> {
+pub(crate) fn continuation(graph: &RoadGraph, i: usize, at_start: bool) -> Result<usize, RoomEnd> {
     let this = graph.stretches.get(i).ok_or(RoomEnd::DeadEnd)?;
     let node = if at_start { this.start } else { this.end };
     let crossing = graph
@@ -2970,6 +2970,14 @@ pub fn fit_bridges_with_water(
     )
 }
 
+/// Whether stretch `id`, or a stretch it was joined from (`members`), is one of `spanned`.
+fn spans_all(id: &str, members: &[(String, Vec<String>)], spanned: &BTreeSet<String>) -> bool {
+    spanned.contains(id)
+        || members
+            .iter()
+            .any(|(joined, ids)| joined == id && ids.iter().any(|id| spanned.contains(id)))
+}
+
 /// The shortest bridge, in metres, that [`clear_of_level_rails`] leaves.
 const CLEAR_KEEP_M: f64 = 1.0;
 
@@ -3076,10 +3084,6 @@ fn level_rail_limit(
 /// opening and no pier stands on it. The rails themselves are not changed; with none, the result is that of
 /// [`fit_bridges_with_water`].
 #[must_use]
-#[expect(
-    clippy::too_many_lines,
-    reason = "the steps of one bridge's fit, in the order they are taken"
-)]
 pub fn fit_bridges_with_rails(
     graph: &RoadGraph,
     choose: &dyn Fn(&BridgeSite) -> Choice,
@@ -3089,6 +3093,48 @@ pub fn fit_bridges_with_rails(
     rails: &crate::roadnet::Rails,
 ) -> (RoadGraph, Vec<BridgeFit>) {
     let _span = tracing::debug_span!("fn.bridgekind.fit_bridges_with_rails").entered();
+    fit(
+        graph,
+        choose,
+        ground,
+        water,
+        levelled,
+        rails,
+        &BTreeSet::new(),
+    )
+}
+
+/// [`fit_bridges_with_rails`] on a graph that got bridge stretches after the first fit (the bridges Náves adds over
+/// rivers, see [`crate::water::bridges::road_cuts`]): only the stretches without a kind are fitted, and those of
+/// `spanned` must be spanned from end to end, as what passes underneath them fills them (the cut of a river's bed
+/// and banks).
+#[must_use]
+pub fn fit_spanning_bridges(
+    graph: &RoadGraph,
+    choose: &dyn Fn(&BridgeSite) -> Choice,
+    ground: &dyn Fn((f64, f64)) -> f64,
+    water: &BridgeWater<'_>,
+    levelled: &[Levelled],
+    rails: &crate::roadnet::Rails,
+    spanned: &BTreeSet<String>,
+) -> (RoadGraph, Vec<BridgeFit>) {
+    let _span = tracing::debug_span!("fn.bridgekind.fit_spanning_bridges").entered();
+    fit(graph, choose, ground, water, levelled, rails, spanned)
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "the steps of one bridge's fit, in the order they are taken"
+)]
+fn fit(
+    graph: &RoadGraph,
+    choose: &dyn Fn(&BridgeSite) -> Choice,
+    ground: &dyn Fn((f64, f64)) -> f64,
+    water: &BridgeWater<'_>,
+    levelled: &[Levelled],
+    rails: &crate::roadnet::Rails,
+    spanned: &BTreeSet<String>,
+) -> (RoadGraph, Vec<BridgeFit>) {
     let (mut g, members) = join_bridges(graph);
     // the line of the whole bridge, for every piece of a levelled crossing that keeps its height
     let mut kept: BTreeMap<&str, &LevelledLine> = BTreeMap::new();
@@ -3140,7 +3186,11 @@ pub fn fit_bridges_with_rails(
             points: &s.points,
             line: &line,
             line_offset: offset,
-            crossings: water_crossings(&s.points, length, water),
+            crossings: if spans_all(&s.id, &members, spanned) {
+                vec![(0.0, length)]
+            } else {
+                water_crossings(&s.points, length, water)
+            },
             waters: under.0,
             in_water_area: under.1,
             ground: &beside,

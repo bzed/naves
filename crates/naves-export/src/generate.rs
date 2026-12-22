@@ -17,7 +17,7 @@ use naves_core::bridgefit::mark_placed;
 use naves_core::bridgeground::{BridgeSpan, bridge_spans};
 use naves_core::bridgekind::{
     BridgeFit, BridgeLine, BridgeWater, choose, crossing_thickness, deck_thickness,
-    fit_bridges_with_rails,
+    fit_bridges_with_rails, fit_spanning_bridges,
 };
 use naves_core::catalog::{BridgeModel, Family, PieceCatalog};
 use naves_core::checks::{DriveState, PieceCheck, check_roads_on_terrain, check_walkable};
@@ -1197,6 +1197,8 @@ fn water_plan(
         fords: Vec::new(),
         features: input.features,
         ford_ways: input.ford_ways,
+        road_bridges: Vec::new(),
+        added_decks: BTreeSet::new(),
     }
 }
 
@@ -1213,6 +1215,13 @@ fn cross_water(
     let all: Vec<Feature> = features.iter().chain(&plan.features).cloned().collect();
     plan.crossings =
         naves_core::water::crossings::classify(graph, rails, &plan.network, &all, &plan.ford_ways);
+    // a crossing a bridge was asked for stays one that needs it, whatever stands there now: the bridge that was
+    // fitted (which reads as an open bridge), the plain road a fit gave (which reads as a culvert) or nothing
+    for crossing in plan.crossings.iter_mut().filter(|c| !c.rail) {
+        if plan.road_bridges.iter().any(|b| b.is_at(crossing)) {
+            crossing.kind = naves_core::water::crossings::CrossingKind::Bridge { added: true };
+        }
+    }
     let tracks = tracks_per_stretch(features);
     let crossed = naves_core::water::crossings::Crossed {
         graph,
@@ -1223,6 +1232,148 @@ fn cross_water(
         cell_m,
     };
     plan.fords = naves_core::water::crossings::fords(&plan.crossings, &crossed);
+}
+
+/// A road's crossing of a river that a bridge was asked for.
+struct RoadBridge {
+    reach: String,
+    at: (f64, f64),
+    /// Why there is no bridge there, if it is already known.
+    why: Option<String>,
+}
+
+impl RoadBridge {
+    fn is_at(&self, crossing: &naves_core::water::crossings::WaterCrossing) -> bool {
+        self.reach == crossing.reach
+            && (crossing.at.0 - self.at.0).hypot(crossing.at.1 - self.at.1) < SAME_CROSSING_M
+    }
+}
+
+/// Two crossings of one reach closer than this are one and the same, however its line has been cut, in metres.
+const SAME_CROSSING_M: f64 = 2.0;
+
+/// What [`add_road_bridges`] made of the roads.
+struct RoadBridges {
+    graph: RoadGraph,
+    fits: Vec<BridgeFit>,
+}
+
+/// The bridges of the roads over the rivers that OpenStreetMap gives none (water plan Task 7): each road is cut from
+/// bank to bank over the ground the river takes, and the cut is fitted as a bridge of OpenStreetMap is. The bridges
+/// that were there keep what they are.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the inputs of the crossings and those of the bridge fit"
+)]
+fn add_road_bridges(
+    plan: &mut WaterPlan,
+    graph: &RoadGraph,
+    rails: &naves_core::roadnet::Rails,
+    features: &[Feature],
+    catalog: &PieceCatalog,
+    base: &Heightmap,
+    water: &BridgeWater<'_>,
+    levelled: &[Levelled],
+) -> RoadBridges {
+    let _span = tracing::debug_span!("fn.add_road_bridges").entered();
+    let cell_m = f64::from(base.cell_m);
+    let ground = |p: (f64, f64)| f64::from(base.sample(p.0, p.1).height);
+    cross_water(plan, graph, rails, features, cell_m);
+    let cuts = naves_core::water::bridges::road_cuts(
+        &plan.crossings,
+        &plan.network,
+        &plan.levels,
+        graph,
+        &ground,
+        cell_m,
+    );
+    let bridges_of = |graph: &RoadGraph| -> BTreeSet<String> {
+        graph
+            .stretches
+            .iter()
+            .filter(|s| s.bridge)
+            .map(|s| s.id.clone())
+            .collect()
+    };
+    let before = bridges_of(graph);
+    let cut = naves_core::roadnet::with_bridge_spans(graph, &cuts.spans);
+    let spanned: BTreeSet<String> = bridges_of(&cut).difference(&before).cloned().collect();
+    let (fitted, fits) = fit_spanning_bridges(
+        &cut,
+        &|site| choose(catalog, site),
+        &ground,
+        water,
+        levelled,
+        rails,
+        &spanned,
+    );
+    let added: BTreeSet<String> = bridges_of(&fitted).difference(&before).cloned().collect();
+    let asked =
+        |crossing: &naves_core::water::crossings::WaterCrossing, why: Option<String>| RoadBridge {
+            reach: crossing.reach.clone(),
+            at: crossing.at,
+            why,
+        };
+    let mut road_bridges: Vec<RoadBridge> = cuts
+        .refused
+        .iter()
+        .map(|r| asked(&r.crossing, Some(r.why.clone())))
+        .collect();
+    road_bridges.extend(cuts.planned.iter().map(|crossing| {
+        // the fit that stands at the crossing without opening anything underneath says why
+        let why = fits
+            .iter()
+            .filter(|fit| !added.contains(&fit.stretch))
+            .find(|fit| {
+                fitted
+                    .stretches
+                    .iter()
+                    .filter(|s| s.id == fit.stretch)
+                    .any(|s| {
+                        s.points
+                            .windows(2)
+                            .any(|w| {
+                                matches!(*w, [a, b] if distance_to_segment(crossing.at, a, b) < DECK_REACH_M)
+                            })
+                    })
+            })
+            .map(|fit| {
+                let reasons: Vec<String> = fit.fallback.iter().map(ToString::to_string).collect();
+                format!(
+                    "the fit of the bridge gives a {} of {:.1} m, with nothing open underneath{}{}",
+                    fit.kind,
+                    fit.length,
+                    if reasons.is_empty() { "" } else { ": " },
+                    reasons.join(", ")
+                )
+            });
+        asked(crossing, why)
+    }));
+    plan.road_bridges = road_bridges;
+    plan.added_decks = added;
+    RoadBridges {
+        graph: fitted,
+        fits,
+    }
+}
+
+/// The road crossings of `plan` that need a bridge and lie on no bridge of `graph`, with why.
+fn road_causeways(plan: &WaterPlan, graph: &RoadGraph) -> Vec<naves_core::water::bridges::Refused> {
+    use naves_core::water::crossings::CrossingKind;
+    plan.crossings
+        .iter()
+        .filter(|c| !c.rail && c.kind == (CrossingKind::Bridge { added: true }))
+        .filter(|c| !graph.stretches.iter().any(|s| s.id == c.line && s.bridge))
+        .map(|c| naves_core::water::bridges::Refused {
+            crossing: c.clone(),
+            why: plan
+                .road_bridges
+                .iter()
+                .find(|b| b.is_at(c))
+                .and_then(|b| b.why.clone())
+                .unwrap_or_else(|| "the bridge planned here could not be laid".to_string()),
+        })
+        .collect()
 }
 
 /// The lines of the bridge pieces that were laid: what a crossing of the water lies under.
@@ -2410,6 +2561,18 @@ pub struct WaterPlan {
     pub features: Vec<Feature>,
     /// As in [`WaterIn::ford_ways`].
     pub ford_ways: BTreeSet<i64>,
+    /// The crossings of the roads a bridge was asked for ([`add_road_bridges`]).
+    road_bridges: Vec<RoadBridge>,
+    /// The ids of the bridge stretches that were added for them.
+    added_decks: BTreeSet<String>,
+}
+
+impl WaterPlan {
+    /// The water the height solves read.
+    fn water(&self) -> naves_core::water::beds::Water<'_> {
+        naves_core::water::beds::Water::of(&self.network, &self.levels)
+            .with_added_decks(&self.added_decks)
+    }
 }
 
 /// The roads as they are built: the final graph, its placement and what was decided about the dips.
@@ -2653,6 +2816,28 @@ fn plan_roads_from(
     };
     // the water of the map, on the lines the corridor step made (ruling 8)
     let mut water = water_in.map(|input| water_plan(input, &water_lines, base, catalog, progress));
+    // the roads over the rivers without a bridge get theirs before anything is placed
+    let (widened, bridges) = match water.as_mut() {
+        Some(plan) => {
+            let made = add_road_bridges(
+                plan,
+                &widened,
+                &rails,
+                features,
+                catalog,
+                base,
+                &BridgeWater {
+                    lines: bridge_water,
+                    in_water: &water_test(lakes, frame),
+                },
+                &levelled,
+            );
+            let mut bridges = bridges;
+            bridges.extend(made.fits);
+            (made.graph, bridges)
+        }
+        None => (widened, bridges),
+    };
     if reroute.is_some() {
         progress(&format!(
             "Planning the tight curves ({:.1} s)",
@@ -2770,9 +2955,7 @@ fn plan_roads_from(
         cross_water(plan, &widened, &rails, features, cell_m);
     }
     let crossed_rails = rails.clone();
-    let water_at = water
-        .as_ref()
-        .map(|plan| naves_core::water::beds::Water::of(&plan.network, &plan.levels));
+    let water_at = water.as_ref().map(WaterPlan::water);
     // the bank ties of the lines as they are placed (spec 6.2): two members side by side may differ in height by no
     // more than the slope between them takes. They are made once, from the lines and the ground the height solve is
     // given, so that a tie and the rows it joins come from the same place
@@ -2833,16 +3016,13 @@ fn plan_roads_from(
     };
     // the bridges the rivers without one ask for, on the lines the crossings were read on (water plan Task 7)
     let added = water.as_ref().map_or_else(Default::default, |plan| {
-        naves_core::water::bridges::added_bridges(
-            &plan.crossings,
-            &plan.network,
-            &widened,
-            &rails,
-            catalog,
-        )
+        naves_core::water::bridges::added_bridges(&plan.crossings, &plan.network, &rails, catalog)
     });
-    let (refused_roads, refused_rails): (Vec<_>, Vec<_>) =
-        added.refused.iter().partition(|r| !r.crossing.rail);
+    let causeways = water
+        .as_ref()
+        .map_or_else(Vec::new, |plan| road_causeways(plan, &widened));
+    let refused_roads: Vec<_> = causeways.iter().collect();
+    let refused_rails: Vec<_> = added.refused.iter().collect();
     let (decided, spans, rail_spans) = {
         let _span = tracing::debug_span!("stage.dips").entered();
         let decided = dips(&widened, &first, true);
@@ -2859,13 +3039,8 @@ fn plan_roads_from(
             ));
         }
         // the river bridges and the other spans never overlap, and a crossing of the water table is no dip
-        spans = naves_core::water::bridges::join_spans(
-            &added.roads,
-            spans,
-            &refused_roads,
-            &widened,
-            catalog,
-        );
+        spans =
+            naves_core::water::bridges::join_spans(&[], spans, &refused_roads, &widened, catalog);
         // a rail that passes over a road it is no bridge over becomes one there: the rail's stretch is cut and the rails are
         // placed again, with a chain of bridge models over the road
         let mut rail_spans = Vec::new();
@@ -3044,7 +3219,11 @@ fn plan_roads_from(
             &widened,
             &crossed_rails,
             &built_decks(&placed.net.roads, rail_track.as_ref()),
-            &added.refused,
+            &causeways
+                .iter()
+                .chain(&added.refused)
+                .cloned()
+                .collect::<Vec<_>>(),
             features,
             cell_m,
             progress,
@@ -7065,9 +7244,7 @@ impl Dug {
 
     /// The water of the map the height solves and the ties read.
     fn at(&self) -> Option<naves_core::water::beds::Water<'_>> {
-        self.plan
-            .as_ref()
-            .map(|plan| naves_core::water::beds::Water::of(&plan.network, &plan.levels))
+        self.plan.as_ref().map(WaterPlan::water)
     }
 }
 
@@ -7148,7 +7325,6 @@ fn place_roads(
                 naves_core::water::bridges::added_bridges(
                     &plan.crossings,
                     &plan.network,
-                    &roads,
                     &crossed,
                     catalog,
                 )
@@ -7714,7 +7890,7 @@ fn solved_grid(
                     stretch: w.stretch.clone(),
                     at: w.at,
                     thickness: w.thickness,
-                    wanted: WATER_CLEARANCE_M,
+                    wanted: w.wanted,
                     rail: false,
                     level: Some(w.surface),
                 }),

@@ -1218,7 +1218,7 @@ fn solve_tied_with(
             upper: w.stretch.clone(),
             lower: model::Lower::Water(w.surface),
             thickness: w.thickness,
-            wanted: crate::water::WATER_CLEARANCE_M,
+            wanted: w.wanted,
         }))
         .collect();
     let level: Vec<model::Tie> = ties

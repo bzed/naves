@@ -386,9 +386,24 @@ pub struct Water<'a> {
     reaches: Vec<Option<(Pt, Pt, f64)>>,
     /// The box of every lake of [`Water::net`], in the order of the lakes, `None` as above.
     lakes: Vec<Option<(Pt, Pt)>>,
+    /// The ids of the road bridge stretches Náves added over the rivers ([`Water::with_added_decks`]).
+    added_decks: Option<&'a BTreeSet<String>>,
 }
 
 impl<'a> Water<'a> {
+    /// The same water, for a graph on which the bridge stretches of `ids` are ones Náves added for the roads (see
+    /// [`under_bridges`](crate::water::bridges::under_bridges)).
+    #[must_use]
+    pub fn with_added_decks(mut self, ids: &'a BTreeSet<String>) -> Water<'a> {
+        self.added_decks = Some(ids);
+        self
+    }
+
+    /// Whether the bridge stretch `id` is one Náves added.
+    pub(super) fn is_added_deck(&self, id: &str) -> bool {
+        self.added_decks.is_some_and(|ids| ids.contains(id))
+    }
+
     /// The water of `net` at the levels of `levels`.
     #[must_use]
     pub fn of(net: &'a FlowNetwork, levels: &'a Levels) -> Water<'a> {
@@ -410,6 +425,7 @@ impl<'a> Water<'a> {
             levels,
             reaches,
             lakes,
+            added_decks: None,
         }
     }
 
@@ -708,7 +724,7 @@ fn built_cap(backed: bool, ground: f64) -> f64 {
 
 /// The figures of a channel, made safe: a bed of no width, a depth that is no depth and a slope that is no slope leave a
 /// channel that digs nothing rather than one that digs everything.
-fn figures(channel: Channel) -> (f64, f64, f64) {
+pub(super) fn figures(channel: Channel) -> (f64, f64, f64) {
     let sensible = |value: f64| value.is_finite() && value > 0.0;
     let bed_m = if sensible(channel.bed_m) {
         channel.bed_m
@@ -1785,7 +1801,7 @@ pub(crate) fn segment_crossing(a: Pt, b: Pt, c: Pt, d: Pt) -> Option<Pt> {
 /// How far `p` lies from the line `points`, and how far along it the nearest place is, in metres from its first point.
 ///
 /// `None` for a line of no points. A line of one point is that place, and the distance to it.
-fn nearest_on(points: &[Pt], p: Pt) -> Option<(f64, f64)> {
+pub(super) fn nearest_on(points: &[Pt], p: Pt) -> Option<(f64, f64)> {
     let &first = points.first()?;
     if points.len() < 2 {
         return Some(((p.0 - first.0).hypot(p.1 - first.1), 0.0));

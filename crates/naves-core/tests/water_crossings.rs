@@ -12,21 +12,25 @@
     reason = "test code fails loudly, and casts small map positions"
 )]
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 
 mod waterfix;
+use naves_core::bridgekind::{BridgeWater, choose, fit_spanning_bridges};
 use naves_core::catalog::PieceCatalog;
 use naves_core::corridor::WaterClass;
 use naves_core::dips::fit_span;
 use naves_core::features::{Feature, FeatureKind, Source, WaterStep, classify as classify_tags};
 use naves_core::heightmap::Heightmap;
 use naves_core::roadnet::BridgeSpan;
-use naves_core::roadnet::{Rails, RoadGraph, Stretch, build_graph, split_rails};
+use naves_core::roadnet::{Rails, RoadGraph, Stretch, build_graph, split_rails, with_bridge_spans};
 use naves_core::roadplace::longest_bridge;
 use naves_core::validate::{Rule, Violation};
 use naves_core::water::BANK_FREEBOARD_M;
 use naves_core::water::beds::{Water, carve};
-use naves_core::water::bridges::{Added, added_bridges, join_spans, under_bridges};
+use naves_core::water::bridges::{
+    Added, Planned, Refused, RoadCuts, added_bridges, join_spans, road_cuts, under_bridges,
+};
 use naves_core::water::crossings::{
     CROSSING_REACH_MAX_M, Crossed, CrossingKind, LeftOut, SpanKind, Spans, WaterCrossing,
     at_culvert, classify, ford_depth, leave_out,
@@ -1310,57 +1314,122 @@ fn water_that_ends_in_its_ground_is_no_finding() {
     assert_eq!(faces(0.0), []);
 }
 
-/// The bridges [`added_bridges`] plans for the map's crossings with the synthetic catalog.
+/// The rail bridges [`added_bridges`] plans for the map's crossings with the synthetic catalog.
 fn bridged(map: &Map, catalog: &PieceCatalog) -> Added {
-    added_bridges(&map.crossings(), &map.net, &map.graph, &map.rails, catalog)
+    added_bridges(&map.crossings(), &map.net, &map.rails, catalog)
 }
 
-/// The whole models of the longest road bridge of `map`'s first road that cover `need` metres.
-fn whole(map: &Map, catalog: &PieceCatalog, need: f64) -> f64 {
-    let length = longest_bridge(catalog, map.graph.stretches[0].family)
-        .unwrap()
-        .length;
-    (need / length).ceil() * length
+fn height(map: &Map, p: Pt) -> f64 {
+    f64::from(map.base.sample(p.0, p.1).height)
+}
+
+/// What [`road_cuts`] finds on the map.
+fn cuts(map: &Map) -> RoadCuts {
+    road_cuts(
+        &map.crossings(),
+        &map.net,
+        &map.levels(),
+        &map.graph,
+        &|p| height(map, p),
+        f64::from(map.base.cell_m),
+    )
+}
+
+fn total(spans: &[BridgeSpan]) -> f64 {
+    spans.iter().map(|s| s.to_m - s.from_m).sum()
 }
 
 #[test]
-fn an_added_bridge_is_as_long_as_the_channel_in_whole_models() {
-    let catalog = water_catalog();
+fn a_road_is_cut_from_bank_to_bank_for_its_bridge() {
     // the road crosses at y = 200, 80 m from its start, at right angles
     let map = Map::new(vec![eastward(WaterClass::River), northward(2, 200.0)]);
-    let found = bridged(&map, &catalog);
-    assert!(
-        found.refused.is_empty() && found.rails.is_empty(),
+    let found = cuts(&map);
+    assert!(found.refused.is_empty(), "{found:?}");
+    assert_eq!(
+        (found.spans.len(), found.planned.len()),
+        (1, 1),
         "{found:?}"
     );
-    let span = &found.roads[0].span;
-    let long = whole(&map, &catalog, map.net.reaches[0].channel.top_m());
-    assert!((span.to_m - span.from_m - long).abs() < 1e-6, "{span:?}");
+    let span = &found.spans[0];
+    let top = map.net.reaches[0].channel.top_m();
     assert!(
-        (f64::midpoint(span.from_m, span.to_m) - 80.0).abs() < 1e-6,
+        span.to_m - span.from_m >= top - 1e-6 && span.to_m - span.from_m <= top + 3.0,
+        "{span:?} {top}"
+    );
+    assert!(
+        (f64::midpoint(span.from_m, span.to_m) - 80.0).abs() < 2.0,
         "{span:?}"
     );
 }
 
 #[test]
-fn a_flat_crossing_needs_a_longer_bridge() {
-    let catalog = water_catalog();
+fn a_flat_crossing_needs_a_longer_cut() {
     let flat = road(2, &[], &[(20, (100.0, 172.0)), (21, (300.0, 228.0))]);
     let map = Map::new(vec![eastward(WaterClass::River), flat]);
-    let found = bridged(&map, &catalog);
-    let span = &found.roads[0].span;
+    let found = cuts(&map);
     let sin = map.crossings()[0].angle_deg.to_radians().sin();
     let need = map.net.reaches[0].channel.top_m() / sin;
-    assert!(
-        (span.to_m - span.from_m - whole(&map, &catalog, need)).abs() < 1e-6,
-        "{span:?} {need}"
-    );
-    assert!(span.to_m - span.from_m > 50.0, "{span:?}");
+    assert!(total(&found.spans) >= need - 1e-6, "{found:?} {need}");
+    assert!(total(&found.spans) > 50.0, "{found:?}");
 }
 
 #[test]
-fn a_crossing_with_no_room_is_refused_with_the_reason() {
-    let catalog = water_catalog();
+fn a_road_through_a_deep_cut_is_cut_as_far_as_the_ground_is_taken() {
+    // the road runs along a ridge 8 m high that the river cuts through
+    let ridge = grid(2.0, 400.0, |x, _| {
+        100.0 - x * 0.001 + if (x - 200.0).abs() < 30.0 { 8.0 } else { 0.0 }
+    });
+    let map = Map::on(
+        vec![eastward(WaterClass::River), northward(2, 200.0)],
+        ridge,
+    );
+    let found = cuts(&map);
+    assert!(found.refused.is_empty(), "{found:?}");
+    let span = &found.spans[0];
+    let top = map.net.reaches[0].channel.top_m();
+    assert!(span.to_m - span.from_m > top + 8.0, "{span:?} {top}");
+    let (carved, _) = carve(
+        &map.base,
+        &map.net,
+        &map.levels(),
+        &Spans::new(),
+        3.0,
+        &LakePlanes::default(),
+    );
+    let taken = |along: f64| {
+        let y = f64::midpoint(120.0, along).round() * 2.0;
+        vertex(&map.base, 200.0, y) - vertex(&carved.heightmap, 200.0, y)
+    };
+    // nothing to speak of is missing where the bridge ends, and ground is missing just inside it
+    for (end, inwards) in [(span.from_m, 4.0), (span.to_m, -4.0)] {
+        assert!(taken(end - inwards / 2.0) < 1.0, "{end}: {}", taken(end));
+        assert!(
+            taken(end + inwards) > 0.5,
+            "{end}: {}",
+            taken(end + inwards)
+        );
+    }
+}
+
+#[test]
+fn a_cut_goes_on_into_the_road_that_continues_it() {
+    // the road is two ways that meet 4 m beside the river's middle
+    let south = road(2, &[], &[(20, (200.0, 120.0)), (22, (200.0, 204.0))]);
+    let north = road(
+        3,
+        &[("highway", "tertiary")],
+        &[(22, (200.0, 204.0)), (21, (200.0, 280.0))],
+    );
+    let map = Map::new(vec![eastward(WaterClass::River), south, north]);
+    let found = cuts(&map);
+    assert!(found.refused.is_empty(), "{found:?}");
+    assert_eq!(found.spans.len(), 2, "{found:?}");
+    let top = map.net.reaches[0].channel.top_m();
+    assert!(total(&found.spans) >= top - 1e-6, "{found:?} {top}");
+}
+
+#[test]
+fn a_cut_that_a_junction_or_the_end_of_the_road_stands_in_is_refused_with_the_reason() {
     let river = || eastward(WaterClass::River);
     // the road ends 5 m past the river
     let short = road(2, &[], &[(20, (200.0, 120.0)), (21, (200.0, 205.0))]);
@@ -1370,34 +1439,22 @@ fn a_crossing_with_no_room_is_refused_with_the_reason() {
         &[],
         &[
             (20, (200.0, 120.0)),
-            (22, (200.0, 212.0)),
+            (22, (200.0, 204.0)),
             (21, (200.0, 280.0)),
         ],
     );
-    let side = road(3, &[], &[(22, (200.0, 212.0)), (23, (300.0, 250.0))]);
-    // the road turns away right behind the river
-    let bent = road(
-        2,
-        &[],
-        &[
-            (20, (200.0, 120.0)),
-            (22, (200.0, 206.0)),
-            (21, (300.0, 207.0)),
-        ],
-    );
+    let side = road(3, &[], &[(22, (200.0, 204.0)), (23, (300.0, 250.0))]);
     for (features, why) in [
-        (vec![river(), short], "no room"),
-        (vec![river(), through, side], "no room"),
+        (vec![river(), short], "dead end"),
+        (vec![river(), through, side], "junction"),
     ] {
-        let found = bridged(&Map::new(features), &catalog);
-        assert!(found.roads.is_empty(), "{found:?}");
+        let found = cuts(&Map::new(features));
+        assert!(
+            found.spans.is_empty() && found.planned.is_empty(),
+            "{found:?}"
+        );
         assert!(found.refused[0].why.contains(why), "{found:?}");
     }
-    let found = bridged(&Map::new(vec![river(), bent]), &catalog);
-    assert!(
-        found.roads.is_empty() && !found.refused.is_empty(),
-        "{found:?}"
-    );
 }
 
 #[test]
@@ -1405,10 +1462,7 @@ fn a_rail_over_a_river_gets_a_span_on_the_rails() {
     let track = rail(2, false, &[(21, (200.0, 100.0)), (22, (200.0, 300.0))]);
     let map = Map::new(vec![eastward(WaterClass::River), track]);
     let found = bridged(&map, &water_catalog());
-    assert!(
-        found.roads.is_empty() && found.refused.is_empty(),
-        "{found:?}"
-    );
+    assert!(found.refused.is_empty(), "{found:?}");
     let span = &found.rails[0].span;
     assert!(
         span.to_m - span.from_m >= map.net.reaches[0].channel.top_m(),
@@ -1421,11 +1475,14 @@ fn a_rail_over_a_river_gets_a_span_on_the_rails() {
 fn a_water_span_takes_in_the_span_it_meets_and_no_dip_stands_over_a_causeway() {
     let catalog = water_catalog();
     let map = Map::new(vec![eastward(WaterClass::River), northward(2, 200.0)]);
-    let found = bridged(&map, &catalog);
-    let water = found.roads[0].span.clone();
     let length = longest_bridge(&catalog, map.graph.stretches[0].family)
         .unwrap()
         .length;
+    let water = fit_span(&map.graph, 0, 68.0, 92.0, length).unwrap();
+    let planned = [Planned {
+        crossing: map.crossings()[0].clone(),
+        span: water.clone(),
+    }];
     // a dip that reaches into the water span: one span of whole models covers both
     let dip = fit_span(
         &map.graph,
@@ -1435,31 +1492,28 @@ fn a_water_span_takes_in_the_span_it_meets_and_no_dip_stands_over_a_causeway() {
         length,
     )
     .unwrap();
-    let joined = join_spans(&found.roads, vec![dip.clone()], &[], &map.graph, &catalog);
-    assert_eq!(joined.len(), 1, "{joined:?}");
-    assert!(
-        joined[0].from_m <= water.from_m + 1e-6 && joined[0].to_m >= dip.to_m - 1e-6,
-        "{joined:?}"
-    );
+    // (the lengths of the rail models are asked for a join, so on a road the water span stays alone)
+    let joined = join_spans(&planned, vec![dip], &[], &map.graph, &catalog);
+    assert_eq!(joined, std::slice::from_ref(&water), "{joined:?}");
     // a dip elsewhere stays its own
     let other = BridgeSpan {
         stretch: 0,
         from_m: 120.0,
         to_m: 145.0,
     };
-    let joined = join_spans(&found.roads, vec![other], &[], &map.graph, &catalog);
+    let joined = join_spans(&planned, vec![other], &[], &map.graph, &catalog);
     assert_eq!(joined.len(), 2, "{joined:?}");
     // over a crossing with no bridge no dip is one either: it is a causeway
-    let short = road(2, &[], &[(20, (200.0, 120.0)), (21, (200.0, 205.0))]);
-    let map = Map::new(vec![eastward(WaterClass::River), short]);
-    let found = bridged(&map, &catalog);
-    let refused: Vec<_> = found.refused.iter().collect();
+    let refused = Refused {
+        crossing: map.crossings()[0].clone(),
+        why: "none".to_string(),
+    };
     let over = BridgeSpan {
         stretch: 0,
-        from_m: 60.0,
-        to_m: 85.0,
+        from_m: 70.0,
+        to_m: 95.0,
     };
-    let joined = join_spans(&[], vec![over], &refused, &map.graph, &catalog);
+    let joined = join_spans(&[], vec![over], &[&refused], &map.graph, &catalog);
     assert!(joined.is_empty(), "{joined:?}");
 }
 
@@ -1475,6 +1529,21 @@ fn the_water_under_an_open_bridge_is_read_and_a_closed_one_has_none() {
     let water = Water::of(&map.net, &levels);
     let found = under_bridges(&map.graph, &water, &|_| Some(1.5));
     assert!(!found.is_empty(), "no water under the bridge");
+    // a bridge of OpenStreetMap is held less high over the water than one that was added
+    assert!(
+        found.iter().all(|s| (s.wanted - 0.5).abs() < 1e-9),
+        "{found:?}"
+    );
+    let ids: BTreeSet<String> = [map.graph.stretches[0].id.clone()].into();
+    let added = under_bridges(
+        &map.graph,
+        &Water::of(&map.net, &levels).with_added_decks(&ids),
+        &|_| Some(1.5),
+    );
+    assert!(
+        added.iter().all(|s| (s.wanted - 2.0).abs() < 1e-9),
+        "{added:?}"
+    );
     let top = map.net.reaches[0].channel.top_m() / 2.0;
     let surface = water.surface_over((200.0, 200.0)).unwrap();
     for station in &found {
@@ -1525,4 +1594,38 @@ fn a_causeway_in_a_bed_leaves_no_ridge_beside_it_and_no_bed_under_the_road() {
         );
         assert!(near < far + 0.2, "a wall at y = {y}: {near} against {far}");
     }
+}
+
+#[test]
+fn a_spanning_bridge_is_fitted_as_wide_as_its_stretch_whatever_lies_under_it() {
+    // no water line is given to the fit: what has to be spanned is the whole of the stretch that was cut
+    let map = Map::new(vec![eastward(WaterClass::River), northward(2, 200.0)]);
+    let cut = with_bridge_spans(&map.graph, &cuts(&map).spans);
+    let spanned: BTreeSet<String> = cut
+        .stretches
+        .iter()
+        .filter(|s| s.bridge)
+        .map(|s| s.id.clone())
+        .collect();
+    let seen = RefCell::new(Vec::new());
+    let catalog = water_catalog();
+    let _ = fit_spanning_bridges(
+        &cut,
+        &|site| {
+            seen.borrow_mut()
+                .push((site.length, site.crossings.clone()));
+            choose(&catalog, site)
+        },
+        &|p| height(&map, p),
+        &BridgeWater {
+            lines: &[],
+            in_water: &|_| false,
+        },
+        &[],
+        &map.rails,
+        &spanned,
+    );
+    let seen = seen.into_inner();
+    assert_eq!(seen.len(), 1, "{seen:?}");
+    assert_eq!(seen[0].1, [(0.0, seen[0].0)], "{seen:?}");
 }

@@ -930,23 +930,24 @@ pub fn project_water_crossings(proj: &Path, roads: bool) -> Project {
 }
 
 /// A river down the map at x = 300, 500 m ground everywhere, and crossings of it that OpenStreetMap gives no bridge or one:
-/// a tertiary road at y = 500 (untagged), with `side` a second road that joins it 6 m from the bank (no room for a bridge),
+/// a tertiary road at y = 500 (untagged), with `short` ending 5 m past the river's middle, inside its bed (no room for a bridge),
 /// with `osm` a road at y = 650 on an OpenStreetMap bridge, and with `rail` a standard gauge line at y = 800.
+/// `road` is the `highway` of the roads, tertiary where it is empty.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Bridges {
-    pub side: bool,
+    pub short: bool,
     pub osm: bool,
     pub rail: bool,
+    pub road: &'static str,
 }
 
 pub fn project_water_bridges(proj: &Path, what: Bridges) -> Project {
-    let mut nodes: Vec<(i64, f64, f64)> = vec![
+    let nodes: Vec<(i64, f64, f64)> = vec![
         (500, 300.0, 200.0),
         (501, 300.0, 900.0),
         (520, 100.0, 500.0),
         (521, 290.0, 500.0),
-        (522, 500.0, 500.0),
-        (523, 290.0, 420.0),
+        (522, if what.short { 305.0 } else { 500.0 }, 500.0),
         (530, 100.0, 650.0),
         (531, 280.0, 650.0),
         (532, 320.0, 650.0),
@@ -954,22 +955,37 @@ pub fn project_water_bridges(proj: &Path, what: Bridges) -> Project {
         (540, 100.0, 800.0),
         (541, 500.0, 800.0),
     ];
-    let tertiary = || vec![("highway", "tertiary")];
+    let tertiary = || {
+        vec![(
+            "highway",
+            if what.road.is_empty() {
+                "tertiary"
+            } else {
+                what.road
+            },
+        )]
+    };
     let mut ways: Vec<DrawnWay<'_>> = vec![
         (700, vec![500, 501], vec![("waterway", "river")]),
         (710, vec![520, 521, 522], tertiary()),
     ];
-    if what.side {
-        ways.push((711, vec![521, 523], tertiary()));
-    } else {
-        nodes.retain(|n| n.0 != 523);
-    }
     if what.osm {
         ways.push((712, vec![530, 531], tertiary()));
         ways.push((
             713,
             vec![531, 532],
-            vec![("highway", "tertiary"), ("bridge", "yes"), ("layer", "1")],
+            vec![
+                (
+                    "highway",
+                    if what.road.is_empty() {
+                        "tertiary"
+                    } else {
+                        what.road
+                    },
+                ),
+                ("bridge", "yes"),
+                ("layer", "1"),
+            ],
         ));
         ways.push((714, vec![532, 533], tertiary()));
     }
