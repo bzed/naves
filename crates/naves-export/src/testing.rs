@@ -44,7 +44,9 @@ if [ "$diag" = yes ]; then
     printf 'STEAM_COMPAT_APP_ID=%s\n' "$STEAM_COMPAT_APP_ID"
     printf 'SteamAppId=%s\n' "${SteamAppId-}"
     printf 'SteamGameId=%s\n' "${SteamGameId-}"
-  } > "$root/diag-calls.log"
+  } > "$root/diag-calls.log.part"
+  # renamed when it is whole: a test reads it as soon as it is there
+  mv "$root/diag-calls.log.part" "$root/diag-calls.log"
   profiles=
   for a in "$@"; do
     case "$a" in
