@@ -24,6 +24,7 @@ use naves_core::objects::GeneratedObject;
 use naves_core::project::{FillForm, FillSetting, TreeCoverFile};
 use naves_core::surround::Surroundings;
 use naves_core::treecover::TreeCover;
+use naves_core::vegetation::fills::share_at;
 use naves_core::vegetation::measured::{MeasuredCover, spacing_for_cover};
 use naves_core::vegetation::tags::Kind as ModelKind;
 use naves_formats::osm::{Node, OsmData, Way};
@@ -346,8 +347,21 @@ fn a_narrow_wood_that_the_data_misses_keeps_trees() {
     };
     let mut v = make();
     measure(&mut v, |_, _| 0);
+    // The data is read and says nothing grows here; the floor, which is not part of `forest_cover`, then lets the
+    // forest fill grow all the same: without it the share along the middle of the wood is 0.
+    let input = v.input();
+    let mut share = 0.0;
+    for i in 0..600 {
+        let at = (500.0, 200.5 + f64::from(i));
+        assert_eq!(measured_of(&v).forest_cover(at), Some(0.0));
+        share += share_at(&input, "forest", at);
+    }
+    share /= 600.0;
+    println!("narrow wood: mean share {share:.3}");
+    assert!(share > 0.05, "{share}");
+    // And the wood is not bare on the map. Every tree counts, those of the soft edge too: they are what keeps such a
+    // wood wooded, so this holds without the floor as well.
     let objects = v.run(490.0, 200.0, 510.0, 800.0);
-    // every tree counts, those of the soft edge too: the wood must not be bare
     let trees = objects
         .iter()
         .filter(|o| v.tag(o).kind == ModelKind::Tree)
@@ -375,6 +389,53 @@ fn at_the_tree_line_nothing_may_grow() {
     assert!(before > 100, "{before} trees without data");
     measure(&mut v, |_, _| 0);
     assert_eq!(forest_trees(&v.run(300.0, 300.0, 500.0, 500.0)).len(), 0);
+}
+
+#[test]
+fn the_floor_ends_where_the_forest_thins_out() {
+    // at half the height scale: the default tree line is at 2000 m real, the forest thins from 250 m below it, and the
+    // tree line wanders by up to 60 m
+    let shares = |real_m: f64| -> Vec<f64> {
+        let mut v = wood(300.0, 500.0);
+        v.p.scale.height = 0.5;
+        v.hm.h.iter_mut().for_each(|h| *h = (real_m * 0.5) as f32);
+        measure(&mut v, |_, _| 0);
+        let input = v.input();
+        let step = |i: u32| 330.0 + f64::from(i) * 10.0;
+        (0..15)
+            .flat_map(|i| (0..15).map(move |j| (step(i), step(j))))
+            .map(|at| share_at(&input, "forest", at))
+            .collect()
+    };
+    // 320 m below the line: the floor holds, a share of 0.1 / 0.58 in clumps
+    let below = shares(1680.0);
+    let mean = below.iter().sum::<f64>() / below.len() as f64;
+    assert!((0.08..=0.25).contains(&mean), "{mean}");
+    // 180 m below it: nothing may grow
+    let near = shares(1820.0);
+    assert!(near.iter().all(|&s| s <= 0.0), "{near:?}");
+}
+
+#[test]
+fn a_step_in_the_data_is_smoothed_over_25_m() {
+    // 80 % west of x = 400, 40 % east of it; at half scale 25 m real are 12.5 map m
+    let mut v = wood(300.0, 500.0);
+    assert!((v.p.scale.horizontal - 0.5).abs() < 1.0e-9);
+    measure(&mut v, |x, _| if x < 400.0 { 80 } else { 40 });
+    let cover = |x: f64| measured_of(&v).forest_cover((x, 400.0)).unwrap();
+    let line = cover(400.0);
+    assert!((0.55..=0.65).contains(&line), "at the line {line}");
+    // 10 m real on either side
+    let (west, east) = (cover(395.0), cover(405.0));
+    assert!((0.66..=0.75).contains(&west), "west {west}");
+    assert!((0.45..=0.54).contains(&east), "east {east}");
+    // beyond 25 m real and a cell, the data itself
+    let far = 12.5 + v.surfaces.cell_m;
+    for d in [far, far + 2.0, 40.0] {
+        let (west, east) = (cover(400.0 - d), cover(400.0 + d));
+        assert!((west - 0.8).abs() < 1.0e-9, "west {west} at {d}");
+        assert!((east - 0.4).abs() < 1.0e-9, "east {east} at {d}");
+    }
 }
 
 #[test]

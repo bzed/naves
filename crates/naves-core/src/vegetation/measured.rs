@@ -23,7 +23,9 @@ const SMOOTH_REAL_M: f64 = 25.0;
 /// so `k = sqrt(C / cover)`, and the loosest stand (`k` 0.85) covers `C / 0.85^2 = 0.58`, below which trees are
 /// thinned out.
 ///
-/// It is the mean of cover times `k^2` over the table, which the ignored test `calibration` of
+/// `C` is the mean of cover times `k^2` over all rows of the table. The loosest stand really covers more than the
+/// `0.58` that `C` gives for it (`0.62` to `0.68` at `k` 0.85), so a measured cover of 50 to 60 % is planted about 3 to
+/// 4 points high. The table is what the ignored test `calibration` of
 /// `tests/vegetation_measured.rs` prints: planted cover (and cover times `k^2`) on 9 ha real, five seeds, the made-up
 /// crowns of the tests (spruce 4 m, beech 7 m, oak 10 m).
 ///
@@ -319,4 +321,119 @@ fn smooth(raw: &[&[u8]], radius: f64) -> (Vec<u8>, u64, u64) {
         measured += m;
     }
     (all, forest, measured)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{NONE, NOT_FOREST, smooth};
+
+    /// Seeded numbers (splitmix64).
+    fn next(state: &mut u64) -> u64 {
+        *state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut z = *state;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        z ^ (z >> 31)
+    }
+
+    /// A grid with holes: cells without forest and forest cells without a measurement.
+    fn grid(size: usize, seed: u64, unmeasured_of_10: u64) -> Vec<Vec<u8>> {
+        let mut state = seed;
+        (0..size)
+            .map(|_| {
+                (0..size)
+                    .map(|_| {
+                        if next(&mut state) % 10 < 3 {
+                            NOT_FOREST
+                        } else if next(&mut state) % 10 < unmeasured_of_10 {
+                            NONE
+                        } else {
+                            u8::try_from(next(&mut state) % 101).unwrap()
+                        }
+                    })
+                    .collect()
+            })
+            .collect()
+    }
+
+    /// The same as [`smooth`], by looking at every cell for every cell.
+    fn brute(raw: &[Vec<u8>], radius: f64) -> (Vec<u8>, u64, u64) {
+        let (mut out, mut forest, mut measured) = (Vec::new(), 0, 0);
+        for (row, cells) in raw.iter().enumerate() {
+            for (col, &cell) in cells.iter().enumerate() {
+                let (mut all, mut with, mut sum) = (0_u32, 0_u32, 0_u32);
+                for (r, others) in raw.iter().enumerate() {
+                    for (c, &v) in others.iter().enumerate() {
+                        let (dx, dy) = (col.abs_diff(c), row.abs_diff(r));
+                        let d2 = u32::try_from(dx * dx + dy * dy).unwrap();
+                        if f64::from(d2) <= radius * radius && v != NOT_FOREST {
+                            all += 1;
+                            if v != NONE {
+                                with += 1;
+                                sum += u32::from(v);
+                            }
+                        }
+                    }
+                }
+                let mut value = NONE;
+                if cell != NOT_FOREST {
+                    forest += 1;
+                    if with > 0 && 2 * with >= all {
+                        value = u8::try_from((sum + with / 2) / with).unwrap();
+                        measured += 1;
+                    }
+                }
+                out.push(value);
+            }
+        }
+        (out, forest, measured)
+    }
+
+    fn check(raw: &[Vec<u8>], radius: f64) {
+        let rows: Vec<&[u8]> = raw.iter().map(Vec::as_slice).collect();
+        assert_eq!(
+            smooth(&rows, radius),
+            brute(raw, radius),
+            "size {} radius {radius}",
+            raw.len()
+        );
+    }
+
+    #[test]
+    fn the_moving_window_is_the_disc() {
+        // a radius below one cell, between cells, and larger than the map; the borders are part of every map
+        for size in [1, 2, 7, 23] {
+            for radius in [0.0, 0.6, 1.0, 1.5, 2.9, 5.0, 12.8, 100.0] {
+                // few, about half and most of the forest cells without a measurement
+                for (seed, unmeasured) in [(1, 1), (2, 5), (3, 8)] {
+                    check(&grid(size, seed, unmeasured), radius);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn half_of_the_disc_measured_is_enough_and_less_is_not() {
+        // a disc of radius 1 at the middle cell holds the five cells of a cross
+        let row = |a, b, c| vec![a, b, c];
+        let with = |measured: [bool; 4]| {
+            let v = |m| if m { 40 } else { NONE };
+            vec![
+                row(NOT_FOREST, v(measured[0]), NOT_FOREST),
+                row(v(measured[1]), NONE, v(measured[2])),
+                row(NOT_FOREST, v(measured[3]), NOT_FOREST),
+            ]
+        };
+        let middle = |raw: &[Vec<u8>]| {
+            let rows: Vec<&[u8]> = raw.iter().map(Vec::as_slice).collect();
+            smooth(&rows, 1.0).0[4]
+        };
+        // 3 of 5 measured, then 2 of 5
+        assert_eq!(middle(&with([true, true, true, false])), 40);
+        assert_eq!(middle(&with([true, true, false, false])), NONE);
+        // of four forest cells, two are half
+        let mut four = with([true, true, false, false]);
+        four[2][1] = NOT_FOREST;
+        assert_eq!(middle(&four), 40);
+    }
 }

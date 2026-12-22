@@ -841,6 +841,13 @@ pub(super) fn in_kampfzone(input: &VegetationInput<'_>, site: Site) -> bool {
         && site.effective_m < under.below_m + kampf_m
 }
 
+/// Whether `site` lies less than the profile's `thin_over_m` below the tree line, or above it (where the forest thins
+/// out); false without a tree line.
+fn near_tree_line(project: &Project, bands: &[Band], site: Site) -> bool {
+    let thin_over = Wander::of(project).profile.data().thin_over_m;
+    tree_line_m(bands).is_some_and(|top| top - site.effective_m < thin_over)
+}
+
 /// Whether `at` lies in a patch of the dwarf-pine belt.
 pub(super) fn in_patch(input: &VegetationInput<'_>, at: (f64, f64)) -> bool {
     let cover = Wander::of(input.project).profile.data().patch_cover;
@@ -882,13 +889,10 @@ pub(super) fn dense_stand(
 ) -> bool {
     let wander = Wander::of(project);
     let data = wander.profile.data();
-    let Some(top) = tree_line_m(bands) else {
-        return false;
-    };
     // (only where the band has a tree that the stand rule accepts)
     site.band
         .is_some_and(|i| stand_bands.get(i).copied().unwrap_or(false))
-        && top - site.effective_m < data.thin_over_m
+        && near_tree_line(project, bands, site)
         && in_stand_noise(project, at)
         && (!data.stands_on_shade_only
             || faces_away_from_sun(hm, &project.scale, wander.southern, at))
@@ -930,9 +934,8 @@ fn measured_cover(input: &VegetationInput<'_>, at: (f64, f64)) -> Option<f64> {
         return None;
     }
     let cover = input.measured?.forest_cover(at)?;
-    let thin_over = Wander::of(input.project).profile.data().thin_over_m;
     Some(measured::floored(cover, || {
-        tree_line_m(input.bands).is_some_and(|top| top - site(input, at).effective_m < thin_over)
+        near_tree_line(input.project, input.bands, site(input, at))
     }))
 }
 
