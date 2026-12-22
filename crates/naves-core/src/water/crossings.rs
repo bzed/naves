@@ -233,12 +233,12 @@ impl CrossLine<'_> {
     /// Whether the line is a part of an OpenStreetMap bridge that closes what is under it.
     fn closed_bridge(&self) -> bool {
         // the pieces of a road cut at a levelled junction carry `/level` too, so the bridge is asked for
-        self.stretch.bridge
-            && (self.stretch.id.contains("/level")
-                || matches!(
-                    self.stretch.bridge_kind,
-                    Some(BridgeKind::Fill | BridgeKind::Embankment | BridgeKind::Culvert { .. })
-                ))
+        // and a bridge the fit closed is no bridge of the graph any more: its kind still says what it was
+        (self.stretch.bridge && self.stretch.id.contains("/level"))
+            || matches!(
+                self.stretch.bridge_kind,
+                Some(BridgeKind::Fill | BridgeKind::Embankment | BridgeKind::Culvert { .. })
+            )
     }
 }
 

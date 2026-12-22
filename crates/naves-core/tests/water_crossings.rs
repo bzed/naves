@@ -790,6 +790,8 @@ fn a_closed_bridge_wins_over_a_ford_and_a_cut_road_is_no_bridge() {
     );
     let mut map = Map::new(vec![eastward(WaterClass::River), bridge]);
     for stretch in &mut map.graph.stretches {
+        // as the bridge fit leaves a bridge it builds as a fill: no bridge of the graph, but its kind
+        stretch.bridge = false;
         stretch.bridge_kind = Some(BridgeKind::Fill);
     }
     map.ford_ways = BTreeSet::from([2]);
