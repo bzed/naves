@@ -1939,3 +1939,21 @@ fn the_ground_at_the_ends_of_a_culvert_is_banked_in_a_build() {
         .unwrap_or_else(|| panic!("{lines:?}"));
     assert!(!banks.starts_with("Water banks: 0 "), "{banks}");
 }
+
+#[test]
+fn a_ford_road_that_cannot_come_down_to_its_bed_is_told() {
+    let (_dir, env, proj) = setup();
+    let p = common::project_water_fords_apart(&proj);
+    let water_on = Stages {
+        water: true,
+        ..Stages::DEFAULT
+    };
+    let built = generate_with(&proj, &p, &env.tools(), water_on, &quiet).unwrap();
+    assert!(
+        built.violations.iter().any(|v| v
+            .message
+            .starts_with("the road cannot be brought to the bed of its ford")),
+        "{:?}",
+        built.violations
+    );
+}

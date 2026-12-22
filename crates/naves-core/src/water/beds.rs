@@ -890,7 +890,10 @@ fn dig_reach(
         if in_bed.contains(&vertex) {
             // the bed of a narrow channel is the V of the cells its line crosses, at the bed depth, held
             bed.claim(vertex, (bank_top - depth_m + taken.lift(along)).min(cap));
-            bed.inside.insert(vertex);
+            // the road of a ford shapes the ground of its own footprint; it is tied to the height of the bed
+            if !taken.clears(vertex, along, SpanKind::Ford) {
+                bed.inside.insert(vertex);
+            }
             continue;
         }
         if crest.contains(&vertex) {

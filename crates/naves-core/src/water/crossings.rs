@@ -155,6 +155,12 @@ pub struct FordZone {
 }
 
 impl FordZone {
+    /// How deep the water over the bed of the ford is meant to be, in metres.
+    #[must_use]
+    pub fn water_depth_m(&self) -> f64 {
+        self.depth_m - crate::water::BANK_FREEBOARD_M
+    }
+
     /// The distance of `p` to the reach within the zone, and the metres along the reach of the place nearest.
     fn water_at(&self, p: Pt) -> Option<(f64, f64)> {
         self.water

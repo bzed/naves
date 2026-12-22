@@ -382,7 +382,7 @@ from the size of the water:
 |---|---|
 | OpenStreetMap bridge | the bed is dug under the deck, as before |
 | bridge that the build makes as a fill, embankment or pipes | a culvert |
-| `ford=*` (not `no`) on the road way, or a `ford` node on the road or the water | a ford: the bed under the road is raised to 0.5 m of water (a shallower class keeps its depth), with ramps of 1:3 along the water, and the road is held to that bed |
+| `ford=*` (not `no`) on the road way, or a `ford` node on the road or the water | a ford: the bed under the road is raised to 0.5 m of water (a shallower class keeps its depth), with ramps of 1:3 along the water, and the road is tied to that bed and shapes the ground under itself |
 | `tunnel=culvert` run of the water | a culvert, also where no road crosses it |
 | river, none of the above | a bridge that Náves will add; not built yet, so the bed stays dug under the road |
 | stream or creek, none of the above | a culvert |
@@ -821,7 +821,8 @@ ground of its bed (in the grid height solve too, which compares the height each 
 and a tie that lands on no joint of the road (in either height solve) cannot hold it, so the road may still stand in the water there and is
 reported (the message names how far off it is and says that the water holds the
 ground; a railway in the same place is `rail_in_water`). A road at a ford is tied to the ford's bed instead, under the
-water on purpose, and it is reported only where it cannot be brought within 0.25 m of that bed. Ground you shaped by hand wins over a bed where both hold a
+water on purpose: it shapes the ground of the ford under itself, and it is reported only where the water over it gets more
+than 0.75 m deep or it stays more than 0.25 m above the bed. Ground you shaped by hand wins over a bed where both hold a
 vertex, and such a place is still reported as yours. `earthworks_capped` a place where the earthworks stop at their cap and leave a step (reported once
 per square), `orphaned_edit` an edit that outlived its object (the road it was made on was removed, replaced or moved to
 another stretch), `join_without_junction` roads that all end at one point without a junction piece, `tunnel_omitted` a

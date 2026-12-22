@@ -732,7 +732,14 @@ fn a_ford_raises_the_bed_to_wading_depth_with_ramps_of_one_in_three() {
         carved.held[(y / 2.0) as usize * map.base.size as usize + (x / 2.0) as usize]
     };
     assert!(!held(200.0, 200.0 + edge) && held(150.0, 200.0 + edge));
-    assert!(held(200.0, 200.0), "the bed of the ford is the water's");
+    assert!(
+        !held(200.0, 200.0),
+        "the road shapes the ford's bed under itself"
+    );
+    assert!(
+        held(188.0, 200.0),
+        "beside the road the bed keeps its height"
+    );
     assert!(
         (vertex(&carved.heightmap, 200.0, 200.0 + edge) - vertex(&map.base, 200.0, 200.0 + edge))
             .abs()

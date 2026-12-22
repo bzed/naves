@@ -813,6 +813,46 @@ pub fn project_water_hollow(proj: &Path) -> Project {
     )
 }
 
+/// Two rivers 45 m apart, the eastern one 25 m higher than the western, and a road fording both: no road can come down
+/// to the beds of both.
+pub fn project_water_fords_apart(proj: &Path) -> Project {
+    let (west, north, pixel) = (12.96, 47.56, 0.00002);
+    let (columns, rows) = (1500_u32, 1000_u32);
+    let mut data = Vec::new();
+    for _ in 0..rows {
+        for c in 0..columns {
+            let lon = west + (f64::from(c) + 0.5) * pixel;
+            let x = (lon - CENTRE.1) * 75_100.0 + MAP_M / 2.0;
+            let rise = ((x - 510.0) / 20.0).clamp(0.0, 1.0) * 25.0;
+            data.push((f64::from(FLAT_M) + rise) as f32);
+        }
+    }
+    let nodes: Vec<(i64, f64, f64)> = vec![
+        (500, 300.0, 500.0),
+        (501, 700.0, 500.0),
+        (510, 498.0, 300.0),
+        (511, 498.0, 700.0),
+        (520, 543.0, 300.0),
+        (521, 543.0, 700.0),
+    ];
+    let ways: Vec<DrawnWay<'_>> = vec![
+        (
+            600,
+            vec![500, 501],
+            vec![("highway", "tertiary"), ("ford", "yes")],
+        ),
+        (610, vec![510, 511], vec![("waterway", "river")]),
+        (620, vec![520, 521], vec![("waterway", "river")]),
+    ];
+    write_project(
+        proj,
+        tiff_of(&data, columns, rows, west, north, pixel),
+        &by_place(&nodes),
+        &[],
+        &ways,
+    )
+}
+
 /// A trench of [`dem_with`] 4 m deep and 40 m wide around x = 500, on ground that is 500 m elsewhere:
 ///
 /// - a lake in the trench at (500, 500), 30 m across, whose outline is drawn where the ground is 499 m, so its level is
