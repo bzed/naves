@@ -70,9 +70,10 @@ What follows from the measurements:
 **Licences.** Hansen: CC BY 4.0, commercial use and changes allowed, with credit, licence link and a note of changes.
 EU: the data policy of the Copernicus Land Monitoring Service (<https://land.copernicus.eu/en/data-policy>) gives "full, open
 and free access" on three conditions: name the source, say that the data was changed, do not suggest an endorsement by
-the EU. The page of the product itself could not be read on 2026-12-22 (404 and 503); the plan checks it once more
-before the source is switched on by default, together with the DOI for the credit (the EEA's catalogue was disrupted that
-day).
+the EU. The page and the catalogue record of the product
+could not be read on 2026-12-22 (404 and 503, for the maintainer too). **The licence and the DOI for the credit are checked
+before the EU source is implemented** (maintainer, 2026-12-22): this is the first task of the plan. If the licence does not
+fit, Hansen is used in Europe as well.
 
 ## 4. Approaches
 
