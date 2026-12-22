@@ -993,6 +993,34 @@ must not be compared. The new forest is not slower than the old one at these sit
 the `bg-st11` build because of it; `bg-st10` passed only because the line was garbled by other output. For the game run the
 check was patched in a scratch copy. This is not part of the vegetation work and is open.
 
+### The floor follows the stand (a0ee2508 against f863034f)
+
+The Berchtesgaden example at `terrain_size` 2048 with the stage on: 8192 × 8192 ground cells of 1 m, 268,435,456 mask
+pixels. Release builds, 4 cores, one run each, stopped after the surface layers (no binarize). The plants are the same
+(933,159, equal digest of model, place, turn, size and height).
+
+| | before | after |
+|---|---|---|
+| deciduous floor (cells) | 5,622,724 | 6,167,711 |
+| conifer floor (cells) | 22,494,406 | 21,949,419 |
+| mask pixels merged, all classes | 7,816,307 (2.91 %) | 12,270,687 (4.57 %) |
+| merged: grass | 1,701,751 | 2,768,473 |
+| merged: rock | 1,710,510 | 2,143,974 |
+| merged: deciduous floor | 491,807 | 1,253,906 |
+| merged: conifer floor | 460,146 | 774,739 |
+| merged: settlement | 1,236,815 | 1,473,633 |
+| merged: soil | 669,331 | 1,072,236 |
+| merged: meadow | 869,800 | 1,007,939 |
+| merged: scrub | 352,352 | 439,184 |
+| merged: water bed | 284,158 | 296,966 |
+| merged: tarmac, farmland, orchard, snow | 39,637 | 39,637 |
+| painting the floor (best of 3) | 6.9 s, one thread | 5.2 s, rayon |
+| ground step (forest outline to planting, without the extra timing runs) | about 10 s | about 9 s |
+
+More tiles now hold both floors beside their other ground classes, so more pixels lose their slot and are drawn with
+another class: 1.7 points more of the map, the deciduous floor two and a half times as often as before. Not looked at
+in the game.
+
 ### Open for the maintainer
 
 1. Should the forest floor follow the stand (needles under spruce) instead of the band? Decided (maintainer
