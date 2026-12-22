@@ -637,37 +637,58 @@ fn water_node_tags(net: &FlowNetwork, only_paths: &[Pt]) -> Vec<FordTag> {
 
 /// The tags of the road ways tagged `ford`: where one crosses a water way as OpenStreetMap draws both.
 fn way_tags(features: &[Feature], ford_ways: &BTreeSet<i64>) -> Vec<FordTag> {
-    let water_lines: Vec<&Feature> = features
+    way_tags_counted(features, ford_ways).0
+}
+
+/// [`way_tags`], and how many pairs of a road and a water segment it compared.
+fn way_tags_counted(features: &[Feature], ford_ways: &BTreeSet<i64>) -> (Vec<FordTag>, usize) {
+    let mut compared = 0;
+    let mut tags = Vec::new();
+    if ford_ways.is_empty() {
+        return (tags, compared);
+    }
+    // the segments of the water, so that a road is compared with those near it only
+    let waters: Vec<GeomWithData<Line<[f64; 2]>, i64>> = features
         .iter()
         .filter(|f| matches!(f.kind, FeatureKind::Waterway { .. }))
+        .flat_map(|f| f.points.windows(2).map(move |pair| (f.way_id, pair)))
+        .filter_map(|(way, pair)| match pair {
+            &[a, b] if [a.0, a.1, b.0, b.1].iter().all(|v| v.is_finite()) => {
+                Some(GeomWithData::new(Line::new([a.0, a.1], [b.0, b.1]), way))
+            }
+            _ => None,
+        })
         .collect();
-    let mut tags = Vec::new();
+    let tree = RTree::bulk_load(waters);
     for road in features
         .iter()
         .filter(|f| matches!(f.kind, FeatureKind::Road { .. }) && ford_ways.contains(&f.way_id))
     {
-        for water in &water_lines {
-            for pair in road.points.windows(2) {
-                let &[a, b] = pair else {
-                    continue;
-                };
-                for w in water.points.windows(2) {
-                    let &[c, d] = w else {
-                        continue;
-                    };
-                    if let Some(at) = segment_crossing(a, b, c, d) {
-                        tags.push(FordTag {
-                            road: Some(road.way_id),
-                            water: Some(water.way_id),
-                            reach: None,
-                            at,
-                        });
-                    }
+        for pair in road.points.windows(2) {
+            let &[a, b] = pair else {
+                continue;
+            };
+            if ![a.0, a.1, b.0, b.1].iter().all(|v| v.is_finite()) {
+                continue;
+            }
+            let envelope =
+                AABB::from_corners([a.0.min(b.0), a.1.min(b.1)], [a.0.max(b.0), a.1.max(b.1)]);
+            for water in tree.locate_in_envelope_intersecting(envelope) {
+                let line = water.geom();
+                let (c, d) = ((line.from[0], line.from[1]), (line.to[0], line.to[1]));
+                compared += 1;
+                if let Some(at) = segment_crossing(a, b, c, d) {
+                    tags.push(FordTag {
+                        road: Some(road.way_id),
+                        water: Some(water.data),
+                        reach: None,
+                        at,
+                    });
                 }
             }
         }
     }
-    tags
+    (tags, compared)
 }
 
 /// Turns the crossing a `ford` tag names into a ford: the one of its two ways, the nearest to the tag. A bridge wins,
@@ -1220,4 +1241,52 @@ fn join_spans(spans: &mut Vec<ReachSpan>) {
         }
     }
     *spans = out;
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+
+    use super::way_tags_counted;
+    use crate::corridor::WaterClass;
+    use crate::features::{Feature, FeatureKind, Source, classify};
+
+    fn feature(way_id: i64, kind: FeatureKind, points: Vec<(f64, f64)>) -> Feature {
+        Feature {
+            id: format!("osm/way/{way_id}/0"),
+            way_id,
+            source: Source::Osm,
+            kind,
+            nodes: (0..)
+                .take(points.len())
+                .map(|n: i64| way_id * 1000 + n)
+                .collect(),
+            points,
+        }
+    }
+
+    #[test]
+    fn a_ford_way_is_compared_with_the_water_near_it_only() {
+        // 50 streams of 100 segments each, 100 m apart, and 50 short fords, each across one of them
+        let stream = FeatureKind::Waterway {
+            class: WaterClass::Stream,
+            width_m: None,
+            intermittent: false,
+            culvert: false,
+            tunnel: false,
+        };
+        let track = classify(&[("highway".to_string(), "track".to_string())].into()).unwrap();
+        let mut features = Vec::new();
+        for n in 0..50 {
+            let y = f64::from(n) * 100.0;
+            let water = (0..=100).map(|k| (f64::from(k) * 10.0, y)).collect();
+            features.push(feature(i64::from(n) + 1, stream.clone(), water));
+            let road = vec![(505.0, y - 5.0), (505.0, y + 5.0)];
+            features.push(feature(i64::from(n) + 101, track.clone(), road));
+        }
+        let fords: BTreeSet<i64> = (101..151).collect();
+        let (tags, compared) = way_tags_counted(&features, &fords);
+        assert_eq!(tags.len(), 50);
+        assert!(compared <= 200, "{compared} pairs compared");
+    }
 }
