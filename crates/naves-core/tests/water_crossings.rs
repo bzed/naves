@@ -841,3 +841,50 @@ fn a_crossing_bridged_later_takes_no_span() {
     let left = map.left_out_but(&|_| true);
     assert_eq!(left.spans, Spans::new());
 }
+
+#[test]
+fn the_bed_beside_a_culvert_is_never_dug_out_of_all_proportion() {
+    // the centre line of a reach is dug from the corners of its cell, and the corners under the road are not the
+    // water's: what is left may carry a very small share of the reading, which must not dig it away
+    let depth = naves_core::corridor::Channel::of(WaterClass::Stream, None).depth_m;
+    for degrees in [15.0_f64, 30.0, 45.0, 60.0, 75.0, 90.0] {
+        for shift in [0.0, 0.3, 0.7, 1.1, 1.6] {
+            let (sin, cos) = degrees.to_radians().sin_cos();
+            let at = (200.0 + shift, 200.0 + shift / 2.0);
+            let way = road(
+                2,
+                &[],
+                &[
+                    (21, (at.0 - 150.0 * cos, at.1 - 150.0 * sin)),
+                    (22, (at.0 + 150.0 * cos, at.1 + 150.0 * sin)),
+                ],
+            );
+            let stream = water(
+                1,
+                WaterClass::Stream,
+                &[(1, (20.0, 190.0 + shift)), (2, (380.0, 211.0))],
+            );
+            let map = Map::new(vec![stream, way]);
+            let levels = map.levels();
+            let (carved, _) = carve(
+                &map.base,
+                &map.net,
+                &levels,
+                &map.left_out().spans,
+                3.0,
+                &LakePlanes::default(),
+            );
+            let deepest = map
+                .base
+                .h
+                .iter()
+                .zip(&carved.heightmap.h)
+                .map(|(was, is)| f64::from(was - is))
+                .fold(0.0, f64::max);
+            assert!(
+                deepest < depth + 1.0,
+                "{degrees} degrees, shift {shift}: dug {deepest:.1} m"
+            );
+        }
+    }
+}

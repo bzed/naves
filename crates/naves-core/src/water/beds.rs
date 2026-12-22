@@ -1152,6 +1152,14 @@ fn dig_centre(
             vertex_index(base, col, row + 1),
             vertex_index(base, col + 1, row + 1),
         ];
+        // a cell with a corner on the road of a culvert is read from ground that is not the water's: what is left of
+        // the corners would be dug out of all proportion to make up for it
+        if corners
+            .iter()
+            .any(|&vertex| taken.clears(vertex, along, SpanKind::LeftOut))
+        {
+            continue;
+        }
         for _ in 0..CENTRE_PASSES {
             let mut heights = [f64::NAN; 4];
             for (height, &vertex) in heights.iter_mut().zip(&corners) {
