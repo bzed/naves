@@ -21,11 +21,15 @@ use std::collections::BTreeMap;
 
 use naves_core::heightmap::{Heightmap, MapGeo};
 use naves_core::objects::GeneratedObject;
-use naves_core::project::{FillForm, FillSetting, TreeCoverFile};
+use naves_core::project::{BandSetting, FillForm, FillSetting, Project, TreeCoverFile};
 use naves_core::surround::Surroundings;
 use naves_core::treecover::TreeCover;
-use naves_core::vegetation::fills::share_at;
-use naves_core::vegetation::measured::{MeasuredCover, spacing_for_cover};
+use naves_core::vegetation::bands::{
+    TreeLineProfile, Wander, band_index_for, effective_height_m, is_belt, position_roll,
+    with_tree_line,
+};
+use naves_core::vegetation::fills::{share_at, stand_bands};
+use naves_core::vegetation::measured::{MeasuredCover, spacing_for_cover, tree_limit_m};
 use naves_core::vegetation::tags::Kind as ModelKind;
 use naves_formats::osm::{Node, OsmData, Way};
 use veg::{Veg, covered_rect, flat_sized, plain, project};
@@ -500,6 +504,527 @@ fn one_tile_alone_equals_the_tile_of_the_map() {
     let alone = v.run(300.0, 300.0, 500.0, 500.0);
     let of_tile: Vec<_> = alone.iter().filter(inside).cloned().collect();
     assert!(forest_trees(&of_map).len() > 100);
+    assert_eq!(digest(&of_map), digest(&of_tile));
+}
+
+// ---- the belt and the tree line ----
+
+/// A tree cover file of a test: whether it counts low growth, and its value at every map place (255 for none).
+type File = (bool, Box<dyn Fn(f64, f64) -> u8>);
+
+fn file(low_growth: bool, value: impl Fn(f64, f64) -> u8 + 'static) -> File {
+    (low_growth, Box::new(value))
+}
+
+/// The tree cover of `files` on the map of `v`, with pixels of `pixel_deg`; the project lists the files.
+fn tree_cover(v: &mut Veg, files: Vec<File>, pixel_deg: f64) -> TreeCover {
+    v.p.sources.tree_cover = files
+        .iter()
+        .map(|(low_growth, _)| TreeCoverFile {
+            path: "cover.tif".into(),
+            attribution: "test".into(),
+            licence: "CC0".into(),
+            non_commercial: false,
+            low_growth: *low_growth,
+        })
+        .collect();
+    let window = MapGeo::new(&v.p).unwrap().window(0.0).unwrap();
+    let files = files
+        .into_iter()
+        .map(|(low_growth, value)| {
+            let geo = MapGeo::new(&v.p).unwrap();
+            let by_place: Box<dyn Fn(f64, f64) -> u8> = Box::new(move |lat, lon| {
+                let (x, y) = geo.to_map(lat, lon).unwrap();
+                value(x, y)
+            });
+            (low_growth, by_place)
+        })
+        .collect();
+    TreeCover::from_fns(files, window, pixel_deg)
+}
+
+/// Gives `v` the measured cover of `files`, with the belt.
+fn measure_belt(v: &mut Veg, files: Vec<File>, limit_m: Option<f64>) {
+    let cover = tree_cover(v, files, 0.000_01);
+    let measured = MeasuredCover::new(&v.p, &cover, &v.forest).unwrap();
+    v.measured = Some(measured.with_belt(&v.p, &cover, limit_m).unwrap());
+}
+
+/// Moves the bands of `v` to the tree line `line_m`.
+fn move_tree_line(v: &mut Veg, line_m: f64) {
+    v.bands = with_tree_line(&v.bands, line_m);
+    v.stand_bands = stand_bands(&v.p, &v.bands, &v.tags);
+}
+
+/// A map of meadow whose ground rises to the north, from `south_m` to `north_m` real.
+fn slope(mut p: Project, south_m: f64, north_m: f64) -> Veg {
+    p.vegetation.density_variation = 0.0;
+    let scale = p.scale.height;
+    let hm = Heightmap {
+        size: 256,
+        cell_m: (1000.0 / 256.0) as f32,
+        h: (0..256_u32)
+            .flat_map(|row| {
+                let real = south_m + (north_m - south_m) * f64::from(row) / 255.0;
+                std::iter::repeat_n((real * scale) as f32, 256)
+            })
+            .collect(),
+    };
+    Veg::new(
+        p,
+        Some(&|_, _| 30),
+        OsmData::default(),
+        Surroundings::default(),
+        hm,
+    )
+}
+
+/// The limit of a map whose only file, one of tall trees, says `value(x, y, real height)`.
+fn limit_of(v: &mut Veg, value: impl Fn(f64, f64, f64) -> u8 + 'static) -> Option<f64> {
+    let hm = v.hm.clone();
+    let scale = v.p.scale.height;
+    let files = vec![file(false, move |x, y| {
+        value(x, y, f64::from(hm.sample(x, y).height) / scale)
+    })];
+    let cover = tree_cover(v, files, 0.000_02);
+    tree_limit_m(&v.p, &cover, &v.hm, &v.forest).unwrap()
+}
+
+/// Trees below `top_m`.
+fn trees_below(top_m: f64) -> impl Fn(f64, f64, f64) -> u8 {
+    move |_, _, h| if h < top_m { 80 } else { 0 }
+}
+
+#[test]
+fn the_highest_trees_are_the_tree_line() {
+    let mut v = slope(project(), 1000.0, 3200.0);
+    assert_eq!(limit_of(&mut v, trees_below(1700.0)), Some(1700.0));
+    assert_eq!(limit_of(&mut v, trees_below(2600.0)), Some(2600.0));
+    // 400 m below the profile's 2000 m is the lowest that counts
+    assert_eq!(limit_of(&mut v, trees_below(1600.0)), Some(1600.0));
+    assert_eq!(limit_of(&mut v, trees_below(1550.0)), None);
+    // trees are a cover of 30 % or more
+    assert_eq!(
+        limit_of(&mut v, |_, _, h| if h < 1700.0 { 29 } else { 0 }),
+        None
+    );
+    assert_eq!(
+        limit_of(&mut v, |_, _, h| if h < 1700.0 { 30 } else { 0 }),
+        Some(1700.0)
+    );
+    // a step counts with trees on 10 % of its ground: 8 % up to 1900 m do not, 13 % do
+    let strip = |east: f64| {
+        move |x: f64, _: f64, h: f64| {
+            if h < 1700.0 || (h < 1900.0 && x < east) {
+                80
+            } else {
+                0
+            }
+        }
+    };
+    assert_eq!(limit_of(&mut v, strip(80.0)), Some(1700.0));
+    assert_eq!(limit_of(&mut v, strip(130.0)), Some(1900.0));
+    // the heights are real ones whatever the height scale
+    let mut p = project();
+    p.scale.height = 0.5;
+    let mut half = slope(p, 1000.0, 3200.0);
+    assert_eq!(limit_of(&mut half, trees_below(1700.0)), Some(1700.0));
+}
+
+/// Ground of 1700 m with terraces of `rows` vertex rows at the heights `at` (real).
+fn terraces(rows: u32, at: &[f32]) -> Veg {
+    let hm = Heightmap {
+        size: 256,
+        cell_m: (1000.0 / 256.0) as f32,
+        h: (0..256_u32)
+            .flat_map(|row| {
+                let found = at.iter().enumerate().find(|(i, _)| {
+                    let from = 40 + 60 * u32::try_from(*i).unwrap();
+                    (from..from + rows).contains(&row)
+                });
+                std::iter::repeat_n(found.map_or(1700.0, |(_, h)| *h), 256)
+            })
+            .collect(),
+    };
+    Veg::new(
+        project(),
+        Some(&|_, _| 30),
+        OsmData::default(),
+        Surroundings::default(),
+        hm,
+    )
+}
+
+#[test]
+fn two_steps_of_5_ha_real_lie_above_the_limit() {
+    let low = || |_: f64, _: f64, h: f64| if h < 1720.0 { 80 } else { 0 };
+    // at half scale a strip of 5 vertex rows is about 2 ha of the map and 8 ha real
+    let mut v = terraces(5, &[1760.0, 1810.0]);
+    assert_eq!(limit_of(&mut v, low()), Some(1750.0));
+    // one step above is not enough
+    assert_eq!(limit_of(&mut terraces(5, &[1760.0]), low()), None);
+    // a step of less than 5 ha real does not count
+    assert_eq!(limit_of(&mut terraces(1, &[1760.0, 1810.0]), low()), None);
+}
+
+#[test]
+fn no_tree_line_on_flat_ground_hills_or_all_forest() {
+    let mut flat = slope(project(), 1700.0, 1700.0);
+    assert_eq!(limit_of(&mut flat, |_, _, _| 80), None);
+    assert_eq!(
+        limit_of(&mut flat, |x, _, _| if x < 500.0 { 80 } else { 0 }),
+        None
+    );
+    // forest to the top
+    let mut mountain = slope(project(), 1000.0, 3200.0);
+    assert_eq!(limit_of(&mut mountain, |_, _, _| 80), None);
+    // a hill of 600 m with a meadow above 500 m
+    let mut hill = slope(project(), 0.0, 600.0);
+    assert_eq!(limit_of(&mut hill, trees_below(500.0)), None);
+    // all water: no tree anywhere, and no measurement at all
+    assert_eq!(limit_of(&mut mountain, |_, _, _| 0), None);
+    assert_eq!(limit_of(&mut mountain, |_, _, _| 255), None);
+    // heights that are no numbers
+    mountain.hm.h.iter_mut().for_each(|h| *h = f32::NAN);
+    assert_eq!(limit_of(&mut mountain, |_, _, _| 80), None);
+}
+
+#[test]
+fn own_bands_are_kept() {
+    let mut p = project();
+    p.vegetation.bands = vec![BandSetting {
+        below_m: 2000.0,
+        broadleaved: 0.0,
+        density: 1.0,
+        trees: [("picea".to_owned(), 1.0)].into(),
+        bushes: BTreeMap::new(),
+    }];
+    let mut v = slope(p, 1000.0, 3200.0);
+    assert_eq!(limit_of(&mut v, trees_below(1700.0)), None);
+}
+
+#[test]
+fn a_map_mostly_in_the_eu_keeps_its_bands() {
+    let limit = |eu_east: f64| {
+        // steps wide enough that the ground east of the EU data still holds 5 ha in each
+        let mut v = slope(project(), 1000.0, 2200.0);
+        let hm = v.hm.clone();
+        let files = vec![
+            file(true, move |x, _| if x < eu_east { 0 } else { 255 }),
+            file(false, move |x, y| {
+                if hm.sample(x, y).height < 1700.0 {
+                    80
+                } else {
+                    0
+                }
+            }),
+        ];
+        let cover = tree_cover(&mut v, files, 0.000_02);
+        tree_limit_m(&v.p, &cover, &v.hm, &v.forest).unwrap()
+    };
+    assert_eq!(limit(600.0), None);
+    assert_eq!(limit(400.0), Some(1700.0));
+    // the EU cells are not looked at: here they hold no tall trees, which would not matter
+    assert_eq!(limit(1000.0), None);
+}
+
+/// The ground of the belt (its band, at the place) of a grid of 5 m: the effective height and the share of the two
+/// belt fills, patch and thicket.
+fn belt_points(v: &Veg) -> Vec<(f64, f64, f64)> {
+    let input = v.input();
+    let wander = Wander::of(&v.p);
+    let mut points = Vec::new();
+    for i in 0..199 {
+        for j in 0..199 {
+            let at = (2.5 + f64::from(i) * 5.0, 2.5 + f64::from(j) * 5.0);
+            let effective = effective_height_m(&v.hm, &v.p.scale, at, wander);
+            let roll = position_roll(wander.seed, at);
+            let band = band_index_for(&v.bands, effective, roll);
+            if band.and_then(|b| v.bands.get(b)).is_some_and(is_belt) {
+                points.push((
+                    effective,
+                    share_at(&input, "dwarf_pine", at),
+                    share_at(&input, "dwarf_pine/thicket", at),
+                ));
+            }
+        }
+    }
+    points
+}
+
+/// The share of the points that lie in a patch (not the few small trees of the Kampfzone).
+fn patched(points: &[(f64, f64, f64)]) -> f64 {
+    points.iter().filter(|p| p.1 >= 1.0).count() as f64 / points.len() as f64
+}
+
+fn thickets(points: &[(f64, f64, f64)]) -> f64 {
+    points.iter().filter(|p| p.2 >= 1.0).count() as f64 / points.len() as f64
+}
+
+#[test]
+fn the_assumed_belt_fades_out() {
+    let (mut low, mut high) = (Vec::new(), Vec::new());
+    let mut unmeasured_low = Vec::new();
+    for seed in SEEDS {
+        let mut p = project();
+        p.vegetation.seed = seed;
+        let mut v = slope(p, 1600.0, 2000.0);
+        move_tree_line(&mut v, 1700.0);
+        measure_belt(&mut v, vec![file(false, |_, _| 0)], Some(1700.0));
+        let points = belt_points(&v);
+        low.extend(points.iter().filter(|p| (1700.0..1725.0).contains(&p.0)));
+        high.extend(points.iter().filter(|p| p.0 >= 1850.0));
+        unmeasured_low.extend(points.iter().filter(|p| p.0 < 1700.0).copied());
+    }
+    println!(
+        "assumed belt: {:.3} of {} places 0 to 25 m above, {:.3} of {} from 150 m above",
+        patched(&low),
+        low.len(),
+        patched(&high),
+        high.len()
+    );
+    assert!(low.len() > 1000 && high.len() > 100);
+    assert!((0.2..=0.4).contains(&patched(&low)), "{}", patched(&low));
+    assert!(patched(&high) <= 0.0 && thickets(&high) <= 0.0);
+    // below the limit it is no more than at the limit
+    assert!(patched(&unmeasured_low) <= 0.4);
+}
+
+#[test]
+fn the_assumed_belt_is_patchy_and_takes_the_larger_value() {
+    let mut v = slope(project(), 1600.0, 2000.0);
+    measure_belt(&mut v, vec![file(false, |_, _| 0)], Some(1700.0));
+    let m = measured_of(&v);
+    let at_limit: Vec<f64> = (0..400)
+        .map(|i| {
+            let at = (2.5 * f64::from(i), 500.0);
+            m.belt_cover(&v.p, at, 1700.0).unwrap()
+        })
+        .collect();
+    let (min, max) = at_limit
+        .iter()
+        .fold((1.0_f64, 0.0_f64), |(a, b), &c| (a.min(c), b.max(c)));
+    assert!(min >= 0.15 - 1.0e-9 && max <= 0.45 + 1.0e-9, "{min} {max}");
+    assert!(min < 0.2 && max > 0.4, "{min} {max}");
+    // half way up half as much, and nothing from 150 m on
+    let at = (500.0, 500.0);
+    let cover = |e: f64| m.belt_cover(&v.p, at, e).unwrap();
+    assert!((cover(1775.0) - cover(1700.0) / 2.0).abs() < 1.0e-9);
+    assert!(cover(1850.0) <= 0.0 && cover(2500.0) <= 0.0);
+    assert!((cover(1500.0) - cover(1700.0)).abs() < 1.0e-9);
+    assert_eq!(m.belt_cover(&v.p, (f64::NAN, 500.0), 1700.0), None);
+    // the data counts where it has more
+    measure_belt(&mut v, vec![file(false, |_, _| 50)], Some(1700.0));
+    let cover = measured_of(&v).belt_cover(&v.p, at, 1800.0).unwrap();
+    assert!((cover - 0.5).abs() < 1.0e-9, "{cover}");
+}
+
+#[test]
+fn without_the_belt_or_a_limit_the_noise_stays() {
+    let mut v = slope(project(), 2180.0, 2180.0);
+    measure(&mut v, |_, _| 80);
+    assert_eq!(
+        measured_of(&v).belt_cover(&v.p, (500.0, 500.0), 2180.0),
+        None
+    );
+    measure_belt(&mut v, vec![file(false, |_, _| 80)], None);
+    assert_eq!(
+        measured_of(&v).belt_cover(&v.p, (500.0, 500.0), 2180.0),
+        None
+    );
+}
+
+#[test]
+fn a_low_growth_measurement_within_5000_m_real_counts() {
+    // 10 km real on a map of 1000 m
+    let mut p = project();
+    p.scale.horizontal = 0.1;
+    p.area.real_extent_m = 10_000.0;
+    let mut v = slope(p, 2180.0, 2180.0);
+    // measured in the west 100 m real only
+    let files = vec![file(true, |x, _| if x < 10.0 { 0 } else { 255 })];
+    let cover = tree_cover(&mut v, files, 0.000_05);
+    let measured = MeasuredCover::new(&v.p, &cover, &v.forest).unwrap();
+    v.measured = Some(measured.with_belt(&v.p, &cover, None).unwrap());
+    let belt = |x: f64| measured_of(&v).belt_cover(&v.p, (x, 500.0), 2180.0);
+    // 4700 m and 5400 m real from the measurement
+    assert_eq!(belt(480.0), Some(0.0));
+    assert_eq!(belt(550.0), None);
+}
+
+#[test]
+fn the_belt_cover_is_the_mean_of_25_m_real() {
+    let mut v = slope(project(), 2180.0, 2180.0);
+    measure_belt(
+        &mut v,
+        vec![file(true, |x, _| if x < 500.0 { 40 } else { 255 })],
+        None,
+    );
+    let m = measured_of(&v);
+    let cover = |x: f64| m.belt_cover(&v.p, (x, 500.0), 2180.0).unwrap();
+    // at half scale 25 m real are 12.5 map m; an unmeasured cell counts as 0
+    assert!((cover(480.0) - 0.4).abs() < 1.0e-9, "{}", cover(480.0));
+    assert!((0.17..=0.23).contains(&cover(500.0)), "{}", cover(500.0));
+    assert!((0.04..=0.16).contains(&cover(506.0)), "{}", cover(506.0));
+    assert!(cover(520.0) <= 0.0, "{}", cover(520.0));
+}
+
+/// The plants of the belt.
+fn belt_plants(objects: &[GeneratedObject]) -> Vec<&GeneratedObject> {
+    objects
+        .iter()
+        .filter(|o| o.id.feature.starts_with("dwarf_pine"))
+        .collect()
+}
+
+/// A flat map of the belt at `real_m` whose EU file says `value` everywhere.
+fn belt_map(real_m: f64, seed: u64, value: u8) -> Veg {
+    let mut p = project();
+    p.vegetation.seed = seed;
+    // at half the height scale
+    p.scale.height = 0.5;
+    let mut v = slope(p, real_m, real_m);
+    measure_belt(&mut v, vec![file(true, move |_, _| value)], None);
+    v
+}
+
+#[test]
+fn the_belt_follows_the_eu_down() {
+    // 0 %, and the only measurement is far away: the west 40 m real, more than 1 km from the box
+    let mut v = belt_map(2050.0, 0, 255);
+    measure_belt(
+        &mut v,
+        vec![file(true, |x, _| if x < 20.0 { 0 } else { 255 })],
+        None,
+    );
+    let objects = v.run(600.0, 0.0, 999.0, 999.0);
+    let belt = belt_plants(&objects);
+    let far: Vec<_> = belt.iter().filter(|o| o.x > 600.0).collect();
+    assert!(far.len() > 10);
+    assert!(far.iter().all(|o| v.tag(o).kind == ModelKind::Tree));
+    // without data there are patches of bushes there
+    v.measured = None;
+    let without = v.run(600.0, 0.0, 999.0, 999.0);
+    assert!(
+        belt_plants(&without)
+            .iter()
+            .any(|o| v.tag(o).kind == ModelKind::Bush)
+    );
+
+    // 20 %
+    let points: Vec<_> = SEEDS
+        .flat_map(|seed| belt_points(&belt_map(2180.0, seed, 20)))
+        .collect();
+    println!("belt 20 %: {:.3} of {}", patched(&points), points.len());
+    assert!(
+        (0.15..=0.25).contains(&patched(&points)),
+        "{}",
+        patched(&points)
+    );
+    assert!(thickets(&points) <= 0.0);
+
+    // 80 %: a closed thicket, in the plants too
+    let points = belt_points(&belt_map(2180.0, 0, 80));
+    assert!(thickets(&points) >= 1.0 && patched(&points) <= 0.0);
+    let v = belt_map(2180.0, 0, 80);
+    let objects = v.run(300.0, 300.0, 500.0, 500.0);
+    let belt = belt_plants(&objects);
+    assert!(belt.len() > 500);
+    assert!(
+        belt.iter()
+            .all(|o| o.id.feature.starts_with("dwarf_pine/thicket"))
+    );
+
+    // 60 % closes, 59 % does not
+    assert!(thickets(&belt_points(&belt_map(2180.0, 0, 60))) >= 1.0);
+    let points = belt_points(&belt_map(2180.0, 0, 59));
+    assert!(thickets(&points) <= 0.0);
+    assert!(
+        (0.5..=0.68).contains(&patched(&points)),
+        "{}",
+        patched(&points)
+    );
+}
+
+#[test]
+fn a_profile_without_thickets_has_patches_of_the_measured_cover() {
+    let mut p = project();
+    p.vegetation.tree_line_profile = Some(TreeLineProfile::Boreal);
+    let mut v = slope(p, 2080.0, 2080.0);
+    measure_belt(&mut v, vec![file(true, |_, _| 80)], None);
+    let points = belt_points(&v);
+    println!("boreal 80 %: {:.3} of {}", patched(&points), points.len());
+    assert!(thickets(&points) <= 0.0);
+    assert!(
+        (0.7..=0.9).contains(&patched(&points)),
+        "{}",
+        patched(&points)
+    );
+}
+
+#[test]
+fn the_kampfzone_bushes_ask_the_same_patches() {
+    // in the Kampfzone outside the patches only trees stand: with 0 % nothing but trees, with 59 % bushes too
+    let trees_only = |value: u8| {
+        let v = belt_map(2050.0, 0, value);
+        let objects = v.run(300.0, 300.0, 500.0, 500.0);
+        let belt = belt_plants(&objects);
+        assert!(belt.len() > 10);
+        belt.iter().all(|o| v.tag(o).kind == ModelKind::Tree)
+    };
+    assert!(trees_only(0));
+    assert!(!trees_only(59));
+    // above the highest trees of Hansen the assumed belt has its patches in the Kampfzone too
+    let mut v = slope(project(), 1750.0, 1750.0);
+    move_tree_line(&mut v, 1700.0);
+    measure_belt(&mut v, vec![file(false, |_, _| 0)], Some(1700.0));
+    let objects = v.run(300.0, 300.0, 700.0, 700.0);
+    let belt = belt_plants(&objects);
+    assert!(belt.iter().any(|o| v.tag(o).kind == ModelKind::Bush));
+}
+
+#[test]
+fn far_from_any_measurement_the_belt_keeps_its_noise() {
+    let mut v = slope(project(), 2180.0, 2180.0);
+    let without = v.run(300.0, 300.0, 500.0, 500.0);
+    assert!(belt_plants(&without).len() > 10);
+    measure_belt(&mut v, vec![file(true, |_, _| 255)], None);
+    assert_eq!(digest(&v.run(300.0, 300.0, 500.0, 500.0)), digest(&without));
+    // Hansen alone, without a limit
+    measure_belt(&mut v, vec![file(false, |_, _| 0)], None);
+    assert_eq!(digest(&v.run(300.0, 300.0, 500.0, 500.0)), digest(&without));
+}
+
+#[test]
+fn hansen_fills_what_the_eu_misses() {
+    let mut v = slope(project(), 2180.0, 2180.0);
+    measure_belt(
+        &mut v,
+        vec![file(true, |_, _| 0), file(false, |_, _| 70)],
+        None,
+    );
+    let points = belt_points(&v);
+    assert!(!points.is_empty() && thickets(&points) >= 1.0);
+}
+
+#[test]
+fn the_belt_of_one_tile_equals_that_of_the_map() {
+    let mut v = slope(project(), 1700.0, 2000.0);
+    move_tree_line(&mut v, 1700.0);
+    measure_belt(
+        &mut v,
+        vec![
+            file(true, |x, _| if x < 450.0 { (x / 5.0) as u8 } else { 255 }),
+            file(false, |_, _| 0),
+        ],
+        Some(1700.0),
+    );
+    let all = v.run(0.0, 0.0, 999.0, 999.0);
+    let inside = |o: &&GeneratedObject| in_square(o.x, o.y, 256.0, 512.0);
+    let of_map: Vec<_> = all.iter().filter(inside).cloned().collect();
+    let alone = v.run(300.0, 300.0, 500.0, 500.0);
+    let of_tile: Vec<_> = alone.iter().filter(inside).cloned().collect();
+    assert!(belt_plants(&of_map).len() > 100);
     assert_eq!(digest(&of_map), digest(&of_tile));
 }
 

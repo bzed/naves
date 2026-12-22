@@ -848,9 +848,16 @@ fn near_tree_line(project: &Project, bands: &[Band], site: Site) -> bool {
     tree_line_m(bands).is_some_and(|top| top - site.effective_m < thin_over)
 }
 
-/// Whether `at` lies in a patch of the dwarf-pine belt.
-pub(super) fn in_patch(input: &VegetationInput<'_>, at: (f64, f64)) -> bool {
-    let cover = Wander::of(input.project).profile.data().patch_cover;
+/// The measured cover of the belt at `at` (measured density design 5.5); `None` where its noise decides.
+fn belt_cover(input: &VegetationInput<'_>, at: (f64, f64), effective_m: f64) -> Option<f64> {
+    input.measured?.belt_cover(input.project, at, effective_m)
+}
+
+/// Whether `at`, of the effective height `effective_m`, lies in a patch of the dwarf-pine belt: the patches cover the
+/// measured share of the ground where there is one, else the profile's.
+pub(super) fn in_patch(input: &VegetationInput<'_>, at: (f64, f64), effective_m: f64) -> bool {
+    let cover = belt_cover(input, at, effective_m)
+        .unwrap_or_else(|| Wander::of(input.project).profile.data().patch_cover);
     in_dwarf_patch(
         input.project.vegetation.seed,
         &input.project.scale,
@@ -898,10 +905,14 @@ pub(super) fn dense_stand(
             || faces_away_from_sun(hm, &project.scale, wander.southern, at))
 }
 
-/// Whether the belt at `at` has a closed thicket (design 9.6): the profile has them and the place is in the stand
-/// noise.
-fn in_thicket(input: &VegetationInput<'_>, at: (f64, f64)) -> bool {
-    Wander::of(input.project).profile.data().belt_thickets && in_stand_noise(input.project, at)
+/// Whether the belt at `at` has a closed thicket (design 9.6): the profile has them, and the measured cover is 60 %
+/// or more, or, where there is none, the place is in the stand noise.
+fn in_thicket(input: &VegetationInput<'_>, at: (f64, f64), effective_m: f64) -> bool {
+    Wander::of(input.project).profile.data().belt_thickets
+        && belt_cover(input, at, effective_m).map_or_else(
+            || in_stand_noise(input.project, at),
+            |cover| cover >= measured::THICKET_FROM,
+        )
 }
 
 /// The stand of a forest tree or tree group of the preset `base` at `at` (design 9.9): the wood's or the cell of the
@@ -1213,12 +1224,12 @@ fn dwarf_pine_share(input: &VegetationInput<'_>, thicket: bool, at: (f64, f64)) 
     {
         return 0.0;
     }
-    let in_thicket = in_thicket(input, at);
+    let in_thicket = in_thicket(input, at, site.effective_m);
     if thicket {
         f64::from(in_thicket)
     } else if in_thicket {
         0.0
-    } else if in_patch(input, at) {
+    } else if in_patch(input, at, site.effective_m) {
         1.0
     } else if in_kampfzone(input, site) {
         KAMPF_TREE_ACCEPT

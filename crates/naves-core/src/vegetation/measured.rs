@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! The measured tree cover of the forest (measured density design 5.3, 5.4): one smoothed value per forest cell, and
-//! the closeness and the thinning that give that cover.
+//! the closeness and the thinning that give that cover. That of the dwarf-pine belt (design 5.5) is in the `belt`
+//! module.
 
 use rayon::prelude::*;
 
@@ -12,6 +13,11 @@ use crate::treecover::TreeCover;
 use crate::vegetation::bands::{horizontal, value_noise};
 use crate::vegetation::forest::Forest;
 use crate::vegetation::stands::{CLOSEST, LOOSEST};
+
+mod belt;
+
+pub use belt::{ASSUMED_BELT_REAL_M, BELT_AT_LIMIT, THICKET_FROM, tree_limit_m};
+use belt::{Belt, cell_of};
 
 /// The byte of a cell without a measurement.
 const NONE: u8 = u8::MAX;
@@ -93,6 +99,7 @@ pub struct MeasuredCover {
     cover: Vec<u8>,
     measured_share: f64,
     by_file: Vec<f64>,
+    belt: Option<Belt>,
 }
 
 /// The sums of the forest cells of a disc.
@@ -212,6 +219,7 @@ impl MeasuredCover {
             cover: smoothed,
             measured_share: ratio(measured_cells, forest_cells),
             by_file: counts.iter().map(|&n| ratio(n, forest_cells)).collect(),
+            belt: None,
         })
     }
 
@@ -222,16 +230,7 @@ impl MeasuredCover {
         if !(at.0.is_finite() && at.1.is_finite()) {
             return None;
         }
-        let cell = |v: f64| {
-            let last = self.size.saturating_sub(1);
-            #[expect(
-                clippy::cast_possible_truncation,
-                clippy::cast_sign_loss,
-                reason = "clamped to 0 and the last cell"
-            )]
-            let i = (v / self.cell_m).max(0.0).min(f64::from(u32::MAX)) as usize;
-            i.min(last)
-        };
+        let cell = |v: f64| cell_of(v, self.cell_m, self.size);
         let v = *self.cover.get(cell(at.1) * self.size + cell(at.0))?;
         (v != NONE).then(|| f64::from(v) / 100.0)
     }
@@ -250,11 +249,8 @@ impl MeasuredCover {
     }
 }
 
-/// The smoothed percent of every cell of the rows of `raw`, with the disc of radius `radius` cells, and the number of
-/// forest cells and of those that got a value. The cost is linear in the radius: every row of the disc is a window
-/// that moves along the row.
-fn smooth(raw: &[&[u8]], radius: f64) -> (Vec<u8>, u64, u64) {
-    let size = raw.len();
+/// The half width of a disc of radius `radius` cells at every row offset, on a grid of `size` cells a side.
+fn disc(radius: f64, size: usize) -> Vec<usize> {
     let radius = if radius > 0.0 { radius } else { 0.0 };
     #[expect(
         clippy::cast_possible_truncation,
@@ -262,8 +258,7 @@ fn smooth(raw: &[&[u8]], radius: f64) -> (Vec<u8>, u64, u64) {
         reason = "not negative, and clamped to the map"
     )]
     let reach = (radius.floor().min(f64::from(u32::MAX)) as usize).min(size);
-    // the half width of the disc at every row offset
-    let halves: Vec<usize> = (0..=reach)
+    (0..=reach)
         .map(|dy| {
             #[expect(clippy::cast_precision_loss, reason = "a few hundred cells at most")]
             let dy = dy as f64;
@@ -275,7 +270,16 @@ fn smooth(raw: &[&[u8]], radius: f64) -> (Vec<u8>, u64, u64) {
             let half = (radius * radius - dy * dy).max(0.0).sqrt().floor() as usize;
             half.min(size)
         })
-        .collect();
+        .collect()
+}
+
+/// The smoothed percent of every cell of the rows of `raw`, with the disc of radius `radius` cells, and the number of
+/// forest cells and of those that got a value. The cost is linear in the radius: every row of the disc is a window
+/// that moves along the row.
+fn smooth(raw: &[&[u8]], radius: f64) -> (Vec<u8>, u64, u64) {
+    let size = raw.len();
+    let halves = disc(radius, size);
+    let reach = halves.len().saturating_sub(1);
     let has_forest: Vec<bool> = raw
         .iter()
         .map(|row| row.iter().any(|&v| v != NOT_FOREST))

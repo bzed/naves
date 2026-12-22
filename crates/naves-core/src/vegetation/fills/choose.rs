@@ -1533,7 +1533,7 @@ fn belt_plant(
     let bush = |r: f64| ctx.recipe(Recipe::DwarfBush, None, at, r);
     let tree = |r: f64| ctx.recipe_in(belt.checked_sub(1), Recipe::DwarfTree, None, at, r);
     let kampf = kampf_trees && in_kampfzone(ctx.input, ctx.site);
-    if kampf && !thicket && !in_patch(ctx.input, at) {
+    if kampf && !thicket && !in_patch(ctx.input, at, ctx.site.effective_m) {
         return tree(r);
     }
     // inside a patch: the single trees of the Kampfzone, then the small pines, the bushes
