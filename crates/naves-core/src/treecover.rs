@@ -15,6 +15,9 @@ use crate::project::TreeCoverFile;
 /// Errors reading tree cover files.
 #[derive(Debug, thiserror::Error)]
 pub enum TreeCoverError {
+    /// The file is not there or may not be read.
+    #[error("cannot read the file: {0}")]
+    Unreadable(std::io::Error),
     /// The file is not a GeoTIFF this reader supports.
     #[error("unsupported tree cover file: {0}")]
     Unsupported(String),
@@ -76,13 +79,15 @@ impl TreeCover {
     ///
     /// # Errors
     ///
-    /// [`TreeCoverError::File`], naming the first file that is not a single-band GeoTIFF in EPSG:4326, cannot
+    /// [`TreeCoverError::File`], naming the first file that cannot be read (before any is decoded, see
+    /// [`TreeCover::check_readable`]), is not a single-band GeoTIFF in EPSG:4326, cannot
     /// be decoded, is sparse (strips or tiles left out), or needs a window above 16 000 pixels per side.
     pub fn open(
         project_dir: &Path,
         files: &[TreeCoverFile],
         window: GeoWindow,
     ) -> Result<TreeCover, TreeCoverError> {
+        TreeCover::check_readable(project_dir, files)?;
         let mut layers = Vec::new();
         for (file, listed) in files.iter().enumerate() {
             let path = project_dir.join(&listed.path);
@@ -99,6 +104,28 @@ impl TreeCover {
             }));
         }
         Ok(TreeCover { layers })
+    }
+
+    /// Whether every file, its path relative to `project_dir`, can be opened for reading: cheap, for a build to fail
+    /// before its long steps. What is in the files is not looked at.
+    ///
+    /// # Errors
+    ///
+    /// [`TreeCoverError::File`] with [`TreeCoverError::Unreadable`], naming the first file that cannot.
+    pub fn check_readable(
+        project_dir: &Path,
+        files: &[TreeCoverFile],
+    ) -> Result<(), TreeCoverError> {
+        for listed in files {
+            let path = project_dir.join(&listed.path);
+            if let Err(e) = std::fs::File::open(&path) {
+                return Err(TreeCoverError::File {
+                    path,
+                    source: Box::new(TreeCoverError::Unreadable(e)),
+                });
+            }
+        }
+        Ok(())
     }
 
     /// Synthetic tree cover for tests: one file per entry, its `low_growth` flag and `f(lat, lon)`, the value at

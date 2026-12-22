@@ -214,6 +214,19 @@ fn synthetic_cover_behaves_like_files() {
 }
 
 #[test]
+fn a_file_that_is_not_there_cannot_be_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let error = TreeCover::open(dir.path(), &[listed("gone.tif", false)], window()).unwrap_err();
+    let text = error.to_string();
+    let path = dir.path().join("gone.tif").display().to_string();
+    assert!(
+        text.starts_with(&format!("{path}: cannot read the file")),
+        "{text}"
+    );
+    assert!(!text.contains("decode"), "{text}");
+}
+
+#[test]
 fn a_damaged_file_is_named() {
     let dir = tempfile::tempdir().unwrap();
     let mut bytes = geotiff(|_| 40);

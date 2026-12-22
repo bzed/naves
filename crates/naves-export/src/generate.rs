@@ -69,6 +69,7 @@ use naves_core::smooth::{
 };
 use naves_core::surface::{LoadedSources, SurfaceClass, SurfaceGrid, build_surfaces};
 use naves_core::surround::{area_surroundings, osm_surroundings, road_surroundings};
+use naves_core::treecover::TreeCover;
 use naves_core::validate::{
     Violation, check_roads, edit_violations, lot_violations, object_violations, sort_violations,
     water_test,
@@ -2291,6 +2292,10 @@ pub fn generate_from(
     if project.sources.dem.is_empty() {
         return Err(BuildError::NoDem);
     }
+    // the stage reads the tree cover only after the roads and the terrain: a file that is gone is found now
+    if stages.vegetation {
+        TreeCover::check_readable(project_dir, &project.sources.tree_cover)?;
+    }
     progress("Reading the elevation data");
     let dem_files: Vec<PathBuf> = project
         .sources
@@ -2551,6 +2556,11 @@ pub fn generate_from(
             },
             &mut surfaces,
         )?;
+        if project.sources.tree_cover.is_empty() && ground.forest.has_forest() {
+            progress(
+                "No tree cover file is listed: the forest density is random (`naves treecover fetch` gets the data)",
+            );
+        }
         Some((around, ground))
     } else {
         None

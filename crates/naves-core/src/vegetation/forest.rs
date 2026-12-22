@@ -183,6 +183,12 @@ impl Forest {
         self.cell_m
     }
 
+    /// Whether any cell of the map is forest.
+    #[must_use]
+    pub fn has_forest(&self) -> bool {
+        self.cells.iter().any(|&flags| flags & FOREST != 0)
+    }
+
     /// Whether the cell is forest.
     pub(super) fn is_forest_cell(&self, col: u32, row: u32) -> bool {
         let index = |v: u32| usize::try_from(v).unwrap_or(0);

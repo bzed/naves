@@ -97,9 +97,6 @@ fn measured_cover(
     let project = input.project;
     let files = &project.sources.tree_cover;
     if files.is_empty() {
-        tracing::info!(
-            "no tree cover file is listed: the density of the forests is random; `naves treecover fetch` gets one"
-        );
         return Ok((None, None));
     }
     let window = MapGeo::new(project)

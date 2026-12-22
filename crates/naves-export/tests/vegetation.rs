@@ -2029,12 +2029,21 @@ fn list_three(proj: &Path, p: &mut Project) {
 fn the_credits_name_the_tree_cover() {
     let (_dir, env, proj, mut p) = setup();
     list_three(&proj, &mut p);
+    // the licence is linked however it is spelled
+    let cover = cover_tiff(20.0, |_| 60);
+    list_cover(
+        &proj,
+        &mut p,
+        listed("dashes.tif", "cc-by-4.0", false),
+        &cover,
+    );
     let out = build_with(&proj, &env.tools(), on(), &quiet).unwrap();
     let text = std::fs::read_to_string(out.mod_dir.join("ATTRIBUTION.txt")).unwrap();
     for block in [
         "\nTree cover: Credit own.tif\nLicence: Survey terms, NC (non-commercial)\n",
         "\nTree cover: Credit hansen.tif\nLicence: CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/)\n",
         "\nTree cover: Credit unused.tif\nLicence: Free and open\n",
+        "\nTree cover: Credit dashes.tif\nLicence: cc-by-4.0 (https://creativecommons.org/licenses/by/4.0/)\n",
     ] {
         assert!(text.contains(block), "{block}: {text}");
     }
@@ -2085,8 +2094,15 @@ fn a_missing_tree_cover_file_stops_the_build() {
         .tree_cover
         .push(listed("gone.tif", "CC BY 4.0", false));
     p.save(&proj).unwrap();
-    let error = generate_with(&proj, &p, &env.tools(), on(), &quiet).unwrap_err();
+    let steps = std::cell::Cell::new(0);
+    let progress = |_: &str| steps.set(steps.get() + 1);
+    let error = generate_with(&proj, &p, &env.tools(), on(), &progress).unwrap_err();
     assert!(error.to_string().contains("treecover/gone.tif"), "{error}");
+    assert!(
+        error.to_string().contains("cannot read the file"),
+        "{error}"
+    );
+    assert_eq!(steps.get(), 0, "found before any work");
     // one that is no GeoTIFF
     p.sources.tree_cover.clear();
     list_cover(
@@ -2159,11 +2175,69 @@ fn the_floor_uses_the_moved_tree_line() {
         "{:?}",
         moved.violations
     );
+    // the planting follows: trees of the forest above the old line, counted in the moved band
+    let trees = |g: &Generated| {
+        g.vegetation
+            .iter()
+            .filter(|o| {
+                o.id.as_ref().unwrap().feature.starts_with("forest:")
+                    && o.model.contains("\\t_")
+                    && (from..to).contains(&o.x)
+            })
+            .count()
+    };
+    assert_eq!(trees(&unmoved), 0);
+    assert!(trees(&moved) > 20, "{}", trees(&moved));
+    let bands = |g: &Generated| g.vegetation_report.clone().unwrap().by_band;
+    assert!(bands(&unmoved).contains_key("below_1200m"));
+    let by_band = bands(&moved);
+    assert!(by_band.contains_key("below_1400m"), "{by_band:?}");
+    assert!(!by_band.contains_key("below_1200m"), "{by_band:?}");
     build_with(&proj, &env.tools(), on(), &quiet).unwrap();
     assert_eq!(
         report_of(&proj)["vegetation"]["tree_limit_m"].as_f64(),
         Some(1400.0)
     );
+}
+
+/// The progress lines of a build of `p` that name the tree cover fetch.
+fn fetch_hints(proj: &Path, p: &Project, env: &FakeEnv, stages: Stages) -> usize {
+    let lines = std::cell::RefCell::new(Vec::new());
+    let progress = |line: &str| lines.borrow_mut().push(line.to_string());
+    generate_with(proj, p, &env.tools(), stages, &progress).unwrap();
+    lines
+        .into_inner()
+        .iter()
+        .filter(|l| l.contains("naves treecover fetch"))
+        .count()
+}
+
+#[test]
+fn the_build_says_once_that_the_density_is_random() {
+    let (_dir, env, proj, mut p) = setup();
+    assert_eq!(fetch_hints(&proj, &p, &env, on()), 1);
+    assert_eq!(fetch_hints(&proj, &p, &env, off()), 0);
+    // a map without forest has nothing to say
+    let mut ground = GroundEdits::default();
+    ground
+        .add_area(ground_square(
+            &p,
+            (500.0, 500.0),
+            500.0,
+            SurfaceClass::Grass,
+        ))
+        .unwrap();
+    ground.save(&proj).unwrap();
+    assert_eq!(fetch_hints(&proj, &p, &env, on()), 0);
+    std::fs::remove_file(proj.join("edits/ground.toml")).unwrap();
+    // nor does a project that lists a file
+    list_cover(
+        &proj,
+        &mut p,
+        listed("all.tif", "CC BY 4.0", false),
+        &cover_tiff(WEST, |_| 60),
+    );
+    assert_eq!(fetch_hints(&proj, &p, &env, on()), 0);
 }
 
 #[test]

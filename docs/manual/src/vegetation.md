@@ -160,7 +160,7 @@ of the tag file, and Sakhal's dwarf birch only once the tag file says every inst
 [`naves treecover fetch`](cli.md#naves-treecover-fetch) gets the share of the ground under crowns that satellites
 measured, and lists it in [`sources.tree_cover`](project-file.md#sourcestree_cover). With the data the forest is as
 closed or open at each place as it is in reality. Without a listed file the density is random, as described in
-*Stands and crowns* below.
+*Stands and crowns* below; a build with a forest says so once in its progress lines.
 
 **Where it is measured.** At a place, the first listed file with a measurement counts. The value of a forest cell is
 the mean of the measurements within a disc 50 m real across, over forest cells only, so that a meadow beside a wood
@@ -304,7 +304,7 @@ an edit of any object (`orphaned_edit`) and kept as an object of its own.
 | `line_gap_cells` | forest cells that closed over a line the build moved or left out |
 | `earthwork_cells` | ground cells that earthwork turned to rock or grass |
 | `density_measured_share` | the share of the forest cells whose tree cover is measured, 0 to 1; 0 without a tree cover file |
-| `density_by_source` | per listed tree cover file (by its path), the share of the forest cells it measures |
+| `density_by_source` | per listed tree cover file (by its path), the share of the forest cells where it is the first file with a measurement; counted before smoothing, so the shares need not add up to `density_measured_share` |
 | `tree_limit_m` | the real height of the highest measured trees where the tree line was moved to it, else `null` |
 
 ## Findings

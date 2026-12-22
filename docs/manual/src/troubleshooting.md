@@ -121,7 +121,8 @@ reports it, not the GUI or the MCP tools.
 The vegetation stage is not switched on yet (see [Vegetation](vegetation.md)); these findings and errors are those it
 will give.
 
-**`<file>: cannot decode GeoTIFF: ...` or `<file>: unsupported tree cover file: ...` (the build stops)**
+**`<file>: cannot read the file: ...`, `<file>: cannot decode GeoTIFF: ...` or `<file>: unsupported tree cover file: ...`
+(the build stops)**
 A file listed in `sources.tree_cover` is missing, damaged or not a [tree cover file](project-file.md#sourcestree_cover).
 The message names the file. Restore it, fetch it again with
 [`naves treecover fetch`](cli.md#naves-treecover-fetch)` --refresh`, or take its entry out of `naves.toml`.
@@ -130,8 +131,8 @@ For `parts of the image are missing (a sparse file)`, first make sure that the f
 `gdal_translate -co SPARSE_OK=FALSE in.tif out.tif`.
 
 **The forests look random, not like the real ones**
-No tree cover file is listed in `sources.tree_cover`, or none measures the
-place (`density_measured_share` in `report.json` is low). Run [`naves treecover fetch`](cli.md#naves-treecover-fetch).
+No tree cover file is listed in `sources.tree_cover` (the build says that the forest density is random), or none
+measures the place (`density_measured_share` in `report.json` is low). Run [`naves treecover fetch`](cli.md#naves-treecover-fetch).
 A `[[fill]]` `forest` of your own does not use the data.
 
 **`tree_on_road`, `tree_in_water`, `tree_on_rail`, `tree_in_building` (warning)**

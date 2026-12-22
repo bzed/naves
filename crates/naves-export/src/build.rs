@@ -611,7 +611,8 @@ fn non_commercial_notice(what: &str) -> String {
 
 /// A licence as the credits name it: CC BY 4.0 with the link to its text, which it asks for.
 fn linked_licence(licence: &str) -> Cow<'_, str> {
-    if licence == "CC BY 4.0" {
+    // (written with hyphens or in another case it is the same licence)
+    if licence.replace('-', " ").eq_ignore_ascii_case("CC BY 4.0") {
         Cow::Owned(format!(
             "{licence} (https://creativecommons.org/licenses/by/4.0/)"
         ))
