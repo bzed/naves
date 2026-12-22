@@ -444,6 +444,10 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- **The stream pieces beside a culvert no longer move with the maths library**: where a road crosses a stream squarely,
+  the end of the stretch left out fell exactly on its limit, and the last bits decided it, so two machines built worlds
+  whose pieces stood 0.25 m apart. With the water stage on only.
+
 - **A road zigzagging on a stream no longer wipes it out**: the stretches that close crossings join end at most 80 m
   from where the first one starts; the rest of the stream stays. With the water stage on only.
 

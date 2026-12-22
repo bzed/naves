@@ -62,6 +62,10 @@ impl Walk {
 /// The reaches that end at each node, with the end (0 the start, 1 the end).
 type Joins = BTreeMap<i64, Vec<(usize, usize)>>;
 
+/// The walk reaches its limits exactly where a crossing is square: a difference under this is none, so that the last
+/// bits of the maths library do not decide where a span ends.
+const TIE_M: f64 = 1e-6;
+
 /// The walk along the water from a crossing: every interval of a reach within `limit` of the line `near`.
 struct Span<'a> {
     walks: &'a [Walk],
@@ -78,7 +82,7 @@ impl Span<'_> {
     fn within(&self, p: Pt) -> bool {
         self.near
             .iter()
-            .any(|&(a, b)| segment_at(p, a, b).0 <= self.limit)
+            .any(|&(a, b)| segment_at(p, a, b).0 <= self.limit + TIE_M)
     }
 
     /// Walks from `start` metres of the reach `index` in direction `dir` (1 or -1), with `budget` metres left.
@@ -95,7 +99,7 @@ impl Span<'_> {
             if step < 1e-9 {
                 break true;
             }
-            if step > left {
+            if step > left + TIE_M {
                 self.capped = true;
                 break false;
             }

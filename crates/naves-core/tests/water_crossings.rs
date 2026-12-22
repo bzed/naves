@@ -493,6 +493,21 @@ fn a_place_at_a_culvert_is_told_from_one_beside_the_water() {
 }
 
 #[test]
+fn a_span_end_that_falls_on_the_limit_does_not_depend_on_the_last_bits() {
+    // square crossings: the walk along the water reaches the limit exactly, where the maths library's last bits would
+    // decide whether the last step is in
+    let lengths: BTreeSet<i64> = (0..40)
+        .map(|i| {
+            let x = 100.1 + 3.37 * f64::from(i);
+            let map = Map::new(vec![eastward(WaterClass::Stream), northward(2, x)]);
+            let span = map.left_out().spans["1#0"][0].clone();
+            ((span.to_m - span.from_m) * 1000.0).round() as i64
+        })
+        .collect();
+    assert_eq!(lengths.len(), 1, "{lengths:?}");
+}
+
+#[test]
 fn a_crossing_at_a_confluence_takes_every_reach_that_joins_there() {
     // two streams meet at node 5 and go on; the road crosses there
     let map = Map::new(vec![
