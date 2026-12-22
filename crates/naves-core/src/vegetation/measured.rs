@@ -30,8 +30,8 @@ const SMOOTH_REAL_M: f64 = 25.0;
 /// thinned out.
 ///
 /// `C` is the mean of cover times `k^2` over all rows of the table. The loosest stand really covers more than the
-/// `0.58` that `C` gives for it (`0.62` to `0.68` at `k` 0.85), so a measured cover of 50 to 60 % is planted about 3 to
-/// 4 points high. The table is what the ignored test `calibration` of
+/// `0.58` that `C` gives for it (`0.62` to `0.68` at `k` 0.85), so a measured cover of 50 % is planted about 4 points
+/// high, and one towards 60 % more than that. The table is what the ignored test `calibration` of
 /// `tests/vegetation_measured.rs` prints: planted cover (and cover times `k^2`) on 9 ha real, five seeds, the made-up
 /// crowns of the tests (spruce 4 m, beech 7 m, oak 10 m).
 ///

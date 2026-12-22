@@ -276,7 +276,7 @@ fn summary(report: &FetchReport) -> (bool, String) {
             "Every input is there; nothing to fetch.".to_string()
         } else if report.kinds.iter().any(KindOutcome::nothing_measured) {
             format!(
-                "No tree cover is measured here; nothing else is missing ({} added{weather}).",
+                "No tree cover is measured here; every other input is there ({} added{weather}).",
                 report.added()
             )
         } else {
@@ -318,7 +318,7 @@ mod tests {
             summary(&report),
             (
                 false,
-                "No tree cover is measured here; nothing else is missing (0 added).".to_string()
+                "No tree cover is measured here; every other input is there (0 added).".to_string()
             )
         );
     }

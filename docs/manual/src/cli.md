@@ -98,8 +98,9 @@ fetched one is added after them. Where no tree cover is measured anywhere on the
 says `tree cover: nothing measured here, no file written`, and every later run asks again. The build does not use
 tree cover files yet.
 
-A listed file that is **not** on disk is reported by name with the command that writes a new one, and a run never
-writes over the file of a user, who may have moved it somewhere else. When the kind of a gone file is fetched anyway
+A listed file that is **not** on disk is reported by name with the command that writes a new one (except for tree
+cover where nothing is measured: there is nothing to write, so no command is named), and a run never writes over the
+file of a user, who may have moved it somewhere else. When the kind of a gone file is fetched anyway
 — it lists nothing that is on disk — the file that the fetch writes takes its place and the gone entry comes off the
 list, and the report says so per kind (`elevation: replaced dem/Copernicus_E012_00_DEM.tif (not on disk)`); that way
 a later `naves build` does not stop on a line that points at nothing. A kind that fails is reported with its reason,

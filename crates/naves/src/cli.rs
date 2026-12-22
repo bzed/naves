@@ -864,7 +864,7 @@ fn closing_line(report: &FetchReport) -> &'static str {
     if report.nothing_to_fetch() {
         "Every input of the project is there; nothing to fetch."
     } else if report.kinds.iter().any(KindOutcome::nothing_measured) {
-        "No tree cover is measured here; nothing else is missing."
+        "No tree cover is measured here; every other input is there."
     } else {
         "The project has every input now; `naves build` does not read the tree cover yet."
     }
@@ -1191,7 +1191,7 @@ mod tests {
     fn the_closing_line_claims_no_input_that_was_not_measured() {
         assert_eq!(
             closing_line(&tree_cover_run(&[])),
-            "No tree cover is measured here; nothing else is missing."
+            "No tree cover is measured here; every other input is there."
         );
         assert_eq!(
             closing_line(&tree_cover_run(&["treecover/a.tif"])),
