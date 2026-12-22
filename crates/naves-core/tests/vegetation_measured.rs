@@ -690,6 +690,33 @@ fn no_tree_line_on_flat_ground_hills_or_all_forest() {
 }
 
 #[test]
+fn unmeasured_ground_is_not_treeless_ground() {
+    // forest to the top, but nothing is measured above 1800 m: no tree line can be seen
+    let mut v = slope(project(), 1000.0, 3200.0);
+    let unmeasured_above = |_: f64, _: f64, h: f64| if h < 1800.0 { 80 } else { 255 };
+    assert_eq!(limit_of(&mut v, unmeasured_above), None);
+    // trees on 20 % of the highest step with trees; a loss (255) on 60 % of that step changes nothing
+    let mut v = slope(project(), 1000.0, 2200.0);
+    let highest_step = |lost_east_m: f64| {
+        move |x: f64, _: f64, h: f64| {
+            if h < 1650.0 {
+                80
+            } else if h >= 1700.0 {
+                0
+            } else if x < lost_east_m {
+                255
+            } else if x % 100.0 < 20.0 {
+                80
+            } else {
+                0
+            }
+        }
+    };
+    assert_eq!(limit_of(&mut v, highest_step(0.0)), Some(1700.0));
+    assert_eq!(limit_of(&mut v, highest_step(600.0)), Some(1700.0));
+}
+
+#[test]
 fn own_bands_are_kept() {
     let mut p = project();
     p.vegetation.bands = vec![BandSetting {
@@ -764,7 +791,7 @@ fn thickets(points: &[(f64, f64, f64)]) -> f64 {
 #[test]
 fn the_assumed_belt_fades_out() {
     let (mut low, mut high) = (Vec::new(), Vec::new());
-    let mut unmeasured_low = Vec::new();
+    let mut below_limit = Vec::new();
     for seed in SEEDS {
         let mut p = project();
         p.vegetation.seed = seed;
@@ -774,7 +801,7 @@ fn the_assumed_belt_fades_out() {
         let points = belt_points(&v);
         low.extend(points.iter().filter(|p| (1700.0..1725.0).contains(&p.0)));
         high.extend(points.iter().filter(|p| p.0 >= 1850.0));
-        unmeasured_low.extend(points.iter().filter(|p| p.0 < 1700.0).copied());
+        below_limit.extend(points.iter().filter(|p| p.0 < 1700.0).copied());
     }
     println!(
         "assumed belt: {:.3} of {} places 0 to 25 m above, {:.3} of {} from 150 m above",
@@ -784,10 +811,12 @@ fn the_assumed_belt_fades_out() {
         high.len()
     );
     assert!(low.len() > 1000 && high.len() > 100);
+    // the share is that of the places whose band is the belt ([`belt_points`]), picked by effective height, not of all
+    // ground: near the band's lower edge the transition gives part of the ground to the forest
     assert!((0.2..=0.4).contains(&patched(&low)), "{}", patched(&low));
     assert!(patched(&high) <= 0.0 && thickets(&high) <= 0.0);
     // below the limit it is no more than at the limit
-    assert!(patched(&unmeasured_low) <= 0.4);
+    assert!(patched(&below_limit) <= 0.4);
 }
 
 #[test]
@@ -1009,23 +1038,24 @@ fn hansen_fills_what_the_eu_misses() {
 
 #[test]
 fn the_belt_of_one_tile_equals_that_of_the_map() {
-    let mut v = slope(project(), 1700.0, 2000.0);
-    move_tree_line(&mut v, 1700.0);
-    measure_belt(
-        &mut v,
-        vec![
-            file(true, |x, _| if x < 450.0 { (x / 5.0) as u8 } else { 255 }),
-            file(false, |_, _| 0),
-        ],
-        Some(1700.0),
-    );
-    let all = v.run(0.0, 0.0, 999.0, 999.0);
-    let inside = |o: &&GeneratedObject| in_square(o.x, o.y, 256.0, 512.0);
-    let of_map: Vec<_> = all.iter().filter(inside).cloned().collect();
-    let alone = v.run(300.0, 300.0, 500.0, 500.0);
-    let of_tile: Vec<_> = alone.iter().filter(inside).cloned().collect();
-    assert!(belt_plants(&of_map).len() > 100);
-    assert_eq!(digest(&of_map), digest(&of_tile));
+    let check = |files: Vec<File>| {
+        let mut v = slope(project(), 1700.0, 2000.0);
+        move_tree_line(&mut v, 1700.0);
+        measure_belt(&mut v, files, Some(1700.0));
+        let all = v.run(0.0, 0.0, 999.0, 999.0);
+        let inside = |o: &&GeneratedObject| in_square(o.x, o.y, 256.0, 512.0);
+        let of_map: Vec<_> = all.iter().filter(inside).cloned().collect();
+        let alone = v.run(300.0, 300.0, 500.0, 500.0);
+        let of_tile: Vec<_> = alone.iter().filter(inside).cloned().collect();
+        assert!(belt_plants(&of_map).len() > 100);
+        assert_eq!(digest(&of_map), digest(&of_tile));
+    };
+    check(vec![
+        file(true, |x, _| if x < 450.0 { (x / 5.0) as u8 } else { 255 }),
+        file(false, |_, _| 0),
+    ]);
+    // without low-growth data every place of the belt is the assumed one, with its noise
+    check(vec![file(false, |_, _| 0)]);
 }
 
 // ---- calibration ----

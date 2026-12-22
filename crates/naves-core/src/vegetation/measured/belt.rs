@@ -44,12 +44,14 @@ const TREE_GROUND: f64 = 0.10;
 /// The highest trees lie at most this far below the tree line of the profile (real metres).
 const LIMIT_UNDER_PROFILE_M: f64 = 400.0;
 
-/// The ground of a height step: all cells, and those with trees.
+/// The ground of a height step: the cells that data without low growth measures, and those of them with trees.
 type Steps = BTreeMap<i64, (u64, u64)>;
 
 /// The highest trees of a map without EU data (measured density design 3, 5.5), in real metres: of the steps of 50 m
 /// of real height that hold at least 5 ha real, the top of the highest with trees (a cover of 30 % or more) on at
-/// least 10 % of its ground. Only cells without a measurement of a file with low growth count.
+/// least 10 % of its ground. The ground is the cells that a file without low growth measures and no file with low
+/// growth does: ground without a measurement (no data, or a loss) is not treeless ground, so it counts neither for the
+/// 10 %, nor for the 5 ha, nor for the steps above.
 ///
 /// `None` where there is no real tree line: fewer than two such steps above it, a line more than 400 m below that of
 /// the profile, `[[vegetation.band]]` in the project, or low growth measured on half of the map or more.
@@ -88,6 +90,9 @@ pub fn tree_limit_m(
                     (f64::from(col) + 0.5) * cell_m,
                     (f64::from(row) + 0.5) * cell_m,
                 );
+                let Some(tall) = cover.tall_only_at(lat, lon) else {
+                    continue;
+                };
                 let height = real_height_m(hm, project.scale.height, at);
                 if !height.is_finite() {
                     continue;
@@ -99,10 +104,7 @@ pub fn tree_limit_m(
                 let step = (height / STEP_REAL_M).floor().clamp(-1.0e6, 1.0e6) as i64;
                 let (ground, trees) = steps.entry(step).or_default();
                 *ground += 1;
-                if cover
-                    .tall_only_at(lat, lon)
-                    .is_some_and(|v| v >= TREES_FROM)
-                {
+                if tall >= TREES_FROM {
                     *trees += 1;
                 }
             }
@@ -168,15 +170,19 @@ pub(super) fn cell_of(v: f64, cell_m: f64, side: usize) -> usize {
     i.min(side.saturating_sub(1))
 }
 
-/// Per cell of the square grid `raw`, whether a cell that is not [`NOT_FOREST`] lies within `radius` cells.
+/// A cell of the coarse grid of [`within`] with a measurement of a file with low growth.
+const MARKED: u8 = 0;
+/// A cell without one: the byte that the windows of the disc leave out of their sums, as they do with ground that is
+/// no forest.
+const UNMARKED: u8 = NOT_FOREST;
+
+/// Per cell of the square grid `raw` of [`MARKED`] and [`UNMARKED`] cells, whether a marked one lies within `radius`
+/// cells.
 fn within(raw: &[&[u8]], radius: f64) -> Vec<bool> {
     let size = raw.len();
     let halves = disc(radius, size);
     let reach = halves.len().saturating_sub(1);
-    let marked: Vec<bool> = raw
-        .iter()
-        .map(|row| row.iter().any(|&v| v != NOT_FOREST))
-        .collect();
+    let marked: Vec<bool> = raw.iter().map(|row| row.contains(&MARKED)).collect();
     let rows: Vec<Vec<bool>> = (0..size)
         .into_par_iter()
         .map(|row| {
@@ -190,6 +196,7 @@ fn within(raw: &[&[u8]], radius: f64) -> Vec<bool> {
                     add_row(&mut sums, cells, half);
                 }
             }
+            // (`forest` counts the cells that the window does not leave out: here the marked ones)
             sums.iter().map(|sum| sum.forest > 0).collect()
         })
         .collect();
@@ -245,12 +252,12 @@ impl MeasuredCover {
                 (values, measured)
             })
             .collect();
-        let mut seeds = vec![vec![NOT_FOREST; near_side]; near_side];
+        let mut seeds = vec![vec![UNMARKED; near_side]; near_side];
         for (row, (_, columns)) in (0..cells_a_side).zip(&rows) {
             if let Some(seed_row) = seeds.get_mut(coarse(row)) {
                 for &column in columns {
                     if let Some(seed) = seed_row.get_mut(column) {
-                        *seed = 0;
+                        *seed = MARKED;
                     }
                 }
             }
