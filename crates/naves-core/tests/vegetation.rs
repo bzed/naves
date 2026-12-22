@@ -4694,6 +4694,119 @@ fn half_the_ground_is_under_crowns() {
     }
 }
 
+/// A forest of 100 to 900 m of one pine band under `climate`, every model with a crown of 4 m, so that the climates
+/// differ in nothing but their climate.
+fn climate_forest(climate: Climate, mut p: Project) -> Veg {
+    p.climate = climate;
+    one_band(&mut p, 1200.0, 0.0, &[("pinus", 100.0)]);
+    let mut v = plain(p, Some(&forest_cover));
+    v.crowns.values_mut().for_each(|r| *r = 4.0);
+    v
+}
+
+/// The number of forest trees and the covered share of the ground in the middle of [`climate_forest`].
+fn climate_count(climate: Climate, p: Project) -> (usize, f64) {
+    let v = climate_forest(climate, p);
+    let objects = v.run(100.0, 100.0, 900.0, 900.0);
+    let trees = forest_trees(&objects, 244.0, 756.0);
+    (trees.len(), covered_ground(&v, &trees, 244.0, 512.0))
+}
+
+#[test]
+fn cold_and_dry_forests_are_thinner() {
+    // design 9.9: the climate thins the crown spaced forest like `density` 0.8 (cold) and 0.48 (dry)
+    let (temperate, temperate_cover) = climate_count(Climate::Temperate, stand_project(0.5));
+    let (cold, cold_cover) = climate_count(Climate::Cold, stand_project(0.5));
+    let (dry, dry_cover) = climate_count(Climate::Dry, stand_project(0.5));
+    let ratio = |n: usize| n as f64 / temperate as f64;
+    // measured: 4196, 3409 and 2124 trees (ratios 0.81 and 0.51); cover 0.73, 0.63 and 0.40
+    assert!(temperate > 1000, "{temperate} trees");
+    assert!((0.77..0.86).contains(&ratio(cold)), "cold {}", ratio(cold));
+    assert!((0.46..0.56).contains(&ratio(dry)), "dry {}", ratio(dry));
+    assert!((0.69..0.78).contains(&temperate_cover), "{temperate_cover}");
+    assert!((0.58..0.68).contains(&cold_cover), "{cold_cover}");
+    // below the 50 % that hold in a temperate climate
+    assert!((0.35..0.45).contains(&dry_cover), "{dry_cover}");
+}
+
+#[test]
+fn the_climate_leaves_a_fill_of_the_project_alone() {
+    let count = |climate| {
+        let mut p = stand_project(0.5);
+        p.fills.push(override_fill("forest", 4.5, 250.0));
+        climate_count(climate, p).0
+    };
+    let temperate = count(Climate::Temperate);
+    assert!(temperate > 1000, "{temperate} trees");
+    assert_eq!(count(Climate::Cold), temperate);
+    assert_eq!(count(Climate::Dry), temperate);
+}
+
+#[test]
+fn a_dry_or_cold_tree_group_keeps_its_wider_crowns_apart() {
+    for (climate, factor) in [(Climate::Cold, 0.8_f64), (Climate::Dry, 0.48)] {
+        let mut p = stand_project(0.0);
+        p.climate = climate;
+        let v = plain(p, Some(&group_cover));
+        let objects = v.run(0.0, 0.0, 1000.0, 1000.0);
+        let trees = of(&objects, "tree_group");
+        assert!(
+            trees.len() > v.forest.groups().len(),
+            "{} trees",
+            trees.len()
+        );
+        for (i, a) in trees.iter().enumerate() {
+            for b in trees.iter().skip(i + 1) {
+                let apart = (a.x - b.x).hypot(a.y - b.y);
+                let k = 0.65 / factor.sqrt();
+                let wanted = 3.0_f64.max(k * (crown_of(&v, a) + crown_of(&v, b)));
+                assert!(
+                    apart >= wanted - 1.0e-6,
+                    "{climate:?}: {apart} m, wanted {wanted}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_dense_stand_keeps_the_closest_k_in_every_climate() {
+    for climate in [Climate::Temperate, Climate::Cold, Climate::Dry] {
+        let mut p = stand_project(0.0);
+        p.climate = climate;
+        p.vegetation.tree_line_profile = Some(TreeLineProfile::Alpine);
+        one_band(&mut p, 2000.0, 0.0, &[("pinus", 100.0)]);
+        let mut v = Veg::new(
+            p,
+            Some(&forest_cover),
+            OsmData::default(),
+            Surroundings::default(),
+            northward(1500.0, 0.6),
+        );
+        v.crowns.values_mut().for_each(|r| *r = 4.0);
+        let objects = v.run(200.0, 100.0, 800.0, 900.0);
+        let stand: Vec<_> = of(&objects, "forest")
+            .into_iter()
+            .filter(|o| {
+                (1850.0..1950.0).contains(&eff(&v, (o.x, o.y)))
+                    && in_stand_zone(&v, 2000.0, (o.x, o.y)).1
+            })
+            .collect();
+        let mut nearest = f64::INFINITY;
+        for (i, a) in stand.iter().enumerate() {
+            for b in stand.iter().skip(i + 1) {
+                let d = (a.x - b.x).hypot(a.y - b.y);
+                nearest = nearest.min(d / (crown_of(&v, a) + crown_of(&v, b)));
+            }
+        }
+        assert!(stand.len() > 50, "{climate:?}: {} trees", stand.len());
+        assert!(
+            (0.65 - 1.0e-9..0.65 * 1.1).contains(&nearest),
+            "{climate:?}: the nearest pair of a stand keeps {nearest} of its crowns"
+        );
+    }
+}
+
 #[test]
 fn an_osm_species_makes_the_wood() {
     let main = |extra: &[(&str, &str)], prefix: &str| {

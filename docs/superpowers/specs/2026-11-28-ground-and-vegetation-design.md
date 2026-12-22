@@ -644,14 +644,20 @@ type. Altitude decides the rest, but not whether a named species may grow, excep
 
 **Spacing.** Two forest trees stand at least `k × (r1 + r2)` apart, `r` the crown radii and `k` the mean closeness of
 their stands, and never less than 3 m. `k` is uniform between 0.65 and `0.65 + 0.4 × density_variation`; values above
-0.85 are cut to 0.85. A tree is drawn first and then a place is looked for, so that small trees do not take over a wood of large
+0.85 are cut to 0.85. The climate then thins the forest and the tree groups like `density` does (maintainer
+2026-12-22: cold and dry forests are thinner): `k` is divided by the square root of 1.0 in a temperate climate, 0.8 in
+a cold one and 0.48 in a dry one (the old 250, 200 and 120 trees per ha of 5.5), so `k` reaches 0.95 and 1.23. The
+dense stands of 9.6 keep 0.65 without the factor, and a `[[fill]]` of the project does not use it. A tree is drawn first and then a place is looked for, so that small trees do not take over a wood of large
 ones; a stand is full when its crowns cover the target of its cover and a draw found no place, or when 8 draws in a row found none. A placed tree is then thinned by the altitude band's density, the
 tree line and the slope as before.
 
-- **Lower limit:** at `density` 1 or more the crowns cover at least 50 % of the ground of a closed forest (measured as
+- **Lower limit:** in a temperate climate, at `density` 1 or more the crowns cover at least 50 % of the ground of a closed forest (measured as
   covered ground, overlaps counted once), except where the tree line, a steep slope, earthwork or a keep-free distance
-  thins it (a stand at the margin of steep or cut ground can fall just under 50 %).
-- `[vegetation] density` divides `k` by its square root; below 1 the lower limit does not hold, 0 plants nothing.
+  thins it (a stand at the margin of steep or cut ground can fall just under 50 %). A cold or dry climate is thinner
+  and has no such limit (measured with crowns of 4 m: 73 % cover temperate, 63 % cold, 40 % dry, with 0.81 and 0.51
+  of the temperate trees).
+- `[vegetation] density` divides `k` by its square root (on top of the climate's factor); below 1 the lower limit
+  does not hold, 0 plants nothing.
 - `density_variation` 0 gives every stand the closest `k`. Undergrowth, scrub and edge keep the noise of 9.8.
 - A project's `[[fill]]` with the id `forest` or `tree_group` keeps its fixed spacing and density.
 - Tree groups use the crown spacing too, around their centre tree.

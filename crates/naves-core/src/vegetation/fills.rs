@@ -68,6 +68,19 @@ const GROUP_FACTOR: f64 = 2.0;
 /// The least distance between two trees of the forest and of the tree groups (map metres, design 9.9).
 const CROWNED_SPACING_M: f64 = 3.0;
 
+/// The density of a forest and its tree groups under `climate`, as a part of the temperate one. The numbers are the
+/// trees per hectare of design 5.5 that crown spacing replaced: 250 temperate, 200 cold (200/250 = 0.8) and 120 dry
+/// (120/250 = 0.48) (maintainer 2026-12-22: cold and dry forests are thinner). It acts like `density`: the closeness
+/// `k` of a crown spaced stand is divided by its square root (design 9.9). Dense stands (9.6) and a `[[fill]]` of
+/// the project do not use it.
+const fn climate_density(climate: Climate) -> f64 {
+    match climate {
+        Climate::Temperate => 1.0,
+        Climate::Cold => 0.8,
+        Climate::Dry => 0.48,
+    }
+}
+
 /// The ids of the presets.
 pub const PRESET_IDS: [&str; 14] = [
     "forest",
@@ -89,15 +102,16 @@ pub const PRESET_IDS: [&str; 14] = [
 /// The default presets of a climate (the spacings are minimum distances, so that the density asked for is within
 /// what the spacing allows, about `0.62 / spacing²` per square metre); `overrides` replace the preset with the same
 /// id. `forest` and `tree_group` are spaced by their crowns (`crowns`, design 9.9): their spacing is the least
-/// distance of 3 m and their density is not used; an override of them in `overrides` is not spaced by crowns and
+/// distance of 3 m and their density is not used (the climate thins them through the closeness of their stands, to
+/// 0.8 of the temperate density in a cold climate and 0.48 in a dry one); an override of them in `overrides` is not spaced by crowns and
 /// keeps its own spacing and density. Along a line or a row the spacing is the distance between objects, and the
 /// density is not used.
 #[must_use]
 pub fn presets(climate: Climate, overrides: &[FillPreset]) -> BTreeMap<String, FillPreset> {
-    let (forest_density, undergrowth_density) = match climate {
-        Climate::Temperate => (250.0, 50.0),
-        Climate::Cold => (200.0, 50.0),
-        Climate::Dry => (120.0, 25.0),
+    let forest_density = 250.0 * climate_density(climate);
+    let undergrowth_density = match climate {
+        Climate::Temperate | Climate::Cold => 50.0,
+        Climate::Dry => 25.0,
     };
     let make = |id: &str, form: Form, spacing_m: f64, density_per_ha: f64| FillPreset {
         id: id.to_owned(),
@@ -882,21 +896,26 @@ pub(super) fn stand_for(input: &VegetationInput<'_>, base: &str, at: (f64, f64))
 }
 
 /// The stand of a place and how closely its trees stand, for the preset key `key` (`forest`, `tree_group`): the
-/// stand's closeness with the project's `density_variation`, the closest one in a dense stand of design 9.6, and 0
-/// (nothing grows) where the forest has no share at all.
+/// stand's closeness with the project's `density_variation`, divided by the square root of the climate's density
+/// ([`climate_density`]); the closest one, without that factor, in a dense stand of design 9.6; and 0 (nothing
+/// grows) where the forest has no share at all.
 fn spacing_at(input: &VegetationInput<'_>, key: &str, at: (f64, f64)) -> StandSpacing {
     let base = key.split('/').next().unwrap_or(key);
     let stand = stand_for(input, base, at);
+    let thinned = || {
+        stand.closeness(input.project.vegetation.density_variation)
+            / climate_density(input.project.climate).sqrt()
+    };
     let closeness = if base == "forest" {
         if zone(input, at).real_m < FOREST_FROM_REAL_M {
             0.0
         } else if in_forest_stand(input, site(input, at), at) {
             CLOSEST
         } else {
-            stand.closeness(input.project.vegetation.density_variation)
+            thinned()
         }
     } else {
-        stand.closeness(input.project.vegetation.density_variation)
+        thinned()
     };
     StandSpacing {
         key: stand.key,

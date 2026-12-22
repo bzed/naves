@@ -178,13 +178,16 @@ named species may grow, except above the tree line.
 least `k` times the sum of their crown radii apart, and never less than 3 m. The radius of a crown is half the larger
 horizontal side of the model's bounding box, read from your install, times the scale of the tree, so a large oak needs
 much more room than a spruce. `k` is the closeness of the stand, between 0.65 and 0.65 + 0.4 times `density_variation`
-(at most 0.85); 0 gives every stand the closest `k`. At `density` 1 the crowns of a closed forest cover at least half of
-the ground, except where the tree line, a steep slope or a keep-free distance thins it. `density` divides `k` by its
-square root (the lower limit then holds from `density` 1 up only); 0 plants nothing. The dense stands near the tree
-line keep their conifers and grow at the closest `k`. Tree groups use the same spacing around their centre tree.
+(at most 0.85); 0 gives every stand the closest `k`. Cold and dry forests are thinner: `k` is then divided by the
+square root of 0.8 (cold) or 0.48 (dry), which gives about 80 % and 50 % of the temperate number of trees. In a
+temperate climate at `density` 1 the crowns of a closed forest cover at least half of the ground, except where the
+tree line, a steep slope or a keep-free distance thins it; cold and dry forests have no such limit. `density` divides
+`k` by its square root as well (the lower limit then holds from `density` 1 up only); 0 plants nothing. The dense
+stands near the tree line keep their conifers and grow at the closest `k`, in every climate. Tree groups use the same
+spacing around their centre tree.
 
 A `[[fill]]` with the id `forest` or `tree_group` keeps its own spacing and density (and the density that varies, see
-below): it is not spaced by crowns.
+below): it is not spaced by crowns, and the climate does not thin it.
 
 ## What changes the forest
 
