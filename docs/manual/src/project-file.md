@@ -260,14 +260,15 @@ bushes = { betula = 1 }
 | Field | Default | Valid values |
 |---|---|---|
 | `below_m` | required | the band reaches up to this height in real metres; each band must be higher than the one before; above the last band there is nothing |
-| `broadleaved` | 0 | 0 to 1; a forest without an OpenStreetMap `leaf_type` gets the deciduous forest floor where this is 0.5 or more |
+| `broadleaved` | 0 | 0 to 1; the deciduous forest floor where this is 0.5 or more, only where no stand decides the floor (see the Ground chapter) |
 | `density` | 1 | 0 to 1; factor on the density of the forest in the band |
 | `trees` | none | species prefixes and their shares (not negative; only the proportions count); a band needs `trees` or `bushes` with a share above 0; with `bushes` only it is a belt of bushes (the dwarf pines above the tree line, see the Vegetation chapter), with neither it is refused; a prefix matches the start of the species of a model in the tag file, without regard to case |
 | `bushes` | none | the same, for the bushes of the band |
 
 The forest floor of a forest cell is the deciduous one where OpenStreetMap says `leaf_type=broadleaved` (or
-`wood=deciduous`) for the forest area, the conifer one for `needleleaved`, and for an area without a leaf type or a
-mixed one the band of the cell's effective height decides (see the Vegetation chapter).
+`wood=deciduous`) for the forest area and the conifer one for `needleleaved`. For an area without a leaf type or a
+mixed one the trees of the stand at the cell decide, and the band of the cell's effective height only where they do
+not (see the Ground chapter).
 
 ### `[[fill]]`: vegetation presets
 

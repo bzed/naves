@@ -13,6 +13,10 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- The forest floor follows the stand: a cell of forest without an OpenStreetMap `leaf_type` gets the deciduous or the
+  conifer floor by the leaf type of most of the species of its stand (dense conifer stands: conifer); the altitude
+  band's `broadleaved` share decides only on a tie, for species of unknown leaf type and where a `[[fill]]` of
+  `forest` replaces the default.
 - Forests and tree groups grow in stands and are spaced by their crowns: a connected wood under 5 ha real, or an
   irregular stand of about 3.6 ha, is a monoculture (95 % of one species) or mixed, young, middle-aged or old, and its
   trees stand `k` times the sum of their crown radii apart (the radius is read from the model's bounding box in your

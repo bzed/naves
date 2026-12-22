@@ -8,6 +8,7 @@ mod choose;
 mod shapes;
 
 pub use choose::ModelCache;
+pub(super) use choose::{band_species, has_tree_model, stand_weights};
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -810,12 +811,16 @@ pub(super) struct Site {
 }
 
 pub(super) fn site(input: &VegetationInput<'_>, at: (f64, f64)) -> Site {
-    let p = input.project;
+    site_of(input.project, input.heightmap, input.bands, at)
+}
+
+/// [`site`] without a [`VegetationInput`], for the forest floor.
+pub(super) fn site_of(p: &Project, hm: &Heightmap, bands: &[Band], at: (f64, f64)) -> Site {
     let wander = Wander::of(p);
-    let effective_m = effective_height_m(input.heightmap, &p.scale, at, wander);
+    let effective_m = effective_height_m(hm, &p.scale, at, wander);
     Site {
         effective_m,
-        band: band_index_for(input.bands, effective_m, position_roll(wander.seed, at)),
+        band: band_index_for(bands, effective_m, position_roll(wander.seed, at)),
     }
 }
 
@@ -845,54 +850,73 @@ pub(super) fn in_patch(input: &VegetationInput<'_>, at: (f64, f64)) -> bool {
 }
 
 /// Whether `at` lies in a dense stand of the profile (design 9.6), without regard to the height.
-fn in_stand_noise(input: &VegetationInput<'_>, at: (f64, f64)) -> bool {
-    let share = Wander::of(input.project).profile.data().stand_share;
-    in_dense_stand(
-        input.project.vegetation.seed,
-        &input.project.scale,
-        share,
-        at,
-    )
+fn in_stand_noise(project: &Project, at: (f64, f64)) -> bool {
+    let share = Wander::of(project).profile.data().stand_share;
+    in_dense_stand(project.vegetation.seed, &project.scale, share, at)
 }
 
 /// Whether the forest at `at` stands in a dense stand (design 9.6): in the last stretch below the tree line where
 /// the forest thins out, in the stand noise and, on a dry map, on a slope that faces away from the sun.
 pub(super) fn in_forest_stand(input: &VegetationInput<'_>, site: Site, at: (f64, f64)) -> bool {
-    let wander = Wander::of(input.project);
+    dense_stand(
+        input.project,
+        input.heightmap,
+        input.bands,
+        input.stand_bands,
+        site,
+        at,
+    )
+}
+
+/// [`in_forest_stand`] without a [`VegetationInput`], for the forest floor.
+pub(super) fn dense_stand(
+    project: &Project,
+    hm: &Heightmap,
+    bands: &[Band],
+    stand_bands: &[bool],
+    site: Site,
+    at: (f64, f64),
+) -> bool {
+    let wander = Wander::of(project);
     let data = wander.profile.data();
-    let Some(top) = tree_line_m(input.bands) else {
+    let Some(top) = tree_line_m(bands) else {
         return false;
     };
     // (only where the band has a tree that the stand rule accepts)
     site.band
-        .is_some_and(|i| input.stand_bands.get(i).copied().unwrap_or(false))
+        .is_some_and(|i| stand_bands.get(i).copied().unwrap_or(false))
         && top - site.effective_m < data.thin_over_m
-        && in_stand_noise(input, at)
+        && in_stand_noise(project, at)
         && (!data.stands_on_shade_only
-            || faces_away_from_sun(input.heightmap, &input.project.scale, wander.southern, at))
+            || faces_away_from_sun(hm, &project.scale, wander.southern, at))
 }
 
 /// Whether the belt at `at` has a closed thicket (design 9.6): the profile has them and the place is in the stand
 /// noise.
 fn in_thicket(input: &VegetationInput<'_>, at: (f64, f64)) -> bool {
-    Wander::of(input.project).profile.data().belt_thickets && in_stand_noise(input, at)
+    Wander::of(input.project).profile.data().belt_thickets && in_stand_noise(input.project, at)
 }
 
 /// The stand of a forest tree or tree group of the preset `base` at `at` (design 9.9): the wood's or the cell of the
 /// grid for the forest, the cell of the grid for a tree group (it has no wood). The spacing and the choice of the
 /// model ask this one function, so that they agree.
 pub(super) fn stand_for(input: &VegetationInput<'_>, base: &str, at: (f64, f64)) -> stands::Stand {
+    stand_of_place(input.project, input.forest, base, at)
+}
+
+/// [`stand_for`] without a [`VegetationInput`], for the forest floor.
+pub(super) fn stand_of_place(
+    project: &Project,
+    forest: &Forest,
+    base: &str,
+    at: (f64, f64),
+) -> stands::Stand {
     let wood = if base == "forest" {
-        input.forest.wood(at)
+        forest.wood(at)
     } else {
         None
     };
-    stands::stand_at(
-        input.project.vegetation.seed,
-        &input.project.scale,
-        wood,
-        at,
-    )
+    stands::stand_at(project.vegetation.seed, &project.scale, wood, at)
 }
 
 /// The stand of a place and how closely its trees stand, for the preset key `key` (`forest`, `tree_group`): the

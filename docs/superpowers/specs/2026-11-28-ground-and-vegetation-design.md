@@ -424,7 +424,8 @@ text above, this section wins. Everything here is **[my call]** until the mainta
   WorldCover area without trees of 0.25 ha real or more whose class is grass, shrub or bare stays open; a smaller one
   is forest.
 - **The forest floor** follows only the OSM leaf type today, and is conifer without one. It follows the band where
-  OSM says nothing: deciduous floor where the band's broadleaved share is half or more.
+  OSM says nothing: deciduous floor where the band's broadleaved share is half or more. (Superseded for the default
+  forest, maintainer 2026-12-22: the floor follows the stand, see 9.9.)
 - **Tiles that join without a chain.** "Checked against the neighbour's" (5.5) must not let a change travel. Each
   tile draws its own candidates from its own inputs; of two candidates of neighbouring tiles closer than the spacing,
   the one with the lower hash is dropped, judged on the candidates as drawn. So a tile's trees depend on that tile
@@ -694,5 +695,22 @@ whichever tiles are asked for.
 is wrong for both. (b) A dense Poisson set thinned by crown conflicts: small trees fill every gap between large ones
 and a monoculture of oak would end up mostly spruce. (c) Draw a tree, then find it a place: chosen.
 
-**Left out.** The forest floor still follows OpenStreetMap or the band, not the stand, so a spruce stand can stand on
-leaf litter; to be judged in the game pictures.
+**The floor under the stands** (maintainer, 2026-12-22; supersedes the band rule of 5.4 and 9.2 for stands). The
+ground of a forest cell is chosen in this order; cells you edited are not touched, and tree groups stand on no floor:
+
+1. the OpenStreetMap `leaf_type` of the area (broadleaved: deciduous floor, needleleaved: conifer floor);
+2. else the conifer floor in a dense stand of 9.6 (not where a `[[fill]]` of `forest` has models of its own, whose
+   trees the dense stands do not choose);
+3. else the stand at the cell: the weights of the species of the stand there (the same stand, band and OpenStreetMap
+   species names as the trees use) summed per leaf type, the larger sum decides, so a monoculture is decided by its
+   main species. The leaf type of a species comes from the tags (the shipped file and the project's
+   `vegetation-tags.toml`); larch counts by its tag;
+4. else, on a tie or with species of unknown leaf type only, the band rule: deciduous where the band's broadleaved
+   share is 0.5 or more. The band rule also holds where a `[[fill]]` of `forest` replaces the default (no stands).
+
+The floor is painted before the plant catalogue of the install is read, so where a species of the list has no model in
+the install the floor can differ from the trees. It also does not ask the water rule of the dry climate (palms, figs
+and oleander do not count).
+
+**Left out.** The floor is one of two classes per cell; a mixed stand near half and half gets the floor of the slightly
+larger share. Not yet judged in the game.

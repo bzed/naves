@@ -995,7 +995,8 @@ check was patched in a scratch copy. This is not part of the vegetation work and
 
 ### Open for the maintainer
 
-1. Should the forest floor follow the stand (needles under spruce) instead of the band?
+1. Should the forest floor follow the stand (needles under spruce) instead of the band? Decided (maintainer
+   2026-12-22): it follows the stand (design 9.9); implemented, not yet judged in the game.
 2. Cold and dry forests lost their lower density: they close like temperate ones now. Decided (maintainer
    2026-12-22): thinner again, with factors 0.8 (cold) and 0.48 (dry) on the density; not yet judged in the game.
 3. A tree's place now depends on tiles up to three away, so a changed road or building moves more trees around it and more

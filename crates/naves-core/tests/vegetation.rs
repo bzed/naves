@@ -38,18 +38,12 @@ use naves_core::vegetation::fills::{
     ModelCache, PRESET_IDS, VegetationInput, choose_model, choose_model_with, edge_real_m,
     place_fills, presets, project_presets, share_at, stand_bands, vegetation_fills,
 };
-use naves_core::vegetation::forest::{
-    Forest, Wood, close_line_gaps, forest, osm_species, paint_forest_floor,
-};
+use naves_core::vegetation::floor::{FloorInput, paint_forest_floor};
+use naves_core::vegetation::forest::{Forest, Wood, close_line_gaps, forest, osm_species};
 use naves_core::vegetation::stands::{Age, stand_at};
 use naves_core::vegetation::tags::{Kind as ModelKind, Leaf, SHIPPED_TAGS, TreeTags, read_tags};
 use naves_formats::osm::{Node, OsmData, Way};
 
-const WANDER: Wander = Wander {
-    seed: 0,
-    southern: false,
-    profile: TreeLineProfile::Alpine,
-};
 const LAT: f64 = 47.585;
 const LON: f64 = 12.965;
 
@@ -180,6 +174,21 @@ impl World {
     fn forest(&self) -> Forest {
         forest(&self.p, &self.hm, &self.sources(), &self.surfaces(), &[]).unwrap()
     }
+}
+
+/// Paints the forest floor of `w` with the shipped tags and these bands.
+fn world_floor(surfaces: &mut SurfaceGrid, w: &World, f: &Forest, bands: &[Band]) -> usize {
+    let tags = read_tags(SHIPPED_TAGS).unwrap();
+    paint_forest_floor(
+        surfaces,
+        &FloorInput {
+            project: &w.p,
+            forest: f,
+            bands,
+            heightmap: &w.hm,
+            tags: &tags,
+        },
+    )
 }
 
 /// An OSM area: way id, centre x and y, half side, tags.
@@ -467,8 +476,9 @@ fn a_band_table_from_the_project_replaces_the_defaults() {
 
 #[test]
 fn the_floor_follows_osm_then_the_band() {
-    // forest everywhere; OSM says broadleaved at the west, needleleaved at the east, mixed in the south
-    let w = World::new(
+    // forest everywhere; OSM says broadleaved at the west, needleleaved at the east, mixed in the south. A [[fill]]
+    // of the forest has no stands, so that the band rule is what is left after OSM (design 9.9: else the stand)
+    let mut w = World::new(
         Some(&|_, _| 10),
         &[
             (
@@ -494,6 +504,7 @@ fn the_floor_follows_osm_then_the_band() {
             ),
         ],
     );
+    w.p.fills.push(override_fill("forest", 4.5, 250.0));
     let f = w.forest();
     assert_eq!(f.osm_leaf((150.0, 500.0)), Some(Leaf::Broadleaved));
     assert_eq!(f.osm_leaf((850.0, 500.0)), Some(Leaf::Needleleaved));
@@ -506,7 +517,7 @@ fn the_floor_follows_osm_then_the_band() {
     surfaces.mark_edited(edited);
     // 100 m real: the first default band, 60 % broadleaved
     let bands = default_bands(Climate::Temperate);
-    let changed = paint_forest_floor(&mut surfaces, &f, &bands, &w.hm, &w.p.scale, WANDER);
+    let changed = world_floor(&mut surfaces, &w, &f, &bands);
     assert!(changed > 0);
     assert_eq!(surfaces.at(150.0, 500.0), SurfaceClass::ForestDeciduous);
     assert_eq!(surfaces.at(850.0, 500.0), SurfaceClass::ForestConifer);
@@ -530,18 +541,15 @@ fn the_floor_follows_osm_then_the_band() {
     let mut bands = default_bands(Climate::Temperate);
     bands[0].broadleaved = 0.49;
     let mut surfaces = w.surfaces();
-    paint_forest_floor(&mut surfaces, &f, &bands, &w.hm, &w.p.scale, WANDER);
+    world_floor(&mut surfaces, &w, &f, &bands);
     assert_eq!(surfaces.at(150.0, 500.0), SurfaceClass::ForestDeciduous);
     assert_eq!(surfaces.at(500.0, 700.0), SurfaceClass::ForestConifer);
     // above the last band no trees speak: the conifer floor
     let mut surfaces = w.surfaces();
-    paint_forest_floor(&mut surfaces, &f, &[], &w.hm, &w.p.scale, WANDER);
+    world_floor(&mut surfaces, &w, &f, &[]);
     assert_eq!(surfaces.at(500.0, 700.0), SurfaceClass::ForestConifer);
     // the second run changes nothing
-    assert_eq!(
-        paint_forest_floor(&mut surfaces, &f, &[], &w.hm, &w.p.scale, WANDER),
-        0
-    );
+    assert_eq!(world_floor(&mut surfaces, &w, &f, &[]), 0);
 }
 
 #[test]
@@ -565,14 +573,7 @@ fn a_tree_group_stands_on_grass() {
     );
     let f = w.forest();
     assert_eq!(f.groups().len(), 1);
-    paint_forest_floor(
-        &mut surfaces,
-        &f,
-        &default_bands(Climate::Temperate),
-        &w.hm,
-        &w.p.scale,
-        WANDER,
-    );
+    world_floor(&mut surfaces, &w, &f, &default_bands(Climate::Temperate));
     assert_eq!(surfaces.at(804.0, 804.0), SurfaceClass::Grass);
     assert_eq!(surfaces.at(300.0, 300.0), SurfaceClass::ForestDeciduous);
 }
@@ -888,21 +889,16 @@ fn a_dropped_line_along_a_forest_edge_closes_nothing() {
 
 #[test]
 fn an_unpaved_lot_inside_tree_cover_is_no_forest() {
-    let w = World::new(Some(&|_, _| 10), &[]);
+    let mut w = World::new(Some(&|_, _| 10), &[]);
+    // no stands: the floor beside the lot is the band's (design 9.9)
+    w.p.fills.push(override_fill("forest", 4.5, 250.0));
     let lot = unpaved_lot(500.0, 500.0, 30.0);
     let mut surfaces = w.surfaces();
     surfaces.fill_polygon(&lot.outer, &lot.holes, SurfaceClass::Grass);
     let f = forest(&w.p, &w.hm, &w.sources(), &surfaces, &[lot]).unwrap();
     assert!(!f.is_forest((500.0, 500.0)));
     assert!(f.is_forest((600.0, 500.0)));
-    paint_forest_floor(
-        &mut surfaces,
-        &f,
-        &default_bands(Climate::Temperate),
-        &w.hm,
-        &w.p.scale,
-        WANDER,
-    );
+    world_floor(&mut surfaces, &w, &f, &default_bands(Climate::Temperate));
     assert_eq!(
         surfaces.at(500.0, 500.0),
         SurfaceClass::Grass,
@@ -6298,4 +6294,230 @@ fn a_name_of_a_letter_or_two_names_no_species() {
         ["fagus"]
     );
     assert_eq!(osm_species(&tags(&[("genus", "Acer")])), ["acer"]);
+}
+
+// ---- the floor follows the stand (design 9.9) ----
+
+/// The ground of `v` with the forest floor painted.
+fn floor_of(v: &Veg) -> SurfaceGrid {
+    let mut surfaces = v.surfaces.clone();
+    paint_forest_floor(&mut surfaces, &floor_input(v));
+    surfaces
+}
+
+fn floor_input(v: &Veg) -> FloorInput<'_> {
+    FloorInput {
+        project: &v.p,
+        forest: &v.forest,
+        bands: &v.bands,
+        heightmap: &v.hm,
+        tags: &v.tags,
+    }
+}
+
+/// The centres of the cells of the ground grid.
+fn cell_centres(surfaces: &SurfaceGrid) -> impl Iterator<Item = (f64, f64)> + '_ {
+    let at = |i: u32| (f64::from(i) + 0.5) * surfaces.cell_m;
+    (0..surfaces.size).flat_map(move |row| (0..surfaces.size).map(move |col| (at(col), at(row))))
+}
+
+/// The numbers of deciduous and conifer floor cells well inside the 100 to 900 m square (the cells at the outline of
+/// an OpenStreetMap area of that square may lie outside it).
+fn floors(surfaces: &SurfaceGrid) -> (usize, usize) {
+    cell_centres(surfaces)
+        .filter(|&(x, y)| inside(x, y, 110.0, 890.0, 110.0, 890.0))
+        .fold((0, 0), |(d, c), at| match surfaces.at(at.0, at.1) {
+            SurfaceClass::ForestDeciduous => (d + 1, c),
+            SurfaceClass::ForestConifer => (d, c + 1),
+            _ => (d, c),
+        })
+}
+
+/// A forest on the whole 100 to 900 m square with one band of these trees.
+fn one_band_forest(broadleaved: f64, trees: &[(&str, f64)], extra: &[(&str, &str)]) -> Veg {
+    let mut p = project();
+    one_band(&mut p, 1500.0, broadleaved, trees);
+    tagged_forest(p, extra)
+}
+
+#[test]
+fn the_floor_of_a_monoculture_follows_its_species_not_the_band() {
+    for (broadleaved, species, conifer) in [
+        (0.6, "picea", true),
+        (0.6, "larix", true),
+        (0.2, "fagus", false),
+    ] {
+        let v = one_band_forest(broadleaved, &[(species, 1.0)], &[]);
+        let (deciduous, needles) = floors(&floor_of(&v));
+        let (wanted, other) = if conifer {
+            (needles, deciduous)
+        } else {
+            (deciduous, needles)
+        };
+        assert!(wanted > 100_000, "{species}: {wanted} cells");
+        assert_eq!(other, 0, "{species} in a band with {broadleaved}");
+    }
+}
+
+#[test]
+fn the_floor_of_every_stand_agrees_with_most_of_its_trees() {
+    let mut p = project();
+    one_band(
+        &mut p,
+        1500.0,
+        0.6,
+        &[
+            ("picea", 40.0),
+            ("fagus", 35.0),
+            ("pinus", 15.0),
+            ("quercus", 10.0),
+        ],
+    );
+    let v = plain(p, Some(&forest_cover));
+    let surfaces = floor_of(&v);
+    let key = |at: (f64, f64)| stand_at(v.p.vegetation.seed, &v.p.scale, v.forest.wood(at), at).key;
+    // per stand the trees by leaf type (broadleaved, needleleaved)
+    let mut trees: BTreeMap<u64, (usize, usize)> = BTreeMap::new();
+    let objects = v.run(0.0, 0.0, 1000.0, 1000.0);
+    for o in of(&objects, "forest") {
+        let t = v.tag(o);
+        if t.kind == ModelKind::Tree {
+            let n = trees.entry(key((o.x, o.y))).or_default();
+            if t.leaf == Leaf::Broadleaved {
+                n.0 += 1;
+            } else {
+                n.1 += 1;
+            }
+        }
+    }
+    // one floor per stand (flat ground, one band)
+    let mut floor: BTreeMap<u64, SurfaceClass> = BTreeMap::new();
+    for at in cell_centres(&surfaces) {
+        let class = surfaces.at(at.0, at.1);
+        if matches!(
+            class,
+            SurfaceClass::ForestDeciduous | SurfaceClass::ForestConifer
+        ) {
+            let first = *floor.entry(key(at)).or_insert(class);
+            assert_eq!(first, class, "two floors in one stand at {at:?}");
+        }
+    }
+    let (mut stands, mut agree, mut deciduous, mut conifer) = (0, 0, 0, 0);
+    let (mut clear, mut clear_agree) = (0, 0);
+    for (k, &(broad, needle)) in &trees {
+        let total = broad + needle;
+        let (Some(&class), true) = (floor.get(k), total >= 20) else {
+            continue;
+        };
+        stands += 1;
+        let wanted = if broad > needle {
+            SurfaceClass::ForestDeciduous
+        } else {
+            SurfaceClass::ForestConifer
+        };
+        if class == SurfaceClass::ForestDeciduous {
+            deciduous += 1;
+        } else {
+            conifer += 1;
+        }
+        agree += usize::from(class == wanted);
+        // a stand with at least 65 % of one leaf type
+        if 20 * broad.max(needle) >= 13 * total {
+            clear += 1;
+            clear_agree += usize::from(class == wanted);
+        }
+    }
+    assert!(
+        stands > 40 && deciduous > 5 && conifer > 5,
+        "{stands} {deciduous} {conifer}"
+    );
+    // (measured when written: 80 of 81 stands, 50 of 50 clear ones)
+    assert_eq!(clear_agree, clear, "a clear stand has the other floor");
+    assert!(10 * agree >= 9 * stands, "{agree} of {stands}");
+}
+
+#[test]
+fn leaf_type_and_species_of_openstreetmap_decide_the_floor() {
+    // the leaf type wins over the stand
+    let v = one_band_forest(0.2, &[("picea", 1.0)], &[("leaf_type", "broadleaved")]);
+    assert_eq!(floors(&floor_of(&v)).1, 0);
+    let v = one_band_forest(0.8, &[("fagus", 1.0)], &[("leaf_type", "needleleaved")]);
+    assert_eq!(floors(&floor_of(&v)).0, 0);
+    // the species tag makes the stands of its species
+    let v = one_band_forest(0.8, &[("fagus", 1.0)], &[("species", "Picea abies")]);
+    let (deciduous, conifer) = floors(&floor_of(&v));
+    assert!(deciduous == 0 && conifer > 100_000, "{deciduous} {conifer}");
+    let v = one_band_forest(0.2, &[("picea", 1.0)], &[("genus", "Fagus")]);
+    let (deciduous, conifer) = floors(&floor_of(&v));
+    assert!(conifer == 0 && deciduous > 100_000, "{deciduous} {conifer}");
+}
+
+#[test]
+fn an_edited_cell_keeps_its_ground() {
+    let mut v = one_band_forest(0.6, &[("picea", 1.0)], &[]);
+    let edited = v.surfaces.cell_index(500, 500).unwrap();
+    v.surfaces.set_class(edited, SurfaceClass::Rock);
+    v.surfaces.mark_edited(edited);
+    assert_eq!(floor_of(&v).class_of(edited), Some(SurfaceClass::Rock));
+}
+
+#[test]
+fn a_prefix_of_both_leaf_types_leaves_the_floor_to_the_band() {
+    // "p" is spruce, pine, poplar and more: its leaf type is unknown
+    for (broadleaved, conifer) in [(0.6, false), (0.4, true)] {
+        let v = one_band_forest(broadleaved, &[("p", 1.0)], &[]);
+        let (deciduous, needles) = floors(&floor_of(&v));
+        assert_eq!(
+            if conifer { deciduous } else { needles },
+            0,
+            "{broadleaved}: {deciduous} {needles}"
+        );
+    }
+}
+
+#[test]
+fn a_dense_stand_has_the_conifer_floor() {
+    // 1000 m at y = 0 to 1600 m at y = 1000, as `a_stand_holds_conifers_only`; beech only, so that only the dense
+    // stands can give the conifer floor
+    let mut p = project();
+    one_band(&mut p, 1500.0, 0.5, &[("fagus", 80.0), ("picea", 1.0)]);
+    let v = Veg::new(
+        p,
+        Some(&forest_cover),
+        OsmData::default(),
+        Surroundings::default(),
+        northward(1000.0, 0.6),
+    );
+    let surfaces = floor_of(&v);
+    let (mut dense, mut open_deciduous) = (0, 0);
+    for at in cell_centres(&surfaces) {
+        if !v.forest.is_forest(at) {
+            continue;
+        }
+        let (zone, stand) = in_stand_zone(&v, 1500.0, at);
+        if zone && stand {
+            assert_eq!(
+                surfaces.at(at.0, at.1),
+                SurfaceClass::ForestConifer,
+                "{at:?}"
+            );
+            dense += 1;
+        } else if surfaces.at(at.0, at.1) == SurfaceClass::ForestDeciduous {
+            open_deciduous += 1;
+        }
+    }
+    assert!(
+        dense > 1000 && open_deciduous > 1000,
+        "{dense} {open_deciduous}"
+    );
+}
+
+#[test]
+fn a_fill_of_the_forest_in_the_project_keeps_the_band_rule() {
+    let mut p = project();
+    one_band(&mut p, 1500.0, 0.6, &[("picea", 1.0)]);
+    p.fills.push(override_fill("forest", 4.5, 250.0));
+    let v = plain(p, Some(&forest_cover));
+    let (deciduous, conifer) = floors(&floor_of(&v));
+    assert!(conifer == 0 && deciduous > 100_000, "{deciduous} {conifer}");
 }

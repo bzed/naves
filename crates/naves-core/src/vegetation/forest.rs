@@ -6,8 +6,8 @@
 //! [`forest`] makes a raster of tree cover on the cells of the [`SurfaceGrid`]: `WorldCover` tree cover plus the OSM
 //! forest and wood areas, cleared where an OSM area says it is something else, cleaned of small clusters (tree
 //! groups) and small holes. [`close_line_gaps`] lets forest grow over the strip of a road or path that the build
-//! dropped or moved. [`paint_forest_floor`] gives the forest cells the forest ground class and takes it from cells
-//! that are no forest.
+//! dropped or moved. [`super::floor`] gives the forest cells the forest ground class and takes it from cells that are
+//! no forest.
 //!
 //! Sizes of clusters, holes and open areas are real hectares: the map area divided by `scale.horizontal` squared.
 //! Distances to the lines are map metres, as the lines are, and those of the forest edge are real metres times
@@ -21,7 +21,7 @@ use crate::heightmap::Heightmap;
 use crate::landcover::LandCover;
 use crate::lot::{LotArea, Placement};
 use crate::osm::LandPolygon;
-use crate::project::{Project, Scale};
+use crate::project::Project;
 use crate::surface::GeoLattice;
 use crate::surface::{
     SurfaceClass, SurfaceError, SurfaceGrid, SurfaceSources, osm_decided_classes, osm_leaf,
@@ -30,7 +30,6 @@ use crate::surface::{
 
 use crate::surround::Surroundings;
 
-use super::bands::{Band, Wander, band_for, effective_height_m, position_roll};
 use super::tags::Leaf;
 
 pub use crate::surface::osm_species;
@@ -174,6 +173,17 @@ impl Forest {
         self.size.saturating_sub(1)
     }
 
+    /// The cells of a side.
+    pub(super) fn size(&self) -> usize {
+        self.size
+    }
+
+    /// Whether the cell is forest.
+    pub(super) fn is_forest_cell(&self, col: u32, row: u32) -> bool {
+        let index = |v: u32| usize::try_from(v).unwrap_or(0);
+        self.flags(index(col), index(row)) & FOREST != 0
+    }
+
     fn flags(&self, col: usize, row: usize) -> u8 {
         self.cells.get(row * self.size + col).copied().unwrap_or(0)
     }
@@ -252,19 +262,23 @@ impl Forest {
     /// area that names none (also one on top of an area that does) and a position that is not a number.
     #[must_use]
     pub fn osm_species(&self, at: (f64, f64)) -> &[String] {
-        if !(at.0.is_finite() && at.1.is_finite()) || self.size == 0 {
-            return &[];
-        }
-        let (col, row) = self.cell_of(at);
-        let id = self
-            .species
-            .get(row * self.size + col)
-            .copied()
-            .unwrap_or(0);
-        usize::from(id)
+        usize::from(self.osm_species_id(at))
             .checked_sub(1)
             .and_then(|i| self.lists.get(i))
             .map_or(&[], Vec::as_slice)
+    }
+
+    /// A number for the list of [`Forest::osm_species`] at the position: 0 for none, and the same number for the
+    /// same list.
+    pub(super) fn osm_species_id(&self, at: (f64, f64)) -> u16 {
+        if !(at.0.is_finite() && at.1.is_finite()) || self.size == 0 {
+            return 0;
+        }
+        let (col, row) = self.cell_of(at);
+        self.species
+            .get(row * self.size + col)
+            .copied()
+            .unwrap_or(0)
     }
 
     /// Every species name that some area of the map gives its forest, sorted and without repeats.
@@ -635,7 +649,7 @@ fn blocks_forest(class: SurfaceClass) -> bool {
     )
 }
 
-fn is_forest_class(class: SurfaceClass) -> bool {
+pub(super) fn is_forest_class(class: SurfaceClass) -> bool {
     matches!(
         class,
         SurfaceClass::ForestConifer | SurfaceClass::ForestDeciduous
@@ -1102,73 +1116,4 @@ pub fn close_line_gaps(forest: &mut Forest, s: &Surroundings, scale_h: f64) -> u
         forest.refresh_distances();
     }
     grow.len()
-}
-
-/// Paints the forest floor (design 5.4): a forest cell gets the deciduous floor where OSM says broadleaved, the
-/// conifer floor where OSM says needleleaved, and where OSM says nothing (or mixed) the deciduous floor if the
-/// altitude band of its effective height (design 9.5; see [`Wander`]) has a `broadleaved` share of 0.5 or more, else the conifer floor. A cell of a
-/// forest class that is no forest (a tree group, a cleared forest) becomes grass. Edited cells are not touched.
-/// Returns the number of cells that changed.
-pub fn paint_forest_floor(
-    surfaces: &mut SurfaceGrid,
-    forest: &Forest,
-    bands: &[Band],
-    hm: &Heightmap,
-    scale: &Scale,
-    wander: Wander,
-) -> usize {
-    let side = surfaces.size;
-    let cell_m = surfaces.cell_m;
-    let same_grid = usize::try_from(side).is_ok_and(|s| s == forest.size);
-    let mut changed = 0;
-    for row in 0..side {
-        for col in 0..side {
-            let Some(index) = surfaces.cell_index(col, row) else {
-                continue;
-            };
-            if surfaces.is_edited(index) {
-                continue;
-            }
-            let Some(current) = surfaces.class_of(index) else {
-                continue;
-            };
-            let centre = (
-                (f64::from(col) + 0.5) * cell_m,
-                (f64::from(row) + 0.5) * cell_m,
-            );
-            let inside = if same_grid {
-                forest.flags(
-                    usize::try_from(col).unwrap_or(0),
-                    usize::try_from(row).unwrap_or(0),
-                ) & FOREST
-                    != 0
-            } else {
-                forest.is_forest(centre)
-            };
-            let wanted = if inside {
-                match forest.osm_leaf(centre) {
-                    Some(Leaf::Broadleaved) => SurfaceClass::ForestDeciduous,
-                    Some(Leaf::Needleleaved) => SurfaceClass::ForestConifer,
-                    None => {
-                        let effective = effective_height_m(hm, scale, centre, wander);
-                        let roll = position_roll(wander.seed, centre);
-                        if band_for(bands, effective, roll).is_some_and(|b| b.broadleaved >= 0.5) {
-                            SurfaceClass::ForestDeciduous
-                        } else {
-                            SurfaceClass::ForestConifer
-                        }
-                    }
-                }
-            } else if is_forest_class(current) {
-                SurfaceClass::Grass
-            } else {
-                continue;
-            };
-            if wanted != current {
-                surfaces.set_class(index, wanted);
-                changed += 1;
-            }
-        }
-    }
-    changed
 }

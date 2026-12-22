@@ -442,7 +442,9 @@ impl Table {
         // models[size][group]
         let mut models: Vec<Vec<Vec<String>>> = vec![vec![Vec::new(); groups_n]; sizes.len()];
         for (name, t) in input.tags {
-            if !eligible(input, t, spec, flags, keep) || !crown_fits(input, name, spec.max_crown) {
+            if !eligible(input.project.climate, t, spec, flags, keep)
+                || !crown_fits(input.crowns, name, spec.max_crown)
+            {
                 continue;
             }
             let Some(si) = sizes.iter().position(|s| s.0 == t.size) else {
@@ -499,29 +501,22 @@ impl Table {
 
 /// Whether the crown radius of the model `name` is at most `max` (always when there is no limit; a model with no
 /// known radius fits).
-fn crown_fits(input: &VegetationInput<'_>, name: &str, max: Option<f64>) -> bool {
+fn crown_fits(crowns: &BTreeMap<String, f64>, name: &str, max: Option<f64>) -> bool {
     let Some(max) = max else { return true };
-    let radius = crown_of(input, name);
+    let radius = crown_of(crowns, name);
     radius.is_nan() || radius <= max
 }
 
 /// The crown radius of the model `name` at scale 1, `NaN` when unknown.
-fn crown_of(input: &VegetationInput<'_>, name: &str) -> f64 {
-    input
-        .crowns
+fn crown_of(crowns: &BTreeMap<String, f64>, name: &str) -> f64 {
+    crowns
         .get(name)
-        .or_else(|| input.crowns.get(&name.to_lowercase()))
+        .or_else(|| crowns.get(&name.to_lowercase()))
         .copied()
         .unwrap_or(f64::NAN)
 }
 
-fn eligible(
-    input: &VegetationInput<'_>,
-    t: &TreeTags,
-    spec: &Spec,
-    flags: Flags,
-    keep: Keep,
-) -> bool {
+fn eligible(climate: Climate, t: &TreeTags, spec: &Spec, flags: Flags, keep: Keep) -> bool {
     let variant_ok = if keep.snow() && flags.snowy {
         matches!(t.variant, Some(Variant::Winter | Variant::Frozen))
     } else {
@@ -529,7 +524,7 @@ fn eligible(
     };
     t.kind == spec.kind
         && variant_ok
-        && t.climate.contains(&input.project.climate)
+        && t.climate.contains(&climate)
         && (!keep.stand() || spec.stand.is_none_or(|s| s == t.stand))
         && (!keep.leaf() || spec.leaf.is_none_or(|l| l == t.leaf))
         && match spec.role {
@@ -539,7 +534,7 @@ fn eligible(
             Role::Riparian => t.riparian,
         }
         && (flags.wet
-            || input.project.climate != Climate::Dry
+            || climate != Climate::Dry
             || !NEEDS_WATER.iter().any(|p| t.species.starts_with(p)))
 }
 
@@ -770,7 +765,15 @@ fn species_tables(input: &VegetationInput<'_>) -> SpeciesTables {
                         cap,
                     };
                     for grown in Grown::ALL {
-                        let any = has_model(input, name, leaf, flags, grown);
+                        let any = has_model(
+                            input.project.climate,
+                            input.tags,
+                            input.crowns,
+                            name,
+                            leaf,
+                            flags,
+                            grown,
+                        );
                         has.insert((n, grown.code(), leaf_code(leaf), wet, cap), any);
                         // a name that no model matches (a species of OpenStreetMap, which is untrusted) gets no
                         // tables
@@ -811,7 +814,9 @@ fn species_tables(input: &VegetationInput<'_>) -> SpeciesTables {
 /// one that the climate, the leaf type, the wet rule of the dry climate and the size cap of the place allow, and for
 /// an edge tree a small enough crown.
 fn has_model(
-    input: &VegetationInput<'_>,
+    climate: Climate,
+    tags: &BTreeMap<String, TreeTags>,
+    crowns: &BTreeMap<String, f64>,
     name: &str,
     leaf: Option<Leaf>,
     flags: Flags,
@@ -827,12 +832,58 @@ fn has_model(
         palms: false,
         max_crown: edge_crown(grown),
     };
-    input.tags.iter().any(|(model, t)| {
+    tags.iter().any(|(model, t)| {
         t.species.starts_with(name)
             && (flags.cap >= 3 || t.size <= flags.cap)
-            && eligible(input, t, &spec, flags, Keep(2))
-            && crown_fits(input, model, spec.max_crown)
+            && eligible(climate, t, &spec, flags, Keep(2))
+            && crown_fits(crowns, model, spec.max_crown)
     })
+}
+
+/// Whether the species with the prefix `name` has a tree model of the climate (and of the leaf type, when one is
+/// given) by the tags alone, as [`has_model`] asks for a tree of the forest away from water: what the forest floor
+/// takes for the species of a stand.
+pub(in crate::vegetation) fn has_tree_model(
+    climate: Climate,
+    tags: &BTreeMap<String, TreeTags>,
+    name: &str,
+    leaf: Option<Leaf>,
+) -> bool {
+    let flags = Flags {
+        snowy: false,
+        wet: false,
+        cap: 3,
+    };
+    has_model(
+        climate,
+        tags,
+        &BTreeMap::new(),
+        name,
+        leaf,
+        flags,
+        Grown::Forest,
+    )
+}
+
+/// The species of the trees of a band and their shares, as a stand draws from them: the names in lower case, those
+/// without a share left out.
+pub(in crate::vegetation) fn band_species(band: &Band) -> Vec<(String, f64)> {
+    let mut species = band_prefixes(&band.trees);
+    species.retain(|(_, s)| s.is_finite() && *s > 0.0);
+    species
+}
+
+/// The weights of the species in the stand (design 9.9): of the band's `species` and the species OpenStreetMap names
+/// (`named`), those that `has` says have a model. The choice of a tree and the forest floor both ask this.
+pub(in crate::vegetation) fn stand_weights(
+    stand: &crate::vegetation::stands::Stand,
+    species: &[(String, f64)],
+    named: &[String],
+    has: impl Fn(&str) -> bool,
+) -> Vec<(String, f64)> {
+    let list: Vec<(String, f64)> = species.iter().filter(|(n, _)| has(n)).cloned().collect();
+    let named: Vec<String> = named.iter().filter(|n| has(n)).cloned().collect();
+    stand.weights(&list, &named)
 }
 
 /// The crown limit of a kind of tree: only an edge tree has one.
@@ -996,7 +1047,18 @@ impl Ctx<'_> {
                 .get(&(n, grown.code(), leaf_code(leaf), flags.wet, flags.cap))
                 .copied()
         });
-        cached.unwrap_or_else(|| has_model(self.input, name, leaf, flags, grown))
+        cached.unwrap_or_else(|| {
+            let input = self.input;
+            has_model(
+                input.project.climate,
+                input.tags,
+                input.crowns,
+                name,
+                leaf,
+                flags,
+                grown,
+            )
+        })
     }
 
     /// A model of the species `name` for a stand of this age (a tree of the forest, of a group or of the edge).
@@ -1067,11 +1129,10 @@ impl Ctx<'_> {
             },
             at,
         );
-        let mut species: Vec<(String, f64)> = band_prefixes(&band.trees);
+        let mut species = band_species(band);
         if grown == Grown::Group && flags.wet {
             species.extend(DRY_EXTRAS.iter().map(|(p, s)| ((*p).to_owned(), *s)));
         }
-        species.retain(|(_, s)| s.is_finite() && *s > 0.0);
         // (the sizes of the edge do not depend on the age: one table for every stand)
         let age = if grown == Grown::Edge {
             Age::Middle
@@ -1083,19 +1144,9 @@ impl Ctx<'_> {
         // falls back to the draw over the species that have one.
         let free = Flags { cap: 3, ..flags };
         let pick = |flags: Flags, r: f64| -> Option<(String, f64)> {
-            let list: Vec<(String, f64)> = species
-                .iter()
-                .filter(|(n, _)| self.has(n, leaf, flags, grown))
-                .cloned()
-                .collect();
-            let named: Vec<String> = input
-                .forest
-                .osm_species(at)
-                .iter()
-                .filter(|n| self.has(n, leaf, flags, grown))
-                .cloned()
-                .collect();
-            let weights = stand.weights(&list, &named);
+            let weights = stand_weights(&stand, &species, input.forest.osm_species(at), |n| {
+                self.has(n, leaf, flags, grown)
+            });
             let numbers: Vec<f64> = weights.iter().map(|(_, w)| *w).collect();
             let (i, r) = pick_index(&numbers, r)?;
             let (name, _) = weights.get(i)?;
@@ -1229,7 +1280,7 @@ fn fruit_models(input: &VegetationInput<'_>, cap: u8) -> Vec<String> {
                 && t.climate.contains(&input.project.climate)
                 && t.size <= cap
                 && FRUIT_SPECIES.iter().any(|p| t.species.starts_with(p))
-                && crown_fits(input, name, Some(EDGE_CROWN_MAX_M))
+                && crown_fits(input.crowns, name, Some(EDGE_CROWN_MAX_M))
         })
         .map(|(name, _)| name.clone())
         .collect()
@@ -1264,11 +1315,11 @@ fn smallest_models(
     for (name, t) in input.tags {
         if !names.iter().any(|n| t.species.starts_with(n.as_str()))
             || t.size > flags.cap
-            || !eligible(input, t, &spec, flags, Keep(2))
+            || !eligible(input.project.climate, t, &spec, flags, Keep(2))
         {
             continue;
         }
-        let c = size(crown_of(input, name));
+        let c = size(crown_of(input.crowns, name));
         match c.total_cmp(&least) {
             std::cmp::Ordering::Less => {
                 least = c;

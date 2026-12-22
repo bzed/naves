@@ -10,6 +10,7 @@ use serde::Serialize;
 pub mod bands;
 pub mod edits;
 pub mod fills;
+pub mod floor;
 pub mod forest;
 pub mod stands;
 pub mod tags;

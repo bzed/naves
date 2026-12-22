@@ -29,7 +29,8 @@ use naves_core::vegetation::fills::{
     Fills, VegetationInput, belt_pine_sink_for, belt_pine_sink_m, place_fills, project_presets,
     stand_bands, vegetation_fills,
 };
-use naves_core::vegetation::forest::{Forest, close_line_gaps, forest, paint_forest_floor};
+use naves_core::vegetation::floor::{FloorInput, paint_forest_floor};
+use naves_core::vegetation::forest::{Forest, close_line_gaps, forest};
 use naves_core::vegetation::tags::{Kind, TreeTags, project_tags, usable};
 use naves_formats::osm::OsmData;
 
@@ -60,6 +61,8 @@ pub struct VegetationGround {
 pub struct GroundInput<'a> {
     /// The project.
     pub project: &'a Project,
+    /// The project folder, where the project's own `vegetation-tags.toml` lies.
+    pub project_dir: &'a Path,
     /// The land cover and the OpenStreetMap areas the ground was decided from.
     pub sources: &'a SurfaceSources<'a>,
     /// The terrain the roads were fitted on (the DEM with the user's ground edits).
@@ -82,7 +85,8 @@ pub struct GroundInput<'a> {
 /// forest stays off the cells the user's ground edits cover with a class that is no forest (`edited`).
 ///
 /// # Errors
-/// [`BuildError::Surface`] if a position cannot be converted.
+/// [`BuildError::Surface`] if a position cannot be converted, [`BuildError::Vegetation`] if the tag file of the project
+/// is not valid.
 pub fn ground_for_vegetation(
     input: &GroundInput<'_>,
     surfaces: &mut SurfaceGrid,
@@ -101,13 +105,17 @@ pub fn ground_for_vegetation(
         input.project.scale.horizontal,
     );
     let bands = project_bands(input.project);
+    // the floor asks the tags for the leaf types of a stand's species (design 9.9)
+    let tags = project_tags(input.project_dir)?;
     paint_forest_floor(
         surfaces,
-        &outline,
-        &bands,
-        input.heightmap,
-        &input.project.scale,
-        Wander::of(input.project),
+        &FloorInput {
+            project: input.project,
+            forest: &outline,
+            bands: &bands,
+            heightmap: input.heightmap,
+            tags: &tags,
+        },
     );
     // after the forest floor, which paints every forest cell: the rock of a steep cut stays
     let earthwork_cells = earthwork_ground(surfaces, &earth, input.heightmap);

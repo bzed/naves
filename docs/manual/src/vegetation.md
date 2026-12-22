@@ -174,6 +174,9 @@ included, to that leaf type. A name the game has no model for is skipped, and an
 untagged. A `genus` such as `Picea` matches every species of the genus. Altitude decides the rest, but not whether a
 named species may grow, except above the tree line.
 
+**The ground under a stand** is the needle or the leaf floor of its trees (see *The forest floor* in the Ground
+chapter).
+
 **Crowns.** A tree is drawn first and then a place is looked for: two trees of the forest or of a tree group stand at
 least `k` times the sum of their crown radii apart, and never less than 3 m. The radius of a crown is half the larger
 horizontal side of the model's bounding box, read from your install, times the scale of the tree, so a large oak needs

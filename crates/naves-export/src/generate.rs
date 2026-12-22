@@ -2539,6 +2539,7 @@ pub fn generate_from(
             &GroundInput {
                 edited: &edited,
                 project,
+                project_dir,
                 sources: &sources.as_sources(),
                 base: &base,
                 heightmap: &heightmap,

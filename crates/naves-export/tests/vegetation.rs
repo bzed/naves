@@ -28,7 +28,7 @@ use naves_core::edits::{
 use naves_core::heightmap::MapGeo;
 use naves_core::objects::ObjectId;
 use naves_core::objects::PlacedObject;
-use naves_core::project::Project;
+use naves_core::project::{BandSetting, Project};
 use naves_core::surface::SurfaceClass;
 use naves_core::validate::Rule;
 use naves_core::vegetation::bands::TreeLineProfile;
@@ -489,6 +489,36 @@ fn planted() -> (tempfile::TempDir, FakeEnv, PathBuf, Project, Generated) {
     (dir, env, proj, p, generated)
 }
 
+/// A digest (FNV-1a) of the plants of a build: model, place, turn, size and height, to the millimetre.
+fn plants_digest(generated: &Generated) -> (usize, u64) {
+    let mut hash = 0xcbf2_9ce4_8422_2325_u64;
+    for (o, h) in generated
+        .vegetation
+        .iter()
+        .zip(&generated.vegetation_heights)
+    {
+        let line = format!(
+            "{}|{:.3}|{:.3}|{:.3}|{:.3}|{h:.3};",
+            o.model, o.x, o.y, o.yaw, o.scale
+        );
+        for byte in line.bytes() {
+            hash = (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3);
+        }
+    }
+    (generated.vegetation.len(), hash)
+}
+
+/// The ground under the forest does not move a plant: the digest of the plants of this map as the build made them
+/// before the floor followed the stands (f863034f). Change it only together with a change of the placement itself.
+#[test]
+fn the_plants_of_the_test_map_are_those_of_before_the_floor_followed_the_stands() {
+    let (_dir, _env, _proj, _p, generated) = planted();
+    assert_eq!(
+        plants_digest(&generated),
+        (5977, 11_871_482_254_755_423_282)
+    );
+}
+
 fn staged_world(proj: &Path) -> EditableWorld {
     let bytes = std::fs::read(proj.join("build/staging/P/naves/worlds/test/test.wrp")).unwrap();
     EditableWorld::read(&mut &bytes[..]).unwrap()
@@ -630,6 +660,34 @@ fn the_forest_floor_is_under_the_trees_and_the_road_bed_wins() {
     let middle = (from.0.midpoint(to.0), from.1.midpoint(to.1));
     assert!(!forest_floor(generated.surfaces.at(middle.0, middle.1)));
     assert!(!forest_floor(generated.surfaces.at(700.0, 700.0)));
+}
+
+/// The floor asks the stand, and the leaf type of its species comes from the tags with the project's own
+/// `vegetation-tags.toml`.
+#[test]
+fn the_floor_of_the_build_follows_the_species_by_the_projects_tags() {
+    let (_dir, env, proj, mut p) = setup();
+    p.vegetation.bands = vec![BandSetting {
+        below_m: 1500.0,
+        broadleaved: 0.6,
+        density: 1.0,
+        trees: [("picea".to_owned(), 1.0)].into(),
+        bushes: std::collections::BTreeMap::new(),
+    }];
+    let floor = |p: &Project| {
+        generate_with(&proj, p, &env.tools(), on(), &quiet)
+            .unwrap()
+            .surfaces
+            .at(250.0, 450.0)
+    };
+    assert_eq!(floor(&p), SurfaceClass::ForestConifer);
+    let own: String = SHIPPED_TAGS
+        .lines()
+        .filter(|l| l.contains("species = 'piceaabies'"))
+        .map(|l| l.replace("leaf = 'needleleaved'", "leaf = 'broadleaved'") + "\n")
+        .collect();
+    std::fs::write(proj.join("vegetation-tags.toml"), own).unwrap();
+    assert_eq!(floor(&p), SurfaceClass::ForestDeciduous);
 }
 
 #[test]
