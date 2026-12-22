@@ -191,13 +191,27 @@ pub fn lowered_levels(base: &Heightmap, net: &FlowNetwork, levels: &Levels) -> L
         };
         let own_end = knots.last().map_or(f64::NEG_INFINITY, |k| k.1);
         // the lowest start among the reaches it flows into that are lowered, but not above its own end
-        let mouth = flows_into
+        let into: Vec<&Reach> = flows_into
             .get(index)
             .map_or(&[][..], Vec::as_slice)
             .iter()
             .filter_map(|&next| net.reaches.get(next))
-            .filter_map(|next| out.reach_surface.get(&next.id))
-            .filter_map(|surface| surface.first().map(|k| k.1))
+            .collect();
+        // at a fork the water goes on in the branch that carries some: a creek beside it does not pull the mouth down
+        let wet = into.iter().any(|next| next.class != WaterClass::Creek);
+        let mouth = into
+            .iter()
+            .filter(|next| !wet || next.class != WaterClass::Creek)
+            .filter_map(|next| {
+                // a creek that was not taken down has no surface: its water starts at its banks' top less the freeboard
+                out.reach_surface
+                    .get(&next.id)
+                    .and_then(|surface| surface.first().map(|k| k.1))
+                    .or_else(|| {
+                        let bank = out.reach_bank_top.get(&next.id)?;
+                        bank.first().map(|k| k.1 - BANK_FREEBOARD_M)
+                    })
+            })
             .fold(f64::INFINITY, f64::min);
         let floor = if mouth.is_finite() {
             mouth.min(own_end)

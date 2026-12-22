@@ -433,3 +433,86 @@ fn a_reach_ends_where_the_lowered_reach_it_flows_into_begins() {
         end - stream[0].1
     );
 }
+
+/// A creek that ends 9 m over the start of the creek it flows into, which is not taken down itself.
+#[test]
+fn a_creek_ends_where_the_creek_it_flows_into_begins_also_where_that_one_is_not_taken_down() {
+    let solved = grid(2.0, 600.0, |_, y| if y < 300.0 { 509.0 } else { 500.0 });
+    let mut net = one_reach(
+        "1#0",
+        WaterClass::Creek,
+        2.0,
+        bent_line((300.0, 100.0), &[0.0], 200.0),
+    );
+    net.reaches[0].nodes = [1, 2];
+    let mut next = one_reach(
+        "2#0",
+        WaterClass::Creek,
+        2.0,
+        bent_line((300.0, 300.0), &[0.0], 100.0),
+    )
+    .reaches;
+    next[0].nodes = [2, 3];
+    net.reaches.extend(next);
+    let mut levels = levels_of(&net, &solved);
+    // the solve lets the creek arrive 9 m over the next one
+    levels
+        .reach_bank_top
+        .insert("1#0".into(), vec![(0.0, 509.0), (200.0, 509.0)]);
+    levels
+        .reach_bank_top
+        .insert("2#0".into(), vec![(0.0, 500.0), (100.0, 500.0)]);
+    let dug = grid(2.0, 600.0, |_, _| 500.0);
+    let low = lowered_levels(&dug, &net, &levels);
+    assert!(!low.reach_surface.contains_key("2#0"));
+    let surface = low
+        .reach_surface
+        .get("1#0")
+        .expect("the creek is not taken down to where the next one begins");
+    assert!(
+        at(surface, 150.0) < 501.0,
+        "the creek hangs at {}",
+        at(surface, 150.0)
+    );
+}
+
+/// A stream that goes on past a fork where a creek, dug 10 m down, branches off: the creek carries no water and does not
+/// pull the stream's end down with it.
+#[test]
+fn a_dry_branch_at_a_fork_does_not_pull_the_wet_reachs_end_down() {
+    let ground = grid(2.0, 600.0, |x, _| if x > 301.0 { 490.0 } else { 500.0 });
+    let mut net = one_reach(
+        "1#0",
+        WaterClass::Stream,
+        3.0,
+        bent_line((300.0, 100.0), &[0.0], 150.0),
+    );
+    for (id, class, from, turn, nodes) in [
+        ("1#1", WaterClass::Stream, (300.0, 250.0), 0.0, [2, 3]),
+        ("3#0", WaterClass::Creek, (302.0, 250.0), 90.0, [2, 4]),
+    ] {
+        let mut more = one_reach(id, class, 3.0, bent_line(from, &[turn], 150.0)).reaches;
+        more[0].nodes = nodes;
+        net.reaches.extend(more);
+    }
+    let mut levels = levels_of(&net, &ground);
+    for id in ["1#0", "1#1"] {
+        levels
+            .reach_surface
+            .insert(id.into(), vec![(0.0, 500.4), (150.0, 500.4)]);
+    }
+    levels
+        .reach_bank_top
+        .insert("3#0".into(), vec![(0.0, 503.0), (150.0, 489.0)]);
+    let low = lowered_levels(&ground, &net, &levels);
+    assert!(
+        at(&low.reach_surface["3#0"], 0.0) < 495.0,
+        "the creek is not dug"
+    );
+    let surface = &low.reach_surface["1#0"];
+    assert!(
+        (at(surface, 150.0) - 500.4).abs() < 1e-6,
+        "the stream ends at {}",
+        at(surface, 150.0)
+    );
+}
