@@ -21,7 +21,9 @@ Decided by the maintainer (2026-12-22):
 - the best data for the chosen location is used; perfect data does not matter here;
 - the measured density works **at every place**, not as one value per stand;
 - places without satellite data keep the random density of 9.9;
-- dwarf pine that the data shows as dense is right to be dense: real thickets are nearly impossible to cross.
+- dwarf pine that the data shows as dense is right to be dense: real thickets are nearly impossible to cross;
+- the low values high up are real, from the maintainer's own experience of the area: above about 1800 m the growth is not
+  dense any more and goes down to 0, with more rock and grass.
 
 ## 2. Goals, non-goals, anti-goals
 
@@ -60,7 +62,8 @@ Cover in the forest, by real height (EU averaged over about 60 m, over WorldCove
 What follows from the measurements:
 
 - **EU counts dwarf pine as trees** where it is dense (seen against the aerial photo between 1400 and 1800 m).
-- **EU does not show the belt** of the example (2000 to 2300 m). A 0 there does not prove bare ground.
+- **EU shows almost nothing in the belt** of the example (2000 to 2300 m), and the maintainer confirms that this is what the
+  place looks like. The belt of 9.6, with patches on about 70 % of the ground, is much too green there.
 - **EU answers 0 outside its area** (0 around Kyiv and in most of a box in Belarus), and 255 only in part of it. A 0 is therefore
   ambiguous and the fetch has to resolve it (5.2).
 - **Hansen counts plants over 5 m only**, so it never says anything about dwarf pine.
@@ -141,7 +144,8 @@ licence = "CC BY 4.0"
 The build reads the files on the cells of the forest raster and smooths them: the cover of a forest cell is the mean of
 the measurements in a disc of 50 m real across, **over forest cells only**, so that a meadow beside a wood does not thin
 its edge. A cell counts as measured if at least half of the forest cells in its disc have a measurement; otherwise it is
-random (9.9). A forest cell's cover is never below 10 %: where the outline says forest, at least a few trees stand.
+random (9.9). Where the outline says forest, the cover is at
+least 10 %, except in the last stretch below the tree line (250 m on the alpine profile) and above it, where it may go to 0.
 
 The result is one byte per cell. It is a function of the files, the outline and the place only, so a rebuild repeats.
 
@@ -177,13 +181,19 @@ What the data already contains is not applied a second time at a measured place:
 
 ### 5.5 The dwarf-pine belt
 
-In the belt the data can only make it denser. Where a file with `low_growth` measures 60 % or more (mean of the 50 m disc over
-all ground, not only forest cells), the belt is a closed thicket, on the profiles that have thickets. Everywhere else the
-belt keeps the noise of 9.6 and 9.7, because a low value there does not prove open ground (section 3). The altitude and the
-grounds on which the belt may grow stay as they are.
+Where a file with `low_growth` has a measurement, the belt follows it, in both directions. The cover here is the mean of the
+50 m disc over all ground, not only forest cells:
 
-In the Berchtesgaden example this changes next to nothing in the belt. The dense dwarf pine seen there lies between 1400 and
-1800 m, below the belt's 2000 m: it becomes forest of the density measured, with the trees of its altitude band.
+- 60 % or more: a closed thicket, on the profiles that have thickets;
+- below 60 %: patches that cover the measured share of the ground, instead of the fixed share of the profile (70 % on the
+  alpine one); at 0 nothing but the few single trees of the Kampfzone.
+
+A 0 more than 1 km from any tree is "no measurement" in the file (5.2), which high ground often is. For the belt such a
+place counts as 0 if a measurement lies within 5 km; beyond that, and without a `low_growth` file, the belt keeps the noise
+of 9.6 and 9.7. The altitude and the grounds on which the belt may grow stay as they are.
+
+In the Berchtesgaden example the belt becomes mostly rock and grass, as in reality. The dense dwarf pine lies between 1400
+and 1800 m, below the belt's 2000 m: it becomes forest of the density measured, with the trees of its altitude band.
 
 ### 5.6 Report and messages
 
@@ -212,7 +222,8 @@ In the Berchtesgaden example this changes next to nothing in the belt. The dense
 - A step from 80 to 40 % inside one stand shows in the trees within 50 m real, and the species mix of the stand does not change.
 - A meadow beside a wood does not thin the wood's edge. A half-measured map is random in the other half.
 - No tree cover file: the plants are the same, byte for byte, as before this feature.
-- Belt: 60 % and more gives a thicket, 0 % keeps the noise, a file without `low_growth` is ignored.
+- Belt: 60 % and more gives a thicket, 20 % gives patches on about 20 % of the ground, a 0 near a measurement gives none; no
+  measurement within 5 km keeps the noise; a file without `low_growth` is ignored.
 - By hand, in the game (`tools/ingame-check`, Berchtesgaden): one loose and one closed wood beside the aerial photo, one
   place near the tree line, and the frame rate at the sites of the stands work.
 
@@ -229,9 +240,9 @@ These are my proposals, not decisions of the maintainer:
 1. The 50 % lower limit applies to random stands only (told to the maintainer on 2026-12-22, no objection).
 2. Places felled since 2000 are random where Hansen is used (likewise). The EU data shows 2018; later storms and bark beetle
    are not in it.
-3. The data only adds thickets to the belt and never thins it. This is narrower than what I said in the conversation; the
-   measurement at 2000 to 2300 m is the reason.
-4. At least 10 % cover wherever the outline says forest.
+3. In the belt the data replaces the fixed share of patches, up and down (from the maintainer's remark on the area above
+   1800 m); a 0 counts there up to 5 km from a measurement.
+4. At least 10 % cover wherever the outline says forest, but not near and above the tree line.
 5. A failing source stops the fetch instead of falling back to the other.
 6. Dwarf pine below the tree line grows as normal forest. Telling it from trees would need a height source, and the only
    detailed one has the holes of section 3.
