@@ -10027,6 +10027,112 @@ mod tests {
         assert_eq!(causeway_findings(&crossings, &[], &|_| true).len(), 0);
     }
 
+    /// A river from west to east at y = 200 and a road across it on level ground, as the water stage reads them.
+    fn river_and_road() -> (WaterPlan, RoadGraph, Heightmap) {
+        let feature =
+            |way: i64, kind: naves_core::features::FeatureKind, points: [(i64, (f64, f64)); 2]| {
+                Feature {
+                    id: format!("osm/way/{way}/0"),
+                    way_id: way,
+                    source: naves_core::features::Source::Osm,
+                    kind,
+                    points: points.iter().map(|p| p.1).collect(),
+                    nodes: points.iter().map(|p| p.0).collect(),
+                }
+            };
+        let base = Heightmap {
+            size: 200,
+            cell_m: 2.0,
+            h: vec![100.0; 200 * 200],
+        };
+        let river = feature(
+            1,
+            naves_core::features::FeatureKind::Waterway {
+                class: naves_core::corridor::WaterClass::River,
+                width_m: None,
+                culvert: false,
+                tunnel: false,
+                intermittent: false,
+            },
+            [(11, (20.0, 200.0)), (12, (380.0, 200.0))],
+        );
+        let road = feature(
+            2,
+            naves_core::features::classify(&fixture_tags(&[("highway", "tertiary")]))
+                .expect("a road"),
+            [(21, (200.0, 120.0)), (22, (200.0, 280.0))],
+        );
+        let network = naves_core::water::network::flow_network(&[river], &[], &base).0;
+        let catalog = naves_core::catalog::testing::synthetic_catalog();
+        let plan = water_plan(
+            WaterIn {
+                network,
+                findings: Vec::new(),
+                lake_depth_m: 3.0,
+                features: Vec::new(),
+                ford_ways: BTreeSet::new(),
+            },
+            &[],
+            &base,
+            &catalog,
+            &|_| {},
+        );
+        (plan, naves_core::roadnet::build_graph(&[road]), base)
+    }
+
+    #[test]
+    fn a_crossing_with_no_deck_over_it_is_told_when_the_spans_are_taken() {
+        use naves_core::water::crossings::{CrossingKind, WaterCrossing};
+        let (mut plan, graph, _) = river_and_road();
+        plan.crossings = vec![WaterCrossing {
+            line: graph.stretches[0].id.clone(),
+            rail: false,
+            reach: plan.network.reaches[0].id.clone(),
+            at: (200.0, 200.0),
+            along_m: 180.0,
+            angle_deg: 90.0,
+            kind: CrossingKind::Bridge { added: true },
+        }];
+        plan.findings.clear();
+        take_spans(
+            &mut plan,
+            &graph,
+            &naves_core::roadnet::Rails::default(),
+            &built_decks(&[], None),
+            &[],
+            &[],
+            &[],
+            2.0,
+            &|_| {},
+        );
+        assert!(
+            plan.findings
+                .iter()
+                .any(|f| f.rule == Rule::RoadOverWater && f.message.contains("could not be laid")),
+            "{:?}",
+            plan.findings
+        );
+    }
+
+    #[test]
+    fn a_deck_over_water_of_unknown_thickness_is_told() {
+        let (plan, mut graph, _) = river_and_road();
+        graph.stretches[0].bridge = true;
+        graph.stretches[0].bridge_kind = Some(naves_core::bridgekind::BridgeKind::Model {
+            model: "no such model".to_string(),
+            count: 1,
+        });
+        let catalog = naves_core::catalog::testing::synthetic_catalog();
+        let told = unknown_deck_findings(
+            &graph,
+            &naves_core::roadnet::Rails::default(),
+            &plan.water(),
+            &catalog,
+        );
+        assert_eq!(told.len(), 1, "{told:?}");
+        assert_eq!(told[0].rule, Rule::WaterClearance);
+    }
+
     use super::*;
 
     use std::time::Duration;

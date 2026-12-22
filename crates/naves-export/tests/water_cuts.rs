@@ -66,6 +66,8 @@ fn a_dip_and_a_river_of_one_road_get_a_bridge_each_at_its_own_height() {
     assert_unique(&built);
     let dip = built.spans.iter().find(|s| s.at.0 < 500.0).unwrap();
     let over = built.spans.iter().find(|s| s.at.0 > 500.0).unwrap();
+    // the bridge over the dip keeps what the dip round made of it: only the one over the river is fitted
+    assert_eq!(built.bridges.len(), 1, "{:?}", built.bridges);
     assert!(dip.deck < 501.0, "{dip:?}");
     assert!(over.deck > 507.0, "{over:?}");
 }
@@ -149,4 +151,198 @@ fn a_railway_bridge_over_a_road_stays_and_one_that_ends_in_the_river_is_told() {
         "{:?}",
         built.violations
     );
+}
+
+#[test]
+fn a_bridge_of_two_ways_over_a_river_covers_the_crossing_of_either() {
+    // the river runs under the second of the two bridge ways
+    let mut nodes = vec![
+        (1, 300.0, 500.0),
+        (9, 670.0, 500.0),
+        (10, 694.0, 500.0),
+        (11, 724.0, 500.0),
+        (2, 900.0, 500.0),
+    ];
+    nodes.extend(RIVER_NODES);
+    let road = vec![("highway", "tertiary")];
+    let bridge = vec![("highway", "tertiary"), ("bridge", "yes")];
+    let ways = [
+        (10, vec![1, 9], road.clone()),
+        (12, vec![9, 10], bridge.clone()),
+        (13, vec![10, 11], bridge),
+        (14, vec![11, 2], road),
+        river(),
+    ];
+    let (_dir, env, proj) = setup();
+    let p = project_on(&proj, |_, _| 0.0, &nodes, &ways);
+    let lines = std::cell::RefCell::new(Vec::new());
+    let stages = Stages {
+        water: true,
+        rail: true,
+        ..Stages::DEFAULT
+    };
+    generate_with(&proj, &p, &env.tools(), stages, &|line| {
+        lines.borrow_mut().push(line.to_string());
+    })
+    .unwrap();
+    // nothing is taken from the river: no culvert under the bridge
+    let lines = lines.into_inner();
+    let report = lines
+        .iter()
+        .find(|l| l.starts_with("Water crossings:"))
+        .unwrap();
+    assert!(report.contains(" 0 spans"), "{report}");
+}
+
+#[test]
+fn a_bridge_over_a_road_beyond_a_river_bridge_is_marked_placed_over_it() {
+    // the lower road is cut for its own bridge over the river at y = 700; the piece under the upper bridge is one of
+    // those the cut made
+    let mut nodes = vec![
+        (1, 300.0, 500.0),
+        (9, 370.0, 500.0),
+        (10, 430.0, 500.0),
+        (2, 700.0, 500.0),
+        (5, 400.0, 900.0),
+        (6, 400.0, 200.0),
+    ];
+    nodes.extend([(3, 200.0, 700.0), (4, 600.0, 700.0)]);
+    let ways = [
+        (10, vec![1, 9], vec![("highway", "tertiary")]),
+        (
+            12,
+            vec![9, 10],
+            vec![("highway", "tertiary"), ("bridge", "yes"), ("layer", "1")],
+        ),
+        (13, vec![10, 2], vec![("highway", "tertiary")]),
+        (14, vec![5, 6], vec![("highway", "residential")]),
+        (11, vec![3, 4], vec![("waterway", "river")]),
+    ];
+    // the lower road runs in a cut under the upper one
+    let ground = |x: f64, y: f64| {
+        let along = ((150.0 - (y - 500.0).abs()) / 100.0).clamp(0.0, 1.0);
+        -along * (14.0 - ((x - 400.0).abs() - 5.0).max(0.0) * 1.5).clamp(0.0, 14.0)
+    };
+    let built = built(ground, &nodes, &ways, HeightSolve::Joints);
+    let upper = built.bridges.iter().find(|b| !b.added).unwrap();
+    assert_eq!(upper.below.len(), 1, "{upper:?}");
+    assert!(upper.below[0].placed, "{:?}", upper.below);
+}
+
+#[test]
+fn the_bridges_are_listed_by_their_stretch_and_the_added_ones_are_marked() {
+    let mut nodes = vec![
+        (1, 300.0, 500.0),
+        (2, 900.0, 500.0),
+        (5, 300.0, 700.0),
+        (6, 690.0, 700.0),
+        (7, 710.0, 700.0),
+        (8, 900.0, 700.0),
+    ];
+    nodes.extend(RIVER_NODES);
+    let road = vec![("highway", "tertiary")];
+    let ways = [
+        (10, vec![1, 2], road.clone()),
+        (20, vec![5, 6], road.clone()),
+        (
+            21,
+            vec![6, 7],
+            vec![("highway", "tertiary"), ("bridge", "yes")],
+        ),
+        (22, vec![7, 8], road),
+        river(),
+    ];
+    let built = built(|_, _| 0.0, &nodes, &ways, HeightSolve::Joints);
+    let listed: Vec<(&str, bool)> = built
+        .bridges
+        .iter()
+        .map(|b| (b.stretch.as_str(), b.added))
+        .collect();
+    assert_eq!(listed.len(), 2, "{listed:?}");
+    assert!(listed[0].0 < listed[1].0, "{listed:?}");
+    assert!(listed[0].1 && !listed[1].1, "{listed:?}");
+}
+
+#[test]
+fn a_bridge_over_a_railway_stays_where_the_river_beside_it_gets_a_causeway() {
+    // the road ends 8 m past the river, so no bridge fits there; the bridge over the railway in its cut beside the
+    // river is laid all the same
+    let ground = |x: f64, _: f64| -(6.0 - ((x - 689.0).abs() - 4.0).max(0.0) * 1.5).clamp(0.0, 6.0);
+    let mut nodes = vec![
+        (1, 300.0, 500.0),
+        (2, 708.0, 500.0),
+        (5, 689.0, 300.0),
+        (6, 689.0, 700.0),
+    ];
+    nodes.extend(RIVER_NODES);
+    let ways = [
+        (10, vec![1, 2], vec![("highway", "tertiary")]),
+        (12, vec![5, 6], vec![("railway", "rail")]),
+        river(),
+    ];
+    let built = built(ground, &nodes, &ways, HeightSolve::Joints);
+    assert!(
+        built
+            .violations
+            .iter()
+            .any(|v| v.rule == Rule::RoadOverWater),
+        "{:?}",
+        built.violations
+    );
+    assert!(
+        built.spans.iter().any(|s| (s.at.0 - 689.0).abs() < 10.0),
+        "no bridge over the railway: {:?}",
+        built.spans
+    );
+}
+
+#[test]
+fn a_bridge_over_the_river_joined_of_two_ways_is_no_causeway_for_the_second() {
+    // three ways meet on the bed, before the middle of the river: the bridge over it is one, its pieces on the
+    // first way, and the river is crossed on the third
+    let mut nodes = vec![
+        (1, 300.0, 500.0),
+        (9, 696.0, 500.0),
+        (8, 698.5, 500.0),
+        (2, 900.0, 500.0),
+    ];
+    nodes.extend(RIVER_NODES);
+    let ways = [
+        (10, vec![1, 9], vec![("highway", "tertiary")]),
+        (12, vec![9, 8], vec![("highway", "residential")]),
+        (13, vec![8, 2], vec![("highway", "unclassified")]),
+        river(),
+    ];
+    let built = built(|_, _| 0.0, &nodes, &ways, HeightSolve::Joints);
+    assert_eq!(built.bridges.len(), 1, "{:?}", built.bridges);
+    assert!(
+        built
+            .violations
+            .iter()
+            .all(|v| v.rule != Rule::RoadOverWater),
+        "{:?}",
+        built.violations
+    );
+}
+
+#[test]
+fn the_grid_solve_keeps_the_deck_of_a_dirt_track_half_a_metre_over_the_water() {
+    // a dirt track's bridge is so shallow that only the water's row of the grid solve holds its deck up
+    let mut nodes = vec![(1, 300.0, 500.0), (2, 900.0, 500.0)];
+    nodes.extend(RIVER_NODES);
+    let ways = [(10, vec![1, 2], vec![("highway", "track")]), river()];
+    let built = built(|_, _| 0.0, &nodes, &ways, HeightSolve::Grid);
+    for finding in built
+        .violations
+        .iter()
+        .filter(|v| v.rule == Rule::WaterClearance)
+    {
+        let stands: f64 = finding
+            .message
+            .split_once(" stands ")
+            .and_then(|(_, rest)| rest.split_once(" m"))
+            .map(|(number, _)| number.parse().unwrap())
+            .unwrap();
+        assert!(stands >= 0.45, "{}", finding.message);
+    }
 }

@@ -2091,3 +2091,24 @@ fn a_bridge_that_leaves_nothing_open_is_told_even_beside_an_open_one_of_the_same
     assert!((told[0].crossing.at.1 - 200.0).abs() < 1.0, "{told:?}");
     assert!(told[0].why.contains("nothing open"), "{}", told[0].why);
 }
+
+#[test]
+fn a_model_that_would_end_high_over_the_ground_beyond_its_cut_is_left_out() {
+    // the ground falls 8 m away just beyond the river: a model longer than the cut would end in the air
+    let falls = |p: Pt| {
+        if (p.1 - 200.0).abs() > 11.0 {
+            -8.0
+        } else {
+            -1.0
+        }
+    };
+    let (_, added) = chosen_beside("residential", 0.0, true, sloped(), &falls);
+    assert!(
+        added
+            .fallback
+            .iter()
+            .any(|f| matches!(f, Fallback::ModelEndsHigh { .. })),
+        "{:?}",
+        added.fallback
+    );
+}
