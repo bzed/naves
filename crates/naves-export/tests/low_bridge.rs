@@ -579,7 +579,7 @@ mod culvert_build {
     use naves_core::catalog::testing::synthetic_catalog;
     use naves_core::objects::piece_transform;
     use naves_core::project::Project;
-    use naves_export::generate::{Generated, generate};
+    use naves_export::generate::{Generated, Stages, generate_with};
     use naves_export::testing::FakeEnv;
     use tiff::encoder::{TiffEncoder, colortype};
     use tiff::tags::Tag;
@@ -738,6 +738,10 @@ mod culvert_build {
     /// A gravel track east to west at y = 500 whose 30 m middle is a bridge over the gully, with a stream in the
     /// gully's bottom.
     fn built(dir: &Path, depth: f64) -> Generated {
+        built_with(dir, depth, Stages::DEFAULT)
+    }
+
+    fn built_with(dir: &Path, depth: f64, stages: Stages) -> Generated {
         let env = FakeEnv::new(&dir.join("fake")).unwrap();
         let proj = dir.join("proj");
         std::fs::create_dir_all(proj.join("dem")).unwrap();
@@ -770,7 +774,7 @@ mod culvert_build {
         p.sources.osm = vec!["osm/bridge.osm.pbf".into()];
         p.save(&proj).unwrap();
         naves_export::osm_import::import(&proj, &p, false).unwrap();
-        generate(&proj, &p, &env.tools(), &|_| {}).unwrap()
+        generate_with(&proj, &p, &env.tools(), stages, &|_| {}).unwrap()
     }
 
     /// The culvert of `generated` and its pipes' objects, checked: `count` pipes end to end along the stream, at its
@@ -850,6 +854,17 @@ mod culvert_build {
             "the road is at {road}, the pipes' top at {top}"
         );
         (crossing.scale, crossing.height)
+    }
+
+    #[test]
+    fn a_culvert_uses_the_existing_pipes() {
+        // with the water on, a small stream under an OpenStreetMap bridge over a fill is still piped (water plan Task 7)
+        let dir = tempfile::tempdir().unwrap();
+        let water = Stages {
+            water: true,
+            ..Stages::DEFAULT
+        };
+        checked_pipes(&built_with(dir.path(), 5.0, water));
     }
 
     #[test]

@@ -787,6 +787,16 @@ fn write_project(
 /// This is the fixture where a water tie is what keeps a road out of a bed, and where the water stage has findings of its
 /// own (`waterway_uphill` from the backed-up stream, `lake_too_shallow` from the pond).
 pub fn project_water_dip(proj: &Path) -> Project {
+    dip_project(proj, "stream")
+}
+
+/// [`project_water_dip`] with a river instead of the stream at x = 800: a road with no bridge over a river, whose added
+/// bridge is not built yet, so that the bed stays dug under the road.
+pub fn project_water_dip_river(proj: &Path) -> Project {
+    dip_project(proj, "river")
+}
+
+fn dip_project(proj: &Path, crossed: &str) -> Project {
     let nodes: Vec<(i64, f64, f64)> = vec![
         // the road, east to west across the trench at y = 600
         (300, 300.0, 600.0),
@@ -827,7 +837,7 @@ pub fn project_water_dip(proj: &Path) -> Project {
             vec![("highway", "tertiary")],
         ),
         (410, vec![310, 311, 312, 323], vec![("waterway", "stream")]),
-        (412, vec![330, 331], vec![("waterway", "stream")]),
+        (412, vec![330, 331], vec![("waterway", crossed)]),
         (
             420,
             vec![320, 321, 322, 323, 324, 320],
@@ -846,6 +856,37 @@ pub fn project_water_dip(proj: &Path) -> Project {
         &[],
         &ways,
     )
+}
+
+/// Crossings on flat ground: a river at x = 300 and a stream at x = 700, both north to south. With `roads`, a road
+/// along y = 500 that fords the river (`ford=yes`) and crosses the stream untagged; a railway along y = 800 crosses
+/// both.
+pub fn project_water_crossings(proj: &Path, roads: bool) -> Project {
+    let nodes: Vec<(i64, f64, f64)> = vec![
+        (500, 300.0, 300.0),
+        (501, 300.0, 900.0),
+        (510, 700.0, 300.0),
+        (511, 700.0, 900.0),
+        (520, 100.0, 500.0),
+        (521, 500.0, 500.0),
+        (522, 900.0, 500.0),
+        (530, 100.0, 800.0),
+        (531, 900.0, 800.0),
+    ];
+    let mut ways: Vec<DrawnWay<'_>> = vec![
+        (700, vec![500, 501], vec![("waterway", "river")]),
+        (701, vec![510, 511], vec![("waterway", "stream")]),
+        (712, vec![530, 531], vec![("railway", "rail")]),
+    ];
+    if roads {
+        ways.push((
+            710,
+            vec![520, 521],
+            vec![("highway", "tertiary"), ("ford", "yes")],
+        ));
+        ways.push((711, vec![521, 522], vec![("highway", "tertiary")]));
+    }
+    write_project(proj, dem_sloped(0.0, 0.0), &by_place(&nodes), &[], &ways)
 }
 
 /// How deep the trench of [`project_water_dip`] is, in metres.

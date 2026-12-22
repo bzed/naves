@@ -892,7 +892,7 @@ whole, so that the track keeps its 6 m to the road's edge with the road's own ve
   between a road and a track is the corridor step's.
 - **Held** (nothing of them moves): a bridge or a tunnel and the 25 m of road leading up to it on each side (on into the
   next stretch where the arm is shorter than that), the 10 m each side of a place where two of the lines cross (the block
-  and the barriers of a level crossing; a culvert where a stream runs under a road comes with the water stage), a
+  and the barriers of a level crossing), a
   roundabout, a road inside a lot, a way tagged `naves:keep=yes` (set in the editor or in `edits/ways.toml`, see
   [Project files](project-file.md); and not `naves:plan=yes`), an end at the map's edge, and the trackbed of an abandoned line (a gravel path on the old line: it stays where it is
   drawn, and a road keeps its side of it with the room of a path, so a moved road does not weave across it; a road

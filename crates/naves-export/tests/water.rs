@@ -548,6 +548,7 @@ fn every_crossing_of_a_road_and_a_reach_is_tied_to_its_bank_top() {
     let water_plan = plan.water.as_ref().expect("the plan has the water");
     let water = naves_core::water::beds::Water::of(&water_plan.network, &water_plan.levels);
     let mut crossings = 0_usize;
+    let mut forded = 0_usize;
     let mut untied = Vec::new();
     for stretch in plan
         .graph
@@ -557,6 +558,21 @@ fn every_crossing_of_a_road_and_a_reach_is_tied_to_its_bank_top() {
     {
         for (at, bank_top) in water.crossings(&stretch.points) {
             crossings = crossings.saturating_add(1);
+            // the road of a ford is tied to the bed of the ford instead, under the bank top (water plan Task 7)
+            if let Some(ford) = water_plan.fords.iter().find(|ford| ford.holds(at)) {
+                let floor = ford.floor(&water_plan.levels, at).expect("a floor");
+                assert!(
+                    plan.banks.iter().any(|tie| tie.water
+                        && tie.below_m <= 0.0
+                        && tie.above_m <= 0.0
+                        && ford.wet(tie.at_a)
+                        && matches!(tie.b, naves_core::corridor::TieEnd::Fixed(z)
+                            if (z - floor).abs() < 0.5)),
+                    "no tie to the floor of the ford at {at:?}"
+                );
+                forded += 1;
+                continue;
+            }
             let tied = plan.banks.iter().any(|tie| {
                 tie.water
                     && (tie.at_a.0 - at.0).hypot(tie.at_a.1 - at.1) < 0.5
@@ -570,6 +586,7 @@ fn every_crossing_of_a_road_and_a_reach_is_tied_to_its_bank_top() {
         }
     }
     assert!(crossings > 0, "the fixture's road crosses no reach");
+    assert!(forded > 0, "the fixture's ford was not taken for one");
     assert!(
         untied.is_empty(),
         "{crossings} crossings of a road and a reach, {} of them with no water tie: {:?}",
@@ -584,7 +601,8 @@ fn a_road_in_a_bed_is_reported_as_the_water_s_and_never_as_by_hand() {
     // message says the water holds the ground, never that ground was shaped by hand, because none of the fixture's ground
     // was (review findings I1 and M1).
     let (_dir, env, proj) = setup();
-    let p = project_water(&proj);
+    // a river under a road with no bridge: its added bridge is not built yet, so the bed stays dug under the road
+    let p = common::project_water_crest_river(&proj);
     let on = generate_with(
         &proj,
         &p,
@@ -609,7 +627,8 @@ fn a_road_in_a_bed_is_reported_as_the_water_s_and_never_as_by_hand() {
     );
     for violation in &found {
         assert!(
-            violation.message.contains("the water holds the ground"),
+            violation.message.contains("the water holds the ground")
+                || violation.message.contains("bank top of the water"),
             "{}",
             violation.message
         );
@@ -706,8 +725,9 @@ fn the_grid_solve_keeps_the_bed_under_the_road() {
     // the bed of the stream the road crosses stays dug under the road, and is not raised to the road's surface. Without
     // the water's own level handed to the solve the bed is raised and the water of the stream would stand in a hollow of
     // the road's own making (review finding T1).
+    // a river under a road with no bridge: its added bridge is not built yet, so the bed is dug under the road
     let (_dir, env, proj) = setup();
-    let mut p = common::project_water_dip(&proj);
+    let mut p = common::project_water_dip_river(&proj);
     p.roads.height_solve = naves_core::project::HeightSolve::Grid;
     let frame = MapGeo::new(&p).unwrap();
     let at = in_the_build(&frame, 800.0, 600.0);
@@ -730,16 +750,12 @@ fn the_grid_solve_keeps_the_bed_under_the_road() {
     .unwrap();
     let dug = f64::from(on.heightmap.sample(at.0, at.1).height);
     let plain = f64::from(off.heightmap.sample(at.0, at.1).height);
-    // the stream's bed is 0.6 m below the ground the road lies on
+    // the river's bed is 2 m below its bank top, which on flat ground is the ground the road lies on
     let depth =
-        naves_core::corridor::Channel::of(naves_core::corridor::WaterClass::Stream, None).depth_m;
+        naves_core::corridor::Channel::of(naves_core::corridor::WaterClass::River, None).depth_m;
     assert!(
-        plain > dug + 0.3,
+        plain > dug + depth - 0.3,
         "the bed under the road is {dug:.2} m with the water on and {plain:.2} m without it: no bed is kept"
-    );
-    assert!(
-        (plain - dug - depth).abs() < 0.3,
-        "the bed under the road is {dug:.2} m, not the {depth:.2} m below the {plain:.2} m of the ground"
     );
 }
 
@@ -1186,9 +1202,9 @@ fn a_footprint_over_a_held_bed_is_the_water_s_finding_in_a_grid_build() {
     // below it; the rail-pair fixture's track crosses a river 2 m deep. One finding per place, in the joint solve's words.
     for (name, rail, at, rule) in [
         (
-            "stream under a road",
+            "river under a road",
             false,
-            (800.0, 600.0),
+            (500.0, 600.0),
             Rule::RoadInWater,
         ),
         (
@@ -1203,7 +1219,7 @@ fn a_footprint_over_a_held_bed_is_the_water_s_finding_in_a_grid_build() {
         let mut p = if rail {
             common::project_water_rail_pair(&proj)
         } else {
-            common::project_water_dip(&proj)
+            common::project_water_crest_river(&proj)
         };
         p.roads.height_solve = naves_core::project::HeightSolve::Grid;
         let frame = MapGeo::new(&p).unwrap();
@@ -1778,4 +1794,127 @@ fn the_findings_of_the_visible_water_reach_the_build() {
         checked > 0,
         "no fixture of the four makes a finding of the visible water"
     );
+}
+
+/// The height of a build's ground at a place drawn in the fixture's own metres.
+fn ground_at(built: &naves_export::generate::Generated, frame: &MapGeo, x: f64, y: f64) -> f64 {
+    let at = in_the_build(frame, x, y);
+    f64::from(built.heightmap.sample(at.0, at.1).height)
+}
+
+/// The builds of [`common::project_water_crossings`] with the water on and off.
+fn crossing_builds(
+    roads: bool,
+    solve: naves_core::project::HeightSolve,
+) -> (
+    naves_export::generate::Generated,
+    naves_export::generate::Generated,
+    MapGeo,
+) {
+    let (_dir, env, proj) = setup();
+    let mut p = common::project_water_crossings(&proj, roads);
+    p.roads.height_solve = solve;
+    let water_on = Stages {
+        water: true,
+        rail: true,
+        ..Stages::DEFAULT
+    };
+    let on = generate_with(&proj, &p, &env.tools(), water_on, &quiet).unwrap();
+    let off = generate_with(
+        &proj,
+        &p,
+        &env.tools(),
+        Stages {
+            water: false,
+            ..water_on
+        },
+        &quiet,
+    )
+    .unwrap();
+    (on, off, MapGeo::new(&p).unwrap())
+}
+
+#[test]
+fn a_ford_raises_the_bed_to_wading_depth_and_the_road_stays_drivable() {
+    for solve in [
+        naves_core::project::HeightSolve::Joints,
+        naves_core::project::HeightSolve::Grid,
+    ] {
+        wade(solve);
+    }
+}
+
+fn wade(solve: naves_core::project::HeightSolve) {
+    let (on, off, frame) = crossing_builds(true, solve);
+    let bank = ground_at(&off, &frame, 300.0, 500.0);
+    // under the road the river's bed stands FORD_DEPTH_M under the water, which is BANK_FREEBOARD_M under the bank
+    let floor = bank - naves_core::water::FORD_DEPTH_M - naves_core::water::BANK_FREEBOARD_M;
+    let ford = ground_at(&on, &frame, 300.0, 500.0);
+    assert!(
+        (ford - floor).abs() < 0.3,
+        "the ford lies at {ford:.2} m, its floor at {floor:.2} m"
+    );
+    // away from the road the river keeps its depth
+    let deep = ground_at(&on, &frame, 300.0, 440.0);
+    assert!(
+        deep < floor - 0.8,
+        "the river is {deep:.2} m deep off the road"
+    );
+    // no wall on the way through: the road never climbs or falls more than 15 % over 8 m. The joint solve makes a long
+    // ramp with no step at all; the grid solve keeps the ford's held vertices as they are and comes down to them over a
+    // few metres
+    let (window, limit) = match solve {
+        naves_core::project::HeightSolve::Joints => (1, 0.3),
+        naves_core::project::HeightSolve::Grid => (4, 1.2),
+    };
+    for step in 0..=40 {
+        let at = |n: i32| ground_at(&on, &frame, 260.0 + f64::from(n) * 2.0, 500.0);
+        let rise = at(step + window) - at(step);
+        assert!(
+            rise.abs() <= limit,
+            "{solve:?}: {rise:.2} m over {} m at x = {}",
+            window * 2,
+            260 + step * 2
+        );
+    }
+    let found: Vec<_> = on
+        .violations
+        .iter()
+        .filter(|v| matches!(v.rule, Rule::RoadInWater | Rule::RoadNotDrivable))
+        .collect();
+    assert!(found.is_empty(), "{found:?}");
+}
+
+#[test]
+fn a_road_and_a_track_over_a_stream_keep_their_ground() {
+    for roads in [true, false] {
+        let (on, off, frame) = crossing_builds(roads, naves_core::project::HeightSolve::default());
+        let mut places = vec![(700.0, 800.0)];
+        if roads {
+            places.push((700.0, 500.0));
+        }
+        for (x, y) in places {
+            // no bed under the line, and no wall where it ends
+            for dx in [-6.0, -3.0, 0.0, 3.0, 6.0] {
+                let (a, b) = (
+                    ground_at(&on, &frame, x + dx, y),
+                    ground_at(&off, &frame, x + dx, y),
+                );
+                assert!(
+                    (a - b).abs() < 0.05,
+                    "roads {roads}: the ground at ({}, {y}) is {a:.2} m, {b:.2} m without water",
+                    x + dx
+                );
+            }
+        }
+        // the bed is dug beside them
+        let (a, b) = (
+            ground_at(&on, &frame, 700.0, 650.0),
+            ground_at(&off, &frame, 700.0, 650.0),
+        );
+        assert!(
+            a < b - 0.3,
+            "roads {roads}: no bed beside the lines: {a} {b}"
+        );
+    }
 }

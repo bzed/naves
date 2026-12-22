@@ -585,6 +585,9 @@ struct Read {
     /// The areas water lies in (lakes, ponds, reservoirs, the areas of rivers and the wetlands) with their ids and their
     /// holes, in map metres; empty with the stage off (water plan Task 5).
     water_areas: Vec<naves_core::water::WaterArea>,
+    /// The ids of the road ways tagged `ford` other than `no`; empty with the water stage off (the road ways do not keep
+    /// the tag).
+    ford_ways: BTreeSet<i64>,
     /// What the edits of `edits/ways.toml` did.
     edits: EditReport,
     /// The added or modified ways none of whose nodes lies on the map, with the `(lat, lon)` of their first node.
@@ -724,6 +727,20 @@ pub(crate) fn read_source_with(
     })
 }
 
+/// The ids of the road ways tagged `ford` other than `no`, read with the water stage on.
+fn ford_ways(data: Option<&OsmData>, water: bool) -> BTreeSet<i64> {
+    data.filter(|_| water).map_or_else(BTreeSet::new, |data| {
+        data.ways
+            .values()
+            .filter(|way| {
+                way.tags.contains_key("highway")
+                    && way.tags.get("ford").is_some_and(|ford| ford != "no")
+            })
+            .map(|way| way.id)
+            .collect()
+    })
+}
+
 #[expect(
     clippy::too_many_arguments,
     reason = "one input per source and switch, as the reads of the build need them"
@@ -781,6 +798,7 @@ fn read_features(
         features,
         water_features,
         water_areas,
+        ford_ways: ford_ways(data, water),
         water: water_lines(&source.ways, frame, map_size),
         bridge_water: bridge_water_lines(&source.ways, frame, map_size),
         outside: ways_outside(&source.ways, &source.edits, frame, map_size),
@@ -1136,6 +1154,8 @@ fn water_in_reading(
         network,
         findings,
         lake_depth_m,
+        features: read.water_features.clone(),
+        ford_ways: read.ford_ways.clone(),
     })
 }
 
@@ -1170,7 +1190,124 @@ fn water_plan(
         planes,
         lake_depth_m: input.lake_depth_m,
         findings,
+        crossings: Vec::new(),
+        spans: BTreeMap::new(),
+        fords: Vec::new(),
+        features: input.features,
+        ford_ways: input.ford_ways,
     }
+}
+
+/// Classifies the crossings of the roads of `graph` and the rails of `rails` with the water of `plan` (water plan Task
+/// 7): the crossings and the fords the height solves read. `features` are the roads and rails of the map.
+fn cross_water(
+    plan: &mut WaterPlan,
+    graph: &RoadGraph,
+    rails: &naves_core::roadnet::Rails,
+    features: &[Feature],
+    cell_m: f64,
+) {
+    let _span = tracing::debug_span!("fn.cross_water").entered();
+    let all: Vec<Feature> = features.iter().chain(&plan.features).cloned().collect();
+    plan.crossings =
+        naves_core::water::crossings::classify(graph, rails, &plan.network, &all, &plan.ford_ways);
+    let tracks = tracks_per_stretch(features);
+    let crossed = naves_core::water::crossings::Crossed {
+        graph,
+        rails,
+        net: &plan.network,
+        features: &all,
+        tracks: &tracks,
+        cell_m,
+    };
+    plan.fords =
+        naves_core::water::crossings::leave_out(&plan.crossings, &crossed, &|_| false).fords;
+}
+
+/// The spans the culverts and the fords of `plan` take of its reaches. `graph` and `rails` are those
+/// [`cross_water`] read; `built` and `built_rails` are the lines as they were placed in the end, so that a crossing a
+/// dip bridged takes no span.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the lines the crossings were read on and the ones that were built"
+)]
+fn take_spans(
+    plan: &mut WaterPlan,
+    graph: &RoadGraph,
+    rails: &naves_core::roadnet::Rails,
+    built: &RoadGraph,
+    built_rails: &naves_core::roadnet::Rails,
+    features: &[Feature],
+    cell_m: f64,
+    progress: &dyn Fn(&str),
+) {
+    let _span = tracing::debug_span!("fn.take_spans").entered();
+    let all: Vec<Feature> = features.iter().chain(&plan.features).cloned().collect();
+    let decks = |lines: &[naves_core::roadnet::Stretch]| -> Vec<Vec<(f64, f64)>> {
+        lines
+            .iter()
+            .filter(|s| s.bridge)
+            .map(|s| s.points.clone())
+            .collect()
+    };
+    let (road_decks, rail_decks) = (decks(&built.stretches), decks(&built_rails.stretches));
+    let covered = |c: &naves_core::water::crossings::WaterCrossing| {
+        let decks = if c.rail { &rail_decks } else { &road_decks };
+        decks.iter().any(|line| {
+            line.windows(2)
+                .any(|pair| matches!(pair, [a, b] if distance_to_segment(c.at, *a, *b) < 1.0))
+        })
+    };
+    let tracks = tracks_per_stretch(features);
+    let crossed = naves_core::water::crossings::Crossed {
+        graph,
+        rails,
+        net: &plan.network,
+        features: &all,
+        tracks: &tracks,
+        cell_m,
+    };
+    let taken = naves_core::water::crossings::leave_out(&plan.crossings, &crossed, &covered);
+    progress(&crossing_report(&plan.crossings, &taken));
+    plan.spans = taken.spans;
+    plan.fords = taken.fords;
+}
+
+/// The progress line of the crossings: what there is of each kind, and the spans taken for them.
+fn crossing_report(
+    crossings: &[naves_core::water::crossings::WaterCrossing],
+    taken: &naves_core::water::crossings::LeftOut,
+) -> String {
+    use naves_core::water::crossings::CrossingKind;
+    let count = |rail: bool, kind: CrossingKind| {
+        crossings
+            .iter()
+            .filter(|c| c.rail == rail && c.kind == kind)
+            .count()
+    };
+    let of = |rail: bool| {
+        format!(
+            "{} bridge, {} added bridge, {} culvert, {} ford",
+            count(rail, CrossingKind::Bridge { added: false }),
+            count(rail, CrossingKind::Bridge { added: true }),
+            count(rail, CrossingKind::Culvert),
+            count(rail, CrossingKind::Ford)
+        )
+    };
+    let spans: Vec<f64> = taken
+        .spans
+        .values()
+        .flatten()
+        .map(|s| s.to_m - s.from_m)
+        .collect();
+    format!(
+        "Water crossings: road {}; rail {}; {} spans, the longest {:.0} m, {} cut off at the limit",
+        of(false),
+        of(true),
+        spans.len(),
+        spans.iter().copied().fold(0.0_f64, f64::max),
+        taken.capped
+    )
 }
 
 /// The water lines the corridor step moved, keyed the way the flow network names a reach
@@ -1199,6 +1336,8 @@ fn water_line_map(lines: &[WaterLine]) -> BTreeMap<String, Vec<(f64, f64)>> {
 fn water_ties(
     graph: &RoadGraph,
     water: &naves_core::water::beds::Water<'_>,
+    levels: &naves_core::water::levels::Levels,
+    fords: &[naves_core::water::crossings::FordZone],
 ) -> Vec<naves_core::corridor::BankTie> {
     let _span = tracing::debug_span!("fn.water_ties").entered();
     let mut out: Vec<naves_core::corridor::BankTie> = Vec::new();
@@ -1227,6 +1366,10 @@ fn water_ties(
             }
             places.push((p.0, p.1, bank_top));
         }
+        // a ford: the road goes through the water on its raised bed (water plan Task 7, ruling 7), so where it is in
+        // the channel there is no bank top to stay above, and in the bed it is held to the bed's height
+        places.retain(|&(x, y, _)| !fords.iter().any(|ford| ford.holds((x, y))));
+        out.extend(ford_ties(stretch, levels, fords));
         for (x, y, bank_top) in places {
             out.push(naves_core::corridor::BankTie {
                 at_a: (x, y),
@@ -1241,6 +1384,74 @@ fn water_ties(
         }
     }
     out
+}
+
+/// The ties of the stretch `stretch` in the fords: one every [`naves_core::corridor::TIE_STEP_M`] metres of it in the
+/// water, to the height of the ford's bed, with no room above or below.
+fn ford_ties(
+    stretch: &naves_core::roadnet::Stretch,
+    levels: &naves_core::water::levels::Levels,
+    fords: &[naves_core::water::crossings::FordZone],
+) -> Vec<naves_core::corridor::BankTie> {
+    let mut out: Vec<naves_core::corridor::BankTie> = Vec::new();
+    if fords.is_empty() {
+        return out;
+    }
+    let tie = |p: (f64, f64), height: f64| naves_core::corridor::BankTie {
+        at_a: p,
+        a: stretch.id.clone(),
+        at_b: p,
+        b: naves_core::corridor::TieEnd::Fixed(height),
+        below_m: 0.0,
+        above_m: 0.0,
+        water: true,
+    };
+    for ford in fords {
+        // the places of the stretch in the water of this ford, read finely: the bed of a stream is narrow
+        let wet: Vec<(f64, f64)> = points_along(&stretch.points, 1.0)
+            .into_iter()
+            .filter(|&p| ford.wet(p))
+            .collect();
+        let mut last: Option<(f64, f64)> = None;
+        for &p in &wet {
+            if last.is_some_and(|q| {
+                (q.0 - p.0).hypot(q.1 - p.1) < naves_core::corridor::TIE_STEP_M / 2.0
+            }) {
+                continue;
+            }
+            if let Some(height) = ford.floor(levels, p) {
+                out.push(tie(p, height));
+                last = Some(p);
+            }
+        }
+    }
+    out
+}
+
+/// How far a road may miss the bed of its ford before it is told, in metres.
+const FORD_TOL_M: f64 = 0.25;
+
+/// How a finding of a ford begins.
+const FORD_MISS: &str = "the road cannot be brought to the bed of its ford";
+
+/// The `road_in_water` findings of the ties of the fords: where a road could not be brought to the bed of its ford.
+fn ford_tie_findings(excesses: &[naves_core::corridor::BankExcess]) -> Vec<Violation> {
+    excesses
+        .iter()
+        .filter(|excess| excess.over_m.abs() > FORD_TOL_M)
+        .map(|excess| Violation {
+            rule: Rule::RoadInWater,
+            at: excess.at,
+            message: format!(
+                "{FORD_MISS}: the road {} lies {:.2} m {} it at ({:.0}, {:.0}), which its own limits do not let it change",
+                excess.a,
+                excess.over_m.abs(),
+                if excess.over_m > 0.0 { "above" } else { "below" },
+                excess.at.0,
+                excess.at.1
+            ),
+        })
+        .collect()
 }
 
 /// The points of `points` every `step_m` metres along the line, and its last point.
@@ -2010,6 +2221,10 @@ pub struct WaterIn {
     pub findings: Vec<Violation>,
     /// The project's `[water] lake_depth_m`: the depth of a lake's bed below its level.
     pub lake_depth_m: f64,
+    /// The waterways and their points, which the crossings read the fords from.
+    pub features: Vec<Feature>,
+    /// The ids of the road ways tagged `ford`.
+    pub ford_ways: BTreeSet<i64>,
 }
 
 /// The water of a build's map: the flow network on the lines the corridor step moved, the levels along it, and what
@@ -2028,6 +2243,16 @@ pub struct WaterPlan {
     /// What the network and the levels found (`waterway_uphill` and the network's own findings): the findings of the
     /// stage, which the next task brings into the report.
     pub findings: Vec<Violation>,
+    /// Where roads and rails cross the water and what is made there (water plan Task 7).
+    pub crossings: Vec<naves_core::water::crossings::WaterCrossing>,
+    /// What the culverts and the fords take of the reaches: the beds and the water pieces read the same spans.
+    pub spans: naves_core::water::crossings::Spans,
+    /// The fords, which the height solves tie the road to.
+    pub fords: Vec<naves_core::water::crossings::FordZone>,
+    /// The waterways and their points, as in [`WaterIn::features`].
+    pub features: Vec<Feature>,
+    /// As in [`WaterIn::ford_ways`].
+    pub ford_ways: BTreeSet<i64>,
 }
 
 /// The roads as they are built: the final graph, its placement and what was decided about the dips.
@@ -2270,10 +2495,7 @@ fn plan_roads_from(
         )
     };
     // the water of the map, on the lines the corridor step made (ruling 8)
-    let water = water_in.map(|input| water_plan(input, &water_lines, base, catalog, progress));
-    let water_at = water
-        .as_ref()
-        .map(|plan| naves_core::water::beds::Water::of(&plan.network, &plan.levels));
+    let mut water = water_in.map(|input| water_plan(input, &water_lines, base, catalog, progress));
     if reroute.is_some() {
         progress(&format!(
             "Planning the tight curves ({:.1} s)",
@@ -2385,6 +2607,15 @@ fn plan_roads_from(
             rail_track = Some(carry_widening(rail_track.take(), track));
         }
     }
+    // where the roads and the rails cross the water, on the lines as they are now (water plan Task 7)
+    let cell_m = f64::from(base.cell_m);
+    if let Some(plan) = water.as_mut() {
+        cross_water(plan, &widened, &rails, features, cell_m);
+    }
+    let crossed_rails = rails.clone();
+    let water_at = water
+        .as_ref()
+        .map(|plan| naves_core::water::beds::Water::of(&plan.network, &plan.levels));
     // the bank ties of the lines as they are placed (spec 6.2): two members side by side may differ in height by no
     // more than the slope between them takes. They are made once, from the lines and the ground the height solve is
     // given, so that a tie and the rows it joins come from the same place
@@ -2392,8 +2623,8 @@ fn plan_roads_from(
     let bank_ties_of = |graph: &RoadGraph, rails: &naves_core::roadnet::Rails| {
         let mut ties = banks_of(graph, rails, bridge_water, catalog, &tracks);
         // and the water's own floor: a road that lies in the bed of a reach or a lake is held at or above its bank top
-        if let Some(water) = water_at.as_ref() {
-            ties.extend(water_ties(graph, water));
+        if let Some((water, plan)) = water_at.as_ref().zip(water.as_ref()) {
+            ties.extend(water_ties(graph, water, &plan.levels, &plan.fords));
         }
         ties
     };
@@ -2619,6 +2850,19 @@ fn plan_roads_from(
         );
     } else {
         mark_placed(&mut placed.net.bridge_fits, &placed.net.roads, &widened);
+    }
+    drop(water_at);
+    if let Some(plan) = water.as_mut() {
+        take_spans(
+            plan,
+            &widened,
+            &crossed_rails,
+            &graph,
+            &rails,
+            features,
+            cell_m,
+            progress,
+        );
     }
     Ok(RoadPlan {
         graph,
@@ -6593,12 +6837,11 @@ impl Dug {
         let carved = plan.as_ref().map(|plan| {
             let _span = tracing::debug_span!("stage.water_beds").entered();
             let started = std::time::Instant::now();
-            // no span is left out yet: the crossings that take a bed are Task 7's
             let (carved, findings) = naves_core::water::beds::carve(
                 base,
                 &plan.network,
                 &plan.levels,
-                &BTreeMap::new(),
+                &plan.spans,
                 plan.lake_depth_m,
                 &plan.planes,
             );
@@ -6692,12 +6935,38 @@ fn place_roads(
     } else {
         None
     };
-    let no_roads_water = match (has_roads, no_roads_catalog.as_ref()) {
+    let mut no_roads_water = match (has_roads, no_roads_catalog.as_ref()) {
         (false, Some(catalog)) => water_in
             .take()
             .map(|input| water_plan(input, &[], base, catalog, progress)),
         _ => None,
     };
+    // a railway crosses the water of a map without roads too (water plan Task 7)
+    if !has_roads
+        && stages.rail
+        && let Some(plan) = no_roads_water.as_mut()
+    {
+        let rails = split_rails(&build_graph(features)).1;
+        let roads = RoadGraph::default();
+        let cell_m = f64::from(base.cell_m);
+        cross_water(plan, &roads, &rails, features, cell_m);
+        take_spans(
+            plan, &roads, &rails, &roads, &rails, features, cell_m, progress,
+        );
+    } else if !has_roads && let Some(plan) = no_roads_water.as_mut() {
+        let roads = RoadGraph::default();
+        let rails = naves_core::roadnet::Rails::default();
+        take_spans(
+            plan,
+            &roads,
+            &rails,
+            &roads,
+            &rails,
+            features,
+            f64::from(base.cell_m),
+            progress,
+        );
+    }
     let dug = Dug::dig(no_roads_water, base, progress);
     if !has_roads {
         // a project with railways and no road: there is no road stage to run, the rails are the ones the graph holds;
@@ -6847,6 +7116,8 @@ fn place_roads(
             .collect()
     };
     let water_at = dug.at();
+    let fords: &[naves_core::water::crossings::FordZone] =
+        dug.plan.as_ref().map_or(&[], |plan| &plan.fords);
     let patches = level_patches(&junctions, f64::from(base.cell_m));
     // the lots' smooth ground is a polygon patch beside the discs of the junctions
     let lot_patches = net
@@ -6917,7 +7188,14 @@ fn place_roads(
                 &banks,
                 // the water's own rule: no ground of a road's footprint lies below the surface of the water there
                 // (ruling F9, the same levels the beds and the water ties read)
-                &|x, y| water_level_at(water_at.as_ref(), x, y),
+                // a ford's road goes under the surface on purpose
+                &|x, y| {
+                    if fords.iter().any(|ford| ford.holds((x, y))) {
+                        None
+                    } else {
+                        water_level_at(water_at.as_ref(), x, y)
+                    }
+                },
                 // the ground the game gets and the vertices the water holds (the hand's win a vertex they share with a
                 // bed, ruling I1), so the beds are not filled again
                 Some((beds_ground, &beds_only)),
@@ -8681,7 +8959,7 @@ pub(crate) fn generate_in_pool(
             &plan.planes,
             catalog,
             project.vegetation.seed,
-            &BTreeMap::new(),
+            &plan.spans,
         ))
     });
     let placed_edits = apply_object_edits(
@@ -8952,152 +9230,169 @@ pub(crate) fn generate_in_pool(
     };
 
     progress("Checking the roads");
-    let (pieces, steep_paths, violations) = {
-        let _span = tracing::debug_span!("stage.check_roads").entered();
-        let pieces = check_roads_on_terrain(
-            &roads.net,
-            &heightmap,
-            &base,
-            &side_slopes(&roads.net, &base),
-        );
-        let steep_paths = check_walkable(&features, &heightmap);
-        let empty = Conformed {
-            heightmap: heightmap.clone(),
-            max_cut_m: 0.0,
-            max_fill_m: 0.0,
-            conflicts: Vec::new(),
-            capped: Vec::new(),
-            buried: Vec::new(),
-            floating: Vec::new(),
+    let (pieces, steep_paths, violations) =
+        {
+            let _span = tracing::debug_span!("stage.check_roads").entered();
+            let pieces = check_roads_on_terrain(
+                &roads.net,
+                &heightmap,
+                &base,
+                &side_slopes(&roads.net, &base),
+            );
+            let steep_paths = check_walkable(&features, &heightmap);
+            let empty = Conformed {
+                heightmap: heightmap.clone(),
+                max_cut_m: 0.0,
+                max_fill_m: 0.0,
+                conflicts: Vec::new(),
+                capped: Vec::new(),
+                buried: Vec::new(),
+                floating: Vec::new(),
+            };
+            let water = sources
+                .osm
+                .as_ref()
+                .map_or(&[][..], |o| o.polygons.as_slice());
+            let mut violations = check_roads(
+                &roads.net,
+                &roads.profiles,
+                &roads.junctions,
+                roads.conformed.as_ref().unwrap_or(&empty),
+                &pieces,
+                &steep_paths,
+                &orphans,
+                water,
+                &frame,
+                &roads.dips,
+            );
+            if let Some(report) = roads.net.lots.as_ref() {
+                violations.extend(lot_violations(report, &roads.net.clean));
+                sort_violations(&mut violations);
+            }
+            // the grid height solve reports what its rules had to give way on itself; the per-joint solve reports through the
+            // shaping above
+            if !roads.grid_findings.is_empty() {
+                violations.append(&mut roads.grid_findings);
+                sort_violations(&mut violations);
+            }
+            // and the water stage's own: the network, the levels and the beds (`waterway_uphill`, `lake_too_shallow`)
+            if let Some(water) = roads
+                .water
+                .as_mut()
+                .filter(|plan| !plan.findings.is_empty())
+            {
+                violations.append(&mut water.findings);
+                sort_violations(&mut violations);
+            }
+            // and what the visible water found: the trough that does not close within the crest of its channel, and the
+            // water wider than the pieces may cover within its own banks (water plan Task 6, ruling 13)
+            if !water_findings.is_empty() {
+                violations.append(&mut water_findings);
+                sort_violations(&mut violations);
+            }
+            if let Some(built) = planted.as_ref().filter(|b| !b.violations.is_empty()) {
+                violations.extend(built.violations.iter().cloned());
+                sort_violations(&mut violations);
+            }
+            // what no real bridge can be: a deck end far above its ground, a road far below a deck (both only reported)
+            let mut implausible = plausibility_findings(&roads, &rail_track.rails, &base);
+            if !implausible.is_empty() {
+                violations.append(&mut implausible);
+                sort_violations(&mut violations);
+            }
+            // a bank tie the height solve gave up: the road cannot come to the track's height there
+            // the ties of a ford are told apart: a ford's road is in the water on purpose
+            let fords = roads
+                .water
+                .as_ref()
+                .map_or(&[][..], |plan| plan.fords.as_slice());
+            let (in_ford, others): (Vec<_>, Vec<_>) =
+                roads.profiles.banks.iter().cloned().partition(|excess| {
+                    excess.water && fords.iter().any(|ford| ford.holds(excess.at))
+                });
+            // the road pieces and the earthwork conflicts in the wet part of a ford are no finding
+            if !fords.is_empty() {
+                violations.retain(|v| {
+                    v.rule != Rule::RoadInWater || !fords.iter().any(|ford| ford.wet(v.at))
+                });
+            }
+            let mut tie_findings = bank_tie_findings(&others);
+            tie_findings.extend(ford_tie_findings(&in_ford));
+            if !tie_findings.is_empty() {
+                violations.append(&mut tie_findings);
+                sort_violations(&mut violations);
+            }
+            // the corridor step's own findings (spec 5.5, plan Task 15): the runs it can explain and the ones it cannot, what
+            // it cut out of a railway's bed, and a moved road whose cut or fill is large
+            if let Some(report) = corridor.as_mut() {
+                // a platform that is not placed is a cause the step knows, and the platforms are laid after it ran (plan Task 16)
+                report.unplaced_platforms = rail_track.platform_dropped.iter().cloned().collect();
+            }
+            let report = corridor.as_ref();
+            let mut corridor_findings = clearance_findings(
+                &rail_track.clearance,
+                report,
+                &rail_track.on_road_runs,
+                &rail_track.rails,
+            );
+            corridor_findings.extend(dropped_findings(report));
+            corridor_findings.extend(trackbed_findings(report));
+            corridor_findings.extend(in_water_findings(report));
+            corridor_findings.extend(knot_findings(report));
+            corridor_findings.extend(earthwork_findings(report, &pieces, &roads.net.roads));
+            if !corridor_findings.is_empty() {
+                violations.append(&mut corridor_findings);
+                sort_violations(&mut violations);
+            }
+            // a run of pieces on a road that the corridor step explains is that exception, not a `rail_piece_on_road`
+            let mut on_road = rail_track.on_road_findings(report);
+            if !on_road.is_empty() {
+                rail_track.violations.append(&mut on_road);
+                sort_violations(&mut rail_track.violations);
+            }
+            if !rail_track.violations.is_empty()
+                || !rail_track.platform_violations.is_empty()
+                || !rail_track.point_violations.is_empty()
+            {
+                violations.append(&mut rail_track.violations);
+                violations.append(&mut rail_track.platform_violations);
+                violations.append(&mut rail_track.point_violations);
+                sort_violations(&mut violations);
+            }
+            let found = roads.conformed.as_ref().map_or_else(Vec::new, |conformed| {
+                rail_bed_violations(
+                    &RailCheck {
+                        beds: &rail_beds,
+                        ids: &rail_ids,
+                        net: &roads.net,
+                        road_strips: &roads.profiles.strips,
+                        base: &base,
+                        shaped: &conformed.heightmap,
+                    },
+                    &violations,
+                )
+            });
+            if !found.is_empty() {
+                violations.extend(found);
+                sort_violations(&mut violations);
+            }
+            let found = edit_violations(&edits, &edits_outside, &terrain, &frame);
+            if !found.is_empty() {
+                violations.extend(found);
+                sort_violations(&mut violations);
+            }
+            let objects_found = object_violations(
+                &placed_edits.models_outside,
+                &placed_edits.bridges_outside,
+                &placed_edits.broken,
+                &frame,
+            );
+            if !objects_found.is_empty() {
+                violations.extend(objects_found);
+                sort_violations(&mut violations);
+            }
+            (pieces, steep_paths, violations)
         };
-        let water = sources
-            .osm
-            .as_ref()
-            .map_or(&[][..], |o| o.polygons.as_slice());
-        let mut violations = check_roads(
-            &roads.net,
-            &roads.profiles,
-            &roads.junctions,
-            roads.conformed.as_ref().unwrap_or(&empty),
-            &pieces,
-            &steep_paths,
-            &orphans,
-            water,
-            &frame,
-            &roads.dips,
-        );
-        if let Some(report) = roads.net.lots.as_ref() {
-            violations.extend(lot_violations(report, &roads.net.clean));
-            sort_violations(&mut violations);
-        }
-        // the grid height solve reports what its rules had to give way on itself; the per-joint solve reports through the
-        // shaping above
-        if !roads.grid_findings.is_empty() {
-            violations.append(&mut roads.grid_findings);
-            sort_violations(&mut violations);
-        }
-        // and the water stage's own: the network, the levels and the beds (`waterway_uphill`, `lake_too_shallow`)
-        if let Some(water) = roads
-            .water
-            .as_mut()
-            .filter(|plan| !plan.findings.is_empty())
-        {
-            violations.append(&mut water.findings);
-            sort_violations(&mut violations);
-        }
-        // and what the visible water found: the trough that does not close within the crest of its channel, and the
-        // water wider than the pieces may cover within its own banks (water plan Task 6, ruling 13)
-        if !water_findings.is_empty() {
-            violations.append(&mut water_findings);
-            sort_violations(&mut violations);
-        }
-        if let Some(built) = planted.as_ref().filter(|b| !b.violations.is_empty()) {
-            violations.extend(built.violations.iter().cloned());
-            sort_violations(&mut violations);
-        }
-        // what no real bridge can be: a deck end far above its ground, a road far below a deck (both only reported)
-        let mut implausible = plausibility_findings(&roads, &rail_track.rails, &base);
-        if !implausible.is_empty() {
-            violations.append(&mut implausible);
-            sort_violations(&mut violations);
-        }
-        // a bank tie the height solve gave up: the road cannot come to the track's height there
-        let mut tie_findings = bank_tie_findings(&roads.profiles.banks);
-        if !tie_findings.is_empty() {
-            violations.append(&mut tie_findings);
-            sort_violations(&mut violations);
-        }
-        // the corridor step's own findings (spec 5.5, plan Task 15): the runs it can explain and the ones it cannot, what
-        // it cut out of a railway's bed, and a moved road whose cut or fill is large
-        if let Some(report) = corridor.as_mut() {
-            // a platform that is not placed is a cause the step knows, and the platforms are laid after it ran (plan Task 16)
-            report.unplaced_platforms = rail_track.platform_dropped.iter().cloned().collect();
-        }
-        let report = corridor.as_ref();
-        let mut corridor_findings = clearance_findings(
-            &rail_track.clearance,
-            report,
-            &rail_track.on_road_runs,
-            &rail_track.rails,
-        );
-        corridor_findings.extend(dropped_findings(report));
-        corridor_findings.extend(trackbed_findings(report));
-        corridor_findings.extend(in_water_findings(report));
-        corridor_findings.extend(knot_findings(report));
-        corridor_findings.extend(earthwork_findings(report, &pieces, &roads.net.roads));
-        if !corridor_findings.is_empty() {
-            violations.append(&mut corridor_findings);
-            sort_violations(&mut violations);
-        }
-        // a run of pieces on a road that the corridor step explains is that exception, not a `rail_piece_on_road`
-        let mut on_road = rail_track.on_road_findings(report);
-        if !on_road.is_empty() {
-            rail_track.violations.append(&mut on_road);
-            sort_violations(&mut rail_track.violations);
-        }
-        if !rail_track.violations.is_empty()
-            || !rail_track.platform_violations.is_empty()
-            || !rail_track.point_violations.is_empty()
-        {
-            violations.append(&mut rail_track.violations);
-            violations.append(&mut rail_track.platform_violations);
-            violations.append(&mut rail_track.point_violations);
-            sort_violations(&mut violations);
-        }
-        let found = roads.conformed.as_ref().map_or_else(Vec::new, |conformed| {
-            rail_bed_violations(
-                &RailCheck {
-                    beds: &rail_beds,
-                    ids: &rail_ids,
-                    net: &roads.net,
-                    road_strips: &roads.profiles.strips,
-                    base: &base,
-                    shaped: &conformed.heightmap,
-                },
-                &violations,
-            )
-        });
-        if !found.is_empty() {
-            violations.extend(found);
-            sort_violations(&mut violations);
-        }
-        let found = edit_violations(&edits, &edits_outside, &terrain, &frame);
-        if !found.is_empty() {
-            violations.extend(found);
-            sort_violations(&mut violations);
-        }
-        let objects_found = object_violations(
-            &placed_edits.models_outside,
-            &placed_edits.bridges_outside,
-            &placed_edits.broken,
-            &frame,
-        );
-        if !objects_found.is_empty() {
-            violations.extend(objects_found);
-            sort_violations(&mut violations);
-        }
-        (pieces, steep_paths, violations)
-    };
     let osm = match copy.as_ref() {
         Some((data, manifest)) => {
             Some(summarize(data, manifest, &frame).map_err(HeightmapError::from)?)
@@ -10552,6 +10847,28 @@ mod tests {
         );
         assert!(
             finding.message.contains("the track at (120, 0)"),
+            "{}",
+            finding.message
+        );
+    }
+
+    #[test]
+    fn a_road_that_cannot_reach_the_bed_of_its_ford_is_told_and_one_close_to_it_is_not() {
+        use naves_core::corridor::BankExcess;
+        let excess = |over_m| BankExcess {
+            at: (60.0, 40.0),
+            a: "road/7".to_owned(),
+            b: String::new(),
+            at_b: (60.0, 40.0),
+            over_m,
+            water: true,
+        };
+        assert_eq!(ford_tie_findings(&[excess(0.2), excess(-0.2)]), []);
+        let found = ford_tie_findings(&[excess(0.8)]);
+        let finding = found.first().unwrap();
+        assert_eq!(finding.rule, Rule::RoadInWater);
+        assert!(
+            finding.message.contains("0.80 m above"),
             "{}",
             finding.message
         );

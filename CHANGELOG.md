@@ -13,6 +13,13 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- **Roads and railways meet the water** (with the water stage, which is still off): where one crosses a river, a stream
+  or a creek, the crossing is taken as an OpenStreetMap bridge, a ford (`ford` on the road or on a node of both ways),
+  or a culvert. A stream or creek without a bridge, a `tunnel=culvert` run of the water and a bridge that is built as a
+  fill take the bed and the water pieces out under the line, so that the road stays on its own ground; a ford raises the
+  bed to 0.5 m of water with ramps of 1:3 and holds the road to it, and a road that cannot reach that is reported as
+  `road_in_water`. A river without a bridge keeps its dug bed for now; the bridge Náves will add there is not built yet.
+
 - **The water of a map is the game's own pieces**: every reach of a river or a stream is laid with a chain of the
   straight water pieces of the install (`river_24_*`, `stream_14_*`), scaled uniformly as the vanilla map scales them
   and pitched to the water surface up to 8° for a river and 35° for a stream, the game's own limits. The chain is the
