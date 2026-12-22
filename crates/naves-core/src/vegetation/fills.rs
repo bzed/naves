@@ -901,22 +901,22 @@ fn in_thicket(input: &VegetationInput<'_>, at: (f64, f64)) -> bool {
 /// grid for the forest, the cell of the grid for a tree group (it has no wood). The spacing and the choice of the
 /// model ask this one function, so that they agree.
 pub(super) fn stand_for(input: &VegetationInput<'_>, base: &str, at: (f64, f64)) -> stands::Stand {
-    stand_of_place(input.project, input.forest, base, at)
+    stands::stand_of(stand_key_of_place(input.project, input.forest, base, at))
 }
 
-/// [`stand_for`] without a [`VegetationInput`], for the forest floor.
-pub(super) fn stand_of_place(
+/// The key of the [`stand_for`] a place, without a [`VegetationInput`], for the forest floor.
+pub(super) fn stand_key_of_place(
     project: &Project,
     forest: &Forest,
     base: &str,
     at: (f64, f64),
-) -> stands::Stand {
+) -> u64 {
     let wood = if base == "forest" {
         forest.wood(at)
     } else {
         None
     };
-    stands::stand_at(project.vegetation.seed, &project.scale, wood, at)
+    stands::stand_key(project.vegetation.seed, &project.scale, wood, at)
 }
 
 /// The stand of a place and how closely its trees stand, for the preset key `key` (`forest`, `tree_group`): the

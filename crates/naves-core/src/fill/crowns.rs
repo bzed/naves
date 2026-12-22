@@ -271,6 +271,8 @@ struct Spot {
     /// The probability that a tree here stays after the thinning, from the `share`, which is asked when the place is
     /// first tried.
     keep: Option<f64>,
+    /// The scale of a tree here, from a hash of the place; computed when a model is first drawn for it.
+    scale: Option<f64>,
     /// The slope halves the probability.
     steep: bool,
     alive: bool,
@@ -473,6 +475,7 @@ fn spots_of(
             k,
             stand: stand.key,
             keep: None,
+            scale: None,
             steep: slope >= preset.half_density_from_deg,
             alive: true,
             usable: true,
@@ -519,7 +522,8 @@ impl Work<'_, '_, '_> {
     /// Places the trees of one stand until it is full in this tile.
     fn fill_stand(&mut self, stand: u64, mut list: Vec<usize>, trees: &mut Vec<Tree>) {
         let ctx = self.s.ctx;
-        list.sort_by_key(|&i| {
+        // the key holds a hash: compute it once per place, not once per comparison
+        list.sort_by_cached_key(|&i| {
             let n = self.spots.get(i).map_or(0, |s| s.n);
             (self.order_of(n), n)
         });
@@ -621,7 +625,13 @@ impl Work<'_, '_, '_> {
             self.retire(i);
             return Try::Dead;
         };
-        let scale = scale_of(preset, self.unit("scale", n));
+        let cached = self.spots.get(i).and_then(|s| s.scale);
+        let scale = cached.unwrap_or_else(|| scale_of(preset, self.unit("scale", n)));
+        if cached.is_none()
+            && let Some(spot) = self.spots.get_mut(i)
+        {
+            spot.scale = Some(scale);
+        }
         let placed = Placed {
             at,
             r: crown_radius(self.s.crown, &model, scale, preset.spacing_m),

@@ -102,7 +102,7 @@ fn roll(key: u64, purpose: &str) -> f64 {
     unit_of(hash_of(key, &[PART, purpose], (0, 0), 0))
 }
 
-fn stand_of(key: u64) -> Stand {
+pub(super) fn stand_of(key: u64) -> Stand {
     let age_roll = roll(key, "age");
     let age = if age_roll < YOUNG_BELOW {
         Age::Young
@@ -126,6 +126,11 @@ fn stand_of(key: u64) -> Stand {
 /// (`Wood::area_m2` is in map square metres). A scale of 0, NaN or negative counts as 1.
 #[must_use]
 pub fn stand_at(seed: u64, scale: &Scale, wood: Option<Wood>, at: (f64, f64)) -> Stand {
+    stand_of(stand_key(seed, scale, wood, at))
+}
+
+/// The key of the [`stand_at`] a place, for a caller that needs the stand's rolls only for some keys.
+pub(super) fn stand_key(seed: u64, scale: &Scale, wood: Option<Wood>, at: (f64, f64)) -> u64 {
     let h = horizontal(scale);
     let h = if h.is_finite() { h } else { 1.0 };
     if let Some(w) = wood {
@@ -133,7 +138,7 @@ pub fn stand_at(seed: u64, scale: &Scale, wood: Option<Wood>, at: (f64, f64)) ->
         if real_ha < SMALL_WOOD_BELOW_HA {
             let col = i32::try_from(w.first_cell.0).unwrap_or(i32::MAX);
             let row = i32::try_from(w.first_cell.1).unwrap_or(i32::MAX);
-            return stand_of(hash_of(seed, &[PART, "wood"], (col, row), 0));
+            return hash_of(seed, &[PART, "wood"], (col, row), 0);
         }
     }
     let at = (finite_or_zero(at.0), finite_or_zero(at.1));
@@ -172,7 +177,7 @@ pub fn stand_at(seed: u64, scale: &Scale, wood: Option<Wood>, at: (f64, f64)) ->
         }
     }
     let (_, cx, cy) = best.unwrap_or((0.0, ci, cj));
-    stand_of(hash_of(seed, &[PART, "grid"], (cx, cy), 0))
+    hash_of(seed, &[PART, "grid"], (cx, cy), 0)
 }
 
 fn usable(share: f64) -> f64 {

@@ -4,7 +4,7 @@
 //! The forest floor (design 5.4 and 9.9): the ground class under the trees of a forest cell.
 //!
 //! The floor follows the stand. It asks the functions that the choice of the trees asks: `site_of` for the
-//! altitude band, `dense_stand` for the conifer stands of design 9.6, `stand_of_place` for the stand and
+//! altitude band, `dense_stand` for the conifer stands of design 9.6, `stand_key_of_place` for the stand and
 //! `stand_weights` for the shares of its species, so that the two cannot drift apart. The floor is painted before
 //! the plant catalogue of the install is read, and before the lots and road beds are painted: it takes the leaf type
 //! of a species from the tags alone, so where a species has no model in the install the trees may differ from the
@@ -22,9 +22,10 @@ use crate::surface::{SurfaceClass, SurfaceGrid};
 use super::bands::{Band, has_trees};
 use super::fills::{
     band_species, dense_stand, has_tree_model, project_presets, site_of, stand_bands,
-    stand_of_place, stand_weights,
+    stand_key_of_place, stand_weights,
 };
 use super::forest::{Forest, is_forest_class};
+use super::stands;
 use super::tags::{Leaf, TreeTags};
 
 /// What [`paint_forest_floor`] reads.
@@ -82,11 +83,13 @@ impl Floor<'_> {
             return SurfaceClass::ForestConifer;
         };
         if self.crowned && has_trees(band) {
-            let stand = stand_of_place(input.project, input.forest, "forest", at);
+            // the stand's rolls are only needed for a key that the cache does not know
+            let key = stand_key_of_place(input.project, input.forest, "forest", at);
             let species = input.forest.osm_species_id(at);
-            let leaf = *cache
-                .entry((stand.key, index, species))
-                .or_insert_with(|| self.majority(&stand, band, input.forest.osm_species(at)));
+            let leaf = *cache.entry((key, index, species)).or_insert_with(|| {
+                let stand = stands::stand_of(key);
+                self.majority(&stand, band, input.forest.osm_species(at))
+            });
             if let Some(leaf) = leaf {
                 return by_leaf(leaf);
             }
@@ -100,12 +103,7 @@ impl Floor<'_> {
 
     /// The leaf type with the larger share of the stand's weights; `None` for a tie and where no species has one
     /// leaf type.
-    fn majority(
-        &self,
-        stand: &super::stands::Stand,
-        band: &Band,
-        named: &[String],
-    ) -> Option<Leaf> {
+    fn majority(&self, stand: &stands::Stand, band: &Band, named: &[String]) -> Option<Leaf> {
         let has = |name: &str, leaf: Option<Leaf>| {
             has_tree_model(self.input.project.climate, self.input.tags, name, leaf)
         };

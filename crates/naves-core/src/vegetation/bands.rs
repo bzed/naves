@@ -4,7 +4,7 @@
 //! Altitude bands: which trees grow at which real height (design 5.4).
 
 use crate::climate::Climate;
-use crate::fill::rng::hash_of;
+use crate::fill::rng::{HashPrefix, hash_of};
 use crate::heightmap::Heightmap;
 use crate::project::{BandSetting, Project, Scale};
 use serde::{Deserialize, Serialize};
@@ -462,13 +462,9 @@ pub(super) fn value_noise(seed: u64, lattice: u32, at: (f64, f64), wavelength_m:
         i
     };
     let (i, j) = (cell(gx), cell(gy));
+    let prefix = HashPrefix::new(seed, &["tree_line"]);
     let corner = |di: i32, dj: i32| -> f64 {
-        let h = hash_of(
-            seed,
-            &["tree_line"],
-            (i.saturating_add(di), j.saturating_add(dj)),
-            lattice,
-        );
+        let h = prefix.hash((i.saturating_add(di), j.saturating_add(dj)), lattice);
         unit_of(h)
     };
     let smooth = |t: f64| t * t * (3.0 - 2.0 * t);
