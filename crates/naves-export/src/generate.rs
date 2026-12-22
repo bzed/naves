@@ -1225,51 +1225,13 @@ fn cross_water(
     plan.fords = naves_core::water::crossings::fords(&plan.crossings, &crossed);
 }
 
-/// Why the crossings of `cuts` whose road was cut have no bridge, where the fit of the cut opens nothing underneath.
-fn roads_without_opening(
-    cuts: &naves_core::water::bridges::RoadCuts,
-    graph: &RoadGraph,
-    fits: &[BridgeFit],
-) -> Vec<naves_core::water::bridges::Refused> {
-    let of = |id: &str, line: &str| {
-        id.strip_prefix(line)
-            .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
-    };
-    cuts.planned
-        .iter()
-        .filter_map(|crossing| {
-            let mine: Vec<&BridgeFit> = fits
-                .iter()
-                .filter(|fit| fit.stretches.iter().any(|id| of(id, &crossing.line)))
-                .collect();
-            let open = |fit: &&BridgeFit| {
-                graph
-                    .stretches
-                    .iter()
-                    .any(|s| s.id == fit.stretch && s.bridge)
-            };
-            if mine.iter().any(open) {
-                return None;
-            }
-            let fit = mine.first()?;
-            let reasons: Vec<String> = fit.fallback.iter().map(ToString::to_string).collect();
-            Some(naves_core::water::bridges::Refused {
-                crossing: crossing.clone(),
-                why: format!(
-                    "the fit of the bridge gives a {} of {:.1} m, with nothing open underneath{}{}",
-                    fit.kind,
-                    fit.length,
-                    if reasons.is_empty() { "" } else { ": " },
-                    reasons.join(", ")
-                ),
-            })
-        })
-        .collect()
-}
-
 /// The fit of the bridges over the rivers that OpenStreetMap gives none (water plan Task 7): the pieces of `cut` over
 /// water are fitted as a bridge of OpenStreetMap is, over the ground as the water will leave it. The bridges that were
 /// there keep what they are, and so do those over dips and railways alone.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "what the fit of a bridge reads, and where its refusals go"
+)]
 fn fit_river_bridges(
     plan: &WaterPlan,
     cut: &naves_core::roadnet::WaterCut,
@@ -1278,6 +1240,10 @@ fn fit_river_bridges(
     base: &Heightmap,
     water: &BridgeWater<'_>,
     levelled: &[Levelled],
+    (rivers, refused): (
+        &naves_core::water::bridges::RoadCuts,
+        &mut Vec<naves_core::water::bridges::Refused>,
+    ),
 ) -> (RoadGraph, Vec<BridgeFit>) {
     let _span = tracing::debug_span!("fn.fit_river_bridges").entered();
     if cut.over_water.is_empty() {
@@ -1291,7 +1257,7 @@ fn fit_river_bridges(
         plan.lake_depth_m,
         &plan.planes,
     );
-    fit_spanning_bridges(
+    let (graph, fits) = fit_spanning_bridges(
         &cut.graph,
         &|site| over.choose(catalog, site),
         &ground,
@@ -1300,7 +1266,11 @@ fn fit_river_bridges(
         rails,
         &cut.over_water,
         &cut.dry,
-    )
+    );
+    refused.extend(naves_core::water::bridges::roads_without_opening(
+        rivers, &graph, &fits,
+    ));
+    (graph, fits)
 }
 
 /// The lines of the bridge pieces that were laid: what a crossing of the water lies under.
@@ -1352,6 +1322,7 @@ fn take_spans(
 ) {
     let _span = tracing::debug_span!("fn.take_spans").entered();
     let all: Vec<Feature> = features.iter().chain(&plan.features).cloned().collect();
+    let both = join_rails(graph, rails);
     let covered = |c: &naves_core::water::crossings::WaterCrossing| {
         let (lines, decks) = if c.rail {
             (&rails.stretches, &decks.rail)
@@ -1366,6 +1337,7 @@ fn take_spans(
                 cell_m,
                 decks,
                 joined,
+                &naves_core::water::bridges::continued(&both, &s.id),
             )
         })
     };
@@ -3106,8 +3078,8 @@ fn plan_roads_from(
                             in_water: &water_test(lakes, frame),
                         },
                         &levelled,
+                        (&rivers, &mut refused_roads),
                     );
-                    refused_roads.extend(roads_without_opening(&rivers, &graph, &fits));
                     river_bridges = !fits.is_empty();
                     lines.extend(fits.iter().filter_map(|fit| fit.line.clone()));
                     bridges.extend(fits);

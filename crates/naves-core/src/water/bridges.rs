@@ -18,7 +18,7 @@
 use std::collections::BTreeMap;
 
 use crate::bridgekind::{
-    BridgeKind, BridgeSite, Choice, FILL_MAX_M, Fallback, choose, continuation,
+    BridgeFit, BridgeKind, BridgeSite, Choice, FILL_MAX_M, Fallback, choose, continuation,
 };
 use crate::catalog::{BridgeModel, Family, LineKind, PieceCatalog, RailPart, SLICE_M};
 use crate::conform::BRIDGE_AIR_M;
@@ -718,9 +718,11 @@ pub struct Deck {
 }
 
 /// Whether decks of the crossing's own line lie over it: over the whole bed, from bank to bank, for a crossing that
-/// needs a bridge Náves adds, and over the place itself for any other. `line` is the line the crossing was read on,
-/// `decks` the laid pieces of its kind of line, `joined` the stretches each bridge was made of. A piece is of the line
-/// if its stretch is the line's, was cut from it, or is in one bridge with such a stretch.
+/// needs a bridge Náves adds, and over the place itself for any other. The bed is walked from the crossing along the
+/// line and ends where the line leaves it, so that a road that bends away needs no deck beyond. `line` is the line the
+/// crossing was read on, `decks` the laid pieces of its kind of line, `joined` the stretches each bridge was made of,
+/// `continues` the stretches the line goes on in ([`continued`]), into which a bridge may have grown. A piece is of
+/// the line if its stretch is the line's or one it goes on in, was cut from such a stretch, or is in one bridge with it.
 #[must_use]
 pub fn crossing_covered(
     crossing: &WaterCrossing,
@@ -729,11 +731,14 @@ pub fn crossing_covered(
     cell_m: f64,
     decks: &[Deck],
     joined: &[Vec<String>],
+    continues: &[String],
 ) -> bool {
-    let of_line = |id: &str| {
-        id.strip_prefix(crossing.line.as_str())
+    let cut_from = |id: &str, line: &str| {
+        id.strip_prefix(line)
             .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
     };
+    let of_line =
+        |id: &str| cut_from(id, &crossing.line) || continues.iter().any(|next| cut_from(id, next));
     let own = |id: &str| {
         of_line(id)
             || joined
@@ -744,28 +749,112 @@ pub fn crossing_covered(
         .iter()
         .filter(|d| d.stretch.split('|').any(own))
         .collect();
-    let half = match (
-        &crossing.kind,
-        net.reaches.iter().find(|r| r.id == crossing.reach),
-    ) {
+    let reach = net.reaches.iter().find(|r| r.id == crossing.reach);
+    // half the bed along the line, and half the bed itself
+    let (half, bed_half) = match (&crossing.kind, reach) {
         (CrossingKind::Bridge { added: true }, Some(reach)) => {
             let (bed_m, _, _) = figures(reach.channel);
             let bed = if bed_m < 2.0 * cell_m { cell_m } else { bed_m };
-            bed / 2.0 / crossing.angle_deg.to_radians().sin().max(SIN_MIN)
+            let sin = crossing.angle_deg.to_radians().sin().max(SIN_MIN);
+            (bed / 2.0 / sin, bed / 2.0)
         }
-        _ => 0.0,
+        _ => (0.0, 0.0),
     };
     let along = along_line(line, crossing.at);
     let total = polyline_length(line);
-    let (from, to) = ((along - half).max(0.0), (along + half).min(total));
-    let under = |m: f64| {
-        slice_points(line, m, m).first().is_some_and(|&p| {
-            decks.iter().any(|d| {
-                nearest_on(&[d.a, d.b], p).is_some_and(|(gap, _)| gap <= (d.width / 2.0).max(1.0))
-            })
+    let point = |m: f64| slice_points(line, m, m).first().copied();
+    let under = |p: Pt| {
+        decks.iter().any(|d| {
+            nearest_on(&[d.a, d.b], p).is_some_and(|(gap, _)| gap <= (d.width / 2.0).max(1.0))
         })
     };
-    std::iter::successors(Some(from), |m| (*m < to).then(|| (m + CUT_STEP_M).min(to))).all(under)
+    let in_bed = |p: Pt| {
+        reach.is_some_and(|r| nearest_on(&r.points, p).is_some_and(|(gap, _)| gap <= bed_half))
+    };
+    let Some(at) = point(along) else {
+        return false;
+    };
+    // whether every station of the bed from the crossing towards `end` is under a deck
+    let to_the_bank = |end: f64| {
+        let mut m = along;
+        while (end - m).abs() > 1e-6 {
+            m += (end - m).clamp(-CUT_STEP_M, CUT_STEP_M);
+            let Some(p) = point(m) else { return false };
+            if !in_bed(p) {
+                break;
+            }
+            if !under(p) {
+                return false;
+            }
+        }
+        true
+    };
+    under(at) && to_the_bank((along - half).max(0.0)) && to_the_bank((along + half).min(total))
+}
+
+/// How far, in metres, the piece of a road may lie from a crossing on it.
+const ON_PIECE_M: f64 = 1.0;
+
+/// The river crossings of `cuts` that were cut for a bridge and whose fit left nothing open over them: `graph` and
+/// `fits` are what [`fit_spanning_bridges`](crate::bridgekind::fit_spanning_bridges) made of the cut. Each crossing is
+/// held against the bridge of its own piece of the line, so that another one of the same road does not answer for it.
+#[must_use]
+pub fn roads_without_opening(
+    cuts: &RoadCuts,
+    graph: &RoadGraph,
+    fits: &[BridgeFit],
+) -> Vec<Refused> {
+    cuts.planned
+        .iter()
+        .filter_map(|crossing| {
+            let of_line = |id: &str| {
+                id.strip_prefix(crossing.line.as_str())
+                    .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+            };
+            let piece = graph
+                .stretches
+                .iter()
+                .filter(|s| of_line(&s.id))
+                .filter_map(|s| nearest_on(&s.points, crossing.at).map(|(gap, _)| (gap, s)))
+                .filter(|(gap, _)| *gap <= ON_PIECE_M)
+                .min_by(|a, b| a.0.total_cmp(&b.0))
+                .map(|(_, s)| s)?;
+            let fit = fits
+                .iter()
+                .find(|fit| fit.stretch == piece.id || fit.stretches.contains(&piece.id))?;
+            let open = graph
+                .stretches
+                .iter()
+                .any(|s| s.id == fit.stretch && s.bridge);
+            if open {
+                return None;
+            }
+            let reasons: Vec<String> = fit.fallback.iter().map(ToString::to_string).collect();
+            Some(Refused {
+                crossing: crossing.clone(),
+                why: format!(
+                    "the fit of the bridge gives a {} of {:.1} m, with nothing open underneath{}{}",
+                    fit.kind,
+                    fit.length,
+                    if reasons.is_empty() { "" } else { ": " },
+                    reasons.join(", ")
+                ),
+            })
+        })
+        .collect()
+}
+
+/// The stretches that `line`, a stretch of `graph`, goes on in at its ends: the ones a bridge of it may grow into.
+#[must_use]
+pub fn continued(graph: &RoadGraph, line: &str) -> Vec<String> {
+    let Some(index) = graph.stretches.iter().position(|s| s.id == line) else {
+        return Vec::new();
+    };
+    [true, false]
+        .into_iter()
+        .filter_map(|at_start| continuation(graph, index, at_start).ok())
+        .filter_map(|next| graph.stretches.get(next).map(|s| s.id.clone()))
+        .collect()
 }
 
 /// The water under the deck of a bridge at one place.

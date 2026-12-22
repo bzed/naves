@@ -32,7 +32,8 @@ use naves_core::water::BANK_FREEBOARD_M;
 use naves_core::water::beds::{Water, carve};
 use naves_core::water::bridges::{
     Added, Deck, OverWater, Planned, Refused, RoadCuts, added_bridges, choose_over_water,
-    crossing_covered, cut_roads, join_rail_spans, road_cuts, under_bridges, unknown_decks,
+    continued, crossing_covered, cut_roads, join_rail_spans, road_cuts, roads_without_opening,
+    under_bridges, unknown_decks,
 };
 use naves_core::water::crossings::{
     CROSSING_REACH_MAX_M, Crossed, CrossingKind, LeftOut, SpanKind, Spans, WaterCrossing,
@@ -1682,7 +1683,7 @@ fn only_a_deck_of_its_own_line_over_the_whole_bed_covers_a_crossing() {
         width: 6.0,
     };
     let covered = |decks: &[Deck], joined: &[Vec<String>]| {
-        crossing_covered(&crossing, line, &map.net, 2.0, decks, joined)
+        crossing_covered(&crossing, line, &map.net, 2.0, decks, joined, &[])
     };
     let own = format!("{id}/bridge0");
     assert!(covered(&[deck(&own, 200.0, 185.0, 215.0)], &[]));
@@ -1690,6 +1691,17 @@ fn only_a_deck_of_its_own_line_over_the_whole_bed_covers_a_crossing() {
     assert!(!covered(&[deck(&own, 200.0, 185.0, 201.0)], &[]));
     // the deck of another road 2 m beside it
     assert!(!covered(&[deck("9:1-2", 202.0, 185.0, 215.0)], &[]));
+    // a bridge that grew from the stretch the road goes on in
+    let beyond = deck("9:1-2/bridge0", 200.0, 185.0, 215.0);
+    assert!(crossing_covered(
+        &crossing,
+        line,
+        &map.net,
+        2.0,
+        &[beyond],
+        &[],
+        &["9:1-2".to_string()]
+    ));
     // a bridge joined of this road and another is this road's too
     let group = vec![own.clone(), "9:1-2/bridge0".to_string()];
     assert!(covered(
@@ -1952,4 +1964,130 @@ fn an_added_bridge_takes_no_model_that_hangs_into_the_ground() {
     // a bridge of OpenStreetMap keeps its model, whatever room it has
     let (osm, mapped) = chosen("tertiary", 30.0, false, sloped());
     assert_eq!(mapped.kind, osm, "{:?}", mapped.fallback);
+}
+
+#[test]
+fn a_road_that_turns_out_of_the_bed_needs_no_deck_beyond_it() {
+    // crossings at a flat angle with a bend on each side: the cut ends where the road leaves the water, short of the
+    // length a straight line at this angle would need
+    for (run, rise) in [(12.0, 4.0), (15.0, 4.0), (20.0, 5.0)] {
+        let flat = road(
+            2,
+            &[],
+            &[
+                (20, (200.0 - run, 120.0)),
+                (22, (200.0 - run, 200.0 - rise)),
+                (23, (200.0 + run, 200.0 + rise)),
+                (21, (200.0 + run, 280.0)),
+            ],
+        );
+        let map = Map::new(vec![eastward(WaterClass::River), flat]);
+        let found = cuts(&map);
+        assert_eq!(found.planned.len(), 1, "{run} {rise}: {:?}", found.refused);
+        let crossing = &found.planned[0];
+        let line = &map.graph.stretches[0];
+        let decks: Vec<Deck> = found
+            .spans
+            .iter()
+            .flat_map(|span| {
+                let points = part(&line.points, span.from_m, span.to_m);
+                points
+                    .windows(2)
+                    .map(|w| Deck {
+                        stretch: line.id.clone(),
+                        a: w[0],
+                        b: w[1],
+                        width: 6.0,
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        let covered = |decks: &[Deck]| {
+            crossing_covered(crossing, &line.points, &map.net, 2.0, decks, &[], &[])
+        };
+        assert!(covered(&decks), "{run} {rise}: {:?}", found.spans);
+        // no deck is still no crossing
+        assert!(!covered(&[]), "{run} {rise}");
+    }
+}
+
+/// The part of a line from `from` to `to` metres.
+fn part(points: &[Pt], from: f64, to: f64) -> Vec<Pt> {
+    let mut out: Vec<Pt> = Vec::new();
+    let mut run = 0.0;
+    for w in points.windows(2) {
+        let length = (w[1].0 - w[0].0).hypot(w[1].1 - w[0].1);
+        let (a, b) = ((from - run).max(0.0), (to - run).min(length));
+        if length > 0.0 && b >= a {
+            for t in [a / length, b / length] {
+                out.push((
+                    w[0].0 + (w[1].0 - w[0].0) * t,
+                    w[0].1 + (w[1].1 - w[0].1) * t,
+                ));
+            }
+        }
+        run += length;
+    }
+    out
+}
+
+#[test]
+fn a_road_goes_on_where_it_meets_one_other_road_only() {
+    let south = road(2, &[], &[(20, (200.0, 120.0)), (22, (200.0, 190.0))]);
+    let north = road(
+        3,
+        &[("highway", "tertiary")],
+        &[(22, (200.0, 190.0)), (21, (200.0, 280.0))],
+    );
+    let map = Map::new(vec![eastward(WaterClass::River), south, north]);
+    let ids: Vec<&str> = map.graph.stretches.iter().map(|s| s.id.as_str()).collect();
+    assert_eq!(continued(&map.graph, ids[0]), vec![ids[1].to_string()]);
+    assert_eq!(continued(&map.graph, ids[1]), vec![ids[0].to_string()]);
+    assert_eq!(continued(&map.graph, "none").len(), 0);
+}
+
+#[test]
+fn a_bridge_that_leaves_nothing_open_is_told_even_beside_an_open_one_of_the_same_road() {
+    // one road over two rivers; the bridge over the southern one is made a fill
+    let second = water(
+        5,
+        WaterClass::River,
+        &[(51, (20.0, 300.0)), (52, (380.0, 300.0))],
+    );
+    let way = road(2, &[], &[(20, (200.0, 100.0)), (21, (200.0, 390.0))]);
+    let map = Map::new(vec![eastward(WaterClass::River), second, way]);
+    let rivers = cuts(&map);
+    assert_eq!(rivers.planned.len(), 2, "{:?}", rivers.refused);
+    let cut = cut_roads(&map.graph, &rivers, &[], &[]).cut;
+    let catalog = water_catalog();
+    let (graph, fits) = fit_spanning_bridges(
+        &cut.graph,
+        &|site| {
+            if site
+                .line
+                .iter()
+                .any(|p| (p.1 - 200.0).abs() < 1.0 || p.1 < 200.0)
+            {
+                let mut plain = choose(&catalog, site);
+                plain.kind = BridgeKind::Fill;
+                plain
+            } else {
+                choose(&catalog, site)
+            }
+        },
+        &|p| height(&map, p),
+        &BridgeWater {
+            lines: &[],
+            in_water: &|_| false,
+        },
+        &[],
+        &map.rails,
+        &cut.over_water,
+        &cut.dry,
+    );
+    assert_eq!(fits.len(), 2, "{fits:?}");
+    let told = roads_without_opening(&rivers, &graph, &fits);
+    assert_eq!(told.len(), 1, "{told:?} {fits:?}");
+    assert!((told[0].crossing.at.1 - 200.0).abs() < 1.0, "{told:?}");
+    assert!(told[0].why.contains("nothing open"), "{}", told[0].why);
 }
