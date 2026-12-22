@@ -25,8 +25,8 @@ use naves_core::water::BANK_FREEBOARD_M;
 use naves_core::water::banks::bank_span_ends;
 use naves_core::water::beds::carve;
 use naves_core::water::crossings::{
-    CROSSING_REACH_MAX_M, Crossed, CrossingKind, LeftOut, SpanKind, Spans, WaterCrossing, classify,
-    ford_depth, leave_out,
+    CROSSING_REACH_MAX_M, Crossed, CrossingKind, LeftOut, SpanKind, Spans, WaterCrossing,
+    at_culvert, classify, ford_depth, leave_out,
 };
 use naves_core::water::levels::{Levels, water_levels};
 use naves_core::water::network::{FlowNetwork, Lake, flow_network};
@@ -462,6 +462,34 @@ fn two_roads_close_together_over_one_stream_join_their_spans() {
     let half = map.graph.stretches[0].family.width_m() / 2.0 + 2.0;
     assert!((spans[0].from_m - (180.0 - half)).abs() <= 0.3);
     assert!((spans[0].to_m - (188.0 + half)).abs() <= 0.3);
+}
+
+#[test]
+fn a_road_that_zigzags_on_a_stream_takes_no_more_than_one_span_may() {
+    let zigzag: Vec<(i64, Pt)> = (0_i64..21)
+        .map(|i| {
+            let y = if i % 2 == 0 { 195.0 } else { 205.0 };
+            (
+                100 + i,
+                (100.0 + 10.0 * f64::from(u8::try_from(i).unwrap()), y),
+            )
+        })
+        .collect();
+    let map = Map::new(vec![eastward(WaterClass::Stream), road(2, &[], &zigzag)]);
+    assert!(map.crossings().len() > 15);
+    let taken = map.left_out();
+    let spans = &taken.spans["1#0"];
+    let total: f64 = spans.iter().map(|s| s.to_m - s.from_m).sum();
+    assert!(total <= 2.0 * CROSSING_REACH_MAX_M + 0.01, "{spans:?}");
+}
+
+#[test]
+fn a_place_at_a_culvert_is_told_from_one_beside_the_water() {
+    let map = Map::new(vec![eastward(WaterClass::Stream), northward(2, 200.0)]);
+    let spans = map.left_out().spans;
+    assert!(at_culvert(&spans, &map.net, (200.0, 201.0)));
+    assert!(!at_culvert(&spans, &map.net, (200.0, 240.0)));
+    assert!(!at_culvert(&spans, &map.net, (100.0, 200.0)));
 }
 
 #[test]

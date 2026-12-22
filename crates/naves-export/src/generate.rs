@@ -1220,8 +1220,7 @@ fn cross_water(
         tracks: &tracks,
         cell_m,
     };
-    plan.fords =
-        naves_core::water::crossings::leave_out(&plan.crossings, &crossed, &|_| false).fords;
+    plan.fords = naves_core::water::crossings::fords(&plan.crossings, &crossed);
 }
 
 /// The spans the culverts and the fords of `plan` take of its reaches. `graph` and `rails` are those
@@ -1452,6 +1451,7 @@ fn split_ford_findings(
     banks: &[naves_core::corridor::BankExcess],
     fords: &[naves_core::water::crossings::FordZone],
     violations: &mut Vec<Violation>,
+    culvert: &dyn Fn((f64, f64)) -> bool,
 ) -> Vec<Violation> {
     if !fords.is_empty() {
         violations
@@ -1478,7 +1478,7 @@ fn split_ford_findings(
             });
         }
     }
-    let mut out = bank_tie_findings(&others);
+    let mut out = bank_tie_findings(&others, culvert);
     out.append(&mut found);
     out
 }
@@ -3556,7 +3556,10 @@ fn plausibility_findings(
     out
 }
 
-fn bank_tie_findings(excesses: &[naves_core::corridor::BankExcess]) -> Vec<Violation> {
+fn bank_tie_findings(
+    excesses: &[naves_core::corridor::BankExcess],
+    culvert: &dyn Fn((f64, f64)) -> bool,
+) -> Vec<Violation> {
     excesses
         .iter()
         .map(|excess| Violation {
@@ -3568,7 +3571,7 @@ fn bank_tie_findings(excesses: &[naves_core::corridor::BankExcess]) -> Vec<Viola
             },
             at: excess.at,
             message: if excess.water {
-                naves_core::water::beds::water_tie_message(excess)
+                naves_core::water::beds::water_tie_message(excess, culvert(excess.at))
             } else {
                 naves_core::corridor::tie_conflict_message(excess)
             },
@@ -9358,7 +9361,13 @@ pub(crate) fn generate_in_pool(
             .water
             .as_ref()
             .map_or(&[][..], |plan| plan.fords.as_slice());
-        let mut tie_findings = split_ford_findings(&roads.profiles.banks, fords, &mut violations);
+        let culvert = |p| {
+            roads.water.as_ref().is_some_and(|plan| {
+                naves_core::water::crossings::at_culvert(&plan.spans, &plan.network, p)
+            })
+        };
+        let mut tie_findings =
+            split_ford_findings(&roads.profiles.banks, fords, &mut violations, &culvert);
         if !tie_findings.is_empty() {
             violations.append(&mut tie_findings);
             sort_violations(&mut violations);
@@ -10889,7 +10898,7 @@ mod tests {
             over_m: 2.5,
             water: false,
         }];
-        let found = bank_tie_findings(&excesses);
+        let found = bank_tie_findings(&excesses, &|_| false);
         assert_eq!(found.len(), 1, "one tie, one finding: {found:?}");
         let finding = found.first().unwrap();
         assert_eq!(finding.rule, Rule::RoadRailConflict);
@@ -10909,6 +10918,26 @@ mod tests {
     }
 
     #[test]
+    fn a_road_below_the_water_at_a_culvert_is_not_said_to_stand_in_a_bed() {
+        // the culvert leaves no bed there
+        use naves_core::corridor::BankExcess;
+        let excesses = [BankExcess {
+            at: (60.0, 40.0),
+            a: "road/7".to_owned(),
+            b: String::new(),
+            at_b: (60.0, 40.0),
+            over_m: -1.25,
+            water: true,
+        }];
+        let found = bank_tie_findings(&excesses, &|_| true);
+        let message = &found.first().unwrap().message;
+        assert!(
+            message.ends_with("it lies below the water beside it"),
+            "{message}"
+        );
+    }
+
+    #[test]
     fn a_road_the_water_cannot_hold_at_its_bank_top_is_reported_as_standing_in_water() {
         // A water tie the solve gave up is the water's finding, not a conflict of the corridor (water plan Task 5,
         // ruling 9): the road stands in the bed of the reach or the lake it lies in, and the message says how far below
@@ -10922,7 +10951,7 @@ mod tests {
             over_m: -1.25,
             water: true,
         }];
-        let found = bank_tie_findings(&excesses);
+        let found = bank_tie_findings(&excesses, &|_| false);
         assert_eq!(found.len(), 1, "one tie, one finding: {found:?}");
         let finding = found.first().unwrap();
         assert_eq!(finding.rule, Rule::RoadInWater);

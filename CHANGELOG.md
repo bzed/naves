@@ -444,6 +444,12 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- **A road zigzagging on a stream no longer wipes it out**: the stretches that close crossings join end at most 80 m
+  from where the first one starts; the rest of the stream stays. With the water stage on only.
+
+- **A finding of a road below the water at a culvert no longer says that it stands in the water's bed**: there is no bed
+  there; it lies below the water beside it. With the water stage on only.
+
 - **A catalog without a water piece of a class says so for each class**: the message was de-duplicated on "holds no"
   alone, so a catalog that held no river piece and no stream piece told the reader only of the river, and the stream's
   reaches were laid without water without a word. One line per class now, as the field's doc already said. With the

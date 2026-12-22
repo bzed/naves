@@ -759,14 +759,8 @@ fn mark_fords(
 
 /// How far `p` lies from the segment `a`–`b`, and the share of the segment where the nearest place is.
 fn segment_at(p: Pt, a: Pt, b: Pt) -> (f64, f64) {
-    let (dx, dy) = (b.0 - a.0, b.1 - a.1);
-    let length2 = dx * dx + dy * dy;
-    let t = if length2 > 0.0 {
-        (((p.0 - a.0) * dx + (p.1 - a.1) * dy) / length2).clamp(0.0, 1.0)
-    } else {
-        0.0
-    };
-    ((p.0 - (a.0 + t * dx)).hypot(p.1 - (a.1 + t * dy)), t)
+    let (foot, t) = crate::railgraph::nearest_on_segment(a, b, p);
+    ((p.0 - foot.0).hypot(p.1 - foot.1), t)
 }
 
 /// A reach's line with the metres along it of each of its points.
@@ -950,7 +944,10 @@ pub fn leave_out(
             take(&mut out, crossed, &index, crossing);
         }
     }
-    // the runs OpenStreetMap draws in a culvert
+    for spans in out.spans.values_mut() {
+        join_spans(spans, Some(2.0 * CROSSING_REACH_MAX_M));
+    }
+    // the runs OpenStreetMap draws in a culvert, however long
     for reach in &net.reaches {
         let length = reach.length_m();
         for &(from, to) in &reach.culverts {
@@ -961,7 +958,7 @@ pub fn leave_out(
         }
     }
     for spans in out.spans.values_mut() {
-        join_spans(spans);
+        join_spans(spans, None);
     }
     out
 }
@@ -1217,8 +1214,9 @@ fn ford_zone(
     })
 }
 
-/// Joins the spans of one reach that overlap or touch, each kind apart.
-fn join_spans(spans: &mut Vec<ReachSpan>) {
+/// Joins the spans of one reach that overlap or touch, each kind apart. With `cap_m` a joined span reaches at most
+/// that far from where it starts: what crossings beyond it would take stays water.
+fn join_spans(spans: &mut Vec<ReachSpan>, cap_m: Option<f64>) {
     spans.retain(|s| s.from_m.is_finite() && s.to_m.is_finite() && s.from_m <= s.to_m);
     spans.sort_by(|a, b| {
         (a.kind == SpanKind::Ford)
@@ -1226,21 +1224,75 @@ fn join_spans(spans: &mut Vec<ReachSpan>) {
             .then_with(|| a.from_m.total_cmp(&b.from_m))
     });
     let mut out: Vec<ReachSpan> = Vec::with_capacity(spans.len());
-    for next in spans.drain(..) {
+    // where the spans joined into the last one end before the cap, and the segments it has
+    let mut reached = 0.0_f64;
+    let mut segments: BTreeSet<[u64; 4]> = BTreeSet::new();
+    let bits = |&((ax, ay), (bx, by)): &(Pt, Pt)| [ax, ay, bx, by].map(f64::to_bits);
+    for mut next in spans.drain(..) {
         match out.last_mut() {
-            Some(last) if last.kind == next.kind && next.from_m <= last.to_m + 0.01 => {
-                last.to_m = last.to_m.max(next.to_m);
+            Some(last) if last.kind == next.kind && next.from_m <= reached + 0.01 => {
+                reached = reached.max(next.to_m);
+                let end = cap_m.map_or(f64::INFINITY, |cap| last.from_m + cap);
+                if next.from_m > end {
+                    continue;
+                }
+                last.to_m = last.to_m.max(next.to_m.min(end));
                 last.clear_m = last.clear_m.max(next.clear_m);
                 for segment in next.line {
-                    if !last.line.contains(&segment) {
+                    if segments.insert(bits(&segment)) {
                         last.line.push(segment);
                     }
                 }
             }
-            _ => out.push(next),
+            _ => {
+                reached = next.to_m;
+                if let Some(cap) = cap_m {
+                    next.to_m = next.to_m.min(next.from_m + cap);
+                }
+                segments = next.line.iter().map(bits).collect();
+                out.push(next);
+            }
         }
     }
     *spans = out;
+}
+
+/// Whether `p` lies where a culvert takes a part of the water: within the clearance of a left-out span of `spans`.
+#[must_use]
+pub fn at_culvert(spans: &Spans, net: &FlowNetwork, p: Pt) -> bool {
+    net.reaches.iter().any(|reach| {
+        let Some(taken) = spans.get(&reach.id) else {
+            return false;
+        };
+        let walk = Walk::of(reach);
+        taken
+            .iter()
+            .filter(|span| span.kind == SpanKind::LeftOut)
+            .any(|span| {
+                let mut s = span.from_m;
+                loop {
+                    let near = walk
+                        .at(s)
+                        .is_some_and(|q| (p.0 - q.0).hypot(p.1 - q.1) <= span.clear_m);
+                    if near || s >= span.to_m {
+                        break near;
+                    }
+                    s = (s + 1.0).min(span.to_m);
+                }
+            })
+    })
+}
+
+/// The fords of `crossings`: [`leave_out`]'s zones, without the spans of the culverts.
+#[must_use]
+pub fn fords(crossings: &[WaterCrossing], crossed: &Crossed<'_>) -> Vec<FordZone> {
+    let _span = tracing::debug_span!("fn.water.fords").entered();
+    let index = LineIndex::of(crossed);
+    let mut out = LeftOut::default();
+    for crossing in crossings.iter().filter(|c| c.kind == CrossingKind::Ford) {
+        take(&mut out, crossed, &index, crossing);
+    }
+    out.fords
 }
 
 #[cfg(test)]

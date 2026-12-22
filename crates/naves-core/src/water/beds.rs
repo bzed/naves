@@ -602,12 +602,17 @@ impl<'a> Water<'a> {
 }
 
 /// What a water tie's finding says (water plan Task 5, ruling 9): the road could not be held at the bank top of the water
-/// it lies in, so it stands in the water's bed.
+/// it lies in, so it stands in the water's bed; at a `culvert` there is no bed, and it lies below the water beside it.
 #[must_use]
-pub fn water_tie_message(excess: &BankExcess) -> String {
+pub fn water_tie_message(excess: &BankExcess, culvert: bool) -> String {
+    let outcome = if culvert {
+        "it lies below the water beside it"
+    } else {
+        "it stands in the water's bed"
+    };
     format!(
         "the road {} lies {:.2} m below the bank top of the water at ({:.0}, {:.0}), which its own limits do not let it \
-         climb: it stands in the water's bed",
+         climb: {outcome}",
         excess.a,
         excess.over_m.abs(),
         excess.at.0,
