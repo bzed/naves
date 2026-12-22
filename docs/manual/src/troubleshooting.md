@@ -471,10 +471,9 @@ Water where it should not be seen. Three cases give the finding:
   a bank cut away by less than that makes no finding. The finding names the reach, how far the water stands over the
   ground at the worst place (which is the place of the finding) and how long the run is. Often it is a reach on a cross
   slope or beside a lake that backs it up; the level solve's finding `waterway_uphill` then says why.
-- **An end at a culvert.** The water sheet stops where a road or a railway takes it under. The build raises the ground
-  just inside that stretch to the top of the water's banks where it lies below the water, but never the road's own ground,
-  nor over the road right beside it. Where the end of the sheet still stands more than 0.3 m over the ground, which is
-  because the road lies lower than the water there, the finding says "ends in the air at a culvert" with the place.
+- **An end at a culvert.** The water sheet stops where a road or a railway takes it under. Where the end of the sheet
+  stands more than 0.3 m over the ground, which is where the road or its earthwork lies lower than the water, the
+  finding says "ends in the air at a culvert" with the place.
 - **A lake.** A lake is covered with square planes of the game (`lake_50x50`) turned to the narrowest rectangle around its
   outline, and only where they meet the map and touch the lake's water. The ground inside a plane but outside the lake's
   outline is raised to 0.1 m over the water so that no water is seen on land, but only where that raises it by 1 m or

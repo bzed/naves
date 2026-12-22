@@ -23,7 +23,6 @@ use crate::heightmap::Heightmap;
 use crate::objects::{GeneratedObject, ObjectId};
 use crate::validate::{Rule, Violation};
 use crate::water::BANK_FREEBOARD_M;
-use crate::water::banks::face_places;
 use crate::water::crossings::{ReachSpan, SpanKind};
 use crate::water::levels::{Levels, RIVER_MAX_PITCH_DEG, STREAM_MAX_PITCH_DEG};
 use crate::water::network::Reach;
@@ -973,6 +972,37 @@ fn faces_of(
             }
         }
     }
+}
+
+/// How far inside a span, from its end, the water's end face is read, in metres.
+const FACE_INSIDE_M: f64 = 0.25;
+
+/// The spacing of the places read across a water sheet, in metres.
+const ACROSS_STEP_M: f64 = 0.5;
+
+/// The places across an end of the water of `reach`, `along` metres of it, of a sheet `half` metres to each side, read
+/// [`FACE_INSIDE_M`] into the span that lies in direction `into` (1 downstream, -1 upstream).
+fn face_places(reach: &Reach, along: f64, into: f64, half: f64) -> Vec<Pt> {
+    let total = reach.length_m();
+    let (Some(at), Some(next)) = (
+        reach.at((along + into * FACE_INSIDE_M) / total),
+        reach.at((along + into * (FACE_INSIDE_M + 0.5)) / total),
+    ) else {
+        return Vec::new();
+    };
+    let (dx, dy) = (next.0 - at.0, next.1 - at.1);
+    let length = dx.hypot(dy);
+    if !(length > 0.0 && half.is_finite() && half > 0.0) {
+        return Vec::new();
+    }
+    let (nx, ny) = (-dy / length, dx / length);
+    let mut places = Vec::new();
+    let mut across = -half;
+    while across <= half + 1e-9 {
+        places.push((at.0 + nx * across, at.1 + ny * across));
+        across += ACROSS_STEP_M;
+    }
+    places
 }
 
 /// The surface of `piece` at `p` when `p` lies within its footprint (its length and its half width), else `None`.

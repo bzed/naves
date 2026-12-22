@@ -8899,7 +8899,7 @@ pub(crate) fn generate_in_pool(
         .as_ref()
         .map_or_else(|| base.clone(), |c| c.heightmap.clone());
     // the finish edits shape the finished terrain; the objects and the surfaces are made on it
-    let (finish, finish_held) = apply_terrain_edits(
+    let (finish, _) = apply_terrain_edits(
         &mut heightmap,
         &dem_map,
         &read.terrain,
@@ -8938,7 +8938,7 @@ pub(crate) fn generate_in_pool(
     );
     // the fit pads are the build's own earthwork, not the user's edits: what they come to is not part of the terrain
     // report
-    let (_fit_report, fit_held) = apply_terrain_edits(
+    let (_fit_report, _held) = apply_terrain_edits(
         &mut heightmap,
         &dem_map,
         &fits,
@@ -8947,30 +8947,6 @@ pub(crate) fn generate_in_pool(
         &project.scale,
         &way_exists,
     );
-    // the water sheet ends at the culverts: the ground just inside them is banked, the roads and the beds left as they
-    // are. The levels the pieces follow are read before, so that the banked ground does not change them
-    let water_levels = roads.water.as_ref().map(|plan| {
-        naves_core::water::pieces::lowered_levels(&heightmap, &plan.network, &plan.levels)
-    });
-    if let (Some(plan), Some(surfaces)) = (roads.water.as_ref(), water_levels.as_ref()) {
-        let mut hand = held.clone();
-        for other in [&finish_held, &fit_held] {
-            for (flag, set) in hand.iter_mut().zip(other) {
-                *flag |= *set;
-            }
-        }
-        let raised = naves_core::water::banks::bank_span_ends(
-            &mut heightmap,
-            &plan.network,
-            surfaces,
-            &plan.spans,
-            &[&roads.profiles.strips, &rail_beds],
-            &hand,
-        );
-        progress(&format!(
-            "Water banks: {raised} vertices raised at the ends of culverts"
-        ));
-    }
     // no rail object stands outside the map; what is left out is a `rail_gap` finding
     let edge_found = drop_outside_the_map(&mut rail_track.objects, project.map_size_m());
     rail_track.violations.extend(edge_found);
@@ -9011,7 +8987,7 @@ pub(crate) fn generate_in_pool(
         Some(naves_core::water::pieces::surface_objects(
             &heightmap,
             &plan.network,
-            water_levels.as_ref().unwrap_or(&plan.levels),
+            &plan.levels,
             &plan.planes,
             catalog,
             project.vegetation.seed,

@@ -1920,27 +1920,6 @@ fn a_road_and_a_track_over_a_stream_keep_their_ground() {
 }
 
 #[test]
-fn the_ground_at_the_ends_of_a_culvert_is_banked_in_a_build() {
-    let (_dir, env, proj) = setup();
-    let p = common::project_water_hollow(&proj);
-    let stages = Stages {
-        water: true,
-        ..Stages::DEFAULT
-    };
-    let lines = std::sync::Mutex::new(Vec::new());
-    generate_with(&proj, &p, &env.tools(), stages, &|step| {
-        lines.lock().unwrap().push(step.to_string());
-    })
-    .unwrap();
-    let lines = lines.into_inner().unwrap();
-    let banks = lines
-        .iter()
-        .find(|l| l.starts_with("Water banks"))
-        .unwrap_or_else(|| panic!("{lines:?}"));
-    assert!(!banks.starts_with("Water banks: 0 "), "{banks}");
-}
-
-#[test]
 fn a_ford_road_that_cannot_come_down_to_its_bed_is_told() {
     let (_dir, env, proj) = setup();
     let p = common::project_water_fords_apart(&proj);
