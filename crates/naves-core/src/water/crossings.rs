@@ -141,7 +141,7 @@ pub struct LeftOut {
     pub spans: Spans,
     /// The fords.
     pub fords: Vec<FordZone>,
-    /// How many times a crossing was cut off at [`CROSSING_REACH_MAX_M`].
+    /// How many times a crossing was cut off at [`CROSSING_REACH_MAX_M`], or lay past the cap of a chain of crossings.
     pub capped: usize,
 }
 

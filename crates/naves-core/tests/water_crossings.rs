@@ -463,22 +463,53 @@ fn two_roads_close_together_over_one_stream_join_their_spans() {
 }
 
 #[test]
-fn a_road_that_zigzags_on_a_stream_takes_no_more_than_one_span_may() {
-    let zigzag: Vec<(i64, Pt)> = (0_i64..21)
+fn a_road_that_zigzags_on_a_stream_leaves_water_between_its_crossings() {
+    let zigzag: Vec<(i64, Pt)> = (0_i64..13)
         .map(|i| {
-            let y = if i % 2 == 0 { 195.0 } else { 205.0 };
+            let y = if i % 2 == 0 { 191.0 } else { 209.0 };
             (
                 100 + i,
-                (100.0 + 10.0 * f64::from(u8::try_from(i).unwrap()), y),
+                (80.0 + 18.0 * f64::from(u8::try_from(i).unwrap()), y),
             )
         })
         .collect();
     let map = Map::new(vec![eastward(WaterClass::Stream), road(2, &[], &zigzag)]);
-    assert!(map.crossings().len() > 15);
+    assert!(map.crossings().len() >= 12);
     let taken = map.left_out();
     let spans = &taken.spans["1#0"];
-    let total: f64 = spans.iter().map(|s| s.to_m - s.from_m).sum();
-    assert!(total <= 2.0 * CROSSING_REACH_MAX_M + 0.01, "{spans:?}");
+    assert!(taken.capped > 0);
+    // every crossing has its road's own part left out, and beyond the cap the stream stays between them
+    for c in map.crossings() {
+        assert!(
+            spans
+                .iter()
+                .any(|s| s.from_m <= c.along_m - 2.0 && s.to_m >= c.along_m + 2.0),
+            "{} {spans:?}",
+            c.along_m
+        );
+    }
+    assert!(spans.len() > 4, "{spans:?}");
+}
+
+#[test]
+fn a_road_past_the_cap_of_a_chain_of_crossings_is_not_dug_through() {
+    // twelve roads 11 m apart over one stream: their culverts join into one chain, longer than one span may be
+    let mut features = vec![eastward(WaterClass::Stream)];
+    features.extend((0_i32..12).map(|i| northward(i64::from(i) + 2, 100.0 + 11.0 * f64::from(i))));
+    let map = Map::new(features);
+    let taken = map.left_out();
+    assert!(taken.capped > 0, "{:?}", taken.spans);
+    let half = map.graph.stretches[0].family.width_m() / 2.0;
+    for c in map.crossings() {
+        assert!(
+            taken.spans["1#0"]
+                .iter()
+                .any(|s| s.from_m <= c.along_m - half + 0.3 && s.to_m >= c.along_m + half - 0.3),
+            "{} {:?}",
+            c.along_m,
+            taken.spans
+        );
+    }
 }
 
 #[test]

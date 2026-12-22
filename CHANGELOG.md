@@ -451,7 +451,8 @@ All notable changes to this project are documented here. The format follows
   whose pieces stood 0.25 m apart. With the water stage on only.
 
 - **A road zigzagging on a stream no longer wipes it out**: the stretches that close crossings join end at most 80 m
-  from where the first one starts; the rest of the stream stays. With the water stage on only.
+  from where the first one starts; beyond that only the water under each road itself is left out, so the stream stays
+  between them and no road is dug through. With the water stage on only.
 
 - **A finding of a road below the water at a culvert no longer says that it stands in the water's bed**: there is no bed
   there; it lies below the water beside it. With the water stage on only.

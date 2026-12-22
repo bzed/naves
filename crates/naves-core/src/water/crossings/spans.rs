@@ -191,13 +191,32 @@ pub fn leave_out(
     let index = LineIndex::of(crossed);
     let net = crossed.net;
     let mut out = LeftOut::default();
+    // for each culvert crossing, the water under the road itself
+    let mut own: Vec<(String, ReachSpan)> = Vec::new();
     for crossing in crossings {
         if !covered(crossing) {
-            take(&mut out, crossed, &index, crossing);
+            take(&mut out, &mut own, crossed, &index, crossing);
         }
     }
     for spans in out.spans.values_mut() {
         join_spans(spans, Some(2.0 * CROSSING_REACH_MAX_M));
+    }
+    // a road past the cap of a chain of crossings is not dug through: it keeps the water under itself out
+    let beyond: Vec<(String, ReachSpan)> = own
+        .into_iter()
+        .filter(|(reach, part)| {
+            !out.spans.get(reach).is_some_and(|spans| {
+                spans.iter().any(|s| {
+                    s.kind == part.kind
+                        && s.from_m <= part.from_m + TIE_M
+                        && s.to_m + TIE_M >= part.to_m
+                })
+            })
+        })
+        .collect();
+    out.capped += beyond.len();
+    for (reach, part) in beyond {
+        out.spans.entry(reach).or_default().push(part);
     }
     // the runs OpenStreetMap draws in a culvert, however long
     for reach in &net.reaches {
@@ -276,7 +295,13 @@ impl<'a> LineIndex<'a> {
 }
 
 /// The spans (and the ford) of one crossing, added to `out`.
-fn take(out: &mut LeftOut, crossed: &Crossed<'_>, index: &LineIndex<'_>, crossing: &WaterCrossing) {
+fn take(
+    out: &mut LeftOut,
+    own: &mut Vec<(String, ReachSpan)>,
+    crossed: &Crossed<'_>,
+    index: &LineIndex<'_>,
+    crossing: &WaterCrossing,
+) {
     let LineIndex {
         lines,
         by_id,
@@ -322,18 +347,37 @@ fn take(out: &mut LeftOut, crossed: &Crossed<'_>, index: &LineIndex<'_>, crossin
         })
         .filter(|&(a, b)| segment_at(crossing.at, a, b).0 <= far)
         .collect();
-    let mut span = Span {
-        walks,
-        net: crossed.net,
-        joins,
-        near: &near,
-        limit,
-        found: Vec::new(),
-        capped: false,
-        seen: BTreeSet::from([(reach_index, 0), (reach_index, 1)]),
+    let walk = |limit: f64| {
+        let mut span = Span {
+            walks,
+            net: crossed.net,
+            joins,
+            near: &near,
+            limit,
+            found: Vec::new(),
+            capped: false,
+            seen: BTreeSet::from([(reach_index, 0), (reach_index, 1)]),
+        };
+        span.walk(reach_index, crossing.along_m, 1.0, CROSSING_REACH_MAX_M);
+        span.walk(reach_index, crossing.along_m, -1.0, CROSSING_REACH_MAX_M);
+        span
     };
-    span.walk(reach_index, crossing.along_m, 1.0, CROSSING_REACH_MAX_M);
-    span.walk(reach_index, crossing.along_m, -1.0, CROSSING_REACH_MAX_M);
+    let span = walk(limit);
+    if kind == SpanKind::LeftOut {
+        for (index, from_m, to_m) in walk(half).found {
+            let Some(reach) = crossed.net.reaches.get(index) else {
+                continue;
+            };
+            let part = ReachSpan {
+                from_m,
+                to_m,
+                kind,
+                line: near.clone(),
+                clear_m,
+            };
+            own.push((reach.id.clone(), part));
+        }
+    }
     out.capped += usize::from(span.capped);
     let found = span.found;
     for &(index, from_m, to_m) in &found {
@@ -499,7 +543,7 @@ pub fn fords(crossings: &[WaterCrossing], crossed: &Crossed<'_>) -> Vec<FordZone
     let index = LineIndex::of(crossed);
     let mut out = LeftOut::default();
     for crossing in crossings.iter().filter(|c| c.kind == CrossingKind::Ford) {
-        take(&mut out, crossed, &index, crossing);
+        take(&mut out, &mut Vec::new(), crossed, &index, crossing);
     }
     out.fords
 }

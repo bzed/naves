@@ -392,8 +392,8 @@ railway), at most 40 m along the water from the crossing, and the ground there i
 except under an OpenStreetMap bridge that becomes one. Further along the water than two cells from that stretch only the
 ground under the road itself is kept from the bed, and a road or a path that leaves the road at a node to run beside the
 water takes nothing of it. Where several roads or railways cross close together, the stretches of one water join, but
-never to more than 80 m from where the first one starts; what lies beyond stays water, and a road there stands in it
-(`road_in_water`). No bed of another reach is dug into the channel the culvert covers. A railway never fords, an abandoned line gets no bridge, a tunnel
+never to more than 80 m from where the first one starts; what lies beyond stays water, except under the road
+or railway itself at each of its crossings, so that none is dug through. No bed of another reach is dug into the channel the culvert covers. A railway never fords, an abandoned line gets no bridge, a tunnel
 and a place inside a lake cross nothing. The progress output counts the crossings of each kind. In the grid height
 solve the ground at a ford comes down to the bed over a few metres only, so look at `road_misses_terrain` there.
 
