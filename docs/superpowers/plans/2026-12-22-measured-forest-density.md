@@ -20,8 +20,9 @@ project; every quirk of a source ends there. `naves-core` reads them (`treecover
 
 ## Global Constraints
 
-- **Start only when `veg-climate-density` is merged to `main`;** then merge `main` into `forest-density`. Names below are those
-  of that branch at a0ee2508; look them up again if they moved.
+- **Not started yet; later work** (maintainer, 2026-12-22): the two large plans that depend on each other, vegetation
+  (`veg-climate-density`) and railways (`railways`), are finished and merged first. Then start from the `main` of that day.
+  Names below are those of `veg-climate-density` at a0ee2508; look them up again, they may have moved.
 - `AGENTS.md` in full; test first; `make fastcheck` before every commit, its own return code checked (no pipe); never
   `make check`; never a bare `git stash`.
 - Every build or test command: `systemd-run --user --scope -q -p MemoryMax=24G -p CPUQuota=400% nice -n 19 ionice -c3
