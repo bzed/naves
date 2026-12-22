@@ -117,7 +117,8 @@ pub fn lowered_surface(
 
 /// `levels` with the surface of every reach of `net` lowered by [`lowered_surface`] to the finished ground `base`, from the
 /// mouths upstream: the level a reach ends at is where the lowered surface of the reach it flows into begins. A loop the
-/// level solve cut, which has no mouth to start from, keeps the level it ends at.
+/// level solve cut, which has no mouth to start from, keeps the level it ends at. A creek that is taken down has an entry
+/// in `reach_surface` of the result, although the level solve gives it none.
 #[must_use]
 pub fn lowered_levels(base: &Heightmap, net: &FlowNetwork, levels: &Levels) -> Levels {
     let n = net.reaches.len();

@@ -377,11 +377,14 @@ fn a_creek_on_a_dug_away_ridge_is_taken_down_with_its_ground() {
     let catalog = water_catalog();
     let planes = lake_planes(&dug, &net, &lowered, &catalog);
     let surfaces = surface_objects(&dug, &net, &levels, &planes, &catalog, 7, &BTreeMap::new());
+    let mut laid = 0;
     for (id, level) in &surfaces.levels {
-        if id.preset == "water" {
+        if id.preset == "water" && id.feature == "1#0" {
             assert!(level.height < 765.0, "a piece stands at {}", level.height);
+            laid += 1;
         }
     }
+    assert!(laid > 0, "no piece of the creek is laid");
 }
 
 /// A river (`1#0`) that flows into a stream (`1#1`) at y = 250, where another river digs the stream's bed away: the stream's
@@ -445,15 +448,15 @@ fn a_creek_ends_where_the_creek_it_flows_into_begins_also_where_that_one_is_not_
         bent_line((300.0, 100.0), &[0.0], 200.0),
     );
     net.reaches[0].nodes = [1, 2];
-    let mut next = one_reach(
+    let mut below = one_reach(
         "2#0",
         WaterClass::Creek,
         2.0,
         bent_line((300.0, 300.0), &[0.0], 100.0),
     )
     .reaches;
-    next[0].nodes = [2, 3];
-    net.reaches.extend(next);
+    below[0].nodes = [2, 3];
+    net.reaches.extend(below);
     let mut levels = levels_of(&net, &solved);
     // the solve lets the creek arrive 9 m over the next one
     levels

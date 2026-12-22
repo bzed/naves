@@ -538,6 +538,44 @@ impl Layout<'_> {
     }
 }
 
+/// The squares of a rectangle that can meet the map: the two axes and the index range of each.
+struct Grid {
+    across: Axis,
+    along: Axis,
+    columns: (u64, u64),
+    rows: (u64, u64),
+}
+
+impl Grid {
+    /// The grid over `rect`, clipped to a map of `reach` metres a side, or `None` where no square meets it.
+    fn on_map(rect: Rect, reach: f64) -> Option<Grid> {
+        let frame = Frame::new(rect.yaw);
+        // the box of the map in the frame, widened by half a square: the squares whose middle lies outside it meet no map
+        let corners =
+            [(0.0, 0.0), (reach, 0.0), (0.0, reach), (reach, reach)].map(|p| frame.to_frame(p));
+        let (mut lo, mut hi) = (
+            (f64::INFINITY, f64::INFINITY),
+            (f64::NEG_INFINITY, f64::NEG_INFINITY),
+        );
+        for (u, v) in corners {
+            lo = (lo.0.min(u), lo.1.min(v));
+            hi = (hi.0.max(u), hi.1.max(v));
+        }
+        let half = LAKE_PLANE_SIDE_M / 2.0;
+        // the rectangle is covered half of the overlap past every side, so that a point of the outline on its edge is not
+        // left out by the rounding of a turn
+        let margin = LAKE_PLANE_OVERLAP_M;
+        let across = Axis::new(rect.width + margin, rect.centre.0, LAKE_PLANE_SIDE_M);
+        let along = Axis::new(rect.height + margin, rect.centre.1, LAKE_PLANE_SIDE_M);
+        Some(Grid {
+            across,
+            along,
+            columns: across.range(lo.0 - half, hi.0 + half)?,
+            rows: along.range(lo.1 - half, hi.1 + half)?,
+        })
+    }
+}
+
 /// The planes of one lake at `level`, added to `plan`: the squares that cover it, their raise, and a warning where the cap
 /// of [`LAKE_PLANES_MAX`] is met.
 fn plan_lake(base: &Heightmap, lake: &Lake, level: f64, plan: &mut LakePlanes) {
@@ -568,27 +606,13 @@ fn plan_lake(base: &Heightmap, lake: &Lake, level: f64, plan: &mut LakePlanes) {
         rings,
         reach,
     };
-    // the box of the map in the frame, widened by half a square: the squares whose middle lies outside it meet no map
-    let corners =
-        [(0.0, 0.0), (reach, 0.0), (0.0, reach), (reach, reach)].map(|p| frame.to_frame(p));
-    let (mut lo, mut hi) = (
-        (f64::INFINITY, f64::INFINITY),
-        (f64::NEG_INFINITY, f64::NEG_INFINITY),
-    );
-    for (u, v) in corners {
-        lo = (lo.0.min(u), lo.1.min(v));
-        hi = (hi.0.max(u), hi.1.max(v));
-    }
-    let half = LAKE_PLANE_SIDE_M / 2.0;
-    // the rectangle is covered half of the overlap past every side, so that a point of the outline on its edge is not
-    // left out by the rounding of a turn
-    let margin = LAKE_PLANE_OVERLAP_M;
-    let across = Axis::new(rect.width + margin, rect.centre.0, LAKE_PLANE_SIDE_M);
-    let along = Axis::new(rect.height + margin, rect.centre.1, LAKE_PLANE_SIDE_M);
-    let (Some((c0, c1)), Some((r0, r1))) = (
-        across.range(lo.0 - half, hi.0 + half),
-        along.range(lo.1 - half, hi.1 + half),
-    ) else {
+    let Some(Grid {
+        across,
+        along,
+        columns: (c0, c1),
+        rows: (r0, r1),
+    }) = Grid::on_map(rect, reach)
+    else {
         return;
     };
     let mut kept: Vec<Square> = Vec::new();
@@ -746,4 +770,29 @@ pub(crate) fn lake_leaks(
         }
     }
     found
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_grid_of_a_huge_ring_holds_only_the_squares_of_the_map() {
+        for yaw in [0.0, 0.3, 0.8] {
+            let rect = Rect {
+                yaw,
+                width: 6.0e8,
+                height: 6.0e8,
+                centre: Frame::new(yaw).to_frame((1024.0, 1024.0)),
+            };
+            let grid = Grid::on_map(rect, 2048.0).unwrap();
+            for (from, to) in [grid.columns, grid.rows] {
+                assert!(
+                    (40..70).contains(&(to - from + 1)),
+                    "{yaw}: {} squares along an axis",
+                    to - from + 1
+                );
+            }
+        }
+    }
 }

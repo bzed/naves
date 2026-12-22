@@ -404,7 +404,7 @@ fn a_steep_shore_splits_squares_and_the_children_cover_all_the_water() {
 }
 
 #[test]
-fn a_ring_of_300_000_km_is_cut_to_the_map_before_the_squares_are_counted() {
+fn a_ring_of_3_000_000_000_km_is_cut_to_the_map_before_the_squares_are_counted() {
     // The grid of squares is clipped to the map, on both axes, before the loop: a ring of 3 * 10^12 m would take 10^11 squares
     // along an axis that is not clipped and the test would not end; clipped, it ends with the squares of the map only. The
     // check is the count, not a clock.
