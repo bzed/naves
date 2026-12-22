@@ -326,6 +326,7 @@ pub fn vegetation(p: &VegetationParams<'_>) -> Result<VegetationBuilt, BuildErro
         stand_bands: &stands,
         tags: &tags,
         crowns: &crowns,
+        measured: None,
     };
     let fills = vegetation_fills(&input);
     let placed = place_fills(&input, &fills, None);
