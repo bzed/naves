@@ -514,10 +514,10 @@ struct Extra {
     to: &'static [&'static str],
 }
 
-/// The archives of [`unpack_used`]: the Sakhal bridges, the culvert pipe (industrial), and the rail models (standard
-/// and Livonia sets: tracks, bridges and the crossing, signal, platform and line break models). The concrete panels
-/// are in the road archive.
-const EXTRA_ARCHIVES: [Extra; 4] = [
+/// The archives of [`unpack_used`]: the Sakhal bridges, the culvert pipe (industrial), the rail models (standard
+/// and Livonia sets: tracks, bridges and the crossing, signal, platform and line break models) and the water models.
+/// The concrete panels are in the road archive.
+const EXTRA_ARCHIVES: [Extra; 6] = [
     Extra {
         models: "dz\\structures_sakhal\\",
         pbo: &["sakhal", "addons", "structures_sakhal.pbo"],
@@ -538,11 +538,22 @@ const EXTRA_ARCHIVES: [Extra; 4] = [
         pbo: &["addons", "structures_rail_bliss.pbo"],
         to: &["dz", "structures_bliss", "rail"],
     },
+    Extra {
+        models: "dz\\water\\",
+        pbo: &["addons", "water.pbo"],
+        to: &["dz", "water"],
+    },
+    Extra {
+        models: "dz\\water_bliss\\",
+        pbo: &["addons", "water_bliss.pbo"],
+        to: &["dz", "water_bliss"],
+    },
 ];
 
 /// Unpacks, below `dest` (the `P:` drive), every archive besides the road one that holds one of the `models` the
 /// world uses (`dz/structures_sakhal` for the Sakhal bridges, `dz/structures/industrial` for the pipe,
-/// `dz/structures/rail` and `dz/structures_bliss/rail` for the rails), where `binarize`
+/// `dz/structures/rail` and `dz/structures_bliss/rail` for the rails, `dz/water` and `dz/water_bliss` for the
+/// water), where `binarize`
 /// looks for them. The models are in the order of their archives, each archive is unpacked once.
 ///
 /// # Errors

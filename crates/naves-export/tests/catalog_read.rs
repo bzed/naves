@@ -12,6 +12,7 @@
 
 use std::path::{Path, PathBuf};
 
+use naves_core::catalog::Family;
 use naves_core::catalog::testing::synthetic_catalog;
 use naves_export::catalog_read::{CatalogReadError, road_catalog, unpack_roads, unpack_used};
 use naves_export::testing::FakeEnv;
@@ -611,6 +612,63 @@ fn unpack_used_provides_the_concrete_pipe() {
     assert!(found, "{wanted} is not below {}", dest.display());
 }
 
+/// Whether a file below `dest` is `model`, in any case (the archive's names are mixed case; Wine finds them so).
+fn provides(dest: &Path, model: &str) -> bool {
+    let wanted = model.replace('\\', "/").to_ascii_lowercase();
+    walkdir::WalkDir::new(dest)
+        .into_iter()
+        // nothing unpacked leaves no folder to walk
+        .filter_map(Result::ok)
+        .map(walkdir::DirEntry::into_path)
+        .any(|p| {
+            let below = p.strip_prefix(dest).unwrap();
+            below.to_string_lossy().to_ascii_lowercase() == wanted
+        })
+}
+
+#[test]
+fn unpack_used_provides_every_model_the_catalog_places() {
+    // every model that is not in the road archive, so that the archive of a new kind of piece cannot be forgotten
+    let f = fixture();
+    let catalog = road_catalog(&f.env.tools(), &f.root.join("all-cache")).unwrap();
+    let models: Vec<String> = [Family::Rail, Family::RailSmall]
+        .into_iter()
+        .flat_map(|family| catalog.rail(family).iter().map(|p| p.model.clone()))
+        .chain(catalog.water().iter().map(|p| p.model.clone()))
+        .chain(catalog.bridges().iter().map(|b| b.model.clone()))
+        .chain(catalog.panels().iter().map(|p| p.model.clone()))
+        .chain(catalog.pipe().map(|p| p.model.clone()))
+        .filter(|m| !m.starts_with("dz\\structures\\roads\\"))
+        .collect();
+    assert!(
+        models.iter().any(|m| m.starts_with("dz\\water\\")),
+        "{models:?}"
+    );
+    for (i, model) in models.iter().enumerate() {
+        // one at a time: a model may not ride on the archive another one asked for
+        let dest = f.root.join(format!("p{i}"));
+        unpack_used(&f.env.server, [model.as_str()], &dest).unwrap();
+        assert!(provides(&dest, model), "{model} is not unpacked");
+    }
+}
+
+#[test]
+fn a_water_model_asks_for_its_own_archive_only() {
+    let f = fixture();
+    // Livonia's archive may be absent (Sakhal or Chernarus alone): `dz\water\` must not ask for it
+    std::fs::remove_file(f.env.server.join("addons/water_bliss.pbo")).unwrap();
+    let river = "dz\\water\\streams\\river_24_24.p3d";
+    let dest = f.root.join("p");
+    unpack_used(&f.env.server, [river], &dest).unwrap();
+    assert!(provides(&dest, river));
+    let bliss = "dz\\water_bliss\\river\\enoch_river.p3d";
+    let e = unpack_used(&f.env.server, [bliss], &f.root.join("q")).unwrap_err();
+    let CatalogReadError::MissingArchive { pbo, .. } = &e else {
+        panic!("{e}");
+    };
+    assert!(pbo.ends_with("water_bliss.pbo"), "{pbo:?}");
+}
+
 #[test]
 fn a_missing_archive_names_the_model_that_needs_it() {
     let f = fixture();
@@ -650,7 +708,6 @@ fn write_fuzz_seeds() {
 
 #[test]
 fn the_catalog_reads_the_rail_archives() {
-    use naves_core::catalog::Family;
     let f = fixture();
     let catalog = road_catalog(&f.env.tools(), &f.cache).unwrap();
     assert_eq!(catalog.warnings().len(), 0, "{:?}", catalog.warnings());
@@ -775,7 +832,6 @@ fn a_damaged_water_model_is_a_warning_that_names_its_archive_first() {
 
 #[test]
 fn a_cached_catalog_without_a_water_field_still_reads() {
-    use naves_core::catalog::Family;
     let f = fixture();
     let catalog = road_catalog(&f.env.tools(), &f.cache).unwrap();
     assert_ne!(catalog.water(), []);
@@ -802,7 +858,6 @@ fn a_cached_catalog_without_a_water_field_still_reads() {
 
 #[test]
 fn a_missing_rail_archive_is_a_warning_not_an_error() {
-    use naves_core::catalog::Family;
     let f = fixture();
     for (pbo, family, other) in [
         ("structures_rail_bliss.pbo", Family::RailSmall, Family::Rail),

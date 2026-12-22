@@ -473,6 +473,9 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- A map with water builds in a real install: the game's water models (`addons/water.pbo`, `addons/water_bliss.pbo`) are
+  unpacked for `binarize`, which else stops at `Cannot open object`.
+
 - **A water sheet that ends in the air at a `tunnel=culvert` way is told**: only the ends a road's culvert made were
   read. An end that lies under another piece of water is not told, and the finding says how many ends of the reach are
   open. With the water stage on only.
