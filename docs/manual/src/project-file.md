@@ -326,8 +326,8 @@ seed of a map is visible in its file.
 | Field | Default | Valid values |
 |---|---|---|
 | `seed` | 0 | 0 to 9223372036854775807; every random choice of the fills starts from it, so the same seed and the same inputs give the same trees |
-| `density` | 1.0 | 0 to 4; factor on the density of every fill, 0 plants nothing |
-| `density_variation` | 0.5 | 0 to 1; how much the density of the forest varies across the map: every place gets a factor between `1 - density_variation` and 1 on the density of the forest, its edge, the undergrowth, the scrub and the tree groups (`density` is the upper end). 0 gives the same density everywhere |
+| `density` | 1.0 | 0 to 4; factor on the density of every fill, 0 plants nothing. The forest and the tree groups are spaced by their crowns: `density` divides the closeness `k` by its square root, so 2 packs the trees closer and 0.5 spreads them. A cold or dry climate thins them in the same way by 0.8 or 0.48 |
+| `density_variation` | 0.5 | 0 to 1; how much the density varies across the map. In the forest and the tree groups it makes the stands looser: the closeness `k` of a stand lies between 0.65 and 0.65 + 0.4 times `density_variation` (at most 0.85), and 0 gives every stand the closest `k`. The forest edge, the undergrowth and the scrub get a factor between `1 - density_variation` and 1 on their density (`density` is the upper end), and so does a `[[fill]]` of the forest or the tree groups |
 | `belt_pine_sink_m` | `[0.6, 1.0]` | two numbers, `0 <= smallest <= largest <= 20`; how deep, in metres below the terrain, the small Scots pines of the dwarf-pine belt stand, on top of the sink by the slope. Each pine gets a depth in the range, from the seed and its place, so a build repeats. `[0, 0]` sinks nothing. The depth is in metres whatever `belt_pine_scale` is. The belt's pines are the forest model `t_pinussylvestris_1f` (4.85 m box, about 2 m of crown show); where the model catalogue has no such model the belt takes every small Scots pine. Other plants are never sunk. A plant you move or replace in the editor is sunk by what it is and where it stands now: a small Scots pine (size 1) standing in the belt gets the depth of that place, anywhere else, and any other plant, it does not |
 | `belt_pine_scale` | `[1.0, 1.0]` | two numbers, `0 < smallest <= largest <= 10`; the scale of the belt's small Scots pines. It applies to the generated belt pines only, not to plants you place or replace in the editor |
 | `tree_line_profile` | from the climate | `"alpine"`, `"boreal"` or `"dry"`; how the tree line wanders, thins out and ends, and how dense its stands are (the Vegetation chapter has the table). Without it a temperate climate uses `alpine`, a cold one `boreal` and a dry one `dry` |
@@ -357,14 +357,15 @@ bushes = { betula = 1 }
 | Field | Default | Valid values |
 |---|---|---|
 | `below_m` | required | the band reaches up to this height in real metres; each band must be higher than the one before; above the last band there is nothing |
-| `broadleaved` | 0 | 0 to 1; a forest without an OpenStreetMap `leaf_type` gets the deciduous forest floor where this is 0.5 or more |
+| `broadleaved` | 0 | 0 to 1; the deciduous forest floor where this is 0.5 or more, only where no stand decides the floor (see the Ground chapter) |
 | `density` | 1 | 0 to 1; factor on the density of the forest in the band |
 | `trees` | none | species prefixes and their shares (not negative; only the proportions count); a band needs `trees` or `bushes` with a share above 0; with `bushes` only it is a belt of bushes (the dwarf pines above the tree line, see the Vegetation chapter), with neither it is refused; a prefix matches the start of the species of a model in the tag file, without regard to case |
 | `bushes` | none | the same, for the bushes of the band |
 
 The forest floor of a forest cell is the deciduous one where OpenStreetMap says `leaf_type=broadleaved` (or
-`wood=deciduous`) for the forest area, the conifer one for `needleleaved`, and for an area without a leaf type or a
-mixed one the band of the cell's effective height decides (see the Vegetation chapter).
+`wood=deciduous`) for the forest area and the conifer one for `needleleaved`. For an area without a leaf type or a
+mixed one the trees of the stand at the cell decide, and the band of the cell's effective height only where they do
+not (see the Ground chapter).
 
 ### `[[fill]]`: vegetation presets
 
@@ -372,7 +373,7 @@ The vegetation is placed by fourteen presets: `forest`, `forest_edge`, `undergro
 `orchard`, `vineyard`, `park`, `tree_row`, `hedge`, `tree_group`, `single_tree`, `riparian` and `dwarf_pine` (the bushes of a belt of bushes). A `[[fill]]` entry
 replaces the default preset with the same `id` as a whole (a field you leave out gets the default of the entry, not
 the default of the preset), so write down the figures you want to keep. Spacings and densities are map metres; the
-defaults of the temperate climate are a `forest` of about 250 trees per hectare at least 4.5 m apart, an `orchard` in
+defaults of the temperate climate are a `forest` and a `tree_group` spaced by their crowns (at least 3 m apart; a `[[fill]]` of either gives that up and uses its own `spacing_m` and `density_per_ha`, e.g. 250 per hectare at least 4.5 m apart), an `orchard` in
 rows 8 m apart and 6 m in the row, a `hedge` plant every 1.5 m, a `tree_row` tree every 8 m and a `park` tree per
 600 m².
 
@@ -396,8 +397,8 @@ density_per_ha = 180.0
 | `tilt_deg` | 0 | 0 to 90; the largest tilt of a bush |
 | `models` | none | model names and weights; without any the preset picks from the tag file (species of the altitude band, leaf type of the forest, stand, size, climate). A model that the game's plant archives of your install lack is left out and reported (`vegetation_model_missing`). In the dwarf-pine belt any small Scots pine you name here, such as `t_pinussylvestris_1s`, is planted as `t_pinussylvestris_1f` |
 
-Under a dry climate the default `forest` is sparser (120 trees per hectare). Trees and bushes of the dry climate that
-need water (date palms, figs, oleander) stand only within 200 m of water or settlement ground.
+Under a cold or dry climate the default `forest` and `tree_group` are thinner (about 80 % and 50 % of the temperate
+number of trees). Trees and bushes of the dry climate that need water (date palms, figs, oleander) stand only within 200 m of water or settlement ground.
 
 ### `vegetation-tags.toml`
 

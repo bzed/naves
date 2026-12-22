@@ -32,21 +32,37 @@ fn finish(mut z: u64) -> u64 {
     z ^ (z >> 31)
 }
 
+/// The start of [`hash_of`] for one seed and its names: many hashes that differ only in the tile and the counter
+/// absorb the seed and the names once.
+#[derive(Clone, Copy)]
+pub(crate) struct HashPrefix(u64);
+
+impl HashPrefix {
+    pub(crate) fn new(seed: u64, parts: &[&str]) -> HashPrefix {
+        let mut h = absorb(FNV_OFFSET, &seed.to_le_bytes());
+        for part in parts {
+            h = absorb(h, &(part.len() as u64).to_le_bytes());
+            h = absorb(h, part.as_bytes());
+        }
+        HashPrefix(h)
+    }
+
+    /// [`hash_of`] of the seed and names of this prefix, for a tile and a counter.
+    pub(crate) fn hash(self, tile: (i32, i32), n: u32) -> u64 {
+        let mut h = absorb(self.0, &tile.0.to_le_bytes());
+        h = absorb(h, &tile.1.to_le_bytes());
+        h = absorb(h, &n.to_le_bytes());
+        finish(h)
+    }
+}
+
 /// A stable 64-bit hash of a seed, the names of a fill, a tile and a counter.
 ///
 /// `parts` are length-prefixed, so that `["ab", "c"]` and `["a", "bc"]` differ. The value of a given input never
 /// changes; a change of it changes every map built with the same seed.
 #[must_use]
 pub fn hash_of(seed: u64, parts: &[&str], tile: (i32, i32), n: u32) -> u64 {
-    let mut h = absorb(FNV_OFFSET, &seed.to_le_bytes());
-    for part in parts {
-        h = absorb(h, &(part.len() as u64).to_le_bytes());
-        h = absorb(h, part.as_bytes());
-    }
-    h = absorb(h, &tile.0.to_le_bytes());
-    h = absorb(h, &tile.1.to_le_bytes());
-    h = absorb(h, &n.to_le_bytes());
-    finish(h)
+    HashPrefix::new(seed, parts).hash(tile, n)
 }
 
 /// The generator of one fill (`parts`, such as `["forest"]`) in one tile, for `seed`.

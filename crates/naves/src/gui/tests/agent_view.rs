@@ -1233,20 +1233,45 @@ fn typing_fires_no_shortcut() {
     t.h.key_press_modifiers(Modifiers::CTRL, Key::E);
     t.h.run_steps(3);
     assert!(t.h.ctx.text_edit_focused(), "the cursor is in the field");
+    // the map is drawn when its heights are loaded in the background, and until then the view is reported as the
+    // whole map; the view is only worth comparing once the map is there
+    step_until(&mut t.h, |h| h.state().chat.state == AgentState::Ready);
+    step_until_settled(&mut t.h);
+    assert!(
+        t.h.state().views.active().focus().is_some(),
+        "the map is drawn"
+    );
     let (level, tool, view) = (
         t.h.state().panel.active,
         t.h.state().tool,
         t.h.state().view_state().rect,
     );
-    t.type_into_field("wasdqe123gcvbx");
+    // as a keyboard does: the key goes down with its text and is held for a frame, which is what the shortcuts and
+    // the movement read. Checked after every letter, since opposite movements would cancel out.
+    for letter in "wasdqe123gcvbx".chars() {
+        let key = Key::from_name(&letter.to_ascii_uppercase().to_string()).expect("a key");
+        t.h.key_down(key);
+        t.h.event(egui::Event::Text(letter.to_string()));
+        t.h.run_steps(2);
+        t.h.key_up(key);
+        t.h.run_steps(2);
+        assert_eq!(
+            t.h.state().panel.active,
+            level,
+            "no level was picked: {letter}"
+        );
+        assert_eq!(t.h.state().tool, tool, "no tool was picked: {letter}");
+        assert_eq!(
+            t.h.state().view_state().rect,
+            view,
+            "the view did not move: {letter}"
+        );
+    }
     assert_eq!(
         t.h.state().chat_ui.draft,
         "wasdqe123gcvbx",
-        "every letter type"
+        "every letter types"
     );
-    assert_eq!(t.h.state().panel.active, level, "no level was picked");
-    assert_eq!(t.h.state().tool, tool, "no tool was picked");
-    assert_eq!(t.h.state().view_state().rect, view, "the view did not move");
 }
 
 #[test]

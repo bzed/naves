@@ -4,7 +4,7 @@
 //! Altitude bands: which trees grow at which real height (design 5.4).
 
 use crate::climate::Climate;
-use crate::fill::rng::hash_of;
+use crate::fill::rng::{HashPrefix, hash_of};
 use crate::heightmap::Heightmap;
 use crate::project::{BandSetting, Project, Scale};
 use serde::{Deserialize, Serialize};
@@ -445,7 +445,7 @@ pub fn effective_margin_m(profile: TreeLineProfile) -> f64 {
 
 /// The smooth value noise in 0..1 of a lattice with the given wavelength (map metres): the hash of the corners
 /// is blended with the smoothstep, so that the result is a pure function of the seed, the lattice and the place.
-fn value_noise(seed: u64, lattice: u32, at: (f64, f64), wavelength_m: f64) -> f64 {
+pub(super) fn value_noise(seed: u64, lattice: u32, at: (f64, f64), wavelength_m: f64) -> f64 {
     let wave = if wavelength_m > 0.0 {
         wavelength_m
     } else {
@@ -462,13 +462,9 @@ fn value_noise(seed: u64, lattice: u32, at: (f64, f64), wavelength_m: f64) -> f6
         i
     };
     let (i, j) = (cell(gx), cell(gy));
+    let prefix = HashPrefix::new(seed, &["tree_line"]);
     let corner = |di: i32, dj: i32| -> f64 {
-        let h = hash_of(
-            seed,
-            &["tree_line"],
-            (i.saturating_add(di), j.saturating_add(dj)),
-            lattice,
-        );
+        let h = prefix.hash((i.saturating_add(di), j.saturating_add(dj)), lattice);
         unit_of(h)
     };
     let smooth = |t: f64| t * t * (3.0 - 2.0 * t);
@@ -483,7 +479,7 @@ pub(crate) fn unit_of(hash: u64) -> f64 {
     f64::from(u32::try_from(hash >> 32).unwrap_or(0)) / 4_294_967_296.0
 }
 
-fn horizontal(scale: &Scale) -> f64 {
+pub(super) fn horizontal(scale: &Scale) -> f64 {
     if scale.horizontal > 0.0 {
         scale.horizontal
     } else {
@@ -535,6 +531,39 @@ pub fn density_variation_factor(seed: u64, scale: &Scale, variation: f64, at: (f
     }
     let n = ((density_noise(seed, horizontal(scale), at) - 0.5) * 2.6 + 0.5).clamp(0.0, 1.0);
     1.0 - variation * (1.0 - n)
+}
+
+/// The most that the noise moves the forest's outline, in real metres, either way (design 9.9).
+pub const EDGE_SHIFT_REAL_M: f64 = 6.0;
+
+/// How far the noise of the forest edge moves the distance to the outline at `at`, in real metres, between
+/// `-EDGE_SHIFT_REAL_M` and `EDGE_SHIFT_REAL_M` (design 9.9): two octaves of 45 m and 17 m real on lattices 32 and 33.
+/// The noise of two octaves keeps near its middle, so it is stretched (like the density noise) and clamped, and the
+/// whole range is used.
+#[must_use]
+pub fn edge_shift_real_m(seed: u64, scale: &Scale, at: (f64, f64)) -> f64 {
+    let h = horizontal(scale);
+    let n = 0.65 * value_noise(seed, 32, at, 45.0 * h) + 0.35 * value_noise(seed, 33, at, 17.0 * h);
+    let n = ((n - 0.5) * 2.6 + 0.5).clamp(0.0, 1.0);
+    (n - 0.5) * 2.0 * EDGE_SHIFT_REAL_M
+}
+
+/// The noise of the clumps of the hedge outside the forest (design 9.9): wavelengths 30 m and 12 m real, lattices 34
+/// and 35.
+fn edge_clump_noise(seed: u64, h: f64, at: (f64, f64)) -> f64 {
+    0.65 * value_noise(seed, 34, at, 30.0 * h) + 0.35 * value_noise(seed, 35, at, 12.0 * h)
+}
+
+/// The share of the ground outside the forest that has no hedge bushes (the lower part of the clump noise).
+const EDGE_GAP_SHARE: f64 = 0.4;
+
+/// Whether `at` lies in a clump of the hedge outside the forest: not where the clump noise is in its lower 40 %.
+#[must_use]
+pub fn in_edge_clump(seed: u64, scale: &Scale, at: (f64, f64)) -> bool {
+    static SORTED: OnceLock<Vec<f64>> = OnceLock::new();
+    let h = horizontal(scale);
+    edge_clump_noise(seed, h, at)
+        > exceeded_by(&SORTED, edge_clump_noise, 6.0, 1.0 - EDGE_GAP_SHARE)
 }
 
 /// The value that a noise exceeds over the share `cover` of the area: the quantile of the noise over a grid of

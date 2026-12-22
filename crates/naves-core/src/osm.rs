@@ -89,7 +89,7 @@ pub struct LotPolygon {
 #[derive(Debug, Clone, PartialEq)]
 pub struct GroundArea {
     /// The tags that decide the class (`natural`, `landuse`, `leisure`, `grassland`, `leaf_type`, `wood`:
-    /// [`crate::surface::GROUND_TAGS`]).
+    /// [`crate::surface::GROUND_TAGS`]), and `species` and `genus`, which a forest area keeps for its trees.
     pub tags: BTreeMap<String, String>,
     /// The outer ring, closed, as (lat, lon).
     pub outer: Vec<(f64, f64)>,

@@ -9183,6 +9183,7 @@ pub(crate) fn generate_in_pool(
                 &GroundInput {
                     edited: &edited,
                     project,
+                    project_dir,
                     sources: &sources.as_sources(),
                     base: &base,
                     heightmap: &heightmap,

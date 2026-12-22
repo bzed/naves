@@ -28,7 +28,7 @@ use naves_core::edits::{
 use naves_core::heightmap::MapGeo;
 use naves_core::objects::ObjectId;
 use naves_core::objects::PlacedObject;
-use naves_core::project::Project;
+use naves_core::project::{BandSetting, Project};
 use naves_core::surface::SurfaceClass;
 use naves_core::validate::Rule;
 use naves_core::vegetation::bands::TreeLineProfile;
@@ -442,15 +442,15 @@ fn project_with(proj: &Path, opts: Opts) -> Project {
     p
 }
 
-/// A model whose bounding box is a tree's.
-fn plant_model() -> Vec<u8> {
+/// A model whose bounding box is a tree's: `half` m to either side of its foot and 10 m above and below it.
+fn plant_model_of(half: f32) -> Vec<u8> {
     let mut bytes = model_bytes(&[("x", [0.0; 3])]);
     let lods = usize::try_from(u32::from_le_bytes(
         bytes.get(8..12).unwrap().try_into().unwrap(),
     ))
     .unwrap();
     let at = 12 + 4 * lods + 48;
-    for (i, v) in [-3.0_f32, -10.0, -3.0, 3.0, 10.0, 3.0].iter().enumerate() {
+    for (i, v) in [-half, -10.0, -half, half, 10.0, half].iter().enumerate() {
         bytes
             .get_mut(at + 4 * i..at + 4 * i + 4)
             .unwrap()
@@ -462,6 +462,11 @@ fn plant_model() -> Vec<u8> {
 /// The archive `rel` of the fake server, with prefix `prefix` and a model for every tag of the shipped tag file that
 /// lies in `inside` (the model path's start).
 fn write_archive(server: &Path, rel: &str, prefix: &str, models: &str) {
+    write_archive_of(server, rel, prefix, models, 3.0);
+}
+
+/// [`write_archive`] with models of `half` m to either side of their foot.
+fn write_archive_of(server: &Path, rel: &str, prefix: &str, models: &str, half: f32) {
     let tree = tempfile::tempdir().unwrap();
     std::fs::write(tree.path().join("$PBOPREFIX$"), prefix).unwrap();
     for path in read_tags(SHIPPED_TAGS).unwrap().keys() {
@@ -470,7 +475,7 @@ fn write_archive(server: &Path, rel: &str, prefix: &str, models: &str) {
         };
         let file = tree.path().join(inside.replace('\\', "/"));
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
-        std::fs::write(file, plant_model()).unwrap();
+        std::fs::write(file, plant_model_of(half)).unwrap();
     }
     let mut warnings = Warnings::new();
     let packed =
@@ -535,6 +540,36 @@ fn planted() -> (tempfile::TempDir, FakeEnv, PathBuf, Project, Generated) {
     let (dir, env, proj, p) = setup();
     let generated = generate_with(&proj, &p, &env.tools(), on(), &quiet).unwrap();
     (dir, env, proj, p, generated)
+}
+
+/// A digest (FNV-1a) of the plants of a build: model, place, turn, size and height, to the millimetre.
+fn plants_digest(generated: &Generated) -> (usize, u64) {
+    let mut hash = 0xcbf2_9ce4_8422_2325_u64;
+    for (o, h) in generated
+        .vegetation
+        .iter()
+        .zip(&generated.vegetation_heights)
+    {
+        let line = format!(
+            "{}|{:.3}|{:.3}|{:.3}|{:.3}|{h:.3};",
+            o.model, o.x, o.y, o.yaw, o.scale
+        );
+        for byte in line.bytes() {
+            hash = (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3);
+        }
+    }
+    (generated.vegetation.len(), hash)
+}
+
+/// The ground under the forest does not move a plant: the digest of the plants of this map as the build made them
+/// before the floor followed the stands (f863034f). Change it only together with a change of the placement itself.
+#[test]
+fn the_plants_of_the_test_map_are_those_of_before_the_floor_followed_the_stands() {
+    let (_dir, _env, _proj, _p, generated) = planted();
+    assert_eq!(
+        plants_digest(&generated),
+        (5977, 11_871_482_254_755_423_282)
+    );
 }
 
 fn staged_world(proj: &Path) -> EditableWorld {
@@ -678,6 +713,34 @@ fn the_forest_floor_is_under_the_trees_and_the_road_bed_wins() {
     let middle = (from.0.midpoint(to.0), from.1.midpoint(to.1));
     assert!(!forest_floor(generated.surfaces.at(middle.0, middle.1)));
     assert!(!forest_floor(generated.surfaces.at(700.0, 700.0)));
+}
+
+/// The floor asks the stand, and the leaf type of its species comes from the tags with the project's own
+/// `vegetation-tags.toml`.
+#[test]
+fn the_floor_of_the_build_follows_the_species_by_the_projects_tags() {
+    let (_dir, env, proj, mut p) = setup();
+    p.vegetation.bands = vec![BandSetting {
+        below_m: 1500.0,
+        broadleaved: 0.6,
+        density: 1.0,
+        trees: [("picea".to_owned(), 1.0)].into(),
+        bushes: std::collections::BTreeMap::new(),
+    }];
+    let floor = |p: &Project| {
+        generate_with(&proj, p, &env.tools(), on(), &quiet)
+            .unwrap()
+            .surfaces
+            .at(250.0, 450.0)
+    };
+    assert_eq!(floor(&p), SurfaceClass::ForestConifer);
+    let own: String = SHIPPED_TAGS
+        .lines()
+        .filter(|l| l.contains("species = 'piceaabies'"))
+        .map(|l| l.replace("leaf = 'needleleaved'", "leaf = 'broadleaved'") + "\n")
+        .collect();
+    std::fs::write(proj.join("vegetation-tags.toml"), own).unwrap();
+    assert_eq!(floor(&p), SurfaceClass::ForestDeciduous);
 }
 
 #[test]
@@ -1253,10 +1316,18 @@ fn a_ground_edit_to_meadow_keeps_the_forest_off_it() {
     edits.save(&proj).unwrap();
     let edited = generate_with(&proj, &p, &env.tools(), on(), &quiet).unwrap();
     assert_eq!(edited.surfaces.at(spot.0, spot.1), SurfaceClass::Meadow);
+    // the hedge of the forest's soft edge (design 9.9) reaches onto meadow ground by 16 m real, so only the middle
+    // of the meadow stays free of plants
+    let reach = 16.0 * p.scale.horizontal;
     assert_eq!(
-        trees_within(&edited, spot, 56.0),
+        trees_within(&edited, spot, 56.0 - reach - 1.0),
         0,
         "trees stand on the meadow the user painted"
+    );
+    // and the hedge does grow onto the meadow's rim
+    assert!(
+        trees_within(&edited, spot, 56.0) > 0,
+        "no hedge on the meadow's rim"
     );
     // the forest around it is still there
     assert!(trees_within(&edited, (300.0, 800.0), 50.0) > 50);
@@ -1423,34 +1494,45 @@ fn the_report_counts_the_plants_as_they_stand_after_the_edits() {
         report.by_fill
     );
     // the share of the forest's plants (the forest, its edge and undergrowth, the groups) that stand where OSM
-    // gave the forest a leaf type: the park and the row in or beside it do not count
+    // gave the forest a leaf type: the park and the row in or beside it do not count, nor the hedge of the soft edge
+    // (design 9.9) outside the forest
     let forest_plant = |o: &&PlacedObject| {
         let feature = &o.id.as_ref().unwrap().feature;
         ["forest:", "forest_edge:", "undergrowth:", "tree_group/"]
             .iter()
             .any(|f| feature.starts_with(f))
     };
-    let typed = g
-        .vegetation
-        .iter()
-        .filter(forest_plant)
-        .filter(|o| {
-            (FOREST.0 - 10.0..FOREST.1 + 10.0).contains(&o.x)
-                && (FOREST.0 - 10.0..FOREST.1 + 10.0).contains(&o.y)
-        })
-        .count();
+    // The report counts a plant as typed where the leaf raster of the forest says so. The raster is the OSM area
+    // (the box FOREST) rasterised in cells of about 1 m, so it reaches at most 3 m beyond the box and covers at least
+    // all of it but 1 m at its rim: the report lies between the share of the forest's plants within the box grown by
+    // 3 m and that within the box shrunk by 1 m. (The hedge of the soft edge further out has no leaf type, and the
+    // ground class cannot stand in for the raster: the forest ground reaches beyond the OSM area.) Measured: the
+    // share within the box grown by -1, 0, 1, 2 and 3 m is 0.789, 0.802, 0.813, 0.826 and 0.832 against the report's
+    // 0.828, so the raster reaches about 2 m out; the bounds stay at -1 and 3 m because the 2 m is not derived.
     let count = |n: usize| f64::from(u32::try_from(n).unwrap());
-    let expected = count(typed) / count(g.vegetation.len());
-    assert!(expected > 0.5, "{expected}");
+    let share_within = |margin: f64| {
+        let n = g
+            .vegetation
+            .iter()
+            .filter(forest_plant)
+            .filter(|o| {
+                (FOREST.0 - margin..FOREST.1 + margin).contains(&o.x)
+                    && (FOREST.0 - margin..FOREST.1 + margin).contains(&o.y)
+            })
+            .count();
+        count(n) / count(g.vegetation.len())
+    };
+    let (least, most) = (share_within(-1.0), share_within(3.0));
+    assert!(least > 0.5, "{least}");
     // the fixture tells the counting after the edits from the one before them (the control run's)
     let before = control.vegetation_report.as_ref().unwrap().typed_by_osm;
     assert!(
-        (before - expected).abs() > 0.02,
-        "the edits must move the share: {before} against {expected}"
+        (before - most).abs() > 0.02,
+        "the edits must move the share: {before} against {most}"
     );
     assert!(
-        (report.typed_by_osm - expected).abs() < 0.002,
-        "typed_by_osm {} against {expected}",
+        (least..=most).contains(&report.typed_by_osm),
+        "typed_by_osm {} not between {least} and {most}",
         report.typed_by_osm
     );
     assert!((report.typed_by_osm + report.typed_by_band - 1.0).abs() < 1e-9);
@@ -1970,4 +2052,61 @@ fn a_moved_belt_pine_keeps_the_sink_through_the_export() {
     };
     let drop = height_of_moved(0.0) - height_of_moved(1.5);
     assert!((drop - 1.5).abs() < 1e-3, "the moved pine sinks by {drop}");
+}
+
+/// The trees of the forest fill of a build whose plant models are `half` m wide on either side, at `[vegetation]
+/// density` 1.
+fn forest_with_models_of(half: f32) -> Vec<PlacedObject> {
+    let dir = tempfile::tempdir().unwrap();
+    let env = FakeEnv::new(&dir.path().join("fake")).unwrap();
+    write_archive_of(
+        &env.server,
+        "addons/plants.pbo",
+        "DZ\\plants",
+        "dz\\plants\\",
+        half,
+    );
+    let proj = dir.path().join("proj");
+    std::fs::create_dir_all(&proj).unwrap();
+    let opts = Opts {
+        density: 1.0,
+        ..Opts::default()
+    };
+    let p = project_with(&proj, opts);
+    let generated = generate_with(&proj, &p, &env.tools(), on(), &quiet).unwrap();
+    generated
+        .vegetation
+        .into_iter()
+        .filter(|o| {
+            o.id.as_ref()
+                .is_some_and(|id| id.feature.starts_with("forest:"))
+        })
+        .collect()
+}
+
+#[test]
+fn the_stage_hands_over_the_crowns() {
+    // the radius of a crown is half the larger side of the model's box (design 9.9): trees of 2 m and of 8 m radius
+    // stand a crown apart, so the wide ones stand much further apart
+    let narrow = forest_with_models_of(2.0);
+    let wide = forest_with_models_of(8.0);
+    assert!(narrow.len() > 300, "{} narrow trees", narrow.len());
+    assert!(
+        narrow.len() > 3 * wide.len(),
+        "{} narrow and {} wide trees",
+        narrow.len(),
+        wide.len()
+    );
+    assert!(wide.len() > 20, "{} wide trees", wide.len());
+    for (trees, radius) in [(&narrow, 2.0), (&wide, 8.0)] {
+        let mut nearest = f64::INFINITY;
+        for (i, a) in trees.iter().enumerate() {
+            for b in trees.iter().skip(i + 1) {
+                let d = (a.x - b.x).hypot(a.y - b.y) / (radius * (a.scale + b.scale));
+                nearest = nearest.min(d);
+            }
+        }
+        // the closest stands keep 0.65 of the crowns (and 3 m: more than that for the narrow trees)
+        assert!(nearest >= 0.65 - 1.0e-9, "{nearest} crowns apart");
+    }
 }

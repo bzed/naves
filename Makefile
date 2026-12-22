@@ -57,9 +57,10 @@ llvm-cov-examples:
 	$(CARGO) llvm-cov clean --workspace
 	eval "$$($(CARGO) llvm-cov show-env --export-prefix)" && CARGO_TARGET_DIR=$(CARGO_TARGET_DIR)/llvm-cov-target $(CARGO) build --workspace --examples $(LOCKED)
 
+# The report for Codecov; it fails below the floor like coverage-check, so CI measures the coverage only once.
 cover: llvm-cov-examples
 	@if [ "$(NAVES_GPU_TESTS)" = 1 ]; then $(CARGO) llvm-cov --no-report -p naves-render --test gpu $(LOCKED) -- --ignored --test-threads=1 && $(CARGO) llvm-cov --no-report -p naves --bin naves $(LOCKED) -- --ignored gpu_callback --test-threads=1; fi
-	$(CARGO) llvm-cov --no-clean --workspace $(LOCKED) --no-fail-fast --exclude naves-ui --lcov --output-path lcov.info
+	$(CARGO) llvm-cov --no-clean --workspace $(LOCKED) --no-fail-fast --exclude naves-ui --lcov --output-path lcov.info --fail-under-lines $(COVERAGE_MIN)
 
 coverage-check: llvm-cov-examples
 	@if [ "$(NAVES_GPU_TESTS)" = 1 ]; then $(CARGO) llvm-cov --no-report -p naves-render --test gpu $(LOCKED) -- --ignored --test-threads=1 && $(CARGO) llvm-cov --no-report -p naves --bin naves $(LOCKED) -- --ignored gpu_callback --test-threads=1; fi

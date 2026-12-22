@@ -76,8 +76,9 @@ pub struct VegetationSettings {
     #[serde(default = "default_vegetation_density")]
     pub density: f64,
     /// How much the density of the forest varies across the map, 0 to 1 (design 9.8): a noise gives every place a
-    /// factor between `1 - density_variation` and 1 on the density of the forest, its edge, the undergrowth, the
-    /// scrub and the tree groups. 0 gives the same density everywhere.
+    /// factor between `1 - density_variation` and 1 on the density of the forest edge, the undergrowth and the scrub,
+    /// and of a `[[fill]]` of `forest` or `tree_group`. The default forest and tree groups use it for the closeness of
+    /// their stands instead (design 9.9). 0 gives the same density everywhere.
     #[serde(default = "default_density_variation")]
     pub density_variation: f64,
     /// How deep the small Scots pines of the dwarf-pine belt stand in the ground, in metres below the terrain
