@@ -109,7 +109,11 @@ byte the one of today, including the strips.
 - All wires are `Power_Wire_50`/`_Main`, also at the towers: the game's own HV pieces are not understood on slopes (3.1).
   **The first task of the plan is a test in the game** with a tower on flat ground and on a slope, with single wires and
   with `Power_HV_Line`, to find the attachment points. If single wires look wrong at a tower, `power=line` is left out of the first
-  version and reported, and `minor_line` goes ahead.
+  version and reported, and `minor_line` goes ahead. `Power_HV_Line` is only the comparison: it would need towers exactly
+  100 m apart, which is a design of its own.
+- **Joints.** `_J` takes three ends of `minor_line`. With four or more, the straightest pair runs through a normal pole and every other line
+  ends on an `_End` pole of its own beside it. Where a `minor_line` meets a `power=line`, it ends on an `_End` pole beside the tower.
+  Such ends are not wired to each other.
 - `Power_VHV_Tower` is not used at first. Its spans of 240 m do not fit a map at 1:2, where a real span of 350 m is 175 m.
 - The attachment points are our own measurements and live in a table in the code, like the panel height of the bridges. The
   build reads the size of the installed model and stops with an error that names the model if it no longer fits the table.
@@ -119,10 +123,11 @@ byte the one of today, including the strips.
 1. The ways are cut at the map edge and joined at shared nodes. Every tagged pole or tower, every end, every joint and
    every bend of more than 5° gets a pole.
 2. **Long spans are divided evenly** so that none is longer than 90 m (99 % of Livonia's are under 92 m). Site 33's 297 m
-   becomes four spans of 74 m.
+   becomes four spans of 74 m. For `power=line` the limit is 126 m, the longest wire of the official maps; a real span of 350 m
+   (175 m at 1:2) gets one tower in the middle.
 3. **Crowded poles are thinned**: an untouched straight pole goes if both its spans are under 20 m.
-4. **A pole keeps clear of what is built**: 1 m plus its own half width from roads, paths, lots, decks and buildings, 3 m from
-   a rail bed, and it stands out of water. A pole that is in the way is moved, by the first that works:
+4. **A pole keeps clear of what is built**: 1 m plus its own half width from roads, paths, lots, decks, buildings and models the
+   user placed, 3 m from a rail bed, and it stands out of water. A pole that is in the way is moved, by the first that works:
    - with the road, where the line runs along a road that was moved (the rule for roadside trees, `Followers`), so that a line beside
      a road stays on its side;
    - along the line, up to a third of the span;
@@ -162,12 +167,16 @@ or more, so this concerns embankments, bridges and crests.
 Náves places no houses yet. Lines run over OpenStreetMap buildings as they do in reality, only poles avoid them. The generator of the
 buildings checks its roofs against the wires when it comes.
 
+The same goes for models the user placed: poles avoid them, and a wire that passes over the outline of one is reported, not changed.
+
 ### 5.7 Crossing forest
 
 - **No crown over the line.** A tree is kept off by its own crown radius plus 2.5 m from the centre line (1.5 m to the outer
   wire, 1 m of air), and at least by the 4 m of today. A small tree may stand at 4 m, a wide beech at 9 m. This is a keep-free distance like the others: it
   removes trees and adds or thins none elsewhere.
-- **`power=line` keeps its 15 m**, plus nothing: that is more than any crown reaches.
+- **`power=line` keeps its 15 m**: the outer arm of the tower (2.8 m) and a crown of 6.8 m fit in it.
+- **Where a line is not built** (an interruption, a span without wires, or all of `power=line` if it is left out) the strip of the
+  OpenStreetMap line stays as it is today, scrub included. A real clearing is there in any case.
 - **Bushes stay** in the strip, as decided for the vegetation, but none within 1 m of a pole.
 - On the measured build this touches 143 of 275 315 trees, about 0.05 %.
 
@@ -177,7 +186,13 @@ buildings checks its roofs against the wires when it comes.
   not rename them. The user can move, turn, replace and delete them like other objects.
 - **Wires are made after the user's edits**, from the poles as they stand then. A moved pole takes its wires along, a deleted one lets
   its neighbours connect if the span stays under 126 m, the longest the official maps have. Wires cannot be edited themselves.
-- An edited pole is never moved again by 5.3 or 5.5; if it breaks a rule, the build reports it.
+- **One pass, no loop:** place the poles, fix them (5.3, 5.5), apply the edits, make the wires. An edit never shifts another
+  pole. If a wire hangs too low **because of an edit**, it is built all the same and reported: the user sees it and decides.
+- **Edits survive a change of the model.** The build may turn a pole into `_End`, `_J` or the taller one because something nearby
+  changed. An edit of a pole therefore matches by its id and not by its model (the overrides of today also compare the model).
+  An edit whose pole no longer exists is reported as orphaned, like the others.
+- **A pole replaced by a model that is not in the table of 5.2** has no attachment points: it stands without wires, the line is
+  interrupted there, and the build says so.
 - `report.json` gets a section `power`: length, poles, added, moved and dropped poles, wires, spans without wires. `naves validate` gets findings
   for an interrupted line and for a span without wires.
 - The models are unpacked for binarize from the user's install, as the road and plant models are. The mod ships none.
@@ -203,7 +218,8 @@ are merged, because poles must avoid both and rails need their clearance.
 - Heights: a road on an embankment and a crest under a span each get a fix from 5.5; a hopeless one gets no wires and a finding.
 - Forest: no crown over the outer wires; the trees farther than their crown radius plus 2.5 m from any line are the same, byte
   for byte, with and without the crown rule; bushes remain.
-- Edits: a moved pole moves its wires; a deleted pole joins its neighbours; ids survive an unrelated road edit.
+- Edits: a moved pole moves its wires; a deleted pole joins its neighbours; ids survive an unrelated road edit; a moved pole stays moved when its
+  model changes to `_End`; an unknown model interrupts the line.
 - Switched off: the build is byte for byte as before.
 - In the game (`tools/ingame-check`): **site 33 again** from the same spot, a road crossing with a truck under it, a steep span,
   a joint, a line end, and the in-game map. For `power=line` a small map elsewhere, because the example has none.
@@ -225,3 +241,6 @@ These are my proposals, not decisions of the maintainer:
 5. The crown rule for the strip (5.7), instead of a fixed wider strip.
 6. Poles added in long spans that OpenStreetMap leaves empty. A real line over a deep valley without poles gets some too.
 7. Poles are not scaled at 1:2, like bridges and houses.
+8. A wire that is too low because of a user's edit is built and reported, not left out (5.8).
+9. The strip stays where a line is not built (5.7).
+10. A joint of four or more, or of a small and a large line, is shown as line ends beside each other (5.2).
