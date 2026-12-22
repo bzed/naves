@@ -181,7 +181,7 @@ fn list(
 
 /// Whether the GeoTIFF at `path`, as [`write_cover`] wrote it, contains `window`. A file that cannot be read does
 /// not.
-fn covers(path: &Path, window: &GeoWindow) -> bool {
+pub(crate) fn covers(path: &Path, window: &GeoWindow) -> bool {
     let read = || -> Option<bool> {
         let mut decoder = Decoder::new(BufReader::new(File::open(path).ok()?)).ok()?;
         let (width, height) = decoder.dimensions().ok()?;

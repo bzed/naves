@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! **Get missing data**: the button at the top of the Sources section that fetches every input the project lacks
-//! — elevation, land cover, OpenStreetMap, imagery and the real weather — in the background, and leaves the kinds
-//! that have a file on disk alone.
+//! — elevation, land cover, tree cover, OpenStreetMap, imagery and the real weather — in the background, and
+//! leaves the kinds that have a file on disk alone (tree cover: a file that covers the map).
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -116,9 +116,9 @@ impl NavesApp {
         self.missing.job.is_some()
     }
 
-    /// Fetches every input the project lacks, in the background: elevation, land cover, the OpenStreetMap data
-    /// and imagery. A kind that has a file on disk is left alone; a kind that fails is reported and the others
-    /// are fetched anyway.
+    /// Fetches every input the project lacks, in the background: elevation, land cover, tree cover, the
+    /// OpenStreetMap data and imagery. A kind that has a file on disk is left alone (tree cover: one that covers
+    /// the map); a kind that fails is reported and the others are fetched anyway.
     ///
     /// # Errors
     ///

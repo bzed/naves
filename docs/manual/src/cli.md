@@ -79,33 +79,37 @@ naves fetch [DIR]
 ```
 
 Fetches every input the project in `DIR` (default: the current folder) lacks, and leaves the kinds that have a
-file on disk alone. The four kinds, in this order, each with the command that fetches it on its own:
+file on disk alone. The five kinds, in this order, each with the command that fetches it on its own:
 
 | Kind | `naves.toml` | Fetched with | From |
 |---|---|---|---|
 | elevation | `sources.dem` | `naves dem fetch` | Mapterhorn, a bare-earth height model |
 | land cover | `sources.land_cover` | `naves landcover fetch` | ESA WorldCover tiles |
+| tree cover | `sources.tree_cover` | `naves treecover fetch` | Hansen Global Forest Change |
 | OpenStreetMap | `sources.osm` | `naves osm fetch` | the Overpass API |
 | imagery | `sources.imagery` | `naves imagery fetch sentinel2-scenes` | one Sentinel-2 scene |
 
 A kind that has at least one listed file on disk is left alone, so a project that brings its own Copernicus tiles
-keeps them and gets the rest. A listed file that is **not** on disk is reported by name with the command that writes
-a new one, and a run never writes over the file of a user, who may have moved it somewhere else. When the kind of a
-gone file is fetched anyway — it lists nothing that is on disk — the file that the fetch writes takes its place and
-the gone entry comes off the list, and the report says so per kind (`elevation: replaced dem/Copernicus_E012_00_DEM.tif
-(not on disk)`); that way a later `naves build` does not stop on a line that points at nothing. A kind that fails is
-reported with its reason, keeps its list as it was, and the other kinds are fetched anyway; the command then ends
-with an error naming them.
+keeps them and gets the rest. Tree cover is the exception: it needs a listed file that covers the map, so it is also
+fetched when the listed files are for another area (for example after the area was moved) or cannot be read. Those
+files stay listed, and the fetched one is added after them. Where no tree cover is measured anywhere on the map, no
+file is written. The build does not use tree cover files yet. A listed file that is **not** on disk is reported by
+name with the command that writes a new one, and a run never writes over the file of a user, who may have moved it
+somewhere else. When the kind of a gone file is fetched anyway — it lists nothing that is on disk — the file that the
+fetch writes takes its place and the gone entry comes off the list, and the report says so per kind (`elevation:
+replaced dem/Copernicus_E012_00_DEM.tif (not on disk)`); that way a later `naves build` does not stop on a line that
+points at nothing. A kind that fails is reported with its reason, keeps its list as it was, and the other kinds are
+fetched anyway; the command then ends with an error naming them.
 
 The last input has no file: the real monthly weather of the area, `[weather.real]`. A project that has the table is
-left alone; one without it gets it after the kinds, from Open-Meteo, exactly as
-[`naves weather fetch`](#naves-weather-fetch) writes it, with the API key from `NAVES_OPEN_METEO_API_KEY` and the
-current year in the Copernicus notice. A failed weather fetch is reported as `weather: failed: …` and, like a kind,
-ends the command with an error naming it. A project whose four kinds are all there and that has its weather table is not
-touched at all.
+left alone; one without it gets it after the kinds, from Open-Meteo, exactly as [`naves weather
+fetch`](#naves-weather-fetch) writes it, with the API key from `NAVES_OPEN_METEO_API_KEY` and the current year in the
+Copernicus notice. A failed weather fetch is reported as `weather: failed: …` and, like a kind, ends the command with
+an error naming it. A project whose five kinds are all there and that has its weather table is not touched at all.
 
 The files and their licences are the ones the single commands write; the map credits them when it is built. See
 [Getting started](getting-started.md), [`naves dem fetch`](#naves-dem-fetch), [`naves landcover fetch`](#naves-landcover-fetch),
+[`naves treecover fetch`](#naves-treecover-fetch),
 [`naves osm fetch`](#naves-osm-fetch), [`naves imagery fetch`](#naves-imagery-fetch) and
 [`naves weather fetch`](#naves-weather-fetch).
 
@@ -199,8 +203,9 @@ naves treecover fetch [DIR] [--source hansen] [--refresh]
 ```
 
 Fetches the measured tree cover (the share of the ground under crowns) of the area of the project in `DIR` (default: the
-current folder) plus a margin of 2 km, and lists the file in `sources.tree_cover` of `naves.toml`. **`naves build` does
-not use tree cover files yet**, and `naves fetch` does not get them.
+current folder) plus a margin of 2 km, and lists the file in `sources.tree_cover` of `naves.toml`.
+[`naves fetch`](#naves-fetch) does the same when no listed file covers the map. **`naves build` does not use tree cover
+files yet.**
 
 `--source` names where the data comes from. There is one source, `hansen` (the default): the worldwide
 [Hansen Global Forest Change](https://glad.earthengine.app/view/global-forest-change) data version 1.13, at 30 m, the

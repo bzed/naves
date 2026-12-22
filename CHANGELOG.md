@@ -17,6 +17,8 @@ All notable changes to this project are documented here. The format follows
   crowns, above 100 no measurement) with their credit, licence and `low_growth` flag. The build does not use them yet.
 - `naves treecover fetch` downloads the tree cover of the map from the worldwide Hansen Global Forest Change data
   (CC BY 4.0, 30 m) into the `treecover` folder and lists it in `sources.tree_cover`. The build does not use it yet.
+- `naves fetch` and the editor's **Get missing data** fetch the tree cover too, after the land cover, when no listed
+  file covers the map; the source lists of the editor show the tree cover files.
 - The forest floor follows the stand: a cell of forest without an OpenStreetMap `leaf_type` gets the deciduous or the
   conifer floor by the leaf type of most of the species of its stand (dense conifer stands: conifer); the altitude
   band's `broadleaved` share decides only on a tie, for species of unknown leaf type and where a `[[fill]]` of
@@ -260,6 +262,8 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- `naves fetch` and **Get missing data** keep every file they fetch in `naves.toml`: when several inputs were missing,
+  a later fetch took the entries of the earlier ones off the lists again.
 - A map with a concrete pipe under a road builds: `binarize` could not open `misc_concretepipe.p3d`, because
   `addons/structures_industrial.pbo` was not unpacked for it, and the build stopped. It now also finds a model that
   `binarize` could not open when the message starts in the middle of another line of its log; such a build passed with

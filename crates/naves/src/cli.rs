@@ -84,8 +84,8 @@ enum Command {
         /// The project folder (the one with `naves.toml`).
         dir: PathBuf,
     },
-    /// Fetch every input a project is missing: elevation, land cover, OpenStreetMap data, imagery and the real
-    /// weather.
+    /// Fetch every input a project is missing: elevation, land cover, tree cover, OpenStreetMap data, imagery and
+    /// the real weather.
     Fetch {
         /// The project folder (default: the current folder).
         dir: Option<PathBuf>,
@@ -391,7 +391,7 @@ fn new_project(dir: &Path, name: &str, center: (f64, f64), extent: f64) -> Resul
     }
     output::result(&format!("Created {}", file.display()));
     output::result(
-        "Next: `naves fetch` downloads a height model, the land cover, the OpenStreetMap data, a satellite image and the real weather of the map; your own files go into `sources.dem` and the other lists in `naves.toml`. Then run `naves build`.",
+        "Next: `naves fetch` downloads a height model, the land cover, the tree cover, the OpenStreetMap data, a satellite image and the real weather of the map; your own files go into `sources.dem` and the other lists in `naves.toml`. Then run `naves build`.",
     );
     Ok(())
 }
@@ -811,7 +811,8 @@ fn fetch_project(dir: &Path) -> Result<()> {
     let tiles = RealTiles::new(endpoints.dem);
     output::note(
         "Elevation from Mapterhorn (https://mapterhorn.com); land cover from ESA WorldCover \
-         (https://esa-worldcover.org/), CC BY 4.0; OpenStreetMap from the Overpass API \
+         (https://esa-worldcover.org/), CC BY 4.0; tree cover from Hansen Global Forest Change \
+         (https://glad.earthengine.app/view/global-forest-change), CC BY 4.0; OpenStreetMap from the Overpass API \
          (https://overpass-api.de/), © OpenStreetMap contributors, ODbL 1.0; imagery from Sentinel-2, \
          Copernicus Sentinel data; weather data by Open-Meteo.com (https://open-meteo.com/), CC BY 4.0",
     );

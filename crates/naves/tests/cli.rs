@@ -91,6 +91,7 @@ fn fetch_help_names_the_project_folder() {
         .success();
     let text = stdout(&out);
     assert!(text.contains("[DIR]"), "{text}");
+    assert!(text.contains("tree cover"), "{text}");
     assert!(text.contains("imagery"), "{text}");
 }
 
@@ -122,7 +123,7 @@ const WEATHER_SECTION: &str = "\n[weather]\n[weather.real]\n\
      wind_speed_ms = [3.0, 3.0, 3.5, 3.5, 3.5, 3.5, 3.5, 3.5, 3.5, 3.0, 3.0, 3.0]\n";
 
 /// A project of 1.5 km real ground that lists a file of every kind, all of them on disk: elevation, land cover,
-/// OpenStreetMap and imagery. With `extra_dem` it also lists a height model that is not written.
+/// tree cover, OpenStreetMap and imagery. With `extra_dem` it also lists a height model that is not written.
 ///
 /// The weather table is there as well, so that a run has nothing to ask Open-Meteo for.
 ///
@@ -153,6 +154,20 @@ fn project_with_every_input(home: &Path, extra_dem: bool) -> PathBuf {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, b"x").unwrap();
     }
+    // the tree cover has to cover the map to count, so it is a real file
+    let cover = naves_export::geotiff_write::CoverMosaic {
+        width: 4,
+        height: 4,
+        data: vec![50; 16],
+    };
+    let bounds = naves_core::landcover::GeoWindow {
+        south: 47.0,
+        west: 12.0,
+        north: 48.0,
+        east: 14.0,
+    };
+    naves_export::geotiff_write::write_cover(&proj.join("treecover/own.tif"), &cover, bounds)
+        .unwrap();
     let dem = if extra_dem {
         "[\"dem/own.tif\", \"dem/gone.tif\"]"
     } else {
@@ -163,6 +178,8 @@ fn project_with_every_input(home: &Path, extra_dem: bool) -> PathBuf {
         "dem = []",
         &format!(
             "dem = {dem}\nland_cover = [\"landcover/own.tif\"]\nosm = [\"osm/own.osm.pbf\"]\n\
+             \n[[sources.tree_cover]]\npath = \"treecover/own.tif\"\nattribution = \"credit\"\n\
+             licence = \"CC BY 4.0\"\n\
              \n[[sources.imagery]]\npath = \"imagery/own.tif\"\nattribution = \"credit\"\n\
              licence = \"CC BY 4.0\""
         ),
@@ -196,7 +213,13 @@ fn fetch_skips_kinds_that_are_there() {
         stdout(&out)
     );
     let err = stderr(&out);
-    for kind in ["elevation", "land cover", "OpenStreetMap", "imagery"] {
+    for kind in [
+        "elevation",
+        "land cover",
+        "tree cover",
+        "OpenStreetMap",
+        "imagery",
+    ] {
         assert!(err.contains(kind), "{kind} missing from:\n{err}");
     }
     assert!(err.contains("left alone (dem/own.tif on disk)"), "{err}");

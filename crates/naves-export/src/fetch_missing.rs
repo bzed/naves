@@ -3,12 +3,14 @@
 
 //! Every input a project lacks, fetched in one run: `naves fetch` and the editor's **Get missing data**.
 //!
-//! For each kind of input (elevation, land cover, OpenStreetMap, imagery) a kind with no listed file on disk is
-//! fetched with the same code that `naves dem fetch` and its siblings use; a kind with at least one file on disk
-//! is left alone. A listed file that is gone is reported by name; when its kind is fetched anyway, the file that
-//! fetch writes takes its place and the gone entry comes off the list. A kind whose fetch fails loses nothing, and
-//! the gone file of a kind that has another file on disk stays where it is: only the user knows where it went. One
-//! kind that fails does not stop the others; the report says what each kind did.
+//! For each kind of input (elevation, land cover, tree cover, OpenStreetMap, imagery) a kind with no listed file
+//! on disk is fetched with the same code that `naves dem fetch` and its siblings use; a kind with at least one file
+//! on disk is left alone. Tree cover is the exception: it needs a file that covers the map, so it is fetched also
+//! when the listed files are for another area or cannot be read. A listed file that is gone is reported by name;
+//! when its kind is fetched anyway, the file that fetch writes takes its place and the gone entry comes off the
+//! list. A kind whose fetch fails loses nothing, and the gone file of a kind that has another file on disk stays
+//! where it is: only the user knows where it went. One kind that fails does not stop the others; the report says
+//! what each kind did.
 //!
 //! The last input has no file: the real monthly weather of the project's place, `[weather.real]`. A project that
 //! has the table is left alone; one without it gets it from Open-Meteo ([`fetch_weather`]) after the kinds, and a
@@ -19,10 +21,13 @@ use std::path::{Path, PathBuf};
 use naves_core::imagery::catalog::{catalog, find_source};
 use naves_core::project::Project;
 
-use crate::dem_fetch::{DemFetchRequest, MAPTERHORN, TerrariumSource, TileGet, fetch_dem};
+use crate::dem_fetch::{
+    DemFetchRequest, MAPTERHORN, TerrariumSource, TileGet, fetch_dem, fetch_window,
+};
 use crate::imagery_fetch::{FetchError, FetchRequest, Http, fetch};
 use crate::landcover_fetch::{WORLDCOVER_BASE, fetch_landcover};
 use crate::osm_fetch::{OVERPASS_ENDPOINT, fetch_osm};
+use crate::treecover_fetch::{self, TreeCoverRequest, fetch_treecover};
 use crate::weather_fetch::{OPEN_METEO_ARCHIVE, fetch_weather};
 
 /// The imagery source a run gets when a project lists none: single Sentinel-2 scenes, 10 m, the whole world.
@@ -35,6 +40,8 @@ pub enum Kind {
     Elevation,
     /// The ground classes, `sources.land_cover`.
     LandCover,
+    /// The measured tree cover, `sources.tree_cover`.
+    TreeCover,
     /// The OpenStreetMap extracts, `sources.osm`.
     OpenStreetMap,
     /// The satellite images, `sources.imagery`.
@@ -42,10 +49,11 @@ pub enum Kind {
 }
 
 impl Kind {
-    /// All four, in the order a run fetches them.
-    pub const ALL: [Kind; 4] = [
+    /// All five, in the order a run fetches them.
+    pub const ALL: [Kind; 5] = [
         Kind::Elevation,
         Kind::LandCover,
+        Kind::TreeCover,
         Kind::OpenStreetMap,
         Kind::Imagery,
     ];
@@ -56,6 +64,7 @@ impl Kind {
         match self {
             Kind::Elevation => "elevation",
             Kind::LandCover => "land cover",
+            Kind::TreeCover => "tree cover",
             Kind::OpenStreetMap => "OpenStreetMap",
             Kind::Imagery => "imagery",
         }
@@ -67,6 +76,7 @@ impl Kind {
         match self {
             Kind::Elevation => "sources.dem",
             Kind::LandCover => "sources.land_cover",
+            Kind::TreeCover => "sources.tree_cover",
             Kind::OpenStreetMap => "sources.osm",
             Kind::Imagery => "sources.imagery",
         }
@@ -78,6 +88,7 @@ impl Kind {
         match self {
             Kind::Elevation => "naves dem fetch",
             Kind::LandCover => "naves landcover fetch",
+            Kind::TreeCover => "naves treecover fetch",
             Kind::OpenStreetMap => "naves osm fetch",
             // the same id as [`IMAGERY_ID`], which the run fetches
             Kind::Imagery => "naves imagery fetch sentinel2-scenes",
@@ -89,6 +100,12 @@ impl Kind {
         match self {
             Kind::Elevation => project.sources.dem.iter().collect(),
             Kind::LandCover => project.sources.land_cover.iter().collect(),
+            Kind::TreeCover => project
+                .sources
+                .tree_cover
+                .iter()
+                .map(|file| &file.path)
+                .collect(),
             Kind::OpenStreetMap => project.sources.osm.iter().collect(),
             Kind::Imagery => project
                 .sources
@@ -107,6 +124,10 @@ impl Kind {
                 .sources
                 .land_cover
                 .retain(|path| !files.contains(path)),
+            Kind::TreeCover => project
+                .sources
+                .tree_cover
+                .retain(|file| !files.contains(&file.path)),
             Kind::OpenStreetMap => project.sources.osm.retain(|path| !files.contains(path)),
             Kind::Imagery => project
                 .sources
@@ -121,11 +142,12 @@ impl Kind {
 pub struct KindState {
     /// Which kind of input this is.
     pub kind: Kind,
-    /// The listed files that are on disk. A kind with one is left alone.
+    /// The listed files that are on disk. A kind with one is left alone, except tree cover, which needs one that
+    /// covers the map.
     pub kept: Vec<PathBuf>,
     /// The listed files that are not on disk; a run names them, and a successful fetch of the kind replaces them.
     pub gone: Vec<PathBuf>,
-    /// No listed file is on disk, so a run fetches this kind.
+    /// No listed file is on disk (for tree cover: none on disk covers the map), so a run fetches this kind.
     pub fetch: bool,
 }
 
@@ -144,14 +166,28 @@ pub fn plan(dir: &Path, project: &Project) -> Vec<KindState> {
                     gone.push(file.clone());
                 }
             }
+            let fetch = match kind {
+                Kind::TreeCover => !any_covers(dir, project, &kept),
+                _ => kept.is_empty(),
+            };
             KindState {
                 kind,
-                fetch: kept.is_empty(),
                 kept,
                 gone,
+                fetch,
             }
         })
         .collect()
+}
+
+/// Whether one of `files` covers the window of the map. A project whose window cannot be computed has none; the
+/// fetch then says why.
+fn any_covers(dir: &Path, project: &Project, files: &[PathBuf]) -> bool {
+    fetch_window(project).is_ok_and(|window| {
+        files
+            .iter()
+            .any(|file| treecover_fetch::covers(&dir.join(file), &window))
+    })
 }
 
 /// Where a run fetches from: the real servers in the command line and in the editor, local ones in the tests.
@@ -163,6 +199,8 @@ pub struct Endpoints<'a> {
     pub dem_request: DemFetchRequest,
     /// Where the `WorldCover` tiles live, [`WORLDCOVER_BASE`] in production.
     pub land_cover_base: &'a str,
+    /// Where the tree cover sources live.
+    pub tree_cover: treecover_fetch::Endpoints<'a>,
     /// The Overpass endpoint, [`OVERPASS_ENDPOINT`] in production.
     pub overpass: &'a str,
     /// The id of the imagery source to fetch, [`IMAGERY_ID`] in production.
@@ -183,6 +221,7 @@ impl Default for Endpoints<'_> {
             dem: &MAPTERHORN,
             dem_request: DemFetchRequest::default(),
             land_cover_base: WORLDCOVER_BASE,
+            tree_cover: treecover_fetch::Endpoints::default(),
             overpass: OVERPASS_ENDPOINT,
             imagery_id: IMAGERY_ID,
             imagery_catalog: None,
@@ -273,13 +312,12 @@ impl FetchReport {
 }
 
 /// Fetches every input of the project in `dir` that is missing, and leaves the kinds that have a file on disk
-/// alone. `tiles` and `http` are the network; `note` gets the progress lines of every kind. A kind that fails is
-/// reported in the [`FetchReport`] and the remaining kinds are fetched anyway, so the error here is only the
-/// project file itself.
+/// alone (tree cover: a file that covers the map). `tiles` and `http` are the network; `note` gets the progress
+/// lines of every kind. A kind that fails is reported in the [`FetchReport`] and the remaining kinds are fetched
+/// anyway, so the error here is only the project file itself.
 ///
-/// A kind that was fetched and worked has nothing on disk to keep: the listed files of it that are not on disk
-/// come off the list and the report names them in [`KindOutcome::replaced`]. A kind whose fetch failed keeps its
-/// list as it was.
+/// When a kind was fetched and wrote a file, the listed files of it that are not on disk come off the list and the
+/// report names them in [`KindOutcome::replaced`]. A kind whose fetch failed keeps its list as it was.
 ///
 /// After the kinds, a project without `[weather.real]` gets the real monthly weather of its place, with
 /// `fetched_year` as the year the table records; one that has the table is left alone. A weather fetch that fails
@@ -300,6 +338,8 @@ pub fn fetch_missing(
     let mut kinds = Vec::new();
     for state in plan(dir, &project) {
         let fetched = if state.fetch {
+            // read again: an earlier kind has saved the project, and a fetch saves what it is given
+            let project = Project::load(dir)?;
             match state.kind {
                 Kind::Elevation => {
                     fetch_dem(dir, endpoints.dem, &endpoints.dem_request, tiles, note)
@@ -307,6 +347,14 @@ pub fn fetch_missing(
                 }
                 Kind::LandCover => fetch_landcover(dir, &project, endpoints.land_cover_base, note)
                     .map_err(|error| error.to_string()),
+                Kind::TreeCover => fetch_treecover(
+                    dir,
+                    &project,
+                    &endpoints.tree_cover,
+                    &TreeCoverRequest::default(),
+                    note,
+                )
+                .map_err(|error| error.to_string()),
                 Kind::OpenStreetMap => fetch_osm(dir, &project, endpoints.overpass, note)
                     .map(|file| vec![file])
                     .map_err(|error| error.to_string()),
@@ -327,7 +375,8 @@ pub fn fetch_missing(
             // a file the fetch wrote under the name of a listed one is on disk now: it is not gone any more, and
             // it must not come off the list either
             gone.retain(|file| !added.contains(file));
-            if !gone.is_empty() {
+            // a fetch may work and write no file (no tree cover measured): then nothing takes their place
+            if !added.is_empty() && !gone.is_empty() {
                 match replace_listed(dir, state.kind, &gone) {
                     Ok(()) => replaced = std::mem::take(&mut gone),
                     Err(error) => failed = Some(error.to_string()),

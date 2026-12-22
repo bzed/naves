@@ -70,7 +70,8 @@ fn panel(app: &mut NavesApp, ui: &mut egui::Ui) {
         }
     });
     let p = &app.form.project;
-    let count = files_text(p.sources.land_cover.len() + p.sources.osm.len());
+    let count =
+        files_text(p.sources.land_cover.len() + p.sources.tree_cover.len() + p.sources.osm.len());
     section(ui, "ground-sources", "Sources", Some(&count), true, |ui| {
         ground_files_ui(ui, p);
     });

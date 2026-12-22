@@ -15,11 +15,14 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use image::ImageEncoder as _;
-use naves_core::project::{ImageryFile, Project};
+use naves_core::landcover::GeoWindow;
+use naves_core::project::{ImageryFile, Project, TreeCoverFile};
 use naves_core::weather::{Monthly, RealWeather, WeatherSettings};
 use naves_export::dem_fetch::{DemFetchRequest, TILE_PX, TileGet};
-use naves_export::fetch_missing::{Endpoints, Kind, fetch_missing, plan};
+use naves_export::fetch_missing::{Endpoints, FetchReport, Kind, KindOutcome, fetch_missing, plan};
+use naves_export::geotiff_write::{CoverMosaic, write_cover};
 use naves_export::imagery_fetch::{FetchError, Http};
+use naves_export::treecover_fetch;
 
 /// A project of 2 km real ground (a 1 km map) at the Königssee, saved in a fresh folder.
 fn small_project() -> (tempfile::TempDir, Project) {
@@ -74,8 +77,40 @@ fn project_with_every_input(project: &Project, dir: &Path, weather: bool) -> Pro
     touch(dir, "landcover/own.tif");
     touch(dir, "osm/own.osm.pbf");
     touch(dir, "imagery/own.tif");
+    project.sources.tree_cover = vec![tree_cover_entry("treecover/own.tif")];
+    tree_cover_at(dir, "treecover/own.tif", 12.0);
     project.save(dir).unwrap();
     project
+}
+
+/// Where `naves treecover fetch` writes the Hansen data.
+const HANSEN_FILE: &str = "treecover/hansen_gfc_v1.13.tif";
+
+/// A tree cover file of 2° by 2° from `west` eastwards, 47° to 49° N: the map lies inside the one from 12° E.
+fn tree_cover_at(dir: &Path, name: &str, west: f64) {
+    let cover = CoverMosaic {
+        width: 4,
+        height: 4,
+        data: vec![50; 16],
+    };
+    let bounds = GeoWindow {
+        south: 47.0,
+        west,
+        north: 49.0,
+        east: west + 2.0,
+    };
+    write_cover(&dir.join(name), &cover, bounds).unwrap();
+}
+
+/// A listed tree cover file of the user's own.
+fn tree_cover_entry(path: &str) -> TreeCoverFile {
+    TreeCoverFile {
+        path: path.into(),
+        attribution: "credit".to_string(),
+        licence: "CC BY 4.0".to_string(),
+        non_commercial: false,
+        low_growth: false,
+    }
 }
 
 /// The months as numbers, so that the table below reads as a year.
@@ -176,6 +211,15 @@ struct Server {
 
 impl Server {
     fn serve(body: Vec<u8>) -> Server {
+        Server::answer("200 OK", body)
+    }
+
+    /// Answers every request with 404, as the Hansen server does where it has no tile.
+    fn missing() -> Server {
+        Server::answer("404 Not Found", Vec::new())
+    }
+
+    fn answer(status: &'static str, body: Vec<u8>) -> Server {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
         let seen = Arc::new(Mutex::new(Vec::new()));
@@ -223,7 +267,7 @@ impl Server {
                     .unwrap()
                     .push(String::from_utf8_lossy(&request).into_owned());
                 let head = format!(
-                    "HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+                    "HTTP/1.1 {status}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
                     body.len()
                 );
                 stream.write_all(head.as_bytes()).unwrap();
@@ -409,6 +453,9 @@ fn catalog_at(dir: &Path) -> PathBuf {
 fn unreachable() -> Endpoints<'static> {
     Endpoints {
         land_cover_base: "http://127.0.0.1:1",
+        tree_cover: treecover_fetch::Endpoints {
+            hansen: "http://127.0.0.1:1",
+        },
         overpass: "http://127.0.0.1:1/api/interpreter",
         weather_base: "https://weather.example",
         ..Endpoints::default()
@@ -428,7 +475,7 @@ fn fetch_skips_kinds_that_are_there() {
         land_cover_base: land_cover.base.as_str(),
         overpass: overpass.base.as_str(),
         imagery_catalog: Some(&catalog),
-        ..Endpoints::default()
+        ..unreachable()
     };
     let tiles = no_tiles();
     let wms = Wms::default();
@@ -448,7 +495,7 @@ fn fetch_skips_kinds_that_are_there() {
         );
         assert!(outcome.failed.is_none(), "{kind:?} failed: {outcome:?}");
     }
-    assert_eq!(report.kinds.len(), 4);
+    assert_eq!(report.kinds.len(), 5);
     // the weather table is there too, so the run had nothing to ask either
     assert_eq!(report.weather, None);
     // nothing asked the tiles, the servers or the imagery: a kind with a file that is there is left alone
@@ -502,7 +549,12 @@ fn fetch_reports_a_listed_file_that_is_missing() {
         vec![PathBuf::from("dem/own.tif"), PathBuf::from("dem/gone.tif")]
     );
     // and one file of every other kind is there too
-    for kind in [Kind::LandCover, Kind::OpenStreetMap, Kind::Imagery] {
+    for kind in [
+        Kind::LandCover,
+        Kind::TreeCover,
+        Kind::OpenStreetMap,
+        Kind::Imagery,
+    ] {
         let outcome = report.kinds.iter().find(|k| k.kind == kind).unwrap();
         assert!(
             outcome.added.is_empty() && outcome.gone.is_empty(),
@@ -674,7 +726,7 @@ fn a_failed_fetch_keeps_the_listed_files() {
 
 #[test]
 fn one_failing_kind_does_not_stop_the_others() {
-    // nothing is listed: all four kinds are fetched, and the elevation fails
+    // nothing is listed: all five kinds are fetched, and the elevation fails
     let (dir, _) = small_project();
     let land_cover = Server::serve(std::fs::read(fixture("landcover/koenigssee.tif")).unwrap());
     let overpass = Server::serve(
@@ -688,7 +740,7 @@ fn one_failing_kind_does_not_stop_the_others() {
         land_cover_base: land_cover.base.as_str(),
         overpass: overpass.base.as_str(),
         imagery_catalog: Some(&catalog),
-        ..Endpoints::default()
+        ..unreachable()
     };
     let broken = tiles(|_, _, _| {
         Err(FetchError::Http {
@@ -700,7 +752,7 @@ fn one_failing_kind_does_not_stop_the_others() {
     let report =
         fetch_missing(dir.path(), &endpoints, FETCHED_YEAR, &broken, &wms, &|_| {}).unwrap();
 
-    assert_eq!(report.kinds.len(), 4, "every kind is reported");
+    assert_eq!(report.kinds.len(), 5, "every kind is reported");
     let elevation = report
         .kinds
         .iter()
@@ -933,4 +985,209 @@ fn fetch_missing_weather_failure_reported() {
     // a table that does not arrive is not written
     let after = Project::load(dir.path()).unwrap();
     assert!(after.weather.is_none(), "{:?}", after.weather);
+}
+
+#[test]
+fn every_fetched_file_stays_listed() {
+    // nothing is listed and every kind works: each fetch saves the project, and none may undo an earlier one
+    let (dir, _) = small_project();
+    // already there, so that the fetch of the tree cover lists it without the network
+    tree_cover_at(dir.path(), HANSEN_FILE, 12.0);
+    let land_cover = Server::serve(std::fs::read(fixture("landcover/koenigssee.tif")).unwrap());
+    let overpass = Server::serve(
+        std::fs::read(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fuzz/corpus/osm_overpass_json/valid"),
+        )
+        .unwrap(),
+    );
+    let catalog = catalog_at(dir.path());
+    let endpoints = Endpoints {
+        dem_request: DemFetchRequest {
+            zoom: Some(14),
+            ..DemFetchRequest::default()
+        },
+        land_cover_base: land_cover.base.as_str(),
+        overpass: overpass.base.as_str(),
+        imagery_catalog: Some(&catalog),
+        ..unreachable()
+    };
+    let tiles = tiles(|_, _, _| Ok(Some(flat(500.0))));
+    let report = fetch_missing(
+        dir.path(),
+        &endpoints,
+        FETCHED_YEAR,
+        &tiles,
+        &Wms::default(),
+        &|_| {},
+    )
+    .unwrap();
+    assert_eq!(report.failures().count(), 0, "{report:?}");
+    let sources = Project::load(dir.path()).unwrap().sources;
+    assert_eq!(sources.dem.len(), 1, "{sources:?}");
+    assert_eq!(sources.land_cover.len(), 1, "{sources:?}");
+    assert_eq!(sources.tree_cover.len(), 1, "{sources:?}");
+    assert_eq!(sources.osm.len(), 1, "{sources:?}");
+    assert_eq!(sources.imagery.len(), 1, "{sources:?}");
+}
+
+/// The outcome of `kind` in `report`.
+fn outcome(report: &FetchReport, kind: Kind) -> &KindOutcome {
+    report.kinds.iter().find(|k| k.kind == kind).unwrap()
+}
+
+/// A run for a project whose kinds are all there except the tree cover, with Hansen at `hansen`.
+fn run_with_hansen(dir: &Path, hansen: &str) -> FetchReport {
+    let endpoints = Endpoints {
+        tree_cover: treecover_fetch::Endpoints { hansen },
+        ..unreachable()
+    };
+    fetch_missing(
+        dir,
+        &endpoints,
+        FETCHED_YEAR,
+        &no_tiles(),
+        &Wms::default(),
+        &|_| {},
+    )
+    .unwrap()
+}
+
+#[test]
+fn tree_cover_is_fetched_after_the_land_cover() {
+    assert_eq!(Kind::ALL[1], Kind::LandCover);
+    assert_eq!(Kind::ALL[2], Kind::TreeCover);
+    assert_eq!(Kind::TreeCover.name(), "tree cover");
+    assert_eq!(Kind::TreeCover.field(), "sources.tree_cover");
+    assert_eq!(Kind::TreeCover.command(), "naves treecover fetch");
+    let (dir, _) = small_project();
+    let land_cover = Server::serve(std::fs::read(fixture("landcover/koenigssee.tif")).unwrap());
+    let hansen = Server::missing();
+    let catalog = catalog_at(dir.path());
+    let endpoints = Endpoints {
+        land_cover_base: land_cover.base.as_str(),
+        tree_cover: treecover_fetch::Endpoints {
+            hansen: hansen.base.as_str(),
+        },
+        imagery_catalog: Some(&catalog),
+        ..unreachable()
+    };
+    let (lines, note) = notes();
+    let report = fetch_missing(
+        dir.path(),
+        &endpoints,
+        FETCHED_YEAR,
+        &no_tiles(),
+        &Wms::default(),
+        &note,
+    )
+    .unwrap();
+    assert!(hansen.requests() > 0);
+    let tree_cover = outcome(&report, Kind::TreeCover);
+    assert!(tree_cover.failed.is_none(), "{tree_cover:?}");
+    let lines = lines.lock().unwrap();
+    let at = |text: &str| lines.iter().position(|l| l.contains(text)).unwrap();
+    assert!(at("wrote landcover/") < at("Hansen: "), "{lines:?}");
+}
+
+#[test]
+fn a_failed_tree_cover_does_not_stop_the_rest() {
+    let (dir, base) = small_project();
+    project_with_every_input(&base, dir.path(), true);
+    let mut project = Project::load(dir.path()).unwrap();
+    project.sources.tree_cover = Vec::new();
+    project.sources.osm = Vec::new();
+    project.save(dir.path()).unwrap();
+    let overpass = Server::serve(
+        std::fs::read(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fuzz/corpus/osm_overpass_json/valid"),
+        )
+        .unwrap(),
+    );
+    let endpoints = Endpoints {
+        overpass: overpass.base.as_str(),
+        ..unreachable()
+    };
+    let report = fetch_missing(
+        dir.path(),
+        &endpoints,
+        FETCHED_YEAR,
+        &no_tiles(),
+        &Wms::default(),
+        &|_| {},
+    )
+    .unwrap();
+    assert!(outcome(&report, Kind::TreeCover).failed.is_some());
+    let osm = outcome(&report, Kind::OpenStreetMap);
+    assert_eq!(osm.added, vec![PathBuf::from("osm/overpass.osm.pbf")]);
+    assert_eq!(report.failures().count(), 1, "{report:?}");
+}
+
+#[test]
+fn a_tree_cover_file_for_another_area_counts_as_missing() {
+    let (dir, base) = small_project();
+    project_with_every_input(&base, dir.path(), true);
+    let mut project = Project::load(dir.path()).unwrap();
+    project.sources.tree_cover = vec![
+        tree_cover_entry("treecover/elsewhere.tif"),
+        tree_cover_entry("treecover/unreadable.tif"),
+    ];
+    project.save(dir.path()).unwrap();
+    tree_cover_at(dir.path(), "treecover/elsewhere.tif", 20.0);
+    touch(dir.path(), "treecover/unreadable.tif");
+    let state = |dir: &Path| {
+        let project = Project::load(dir).unwrap();
+        plan(dir, &project)
+            .into_iter()
+            .find(|s| s.kind == Kind::TreeCover)
+            .unwrap()
+    };
+    let before = state(dir.path());
+    assert!(before.fetch, "{before:?}");
+    // both are on disk: they are the user's, and nothing is reported as gone
+    assert_eq!(before.kept.len(), 2, "{before:?}");
+    assert!(before.gone.is_empty(), "{before:?}");
+
+    // the fetched file is added at the end and the others stay
+    tree_cover_at(dir.path(), HANSEN_FILE, 12.0);
+    let report = run_with_hansen(dir.path(), "http://127.0.0.1:1");
+    let tree_cover = outcome(&report, Kind::TreeCover);
+    assert_eq!(tree_cover.added, vec![PathBuf::from(HANSEN_FILE)]);
+    assert!(tree_cover.failed.is_none(), "{tree_cover:?}");
+    let listed: Vec<PathBuf> = Project::load(dir.path())
+        .unwrap()
+        .sources
+        .tree_cover
+        .into_iter()
+        .map(|file| file.path)
+        .collect();
+    assert_eq!(
+        listed,
+        [
+            "treecover/elsewhere.tif",
+            "treecover/unreadable.tif",
+            HANSEN_FILE
+        ]
+        .map(PathBuf::from)
+    );
+    // one file that covers the map is enough
+    assert!(!state(dir.path()).fetch);
+}
+
+#[test]
+fn a_gone_tree_cover_file_stays_listed_when_nothing_is_measured() {
+    // the fetch works and writes no file, so nothing takes the place of the gone one
+    let (dir, base) = small_project();
+    project_with_every_input(&base, dir.path(), true);
+    let mut project = Project::load(dir.path()).unwrap();
+    project.sources.tree_cover = vec![tree_cover_entry("treecover/gone.tif")];
+    project.save(dir.path()).unwrap();
+    let hansen = Server::missing();
+    let report = run_with_hansen(dir.path(), &hansen.base);
+    let tree_cover = outcome(&report, Kind::TreeCover);
+    assert!(tree_cover.failed.is_none(), "{tree_cover:?}");
+    assert!(tree_cover.added.is_empty(), "{tree_cover:?}");
+    assert!(tree_cover.replaced.is_empty(), "{tree_cover:?}");
+    assert_eq!(tree_cover.gone, vec![PathBuf::from("treecover/gone.tif")]);
+    let listed = Project::load(dir.path()).unwrap().sources.tree_cover;
+    assert_eq!(listed, vec![tree_cover_entry("treecover/gone.tif")]);
 }

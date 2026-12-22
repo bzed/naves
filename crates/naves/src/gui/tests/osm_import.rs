@@ -362,8 +362,8 @@ fn an_import_starts_the_roads_again_from_the_new_copy() {
 
 // ---- "Get missing data": every input the project lacks, fetched in the background ----
 
-/// The project with a height model, a land cover file, an OpenStreetMap extract and a real weather table, all of
-/// them there already: only the imagery is missing.
+/// The project with a height model, a land cover file, a tree cover file, an OpenStreetMap extract and a real
+/// weather table, all of them there already: only the imagery is missing.
 fn all_but_imagery(root: &Path) -> PathBuf {
     let dir = project(root);
     std::fs::create_dir_all(dir.join("landcover")).unwrap();
@@ -379,7 +379,28 @@ fn all_but_imagery(root: &Path) -> PathBuf {
         dir.join("osm/roads.osm.pbf"),
     )
     .unwrap();
+    // the tree cover has to cover the map to count, so it is a real file
+    let cover = naves_export::geotiff_write::CoverMosaic {
+        width: 4,
+        height: 4,
+        data: vec![50; 16],
+    };
+    let bounds = naves_core::landcover::GeoWindow {
+        south: 47.0,
+        west: 12.0,
+        north: 48.0,
+        east: 14.0,
+    };
+    naves_export::geotiff_write::write_cover(&dir.join("treecover/own.tif"), &cover, bounds)
+        .unwrap();
     let mut p = Project::load(&dir).unwrap();
+    p.sources.tree_cover = vec![naves_core::project::TreeCoverFile {
+        path: "treecover/own.tif".into(),
+        attribution: "credit".to_string(),
+        licence: "CC BY 4.0".to_string(),
+        non_commercial: false,
+        low_growth: false,
+    }];
     p.sources.land_cover = vec!["landcover/ground.tif".into()];
     p.sources.osm = vec!["osm/roads.osm.pbf".into()];
     // so that the run does not go to Open-Meteo for a table that is there
@@ -463,9 +484,9 @@ fn get_missing_data_runs_in_the_background() {
     let (failed, text) = h.state().missing.status.clone().expect("a status line");
     assert!(!failed, "{text}");
     assert!(text.contains("every input now"), "{text}");
-    // the log says what every kind did: the three that were there were left alone, the imagery was added
+    // the log says what every kind did: the four that were there were left alone, the imagery was added
     let log = log_text(h.state());
-    for kind in ["elevation", "land cover", "OpenStreetMap"] {
+    for kind in ["elevation", "land cover", "tree cover", "OpenStreetMap"] {
         assert!(
             log.contains(&format!("{kind}: left alone")),
             "{kind} in:\n{log}"

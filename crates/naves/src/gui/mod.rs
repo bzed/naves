@@ -52,7 +52,7 @@ use std::time::Duration;
 use eframe::egui::{self, RichText};
 use naves_core::imagery::catalog::ImageryOption;
 use naves_core::prefs::{PanelSide, Preferences, ToolPaths};
-use naves_core::project::{Area, Grid, ImageryFile, LAND_RATIO, Project, Scale};
+use naves_core::project::{Area, Grid, ImageryFile, LAND_RATIO, Project, Scale, TreeCoverFile};
 use naves_core::render::Overlay;
 use naves_export::build::BuildOutput;
 use naves_export::imagery_fetch::Http;
@@ -1909,7 +1909,10 @@ impl NavesApp {
     /// Level 0's source files, with the import of the OpenStreetMap data under its files.
     fn sources_section(&mut self, ui: &mut egui::Ui) {
         let sources = self.form.project.sources.clone();
-        let count = sources.dem.len() + sources.land_cover.len() + sources.osm.len();
+        let count = sources.dem.len()
+            + sources.land_cover.len()
+            + sources.tree_cover.len()
+            + sources.osm.len();
         let count = section::files_text(count);
         section::section(ui, "project-sources", "Sources", Some(&count), true, |ui| {
             self.missing_inputs_ui(ui);
@@ -1917,6 +1920,8 @@ impl NavesApp {
             section::source_group(ui, "Elevation", &sources.dem, NO_DEM);
             ui.add_space(8.0);
             section::source_group(ui, "Land cover", &sources.land_cover, "None.");
+            ui.add_space(8.0);
+            tree_cover_files_ui(ui, &sources.tree_cover);
             ui.add_space(8.0);
             section::source_group(ui, "OpenStreetMap", &sources.osm, "None.");
             ui.add_space(4.0);
@@ -2704,9 +2709,18 @@ fn dem_files_ui(ui: &mut egui::Ui, p: &Project) {
     section::files_ui(ui, &p.sources.dem, NO_DEM);
 }
 
-/// The land cover and OpenStreetMap files, and what the ground follows when there are none.
+/// The tree cover files.
+fn tree_cover_files_ui(ui: &mut egui::Ui, files: &[TreeCoverFile]) {
+    let paths: Vec<PathBuf> = files.iter().map(|file| file.path.clone()).collect();
+    section::source_group(ui, "Tree cover", &paths, "None.");
+}
+
+/// The land cover, tree cover and OpenStreetMap files, and what the ground follows when there are neither land
+/// cover nor OpenStreetMap ones.
 fn ground_files_ui(ui: &mut egui::Ui, p: &Project) {
     section::source_group(ui, "Land cover", &p.sources.land_cover, "None.");
+    ui.add_space(8.0);
+    tree_cover_files_ui(ui, &p.sources.tree_cover);
     ui.add_space(8.0);
     section::source_group(ui, "OpenStreetMap", &p.sources.osm, "None.");
     ground_without_files_ui(ui, &p.sources.land_cover, &p.sources.osm);
