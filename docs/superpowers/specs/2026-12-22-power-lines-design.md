@@ -107,7 +107,7 @@ byte the one of today, including the strips.
 
 - One wire of each span is `_Main`, for the in-game map.
 - All wires are `Power_Wire_50`/`_Main`, also at the towers: the game's own HV pieces are not understood on slopes (3.1).
-  **The first task of the plan is a test in the game** with a tower on flat ground and on a slope, with single wires and
+  **The first task of the plan is a test in the game** with a tower on flat ground and on a slope, with single wires, a 300 m chain (5.4) and
   with `Power_HV_Line`, to find the attachment points. If single wires look wrong at a tower, `power=line` is left out of the first
   version and reported, and `minor_line` goes ahead. `Power_HV_Line` is only the comparison: it would need towers exactly
   100 m apart, which is a design of its own.
@@ -122,9 +122,12 @@ byte the one of today, including the strips.
 
 1. The ways are cut at the map edge and joined at shared nodes. Every tagged pole or tower, every end, every joint and
    every bend of more than 5° gets a pole.
-2. **Long spans are divided evenly** so that none is longer than 90 m (99 % of Livonia's are under 92 m). Site 33's 297 m
-   becomes four spans of 74 m. For `power=line` the limit is 126 m, the longest wire of the official maps; a real span of 350 m
-   (175 m at 1:2) gets one tower in the middle.
+2. **Long spans depend on the line** (maintainer, 2026-12-22: 300 m is normal for a high-voltage overland line, and too far for the
+   supply of a remote house):
+   - `minor_line`: divided evenly so that no span is longer than 90 m (99 % of Livonia's are under 92 m). Site 33's 297 m becomes
+     four spans of 74 m, also across a valley.
+   - `line`: the towers of OpenStreetMap are kept and none is added to shorten a span. Only a height that cannot be reached
+     otherwise adds one (5.5).
 3. **Crowded poles are thinned**: an untouched straight pole goes if both its spans are under 20 m.
 4. **A pole keeps clear of what is built**: 1 m plus its own half width from roads, paths, lots, decks, buildings and models the
    user placed, 3 m from a rail bed, and it stands out of water. A pole that is in the way is moved, by the first that works:
@@ -144,6 +147,10 @@ byte the one of today, including the strips.
 A wire runs from attachment point to attachment point, turned, tilted and evenly scaled as in 3.1. The conductors of a span
 keep their order from pole to pole and never cross: where the next pole faces the other way, the points are swapped. The sag comes with the
 model, 0.8 m at 50 m and about 1.5 m at 90 m.
+
+A wire grows thicker with its scale, and the official maps stop at 126 m. A longer span of a `line` is therefore a **chain of equal pieces**
+of at most 100 m per conductor, hung on one curve with a sag of 2.5 % of the span (7.5 m at 300 m). The heights of 5.5 are
+checked on that curve.
 
 ### 5.5 Crossing roads, rails and water
 
@@ -185,7 +192,7 @@ The same goes for models the user placed: poles avoid them, and a wire that pass
 - Poles are ordinary objects with ids from OpenStreetMap (way and node, or way and position for added ones), so a change elsewhere does
   not rename them. The user can move, turn, replace and delete them like other objects.
 - **Wires are made after the user's edits**, from the poles as they stand then. A moved pole takes its wires along, a deleted one lets
-  its neighbours connect if the span stays under 126 m, the longest the official maps have. Wires cannot be edited themselves.
+  its neighbours connect; on a `minor_line` only if the span stays under 126 m, the longest the official maps have. Wires cannot be edited themselves.
 - **One pass, no loop:** place the poles, fix them (5.3, 5.5), apply the edits, make the wires. An edit never shifts another
   pole. If a wire hangs too low **because of an edit**, it is built all the same and reported: the user sees it and decides.
 - **Edits survive a change of the model.** The build may turn a pole into `_End`, `_J` or the taller one because something nearby
@@ -211,8 +218,9 @@ are merged, because poles must avoid both and rails need their clearance.
 
 ## 7. Testing
 
-- Placement on synthetic maps: poles at their nodes; a 297 m span gets four parts; a pole on a road moves along the line, then sideways,
+- Placement on synthetic maps: poles at their nodes; a 297 m span of a `minor_line` gets four parts; a pole on a road moves along the line, then sideways,
   then drops; a line beside a moved road stays on its side; an end, a bend, a joint of three; a line across the map edge.
+- A `line` with a span of 300 m gets no added tower, and its chain has no gaps and no piece over 100 m.
 - Wires: both ends within 0.05 m of the attachment points on flat ground, on a slope of 15° and at scales 0.5 and 1.8; no crossed conductors;
   one `_Main` per span.
 - Heights: a road on an embankment and a crest under a span each get a fix from 5.5; a hopeless one gets no wires and a finding.
@@ -239,7 +247,7 @@ These are my proposals, not decisions of the maintainer:
 3. The clearances of 6, 7 and 5 m. The official maps go down to about 6 m over roads, before the sag.
 4. A span without wires where nothing else helps, instead of a wire that hangs too low.
 5. The crown rule for the strip (5.7), instead of a fixed wider strip.
-6. Poles added in long spans that OpenStreetMap leaves empty. A real line over a deep valley without poles gets some too.
+6. High-voltage spans of more than 100 m as a chain of wire pieces with 2.5 % sag (5.4). The official maps have no example of it.
 7. Poles are not scaled at 1:2, like bridges and houses.
 8. A wire that is too low because of a user's edit is built and reported, not left out (5.8).
 9. The strip stays where a line is not built (5.7).
