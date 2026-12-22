@@ -158,7 +158,10 @@ of the tag file, and Sakhal's dwarf birch only once the tag file says every inst
 ## Measured tree cover
 
 [`naves treecover fetch`](cli.md#naves-treecover-fetch) gets the share of the ground under crowns that satellites
-measured, and lists it in [`sources.tree_cover`](project-file.md#sourcestree_cover). With the data the forest is as
+measured, and lists it in [`sources.tree_cover`](project-file.md#sourcestree_cover). In Europe it gets the
+[Copernicus data](credits.md#tree-cover-copernicus-tree-cover-density) of 10 m first and the worldwide Hansen data of
+30 m after it. The Copernicus data leaves out some dwarf pine (where its images cannot tell it from trees), so the
+dwarf-pine belt can come out barer than it is in reality. With the data the forest is as
 closed or open at each place as it is in reality. Without a listed file the density is random, as described in
 *Stands and crowns* below; a build with a forest says so once in its progress lines.
 

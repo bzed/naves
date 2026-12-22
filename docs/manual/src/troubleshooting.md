@@ -133,7 +133,12 @@ For `parts of the image are missing (a sparse file)`, first make sure that the f
 **The forests look random, not like the real ones**
 No tree cover file is listed in `sources.tree_cover` (the build says that the forest density is random), or none
 measures the place (`density_measured_share` in `report.json` is low). Run [`naves treecover fetch`](cli.md#naves-treecover-fetch).
-A `[[fill]]` `forest` of your own does not use the data.
+A `[[fill]]` `forest` of your own does not use the data. A project from before the Copernicus source that lists only
+the Hansen file gets the finer data of Europe with `naves treecover fetch`.
+
+**`the EU source failed: ...` or `the Hansen source failed: ...` (`naves treecover fetch`, `naves fetch`)**
+One of the two tree cover sources cannot be reached or answered something unusable. Try again later, or take only the
+other one with [`--source`](cli.md#naves-treecover-fetch), which the message names.
 
 **`tree_on_road`, `tree_in_water`, `tree_on_rail`, `tree_in_building` (warning)**
 A tree, bush or hedge plant stands inside the outline of a road or path, a water bank, a rail bed, or a building, lot,

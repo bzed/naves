@@ -16,8 +16,9 @@ All notable changes to this project are documented here. The format follows
 - Measured tree cover for the forests of the vegetation stage (the stage is not switched on yet, so a build of this
   version does not read the files). A project lists GeoTIFF files in `[[sources.tree_cover]]` (0 to 100 percent of the
   ground under crowns, above 100 no measurement) with their credit, licence, `non_commercial` and `low_growth` flags.
-  `naves treecover fetch` downloads the tree cover of the map from the worldwide Hansen Global Forest Change data
-  (CC BY 4.0, 30 m) into the `treecover` folder and lists it; `naves fetch` and the editor's **Get missing data** do so
+  `naves treecover fetch` downloads the tree cover of the map into the `treecover` folder and lists it: in Europe the
+  Copernicus Tree Cover Density 2018 (10 m, `--source eu`), listed first, and everywhere the worldwide Hansen Global
+  Forest Change data (CC BY 4.0, 30 m, `--source hansen`); `naves fetch` and the editor's **Get missing data** do so
   too, after the land cover, when no listed file covers the map, and the editor's source lists show the files.
   With the stage on, the default forest is as closed or open as the data says, the dwarf-pine belt follows it or is
   assumed above the highest measured trees (the tree line moves there), every listed file is credited in

@@ -3,11 +3,13 @@
 
 //! `naves treecover fetch`: downloads measured tree cover for a project and lists it in `sources.tree_cover`.
 //!
-//! The source is the worldwide Hansen Global Forest Change data (see [`hansen`]). The written file is the one
+//! There are two sources: the Copernicus Tree Cover Density of 10 m for Europe (see [`eu`]), listed first, and the
+//! worldwide Hansen Global Forest Change data (see [`hansen`]). Each writes a file of its own, in the format
 //! `naves_core::treecover` reads: one 8-bit band in EPSG:4326, 0 to 100 percent of the ground under crowns, 255 no
 //! measurement. All quirks of a source are resolved here; the build knows the file format only. Nothing in
 //! `naves build` calls this module.
 
+pub mod eu;
 pub mod hansen;
 
 use std::fs::File;
@@ -17,16 +19,26 @@ use std::path::{Path, PathBuf};
 use naves_core::heightmap::MapGeo;
 use naves_core::landcover::GeoWindow;
 use naves_core::project::{Project, TreeCoverFile};
+use tiff::ColorType;
 use tiff::decoder::Decoder;
-use tiff::tags::Tag;
+use tiff::tags::{SampleFormat, Tag};
 
 use crate::dem_fetch::{MARGIN_M, fetch_window};
 use crate::geotiff_write::{CoverMosaic, write_cover};
 use crate::imagery_fetch::FetchError;
+pub use eu::EU_BASE;
 pub use hansen::{HANSEN_BASE, TileShape, hansen_tiles, hansen_url};
 
 /// The folder inside the project the files go to.
 pub const TREECOVER_DIR: &str = "treecover";
+/// The file of the EU source.
+const EU_FILE: &str = "eu_tcd_2018.tif";
+/// The credit the Copernicus data policy asks for, with the changes noted.
+const EU_CREDIT: &str = "Generated using European Union's Copernicus Land Monitoring Service information, \
+                         https://doi.org/10.2909/486f77da-d605-423e-93a9-680760ab6791; © European Union, \
+                         Copernicus Land Monitoring Service 2018, European Environment Agency (EEA); changed by Náves";
+const EU_LICENCE: &str = "Copernicus Land Monitoring Service data policy: full, open and free access \
+                          (https://land.copernicus.eu/en/data-policy)";
 /// The file of the Hansen source.
 const HANSEN_FILE: &str = "hansen_gfc_v1.13.tif";
 /// The credit the Hansen source asks for, with the changes noted as CC BY 4.0 demands.
@@ -36,17 +48,47 @@ const HANSEN_CREDIT: &str = "Hansen/UMD/Google/USGS/NASA, Global Forest Change v
 const REACH_M: f64 = 1000.0;
 /// Real metres per degree of latitude.
 const METRES_PER_DEGREE: f64 = 111_319.49;
+/// Largest side of a file in pixels, the limit of the reader of the files.
+const MAX_SIDE: u32 = 16_000;
 
 /// A source of tree cover.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Source {
+    /// Copernicus HRL Tree Cover Density 2018, the area of the EEA, 10 m.
+    Eu,
     /// Hansen Global Forest Change, worldwide, 30 m.
     Hansen,
+}
+
+impl Source {
+    fn name(self) -> &'static str {
+        match self {
+            Source::Eu => "EU",
+            Source::Hansen => "Hansen",
+        }
+    }
+
+    /// The entry of the file of this source in `sources.tree_cover`.
+    fn entry(self) -> TreeCoverFile {
+        let (file, attribution, licence) = match self {
+            Source::Eu => (EU_FILE, EU_CREDIT, EU_LICENCE),
+            Source::Hansen => (HANSEN_FILE, HANSEN_CREDIT, "CC BY 4.0"),
+        };
+        TreeCoverFile {
+            path: PathBuf::from(TREECOVER_DIR).join(file),
+            attribution: attribution.to_string(),
+            licence: licence.to_string(),
+            non_commercial: false,
+            low_growth: self == Source::Eu,
+        }
+    }
 }
 
 /// Where the sources live.
 #[derive(Debug, Clone, Copy)]
 pub struct Endpoints<'a> {
+    /// The base address of the EU's image service.
+    pub eu: &'a str,
     /// The base address of the Hansen tiles.
     pub hansen: &'a str,
 }
@@ -54,6 +96,7 @@ pub struct Endpoints<'a> {
 impl Default for Endpoints<'static> {
     fn default() -> Self {
         Endpoints {
+            eu: EU_BASE,
             hansen: HANSEN_BASE,
         }
     }
@@ -62,23 +105,25 @@ impl Default for Endpoints<'static> {
 /// What to fetch.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct TreeCoverRequest {
-    /// Only this source; `None` for all.
+    /// Only this source; `None` for both, the EU first.
     pub source: Option<Source>,
     /// Fetch again what is already there.
     pub refresh: bool,
 }
 
-/// Fetches the tree cover of the map's window into the project's `treecover` folder and lists it in
-/// `sources.tree_cover` of `naves.toml` (an entry with the same path is replaced where it stands, a new one is
-/// added at the end). A file that is there and covers the window is kept unless `request.refresh`. Where nothing
-/// is measured in the whole window, no file is written. `naves.toml` is saved once, at the end, and only if the
-/// list changed. `progress` gets short lines; it is only called from the calling thread. Returns the paths of the
-/// files (relative, `/`-separated).
+/// Fetches the tree cover of the map's window into the project's `treecover` folder, one file per source, and
+/// lists the files in `sources.tree_cover` of `naves.toml`: an entry with the same path is replaced where it
+/// stands, a new Hansen entry is added at the end, and a new EU entry before the Hansen one. A file that is there
+/// and covers the window is kept unless `request.refresh`. Where a source measures nothing in the whole window, it
+/// writes no file; the EU is asked only for maps that touch its area. `naves.toml` is saved once, at the end, and
+/// only if the list changed. `progress` gets short lines; it is only called from the calling thread. Returns the
+/// paths of the files (relative, `/`-separated), the EU's first.
 ///
 /// # Errors
 ///
-/// [`FetchError`] if the project cannot be projected or saved, the window is too large or covers no tile, a
-/// request fails, an answer cannot be used, or a file cannot be written.
+/// [`FetchError`] if the project cannot be projected or saved, or a source fails: the window is too large or covers
+/// no tile, a request fails, an answer cannot be used, or a file cannot be written. The message names the source.
+/// Files already written stay, and `naves.toml` is not changed.
 pub fn fetch_treecover(
     project_dir: &Path,
     project: &Project,
@@ -121,62 +166,151 @@ fn fetch(
     progress: &dyn Fn(&str),
     shape: TileShape,
 ) -> Result<Vec<PathBuf>, FetchError> {
-    // Hansen is the only source so far, so every request means it
-    let Source::Hansen = request.source.unwrap_or(Source::Hansen);
-    let relative = PathBuf::from(TREECOVER_DIR).join(HANSEN_FILE);
-    let path = project_dir.join(&relative);
-    let kept = !request.refresh && covers(&path, &fetch_window(project)?);
-    if kept {
-        progress("Hansen: already there and covers the map, not fetched again");
-    } else {
-        let wide = MapGeo::new(project)?.window((MARGIN_M + REACH_M) * project.scale.horizontal)?;
-        let (mut cover, bounds) = hansen::fetch_cover(endpoints.hansen, &wide, shape, progress)?;
-        let pixel = (bounds.north - bounds.south) / f64::from(cover.height);
-        let north_m = pixel * METRES_PER_DEGREE;
-        let east_m = north_m * project.area.center_lat.to_radians().cos();
-        unmeasure_far_zeros(&mut cover, (east_m, north_m), REACH_M);
-        if cover.data.iter().all(|&v| v > 100) {
-            progress("Hansen: no measurement anywhere in the window, no file written");
-            let listed = project.sources.tree_cover.iter();
-            if path.is_file() && listed.map(|f| &f.path).any(|p| *p == relative) {
-                progress(&format!(
-                    "the old {} and its entry in naves.toml stay",
-                    relative.display()
-                ));
-            }
-            return Ok(Vec::new());
+    let window = fetch_window(project)?;
+    let wide = MapGeo::new(project)?.window((MARGIN_M + REACH_M) * project.scale.horizontal)?;
+    let sources = match request.source {
+        None => vec![Source::Eu, Source::Hansen],
+        Some(source) => vec![source],
+    };
+    // the files to list, and whether each was kept as it was
+    let mut found = Vec::new();
+    for source in sources {
+        let relative = source.entry().path;
+        let path = project_dir.join(&relative);
+        let name = source.name();
+        if !request.refresh && covers(&path, &window) {
+            progress(&format!(
+                "{name}: already there and covers the map, not fetched again"
+            ));
+            found.push((source, true));
+            continue;
         }
-        write_cover(&path, &cover, bounds)?;
-        progress(&format!("wrote {}", relative.display()));
+        let fetched = match source {
+            Source::Eu if !eu::touches(&wide) => {
+                progress("EU: the map is outside the area of the EU data, not asked");
+                Ok(false)
+            }
+            Source::Eu => eu::fetch_cover(endpoints.eu, &wide, project.area.center_lat, progress)
+                .and_then(|(cover, bounds)| {
+                    let pixel_m = (eu::PIXEL_M, eu::PIXEL_M);
+                    write_measured(&path, cover, bounds, pixel_m)
+                }),
+            Source::Hansen => hansen::fetch_cover(endpoints.hansen, &wide, shape, progress)
+                .and_then(|(cover, bounds)| {
+                    let pixel = (bounds.north - bounds.south) / f64::from(cover.height);
+                    let north_m = pixel * METRES_PER_DEGREE;
+                    let east_m = north_m * project.area.center_lat.to_radians().cos();
+                    write_measured(&path, cover, bounds, (east_m, north_m))
+                }),
+        };
+        if fetched.map_err(|error| failed(source, &wide, &error))? {
+            progress(&format!("wrote {}", relative.display()));
+            found.push((source, false));
+            continue;
+        }
+        progress(&format!(
+            "{name}: no measurement anywhere in the window, no file written"
+        ));
+        let listed = project.sources.tree_cover.iter();
+        if path.is_file() && listed.map(|f| &f.path).any(|p| *p == relative) {
+            progress(&format!(
+                "the old {} and its entry in naves.toml stay",
+                relative.display()
+            ));
+        }
     }
-    list(project_dir, project, &relative, kept)?;
-    Ok(vec![relative])
+    list(project_dir, project, &found)?;
+    Ok(found
+        .into_iter()
+        .map(|(source, _)| source.entry().path)
+        .collect())
 }
 
-/// Adds the Hansen file to `sources.tree_cover`. A freshly written file replaces an entry of the same path where
-/// it stands; a kept one leaves it as the user has it.
-fn list(
-    project_dir: &Path,
-    project: &Project,
-    relative: &Path,
-    kept: bool,
-) -> Result<(), FetchError> {
-    let entry = TreeCoverFile {
-        path: relative.to_path_buf(),
-        attribution: HANSEN_CREDIT.to_string(),
-        licence: "CC BY 4.0".to_string(),
-        non_commercial: false,
-        low_growth: false,
-    };
-    let mut project = project.clone();
-    let files = &mut project.sources.tree_cover;
-    match files.iter_mut().find(|f| f.path == relative) {
-        Some(old) if kept || *old == entry => return Ok(()),
-        Some(old) => *old = entry,
-        None => files.push(entry),
+/// Writes `cover`, of pixels of `pixel_m` (east, north) real metres, to `path` with its far zeros as no
+/// measurement; `false`, and no file, if nothing is measured.
+fn write_measured(
+    path: &Path,
+    mut cover: CoverMosaic,
+    bounds: GeoWindow,
+    pixel_m: (f64, f64),
+) -> Result<bool, FetchError> {
+    unmeasure_far_zeros(&mut cover, pixel_m, REACH_M);
+    if cover.data.iter().all(|&v| v > 100) {
+        return Ok(false);
     }
-    project.save(project_dir)?;
+    write_cover(path, &cover, bounds)?;
+    Ok(true)
+}
+
+/// The error of a source that failed, with the way around it.
+fn failed(source: Source, window: &GeoWindow, error: &FetchError) -> FetchError {
+    let other = match source {
+        Source::Eu => Some(("hansen", "Hansen")),
+        Source::Hansen => eu::touches(window).then_some(("eu", "EU")),
+    };
+    let hint = other.map_or_else(String::new, |(option, name)| {
+        format!("; `naves treecover fetch --source {option}` fetches the {name} data only")
+    });
+    FetchError::Other(format!(
+        "the {} source failed: {error}{hint}",
+        source.name()
+    ))
+}
+
+/// Adds the files to `sources.tree_cover`. A freshly written file replaces an entry of the same path where it
+/// stands; a kept one leaves it as the user has it. A new EU entry goes before a listed Hansen file.
+fn list(project_dir: &Path, project: &Project, found: &[(Source, bool)]) -> Result<(), FetchError> {
+    let mut changed = project.clone();
+    let files = &mut changed.sources.tree_cover;
+    for &(source, kept) in found {
+        let entry = source.entry();
+        match files.iter_mut().find(|f| f.path == entry.path) {
+            Some(old) if !kept => *old = entry,
+            Some(_) => {}
+            None => {
+                let hansen = Source::Hansen.entry().path;
+                let before = (source == Source::Eu)
+                    .then(|| files.iter().position(|f| f.path == hansen))
+                    .flatten();
+                files.insert(before.unwrap_or(files.len()), entry);
+            }
+        }
+    }
+    if *files != project.sources.tree_cover {
+        changed.save(project_dir)?;
+    }
     Ok(())
+}
+
+/// Whether the image of `decoder` is one band of unsigned 8-bit values.
+fn is_gray8<R: std::io::Read + std::io::Seek>(
+    decoder: &mut Decoder<R>,
+) -> Result<bool, tiff::TiffError> {
+    let format = decoder.find_tag_unsigned_vec::<u16>(Tag::SampleFormat)?;
+    let unsigned = format.is_none_or(|f| f == [SampleFormat::Uint.to_u16()]);
+    Ok(decoder.colortype()? == ColorType::Gray(8) && unsigned)
+}
+
+fn megabytes(bytes: u64) -> f64 {
+    f64::from(u32::try_from(bytes / 1000).unwrap_or(u32::MAX)) / 1000.0
+}
+
+/// Copies `part`, rows of `width` pixels, into the mosaic with its first pixel at (`row`, `col`).
+fn paste(mosaic: &mut CoverMosaic, part: &[u8], width: u32, row: u32, col: u32) {
+    let to_usize = |v: u32| usize::try_from(v).unwrap_or(usize::MAX);
+    let start = to_usize(row)
+        .saturating_mul(to_usize(mosaic.width))
+        .saturating_add(to_usize(col));
+    let targets = mosaic
+        .data
+        .get_mut(start..)
+        .unwrap_or_default()
+        .chunks_mut(to_usize(mosaic.width));
+    for (target, source) in targets.zip(part.chunks(to_usize(width).max(1))) {
+        for (to, from) in target.iter_mut().zip(source) {
+            *to = *from;
+        }
+    }
 }
 
 /// Whether the GeoTIFF at `path`, as [`write_cover`] wrote it, contains `window`. A file that cannot be read does

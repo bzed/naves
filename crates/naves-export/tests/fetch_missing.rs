@@ -10,10 +10,14 @@
     reason = "test helper code; failing loudly is the point"
 )]
 
+#[allow(dead_code, reason = "the tree cover tests use the rest of the fake")]
+mod eu_fake;
+
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
+use eu_fake::Eu;
 use image::ImageEncoder as _;
 use naves_core::landcover::GeoWindow;
 use naves_core::project::{ImageryFile, Project, TreeCoverFile};
@@ -454,6 +458,7 @@ fn unreachable() -> Endpoints<'static> {
     Endpoints {
         land_cover_base: "http://127.0.0.1:1",
         tree_cover: treecover_fetch::Endpoints {
+            eu: "http://127.0.0.1:1",
             hansen: "http://127.0.0.1:1",
         },
         overpass: "http://127.0.0.1:1/api/interpreter",
@@ -575,7 +580,13 @@ fn a_successful_fetch_replaces_listed_files_that_are_gone() {
     ];
     project.save(dir.path()).unwrap();
     let catalog = catalog_at(dir.path());
+    // the EU has nothing here
+    let eu = Eu::values(|_, _| 0);
     let endpoints = Endpoints {
+        tree_cover: treecover_fetch::Endpoints {
+            eu: eu.base.as_str(),
+            ..unreachable().tree_cover
+        },
         dem_request: DemFetchRequest {
             zoom: Some(14),
             ..DemFetchRequest::default()
@@ -686,7 +697,13 @@ fn a_failed_fetch_keeps_the_listed_files() {
     project.sources.dem = vec!["dem/gone.tif".into()];
     project.save(dir.path()).unwrap();
     let catalog = catalog_at(dir.path());
+    // the EU has nothing here
+    let eu = Eu::values(|_, _| 0);
     let endpoints = Endpoints {
+        tree_cover: treecover_fetch::Endpoints {
+            eu: eu.base.as_str(),
+            ..unreachable().tree_cover
+        },
         dem_request: DemFetchRequest {
             zoom: Some(14),
             ..DemFetchRequest::default()
@@ -805,7 +822,13 @@ fn one_failing_kind_does_not_stop_the_others() {
 fn a_kind_with_no_listed_file_is_fetched() {
     let (dir, _) = small_project();
     let catalog = catalog_at(dir.path());
+    // the EU has nothing here
+    let eu = Eu::values(|_, _| 0);
     let endpoints = Endpoints {
+        tree_cover: treecover_fetch::Endpoints {
+            eu: eu.base.as_str(),
+            ..unreachable().tree_cover
+        },
         dem_request: DemFetchRequest {
             zoom: Some(14),
             ..DemFetchRequest::default()
@@ -1001,7 +1024,13 @@ fn every_fetched_file_stays_listed() {
         .unwrap(),
     );
     let catalog = catalog_at(dir.path());
+    // the EU has nothing here
+    let eu = Eu::values(|_, _| 0);
     let endpoints = Endpoints {
+        tree_cover: treecover_fetch::Endpoints {
+            eu: eu.base.as_str(),
+            ..unreachable().tree_cover
+        },
         dem_request: DemFetchRequest {
             zoom: Some(14),
             ..DemFetchRequest::default()
@@ -1035,10 +1064,15 @@ fn outcome(report: &FetchReport, kind: Kind) -> &KindOutcome {
     report.kinds.iter().find(|k| k.kind == kind).unwrap()
 }
 
-/// A run for a project whose kinds are all there except the tree cover, with Hansen at `hansen`.
+/// A run for a project whose kinds are all there except the tree cover, with Hansen at `hansen` and an EU service
+/// that has nothing.
 fn run_with_hansen(dir: &Path, hansen: &str) -> FetchReport {
+    let eu = Eu::values(|_, _| 0);
     let endpoints = Endpoints {
-        tree_cover: treecover_fetch::Endpoints { hansen },
+        tree_cover: treecover_fetch::Endpoints {
+            eu: eu.base.as_str(),
+            hansen,
+        },
         ..unreachable()
     };
     fetch_missing(
@@ -1062,10 +1096,12 @@ fn tree_cover_is_fetched_after_the_land_cover() {
     let (dir, _) = small_project();
     let land_cover = Server::serve(std::fs::read(fixture("landcover/koenigssee.tif")).unwrap());
     let hansen = Server::missing();
+    let eu = Eu::values(|_, _| 40);
     let catalog = catalog_at(dir.path());
     let endpoints = Endpoints {
         land_cover_base: land_cover.base.as_str(),
         tree_cover: treecover_fetch::Endpoints {
+            eu: eu.base.as_str(),
             hansen: hansen.base.as_str(),
         },
         imagery_catalog: Some(&catalog),
@@ -1084,9 +1120,15 @@ fn tree_cover_is_fetched_after_the_land_cover() {
     assert!(hansen.requests() > 0);
     let tree_cover = outcome(&report, Kind::TreeCover);
     assert!(tree_cover.failed.is_none(), "{tree_cover:?}");
+    // the EU's data comes with the default request
+    assert_eq!(
+        tree_cover.added,
+        vec![PathBuf::from("treecover/eu_tcd_2018.tif")]
+    );
     let lines = lines.lock().unwrap();
     let at = |text: &str| lines.iter().position(|l| l.contains(text)).unwrap();
-    assert!(at("wrote landcover/") < at("Hansen: "), "{lines:?}");
+    assert!(at("wrote landcover/") < at("EU: "), "{lines:?}");
+    assert!(at("EU: ") < at("Hansen: "), "{lines:?}");
 }
 
 #[test]

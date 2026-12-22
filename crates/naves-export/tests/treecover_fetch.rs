@@ -1,8 +1,9 @@
 // SPDX-FileCopyrightText: 2026 Bernd Zeimetz <bernd@bzed.de>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! `naves treecover fetch`: the Hansen tiles a window needs, what a fetch downloads and what it writes. No
-//! network: the answers come from a server on this machine that serves small synthetic tiles by range requests.
+//! `naves treecover fetch`: the Hansen tiles a window needs, what a fetch downloads and what it writes, and the same
+//! for the EU tree cover density. No network: the answers come from servers on this machine, one that serves small
+//! synthetic tiles by range requests and a stand-in for the EU's image service.
 
 #![expect(
     clippy::unwrap_used,
@@ -16,11 +17,14 @@
     reason = "test values are small and positive"
 )]
 
+mod eu_fake;
+
 use std::collections::BTreeMap;
 use std::io::{Cursor, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
+use eu_fake::{Answer, Eu};
 use naves_core::landcover::GeoWindow;
 use naves_core::project::{Project, TreeCoverFile};
 use naves_core::treecover::TreeCover;
@@ -37,6 +41,9 @@ use tiff::tags::Tag;
 
 /// Where the fetched file goes, inside the project.
 const FILE: &str = "treecover/hansen_gfc_v1.13.tif";
+const EU_FILE: &str = "treecover/eu_tcd_2018.tif";
+/// Nothing answers here.
+const NOWHERE: &str = "http://127.0.0.1:1";
 
 /// The example project of the spike: Berchtesgaden.
 fn example_project() -> Project {
@@ -293,6 +300,7 @@ fn run_shaped(
         dir,
         &project,
         &Endpoints {
+            eu: NOWHERE,
             hansen: &server.base,
         },
         &TreeCoverRequest {
@@ -315,7 +323,11 @@ struct Mosaic {
 
 impl Mosaic {
     fn read(dir: &Path) -> Mosaic {
-        let file = std::fs::File::open(dir.join(FILE)).unwrap();
+        Mosaic::read_at(dir, FILE)
+    }
+
+    fn read_at(dir: &Path, name: &str) -> Mosaic {
+        let file = std::fs::File::open(dir.join(name)).unwrap();
         let mut decoder = Decoder::new(std::io::BufReader::new(file)).unwrap();
         let (width, height) = decoder.dimensions().unwrap();
         let scale = decoder.get_tag_f64_vec(Tag::ModelPixelScaleTag).unwrap();
@@ -345,13 +357,18 @@ impl Mosaic {
         (self.bounds.north - self.bounds.south) / f64::from(self.height)
     }
 
+    /// The pixel size east, which is not the one north on the EU's grid.
+    fn pixel_east(&self) -> f64 {
+        (self.bounds.east - self.bounds.west) / f64::from(self.width)
+    }
+
     fn centres(&self) -> impl Iterator<Item = (f64, f64, u8)> + '_ {
-        let pixel = self.pixel_deg();
+        let (pixel, east) = (self.pixel_deg(), self.pixel_east());
         self.data.iter().enumerate().map(move |(i, &v)| {
             let (row, col) = (i as u32 / self.width, i as u32 % self.width);
             (
                 self.bounds.north - (f64::from(row) + 0.5) * pixel,
-                self.bounds.west + (f64::from(col) + 0.5) * pixel,
+                self.bounds.west + (f64::from(col) + 0.5) * east,
                 v,
             )
         })
@@ -360,7 +377,7 @@ impl Mosaic {
     fn at(&self, lat: f64, lon: f64) -> u8 {
         let pixel = self.pixel_deg();
         let row = ((self.bounds.north - lat) / pixel).floor() as u32;
-        let col = ((lon - self.bounds.west) / pixel).floor() as u32;
+        let col = ((lon - self.bounds.west) / self.pixel_east()).floor() as u32;
         self.data[(row * self.width + col) as usize]
     }
 }
@@ -706,4 +723,377 @@ fn a_tile_of_another_sample_type_or_band_count_is_refused() {
         let why = read(tile).unwrap_err();
         assert!(why.contains("one band of unsigned 8-bit"), "{why}");
     }
+}
+
+// ---- the EU tree cover density ----
+
+/// A fetch of the given sources, with Hansen tiles of 400 pixels.
+fn run_sources(
+    dir: &Path,
+    eu: &str,
+    hansen: &str,
+    source: Option<Source>,
+) -> (Result<Vec<PathBuf>, FetchError>, Vec<String>) {
+    let project = Project::load(dir).unwrap();
+    let lines = Mutex::new(Vec::new());
+    let shape = TileShape {
+        side: 400,
+        block: 4096,
+        max_bytes: 1 << 30,
+    };
+    let result = fetch_treecover_with_tiles(
+        dir,
+        &project,
+        &Endpoints { eu, hansen },
+        &TreeCoverRequest {
+            source,
+            refresh: false,
+        },
+        &|line| lines.lock().unwrap().push(line.to_string()),
+        shape,
+    );
+    (result, lines.into_inner().unwrap())
+}
+
+fn hansen_server() -> Server {
+    Server::serve(World::new(400, |_, _| 80), Behaviour::Ranges)
+}
+
+/// A map of 2 km real ground, so that the EU pictures are small.
+fn small_project() -> Project {
+    Project::new("T", 47.571_769, 12.946_451, 2048.0)
+}
+
+fn listed(dir: &Path) -> Vec<PathBuf> {
+    let files = Project::load(dir).unwrap().sources.tree_cover;
+    files.into_iter().map(|f| f.path).collect()
+}
+
+fn paths<const N: usize>(names: [&str; N]) -> Vec<PathBuf> {
+    names.map(PathBuf::from).to_vec()
+}
+
+#[test]
+fn the_eu_map_is_listed_before_hansen() {
+    let (eu, hansen) = (Eu::values(|_, _| 40), hansen_server());
+    let (dir, _) = project_dir(small_project());
+    let files = run_sources(dir.path(), &eu.base, &hansen.base, None)
+        .0
+        .unwrap();
+    assert_eq!(files, paths([EU_FILE, FILE]));
+    assert_eq!(listed(dir.path()), paths([EU_FILE, FILE]));
+    let entry = Project::load(dir.path()).unwrap().sources.tree_cover[0].clone();
+    assert_eq!(
+        entry,
+        TreeCoverFile {
+            path: EU_FILE.into(),
+            attribution: "Generated using European Union's Copernicus Land Monitoring Service information, \
+                          https://doi.org/10.2909/486f77da-d605-423e-93a9-680760ab6791; © European Union, \
+                          Copernicus Land Monitoring Service 2018, European Environment Agency (EEA); changed by \
+                          Náves"
+                .into(),
+            licence: "Copernicus Land Monitoring Service data policy: full, open and free access \
+                      (https://land.copernicus.eu/en/data-policy)"
+                .into(),
+            non_commercial: false,
+            low_growth: true,
+        }
+    );
+    let w = fetch_window(&Project::load(dir.path()).unwrap()).unwrap();
+    let cover = TreeCover::open(dir.path(), &[entry], w).unwrap();
+    assert_eq!(cover.at(47.571_769, 12.946_451).unwrap().percent, 40);
+    let asked = eu.asked();
+    for part in [
+        "bboxSR=4326",
+        "imageSR=4326",
+        "format=tiff",
+        "pixelType=U8",
+        "interpolation=RSP_NearestNeighbor",
+        "adjustAspectRatio=false",
+        "f=image",
+    ] {
+        assert!(asked[0].query.contains(part), "{part}: {}", asked[0].query);
+    }
+}
+
+#[test]
+fn eu_is_added_before_a_listed_hansen_file() {
+    let own = "treecover/own.tif";
+    for (before, after) in [
+        (vec![own, FILE], vec![own, EU_FILE, FILE]),
+        (vec![FILE, own], vec![EU_FILE, FILE, own]),
+        (vec![own], vec![own, EU_FILE, FILE]),
+    ] {
+        let mut project = small_project();
+        project.sources.tree_cover = before
+            .iter()
+            .map(|path| TreeCoverFile {
+                path: (*path).into(),
+                attribution: "Mine".into(),
+                licence: "CC0-1.0".into(),
+                non_commercial: false,
+                low_growth: false,
+            })
+            .collect();
+        let (dir, _) = project_dir(project);
+        let (eu, hansen) = (Eu::values(|_, _| 40), hansen_server());
+        run_sources(dir.path(), &eu.base, &hansen.base, None)
+            .0
+            .unwrap();
+        let after: Vec<PathBuf> = after.into_iter().map(PathBuf::from).collect();
+        assert_eq!(listed(dir.path()), after, "{before:?}");
+    }
+}
+
+#[test]
+fn pieces_join_without_a_seam() {
+    fn value(lat: f64, lon: f64) -> u8 {
+        (1 + ((lat * 400.0).floor() as i64 * 7 + (lon * 400.0).floor() as i64).rem_euclid(100))
+            as u8
+    }
+    // more than 4000 pixels of 10 m each way
+    let mut project = example_project();
+    project.area.real_extent_m = 40_000.0;
+    let eu = Eu::values(value);
+    let (dir, _) = project_dir(project);
+    run_sources(dir.path(), &eu.base, NOWHERE, Some(Source::Eu))
+        .0
+        .unwrap();
+    let mosaic = Mosaic::read_at(dir.path(), EU_FILE);
+    assert!(
+        mosaic.width > 4000 && mosaic.height > 4000,
+        "{}",
+        mosaic.width
+    );
+    let asked = eu.asked();
+    assert_eq!(asked.len(), 4);
+    assert!(asked.iter().all(|a| a.size.0 <= 4000 && a.size.1 <= 4000));
+    // pixels of 10 m real both ways
+    let dx = mosaic.pixel_east();
+    assert!((mosaic.pixel_deg() * 111_319.49 - 10.0).abs() < 0.01);
+    assert!((dx * 111_319.49 * 47.571_769_f64.to_radians().cos() - 10.0).abs() < 0.01);
+    let wrong = mosaic
+        .centres()
+        .filter(|&(lat, lon, v)| v != value(lat, lon));
+    assert_eq!(wrong.count(), 0);
+}
+
+#[test]
+fn values_above_100_and_far_zeros_are_no_measurement() {
+    // west of the line unclassifiable, then trees, then nothing
+    let eu = Eu::values(|_, lon| {
+        if lon < 12.93 {
+            254
+        } else if lon < 12.94 {
+            100
+        } else {
+            0
+        }
+    });
+    let (dir, _) = project_dir(small_project());
+    run_sources(dir.path(), &eu.base, NOWHERE, Some(Source::Eu))
+        .0
+        .unwrap();
+    let mosaic = Mosaic::read_at(dir.path(), EU_FILE);
+    assert_eq!(mosaic.at(47.571_769, 12.925), 255);
+    assert_eq!(mosaic.at(47.571_769, 12.935), 100);
+    assert_eq!(mosaic.at(47.571_769, 12.945), 0, "377 m east of the trees");
+    assert_eq!(
+        mosaic.at(47.571_769, 12.960),
+        255,
+        "1500 m east of the trees"
+    );
+}
+
+#[test]
+fn tiles_the_service_leaves_out_are_zeros() {
+    // trees in the west only: the tiles far east of them are all zeros and are not in the answer
+    let eu = Eu::values(|_, lon| u8::from(lon < 12.93) * 60);
+    let (dir, _) = project_dir(small_project());
+    run_sources(dir.path(), &eu.base, NOWHERE, Some(Source::Eu))
+        .0
+        .unwrap();
+    for (lat, lon, v) in Mosaic::read_at(dir.path(), EU_FILE).centres() {
+        // 1 km east of the line, give or take two pixels
+        let expected = match lon {
+            l if l < 12.93 => 60,
+            l if l < 12.9431 => 0,
+            l if l > 12.9436 => 255,
+            _ => continue,
+        };
+        assert_eq!(v, expected, "at {lat} {lon}");
+    }
+}
+
+/// The error text of a default fetch whose EU service answers `answer`; nothing is written or listed.
+fn eu_refused(answer: Answer) -> String {
+    let (eu, hansen) = (Eu::serve(answer), hansen_server());
+    let (dir, _) = project_dir(small_project());
+    let before = std::fs::read(dir.path().join("naves.toml")).unwrap();
+    let error = run_sources(dir.path(), &eu.base, &hansen.base, None)
+        .0
+        .unwrap_err();
+    assert!(!dir.path().join(EU_FILE).exists());
+    assert_eq!(
+        std::fs::read(dir.path().join("naves.toml")).unwrap(),
+        before
+    );
+    let text = error.to_string();
+    assert!(text.contains("EU"), "{text}");
+    assert!(text.contains("--source hansen"), "{text}");
+    text
+}
+
+#[test]
+fn a_json_error_with_status_200_is_an_error() {
+    let body = br#"{"error":{"code":400,"message":"Invalid or missing input parameters."}}"#;
+    let text = eu_refused(Answer::Body(body.to_vec()));
+    assert!(
+        text.contains("Invalid or missing input parameters"),
+        "{text}"
+    );
+}
+
+#[test]
+fn an_error_page_of_the_eu_is_an_error() {
+    let text = eu_refused(Answer::Body(b"<html>down</html>".to_vec()));
+    assert!(text.contains("not a GeoTIFF"), "{text}");
+}
+
+#[test]
+fn an_answer_of_another_size_is_an_error() {
+    let text = eu_refused(Answer::Wider);
+    assert!(text.contains("pixels, not"), "{text}");
+}
+
+#[test]
+fn an_answer_of_another_sample_type_is_an_error() {
+    let text = eu_refused(Answer::Colour);
+    assert!(text.contains("one band of unsigned 8-bit"), "{text}");
+}
+
+#[test]
+fn an_answer_too_large_is_an_error() {
+    let mut body = b"II*\0".to_vec();
+    body.resize(8 << 20, 0);
+    let text = eu_refused(Answer::Body(body));
+    assert!(text.contains("larger than"), "{text}");
+}
+
+#[test]
+fn outside_europe_the_eu_is_not_asked() {
+    let mut project = small_project();
+    project.area.center_lat = 39.0;
+    project.area.center_lon = -105.5;
+    let (eu, hansen) = (Eu::values(|_, _| 40), hansen_server());
+    let (dir, _) = project_dir(project);
+    let (files, lines) = run_sources(dir.path(), &eu.base, &hansen.base, None);
+    assert_eq!(files.unwrap(), paths([FILE]));
+    assert_eq!(listed(dir.path()), paths([FILE]));
+    assert!(eu.asked().is_empty());
+    assert!(
+        lines
+            .iter()
+            .any(|l| l.starts_with("EU:") && l.contains("outside")),
+        "{lines:?}"
+    );
+}
+
+#[test]
+fn an_eu_answer_of_zeros_lists_only_hansen() {
+    let (eu, hansen) = (Eu::values(|_, _| 0), hansen_server());
+    let (dir, _) = project_dir(small_project());
+    let (files, lines) = run_sources(dir.path(), &eu.base, &hansen.base, None);
+    assert_eq!(files.unwrap(), paths([FILE]));
+    assert_eq!(listed(dir.path()), paths([FILE]));
+    assert!(!dir.path().join(EU_FILE).exists());
+    assert!(
+        lines
+            .iter()
+            .any(|l| l.starts_with("EU:") && l.contains("no measurement")),
+        "{lines:?}"
+    );
+}
+
+#[test]
+fn an_old_eu_file_stays_when_the_eu_has_nothing_for_the_new_area() {
+    let (dir, _) = project_dir(small_project());
+    let (eu, hansen) = (
+        Eu::values(|_, lon| u8::from(lon < 14.0) * 40),
+        hansen_server(),
+    );
+    run_sources(dir.path(), &eu.base, &hansen.base, None)
+        .0
+        .unwrap();
+    let mut project = Project::load(dir.path()).unwrap();
+    project.area.center_lon = 15.0;
+    project.save(dir.path()).unwrap();
+    let (files, lines) = run_sources(dir.path(), &eu.base, &hansen.base, None);
+    assert_eq!(files.unwrap(), paths([FILE]));
+    assert_eq!(listed(dir.path()), paths([EU_FILE, FILE]));
+    assert!(
+        lines
+            .iter()
+            .any(|l| l.contains(EU_FILE) && l.contains("stay")),
+        "{lines:?}"
+    );
+}
+
+#[test]
+fn a_failing_eu_names_the_way_around_it() {
+    let hansen = hansen_server();
+    let (dir, _) = project_dir(small_project());
+    let before = std::fs::read(dir.path().join("naves.toml")).unwrap();
+    let error = run_sources(dir.path(), NOWHERE, &hansen.base, None)
+        .0
+        .unwrap_err();
+    let text = error.to_string();
+    assert!(
+        text.contains("EU") && text.contains("--source hansen"),
+        "{text}"
+    );
+    assert_eq!(
+        std::fs::read(dir.path().join("naves.toml")).unwrap(),
+        before
+    );
+    // it never quietly takes the worse data
+    assert_eq!(hansen.asked(), 0);
+}
+
+#[test]
+fn a_failing_hansen_keeps_the_whole_eu_file_and_the_list() {
+    let eu = Eu::values(|_, _| 40);
+    let (dir, _) = project_dir(small_project());
+    let before = std::fs::read(dir.path().join("naves.toml")).unwrap();
+    let error = run_sources(dir.path(), &eu.base, NOWHERE, None)
+        .0
+        .unwrap_err();
+    let text = error.to_string();
+    assert!(
+        text.contains("Hansen") && text.contains("--source eu"),
+        "{text}"
+    );
+    assert!(dir.path().join(EU_FILE).exists());
+    assert_eq!(
+        std::fs::read(dir.path().join("naves.toml")).unwrap(),
+        before
+    );
+}
+
+#[test]
+fn source_eu_asks_only_the_eu() {
+    let (eu, hansen) = (Eu::values(|_, _| 40), hansen_server());
+    let (dir, _) = project_dir(small_project());
+    let files = run_sources(dir.path(), &eu.base, &hansen.base, Some(Source::Eu))
+        .0
+        .unwrap();
+    assert_eq!(files, paths([EU_FILE]));
+    assert_eq!(listed(dir.path()), paths([EU_FILE]));
+    assert_eq!(hansen.asked(), 0);
+    // a second run keeps the file
+    let requests = eu.asked().len();
+    run_sources(dir.path(), &eu.base, &hansen.base, Some(Source::Eu))
+        .0
+        .unwrap();
+    assert_eq!(eu.asked().len(), requests);
 }

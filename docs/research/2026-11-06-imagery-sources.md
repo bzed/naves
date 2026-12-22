@@ -64,6 +64,11 @@ An entry that failed a check was not added.
 
 - **Endpoint.** Image service `HRL_TreeCoverDensity_2018` on `image.discomap.eea.europa.eu`, no account. Its description
   names the catalogue record 486f77da-d605-423e-93a9-680760ab6791.
+- **Quirks of `exportImage`** (seen 2026-12-23). Without `adjustAspectRatio=false` it silently widens the box until the
+  pixels are square in degrees. The TIFF has tiles of 128 pixels, uncompressed, and leaves out a tile that is all zeros
+  (offset and byte count 0, no NoData tag), which the `tiff` crate does not notice. Errors come as JSON with status 200.
+  On the Königssee crop of the test fixtures its data lies on ESA WorldCover (best correlation at 0 m); Hansen's lies
+  about 27 m west of both.
 - **Read.** The user manual, "High Resolution land cover characteristics, Tree-cover/forest and change 2015-2018"
   (<https://land.copernicus.eu/en/technical-library/hrl-forest-2018/@@download/file>), and the data policy
   (<https://land.copernicus.eu/en/data-policy>). **Not readable:** the catalogue record (503) and the product page (404).

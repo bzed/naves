@@ -85,7 +85,7 @@ file on disk alone. The five kinds, in this order, each with the command that fe
 |---|---|---|---|
 | elevation | `sources.dem` | `naves dem fetch` | Mapterhorn, a bare-earth height model |
 | land cover | `sources.land_cover` | `naves landcover fetch` | ESA WorldCover tiles |
-| tree cover | `sources.tree_cover` | `naves treecover fetch` | Hansen Global Forest Change |
+| tree cover | `sources.tree_cover` | `naves treecover fetch` | Copernicus Tree Cover Density (Europe) and Hansen Global Forest Change |
 | OpenStreetMap | `sources.osm` | `naves osm fetch` | the Overpass API |
 | imagery | `sources.imagery` | `naves imagery fetch sentinel2-scenes` | one Sentinel-2 scene |
 
@@ -94,7 +94,9 @@ keeps them and gets the rest.
 
 Tree cover is the exception: it needs a listed file that covers the map, so it is also fetched when the listed files
 are for another area (for example after the area was moved) or cannot be read. Those files stay listed, and the
-fetched one is added after them. Where no tree cover is measured anywhere on the map, no file is written, the report
+fetched ones are added (the [Copernicus one before the Hansen one](#naves-treecover-fetch)). A project that already
+lists a file that covers the map, such as only the Hansen file of an earlier version, is left alone:
+`naves treecover fetch` adds the Copernicus data. Where no tree cover is measured anywhere on the map, no file is written, the report
 says `tree cover: nothing measured here, no file written`, and every later run asks again. The files are for the
 forests of the [vegetation stage](vegetation.md#measured-tree-cover), which is not switched on yet.
 
@@ -204,29 +206,42 @@ and [Project file](project-file.md).
 ## `naves treecover fetch`
 
 ```sh
-naves treecover fetch [DIR] [--source hansen] [--refresh]
+naves treecover fetch [DIR] [--source eu|hansen] [--refresh]
 ```
 
 Fetches the measured tree cover (the share of the ground under crowns) of the area of the project in `DIR` (default: the
-current folder) plus a margin of 2 km, and lists the file in `sources.tree_cover` of `naves.toml`.
+current folder) plus a margin of 2 km, and lists the files in `sources.tree_cover` of `naves.toml`.
 [`naves fetch`](#naves-fetch) does the same when no listed file covers the map. **The forests of the
-[vegetation stage](vegetation.md#measured-tree-cover) use the file; the stage is not switched on yet, so `naves build`
-does not read it.**
+[vegetation stage](vegetation.md#measured-tree-cover) use the files; the stage is not switched on yet, so `naves build`
+does not read them.**
 
-`--source` names where the data comes from. There is one source, `hansen` (the default): the worldwide
-[Hansen Global Forest Change](https://glad.earthengine.app/view/global-forest-change) data version 1.13, at 30 m, the
-cover of the year 2000. Only the rows of the map are downloaded from its 10° tiles (about 400 MB each), by range
-requests from `https://storage.googleapis.com/earthenginepartners-hansen/GFC-2025-v1.13/`; for a map of 16 km that is
-about 17 MB. One fetch downloads at most 1 GiB.
+There are two sources, and by default both are fetched, the more detailed one first in the list:
+
+- `eu`: the [Copernicus Tree Cover Density 2018](https://land.copernicus.eu/) of the European Environment Agency, at
+  10 m, for Europe (asked only for maps that touch 27° to 72.4° N and 32° W to 46.3° E). It comes from the image
+  service of the agency at `https://image.discomap.eea.europa.eu/`, as pictures of at most 4000 x 4000 pixels, the
+  area plus 1 km more; for a map of 16 km that is one request and about 4 MB.
+- `hansen`: the worldwide [Hansen Global Forest Change](https://glad.earthengine.app/view/global-forest-change) data
+  version 1.13, at 30 m, the cover of the year 2000. Only the rows of the map are downloaded from its 10° tiles (about
+  400 MB each), by range requests from `https://storage.googleapis.com/earthenginepartners-hansen/GFC-2025-v1.13/`;
+  for a map of 16 km that is about 17 MB. One fetch downloads at most 1 GiB.
+
+`--source eu` or `--source hansen` fetches only that one. It never takes the other source instead: if a source cannot
+be reached, the command fails, names the source and the `--source` that goes around it, and leaves `naves.toml` as it
+was. A file that was already written whole stays.
 
 It writes, inside the project:
 
-- `treecover/hansen_gfc_v1.13.tif`: 0 to 100 percent of the ground under crowns, 255 for **no measurement**;
-- the entry of that file in `sources.tree_cover`, with its credit and the licence CC BY 4.0, at the end of the list (an
-  entry with the same path is replaced where it stands).
+- `treecover/eu_tcd_2018.tif` and `treecover/hansen_gfc_v1.13.tif`: 0 to 100 percent of the ground under crowns, 255
+  for **no measurement**;
+- the entry of each file in `sources.tree_cover`, with its credit and licence (and `low_growth = true` for the
+  Copernicus file). An entry with the same path is replaced where it stands, a new one is added at the end, and a new
+  Copernicus entry goes before the Hansen one. Files of your own keep their place.
 
-No measurement means: forest was lost after 2000 (up to 2025), there is no tile (sea, beyond 80° N or 60° S), or the
-value is 0 and there is no tree cover within 1 km. If nothing is measured in the whole area, no file is written.
+No measurement means: the value is 0 and there is no tree cover within 1 km; for Hansen also forest lost after 2000
+(up to 2025) or no tile (sea, beyond 80° N or 60° S); for Copernicus also a place without a satellite image or outside
+the area. If a source measures nothing in the whole area, its file is not written, and a line says so (an older file
+that no longer covers the map stays listed).
 
 A file that is there and covers the map is not fetched again; `--refresh` fetches it again. After the area was moved or
 grown the file no longer covers it and is fetched again. A file is judged by the area it covers: one that was damaged

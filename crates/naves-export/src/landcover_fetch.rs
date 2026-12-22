@@ -118,7 +118,7 @@ pub(crate) fn agent_for(base: &str) -> ureq::Agent {
 }
 
 /// Whether `bytes` start with the magic of a TIFF file, either byte order.
-fn is_tiff(bytes: &[u8]) -> bool {
+pub(crate) fn is_tiff(bytes: &[u8]) -> bool {
     bytes.starts_with(b"II*\0") || bytes.starts_with(b"MM\0*")
 }
 
@@ -129,6 +129,27 @@ fn is_tiff(bytes: &[u8]) -> bool {
 /// [`FetchError::Http`] if the request fails or the answer is larger than [`MAX_TILE_BYTES`],
 /// [`FetchError::Service`] if the answer is not a GeoTIFF (an error page of the server, say).
 fn download(agent: &ureq::Agent, url: &str) -> Result<Vec<u8>, FetchError> {
+    let bytes = get_limited(agent, url, MAX_TILE_BYTES)?;
+    if !is_tiff(&bytes) {
+        return Err(FetchError::Service {
+            source_id: "WorldCover".to_string(),
+            why: format!("{url} is not a GeoTIFF; the server may have answered with an error page"),
+        });
+    }
+    Ok(bytes)
+}
+
+/// The body of a status 200 answer of at most `max_bytes` bytes, through three tries. `agent` is one of
+/// [`agent_for`].
+///
+/// # Errors
+///
+/// [`FetchError::Http`] if the request fails or the answer is larger than `max_bytes`.
+pub(crate) fn get_limited(
+    agent: &ureq::Agent,
+    url: &str,
+    max_bytes: u64,
+) -> Result<Vec<u8>, FetchError> {
     let response = with_tries(url, || {
         let response = agent.get(url).call()?;
         match response.status().as_u16() {
@@ -139,23 +160,17 @@ fn download(agent: &ureq::Agent, url: &str) -> Result<Vec<u8>, FetchError> {
     let mut body = response.into_body();
     let mut reader = body
         .with_config()
-        .limit(MAX_TILE_BYTES.saturating_add(1))
+        .limit(max_bytes.saturating_add(1))
         .reader();
     let mut bytes = Vec::new();
-    let mut limited = Limited::new(&mut bytes, MAX_TILE_BYTES);
+    let mut limited = Limited::new(&mut bytes, max_bytes);
     std::io::copy(&mut reader, &mut limited).map_err(|e| {
         if limited.exceeded {
-            too_large(url, MAX_TILE_BYTES)
+            too_large(url, max_bytes)
         } else {
             http_error(url, e)
         }
     })?;
-    if !is_tiff(&bytes) {
-        return Err(FetchError::Service {
-            source_id: "WorldCover".to_string(),
-            why: format!("{url} is not a GeoTIFF; the server may have answered with an error page"),
-        });
-    }
     Ok(bytes)
 }
 

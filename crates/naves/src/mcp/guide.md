@@ -44,7 +44,7 @@ object ids are numbers.
   the ground classes (grass, rock, forest, soil, tarmac); without them the ground is procedural, grass with rock on
   steep slopes and above 2100 m of real altitude.
 - **Tree cover** (`[[sources.tree_cover]]`): GeoTIFF files with the share of the ground under tree crowns, each with
-  an attribution and a licence. `naves treecover fetch` downloads one on the command line, and `naves fetch` and the
+  an attribution and a licence. `naves treecover fetch` downloads them on the command line (the Copernicus data in Europe, then Hansen), and `naves fetch` and the
   editor's **Get missing data** do so too when no listed file covers the map (there is no tool for it). The
   forests of the vegetation stage use these files; the stage is not switched on yet, so a build does not read them.
 - **Imagery** (`[[sources.imagery]]`): satellite or aerial GeoTIFF files with an attribution and a licence, which

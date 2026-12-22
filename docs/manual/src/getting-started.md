@@ -26,8 +26,8 @@ naves fetch berchtesgaden
 
 It downloads every input the project lacks and lists it in `naves.toml`: a bare-earth height model from Mapterhorn
 (`dem/mapterhorn_dtm.tif` with `dem/mapterhorn_dtm.attribution.txt`), the ESA WorldCover tiles of the ground, the
-measured tree cover (`treecover/hansen_gfc_v1.13.tif`, for the forests of the vegetation stage,
-which is not switched on yet), the OpenStreetMap data of the area
+measured tree cover (`treecover/eu_tcd_2018.tif` in Europe and `treecover/hansen_gfc_v1.13.tif`,
+for the forests of the vegetation stage, which is not switched on yet), the OpenStreetMap data of the area
 from the Overpass API (into `osm/overpass.osm.pbf`, imported into the project's copy `osm/copy.osm.pbf`), one
 Sentinel-2 scene, and the real monthly weather of the area from Open-Meteo (into `[weather.real]`, whose free API is
 for non-commercial use only). A kind that has a file on disk is left alone, so a project with its own tiles gets only

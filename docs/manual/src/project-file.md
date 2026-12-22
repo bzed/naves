@@ -191,7 +191,8 @@ non_commercial = true
 
 Measured tree cover density: how much of the ground is under tree crowns. One block per file, in order of
 preference: at a place, the first file that has a measurement there counts.
-[`naves treecover fetch`](cli.md#naves-treecover-fetch) gets a file for places between 80° N and 60° S. The forests of
+[`naves treecover fetch`](cli.md#naves-treecover-fetch) gets a file from Hansen for places between 80° N and 60° S,
+and one from Copernicus for Europe. The forests of
 the [vegetation stage](vegetation.md#measured-tree-cover) use these files. The stage is not switched on yet, so a build
 of this version does not read or credit them. With the stage on, every listed file is credited, used or not, a
 `non_commercial` one makes the map non-commercial as with imagery, and a listed file that is missing or cannot be read
@@ -200,8 +201,8 @@ stops the build (see [Troubleshooting](troubleshooting.md#vegetation)).
 ```toml
 [[sources.tree_cover]]
 path = "treecover/eu_tcd_2018.tif"
-attribution = "Generated using European Union's Copernicus Land Monitoring Service information; changed by Náves"
-licence = "Copernicus Land Monitoring Service data policy, free and open"
+attribution = "Generated using European Union's Copernicus Land Monitoring Service information, https://doi.org/10.2909/486f77da-d605-423e-93a9-680760ab6791; © European Union, Copernicus Land Monitoring Service 2018, European Environment Agency (EEA); changed by Náves"
+licence = "Copernicus Land Monitoring Service data policy: full, open and free access (https://land.copernicus.eu/en/data-policy)"
 low_growth = true
 
 [[sources.tree_cover]]

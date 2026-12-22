@@ -17,10 +17,9 @@ use std::io::{Read, Seek, SeekFrom};
 use std::ops::Range;
 
 use naves_core::landcover::GeoWindow;
-use tiff::ColorType;
 use tiff::decoder::{ChunkType, Decoder, Limits};
-use tiff::tags::{SampleFormat, Tag};
 
+use super::{MAX_SIDE, is_gray8, megabytes, paste};
 use crate::geotiff_write::CoverMosaic;
 use crate::imagery_fetch::{FetchError, http_error, with_tries};
 use crate::landcover_fetch::agent_for;
@@ -38,8 +37,6 @@ const ROWS: u32 = 18;
 /// Range blocks kept of a file. The decoder reads the tables of the first block once and then the rows in order,
 /// going back at most to the block before the current one, so no block is asked for twice.
 const BLOCKS: usize = 4;
-/// Largest side of the window in pixels, the limit of the reader of the files.
-const MAX_SIDE: u32 = 16_000;
 /// Largest buffer the decoder may allocate for a strip or a tag.
 const DECODER_LIMIT: usize = 1 << 20;
 
@@ -230,28 +227,6 @@ pub(crate) fn fetch_cover(
     Ok((mosaic, bounds))
 }
 
-fn megabytes(bytes: u64) -> f64 {
-    f64::from(u32::try_from(bytes / 1000).unwrap_or(u32::MAX)) / 1000.0
-}
-
-/// Copies `part`, rows of `width` pixels, into the mosaic with its first pixel at (`row`, `col`).
-fn paste(mosaic: &mut CoverMosaic, part: &[u8], width: u32, row: u32, col: u32) {
-    let to_usize = |v: u32| usize::try_from(v).unwrap_or(usize::MAX);
-    let start = to_usize(row)
-        .saturating_mul(to_usize(mosaic.width))
-        .saturating_add(to_usize(col));
-    let targets = mosaic
-        .data
-        .get_mut(start..)
-        .unwrap_or_default()
-        .chunks_mut(to_usize(mosaic.width));
-    for (target, source) in targets.zip(part.chunks(to_usize(width).max(1))) {
-        for (to, from) in target.iter_mut().zip(source) {
-            *to = *from;
-        }
-    }
-}
-
 /// The pixels `rows` x `cols` of the tile at `url`, `None` if there is no such tile.
 fn read_layer(
     agent: &ureq::Agent,
@@ -300,11 +275,7 @@ pub fn read_tile<R: Read + Seek>(
             "a tile of {width} x {height} pixels, not {side} x {side}"
         ));
     }
-    let format = decoder.find_tag_unsigned_vec::<u16>(Tag::SampleFormat);
-    let unsigned = format
-        .map_err(why)?
-        .is_none_or(|f| f == [SampleFormat::Uint.to_u16()]);
-    if decoder.colortype().map_err(why)? != ColorType::Gray(8) || !unsigned {
+    if !is_gray8(&mut decoder).map_err(why)? {
         return Err("a tile that is not one band of unsigned 8-bit values".to_string());
     }
     if decoder.get_chunk_type() != ChunkType::Strip || decoder.chunk_dimensions().1 != 1 {

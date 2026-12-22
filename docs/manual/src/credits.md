@@ -38,6 +38,22 @@ small crop of it.
 WorldCover is licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). If you publish a map made
 from it, keep this attribution with the map (`naves build` writes it to `ATTRIBUTION.txt` in the mod folder).
 
+## Tree cover: Copernicus Tree Cover Density
+
+In Europe `naves treecover fetch` downloads the area of the project from the High Resolution Layer Tree Cover Density
+2018 (10 m) of the Copernicus Land Monitoring Service (DOI
+[10.2909/486f77da-d605-423e-93a9-680760ab6791](https://doi.org/10.2909/486f77da-d605-423e-93a9-680760ab6791)).
+
+> Generated using European Union's Copernicus Land Monitoring Service information,
+> https://doi.org/10.2909/486f77da-d605-423e-93a9-680760ab6791; © European Union, Copernicus Land Monitoring Service
+> 2018, European Environment Agency (EEA); changed by Náves
+
+It may be used free of charge, also commercially, under the
+[Copernicus Land Monitoring Service data policy](https://land.copernicus.eu/en/data-policy): name the source, say that
+the data was changed (Náves turns the unclassified places and the zeros far from any tree into no measurement), and do
+not suggest that the European Union endorses your map. The fetch writes this credit into `naves.toml`; `naves build`
+treats it like the Hansen one below.
+
 ## Tree cover: Hansen Global Forest Change
 
 `naves treecover fetch` downloads the area of the project from the Global Forest Change data, version 1.13 (tree cover of

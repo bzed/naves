@@ -150,7 +150,8 @@ enum Command {
         #[command(subcommand)]
         action: LandcoverAction,
     },
-    /// Fetch measured tree cover (Hansen Global Forest Change) for the area of a project.
+    /// Fetch measured tree cover for the area of a project: the Copernicus data in Europe, and Hansen Global Forest
+    /// Change everywhere.
     Treecover {
         #[command(subcommand)]
         action: TreecoverAction,
@@ -203,9 +204,9 @@ enum TreecoverAction {
     Fetch {
         /// The project folder (default: the current folder).
         dir: Option<PathBuf>,
-        /// Where the tree cover comes from.
-        #[arg(long, value_enum, default_value = "hansen")]
-        source: TreecoverSource,
+        /// Fetch from this source only (default: both, the EU first).
+        #[arg(long, value_enum)]
+        source: Option<TreecoverSource>,
         /// Fetch again what is already there.
         #[arg(long)]
         refresh: bool,
@@ -214,6 +215,8 @@ enum TreecoverAction {
 
 #[derive(Clone, Copy, clap::ValueEnum)]
 enum TreecoverSource {
+    /// Copernicus Tree Cover Density 2018, Europe, 10 m.
+    Eu,
     /// Hansen Global Forest Change, worldwide, 30 m.
     Hansen,
 }
@@ -811,7 +814,8 @@ fn fetch_project(dir: &Path) -> Result<()> {
     let tiles = RealTiles::new(endpoints.dem);
     output::note(
         "Elevation from Mapterhorn (https://mapterhorn.com); land cover from ESA WorldCover \
-         (https://esa-worldcover.org/), CC BY 4.0; tree cover from Hansen Global Forest Change \
+         (https://esa-worldcover.org/), CC BY 4.0; tree cover from the Copernicus Land Monitoring \
+         Service (https://land.copernicus.eu/), in Europe, and from Hansen Global Forest Change \
          (https://glad.earthengine.app/view/global-forest-change), CC BY 4.0; OpenStreetMap from the Overpass API \
          (https://overpass-api.de/), © OpenStreetMap contributors, ODbL 1.0; imagery from Sentinel-2, \
          Copernicus Sentinel data; weather data by Open-Meteo.com (https://open-meteo.com/), CC BY 4.0",
@@ -1113,17 +1117,25 @@ fn landcover_fetch(dir: &Path) -> Result<()> {
 }
 
 /// `naves treecover fetch`: downloads the tree cover of the project and lists it in `sources.tree_cover`.
-fn treecover_fetch(dir: &Path, source: TreecoverSource, refresh: bool) -> Result<()> {
+fn treecover_fetch(dir: &Path, source: Option<TreecoverSource>, refresh: bool) -> Result<()> {
     let project = Project::load(dir)?;
-    output::note(
-        "Tree cover from Hansen Global Forest Change (https://glad.earthengine.app/view/global-forest-change), \
-         CC BY 4.0; the share of the ground under crowns at 30 m",
-    );
-    let TreecoverSource::Hansen = source;
-    let request = TreeCoverRequest {
-        source: Some(Source::Hansen),
-        refresh,
-    };
+    let source = source.map(|source| match source {
+        TreecoverSource::Eu => Source::Eu,
+        TreecoverSource::Hansen => Source::Hansen,
+    });
+    if source != Some(Source::Hansen) {
+        output::note(
+            "Tree cover in Europe from the Copernicus Land Monitoring Service (https://land.copernicus.eu/), Tree \
+             Cover Density 2018, data policy: full, open and free access; the share of the ground under crowns at 10 m",
+        );
+    }
+    if source != Some(Source::Eu) {
+        output::note(
+            "Tree cover from Hansen Global Forest Change (https://glad.earthengine.app/view/global-forest-change), \
+             CC BY 4.0; the share of the ground under crowns at 30 m",
+        );
+    }
+    let request = TreeCoverRequest { source, refresh };
     let files = fetch_treecover(
         dir,
         &project,

@@ -403,7 +403,9 @@ fn treecover_fetch_help_names_the_source_option() {
     let text = stdout(&out);
     assert!(text.contains("[DIR]"), "{text}");
     assert!(text.contains("--source"), "{text}");
-    assert!(text.contains("hansen"), "{text}");
+    assert!(text.contains("- hansen:"), "{text}");
+    assert!(text.contains("- eu:"), "{text}");
+    assert!(!text.contains("[default: hansen]"), "{text}");
     assert!(text.contains("--refresh"), "{text}");
 }
 
@@ -429,7 +431,9 @@ fn treecover_fetch_does_not_call_a_kept_file_added() {
         north: 48.0,
         east: 14.0,
     };
-    write_cover(&proj.join("treecover/hansen_gfc_v1.13.tif"), &cover, bounds).unwrap();
+    for name in ["hansen_gfc_v1.13.tif", "eu_tcd_2018.tif"] {
+        write_cover(&proj.join("treecover").join(name), &cover, bounds).unwrap();
+    }
     let out = naves(home.path())
         .args(["treecover", "fetch"])
         .arg(&proj)
@@ -437,6 +441,7 @@ fn treecover_fetch_does_not_call_a_kept_file_added() {
         .success();
     let text = stdout(&out);
     assert!(text.contains("hansen_gfc_v1.13.tif"), "{text}");
+    assert!(text.contains("eu_tcd_2018.tif"), "{text}");
     assert!(!text.contains("Added"), "{text}");
 }
 
