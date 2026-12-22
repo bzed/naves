@@ -1952,3 +1952,23 @@ fn the_grid_solve_leaves_the_road_of_a_ford_under_the_water() {
     let road = built.heightmap.sample(498.0, 500.0).height;
     assert!(road < 499.2, "{road}");
 }
+
+#[test]
+fn the_wet_part_of_a_ford_is_no_finding_of_the_grid_solve() {
+    // the road of a ford is in the water on purpose: what the grid solve says of the bank top there is dropped
+    let (_dir, env, proj) = setup();
+    let mut p = common::project_water_fords_apart(&proj);
+    p.roads.height_solve = naves_core::project::HeightSolve::Grid;
+    let water_on = Stages {
+        water: true,
+        ..Stages::DEFAULT
+    };
+    let built = generate_with(&proj, &p, &env.tools(), water_on, &quiet).unwrap();
+    assert!(
+        !built.violations.iter().any(|v| v
+            .message
+            .starts_with("The grid height solve could not hold the road")),
+        "{:?}",
+        built.violations
+    );
+}

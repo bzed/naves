@@ -1817,7 +1817,6 @@ fn narrow(value: f64) -> f32 {
 
 #[cfg(test)]
 mod tests {
-
     //! The walk of a reach by its segments: the same bed as the walk over the whole line (review finding I7).
 
     use super::{nearest_by_vertex, nearest_on, on_the_map, vertex_index};

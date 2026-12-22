@@ -9623,6 +9623,8 @@ fn earthwork_strips(
 mod tests {
     use super::*;
 
+    use std::time::Duration;
+
     #[test]
     fn a_ford_is_told_where_the_water_over_the_road_is_too_deep_or_the_road_stays_dry_above_it() {
         // the bed of a river's ford is 0.5 m under the water, that of a shallow creek 0.1 m
@@ -9637,7 +9639,6 @@ mod tests {
         assert!(ford_miss(0.2, 0.5).is_none());
         assert!(ford_miss(-0.7, 0.5).unwrap().contains("1.20 m deep"));
     }
-    use std::time::Duration;
 
     /// The tags of a fixture, as a way or a relation carries them.
     fn fixture_tags(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
