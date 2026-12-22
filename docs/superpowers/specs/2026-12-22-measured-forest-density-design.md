@@ -1,0 +1,240 @@
+<!--
+SPDX-FileCopyrightText: 2026 Bernd Zeimetz <bernd@bzed.de>
+SPDX-License-Identifier: AGPL-3.0-or-later
+-->
+
+# Náves: forest density from satellite data
+
+Status: design, 2026-12-22, waiting for the maintainer's approval. It builds on section 9.9 (stands, spacing by crown,
+soft edges) of `2026-11-28-ground-and-vegetation-design.md`. That section and its code are on the branch
+`veg-climate-density` and not on `main` yet: **the implementation starts after that branch is merged.** Function names
+below are those of that branch at f863034f.
+
+## 1. Intent
+
+A stand of the forest draws its closeness at random (9.9), so a wood is dense or open by chance. Satellite products
+say for every place on Earth how much of the ground the crowns cover. With them a forest is dense where the real one
+is dense and open where the real one is open: a wood that a player knows looks like itself.
+
+Decided by the maintainer (2026-12-22):
+
+- the best data for the chosen location is used; perfect data does not matter here;
+- the measured density works **at every place**, not as one value per stand;
+- places without satellite data keep the random density of 9.9;
+- dwarf pine that the data shows as dense is right to be dense: real thickets are nearly impossible to cross.
+
+## 2. Goals, non-goals, anti-goals
+
+- Goal: the crowns of the planted forest cover about the share of the ground that the data gives, place by place.
+- Goal: it works anywhere in the world, without an account or a key.
+- Goal: a project without the data builds exactly as it does without this feature.
+- Non-goal: where forest is. The outline still comes from WorldCover and OpenStreetMap (5.3), the clearings too.
+- Non-goal: species, leaf type and age. The stand, the altitude band and OpenStreetMap decide them as before.
+- Non-goal: undergrowth, forest edge, scrub, tree groups, parks, rows and single trees. They keep their rules.
+- Non-goal: the exact number of trees. The data is a share of ground under crowns, not a count.
+- Anti-goal: a build that goes online. Only a fetch does.
+- Anti-goal: a forest that is wrong because the data has a hole. "No measurement" must never read as "no trees".
+
+## 3. What the sources gave (measured 2026-12-22)
+
+Checked on 12 × 12 km of the Berchtesgaden example (UTM 33N, 341000 to 353000 E, 5265000 to 5277000 N).
+
+| Source | Area, pixel, year | Access | Verdict |
+|---|---|---|---|
+| Copernicus HRL Tree Cover Density 2018 ("EU") | EEA countries, 10 m, 2018 | image service of the EEA, no account | **used first** |
+| Hansen Global Forest Change v1.13, `treecover2000` and `lossyear` ("Hansen") | world, 30 m, 2000, loss to 2025 | plain files, no account, CC BY 4.0 | **used where EU has nothing** |
+| Meta/WRI canopy height v2 | world, about 1 m, mostly 2017 to 2019 | plain files, CC BY 4.0 | rejected: square blocks of 0 m in closed forest. 14.5 % of the WorldCover tree cells with an EU density of 60 % or more have under 5 % cover in it (some of them are dwarf pine, which is lower than the 5 m used) |
+| NASA GFCC30TC v003 | world, 30 m, to 2015 | Earthdata account | rejected: account, no better than Hansen |
+| Raw Sentinel-2 or Landsat | world | no account | rejected: we would have to build and calibrate our own density model |
+
+Cover in the forest, by real height (EU averaged over about 60 m, over WorldCover tree cells only):
+
+| Height | 5 % / 25 % / median / 75 % / 95 % of the cells |
+|---|---|
+| 400 to 1000 m | 20 / 60 / 77 / 84 / 91 |
+| 1000 to 1400 m | 19 / 65 / 80 / 87 / 94 |
+| 1400 to 1800 m | 2 / 40 / 63 / 73 / 86 |
+| 1800 to 2000 m | 0 / 0 / 4 / 46 / 75 (9 % of the ground is tree cover) |
+| 2000 to 2300 m | no tree cover; EU is under 20 % on all of the ground |
+
+What follows from the measurements:
+
+- **EU counts dwarf pine as trees** where it is dense (seen against the aerial photo between 1400 and 1800 m).
+- **EU does not show the belt** of the example (2000 to 2300 m). A 0 there does not prove bare ground.
+- **EU answers 0 outside its area** (0 around Kyiv and in most of a box in Belarus), and 255 only in part of it. A 0 is therefore
+  ambiguous and the fetch has to resolve it (5.2).
+- **Hansen counts plants over 5 m only**, so it never says anything about dwarf pine.
+- **Hansen's files are 400 MB per 10° tile**, but every row is a strip of its own and the strips lie in order. The 530 rows
+  of the example are one range of 8 MB.
+
+**Licences.** Hansen: CC BY 4.0, commercial use and changes allowed, with credit, licence link and a note of changes.
+EU: the data policy of the Copernicus Land Monitoring Service (<https://land.copernicus.eu/en/data-policy>) gives "full, open
+and free access" on three conditions: name the source, say that the data was changed, do not suggest an endorsement by
+the EU. The page of the product itself could not be read on 2026-12-22 (404 and 503); the plan checks it once more
+before the source is switched on by default, together with the DOI for the credit (the EEA's catalogue was disrupted that
+day).
+
+## 4. Approaches
+
+1. **One value per stand**: a stand takes the mean of the data. The smallest change, but loose corners and gaps inside
+   a stand vanish.
+2. **A value at every place**: the stand keeps species and age, the data sets the density of each spot. **Chosen by the
+   maintainer.** More work, because the density varies inside a stand.
+3. **The random pattern scaled to the map's average**: robust against bad data, but a loose wood is not where the real
+   one is.
+
+## 5. The design
+
+### 5.1 The files
+
+A tree cover file is a GeoTIFF with one 8-bit band in EPSG:4326: 0 to 100 is the share of the ground under crowns in
+percent, everything above 100 is **no measurement**. The project lists the files in order of preference:
+
+```toml
+[[sources.tree_cover]]
+path = "treecover/eu_tcd_2018.tif"
+attribution = "Generated using European Union's Copernicus Land Monitoring Service information; changed by Náves"
+licence = "Copernicus Land Monitoring Service data policy, free and open"
+low_growth = true
+
+[[sources.tree_cover]]
+path = "treecover/hansen_gfc_v1.13.tif"
+attribution = "Hansen/UMD/Google/USGS/NASA, Global Forest Change v1.13; changed by Náves"
+licence = "CC BY 4.0"
+```
+
+- `low_growth` (default `false`): the data also counts plants under 5 m, so it may be used in the dwarf-pine belt.
+- `non_commercial` (default `false`) as for imagery.
+- At a place, the **first file that has a measurement there** counts. A map across the border of the EU data therefore
+  uses both.
+- A user can list a file of their own, for example from a national forest survey, in front of the others.
+- Credits go to `ATTRIBUTION.txt` and `mod.cpp` the way the imagery's do. The exact wording is taken from the
+  publishers' pages in the plan. A file that is listed but not used by any place is credited too.
+- All quirks of a source are resolved when it is fetched. The build knows the format above and nothing about sources.
+
+### 5.2 The fetch
+
+`naves treecover fetch [dir]` fetches the window of the map (the one the land cover fetch uses, with its margin):
+
+1. **EU**, from the image service `HRL_TreeCoverDensity_2018` at 10 m, nearest pixel, in pieces no larger than the service allows
+   (15000 × 4100). A 0 counts as a measurement only if a value of 1 to 100 lies within 1 km (real); every other 0 becomes
+   "no measurement". The window is fetched 1 km wider for this. If no value of 1 to 100 is left, the file is not
+   written and not listed.
+2. **Hansen**, only if the EU data leaves forest without a measurement (or was not asked for). Forest here means the tree
+   cells of the land cover files the project lists, so that a lake or bare rock inside the EU causes no second download;
+   if the project lists none, any gap in the map's window counts.
+   Only the rows of the window are downloaded, by range requests, from every 10° tile it touches. A pixel with a loss
+   year becomes "no measurement", because the forest of the year 2000 is gone; the 1 km rule for a 0 applies as well.
+   A tile that does not exist (404: sea, or beyond 80° N and 60° S) is no measurement.
+
+- `--source eu` and `--source hansen` fetch only the one named. The default is both, as above.
+- If a source cannot be reached the command fails, says which source, and names `--source` as the way around it. It never
+  quietly takes the worse data. Files already complete stay, `naves.toml` is changed only at the end.
+- A file that is there is not fetched again, `--refresh` does so and replaces it.
+- `naves fetch` and the editor's **Get missing data** get tree cover as a further kind of input, after the land cover,
+  with the behaviour of the others (one failure does not stop the rest).
+- Answers are untrusted: size limits, `https` only, checked sizes and offsets, atomic writes, as in the other fetches.
+
+### 5.3 The measured cover of a place
+
+The build reads the files on the cells of the forest raster and smooths them: the cover of a forest cell is the mean of
+the measurements in a disc of 50 m real across, **over forest cells only**, so that a meadow beside a wood does not thin
+its edge. A cell counts as measured if at least half of the forest cells in its disc have a measurement; otherwise it is
+random (9.9). A forest cell's cover is never below 10 %: where the outline says forest, at least a few trees stand.
+
+The result is one byte per cell. It is a function of the files, the outline and the place only, so a rebuild repeats.
+
+### 5.4 From cover to trees
+
+At a measured place of the `forest` fill:
+
+- **Closed to loose (cover above about 60 %)**: the closeness follows the cover, `k = sqrt(C / cover)`, kept between 0.65
+  and 0.85, the range of 9.9. `C` starts at 0.45, from the measured results of 9.9 (k 0.75 on average gave 73 % cover).
+- **Open (below about 60 %)**: `k` stays 0.85 and trees are thinned by the share that is missing, in
+  clumps. Open woods then have groups and gaps; a larger `k` would space the trees like an orchard. The clumps come from
+  a seeded noise of their own with a wavelength of about 30 m real: the noise of the tree line (120 m real) would move the
+  cover of a whole hectare away from the data. Patterns larger than 50 m are the data's, not the noise's.
+- The two parts meet without a step at the cover that `k` 0.85 really gives. The plan measures this curve on synthetic
+  forests of spruce, beech, oak and a mixed stand, and sets `C` and the meeting point from it.
+- Cover above what the game's crowns can reach (about 75 %) gives the closest stand.
+
+What the data already contains is not applied a second time at a measured place:
+
+| Rule | At a measured place |
+|---|---|
+| random closeness and `density_variation` | not used |
+| thinning of cold and dry climates | not used |
+| lower limit of 50 % cover | does not apply: a wood measured at 35 % gets 35 % |
+| thinning towards the tree line, in clumps | not used |
+| half density from 35 degrees | not used |
+| closest spacing of the dense conifer stands below the tree line (9.6) | not used, the data gives the closeness |
+| where those stands are and what grows in them, also in their edge and undergrowth | used, from the noise as before |
+| `[vegetation] density`, a band's `density` | used, on top of the data |
+| species, leaf type, age, size limits at the tree line | used |
+| slope limit of 45 degrees, earthwork, keep-free distances, soft edge | used |
+| a project's own `[[fill]]` `forest` | keeps its fixed spacing and density, the data is not used |
+
+### 5.5 The dwarf-pine belt
+
+In the belt the data can only make it denser. Where a file with `low_growth` measures 60 % or more (mean of the 50 m disc over
+all ground, not only forest cells), the belt is a closed thicket, on the profiles that have thickets. Everywhere else the
+belt keeps the noise of 9.6 and 9.7, because a low value there does not prove open ground (section 3). The altitude and the
+grounds on which the belt may grow stay as they are.
+
+In the Berchtesgaden example this changes next to nothing in the belt. The dense dwarf pine seen there lies between 1400 and
+1800 m, below the belt's 2000 m: it becomes forest of the density measured, with the trees of its altitude band.
+
+### 5.6 Report and messages
+
+- `report.json`, section `vegetation`: `density_measured_share` (share of the forest cells that are measured) and
+  `density_by_source` (share per listed file).
+- A listed file that is missing or unreadable stops the build with an error that names it, like a land cover file.
+- A project with forest and no tree cover file builds without a finding; the log says once that the density is random
+  and names the command.
+
+## 6. Constraints
+
+- `AGENTS.md` holds: test first, no network in tests, no panics on file contents, reproducible output, crate review before a new
+  crate or feature. Hansen's strips are LZW: the `tiff` crate that is already used can decode them with its `lzw` feature,
+  which needs the review and a word in the commit.
+- The vegetation stage is still switched off. This work does not switch it on; the fetch works regardless.
+- Building the example at `terrain_size` 2048 with the vegetation takes at most 10 % longer than without the data.
+- User manual (vegetation, project file, CLI, credits, troubleshooting) and `CHANGELOG.md` change in the same commits.
+
+## 7. Testing
+
+- Fetch, against a local fake server: pieces of the EU window, range requests of Hansen over one and two tiles, a 404 tile, a
+  server that ignores the range, a 0 far from and near to a value, loss years, a source that fails, `--source`, `--refresh`.
+- Reader: values above 100, two files in order, a border through the map, a damaged file. It gets a fuzz target if it is a new parser.
+- Cover, on synthetic forests of at least 1 ha real away from the edge: measured 35, 50 and 70 % give a planted crown
+  cover (overlaps counted once) within 10 points per hectare; 90 % gives at least 65 %.
+- A step from 80 to 40 % inside one stand shows in the trees within 50 m real, and the species mix of the stand does not change.
+- A meadow beside a wood does not thin the wood's edge. A half-measured map is random in the other half.
+- No tree cover file: the plants are the same, byte for byte, as before this feature.
+- Belt: 60 % and more gives a thicket, 0 % keeps the noise, a file without `low_growth` is ignored.
+- By hand, in the game (`tools/ingame-check`, Berchtesgaden): one loose and one closed wood beside the aerial photo, one
+  place near the tree line, and the frame rate at the sites of the stands work.
+
+## 8. Left to the builder
+
+Module and type names, how the smoothing is computed, whether the range reads use an adapter for the `tiff` crate or
+parse the few tags needed, how the spacing code learns that a place is measured (the closeness is already asked for per
+place in `spacing_at`), and the split into commits.
+
+## 9. Designer's calls to check
+
+These are my proposals, not decisions of the maintainer:
+
+1. The 50 % lower limit applies to random stands only (told to the maintainer on 2026-12-22, no objection).
+2. Places felled since 2000 are random where Hansen is used (likewise). The EU data shows 2018; later storms and bark beetle
+   are not in it.
+3. The data only adds thickets to the belt and never thins it. This is narrower than what I said in the conversation; the
+   measurement at 2000 to 2300 m is the reason.
+4. At least 10 % cover wherever the outline says forest.
+5. A failing source stops the fetch instead of falling back to the other.
+6. Dwarf pine below the tree line grows as normal forest. Telling it from trees would need a height source, and the only
+   detailed one has the holes of section 3.
+7. The numbers: 50 m smoothing, 30 m clumps, 60 % for thickets, 1 km for a real 0.
+8. The data never changes species, not even in the dense conifer stands below the tree line: they stay where the noise puts
+   them, and only their closeness is measured.
+9. Hansen is fetched for a map inside the EU only when real forest there has no measurement.
