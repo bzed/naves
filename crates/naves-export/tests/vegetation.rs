@@ -1551,12 +1551,17 @@ fn the_stage_builds_the_alpine_tree_line() {
             .starts_with("dwarf_pine/thicket")),
         "the belt has thickets"
     );
-    // the Nasdara pine is in the install, so it is planted
-    assert!(belt.iter().any(|o| o.model.contains("b_pinusbrutia_1s")));
-    // the Nasdara pine of a thicket is larger than that of a patch (design 9.7)
-    let brutia_scale = |thicket: bool| -> Vec<f64> {
+    // the belt is the spruce bushes and the small Scots pines; the Nasdara pine stays out even though the install has it
+    assert!(
         belt.iter()
-            .filter(|o| o.model.contains("b_pinusbrutia_1s"))
+            .all(|o| !o.model.to_lowercase().contains("brutia"))
+    );
+    assert!(belt.iter().any(|o| o.model.contains("b_piceaabies")));
+    // the spruce bushes of a thicket are larger than those of a patch (design 9.7); the small trees of the Kampfzone
+    // are `t_piceaabies` and keep their own scale
+    let bush_scale = |thicket: bool| -> Vec<f64> {
+        belt.iter()
+            .filter(|o| o.model.contains("b_piceaabies"))
             .filter(|o| {
                 o.id.as_ref()
                     .unwrap()
@@ -1567,7 +1572,7 @@ fn the_stage_builds_the_alpine_tree_line() {
             .map(|o| o.scale)
             .collect()
     };
-    let (closed, open) = (brutia_scale(true), brutia_scale(false));
+    let (closed, open) = (bush_scale(true), bush_scale(false));
     assert!(!closed.is_empty() && !open.is_empty());
     assert!(
         closed.iter().all(|s| (1.39..1.81).contains(s)),

@@ -219,9 +219,9 @@ All notable changes to this project are documented here. The format follows
   below the tree line.
 - Dense pine stands and a tree line for each climate: a second noise marks stands where the forest below the tree
   line keeps its full density and holds conifers only (spruce on a cold map, pines on a dry one, on its shady slopes),
-  the alpine dwarf-pine belt has closed thickets and covers more ground, `b_pinusbrutia_1s` (Nasdara) is part of the
-  belt (the belt names the model itself, the tag stays dry-only; without it the belt keeps its bushes), and the cold and dry climates have
-  their own tree line with a belt of their own. `[vegetation] tree_line_profile = "alpine" | "boreal" | "dry"` sets
+  the alpine dwarf-pine belt has closed thickets and covers more ground (about 35 % small Scots pines and 65 % spruce
+  bushes), and the cold and dry climates have their own tree line with a belt of their own.
+  `[vegetation] tree_line_profile = "alpine" | "boreal" | "dry"` sets
   another profile than the climate's. A stand grows only where the band has a tree the profile's rule accepts, so a
   band of your own without spruce (cold, dry) or without conifers (alpine) has no stands and keeps its own species.
   `tree_above_tree_line` now accepts only the small pines in the belt.

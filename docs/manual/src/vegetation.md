@@ -116,13 +116,13 @@ of the last band with trees stand between the patches (the *Kampfzone*) at 0.6 o
 has them. There is no forest in a belt of bushes, and no tree of a mapped `natural=tree` either: it is not planted
 where the bands let none grow (the Kampfzone excepted). The game has no *Pinus mugo*.
 
-The plants of the alpine belt are chosen by code from the tag file: about 15 % are `b_pinusbrutia_1s` (Nasdara, a
-low pine, a bush, at 0.9 to 1.1 of its scale, 1.4 to 1.8 in a thicket; the tag stays dry-only, the belt names the
-model itself, so it appears nowhere else on a temperate map), about 30 % small Scots pines
-(`t_pinussylvestris_1f`, size 1, at `belt_pine_scale`, 1.0 by default, and sunk 0.6 to 1.0 m; any small Scots pine where that model is missing) as stand-ins for the dwarf pine, the
-rest are the bushes of the belt's band (`b_piceaabies_1f` and `b_piceaabies_1fb` by default). The pines need a tagged
-`pinussylvestris` of the climate and the Nasdara pine its archive; where a model is missing its share becomes bushes of
-the band, without a finding. A belt of your own (a `[[vegetation.band]]` with `bushes` only) gets the same mix when the
+The plants of the alpine belt are chosen by code from the tag file: about 35 % are small Scots pines
+(`t_pinussylvestris_1f`, size 1, at `belt_pine_scale`, 1.0 by default, and sunk 0.6 to 1.0 m; any small Scots pine
+where that model is missing) as stand-ins for the dwarf pine, the rest are the bushes of the belt's band
+(`b_piceaabies_1f` and `b_piceaabies_1fb` by default, a bush at 0.9 to 1.1 of its scale, 1.4 to 1.8 in a thicket). The
+pines need a tagged `pinussylvestris` of the climate; where a model is missing its share becomes bushes of the band,
+without a finding. No archive beyond the base game is needed, and a project can still name any model it likes in a
+`[[fill]]` of its own. A belt of your own (a `[[vegetation.band]]` with `bushes` only) gets the same mix when the
 profile is the alpine one, and only its bushes on the other two. A tree of the belt keeps the distances of a tree from
 roads, buildings and the like, not those of a bush. The other candidates to judge in the game, the dwarf birches
 `betulanana` and `betulahumilis` (Sakhal), are not part of the default: a boreal belt takes the cold climate's bushes

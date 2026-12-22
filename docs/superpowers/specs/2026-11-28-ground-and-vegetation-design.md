@@ -521,10 +521,9 @@ game check found the default belt far too sparse to read as *Latschen*).
 
 **The dwarf-pine model.** The game check (Task 14) found the default spruce bush closer to *Pinus mugo* in colour and
 mass than `b_pinusbrutia_1s`, which reads as a light green upright rosette (best at scale 1.0, still visible at 0.7,
-lost in the grass at 0.5). The default belt therefore stays the spruce bushes with the small pines, and adds
-`b_pinusbrutia_1s` at scale 0.9 to 1.1 as a share of the dwarf-pine plants. The belt names it directly; its tag
-stays dry-only, so it does not turn up in temperate scrub, vineyards or other bush fills. It is part of the base game's files (in the Nasdara archive, which every install has: maintainer 2026-12-19);
-where the archive or the model is missing the belt falls back to the spruce bushes and small pines without a finding.
+lost in the grass at 0.5). The default belt therefore stays the spruce bushes with the small pines. The game pictures
+of 2026-12-21 then took the Nasdara pine out of the alpine belt again (the note at the end of this section); the
+candidate stays in 9.5 and a project may still name it in a `[[fill]]`.
 
 **A tree line per climate.** The numbers of 9.5 (wander, aspect, transition, thinning, belt, stand share) are the
 **alpine** profile of the temperate climate. Each climate has its own profile, chosen by the project's climate and
@@ -542,6 +541,13 @@ tree line (forest ending downwards into steppe) is out of scope. The models for 
 
 **Checks.** `tree_above_tree_line` accepts the dwarf-pine plants of the belt only (the pine species and the belt's
 bushes), not every plant of a `dwarf_pine` fill.
+
+**The Nasdara pine out of the alpine belt (maintainer, 2026-12-21).** In the game pictures the lime green crowns of
+`b_pinusbrutia_1s` read wrong beside the dark spruce bushes; it is no *Latsche*. The default alpine belt therefore
+holds no *Pinus brutia* at all: a patch is about 35 % small Scots pines and 65 % spruce bushes of the belt's band
+(of the former 15 % of brutia 5 go to the pines and 10 to the bushes). The brutia models stay tagged for the dry climate, so
+the dry belt and a fill of a project that names the model still plant it, and the alpine belt needs no archive beyond
+the base game.
 
 ### 9.7 Scrub with altitude, conifer-only stands, thickets that close (game check of 9.6, 2026-12-20)
 
