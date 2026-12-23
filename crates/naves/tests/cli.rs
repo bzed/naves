@@ -15,7 +15,8 @@ use std::path::{Path, PathBuf};
 use assert_cmd::Command;
 use naves_export::testing::FakeEnv;
 
-/// `naves` with `HOME` and the XDG folders in a temporary folder, so nothing outside it is touched.
+/// `naves` with `HOME` and the XDG folders in a temporary folder, so nothing outside it is touched, and with a proxy
+/// that nothing listens at for everything but this machine, so that no test reaches the network.
 fn naves(home: &Path) -> Command {
     let mut cmd = Command::cargo_bin("naves").unwrap();
     cmd.env_clear()
@@ -23,7 +24,9 @@ fn naves(home: &Path) -> Command {
         .env("XDG_CONFIG_HOME", home.join(".config"))
         .env("XDG_CACHE_HOME", home.join(".cache"))
         .env("XDG_DATA_HOME", home.join(".local/share"))
-        .env("PATH", home.join("no-bin"));
+        .env("PATH", home.join("no-bin"))
+        .env("ALL_PROXY", "http://127.0.0.1:1")
+        .env("NO_PROXY", "127.0.0.1,localhost");
     // keep coverage runs from writing profile data into the working directory
     if let Some(profile) = std::env::var_os("LLVM_PROFILE_FILE") {
         cmd.env("LLVM_PROFILE_FILE", profile);
@@ -782,6 +785,38 @@ fn builds_koenigssee_fixture() {
     assert!(pbo.is_file());
     let mut file = std::io::BufReader::new(std::fs::File::open(&pbo).unwrap());
     dayzmake_core::pbo::PBO::read(&mut file).unwrap();
+}
+
+/// The guard of [`naves`] rests on the fetchers reading `ALL_PROXY`: a fetch asks the proxy, not the server.
+#[test]
+fn a_fetch_goes_through_the_proxy_of_the_environment() {
+    let home = tempfile::tempdir().unwrap();
+    let proj = new_project(home.path());
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let proxy = format!("http://{}", listener.local_addr().unwrap());
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        use std::io::{BufRead, BufReader};
+        // every request is refused by closing the connection
+        for stream in listener.incoming().flatten() {
+            let mut line = String::new();
+            if BufReader::new(stream).read_line(&mut line).is_ok() {
+                // the test may have ended already
+                tx.send(line).ok();
+            }
+        }
+    });
+    naves(home.path())
+        .env("ALL_PROXY", proxy)
+        .args(["landcover", "fetch"])
+        .arg(&proj)
+        .assert()
+        .failure();
+    let asked = rx.try_recv().expect("the proxy was not asked");
+    assert!(
+        asked.starts_with("CONNECT esa-worldcover.s3.eu-central-1.amazonaws.com:443"),
+        "{asked}"
+    );
 }
 
 #[test]

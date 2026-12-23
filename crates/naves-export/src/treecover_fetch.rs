@@ -116,7 +116,8 @@ pub struct TreeCoverRequest {
 /// stands, a new Hansen entry is added at the end, and a new EU entry before the Hansen one. A file that is there
 /// and covers the window is kept unless `request.refresh`. Where a source measures nothing in the whole window, it
 /// writes no file; the EU is asked only for maps that touch its area. `naves.toml` is saved once, at the end, and
-/// only if the list changed. `progress` gets short lines; it is only called from the calling thread. Returns the
+/// only if the list changed; it is read again then, so that a change made during the download stays.
+/// `progress` gets short lines; it is only called from the calling thread. Returns the
 /// paths of the files (relative, `/`-separated), the EU's first.
 ///
 /// # Errors
@@ -207,7 +208,7 @@ fn fetch(
             ));
         }
     }
-    list(project_dir, project, &found)?;
+    list(project_dir, &found)?;
     Ok(found
         .into_iter()
         .map(|(source, _)| source.entry().path)
@@ -276,8 +277,10 @@ fn failed(source: Source, window: &GeoWindow, error: FetchError) -> FetchError {
 }
 
 /// Adds the files to `sources.tree_cover`. A freshly written file replaces an entry of the same path where it
-/// stands; a kept one leaves it as the user has it. A new EU entry goes before a listed Hansen file.
-fn list(project_dir: &Path, project: &Project, found: &[(Source, bool)]) -> Result<(), FetchError> {
+/// stands; a kept one leaves it as the user has it. A new EU entry goes before a listed Hansen file. The project is
+/// read again here: it may have been changed while the files were downloaded.
+fn list(project_dir: &Path, found: &[(Source, bool)]) -> Result<(), FetchError> {
+    let project = Project::load(project_dir)?;
     let mut changed = project.clone();
     let files = &mut changed.sources.tree_cover;
     for &(source, kept) in found {

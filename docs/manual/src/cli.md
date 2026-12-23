@@ -93,12 +93,13 @@ A kind that has at least one listed file on disk is left alone, so a project tha
 keeps them and gets the rest.
 
 Tree cover is the exception: it needs a listed file that covers the map, so it is also fetched when the listed files
-are for another area (for example after the area was moved) or cannot be read. Those files stay listed, and the
-fetched ones are added (the [Copernicus one before the Hansen one](#naves-treecover-fetch)). A project that already
-lists a file that covers the map, such as only the Hansen file of an earlier version, is left alone: `naves
-treecover fetch` adds the Copernicus data. Where no tree cover is measured anywhere on the map, no file is written,
-the report says `tree cover: nothing measured here, no file written`, and every later run asks again. The files are
-for the forests of the [vegetation stage](vegetation.md#measured-tree-cover), which is not switched on yet.
+are for another area (for example after the area was moved) or cannot be read. A file covers the map when it holds
+the map plus 1 km of real ground on every side. Those files stay listed, and the fetched ones are added (the
+[Copernicus one before the Hansen one](#naves-treecover-fetch)). A project that already lists a file that covers the
+map is left alone, also when it is only the Hansen file (fetched with `--source hansen`): `naves treecover fetch` adds
+the Copernicus data. Where no tree cover is measured anywhere on the map, no file is written, the report says `tree
+cover: nothing measured here, no file written`, and every later run asks again. The files are for the forests of the
+[vegetation stage](vegetation.md#measured-tree-cover), which is not switched on yet.
 
 A listed file that is **not** on disk is reported by name with the command that writes a new one (except for tree
 cover where nothing is measured: there is nothing to write, so no command is named), and a run never writes over the
@@ -356,7 +357,8 @@ Two requests are made, one to the `era5_land` reanalysis for the temperatures an
 `era5_land` has no value for. The temperatures are downscaled by Open-Meteo to the height of the centre of the area,
 which `ref_elevation_m` records. The temperature limits of the map (`weather.min_temp_c`, `weather.max_temp_c`) are
 kept as they are; only a table that validates is written, and a fetch that fails leaves `naves.toml` as it was. A
-second run replaces the table.
+second run replaces the table. Settings changed while the fetch runs stay; if the centre of the map was moved
+meanwhile, nothing is written and the command fails, so fetch again.
 
 The free API is for **non-commercial use only**, and it rate limits: one fetch uses about a third of the hourly allowance. A run
 that hits the limit waits a minute and tries once more; if it is refused again, it says so and stops. With a paid Open-Meteo subscription, put the key into `NAVES_OPEN_METEO_API_KEY`; the paid host

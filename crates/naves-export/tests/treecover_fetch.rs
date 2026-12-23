@@ -485,7 +485,12 @@ fn a_missing_tile_is_no_measurement() {
     world.missing = vec!["50N_020E"];
     let server = Server::serve(world, Behaviour::Ranges);
     let (dir, _) = project_dir(two_tile_project());
-    run(dir.path(), &server, 400, false).0.unwrap();
+    let (result, lines) = run(dir.path(), &server, 400, false);
+    result.unwrap();
+    assert!(
+        !lines.iter().any(|l| l.contains("may have moved")),
+        "{lines:?}"
+    );
     for (lat, lon, v) in Mosaic::read(dir.path()).centres() {
         assert_eq!(v, if lon < 20.0 { 80 } else { 255 }, "at {lat} {lon}");
     }
@@ -507,6 +512,11 @@ fn nothing_measured_writes_no_file() {
     );
     assert!(
         lines.iter().any(|l| l.contains("no measurement")),
+        "{lines:?}"
+    );
+    // no tile at all may also mean that the source is not where it was
+    assert!(
+        lines.iter().any(|l| l.contains("may have moved")),
         "{lines:?}"
     );
 }
@@ -1188,5 +1198,54 @@ fn a_file_that_cannot_be_written_is_not_blamed_on_the_source() {
             .unwrap_err();
         assert!(matches!(error, FetchError::Io { .. }), "{error}");
         assert!(!error.to_string().contains("--source"), "{error}");
+    }
+}
+
+#[test]
+fn a_setting_changed_during_the_download_is_kept() {
+    let server = Server::serve(World::new(400, |_, _| 80), Behaviour::Ranges);
+    let (dir, project) = project_dir(example_project());
+    // the editor saves at once, while the fetch still holds the project it was given
+    let change = |line: &str| {
+        if line.starts_with("wrote ") {
+            let mut edited = Project::load(dir.path()).unwrap();
+            edited.name = "Renamed".to_string();
+            edited.save(dir.path()).unwrap();
+        }
+    };
+    fetch_treecover_with_tiles(
+        dir.path(),
+        &project,
+        &Endpoints {
+            eu: NOWHERE,
+            hansen: &server.base,
+        },
+        &TreeCoverRequest {
+            source: Some(Source::Hansen),
+            refresh: false,
+        },
+        &change,
+        TileShape {
+            side: 400,
+            block: 4096,
+            max_bytes: 1 << 30,
+        },
+    )
+    .unwrap();
+    let saved = Project::load(dir.path()).unwrap();
+    assert_eq!(saved.name, "Renamed");
+    assert_eq!(saved.sources.tree_cover.len(), 1);
+}
+
+#[test]
+fn a_small_piece_is_read() {
+    // the tag values of the answer (where it lies) take more room than the pixels of such a piece
+    for side in [1_u32, 13] {
+        let data = vec![7_u8; (side * side) as usize];
+        let step = 0.32 / f64::from(side);
+        let place = [BOX.west, BOX.north, step, step];
+        let bytes = tiled(side, side, 16, &data, Some(place));
+        let read = read_picture(&bytes, BOX, (side, side));
+        assert_eq!(read.as_deref(), Ok(data.as_slice()), "{side} x {side}");
     }
 }
