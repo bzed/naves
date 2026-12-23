@@ -206,7 +206,8 @@ ford or culvert that holds the water, or a stream or river that has been moved a
 creek, 6 m for a river). With the water stage on a run can also name a place where moving further would tie the line
 into a knot, or would make a road's detour longer than what the move removes, or where a river or stream would be taken
 into another one, off the map or across itself. A move as far as its limit and a detour are named only for a line moved away
-from the other one. The message names both lines, the place, how long the run is, how many metres of the room are
+from the other one. A hold is also named beside the place it holds, as far as the line's tightest bend keeps it from
+leaving it: a line cannot turn away from a held place at once. The message names both lines, the place, how long the run is, how many metres of the room are
 missing, the cause in words, the id of what holds the line and what to do about it. Where track stands on the road of the
 run, the message adds how many pieces of track (and how many metres) stand on that road: a cause explains why the room is
 missing, not that the track lies on a road. Where the

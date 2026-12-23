@@ -4879,6 +4879,98 @@ mod tests {
         assert_eq!(causes_of_a_move(7.0, 20.0), []);
     }
 
+    /// The parts of a run from 100 to 160 m that a crossing hold explains: a road of 400 m at `y = 0` that leaves a held
+    /// stretch at 100 m no faster than a bend of 12 m radius does, up to 3 m away from another road at `y = 5`.
+    fn bend_parts(
+        flat_m: f64,
+        road_holds: Vec<Hold>,
+        arm: Option<Member>,
+    ) -> Vec<(f64, f64, String)> {
+        let road = Member {
+            holds: road_holds,
+            ..Member::road("road", along_x(100.0, 400.0, 0.0), [7, NO_NODE], 6.0, 12.0)
+        };
+        let other = Member {
+            free: false,
+            ..Member::road(
+                "other",
+                along_x(100.0, 400.0, 5.0),
+                [NO_NODE, NO_NODE],
+                6.0,
+                12.0,
+            )
+        };
+        let line: Vec<Pt> = (0..=300)
+            .map(|x| {
+                // the first `flat_m` metres stay; the bend begins there
+                let d = (f64::from(x) - flat_m).max(0.0);
+                (100.0 + f64::from(x), -(d * d / 24.0).min(3.0))
+            })
+            .collect();
+        let mut drawn = vec![road.line.clone(), other.line.clone()];
+        let mut members = vec![Member { line, ..road }, other];
+        if let Some(arm) = arm {
+            drawn.push(arm.line.clone());
+            members.push(arm);
+        }
+        let run = Run {
+            a: 0,
+            b: 1,
+            at: (130.0, 0.0),
+            length_m: 60.0,
+            from_m: 0.0,
+            to_m: 60.0,
+            gap_m: -1.0,
+            short_m: 1.0,
+            summed_m2: 60.0,
+        };
+        let flat = |_: Pt| 0.0;
+        Explain {
+            members: &members,
+            drawn: &drawn,
+            areas: &[],
+            ground: &Ground(&flat),
+            blocked: &BTreeMap::new(),
+        }
+        .parts(std::slice::from_ref(&run))
+        .into_iter()
+        .filter(|part| part.3 == Cause::Crossing)
+        .map(|part| (part.1, part.2, part.4))
+        .collect()
+    }
+
+    fn crossing_hold(from_m: f64, to_m: f64) -> Hold {
+        Hold {
+            from_m,
+            to_m,
+            cause: Cause::Crossing,
+            by: "bridge".to_owned(),
+        }
+    }
+
+    #[test]
+    fn a_hold_is_named_as_far_as_the_bend_beside_it_keeps_the_line() {
+        // the road of this test starts at x = 100, so its metres are from there
+        let parts = bend_parts(4.0, vec![crossing_hold(0.0, 4.0)], None);
+        assert_eq!(parts.len(), 1, "{parts:?}");
+        let (from, to, by) = &parts[0];
+        // the line reaches its 3 m nine metres behind the hold: that far it is the hold's doing and no further
+        assert!(*from < 7.0 && *to > 10.0 && *to < 20.0, "{parts:?}");
+        assert_eq!(by, "bridge");
+    }
+
+    #[test]
+    fn a_hold_of_an_arm_is_named_behind_the_node_it_holds() {
+        let arm = Member {
+            holds: vec![crossing_hold(0.0, 100.0)],
+            ..Member::road("arm", along_x(0.0, 100.0, 0.0), [NO_NODE, 7], 6.0, 12.0)
+        };
+        let parts = bend_parts(0.0, Vec::new(), Some(arm));
+        assert_eq!(parts.len(), 1, "{parts:?}");
+        assert!(parts[0].1 > 5.0 && parts[0].1 < 20.0, "{parts:?}");
+        assert_eq!(bend_parts(0.0, Vec::new(), None), []);
+    }
+
     #[test]
     fn a_road_is_bounded_by_what_is_short_near_each_place() {
         let road = Member::road(

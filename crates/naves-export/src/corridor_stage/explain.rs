@@ -9,11 +9,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use naves_core::corridor::{Cause, Ground, Hold, Kind, Member, Obstacle, Run};
 use naves_core::rail::{along_line, point_along};
 use naves_core::railclear::distance_to;
-use naves_core::roadnet::lines_cross_at;
+use naves_core::roadnet::{NO_NODE, lines_cross_at};
 
 use super::{
-    GuardLog, MemberHold, Place, Pt, TAPER_M, allowed_move_m, along_nearest, box_of, facing_side,
-    node_shortfalls, polyline_length, shortfall_places,
+    GuardLog, MemberHold, NODE_REACH_M, Place, Pt, TAPER_M, allowed_move_m, along_nearest, box_of,
+    facing_side, node_shortfalls, polyline_length, shortfall_places,
 };
 
 /// The holds the guard added to `members`, which `held` now are, by id: the windows, and the whole line of a member that no
@@ -190,6 +190,78 @@ impl Explain<'_> {
         out
     }
 
+    /// Adds the holds that keep the member `own`, moved `moved` metres at `t` along its drawn line, from moving further
+    /// there: a line leaves a place that stays no faster than its tightest bend, `d^2 / 2R` at `d` metres from it (the
+    /// solve's own bound). Such a place is a hold of the member, and an end whose node did not move because another arm of
+    /// the node is held there.
+    fn bound_by_bend(
+        &self,
+        own: usize,
+        drawn: &[Pt],
+        t: f64,
+        moved: f64,
+        found: &mut BTreeSet<(Cause, String)>,
+    ) {
+        let Some(member) = self.members.get(own) else {
+            return;
+        };
+        if !(member.min_radius_m > 0.0 && member.min_radius_m.is_finite()) {
+            return;
+        }
+        let length = polyline_length(drawn);
+        let stays = |along: f64| {
+            distance_to(point_along(drawn, along), &member.line).unwrap_or(0.0) <= BOUND_M
+        };
+        // each place that stays: where it is along the line, from and to, and what holds it
+        let mut stay: Vec<(f64, f64, Cause, &str)> = self
+            .holds_of(member)
+            // a hold of the whole line keeps every metre, which the direct causes tell
+            .filter(|h| h.to_m - h.from_m < length - 1.0)
+            .map(|h| (h.from_m, h.to_m, h.cause, h.by.as_str()))
+            .collect();
+        for (end, node) in member.nodes.iter().enumerate() {
+            let at = if end == 0 { 0.0 } else { length };
+            if *node == NO_NODE || !stays(at) {
+                continue;
+            }
+            for (arm, line) in self.members.iter().zip(self.drawn) {
+                if arm.id == member.id || arm.kind != member.kind {
+                    continue;
+                }
+                for (other_end, _) in arm.nodes.iter().enumerate().filter(|(_, n)| *n == node) {
+                    let there = if other_end == 0 {
+                        0.0
+                    } else {
+                        polyline_length(line)
+                    };
+                    stay.extend(
+                        self.holds_of(arm)
+                            .filter(|h| {
+                                h.from_m <= there + NODE_REACH_M && there - NODE_REACH_M <= h.to_m
+                            })
+                            .map(|h| (at, at, h.cause, h.by.as_str())),
+                    );
+                }
+            }
+        }
+        for (from, to, cause, by) in stay {
+            let near = t.clamp(from, to);
+            let d = (t - near).abs();
+            // inside the hold the direct cause tells it; a hold the line has moved in keeps nothing
+            if d > 0.0 && stays(near) && moved >= d * d / (2.0 * member.min_radius_m) - BOUND_M {
+                found.insert((cause, by.to_owned()));
+            }
+        }
+    }
+
+    /// The holds of `member`: its own, and the ones the step added.
+    fn holds_of<'b>(&'b self, member: &'b Member) -> impl Iterator<Item = &'b Hold> {
+        member
+            .holds
+            .iter()
+            .chain(self.blocked.get(&member.id).into_iter().flatten())
+    }
+
     /// Adds what holds the member `own` at the place of its line nearest `at`, where it is `short` of `other`.
     #[expect(
         clippy::too_many_arguments,
@@ -219,21 +291,21 @@ impl Explain<'_> {
                 found.insert((hold.cause, hold.by.clone()));
             }
         }
+        // only a move away from the partner is one that a bound of the move cut short
+        let was = point_along(drawn, t);
+        let towards = self.drawn.get(other).is_some_and(|partner| {
+            along_nearest(partner, was)
+                .map(|at| point_along(partner, at))
+                .is_some_and(|p| {
+                    (here.0 - was.0) * (was.0 - p.0) + (here.1 - was.1) * (was.1 - p.1) <= 0.0
+                })
+        });
+        let moved = if towards {
+            0.0
+        } else {
+            distance_to(was, &member.line).unwrap_or(0.0)
+        };
         if member.free && matches!(member.kind, Kind::Road | Kind::Water) {
-            // only a move away from the partner is one that a bound of the move cut short
-            let was = point_along(drawn, t);
-            let towards = self.drawn.get(other).is_some_and(|partner| {
-                along_nearest(partner, was)
-                    .map(|at| point_along(partner, at))
-                    .is_some_and(|p| {
-                        (here.0 - was.0) * (was.0 - p.0) + (here.1 - was.1) * (was.1 - p.1) <= 0.0
-                    })
-            });
-            let moved = if towards {
-                0.0
-            } else {
-                distance_to(was, &member.line).unwrap_or(0.0)
-            };
             if moved >= member.max_move_m - BOUND_M && moved > 0.0 {
                 found.insert((Cause::AtLimit, member.id.clone()));
             } else if member.kind == Kind::Road
@@ -246,6 +318,9 @@ impl Explain<'_> {
             {
                 found.insert((Cause::Detour, member.id.clone()));
             }
+        }
+        if member.free {
+            self.bound_by_bend(own, drawn, t, moved, found);
         }
         if member.kind == Kind::Water {
             return;
