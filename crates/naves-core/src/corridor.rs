@@ -35,8 +35,8 @@ pub use bank::{
 pub use breakdown::{MOVED_M, RunClass, classify_runs};
 pub use drop::{drop_in_beds, droppable_stretch};
 pub use measure::{
-    END_CONTACT_M, Fold, Ground, NEARER_M, Run, conflicts, crossings, folds, mark_crossing_zones,
-    neighbours, obstacles_near, water_breaks, water_intrusions,
+    Broke, END_CONTACT_M, Fold, Ground, NEARER_M, Run, conflicts, crossings, folds,
+    mark_crossing_zones, neighbours, obstacles_near, water_breaks, water_intrusions,
 };
 pub use solve::{CorridorError, Params, ROOM_SLACK_M, Solution, TAPER_M, solve};
 
@@ -247,6 +247,9 @@ impl Exception {
             }
             Cause::Knot => "the line would tie into a knot if it moved further",
             Cause::Detour => "moving it further would make a detour longer than what it removes",
+            Cause::OtherWater => "moving it further would take it into another river or stream",
+            Cause::OffMap => "moving it further would take it off the map",
+            Cause::SelfCrossing => "moving it further would make its line cross itself",
             Cause::Trackbed => "an abandoned railway's path lies there and stays where it is drawn",
         }
     }
@@ -713,6 +716,12 @@ pub enum Cause {
     Knot,
     /// Moving the road further there would be longer than what the move removes: a detour.
     Detour,
+    /// Moving the water further there would take it into another river or stream.
+    OtherWater,
+    /// Moving the water further there would take it off the map.
+    OffMap,
+    /// Moving the water further there would make its line cross itself.
+    SelfCrossing,
     /// An abandoned trackbed, a path that stays where it is drawn: the road beside it has no room to move into. It comes
     /// last (`Ord`: the least cause names a part), so that a more useful cause of the road, such as `naves:keep=yes`, is
     /// named first; it covers the whole run, so no part is left without a cause.

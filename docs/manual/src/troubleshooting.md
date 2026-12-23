@@ -204,7 +204,9 @@ cannot be cut out without splitting the road network, a railway fit that cannot 
 platform of a station, a lake or a river drawn as an area that lies beside the line, a waterfall, weir, dam, lock gate,
 ford or culvert that holds the water, or a stream or river that has been moved as far as it may be (10 m for a stream or
 creek, 6 m for a river). With the water stage on a run can also name a place where moving further would tie the line
-into a knot, or would make a road's detour longer than what the move removes. The message names both lines, the place, how long the run is, how many metres of the room are
+into a knot, or would make a road's detour longer than what the move removes, or where a river or stream would be taken
+into another one, off the map or across itself. A move as far as its limit and a detour are named only for a line moved away
+from the other one. The message names both lines, the place, how long the run is, how many metres of the room are
 missing, the cause in words, the id of what holds the line and what to do about it. Where track stands on the road of the
 run, the message adds how many pieces of track (and how many metres) stand on that road: a cause explains why the room is
 missing, not that the track lies on a road. Where the
@@ -241,8 +243,9 @@ Move the road out of the bed in the editor if you want to keep it. Only the buil
 **`corridor_in_water` (warning)**
 A road or railway that the corridor step moved to make room still stands in a lake, pond or river drawn as an area after the
 step held the part that would go in and solved again. Water areas never move, so the step does not put a line into one:
-where it still stands in one, the room it was made for is not made. The message gives the stretch and the place. Move the
-line in the editor. Only the build reports it, not the GUI or the MCP tools.
+where it still stands in one, the room it was made for is not made. With the water stage on the same finding names a river
+or stream that the move still takes into a water area, into another river or stream, off the map or across itself. The
+message gives the line, what it does and the place. Move the line in the editor. Only the build reports it, not the GUI or the MCP tools.
 
 **`corridor_knot` (warning)**
 A road or railway that the corridor step moved to make room is still tied into a knot after the step held the part around it

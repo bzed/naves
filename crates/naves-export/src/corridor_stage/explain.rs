@@ -6,7 +6,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use naves_core::corridor::{Cause, Fold, Ground, Hold, Kind, Member, Obstacle, Run};
+use naves_core::corridor::{Cause, Ground, Hold, Kind, Member, Obstacle, Run};
 use naves_core::rail::{along_line, point_along};
 use naves_core::railclear::distance_to;
 use naves_core::roadnet::lines_cross_at;
@@ -16,62 +16,32 @@ use super::{
     node_shortfalls, polyline_length, shortfall_places,
 };
 
-/// What the guard's rounds found of the members of one solve, by their place in it.
-#[derive(Debug, Default)]
-pub(super) struct Why {
-    wet: BTreeSet<usize>,
-    knots: BTreeSet<usize>,
-    detours: BTreeSet<usize>,
-}
-
-impl Why {
-    /// Adds what one round found.
-    pub(super) fn note(
-        &mut self,
-        wet: &[(usize, Vec<Pt>)],
-        knots: &[(usize, Vec<Fold>)],
-        detours: &[usize],
-    ) {
-        self.wet.extend(wet.iter().map(|(i, _)| *i));
-        self.knots.extend(knots.iter().map(|(i, _)| *i));
-        self.detours.extend(detours);
-    }
-
-    /// The holds the guard added to `members`, which `held` now are, by id: the windows, and the whole line of a member
-    /// that no longer moves.
-    pub(super) fn holds(&self, held: &[Member], members: &[Member]) -> BTreeMap<String, Vec<Hold>> {
-        let mut out = BTreeMap::new();
-        for (i, (after, before)) in held.iter().zip(members).enumerate() {
-            let tied = self.knots.contains(&i) && !self.wet.contains(&i);
-            let (cause, by) = if tied {
-                (Cause::Knot, "a knot")
-            } else {
-                (Cause::Water, "water area")
-            };
-            let mut holds: Vec<Hold> = after
-                .holds
-                .iter()
-                .skip(before.holds.len())
-                .map(|hold| Hold {
-                    cause,
-                    by: by.to_owned(),
-                    ..hold.clone()
-                })
-                .collect();
-            if before.free && !after.free {
-                let (cause, by) = if self.detours.contains(&i) {
-                    (Cause::Detour, "a detour")
-                } else {
-                    (cause, by)
-                };
-                holds.push(whole(&after.line, cause, by));
-            }
-            if !holds.is_empty() {
-                out.insert(after.id.clone(), holds);
-            }
+/// The holds the guard added to `members`, which `held` now are, by id: the windows, and the whole line of a member that no
+/// longer moves, with the cause `whole_by` gives for it.
+pub(super) fn held_causes(
+    held: &[Member],
+    members: &[Member],
+    whole_by: &BTreeMap<usize, (Cause, String)>,
+) -> BTreeMap<String, Vec<Hold>> {
+    let mut out = BTreeMap::new();
+    for (i, (after, before)) in held.iter().zip(members).enumerate() {
+        let mut holds: Vec<Hold> = after
+            .holds
+            .iter()
+            .skip(before.holds.len())
+            .cloned()
+            .collect();
+        if before.free
+            && !after.free
+            && let Some((cause, by)) = whole_by.get(&i)
+        {
+            holds.push(whole(&after.line, *cause, by));
         }
-        out
+        if !holds.is_empty() {
+            out.insert(after.id.clone(), holds);
+        }
     }
+    out
 }
 
 fn whole(line: &[Pt], cause: Cause, by: &str) -> Hold {
@@ -250,7 +220,20 @@ impl Explain<'_> {
             }
         }
         if member.free && matches!(member.kind, Kind::Road | Kind::Water) {
-            let moved = distance_to(point_along(drawn, t), &member.line).unwrap_or(0.0);
+            // only a move away from the partner is one that a bound of the move cut short
+            let was = point_along(drawn, t);
+            let towards = self.drawn.get(other).is_some_and(|partner| {
+                along_nearest(partner, was)
+                    .map(|at| point_along(partner, at))
+                    .is_some_and(|p| {
+                        (here.0 - was.0) * (was.0 - p.0) + (here.1 - was.1) * (was.1 - p.1) <= 0.0
+                    })
+            });
+            let moved = if towards {
+                0.0
+            } else {
+                distance_to(was, &member.line).unwrap_or(0.0)
+            };
             if moved >= member.max_move_m - BOUND_M && moved > 0.0 {
                 found.insert((Cause::AtLimit, member.id.clone()));
             } else if member.kind == Kind::Road

@@ -20,7 +20,8 @@ All notable changes to this project are documented here. The format follows
   Two waters ask each other for no room, but no move brings them into each other. A road that had to be kept from a
   detour or out of water in one place is bounded near that place only; its other places still move. Beside water the room a slope takes follows the move, so a
   line that moves up a slope gets the room it needs where it ends up. A `corridor_exception` names its cause at every
-  run and over the part it covers, with two new causes: a knot and a detour.
+  run and over the part it covers, with new causes: a knot, a detour, another water, the map's edge and a line that
+  would cross itself. A limit of a move is named only for a line that moved away from the other one.
   A short connector across a river area takes the river's width, no longer its length along the river, and a water
   area that holds or wraps a road is named as its cause.
 

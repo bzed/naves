@@ -4775,7 +4775,7 @@ fn stream_member(line: &[(f64, f64)]) -> Member {
 
 #[test]
 fn a_moved_stream_may_not_cross_itself_leave_the_map_or_enter_a_lake() {
-    use naves_core::corridor::water_breaks;
+    use naves_core::corridor::{Broke, water_breaks};
     let drawn = [(10.0, 50.0), (90.0, 50.0)];
     let lake = Obstacle {
         id: "water-area-0".to_owned(),
@@ -4790,18 +4790,29 @@ fn a_moved_stream_may_not_cross_itself_leave_the_map_or_enter_a_lake() {
     };
     let map = ((0.0, 0.0), (100.0, 100.0));
     let breaks = |line: &[(f64, f64)]| {
-        water_breaks(
+        let found = water_breaks(
             &[stream_member(&drawn)],
             &[line.to_vec()],
             std::slice::from_ref(&lake),
             map,
-        )
-        .len()
+        );
+        let mut what: Vec<Broke> = found
+            .iter()
+            .flat_map(|(_, at)| at.iter().map(|(_, broke)| broke.clone()))
+            .collect();
+        what.dedup();
+        what
     };
     // within the lake's margin is no break: the stream has no room to keep from a lake
-    assert_eq!(breaks(&[(10.0, 50.0), (50.0, 58.0), (90.0, 50.0)]), 0);
-    assert_eq!(breaks(&[(10.0, 50.0), (50.0, 70.0), (90.0, 50.0)]), 1);
-    assert_eq!(breaks(&[(10.0, 50.0), (50.0, -5.0), (90.0, 50.0)]), 1);
+    assert_eq!(breaks(&[(10.0, 50.0), (50.0, 58.0), (90.0, 50.0)]), []);
+    assert_eq!(
+        breaks(&[(10.0, 50.0), (50.0, 70.0), (90.0, 50.0)]),
+        [Broke::Area("water-area-0".to_owned())]
+    );
+    assert_eq!(
+        breaks(&[(10.0, 50.0), (50.0, -5.0), (90.0, 50.0)]),
+        [Broke::OffMap]
+    );
     let looped = [
         (10.0, 50.0),
         (60.0, 50.0),
@@ -4810,7 +4821,7 @@ fn a_moved_stream_may_not_cross_itself_leave_the_map_or_enter_a_lake() {
         (40.0, 55.0),
         (90.0, 50.0),
     ];
-    assert_eq!(breaks(&looped), 1);
+    assert_eq!(breaks(&looped), [Broke::Itself]);
 }
 
 #[test]
@@ -5003,7 +5014,10 @@ fn a_move_may_not_bring_two_waters_into_each_other() {
     assert_eq!(broken(bent(4.0)), Vec::new());
     let into = broken(bent(8.0));
     assert!(
-        into.len() == 1 && into[0].0 == 0 && into[0].1.iter().all(|p| p.1 > 5.0),
+        into.len() == 1
+            && into[0].0 == 0
+            && into[0].1.iter().all(|(p, broke)| p.1 > 5.0
+                && *broke == naves_core::corridor::Broke::Water("b".to_owned())),
         "{into:?}"
     );
     // what was drawn into each other already is not the move's

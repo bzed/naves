@@ -655,17 +655,30 @@ pub(crate) fn inside_outline(outline: &[Pt], at: Pt) -> bool {
 /// solve's samples, far under the [`NEARER_M`] a road is given.
 const INTO_LAKE_M: f64 = 0.1;
 
+/// What a point of a moved waterway breaks ([`water_breaks`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Broke {
+    /// It goes into the lake or river area of this id.
+    Area(String),
+    /// Its channel reaches into the one of the water of this id.
+    Water(String),
+    /// It leaves the map.
+    OffMap,
+    /// The line crosses itself there.
+    Itself,
+}
+
 /// The members of `solved` lines that are water and were moved (spec 8, "the water's own rules"), with the places where
 /// the move breaks one of them: the line crosses itself more often than it was drawn to, leaves the map `map_m` (its least
 /// and greatest corner), or goes into one of `areas` (strictly inside the outline; the areas' margins are not the water's) where
-/// it was not. Roads and railways are [`water_intrusions`]'s.
+/// it was not. Each place comes with what it breaks there. Roads and railways are [`water_intrusions`]'s.
 #[must_use]
 pub fn water_breaks(
     members: &[Member],
     solved: &[Vec<Pt>],
     areas: &[Obstacle],
     map_m: (Pt, Pt),
-) -> Vec<(usize, Vec<Pt>)> {
+) -> Vec<(usize, Vec<(Pt, Broke)>)> {
     let (min, max) = map_m;
     let outside = |p: &Pt| {
         p.0 < min.0 - NEARER_M
@@ -673,22 +686,27 @@ pub fn water_breaks(
             || p.0 > max.0 + NEARER_M
             || p.1 > max.1 + NEARER_M
     };
-    let mut out: Vec<(usize, Vec<Pt>)> = Vec::new();
+    let mut out: Vec<(usize, Vec<(Pt, Broke)>)> = Vec::new();
     for (i, (member, line)) in members.iter().zip(solved).enumerate() {
         if member.kind != Kind::Water || !member.free || *line == member.line {
             continue;
         }
         let drawn = samples_of(&member.line);
         let now = samples_of(line);
-        let mut bad: Vec<Pt> = Vec::new();
+        let mut bad: Vec<(Pt, Broke)> = Vec::new();
         if !drawn.iter().any(outside) {
-            bad.extend(now.iter().copied().filter(outside));
+            bad.extend(
+                now.iter()
+                    .copied()
+                    .filter(outside)
+                    .map(|p| (p, Broke::OffMap)),
+            );
         }
         for area in areas {
             let Some(((min_x, min_y), (max_x, max_y))) = outline_bounds(&area.outline) else {
                 continue;
             };
-            bad.extend(now.iter().copied().filter(|p| {
+            let into = now.iter().copied().filter(|p| {
                 if p.0 < min_x || p.0 > max_x || p.1 < min_y || p.1 > max_y {
                     return false;
                 }
@@ -707,12 +725,13 @@ pub fn water_breaks(
                     .map(|d| depth_at(area, *d))
                     .fold(f64::INFINITY, f64::min);
                 depth < was - INTO_LAKE_M
-            }));
+            });
+            bad.extend(into.map(|p| (p, Broke::Area(area.id.clone()))));
         }
         bad.extend(into_water(members, solved, i, &now));
         let crossed = self_crossings(line);
         if crossed.len() > self_crossings(&member.line).len() {
-            bad.extend(crossed);
+            bad.extend(crossed.into_iter().map(|p| (p, Broke::Itself)));
         }
         if !bad.is_empty() {
             out.push((i, bad));
@@ -724,7 +743,7 @@ pub fn water_breaks(
 /// The points `now` of the moved line of water member `i` whose channel reaches into the channel of another water member
 /// there, where the drawn lines of the two were clear of each other. The places near a node the two share are the
 /// confluence's and are not looked at.
-fn into_water(members: &[Member], solved: &[Vec<Pt>], i: usize, now: &[Pt]) -> Vec<Pt> {
+fn into_water(members: &[Member], solved: &[Vec<Pt>], i: usize, now: &[Pt]) -> Vec<(Pt, Broke)> {
     let Some(member) = members.get(i) else {
         return Vec::new();
     };
@@ -756,7 +775,7 @@ fn into_water(members: &[Member], solved: &[Vec<Pt>], i: usize, now: &[Pt]) -> V
             // the place of the drawn line that stands for the point: were the two clear of each other there?
             let was = nearest(p, &member.line).and_then(|(q, _)| distance_to(q, &other.line));
             if was.is_none_or(|d| d >= touching) {
-                out.push(p);
+                out.push((p, Broke::Water(other.id.clone())));
             }
         }
     }

@@ -24,7 +24,7 @@ use naves_core::checks::{DriveState, PieceCheck, check_roads_on_terrain, check_w
 use naves_core::conform::{
     AreaPatch, Conformed, LevelPatch, buried_in_decks, conform_held, floating_posts,
 };
-use naves_core::corridor::WaterClass;
+use naves_core::corridor::{Cause, WaterClass};
 use naves_core::culvert::pipe_objects;
 use naves_core::dem::Dem;
 use naves_core::dips::{Dip, DipAction, decide, find_dips};
@@ -4505,7 +4505,8 @@ fn dropped_findings(corridor: Option<&crate::corridor_stage::CorridorReport>) ->
 }
 
 /// The `corridor_in_water` findings of the members the corridor step moved that still stand in a water area drawn as an area
-/// after it held the part that would go in: one for each, at a point in the water.
+/// (or, for water, run into another water, off the map or across themselves) after it held that part: one for each, at a
+/// point there.
 fn in_water_findings(corridor: Option<&crate::corridor_stage::CorridorReport>) -> Vec<Violation> {
     let Some(report) = corridor else {
         return Vec::new();
@@ -4513,13 +4514,21 @@ fn in_water_findings(corridor: Option<&crate::corridor_stage::CorridorReport>) -
     report
         .in_water
         .iter()
-        .map(|(id, at)| Violation {
-            rule: Rule::CorridorInWater,
-            at: *at,
-            message: format!(
-                "{id} still stands in a water area drawn as an area after the corridor step held the part of it that would go \
-                 in: the room it was moved for could not be made without going into the water"
-            ),
+        .map(|(id, at, cause)| {
+            let what = match cause {
+                Cause::OtherWater => "runs into another river or stream",
+                Cause::OffMap => "leaves the map",
+                Cause::SelfCrossing => "crosses itself",
+                _ => "stands in a water area drawn as an area",
+            };
+            Violation {
+                rule: Rule::CorridorInWater,
+                at: *at,
+                message: format!(
+                    "{id} still {what} after the corridor step held the part of it that would: the room it was moved for could \
+                     not be made without that"
+                ),
+            }
         })
         .collect()
 }

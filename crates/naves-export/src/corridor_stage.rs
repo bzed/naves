@@ -24,14 +24,14 @@
 
 mod explain;
 
-use self::explain::{Explain, Why, blocked_of};
+use self::explain::{Explain, blocked_of, held_causes};
 use std::collections::{BTreeMap, BTreeSet};
 
 use naves_core::catalog::PieceKind;
 use naves_core::catalog::{Family, PieceCatalog};
 use naves_core::corridor::{
-    Cause, Channel, CorridorError, Dropped, END_CONTACT_M, Exception, Extra, Fold, Ground, Hold,
-    Kind, Member, Obstacle, Params, Pt, Run, RunClass, Side, Solution, TAPER_M, WaterClass,
+    Broke, Cause, Channel, CorridorError, Dropped, END_CONTACT_M, Exception, Extra, Fold, Ground,
+    Hold, Kind, Member, Obstacle, Params, Pt, Run, RunClass, Side, Solution, TAPER_M, WaterClass,
     classify_runs, conflicts, crossings, folds, mark_crossing_zones, obstacles_near, solve,
     water_breaks, water_intrusions,
 };
@@ -121,8 +121,9 @@ fn follows_dry(member: &Member, was: &[Pt], line: &[Pt], areas: &[Obstacle]) -> 
 /// What the guarded solves of one build refused or could not mend, by member id.
 #[derive(Debug, Default, Clone)]
 struct GuardLog {
-    /// The members that still stand in a water area after the last round, with a place of it.
-    wet: BTreeMap<String, Pt>,
+    /// The members that still stand in a water area after the last round, or that a water still breaks its rules with, with a
+    /// place of it and what it is ([`Cause::Water`], [`Cause::OtherWater`], [`Cause::OffMap`], [`Cause::SelfCrossing`]).
+    wet: BTreeMap<String, (Pt, Cause)>,
     /// The members whose move was refused because it was longer than the shortfall near it plus [`MOVE_SLACK_M`].
     long: BTreeSet<String>,
     /// The members whose line is still tied into a knot after the last round ([`folds`]), with the first knot.
@@ -249,8 +250,8 @@ impl GuardLog {
 
     /// Adds what `other` refused; what is told already stays as it was told.
     fn merge(&mut self, other: &GuardLog) {
-        for (id, at) in &other.wet {
-            self.wet.entry(id.clone()).or_insert(*at);
+        for (id, found) in &other.wet {
+            self.wet.entry(id.clone()).or_insert(*found);
         }
         for (id, knot) in &other.knots {
             self.knots.entry(id.clone()).or_insert(*knot);
@@ -539,7 +540,9 @@ fn solve_dry_rounds(
         let _solve = tracing::debug_span!("fn.corridor.solve_dry.solve").entered();
         solve(&held, &[], ground, params)?
     };
-    let mut why = Why::default();
+    // what made a member of this solve stay whole, the first that did; a detour is told as one, whatever else
+    let mut whole_by: BTreeMap<usize, (Cause, String)> = BTreeMap::new();
+    let mut detoured: BTreeSet<usize> = BTreeSet::new();
     for round in 0..=rounds {
         let (wet, knots, detours) =
             guard_round(&held, &solution, guard, members, ground, &mut places);
@@ -548,8 +551,8 @@ fn solve_dry_rounds(
         }
         if round == rounds {
             for (i, points) in &wet {
-                if let (Some(member), Some(&at)) = (held.get(*i), points.first()) {
-                    log.wet.entry(member.id.clone()).or_insert(at);
+                if let (Some(member), Some((at, cause, _))) = (held.get(*i), points.first()) {
+                    log.wet.entry(member.id.clone()).or_insert((*at, *cause));
                 }
             }
             for (i, found) in &knots {
@@ -559,17 +562,17 @@ fn solve_dry_rounds(
             }
             break;
         }
-        why.note(&wet, &knots, &detours);
         // a knot is held like a point in the water: no piece follows it, and the placement runs the road off its line
-        let mut troubled: BTreeMap<usize, Vec<Pt>> = BTreeMap::new();
+        let mut troubled: BTreeMap<usize, Vec<Trouble>> = BTreeMap::new();
         for (i, points) in wet {
             troubled.entry(i).or_default().extend(points);
         }
         for (i, found) in knots {
-            troubled
-                .entry(i)
-                .or_default()
-                .extend(found.iter().map(|knot| knot.at));
+            troubled.entry(i).or_default().extend(
+                found
+                    .iter()
+                    .map(|knot| (knot.at, Cause::Knot, "a knot".to_owned())),
+            );
         }
         for (i, points) in &troubled {
             let Some(member) = held.get_mut(*i) else {
@@ -579,34 +582,37 @@ fn solve_dry_rounds(
             let mut whole = false;
             // the windows of the rounds before: a window held in this one is what the next round judges
             let before = member.holds.clone();
-            for &at in points {
+            for (at, cause, by) in points {
+                let at = *at;
                 let along = along_nearest(&member.line, at).unwrap_or(0.0);
                 // a point at a node is the node's: a window does not stop a node that moves, only holding the member does
                 if (along <= NODE_REACH_M && member.nodes[0] != NO_NODE)
                     || (length - along <= NODE_REACH_M && member.nodes[1] != NO_NODE)
                 {
                     whole = true;
+                    whole_by.entry(*i).or_insert((*cause, by.clone()));
                     continue;
                 }
                 let covered = before.iter().any(|hold| {
-                    hold.cause == Cause::Water && hold.from_m <= along && along <= hold.to_m
+                    of_the_guard(hold.cause) && hold.from_m <= along && along <= hold.to_m
                 });
                 // a point inside a window of this round is the window's
                 if !covered
                     && member.holds.iter().any(|hold| {
-                        hold.cause == Cause::Water && hold.from_m <= along && along <= hold.to_m
+                        of_the_guard(hold.cause) && hold.from_m <= along && along <= hold.to_m
                     })
                 {
                     continue;
                 }
                 if covered {
                     whole = true;
+                    whole_by.entry(*i).or_insert((*cause, by.clone()));
                 } else {
                     member.holds.push(Hold {
                         from_m: (along - WET_HOLD_M).max(0.0),
                         to_m: (along + WET_HOLD_M).min(length),
-                        cause: Cause::Water,
-                        by: "water area".to_owned(),
+                        cause: *cause,
+                        by: by.clone(),
                     });
                 }
             }
@@ -615,6 +621,7 @@ fn solve_dry_rounds(
             }
         }
         for &i in &detours {
+            detoured.insert(i);
             if let Some(member) = held.get_mut(i) {
                 member.free = false;
                 log.long.insert(member.id.clone());
@@ -625,14 +632,32 @@ fn solve_dry_rounds(
             solve(&held, &[], ground, params)?
         };
     }
-    log.held = why.holds(&held, members);
+    for i in detoured {
+        whole_by.insert(i, (Cause::Detour, "a detour".to_owned()));
+    }
+    log.held = held_causes(&held, members, &whole_by);
     guard.note(&solution.lines, log, held_of(&held, members));
     Ok(solution)
 }
 
+/// A place that troubles a solve: where, why, and what is in the way.
+type Trouble = (Pt, Cause, String);
+
+/// Whether `cause` is one the guard holds a member for, so that a window of it is the guard's own.
+fn of_the_guard(cause: Cause) -> bool {
+    matches!(
+        cause,
+        Cause::Water | Cause::Knot | Cause::OtherWater | Cause::OffMap | Cause::SelfCrossing
+    )
+}
+
 /// What one round of the guard finds: the members that stand in a water area, with the points there, the members whose line
 /// the solve tied into a knot, with the knots, and the roads it moved further than the shortfall near them allows.
-type GuardFound = (Vec<(usize, Vec<Pt>)>, Vec<(usize, Vec<Fold>)>, Vec<usize>);
+type GuardFound = (
+    Vec<(usize, Vec<Trouble>)>,
+    Vec<(usize, Vec<Fold>)>,
+    Vec<usize>,
+);
 
 /// What one round of the guard finds on the solved lines of a group: the members that stand in a water area, the ones whose
 /// line the solve tied into a knot, and the roads it moved further than the shortfall near them allows (`places` is worked
@@ -648,9 +673,31 @@ fn guard_round(
 ) -> GuardFound {
     let _span = tracing::debug_span!("fn.corridor.solve_dry.guards").entered();
     let lines = ends_at_nodes(held, solution);
-    let mut wet = water_intrusions(held, &lines, guard.areas);
-    // the water's own rules: no line leaves the map, enters a lake it did not touch or crosses itself (spec 8)
-    wet.extend(water_breaks(held, &lines, guard.areas, guard.map_m));
+    let mut wet: Vec<(usize, Vec<Trouble>)> = water_intrusions(held, &lines, guard.areas)
+        .into_iter()
+        .map(|(i, points)| {
+            let points = points
+                .into_iter()
+                .map(|p| (p, Cause::Water, "water area".to_owned()))
+                .collect();
+            (i, points)
+        })
+        .collect();
+    // the water's own rules: no line leaves the map, enters a lake it did not touch, runs into another water or crosses
+    // itself (spec 8)
+    for (i, found) in water_breaks(held, &lines, guard.areas, guard.map_m) {
+        let id = held.get(i).map_or_else(String::new, |m| m.id.clone());
+        let points = found
+            .into_iter()
+            .map(|(p, broke)| match broke {
+                Broke::Area(area) => (p, Cause::Water, area),
+                Broke::Water(other) => (p, Cause::OtherWater, other),
+                Broke::OffMap => (p, Cause::OffMap, "the map's edge".to_owned()),
+                Broke::Itself => (p, Cause::SelfCrossing, id.clone()),
+            })
+            .collect();
+        wet.push((i, points));
+    }
     let knots = folds(held, &lines);
     let far = held
         .iter()
@@ -847,8 +894,9 @@ pub struct CorridorReport {
     /// whose line, ends, set and near roads did not change is not widened again. Not written to `report.json`.
     pub widen_memo: (u64, u64),
     /// The members that still stand in a water area after the step held them (plan Task 16, part B3a), by id and the place
-    /// of one point in the water: what the build reports as `corridor_in_water`. Not written to `report.json`.
-    pub in_water: Vec<(String, Pt)>,
+    /// of one point in the water: what the build reports as `corridor_in_water`. The cause says what the line does there
+    /// (a water area, another water, off the map, across itself). Not written to `report.json`.
+    pub in_water: Vec<(String, Pt, Cause)>,
     /// The members whose move was longer than their shortfall plus [`MOVE_SLACK_M`] and stayed where they are drawn. Not
     /// written to `report.json`.
     pub refused_long: Vec<String>,
@@ -2001,10 +2049,10 @@ pub fn run(
             .map(|log| {
                 log.wet
                     .iter()
-                    .filter(|(id, at)| {
-                        held.network.is_none() || still_there(&group_members, id, **at)
+                    .filter(|(id, (at, _))| {
+                        held.network.is_none() || still_there(&group_members, id, *at)
                     })
-                    .map(|(id, at)| (id.clone(), *at))
+                    .map(|(id, (at, cause))| (id.clone(), *at, *cause))
                     .collect()
             })
             .unwrap_or_default(),
@@ -4542,7 +4590,8 @@ mod tests {
         let thrown = vec![vec![(0.0, 0.0), (1.0, 0.0)]];
         let kept = vec![vec![(0.0, 0.0), (2.0, 0.0)]];
         let mut wet = GuardLog::default();
-        wet.wet.insert("thrown".to_owned(), (1.0, 1.0));
+        wet.wet
+            .insert("thrown".to_owned(), ((1.0, 1.0), Cause::Water));
         wet.long.insert("thrown".to_owned());
         guard.note(&thrown, wet, Vec::new());
         let mut also = GuardLog::default();
@@ -4662,7 +4711,9 @@ mod tests {
             by: "water area".to_owned(),
         };
         let mut earlier = GuardLog::default();
-        earlier.wet.insert("water".to_owned(), (1.0, 1.0));
+        earlier
+            .wet
+            .insert("water".to_owned(), ((1.0, 1.0), Cause::Water));
         earlier.knots.insert(
             "knot".to_owned(),
             Fold {
@@ -4756,6 +4807,76 @@ mod tests {
             .collect();
         assert_eq!(water.len(), 1, "{parts:?}");
         assert!(water[0].1 < 210.0, "{water:?}");
+    }
+
+    /// The causes of a run of a road drawn 5 m beside another one (at `y = 5`) that the step moved to `y`, with `limit`
+    /// as the furthest it may move.
+    fn causes_of_a_move(y: f64, limit: f64) -> Vec<Cause> {
+        let road = Member {
+            max_move_m: limit,
+            ..Member::road(
+                "road",
+                along_x(0.0, 400.0, 0.0),
+                [NO_NODE, NO_NODE],
+                6.0,
+                12.0,
+            )
+        };
+        let other = Member {
+            free: false,
+            ..Member::road(
+                "other",
+                along_x(0.0, 400.0, 5.0),
+                [NO_NODE, NO_NODE],
+                6.0,
+                12.0,
+            )
+        };
+        let drawn = vec![road.line.clone(), other.line.clone()];
+        let members = [
+            Member {
+                line: along_x(0.0, 400.0, y),
+                ..road
+            },
+            other,
+        ];
+        let run = Run {
+            a: 0,
+            b: 1,
+            at: (200.0, y),
+            length_m: 40.0,
+            from_m: 180.0,
+            to_m: 220.0,
+            gap_m: -1.0,
+            short_m: 1.0,
+            summed_m2: 40.0,
+        };
+        let flat = |_: Pt| 0.0;
+        let mut causes: Vec<Cause> = Explain {
+            members: &members,
+            drawn: &drawn,
+            areas: &[],
+            ground: &Ground(&flat),
+            blocked: &BTreeMap::new(),
+        }
+        .parts(std::slice::from_ref(&run))
+        .iter()
+        .map(|part| part.3)
+        .collect();
+        causes.dedup();
+        causes
+    }
+
+    #[test]
+    fn a_move_as_far_as_it_may_is_a_cause_only_away_from_the_partner() {
+        assert_eq!(causes_of_a_move(-4.0, 4.0), [Cause::AtLimit]);
+        assert_eq!(causes_of_a_move(4.0, 4.0), []);
+    }
+
+    #[test]
+    fn a_move_as_long_as_a_detour_may_be_is_a_cause_only_away_from_the_partner() {
+        assert_eq!(causes_of_a_move(-7.0, 20.0), [Cause::Detour]);
+        assert_eq!(causes_of_a_move(7.0, 20.0), []);
     }
 
     #[test]
@@ -4865,6 +4986,47 @@ mod tests {
         // without reaches the rounds start from nothing
         solve_dry(&members, &plain, None, Params::FIRST).unwrap();
         assert!(Carry::after(Some(&plain), &first).before.is_none());
+    }
+
+    #[test]
+    fn a_stream_held_from_another_is_told_as_that_and_not_as_a_water_area() {
+        // a road that does not move pushes stream `a` up; `b` runs 6.5 m beyond it
+        let stream = |id: &str, y: f64, nodes| Member {
+            reach: true,
+            ..Member::water(
+                id,
+                along_x(0.0, 200.0, y),
+                nodes,
+                naves_core::corridor::Channel::of(WaterClass::Stream, None),
+                WaterClass::Stream,
+            )
+        };
+        let road = Member {
+            free: false,
+            ..Member::road(
+                "road",
+                along_x(0.0, 200.0, 0.0),
+                [NO_NODE, NO_NODE],
+                6.0,
+                12.0,
+            )
+        };
+        let members = vec![road, stream("a", 3.0, [1, 2]), stream("b", 9.5, [3, 4])];
+        let log = std::sync::Mutex::new(GuardLog::default());
+        let guard = Guard {
+            reaches: true,
+            ..Guard::new(&[], EVERYWHERE, &log)
+        };
+        let solved = solve_dry(&members, &guard, None, Params::FIRST).unwrap();
+        guard.commit(&solved);
+        let told = log.lock().unwrap().clone();
+        let holds = told.held.get("a").unwrap_or_else(|| panic!("{told:?}"));
+        assert!(
+            holds
+                .iter()
+                .all(|hold| hold.cause == Cause::OtherWater && hold.by == "b"),
+            "{holds:?}"
+        );
     }
 
     #[test]
