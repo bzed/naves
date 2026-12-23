@@ -87,7 +87,8 @@ fn a_map_wholly_above_the_tree_line_without_data_is_warned() {
     let high = map_warnings(&p, &ground(2400.0));
     assert_eq!(high.len(), 1, "{high:?}");
     assert!(
-        high[0].contains("no forest") && high[0].contains("naves treecover fetch"),
+        high[0].contains("above the tree line (2000 m), so little or no forest grows")
+            && high[0].contains("naves treecover fetch"),
         "{high:?}"
     );
     // own bands: the project's to change, more data would not move them

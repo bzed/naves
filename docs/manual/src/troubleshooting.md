@@ -135,8 +135,10 @@ The default [altitude bands](vegetation.md) hold the species and heights of Euro
 your own `[[vegetation.band]]` in `naves.toml` for what grows there. Where Europe ends is a rough outline: near the
 Mediterranean, the Caucasus or the Urals the warning can be there, or missing, for a place just across it.
 
-**`the whole map lies above the tree line, so no forest grows ...` (warning)**
-No ground of the map is below the top of the last band with trees, and no tree cover file is listed. Run
+**`the whole map lies above the tree line (... m), so little or no forest grows ...` (warning)**
+No ground of the map is below the top of the last band with trees (the height in the message), and no tree cover file is
+listed. The tree line of a place moves up and down with the slope's aspect and some noise, so shady slopes just above it
+can still carry trees. Run
 [`naves treecover fetch`](cli.md#naves-treecover-fetch): where the measured trees go higher than the bands, the tree
 line moves to them. Or set higher `[[vegetation.band]]`; with bands of your own the warning asks for that only.
 

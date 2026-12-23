@@ -56,7 +56,8 @@ pub fn in_europe(lat: f64, lon: f64) -> bool {
 }
 
 /// The warnings of the vegetation stage about a map that the default bands do not fit: one outside Europe that uses
-/// them, and one with no ground below the tree line and no tree cover file, where no forest grows.
+/// them, and one with no ground below the tree line of the bands and no tree cover file, where little or no forest
+/// grows (the line of a place moves with its aspect and the noise, so that a slope just above it can carry trees).
 #[must_use]
 pub fn map_warnings(project: &Project, hm: &Heightmap) -> Vec<String> {
     let mut warnings = Vec::new();
@@ -78,8 +79,8 @@ pub fn map_warnings(project: &Project, hm: &Heightmap) -> Vec<String> {
     let lowest = hm.h.iter().copied().fold(f32::INFINITY, f32::min);
     if project.sources.tree_cover.is_empty()
         && lowest.is_finite()
-        && tree_line_m(&project_bands(project))
-            .is_some_and(|line| f64::from(lowest) / height_scale >= line)
+        && let Some(line) = tree_line_m(&project_bands(project))
+        && f64::from(lowest) / height_scale >= line
     {
         let remedy = if project.vegetation.bands.is_empty() {
             "with measured tree cover the tree line can move up: `naves treecover fetch` gets it"
@@ -87,7 +88,7 @@ pub fn map_warnings(project: &Project, hm: &Heightmap) -> Vec<String> {
             "higher [[vegetation.band]] in naves.toml put the forest there"
         };
         warnings.push(format!(
-            "the whole map lies above the tree line, so no forest grows; {remedy}"
+            "the whole map lies above the tree line ({line} m), so little or no forest grows; {remedy}"
         ));
     }
     warnings
