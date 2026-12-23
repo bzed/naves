@@ -37,7 +37,11 @@ impl Scene {
     }
 
     fn minor(&mut self, id: i64, nodes: &[i64]) {
-        let tags = [("power".to_string(), "minor_line".to_string())].into();
+        self.way(id, "minor_line", nodes);
+    }
+
+    fn way(&mut self, id: i64, power: &str, nodes: &[i64]) {
+        let tags = [("power".to_string(), power.to_string())].into();
         let way = Way {
             id,
             nodes: nodes.to_vec(),
@@ -631,6 +635,195 @@ fn a_joint_and_a_map_edge_pole_do_not_move() {
         pole(&fixed, "power/node/9/0").model,
         pole(&placed, "power/node/9/0").model
     );
+}
+
+/// A line from west to east through node 9 at (200, 200), with through poles on both sides, and lines from the
+/// north and south.
+fn four_at_a_joint() -> Scene {
+    let mut s = Scene::default();
+    for (id, x, y) in [
+        (1, 80.0, 200.0),
+        (2, 140.0, 200.0),
+        (9, 200.0, 200.0),
+        (3, 260.0, 200.0),
+        (4, 320.0, 200.0),
+        (5, 200.0, 260.0),
+        (6, 200.0, 140.0),
+    ] {
+        s.pole(id, x, y);
+    }
+    s.minor(10, &[1, 2, 9]);
+    s.minor(20, &[9, 3, 4]);
+    s.minor(30, &[5, 9]);
+    s.minor(40, &[6, 9]);
+    s
+}
+
+/// The joint pole and the end poles beside it are where they were, and of the same model.
+fn joint_stays(placed: &PowerNet, fixed: &PowerNet) {
+    let near = |p: &&Pole| (p.at.0 - 200.0).hypot(p.at.1 - 200.0) < 7.0;
+    let before: Vec<&Pole> = placed.poles.iter().filter(near).collect();
+    assert_eq!(before.len(), 3, "{placed:#?}");
+    for p in before {
+        let now = pole(fixed, &p.id.to_string());
+        assert!(now.at == p.at && now.model == p.model, "{p:?} {now:?}");
+    }
+}
+
+#[test]
+fn the_shared_pole_of_four_lines_does_not_move() {
+    let heightmap = terrain(|x, _| 100.0 + ridge(x, 225.0, 5.0, 4.0, 8.0));
+    let (placed, fixed) = fix(
+        &four_at_a_joint(),
+        &Surroundings::default(),
+        &heightmap,
+        &[],
+    );
+    assert!(pole(&placed, "power/node/9/0").joint);
+    assert!(!pole(&placed, "power/node/2/0").joint);
+    joint_stays(&placed, &fixed);
+}
+
+#[test]
+fn the_shared_pole_of_four_lines_is_not_made_taller() {
+    let heightmap = flat();
+    let outline = vec![
+        (162.0, 180.0),
+        (198.0, 180.0),
+        (198.0, 220.0),
+        (162.0, 220.0),
+    ];
+    let surroundings = shapes(vec![ring(KeepKind::Deck, 162.0, 180.0, 198.0, 220.0)]);
+    let deck = DeckSurface {
+        outline,
+        height_m: 102.7,
+    };
+    let (placed, fixed) = fix(&four_at_a_joint(), &surroundings, &heightmap, &[deck]);
+    joint_stays(&placed, &fixed);
+    assert!(fixed.spans.iter().any(|s| !s.wired), "{fixed:#?}");
+}
+
+#[test]
+fn an_end_pole_beside_a_tower_stays() {
+    let mut s = line(&[140.0, 200.0, 260.0]);
+    s.pole(7, 260.0, 430.0);
+    s.pole(8, 260.0, 570.0);
+    s.way(50, "line", &[7, 3, 8]);
+    let heightmap = terrain(|x, _| 100.0 + ridge(x, 225.0, 5.0, 4.0, 8.0));
+    let (placed, fixed) = fix(&s, &Surroundings::default(), &heightmap, &[]);
+    let end = placed
+        .poles
+        .iter()
+        .find(|p| (p.at.0 - 254.0).abs() < 0.1)
+        .expect("an end pole 6 m from the tower");
+    let now = pole(&fixed, &end.id.to_string());
+    assert!(now.at == end.at && now.model == end.model, "{now:?}");
+}
+
+#[test]
+fn a_move_is_limited_by_the_shorter_of_the_spans() {
+    // higher ground 12 to 20 m behind the second pole, which has only 30 m behind it
+    let heightmap = terrain(|x, _| 100.0 + ridge(x, 111.0, 4.0, 8.0, 3.0));
+    let (deck, footprint) = deck(148.0, 152.0, 102.7);
+    // no pole may stand ahead of it
+    let water = ring(KeepKind::WaterBank, 131.0, 450.0, 199.0, 550.0);
+    let surroundings = shapes(vec![footprint, water]);
+    let scene = line(&[100.0, 130.0, 200.0]);
+    let (_, fixed) = fix(&scene, &surroundings, &heightmap, &[deck]);
+    let p = pole(&fixed, "power/node/2/0");
+    assert!(p.at.0 >= 120.0 - 1e-6, "{fixed:#?}");
+}
+
+#[test]
+fn a_move_may_leave_a_span_over_90_m_where_nothing_else_helps() {
+    let heightmap = terrain(|x, _| 100.0 + ridge(x, 200.0, 4.0, 8.0, 4.0));
+    let (under_the_pole, _) = deck(186.0, 190.0, 103.5);
+    // no other pole may stand on the first span
+    let water = shapes(vec![ring(KeepKind::WaterBank, 101.0, 450.0, 187.0, 550.0)]);
+    let scene = line(&[100.0, 188.0, 276.0]);
+    let (placed, fixed) = fix(&scene, &water, &heightmap, &[under_the_pole]);
+    assert_eq!(fixed.poles.len(), placed.poles.len(), "{fixed:#?}");
+    assert!(fixed.spans.iter().all(|s| s.wired), "{fixed:#?}");
+    let long = length(&fixed, 0);
+    assert!(long > 90.0 && long <= 126.0, "{long}: {fixed:#?}");
+}
+
+#[test]
+fn a_pole_added_after_an_added_one_is_numbered_after_it() {
+    // 200 m in three pieces, with a crest in the middle one
+    let heightmap = terrain(|x, _| 100.0 + ridge(x, 200.0, 6.0, 0.0, 8.0));
+    let (placed, fixed) = fix(
+        &line(&[100.0, 300.0]),
+        &Surroundings::default(),
+        &heightmap,
+        &[],
+    );
+    assert_eq!(placed.poles[1].id.to_string(), "power/way/10/after/1/1");
+    assert_eq!(fixed.poles.len(), placed.poles.len() + 1, "{fixed:#?}");
+    assert!(pole(&fixed, "power/way/10/raised/1/2").added);
+    assert!(fixed.spans.iter().all(|s| s.wired), "{fixed:#?}");
+}
+
+#[test]
+fn a_ring_is_fixed_like_any_line() {
+    let mut s = Scene::default();
+    for (id, x, y) in [
+        (1, 100.0, 500.0),
+        (2, 160.0, 500.0),
+        (3, 160.0, 560.0),
+        (4, 100.0, 560.0),
+    ] {
+        s.pole(id, x, y);
+    }
+    s.minor(10, &[1, 2, 3, 4, 1]);
+    // a crest under the side that closes the ring
+    let heightmap =
+        terrain(|x, y| 100.0 + 6.0 * (1.0 - (x - 100.0).hypot(y - 530.0) / 12.0).max(0.0));
+    let (placed, fixed) = fix(&s, &Surroundings::default(), &heightmap, &[]);
+    assert_eq!(placed.spans.len(), 4);
+    assert!(fixed.spans.iter().all(|s| s.wired), "{fixed:#?}");
+    assert_ne!(placed, fixed);
+    // still one ring: each pole has two spans
+    for n in 0..fixed.poles.len() {
+        let spans = fixed
+            .spans
+            .iter()
+            .filter(|s| s.from.0 == n || s.to.0 == n)
+            .count();
+        assert_eq!(spans, 2, "{fixed:#?}");
+    }
+}
+
+#[test]
+fn a_span_that_loses_its_wires_takes_none() {
+    // 40 m across 60 m across 80 m: the middle one gives way to the long one, the short one to nothing
+    let mut s = line(&[100.0, 180.0]);
+    s.pole(11, 140.0, 480.0);
+    s.pole(12, 140.0, 540.0);
+    s.minor(20, &[11, 12]);
+    s.pole(21, 120.0, 525.0);
+    s.pole(22, 160.0, 525.0);
+    s.minor(30, &[21, 22]);
+    let heightmap = flat();
+    let (_, fixed) = fix(&s, &Surroundings::default(), &heightmap, &[]);
+    let mut wired: Vec<(i64, bool)> = fixed.spans.iter().map(|s| (s.way, s.wired)).collect();
+    wired.sort_unstable();
+    assert_eq!(wired, [(10, true), (20, false), (30, true)], "{fixed:#?}");
+}
+
+#[test]
+fn a_deck_of_no_height_fails_the_span() {
+    let heightmap = flat();
+    for height_m in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        let (broken, _) = deck(130.0, 150.0, height_m);
+        let (_, fixed) = fix(
+            &line(&[100.0, 180.0]),
+            &Surroundings::default(),
+            &heightmap,
+            &[broken],
+        );
+        assert!(!fixed.spans[0].wired, "{height_m}: {fixed:#?}");
+    }
 }
 
 /// Lines over rolling ground with a road, a rail and a joint.

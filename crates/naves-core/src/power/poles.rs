@@ -49,6 +49,8 @@ pub struct Pole {
     pub added: bool,
     /// It does not stand where the line has it.
     pub moved: bool,
+    /// The pole that lines share at a joint: it stays where it is and keeps its model.
+    pub joint: bool,
 }
 
 /// Which arm of a pole a span hangs on.
@@ -550,6 +552,7 @@ fn pole(node: &Planned, at: Point, yaw: f64, ground: &PoleGround<'_>) -> Pole {
         foot_m: foot(ground.heightmap, at, yaw, node.model),
         added: node.added,
         moved: distance(at, node.at) > MOVED_M,
+        joint: node.joint.is_some(),
     }
 }
 

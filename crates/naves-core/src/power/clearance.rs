@@ -142,7 +142,7 @@ impl<'a> Under<'a> {
     }
 
     /// The surface at the place and the height the wire needs over it. Where two things are, the one that asks for
-    /// the higher wire counts.
+    /// the higher wire counts. The surface is NaN, which no wire clears, on a deck of no height.
     #[must_use]
     pub fn need(&self, at: (f64, f64)) -> (f64, f64) {
         let terrain = self.heightmap.sample_game(at.0, at.1);
@@ -156,6 +156,9 @@ impl<'a> Under<'a> {
         let mut best = (terrain, need);
         if self.any_deck.blocked(at, Form::Tree) {
             for deck in self.decks.iter().filter(|d| on_deck(d, at)) {
+                if !deck.height_m.is_finite() {
+                    return (f64::NAN, ROAD_M);
+                }
                 // a deck below the terrain is no surface
                 let top = if deck.height_m > terrain {
                     deck.height_m
@@ -319,26 +322,53 @@ fn neighbouring(net: &PowerNet) -> BTreeSet<(usize, usize)> {
     pairs
 }
 
-/// Takes the wires of the shorter of every two spans that cross less than 1 m apart, of equally long ones the later.
-fn unwire_crossing(net: &mut PowerNet) {
-    let mut conflicts: Vec<(f64, usize, usize)> = neighbouring(net)
+/// The spans from the longest to the shortest, each with its place in that order. Spans whose lengths differ by
+/// less than [`SAME_LENGTH_M`] are of one length, and there the earlier comes first.
+fn ranks(net: &PowerNet, spans: BTreeSet<usize>) -> BTreeMap<usize, usize> {
+    let mut sorted: Vec<(f64, usize)> = spans
         .into_iter()
-        .filter(|&(a, b)| crossing_margin(net, a, b).is_some_and(|m| m < 0.0))
-        .filter_map(|(a, b)| {
-            let (la, lb) = (
-                length(net, net.spans.get(a)?),
-                length(net, net.spans.get(b)?),
-            );
-            Some(if la < lb - SAME_LENGTH_M {
-                (la, a, b)
-            } else {
-                (lb, b, a)
-            })
+        .filter_map(|i| Some((length(net, net.spans.get(i)?), i)))
+        .collect();
+    sorted.sort_by(|p, q| q.0.total_cmp(&p.0));
+    // groups of one length, each in the order of the spans
+    let mut first = f64::INFINITY;
+    let mut group = 0_usize;
+    let mut grouped: Vec<(usize, usize)> = sorted
+        .into_iter()
+        .map(|(long, i)| {
+            if first - long >= SAME_LENGTH_M {
+                (first, group) = (long, group + 1);
+            }
+            (group, i)
         })
         .collect();
-    conflicts.sort_by(|p, q| p.0.total_cmp(&q.0).then((p.1, p.2).cmp(&(q.1, q.2))));
-    for (_, loser, other) in conflicts {
-        if net.spans.get(other).is_some_and(|s| s.wired)
+    grouped.sort_unstable();
+    grouped
+        .into_iter()
+        .enumerate()
+        .map(|(rank, (_, i))| (i, rank))
+        .collect()
+}
+
+/// Takes the wires of the shorter of every two spans that cross less than 1 m apart, of equally long ones the later.
+/// A span that lost its wires takes none from another.
+fn unwire_crossing(net: &mut PowerNet) {
+    let conflicts: Vec<(usize, usize)> = neighbouring(net)
+        .into_iter()
+        .filter(|&(a, b)| crossing_margin(net, a, b).is_some_and(|m| m < 0.0))
+        .collect();
+    let rank = ranks(net, conflicts.iter().flat_map(|&(a, b)| [a, b]).collect());
+    // (the loser's rank, the loser, the winner): a winner's own fate is settled before it counts
+    let mut conflicts: Vec<(usize, usize, usize)> = conflicts
+        .into_iter()
+        .filter_map(|(a, b)| {
+            let (ra, rb) = (*rank.get(&a)?, *rank.get(&b)?);
+            Some(if ra > rb { (ra, a, b) } else { (rb, b, a) })
+        })
+        .collect();
+    conflicts.sort_unstable();
+    for (_, loser, winner) in conflicts {
+        if net.spans.get(winner).is_some_and(|s| s.wired)
             && let Some(span) = net.spans.get_mut(loser)
         {
             span.wired = false;
@@ -390,9 +420,11 @@ fn split(span: &Span, n: usize) -> [Span; 2] {
     [first, second]
 }
 
-/// A pole of the three-wire models that stand in a line, which may be exchanged for the taller one.
+/// A pole of the three-wire models that stand in a line, which may be exchanged for the taller one. A pole that
+/// lines share at a joint keeps its model.
 fn through(pole: &Pole) -> bool {
-    pole_model(&pole.model).is_some_and(|m| m.path == WOOD5.path || m.path == WOOD4_A.path)
+    !pole.joint
+        && pole_model(&pole.model).is_some_and(|m| m.path == WOOD5.path || m.path == WOOD4_A.path)
 }
 
 struct Fixer<'a, 'u> {
@@ -538,9 +570,9 @@ impl Fixer<'_, '_> {
         let span = self.net.spans.get(i)?;
         let ends = [(span.from.0, span.to.0), (span.to.0, span.from.0)];
         // bounded also for a span no line has
-        let third = length(self.net, span).min(SPAN_MAX_M) / 3.0;
+        let low = length(self.net, span).min(SPAN_MAX_M);
         let mut distance = STEP_M;
-        while distance <= third {
+        while distance <= low / 3.0 {
             for (n, far) in ends {
                 if !self.movable(n) {
                     continue;
@@ -565,7 +597,8 @@ impl Fixer<'_, '_> {
                         pole.at.0 + distance * dx / away,
                         pole.at.1 + distance * dy / away,
                     );
-                    if !self.places.free(n, to, limit_m) {
+                    // no farther than a third of the span, nor of the one it moves into
+                    if distance > low.min(away) / 3.0 || !self.places.free(n, to, limit_m) {
                         continue;
                     }
                     let mut moved = pole.clone();
@@ -637,6 +670,7 @@ impl Fixer<'_, '_> {
                     foot_m: 0.0,
                     added: true,
                     moved: false,
+                    joint: false,
                 }),
                 ..Change::default()
             };
