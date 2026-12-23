@@ -5,6 +5,7 @@
 
 pub mod lines;
 pub mod models;
+pub mod poles;
 pub mod wires;
 
 /// Whether the power line stage runs in a build. Off until the maintainer has seen it in the game (design 5.1).

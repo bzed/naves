@@ -7,15 +7,18 @@
 #![expect(
     clippy::indexing_slicing,
     clippy::expect_used,
+    clippy::panic,
     reason = "test helpers index slices of known length and fail loudly"
 )]
 
-use naves_core::heightmap::MapGeo;
+use naves_core::heightmap::{Heightmap, MapGeo};
 use naves_core::power::LineClass;
 use naves_core::power::lines::{LineSite, PowerLine, SiteKind, power_lines};
 use naves_core::power::models::pole_model;
+use naves_core::power::poles::{Arm, Pole, PoleGround, PowerNet, place_poles};
 use naves_core::power::wires::{WirePiece, conductor, wire_height, wire_piece};
 use naves_core::project::Project;
+use naves_core::surround::{BuiltLine, KeepKind, KeptShape, LineKind, Outline, Surroundings};
 use naves_formats::osm::{Node, OsmData, Way};
 
 /// The world point of the model point (0, `py`, `pz`) of a piece.
@@ -1153,4 +1156,605 @@ fn cables_are_ignored() {
     s.pole(2, 160.0, 100.0);
     s.way(10, "cable", &[1, 2]);
     assert_eq!(s.lines(), Vec::new());
+}
+
+// --- where the poles stand ------------------------------------------------------------------------------------
+
+const WOOD5_PATH: &str = "dz\\structures_bliss\\industrial\\power\\power_pole_wood5.p3d";
+const END_PATH: &str = "dz\\structures_bliss\\industrial\\power\\power_pole_wood5_end.p3d";
+const J_PATH: &str = "dz\\structures_bliss\\industrial\\power\\power_pole_wood5_j.p3d";
+
+/// A heightmap over the whole map with the height of `of` at each vertex.
+fn terrain(of: impl Fn(f64, f64) -> f64) -> Heightmap {
+    let size = 512_u32;
+    let cell = frame().map_size_m() / f64::from(size - 1);
+    #[expect(clippy::cast_possible_truncation, reason = "a test height")]
+    let h = (0..size)
+        .flat_map(|row| (0..size).map(move |col| (col, row)))
+        .map(|(col, row)| of(f64::from(col) * cell, f64::from(row) * cell) as f32)
+        .collect();
+    #[expect(clippy::cast_possible_truncation, reason = "a test cell")]
+    let cell_m = cell as f32;
+    Heightmap { size, cell_m, h }
+}
+
+fn poles_on(lines: &[PowerLine], surroundings: &Surroundings, heightmap: &Heightmap) -> PowerNet {
+    let ground = PoleGround {
+        surroundings,
+        heightmap,
+        map_size_m: frame().map_size_m(),
+        scale_h: 1.0,
+    };
+    place_poles(lines, &ground)
+}
+
+fn poles(lines: &[PowerLine], surroundings: &Surroundings) -> PowerNet {
+    poles_on(lines, surroundings, &terrain(|_, _| 100.0))
+}
+
+fn kept(kind: KeepKind, outline: Outline) -> KeptShape {
+    KeptShape {
+        kind,
+        outline,
+        trees_m: 9.0,
+        bushes_m: 9.0,
+        way: None,
+    }
+}
+
+fn square(kind: KeepKind, x0: f64, y0: f64, x1: f64, y1: f64) -> Surroundings {
+    Surroundings {
+        lines: Vec::new(),
+        kept: vec![kept(
+            kind,
+            Outline::Ring {
+                outer: vec![(x0, y0), (x1, y0), (x1, y1), (x0, y1)],
+                holes: Vec::new(),
+            },
+        )],
+    }
+}
+
+fn strip_of(kind: KeepKind, line: &[(f64, f64)], half_m: f64) -> KeptShape {
+    kept(
+        kind,
+        Outline::Strip {
+            line: line.to_vec(),
+            half_m,
+        },
+    )
+}
+
+/// A road of 6 m as OpenStreetMap draws it and as it was built.
+fn road(original: &[(f64, f64)], built: &[(f64, f64)]) -> Surroundings {
+    Surroundings {
+        lines: vec![BuiltLine {
+            id: "r".into(),
+            kind: LineKind::Road,
+            original: original.to_vec(),
+            built: vec![built.to_vec()],
+            half_width_m: 3.0,
+        }],
+        kept: vec![strip_of(KeepKind::Road, built, 3.0)],
+    }
+}
+
+/// Mapped poles of one small line, as way 10.
+fn straight(places: &[(f64, f64)]) -> Vec<PowerLine> {
+    let mut s = Scene::default();
+    let mut nodes = Vec::new();
+    for (i, &(x, y)) in (1_i64..).zip(places) {
+        s.pole(i, x, y);
+        nodes.push(i);
+    }
+    s.minor(10, &nodes);
+    s.lines()
+}
+
+fn along_x(from: f64, step: f64, count: u32, y: f64) -> Vec<(f64, f64)> {
+    (0..count)
+        .map(|i| (from + step * f64::from(i), y))
+        .collect()
+}
+
+fn pole_ids(net: &PowerNet) -> Vec<String> {
+    net.poles.iter().map(|p| p.id.to_string()).collect()
+}
+
+fn pole<'a>(net: &'a PowerNet, id: &str) -> &'a Pole {
+    net.poles
+        .iter()
+        .find(|p| p.id.to_string() == id)
+        .unwrap_or_else(|| panic!("no pole {id} in {:?}", pole_ids(net)))
+}
+
+fn heading(yaw: f64) -> (f64, f64) {
+    (yaw.sin(), yaw.cos())
+}
+
+fn faces(p: &Pole, to: (f64, f64)) -> bool {
+    let l = to.0.hypot(to.1);
+    let (x, y) = heading(p.yaw);
+    (x * to.0 + y * to.1) / l > 0.999
+}
+
+fn gap(a: (f64, f64), b: (f64, f64)) -> f64 {
+    (a.0 - b.0).hypot(a.1 - b.1)
+}
+
+/// Every span joins two different poles at least 0.5 m apart, and the ids are unique.
+fn sound(net: &PowerNet) {
+    let mut ids = pole_ids(net);
+    ids.sort();
+    ids.dedup();
+    assert_eq!(ids.len(), net.poles.len(), "{:?}", pole_ids(net));
+    for span in &net.spans {
+        let (a, b) = (&net.poles[span.from.0], &net.poles[span.to.0]);
+        assert!(gap(a.at, b.at) >= 0.5, "{span:?}");
+    }
+    for (i, p) in net.poles.iter().enumerate() {
+        assert!(
+            net.spans.iter().any(|s| s.from.0 == i || s.to.0 == i),
+            "{p:?} has no wire"
+        );
+    }
+}
+
+#[test]
+fn free_poles_stay_at_their_nodes() {
+    let lines = straight(&[(100.0, 100.0), (140.0, 100.0), (180.0, 100.0)]);
+    let net = poles(&lines, &Surroundings::default());
+    sound(&net);
+    assert_eq!(
+        pole_ids(&net),
+        ["power/node/1/0", "power/node/2/0", "power/node/3/0"]
+    );
+    let models: Vec<&str> = net.poles.iter().map(|p| p.model.as_str()).collect();
+    assert_eq!(models, [END_PATH, WOOD5_PATH, END_PATH]);
+    for (p, x) in net.poles.iter().zip([100.0, 140.0, 180.0]) {
+        assert!(gap(p.at, (x, 100.0)) < 0.01 && !p.moved && !p.added);
+        assert!((p.foot_m - 100.0).abs() < 1e-3);
+    }
+    assert!(faces(&net.poles[0], (1.0, 0.0)));
+    assert!(faces(&net.poles[2], (-1.0, 0.0)));
+    assert_eq!(net.spans.len(), 2);
+    assert!(
+        net.spans
+            .iter()
+            .all(|s| s.wired && s.way == 10 && s.from.1 == Arm::Main && s.to.1 == Arm::Main)
+    );
+    assert_eq!((net.dropped, net.interruptions.len()), (0, 0));
+    // the conductors of the middle pole, 9.2 m above the foot, across the line
+    let wires = net.poles[1].conductors(Arm::Main).expect("a model");
+    assert!((wires[1][1] - 109.204).abs() < 1e-3, "{wires:?}");
+    assert!((wires[0][2] - 101.38).abs() < 1e-3, "{wires:?}");
+    assert!((wires[2][2] - 98.58).abs() < 1e-3, "{wires:?}");
+    assert_eq!(net.poles[1].conductors(Arm::LowerPlus), None);
+}
+
+#[test]
+fn a_pole_on_a_road_moves_along_the_line() {
+    let lines = straight(&[(100.0, 100.0), (140.0, 100.0), (180.0, 100.0)]);
+    let across = [(140.0, 50.0), (140.0, 150.0)];
+    let net = poles(&lines, &road(&across, &across));
+    sound(&net);
+    let p = pole(&net, "power/node/2/0");
+    assert!(p.moved);
+    assert!((p.at.1 - 100.0).abs() < 0.01, "{p:?}");
+    assert!((p.at.0 - 140.0).abs() >= 4.2, "{p:?}");
+    assert_eq!((net.poles.len(), net.dropped), (3, 0));
+}
+
+#[test]
+fn a_line_on_a_road_moves_beside_it() {
+    let lines = straight(&[(100.0, 500.0), (400.0, 500.0)]);
+    let along = [(50.0, 500.0), (450.0, 500.0)];
+    let net = poles(&lines, &road(&along, &along));
+    sound(&net);
+    assert_eq!(net.poles.len(), 5);
+    assert_eq!((net.dropped, net.interruptions.len()), (0, 0));
+    for p in &net.poles {
+        assert!((p.at.1 - 500.0).abs() >= 4.2, "{p:?}");
+        assert!(
+            (p.at.1 - 500.0) * (net.poles[0].at.1 - 500.0) > 0.0,
+            "{p:?} is on the other side"
+        );
+    }
+}
+
+#[test]
+fn a_line_on_a_road_takes_the_freer_side() {
+    let lines = straight(&[(100.0, 500.0), (400.0, 500.0)]);
+    let along = [(50.0, 500.0), (450.0, 500.0)];
+    // a house on each side: on the north side along most of the line, on the south side along its start
+    for (north, south) in [(400.0, 130.0), (130.0, 400.0)] {
+        let mut s = road(&along, &along);
+        s.merge(square(KeepKind::Building, 90.0, 503.0, north, 520.0));
+        s.merge(square(KeepKind::Building, 90.0, 480.0, south, 497.0));
+        let net = poles(&lines, &s);
+        let side = if north > south { -1.0 } else { 1.0 };
+        let last = net.poles.iter().max_by(|a, b| a.at.0.total_cmp(&b.at.0));
+        assert!((last.expect("poles").at.1 - 500.0) * side > 4.0, "{net:#?}");
+    }
+}
+
+#[test]
+fn a_line_beside_a_moved_road_stays_on_its_side() {
+    let lines = straight(&[(100.0, 503.0), (180.0, 503.0), (260.0, 503.0)]);
+    let net = poles(
+        &lines,
+        &road(
+            &[(50.0, 500.0), (350.0, 500.0)],
+            &[(50.0, 506.0), (350.0, 506.0)],
+        ),
+    );
+    sound(&net);
+    assert_eq!((net.poles.len(), net.dropped), (3, 0));
+    for p in &net.poles {
+        assert!(p.moved && p.at.1 > 510.0, "{p:?}");
+    }
+}
+
+#[test]
+fn a_pole_in_a_lake_is_dropped_or_ends_the_line() {
+    // 50 m of water under one of the poles, 40 m apart
+    let lines = straight(&along_x(100.0, 40.0, 5, 100.0));
+    let net = poles(
+        &lines,
+        &square(KeepKind::WaterBank, 155.0, 75.0, 205.0, 125.0),
+    );
+    sound(&net);
+    assert_eq!(
+        (
+            net.poles.len(),
+            net.spans.len(),
+            net.dropped,
+            net.interruptions.len()
+        ),
+        (4, 3, 1, 0)
+    );
+
+    // 200 m of water
+    let lines = straight(&along_x(100.0, 80.0, 6, 100.0));
+    let net = poles(
+        &lines,
+        &square(KeepKind::WaterBank, 200.0, 50.0, 400.0, 150.0),
+    );
+    sound(&net);
+    assert_eq!(
+        pole_ids(&net),
+        [
+            "power/node/1/0",
+            "power/node/2/0",
+            "power/node/5/0",
+            "power/node/6/0"
+        ]
+    );
+    assert_eq!((net.spans.len(), net.dropped), (2, 2));
+    assert_eq!(net.interruptions.len(), 1);
+    assert_eq!(net.interruptions[0].way, 10);
+    assert!(net.poles.iter().all(|p| p.model == END_PATH), "{net:#?}");
+    assert!(faces(&net.poles[1], (-1.0, 0.0)) && faces(&net.poles[2], (1.0, 0.0)));
+}
+
+#[test]
+fn an_interruption_that_leaves_one_pole_drops_it() {
+    let lines = straight(&[(100.0, 100.0), (150.0, 100.0)]);
+    let net = poles(
+        &lines,
+        &square(KeepKind::WaterBank, 125.0, 50.0, 200.0, 150.0),
+    );
+    assert_eq!(
+        (
+            net.poles.len(),
+            net.spans.len(),
+            net.dropped,
+            net.interruptions.len()
+        ),
+        (0, 0, 2, 1)
+    );
+}
+
+#[test]
+fn a_pole_keeps_3_m_from_a_rail_bed() {
+    let lines = straight(&[(100.0, 100.0), (140.0, 100.0), (180.0, 100.0)]);
+    let s = Surroundings {
+        lines: Vec::new(),
+        kept: vec![strip_of(
+            KeepKind::RailBed,
+            &[(141.0, 50.0), (141.0, 150.0)],
+            1.5,
+        )],
+    };
+    let net = poles(&lines, &s);
+    let p = pole(&net, "power/node/2/0");
+    assert!((p.at.0 - 141.0).abs() >= 1.5 + 3.0 + 0.2, "{p:?}");
+    assert!((p.at.0 - 141.0).abs() < 7.0, "{p:?}");
+}
+
+#[test]
+fn a_pole_avoids_a_placed_model() {
+    let lines = straight(&[(100.0, 100.0), (140.0, 100.0), (180.0, 100.0)]);
+    let net = poles(
+        &lines,
+        &square(KeepKind::PlacedModel, 138.0, 98.0, 142.0, 102.0),
+    );
+    let p = pole(&net, "power/node/2/0");
+    assert!(p.moved);
+    assert!(
+        (p.at.0 - 140.0).abs() >= 3.2 || (p.at.1 - 100.0).abs() >= 3.2,
+        "{p:?}"
+    );
+    // a power line kept in the surroundings is no obstacle
+    let net = poles(
+        &lines,
+        &square(KeepKind::PowerLine, 138.0, 98.0, 142.0, 102.0),
+    );
+    assert!(net.poles.iter().all(|p| !p.moved));
+}
+
+#[test]
+fn the_foot_is_the_lowest_corner() {
+    let lines = straight(&[(100.0, 100.0), (140.0, 100.0), (180.0, 100.0)]);
+    let slope = 30.0_f64.to_radians().tan();
+    let net = poles_on(&lines, &Surroundings::default(), &terrain(|x, _| x * slope));
+    let p = pole(&net, "power/node/2/0");
+    assert!((p.foot_m - (140.0 - 0.2) * slope).abs() < 1e-3, "{p:?}");
+}
+
+#[test]
+fn a_bend_faces_the_middle() {
+    let lines = straight(&[(100.0, 100.0), (140.0, 100.0), (140.0, 140.0)]);
+    let net = poles(&lines, &Surroundings::default());
+    let p = pole(&net, "power/node/2/0");
+    assert_eq!(p.model, WOOD5_PATH);
+    assert!(faces(p, (1.0, 1.0)), "{p:?}");
+}
+
+/// Small lines from node 9 at (200, 200) to nodes 1 (west), 2 (east), 3 (north) and, if asked, 4 (south).
+fn star(south: bool) -> Scene {
+    let mut s = Scene::default();
+    s.node(9, 200.0, 200.0);
+    s.pole(1, 160.0, 200.0);
+    s.pole(2, 240.0, 200.0);
+    s.pole(3, 200.0, 240.0);
+    s.minor(10, &[1, 9]);
+    s.minor(20, &[9, 2]);
+    s.minor(30, &[3, 9]);
+    if south {
+        s.pole(4, 200.0, 160.0);
+        s.minor(40, &[4, 9]);
+    }
+    s
+}
+
+/// The arm of the span of `way` at the pole `id`.
+fn arm(net: &PowerNet, way: i64, id: &str) -> Arm {
+    net.spans
+        .iter()
+        .filter(|s| s.way == way)
+        .flat_map(|s| [s.from, s.to])
+        .find(|&(i, _)| net.poles[i].id.to_string() == id)
+        .expect("a span at the pole")
+        .1
+}
+
+#[test]
+fn three_lines_share_a_joint_pole() {
+    let net = poles(&star(false).lines(), &Surroundings::default());
+    sound(&net);
+    assert_eq!((net.poles.len(), net.spans.len()), (4, 3));
+    let j = pole(&net, "power/node/9/0");
+    assert_eq!(j.model, J_PATH);
+    assert!(gap(j.at, (200.0, 200.0)) < 0.01);
+    assert!(faces(j, (0.0, 1.0)), "{j:?}");
+    assert_eq!(arm(&net, 30, "power/node/9/0"), Arm::Main);
+    for (way, dir) in [(10, -1.0), (20, 1.0)] {
+        let a = arm(&net, way, "power/node/9/0");
+        assert!(a == Arm::LowerPlus || a == Arm::LowerMinus, "{a:?}");
+        let wires = j.conductors(a).expect("conductors");
+        assert!(
+            wires.iter().all(|w| (w[0] - 200.0) * dir > 0.3),
+            "{way}: {wires:?}"
+        );
+    }
+}
+
+#[test]
+fn a_joint_pole_turns_by_45_degrees_at_most() {
+    let mut s = Scene::default();
+    s.node(9, 200.0, 200.0);
+    s.pole(1, 160.0, 200.0);
+    s.pole(2, 240.0, 200.0);
+    s.pole(3, 235.0, 210.0);
+    s.minor(10, &[1, 9]);
+    s.minor(20, &[9, 2]);
+    s.minor(30, &[3, 9]);
+    let net = poles(&s.lines(), &Surroundings::default());
+    let j = pole(&net, "power/node/9/0");
+    assert_eq!(j.model, J_PATH);
+    assert_eq!(arm(&net, 30, "power/node/9/0"), Arm::Main);
+    let t = (35.0_f64, 10.0_f64);
+    let off = (heading(j.yaw).0 * t.0 + heading(j.yaw).1 * t.1) / t.0.hypot(t.1);
+    assert!(off.acos().to_degrees() < 45.1, "{j:?}");
+}
+
+#[test]
+fn four_lines_end_beside_each_other() {
+    let net = poles(&star(true).lines(), &Surroundings::default());
+    sound(&net);
+    assert_eq!((net.poles.len(), net.spans.len(), net.dropped), (7, 4, 0));
+    let through = pole(&net, "power/node/9/0");
+    assert_eq!(through.model, WOOD5_PATH);
+    let ends: Vec<&Pole> = net
+        .poles
+        .iter()
+        .filter(|p| p.id.feature.starts_with("node/9/way/"))
+        .collect();
+    assert_eq!(ends.len(), 2);
+    for e in ends {
+        assert_eq!(e.model, END_PATH);
+        assert!((gap(e.at, (200.0, 200.0)) - 3.0).abs() < 0.01, "{e:?}");
+        assert!(faces(e, (e.at.0 - 200.0, e.at.1 - 200.0)), "{e:?}");
+    }
+}
+
+#[test]
+fn a_small_line_ends_beside_a_tower() {
+    let mut s = Scene::default();
+    s.put(9, 200.0, 200.0, &[("power", "tower")]);
+    s.put(1, 100.0, 200.0, &[("power", "tower")]);
+    s.put(2, 300.0, 200.0, &[("power", "tower")]);
+    s.pole(3, 200.0, 240.0);
+    s.way(20, "line", &[1, 9, 2]);
+    s.minor(30, &[9, 3]);
+    let net = poles(&s.lines(), &Surroundings::default());
+    sound(&net);
+    assert_eq!((net.poles.len(), net.spans.len(), net.dropped), (2, 1, 3));
+    let e = pole(&net, "power/node/9/way/30/0");
+    assert_eq!(e.model, END_PATH);
+    assert!(gap(e.at, (200.0, 206.0)) < 0.01, "{e:?}");
+    assert!(faces(e, (0.0, 1.0)));
+}
+
+#[test]
+fn a_line_too_short_for_its_offset_is_dropped() {
+    let mut s = Scene::default();
+    s.put(9, 200.0, 200.0, &[("power", "tower")]);
+    s.put(1, 100.0, 200.0, &[("power", "tower")]);
+    s.pole(3, 200.0, 205.0);
+    s.way(20, "line", &[1, 9]);
+    s.minor(30, &[9, 3]);
+    let net = poles(&s.lines(), &Surroundings::default());
+    assert_eq!((net.poles.len(), net.spans.len()), (0, 0));
+    assert_eq!(net.interruptions.len(), 1);
+    assert_eq!(net.interruptions[0].way, 30);
+    assert_eq!(net.dropped, 4);
+}
+
+#[test]
+fn a_ring_has_one_pole_at_its_start() {
+    let mut s = Scene::default();
+    s.pole(1, 100.0, 100.0);
+    s.pole(2, 160.0, 100.0);
+    s.pole(3, 130.0, 150.0);
+    s.minor(10, &[1, 2, 3, 1]);
+    let net = poles(&s.lines(), &Surroundings::default());
+    sound(&net);
+    assert_eq!((net.poles.len(), net.spans.len()), (3, 3));
+    assert!(net.poles.iter().all(|p| p.model == WOOD5_PATH));
+}
+
+#[test]
+fn a_line_that_ends_twice_at_one_joint_shares_the_pole() {
+    let mut s = Scene::default();
+    s.node(9, 200.0, 200.0);
+    s.pole(1, 240.0, 220.0);
+    s.pole(2, 240.0, 180.0);
+    s.pole(3, 150.0, 200.0);
+    s.minor(10, &[9, 1, 2, 9]);
+    s.minor(20, &[9, 3]);
+    let net = poles(&s.lines(), &Surroundings::default());
+    sound(&net);
+    assert_eq!((net.poles.len(), net.spans.len()), (4, 4));
+    let j = pole(&net, "power/node/9/0");
+    assert_eq!(j.model, J_PATH);
+    assert_ne!(arm(&net, 20, "power/node/9/0"), Arm::Main);
+}
+
+#[test]
+fn no_two_poles_stand_on_one_place() {
+    let mut s = Scene::default();
+    s.pole(1, 100.0, 100.0);
+    s.pole(2, 140.0, 100.0);
+    s.pole(3, 180.0, 100.0);
+    s.pole(4, 140.2, 100.0);
+    s.pole(5, 140.0, 140.0);
+    s.minor(10, &[1, 2, 3]);
+    s.minor(20, &[4, 5]);
+    let net = poles(&s.lines(), &Surroundings::default());
+    for (i, a) in net.poles.iter().enumerate() {
+        for b in &net.poles[i + 1..] {
+            assert!(gap(a.at, b.at) >= 0.5, "{a:?} {b:?}");
+        }
+    }
+    assert_eq!(net.poles.len(), 5);
+}
+
+#[test]
+fn a_large_line_is_skipped_for_now() {
+    let mut s = Scene::default();
+    s.put(1, 100.0, 100.0, &[("power", "tower")]);
+    s.put(2, 300.0, 100.0, &[("power", "tower")]);
+    s.way(10, "line", &[1, 2]);
+    let net = poles(&s.lines(), &Surroundings::default());
+    assert_eq!((net.poles.len(), net.spans.len(), net.dropped), (0, 0, 2));
+    assert_eq!(net.interruptions, Vec::new());
+}
+
+#[test]
+fn the_result_does_not_depend_on_the_order_of_the_ways() {
+    let mut s = star(true);
+    s.pole(11, 100.0, 500.0);
+    s.pole(12, 400.0, 500.0);
+    s.minor(50, &[11, 12]);
+    let along = [(50.0, 500.0), (450.0, 500.0)];
+    let surroundings = road(&along, &along);
+    let lines = s.lines();
+    let net = poles(&lines, &surroundings);
+    let mut shuffled = lines.clone();
+    shuffled.reverse();
+    assert_eq!(poles(&shuffled, &surroundings), net);
+    let mut reversed = s.clone();
+    for way in reversed.0.ways.values_mut() {
+        way.nodes.reverse();
+    }
+    assert_eq!(poles(&reversed.lines(), &surroundings), net);
+}
+
+#[test]
+fn an_end_pole_at_a_tower_only_moves_away_from_it() {
+    let mut s = Scene::default();
+    s.put(9, 200.0, 200.0, &[("power", "tower")]);
+    s.put(1, 100.0, 200.0, &[("power", "tower")]);
+    s.pole(3, 200.0, 260.0);
+    s.way(20, "line", &[1, 9]);
+    s.minor(30, &[9, 3]);
+    let net = poles(
+        &s.lines(),
+        &square(KeepKind::PlacedModel, 195.0, 205.0, 205.0, 209.0),
+    );
+    sound(&net);
+    let e = pole(&net, "power/node/9/way/30/0");
+    assert!(e.moved && e.at.1 > 209.0, "{e:?}");
+}
+
+#[test]
+fn a_ring_left_with_one_pole_is_reported() {
+    let mut s = Scene::default();
+    s.pole(1, 100.0, 100.0);
+    s.pole(2, 180.0, 100.0);
+    s.pole(3, 140.0, 170.0);
+    s.minor(10, &[1, 2, 3, 1]);
+    // water under two of the three poles, too far to get out of
+    let mut water = square(KeepKind::WaterBank, 150.0, 60.0, 260.0, 130.0);
+    water.merge(square(KeepKind::WaterBank, 100.5, 135.0, 260.0, 230.0));
+    let net = poles(&s.lines(), &water);
+    assert_eq!((net.poles.len(), net.spans.len(), net.dropped), (0, 0, 3));
+    assert_eq!(net.interruptions.len(), 1, "{net:#?}");
+}
+
+#[test]
+fn a_blocked_side_of_a_road_leaves_the_other() {
+    let lines = straight(&[(100.0, 500.0), (400.0, 500.0)]);
+    let along = [(50.0, 500.0), (450.0, 500.0)];
+    let mut s = road(&along, &along);
+    // houses on the south side along most of the line, on the north side along its end
+    s.merge(square(KeepKind::Building, 90.0, 480.0, 300.0, 497.0));
+    s.merge(square(KeepKind::Building, 320.0, 503.0, 440.0, 530.0));
+    let net = poles(&lines, &s);
+    sound(&net);
+    assert_eq!((net.poles.len(), net.dropped), (5, 0), "{net:#?}");
+    let north = net.poles.iter().filter(|p| p.at.1 > 500.0).count();
+    assert_eq!(north, 3, "{net:#?}");
 }

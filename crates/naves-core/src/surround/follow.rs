@@ -175,6 +175,14 @@ impl Followers {
         }
         out
     }
+
+    /// The course of OpenStreetMap nearest to `at` within `reach_m`: the point on it, its direction (unit) and the
+    /// half width of the line as built.
+    pub(crate) fn course_near(&self, at: Point, reach_m: f64) -> Option<(Point, Point, f64)> {
+        let (line, on, dir, _) = self.original.nearest(at, reach_m, None)?;
+        let half_m = self.lines.get(line as usize)?.half_m;
+        Some((on, dir, half_m))
+    }
 }
 
 fn unit(a: Point, b: Point) -> Option<Point> {
