@@ -2790,6 +2790,42 @@ mod earthwork {
     }
 
     #[test]
+    fn the_bank_top_is_read_where_the_road_runs_beside_the_water() {
+        // a stream that falls a metre in 20 along its way and turns north half way: the road beside each leg is tied to the
+        // top of the bank beside it, not to the one where the water comes in
+        let bent = Member::water(
+            "w",
+            vec![(0.0, 10.0), (100.0, 10.0), (100.0, 110.0)],
+            NONE,
+            Channel::of(WaterClass::Stream, None),
+            WaterClass::Stream,
+        );
+        let lines = [lane("a", 0.0), bent];
+        let top = |_: &str, along: f64| Some(100.0 - along / 20.0);
+        let ties = water_bank_ties(&lines, &top, &dry, Vec::new());
+        let at = |x: f64| {
+            ties.iter()
+                .find(|tie| (tie.at_a.0 - x).abs() <= 4.0)
+                .map_or(f64::NAN, |tie| band(tie).0)
+        };
+        assert!((at(40.0) - 98.0).abs() < 0.5, "{ties:?}");
+        assert!((at(80.0) - 96.0).abs() < 0.5, "{ties:?}");
+    }
+
+    #[test]
+    fn a_culvert_is_no_partner() {
+        let mut pipe = stream("w", 10.0);
+        pipe.culvert = true;
+        let ties = water_bank_ties(
+            &[lane("a", 0.0), pipe],
+            &|_, _| Some(100.0),
+            &dry,
+            Vec::new(),
+        );
+        assert!(ties.is_empty(), "{ties:?}");
+    }
+
+    #[test]
     fn a_place_in_a_ford_has_no_tie_to_the_bank_top() {
         let lines = [lane("a", 0.0), stream("w", 10.0)];
         let ford = |p: Pt| p.0 < 100.0;

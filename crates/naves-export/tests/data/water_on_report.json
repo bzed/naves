@@ -168,7 +168,7 @@
       "y": 789.9048832313277
     },
     {
-      "message": "the railway 20:60-61 lies 0.57 m below the bank top of the water beside it at (629, 797): a track keeps its height for the water",
+      "message": "the railway 20:60-61 lies 0.57 m below the bank top of the water beside it at (629, 797): a track's height is not changed for water",
       "rule": "rail_in_water",
       "x": 629.4449825068135,
       "y": 797.1947389439546

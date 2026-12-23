@@ -174,7 +174,7 @@ water/osm/way/405/4 dz\water\ponds\lake_50x50.p3d 903.313 404.096 499.900 1.000 
 water/osm/way/405/5 dz\water\ponds\lake_50x50.p3d 933.105 403.576 499.900 1.000 0.000 1.040
 RailGap rail_gap railway stretch 22:80-81 ends 0.22 m from its line: the pieces of the small set do not add up to its length; the track is kept
 RailGap rail_gap railway stretch 20:60-61 ends 0.31 m from its line: the pieces of the standard set do not add up to its length; the track is kept
-RailInWater rail_in_water the railway 20:60-61 lies 0.57 m below the bank top of the water beside it at (629, 797): a track keeps its height for the water
+RailInWater rail_in_water the railway 20:60-61 lies 0.57 m below the bank top of the water beside it at (629, 797): a track's height is not changed for water
 WaterLeak water_leak the water of 402#0 stands up to 1.72 m over the ground at the edge of its pieces along 14 m of its length: the trough does not close within the pieces' width there, so the edge of the water sheet lies on the bank
 WaterLeak water_leak the water of 403#0 stands up to 1.72 m over the ground at the edge of its pieces along 15 m of its length: the trough does not close within the pieces' width there, so the edge of the water sheet lies on the bank
 WaterLeak water_leak the water of 400#0 stands up to 1.68 m over the ground at the edge of its pieces along 60 m of its length: the trough does not close within the pieces' width there, so the edge of the water sheet lies on the bank

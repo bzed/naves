@@ -816,6 +816,25 @@ pub fn project_water_fords_apart(proj: &Path) -> Project {
     )
 }
 
+/// A road that fords a river at a slant of little more than a degree: it runs inside the channel well past the crossing.
+pub fn project_water_ford_slant(proj: &Path) -> Project {
+    let nodes: Vec<(i64, f64, f64)> = vec![
+        (500, 505.0, 280.0),
+        (501, 495.0, 720.0),
+        (510, 500.0, 200.0),
+        (511, 500.0, 800.0),
+    ];
+    let ways: Vec<DrawnWay<'_>> = vec![
+        (
+            600,
+            vec![500, 501],
+            vec![("highway", "tertiary"), ("ford", "yes")],
+        ),
+        (610, vec![510, 511], vec![("waterway", "river")]),
+    ];
+    write_project(proj, dem_sloped(0.0, 0.0), &by_place(&nodes), &[], &ways)
+}
+
 /// A trench of [`dem_with`] 4 m deep and 40 m wide around x = 500, on ground that is 500 m elsewhere:
 ///
 /// - a lake in the trench at (500, 500), 30 m across, whose outline is drawn where the ground is 499 m, so its level is
@@ -1114,6 +1133,53 @@ pub fn project_water_beside(proj: &Path, slope: f64, roads: bool) -> Project {
         ways.push((820, vec![820, 821], vec![("highway", "tertiary")]));
     }
     write_project(proj, dem_sloped(slope, 0.0), &by_place(&nodes), &[], &ways)
+}
+
+/// A river from west to east with a road beside it 15 m to the north up to x = 460, over it on a bridge to x = 540 and
+/// beside it 15 m to the south from there, drawn in three ways.
+pub fn project_water_bridge_beside(proj: &Path) -> Project {
+    let nodes: Vec<(i64, f64, f64)> = vec![
+        (800, 150.0, 500.0),
+        (801, 850.0, 500.0),
+        (810, 250.0, 515.0),
+        (812, 460.0, 515.0),
+        (813, 540.0, 485.0),
+        (811, 750.0, 485.0),
+    ];
+    let tertiary = || vec![("highway", "tertiary")];
+    let ways: Vec<DrawnWay<'_>> = vec![
+        (800, vec![800, 801], vec![("waterway", "river")]),
+        (810, vec![810, 812], tertiary()),
+        (
+            811,
+            vec![812, 813],
+            vec![("highway", "tertiary"), ("bridge", "yes"), ("layer", "1")],
+        ),
+        (812, vec![813, 811], tertiary()),
+    ];
+    write_project(proj, dem_sloped(0.1, 0.0), &by_place(&nodes), &[], &ways)
+}
+
+/// A stream through the ridge of [`project_water_deep_cut`] with a road beside it, so close that the corridor step moves
+/// the two apart in the cut.
+pub fn project_water_moved_cut(proj: &Path) -> Project {
+    let nodes: Vec<(i64, f64, f64)> = vec![
+        (300, 200.0, 600.0),
+        (301, 800.0, 600.0),
+        (310, 250.0, 604.0),
+        (311, 750.0, 604.0),
+    ];
+    let ways: Vec<DrawnWay<'_>> = vec![
+        (730, vec![300, 301], vec![("waterway", "stream")]),
+        (740, vec![310, 311], vec![("highway", "tertiary")]),
+    ];
+    write_project(
+        proj,
+        dem_with(-DEEP_RIDGE_M, 100.0),
+        &by_place(&nodes),
+        &[],
+        &ways,
+    )
 }
 
 /// A river across a railway and the road beside it, on ground that is 500 m everywhere (review finding I4, fix round

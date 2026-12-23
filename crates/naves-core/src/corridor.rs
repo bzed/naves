@@ -29,8 +29,8 @@ use serde::{Deserialize, Serialize};
 
 pub use crate::railclear::STEP_M;
 pub use bank::{
-    BANK_TIE_CONFLICT, BankExcess, BankTie, TIE_SNAP_M, TIE_STEP_M, TieEnd, WATER_HANG_TOLD_M,
-    WATER_UNDER_TOLD_M, WaterBand, bank_ties, road_sided, slope_strips, snap_to,
+    BANK_TIE_CONFLICT, BankExcess, BankTie, RAIL_HANG_TOLD_M, TIE_SNAP_M, TIE_STEP_M, TieEnd,
+    WATER_HANG_TOLD_M, WATER_UNDER_TOLD_M, WaterBand, bank_ties, road_sided, slope_strips, snap_to,
     tie_conflict_message, water_bands, water_bank_ties,
 };
 pub use breakdown::{MOVED_M, RunClass, classify_runs};

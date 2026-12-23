@@ -2344,3 +2344,112 @@ fn a_tie_to_water_never_moves_the_level() {
     assert_eq!(none, 0);
     assert_eq!(with_road, without);
 }
+
+#[test]
+fn a_bridge_beside_water_has_no_tie_and_its_approaches_are_not_pulled_down() {
+    let (_dir, env, proj) = setup();
+    let p = common::project_water_bridge_beside(&proj);
+    let water_on = Stages {
+        water: true,
+        rail: false,
+        ..Stages::DEFAULT
+    };
+    let off = generate_with(
+        &proj,
+        &p,
+        &env.tools(),
+        Stages {
+            water: false,
+            ..water_on
+        },
+        &quiet,
+    )
+    .unwrap();
+    let plan = plan_of(&proj, &p, &env, &off.base, water_on);
+    let soft: Vec<_> = plan.banks.iter().filter(|tie| tie.soft).collect();
+    assert!(soft.iter().any(|tie| tie.a.starts_with("810:")), "{soft:?}");
+    let decks: Vec<_> = plan.graph.stretches.iter().filter(|s| s.bridge).collect();
+    assert_eq!(decks.len(), 1, "the fixture's bridge is kept");
+    assert!(
+        !soft.iter().any(|tie| decks.iter().any(|d| d.id == tie.a)),
+        "a tie on a deck: {soft:?}"
+    );
+    // within 25 m of a deck the band is open above
+    let ends: Vec<(f64, f64)> = decks
+        .iter()
+        .flat_map(|d| [d.points.first().copied(), d.points.last().copied()])
+        .flatten()
+        .collect();
+    let approach: Vec<_> = soft
+        .iter()
+        .filter(|tie| {
+            ends.iter()
+                .any(|end| (tie.at_a.0 - end.0).hypot(tie.at_a.1 - end.1) < 20.0)
+        })
+        .collect();
+    assert!(!approach.is_empty(), "{soft:?}");
+    assert!(
+        approach.iter().all(|tie| tie.above_m > 40.0),
+        "{approach:?}"
+    );
+}
+
+#[test]
+fn a_road_has_no_tie_to_a_bank_top_inside_a_ford() {
+    let (_dir, env, proj) = setup();
+    let p = common::project_water_ford_slant(&proj);
+    let water_on = Stages {
+        water: true,
+        rail: false,
+        ..Stages::DEFAULT
+    };
+    let off = generate_with(
+        &proj,
+        &p,
+        &env.tools(),
+        Stages {
+            water: false,
+            ..water_on
+        },
+        &quiet,
+    )
+    .unwrap();
+    let plan = plan_of(&proj, &p, &env, &off.base, water_on);
+    let fords = &plan.water.as_ref().expect("the plan has the water").fords;
+    assert_ne!(fords.len(), 0);
+    let soft: Vec<_> = plan.banks.iter().filter(|tie| tie.soft).collect();
+    let inside: Vec<_> = soft
+        .iter()
+        .filter(|tie| fords.iter().any(|ford| ford.holds(tie.at_a)))
+        .collect();
+    assert!(inside.is_empty(), "{inside:?}");
+}
+
+#[test]
+fn a_moved_stream_cut_deep_is_told_by_the_build() {
+    let (_dir, env, proj) = setup();
+    let p = common::project_water_moved_cut(&proj);
+    let on = generate_with(
+        &proj,
+        &p,
+        &env.tools(),
+        Stages {
+            water: true,
+            rail: false,
+            ..Stages::DEFAULT
+        },
+        &quiet,
+    )
+    .unwrap();
+    assert!(
+        on.violations
+            .iter()
+            .any(|v| v.rule == Rule::CorridorEarthworkLarge
+                && v.message.contains("m aside here to make room")),
+        "{:?}",
+        on.violations
+            .iter()
+            .filter(|v| v.rule == Rule::CorridorEarthworkLarge)
+            .collect::<Vec<_>>()
+    );
+}

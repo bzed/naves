@@ -40,10 +40,11 @@ no water.
   Where a waterway starts (no other one leads into it) or simply stops, outside any lake, no bank is cut behind that
   end: only the channel itself is rounded off there, and the slope behind a source stays as it is. The map's edge is no
   such end.
-- **Roads beside water.** A road next to a river or stream is raised to the top of its bank where it would lie lower,
-  and lowered where it hangs far above the slope to it, as far as the road's own limits allow (the joint height solve).
-  The water's level never moves for a road, and a railway is never moved: where one stands under or far above the bank it
-  is reported.
+- **Roads beside water.** A road next to a river or stream is raised towards the top of its bank where it would lie
+  lower, and lowered where it hangs above the slope to it, as far as the road stays drivable (the joint height solve).
+  The water's level never moves for a road, and no verge is shaped up to the bank top. A road that still stands in the
+  water, with no bank holding it off, is reported, and so is one that hangs more than 2 m above its slope. A railway is
+  never moved: where one stands under or far above the bank it is reported.
 - **Water.** Rivers and streams are laid with the straight water pieces of the game (`river_24`, `stream_14`), lakes with
   its square planes (`lake_50x50`). Creeks get stone groups, and water only where their bed falls less than 2 % over
   more than 20 m. A dry creek is the normal case: on the Berchtesgaden example 55 of 57 km of creeks have no water, and

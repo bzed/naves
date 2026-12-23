@@ -218,11 +218,14 @@ pub fn bank_ties(members: &[Member]) -> Vec<BankTie> {
     out
 }
 
-/// How far a line may lie under the bank top beside it before the build tells it, in metres.
+/// How far a track may lie under the bank top beside it before the build tells it, in metres. A road is told only where
+/// it lies under the water's surface (plan Task 19).
 pub const WATER_UNDER_TOLD_M: f64 = 0.25;
-/// How far a line may stand over what the slope to the bank takes before the build tells it, in metres: a road that hangs a
-/// little over its bank is no defect.
-pub const WATER_HANG_TOLD_M: f64 = 1.0;
+/// How far a road may stand over what the slope to the bank takes before the build tells it, in metres: a road that hangs
+/// a little over its bank is no defect.
+pub const WATER_HANG_TOLD_M: f64 = 2.0;
+/// As [`WATER_HANG_TOLD_M`], for a track.
+pub const RAIL_HANG_TOLD_M: f64 = 1.0;
 
 /// A line beside water at one of its samples ([`water_bands`]).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -310,19 +313,17 @@ pub fn water_bands(
 }
 
 /// The water ties of the roads that run beside water (plan Task 19), together with `floors`, the ties the water stage
-/// makes itself where a road crosses a reach or runs inside a channel: **one owner per place**.
+/// makes itself where a road crosses a reach or runs inside a channel.
 ///
 /// `members` are the roads and the reaches of the water (no railway: a track's heights are constants, the maintainer's
 /// rule, so a member that is no road gets no tie). For every neighbour pair of a road and a reach
 /// the road is held to the band of [`water_bands`] at that place: at or above the highest bank top beside it (`bank_top`,
 /// by the reach's id and the way along it in metres) and at most the bank's slope over the gap above the lowest. A sample
-/// `ford` answers for is in a ford and has its own ties.
+/// `ford` answers for is in a ford and has its own ties. The pair's ties are given one every [`TIE_STEP_M`] metres along
+/// the road, and are **soft** ([`BankTie::soft`]): they give way to every limit of the road, and what is left is told.
 ///
-/// The pair's ties are **soft** ([`BankTie::soft`]): they give way to every limit of the road, and what is left is told.
-///
-/// A tie of `floors` whose road has a pair's tie within [`TIE_STEP_M`] of it is folded into that one (its floor joins
-/// the pair's); every other one is returned as it is. The pair's ties are given one every [`TIE_STEP_M`] metres along
-/// the road.
+/// Every tie of `floors` is returned too, firm as it is, so a place may have both: where the nearest pair's tie of its road
+/// lies within [`TIE_STEP_M`] of a floor tie, that one's floor is raised to the floor tie's, so the two never disagree.
 #[must_use]
 pub fn water_bank_ties(
     members: &[Member],
