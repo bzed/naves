@@ -40,7 +40,8 @@ test:
 	@# The drawing tests need a Vulkan device (lavapipe, from mesa-vulkan-drivers, will do). CI sets NAVES_GPU_TESTS=1.
 	@# Without it they stay ignored; with it a missing adapter fails them instead of skipping.
 	@# One test at a time: the lavapipe of the Ubuntu runner crashed (SIGSEGV) with several devices at once (2026-12-04); one at a time it passes.
-	@if [ "$(NAVES_GPU_TESTS)" = 1 ]; then $(CARGO) test -p naves-render --test gpu $(LOCKED) -- --ignored --test-threads=1 && $(CARGO) test -p naves --bin naves $(LOCKED) -- --ignored gpu_callback --test-threads=1; fi
+	@# --workspace, not -p: -p selects other dependency features than --workspace and rebuilds our crates (7 to 8 min in CI).
+	@if [ "$(NAVES_GPU_TESTS)" = 1 ]; then $(CARGO) test --workspace --test gpu $(LOCKED) -- --ignored --test-threads=1 && $(CARGO) test --workspace --bin naves $(LOCKED) -- --ignored gpu_callback --test-threads=1; fi
 	PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tools/ingame-check -p 'test_*.py'
 	PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tools/fastcheck -p 'test_*.py'
 
@@ -58,13 +59,15 @@ llvm-cov-examples:
 	eval "$$($(CARGO) llvm-cov show-env --export-prefix)" && CARGO_TARGET_DIR=$(CARGO_TARGET_DIR)/llvm-cov-target $(CARGO) build --workspace --examples $(LOCKED)
 
 # The report for Codecov; it fails below the floor like coverage-check, so CI measures the coverage only once.
+# rustc's coverage counters are atomic and shared by all threads of a process; the vegetation tests took 12 to 35 times
+# as long that way, so every test gets its own process and one rayon thread.
 cover: llvm-cov-examples
-	@if [ "$(NAVES_GPU_TESTS)" = 1 ]; then $(CARGO) llvm-cov --no-report -p naves-render --test gpu $(LOCKED) -- --ignored --test-threads=1 && $(CARGO) llvm-cov --no-report -p naves --bin naves $(LOCKED) -- --ignored gpu_callback --test-threads=1; fi
-	$(CARGO) llvm-cov --no-clean --workspace $(LOCKED) --exclude naves-ui --lcov --output-path lcov.info --fail-under-lines $(COVERAGE_MIN)
+	@if [ "$(NAVES_GPU_TESTS)" = 1 ]; then $(CARGO) llvm-cov --no-report --workspace --test gpu $(LOCKED) -- --ignored --test-threads=1 && $(CARGO) llvm-cov --no-report --workspace --bin naves $(LOCKED) -- --ignored gpu_callback --test-threads=1; fi
+	RAYON_NUM_THREADS=1 $(CARGO) llvm-cov nextest --no-clean --workspace $(LOCKED) --exclude naves-ui --lcov --output-path lcov.info --fail-under-lines $(COVERAGE_MIN)
 
 coverage-check: llvm-cov-examples
-	@if [ "$(NAVES_GPU_TESTS)" = 1 ]; then $(CARGO) llvm-cov --no-report -p naves-render --test gpu $(LOCKED) -- --ignored --test-threads=1 && $(CARGO) llvm-cov --no-report -p naves --bin naves $(LOCKED) -- --ignored gpu_callback --test-threads=1; fi
-	$(CARGO) llvm-cov --no-clean --workspace $(LOCKED) --exclude naves-ui --fail-under-lines $(COVERAGE_MIN)
+	@if [ "$(NAVES_GPU_TESTS)" = 1 ]; then $(CARGO) llvm-cov --no-report --workspace --test gpu $(LOCKED) -- --ignored --test-threads=1 && $(CARGO) llvm-cov --no-report --workspace --bin naves $(LOCKED) -- --ignored gpu_callback --test-threads=1; fi
+	RAYON_NUM_THREADS=1 $(CARGO) llvm-cov nextest --no-clean --workspace $(LOCKED) --exclude naves-ui --fail-under-lines $(COVERAGE_MIN)
 
 docs:
 	mdbook build docs/manual

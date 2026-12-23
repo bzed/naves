@@ -116,7 +116,8 @@ skill has `make-server-tree.sh`, `free-ports.sh` and `dayz-client-headless.sh`).
 ## Coverage
 
 - Total line coverage stays **at or above 85 %** (`COVERAGE_MIN` in the `Makefile`, measured with
-  `cargo llvm-cov`). A change must not lower it.
+  `cargo llvm-cov nextest`). A change must not lower it. `make cover` and `make coverage-check` need `cargo-nextest`
+  (`cargo install cargo-nextest --locked`).
 - CI uploads the report to **Codecov** with `codecov/codecov-action` **v7 or newer**. `codecov.yml`:
   - `project`, pull requests: `target: auto`, `threshold: 1%`. A pull request may lower total coverage by up
     to 1 %;
