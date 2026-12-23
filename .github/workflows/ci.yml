@@ -15,11 +15,28 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  # A new push to a pull request stops its older run. Every other run has a group of its own and is never cancelled.
+  group: ci-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 env:
   CARGO_TERM_COLOR: always
+  # Nothing in CI reads debug info; without it there is less to compile and link.
+  CARGO_PROFILE_DEV_DEBUG: "0"
 
 jobs:
-  check:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39 # v2.90.3
+        with:
+          tool: cargo-deny,mdbook,lychee
+      - run: pip install --user reuse
+      - run: make fmt-check lint doc reuse deny docs
+
+  test:
     runs-on: ubuntu-latest
     env:
       # The drawing tests of naves-render run on lavapipe and fail without an adapter.
@@ -27,12 +44,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends mesa-vulkan-drivers
-      - uses: taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39 # v2.90.3
-        with:
-          tool: cargo-deny,mdbook,lychee
-      - run: pip install --user reuse
-      - run: make fmt-check lint doc reuse deny test docs
-      # The 85 % floor is enforced by `make cover` in the coverage job: a second instrumented run here takes hours.
+      - run: make test
 
   ca-bundle:
     runs-on: ubuntu-latest
@@ -50,6 +62,7 @@ jobs:
       - uses: taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39 # v2.90.3
         with:
           tool: cargo-llvm-cov,cargo-nextest
+      # The 85 % floor is enforced here by `make cover`; no other job checks it.
       - run: make cover
       - uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
@@ -73,7 +86,6 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - run: cargo build --workspace --locked
       - run: cargo test --workspace --locked
 
   deb:
