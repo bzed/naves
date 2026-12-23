@@ -43,8 +43,11 @@ const SMOOTH_REAL_M: f64 = 25.0;
 /// | 0.80 | 0.677 (0.433) | 0.708 (0.453) | 0.738 (0.473) | 0.681 (0.436) |
 /// | 0.85 | 0.622 (0.449) | 0.657 (0.475) | 0.682 (0.493) | 0.621 (0.449) |
 const C: f64 = 0.42;
-/// Where the outline says forest, the cover is at least this much (design 5.3).
+/// Near the edge of the forest outline the cover is at least this much (design 5.3, 10).
 const FLOOR: f64 = 0.10;
+/// How far inside the outline the [`FLOOR`] counts (real metres): there a 10 m pixel misses narrow woods and tree
+/// rows. Further inside the data counts as it is.
+const FLOOR_EDGE_REAL_M: f64 = 25.0;
 /// The wavelength of the clumps of open woods (real metres).
 const CLUMP_WAVE_REAL_M: f64 = 30.0;
 /// The lattice of the clumps.
@@ -70,10 +73,14 @@ pub fn spacing_for_cover(cover: f64) -> CoverSpacing {
     }
 }
 
-/// The cover of a forest place, with the floor of 10 %, unless it is near or above the tree line (asked only for a
-/// cover below the floor).
-pub(super) fn floored(cover: f64, near_tree_line: impl FnOnce() -> bool) -> f64 {
-    if cover >= FLOOR || near_tree_line() {
+/// The cover of a forest place `inside_real_m` inside the outline: with the floor of 10 % within 25 m real of it,
+/// unless the place is near or above the tree line (asked only for a cover below the floor).
+pub(super) fn floored(
+    cover: f64,
+    inside_real_m: f64,
+    near_tree_line: impl FnOnce() -> bool,
+) -> f64 {
+    if cover >= FLOOR || inside_real_m > FLOOR_EDGE_REAL_M || near_tree_line() {
         cover
     } else {
         FLOOR

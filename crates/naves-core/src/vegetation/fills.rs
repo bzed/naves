@@ -937,15 +937,16 @@ pub(super) fn stand_key_of_place(
     stands::stand_key(project.vegetation.seed, &project.scale, wood, at)
 }
 
-/// The measured cover that the default forest follows at `at` (measured density design 5.4), at least 10 % unless
-/// the place is near or above the tree line; `None` where the density is random (no file, no measurement, or a
+/// The measured cover that the default forest follows at `at` (measured density design 5.4), at least 10 % near the
+/// edge of the outline (25 m real) unless the place is near or above the tree line; `None` where the density is random (no file, no measurement, or a
 /// `[[fill]]` of `forest` in the project).
 fn measured_cover(input: &VegetationInput<'_>, at: (f64, f64)) -> Option<f64> {
     if !crowned(input, "forest") {
         return None;
     }
     let cover = input.measured?.forest_cover(at)?;
-    Some(measured::floored(cover, || {
+    let inside = input.forest.signed_edge_m(at) / horizontal(&input.project.scale);
+    Some(measured::floored(cover, inside, || {
         near_tree_line(input.project, input.bands, site(input, at))
     }))
 }

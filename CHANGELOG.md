@@ -25,7 +25,8 @@ All notable changes to this project are documented here. The format follows
   Copernicus Tree Cover Density 2018 (10 m, `--source eu`), listed first, and everywhere the worldwide Hansen Global
   Forest Change data (CC BY 4.0, 30 m, `--source hansen`); `naves fetch` and the editor's **Get missing data** do so
   too, after the land cover, when no listed file covers the map, and the editor's source lists show the files.
-  With the stage on, the default forest is as closed or open as the data says, the dwarf-pine belt follows it or is
+  With the stage on, the default forest is as closed or open as the data says (at least 10 % only within 25 m real
+  of the forest's edge), the dwarf-pine belt follows it or is
   assumed above the highest measured trees (the tree line moves there), every listed file is credited in
   `ATTRIBUTION.txt` (non-commercial ones also in `mod.cpp`), `report.json` gets `density_measured_share`,
   `density_by_source` and `tree_limit_m`, and a listed file that is missing or unreadable stops the build.

@@ -168,8 +168,9 @@ closed or open at each place as it is in reality. Without a listed file the dens
 **Where it is measured.** At a place, the first listed file with a measurement counts. The value of a forest cell is
 the mean of the measurements within a disc 50 m real across, over forest cells only, so that a meadow beside a wood
 does not thin its edge. A cell is measured if at least half of the forest cells of its disc are; elsewhere the density
-is random. Where the outline says forest, the cover is at least 10 %, except in the last stretch below the tree line
-and above it.
+is random. Within 25 m real of the edge of the forest outline the cover is at least 10 % (a 10 m pixel misses narrow
+woods and tree rows), except in the last stretch below the tree line and above it; further inside the data counts as
+it is, down to no trees.
 
 **From cover to trees** (the default forest only; a `[[fill]]` `forest` of your own keeps its spacing and density).
 The closeness `k` of the crowns follows the cover. Below the cover that the loosest stand gives (about 60 %), trees are

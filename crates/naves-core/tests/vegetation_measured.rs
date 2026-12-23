@@ -374,13 +374,26 @@ fn a_narrow_wood_that_the_data_misses_keeps_trees() {
 }
 
 #[test]
-fn a_wood_that_the_data_misses_keeps_a_tenth() {
-    let mut base = wood(300.0, 500.0);
-    measure(&mut base, |_, _| 0);
-    let runs = run_seeds(|| wood(300.0, 500.0), base.measured.as_ref(), 300.0, 500.0);
-    let got = mean_cover(&runs, (325.0, 325.0), (150.0, 150.0));
-    println!("measured 0 %: {got:.3}");
-    assert!((0.05..=0.15).contains(&got), "{got}");
+fn the_floor_counts_only_within_25_m_of_the_edge() {
+    // at half scale 25 m real are 12.5 map m: the wood is 200 m wide, the middle is far from the outline
+    let mut v = wood(300.0, 500.0);
+    measure(&mut v, |_, _| 0);
+    let input = v.input();
+    let mean = |points: &mut dyn Iterator<Item = (f64, f64)>| {
+        let all: Vec<f64> = points.map(|at| share_at(&input, "forest", at)).collect();
+        all.iter().sum::<f64>() / all.len() as f64
+    };
+    // the middle: nothing, as the data says
+    let middle = mean(&mut (0..30).flat_map(|i| {
+        (0..30).map(move |j| (340.0 + f64::from(i) * 4.0, 340.0 + f64::from(j) * 4.0))
+    }));
+    assert!(middle <= 0.0, "{middle}");
+    // 11 map m (22 m real) inside the west edge: the floor holds
+    let edge = mean(&mut (0..600).map(|i| (311.0, 320.0 + f64::from(i) * 0.25)));
+    assert!(edge > 0.02, "{edge}");
+    // 15 map m (30 m real) inside: no floor
+    let inside = mean(&mut (0..600).map(|i| (315.0, 320.0 + f64::from(i) * 0.25)));
+    assert!(inside <= 0.0, "{inside}");
 }
 
 #[test]
@@ -405,13 +418,14 @@ fn the_floor_ends_where_the_forest_thins_out() {
         v.hm.h.iter_mut().for_each(|h| *h = (real_m * 0.5) as f32);
         measure(&mut v, |_, _| 0);
         let input = v.input();
-        let step = |i: u32| 330.0 + f64::from(i) * 10.0;
-        (0..15)
-            .flat_map(|i| (0..15).map(move |j| (step(i), step(j))))
+        // a strip 11 map m (22 m real) inside the west edge
+        let step = |i: u32| 320.0 + f64::from(i) * 0.7;
+        (0..225)
+            .map(move |i| (311.0, step(i)))
             .map(|at| share_at(&input, "forest", at))
             .collect()
     };
-    // 320 m below the line: the floor holds, a share of 0.1 / 0.58 in clumps
+    // 320 m below the line: at the edge of the wood the floor holds, a share of 0.1 / 0.58 in clumps
     let below = shares(1680.0);
     let mean = below.iter().sum::<f64>() / below.len() as f64;
     assert!((0.08..=0.25).contains(&mean), "{mean}");
