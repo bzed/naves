@@ -647,7 +647,42 @@ fn choose(graph: &Graph, chain: &Chain, class: LineClass) -> Vec<Chosen> {
         before = at(i);
     }
     chosen.extend(end(last));
+    if class == LineClass::Minor && !chain.ring {
+        end_at_the_pole(graph, chain, &mut chosen);
+    }
     chosen
+}
+
+/// A cut at the map edge closer than [`CROWDED_M`] to the pole before it stands for nothing: the pole takes its
+/// place as the end of the line, so that no two poles stand beside each other at the edge.
+fn end_at_the_pole(graph: &Graph, chain: &Chain, chosen: &mut Vec<Chosen>) {
+    for at_start in [true, false] {
+        // two sites are the least a line has
+        if chosen.len() < 3 {
+            return;
+        }
+        let (end, inner) = if at_start {
+            (0, 1)
+        } else {
+            (chosen.len() - 1, chosen.len() - 2)
+        };
+        let (Some(&end_site), Some(&inner_site)) = (chosen.get(end), chosen.get(inner)) else {
+            return;
+        };
+        let vertex = |c: Chosen| chain.vertices.get(c.i).and_then(|&v| graph.vertex(v));
+        let (Some(cut), Some(pole)) = (vertex(end_site), vertex(inner_site)) else {
+            return;
+        };
+        if end_site.kind == SiteKind::MapEdge
+            && cut.cut.is_some()
+            && distance(cut.at, pole.at) < CROWDED_M
+        {
+            if let Some(site) = chosen.get_mut(inner) {
+                site.kind = SiteKind::MapEdge;
+            }
+            chosen.remove(end);
+        }
+    }
 }
 
 /// The draft of a chosen vertex.
@@ -869,7 +904,8 @@ fn name(lines: Vec<Unnamed>) -> Vec<PowerLine> {
 /// end and joint, and every node where the line has turned by more than 5 degrees since the last site, so a gradual
 /// curve gets sites too, and a line that comes back to its start has one on the way. Small lines get sites on spans
 /// over 90 m and lose poles closer than 20 m on both sides where the line has not turned that far. The lines are cut
-/// 1 m inside the map edge and at nodes that cannot be placed.
+/// 1 m inside the map edge and at nodes that cannot be placed; a small line whose last pole lies less than 20 m before
+/// such a cut ends there.
 ///
 /// The result is sorted by class, way and first site and does not depend on the direction in which a way was drawn.
 #[must_use]

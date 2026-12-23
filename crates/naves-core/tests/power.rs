@@ -663,6 +663,36 @@ fn a_line_over_the_edge_is_cut() {
 }
 
 #[test]
+fn a_mapped_pole_near_the_edge_takes_the_place_of_the_cut() {
+    // the cut 1 m inside the edge lies 1.7 m from the last pole: no second pole beside it (on the Berchtesgaden
+    // example two poles stood 1.3 m apart, with wires between them)
+    let size = frame().map_size_m();
+    let mut s = Scene::default();
+    s.pole(1, size - 40.0, 100.0);
+    s.pole(2, size - 2.7, 100.0);
+    s.node(3, size + 50.0, 100.0);
+    s.minor(10, &[1, 2, 3]);
+    let line = only(s.lines());
+    assert_eq!(ids(&line), ["power/node/1/0", "power/node/2/0"]);
+    assert_eq!(kinds(&line), [SiteKind::End, SiteKind::MapEdge]);
+}
+
+#[test]
+fn a_far_edge_keeps_its_own_pole() {
+    let size = frame().map_size_m();
+    let mut s = Scene::default();
+    s.pole(1, size - 80.0, 100.0);
+    s.pole(2, size - 30.0, 100.0);
+    s.node(3, size + 50.0, 100.0);
+    s.minor(10, &[1, 2, 3]);
+    let line = only(s.lines());
+    assert_eq!(
+        ids(&line),
+        ["power/node/1/0", "power/node/2/0", "power/way/10/edge/2/0"]
+    );
+}
+
+#[test]
 fn a_line_that_leaves_the_map_and_comes_back_is_two_lines() {
     let mut s = Scene::default();
     s.pole(1, 40.0, 100.0);
