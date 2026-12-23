@@ -264,7 +264,9 @@ tools.
 A road stretch that the corridor step moved needs a cut or fill of more than 6 m where it now lies, because the ground
 under it is far from the height its profile can take. That is where a move was the wrong answer: move the road back in the
 editor, or give the railway the room another way. The message gives the stretch, how far it was moved and how deep the cut
-or how high the fill is. A railway's own earthwork is `rail_earthwork_large` (10 m). Only the build reports it, not the GUI
+or how high the fill is. With the water stage on the same rule names a river or stream that was moved aside and whose
+channel is then cut more than 6 m under the original ground, at its deepest place.
+A railway's own earthwork is `rail_earthwork_large` (10 m). Only the build reports it, not the GUI
 or the MCP tools.
 
 **`rail_piece_on_road` (warning)**

@@ -7634,6 +7634,7 @@ fn the_carve_says_what_it_moved_of_every_kind_and_where_it_cut_deepest() {
         ("30#0", BedKind::River)
     );
     assert_close(deepest.depth_m, carved.deepest_cut_m);
+    assert_eq!(carved.deep, carved.deepest);
     let cell = |metres: f64| {
         u32::try_from(
             (0..101)

@@ -17,7 +17,7 @@ All notable changes to this project are documented here. The format follows
   or above the top of its bank and no higher above it than the slope between them takes, as far as its own limits allow
   (joint height solve only). Where it stays under, `road_in_water` says so once for each road stretch, where it stays
   high, `corridor_exception` does. A track is never moved for water: it is reported (`rail_in_water`,
-  `corridor_exception`). A ford with no
+  `corridor_exception`). A moved stream whose channel is cut more than 6 m is a `corridor_earthwork_large`. A ford with no
   joint near now holds its road at its own place.
 
 - **Bridges, culverts, dips and the surroundings follow moved water** (with the water stage): what reads a stream,

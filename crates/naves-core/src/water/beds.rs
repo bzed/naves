@@ -185,6 +185,9 @@ pub struct Carved {
     /// The deepest vertex of the [`DEEPEST_CUTS`] reaches and lakes that cut deepest, deeper than [`DEEP_CUT_M`], deepest
     /// first: one place for each water, so that one cutting is not the whole list.
     pub deepest: Vec<DeepCut>,
+    /// The deepest vertex of **every** reach and lake that cuts deeper than [`DEEP_CUT_M`], deepest first: what
+    /// [`Carved::deepest`] is the head of, for a question about one water.
+    pub deep: Vec<DeepCut>,
 }
 
 /// Which ends of each reach are where the water starts or stops: a node of OpenStreetMap that no other reach has, in no
@@ -268,6 +271,10 @@ impl Behind {
 ///
 /// What could not be made is reported: a lake whose bed cannot reach [`SWIM_DEPTH_M`]
 /// ([`Rule::LakeTooShallow`]).
+#[expect(
+    clippy::too_many_lines,
+    reason = "the carve in the order it takes: reaches, lakes, planes, then the ground and the figures"
+)]
 #[must_use]
 pub fn carve(
     base: &Heightmap,
@@ -363,9 +370,12 @@ pub fn carve(
         .map(|(&vertex, &surface)| (vertex, surface))
         .collect();
     let mut found: Vec<Violation> = leaks;
-    for (lake, reached_m, at) in &bed.shallow {
-        found.push(too_shallow(lake, *reached_m, *at, depth, levels));
-    }
+    found.extend(
+        bed.shallow
+            .iter()
+            .map(|(lake, reached_m, at)| too_shallow(lake, *reached_m, *at, depth, levels)),
+    );
+    let deep = deep_cuts_by_water(&tally.deep, &bed.waters, size, cell);
     (
         Carved {
             heightmap,
@@ -379,7 +389,8 @@ pub fn carve(
             deepest_cut_m: tally.deepest_cut_m,
             moved: tally.moved,
             deep_cut_waters: tally.deep.len(),
-            deepest: deepest_cuts(&tally.deep, &bed.waters, size, cell),
+            deepest: deep.iter().take(DEEPEST_CUTS).cloned().collect(),
+            deep,
         },
         found,
     )
@@ -439,8 +450,8 @@ impl Tally {
     }
 }
 
-/// The [`DEEPEST_CUTS`] deepest of the vertices `deep`, one for each water, deepest first.
-fn deepest_cuts(
+/// The vertices of `deep`, one for each water, deepest first.
+fn deep_cuts_by_water(
     deep: &BTreeMap<usize, (f64, usize)>,
     waters: &[(String, BedKind)],
     size: usize,
@@ -466,7 +477,6 @@ fn deepest_cuts(
             .total_cmp(&a.depth_m)
             .then_with(|| a.water.cmp(&b.water))
     });
-    cuts.truncate(DEEPEST_CUTS);
     cuts
 }
 

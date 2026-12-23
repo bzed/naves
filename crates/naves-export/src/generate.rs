@@ -2765,6 +2765,8 @@ struct BedFigures {
     deep_cuts: usize,
     deep_cut_waters: usize,
     deepest: Vec<DeepCut>,
+    /// The deepest cut of every water that cuts deep, not only the worst.
+    deep: Vec<DeepCut>,
 }
 
 impl WaterReport {
@@ -4842,6 +4844,32 @@ fn knot_findings(corridor: Option<&crate::corridor_stage::CorridorReport>) -> Ve
 /// names it.
 fn run_place(report: &crate::corridor_stage::CorridorReport, id: &str) -> Option<(f64, f64)> {
     report.place_of(id)
+}
+
+/// The `corridor_earthwork_large` findings of the reaches the corridor step moved (`moved`) whose channel is cut more than
+/// [`naves_core::corridor::EARTHWORK_REPORT_M`] under the original ground (spec 6, plan Task 19): one for each, at its
+/// deepest place. `deep` are the deepest cuts of the carve, one for each water.
+fn moved_channel_findings(moved: &[MovedReach], deep: &[DeepCut]) -> Vec<Violation> {
+    moved
+        .iter()
+        .filter_map(|reach| {
+            let cut = deep
+                .iter()
+                .find(|cut| cut.water == reach.id)
+                .filter(|cut| cut.depth_m > naves_core::corridor::EARTHWORK_REPORT_M)?;
+            Some(Violation {
+                rule: Rule::CorridorEarthworkLarge,
+                at: (cut.x, cut.y),
+                message: format!(
+                    "the water {} was moved aside to make room, and its channel is cut {:.1} m under the original ground: \
+                     more than the {:.1} m earthwork may take",
+                    reach.id,
+                    cut.depth_m,
+                    naves_core::corridor::EARTHWORK_REPORT_M
+                ),
+            })
+        })
+        .collect()
 }
 
 /// The `corridor_earthwork_large` findings of the road stretches the corridor step moved whose placed profile lies more
@@ -7688,6 +7716,7 @@ impl Dug {
                 deep_cuts: carved.deep_cuts,
                 deep_cut_waters: carved.deep_cut_waters,
                 deepest: carved.deepest.clone(),
+                deep: carved.deep.clone(),
             });
         }
         Dug { plan, carved }
@@ -10354,6 +10383,10 @@ pub(crate) fn generate_in_pool(
         corridor_findings.extend(knot_findings(report));
         corridor_findings.extend(water_conflict_findings(report));
         corridor_findings.extend(earthwork_findings(report, &pieces, &roads.net.roads));
+        if let Some(plan) = roads.water.as_ref() {
+            let deep = plan.beds.as_ref().map_or(&[][..], |beds| &beds.deep);
+            corridor_findings.extend(moved_channel_findings(&plan.moved, deep));
+        }
         if !corridor_findings.is_empty() {
             violations.append(&mut corridor_findings);
             sort_violations(&mut violations);
@@ -10916,6 +10949,7 @@ mod tests {
             moved: BTreeMap::new(),
             deep_cut_waters: 0,
             deepest: Vec::new(),
+            deep: Vec::new(),
         };
         ring_findings(&carved, &flat(final_height), &[])
     }
@@ -10944,6 +10978,38 @@ mod tests {
             told,
             [(Rule::RoadInWater, 8.0), (Rule::CorridorException, 16.0)],
             "{found:?}"
+        );
+    }
+
+    #[test]
+    fn a_moved_channel_with_a_deep_cut_is_reported() {
+        let reach = |id: &str| MovedReach {
+            id: id.to_owned(),
+            way: 1,
+            from: Vec::new(),
+            to: Vec::new(),
+            top_m: 4.2,
+        };
+        let cut = |water: &str, depth_m: f64| DeepCut {
+            x: 10.0,
+            y: 20.0,
+            depth_m,
+            water: water.to_owned(),
+            kind: BedKind::Stream,
+        };
+        // a moved reach cut 7 m is told, one cut 5.5 m is not, and a cut of a water that did not move is not
+        let found = moved_channel_findings(
+            &[reach("1#0"), reach("2#0")],
+            &[cut("1#0", 7.0), cut("2#0", 5.5), cut("3#0", 30.0)],
+        );
+        let [one] = found.as_slice() else {
+            panic!("one finding: {found:?}");
+        };
+        assert_eq!(one.rule, Rule::CorridorEarthworkLarge);
+        assert_eq!(one.at, (10.0, 20.0));
+        assert!(
+            one.message.contains("1#0") && one.message.contains("7.0 m"),
+            "{one:?}"
         );
     }
 
