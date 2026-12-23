@@ -2824,6 +2824,7 @@ mod trees {
             trees_m: 3.0,
             bushes_m: 1.0,
             way: None,
+            crown_air_m: None,
         }
     }
 
@@ -2837,6 +2838,7 @@ mod trees {
             trees_m: 3.0,
             bushes_m: 1.0,
             way: None,
+            crown_air_m: None,
         }
     }
 

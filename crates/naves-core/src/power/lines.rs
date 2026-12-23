@@ -57,6 +57,20 @@ pub struct PowerLine {
     pub way: i64,
     /// The sites in order.
     pub sites: Vec<LineSite>,
+    /// The line as OpenStreetMap draws it, bends without a pole included, in the order of the sites. It is cut where
+    /// the sites are, at the edge of the map and at nodes that cannot be placed.
+    pub course: Vec<CourseSegment>,
+}
+
+/// A straight piece of the OpenStreetMap course of a line.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CourseSegment {
+    /// The way it belongs to; a line may join several ways.
+    pub way: i64,
+    /// Its start, in map metres.
+    pub from: (f64, f64),
+    /// Its end, in map metres.
+    pub to: (f64, f64),
 }
 
 /// A line is cut this far inside the edge of the map, in map metres.
@@ -714,6 +728,7 @@ struct Unnamed {
     sites: Vec<Draft>,
     /// The last site is the first one again.
     ring: bool,
+    course: Vec<CourseSegment>,
 }
 
 fn unnamed(graph: &Graph, mut chain: Chain) -> Option<Unnamed> {
@@ -734,11 +749,25 @@ fn unnamed(graph: &Graph, mut chain: Chain) -> Option<Unnamed> {
     if !chain.ring {
         sites.extend(chosen.last().and_then(|&c| draft(graph, &chain, c)));
     }
+    let course = chain
+        .vertices
+        .windows(2)
+        .zip(segments())
+        .filter_map(|(ends, segment)| match *ends {
+            [a, b] => Some(CourseSegment {
+                way: segment.way,
+                from: graph.point(a),
+                to: graph.point(b),
+            }),
+            _ => None,
+        })
+        .collect();
     Some(Unnamed {
         class,
         way,
         sites,
         ring: chain.ring,
+        course,
     })
 }
 
@@ -795,6 +824,7 @@ fn name(lines: Vec<Unnamed>) -> Vec<PowerLine> {
                 class: line.class,
                 way: line.way,
                 sites,
+                course: line.course,
             }
         })
         .collect()

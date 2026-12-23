@@ -460,6 +460,8 @@ impl Builder<'_, '_> {
     /// Scrub under power lines and cable cars (half the scrub's density), and the riparian strips.
     fn strips(&mut self) {
         let s = self.input.surroundings;
+        // how many strips of one way came before: a line with a gap has several
+        let mut seen: BTreeMap<(KeepKind, i64), u32> = BTreeMap::new();
         for kept in &s.kept {
             if !matches!(
                 kept.kind,
@@ -478,7 +480,15 @@ impl Builder<'_, '_> {
                             let (x, y) = line.first().copied().unwrap_or_default();
                             format!("corridor_scrub/at/{}_{}", centimetres(x), centimetres(y))
                         },
-                        |way| format!("corridor_scrub/way/{way}"),
+                        |way| {
+                            let before = seen.entry((kept.kind, way)).or_default();
+                            let id = match *before {
+                                0 => format!("corridor_scrub/way/{way}"),
+                                k => format!("corridor_scrub/way/{way}/{k}"),
+                            };
+                            *before += 1;
+                            id
+                        },
                     ),
                     vec![ring],
                     "corridor_scrub",
@@ -1462,6 +1472,13 @@ pub fn place_fills(
             .scale
         };
     }
+    // no crown over a power line (power line design 5.7): by the model and the size the tree has in the end
+    objects.retain(|o| {
+        !(is_tree(&o.model)
+            && input
+                .mask
+                .crown_blocked((o.x, o.y), radius(&o.model) * o.scale))
+    });
     objects
 }
 

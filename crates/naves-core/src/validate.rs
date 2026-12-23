@@ -477,7 +477,8 @@ pub fn check_vegetation(
                 KeepKind::PowerLine
                 | KeepKind::MinorPowerLine
                 | KeepKind::Aerialway
-                | KeepKind::Cutline => None,
+                | KeepKind::Cutline
+                | KeepKind::PowerPole => None,
             });
         if let Some((rule, what)) = inside {
             out.push(violation(

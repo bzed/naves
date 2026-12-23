@@ -129,6 +129,7 @@ impl<'a> Under<'a> {
                     trees_m: 0.0,
                     bushes_m: 0.0,
                     way: None,
+                    crown_air_m: None,
                 })
                 .collect(),
         };
@@ -827,6 +828,7 @@ mod tests {
                 trees_m: 1.0,
                 bushes_m: 1.0,
                 way: None,
+                crown_air_m: None,
             }],
         };
         let heightmap = Heightmap {

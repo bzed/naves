@@ -1199,6 +1199,7 @@ fn kept(kind: KeepKind, outline: Outline) -> KeptShape {
         trees_m: 9.0,
         bushes_m: 9.0,
         way: None,
+        crown_air_m: None,
     }
 }
 

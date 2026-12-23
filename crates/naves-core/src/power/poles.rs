@@ -11,7 +11,7 @@ mod search;
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::LineClass;
-use super::lines::PowerLine;
+use super::lines::{CourseSegment, PowerLine};
 use super::models::{PoleModel, WOOD5, WOOD5_END, pole_model};
 use crate::heightmap::Heightmap;
 use crate::objects::ObjectId;
@@ -100,6 +100,19 @@ pub struct PowerNet {
     pub interruptions: Vec<Interruption>,
     /// The poles the small lines asked for that were not placed.
     pub dropped: usize,
+    /// The OpenStreetMap courses of the lines that poles were planned for, built or not (sorted).
+    pub courses: Vec<Course>,
+}
+
+/// The OpenStreetMap course of a line.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Course {
+    /// The way of the line, as [`Span::way`] has it.
+    pub way: i64,
+    /// The class of the line.
+    pub class: LineClass,
+    /// Its straight pieces in order.
+    pub segments: Vec<CourseSegment>,
 }
 
 /// What the poles are placed on.
@@ -437,6 +450,7 @@ pub fn place_poles(lines: &[PowerLine], ground: &PoleGround<'_>) -> PowerNet {
     let mut net = PowerNet {
         interruptions: plan.interruptions.clone(),
         dropped: plan.dropped,
+        courses: courses(lines),
         ..PowerNet::default()
     };
     // the wires of each pole: the neighbour, and whether the pole is where the span ends
@@ -485,6 +499,37 @@ pub fn place_poles(lines: &[PowerLine], ground: &PoleGround<'_>) -> PowerNet {
         })
         .collect();
     net
+}
+
+/// The courses of the small lines (the others get no poles), in an order that does not depend on that of `lines`.
+fn courses(lines: &[PowerLine]) -> Vec<Course> {
+    let mut out: Vec<Course> = lines
+        .iter()
+        .filter(|l| l.class == LineClass::Minor)
+        .map(|l| Course {
+            way: l.way,
+            class: l.class,
+            segments: l.course.clone(),
+        })
+        .collect();
+    out.sort_by(|a, b| {
+        let key = |c: &Course| {
+            c.segments
+                .first()
+                .map(|s| (s.from.0, s.from.1, s.to.0, s.to.1))
+        };
+        let order = a.way.cmp(&b.way);
+        order.then_with(|| match (key(a), key(b)) {
+            (Some(x), Some(y)) => {
+                x.0.total_cmp(&y.0)
+                    .then(x.1.total_cmp(&y.1))
+                    .then(x.2.total_cmp(&y.2))
+                    .then(x.3.total_cmp(&y.3))
+            }
+            (x, y) => x.is_some().cmp(&y.is_some()),
+        })
+    });
+    out
 }
 
 /// The heading of each joint pole of three lines, from where its neighbours stand (the planned place for an arm

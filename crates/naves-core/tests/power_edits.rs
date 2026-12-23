@@ -629,6 +629,7 @@ fn a_wire_over_a_placed_model_is_only_reported() {
         trees_m: 2.0,
         bushes_m: 1.0,
         way: None,
+        crown_air_m: None,
     };
     let world = World {
         surroundings: Surroundings {
@@ -998,6 +999,7 @@ fn a_narrow_model_between_two_samples_is_found() {
         trees_m: 2.0,
         bushes_m: 1.0,
         way: None,
+        crown_air_m: None,
     };
     let pole_like = KeptShape {
         outline: Outline::Strip {

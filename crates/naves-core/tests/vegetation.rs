@@ -1241,6 +1241,7 @@ fn road_strip(y: f64, half: f64) -> Surroundings {
             trees_m: 3.0,
             bushes_m: 1.0,
             way: None,
+            crown_air_m: None,
         }],
     }
 }
@@ -1504,6 +1505,7 @@ fn stream(original_y: f64, built_y: f64) -> Surroundings {
             trees_m: 2.0,
             bushes_m: 0.5,
             way: None,
+            crown_air_m: None,
         }],
     }
 }
@@ -1549,6 +1551,7 @@ fn a_power_line_through_forest_is_a_strip_of_bushes() {
             trees_m: 15.0,
             bushes_m: 0.0,
             way: Some(77),
+            crown_air_m: None,
         }],
     };
     let v = Veg::new(
@@ -1685,6 +1688,7 @@ fn near_water(x: f64, y: f64) -> Surroundings {
             trees_m: 2.0,
             bushes_m: 0.5,
             way: None,
+            crown_air_m: None,
         }],
     }
 }
@@ -2072,6 +2076,7 @@ fn an_osm_tree_that_is_dropped_does_not_keep_its_park_bare() {
         trees_m: 3.0,
         bushes_m: 1.0,
         way: None,
+        crown_air_m: None,
     });
     let v = Veg::new(p, None, osm.data, surr, flat_sized(1000.0));
     let input = v.input();
@@ -2770,6 +2775,7 @@ fn a_tree_of_the_belt_keeps_the_tree_distance_from_a_road() {
             trees_m: 3.0,
             bushes_m: 1.0,
             way: None,
+            crown_air_m: None,
         })
         .collect();
     let v = Veg::new(
@@ -6319,4 +6325,145 @@ fn a_fill_of_the_forest_in_the_project_keeps_the_band_rule() {
     let v = plain(p, Some(&forest_cover));
     let (deciduous, conifer) = floors(&floor_of(&v));
     assert!(conifer == 0 && deciduous > 100_000, "{deciduous} {conifer}");
+}
+
+// --- no crown over a power line (power line design 5.7) ---------------------------------------------------------
+
+/// A forest with a small line through it; `air` is the air its strip asks for, and `poles` are kept by their feet.
+fn forest_with_a_line(air: Option<f64>, poles: &[f64]) -> Veg {
+    let strip = |kind, line, trees_m, bushes_m, way, crown_air_m| KeptShape {
+        kind,
+        outline: Outline::Strip { line, half_m: 0.0 },
+        trees_m,
+        bushes_m,
+        way,
+        crown_air_m,
+    };
+    let mut kept = vec![strip(
+        KeepKind::MinorPowerLine,
+        vec![(0.0, 500.0), (1000.0, 500.0)],
+        4.0,
+        0.0,
+        Some(77),
+        air,
+    )];
+    kept.extend(
+        poles
+            .iter()
+            .map(|&x| strip(KeepKind::PowerPole, vec![(x, 500.0)], 1.0, 1.0, None, None)),
+    );
+    let surr = Surroundings {
+        lines: Vec::new(),
+        kept,
+    };
+    Veg::new(
+        project(),
+        Some(&|x, y| {
+            if inside(x, y, 100.0, 900.0, 100.0, 900.0) {
+                10
+            } else {
+                30
+            }
+        }),
+        OsmData::default(),
+        surr,
+        flat_sized(1000.0),
+    )
+}
+
+/// How far from a small line a tree has to stand: the air and its crown, which counts as 9.5 m at most (the test's
+/// oaks are wider than any real crown).
+fn air_needed(v: &Veg, o: &GeneratedObject) -> f64 {
+    crown_of(v, o).min(9.5) + 2.5
+}
+
+/// The trees (by their tags) near the line.
+fn trees_near(v: &Veg, objects: &[GeneratedObject], within: f64) -> Vec<GeneratedObject> {
+    objects
+        .iter()
+        .filter(|o| v.tag(o).kind == ModelKind::Tree && (o.y - 500.0).abs() < within)
+        .cloned()
+        .collect()
+}
+
+#[test]
+fn no_crown_hangs_over_a_power_line() {
+    let v = forest_with_a_line(Some(2.5), &[]);
+    let objects = v.run(100.0, 400.0, 900.0, 600.0);
+    let near = trees_near(&v, &objects, 15.0);
+    assert!(near.len() > 100, "{}", near.len());
+    for o in &near {
+        let d = (o.y - 500.0).abs();
+        let want = air_needed(&v, o);
+        assert!(d >= want - 1.0e-6, "{} at {d} m, needs {want}", o.model);
+        assert!(d >= 4.0 - 1.0e-6);
+    }
+    // small crowns still come near: the strip is no wider than it must be
+    assert!(near.iter().any(|o| (o.y - 500.0).abs() < 6.0));
+}
+
+#[test]
+fn the_crown_rule_moves_no_other_tree() {
+    let without = forest_with_a_line(None, &[]);
+    let with = forest_with_a_line(Some(2.5), &[]);
+    let before = without.run(100.0, 400.0, 900.0, 600.0);
+    let after = with.run(100.0, 400.0, 900.0, 600.0);
+    let expected: Vec<GeneratedObject> = before
+        .iter()
+        .filter(|o| {
+            without.tag(o).kind != ModelKind::Tree || (o.y - 500.0).abs() >= air_needed(&without, o)
+        })
+        .cloned()
+        .collect();
+    assert!(expected.len() < before.len(), "the rule drops some trees");
+    assert_eq!(after, expected);
+}
+
+#[test]
+fn bushes_stay_under_the_line() {
+    let poles: Vec<f64> = (0..80).map(|i| 110.0 + 10.0 * f64::from(i)).collect();
+    let v = forest_with_a_line(Some(2.5), &poles);
+    let objects = v.run(100.0, 400.0, 900.0, 600.0);
+    let under: Vec<_> = objects
+        .iter()
+        .filter(|o| v.tag(o).kind == ModelKind::Bush && (o.y - 500.0).abs() < 4.0)
+        .collect();
+    assert!(under.len() >= 20, "{} bushes under the line", under.len());
+    assert_ne!(of(&objects, "corridor_scrub").len(), 0);
+    for o in &objects {
+        for &x in &poles {
+            assert!(
+                (o.x - x).hypot(o.y - 500.0) >= 1.0 - 1.0e-6,
+                "{} at a pole",
+                o.model
+            );
+        }
+    }
+}
+
+#[test]
+fn a_way_in_several_pieces_has_one_scrub_fill_per_piece() {
+    let mut v = forest_with_a_line(None, &[]);
+    let mut second = v.surr.kept[0].clone();
+    second.outline = Outline::Strip {
+        line: vec![(0.0, 700.0), (1000.0, 700.0)],
+        half_m: 0.0,
+    };
+    let mut third = second.clone();
+    third.kind = KeepKind::Aerialway;
+    v.surr.kept.extend([second, third]);
+    let ids: Vec<String> = vegetation_fills(&v.input())
+        .areas
+        .into_iter()
+        .filter(|a| a.preset == "corridor_scrub")
+        .map(|a| a.id)
+        .collect();
+    assert_eq!(
+        ids,
+        [
+            "corridor_scrub/way/77",
+            "corridor_scrub/way/77/1",
+            "corridor_scrub/way/77"
+        ]
+    );
 }

@@ -113,7 +113,8 @@ fn keep(kind: KeepKind) -> Option<f64> {
         | KeepKind::MinorPowerLine
         | KeepKind::Aerialway
         | KeepKind::Piste
-        | KeepKind::Cutline => None,
+        | KeepKind::Cutline
+        | KeepKind::PowerPole => None,
     }
 }
 
