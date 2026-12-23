@@ -80,5 +80,6 @@ lines in its log. Without water they are absent.
 | `deep_cut_vertices`, `deep_cut_waters` | terrain vertices cut deeper than 5 m, and the reaches and lakes they belong to |
 | `deepest_cuts` | the deepest place of each of the ten reaches or lakes that cut deepest: `x`, `y`, `depth_m`, `water`, `kind` |
 | `crossings` | for `road` and `rail`: `bridge` (from OpenStreetMap), `added_bridge`, `causeway`, `culvert`, `ford` |
+| `spans` | stretches of reaches that culverts and `tunnel=culvert` runs leave out and fords raise |
 
 A reach is named by its OpenStreetMap way and the number of its piece (`123456#0`), a lake as `osm/way/<id>`.

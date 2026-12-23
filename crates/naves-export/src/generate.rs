@@ -2513,6 +2513,8 @@ pub struct WaterReport {
     pub deepest_cuts: Vec<DeepCut>,
     /// The crossings by kind.
     pub crossings: CrossingsReport,
+    /// How many stretches of reaches the culverts and the `tunnel=culvert` runs leave out, and the fords raise.
+    pub spans: usize,
 }
 
 /// What of the carve the report needs: the plan outlives the carved terrain.
@@ -2547,6 +2549,7 @@ impl WaterReport {
             deep_cut_waters: beds.map_or(0, |b| b.deep_cut_waters),
             deepest_cuts: beds.map(|b| b.deepest.clone()).unwrap_or_default(),
             crossings: plan.crossing_counts,
+            spans: plan.spans.values().map(Vec::len).sum(),
         }
     }
 
@@ -2592,9 +2595,10 @@ impl WaterReport {
             )
         };
         lines.push(format!(
-            "Water measures: crossings road {}; rail {}",
+            "Water measures: crossings road {}; rail {}; {} spans",
             of(self.crossings.road),
-            of(self.crossings.rail)
+            of(self.crossings.rail),
+            self.spans
         ));
         lines
     }

@@ -22,6 +22,12 @@
 //! grouped by rule with the ten worst). Without the variable nothing of it runs. `NAVES_RAIL_ONLY=1` ends the run after
 //! the block. The height solve of that build is the one `NAVES_HEIGHT_SOLVE` names.
 //!
+//! `NAVES_WATER=on|off` chooses the water stage, for that build and for the placement of the road measurement below (which
+//! digs no beds, so its ground is the one without them); unset it is the
+//! build's own switch (`WATER_ENABLED`). Setting it runs the whole build as `NAVES_RAIL` does (with the rails as the
+//! build has them unless that is set too) and prints a `WATER` block: the number of spans the crossings take of the
+//! reaches and the measures of `water` in `build/report.json`, or `WATER none` where the build has no water.
+//!
 //! The road measurement below carries the railways as a build does; `NAVES_RAIL=off` measures the roads alone.
 //!
 //! `NAVES_HEIGHT_SOLVE=joints|grid` chooses the height solve the run measures. `joints` (the default) is the
@@ -175,8 +181,29 @@ struct Seg {
     bridge: bool,
 }
 
-/// The stages of the road graph from `STAGES` (`off`, `plan`, `smooth` or `plan+smooth`) and the rail stage from
-/// `NAVES_RAIL` (`off` measures the roads without the railways, on is what a build does) and `NAVES_CORRIDOR=off` (the corridor
+/// A stage switch from the environment variable `name`, whose value is `value`: `on`, `off`, or the build's own
+/// `default` where it is not set.
+fn switch_from(name: &str, value: Option<&str>, default: bool) -> Result<bool, String> {
+    match value {
+        Some("on") => Ok(true),
+        Some("off") => Ok(false),
+        Some(other) => Err(format!("{name} must be on or off, not {other:?}")),
+        None => Ok(default),
+    }
+}
+
+/// [`switch_from`] of the variable `name`; another value than `on` or `off` ends the run.
+fn switch(name: &str, default: bool) -> bool {
+    let value = std::env::var_os(name).map(|value| value.to_string_lossy().into_owned());
+    switch_from(name, value.as_deref(), default).unwrap_or_else(|message| {
+        eprintln!("{message}");
+        std::process::exit(2);
+    })
+}
+
+/// The stages of the road graph from `STAGES` (`off`, `plan`, `smooth` or `plan+smooth`), the rail stage from
+/// `NAVES_RAIL` (`off` measures the roads without the railways, on is what a build does), the water stage from
+/// `NAVES_WATER` (`on` or `off`) and `NAVES_CORRIDOR=off` (the corridor
 /// step left out): the build's own switches when
 /// the variables are not set.
 fn stages_from_env() -> Stages {
@@ -188,7 +215,8 @@ fn stages_from_env() -> Stages {
     };
     // the railways are on as in a build, unless `NAVES_RAIL=off` asks for the road-only graph
     let base = Stages {
-        rail: std::env::var("NAVES_RAIL").ok().as_deref() != Some("off"),
+        rail: switch("NAVES_RAIL", Stages::DEFAULT.rail),
+        water: switch("NAVES_WATER", Stages::DEFAULT.water),
         // `NAVES_CORRIDOR=off` leaves the corridor step out: what the build is without it
         corridor: std::env::var("NAVES_CORRIDOR").ok().as_deref() != Some("off")
             && Stages::DEFAULT.corridor,
@@ -264,8 +292,8 @@ fn main() {
             .expect("pool");
         return;
     }
-    if let Ok(switch) = std::env::var("NAVES_RAIL") {
-        rail_measure(dir, &mut project, &tools, &switch, solve == Solve::Grid);
+    if std::env::var_os("NAVES_RAIL").is_some() || std::env::var_os("NAVES_WATER").is_some() {
+        rail_measure(dir, &mut project, &tools, solve == Solve::Grid);
         if std::env::var("NAVES_RAIL_ONLY").is_ok() {
             return;
         }
@@ -8675,6 +8703,21 @@ mod tests {
     use naves_core::surface::SurfaceClass;
     use naves_core::validate::Violation;
 
+    #[test]
+    fn a_stage_switch_is_on_off_or_the_build_s_own() {
+        let water = |value| switch_from("NAVES_WATER", value, false);
+        assert_eq!(water(None), Ok(false));
+        assert_eq!(water(Some("on")), Ok(true));
+        assert_eq!(water(Some("off")), Ok(false));
+        assert_eq!(switch_from("NAVES_RAIL", None, true), Ok(true));
+        for other in ["", "1", "yes", "ON"] {
+            assert_eq!(
+                water(Some(other)),
+                Err(format!("NAVES_WATER must be on or off, not {other:?}"))
+            );
+        }
+    }
+
     fn area(id: &str, kind: LotKind) -> LotArea {
         LotArea {
             id: id.to_string(),
@@ -9977,22 +10020,17 @@ fn placed_crossings(
 }
 
 /// `NAVES_RAIL`: the build's pipeline with the rail stage `on` or `off`, and its `BUILD` and `RAIL` blocks.
-fn rail_measure(dir: &Path, project: &mut Project, tools: &Tools, switch: &str, grid: bool) {
+fn rail_measure(dir: &Path, project: &mut Project, tools: &Tools, grid: bool) {
     use naves_core::catalog::Family;
     use naves_core::roadfit::FitRules;
-    let rail = match switch {
-        "on" => true,
-        "off" => false,
-        other => {
-            eprintln!("NAVES_RAIL must be on or off, not {other:?}");
-            std::process::exit(2);
-        }
-    };
+    let rail = switch("NAVES_RAIL", Stages::DEFAULT.rail);
+    let water = switch("NAVES_WATER", Stages::DEFAULT.water);
     if grid {
         project.roads.height_solve = naves_core::project::HeightSolve::Grid;
     }
     let stages = Stages {
         rail,
+        water,
         corridor: std::env::var("NAVES_CORRIDOR").ok().as_deref() != Some("off")
             && Stages::DEFAULT.corridor,
         lots: LOTS_ENABLED,
@@ -10006,7 +10044,7 @@ fn rail_measure(dir: &Path, project: &mut Project, tools: &Tools, switch: &str, 
     });
     let generated = generated.expect("build");
     println!(
-        "BUILD rail={rail} solve={} wall {:.1} s",
+        "BUILD rail={rail} water={water} solve={} wall {:.1} s",
         if grid { "grid" } else { "joints" },
         t.elapsed().as_secs_f64()
     );
@@ -10019,6 +10057,15 @@ fn rail_measure(dir: &Path, project: &mut Project, tools: &Tools, switch: &str, 
         println!("BUILD finding {rule} {n}");
     }
     println!("BUILD objects {}", generated.objects.len());
+    match &generated.water_report {
+        Some(report) => {
+            println!("WATER spans {}", report.spans);
+            for line in report.log_lines() {
+                println!("{line}");
+            }
+        }
+        None => println!("WATER none (water={water})"),
+    }
     // the corridor step of this build, as its own report has it
     corridor_report("BUILD CORRIDOR", generated.corridor.as_ref());
     // what OpenStreetMap has in the window, for comparison with the km the build carries
