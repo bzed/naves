@@ -4899,3 +4899,73 @@ fn a_line_that_is_no_reach_gets_no_marked_zone() {
     naves_core::corridor::mark_crossing_zones(&mut members);
     assert!(members.iter().all(|m| m.crossing_zones.is_empty()));
 }
+
+#[test]
+fn two_reaches_ask_each_other_for_no_room() {
+    let along = |id: &str, y: f64, nodes| reach(id, (0.0, y), (100.0, y), nodes);
+    let mut members = vec![along("a", 0.0, [1, 2]), along("b", 3.0, [3, 4])];
+    assert_eq!(conflicts(&members, &[], None), Vec::new());
+    assert_eq!(neighbours(&members), Vec::new());
+    // water lines that are only measured (the water stage off) are measured as they were
+    members[0].reach = false;
+    members[1].reach = false;
+    assert_ne!(conflicts(&members, &[], None), Vec::new());
+}
+
+#[test]
+fn a_move_may_not_bring_two_waters_into_each_other() {
+    let map = ((0.0, -100.0), (200.0, 100.0));
+    let still = reach("b", (0.0, 10.0), (200.0, 10.0), [3, 4]);
+    let moving = reach("a", (0.0, 0.0), (200.0, 0.0), [1, 2]);
+    let members = [moving.clone(), still.clone()];
+    let broken = |line: Vec<(f64, f64)>| {
+        naves_core::corridor::water_breaks(&members, &[line, members[1].line.clone()], &[], map)
+    };
+    let bent = |y: f64| vec![(0.0, 0.0), (80.0, y), (120.0, y), (200.0, 0.0)];
+    // two streams of 4.2 m: the channels touch under 4.2 m
+    assert_eq!(broken(bent(4.0)), Vec::new());
+    let into = broken(bent(8.0));
+    assert!(
+        into.len() == 1 && into[0].0 == 0 && into[0].1.iter().all(|p| p.1 > 5.0),
+        "{into:?}"
+    );
+    // what was drawn into each other already is not the move's
+    let close = [moving.clone(), reach("b", (0.0, 1.0), (200.0, 1.0), [3, 4])];
+    assert_eq!(
+        naves_core::corridor::water_breaks(&close, &[bent(1.0), close[1].line.clone()], &[], map),
+        Vec::new()
+    );
+    // and the two arms of a confluence meet at their node
+    let arm = reach("b", (200.0, 0.0), (0.0, 20.0), [2, 4]);
+    let arms = [moving, arm];
+    assert_eq!(
+        naves_core::corridor::water_breaks(
+            &arms,
+            &[
+                vec![(0.0, 0.0), (190.0, 0.0), (195.0, 0.5), (200.0, 0.0)],
+                arms[1].line.clone()
+            ],
+            &[],
+            map
+        ),
+        Vec::new()
+    );
+}
+
+#[test]
+fn a_sample_moves_no_further_than_its_limit() {
+    let mut road = road();
+    road.limits = vec![(0.0, 1.0), (300.0, 1.0)];
+    assert_close(road.limit_at(150.0), 1.0);
+    let stream = waterway(WaterClass::Stream, 0.0, 400.0, 0.0);
+    let members = vec![
+        Member {
+            free: false,
+            ..stream
+        },
+        road,
+    ];
+    let solved = solve(&members, &[], None, Params::FIRST).unwrap();
+    assert!(solved.moved_m[1] <= 1.0 + 1e-3, "{:?}", solved.moved_m);
+    assert!(solved.moved_m[1] > 0.5, "{:?}", solved.moved_m);
+}

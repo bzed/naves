@@ -762,6 +762,9 @@ pub struct Member {
     /// A reach that runs in a culvert: no water is at the surface, so it asks no room and takes none. It is a fixed line that
     /// the crossings are watched against.
     pub culvert: bool,
+    /// The furthest this member may move by the length along its line, as `(along_m, most_m)` in ascending order: the
+    /// nearest entry bounds a sample, and never beyond [`Member::max_move_m`]. Empty: only the member's limit.
+    pub limits: Vec<(f64, f64)>,
     /// The crossing zones that the lines around this member share with it ([`mark_crossing_zones`]).
     pub crossing_zones: Vec<CrossingZone>,
 }
@@ -812,6 +815,7 @@ impl Member {
             trackbed: false,
             reach: false,
             culvert: false,
+            limits: Vec::new(),
             crossing_zones: Vec::new(),
         }
     }
@@ -857,6 +861,7 @@ impl Member {
             trackbed: false,
             reach: false,
             culvert: false,
+            limits: Vec::new(),
             crossing_zones: Vec::new(),
         }
     }
@@ -894,8 +899,22 @@ impl Member {
             trackbed: false,
             reach: false,
             culvert: false,
+            limits: Vec::new(),
             crossing_zones: Vec::new(),
         }
+    }
+
+    /// The furthest a sample `along_m` metres from the start of the line may move, in metres ([`Member::limits`]).
+    #[must_use]
+    pub fn limit_at(&self, along_m: f64) -> f64 {
+        let most = length_m(self.max_move_m);
+        let k = self.limits.partition_point(|(along, _)| *along < along_m);
+        [k.checked_sub(1), Some(k)]
+            .into_iter()
+            .flatten()
+            .filter_map(|k| self.limits.get(k))
+            .min_by(|a, b| (a.0 - along_m).abs().total_cmp(&(b.0 - along_m).abs()))
+            .map_or(most, |&(_, limit)| most.min(length_m(limit)))
     }
 
     /// Half the width of this member at `along_m` from the start of its line, on `side`: its own half width plus every
@@ -982,7 +1001,9 @@ pub fn room(
 /// and a trackbed, so the step makes none (the maintainer's ruling of 2026-12-20); their crossings are held as before.
 #[must_use]
 pub fn asks_room(a: &Member, b: &Member) -> bool {
-    if a.culvert || b.culvert {
+    // water asks water for no room (their crossings are held, and a move may not bring two into each other:
+    // [`water_breaks`]), and a culvert takes none
+    if a.culvert || b.culvert || (a.reach && b.reach) {
         return false;
     }
     match (a.trackbed, b.trackbed) {

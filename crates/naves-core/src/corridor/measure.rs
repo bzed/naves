@@ -709,12 +709,55 @@ pub fn water_breaks(
                 depth < was - INTO_LAKE_M
             }));
         }
+        bad.extend(into_water(members, solved, i, &now));
         let crossed = self_crossings(line);
         if crossed.len() > self_crossings(&member.line).len() {
             bad.extend(crossed);
         }
         if !bad.is_empty() {
             out.push((i, bad));
+        }
+    }
+    out
+}
+
+/// The points `now` of the moved line of water member `i` whose channel reaches into the channel of another water member
+/// there, where the drawn lines of the two were clear of each other. The places near a node the two share are the
+/// confluence's and are not looked at.
+fn into_water(members: &[Member], solved: &[Vec<Pt>], i: usize, now: &[Pt]) -> Vec<Pt> {
+    let Some(member) = members.get(i) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for (j, (other, other_now)) in members.iter().zip(solved).enumerate() {
+        if j == i || other.kind != Kind::Water {
+            continue;
+        }
+        let touching = length(member.half_m) + length(other.half_m) - INTO_LAKE_M;
+        let shared: Vec<Pt> = [other.line.first(), other.line.last()]
+            .into_iter()
+            .zip(other.nodes)
+            .filter(|(_, node)| *node != NO_NODE && member.nodes.contains(node))
+            .filter_map(|(end, _)| end.copied())
+            .collect();
+        let Some((least, most)) = outline_bounds(other_now) else {
+            continue;
+        };
+        for &p in now {
+            if p.0 < least.0 - touching
+                || p.0 > most.0 + touching
+                || p.1 < least.1 - touching
+                || p.1 > most.1 + touching
+                || shared.iter().any(|&q| dist(p, q) < 2.0 * touching)
+                || distance_to(p, other_now).is_none_or(|d| d >= touching)
+            {
+                continue;
+            }
+            // the place of the drawn line that stands for the point: were the two clear of each other there?
+            let was = nearest(p, &member.line).and_then(|(q, _)| distance_to(q, &other.line));
+            if was.is_none_or(|d| d >= touching) {
+                out.push(p);
+            }
         }
     }
     out

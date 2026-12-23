@@ -243,7 +243,7 @@ pub fn solve(
     // what moves with a node, by the node's displacement and by nothing else: no offset of its own
     let rigid_node = rigid_of(members, &walks, &nodes);
     let unknown = unknown_of(&walks, &free, &rigid_node);
-    let mut bound_of = bounds_of(members, &unknown, &free);
+    let mut bound_of = bounds_of(members, &walks, &unknown, &free);
     pose_nodes(members, &mut nodes, &mut bound_of);
     let rigid = rigid_ids(&rigid_node, &nodes);
     let slides = slides_of(&walks, &free, &rigid_node, &nodes);
@@ -617,16 +617,21 @@ fn unknown_of(
 
 /// The most each sample's offset may move, in metres, by the unknown that names it: the member's own limit where the sample
 /// may move and zero where it may not.
-fn bounds_of(members: &[Member], unknown: &[Vec<Option<usize>>], free: &[Vec<bool>]) -> Vec<f64> {
+fn bounds_of(
+    members: &[Member],
+    walks: &[Walked],
+    unknown: &[Vec<Option<usize>>],
+    free: &[Vec<bool>],
+) -> Vec<f64> {
     let mut out: Vec<f64> = Vec::new();
-    for (member, (ids, may)) in members.iter().zip(unknown.iter().zip(free)) {
+    for ((member, walk), (ids, may)) in members.iter().zip(walks).zip(unknown.iter().zip(free)) {
         for (k, id) in ids.iter().enumerate() {
             let Some(&id) = id.as_ref() else {
                 continue;
             };
             let here = may.get(k).copied().unwrap_or(false);
             let bound = if here {
-                length_m(member.max_move_m)
+                member.limit_at(walk.along_m.get(k).copied().unwrap_or(0.0))
             } else {
                 0.0
             };
@@ -955,8 +960,8 @@ fn reach_of(member: &Member, walk: &Walked, end: usize) -> Vec<usize> {
 fn node_limit(members: &[Member], node: &Node) -> f64 {
     node.arms
         .iter()
-        .filter_map(|&(index, _)| members.get(index))
-        .map(|member| length_m(member.max_move_m))
+        .filter_map(|&(index, end)| Some((members.get(index)?, end)))
+        .map(|(member, end)| member.limit_at(if end == 0 { 0.0 } else { f64::MAX }))
         .reduce(f64::min)
         .unwrap_or(0.0)
 }

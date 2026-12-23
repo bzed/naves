@@ -219,7 +219,7 @@ With the water stage on: a road (or a railway) still lacks room to the channel o
 corridor step, and no cause is known for it. The message names the road or railway stretch, the water, how many metres of
 room are missing and over what length. The step moves whichever of the two is cheaper to move and shares the shortfall
 with the other, so a run can stay short simply because moving further costs more than it gains; a road held by the step
-itself (to keep it out of water, or from a detour) is also listed here. Move one of the two lines in the editor. Only the
+itself near that place (to keep it out of water, or from a detour) is also listed here. Move one of the two lines in the editor. Only the
 build reports them, not the GUI or the MCP tools.
 
 **`corridor_road_dropped` (information)**

@@ -1,77 +1,5 @@
 {
   "bridges": [],
-  "corridor": {
-    "after": [
-      {
-        "a": {
-          "id": "400#0",
-          "kind": "water"
-        },
-        "b": {
-          "id": "410#0",
-          "kind": "water"
-        },
-        "gap_m": -1.1960585526380236,
-        "length_m": 8.00212809971945,
-        "short_m": 3.196058552638023,
-        "summed_m2": 19.42144188655185,
-        "x": 773.4746529425012,
-        "y": 874.111652265774
-      },
-      {
-        "a": {
-          "id": "400#0",
-          "kind": "water"
-        },
-        "b": {
-          "id": "410#0",
-          "kind": "water"
-        },
-        "gap_m": -1.1960948551191621,
-        "length_m": 8.002127676910547,
-        "short_m": 3.1960948551191617,
-        "summed_m2": 19.421601740838813,
-        "x": 797.380241988652,
-        "y": 873.4890580906523
-      }
-    ],
-    "before": [
-      {
-        "a": {
-          "id": "400#0",
-          "kind": "water"
-        },
-        "b": {
-          "id": "410#0",
-          "kind": "water"
-        },
-        "gap_m": -2.5811163979960914,
-        "length_m": 27.899310896688053,
-        "short_m": 4.581116397996091,
-        "summed_m2": 127.80997815411095,
-        "x": 797.3663625393747,
-        "y": 872.956124249232
-      }
-    ],
-    "dropped": [],
-    "moved": [
-      {
-        "furthest_m": 1.0815441668767511,
-        "id": "400#0",
-        "kind": "water",
-        "length_m": 252.0,
-        "sideways_m": 1.0803287079187436
-      },
-      {
-        "furthest_m": 4.261883669223323,
-        "id": "410#0",
-        "kind": "water",
-        "length_m": 48.0,
-        "sideways_m": 4.16132542063135
-      }
-    ],
-    "reverted": []
-  },
   "edits": {
     "applied": 0,
     "bridges_replaced": 0,
@@ -252,22 +180,22 @@
       "y": 881.9804175794068
     },
     {
-      "message": "the water of 400#0 stands up to 1.68 m over the ground at the edge of its pieces along 61 m of its length: the trough does not close within the pieces' width there, so the edge of the water sheet lies on the bank",
+      "message": "the water of 400#0 stands up to 1.68 m over the ground at the edge of its pieces along 60 m of its length: the trough does not close within the pieces' width there, so the edge of the water sheet lies on the bank",
       "rule": "water_leak",
-      "x": 720.9238949439628,
-      "y": 885.7287896603788
+      "x": 720.904159264857,
+      "y": 885.751127740422
     },
     {
-      "message": "the water of 410#0 stands up to 1.71 m over the ground at the edge of its pieces along 24 m of its length: the trough does not close within the pieces' width there, so the edge of the water sheet lies on the bank",
+      "message": "the water of 410#0 stands up to 1.71 m over the ground at the edge of its pieces along 25 m of its length: the trough does not close within the pieces' width there, so the edge of the water sheet lies on the bank",
       "rule": "water_leak",
-      "x": 766.6493192209241,
-      "y": 866.3787503165479
+      "x": 760.5236415622794,
+      "y": 866.2941684003493
     },
     {
-      "message": "the water of 404#0 stands up to 1.72 m over the ground at the edge of its pieces along 15 m of its length: the trough does not close within the pieces' width there, so the edge of the water sheet lies on the bank",
+      "message": "the water of 404#0 stands up to 1.72 m over the ground at the edge of its pieces along 13 m of its length: the trough does not close within the pieces' width there, so the edge of the water sheet lies on the bank",
       "rule": "water_leak",
-      "x": 783.5851717542475,
-      "y": 880.3473052266401
+      "x": 782.4677141692533,
+      "y": 878.3757359412807
     }
   ],
   "water": {
@@ -309,24 +237,24 @@
         "fill_m3": 29.373168945319133
       },
       "river": {
-        "cut_m3": 20704.17434911068,
+        "cut_m3": 20642.365315948096,
         "fill_m3": 10.621501132845879
       },
       "stream": {
-        "cut_m3": 473.7854003906454,
+        "cut_m3": 462.34130859376984,
         "fill_m3": 0.0
       }
     },
     "rivers": {
       "culvert_km": 0.0,
       "streambed_km": 0.0,
-      "water_km": 0.4009052792502375
+      "water_km": 0.40080460812218954
     },
     "spans": 3,
     "streams": {
       "culvert_km": 0.014,
       "streambed_km": 0.0,
-      "water_km": 0.2184897641344799
+      "water_km": 0.2163896721091741
     }
   }
 }

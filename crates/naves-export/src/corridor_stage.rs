@@ -138,8 +138,23 @@ struct Guard<'a> {
     map_m: (Pt, Pt),
     /// What was refused by the solves that were kept, for the report.
     log: &'a std::sync::Mutex<GuardLog>,
-    /// The log of every solve made so far, with the lines it ended with.
-    trials: std::sync::Mutex<Vec<(Vec<Vec<Pt>>, GuardLog)>>,
+    /// The log of every solve made so far, with the lines it ended with and what it held.
+    trials: std::sync::Mutex<Vec<Trial>>,
+    /// Whether the water members are reaches that may move: then a road's move is bounded sample by sample by what it
+    /// removes, so that a road is not held whole for a detour.
+    reaches: bool,
+}
+
+/// One solve the guard saw: the lines it ended with, what it refused and what it held.
+type Trial = (Vec<Vec<Pt>>, GuardLog, Vec<Held>);
+
+/// What the guard held of one member in a solve.
+#[derive(Debug, Clone, Default, PartialEq)]
+struct Held {
+    /// The member did not move at all, though it was free.
+    whole: bool,
+    /// The windows the guard added along it.
+    windows: Vec<Hold>,
 }
 
 impl<'a> Guard<'a> {
@@ -154,39 +169,124 @@ impl<'a> Guard<'a> {
             map_m,
             log,
             trials: std::sync::Mutex::new(Vec::new()),
+            reaches: false,
         }
     }
 
     /// Notes what a solve that ended with `lines` refused.
-    fn note(&self, lines: &[Vec<Pt>], log: GuardLog) {
+    fn note(&self, lines: &[Vec<Pt>], log: GuardLog, held: Vec<Held>) {
         if let Ok(mut trials) = self.trials.lock() {
-            trials.push((lines.to_vec(), log));
+            trials.push((lines.to_vec(), log, held));
+        }
+    }
+
+    /// What the solve that ended with `lines` refused and held.
+    fn state_of(&self, lines: &[Vec<Pt>]) -> Option<(GuardLog, Vec<Held>)> {
+        let trials = self.trials.lock().ok()?;
+        trials
+            .iter()
+            .rev()
+            .find(|(of, ..)| of == lines)
+            .map(|(_, log, held)| (log.clone(), held.clone()))
+    }
+
+    /// The solve that ended with `lines` started from what an earlier one refused: `before` is its refusal too.
+    fn inherit(&self, lines: &[Vec<Pt>], before: &GuardLog) {
+        if let Ok(mut trials) = self.trials.lock()
+            && let Some((_, log, _)) = trials.iter_mut().rev().find(|(of, ..)| of == lines)
+        {
+            log.merge(before);
         }
     }
 
     /// The solve with `solution` is the one the step keeps: what it refused goes to the build's log.
     fn commit(&self, solution: &Solution) {
-        let Ok(trials) = self.trials.lock() else {
-            return;
-        };
-        let Some((_, kept)) = trials
-            .iter()
-            .rev()
-            .find(|(lines, _)| *lines == solution.lines)
-        else {
+        let Some((kept, _)) = self.state_of(&solution.lines) else {
             return;
         };
         if let Ok(mut log) = self.log.lock() {
-            for (id, at) in &kept.wet {
-                log.wet.entry(id.clone()).or_insert(*at);
-            }
-            log.long.extend(kept.long.iter().cloned());
-            for (id, knot) in &kept.knots {
-                log.knots.entry(id.clone()).or_insert(*knot);
-            }
+            log.merge(&kept);
         }
     }
 }
+
+impl GuardLog {
+    /// Adds what `other` refused; what is told already stays as it was told.
+    fn merge(&mut self, other: &GuardLog) {
+        for (id, at) in &other.wet {
+            self.wet.entry(id.clone()).or_insert(*at);
+        }
+        self.long.extend(other.long.iter().cloned());
+        for (id, knot) in &other.knots {
+            self.knots.entry(id.clone()).or_insert(*knot);
+        }
+    }
+}
+
+/// What the guard held of each member of `held`, which started as `members`.
+fn held_of(held: &[Member], members: &[Member]) -> Vec<Held> {
+    held.iter()
+        .zip(members)
+        .map(|(after, before)| Held {
+            whole: before.free && !after.free,
+            windows: after
+                .holds
+                .iter()
+                .skip(before.holds.len())
+                .cloned()
+                .collect(),
+        })
+        .collect()
+}
+
+/// `lines` with what a solve before held of them ([`Held`], in the order of the lines).
+fn held_again(lines: &[Member], held: &[Held]) -> Vec<Member> {
+    let mut out = lines.to_vec();
+    for (member, held) in out.iter_mut().zip(held) {
+        member.free &= !held.whole;
+        for window in &held.windows {
+            if !member.holds.contains(window) {
+                member.holds.push(window.clone());
+            }
+        }
+    }
+    out
+}
+
+/// The limits of the move of `member` along its line ([`Member::limits`]): at every step the shortfall near the place plus
+/// [`MOVE_SLACK_M`], so that a move is as long as what it removes and no longer.
+fn move_limits(
+    member: &Member,
+    places: &[Place],
+    at_nodes: &BTreeMap<i64, f64>,
+) -> Vec<(f64, f64)> {
+    let length = polyline_length(&member.line);
+    let steps = (length / LIMIT_STEP_M).ceil().max(1.0);
+    let mut out = Vec::new();
+    let mut t = 0.0;
+    while t <= steps {
+        let along = length * t / steps;
+        out.push((
+            along,
+            allowed_move_m(member, length, along, places, at_nodes),
+        ));
+        t += 1.0;
+    }
+    out
+}
+
+/// Gives every free road of `held` its [`move_limits`], from the shortfalls `places` of `members`.
+fn bound_moves(held: &mut [Member], members: &[Member], places: &[Vec<Place>]) {
+    let at_nodes = node_shortfalls(members, places);
+    for (member, places) in held.iter_mut().zip(places) {
+        if member.free && member.kind == Kind::Road {
+            member.limits = move_limits(member, places, &at_nodes);
+        }
+    }
+}
+
+/// The step between the limits of [`move_limits`], in metres.
+const LIMIT_STEP_M: f64 = 2.0;
 
 /// A part of a member's line that another member or an obstacle is too close to: where it lies along the line (`from` and `to`)
 /// and how far the room is short there (`short`), all in metres.
@@ -347,6 +447,10 @@ fn solve_dry_rounds(
     // shorter than that can be a detour, and the measure is a full pass over the group
     let mut places: Option<Vec<Vec<Place>>> = None;
     let mut log = GuardLog::default();
+    if guard.reaches {
+        let found = places.get_or_insert_with(|| shortfall_places(members, ground));
+        bound_moves(&mut held, members, found);
+    }
     let mut solution = {
         let _solve = tracing::debug_span!("fn.corridor.solve_dry.solve").entered();
         solve(&held, &[], ground, params)?
@@ -435,7 +539,7 @@ fn solve_dry_rounds(
             solve(&held, &[], ground, params)?
         };
     }
-    guard.note(&solution.lines, log);
+    guard.note(&solution.lines, log, held_of(&held, members));
     Ok(solution)
 }
 
@@ -1382,7 +1486,10 @@ pub fn run(
         .collect();
     let guards: Vec<Guard<'_>> = group_water
         .iter()
-        .map(|water| Guard::new(water, held.map_m, &guard_log))
+        .map(|water| Guard {
+            reaches: held.network.is_some(),
+            ..Guard::new(water, held.map_m, &guard_log)
+        })
         .collect();
     let solved: Vec<Result<Solution, CorridorError>> = groups
         .par_iter()
@@ -1432,11 +1539,24 @@ pub fn run(
         let mut resolved: Option<Solution> = None;
         if solution.moved_m.iter().any(|&moved| moved > MOVE_M) {
             let current = group_lines(group, &group_members);
+            // what the guard held in the solve before stays held in the next round (reaches only: the rounds start again
+            // from nothing otherwise, and find the same places again)
+            let mut before = guards
+                .get(k)
+                .filter(|guard| guard.reaches)
+                .and_then(|guard| guard.state_of(&solution.lines));
             let mut resolve = |lines: &[Member]| {
                 // a program that cannot be posed is no solve: the group is given back (told by the caller)
-                guards
-                    .get(k)
-                    .and_then(|guard| solve_dry(lines, guard, Some(&ground), Params::FIRST).ok())
+                let guard = guards.get(k)?;
+                let again = before
+                    .as_ref()
+                    .map_or_else(|| lines.to_vec(), |(_, held)| held_again(lines, held));
+                let solved = solve_dry(&again, guard, Some(&ground), Params::FIRST).ok()?;
+                if let Some((log, _)) = &before {
+                    guard.inherit(&solved.lines, log);
+                    before = guard.state_of(&solved.lines);
+                }
+                Some(solved)
             };
             match hold_for_crossings(
                 &current,
@@ -1564,11 +1684,14 @@ pub fn run(
                 kept_rails: &kept_rails,
                 moved_lines: &moved_lines,
             };
-            let sub_guard = Guard::new(
-                group_water.get(k).map_or(&[][..], Vec::as_slice),
-                held.map_m,
-                &guard_log,
-            );
+            let sub_guard = Guard {
+                reaches: held.network.is_some(),
+                ..Guard::new(
+                    group_water.get(k).map_or(&[][..], Vec::as_slice),
+                    held.map_m,
+                    &guard_log,
+                )
+            };
             // what each member has left of its move after the passes before: the limit bounds the move from the drawn line
             let limits: Vec<(usize, f64)> = group
                 .iter()
@@ -1892,8 +2015,11 @@ fn water_holds(members: &mut [Member], network: &FlowNetwork) {
     hold_water_crossings(members, network);
 }
 
+/// The box of a line: least x, least y, greatest x, greatest y.
+type MemberBox = (f64, f64, f64, f64);
+
 /// The box of a line, as least x, least y, greatest x, greatest y.
-fn box_of(line: &[Pt]) -> (f64, f64, f64, f64) {
+fn box_of(line: &[Pt]) -> MemberBox {
     line.iter().fold(
         (f64::MAX, f64::MAX, f64::MIN, f64::MIN),
         |(a, b, c, d), p| (a.min(p.0), b.min(p.1), c.max(p.0), d.max(p.1)),
@@ -3520,6 +3646,31 @@ fn groups_of(members: &[Member]) -> Vec<Vec<usize>> {
     for (a, _, b, _) in naves_core::corridor::neighbours(members) {
         join(&mut parent, a, b);
     }
+    // water asks water for no room, so it is no neighbour either: two reaches that can come near each other are solved in
+    // one group, so that the guard sees both
+    let waters: Vec<(usize, MemberBox, f64)> = members
+        .iter()
+        .enumerate()
+        .filter(|(_, m)| m.reach)
+        .map(|(i, m)| (i, box_of(&m.line), m.half_m + m.max_move_m))
+        .collect();
+    for (k, &(i, of, wide)) in waters.iter().enumerate() {
+        for &(j, other, far) in waters.iter().skip(k + 1) {
+            let near = wide + far;
+            if of.0 <= other.2 + near
+                && other.0 <= of.2 + near
+                && of.1 <= other.3 + near
+                && other.1 <= of.3 + near
+                && members.get(i).zip(members.get(j)).is_some_and(|(a, b)| {
+                    a.line
+                        .iter()
+                        .any(|&p| distance_to(p, &b.line).is_some_and(|d| d <= near))
+                })
+            {
+                join(&mut parent, i, j);
+            }
+        }
+    }
     // a culvert asks no room, so it is no neighbour: it joins the group of what crosses it, for the crossings to be watched
     for (c, culvert) in members.iter().enumerate().filter(|(_, m)| m.culvert) {
         let of = box_of(&culvert.line);
@@ -4316,10 +4467,10 @@ mod tests {
         let mut wet = GuardLog::default();
         wet.wet.insert("thrown".to_owned(), (1.0, 1.0));
         wet.long.insert("thrown".to_owned());
-        guard.note(&thrown, wet);
+        guard.note(&thrown, wet, Vec::new());
         let mut also = GuardLog::default();
         also.long.insert("kept".to_owned());
-        guard.note(&kept, also);
+        guard.note(&kept, also, Vec::new());
         guard.commit(&solution_of(kept));
         let told = log.lock().unwrap().clone();
         assert!(told.wet.is_empty(), "{told:?}");
@@ -4419,6 +4570,53 @@ mod tests {
         guard.commit(&kept);
         let told = log.lock().unwrap().clone();
         assert!(told.knots.is_empty(), "{told:?}");
+    }
+
+    #[test]
+    fn a_road_is_bounded_by_what_is_short_near_each_place() {
+        let road = Member::road(
+            "road",
+            along_x(0.0, 400.0, 0.0),
+            [NO_NODE, NO_NODE],
+            6.0,
+            12.0,
+        );
+        let held_road = Member {
+            free: false,
+            ..road.clone()
+        };
+        let members = [road, held_road];
+        let places = vec![vec![place(20.0, 30.0, 5.6)], Vec::new()];
+        let mut held = members.to_vec();
+        bound_moves(&mut held, &members, &places);
+        assert!((held[0].limit_at(25.0) - (5.6 + MOVE_SLACK_M)).abs() < 1e-9);
+        assert!((held[0].limit_at(300.0) - MOVE_SLACK_M).abs() < 1e-9);
+        assert!(
+            held[1].limits.is_empty(),
+            "a held road has no move to bound"
+        );
+    }
+
+    #[test]
+    fn a_solve_after_another_keeps_what_the_guard_held() {
+        let members = hairpin_beside_a_river();
+        let log = std::sync::Mutex::new(GuardLog::default());
+        let guard = Guard::new(&[], EVERYWHERE, &log);
+        let solved = solve_dry(&members, &guard, None, Params::FIRST).unwrap();
+        let (_, held) = guard.state_of(&solved.lines).unwrap();
+        assert!(
+            held[1].whole || !held[1].windows.is_empty(),
+            "the knot was held: {held:?}"
+        );
+        let again = held_again(&members, &held);
+        assert_eq!(again[1].free, !held[1].whole);
+        assert!(held[1].windows.iter().all(|w| again[1].holds.contains(w)));
+        // and the log of the solve before goes with the next one
+        let mut before = GuardLog::default();
+        before.long.insert("road".to_owned());
+        guard.inherit(&solved.lines, &before);
+        guard.commit(&solved);
+        assert!(log.lock().unwrap().long.contains("road"));
     }
 
     #[test]
