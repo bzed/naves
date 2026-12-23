@@ -1092,6 +1092,14 @@ impl<'a> Ctx<'a> {
 }
 
 impl Ctx<'_> {
+    /// Whether one of the species `names` can be planted here: it has a model of the leaf type, whatever its size. A
+    /// name without one (`Abies alba`) counts as no name, as it does for the planting.
+    fn any_usable(&self, names: &[String], leaf: Option<Leaf>, grown: Grown) -> bool {
+        names
+            .iter()
+            .any(|name| self.has(name, leaf, uncut(self.flags), grown))
+    }
+
     /// Whether the species `name` has a model here (see [`has_model`]).
     fn has(&self, name: &str, leaf: Option<Leaf>, flags: Flags, grown: Grown) -> bool {
         let cached = self.cache.and_then(|c| {
@@ -1514,16 +1522,27 @@ pub(super) fn choose(
     };
     let edge = base == "forest_edge";
     // (only a mapped tree or row names a species after the `/`: the belt's fills name their kind there)
-    let named = matches!(base, "single_tree" | "tree_row") && !parse_suffix(suffix).0.is_empty();
-    model.map(|model| pine_high(&ctx, named, edge, at, model))
+    let tagged = if matches!(base, "single_tree" | "tree_row") {
+        parse_suffix(suffix)
+    } else {
+        (Vec::new(), None)
+    };
+    model.map(|model| pine_high(&ctx, &tagged, edge, at, model))
 }
 
 /// Pine high, spruce low (measured density design 10): on a temperate map with the alpine profile and the default
 /// bands, a needleleaved tree in the last [`PINE_FROM_REAL_M`] below the size line becomes a pine
 /// ([`DWARF_PINE_SPECIES`]) of its size, stand and variant, with a chance that rises evenly from 0 to
-/// [`PINE_AT_LINE`] at the line. A species that OpenStreetMap names, for the forest area or the tree itself
-/// (`named`), wins, and a model without a pine of its kind stays.
-fn pine_high(ctx: &Ctx<'_>, named: bool, edge: bool, at: (f64, f64), model: String) -> String {
+/// [`PINE_AT_LINE`] at the line. A species that OpenStreetMap names, for the forest area or the tree itself (`tagged`:
+/// the names and the leaf type of a mapped tree or row), wins where it can be planted, and a model without a pine of
+/// its kind stays.
+fn pine_high(
+    ctx: &Ctx<'_>,
+    tagged: &(Vec<String>, Option<Leaf>),
+    edge: bool,
+    at: (f64, f64),
+    model: String,
+) -> String {
     let input = ctx.input;
     let project = input.project;
     if project.climate != Climate::Temperate
@@ -1535,7 +1554,11 @@ fn pine_high(ctx: &Ctx<'_>, named: bool, edge: bool, at: (f64, f64), model: Stri
     let below = super::below_size_line_m(input, ctx.site.effective_m);
     let chance = PINE_AT_LINE * ((PINE_FROM_REAL_M - below) / PINE_FROM_REAL_M).clamp(0.0, 1.0);
     let seed = project.vegetation.seed;
-    if place_roll(seed, "pine", at) >= chance || named || !input.forest.osm_species(at).is_empty() {
+    let grown = if edge { Grown::Edge } else { Grown::Forest };
+    if place_roll(seed, "pine", at) >= chance
+        || ctx.any_usable(&tagged.0, tagged.1.or(ctx.osm_leaf), grown)
+        || ctx.any_usable(input.forest.osm_species(at), ctx.osm_leaf, grown)
+    {
         return model;
     }
     let Some(own) = input.tags.get(&model.to_lowercase()).filter(|t| {

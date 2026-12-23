@@ -29,7 +29,9 @@ use naves_core::vegetation::bands::{
     TreeLineProfile, Wander, band_index_for, default_bands_for, effective_height_m, is_belt,
     position_roll, with_tree_line,
 };
-use naves_core::vegetation::fills::{VegetationInput, share_at, stand_bands};
+use naves_core::vegetation::fills::{
+    VegetationInput, choose_model, project_presets, share_at, stand_bands,
+};
 use naves_core::vegetation::measured::{
     MeasuredCover, highest_trees_m, spacing_for_cover, tree_limit_m,
 };
@@ -1636,6 +1638,54 @@ fn needle_trees_become_pines_towards_the_size_line() {
         wood_of(p)
     };
     assert!(pine_share(1990.0, boreal) <= 0.0);
+}
+
+/// The share of pines among the needleleaved trees that the fill `id` (a mapped tree or row with its tags) plants on
+/// a flat meadow at 1990 m, at the tree line.
+fn mapped_pine_share(id: &str) -> f64 {
+    let mut v = wood_of(project());
+    v.hm.h.iter_mut().for_each(|h| *h = 1990.0);
+    let input = v.input();
+    let mut preset = project_presets(&v.p)[id.split('/').next().unwrap()].clone();
+    id.clone_into(&mut preset.id);
+    let (mut pines, mut needles) = (0_usize, 0_usize);
+    for i in 0..2000_u32 {
+        let at = (f64::from(i % 50) * 19.0, f64::from(i / 50) * 23.0);
+        let r = f64::from(i) * 0.618_033_988_749_894_9 % 1.0;
+        if let Some(model) = choose_model(&input, &preset, at, r) {
+            let t = &v.tags[&model];
+            if t.leaf == Leaf::Needleleaved {
+                needles += 1;
+                pines += usize::from(t.species.starts_with("pinus"));
+            }
+        }
+    }
+    assert!(needles > 300, "{id}: {needles}");
+    pines as f64 / needles as f64
+}
+
+#[test]
+fn a_species_without_a_model_counts_as_untagged_for_the_pines() {
+    let area = |species: &'static str| {
+        move |p: Project| {
+            let mut v = calibration_forest(species);
+            v.p.vegetation.seed = p.vegetation.seed;
+            v
+        }
+    };
+    let untagged = pine_share(1990.0, wood_of);
+    let unknown = pine_share(1990.0, area("Abies alba"));
+    assert!((unknown - untagged).abs() < 0.08, "{unknown} of {untagged}");
+    assert!(pine_share(1990.0, area("Picea abies")) <= 0.0);
+    for kind in ["single_tree", "tree_row"] {
+        let untagged = mapped_pine_share(&format!("{kind}/needleleaved"));
+        let unknown = mapped_pine_share(&format!("{kind}/abiesalba,needleleaved"));
+        println!("{kind}: {unknown:.3} of {untagged:.3}");
+        assert!(untagged > 0.7, "{untagged}");
+        assert!((unknown - untagged).abs() < 0.08, "{unknown} of {untagged}");
+        let named = mapped_pine_share(&format!("{kind}/piceaabies,needleleaved"));
+        assert!(named <= 0.0, "{named}");
+    }
 }
 
 /// The larches and spruces of the belt's fill `preset` on a flat belt at 2050 m, with the default bands or the same
