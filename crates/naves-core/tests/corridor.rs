@@ -4918,6 +4918,31 @@ fn a_line_that_is_no_reach_gets_no_marked_zone() {
 }
 
 #[test]
+fn water_that_is_only_measured_asks_the_room_of_the_drawn_heights() {
+    // with the water stage off the step makes the same moves as without any of this: the room of the slope is read where
+    // the lines are drawn
+    let road = straight_road(0.0, 300.0, 9.0);
+    let stream = Member {
+        free: false,
+        ..waterway(WaterClass::Stream, 0.0, 300.0, 0.0)
+    };
+    let drawn = room(&road, 0.0, &stream, 0.0, false, 0.4 * 9.0);
+    let slope = |p: (f64, f64)| 0.4 * p.1;
+    let s = solve(
+        &[road.clone(), stream],
+        &[],
+        Some(&Ground(&slope)),
+        Params::FIRST,
+    )
+    .unwrap();
+    let road_y = y_at(&s.lines[0], 150.0);
+    assert!(
+        road_y > 9.5 && road_y < drawn + 0.3,
+        "the road went to {road_y} m for {drawn} m of room as drawn"
+    );
+}
+
+#[test]
 fn two_reaches_ask_each_other_for_no_room() {
     let along = |id: &str, y: f64, nodes| reach(id, (0.0, y), (100.0, y), nodes);
     let mut members = vec![along("a", 0.0, [1, 2]), along("b", 3.0, [3, 4])];
@@ -4935,7 +4960,8 @@ fn the_room_of_a_slope_is_met_where_the_lines_end_up() {
     // road over the stream, so the room the slope takes grows with the move
     for y in [7.0, 9.0] {
         let road = straight_road(0.0, 300.0, y);
-        let stream = waterway(WaterClass::Stream, 0.0, 300.0, 0.0);
+        let mut stream = waterway(WaterClass::Stream, 0.0, 300.0, 0.0);
+        stream.reach = true;
         let slope = |p: (f64, f64)| 0.25 * p.1;
         let s = solve(&[road, stream], &[], Some(&Ground(&slope)), Params::FIRST).unwrap();
         // the lines' own ends have no row: only the runs between them are looked at

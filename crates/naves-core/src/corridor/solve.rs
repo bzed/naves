@@ -84,7 +84,7 @@
 //! lake instead of deeper into it, and the room it lacks in the meantime is reported. And where the room depends on the height between two members (spec
 //! 4.2), a row asks for the room with the slope of the ground only where a pair would be short with it — the neighbourhood
 //! itself is decided on level ground (the plan's ruling), so a row does not ask for slope room the measurement would not
-//! report. Beside water the height difference follows the move instead: two rows of the pair's slack, one for each side
+//! report. Beside a reach the height difference follows the move instead: two rows of the pair's slack, one for each side
 //! the other member may stand higher, carry the gradient of the ground at both places, also for a pair that is not short
 //! yet, so that a move towards higher ground asks the room it will need there.
 //!
@@ -1445,8 +1445,9 @@ fn room_from(
     let along_b = along_m(walk_b, low, high, blend);
     let level = room(member_a, along_a, member_b, along_b, left, 0.0)
         .max(room(member_b, along_b, member_a, along_a, !left, 0.0));
-    // beside water the height difference is a row of its own that follows the move ([`slope_rows`])
-    let follows = member_a.kind == Kind::Water || member_b.kind == Kind::Water;
+    // beside a reach the height difference is a row of its own that follows the move ([`Sloped`]); water that is only
+    // measured (the water stage off) keeps the drawn heights
+    let follows = member_a.reach || member_b.reach;
     let need = match ground {
         Some(_) if follows => level,
         Some(ground) => {
