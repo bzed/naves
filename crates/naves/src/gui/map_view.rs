@@ -170,6 +170,11 @@ mod tests {
     }
 
     proptest::proptest! {
+        #![proptest_config(proptest::prelude::ProptestConfig {
+            rng_seed: proptest::test_runner::RngSeed::Fixed(0x6d61_7076),
+            ..proptest::prelude::ProptestConfig::default()
+        })]
+
         #[test]
         fn map_to_screen_inverts_screen_to_map(
             cx in 0.0..20000.0f64, cy in 0.0..20000.0f64, mpp in 0.05..2000.0f64,

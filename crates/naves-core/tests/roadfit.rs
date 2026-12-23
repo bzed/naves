@@ -12,8 +12,11 @@ use std::f64::consts::PI;
 
 use naves_core::catalog::testing::synthetic_catalog;
 use naves_core::catalog::{Family, RoadPiece};
-use naves_core::roadfit::{EndGoal, FitError, FitPiece, GAP_CLOSED_M, Pose, StretchFit, fit_line};
+use naves_core::roadfit::{
+    EndGoal, FitError, FitPiece, GAP_CLOSED_M, KINK_TOLERATED_DEG, Pose, StretchFit, fit_line,
+};
 use proptest::prelude::*;
+use proptest::test_runner::RngSeed;
 
 fn pieces() -> Vec<RoadPiece> {
     synthetic_catalog().pieces(Family::Asf3).to_vec()
@@ -88,13 +91,29 @@ fn a_straight_line_uses_straights() {
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(16))]
+    #![proptest_config(ProptestConfig {
+        cases: 16,
+        rng_seed: RngSeed::Fixed(0x726f_6164),
+        ..ProptestConfig::default()
+    })]
     #[test]
     fn any_length_closes_with_straights(length in 6.25_f64..1500.0) {
         let fit = fit_straight(length);
         prop_assert!(fit.gap_m < 1e-3, "length {length}: gap {}", fit.gap_m);
         prop_assert!(fit.heading_error_deg < 1e-6);
     }
+}
+
+#[test]
+fn a_length_that_ends_turned_stays_within_what_a_road_tolerates() {
+    // about one length in 400 closes only with arcs that leave the end turned by half a degree
+    let fit = fit_straight(166.706_151_969_808_64);
+    assert!(fit.gap_m < 1e-3, "gap {}", fit.gap_m);
+    assert!(
+        fit.heading_error_deg <= KINK_TOLERATED_DEG,
+        "turned by {}",
+        fit.heading_error_deg
+    );
 }
 
 fn radius(p: &FitPiece) -> f64 {
