@@ -98,8 +98,13 @@ fn lake(x0: f64, y0: f64, x1: f64, y1: f64) -> Lake {
 }
 
 fn run(features: &[Feature], network: &FlowNetwork) -> FittedGraph {
+    run_with(features, network, false)
+}
+
+/// [`run`] with the rail stage on or off.
+fn run_with(features: &[Feature], network: &FlowNetwork, rail: bool) -> FittedGraph {
     let stages = Stages {
-        rail: false,
+        rail,
         water: true,
         corridor: true,
         ..Stages::DEFAULT
@@ -412,5 +417,65 @@ fn a_culvert_holds_the_stream_that_joins_it() {
             .after
             .iter()
             .all(|run| run.a != culvert && run.b != culvert)
+    );
+}
+
+/// A single track that crosses the stream at x = 120.
+fn track() -> Feature {
+    Feature {
+        id: "osm/way/90/0".to_owned(),
+        way_id: 90,
+        source: Source::Osm,
+        kind: FeatureKind::Rail {
+            set: Family::Rail,
+            trackbed_only: false,
+            bridge: false,
+            tunnel: false,
+            service: None,
+            layer: 0,
+            tracks: 1,
+        },
+        points: vec![(120.0, 180.0), (120.0, 330.0)],
+        nodes: vec![91, 92],
+    }
+}
+
+/// The two ends of a road of 20 m between two nodes move at most 15 % of its length against each other (spec 5.5): the
+/// road beside the track gives way to it, and the link that leads off it takes its other end along.
+#[test]
+fn a_short_link_s_ends_move_together_with_the_water_stage_on() {
+    let mut track = track();
+    track.points = vec![(60.0, 150.0), (460.0, 150.0)];
+    let mut link = road(82, [1, 2], &[(220.0, 155.0), (220.0, 175.0)]);
+    if let FeatureKind::Road { family, .. } = &mut link.kind {
+        *family = Family::Grav;
+    }
+    let features = [
+        track,
+        road(81, [10, 1], &[(100.0, 155.0), (220.0, 155.0)]),
+        link,
+        road(83, [2, 11], &[(220.0, 175.0), (340.0, 175.0)]),
+    ];
+    // no water near: the water stage is on, so the network is there
+    let fitted = run_with(&features, &net(Vec::new(), Vec::new()), true);
+    let link = fitted
+        .built
+        .stretches
+        .iter()
+        .find(|s| s.id.starts_with("82:"))
+        .expect("the link");
+    let (a, b) = (link.points[0], link.points[link.points.len() - 1]);
+    let (near, far) = if a.1 < b.1 { (a, b) } else { (b, a) };
+    assert!(
+        near.1 > 156.0,
+        "the road beside the track gave way: {near:?}"
+    );
+    let swing = (
+        (far.0 - near.0).abs(),
+        (far.1 - 175.0 - (near.1 - 155.0)).abs(),
+    );
+    assert!(
+        swing.0 <= 3.01 && swing.1 <= 3.01,
+        "the ends swing {swing:?}"
     );
 }

@@ -3805,6 +3805,19 @@ fn a_cause_of_a_part_holds_that_part_of_its_run_only() {
     assert_ne!(found[0].cause_in_words(), "");
 }
 
+/// The parts name the holds where they were found, on the line each was made on; the members' own holds are told in the
+/// metres of the drawn line and the runs in those of the moved one, so they are not read a second time.
+#[test]
+fn with_parts_the_members_holds_are_not_read_a_second_time() {
+    let members = [
+        held(bed_rail(), 0.0, 400.0, Cause::Bridge, "bridge/1"),
+        beside(),
+    ];
+    let (found, unexplained) = exceptions_with(&members, &one_run(), &[], &[], &[]);
+    assert!(found.is_empty(), "{found:?}");
+    assert_eq!(unexplained.len(), 1, "{unexplained:?}");
+}
+
 #[test]
 fn every_cause_has_its_exception() {
     // the causes the members' holds carry

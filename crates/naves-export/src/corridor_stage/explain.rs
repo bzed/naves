@@ -17,14 +17,23 @@ use super::{
 };
 
 /// Whether the line of `member`, drawn as `drawn`, still lies as drawn at `along` metres of it. The solve holds samples
-/// [`STEP_M`] apart, so at the edge of a hold the line may bend away by what its tightest bend allows over one step.
-fn lies_as_drawn(member: &Member, drawn: &[Pt], along: f64) -> bool {
-    let edge = if member.min_radius_m > 0.0 {
+/// [`STEP_M`] apart, so at the edge of a hold (`at_edge`, [`near_edge`]) the line may bend away by what its tightest bend
+/// allows over one step.
+fn lies_as_drawn(member: &Member, drawn: &[Pt], along: f64, at_edge: bool) -> bool {
+    let edge = if at_edge && member.min_radius_m > 0.0 {
         STEP_M * STEP_M / (2.0 * member.min_radius_m)
     } else {
         0.0
     };
     distance_to(point_along(drawn, along), &member.line).unwrap_or(0.0) <= BOUND_M + edge
+}
+
+/// Whether `along` lies within [`STEP_M`] of an end of the hold from `from_m` to `to_m` that is inside the line of `length`
+/// metres: an end of the line is a node or a dead end, where the solve has a sample and nothing is in between.
+fn near_edge((from_m, to_m): (f64, f64), along: f64, length: f64) -> bool {
+    [from_m, to_m]
+        .into_iter()
+        .any(|edge| edge > 1e-6 && edge < length - 1e-6 && (along - edge).abs() <= STEP_M)
 }
 
 /// The holds the guard added to `members`, which `held` now are, by id: the windows, and the whole line of a member that no
@@ -139,7 +148,9 @@ struct Bounds {
 }
 
 impl Explain<'_> {
-    /// The causes of the runs of `after`, as [`naves_core::corridor::exceptions_with`] takes them.
+    /// The causes of the runs of `after`, as [`naves_core::corridor::exceptions_with`] takes them. This is the cause path
+    /// with water; without it the causes come from [`naves_core::corridor::exceptions`] in
+    /// [`super::run`], which reads the members' holds itself.
     pub(super) fn parts(&self, after: &[Run]) -> Vec<(usize, f64, f64, Cause, String)> {
         let drawn: Vec<Member> = self
             .members
@@ -220,7 +231,10 @@ impl Explain<'_> {
             return;
         }
         let length = polyline_length(drawn);
-        let stays = |along: f64| lies_as_drawn(member, drawn, along);
+        // a node is a sample of the solve; only the end of a hold between two samples lets the line bend
+        let stays = |along: f64, hold: (f64, f64)| {
+            lies_as_drawn(member, drawn, along, near_edge(hold, along, length))
+        };
         // each place that stays: where it is along the line, from and to, and what holds it
         let mut stay: Vec<(f64, f64, Cause, &str)> = self
             .holds_of(member)
@@ -230,7 +244,7 @@ impl Explain<'_> {
             .collect();
         for (end, node) in member.nodes.iter().enumerate() {
             let at = if end == 0 { 0.0 } else { length };
-            if *node == NO_NODE || !stays(at) {
+            if *node == NO_NODE || !lies_as_drawn(member, drawn, at, false) {
                 continue;
             }
             for (arm, line) in self.members.iter().zip(self.drawn) {
@@ -257,7 +271,10 @@ impl Explain<'_> {
             let near = t.clamp(from, to);
             let d = (t - near).abs();
             // inside the hold the direct cause tells it; a hold the line has moved in keeps nothing
-            if d > 0.0 && stays(near) && moved >= d * d / (2.0 * member.min_radius_m) - BOUND_M {
+            if d > 0.0
+                && stays(near, (from, to))
+                && moved >= d * d / (2.0 * member.min_radius_m) - BOUND_M
+            {
                 found.insert((cause, by.to_owned()));
             }
         }
@@ -296,9 +313,17 @@ impl Explain<'_> {
         // a hold is the cause only where the line lies as drawn: one of a solve before a later pass moved it holds nothing.
         // The member's own holds are named here too: the lines a run is measured on are the moved ones, whose metres are
         // not the drawn line's that a hold is told in
-        let stayed = lies_as_drawn(member, drawn, t);
+        let length = polyline_length(drawn);
         for hold in self.holds_of(member) {
-            if stayed && hold.from_m <= t && t <= hold.to_m {
+            if hold.from_m <= t
+                && t <= hold.to_m
+                && lies_as_drawn(
+                    member,
+                    drawn,
+                    t,
+                    near_edge((hold.from_m, hold.to_m), t, length),
+                )
+            {
                 found.insert((hold.cause, hold.by.clone()));
             }
         }

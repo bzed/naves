@@ -1999,7 +1999,8 @@ pub fn run(
     });
     // a run whose cause the step knows is a `corridor_exception`; one it cannot explain stays a `road_rail_conflict`
     let (refused, (exceptions, unexplained)) = if held.network.is_some() {
-        // with water each cause covers the part of each run it was found at
+        // with water each cause covers the part of each run it was found at: `Explain::parts` finds them, the members'
+        // holds among them. The other path, without water, is the `else` below, where `exceptions` reads the holds
         let parts = Explain {
             members: &group_members,
             drawn: &drawn,
@@ -2030,6 +2031,8 @@ pub fn run(
         );
         (refused, told)
     } else {
+        // the path without water: the refusals hold whole runs and `exceptions` reads the members' holds. With water the
+        // causes are found by `Explain::parts` (above) and `exceptions_with` reads no hold
         let refused = refused_runs(&refused_members, &group_members, &after);
         let told = naves_core::corridor::exceptions(&group_members, &after, &kept, &refused);
         (refused, told)
@@ -5049,6 +5052,21 @@ mod tests {
                 .iter()
                 .any(|part| part.3 == Cause::Crossing && part.2 - part.1 > 15.0),
             "{parts:?}"
+        );
+    }
+
+    /// The sampling moves a line at the edge of a hold only: inside a window a line that moved 1.1 m is not held.
+    #[test]
+    fn a_window_in_whose_middle_the_line_moved_holds_nothing_there() {
+        let line: Vec<Pt> = along_x(100.0, 400.0, -1.1);
+        assert_eq!(
+            bend_parts_of(line, vec![crossing_hold(0.0, 200.0)], None),
+            []
+        );
+        let line: Vec<Pt> = along_x(100.0, 400.0, -0.4);
+        assert_ne!(
+            bend_parts_of(line, vec![crossing_hold(0.0, 200.0)], None),
+            []
         );
     }
 

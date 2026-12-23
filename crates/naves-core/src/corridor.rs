@@ -340,11 +340,15 @@ pub fn exceptions(
     kept: &[KeptInBed],
     refused: &[(usize, Cause, String)],
 ) -> (Vec<Exception>, Vec<Run>) {
-    exceptions_with(members, left, kept, refused, &[])
+    explain_runs(members, left, kept, refused, &[], true)
 }
 
-/// [`exceptions`] with `parts`: causes that hold a part of one run only, as the run's index in `left`, from where to where
-/// in the metres of the line the run is measured along, the cause and the id of what holds it.
+/// [`exceptions`] for a stage that found the causes of the runs itself: `parts` are causes that hold a part of one run
+/// only, as the run's index in `left`, from where to where in the metres of the line the run is measured along, the cause
+/// and the id of what holds it.
+///
+/// The members' own [`Hold`]s are **not** read: they are told in the metres of the line a member was drawn on, and the runs
+/// are measured on the moved one. The stage names them in `parts`, where it found them.
 #[must_use]
 pub fn exceptions_with(
     members: &[Member],
@@ -352,6 +356,18 @@ pub fn exceptions_with(
     kept: &[KeptInBed],
     refused: &[(usize, Cause, String)],
     parts: &[(usize, f64, f64, Cause, String)],
+) -> (Vec<Exception>, Vec<Run>) {
+    explain_runs(members, left, kept, refused, parts, false)
+}
+
+/// [`exceptions`] and [`exceptions_with`]; `holds` says whether the members' own holds are causes here.
+fn explain_runs(
+    members: &[Member],
+    left: &[Run],
+    kept: &[KeptInBed],
+    refused: &[(usize, Cause, String)],
+    parts: &[(usize, f64, f64, Cause, String)],
+    holds: bool,
 ) -> (Vec<Exception>, Vec<Run>) {
     let mut found: Vec<Exception> = Vec::new();
     let mut unexplained: Vec<Run> = Vec::new();
@@ -377,12 +393,12 @@ pub fn exceptions_with(
             }
         }
         // the holds of either member, over the part of the run each covers
-        for hold in &a.holds {
+        for hold in a.holds.iter().filter(|_| holds) {
             if let Some((from, to)) = run.overlap(hold.from_m, hold.to_m) {
                 causes.push((from, to, hold.cause, hold.by.clone()));
             }
         }
-        for hold in &b.holds {
+        for hold in b.holds.iter().filter(|_| holds) {
             if let Some((from, to)) = run.overlap_read_on(a, b, hold.from_m, hold.to_m) {
                 causes.push((from, to, hold.cause, hold.by.clone()));
             }
