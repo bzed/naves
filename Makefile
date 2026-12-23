@@ -55,6 +55,7 @@ fuzz:
 
 # The child-process tests need the example agent, built with the coverage flags, in the coverage target folder.
 llvm-cov-examples:
+	@$(CARGO) nextest --version >/dev/null 2>&1 || { echo "cargo-nextest is missing: cargo install cargo-nextest --locked"; exit 1; }
 	$(CARGO) llvm-cov clean --workspace
 	eval "$$($(CARGO) llvm-cov show-env --export-prefix)" && CARGO_TARGET_DIR=$(CARGO_TARGET_DIR)/llvm-cov-target $(CARGO) build --workspace --examples $(LOCKED)
 
@@ -92,7 +93,8 @@ deb:
 	lintian --fail-on error,warning ../naves_*.changes
 
 # While working: only the steps and crates that the changes since main can affect, no fuzzing, no coverage.
-# BASE=<ref> compares with another commit. The default check before a push; `make check` runs in CI.
+# BASE=<ref> compares with another commit. The default check before a push; CI runs the steps of `make check`,
+# the coverage only on main.
 fastcheck:
 	PYTHONDONTWRITEBYTECODE=1 python3 tools/fastcheck/fastcheck.py $(if $(BASE),--base $(BASE))
 

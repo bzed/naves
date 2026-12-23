@@ -72,8 +72,8 @@ Maintainer, 2026-12-23: **A and C together, "for now"**. B is not needed while c
 ## 8. Results
 
 Measured on pull request #80 at `e45fc348`, with coverage still on. *Before* is the last run of pull request #78
-(`de35574a`), whose crates are identical. One run each; runners differ in speed, `check` alone took 34 to 62 min
-before.
+(`de35574a`), whose crates are identical (not the 51 min run that section 7 compares with; that was an earlier one).
+One run each; runners differ in speed, `check` alone took 34 to 62 min before.
 
 | Job | Before (run 51371544482) | After (run 51405418337) |
 |---|---|---|

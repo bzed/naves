@@ -120,7 +120,8 @@ skill has `make-server-tree.sh`, `free-ports.sh` and `dayz-client-headless.sh`).
   (`cargo install cargo-nextest --locked`).
 - CI measures the coverage only on pushes to `main` (maintainer decision 2026-12-23, "for now"); after a merge,
   look at that job, and when it is red, fixing it comes before other work. It uploads the report to **Codecov**
-  with `codecov/codecov-action` **v7 or newer**. `codecov.yml`:
+  with `codecov/codecov-action` **v7 or newer**. Both Codecov checks therefore appear only on commits of `main`,
+  and a red one is treated like a red job. `codecov.yml`:
   - `project`, `main`: `target: auto`, `threshold: 0.1%`. A push to `main` may differ from its parent by the
     noise of a run (a few lines are reached or not depending on timing; 0.02 % has been seen), not by more
     (and `make cover` in CI still enforces the 85 % floor);
