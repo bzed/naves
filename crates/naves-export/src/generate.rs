@@ -10976,7 +10976,7 @@ mod tests {
         let told: Vec<(Rule, f64)> = found.iter().map(|v| (v.rule, v.at.0)).collect();
         assert_eq!(
             told,
-            [(Rule::RoadInWater, 8.0), (Rule::CorridorException, 16.0)],
+            [(Rule::CorridorException, 16.0), (Rule::RoadInWater, 8.0)],
             "{found:?}"
         );
     }
