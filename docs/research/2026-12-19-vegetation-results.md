@@ -312,6 +312,8 @@ default changes in `fills.rs`.
    the first-round table (58, 72, 90 s) and not re-measured at 3064139a.
 4. **Not looked at by eye:** 0.5 sheets 2 and 4 to 7, 0.25 sheets 1, 2 and 5 to 7.
 5. **Power line strip** at site 33: no strip seen, dense trees; a defect or a site off the line, not judged.
+   *Answered 2026-12-22:* the site is on the line and the rule worked, but the strip of 8 m closes under the crowns, and no pole
+   or wire marks it. See `docs/superpowers/specs/2026-12-22-power-lines-design.md`, 3.3.
 6. **In-game map:** circles only at the 0.05 scale, no forest fill; not addressed.
 7. **Cold map:** the rectangular patch of white flowers with straight edges (site 4) looks artificial.
 8. **Follow-ups named by the maintainer:** random areas of dense pines at the tree line (the belt is an even sprinkle),
