@@ -20,8 +20,9 @@ mod common;
 use std::collections::BTreeSet;
 
 use common::{
-    MAP_M, assert_golden, assert_report_golden, build_digests, golden_text, project_water,
-    project_water_end_to_end, project_water_no_roads, quiet, setup, stages, without_report,
+    MAP_M, assert_golden, assert_report_golden, build_digests, golden_text, height_sums,
+    project_water, project_water_end_to_end, project_water_no_roads, quiet, setup, stages,
+    without_report,
 };
 use naves_core::corridor::WaterClass;
 use naves_core::edits::{By, NewObjectEdit, ObjectAction, ObjectEdits};
@@ -93,7 +94,8 @@ fn with_water_off_the_build_is_unchanged() {
     };
     let on = generate_with(&proj, &p, &env.tools(), water_on, &quiet).unwrap();
     // by value first: where the digests differ on another machine, this says what moved and by how much
-    assert_golden("water_on_golden.txt", &golden_text(&on));
+    let by_value = golden_text(&on) + &height_sums(&on.heightmap);
+    assert_golden("water_on_golden.txt", &by_value);
     assert_golden(
         "water_on_digests.txt",
         &without_report(&build_digests(&on, &proj, &env, water_on)),

@@ -21,6 +21,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex};
 
 use naves_core::edits::{By, ElementId, WayAction, WayEdit, WayEdits};
+use naves_core::heightmap::Heightmap;
 use naves_core::project::Project;
 use naves_export::generate::{Generated, Stages};
 pub use naves_export::testing::FakeEnv;
@@ -2135,6 +2136,28 @@ pub fn copy_dir(from: &Path, to: &Path) {
         let entry = entry.unwrap();
         std::fs::copy(entry.path(), to.join(entry.file_name())).unwrap();
     }
+}
+
+/// The side of a block of [`height_sums`], in samples.
+const HEIGHT_BLOCK: usize = 32;
+
+/// The terrain heights by value: the sum of each block of [`HEIGHT_BLOCK`] samples squared, in metres, one line for each. A
+/// digest says only that a height differs; this says where and by how much, and its one unit of tolerance
+/// ([`golden_difference`]) is a centimetre over a block, more than the rounding of its samples adds up to.
+pub fn height_sums(map: &Heightmap) -> String {
+    use std::fmt::Write as _;
+    let size = usize::try_from(map.size).unwrap();
+    let mut text = String::new();
+    for row in (0..size).step_by(HEIGHT_BLOCK) {
+        for col in (0..size).step_by(HEIGHT_BLOCK) {
+            let sum: f64 = (row..(row + HEIGHT_BLOCK).min(size))
+                .flat_map(|r| (col..(col + HEIGHT_BLOCK).min(size)).map(move |c| r * size + c))
+                .map(|index| f64::from(map.h[index]))
+                .sum();
+            writeln!(text, "heights {col} {row} {sum:.2}").unwrap();
+        }
+    }
+    text
 }
 
 /// The digests of everything a generation and a build of it make, as one text of `what sha256` lines: the heightmap's
