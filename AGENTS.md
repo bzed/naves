@@ -42,11 +42,16 @@ builds with `--locked`.
 - Temporary files and folders are made with random names (`tempfile` crate or `mktemp -d`), never at a fixed
   path in `/tmp` or `/var/tmp` (symlink attacks). Build output stays in the checkout (`target/`).
 - Worktrees go under the main checkout, `.worktrees/<name>` (git-ignored), each with its own `target/`;
-  `git worktree remove` deletes the build with it. To start without rebuilding every dependency, copy the
-  main checkout's build on a copy-on-write filesystem (btrfs, XFS):
-  `mkdir -p .worktrees/<name>/target && cp -a --reflink=always target/debug .worktrees/<name>/target/`.
+  `git worktree remove` deletes the build with it. On btrfs make `target/` a subvolume of its own before the first
+  build (no root needed): `btrfs subvolume create .worktrees/<name>/target`, elsewhere `mkdir`. Snapshots of `/home`
+  leave nested subvolumes out; otherwise they keep every deleted build file, and that has filled the disk. To start
+  without rebuilding every dependency, copy the main checkout's build on a copy-on-write filesystem (btrfs, XFS):
+  `cp -a --reflink=always target/debug .worktrees/<name>/target/`.
   Never fall back to a plain copy (`--reflink=auto`): the build is hundreds of GB. Cargo rebuilds the
   workspace crates in the new worktree (its files are newer) and reuses the dependencies.
+- Agents build and test with `CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_INCREMENTAL=0`: a full test
+  build then writes about 2 GB instead of more than 100 GB. Check `df -h` before a full build. Leave the variables out
+  only for a build that needs debug info, and for `target/debug/naves` in the main checkout.
 - Local DayZ test servers never use the default ports.
 - Linux first; everything except clearly marked platform code must also build on Windows.
 - **Reuse before you write:** check for an existing crate before implementing anything, and review it
