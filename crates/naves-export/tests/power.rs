@@ -52,6 +52,8 @@ struct Opts {
     forest: bool,
     /// A `minor_line` of four poles from south to north that crosses the road at 500 m east.
     crossing: bool,
+    /// Two `power=line` ways apart from each other, at 700 and 750 m north.
+    high_lines: bool,
 }
 
 const ALL: Opts = Opts {
@@ -60,6 +62,7 @@ const ALL: Opts = Opts {
     osm: true,
     forest: false,
     crossing: false,
+    high_lines: false,
 };
 
 fn project(proj: &Path, opts: Opts) -> Project {
@@ -85,6 +88,13 @@ fn project(proj: &Path, opts: Opts) -> Project {
             put(id, 500.0, y);
         }
         ways.push((41, vec![500, 501, 502, 503], vec![("power", "minor_line")]));
+    }
+    if opts.high_lines {
+        for (way, first, y) in [(42, 600, 700.0), (43, 610, 750.0)] {
+            put(first, 100.0, y);
+            put(first + 1, 900.0, y);
+            ways.push((way, vec![first, first + 1], vec![("power", "line")]));
+        }
     }
     if opts.forest {
         for (id, x, y) in [
@@ -305,6 +315,27 @@ fn switched_off_the_world_is_unchanged() {
 }
 
 #[test]
+fn high_voltage_lines_are_told_of_while_the_stage_is_on() {
+    let warning = "2 high-voltage line(s) are not built yet";
+    let told = |generated: &Generated| {
+        generated
+            .warnings
+            .iter()
+            .filter(|w| w.contains("high-voltage"))
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    let map = Map::new(Opts {
+        high_lines: true,
+        ..ALL
+    });
+    assert_eq!(told(&map.generate(on())), [warning]);
+    assert_eq!(told(&map.generate(off())), Vec::<String>::new());
+    let without = Map::new(ALL);
+    assert_eq!(told(&without.generate(on())), Vec::<String>::new());
+}
+
+#[test]
 fn poles_and_wires_reach_the_world() {
     let map = Map::new(ALL);
     map.build(on());
@@ -394,6 +425,7 @@ fn a_map_without_lines_needs_no_archive() {
             osm: false,
             forest: false,
             crossing: false,
+            high_lines: false,
         },
     ] {
         let map = Map::bare(opts);
