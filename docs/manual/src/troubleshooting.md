@@ -130,6 +130,16 @@ For `parts of the image are missing (a sparse file)`, first make sure that the f
 (`gdal_edit.py -a_nodata 255 in.tif` sets one; without it the gaps are filled with 0, no trees), then rewrite it with
 `gdal_translate -co SPARSE_OK=FALSE in.tif out.tif`.
 
+**`the map's centre lies outside Europe, and the default altitude bands are Europe's ...` (warning)**
+The default [altitude bands](vegetation.md) hold the species and heights of Europe. The map uses them anyway; write
+your own `[[vegetation.band]]` in `naves.toml` for what grows there. Where Europe ends is a rough outline: near the
+Mediterranean, the Caucasus or the Urals the warning can be there, or missing, for a place just across it.
+
+**`the whole map lies above the tree line, so no forest grows ...` (warning)**
+No ground of the map is below the top of the last band with trees, and no tree cover file is listed. Run
+[`naves treecover fetch`](cli.md#naves-treecover-fetch): where the measured trees go higher than the bands, the tree
+line moves to them. Or set higher `[[vegetation.band]]`.
+
 **The forests look random, not like the real ones**
 No tree cover file is listed in `sources.tree_cover` (the build says that the forest density is random), or none
 measures the place (`density_measured_share` in `report.json` is low). Run [`naves treecover fetch`](cli.md#naves-treecover-fetch).

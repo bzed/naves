@@ -1888,6 +1888,19 @@ fn the_report_says_where_the_trees_get_small() {
     assert!((1850.0..2000.0).contains(&size_line), "{v}");
 }
 
+#[test]
+fn a_map_above_the_tree_line_is_warned_only_when_the_stage_runs() {
+    let (_dir, env, proj, p) = setup_with(Opts {
+        base_m: 2500.0,
+        ..Opts::default()
+    });
+    let said = |g: &Generated| g.warnings.iter().any(|w| w.contains("no forest"));
+    let with = generate_with(&proj, &p, &env.tools(), on(), &quiet).unwrap();
+    assert!(said(&with), "{:?}", with.warnings);
+    let without = generate_with(&proj, &p, &env.tools(), off(), &quiet).unwrap();
+    assert!(!said(&without), "{:?}", without.warnings);
+}
+
 /// Lists a non-commercial file, a CC BY 4.0 one and one that no place uses.
 fn list_three(proj: &Path, p: &mut Project) {
     let cover = cover_tiff(WEST, |c| if c < 300 { 60 } else { 255 });
