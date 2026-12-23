@@ -6,8 +6,7 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 # Náves: power lines
 
 Status: design, 2026-12-22, approved by the maintainer. Plan: `docs/superpowers/plans/2026-12-22-power-lines.md`.
-Small lines (`minor_line`) are implemented and switched off (`POWER_ENABLED`); high-voltage lines (`line`) are not
-implemented yet.
+Implemented and switched off (`POWER_ENABLED`).
 
 ## 1. Intent
 
@@ -109,17 +108,19 @@ byte the one of today, including the strips.
 |---|---|---|
 | `minor_line` | `Power_Pole_Wood5`, at an end `_End`, where a third line joins `_J` | 3 |
 | `minor_line` that needs more height (5.5) | `Power_Pole_Wood4_A` | 3 |
-| `line`, any voltage | `Power_HV_Tower` | as the tower has arms |
+| `line`, any voltage | `Power_HV_Tower` | 6 on the arms and the earth wire at the tip |
 
 - One wire of each span is `_Main`, for the in-game map.
 - All wires are `Power_Wire_50`/`_Main`, also at the towers: the game's own HV pieces are not understood on slopes (3.1).
-  **The work on `power=line` comes last and begins with a test in the game** with a tower on flat ground and on a slope, with single wires, a 300 m chain (5.4) and
-  with `Power_HV_Line`, to find the attachment points. If single wires look wrong at a tower, `power=line` is left out of the first
-  version and reported, and `minor_line` goes ahead. `Power_HV_Line` is only the comparison: it would need towers exactly
-  100 m apart, which is a design of its own.
+  The test in the game (2026-12-23) showed that single wires meet the insulators and follow slopes, and that `Power_HV_Line` misses the
+  towers on a slope and fits only 100 m spans; it is not used. The maintainer then decided to build `power=line` with smooth wires, 1.5 % sag
+  and the earth wire.
+- **The tower runs along its model's x axis** and its arms lie along z, a quarter turn off the wooden poles. A wire ends at the end of an insulator,
+  not at the arm, so the points of the incoming and the outgoing side differ (x -0.70 and +0.73 m).
 - **Joints.** `_J` takes three ends of `minor_line`. With four or more, the straightest pair runs through a normal pole and every other line
   ends on an `_End` pole of its own beside it. Where a `minor_line` meets a `power=line`, it ends on an `_End` pole beside the tower.
-  Such ends are not wired to each other.
+  Such ends are not wired to each other. Where three or more ends of `power=line` meet, the straightest pair runs through the tower and every other
+  one ends on a tower of its own, 12 m along its line.
 - `Power_VHV_Tower` is not used at first. Its spans of 240 m do not fit a map at 1:2, where a real span of 350 m is 175 m.
 - The attachment points are our own measurements and live in a table in the code, like the panel height of the bridges. The
   build reads the size of the installed model and stops with an error that names the model if it no longer fits the table.
@@ -158,9 +159,14 @@ A wire runs from attachment point to attachment point, turned, tilted and evenly
 keep their order from pole to pole and never cross: where the next pole faces the other way, the points are swapped. The sag comes with the
 model, 0.8 m at 50 m and about 1.5 m at 90 m.
 
-A wire grows thicker with its scale, and the official maps stop at 126 m. A longer span of a `line` is therefore a **chain of equal pieces**
-of at most 100 m per conductor, hung on one curve with a sag of 2.5 % of the span (7.5 m at 300 m). The heights of 5.5 are
-checked on that curve.
+A wire grows thicker with its scale, and the official maps stop at 126 m. A conductor of a `line` is therefore a **chain of equal pieces**
+of at most 100 m (one piece up to 100 m), hung on one curve with a sag of **1.5 % of the span** (4.5 m at 300 m; maintainer, 2026-12-23). With 2.5 %
+the lowest conductor would hang under 5 m on flat ground at 300 m, as the towers of the game are only 18.6 m tall.
+
+The model of the wire sags by itself, by 1.64 % of its length. Scaled evenly, each piece would hang lower than the curve asks and the chain would
+have a kink of almost 4° at every joint. So a piece of a `line` gets **a height scale of its own**: the sag the curve has over this piece, divided by
+the 0.82 m of the model. A curve cut into n equal pieces sags 1/n² of its whole sag in each. The pieces then meet without a kink. The width
+grows with the length, as before. The wires of a `minor_line` stay evenly scaled. The heights of 5.5 are checked on the curve.
 
 ### 5.5 Crossing roads, rails and water
 
@@ -192,7 +198,7 @@ The same goes for models the user placed: poles avoid them, and a wire that pass
   wire, 1 m of air), and at least by the 4 m of today. A small tree may stand at 4 m, a wide beech at 9 m. This is a keep-free distance like the others: it
   removes trees and adds or thins none elsewhere.
 - **`power=line` keeps its 15 m**: the outer arm of the tower (2.8 m) and a crown of 6.8 m fit in it.
-- **Where a line is not built** (an interruption, a span without wires, or all of `power=line` if it is left out) the strip of the
+- **Where a line is not built** (an interruption or a span without wires) the strip of the
   OpenStreetMap line stays as it is today, scrub included. A real clearing is there in any case.
 - **Bushes stay** in the strip, as decided for the vegetation, but none within 1 m of a pole.
 - On the measured build this touches 143 of 275 315 trees, about 0.05 %.
@@ -202,7 +208,7 @@ The same goes for models the user placed: poles avoid them, and a wire that pass
 - Poles are ordinary objects with ids from OpenStreetMap (way and node, or way and position for added ones), so a change elsewhere does
   not rename them. The user can move, turn, replace and delete them like other objects.
 - **Wires are made after the user's edits**, from the poles as they stand then. A moved pole takes its wires along, a deleted one lets
-  its neighbours connect; on a `minor_line` only if the span stays under 126 m, the longest the official maps have. Wires cannot be edited themselves.
+  its neighbours connect; on a `minor_line` only if the span stays under 126 m, the longest the official maps have, on a `line` at any length. Wires cannot be edited themselves.
 - **One pass, no loop:** place the poles, fix them (5.3, 5.5), apply the edits, make the wires. An edit never shifts another
   pole. If a wire hangs too low **because of an edit**, it is built all the same and reported: the user sees it and decides.
 - **Edits survive a change of the model.** The build may turn a pole into `_End`, `_J` or the taller one because something nearby
