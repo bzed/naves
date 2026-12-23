@@ -4,7 +4,7 @@
 //! The corridor model: what a road, a track and a channel need between them (spec 4).
 
 use naves_core::corridor::{
-    Channel, Extra, Member, RAIL_MARGIN_M, ROAD_MARGIN_M, Side, WaterClass, room,
+    Channel, CorridorError, Extra, Member, RAIL_MARGIN_M, ROAD_MARGIN_M, Side, WaterClass, room,
 };
 use naves_core::railclear::RAIL_ROAD_CLEARANCE_M;
 use naves_core::roadnet::NO_NODE;
@@ -661,8 +661,7 @@ fn line_of_points() -> impl Strategy<Value = Vec<(f64, f64)>> {
 // --- the solve for one group (spec 5.3) ------------------------------------------------------------------------------
 
 use naves_core::corridor::{
-    Cause, CorridorError, Hold, Params, ROOM_SLACK_M, Solution, obstacles_near, solve,
-    water_intrusions,
+    Cause, Hold, Params, ROOM_SLACK_M, Solution, obstacles_near, solve, water_intrusions,
 };
 
 /// A straight track along x, 400 m.
@@ -5064,7 +5063,7 @@ fn a_sample_moves_no_further_than_its_limit() {
 /// How far the ends of a road of `length_m` between two junctions move against each other, in metres along x and y: the
 /// road runs north from a junction 5 m beside a track, which needs 9 m of room there, so that the near junction is pushed
 /// north and the far one stays.
-fn link_swing(length_m: f64, short_links: bool) -> (f64, f64) {
+fn link_swing(length_m: f64, short_links: bool) -> Result<(f64, f64), CorridorError> {
     let far = 5.0 + length_m;
     let road = |id: &str, line: Vec<(f64, f64)>, nodes| Member::road(id, line, nodes, 6.0, 12.0);
     let members = [
@@ -5083,24 +5082,27 @@ fn link_swing(length_m: f64, short_links: bool) -> (f64, f64) {
         short_links,
         ..Params::FIRST
     };
-    let s = solve(&members, &[], None, params).unwrap();
+    let s = solve(&members, &[], None, params)?;
     let moved = |node: i64, y: f64| {
         let to = s.nodes.get(&node).copied().unwrap_or((0.0, y));
         (to.0, to.1 - y)
     };
     let (a, b) = (moved(1, 5.0), moved(2, far));
-    ((b.0 - a.0).abs(), (b.1 - a.1).abs())
+    Ok(((b.0 - a.0).abs(), (b.1 - a.1).abs()))
 }
 
 #[test]
 fn a_short_link_s_ends_move_little_against_each_other() {
-    let free = link_swing(20.0, false);
+    let free = link_swing(20.0, false).unwrap();
     assert!(free.1 > 3.1, "without the rule the ends swing {free:?}");
-    let bound = link_swing(20.0, true);
+    let bound = link_swing(20.0, true).unwrap();
     assert!(
         bound.0 <= 3.01 && bound.1 <= 3.01,
         "the ends swing {bound:?}"
     );
     // a longer road is not bound
-    assert_eq!(link_swing(40.0, true), link_swing(40.0, false));
+    assert_eq!(
+        link_swing(40.0, true).unwrap(),
+        link_swing(40.0, false).unwrap()
+    );
 }

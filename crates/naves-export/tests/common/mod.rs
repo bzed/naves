@@ -2152,7 +2152,7 @@ pub fn height_sums(map: &Heightmap) -> String {
         for col in (0..size).step_by(HEIGHT_BLOCK) {
             let sum: f64 = (row..(row + HEIGHT_BLOCK).min(size))
                 .flat_map(|r| (col..(col + HEIGHT_BLOCK).min(size)).map(move |c| r * size + c))
-                .map(|index| f64::from(map.h[index]))
+                .filter_map(|index| map.h.get(index).copied().map(f64::from))
                 .sum();
             writeln!(text, "heights {col} {row} {sum:.2}").unwrap();
         }

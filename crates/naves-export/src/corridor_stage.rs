@@ -579,52 +579,7 @@ fn solve_dry_rounds(
                     .map(|knot| (knot.at, Cause::Knot, "a knot".to_owned())),
             );
         }
-        for (i, points) in &troubled {
-            let Some(member) = held.get_mut(*i) else {
-                continue;
-            };
-            let length = polyline_length(&member.line);
-            let mut whole = false;
-            // the windows of the rounds before: a window held in this one is what the next round judges
-            let before = member.holds.clone();
-            for (at, cause, by) in points {
-                let at = *at;
-                let along = along_nearest(&member.line, at).unwrap_or(0.0);
-                // a point at a node is the node's: a window does not stop a node that moves, only holding the member does
-                if (along <= NODE_REACH_M && member.nodes[0] != NO_NODE)
-                    || (length - along <= NODE_REACH_M && member.nodes[1] != NO_NODE)
-                {
-                    whole = true;
-                    whole_by.entry(*i).or_insert((*cause, by.clone()));
-                    continue;
-                }
-                let covered = before.iter().any(|hold| {
-                    of_the_guard(hold.cause) && hold.from_m <= along && along <= hold.to_m
-                });
-                // a point inside a window of this round is the window's
-                if !covered
-                    && member.holds.iter().any(|hold| {
-                        of_the_guard(hold.cause) && hold.from_m <= along && along <= hold.to_m
-                    })
-                {
-                    continue;
-                }
-                if covered {
-                    whole = true;
-                    whole_by.entry(*i).or_insert((*cause, by.clone()));
-                } else {
-                    member.holds.push(Hold {
-                        from_m: (along - WET_HOLD_M).max(0.0),
-                        to_m: (along + WET_HOLD_M).min(length),
-                        cause: *cause,
-                        by: by.clone(),
-                    });
-                }
-            }
-            if whole {
-                member.free = false;
-            }
-        }
+        hold_troubles(&mut held, &troubled, &mut whole_by);
         for &i in &detours {
             detoured.insert(i);
             if let Some(member) = held.get_mut(i) {
@@ -643,6 +598,61 @@ fn solve_dry_rounds(
     log.held = held_causes(&held, members, &whole_by);
     guard.note(&solution.lines, log, held_of(&held, members));
     Ok(solution)
+}
+
+/// Holds each troubled member where it is in trouble: a window of [`WET_HOLD_M`] either side of the point, or the whole
+/// line where the point is at a node or a window of an earlier round did not take it out; `whole_by` keeps what made it
+/// stay whole, the first that did.
+fn hold_troubles(
+    held: &mut [Member],
+    troubled: &BTreeMap<usize, Vec<Trouble>>,
+    whole_by: &mut BTreeMap<usize, (Cause, String)>,
+) {
+    for (i, points) in troubled {
+        let Some(member) = held.get_mut(*i) else {
+            continue;
+        };
+        let length = polyline_length(&member.line);
+        let mut whole = false;
+        // the windows of the rounds before: a window held in this one is what the next round judges
+        let before = member.holds.clone();
+        for (at, cause, by) in points {
+            let along = along_nearest(&member.line, *at).unwrap_or(0.0);
+            // a point at a node is the node's: a window does not stop a node that moves, only holding the member does
+            if (along <= NODE_REACH_M && member.nodes[0] != NO_NODE)
+                || (length - along <= NODE_REACH_M && member.nodes[1] != NO_NODE)
+            {
+                whole = true;
+                whole_by.entry(*i).or_insert((*cause, by.clone()));
+                continue;
+            }
+            let covered = before
+                .iter()
+                .any(|hold| of_the_guard(hold.cause) && hold.from_m <= along && along <= hold.to_m);
+            // a point inside a window of this round is the window's
+            if !covered
+                && member.holds.iter().any(|hold| {
+                    of_the_guard(hold.cause) && hold.from_m <= along && along <= hold.to_m
+                })
+            {
+                continue;
+            }
+            if covered {
+                whole = true;
+                whole_by.entry(*i).or_insert((*cause, by.clone()));
+            } else {
+                member.holds.push(Hold {
+                    from_m: (along - WET_HOLD_M).max(0.0),
+                    to_m: (along + WET_HOLD_M).min(length),
+                    cause: *cause,
+                    by: by.clone(),
+                });
+            }
+        }
+        if whole {
+            member.free = false;
+        }
+    }
 }
 
 /// A place that troubles a solve: where, why, and what is in the way.
@@ -5212,8 +5222,16 @@ mod tests {
                 .solve(&guard, std::slice::from_ref(&road), None)
                 .unwrap();
             let (log, held) = carry.before.as_ref().unwrap();
-            assert_eq!(held[0].windows, [window.clone()], "round {round}");
-            assert_eq!(log.held["road"], [window.clone()], "round {round}");
+            assert_eq!(
+                held[0].windows,
+                std::slice::from_ref(&window),
+                "round {round}"
+            );
+            assert_eq!(
+                log.held["road"],
+                std::slice::from_ref(&window),
+                "round {round}"
+            );
         }
     }
 
