@@ -2211,6 +2211,50 @@ async fn an_agent_edits_a_generated_object() {
     assert!(text(&no_point).contains("point"), "{}", text(&no_point));
 }
 
+/// A second edit of a moved object keeps the place the build made it at: pinned to the moved place, more than 25 m
+/// away, the edit would not find its object any more.
+#[tokio::test]
+async fn a_second_edit_of_a_moved_object_keeps_the_place_of_the_first() {
+    let f = start_roads(true).await;
+    json_of(&call(&f, "roads_stats", json!({})).await);
+    let placed = built_objects(&f)
+        .into_iter()
+        .find(|object| object.id.is_some() && object.x < 1400.0 && object.y < 1400.0)
+        .expect("the build places objects");
+    let object = placed.id.clone().unwrap();
+    let edit =
+        |x: f64, y: f64| json!({"object": object.to_string(), "action": "moved", "point": [x, y]});
+    json_of(&call(&f, "object_edit", edit(placed.x + 30.0, placed.y)).await);
+    let first = object_edits(&f).objects[0].clone();
+    // the build the second edit takes its object from has it at the moved place: a changed project makes the server
+    // build again, as a new session would
+    let mut project = naves_core::project::Project::load(&f.proj).unwrap();
+    project.name.push_str(" again");
+    project.save(&f.proj).unwrap();
+    json_of(&call(&f, "roads_stats", json!({})).await);
+    let second = (placed.x + 30.0, placed.y + 10.0);
+    json_of(&call(&f, "object_edit", edit(second.0, second.1)).await);
+
+    let edits = object_edits(&f);
+    assert_eq!(edits.objects.len(), 1, "one entry per object");
+    let entry = &edits.objects[0];
+    assert_eq!(entry.generated_model, first.generated_model);
+    assert_eq!(entry.generated_at, first.generated_at);
+    assert!((entry.generated_yaw_deg - first.generated_yaw_deg).abs() < 1e-9);
+    // the next build still finds the object: it stands once, where the second edit puts it
+    let found: Vec<_> = built_objects(&f)
+        .into_iter()
+        .filter(|o| o.id.as_ref() == Some(&object))
+        .collect();
+    assert_eq!(found.len(), 1);
+    assert!(
+        (found[0].x - second.0).hypot(found[0].y - second.1) < 0.05,
+        "{found:?}"
+    );
+    let findings = json_of(&call(&f, "validation_list", json!({"rule": "orphaned_edit"})).await);
+    assert_eq!(findings["violations"], json!([]));
+}
+
 #[tokio::test]
 async fn an_agent_deletes_an_object_with_the_earthwork_of_it() {
     use naves_core::edits::{Attached, By, Height, NewShape, ShapeKind, Stage};

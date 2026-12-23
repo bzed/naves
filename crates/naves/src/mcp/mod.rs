@@ -1394,12 +1394,12 @@ impl NavesMcp {
             .host
             .edit_objects(format!("Changed object {object}"), move |edits, source| {
                 let what = object.to_string();
-                // the build's object of an edited pole is the edited one; its edit stays pinned to the original
-                let pole = object.preset == POWER_PRESET;
+                // the build's object of an edited object is the edited one; its edit stays pinned to the original, as
+                // in the editor
                 let pin = edits
                     .objects
                     .iter()
-                    .find(|entry| pole && entry.object == object)
+                    .find(|entry| entry.object == object)
                     .map(|entry| {
                         (
                             entry.generated_model.clone(),
@@ -1407,7 +1407,10 @@ impl NavesMcp {
                             entry.generated_yaw_deg,
                         )
                     });
-                let kept_yaw = edits.kept_yaw_deg(&object).filter(|_| pole);
+                // a moved pole goes on facing its lines, so the heading of the build is no turn by the user
+                let kept_yaw = edits
+                    .kept_yaw_deg(&object)
+                    .filter(|_| object.preset == POWER_PRESET);
                 let edit = match params.action.to_ascii_lowercase().as_str() {
                     "moved" => {
                         let point = params.point.ok_or_else(|| {

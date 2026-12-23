@@ -281,7 +281,8 @@ takes a `limit` of at most 50. It needs the DayZ Server install, as the editor's
 (`"action": "deleted"` takes it away, `{"action": "replaced", "model": "..."}` puts another model in its place) and
 `bridge_replace {"span": "123:1-5", "model": "dz\\structures\\bridges\\bridge_wood2.p3d", "offset_m": 0.2}` replaces
 a whole span, as Alt+click does in the editor; the model stands at its own size. An object takes one entry: an edit of the
-same object again replaces the entry and keeps its id. `object_edit` and `bridge_replace` take the objects and
+same object again replaces the entry and keeps its id and what the first edit recorded of the object (the model,
+place and rotation the build made it with), as in the editor. `object_edit` and `bridge_replace` take the objects and
 spans of the last build, so they answer "the objects of the last build are needed" (or the bridges) until the roads
 were built. `object_delete {"id": 3}` deletes a placed model, an object edit or a bridge replacement together with
 the earthwork shapes attached to it, in one step.
