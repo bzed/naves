@@ -485,7 +485,12 @@ fn a_missing_tile_is_no_measurement() {
     world.missing = vec!["50N_020E"];
     let server = Server::serve(world, Behaviour::Ranges);
     let (dir, _) = project_dir(two_tile_project());
-    run(dir.path(), &server, 400, false).0.unwrap();
+    let (result, lines) = run(dir.path(), &server, 400, false);
+    result.unwrap();
+    assert!(
+        !lines.iter().any(|l| l.contains("may have moved")),
+        "{lines:?}"
+    );
     for (lat, lon, v) in Mosaic::read(dir.path()).centres() {
         assert_eq!(v, if lon < 20.0 { 80 } else { 255 }, "at {lat} {lon}");
     }
@@ -507,6 +512,11 @@ fn nothing_measured_writes_no_file() {
     );
     assert!(
         lines.iter().any(|l| l.contains("no measurement")),
+        "{lines:?}"
+    );
+    // no tile at all may also mean that the source is not where it was
+    assert!(
+        lines.iter().any(|l| l.contains("may have moved")),
         "{lines:?}"
     );
 }

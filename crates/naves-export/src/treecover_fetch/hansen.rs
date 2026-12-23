@@ -172,6 +172,7 @@ pub(crate) fn fetch_cover(
     let agent = agent_for(base);
     let downloaded = Cell::new(0);
     let side = shape.side;
+    let mut found = false;
     for (tile_row, tile_col) in tiles_of(rows.clone(), cols.clone(), side) {
         let name = tile_name(tile_row, tile_col);
         // the part of the window in this tile, in the pixels of the tile
@@ -194,6 +195,7 @@ pub(crate) fn fetch_cover(
             progress(&format!("{name}: no tile, no measurement there"));
             continue;
         };
+        found = true;
         let Some(lost) = read("lossyear")? else {
             progress(&format!(
                 "{name}: no loss tile, so no measurement there either"
@@ -212,6 +214,12 @@ pub(crate) fn fetch_cover(
             top + part_rows.start - rows.start,
             left + part_cols.start - cols.start,
         );
+    }
+    if !found {
+        // at sea this is right; on land it is more likely that the files are no longer at this address
+        progress(&format!(
+            "Hansen: no tile for any part of the map; if it is not at sea, the source may have moved from {base}"
+        ));
     }
     progress(&format!(
         "Hansen: {:.1} MB downloaded",
