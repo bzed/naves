@@ -10,8 +10,11 @@ pub struct PoleModel {
     pub path: &'static str,
     /// Half the height of the model, in metres (the model's centre is at this height).
     pub half_height_m: f64,
-    /// Half the width of the model's base, in metres.
+    /// Half the width of the model's base, in metres: what a pole keeps free of roads and the like.
     pub half_base_m: f64,
+    /// Half the measured bounding box of the model, in metres (x across the crossbar, up, z along the line; the lower
+    /// arm of the joint widens z). A build checks the installed model against it.
+    pub half_box_m: [f64; 3],
     /// Through or end line: conductors from -x to +x, relative to the model's centre (x, up, z).
     pub main: [[f64; 3]; 3],
     /// Joint only: the conductors of the through line on the +x side, from -z to +z; the -x side is mirrored in x.
@@ -23,6 +26,7 @@ pub const WOOD5: PoleModel = PoleModel {
     path: "dz\\structures_bliss\\industrial\\power\\power_pole_wood5.p3d",
     half_height_m: 4.61,
     half_base_m: 0.20,
+    half_box_m: [1.505, 4.61, 0.197],
     main: [
         [-1.38, 4.594, 0.09],
         [0.02, 4.594, 0.09],
@@ -36,6 +40,7 @@ pub const WOOD5_END: PoleModel = PoleModel {
     path: "dz\\structures_bliss\\industrial\\power\\power_pole_wood5_end.p3d",
     half_height_m: 4.61,
     half_base_m: 0.63,
+    half_box_m: [1.505, 4.61, 0.634],
     main: [
         [-1.38, 4.594, 0.45],
         [0.02, 4.594, 0.45],
@@ -49,6 +54,7 @@ pub const WOOD5_J: PoleModel = PoleModel {
     path: "dz\\structures_bliss\\industrial\\power\\power_pole_wood5_j.p3d",
     half_height_m: 4.61,
     half_base_m: 0.63,
+    half_box_m: [1.506, 4.61, 1.226],
     main: [
         [-1.40, 4.594, 0.09],
         [0.0, 4.594, 0.09],
@@ -66,6 +72,7 @@ pub const WOOD4_A: PoleModel = PoleModel {
     path: "dz\\structures_bliss\\industrial\\power\\power_pole_wood4_a.p3d",
     half_height_m: 5.46,
     half_base_m: 0.20,
+    half_box_m: [1.52, 5.46, 0.203],
     main: [
         [-0.40, 5.314, 0.144],
         [0.417, 5.427, 0.144],

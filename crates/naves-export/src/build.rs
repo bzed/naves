@@ -834,15 +834,15 @@ fn non_commercial_warning<'a>(
     })
 }
 
-/// A navigation mesh made for the terrain from before the roads is out of date.
+/// A navigation mesh made before the build placed its objects (and shaped the terrain for the roads) is out of date.
 fn navmesh_warning(layout: &Layout, generated: &Generated) -> Option<String> {
     let navmesh = layout
         .project_dir
         .join("navmesh")
         .join(format!("{}.nm", layout.world));
     (!generated.objects.is_empty() && navmesh.is_file()).then(|| {
-        "the terrain has changed (roads and their earthworks): the navigation mesh of the project was made \
-         for the old terrain; run `naves navmesh <project>` and then `naves build` again"
+        "the world has objects the navigation mesh of the project may not know (roads and their earthworks, \
+         bridges, placed models, poles): run `naves navmesh <project>` and then `naves build` again"
             .to_string()
     })
 }

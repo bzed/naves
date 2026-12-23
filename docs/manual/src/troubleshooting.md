@@ -191,8 +191,8 @@ than one that stops a truck. Move one of the two poles to higher ground, or rest
 **`power_wire_low` (warning)**
 After an edit of yours a wire hangs lower than it should (6 m over a road, lot or bridge deck, 7 m over a rail, 5 m
 over the ground, 1 m over another line) or is longer than the 126 m of the official maps. It is built all the same:
-look at it and decide. The finding also tells of wires that pass over a model you placed, with their height above the
-ground; check that they clear it. Nothing is changed there.
+look at it and decide. The finding also tells of wires that pass over a model you placed, or one you put in the place
+of a generated one, with their height above the ground; check that they clear it. Nothing is changed there.
 
 ## Roads
 
@@ -203,8 +203,9 @@ External tools.
 
 **`binarize could not open N road model(s) (...)`**
 `binarize` looks for the road models below its `P:` drive, where `naves build` unpacks them from
-`addons/structures_roads.pbo` (and, when the map uses them, the Sakhal bridges and the concrete pipe from their
-archives) and removes them again after the run. If it still cannot open one, the game's files are
+`addons/structures_roads.pbo` (and, when the map uses them, the Sakhal bridges, the concrete pipe and the power
+poles from their archives; the poles are in `addons/structures_industrial_bliss.pbo`) and removes them again after
+the run. If it still cannot open one, the game's files are
 not what Náves expects (a game update, a damaged PBO); the message names the models and the binarize log
 (`build/logs/binarize.log`). The one `Cannot open object` line with an empty name that every build logs is harmless.
 

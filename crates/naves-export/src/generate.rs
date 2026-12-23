@@ -46,7 +46,7 @@ use naves_core::lot::{
 };
 use naves_core::netclean::{self, CleanReport, CutAccess, surviving_entries};
 use naves_core::objects::{
-    GeneratedObject, ObjectId, Overrides, PinnedEdit, PlacedObject, apply_overrides,
+    GeneratedObject, ObjectId, Override, Overrides, PinnedEdit, PlacedObject, apply_overrides,
     bridge_object_height, panel_object_height, road_object_id, road_objects,
 };
 use naves_core::osm::{LandPolygon, OsmLand, OsmWays, ways_from};
@@ -2452,6 +2452,12 @@ pub fn generate_from(
         &way_exists,
     );
     let mut generated = road_objects(&roads.net);
+    // how far the user's bridge replacements stand above their spans' decks, in game metres, by span
+    let raised: BTreeMap<String, f64> = resolved
+        .bridges
+        .iter()
+        .map(|(_, entry, span)| (span.id.clone(), entry.offset_m * project.scale.height))
+        .collect();
     let placed_edits = apply_object_edits(
         &mut generated,
         resolved,
@@ -2487,6 +2493,28 @@ pub fn generate_from(
         roads.catalog.as_ref(),
         &generated,
     );
+    // what the user placed or replaced, of all objects: what the wires are reported over
+    let users: Vec<PlacedObject> = if stages.power {
+        let replaced: BTreeMap<&ObjectId, &str> = overrides
+            .edits
+            .iter()
+            .filter_map(|edit| match &edit.edit {
+                Override::Replaced { model } => Some((&edit.id, model.as_str())),
+                _ => None,
+            })
+            .collect();
+        objects
+            .iter()
+            .filter(|o| {
+                o.id.as_ref()
+                    .is_some_and(|id| replaced.get(id) == Some(&o.model.as_str()))
+            })
+            .chain(&placed_edits.objects)
+            .cloned()
+            .collect()
+    } else {
+        Vec::new()
+    };
     // the placed models come after the generated objects, the replaced bridges after them
     objects.extend(placed_edits.objects);
     heights.extend(placed_edits.heights);
@@ -2545,7 +2573,8 @@ pub fn generate_from(
                 map_size_m: frame.map_size_m(),
                 scale_h: project.scale.horizontal,
             },
-            decks: &deck_surfaces(&spans, roads.catalog.as_ref()),
+            placed: &area_surroundings(&[], &[], &footprints(&users, &[], roads.catalog.as_ref())),
+            decks: &deck_surfaces(&spans, roads.catalog.as_ref(), &raised),
             edits: &power_edits,
         });
         // once: a second call would add every shape again
@@ -2851,14 +2880,20 @@ pub fn generate_from(
     })
 }
 
-/// The decks the wires have to keep clear of: the outline of every span, as high as its lower port.
-fn deck_surfaces(spans: &[BuiltSpan], catalog: Option<&PieceCatalog>) -> Vec<DeckSurface> {
+/// The decks the wires have to keep clear of: the outline of every span, as high as its lower port, plus what a
+/// replacement of that bridge stands above it (`raised`, game metres, by span).
+fn deck_surfaces(
+    spans: &[BuiltSpan],
+    catalog: Option<&PieceCatalog>,
+    raised: &BTreeMap<String, f64>,
+) -> Vec<DeckSurface> {
     footprints(&[], spans, catalog)
         .into_iter()
         .zip(spans)
         .map(|(outline, span)| DeckSurface {
             outline,
-            height_m: span.port_decks[0].min(span.port_decks[1]),
+            height_m: span.port_decks[0].min(span.port_decks[1])
+                + raised.get(&span.id).copied().unwrap_or_default(),
         })
         .collect()
 }
@@ -3013,7 +3048,7 @@ mod tests {
             objects: Vec::new(),
             kind: "x".to_string(),
         };
-        let decks = deck_surfaces(std::slice::from_ref(&span), None);
+        let decks = deck_surfaces(std::slice::from_ref(&span), None, &BTreeMap::new());
         assert_eq!(decks.len(), 1);
         assert!((decks[0].height_m - 7.0).abs() < 1e-12);
         assert_eq!(decks[0].outline, footprints(&[], &[span], None)[0]);

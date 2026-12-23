@@ -15,6 +15,7 @@ use naves_formats::osm::OsmData;
 
 use crate::heightmap::MapGeo;
 use crate::objects::PinnedEdit;
+use crate::surround::Surroundings;
 use crate::validate::Violation;
 use clearance::{DeckSurface, Under, fix_heights};
 use edits::{EditedPower, apply_power_edits};
@@ -46,6 +47,12 @@ pub struct PowerInput<'a> {
     pub frame: &'a MapGeo,
     /// What is built, and the final terrain.
     pub ground: PoleGround<'a>,
+    /// What the user placed or replaced, as [`KeepKind::PlacedModel`] rings: wires over one of them are reported.
+    /// The build's own road pieces, junctions, bridges and pipes are not among them (`ground` keeps the poles off
+    /// those).
+    ///
+    /// [`KeepKind::PlacedModel`]: crate::surround::KeepKind::PlacedModel
+    pub placed: &'a Surroundings,
     /// The tops of the bridge decks.
     pub decks: &'a [DeckSurface],
     /// The user's edits of objects; those of other presets are not looked at.
@@ -100,12 +107,7 @@ pub fn build(input: &PowerInput<'_>) -> PowerBuilt {
     fix_heights(&mut net, &input.ground, &under);
     let edited = apply_power_edits(&mut net, input.edits, input.ground.heightmap);
     let wires = net_wires(&net);
-    let violations = findings::findings(
-        &net,
-        &under,
-        input.ground.surroundings,
-        input.ground.heightmap,
-    );
+    let violations = findings::findings(&net, &under, input.placed, input.ground.heightmap);
     let report = PowerReport {
         length_m: net
             .spans

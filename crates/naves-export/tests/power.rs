@@ -9,19 +9,25 @@
 
 mod common;
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-use common::{CENTRE, FLAT_M, MAP_M, dem, lat_of, lon_of, pbf};
+use common::{CENTRE, FLAT_M, MAP_M, dem, dem_of, lat_of, lon_of, pbf};
 use dayzmake_core::pbo::{PBO, PackOptions};
 use dayzmake_core::warning::Warnings;
-use naves_core::edits::{By, NewObjectEdit, ObjectAction, ObjectEdits};
+use naves_core::catalog::testing::synthetic_catalog;
+use naves_core::edits::{
+    By, Earthwork, ElementId, HeightMode, NewBridge, NewModel, NewObjectEdit, ObjectAction,
+    ObjectEdits,
+};
 use naves_core::heightmap::MapGeo;
 use naves_core::objects::{ObjectId, PlacedObject};
-use naves_core::power::models::{MODELS, pole_model};
+use naves_core::power::models::pole_model;
 use naves_core::project::Project;
 use naves_core::validate::Rule;
 use naves_core::vegetation::tags::{SHIPPED_TAGS, read_tags};
 use naves_export::build::build_with;
+use naves_export::catalog_read::check_power_models;
 use naves_export::generate::{Generated, Stages, generate_with};
 use naves_export::testing::FakeEnv;
 use naves_formats::odol::synthetic::model_bytes;
@@ -31,6 +37,8 @@ const ARCHIVE: &str = "addons/structures_industrial_bliss.pbo";
 const ADDON: &str = "DZ_Structures_Bliss_Industrial";
 const WOOD5: &str = "dz\\structures_bliss\\industrial\\power\\power_pole_wood5.p3d";
 const WOOD5_END: &str = "dz\\structures_bliss\\industrial\\power\\power_pole_wood5_end.p3d";
+const WOOD5_J: &str = "dz\\structures_bliss\\industrial\\power\\power_pole_wood5_j.p3d";
+const WOOD4_A: &str = "dz\\structures_bliss\\industrial\\power\\power_pole_wood4_a.p3d";
 
 /// What the OpenStreetMap data of a test map has.
 #[derive(Clone, Copy)]
@@ -42,6 +50,8 @@ struct Opts {
     osm: bool,
     /// A forest over the west half of the line.
     forest: bool,
+    /// A `minor_line` of four poles from south to north that crosses the road at 500 m east.
+    crossing: bool,
 }
 
 const ALL: Opts = Opts {
@@ -49,6 +59,7 @@ const ALL: Opts = Opts {
     line: true,
     osm: true,
     forest: false,
+    crossing: false,
 };
 
 fn project(proj: &Path, opts: Opts) -> Project {
@@ -68,6 +79,12 @@ fn project(proj: &Path, opts: Opts) -> Project {
         put(401, 260.0, 600.0);
         put(402, 320.0, 630.0);
         ways.push((40, vec![400, 401, 402], vec![("power", "minor_line")]));
+    }
+    if opts.crossing {
+        for (id, y) in [(500, 240.0), (501, 280.0), (502, 320.0), (503, 360.0)] {
+            put(id, 500.0, y);
+        }
+        ways.push((41, vec![500, 501, 502, 503], vec![("power", "minor_line")]));
     }
     if opts.forest {
         for (id, x, y) in [
@@ -120,20 +137,15 @@ fn model_of([x, y, z]: [f64; 3]) -> Vec<u8> {
     bytes
 }
 
-/// The sizes of the pole models as the game has them: half the width of the crossbar, half the height, and half the
-/// depth, which is the base's but for the joint pole, whose lower arm reaches further.
+/// The half bounding boxes of the pole models as measured in the game: across the crossbar (x), up and along the
+/// line (z), which the lower arm of the joint widens.
 fn sizes() -> Vec<(&'static str, [f64; 3])> {
-    MODELS
-        .iter()
-        .map(|m| {
-            let depth = if m.lower.is_some() {
-                1.226
-            } else {
-                m.half_base_m
-            };
-            (m.path, [1.5, m.half_height_m, depth])
-        })
-        .collect()
+    vec![
+        (WOOD5, [1.505, 4.608, 0.197]),
+        (WOOD5_END, [1.505, 4.608, 0.634]),
+        (WOOD5_J, [1.506, 4.608, 1.226]),
+        (WOOD4_A, [1.520, 5.462, 0.203]),
+    ]
 }
 
 /// The pole archive at `rel` below the fake server with a model for each of `models`.
@@ -381,6 +393,7 @@ fn a_map_without_lines_needs_no_archive() {
             line: false,
             osm: false,
             forest: false,
+            crossing: false,
         },
     ] {
         let map = Map::bare(opts);
@@ -422,12 +435,12 @@ fn a_map_with_lines_and_no_archive_says_which() {
 fn a_changed_model_stops_the_build() {
     for (change, expected) in [
         (
-            [1.5, 5.0, 0.63],
+            [1.505, 5.0, 0.634],
             "is 10.00 m tall, Náves knows it with 9.22 m",
         ),
         (
-            [1.5, 4.61, 0.90],
-            "is 1.80 m wide at its base, Náves knows it with 1.26 m",
+            [1.505, 4.608, 0.90],
+            "is 1.80 m deep, Náves knows it with 1.27 m",
         ),
     ] {
         let map = Map::bare(ALL);
@@ -452,11 +465,32 @@ fn a_changed_model_stops_the_build() {
 }
 
 #[test]
+fn every_side_of_every_model_is_checked() {
+    let dir = tempfile::tempdir().unwrap();
+    for (path, size) in sizes() {
+        for (axis, measure) in [(0, "wide"), (1, "tall"), (2, "deep")] {
+            let mut changed = size;
+            *changed.get_mut(axis).unwrap() += 0.1;
+            write_poles(dir.path(), ARCHIVE, &[(path, changed)]);
+            let used = BTreeSet::from([path.to_string()]);
+            let error = check_power_models(dir.path(), &used)
+                .unwrap_err()
+                .to_string();
+            assert!(
+                error.contains(&format!("the installed model {path}"))
+                    && error.contains(&format!(" m {measure}, ")),
+                "{path} {measure}: {error}"
+            );
+        }
+    }
+}
+
+#[test]
 fn a_model_within_5_cm_of_the_table_passes() {
     let map = Map::bare(ALL);
     let models: Vec<_> = sizes()
         .into_iter()
-        .map(|(path, [x, y, z])| (path, [x, y + 0.04, z + 0.04]))
+        .map(|(path, [x, y, z])| (path, [x + 0.04, y + 0.04, z + 0.04]))
         .collect();
     write_poles(&map.env.server, ARCHIVE, &models);
     assert_eq!(poles(&map.generate(on())).len(), 3);
@@ -716,4 +750,175 @@ fn the_forest_is_kept_off_the_poles_as_built_and_the_wires_come_last() {
     assert!(objects.iter().all(|o| !o.model.contains("plants")));
     assert!(plants.iter().all(|o| o.model.contains("plants")));
     assert!(wires.iter().all(|o| o.model.contains("power_wire_50")));
+}
+
+/// The road and a line across it, the only one.
+const ACROSS: Opts = Opts {
+    line: false,
+    crossing: true,
+    ..ALL
+};
+
+/// The messages about wires over something.
+fn wire_findings(generated: &Generated) -> Vec<&str> {
+    generated
+        .violations
+        .iter()
+        .filter(|v| v.rule == Rule::PowerWireLow)
+        .map(|v| v.message.as_str())
+        .collect()
+}
+
+#[test]
+fn the_builds_own_road_pieces_are_no_placed_models() {
+    let map = Map::new(ACROSS);
+    let generated = map.generate(on());
+    assert_ne!(generated.wires.len(), 0);
+    assert!(
+        generated.objects.iter().any(|o| o.model.contains("roads")),
+        "the road has pieces"
+    );
+    assert_eq!(wire_findings(&generated), Vec::<&str>::new());
+}
+
+#[test]
+fn a_users_model_under_the_wires_is_reported() {
+    let map = Map::new(ACROSS);
+    let mut edits = ObjectEdits::default();
+    edits
+        .add_model(NewModel {
+            model: "dz\\rocks\\rock_big.p3d".to_string(),
+            at: geo(&map, 494.0, 270.0),
+            yaw_deg: 0.0,
+            scale: 1.0,
+            height: HeightMode::Ground,
+            earthwork: None,
+            by: By::User,
+        })
+        .unwrap();
+    edits.save(&map.proj).unwrap();
+    let generated = map.generate(on());
+    let found = wire_findings(&generated);
+    assert!(
+        found
+            .iter()
+            .any(|m| m.starts_with("The wires pass over a placed model")),
+        "{found:?}"
+    );
+}
+
+#[test]
+fn a_road_piece_the_user_replaced_is_a_placed_model() {
+    let map = Map::new(ACROSS);
+    let built = map.generate(on());
+    let under = built
+        .objects
+        .iter()
+        .filter(|o| o.model.contains("roads"))
+        .min_by(|a, b| {
+            let off = |o: &&PlacedObject| (o.x - 481.0).hypot(o.y - 300.0);
+            off(a).total_cmp(&off(b))
+        })
+        .unwrap();
+    let mut edits = ObjectEdits::default();
+    edits
+        .set_object_edit(NewObjectEdit {
+            object: under.id.clone().unwrap(),
+            generated_model: under.model.clone(),
+            generated_at: geo(&map, under.x, under.y),
+            generated_yaw_deg: under.yaw.to_degrees(),
+            edit: ObjectAction::Replaced {
+                model: under.model.replace("city_25", "asf1_25"),
+            },
+            by: By::User,
+        })
+        .unwrap();
+    edits.save(&map.proj).unwrap();
+    let generated = map.generate(on());
+    let found = wire_findings(&generated);
+    assert!(
+        found
+            .iter()
+            .any(|m| m.starts_with("The wires pass over a placed model")),
+        "{found:?}"
+    );
+}
+
+/// The pixel column of the DEM's `x` metres east, and back.
+fn column_x(c: u32) -> f64 {
+    MAP_M / 2.0 + (12.96 + (f64::from(c) + 0.5) * 0.00005 - CENTRE.1) * 75_100.0
+}
+
+/// A gravel track east to west along y = 500 whose 30 m middle (way 11) is a bridge over a river in a trough
+/// `depth_m` deep, at half the height scale, and a `minor_line` along the trough over the deck.
+fn bridge_map(depth_m: f32) -> Map {
+    let map = Map::new(ALL);
+    let nodes = [
+        (50, lat_of(500.0), lon_of(100.0)),
+        (51, lat_of(500.0), lon_of(400.0)),
+        (52, lat_of(500.0), lon_of(430.0)),
+        (53, lat_of(500.0), lon_of(900.0)),
+        (54, lat_of(490.0), lon_of(418.0)),
+        (55, lat_of(510.0), lon_of(418.0)),
+        (400, lat_of(470.0), lon_of(410.0)),
+        (401, lat_of(530.0), lon_of(410.0)),
+    ];
+    let track = vec![("highway", "track"), ("tracktype", "grade2")];
+    let mut deck = track.clone();
+    deck.push(("bridge", "yes"));
+    let ways = [
+        (10, vec![50, 51], track.clone()),
+        (11, vec![51, 52], deck),
+        (12, vec![52, 53], track),
+        (13, vec![54, 55], vec![("waterway", "river")]),
+        (40, vec![400, 401], vec![("power", "minor_line")]),
+    ];
+    let trough = dem_of(|c| {
+        if (column_x(c) - 415.0).abs() < 11.0 {
+            FLAT_M - depth_m
+        } else {
+            FLAT_M
+        }
+    });
+    std::fs::write(map.proj.join("dem/flat.tif"), trough).unwrap();
+    std::fs::write(map.proj.join("osm/map.osm.pbf"), pbf(&nodes, &ways)).unwrap();
+    let mut p = Project::load(&map.proj).unwrap();
+    p.scale.height = 0.5;
+    p.save(&map.proj).unwrap();
+    naves_export::osm_import::import(&map.proj, &p, true).unwrap();
+    map
+}
+
+#[test]
+fn a_bridge_deck_under_the_wires_counts() {
+    // on the trough's floor the poles stand 4 m below the deck: no wires clear it, though they would clear the river
+    let map = bridge_map(8.0);
+    let generated = map.generate(on());
+    assert_eq!(generated.spans.len(), 1);
+    assert_eq!(poles(&generated).len(), 2);
+    assert_eq!(generated.wires.len(), 0);
+    assert_eq!(generated.power_report.unwrap().spans_without_wires, 1);
+}
+
+#[test]
+fn the_offset_of_a_replaced_bridge_raises_its_deck() {
+    let map = bridge_map(2.0);
+    let built = map.generate(on());
+    assert_eq!(built.wires.len(), 3, "{:?}", built.power_report);
+    let span = built.spans.first().unwrap();
+    let mut edits = ObjectEdits::default();
+    edits
+        .set_bridge(NewBridge {
+            at: geo(&map, span.at.0, span.at.1),
+            ways: vec![ElementId::Osm(11)],
+            model: synthetic_catalog().bridges().first().unwrap().model.clone(),
+            yaw_deg: None,
+            offset_m: 8.0,
+            earthwork: Earthwork::Fit,
+            by: By::User,
+        })
+        .unwrap();
+    edits.save(&map.proj).unwrap();
+    let raised = map.generate(on());
+    assert_eq!(raised.wires.len(), 0, "{:?}", raised.power_report);
 }

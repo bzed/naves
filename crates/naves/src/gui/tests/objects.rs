@@ -420,16 +420,7 @@ fn a_pole_can_be_moved_and_reset() {
         feature: "way/10/after/5".to_string(),
         slot: 1,
     };
-    let mut changed = (*generated).clone();
-    changed.objects.push(PlacedObject {
-        id: Some(id.clone()),
-        model: WOOD5.path.to_string(),
-        x,
-        y,
-        yaw: 0.0,
-        scale: 1.0,
-    });
-    h.state_mut().roads = RoadsState::Ready(std::sync::Arc::new(changed));
+    inject_pole(h.state_mut(), &id, (x, y), 0.0);
     h.run_steps(2);
     // the level of the objects
     h.key_press(Key::Num7);
@@ -471,4 +462,83 @@ fn a_pole_can_be_moved_and_reset() {
     h.get_by_role_and_label(Role::Button, "Reset").click();
     h.run_steps(3);
     assert_eq!(ObjectEdits::load(&dir).unwrap().objects.len(), 0);
+}
+
+/// The next build has a moved pole where it was put, turned to face its lines; a second drag turns nothing.
+#[test]
+fn a_second_drag_of_a_pole_turns_nothing() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = with_roads(root.path());
+    let app = app(root.path(), &dir);
+    let (fake, handle) = FakeViewport::new();
+    let views: Vec<Box<dyn Viewport>> = vec![Box::new(fake)];
+    let mut h = state_harness(app.with_views(views));
+    step_until(&mut h, |h| {
+        matches!(h.state().heightmap, HeightmapState::Ready(_))
+            && !matches!(h.state().roads, RoadsState::Generating)
+    });
+    let id = ObjectId {
+        preset: POWER_PRESET.to_string(),
+        feature: "way/10/after/5".to_string(),
+        slot: 1,
+    };
+    h.key_press(Key::Num7);
+    h.run_steps(3);
+    let modifiers = Modifiers::NONE;
+    let drag = |h: &mut egui_kittest::Harness<'static, NavesApp>, from: (f64, f64), yaw: f64| {
+        step_until(h, |h| !matches!(h.state().roads, RoadsState::Generating));
+        inject_pole(h.state_mut(), &id, from, yaw);
+        h.run_steps(3);
+        let at = WorldPoint {
+            x: from.0,
+            y: from.1,
+        };
+        let to = WorldPoint {
+            x: from.0 + 6.0,
+            y: from.1,
+        };
+        for events in [
+            vec![ViewEvent::Click { at, modifiers }],
+            vec![
+                ViewEvent::Press { at, modifiers },
+                ViewEvent::Drag { at: to, modifiers },
+                ViewEvent::Release { at: to, modifiers },
+            ],
+        ] {
+            handle.borrow_mut().queued.extend(events);
+            h.run_steps(3);
+            h.key_press(Key::G);
+            h.run_steps(3);
+        }
+        let saved = ObjectEdits::load(&dir).unwrap();
+        assert_eq!(saved.objects.len(), 1, "{:?}", saved.objects);
+        saved.objects[0].clone()
+    };
+    let first = drag(&mut h, (750.0, 750.0), 0.0);
+    let second = drag(&mut h, (756.0, 750.0), 1.36);
+    assert_eq!(second.generated_at, first.generated_at);
+    assert_eq!(second.generated_yaw_deg, first.generated_yaw_deg);
+    let (ObjectAction::Moved { at: before, .. }, ObjectAction::Moved { at: after, yaw_deg }) =
+        (&first.edit, &second.edit)
+    else {
+        panic!("two moves: {first:?} {second:?}");
+    };
+    assert_ne!(before, after);
+    assert_eq!(*yaw_deg, first.generated_yaw_deg);
+}
+
+/// Puts a pole of the last build at `at`, turned by `yaw`, in place of any of the same id: what a build of the power
+/// lines would hold.
+pub(super) fn inject_pole(app: &mut NavesApp, id: &ObjectId, (x, y): (f64, f64), yaw: f64) {
+    let mut changed = (*app.generated_roads().expect("the roads are built")).clone();
+    changed.objects.retain(|o| o.id.as_ref() != Some(id));
+    changed.objects.push(PlacedObject {
+        id: Some(id.clone()),
+        model: WOOD5.path.to_string(),
+        x,
+        y,
+        yaw,
+        scale: 1.0,
+    });
+    app.roads = RoadsState::Ready(std::sync::Arc::new(changed));
 }

@@ -190,6 +190,7 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- The warning about an outdated navigation mesh now speaks of the new objects of the world, not only of roads.
 - The dwarf-pine belt grows on rock up to 35° of slope, not only on grass, meadow, scrub and forest ground: above the
   grass line the procedural ground is rock, so the belt now reaches its top (2300 m) on the alpine profile. Steeper rock
   stays bare.

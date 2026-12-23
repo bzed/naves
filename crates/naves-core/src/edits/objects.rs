@@ -641,6 +641,18 @@ impl ObjectEdits {
         Ok(())
     }
 
+    /// The heading, in degrees, that a move of `object` without a turn saves where the object has an edit: the one of
+    /// the move there is, else the one of the pinned object. The last build's object may have turned by itself (a
+    /// moved power pole faces its lines), which is no turn by the user.
+    #[must_use]
+    pub fn kept_yaw_deg(&self, object: &ObjectId) -> Option<f64> {
+        let entry = self.objects.iter().find(|entry| entry.object == *object)?;
+        Some(match entry.edit {
+            ObjectAction::Moved { yaw_deg, .. } => yaw_deg,
+            _ => entry.generated_yaw_deg,
+        })
+    }
+
     /// Stores an edit of a generated object and returns its id.
     ///
     /// There is one entry per object: an existing entry for the same object is replaced and keeps its id.

@@ -132,12 +132,15 @@ pub fn lat_of(y: f64) -> f64 {
 
 /// A GeoTIFF of 0.00005 degree pixels around the map, flat or rising towards the east.
 pub fn dem(slope: f64, base_m: f32) -> Vec<u8> {
+    // `slope` metres of rise per metre towards the east (a pixel is about 3.755 m wide)
+    dem_of(|c| base_m + (slope * f64::from(c) * 3.755) as f32)
+}
+
+/// The same with the height of the pixel column `c` (the first is in the west) from `height`.
+pub fn dem_of(height: impl Fn(u32) -> f32) -> Vec<u8> {
     let (west, north, pixel) = (12.96, 47.56, 0.00005);
     let (columns, rows) = (600_u32, 400_u32);
-    // `slope` metres of rise per metre towards the east (a pixel is about 3.755 m wide)
-    let data: Vec<f32> = (0..rows)
-        .flat_map(|_| (0..columns).map(|c| base_m + (slope * f64::from(c) * 3.755) as f32))
-        .collect();
+    let data: Vec<f32> = (0..rows).flat_map(|_| (0..columns).map(&height)).collect();
     let mut cur = Cursor::new(Vec::new());
     {
         let mut enc = TiffEncoder::new(&mut cur).unwrap();

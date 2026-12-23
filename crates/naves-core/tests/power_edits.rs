@@ -133,6 +133,7 @@ impl World {
                 map_size_m: frame.map_size_m(),
                 scale_h: 1.0,
             },
+            placed: &self.surroundings,
             decks: &self.decks,
             edits,
         })

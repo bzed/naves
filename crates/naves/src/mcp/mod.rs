@@ -28,6 +28,7 @@ use naves_core::edits::{
 };
 use naves_core::objects::ObjectId;
 use naves_core::osm::OsmWay;
+use naves_core::power::POWER_PRESET;
 use naves_core::validate::Rule;
 use naves_export::build::BuildOutput;
 use naves_export::generate::Source;
@@ -1393,6 +1394,20 @@ impl NavesMcp {
             .host
             .edit_objects(format!("Changed object {object}"), move |edits, source| {
                 let what = object.to_string();
+                // the build's object of an edited pole is the edited one; its edit stays pinned to the original
+                let pole = object.preset == POWER_PRESET;
+                let pin = edits
+                    .objects
+                    .iter()
+                    .find(|entry| pole && entry.object == object)
+                    .map(|entry| {
+                        (
+                            entry.generated_model.clone(),
+                            entry.generated_at,
+                            entry.generated_yaw_deg,
+                        )
+                    });
+                let kept_yaw = edits.kept_yaw_deg(&object).filter(|_| pole);
                 let edit = match params.action.to_ascii_lowercase().as_str() {
                     "moved" => {
                         let point = params.point.ok_or_else(|| {
@@ -1400,7 +1415,10 @@ impl NavesMcp {
                         })?;
                         ObjectAction::Moved {
                             at: geo_point(source, &what, point)?,
-                            yaw_deg: params.yaw_deg.unwrap_or_else(|| placed.yaw.to_degrees()),
+                            yaw_deg: params
+                                .yaw_deg
+                                .or(kept_yaw)
+                                .unwrap_or_else(|| placed.yaw.to_degrees()),
                         }
                     }
                     "deleted" => ObjectAction::Deleted,
@@ -1419,15 +1437,21 @@ impl NavesMcp {
                         ));
                     }
                 };
-                let at = source
-                    .frame
-                    .to_geo(placed.x, placed.y)
-                    .map_err(|_| invalid(&what, "the object's place cannot be projected"))?;
+                let (generated_model, generated_at, generated_yaw_deg) = match pin {
+                    Some(pin) => pin,
+                    None => (
+                        placed.model,
+                        source.frame.to_geo(placed.x, placed.y).map_err(|_| {
+                            invalid(&what, "the object's place cannot be projected")
+                        })?,
+                        placed.yaw.to_degrees(),
+                    ),
+                };
                 let id = edits.set_object_edit(NewObjectEdit {
                     object: object.clone(),
-                    generated_model: placed.model,
-                    generated_at: at,
-                    generated_yaw_deg: placed.yaw.to_degrees(),
+                    generated_model,
+                    generated_at,
+                    generated_yaw_deg,
                     edit,
                     by: By::Ai,
                 })?;

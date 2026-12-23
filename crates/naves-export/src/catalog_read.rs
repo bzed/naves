@@ -83,7 +83,7 @@ pub enum CatalogReadError {
         found: f64,
         /// The size the table has.
         known: f64,
-        /// Which size: `tall` or `wide at its base`.
+        /// Which size: `wide`, `tall` or `deep`.
         measure: &'static str,
     },
     /// The models do not make a complete catalog.
@@ -502,8 +502,7 @@ fn power_needs(path: &str) -> Need {
 /// `used` holds game paths, lower case with `\`; those that are not in the table are not looked at, and nothing is
 /// read when there are none.
 ///
-/// Half the height is half the height of the model's bounding box. Half the base is half its depth (z), except for
-/// a joint pole, whose lower arm reaches further than its base: only its height is checked.
+/// Every side of the model's bounding box is compared with the measured one: width (x), height and depth (z).
 ///
 /// # Errors
 /// [`CatalogReadError::MissingArchive`] if the archive or a model in it is not in the `server` install,
@@ -530,13 +529,13 @@ pub fn check_power_models(server: &Path, used: &BTreeSet<String>) -> Result<(), 
             let high = model.bbox_max.get(axis).copied().unwrap_or_default();
             f64::from(high - low) / 2.0
         };
-        let base =
-            known
-                .lower
-                .is_none()
-                .then_some((half(2), known.half_base_m, "wide at its base"));
-        let sizes = [(half(1), known.half_height_m, "tall")];
-        for (found, expected, measure) in sizes.into_iter().chain(base) {
+        let [x, y, z] = known.half_box_m;
+        let sizes = [
+            (half(0), x, "wide"),
+            (half(1), y, "tall"),
+            (half(2), z, "deep"),
+        ];
+        for (found, expected, measure) in sizes {
             // a size that is no number fails too
             let off = (found - expected).abs();
             if off.is_nan() || off > POWER_SIZE_TOLERANCE_M {

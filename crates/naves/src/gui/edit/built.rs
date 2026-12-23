@@ -536,11 +536,17 @@ fn moved(app: &mut NavesApp, drag: &Drag, to: WorldPoint) {
         }
         None => return,
     };
+    // a pole that was only moved goes on facing its lines: the heading it has in the last build is not saved
+    let kept = app
+        .edit
+        .session()
+        .filter(|_| drag.object.id.preset == POWER_PRESET)
+        .and_then(|session| session.source.objects.kept_yaw_deg(&drag.object.id));
     app.edit_built(
         &drag.object,
         ObjectAction::Moved {
             at,
-            yaw_deg: drag.yaw_deg,
+            yaw_deg: kept.unwrap_or(drag.yaw_deg),
         },
     )
     .ok(); // an error is a problem already
