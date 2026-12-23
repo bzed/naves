@@ -668,10 +668,38 @@ fn exceeded_by(
 /// (real) with open ground between them; the patches cover the share `cover` of the ground (design 9.6).
 #[must_use]
 pub fn in_dwarf_patch(seed: u64, scale: &Scale, cover: f64, at: (f64, f64)) -> bool {
-    static SORTED: OnceLock<Vec<f64>> = OnceLock::new();
     let h = horizontal(scale);
-    patch_noise(seed, h, at) > exceeded_by(&SORTED, patch_noise, 24.0, cover)
+    patch_noise(seed, h, at) > patch_threshold(cover)
 }
+
+/// The value of the patch noise above which a place lies in a patch, so that the patches cover `cover` of the ground.
+fn patch_threshold(cover: f64) -> f64 {
+    static SORTED: OnceLock<Vec<f64>> = OnceLock::new();
+    exceeded_by(&SORTED, patch_noise, 24.0, cover)
+}
+
+/// About how far `at`, a place inside a patch of [`in_dwarf_patch`], lies from the patch's edge, in real metres: the
+/// noise's excess over the threshold divided by its slope at the place. An estimate, cheap and good near the edge;
+/// infinite without an edge (a cover of 1) or where the noise is flat.
+#[must_use]
+pub fn dwarf_patch_depth_real_m(seed: u64, scale: &Scale, cover: f64, at: (f64, f64)) -> f64 {
+    let h = horizontal(scale);
+    let step = PATCH_SLOPE_STEP_REAL_M * h;
+    let noise = |dx: f64, dy: f64| patch_noise(seed, h, (at.0 + dx, at.1 + dy));
+    let slope = (noise(step, 0.0) - noise(-step, 0.0)).hypot(noise(0.0, step) - noise(0.0, -step))
+        / (2.0 * PATCH_SLOPE_STEP_REAL_M);
+    let above = noise(0.0, 0.0) - patch_threshold(cover);
+    if above <= 0.0 {
+        0.0
+    } else if slope > 0.0 {
+        above / slope
+    } else {
+        f64::INFINITY
+    }
+}
+
+/// The half step of the slope of the patch noise, real metres.
+const PATCH_SLOPE_STEP_REAL_M: f64 = 2.0;
 
 /// Whether a place lies in a dense stand (design 9.6): a thresholded noise of stands of about 30 to 150 m (real)
 /// across, which cover the share `share` of the ground.

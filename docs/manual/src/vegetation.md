@@ -154,11 +154,12 @@ default bands have bush models.
 **The dwarf-pine belt.** A band with bushes and no trees (`bushes = { ... }` without `trees`) is a belt of bushes: the
 default temperate set has one from 2000 to 2300 m. Its bushes (the `dwarf_pine` preset: the spacing of the forest
 edge, 2.5 m) stand in patches of about 20 to 80 m with open ground between them (on the alpine profile the patches
-cover about 70 % of the ground, on the boreal one 35 % and on the dry one 40 %). A patch has two to four times those
-plants (800 to 1600 per hectare of the map, at a spacing of 1.25 m): the factor comes from the seed and the place (a
+cover about 70 % of the ground, on the boreal one 35 % and on the dry one 40 %). A patch has 2.4 to 4.8 times those
+plants (960 to 1920 per hectare of the map, at a spacing of 1.14 m): the factor comes from the seed and the place (a
 cell of an irregular grid of about 80 m real), so that neighbouring patches differ, and a large patch can have more
-than one. The crowns may stand in one another, so that such a patch cannot be walked through everywhere. Neither the
-thickets nor the single trees of the Kampfzone have this factor. They grow on grass, meadow, scrub
+than one. The crowns may stand in one another, so that such a patch cannot be walked through everywhere. Over the outer 15 m real or so of
+a patch the plants get sparser, down to about one in five at its edge, so that a patch does not end in a hard line at
+bare ground. Neither the thickets nor the single trees of the Kampfzone have this factor or the thinning. They grow on grass, meadow, scrub
 and forest ground, and on rock up to a slope of 35 degrees (real mountain pine grows on limestone and scree; steeper
 rock stays bare). They never grow on tarmac, settlement ground, water beds, farmland, orchard ground, sand or bare
 soil, not on snow except on a cold map or with the boreal profile, and not on slopes above 45 degrees. Painting one of

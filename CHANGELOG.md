@@ -37,7 +37,8 @@ All notable changes to this project are documented here. The format follows
   up to four in five.
   On the alpine profile the sizes of the trees follow the highest measured trees where they lie below the tree line
   (`report.json`: `size_line_m`).
-  The patches of the dwarf-pine belt hold two to four times as many plants as before, differing from patch to patch.
+  The patches of the dwarf-pine belt hold 2.4 to 4.8 times as many plants as before, differing from patch to patch,
+  and get sparser over their outer 15 m instead of ending in a hard line.
   With the stage on, the default forest is as closed or open as the data says (at least 10 % only within 25 m real
   of the forest's edge), the dwarf-pine belt follows it or is
   assumed above the highest measured trees (the tree line moves there), every listed file is credited in

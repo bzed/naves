@@ -38,8 +38,8 @@ const PATCH_GRID_REAL_M: f64 = 80.0;
 const PATCH_LATTICE_X: u32 = 38;
 const PATCH_LATTICE_Y: u32 = 39;
 /// The least and the most that the plants of a patch of the belt are multiplied by (measured density design 10).
-const PATCH_FACTOR_MIN: f64 = 2.0;
-pub(super) const PATCH_FACTOR_MAX: f64 = 4.0;
+const PATCH_FACTOR_MIN: f64 = 2.4;
+pub(super) const PATCH_FACTOR_MAX: f64 = 4.8;
 /// The share of the main species in a monoculture; the rest goes to the other species.
 const MAIN_SHARE: f64 = 0.95;
 /// A spruce counts this many times when the main species is drawn.
@@ -216,7 +216,7 @@ impl Grid {
     }
 }
 
-/// The factor of 2 to 4 on the plants of the patch of the dwarf-pine belt at `at` (measured density design 10), from
+/// The factor of 2.4 to 4.8 on the plants of the patch of the dwarf-pine belt at `at` (measured density design 10), from
 /// the seed and the cell of a jittered grid of 80 m real: a patch is a thresholded noise and has no identity, so the
 /// factor belongs to the cell, and a patch that crosses a border has two.
 pub(super) fn patch_factor(seed: u64, scale: &Scale, at: (f64, f64)) -> f64 {

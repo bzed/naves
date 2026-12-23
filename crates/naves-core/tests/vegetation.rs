@@ -3258,7 +3258,7 @@ fn the_belt_has_closed_thickets() {
     assert!(plain.len() > 1000, "{}", plain.len());
     for (i, a) in plain.iter().enumerate().take(300) {
         for b in plain[i + 1..].iter().take(300) {
-            assert!((a.x - b.x).hypot(a.y - b.y) >= 1.25 - 1e-6);
+            assert!((a.x - b.x).hypot(a.y - b.y) >= 1.14 - 1e-6);
         }
     }
     // a belt without stands (a boreal one) has no thicket fill
@@ -3604,7 +3604,7 @@ fn outside_belt_stands_nothing_changes() {
     }
     for (i, a) in patches.iter().enumerate().take(300) {
         for b in patches[i + 1..].iter().take(300) {
-            assert!((a.x - b.x).hypot(a.y - b.y) >= 1.25 - 1e-6);
+            assert!((a.x - b.x).hypot(a.y - b.y) >= 1.14 - 1e-6);
         }
     }
 }

@@ -31,9 +31,9 @@ use crate::surround::{
 use crate::vegetation::bands::{
     Band, DWARF_PINE_SPECIES, StandRule, TreeLine, TreeLineProfile, Wander, band_index_for,
     belt_may_hold_between, clump_noise, clumped_factor, density_variation_factor,
-    edge_shift_real_m, effective_height_m, effective_margin_m, faces_away_from_sun, has_trees,
-    horizontal, in_dense_stand, in_dwarf_patch, in_edge_clump, is_belt, position_roll, size_line_m,
-    tree_line_at, tree_line_m, unit_of,
+    dwarf_patch_depth_real_m, edge_shift_real_m, effective_height_m, effective_margin_m,
+    faces_away_from_sun, has_trees, horizontal, in_dense_stand, in_dwarf_patch, in_edge_clump,
+    is_belt, position_roll, size_line_m, tree_line_at, tree_line_m, unit_of,
 };
 use crate::vegetation::forest::Forest;
 use crate::vegetation::measured::{self, MeasuredCover, spacing_for_cover};
@@ -410,7 +410,7 @@ impl Builder<'_, '_> {
                 }
                 self.out.areas.push(belt_area(key));
             }
-            // the plants of the patches have a fill of their own, at two to four times the density of the belt
+            // the plants of the patches have a fill of their own, at 2.4 to 4.8 times the density of the belt
             // (measured density design 10), so that the single trees of the Kampfzone and the thickets stay as they are
             if let Some(base) = self.base.get("dwarf_pine") {
                 let mut patch = base.clone();
@@ -769,6 +769,10 @@ const DWARF_TREE_SCALE: f64 = 0.6;
 pub(super) const THICKET_PRESET: &str = "dwarf_pine/thicket";
 /// The key of the preset of the belt's patches: the dwarf-pine preset at half the spacing and four times the density.
 const PATCH_PRESET: &str = "dwarf_pine/patch";
+/// The plants of a patch thin over this many real metres towards its edge ...
+const PATCH_FRINGE_REAL_M: f64 = 15.0;
+/// ... down to this chance of a plant at the edge.
+const PATCH_EDGE_CHANCE: f64 = 0.2;
 /// The scale of the plants of a closed thicket (design 9.7): the bush models are too small to read as a thicket.
 const THICKET_SCALE: (f64, f64) = (1.4, 1.8);
 /// The scale of the plants of a thicket for the scale `patch` of the belt's plants (a `[[fill]] dwarf_pine` may set
@@ -891,14 +895,29 @@ fn belt_cover(input: &VegetationInput<'_>, at: (f64, f64), effective_m: f64) -> 
 /// Whether `at`, of the effective height `effective_m`, lies in a patch of the dwarf-pine belt: the patches cover the
 /// measured share of the ground where there is one, else the profile's.
 pub(super) fn in_patch(input: &VegetationInput<'_>, at: (f64, f64), effective_m: f64) -> bool {
-    let cover = belt_cover(input, at, effective_m)
-        .unwrap_or_else(|| Wander::of(input.project).profile.data().patch_cover);
     in_dwarf_patch(
         input.project.vegetation.seed,
         &input.project.scale,
-        cover,
+        patch_cover(input, at, effective_m),
         at,
     )
+}
+
+fn patch_cover(input: &VegetationInput<'_>, at: (f64, f64), effective_m: f64) -> f64 {
+    belt_cover(input, at, effective_m)
+        .unwrap_or_else(|| Wander::of(input.project).profile.data().patch_cover)
+}
+
+/// The chance of a plant of a patch at `at` by how near the patch's edge it is: 1 from [`PATCH_FRINGE_REAL_M`] inside,
+/// falling evenly to [`PATCH_EDGE_CHANCE`] at the edge, so that a patch does not end in a hard line at bare ground.
+fn patch_fringe(input: &VegetationInput<'_>, at: (f64, f64), effective_m: f64) -> f64 {
+    let depth = dwarf_patch_depth_real_m(
+        input.project.vegetation.seed,
+        &input.project.scale,
+        patch_cover(input, at, effective_m),
+        at,
+    );
+    PATCH_EDGE_CHANCE + (1.0 - PATCH_EDGE_CHANCE) * (depth / PATCH_FRINGE_REAL_M).clamp(0.0, 1.0)
 }
 
 /// Whether `at` lies in a dense stand of the profile (design 9.6), without regard to the height.
@@ -1266,7 +1285,7 @@ enum BeltFill {
 
 /// The share of a fill of the dwarf-pine belt that stays at `at`, in a band with bushes and no trees and on the ground
 /// of [`belt_ground`] only. The thickets take all their candidates where the belt has a closed thicket; the patches
-/// take the factor of their place (2 to 4, measured density design 10) out of 4 in a patch outside a thicket; the
+/// take the factor of their place (2.4 to 4.8, measured density design 10) out of 4.8 in a patch outside a thicket; the
 /// singles stand outside both, in the Kampfzone.
 fn dwarf_pine_share(input: &VegetationInput<'_>, fill: BeltFill, at: (f64, f64)) -> f64 {
     let site = site(input, at);
@@ -1286,6 +1305,7 @@ fn dwarf_pine_share(input: &VegetationInput<'_>, fill: BeltFill, at: (f64, f64))
         BeltFill::Patches if patch => {
             stands::patch_factor(input.project.vegetation.seed, &input.project.scale, at)
                 / PATCH_FACTOR_MAX
+                * patch_fringe(input, at, site.effective_m)
         }
         BeltFill::Singles if !patch && in_kampfzone(input, site) => KAMPF_TREE_ACCEPT,
         _ => 0.0,
