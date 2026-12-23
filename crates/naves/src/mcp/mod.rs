@@ -28,7 +28,6 @@ use naves_core::edits::{
 };
 use naves_core::objects::ObjectId;
 use naves_core::osm::OsmWay;
-use naves_core::power::POWER_PRESET;
 use naves_core::validate::Rule;
 use naves_export::build::BuildOutput;
 use naves_export::generate::Source;
@@ -1407,10 +1406,9 @@ impl NavesMcp {
                             entry.generated_yaw_deg,
                         )
                     });
-                // a moved pole goes on facing its lines, so the heading of the build is no turn by the user
-                let kept_yaw = edits
-                    .kept_yaw_deg(&object)
-                    .filter(|_| object.preset == POWER_PRESET);
+                // the build's heading may be from before the edit (the server does not build again after one), or a
+                // turn of its own (a moved pole goes on facing its lines): a move without a turn keeps the edit's
+                let kept_yaw = edits.kept_yaw_deg(&object);
                 let edit = match params.action.to_ascii_lowercase().as_str() {
                     "moved" => {
                         let point = params.point.ok_or_else(|| {

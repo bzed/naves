@@ -275,7 +275,8 @@ All notable changes to this project are documented here. The format follows
 
 - A second `object_edit` over MCP of an object that was already moved keeps the place the build first made the object
   at, as the editor does. Before, it recorded the moved place, so that after a move of more than 25 m the edit no
-  longer found its object and was reported as `orphaned_edit`.
+  longer found its object and was reported as `orphaned_edit`. A second move without `yaw_deg` also keeps the turn
+  of the first; before, it could turn the object back.
 - `naves build` gives `binarize` the models of `addons/structures_industrial_bliss.pbo` when the world has one (for
   example a placed model from `dz\structures_bliss\industrial`), as it does for the other archives.
 - A setting that is changed while `naves landcover fetch`, `naves osm fetch` or `naves weather fetch` downloads (in

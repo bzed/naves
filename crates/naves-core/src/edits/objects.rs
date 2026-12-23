@@ -642,8 +642,9 @@ impl ObjectEdits {
     }
 
     /// The heading, in degrees, that a move of `object` without a turn saves where the object has an edit: the one of
-    /// the move there is, else the one of the pinned object. The last build's object may have turned by itself (a
-    /// moved power pole faces its lines), which is no turn by the user.
+    /// the move there is, else (a replacement or a deletion) the one of the pinned object. The last build's object is
+    /// not asked: it may be from before the edit, or have turned by itself (a moved power pole faces its lines), which
+    /// is no turn by the user. `None` without an edit.
     #[must_use]
     pub fn kept_yaw_deg(&self, object: &ObjectId) -> Option<f64> {
         let entry = self.objects.iter().find(|entry| entry.object == *object)?;

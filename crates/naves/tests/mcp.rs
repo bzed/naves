@@ -2211,6 +2211,33 @@ async fn an_agent_edits_a_generated_object() {
     assert!(text(&no_point).contains("point"), "{}", text(&no_point));
 }
 
+/// A second move without `yaw_deg` keeps the turn of the first: the server does not build again after an edit, so
+/// the object it has still faces as before the turn.
+#[tokio::test]
+async fn a_second_move_of_an_object_keeps_the_turn_of_the_first() {
+    let f = start_roads(true).await;
+    json_of(&call(&f, "roads_stats", json!({})).await);
+    let placed = built_objects(&f)
+        .into_iter()
+        .find(|object| object.id.is_some() && object.x < 1400.0 && object.y < 1400.0)
+        .expect("the build places objects");
+    let object = placed.id.clone().unwrap();
+    let first = json!({
+        "object": object.to_string(),
+        "action": "moved",
+        "point": [placed.x + 5.0, placed.y],
+        "yaw_deg": 30.0,
+    });
+    json_of(&call(&f, "object_edit", first).await);
+    let second = json!({
+        "object": object.to_string(),
+        "action": "moved",
+        "point": [placed.x + 10.0, placed.y],
+    });
+    let moved = json_of(&call(&f, "object_edit", second).await);
+    assert_eq!(moved["action"]["yaw_deg"], 30.0);
+}
+
 /// A second edit of a moved object keeps the place the build made it at: pinned to the moved place, more than 25 m
 /// away, the edit would not find its object any more.
 #[tokio::test]
