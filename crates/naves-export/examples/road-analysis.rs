@@ -418,6 +418,7 @@ fn road_analysis_rest(dir: &Path, project: &Project, tools: &Tools, solve: Solve
         corridor,
         rail_fit,
         water_nodes: _,
+        water_as_built: _,
     } = fitted_graph_switched(
         read.features(),
         &catalog,

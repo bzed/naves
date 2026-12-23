@@ -21,8 +21,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::corridor::{Channel, Obstacle, Pt, WaterClass};
-use crate::features::{Feature, FeatureKind, RiverAreas, WaterStep};
+use crate::features::{Feature, FeatureKind, RiverAreas, WaterLine, WaterStep};
 use crate::heightmap::Heightmap;
+use crate::rail::point_along;
+use crate::railgraph::nearest_on_segment;
 use crate::roadnet::NO_NODE;
 use crate::validate::{Rule, Violation};
 use crate::water::{
@@ -302,6 +304,164 @@ impl FlowNetwork {
             })
             .collect()
     }
+}
+
+/// A reach the corridor step moved: where it was drawn and where it was built.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MovedReach {
+    /// The id of the reach ([`Reach::id`]).
+    pub id: String,
+    /// The OpenStreetMap way it is a piece of.
+    pub way: i64,
+    /// The line it was drawn on.
+    pub from: Vec<Pt>,
+    /// The line it was built on, in the same direction.
+    pub to: Vec<Pt>,
+    /// The width of its channel at the top of the banks, in metres ([`Channel::top_m`]).
+    pub top_m: f64,
+}
+
+/// The reaches of `drawn` whose lines `built` ([`FlowNetwork::with_lines`] of it) changed, in the order of `drawn`.
+#[must_use]
+pub fn moved_reaches(drawn: &FlowNetwork, built: &FlowNetwork) -> Vec<MovedReach> {
+    let after: BTreeMap<&str, &Reach> = built
+        .reaches
+        .iter()
+        .map(|reach| (reach.id.as_str(), reach))
+        .collect();
+    drawn
+        .reaches
+        .iter()
+        .filter_map(|reach| {
+            let now = after.get(reach.id.as_str())?;
+            let way = way_of(&reach.id).parse().ok()?;
+            (now.points != reach.points).then(|| MovedReach {
+                id: reach.id.clone(),
+                way,
+                from: reach.points.clone(),
+                to: now.points.clone(),
+                top_m: now.channel.top_m(),
+            })
+        })
+        .collect()
+}
+
+/// How far a point of a reach may lie from the line it is a piece of and still be found on it, in metres.
+const ON_LINE_M: f64 = 0.01;
+
+/// `line` with every stretch of it that one of `moves` was drawn on replaced by where that reach was built, or `None`
+/// if none of them lies on it. A reach is found by its two ends and its length, and may run against the line.
+#[must_use]
+pub fn line_as_built(line: &[Pt], moves: &[&MovedReach]) -> Option<Vec<Pt>> {
+    let along = distances(line);
+    let total = along.last().copied()?;
+    // where each move lies: from and to along the line, and its new points in the direction of the line
+    let mut spans: Vec<(f64, f64, Vec<Pt>)> = moves
+        .iter()
+        .filter_map(|moved| {
+            let (from, to, against) = place_on(line, total, &moved.from)?;
+            let mut points = moved.to.clone();
+            if against {
+                points.reverse();
+            }
+            Some((from, to, points))
+        })
+        .collect();
+    if spans.is_empty() {
+        return None;
+    }
+    spans.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut out: Vec<Pt> = Vec::with_capacity(line.len());
+    let mut push = |p: Pt| {
+        if out
+            .last()
+            .is_none_or(|q| (p.0 - q.0).hypot(p.1 - q.1) > 1e-9)
+        {
+            out.push(p);
+        }
+    };
+    // how far along the drawn line has been written
+    let mut done = f64::NEG_INFINITY;
+    for (from, to, points) in spans {
+        if from < done - ON_LINE_M {
+            continue;
+        }
+        for (&p, &s) in line.iter().zip(&along) {
+            if s > done + ON_LINE_M && s < from - ON_LINE_M {
+                push(p);
+            }
+        }
+        points.into_iter().for_each(&mut push);
+        done = to;
+    }
+    for (&p, &s) in line.iter().zip(&along) {
+        if s > done + ON_LINE_M {
+            push(p);
+        }
+    }
+    Some(out)
+}
+
+/// Where `piece` lies on `line` (`total` metres long): from and to along the line, and whether it runs against it.
+fn place_on(line: &[Pt], total: f64, piece: &[Pt]) -> Option<(f64, f64, bool)> {
+    let own = distances(piece);
+    let length = own.last().copied()?;
+    let (&first, &last) = (piece.first()?, piece.last()?);
+    let mut starts: Vec<f64> = Vec::new();
+    let along = distances(line);
+    for (pair, &s) in line.windows(2).zip(&along) {
+        let &[a, b] = pair else {
+            continue;
+        };
+        for end in [first, last] {
+            let (foot, t) = nearest_on_segment(a, b, end);
+            if (foot.0 - end.0).hypot(foot.1 - end.1) <= ON_LINE_M {
+                starts.push(s + t * (b.0 - a.0).hypot(b.1 - a.1));
+            }
+        }
+    }
+    starts.sort_by(f64::total_cmp);
+    // the ends alone do not tell a ring's two halves apart: places between them are compared too
+    let fits = |from: f64, against: bool| {
+        [0.0, 0.25, 0.5, 0.75, 1.0].into_iter().all(|share| {
+            let on_piece = if against { 1.0 - share } else { share } * length;
+            let at = point_along(piece, on_piece);
+            let there = point_along(line, from + share * length);
+            (at.0 - there.0).hypot(at.1 - there.1) <= ON_LINE_M
+        })
+    };
+    starts
+        .into_iter()
+        .filter(|&from| from + length <= total + ON_LINE_M)
+        .find_map(|from| {
+            [false, true]
+                .into_iter()
+                .find(|&against| fits(from, against))
+                .map(|against| (from, from + length, against))
+        })
+}
+
+/// The water lines under bridges and dips where the build put the water: every line of `drawn` with the stretches a
+/// reach of `moved` was drawn on moved with that reach. Kinds and widths stay. A line no reach moved, and the parts of
+/// a line that are no reach (in a lake), stay as drawn.
+#[must_use]
+pub fn lines_as_built(drawn: &[WaterLine], moved: &[MovedReach]) -> Vec<WaterLine> {
+    let mut by_way: BTreeMap<i64, Vec<&MovedReach>> = BTreeMap::new();
+    for reach in moved {
+        by_way.entry(reach.way).or_default().push(reach);
+    }
+    drawn
+        .iter()
+        .map(|line| {
+            let points = by_way
+                .get(&line.way)
+                .and_then(|moves| line_as_built(&line.points, moves));
+            WaterLine {
+                points: points.unwrap_or_else(|| line.points.clone()),
+                ..line.clone()
+            }
+        })
+        .collect()
 }
 
 /// The flow network of `features` — its waterways and water points — over the map of `base`, with the water areas

@@ -58,7 +58,10 @@ culvert (a stream or creek; a `tunnel=culvert` run); a road, but never a railway
 
 Before the levels are solved, the corridor step may move a stream, creek or river sideways (at most 10 m, a river at most
 6 m) where a road or railway lacks room to its channel, sharing the move with the road by what each costs. Lakes, rivers
-drawn as areas and places held by a waterfall, weir, dam, lock gate, ford, culvert or crossing do not move. A run that
+drawn as areas and places held by a waterfall, weir, dam, lock gate, ford, culvert or crossing do not move; a crossing
+holds 10 m either side on both lines, 25 m where it is on a bridge. Bridges, culvert pipes and dips are made for the water
+where the step built it, and power lines and vegetation keep off a moved channel where it now lies, at the width of its
+banks. A run that
 stays short is a `corridor_exception` (the cause is known) or a `road_water_conflict` / `rail_water_conflict` (it is not).
 See [Roads beside railways](getting-started.md#roads-beside-railways) and [Troubleshooting](troubleshooting.md).
 

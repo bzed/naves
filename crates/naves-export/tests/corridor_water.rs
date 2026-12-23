@@ -8,10 +8,11 @@
     reason = "test helper code; failing loudly is the point"
 )]
 
+use naves_core::bridgekind::BridgeKind;
 use naves_core::catalog::Family;
 use naves_core::catalog::testing::synthetic_catalog;
 use naves_core::corridor::{Cause, Channel, Kind, WaterClass};
-use naves_core::features::{Feature, FeatureKind, Oneway, Source, WaterStep};
+use naves_core::features::{Feature, FeatureKind, Oneway, Source, WaterKind, WaterLine, WaterStep};
 use naves_core::heightmap::Heightmap;
 use naves_core::netclean::Switches;
 use naves_core::water::levels::water_levels;
@@ -98,26 +99,53 @@ fn lake(x0: f64, y0: f64, x1: f64, y1: f64) -> Lake {
 }
 
 fn run(features: &[Feature], network: &FlowNetwork) -> FittedGraph {
-    run_with(features, network, false)
+    run_with(features, network, &[], false, true)
 }
 
-/// [`run`] with the rail stage on or off.
-fn run_with(features: &[Feature], network: &FlowNetwork, rail: bool) -> FittedGraph {
+/// [`floor`] with a bed of 1.5 m along the stream's line at y = 256, so that a road over it needs its pipe.
+fn floor_with_a_bed() -> Heightmap {
+    let mut ground = floor();
+    for h in ground.h.iter_mut().skip(64 * 129).take(129) {
+        *h -= 1.5;
+    }
+    ground
+}
+
+/// [`run`] with the water lines under the bridges, the rail stage on or off and the step on or off.
+fn run_with(
+    features: &[Feature],
+    network: &FlowNetwork,
+    bridge_water: &[WaterLine],
+    rail: bool,
+    corridor: bool,
+) -> FittedGraph {
+    run_on(&floor(), features, network, bridge_water, rail, corridor)
+}
+
+/// [`run_with`] on `ground`.
+fn run_on(
+    ground: &Heightmap,
+    features: &[Feature],
+    network: &FlowNetwork,
+    bridge_water: &[WaterLine],
+    rail: bool,
+    corridor: bool,
+) -> FittedGraph {
     let stages = Stages {
         rail,
         water: true,
-        corridor: true,
+        corridor,
         ..Stages::DEFAULT
     };
     fitted_graph_switched(
         features,
         &synthetic_catalog(),
-        &floor(),
+        ground,
         stages,
         &|_| false,
         &[],
         &[],
-        &[],
+        bridge_water,
         Switches::DEFAULT,
         None,
         Some(network),
@@ -420,6 +448,113 @@ fn a_culvert_holds_the_stream_that_joins_it() {
     );
 }
 
+/// The drawn water line of way `way`, as the build reads it for the bridges and the dips.
+fn water_line(way: i64, points: &[Pt]) -> WaterLine {
+    WaterLine {
+        way,
+        points: points.to_vec(),
+        kind: WaterKind::Stream,
+        width_m: Some(2.0),
+        intermittent: false,
+    }
+}
+
+/// An OpenStreetMap bridge of the fixtures' road.
+fn bridge(way: i64, nodes: [i64; 2], line: &[Pt]) -> Feature {
+    let mut feature = road(way, nodes, line);
+    if let FeatureKind::Road { bridge, .. } = &mut feature.kind {
+        *bridge = true;
+    }
+    feature
+}
+
+/// A road that comes from the south over the stream on a bridge at x = 220 and goes on north.
+fn over_the_stream() -> [Feature; 3] {
+    [
+        road(41, [3, 4], &[(220.0, 200.0), (220.0, 244.0)]),
+        bridge(42, [4, 5], &[(220.0, 244.0), (220.0, 268.0)]),
+        road(43, [5, 6], &[(220.0, 268.0), (220.0, 310.0)]),
+    ]
+}
+
+/// A road 1 m from the stream's line from x = 260 on, which the stream gives way to.
+fn beside_further_on() -> Feature {
+    let y = 256.0 + 1.0 + half();
+    road(40, [1, 2], &[(260.0, y), (420.0, y)])
+}
+
+/// The culvert crossings of the fits of `fitted`.
+fn culvert_places(fitted: &FittedGraph) -> Vec<Pt> {
+    fitted
+        .bridges
+        .iter()
+        .flat_map(|fit| match &fit.kind {
+            BridgeKind::Culvert { crossings, .. } => {
+                crossings.iter().map(|c| c.at).collect::<Vec<_>>()
+            }
+            _ => Vec::new(),
+        })
+        .collect()
+}
+
+#[test]
+fn the_water_under_bridges_is_read_where_the_step_built_it() {
+    let network = net(vec![reach("60#0", [10, 11], &STREAM)], Vec::new());
+    let elsewhere = water_line(70, &[(40.0, 100.0), (470.0, 100.0)]);
+    let drawn = [water_line(60, &STREAM), elsewhere.clone()];
+    let fitted = run_with(&[road_beside()], &network, &drawn, false, true);
+    let moved = stream_line(&fitted, "60#0", &STREAM);
+    assert!(moved.iter().any(|p| (p.1 - 256.0).abs() > 0.1), "{moved:?}");
+    assert_eq!(fitted.water_as_built.len(), 2);
+    assert_eq!(fitted.water_as_built[0].points, moved);
+    // a line that is no reach of the network stays as drawn
+    assert_eq!(fitted.water_as_built[1], elsewhere);
+    // with the step off nothing moves
+    let off = run_with(&[road_beside()], &network, &drawn, false, false);
+    assert_eq!(off.water_as_built, drawn);
+}
+
+#[test]
+fn a_culvert_s_pipes_lie_where_the_moved_stream_crosses() {
+    let network = net(vec![reach("60#0", [10, 11], &STREAM)], Vec::new());
+    let drawn = [water_line(60, &STREAM)];
+    let mut features = over_the_stream().to_vec();
+    features.push(beside_further_on());
+    let ground = floor_with_a_bed();
+    let fitted = run_on(&ground, &features, &network, &drawn, false, true);
+    let line = stream_line(&fitted, "60#0", &STREAM);
+    assert!(line.iter().any(|p| (p.1 - 256.0).abs() > 0.1), "{line:?}");
+    let places = culvert_places(&fitted);
+    let plain = run_on(&ground, &features, &network, &drawn, false, false);
+    assert_eq!(places.len(), culvert_places(&plain).len());
+    assert_eq!(places.len(), 1, "{:?}", fitted.bridges);
+    assert!(distance(places[0], &line) <= 0.5, "{places:?}");
+}
+
+#[test]
+fn a_bridge_over_a_stream_holds_the_stream_under_it() {
+    let network = net(vec![reach("60#0", [10, 11], &STREAM)], Vec::new());
+    let drawn = [water_line(60, &STREAM)];
+    let mut features = over_the_stream().to_vec();
+    features.push(beside_further_on());
+    let on = run_with(&features, &network, &drawn, false, true);
+    let off = run_with(&features, &network, &drawn, false, false);
+    let kinds = |f: &FittedGraph| {
+        f.bridges
+            .iter()
+            .map(|fit| (fit.at, fit.length, fit.kind.clone()))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(kinds(&on), kinds(&off));
+    // the stream is held 25 m either side of the bridge and gives way further on
+    let line = stream_line(&on, "60#0", &STREAM);
+    for x in [196.0, 220.0, 244.0] {
+        let off = distance((x, 256.0), &line);
+        assert!(off < 0.05, "the stream moved {off} m at x = {x}");
+    }
+    assert!(line.iter().any(|p| (p.1 - 256.0).abs() > 0.1), "{line:?}");
+}
+
 /// A single track that crosses the stream at x = 120.
 fn track() -> Feature {
     Feature {
@@ -440,6 +575,33 @@ fn track() -> Feature {
     }
 }
 
+#[test]
+fn the_number_of_water_crossings_is_unchanged() {
+    let network = net(vec![reach("60#0", [10, 11], &STREAM)], Vec::new());
+    let mut features = over_the_stream().to_vec();
+    features.extend([beside_further_on(), road_beside(), track()]);
+    let count = |fitted: &FittedGraph, line: &[Pt]| {
+        let roads = fitted
+            .built
+            .stretches
+            .iter()
+            .flat_map(|s| naves_core::roadnet::lines_cross_at(&s.points, line))
+            .count();
+        let rails = fitted
+            .rails
+            .stretches
+            .iter()
+            .flat_map(|s| naves_core::roadnet::lines_cross_at(&s.points, line))
+            .count();
+        (roads, rails)
+    };
+    let off = run_with(&features, &network, &[], true, false);
+    let on = run_with(&features, &network, &[], true, true);
+    let line = stream_line(&on, "60#0", &STREAM);
+    assert_eq!(count(&on, &line), count(&off, &STREAM));
+    assert_eq!(count(&off, &STREAM), (1, 1));
+}
+
 /// The two ends of a road of 20 m between two nodes move at most 15 % of its length against each other (spec 5.5): the
 /// road beside the track gives way to it, and the link that leads off it takes its other end along.
 #[test]
@@ -457,7 +619,7 @@ fn a_short_link_s_ends_move_together_with_the_water_stage_on() {
         road(83, [2, 11], &[(220.0, 175.0), (340.0, 175.0)]),
     ];
     // no water near: the water stage is on, so the network is there
-    let fitted = run_with(&features, &net(Vec::new(), Vec::new()), true);
+    let fitted = run_with(&features, &net(Vec::new(), Vec::new()), &[], true, true);
     let link = fitted
         .built
         .stretches

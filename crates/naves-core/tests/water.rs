@@ -17,8 +17,8 @@ use naves_core::catalog::water::{BedGround, BedShape, WaterPart};
 use naves_core::catalog::{Family, PieceCatalog};
 use naves_core::corridor::{Channel, WaterClass};
 use naves_core::features::{
-    Feature, FeatureKind, WaterKind, WaterStep, is_intermittent, water_class, water_features,
-    water_kind,
+    Feature, FeatureKind, WaterKind, WaterLine, WaterStep, is_intermittent, water_class,
+    water_features, water_kind,
 };
 use naves_core::heightmap::{Heightmap, MapGeo};
 use naves_core::osm::{water_nodes_from, water_ways_from};
@@ -32,7 +32,9 @@ use naves_core::water::levels::{
     BACKWATER_REPORT_M, JOINT_M, LAKE_LOWER_MAX_M, Levels, RIVER_MAX_PITCH_DEG,
     STREAM_MAX_PITCH_DEG, water_levels,
 };
-use naves_core::water::network::{FlowNetwork, Lake, NodeRef, Reach, flow_network};
+use naves_core::water::network::{
+    FlowNetwork, Lake, MovedReach, NodeRef, Reach, flow_network, lines_as_built, moved_reaches,
+};
 use naves_core::water::pieces::{LakePlanes, Level as WaterLevel};
 use naves_core::water::{
     BANK_FREEBOARD_M, DEFAULT_LAKE_DEPTH_M, WATER_AREA_MARGIN_M, WATER_ENABLED, WaterAreaKind,
@@ -7871,4 +7873,120 @@ fn carved_beds(
         &LakePlanes::default(),
     )
     .0
+}
+
+/// A reach the step moved takes its stretch of the drawn water line with it, against the line or along it, and what no
+/// reach moved stays.
+#[test]
+fn a_drawn_water_line_goes_with_its_moved_reaches() {
+    let line = |way: i64, points: &[(f64, f64)]| WaterLine {
+        way,
+        points: points.to_vec(),
+        kind: WaterKind::Stream,
+        width_m: Some(3.0),
+        intermittent: false,
+    };
+    let reach = |id: &str, from: &[(f64, f64)], to: &[(f64, f64)]| MovedReach {
+        id: id.to_owned(),
+        way: 60,
+        from: from.to_vec(),
+        to: to.to_vec(),
+        top_m: 4.2,
+    };
+    let drawn = [
+        line(60, &[(0.0, 0.0), (40.0, 0.0), (100.0, 0.0), (130.0, 0.0)]),
+        line(61, &[(0.0, 9.0), (100.0, 9.0)]),
+    ];
+    // the second piece is drawn against the line, as a reach turned against the terrain is
+    let moved = [
+        reach(
+            "60#0/0",
+            &[(0.0, 0.0), (40.0, 0.0)],
+            &[(0.0, 0.0), (20.0, 3.0), (40.0, 0.0)],
+        ),
+        reach(
+            "60#0/1",
+            &[(100.0, 0.0), (40.0, 0.0)],
+            &[(100.0, 0.0), (70.0, -2.0), (40.0, 0.0)],
+        ),
+    ];
+    let built = lines_as_built(&drawn, &moved);
+    assert_eq!(
+        built[0].points,
+        [
+            (0.0, 0.0),
+            (20.0, 3.0),
+            (40.0, 0.0),
+            (70.0, -2.0),
+            (100.0, 0.0),
+            (130.0, 0.0)
+        ]
+    );
+    assert_eq!((built[0].way, built[0].width_m), (60, Some(3.0)));
+    assert_eq!(built[1], drawn[1]);
+    // a ring cut in two halves: each half is found where it is, not where the other is
+    let ring = [line(
+        60,
+        &[
+            (0.0, 0.0),
+            (10.0, 0.0),
+            (10.0, 10.0),
+            (0.0, 10.0),
+            (0.0, 0.0),
+        ],
+    )];
+    let half = [reach(
+        "60#0/1",
+        &[(10.0, 10.0), (0.0, 10.0), (0.0, 0.0)],
+        &[(10.0, 10.0), (-1.0, 11.0), (0.0, 0.0)],
+    )];
+    assert_eq!(
+        lines_as_built(&ring, &half)[0].points,
+        [
+            (0.0, 0.0),
+            (10.0, 0.0),
+            (10.0, 10.0),
+            (-1.0, 11.0),
+            (0.0, 0.0)
+        ]
+    );
+}
+
+#[test]
+fn only_the_reaches_whose_lines_changed_are_moved() {
+    let network = |y: f64| FlowNetwork {
+        reaches: vec![
+            Reach {
+                id: "60#0".to_owned(),
+                class: WaterClass::Stream,
+                points: vec![(0.0, y), (100.0, y)],
+                channel: Channel::of(WaterClass::Stream, None),
+                nodes: [1, 2],
+                in_area: false,
+                downstream: None,
+                steps: Vec::new(),
+                culverts: Vec::new(),
+                cut: false,
+            },
+            Reach {
+                id: "61#0".to_owned(),
+                class: WaterClass::Stream,
+                points: vec![(0.0, 9.0), (100.0, 9.0)],
+                channel: Channel::of(WaterClass::Stream, None),
+                nodes: [3, 4],
+                in_area: false,
+                downstream: None,
+                steps: Vec::new(),
+                culverts: Vec::new(),
+                cut: false,
+            },
+        ],
+        lakes: Vec::new(),
+        confluences: Vec::new(),
+    };
+    let moved = moved_reaches(&network(0.0), &network(2.0));
+    assert_eq!(moved.len(), 1);
+    assert_eq!((moved[0].id.as_str(), moved[0].way), ("60#0", 60));
+    assert_eq!(moved[0].from, [(0.0, 0.0), (100.0, 0.0)]);
+    assert_eq!(moved[0].to, [(0.0, 2.0), (100.0, 2.0)]);
 }

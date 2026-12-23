@@ -208,6 +208,43 @@ impl Surroundings {
         self.lines.extend(other.lines);
         self.kept.extend(other.kept);
     }
+
+    /// Puts the waterways of OpenStreetMap ([`osm_surroundings`]) where the build put them: a water line with a stretch
+    /// that a reach of `moved` was drawn on keeps that line as its [`BuiltLine::original`], is built on the moved line
+    /// and is as wide as the reach's channel at the top of its banks, and so is its strip of water bank. Water that did
+    /// not move keeps the line and the nominal width it has.
+    pub fn move_water(&mut self, moved: &[crate::water::network::MovedReach]) {
+        let mut by_id: BTreeMap<String, Vec<&crate::water::network::MovedReach>> = BTreeMap::new();
+        for reach in moved {
+            by_id
+                .entry(format!("osm/way/{}", reach.way))
+                .or_default()
+                .push(reach);
+        }
+        for line in &mut self.lines {
+            if line.kind != LineKind::Water {
+                continue;
+            }
+            let Some(moves) = by_id.get(&line.id) else {
+                continue;
+            };
+            let Some(built) = crate::water::network::line_as_built(&line.original, moves) else {
+                continue;
+            };
+            let half = moves.iter().map(|reach| reach.top_m).fold(0.0, f64::max) / 2.0;
+            for shape in &mut self.kept {
+                if shape.kind == KeepKind::WaterBank
+                    && let Outline::Strip { line: at, half_m } = &mut shape.outline
+                    && *at == line.original
+                {
+                    at.clone_from(&built);
+                    *half_m = half;
+                }
+            }
+            line.built = vec![built];
+            line.half_width_m = half;
+        }
+    }
 }
 
 /// How close the end of a piece and the start of the next must lie to be one run of the centre line.
@@ -907,4 +944,50 @@ pub fn osm_surroundings(
         }
     }
     out
+}
+
+#[cfg(test)]
+mod move_water_tests {
+    use super::*;
+    use crate::water::network::MovedReach;
+
+    fn water(id: &str, y: f64) -> (BuiltLine, KeptShape) {
+        let line = vec![(0.0, y), (100.0, y)];
+        let built = BuiltLine {
+            id: id.to_owned(),
+            kind: LineKind::Water,
+            original: line.clone(),
+            built: vec![line.clone()],
+            half_width_m: 1.0,
+        };
+        (built, strip(KeepKind::WaterBank, line, 1.0))
+    }
+
+    #[test]
+    fn moved_water_is_followed_and_kept_free_where_it_was_built() {
+        let (first, first_strip) = water("osm/way/60", 0.0);
+        let (second, second_strip) = water("osm/way/61", 50.0);
+        let mut around = Surroundings {
+            lines: vec![first.clone(), second.clone()],
+            kept: vec![first_strip, second_strip.clone()],
+        };
+        let to = vec![(0.0, 0.0), (50.0, 4.0), (100.0, 0.0)];
+        around.move_water(&[MovedReach {
+            id: "60#0".to_owned(),
+            way: 60,
+            from: first.original.clone(),
+            to: to.clone(),
+            top_m: 4.2,
+        }]);
+        assert_eq!(around.lines[0].original, first.original);
+        assert_eq!(around.lines[0].built, [to.clone()]);
+        assert!((around.lines[0].half_width_m - 2.1).abs() < 1e-9);
+        assert_eq!(around.lines[1], second);
+        let Outline::Strip { line, half_m } = &around.kept[0].outline else {
+            panic!("a strip");
+        };
+        assert_eq!(line, &to);
+        assert!((half_m - 2.1).abs() < 1e-9);
+        assert_eq!(around.kept[1], second_strip);
+    }
 }

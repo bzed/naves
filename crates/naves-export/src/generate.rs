@@ -106,6 +106,7 @@ use naves_core::vegetation::{VEGETATION_ENABLED, VegetationReport};
 use naves_core::water::WATER_CLEARANCE_M;
 use naves_core::water::beds::{BedKind, DeepCut, Moved};
 use naves_core::water::crossings::CrossingCounts;
+use naves_core::water::network::{MovedReach, lines_as_built, moved_reaches};
 use naves_formats::osm::OsmData;
 use serde::Serialize;
 
@@ -983,11 +984,6 @@ pub fn plan_roads_as_built_switched(
     progress: &dyn Fn(&str),
 ) -> Result<RoadPlan, BuildError> {
     let read = &read.read;
-    let bridge_water: Vec<Vec<(f64, f64)>> = read
-        .bridge_water
-        .iter()
-        .map(|line| line.points.clone())
-        .collect();
     let areas = water_areas(lakes, frame);
     // the water stage's network is the build's own reading of the OpenStreetMap copy
     let water_in = stages
@@ -999,7 +995,6 @@ pub fn plan_roads_as_built_switched(
         catalog,
         base,
         &read.water,
-        &bridge_water,
         &read.bridge_water,
         lakes,
         frame,
@@ -1182,6 +1177,21 @@ fn water_in_reading(
     })
 }
 
+/// The water lines under the bridges as the build has them: `lines` with the stretches of the reaches of `network` that
+/// the corridor step moved (`moved`) put where it built them. With the water stage off there is no network and no move.
+fn water_as_built(
+    lines: &[WaterLine],
+    network: Option<&naves_core::water::network::FlowNetwork>,
+    moved: WaterMoves<'_>,
+) -> Vec<WaterLine> {
+    let Some(network) = network else {
+        return lines.to_vec();
+    };
+    let (moved_lines, moved_nodes) = water_line_map(moved);
+    let built = network.clone().with_lines(&moved_lines, &moved_nodes);
+    lines_as_built(lines, &moved_reaches(network, &built))
+}
+
 /// The water of the map with the levels along it: the network joined to the lines the corridor step made (water plan
 /// Task 5, ruling 8), and the levels solved on it. The beds, the water ties and the grid solve's own rule all read these
 /// levels (ruling F9).
@@ -1195,7 +1205,8 @@ fn water_plan(
     let _span = tracing::debug_span!("stage.water_levels").entered();
     let started = std::time::Instant::now();
     let (lines, nodes) = water_line_map(moved);
-    let network = input.network.with_lines(&lines, &nodes);
+    let network = input.network.clone().with_lines(&lines, &nodes);
+    let moved = moved_reaches(&input.network, &network);
     let (levels, mut findings) = naves_core::water::levels::water_levels(&network, base);
     findings.extend(input.findings);
     progress(&format!(
@@ -1218,6 +1229,7 @@ fn water_plan(
         crossing_counts: CrossingsReport::default(),
         features: input.features,
         ford_ways: input.ford_ways,
+        moved,
     }
 }
 
@@ -1940,6 +1952,10 @@ pub struct FittedGraph {
     pub water_lines: Vec<(String, Vec<(f64, f64)>)>,
     /// The nodes of the water the step moved, with their places.
     pub water_nodes: Vec<(i64, (f64, f64))>,
+    /// The water lines under bridges and dips that the build was given, where the corridor step built them (see
+    /// [`naves_core::water::network::lines_as_built`]): what every reader of them after the step reads. Lines the step
+    /// did not move are as drawn.
+    pub water_as_built: Vec<WaterLine>,
     /// What the corridor step made of the graph: where the members were short of each other, what moved and what it
     /// dropped; `None` when the stage is off or no two members are neighbours, so that a build in which nothing runs side
     /// by side has the `report.json` it had before (see [`crate::corridor_stage::CorridorReport`]).
@@ -2385,6 +2401,12 @@ pub fn fitted_graph_switched(
         (built, rails, None, None, (Vec::new(), Vec::new()))
     };
     let (water_lines, water_nodes) = moved_water;
+    // the one place where the drawn water lines become the built ones: every reader after the step reads these
+    let water_as_built = water_as_built(bridge_water, network, (&water_lines, &water_nodes));
+    let water = BridgeWater {
+        lines: &water_as_built,
+        in_water,
+    };
     let (graph, bridges) = {
         let _span = tracing::debug_span!("stage.bridges").entered();
         fit_bridges_with_rails(
@@ -2414,6 +2436,7 @@ pub fn fitted_graph_switched(
         bridges,
         water_lines,
         water_nodes,
+        water_as_built,
         corridor,
         rail_fit,
     }
@@ -2674,6 +2697,9 @@ pub struct WaterPlan {
     beds: Option<BedFigures>,
     /// The crossings by kind, counted once the bridges are built.
     crossing_counts: CrossingsReport,
+    /// The reaches the corridor step moved, with where they were drawn and where they were built: what the surroundings
+    /// of the power lines and the vegetation follow.
+    pub moved: Vec<MovedReach>,
 }
 
 impl WaterPlan {
@@ -2806,7 +2832,6 @@ pub fn plan_roads_switched(
         &catalog,
         base,
         water,
-        water,
         &[],
         lakes,
         frame,
@@ -2862,11 +2887,12 @@ fn water_areas(lakes: &[LandPolygon], frame: &MapGeo) -> Vec<naves_core::corrido
         .collect()
 }
 
-/// [`plan_roads_with`] with the water the dips are found against given apart from the water road planning avoids:
-/// a dip over `dips_water` is reported rather than filled ([`naves_core::dips::decide`]), and `water` is what road
-/// planning keeps a route from crossing more often than the drawn line does. `bridge_water` are the water lines
+/// [`plan_roads_with`] with the water under bridges and dips given apart from the water road planning avoids: `water` is
+/// what road planning keeps a route from crossing more often than the drawn line does. `bridge_water` are the water lines
 /// under the OpenStreetMap bridges ([`bridge_water_lines`]): a line that crosses a bridge is something underneath
-/// it, so the bridge is split around the part that spans it (see [`fit_bridges_with_water`]).
+/// it, so the bridge is split around the part that spans it (see [`fit_bridges_with_water`]), and a dip over one is
+/// reported rather than filled ([`naves_core::dips::decide`]; with no `bridge_water` the dips read `water`). After the
+/// corridor step every reader takes these lines as built ([`FittedGraph::water_as_built`]).
 #[expect(
     clippy::too_many_arguments,
     clippy::too_many_lines,
@@ -2877,7 +2903,6 @@ fn plan_roads_from(
     catalog: &PieceCatalog,
     base: &Heightmap,
     water: &[Vec<(f64, f64)>],
-    dips_water: &[Vec<(f64, f64)>],
     bridge_water: &[WaterLine],
     lakes: &[LandPolygon],
     frame: &MapGeo,
@@ -2904,6 +2929,7 @@ fn plan_roads_from(
         bridges,
         water_lines,
         water_nodes,
+        water_as_built,
         corridor,
         rail_fit,
         mut rails,
@@ -2923,6 +2949,15 @@ fn plan_roads_from(
             rail_options,
             water_in.as_ref().map(|input| &input.network),
         )
+    };
+    // a dip over a ditch or a drain is reported rather than filled, so the dips read the wider set of water lines
+    let dips_water: Vec<Vec<(f64, f64)>> = if water_as_built.is_empty() {
+        water.to_vec()
+    } else {
+        water_as_built
+            .iter()
+            .map(|line| line.points.clone())
+            .collect()
     };
     // the water of the map, on the lines the corridor step made (ruling 8)
     let mut water = water_in
@@ -3050,7 +3085,7 @@ fn plan_roads_from(
     // given, so that a tie and the rows it joins come from the same place
     let tracks = tracks_per_stretch(features);
     let bank_ties_of = |graph: &RoadGraph, rails: &naves_core::roadnet::Rails| {
-        let mut ties = banks_of(graph, rails, bridge_water, catalog, &tracks);
+        let mut ties = banks_of(graph, rails, &water_as_built, catalog, &tracks);
         // and the water's own floor: a road that lies in the bed of a reach or a lake is held at or above its bank top
         if let Some((water, plan)) = water_at.as_ref().zip(water.as_ref()) {
             ties.extend(water_ties(graph, water, &plan.levels, &plan.fords));
@@ -3090,7 +3125,7 @@ fn plan_roads_from(
             &placed.net,
             &placed.profiles,
             base,
-            dips_water,
+            &dips_water,
             lakes,
             frame,
         )
@@ -3259,7 +3294,7 @@ fn plan_roads_from(
                         catalog,
                         base,
                         &BridgeWater {
-                            lines: bridge_water,
+                            lines: &water_as_built,
                             in_water: &water_test(lakes, frame),
                         },
                         &levelled,
@@ -7673,13 +7708,6 @@ fn place_roads(
         catalog_with_fits(road_catalog(tools, &tools.cache_dir)?, fits.as_ref())
     };
     progress("Placing the roads");
-    // a dip over a ditch or a drain is reported rather than filled, so the dips read the wider set of water lines
-    // while road planning keeps the streams, rivers and canals
-    let bridge_water: Vec<Vec<(f64, f64)>> = read
-        .bridge_water
-        .iter()
-        .map(|line| line.points.clone())
-        .collect();
     let areas = water_areas(lakes, frame);
     let plan = {
         let _span = tracing::debug_span!("stage.place_roads").entered();
@@ -7688,7 +7716,6 @@ fn place_roads(
             &catalog,
             base,
             &read.water,
-            &bridge_water,
             &read.bridge_water,
             lakes,
             frame,
@@ -9795,13 +9822,18 @@ pub(crate) fn generate_in_pool(
         ));
         if let Some(data) = osm_data.as_deref() {
             let none = OsmLand::default();
-            around.merge(osm_surroundings(
+            let mut drawn = osm_surroundings(
                 data,
                 sources.osm.as_ref().unwrap_or(&none),
                 &frame,
                 &project.scale,
                 true,
-            ));
+            );
+            // the waterways the build moved are followed, and kept free, where it built them
+            if let Some(water) = roads.water.as_ref() {
+                drawn.move_water(&water.moved);
+            }
+            around.merge(drawn);
         }
         around
     });

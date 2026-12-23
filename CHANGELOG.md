@@ -13,6 +13,9 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- **Bridges, culverts, dips and the surroundings follow moved water** (with the water stage): what reads a stream,
+  river or canal after the corridor step reads it where it was built, power lines and vegetation keep off the moved
+  channel at the width of its banks, and water under a bridge is held 25 m either side of it (10 m under a plain road).
 - **Streams and roads share the room** (with the water stage, which is still off): the corridor step may move a stream,
   creek or river sideways (10 m, a river 6 m) as it moves roads and railways, also with the rail stage off; lakes, rivers
   drawn as areas and water held by a weir, waterfall, ford, culvert or crossing stay. Runs it cannot explain are the new
