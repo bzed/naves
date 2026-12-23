@@ -271,7 +271,7 @@ These are my proposals, not decisions of the maintainer:
 3. The clearances of 6, 7 and 5 m. The official maps go down to about 6 m over roads, before the sag.
 4. A span without wires where nothing else helps, instead of a wire that hangs too low.
 5. The crown rule for the strip (5.7), instead of a fixed wider strip.
-6. High-voltage spans of more than 100 m as a chain of wire pieces with 2.5 % sag (5.4). The official maps have no example of it.
+6. High-voltage spans of more than 100 m as a chain of wire pieces with 1.5 % sag (5.4). The official maps have no example of it.
 7. Poles are not scaled at 1:2, like bridges and houses.
 8. A wire that is too low because of a user's edit is built and reported, not left out (5.8).
 9. The strip stays where a line is not built (5.7).

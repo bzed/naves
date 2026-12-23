@@ -161,9 +161,9 @@ fn arm_at(span: &Span, n: usize) -> Arm {
     }
 }
 
-/// Takes the poles `deleted` out of the net. A run of through poles joins what is left on both sides, if that makes a
-/// span of 126 m at most; else the line is interrupted there, as it is at a deleted joint pole. The indices of the
-/// spans that are new.
+/// Takes the poles `deleted` out of the net. A run of through poles joins what is left on both sides, on a small line
+/// only if that makes a span of 126 m at most, on a high voltage line at any length; else the line is interrupted
+/// there, as it is at a deleted joint pole. The indices of the spans that are new.
 fn delete(net: &mut PowerNet, deleted: &BTreeSet<usize>) -> BTreeSet<usize> {
     let of = spans_of(net.poles.len(), &net.spans);
     let through = |n: usize| {
@@ -288,7 +288,7 @@ fn across(pole: &Pole, other: &Pole) -> bool {
 }
 
 /// Hangs the spans `touched` on the poles as they are: a line of a lower arm that is gone goes on the crossbar where
-/// that hangs it well, and the span is wired if it has its three wires.
+/// that hangs it well, and the span is wired if all its wires can be made.
 fn hang(net: &mut PowerNet, touched: &BTreeSet<usize>) {
     // the poles that have lost a lower arm
     let mut lost = BTreeSet::new();
@@ -514,9 +514,9 @@ fn interrupt_unknown(net: &mut PowerNet, sets: &BTreeMap<ObjectId, Set>) {
 ///
 /// A move or turn is what differs between the edit and the pole it was made for (`generated_at`, `generated_yaw`): a
 /// pole that was not moved stays where the build has it, one that was not turned heads for its lines, and its foot is
-/// taken anew. A deleted pole with two spans joins its neighbours up to 126 m, else the line is interrupted; a
-/// deleted end takes its span along, a deleted joint pole interrupts all its lines. A neighbour that is left with one
-/// span becomes an end pole unless it was edited. All spans of an edited pole and the joined ones are wired,
+/// taken anew. A deleted pole with two spans joins its neighbours, on a small line only up to 126 m (else the line is
+/// interrupted), a tower at any distance; a deleted end takes its span along, a deleted joint pole interrupts all its
+/// lines. A neighbour that is left with one span becomes an end pole unless it was edited. All spans of an edited pole and the joined ones are wired,
 /// whatever their height; those of a model that is not in the table are not, and the line is interrupted there.
 ///
 /// An edited pole keeps what the user set: its place, its heading if the user turned it, its model if replaced. One

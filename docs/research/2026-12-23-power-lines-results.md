@@ -139,7 +139,7 @@ under a large one, and the third line at 20 degrees), no interruption.
 | tower yaw | along the line; the bisector at a bend | as expected at ends and bends |
 | own tower at a joint | 12 m | 12.0 m at both joints |
 | minor end pole beside a tower | 6 m short | 6.0 m |
-| tower on a road | moved off | three towers moved, 2.2 to 9.0 m |
+| tower on a road | moved off | three towers moved, 2.2 to 8.0 m |
 | spans | towers added for height only | the long spans of the data stay (330.8 m, sag 4.96 m) |
 | forest strip | 15 m to each side, bushes stay | no tree nearer than 15.1 m to a large span; bushes down to 0 m |
 | wires through masts | none | only at the 20-degree joint, see below |
@@ -161,9 +161,11 @@ is only 4.1 m to the side.
 
 The tower of such a line now stands further out, `room / sin(a)`, at least 12 m and at most 60 m, with `a` the
 smallest angle below 90 degrees to another line end at the joint and `room` about 6.3 m (arm reach of the tower, its
-outermost conductor and 1 m): about 18 m at 20 degrees. **This fix is checked by calculation and tests only, not
-again in the game.** Below about 6 degrees the 60 m are not enough: at 4 and at 0 degrees the third line gets no
-wires and a finding, and the wires of the through line run through its tower, which no finding tells.
+outermost conductor and 1 m): about 18 m at 20 degrees. Angle and distance are those towards the first point of the
+line that is far enough for that distance, so a line that bends beside the joint is covered too. Below about 6 degrees
+the 60 m are not enough: at 4 and at 0 degrees the third line gets no wires, and the wires of the through line run
+through its tower. A finding now tells of any tower that wires run through (`power_wire_through_tower`). **These
+changes are checked by calculation and tests only, not again in the game.**
 
 ### Known limits
 
