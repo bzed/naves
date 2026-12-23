@@ -38,6 +38,39 @@ small crop of it.
 WorldCover is licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). If you publish a map made
 from it, keep this attribution with the map (`naves build` writes it to `ATTRIBUTION.txt` in the mod folder).
 
+## Tree cover: Copernicus Tree Cover Density
+
+In Europe `naves treecover fetch` downloads the area of the project from the High Resolution Layer Tree Cover Density
+2018 (10 m) of the Copernicus Land Monitoring Service (DOI
+[10.2909/486f77da-d605-423e-93a9-680760ab6791](https://doi.org/10.2909/486f77da-d605-423e-93a9-680760ab6791)).
+
+> Generated using European Union's Copernicus Land Monitoring Service information,
+> https://doi.org/10.2909/486f77da-d605-423e-93a9-680760ab6791; © European Union, Copernicus Land Monitoring Service
+> 2018, European Environment Agency (EEA); changed by Náves
+
+It may be used free of charge, also commercially, under the
+[Copernicus Land Monitoring Service data policy](https://land.copernicus.eu/en/data-policy): name the source, say that
+the data was changed (Náves turns the unclassified places and the zeros far from any tree into no measurement), and do
+not suggest that the European Union endorses your map. The fetch writes this credit into `naves.toml`; `naves build`
+treats it like the Hansen one below.
+
+## Tree cover: Hansen Global Forest Change
+
+`naves treecover fetch` downloads the area of the project from the Global Forest Change data, version 1.13 (tree cover of
+the year 2000 and the years of forest loss).
+
+> Hansen/UMD/Google/USGS/NASA, Global Forest Change v1.13,
+> https://glad.earthengine.app/view/global-forest-change; changed by Náves
+
+The data is licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/): name the source, link the licence
+and say that the data was changed (Náves takes out the lost forest and the zeros far from any tree). The fetch writes
+this credit into `naves.toml`. When the vegetation stage plants the forests (it is not switched on yet, see
+[Vegetation](vegetation.md#measured-tree-cover)), `naves build` writes the credit and licence of every listed tree cover
+file, used or not, to `ATTRIBUTION.txt` in the mod folder and the mission, with the licence link for CC BY 4.0. A file
+of your own with `non_commercial = true` marks the map as for non-commercial use only, in `ATTRIBUTION.txt` and
+`mod.cpp`. The publication of the data is Hansen, M. C. et
+al. (2013), High-Resolution Global Maps of 21st-Century Forest Cover Change, Science 342: 850-853.
+
 ## Map data: OpenStreetMap
 
 Náves can read OpenStreetMap extracts to paint water, rock and built-up areas, and its test files contain a small

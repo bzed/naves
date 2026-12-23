@@ -18,7 +18,8 @@ use naves_core::project::Project;
 use naves_formats::osm::{Node, OsmData, Way};
 use naves_formats::osm_pbf::{PbfHeader, write_pbf};
 
-/// `naves` with `HOME` and the XDG folders in a temporary folder, so nothing outside it is touched.
+/// `naves` with `HOME` and the XDG folders in a temporary folder, so nothing outside it is touched, and with a proxy
+/// that nothing listens at for everything but this machine, so that no test reaches the network.
 fn naves(home: &Path) -> Command {
     let mut cmd = Command::cargo_bin("naves").unwrap();
     cmd.env_clear()
@@ -26,7 +27,9 @@ fn naves(home: &Path) -> Command {
         .env("XDG_CONFIG_HOME", home.join(".config"))
         .env("XDG_CACHE_HOME", home.join(".cache"))
         .env("XDG_DATA_HOME", home.join(".local/share"))
-        .env("PATH", home.join("no-bin"));
+        .env("PATH", home.join("no-bin"))
+        .env("ALL_PROXY", "http://127.0.0.1:1")
+        .env("NO_PROXY", "127.0.0.1,localhost");
     // keep coverage runs from writing profile data into the working directory
     if let Some(profile) = std::env::var_os("LLVM_PROFILE_FILE") {
         cmd.env("LLVM_PROFILE_FILE", profile);

@@ -36,6 +36,7 @@ use crate::vegetation::bands::{
     tree_line_at, tree_line_m, unit_of,
 };
 use crate::vegetation::forest::Forest;
+use crate::vegetation::measured::{self, MeasuredCover, spacing_for_cover};
 use crate::vegetation::stands::{self, CLOSEST};
 use crate::vegetation::tags::{Kind as PlantKind, Leaf, Stand, TreeTags};
 
@@ -250,6 +251,8 @@ pub struct VegetationInput<'a> {
     /// horizontal side of its bounding box). A model without an entry has an unknown radius, and the fill then
     /// takes half the spacing.
     pub crowns: &'a BTreeMap<String, f64>,
+    /// The measured tree cover of the forest; `None` without tree cover files, the density is random then.
+    pub measured: Option<&'a MeasuredCover>,
 }
 
 /// Per band whether a dense stand (design 9.6) can grow in it: the band has a tree that the profile's stand rule
@@ -838,9 +841,23 @@ pub(super) fn in_kampfzone(input: &VegetationInput<'_>, site: Site) -> bool {
         && site.effective_m < under.below_m + kampf_m
 }
 
-/// Whether `at` lies in a patch of the dwarf-pine belt.
-pub(super) fn in_patch(input: &VegetationInput<'_>, at: (f64, f64)) -> bool {
-    let cover = Wander::of(input.project).profile.data().patch_cover;
+/// Whether `site` lies less than the profile's `thin_over_m` below the tree line, or above it (where the forest thins
+/// out); false without a tree line.
+fn near_tree_line(project: &Project, bands: &[Band], site: Site) -> bool {
+    let thin_over = Wander::of(project).profile.data().thin_over_m;
+    tree_line_m(bands).is_some_and(|top| top - site.effective_m < thin_over)
+}
+
+/// The measured cover of the belt at `at` (measured density design 5.5); `None` where its noise decides.
+fn belt_cover(input: &VegetationInput<'_>, at: (f64, f64), effective_m: f64) -> Option<f64> {
+    input.measured?.belt_cover(input.project, at, effective_m)
+}
+
+/// Whether `at`, of the effective height `effective_m`, lies in a patch of the dwarf-pine belt: the patches cover the
+/// measured share of the ground where there is one, else the profile's.
+pub(super) fn in_patch(input: &VegetationInput<'_>, at: (f64, f64), effective_m: f64) -> bool {
+    let cover = belt_cover(input, at, effective_m)
+        .unwrap_or_else(|| Wander::of(input.project).profile.data().patch_cover);
     in_dwarf_patch(
         input.project.vegetation.seed,
         &input.project.scale,
@@ -879,22 +896,23 @@ pub(super) fn dense_stand(
 ) -> bool {
     let wander = Wander::of(project);
     let data = wander.profile.data();
-    let Some(top) = tree_line_m(bands) else {
-        return false;
-    };
     // (only where the band has a tree that the stand rule accepts)
     site.band
         .is_some_and(|i| stand_bands.get(i).copied().unwrap_or(false))
-        && top - site.effective_m < data.thin_over_m
+        && near_tree_line(project, bands, site)
         && in_stand_noise(project, at)
         && (!data.stands_on_shade_only
             || faces_away_from_sun(hm, &project.scale, wander.southern, at))
 }
 
-/// Whether the belt at `at` has a closed thicket (design 9.6): the profile has them and the place is in the stand
-/// noise.
-fn in_thicket(input: &VegetationInput<'_>, at: (f64, f64)) -> bool {
-    Wander::of(input.project).profile.data().belt_thickets && in_stand_noise(input.project, at)
+/// Whether the belt at `at` has a closed thicket (design 9.6): the profile has them, and the measured cover is 60 %
+/// or more, or, where there is none, the place is in the stand noise.
+fn in_thicket(input: &VegetationInput<'_>, at: (f64, f64), effective_m: f64) -> bool {
+    Wander::of(input.project).profile.data().belt_thickets
+        && belt_cover(input, at, effective_m).map_or_else(
+            || in_stand_noise(input.project, at),
+            |cover| cover >= measured::THICKET_FROM,
+        )
 }
 
 /// The stand of a forest tree or tree group of the preset `base` at `at` (design 9.9): the wood's or the cell of the
@@ -919,7 +937,21 @@ pub(super) fn stand_key_of_place(
     stands::stand_key(project.vegetation.seed, &project.scale, wood, at)
 }
 
+/// The measured cover that the default forest follows at `at` (measured density design 5.4), at least 10 % unless
+/// the place is near or above the tree line; `None` where the density is random (no file, no measurement, or a
+/// `[[fill]]` of `forest` in the project).
+fn measured_cover(input: &VegetationInput<'_>, at: (f64, f64)) -> Option<f64> {
+    if !crowned(input, "forest") {
+        return None;
+    }
+    let cover = input.measured?.forest_cover(at)?;
+    Some(measured::floored(cover, || {
+        near_tree_line(input.project, input.bands, site(input, at))
+    }))
+}
+
 /// The stand of a place and how closely its trees stand, for the preset key `key` (`forest`, `tree_group`): the
+/// closeness that gives the measured cover where the forest has one ([`measured_cover`]); else the
 /// stand's closeness with the project's `density_variation`, divided by the square root of the climate's density
 /// ([`climate_density`]); the closest one, without that factor, in a dense stand of design 9.6; and 0 (nothing
 /// grows) where the forest has no share at all.
@@ -930,9 +962,16 @@ fn spacing_at(input: &VegetationInput<'_>, key: &str, at: (f64, f64)) -> StandSp
         stand.closeness(input.project.vegetation.density_variation)
             / climate_density(input.project.climate).sqrt()
     };
+    let measured = if base == "forest" {
+        measured_cover(input, at)
+    } else {
+        None
+    };
     let closeness = if base == "forest" {
         if zone(input, at).real_m < FOREST_FROM_REAL_M {
             0.0
+        } else if let Some(cover) = measured {
+            spacing_for_cover(cover).closeness
         } else if in_forest_stand(input, site(input, at), at) {
             CLOSEST
         } else {
@@ -944,6 +983,7 @@ fn spacing_at(input: &VegetationInput<'_>, key: &str, at: (f64, f64)) -> StandSp
     StandSpacing {
         key: stand.key,
         closeness,
+        measured: measured.is_some(),
     }
 }
 
@@ -1058,6 +1098,15 @@ fn edge_zone(real_m: f64) -> f64 {
     } else {
         ((FOREST_FULL_REAL_M - real_m) / (FOREST_FULL_REAL_M - EDGE_FULL_REAL_M)).clamp(0.0, 1.0)
     }
+}
+
+/// The density of the altitude band at `at`; 0 above the last band with trees.
+fn tree_band_density(input: &VegetationInput<'_>, at: (f64, f64)) -> f64 {
+    site(input, at)
+        .band
+        .and_then(|i| input.bands.get(i))
+        .filter(|b| has_trees(b))
+        .map_or(0.0, |b| b.density)
 }
 
 /// The density factor of the altitude band at `at`, times the thinning of the tree line (design 9.5: from 250 m below
@@ -1175,12 +1224,12 @@ fn dwarf_pine_share(input: &VegetationInput<'_>, thicket: bool, at: (f64, f64)) 
     {
         return 0.0;
     }
-    let in_thicket = in_thicket(input, at);
+    let in_thicket = in_thicket(input, at, site.effective_m);
     if thicket {
         f64::from(in_thicket)
     } else if in_thicket {
         0.0
-    } else if in_patch(input, at) {
+    } else if in_patch(input, at, site.effective_m) {
         1.0
     } else if in_kampfzone(input, site) {
         KAMPF_TREE_ACCEPT
@@ -1189,7 +1238,9 @@ fn dwarf_pine_share(input: &VegetationInput<'_>, thicket: bool, at: (f64, f64)) 
     }
 }
 
-/// The share of the candidates of `preset` that stay at `at`, 0 to 1 (only the fills of areas ask).
+/// The share of the candidates of `preset` that stay at `at`, 0 to 1 (only the fills of areas ask). The default
+/// `forest` at a measured place (measured density design 5.4) takes the share that its cover asks, in clumps, instead
+/// of the thinning of the tree line.
 ///
 /// The edge is cut by the shifted distance to the outline ([`edge_real_m`], design 9.9). `forest`: 0 up to 10 m real
 /// inside, linear to 1 at 18 m, times the density of the altitude band, nothing above the last band; `forest_edge`:
@@ -1209,6 +1260,13 @@ pub fn share_at(input: &VegetationInput<'_>, preset: &str, at: (f64, f64)) -> f6
             let ramp = forest_zone(zone(input, at).real_m);
             if ramp <= 0.0 {
                 0.0
+            } else if let Some(cover) = measured_cover(input, at) {
+                // the data holds the tree line, the climate and the gaps already: only the band's density and, in
+                // open woods, the clumps of its own thinning
+                let clump =
+                    measured::clump(input.project.vegetation.seed, &input.project.scale, at);
+                ramp * tree_band_density(input, at)
+                    * clumped_factor(spacing_for_cover(cover).share, clump)
             } else {
                 ramp * band_density_by(input, at, !crowned(input, "forest"))
             }

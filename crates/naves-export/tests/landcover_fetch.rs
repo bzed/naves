@@ -275,3 +275,24 @@ fn an_answer_above_the_limit_is_refused() {
     assert!(err.to_string().contains("larger than"), "{err}");
     assert!(!dir.path().join(example_file()).exists());
 }
+
+#[test]
+fn a_setting_changed_during_the_download_is_kept() {
+    let (dir, project) = project_dir();
+    let server = Server::serve(tile_answer());
+    // the editor saves at once, while the fetch still holds the project it was given
+    fetch_landcover(dir.path(), &project, &server.base, &|line| {
+        if line.starts_with("wrote ") {
+            let mut edited = Project::load(dir.path()).unwrap();
+            edited.name = "Renamed".to_string();
+            edited.save(dir.path()).unwrap();
+        }
+    })
+    .unwrap();
+    let saved = Project::load(dir.path()).unwrap();
+    assert_eq!(saved.name, "Renamed");
+    assert_eq!(saved.sources.land_cover, vec![example_file()]);
+    // paths have a slash on every system, so that the project moves between Windows and Linux
+    let toml = std::fs::read_to_string(dir.path().join("naves.toml")).unwrap();
+    assert!(!toml.contains('\\'), "{toml}");
+}

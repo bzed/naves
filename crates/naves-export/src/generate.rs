@@ -61,7 +61,7 @@ use naves_core::profile::{
     LevelTie, Profiles, RoadStrip, level_ties, solve_clearing, solve_clearing_water,
     split_rail_strips, turnout_ties, water_clearances,
 };
-use naves_core::project::{HeightSolve, Project, Scale};
+use naves_core::project::{HeightSolve, Project, Scale, TreeCoverFile};
 use naves_core::rail::{
     PITCH_PIECES, RAIL_BED_DOUBLE_M, RAIL_BED_SINGLE_M, RAIL_ENABLED, RailCrossing,
     classify_crossings, classify_crossings_of, pitch_of_grade,
@@ -90,6 +90,7 @@ use naves_core::surface::{LoadedSources, SurfaceClass, SurfaceGrid, build_surfac
 use naves_core::surround::{
     area_surroundings, osm_surroundings, rail_bed_surroundings, rail_lines, road_surroundings,
 };
+use naves_core::treecover::TreeCover;
 use naves_core::validate::{
     Rule, Violation, check_roads, edit_violations, lot_violations, object_violations,
     rail_in_water_violations, rail_join_violations, rail_switch_violations, rail_tunnel_violations,
@@ -507,6 +508,9 @@ pub struct Generated {
     pub used_land_cover: bool,
     /// OpenStreetMap was used.
     pub used_osm: bool,
+    /// The tree cover files the vegetation stage read, for the credits: all the listed ones, whether a place used
+    /// them or not. Empty when the stage is off.
+    pub used_tree_cover: Vec<TreeCoverFile>,
     /// The named places of the project's OSM copy on the map, for the world config's `class Names`.
     pub place_names: Vec<PlaceName>,
     /// What the project's OSM copy holds of the map, and when it was imported; `None` without OpenStreetMap.
@@ -9398,6 +9402,10 @@ pub(crate) fn generate_in_pool(
     if project.sources.dem.is_empty() {
         return Err(BuildError::NoDem);
     }
+    // the stage reads the tree cover only after the roads and the terrain: a file that is gone is found now
+    if stages.vegetation {
+        TreeCover::check_readable(project_dir, &project.sources.tree_cover)?;
+    }
     progress("Reading the elevation data");
     let dem = {
         let _span = tracing::debug_span!("stage.dem_open").entered();
@@ -9811,6 +9819,11 @@ pub(crate) fn generate_in_pool(
                 },
                 &mut surfaces,
             )?;
+            if project.sources.tree_cover.is_empty() && ground.forest.has_forest() {
+                progress(
+                    "No tree cover file is listed: the forest density is random (`naves treecover fetch` gets the data)",
+                );
+            }
             Some((around, ground))
         } else {
             None
@@ -10101,6 +10114,9 @@ pub(crate) fn generate_in_pool(
         broken,
     };
     let footprints = footprints(&objects, &spans, roads.catalog.as_ref());
+    let used_tree_cover = planted
+        .as_ref()
+        .map_or_else(Vec::new, |_| project.sources.tree_cover.clone());
     let (vegetation, vegetation_heights, vegetation_tilts, vegetation_report) = match planted {
         Some(built) => (
             built.objects,
@@ -10126,6 +10142,7 @@ pub(crate) fn generate_in_pool(
         warnings,
         used_land_cover: sources.land_cover.is_some(),
         used_osm: sources.osm.is_some(),
+        used_tree_cover,
         place_names,
         osm,
         bridges: roads.net.bridge_fits.clone(),

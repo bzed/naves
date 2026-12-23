@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! **Get missing data**: the button at the top of the Sources section that fetches every input the project lacks
-//! — elevation, land cover, OpenStreetMap, imagery and the real weather — in the background, and leaves the kinds
-//! that have a file on disk alone.
+//! — elevation, land cover, tree cover, OpenStreetMap, imagery and the real weather — in the background, and
+//! leaves the kinds that have a file on disk alone (tree cover: a file that covers the map).
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -11,9 +11,14 @@ use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::thread::JoinHandle;
 
 use eframe::egui::{self, RichText};
-use naves_export::dem_fetch::RealTiles;
-use naves_export::fetch_missing::{Endpoints, FetchReport, fetch_missing};
+use naves_export::dem_fetch::{RealTiles, TileGet};
+use naves_export::fetch_missing::{Endpoints, FetchReport, KindOutcome, fetch_missing};
+#[cfg(test)]
+use naves_export::imagery_fetch::FetchError;
 use naves_export::imagery_fetch::Http;
+use naves_export::landcover_fetch::WORLDCOVER_BASE;
+use naves_export::osm_fetch::OVERPASS_ENDPOINT;
+use naves_export::treecover_fetch::Endpoints as TreeCoverEndpoints;
 use naves_export::weather_fetch::archive_base;
 
 use super::theme::{active, on_active, problem};
@@ -29,6 +34,29 @@ enum MissingMsg {
     Failed(String),
 }
 
+/// The servers a run asks for the elevation, the land cover, the tree cover and OpenStreetMap: the real ones, except
+/// in the tests of the editor, which must not reach the network. Imagery and weather go through `NavesApp::http`.
+#[derive(Clone)]
+struct Servers {
+    /// The elevation tiles; [`None`] is the real source.
+    tiles: Option<Arc<dyn TileGet + Send + Sync>>,
+    land_cover_base: &'static str,
+    tree_cover: TreeCoverEndpoints<'static>,
+    overpass: &'static str,
+}
+
+impl Default for Servers {
+    fn default() -> Self {
+        let real = Endpoints::default();
+        Self {
+            tiles: None,
+            land_cover_base: WORLDCOVER_BASE,
+            tree_cover: real.tree_cover,
+            overpass: OVERPASS_ENDPOINT,
+        }
+    }
+}
+
 /// A run of the button on its own thread.
 struct MissingJob {
     rx: Receiver<MissingMsg>,
@@ -41,6 +69,7 @@ impl MissingJob {
         http: Arc<dyn Http + Send + Sync>,
         catalog: Option<PathBuf>,
         key: Option<String>,
+        servers: Servers,
     ) -> Self {
         let (tx, rx) = channel();
         let dir = dir.to_path_buf();
@@ -56,14 +85,19 @@ impl MissingJob {
                 imagery_catalog: catalog.as_deref(),
                 weather_base: archive_base(key.as_deref()),
                 weather_key: key.as_deref(),
+                land_cover_base: servers.land_cover_base,
+                tree_cover: servers.tree_cover,
+                overpass: servers.overpass,
                 ..Endpoints::default()
             };
-            let tiles = RealTiles::new(endpoints.dem);
+            let tiles = servers
+                .tiles
+                .unwrap_or_else(|| Arc::new(RealTiles::new(endpoints.dem)));
             let result = fetch_missing(
                 &dir,
                 &endpoints,
                 current_year(),
-                &tiles,
+                tiles.as_ref(),
                 http.as_ref(),
                 &progress,
             )
@@ -108,17 +142,48 @@ pub(super) struct MissingInputsState {
     job: Option<MissingJob>,
     /// What the last run said (true: it failed), for the line under the button.
     pub(super) status: Option<(bool, String)>,
+    /// Where a run fetches from.
+    servers: Servers,
+}
+
+/// Elevation tiles of a test: there is no such server.
+#[cfg(test)]
+struct NoTiles;
+
+#[cfg(test)]
+impl TileGet for NoTiles {
+    fn tile(&self, _z: u8, _x: u32, _y: u32) -> Result<Option<Vec<u8>>, FetchError> {
+        Err(FetchError::Other(
+            "no elevation server in this test".to_string(),
+        ))
+    }
 }
 
 impl NavesApp {
+    /// The same editor, with servers for "Get missing data" that nothing listens at (for tests).
+    #[cfg(test)]
+    pub fn with_offline_servers(mut self) -> Self {
+        const NOWHERE: &str = "http://127.0.0.1:1";
+        self.missing.servers = Servers {
+            tiles: Some(Arc::new(NoTiles)),
+            land_cover_base: NOWHERE,
+            tree_cover: TreeCoverEndpoints {
+                eu: NOWHERE,
+                hansen: NOWHERE,
+            },
+            overpass: NOWHERE,
+        };
+        self
+    }
+
     /// Whether "Get missing data" works in the background.
     pub fn get_missing_running(&self) -> bool {
         self.missing.job.is_some()
     }
 
-    /// Fetches every input the project lacks, in the background: elevation, land cover, the OpenStreetMap data
-    /// and imagery. A kind that has a file on disk is left alone; a kind that fails is reported and the others
-    /// are fetched anyway.
+    /// Fetches every input the project lacks, in the background: elevation, land cover, tree cover, the
+    /// OpenStreetMap data and imagery. A kind that has a file on disk is left alone (tree cover: one that covers
+    /// the map); a kind that fails is reported and the others are fetched anyway.
     ///
     /// # Errors
     ///
@@ -150,6 +215,7 @@ impl NavesApp {
             Arc::clone(&self.http),
             self.user_catalog.clone(),
             key,
+            self.missing.servers.clone(),
         ));
         Ok(())
     }
@@ -187,33 +253,15 @@ impl NavesApp {
                     if let Some(line) = outcome.replaced_line() {
                         self.log.push(Line::Result(line));
                     }
-                    for file in &outcome.gone {
-                        self.log.push(Line::Warning(format!(
-                            "{}: {} is missing (listed in {}); `{}` writes a new one",
-                            outcome.kind.name(),
-                            file.display(),
-                            outcome.kind.field(),
-                            outcome.kind.command()
-                        )));
+                    for line in outcome.gone_lines() {
+                        self.log.push(Line::Warning(line));
                     }
                     if let Some(error) = &outcome.failed {
                         self.log
                             .push(Line::Error(format!("{}: {error}", outcome.kind.name())));
                     }
-                    if outcome.added.is_empty()
-                        && outcome.failed.is_none()
-                        && !outcome.kept.is_empty()
-                    {
-                        let files: Vec<String> = outcome
-                            .kept
-                            .iter()
-                            .map(|file| file.display().to_string())
-                            .collect();
-                        self.log.push(Line::Info(format!(
-                            "{}: left alone ({} on disk)",
-                            outcome.kind.name(),
-                            files.join(", ")
-                        )));
+                    if let Some(line) = outcome.state_line() {
+                        self.log.push(Line::Info(line));
                     }
                 }
                 match &report.weather {
@@ -285,17 +333,22 @@ fn summary(report: &FetchReport) -> (bool, String) {
     }
     let gone: usize = report.kinds.iter().map(|outcome| outcome.gone.len()).sum();
     let mut text = if failed.is_empty() {
+        let weather = if report.weather.is_some() {
+            ", the real weather written"
+        } else {
+            ""
+        };
         if report.nothing_to_fetch() {
             "Every input is there; nothing to fetch.".to_string()
+        } else if report.kinds.iter().any(KindOutcome::nothing_measured) {
+            format!(
+                "No tree cover is measured here; every other input is there ({} added{weather}).",
+                report.added()
+            )
         } else {
             format!(
-                "The project has every input now ({} added{}).",
-                report.added(),
-                if report.weather.is_some() {
-                    ", the real weather written"
-                } else {
-                    ""
-                }
+                "The project has every input now ({} added{weather}).",
+                report.added()
             )
         }
     } else {
@@ -305,4 +358,34 @@ fn summary(report: &FetchReport) -> (bool, String) {
         text = format!("{text} {gone} listed file(s) are missing; see the log.");
     }
     (!failed.is_empty(), text)
+}
+
+#[cfg(test)]
+mod tests {
+    use naves_export::fetch_missing::{FetchReport, Kind, KindOutcome};
+
+    use super::summary;
+
+    #[test]
+    fn the_summary_says_when_no_tree_cover_is_measured() {
+        let report = FetchReport {
+            kinds: vec![KindOutcome {
+                kind: Kind::TreeCover,
+                fetched: true,
+                kept: Vec::new(),
+                gone: Vec::new(),
+                replaced: Vec::new(),
+                added: Vec::new(),
+                failed: None,
+            }],
+            weather: None,
+        };
+        assert_eq!(
+            summary(&report),
+            (
+                false,
+                "No tree cover is measured here; every other input is there (0 added).".to_string()
+            )
+        );
+    }
 }

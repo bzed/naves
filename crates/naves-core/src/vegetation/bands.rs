@@ -7,6 +7,7 @@ use crate::climate::Climate;
 use crate::fill::rng::{HashPrefix, hash_of};
 use crate::heightmap::Heightmap;
 use crate::project::{BandSetting, Project, Scale};
+use crate::vegetation::measured::ASSUMED_BELT_REAL_M;
 use serde::{Deserialize, Serialize};
 use std::sync::OnceLock;
 
@@ -372,6 +373,39 @@ pub fn is_belt(band: &Band) -> bool {
 #[must_use]
 pub fn tree_line_m(bands: &[Band]) -> Option<f64> {
     bands.iter().rev().find(|b| has_trees(b)).map(|b| b.below_m)
+}
+
+/// The bands with the tree line at `line_m` and a belt of [`ASSUMED_BELT_REAL_M`] above it (measured density
+/// design 5.5): bands with trees that begin at or above the line go, the last one left ends at it, and the belt above
+/// it ends [`ASSUMED_BELT_REAL_M`] higher. The first band begins below every height, so it always stays. Unchanged
+/// for a line that is no number and for bands without trees; no belt is made where there is none.
+#[must_use]
+pub fn with_tree_line(bands: &[Band], line_m: f64) -> Vec<Band> {
+    let begins_below = |i: usize| {
+        i.checked_sub(1)
+            .and_then(|k| bands.get(k))
+            .is_none_or(|under| under.below_m < line_m)
+    };
+    let kept = bands
+        .iter()
+        .enumerate()
+        .rposition(|(i, b)| has_trees(b) && begins_below(i));
+    let (Some(last), true) = (kept, line_m.is_finite()) else {
+        return bands.to_vec();
+    };
+    let mut moved: Vec<Band> = bands.iter().take(last + 1).cloned().collect();
+    if let Some(top) = moved.last_mut() {
+        top.below_m = line_m;
+    }
+    // the belt above the old tree line
+    let old_top = bands.iter().rposition(has_trees).unwrap_or(last);
+    if let Some(belt) = bands.iter().skip(old_top + 1).find(|b| is_belt(b)) {
+        moved.push(Band {
+            below_m: line_m + ASSUMED_BELT_REAL_M,
+            ..belt.clone()
+        });
+    }
+    moved
 }
 
 /// The effect of the tree line of `profile` at an effective height; none when there is no tree band.

@@ -15,7 +15,8 @@ use std::path::{Path, PathBuf};
 use assert_cmd::Command;
 use naves_export::testing::FakeEnv;
 
-/// `naves` with `HOME` and the XDG folders in a temporary folder, so nothing outside it is touched.
+/// `naves` with `HOME` and the XDG folders in a temporary folder, so nothing outside it is touched, and with a proxy
+/// that nothing listens at for everything but this machine, so that no test reaches the network.
 fn naves(home: &Path) -> Command {
     let mut cmd = Command::cargo_bin("naves").unwrap();
     cmd.env_clear()
@@ -23,7 +24,9 @@ fn naves(home: &Path) -> Command {
         .env("XDG_CONFIG_HOME", home.join(".config"))
         .env("XDG_CACHE_HOME", home.join(".cache"))
         .env("XDG_DATA_HOME", home.join(".local/share"))
-        .env("PATH", home.join("no-bin"));
+        .env("PATH", home.join("no-bin"))
+        .env("ALL_PROXY", "http://127.0.0.1:1")
+        .env("NO_PROXY", "127.0.0.1,localhost");
     // keep coverage runs from writing profile data into the working directory
     if let Some(profile) = std::env::var_os("LLVM_PROFILE_FILE") {
         cmd.env("LLVM_PROFILE_FILE", profile);
@@ -91,6 +94,7 @@ fn fetch_help_names_the_project_folder() {
         .success();
     let text = stdout(&out);
     assert!(text.contains("[DIR]"), "{text}");
+    assert!(text.contains("tree cover"), "{text}");
     assert!(text.contains("imagery"), "{text}");
 }
 
@@ -122,7 +126,7 @@ const WEATHER_SECTION: &str = "\n[weather]\n[weather.real]\n\
      wind_speed_ms = [3.0, 3.0, 3.5, 3.5, 3.5, 3.5, 3.5, 3.5, 3.5, 3.0, 3.0, 3.0]\n";
 
 /// A project of 1.5 km real ground that lists a file of every kind, all of them on disk: elevation, land cover,
-/// OpenStreetMap and imagery. With `extra_dem` it also lists a height model that is not written.
+/// tree cover, OpenStreetMap and imagery. With `extra_dem` it also lists a height model that is not written.
 ///
 /// The weather table is there as well, so that a run has nothing to ask Open-Meteo for.
 ///
@@ -153,6 +157,20 @@ fn project_with_every_input(home: &Path, extra_dem: bool) -> PathBuf {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, b"x").unwrap();
     }
+    // the tree cover has to cover the map to count, so it is a real file
+    let cover = naves_export::geotiff_write::CoverMosaic {
+        width: 4,
+        height: 4,
+        data: vec![50; 16],
+    };
+    let bounds = naves_core::landcover::GeoWindow {
+        south: 47.0,
+        west: 12.0,
+        north: 48.0,
+        east: 14.0,
+    };
+    naves_export::geotiff_write::write_cover(&proj.join("treecover/own.tif"), &cover, bounds)
+        .unwrap();
     let dem = if extra_dem {
         "[\"dem/own.tif\", \"dem/gone.tif\"]"
     } else {
@@ -163,6 +181,8 @@ fn project_with_every_input(home: &Path, extra_dem: bool) -> PathBuf {
         "dem = []",
         &format!(
             "dem = {dem}\nland_cover = [\"landcover/own.tif\"]\nosm = [\"osm/own.osm.pbf\"]\n\
+             \n[[sources.tree_cover]]\npath = \"treecover/own.tif\"\nattribution = \"credit\"\n\
+             licence = \"CC BY 4.0\"\n\
              \n[[sources.imagery]]\npath = \"imagery/own.tif\"\nattribution = \"credit\"\n\
              licence = \"CC BY 4.0\""
         ),
@@ -196,7 +216,13 @@ fn fetch_skips_kinds_that_are_there() {
         stdout(&out)
     );
     let err = stderr(&out);
-    for kind in ["elevation", "land cover", "OpenStreetMap", "imagery"] {
+    for kind in [
+        "elevation",
+        "land cover",
+        "tree cover",
+        "OpenStreetMap",
+        "imagery",
+    ] {
         assert!(err.contains(kind), "{kind} missing from:\n{err}");
     }
     assert!(err.contains("left alone (dem/own.tif on disk)"), "{err}");
@@ -368,6 +394,58 @@ fn landcover_fetch_without_a_project_names_the_folder() {
         .assert()
         .failure();
     assert!(stderr(&out).contains("nothing-here"), "{}", stderr(&out));
+}
+
+#[test]
+fn treecover_fetch_help_names_the_source_option() {
+    let home = tempfile::tempdir().unwrap();
+    let out = naves(home.path())
+        .args(["treecover", "fetch", "--help"])
+        .assert()
+        .success();
+    let text = stdout(&out);
+    assert!(text.contains("[DIR]"), "{text}");
+    assert!(text.contains("--source"), "{text}");
+    assert!(text.contains("- hansen:"), "{text}");
+    assert!(text.contains("- eu:"), "{text}");
+    assert!(!text.contains("[default: hansen]"), "{text}");
+    assert!(text.contains("--refresh"), "{text}");
+}
+
+#[test]
+fn treecover_fetch_does_not_call_a_kept_file_added() {
+    use naves_core::landcover::GeoWindow;
+    use naves_export::geotiff_write::{CoverMosaic, write_cover};
+    let home = tempfile::tempdir().unwrap();
+    let proj = home.path().join("p");
+    std::fs::create_dir(&proj).unwrap();
+    naves_core::project::Project::new("T", 47.57, 12.95, 4096.0)
+        .save(&proj)
+        .unwrap();
+    // a file that covers the map: nothing is asked of the network
+    let cover = CoverMosaic {
+        width: 4,
+        height: 4,
+        data: vec![50; 16],
+    };
+    let bounds = GeoWindow {
+        south: 47.0,
+        west: 12.0,
+        north: 48.0,
+        east: 14.0,
+    };
+    for name in ["hansen_gfc_v1.13.tif", "eu_tcd_2018.tif"] {
+        write_cover(&proj.join("treecover").join(name), &cover, bounds).unwrap();
+    }
+    let out = naves(home.path())
+        .args(["treecover", "fetch"])
+        .arg(&proj)
+        .assert()
+        .success();
+    let text = stdout(&out);
+    assert!(text.contains("hansen_gfc_v1.13.tif"), "{text}");
+    assert!(text.contains("eu_tcd_2018.tif"), "{text}");
+    assert!(!text.contains("Added"), "{text}");
 }
 
 #[test]
@@ -707,6 +785,38 @@ fn builds_koenigssee_fixture() {
     assert!(pbo.is_file());
     let mut file = std::io::BufReader::new(std::fs::File::open(&pbo).unwrap());
     dayzmake_core::pbo::PBO::read(&mut file).unwrap();
+}
+
+/// The guard of [`naves`] rests on the fetchers reading `ALL_PROXY`: a fetch asks the proxy, not the server.
+#[test]
+fn a_fetch_goes_through_the_proxy_of_the_environment() {
+    let home = tempfile::tempdir().unwrap();
+    let proj = new_project(home.path());
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let proxy = format!("http://{}", listener.local_addr().unwrap());
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        use std::io::{BufRead, BufReader};
+        // every request is refused by closing the connection
+        for stream in listener.incoming().flatten() {
+            let mut line = String::new();
+            if BufReader::new(stream).read_line(&mut line).is_ok() {
+                // the test may have ended already
+                tx.send(line).ok();
+            }
+        }
+    });
+    naves(home.path())
+        .env("ALL_PROXY", proxy)
+        .args(["landcover", "fetch"])
+        .arg(&proj)
+        .assert()
+        .failure();
+    let asked = rx.try_recv().expect("the proxy was not asked");
+    assert!(
+        asked.starts_with("CONNECT esa-worldcover.s3.eu-central-1.amazonaws.com:443"),
+        "{asked}"
+    );
 }
 
 #[test]

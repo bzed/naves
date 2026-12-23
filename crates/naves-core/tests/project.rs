@@ -690,6 +690,82 @@ fn imagery_can_be_set_over_project_set() {
     assert!((q.imagery.brightness - 1.5).abs() < 1e-9);
 }
 
+fn with_tree_cover(extra: &str) -> String {
+    format!(
+        "{}\n[[sources.tree_cover]]\npath = \"treecover/a.tif\"\nattribution = \"A\"\nlicence = \"CC BY 4.0\"\n{extra}",
+        base()
+    )
+}
+
+#[test]
+fn tree_cover_files_round_trip() {
+    use naves_core::project::TreeCoverFile;
+    let dir = tempfile::tempdir().unwrap();
+    let mut p = Project::new("Berchtesgaden", 47.585, 12.965, 12800.0);
+    p.sources.tree_cover = vec![
+        TreeCoverFile {
+            path: "treecover/a.tif".into(),
+            attribution: "Copernicus".into(),
+            licence: "free and open".into(),
+            non_commercial: false,
+            low_growth: true,
+        },
+        TreeCoverFile {
+            path: "treecover/b.tif".into(),
+            attribution: "B".into(),
+            licence: "CC BY-NC 4.0".into(),
+            non_commercial: true,
+            low_growth: false,
+        },
+    ];
+    p.save(dir.path()).unwrap();
+    assert_eq!(Project::load(dir.path()).unwrap(), p);
+    let q = Project::parse(&with_tree_cover("")).unwrap();
+    assert!(!q.sources.tree_cover[0].low_growth);
+    assert!(!q.sources.tree_cover[0].non_commercial);
+}
+
+#[test]
+fn a_tree_cover_path_outside_the_project_is_refused() {
+    for bad in ["/etc/x.tif", "../x.tif", ""] {
+        let t = with_tree_cover("").replace("treecover/a.tif", bad);
+        invalid_field(&t, "sources.tree_cover");
+    }
+    assert!(Project::parse(&with_tree_cover("")).is_ok());
+}
+
+#[test]
+fn an_nc_licence_needs_non_commercial_for_tree_cover() {
+    let nc = with_tree_cover("").replace("CC BY 4.0", "CC BY-NC 4.0");
+    invalid_field(&nc, "sources.tree_cover non_commercial");
+    assert!(Project::parse(&format!("{nc}non_commercial = true\n")).is_ok());
+    let t = with_tree_cover("").replace("attribution = \"A\"", "attribution = \" \"");
+    invalid_field(&t, "sources.tree_cover attribution");
+}
+
+#[test]
+fn a_project_without_tree_cover_saves_as_before() {
+    let p = Project::parse(&base()).unwrap();
+    assert_eq!(
+        p.sources.tree_cover,
+        [] as [naves_core::project::TreeCoverFile; 0]
+    );
+    let saved = toml::to_string(&p).unwrap();
+    assert!(!saved.contains("tree_cover"), "{saved}");
+}
+
+#[test]
+fn tree_cover_can_be_set_over_project_set() {
+    let p = Project::new("x", 47.0, 12.0, 4000.0);
+    let q = p
+        .with_value(
+            "sources.tree_cover",
+            serde_json::json!([{"path": "a.tif", "attribution": "A", "licence": "CC BY 4.0"}]),
+        )
+        .unwrap();
+    assert_eq!(q.sources.tree_cover.len(), 1);
+}
+
 fn with_grid(map_m: f64, terrain_size: u32) -> Project {
     let mut p = Project::new("x", 47.0, 12.0, map_m * 2.0);
     p.grid.terrain_size = terrain_size;

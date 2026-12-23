@@ -280,3 +280,21 @@ fn an_answer_without_elements_is_refused() {
         "nothing listed"
     );
 }
+
+#[test]
+fn a_setting_changed_during_the_download_is_kept() {
+    let (dir, project) = project_dir();
+    let server = Server::serve(&std::fs::read(seed("valid")).unwrap());
+    // the editor saves at once, while the fetch still holds the project it was given
+    fetch_osm(dir.path(), &project, &server.endpoint(), &|line| {
+        if line.starts_with("wrote ") {
+            let mut edited = Project::load(dir.path()).unwrap();
+            edited.name = "Renamed".to_string();
+            edited.save(dir.path()).unwrap();
+        }
+    })
+    .unwrap();
+    let saved = Project::load(dir.path()).unwrap();
+    assert_eq!(saved.name, "Renamed");
+    assert_eq!(saved.sources.osm, vec![PathBuf::from(OVERPASS_PBF)]);
+}

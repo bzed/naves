@@ -848,6 +848,7 @@ impl Crowned {
         let stand = |_: &str, at: (f64, f64)| StandSpacing {
             key: (at.0 / self.stand_m).floor() as u64 * 1000 + (at.1 / self.stand_m).floor() as u64,
             closeness: self.closeness_at(at.0),
+            measured: false,
         };
         let radius = |m: &str| self.radius.unwrap_or_else(|| test_radius(m));
         let ctx = FillContext {

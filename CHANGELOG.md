@@ -229,6 +229,17 @@ All notable changes to this project are documented here. The format follows
   the size of the rail pieces (before, such a model had no outline and got no shape). Without the setting nothing changes.
 - The vegetation stage knows the railways as lines: hedges, tree rows and single trees beside a railway that the build moved
   follow it, and the forest closes over its old line, as the chapter says (until now only roads were lines).
+- Measured tree cover for the forests of the vegetation stage (the stage is not switched on yet, so a build of this
+  version does not read the files). A project lists GeoTIFF files in `[[sources.tree_cover]]` (0 to 100 percent of the
+  ground under crowns, above 100 no measurement) with their credit, licence, `non_commercial` and `low_growth` flags.
+  `naves treecover fetch` downloads the tree cover of the map into the `treecover` folder and lists it: in Europe the
+  Copernicus Tree Cover Density 2018 (10 m, `--source eu`), listed first, and everywhere the worldwide Hansen Global
+  Forest Change data (CC BY 4.0, 30 m, `--source hansen`); `naves fetch` and the editor's **Get missing data** do so
+  too, after the land cover, when no listed file covers the map, and the editor's source lists show the files.
+  With the stage on, the default forest is as closed or open as the data says, the dwarf-pine belt follows it or is
+  assumed above the highest measured trees (the tree line moves there), every listed file is credited in
+  `ATTRIBUTION.txt` (non-commercial ones also in `mod.cpp`), `report.json` gets `density_measured_share`,
+  `density_by_source` and `tree_limit_m`, and a listed file that is missing or unreadable stops the build.
 - The forest floor follows the stand: a cell of forest without an OpenStreetMap `leaf_type` gets the deciduous or the
   conifer floor by the leaf type of most of the species of its stand (dense conifer stands: conifer); the altitude
   band's `broadleaved` share decides only on a tie, for species of unknown leaf type and where a `[[fill]]` of
@@ -718,6 +729,15 @@ All notable changes to this project are documented here. The format follows
 - A road that crosses or ends at a railway at less than 11.5 degrees runs along it: it is a road beside the track there and has no crossing zone (it was given the zone of a crossing at 11.5 degrees, up to 50 m on each side, so a road wandering across the track close beside it was not short).
 - `clearance_after` in `build/report.json` (`rail`) is measured with the crossings of the lines of OpenStreetMap, as `clearance_before`: a laid line that cuts a road it did not cross is no longer excused there by a crossing of its own.
 - A build of a world with railways (rail stage on) or with a culvert pipe no longer stops at `binarize`: the archives of the rail models (`structures_rail`, `structures_rail_bliss`) and of the pipe (`structures_industrial`) are unpacked on `binarize`'s `P:` drive like the road archive, and the signals, platforms, crossing blocks, barriers and line breaks are placed by the path of their model, not by a class name `binarize` cannot open.
+- A setting that is changed while `naves landcover fetch`, `naves osm fetch` or `naves weather fetch` downloads (in
+  the editor, say) stays: the fetch added to the settings it had read before the download and saved those. A weather
+  fetch during which the map was moved now writes nothing and says so.
+- A setting that is changed in the editor while **Get missing data** or an import runs no longer takes the files that
+  the run has already listed off `naves.toml` again.
+- A project whose land cover was fetched on Windows opens on Linux: `naves.toml` now holds the path of a fetched land
+  cover file with a slash, not with a backslash.
+- `naves fetch` and **Get missing data** keep every file they fetch in `naves.toml`: when several inputs were missing,
+  a later fetch took the entries of the earlier ones off the lists again.
 - A map with a concrete pipe under a road builds: `binarize` could not open `misc_concretepipe.p3d`, because
   `addons/structures_industrial.pbo` was not unpacked for it, and the build stopped. It now also finds a model that
   `binarize` could not open when the message starts in the middle of another line of its log; such a build passed with

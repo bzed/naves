@@ -32,5 +32,6 @@ pub mod threads;
 pub mod timing;
 pub mod tools;
 pub mod tree_catalog;
+pub mod treecover_fetch;
 pub mod vegetation_stage;
 pub mod weather_fetch;

@@ -27,7 +27,7 @@ the thick row in its own colour. A level appears when it can do something; today
 |---|---|---|
 | 0 | Project | the project settings in four sections (below) |
 | 1 | Terrain | *Heights* (map size, vertex spacing, lowest and highest point), *Elevation files* |
-| 2 | Ground | *Ground cover* (the share of the map for each ground class), *Sources* (land cover and OpenStreetMap files) |
+| 2 | Ground | *Ground cover* (the share of the map for each ground class), *Sources* (land cover, tree cover and OpenStreetMap files) |
 | 4 | Roads and paths | *Items* (the classes of line and every model of the game), *Road network* (length and numbers of the placed roads) |
 | 7 | Objects | *Items* (every model of the game), *Placed models* |
 
@@ -124,8 +124,9 @@ The fields of [`naves.toml`](project-file.md), in four sections:
 - **Map size**, with the size of the map in metres at its right: both scales and the two grid sizes, and under them the
   distance between heightmap vertices.
 - **Satellite imagery**: the brightness of the imagery, its files, and the imagery you can fetch for the area.
-- **Sources**: the elevation, land cover and OpenStreetMap files. They are edited in `naves.toml` for now; see
-  [the project file](project-file.md#sources). Changing a list reloads the map.
+- **Sources**: the elevation, land cover, tree cover and OpenStreetMap files. They are edited in `naves.toml` for now; see
+  [the project file](project-file.md#sources). Changing a list reloads the map. The tree cover files are for the forests
+  of the [vegetation stage](vegetation.md#measured-tree-cover), which is not switched on yet.
 
 A change is checked at once and saved to `naves.toml` when it is valid. A value that is out of range is **not**
 saved; a red line under the head of the panel says which field and why, and the file stays as it was. A saved change

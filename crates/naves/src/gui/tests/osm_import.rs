@@ -362,8 +362,8 @@ fn an_import_starts_the_roads_again_from_the_new_copy() {
 
 // ---- "Get missing data": every input the project lacks, fetched in the background ----
 
-/// The project with a height model, a land cover file, an OpenStreetMap extract and a real weather table, all of
-/// them there already: only the imagery is missing.
+/// The project with a height model, a land cover file, a tree cover file, an OpenStreetMap extract and a real
+/// weather table, all of them there already: only the imagery is missing.
 fn all_but_imagery(root: &Path) -> PathBuf {
     let dir = project(root);
     std::fs::create_dir_all(dir.join("landcover")).unwrap();
@@ -379,7 +379,28 @@ fn all_but_imagery(root: &Path) -> PathBuf {
         dir.join("osm/roads.osm.pbf"),
     )
     .unwrap();
+    // the tree cover has to cover the map to count, so it is a real file
+    let cover = naves_export::geotiff_write::CoverMosaic {
+        width: 4,
+        height: 4,
+        data: vec![50; 16],
+    };
+    let bounds = naves_core::landcover::GeoWindow {
+        south: 47.0,
+        west: 12.0,
+        north: 48.0,
+        east: 14.0,
+    };
+    naves_export::geotiff_write::write_cover(&dir.join("treecover/own.tif"), &cover, bounds)
+        .unwrap();
     let mut p = Project::load(&dir).unwrap();
+    p.sources.tree_cover = vec![naves_core::project::TreeCoverFile {
+        path: "treecover/own.tif".into(),
+        attribution: "credit".to_string(),
+        licence: "CC BY 4.0".to_string(),
+        non_commercial: false,
+        low_growth: false,
+    }];
     p.sources.land_cover = vec!["landcover/ground.tif".into()];
     p.sources.osm = vec!["osm/roads.osm.pbf".into()];
     // so that the run does not go to Open-Meteo for a table that is there
@@ -429,9 +450,11 @@ fn get_missing_data_runs_in_the_background() {
     // the network holds the answer back until the test lets it through, so that the run cannot end before the
     // editor had a frame to draw
     let gate = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let mut app = app(root.path(), &dir).with_http(std::sync::Arc::new(FakeWms {
-        gate: Some(std::sync::Arc::clone(&gate)),
-    }));
+    let mut app = app(root.path(), &dir)
+        .with_offline_servers()
+        .with_http(std::sync::Arc::new(FakeWms {
+            gate: Some(std::sync::Arc::clone(&gate)),
+        }));
     app.user_catalog = Some(wms_catalog(root.path()));
     let mut h = state_harness(app);
     step_until(&mut h, |h| ready(h).is_some());
@@ -463,9 +486,9 @@ fn get_missing_data_runs_in_the_background() {
     let (failed, text) = h.state().missing.status.clone().expect("a status line");
     assert!(!failed, "{text}");
     assert!(text.contains("every input now"), "{text}");
-    // the log says what every kind did: the three that were there were left alone, the imagery was added
+    // the log says what every kind did: the four that were there were left alone, the imagery was added
     let log = log_text(h.state());
-    for kind in ["elevation", "land cover", "OpenStreetMap"] {
+    for kind in ["elevation", "land cover", "tree cover", "OpenStreetMap"] {
         assert!(
             log.contains(&format!("{kind}: left alone")),
             "{kind} in:\n{log}"
@@ -504,6 +527,32 @@ fn get_missing_data_runs_in_the_background() {
     let (failed, text) = h.state().missing.status.clone().unwrap();
     assert!(!failed, "{text}");
     assert!(text.contains("nothing to fetch"), "{text}");
+}
+
+#[test]
+fn get_missing_data_asks_the_servers_of_the_editor() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = all_but_imagery(root.path());
+    let mut p = Project::load(&dir).unwrap();
+    p.sources.land_cover = Vec::new();
+    p.save(&dir).unwrap();
+    let mut app = app(root.path(), &dir)
+        .with_offline_servers()
+        .with_http(std::sync::Arc::new(FakeWms { gate: None }));
+    app.user_catalog = Some(wms_catalog(root.path()));
+    let mut h = state_harness(app);
+    step_until(&mut h, |h| ready(h).is_some());
+    h.state_mut().start_get_missing_data().unwrap();
+    step_until(&mut h, |h| !h.state().get_missing_running());
+    // nothing listens there: the run cannot have left this machine
+    let (failed, text) = h.state().missing.status.clone().expect("a status line");
+    assert!(failed, "{text}");
+    assert!(
+        h.state().log.iter().any(
+            |line| matches!(line, crate::gui::Line::Error(text) if text.contains("http://127.0.0.1:1/"))
+        ),
+        "{text}"
+    );
 }
 
 /// The project of [`all_but_imagery`] with an image on disk instead, and no real weather table: `Get missing data`
@@ -635,9 +684,11 @@ fn a_fetched_weather_table_survives_a_settings_change() {
     // the archive holds its answer back until the test lets it through, so that the run cannot end before the
     // editor had a frame to draw
     let gate = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let mut app = app(root.path(), &dir).with_http(std::sync::Arc::new(FakeArchive {
-        gate: Some(std::sync::Arc::clone(&gate)),
-    }));
+    let mut app = app(root.path(), &dir)
+        .with_offline_servers()
+        .with_http(std::sync::Arc::new(FakeArchive {
+            gate: Some(std::sync::Arc::clone(&gate)),
+        }));
     app.user_catalog = None;
     let mut h = state_harness(app);
     step_until(&mut h, |h| ready(h).is_some());

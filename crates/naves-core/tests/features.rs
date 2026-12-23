@@ -24,6 +24,7 @@ use naves_core::osmdata::read_copy;
 use naves_core::project::Project;
 use naves_core::roadnet::build_graph;
 use proptest::prelude::*;
+use proptest::test_runner::RngSeed;
 
 fn tags(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
     pairs
@@ -451,6 +452,11 @@ fn bridges_and_tunnels_are_flagged() {
 }
 
 proptest! {
+    #![proptest_config(ProptestConfig {
+        rng_seed: RngSeed::Fixed(0x6665_6174),
+        ..ProptestConfig::default()
+    })]
+
     #[test]
     fn sac_scale_never_gives_a_road(
         highway in prop::sample::select(vec![

@@ -21,6 +21,7 @@ use naves_core::roadnet::{
     with_bridge_spans,
 };
 use proptest::prelude::*;
+use proptest::test_runner::RngSeed;
 
 fn feature(
     way: i64,
@@ -406,6 +407,11 @@ fn network() -> Vec<Feature> {
 }
 
 proptest! {
+    #![proptest_config(ProptestConfig {
+        rng_seed: RngSeed::Fixed(0x726e_6574),
+        ..ProptestConfig::default()
+    })]
+
     #[test]
     fn ids_do_not_depend_on_input_order(seed in any::<u64>()) {
         let base = network();

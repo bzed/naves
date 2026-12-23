@@ -461,6 +461,25 @@ pub struct ImageryFile {
     pub non_commercial: bool,
 }
 
+/// One tree cover GeoTIFF of the project and the terms it comes with: one 8-bit band in EPSG:4326, 0 to 100 percent
+/// of the ground under crowns, everything above 100 is no measurement ([`crate::treecover`]).
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct TreeCoverFile {
+    /// The file, relative to the project directory.
+    pub path: PathBuf,
+    /// The credit line the source asks for.
+    pub attribution: String,
+    /// The licence in words, for example `CC BY 4.0`.
+    pub licence: String,
+    /// The licence does not allow commercial use.
+    #[serde(default)]
+    pub non_commercial: bool,
+    /// The data also counts growth under 5 m: where it measures, no belt is assumed.
+    #[serde(default)]
+    pub low_growth: bool,
+}
+
 /// A square real-world area.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 #[serde(deny_unknown_fields)]
@@ -522,6 +541,9 @@ pub struct Sources {
     /// Satellite or aerial images (GeoTIFF) with their licences, in priority order.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub imagery: Vec<ImageryFile>,
+    /// Tree cover density files (GeoTIFF) with their licences, in priority order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tree_cover: Vec<TreeCoverFile>,
 }
 
 /// Errors loading, validating or saving a project.
@@ -624,6 +646,7 @@ impl Project {
                 land_cover: Vec::new(),
                 osm: Vec::new(),
                 imagery: Vec::new(),
+                tree_cover: Vec::new(),
             },
             imagery: ImagerySettings::default(),
             roads: RoadSettings::default(),
@@ -773,7 +796,7 @@ impl Project {
                 });
             }
             if let Some(sources) = root.get_mut("sources").and_then(|s| s.as_object_mut()) {
-                for key in ["land_cover", "osm", "imagery"] {
+                for key in ["land_cover", "osm", "imagery", "tree_cover"] {
                     sources.entry(key).or_insert_with(|| serde_json::json!([]));
                 }
             }
@@ -854,6 +877,10 @@ impl Project {
         }
         for file in &src.imagery {
             check_inside_project("imagery", &file.path)?;
+            file.validate()?;
+        }
+        for file in &src.tree_cover {
+            check_inside_project("tree_cover", &file.path)?;
             file.validate()?;
         }
         let ground = &self.ground;
@@ -1021,37 +1048,64 @@ const MAX_ATTRIBUTION_CHARS: usize = 500;
 
 impl ImageryFile {
     fn validate(&self) -> Result<(), ProjectError> {
-        let one_line = |field: &str, text: &str| -> Result<(), ProjectError> {
-            if text.trim().is_empty() {
-                return invalid(format!("sources.imagery {field} must not be empty"));
-            }
-            if text.chars().any(char::is_control) {
-                return invalid(format!(
-                    "sources.imagery {field} must be one line without control characters"
-                ));
-            }
-            if text.chars().count() > MAX_ATTRIBUTION_CHARS {
-                return invalid(format!(
-                    "sources.imagery {field} is longer than {MAX_ATTRIBUTION_CHARS} characters"
-                ));
-            }
-            Ok(())
-        };
-        one_line("attribution", &self.attribution)?;
-        one_line("licence", &self.licence)?;
-        let says_nc = self
-            .licence
-            .split(|c: char| !c.is_alphanumeric())
-            .any(|token| token.eq_ignore_ascii_case("nc"));
-        if says_nc && !self.non_commercial {
+        check_terms(
+            "imagery",
+            &self.path,
+            &self.attribution,
+            &self.licence,
+            self.non_commercial,
+        )
+    }
+}
+
+impl TreeCoverFile {
+    fn validate(&self) -> Result<(), ProjectError> {
+        check_terms(
+            "tree_cover",
+            &self.path,
+            &self.attribution,
+            &self.licence,
+            self.non_commercial,
+        )
+    }
+}
+
+/// The credit and licence rules of a file of `sources.<name>`.
+fn check_terms(
+    name: &str,
+    path: &Path,
+    attribution: &str,
+    licence: &str,
+    non_commercial: bool,
+) -> Result<(), ProjectError> {
+    let one_line = |field: &str, text: &str| -> Result<(), ProjectError> {
+        if text.trim().is_empty() {
+            return invalid(format!("sources.{name} {field} must not be empty"));
+        }
+        if text.chars().any(char::is_control) {
             return invalid(format!(
-                "sources.imagery non_commercial must be true for {}: its licence {:?} says NC",
-                self.path.display(),
-                self.licence
+                "sources.{name} {field} must be one line without control characters"
+            ));
+        }
+        if text.chars().count() > MAX_ATTRIBUTION_CHARS {
+            return invalid(format!(
+                "sources.{name} {field} is longer than {MAX_ATTRIBUTION_CHARS} characters"
             ));
         }
         Ok(())
+    };
+    one_line("attribution", attribution)?;
+    one_line("licence", licence)?;
+    let says_nc = licence
+        .split(|c: char| !c.is_alphanumeric())
+        .any(|token| token.eq_ignore_ascii_case("nc"));
+    if says_nc && !non_commercial {
+        return invalid(format!(
+            "sources.{name} non_commercial must be true for {}: its licence {licence:?} says NC",
+            path.display()
+        ));
     }
+    Ok(())
 }
 
 fn check_inside_project(name: &str, p: &Path) -> Result<(), ProjectError> {

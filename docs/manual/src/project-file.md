@@ -187,6 +187,48 @@ non_commercial = true
 | `licence` | required | one line of at most 500 characters, for example `CC BY 4.0` |
 | `non_commercial` | `false` | must be `true` when the licence contains the word `NC` (for example `CC BY-NC-SA 4.0`) |
 
+### `[[sources.tree_cover]]`
+
+Measured tree cover density: how much of the ground is under tree crowns. One block per file, in order of
+preference: at a place, the first file that has a measurement there counts.
+[`naves treecover fetch`](cli.md#naves-treecover-fetch) gets a file from Hansen for places between 80° N and 60° S,
+and one from Copernicus for Europe. `naves fetch` and **Get missing data** leave a project alone whose listed file
+covers the map plus 1 km of real ground on every side. The forests of
+the [vegetation stage](vegetation.md#measured-tree-cover) use these files. The stage is not switched on yet, so a build
+of this version does not read or credit them. With the stage on, every listed file is credited, used or not, a
+`non_commercial` one makes the map non-commercial as with imagery, and a listed file that is missing or cannot be read
+stops the build (see [Troubleshooting](troubleshooting.md#vegetation)).
+
+```toml
+[[sources.tree_cover]]
+path = "treecover/eu_tcd_2018.tif"
+attribution = "Generated using European Union's Copernicus Land Monitoring Service information, https://doi.org/10.2909/486f77da-d605-423e-93a9-680760ab6791; © European Union, Copernicus Land Monitoring Service 2018, European Environment Agency (EEA); changed by Náves"
+licence = "Copernicus Land Monitoring Service data policy: full, open and free access (https://land.copernicus.eu/en/data-policy)"
+low_growth = true
+
+[[sources.tree_cover]]
+path = "treecover/hansen_gfc_v1.13.tif"
+attribution = "Hansen/UMD/Google/USGS/NASA, Global Forest Change v1.13, https://glad.earthengine.app/view/global-forest-change; changed by Náves"
+licence = "CC BY 4.0"
+```
+
+| Field | Default | Valid values |
+|---|---|---|
+| `path` | required | relative path inside the project folder |
+| `attribution` | required | one line of at most 500 characters, without control characters |
+| `licence` | required | one line of at most 500 characters, for example `CC BY 4.0` |
+| `non_commercial` | `false` | must be `true` when the licence contains the word `NC` (for example `CC BY-NC 4.0`) |
+| `low_growth` | `false` | the data also counts growth under 5 m |
+
+A file is a GeoTIFF with one 8-bit band in EPSG:4326 (latitude and longitude on WGS84): 0 to 100 is the share of the
+ground under crowns in percent, everything above 100 means **no measurement** (Náves writes 255). You can list a file
+of your own, for example from a national forest survey, in front of the others.
+
+A **sparse** GeoTIFF, one that leaves out strips or tiles (GDAL's `SPARSE_OK=TRUE`), is refused: the missing parts
+would read as 0 % tree cover. First make sure that the file has a NoData value above 100, which GDAL fills the gaps
+with (`gdal_edit.py -a_nodata 255 in.tif` sets one; without it the gaps are filled with 0, no trees). Then rewrite it
+with `gdal_translate -co SPARSE_OK=FALSE in.tif out.tif`.
+
 ## `[imagery]`
 
 | Field | Default | Valid values |
@@ -502,10 +544,10 @@ A table from `naves weather fetch` comes with two notices, which the finished ma
 (https://open-meteo.com/), CC BY 4.0` and `Generated using Copernicus Climate Change Service information <year>`, with
 the year of `fetched_year`. The free Open-Meteo API is for non-commercial use only.
 
-These sections (`[[sources.imagery]]`, `[imagery]`, `[roads]`, `[rail]`, `[ground]`) and the `climate` line are left
-out of the file while they are empty or default, so a project of before them loads and saves as it did. `[weather]`
-is left out only while the project has none; once it is written, it is saved back, also when it only holds the default
-limits.
+These sections (`[[sources.imagery]]`, `[[sources.tree_cover]]`, `[imagery]`, `[roads]`, `[rail]`, `[ground]`) and the
+`climate` line are left out of the file while they are empty or default, so a project of before them loads and saves as
+it did. `[weather]` is left out only while the project has none; once it is written, it is saved back, also when it only
+holds the default limits.
 
 ## `edits/overrides.toml`
 
