@@ -188,11 +188,42 @@ pub fn conductor(a: [f64; 3], b: [f64; 3], class: LineClass, on_map: bool) -> Ve
     }
 }
 
-/// The height of the wire at the share `t` (0 to 1) of the span from `a` to `b`, with the sag subtracted: the
-/// sag of the span's piece (the model's, along its tilted axis, so the drop is the sag times the cosine of the
-/// slope), or for a chain the joints on the curve less the sag of the piece that holds `t`.
+/// The chord share `u` of a piece whose sagged point lies at the horizontal share `tau` of the piece. The sag moves
+/// the point sideways by `sag * zu` (`zu` the sine of the slope, signed), so `tau = u + m * u * (1 - u)` with
+/// `m = 4 * S * zu / h` (`S` the sag of the piece, `h` its horizontal length). The smaller root, in the form that
+/// stays exact for `m` near zero.
+fn chord_share(tau: f64, m: f64) -> f64 {
+    let root = ((1.0 + m).powi(2) - 4.0 * m * tau).sqrt();
+    2.0 * tau / ((1.0 + m) + root)
+}
+
+/// The height of a piece (from `p` to `q`) at the horizontal share `tau` of its span: the chord at that place less
+/// the sag of the model divided by the cosine of the slope (the sag is taken along the tilted axis, and its sideways
+/// shift is part of the place). NaN for a piece without a horizontal part.
+fn piece_height_at(p: [f64; 3], q: [f64; 3], tau: f64) -> f64 {
+    let length = distance(p, q);
+    let k = horizontal_share(p, q, length);
+    if length < MIN_LENGTH_M || k < MIN_HORIZONTAL_SHARE {
+        return f64::NAN;
+    }
+    let [_, pu, _] = p;
+    let [_, qu, _] = q;
+    let zu = (qu - pu) / length;
+    let horizontal = length * k;
+    let sag_scale = WIRE_SAG_M * length / WIRE_LENGTH_M;
+    let m = 4.0 * sag_scale * zu / horizontal;
+    let share = chord_share(tau, m);
+    let chord = pu + tau * (qu - pu);
+    chord - 4.0 * sag_scale * share * (1.0 - share) / k
+}
+
+/// The height of the wire at the horizontal share `t` of the way from `a` to `b`: `t` is the share of the way
+/// along the map (horizontal), not along the wire. The sag of the span's piece (the model's, along its tilted axis)
+/// is taken off at that place, so that for a chain the joints on the curve are the pieces' ends and the sag of the
+/// piece that holds `t` comes off.
 ///
-/// NaN for any non-finite input or a `t` outside the span's pieces: callers must treat NaN as a failure.
+/// NaN for any non-finite input, a `t` outside the span's pieces, or a span without a horizontal part or shorter
+/// than 0.5 m (no piece): callers must treat NaN as a failure.
 #[must_use]
 pub fn wire_height(a: [f64; 3], b: [f64; 3], class: LineClass, t: f64) -> f64 {
     if !(a.iter().chain(b.iter()).all(|v| v.is_finite()) && t.is_finite()) {
@@ -207,29 +238,10 @@ pub fn wire_height(a: [f64; 3], b: [f64; 3], class: LineClass, t: f64) -> f64 {
             if let [(t0, lo), (t1, hi)] = *w
                 && t <= t1
             {
-                let share = (t - t0) / (t1 - t0);
-                let span = distance(lo, hi);
-                let drop = 4.0
-                    * WIRE_SAG_M
-                    * (span / WIRE_LENGTH_M)
-                    * horizontal_share(lo, hi, span)
-                    * share
-                    * (1.0 - share);
-                let [_, lo_u, _] = lo;
-                let [_, hi_u, _] = hi;
-                return lo_u + share * (hi_u - lo_u) - drop;
+                return piece_height_at(lo, hi, (t - t0) / (t1 - t0));
             }
         }
         return f64::NAN;
     }
-    let [_, au, _] = a;
-    let [_, bu, _] = b;
-    let chord = au + t * (bu - au);
-    let drop = 4.0
-        * WIRE_SAG_M
-        * (length / WIRE_LENGTH_M)
-        * horizontal_share(a, b, length)
-        * t
-        * (1.0 - t);
-    chord - drop
+    piece_height_at(a, b, t)
 }

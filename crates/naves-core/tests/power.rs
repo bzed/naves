@@ -213,23 +213,56 @@ fn a_chain_subtracts_the_sag_of_its_pieces() {
     assert!((wire_height(a, b, LineClass::High, 1.0) - 10.0).abs() < 0.03);
 }
 
+/// The curve of the transformed model of the pieces of a span from `a` to `b`: for each piece, the sagged points at
+/// chord shares `u = i / 2000` (the model's z from -25 to 25, its sag along its y column), each as the horizontal
+/// share of the way along the span (`tau`) and the height of the point.
+fn curve(pieces: &[WirePiece], a: [f64; 3], b: [f64; 3]) -> Vec<(f64, f64)> {
+    let (de, dn) = (b[0] - a[0], b[2] - a[2]);
+    let horizontal_sq = de * de + dn * dn;
+    let mut out = Vec::new();
+    for piece in pieces {
+        for i in 0..=2000 {
+            let u = f64::from(i) / 2000.0;
+            let pz = (2.0 * u - 1.0) * 25.0;
+            let py = 0.41 - 0.82 * (1.0 - (pz / 25.0).powi(2));
+            let w = world(piece, py, pz);
+            let tau = ((w[0] - a[0]) * de + (w[2] - a[2]) * dn) / horizontal_sq;
+            out.push((tau, w[1]));
+        }
+    }
+    out
+}
+
 #[test]
-fn a_sloped_piece_sags_vertically_by_the_cosine() {
-    // the model sags along its own tilted y axis: the drop in height is the sag times cos(slope); compared at the
-    // same share of the span with the sagged curve of the transformed model
-    let pitch = 15.0_f64.to_radians();
-    let a = [0.0, 10.0, 0.0];
-    let b = [50.0 * pitch.cos(), 10.0 + 50.0 * pitch.sin(), 0.0];
-    let piece = wire_piece(a, b, false).expect("a piece");
-    for t in [0.1_f64, 0.25, 0.5, 0.75, 0.9] {
-        let pz = (2.0 * t - 1.0) * 25.0;
-        let py = 0.41 - 0.82 * (1.0 - (pz / 25.0).powi(2));
-        let curve = world(&piece, py, pz)[1];
-        let height = wire_height(a, b, LineClass::Minor, t);
-        assert!(
-            (height - curve).abs() < 0.02,
-            "at t {t}: height {height} against the curve {curve}"
-        );
+fn the_height_is_the_curve_at_its_place_on_the_map() {
+    // t is the horizontal share of the way along the span: the wire's height there is compared with the sagged
+    // curve of the transformed model at the same place (the sampled point nearest to t), uphill and downhill
+    for degrees in [15.0_f64, 30.0] {
+        let pitch = degrees.to_radians();
+        for (length, class) in [(90.0, LineClass::Minor), (300.0, LineClass::High)] {
+            let (run, rise) = (length * pitch.cos(), length * pitch.sin());
+            for uphill in [true, false] {
+                let (a, b) = if uphill {
+                    ([0.0, 10.0, 0.0], [run, 10.0 + rise, 0.0])
+                } else {
+                    ([0.0, 10.0 + rise, 0.0], [run, 10.0, 0.0])
+                };
+                let samples = curve(&conductor(a, b, class, false), a, b);
+                for t in [0.1, 0.25, 0.5, 0.75, 0.9] {
+                    let (tau, curve_height) = samples
+                        .iter()
+                        .copied()
+                        .min_by(|p, q| (p.0 - t).abs().total_cmp(&(q.0 - t).abs()))
+                        .expect("the curve has points");
+                    let height = wire_height(a, b, class, t);
+                    assert!(
+                        (height - curve_height).abs() < 0.02,
+                        "{degrees} degrees, {length} m, uphill {uphill}, t {t}: height {height} against \
+                         the curve {curve_height} at the share {tau}"
+                    );
+                }
+            }
+        }
     }
 }
 
@@ -241,6 +274,8 @@ fn non_finite_heights_are_nan() {
     assert!(wire_height(a, b, LineClass::High, f64::NAN).is_nan());
     let far = [f64::INFINITY, 10.0, 0.0];
     assert!(wire_height(a, far, LineClass::High, 0.5).is_nan());
+    // no horizontal part: there is no place on the map for the wire
+    assert!(wire_height([0.0, 0.0, 0.0], [0.0, 10.0, 0.0], LineClass::Minor, 0.5).is_nan());
 }
 
 #[test]
