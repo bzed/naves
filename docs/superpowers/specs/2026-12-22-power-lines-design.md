@@ -6,7 +6,8 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 # Náves: power lines
 
 Status: design, 2026-12-22, approved by the maintainer. Plan: `docs/superpowers/plans/2026-12-22-power-lines.md`.
-Nothing is implemented yet.
+Small lines (`minor_line`) are implemented and switched off (`POWER_ENABLED`); high-voltage lines (`line`) are not
+implemented yet.
 
 ## 1. Intent
 
@@ -127,6 +128,7 @@ byte the one of today, including the strips.
 
 1. The ways are cut at the map edge and joined at shared nodes. Every tagged pole or tower, every end, every joint and
    every bend of more than 5° gets a pole.
+   A bend is the turn since the last pole, so a gradual curve gets poles too.
 2. **Long spans depend on the line** (maintainer, 2026-12-22: 300 m is normal for a high-voltage overland line, and too far for the
    supply of a remote house):
    - `minor_line`: divided evenly so that no span is longer than 90 m (99 % of Livonia's are under 92 m). Site 33's 297 m becomes
@@ -141,6 +143,9 @@ byte the one of today, including the strips.
    - along the line, up to a third of the span;
    - sideways, up to 4 m;
    - it is dropped, if the joined span is at most 90 m (`line`: 300 m).
+
+   A move keeps both spans at 90 m where there is room. Where neither that nor dropping the pole within 90 m helps, a
+   move may make spans of up to 126 m, and after that a dropped pole may leave a joined span of up to 126 m.
 
    If nothing works, the line ends there with end poles on both sides, and the build reports it.
 5. A pole stands upright. Its foot goes to the lowest terrain height under its base, so that no edge floats on a slope.
@@ -205,8 +210,8 @@ The same goes for models the user placed: poles avoid them, and a wire that pass
   An edit whose pole no longer exists is reported as orphaned, like the others.
 - **A pole replaced by a model that is not in the table of 5.2** has no attachment points: it stands without wires, the line is
   interrupted there, and the build says so.
-- `report.json` gets a section `power`: length, poles, added, moved and dropped poles, wires, spans without wires. `naves validate` gets findings
-  for an interrupted line and for a span without wires.
+- `report.json` gets a section `power`: length, poles, added, moved and dropped poles, wires, spans without wires. The build gives findings
+  for an interrupted line and for a span without wires; only the build gives them (there is no `naves validate` command yet).
 - The models are unpacked for binarize from the user's install, as the road and plant models are. The mod ships none.
 
 ### 5.9 Together with the forest density plan

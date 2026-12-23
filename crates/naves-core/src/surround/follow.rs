@@ -10,7 +10,9 @@
 
 use std::collections::BTreeMap;
 
-use super::{ExclusionMask, KeepKind, LineKind, Surroundings, keep_free_m, segment_distance};
+use super::{
+    ExclusionMask, KeepKind, LineKind, RUN_JOIN_M, Surroundings, keep_free_m, segment_distance,
+};
 use crate::fill::Form;
 
 /// A feature follows a line that was this near to it, in real metres (times the horizontal scale).
@@ -98,6 +100,12 @@ impl SegGrid {
         reach_m: f64,
         only_line: Option<u32>,
     ) -> Option<(u32, Point, Point, f64)> {
+        self.nearest_of(at, reach_m, |seg| only_line.is_none_or(|l| l == seg.line))
+    }
+
+    /// The segments in the buckets within `reach_m` of `at`, each once, in the order they were added: all that
+    /// come that near, and some that do not.
+    fn ids_near(&self, at: Point, reach_m: f64) -> Vec<u32> {
         let (i0, i1) = (bucket_of(at.0 - reach_m), bucket_of(at.0 + reach_m));
         let (j0, j1) = (bucket_of(at.1 - reach_m), bucket_of(at.1 + reach_m));
         let mut ids: Vec<u32> = Vec::new();
@@ -110,12 +118,22 @@ impl SegGrid {
         }
         ids.sort_unstable();
         ids.dedup();
+        ids
+    }
+
+    /// As [`SegGrid::nearest`], of the segments that `fits`.
+    fn nearest_of(
+        &self,
+        at: Point,
+        reach_m: f64,
+        fits: impl Fn(&Seg) -> bool,
+    ) -> Option<(u32, Point, Point, f64)> {
         let mut best: Option<(u32, Point, Point, f64)> = None;
-        for id in ids {
+        for id in self.ids_near(at, reach_m) {
             let Some(seg) = self.segs.get(id as usize) else {
                 continue;
             };
-            if only_line.is_some_and(|l| l != seg.line) {
+            if !fits(seg) {
                 continue;
             }
             let d = segment_distance(at, seg.a, seg.b);
@@ -175,6 +193,112 @@ impl Followers {
         }
         out
     }
+
+    /// The course of OpenStreetMap nearest to `at` within `reach_m` that runs within the angle of cosine `cos_min`
+    /// of the unit direction `along`, either way.
+    pub(crate) fn course_near(
+        &self,
+        at: Point,
+        reach_m: f64,
+        along: Point,
+        cos_min: f64,
+    ) -> Option<Course> {
+        let parallel = |s: &Seg| (s.dir.0 * along.0 + s.dir.1 * along.1).abs() >= cos_min;
+        let (line, on, dir, d) = self.original.nearest_of(at, reach_m, parallel)?;
+        let half_m = self.lines.get(line as usize)?.half_m;
+        // the foot of `at` on the line of some segment of this course lies on the segment, as near as the nearest
+        let inside = self
+            .original
+            .ids_near(at, reach_m + SAME_FOOT_M)
+            .into_iter()
+            .filter_map(|id| self.original.segs.get(id as usize))
+            .any(|s| s.line == line && foot_on(s, at, d));
+        Some(Course {
+            line,
+            on,
+            dir,
+            d,
+            half_m,
+            inside,
+        })
+    }
+
+    /// The point of the line as built nearest to `on`, a point of the course of `line`.
+    pub(crate) fn built_at(&self, line: u32, on: Point) -> Option<Point> {
+        self.built
+            .nearest(on, FOLLOW_SEARCH_M, Some(line))
+            .map(|(_, at, _, _)| at)
+    }
+
+    /// The point of the line as built that `at` lies beside; `None` where `at` is past an end of it, or no line was
+    /// built within [`FOLLOW_SEARCH_M`].
+    pub(crate) fn built_beside(&self, line: u32, at: Point) -> Option<Point> {
+        let (_, on, dir, _) = self.built.nearest(at, FOLLOW_SEARCH_M, Some(line))?;
+        // the foot of a point beside a segment is square to it
+        if ((at.0 - on.0) * dir.0 + (at.1 - on.1) * dir.1).abs() <= SAME_FOOT_M {
+            return Some(on);
+        }
+        // at a bend another segment goes on from here
+        let ends = self
+            .built
+            .ids_near(on, RUN_JOIN_M)
+            .into_iter()
+            .filter_map(|id| self.built.segs.get(id as usize))
+            .filter(|s| s.line == line)
+            .flat_map(|s| [s.a, s.b])
+            .filter(|p| (p.0 - on.0).hypot(p.1 - on.1) <= RUN_JOIN_M)
+            .count();
+        (ends > 1).then_some(on)
+    }
+
+    /// Where a tree at `at` goes with `course`, to the side `side` (1 left of its direction, -1 right), if it moves
+    /// at all. The caller checks that the place is free.
+    pub(crate) fn course_place(&self, at: Point, course: &Course, side: f64) -> Option<Point> {
+        let near = Near {
+            line: course.line,
+            on: course.on,
+            dir: course.dir,
+            d: course.d,
+            side,
+        };
+        near_place(Form::Tree, &near, self)
+            .filter(|p| p.0.is_finite() && p.1.is_finite())
+            .filter(|p| (p.0 - at.0).hypot(p.1 - at.1) >= STAY_M)
+    }
+}
+
+/// How far a foot may be off the end of a segment and still count as on it.
+const SAME_FOOT_M: f64 = 1e-6;
+
+/// Whether the foot of `at` on the line of `s` lies on the segment, at most `d` from `at`.
+fn foot_on(s: &Seg, at: Point, d: f64) -> bool {
+    let length = (s.b.0 - s.a.0).hypot(s.b.1 - s.a.1);
+    let t = (at.0 - s.a.0) * s.dir.0 + (at.1 - s.a.1) * s.dir.1;
+    (-SAME_FOOT_M..=length + SAME_FOOT_M).contains(&t)
+        && segment_distance(at, s.a, s.b) <= d + SAME_FOOT_M
+}
+
+/// A course of the OpenStreetMap beside a point.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Course {
+    line: u32,
+    /// The nearest point of the course.
+    pub(crate) on: Point,
+    /// The direction of the course there (unit).
+    pub(crate) dir: Point,
+    /// The distance of the point from the course.
+    pub(crate) d: f64,
+    /// Half the width of the line as built.
+    pub(crate) half_m: f64,
+    /// The point lies beside the course, not beyond its end or outside a corner.
+    pub(crate) inside: bool,
+}
+
+impl Course {
+    /// The line of the [`Followers`] this is the course of.
+    pub(crate) fn line(&self) -> u32 {
+        self.line
+    }
 }
 
 fn unit(a: Point, b: Point) -> Option<Point> {
@@ -208,21 +332,11 @@ fn nearest_line(at: Point, f: &Followers, reach_m: f64) -> Option<Near> {
     })
 }
 
-fn follow_near(
-    at: Point,
-    form: Form,
-    near: &Near,
-    f: &Followers,
-    mask: &ExclusionMask,
-) -> Followed {
-    let Some(info) = f.lines.get(near.line as usize) else {
-        return Followed::Stays;
-    };
+/// The place beside the line as built that goes with `near`; `None` without a line as built to go with.
+fn near_place(form: Form, near: &Near, f: &Followers) -> Option<Point> {
+    let info = f.lines.get(near.line as usize)?;
     // the point of the line as built that is nearest to where the line was, and the way it runs there
-    let Some((_, b, built_dir, _)) = f.built.nearest(near.on, FOLLOW_SEARCH_M, Some(near.line))
-    else {
-        return Followed::Stays;
-    };
+    let (_, b, built_dir, _) = f.built.nearest(near.on, FOLLOW_SEARCH_M, Some(near.line))?;
     // the built line may run the other way: keep the side
     let flip = if built_dir.0 * near.dir.0 + built_dir.1 * near.dir.1 < 0.0 {
         -1.0
@@ -236,7 +350,19 @@ fn follow_near(
     let out = near
         .d
         .max(info.half_m + keep_free_m(info.keep, form) + FOLLOW_GAP_M);
-    let place = (b.0 + normal.0 * out, b.1 + normal.1 * out);
+    Some((b.0 + normal.0 * out, b.1 + normal.1 * out))
+}
+
+fn follow_near(
+    at: Point,
+    form: Form,
+    near: &Near,
+    f: &Followers,
+    mask: &ExclusionMask,
+) -> Followed {
+    let Some(place) = near_place(form, near, f) else {
+        return Followed::Stays;
+    };
     if !(place.0.is_finite() && place.1.is_finite()) || mask.blocked(place, form) {
         Followed::Dropped
     } else if (place.0 - at.0).hypot(place.1 - at.1) < STAY_M {
@@ -447,4 +573,73 @@ pub fn follow_line(
     }
     close(&mut run, &mut out);
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::BuiltLine;
+    use super::*;
+
+    /// Numbers in `0..1` from a fixed seed.
+    struct Seeded(u64);
+
+    impl Seeded {
+        fn next(&mut self) -> f64 {
+            self.0 = self
+                .0
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            f64::from(u32::try_from(self.0 >> 32).unwrap_or(0)) / f64::from(u32::MAX)
+        }
+    }
+
+    #[test]
+    fn the_course_beside_a_point_is_the_one_a_full_scan_finds() {
+        let mut random = Seeded(7);
+        let mut lines = Vec::new();
+        for _ in 0..60 {
+            let mut at = (600.0 * random.next(), 600.0 * random.next());
+            let original: Vec<Point> = (0..12)
+                .map(|_| {
+                    at = (
+                        at.0 + 80.0 * random.next() - 40.0,
+                        at.1 + 80.0 * random.next() - 40.0,
+                    );
+                    at
+                })
+                .collect();
+            lines.push(BuiltLine {
+                id: String::new(),
+                kind: LineKind::Road,
+                built: vec![original.clone()],
+                original,
+                half_width_m: 3.0,
+            });
+        }
+        let followers = Followers::new(&Surroundings {
+            lines,
+            kept: Vec::new(),
+        });
+        let (mut beside, mut past) = (0, 0);
+        for _ in 0..3000 {
+            let at = (600.0 * random.next(), 600.0 * random.next());
+            let angle = std::f64::consts::TAU * random.next();
+            let along = (angle.cos(), angle.sin());
+            let Some(course) = followers.course_near(at, 15.0, along, 0.866) else {
+                continue;
+            };
+            let full = followers
+                .original
+                .segs
+                .iter()
+                .any(|s| s.line == course.line && foot_on(s, at, course.d));
+            assert_eq!(course.inside, full, "{at:?}");
+            if full {
+                beside += 1;
+            } else {
+                past += 1;
+            }
+        }
+        assert!(beside > 100 && past > 50, "{beside} {past}");
+    }
 }

@@ -13,6 +13,11 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- Power lines from OpenStreetMap (the stage is not switched on yet, so a build of this version places nothing):
+  `power=minor_line` gets the game's wooden poles and wires, kept off roads, rails, water and buildings, with the
+  least height over what runs below, no tree crown over the line, editable poles, a `power` section in
+  `report.json` and the `power_*` findings; high-voltage lines (`power=line`) are not built yet and the build warns
+  how many there are.
 - Measured tree cover for the forests of the vegetation stage (the stage is not switched on yet, so a build of this
   version does not read the files). A project lists GeoTIFF files in `[[sources.tree_cover]]` (0 to 100 percent of the
   ground under crowns, above 100 no measurement) with their credit, licence, `non_commercial` and `low_growth` flags.
@@ -190,6 +195,7 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- The warning about an outdated navigation mesh now speaks of the new objects of the world, not only of roads.
 - The dwarf-pine belt grows on rock up to 35° of slope, not only on grass, meadow, scrub and forest ground: above the
   grass line the procedural ground is rock, so the belt now reaches its top (2300 m) on the alpine profile. Steeper rock
   stays bare.
@@ -267,6 +273,12 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- A second `object_edit` over MCP of an object that was already moved keeps the place the build first made the object
+  at, as the editor does. Before, it recorded the moved place, so that after a move of more than 25 m the edit no
+  longer found its object and was reported as `orphaned_edit`. A second move without `yaw_deg` also keeps the turn
+  of the first; before, it could turn the object back.
+- `naves build` gives `binarize` the models of `addons/structures_industrial_bliss.pbo` when the world has one (for
+  example a placed model from `dz\structures_bliss\industrial`), as it does for the other archives.
 - A setting that is changed while `naves landcover fetch`, `naves osm fetch` or `naves weather fetch` downloads (in
   the editor, say) stays: the fetch added to the settings it had read before the download and saved those. A weather
   fetch during which the map was moved now writes nothing and says so.

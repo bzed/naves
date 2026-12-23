@@ -16,6 +16,10 @@ use crate::fill::Form;
 const BUCKET_M: f64 = 64.0;
 /// The most buckets along a side.
 const MAX_BUCKETS: usize = 2048;
+/// The largest crown radius [`ExclusionMask::crown_blocked`] looks for, in map metres.
+const MAX_CROWN_M: f64 = 9.5;
+/// How far the buckets of a line that crowns keep air from reach, at least.
+const CROWN_REACH_M: f64 = 12.0;
 
 type Point = (f64, f64);
 
@@ -44,6 +48,7 @@ struct Prepared {
     trees_m: f64,
     bushes_m: f64,
     half_m: f64,
+    crown_air_m: Option<f64>,
     outline: Outline,
 }
 
@@ -65,7 +70,10 @@ impl Prepared {
     }
 
     fn reach(&self) -> f64 {
-        self.keep(Form::Tree).max(self.keep(Form::Bush)) + self.half_m
+        let crown = self
+            .crown_air_m
+            .map_or(0.0, |air| (air + MAX_CROWN_M).max(CROWN_REACH_M));
+        self.keep(Form::Tree).max(self.keep(Form::Bush)).max(crown) + self.half_m
     }
 
     /// The edges: the segments of a strip's line, the sides of every ring (closed), without the empty or non-finite.
@@ -197,6 +205,10 @@ impl ExclusionMask {
             trees_m: kept.trees_m,
             bushes_m: kept.bushes_m,
             half_m,
+            // only lines have crowns kept away: an area's inside is not looked at
+            crown_air_m: kept.crown_air_m.filter(|air| {
+                air.is_finite() && *air >= 0.0 && matches!(kept.outline, Outline::Strip { .. })
+            }),
             outline: kept.outline.clone(),
         };
         let reach = prepared.reach();
@@ -311,6 +323,30 @@ impl ExclusionMask {
                 .get(cell.shape as usize)
                 .is_some_and(|s| s.keep(form) > 0.0)
                 && Self::inside(bucket, cell, at, centre)
+        })
+    }
+
+    /// Whether a crown of `radius_m` at `at` comes nearer than its `crown_air_m` to a line that has one.
+    #[must_use]
+    pub fn crown_blocked(&self, at: (f64, f64), radius_m: f64) -> bool {
+        if !(at.0.is_finite() && at.1.is_finite()) {
+            return false;
+        }
+        let radius = if radius_m.is_finite() {
+            radius_m.clamp(0.0, MAX_CROWN_M)
+        } else {
+            0.0
+        };
+        // a place off the map looks at the bucket at the border, which holds every line whose reach covers both
+        let (i, j) = (self.bucket_of(at.0), self.bucket_of(at.1));
+        let Some(bucket) = self.buckets.get(j * self.n + i) else {
+            return false;
+        };
+        bucket.edges.iter().any(|e| {
+            self.shapes.get(e.shape as usize).is_some_and(|s| {
+                s.crown_air_m
+                    .is_some_and(|air| segment_distance(at, e.a, e.b) - s.half_m < radius + air)
+            })
         })
     }
 

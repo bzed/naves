@@ -59,6 +59,9 @@ use crate::vegetation_stage::{Tilt, plant_transform};
 use crate::weather_fetch::SOURCE as WEATHER_SOURCE;
 use naves_core::edits::{EditIssue, TerrainIssue};
 use naves_core::osmkind::PlaceName;
+use naves_core::power::POWER_PRESET;
+use naves_core::power::models::pole_model;
+use naves_core::power::wires::WirePiece;
 use naves_core::validate::sort_violations;
 
 /// The length of the generated signing keys in bits (what the game and Arma 3 use).
@@ -422,7 +425,7 @@ fn has_extension(name: &str, extension: &str) -> bool {
 /// Writes the 8WVR, the config, the tile materials and the converted images below `P:`.
 #[expect(
     clippy::too_many_arguments,
-    reason = "what the world is made of; the road flag and the plant addons are not part of the objects"
+    reason = "what the world is made of; the road flag and the other addons are not part of the objects"
 )]
 fn stage_world(
     layout: &Layout,
@@ -431,7 +434,7 @@ fn stage_world(
     layers: &LayerSet,
     objects: Vec<WorldObject>,
     has_roads: bool,
-    plant_addons: &[&str],
+    extra_addons: &[&str],
     names: &[PlaceName],
 ) -> Result<(), BuildError> {
     let world_dir = &layout.world_dir;
@@ -460,7 +463,7 @@ fn stage_world(
                 .addons
                 .iter()
                 .copied()
-                .chain(plant_addons.iter().copied())
+                .chain(extra_addons.iter().copied())
                 .collect::<Vec<_>>(),
         )
         .as_bytes(),
@@ -831,15 +834,15 @@ fn non_commercial_warning<'a>(
     })
 }
 
-/// A navigation mesh made for the terrain from before the roads is out of date.
+/// A navigation mesh made before the build placed its objects (and shaped the terrain for the roads) is out of date.
 fn navmesh_warning(layout: &Layout, generated: &Generated) -> Option<String> {
     let navmesh = layout
         .project_dir
         .join("navmesh")
         .join(format!("{}.nm", layout.world));
     (!generated.objects.is_empty() && navmesh.is_file()).then(|| {
-        "the terrain has changed (roads and their earthworks): the navigation mesh of the project was made \
-         for the old terrain; run `naves navmesh <project>` and then `naves build` again"
+        "the world has objects the navigation mesh of the project may not know (roads and their earthworks, \
+         bridges, placed models, poles): run `naves navmesh <project>` and then `naves build` again"
             .to_string()
     })
 }
@@ -858,23 +861,57 @@ fn plants_of(generated: &Generated) -> (BTreeSet<String>, Vec<&'static str>) {
     (plants, addons)
 }
 
-/// Whether the world has roads (the plants are no road objects: only the build's own objects make a world with
-/// roads), the models of the build's own objects, the plant models, and the plant addons the world requires.
-fn world_parts(
-    generated: &Generated,
-) -> (bool, BTreeSet<String>, BTreeSet<String>, Vec<&'static str>) {
-    let models = generated.objects.iter().map(|o| o.model.clone()).collect();
-    let (plants, addons) = plants_of(generated);
-    (!generated.objects.is_empty(), models, plants, addons)
+/// The addon of the game's poles and wires.
+const POWER_ADDON: &str = "DZ_Structures_Bliss_Industrial";
+
+/// Whether `object` is a pole of the power line stage with its own model (one the user put in its place is an object
+/// like any other).
+fn is_pole(object: &PlacedObject) -> bool {
+    object
+        .id
+        .as_ref()
+        .is_some_and(|id| id.preset == POWER_PRESET)
+        && pole_model(&object.model).is_some()
+}
+
+/// What the world is made of, for the addons it requires and the models binarize needs.
+struct WorldParts {
+    /// The plants are no road objects, nor are the poles: only the other objects of the build make a world with
+    /// roads.
+    has_roads: bool,
+    /// The models of the build's own objects and of the wires.
+    models: BTreeSet<String>,
+    plants: BTreeSet<String>,
+    /// The addons the world requires for plants, poles and wires.
+    addons: Vec<&'static str>,
+}
+
+fn world_parts(generated: &Generated) -> WorldParts {
+    let (plants, mut addons) = plants_of(generated);
+    if !generated.wires.is_empty() || generated.objects.iter().any(is_pole) {
+        addons.push(POWER_ADDON);
+    }
+    WorldParts {
+        has_roads: generated.objects.iter().any(|o| !is_pole(o)),
+        models: generated
+            .objects
+            .iter()
+            .map(|o| o.model.clone())
+            .chain(generated.wires.iter().map(|w| w.model.to_string()))
+            .collect(),
+        plants,
+        addons,
+    }
 }
 
 /// The objects of the world file, numbered from 1: the build's `objects` with their `heights` in the order of their
-/// ids, then the plants of the vegetation stage in theirs. The plants are consumed, so that their model names are
-/// not held twice while the world is written.
+/// ids, then the plants of the vegetation stage in theirs, then the wires with their own transforms. The plants are
+/// consumed, so that their model names are not held twice while the world is written.
 fn world_objects(
     objects: &[PlacedObject],
     heights: &[f32],
     (trees, tree_heights, tilts): (Vec<PlacedObject>, Vec<f32>, Vec<Tilt>),
+    wires: &[WirePiece],
 ) -> Vec<WorldObject> {
     let roads = objects
         .iter()
@@ -890,6 +927,7 @@ fn world_objects(
         });
     roads
         .chain(plants)
+        .chain(wires.iter().map(|w| (w.model.to_string(), w.transform)))
         .enumerate()
         .map(|(index, (model, transform))| WorldObject {
             transform,
@@ -1353,6 +1391,23 @@ fn layer_warnings(materials: &crate::layers::ClimateMaterials, layers: &LayerSet
     warnings
 }
 
+/// Adds `section` to the report as `name`, if there is one.
+fn add_section(
+    layout: &Layout,
+    report: &mut serde_json::Value,
+    name: &str,
+    section: Option<&impl serde::Serialize>,
+) -> Result<(), BuildError> {
+    if let (Some(section), Some(object)) = (section, report.as_object_mut()) {
+        let value = serde_json::to_value(section).map_err(|e| BuildError::Io {
+            path: layout.project_dir.join("build/report.json"),
+            source: std::io::Error::other(e),
+        })?;
+        object.insert(name.to_string(), value);
+    }
+    Ok(())
+}
+
 /// `build/report.json`: the numbers, what every OpenStreetMap bridge was built from, the seed of the navigation
 /// mesh, every violation, and which height solve the terrain was fitted with (`"joints"` or `"grid"`).
 fn write_report(
@@ -1440,17 +1495,19 @@ fn write_report(
         "osm": generated.osm.as_ref().map(OsmSummary::json),
         "violations": violations,
     });
-    // only a build with the vegetation stage has the section: without it the report is the one of a build without it
-    if let (Some(vegetation), Some(object)) = (&generated.vegetation_report, report.as_object_mut())
-    {
-        object.insert(
-            "vegetation".to_string(),
-            serde_json::to_value(vegetation).map_err(|e| BuildError::Io {
-                path: layout.project_dir.join("build/report.json"),
-                source: std::io::Error::other(e),
-            })?,
-        );
-    }
+    // only a build with the stage has its section: without it the report is the one of a build without the stage
+    add_section(
+        layout,
+        &mut report,
+        "vegetation",
+        generated.vegetation_report.as_ref(),
+    )?;
+    add_section(
+        layout,
+        &mut report,
+        "power",
+        generated.power_report.as_ref(),
+    )?;
     let text = serde_json::to_string_pretty(&sorted_keys(report)).map_err(|e| BuildError::Io {
         path: layout.project_dir.join("build/report.json"),
         source: std::io::Error::other(e),
@@ -1536,9 +1593,9 @@ fn binarize(
     plants: &BTreeSet<String>,
     binarized: &Path,
 ) -> Result<PathBuf, BuildError> {
-    // binarize opens the road and plant models on its P: drive; they are the game's, so they are removed again
+    // binarize opens the game's models on its P: drive; they are the game's, so they are removed again
     let game_models = layout.staging.join("P").join("dz");
-    if has_roads || !plants.is_empty() {
+    if !models.is_empty() || !plants.is_empty() {
         let drive = layout.staging.join("P");
         let unpacked = (|| {
             if has_roads {
@@ -1546,13 +1603,14 @@ fn binarize(
                 let roads = find_ci(&tools.dayz_server, &["addons", "structures_roads.pbo"])
                     .unwrap_or_else(|| tools.dayz_server.join("addons/structures_roads.pbo"));
                 unpack_roads(&roads, &drive)?;
-                // the archives besides the road one that hold models the world uses (the Sakhal bridges)
-                unpack_used(
-                    &tools.dayz_server,
-                    models.iter().map(String::as_str),
-                    &drive,
-                )?;
             }
+            // the archives besides the road one that hold models the world uses (the Sakhal bridges, the poles and
+            // wires)
+            unpack_used(
+                &tools.dayz_server,
+                models.iter().map(String::as_str),
+                &drive,
+            )?;
             // the plant archives of the trees: the world stores the position binarize reads from the model
             let plants: Vec<&str> = plants.iter().map(String::as_str).collect();
             unpack_plants(&tools.dayz_server, &plants, &drive)
@@ -1697,23 +1755,26 @@ pub fn build_with(
     layout.clean()?;
 
     progress("Writing the world and converting the images");
-    let (has_roads, models, plants, plant_addons) = world_parts(&generated);
+    let WorldParts {
+        has_roads,
+        models,
+        plants,
+        addons,
+    } = world_parts(&generated);
     let trees = (
         std::mem::take(&mut generated.vegetation),
         std::mem::take(&mut generated.vegetation_heights),
         std::mem::take(&mut generated.vegetation_tilts),
     );
-    let objects = world_objects(&generated.objects, &generated.heights, trees);
+    let objects = world_objects(
+        &generated.objects,
+        &generated.heights,
+        trees,
+        &generated.wires,
+    );
     let names = &generated.place_names;
     stage_world(
-        &layout,
-        &project,
-        heightmap,
-        &layers,
-        objects,
-        has_roads,
-        &plant_addons,
-        names,
+        &layout, &project, heightmap, &layers, objects, has_roads, &addons, names,
     )?;
 
     progress("Binarizing the world (this takes a while)");

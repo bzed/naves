@@ -46,12 +46,17 @@ use naves_core::lot::{
 };
 use naves_core::netclean::{self, CleanReport, CutAccess, surviving_entries};
 use naves_core::objects::{
-    GeneratedObject, ObjectId, Overrides, PinnedEdit, PlacedObject, apply_overrides,
+    GeneratedObject, ObjectId, Override, Overrides, PinnedEdit, PlacedObject, apply_overrides,
     bridge_object_height, panel_object_height, road_object_id, road_objects,
 };
 use naves_core::osm::{LandPolygon, OsmLand, OsmWays, ways_from};
 use naves_core::osmcopy::{project_copy, project_data};
 use naves_core::osmkind::{PlaceName, place_names};
+use naves_core::power::clearance::DeckSurface;
+use naves_core::power::models::pole_model;
+use naves_core::power::poles::{Pole, PoleGround};
+use naves_core::power::wires::WirePiece;
+use naves_core::power::{self, POWER_ENABLED, POWER_PRESET, PowerInput, PowerReport};
 use naves_core::profile::{Profiles, RoadStrip, solve_clearing};
 use naves_core::project::{HeightSolve, Project, Scale, TreeCoverFile};
 use naves_core::reroute::{REROUTE_ENABLED, RerouteParams, RerouteReport, reroute_graph};
@@ -68,7 +73,9 @@ use naves_core::smooth::{
     SMOOTH_ENABLED, SmoothParams, SmoothReport, WaterTest, min_radius, smooth_graph_in_water,
 };
 use naves_core::surface::{LoadedSources, SurfaceClass, SurfaceGrid, build_surfaces};
-use naves_core::surround::{area_surroundings, osm_surroundings, road_surroundings};
+use naves_core::surround::{
+    area_surroundings, osm_surroundings, power_surroundings, road_surroundings,
+};
 use naves_core::treecover::TreeCover;
 use naves_core::validate::{
     Violation, check_roads, edit_violations, lot_violations, object_violations, sort_violations,
@@ -79,7 +86,7 @@ use naves_formats::osm::OsmData;
 use serde::Serialize;
 
 use crate::build::BuildError;
-use crate::catalog_read::road_catalog;
+use crate::catalog_read::{check_power_models, road_catalog};
 use crate::osm_report::{OsmSummary, summarize};
 use crate::tools::Tools;
 use crate::vegetation_stage::{
@@ -242,6 +249,10 @@ pub struct Generated {
     pub vegetation_tilts: Vec<Tilt>,
     /// What the vegetation stage did; `None` when the stage is off.
     pub vegetation_report: Option<VegetationReport>,
+    /// The wire pieces of the power lines, written to the world after the trees. Empty when the stage is off.
+    pub wires: Vec<WirePiece>,
+    /// What the power line stage did; `None` when the stage is off.
+    pub power_report: Option<PowerReport>,
 }
 
 /// The roads of a project: nothing when it has none.
@@ -562,6 +573,8 @@ pub struct Stages {
     pub lots: bool,
     /// The vegetation stage: forests, hedges and trees (`VEGETATION_ENABLED`).
     pub vegetation: bool,
+    /// The power line stage: poles and wires (`POWER_ENABLED`).
+    pub power: bool,
 }
 
 impl Stages {
@@ -572,6 +585,7 @@ impl Stages {
         smooth: SMOOTH_ENABLED,
         lots: LOTS_ENABLED,
         vegetation: VEGETATION_ENABLED,
+        power: POWER_ENABLED,
     };
 }
 
@@ -2438,6 +2452,12 @@ pub fn generate_from(
         &way_exists,
     );
     let mut generated = road_objects(&roads.net);
+    // how far the user's bridge replacements stand above their spans' decks, in game metres, by span
+    let raised: BTreeMap<String, f64> = resolved
+        .bridges
+        .iter()
+        .map(|(_, entry, span)| (span.id.clone(), entry.offset_m * project.scale.height))
+        .collect();
     let placed_edits = apply_object_edits(
         &mut generated,
         resolved,
@@ -2445,6 +2465,12 @@ pub fn generate_from(
         project.scale.height,
         roads.catalog.as_ref(),
     );
+    // the edits of poles go to the power stage, which matches them by id; with the stage off there is no pole to
+    // take one, and no other stage may: they wait in their file
+    let (power_edits, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut overrides.edits)
+        .into_iter()
+        .partition(|edit: &PinnedEdit| edit.id.preset == POWER_PRESET);
+    overrides.edits = rest;
     // the edits of trees go to the vegetation stage, which follows them by place (design 9.3); with the stage off
     // nothing changes
     let tree_edits: Vec<PinnedEdit> = if stages.vegetation {
@@ -2467,6 +2493,28 @@ pub fn generate_from(
         roads.catalog.as_ref(),
         &generated,
     );
+    // what the user placed or replaced, of all objects: what the wires are reported over
+    let users: Vec<PlacedObject> = if stages.power {
+        let replaced: BTreeMap<&ObjectId, &str> = overrides
+            .edits
+            .iter()
+            .filter_map(|edit| match &edit.edit {
+                Override::Replaced { model } => Some((&edit.id, model.as_str())),
+                _ => None,
+            })
+            .collect();
+        objects
+            .iter()
+            .filter(|o| {
+                o.id.as_ref()
+                    .is_some_and(|id| replaced.get(id) == Some(&o.model.as_str()))
+            })
+            .chain(&placed_edits.objects)
+            .cloned()
+            .collect()
+    } else {
+        Vec::new()
+    };
     // the placed models come after the generated objects, the replaced bridges after them
     objects.extend(placed_edits.objects);
     heights.extend(placed_edits.heights);
@@ -2477,45 +2525,22 @@ pub fn generate_from(
         objects.push(pipe.object);
         heights.push(narrow(pipe.height));
     }
-    // what the vegetation keeps free of the objects as they end up in the world (the user's models and replaced
-    // bridges, the road pieces the user moved or replaced, the orphaned edits that became objects of their own, the
-    // pipes) and of the decks, as outlines; only for the stage
-    let (placed_outlines, deck_outlines) = if stages.vegetation {
-        (
-            footprints(&objects, &[], roads.catalog.as_ref()),
-            footprints(&[], &spans, roads.catalog.as_ref()),
-        )
-    } else {
-        (Vec::new(), Vec::new())
-    };
-
-    let (mut surfaces, mut warnings) = decide_ground(project, &sources, &heightmap, progress)?;
-    if !unprojected.is_empty() {
-        warnings.push(format!(
-            "{} edit(s) in edits/objects.toml cannot be placed on the map: their position cannot be projected; they \
-             are kept in the file and are not applied",
-            unprojected.len()
-        ));
-    }
-    let skipped = skipped_lots + skipped_lot_rings;
-    if skipped > 0 {
-        warnings.push(format!(
-            "{skipped} OpenStreetMap lot ring(s) were skipped: the extract cuts them, they lack nodes, have fewer \
-             than three corners or a point that cannot be projected; they get no surface"
-        ));
-    }
-    // the decided ground, then the lots (largest first), then the paths (a street that lies in painted lots is not
-    // painted), then the road beds. The classes are the ones `paint_lots` is given: exactly the lots with a decision.
+    // the ground is painted below: the decided ground, then the lots (largest first), then the paths (a street that
+    // lies in painted lots is not painted), then the road beds. The classes are the ones `paint_lots` is given: exactly
+    // the lots with a decision.
     let classes = roads.net.lots.as_ref().map_or_else(Vec::new, lot_classes);
     let painted: Vec<LotArea> = lots
         .iter()
         .filter(|area| classes.iter().any(|(id, _)| *id == area.id))
         .cloned()
         .collect();
-    // the vegetation stage: the map as built (what the build placed and what OpenStreetMap adds), and the ground
-    // under the trees, before the lots, the paths, the user's ground edits and the road beds are painted over it
-    let planted = if stages.vegetation {
-        progress("Deciding where the forest grows");
+    // the map as built (what the build placed and what OpenStreetMap adds), for the power lines and the vegetation.
+    // Of the objects as they end up in the world (the user's models and replaced bridges, the road pieces the user
+    // moved or replaced, the orphaned edits that became objects of their own, the pipes) and of the decks, outlines;
+    // the poles are not among them, the power stage adds what is kept free around each
+    let mut around = (stages.vegetation || stages.power).then(|| {
+        let placed_outlines = footprints(&objects, &[], roads.catalog.as_ref());
+        let deck_outlines = footprints(&[], &spans, roads.catalog.as_ref());
         let mut around =
             road_surroundings(&roads.graph, &roads.net, &features, roads.catalog.as_ref());
         around.merge(area_surroundings(
@@ -2533,6 +2558,85 @@ pub fn generate_from(
                 true,
             ));
         }
+        around
+    });
+    // the power lines: poles on the finished terrain, then the strips of their lines as built
+    let power = if let Some(around) = around.as_mut().filter(|_| stages.power) {
+        progress("Placing the power lines");
+        let none = OsmData::default();
+        let built = power::build(&PowerInput {
+            osm: osm_data.as_deref().unwrap_or(&none),
+            frame: &frame,
+            ground: PoleGround {
+                surroundings: around,
+                heightmap: &heightmap,
+                map_size_m: frame.map_size_m(),
+                scale_h: project.scale.horizontal,
+            },
+            placed: &area_surroundings(&[], &[], &footprints(&users, &[], roads.catalog.as_ref())),
+            decks: &deck_surfaces(&spans, roads.catalog.as_ref(), &raised),
+            edits: &power_edits,
+        });
+        // once: a second call would add every shape again
+        power_surroundings(around, &built.net);
+        let used: BTreeSet<String> = built
+            .net
+            .poles
+            .iter()
+            .filter_map(|pole| pole_model(&pole.model))
+            .map(|model| model.path.to_string())
+            .collect();
+        check_power_models(&tools.dayz_server, &used)?;
+        let mut poles: Vec<&Pole> = built.net.poles.iter().collect();
+        poles.sort_by(|a, b| a.id.cmp(&b.id));
+        for pole in poles {
+            objects.push(PlacedObject {
+                id: Some(pole.id.clone()),
+                model: pole.model.clone(),
+                x: pole.at.0,
+                y: pole.at.1,
+                yaw: pole.yaw,
+                scale: 1.0,
+            });
+            heights.push(pole_height(pole, &heightmap));
+        }
+        orphans.extend(built.edited.orphans.iter().cloned());
+        edited += built
+            .edited
+            .applied
+            .iter()
+            .filter(|id| new_ids.contains(id))
+            .count();
+        Some(built)
+    } else {
+        None
+    };
+
+    let (mut surfaces, mut warnings) = decide_ground(project, &sources, &heightmap, progress)?;
+    if !unprojected.is_empty() {
+        warnings.push(format!(
+            "{} edit(s) in edits/objects.toml cannot be placed on the map: their position cannot be projected; they \
+             are kept in the file and are not applied",
+            unprojected.len()
+        ));
+    }
+    if !stages.power && !power_edits.is_empty() {
+        warnings.push(format!(
+            "{} edit(s) of power poles wait until power lines are built",
+            power_edits.len()
+        ));
+    }
+    let skipped = skipped_lots + skipped_lot_rings;
+    if skipped > 0 {
+        warnings.push(format!(
+            "{skipped} OpenStreetMap lot ring(s) were skipped: the extract cuts them, they lack nodes, have fewer \
+             than three corners or a point that cannot be projected; they get no surface"
+        ));
+    }
+    // the vegetation stage: the ground under the trees, before the lots, the paths, the user's ground edits and the
+    // road beds are painted over it
+    let planted = if let Some(around) = around.filter(|_| stages.vegetation) {
+        progress("Deciding where the forest grows");
         // the user's ground edits on a copy (their report comes from the real application below): the forest stays off
         // what the user painted to a class that is no forest
         let mut edited = surfaces.clone();
@@ -2671,6 +2775,10 @@ pub fn generate_from(
         violations.extend(built.violations.iter().cloned());
         sort_violations(&mut violations);
     }
+    if let Some(built) = power.as_ref().filter(|b| !b.violations.is_empty()) {
+        violations.extend(built.violations.iter().cloned());
+        sort_violations(&mut violations);
+    }
     let found = edit_violations(&edits, &edits_outside, &terrain, &frame);
     if !found.is_empty() {
         violations.extend(found);
@@ -2698,6 +2806,13 @@ pub fn generate_from(
     warnings.extend(roads.net.warnings.iter().cloned());
     if let Some(built) = planted.as_ref() {
         warnings.extend(built.warnings.iter().cloned());
+    }
+    if let Some(skipped) = power
+        .as_ref()
+        .map(|b| b.report.high_lines_skipped)
+        .filter(|&n| n > 0)
+    {
+        warnings.push(format!("{skipped} high-voltage line(s) are not built yet"));
     }
     let stats = statistics(&roads, &pieces, &steep_paths);
     // the entries that were kept in the file and not built, by id, models and replacements together
@@ -2729,6 +2844,10 @@ pub fn generate_from(
             Some(built.report),
         ),
         None => (Vec::new(), Vec::new(), Vec::new(), None),
+    };
+    let (wires, power_report) = match power {
+        Some(built) => (built.wires, Some(built.report)),
+        None => (Vec::new(), None),
     };
     Ok(Generated {
         dem: dem_map,
@@ -2763,7 +2882,36 @@ pub fn generate_from(
         vegetation_heights,
         vegetation_tilts,
         vegetation_report,
+        wires,
+        power_report,
     })
+}
+
+/// The decks the wires have to keep clear of: the outline of every span, as high as its higher port, plus what a
+/// replacement of that bridge stands above it (`raised`, game metres, by span).
+fn deck_surfaces(
+    spans: &[BuiltSpan],
+    catalog: Option<&PieceCatalog>,
+    raised: &BTreeMap<String, f64>,
+) -> Vec<DeckSurface> {
+    footprints(&[], spans, catalog)
+        .into_iter()
+        .zip(spans)
+        .map(|(outline, span)| DeckSurface {
+            outline,
+            height_m: span.port_decks[0].max(span.port_decks[1])
+                + raised.get(&span.id).copied().unwrap_or_default(),
+        })
+        .collect()
+}
+
+/// The height at which a pole stands: the middle of its model over its foot. A model the user put in its place has
+/// no measured height and stands on the terrain, like any replaced object.
+fn pole_height(pole: &Pole, heightmap: &Heightmap) -> f32 {
+    pole_model(&pole.model).map_or_else(
+        || heightmap.sample(pole.at.0, pole.at.1).height,
+        |model| narrow(pole.foot_m + model.half_height_m),
+    )
 }
 
 /// Half the side of the square that stands for an object the catalog has no outline of, in map metres.
@@ -2890,6 +3038,27 @@ mod tests {
             points: vec![(0.0, 0.0), (50.0, 0.0)],
             nodes: vec![id * 10, id * 10 + 1],
         }
+    }
+
+    #[test]
+    fn a_deck_under_wires_is_as_high_as_its_higher_port() {
+        let span = BuiltSpan {
+            id: "1".to_string(),
+            ways: vec![1],
+            at: (15.0, 10.0),
+            heading: std::f64::consts::FRAC_PI_2,
+            length: 10.0,
+            deck: 8.0,
+            width: 4.0,
+            ports: [(10.0, 10.0), (20.0, 10.0)],
+            port_decks: [9.0, 7.0],
+            objects: Vec::new(),
+            kind: "x".to_string(),
+        };
+        let decks = deck_surfaces(std::slice::from_ref(&span), None, &BTreeMap::new());
+        assert_eq!(decks.len(), 1);
+        assert!((decks[0].height_m - 9.0).abs() < 1e-12);
+        assert_eq!(decks[0].outline, footprints(&[], &[span], None)[0]);
     }
 
     #[test]

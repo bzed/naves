@@ -189,24 +189,28 @@ fn stages_from_env() -> Stages {
             smooth: false,
             lots,
             vegetation: false,
+            power: false,
         },
         "plan" => Stages {
             reroute: true,
             smooth: false,
             lots,
             vegetation: false,
+            power: false,
         },
         "smooth" => Stages {
             reroute: false,
             smooth: true,
             lots,
             vegetation: false,
+            power: false,
         },
         "plan+smooth" => Stages {
             reroute: true,
             smooth: true,
             lots,
             vegetation: false,
+            power: false,
         },
         other => {
             eprintln!("STAGES must be off, plan, smooth or plan+smooth, not {other:?}");
@@ -441,6 +445,7 @@ fn main() {
                 smooth: false,
                 lots: stages.lots,
                 vegetation: false,
+                power: false,
             },
             &in_water,
             &streams,

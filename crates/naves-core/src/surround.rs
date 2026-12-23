@@ -11,17 +11,21 @@
 mod earthwork;
 mod follow;
 mod mask;
+mod power;
+mod segments;
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use naves_formats::osm::{MemberType, OsmData};
 
 pub use earthwork::{Earthwork, GROUND_FROM_M, YOUNG_ONLY_FROM_M, earthwork_ground};
+pub(crate) use follow::Course;
 pub use follow::{
     FOLLOW_ANGLE_DEG, FOLLOW_GAP_M, FOLLOW_REAL_M, FOLLOW_SEARCH_M, Followed, FollowedLine,
     Followers, follow_line, follow_point,
 };
 pub use mask::ExclusionMask;
+pub use power::power_surroundings;
 
 use crate::catalog::PieceCatalog;
 use crate::features::{Feature, FeatureKind};
@@ -94,6 +98,8 @@ pub enum KeepKind {
     Cutline,
     /// A runway, taxiway, apron or helipad.
     Aeroway,
+    /// The foot of a power pole ([`power_surroundings`]).
+    PowerPole,
 }
 
 /// The shape of something that is kept free.
@@ -127,6 +133,9 @@ pub struct KeptShape {
     pub trees_m: f64,
     /// How far from the edge bushes are kept.
     pub bushes_m: f64,
+    /// For a strip of a built power line: the air a tree's crown has to keep from the line, in map metres (see
+    /// [`ExclusionMask::crown_blocked`]); `None` for everything else.
+    pub crown_air_m: Option<f64>,
     /// The OpenStreetMap way the shape comes from (set for power lines and aerialways, whose scrub is named by it so
     /// that a change anywhere else does not rename it); `None` for the rest.
     pub way: Option<i64>,
@@ -141,7 +150,7 @@ pub fn keep_free_m(kind: KeepKind, form: Form) -> f64 {
         KeepKind::Path => (1.0, 0.5),
         KeepKind::RailBed => (4.0, 4.0),
         KeepKind::WaterBank => (2.0, 0.5),
-        KeepKind::Lot => (1.0, 1.0),
+        KeepKind::Lot | KeepKind::PowerPole => (1.0, 1.0),
         KeepKind::Deck => (2.0, 2.0),
         KeepKind::PlacedModel => (2.0, 1.0),
         KeepKind::PowerLine => (15.0, 0.0),
@@ -163,6 +172,7 @@ fn shape(kind: KeepKind, outline: Outline) -> KeptShape {
         trees_m: keep_free_m(kind, Form::Tree),
         bushes_m: keep_free_m(kind, Form::Bush),
         way: None,
+        crown_air_m: None,
     }
 }
 
@@ -202,7 +212,7 @@ impl Surroundings {
 /// How close the end of a piece and the start of the next must lie to be one run of the centre line.
 const RUN_JOIN_M: f64 = 0.05;
 
-fn segment_distance(at: (f64, f64), a: (f64, f64), b: (f64, f64)) -> f64 {
+pub(crate) fn segment_distance(at: (f64, f64), a: (f64, f64), b: (f64, f64)) -> f64 {
     let (dx, dy) = (b.0 - a.0, b.1 - a.1);
     let length2 = dx * dx + dy * dy;
     let along = if length2 > 0.0 {
@@ -506,7 +516,7 @@ fn width_tag(tags: &BTreeMap<String, String>) -> Option<f64> {
 /// The rings and holes of an element that is an area: a closed way, or the closed member ways of a multipolygon.
 pub(crate) type Rings = Vec<(Vec<(f64, f64)>, Vec<Vec<(f64, f64)>>)>;
 
-fn ring_contains(ring: &[(f64, f64)], p: (f64, f64)) -> bool {
+pub(crate) fn ring_contains(ring: &[(f64, f64)], p: (f64, f64)) -> bool {
     let mut inside = false;
     let mut j = ring.len().saturating_sub(1);
     for (i, a) in ring.iter().enumerate() {

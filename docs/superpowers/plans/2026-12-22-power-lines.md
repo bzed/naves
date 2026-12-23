@@ -320,7 +320,7 @@ pub fn crown_blocked(&self, at: (f64, f64), radius_m: f64) -> bool;
   stage off they are dropped there with the warning `{n} edit(s) of power poles wait until power lines are built`.
 - **Poles** are `PlacedObject`s with id, scale 1 and the height `foot_m + half_height_m`, appended to `objects` and `heights`. **Wires** go into the world file
   after the plants, with their own transform.
-- **Decks:** `DeckSurface` from the `BuiltSpan`s (outline as in `footprints`, the lower of the two port heights), rail and water bridges included.
+- **Decks:** `DeckSurface` from the `BuiltSpan`s (outline as in `footprints`, the higher of the two port heights), rail and water bridges included.
 - **Archive:** `EXTRA_ARCHIVES` gets `dz\structures_bliss\industrial\` → `addons/structures_industrial_bliss.pbo` → `dz/structures_bliss/industrial`; the
   wires' models are passed to `unpack_used` too. **Addon:** `DZ_Structures_Bliss_Industrial` in `requiredAddons` when a pole or wire is placed.
 - **Size check** (5.2): `check_power_models(server: &Path, used: &BTreeSet<String>) -> Result<(), CatalogReadError>` reads each used table model with
