@@ -272,6 +272,8 @@ All notable changes to this project are documented here. The format follows
   fetch during which the map was moved now writes nothing and says so.
 - A setting that is changed in the editor while **Get missing data** or an import runs no longer takes the files that
   the run has already listed off `naves.toml` again.
+- A project whose land cover was fetched on Windows opens on Linux: `naves.toml` now holds the path of a fetched land
+  cover file with a slash, not with a backslash.
 - `naves fetch` and **Get missing data** keep every file they fetch in `naves.toml`: when several inputs were missing,
   a later fetch took the entries of the earlier ones off the lists again.
 - A map with a concrete pipe under a road builds: `binarize` could not open `misc_concretepipe.p3d`, because

@@ -204,7 +204,8 @@ pub fn fetch_landcover(
     let agent = agent_for(base);
     let mut listed = Vec::with_capacity(tiles.len());
     for tile in &tiles {
-        let relative = PathBuf::from(LANDCOVER_DIR).join(worldcover_file(tile));
+        // always a slash: a project written on Windows must still find its files on Linux
+        let relative = PathBuf::from(format!("{LANDCOVER_DIR}/{}", worldcover_file(tile)));
         let path = project_dir.join(&relative);
         if path.is_file() {
             progress(&format!("{tile}: already there, not fetched again"));
