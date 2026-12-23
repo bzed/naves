@@ -801,8 +801,9 @@ list with, for every OpenStreetMap bridge, its ways (and the stretch it is repor
 position, what it was built from (`fill`, `embankment`, `panels 3 x 2 at scale 1.00`, `bridge_wood2 x 1`,
 `bridge_concrete3 x 2 on a curve`), whether the road around it is an embankment held to its line (`on_embankment`) and
 why it is not the part the table gives first; the build prints the same, one line per bridge. The models of the Sakhal archive (`sakhal/addons/structures_sakhal.pbo`), of the industrial archive (`addons/structures_industrial.pbo`, the concrete pipe), of the rail archives and of the water archives (`addons/water.pbo`, `addons/water_bliss.pbo`) are unpacked for
-`binarize` next to the road models when the map uses them, and removed again; a build that needs such an archive
-that the install does not have stops and names the model.
+`binarize` next to the road models when the map uses them, and removed again; so is
+`addons/structures_industrial_bliss.pbo` when the map has a model of it, for example a placed one. A build that needs
+such an archive that the install does not have stops and names the model.
 
 A road that stands more than 3 m above the original ground over some length is crossing a dip. Where the dip is at
 least **8 m deep** and a bridge model fits (the dip is at least half a model long, a whole number of models laid evenly over it stays 1 m clear of junctions,

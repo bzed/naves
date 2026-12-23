@@ -239,6 +239,11 @@ All notable changes to this project are documented here. The format follows
   the size of the rail pieces (before, such a model had no outline and got no shape). Without the setting nothing changes.
 - The vegetation stage knows the railways as lines: hedges, tree rows and single trees beside a railway that the build moved
   follow it, and the forest closes over its old line, as the chapter says (until now only roads were lines).
+- Power lines from OpenStreetMap (the stage is not switched on yet, so a build of this version places nothing):
+  `power=minor_line` gets the game's wooden poles and wires, kept off roads, rails, water and buildings, with the
+  least height over what runs below, no tree crown over the line, editable poles, a `power` section in
+  `report.json` and the `power_*` findings; high-voltage lines (`power=line`) are not built yet and the build warns
+  how many there are.
 - Measured tree cover for the forests of the vegetation stage (the stage is not switched on yet, so a build of this
   version does not read the files). A project lists GeoTIFF files in `[[sources.tree_cover]]` (0 to 100 percent of the
   ground under crowns, above 100 no measurement) with their credit, licence, `non_commercial` and `low_growth` flags.
@@ -431,6 +436,7 @@ All notable changes to this project are documented here. The format follows
 - Builds are about a third faster again without changing the output: fitting road and railway pieces reuses the segment window and defers exact distance and heading calculations to the winning segment, and height-profile solving checks which junctions belong to a road once per road instead of at every joint.
 - Fitting road and railway pieces is about a third faster without changing the output: each step of the beam search drops candidates outside the cost margin before sorting and deduplicating, and skips the midpoint check when a piece makes no progress.
 - Builds are about three times faster: a road or railway stretch whose fit inputs are the same as an earlier one in the same build (a later round of the road placement, the depth search of an end under a road, the rounds of the rail fit) reuses that fit. The output does not change.
+- The warning about an outdated navigation mesh now speaks of the new objects of the world, not only of roads.
 - The dwarf-pine belt grows on rock up to 35° of slope, not only on grass, meadow, scrub and forest ground: above the
   grass line the procedural ground is rock, so the belt now reaches its top (2300 m) on the alpine profile. Steeper rock
   stays bare.
@@ -739,6 +745,12 @@ All notable changes to this project are documented here. The format follows
 - A road that crosses or ends at a railway at less than 11.5 degrees runs along it: it is a road beside the track there and has no crossing zone (it was given the zone of a crossing at 11.5 degrees, up to 50 m on each side, so a road wandering across the track close beside it was not short).
 - `clearance_after` in `build/report.json` (`rail`) is measured with the crossings of the lines of OpenStreetMap, as `clearance_before`: a laid line that cuts a road it did not cross is no longer excused there by a crossing of its own.
 - A build of a world with railways (rail stage on) or with a culvert pipe no longer stops at `binarize`: the archives of the rail models (`structures_rail`, `structures_rail_bliss`) and of the pipe (`structures_industrial`) are unpacked on `binarize`'s `P:` drive like the road archive, and the signals, platforms, crossing blocks, barriers and line breaks are placed by the path of their model, not by a class name `binarize` cannot open.
+- A second `object_edit` over MCP of an object that was already moved keeps the place the build first made the object
+  at, as the editor does. Before, it recorded the moved place, so that after a move of more than 25 m the edit no
+  longer found its object and was reported as `orphaned_edit`. A second move without `yaw_deg` also keeps the turn
+  of the first; before, it could turn the object back.
+- `naves build` gives `binarize` the models of `addons/structures_industrial_bliss.pbo` when the world has one (for
+  example a placed model from `dz\structures_bliss\industrial`), as it does for the other archives.
 - A setting that is changed while `naves landcover fetch`, `naves osm fetch` or `naves weather fetch` downloads (in
   the editor, say) stays: the fetch added to the settings it had read before the download and saved those. A weather
   fetch during which the map was moved now writes nothing and says so.

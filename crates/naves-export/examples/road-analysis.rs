@@ -221,8 +221,9 @@ fn stages_from_env() -> Stages {
         corridor: std::env::var("NAVES_CORRIDOR").ok().as_deref() != Some("off")
             && Stages::DEFAULT.corridor,
         lots,
-        // the road analysis measures the roads, not the trees
+        // the road analysis measures the roads, not the trees or the power lines
         vegetation: false,
+        power: false,
         ..Stages::DEFAULT
     };
     let Ok(value) = std::env::var("STAGES") else {
@@ -570,6 +571,7 @@ fn road_analysis_rest(dir: &Path, project: &Project, tools: &Tools, solve: Solve
                 smooth: false,
                 lots: stages.lots,
                 vegetation: false,
+                power: false,
                 ..Stages::DEFAULT
             },
             &in_water,

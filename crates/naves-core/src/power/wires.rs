@@ -1,0 +1,312 @@
+// SPDX-FileCopyrightText: 2026 Bernd Zeimetz <bernd@bzed.de>
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+//! The wire pieces between two attachment points, their sag and the chains of high voltage spans (design 3.1, 5.4).
+
+use super::LineClass;
+use super::poles::{Arm, Pole, PowerNet};
+
+/// The model of a wire of the game (the game path, lower case, with `\`).
+pub const WIRE: &str = "dz\\structures_bliss\\industrial\\power\\power_wire_50.p3d";
+/// The wire that carries the map property `power lines`: one conductor of each span (the game path, as [`WIRE`]).
+pub const WIRE_MAIN: &str = "dz\\structures_bliss\\industrial\\power\\power_wire_50_main.p3d";
+
+/// Three conductors, each from its attachment point at the start to the one at the end (east, up, north).
+pub type Conductors = [[[f64; 3]; 2]; 3];
+
+/// One piece of wire: its model and its transform in the layout of `objects::piece_transform`: the images of
+/// the model's x, y and z axes (three numbers each, scaled), then the position (east, up, north).
+#[derive(Debug, Clone, PartialEq)]
+pub struct WirePiece {
+    /// The game path of the model.
+    pub model: &'static str,
+    /// The transform, 12 numbers as above.
+    pub transform: [f32; 12],
+}
+
+/// The length of the model along its z axis, in metres, at scale 1.
+const WIRE_LENGTH_M: f64 = 50.0;
+/// The height of the ends of the model above its centre, in metres, at scale 1.
+const WIRE_END_HEIGHT_M: f64 = 0.41;
+/// The sag of the model: its lowest point lies this far below the ends, in metres, per 50 m of span (scale 1).
+const WIRE_SAG_M: f64 = 0.82;
+/// The shortest wire piece: nearer attachment points give no piece.
+const MIN_LENGTH_M: f64 = 0.5;
+/// A span whose horizontal part is below this share of its length is vertical and gives no piece.
+const MIN_HORIZONTAL_SHARE: f64 = 1e-9;
+/// A high voltage span over this length is a chain of pieces, not one piece.
+const CHAIN_FROM_M: f64 = 100.0;
+/// The longest joint distance of a chain, in metres: the count of pieces rises until no joint is farther apart.
+/// Design 5.4 asks for pieces of at most 100 m; the limit is 101 m so that a level span of 300 m gives three pieces.
+const CHAIN_JOINT_MAX_M: f64 = 101.0;
+/// The sag of a chain, as a share of its span.
+const CHAIN_SAG_SHARE: f64 = 0.025;
+/// The most pieces of one chain: a larger span gives none (more than 100 km of line in one span).
+const MAX_CHAIN_PIECES: u32 = 1000;
+
+/// The distance of two points.
+fn distance(a: [f64; 3], b: [f64; 3]) -> f64 {
+    let [ae, au, an] = a;
+    let [be, bu, bn] = b;
+    let (de, du, dn) = (be - ae, bu - au, bn - an);
+    (de * de + du * du + dn * dn).sqrt()
+}
+
+/// The share of the span from `a` to `b` (of `length`) that is horizontal: the cosine of its slope. Zero for
+/// points that coincide.
+fn horizontal_share(a: [f64; 3], b: [f64; 3], length: f64) -> f64 {
+    if length <= 0.0 {
+        return 0.0;
+    }
+    let [ae, _, an] = a;
+    let [be, _, bn] = b;
+    let (de, dn) = (be - ae, bn - an);
+    (de * de + dn * dn).sqrt() / length
+}
+
+/// Narrows a computed value to the 32 bit floats of a world file. Adding `+ 0.0` turns a negative zero into a
+/// positive one: no transform carries `-0.0` (as `objects::piece_transform`).
+fn narrow(v: f64) -> f32 {
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "world file values are 32 bit floats"
+    )]
+    let narrowed = v as f32;
+    narrowed + 0.0
+}
+
+/// The piece between two attachment points `a` and `b` (east, up, north), turned and tilted to the span and
+/// scaled evenly, so that its ends lie on the points. `None` if the points are not finite, nearer than 0.5 m, or
+/// one above the other.
+#[must_use]
+pub fn wire_piece(a: [f64; 3], b: [f64; 3], on_map: bool) -> Option<WirePiece> {
+    if !a.iter().chain(b.iter()).all(|v| v.is_finite()) {
+        return None;
+    }
+    let length = distance(a, b);
+    if !length.is_finite() || length < MIN_LENGTH_M {
+        return None;
+    }
+    // k: the share of the span that is horizontal; a vertical span has none
+    let k = horizontal_share(a, b, length);
+    if k < MIN_HORIZONTAL_SHARE {
+        return None;
+    }
+    let [ae, au, an] = a;
+    let [be, bu, bn] = b;
+    let (de, du, dn) = (be - ae, bu - au, bn - an);
+    // along: the unit direction of the span; up: perpendicular to it in the vertical plane, pointing up;
+    // across = up x along
+    let along = [de / length, du / length, dn / length];
+    let [along_e, along_u, along_n] = along;
+    let up = [-along_u * along_e / k, k, -along_u * along_n / k];
+    let [up_e, up_u, up_n] = up;
+    let across = [
+        up_u * along_n - up_n * along_u,
+        up_n * along_e - up_e * along_n,
+        up_e * along_u - up_u * along_e,
+    ];
+    let scale = length / WIRE_LENGTH_M;
+    let [x0, x1, x2] = across.map(|c| narrow(c * scale));
+    let [y0, y1, y2] = up.map(|c| narrow(c * scale));
+    let [z0, z1, z2] = along.map(|c| narrow(c * scale));
+    let drop = WIRE_END_HEIGHT_M * scale;
+    let [p0, p1, p2] = [
+        f64::midpoint(ae, be) - drop * up_e,
+        f64::midpoint(au, bu) - drop * up_u,
+        f64::midpoint(an, bn) - drop * up_n,
+    ]
+    .map(narrow);
+    Some(WirePiece {
+        model: if on_map { WIRE_MAIN } else { WIRE },
+        transform: [x0, x1, x2, y0, y1, y2, z0, z1, z2, p0, p1, p2],
+    })
+}
+
+/// The point at the share `t` of a chain from `a` to `b` of `length`: on the straight line, lowered by the
+/// parabola of the chain.
+fn chain_point(a: [f64; 3], b: [f64; 3], length: f64, t: f64) -> [f64; 3] {
+    let [ae, au, an] = a;
+    let [be, bu, bn] = b;
+    let drop = 4.0 * CHAIN_SAG_SHARE * length * t * (1.0 - t);
+    [
+        ae + t * (be - ae),
+        au + t * (bu - au) - drop,
+        an + t * (bn - an),
+    ]
+}
+
+/// The joints of a chain from `a` to `b` (of `length`), each with its share `t` along the span. The chain has the
+/// fewest equal pieces, from two on, whose joints lie at most 101 m apart. `None` if that takes more than
+/// [`MAX_CHAIN_PIECES`].
+fn chain_joints(a: [f64; 3], b: [f64; 3], length: f64) -> Option<Vec<(f64, [f64; 3])>> {
+    let first = (length / CHAIN_JOINT_MAX_M).ceil().max(2.0);
+    if first > f64::from(MAX_CHAIN_PIECES) {
+        return None;
+    }
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "the count is a whole number from 2 to MAX_CHAIN_PIECES"
+    )]
+    let first = first as u32;
+    (first..=MAX_CHAIN_PIECES).find_map(|pieces| {
+        let joints: Vec<(f64, [f64; 3])> = (0..=pieces)
+            .map(|k| {
+                let t = f64::from(k) / f64::from(pieces);
+                (t, chain_point(a, b, length, t))
+            })
+            .collect();
+        let fits = joints.windows(2).all(|w| match *w {
+            [(_, p), (_, q)] => distance(p, q) <= CHAIN_JOINT_MAX_M,
+            _ => false,
+        });
+        fits.then_some(joints)
+    })
+}
+
+/// The pieces of one conductor of a span from `a` to `b`. A minor span is one piece at any length (its limits are
+/// the callers'). A high voltage span up to 100 m is one piece; a longer one is a chain of equal pieces on a curve
+/// with a sag of 2.5 % of the span, the count raised until no joint is more than 101 m from the next (see
+/// [`wire_height`]). Empty if the points are not finite or the chain would need more than 1000 pieces.
+#[must_use]
+pub fn conductor(a: [f64; 3], b: [f64; 3], class: LineClass, on_map: bool) -> Vec<WirePiece> {
+    let length = distance(a, b);
+    if !length.is_finite() {
+        return Vec::new();
+    }
+    match class {
+        LineClass::High if length > CHAIN_FROM_M => {
+            let Some(joints) = chain_joints(a, b, length) else {
+                return Vec::new();
+            };
+            joints
+                .windows(2)
+                .filter_map(|w| match *w {
+                    [(_, p), (_, q)] => wire_piece(p, q, on_map),
+                    _ => None,
+                })
+                .collect()
+        }
+        _ => wire_piece(a, b, on_map).into_iter().collect(),
+    }
+}
+
+/// The chord share `u` of a piece whose sagged point lies at the horizontal share `tau` of the piece. The sag moves
+/// the point sideways by `sag * zu` (`zu` the sine of the slope, signed), so `tau = u + m * u * (1 - u)` with
+/// `m = 4 * S * zu / h` (`S` the sag of the piece, `h` its horizontal length). The smaller root, in the form that
+/// stays exact for `m` near zero.
+fn chord_share(tau: f64, m: f64) -> f64 {
+    let root = ((1.0 + m).powi(2) - 4.0 * m * tau).sqrt();
+    2.0 * tau / ((1.0 + m) + root)
+}
+
+/// The height of a piece (from `p` to `q`) at the horizontal share `tau` of its span: the chord at that place less
+/// the sag of the model divided by the cosine of the slope (the sag is taken along the tilted axis, and its sideways
+/// shift is part of the place). NaN for a piece without a horizontal part.
+fn piece_height_at(p: [f64; 3], q: [f64; 3], tau: f64) -> f64 {
+    let length = distance(p, q);
+    let k = horizontal_share(p, q, length);
+    if length < MIN_LENGTH_M || k < MIN_HORIZONTAL_SHARE {
+        return f64::NAN;
+    }
+    let [_, pu, _] = p;
+    let [_, qu, _] = q;
+    let zu = (qu - pu) / length;
+    let horizontal = length * k;
+    let sag_scale = WIRE_SAG_M * length / WIRE_LENGTH_M;
+    let m = 4.0 * sag_scale * zu / horizontal;
+    let share = chord_share(tau, m);
+    let chord = pu + tau * (qu - pu);
+    chord - 4.0 * sag_scale * share * (1.0 - share) / k
+}
+
+/// The height of the wire at the horizontal share `t` of the way from `a` to `b`: `t` is the share of the way
+/// along the map (horizontal), not along the wire. The sag of the span's piece (the model's, along its tilted axis)
+/// is taken off at that place, so that for a chain the joints on the curve are the pieces' ends and the sag of the
+/// piece that holds `t` comes off.
+///
+/// NaN for any non-finite input, a `t` outside `0.0..=1.0`, or a span without a horizontal part or shorter than
+/// 0.5 m (no piece): callers must treat NaN as a failure.
+///
+/// Slopes steeper than about 86 degrees are not supported: the sagged wire overhangs its ends.
+#[must_use]
+pub fn wire_height(a: [f64; 3], b: [f64; 3], class: LineClass, t: f64) -> f64 {
+    if !(a.iter().chain(b.iter()).all(|v| v.is_finite()) && (0.0..=1.0).contains(&t)) {
+        return f64::NAN;
+    }
+    let length = distance(a, b);
+    if class == LineClass::High && length > CHAIN_FROM_M {
+        let Some(joints) = chain_joints(a, b, length) else {
+            return f64::NAN;
+        };
+        for w in joints.windows(2) {
+            if let [(t0, lo), (t1, hi)] = *w
+                && t <= t1
+            {
+                return piece_height_at(lo, hi, (t - t0) / (t1 - t0));
+            }
+        }
+        return f64::NAN;
+    }
+    piece_height_at(a, b, t)
+}
+
+/// The conductors of a span from the arm of one pole to the arm of another, paired so that none cross (design 5.4):
+/// each pole's attachment points from left to right as seen from the start of the span. `None` if a pole has no
+/// such conductors.
+pub(super) fn paired(from: &Pole, from_arm: Arm, to: &Pole, to_arm: Arm) -> Option<Conductors> {
+    // left of the direction of the span, in (east, north)
+    let left = (from.at.1 - to.at.1, to.at.0 - from.at.0);
+    let ordered = |pole: &Pole, arm: Arm| {
+        let mut points = pole.conductors(arm)?;
+        let across = |p: &[f64; 3]| {
+            let [east, _, north] = *p;
+            (east - pole.at.0) * left.0 + (north - pole.at.1) * left.1
+        };
+        points.sort_by(|p, q| across(q).total_cmp(&across(p)));
+        Some(points)
+    };
+    let [a0, a1, a2] = ordered(from, from_arm)?;
+    let [b0, b1, b2] = ordered(to, to_arm)?;
+    Some([[a0, b0], [a1, b1], [a2, b2]])
+}
+
+/// The three conductors of span `span` of `net`, each as its attachment point at the start and at the end (east,
+/// up, north), from left to right as seen from the start, so that no two cross between the poles. `None` for a span
+/// or pole that is not there, or a pole whose model has no such arm.
+#[must_use]
+pub fn span_conductors(net: &PowerNet, span: usize) -> Option<Conductors> {
+    let span = net.spans.get(span)?;
+    let from = net.poles.get(span.from.0)?;
+    let to = net.poles.get(span.to.0)?;
+    paired(from, span.from.1, to, span.to.1)
+}
+
+/// The three wires of span `span` of `net`, each as its pieces, the middle one on the in-game map; `None` if a pole
+/// has no conductors there or one of the three cannot be made (see [`conductor`]).
+pub(super) fn span_pieces(net: &PowerNet, span: usize) -> Option<Vec<WirePiece>> {
+    let class = net.spans.get(span)?.class;
+    let mut out = Vec::new();
+    for (k, [a, b]) in span_conductors(net, span)?.into_iter().enumerate() {
+        let pieces = conductor(a, b, class, k == 1);
+        if pieces.is_empty() {
+            return None;
+        }
+        out.extend(pieces);
+    }
+    Some(out)
+}
+
+/// The pieces of every wired span of `net`, in the order of the spans: three conductors each, the middle one on the
+/// in-game map. A span of which not all three can be made has none.
+#[must_use]
+pub fn net_wires(net: &PowerNet) -> Vec<WirePiece> {
+    net.spans
+        .iter()
+        .enumerate()
+        .filter(|(_, span)| span.wired)
+        .filter_map(|(i, _)| span_pieces(net, i))
+        .flatten()
+        .collect()
+}

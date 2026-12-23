@@ -19,6 +19,7 @@ use naves_core::edits::objects::{
 use naves_core::edits::{By, Earthwork, ElementId, ObjectEdits};
 use naves_core::heightmap::MapGeo;
 use naves_core::objects::{GeneratedObject, ObjectId, PlacedObject};
+use naves_core::power::POWER_PRESET;
 use naves_core::vegetation::TREE_PRESET;
 use naves_export::generate::{BRIDGE_MATCH_M, BuiltSpan};
 
@@ -199,11 +200,16 @@ pub fn span_properties(
     change
 }
 
-/// Where a generated object comes from, for the line under its name: the road stretch of a piece, the fill of a tree.
+/// Where a generated object comes from, for the line under its name: the road stretch of a piece, the fill of a tree,
+/// the OpenStreetMap way or node of a pole.
 fn origin_of(id: &ObjectId) -> String {
     if id.preset == TREE_PRESET {
         let fill = id.feature.split(':').next().unwrap_or(&id.feature);
         format!("Planted by the vegetation fill {fill}")
+    } else if id.preset == POWER_PRESET {
+        // `node/<node>`, or `way/<way>` followed by where on the way the pole was added
+        let element: Vec<&str> = id.feature.split('/').take(2).collect();
+        format!("Pole of the power line {}", element.join("/"))
     } else {
         format!("Built by the road stretch {}", id.feature)
     }
@@ -530,11 +536,17 @@ fn moved(app: &mut NavesApp, drag: &Drag, to: WorldPoint) {
         }
         None => return,
     };
+    // a pole that was only moved goes on facing its lines: the heading it has in the last build is not saved
+    let kept = app
+        .edit
+        .session()
+        .filter(|_| drag.object.id.preset == POWER_PRESET)
+        .and_then(|session| session.source.objects.kept_yaw_deg(&drag.object.id));
     app.edit_built(
         &drag.object,
         ObjectAction::Moved {
             at,
-            yaw_deg: drag.yaw_deg,
+            yaw_deg: kept.unwrap_or(drag.yaw_deg),
         },
     )
     .ok(); // an error is a problem already

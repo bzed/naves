@@ -1462,6 +1462,13 @@ pub fn place_fills(
             .scale
         };
     }
+    // no crown over a power line (power line design 5.7): by the model and the size the tree has in the end
+    objects.retain(|o| {
+        !(is_tree(&o.model)
+            && input
+                .mask
+                .crown_blocked((o.x, o.y), radius(&o.model) * o.scale))
+    });
     objects
 }
 

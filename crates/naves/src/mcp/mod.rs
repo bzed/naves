@@ -1393,6 +1393,22 @@ impl NavesMcp {
             .host
             .edit_objects(format!("Changed object {object}"), move |edits, source| {
                 let what = object.to_string();
+                // the build's object of an edited object is the edited one; its edit stays pinned to the original, as
+                // in the editor
+                let pin = edits
+                    .objects
+                    .iter()
+                    .find(|entry| entry.object == object)
+                    .map(|entry| {
+                        (
+                            entry.generated_model.clone(),
+                            entry.generated_at,
+                            entry.generated_yaw_deg,
+                        )
+                    });
+                // the build's heading may be from before the edit (the server does not build again after one), or a
+                // turn of its own (a moved pole goes on facing its lines): a move without a turn keeps the edit's
+                let kept_yaw = edits.kept_yaw_deg(&object);
                 let edit = match params.action.to_ascii_lowercase().as_str() {
                     "moved" => {
                         let point = params.point.ok_or_else(|| {
@@ -1400,7 +1416,10 @@ impl NavesMcp {
                         })?;
                         ObjectAction::Moved {
                             at: geo_point(source, &what, point)?,
-                            yaw_deg: params.yaw_deg.unwrap_or_else(|| placed.yaw.to_degrees()),
+                            yaw_deg: params
+                                .yaw_deg
+                                .or(kept_yaw)
+                                .unwrap_or_else(|| placed.yaw.to_degrees()),
                         }
                     }
                     "deleted" => ObjectAction::Deleted,
@@ -1419,15 +1438,21 @@ impl NavesMcp {
                         ));
                     }
                 };
-                let at = source
-                    .frame
-                    .to_geo(placed.x, placed.y)
-                    .map_err(|_| invalid(&what, "the object's place cannot be projected"))?;
+                let (generated_model, generated_at, generated_yaw_deg) = match pin {
+                    Some(pin) => pin,
+                    None => (
+                        placed.model,
+                        source.frame.to_geo(placed.x, placed.y).map_err(|_| {
+                            invalid(&what, "the object's place cannot be projected")
+                        })?,
+                        placed.yaw.to_degrees(),
+                    ),
+                };
                 let id = edits.set_object_edit(NewObjectEdit {
                     object: object.clone(),
-                    generated_model: placed.model,
-                    generated_at: at,
-                    generated_yaw_deg: placed.yaw.to_degrees(),
+                    generated_model,
+                    generated_at,
+                    generated_yaw_deg,
                     edit,
                     by: By::Ai,
                 })?;
@@ -1583,7 +1608,7 @@ impl NavesMcp {
     }
 
     #[tool(
-        description = "What is wrong with the generated roads: a list of violations, each with its rule, a position in map metres and a message. Optional rule (road_not_drivable, road_misses_terrain, path_too_steep, road_grade, road_gap, road_kink, road_in_water, road_conflict, earthworks_capped, bank_too_steep, orphaned_edit, join_without_junction, junction_angle_overlaid, overlay_end_shows, overlay_end_above, tunnel_omitted, tunnel_made_underpass, bridge_levelled, bridge_culverted, ramp_dropped, junction_too_steep, road_far_from_ground, road_over_water, road_duplicate_dropped, bridge_clearance, bridge_blocks_road, bridge_not_built, bridge_buried, bridge_post_floats, bridge_end_step, road_roundabout_collapsed, road_loop_collapsed, road_sidepath_dropped, road_stub_dropped, road_island_collapsed, road_island_kept, road_bypass_dropped, road_bypass_kept, road_carriageways_merged, road_carriageways_kept, road_join_squared, road_join_not_squared, road_junctions_merged, road_junctions_not_merged, bridge_approach_made, bridge_end_at_junction, road_curve_widened, road_curve_too_tight, road_curve_planned, road_curve_not_planned, lot_smoothed, lot_surface_only, lot_excluded, lot_steep, lot_move_limited, road_in_lot_dropped, edit_broken, edit_original_changed, edit_outside_map) keeps only that rule. Generates the roads."
+        description = "What is wrong with the generated roads: a list of violations, each with its rule, a position in map metres and a message. Optional rule (road_not_drivable, road_misses_terrain, path_too_steep, road_grade, road_gap, road_kink, road_in_water, road_conflict, earthworks_capped, bank_too_steep, orphaned_edit, join_without_junction, junction_angle_overlaid, overlay_end_shows, overlay_end_above, tunnel_omitted, tunnel_made_underpass, bridge_levelled, bridge_culverted, ramp_dropped, junction_too_steep, road_far_from_ground, road_over_water, road_duplicate_dropped, bridge_clearance, bridge_blocks_road, bridge_not_built, bridge_buried, bridge_post_floats, bridge_end_step, road_roundabout_collapsed, road_loop_collapsed, road_sidepath_dropped, road_stub_dropped, road_island_collapsed, road_island_kept, road_bypass_dropped, road_bypass_kept, road_carriageways_merged, road_carriageways_kept, road_join_squared, road_join_not_squared, road_junctions_merged, road_junctions_not_merged, bridge_approach_made, bridge_end_at_junction, road_curve_widened, road_curve_too_tight, road_curve_planned, road_curve_not_planned, lot_smoothed, lot_surface_only, lot_excluded, lot_steep, lot_move_limited, road_in_lot_dropped, edit_broken, edit_original_changed, edit_outside_map) keeps only that rule. Generates the roads. The findings that only a build makes (power_*, vegetation_*, tree_*, osm_source*) are not listed here; `build` writes them to build/report.json."
     )]
     async fn validation_list(
         &self,

@@ -134,6 +134,7 @@ fn with_the_stage_off_a_lot_changes_nothing_and_no_report_is_made() {
         smooth: false,
         lots: false,
         vegetation: false,
+        power: false,
         ..Stages::DEFAULT
     };
     let with_lot = fitted_graph_with(
@@ -178,6 +179,7 @@ fn a_camp_site_holding_a_t_of_service_roads_loses_both_stretches_and_gets_one_ac
             smooth: false,
             lots: true,
             vegetation: false,
+            power: false,
             ..Stages::DEFAULT
         },
         &|_| false,
@@ -254,6 +256,7 @@ fn a_lot_is_painted_tarmac_only_where_its_own_surface_tag_says_paved() {
             lots: true,
             rail: false,
             vegetation: false,
+            power: false,
             ..Stages::DEFAULT
         },
         &|_| false,
@@ -297,6 +300,7 @@ fn with_the_stage_off_per_call_no_lot_is_looked_at() {
         smooth: false,
         lots: false,
         vegetation: false,
+        power: false,
         ..Stages::DEFAULT
     };
     let fitted = fitted_graph_with(
@@ -330,6 +334,7 @@ fn the_components_are_counted_per_step_with_the_lot_step_first() {
             smooth: false,
             lots: true,
             vegetation: false,
+            power: false,
             ..Stages::DEFAULT
         },
         &|_| false,
@@ -347,6 +352,7 @@ fn the_components_are_counted_per_step_with_the_lot_step_first() {
             smooth: false,
             lots: false,
             vegetation: false,
+            power: false,
             ..Stages::DEFAULT
         },
         &|_| false,
@@ -373,6 +379,7 @@ fn surviving_entries_keeps_the_cuts_whose_node_the_graph_has() {
             smooth: false,
             lots: true,
             vegetation: false,
+            power: false,
             ..Stages::DEFAULT
         },
         &|_| false,
@@ -990,6 +997,7 @@ fn plan_roads_places_the_roads_without_the_lots() {
             smooth: false,
             lots: false,
             vegetation: false,
+            power: false,
             ..Stages::DEFAULT
         },
         &[],
@@ -1058,6 +1066,7 @@ fn the_smoothing_stage_has_its_own_progress_line_when_it_is_on() {
             smooth: true,
             lots: false,
             vegetation: false,
+            power: false,
             ..Stages::DEFAULT
         },
         &[],

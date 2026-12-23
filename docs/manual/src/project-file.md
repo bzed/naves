@@ -677,6 +677,10 @@ without a warning.
 
 The same rules apply to the entries of `edits/overrides.toml`, which is the old form of the same edits.
 
+The poles of [power lines](power-lines.md#editing-poles) (names that start with `power/`) are different: their edits
+match by name only, whatever the model and however far the pole has moved, and an edit whose pole is gone places
+nothing. While the power line stage is off, as it is now, these edits wait in the file.
+
 A terrain shape can be attached to either: `attached = { model = 1 }` in `edits/terrain.toml` goes with the placed
 model 1, `attached = { bridge = 2 }` with the bridge replacement 2, and deleting the entry deletes its shapes.
 

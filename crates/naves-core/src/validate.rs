@@ -22,6 +22,7 @@ use crate::netclean::{ApproachKind, CleanReport};
 use crate::objects::{OrphanedEdit, PlacedObject};
 use crate::osm::LandPolygon;
 use crate::overlay_end::CapShape;
+use crate::power::POWER_PRESET;
 use crate::profile::{CLEARANCE_TOLERANCE_M, GradeExcess, GradeExcessKind, Profiles};
 use crate::project::Scale;
 use crate::reroute::{RerouteReport, ZoneOutcome};
@@ -332,11 +333,17 @@ pub enum Rule {
     /// The underside of a bridge's deck less than [`crate::water::WATER_CLEARANCE_M`] over the water under it (spec 5.6,
     /// water plan Task 7). The message names the bridge and what is left.
     WaterClearance,
+    /// A power line that is not built through at a place: a pole found no place, or an edit took one (warning).
+    PowerLineInterrupted,
+    /// A span of a power line that gets no wires (warning).
+    PowerSpanWithoutWires,
+    /// Wires that an edit left too low or too long, or that pass over a model the user placed (warning).
+    PowerWireLow,
 }
 
 impl Rule {
     /// Every rule, in the order violations are sorted.
-    pub const ALL: [Rule; 101] = [
+    pub const ALL: [Rule; 104] = [
         Rule::RoadNotDrivable,
         Rule::RoadMissesTerrain,
         Rule::PathTooSteep,
@@ -438,6 +445,9 @@ impl Rule {
         Rule::RiverWiderThanPieces,
         Rule::WaterLeak,
         Rule::WaterClearance,
+        Rule::PowerLineInterrupted,
+        Rule::PowerSpanWithoutWires,
+        Rule::PowerWireLow,
     ];
 
     /// Whether only `naves build` reports the rule (it needs work that the roads views do not do), so that the
@@ -488,6 +498,9 @@ impl Rule {
                 | Rule::RiverWiderThanPieces
                 | Rule::WaterLeak
                 | Rule::WaterClearance
+                | Rule::PowerLineInterrupted
+                | Rule::PowerSpanWithoutWires
+                | Rule::PowerWireLow
         )
     }
 
@@ -597,6 +610,9 @@ impl Rule {
             Rule::RiverWiderThanPieces => "river_wider_than_pieces",
             Rule::WaterLeak => "water_leak",
             Rule::WaterClearance => "water_clearance",
+            Rule::PowerLineInterrupted => "power_line_interrupted",
+            Rule::PowerSpanWithoutWires => "power_span_without_wires",
+            Rule::PowerWireLow => "power_wire_low",
         }
     }
 }
@@ -674,7 +690,8 @@ pub fn check_vegetation(
                 KeepKind::PowerLine
                 | KeepKind::MinorPowerLine
                 | KeepKind::Aerialway
-                | KeepKind::Cutline => None,
+                | KeepKind::Cutline
+                | KeepKind::PowerPole => None,
             });
         if let Some((rule, what)) = inside {
             out.push(violation(
@@ -2970,14 +2987,19 @@ pub fn check_roads(
     }));
     out.extend(capped_violations(&conformed.capped));
     out.extend(orphans.iter().map(|o| {
-        violation(
-            Rule::OrphanedEdit,
-            o.at,
+        // an orphaned edit of a pole places nothing (power line design 5.8)
+        let message = if o.id.preset == POWER_PRESET {
+            format!(
+                "The edit of {} matches no power pole that it can change; it is kept in the file and places nothing",
+                o.id
+            )
+        } else {
             format!(
                 "The edit of {} no longer matches an object; it is kept where it was",
                 o.id
-            ),
-        )
+            )
+        };
+        violation(Rule::OrphanedEdit, o.at, message)
     }));
     out.extend(net.joins_without_junction.iter().map(|&at| {
         violation(

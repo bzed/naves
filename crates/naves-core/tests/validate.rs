@@ -658,6 +658,9 @@ fn the_rule_ids_are_distinct_snake_case_words() {
         Rule::RiverWiderThanPieces,
         Rule::WaterLeak,
         Rule::WaterClearance,
+        Rule::PowerLineInterrupted,
+        Rule::PowerSpanWithoutWires,
+        Rule::PowerWireLow,
     ];
     assert_eq!(rules, Rule::ALL);
     let mut ids: Vec<&str> = rules.iter().map(|r| r.id()).collect();
@@ -3110,6 +3113,7 @@ mod trees {
             trees_m: 3.0,
             bushes_m: 1.0,
             way: None,
+            crown_air_m: None,
         }
     }
 
@@ -3123,6 +3127,7 @@ mod trees {
             trees_m: 3.0,
             bushes_m: 1.0,
             way: None,
+            crown_air_m: None,
         }
     }
 

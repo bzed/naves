@@ -35,6 +35,7 @@ pub mod osmcopy;
 pub mod osmdata;
 pub mod osmkind;
 pub mod overlay_end;
+pub mod power;
 pub mod prefs;
 pub mod profile;
 pub mod project;

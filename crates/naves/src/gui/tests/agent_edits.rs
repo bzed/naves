@@ -3,11 +3,14 @@
 
 //! The map edit rows of the chat: what an agent changed, where the place is, and the undo step that has it.
 
-use naves_core::edits::By;
+use naves_core::edits::{By, ObjectAction, ObjectEdit};
+use naves_core::objects::ObjectId;
+use naves_core::power::POWER_PRESET;
 use naves_core::surface::SurfaceClass;
 use serde_json::json;
 
 use super::agent::{Agent, agent, json_of};
+use super::objects::inject_pole;
 use super::*;
 use crate::gui::conversation::Entry;
 use crate::gui::edit::overlay::{LineStyle, OverlayShape};
@@ -376,4 +379,74 @@ fn the_highlight_is_drawn_on_every_level() {
         )),
         "the outline goes with the row"
     );
+}
+
+/// An agent moves, moves again, turns and moves a pole; each build in between holds it where it was put, facing its
+/// lines, not as it was edited.
+#[test]
+fn an_agent_edits_a_pole_again_and_again() {
+    let mut a = agent(true);
+    let id = ObjectId {
+        preset: POWER_PRESET.to_string(),
+        feature: "way/10/after/5".to_string(),
+        slot: 1,
+    };
+    let settle = |a: &mut Agent, at: (f64, f64), yaw: f64| {
+        // an edit leaves the roads of the session outdated; the next build of them is the one to stand in for
+        if a.app().edit.session().is_some_and(|s| s.dirty) {
+            a.app_mut().regenerate();
+        }
+        step_until(&mut a.h, |h| {
+            matches!(h.state().heightmap, HeightmapState::Ready(_))
+                && !matches!(h.state().roads, RoadsState::Generating)
+        });
+        inject_pole(a.app_mut(), &id, at, yaw);
+    };
+    let entry = |a: &mut Agent| {
+        let session = a.app().edit.session().unwrap();
+        assert_eq!(session.source.objects.objects.len(), 1);
+        session.source.objects.objects[0].clone()
+    };
+    let moved = |entry: &ObjectEdit| {
+        let ObjectAction::Moved { at, yaw_deg } = entry.edit.clone() else {
+            panic!("a move: {entry:?}");
+        };
+        (at, yaw_deg)
+    };
+    let name = id.to_string();
+    settle(&mut a, (750.0, 750.0), 0.0);
+    let args = json!({ "object": name, "action": "moved", "point": [756, 750] });
+    let done = a.call("object_edit", &args);
+    assert_ne!(done.is_error, Some(true), "{}", json_of(&done));
+    let first = entry(&mut a);
+
+    settle(&mut a, (756.0, 750.0), 1.36);
+    let args = json!({ "object": name, "action": "moved", "point": [762, 750] });
+    let done = a.call("object_edit", &args);
+    assert_ne!(done.is_error, Some(true), "{}", json_of(&done));
+    let second = entry(&mut a);
+    assert_eq!(second.generated_at, first.generated_at);
+    assert_eq!(second.generated_yaw_deg, 0.0);
+    assert_eq!(
+        moved(&second).1,
+        0.0,
+        "only moved: it goes on facing its lines"
+    );
+
+    settle(&mut a, (762.0, 750.0), 1.36);
+    let args = json!({ "object": name, "action": "moved", "point": [762, 750], "yaw_deg": 30 });
+    let done = a.call("object_edit", &args);
+    assert_ne!(done.is_error, Some(true), "{}", json_of(&done));
+    let turned = entry(&mut a);
+    assert_eq!(turned.generated_at, first.generated_at);
+    assert_eq!(turned.generated_yaw_deg, 0.0);
+    assert_eq!(moved(&turned), (moved(&second).0, 30.0));
+
+    settle(&mut a, (762.0, 750.0), 30_f64.to_radians());
+    let args = json!({ "object": name, "action": "moved", "point": [768, 750] });
+    let done = a.call("object_edit", &args);
+    assert_ne!(done.is_error, Some(true), "{}", json_of(&done));
+    let last = entry(&mut a);
+    assert_eq!(last.generated_at, first.generated_at);
+    assert_eq!(moved(&last).1, 30.0, "a turned pole stays turned");
 }
