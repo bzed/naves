@@ -20,6 +20,7 @@ use naves_core::edits::{By, Earthwork, ElementId, ObjectEdits};
 use naves_core::heightmap::MapGeo;
 use naves_core::objects::{GeneratedObject, ObjectId, PlacedObject};
 use naves_core::power::POWER_PRESET;
+use naves_core::power::models::{HV_TOWER, pole_model};
 use naves_core::vegetation::TREE_PRESET;
 use naves_export::generate::{BRIDGE_MATCH_M, BuiltSpan};
 
@@ -89,7 +90,7 @@ pub fn built_properties(
     let mut change = None;
     ui.label(RichText::new(model_name(&object.model)).strong());
     ui.label(
-        RichText::new(origin_of(&object.id))
+        RichText::new(origin_of(&object.id, &object.model))
             .small()
             .color(tokens::INK_QUIET),
     );
@@ -201,15 +202,20 @@ pub fn span_properties(
 }
 
 /// Where a generated object comes from, for the line under its name: the road stretch of a piece, the fill of a tree,
-/// the OpenStreetMap way or node of a pole.
-fn origin_of(id: &ObjectId) -> String {
+/// the OpenStreetMap way or node of a pole or tower, told apart by `model`.
+fn origin_of(id: &ObjectId, model: &str) -> String {
     if id.preset == TREE_PRESET {
         let fill = id.feature.split(':').next().unwrap_or(&id.feature);
         format!("Planted by the vegetation fill {fill}")
     } else if id.preset == POWER_PRESET {
         // `node/<node>`, or `way/<way>` followed by where on the way the pole was added
         let element: Vec<&str> = id.feature.split('/').take(2).collect();
-        format!("Pole of the power line {}", element.join("/"))
+        let what = if pole_model(model).is_some_and(|m| m.path == HV_TOWER.path) {
+            "Tower"
+        } else {
+            "Pole"
+        };
+        format!("{what} of the power line {}", element.join("/"))
     } else {
         format!("Built by the road stretch {}", id.feature)
     }
@@ -224,7 +230,7 @@ fn selection_of(object: &GeneratedObject) -> Selection {
             ("Model".to_string(), object.model.clone()),
             ("Generated from".to_string(), object.id.to_string()),
         ],
-        origin: Some(format!("{}.", origin_of(&object.id))),
+        origin: Some(format!("{}.", origin_of(&object.id, &object.model))),
         at: WorldPoint {
             x: object.x,
             y: object.y,

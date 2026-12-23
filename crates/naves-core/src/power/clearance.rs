@@ -6,9 +6,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::models::{WOOD4_A, WOOD5, pole_model};
+use super::models::{HV_TOWER, WOOD4_A, WOOD5, pole_model};
 use super::poles::{Arm, Places, Pole, PoleGround, PowerNet, Span};
-use super::wires::{paired, wire_height};
+use super::wires::{Curve, paired, wire_height};
 use super::{LineClass, POWER_PRESET};
 use crate::fill::Form;
 use crate::heightmap::Heightmap;
@@ -34,9 +34,15 @@ const SAMPLE_M: f64 = 1.0;
 const SAMPLES_MAX: f64 = 100_000.0;
 /// A pole moves in these steps.
 const STEP_M: f64 = 1.0;
-/// The spans a moved pole may leave: with room, and at most (the longest the official maps have).
+/// The spans a moved pole of a small line may leave: with room, and at most (the longest the official maps have).
 const SPAN_SOFT_M: f64 = 90.0 + 1e-6;
 const SPAN_MAX_M: f64 = 126.0;
+/// The longest span a moved tower may leave; an added one may leave the halves of a longer span.
+const TOWER_SPAN_M: f64 = 300.0 + 1e-6;
+/// How far along a span a tower is looked for.
+const TOWER_REACH_M: f64 = 2000.0;
+/// A tower moves in these steps: its spans are long, and each place is dear to look at.
+const TOWER_STEP_M: f64 = 3.0;
 /// Spans whose lengths differ by less are of one length.
 const SAME_LENGTH_M: f64 = 0.01;
 /// A margin that is lower by less than this is no lower: turning a pole by a rounding error is no harm.
@@ -44,8 +50,21 @@ const NOISE_M: f64 = 1e-6;
 /// The side of a cell of the search for crossing spans, and the most cells of one span along an axis.
 const CROSS_CELL_M: f64 = 128.0;
 const CROSS_CELLS_MAX: i64 = 64;
-/// How far the conductors reach beside the line between two poles.
-const ARM_M: f64 = 2.0;
+/// How far the conductors of a span of `class` reach beside the line between its two poles.
+pub(super) fn arm_reach_m(class: LineClass) -> f64 {
+    match class {
+        LineClass::Minor => 2.0,
+        LineClass::High => HV_TOWER.half_box_m[2],
+    }
+}
+
+/// The step in which poles of a line of `class` are moved and added.
+fn step_m(class: LineClass) -> f64 {
+    match class {
+        LineClass::Minor => STEP_M,
+        LineClass::High => TOWER_STEP_M,
+    }
+}
 
 type Point = (f64, f64);
 
@@ -193,12 +212,13 @@ impl<'a> Under<'a> {
 }
 
 /// The lowest margin of the wires from the arm of one pole to the arm of another and the place of it; minus infinity
-/// where it is no number, `None` where the poles have no conductors.
+/// where it is no number, `None` where the poles have no conductors. Stops at the first margin below `floor`.
 fn margin_between(
     (from, from_arm): (&Pole, Arm),
     (to, to_arm): (&Pole, Arm),
     class: LineClass,
     under: &Under<'_>,
+    floor: f64,
 ) -> Option<(f64, Point)> {
     let mut lowest = (f64::INFINITY, from.at);
     for [a, b] in paired(from, from_arm, to, to_arm)? {
@@ -213,16 +233,20 @@ fn margin_between(
             reason = "a whole number from 1 to SAMPLES_MAX"
         )]
         let steps = steps as u32;
+        let curve = Curve::new(a, b, class);
         for k in 0..=steps {
             let t = f64::from(k) / f64::from(steps);
             let at = (a[0] + t * (b[0] - a[0]), a[2] + t * (b[2] - a[2]));
             let (surface, need) = under.need(at);
-            let spare = wire_height(a, b, class, t) - surface - need;
+            let spare = curve.height(t) - surface - need;
             if spare.is_nan() {
                 return Some((f64::NEG_INFINITY, at));
             }
             if spare < lowest.0 {
                 lowest = (spare, at);
+                if spare < floor {
+                    return Some(lowest);
+                }
             }
         }
     }
@@ -242,7 +266,13 @@ pub(super) fn lowest(net: &PowerNet, span: usize, under: &Under<'_>) -> Option<(
     let span = net.spans.get(span)?;
     let from = net.poles.get(span.from.0)?;
     let to = net.poles.get(span.to.0)?;
-    margin_between((from, span.from.1), (to, span.to.1), span.class, under)
+    margin_between(
+        (from, span.from.1),
+        (to, span.to.1),
+        span.class,
+        under,
+        f64::NEG_INFINITY,
+    )
 }
 
 /// The place where the segments cross, as the share along each.
@@ -343,9 +373,10 @@ pub(super) fn neighbouring(net: &PowerNet) -> BTreeSet<(usize, usize)> {
         let Some((a, b)) = net.poles.get(span.from.0).zip(net.poles.get(span.to.0)) else {
             continue;
         };
+        let reach = arm_reach_m(span.class);
         let range = |p: f64, q: f64| {
-            let low = cross_cell(p.min(q) - ARM_M);
-            let high = cross_cell(p.max(q) + ARM_M).min(low + CROSS_CELLS_MAX);
+            let low = cross_cell(p.min(q) - reach);
+            let high = cross_cell(p.max(q) + reach).min(low + CROSS_CELLS_MAX);
             low..=high
         };
         for x in range(a.at.0, b.at.0) {
@@ -387,24 +418,30 @@ fn ranks(net: &PowerNet, spans: BTreeSet<usize>) -> BTreeMap<usize, usize> {
         .collect()
 }
 
-/// Takes the wires of the shorter of every two spans that cross less than 1 m apart, of equally long ones the later.
-/// A span that lost its wires takes none from another.
+/// Takes the wires of one of every two spans that cross less than 1 m apart: the one of the lower voltage, of two of
+/// one class the shorter, of equally long ones the later. A span that lost its wires takes none from another.
 fn unwire_crossing(net: &mut PowerNet) {
     let conflicts: Vec<(usize, usize)> = neighbouring(net)
         .into_iter()
         .filter(|&(a, b)| crossing_margin(net, a, b).is_some_and(|m| m < 0.0))
         .collect();
     let rank = ranks(net, conflicts.iter().flat_map(|&(a, b)| [a, b]).collect());
-    // (the loser's rank, the loser, the winner): a winner's own fate is settled before it counts
-    let mut conflicts: Vec<(usize, usize, usize)> = conflicts
+    // (whether the loser is of the lower voltage, its rank, the loser, the winner): a winner's own fate is settled
+    // before it counts, and only a high voltage span loses to none of the lower ones
+    let order = |i: usize| {
+        let class = net.spans.get(i)?.class;
+        Some((std::cmp::Reverse(class), *rank.get(&i)?))
+    };
+    let mut conflicts: Vec<(bool, usize, usize, usize)> = conflicts
         .into_iter()
         .filter_map(|(a, b)| {
-            let (ra, rb) = (*rank.get(&a)?, *rank.get(&b)?);
-            Some(if ra > rb { (ra, a, b) } else { (rb, b, a) })
+            let (oa, ob) = (order(a)?, order(b)?);
+            let (last, loser, winner) = if oa > ob { (oa, a, b) } else { (ob, b, a) };
+            Some((last.0.0 == LineClass::Minor, last.1, loser, winner))
         })
         .collect();
     conflicts.sort_unstable();
-    for (_, loser, winner) in conflicts {
+    for (_, _, loser, winner) in conflicts {
         if net.spans.get(winner).is_some_and(|s| s.wired)
             && let Some(span) = net.spans.get_mut(loser)
         {
@@ -430,6 +467,12 @@ const FIXES: [(Fix, f64); 7] = [
     (Fix::Add { tall: true }, SPAN_SOFT_M),
     (Fix::Move { tall: false }, SPAN_MAX_M),
     (Fix::Move { tall: true }, SPAN_MAX_M),
+];
+
+/// Those of a span of high voltage: there is no taller tower, and at most one is added.
+const TOWER_FIXES: [(Fix, f64); 2] = [
+    (Fix::Move { tall: false }, TOWER_SPAN_M),
+    (Fix::Add { tall: false }, TOWER_SPAN_M),
 ];
 
 /// What a fix changes: the poles that are different afterwards, and the one it adds.
@@ -464,6 +507,11 @@ fn through(pole: &Pole) -> bool {
         && pole_model(&pole.model).is_some_and(|m| m.path == WOOD5.path || m.path == WOOD4_A.path)
 }
 
+/// A pole that may be moved along its line: one of [`through`] or a tower, not one that lines share.
+fn moves(pole: &Pole) -> bool {
+    through(pole) || !pole.joint && pole_model(&pole.model).is_some_and(|m| m.path == HV_TOWER.path)
+}
+
 struct Fixer<'a, 'u> {
     net: &'a mut PowerNet,
     under: &'a Under<'u>,
@@ -488,7 +536,7 @@ impl Fixer<'_, '_> {
 
     /// Stands in a line, not at its end, a joint or the map edge.
     fn movable(&self, n: usize) -> bool {
-        self.net.poles.get(n).is_some_and(through)
+        self.net.poles.get(n).is_some_and(moves)
             && self.spans_of.get(n).is_some_and(|s| s.len() == 2)
     }
 
@@ -537,11 +585,17 @@ impl Fixer<'_, '_> {
         }
     }
 
-    fn margin_of(&self, change: &Change, span: &Span) -> Option<f64> {
+    fn margin_of(&self, change: &Change, span: &Span, floor: f64) -> Option<f64> {
         let from = change.pole(self.net, span.from.0)?;
         let to = change.pole(self.net, span.to.0)?;
-        margin_between((from, span.from.1), (to, span.to.1), span.class, self.under)
-            .map(|(margin, _)| margin)
+        margin_between(
+            (from, span.from.1),
+            (to, span.to.1),
+            span.class,
+            self.under,
+            floor,
+        )
+        .map(|(margin, _)| margin)
     }
 
     /// The lowest margin of span `i` after the change (of its halves), if the change is good: span `i` high enough,
@@ -555,7 +609,8 @@ impl Fixer<'_, '_> {
         };
         let mut lowest = f64::INFINITY;
         for half in &own {
-            let m = self.margin_of(change, half)?;
+            // below 0 the change is no good, however low it goes
+            let m = self.margin_of(change, half, 0.0)?;
             if m < 0.0 {
                 return None;
             }
@@ -571,11 +626,11 @@ impl Fixer<'_, '_> {
             let Some(other) = self.net.spans.get(s).filter(|o| o.wired) else {
                 continue;
             };
-            let Some(after) = self.margin_of(change, other) else {
+            let Some(after) = self.margin_of(change, other, f64::NEG_INFINITY) else {
                 continue;
             };
             if after < 0.0 {
-                let before = self.margin_of(&Change::default(), other)?;
+                let before = self.margin_of(&Change::default(), other, f64::NEG_INFINITY)?;
                 if before >= 0.0 || after < before - NOISE_M {
                     return None;
                 }
@@ -608,8 +663,13 @@ impl Fixer<'_, '_> {
         let span = self.net.spans.get(i)?;
         let ends = [(span.from.0, span.to.0), (span.to.0, span.from.0)];
         // bounded also for a span no line has
-        let low = length(self.net, span).min(SPAN_MAX_M);
-        let mut distance = STEP_M;
+        let longest = match span.class {
+            LineClass::Minor => SPAN_MAX_M,
+            LineClass::High => TOWER_SPAN_M,
+        };
+        let low = length(self.net, span).min(longest);
+        let step = step_m(span.class);
+        let mut distance = step;
         while distance <= low / 3.0 {
             for (n, far) in ends {
                 if !self.movable(n) {
@@ -654,7 +714,7 @@ impl Fixer<'_, '_> {
                     }
                 }
             }
-            distance += STEP_M;
+            distance += step;
         }
         None
     }
@@ -677,24 +737,25 @@ impl Fixer<'_, '_> {
     /// The good added pole on span `i` that leaves the most room, the one nearest the middle among equals.
     fn added(&mut self, i: usize, tall: bool, limit_m: f64) -> Option<Change> {
         let span = self.net.spans.get(i)?.clone();
-        if span.class != LineClass::Minor {
-            return None;
-        }
         let (a, b) = (span.from.0, span.to.0);
         let (from, to) = (self.net.poles.get(a)?.at, self.net.poles.get(b)?.at);
         let whole = length(self.net, &span);
-        // bounded also for a span no line has
-        let reach = whole.min(2.0 * SPAN_MAX_M);
+        // bounded also for a span no line has; a tower may leave halves longer than 300 m of a longer span
+        let (reach, limit_m, model) = match span.class {
+            LineClass::Minor if tall => (whole.min(2.0 * SPAN_MAX_M), limit_m, &WOOD4_A),
+            LineClass::Minor => (whole.min(2.0 * SPAN_MAX_M), limit_m, &WOOD5),
+            LineClass::High => (whole.min(TOWER_REACH_M), limit_m.max(whole), &HV_TOWER),
+        };
         let id = self.raised_id(&span)?;
-        let model = if tall { &WOOD4_A } else { &WOOD5 };
         let new = self.net.poles.len();
         let mut best: Option<(f64, f64, Change)> = None;
-        let mut along = STEP_M;
+        let step = step_m(span.class);
+        let mut along = step;
         while along < reach {
             let t = along / whole;
             let at = (from.0 + t * (to.0 - from.0), from.1 + t * (to.1 - from.1));
             let off_middle = (along - whole / 2.0).abs();
-            along += STEP_M;
+            along += step;
             if !self.places.free_between(a, b, model, at, limit_m) {
                 continue;
             }
@@ -770,7 +831,7 @@ impl Fixer<'_, '_> {
 
 /// Fixes every span whose wires hang too low (design 5.5), each in its order, once. Tried on the poles as they are,
 /// the first that helps is kept: one of the two poles moves along the line, a pole is added, both become the taller
-/// one, a move or an added pole with the taller ones. A fix leaves the span and every other span it touches high
+/// one, a move or an added pole with the taller ones; a span of high voltage is moved or gets one tower more. A fix leaves the span and every other span it touches high
 /// enough; one that was too low before may stay so, but no lower, and has its own turn. What cannot be fixed gets no
 /// wires. Then of every two spans that cross less than 1 m apart the shorter one loses its wires.
 ///
@@ -794,7 +855,11 @@ pub fn fix_heights(net: &mut PowerNet, ground: &PoleGround<'_>, under: &Under<'_
             && margin(fixer.net, i, under).is_some_and(|m| m < 0.0);
         let mut done = 1;
         if low {
-            let change = FIXES
+            let tries: &[(Fix, f64)] = match fixer.net.spans.get(i).map(|s| s.class) {
+                Some(LineClass::High) => &TOWER_FIXES,
+                _ => &FIXES,
+            };
+            let change = tries
                 .iter()
                 .find_map(|&(fix, limit_m)| fixer.attempt(i, fix, limit_m));
             match change {

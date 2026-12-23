@@ -5,10 +5,11 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::clearance::{Under, cross_cell, crossing_lowest, lowest, neighbouring};
+use super::LineClass;
+use super::clearance::{Under, arm_reach_m, cross_cell, crossing_lowest, lowest, neighbouring};
 use super::models::pole_model;
 use super::poles::PowerNet;
-use super::wires::{span_conductors, wire_height};
+use super::wires::{Curve, span_conductors};
 use crate::heightmap::Heightmap;
 use crate::surround::{
     KeepKind, KeptShape, Outline, Surroundings, ring_contains, segment_distance,
@@ -22,8 +23,6 @@ const SAMPLE_M: f64 = 1.0;
 const SAMPLES_MAX: f64 = 10_000.0;
 /// The most cells of one shape or span along an axis; a shape that needs more is looked at for every span.
 const CELLS_MAX: i64 = 32;
-/// How far the conductors reach beside the line between two poles.
-const ARM_M: f64 = 2.0;
 
 type Point = (f64, f64);
 /// South-west and north-east corner.
@@ -190,9 +189,10 @@ fn over_model(
         let mut shares = marks(outline, from, to);
         shares.extend((0..=steps).map(|k| f64::from(k) / f64::from(steps)));
         shares.sort_by(f64::total_cmp);
+        let curve = Curve::new(a, b, class);
         let mut look = |t: f64| {
             let at = place(t);
-            let height = wire_height(a, b, class, t) - heightmap.sample_game(at.0, at.1);
+            let height = curve.height(t) - heightmap.sample_game(at.0, at.1);
             if found.is_none_or(|(h, _)| height < h) {
                 found = Some((height, at));
             }
@@ -227,19 +227,28 @@ fn up(length: f64) -> f64 {
     ((length - 1e-6) * 10.0).ceil() / 10.0
 }
 
-fn low(at: Point, height: f64, what: &str, need: f64) -> Violation {
+/// What the findings call the pole of a line of `class`.
+fn pole_word(class: LineClass) -> &'static str {
+    match class {
+        LineClass::Minor => "pole",
+        LineClass::High => "tower",
+    }
+}
+
+/// A wire too low over `what`; `edited` is what the user's edit is of.
+fn low(at: Point, height: f64, what: &str, need: f64, edited: &str) -> Violation {
     let height = down(height);
     let message = if height.is_finite() && height < 0.0 {
         let below = -height;
         format!(
-            "The wires run {below:.1} m below the top of {what}, {need} m over it are needed; an edited pole is why"
+            "The wires run {below:.1} m below the top of {what}, {need} m over it are needed; an edited {edited} is why"
         )
     } else if height.is_finite() {
         format!(
-            "The wires hang {height:.1} m over {what}, {need} m are needed; an edited pole is why"
+            "The wires hang {height:.1} m over {what}, {need} m are needed; an edited {edited} is why"
         )
     } else {
-        format!("The wires over {what} have no known height; an edited pole is why")
+        format!("The wires over {what} have no known height; an edited {edited} is why")
     };
     violation(Rule::PowerWireLow, at, message)
 }
@@ -289,8 +298,9 @@ pub(super) fn findings(
         }
         if let Some((margin, at)) = lowest(net, i, under).filter(|&(m, _)| m < 0.0) {
             let (_, need) = under.need(at);
-            out.push(low(at, need + margin, under.name(at, need), need));
-        } else if length > SPAN_MAX_M {
+            let edited = pole_word(span.class);
+            out.push(low(at, need + margin, under.name(at, need), need, edited));
+        } else if span.class == LineClass::Minor && length > SPAN_MAX_M {
             out.push(violation(
                 Rule::PowerWireLow,
                 middle,
@@ -300,12 +310,9 @@ pub(super) fn findings(
                 ),
             ));
         }
-        let reach = bounds([a.at, b.at]).map(|(low, high)| {
-            (
-                (low.0 - ARM_M, low.1 - ARM_M),
-                (high.0 + ARM_M, high.1 + ARM_M),
-            )
-        });
+        let arm = arm_reach_m(span.class);
+        let reach = bounds([a.at, b.at])
+            .map(|(low, high)| ((low.0 - arm, low.1 - arm), (high.0 + arm, high.1 + arm)));
         for shape in reach.into_iter().flat_map(|b| models.near(b)) {
             if let Some((height, at)) = over_model(net, i, &shape.outline, heightmap) {
                 let height = down(height);
@@ -323,7 +330,12 @@ pub(super) fn findings(
     }
     for (a, b) in neighbouring(net) {
         if let Some((room, at)) = crossing_lowest(net, a, b).filter(|&(m, _)| m < 0.0) {
-            out.push(low(at, room + 1.0, "another power line", 1.0));
+            let class = |i: usize| net.spans.get(i).map(|s| s.class);
+            let edited = match (class(a), class(b)) {
+                (Some(x), Some(y)) if x == y => pole_word(x),
+                _ => "pole or tower",
+            };
+            out.push(low(at, room + 1.0, "another power line", 1.0, edited));
         }
     }
     sort_violations(&mut out);
@@ -337,11 +349,11 @@ mod tests {
     #[test]
     fn a_height_is_rounded_down() {
         assert_eq!(
-            low((0.0, 0.0), 4.97, "the ground", 5.0).message,
+            low((0.0, 0.0), 4.97, "the ground", 5.0, "pole").message,
             "The wires hang 4.9 m over the ground, 5 m are needed; an edited pole is why"
         );
         assert_eq!(
-            low((0.0, 0.0), -4.04, "a bridge deck", 6.0).message,
+            low((0.0, 0.0), -4.04, "a bridge deck", 6.0, "pole").message,
             "The wires run 4.1 m below the top of a bridge deck, 6 m over it are needed; an edited pole is why"
         );
     }

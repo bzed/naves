@@ -7,10 +7,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::f64::consts::TAU;
 
-use super::POWER_PRESET;
 use super::models::{WOOD5, WOOD5_END, pole_model};
 use super::poles::{Arm, Interruption, Pole, PowerNet, Span, arms_swapped, face, other_arm};
 use super::wires::span_pieces;
+use super::{LineClass, POWER_PRESET};
 use crate::heightmap::Heightmap;
 use crate::objects::{ObjectId, OrphanedEdit, Override, PinnedEdit};
 
@@ -18,7 +18,8 @@ use crate::objects::{ObjectId, OrphanedEdit, Override, PinnedEdit};
 const MOVED_M: f64 = 0.01;
 /// An edit that changes the heading by more than this turns the pole.
 const TURNED_RAD: f64 = 1e-4;
-/// The longest span that deleting a pole may make (design 5.8); the margin is rounding.
+/// The longest span that deleting a pole of a small line may make (design 5.8), a tower at any length; the margin is
+/// rounding.
 const JOINED_MAX_M: f64 = 126.0 + 1e-6;
 /// A pole without a lower arm takes a line of that arm on its crossbar if the crossbar is at least this far across the
 /// line (the sine of the angle between them).
@@ -207,7 +208,7 @@ fn delete(net: &mut PowerNet, deleted: &BTreeSet<usize>) -> BTreeSet<usize> {
             continue;
         }
         let way = one.way.min(two.way);
-        if distance(pa, pb) > JOINED_MAX_M {
+        if one.class == LineClass::Minor && distance(pa, pb) > JOINED_MAX_M {
             if let Some(pole) = net.poles.get(first) {
                 interruptions.push(Interruption { way, at: pole.at });
             }
@@ -325,6 +326,14 @@ fn hang(net: &mut PowerNet, touched: &BTreeSet<usize>) {
             span.wired = true;
         }
         let wired = span.wired;
+        // a tower's line hangs on no other model, also where two of them would have conductors for each other
+        hangs &= span.class == LineClass::Minor
+            || [span.from.0, span.to.0].iter().all(|&n| {
+                net.poles
+                    .get(n)
+                    .and_then(|p| pole_model(&p.model))
+                    .is_some_and(|m| m.carries(span.class))
+            });
         if let Some(slot) = net.spans.get_mut(i) {
             *slot = span;
         }

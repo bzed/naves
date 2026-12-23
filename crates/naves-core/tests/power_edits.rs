@@ -823,17 +823,17 @@ fn the_report_counts() {
         built.report,
         PowerReport {
             length_m: built.report.length_m,
-            poles: 4,
+            poles: 6,
             added: 1,
             moved: 0,
             dropped: 0,
-            wires: 9,
+            // three of each small span, two pieces of seven of the large one
+            wires: 23,
             spans_without_wires: 0,
             interruptions: 0,
-            high_lines_skipped: 1,
         }
     );
-    assert!((built.report.length_m - 240.0).abs() < 0.01);
+    assert!((built.report.length_m - 440.0).abs() < 0.01);
 }
 
 #[test]

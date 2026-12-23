@@ -85,7 +85,7 @@ const SAME_POINT_M: f64 = 0.5;
 const BEND_DEG: f64 = 5.0;
 /// The longest span of a small line, in map metres: longer ones are divided evenly.
 const MINOR_SPAN_MAX_M: f64 = 90.0;
-/// A straight mapped pole of a small line goes if both its spans are shorter than this, in map metres.
+/// A straight mapped pole or tower goes if both its spans are shorter than this, in map metres.
 const CROWDED_M: f64 = 20.0;
 
 type Point = (f64, f64);
@@ -587,7 +587,7 @@ struct Chosen {
 }
 
 /// The vertices of a chain that need a pole, both ends among them.
-fn choose(graph: &Graph, chain: &Chain, class: LineClass) -> Vec<Chosen> {
+fn choose(graph: &Graph, chain: &Chain) -> Vec<Chosen> {
     let last = chain.vertices.len().saturating_sub(1);
     let vertex = |i: usize| chain.vertices.get(i).copied();
     let end = |i: usize| {
@@ -619,12 +619,12 @@ fn choose(graph: &Graph, chain: &Chain, class: LineClass) -> Vec<Chosen> {
         (Some(v), Some(w)) => graph.direction(v, w),
         _ => (0.0, 0.0),
     };
-    // the mapped pole that ends a small line in place of the cut at the map edge beside it: the nearest to the cut
+    // the mapped pole that ends a line in place of the cut at the map edge beside it: the nearest to the cut
     let ends_at = |end: usize, inward: &mut dyn Iterator<Item = usize>| {
         let cut = vertex(end)
             .and_then(|v| graph.vertex(v))
             .is_some_and(|v| v.cut.is_some());
-        (class == LineClass::Minor && !chain.ring && cut)
+        (!chain.ring && cut)
             .then(|| {
                 inward
                     .take_while(|&i| distance(at(end), at(i)) < CROWDED_M)
@@ -655,7 +655,7 @@ fn choose(graph: &Graph, chain: &Chain, class: LineClass) -> Vec<Chosen> {
             (false, true) => SiteKind::Bend,
             (false, false) => continue,
         };
-        if class == LineClass::Minor && kind == SiteKind::Mapped && !bend {
+        if kind == SiteKind::Mapped && !bend {
             // without this pole, the next site is the next one seen from the last
             let next = (i + 1..stop)
                 .find(|&j| pole(j) || turned(reference, leaves(j)))
@@ -675,7 +675,7 @@ fn choose(graph: &Graph, chain: &Chain, class: LineClass) -> Vec<Chosen> {
     if stop > start || chain.ring {
         chosen.extend(high.map_or_else(|| end(last), moved));
     }
-    if class == LineClass::Minor && !chain.ring {
+    if !chain.ring {
         drop_cuts_beside_a_site(graph, chain, &mut chosen);
         // a line has two sites: with one it is not built
         if chosen.len() < 2 {
@@ -819,7 +819,7 @@ fn unnamed(graph: &Graph, mut chain: Chain, doubled: &Doubled) -> Option<Unnamed
     let segments = || chain.segments.iter().filter_map(|&s| graph.segments.get(s));
     let class = segments().next()?.class;
     let way = segments().map(|s| s.way).min()?;
-    let chosen = choose(graph, &chain, class);
+    let chosen = choose(graph, &chain);
     let mut sites = Vec::new();
     for pair in chosen.windows(2) {
         let [from, to] = *pair else { continue };
@@ -929,8 +929,8 @@ fn name(lines: Vec<Unnamed>) -> Vec<PowerLine> {
 /// there, a way that crosses another or itself included. A site is every node tagged `power=pole` or `tower`, every
 /// end and joint, and every node where the line has turned by more than 5 degrees since the last site, so a gradual
 /// curve gets sites too, and a line that comes back to its start has one on the way. Small lines get sites on spans
-/// over 90 m and lose poles closer than 20 m on both sides where the line has not turned that far. The lines are cut
-/// 1 m inside the map edge and at nodes that cannot be placed. A small line gets no pole at a cut that has another
+/// over 90 m. Both classes lose poles closer than 20 m on both sides where the line has not turned that far. The lines
+/// are cut 1 m inside the map edge and at nodes that cannot be placed. A line gets no pole at a cut that has another
 /// site within 20 m: it ends at the last mapped pole before the cut, and where no mapped pole is that near, at the
 /// pole of a bend (or at its other end). A line left with one site has none and is not built: it keeps its course,
 /// and is no arm of a joint.

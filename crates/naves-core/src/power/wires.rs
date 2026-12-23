@@ -257,23 +257,48 @@ fn piece_height_at(p: [f64; 3], q: [f64; 3], tau: f64, sag: Option<f64>) -> f64 
 /// Slopes steeper than about 86 degrees are not supported: the sagged wire overhangs its ends.
 #[must_use]
 pub fn wire_height(a: [f64; 3], b: [f64; 3], class: LineClass, t: f64) -> f64 {
-    if !(a.iter().chain(b.iter()).all(|v| v.is_finite()) && (0.0..=1.0).contains(&t)) {
-        return f64::NAN;
+    Curve::new(a, b, class).height(t)
+}
+
+/// One conductor, made ready to be asked for its height at many places.
+pub(super) struct Curve {
+    a: [f64; 3],
+    b: [f64; 3],
+    class: LineClass,
+    /// Of a high voltage span: its joints and the sag of one piece; `None` if it has no pieces.
+    high: Option<(Vec<Joint>, f64)>,
+}
+
+impl Curve {
+    pub(super) fn new(a: [f64; 3], b: [f64; 3], class: LineClass) -> Curve {
+        let finite = a.iter().chain(b.iter()).all(|v| v.is_finite());
+        let high = (class == LineClass::High && finite)
+            .then(|| high_joints(a, b, distance(a, b)))
+            .flatten();
+        Curve { a, b, class, high }
     }
-    if class == LineClass::Minor {
-        return piece_height_at(a, b, t, None);
-    }
-    let Some((joints, sag)) = high_joints(a, b, distance(a, b)) else {
-        return f64::NAN;
-    };
-    for w in joints.windows(2) {
-        if let [(t0, lo), (t1, hi)] = *w
-            && t <= t1
-        {
-            return piece_height_at(lo, hi, (t - t0) / (t1 - t0), Some(sag));
+
+    /// [`wire_height`] at the share `t`.
+    pub(super) fn height(&self, t: f64) -> f64 {
+        let (a, b) = (self.a, self.b);
+        if !(a.iter().chain(b.iter()).all(|v| v.is_finite()) && (0.0..=1.0).contains(&t)) {
+            return f64::NAN;
         }
+        if self.class == LineClass::Minor {
+            return piece_height_at(a, b, t, None);
+        }
+        let Some((joints, sag)) = &self.high else {
+            return f64::NAN;
+        };
+        for w in joints.windows(2) {
+            if let [(t0, lo), (t1, hi)] = *w
+                && t <= t1
+            {
+                return piece_height_at(lo, hi, (t - t0) / (t1 - t0), Some(*sag));
+            }
+        }
+        f64::NAN
     }
-    f64::NAN
 }
 
 /// The conductors of a span from the arm of one pole to the arm of another, paired so that none cross (design 5.4):

@@ -245,13 +245,15 @@ below): it is not spaced by crowns, and the climate does not thin it.
 ## Power lines and the crown rule
 
 Without the [power line stage](power-lines.md) (not switched on yet) trees keep 4 m from a `power=minor_line` and
-15 m from a `power=line`, counted to the trunk. With it, the strip follows the small lines as they are built:
+15 m from a `power=line`, counted to the trunk. With it, the strip follows the lines as they are built. For small
+lines:
 
 - **No crown over the line.** A tree stands at least its own crown radius plus 2.5 m from the centre line, and at
   least 4 m. A small tree may stand at 4 m, a wide beech at 9 m.
-- **Bushes stay** in the strip, but none within 1 m of a pole.
-- Where a line is not built through (an interruption, a span without wires), and along every `power=line`, the
-  strip of the OpenStreetMap line stays as above.
+- **Bushes stay** in the strip, but none within 1 m of a pole (of the base of a tower).
+- A `power=line` keeps its 15 m to each side along its towers as they are built, with no crown rule.
+- Where a line is not built through (an interruption, a span without wires), the strip of the OpenStreetMap line
+  stays as above.
 
 Single trees elsewhere in a stand can change when a line is built or moved. The trees of a stand are drawn one
 after the other, so where one place is kept free, the trees drawn after it can be others and stand elsewhere. The

@@ -1282,13 +1282,13 @@ fn a_mapped_pole_ends_the_line_before_a_nearer_bend() {
 }
 
 #[test]
-fn a_crowded_tower_stays() {
+fn a_crowded_tower_goes_like_a_pole() {
     let mut s = Scene::default();
     for (id, x) in [(1, 100.0), (2, 112.0), (3, 124.0)] {
         s.put(id, x, 100.0, &[("power", "tower")]);
     }
     s.way(10, "line", &[1, 2, 3]);
-    assert_eq!(only(s.lines()).sites.len(), 3);
+    assert_eq!(ids(&only(s.lines())), ["power/node/1/0", "power/node/3/0"]);
 }
 
 #[test]
@@ -1831,7 +1831,8 @@ fn a_small_line_ends_beside_a_tower() {
     s.minor(30, &[9, 3]);
     let net = poles(&s.lines(), &Surroundings::default());
     sound(&net);
-    assert_eq!((net.poles.len(), net.spans.len(), net.dropped), (2, 1, 0));
+    // three towers and the two poles of the small line, which is not wired to them
+    assert_eq!((net.poles.len(), net.spans.len(), net.dropped), (5, 3, 0));
     let e = pole(&net, "power/node/9/way/30/0");
     assert_eq!(e.model, END_PATH);
     assert!(gap(e.at, (200.0, 206.0)) < 0.01, "{e:?}");
@@ -1847,7 +1848,8 @@ fn a_line_too_short_for_its_offset_is_dropped() {
     s.way(20, "line", &[1, 9]);
     s.minor(30, &[9, 3]);
     let net = poles(&s.lines(), &Surroundings::default());
-    assert_eq!((net.poles.len(), net.spans.len()), (0, 0));
+    // the large line, with its two towers
+    assert_eq!((net.poles.len(), net.spans.len()), (2, 1));
     assert_eq!(net.interruptions.len(), 1);
     assert_eq!(net.interruptions[0].way, 30);
     // the two poles of the small line
@@ -1901,18 +1903,6 @@ fn no_two_poles_stand_on_one_place() {
         }
     }
     assert_eq!(net.poles.len(), 5);
-}
-
-#[test]
-fn a_large_line_is_skipped_for_now() {
-    let mut s = Scene::default();
-    s.put(1, 100.0, 100.0, &[("power", "tower")]);
-    s.put(2, 300.0, 100.0, &[("power", "tower")]);
-    s.way(10, "line", &[1, 2]);
-    let net = poles(&s.lines(), &Surroundings::default());
-    // its towers are no dropped poles: the report counts the line
-    assert_eq!((net.poles.len(), net.spans.len(), net.dropped), (0, 0, 0));
-    assert_eq!(net.interruptions, Vec::new());
 }
 
 #[test]

@@ -177,20 +177,21 @@ The power line stage is not switched on yet; these findings are those it will gi
 the GUI or the MCP tools.
 
 **`power_line_interrupted` (warning)**
-A power line is not built through at this place: a pole found no free place, a deleted pole left its neighbours more
-than 126 m apart, a joint pole where lines meet was deleted, or a pole was replaced by a model that has no known
-attachment points for wires. Restore the pole, move what is in its way, or use one of the game's wooden power poles
-(`Power_Pole_Wood5`, its `_End` and `_J` variants, or `Power_Pole_Wood4_A`).
+A power line is not built through at this place: a pole or tower found no free place, a deleted pole left its
+neighbours more than 126 m apart, a joint pole or tower where lines meet was deleted, more than 32 line ends meet, or
+a pole or tower was replaced by a model that has no known attachment points for the wires of its line. Restore it,
+move what is in its way, or use one of the game's wooden power poles (`Power_Pole_Wood5`, its `_End` and `_J`
+variants, or `Power_Pole_Wood4_A`) for a small line and `Power_HV_Tower` for a high-voltage line.
 
 **`power_span_without_wires` (warning)**
-Two poles stand without wires between them: the wires would hang too low over a road, rail or the ground, or cross
+Two poles or towers stand without wires between them: the wires would hang too low over a road, rail or the ground, or cross
 another line too closely, and nothing the build tried helped; or your edit left the poles too close together, or
 replaced a joint pole, where lines meet, by a plain one, on which the third line cannot hang. A missing wire is better
-than one that stops a truck. Move one of the two poles to higher ground, or restore the pole you replaced.
+than one that stops a truck. Move one of the two to higher ground, or restore the one you replaced.
 
 **`power_wire_low` (warning)**
 After an edit of yours a wire hangs lower than it should (6 m over a road, lot or bridge deck, 7 m over a rail, 5 m
-over the ground, 1 m over another line) or is longer than the 126 m of the official maps. It is built all the same:
+over the ground, 1 m over another line) or, on a small line, is longer than the 126 m of the official maps. It is built all the same:
 look at it and decide. The finding also tells of wires that pass over a model you placed, or one you put in the place
 of a generated one, with their height above the ground; check that they clear it. Nothing is changed there.
 
@@ -204,7 +205,8 @@ External tools.
 **`binarize could not open N road model(s) (...)`**
 `binarize` looks for the road models below its `P:` drive, where `naves build` unpacks them from
 `addons/structures_roads.pbo` (and, when the map uses them, the Sakhal bridges, the concrete pipe and the power
-poles from their archives; the poles are in `addons/structures_industrial_bliss.pbo`) and removes them again after
+poles and towers from their archives: the wooden poles are in `addons/structures_industrial_bliss.pbo`, the tower in
+`addons/structures_industrial.pbo`) and removes them again after
 the run. If it still cannot open one, the game's files are
 not what Náves expects (a game update, a damaged PBO); the message names the models and the binarize log
 (`build/logs/binarize.log`). The one `Cannot open object` line with an empty name that every build logs is harmless.
