@@ -951,3 +951,29 @@ fn the_lengths_of_a_reach_are_water_bed_and_culvert() {
     assert_eq!((empty.water_m, empty.culvert_m), (0.0, 0.0));
     assert!((empty.bed_m - 300.0).abs() < 1e-9, "{empty:?}");
 }
+
+#[test]
+fn a_source_at_the_foot_of_a_wall_keeps_its_bed_and_its_water() {
+    // Nothing is cut behind a source (water plan Task 8): the water still stands in its bed up to the start, and nothing
+    // says that it hangs in the air.
+    let base = grid(2.0, 600.0, |_, y| {
+        500.0 - 0.01 * y + 3.0 * (300.0 - y).max(0.0)
+    });
+    let net = one_reach(
+        "1#0",
+        WaterClass::Stream,
+        3.0,
+        bent_line((300.0, 300.0), &[0.0], 100.0),
+    );
+    let (surfaces, _) = lay(&net, &base, &water_catalog());
+    assert!(
+        surfaces
+            .findings
+            .iter()
+            .all(|v| v.rule != naves_core::validate::Rule::WaterLeak),
+        "{:?}",
+        surfaces.findings
+    );
+    let lengths = surfaces.counts.lengths[&WaterClass::Stream];
+    assert!(lengths.bed_m < 2.0, "{lengths:?}");
+}

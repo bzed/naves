@@ -17,6 +17,9 @@ All notable changes to this project are documented here. The format follows
   measures:` lines in the log hold the kilometres of rivers, streams and creeks with water, bed and culvert, the lakes,
   the earth the beds move, the ten deepest cuttings and the crossings by kind. The manual has a page on water.
 
+- **No cutting behind a source** (with the water stage, which is still off): where the water starts or stops, the banks
+  are no longer cut into the ground behind the end.
+
 - **Roads and railways meet the water** (with the water stage, which is still off): where one crosses a river, a stream
   or a creek, the crossing is taken as an OpenStreetMap bridge, a ford (`ford` on the road or on a node of both ways),
   or a culvert. A stream or creek without a bridge, a `tunnel=culvert` run of the water and a bridge that is built as a

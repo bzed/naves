@@ -60,6 +60,7 @@ use crate::corridor::{BankExcess, Channel, Pt, WaterClass};
 use crate::heightmap::Heightmap;
 use crate::lot::segment_distance;
 use crate::profile::{CHANNEL_RANK, RoadStrip};
+use crate::roadnet::NO_NODE;
 use crate::validate::{Rule, Violation};
 use crate::water::crossings::{
     CROSSING_REACH_MAX_M, FORD_RAMP_RUN, ReachSpan, SpanKind, Spans, ford_depth,
@@ -187,6 +188,81 @@ pub struct Carved {
     pub deepest: Vec<DeepCut>,
 }
 
+/// Which ends of each reach are where the water starts or stops: no other reach has a node there, no lake holds the end,
+/// and at the lower end nothing is flowed into. No bank is cut behind such an end ([`Behind`]).
+fn open_ends(net: &FlowNetwork) -> BTreeMap<&str, [bool; 2]> {
+    let mut at_node: BTreeMap<i64, usize> = BTreeMap::new();
+    for node in net.reaches.iter().flat_map(|reach| reach.nodes) {
+        if node != NO_NODE {
+            let ends = at_node.entry(node).or_default();
+            *ends = ends.saturating_add(1);
+        }
+    }
+    net.reaches
+        .iter()
+        .map(|reach| {
+            let open = |end: usize| {
+                let point = if end == 0 {
+                    reach.points.first()
+                } else {
+                    reach.points.last()
+                };
+                let alone = reach
+                    .nodes
+                    .get(end)
+                    .is_some_and(|node| at_node.get(node).is_none_or(|&ends| ends < 2));
+                alone
+                    && (end == 0 || reach.downstream.is_none())
+                    && point.is_some_and(|&p| !net.lakes.iter().any(|lake| lake.holds(p)))
+            };
+            (reach.id.as_str(), [open(0), open(1)])
+        })
+        .collect()
+}
+
+/// What lies behind the open ends of a reach: beyond the plane square to the line at such an end, only the channel itself is
+/// rounded off, and the ground is not cut (water plan Task 8). A source at the foot of a steep slope would otherwise dig
+/// the cut of its banks back into it.
+struct Behind {
+    /// For each open end: the end, the direction that leads out of the reach there, and the metres along the reach.
+    ends: [Option<(Pt, Pt, f64)>; 2],
+}
+
+impl Behind {
+    fn of(points: &[Pt], open: [bool; 2]) -> Behind {
+        let length: f64 = points
+            .windows(2)
+            .map(|pair| match pair {
+                &[a, b] => (b.0 - a.0).hypot(b.1 - a.1),
+                _ => 0.0,
+            })
+            .sum();
+        // the end, the way out of the reach there (from the next point that is not the end itself) and its metres
+        let out = |end: Pt, inner: Option<&Pt>, along: f64| {
+            inner.map(|inner| (end, (end.0 - inner.0, end.1 - inner.1), along))
+        };
+        let apart = |end: Pt| move |p: &&Pt| (p.0 - end.0).hypot(p.1 - end.1) > 0.0;
+        let first = points
+            .first()
+            .filter(|_| open[0])
+            .and_then(|&end| out(end, points.iter().find(apart(end)), 0.0));
+        let last = points
+            .last()
+            .filter(|_| open[1])
+            .and_then(|&end| out(end, points.iter().rev().find(apart(end)), length));
+        Behind {
+            ends: [first, last],
+        }
+    }
+
+    /// Whether `p`, whose nearest place on the reach is `along`, lies behind an open end.
+    fn holds(&self, p: Pt, along: f64) -> bool {
+        self.ends.iter().flatten().any(|&(end, out, at)| {
+            (along - at).abs() < 1e-6 && (p.0 - end.0) * out.0 + (p.1 - end.1) * out.1 > 0.0
+        })
+    }
+}
+
 /// Digs the beds of `net` into `base` (spec 2026-11-28, 5.4 and 5.7): a channel along every reach [`Levels`] has a bank
 /// top for, and a bed and a shore in every lake that has a level. `lake_depth_m` is the project's
 /// `[water] lake_depth_m`, the depth of a lake's bed below its level.
@@ -229,10 +305,12 @@ pub fn carve(
     };
     // no bed of another reach is dug into the channel a culvert's span covers
     let culverts = culvert_vertices(base, net, spans, cell);
+    let open = open_ends(net);
     for reach in &net.reaches {
         let out = spans.get(&reach.id).map_or(&[][..], Vec::as_slice);
+        let ends = open.get(reach.id.as_str()).copied().unwrap_or_default();
         bed.water(&reach.id, BedKind::of(reach.class));
-        dig_reach(base, reach, levels, cell, (out, &culverts), &mut bed);
+        dig_reach(base, reach, levels, cell, (out, &culverts, ends), &mut bed);
     }
     for lake in &net.lakes {
         bed.water(&lake.id, BedKind::Lake);
@@ -991,7 +1069,7 @@ fn dig_reach(
     reach: &Reach,
     levels: &Levels,
     cell: f64,
-    (spans, culverts): (&[ReachSpan], &BTreeMap<usize, f64>),
+    (spans, culverts, open): (&[ReachSpan], &BTreeMap<usize, f64>, [bool; 2]),
     bed: &mut Bed,
 ) {
     let (bed_m, depth_m, slope) = figures(reach.channel);
@@ -1033,6 +1111,7 @@ fn dig_reach(
                 .get(&vertex)
                 .is_none_or(|&(_, along)| !taken.clears(vertex, along, SpanKind::LeftOut))
     });
+    let behind = Behind::of(&reach.points, open);
     for (&vertex, &(distance, along)) in &nearest {
         if left_out(along) {
             continue;
@@ -1064,9 +1143,17 @@ fn dig_reach(
             }
             continue;
         }
+        let (col, row) = vertex_column_and_row(base.size, vertex);
+        let p = (f64::from(col) * cell, f64::from(row) * cell);
+        // behind a source the bank is built where it has to be and never cut
+        let uncut = !held && behind.holds(p, along);
         if crest.contains(&vertex) {
             // the crest of the bank, on the first vertices outside the bed
-            bed.claim(vertex, bank_top.min(cap));
+            if uncut {
+                bed.fill(vertex, bank_top.min(cap), ground);
+            } else {
+                bed.claim(vertex, bank_top.min(cap));
+            }
             if held {
                 bed.inside.insert(vertex);
             } else if !matches!(reach.class, WaterClass::Creek) {
@@ -1082,7 +1169,9 @@ fn dig_reach(
         // apron of a bank that was built falls away from the crest at that slope instead of standing as a wall (ruling I5,
         // N4); starting at the crest and not at the bed's edge leaves no ditch behind a bank on a fine grid (N10)
         let from_crest = (distance - bed_half - cell).max(0.0) * slope;
-        bed.cut(vertex, bank_top + from_crest, ground);
+        if !uncut {
+            bed.cut(vertex, bank_top + from_crest, ground);
+        }
         bed.fill(vertex, (bank_top - from_crest).min(cap), ground);
         if held && bed.targets.contains_key(&vertex) {
             bed.inside.insert(vertex);

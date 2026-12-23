@@ -7615,3 +7615,109 @@ fn the_carve_says_what_it_moved_of_every_kind_and_where_it_cut_deepest() {
         deepest.depth_m,
     );
 }
+
+#[test]
+fn nothing_is_cut_behind_an_end_where_the_water_starts_or_stops() {
+    // A stream on a flat floor between two walls of 3:1: it starts at the foot of one and stops at the foot of the other,
+    // and nothing flows into either end. The bank cut goes on beside the line, and not behind its ends (water plan Task 8).
+    let wall = |x: f64, _| 100.0 + 3.0 * (60.0 - x).max(x - 140.0).max(0.0);
+    let base = grid(2.0, 200.0, wall);
+    let net = net_of(vec![line_of(
+        "30#0",
+        WaterClass::Stream,
+        vec![(60.0, 100.0), (140.0, 100.0)],
+        [1, 2],
+    )]);
+    let levels = flat_bank(&net, 100.0);
+    let carved = carve(
+        &base,
+        &net,
+        &levels,
+        &BTreeMap::new(),
+        DEFAULT_LAKE_DEPTH_M,
+        &LakePlanes::default(),
+    )
+    .0;
+    // 4 m and more behind each end, on the line and off it: the ground as it was
+    for (col, row) in [
+        (28, 50),
+        (26, 50),
+        (20, 50),
+        (28, 52),
+        (27, 46),
+        (72, 50),
+        (80, 50),
+        (72, 48),
+    ] {
+        assert_close(
+            vertex_at(&carved.heightmap, col, row),
+            vertex_at(&base, col, row),
+        );
+    }
+    // the water has its bed up to both ends
+    for col in [30, 31, 69, 70] {
+        assert_close(
+            vertex_at(&carved.heightmap, col, 50),
+            bed_of(WaterClass::Stream, 100.0),
+        );
+    }
+}
+
+#[test]
+fn the_cut_stays_whole_where_the_water_goes_on_past_an_end() {
+    // The ground stands 10 m over the bank top. Two reaches meet in a bend: the outside of the bend is cut as the side of
+    // a reach is, with no wall in the wedge. An end that runs on into another reach or a lake, and one that leaves a lake,
+    // is no end of the water either.
+    let base = grid(2.0, 200.0, |_, _| 110.0);
+    let at = |net: &FlowNetwork, col: u32, row: u32| {
+        let levels = flat_bank(net, 100.0);
+        let carved = carve(
+            &base,
+            net,
+            &levels,
+            &BTreeMap::new(),
+            DEFAULT_LAKE_DEPTH_M,
+            &LakePlanes::default(),
+        )
+        .0;
+        vertex_at(&carved.heightmap, col, row)
+    };
+    // a stream's 3 m bed is narrow on a 2 m grid: half a cell to each side, the crest a cell beyond, banks of 1:1
+    let side = |distance: f64| 100.0 + (distance - 1.0 - 2.0);
+    let west = line_of(
+        "30#0",
+        WaterClass::Stream,
+        vec![(40.0, 100.0), (100.0, 100.0)],
+        [1, 2],
+    );
+    let south = line_of(
+        "31#0",
+        WaterClass::Stream,
+        vec![(100.0, 100.0), (100.0, 40.0)],
+        [2, 3],
+    );
+    let bend = net_of(vec![west.clone(), south]);
+    assert_close(at(&bend, 54, 54), side(128.0_f64.sqrt()));
+    // the same end of the western reach alone is where the water stops: the ground stays
+    assert_close(at(&net_of(vec![west.clone()]), 54, 54), 110.0);
+    let mut onward = west.clone();
+    onward.downstream = Some(NodeRef::Lake("osm/way/20".to_string()));
+    assert_close(at(&net_of(vec![onward]), 54, 54), side(128.0_f64.sqrt()));
+    // and an upper end that stands in a lake
+    let mut leaving = net_of(vec![west]);
+    leaving
+        .lakes
+        .push(lake_around("osm/way/20", (40.0, 100.0), 4.0));
+    let mut unsolved = beds_levels(&leaving, |_, _| 100.0, &[]);
+    unsolved.lake_level.clear();
+    let carved = carve(
+        &base,
+        &leaving,
+        &unsolved,
+        &BTreeMap::new(),
+        DEFAULT_LAKE_DEPTH_M,
+        &LakePlanes::default(),
+    )
+    .0;
+    assert_close(vertex_at(&carved.heightmap, 16, 54), side(128.0_f64.sqrt()));
+}

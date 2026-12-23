@@ -35,6 +35,8 @@ intermittent lake gets no bed and no water.
   ground along its outline and from the water that arrives at it.
 - **Beds.** Every reach and lake is dug into the terrain, also where that takes a deep cutting; banks are built up by at
   most 1 m, except where a lake backs the water up. Roads and railways are shaped on top and may not fill a bed again.
+  Where a river or stream starts (no other one leads into it) or simply stops, no bank is cut behind that end: only the
+  channel itself is rounded off there, and the slope behind a source stays as it is.
 - **Water.** Rivers and streams are laid with the straight water pieces of the game (`river_24`, `stream_14`), lakes with
   its square planes (`lake_50x50`). Creeks get stone groups, and water only where their bed falls less than 2 % over
   more than 20 m.
