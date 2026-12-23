@@ -9,13 +9,15 @@ mod reseat;
 mod search;
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::f64::consts::{FRAC_PI_2, TAU};
 
 use super::LineClass;
 use super::lines::{CourseSegment, PowerLine};
-use super::models::{PoleModel, WOOD5, WOOD5_END, pole_model};
+use super::models::{Attachment, HV_TOWER, LineAxis, PoleModel, WOOD5, WOOD5_END, pole_model};
 use crate::heightmap::Heightmap;
 use crate::objects::ObjectId;
 use crate::surround::Surroundings;
+pub(in crate::power) use plan::JOINT_ENDS_MAX;
 use plan::{Plan, Planned, Run, Stop};
 pub(in crate::power) use plan::{arms_swapped, other_arm};
 pub(in crate::power) use reseat::{Places, face};
@@ -23,11 +25,50 @@ use search::Field;
 
 type Point = (f64, f64);
 
-/// A pole is dropped without trying longer spans if that joins its neighbours within this (design 5.3, small
-/// lines); the margin is rounding.
-const JOINED_SOFT_M: f64 = 90.0 + 1e-6;
-/// The longest span that dropping a pole may make, where no move helps.
-const JOINED_MAX_M: f64 = 126.0 + 1e-6;
+/// The spans of a line of each class while its poles are placed (design 5.3); the margins are rounding.
+#[derive(Debug, Clone, Copy)]
+struct Limits {
+    /// A pole is dropped without trying longer spans if that joins its neighbours within this, and a move keeps
+    /// the spans at it where there is room.
+    wanted_m: f64,
+    /// The longest span that a move or dropping a pole may make, where nothing else helps.
+    joined_m: f64,
+    /// The most steps of 1 m a pole may move along its line.
+    along_steps: u32,
+}
+
+fn limits(class: LineClass) -> Limits {
+    match class {
+        LineClass::Minor => Limits {
+            wanted_m: 90.0 + 1e-6,
+            joined_m: 126.0 + 1e-6,
+            along_steps: 60,
+        },
+        LineClass::High => Limits {
+            wanted_m: 300.0 + 1e-6,
+            joined_m: 300.0 + 1e-6,
+            along_steps: 100,
+        },
+    }
+}
+
+/// The models of the poles of a line that runs through, and of its end.
+fn models_of(class: LineClass) -> (&'static PoleModel, &'static PoleModel) {
+    match class {
+        LineClass::Minor => (&WOOD5, &WOOD5_END),
+        LineClass::High => (&HV_TOWER, &HV_TOWER),
+    }
+}
+
+/// The yaw of a pole of `model` whose z axis would head `heading`: a model whose x axis runs along the line is a
+/// quarter turn off.
+fn yaw_of(model: &PoleModel, heading: f64) -> f64 {
+    match model.line_axis {
+        LineAxis::X => (heading - FRAC_PI_2).rem_euclid(TAU),
+        LineAxis::Z => heading,
+    }
+}
+
 /// A pole that moved this far counts as moved.
 const MOVED_M: f64 = 0.01;
 
@@ -89,6 +130,15 @@ pub struct Interruption {
     pub at: (f64, f64),
 }
 
+/// A joint where more line ends of high voltage meet than are built.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Crowded {
+    /// The joint, in map metres.
+    pub at: (f64, f64),
+    /// The ways of the lines that are not built there, in id order.
+    pub ways: Vec<i64>,
+}
+
 /// The poles and spans of all lines.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct PowerNet {
@@ -98,7 +148,9 @@ pub struct PowerNet {
     pub spans: Vec<Span>,
     /// Where lines end because a pole found no place.
     pub interruptions: Vec<Interruption>,
-    /// The poles the small lines asked for that were not placed.
+    /// The joints where lines are not built because too many meet.
+    pub crowded: Vec<Crowded>,
+    /// The poles the lines asked for that were not placed.
     pub dropped: usize,
     /// The OpenStreetMap courses of all lines, built or not (sorted).
     pub courses: Vec<Course>,
@@ -142,18 +194,39 @@ fn model_to_world(centre: [f64; 3], yaw: f64, local: [f64; 3]) -> [f64; 3] {
 }
 
 impl Pole {
-    /// The conductors of `arm`, in the world (east, up, north); `None` for a model that is not in the table or has
-    /// no such arm.
+    /// The conductors of `arm` for a span that leaves towards `toward` (map metres), in the world (east, up,
+    /// north), in the order of the table; `None` for a model that is not in the table or has no such arm.
     #[must_use]
-    pub fn conductors(&self, arm: Arm) -> Option<[[f64; 3]; 3]> {
+    pub fn conductors(&self, arm: Arm, toward: (f64, f64)) -> Option<Vec<[f64; 3]>> {
+        let points = self.rows(arm, toward)?;
+        Some(points.into_iter().map(|(_, point)| point).collect())
+    }
+
+    /// [`Pole::conductors`], each with its row.
+    pub(in crate::power) fn rows(&self, arm: Arm, toward: Point) -> Option<Vec<(u8, [f64; 3])>> {
         let model = pole_model(&self.model)?;
-        let local = match arm {
-            Arm::Main => model.main,
-            Arm::LowerPlus => model.lower?,
-            Arm::LowerMinus => model.lower?.map(|[x, up, z]| [-x, up, z]),
+        let local: Vec<(u8, [f64; 3])> = match arm {
+            Arm::Main => {
+                let (sin, cos) = self.yaw.sin_cos();
+                // the line axis in the world (east, north)
+                let (east, north) = match model.line_axis {
+                    LineAxis::X => (cos, -sin),
+                    LineAxis::Z => (sin, cos),
+                };
+                let ahead = (toward.0 - self.at.0) * east + (toward.1 - self.at.1) * north >= 0.0;
+                let side = |a: &Attachment| (a.row, if ahead { a.front } else { a.back });
+                model.main.iter().map(side).collect()
+            }
+            Arm::LowerPlus => model.lower?.map(|point| (0, point)).to_vec(),
+            Arm::LowerMinus => model.lower?.map(|[x, up, z]| (0, [-x, up, z])).to_vec(),
         };
         let centre = [self.at.0, self.foot_m + model.half_height_m, self.at.1];
-        Some(local.map(|point| model_to_world(centre, self.yaw, point)))
+        Some(
+            local
+                .into_iter()
+                .map(|(row, point)| (row, model_to_world(centre, self.yaw, point)))
+                .collect(),
+        )
     }
 }
 
@@ -317,7 +390,7 @@ fn refill(run: &Run, plan: &mut Plan, field: &mut Field) {
             && let Some((a, b)) = before.zip(following)
             && a != b
             && let Some((from, to)) = standing(run, plan, a).zip(standing(run, plan, b))
-            && distance(from, to) > JOINED_SOFT_M
+            && distance(from, to) > limits(run.class).wanted_m
         {
             let around: Vec<usize> = [a, b]
                 .into_iter()
@@ -354,7 +427,7 @@ fn resolve(run: &Run, plan: &mut Plan, field: &mut Field) -> Linked {
             .zip(after)
             .filter(|(a, b)| a != b)
             .and_then(|(a, b)| standing(run, plan, a).zip(standing(run, plan, b)));
-        if droppable && joined.is_some_and(|(a, b)| distance(a, b) <= JOINED_MAX_M) {
+        if droppable && joined.is_some_and(|(a, b)| distance(a, b) <= limits(run.class).joined_m) {
             continue;
         }
         for &i in &gap {
@@ -436,11 +509,12 @@ fn linked(run: &Run, plan: &Plan, cut: &[bool]) -> Linked {
     Linked { pairs, interrupted }
 }
 
-/// The poles of the small lines, placed clear of what is built, and the spans between them (design 5.3). A pole in
-/// the way is moved where both its spans stay at 90 m (91 m for a step to the side), else dropped if that joins
-/// its neighbours within 90 m, else moved where its spans stay at 126 m, else dropped if that joins its neighbours
-/// within 126 m; only then is the line interrupted. Lines of high voltage get no poles, and theirs are not counted
-/// as dropped. The result does not depend on the order of `lines`.
+/// The poles and towers of all lines, placed clear of what is built, and the spans between them (design 5.3). A pole
+/// of a small line in the way is moved where both its spans stay at 90 m (91 m for a step to the side), else dropped
+/// if that joins its neighbours within 90 m, else moved where its spans stay at 126 m, else dropped if that joins its
+/// neighbours within 126 m; only then is the line interrupted. A tower is moved where its spans stay at 300 m (301 m
+/// for a step to the side), else dropped if that joins its neighbours within 300 m, else the line is interrupted.
+/// The result does not depend on the order of `lines`.
 #[must_use]
 pub fn place_poles(lines: &[PowerLine], ground: &PoleGround<'_>) -> PowerNet {
     let mut plan = plan::plan(lines);
@@ -453,6 +527,7 @@ pub fn place_poles(lines: &[PowerLine], ground: &PoleGround<'_>) -> PowerNet {
         .collect();
     let mut net = PowerNet {
         interruptions: plan.interruptions.clone(),
+        crowded: plan.crowded.clone(),
         dropped: plan.dropped,
         courses: courses(lines),
         joints: plan
@@ -479,7 +554,7 @@ pub fn place_poles(lines: &[PowerLine], ground: &PoleGround<'_>) -> PowerNet {
             };
             wired.entry(a.node).or_default().push((b.node, false));
             wired.entry(b.node).or_default().push((a.node, true));
-            spans.push((*a, *b, run.way));
+            spans.push((*a, *b, run.way, run.class));
         }
     }
     let joint_yaws = face_joints(&plan, &mut spans);
@@ -493,16 +568,16 @@ pub fn place_poles(lines: &[PowerLine], ground: &PoleGround<'_>) -> PowerNet {
         let yaw = joint_yaws
             .get(&n)
             .copied()
-            .unwrap_or_else(|| plan::yaw(&plan, place, wires_here));
+            .unwrap_or_else(|| yaw_of(node.model, plan::yaw(&plan, place, wires_here)));
         net.poles.push(pole(node, place, yaw, ground));
     }
     net.spans = spans
         .into_iter()
-        .filter_map(|(a, b, way)| {
+        .filter_map(|(a, b, way, class)| {
             Some(Span {
                 from: (*index.get(&a.node)?, a.arm),
                 to: (*index.get(&b.node)?, b.arm),
-                class: LineClass::Minor,
+                class,
                 way,
                 wired: true,
             })
@@ -511,7 +586,7 @@ pub fn place_poles(lines: &[PowerLine], ground: &PoleGround<'_>) -> PowerNet {
     net
 }
 
-/// The courses of all lines (those of high voltage get no poles yet), in an order that does not depend on that of `lines`.
+/// The courses of all lines, in an order that does not depend on that of `lines`.
 fn courses(lines: &[PowerLine]) -> Vec<Course> {
     let mut out: Vec<Course> = lines
         .iter()
@@ -544,7 +619,7 @@ fn courses(lines: &[PowerLine]) -> Vec<Course> {
 
 /// The heading of each joint pole of three lines, from where its neighbours stand (the planned place for an arm
 /// without a wire), and the lower arms of its spans by the side their neighbour is on.
-fn face_joints(plan: &Plan, spans: &mut [(Stop, Stop, i64)]) -> BTreeMap<usize, f64> {
+fn face_joints(plan: &Plan, spans: &mut [(Stop, Stop, i64, LineClass)]) -> BTreeMap<usize, f64> {
     let joints: BTreeMap<usize, (Point, [Point; 2], Point)> = plan
         .nodes
         .iter()
@@ -556,7 +631,7 @@ fn face_joints(plan: &Plan, spans: &mut [(Stop, Stop, i64)]) -> BTreeMap<usize, 
         .collect();
     // the neighbour on each arm: the lower two, then the upper one
     let mut wired: BTreeMap<usize, [Option<Point>; 3]> = BTreeMap::new();
-    for (a, b, _) in spans.iter() {
+    for (a, b, _, _) in spans.iter() {
         for (here, there) in [(a, b), (b, a)] {
             if joints.contains_key(&here.node) {
                 let slot = match here.arm {
@@ -581,7 +656,7 @@ fn face_joints(plan: &Plan, spans: &mut [(Stop, Stop, i64)]) -> BTreeMap<usize, 
         }
         yaws.insert(n, yaw);
     }
-    for (a, b, _) in spans {
+    for (a, b, _, _) in spans {
         for stop in [a, b] {
             if swapped.contains(&stop.node) {
                 stop.arm = plan::other_arm(stop.arm);
@@ -598,7 +673,7 @@ fn pole(node: &Planned, at: Point, yaw: f64, ground: &PoleGround<'_>) -> Pole {
         at,
         yaw,
         model: node.model.path.to_string(),
-        class: LineClass::Minor,
+        class: node.class,
         foot_m: foot(ground.heightmap, at, yaw, node.model),
         added: node.added,
         moved: distance(at, node.at) > MOVED_M,

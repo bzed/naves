@@ -64,13 +64,13 @@ pub struct PowerInput<'a> {
 pub struct PowerReport {
     /// The length of all spans, in map metres.
     pub length_m: f64,
-    /// The poles that stand.
+    /// The poles and towers that stand.
     pub poles: usize,
     /// Those added to divide a span or to hold wires up.
     pub added: usize,
     /// Those that do not stand where their line has them.
     pub moved: usize,
-    /// The poles the small lines asked for that were not placed; deleted ones are not counted.
+    /// The poles the lines asked for that were not placed; deleted ones are not counted.
     pub dropped: usize,
     /// The wire pieces.
     pub wires: usize,
@@ -78,8 +78,6 @@ pub struct PowerReport {
     pub spans_without_wires: usize,
     /// The places where a line is interrupted.
     pub interruptions: usize,
-    /// The lines of high voltage, which are not built.
-    pub high_lines_skipped: usize,
 }
 
 /// What the stage built.
@@ -126,7 +124,6 @@ pub fn build(input: &PowerInput<'_>) -> PowerBuilt {
             .iter()
             .filter(|v| v.rule == crate::validate::Rule::PowerLineInterrupted)
             .count(),
-        high_lines_skipped: lines.iter().filter(|l| l.class == LineClass::High).count(),
     };
     PowerBuilt {
         net,

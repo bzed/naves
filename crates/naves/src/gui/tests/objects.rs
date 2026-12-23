@@ -16,7 +16,7 @@ use naves_core::edits::{
 use naves_core::heightmap::MapGeo;
 use naves_core::objects::{ObjectId, Override, Overrides, PinnedEdit, PlacedObject};
 use naves_core::power::POWER_PRESET;
-use naves_core::power::models::WOOD5;
+use naves_core::power::models::{HV_TOWER, WOOD5};
 use naves_export::generate::generate;
 use naves_export::testing::FakeEnv;
 
@@ -464,6 +464,39 @@ fn a_pole_can_be_moved_and_reset() {
     assert_eq!(ObjectEdits::load(&dir).unwrap().objects.len(), 0);
 }
 
+/// A tower of a high voltage line is called a tower where its origin is told.
+#[test]
+fn a_tower_says_that_it_is_a_tower() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = with_roads(root.path());
+    let app = app(root.path(), &dir);
+    let (fake, handle) = FakeViewport::new();
+    let views: Vec<Box<dyn Viewport>> = vec![Box::new(fake)];
+    let mut h = state_harness(app.with_views(views));
+    step_until(&mut h, |h| {
+        matches!(h.state().heightmap, HeightmapState::Ready(_))
+            && !matches!(h.state().roads, RoadsState::Generating)
+    });
+    let id = ObjectId {
+        preset: POWER_PRESET.to_string(),
+        feature: "node/7".to_string(),
+        slot: 0,
+    };
+    inject(h.state_mut(), &id, HV_TOWER.path, (750.0, 750.0), 0.0);
+    h.key_press(Key::Num7);
+    h.run_steps(3);
+    handle.borrow_mut().queued.push(ViewEvent::Click {
+        at: WorldPoint { x: 750.0, y: 750.0 },
+        modifiers: Modifiers::NONE,
+    });
+    h.run_steps(3);
+    let selection = h.state().selection.clone().expect("the tower is picked");
+    assert_eq!(
+        selection.origin.as_deref(),
+        Some("Tower of the power line node/7.")
+    );
+}
+
 /// The next build has a moved pole where it was put, turned to face its lines; a second drag turns nothing.
 #[test]
 fn a_second_drag_of_a_pole_turns_nothing() {
@@ -529,12 +562,17 @@ fn a_second_drag_of_a_pole_turns_nothing() {
 
 /// Puts a pole of the last build at `at`, turned by `yaw`, in place of any of the same id: what a build of the power
 /// lines would hold.
-pub(super) fn inject_pole(app: &mut NavesApp, id: &ObjectId, (x, y): (f64, f64), yaw: f64) {
+pub(super) fn inject_pole(app: &mut NavesApp, id: &ObjectId, at: (f64, f64), yaw: f64) {
+    inject(app, id, WOOD5.path, at, yaw);
+}
+
+/// [`inject_pole`] with a model of its own.
+fn inject(app: &mut NavesApp, id: &ObjectId, model: &str, (x, y): (f64, f64), yaw: f64) {
     let mut changed = (*app.generated_roads().expect("the roads are built")).clone();
     changed.objects.retain(|o| o.id.as_ref() != Some(id));
     changed.objects.push(PlacedObject {
         id: Some(id.clone()),
-        model: WOOD5.path.to_string(),
+        model: model.to_string(),
         x,
         y,
         yaw,

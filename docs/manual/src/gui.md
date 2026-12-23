@@ -450,8 +450,8 @@ the level's own keys (**T** stays *Join*); the model then turns with **Alt+wheel
 
 ## Changing what the build made
 
-The objects the build placed — road pieces, junctions, bridge parts, and the poles of the
-[power lines](power-lines.md#editing-poles) once that stage is switched on — are the build's, not yours, so they are
+The objects the build placed — road pieces, junctions, bridge parts, and the poles and towers of the
+[power lines](power-lines.md#editing-poles-and-towers) once that stage is switched on — are the build's, not yours, so they are
 edited where they are instead of being deleted: an edit follows its object when the roads are placed again. They are there
 once the roads are built; until then the Objects level has only the models you placed and says so.
 
