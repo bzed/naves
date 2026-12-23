@@ -2022,3 +2022,42 @@ fn a_report_that_differs_in_the_last_bit_is_the_same_report() {
         );
     }
 }
+
+/// Water plan Task 8: `road_in_water` is judged against the beds the water dug, not against the terrain model alone. The
+/// road of this fixture runs over ground that is dry without the water stage; the river's bed is dug under it, and the
+/// finding stands where the carved ground lies under the river.
+#[test]
+fn road_in_water_uses_the_carved_beds() {
+    let (_dir, env, proj) = setup();
+    let p = common::project_water_crest_river_dead_end(&proj);
+    let build = |water| {
+        let stages = Stages {
+            water,
+            rail: false,
+            ..Stages::DEFAULT
+        };
+        generate_with(&proj, &p, &env.tools(), stages, &quiet).unwrap()
+    };
+    let in_water = |built: &naves_export::generate::Generated| {
+        built
+            .violations
+            .iter()
+            .filter(|v| v.rule == Rule::RoadInWater)
+            .map(|v| v.at)
+            .collect::<Vec<_>>()
+    };
+    let dry = build(false);
+    assert_eq!(in_water(&dry), [], "the terrain model holds no water here");
+    let wet = build(true);
+    let told = in_water(&wet);
+    assert!(!told.is_empty(), "{:?}", wet.violations);
+    let lowered = |at: (f64, f64)| {
+        f64::from(dry.heightmap.sample(at.0, at.1).height)
+            - f64::from(wet.heightmap.sample(at.0, at.1).height)
+    };
+    assert!(
+        told.iter().any(|&at| lowered(at) > 0.5),
+        "no finding stands in a dug bed: {:?}",
+        told.iter().map(|&at| (at, lowered(at))).collect::<Vec<_>>()
+    );
+}
