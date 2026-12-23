@@ -82,8 +82,8 @@ fn mountain() -> Veg {
 }
 
 /// The plants of [`mountain`] without a file. Change it only together with a change of the placement itself (last: the
-/// pines towards the tree line, also in the patches and thickets of the belt, and the closer small trees, measured density design 10).
-const DIGEST_WITHOUT_A_FILE: (usize, u64) = (20997, 1_219_864_169_107_036_503);
+/// pines towards the tree line, also in the patches and thickets of the belt, and the closer small trees from 200 m below the line, measured density design 10).
+const DIGEST_WITHOUT_A_FILE: (usize, u64) = (22704, 1_723_126_048_963_098_396);
 
 #[test]
 fn no_file_changes_nothing() {
@@ -1432,7 +1432,7 @@ fn trees_are_small_near_the_highest_trees_of_the_data() {
     let without = forested_slope(project(), None);
     let objects = without.run(0.0, 0.0, 999.0, 999.0);
     assert!(
-        trees_at(&without, &objects, 1800.0..1850.0)
+        trees_at(&without, &objects, 1750.0..1790.0)
             .iter()
             .any(|o| without.tag(o).size > 1)
     );
@@ -1446,15 +1446,15 @@ fn trees_are_small_near_the_highest_trees_of_the_data() {
 }
 
 /// The shares of the sizes 1, 2 and 3 of the forest trees of a flat wood at `real_m` (the tree line is at 2000 m),
-/// over the seeds.
-fn size_shares(real_m: f32) -> [f64; 3] {
+/// over the seeds; only the trees at an effective height in `range`.
+fn size_shares(real_m: f32, range: std::ops::Range<f64>) -> [f64; 3] {
     let mut count = [0_usize; 3];
     for seed in SEEDS {
         let mut v = wood(300.0, 700.0);
         v.p.vegetation.seed = seed;
         v.hm.h.iter_mut().for_each(|h| *h = real_m);
         let objects = v.run(300.0, 300.0, 700.0, 700.0);
-        for o in forest_trees(&objects) {
+        for o in trees_at(&v, &objects, range.clone()) {
             count[usize::from(v.tag(o).size - 1)] += 1;
         }
     }
@@ -1465,11 +1465,13 @@ fn size_shares(real_m: f32) -> [f64; 3] {
 
 #[test]
 fn big_trees_get_rarer_towards_the_size_line_and_become_middle_ones() {
-    // 1300 m below the line, 525 m below it, 175 m, and above 2000 m less the noise of 60 m
-    let far = size_shares(700.0);
-    let half = size_shares(1475.0);
-    let near = size_shares(1825.0);
-    let line = size_shares(1980.0);
+    // 1300 m below the line, 525 m below it, 225 m, 100 to 190 m, and above 2000 m less the noise of 60 m
+    let any = 0.0..3000.0;
+    let far = size_shares(700.0, any.clone());
+    let half = size_shares(1475.0, any.clone());
+    let near = size_shares(1775.0, 1755.0..1795.0);
+    let small = size_shares(1850.0, 1810.0..1900.0);
+    let line = size_shares(1980.0, any);
     println!(
         "sizes 1, 2, 3: far {far:.3?}, half {half:.3?}, near {near:.3?}, at the line {line:.3?}"
     );
@@ -1484,7 +1486,8 @@ fn big_trees_get_rarer_towards_the_size_line_and_become_middle_ones() {
     // the last 250 m: no big tree, and the small ones are not more than far down
     assert!(near[2] <= 0.0, "{near:?}");
     assert!((near[0] - far[0]).abs() < 0.07, "{near:?} of {far:?}");
-    // the last 100 m and above: only small ones
+    // the last 200 m and above: only small ones
+    assert!((small[0] - 1.0).abs() < 1.0e-12, "{small:?}");
     assert!((line[0] - 1.0).abs() < 1.0e-12, "{line:?}");
 }
 

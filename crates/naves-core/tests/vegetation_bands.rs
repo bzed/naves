@@ -199,11 +199,11 @@ fn trees_get_smaller_and_sparser_towards_the_tree_line() {
         last = now;
         d -= 2.0;
     }
-    // no size 3 in the last 250 m, only size 1 in the last 100 m
+    // no size 3 in the last 250 m, only size 1 in the last 200 m
     assert_eq!(TreeLine::below(250.0).max_size, 3);
     assert_eq!(TreeLine::below(249.0).max_size, 2);
-    assert_eq!(TreeLine::below(100.0).max_size, 2);
-    assert_eq!(TreeLine::below(99.0).max_size, 1);
+    assert_eq!(TreeLine::below(200.0).max_size, 2);
+    assert_eq!(TreeLine::below(199.0).max_size, 1);
     // from 250 to 800 m below, the chance of a size 3 rises evenly from 0 to 1
     for (distance, chance) in [
         (100.0, 0.0),

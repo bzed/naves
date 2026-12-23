@@ -108,7 +108,7 @@ impl TreeLineProfile {
                 thin_floor: 0.3,
                 no_big_trees_m: 250.0,
                 big_trees_full_m: 800.0,
-                small_only_m: 100.0,
+                small_only_m: 200.0,
                 belt_m: 300.0,
                 belt_bushes: &[("picea", 100.0)],
                 kampfzone_m: 100.0,

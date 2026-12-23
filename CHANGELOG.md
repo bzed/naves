@@ -27,7 +27,7 @@ All notable changes to this project are documented here. The format follows
   Forest Change data (CC BY 4.0, 30 m, `--source hansen`); `naves fetch` and the editor's **Get missing data** do so
   too, after the land cover, when no listed file covers the map, and the editor's source lists show the files.
   Trees get smaller towards the tree line on the alpine profile (with and without data): no size 3 in the last 250 m,
-  only size 1 in the last 100 m, and from 250 to 800 m below it the big trees get rarer, the middle ones taking their
+  only size 1 in the last 200 m, and from 250 to 800 m below it the big trees get rarer, the middle ones taking their
   place (a species with no smaller model keeps its big trees there). Where the cover is measured, the smaller trees
   stand closer and the cover stays that of the data. Where only trees of size 1 may stand, they may stand 2 m apart
   instead of 3 m.

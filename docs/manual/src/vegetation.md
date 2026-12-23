@@ -62,7 +62,7 @@ southern hemisphere, a negative `area.center_lat`, the signs swap). The noise de
 Within 50 m of the boundary between two bands a plant picks the band above with a probability that runs linearly from
 0 to 1 over 100 m, so the bands mix instead of ending in a line. Over the last 250 m below the tree line (the top of
 the last band with trees) the forest density falls smoothly to 0.3 of the band's, in clumps (the gaps open where the
-noise is low), no tree of size 3 grows in the last 250 m below the line and only size 1 in the last 100 m and above it
+noise is low), no tree of size 3 grows in the last 250 m below the line and only size 1 in the last 200 m and above it
 (a model of size 1 is the only one asked for), and the scale of a tree falls to 0.8 of its normal at the line. From 250
 to 800 m below the line the chance that a tree of size 3 may stand rises evenly from 0 to 1; a tree that may not is one
 of size 2, so that the other sizes keep their shares, except a species that has no smaller model (black poplar), which

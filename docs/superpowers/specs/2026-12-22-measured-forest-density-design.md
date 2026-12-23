@@ -308,7 +308,8 @@ They replace what sections 5.3 to 5.5 say where they differ. The numbers are fir
    covers the map) if they lie below the tree line of the bands, else that tree line. The bands and the belt stay
    where they are. A project with its own bands uses their tree line.
 4. **Sizes** (alpine profile, with and without data). No tree of size 3 in the last 250 m real below the size line, only size 1
-   in the last 100 m and above it. From 250 to 800 m below it, the chance that a tree of size 3 may stand rises evenly from 0
+   in the last 200 m and above it (100 m at first; the game still showed middle-sized trees where the aerial photo has
+   small ones). From 250 to 800 m below it, the chance that a tree of size 3 may stand rises evenly from 0
    to 1; a tree that may not becomes one of size 2. The spacing follows the crowns as before, so smaller
    trees stand closer and the cover stays that of the data. Where only size 1 may stand, the least distance between two
    trees is 2 m instead of 3 m (game check): crowns about 3 m wide cannot cover the ground 3 m apart. Those places are
