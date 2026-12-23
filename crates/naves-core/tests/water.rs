@@ -2108,6 +2108,36 @@ fn a_river_wider_than_a_channel_can_be_is_measured_at_the_channels_limit() {
 }
 
 #[test]
+fn a_short_connector_across_a_river_takes_the_river_s_width_not_its_length() {
+    // two ways of a river area are often joined by a few metres of line that run from bank to bank: the cross-section
+    // square to it runs down the river
+    let data = osm(
+        &[
+            (1, (750.0, 202.0)),
+            (2, (750.0, 208.0)),
+            (3, (600.0, 200.0)),
+            (4, (900.0, 200.0)),
+            (5, (900.0, 210.0)),
+            (6, (600.0, 210.0)),
+        ],
+        &[
+            (10, &[1, 2], &STREAM),
+            (20, &[3, 4, 5, 6, 3], &[("water", "river")]),
+        ],
+        &[],
+    );
+    let (net, found) = network_on(&data, &terrain(|_, _| 100.0));
+    assert!(found.is_empty(), "{found:?}");
+    let reach = &net.reaches[0];
+    assert!(reach.in_area);
+    assert!(
+        (reach.channel.bed_m - 10.0).abs() < 1e-6,
+        "a river 10 m across is 10 m wide: {:?}",
+        reach.channel
+    );
+}
+
+#[test]
 fn the_width_of_a_river_with_a_bend_is_its_own_width_along_it() {
     // review finding I4: the width is read at several places along the reach that lie inside the water, so the place at
     // the corner of a bend, where a cross-section runs off down the river, does not decide it

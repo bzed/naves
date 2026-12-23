@@ -4705,6 +4705,196 @@ mod tests {
     }
 
     #[test]
+    fn a_water_area_is_named_where_it_leaves_no_room_to_give_way() {
+        let road = Member::road(
+            "road",
+            along_x(0.0, 400.0, 0.0),
+            [NO_NODE, NO_NODE],
+            6.0,
+            12.0,
+        );
+        let other = Member::road(
+            "other",
+            along_x(0.0, 400.0, 6.0),
+            [NO_NODE, NO_NODE],
+            6.0,
+            12.0,
+        );
+        let members = [road, other];
+        let drawn: Vec<Vec<Pt>> = members.iter().map(|m| m.line.clone()).collect();
+        let area = |outline: &[Pt]| Obstacle {
+            id: "lake".to_owned(),
+            outline: outline.to_vec(),
+            margin_m: 0.0,
+        };
+        let run = Run {
+            a: 0,
+            b: 1,
+            at: (200.0, 0.0),
+            length_m: 40.0,
+            from_m: 180.0,
+            to_m: 220.0,
+            gap_m: -1.0,
+            short_m: 1.0,
+            summed_m2: 40.0,
+        };
+        let flat = |_: Pt| 0.0;
+        let named = |outline: &[Pt]| {
+            let areas = [area(outline)];
+            Explain {
+                members: &members,
+                drawn: &drawn,
+                areas: &areas,
+                ground: &Ground(&flat),
+                blocked: &BTreeMap::new(),
+            }
+            .parts(std::slice::from_ref(&run))
+            .iter()
+            .any(|part| part.3 == Cause::WaterArea && part.4 == "lake")
+        };
+        let box_of = |y0: f64, y1: f64| {
+            [
+                (100.0, y0),
+                (300.0, y0),
+                (300.0, y1),
+                (100.0, y1),
+                (100.0, y0),
+            ]
+        };
+        // a pond between the two lines leaves each its room on the other side
+        assert!(!named(&box_of(2.5, 3.5)));
+        // on the far side of a line it does not
+        assert!(named(&box_of(-20.0, -4.0)));
+        // a road inside the area has nowhere to go, and one the area wraps round has none either, though the nearest
+        // shore is on the other line's side
+        assert!(named(&box_of(-20.0, 20.0)));
+        assert!(named(&[
+            (100.0, 3.0),
+            (300.0, 3.0),
+            (300.0, 20.0),
+            (310.0, 20.0),
+            (310.0, -20.0),
+            (100.0, -20.0),
+            (100.0, -4.5),
+            (300.0, -4.5),
+            (300.0, -5.0),
+            (90.0, -5.0),
+            (90.0, 30.0),
+            (100.0, 30.0),
+            (100.0, 3.0),
+        ]));
+    }
+
+    #[test]
+    fn water_that_ends_at_a_moved_node_ends_there() {
+        let stream = Member::water(
+            "stream",
+            along_x(0.0, 100.0, 0.0),
+            [1, 2],
+            naves_core::corridor::Channel::of(WaterClass::Stream, None),
+            WaterClass::Stream,
+        );
+        let moved = BTreeMap::from([("stream".to_owned(), along_x(0.0, 100.0, 3.0))]);
+        let nodes = BTreeMap::from([(1, (1.0, 4.0)), (9, (50.0, 50.0))]);
+        let (lines, ends) = water_moves(&[stream], &moved, &nodes);
+        assert_eq!(
+            lines,
+            [("stream".to_owned(), vec![(1.0, 4.0), (100.0, 3.0)])]
+        );
+        assert_eq!(ends, [(1, (1.0, 4.0))]);
+    }
+
+    #[test]
+    fn a_road_moved_as_far_as_it_may_is_at_its_limit() {
+        let road = Member::road(
+            "road",
+            along_x(0.0, 100.0, 0.0),
+            [NO_NODE, NO_NODE],
+            6.0,
+            12.0,
+        );
+        let most = road.max_move_m;
+        let members = [
+            road.clone(),
+            Member {
+                id: "other".to_owned(),
+                ..road
+            },
+        ];
+        let moved = |sideways_m: f64| Moved {
+            kind: Kind::Road,
+            id: "road".to_owned(),
+            furthest_m: sideways_m,
+            sideways_m,
+            length_m: 100.0,
+        };
+        let left = [Run {
+            a: 0,
+            b: 1,
+            at: (50.0, 0.0),
+            length_m: 10.0,
+            from_m: 45.0,
+            to_m: 55.0,
+            gap_m: -1.0,
+            short_m: 1.0,
+            summed_m2: 10.0,
+        }];
+        let mut refused = Vec::new();
+        at_limit(&mut refused, &members, &[moved(most - 1.0)], &left);
+        assert_eq!(refused, []);
+        at_limit(&mut refused, &members, &[moved(most)], &left);
+        assert_eq!(refused, [(0, Cause::AtLimit, "road".to_owned())]);
+    }
+
+    #[test]
+    fn a_crossing_of_water_holds_the_road_and_the_water() {
+        let network = FlowNetwork {
+            reaches: vec![Reach {
+                id: "60#0".to_owned(),
+                class: WaterClass::Stream,
+                points: along_x(0.0, 100.0, 0.0),
+                channel: naves_core::corridor::Channel::of(WaterClass::Stream, None),
+                nodes: [10, 11],
+                in_area: false,
+                downstream: None,
+                steps: Vec::new(),
+                culverts: Vec::new(),
+                cut: false,
+            }],
+            lakes: Vec::new(),
+            confluences: Vec::new(),
+        };
+        let mut members = vec![
+            Member::water(
+                "60#0",
+                along_x(0.0, 100.0, 0.0),
+                [10, 11],
+                naves_core::corridor::Channel::of(WaterClass::Stream, None),
+                WaterClass::Stream,
+            ),
+            Member::road(
+                "road",
+                vec![(50.0, -50.0), (50.0, 50.0)],
+                [NO_NODE, NO_NODE],
+                6.0,
+                12.0,
+            ),
+        ];
+        water_holds(&mut members, &network);
+        for member in &members {
+            assert!(
+                member
+                    .holds
+                    .iter()
+                    .any(|h| h.cause == Cause::Crossing && h.from_m < 50.0 && h.to_m > 50.0),
+                "{}: {:?}",
+                member.id,
+                member.holds
+            );
+        }
+    }
+
+    #[test]
     fn a_detour_where_nothing_is_short_is_refused() {
         // road 90238829 of the Berchtesgaden map was moved 20 m over 136 m for a shortfall of 5.6 m over a few metres: a detour.
         // The road is 400 m long, the shortfall sits at 20 to 30 m, the move takes the road 20 m away from its drawn line over

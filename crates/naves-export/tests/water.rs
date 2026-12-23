@@ -21,7 +21,7 @@ use std::collections::BTreeSet;
 
 use common::{
     MAP_M, assert_golden, assert_report_golden, build_digests, golden_text, project_water,
-    project_water_no_roads, quiet, setup, stages, without_report,
+    project_water_end_to_end, project_water_no_roads, quiet, setup, stages, without_report,
 };
 use naves_core::corridor::WaterClass;
 use naves_core::edits::{By, NewObjectEdit, ObjectAction, ObjectEdits};
@@ -2218,4 +2218,25 @@ fn a_text_golden_allows_one_unit_of_a_figure_s_last_decimal() {
             "{from} -> {to}"
         );
     }
+}
+
+#[test]
+fn a_run_against_water_that_the_step_cannot_explain_is_a_finding_of_the_build() {
+    let (_dir, env, proj) = setup();
+    let p = project_water_end_to_end(&proj);
+    let on = Stages {
+        water: true,
+        ..Stages::DEFAULT
+    };
+    let out = generate_with(&proj, &p, &env.tools(), on, &quiet).unwrap();
+    let found: Vec<&str> = out
+        .violations
+        .iter()
+        .filter(|v| v.rule == Rule::RoadWaterConflict)
+        .map(|v| v.message.as_str())
+        .collect();
+    assert!(
+        found.len() == 1 && found[0].contains("810:810-811") && found[0].contains("800#0"),
+        "{found:?}"
+    );
 }

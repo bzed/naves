@@ -1145,6 +1145,23 @@ pub fn project_water_rail_pair(proj: &Path) -> Project {
     write_project(proj, dem_sloped(0.0, 0.0), &by_place(&nodes), &[], &ways)
 }
 
+/// A stream that ends at x = 500 and a tertiary road that starts there, 2 m north of it, on level ground: short of each
+/// other where both end, a place where neither line has a neighbour to ask room of, so that the corridor step has no cause
+/// for the run.
+pub fn project_water_end_to_end(proj: &Path) -> Project {
+    let nodes: Vec<(i64, f64, f64)> = vec![
+        (800, 150.0, 500.0),
+        (801, 500.0, 500.0),
+        (810, 500.0, 502.0),
+        (811, 850.0, 502.0),
+    ];
+    let ways: Vec<DrawnWay<'_>> = vec![
+        (800, vec![800, 801], vec![("waterway", "stream")]),
+        (810, vec![810, 811], vec![("highway", "tertiary")]),
+    ];
+    write_project(proj, dem_sloped(0.0, 0.0), &by_place(&nodes), &[], &ways)
+}
+
 /// [`project_water_rail_pair`] with both lines ending at x = 497, inside the river's bed: a track and a road that stand
 /// in a bed without crossing the river, so that no bridge is built for them (water plan Task 7).
 pub fn project_water_rail_pair_dead_end(proj: &Path) -> Project {

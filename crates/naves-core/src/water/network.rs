@@ -208,6 +208,8 @@ impl FlowNetwork {
     /// replaced, and a confluence at a node that `nodes` places elsewhere is moved there. A reach that lies in the area
     /// of a river keeps the line it is drawn on — the area does not move. The ids, the classes, the channels, the steps
     /// and the downstream links stay as they are: a step is a share of its reach's length, so it stays on a moved line.
+    /// It drifts along that line by a share of what the length changes by, which the 10 m held either side of a step
+    /// cover.
     ///
     /// A reach that the step did not move ends where the node it ends at now lies: a confluence the step moved takes
     /// the ends of its reaches with it, and the rest of those lines stays as it is drawn (review finding M1).

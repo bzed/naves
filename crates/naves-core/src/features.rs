@@ -968,7 +968,41 @@ impl<'a> RiverAreas<'a> {
     /// the seam between two areas in a line cuts no cross-section in two. A place where the line is not in the water
     /// gives no cross-section at all, and a line that lies in no water at any of its places gives `None`: the class's own
     /// bed is not silently the answer to a river the map drew wide.
+    ///
+    /// A line shorter than a [`CONNECTOR_SHARE`] of the width it finds cannot show which way the water runs, such as a
+    /// connector of a few metres from bank to bank, whose cross-sections would run along the river: it takes the narrowest
+    /// of the cross-sections through each place instead.
     pub(crate) fn width_along(&self, points: &[(f64, f64)]) -> Option<f64> {
+        let width = self.median_width(points, |at, direction| self.width_across(at, direction))?;
+        let length: f64 = points
+            .windows(2)
+            .map(|pair| match pair {
+                &[a, b] => (b.0 - a.0).hypot(b.1 - a.1),
+                _ => 0.0,
+            })
+            .sum();
+        if length >= width * CONNECTOR_SHARE {
+            return Some(width);
+        }
+        self.median_width(points, |at, _| self.narrowest(at))
+    }
+
+    /// The narrowest cross-section through `at`, over [`DIRECTIONS`] directions.
+    fn narrowest(&self, at: (f64, f64)) -> Option<f64> {
+        (0..DIRECTIONS)
+            .filter_map(|k| {
+                let angle = std::f64::consts::PI * f64::from(k) / f64::from(DIRECTIONS);
+                self.width_across(at, (angle.cos(), angle.sin()))
+            })
+            .min_by(f64::total_cmp)
+    }
+
+    /// The median of the widths `across` reads at the [`CROSS_SECTIONS`] of `points` that lie in the water.
+    fn median_width(
+        &self,
+        points: &[(f64, f64)],
+        across: impl Fn((f64, f64), (f64, f64)) -> Option<f64>,
+    ) -> Option<f64> {
         let mut widths: Vec<f64> = Vec::new();
         for share in CROSS_SECTIONS {
             let Some((at, direction)) = at_and_direction(points, share) else {
@@ -977,7 +1011,7 @@ impl<'a> RiverAreas<'a> {
             if !self.holds(at) {
                 continue;
             }
-            if let Some(width) = self.width_across(at, direction) {
+            if let Some(width) = across(at, direction) {
                 widths.push(width);
             }
         }
@@ -1043,6 +1077,12 @@ impl<'a> RiverAreas<'a> {
 /// The shares of a line at which the width of the water along it is read: enough places that one bad place — the corner
 /// of a bend, where a cross-section runs off down the river — is outvoted by the others.
 const CROSS_SECTIONS: [f64; 7] = [0.05, 0.2, 0.35, 0.5, 0.65, 0.8, 0.95];
+
+/// The share of the width it reads below which a line is too short to say which way the water runs.
+const CONNECTOR_SHARE: f64 = 0.25;
+
+/// How many directions the narrowest cross-section through a place is looked for in, over half a turn.
+const DIRECTIONS: u32 = 16;
 
 /// How far a cross-section searches for the edge of the water, in metres: twice the widest bed the map builds, so that
 /// no cross-section of a channel the map holds is cut short.

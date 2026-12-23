@@ -9,6 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use naves_core::corridor::{Cause, Fold, Ground, Hold, Kind, Member, Obstacle, Run};
 use naves_core::rail::{along_line, point_along};
 use naves_core::railclear::distance_to;
+use naves_core::roadnet::lines_cross_at;
 
 use super::{
     GuardLog, MemberHold, Place, Pt, TAPER_M, allowed_move_m, along_nearest, box_of, facing_side,
@@ -273,18 +274,46 @@ impl Explain<'_> {
                 || here.0 > b.2 + reach
                 || here.1 < b.1 - reach
                 || here.1 > b.3 + reach
-                || distance_to(here, &area.outline).is_none_or(|d| d > reach)
             {
                 continue;
             }
-            let area_side = facing_side(&member.line, &area.outline, here);
-            let partner_side = facing_side(&member.line, &partner.line, here);
-            if area_side.is_none() || area_side != partner_side {
+            if no_way_from(member, here, &partner.line, &area.outline, reach) {
                 found.insert((Cause::WaterArea, area.id.clone()));
             }
         }
     }
 }
+
+/// Whether the area of `outline` leaves `member` no way to give way at `here` to the line of `partner`: it stands in the
+/// area, or the area lies within `reach` of it on the side away from the partner, or all round it.
+fn no_way_from(member: &Member, here: Pt, partner: &[Pt], outline: &[Pt], reach: f64) -> bool {
+    // inside: a ray from the place crosses the outline an odd number of times
+    let out = (here.0 + FAR_M, here.1);
+    if lines_cross_at(&[here, out], outline).len() % 2 == 1 {
+        return true;
+    }
+    if let Some(from) = along_nearest(partner, here).map(|t| point_along(partner, t)) {
+        let gap = (here.0 - from.0).hypot(here.1 - from.1);
+        if gap > 0.0 {
+            let away = (
+                here.0 + (here.0 - from.0) / gap * reach,
+                here.1 + (here.1 - from.1) / gap * reach,
+            );
+            if !lines_cross_at(&[here, away], outline).is_empty() {
+                return true;
+            }
+        }
+    }
+    if distance_to(here, outline).is_none_or(|d| d > reach) {
+        return false;
+    }
+    // near it, such as at a corner: unless it lies on the partner's own side
+    let area_side = facing_side(&member.line, outline, here);
+    area_side.is_none() || area_side != facing_side(&member.line, partner, here)
+}
+
+/// Further than any map is wide, in metres.
+const FAR_M: f64 = 1.0e7;
 
 /// Whether anything is short within [`TAPER_M`] of `along`.
 fn near_a_place(along: f64, places: &[Place]) -> bool {

@@ -4950,6 +4950,20 @@ fn the_room_of_a_slope_is_met_where_the_lines_end_up() {
 }
 
 #[test]
+fn a_water_line_tied_into_a_knot_is_found() {
+    let stream = reach("a", (0.0, 0.0), (100.0, 0.0), [1, 2]);
+    let knotted = vec![
+        (0.0, 0.0),
+        (52.0, 0.0),
+        (48.0, 1.0),
+        (56.0, 2.0),
+        (100.0, 0.0),
+    ];
+    let found = folds(std::slice::from_ref(&stream), &[knotted]);
+    assert_eq!(found.len(), 1, "{found:?}");
+}
+
+#[test]
 fn a_move_may_not_bring_two_waters_into_each_other() {
     let map = ((0.0, -100.0), (200.0, 100.0));
     let still = reach("b", (0.0, 10.0), (200.0, 10.0), [3, 4]);

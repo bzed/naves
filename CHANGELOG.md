@@ -21,6 +21,8 @@ All notable changes to this project are documented here. The format follows
   detour or out of water in one place is bounded near that place only; its other places still move. Beside water the room a slope takes follows the move, so a
   line that moves up a slope gets the room it needs where it ends up. A `corridor_exception` names its cause at every
   run and over the part it covers, with two new causes: a knot and a detour.
+  A short connector across a river area takes the river's width, no longer its length along the river, and a water
+  area that holds or wraps a road is named as its cause.
 
 - **Measures of the water** (with the water stage, which is still off): `water` in `build/report.json` and `Water
   measures:` lines in the log hold the kilometres of rivers, streams and creeks with water, bed and culvert, the lakes,
