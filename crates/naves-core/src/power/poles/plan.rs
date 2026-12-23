@@ -163,7 +163,7 @@ fn heading(to: Point) -> f64 {
 
 /// The heading of a joint pole at `at` and the unit of its x axis: z towards the third line, turned by up to 45
 /// degrees so that x lies along the mean of the pair.
-fn joint_heading(at: Point, pair: [Point; 2], third: Point) -> (f64, Point) {
+pub(super) fn joint_heading(at: Point, pair: [Point; 2], third: Point) -> (f64, Point) {
     let [plus, minus] = pair;
     let to_third = unit(at, third).unwrap_or((0.0, 1.0));
     let along = unit(minus, plus).unwrap_or((to_third.1, -to_third.0));
@@ -209,17 +209,9 @@ fn joints(lines: &[&PowerLine], plan: &mut Plan) -> BTreeMap<(usize, bool), AtJo
             .flatten()
             .and_then(|i| small.get(i).map(|e| (i, *e)));
         let shared = plan.nodes.len();
-        let (mut plus, mut minus) = (pa, pb);
+        // which of the pair is on which side is settled when the poles stand
         let (model, arms) = match third {
-            Some((_, t)) => {
-                let (_, x_axis) = joint_heading(pa.at, [pa.next, pb.next], t.next);
-                let along =
-                    |e: End| unit(e.at, e.next).map_or(0.0, |d| d.0 * x_axis.0 + d.1 * x_axis.1);
-                if along(pb) > along(pa) {
-                    (plus, minus) = (pb, pa);
-                }
-                (&WOOD5_J, (Arm::LowerPlus, Arm::LowerMinus))
-            }
+            Some(_) => (&WOOD5_J, (Arm::LowerPlus, Arm::LowerMinus)),
             None => (&WOOD5, (Arm::Main, Arm::Main)),
         };
         plan.nodes.push(Planned {
@@ -234,13 +226,13 @@ fn joints(lines: &[&PowerLine], plan: &mut Plan) -> BTreeMap<(usize, bool), AtJo
             beside: None,
             droppable: false,
             joint: Some(Joint {
-                pair: [plus.next, minus.next],
+                pair: [pa.next, pb.next],
                 third: third.map(|(_, t)| t.next),
             }),
             placed: None,
         });
-        out.insert((plus.line, plus.first), AtJoint::Shared(shared, arms.0));
-        out.insert((minus.line, minus.first), AtJoint::Shared(shared, arms.1));
+        out.insert((pa.line, pa.first), AtJoint::Shared(shared, arms.0));
+        out.insert((pb.line, pb.first), AtJoint::Shared(shared, arms.1));
         for (i, e) in small.iter().enumerate() {
             if i == i_a || i == i_b {
                 continue;
@@ -408,17 +400,9 @@ pub(super) fn plan(lines: &[PowerLine]) -> Plan {
 }
 
 /// The heading of the pole of node `n` at `at`, wired to `wires`: the neighbour's node, and whether the span ends at
-/// this pole.
-pub(super) fn yaw(plan: &Plan, n: usize, at: Point, wires: &[(usize, bool)]) -> f64 {
+/// this pole. A joint pole with three lines has its own ([`joint_heading`]).
+pub(super) fn yaw(plan: &Plan, at: Point, wires: &[(usize, bool)]) -> f64 {
     let place = |m: usize| plan.nodes.get(m).and_then(|node| node.placed);
-    if let Some(node) = plan.nodes.get(n)
-        && let Some(Joint {
-            pair,
-            third: Some(third),
-        }) = node.joint
-    {
-        return joint_heading(at, pair, third).0;
-    }
     // the incoming span first
     let mut ordered = wires.to_vec();
     ordered.sort_by_key(|&(_, ends_here)| !ends_here);

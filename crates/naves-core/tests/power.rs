@@ -1574,9 +1574,11 @@ fn a_joint_pole_turns_by_45_degrees_at_most() {
     let j = pole(&net, "power/node/9/0");
     assert_eq!(j.model, J_PATH);
     assert_eq!(arm(&net, 30, "power/node/9/0"), Arm::Main);
-    let t = (35.0_f64, 10.0_f64);
-    let off = (heading(j.yaw).0 * t.0 + heading(j.yaw).1 * t.1) / t.0.hypot(t.1);
-    assert!(off.acos().to_degrees() < 45.1, "{j:?}");
+    // the third line leaves at atan(35 / 10) = 74.05 degrees from north, x of the pair would have z north, more than
+    // 45 degrees from it: z stops 45 degrees short of the line, at 29.05 degrees
+    let want = 35.0_f64.atan2(10.0).to_degrees() - 45.0;
+    assert!((j.yaw.to_degrees() - want).abs() < 0.1, "{j:?}");
+    arms_face_their_lines(&net);
 }
 
 #[test]
@@ -1755,6 +1757,377 @@ fn a_blocked_side_of_a_road_leaves_the_other() {
     let net = poles(&lines, &s);
     sound(&net);
     assert_eq!((net.poles.len(), net.dropped), (5, 0), "{net:#?}");
-    let north = net.poles.iter().filter(|p| p.at.1 > 500.0).count();
-    assert_eq!(north, 3, "{net:#?}");
+    // the pole at the house goes back along the line, the last one has no place on the north side
+    let south: Vec<String> = net
+        .poles
+        .iter()
+        .filter(|p| p.at.1 < 500.0)
+        .map(|p| p.id.to_string())
+        .collect();
+    assert_eq!(south, ["power/node/2/0"], "{net:#?}");
+}
+
+// --- sides of a road ------------------------------------------------------------------------------------------
+
+/// Built roads of 6 m that did not move.
+fn roads(courses: &[&[(f64, f64)]]) -> Surroundings {
+    let mut s = Surroundings::default();
+    for course in courses {
+        s.merge(road(course, course));
+    }
+    s
+}
+
+/// A T of small lines along a road at y = 500, with a branch to the north.
+fn tee_on_road() -> Scene {
+    let mut s = Scene::default();
+    s.node(9, 250.0, 500.0);
+    s.pole(1, 190.0, 500.0);
+    s.pole(2, 310.0, 500.0);
+    s.pole(3, 250.0, 560.0);
+    s.minor(10, &[1, 9]);
+    s.minor(20, &[9, 2]);
+    s.minor(30, &[3, 9]);
+    s
+}
+
+#[test]
+fn a_joint_on_a_road_keeps_its_lines_on_one_side() {
+    let net = poles(
+        &tee_on_road().lines(),
+        &roads(&[&[(100.0, 500.0), (400.0, 500.0)]]),
+    );
+    sound(&net);
+    let side = pole(&net, "power/node/9/0").at.1 - 500.0;
+    for id in ["power/node/1/0", "power/node/2/0", "power/node/9/0"] {
+        assert!((pole(&net, id).at.1 - 500.0) * side > 16.0, "{net:#?}");
+    }
+}
+
+#[test]
+fn poles_beside_the_middle_of_a_road_take_one_side() {
+    let lines = straight(&[
+        (100.0, 501.5),
+        (160.0, 498.5),
+        (220.0, 501.5),
+        (280.0, 498.5),
+    ]);
+    let net = poles(&lines, &roads(&[&[(50.0, 500.0), (350.0, 500.0)]]));
+    sound(&net);
+    assert_eq!(net.poles.len(), 4);
+    let side = net.poles[0].at.1 - 500.0;
+    for p in &net.poles {
+        assert!((p.at.1 - 500.0) * side > 16.0, "{net:#?}");
+    }
+}
+
+#[test]
+fn a_blocked_pole_goes_on_along_its_side_of_the_road() {
+    let lines = straight(&along_x(100.0, 80.0, 5, 500.0));
+    // houses on the north side of two poles; a side road from the south where the third would stand
+    let mut s = roads(&[
+        &[(50.0, 500.0), (460.0, 500.0)],
+        &[(260.0, 500.0), (260.0, 460.0)],
+    ]);
+    s.merge(square(KeepKind::Building, 90.0, 503.0, 190.0, 530.0));
+    let net = poles(&lines, &s);
+    sound(&net);
+    assert_eq!((net.poles.len(), net.dropped), (5, 0), "{net:#?}");
+    for p in &net.poles {
+        assert!(p.at.1 < 495.8, "{net:#?}");
+    }
+}
+
+#[test]
+fn a_road_that_ends_before_a_pole_leaves_it_alone() {
+    let lines = straight(&[(100.0, 500.0), (180.0, 500.0), (260.0, 500.0)]);
+    let short = [(100.0, 490.0), (170.0, 490.0)];
+    let net = poles(&lines, &roads(&[&short]));
+    let p = pole(&net, "power/node/2/0");
+    assert!(!p.moved, "{p:?}");
+}
+
+#[test]
+fn a_pole_outside_a_corner_stays() {
+    let lines = straight(&[(129.0, 509.0), (189.0, 509.0), (249.0, 509.0)]);
+    let corner: &[(f64, f64)] = &[(100.0, 505.0), (185.0, 505.0), (185.0, 400.0)];
+    let net = poles(&lines, &roads(&[corner]));
+    let p = pole(&net, "power/node/2/0");
+    assert!(!p.moved, "{p:?}");
+}
+
+#[test]
+fn a_free_pole_beside_an_unmoved_road_stays() {
+    let lines = straight(&[(100.0, 505.0), (180.0, 505.0), (260.0, 505.0)]);
+    let net = poles(&lines, &roads(&[&[(50.0, 500.0), (350.0, 500.0)]]));
+    assert!(net.poles.iter().all(|p| !p.moved), "{net:#?}");
+}
+
+// --- joint poles ----------------------------------------------------------------------------------------------
+
+/// Every span at a joint pole's lower arm leaves towards that arm's side, and the upper one towards its z.
+fn arms_face_their_lines(net: &PowerNet) {
+    for (i, j) in net.poles.iter().enumerate() {
+        if j.model != J_PATH {
+            continue;
+        }
+        let x = (j.yaw.cos(), -j.yaw.sin());
+        for s in &net.spans {
+            for ((here, arm), (there, _)) in [(s.from, s.to), (s.to, s.from)] {
+                if here != i {
+                    continue;
+                }
+                let d = (
+                    net.poles[there].at.0 - j.at.0,
+                    net.poles[there].at.1 - j.at.1,
+                );
+                let across = d.0 * x.0 + d.1 * x.1;
+                let ahead = d.0 * heading(j.yaw).0 + d.1 * heading(j.yaw).1;
+                match arm {
+                    Arm::LowerPlus => assert!(across > 0.0, "{j:?} {d:?}"),
+                    Arm::LowerMinus => assert!(across < 0.0, "{j:?} {d:?}"),
+                    Arm::Main => assert!(ahead > 0.0, "{j:?} {d:?}"),
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_moved_joint_faces_its_lines_as_built() {
+    // the third line leaves almost along the pair; water under the joint moves it past that line's direction
+    let mut s = Scene::default();
+    s.node(9, 200.0, 200.0);
+    s.pole(1, 160.0, 200.0);
+    s.pole(2, 240.0, 200.0);
+    s.pole(3, 240.0, 202.0);
+    s.minor(10, &[1, 9]);
+    s.minor(20, &[9, 2]);
+    s.minor(30, &[3, 9]);
+    let water = square(KeepKind::WaterBank, 175.0, 190.0, 225.0, 202.5);
+    let net = poles(&s.lines(), &water);
+    sound(&net);
+    let j = pole(&net, "power/node/9/0");
+    assert!(j.moved);
+    arms_face_their_lines(&net);
+}
+
+// --- span lengths, spacing and ends ---------------------------------------------------------------------------
+
+fn longest(net: &PowerNet) -> f64 {
+    net.spans
+        .iter()
+        .map(|s| gap(net.poles[s.from.0].at, net.poles[s.to.0].at))
+        .fold(0.0, f64::max)
+}
+
+#[test]
+fn a_lot_does_not_stretch_a_span() {
+    // the nearest free place of the second pole is beyond the lot, 93 m from the first; 12 m back is one too
+    let lines = straight(&[
+        (100.0, 100.0),
+        (188.0, 100.0),
+        (228.0, 100.0),
+        (268.0, 100.0),
+    ]);
+    let lot = square(KeepKind::Lot, 178.0, 70.0, 191.0, 130.0);
+    let net = poles(&lines, &lot);
+    sound(&net);
+    assert!(longest(&net) <= 90.001, "{} m: {net:#?}", longest(&net));
+    assert!(pole(&net, "power/node/2/0").at.0 < 178.0, "{net:#?}");
+}
+
+#[test]
+fn a_span_goes_past_90_m_only_where_nothing_else_will_do() {
+    // a lot of 53 m around the third of poles 85 m apart: dropping it would join 170 m
+    let lines = straight(&along_x(100.0, 85.0, 5, 100.0));
+    let lot = square(KeepKind::Lot, 243.5, 70.0, 296.5, 130.0);
+    let net = poles(&lines, &lot);
+    sound(&net);
+    assert_eq!(
+        (net.poles.len(), net.dropped, net.interruptions.len()),
+        (5, 0, 0)
+    );
+    assert!(longest(&net) <= 126.0, "{} m", longest(&net));
+}
+
+#[test]
+fn two_end_poles_keep_their_widths_apart() {
+    let mut s = Scene::default();
+    s.pole(1, 100.0, 100.0);
+    s.pole(2, 140.0, 100.0);
+    s.pole(3, 140.8, 100.0);
+    s.pole(4, 180.0, 100.0);
+    s.minor(10, &[1, 2]);
+    s.minor(20, &[3, 4]);
+    let net = poles(&s.lines(), &Surroundings::default());
+    let (a, b) = (pole(&net, "power/node/2/0"), pole(&net, "power/node/3/0"));
+    assert!(gap(a.at, b.at) >= 1.26, "{a:?} {b:?}");
+}
+
+#[test]
+fn a_ring_left_with_two_poles_has_end_poles() {
+    let mut s = Scene::default();
+    s.pole(1, 100.0, 100.0);
+    s.pole(2, 160.0, 100.0);
+    s.pole(3, 130.0, 140.0);
+    s.minor(10, &[1, 2, 3, 1]);
+    let water = square(KeepKind::WaterBank, 110.0, 120.0, 150.0, 160.0);
+    let net = poles(&s.lines(), &water);
+    sound(&net);
+    assert_eq!((net.poles.len(), net.spans.len()), (2, 1), "{net:#?}");
+    assert!(net.poles.iter().all(|p| p.model == END_PATH), "{net:#?}");
+}
+
+#[test]
+fn the_through_pole_of_four_lines_becomes_an_end() {
+    let mut s = star(true);
+    // the western line reaches into water too wide to leave
+    s.pole(1, 100.0, 200.0);
+    let water = square(KeepKind::WaterBank, 60.0, 150.0, 188.0, 250.0);
+    let net = poles(&s.lines(), &water);
+    let through = pole(&net, "power/node/9/0");
+    assert_eq!(through.model, END_PATH, "{net:#?}");
+}
+
+#[test]
+fn a_line_half_on_the_map_ends_on_a_pole_inside_the_edge() {
+    let lines = straight(&[(60.0, 100.0), (-60.0, 100.0)]);
+    let net = poles(&lines, &Surroundings::default());
+    sound(&net);
+    let edge = net
+        .poles
+        .iter()
+        .min_by(|a, b| a.at.0.total_cmp(&b.at.0))
+        .expect("poles");
+    assert!(
+        (edge.at.0 - 1.0).abs() < 0.01 && edge.model == WOOD5_PATH,
+        "{net:#?}"
+    );
+}
+
+#[test]
+fn a_line_across_a_corner_stays_on_the_map() {
+    let lines = straight(&[(-20.0, 40.0), (40.0, -20.0)]);
+    let net = poles(&lines, &Surroundings::default());
+    let size = frame().map_size_m();
+    for p in &net.poles {
+        let inside = |v: f64| (1.0 - 1e-6..=size - 1.0).contains(&v);
+        assert!(inside(p.at.0) && inside(p.at.1), "{p:?}");
+    }
+}
+
+// --- a village ------------------------------------------------------------------------------------------------
+
+/// Roads with a side road and a moved one, lots, houses and lines with joints, off the edge of the map too.
+fn village() -> (Scene, Surroundings) {
+    let mut s = roads(&[
+        &[(100.0, 500.0), (600.0, 500.0)],
+        &[(340.0, 500.0), (340.0, 700.0)],
+    ]);
+    s.merge(road(
+        &[(100.0, 300.0), (600.0, 300.0)],
+        &[(100.0, 306.0), (600.0, 306.0)],
+    ));
+    s.merge(square(KeepKind::Lot, 400.0, 505.0, 453.0, 545.0));
+    s.merge(square(KeepKind::Building, 180.0, 505.0, 215.0, 525.0));
+    s.merge(square(KeepKind::Lot, 500.0, 330.0, 553.0, 370.0));
+    let mut scene = Scene::default();
+    // along the upper road, through two joints
+    for (id, x, y) in [
+        (1, 120.0, 501.5),
+        (2, 200.0, 498.5),
+        (9, 280.0, 500.0),
+        (3, 340.0, 501.0),
+        (4, 425.0, 499.0),
+        (8, 500.0, 500.0),
+        (5, 580.0, 500.0),
+    ] {
+        scene.pole(id, x, y);
+    }
+    scene.minor(10, &[1, 2, 9]);
+    scene.minor(11, &[9, 3, 4, 8]);
+    scene.minor(12, &[8, 5]);
+    // away from the first joint, four lines at the second
+    scene.pole(20, 280.0, 570.0);
+    scene.minor(13, &[9, 20]);
+    scene.pole(21, 500.0, 560.0);
+    scene.pole(22, 500.0, 420.0);
+    scene.minor(14, &[8, 21]);
+    scene.minor(15, &[8, 22]);
+    // beside the moved road, past the lot, and off the map
+    for (id, x, y) in [(30, 150.0, 304.0), (31, 235.0, 304.0), (32, 320.0, 304.0)] {
+        scene.pole(id, x, y);
+    }
+    scene.minor(16, &[30, 31, 32]);
+    scene.pole(40, 440.0, 350.0);
+    scene.pole(41, 525.0, 350.0);
+    scene.pole(42, 610.0, 350.0);
+    scene.minor(17, &[40, 41, 42]);
+    scene.pole(50, 80.0, 800.0);
+    scene.pole(51, -80.0, 800.0);
+    scene.minor(18, &[50, 51]);
+    (scene, s)
+}
+
+#[test]
+fn a_village_keeps_every_rule() {
+    let (scene, surroundings) = village();
+    let lines = scene.lines();
+    let net = poles(&lines, &surroundings);
+    sound(&net);
+    arms_face_their_lines(&net);
+    let size = frame().map_size_m();
+    let half = |p: &Pole| if p.model == WOOD5_PATH { 0.2 } else { 0.63 };
+    for (i, p) in net.poles.iter().enumerate() {
+        let inside = |v: f64| (1.0 - 1e-6..=size - 1.0).contains(&v);
+        assert!(inside(p.at.0) && inside(p.at.1), "{p:?}");
+        for kept in &surroundings.kept {
+            let clear = match &kept.outline {
+                Outline::Strip { line, half_m } => line
+                    .windows(2)
+                    .all(|w| from_segment(p.at, w[0], w[1]) >= half_m + 1.0 + half(p) - 1e-6),
+                Outline::Ring { outer, .. } => {
+                    let inside = p.at.0 > outer[0].0
+                        && p.at.0 < outer[2].0
+                        && p.at.1 > outer[0].1
+                        && p.at.1 < outer[2].1;
+                    !inside
+                        && (0..4).all(|k| {
+                            from_segment(p.at, outer[k], outer[(k + 1) % 4]) >= 1.0 + half(p) - 1e-6
+                        })
+                }
+            };
+            assert!(clear, "{p:?} too near {kept:?}");
+        }
+        for q in &net.poles[i + 1..] {
+            assert!(gap(p.at, q.at) >= half(p) + half(q), "{p:?} {q:?}");
+        }
+    }
+    assert!(longest(&net) <= 126.0, "{} m", longest(&net));
+    // the line along the upper road stays on one side of it
+    let along: Vec<&Pole> = net
+        .spans
+        .iter()
+        .filter(|s| (10..=12).contains(&s.way))
+        .flat_map(|s| [&net.poles[s.from.0], &net.poles[s.to.0]])
+        .collect();
+    let north = along[0].at.1 - 500.0;
+    for p in along {
+        assert!((p.at.1 - 500.0) * north > 0.0, "{net:#?}");
+    }
+    let mut shuffled = lines.clone();
+    shuffled.reverse();
+    assert_eq!(poles(&shuffled, &surroundings), net);
+    let mut reversed = scene.clone();
+    for way in reversed.0.ways.values_mut() {
+        way.nodes.reverse();
+    }
+    assert_eq!(poles(&reversed.lines(), &surroundings), net);
+}
+
+fn from_segment(p: (f64, f64), a: (f64, f64), b: (f64, f64)) -> f64 {
+    let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+    let t = (((p.0 - a.0) * dx + (p.1 - a.1) * dy) / (dx * dx + dy * dy)).clamp(0.0, 1.0);
+    (p.0 - a.0 - t * dx).hypot(p.1 - a.1 - t * dy)
 }

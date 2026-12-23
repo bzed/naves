@@ -98,6 +98,16 @@ impl SegGrid {
         reach_m: f64,
         only_line: Option<u32>,
     ) -> Option<(u32, Point, Point, f64)> {
+        self.nearest_of(at, reach_m, |seg| only_line.is_none_or(|l| l == seg.line))
+    }
+
+    /// As [`SegGrid::nearest`], of the segments that `fits`.
+    fn nearest_of(
+        &self,
+        at: Point,
+        reach_m: f64,
+        fits: impl Fn(&Seg) -> bool,
+    ) -> Option<(u32, Point, Point, f64)> {
         let (i0, i1) = (bucket_of(at.0 - reach_m), bucket_of(at.0 + reach_m));
         let (j0, j1) = (bucket_of(at.1 - reach_m), bucket_of(at.1 + reach_m));
         let mut ids: Vec<u32> = Vec::new();
@@ -115,7 +125,7 @@ impl SegGrid {
             let Some(seg) = self.segs.get(id as usize) else {
                 continue;
             };
-            if only_line.is_some_and(|l| l != seg.line) {
+            if !fits(seg) {
                 continue;
             }
             let d = segment_distance(at, seg.a, seg.b);
@@ -176,12 +186,85 @@ impl Followers {
         out
     }
 
-    /// The course of OpenStreetMap nearest to `at` within `reach_m`: the point on it, its direction (unit) and the
-    /// half width of the line as built.
-    pub(crate) fn course_near(&self, at: Point, reach_m: f64) -> Option<(Point, Point, f64)> {
-        let (line, on, dir, _) = self.original.nearest(at, reach_m, None)?;
+    /// The course of OpenStreetMap nearest to `at` within `reach_m` that runs within the angle of cosine `cos_min`
+    /// of the unit direction `along`, either way.
+    pub(crate) fn course_near(
+        &self,
+        at: Point,
+        reach_m: f64,
+        along: Point,
+        cos_min: f64,
+    ) -> Option<Course> {
+        let parallel = |s: &Seg| (s.dir.0 * along.0 + s.dir.1 * along.1).abs() >= cos_min;
+        let (line, on, dir, d) = self.original.nearest_of(at, reach_m, parallel)?;
         let half_m = self.lines.get(line as usize)?.half_m;
-        Some((on, dir, half_m))
+        // the foot of `at` on the line of some segment of this course lies on the segment, as near as the nearest
+        let inside = self.original.segs.iter().any(|s| {
+            let length = (s.b.0 - s.a.0).hypot(s.b.1 - s.a.1);
+            let t = (at.0 - s.a.0) * s.dir.0 + (at.1 - s.a.1) * s.dir.1;
+            s.line == line
+                && (-SAME_FOOT_M..=length + SAME_FOOT_M).contains(&t)
+                && segment_distance(at, s.a, s.b) <= d + SAME_FOOT_M
+        });
+        Some(Course {
+            line,
+            on,
+            dir,
+            d,
+            half_m,
+            inside,
+        })
+    }
+
+    /// The point of the line as built nearest to `on`, a point of the course of `line`.
+    pub(crate) fn built_at(&self, line: u32, on: Point) -> Option<Point> {
+        self.built
+            .nearest(on, FOLLOW_SEARCH_M, Some(line))
+            .map(|(_, at, _, _)| at)
+    }
+
+    /// Where a tree at `at` goes with `course`, to the side `side` (1 left of its direction, -1 right).
+    pub(crate) fn follow_course(
+        &self,
+        at: Point,
+        course: &Course,
+        side: f64,
+        mask: &ExclusionMask,
+    ) -> Followed {
+        let near = Near {
+            line: course.line,
+            on: course.on,
+            dir: course.dir,
+            d: course.d,
+            side,
+        };
+        follow_near(at, Form::Tree, &near, self, mask)
+    }
+}
+
+/// How far a foot may be off the end of a segment and still count as on it.
+const SAME_FOOT_M: f64 = 1e-6;
+
+/// A course of the OpenStreetMap beside a point.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Course {
+    line: u32,
+    /// The nearest point of the course.
+    pub(crate) on: Point,
+    /// The direction of the course there (unit).
+    pub(crate) dir: Point,
+    /// The distance of the point from the course.
+    pub(crate) d: f64,
+    /// Half the width of the line as built.
+    pub(crate) half_m: f64,
+    /// The point lies beside the course, not beyond its end or outside a corner.
+    pub(crate) inside: bool,
+}
+
+impl Course {
+    /// The line of the [`Followers`] this is the course of.
+    pub(crate) fn line(&self) -> u32 {
+        self.line
     }
 }
 

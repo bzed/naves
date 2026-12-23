@@ -15,13 +15,13 @@ use super::models::{PoleModel, WOOD5, WOOD5_END, pole_model};
 use crate::heightmap::Heightmap;
 use crate::objects::ObjectId;
 use crate::surround::Surroundings;
-use plan::{Plan, Planned, Run};
+use plan::{Plan, Planned, Run, Stop};
 use search::Field;
 
 type Point = (f64, f64);
 
-/// A joined span over this is not made by dropping a pole (design 5.3, small lines).
-const JOINED_MAX_M: f64 = 90.0;
+/// A joined span over this is not made by dropping a pole (design 5.3, small lines); the margin is rounding.
+const JOINED_MAX_M: f64 = 90.0 + 1e-6;
 /// A pole that moved this far counts as moved.
 const MOVED_M: f64 = 0.01;
 
@@ -177,69 +177,110 @@ struct Linked {
     interrupted: Vec<Point>,
 }
 
+/// The pole of stop `i`.
+fn planned<'a>(run: &Run, plan: &'a Plan, i: usize) -> Option<&'a Planned> {
+    run.stops.get(i).and_then(|s| plan.nodes.get(s.node))
+}
+
+/// Where stop `i` stands.
+fn standing(run: &Run, plan: &Plan, i: usize) -> Option<Point> {
+    planned(run, plan, i).and_then(|n| n.placed)
+}
+
+/// The stops that stand next to stop `i`, over those that only join spans: not across a cut.
+fn wired_to(run: &Run, plan: &Plan, cut: &[bool], i: usize) -> Vec<usize> {
+    let count = run.stops.len();
+    [false, true]
+        .into_iter()
+        .filter_map(|forward| {
+            let mut here = i;
+            for _ in 0..count {
+                here = step(here, forward, count, run.ring)?;
+                if cut.get(here) == Some(&true) {
+                    return None;
+                }
+                if standing(run, plan, here).is_some() {
+                    return (here != i).then_some(here);
+                }
+            }
+            None
+        })
+        .collect()
+}
+
+/// Makes the pole of stop `i` an end pole; false if it finds no place as one.
+fn end_pole(run: &Run, plan: &mut Plan, field: &mut Field, cut: &[bool], i: usize) -> bool {
+    let Some(&stop) = run.stops.get(i) else {
+        return false;
+    };
+    let mut others: Vec<usize> = wired_to(run, plan, cut, i)
+        .into_iter()
+        .filter_map(|j| run.stops.get(j).map(|s| s.node))
+        .collect();
+    // a joint pole is wired to other lines as well
+    if plan.nodes.get(stop.node).is_some_and(|n| n.joint.is_some()) {
+        others.extend(
+            field
+                .adjacent(stop.node)
+                .iter()
+                .filter(|&&m| run.stops.iter().all(|s| s.node != m)),
+        );
+    }
+    field.make_end(plan, stop.node, &others)
+}
+
+/// The gap around the stop `start` without a pole, and the stops with one before and after it.
+fn gap_around(
+    run: &Run,
+    plan: &Plan,
+    visited: &mut [bool],
+    start: usize,
+) -> (Vec<usize>, [Option<usize>; 2]) {
+    let count = run.stops.len();
+    let mut gap = vec![start];
+    if let Some(seen) = visited.get_mut(start) {
+        *seen = true;
+    }
+    let ends = [false, true].map(|forward| {
+        let mut here = start;
+        while let Some(next) = step(here, forward, count, run.ring) {
+            if standing(run, plan, next).is_some() {
+                return Some(next);
+            }
+            if visited.get(next) != Some(&false) {
+                break;
+            }
+            if let Some(seen) = visited.get_mut(next) {
+                *seen = true;
+            }
+            gap.push(next);
+            here = next;
+        }
+        None
+    });
+    (gap, ends)
+}
+
 /// Turns the gaps of a run into joined spans or interruptions. The poles beside an interruption are made end poles;
 /// one that finds no place as one is part of the gap.
 fn resolve(run: &Run, plan: &mut Plan, field: &mut Field) -> Linked {
     let count = run.stops.len();
-    let node_of = |i: usize| run.stops.get(i).map(|s| s.node);
-    let alive = |plan: &Plan, i: usize| {
-        node_of(i)
-            .and_then(|n| plan.nodes.get(n))
-            .is_some_and(|n| n.placed.is_some())
-    };
     // the stops after which the line is cut: every dead stop of an interruption
     let mut cut = vec![false; count];
     let mut visited = vec![false; count];
     for start in 0..count {
-        if alive(plan, start) || visited.get(start) != Some(&false) {
+        if standing(run, plan, start).is_some() || visited.get(start) != Some(&false) {
             continue;
         }
-        // the whole gap around `start`
-        let mut gap = vec![start];
-        if let Some(seen) = visited.get_mut(start) {
-            *seen = true;
-        }
-        let mut ends = [None, None];
-        for (end, forward) in [(0, false), (1, true)] {
-            let mut here = start;
-            while let Some(next) = step(here, forward, count, run.ring) {
-                if visited.get(next) != Some(&false) && !alive(plan, next) {
-                    break;
-                }
-                if alive(plan, next) {
-                    if let Some(slot) = ends.get_mut(end) {
-                        *slot = Some(next);
-                    }
-                    break;
-                }
-                if let Some(seen) = visited.get_mut(next) {
-                    *seen = true;
-                }
-                gap.push(next);
-                here = next;
-            }
-        }
-        let droppable = gap.iter().all(|&i| {
-            node_of(i)
-                .and_then(|n| plan.nodes.get(n))
-                .is_some_and(|n| n.droppable)
-        });
-        let [before, after] = ends;
-        let joinable = droppable
-            && before
-                .zip(after)
-                .filter(|(a, b)| a != b)
-                .is_some_and(|(a, b)| {
-                    let at = |i: usize| {
-                        node_of(i)
-                            .and_then(|n| plan.nodes.get(n))
-                            .and_then(|n| n.placed)
-                    };
-                    at(a)
-                        .zip(at(b))
-                        .is_some_and(|(a, b)| distance(a, b) <= JOINED_MAX_M)
-                });
-        if joinable {
+        let (gap, [before, after]) = gap_around(run, plan, &mut visited, start);
+        let droppable = gap
+            .iter()
+            .all(|&i| planned(run, plan, i).is_some_and(|n| n.droppable));
+        let joined = before
+            .zip(after)
+            .filter(|(a, b)| a != b)
+            .and_then(|(a, b)| standing(run, plan, a).zip(standing(run, plan, b)));
+        if droppable && joined.is_some_and(|(a, b)| distance(a, b) <= JOINED_MAX_M) {
             continue;
         }
         for &i in &gap {
@@ -251,8 +292,7 @@ fn resolve(run: &Run, plan: &mut Plan, field: &mut Field) -> Linked {
         for (end, forward) in [(before, false), (after, true)] {
             let mut here = end;
             while let Some(i) = here {
-                let Some(node) = node_of(i) else { break };
-                if alive(plan, i) && field.make_end(plan, node) {
+                if standing(run, plan, i).is_some() && end_pole(run, plan, field, &cut, i) {
                     break;
                 }
                 if let Some(slot) = cut.get_mut(i) {
@@ -262,6 +302,19 @@ fn resolve(run: &Run, plan: &mut Plan, field: &mut Field) -> Linked {
                     *seen = true;
                 }
                 here = step(i, forward, count, run.ring).filter(|&n| cut.get(n) == Some(&false));
+            }
+        }
+    }
+    // a ring of two poles is one span between two ends
+    let left: Vec<usize> = (0..count)
+        .filter(|&i| cut.get(i) == Some(&false) && standing(run, plan, i).is_some())
+        .collect();
+    if run.ring && left.len() == 2 {
+        for i in left {
+            if !end_pole(run, plan, field, &cut, i)
+                && let Some(slot) = cut.get_mut(i)
+            {
+                *slot = true;
             }
         }
     }
@@ -309,7 +362,9 @@ fn linked(run: &Run, plan: &Plan, cut: &[bool]) -> Linked {
     Linked { pairs, interrupted }
 }
 
-/// The poles of the small lines, placed clear of what is built, and the spans between them (design 5.3). Lines of
+/// The poles of the small lines, placed clear of what is built, and the spans between them (design 5.3). A pole in
+/// the way is moved where both its spans stay at 90 m (91 m for a step to the side), else dropped if that joins
+/// its neighbours within 90 m, else moved where its spans stay at 126 m; only then is the line interrupted. Lines of
 /// high voltage are counted as dropped. The result does not depend on the order of `lines`.
 #[must_use]
 pub fn place_poles(lines: &[PowerLine], ground: &PoleGround<'_>) -> PowerNet {
@@ -326,7 +381,7 @@ pub fn place_poles(lines: &[PowerLine], ground: &PoleGround<'_>) -> PowerNet {
         dropped: plan.dropped,
         ..PowerNet::default()
     };
-    // the wires of each pole: the neighbour, the arm, and whether the pole is where the span ends
+    // the wires of each pole: the neighbour, and whether the pole is where the span ends
     let mut wired: BTreeMap<usize, Vec<(usize, bool)>> = BTreeMap::new();
     let mut spans = Vec::new();
     for (run, linked) in runs.iter().zip(&linked) {
@@ -345,6 +400,7 @@ pub fn place_poles(lines: &[PowerLine], ground: &PoleGround<'_>) -> PowerNet {
             spans.push((*a, *b, run.way));
         }
     }
+    let joint_yaws = face_joints(&plan, &mut spans);
     let mut index: BTreeMap<usize, usize> = BTreeMap::new();
     for (n, node) in plan.nodes.iter().enumerate() {
         let (Some(place), Some(wires_here)) = (node.placed, wired.get(&n)) else {
@@ -352,8 +408,11 @@ pub fn place_poles(lines: &[PowerLine], ground: &PoleGround<'_>) -> PowerNet {
             continue;
         };
         index.insert(n, net.poles.len());
-        net.poles
-            .push(pole(&plan, node, n, place, wires_here, ground));
+        let yaw = joint_yaws
+            .get(&n)
+            .copied()
+            .unwrap_or_else(|| plan::yaw(&plan, place, wires_here));
+        net.poles.push(pole(node, place, yaw, ground));
     }
     net.spans = spans
         .into_iter()
@@ -370,16 +429,63 @@ pub fn place_poles(lines: &[PowerLine], ground: &PoleGround<'_>) -> PowerNet {
     net
 }
 
-/// The pole of a placed node with its wires.
-fn pole(
-    plan: &Plan,
-    node: &Planned,
-    n: usize,
-    at: Point,
-    wires: &[(usize, bool)],
-    ground: &PoleGround<'_>,
-) -> Pole {
-    let yaw = plan::yaw(plan, n, at, wires);
+/// The heading of each joint pole of three lines, from where its neighbours stand (the planned place for an arm
+/// without a wire), and the lower arms of its spans by the side their neighbour is on.
+fn face_joints(plan: &Plan, spans: &mut [(Stop, Stop, i64)]) -> BTreeMap<usize, f64> {
+    let joints: BTreeMap<usize, (Point, [Point; 2], Point)> = plan
+        .nodes
+        .iter()
+        .enumerate()
+        .filter_map(|(n, node)| {
+            let joint = node.joint.as_ref()?;
+            Some((n, (node.placed?, joint.pair, joint.third?)))
+        })
+        .collect();
+    // the neighbour on each arm: the lower two, then the upper one
+    let mut wired: BTreeMap<usize, [Option<Point>; 3]> = BTreeMap::new();
+    for (a, b, _) in spans.iter() {
+        for (here, there) in [(a, b), (b, a)] {
+            if joints.contains_key(&here.node) {
+                let slot = match here.arm {
+                    Arm::LowerPlus => 0,
+                    Arm::LowerMinus => 1,
+                    Arm::Main => 2,
+                };
+                if let Some(at) = wired.entry(here.node).or_default().get_mut(slot) {
+                    *at = plan.nodes.get(there.node).and_then(|n| n.placed);
+                }
+            }
+        }
+    }
+    let mut yaws = BTreeMap::new();
+    let mut swapped = BTreeSet::new();
+    for (&n, &(at, [plus, minus], third)) in &joints {
+        let [p, m, t] = wired.get(&n).copied().unwrap_or_default();
+        let pair = [p.unwrap_or(plus), m.unwrap_or(minus)];
+        let (yaw, x_axis) = plan::joint_heading(at, pair, t.unwrap_or(third));
+        let [across_plus, across_minus] =
+            pair.map(|to| unit(at, to).map_or(0.0, |d| d.0 * x_axis.0 + d.1 * x_axis.1));
+        if across_minus > across_plus {
+            swapped.insert(n);
+        }
+        yaws.insert(n, yaw);
+    }
+    for (a, b, _) in spans {
+        for stop in [a, b] {
+            if swapped.contains(&stop.node) {
+                stop.arm = match stop.arm {
+                    Arm::LowerPlus => Arm::LowerMinus,
+                    Arm::LowerMinus => Arm::LowerPlus,
+                    Arm::Main => Arm::Main,
+                };
+            }
+        }
+    }
+    yaws
+}
+
+/// The pole of a placed node.
+fn pole(node: &Planned, at: Point, yaw: f64, ground: &PoleGround<'_>) -> Pole {
     Pole {
         id: node.id.clone(),
         at,

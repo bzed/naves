@@ -5,13 +5,13 @@
 
 use std::collections::BTreeMap;
 
-use super::plan::{Plan, Run};
+use super::plan::Plan;
 use super::{Point, PoleGround, distance, end_of, step, unit};
 use crate::fill::Form;
 use crate::power::models::{WOOD5, WOOD5_END};
 use crate::surround::{
-    ExclusionMask, FOLLOW_ANGLE_DEG, FOLLOW_REAL_M, Followed, Followers, KeepKind, KeptShape,
-    Surroundings, follow_point,
+    Course, ExclusionMask, FOLLOW_ANGLE_DEG, FOLLOW_REAL_M, Followed, Followers, KeepKind,
+    KeptShape, Surroundings,
 };
 
 /// What a pole keeps from the edge of a road, lot, building and the like, besides its own half width.
@@ -22,9 +22,12 @@ const KEEP_RAIL_M: f64 = 3.0;
 const KEEP_WATER_M: f64 = 0.1;
 /// Poles stay this far inside the map, like the lines at the edge.
 const EDGE_M: f64 = 1.0;
-/// No two poles are nearer.
+/// No two poles are nearer, nor nearer than their two half widths.
 const APART_M: f64 = 0.5;
-/// A move may not stretch a span beyond this (the longest the official maps have), unless it was longer.
+/// A move keeps a span at this where there is room (the margin is rounding), and a step to the side may add 1 m.
+const SPAN_SOFT_M: f64 = 90.0 + 1e-6;
+const SPAN_SIDE_M: f64 = 1.0;
+/// Else a span may be as long as this (the longest the official maps have).
 const SPAN_MAX_M: f64 = 126.0;
 /// The steps along the line, and the most of them.
 const ALONG_STEP_M: f64 = 1.0;
@@ -32,12 +35,45 @@ const ALONG_STEPS_MAX: u32 = 60;
 /// The steps to the side: 0.5 m to 4 m.
 const SIDE_STEP_M: f64 = 0.5;
 const SIDE_STEPS: u32 = 8;
-/// A line this close to the middle of a course is drawn on it.
+/// A pole within half the width of a course, and at least this near its middle, is drawn on it.
 const ON_COURSE_M: f64 = 1.0;
-/// The nudge off the middle of a course that picks the side.
-const NUDGE_M: f64 = 0.1;
+/// A road that was built this far from where it was drawn has moved.
+const MOVED_COURSE_M: f64 = 1.0;
+/// Below this share a direction says nothing about a side.
+const CLEAR_SIDE: f64 = 0.5;
 /// The side of a cell of the index of placed poles.
 const CELL_M: f64 = 8.0;
+
+/// The course a pole belongs to: the side of it the pole stays on.
+#[derive(Debug, Clone, Copy)]
+struct Home {
+    course: Course,
+    /// The pole is drawn on the course.
+    on_course: bool,
+    /// The side, as a unit vector from the course towards it.
+    normal: Point,
+}
+
+/// How far a span of a candidate place may go.
+#[derive(Debug, Clone, Copy)]
+struct Limit {
+    /// Along the line, or at its own place.
+    ahead_m: f64,
+    /// After a step to the side.
+    side_m: f64,
+}
+
+const SOFT: Limit = Limit {
+    ahead_m: SPAN_SOFT_M,
+    side_m: SPAN_SOFT_M + SPAN_SIDE_M,
+};
+const HARD: Limit = Limit {
+    ahead_m: SPAN_MAX_M,
+    side_m: SPAN_MAX_M,
+};
+
+/// A placed pole in the index: its node, half width and place.
+type Standing = (usize, f64, Point);
 
 /// What a pole is tried against: what is built and the other poles.
 pub(super) struct Field {
@@ -46,13 +82,15 @@ pub(super) struct Field {
     followers: Followers,
     /// One mask for each half width of a base.
     masks: Vec<(f64, ExclusionMask)>,
-    /// The placed poles by cell: node and place.
-    cells: BTreeMap<(i64, i64), Vec<(usize, Point)>>,
+    /// The placed poles by cell: node, half width and place.
+    cells: BTreeMap<(i64, i64), Vec<Standing>>,
     /// The nodes each node is wired to, as planned.
     around: Vec<Vec<usize>>,
     /// The direction of the line at each node.
     along: Vec<Point>,
-    /// The side of the line (1 left, -1 right) a node tries first.
+    /// The course beside each node.
+    homes: Vec<Option<Home>>,
+    /// The side of the line (1 left, -1 right) a node without a course tries first.
     side: Vec<f64>,
 }
 
@@ -119,6 +157,21 @@ fn side_of(d: Point, to: Point) -> f64 {
     }
 }
 
+fn dot(a: Point, b: Point) -> f64 {
+    a.0 * b.0 + a.1 * b.1
+}
+
+/// The direction of travel at a node whose line runs along `along`, towards `step`.
+fn travel(along: Point, step: Point) -> Point {
+    if dot(along, step) >= CLEAR_SIDE {
+        along
+    } else if dot(along, step) <= -CLEAR_SIDE {
+        (-along.0, -along.1)
+    } else {
+        step
+    }
+}
+
 impl Field {
     pub(super) fn new(ground: &PoleGround<'_>) -> Field {
         let size = ground.map_size_m;
@@ -134,8 +187,14 @@ impl Field {
             cells: BTreeMap::new(),
             around: Vec::new(),
             along: Vec::new(),
+            homes: Vec::new(),
             side: Vec::new(),
         }
+    }
+
+    /// The nodes wired to node `n`, as planned.
+    pub(super) fn adjacent(&self, n: usize) -> &[usize] {
+        self.around.get(n).map_or(&[], Vec::as_slice)
     }
 
     /// The nodes wired to each node and the direction of the line there.
@@ -178,34 +237,214 @@ impl Field {
         }
     }
 
-    /// The course the line is drawn along at `at`: the point on it and its direction turned the way of `along`.
-    fn beside(&self, at: Point, along: Point) -> Option<(Point, Point)> {
-        let (on, dir, _) = self
-            .followers
-            .course_near(at, FOLLOW_REAL_M * self.scale_h)?;
-        let cos = dir.0 * along.0 + dir.1 * along.1;
-        (cos.abs() >= FOLLOW_ANGLE_DEG.to_radians().cos()).then_some((on, dir))
+    /// The course beside the node, with the side the node is on.
+    fn home(&self, at: Point, along: Point) -> Option<Home> {
+        let course = self.followers.course_near(
+            at,
+            FOLLOW_REAL_M * self.scale_h,
+            along,
+            FOLLOW_ANGLE_DEG.to_radians().cos(),
+        )?;
+        let on_course = course.d <= course.half_m.max(ON_COURSE_M);
+        if !(on_course || course.inside) {
+            return None;
+        }
+        let normal = left(course.dir);
+        let side = if on_course {
+            1.0
+        } else {
+            side_of(course.dir, (at.0 - course.on.0, at.1 - course.on.1))
+        };
+        Some(Home {
+            course,
+            on_course,
+            normal: (side * normal.0, side * normal.1),
+        })
     }
 
-    /// Where the pole goes with the course beside it, if it moves at all; `side` picks the side for a line drawn on
-    /// the middle of it.
-    fn follow(&self, n: usize, at: Point, half_base_m: f64, side: f64) -> Option<Point> {
-        let along = *self.along.get(n)?;
-        let (on, _) = self.beside(at, along)?;
-        let from = if distance(at, on) < ON_COURSE_M {
-            let normal = left(along);
-            (
-                on.0 + side * NUDGE_M * normal.0,
-                on.1 + side * NUDGE_M * normal.1,
-            )
+    /// The wires, and ties between the poles at one joint: the end poles beside it meet there.
+    fn links(&self, plan: &Plan) -> Vec<Vec<usize>> {
+        let mut at_joint: BTreeMap<(u64, u64), Vec<usize>> = BTreeMap::new();
+        for (n, node) in plan.nodes.iter().enumerate() {
+            let joint = node
+                .joint
+                .as_ref()
+                .map(|_| node.at)
+                .or(node.beside.map(|(at, _)| at));
+            if let Some(at) = joint {
+                at_joint
+                    .entry((at.0.to_bits(), at.1.to_bits()))
+                    .or_default()
+                    .push(n);
+            }
+        }
+        let mut links = self.around.clone();
+        for group in at_joint.values() {
+            // all tied to the first on a course, not each to each
+            let hub = group.iter().find(|&&n| {
+                self.homes
+                    .get(n)
+                    .copied()
+                    .flatten()
+                    .is_some_and(|h| h.on_course)
+            });
+            let Some(&hub) = hub else {
+                continue;
+            };
+            for &n in group.iter().filter(|&&n| n != hub) {
+                for (from, to) in [(n, hub), (hub, n)] {
+                    if let Some(list) = links.get_mut(from) {
+                        list.push(to);
+                    }
+                }
+            }
+        }
+        links
+    }
+
+    /// Finds the course beside every node and one side for all that meet on it.
+    fn sides(&mut self, plan: &Plan) {
+        self.homes = plan
+            .nodes
+            .iter()
+            .zip(&self.along)
+            .map(|(node, &along)| self.home(node.at, along))
+            .collect();
+        let links = self.links(plan);
+        let on_course = |homes: &[Option<Home>], n: usize| {
+            homes.get(n).copied().flatten().filter(|h| h.on_course)
+        };
+        let mut visited = vec![false; plan.nodes.len()];
+        for root in 0..plan.nodes.len() {
+            if visited.get(root) != Some(&false) || on_course(&self.homes, root).is_none() {
+                continue;
+            }
+            let mut members = vec![root];
+            if let Some(seen) = visited.get_mut(root) {
+                *seen = true;
+            }
+            // the poles beside the course that are wired to it agree with a side, or not
+            let mut agree = [0_usize; 2];
+            let mut next = 0;
+            while let Some(&u) = members.get(next) {
+                next += 1;
+                for &v in links.get(u).into_iter().flatten() {
+                    let Some((home, side)) = self.carried(plan, u, v) else {
+                        continue;
+                    };
+                    if home.on_course {
+                        if visited.get(v) == Some(&false) {
+                            if let Some(seen) = visited.get_mut(v) {
+                                *seen = true;
+                            }
+                            if let Some(Some(slot)) = self.homes.get_mut(v) {
+                                slot.normal = side;
+                            }
+                            members.push(v);
+                        }
+                    } else if let Some(count) =
+                        agree.get_mut(usize::from(dot(side, home.normal) < 0.0))
+                    {
+                        *count += 1;
+                    }
+                }
+            }
+            self.choose(plan, &members, agree);
+        }
+    }
+
+    /// The course of `v` and the side of it that is the side of `u`, the way the line goes from one to the other;
+    /// `None` where the line says nothing about it.
+    fn carried(&self, plan: &Plan, u: usize, v: usize) -> Option<(Home, Point)> {
+        let (from, to) = (
+            self.homes.get(u).copied().flatten()?,
+            self.homes.get(v).copied().flatten()?,
+        );
+        let step = unit(plan.nodes.get(u)?.at, plan.nodes.get(v)?.at)?;
+        let here = dot(from.normal, left(travel(*self.along.get(u)?, step)));
+        if here.abs() < CLEAR_SIDE {
+            return None;
+        }
+        let normal = left(to.course.dir);
+        let there = dot(normal, left(travel(*self.along.get(v)?, step)));
+        let sign = if (there < 0.0) == (here < 0.0) {
+            1.0
         } else {
-            at
+            -1.0
+        };
+        Some((to, (sign * normal.0, sign * normal.1)))
+    }
+
+    /// Keeps or turns over the sides of the poles on a course: the side with a free place for more of them, then the
+    /// side of more of the poles beside the course.
+    fn choose(&mut self, plan: &Plan, members: &[usize], agree: [usize; 2]) {
+        let mut free = [0_usize; 2];
+        for &n in members {
+            let (Some(node), Some(home)) =
+                (plan.nodes.get(n), self.homes.get(n).copied().flatten())
+            else {
+                continue;
+            };
+            for (count, turn) in free.iter_mut().zip([1.0, -1.0]) {
+                let normal = (turn * home.normal.0, turn * home.normal.1);
+                *count += usize::from(
+                    self.follow(n, node.at, node.model.half_base_m, normal)
+                        .is_some(),
+                );
+            }
+        }
+        let [kept, turned] = free;
+        let [with, against] = agree;
+        if (turned, against) > (kept, with) {
+            for &n in members {
+                if let Some(Some(home)) = self.homes.get_mut(n) {
+                    home.normal = (-home.normal.0, -home.normal.1);
+                }
+            }
+        }
+    }
+
+    /// Where the pole goes from `from` with the course of node `n`, on the side `normal`, if it moves at all.
+    fn follow(&self, n: usize, from: Point, half_base_m: f64, normal: Point) -> Option<Point> {
+        let home = self.homes.get(n).copied().flatten()?;
+        let mut course = self.followers.course_near(
+            from,
+            FOLLOW_REAL_M * self.scale_h,
+            *self.along.get(n)?,
+            FOLLOW_ANGLE_DEG.to_radians().cos(),
+        )?;
+        course.d = home.course.d;
+        let side = if dot(left(course.dir), normal) < 0.0 {
+            -1.0
+        } else {
+            1.0
         };
         let mask = self.mask(half_base_m)?;
-        match follow_point(from, Form::Tree, &self.followers, mask, self.scale_h) {
+        match self.followers.follow_course(from, &course, side, mask) {
             Followed::Moved(to) => Some(to),
             Followed::Stays | Followed::Dropped => None,
         }
+    }
+
+    /// Whether `p` is on the side of the course that node `n` keeps to.
+    fn on_side(&self, n: usize, p: Point) -> bool {
+        let Some(home) = self.homes.get(n).copied().flatten() else {
+            return true;
+        };
+        // too far from the road to have crossed it
+        self.followers
+            .built_at(home.course.line(), p)
+            .is_none_or(|centre| dot((p.0 - centre.0, p.1 - centre.1), home.normal) > 0.0)
+    }
+
+    /// Whether the road of `course` was built to the side of where it was drawn.
+    fn moved(&self, course: &Course) -> bool {
+        self.followers
+            .built_at(course.line(), course.on)
+            .is_some_and(|built| {
+                let offset = (built.0 - course.on.0, built.1 - course.on.1);
+                dot(offset, left(course.dir)).abs() > MOVED_COURSE_M
+            })
     }
 
     fn mask(&self, half_base_m: f64) -> Option<&ExclusionMask> {
@@ -215,109 +454,142 @@ impl Field {
             .map(|(_, mask)| mask)
     }
 
-    /// For a line drawn on the middle of a road, rail or water: the side that is free for more of its poles.
-    fn vote(&self, run: &Run, plan: &Plan) -> Option<f64> {
-        let mut free = [0_usize; 2];
-        let mut on_course = false;
-        for stop in &run.stops {
-            let (Some(node), Some(&along)) = (plan.nodes.get(stop.node), self.along.get(stop.node))
-            else {
-                continue;
-            };
-            let near = self.beside(node.at, along);
-            if !near.is_some_and(|(on, _)| distance(node.at, on) < ON_COURSE_M) {
-                continue;
-            }
-            on_course = true;
-            for (slot, side) in free.iter_mut().zip([1.0, -1.0]) {
-                *slot += usize::from(
-                    self.follow(stop.node, node.at, node.model.half_base_m, side)
-                        .is_some(),
-                );
-            }
-        }
-        let [to_left, to_right] = free;
-        on_course.then_some(if to_right > to_left { -1.0 } else { 1.0 })
-    }
-
     /// Places every pole of the plan: the joint poles, then the lines in order.
     pub(super) fn place_all(&mut self, plan: &mut Plan) {
         self.neighbours(plan);
+        self.sides(plan);
         for n in 0..plan.nodes.len() {
             if plan.nodes.get(n).is_some_and(|node| node.joint.is_some()) {
-                self.place(plan, n, 1.0);
+                let around = self.adjacent(n).to_vec();
+                self.place(plan, n, &around, false);
             }
         }
         for r in 0..plan.runs.len() {
             let Some(run) = plan.runs.get(r) else {
                 continue;
             };
-            let vote = self.vote(run, plan);
+            let ring = run.ring;
             let nodes: Vec<usize> = run.stops.iter().map(|s| s.node).collect();
+            let count = nodes.len();
             // the side of the pole before, for one that has to go sideways
-            let mut side = vote.unwrap_or(1.0);
-            for n in nodes {
+            let mut side = 1.0;
+            let mut last: Option<usize> = None;
+            for (i, &n) in nodes.iter().enumerate() {
                 let Some(node) = plan.nodes.get(n) else {
                     continue;
                 };
                 if node.joint.is_some() || node.placed.is_some() {
+                    if node.placed.is_some() {
+                        last = Some(n);
+                    }
                     continue;
                 }
-                let at = node.at;
-                self.place(plan, n, vote.unwrap_or(side));
-                if let Some(placed) = plan.nodes.get(n).and_then(|node| node.placed)
-                    && distance(placed, at) > APART_M
-                    && let Some(&along) = self.along.get(n)
-                {
-                    let offset = (placed.0 - at.0, placed.1 - at.1);
-                    let across = along.0 * offset.1 - along.1 * offset.0;
-                    if across.abs() > APART_M {
-                        side = side_of(along, offset);
+                let (at, droppable) = (node.at, node.droppable);
+                let stop = |forward| {
+                    step(i, forward, count, ring)
+                        .and_then(|j| nodes.get(j))
+                        .copied()
+                };
+                // the pole before, unless the gap to it is too long to join
+                let close = |m: &usize| {
+                    plan.nodes
+                        .get(*m)
+                        .and_then(|n| n.placed)
+                        .is_some_and(|p| distance(p, at) <= SPAN_SOFT_M)
+                };
+                let previous = stop(false);
+                let before = previous
+                    .filter(|&m| Some(m) == last)
+                    .or_else(|| last.filter(close))
+                    .or(previous);
+                let next = stop(true);
+                let around: Vec<usize> =
+                    before.into_iter().chain(next).filter(|&m| m != n).collect();
+                // dropping it comes before a long span
+                let joinable = droppable
+                    && last.zip(next).is_some_and(|(a, b)| {
+                        let place = |m: usize| plan.nodes.get(m).map(|n| n.placed.unwrap_or(n.at));
+                        place(a)
+                            .zip(place(b))
+                            .is_some_and(|(a, b)| distance(a, b) <= SPAN_SOFT_M)
+                    });
+                if let Some(slot) = self.side.get_mut(n) {
+                    *slot = side;
+                }
+                self.place(plan, n, &around, joinable);
+                if let Some(placed) = plan.nodes.get(n).and_then(|node| node.placed) {
+                    last = Some(n);
+                    if distance(placed, at) > APART_M
+                        && let Some(&along) = self.along.get(n)
+                    {
+                        let offset = (placed.0 - at.0, placed.1 - at.1);
+                        let across = along.0 * offset.1 - along.1 * offset.0;
+                        if across.abs() > APART_M {
+                            side = side_of(along, offset);
+                        }
                     }
                 }
             }
         }
     }
 
-    /// Places node `n`, or leaves it without a place.
-    fn place(&mut self, plan: &mut Plan, n: usize, side: f64) {
-        if let Some(slot) = self.side.get_mut(n) {
-            *slot = side;
-        }
-        let found = self.find(plan, n);
+    /// Places node `n`, wired to `around`, or leaves it without a place: with spans of 90 m where there is room,
+    /// else, unless dropping it joins its neighbours (`joinable`), with longer ones.
+    fn place(&mut self, plan: &mut Plan, n: usize, around: &[usize], joinable: bool) {
+        let found = self.find(plan, n, around, SOFT).or_else(|| {
+            (!joinable)
+                .then(|| self.find(plan, n, around, HARD))
+                .flatten()
+        });
         if let Some(node) = plan.nodes.get_mut(n) {
             node.placed = found;
-        }
-        if let Some(at) = found {
-            self.cells
-                .entry((cell(at.0), cell(at.1)))
-                .or_default()
-                .push((n, at));
+            if let Some(at) = found {
+                self.cells
+                    .entry((cell(at.0), cell(at.1)))
+                    .or_default()
+                    .push((n, node.model.half_base_m, at));
+            }
         }
     }
 
-    /// Makes the placed pole `n` an end pole, which needs a wider base; false if it finds no place as one.
-    pub(super) fn make_end(&mut self, plan: &mut Plan, n: usize) -> bool {
+    /// Makes the placed pole `n` an end pole, which needs a wider base, wired to `around`; false if it finds no
+    /// place as one. A joint pole of three lines stays as it is, one that two lines share stays where it was if it
+    /// finds no place.
+    pub(super) fn make_end(&mut self, plan: &mut Plan, n: usize, around: &[usize]) -> bool {
         let Some(node) = plan.nodes.get_mut(n) else {
             return false;
         };
-        let model = end_of(node.model);
-        if node.joint.is_some() || model.path == node.model.path {
-            return node.placed.is_some();
+        let (old_model, old_place) = (node.model, node.placed);
+        let shared = node.joint.is_some();
+        let model = end_of(old_model);
+        if node.joint.as_ref().is_some_and(|j| j.third.is_some()) || model.path == old_model.path {
+            return old_place.is_some();
         }
         node.model = model;
         if let Some(at) = node.placed.take()
             && let Some(list) = self.cells.get_mut(&(cell(at.0), cell(at.1)))
         {
-            list.retain(|&(m, _)| m != n);
+            list.retain(|&(m, _, _)| m != n);
         }
-        let side = self.side.get(n).copied().unwrap_or(1.0);
-        self.place(plan, n, side);
-        plan.nodes.get(n).is_some_and(|node| node.placed.is_some())
+        self.place(plan, n, around, false);
+        let Some(node) = plan.nodes.get_mut(n) else {
+            return false;
+        };
+        if node.placed.is_none() && shared {
+            node.model = old_model;
+            node.placed = old_place;
+            if let Some(at) = old_place {
+                self.cells
+                    .entry((cell(at.0), cell(at.1)))
+                    .or_default()
+                    .push((n, old_model.half_base_m, at));
+            }
+        }
+        node.placed.is_some()
     }
 
-    /// Whether node `n` may stand at `p`.
-    fn free(&self, plan: &Plan, n: usize, p: Point) -> bool {
+    /// Whether node `n`, wired to `around`, may stand at `p` with spans up to `limit_m`.
+    fn free(&self, plan: &Plan, n: usize, around: &[usize], p: Point, limit_m: f64) -> bool {
         let inside = |v: f64| (EDGE_M..=self.size - EDGE_M).contains(&v);
         let Some(node) = plan.nodes.get(n) else {
             return false;
@@ -325,8 +597,9 @@ impl Field {
         if !(inside(p.0) && inside(p.1)) {
             return false;
         }
+        let half = node.model.half_base_m;
         if self
-            .mask(node.model.half_base_m)
+            .mask(half)
             .is_none_or(|mask| mask.blocked(p, Form::Tree))
         {
             return false;
@@ -336,7 +609,7 @@ impl Field {
             .flat_map(|i| (j - 1..=j + 1).map(move |j| (i, j)))
             .filter_map(|key| self.cells.get(&key))
             .flatten()
-            .any(|&(m, at)| m != n && distance(at, p) < APART_M);
+            .any(|&(m, other, at)| m != n && distance(at, p) < APART_M.max(half + other));
         if crowded {
             return false;
         }
@@ -348,7 +621,7 @@ impl Field {
             }
         }
         // not past a neighbour, and no span grown too long
-        self.around.get(n).into_iter().flatten().all(|&m| {
+        around.iter().all(|&m| {
             let Some(other) = plan.nodes.get(m) else {
                 return true;
             };
@@ -356,27 +629,40 @@ impl Field {
             let length = distance(p, at);
             let ahead =
                 (p.0 - at.0) * (node.at.0 - other.at.0) + (p.1 - at.1) * (node.at.1 - other.at.1);
-            length >= APART_M
+            // a span the line already has may be as long as it is
+            let allowed = if self.adjacent(n).contains(&m) {
+                limit_m.max(distance(node.at, other.at))
+            } else {
+                limit_m
+            };
+            length >= APART_M.max(half + other.model.half_base_m)
                 && ahead > 0.0
-                && length <= SPAN_MAX_M.max(distance(node.at, other.at))
+                && length <= allowed
         })
     }
 
-    /// The first free place of node `n`: with the course beside it, its own, along the line, to the side, both, and
-    /// at last with the course on its other side.
-    fn find(&self, plan: &Plan, n: usize) -> Option<Point> {
+    /// The first free place of node `n`: with the course beside it if that moved or the pole is in its way, its own,
+    /// along the line, to the side, both, with the course from further along, all on its side of the course, and at
+    /// last with the course on the other side.
+    fn find(&self, plan: &Plan, n: usize, around: &[usize], limit: Limit) -> Option<Point> {
         let node = plan.nodes.get(n)?;
         let at = node.at;
-        let side = self.side.get(n).copied().unwrap_or(1.0);
-        if let Some(moved) = self.follow(n, at, node.model.half_base_m, side)
-            && self.free(plan, n, moved)
+        let half = node.model.half_base_m;
+        let home = self.homes.get(n).copied().flatten();
+        let free = |p: Point, m: f64| self.free(plan, n, around, p, m);
+        let kept = |p: Point, m: f64| free(p, m) && self.on_side(n, p);
+        let goes_with = home.filter(|h| {
+            self.moved(&h.course) || self.mask(half).is_some_and(|m| m.blocked(at, Form::Tree))
+        });
+        if let Some(home) = goes_with
+            && let Some(moved) = self.follow(n, at, half, home.normal)
+            && free(moved, limit.side_m)
         {
             return Some(moved);
         }
-        if self.free(plan, n, at) {
+        if kept(at, limit.ahead_m) {
             return Some(at);
         }
-        let around = self.around.get(n)?;
         let others = || around.iter().filter_map(|&m| plan.nodes.get(m));
         let mut dirs: Vec<Point> = others().filter_map(|o| unit(at, o.at)).collect();
         // an end pole may move on beyond the end
@@ -396,25 +682,37 @@ impl Field {
             .take_while(|&m| m <= third)
             .flat_map(|m| dirs.iter().map(move |d| (at.0 + m * d.0, at.1 + m * d.1)))
             .collect();
-        if let Some(&p) = alongs.iter().find(|&&p| self.free(plan, n, p)) {
+        if let Some(&p) = alongs.iter().find(|&&p| kept(p, limit.ahead_m)) {
             return Some(p);
         }
+        let side = home.map_or_else(
+            || self.side.get(n).copied().unwrap_or(1.0),
+            |h| side_of(*self.along.get(n).unwrap_or(&h.course.dir), h.normal),
+        );
         let normal = left(*self.along.get(n)?);
         let sides: Vec<f64> = (1..=SIDE_STEPS)
             .map(|k| f64::from(k) * SIDE_STEP_M)
             .flat_map(|m| [side * m, -side * m])
             .collect();
-        std::iter::once(at)
-            .chain(alongs)
+        let sideways = std::iter::once(at)
+            .chain(alongs.iter().copied())
             .flat_map(|from| {
                 sides
                     .iter()
                     .map(move |&m| (from.0 + m * normal.0, from.1 + m * normal.1))
             })
-            .find(|&p| self.free(plan, n, p))
-            .or_else(|| {
-                self.follow(n, at, node.model.half_base_m, -side)
-                    .filter(|&p| self.free(plan, n, p))
+            .find(|&p| kept(p, limit.side_m));
+        if sideways.is_some() {
+            return sideways;
+        }
+        let home = home?;
+        [home.normal, (-home.normal.0, -home.normal.1)]
+            .into_iter()
+            .find_map(|normal| {
+                std::iter::once(at)
+                    .chain(alongs.iter().copied())
+                    .filter_map(|from| self.follow(n, from, half, normal))
+                    .find(|&p| free(p, limit.side_m))
             })
     }
 }

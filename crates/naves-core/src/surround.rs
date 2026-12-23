@@ -17,6 +17,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use naves_formats::osm::{MemberType, OsmData};
 
 pub use earthwork::{Earthwork, GROUND_FROM_M, YOUNG_ONLY_FROM_M, earthwork_ground};
+pub(crate) use follow::Course;
 pub use follow::{
     FOLLOW_ANGLE_DEG, FOLLOW_GAP_M, FOLLOW_REAL_M, FOLLOW_SEARCH_M, Followed, FollowedLine,
     Followers, follow_line, follow_point,
