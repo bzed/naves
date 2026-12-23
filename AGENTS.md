@@ -42,11 +42,16 @@ builds with `--locked`.
 - Temporary files and folders are made with random names (`tempfile` crate or `mktemp -d`), never at a fixed
   path in `/tmp` or `/var/tmp` (symlink attacks). Build output stays in the checkout (`target/`).
 - Worktrees go under the main checkout, `.worktrees/<name>` (git-ignored), each with its own `target/`;
-  `git worktree remove` deletes the build with it. To start without rebuilding every dependency, copy the
-  main checkout's build on a copy-on-write filesystem (btrfs, XFS):
-  `mkdir -p .worktrees/<name>/target && cp -a --reflink=always target/debug .worktrees/<name>/target/`.
+  `git worktree remove` deletes the build with it. On btrfs make `target/` a subvolume of its own before the first
+  build (no root needed): `btrfs subvolume create .worktrees/<name>/target`, elsewhere `mkdir`. Snapshots of `/home`
+  leave nested subvolumes out; otherwise they keep every deleted build file, and that has filled the disk. To start
+  without rebuilding every dependency, copy the main checkout's build on a copy-on-write filesystem (btrfs, XFS):
+  `cp -a --reflink=always target/debug .worktrees/<name>/target/`.
   Never fall back to a plain copy (`--reflink=auto`): the build is hundreds of GB. Cargo rebuilds the
   workspace crates in the new worktree (its files are newer) and reuses the dependencies.
+- Agents build and test with `CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_INCREMENTAL=0`: a full test
+  build then writes about 2 GB instead of more than 100 GB. Check `df -h` before a full build. Leave the variables out
+  only for a build that needs debug info, and for `target/debug/naves` in the main checkout.
 - Local DayZ test servers never use the default ports.
 - Linux first; everything except clearly marked platform code must also build on Windows.
 - **Reuse before you write:** check for an existing crate before implementing anything, and review it
@@ -116,10 +121,12 @@ skill has `make-server-tree.sh`, `free-ports.sh` and `dayz-client-headless.sh`).
 ## Coverage
 
 - Total line coverage stays **at or above 85 %** (`COVERAGE_MIN` in the `Makefile`, measured with
-  `cargo llvm-cov`). A change must not lower it.
-- CI uploads the report to **Codecov** with `codecov/codecov-action` **v7 or newer**. `codecov.yml`:
-  - `project`, pull requests: `target: auto`, `threshold: 1%`. A pull request may lower total coverage by up
-    to 1 %;
+  `cargo llvm-cov nextest`). A change must not lower it. `make cover` and `make coverage-check` need `cargo-nextest`
+  (`cargo install cargo-nextest --locked`).
+- CI measures the coverage only on pushes to `main` (maintainer decision 2026-12-23, "for now"); after a merge,
+  look at that job, and when it is red, fixing it comes before other work. It uploads the report to **Codecov**
+  with `codecov/codecov-action` **v7 or newer**. Both Codecov checks therefore appear only on commits of `main`,
+  and a red one is treated like a red job. `codecov.yml`:
   - `project`, `main`: `target: auto`, `threshold: 0.1%`. A push to `main` may differ from its parent by the
     noise of a run (a few lines are reached or not depending on timing; 0.02 % has been seen), not by more
     (and `make cover` in CI still enforces the 85 % floor);
@@ -248,9 +255,9 @@ and each crate has `lints.workspace = true`.
 ## Before pushing
 
 Run **`make fastcheck`** by default, after every change and before every push. It must pass. The full
-`make check` runs in CI on every pull request to `main` (and on every push to `main`); a pull request is merged
-only when that CI run is green. Run `make check` locally only when you need its extra steps (fuzzing, coverage)
-before CI, e.g. after a change to a parser or when coverage is close to the floor.
+`make check` runs in CI on `main`; pull requests run all of it except the coverage. A pull request is merged
+only when its CI run is green. When a change may lower coverage, run `make coverage-check` locally first, e.g.
+after a change to a parser or when coverage is close to the floor.
 
 `make check` runs these steps:
 
@@ -263,7 +270,7 @@ before CI, e.g. after a change to a parser or when coverage is close to the floo
 | dependencies | `make deny` | `cargo deny check`: licences, advisories, bans, sources |
 | tests | `make test` | `cargo test --workspace --all-targets --locked` plus doctests; includes fuzz seeds |
 | fuzzing | `make fuzz` | `cargo +nightly fuzz`, 10 s per target |
-| coverage | `make coverage-check` | `cargo llvm-cov`; **total coverage must stay at or above 85 %** |
+| coverage | `make coverage-check` | `cargo llvm-cov nextest`; **total coverage must stay at or above 85 %** |
 | user docs | `make docs` | `mdbook build docs/manual`, broken links fail the build |
 
 `make fastcheck` (`tools/fastcheck/`) runs only what the changes since the merge base with `main` can affect
@@ -271,7 +278,7 @@ before CI, e.g. after a change to a parser or when coverage is close to the floo
 changed crates and every crate that uses them; `deny` after a manifest or lock change; the Python tests after a
 change under `tools/`; the book after a change to the manual. Files outside the crates that the build reads
 (fixtures, fuzz seeds, toolchain, lint settings, `Makefile`) test the whole workspace. It never fuzzes or
-measures coverage; that is left to `make check` in CI.
+measures coverage; that is left to CI: fuzzing on pull requests, coverage on `main`.
 
 CI additionally runs **CodeQL** (`.github/workflows/codeql.yml`, languages `rust` and `actions`) on
 every push and pull request to `main` and weekly. New CodeQL alerts block the merge; fix them, or
