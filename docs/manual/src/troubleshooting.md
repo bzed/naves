@@ -184,15 +184,15 @@ attachment points for wires. Restore the pole, move what is in its way, or use o
 
 **`power_span_without_wires` (warning)**
 Two poles stand without wires between them: the wires would hang too low over a road, rail or the ground, or cross
-another line too closely, and nothing the build tried helped; or your edit left the poles too close together or
-turned a pole so that it cannot hold the line. A missing wire is better than one that stops a truck. Move one of the
-two poles to higher ground or turn it.
+another line too closely, and nothing the build tried helped; or your edit left the poles too close together, or
+replaced a joint pole, where lines meet, by a plain one, on which the third line cannot hang. A missing wire is better
+than one that stops a truck. Move one of the two poles to higher ground, or restore the pole you replaced.
 
 **`power_wire_low` (warning)**
 After an edit of yours a wire hangs lower than it should (6 m over a road, lot or bridge deck, 7 m over a rail, 5 m
 over the ground, 1 m over another line) or is longer than the 126 m of the official maps. It is built all the same:
-look at it and decide. The finding also tells of a wire that passes over a model you placed; nothing is changed
-there.
+look at it and decide. The finding also tells of wires that pass over a model you placed, with their height above the
+ground; check that they clear it. Nothing is changed there.
 
 ## Roads
 

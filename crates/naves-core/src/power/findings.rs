@@ -124,7 +124,49 @@ impl<'a> Models<'a> {
     }
 }
 
-/// The lowest height of the wires of span `i` over the ground where they pass over `outline`, and the place.
+/// The shares of the way from `a` to `b` at which the segment may enter or leave the outline: where it crosses an
+/// edge, and where it passes an end of one.
+fn marks(outline: &Outline, a: Point, b: Point) -> Vec<f64> {
+    let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+    let long = dx * dx + dy * dy;
+    let mut out = Vec::new();
+    let mut edge = |p: Point, q: Point| {
+        let (ex, ey) = (q.0 - p.0, q.1 - p.1);
+        let across = dx * ey - dy * ex;
+        if across.abs() > 1e-9 {
+            let share = ((p.0 - a.0) * ey - (p.1 - a.1) * ex) / across;
+            let other = ((p.0 - a.0) * dy - (p.1 - a.1) * dx) / across;
+            if (0.0..=1.0).contains(&other) {
+                out.push(share);
+            }
+        }
+        if long > 0.0 {
+            for end in [p, q] {
+                out.push(((end.0 - a.0) * dx + (end.1 - a.1) * dy) / long);
+            }
+        }
+    };
+    match outline {
+        Outline::Ring { outer, holes } => {
+            for ring in std::iter::once(outer).chain(holes) {
+                for (&p, &q) in ring.iter().zip(ring.iter().cycle().skip(1)) {
+                    edge(p, q);
+                }
+            }
+        }
+        Outline::Strip { line, .. } => {
+            for (&p, &q) in line.iter().zip(line.iter().skip(1)) {
+                edge(p, q);
+            }
+        }
+    }
+    out.retain(|share| (0.0..=1.0).contains(share));
+    out
+}
+
+/// The lowest height of the wires of span `i` over the ground where they pass over `outline`, and the place. Each
+/// conductor is looked at every metre and at every place where it meets the outline, and between those, so that no
+/// narrow model is passed over.
 fn over_model(
     net: &PowerNet,
     i: usize,
@@ -134,7 +176,9 @@ fn over_model(
     let class = net.spans.get(i)?.class;
     let mut found: Option<(f64, Point)> = None;
     for [a, b] in span_conductors(net, i)? {
-        let steps = ((b[0] - a[0]).hypot(b[2] - a[2]) / SAMPLE_M)
+        let (from, to) = ((a[0], a[2]), (b[0], b[2]));
+        let place = |t: f64| (from.0 + t * (to.0 - from.0), from.1 + t * (to.1 - from.1));
+        let steps = ((to.0 - from.0).hypot(to.1 - from.1) / SAMPLE_M)
             .ceil()
             .clamp(1.0, SAMPLES_MAX);
         #[expect(
@@ -143,15 +187,25 @@ fn over_model(
             reason = "a whole number from 1 to SAMPLES_MAX"
         )]
         let steps = steps as u32;
-        for k in 0..=steps {
-            let t = f64::from(k) / f64::from(steps);
-            let at = (a[0] + t * (b[0] - a[0]), a[2] + t * (b[2] - a[2]));
-            if !over(outline, at) {
-                continue;
-            }
+        let mut shares = marks(outline, from, to);
+        shares.extend((0..=steps).map(|k| f64::from(k) / f64::from(steps)));
+        shares.sort_by(f64::total_cmp);
+        let mut look = |t: f64| {
+            let at = place(t);
             let height = wire_height(a, b, class, t) - heightmap.sample_game(at.0, at.1);
             if found.is_none_or(|(h, _)| height < h) {
                 found = Some((height, at));
+            }
+        };
+        for &t in shares.iter().filter(|&&t| over(outline, place(t))) {
+            look(t);
+        }
+        for (&t0, &t1) in shares.iter().zip(shares.iter().skip(1)) {
+            let middle = t0.midpoint(t1);
+            if over(outline, place(middle)) {
+                for t in [t0, middle, t1] {
+                    look(t);
+                }
             }
         }
     }
@@ -162,8 +216,25 @@ fn violation(rule: Rule, at: Point, message: String) -> Violation {
     Violation { rule, at, message }
 }
 
+/// A height for a finding, rounded down to a decimal, so that one that is too low never reads as enough.
+fn down(height: f64) -> f64 {
+    (height * 10.0).floor() / 10.0
+}
+
+/// A length for a finding, rounded up to a decimal, so that one that is too long never reads as the longest; the margin
+/// is rounding.
+fn up(length: f64) -> f64 {
+    ((length - 1e-6) * 10.0).ceil() / 10.0
+}
+
 fn low(at: Point, height: f64, what: &str, need: f64) -> Violation {
-    let message = if height.is_finite() {
+    let height = down(height);
+    let message = if height.is_finite() && height < 0.0 {
+        let below = -height;
+        format!(
+            "The wires run {below:.1} m below the top of {what}, {need} m over it are needed; an edited pole is why"
+        )
+    } else if height.is_finite() {
         format!(
             "The wires hang {height:.1} m over {what}, {need} m are needed; an edited pole is why"
         )
@@ -206,8 +277,10 @@ pub(super) fn findings(
                     Rule::PowerSpanWithoutWires,
                     middle,
                     format!(
-                        "The span of {length:.0} m from {} to {} gets no wires",
-                        a.id, b.id
+                        "The span of {:.1} m from {} to {} gets no wires",
+                        up(length),
+                        a.id,
+                        b.id
                     ),
                 ));
             }
@@ -221,7 +294,8 @@ pub(super) fn findings(
                 Rule::PowerWireLow,
                 middle,
                 format!(
-                    "The wires span {length:.0} m, more than the 126 m of the official maps; an edited pole is why"
+                    "The wires span {:.1} m, more than the 126 m of the official maps; an edited pole is why",
+                    up(length)
                 ),
             ));
         }
@@ -233,11 +307,14 @@ pub(super) fn findings(
         });
         for shape in reach.into_iter().flat_map(|b| models.near(b)) {
             if let Some((height, at)) = over_model(net, i, &shape.outline, heightmap) {
+                let height = down(height);
+                let side = if height < 0.0 { "below" } else { "above" };
                 out.push(violation(
                     Rule::PowerWireLow,
                     at,
                     format!(
-                        "The wires hang {height:.1} m over a placed model; it is only reported"
+                        "The wires pass over a placed model, {:.1} m {side} the ground; check that they clear it",
+                        height.abs()
                     ),
                 ));
             }
@@ -250,4 +327,21 @@ pub(super) fn findings(
     }
     sort_violations(&mut out);
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::low;
+
+    #[test]
+    fn a_height_is_rounded_down() {
+        assert_eq!(
+            low((0.0, 0.0), 4.97, "the ground", 5.0).message,
+            "The wires hang 4.9 m over the ground, 5 m are needed; an edited pole is why"
+        );
+        assert_eq!(
+            low((0.0, 0.0), -4.04, "a bridge deck", 6.0).message,
+            "The wires run 4.1 m below the top of a bridge deck, 6 m over it are needed; an edited pole is why"
+        );
+    }
 }

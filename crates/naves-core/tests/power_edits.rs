@@ -13,7 +13,7 @@
 use naves_core::heightmap::{Heightmap, MapGeo};
 use naves_core::objects::{ObjectId, Override, PinnedEdit};
 use naves_core::power::clearance::DeckSurface;
-use naves_core::power::poles::{Pole, PoleGround, PowerNet};
+use naves_core::power::poles::{Arm, Pole, PoleGround, PowerNet};
 use naves_core::power::wires::{WIRE, WIRE_MAIN, WirePiece, net_wires, span_conductors};
 use naves_core::power::{PowerBuilt, PowerInput, PowerReport, build};
 use naves_core::project::Project;
@@ -595,7 +595,7 @@ fn a_move_past_126_m_is_built_and_reported() {
     let after = world.build(&scene, &[moved(p, (250.0, 500.0))]);
     assert!(after.net.spans[0].wired);
     assert_eq!(count(&after, Rule::PowerWireLow), 1);
-    assert!(message(&after, Rule::PowerWireLow).contains("150 m"));
+    assert!(message(&after, Rule::PowerWireLow).contains("150.0 m"));
 }
 
 #[test]
@@ -642,7 +642,10 @@ fn a_wire_over_a_placed_model_is_only_reported() {
     assert!(built.net.spans[0].wired);
     assert_eq!(built.violations.len(), 1, "{:#?}", built.violations);
     assert_eq!(built.violations[0].rule, Rule::PowerWireLow);
-    assert!(built.violations[0].message.contains("a placed model"));
+    assert_eq!(
+        built.violations[0].message,
+        "The wires pass over a placed model, 7.9 m above the ground; check that they clear it"
+    );
     let at = built.violations[0].at;
     assert!((120.0..=140.0).contains(&at.0), "{at:?}");
 }
@@ -824,4 +827,199 @@ fn a_pole_moved_onto_its_neighbour_leaves_a_span_without_wires() {
     assert_eq!(after.wires.len(), 3);
     assert_eq!(count(&after, Rule::PowerSpanWithoutWires), 1);
     wires_fit(&after);
+}
+
+/// The lines on the lower arm of every joint pole hang on the side they leave to.
+fn arms_point_to_their_lines(net: &PowerNet) {
+    for (n, p) in net
+        .poles
+        .iter()
+        .enumerate()
+        .filter(|(_, p)| p.model == WOOD5_J)
+    {
+        // how far across the pole the neighbour on each lower arm lies, towards the +x side
+        let mut across = [None, None];
+        for span in &net.spans {
+            for ((here, arm), (there, _)) in [(span.from, span.to), (span.to, span.from)] {
+                if here != n || arm == Arm::Main {
+                    continue;
+                }
+                let to = net.poles[there].at;
+                let (dx, dy) = (to.0 - p.at.0, to.1 - p.at.1);
+                let x = (dx * p.yaw.cos() - dy * p.yaw.sin()) / dx.hypot(dy);
+                across[usize::from(arm == Arm::LowerMinus)] = Some(x);
+            }
+        }
+        let [plus, minus] = across.map(|a: Option<f64>| a.unwrap_or(0.0));
+        assert!(plus >= minus - 1e-9, "{across:?} in {net:#?}");
+    }
+}
+
+#[test]
+fn a_joint_whose_third_line_changes_sides_keeps_its_lines_on_their_arms() {
+    let world = World::flat();
+    let before = world.build(&star(), &[]);
+    arms_point_to_their_lines(&before.net);
+    let end = pole(&before.net, "power/node/4/0");
+    let after = world.build(&star(), &[moved(end, (300.0, 250.0))]);
+    let joint = after.net.poles.iter().find(|p| p.joint).expect("a joint");
+    assert!(joint.yaw.cos() < -0.99, "{joint:?}");
+    arms_point_to_their_lines(&after.net);
+    wires_fit(&after);
+    uncrossed(&after.net);
+}
+
+#[test]
+fn a_joint_turned_round_keeps_its_lines_on_their_arms() {
+    let world = World::flat();
+    let before = world.build(&star(), &[]);
+    let joint = before.net.poles.iter().find(|p| p.joint).expect("a joint");
+    let edit = turned(joint, joint.yaw + std::f64::consts::PI);
+    let after = world.build(&star(), &[edit]);
+    arms_point_to_their_lines(&after.net);
+    wires_fit(&after);
+}
+
+#[test]
+fn a_neighbour_moved_across_the_joint_changes_arms() {
+    let world = World::flat();
+    let mut bent = star();
+    bent.pole(3, 360.0, 320.0);
+    let before = world.build(&bent, &[]);
+    // the western neighbour goes to the east, farther that way than the eastern one
+    let p = pole(&before.net, "power/node/2/0");
+    let after = world.build(&bent, &[moved(p, (360.0, 290.0))]);
+    arms_point_to_their_lines(&after.net);
+    wires_fit(&after);
+}
+
+#[test]
+fn the_one_line_left_on_a_lower_arm_takes_the_nearer_arm() {
+    let world = World::flat();
+    let before = world.build(&star(), &[]);
+    let of = |n: &str| pole(&before.net, n);
+    let gone = deleted(of("power/node/3/0"));
+    let after = world.build(
+        &star(),
+        &[gone, moved(of("power/node/2/0"), (360.0, 300.0))],
+    );
+    arms_point_to_their_lines(&after.net);
+    wires_fit(&after);
+}
+
+/// A pole keeps what the user set; one that was only replaced or moved goes on facing its lines.
+#[test]
+fn edited_neighbours_go_on_facing_their_lines() {
+    let scene = line(&[100.0, 160.0, 220.0, 280.0]);
+    let world = World::flat();
+    let before = world.build(&scene, &[]);
+    let of = |n: &str| pole(&before.net, n);
+    let bent = (220.0, 560.0);
+    let after = world.build(
+        &scene,
+        &[
+            replaced(of("power/node/2/0"), WOOD5),
+            moved(of("power/node/3/0"), bent),
+        ],
+    );
+    let two = pole(&after.net, "power/node/2/0");
+    assert!((two.yaw - 67.5_f64.to_radians()).abs() < 0.01, "{two:?}");
+    // both moved: each faces where the other now is
+    let after = world.build(
+        &scene,
+        &[
+            moved(of("power/node/2/0"), (160.0, 530.0)),
+            moved(of("power/node/3/0"), bent),
+        ],
+    );
+    let two = pole(&after.net, "power/node/2/0");
+    assert!(
+        (two.yaw - of("power/node/2/0").yaw).abs() > 0.3 && two.at == (160.0, 530.0),
+        "{two:?}"
+    );
+}
+
+#[test]
+fn a_length_is_rounded_up() {
+    let scene = line(&[100.0, 180.0]);
+    let world = World::flat();
+    let before = world.build(&scene, &[]);
+    let p = pole(&before.net, "power/node/2/0");
+    let after = world.build(&scene, &[moved(p, (226.25, 500.0))]);
+    assert_eq!(
+        message(&after, Rule::PowerWireLow),
+        "The wires span 126.3 m, more than the 126 m of the official maps; an edited pole is why"
+    );
+}
+
+#[test]
+fn a_wire_under_a_deck_is_said_to_run_below_it() {
+    let deck = DeckSurface {
+        outline: vec![
+            (120.0, 520.0),
+            (160.0, 520.0),
+            (160.0, 540.0),
+            (120.0, 540.0),
+        ],
+        height_m: 115.0,
+    };
+    let world = World {
+        decks: vec![deck],
+        ..World::flat()
+    };
+    let scene = line(&[100.0, 180.0]);
+    let before = world.build(&scene, &[]);
+    let p = pole(&before.net, "power/node/2/0");
+    let after = world.build(&scene, &[moved(p, (180.0, 560.0))]);
+    let text = message(&after, Rule::PowerWireLow);
+    assert!(
+        text.starts_with("The wires run ")
+            && text.ends_with(
+                "m below the top of a bridge deck, 6 m over it are needed; an edited pole is why"
+            )
+            && !text.contains('-'),
+        "{text}"
+    );
+}
+
+#[test]
+fn a_narrow_model_between_two_samples_is_found() {
+    let shape = KeptShape {
+        kind: KeepKind::PlacedModel,
+        outline: Outline::Ring {
+            outer: vec![
+                (130.3, 490.0),
+                (130.7, 490.0),
+                (130.7, 510.0),
+                (130.3, 510.0),
+            ],
+            holes: Vec::new(),
+        },
+        trees_m: 2.0,
+        bushes_m: 1.0,
+        way: None,
+    };
+    let pole_like = KeptShape {
+        outline: Outline::Strip {
+            line: vec![(150.4, 490.0), (150.4, 510.0)],
+            half_m: 0.1,
+        },
+        ..shape.clone()
+    };
+    for shape in [shape, pole_like] {
+        let world = World {
+            surroundings: Surroundings {
+                lines: Vec::new(),
+                kept: vec![shape],
+            },
+            ..World::flat()
+        };
+        let built = world.build(&line(&[100.0, 180.0]), &[]);
+        assert_eq!(
+            count(&built, Rule::PowerWireLow),
+            1,
+            "{:#?}",
+            built.violations
+        );
+    }
 }

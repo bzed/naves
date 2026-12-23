@@ -184,6 +184,27 @@ pub(super) fn joint_heading(at: Point, pair: [Point; 2], third: Point) -> (f64, 
     (yaw, (yaw.cos(), -yaw.sin()))
 }
 
+/// Whether the lines on the lower arm of a joint pole at `at` that heads `yaw` are on the wrong arms: the one on the +x
+/// side, whose neighbour stands at `plus`, leaves less far that way than the one on the -x side. An arm without a line
+/// counts as leaving straight along the pole, so that a line alone takes the arm nearer to it.
+pub(in crate::power) fn arms_swapped(at: Point, yaw: f64, pair: [Option<Point>; 2]) -> bool {
+    let x_axis = (yaw.cos(), -yaw.sin());
+    let [across_plus, across_minus] = pair.map(|to| {
+        to.and_then(|to| unit(at, to))
+            .map_or(0.0, |d| d.0 * x_axis.0 + d.1 * x_axis.1)
+    });
+    across_minus > across_plus
+}
+
+/// The other arm of the lower cross of a joint pole; the upper arm stays.
+pub(in crate::power) fn other_arm(arm: Arm) -> Arm {
+    match arm {
+        Arm::LowerPlus => Arm::LowerMinus,
+        Arm::LowerMinus => Arm::LowerPlus,
+        Arm::Main => Arm::Main,
+    }
+}
+
 /// Decides what every line end at a joint gets and makes the joint poles.
 fn joints(lines: &[&PowerLine], plan: &mut Plan) -> BTreeMap<(usize, bool), AtJoint> {
     let mut out = BTreeMap::new();

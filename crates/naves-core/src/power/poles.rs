@@ -17,6 +17,7 @@ use crate::heightmap::Heightmap;
 use crate::objects::ObjectId;
 use crate::surround::Surroundings;
 use plan::{Plan, Planned, Run, Stop};
+pub(in crate::power) use plan::{arms_swapped, other_arm};
 pub(in crate::power) use reseat::{Places, face};
 use search::Field;
 
@@ -519,10 +520,8 @@ fn face_joints(plan: &Plan, spans: &mut [(Stop, Stop, i64)]) -> BTreeMap<usize, 
     for (&n, &(at, [plus, minus], third)) in &joints {
         let [p, m, t] = wired.get(&n).copied().unwrap_or_default();
         let pair = [p.unwrap_or(plus), m.unwrap_or(minus)];
-        let (yaw, x_axis) = plan::joint_heading(at, pair, t.unwrap_or(third));
-        let [across_plus, across_minus] =
-            pair.map(|to| unit(at, to).map_or(0.0, |d| d.0 * x_axis.0 + d.1 * x_axis.1));
-        if across_minus > across_plus {
+        let (yaw, _) = plan::joint_heading(at, pair, t.unwrap_or(third));
+        if plan::arms_swapped(at, yaw, pair.map(Some)) {
             swapped.insert(n);
         }
         yaws.insert(n, yaw);
@@ -530,11 +529,7 @@ fn face_joints(plan: &Plan, spans: &mut [(Stop, Stop, i64)]) -> BTreeMap<usize, 
     for (a, b, _) in spans {
         for stop in [a, b] {
             if swapped.contains(&stop.node) {
-                stop.arm = match stop.arm {
-                    Arm::LowerPlus => Arm::LowerMinus,
-                    Arm::LowerMinus => Arm::LowerPlus,
-                    Arm::Main => Arm::Main,
-                };
+                stop.arm = plan::other_arm(stop.arm);
             }
         }
     }

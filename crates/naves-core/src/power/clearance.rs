@@ -150,7 +150,7 @@ impl<'a> Under<'a> {
         } else if self.decks.iter().any(|d| on_deck(d, at)) {
             "a bridge deck"
         } else {
-            match self.road.nearest(at, 0.0) {
+            match self.road.nearest(at, BEYOND_M) {
                 Some((KeepKind::Lot, _)) => "a lot",
                 Some((KeepKind::Deck, _)) => "a bridge deck",
                 _ => "a road",
@@ -808,4 +808,41 @@ pub fn fix_heights(net: &mut PowerNet, ground: &PoleGround<'_>, under: &Under<'_
         i += done;
     }
     unwire_crossing(fixer.net);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_edge_of_a_lot_is_the_lot() {
+        let surroundings = Surroundings {
+            lines: Vec::new(),
+            kept: vec![KeptShape {
+                kind: KeepKind::Lot,
+                outline: Outline::Ring {
+                    outer: vec![(10.0, 10.0), (20.0, 10.0), (20.0, 20.0), (10.0, 20.0)],
+                    holes: Vec::new(),
+                },
+                trees_m: 1.0,
+                bushes_m: 1.0,
+                way: None,
+            }],
+        };
+        let heightmap = Heightmap {
+            size: 2,
+            cell_m: 50.0,
+            h: vec![0.0; 4],
+        };
+        let ground = PoleGround {
+            surroundings: &surroundings,
+            heightmap: &heightmap,
+            map_size_m: 100.0,
+            scale_h: 1.0,
+        };
+        let under = Under::new(&ground, &[]);
+        let (_, need) = under.need((20.3, 15.0));
+        assert!((need - ROAD_M).abs() < 1e-9);
+        assert_eq!(under.name((20.3, 15.0), need), "a lot");
+    }
 }

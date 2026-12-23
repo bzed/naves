@@ -9,7 +9,7 @@ use std::f64::consts::TAU;
 
 use super::POWER_PRESET;
 use super::models::{WOOD5, WOOD5_END, pole_model};
-use super::poles::{Arm, Interruption, Pole, PowerNet, Span, face};
+use super::poles::{Arm, Interruption, Pole, PowerNet, Span, arms_swapped, face, other_arm};
 use super::wires::span_pieces;
 use crate::heightmap::Heightmap;
 use crate::objects::{ObjectId, OrphanedEdit, Override, PinnedEdit};
@@ -455,6 +455,33 @@ fn restand(
     }
 }
 
+/// Puts the lines on the lower cross of each joint pole of `poles` on the arms that point to them, by its heading and
+/// by where their neighbours stand now.
+fn rearm(net: &mut PowerNet, poles: &BTreeSet<ObjectId>) {
+    let of = spans_of(net.poles.len(), &net.spans);
+    for (n, (pole, spans)) in net.poles.iter().zip(&of).enumerate() {
+        if !poles.contains(&pole.id) || pole_model(&pole.model).is_none_or(|m| m.lower.is_none()) {
+            continue;
+        }
+        let wires = wires_at(net, spans, n);
+        let neighbour = |arm| wires.iter().find(|w| w.1 == arm).map(|w| w.0);
+        let pair = [neighbour(Arm::LowerPlus), neighbour(Arm::LowerMinus)];
+        if !arms_swapped(pole.at, pole.yaw, pair) {
+            continue;
+        }
+        for &i in spans {
+            let Some(span) = net.spans.get_mut(i) else {
+                continue;
+            };
+            for end in [&mut span.from, &mut span.to] {
+                if end.0 == n {
+                    end.1 = other_arm(end.1);
+                }
+            }
+        }
+    }
+}
+
 /// Interrupts the lines at each pole that was replaced by a model without attachment points.
 fn interrupt_unknown(net: &mut PowerNet, sets: &BTreeMap<ObjectId, Set>) {
     let of = spans_of(net.poles.len(), &net.spans);
@@ -480,6 +507,10 @@ fn interrupt_unknown(net: &mut PowerNet, sets: &BTreeMap<ObjectId, Set>) {
 /// deleted end takes its span along, a deleted joint pole interrupts all its lines. A neighbour that is left with one
 /// span becomes an end pole unless it was edited. All spans of an edited pole and the joined ones are wired,
 /// whatever their height; those of a model that is not in the table are not, and the line is interrupted there.
+///
+/// An edited pole keeps what the user set: its place, its heading if the user turned it, its model if replaced. One
+/// that was only replaced or only moved goes on facing its lines, so it turns when a neighbour moves or goes. The
+/// lines on the lower cross of a joint pole that changed, or whose neighbour did, take the arms that point to them.
 pub fn apply_power_edits(
     net: &mut PowerNet,
     edits: &[PinnedEdit],
@@ -491,6 +522,8 @@ pub fn apply_power_edits(
         return edited;
     }
     let turn = changed(net, &sets, &deleted);
+    // the joint poles whose arms may no longer point to their lines
+    let joints: BTreeSet<ObjectId> = turn.iter().chain(sets.keys()).cloned().collect();
     let before: BTreeMap<ObjectId, usize> = spans_of(net.poles.len(), &net.spans)
         .iter()
         .zip(&net.poles)
@@ -498,6 +531,7 @@ pub fn apply_power_edits(
         .collect();
     let mut touched = delete(net, &deleted);
     restand(net, &sets, turn, &before, heightmap);
+    rearm(net, &joints);
     for (i, span) in net.spans.iter().enumerate() {
         if [span.from.0, span.to.0]
             .iter()
