@@ -2227,3 +2227,31 @@ fn a_dropped_pole_is_moved_after_all_before_a_longer_span_is_joined() {
     assert_eq!(net.interruptions, Vec::new());
     assert!(longest(&net) <= 126.0, "{}", longest(&net));
 }
+
+#[test]
+fn a_pole_does_not_cross_its_road_past_the_end_of_a_way() {
+    // one straight road of 4 m, mapped as two ways that meet at x = 300
+    let way = |from: f64, to: f64| {
+        let mut s = road(&[(from, 500.0), (to, 500.0)], &[(from, 500.0), (to, 500.0)]);
+        s.lines[0].half_width_m = 2.0;
+        s.kept = vec![strip_of(KeepKind::Road, &s.lines[0].built[0].clone(), 2.0)];
+        s
+    };
+    for x in [296.0, 299.0, 300.0] {
+        let lines = straight(&[
+            (160.0, 500.0),
+            (230.0, 500.0),
+            (x, 500.0),
+            (370.0, 500.0),
+            (440.0, 500.0),
+        ]);
+        let mut s = way(100.0, 300.0);
+        s.merge(way(300.0, 500.0));
+        s.merge(square(KeepKind::Building, 287.0, 502.5, 311.0, 530.0));
+        s.merge(square(KeepKind::Building, 150.0, 470.0, 240.0, 497.5));
+        let net = poles(&lines, &s);
+        sound(&net);
+        assert_eq!((net.poles.len(), net.dropped), (5, 0), "{x}: {net:#?}");
+        assert!(net.poles.iter().all(|p| p.at.1 > 502.0), "{x}: {net:#?}");
+    }
+}

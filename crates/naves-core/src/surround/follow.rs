@@ -251,14 +251,9 @@ impl Followers {
         (ends > 1).then_some(on)
     }
 
-    /// Where a tree at `at` goes with `course`, to the side `side` (1 left of its direction, -1 right).
-    pub(crate) fn follow_course(
-        &self,
-        at: Point,
-        course: &Course,
-        side: f64,
-        mask: &ExclusionMask,
-    ) -> Followed {
+    /// Where a tree at `at` goes with `course`, to the side `side` (1 left of its direction, -1 right), if it moves
+    /// at all. The caller checks that the place is free.
+    pub(crate) fn course_place(&self, at: Point, course: &Course, side: f64) -> Option<Point> {
         let near = Near {
             line: course.line,
             on: course.on,
@@ -266,7 +261,9 @@ impl Followers {
             d: course.d,
             side,
         };
-        follow_near(at, Form::Tree, &near, self, mask)
+        near_place(Form::Tree, &near, self)
+            .filter(|p| p.0.is_finite() && p.1.is_finite())
+            .filter(|p| (p.0 - at.0).hypot(p.1 - at.1) >= STAY_M)
     }
 }
 
@@ -335,21 +332,11 @@ fn nearest_line(at: Point, f: &Followers, reach_m: f64) -> Option<Near> {
     })
 }
 
-fn follow_near(
-    at: Point,
-    form: Form,
-    near: &Near,
-    f: &Followers,
-    mask: &ExclusionMask,
-) -> Followed {
-    let Some(info) = f.lines.get(near.line as usize) else {
-        return Followed::Stays;
-    };
+/// The place beside the line as built that goes with `near`; `None` without a line as built to go with.
+fn near_place(form: Form, near: &Near, f: &Followers) -> Option<Point> {
+    let info = f.lines.get(near.line as usize)?;
     // the point of the line as built that is nearest to where the line was, and the way it runs there
-    let Some((_, b, built_dir, _)) = f.built.nearest(near.on, FOLLOW_SEARCH_M, Some(near.line))
-    else {
-        return Followed::Stays;
-    };
+    let (_, b, built_dir, _) = f.built.nearest(near.on, FOLLOW_SEARCH_M, Some(near.line))?;
     // the built line may run the other way: keep the side
     let flip = if built_dir.0 * near.dir.0 + built_dir.1 * near.dir.1 < 0.0 {
         -1.0
@@ -363,7 +350,19 @@ fn follow_near(
     let out = near
         .d
         .max(info.half_m + keep_free_m(info.keep, form) + FOLLOW_GAP_M);
-    let place = (b.0 + normal.0 * out, b.1 + normal.1 * out);
+    Some((b.0 + normal.0 * out, b.1 + normal.1 * out))
+}
+
+fn follow_near(
+    at: Point,
+    form: Form,
+    near: &Near,
+    f: &Followers,
+    mask: &ExclusionMask,
+) -> Followed {
+    let Some(place) = near_place(form, near, f) else {
+        return Followed::Stays;
+    };
     if !(place.0.is_finite() && place.1.is_finite()) || mask.blocked(place, form) {
         Followed::Dropped
     } else if (place.0 - at.0).hypot(place.1 - at.1) < STAY_M {

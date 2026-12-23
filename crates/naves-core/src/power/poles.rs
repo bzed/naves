@@ -417,8 +417,8 @@ fn linked(run: &Run, plan: &Plan, cut: &[bool]) -> Linked {
 /// The poles of the small lines, placed clear of what is built, and the spans between them (design 5.3). A pole in
 /// the way is moved where both its spans stay at 90 m (91 m for a step to the side), else dropped if that joins
 /// its neighbours within 90 m, else moved where its spans stay at 126 m, else dropped if that joins its neighbours
-/// within 126 m; only then is the line interrupted. Lines of
-/// high voltage are counted as dropped. The result does not depend on the order of `lines`.
+/// within 126 m; only then is the line interrupted. Lines of high voltage are counted as dropped. The result does
+/// not depend on the order of `lines`.
 #[must_use]
 pub fn place_poles(lines: &[PowerLine], ground: &PoleGround<'_>) -> PowerNet {
     let mut plan = plan::plan(lines);

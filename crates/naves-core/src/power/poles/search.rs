@@ -10,8 +10,8 @@ use super::{Point, PoleGround, distance, end_of, step, unit};
 use crate::fill::Form;
 use crate::power::models::{WOOD5, WOOD5_END};
 use crate::surround::{
-    Course, ExclusionMask, FOLLOW_ANGLE_DEG, FOLLOW_REAL_M, Followed, Followers, KeepKind,
-    KeptShape, Surroundings,
+    Course, ExclusionMask, FOLLOW_ANGLE_DEG, FOLLOW_REAL_M, Followers, KeepKind, KeptShape,
+    Surroundings,
 };
 
 /// What a pole keeps from the edge of a road, lot, building and the like, besides its own half width.
@@ -52,6 +52,9 @@ struct Home {
     on_course: bool,
     /// The side, as a unit vector from the course towards it.
     normal: Point,
+    /// The pole's own place lies beside the road as built, not past an end of it: the side holds for every place it
+    /// may be moved to.
+    sided: bool,
 }
 
 /// How far a span of a candidate place may go.
@@ -259,6 +262,7 @@ impl Field {
             course,
             on_course,
             normal: (side * normal.0, side * normal.1),
+            sided: self.followers.built_beside(course.line(), at).is_some(),
         })
     }
 
@@ -419,11 +423,16 @@ impl Field {
         } else {
             1.0
         };
-        let mask = self.mask(half_base_m)?;
-        match self.followers.follow_course(from, &course, side, mask) {
-            Followed::Moved(to) => Some(to),
-            Followed::Stays | Followed::Dropped => None,
-        }
+        let to = self.followers.course_place(from, &course, side)?;
+        // off the map the mask would have to look at every shape
+        let free = self.on_map(to) && !self.mask(half_base_m)?.blocked(to, Form::Tree);
+        free.then_some(to)
+    }
+
+    /// Whether a pole may stand this near the edge of the map.
+    fn on_map(&self, p: Point) -> bool {
+        let inside = |v: f64| (EDGE_M..=self.size - EDGE_M).contains(&v);
+        inside(p.0) && inside(p.1)
     }
 
     /// Whether `p` is on the side of the course that node `n` keeps to.
@@ -431,9 +440,12 @@ impl Field {
         let Some(home) = self.homes.get(n).copied().flatten() else {
             return true;
         };
-        // past the end of the road, or too far from it, there is no side of it
+        // a pole past the end of its road has no side of it, nor has a place too far from the road
+        if !home.sided {
+            return true;
+        }
         self.followers
-            .built_beside(home.course.line(), p)
+            .built_at(home.course.line(), p)
             .is_none_or(|centre| dot((p.0 - centre.0, p.1 - centre.1), home.normal) > 0.0)
     }
 
@@ -590,11 +602,10 @@ impl Field {
 
     /// Whether node `n`, wired to `around`, may stand at `p` with spans up to `limit_m`.
     fn free(&self, plan: &Plan, n: usize, around: &[usize], p: Point, limit_m: f64) -> bool {
-        let inside = |v: f64| (EDGE_M..=self.size - EDGE_M).contains(&v);
         let Some(node) = plan.nodes.get(n) else {
             return false;
         };
-        if !(inside(p.0) && inside(p.1)) {
+        if !self.on_map(p) {
             return false;
         }
         let half = node.model.half_base_m;
