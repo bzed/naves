@@ -110,3 +110,20 @@ The truck test shows the height of one truck standing still. It was not driven.
 6. On the mid zoom of the in-game map thick red and yellow lines appear too. The wires are thin black lines; what the
    thick ones are was not looked into.
 7. High-voltage lines have no poles yet (Task 9). The example has none.
+
+## When the railways branch (PR #60) is merged
+
+The two branches change the same parts of the build. These points need care in the merge.
+
+- Give every pole a pitch of 0. On the railways branch `world_objects` zips the objects with `Generated::pitches`,
+  which are built before the poles are added. Without entries for the poles they vanish without an error, and their
+  wires stay.
+- Build the shared surroundings with the rails in them before the power stage, also when only power is on.
+- Add the rail bridges to the deck surfaces, with a kind: a wire needs 7 m over a rail deck and 6 m over any other
+  deck. Use the higher end of the deck.
+- Add the bridges and the moved channels of the water stage. Poles avoid the water as built. The 5 m over water are
+  counted from the water surface, not from the dug bed.
+- Keep both sets of archives, addons, stage flags and report sections. `Rule::ALL` then has 104 entries.
+- `crates/naves-export/tests/common/mod.rs` exists on both branches.
+- Test with a line across a rail bed, along a moved railway, over a rail bridge and over a dug river, each with the
+  vegetation off and on.

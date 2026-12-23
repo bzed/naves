@@ -6,7 +6,8 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 # Náves: power lines
 
 Status: design, 2026-12-22, approved by the maintainer. Plan: `docs/superpowers/plans/2026-12-22-power-lines.md`.
-Nothing is implemented yet.
+Small lines (`minor_line`) are implemented and switched off (`POWER_ENABLED`); high-voltage lines (`line`) are not
+implemented yet.
 
 ## 1. Intent
 
@@ -209,8 +210,8 @@ The same goes for models the user placed: poles avoid them, and a wire that pass
   An edit whose pole no longer exists is reported as orphaned, like the others.
 - **A pole replaced by a model that is not in the table of 5.2** has no attachment points: it stands without wires, the line is
   interrupted there, and the build says so.
-- `report.json` gets a section `power`: length, poles, added, moved and dropped poles, wires, spans without wires. `naves validate` gets findings
-  for an interrupted line and for a span without wires.
+- `report.json` gets a section `power`: length, poles, added, moved and dropped poles, wires, spans without wires. The build gives findings
+  for an interrupted line and for a span without wires; only the build gives them (there is no `naves validate` command yet).
 - The models are unpacked for binarize from the user's install, as the road and plant models are. The mod ships none.
 
 ### 5.9 Together with the forest density plan

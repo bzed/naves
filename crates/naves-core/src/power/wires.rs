@@ -37,7 +37,7 @@ const MIN_HORIZONTAL_SHARE: f64 = 1e-9;
 /// A high voltage span over this length is a chain of pieces, not one piece.
 const CHAIN_FROM_M: f64 = 100.0;
 /// The longest joint distance of a chain, in metres: the count of pieces rises until no joint is farther apart.
-/// Limited to 101 m (not 100 m) so that the brief's 300 m level span gives three pieces.
+/// Design 5.4 asks for pieces of at most 100 m; the limit is 101 m so that a level span of 300 m gives three pieces.
 const CHAIN_JOINT_MAX_M: f64 = 101.0;
 /// The sag of a chain, as a share of its span.
 const CHAIN_SAG_SHARE: f64 = 0.025;
