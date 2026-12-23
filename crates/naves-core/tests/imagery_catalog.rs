@@ -13,6 +13,7 @@ use naves_core::imagery::catalog::{
 };
 use naves_core::landcover::GeoWindow;
 use proptest::prelude::*;
+use proptest::test_runner::RngSeed;
 
 fn window(south: f64, west: f64, north: f64, east: f64) -> GeoWindow {
     GeoWindow {
@@ -223,7 +224,11 @@ fn bad_entries_are_rejected_with_their_id() {
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(256))]
+    #![proptest_config(ProptestConfig {
+        cases: 256,
+        rng_seed: RngSeed::Fixed(0x696d_6167),
+        ..ProptestConfig::default()
+    })]
 
     /// Wherever the map is, some option covers all of it.
     #[test]
