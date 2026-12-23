@@ -24,12 +24,13 @@ use std::io::{Cursor, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use eu_fake::{Answer, Eu};
+use eu_fake::{Answer, Eu, tables_at, tiled};
 use naves_core::landcover::GeoWindow;
 use naves_core::project::{Project, TreeCoverFile};
 use naves_core::treecover::TreeCover;
 use naves_export::dem_fetch::fetch_window;
 use naves_export::imagery_fetch::FetchError;
+use naves_export::treecover_fetch::eu::read_picture;
 use naves_export::treecover_fetch::hansen::read_tile;
 use naves_export::treecover_fetch::{
     Endpoints, HANSEN_BASE, Source, TileShape, TreeCoverRequest, fetch_treecover_with_tiles,
@@ -939,7 +940,7 @@ fn eu_refused(answer: Answer) -> String {
         before
     );
     let text = error.to_string();
-    assert!(text.contains("EU"), "{text}");
+    assert_eq!(text.matches("EU").count(), 1, "{text}");
     assert!(text.contains("--source hansen"), "{text}");
     text
 }
@@ -995,6 +996,11 @@ fn outside_europe_the_eu_is_not_asked() {
         lines
             .iter()
             .any(|l| l.starts_with("EU:") && l.contains("outside")),
+        "{lines:?}"
+    );
+    // it was not asked, so it did not measure nothing
+    assert!(
+        !lines.iter().any(|l| l.contains("no measurement")),
         "{lines:?}"
     );
 }
@@ -1096,4 +1102,91 @@ fn source_eu_asks_only_the_eu() {
         .0
         .unwrap();
     assert_eq!(eu.asked().len(), requests);
+}
+
+#[test]
+fn an_answer_of_a_wider_box_is_refused() {
+    // what the real service does when it is not told otherwise
+    let text = eu_refused(Answer::Moved(|[west, south, east, north]| {
+        [west, south - 0.01, east, north + 0.01]
+    }));
+    assert!(text.contains("another box"), "{text}");
+}
+
+#[test]
+fn an_answer_of_a_shifted_box_is_refused() {
+    // one pixel east
+    let text = eu_refused(Answer::Moved(|[west, south, east, north]| {
+        [west + 0.000_133, south, east + 0.000_133, north]
+    }));
+    assert!(text.contains("another box"), "{text}");
+}
+
+#[test]
+fn an_answer_that_does_not_say_where_it_lies_is_refused() {
+    let text = eu_refused(Answer::Untagged);
+    assert!(text.contains("where it lies"), "{text}");
+}
+
+/// The box of [`picture`]: pixels of 0.01 degrees.
+const BOX: GeoWindow = GeoWindow {
+    south: 47.0,
+    west: 12.0,
+    north: 47.32,
+    east: 12.32,
+};
+
+/// 32 x 32 pixels in four tiles of 16, the north-east one left out.
+fn picture(shift: f64) -> Vec<u8> {
+    let data: Vec<u8> = (0..32 * 32)
+        .map(|i| if i % 32 >= 16 && i < 16 * 32 { 0 } else { 7 })
+        .collect();
+    let place = [BOX.west + shift * 0.01, BOX.north, 0.01, 0.01];
+    tiled(32, 32, 16, &data, Some(place))
+}
+
+/// [`picture`] with entry `index` of its table of offsets (`table` 0) or byte counts (1) set to `value`.
+fn patched(table: usize, index: usize, value: u32) -> Vec<u8> {
+    let mut bytes = picture(0.0);
+    let at = tables_at(true) + 4 * (4 * table + index);
+    bytes[at..at + 4].copy_from_slice(&value.to_le_bytes());
+    bytes
+}
+
+#[test]
+fn a_box_off_by_less_than_half_a_pixel_is_taken() {
+    assert!(read_picture(&picture(0.4), BOX, (32, 32)).is_ok());
+    assert!(read_picture(&picture(0.6), BOX, (32, 32)).is_err());
+    assert!(read_picture(&picture(f64::NAN), BOX, (32, 32)).is_err());
+}
+
+#[test]
+fn only_a_tile_without_offset_and_count_is_zeros() {
+    let data = read_picture(&picture(0.0), BOX, (32, 32)).unwrap();
+    assert_eq!((data[0], data[16], data[31 * 32 + 31]), (7, 0, 7));
+    for (what, bytes) in [
+        ("no count", patched(1, 0, 0)),
+        ("no offset", patched(0, 0, 0)),
+        ("a count where nothing is", patched(1, 1, 256)),
+        ("an offset without a count", patched(0, 1, 8)),
+        ("a short tile", patched(1, 0, 255)),
+    ] {
+        let why = read_picture(&bytes, BOX, (32, 32)).unwrap_err();
+        assert!(why.contains("tile"), "{what}: {why}");
+    }
+}
+
+#[test]
+fn a_file_that_cannot_be_written_is_not_blamed_on_the_source() {
+    for source in [Source::Eu, Source::Hansen] {
+        let (eu, hansen) = (Eu::values(|_, _| 40), hansen_server());
+        let (dir, _) = project_dir(small_project());
+        // a file where the folder belongs
+        std::fs::write(dir.path().join("treecover"), b"x").unwrap();
+        let error = run_sources(dir.path(), &eu.base, &hansen.base, Some(source))
+            .0
+            .unwrap_err();
+        assert!(matches!(error, FetchError::Io { .. }), "{error}");
+        assert!(!error.to_string().contains("--source"), "{error}");
+    }
 }

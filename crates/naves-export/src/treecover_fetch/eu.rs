@@ -9,16 +9,17 @@
 //! service widens the box until they are, which shifts the data.
 //!
 //! The service's answers are untrusted: they have a size limit, errors come as JSON with status 200, and a picture
-//! must have the asked size and one band of unsigned 8-bit values.
+//! must have the asked size, one band of unsigned 8-bit values and, by its GeoTIFF tags, the asked box to half a pixel:
+//! the written file gets the bounds that were asked for.
 //!
 //! The pictures are tiled, and a tile that is all zeros is left out (offset and byte count 0). The `tiff` decoder
 //! does not know that and would return bytes from the start of the file for it, so the tiles are read one by one and
-//! the missing ones stay 0.
+//! the missing ones stay 0. Any other odd entry in the tables of the tiles is an error.
 //!
 //! Values 254 (unclassifiable) and 255 (outside the area) are no measurement. Outside its area the service also
 //! answers 0, which the caller resolves.
 
-use std::io::Cursor;
+use std::io::{Cursor, Read, Seek};
 
 use naves_core::landcover::GeoWindow;
 use tiff::decoder::{ChunkType, Decoder, DecodingResult, Limits};
@@ -108,14 +109,20 @@ pub(crate) fn fetch_cover(
             number += 1;
             let size = (PIECE.min(width - col), PIECE.min(height - row));
             progress(&format!("EU: fetching piece {number} of {pieces}"));
+            let asked = GeoWindow {
+                west: east_of(col),
+                south: south_of(row + size.1),
+                east: east_of(col + size.0),
+                north: south_of(row),
+            };
             let url = format!(
                 "{}/exportImage?bbox={},{},{},{}&bboxSR=4326&imageSR=4326&size={},{}&format=tiff&pixelType=U8\
                  &interpolation=RSP_NearestNeighbor&adjustAspectRatio=false&f=image",
                 base.trim_end_matches('/'),
-                east_of(col),
-                south_of(row + size.1),
-                east_of(col + size.0),
-                south_of(row),
+                asked.west,
+                asked.south,
+                asked.east,
+                asked.north,
                 size.0,
                 size.1,
             );
@@ -123,7 +130,8 @@ pub(crate) fn fetch_cover(
             let limit = 2 * u64::from(size.0) * u64::from(size.1) + (1 << 20);
             let bytes = get_limited(&agent, &url, limit)?;
             downloaded = downloaded.saturating_add(bytes.len() as u64);
-            let piece = read_piece(&bytes, size).map_err(|why| service(format!("{url}: {why}")))?;
+            let piece = read_picture(&bytes, asked, size)
+                .map_err(|why| service(format!("{url}: {why}")))?;
             paste(&mut mosaic, &piece, size.0, row, col);
         }
     }
@@ -142,8 +150,12 @@ pub(crate) fn fetch_cover(
     Ok((mosaic, bounds))
 }
 
-/// The pixels of an answer that must be a picture of `size`.
-fn read_piece(bytes: &[u8], size: (u32, u32)) -> Result<Vec<u8>, String> {
+/// The pixels of an answer that must be a picture of `size` of the box `asked`.
+///
+/// # Errors
+///
+/// A sentence that says why the answer is not such a picture.
+pub fn read_picture(bytes: &[u8], asked: GeoWindow, size: (u32, u32)) -> Result<Vec<u8>, String> {
     if !is_tiff(bytes) {
         // the service reports its errors as JSON with status 200
         let json: Option<serde_json::Value> = serde_json::from_slice(bytes).ok();
@@ -179,30 +191,101 @@ fn read_piece(bytes: &[u8], size: (u32, u32)) -> Result<Vec<u8>, String> {
     if !is_gray8(&mut decoder).map_err(why)? {
         return Err("a picture that is not one band of unsigned 8-bit values".to_string());
     }
-    let tag = match decoder.get_chunk_type() {
-        ChunkType::Tile => Tag::TileByteCounts,
-        ChunkType::Strip => Tag::StripByteCounts,
+    check_box(&mut decoder, asked, size)?;
+    read_chunks(&mut decoder, size, pixels)
+}
+
+/// Refuses a picture that does not lie on `asked`, to half a pixel.
+fn check_box<R: Read + Seek>(
+    decoder: &mut Decoder<R>,
+    asked: GeoWindow,
+    size: (u32, u32),
+) -> Result<(), String> {
+    let mut tag = |tag| decoder.get_tag_f64_vec(tag).unwrap_or_default();
+    let scale = tag(Tag::ModelPixelScaleTag);
+    let tie = tag(Tag::ModelTiepointTag);
+    let (&[x, y, ..], &[col, row, _, lon, lat, ..]) = (scale.as_slice(), tie.as_slice()) else {
+        return Err("a picture that does not say where it lies".to_string());
     };
-    let lengths = decoder.get_tag_u64_vec(tag).map_err(why)?;
+    let (columns, rows) = (f64::from(size.0), f64::from(size.1));
+    let (west, north) = (lon - col * x, lat + row * y);
+    let half_x = (asked.east - asked.west) / columns / 2.0;
+    let half_y = (asked.north - asked.south) / rows / 2.0;
+    let edges = [
+        (west, asked.west, half_x),
+        (west + columns * x, asked.east, half_x),
+        (north, asked.north, half_y),
+        (north - rows * y, asked.south, half_y),
+    ];
+    // false for a NaN as well
+    if edges
+        .iter()
+        .all(|(is, wanted, half)| (is - wanted).abs() <= *half)
+    {
+        return Ok(());
+    }
+    Err(format!(
+        "a picture of another box: {west}, {}, {}, {north} instead of {}, {}, {}, {}",
+        north - rows * y,
+        west + columns * x,
+        asked.west,
+        asked.south,
+        asked.east,
+        asked.north
+    ))
+}
+
+/// The pixels of the tiles or strips of the picture. A chunk without offset and byte count is all zeros.
+fn read_chunks<R: Read + Seek>(
+    decoder: &mut Decoder<R>,
+    (width, height): (u32, u32),
+    pixels: usize,
+) -> Result<Vec<u8>, String> {
+    let why = |e: tiff::TiffError| format!("not a GeoTIFF this can read: {e}");
+    let kind = decoder.get_chunk_type();
+    let (offsets, counts) = match kind {
+        ChunkType::Tile => (Tag::TileOffsets, Tag::TileByteCounts),
+        ChunkType::Strip => (Tag::StripOffsets, Tag::StripByteCounts),
+    };
+    let offsets = decoder.get_tag_u64_vec(offsets).map_err(why)?;
+    let lengths = decoder.get_tag_u64_vec(counts).map_err(why)?;
+    let uncompressed = decoder
+        .find_tag_unsigned::<u16>(Tag::Compression)
+        .map_err(why)?
+        .is_none_or(|c| c == 1);
     let (chunk_width, chunk_height) = decoder.chunk_dimensions();
     if chunk_width == 0 || chunk_height == 0 {
         return Err("a picture with empty tiles".to_string());
     }
     let across = width.div_ceil(chunk_width);
-    let count = across * height.div_ceil(chunk_height);
-    if u64::try_from(lengths.len()) != Ok(u64::from(count)) {
-        return Err("a picture without all its pixels".to_string());
+    let count = across.saturating_mul(height.div_ceil(chunk_height));
+    let tables_fit = |table: &[u64]| u64::try_from(table.len()) == Ok(u64::from(count));
+    if !tables_fit(&offsets) || !tables_fit(&lengths) {
+        return Err("a picture without all its tiles".to_string());
     }
     let mut picture = CoverMosaic {
         width,
         height,
         data: vec![0; pixels],
     };
-    for (index, length) in (0..count).zip(lengths) {
-        if length == 0 {
+    for (index, (offset, length)) in (0..count).zip(offsets.into_iter().zip(lengths)) {
+        if offset == 0 && length == 0 {
             continue;
         }
-        let chunk_cols = decoder.chunk_data_dimensions(index).0;
+        if offset == 0 || length == 0 {
+            return Err(format!(
+                "tile {index} has offset {offset} and {length} bytes"
+            ));
+        }
+        let (chunk_cols, chunk_rows) = decoder.chunk_data_dimensions(index);
+        // a tile is stored whole, the last strip only with the rows it has
+        let (full_cols, full_rows) = match kind {
+            ChunkType::Tile => (chunk_width, chunk_height),
+            ChunkType::Strip => (chunk_cols, chunk_rows),
+        };
+        if uncompressed && length < u64::from(full_cols) * u64::from(full_rows) {
+            return Err(format!("tile {index} has only {length} bytes"));
+        }
         let DecodingResult::U8(data) = decoder.read_chunk(index).map_err(why)? else {
             return Err("a picture that is not one band of unsigned 8-bit values".to_string());
         };

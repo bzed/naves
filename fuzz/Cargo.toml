@@ -254,6 +254,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "eu_tree_cover"
+path = "fuzz_targets/eu_tree_cover.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "hansen_tile"
 path = "fuzz_targets/hansen_tile.rs"
 test = false

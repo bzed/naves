@@ -185,32 +185,20 @@ fn fetch(
             found.push((source, true));
             continue;
         }
-        let fetched = match source {
-            Source::Eu if !eu::touches(&wide) => {
-                progress("EU: the map is outside the area of the EU data, not asked");
-                Ok(false)
+        if source == Source::Eu && !eu::touches(&wide) {
+            progress("EU: the map is outside the area of the EU data, not asked");
+        } else {
+            let written = fetch_source(source, &path, project, endpoints, &wide, shape, progress)
+                .map_err(|error| failed(source, &wide, error))?;
+            if written {
+                progress(&format!("wrote {}", relative.display()));
+                found.push((source, false));
+                continue;
             }
-            Source::Eu => eu::fetch_cover(endpoints.eu, &wide, project.area.center_lat, progress)
-                .and_then(|(cover, bounds)| {
-                    let pixel_m = (eu::PIXEL_M, eu::PIXEL_M);
-                    write_measured(&path, cover, bounds, pixel_m)
-                }),
-            Source::Hansen => hansen::fetch_cover(endpoints.hansen, &wide, shape, progress)
-                .and_then(|(cover, bounds)| {
-                    let pixel = (bounds.north - bounds.south) / f64::from(cover.height);
-                    let north_m = pixel * METRES_PER_DEGREE;
-                    let east_m = north_m * project.area.center_lat.to_radians().cos();
-                    write_measured(&path, cover, bounds, (east_m, north_m))
-                }),
-        };
-        if fetched.map_err(|error| failed(source, &wide, &error))? {
-            progress(&format!("wrote {}", relative.display()));
-            found.push((source, false));
-            continue;
+            progress(&format!(
+                "{name}: no measurement anywhere in the window, no file written"
+            ));
         }
-        progress(&format!(
-            "{name}: no measurement anywhere in the window, no file written"
-        ));
         let listed = project.sources.tree_cover.iter();
         if path.is_file() && listed.map(|f| &f.path).any(|p| *p == relative) {
             progress(&format!(
@@ -224,6 +212,32 @@ fn fetch(
         .into_iter()
         .map(|(source, _)| source.entry().path)
         .collect())
+}
+
+/// Fetches the window `wide` from `source` and writes it to `path`; `false`, and no file, if nothing is measured.
+fn fetch_source(
+    source: Source,
+    path: &Path,
+    project: &Project,
+    endpoints: &Endpoints<'_>,
+    wide: &GeoWindow,
+    shape: TileShape,
+    progress: &dyn Fn(&str),
+) -> Result<bool, FetchError> {
+    let lat = project.area.center_lat;
+    let (cover, bounds, pixel_m) = match source {
+        Source::Eu => {
+            let (cover, bounds) = eu::fetch_cover(endpoints.eu, wide, lat, progress)?;
+            (cover, bounds, (eu::PIXEL_M, eu::PIXEL_M))
+        }
+        Source::Hansen => {
+            let (cover, bounds) = hansen::fetch_cover(endpoints.hansen, wide, shape, progress)?;
+            let pixel = (bounds.north - bounds.south) / f64::from(cover.height);
+            let north_m = pixel * METRES_PER_DEGREE;
+            (cover, bounds, (north_m * lat.to_radians().cos(), north_m))
+        }
+    };
+    write_measured(path, cover, bounds, pixel_m)
 }
 
 /// Writes `cover`, of pixels of `pixel_m` (east, north) real metres, to `path` with its far zeros as no
@@ -242,8 +256,15 @@ fn write_measured(
     Ok(true)
 }
 
-/// The error of a source that failed, with the way around it.
-fn failed(source: Source, window: &GeoWindow, error: &FetchError) -> FetchError {
+/// The error of a source that failed, with the way around it. A file that cannot be written is not the source's
+/// fault and is left as it is.
+fn failed(source: Source, window: &GeoWindow, error: FetchError) -> FetchError {
+    let why = match error {
+        FetchError::Io { .. } => return error,
+        // without the name, which the message begins with
+        FetchError::Service { why, .. } => why,
+        other => other.to_string(),
+    };
     let other = match source {
         Source::Eu => Some(("hansen", "Hansen")),
         Source::Hansen => eu::touches(window).then_some(("eu", "EU")),
@@ -251,10 +272,7 @@ fn failed(source: Source, window: &GeoWindow, error: &FetchError) -> FetchError 
     let hint = other.map_or_else(String::new, |(option, name)| {
         format!("; `naves treecover fetch --source {option}` fetches the {name} data only")
     });
-    FetchError::Other(format!(
-        "the {} source failed: {error}{hint}",
-        source.name()
-    ))
+    FetchError::Other(format!("the {} source failed: {why}{hint}", source.name()))
 }
 
 /// Adds the files to `sources.tree_cover`. A freshly written file replaces an entry of the same path where it

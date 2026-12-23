@@ -22,6 +22,10 @@ pub(crate) enum Answer {
     Wider,
     /// An RGB picture of the asked size.
     Colour,
+    /// A picture of the asked size of another box, made from the asked one (west, south, east, north).
+    Moved(fn([f64; 4]) -> [f64; 4]),
+    /// A picture that does not say where it lies.
+    Untagged,
 }
 
 /// One request: the box as west, south, east, north, and the size.
@@ -119,9 +123,12 @@ fn picture(answer: &Answer, asked: &Asked) -> Vec<u8> {
             cols += 1;
             None
         }
-        Answer::Colour => None,
+        Answer::Colour | Answer::Moved(_) | Answer::Untagged => None,
     };
-    let [mut west, south, east, mut north] = asked.bbox;
+    let [mut west, south, east, mut north] = match answer {
+        Answer::Moved(moved) => moved(asked.bbox),
+        _ => asked.bbox,
+    };
     let (mut dx, mut dy) = (
         (east - west) / f64::from(cols),
         (north - south) / f64::from(rows),
@@ -151,58 +158,79 @@ fn picture(answer: &Answer, asked: &Asked) -> Vec<u8> {
             data.push(values.map_or(50, |v| v(lat, lon)));
         }
     }
-    tiled(cols, rows, &data)
+    let place = (!matches!(answer, Answer::Untagged)).then_some([west, north, dx, dy]);
+    tiled(cols, rows, TILE, &data, place)
 }
 
 /// Pixels per side of a tile, as the service's answers have.
 const TILE: u32 = 128;
 
-/// An 8-bit TIFF as the service makes it: uncompressed tiles of 128 pixels, and a tile that is all zeros left out
-/// (offset and byte count 0).
-fn tiled(cols: u32, rows: u32, data: &[u8]) -> Vec<u8> {
-    let (across, down) = (cols.div_ceil(TILE), rows.div_ceil(TILE));
+/// Where the two tables of a [`tiled`] picture begin: the offsets, then as many byte counts.
+pub(crate) fn tables_at(place: bool) -> usize {
+    8 + 2 + (11 + 2 * usize::from(place)) * 12 + 4
+}
+
+/// An 8-bit TIFF as the service makes it: uncompressed tiles of `tile` pixels, and a tile that is all zeros left out
+/// (offset and byte count 0). `place` is west, north and the pixel size east and north.
+pub(crate) fn tiled(
+    cols: u32,
+    rows: u32,
+    tile: u32,
+    data: &[u8],
+    place: Option<[f64; 4]>,
+) -> Vec<u8> {
+    let (across, down) = (cols.div_ceil(tile), rows.div_ceil(tile));
     let mut tiles = Vec::new();
     for tile_row in 0..down {
         for tile_col in 0..across {
-            let mut tile = vec![0_u8; (TILE * TILE) as usize];
-            for y in 0..TILE.min(rows - tile_row * TILE) {
-                for x in 0..TILE.min(cols - tile_col * TILE) {
-                    let from = (tile_row * TILE + y) * cols + tile_col * TILE + x;
-                    tile[(y * TILE + x) as usize] = data[from as usize];
+            let mut pixels = vec![0_u8; (tile * tile) as usize];
+            for y in 0..tile.min(rows - tile_row * tile) {
+                for x in 0..tile.min(cols - tile_col * tile) {
+                    let from = (tile_row * tile + y) * cols + tile_col * tile + x;
+                    pixels[(y * tile + x) as usize] = data[from as usize];
                 }
             }
-            tiles.push(tile.iter().any(|&v| v != 0).then_some(tile));
+            tiles.push(pixels.iter().any(|&v| v != 0).then_some(pixels));
         }
     }
     let count = across * down;
-    // header, the directory of 11 entries, then the two tables and the tiles
-    let tables = 8 + 2 + 11 * 12 + 4;
-    let mut at = tables + 8 * count;
+    let entries = 11 + 2 * u32::from(place.is_some());
+    // header, directory, the two tables, the doubles of the place and the tiles
+    let tables = u32::try_from(tables_at(place.is_some())).unwrap();
+    let doubles = tables + 8 * count;
+    let mut at = doubles + place.map_or(0, |_| 9 * 8);
     let (mut offsets, mut counts) = (Vec::new(), Vec::new());
-    for tile in &tiles {
-        let length = if tile.is_some() { TILE * TILE } else { 0 };
+    for pixels in &tiles {
+        let length = if pixels.is_some() { tile * tile } else { 0 };
         offsets.push(if length == 0 { 0 } else { at });
         counts.push(length);
         at += length;
     }
     let mut out = b"II*\0".to_vec();
     out.extend(8_u32.to_le_bytes());
-    out.extend(11_u16.to_le_bytes());
+    out.extend(u16::try_from(entries).unwrap().to_le_bytes());
     // a table of one value is in the entry itself
     let table = |place: u32, values: &[u32]| if count == 1 { values[0] } else { place };
-    for (tag, kind, number, value) in [
+    let mut directory = vec![
         (256_u16, 4_u16, 1, cols),
         (257, 4, 1, rows),
         (258, 3, 1, 8),
         (259, 3, 1, 1),
         (262, 3, 1, 1),
         (277, 3, 1, 1),
-        (322, 3, 1, TILE),
-        (323, 3, 1, TILE),
+        (322, 3, 1, tile),
+        (323, 3, 1, tile),
         (324, 4, count, table(tables, &offsets)),
         (325, 4, count, table(tables + 4 * count, &counts)),
         (339, 3, 1, 1),
-    ] {
+    ];
+    if place.is_some() {
+        // ModelPixelScale and ModelTiepoint
+        directory.push((33550, 12, 3, doubles));
+        directory.push((33922, 12, 6, doubles + 3 * 8));
+    }
+    directory.sort_unstable();
+    for (tag, kind, number, value) in directory {
         out.extend(tag.to_le_bytes());
         out.extend(kind.to_le_bytes());
         out.extend(number.to_le_bytes());
@@ -212,8 +240,13 @@ fn tiled(cols: u32, rows: u32, data: &[u8]) -> Vec<u8> {
     for value in offsets.iter().chain(&counts) {
         out.extend(value.to_le_bytes());
     }
-    for tile in tiles.into_iter().flatten() {
-        out.extend(tile);
+    if let Some([west, north, dx, dy]) = place {
+        for value in [dx, dy, 0.0, 0.0, 0.0, 0.0, west, north, 0.0] {
+            out.extend(value.to_le_bytes());
+        }
+    }
+    for pixels in tiles.into_iter().flatten() {
+        out.extend(pixels);
     }
     out
 }

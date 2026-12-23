@@ -10,7 +10,7 @@
     reason = "test helper code; failing loudly is the point"
 )]
 
-#[allow(dead_code, reason = "the tree cover tests use the rest of the fake")]
+#[expect(dead_code, reason = "the tree cover tests use the rest of the fake")]
 mod eu_fake;
 
 use std::io::Write as _;
