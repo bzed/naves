@@ -6,7 +6,7 @@
 /// A pole model of the game and the points its conductors hang from.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PoleModel {
-    /// The game path of the model, lower case, with `/`.
+    /// The game path of the model, lower case, with `\`.
     pub path: &'static str,
     /// Half the height of the model, in metres (the model's centre is at this height).
     pub half_height_m: f64,
@@ -20,7 +20,7 @@ pub struct PoleModel {
 
 /// The three-wire pole of a straight line.
 pub const WOOD5: PoleModel = PoleModel {
-    path: "dz/structures_bliss/industrial/power/power_pole_wood5.p3d",
+    path: "dz\\structures_bliss\\industrial\\power\\power_pole_wood5.p3d",
     half_height_m: 4.61,
     half_base_m: 0.20,
     main: [
@@ -33,7 +33,7 @@ pub const WOOD5: PoleModel = PoleModel {
 
 /// The three-wire pole at the end of a line.
 pub const WOOD5_END: PoleModel = PoleModel {
-    path: "dz/structures_bliss/industrial/power/power_pole_wood5_end.p3d",
+    path: "dz\\structures_bliss\\industrial\\power\\power_pole_wood5_end.p3d",
     half_height_m: 4.61,
     half_base_m: 0.63,
     main: [
@@ -46,7 +46,7 @@ pub const WOOD5_END: PoleModel = PoleModel {
 
 /// The joint of three lines: the through line on the lower arm, the branch on the upper one.
 pub const WOOD5_J: PoleModel = PoleModel {
-    path: "dz/structures_bliss/industrial/power/power_pole_wood5_j.p3d",
+    path: "dz\\structures_bliss\\industrial\\power\\power_pole_wood5_j.p3d",
     half_height_m: 4.61,
     half_base_m: 0.63,
     main: [
@@ -63,7 +63,7 @@ pub const WOOD5_J: PoleModel = PoleModel {
 
 /// The taller pole, for a line that needs more height.
 pub const WOOD4_A: PoleModel = PoleModel {
-    path: "dz/structures_bliss/industrial/power/power_pole_wood4_a.p3d",
+    path: "dz\\structures_bliss\\industrial\\power\\power_pole_wood4_a.p3d",
     half_height_m: 5.46,
     half_base_m: 0.20,
     main: [
@@ -77,10 +77,11 @@ pub const WOOD4_A: PoleModel = PoleModel {
 /// Every pole model of the table.
 pub const MODELS: [&PoleModel; 4] = [&WOOD5, &WOOD5_END, &WOOD5_J, &WOOD4_A];
 
-/// The table entry for a game path. The path may use `/` or `\` and any letter case.
+/// The table entry for a game path. The path may use `/` or `\` and any letter case; `None` for a model that is not in
+/// the table.
 #[must_use]
 pub fn pole_model(path: &str) -> Option<&'static PoleModel> {
-    let key = path.replace('\\', "/");
+    let key = path.replace('/', "\\");
     MODELS
         .iter()
         .copied()

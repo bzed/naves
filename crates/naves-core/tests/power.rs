@@ -13,19 +13,17 @@ use naves_core::power::LineClass;
 use naves_core::power::models::pole_model;
 use naves_core::power::wires::{WirePiece, conductor, wire_height, wire_piece};
 
-/// The two ends of a wire piece: the transform applied to the model's points (0, 0.41, -25) and (0, 0.41, 25).
-fn ends(piece: &WirePiece) -> [[f64; 3]; 2] {
+/// The world point of the model point (0, `py`, `pz`) of a piece.
+fn world(piece: &WirePiece, py: f64, pz: f64) -> [f64; 3] {
     let t = piece.transform.map(f64::from);
-    let col = |c: usize| [t[3 * c], t[3 * c + 1], t[3 * c + 2]];
-    let (y, z, pos) = (col(1), col(2), [t[9], t[10], t[11]]);
-    let at = |pz: f64| {
-        let mut p = [0.0; 3];
-        for i in 0..3 {
-            p[i] = pos[i] + 0.41 * y[i] + pz * z[i];
-        }
-        p
-    };
-    [at(-25.0), at(25.0)]
+    let (y, z) = ([t[3], t[4], t[5]], [t[6], t[7], t[8]]);
+    let pos = [t[9], t[10], t[11]];
+    std::array::from_fn(|i| pos[i] + py * y[i] + pz * z[i])
+}
+
+/// The two ends of a wire piece: the model's points (0, 0.41, -25) and (0, 0.41, 25) in the world.
+fn ends(piece: &WirePiece) -> [[f64; 3]; 2] {
+    [world(piece, 0.41, -25.0), world(piece, 0.41, 25.0)]
 }
 
 fn dist(p: [f64; 3], q: [f64; 3]) -> f64 {
@@ -36,11 +34,25 @@ fn dot(u: [f64; 3], v: [f64; 3]) -> f64 {
     (0..3).map(|i| u[i] * v[i]).sum()
 }
 
+fn cross(u: [f64; 3], v: [f64; 3]) -> [f64; 3] {
+    [
+        u[1] * v[2] - u[2] * v[1],
+        u[2] * v[0] - u[0] * v[2],
+        u[0] * v[1] - u[1] * v[0],
+    ]
+}
+
 fn norm(u: [f64; 3]) -> f64 {
     dot(u, u).sqrt()
 }
 
-/// The points of `n` spans from `a` in eight directions, level (pitch 0) or at 15 degrees.
+/// The columns (x, y, z) of a piece's transform.
+fn columns(piece: &WirePiece) -> [[f64; 3]; 3] {
+    let t = piece.transform.map(f64::from);
+    [[t[0], t[1], t[2]], [t[3], t[4], t[5]], [t[6], t[7], t[8]]]
+}
+
+/// The points of spans from `a` in eight directions, level (pitch 0) or at 15 degrees.
 fn spans(length: f64) -> Vec<([f64; 3], [f64; 3])> {
     let mut out = Vec::new();
     for pitch_deg in [0.0_f64, 15.0] {
@@ -68,9 +80,7 @@ fn a_wire_ends_at_its_attachment_points() {
             assert!(dist(end_a, a) < 0.05, "end a {end_a:?} not at {a:?}");
             assert!(dist(end_b, b) < 0.05, "end b {end_b:?} not at {b:?}");
 
-            let t = piece.transform.map(f64::from);
-            let col = |c: usize| [t[3 * c], t[3 * c + 1], t[3 * c + 2]];
-            let (x, y, z) = (col(0), col(1), col(2));
+            let [x, y, z] = columns(&piece);
             let want = length / 50.0;
             for c in [x, y, z] {
                 assert!(
@@ -85,26 +95,63 @@ fn a_wire_ends_at_its_attachment_points() {
 }
 
 #[test]
+fn the_columns_are_right_handed() {
+    for length in [25.0, 50.0, 90.0] {
+        for (a, b) in spans(length) {
+            let piece = wire_piece(a, b, false).expect("a piece");
+            let [x, y, z] = columns(&piece);
+            // y x z = s * s * x_unit with s = length / 50, so cross(y, z) = s * x (the x column)
+            let s = length / 50.0;
+            let want = cross(y, z);
+            for i in 0..3 {
+                assert!(
+                    (want[i] - s * x[i]).abs() < 1e-4,
+                    "x {x:?} is not y x z of {y:?} and {z:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_level_span_along_an_axis_has_no_negative_zero() {
+    let negative_zero = (-0.0_f32).to_bits();
+    for (a, b) in [
+        ([0.0, 9.0, 0.0], [50.0, 9.0, 0.0]),
+        ([0.0, 9.0, 0.0], [0.0, 9.0, 50.0]),
+        ([0.0, 9.0, 0.0], [-50.0, 9.0, 0.0]),
+        ([0.0, 9.0, 0.0], [0.0, 9.0, -50.0]),
+    ] {
+        let piece = wire_piece(a, b, false).expect("a piece");
+        assert!(
+            piece.transform.iter().all(|v| v.to_bits() != negative_zero),
+            "negative zero in {:?}",
+            piece.transform
+        );
+    }
+}
+
+#[test]
 fn one_wire_is_on_the_map() {
     let (a, b) = ([0.0, 9.0, 0.0], [40.0, 9.0, 0.0]);
     let plain = wire_piece(a, b, false).expect("a piece");
     let on_map = wire_piece(a, b, true).expect("a piece");
-    assert!(
-        plain.model.ends_with("power_wire_50.p3d"),
-        "{}",
-        plain.model
+    assert_eq!(
+        plain.model,
+        r"dz\structures_bliss\industrial\power\power_wire_50.p3d"
     );
-    assert!(
-        on_map.model.ends_with("power_wire_50_main.p3d"),
-        "{}",
-        on_map.model
+    assert_eq!(
+        on_map.model,
+        r"dz\structures_bliss\industrial\power\power_wire_50_main.p3d"
     );
 }
 
 #[test]
 fn a_long_minor_span_is_one_piece() {
-    let pieces = conductor([0.0, 9.0, 0.0], [126.0, 9.0, 0.0], LineClass::Minor, false);
-    assert_eq!(pieces.len(), 1);
+    for length in [126.0, 130.0] {
+        let pieces = conductor([0.0, 9.0, 0.0], [length, 9.0, 0.0], LineClass::Minor, false);
+        assert_eq!(pieces.len(), 1, "a minor span of {length} m");
+    }
 }
 
 #[test]
@@ -134,14 +181,66 @@ fn a_long_high_span_is_a_chain() {
 }
 
 #[test]
-fn wire_height_subtracts_the_sag() {
-    let level = |length: f64| ([0.0, 9.2, 0.0], [length, 9.2, 0.0]);
-    let (a, b) = level(50.0);
-    assert!((wire_height(a, b, LineClass::Minor, 0.5) - 8.38).abs() < 0.02);
-    assert!((wire_height(a, b, LineClass::Minor, 0.0) - 9.2).abs() < 0.02);
-    assert!((wire_height(a, b, LineClass::Minor, 1.0) - 9.2).abs() < 0.02);
-    let (a, b) = level(90.0);
-    assert!((wire_height(a, b, LineClass::Minor, 0.5) - 7.72).abs() < 0.02);
+fn a_sloped_chain_keeps_every_piece_within_101_m() {
+    // 300 m at 15 degrees: three pieces of 100 m would have joints 100.2 m apart, so the count rises
+    let a = [0.0, 10.0, 0.0];
+    let b = [
+        300.0 * 15.0_f64.to_radians().cos(),
+        10.0 + 300.0 * 15.0_f64.to_radians().sin(),
+        0.0,
+    ];
+    let pieces = conductor(a, b, LineClass::High, false);
+    assert!(pieces.len() >= 3);
+    for piece in &pieces {
+        let [end_a, end_b] = ends(piece);
+        let span = dist(end_a, end_b);
+        assert!(span <= 101.0 + 0.05, "piece of {span} m");
+    }
+    for pair in pieces.windows(2) {
+        let [_, joint] = ends(&pair[0]);
+        let [next, _] = ends(&pair[1]);
+        assert!(dist(joint, next) < 0.05, "joints do not meet");
+    }
+}
+
+#[test]
+fn a_chain_subtracts_the_sag_of_its_pieces() {
+    // 300 m level at 10 m: the joints lie at 3.33 m (a third and two thirds); each piece of 100 m sags 1.64 m more
+    let (a, b) = ([0.0, 10.0, 0.0], [300.0, 10.0, 0.0]);
+    assert!((wire_height(a, b, LineClass::High, 0.5) - 1.69).abs() < 0.03);
+    assert!((wire_height(a, b, LineClass::High, 1.0 / 6.0) - 5.02).abs() < 0.03);
+    assert!((wire_height(a, b, LineClass::High, 0.0) - 10.0).abs() < 0.03);
+    assert!((wire_height(a, b, LineClass::High, 1.0) - 10.0).abs() < 0.03);
+}
+
+#[test]
+fn a_sloped_piece_sags_vertically_by_the_cosine() {
+    // the model sags along its own tilted y axis: the drop in height is the sag times cos(slope); compared at the
+    // same share of the span with the sagged curve of the transformed model
+    let pitch = 15.0_f64.to_radians();
+    let a = [0.0, 10.0, 0.0];
+    let b = [50.0 * pitch.cos(), 10.0 + 50.0 * pitch.sin(), 0.0];
+    let piece = wire_piece(a, b, false).expect("a piece");
+    for t in [0.1_f64, 0.25, 0.5, 0.75, 0.9] {
+        let pz = (2.0 * t - 1.0) * 25.0;
+        let py = 0.41 - 0.82 * (1.0 - (pz / 25.0).powi(2));
+        let curve = world(&piece, py, pz)[1];
+        let height = wire_height(a, b, LineClass::Minor, t);
+        assert!(
+            (height - curve).abs() < 0.02,
+            "at t {t}: height {height} against the curve {curve}"
+        );
+    }
+}
+
+#[test]
+fn non_finite_heights_are_nan() {
+    let (a, b) = ([0.0, 10.0, 0.0], [50.0, 10.0, 0.0]);
+    assert!(wire_height([f64::NAN, 10.0, 0.0], b, LineClass::Minor, 0.5).is_nan());
+    assert!(wire_height(a, [50.0, f64::INFINITY, 0.0], LineClass::Minor, 0.5).is_nan());
+    assert!(wire_height(a, b, LineClass::High, f64::NAN).is_nan());
+    let far = [f64::INFINITY, 10.0, 0.0];
+    assert!(wire_height(a, far, LineClass::High, 0.5).is_nan());
 }
 
 #[test]
@@ -169,4 +268,14 @@ fn the_table_finds_models_in_any_case() {
         pole_model("dz\\structures_bliss\\industrial\\power\\power_pole_wood4_a.P3D").is_some()
     );
     assert!(pole_model("x.p3d").is_none());
+}
+
+#[test]
+fn the_model_paths_are_as_in_the_catalog() {
+    let model = pole_model("DZ/Structures_Bliss/Industrial/Power/Power_Pole_Wood5.p3d")
+        .expect("a table entry");
+    assert_eq!(
+        model.path,
+        r"dz\structures_bliss\industrial\power\power_pole_wood5.p3d"
+    );
 }
