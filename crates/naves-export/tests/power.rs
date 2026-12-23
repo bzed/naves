@@ -314,6 +314,72 @@ fn switched_off_the_world_is_unchanged() {
     assert_eq!(poles(&generated).len(), 0);
 }
 
+/// With the vegetation on, its surroundings and fills are code shared with the power stage. With that stage off, the
+/// edits of poles change nothing: one that ran would move the strip of the line with the moved pole.
+#[test]
+fn switched_off_pole_edits_leave_the_vegetation_unchanged() {
+    let map = Map::new(Opts {
+        forest: true,
+        ..ALL
+    });
+    write_plants(&map.env.server);
+    let vegetation = Stages {
+        vegetation: true,
+        ..off()
+    };
+    let built = map.generate(Stages {
+        vegetation: true,
+        ..on()
+    });
+    let result = |map: &Map| {
+        map.build(vegetation);
+        (map.world(), map.config())
+    };
+    let without = result(&map);
+    assert!(without.0.iter().any(|o| o.model.contains("\\t_")));
+    edit(
+        &map,
+        &built,
+        401,
+        ObjectAction::Moved {
+            at: geo(&map, 260.0, 640.0),
+            yaw_deg: 30.0,
+        },
+    );
+    edit(&map, &built, 400, ObjectAction::Deleted);
+    let with = result(&map);
+    assert_eq!(with.0.len(), without.0.len());
+    for (a, b) in with.0.iter().zip(&without.0) {
+        assert_eq!((&a.model, a.transform), (&b.model, b.transform));
+    }
+    assert_eq!(with.1, without.1);
+    let generated = map.generate(vegetation);
+    assert_eq!(generated.wires.len(), 0);
+    assert_eq!(poles(&generated).len(), 0);
+}
+
+/// Without a line the power stage adds nothing to the shared code: the crowns and the strips are as without it.
+#[test]
+fn a_map_without_lines_has_the_same_forest_with_the_stage_on_and_off() {
+    let map = Map::bare(Opts {
+        line: false,
+        forest: true,
+        ..ALL
+    });
+    write_plants(&map.env.server);
+    let result = |power: bool| {
+        map.build(Stages {
+            vegetation: true,
+            power,
+            ..Stages::default()
+        });
+        (map.staged("test.wrp"), map.config())
+    };
+    let without = result(false);
+    assert!(map.world().iter().any(|o| o.model.contains("\\t_")));
+    assert_eq!(without, result(true));
+}
+
 #[test]
 fn high_voltage_lines_are_told_of_while_the_stage_is_on() {
     let warning = "2 high-voltage line(s) are not built yet";
