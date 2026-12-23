@@ -191,7 +191,7 @@ The lowest 64-frame window at sites 4 to 7 is 125 fps (site 7, eye); the four ne
 
 ## The maintainer's answers (2026-12-23)
 
-1. Assumed belt of 30 %: decide after the comparison of point 2.
+1. The assumed belt stays at 30 %, after the pictures of the denser patches.
 2. Patches get two to four times the plants, random from patch to patch; pictures of it. Not urgent.
 3. Bare rock and grass above the forest is right for the example; around there it begins at about 1700 m.
 4. The 10 % floor: less can be right, above all in the middle of a forest. (Small conifers stand close, tall trees with
