@@ -3786,11 +3786,10 @@ fn groups_of(members: &[Member]) -> Vec<Vec<usize>> {
                 && other.0 <= of.2 + near
                 && of.1 <= other.3 + near
                 && other.1 <= of.3 + near
-                && members.get(i).zip(members.get(j)).is_some_and(|(a, b)| {
-                    a.line
-                        .iter()
-                        .any(|&p| distance_to(p, &b.line).is_some_and(|d| d <= near))
-                })
+                && members
+                    .get(i)
+                    .zip(members.get(j))
+                    .is_some_and(|(a, b)| lines_within(&a.line, &b.line, near))
             {
                 join(&mut parent, i, j);
             }
@@ -3836,6 +3835,15 @@ fn groups_of(members: &[Member]) -> Vec<Vec<usize>> {
         .into_values()
         .filter(|group| group.len() > 1)
         .collect()
+}
+
+/// Whether the two lines come within `near` metres of each other anywhere: at a vertex of either, or where they cross.
+fn lines_within(a: &[Pt], b: &[Pt], near: f64) -> bool {
+    let vertex_near = |from: &[Pt], to: &[Pt]| {
+        from.iter()
+            .any(|&p| distance_to(p, to).is_some_and(|d| d <= near))
+    };
+    vertex_near(a, b) || vertex_near(b, a) || !lines_cross_at(a, b).is_empty()
 }
 
 /// The root of the set `i` belongs to, with the path from `i` to it shortened.
@@ -4969,6 +4977,56 @@ mod tests {
         assert_eq!(parts.len(), 1, "{parts:?}");
         assert!(parts[0].1 > 5.0 && parts[0].1 < 20.0, "{parts:?}");
         assert_eq!(bend_parts(0.0, Vec::new(), None), []);
+    }
+
+    /// A stream reach of the flow network along `line`.
+    fn reach_along(id: &str, line: &[Pt], nodes: [i64; 2]) -> Member {
+        Member {
+            reach: true,
+            ..Member::water(
+                id,
+                line.to_vec(),
+                nodes,
+                naves_core::corridor::Channel::of(WaterClass::Stream, None),
+                WaterClass::Stream,
+            )
+        }
+    }
+
+    #[test]
+    fn reaches_that_can_move_into_each_other_are_one_group() {
+        let along = reach_along("a", &[(0.0, 0.0), (1000.0, 0.0)], [1, 2]);
+        // beside it over the whole length; with only the other's vertex near its middle; and across it, no vertex near
+        for line in [
+            [(0.0, 8.0), (1000.0, 8.0)],
+            [(500.0, 8.0), (500.0, 300.0)],
+            [(500.0, -300.0), (500.0, 300.0)],
+        ] {
+            let other = reach_along("b", &line, [3, 4]);
+            assert_eq!(
+                groups_of(&[along.clone(), other.clone()]),
+                [vec![0, 1]],
+                "{line:?}"
+            );
+            assert_eq!(groups_of(&[other, along.clone()]), [vec![0, 1]], "{line:?}");
+        }
+        let far = reach_along("b", &[(500.0, 80.0), (500.0, 300.0)], [3, 4]);
+        assert_eq!(groups_of(&[along, far]), Vec::<Vec<usize>>::new());
+    }
+
+    #[test]
+    fn a_culvert_is_in_the_group_of_what_crosses_it() {
+        let mut culvert = reach_along("culvert", &[(0.0, 0.0), (100.0, 0.0)], [1, 2]);
+        culvert.culvert = true;
+        culvert.free = false;
+        let road = Member::road(
+            "road",
+            vec![(50.0, -40.0), (50.0, 40.0)],
+            [NO_NODE, NO_NODE],
+            6.0,
+            12.0,
+        );
+        assert_eq!(groups_of(&[road, culvert]), [vec![0, 1]]);
     }
 
     #[test]
