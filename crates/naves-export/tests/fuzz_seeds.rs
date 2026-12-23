@@ -119,11 +119,16 @@ fn hansen_tile_seeds() {
         );
         match name.as_str() {
             "valid" => assert_eq!(result.unwrap().len(), 12 * 8),
+            // a strip that the file leaves out (offset and byte count 0) is no data, not a row of zeros
+            "absent_strip" => {
+                let why = result.unwrap_err();
+                assert!(why.starts_with("not a GeoTIFF this can read"), "{why}");
+            }
             _ => assert!(result.is_err(), "seed {name}"),
         }
         seen += 1;
     }
-    assert!(seen >= 4, "seeds in {}", dir.display());
+    assert!(seen >= 5, "seeds in {}", dir.display());
 }
 
 #[test]
