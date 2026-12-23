@@ -291,3 +291,28 @@ These are my proposals, not decisions of the maintainer:
 9. The assumed belt: 30 % at the tree limit, gone 150 m above, noise of 0.5 to 1.5. The measurements would allow about 5 %; I
    took more because EU misses dwarf pine. To be judged in the game.
 10. On maps with only Hansen the tree line itself moves to the highest trees, which also raises or lowers the forest's top.
+
+## 10. Changes after the maintainer's answers (2026-12-23)
+
+They replace what sections 5.3 to 5.5 say where they differ. The numbers are first values, to be judged in the game.
+
+1. **Floor.** The 10 % floor counts only within 25 m real of the edge of the forest outline, where a 10 m pixel misses narrow
+   woods and tree rows. Further inside the data counts as it is, down to 0.
+2. **Patches of the belt.** Every patch that is no thicket gets a factor of 2 to 4 on its plants, from the seed and the
+   place, so that neighbouring patches differ and one patch has one factor. The share of the ground in patches does
+   not change, nor do thickets and the single trees of the Kampfzone.
+3. **The line for sizes.** Sizes and pines follow the *size line*: the highest trees of the data (5.5, also where EU
+   covers the map) if they lie below the tree line of the bands, else that tree line. The bands and the belt stay
+   where they are. A project with its own bands uses their tree line.
+4. **Sizes** (alpine profile, with and without data). No tree of size 3 in the last 250 m real below the size line, only size 1
+   in the last 100 m and above it. From 250 to 800 m below it, the chance that a tree of size 3 may stand rises evenly from 0
+   to 1; a tree that may not becomes one of size 2. The spacing follows the crowns as before, so smaller
+   trees stand closer and the cover stays that of the data.
+5. **Pine high, spruce low** (temperate default bands with the alpine profile only). In the last 500 m below the size
+   line a needleleaved tree becomes a pine (`pinussylvestris`) with a chance that rises evenly from 0 to 0.8 at the line. An OSM
+   species or a project's own bands win.
+6. **Europe.** The default bands are defined for Europe. A map whose centre lies outside a rough outline of the
+   continent (with the British Isles, Iceland, the Caucasus' north side and up to the Urals) and that uses the default bands gets a
+   warning that species and heights are Europe's and that `[[vegetation.band]]` sets others. A map without any ground
+   below the tree line and without tree cover data gets a warning that no forest grows and that `naves
+   treecover fetch` helps. Both are warnings of the build, only when the vegetation stage runs, and nothing else changes.
