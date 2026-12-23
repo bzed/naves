@@ -213,7 +213,11 @@ pub fn conflicts(
                 .iter()
                 .any(|hold| hold.from_m <= sample.along_m && sample.along_m <= hold.to_m);
             let mut found_here = index.nearest_each(sample.at, reach);
-            if !held {
+            // an area is the water itself or the berm beside it: the water keeps no room from it
+            if member.kind == Kind::Water {
+                found_here.retain(|(owner, ..)| !matches!(owner, Owner::Obstacle(_)));
+            }
+            if !held && member.kind != Kind::Water {
                 // an outline further away than the reach that the sample is inside of: the R-tree radius does not find it
                 for (o, (obstacle, bounds)) in obstacles.iter().zip(&boxes).enumerate() {
                     if !in_box(*bounds, sample.at) {
@@ -645,6 +649,111 @@ pub(crate) fn inside_outline(outline: &[Pt], at: Pt) -> bool {
     inside
 }
 
+/// How far into a lake or a river area a moved waterway may reach that was not in it, in metres: the slack of the
+/// solve's samples, far under the [`NEARER_M`] a road is given.
+const INTO_LAKE_M: f64 = 0.1;
+
+/// The members of `solved` lines that are water and were moved (spec 8, "the water's own rules"), with the places where
+/// the move breaks one of them: the line crosses itself more often than it was drawn to, leaves the map `map_m` (its least
+/// and greatest corner), or goes into one of `areas` (strictly inside the outline; the areas' margins are not the water's) where
+/// it was not. Roads and railways are [`water_intrusions`]'s.
+#[must_use]
+pub fn water_breaks(
+    members: &[Member],
+    solved: &[Vec<Pt>],
+    areas: &[Obstacle],
+    map_m: (Pt, Pt),
+) -> Vec<(usize, Vec<Pt>)> {
+    let (min, max) = map_m;
+    let outside = |p: &Pt| {
+        p.0 < min.0 - NEARER_M
+            || p.1 < min.1 - NEARER_M
+            || p.0 > max.0 + NEARER_M
+            || p.1 > max.1 + NEARER_M
+    };
+    let mut out: Vec<(usize, Vec<Pt>)> = Vec::new();
+    for (i, (member, line)) in members.iter().zip(solved).enumerate() {
+        if member.kind != Kind::Water || !member.free || *line == member.line {
+            continue;
+        }
+        let drawn = samples_of(&member.line);
+        let now = samples_of(line);
+        let mut bad: Vec<Pt> = Vec::new();
+        if !drawn.iter().any(outside) {
+            bad.extend(now.iter().copied().filter(outside));
+        }
+        for area in areas {
+            let Some(((min_x, min_y), (max_x, max_y))) = outline_bounds(&area.outline) else {
+                continue;
+            };
+            bad.extend(now.iter().copied().filter(|p| {
+                if p.0 < min_x || p.0 > max_x || p.1 < min_y || p.1 > max_y {
+                    return false;
+                }
+                let depth = depth_at(area, *p);
+                if depth > -INTO_LAKE_M {
+                    return false;
+                }
+                // the deepest the drawing stands within a few metres of where the point is
+                let reach = |d: &Pt| (d.0 - p.0).hypot(d.1 - p.1);
+                let Some(nearest) = drawn.iter().map(reach).min_by(f64::total_cmp) else {
+                    return true;
+                };
+                let was = drawn
+                    .iter()
+                    .filter(|d| reach(d) <= nearest + DRAWN_LOOK_M)
+                    .map(|d| depth_at(area, *d))
+                    .fold(f64::INFINITY, f64::min);
+                depth < was - INTO_LAKE_M
+            }));
+        }
+        let crossed = self_crossings(line);
+        if crossed.len() > self_crossings(&member.line).len() {
+            bad.extend(crossed);
+        }
+        if !bad.is_empty() {
+            out.push((i, bad));
+        }
+    }
+    out
+}
+
+/// The places where `line` passes through itself: the crossings of two of its segments that are not neighbours.
+fn self_crossings(line: &[Pt]) -> Vec<Pt> {
+    let segments: Vec<(Pt, Pt)> = line
+        .windows(2)
+        .filter_map(|pair| match pair {
+            &[a, b] => Some((a, b)),
+            _ => None,
+        })
+        .collect();
+    let mut out: Vec<Pt> = Vec::new();
+    for (i, &(a, b)) in segments.iter().enumerate() {
+        for &(c, d) in segments.iter().skip(i + 2) {
+            if a.0.min(b.0) > c.0.max(d.0)
+                || c.0.min(d.0) > a.0.max(b.0)
+                || a.1.min(b.1) > c.1.max(d.1)
+                || c.1.min(d.1) > a.1.max(b.1)
+            {
+                continue;
+            }
+            let (r, s) = ((b.0 - a.0, b.1 - a.1), (d.0 - c.0, d.1 - c.1));
+            let across = r.0 * s.1 - r.1 * s.0;
+            if across.abs() < 1e-12 {
+                continue;
+            }
+            let (gap_x, gap_y) = (c.0 - a.0, c.1 - a.1);
+            let t = (gap_x * s.1 - gap_y * s.0) / across;
+            let u = (gap_x * r.1 - gap_y * r.0) / across;
+            // the ends count at one side only, so that a closed line meets itself nowhere
+            if t > 0.0 && t < 1.0 && u > 0.0 && u < 1.0 {
+                out.push((a.0 + r.0 * t, a.1 + r.1 * t));
+            }
+        }
+    }
+    out
+}
+
 /// The step between the points of a line that [`water_intrusions`] tests against an outline, in metres: a line that crosses
 /// a small pond between two of its vertices still has a point in it.
 const FORD_TEST_M: f64 = 2.0;
@@ -846,12 +955,12 @@ pub struct Fold {
 /// of it nearest; each is given by its sharpest vertex and its turn. No piece of a road follows a knot:
 /// the placement runs the road off its line (road 591438390 of the Berchtesgaden map went 120 m off it, onto a bridge and into
 /// the water). The solve makes one where it moves one leg of a hairpin onto the other: the two legs of one member are no
-/// neighbours of each other. Members that are water lines and lines the solve did not change are never looked at.
+/// neighbours of each other. Water lines that may not move and lines the solve did not change are never looked at.
 #[must_use]
 pub fn folds(members: &[Member], solved: &[Vec<Pt>]) -> Vec<(usize, Vec<Fold>)> {
     let mut out: Vec<(usize, Vec<Fold>)> = Vec::new();
     for (i, (member, line)) in members.iter().zip(solved).enumerate() {
-        if member.kind == Kind::Water || *line == member.line {
+        if (member.kind == Kind::Water && !member.free) || *line == member.line {
             continue;
         }
         let turns = vertex_turns(line);

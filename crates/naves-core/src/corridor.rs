@@ -36,7 +36,7 @@ pub use breakdown::{MOVED_M, RunClass, classify_runs};
 pub use drop::{drop_in_beds, droppable_stretch};
 pub use measure::{
     END_CONTACT_M, Fold, Ground, NEARER_M, Run, conflicts, crossings, folds, neighbours,
-    obstacles_near, water_intrusions,
+    obstacles_near, water_breaks, water_intrusions,
 };
 pub use solve::{CorridorError, Params, ROOM_SLACK_M, Solution, TAPER_M, solve};
 
@@ -241,6 +241,10 @@ impl Exception {
             Cause::RailFitBreaks => "the railway's fit cannot follow the line it would be moved to",
             Cause::Platform => "a platform of a station needs the room",
             Cause::Water => "the room could only be made in a water area",
+            Cause::WaterArea => "a lake or a river drawn as an area lies beside it and never moves",
+            Cause::WaterStructure => {
+                "a waterfall, a weir, a dam, a lock gate, a ford or a culvert holds the water there"
+            }
             Cause::Trackbed => "an abandoned railway's path lies there and stays where it is drawn",
         }
     }
@@ -682,6 +686,11 @@ pub enum Cause {
     Platform,
     /// A water area drawn as an area, which never moves: the line would have to go into it to give way.
     Water,
+    /// The water beside it is a lake, a pond or a river drawn as an area, which never moves: a run short there has no room
+    /// to move into, and a reach inside a river area stays where it is drawn (spec 4.3).
+    WaterArea,
+    /// A waterfall, a weir, a dam, a lock gate, a ford or a culvert holds the water there.
+    WaterStructure,
     /// An abandoned trackbed, a path that stays where it is drawn: the road beside it has no room to move into. It comes
     /// last (`Ord`: the least cause names a part), so that a more useful cause of the road, such as `naves:keep=yes`, is
     /// named first; it covers the whole run, so no part is left without a cause.

@@ -1148,7 +1148,17 @@ pub fn project_water_rail_pair(proj: &Path) -> Project {
 /// [`project_water_rail_pair`] with both lines ending at x = 497, inside the river's bed: a track and a road that stand
 /// in a bed without crossing the river, so that no bridge is built for them (water plan Task 7).
 pub fn project_water_rail_pair_dead_end(proj: &Path) -> Project {
-    let nodes: Vec<(i64, f64, f64)> = vec![
+    rail_pair_dead_end(proj, false)
+}
+
+/// [`project_water_rail_pair_dead_end`] with its river held where it is drawn by weirs every 16 m, so that the corridor
+/// step cannot move it: for tests of what the height solves do with a bed that lies under a track.
+pub fn project_water_rail_pair_dead_end_held(proj: &Path) -> Project {
+    rail_pair_dead_end(proj, true)
+}
+
+fn rail_pair_dead_end(proj: &Path, held: bool) -> Project {
+    let mut nodes: Vec<(i64, f64, f64)> = vec![
         (700, 200.0, 300.0),
         (701, 497.0, 300.0),
         (710, 200.0, 315.0),
@@ -1156,16 +1166,47 @@ pub fn project_water_rail_pair_dead_end(proj: &Path) -> Project {
         (720, 500.0, 200.0),
         (721, 500.0, 400.0),
     ];
+    let mut river = vec![720, 721];
+    let weirs = if held {
+        with_weirs(&mut nodes, &mut river, 500.0, (200.0, 400.0))
+    } else {
+        Vec::new()
+    };
     let ways: Vec<DrawnWay<'_>> = vec![
         (700, vec![700, 701], vec![("railway", "rail")]),
         (710, vec![710, 711], vec![("highway", "tertiary")]),
-        (
-            720,
-            vec![720, 721],
-            vec![("waterway", "river"), ("width", "12")],
-        ),
+        (720, river, vec![("waterway", "river"), ("width", "12")]),
     ];
-    write_project(proj, dem_sloped(0.0, 0.0), &by_place(&nodes), &[], &ways)
+    write_project(proj, dem_sloped(0.0, 0.0), &by_place(&nodes), &weirs, &ways)
+}
+
+/// Adds a weir node every 16 m between the two ends of `river`, which runs straight at `x` over `span` of y, and returns the
+/// node tags: the corridor step holds 10 m of the reach each side of each.
+fn with_weirs(
+    nodes: &mut Vec<(i64, f64, f64)>,
+    river: &mut Vec<i64>,
+    x: f64,
+    span: (f64, f64),
+) -> Vec<(i64, Vec<(&'static str, &'static str)>)> {
+    let mut inner: Vec<(f64, i64)> = river
+        .iter()
+        .filter_map(|id| nodes.iter().find(|n| n.0 == *id).map(|n| (n.2, *id)))
+        .collect();
+    let mut tags = Vec::new();
+    let mut y = span.0 + 16.0;
+    let mut id = 9000;
+    while y < span.1 - 1.0 {
+        if inner.iter().all(|(other, _)| (other - y).abs() > 4.0) {
+            nodes.push((id, x, y));
+            inner.push((y, id));
+            tags.push((id, vec![("waterway", "weir")]));
+            id += 1;
+        }
+        y += 16.0;
+    }
+    inner.sort_by(|a, b| a.0.total_cmp(&b.0));
+    *river = inner.into_iter().map(|(_, id)| id).collect();
+    tags
 }
 
 /// [`project_water_crest_river`] with the road ending 8 m past the river: no bridge fits, and the road goes over the
@@ -1288,7 +1329,16 @@ pub fn project_water_crest_river(proj: &Path) -> Project {
 /// [`project_water_crest_river`] with the road ending at x = 497, inside the river's bed: a road that stands in a bed
 /// without crossing the river, so that no bridge and no causeway is built for it (water plan Task 7).
 pub fn project_water_crest_river_dead_end(proj: &Path) -> Project {
-    let nodes: Vec<(i64, f64, f64)> = vec![
+    crest_river_dead_end(proj, false)
+}
+
+/// [`project_water_crest_river_dead_end`] with its river held by weirs, as [`project_water_rail_pair_dead_end_held`].
+pub fn project_water_crest_river_dead_end_held(proj: &Path) -> Project {
+    crest_river_dead_end(proj, true)
+}
+
+fn crest_river_dead_end(proj: &Path, held: bool) -> Project {
+    let mut nodes: Vec<(i64, f64, f64)> = vec![
         (200, 200.0, 600.0),
         (201, 400.0, 600.0),
         (202, 470.0, 600.0),
@@ -1298,11 +1348,17 @@ pub fn project_water_crest_river_dead_end(proj: &Path) -> Project {
         (212, 500.0, 650.0),
         (213, 500.0, 850.0),
     ];
+    let mut river = vec![210, 211, 212, 213];
+    let weirs = if held {
+        with_weirs(&mut nodes, &mut river, 500.0, (250.0, 850.0))
+    } else {
+        Vec::new()
+    };
     let ways: Vec<DrawnWay<'_>> = vec![
         (500, vec![200, 201, 202, 203], vec![("highway", "tertiary")]),
-        (510, vec![210, 211, 212, 213], vec![("waterway", "river")]),
+        (510, river, vec![("waterway", "river")]),
     ];
-    write_project(proj, dem_ridge(), &by_place(&nodes), &[], &ways)
+    write_project(proj, dem_ridge(), &by_place(&nodes), &weirs, &ways)
 }
 
 /// A GeoTIFF of the flat ground of [`dem`] with a rise along x = 500: the crest, [`CREST_M`] above the flat ground and

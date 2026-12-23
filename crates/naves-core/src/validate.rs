@@ -270,6 +270,11 @@ pub enum Rule {
     /// A run that still lacks its room whose cause the corridor step knows (spec 5.5): the two members, the place, the
     /// length, the shortfall, the cause in words, the id of what holds it and what to do (warning).
     CorridorException,
+    /// A road lacks its room to a channel for no cause the corridor step can name (water stage on, warning): the road, the
+    /// reach, the shortfall and the length.
+    RoadWaterConflict,
+    /// A railway lacks its room to a channel for no cause the corridor step can name (water stage on, warning).
+    RailWaterConflict,
     /// An end of a bridge's deck stands higher above the original ground than the bridge can stand there (warning): more
     /// than the road's earthwork allowance, or for a panel grid more than what hangs below it plus
     /// [`crate::bridgekind::FILL_MAX_M`] and the clearance over a road or line under it (see
@@ -331,7 +336,7 @@ pub enum Rule {
 
 impl Rule {
     /// Every rule, in the order violations are sorted.
-    pub const ALL: [Rule; 99] = [
+    pub const ALL: [Rule; 101] = [
         Rule::RoadNotDrivable,
         Rule::RoadMissesTerrain,
         Rule::PathTooSteep,
@@ -413,6 +418,8 @@ impl Rule {
         Rule::CorridorKnot,
         Rule::CorridorEarthworkLarge,
         Rule::CorridorException,
+        Rule::RoadWaterConflict,
+        Rule::RailWaterConflict,
         Rule::BridgeDeckFarFromGround,
         Rule::BridgeClearanceImplausible,
         Rule::VegetationModelMissing,
@@ -461,6 +468,8 @@ impl Rule {
                 | Rule::CorridorKnot
                 | Rule::CorridorEarthworkLarge
                 | Rule::CorridorException
+                | Rule::RoadWaterConflict
+                | Rule::RailWaterConflict
                 | Rule::BridgeDeckFarFromGround
                 | Rule::BridgeClearanceImplausible
                 | Rule::VegetationModelMissing
@@ -568,6 +577,8 @@ impl Rule {
             Rule::CorridorKnot => "corridor_knot",
             Rule::CorridorEarthworkLarge => "corridor_earthwork_large",
             Rule::CorridorException => "corridor_exception",
+            Rule::RoadWaterConflict => "road_water_conflict",
+            Rule::RailWaterConflict => "rail_water_conflict",
             Rule::BridgeDeckFarFromGround => "bridge_deck_far_from_ground",
             Rule::BridgeClearanceImplausible => "bridge_clearance_implausible",
             Rule::VegetationModelMissing => "vegetation_model_missing",

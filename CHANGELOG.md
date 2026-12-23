@@ -13,6 +13,11 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- **Streams and roads share the room** (with the water stage, which is still off): the corridor step may move a stream,
+  creek or river sideways (10 m, a river 6 m) as it moves roads and railways, also with the rail stage off; lakes, rivers
+  drawn as areas and water held by a weir, waterfall, ford, culvert or crossing stay. Runs it cannot explain are the new
+  findings `road_water_conflict` and `rail_water_conflict`, held ones are a `corridor_exception` with the new causes.
+
 - **Measures of the water** (with the water stage, which is still off): `water` in `build/report.json` and `Water
   measures:` lines in the log hold the kilometres of rivers, streams and creeks with water, bed and culvert, the lakes,
   the earth the beds move, the ten deepest cuttings and the crossings by kind. The manual has a page on water.

@@ -638,6 +638,8 @@ fn the_rule_ids_are_distinct_snake_case_words() {
         Rule::CorridorKnot,
         Rule::CorridorEarthworkLarge,
         Rule::CorridorException,
+        Rule::RoadWaterConflict,
+        Rule::RailWaterConflict,
         Rule::BridgeDeckFarFromGround,
         Rule::BridgeClearanceImplausible,
         Rule::VegetationModelMissing,
@@ -3028,9 +3030,9 @@ fn every_rail_rule_has_its_entry_in_the_manual() {
         .into_iter()
         .filter(|r| r.id().starts_with("rail_") || *r == Rule::RoadRailConflict)
         .collect();
-    // the ten rules of the rail stage, the level crossing step, the plain switch, the lost point, the lost stretch and the
-    // piece on a road
-    assert_eq!(rail.len(), 15, "{rail:?}");
+    // the ten rules of the rail stage, the level crossing step, the plain switch, the lost point, the lost stretch, the
+    // piece on a road and the water conflict
+    assert_eq!(rail.len(), 16, "{rail:?}");
     for rule in rail {
         assert!(
             page.contains(&format!("**`{}` (warning)**", rule.id())),

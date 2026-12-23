@@ -98,6 +98,7 @@ fn run(on: bool) -> (usize, Vec<(f64, f64)>) {
             square: false,
         },
         None,
+        None,
     );
     let placed = place_once_with(
         &fitted.graph,
@@ -169,6 +170,7 @@ fn squared(on: bool) -> (usize, usize, Points, Points) {
             stagger: false,
             square: on,
         },
+        None,
         None,
     );
     let side = fitted

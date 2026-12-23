@@ -198,10 +198,12 @@ changes. Only the build reports it, not the GUI or the MCP tools.
 
 **`corridor_exception` (warning)**
 A run where a road and a railway (or a channel) still lack the room they need between them, and the corridor step knows
-why: a bridge, a tunnel, a level crossing, a way kept as it is drawn, a lot, a roundabout, the map's edge, a road that lies
+why (with the water stage on, a channel is a river, stream or creek): a bridge, a tunnel, a level crossing, a way kept as it is drawn, a lot, a roundabout, the map's edge, a road that lies
 between two lines with no room on either side, a road that has been moved as far as the 20 m it may be, a minor road that
-cannot be cut out without splitting the road network, a railway fit that cannot follow the line it would be moved to, or a
-platform of a station. The message names both lines, the place, how long the run is, how many metres of the room are
+cannot be cut out without splitting the road network, a railway fit that cannot follow the line it would be moved to, a
+platform of a station, a lake or a river drawn as an area that lies beside the line, a waterfall, weir, dam, lock gate,
+ford or culvert that holds the water, or a stream or river that has been moved as far as it may be (10 m for a stream or
+creek, 6 m for a river; only the first run of a moved member may name this). The message names both lines, the place, how long the run is, how many metres of the room are
 missing, the cause in words, the id of what holds the line and what to do about it. Where track stands on the road of the
 run, the message adds how many pieces of track (and how many metres) stand on that road: a cause explains why the room is
 missing, not that the track lies on a road. Where the
@@ -211,6 +213,14 @@ the 25 m that lead up to it, the ten metres each side of a crossing, the whole l
 far as the run of the other side reaches where the line is squeezed between two. The rest of the run is a run no cause
 explains, so one pair may give a `corridor_exception` over the part that is held and a `road_rail_conflict` beside it. A
 run the step cannot explain is a `road_rail_conflict` instead, and that is a defect. Only the build reports it, not the GUI or the MCP tools.
+
+**`road_water_conflict` (warning)**, **`rail_water_conflict` (warning)**
+With the water stage on: a road (or a railway) still lacks room to the channel of a river, stream or creek after the
+corridor step, and no cause is known for it. The message names the road or railway stretch, the water, how many metres of
+room are missing and over what length. The step moves whichever of the two is cheaper to move and shares the shortfall
+with the other, so a run can stay short simply because moving further costs more than it gains; a road held by the step
+itself (to keep it out of water, or from a detour) is also listed here. Move one of the two lines in the editor. Only the
+build reports them, not the GUI or the MCP tools.
 
 **`corridor_road_dropped` (information)**
 A minor road — a track of mud or gravel, a `highway=service` road, or one no vehicle has to drive, never one whose surface

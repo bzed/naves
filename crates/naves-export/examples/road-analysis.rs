@@ -416,6 +416,7 @@ fn road_analysis_rest(dir: &Path, project: &Project, tools: &Tools, solve: Solve
         water_lines: _,
         corridor,
         rail_fit,
+        water_nodes: _,
     } = fitted_graph_switched(
         read.features(),
         &catalog,
@@ -426,6 +427,7 @@ fn road_analysis_rest(dir: &Path, project: &Project, tools: &Tools, solve: Solve
         &lot_areas,
         read.bridge_water(),
         switches,
+        None,
         None,
     );
     if stages.rail {
@@ -575,6 +577,7 @@ fn road_analysis_rest(dir: &Path, project: &Project, tools: &Tools, solve: Solve
             &lot_areas,
             read.bridge_water(),
             switches,
+            None,
             None,
         );
         let (after, before) = (ends(&built), ends(&plain.built));

@@ -4744,3 +4744,76 @@ fn a_road_short_of_a_trackbed_is_told_the_trackbed_holds_it_unless_its_own_cause
     );
     assert!(found[0].run.to_m <= found[1].run.from_m + 1e-6);
 }
+
+/// A stream member along `line`.
+fn stream_member(line: &[(f64, f64)]) -> Member {
+    Member::water(
+        "w#0",
+        line.to_vec(),
+        [NO_NODE; 2],
+        Channel::of(WaterClass::Stream, None),
+        WaterClass::Stream,
+    )
+}
+
+#[test]
+fn a_moved_stream_may_not_cross_itself_leave_the_map_or_enter_a_lake() {
+    use naves_core::corridor::water_breaks;
+    let drawn = [(10.0, 50.0), (90.0, 50.0)];
+    let lake = Obstacle {
+        id: "water-area-0".to_owned(),
+        outline: vec![
+            (40.0, 60.0),
+            (60.0, 60.0),
+            (60.0, 80.0),
+            (40.0, 80.0),
+            (40.0, 60.0),
+        ],
+        margin_m: 6.0,
+    };
+    let map = ((0.0, 0.0), (100.0, 100.0));
+    let breaks = |line: &[(f64, f64)]| {
+        water_breaks(
+            &[stream_member(&drawn)],
+            &[line.to_vec()],
+            std::slice::from_ref(&lake),
+            map,
+        )
+        .len()
+    };
+    // within the lake's margin is no break: the stream has no room to keep from a lake
+    assert_eq!(breaks(&[(10.0, 50.0), (50.0, 58.0), (90.0, 50.0)]), 0);
+    assert_eq!(breaks(&[(10.0, 50.0), (50.0, 70.0), (90.0, 50.0)]), 1);
+    assert_eq!(breaks(&[(10.0, 50.0), (50.0, -5.0), (90.0, 50.0)]), 1);
+    let looped = [
+        (10.0, 50.0),
+        (60.0, 50.0),
+        (60.0, 30.0),
+        (40.0, 30.0),
+        (40.0, 55.0),
+        (90.0, 50.0),
+    ];
+    assert_eq!(breaks(&looped), 1);
+}
+
+#[test]
+fn a_stream_keeps_no_room_from_a_lake() {
+    let lake = Obstacle {
+        id: "water-area-0".to_owned(),
+        outline: vec![
+            (40.0, 52.0),
+            (60.0, 52.0),
+            (60.0, 80.0),
+            (40.0, 80.0),
+            (40.0, 52.0),
+        ],
+        margin_m: 6.0,
+    };
+    let members = [stream_member(&[(10.0, 50.0), (90.0, 50.0)])];
+    assert_eq!(
+        conflicts(&members, std::slice::from_ref(&lake), None).len(),
+        0
+    );
+    let solved = solve(&members, std::slice::from_ref(&lake), None, Params::FIRST).unwrap();
+    assert!(solved.moved_m[0] < 0.01, "{:?}", solved.moved_m);
+}

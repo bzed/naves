@@ -191,7 +191,9 @@ OSM copy → features (roads, rails, waterways, water areas) + edits
 ```
 
 Water levels come **before** the height solve and are fixed in it **[my call]**: a river does not move to suit a road;
-the road and rail heights near water are solved against the water levels and the bridge clearances.
+the road and rail heights near water are solved against the water levels and the bridge clearances. A level is fixed, a
+line may move: the corridor step (corridor design 4.3, 8) may move the line of a river, stream or creek sideways before
+the levels are solved on it.
 
 ### 5.2 Railways: what is built
 

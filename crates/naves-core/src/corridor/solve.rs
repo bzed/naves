@@ -1229,6 +1229,10 @@ fn against(members: &[Member], walks: &[Walked], obstacles: &[Obstacle]) -> Vec<
         .collect();
     let mut out: Vec<Against> = Vec::new();
     for (index, (member, walk)) in members.iter().zip(walks).enumerate() {
+        // a lake is no room a stream keeps: it flows into it
+        if member.kind == Kind::Water {
+            continue;
+        }
         for (k, &at) in walk.at.iter().enumerate() {
             // a held sample (a bridge, a ford) lies inside a river area by design: it opens no free window
             if walk.held(member, k) {
@@ -1626,6 +1630,9 @@ fn obstacle_rooms(
         .collect();
     let mut out: Vec<Requirement> = Vec::new();
     for ((index, (member, walk)), may) in members.iter().zip(walks).enumerate().zip(free) {
+        if member.kind == Kind::Water {
+            continue;
+        }
         let max_move = length_m(member.max_move_m);
         for (k, &here) in may.iter().enumerate() {
             // what moves with a node moves whether or not its window reaches it

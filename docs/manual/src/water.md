@@ -54,6 +54,14 @@ culvert (a stream or creek; a `tunnel=culvert` run); a road, but never a railway
 **causeway**: the line keeps its own ground, and bed and water stop beside it. Ways and limits of each are in
 [Troubleshooting](troubleshooting.md#water), with the table that decides which one is made.
 
+## Room for roads and railways
+
+Before the levels are solved, the corridor step may move a stream, creek or river sideways (at most 10 m, a river at most
+6 m) where a road or railway lacks room to its channel, sharing the move with the road by what each costs. Lakes, rivers
+drawn as areas and places held by a waterfall, weir, dam, lock gate, ford, culvert or crossing do not move. A run that
+stays short is a `corridor_exception` (the cause is known) or a `road_water_conflict` / `rail_water_conflict` (it is not).
+See [Roads beside railways](getting-started.md#roads-beside-railways) and [Troubleshooting](troubleshooting.md).
+
 ## Findings
 
 All are explained in [Troubleshooting](troubleshooting.md).
@@ -70,6 +78,7 @@ All are explained in [Troubleshooting](troubleshooting.md).
 | `water_clearance` | a bridge deck is less than 2 m over the water |
 | `road_in_water`, `rail_in_water` | a road or track stands in a bed or a bank could not be kept |
 | `road_over_water`, `rail_bridge_not_built` | a causeway, with the reason no bridge was built |
+| `road_water_conflict`, `rail_water_conflict` | a road or track still lacks room to a channel and the corridor step has no cause for it |
 
 The waterway, lake, river, leak and clearance findings come from the build alone. The GUI and the MCP tools, which do
 not dig the beds, also list `road_in_water` and `road_over_water`: there the first means a road in a water area of

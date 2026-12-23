@@ -1223,10 +1223,11 @@ fn a_footprint_over_a_held_bed_is_the_water_s_finding_in_a_grid_build() {
     ] {
         // a project of its own each: the import is kept in the project's folder
         let (_dir, env, proj) = setup();
+        // the water is held by weirs: the corridor step would otherwise move it off the line, and this is about the bed
         let mut p = if rail {
-            common::project_water_rail_pair_dead_end(&proj)
+            common::project_water_rail_pair_dead_end_held(&proj)
         } else {
-            common::project_water_crest_river_dead_end(&proj)
+            common::project_water_crest_river_dead_end_held(&proj)
         };
         p.roads.height_solve = naves_core::project::HeightSolve::Grid;
         let frame = MapGeo::new(&p).unwrap();
@@ -1312,7 +1313,8 @@ fn the_beds_the_water_holds_are_among_the_vertices_the_grid_solve_keeps_in_a_bui
     // flags only, the solve moves the ground of the trench and raises it by 1.9 m at (238, 206) and its neighbours
     // (500.15 m with the beds held, 502.00 m without); 493 vertices differ by more than 0.1 m.
     let (_dir, env, proj) = setup();
-    let mut p = common::project_water_crest_river_dead_end(&proj);
+    // the river is held by weirs: the corridor step would otherwise move it away from the road
+    let mut p = common::project_water_crest_river_dead_end_held(&proj);
     p.roads.height_solve = naves_core::project::HeightSolve::Grid;
     let on = generate_with(
         &proj,
