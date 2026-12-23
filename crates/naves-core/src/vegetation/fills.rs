@@ -460,8 +460,6 @@ impl Builder<'_, '_> {
     /// Scrub under power lines and cable cars (half the scrub's density), and the riparian strips.
     fn strips(&mut self) {
         let s = self.input.surroundings;
-        // how many strips of one way came before: a line with a gap has several
-        let mut seen: BTreeMap<(KeepKind, i64), u32> = BTreeMap::new();
         for kept in &s.kept {
             if !matches!(
                 kept.kind,
@@ -480,15 +478,7 @@ impl Builder<'_, '_> {
                             let (x, y) = line.first().copied().unwrap_or_default();
                             format!("corridor_scrub/at/{}_{}", centimetres(x), centimetres(y))
                         },
-                        |way| {
-                            let before = seen.entry((kept.kind, way)).or_default();
-                            let id = match *before {
-                                0 => format!("corridor_scrub/way/{way}"),
-                                k => format!("corridor_scrub/way/{way}/{k}"),
-                            };
-                            *before += 1;
-                            id
-                        },
+                        |way| format!("corridor_scrub/way/{way}"),
                     ),
                     vec![ring],
                     "corridor_scrub",

@@ -100,7 +100,7 @@ pub struct PowerNet {
     pub interruptions: Vec<Interruption>,
     /// The poles the small lines asked for that were not placed.
     pub dropped: usize,
-    /// The OpenStreetMap courses of the lines that poles were planned for, built or not (sorted).
+    /// The OpenStreetMap courses of all lines, built or not (sorted).
     pub courses: Vec<Course>,
 }
 
@@ -501,11 +501,10 @@ pub fn place_poles(lines: &[PowerLine], ground: &PoleGround<'_>) -> PowerNet {
     net
 }
 
-/// The courses of the small lines (the others get no poles), in an order that does not depend on that of `lines`.
+/// The courses of all lines (those of high voltage get no poles yet), in an order that does not depend on that of `lines`.
 fn courses(lines: &[PowerLine]) -> Vec<Course> {
     let mut out: Vec<Course> = lines
         .iter()
-        .filter(|l| l.class == LineClass::Minor)
         .map(|l| Course {
             way: l.way,
             class: l.class,
@@ -518,7 +517,7 @@ fn courses(lines: &[PowerLine]) -> Vec<Course> {
                 .first()
                 .map(|s| (s.from.0, s.from.1, s.to.0, s.to.1))
         };
-        let order = a.way.cmp(&b.way);
+        let order = (a.way, a.class).cmp(&(b.way, b.class));
         order.then_with(|| match (key(a), key(b)) {
             (Some(x), Some(y)) => {
                 x.0.total_cmp(&y.0)

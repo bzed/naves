@@ -12,6 +12,7 @@ mod earthwork;
 mod follow;
 mod mask;
 mod power;
+mod segments;
 
 use std::collections::{BTreeMap, BTreeSet};
 

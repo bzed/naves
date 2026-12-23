@@ -8,6 +8,7 @@
     clippy::cast_precision_loss,
     clippy::cast_possible_truncation,
     clippy::indexing_slicing,
+    clippy::panic,
     reason = "test helper code; failing loudly is the point"
 )]
 
@@ -19,8 +20,10 @@ use naves_core::fill::Form;
 use naves_core::heightmap::Heightmap;
 use naves_core::heightmap::MapGeo;
 use naves_core::lot::{LotArea, LotKind, Placement};
+use naves_core::objects::{Override, PinnedEdit};
 use naves_core::osm::{LandPolygon, OsmLand};
 use naves_core::power::LineClass;
+use naves_core::power::edits::apply_power_edits;
 use naves_core::power::lines::power_lines;
 use naves_core::power::poles::{Arm, Pole, PoleGround, PowerNet, Span, place_poles};
 use naves_core::project::{Project, Scale};
@@ -1643,4 +1646,309 @@ fn a_crown_keeps_its_air() {
     let mut plain = around.clone();
     plain.kept[0].crown_air_m = None;
     assert!(!ExclusionMask::new(&plain, MAP).crown_blocked((500.0, 500.0), 9.0));
+}
+
+/// A heightmap for the edits of a scene.
+fn flat_of(scene: &PowerScene) -> Heightmap {
+    Heightmap {
+        size: 64,
+        cell_m: (scene.geo.map_size_m() / 63.0) as f32,
+        h: vec![100.0; 64 * 64],
+    }
+}
+
+/// The index of the pole that stands at `at`.
+fn pole_at(net: &PowerNet, at: (f64, f64)) -> usize {
+    net.poles
+        .iter()
+        .position(|p| (p.at.0 - at.0).hypot(p.at.1 - at.1) < 0.6)
+        .unwrap_or_else(|| panic!("no pole at {at:?}: {:#?}", net.poles))
+}
+
+fn edit(scene: &PowerScene, net: &mut PowerNet, pole: usize, to: Option<(f64, f64)>) {
+    let p = &net.poles[pole];
+    let edit = PinnedEdit {
+        id: p.id.clone(),
+        generated_model: p.model.clone(),
+        generated_at: p.at,
+        generated_yaw: p.yaw,
+        edit: to.map_or(Override::Deleted, |(x, y)| Override::Moved {
+            x,
+            y,
+            yaw: p.yaw,
+        }),
+    };
+    apply_power_edits(net, &[edit], &flat_of(scene));
+}
+
+fn strips_after(scene: &PowerScene, net: &PowerNet) -> Surroundings {
+    let mut around = scene.osm();
+    power_surroundings(&mut around, net);
+    around
+}
+
+fn off_line(line: &[(f64, f64)], p: (f64, f64)) -> f64 {
+    line.windows(2)
+        .map(|w| {
+            let (a, b) = (w[0], w[1]);
+            let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+            let l2 = dx * dx + dy * dy;
+            let t = if l2 > 0.0 {
+                (((p.0 - a.0) * dx + (p.1 - a.1) * dy) / l2).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            (p.0 - a.0 - t * dx).hypot(p.1 - a.1 - t * dy)
+        })
+        .fold(f64::INFINITY, f64::min)
+}
+
+/// Whether a strip, built or not as asked, passes `p`.
+fn strip_near(around: &Surroundings, built: bool, p: (f64, f64)) -> bool {
+    strips_of(around, built)
+        .iter()
+        .any(|k| off_line(line_of(k), p) < 0.6)
+}
+
+fn built_ways(around: &Surroundings) -> Vec<Option<i64>> {
+    let mut ways: Vec<_> = strips_of(around, true).iter().map(|k| k.way).collect();
+    ways.sort_unstable();
+    ways.dedup();
+    ways
+}
+
+#[test]
+fn every_way_of_a_joined_line_keeps_its_name() {
+    let mut scene = PowerScene::new(&[
+        (10, "minor_line", &[(100.0, 500.0), (210.0, 500.0)]),
+        (11, "minor_line", &[(210.0, 500.0), (290.0, 500.0)]),
+        (12, "minor_line", &[(290.0, 500.0), (460.0, 500.0)]),
+    ]);
+    scene.join(10, 11);
+    scene.join(11, 12);
+    let net = scene.net(&scene.osm());
+    let around = strips_after(&scene, &net);
+    assert_eq!(built_ways(&around), [Some(10), Some(11), Some(12)]);
+    assert!(strips_of(&around, false).is_empty(), "{around:#?}");
+    for (x, built, _) in covered(&around, 100.0, 460.0) {
+        assert_eq!(built, 1, "at {x}");
+    }
+    for k in strips_of(&around, true) {
+        let (from, to) = match k.way {
+            Some(10) => (100.0, 210.0),
+            Some(11) => (210.0, 290.0),
+            _ => (290.0, 460.0),
+        };
+        assert!(
+            line_of(k)
+                .iter()
+                .all(|p| p.0 > from - 0.6 && p.0 < to + 0.6),
+            "{k:#?}"
+        );
+    }
+}
+
+#[test]
+fn a_moved_joint_pole_leaves_no_old_strip_beside_the_wires() {
+    let mut scene = PowerScene::new(&[
+        (10, "minor_line", &[(100.0, 500.0), (200.0, 500.0)]),
+        (11, "minor_line", &[(200.0, 500.0), (300.0, 500.0)]),
+        (12, "minor_line", &[(200.0, 500.0), (200.0, 420.0)]),
+    ]);
+    scene.join(10, 11);
+    scene.join(10, 12);
+    let mut net = scene.net(&scene.osm());
+    let joint = pole_at(&net, (200.0, 500.0));
+    edit(&scene, &mut net, joint, Some((207.0, 500.0)));
+    let around = strips_after(&scene, &net);
+    assert!(strips_of(&around, false).is_empty(), "{around:#?}");
+}
+
+#[test]
+fn a_way_drawn_twice_keeps_only_the_hole() {
+    let line: &[(f64, f64)] = &[(100.0, 500.0), (340.0, 500.0)];
+    let mut scene = PowerScene::new(&[(10, "minor_line", line), (11, "minor_line", line)]);
+    let nodes = scene.data.ways[&10].nodes.clone();
+    scene.data.ways.get_mut(&11).unwrap().nodes = nodes;
+    let mut net = scene.net(&scene.osm());
+    assert_eq!(net.spans.len(), 3, "{net:#?}");
+    net.spans[1].wired = false;
+    let around = strips_after(&scene, &net);
+    for (x, built, plain) in covered(&around, 100.0, 340.0) {
+        assert_eq!(built + plain, 1, "at {x}: {around:#?}");
+    }
+}
+
+#[test]
+fn a_way_that_doubles_another_in_part_keeps_only_its_own_stretch() {
+    let mut scene = PowerScene::new(&[(
+        10,
+        "minor_line",
+        &[(100.0, 500.0), (180.0, 500.0), (340.0, 500.0)],
+    )]);
+    // way 11 runs along the first 80 m of way 10 and then goes its own way
+    let shared = scene.data.ways[&10].nodes[..2].to_vec();
+    add_way(
+        &mut scene.data,
+        &scene.geo,
+        11,
+        &[(180.0, 500.0), (180.0, 580.0)],
+        &[("power", "minor_line")],
+    );
+    let tail = scene.data.ways[&11].nodes[1];
+    scene.data.ways.get_mut(&11).unwrap().nodes = vec![shared[0], shared[1], tail];
+    let mut net = scene.net(&scene.osm());
+    for span in &mut net.spans {
+        if net.poles[span.from.0].at.1 > 501.0 || net.poles[span.to.0].at.1 > 501.0 {
+            span.wired = false;
+        }
+    }
+    let around = strips_after(&scene, &net);
+    for (x, built, plain) in covered(&around, 100.0, 340.0) {
+        assert_eq!(built + plain, 1, "at {x}: {around:#?}");
+    }
+    // its own stretch has no wires and keeps the strip
+    for y in [501.0, 540.0, 579.0] {
+        assert!(strip_near(&around, false, (180.0, y)), "{y}: {around:#?}");
+    }
+}
+
+#[test]
+fn a_joint_of_four_lines_leaves_no_stubs() {
+    let mut scene = PowerScene::new(&[
+        (10, "minor_line", &[(100.0, 500.0), (200.0, 500.0)]),
+        (11, "minor_line", &[(200.0, 500.0), (300.0, 500.0)]),
+        (12, "minor_line", &[(200.0, 500.0), (200.0, 420.0)]),
+        (13, "minor_line", &[(200.0, 500.0), (200.0, 580.0)]),
+    ]);
+    for other in [11, 12, 13] {
+        scene.join(10, other);
+    }
+    let net = scene.net(&scene.osm());
+    let around = strips_after(&scene, &net);
+    assert!(strips_of(&around, false).is_empty(), "{around:#?}");
+    assert_eq!(built_ways(&around).len(), 4);
+}
+
+#[test]
+fn a_moved_end_pole_leaves_the_strip_it_stood_on() {
+    let scene = PowerScene::new(&[(10, "minor_line", &[(100.0, 500.0), (340.0, 500.0)])]);
+    let mut net = scene.net(&scene.osm());
+    let end = pole_at(&net, (100.0, 500.0));
+    edit(&scene, &mut net, end, Some((112.0, 500.0)));
+    let around = strips_after(&scene, &net);
+    for (x, built, plain) in covered(&around, 100.0, 340.0) {
+        assert_eq!(
+            (built, plain),
+            if x < 112.0 { (0, 1) } else { (1, 0) },
+            "{x}"
+        );
+    }
+}
+
+#[test]
+fn a_deleted_and_a_moved_pole_take_the_strip_along() {
+    let scene = PowerScene::new(&[(10, "minor_line", &[(100.0, 500.0), (220.0, 500.0)])]);
+    let mut net = scene.net(&scene.osm());
+    assert_eq!(net.poles.len(), 3, "{net:#?}");
+    let pole = pole_at(&net, (160.0, 500.0));
+    edit(&scene, &mut net, pole, None);
+    let pole = pole_at(&net, (220.0, 500.0));
+    edit(&scene, &mut net, pole, Some((220.0, 530.0)));
+    let around = strips_after(&scene, &net);
+    assert!(strips_of(&around, false).is_empty(), "{around:#?}");
+    assert_eq!(line_of(strips_of(&around, true)[0]).len(), 2, "{around:#?}");
+    for p in [(100.0, 500.0), (220.0, 530.0)] {
+        assert!(strip_near(&around, true, p), "{p:?}: {around:#?}");
+    }
+}
+
+#[test]
+fn a_ring_and_a_branch_are_covered_whole() {
+    let mut scene = PowerScene::new(&[
+        (
+            10,
+            "minor_line",
+            &[
+                (500.0, 500.0),
+                (560.0, 500.0),
+                (560.0, 560.0),
+                (500.0, 560.0),
+                (500.0, 500.0),
+            ],
+        ),
+        (20, "minor_line", &[(700.0, 500.0), (800.0, 500.0)]),
+        (21, "minor_line", &[(800.0, 500.0), (900.0, 500.0)]),
+        (22, "minor_line", &[(800.0, 500.0), (800.0, 600.0)]),
+    ]);
+    scene.join(20, 21);
+    scene.join(20, 22);
+    let net = scene.net(&scene.osm());
+    let around = strips_after(&scene, &net);
+    assert!(strips_of(&around, false).is_empty(), "{around:#?}");
+    for p in [
+        (530.0, 500.0),
+        (560.0, 530.0),
+        (530.0, 560.0),
+        (500.0, 530.0),
+    ] {
+        assert!(strip_near(&around, true, p), "{p:?}");
+    }
+    for p in [(750.0, 500.0), (850.0, 500.0), (800.0, 550.0)] {
+        assert!(strip_near(&around, true, p), "{p:?}");
+    }
+}
+
+#[test]
+fn a_line_that_leaves_the_map_is_covered_to_its_edge() {
+    let scene = PowerScene::new(&[(10, "minor_line", &[(100.0, 500.0), (-200.0, 500.0)])]);
+    let net = scene.net(&scene.osm());
+    let around = strips_after(&scene, &net);
+    assert!(strips_of(&around, false).is_empty(), "{around:#?}");
+    for x in [1.5, 50.0, 99.0] {
+        assert!(strip_near(&around, true, (x, 500.0)), "{x}: {around:#?}");
+    }
+}
+
+#[test]
+fn a_line_of_high_voltage_built_in_part_keeps_the_other_way() {
+    let mut scene = PowerScene::new(&[
+        (20, "line", &[(100.0, 900.0), (200.0, 900.0)]),
+        (21, "line", &[(200.0, 900.0), (300.0, 900.0)]),
+    ]);
+    scene.join(20, 21);
+    let osm = scene.osm();
+    let mut net = scene.net(&osm);
+    assert_eq!(net.courses.len(), 1, "{net:#?}");
+    let pole = |x: f64| Pole {
+        id: naves_core::objects::ObjectId {
+            preset: "power".into(),
+            feature: format!("x/{x}"),
+            slot: 0,
+        },
+        at: (x, 900.0),
+        yaw: 0.0,
+        model: String::new(),
+        class: LineClass::High,
+        foot_m: 0.0,
+        added: false,
+        moved: false,
+        joint: false,
+    };
+    net.poles = vec![pole(100.0), pole(200.0)];
+    net.spans = vec![Span {
+        from: (0, Arm::Main),
+        to: (1, Arm::Main),
+        class: LineClass::High,
+        way: net.courses[0].way,
+        wired: true,
+    }];
+    let around = strips_after(&scene, &net);
+    let strips = kinds_of(&around, KeepKind::PowerLine);
+    assert_eq!(strips.len(), 2, "{strips:#?}");
+    // the unbuilt way keeps its strip as it was, the built one follows the towers
+    assert!(osm.kept.contains(strips[0]), "{strips:#?}");
+    assert_eq!(strips[0].way, Some(21));
+    assert_eq!(strips[1].way, Some(20));
+    assert_eq!(line_of(strips[1]), [(100.0, 900.0), (200.0, 900.0)]);
 }

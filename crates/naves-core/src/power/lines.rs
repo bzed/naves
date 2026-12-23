@@ -452,7 +452,7 @@ fn merge(placed: &BTreeMap<i64, Placed>, pieces: &mut Vec<Piece>) {
 }
 
 /// The shares of the way from `p` to `q` between which it lies in the square from `low` to `high` (Liang and Barsky).
-fn clip(p: Point, q: Point, low: f64, high: f64) -> Option<(f64, f64)> {
+pub(crate) fn clip(p: Point, q: Point, low: f64, high: f64) -> Option<(f64, f64)> {
     let (dx, dy) = (q.0 - p.0, q.1 - p.1);
     let (mut from, mut to) = (0.0_f64, 1.0_f64);
     for (step, room) in [

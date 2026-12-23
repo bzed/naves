@@ -22,11 +22,16 @@ use naves_core::landcover::LandCover;
 use naves_core::lot::{LotArea, LotKind, Placement};
 use naves_core::objects::GeneratedObject;
 use naves_core::osm::{LandPolygon, OsmLand, land_from};
+use naves_core::power::lines::power_lines;
+use naves_core::power::poles::{PoleGround, place_poles};
 use naves_core::project::{BandSetting, FillForm, FillSetting, Project};
 use naves_core::surface::{
     SurfaceClass, SurfaceGrid, SurfaceSources, build_surfaces, osm_ground_polygons,
 };
-use naves_core::surround::{BuiltLine, KeepKind, KeptShape, LineKind, Outline, Surroundings};
+use naves_core::surround::{
+    BuiltLine, ExclusionMask, KeepKind, KeptShape, LineKind, Outline, Surroundings,
+    osm_surroundings, power_surroundings,
+};
 use naves_core::vegetation::bands::{
     Band, TreeLineProfile, Wander, band_at, default_bands, effective_height_m, in_dense_stand,
     in_dwarf_patch, in_edge_clump, project_bands,
@@ -6441,29 +6446,172 @@ fn bushes_stay_under_the_line() {
     }
 }
 
-#[test]
-fn a_way_in_several_pieces_has_one_scrub_fill_per_piece() {
-    let mut v = forest_with_a_line(None, &[]);
-    let mut second = v.surr.kept[0].clone();
-    second.outline = Outline::Strip {
-        line: vec![(0.0, 700.0), (1000.0, 700.0)],
-        half_m: 0.0,
-    };
-    let mut third = second.clone();
-    third.kind = KeepKind::Aerialway;
-    v.surr.kept.extend([second, third]);
-    let ids: Vec<String> = vegetation_fills(&v.input())
-        .areas
+/// What places a plant and what it is, by its id.
+fn by_id(objects: &[GeneratedObject]) -> BTreeMap<String, String> {
+    objects
+        .iter()
+        .map(|o| {
+            let what = format!(
+                "{} {:.3} {:.3} {:.4} {:.4}",
+                o.model, o.x, o.y, o.yaw, o.scale
+            );
+            (o.id.to_string(), what)
+        })
+        .collect()
+}
+
+/// The scrub of the strips of `v` when its kept shapes are `kept`.
+fn corridor_of(v: &mut Veg, kept: Vec<KeptShape>) -> Vec<GeneratedObject> {
+    v.surr.kept = kept;
+    v.mask = ExclusionMask::new(&v.surr, 1000.0);
+    let objects = v.run(0.0, 400.0, 1000.0, 600.0);
+    of(&objects, "corridor_scrub")
         .into_iter()
-        .filter(|a| a.preset == "corridor_scrub")
-        .map(|a| a.id)
-        .collect();
-    assert_eq!(
-        ids,
-        [
-            "corridor_scrub/way/77",
-            "corridor_scrub/way/77/1",
-            "corridor_scrub/way/77"
-        ]
+        .cloned()
+        .collect()
+}
+
+#[test]
+fn a_cut_strip_grows_the_plants_of_the_whole_one() {
+    let mut v = forest_with_a_line(None, &[]);
+    let whole = v.surr.kept[0].clone();
+    let piece = |from: f64, to: f64| KeptShape {
+        outline: Outline::Strip {
+            line: vec![(from, 500.0), (to, 500.0)],
+            half_m: 0.0,
+        },
+        ..whole.clone()
+    };
+    let one = corridor_of(&mut v, vec![whole.clone()]);
+    assert!(one.len() > 100, "{}", one.len());
+    for cut in [
+        vec![piece(0.0, 437.0), piece(437.0, 1000.0)],
+        vec![piece(437.0, 1000.0), piece(0.0, 437.0)],
+        vec![piece(0.0, 600.0), piece(400.0, 1000.0)],
+    ] {
+        let two = corridor_of(&mut v, cut);
+        assert_eq!(by_id(&two).len(), two.len(), "an id twice");
+        assert_eq!(by_id(&two), by_id(&one));
+    }
+}
+
+#[test]
+fn a_joined_line_keeps_its_scrub() {
+    let mut v = forest_with_a_line(None, &[]);
+    let mut data = OsmData::default();
+    let mut node = |id: i64, x: f64| {
+        let (lat, lon) = v.frame.to_geo(x, 500.0).unwrap();
+        data.nodes.insert(
+            id,
+            Node {
+                id,
+                lat,
+                lon,
+                tags: BTreeMap::new(),
+            },
+        );
+    };
+    for (id, x) in [(1, 150.0), (2, 390.0), (3, 610.0), (4, 850.0)] {
+        node(id, x);
+    }
+    for (way, nodes) in [(10, [1, 2]), (11, [2, 3]), (12, [3, 4])] {
+        data.ways.insert(
+            way,
+            Way {
+                id: way,
+                nodes: nodes.to_vec(),
+                tags: tags(&[("power", "minor_line")]),
+            },
+        );
+    }
+    let osm = osm_surroundings(&data, &OsmLand::default(), &v.frame, &v.p.scale, false);
+    let net = place_poles(
+        &power_lines(&data, &v.frame),
+        &PoleGround {
+            surroundings: &osm,
+            heightmap: &v.hm,
+            map_size_m: 1000.0,
+            scale_h: v.p.scale.horizontal,
+        },
     );
+    let mut built = osm.clone();
+    power_surroundings(&mut built, &net);
+    let before = by_id(&corridor_of(&mut v, osm.kept));
+    let after = by_id(&corridor_of(&mut v, built.kept));
+    assert!(before.len() > 50, "{}", before.len());
+    for way in [10, 11, 12] {
+        let name = format!("corridor_scrub/way/{way}:");
+        assert!(after.keys().any(|id| id.contains(&name)), "no {name}");
+    }
+    // the line is straight and every span is wired: the same ground. A plant there keeps its id; only those at the
+    // foot of a pole and trees under the wires go
+    for (id, what) in &after {
+        assert_eq!(before.get(id), Some(what), "{id}");
+    }
+    let gone: Vec<&String> = before
+        .keys()
+        .filter(|id| !after.contains_key(*id))
+        .collect();
+    assert!(
+        gone.len() * 5 < before.len(),
+        "{} of {}",
+        gone.len(),
+        before.len()
+    );
+}
+
+/// The plants of `v` without and with a crown rule on lines every 40 m: the trees of `preset` obey it, and no other
+/// plant moves.
+fn crown_rule_holds_for(mut v: Veg, preset: &str) {
+    let mut run = |air: Option<f64>| {
+        v.surr.kept = (0..24)
+            .map(|i| KeptShape {
+                kind: KeepKind::MinorPowerLine,
+                outline: Outline::Strip {
+                    line: vec![
+                        (0.0, 30.0 + 40.0 * f64::from(i)),
+                        (1000.0, 30.0 + 40.0 * f64::from(i)),
+                    ],
+                    half_m: 0.0,
+                },
+                trees_m: 0.0,
+                bushes_m: 0.0,
+                way: Some(i64::from(i)),
+                crown_air_m: air,
+            })
+            .collect();
+        v.mask = ExclusionMask::new(&v.surr, 1000.0);
+        v.run(0.0, 0.0, 1000.0, 1000.0)
+    };
+    let before = run(None);
+    let after = run(Some(2.5));
+    let off = |o: &GeneratedObject| {
+        (0..24)
+            .map(|i| (o.y - 30.0 - 40.0 * f64::from(i)).abs())
+            .fold(f64::MAX, f64::min)
+    };
+    let keeps =
+        |o: &GeneratedObject| v.tag(o).kind != ModelKind::Tree || off(o) >= air_needed(&v, o);
+    let expected: Vec<_> = before.iter().filter(|o| keeps(o)).cloned().collect();
+    let dropped = of(&before, preset)
+        .into_iter()
+        .filter(|o| !keeps(o))
+        .count();
+    assert!(dropped > 0, "no tree of {preset} near a line");
+    assert_eq!(after, expected);
+}
+
+#[test]
+fn the_crown_rule_takes_belt_pines() {
+    crown_rule_holds_for(forest_on(northward(2150.0, 0.0)), "dwarf_pine");
+}
+
+#[test]
+fn the_crown_rule_takes_edge_trees() {
+    crown_rule_holds_for(plain(project(), Some(&forest_cover)), "forest_edge");
+}
+
+#[test]
+fn the_crown_rule_takes_scrub_trees() {
+    crown_rule_holds_for(scrub_on(northward(900.0, 0.3)), "scrub");
 }
