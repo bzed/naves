@@ -269,6 +269,8 @@ All notable changes to this project are documented here. The format follows
 
 - A setting that is changed while `naves landcover fetch` or `naves osm fetch` downloads (in the editor, say) stays:
   the fetch added its file to the settings it had read before the download and saved those.
+- A setting that is changed in the editor while **Get missing data** or an import runs no longer takes the files that
+  the run has already listed off `naves.toml` again.
 - `naves fetch` and **Get missing data** keep every file they fetch in `naves.toml`: when several inputs were missing,
   a later fetch took the entries of the earlier ones off the lists again.
 - A map with a concrete pipe under a road builds: `binarize` could not open `misc_concretepipe.p3d`, because

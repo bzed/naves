@@ -14,6 +14,8 @@ pub struct SettingsForm {
     pub project: Project,
     /// Why the current values were not saved, in the user's words.
     pub error: Option<String>,
+    /// What the file held when the form last read or wrote it.
+    on_file: Project,
 }
 
 impl SettingsForm {
@@ -23,9 +25,11 @@ impl SettingsForm {
     ///
     /// Whatever [`Project::load`] reports.
     pub fn load(dir: &Path) -> Result<Self, ProjectError> {
+        let project = Project::load(dir)?;
         Ok(Self {
             dir: dir.to_path_buf(),
-            project: Project::load(dir)?,
+            on_file: project.clone(),
+            project,
             error: None,
         })
     }
@@ -37,9 +41,17 @@ impl SettingsForm {
 
     /// Call after a widget changed a value: saves the project if it is valid, otherwise keeps the file as
     /// it is and records the reason in [`SettingsForm::error`]. Returns whether the file was written.
+    ///
+    /// A fetch lists what it downloads while the form is open: the lists of sources and the real weather that the
+    /// form did not change itself are taken from the file first.
     pub fn commit(&mut self) -> bool {
+        // a file that cannot be read has nothing to keep; the save replaces it, as it always did
+        if let Ok(saved) = Project::load(&self.dir) {
+            keep_fetched(&mut self.project, &self.on_file, saved);
+        }
         match self.project.save(&self.dir) {
             Ok(()) => {
+                self.on_file = self.project.clone();
                 self.error = None;
                 true
             }
@@ -48,6 +60,24 @@ impl SettingsForm {
                 false
             }
         }
+    }
+}
+
+/// Puts into `form` what a fetch writes (the lists of sources, the real weather) as `saved` has it, wherever
+/// `form` still holds what `on_file` held.
+fn keep_fetched(form: &mut Project, on_file: &Project, saved: Project) {
+    macro_rules! keep {
+        ($($list:ident),*) => {$(
+            if form.sources.$list == on_file.sources.$list {
+                form.sources.$list = saved.sources.$list;
+            }
+        )*};
+    }
+    let real = |project: &Project| project.weather.as_ref().and_then(|w| w.real.clone());
+    let fetched = real(&saved);
+    keep!(dem, land_cover, osm, imagery, tree_cover);
+    if real(form) == real(on_file) && real(form) != fetched {
+        form.weather.get_or_insert_default().real = fetched;
     }
 }
 
@@ -87,6 +117,31 @@ mod tests {
         // fixing the value clears the message and saves
         form.project.scale.horizontal = 0.5;
         assert!(form.commit() && form.error.is_none());
+    }
+
+    #[test]
+    fn a_change_keeps_the_sources_a_fetch_listed_meanwhile() {
+        let (dir, mut form) = form();
+        // a fetch of the missing data saves while the form shows what the file held before
+        let mut fetched = Project::load(dir.path()).unwrap();
+        fetched.sources.dem = vec!["dem/a.tif".into()];
+        fetched.sources.land_cover = vec!["landcover/a.tif".into()];
+        fetched.sources.osm = vec!["osm/a.osm.pbf".into()];
+        fetched.save(dir.path()).unwrap();
+        form.project.scale.height = 0.75;
+        assert!(form.commit());
+        let saved = Project::load(dir.path()).unwrap();
+        assert_eq!(saved.sources, fetched.sources);
+        assert!((saved.scale.height - 0.75).abs() < 1e-9);
+        assert_eq!(form.project.sources, fetched.sources, "the form shows them");
+
+        // a list the form itself changed is the form's
+        form.project.sources.dem.clear();
+        assert!(form.commit());
+        assert_eq!(
+            Project::load(dir.path()).unwrap().sources.dem,
+            Vec::<PathBuf>::new()
+        );
     }
 
     #[test]
