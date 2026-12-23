@@ -525,6 +525,38 @@ fn one_tile_alone_equals_the_tile_of_the_map() {
     assert_eq!(digest(&of_map), digest(&of_tile));
 }
 
+#[test]
+fn one_tile_alone_equals_the_map_also_where_small_trees_stand_closer() {
+    // the ground rises through the zone of the small trees: from 1800 m on (200 m below the line)
+    let mut v = forested_slope(project(), None);
+    v.hm = slope(project(), 1500.0, 2300.0).hm;
+    measure(&mut v, |_, _| 60);
+    let all = v.run(0.0, 0.0, 999.0, 999.0);
+    // the row of tiles across the lower border of the zone
+    let inside =
+        |o: &&GeneratedObject| (256.0..512.0).contains(&o.x) && (256.0..512.0).contains(&o.y);
+    let of_map: Vec<_> = all.iter().filter(inside).cloned().collect();
+    let alone = v.run(300.0, 300.0, 500.0, 500.0);
+    let of_tile: Vec<_> = alone.iter().filter(inside).cloned().collect();
+    assert_eq!(digest(&of_map), digest(&of_tile));
+    // the least distances, over the tiles of the whole map
+    let closest = |range: std::ops::Range<f64>| {
+        let trees = trees_at(&v, &all, range);
+        assert!(trees.len() > 500, "{}", trees.len());
+        let mut least = f64::INFINITY;
+        for (i, a) in trees.iter().enumerate() {
+            for b in &trees[i + 1..] {
+                least = least.min((a.x - b.x).hypot(a.y - b.y));
+            }
+        }
+        least
+    };
+    let (zone, below) = (closest(1800.0..1990.0), closest(1500.0..1800.0));
+    println!("closest trees: {zone:.3} m in the zone, {below:.3} m below it");
+    assert!((2.0 - 1.0e-6..3.0).contains(&zone), "{zone}");
+    assert!(below >= 3.0 - 1.0e-6, "{below}");
+}
+
 // ---- the belt and the tree line ----
 
 /// A tree cover file of a test: whether it counts low growth, and its value at every map place (255 for none).
