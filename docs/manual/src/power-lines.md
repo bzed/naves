@@ -56,6 +56,10 @@ There is one tower for all cases: straight runs, bends and ends. Where three or 
 straightest run through one tower and every other line ends on a tower of its own 12 m away. The wires of these towers
 are not joined to each other. At one place at most 32 line ends are built.
 
+A line that leaves such a place at a small angle to another one gets its tower further out, so that it stands clear of
+the other line's wires: about 18 m at 20 degrees, at most 60 m. Below about 6 degrees even that is not enough: the
+line may get no wires (finding `power_span_without_wires`), and the other line's wires may run through its tower.
+
 Poles and towers stand upright, face the middle of the two directions of their line, and their foot is on the lowest
 ground under them.
 

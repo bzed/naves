@@ -120,7 +120,10 @@ byte the one of today, including the strips.
 - **Joints.** `_J` takes three ends of `minor_line`. With four or more, the straightest pair runs through a normal pole and every other line
   ends on an `_End` pole of its own beside it. Where a `minor_line` meets a `power=line`, it ends on an `_End` pole beside the tower.
   Such ends are not wired to each other. Where three or more ends of `power=line` meet, the straightest pair runs through the tower and every other
-  one ends on a tower of its own, 12 m along its line.
+  one ends on a tower of its own, 12 m along its line, or further where it leaves the joint at a small angle: the distance is
+  `room / sin(a)`, at least 12 m and at most 60 m, with `a` the smallest angle below 90 degrees to another line end at the joint and
+  `room` the arm reach of the tower, its outermost conductor and 1 m (about 6.3 m, so 18 m at 20 degrees). Below about 6 degrees
+  the 60 m are not enough, and the checks of the wires decide.
 - `Power_VHV_Tower` is not used at first. Its spans of 240 m do not fit a map at 1:2, where a real span of 350 m is 175 m.
 - The attachment points are our own measurements and live in a table in the code, like the panel height of the bridges. The
   build reads the size of the installed model and stops with an error that names the model if it no longer fits the table.

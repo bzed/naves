@@ -16,8 +16,12 @@ use crate::power::{LineClass, POWER_PRESET};
 const BESIDE_JOINT_M: f64 = 3.0;
 /// And this far from a tower.
 const BESIDE_TOWER_M: f64 = 6.0;
-/// A tower of its own beside a joint of large lines stands this far from it on its line.
+/// A tower of its own beside a joint of large lines stands at least this far from it on its line, and further where
+/// another line leaves the joint at a small angle ([`beside_joint_m`]), up to [`TOWER_BESIDE_JOINT_MAX_M`].
 const TOWER_BESIDE_JOINT_M: f64 = 12.0;
+const TOWER_BESIDE_JOINT_MAX_M: f64 = 60.0;
+/// What a tower of its own keeps between its arms and the outer conductor of a line beside it.
+const TOWER_SIDE_GAP_M: f64 = 1.0;
 /// The most line ends of large lines at one joint that are built; more than any real place has, and a bound on the
 /// towers that have to be found room for.
 pub(in crate::power) const JOINT_ENDS_MAX: usize = 32;
@@ -294,6 +298,38 @@ fn shared_pole(node: i64, end: End, model: &'static PoleModel, joint: Joint) -> 
     }
 }
 
+/// How far a tower of its own has to stand to the side of a line that passes it: its arms, that line's outer
+/// conductor and a gap.
+fn side_room_m() -> f64 {
+    let outer = HV_TOWER
+        .main
+        .iter()
+        .flat_map(|a| [a.front, a.back])
+        .map(|[_, _, z]| z.abs())
+        .fold(0.0, f64::max);
+    let [_, _, arm] = HV_TOWER.half_box_m;
+    arm + outer + TOWER_SIDE_GAP_M
+}
+
+/// How far from the joint the tower of end `i` stands: far enough along its line to be `room_m` to the side of the
+/// line nearest in direction. `towards` are the directions of all ends built at the joint; only those less than 90
+/// degrees from this one run beside it.
+fn beside_joint_m(i: usize, towards: &[Option<Point>], room_m: f64) -> f64 {
+    let Some(&Some(own)) = towards.get(i) else {
+        return TOWER_BESIDE_JOINT_M;
+    };
+    let sine = towards
+        .iter()
+        .enumerate()
+        .filter(|&(j, _)| j != i)
+        .filter_map(|(_, other)| *other)
+        .filter(|other| own.0 * other.0 + own.1 * other.1 > 0.0)
+        .map(|other| (own.0 * other.1 - own.1 * other.0).abs())
+        .fold(f64::INFINITY, f64::min);
+    // no line beside it gives a quotient of 0, one in the same direction an infinite one; both are clamped
+    (room_m / sine).clamp(TOWER_BESIDE_JOINT_M, TOWER_BESIDE_JOINT_MAX_M)
+}
+
 /// What the ends of large lines at a joint get: the straightest pair runs through one tower, every other one ends on
 /// a tower of its own on its line. There is no joint model, and a tower of its own is not wired to the others. A
 /// single end stands at the node. Of more than [`JOINT_ENDS_MAX`] ends, in the order of the lines, the rest is not
@@ -337,11 +373,13 @@ fn large_joint(
             third: None,
         },
     ));
+    let room = side_room_m();
+    let towards: Vec<Option<Point>> = built.iter().map(|e| unit(e.at, e.next)).collect();
     for (i, e) in built.iter().enumerate() {
         let at = if i == i_a || i == i_b {
             AtJoint::Shared(shared, Arm::Main)
         } else {
-            AtJoint::Beside(TOWER_BESIDE_JOINT_M)
+            AtJoint::Beside(beside_joint_m(i, &towards, room))
         };
         out.insert((e.line, e.first), at);
     }

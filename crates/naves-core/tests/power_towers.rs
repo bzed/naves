@@ -588,6 +588,120 @@ fn towers_in_place_of_small_poles_get_no_wires() {
     assert_eq!(count(&built, Rule::PowerLineInterrupted), 2);
 }
 
+/// A large line from west to east through node 1 at (500, 500), and one line per `degrees` (from east) that ends
+/// there, way 30 on.
+fn side_lines(degrees: &[f64]) -> Scene {
+    let mut s = Scene::default();
+    s.node(1, 500.0, 500.0, "tower");
+    for (way, id, x) in [(20, 2, 300.0), (21, 3, 700.0)] {
+        s.node(id, x, 500.0, "tower");
+        s.way(way, "line", &[id, 1]);
+    }
+    for (k, d) in (0..).zip(degrees) {
+        let a = d.to_radians();
+        s.node(
+            10 + k,
+            500.0 + 200.0 * a.cos(),
+            500.0 + 200.0 * a.sin(),
+            "tower",
+        );
+        s.way(30 + k, "line", &[10 + k, 1]);
+    }
+    s
+}
+
+/// The tower of its own that the line of `way` ends on beside the joint at node 1.
+fn own_tower(net: &PowerNet, way: i64) -> &Pole {
+    pole(net, &format!("power/node/1/way/{way}/0"))
+}
+
+/// How near the wires of other lines come to the box of `tower` in the plan, in metres (0 inside).
+fn nearest_wire_m(net: &PowerNet, tower: &Pole, way: i64) -> f64 {
+    let [half_x, _, half_z] = HV_TOWER.half_box_m;
+    let (sin, cos) = tower.yaw.sin_cos();
+    let mut nearest = f64::INFINITY;
+    for i in 0..net.spans.len() {
+        let span = net.spans.get(i).expect("a span");
+        if !span.wired || span.way == way {
+            continue;
+        }
+        for c in span_conductors(net, i).expect("conductors") {
+            for k in 0..=4000 {
+                let t = f64::from(k) / 4000.0;
+                let dx = c[0][0] + t * (c[1][0] - c[0][0]) - tower.at.0;
+                let dy = c[0][2] + t * (c[1][2] - c[0][2]) - tower.at.1;
+                let out_x = ((dx * cos - dy * sin).abs() - half_x).max(0.0);
+                let out_z = ((dx * sin + dy * cos).abs() - half_z).max(0.0);
+                nearest = nearest.min(out_x.hypot(out_z));
+            }
+        }
+    }
+    nearest
+}
+
+/// Arm reach plus outermost conductor plus 1 m.
+fn room_m() -> f64 {
+    let outer = HV_TOWER
+        .main
+        .iter()
+        .flat_map(|a| [a.front[2].abs(), a.back[2].abs()])
+        .fold(0.0, f64::max);
+    HV_TOWER.half_box_m[2] + outer + 1.0
+}
+
+/// The towers of the side lines stand `expected_m` from the joint, and every line is wired clear of them.
+fn clear_of_the_wires(degrees: &[f64], expected_m: &[f64]) {
+    let built = World::flat().build(&side_lines(degrees), &[]);
+    assert_eq!(built.violations, [], "{degrees:?}");
+    assert_eq!(built.net.spans.len(), 2 + degrees.len());
+    assert!(built.net.spans.iter().all(|s| s.wired), "{degrees:?}");
+    for (way, &expected) in (30..).zip(expected_m) {
+        let tower = own_tower(&built.net, way);
+        let from_joint = distance(tower.at, (500.0, 500.0));
+        assert!(
+            (from_joint - expected).abs() < 0.01,
+            "{degrees:?}: {from_joint} instead of {expected}"
+        );
+        let nearest = nearest_wire_m(&built.net, tower, way);
+        assert!(
+            nearest >= 0.5,
+            "{degrees:?}: a wire {nearest} m from way {way}"
+        );
+    }
+}
+
+#[test]
+fn a_shallow_third_line_ends_clear_of_the_through_wires() {
+    for degrees in [20.0_f64, -20.0, 160.0] {
+        let expected = room_m() / 20.0_f64.to_radians().sin();
+        assert!((expected - 18.4).abs() < 0.1, "{expected}");
+        clear_of_the_wires(&[degrees], &[expected]);
+    }
+    for degrees in [90.0, 100.0, 35.0] {
+        clear_of_the_wires(&[degrees], &[12.0]);
+    }
+}
+
+#[test]
+fn two_side_lines_close_to_each_other_stand_apart() {
+    let expected = room_m() / 15.0_f64.to_radians().sin();
+    clear_of_the_wires(&[60.0, 75.0], &[expected, expected]);
+}
+
+#[test]
+fn a_very_shallow_third_line_stands_60_m_out() {
+    for degrees in [4.0, 0.0] {
+        let built = World::flat().build(&side_lines(&[degrees]), &[]);
+        let tower = own_tower(&built.net, 30);
+        assert!((distance(tower.at, (500.0, 500.0)) - 60.0).abs() < 0.01);
+        let wired = built.net.spans.iter().all(|s| s.wired);
+        assert!(
+            (wired && nearest_wire_m(&built.net, tower, 30) >= 0.5) || !built.violations.is_empty(),
+            "{degrees}: neither clear nor told of"
+        );
+    }
+}
+
 #[test]
 fn the_higher_voltage_stays_on_top() {
     let mut s = east(&[200.0, 500.0]);
@@ -769,6 +883,16 @@ fn the_result_does_not_depend_on_the_order_or_direction_of_the_ways() {
         60,
         &[(200.0, 800.0), (500.0, 800.0), (800.0, 850.0)],
     );
+    // and a third line at a shallow angle
+    a.node(80, 700.0, 250.0, "tower");
+    for (way, id, x, y) in [
+        (60, 81, 550.0, 250.0),
+        (61, 82, 850.0, 250.0),
+        (62, 83, 840.0, 300.0),
+    ] {
+        a.node(id, x, y, "tower");
+        a.way(way, "line", &[id, 80]);
+    }
     // a lot under one tower and a ridge under one span, so that towers are moved and heights are fixed
     large(
         &mut a,
@@ -795,5 +919,7 @@ fn the_result_does_not_depend_on_the_order_or_direction_of_the_ways() {
     }
     let built = world.build(&a, &[]);
     assert!(built.report.moved >= 2, "{:?}", built.report);
+    let third = pole(&built.net, "power/node/80/way/62/0");
+    assert!(distance(third.at, (700.0, 250.0)) > 15.0, "{:?}", third.at);
     assert_eq!(built, world.build(&b, &[]));
 }
