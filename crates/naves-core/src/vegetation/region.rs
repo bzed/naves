@@ -11,18 +11,22 @@ use crate::vegetation::bands::{project_bands, tree_line_m};
 /// A very rough outline of Europe as `(longitude, latitude)`, with the British Isles, Iceland, the north side of the
 /// Caucasus and up to the Urals. The corners are hundreds of kilometres apart and it is only meant to tell a map in
 /// Europe from one that clearly is not: coasts are given room into the sea, a strip of North Africa or of Turkey near
-/// the line may fall on either side, and Svalbard, the Azores, the Canaries and Cyprus are left out.
-const EUROPE: [(f64, f64); 24] = [
+/// the line may fall on either side (the Aegean islands and both sides of the Bosporus are inside), and Svalbard,
+/// Madeira, the Azores, the Canaries and Cyprus are left out.
+const EUROPE: [(f64, f64); 27] = [
     (-11.0, 36.0),
     (-2.0, 35.8),
     (3.0, 37.6),
     (11.0, 37.5),
     (12.0, 35.5),
     (24.0, 34.5),
-    (28.0, 35.5),
-    (26.0, 39.0),
-    (26.5, 40.3),
-    (29.5, 41.3),
+    (28.6, 35.8),
+    (28.5, 36.6),
+    (27.3, 37.7),
+    (26.8, 39.2),
+    (26.6, 40.0),
+    (29.5, 40.7),
+    (29.6, 41.4),
     (31.0, 42.5),
     (37.0, 44.0),
     (42.0, 43.0),
@@ -77,11 +81,14 @@ pub fn map_warnings(project: &Project, hm: &Heightmap) -> Vec<String> {
         && tree_line_m(&project_bands(project))
             .is_some_and(|line| f64::from(lowest) / height_scale >= line)
     {
-        warnings.push(
-            "the whole map lies above the tree line, so no forest grows; with measured tree cover the tree line can \
-             move up: `naves treecover fetch` gets it"
-                .to_owned(),
-        );
+        let remedy = if project.vegetation.bands.is_empty() {
+            "with measured tree cover the tree line can move up: `naves treecover fetch` gets it"
+        } else {
+            "higher [[vegetation.band]] in naves.toml put the forest there"
+        };
+        warnings.push(format!(
+            "the whole map lies above the tree line, so no forest grows; {remedy}"
+        ));
     }
     warnings
 }

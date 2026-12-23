@@ -49,7 +49,8 @@ birch, spruce and pine below 800 m, spruce and beech to 1400 m, spruce and larch
 and spruce to 2000 m, a belt of dwarf pines to 2300 m, and nothing above. A cold climate has birch and spruce to
 1200 m and a belt to 1350 m, a dry one pine and olive to 1500 m and a belt to 1700 m. `[[vegetation.band]]` replaces
 the table. These default bands are Europe's: a map whose centre lies outside a rough outline of Europe (with the British
-Isles, Iceland, the north side of the Caucasus and up to the Urals) gets a warning when it uses them, and so does a map
+Isles, Iceland, the north side of the Caucasus and up to the Urals; without Madeira, the Azores, the Canaries, Svalbard
+and Cyprus) gets a warning when it uses them, and so does a map
 that lies wholly above the tree line without tree cover data (see [Troubleshooting](troubleshooting.md#vegetation)).
 
 **The tree line.** A plant does not use the real height of its place but an *effective height*: the real height, plus

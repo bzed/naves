@@ -138,7 +138,7 @@ Mediterranean, the Caucasus or the Urals the warning can be there, or missing, f
 **`the whole map lies above the tree line, so no forest grows ...` (warning)**
 No ground of the map is below the top of the last band with trees, and no tree cover file is listed. Run
 [`naves treecover fetch`](cli.md#naves-treecover-fetch): where the measured trees go higher than the bands, the tree
-line moves to them. Or set higher `[[vegetation.band]]`.
+line moves to them. Or set higher `[[vegetation.band]]`; with bands of your own the warning asks for that only.
 
 **The forests look random, not like the real ones**
 No tree cover file is listed in `sources.tree_cover` (the build says that the forest density is random), or none

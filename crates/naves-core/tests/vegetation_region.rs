@@ -16,6 +16,11 @@ fn the_outline_holds_europe_and_not_its_neighbours() {
         ("Lisbon", 38.72, -9.14),
         ("Athens", 37.98, 23.73),
         ("Moscow", 55.75, 37.62),
+        ("Rhodes", 36.44, 28.22),
+        ("Samos", 37.75, 26.98),
+        ("Lesbos", 39.11, 26.55),
+        ("Istanbul, European side", 41.01, 28.97),
+        ("Istanbul, Asian side", 40.99, 29.03),
     ] {
         assert!(in_europe(lat, lon), "{name}");
     }
@@ -25,6 +30,9 @@ fn the_outline_holds_europe_and_not_its_neighbours() {
         ("Ankara", 39.93, 32.86),
         ("Tokyo", 35.68, 139.69),
         ("Nuuk", 64.18, -51.72),
+        ("Madeira", 32.75, -16.96),
+        ("Azores", 37.74, -25.67),
+        ("Canaries", 28.29, -16.63),
     ] {
         assert!(!in_europe(lat, lon), "{name}");
     }
@@ -81,6 +89,15 @@ fn a_map_wholly_above_the_tree_line_without_data_is_warned() {
     assert!(
         high[0].contains("no forest") && high[0].contains("naves treecover fetch"),
         "{high:?}"
+    );
+    // own bands: the project's to change, more data would not move them
+    let mut own = p.clone();
+    own_band(&mut own);
+    let above_own = map_warnings(&own, &ground(3200.0));
+    assert_eq!(above_own.len(), 1, "{above_own:?}");
+    assert!(
+        above_own[0].contains("[[vegetation.band]]") && !above_own[0].contains("treecover"),
+        "{above_own:?}"
     );
     // the height is the real one
     let mut half = p.clone();
