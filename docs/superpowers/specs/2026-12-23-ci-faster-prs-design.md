@@ -5,7 +5,7 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 
 # Náves: faster CI for pull requests
 
-Status: design, 2026-12-23, waiting for the maintainer's approval.
+Status: design, 2026-12-23, approved by the maintainer. Plan: `docs/superpowers/plans/2026-12-23-ci-faster-prs.md`.
 
 ## 1. Intent
 
