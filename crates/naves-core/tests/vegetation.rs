@@ -6622,3 +6622,27 @@ fn the_crown_rule_takes_edge_trees() {
 fn the_crown_rule_takes_scrub_trees() {
     crown_rule_holds_for(scrub_on(northward(900.0, 0.3)), "scrub");
 }
+
+#[test]
+fn a_species_without_a_smaller_model_stays_big_until_250_m_below_the_line() {
+    // black poplars come in size 3 only; the tree line of the bands is at 2000 m
+    let trees = |real_m: f32| {
+        let mut v = tagged_forest(stand_project(0.5), &[("species", "Populus nigra")]);
+        v.hm = flat_sized(1000.0);
+        v.hm.h.iter_mut().for_each(|h| *h = real_m);
+        let objects = v.run(300.0, 300.0, 700.0, 700.0);
+        let trees = forest_trees(&objects, 300.0, 700.0);
+        assert!(trees.len() > 200, "{} trees at {real_m} m", trees.len());
+        (
+            species_share(&v, &trees, "populusnigra"),
+            trees.iter().filter(|o| v.tag(o).size == 3).count(),
+        )
+    };
+    let (far, _) = trees(700.0);
+    assert!(far > 0.7, "{far}");
+    // 525 m below the line, where half of the big trees of other species become middle ones
+    let (half, _) = trees(1475.0);
+    assert!((half - far).abs() < 0.05, "{half} instead of {far}");
+    // 175 m below it no big tree stands, whatever the species
+    assert_eq!(trees(1825.0).1, 0);
+}

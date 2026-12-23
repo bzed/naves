@@ -413,6 +413,15 @@ struct Flags {
     demote: bool,
 }
 
+/// `flags` without a limit on the size.
+fn uncut(flags: Flags) -> Flags {
+    Flags {
+        cap: 3,
+        demote: false,
+        ..flags
+    }
+}
+
 /// The cap and the demotion as one number, for the keys of the tables: 4 is a cap of 2 with demotion.
 fn cap_code(flags: Flags) -> u8 {
     if flags.demote { 4 } else { flags.cap }
@@ -952,6 +961,9 @@ struct Ctx<'a> {
     osm_leaf: Option<Leaf>,
     /// The place lies in a dense stand of the forest (design 9.6).
     stand: bool,
+    /// The only limit on the size of a tree here is the chance of the size line (250 to 800 m below it): a species
+    /// that has no smaller model keeps its big one.
+    big_by_chance: bool,
 }
 
 impl<'a> Ctx<'a> {
@@ -977,6 +989,7 @@ impl<'a> Ctx<'a> {
             && line_cap == 2
             && Wander::of(input.project).profile == TreeLineProfile::Alpine;
         Ctx {
+            big_by_chance: line.max_size >= 3 && !big && !young_growth_only(input, at),
             stand: in_forest_stand(input, site, at),
             input,
             cache,
@@ -1068,10 +1081,13 @@ impl<'a> Ctx<'a> {
             wet: self.input.project.climate == Climate::Dry && near_wet(self.input, at),
             ..self.flags
         };
-        ATTEMPTS
-            .iter()
-            .take(SPECIES_ATTEMPTS)
-            .find_map(|&keep| Table::build(self.input, &spec, flags, keep).pick(r))
+        let pick = |flags: Flags| {
+            ATTEMPTS
+                .iter()
+                .take(SPECIES_ATTEMPTS)
+                .find_map(|&keep| Table::build(self.input, &spec, flags, keep).pick(r))
+        };
+        pick(flags).or_else(|| self.big_by_chance.then(|| pick(uncut(flags))).flatten())
     }
 }
 
@@ -1179,11 +1195,7 @@ impl Ctx<'_> {
         // The species is drawn from the list that the size cap of the place does not cut (earthwork, the tree line),
         // so that a stand keeps its main species where the cap changes; a species with no model that fits the cap
         // falls back to the draw over the species that have one.
-        let free = Flags {
-            cap: 3,
-            demote: false,
-            ..flags
-        };
+        let free = uncut(flags);
         let pick = |flags: Flags, r: f64| -> Option<(String, f64)> {
             let weights = stand_weights(&stand, &species, input.forest.osm_species(at), |n| {
                 self.has(n, leaf, flags, grown)
@@ -1195,9 +1207,15 @@ impl Ctx<'_> {
         };
         if flags.cap < 3
             && let Some((name, r2)) = pick(free, r)
-            && let Some(model) = self.species_model(&name, grown, age, leaf, flags, r2)
         {
-            return Some(model);
+            if let Some(model) = self.species_model(&name, grown, age, leaf, flags, r2) {
+                return Some(model);
+            }
+            if self.big_by_chance
+                && let Some(model) = self.species_model(&name, grown, age, leaf, free, r2)
+            {
+                return Some(model);
+            }
         }
         let (name, r) = pick(flags, r)?;
         self.species_model(&name, grown, age, leaf, flags, r)

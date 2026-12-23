@@ -64,8 +64,11 @@ the last band with trees) the forest density falls smoothly to 0.3 of the band's
 noise is low), no tree of size 3 grows in the last 250 m below the line and only size 1 in the last 100 m and above it
 (a model of size 1 is the only one asked for), and the scale of a tree falls to 0.8 of its normal at the line. From 250
 to 800 m below the line the chance that a tree of size 3 may stand rises evenly from 0 to 1; a tree that may not is one
-of size 2, so that the other sizes keep their shares. The spacing follows the crowns, so that smaller trees stand closer
-and the cover stays. The boreal and dry profiles have their own limits: no size 3 in the last 150 m, size 1 in the
+of size 2, so that the other sizes keep their shares, except a species that has no smaller model (black poplar), which
+keeps its size 3 until 250 m below the line. The spacing follows the crowns, so that smaller trees stand closer and the
+cover stays; with measured tree cover it stays that of the data as far as the least distance of 3 m between trees allows
+(where only trees of size 1 stand it reaches about half the ground). The boreal and dry profiles have their own limits:
+no size 3 in the last 150 m, size 1 in the
 last 50 m and no chance in between.
 
 **The size line** (alpine profile only). The sizes and the scale of the trees follow the *size line*: the highest

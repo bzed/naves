@@ -1017,6 +1017,12 @@ fn spacing_at(input: &VegetationInput<'_>, key: &str, at: (f64, f64)) -> StandSp
         key: stand.key,
         closeness,
         measured: measured.is_some(),
+        // where the cover is measured, smaller trees towards the size line stand closer (design 10)
+        shrink: if measured.is_some() {
+            size_tree_line(input, site(input, at).effective_m).scale
+        } else {
+            1.0
+        },
     }
 }
 

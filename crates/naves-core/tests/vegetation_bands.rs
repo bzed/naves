@@ -199,7 +199,6 @@ fn trees_get_smaller_and_sparser_towards_the_tree_line() {
         last = now;
         d -= 2.0;
     }
-    // no size 3 in the last 150 m, size 1 preferred in the last 50 m
     // no size 3 in the last 250 m, only size 1 in the last 100 m
     assert_eq!(TreeLine::below(250.0).max_size, 3);
     assert_eq!(TreeLine::below(249.0).max_size, 2);

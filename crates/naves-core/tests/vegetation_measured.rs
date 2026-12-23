@@ -1300,6 +1300,83 @@ fn forested_slope(p: Project, top_m: Option<f64>) -> Veg {
     v
 }
 
+/// The covered share and the plants per map hectare of a flat wood at `real_m` with `percent` measured cover and
+/// the highest trees of the data at 1800 m where `highest` (else the size line is the tree line of the bands, 2000 m),
+/// over the seeds.
+fn cover_below_the_size_line(real_m: f32, percent: u8, highest: bool) -> (f64, f64) {
+    let mut high = forested_slope(project(), None);
+    let hm = high.hm.clone();
+    let data = tree_cover(
+        &mut high,
+        vec![file(true, move |x, y| {
+            if f64::from(hm.sample(x, y).height) < 1800.0 {
+                80
+            } else {
+                0
+            }
+        })],
+        0.000_02,
+    );
+    let make = || {
+        let mut v = wood(300.0, 700.0);
+        v.hm.h.iter_mut().for_each(|h| *h = real_m);
+        v
+    };
+    let mut base = make();
+    measure(&mut base, move |_, _| percent);
+    let mut measured = measured_of(&base).clone();
+    if highest {
+        measured = measured
+            .with_highest_trees(&high.p, &data, &high.hm, &high.forest)
+            .unwrap();
+        assert_eq!(measured.highest_trees_m(), Some(1800.0));
+    }
+    let runs = run_seeds(make, Some(&measured), 300.0, 700.0);
+    let cover = mean_cover(&runs, (350.0, 350.0), (300.0, 300.0));
+    let trees: usize = runs
+        .iter()
+        .map(|(_, objects)| {
+            forest_trees(objects)
+                .iter()
+                .filter(|o| in_square(o.x, o.y, 350.0, 650.0))
+                .count()
+        })
+        .sum();
+    (cover, trees as f64 / runs.len() as f64 / 9.0)
+}
+
+#[test]
+fn smaller_trees_towards_the_size_line_stand_closer_and_keep_the_cover() {
+    // the closest stand of size 1: every candidate kept, at the closest closeness; the least distance of 3 m between
+    // trees limits it (about 0.47 with the crowns of the tests)
+    let closest: Vec<f64> = [1750.0_f32, 1850.0]
+        .map(|h| cover_below_the_size_line(h, 100, true).0)
+        .into();
+    println!("closest stand of size 1 at 1750 and 1850 m: {closest:.3?}");
+    for percent in [35_u8, 60, 75] {
+        let (far, per_ha) = cover_below_the_size_line(700.0, percent, true);
+        println!("{percent} %: far below {far:.3} with {per_ha:.0} plants per ha");
+        // an open wood keeps only a share of its candidates, of the closest stand too
+        let share = spacing_for_cover(f64::from(percent) / 100.0).share;
+        for highest in [true, false] {
+            for (i, h) in [1500.0_f32, 1650.0, 1750.0, 1850.0].into_iter().enumerate() {
+                let (cover, per_ha) = cover_below_the_size_line(h, percent, highest);
+                println!(
+                    "{percent} % at {h} m, highest trees {highest}: {cover:.3} with {per_ha:.0} plants per ha"
+                );
+                let wanted = match closest.get(i.wrapping_sub(2)) {
+                    Some(&closest) if highest => far.min(share * closest),
+                    _ => far,
+                };
+                assert!(
+                    cover >= wanted - 0.05 && cover <= far + 0.05,
+                    "{percent} % at {h} m: {cover} instead of {far} (wanted {wanted})"
+                );
+            }
+        }
+    }
+}
+
 /// The forest trees that stand at an effective height in `range`.
 fn trees_at<'a>(
     v: &Veg,

@@ -27,7 +27,8 @@ All notable changes to this project are documented here. The format follows
   too, after the land cover, when no listed file covers the map, and the editor's source lists show the files.
   Trees get smaller towards the tree line on the alpine profile (with and without data): no size 3 in the last 250 m,
   only size 1 in the last 100 m, and from 250 to 800 m below it the big trees get rarer, the middle ones taking their
-  place.
+  place (a species with no smaller model keeps its big trees there). Where the cover is measured, the smaller trees
+  stand closer and the cover stays that of the data, as far as the least distance of 3 m between trees allows.
   A map outside Europe that uses the default altitude bands, and one wholly above the tree line without tree cover
   data, get a warning.
   In the default temperate bands needleleaved trees become pines towards the tree line: in the last 500 m below it,

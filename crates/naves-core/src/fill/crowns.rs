@@ -49,6 +49,9 @@ pub struct StandSpacing {
     /// The closeness and the share of the place come from measured tree cover: the steep slope, which the data
     /// already knows, does not halve the share.
     pub measured: bool,
+    /// A factor on the crown radius of a tree at this place: what the caller changes of its scale after the fill,
+    /// so that the spacing and the cover are those of the tree that will stand there. 1 for no change.
+    pub shrink: f64,
 }
 
 /// The kept trees of the asked tiles: tile, then the index of the area that owns them and the tree.
@@ -270,6 +273,8 @@ struct Spot {
     /// The area that owns the place (index into the added areas).
     owner: usize,
     k: f64,
+    /// [`StandSpacing::shrink`] of the place.
+    shrink: f64,
     stand: u64,
     /// The probability that a tree here stays after the thinning, from the `share`, which is asked when the place is
     /// first tried.
@@ -476,6 +481,7 @@ fn spots_of(
             at,
             owner,
             k,
+            shrink: stand.shrink,
             stand: stand.key,
             keep: None,
             scale: None,
@@ -615,7 +621,7 @@ impl Work<'_, '_, '_> {
         if !spot.alive {
             return Try::Dead;
         }
-        let (at, k, n) = (spot.at, spot.k, spot.n);
+        let (at, k, n, shrink) = (spot.at, spot.k, spot.n, spot.shrink);
         if spot.keep.is_none() {
             let share = (ctx.share)(self.s.key, at);
             if share.is_nan() || share <= 0.0 {
@@ -637,7 +643,7 @@ impl Work<'_, '_, '_> {
         }
         let placed = Placed {
             at,
-            r: crown_radius(self.s.crown, &model, scale, preset.spacing_m),
+            r: crown_radius(self.s.crown, &model, scale * shrink, preset.spacing_m),
             k,
         };
         if self.spots.get(i).is_some_and(|s| placed.r >= s.too_large) {
