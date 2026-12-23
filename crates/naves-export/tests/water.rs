@@ -92,6 +92,8 @@ fn with_water_off_the_build_is_unchanged() {
         ..water_off
     };
     let on = generate_with(&proj, &p, &env.tools(), water_on, &quiet).unwrap();
+    // by value first: where the digests differ on another machine, this says what moved and by how much
+    assert_golden("water_on_golden.txt", &golden_text(&on));
     assert_golden(
         "water_on_digests.txt",
         &without_report(&build_digests(&on, &proj, &env, water_on)),
