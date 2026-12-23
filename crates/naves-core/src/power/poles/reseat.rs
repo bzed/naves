@@ -4,11 +4,13 @@
 //! The poles of a finished net as places of the search, for moving and adding poles (design 5.5): a free place
 //! here is what it is when the poles are placed.
 
+use std::f64::consts::{FRAC_PI_2, TAU};
+
 use super::plan::{self, Plan, Planned};
 use super::search::Field;
 use super::{Arm, Point, Pole, PoleGround, PowerNet, foot, unit};
 use crate::heightmap::Heightmap;
-use crate::power::models::{PoleModel, WOOD5, WOOD5_J, pole_model};
+use crate::power::models::{LineAxis, PoleModel, WOOD5, WOOD5_J, pole_model};
 
 /// The model of a pole, `WOOD5` for one that is not in the table.
 fn model_of(pole: &Pole) -> &'static PoleModel {
@@ -164,6 +166,10 @@ pub(in crate::power) fn face(heightmap: &Heightmap, pole: &mut Pole, wires: &[(P
             .map(|w| (Some(w.0), w.2))
             .collect();
         pole.yaw = plan::yaw_towards(pole.at, &towards);
+        // that is the heading of a model whose z axis runs along the line
+        if model.line_axis == LineAxis::X {
+            pole.yaw = (pole.yaw - FRAC_PI_2).rem_euclid(TAU);
+        }
     }
     pole.foot_m = foot(heightmap, pole.at, pole.yaw, model);
 }

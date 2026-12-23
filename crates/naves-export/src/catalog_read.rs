@@ -481,6 +481,9 @@ pub fn unpack_used<'a>(
 /// How far a pole model of the install may be off the table, in metres, in half its height and in half its base.
 const POWER_SIZE_TOLERANCE_M: f64 = 0.05;
 
+/// The folder of the models in [`POWER_PBO`], as their game paths begin.
+const POWER_FOLDER: &str = "dz\\structures_bliss\\";
+
 /// The archive of the game's poles and wires.
 const POWER_PBO: [&str; 2] = ["addons", "structures_industrial_bliss.pbo"];
 
@@ -500,7 +503,7 @@ fn power_needs(path: &str) -> Need {
 /// Checks the pole models the build places against the table of their sizes and attachment points
 /// ([`naves_core::power::models`]): a game update that changes a model must not leave the wires beside the poles.
 /// `used` holds game paths, lower case with `\`; those that are not in the table are not looked at, and nothing is
-/// read when there are none.
+/// read when there are none. The high voltage tower, which is in another archive, is not checked yet.
 ///
 /// Every side of the model's bounding box is compared with the measured one: width (x), height and depth (z).
 ///
@@ -508,7 +511,11 @@ fn power_needs(path: &str) -> Need {
 /// [`CatalogReadError::MissingArchive`] if the archive or a model in it is not in the `server` install,
 /// [`CatalogReadError::ModelSize`] if a model is more than 5 cm off the table, and the errors of reading the archive.
 pub fn check_power_models(server: &Path, used: &BTreeSet<String>) -> Result<(), CatalogReadError> {
-    let used: Vec<_> = used.iter().filter_map(|path| pole_model(path)).collect();
+    let used: Vec<_> = used
+        .iter()
+        .filter_map(|path| pole_model(path))
+        .filter(|model| model.path.starts_with(POWER_FOLDER))
+        .collect();
     let Some(first) = used.first() else {
         return Ok(());
     };

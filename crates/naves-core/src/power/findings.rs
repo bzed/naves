@@ -272,7 +272,8 @@ pub(super) fn findings(
         let middle = (a.at.0.midpoint(b.at.0), a.at.1.midpoint(b.at.1));
         if !span.wired {
             // one at a model without attachment points is told of as an interruption
-            if pole_model(&a.model).is_some() && pole_model(&b.model).is_some() {
+            let fits = |model: &str| pole_model(model).is_some_and(|m| m.carries(span.class));
+            if fits(&a.model) && fits(&b.model) {
                 out.push(violation(
                     Rule::PowerSpanWithoutWires,
                     middle,

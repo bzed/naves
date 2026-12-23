@@ -179,13 +179,10 @@ fn a_long_high_span_is_a_chain() {
             "joints do not meet: {pair:?}"
         );
     }
-    // the first joint lies a third of the way along the span, 6.67 m below the ends (4 * 7.5 * 1/3 * 2/3)
+    // the first joint lies a third of the way along the span, 4 m below the ends (4 * 4.5 * 1/3 * 2/3)
     let joint = ends[0][1];
     assert!((joint[0] - 100.0).abs() < 0.05, "joint at {joint:?}");
-    assert!(
-        (joint[1] - (10.0 - 6.67)).abs() < 0.05,
-        "joint at {joint:?}"
-    );
+    assert!((joint[1] - (10.0 - 4.0)).abs() < 0.05, "joint at {joint:?}");
 }
 
 #[test]
@@ -212,13 +209,122 @@ fn a_sloped_chain_keeps_every_piece_within_101_m() {
 }
 
 #[test]
-fn a_chain_subtracts_the_sag_of_its_pieces() {
-    // 300 m level at 10 m: the joints lie at 3.33 m (a third and two thirds); each piece of 100 m sags 1.64 m more
+fn a_chain_follows_its_curve_between_the_joints() {
+    // 300 m level at 10 m: the joints lie at 6 m (a third and two thirds); each piece of 100 m sags 0.5 m more
     let (a, b) = ([0.0, 10.0, 0.0], [300.0, 10.0, 0.0]);
-    assert!((wire_height(a, b, LineClass::High, 0.5) - 1.69).abs() < 0.03);
-    assert!((wire_height(a, b, LineClass::High, 1.0 / 6.0) - 5.02).abs() < 0.03);
-    assert!((wire_height(a, b, LineClass::High, 0.0) - 10.0).abs() < 0.03);
-    assert!((wire_height(a, b, LineClass::High, 1.0) - 10.0).abs() < 0.03);
+    assert!((wire_height(a, b, LineClass::High, 1.0 / 6.0) - 7.5).abs() < 0.01);
+    assert!((wire_height(a, b, LineClass::High, 0.0) - 10.0).abs() < 0.01);
+    assert!((wire_height(a, b, LineClass::High, 1.0) - 10.0).abs() < 0.01);
+}
+
+#[test]
+fn a_300_m_span_sags_4_5_m() {
+    let (a, b) = ([0.0, 10.0, 0.0], [300.0, 10.0, 0.0]);
+    let middle = wire_height(a, b, LineClass::High, 0.5);
+    assert!((middle - 5.5).abs() < 0.01, "{middle}");
+}
+
+/// The end of a span of `length` that rises by `percent` of its horizontal part, from (0, 10, 0).
+fn sloped(length: f64, percent: f64) -> [f64; 3] {
+    let run = length / (percent / 100.0).hypot(1.0);
+    [run, 10.0 + run * percent / 100.0, 0.0]
+}
+
+/// The point of the curve of a large line at the share `t` of the way from `a` to `b`, with a sag of `share` of
+/// the span.
+fn on_curve(a: [f64; 3], b: [f64; 3], share: f64, t: f64) -> [f64; 3] {
+    let mut p: [f64; 3] = std::array::from_fn(|i| a[i] + t * (b[i] - a[i]));
+    p[1] -= 4.0 * share * dist(a, b) * t * (1.0 - t);
+    p
+}
+
+#[test]
+fn a_piece_of_a_large_line_ends_on_its_points() {
+    for degrees in [0.0_f64, 15.0, 30.0] {
+        let pitch = degrees.to_radians();
+        for length in [40.0, 100.0, 150.0, 300.0, 332.0] {
+            let a = [0.0, 10.0, 0.0];
+            let b = [length * pitch.cos(), 10.0 + length * pitch.sin(), 0.0];
+            let pieces = conductor(a, b, LineClass::High, false);
+            let count = f64::from(u32::try_from(pieces.len()).expect("few pieces"));
+            for (i, piece) in pieces.iter().enumerate() {
+                let i = f64::from(u32::try_from(i).expect("few pieces"));
+                let [from, to] = ends(piece);
+                let want_from = on_curve(a, b, 0.015, i / count);
+                let want_to = on_curve(a, b, 0.015, (i + 1.0) / count);
+                assert!(
+                    dist(from, want_from) < 0.01 && dist(to, want_to) < 0.01,
+                    "{degrees} degrees, {length} m, piece {i}: {from:?}..{to:?} not {want_from:?}..{want_to:?}"
+                );
+                // width and length as ever, the height by the sag of the curve over the piece
+                let chord = dist(from, to);
+                let flat = (to[0] - from[0]) / chord;
+                let [wide, high, along] = columns(piece).map(norm);
+                let height = 0.015 * length / (count * count) * flat / 0.82;
+                assert!((wide - chord / 50.0).abs() < 1e-4 && (along - chord / 50.0).abs() < 1e-4);
+                assert!(
+                    (high - height).abs() < 1e-4,
+                    "{degrees} degrees, {length} m: height scale {high}, not {height}"
+                );
+            }
+        }
+    }
+}
+
+/// The world direction of the wire at the start (`z` = -25) or end (`z` = 25) of a piece, from the parabola of the
+/// model: y = 0.41 - 0.82 (1 - (z/25)^2).
+fn tangent(piece: &WirePiece, z: f64) -> [f64; 3] {
+    let [_, y, along] = columns(piece);
+    let slope = 0.82 * 2.0 * z / 625.0;
+    std::array::from_fn(|i| along[i] + slope * y[i])
+}
+
+/// The largest turn between neighbouring pieces at their joint, in degrees.
+fn worst_turn(pieces: &[WirePiece]) -> f64 {
+    assert!(pieces.len() > 1, "a chain");
+    pieces
+        .windows(2)
+        .map(|pair| {
+            let (u, v) = (tangent(&pair[0], 25.0), tangent(&pair[1], -25.0));
+            (dot(u, v) / (norm(u) * norm(v)))
+                .clamp(-1.0, 1.0)
+                .acos()
+                .to_degrees()
+        })
+        .fold(0.0, f64::max)
+}
+
+#[test]
+fn the_joints_of_a_chain_are_smooth() {
+    let a = [0.0, 10.0, 0.0];
+    for length in [150.0, 300.0, 332.0] {
+        for percent in [0.0, 20.0] {
+            let turn = worst_turn(&conductor(
+                a,
+                sloped(length, percent),
+                LineClass::High,
+                false,
+            ));
+            assert!(turn < 0.5, "{length} m at {percent} %: {turn} degrees");
+        }
+    }
+}
+
+/// The old chain: pieces of at most 101 m, evenly scaled, on a curve with a sag of 2.5 % of the span.
+#[test]
+fn an_evenly_scaled_chain_has_a_kink() {
+    let a = [0.0, 10.0, 0.0];
+    for (length, pieces, least) in [(150.0, 2_u32, 1.5), (300.0, 3, 3.0), (332.0, 4, 3.0)] {
+        let b = [length, 10.0, 0.0];
+        let chain: Vec<WirePiece> = (0..pieces)
+            .map(|i| {
+                let at = |k: u32| on_curve(a, b, 0.025, f64::from(k) / f64::from(pieces));
+                wire_piece(at(i), at(i + 1), false).expect("a piece")
+            })
+            .collect();
+        let turn = worst_turn(&chain);
+        assert!(turn > least, "{length} m: only {turn} degrees");
+    }
 }
 
 /// The curve of the transformed model of the pieces of a span from `a` to `b`: for each piece, the sagged points at
@@ -270,6 +376,39 @@ fn the_height_is_the_curve_at_its_place_on_the_map() {
                     );
                 }
             }
+        }
+    }
+}
+
+#[test]
+fn wire_height_is_the_lowest_of_the_transforms() {
+    // the parabolas of the model through the transforms, against wire_height at the same place on the map
+    let a = [0.0, 10.0, 0.0];
+    for length in [60.0, 100.0, 150.0, 300.0, 332.0] {
+        for percent in [-30.0, -20.0, 0.0, 2.5, 20.0, 30.0] {
+            let b = sloped(length, percent);
+            let samples = curve(&conductor(a, b, LineClass::High, false), a, b);
+            let mut lowest = f64::INFINITY;
+            for pair in samples.windows(2) {
+                let [(t0, h0), (t1, h1)] = [pair[0], pair[1]];
+                lowest = lowest.min(h0).min(h1);
+                let t = f64::midpoint(t0, t1);
+                if !(0.0..=1.0).contains(&t) {
+                    continue;
+                }
+                let height = wire_height(a, b, LineClass::High, t);
+                assert!(
+                    (height - f64::midpoint(h0, h1)).abs() < 0.01,
+                    "{length} m at {percent} %, t {t}: {height} against {h0}"
+                );
+            }
+            let least = (0..=4000)
+                .map(|i| wire_height(a, b, LineClass::High, f64::from(i) / 4000.0))
+                .fold(f64::INFINITY, f64::min);
+            assert!(
+                (least - lowest).abs() < 0.01,
+                "{length} m at {percent} %: lowest {least}, the pieces {lowest}"
+            );
         }
     }
 }
@@ -1400,11 +1539,16 @@ fn free_poles_stay_at_their_nodes() {
     );
     assert_eq!((net.dropped, net.interruptions.len()), (0, 0));
     // the conductors of the middle pole, 9.2 m above the foot, across the line
-    let wires = net.poles[1].conductors(Arm::Main).expect("a model");
+    let wires = net.poles[1]
+        .conductors(Arm::Main, net.poles[0].at)
+        .expect("a model");
     assert!((wires[1][1] - 109.204).abs() < 1e-3, "{wires:?}");
     assert!((wires[0][2] - 101.38).abs() < 1e-3, "{wires:?}");
     assert!((wires[2][2] - 98.58).abs() < 1e-3, "{wires:?}");
-    assert_eq!(net.poles[1].conductors(Arm::LowerPlus), None);
+    assert_eq!(
+        net.poles[1].conductors(Arm::LowerPlus, net.poles[0].at),
+        None
+    );
 }
 
 #[test]
@@ -1627,7 +1771,7 @@ fn three_lines_share_a_joint_pole() {
     for (way, dir) in [(10, -1.0), (20, 1.0)] {
         let a = arm(&net, way, "power/node/9/0");
         assert!(a == Arm::LowerPlus || a == Arm::LowerMinus, "{a:?}");
-        let wires = j.conductors(a).expect("conductors");
+        let wires = j.conductors(a, j.at).expect("conductors");
         assert!(
             wires.iter().all(|w| (w[0] - 200.0) * dir > 0.3),
             "{way}: {wires:?}"

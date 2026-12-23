@@ -11,10 +11,13 @@
 )]
 
 use naves_core::heightmap::{Heightmap, MapGeo};
+use naves_core::objects::ObjectId;
+use naves_core::power::LineClass;
 use naves_core::power::clearance::{DeckSurface, Under, crossing_margin, fix_heights, margin};
 use naves_core::power::lines::{PowerLine, power_lines};
-use naves_core::power::poles::{Arm, Pole, PoleGround, PowerNet, place_poles};
-use naves_core::power::wires::span_conductors;
+use naves_core::power::models::{HV_TOWER, pole_model};
+use naves_core::power::poles::{Arm, Pole, PoleGround, PowerNet, Span, place_poles};
+use naves_core::power::wires::{WIRE_MAIN, net_wires, span_conductors, wire_height};
 use naves_core::project::Project;
 use naves_core::surround::{BuiltLine, KeepKind, KeptShape, LineKind, Outline, Surroundings};
 use naves_formats::osm::{Node, OsmData, Way};
@@ -573,7 +576,9 @@ fn conductors_keep_their_order_from_pole_to_pole() {
         in_order(&net, i);
     }
     let first = span_conductors(&net, 0).expect("conductors");
-    let own = net.poles[1].conductors(Arm::Main).expect("a model");
+    let own = net.poles[1]
+        .conductors(Arm::Main, net.poles[0].at)
+        .expect("a model");
     // it faces back: its +x end is now left of the line
     assert_eq!([first[0][1], first[2][1]], [own[2], own[0]]);
     assert_eq!(span_conductors(&net, 9), None);
@@ -852,4 +857,191 @@ fn reversed_ways_give_the_same_net() {
     assert_ne!(placed, fixed);
     let (_, again) = fix(&scene.reversed(), &surroundings, &heightmap, &[]);
     assert_eq!(fixed, again);
+}
+
+// --- towers (design 5.2, 5.4) ---------------------------------------------------------------------------------
+
+/// A tower at (`x`, `y`) whose x axis heads `heading` radians clockwise from north, with its foot on flat ground.
+fn tower(x: f64, y: f64, heading: f64) -> Pole {
+    Pole {
+        id: ObjectId {
+            feature: format!("node/{x}"),
+            preset: "power".into(),
+            slot: 0,
+        },
+        at: (x, y),
+        yaw: heading - std::f64::consts::FRAC_PI_2,
+        model: HV_TOWER.path.into(),
+        class: LineClass::High,
+        foot_m: 100.0,
+        added: false,
+        moved: false,
+        joint: false,
+    }
+}
+
+/// Towers 300 m apart on an east-west line, each turned off the line by its angle in degrees.
+fn towers(first: f64, second: f64) -> PowerNet {
+    let heading = |off: f64| std::f64::consts::FRAC_PI_2 + off.to_radians();
+    PowerNet {
+        poles: vec![
+            tower(100.0, 500.0, heading(first)),
+            tower(400.0, 500.0, heading(second)),
+        ],
+        spans: vec![Span {
+            from: (0, Arm::Main),
+            to: (1, Arm::Main),
+            class: LineClass::High,
+            way: 1,
+            wired: true,
+        }],
+        ..PowerNet::default()
+    }
+}
+
+const TURNS: [f64; 6] = [0.0, 180.0, 40.0, -40.0, 140.0, -160.0];
+
+/// The point of a tower's model (x, up, z) that `point` in the world is.
+fn in_model(pole: &Pole, point: [f64; 3]) -> [f64; 3] {
+    let (sin, cos) = pole.yaw.sin_cos();
+    let (east, north) = (point[0] - pole.at.0, point[2] - pole.at.1);
+    [
+        east * cos - north * sin,
+        point[1] - pole.foot_m - HV_TOWER.half_height_m,
+        east * sin + north * cos,
+    ]
+}
+
+#[test]
+fn a_tower_has_six_conductors_and_an_earth_wire_at_its_insulators() {
+    assert_eq!(pole_model(HV_TOWER.path), Some(&HV_TOWER));
+    assert_eq!((HV_TOWER.half_height_m, HV_TOWER.half_base_m), (9.32, 1.0));
+    assert_eq!(HV_TOWER.half_box_m, [0.845, 9.32, 2.761]);
+    let arms = [
+        (2.95, 2.16),
+        (4.86, 2.51),
+        (6.61, 2.01),
+        (2.95, -2.12),
+        (4.86, -2.52),
+        (6.61, -1.98),
+        (9.30, 0.0),
+    ];
+    let pole = tower(100.0, 500.0, std::f64::consts::FRAC_PI_2);
+    // to the next tower (east, +x) and to the previous one (west, -x)
+    for (toward, x) in [((400.0, 500.0), 0.73), ((-200.0, 500.0), -0.70)] {
+        let points = pole.conductors(Arm::Main, toward).expect("a tower");
+        assert_eq!(points.len(), arms.len());
+        for (point, (up, z)) in points.into_iter().zip(arms) {
+            let want = [if z == 0.0 { 0.013 } else { x }, up, z];
+            let got = in_model(&pole, point);
+            assert!(
+                (0..3).all(|i| (got[i] - want[i]).abs() < 1e-9),
+                "{got:?} {want:?}"
+            );
+        }
+    }
+    assert_eq!(pole.conductors(Arm::LowerPlus, (400.0, 500.0)), None);
+}
+
+#[test]
+fn tower_conductors_do_not_cross() {
+    for first in TURNS {
+        for second in TURNS {
+            let net = towers(first, second);
+            let wires = span_conductors(&net, 0).expect("conductors");
+            assert_eq!(wires.len(), 7);
+            // the ends of each wire are on the same height of both towers, on the side the other tower is
+            for (i, wire) in wires.iter().enumerate() {
+                let in_models = [
+                    in_model(&net.poles[0], wire[0]),
+                    in_model(&net.poles[1], wire[1]),
+                ];
+                assert!(
+                    (in_models[0][1] - in_models[1][1]).abs() < 0.11,
+                    "{first} {second} wire {i}: {in_models:?}"
+                );
+                for (end, (pole, to)) in in_models.iter().zip([(0, 400.0), (1, 100.0)]) {
+                    // the model's x axis is east by cos(yaw)
+                    let ahead = net.poles[pole].yaw.cos() * (to - net.poles[pole].at.0) > 0.0;
+                    let x = match (end[2].abs() < 1e-9, ahead) {
+                        (true, _) => 0.013,
+                        (false, true) => 0.73,
+                        (false, false) => -0.70,
+                    };
+                    assert!(
+                        (end[0] - x).abs() < 1e-9,
+                        "{first} {second} wire {i}: {end:?}"
+                    );
+                }
+            }
+            // left stays left (north of this east-west line), and no two wires of one height cross on the map
+            for level in wires.chunks(2).take(3) {
+                let [left, right] = [level[0], level[1]];
+                for end in 0..2 {
+                    assert!(
+                        left[end][2] > 500.0 && right[end][2] < 500.0,
+                        "{first} {second}: {left:?} {right:?}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn the_earth_wire_is_on_top() {
+    for first in TURNS {
+        for second in TURNS {
+            let wires = span_conductors(&towers(first, second), 0).expect("conductors");
+            let (earth, others) = wires.split_last().expect("wires");
+            for wire in others {
+                for t in [0.0, 0.25, 0.5, 0.75, 1.0] {
+                    let height = |w: &[[f64; 3]; 2]| wire_height(w[0], w[1], LineClass::High, t);
+                    assert!(height(earth) > height(wire) + 2.0, "{first} {second}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_300_m_span_on_flat_ground_clears_6_m() {
+    let net = towers(0.0, 0.0);
+    let lowest = span_conductors(&net, 0)
+        .expect("conductors")
+        .iter()
+        .flat_map(|w| {
+            (0..=3000).map(|i| wire_height(w[0], w[1], LineClass::High, f64::from(i) / 3000.0))
+        })
+        .fold(f64::INFINITY, f64::min)
+        - 100.0;
+    // the lower arms hang at 12.27 m; from insulator to insulator the span is 298.6 m and sags 4.48 m
+    assert!(lowest > 6.0 && (lowest - 7.79).abs() < 0.02, "{lowest}");
+}
+
+#[test]
+fn one_middle_arm_of_a_tower_is_on_the_map() {
+    let net = towers(0.0, 0.0);
+    let pieces = net_wires(&net);
+    assert_eq!(pieces.len(), 21);
+    let on_map: Vec<usize> = (0..pieces.len())
+        .filter(|&i| pieces[i].model == WIRE_MAIN)
+        .collect();
+    assert_eq!(on_map.len(), 3, "the three pieces of one conductor");
+    let conductor = on_map[0] / 3;
+    assert_eq!(
+        on_map,
+        [3 * conductor, 3 * conductor + 1, 3 * conductor + 2]
+    );
+    let wires = span_conductors(&net, 0).expect("conductors");
+    let up = wires[conductor][0][1] - 100.0 - HV_TOWER.half_height_m;
+    assert!((up - 4.86).abs() < 1e-9, "a middle arm: {up}");
+}
+
+#[test]
+fn a_tower_and_a_pole_have_no_wires_between_them() {
+    let mut net = towers(0.0, 0.0);
+    net.poles[1].model = WOOD5.into();
+    assert_eq!(span_conductors(&net, 0), None);
+    assert_eq!(net_wires(&net), []);
 }

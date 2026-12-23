@@ -12,7 +12,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::LineClass;
 use super::lines::{CourseSegment, PowerLine};
-use super::models::{PoleModel, WOOD5, WOOD5_END, pole_model};
+use super::models::{Attachment, LineAxis, PoleModel, WOOD5, WOOD5_END, pole_model};
 use crate::heightmap::Heightmap;
 use crate::objects::ObjectId;
 use crate::surround::Surroundings;
@@ -142,18 +142,39 @@ fn model_to_world(centre: [f64; 3], yaw: f64, local: [f64; 3]) -> [f64; 3] {
 }
 
 impl Pole {
-    /// The conductors of `arm`, in the world (east, up, north); `None` for a model that is not in the table or has
-    /// no such arm.
+    /// The conductors of `arm` for a span that leaves towards `toward` (map metres), in the world (east, up,
+    /// north), in the order of the table; `None` for a model that is not in the table or has no such arm.
     #[must_use]
-    pub fn conductors(&self, arm: Arm) -> Option<[[f64; 3]; 3]> {
+    pub fn conductors(&self, arm: Arm, toward: (f64, f64)) -> Option<Vec<[f64; 3]>> {
+        let points = self.rows(arm, toward)?;
+        Some(points.into_iter().map(|(_, point)| point).collect())
+    }
+
+    /// [`Pole::conductors`], each with its row.
+    pub(in crate::power) fn rows(&self, arm: Arm, toward: Point) -> Option<Vec<(u8, [f64; 3])>> {
         let model = pole_model(&self.model)?;
-        let local = match arm {
-            Arm::Main => model.main,
-            Arm::LowerPlus => model.lower?,
-            Arm::LowerMinus => model.lower?.map(|[x, up, z]| [-x, up, z]),
+        let local: Vec<(u8, [f64; 3])> = match arm {
+            Arm::Main => {
+                let (sin, cos) = self.yaw.sin_cos();
+                // the line axis in the world (east, north)
+                let (east, north) = match model.line_axis {
+                    LineAxis::X => (cos, -sin),
+                    LineAxis::Z => (sin, cos),
+                };
+                let ahead = (toward.0 - self.at.0) * east + (toward.1 - self.at.1) * north >= 0.0;
+                let side = |a: &Attachment| (a.row, if ahead { a.front } else { a.back });
+                model.main.iter().map(side).collect()
+            }
+            Arm::LowerPlus => model.lower?.map(|point| (0, point)).to_vec(),
+            Arm::LowerMinus => model.lower?.map(|[x, up, z]| (0, [-x, up, z])).to_vec(),
         };
         let centre = [self.at.0, self.foot_m + model.half_height_m, self.at.1];
-        Some(local.map(|point| model_to_world(centre, self.yaw, point)))
+        Some(
+            local
+                .into_iter()
+                .map(|(row, point)| (row, model_to_world(centre, self.yaw, point)))
+                .collect(),
+        )
     }
 }
 

@@ -289,7 +289,7 @@ pub(super) fn crossing_lowest(net: &PowerNet, one: usize, another: usize) -> Opt
     let (one, other) = (of(first)?, of(second)?);
     let mut lowest: Option<(f64, Point)> = None;
     for wire in one {
-        for under in other {
+        for &under in &other {
             let Some((share, under_share)) = crossing(wire, under) else {
                 continue;
             };

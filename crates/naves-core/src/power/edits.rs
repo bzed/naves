@@ -482,15 +482,18 @@ fn rearm(net: &mut PowerNet, poles: &BTreeSet<ObjectId>) {
     }
 }
 
-/// Interrupts the lines at each pole that was replaced by a model without attachment points.
+/// Interrupts the lines at each pole that was replaced by a model without attachment points, or without those of
+/// its lines (a tower in a small line).
 fn interrupt_unknown(net: &mut PowerNet, sets: &BTreeMap<ObjectId, Set>) {
     let of = spans_of(net.poles.len(), &net.spans);
     for (pole, spans) in net.poles.iter().zip(&of) {
+        let model = pole_model(&pole.model);
         let way = spans
             .iter()
-            .filter_map(|&i| net.spans.get(i).map(|s| s.way));
+            .filter_map(|&i| net.spans.get(i))
+            .filter(|s| !model.is_some_and(|m| m.carries(s.class)))
+            .map(|s| s.way);
         if sets.get(&pole.id).is_some_and(|s| s.replaced)
-            && pole_model(&pole.model).is_none()
             && let Some(way) = way.min()
         {
             net.interruptions.push(Interruption { way, at: pole.at });

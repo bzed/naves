@@ -22,7 +22,7 @@ use naves_core::edits::{
 };
 use naves_core::heightmap::MapGeo;
 use naves_core::objects::{ObjectId, PlacedObject};
-use naves_core::power::models::pole_model;
+use naves_core::power::models::{HV_TOWER, pole_model};
 use naves_core::project::Project;
 use naves_core::validate::Rule;
 use naves_core::vegetation::tags::{SHIPPED_TAGS, read_tags};
@@ -581,6 +581,16 @@ fn every_side_of_every_model_is_checked() {
             );
         }
     }
+}
+
+/// A tower is in another archive than the small poles; its size check comes with the towers on the map.
+#[test]
+fn a_tower_is_not_looked_for_among_the_small_poles() {
+    let dir = tempfile::tempdir().unwrap();
+    write_poles(dir.path(), ARCHIVE, &sizes());
+    let used = BTreeSet::from([WOOD5.to_string(), HV_TOWER.path.to_string()]);
+    check_power_models(dir.path(), &used).unwrap();
+    check_power_models(dir.path(), &BTreeSet::from([HV_TOWER.path.to_string()])).unwrap();
 }
 
 #[test]
