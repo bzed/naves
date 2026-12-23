@@ -443,7 +443,9 @@ impl<'a> Builder<'a> {
             let candidates = joints.get(id).into_iter().flatten().map(|p| (*p, ()));
             crate::corridor::snap_to(at, candidates).map(|(point, ())| point)
         };
-        for tie in banks {
+        // the soft ties (the band of a road beside water) are the joint solve's: the grid solve snaps a tie to a joint and
+        // weighs its ground more than such a tie, so it would neither hold them nor tell them in one place a stretch
+        for tie in banks.iter().filter(|tie| !tie.soft) {
             let Some(at_a) = near(&tie.a, tie.at_a) else {
                 // a water tie that snaps to no joint still says something, as in the joint solve: the road at its own place
                 // may lie under the bank top (water plan Task 5, ruling I2)

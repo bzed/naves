@@ -13,6 +13,13 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- **Roads and water share one bank** (with the water stage, which is still off): a road beside a river or stream is held at
+  or above the top of its bank and no higher above it than the slope between them takes, as far as its own limits allow
+  (joint height solve only). Where it stays under, `road_in_water` says so once for each road stretch, where it stays
+  high, `corridor_exception` does. A track is never moved for water: it is reported (`rail_in_water`,
+  `corridor_exception`). A ford with no
+  joint near now holds its road at its own place.
+
 - **Bridges, culverts, dips and the surroundings follow moved water** (with the water stage): what reads a stream,
   river or canal after the corridor step reads it where it was built, power lines and vegetation keep off the moved
   channel at the width of its banks.

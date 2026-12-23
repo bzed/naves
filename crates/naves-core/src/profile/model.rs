@@ -202,6 +202,7 @@ struct PlacedWater {
     /// The road's height at its own place, between the joints that bracket it.
     height: Expr,
     bank_top: f64,
+    soft: bool,
 }
 
 /// A [`BankTie`] as a model placed it: where it is, which two lines it holds together, and the two slack unknowns its
@@ -215,6 +216,8 @@ struct PlacedTie {
     below: usize,
     /// Whether this tie is the water's bank top (see [`BankTie::water`]).
     water: bool,
+    /// Whether it gives way to every limit of the road (see [`BankTie::soft`]).
+    soft: bool,
 }
 
 fn invalid(what: String) -> ProfileError {
@@ -1595,6 +1598,15 @@ pub(crate) fn hold_rails(model: &mut Model, first: &Model, x: &[f64]) {
 /// ceilings weigh more and give way first, and the road is the one raised or lowered to the track's bench.
 const BANK_TIE: f64 = LEVEL_TIE;
 
+/// The weights of the slack of a soft tie (the band of a road beside water, plan Task 19), a metre, below and over its
+/// band. Linear only, and far under every limit of the road (a metre of grade over its ceiling costs [`HARD`] and its
+/// square): a slack that grows with its square would outweigh them where a bank stands far above a road, and the road
+/// would be bent for it. Measured on Berchtesgaden 2048 (road sections not drivable, 246 without the tie): 229 with
+/// these, 236 with 3 under and 8 over, 244 with 10 both ways; these also leave the fewest metres of road off the band.
+const WATER_TIE_UNDER: f64 = 10.0;
+/// As [`WATER_TIE_UNDER`], over the band: a road that hangs over the water beside it comes down to it.
+const WATER_TIE_HANG: f64 = 25.0;
+
 /// The position and height of the joints of a stretch.
 type JointIndex<'a> = BTreeMap<String, Vec<((f64, f64), &'a Expr)>>;
 
@@ -1636,7 +1648,7 @@ fn joint_index<'a>(chains: &'a [ModelChain], net: &PlacedNetwork) -> JointIndex<
 /// **A railway's height is never pulled toward a road** (the maintainer's decision): the ties are road-sided
 /// ([`crate::corridor::road_sided`]), the road's height against a constant, and the first end of a tie snaps to a joint
 /// of a road chain only (see [`joint_index`]), never to a rail's. A tie whose end has no joint of its stretch within
-/// [`crate::corridor::TIE_SNAP_M`] is dropped; the grid solve snaps as before and does not read the road between joints.
+/// [`crate::corridor::TIE_SNAP_M`] is dropped, but for the soft ties and the fords' (they hold the road at its own place); the grid solve takes no soft tie, snaps the others as before and does not read the road between joints.
 #[expect(
     clippy::too_many_lines,
     reason = "one pass per tie: the snap of each end, the water's own place, and the dropped ones"
@@ -1705,7 +1717,11 @@ pub(crate) fn add_bank_ties(model: &mut Model, net: &PlacedNetwork, banks: &[Ban
             })
     };
     for (tie, own_a) in banks.iter().zip(own) {
-        let Some(a) = near(&tie.a, tie.at_a) else {
+        // the ties that read the road at its own place need no joint near: a ford's (no room above or below) and the soft
+        // band of a road beside water, which holds a road over its whole run, not only near its joints
+        let at_own_place = tie.soft || (tie.water && tie.above_m <= 0.0 && tie.below_m <= 0.0);
+        let Some(a) = near(&tie.a, tie.at_a).or_else(|| own_a.as_ref().filter(|_| at_own_place))
+        else {
             // a water tie that snaps to no joint still says something: the road at its own place may lie under the bank
             // top, and then it stands in the water there (water plan Task 5, ruling I2)
             if tie.water
@@ -1716,6 +1732,7 @@ pub(crate) fn add_bank_ties(model: &mut Model, net: &PlacedNetwork, banks: &[Ban
                     a: tie.a.clone(),
                     height: own_a.clone(),
                     bank_top: *bank_top,
+                    soft: tie.soft,
                 });
             }
             continue;
@@ -1740,11 +1757,16 @@ pub(crate) fn add_bank_ties(model: &mut Model, net: &PlacedNetwork, banks: &[Ban
             continue;
         }
         let above = builder.band_up(&d, tie.above_m);
-        builder.problem.add_linear(BANK_TIE, above);
-        builder.problem.add_square(BANK_TIE, &[(above, 1.0)], 0.0);
         let below = builder.band_up(&Expr::sum(&[(&d, -1.0)]), tie.below_m);
-        builder.problem.add_linear(BANK_TIE, below);
-        builder.problem.add_square(BANK_TIE, &[(below, 1.0)], 0.0);
+        if tie.soft {
+            builder.problem.add_linear(WATER_TIE_HANG, above);
+            builder.problem.add_linear(WATER_TIE_UNDER, below);
+        } else {
+            builder.problem.add_linear(BANK_TIE, above);
+            builder.problem.add_square(BANK_TIE, &[(above, 1.0)], 0.0);
+            builder.problem.add_linear(BANK_TIE, below);
+            builder.problem.add_square(BANK_TIE, &[(below, 1.0)], 0.0);
+        }
         placed.push(PlacedTie {
             at: tie.at_a,
             a: tie.a.clone(),
@@ -1753,6 +1775,7 @@ pub(crate) fn add_bank_ties(model: &mut Model, net: &PlacedNetwork, banks: &[Ban
             above,
             below,
             water: tie.water,
+            soft: tie.soft,
         });
     }
     builder.problem.unknowns = builder.next;
@@ -1780,6 +1803,7 @@ fn bank_excesses(model: &Model, x: &[f64]) -> Vec<BankExcess> {
                 at_b: placed.at,
                 over_m: over,
                 water: true,
+                soft: placed.soft,
             })
         })
         .collect();
@@ -1794,6 +1818,7 @@ fn bank_excesses(model: &Model, x: &[f64]) -> Vec<BankExcess> {
             at_b: tie.at_b,
             over_m: over,
             water: tie.water,
+            soft: tie.soft,
         })
     }));
     found

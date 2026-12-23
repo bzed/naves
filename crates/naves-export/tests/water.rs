@@ -1409,10 +1409,15 @@ fn a_road_that_shapes_the_ring_of_a_bank_under_the_water_is_the_water_s_finding(
             .iter()
             .filter(|v| v.rule == Rule::RoadInWater && v.message.contains("shaped the bank"))
             .collect();
-        assert!(
-            !ring.is_empty(),
-            "grid {grid}: nothing says a road shaped the bank under the water"
-        );
+        if grid {
+            assert!(
+                !ring.is_empty(),
+                "grid {grid}: nothing says a road shaped the bank under the water"
+            );
+        } else {
+            // the joint solve holds the road at the bank top (corridor plan Task 19): it cuts nothing there
+            assert!(ring.is_empty(), "{ring:?}");
+        }
         assert!(
             ring.iter().all(|v| v.message.contains("under its surface")),
             "{ring:?}"
@@ -2243,4 +2248,99 @@ fn a_run_against_water_that_the_step_cannot_explain_is_a_finding_of_the_build() 
         found.len() == 1 && found[0].contains("810:810-811") && found[0].contains("800#0"),
         "{found:?}"
     );
+}
+
+#[test]
+fn a_road_beside_a_stream_never_stands_below_the_bank() {
+    // A road 9 m downhill of a stream on a gentle hillside, its ground about a metre under the bank top: it is no
+    // crossing and it lies outside the channel, so only the tie of the pair holds it (corridor plan Task 19). The grid
+    // solve gets the same ties and holds them only where a joint is near, with its ground weighing more than they do, so
+    // it is not asked here.
+    let (_dir, env, proj) = setup();
+    let p = common::project_water_beside(&proj, 0.1, true);
+    let water_on = Stages {
+        water: true,
+        rail: false,
+        ..Stages::DEFAULT
+    };
+    let off = generate_with(
+        &proj,
+        &p,
+        &env.tools(),
+        Stages {
+            water: false,
+            ..water_on
+        },
+        &quiet,
+    )
+    .unwrap();
+    let plan = plan_of(&proj, &p, &env, &off.base, water_on);
+    let water_plan = plan.water.as_ref().expect("the plan has the water");
+    let water = naves_core::water::beds::Water::of(&water_plan.network, &water_plan.levels);
+    let on = generate_with(&proj, &p, &env.tools(), water_on, &quiet).unwrap();
+    let frame = MapGeo::new(&p).unwrap();
+    let mut under = Vec::new();
+    let mut ground_under = 0_usize;
+    for k in 0..=40 {
+        let x = 300.0 + f64::from(k) * 10.0;
+        let stream = in_the_build(&frame, x, 500.0);
+        let bank_top = water.bank_top_at(stream).expect("a bank top on the stream");
+        ground_under += usize::from(ground_at(&off, &frame, x, 509.0) < bank_top - 0.4);
+        let road = ground_at(&on, &frame, x, 509.0);
+        if road < bank_top - 0.15 {
+            under.push((x, road, bank_top));
+        }
+    }
+    assert!(
+        ground_under > 30,
+        "the fixture's road lies under the bank top without the water at {ground_under} places only"
+    );
+    assert!(
+        under.is_empty(),
+        "{} places of the road lie under the bank top: {:?}",
+        under.len(),
+        &under[..under.len().min(5)]
+    );
+}
+
+#[test]
+fn a_tie_to_water_never_moves_the_level() {
+    // the ties of the road beside the stream bite (the road is raised to the bank top), and the stream's level is the
+    // level of the same map without the road
+    let water_on = Stages {
+        water: true,
+        rail: false,
+        ..Stages::DEFAULT
+    };
+    let levels = |roads: bool| {
+        let (_dir, env, proj) = setup();
+        let p = common::project_water_beside(&proj, 0.1, roads);
+        let off = generate_with(
+            &proj,
+            &p,
+            &env.tools(),
+            Stages {
+                water: false,
+                ..water_on
+            },
+            &quiet,
+        )
+        .unwrap();
+        let plan = plan_of(&proj, &p, &env, &off.base, water_on);
+        let tied = plan.banks.iter().filter(|tie| tie.soft).count();
+        let water_plan = plan.water.expect("the plan has the water");
+        let tops: Vec<Option<f64>> = water_plan
+            .network
+            .reaches
+            .iter()
+            .flat_map(|reach| (0..=20).map(|k| (reach.id.clone(), f64::from(k) * 30.0)))
+            .map(|(id, along)| water_plan.levels.bank_top(&id, along))
+            .collect();
+        (tops, tied)
+    };
+    let (with_road, tied) = levels(true);
+    let (without, none) = levels(false);
+    assert!(tied > 20, "the road beside the stream has {tied} ties");
+    assert_eq!(none, 0);
+    assert_eq!(with_road, without);
 }

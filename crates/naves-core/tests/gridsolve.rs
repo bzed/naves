@@ -2015,6 +2015,7 @@ mod banks {
             below_m: 0.0,
             above_m: 0.0,
             water: false,
+            soft: false,
         };
         let far = solve(&base, &net, &strips, &[], &[tie(110.0)]);
         let alone = solve(&base, &net, &strips, &[], &[]);
@@ -2039,6 +2040,7 @@ mod banks {
             below_m: 0.0,
             above_m: 0.0,
             water,
+            soft: false,
         };
         let found = |water: bool| -> Vec<_> {
             violations(&solve(&base, &net, &strips, &[], &[tie(water)]).findings)

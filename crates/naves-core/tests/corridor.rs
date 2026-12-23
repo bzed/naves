@@ -2654,7 +2654,7 @@ mod earthwork {
     use naves_core::conform::{MAX_EARTHWORK_M, conform_areas};
     use naves_core::corridor::{
         BankExcess, BankTie, Cause, Channel, Hold, Member, Pt, TIE_SNAP_M, TieEnd, WaterClass,
-        bank_ties, road_sided, slope_strips, snap_to, tie_conflict_message,
+        bank_ties, road_sided, slope_strips, snap_to, tie_conflict_message, water_bank_ties,
     };
     use naves_core::heightmap::Heightmap;
     use naves_core::profile::{RAIL_RANK, RoadStrip};
@@ -2676,6 +2676,144 @@ mod earthwork {
     /// A road along `y` from x = 0 to x = 200, 6 m wide (half of it 3 m).
     fn lane(id: &str, y: f64) -> Member {
         Member::road(id, vec![(0.0, y), (200.0, y)], NONE, 6.0, 12.0)
+    }
+
+    /// A stream along `y` from x = 0 to x = 200: its bed 3 m, its banks 1:1, its top 4.2 m wide (half of it 2.1 m).
+    fn stream(id: &str, y: f64) -> Member {
+        Member::water(
+            id,
+            vec![(0.0, y), (200.0, y)],
+            NONE,
+            Channel::of(WaterClass::Stream, None),
+            WaterClass::Stream,
+        )
+    }
+
+    /// No ford anywhere.
+    fn dry(_: Pt) -> bool {
+        false
+    }
+
+    /// The water floor tie of `road` at `x`, `y` as the build makes it: at or above `top`, the band above open.
+    fn floor_tie(road: &str, at: Pt, top: f64) -> BankTie {
+        BankTie {
+            at_a: at,
+            a: road.to_owned(),
+            at_b: at,
+            b: TieEnd::Fixed(top),
+            below_m: 0.0,
+            above_m: 50.0,
+            water: true,
+            soft: false,
+        }
+    }
+
+    /// The bounds of the band of `tie`: the lowest and the highest height its road may take; not numbers where the tie does
+    /// not end on a constant, so that every comparison with them fails.
+    fn band(tie: &BankTie) -> (f64, f64) {
+        match tie.b {
+            TieEnd::Fixed(top) => (top - tie.below_m, top + tie.above_m),
+            TieEnd::Member(_) => (f64::NAN, f64::NAN),
+        }
+    }
+
+    #[test]
+    fn a_road_beside_water_is_held_to_the_band_over_its_bank_top() {
+        // the edges are 10 - 3 - 2.1 = 4.9 m apart, 2.4 m between the margins (1.5 and 1.0), and the stream's banks take
+        // 1 in 1: at or above the bank top, at most 2.4 m above it
+        let lines = [lane("a", 0.0), stream("w", 10.0)];
+        let ties = water_bank_ties(&lines, &|_, _| Some(100.0), &dry, Vec::new());
+        assert!(ties.len() >= 20, "one every 8 m of 200 m: {}", ties.len());
+        for tie in &ties {
+            assert_eq!(tie.a, "a", "{tie:?}");
+            assert!(tie.water, "{tie:?}");
+            let (low, high) = band(tie);
+            assert!((low - 100.0).abs() < 1e-9, "{tie:?}");
+            assert!((high - 102.4).abs() < 1e-9, "{tie:?}");
+        }
+        for pair in ties.windows(2) {
+            assert!(pair[1].at_a.0 - pair[0].at_a.0 >= 7.999, "{pair:?}");
+        }
+    }
+
+    #[test]
+    fn a_track_is_never_tied_to_water() {
+        // the maintainer's rule: a track's heights are constants, other lines give way
+        let lines = [track("r", 0.0), stream("w", 10.0)];
+        let ties = water_bank_ties(&lines, &|_, _| Some(100.0), &dry, Vec::new());
+        assert!(ties.is_empty(), "{ties:?}");
+    }
+
+    #[test]
+    fn a_road_between_two_waters_has_one_band_at_each_place() {
+        // the higher bank top is the floor (below it the road is flooded), and no tie may ask for less than that
+        let lines = [lane("a", 0.0), stream("low", 10.0), stream("high", -9.0)];
+        let top = |id: &str, _: f64| Some(if id == "low" { 100.0 } else { 104.0 });
+        let ties = water_bank_ties(&lines, &top, &dry, Vec::new());
+        assert!(
+            ties.len() >= 20 && ties.len() <= 27,
+            "one per place: {}",
+            ties.len()
+        );
+        for tie in &ties {
+            let (low, high) = band(tie);
+            assert!((low - 104.0).abs() < 1e-9, "{tie:?}");
+            assert!(high >= low - 1e-9, "{tie:?}");
+        }
+    }
+
+    #[test]
+    fn the_pair_s_tie_is_never_under_the_water_floor_tie_of_its_place() {
+        // the floor tie of a road inside a channel raises the pair's tie of its place to its own floor, so that the two
+        // never disagree; it stays as it is itself (the firm tie of the water), and so does one with no pair beside it
+        let lines = [lane("a", 0.0), stream("w", 10.0)];
+        let floors = vec![
+            floor_tie("a", (50.0, 0.0), 101.0),
+            floor_tie("b", (50.0, 300.0), 101.0),
+        ];
+        let ties = water_bank_ties(&lines, &|_, _| Some(100.0), &dry, floors.clone());
+        let near: Vec<&BankTie> = ties
+            .iter()
+            .filter(|tie| tie.soft && (tie.at_a.0 - 50.0).abs() < 8.0)
+            .collect();
+        assert!(!near.is_empty(), "{ties:?}");
+        let nearest = near
+            .iter()
+            .min_by(|a, b| (a.at_a.0 - 50.0).abs().total_cmp(&(b.at_a.0 - 50.0).abs()));
+        assert!(
+            nearest.is_some_and(|tie| band(tie).0 >= 101.0 - 1e-9),
+            "{near:?}"
+        );
+        for floor in &floors {
+            assert!(ties.contains(floor), "{ties:?}");
+        }
+    }
+
+    #[test]
+    fn a_place_in_a_ford_has_no_tie_to_the_bank_top() {
+        let lines = [lane("a", 0.0), stream("w", 10.0)];
+        let ford = |p: Pt| p.0 < 100.0;
+        let ties = water_bank_ties(&lines, &|_, _| Some(100.0), &ford, Vec::new());
+        assert_ne!(ties.len(), 0);
+        assert!(ties.iter().all(|tie| tie.at_a.0 >= 100.0), "{ties:?}");
+    }
+
+    #[test]
+    fn a_bridge_approach_beside_water_is_not_pulled_down_to_it() {
+        // the deck stands where its clearance wants it: the approach is only held out of the water
+        let lines = [
+            held_at(lane("a", 0.0), 100.0, 200.0, Cause::Bridge, "deck"),
+            stream("w", 10.0),
+        ];
+        let ties = water_bank_ties(&lines, &|_, _| Some(100.0), &dry, Vec::new());
+        let (approach, open): (Vec<&BankTie>, Vec<&BankTie>) =
+            ties.iter().partition(|tie| tie.at_a.0 >= 100.0);
+        assert!(!approach.is_empty() && !open.is_empty());
+        assert!(
+            approach.iter().all(|tie| tie.above_m >= 49.0),
+            "{approach:?}"
+        );
+        assert!(open.iter().all(|tie| tie.above_m < 3.0), "{open:?}");
     }
 
     #[test]
@@ -2960,6 +3098,7 @@ mod earthwork {
             below_m: 4.0,
             above_m: 3.0,
             water: false,
+            soft: false,
         };
         let is_rail = |id: &str| id == "r";
         let height = |id: &str, at: Pt| (id == "r").then_some(100.0 + at.0);
@@ -2975,6 +3114,7 @@ mod earthwork {
                 below_m: 3.0,
                 above_m: 4.0,
                 water: false,
+                soft: false,
             }]
         );
         // a track without a height gives no tie, two tracks give none, two roads keep theirs
@@ -3010,6 +3150,7 @@ mod earthwork {
             at_b: (120.0, 0.0),
             over_m: -2.5,
             water: false,
+            soft: false,
         };
         let message = tie_conflict_message(&excess);
         assert!(message.contains("the track at (120, 0)"), "{message}");

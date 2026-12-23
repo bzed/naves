@@ -4175,6 +4175,7 @@ mod banks {
             below_m: 0.0,
             above_m: 0.0,
             water: false,
+            soft: false,
         };
         let mut junctions = Junctions::default();
         for x in [150.0, 250.0] {
@@ -4204,8 +4205,10 @@ mod banks {
             at_b: (185.0, 109.0),
             b: TieEnd::Fixed(130.0),
             below_m: 0.0,
-            above_m: 0.0,
+            // a floor tie of the water's: the road may stand as far over the bank top as it likes
+            above_m: 50.0,
             water,
+            soft: false,
         };
         let mut junctions = Junctions::default();
         for x in [150.0, 250.0] {
@@ -4238,6 +4241,38 @@ mod banks {
     }
 
     #[test]
+    fn a_ford_s_tie_holds_the_road_at_its_own_place_with_no_joint_near() {
+        // a ford's tie asks for one height (no room above or below) and holds the road where it stands, 10 m from the
+        // nearest joint (corridor plan Task 19, ruling 3)
+        let hm = terrain(64, 6.25, |_, _| 110.0);
+        let road = pieces("road/1", Family::Asf3, (150.0, 109.0), (250.0, 109.0), 25.0);
+        let net = network(vec![road]);
+        let mut junctions = Junctions::default();
+        for x in [150.0, 250.0] {
+            junctions.points.push(entry((x, 109.0), 106.0, "road/1"));
+        }
+        let plain = solve_banks(&net, &hm, &junctions, &[]);
+        let before = height_at_x(&plain, 0, 185.0);
+        let tie = BankTie {
+            at_a: (185.0, 109.0),
+            a: "road/1".to_owned(),
+            at_b: (185.0, 109.0),
+            b: TieEnd::Fixed(before + 1.0),
+            below_m: 0.0,
+            above_m: 0.0,
+            water: true,
+            soft: false,
+        };
+        let held = solve_banks(&net, &hm, &junctions, &[tie]);
+        let after = height_at_x(&held, 0, 185.0);
+        assert!(
+            (after - before - 1.0).abs() < 0.2,
+            "the road went from {before} to {after}, the ford asked for {}",
+            before + 1.0
+        );
+    }
+
+    #[test]
     fn two_ties_that_snap_to_one_joint_are_each_held_at_their_own_place_on_the_road() {
         // the joints of the road are 25 m apart; the two ties at 172 m and 178 m both snap to the joint at 175 m and ask it for
         // heights 0.3 m apart (a track that rises 5 % past them). One joint cannot be at both, so each tie was 0.15 m short
@@ -4253,6 +4288,7 @@ mod banks {
             below_m: 0.0,
             above_m: 0.0,
             water: false,
+            soft: false,
         };
         let mut junctions = Junctions::default();
         for x in [150.0, 250.0] {
@@ -4291,6 +4327,7 @@ mod banks {
             below_m: 0.0,
             above_m: 0.0,
             water: false,
+            soft: false,
         };
         let mut junctions = Junctions::default();
         for x in [150.0, 250.0] {
@@ -4329,6 +4366,7 @@ mod banks {
                     below_m: 0.0,
                     above_m: 0.0,
                     water: false,
+                    soft: false,
                 }
             })
             .collect();

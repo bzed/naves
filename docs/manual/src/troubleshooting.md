@@ -219,6 +219,10 @@ explains, so one pair may give a `corridor_exception` over the part that is held
 With the water stage on each cause is looked for along the whole of every run, so that a move as far as its limit, or a
 hold, is named in every run it reaches and only over that part. A
 run the step cannot explain is a `road_rail_conflict` instead, and that is a defect. Only the build reports it, not the GUI or the MCP tools.
+With the water stage on the same rule names two places beside water that the height solve leaves alone. A road stands more
+than 1 m above what the slope to the bank of the river or stream beside it takes, because its own limits do not let it come
+down (one finding for each road stretch and side, at its worst place; the joint height solve only). A railway stands as far
+above that: a track keeps its height for the water (one for each stretch and side).
 
 **`road_water_conflict` (warning)**, **`rail_water_conflict` (warning)**
 With the water stage on: a road (or a railway) still lacks room to the channel of a river, stream or creek after the
@@ -280,7 +284,8 @@ A railway (its track, or the trackbed of an abandoned line) lies on ground that 
 OpenStreetMap, with no bridge over it, or its height here is more than 0.3 m away from the bed the water dug (the water
 holds the ground of its bed). The line is looked at every 5 m and there is one finding for each run in the water,
 at its first point, naming the stretch; a lake narrower than 5 m may slip between two looks. Give the line a bridge in the
-data or move it. A track never gives way to the water in either height solve: in the grid height solve its bed keeps the height it has without water (the bed here is every corner of the cells the track's bed crosses wherever the water holds one of them, so a river running beside a track does not pull it), and `rail_in_water` also stands where that bed lies under the water surface (the message gives its height and the surface's). The trackbed of an abandoned line that stands in water is interrupted there (no profile, no bed, no
+data or move it. A track also never gives way where it merely runs beside water: a track that lies more than 0.25 m below
+the bank top of a river or stream next to it is reported once for each stretch. A track never gives way to the water in either height solve: in the grid height solve its bed keeps the height it has without water (the bed here is every corner of the cells the track's bed crosses wherever the water holds one of them, so a river running beside a track does not pull it), and `rail_in_water` also stands where that bed lies under the water surface (the message gives its height and the surface's). The trackbed of an abandoned line that stands in water is interrupted there (no profile, no bed, no
 path, 10 m more on both sides) and the finding says so; the track of an active line stays and only reports. Only the build
 reports it, not the GUI or the MCP tools.
 
@@ -939,7 +944,10 @@ model has dry is told as well), or a road whose height here is more than 0.3 m a
 ground of its bed (in the grid height solve too, which compares the height each line wants with the bed once per 50 m square) where a road crosses a reach and where it runs inside the channel of one, up to the top of its banks,
 and a tie that lands on no joint of the road (in either height solve) cannot hold it, so the road may still stand in the water there and is
 reported (the message names how far off it is and says that the water holds the
-ground; a railway in the same place is `rail_in_water`). A road at a ford is tied to the ford's bed instead, under the
+ground; a railway in the same place is `rail_in_water`). A road that runs beside a river or stream without crossing it
+is held at or above the bank top, and no higher above it than the slope to the bank takes; this gives way to every limit
+of the road, and where the road still lies more than 0.25 m below the bank top it is reported, once for each road stretch
+(the joint height solve only; the grid height solve does not do this). A road at a ford is tied to the ford's bed instead, under the
 water on purpose: it shapes the ground of the ford under itself, and it is reported only where the water over it gets more
 than 0.75 m deep or it stays more than 0.25 m above the bed. Ground you shaped by hand wins over a bed where both hold a
 vertex, and such a place is still reported as yours. `earthworks_capped` a place where the earthworks stop at their cap and leave a step (reported once

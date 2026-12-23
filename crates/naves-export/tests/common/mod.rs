@@ -1096,20 +1096,24 @@ pub fn project_water_lake_pit(proj: &Path) -> Project {
 /// stands beyond the channel's own top width, where the water does not hold the ground. The road 9 m away has its edge
 /// where that crest ring is, and the one 40 m away is far from every bank.
 pub fn project_water_hillside(proj: &Path) -> Project {
-    let nodes: Vec<(i64, f64, f64)> = vec![
-        (800, 150.0, 500.0),
-        (801, 850.0, 500.0),
-        (810, 250.0, 509.0),
-        (811, 750.0, 509.0),
-        (820, 250.0, 540.0),
-        (821, 750.0, 540.0),
-    ];
-    let ways: Vec<DrawnWay<'_>> = vec![
-        (800, vec![800, 801], vec![("waterway", "stream")]),
-        (810, vec![810, 811], vec![("highway", "tertiary")]),
-        (820, vec![820, 821], vec![("highway", "tertiary")]),
-    ];
-    write_project(proj, dem_sloped(0.3, 0.0), &by_place(&nodes), &[], &ways)
+    project_water_beside(proj, 0.3, true)
+}
+
+/// [`project_water_hillside`] on a hillside that rises by `slope` to the north, with its two roads only with `roads`.
+pub fn project_water_beside(proj: &Path, slope: f64, roads: bool) -> Project {
+    let mut nodes: Vec<(i64, f64, f64)> = vec![(800, 150.0, 500.0), (801, 850.0, 500.0)];
+    let mut ways: Vec<DrawnWay<'_>> = vec![(800, vec![800, 801], vec![("waterway", "stream")])];
+    if roads {
+        nodes.extend([
+            (810, 250.0, 509.0),
+            (811, 750.0, 509.0),
+            (820, 250.0, 540.0),
+            (821, 750.0, 540.0),
+        ]);
+        ways.push((810, vec![810, 811], vec![("highway", "tertiary")]));
+        ways.push((820, vec![820, 821], vec![("highway", "tertiary")]));
+    }
+    write_project(proj, dem_sloped(slope, 0.0), &by_place(&nodes), &[], &ways)
 }
 
 /// A river across a railway and the road beside it, on ground that is 500 m everywhere (review finding I4, fix round

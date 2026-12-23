@@ -12,7 +12,8 @@
 //! rail–road tie is then posed road-sided ([`road_sided`]): the road's height against the rail's, which is a constant.
 //! Only the road's side has unknowns; where it cannot meet the tie, the slack stays and the build says so. A rail–road
 //! pair is held by the rail's slopes; a pair of which no member has a slope has no tie, as `slope_room` gives it no
-//! room, and a water member has none until the water stage gives bank tops (Tasks 17 and 19).
+//! room. A water member gives none here: a road beside water has its ties from [`water_bank_ties`], made with the bank
+//! tops of the water stage, and a track is never tied to water (its heights are constants, other lines give way).
 //!
 //! **No tie where a bridge or a tunnel carries one member of the pair over or under the other** (plan Task 16, rulings of
 //! fix rounds 1 to 3): a deck is built where it is and its clearance row asks the deck over the line below, so a tie that
@@ -38,6 +39,7 @@ use crate::corridor::{Cause, Hold, Kind, Member, Pt, Side};
 use crate::profile::RoadStrip;
 use crate::railclear::{CLEARANCE_REACH_M, Neighbour, nearest};
 use crate::roadnet::lines_cross_at;
+use crate::water::beds::WATER_TIE_ABOVE_M;
 
 use super::measure::{Sample, Walk, left_of};
 use super::solve::HOLD_EPS_M;
@@ -71,6 +73,9 @@ pub struct BankTie {
     /// corridor plan Task 19). A road or a track the solve cannot hold at or above it stands in water, so its excess is
     /// the water's finding and the message says so ([`BankExcess::water`]).
     pub water: bool,
+    /// Whether the tie gives way to every limit of the road: the band of a road beside water (plan Task 19), which is never
+    /// worth a grade or a bend. A tie that is not soft holds as firm as a level crossing's.
+    pub soft: bool,
 }
 
 /// A [`BankTie`] the height solve could not keep: the two heights differ by more than the slope between them takes.
@@ -90,6 +95,8 @@ pub struct BankExcess {
     /// Whether the tie holds the line above the water's bank top ([`BankTie::water`]): the line then stands in water, and
     /// the finding is the water's, not the corridor's.
     pub water: bool,
+    /// Whether it is the soft band of a road beside water ([`BankTie::soft`]).
+    pub soft: bool,
 }
 
 /// What a `road_rail_conflict` finding says where a road beside a track cannot come to the track's height (spec 6.2):
@@ -205,7 +212,184 @@ pub fn bank_ties(members: &[Member]) -> Vec<BankTie> {
             below_m: (cut * gap).max(0.0),
             above_m: (fill * gap).max(0.0),
             water: false,
+            soft: false,
         });
+    }
+    out
+}
+
+/// How far a line may lie under the bank top beside it before the build tells it, in metres.
+pub const WATER_UNDER_TOLD_M: f64 = 0.25;
+/// How far a line may stand over what the slope to the bank takes before the build tells it, in metres: a road that hangs a
+/// little over its bank is no defect.
+pub const WATER_HANG_TOLD_M: f64 = 1.0;
+
+/// A line beside water at one of its samples ([`water_bands`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct WaterBand {
+    /// The member, as an index of the members handed in.
+    pub member: usize,
+    /// The sample's place on the member's line.
+    pub at: Pt,
+    /// How far along the member's line the sample lies, in metres.
+    pub along_m: f64,
+    /// The highest bank top of the reaches beside it: the line is not to lie below it.
+    pub floor: f64,
+    /// The highest the line may stand: the lowest bank top plus what the bank's slope takes over the gap, never below
+    /// [`WaterBand::floor`].
+    pub ceiling: f64,
+}
+
+/// Where the members of `members` of the kind `kind` run beside a reach ([`super::neighbours`]): for each sample of one
+/// that has a neighbour of water, the band its height should keep to. `bank_top` gives a reach's bank top by its id and
+/// the way along it in metres. A road sample under a [`Cause::Bridge`] hold, the approach of a deck, has an open upper
+/// bound, since the deck stands where its clearance wants it. Trackbeds and culverts are no partners. The bands are in
+/// the order of the members and their samples.
+#[must_use]
+pub fn water_bands(
+    members: &[Member],
+    kind: Kind,
+    bank_top: &dyn Fn(&str, f64) -> Option<f64>,
+) -> Vec<WaterBand> {
+    let walks: Vec<Walk> = members
+        .iter()
+        .map(|member| Walk::of(&member.line))
+        .collect();
+    let mut bands: BTreeMap<(usize, usize), WaterBand> = BTreeMap::new();
+    for (i, k, j, m) in super::neighbours(members) {
+        let (line, sample, water, there) = match (members.get(i), members.get(j)) {
+            (Some(a), Some(b)) if a.kind == kind && b.kind == Kind::Water => (i, k, j, m),
+            (Some(a), Some(b)) if a.kind == Kind::Water && b.kind == kind => (j, m, i, k),
+            _ => continue,
+        };
+        let (Some(member), Some(reach)) = (members.get(line), members.get(water)) else {
+            continue;
+        };
+        if member.trackbed || reach.culvert {
+            continue;
+        }
+        let (Some(here), Some(over)) = (
+            walks.get(line).and_then(|w| w.samples.get(sample)),
+            walks.get(water).and_then(|w| w.samples.get(there)),
+        ) else {
+            continue;
+        };
+        let (Some(top), Some(slope)) = (
+            bank_top(&reach.id, over.along_m).filter(|top| top.is_finite()),
+            reach.fill_slope.filter(|slope| slope.is_finite()),
+        ) else {
+            continue;
+        };
+        let approach = member.holds.iter().any(|hold| {
+            hold.cause == Cause::Bridge
+                && hold.from_m - HOLD_EPS_M <= here.along_m
+                && here.along_m <= hold.to_m + HOLD_EPS_M
+        });
+        let ceiling = if approach {
+            top + WATER_TIE_ABOVE_M
+        } else {
+            top + (slope * gap_between(member, here, reach, over)).max(0.0)
+        };
+        let band = bands.entry((line, sample)).or_insert(WaterBand {
+            member: line,
+            at: here.at,
+            along_m: here.along_m,
+            floor: top,
+            ceiling,
+        });
+        band.floor = band.floor.max(top);
+        band.ceiling = band.ceiling.min(ceiling);
+    }
+    bands
+        .into_values()
+        .map(|mut band| {
+            band.ceiling = band.ceiling.max(band.floor);
+            band
+        })
+        .collect()
+}
+
+/// The water ties of the roads that run beside water (plan Task 19), together with `floors`, the ties the water stage
+/// makes itself where a road crosses a reach or runs inside a channel: **one owner per place**.
+///
+/// `members` are the roads and the reaches of the water (no railway: a track's heights are constants, the maintainer's
+/// rule, so a member that is no road gets no tie). For every neighbour pair of a road and a reach
+/// the road is held to the band of [`water_bands`] at that place: at or above the highest bank top beside it (`bank_top`,
+/// by the reach's id and the way along it in metres) and at most the bank's slope over the gap above the lowest. A sample
+/// `ford` answers for is in a ford and has its own ties.
+///
+/// The pair's ties are **soft** ([`BankTie::soft`]): they give way to every limit of the road, and what is left is told.
+///
+/// A tie of `floors` whose road has a pair's tie within [`TIE_STEP_M`] of it is folded into that one (its floor joins
+/// the pair's); every other one is returned as it is. The pair's ties are given one every [`TIE_STEP_M`] metres along
+/// the road.
+#[must_use]
+pub fn water_bank_ties(
+    members: &[Member],
+    bank_top: &dyn Fn(&str, f64) -> Option<f64>,
+    ford: &dyn Fn(Pt) -> bool,
+    floors: Vec<BankTie>,
+) -> Vec<BankTie> {
+    // one tie every TIE_STEP_M along each road, the first one kept
+    let mut placed: BTreeMap<usize, f64> = BTreeMap::new();
+    let mut out: Vec<BankTie> = Vec::new();
+    // the ties by their road, for the floor ties to find the one of their place
+    let mut of_road: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
+    for band in water_bands(members, Kind::Road, bank_top) {
+        let road = band.member;
+        let Some(member) = members.get(road) else {
+            continue;
+        };
+        if ford(band.at)
+            || placed
+                .get(&road)
+                .is_some_and(|before| band.along_m - before < TIE_STEP_M)
+        {
+            continue;
+        }
+        placed.insert(road, band.along_m);
+        of_road
+            .entry(member.id.as_str())
+            .or_default()
+            .push(out.len());
+        out.push(BankTie {
+            at_a: band.at,
+            a: member.id.clone(),
+            at_b: band.at,
+            b: TieEnd::Fixed(band.floor),
+            below_m: 0.0,
+            above_m: band.ceiling - band.floor,
+            water: true,
+            soft: true,
+        });
+    }
+    let apart = |a: Pt, b: Pt| (a.0 - b.0).hypot(a.1 - b.1);
+    for floor in floors {
+        // the ties of a ford hold the road to its bed: they are no floor under an open band and stay
+        let TieEnd::Fixed(top) = floor.b else {
+            out.push(floor);
+            continue;
+        };
+        let near = (floor.above_m > 0.0)
+            .then(|| of_road.get(floor.a.as_str()))
+            .flatten()
+            .and_then(|ties| {
+                ties.iter()
+                    .filter_map(|&n| {
+                        out.get(n)
+                            .map(|tie| (apart(tie.at_a, floor.at_a), n))
+                            .filter(|(far, _)| *far <= TIE_STEP_M)
+                    })
+                    .min_by(|a, b| a.0.total_cmp(&b.0))
+            });
+        if let Some(tie) = near.and_then(|(_, n)| out.get_mut(n))
+            && let TieEnd::Fixed(own) = tie.b
+            && top > own
+        {
+            tie.above_m = (own + tie.above_m - top).max(0.0);
+            tie.b = TieEnd::Fixed(top);
+        }
+        out.push(floor);
     }
     out
 }
@@ -259,6 +443,7 @@ pub fn road_sided(
                         below_m: tie.above_m,
                         above_m: tie.below_m,
                         water: tie.water,
+                        soft: tie.soft,
                     }),
                     (false, true) => Some(BankTie {
                         at_a: tie.at_a,
@@ -268,6 +453,7 @@ pub fn road_sided(
                         below_m: tie.below_m,
                         above_m: tie.above_m,
                         water: tie.water,
+                        soft: tie.soft,
                     }),
                     (true, true) => None,
                 },

@@ -76,10 +76,10 @@
       "level_blocks": 0,
       "separated": 0
     },
-    "cut_m3": 1617.863544624747,
-    "fill_m3": 1528.642109759695,
-    "max_grade": 0.02082281720672658,
-    "max_grade_change": 0.005000000000197243,
+    "cut_m3": 1617.8635445774487,
+    "fill_m3": 1528.642109712427,
+    "max_grade": 0.020822817205382236,
+    "max_grade_change": 0.004999999999455435,
     "pieces": 65,
     "pieces_per_km": 40.536884919235796,
     "platforms": 0,
@@ -104,7 +104,7 @@
       "city": 0.30064734098492885,
       "mud": 0.04006520099053907
     },
-    "largest_miss_m": 0.0025837604794105573,
+    "largest_miss_m": 0.0010725634224968417,
     "lots": {
       "access_cut": 0,
       "enabled": true,
@@ -129,7 +129,7 @@
     },
     "max_cut_m": 0.81817626953125,
     "max_fill_m": 1.471099853515625,
-    "max_grade": 0.006926269531249988,
+    "max_grade": 0.0019061748798076931,
     "median_deviation_m": 4.412378852824695e-14,
     "not_drivable_m": 0.0,
     "open": 0,
@@ -166,6 +166,12 @@
       "rule": "rail_gap",
       "x": 908.8526322443255,
       "y": 789.9048832313277
+    },
+    {
+      "message": "the railway 20:60-61 lies 0.57 m below the bank top of the water beside it at (629, 797): a track keeps its height for the water",
+      "rule": "rail_in_water",
+      "x": 629.4449825068135,
+      "y": 797.1947389439546
     },
     {
       "message": "the water of 402#0 stands up to 1.72 m over the ground at the edge of its pieces along 14 m of its length: the trough does not close within the pieces' width there, so the edge of the water sheet lies on the bank",

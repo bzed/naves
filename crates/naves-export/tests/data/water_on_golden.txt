@@ -153,10 +153,10 @@ water-stones/407#0/2 dz\water\streambed\misc\stones_sand_bar.p3d 249.036 519.139
 water-stones/407#0/3 dz\water\streambed\misc\stones_sand_bar.p3d 248.327 489.147 499.400 29.221 0.000 1.000
 water-stones/407#0/4 dz\water\streambed\misc\stones_sand_bar.p3d 249.228 474.118 499.400 230.329 0.000 1.000
 water-stones/407#0/5 dz\water\streambed\misc\stones_sand_bar.p3d 249.238 459.113 499.400 119.175 0.000 1.000
-road/409:426-427/0 dz\structures\roads\parts\mud_25.p3d 910.827 877.535 499.228 -178.509 0.000 1.000
-road/409:426-427/1 dz\structures\roads\parts\mud_12.p3d 910.339 858.791 499.213 -178.509 0.000 1.000
-road/409:426-427/4294967294 dz\structures\roads\parts\mud_6konec.p3d 911.234 893.155 499.306 -178.509 0.000 1.000
-road/409:426-427/4294967295 dz\structures\roads\parts\mud_6konec.p3d 910.095 849.420 499.281 1.491 0.000 1.000
+road/409:426-427/0 dz\structures\roads\parts\mud_25.p3d 910.827 877.535 499.183 -178.509 0.000 1.000
+road/409:426-427/1 dz\structures\roads\parts\mud_12.p3d 910.339 858.791 499.183 -178.509 0.000 1.000
+road/409:426-427/4294967294 dz\structures\roads\parts\mud_6konec.p3d 911.234 893.155 499.189 -178.509 0.000 1.000
+road/409:426-427/4294967295 dz\structures\roads\parts\mud_6konec.p3d 910.095 849.420 499.185 1.491 0.000 1.000
 water/410#0/0 dz\water\streams\stream_14_24.p3d 806.199 862.704 499.610 -88.508 0.000 0.350
 water/410#0/1 dz\water\streams\stream_14_24.p3d 797.702 862.925 499.610 -88.508 0.000 0.400
 water/410#0/2 dz\water\streams\stream_14_24.p3d 788.705 863.159 499.610 -88.508 0.000 0.400
@@ -174,6 +174,7 @@ water/osm/way/405/4 dz\water\ponds\lake_50x50.p3d 903.313 404.096 499.900 1.000 
 water/osm/way/405/5 dz\water\ponds\lake_50x50.p3d 933.105 403.576 499.900 1.000 0.000 1.040
 RailGap rail_gap railway stretch 22:80-81 ends 0.22 m from its line: the pieces of the small set do not add up to its length; the track is kept
 RailGap rail_gap railway stretch 20:60-61 ends 0.31 m from its line: the pieces of the standard set do not add up to its length; the track is kept
+RailInWater rail_in_water the railway 20:60-61 lies 0.57 m below the bank top of the water beside it at (629, 797): a track keeps its height for the water
 WaterLeak water_leak the water of 402#0 stands up to 1.72 m over the ground at the edge of its pieces along 14 m of its length: the trough does not close within the pieces' width there, so the edge of the water sheet lies on the bank
 WaterLeak water_leak the water of 403#0 stands up to 1.72 m over the ground at the edge of its pieces along 15 m of its length: the trough does not close within the pieces' width there, so the edge of the water sheet lies on the bank
 WaterLeak water_leak the water of 400#0 stands up to 1.68 m over the ground at the edge of its pieces along 60 m of its length: the trough does not close within the pieces' width there, so the edge of the water sheet lies on the bank
@@ -401,7 +402,7 @@ heights 320 416 511804.55
 heights 352 416 511048.80
 heights 384 416 510969.25
 heights 416 416 511676.81
-heights 448 416 511623.26
+heights 448 416 511619.21
 heights 480 416 511801.95
 heights 0 448 512000.00
 heights 32 448 512000.00
@@ -417,7 +418,7 @@ heights 320 448 511657.97
 heights 352 448 511185.84
 heights 384 448 511165.84
 heights 416 448 511824.00
-heights 448 448 511840.34
+heights 448 448 511833.32
 heights 480 448 511971.47
 heights 0 480 512000.00
 heights 32 480 512000.00
