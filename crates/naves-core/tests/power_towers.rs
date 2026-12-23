@@ -497,26 +497,95 @@ fn three_large_lines_meet() {
     );
 }
 
-#[test]
-fn a_joint_of_very_many_large_lines_builds_the_first_ones() {
+/// `lines` large lines, ways from 100 on, from 200 m around to one node `node` in the middle.
+fn crowded(node: i64, lines: u32) -> Scene {
     let mut s = Scene::default();
-    s.node(1, 500.0, 500.0, "tower");
-    for k in 0..100_i64 {
-        let a = f64::from(u32::try_from(k).expect("small")) * 0.0628;
+    s.node(node, 500.0, 500.0, "tower");
+    for k in 0..lines {
+        let a = f64::from(k) * std::f64::consts::TAU / f64::from(lines);
+        let far = i64::from(k) + 2;
         s.node(
-            k + 2,
+            far,
             500.0 + 200.0 * a.cos(),
             500.0 + 200.0 * a.sin(),
             "tower",
         );
-        s.way(k + 100, "line", &[1, k + 2]);
+        s.way(i64::from(k) + 100, "line", &[node, far]);
     }
-    let built = World::flat().build(&s, &[]);
-    // 32 ends: the two of the through tower and 30 on towers of their own, each with its far tower
-    assert!(built.net.spans.len() <= 32, "{}", built.net.spans.len());
-    assert!(built.net.poles.len() <= 64, "{}", built.net.poles.len());
-    assert!(built.net.spans.len() >= 2);
-    assert!(count(&built, Rule::PowerLineInterrupted) >= 1);
+    s
+}
+
+#[test]
+fn a_joint_of_very_many_large_lines_builds_the_first_ones() {
+    let named = |from: i64, to: i64| {
+        (from..to)
+            .map(|w| w.to_string())
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    // the node may come before or after the other ends in id order
+    for node in [1, 1000] {
+        for (lines, expected) in [
+            (
+                40,
+                format!(
+                    "8 power lines are not built here, as more than 32 ends of large lines meet: ways {}",
+                    named(132, 140)
+                ),
+            ),
+            (
+                33,
+                "1 power line is not built here, as more than 32 ends of large lines meet: way 132"
+                    .to_string(),
+            ),
+            (
+                100,
+                format!(
+                    "68 power lines are not built here, as more than 32 ends of large lines meet: ways {} and 48 more",
+                    named(132, 152)
+                ),
+            ),
+        ] {
+            let built = World::flat().build(&crowded(node, lines), &[]);
+            // 32 ends: the two of the through tower and 30 on towers of their own, each with its far tower
+            assert_eq!(built.net.spans.len(), 32);
+            let told: Vec<_> = built
+                .violations
+                .iter()
+                .filter(|v| v.rule == Rule::PowerLineInterrupted)
+                .collect();
+            assert_eq!(told.len(), 1, "{told:?}");
+            assert_eq!(told[0].message, expected);
+            assert!(distance(told[0].at, (500.0, 500.0)) < 0.01, "{told:?}");
+            assert_eq!(built.report.interruptions, 1);
+        }
+    }
+}
+
+/// Two towers put in place of two neighbouring small poles have no conductors for the small line.
+#[test]
+fn towers_in_place_of_small_poles_get_no_wires() {
+    let mut s = Scene::default();
+    for (id, x) in [(1, 200.0), (2, 270.0), (3, 340.0), (4, 410.0)] {
+        s.node(id, x, 500.0, "pole");
+    }
+    s.way(30, "minor_line", &[1, 2, 3, 4]);
+    let world = World::flat();
+    let before = world.build(&s, &[]);
+    let edits: Vec<PinnedEdit> = ["power/node/2/0", "power/node/3/0"]
+        .iter()
+        .map(|id| PinnedEdit {
+            edit: Override::Replaced {
+                model: HV_TOWER.path.to_string(),
+            },
+            ..deleted(pole(&before.net, id))
+        })
+        .collect();
+    let built = world.build(&s, &edits);
+    let wired: Vec<bool> = built.net.spans.iter().map(|s| s.wired).collect();
+    assert_eq!(wired, [false, false, false]);
+    assert_eq!(built.wires, []);
+    assert_eq!(count(&built, Rule::PowerLineInterrupted), 2);
 }
 
 #[test]
@@ -700,9 +769,31 @@ fn the_result_does_not_depend_on_the_order_or_direction_of_the_ways() {
         60,
         &[(200.0, 800.0), (500.0, 800.0), (800.0, 850.0)],
     );
+    // a lot under one tower and a ridge under one span, so that towers are moved and heights are fixed
+    large(
+        &mut a,
+        50,
+        70,
+        &[(150.0, 150.0), (350.0, 150.0), (550.0, 150.0)],
+    );
+    let world = World {
+        surroundings: Surroundings {
+            lines: Vec::new(),
+            kept: vec![
+                lot(299.0, 499.0, 301.0, 501.0),
+                lot(499.0, 798.0, 501.0, 802.0),
+            ],
+        },
+        heightmap: terrain(|x, y| {
+            100.0 + ridge(x, 250.0, 5.5, 5.0, 15.0) + 0.5 * (x / 40.0).sin() * (y / 55.0).cos()
+        }),
+        ..World::flat()
+    };
     let mut b = a.clone();
     for way in b.0.ways.values_mut() {
         way.nodes.reverse();
     }
-    assert_eq!(World::flat().build(&a, &[]), World::flat().build(&b, &[]));
+    let built = world.build(&a, &[]);
+    assert!(built.report.moved >= 2, "{:?}", built.report);
+    assert_eq!(built, world.build(&b, &[]));
 }

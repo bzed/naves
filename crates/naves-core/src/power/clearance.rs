@@ -831,9 +831,10 @@ impl Fixer<'_, '_> {
 
 /// Fixes every span whose wires hang too low (design 5.5), each in its order, once. Tried on the poles as they are,
 /// the first that helps is kept: one of the two poles moves along the line, a pole is added, both become the taller
-/// one, a move or an added pole with the taller ones; a span of high voltage is moved or gets one tower more. A fix leaves the span and every other span it touches high
-/// enough; one that was too low before may stay so, but no lower, and has its own turn. What cannot be fixed gets no
-/// wires. Then of every two spans that cross less than 1 m apart the shorter one loses its wires.
+/// one, a move or an added pole with the taller ones; a span of high voltage is moved or gets one tower more. A fix
+/// leaves the span and every other span it touches high enough; one that was too low before may stay so, but no
+/// lower, and has its own turn. What cannot be fixed gets no wires. Then of every two spans that cross less than 1 m
+/// apart one loses its wires: that of the lower voltage, else the shorter one.
 ///
 /// An added pole goes to the end of [`PowerNet::poles`]; its two spans take the place of the one it divides. Spans
 /// without wires, and poles without conductors, are left as they are.

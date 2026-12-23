@@ -17,6 +17,7 @@ use super::models::{Attachment, HV_TOWER, LineAxis, PoleModel, WOOD5, WOOD5_END,
 use crate::heightmap::Heightmap;
 use crate::objects::ObjectId;
 use crate::surround::Surroundings;
+pub(in crate::power) use plan::JOINT_ENDS_MAX;
 use plan::{Plan, Planned, Run, Stop};
 pub(in crate::power) use plan::{arms_swapped, other_arm};
 pub(in crate::power) use reseat::{Places, face};
@@ -129,6 +130,15 @@ pub struct Interruption {
     pub at: (f64, f64),
 }
 
+/// A joint where more line ends of high voltage meet than are built.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Crowded {
+    /// The joint, in map metres.
+    pub at: (f64, f64),
+    /// The ways of the lines that are not built there, in id order.
+    pub ways: Vec<i64>,
+}
+
 /// The poles and spans of all lines.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct PowerNet {
@@ -138,6 +148,8 @@ pub struct PowerNet {
     pub spans: Vec<Span>,
     /// Where lines end because a pole found no place.
     pub interruptions: Vec<Interruption>,
+    /// The joints where lines are not built because too many meet.
+    pub crowded: Vec<Crowded>,
     /// The poles the lines asked for that were not placed.
     pub dropped: usize,
     /// The OpenStreetMap courses of all lines, built or not (sorted).
@@ -515,6 +527,7 @@ pub fn place_poles(lines: &[PowerLine], ground: &PoleGround<'_>) -> PowerNet {
         .collect();
     let mut net = PowerNet {
         interruptions: plan.interruptions.clone(),
+        crowded: plan.crowded.clone(),
         dropped: plan.dropped,
         courses: courses(lines),
         joints: plan

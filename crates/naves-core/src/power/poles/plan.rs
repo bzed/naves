@@ -4,9 +4,9 @@
 //! From the sites of the lines to the poles they ask for: one per site, the joints as one pole or as end poles
 //! beside it (design 5.2), and the heading of a pole (design 5.3).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
-use super::{Arm, Interruption, Point, distance, models_of, unit};
+use super::{Arm, Crowded, Interruption, Point, distance, models_of, unit};
 use crate::objects::ObjectId;
 use crate::power::lines::{LineSite, PowerLine, SiteKind};
 use crate::power::models::{HV_TOWER, PoleModel, WOOD5, WOOD5_J};
@@ -20,7 +20,7 @@ const BESIDE_TOWER_M: f64 = 6.0;
 const TOWER_BESIDE_JOINT_M: f64 = 12.0;
 /// The most line ends of large lines at one joint that are built; more than any real place has, and a bound on the
 /// towers that have to be found room for.
-const JOINT_ENDS_MAX: usize = 32;
+pub(in crate::power) const JOINT_ENDS_MAX: usize = 32;
 /// A span shorter than this is none.
 const SHORTEST_M: f64 = 0.5;
 /// The most a joint pole is turned from the line on its upper arm.
@@ -78,6 +78,7 @@ pub(super) struct Plan {
     pub(super) nodes: Vec<Planned>,
     pub(super) runs: Vec<Run>,
     pub(super) interruptions: Vec<Interruption>,
+    pub(super) crowded: Vec<Crowded>,
     /// The poles not asked for: those of lines too short for their offset.
     pub(super) dropped: usize,
 }
@@ -228,7 +229,7 @@ fn joints(lines: &[&PowerLine], plan: &mut Plan) -> BTreeMap<(usize, bool), AtJo
                     .iter()
                     .map(|e| ((e.line, e.first), AtJoint::Beside(BESIDE_TOWER_M))),
             );
-            large_joint(node, &large, plan, &mut out);
+            large_joint(node, &large, lines, plan, &mut out);
             continue;
         }
         let Some((i_a, i_b)) = straightest(&small) else {
@@ -296,10 +297,11 @@ fn shared_pole(node: i64, end: End, model: &'static PoleModel, joint: Joint) -> 
 /// What the ends of large lines at a joint get: the straightest pair runs through one tower, every other one ends on
 /// a tower of its own on its line. There is no joint model, and a tower of its own is not wired to the others. A
 /// single end stands at the node. Of more than [`JOINT_ENDS_MAX`] ends, in the order of the lines, the rest is not
-/// built.
+/// built, and the joint is noted as crowded.
 fn large_joint(
     node: i64,
     ends: &[End],
+    lines: &[&PowerLine],
     plan: &mut Plan,
     out: &mut BTreeMap<(usize, bool), AtJoint>,
 ) {
@@ -309,6 +311,16 @@ fn large_joint(
             .iter()
             .map(|e| ((e.line, e.first), AtJoint::Refused)),
     );
+    if let Some(end) = refused.first() {
+        let ways: BTreeSet<i64> = refused
+            .iter()
+            .filter_map(|e| lines.get(e.line).map(|l| l.way))
+            .collect();
+        plan.crowded.push(Crowded {
+            at: end.at,
+            ways: ways.into_iter().collect(),
+        });
+    }
     let Some((i_a, i_b)) = straightest(built) else {
         return;
     };
@@ -389,7 +401,8 @@ fn run(line: &PowerLine, l: usize, at: &BTreeMap<(usize, bool), AtJoint>, plan: 
             .filter(|e| matches!(e, Some(AtJoint::Shared(..))))
             .count();
         plan.dropped += line.sites.len().saturating_sub(shared);
-        if let Some(site) = line.sites.first() {
+        // a refused line is told of at its crowded joint
+        if !refused && let Some(site) = line.sites.first() {
             plan.interruptions.push(Interruption {
                 way: line.way,
                 at: site.at,

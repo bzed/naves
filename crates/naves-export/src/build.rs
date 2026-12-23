@@ -879,7 +879,7 @@ fn is_pole(object: &PlacedObject) -> bool {
 
 /// Whether `object` is a tower, of the power line stage or one the user put somewhere.
 fn is_tower(object: &PlacedObject) -> bool {
-    object.model.eq_ignore_ascii_case(HV_TOWER.path)
+    pole_model(&object.model).is_some_and(|m| m.path == HV_TOWER.path)
 }
 
 /// What the world is made of, for the addons it requires and the models binarize needs.

@@ -326,14 +326,13 @@ fn hang(net: &mut PowerNet, touched: &BTreeSet<usize>) {
             span.wired = true;
         }
         let wired = span.wired;
-        // a tower's line hangs on no other model, also where two of them would have conductors for each other
-        hangs &= span.class == LineClass::Minor
-            || [span.from.0, span.to.0].iter().all(|&n| {
-                net.poles
-                    .get(n)
-                    .and_then(|p| pole_model(&p.model))
-                    .is_some_and(|m| m.carries(span.class))
-            });
+        // a line hangs on no model of the other class, also where two of them would have conductors for each other
+        hangs &= [span.from.0, span.to.0].iter().all(|&n| {
+            net.poles
+                .get(n)
+                .and_then(|p| pole_model(&p.model))
+                .is_some_and(|m| m.carries(span.class))
+        });
         if let Some(slot) = net.spans.get_mut(i) {
             *slot = span;
         }

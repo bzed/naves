@@ -636,8 +636,8 @@ impl Field {
         }
     }
 
-    /// Places node `n`, wired to `around`, or leaves it without a place: with spans of 90 m where there is room,
-    /// else, unless dropping it joins its neighbours (`joinable`), with longer ones.
+    /// Places node `n`, wired to `around`, or leaves it without a place: with the wanted spans of its class where there
+    /// is room, else, unless dropping it joins its neighbours (`joinable`), with longer ones.
     pub(super) fn place(&mut self, plan: &mut Plan, n: usize, around: &[usize], joinable: bool) {
         let class = plan
             .nodes

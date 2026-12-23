@@ -549,6 +549,17 @@ fn towers_and_wires_reach_the_world() {
 }
 
 #[test]
+fn a_tower_put_by_hand_needs_its_addon_however_it_is_spelled() {
+    let map = Map::new(ALL);
+    let built = map.generate(on());
+    let spelled = HV_TOWER.path.replace('\\', "/");
+    edit(&map, &built, 401, ObjectAction::Replaced { model: spelled });
+    map.build(on());
+    let config = map.config();
+    assert!(config.contains(&format!("\"{TOWER_ADDON}\"")), "{config}");
+}
+
+#[test]
 fn only_towers_need_their_archive() {
     // small lines alone need neither the archive nor the addon of the towers
     let map = Map::new(ALL);
@@ -680,7 +691,7 @@ fn every_side_of_every_model_is_checked() {
     }
 }
 
-/// A tower is in another archive than the small poles; its size check comes with the towers on the map.
+/// A tower is in another archive than the small poles.
 #[test]
 fn a_tower_is_looked_for_in_its_own_archive() {
     let dir = tempfile::tempdir().unwrap();

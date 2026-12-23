@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use super::LineClass;
 use super::clearance::{Under, arm_reach_m, cross_cell, crossing_lowest, lowest, neighbouring};
 use super::models::pole_model;
-use super::poles::PowerNet;
+use super::poles::{Crowded, JOINT_ENDS_MAX, PowerNet};
 use super::wires::{Curve, span_conductors};
 use crate::heightmap::Heightmap;
 use crate::surround::{
@@ -235,6 +235,36 @@ fn pole_word(class: LineClass) -> &'static str {
     }
 }
 
+/// How many ways the finding of a crowded joint names.
+const NAMED_WAYS: usize = 20;
+
+/// The lines a joint of too many does not build.
+fn crowded(joint: &Crowded) -> Violation {
+    let count = joint.ways.len();
+    let (lines, are, ways) = if count == 1 {
+        ("line", "is", "way")
+    } else {
+        ("lines", "are", "ways")
+    };
+    let named: Vec<String> = joint
+        .ways
+        .iter()
+        .take(NAMED_WAYS)
+        .map(ToString::to_string)
+        .collect();
+    let mut named = named.join(", ");
+    if count > NAMED_WAYS {
+        named = format!("{named} and {} more", count - NAMED_WAYS);
+    }
+    violation(
+        Rule::PowerLineInterrupted,
+        joint.at,
+        format!(
+            "{count} power {lines} {are} not built here, as more than {JOINT_ENDS_MAX} ends of large lines meet: {ways} {named}"
+        ),
+    )
+}
+
 /// A wire too low over `what`; `edited` is what the user's edit is of.
 fn low(at: Point, height: f64, what: &str, need: f64, edited: &str) -> Violation {
     let height = down(height);
@@ -272,6 +302,8 @@ pub(super) fn findings(
             ));
         }
     }
+    // its own place in the list: another interruption there must not hide it
+    out.extend(net.crowded.iter().map(crowded));
     let models = Models::new(surroundings);
     for (i, span) in net.spans.iter().enumerate() {
         let Some((a, b)) = net.poles.get(span.from.0).zip(net.poles.get(span.to.0)) else {
