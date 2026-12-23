@@ -2148,3 +2148,83 @@ pub fn project_on(
         ways,
     )
 }
+
+/// How far a number of `report.json` may be from the golden's. The maths libraries of two machines differ in the last
+/// bits of a sine or an arctangent, and a height kept as an `f32` makes of that up to some 1e-6 in a grade; no figure of
+/// the report means anything below this.
+pub const REPORT_TOLERANCE: f64 = 1e-5;
+
+/// Where `built` differs from `golden`, two readings of `report.json`: `None` if they say the same. Every key, string,
+/// boolean and whole number is exact; a number with a fraction may differ by [`REPORT_TOLERANCE`].
+pub fn report_difference(golden: &serde_json::Value, built: &serde_json::Value) -> Option<String> {
+    difference_at("report", golden, built)
+}
+
+fn difference_at(
+    at: &str,
+    golden: &serde_json::Value,
+    built: &serde_json::Value,
+) -> Option<String> {
+    use serde_json::Value;
+    let same = match (golden, built) {
+        (Value::Number(a), Value::Number(b)) if a.is_f64() || b.is_f64() => a
+            .as_f64()
+            .zip(b.as_f64())
+            .is_some_and(|(a, b)| (a - b).abs() <= REPORT_TOLERANCE),
+        (Value::Array(a), Value::Array(b)) if a.len() == b.len() => {
+            return a
+                .iter()
+                .zip(b)
+                .enumerate()
+                .find_map(|(i, (a, b))| difference_at(&format!("{at}[{i}]"), a, b));
+        }
+        (Value::Object(a), Value::Object(b)) if a.keys().eq(b.keys()) => {
+            return a.iter().find_map(|(key, a)| {
+                difference_at(
+                    &format!("{at}.{key}"),
+                    a,
+                    b.get(key).unwrap_or(&Value::Null),
+                )
+            });
+        }
+        _ => golden == built,
+    };
+    (!same).then(|| format!("{at} differs\n  golden: {golden}\n  build:  {built}"))
+}
+
+/// Compares `proj/build/report.json` with the golden report `tests/data/<file>` by [`report_difference`];
+/// `NAVES_BLESS=1` writes the golden from this build.
+pub fn assert_report_golden(file: &str, proj: &Path) {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/data")
+        .join(file);
+    let built = read_report(proj);
+    if std::env::var_os("NAVES_BLESS").is_some_and(|v| v == "1") {
+        let text = serde_json::to_string_pretty(&built).unwrap();
+        std::fs::write(&path, text + "\n").unwrap();
+        return;
+    }
+    let want = std::fs::read_to_string(&path).unwrap_or_default();
+    assert!(
+        !want.is_empty(),
+        "{}: no golden there; NAVES_BLESS=1 writes it from this build",
+        path.display()
+    );
+    let want: serde_json::Value = serde_json::from_str(&want).unwrap();
+    let difference = report_difference(&want, &built);
+    assert_eq!(difference, None, "{}", path.display());
+}
+
+/// `digests` of [`build_digests`] without the line of `report.json`, which holds numbers with a fraction and is compared by
+/// value ([`assert_report_golden`]) where another machine blessed the golden.
+pub fn without_report(digests: &str) -> String {
+    digests
+        .lines()
+        .filter(|line| !line.starts_with("report.json "))
+        .fold(String::new(), |text, line| text + line + "\n")
+}
+
+/// `proj/build/report.json` as the build wrote it.
+pub fn read_report(proj: &Path) -> serde_json::Value {
+    serde_json::from_slice(&std::fs::read(proj.join("build/report.json")).unwrap()).unwrap()
+}

@@ -1,0 +1,242 @@
+{
+  "bridges": [],
+  "corridor": {
+    "after": [
+      {
+        "a": {
+          "id": "400#0",
+          "kind": "water"
+        },
+        "b": {
+          "id": "410#0",
+          "kind": "water"
+        },
+        "gap_m": -2.5811163979960914,
+        "length_m": 27.899310896688053,
+        "short_m": 4.581116397996091,
+        "summed_m2": 127.80997815411095,
+        "x": 797.3663625393747,
+        "y": 872.956124249232
+      }
+    ],
+    "before": [
+      {
+        "a": {
+          "id": "400#0",
+          "kind": "water"
+        },
+        "b": {
+          "id": "410#0",
+          "kind": "water"
+        },
+        "gap_m": -2.5811163979960914,
+        "length_m": 27.899310896688053,
+        "short_m": 4.581116397996091,
+        "summed_m2": 127.80997815411095,
+        "x": 797.3663625393747,
+        "y": 872.956124249232
+      }
+    ],
+    "dropped": [],
+    "moved": [],
+    "reverted": []
+  },
+  "edits": {
+    "applied": 0,
+    "bridges_replaced": 0,
+    "broken": 0,
+    "changed": 0,
+    "ground_applied": 0,
+    "ground_off_map": 0,
+    "ground_unprojected": 0,
+    "models_placed": 0,
+    "objects_broken": 0,
+    "objects_edited": 0,
+    "objects_outside": 0,
+    "outside": 0,
+    "terrain_applied": 0,
+    "terrain_broken": 0,
+    "terrain_outside": 0
+  },
+  "ground": {
+    "climate": "temperate",
+    "ground_edit_merged": 0,
+    "merged": []
+  },
+  "height_solve": "joints",
+  "navmesh": {
+    "seed": [
+      500.0,
+      497.06,
+      500.0
+    ]
+  },
+  "osm": {
+    "imports": [
+      {
+        "modified": "2027-01-15T08:00:00Z",
+        "refresh": false,
+        "replication_timestamp": null,
+        "sources": [
+          {
+            "modified": "2027-01-15T08:00:00Z",
+            "path": "osm/rail.osm.pbf",
+            "replication_timestamp": null
+          }
+        ]
+      }
+    ],
+    "kinds": {
+      "railway": {
+        "count": 3,
+        "length_km": 2.4052409409300433
+      },
+      "road": {
+        "count": 2,
+        "length_km": 0.3407125419754679
+      },
+      "water_area": {
+        "area_km2": 0.021077514836821562,
+        "count": 2
+      },
+      "water_point": {
+        "count": 2
+      },
+      "waterway": {
+        "count": 7,
+        "length_km": 0.8114767786401255
+      }
+    }
+  },
+  "rail": {
+    "bridges": 0,
+    "clearance_after": [],
+    "clearance_before": [],
+    "crossings": {
+      "level": 0,
+      "level_blocks": 0,
+      "separated": 0
+    },
+    "cut_m3": 1617.863544624747,
+    "fill_m3": 1528.642109759695,
+    "max_grade": 0.02082281720672658,
+    "max_grade_change": 0.005000000000197243,
+    "pieces": 65,
+    "pieces_per_km": 40.536884919235796,
+    "platforms": 0,
+    "sets": {
+      "small": 1,
+      "standard": 1
+    },
+    "signals": 0,
+    "stretch_sets": {
+      "20:60-61": "standard",
+      "22:80-81": "small"
+    },
+    "track_km": 1.6034779221319946,
+    "trackbed_km": 0.8017630187980486,
+    "widen_max_move_m": 0.0,
+    "widen_unreached": 0,
+    "widened_curves": 0
+  },
+  "roads": {
+    "closed": 2,
+    "km_by_family": {
+      "city": 0.30064734098492885,
+      "mud": 0.04006520099053907
+    },
+    "largest_miss_m": 0.0025837604794105573,
+    "lots": {
+      "access_cut": 0,
+      "enabled": true,
+      "entries_lost": 0,
+      "excluded": 0,
+      "forms": {},
+      "grass": 0,
+      "holes_dropped": 0,
+      "junctions_removed": 0,
+      "kinds": {},
+      "lots": [],
+      "move_limited": 0,
+      "paved": 0,
+      "reasons": {},
+      "roads_removed": 0,
+      "roads_removed_m": -0.0,
+      "smoothed": 0,
+      "steep": 0,
+      "surface_only": 0,
+      "through": 0,
+      "through_stretches": []
+    },
+    "max_cut_m": 0.81817626953125,
+    "max_fill_m": 1.471099853515625,
+    "max_grade": 0.006926269531249988,
+    "median_deviation_m": 4.412378852824695e-14,
+    "not_drivable_m": 0.0,
+    "open": 0,
+    "paths_too_steep_m": -0.0,
+    "pieces": 18,
+    "planning": {
+      "enabled": false
+    },
+    "simplify": {
+      "bypasses_dropped": 0,
+      "bypasses_kept": 0,
+      "carriageways_kept": 0,
+      "carriageways_merged": 0,
+      "islands_collapsed": 0,
+      "islands_kept": 0,
+      "joins_not_squared": 0,
+      "joins_squared": 0
+    },
+    "smoothing": {
+      "enabled": false
+    },
+    "stretches": 2,
+    "tolerated": 0
+  },
+  "violations": [
+    {
+      "message": "railway stretch 22:80-81 ends 0.22 m from its line: the pieces of the small set do not add up to its length; the track is kept",
+      "rule": "rail_gap",
+      "x": 891.8298910382093,
+      "y": 139.1350604187134
+    },
+    {
+      "message": "railway stretch 20:60-61 ends 0.31 m from its line: the pieces of the standard set do not add up to its length; the track is kept",
+      "rule": "rail_gap",
+      "x": 908.8526322443255,
+      "y": 789.9048832313277
+    },
+    {
+      "message": "the water of 402#0 stands up to 1.72 m over the ground at the edge of its pieces along 14 m of its length: the trough does not close within the pieces' width there, so the edge of the water sheet lies on the bank",
+      "rule": "water_leak",
+      "x": 653.6094262449128,
+      "y": 881.9047250103831
+    },
+    {
+      "message": "the water of 403#0 stands up to 1.72 m over the ground at the edge of its pieces along 15 m of its length: the trough does not close within the pieces' width there, so the edge of the water sheet lies on the bank",
+      "rule": "water_leak",
+      "x": 703.2352500629117,
+      "y": 881.9804175794068
+    },
+    {
+      "message": "the water of 400#0 stands up to 1.68 m over the ground at the edge of its pieces along 60 m of its length: the trough does not close within the pieces' width there, so the edge of the water sheet lies on the bank",
+      "rule": "water_leak",
+      "x": 720.904159264857,
+      "y": 885.751127740422
+    },
+    {
+      "message": "the water of 410#0 stands up to 1.71 m over the ground at the edge of its pieces along 25 m of its length: the trough does not close within the pieces' width there, so the edge of the water sheet lies on the bank",
+      "rule": "water_leak",
+      "x": 760.5236415622794,
+      "y": 866.2941684003493
+    },
+    {
+      "message": "the water of 404#0 stands up to 1.72 m over the ground at the edge of its pieces along 13 m of its length: the trough does not close within the pieces' width there, so the edge of the water sheet lies on the bank",
+      "rule": "water_leak",
+      "x": 782.4677141692533,
+      "y": 878.3757359412807
+    }
+  ]
+}

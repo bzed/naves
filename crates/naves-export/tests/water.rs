@@ -20,8 +20,8 @@ mod common;
 use std::collections::BTreeSet;
 
 use common::{
-    MAP_M, assert_golden, build_digests, golden_text, project_water, project_water_no_roads, quiet,
-    setup, stages,
+    MAP_M, assert_golden, assert_report_golden, build_digests, golden_text, project_water,
+    project_water_no_roads, quiet, setup, stages, without_report,
 };
 use naves_core::corridor::WaterClass;
 use naves_core::edits::{By, NewObjectEdit, ObjectAction, ObjectEdits};
@@ -71,8 +71,9 @@ fn with_water_off_the_build_is_unchanged() {
     // file the build writes are the same bytes as well, as they were blessed on `399e8ed7` before any water code
     assert_golden(
         "water_off_digests.txt",
-        &build_digests(&out, &proj, &env, water_off),
+        &without_report(&build_digests(&out, &proj, &env, water_off)),
     );
+    assert_report_golden("water_off_report.json", &proj);
     // the water archive is read and its models are in the catalog, but none of its warnings is the build's concern
     // while the stage is off: the build is the same with the archive taken out of the install
     std::fs::remove_file(env.server.join("addons").join("water.pbo")).unwrap();
@@ -93,8 +94,9 @@ fn with_water_off_the_build_is_unchanged() {
     let on = generate_with(&proj, &p, &env.tools(), water_on, &quiet).unwrap();
     assert_golden(
         "water_on_digests.txt",
-        &build_digests(&on, &proj, &env, water_on),
+        &without_report(&build_digests(&on, &proj, &env, water_on)),
     );
+    assert_report_golden("water_on_report.json", &proj);
     let again = generate_with(&proj, &p, &env.tools(), water_on, &quiet).unwrap();
     assert_eq!(
         build_digests(&on, &proj, &env, water_on),
@@ -1976,4 +1978,47 @@ fn the_wet_part_of_a_ford_is_no_finding_of_the_grid_solve() {
         "{:?}",
         built.violations
     );
+}
+
+/// The maths libraries of two machines give numbers that differ in their last bits (CI ran another `libm` than the
+/// machine that blessed the goldens): the golden report is compared by value, and a last bit is no difference.
+#[test]
+fn a_report_that_differs_in_the_last_bit_is_the_same_report() {
+    fn each_float(value: &mut serde_json::Value, change: &dyn Fn(f64) -> f64, met: &mut usize) {
+        use serde_json::Value;
+        match value {
+            Value::Number(n) if n.is_f64() => {
+                let v = change(n.as_f64().unwrap());
+                *value = serde_json::json!(v);
+                *met += 1;
+            }
+            Value::Array(items) => items.iter_mut().for_each(|v| each_float(v, change, met)),
+            Value::Object(map) => map.values_mut().for_each(|v| each_float(v, change, met)),
+            _ => {}
+        }
+    }
+    let golden: serde_json::Value = serde_json::from_str(
+        r#"{"a": 1, "grade": 0.0018139648, "at": [{"x": 517.578125, "name": "osm/way/1"}], "cut": 9420000.5}"#,
+    )
+    .unwrap();
+    let mut other = golden.clone();
+    let mut met = 0;
+    each_float(&mut other, &f64::next_up, &mut met);
+    assert_eq!(met, 3);
+    assert_ne!(other, golden);
+    assert_eq!(common::report_difference(&golden, &other), None);
+    // what is more than noise, and everything that is not a fraction, is still told
+    for changed in [
+        r#"{"a": 2, "grade": 0.0018139648, "at": [{"x": 517.578125, "name": "osm/way/1"}], "cut": 9420000.5}"#,
+        r#"{"a": 1, "grade": 0.0019139648, "at": [{"x": 517.578125, "name": "osm/way/1"}], "cut": 9420000.5}"#,
+        r#"{"a": 1, "grade": 0.0018139648, "at": [{"x": 517.578125, "name": "osm/way/2"}], "cut": 9420000.5}"#,
+        r#"{"a": 1, "grade": 0.0018139648, "at": [], "cut": 9420000.5}"#,
+        r#"{"a": 1, "grade": 0.0018139648, "at": [{"x": 517.578125, "name": "osm/way/1"}]}"#,
+    ] {
+        let changed: serde_json::Value = serde_json::from_str(changed).unwrap();
+        assert!(
+            common::report_difference(&golden, &changed).is_some(),
+            "{changed}"
+        );
+    }
 }
