@@ -2906,7 +2906,8 @@ fn outside_stands_the_forest_still_thins() {
     let low = |at: (f64, f64)| (1560.0..1700.0).contains(&eff(&v, at)) && at.1 > 130.0;
     let (thin, _) = per_m2(&forest, &open, area);
     let (full, _) = per_m2(&forest, &low, area);
-    assert!(thin < 0.8 * full, "{thin} per m2 in the open, {full} below");
+    // (300 to 440 m below the line many big trees are middle ones, which stand closer than before: "below" is dense)
+    assert!(thin < 0.9 * full, "{thin} per m2 in the open, {full} below");
 }
 
 /// A project with one band of `fagus` and `picea` up to 1500 m and nothing above.

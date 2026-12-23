@@ -81,8 +81,8 @@ fn mountain() -> Veg {
 }
 
 /// The plants of [`mountain`] without a file. Change it only together with a change of the placement itself (last: the
-/// plants of the belt's patches, measured density design 10).
-const DIGEST_WITHOUT_A_FILE: (usize, u64) = (19730, 7_137_286_603_551_128_412);
+/// sizes near the tree line, measured density design 10).
+const DIGEST_WITHOUT_A_FILE: (usize, u64) = (20154, 14_099_080_911_811_014_314);
 
 #[test]
 fn no_file_changes_nothing() {
@@ -1343,6 +1343,49 @@ fn trees_are_small_near_the_highest_trees_of_the_data() {
         digest(&above.run(0.0, 0.0, 999.0, 999.0)),
         digest(&without.run(0.0, 0.0, 999.0, 999.0))
     );
+}
+
+/// The shares of the sizes 1, 2 and 3 of the forest trees of a flat wood at `real_m` (the tree line is at 2000 m),
+/// over the seeds.
+fn size_shares(real_m: f32) -> [f64; 3] {
+    let mut count = [0_usize; 3];
+    for seed in SEEDS {
+        let mut v = wood(300.0, 700.0);
+        v.p.vegetation.seed = seed;
+        v.hm.h.iter_mut().for_each(|h| *h = real_m);
+        let objects = v.run(300.0, 300.0, 700.0, 700.0);
+        for o in forest_trees(&objects) {
+            count[usize::from(v.tag(o).size - 1)] += 1;
+        }
+    }
+    let all: usize = count.iter().sum();
+    assert!(all > 500, "{all}");
+    count.map(|n| n as f64 / all as f64)
+}
+
+#[test]
+fn big_trees_get_rarer_towards_the_size_line_and_become_middle_ones() {
+    // 1300 m below the line, 525 m below it, 175 m, and above 2000 m less the noise of 60 m
+    let far = size_shares(700.0);
+    let half = size_shares(1475.0);
+    let near = size_shares(1825.0);
+    let line = size_shares(1980.0);
+    println!(
+        "sizes 1, 2, 3: far {far:.3?}, half {half:.3?}, near {near:.3?}, at the line {line:.3?}"
+    );
+    assert!(far[2] > 0.3, "{far:?}");
+    // the chance of 0.5: half of the big trees are middle ones, the small ones stay as many
+    assert!((half[2] - far[2] / 2.0).abs() < 0.07, "{half:?} of {far:?}");
+    assert!((half[0] - far[0]).abs() < 0.07, "{half:?} of {far:?}");
+    assert!(
+        (half[1] - far[1] - far[2] / 2.0).abs() < 0.07,
+        "{half:?} of {far:?}"
+    );
+    // the last 250 m: no big tree, and the small ones are not more than far down
+    assert!(near[2] <= 0.0, "{near:?}");
+    assert!((near[0] - far[0]).abs() < 0.07, "{near:?} of {far:?}");
+    // the last 100 m and above: only small ones
+    assert!((line[0] - 1.0).abs() < 1.0e-12, "{line:?}");
 }
 
 #[test]

@@ -200,10 +200,29 @@ fn trees_get_smaller_and_sparser_towards_the_tree_line() {
         d -= 2.0;
     }
     // no size 3 in the last 150 m, size 1 preferred in the last 50 m
-    assert_eq!(TreeLine::below(200.0).max_size, 3);
-    assert_eq!(TreeLine::below(149.0).max_size, 2);
-    assert_eq!(TreeLine::below(60.0).max_size, 2);
-    assert_eq!(TreeLine::below(49.0).max_size, 1);
+    // no size 3 in the last 250 m, only size 1 in the last 100 m
+    assert_eq!(TreeLine::below(250.0).max_size, 3);
+    assert_eq!(TreeLine::below(249.0).max_size, 2);
+    assert_eq!(TreeLine::below(100.0).max_size, 2);
+    assert_eq!(TreeLine::below(99.0).max_size, 1);
+    // from 250 to 800 m below, the chance of a size 3 rises evenly from 0 to 1
+    for (distance, chance) in [
+        (100.0, 0.0),
+        (250.0, 0.0),
+        (525.0, 0.5),
+        (800.0, 1.0),
+        (2000.0, 1.0),
+    ] {
+        let got = TreeLine::below(distance).big_chance;
+        assert!((got - chance).abs() < 1.0e-12, "{distance}: {got}");
+    }
+    // the other profiles keep their limits
+    for profile in [TreeLineProfile::Boreal, TreeLineProfile::Dry] {
+        let at = |d| TreeLine::below_for(profile, d);
+        assert_eq!((at(150.0).max_size, at(149.0).max_size), (3, 2));
+        assert_eq!((at(50.0).max_size, at(49.0).max_size), (2, 1));
+        assert!((at(150.0).big_chance - 1.0).abs() < 1.0e-12 && at(149.0).big_chance <= 0.0);
+    }
     // the line is the top of the last band that has trees; a height above it counts as at the line
     assert_eq!(tree_line_m(&bands()), Some(2000.0));
     assert_eq!(tree_line_m(&[]), None);

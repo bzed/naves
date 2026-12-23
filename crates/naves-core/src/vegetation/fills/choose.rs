@@ -17,7 +17,8 @@ use crate::fill::{FillPreset, weighted};
 use crate::surface::SurfaceClass;
 use crate::surround::{KeepKind, YOUNG_ONLY_FROM_M};
 use crate::vegetation::bands::{
-    Band, DWARF_PINE_SPECIES, StandRule, Wander, has_trees, horizontal, is_belt,
+    Band, DWARF_PINE_SPECIES, StandRule, TreeLineProfile, Wander, has_trees, horizontal, is_belt,
+    place_roll,
 };
 use crate::vegetation::stands::Age;
 use crate::vegetation::tags::{Kind, Leaf, Stand, TreeTags, Variant};
@@ -403,7 +404,18 @@ struct Flags {
     wet: bool,
     /// The largest size class of a tree (3: no limit): young growth on earthwork and the tree line limit it.
     cap: u8,
+    /// A tree of size 3 that the size line forbids becomes one of size 2 (the alpine profile; measured density design
+    /// 10), so that the other sizes keep their shares.
+    demote: bool,
 }
+
+/// The cap and the demotion as one number, for the keys of the tables: 4 is a cap of 2 with demotion.
+fn cap_code(flags: Flags) -> u8 {
+    if flags.demote { 4 } else { flags.cap }
+}
+
+/// The caps and demotions a place can have.
+const CAPS: [(u8, bool); 4] = [(3, false), (2, false), (2, true), (1, false)];
 
 /// The candidates of an attempt: per size class its weight and, per species prefix, the weight and the models.
 struct Table {
@@ -420,6 +432,16 @@ impl Table {
         } else {
             ANY_SIZE.to_vec()
         };
+        if flags.demote && spec.kind == Kind::Tree {
+            // the big trees become middle ones: the weight of size 3 goes to size 2
+            if let Some(big) = sizes.iter().position(|s| s.0 == 3) {
+                let (_, weight) = sizes.remove(big);
+                match sizes.iter_mut().find(|s| s.0 == 2) {
+                    Some(middle) => middle.1 += weight,
+                    None => sizes.insert(big, (2, weight)),
+                }
+            }
+        }
         if flags.cap < 3 && spec.kind == Kind::Tree {
             sizes.retain(|s| s.0 <= flags.cap);
             if sizes.is_empty() {
@@ -574,7 +596,7 @@ fn key(recipe: Recipe, band: Option<usize>, leaf: Option<Leaf>, flags: Flags, ke
         leaf_code(recipe.leaf(leaf)),
         flags.snowy,
         flags.wet,
-        if recipe.is_tree() { flags.cap } else { 3 },
+        if recipe.is_tree() { cap_code(flags) } else { 3 },
         keep.0,
     )
 }
@@ -663,12 +685,13 @@ impl ModelCache {
                 for leaf in [None, Some(Leaf::Broadleaved), Some(Leaf::Needleleaved)] {
                     for snowy in [false, climate == Climate::Cold] {
                         for wetness in [false, matters] {
-                            for cap in [3, 2, 1] {
+                            for (cap, demote) in CAPS {
                                 for keep in ATTEMPTS {
                                     let flags = Flags {
                                         snowy,
                                         wet: wetness,
                                         cap,
+                                        demote,
                                     };
                                     tables
                                         .entry(key(recipe, band, leaf, flags, keep))
@@ -758,11 +781,12 @@ fn species_tables(input: &VegetationInput<'_>) -> SpeciesTables {
     for (name, &n) in &names {
         for leaf in leaves {
             for &wet in wets {
-                for cap in [3, 2, 1] {
+                for (cap, demote) in CAPS {
                     let flags = Flags {
                         snowy: false,
                         wet,
                         cap,
+                        demote,
                     };
                     for grown in Grown::ALL {
                         let any = has_model(
@@ -791,7 +815,7 @@ fn species_tables(input: &VegetationInput<'_>) -> SpeciesTables {
                                             leaf_code(leaf),
                                             snowy,
                                             wet,
-                                            cap,
+                                            cap_code(flags),
                                             keep.0,
                                         ))
                                         .or_insert_with(OnceLock::new);
@@ -853,6 +877,7 @@ pub(in crate::vegetation) fn has_tree_model(
         snowy: false,
         wet: false,
         cap: 3,
+        demote: false,
     };
     has_model(
         climate,
@@ -934,6 +959,19 @@ impl<'a> Ctx<'a> {
         let site = site(input, at);
         let climate = input.project.climate;
         let line = super::size_tree_line(input, site.effective_m);
+        // between the limits of the size line a tree of size 3 may stand by a chance of its place
+        let big = line.max_size >= 3
+            && place_roll(input.project.vegetation.seed, "big_tree", at) < line.big_chance;
+        let line_cap = if line.max_size >= 3 && !big {
+            2
+        } else {
+            line.max_size
+        };
+        let cap = line_cap.min(if young_growth_only(input, at) { 2 } else { 3 });
+        // (the other profiles have no chance, and their forbidden big trees are cut away)
+        let demote = cap == 2
+            && line_cap == 2
+            && Wander::of(input.project).profile == TreeLineProfile::Alpine;
         Ctx {
             stand: in_forest_stand(input, site, at),
             input,
@@ -944,9 +982,8 @@ impl<'a> Ctx<'a> {
                 snowy: climate == Climate::Cold
                     && input.surfaces.at(at.0, at.1) == SurfaceClass::Snow,
                 wet: false,
-                cap: line
-                    .max_size
-                    .min(if young_growth_only(input, at) { 2 } else { 3 }),
+                cap,
+                demote,
             },
             osm_leaf: input.forest.osm_leaf(at),
         }
@@ -1088,7 +1125,7 @@ impl Ctx<'_> {
                     leaf_code(leaf),
                     flags.snowy,
                     flags.wet,
-                    flags.cap,
+                    cap_code(flags),
                     keep.0,
                 ))
             });
@@ -1138,7 +1175,11 @@ impl Ctx<'_> {
         // The species is drawn from the list that the size cap of the place does not cut (earthwork, the tree line),
         // so that a stand keeps its main species where the cap changes; a species with no model that fits the cap
         // falls back to the draw over the species that have one.
-        let free = Flags { cap: 3, ..flags };
+        let free = Flags {
+            cap: 3,
+            demote: false,
+            ..flags
+        };
         let pick = |flags: Flags, r: f64| -> Option<(String, f64)> {
             let weights = stand_weights(&stand, &species, input.forest.osm_species(at), |n| {
                 self.has(n, leaf, flags, grown)
