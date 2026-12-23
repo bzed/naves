@@ -28,5 +28,6 @@ pub mod sites;
 pub mod testing;
 pub mod tools;
 pub mod tree_catalog;
+pub mod treecover_fetch;
 pub mod vegetation_stage;
 pub mod weather_fetch;

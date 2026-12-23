@@ -26,17 +26,14 @@ use naves_core::project::{BandSetting, FillForm, FillSetting, Project};
 use naves_core::surface::{
     SurfaceClass, SurfaceGrid, SurfaceSources, build_surfaces, osm_ground_polygons,
 };
-use naves_core::surround::{
-    BuiltLine, Earthwork, ExclusionMask, Followers, KeepKind, KeptShape, LineKind, Outline,
-    Surroundings,
-};
+use naves_core::surround::{BuiltLine, KeepKind, KeptShape, LineKind, Outline, Surroundings};
 use naves_core::vegetation::bands::{
     Band, TreeLineProfile, Wander, band_at, default_bands, effective_height_m, in_dense_stand,
     in_dwarf_patch, in_edge_clump, project_bands,
 };
 use naves_core::vegetation::fills::{
     ModelCache, PRESET_IDS, VegetationInput, choose_model, choose_model_with, edge_real_m,
-    place_fills, presets, project_presets, share_at, stand_bands, vegetation_fills,
+    place_fills, presets, project_presets, share_at, vegetation_fills,
 };
 use naves_core::vegetation::floor::{FloorInput, paint_forest_floor};
 use naves_core::vegetation::forest::{Forest, Wood, close_line_gaps, forest, osm_species};
@@ -44,19 +41,10 @@ use naves_core::vegetation::stands::{Age, stand_at};
 use naves_core::vegetation::tags::{Kind as ModelKind, Leaf, SHIPPED_TAGS, TreeTags, read_tags};
 use naves_formats::osm::{Node, OsmData, Way};
 
-const LAT: f64 = 47.585;
-const LON: f64 = 12.965;
+#[path = "common/veg.rs"]
+mod veg;
 
-/// 2000 m real at half scale: a 1000 m map, 1024 surface cells of about 0.98 m.
-fn project() -> Project {
-    let mut p = Project::new("t", LAT, LON, 2000.0);
-    p.grid.terrain_size = 256;
-    p.grid.land_size = 32;
-    p.scale.height = 1.0;
-    // the tests of other things count plants: the density does not vary there (design 9.8; the tests at the end set it)
-    p.vegetation.density_variation = 0.0;
-    p
-}
+use veg::{LAT, LON, Veg, cover, cover_px, covered_ground, crown_of, flat_sized, plain, project};
 
 fn flat_map() -> Heightmap {
     Heightmap {
@@ -64,27 +52,6 @@ fn flat_map() -> Heightmap {
         cell_m: 1000.0 / 256.0,
         h: vec![100.0; 256 * 256],
     }
-}
-
-/// `WorldCover` that says `code(x, y)` for the map position of every pixel.
-fn cover(p: &Project, code: impl Fn(f64, f64) -> u8) -> LandCover {
-    cover_px(p, 0.0001, code)
-}
-
-/// [`cover`] with pixels of `pixel_deg` degrees.
-fn cover_px(p: &Project, pixel_deg: f64, code: impl Fn(f64, f64) -> u8) -> LandCover {
-    let geo = MapGeo::new(p).unwrap();
-    LandCover::from_fn(
-        LON - 0.05,
-        LAT - 0.05,
-        LON + 0.05,
-        LAT + 0.05,
-        pixel_deg,
-        |lat, lon| {
-            let (x, y) = geo.to_map(lat, lon).unwrap();
-            code(x, y)
-        },
-    )
 }
 
 fn inside(x: f64, y: f64, x0: f64, x1: f64, y0: f64, y1: f64) -> bool {
@@ -1010,14 +977,6 @@ fn the_leaf_follows_leaf_type_or_wood_like_the_ground_class() {
 
 // ---- the fill table ----
 
-fn flat_sized(size_m: f64) -> Heightmap {
-    Heightmap {
-        size: 256,
-        cell_m: (size_m / 256.0) as f32,
-        h: vec![100.0; 256 * 256],
-    }
-}
-
 /// OSM data built from map positions.
 struct Osm {
     data: OsmData,
@@ -1070,135 +1029,6 @@ impl Osm {
     }
 }
 
-struct Veg {
-    p: Project,
-    osm: OsmData,
-    frame: MapGeo,
-    forest: Forest,
-    surfaces: SurfaceGrid,
-    surr: Surroundings,
-    mask: ExclusionMask,
-    followers: Followers,
-    earth: Earthwork,
-    hm: Heightmap,
-    bands: Vec<Band>,
-    stand_bands: Vec<bool>,
-    tags: BTreeMap<String, TreeTags>,
-    crowns: BTreeMap<String, f64>,
-}
-
-/// The made-up crown radii of the tests (no game data): spruce and pine 4 m, beech 7 m, oak 10 m, every other
-/// species 5 m, a model of size class 1 half of that.
-fn test_crowns(tags: &BTreeMap<String, TreeTags>) -> BTreeMap<String, f64> {
-    tags.iter()
-        .map(|(model, t)| {
-            let full = if t.species.starts_with("picea") || t.species.starts_with("pinus") {
-                4.0
-            } else if t.species.starts_with("fagus") {
-                7.0
-            } else if t.species.starts_with("quercus") {
-                10.0
-            } else {
-                5.0
-            };
-            (model.clone(), if t.size == 1 { full / 2.0 } else { full })
-        })
-        .collect()
-}
-
-impl Veg {
-    fn new(
-        p: Project,
-        code: Option<&dyn Fn(f64, f64) -> u8>,
-        osm: OsmData,
-        surr: Surroundings,
-        hm: Heightmap,
-    ) -> Veg {
-        let base = hm.clone();
-        Veg::with_base(p, code, osm, surr, hm, &base)
-    }
-
-    fn with_base(
-        p: Project,
-        code: Option<&dyn Fn(f64, f64) -> u8>,
-        osm: OsmData,
-        surr: Surroundings,
-        hm: Heightmap,
-        base: &Heightmap,
-    ) -> Veg {
-        let frame = MapGeo::new(&p).unwrap();
-        let land = land_from(&osm, frame.window(0.0).unwrap());
-        let ground = osm_ground_polygons(&land, p.climate);
-        let cover = code.map(|c| cover(&p, c));
-        let sources = SurfaceSources {
-            land_cover: cover.as_ref(),
-            osm: Some(&land),
-            osm_ground: &ground,
-        };
-        let surfaces = build_surfaces(&p, &hm, &sources).unwrap().grid;
-        let forest = forest(&p, &hm, &sources, &surfaces, &[]).unwrap();
-        let mask = ExclusionMask::new(&surr, frame.map_size_m());
-        let followers = Followers::new(&surr);
-        let earth = Earthwork::new(base, &hm);
-        let bands = project_bands(&p);
-        let tags = read_tags(SHIPPED_TAGS).unwrap();
-        let stand_bands = stand_bands(&p, &bands, &tags);
-        let crowns = test_crowns(&tags);
-        Veg {
-            p,
-            osm,
-            frame,
-            forest,
-            surfaces,
-            surr,
-            mask,
-            followers,
-            earth,
-            hm,
-            bands,
-            stand_bands,
-            tags,
-            crowns,
-        }
-    }
-
-    fn input(&self) -> VegetationInput<'_> {
-        VegetationInput {
-            project: &self.p,
-            osm: Some(&self.osm),
-            frame: &self.frame,
-            forest: &self.forest,
-            surfaces: &self.surfaces,
-            surroundings: &self.surr,
-            mask: &self.mask,
-            followers: &self.followers,
-            earth: &self.earth,
-            heightmap: &self.hm,
-            bands: &self.bands,
-            stand_bands: &self.stand_bands,
-            tags: &self.tags,
-            crowns: &self.crowns,
-        }
-    }
-
-    /// The objects of the tiles that the box touches.
-    fn run(&self, x0: f64, y0: f64, x1: f64, y1: f64) -> Vec<GeneratedObject> {
-        let input = self.input();
-        let fills = vegetation_fills(&input);
-        let t = |v: f64| (v / 256.0).floor() as i32;
-        let tiles: Vec<(i32, i32)> = (t(x0)..=t(x1))
-            .flat_map(|x| (t(y0)..=t(y1)).map(move |y| (x, y)))
-            .collect();
-        place_fills(&input, &fills, Some(&tiles))
-    }
-
-    fn tag(&self, o: &GeneratedObject) -> &TreeTags {
-        self.tags
-            .get(&o.model)
-            .unwrap_or_else(|| panic!("{} has no tags", o.model))
-    }
-}
-
 /// The objects of one fill family (`forest`, `orchard`...): the id's feature starts with `<name>:` or `<name>/`.
 fn of<'a>(objects: &'a [GeneratedObject], name: &str) -> Vec<&'a GeneratedObject> {
     objects
@@ -1228,12 +1058,6 @@ fn forest_cover(x: f64, y: f64) -> u8 {
     } else {
         30
     }
-}
-
-fn plain(p: Project, code: Option<&dyn Fn(f64, f64) -> u8>) -> Veg {
-    let osm = OsmData::default();
-    let hm = flat_sized(1000.0);
-    Veg::new(p, code, osm, Surroundings::default(), hm)
 }
 
 /// The species that have forest models of all three size classes under the project's climate: only their trees show
@@ -4599,11 +4423,6 @@ fn forest_trees(objects: &[GeneratedObject], lo: f64, hi: f64) -> Vec<&Generated
         .collect()
 }
 
-/// The crown radius of a placed tree (the made-up radii of [`test_crowns`] times its scale).
-fn crown_of(v: &Veg, o: &GeneratedObject) -> f64 {
-    v.crowns[&o.model] * o.scale
-}
-
 fn species_share(v: &Veg, trees: &[&GeneratedObject], prefix: &str) -> f64 {
     trees
         .iter()
@@ -4656,26 +4475,6 @@ fn a_monoculture_is_at_least_90_percent_one_species() {
         checked += 1;
     }
     assert!(checked >= 5, "{checked} monocultures of 30 trees or more");
-}
-
-/// The share of the square from `from` of `side` m that the crowns of `trees` cover (1 m grid, overlaps once).
-fn covered_ground(v: &Veg, trees: &[&GeneratedObject], from: f64, side: f64) -> f64 {
-    let n = side as usize;
-    let mut hit = vec![false; n * n];
-    for o in trees {
-        let r = crown_of(v, o);
-        let (x0, x1) = ((o.x - r - from).floor().max(0.0), (o.x + r - from).ceil());
-        let (y0, y1) = ((o.y - r - from).floor().max(0.0), (o.y + r - from).ceil());
-        for gy in y0 as usize..(y1 as usize).min(n) {
-            for gx in x0 as usize..(x1 as usize).min(n) {
-                let (cx, cy) = (from + gx as f64 + 0.5, from + gy as f64 + 0.5);
-                if (cx - o.x).hypot(cy - o.y) <= r {
-                    hit[gy * n + gx] = true;
-                }
-            }
-        }
-    }
-    hit.iter().filter(|h| **h).count() as f64 / (n * n) as f64
 }
 
 #[test]

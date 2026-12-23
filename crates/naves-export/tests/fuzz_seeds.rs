@@ -102,3 +102,60 @@ fn osm_overpass_json_seeds() {
     }
     assert!(seen >= 4, "seeds in {}", dir.display());
 }
+
+#[test]
+fn hansen_tile_seeds() {
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fuzz/corpus/hansen_tile");
+    let mut seen = 0;
+    for entry in std::fs::read_dir(&dir).unwrap() {
+        let path = entry.unwrap().path();
+        let name = path.file_name().unwrap().to_string_lossy().into_owned();
+        let bytes = std::fs::read(&path).unwrap();
+        let result = naves_export::treecover_fetch::hansen::read_tile(
+            std::io::Cursor::new(bytes),
+            16,
+            2..14,
+            3..11,
+        );
+        match name.as_str() {
+            "valid" => assert_eq!(result.unwrap().len(), 12 * 8),
+            // a strip that the file leaves out (offset and byte count 0) is no data, not a row of zeros
+            "absent_strip" => {
+                let why = result.unwrap_err();
+                assert!(why.starts_with("not a GeoTIFF this can read"), "{why}");
+            }
+            _ => assert!(result.is_err(), "seed {name}"),
+        }
+        seen += 1;
+    }
+    assert!(seen >= 5, "seeds in {}", dir.display());
+}
+
+#[test]
+fn eu_tree_cover_seeds() {
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fuzz/corpus/eu_tree_cover");
+    let asked = naves_core::landcover::GeoWindow {
+        south: 47.0,
+        west: 12.0,
+        north: 47.32,
+        east: 12.32,
+    };
+    let mut seen = 0;
+    for entry in std::fs::read_dir(&dir).unwrap() {
+        let path = entry.unwrap().path();
+        let name = path.file_name().unwrap().to_string_lossy().into_owned();
+        let bytes = std::fs::read(&path).unwrap();
+        let result = naves_export::treecover_fetch::eu::read_picture(&bytes, asked, (32, 32));
+        match name.as_str() {
+            "valid" => assert_eq!(result.unwrap().len(), 32 * 32),
+            // the north-east tile is not in the file
+            "left_out_tiles" => {
+                let pixels = result.unwrap();
+                assert_eq!((pixels[0], pixels[31]), (7, 0));
+            }
+            _ => assert!(result.is_err(), "seed {name}"),
+        }
+        seen += 1;
+    }
+    assert!(seen >= 3, "seeds in {}", dir.display());
+}

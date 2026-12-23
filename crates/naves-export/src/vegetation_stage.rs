@@ -13,16 +13,17 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use naves_core::fill::{FillPreset, Form, hash_of};
-use naves_core::heightmap::{Heightmap, MapGeo};
+use naves_core::heightmap::{Heightmap, HeightmapError, MapGeo};
 use naves_core::lot::LotArea;
 use naves_core::objects::{GeneratedObject, ObjectId, OrphanedEdit, PinnedEdit, PlacedObject};
 use naves_core::project::Project;
 use naves_core::surface::{SurfaceGrid, SurfaceSources};
 use naves_core::surround::{Earthwork, ExclusionMask, Followers, Surroundings, earthwork_ground};
+use naves_core::treecover::TreeCover;
 use naves_core::validate::{Rule, VegetationChecks, Violation, check_vegetation};
 use naves_core::vegetation::VegetationReport;
 use naves_core::vegetation::bands::{
-    Band, Wander, band_for, effective_height_m, position_roll, project_bands,
+    Band, Wander, band_for, effective_height_m, position_roll, project_bands, with_tree_line,
 };
 use naves_core::vegetation::edits::{TreeOrigin, edit_trees};
 use naves_core::vegetation::fills::{
@@ -31,10 +32,12 @@ use naves_core::vegetation::fills::{
 };
 use naves_core::vegetation::floor::{FloorInput, paint_forest_floor};
 use naves_core::vegetation::forest::{Forest, close_line_gaps, forest};
+use naves_core::vegetation::measured::{MeasuredCover, tree_limit_m};
 use naves_core::vegetation::tags::{Kind, TreeTags, project_tags, usable};
 use naves_formats::osm::OsmData;
 
 use crate::build::BuildError;
+use crate::generate::WAY_MARGIN_M;
 use crate::tools::Tools;
 use crate::tree_catalog::tree_catalog;
 
@@ -49,8 +52,12 @@ pub struct VegetationGround {
     pub forest: Forest,
     /// How far the build moved the terrain.
     pub earth: Earthwork,
-    /// The altitude bands of the project.
+    /// The altitude bands of the project, with the tree line moved to `tree_limit_m` where there is one.
     pub bands: Vec<Band>,
+    /// The measured tree cover of the forest and the belt; `None` when the project lists no tree cover file.
+    pub measured: Option<MeasuredCover>,
+    /// The highest measured trees, when they moved the tree line (real metres).
+    pub tree_limit_m: Option<f64>,
     /// The ground cells the earthwork turned to rock or grass.
     pub earthwork_cells: usize,
     /// The forest cells that closed over a line the build moved or left out.
@@ -79,14 +86,39 @@ pub struct GroundInput<'a> {
     pub edited: &'a SurfaceGrid,
 }
 
+/// The measured cover of `outline` from the tree cover files of the project and the height of the highest trees
+/// (measured density design 5.3 to 5.5), with the tree line of `bands` moved to it. Nothing is read when the project
+/// lists no file.
+fn measured_cover(
+    input: &GroundInput<'_>,
+    outline: &Forest,
+    bands: &mut Vec<Band>,
+) -> Result<(Option<MeasuredCover>, Option<f64>), BuildError> {
+    let project = input.project;
+    let files = &project.sources.tree_cover;
+    if files.is_empty() {
+        return Ok((None, None));
+    }
+    let window = MapGeo::new(project)
+        .and_then(|frame| frame.window(WAY_MARGIN_M))
+        .map_err(HeightmapError::from)?;
+    let cover = TreeCover::open(input.project_dir, files, window)?;
+    let measured = MeasuredCover::new(project, &cover, outline)?;
+    let limit = tree_limit_m(project, &cover, input.heightmap, outline)?;
+    if let Some(line) = limit {
+        *bands = with_tree_line(bands, line);
+    }
+    Ok((Some(measured.with_belt(project, &cover, limit)?), limit))
+}
+
 /// The ground under the vegetation (design 5.4 and 9): the forest outline from land cover and OpenStreetMap, the forest closed over the lines the build
-/// moved or dropped, and the forest floor painted; then rock or grass where the build moved the ground by half a metre
+/// moved or dropped, the tree cover files read, and the forest floor painted; then rock or grass where the build moved the ground by half a metre
 /// or more (after the floor, so that the rock of a steep cut in a forest stays). Edited cells are never touched, and the
 /// forest stays off the cells the user's ground edits cover with a class that is no forest (`edited`).
 ///
 /// # Errors
-/// [`BuildError::Surface`] if a position cannot be converted, [`BuildError::Vegetation`] if the tag file of the project
-/// is not valid.
+/// [`BuildError::Surface`] if a position cannot be converted, [`BuildError::TreeCover`] if a listed tree cover file
+/// is missing or cannot be read, [`BuildError::Vegetation`] if the tag file of the project is not valid.
 pub fn ground_for_vegetation(
     input: &GroundInput<'_>,
     surfaces: &mut SurfaceGrid,
@@ -104,7 +136,9 @@ pub fn ground_for_vegetation(
         input.surroundings,
         input.project.scale.horizontal,
     );
-    let bands = project_bands(input.project);
+    let mut bands = project_bands(input.project);
+    // before the floor, which needs the moved tree line
+    let (measured, tree_limit_m) = measured_cover(input, &outline, &mut bands)?;
     // the floor asks the tags for the leaf types of a stand's species (design 9.9)
     let tags = project_tags(input.project_dir)?;
     paint_forest_floor(
@@ -123,6 +157,8 @@ pub fn ground_for_vegetation(
         forest: outline,
         earth,
         bands,
+        measured,
+        tree_limit_m,
         earthwork_cells,
         line_gap_cells,
     })
@@ -326,6 +362,7 @@ pub fn vegetation(p: &VegetationParams<'_>) -> Result<VegetationBuilt, BuildErro
         stand_bands: &stands,
         tags: &tags,
         crowns: &crowns,
+        measured: p.ground.measured.as_ref(),
     };
     let fills = vegetation_fills(&input);
     let placed = place_fills(&input, &fills, None);
@@ -483,6 +520,19 @@ fn fill_report(
     built.report.followers_dropped_site = fills.worst_follower_drop.map(|(_, at)| at);
     built.report.line_gap_cells = p.ground.line_gap_cells;
     built.report.earthwork_cells = p.ground.earthwork_cells;
+    built.report.tree_limit_m = p.ground.tree_limit_m;
+    if let Some(measured) = &p.ground.measured {
+        built.report.density_measured_share = measured.measured_share();
+        let listed = p.project.sources.tree_cover.iter();
+        for (file, share) in listed.zip(measured.share_by_file()) {
+            // (a file listed twice counts once, with both shares)
+            *built
+                .report
+                .density_by_source
+                .entry(file.path.to_string_lossy().into_owned())
+                .or_insert(0.0) += share;
+        }
+    }
 }
 
 /// The height at which a plant stands at `at`: the finished terrain, sunk by [`SINK_PER_SLOPE_M`] times the slope

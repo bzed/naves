@@ -417,6 +417,8 @@ impl Fetcher<'_> {
 ///
 /// Two requests are made, one per model, and the daily series are merged before [`monthly_normals`] adds them up.
 /// `naves.toml` is replaced atomically and only when the whole table is there: a failed fetch leaves it as it was.
+/// It is read again before it is replaced, so that a change made during the download stays; if the centre of the map
+/// changed, nothing is written and the fetch fails.
 /// `progress` gets short lines about the host, the model and the result, never a URL; it is only called from the
 /// calling thread.
 ///
@@ -446,8 +448,8 @@ fn fetch(
     http: &dyn Http,
     progress: &dyn Fn(&str),
 ) -> Result<RealWeather, WeatherFetchError> {
-    let mut project = Project::load(project_dir)?;
-    let (lat, lon) = (project.area.center_lat, project.area.center_lon);
+    let area = Project::load(project_dir)?.area;
+    let (lat, lon) = (area.center_lat, area.center_lon);
     let fetcher = Fetcher {
         http,
         base,
@@ -467,6 +469,17 @@ fn fetch(
         land.elevation,
     )?;
 
+    // read again: the project may have been changed while the answers were downloaded
+    let mut project = Project::load(project_dir)?;
+    // the place is all the requests took from the project, and a table that is there is not fetched again
+    let moved = |was: f64, is: f64| was.total_cmp(&is).is_ne();
+    if moved(lat, project.area.center_lat) || moved(lon, project.area.center_lon) {
+        return Err(FetchError::Other(
+            "the map was moved while the weather was fetched; nothing was written, fetch it again"
+                .to_string(),
+        )
+        .into());
+    }
     project
         .weather
         .get_or_insert_with(WeatherSettings::default)

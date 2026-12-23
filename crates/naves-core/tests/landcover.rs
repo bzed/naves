@@ -8,6 +8,9 @@
     reason = "test helper code; failing loudly is the point"
 )]
 
+#[path = "common/sparse.rs"]
+mod sparse;
+
 use std::io::Cursor;
 use std::path::PathBuf;
 
@@ -256,4 +259,21 @@ fn garbage_and_truncation_are_errors() {
     let good = std::fs::read(fixture()).unwrap();
     assert!(LandCover::from_bytes(good.clone(), w).is_ok());
     assert!(LandCover::from_bytes(good[..good.len() / 2].to_vec(), w).is_err());
+}
+
+#[test]
+fn a_sparse_file_still_opens() {
+    for tiled in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let bytes = sparse::geotiff((11.0, 48.0), PIXEL, 10, tiled, Some(0));
+        let path = write(&dir, "sparse.tif", &bytes);
+        let all = window(48.0 - 64.0 * PIXEL, 11.0, 48.0, 11.0 + 64.0 * PIXEL);
+        let lc = LandCover::open(&[path], all).unwrap();
+        // the hole is the north-western block; it reads as no data
+        assert_eq!(lc.class_code(48.0 - 0.5 * PIXEL, 11.0 + 0.5 * PIXEL), None);
+        assert_eq!(
+            lc.class_code(48.0 - 63.5 * PIXEL, 11.0 + 63.5 * PIXEL),
+            Some(10)
+        );
+    }
 }

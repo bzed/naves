@@ -21,7 +21,7 @@ use naves_export::build::{BuildOutput, build};
 use naves_export::dem_fetch::{
     DemFetchRequest, MAPTERHORN, RealTiles, describe_dem_fetch, fetch_dem,
 };
-use naves_export::fetch_missing::{Endpoints, fetch_missing};
+use naves_export::fetch_missing::{Endpoints, FetchReport, Kind, KindOutcome, fetch_missing};
 use naves_export::imagery_fetch::{FetchRequest, RealHttp, describe_fetch, fetch};
 use naves_export::landcover_fetch::{WORLDCOVER_BASE, fetch_landcover};
 use naves_export::navmesh::{
@@ -31,6 +31,9 @@ use naves_export::navmesh_server::{DATA_PORT, DataServer, ServerOptions, Stopper
 use naves_export::osm_fetch::{OVERPASS_ENDPOINT, fetch_osm};
 use naves_export::osm_import::{ImportOutcome, import_with};
 use naves_export::tools::Tools;
+use naves_export::treecover_fetch::{
+    Endpoints as TreecoverEndpoints, Source, TreeCoverRequest, fetch_treecover,
+};
 use naves_export::weather_fetch::{API_KEY_ENV, archive_base, fetch_weather};
 
 use crate::output;
@@ -81,8 +84,8 @@ enum Command {
         /// The project folder (the one with `naves.toml`).
         dir: PathBuf,
     },
-    /// Fetch every input a project is missing: elevation, land cover, OpenStreetMap data, imagery and the real
-    /// weather.
+    /// Fetch every input a project is missing: elevation, land cover, tree cover, OpenStreetMap data, imagery and
+    /// the real weather.
     Fetch {
         /// The project folder (default: the current folder).
         dir: Option<PathBuf>,
@@ -147,6 +150,12 @@ enum Command {
         #[command(subcommand)]
         action: LandcoverAction,
     },
+    /// Fetch measured tree cover for the area of a project: the Copernicus data in Europe, and Hansen Global Forest
+    /// Change everywhere.
+    Treecover {
+        #[command(subcommand)]
+        action: TreecoverAction,
+    },
     /// Keep the project's own copy of the OpenStreetMap data of its area.
     Osm {
         #[command(subcommand)]
@@ -187,6 +196,29 @@ enum LandcoverAction {
         /// The project folder (default: the current folder).
         dir: Option<PathBuf>,
     },
+}
+
+#[derive(Subcommand)]
+enum TreecoverAction {
+    /// Fetch the tree cover of the map into the `treecover` folder and list it in `sources.tree_cover`.
+    Fetch {
+        /// The project folder (default: the current folder).
+        dir: Option<PathBuf>,
+        /// Fetch from this source only (default: both, the EU first).
+        #[arg(long, value_enum)]
+        source: Option<TreecoverSource>,
+        /// Fetch again what is already there.
+        #[arg(long)]
+        refresh: bool,
+    },
+}
+
+#[derive(Clone, Copy, clap::ValueEnum)]
+enum TreecoverSource {
+    /// Copernicus Tree Cover Density 2018, Europe, 10 m.
+    Eu,
+    /// Hansen Global Forest Change, worldwide, 30 m.
+    Hansen,
 }
 
 #[derive(Subcommand)]
@@ -319,6 +351,13 @@ pub fn run(cli: Cli) -> Result<()> {
                 landcover_fetch(&dir.unwrap_or_else(|| PathBuf::from(".")))
             }
         },
+        Command::Treecover { action } => match action {
+            TreecoverAction::Fetch {
+                dir,
+                source,
+                refresh,
+            } => treecover_fetch(&dir.unwrap_or_else(|| PathBuf::from(".")), source, refresh),
+        },
         Command::Osm { action } => match action {
             OsmAction::Import { dir, refresh } => {
                 osm_import(&dir.unwrap_or_else(|| PathBuf::from(".")), refresh)
@@ -355,7 +394,7 @@ fn new_project(dir: &Path, name: &str, center: (f64, f64), extent: f64) -> Resul
     }
     output::result(&format!("Created {}", file.display()));
     output::result(
-        "Next: `naves fetch` downloads a height model, the land cover, the OpenStreetMap data, a satellite image and the real weather of the map; your own files go into `sources.dem` and the other lists in `naves.toml`. Then run `naves build`.",
+        "Next: `naves fetch` downloads a height model, the land cover, the tree cover, the OpenStreetMap data, a satellite image and the real weather of the map; your own files go into `sources.dem` and the other lists in `naves.toml`. Then run `naves build`.",
     );
     Ok(())
 }
@@ -775,7 +814,9 @@ fn fetch_project(dir: &Path) -> Result<()> {
     let tiles = RealTiles::new(endpoints.dem);
     output::note(
         "Elevation from Mapterhorn (https://mapterhorn.com); land cover from ESA WorldCover \
-         (https://esa-worldcover.org/), CC BY 4.0; OpenStreetMap from the Overpass API \
+         (https://esa-worldcover.org/), CC BY 4.0; tree cover from the Copernicus Land Monitoring \
+         Service (https://land.copernicus.eu/), in Europe, and from Hansen Global Forest Change \
+         (https://glad.earthengine.app/view/global-forest-change), CC BY 4.0; OpenStreetMap from the Overpass API \
          (https://overpass-api.de/), © OpenStreetMap contributors, ODbL 1.0; imagery from Sentinel-2, \
          Copernicus Sentinel data; weather data by Open-Meteo.com (https://open-meteo.com/), CC BY 4.0",
     );
@@ -796,30 +837,14 @@ fn fetch_project(dir: &Path) -> Result<()> {
         if let Some(line) = kind.replaced_line() {
             output::result(&line);
         }
-        for file in &kind.gone {
-            output::result(&format!(
-                "{}: {} is missing (listed in {}); `{}` writes a new one",
-                kind.kind.name(),
-                file.display(),
-                kind.kind.field(),
-                kind.kind.command()
-            ));
+        for line in kind.gone_lines() {
+            output::result(&line);
         }
         if let Some(error) = &kind.failed {
             output::note(&format!("{}: failed: {error}", kind.kind.name()));
         }
-        let left_alone = kind.added.is_empty() && kind.failed.is_none() && !kind.kept.is_empty();
-        if left_alone {
-            let files: Vec<String> = kind
-                .kept
-                .iter()
-                .map(|file| file.display().to_string())
-                .collect();
-            output::note(&format!(
-                "{}: left alone ({} on disk)",
-                kind.kind.name(),
-                files.join(", ")
-            ));
+        if let Some(line) = kind.state_line() {
+            output::note(&line);
         }
     }
     match &report.weather {
@@ -834,12 +859,26 @@ fn fetch_project(dir: &Path) -> Result<()> {
     if !failed.is_empty() {
         bail!("the fetch failed for: {}", failed.join(", "));
     }
-    output::result(if report.nothing_to_fetch() {
+    output::result(closing_line(&report));
+    Ok(())
+}
+
+/// The last line of a `naves fetch` in which nothing failed.
+fn closing_line(report: &FetchReport) -> &'static str {
+    let tree_cover_added = report
+        .kinds
+        .iter()
+        .any(|kind| kind.kind == Kind::TreeCover && !kind.added.is_empty());
+    if report.nothing_to_fetch() {
         "Every input of the project is there; nothing to fetch."
+    } else if report.kinds.iter().any(KindOutcome::nothing_measured) {
+        "No tree cover is measured here; every other input is there, and `naves build` uses them."
+    } else if tree_cover_added {
+        "The project has every input now; `naves build` uses them. The tree cover is for the vegetation stage, \
+         which is not switched on yet."
     } else {
         "The project has every input now; `naves build` uses them."
-    });
-    Ok(())
+    }
 }
 
 /// The Open-Meteo API key from [`API_KEY_ENV`], or [`None`] when the variable is unset, empty or blank.
@@ -1084,6 +1123,46 @@ fn landcover_fetch(dir: &Path) -> Result<()> {
     Ok(())
 }
 
+/// `naves treecover fetch`: downloads the tree cover of the project and lists it in `sources.tree_cover`.
+fn treecover_fetch(dir: &Path, source: Option<TreecoverSource>, refresh: bool) -> Result<()> {
+    let project = Project::load(dir)?;
+    let source = source.map(|source| match source {
+        TreecoverSource::Eu => Source::Eu,
+        TreecoverSource::Hansen => Source::Hansen,
+    });
+    if source != Some(Source::Hansen) {
+        output::note(
+            "Tree cover in Europe from the Copernicus Land Monitoring Service (https://land.copernicus.eu/), Tree \
+             Cover Density 2018, data policy: full, open and free access; the share of the ground under crowns at 10 m",
+        );
+    }
+    if source != Some(Source::Eu) {
+        output::note(
+            "Tree cover from Hansen Global Forest Change (https://glad.earthengine.app/view/global-forest-change), \
+             CC BY 4.0; the share of the ground under crowns at 30 m",
+        );
+    }
+    let request = TreeCoverRequest { source, refresh };
+    let files = fetch_treecover(
+        dir,
+        &project,
+        &TreecoverEndpoints::default(),
+        &request,
+        &|line| {
+            output::note(line);
+        },
+    )?;
+    for file in &files {
+        output::result(&format!("Tree cover in {}", file.display()));
+    }
+    if !files.is_empty() {
+        output::result(
+            "naves.toml lists the files for the forests of the vegetation stage, which is not switched on yet.",
+        );
+    }
+    Ok(())
+}
+
 /// `naves imagery fetch`: downloads imagery for the project and lists it in `naves.toml`.
 fn imagery_fetch(dir: &Path, id: &str, request: &FetchRequest) -> Result<()> {
     let project = Project::load(dir)?;
@@ -1109,7 +1188,48 @@ fn imagery_fetch(dir: &Path, id: &str, request: &FetchRequest) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::year_of_day;
+    use naves_export::fetch_missing::{FetchReport, Kind, KindOutcome};
+
+    use super::{closing_line, year_of_day};
+
+    /// A run that asked for the tree cover and for nothing else, and got `added`.
+    fn tree_cover_run(added: &[&str]) -> FetchReport {
+        FetchReport {
+            kinds: vec![KindOutcome {
+                kind: Kind::TreeCover,
+                fetched: true,
+                kept: Vec::new(),
+                gone: Vec::new(),
+                replaced: Vec::new(),
+                added: added.iter().map(Into::into).collect(),
+                failed: None,
+            }],
+            weather: None,
+        }
+    }
+
+    #[test]
+    fn the_closing_line_claims_no_input_that_was_not_measured() {
+        assert_eq!(
+            closing_line(&tree_cover_run(&[])),
+            "No tree cover is measured here; every other input is there, and `naves build` uses them."
+        );
+        assert_eq!(
+            closing_line(&tree_cover_run(&["treecover/a.tif"])),
+            "The project has every input now; `naves build` uses them. The tree cover is for the vegetation \
+             stage, which is not switched on yet."
+        );
+    }
+
+    #[test]
+    fn the_closing_line_names_tree_cover_only_when_it_was_fetched() {
+        let mut report = tree_cover_run(&["dem/a.tif"]);
+        report.kinds[0].kind = Kind::Elevation;
+        assert_eq!(
+            closing_line(&report),
+            "The project has every input now; `naves build` uses them."
+        );
+    }
 
     #[test]
     fn year_of_day_reads_the_calendar() {

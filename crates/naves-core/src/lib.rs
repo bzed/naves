@@ -6,6 +6,7 @@
 pub mod bridgefit;
 pub mod bridgeground;
 pub mod bridgekind;
+mod byte_raster;
 pub mod catalog;
 pub mod checks;
 pub mod climate;
@@ -47,6 +48,7 @@ pub mod sideslope;
 pub mod smooth;
 pub mod surface;
 pub mod surround;
+pub mod treecover;
 pub mod validate;
 pub mod vegetation;
 pub mod weather;

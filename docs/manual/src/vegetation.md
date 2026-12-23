@@ -155,6 +155,44 @@ roads, buildings and the like, not those of a bush. The other candidates to judg
 `betulanana` and `betulahumilis` (Sakhal), are not part of the default: a boreal belt takes the cold climate's bushes
 of the tag file, and Sakhal's dwarf birch only once the tag file says every install has it.
 
+## Measured tree cover
+
+[`naves treecover fetch`](cli.md#naves-treecover-fetch) gets the share of the ground under crowns that satellites
+measured, and lists it in [`sources.tree_cover`](project-file.md#sourcestree_cover). In Europe it gets the
+[Copernicus data](credits.md#tree-cover-copernicus-tree-cover-density) of 10 m first and the worldwide Hansen data of
+30 m after it. The Copernicus data leaves out some dwarf pine (where its images cannot tell it from trees), so the
+dwarf-pine belt can come out barer than it is in reality. With the data the forest is as
+closed or open at each place as it is in reality. Without a listed file the density is random, as described in
+*Stands and crowns* below; a build with a forest says so once in its progress lines.
+
+**Where it is measured.** At a place, the first listed file with a measurement counts. The value of a forest cell is
+the mean of the measurements within a disc 50 m real across, over forest cells only, so that a meadow beside a wood
+does not thin its edge. A cell is measured if at least half of the forest cells of its disc are; elsewhere the density
+is random. Where the outline says forest, the cover is at least 10 %, except in the last stretch below the tree line
+and above it.
+
+**From cover to trees** (the default forest only; a `[[fill]]` `forest` of your own keeps its spacing and density).
+The closeness `k` of the crowns follows the cover. Below the cover that the loosest stand gives (about 60 %), trees are
+left out in clumps of about 30 m real, so that open woods have groups and gaps. At such a place the random closeness,
+`density_variation`, the thinning of cold and dry climates, the lower limit of 50 % cover, the thinning towards the
+tree line, the half density on slopes from 35 degrees and the close spacing of the dense stands are not used: the data
+already holds what they stand for. `density`, the band's `density`, the species, the age, the size limits, the slope
+limit of 45 degrees, the earthwork, the keep-free distances and the soft edge still apply.
+
+**The dwarf-pine belt.** Where a file with `low_growth = true` has measurements (within 5 km real), the belt covers as
+much ground as the largest value of all files says, on average over the 50 m disc. Without such data the **tree line**
+is taken from the highest measured trees: the top of the highest 50 m step of real height (of at least 5 ha) that has
+trees (30 % cover or more) on a tenth of its ground. It is used only if at least two such steps lie above it, it is no
+more than 400 m below the line of the profile, the `low_growth` data covers less than half of the map and the project
+has no `[[vegetation.band]]` of its own. The bands then end their trees there, and the belt above it is assumed: 30 %
+cover at the line, falling to nothing 150 m real higher, patchy by a seeded noise; where the data has more, the data
+counts. In a measured or assumed belt, a cover of 60 % or more is a closed thicket (on the profile that has thickets)
+and less gives patches that cover that share. Where the tree line cannot be taken this way and there is no
+`low_growth` data, the belt is as described above.
+
+The build writes the credit of every listed file to `ATTRIBUTION.txt` (see [Credits](credits.md)), and the report says
+how much was measured (see *The report*). A listed file that is missing or cannot be read stops the build.
+
 ## Stands and crowns
 
 The forest is not one even carpet. It consists of **stands**: a connected wood under 5 ha real is one stand, a larger
@@ -268,6 +306,9 @@ an edit of any object (`orphaned_edit`) and kept as an object of its own.
 | `followers_dropped_site` | where the line with the longest dropped part begins |
 | `line_gap_cells` | forest cells that closed over a line the build moved or left out |
 | `earthwork_cells` | ground cells that earthwork turned to rock or grass |
+| `density_measured_share` | the share of the forest cells whose tree cover is measured, 0 to 1; 0 without a tree cover file |
+| `density_by_source` | per listed tree cover file (by its path), the share of the forest cells where it is the first file with a measurement; counted before smoothing, so the shares need not add up to `density_measured_share` |
+| `tree_limit_m` | the real height of the highest measured trees where the tree line was moved to it, else `null` |
 
 ## Findings
 

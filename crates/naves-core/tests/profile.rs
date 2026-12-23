@@ -29,6 +29,7 @@ use naves_core::roadplace::{
 };
 use naves_core::sideslope::side_slopes;
 use proptest::prelude::*;
+use proptest::test_runner::RngSeed;
 use std::collections::BTreeMap;
 
 /// A terrain of `size` vertices, `cell` metres apart, with height `f(x, y)`.
@@ -455,6 +456,11 @@ fn giving_way_is_deterministic_and_leaves_roads_that_do_not_meet_alone() {
 }
 
 proptest! {
+    #![proptest_config(ProptestConfig {
+        rng_seed: RngSeed::Fixed(0x7072_6f66),
+        ..ProptestConfig::default()
+    })]
+
     #[test]
     fn grade_limit_holds(seed in any::<u64>(), family_index in 0usize..6) {
         let family = Family::ALL[family_index];

@@ -105,7 +105,7 @@ pub fn worldcover_url(base: &str, tile: &str) -> String {
 
 /// The agent the tiles are fetched with: `https` only, unless `base` is a plain `http` address (a mirror, or the
 /// server the tests run on this machine).
-fn agent_for(base: &str) -> ureq::Agent {
+pub(crate) fn agent_for(base: &str) -> ureq::Agent {
     ureq::Agent::config_builder()
         .https_only(!base.starts_with("http://"))
         .max_redirects(5)
@@ -118,7 +118,7 @@ fn agent_for(base: &str) -> ureq::Agent {
 }
 
 /// Whether `bytes` start with the magic of a TIFF file, either byte order.
-fn is_tiff(bytes: &[u8]) -> bool {
+pub(crate) fn is_tiff(bytes: &[u8]) -> bool {
     bytes.starts_with(b"II*\0") || bytes.starts_with(b"MM\0*")
 }
 
@@ -129,6 +129,27 @@ fn is_tiff(bytes: &[u8]) -> bool {
 /// [`FetchError::Http`] if the request fails or the answer is larger than [`MAX_TILE_BYTES`],
 /// [`FetchError::Service`] if the answer is not a GeoTIFF (an error page of the server, say).
 fn download(agent: &ureq::Agent, url: &str) -> Result<Vec<u8>, FetchError> {
+    let bytes = get_limited(agent, url, MAX_TILE_BYTES)?;
+    if !is_tiff(&bytes) {
+        return Err(FetchError::Service {
+            source_id: "WorldCover".to_string(),
+            why: format!("{url} is not a GeoTIFF; the server may have answered with an error page"),
+        });
+    }
+    Ok(bytes)
+}
+
+/// The body of a status 200 answer of at most `max_bytes` bytes, through three tries. `agent` is one of
+/// [`agent_for`].
+///
+/// # Errors
+///
+/// [`FetchError::Http`] if the request fails or the answer is larger than `max_bytes`.
+pub(crate) fn get_limited(
+    agent: &ureq::Agent,
+    url: &str,
+    max_bytes: u64,
+) -> Result<Vec<u8>, FetchError> {
     let response = with_tries(url, || {
         let response = agent.get(url).call()?;
         match response.status().as_u16() {
@@ -139,23 +160,17 @@ fn download(agent: &ureq::Agent, url: &str) -> Result<Vec<u8>, FetchError> {
     let mut body = response.into_body();
     let mut reader = body
         .with_config()
-        .limit(MAX_TILE_BYTES.saturating_add(1))
+        .limit(max_bytes.saturating_add(1))
         .reader();
     let mut bytes = Vec::new();
-    let mut limited = Limited::new(&mut bytes, MAX_TILE_BYTES);
+    let mut limited = Limited::new(&mut bytes, max_bytes);
     std::io::copy(&mut reader, &mut limited).map_err(|e| {
         if limited.exceeded {
-            too_large(url, MAX_TILE_BYTES)
+            too_large(url, max_bytes)
         } else {
             http_error(url, e)
         }
     })?;
-    if !is_tiff(&bytes) {
-        return Err(FetchError::Service {
-            source_id: "WorldCover".to_string(),
-            why: format!("{url} is not a GeoTIFF; the server may have answered with an error page"),
-        });
-    }
     Ok(bytes)
 }
 
@@ -164,7 +179,8 @@ fn download(agent: &ureq::Agent, url: &str) -> Result<Vec<u8>, FetchError> {
 /// each written atomically. `progress` gets short lines about every tile; it is only called from the calling
 /// thread. Returns the paths listed in `naves.toml` (relative, `/`-separated).
 ///
-/// `project` is what the window and the list come from; the file is only written when a tile is missing from
+/// `project` is what the window comes from; `naves.toml` is read again for the list, so that a change made during
+/// the download stays. It is only written when a tile is missing from
 /// `sources.land_cover`, and a failed fetch leaves `naves.toml` as it was (the tiles already written stay).
 ///
 /// # Errors
@@ -188,7 +204,8 @@ pub fn fetch_landcover(
     let agent = agent_for(base);
     let mut listed = Vec::with_capacity(tiles.len());
     for tile in &tiles {
-        let relative = PathBuf::from(LANDCOVER_DIR).join(worldcover_file(tile));
+        // always a slash: a project written on Windows must still find its files on Linux
+        let relative = PathBuf::from(format!("{LANDCOVER_DIR}/{}", worldcover_file(tile)));
         let path = project_dir.join(&relative);
         if path.is_file() {
             progress(&format!("{tile}: already there, not fetched again"));
@@ -202,7 +219,8 @@ pub fn fetch_landcover(
         listed.push(relative);
     }
 
-    let mut project = project.clone();
+    // read again: the project may have been changed while the tiles were downloaded
+    let mut project = Project::load(project_dir)?;
     let mut changed = false;
     for relative in &listed {
         if !project.sources.land_cover.contains(relative) {

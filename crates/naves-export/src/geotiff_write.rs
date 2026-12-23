@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! Writes fetched imagery as GeoTIFF: EPSG:4326, 8 bit RGB, DEFLATE, `NoData` 0; and fetched heights as
-//! one-band Float32 GeoTIFF in the same projection, DEFLATE, without a `NoData` tag.
+//! one-band Float32 GeoTIFF in the same projection, DEFLATE, without a `NoData` tag; and fetched tree cover as
+//! one-band 8-bit GeoTIFF, `NoData` 255.
 
 use std::io::{Cursor, Write};
 use std::path::Path;
@@ -33,6 +34,18 @@ pub struct DemMosaic {
     pub height: u32,
     /// The heights.
     pub data: Vec<f32>,
+}
+
+/// A one-band 8-bit raster of tree cover: `width * height` bytes, row 0 at the north. 0 to 100 is the share of the
+/// ground under crowns in percent, 255 is no measurement.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CoverMosaic {
+    /// Pixels per row.
+    pub width: u32,
+    /// Rows.
+    pub height: u32,
+    /// The values.
+    pub data: Vec<u8>,
 }
 
 /// `GDAL_NODATA`, the tag that says which value is no data.
@@ -70,14 +83,14 @@ fn check_box(bounds: GeoWindow) -> Result<(), FetchError> {
 }
 
 /// Encodes `data`, a `width` x `height` raster of `C` samples covering `bounds`, as an EPSG:4326 GeoTIFF in
-/// memory. `no_data_zero` adds the `GDAL_NODATA` tag with the value 0.
+/// memory. `no_data` adds the `GDAL_NODATA` tag with that value.
 fn encode<C>(
     path: &Path,
     width: u32,
     height: u32,
     bounds: GeoWindow,
     data: &[C::Inner],
-    no_data_zero: bool,
+    no_data: Option<&str>,
 ) -> Result<Vec<u8>, FetchError>
 where
     C: colortype::ColorType,
@@ -104,8 +117,8 @@ where
             .and_then(|()| tags.write_tag(Tag::ModelTiepointTag, &tie[..]))
             .and_then(|()| tags.write_tag(Tag::GeoKeyDirectoryTag, &keys[..]))
             .map_err(|e| tiff_error(path, &e))?;
-        if no_data_zero {
-            tags.write_tag(Tag::Unknown(GDAL_NODATA), "0")
+        if let Some(value) = no_data {
+            tags.write_tag(Tag::Unknown(GDAL_NODATA), value)
                 .map_err(|e| tiff_error(path, &e))?;
         }
         image.write_data(data).map_err(|e| tiff_error(path, &e))?;
@@ -160,7 +173,8 @@ pub fn write_rgb(path: &Path, rgb: &RgbMosaic, bounds: GeoWindow) -> Result<(), 
         )));
     }
     check_box(bounds)?;
-    let bytes = encode::<colortype::RGB8>(path, rgb.width, rgb.height, bounds, &rgb.data, true)?;
+    let bytes =
+        encode::<colortype::RGB8>(path, rgb.width, rgb.height, bounds, &rgb.data, Some("0"))?;
     write_atomic(path, &bytes)
 }
 
@@ -182,6 +196,34 @@ pub fn write_dem(path: &Path, dem: &DemMosaic, bounds: GeoWindow) -> Result<(), 
     }
     check_box(bounds)?;
     let bytes =
-        encode::<colortype::Gray32Float>(path, dem.width, dem.height, bounds, &dem.data, false)?;
+        encode::<colortype::Gray32Float>(path, dem.width, dem.height, bounds, &dem.data, None)?;
+    write_atomic(path, &bytes)
+}
+
+/// Writes `cover`, which covers `bounds`, to `path` as one-band 8-bit GeoTIFF (EPSG:4326, DEFLATE, `NoData` 255),
+/// atomically like [`write_rgb`]. The file has all its strips (it is not sparse).
+///
+/// # Errors
+///
+/// [`FetchError::Other`] for a mosaic of the wrong size or bounds that are not a box, [`FetchError::Io`] if the
+/// file cannot be written.
+pub fn write_cover(path: &Path, cover: &CoverMosaic, bounds: GeoWindow) -> Result<(), FetchError> {
+    if !grid_fits(cover.width, cover.height, cover.data.len(), 1) {
+        return Err(FetchError::Other(format!(
+            "tree cover of {} x {} pixels needs width x height values, not {}",
+            cover.width,
+            cover.height,
+            cover.data.len()
+        )));
+    }
+    check_box(bounds)?;
+    let bytes = encode::<colortype::Gray8>(
+        path,
+        cover.width,
+        cover.height,
+        bounds,
+        &cover.data,
+        Some("255"),
+    )?;
     write_atomic(path, &bytes)
 }

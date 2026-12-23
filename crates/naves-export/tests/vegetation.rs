@@ -28,7 +28,7 @@ use naves_core::edits::{
 use naves_core::heightmap::MapGeo;
 use naves_core::objects::ObjectId;
 use naves_core::objects::PlacedObject;
-use naves_core::project::{BandSetting, Project};
+use naves_core::project::{BandSetting, Project, TreeCoverFile};
 use naves_core::surface::SurfaceClass;
 use naves_core::validate::Rule;
 use naves_core::vegetation::bands::TreeLineProfile;
@@ -187,6 +187,57 @@ fn dem(slope: f64, base_m: f32) -> Vec<u8> {
         img.write_data(&data).unwrap();
     }
     cur.into_inner()
+}
+
+/// An 8-bit GeoTIFF on the pixel grid of [`dem`] from `west` on: every column has the value `value(column)`.
+fn cover_tiff(west: f64, value: impl Fn(u32) -> u8) -> Vec<u8> {
+    let (north, pixel) = (47.56, 0.00005);
+    let (columns, rows) = (600_u32, 400_u32);
+    let data: Vec<u8> = (0..rows)
+        .flat_map(|_| (0..columns).map(&value).collect::<Vec<_>>())
+        .collect();
+    let mut cur = Cursor::new(Vec::new());
+    {
+        let mut enc = TiffEncoder::new(&mut cur).unwrap();
+        let mut img = enc.new_image::<colortype::Gray8>(columns, rows).unwrap();
+        let keys: [u16; 16] = [1, 1, 0, 3, 1024, 0, 1, 2, 1025, 0, 1, 1, 2048, 0, 1, 4326];
+        img.encoder()
+            .write_tag(Tag::ModelPixelScaleTag, &[pixel, pixel, 0.0][..])
+            .unwrap();
+        img.encoder()
+            .write_tag(
+                Tag::ModelTiepointTag,
+                &[0.0, 0.0, 0.0, west, north, 0.0][..],
+            )
+            .unwrap();
+        img.encoder()
+            .write_tag(Tag::GeoKeyDirectoryTag, &keys[..])
+            .unwrap();
+        img.write_data(&data).unwrap();
+    }
+    cur.into_inner()
+}
+
+/// The west edge of [`dem`] and of the tree cover that lies on the map.
+const WEST: f64 = 12.96;
+
+/// An entry of `sources.tree_cover` named `treecover/<name>`, with the credit `Credit <name>`.
+fn listed(name: &str, licence: &str, non_commercial: bool) -> TreeCoverFile {
+    TreeCoverFile {
+        path: format!("treecover/{name}").into(),
+        attribution: format!("Credit {name}"),
+        licence: licence.to_string(),
+        non_commercial,
+        low_growth: false,
+    }
+}
+
+/// Writes `tiff` as the file of `entry`, lists it and saves the project.
+fn list_cover(proj: &Path, p: &mut Project, entry: TreeCoverFile, tiff: &[u8]) {
+    std::fs::create_dir_all(proj.join("treecover")).unwrap();
+    std::fs::write(proj.join(&entry.path), tiff).unwrap();
+    p.sources.tree_cover.push(entry);
+    p.save(proj).unwrap();
 }
 
 /// The forest of the map and the car park in it, in map metres (the road runs from west to east at about 300 m).
@@ -513,11 +564,11 @@ fn plants_digest(generated: &Generated) -> (usize, u64) {
 #[test]
 fn the_plants_of_the_test_map_are_those_of_before_the_floor_followed_the_stands() {
     let (_dir, _env, _proj, _p, generated) = planted();
-    assert_eq!(
-        plants_digest(&generated),
-        (5977, 11_871_482_254_755_423_282)
-    );
+    assert_eq!(plants_digest(&generated), PLANTS_DIGEST);
 }
+
+/// [`plants_digest`] of the test map without tree cover.
+const PLANTS_DIGEST: (usize, u64) = (5977, 11_871_482_254_755_423_282);
 
 fn staged_world(proj: &Path) -> EditableWorld {
     let bytes = std::fs::read(proj.join("build/staging/P/naves/worlds/test/test.wrp")).unwrap();
@@ -1886,4 +1937,328 @@ fn the_stage_hands_over_the_crowns() {
         // the closest stands keep 0.65 of the crowns (and 3 m: more than that for the narrow trees)
         assert!(nearest >= 0.65 - 1.0e-9, "{nearest} crowns apart");
     }
+}
+
+// --- measured tree cover ----------------------------------------------------------------------------------------------
+
+fn report_of(proj: &Path) -> serde_json::Value {
+    let text = std::fs::read_to_string(proj.join("build/report.json")).unwrap();
+    serde_json::from_str(&text).unwrap()
+}
+
+#[test]
+fn a_build_without_tree_cover_is_unchanged() {
+    let (_dir, env, proj, p) = setup();
+    assert_eq!(p.sources.tree_cover, []);
+    // with the stage: the plants as before there was tree cover, and nothing measured
+    let with = generate_with(&proj, &p, &env.tools(), on(), &quiet).unwrap();
+    assert_eq!(plants_digest(&with), PLANTS_DIGEST);
+    build_with(&proj, &env.tools(), on(), &quiet).unwrap();
+    let report = report_of(&proj);
+    let v = &report["vegetation"];
+    assert_eq!(v["density_measured_share"].as_f64(), Some(0.0), "{v}");
+    assert_eq!(v["density_by_source"], serde_json::json!({}));
+    assert_eq!(v.get("tree_limit_m"), Some(&serde_json::Value::Null));
+    // without it: the build as it was before the stage
+    let without = generate_with(&proj, &p, &env.tools(), off(), &quiet).unwrap();
+    build_with(&proj, &env.tools(), off(), &quiet).unwrap();
+    assert_eq!(off_digest(&without, &report_of(&proj)), OFF_DIGEST);
+}
+
+#[test]
+fn the_report_says_what_was_measured() {
+    let (_dir, env, proj, mut p) = setup();
+    // the west half from the first file, the rest from the second; the third lies far away
+    let centre = 300;
+    list_cover(
+        &proj,
+        &mut p,
+        listed("west.tif", "CC BY 4.0", false),
+        &cover_tiff(WEST, |c| if c < centre { 5 } else { 255 }),
+    );
+    list_cover(
+        &proj,
+        &mut p,
+        listed("all.tif", "CC BY 4.0", false),
+        &cover_tiff(WEST, |_| 5),
+    );
+    list_cover(
+        &proj,
+        &mut p,
+        listed("far.tif", "CC BY 4.0", false),
+        &cover_tiff(20.0, |_| 5),
+    );
+    build_with(&proj, &env.tools(), on(), &quiet).unwrap();
+    let report = report_of(&proj);
+    let v = &report["vegetation"];
+    let measured = v["density_measured_share"].as_f64().unwrap();
+    assert!(measured > 0.99, "{v}");
+    let by = &v["density_by_source"];
+    assert_eq!(by.as_object().unwrap().len(), 3, "{v}");
+    let west = by["treecover/west.tif"].as_f64().unwrap();
+    let all = by["treecover/all.tif"].as_f64().unwrap();
+    assert!((0.4..0.6).contains(&west), "{v}");
+    assert!((west + all - 1.0).abs() < 0.01, "{v}");
+    assert_eq!(by["treecover/far.tif"].as_f64(), Some(0.0), "{v}");
+    assert_eq!(v.get("tree_limit_m"), Some(&serde_json::Value::Null));
+    // and the trees follow it: 5 % (floored to 10 %) is far thinner than the random forest
+    let thin = generate_with(&proj, &p, &env.tools(), on(), &quiet).unwrap();
+    let trees = thin.vegetation_report.unwrap().by_fill["forest"];
+    p.sources.tree_cover.clear();
+    let random = generate_with(&proj, &p, &env.tools(), on(), &quiet).unwrap();
+    let before = random.vegetation_report.unwrap().by_fill["forest"];
+    assert!(trees * 2 < before, "{trees} of {before}");
+}
+
+/// Lists a non-commercial file, a CC BY 4.0 one and one that no place uses.
+fn list_three(proj: &Path, p: &mut Project) {
+    let cover = cover_tiff(WEST, |c| if c < 300 { 60 } else { 255 });
+    list_cover(proj, p, listed("own.tif", "Survey terms, NC", true), &cover);
+    let cover = cover_tiff(WEST, |_| 60);
+    list_cover(proj, p, listed("hansen.tif", "CC BY 4.0", false), &cover);
+    let cover = cover_tiff(20.0, |_| 60);
+    list_cover(
+        proj,
+        p,
+        listed("unused.tif", "Free and open", false),
+        &cover,
+    );
+}
+
+#[test]
+fn the_credits_name_the_tree_cover() {
+    let (_dir, env, proj, mut p) = setup();
+    list_three(&proj, &mut p);
+    // the licence is linked however it is spelled
+    let cover = cover_tiff(20.0, |_| 60);
+    list_cover(
+        &proj,
+        &mut p,
+        listed("dashes.tif", "cc-by-4.0", false),
+        &cover,
+    );
+    let out = build_with(&proj, &env.tools(), on(), &quiet).unwrap();
+    let text = std::fs::read_to_string(out.mod_dir.join("ATTRIBUTION.txt")).unwrap();
+    for block in [
+        "\nTree cover: Credit own.tif\nLicence: Survey terms, NC (non-commercial)\n",
+        "\nTree cover: Credit hansen.tif\nLicence: CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/)\n",
+        "\nTree cover: Credit unused.tif\nLicence: Free and open\n",
+        "\nTree cover: Credit dashes.tif\nLicence: cc-by-4.0 (https://creativecommons.org/licenses/by/4.0/)\n",
+    ] {
+        assert!(text.contains(block), "{block}: {text}");
+    }
+    assert!(
+        text.starts_with("NON-COMMERCIAL USE ONLY\nThe tree cover data"),
+        "{text}"
+    );
+    assert!(!text.contains("satellite images"), "{text}");
+    let mission = std::fs::read_to_string(out.mission_dir.join("ATTRIBUTION.txt")).unwrap();
+    assert_eq!(mission, text);
+    let mod_cpp = std::fs::read_to_string(out.mod_dir.join("mod.cpp")).unwrap();
+    assert!(mod_cpp.contains("Non-commercial use only"), "{mod_cpp}");
+    assert!(
+        out.warnings
+            .iter()
+            .any(|w| w.contains("tree cover") && w.contains("Credit own.tif")),
+        "{:?}",
+        out.warnings
+    );
+}
+
+#[test]
+fn with_the_stage_off_the_credits_do_not() {
+    let (_dir, env, proj, mut p) = setup();
+    list_three(&proj, &mut p);
+    // a file that is gone does not stop a build that does not read it
+    p.sources.tree_cover.push(listed("gone.tif", "NC", true));
+    p.save(&proj).unwrap();
+    let out = build_with(&proj, &env.tools(), off(), &quiet).unwrap();
+    let text = std::fs::read_to_string(out.mod_dir.join("ATTRIBUTION.txt")).unwrap();
+    assert!(!text.contains("Tree cover"), "{text}");
+    assert!(!text.contains("NON-COMMERCIAL"), "{text}");
+    let mod_cpp = std::fs::read_to_string(out.mod_dir.join("mod.cpp")).unwrap();
+    assert!(!mod_cpp.contains("Non-commercial"), "{mod_cpp}");
+    assert!(
+        !out.warnings.iter().any(|w| w.contains("non-commercial")),
+        "{:?}",
+        out.warnings
+    );
+    let generated = generate_with(&proj, &p, &env.tools(), off(), &quiet).unwrap();
+    assert_eq!(off_digest(&generated, &report_of(&proj)), OFF_DIGEST);
+}
+
+#[test]
+fn a_missing_tree_cover_file_stops_the_build() {
+    let (_dir, env, proj, mut p) = setup();
+    p.sources
+        .tree_cover
+        .push(listed("gone.tif", "CC BY 4.0", false));
+    p.save(&proj).unwrap();
+    let steps = std::cell::Cell::new(0);
+    let progress = |_: &str| steps.set(steps.get() + 1);
+    let error = generate_with(&proj, &p, &env.tools(), on(), &progress).unwrap_err();
+    assert!(error.to_string().contains("treecover/gone.tif"), "{error}");
+    assert!(
+        error.to_string().contains("cannot read the file"),
+        "{error}"
+    );
+    assert_eq!(steps.get(), 0, "found before any work");
+    // one that is no GeoTIFF
+    p.sources.tree_cover.clear();
+    list_cover(
+        &proj,
+        &mut p,
+        listed("broken.tif", "CC BY 4.0", false),
+        b"not a tiff",
+    );
+    let error = build_with(&proj, &env.tools(), on(), &quiet).unwrap_err();
+    assert!(
+        error.to_string().contains("treecover/broken.tif"),
+        "{error}"
+    );
+}
+
+/// The cells of the forest between `from` and `to` (map metres, west to east) with a deciduous floor.
+fn deciduous_between(g: &Generated, from: f64, to: f64) -> usize {
+    let cell = g.surfaces.cell_m;
+    let centres = |n: u32| (f64::from(n) + 0.5) * cell;
+    (0..g.surfaces.size)
+        .flat_map(|col| (0..g.surfaces.size).map(move |row| (centres(col), centres(row))))
+        .filter(|&(x, y)| {
+            (from..to).contains(&x)
+                && (FOREST.0..FOREST.1).contains(&y)
+                && g.surfaces.at(x, y) == SurfaceClass::ForestDeciduous
+        })
+        .count()
+}
+
+/// The tree cover of a map of [`dem`] with `slope` and `base_m`: 80 % below `trees_below_m` of height, 0 above.
+fn cover_below(slope: f64, base_m: f32, trees_below_m: f64) -> Vec<u8> {
+    cover_tiff(WEST, |c| {
+        let height = f64::from(base_m) + slope * f64::from(c) * 3.755;
+        if height < trees_below_m { 80 } else { 0 }
+    })
+}
+
+#[test]
+fn the_floor_uses_the_moved_tree_line() {
+    // a cold map: about 1010 m at x = 0 to 1510 m at x = 1000; the profile's line is at 1200 m, birch and spruce
+    // below it. The measured trees reach 1390 m, so the line moves to 1400 m.
+    let (slope, base_m) = (0.5, 700.0);
+    let (_dir, env, proj, mut p) = setup_with(Opts {
+        slope,
+        base_m,
+        climate: Climate::Cold,
+        ..Opts::default()
+    });
+    // 1320 m and more: above the old line whatever its wander and transition do
+    let (from, to) = (630.0, 750.0);
+    let unmoved = generate_with(&proj, &p, &env.tools(), on(), &quiet).unwrap();
+    assert_eq!(deciduous_between(&unmoved, from, to), 0);
+    list_cover(
+        &proj,
+        &mut p,
+        listed("hansen.tif", "CC BY 4.0", false),
+        &cover_below(slope, base_m, 1390.0),
+    );
+    let moved = generate_with(&proj, &p, &env.tools(), on(), &quiet).unwrap();
+    assert!(
+        deciduous_between(&moved, from, to) > 100,
+        "{}",
+        deciduous_between(&moved, from, to)
+    );
+    assert!(
+        !moved
+            .violations
+            .iter()
+            .any(|v| v.rule == Rule::TreeAboveTreeLine),
+        "{:?}",
+        moved.violations
+    );
+    // the planting follows: trees of the forest above the old line, counted in the moved band
+    let trees = |g: &Generated| {
+        g.vegetation
+            .iter()
+            .filter(|o| {
+                o.id.as_ref().unwrap().feature.starts_with("forest:")
+                    && o.model.contains("\\t_")
+                    && (from..to).contains(&o.x)
+            })
+            .count()
+    };
+    assert_eq!(trees(&unmoved), 0);
+    assert!(trees(&moved) > 20, "{}", trees(&moved));
+    let bands = |g: &Generated| g.vegetation_report.clone().unwrap().by_band;
+    assert!(bands(&unmoved).contains_key("below_1200m"));
+    let by_band = bands(&moved);
+    assert!(by_band.contains_key("below_1400m"), "{by_band:?}");
+    assert!(!by_band.contains_key("below_1200m"), "{by_band:?}");
+    build_with(&proj, &env.tools(), on(), &quiet).unwrap();
+    assert_eq!(
+        report_of(&proj)["vegetation"]["tree_limit_m"].as_f64(),
+        Some(1400.0)
+    );
+}
+
+/// The progress lines of a build of `p` that name the tree cover fetch.
+fn fetch_hints(proj: &Path, p: &Project, env: &FakeEnv, stages: Stages) -> usize {
+    let lines = std::cell::RefCell::new(Vec::new());
+    let progress = |line: &str| lines.borrow_mut().push(line.to_string());
+    generate_with(proj, p, &env.tools(), stages, &progress).unwrap();
+    lines
+        .into_inner()
+        .iter()
+        .filter(|l| l.contains("naves treecover fetch"))
+        .count()
+}
+
+#[test]
+fn the_build_says_once_that_the_density_is_random() {
+    let (_dir, env, proj, mut p) = setup();
+    assert_eq!(fetch_hints(&proj, &p, &env, on()), 1);
+    assert_eq!(fetch_hints(&proj, &p, &env, off()), 0);
+    // a map without forest has nothing to say
+    let mut ground = GroundEdits::default();
+    ground
+        .add_area(ground_square(
+            &p,
+            (500.0, 500.0),
+            500.0,
+            SurfaceClass::Grass,
+        ))
+        .unwrap();
+    ground.save(&proj).unwrap();
+    assert_eq!(fetch_hints(&proj, &p, &env, on()), 0);
+    std::fs::remove_file(proj.join("edits/ground.toml")).unwrap();
+    // nor does a project that lists a file
+    list_cover(
+        &proj,
+        &mut p,
+        listed("all.tif", "CC BY 4.0", false),
+        &cover_tiff(WEST, |_| 60),
+    );
+    assert_eq!(fetch_hints(&proj, &p, &env, on()), 0);
+}
+
+#[test]
+fn the_belt_is_assumed_above_the_highest_trees() {
+    // about 1780 m at x = 0 to 2380 m at x = 1000: the profile's belt covers 70 % of its ground, the assumed one
+    // above trees up to 2150 m at most 45 %
+    let (slope, base_m) = (0.6, 1400.0);
+    let (_dir, env, proj, mut p) = setup_with(Opts {
+        slope,
+        base_m,
+        ..Opts::default()
+    });
+    let high = |g: &Generated| belt_of(g).iter().filter(|o| o.x > 750.0).count();
+    let without = generate_with(&proj, &p, &env.tools(), on(), &quiet).unwrap();
+    list_cover(
+        &proj,
+        &mut p,
+        listed("hansen.tif", "CC BY 4.0", false),
+        &cover_below(slope, base_m, 2140.0),
+    );
+    let with = generate_with(&proj, &p, &env.tools(), on(), &quiet).unwrap();
+    let (without, with) = (high(&without), high(&with));
+    assert!(with * 2 < without, "{with} of {without}");
 }

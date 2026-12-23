@@ -14,8 +14,8 @@ use naves_core::heightmap::Heightmap;
 use naves_core::project::{Project, ProjectError, Scale};
 use naves_core::vegetation::bands::{
     Band, TreeLine, TreeLineProfile, Wander, band_for, default_bands, effective_height_m,
-    faces_away_from_sun, in_dense_stand, in_dwarf_patch, position_roll, project_bands, tree_line_m,
-    tree_may_grow_at,
+    faces_away_from_sun, in_dense_stand, in_dwarf_patch, is_belt, position_roll, project_bands,
+    tree_line_m, tree_may_grow_at, with_tree_line,
 };
 
 const SIZE: u32 = 256;
@@ -497,4 +497,30 @@ fn a_tree_does_not_grow_in_a_belt_between_two_tree_bands() {
     // the upper band's own upper limit used to let a tree stand in the belt
     assert!(!tree_may_grow_at(&bands, alpine, 800.0));
     assert!(tree_may_grow_at(&bands, alpine, 1100.0));
+}
+
+#[test]
+fn the_bands_end_at_the_new_line() {
+    let defaults = default_bands(Climate::Temperate);
+    let tops = |line: f64| -> Vec<f64> {
+        with_tree_line(&defaults, line)
+            .iter()
+            .map(|b| b.below_m)
+            .collect()
+    };
+    assert_eq!(tops(1700.0), [800.0, 1400.0, 1700.0, 1850.0]);
+    assert_eq!(tops(2600.0), [800.0, 1400.0, 1800.0, 2600.0, 2750.0]);
+    // exactly at the top of a band: the band above goes, none is left empty
+    assert_eq!(tops(1400.0), [800.0, 1400.0, 1550.0]);
+    // below the lowest band
+    assert_eq!(tops(500.0), [500.0, 650.0]);
+    assert_eq!(tops(f64::NAN), [800.0, 1400.0, 1800.0, 2000.0, 2300.0]);
+    // the trees and bushes are those of the bands that stay, and the belt is still the belt
+    let moved = with_tree_line(&defaults, 1700.0);
+    assert_eq!(moved[2].trees, defaults[2].trees);
+    assert!(is_belt(&moved[3]));
+    assert_eq!(moved[3].bushes, defaults[4].bushes);
+    assert_eq!(tree_line_m(&moved), Some(1700.0));
+    // again on bands that are cut already
+    assert_eq!(with_tree_line(&moved, 1700.0), moved);
 }

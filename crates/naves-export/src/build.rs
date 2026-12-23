@@ -17,6 +17,7 @@
 //! `staging`, the mod folder and `missions` are removed before every build, so nothing of an earlier
 //! build (a different grid size, an old PBO) ends up in the new mod. `<project>/secrets/` is never removed.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
 use std::path::{Path, PathBuf};
@@ -34,7 +35,7 @@ use naves_core::lot::{LotReport, SurfaceSource, centre};
 use naves_core::netclean::CleanReport;
 use naves_core::objects::{OverridesError, PlacedObject, piece_transform};
 use naves_core::profile::ProfileError;
-use naves_core::project::{ImageryFile, Project, ProjectError};
+use naves_core::project::{ImageryFile, Project, ProjectError, TreeCoverFile};
 use naves_core::reroute::{Candidate, RerouteReport, ZoneOutcome};
 use naves_core::roadplace::PlaceError;
 use naves_core::smooth::SmoothReport;
@@ -112,6 +113,9 @@ pub enum BuildError {
     /// The project's vegetation tag file is not valid.
     #[error(transparent)]
     Vegetation(#[from] naves_core::vegetation::tags::TagsError),
+    /// A tree cover file of the project is missing or cannot be read.
+    #[error(transparent)]
+    TreeCover(#[from] naves_core::treecover::TreeCoverError),
     /// The roads cannot be placed.
     #[error(transparent)]
     Place(#[from] PlaceError),
@@ -596,10 +600,60 @@ fn pack_mod(
     Ok(())
 }
 
-/// The notice that opens `ATTRIBUTION.txt` when a used imagery file does not allow commercial use.
-const NON_COMMERCIAL_NOTICE: &str = "NON-COMMERCIAL USE ONLY\n\
-    The satellite images of this map come from sources that do not allow commercial use (marked below).\n\
-    Do not use this map commercially without a licence from those sources.\n";
+/// The notice that opens `ATTRIBUTION.txt` when a used source does not allow commercial use; `what` names the data.
+fn non_commercial_notice(what: &str) -> String {
+    format!(
+        "NON-COMMERCIAL USE ONLY\n\
+         The {what} of this map come from sources that do not allow commercial use (marked below).\n\
+         Do not use this map commercially without a licence from those sources.\n"
+    )
+}
+
+/// A licence as the credits name it: CC BY 4.0 with the link to its text, which it asks for.
+fn linked_licence(licence: &str) -> Cow<'_, str> {
+    // (written with hyphens or in another case it is the same licence)
+    if licence.replace('-', " ").eq_ignore_ascii_case("CC BY 4.0") {
+        Cow::Owned(format!(
+            "{licence} (https://creativecommons.org/licenses/by/4.0/)"
+        ))
+    } else {
+        Cow::Borrowed(licence)
+    }
+}
+
+/// Appends a block `<heading>: <credit>` with its licence for every distinct entry of `(credit, licence,
+/// non-commercial)`: five scenes of one year are one block.
+fn credit_blocks<'a>(
+    text: &mut String,
+    heading: &str,
+    entries: impl Iterator<Item = (&'a str, Cow<'a, str>, bool)>,
+) {
+    let mut seen = Vec::new();
+    for entry in entries {
+        if seen.contains(&entry) {
+            continue;
+        }
+        let (attribution, licence, non_commercial) = &entry;
+        let mark = if *non_commercial {
+            " (non-commercial)"
+        } else {
+            ""
+        };
+        for part in [
+            "\n",
+            heading,
+            ": ",
+            attribution,
+            "\nLicence: ",
+            licence,
+            mark,
+            "\n",
+        ] {
+            text.push_str(part);
+        }
+        seen.push(entry);
+    }
+}
 
 /// Added under the notice when a used licence is share-alike.
 const SHARE_ALIKE_LINE: &str =
@@ -619,13 +673,21 @@ fn attribution(
     osm: bool,
     osm_dates: Option<&(String, String)>,
     imagery: &[ImageryFile],
+    tree_cover: &[TreeCoverFile],
     weather: Option<&RealWeather>,
 ) -> String {
     use std::fmt::Write as _;
     let mut text = String::new();
-    if imagery.iter().any(|f| f.non_commercial) {
-        text.push_str(NON_COMMERCIAL_NOTICE);
-        if imagery.iter().any(|f| licence_has(&f.licence, "SA")) {
+    let images = imagery.iter().any(|f| f.non_commercial);
+    let what = match (images, tree_cover.iter().any(|f| f.non_commercial)) {
+        (true, true) => Some("satellite images and tree cover data"),
+        (true, false) => Some("satellite images"),
+        (false, true) => Some("tree cover data"),
+        (false, false) => None,
+    };
+    if let Some(what) = what {
+        text.push_str(&non_commercial_notice(what));
+        if images && imagery.iter().any(|f| licence_has(&f.licence, "SA")) {
             text.push_str(SHARE_ALIKE_LINE);
         }
         text.push('\n');
@@ -637,8 +699,10 @@ fn attribution(
          European Union and ESA; all rights reserved\n",
     );
     if land_cover {
+        text.push_str("\nLand cover: ESA WorldCover, ");
+        text.push_str(&linked_licence("CC BY 4.0"));
         text.push_str(
-            "\nLand cover: ESA WorldCover, CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/)\n\
+            "\n\
              © ESA WorldCover project 2021 / Contains modified Copernicus Sentinel data (2021) processed by ESA\n\
              WorldCover consortium\n",
         );
@@ -657,34 +721,28 @@ fn attribution(
              shared alike.\n",
         );
     }
-    // one entry per distinct credit: five scenes of one year are one line
-    let mut seen: Vec<(&str, &str, bool)> = Vec::new();
-    for file in imagery {
-        let key = (
-            file.attribution.as_str(),
-            file.licence.as_str(),
-            file.non_commercial,
-        );
-        if seen.contains(&key) {
-            continue;
-        }
-        seen.push(key);
-        let mark = if file.non_commercial {
-            " (non-commercial)"
-        } else {
-            ""
-        };
-        for part in [
-            "\nSatellite images: ",
-            file.attribution.as_str(),
-            "\nLicence: ",
-            file.licence.as_str(),
-            mark,
-            "\n",
-        ] {
-            text.push_str(part);
-        }
-    }
+    credit_blocks(
+        &mut text,
+        "Satellite images",
+        imagery.iter().map(|f| {
+            (
+                f.attribution.as_str(),
+                Cow::Borrowed(f.licence.as_str()),
+                f.non_commercial,
+            )
+        }),
+    );
+    credit_blocks(
+        &mut text,
+        "Tree cover",
+        tree_cover.iter().map(|f| {
+            (
+                f.attribution.as_str(),
+                linked_licence(&f.licence),
+                f.non_commercial,
+            )
+        }),
+    );
     if let Some(real) = weather {
         if real.source == WEATHER_SOURCE {
             // the table of the fetch: the credits its licence asks for
@@ -705,13 +763,15 @@ fn attribution(
 }
 
 /// `mod.cpp`: the name and the overview that the launcher shows.
-fn mod_cpp(project: &Project, imagery: &[ImageryFile]) -> String {
+fn mod_cpp(project: &Project, imagery: &[ImageryFile], tree_cover: &[TreeCoverFile]) -> String {
     let name: String = project
         .name
         .chars()
         .map(|c| if c.is_control() { ' ' } else { c })
         .collect();
-    let restriction = if imagery.iter().any(|f| f.non_commercial) {
+    let non_commercial =
+        imagery.iter().any(|f| f.non_commercial) || tree_cover.iter().any(|f| f.non_commercial);
+    let restriction = if non_commercial {
         " Non-commercial use only: see ATTRIBUTION.txt."
     } else {
         ""
@@ -741,6 +801,7 @@ fn write_credits(
         generated.used_osm,
         osm_dates.as_ref(),
         imagery,
+        &generated.used_tree_cover,
         weather,
     );
     write_file(&layout.new_mod.join("ATTRIBUTION.txt"), credits.as_bytes())?;
@@ -748,12 +809,27 @@ fn write_credits(
     write_file(&mission_dir.join("ATTRIBUTION.txt"), credits.as_bytes())?;
     write_file(
         &layout.new_mod.join("mod.cpp"),
-        mod_cpp(project, imagery).as_bytes(),
+        mod_cpp(project, imagery, &generated.used_tree_cover).as_bytes(),
     )
 }
 
 /// Imagery coverage of the map below this gets no warning.
 const IMAGERY_UNCOVERED_WARN_SHARE: f64 = 0.01;
+
+/// The warning that `what` comes from sources (their credits) that do not allow commercial use, if there are any.
+fn non_commercial_warning<'a>(
+    what: &str,
+    credits: impl Iterator<Item = &'a str>,
+) -> Option<String> {
+    let credits: Vec<&str> = credits.collect();
+    (!credits.is_empty()).then(|| {
+        format!(
+            "the {what} use non-commercial sources ({}): the map may only be used non-commercially, \
+             see ATTRIBUTION.txt",
+            credits.join("; ")
+        )
+    })
+}
 
 /// A navigation mesh made for the terrain from before the roads is out of date.
 fn navmesh_warning(layout: &Layout, generated: &Generated) -> Option<String> {
@@ -1603,18 +1679,21 @@ pub fn build_with(
             ));
         }
     }
-    let non_commercial: Vec<&str> = used_imagery
-        .iter()
-        .filter(|f| f.non_commercial)
-        .map(|f| f.attribution.as_str())
-        .collect();
-    if !non_commercial.is_empty() {
-        warnings.push(format!(
-            "the satellite images use non-commercial sources ({}): the map may only be used non-commercially, \
-             see ATTRIBUTION.txt",
-            non_commercial.join("; ")
-        ));
-    }
+    warnings.extend(non_commercial_warning(
+        "satellite images",
+        used_imagery
+            .iter()
+            .filter(|f| f.non_commercial)
+            .map(|f| f.attribution.as_str()),
+    ));
+    warnings.extend(non_commercial_warning(
+        "tree cover data",
+        generated
+            .used_tree_cover
+            .iter()
+            .filter(|f| f.non_commercial)
+            .map(|f| f.attribution.as_str()),
+    ));
     layout.clean()?;
 
     progress("Writing the world and converting the images");

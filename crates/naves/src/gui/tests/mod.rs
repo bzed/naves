@@ -353,6 +353,39 @@ fn land_cover_files_are_listed() {
 }
 
 #[test]
+fn the_sources_list_the_tree_cover_files() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = project(root.path());
+    let mut app = app(root.path(), &dir);
+    {
+        let mut harness = gui_harness(&mut app);
+        harness.run_steps(4);
+        assert!(harness.query_by_label("Tree cover").is_some());
+        // land cover, tree cover and OpenStreetMap
+        assert_eq!(harness.query_all_by_label("None.").count(), 3);
+    }
+    app.form
+        .project
+        .sources
+        .tree_cover
+        .push(naves_core::project::TreeCoverFile {
+            path: "treecover/measured.tif".into(),
+            attribution: "credit".to_string(),
+            licence: "CC BY 4.0".to_string(),
+            non_commercial: false,
+            low_growth: false,
+        });
+    let mut harness = gui_harness(&mut app);
+    harness.run_steps(4);
+    assert!(harness.query_by_label("measured.tif").is_some());
+    // level 2 lists the sources of the ground, the tree cover among them
+    harness.get_by_label("Ground").click();
+    step_until(&mut harness, |h| h.query_by_label("Soil").is_some());
+    assert!(harness.query_by_label("Tree cover").is_some());
+    assert!(harness.query_by_label("measured.tif").is_some());
+}
+
+#[test]
 fn a_project_without_sources_says_what_the_ground_follows() {
     let root = tempfile::tempdir().unwrap();
     let dir = project(root.path());

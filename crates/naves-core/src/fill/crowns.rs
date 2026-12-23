@@ -46,6 +46,9 @@ pub struct StandSpacing {
     pub key: u64,
     /// The closeness k of the stand, before the density and the area's factor are applied.
     pub closeness: f64,
+    /// The closeness and the share of the place come from measured tree cover: the steep slope, which the data
+    /// already knows, does not halve the share.
+    pub measured: bool,
 }
 
 /// The kept trees of the asked tiles: tile, then the index of the area that owns them and the tree.
@@ -476,7 +479,7 @@ fn spots_of(
             stand: stand.key,
             keep: None,
             scale: None,
-            steep: slope >= preset.half_density_from_deg,
+            steep: !stand.measured && slope >= preset.half_density_from_deg,
             alive: true,
             usable: true,
             covered: false,

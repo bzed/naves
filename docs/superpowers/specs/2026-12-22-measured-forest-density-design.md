@@ -89,12 +89,16 @@ Above the limit there is a belt, but it is thin: it has faded out 100 to 200 m h
 (2000 m) is 100 m too high for two of the areas and 150 to 250 m too low for the others.
 
 **Licences.** Hansen: CC BY 4.0, commercial use and changes allowed, with credit, licence link and a note of changes.
-EU: the data policy of the Copernicus Land Monitoring Service (<https://land.copernicus.eu/en/data-policy>) gives "full, open
-and free access" on three conditions: name the source, say that the data was changed, do not suggest an endorsement by
-the EU. The page and the catalogue record of the product
-could not be read on 2026-12-22 (404 and 503, for the maintainer too). **The licence and the DOI for the credit are checked
-before the EU source is implemented** (maintainer, 2026-12-22): this is the first task of the plan. If the licence does not
-fit, Hansen is used in Europe as well.
+EU: the user manual of the product (page 55, read on 2026-12-22) says: "The products can be used following the
+Copernicus full free and open data policy, which allows the use of the products also for any commercial purpose", and
+derived products "are owned by the end users". The data policy (<https://land.copernicus.eu/en/data-policy>) sets three
+conditions: name the source, say that the data was changed, do not suggest an endorsement by the EU. **The maintainer
+said yes to its use on 2026-12-23.** The quotes, the DOI, the credit and the meaning of the values are in
+`docs/research/2026-11-06-imagery-sources.md`, section "Tree cover".
+
+The same manual (page 13) leaves "Dwarf pine / green alder in alpine areas" out of the tree covered area "if no tree cover
+can be detected from the 10m imagery". A 0 of EU high up can therefore also be dwarf pine that was not counted. Section 5.5
+keeps reading it as no belt, as the maintainer knows the area of the example; to be judged in the game.
 
 ## 4. Approaches
 
@@ -115,8 +119,8 @@ percent, everything above 100 is **no measurement**. The project lists the files
 ```toml
 [[sources.tree_cover]]
 path = "treecover/eu_tcd_2018.tif"
-attribution = "Generated using European Union's Copernicus Land Monitoring Service information; changed by Náves"
-licence = "Copernicus Land Monitoring Service data policy, free and open"
+attribution = "Generated using European Union's Copernicus Land Monitoring Service information, https://doi.org/10.2909/486f77da-d605-423e-93a9-680760ab6791; © European Union, Copernicus Land Monitoring Service 2018, European Environment Agency (EEA); changed by Náves"
+licence = "Copernicus Land Monitoring Service data policy: full, open and free access (https://land.copernicus.eu/en/data-policy)"
 low_growth = true
 
 [[sources.tree_cover]]
