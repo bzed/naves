@@ -1190,3 +1190,39 @@ fn a_file_that_cannot_be_written_is_not_blamed_on_the_source() {
         assert!(!error.to_string().contains("--source"), "{error}");
     }
 }
+
+#[test]
+fn a_setting_changed_during_the_download_is_kept() {
+    let server = Server::serve(World::new(400, |_, _| 80), Behaviour::Ranges);
+    let (dir, project) = project_dir(example_project());
+    // the editor saves at once, while the fetch still holds the project it was given
+    let change = |line: &str| {
+        if line.starts_with("wrote ") {
+            let mut edited = Project::load(dir.path()).unwrap();
+            edited.name = "Renamed".to_string();
+            edited.save(dir.path()).unwrap();
+        }
+    };
+    fetch_treecover_with_tiles(
+        dir.path(),
+        &project,
+        &Endpoints {
+            eu: NOWHERE,
+            hansen: &server.base,
+        },
+        &TreeCoverRequest {
+            source: Some(Source::Hansen),
+            refresh: false,
+        },
+        &change,
+        TileShape {
+            side: 400,
+            block: 4096,
+            max_bytes: 1 << 30,
+        },
+    )
+    .unwrap();
+    let saved = Project::load(dir.path()).unwrap();
+    assert_eq!(saved.name, "Renamed");
+    assert_eq!(saved.sources.tree_cover.len(), 1);
+}
