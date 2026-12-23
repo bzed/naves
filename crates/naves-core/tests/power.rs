@@ -2131,3 +2131,99 @@ fn from_segment(p: (f64, f64), a: (f64, f64), b: (f64, f64)) -> f64 {
     let t = (((p.0 - a.0) * dx + (p.1 - a.1) * dy) / (dx * dx + dy * dy)).clamp(0.0, 1.0);
     (p.0 - a.0 - t * dx).hypot(p.1 - a.1 - t * dy)
 }
+
+#[test]
+fn a_free_pole_past_the_end_of_a_built_road_stays() {
+    let lines = straight(&[(280.0, 500.0), (340.0, 500.0), (400.0, 499.0)]);
+    // the road was drawn to x = 400 and built to x = 390
+    let net = poles(
+        &lines,
+        &road(
+            &[(100.0, 500.0), (400.0, 500.0)],
+            &[(100.0, 500.0), (390.0, 500.0)],
+        ),
+    );
+    sound(&net);
+    let p = pole(&net, "power/node/3/0");
+    assert!(!p.moved, "{p:?}");
+}
+
+#[test]
+fn a_lower_arm_points_to_its_line_when_the_spans_differ() {
+    let mut s = Scene::default();
+    s.node(9, 200.0, 200.0);
+    s.pole(1, 203.5, 219.7);
+    s.pole(2, 261.3, 251.4);
+    s.pole(3, 230.0, 252.0);
+    s.minor(10, &[1, 9]);
+    s.minor(20, &[9, 2]);
+    s.minor(30, &[3, 9]);
+    let net = poles(&s.lines(), &Surroundings::default());
+    sound(&net);
+    assert_eq!(pole(&net, "power/node/9/0").model, J_PATH);
+    arms_face_their_lines(&net);
+}
+
+#[test]
+fn a_joint_faces_a_moved_neighbour_where_it_stands() {
+    let mut s = Scene::default();
+    s.node(9, 200.0, 200.0);
+    s.pole(1, 180.0, 200.0);
+    s.pole(2, 220.0, 200.0);
+    s.pole(3, 200.0, 240.0);
+    s.minor(10, &[1, 9]);
+    s.minor(20, &[9, 2]);
+    s.minor(30, &[3, 9]);
+    // the eastern pole steps aside to the north
+    let house = square(KeepKind::PlacedModel, 208.0, 188.0, 235.0, 202.0);
+    let net = poles(&s.lines(), &house);
+    let east = pole(&net, "power/node/2/0").at;
+    assert!(east.1 > 202.0, "{east:?}");
+    // z halves the angle between the two arms: it turns from north by half of what the eastern arm rose
+    let want = -(east.1 - 200.0).atan2(east.0 - 200.0) / 2.0;
+    let j = pole(&net, "power/node/9/0");
+    assert!((j.yaw - want).abs() < 1e-3, "{j:?} {want}");
+}
+
+#[test]
+fn a_span_up_to_126_m_is_joined_before_the_line_is_cut() {
+    let lines = straight(&[
+        (100.0, 100.0),
+        (140.0, 100.0),
+        (185.0, 100.0),
+        (260.0, 100.0),
+    ]);
+    let mut s = square(KeepKind::WaterBank, 120.0, 60.0, 165.0, 140.0);
+    s.merge(square(KeepKind::Lot, 150.0, 60.0, 189.5, 140.0));
+    let net = poles(&lines, &s);
+    sound(&net);
+    assert_eq!(
+        (net.poles.len(), net.dropped, net.interruptions.len()),
+        (3, 1, 0),
+        "{net:#?}"
+    );
+    assert!((90.0..=126.0).contains(&longest(&net)), "{}", longest(&net));
+}
+
+#[test]
+fn a_dropped_pole_is_moved_after_all_before_a_longer_span_is_joined() {
+    // a sharp bend: the second pole is dropped at first, as its neighbours are 78 m apart; then the third finds no
+    // place, and the first and the last are 148 m apart
+    let lines = straight(&[
+        (100.0, 100.0),
+        (185.0, 100.0),
+        (150.0, 160.0),
+        (150.0, 240.0),
+    ]);
+    let mut s = square(KeepKind::Lot, 150.0, 80.0, 189.5, 125.0);
+    s.merge(square(KeepKind::WaterBank, 112.0, 130.0, 180.0, 190.0));
+    let net = poles(&lines, &s);
+    sound(&net);
+    assert_eq!(
+        pole_ids(&net),
+        ["power/node/1/0", "power/node/2/0", "power/node/4/0"],
+        "{net:#?}"
+    );
+    assert_eq!(net.interruptions, Vec::new());
+    assert!(longest(&net) <= 126.0, "{}", longest(&net));
+}

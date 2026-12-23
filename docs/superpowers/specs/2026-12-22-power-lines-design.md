@@ -143,7 +143,8 @@ byte the one of today, including the strips.
    - sideways, up to 4 m;
    - it is dropped, if the joined span is at most 90 m (`line`: 300 m).
 
-   A move keeps both spans at 90 m where there is room, and is at most 126 m where dropping does not help either.
+   A move keeps both spans at 90 m where there is room. Where neither that nor dropping the pole within 90 m helps, a
+   move may make spans of up to 126 m, and after that a dropped pole may leave a joined span of up to 126 m.
 
    If nothing works, the line ends there with end poles on both sides, and the build reports it.
 5. A pole stands upright. Its foot goes to the lowest terrain height under its base, so that no edge floats on a slope.

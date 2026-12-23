@@ -20,8 +20,11 @@ use search::Field;
 
 type Point = (f64, f64);
 
-/// A joined span over this is not made by dropping a pole (design 5.3, small lines); the margin is rounding.
-const JOINED_MAX_M: f64 = 90.0 + 1e-6;
+/// A pole is dropped without trying longer spans if that joins its neighbours within this (design 5.3, small
+/// lines); the margin is rounding.
+const JOINED_SOFT_M: f64 = 90.0 + 1e-6;
+/// The longest span that dropping a pole may make, where no move helps.
+const JOINED_MAX_M: f64 = 126.0 + 1e-6;
 /// A pole that moved this far counts as moved.
 const MOVED_M: f64 = 0.01;
 
@@ -261,9 +264,58 @@ fn gap_around(
     (gap, ends)
 }
 
+/// Moves the poles that were dropped to keep the spans at 90 m, where the poles around them turned out farther
+/// apart than that: longer spans by a move come before a longer joined span.
+fn refill(run: &Run, plan: &mut Plan, field: &mut Field) {
+    let count = run.stops.len();
+    // the next stop that stands after each one; only stops already passed are placed below
+    let mut after = vec![None; count];
+    let mut next = None;
+    for i in (0..count).rev() {
+        if let Some(slot) = after.get_mut(i) {
+            *slot = next;
+        }
+        if standing(run, plan, i).is_some() {
+            next = Some(i);
+        }
+    }
+    // the first that stands, which follows the last one on a ring
+    let mut first = next;
+    let mut before = (run.ring)
+        .then(|| (0..count).rev().find(|&i| standing(run, plan, i).is_some()))
+        .flatten();
+    for i in 0..count {
+        let following = after
+            .get(i)
+            .copied()
+            .flatten()
+            .or(first.filter(|_| run.ring));
+        if standing(run, plan, i).is_none()
+            && planned(run, plan, i).is_some_and(|n| n.droppable)
+            && let Some((a, b)) = before.zip(following)
+            && a != b
+            && let Some((from, to)) = standing(run, plan, a).zip(standing(run, plan, b))
+            && distance(from, to) > JOINED_SOFT_M
+        {
+            let around: Vec<usize> = [a, b]
+                .into_iter()
+                .filter_map(|j| run.stops.get(j).map(|s| s.node))
+                .collect();
+            if let Some(stop) = run.stops.get(i) {
+                field.place(plan, stop.node, &around, false);
+            }
+        }
+        if standing(run, plan, i).is_some() {
+            before = Some(i);
+            first = Some(first.map_or(i, |f| f.min(i)));
+        }
+    }
+}
+
 /// Turns the gaps of a run into joined spans or interruptions. The poles beside an interruption are made end poles;
 /// one that finds no place as one is part of the gap.
 fn resolve(run: &Run, plan: &mut Plan, field: &mut Field) -> Linked {
+    refill(run, plan, field);
     let count = run.stops.len();
     // the stops after which the line is cut: every dead stop of an interruption
     let mut cut = vec![false; count];
@@ -364,7 +416,8 @@ fn linked(run: &Run, plan: &Plan, cut: &[bool]) -> Linked {
 
 /// The poles of the small lines, placed clear of what is built, and the spans between them (design 5.3). A pole in
 /// the way is moved where both its spans stay at 90 m (91 m for a step to the side), else dropped if that joins
-/// its neighbours within 90 m, else moved where its spans stay at 126 m; only then is the line interrupted. Lines of
+/// its neighbours within 90 m, else moved where its spans stay at 126 m, else dropped if that joins its neighbours
+/// within 126 m; only then is the line interrupted. Lines of
 /// high voltage are counted as dropped. The result does not depend on the order of `lines`.
 #[must_use]
 pub fn place_poles(lines: &[PowerLine], ground: &PoleGround<'_>) -> PowerNet {

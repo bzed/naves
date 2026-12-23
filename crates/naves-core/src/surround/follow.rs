@@ -10,7 +10,9 @@
 
 use std::collections::BTreeMap;
 
-use super::{ExclusionMask, KeepKind, LineKind, Surroundings, keep_free_m, segment_distance};
+use super::{
+    ExclusionMask, KeepKind, LineKind, RUN_JOIN_M, Surroundings, keep_free_m, segment_distance,
+};
 use crate::fill::Form;
 
 /// A feature follows a line that was this near to it, in real metres (times the horizontal scale).
@@ -101,13 +103,9 @@ impl SegGrid {
         self.nearest_of(at, reach_m, |seg| only_line.is_none_or(|l| l == seg.line))
     }
 
-    /// As [`SegGrid::nearest`], of the segments that `fits`.
-    fn nearest_of(
-        &self,
-        at: Point,
-        reach_m: f64,
-        fits: impl Fn(&Seg) -> bool,
-    ) -> Option<(u32, Point, Point, f64)> {
+    /// The segments in the buckets within `reach_m` of `at`, each once, in the order they were added: all that
+    /// come that near, and some that do not.
+    fn ids_near(&self, at: Point, reach_m: f64) -> Vec<u32> {
         let (i0, i1) = (bucket_of(at.0 - reach_m), bucket_of(at.0 + reach_m));
         let (j0, j1) = (bucket_of(at.1 - reach_m), bucket_of(at.1 + reach_m));
         let mut ids: Vec<u32> = Vec::new();
@@ -120,8 +118,18 @@ impl SegGrid {
         }
         ids.sort_unstable();
         ids.dedup();
+        ids
+    }
+
+    /// As [`SegGrid::nearest`], of the segments that `fits`.
+    fn nearest_of(
+        &self,
+        at: Point,
+        reach_m: f64,
+        fits: impl Fn(&Seg) -> bool,
+    ) -> Option<(u32, Point, Point, f64)> {
         let mut best: Option<(u32, Point, Point, f64)> = None;
-        for id in ids {
+        for id in self.ids_near(at, reach_m) {
             let Some(seg) = self.segs.get(id as usize) else {
                 continue;
             };
@@ -199,13 +207,12 @@ impl Followers {
         let (line, on, dir, d) = self.original.nearest_of(at, reach_m, parallel)?;
         let half_m = self.lines.get(line as usize)?.half_m;
         // the foot of `at` on the line of some segment of this course lies on the segment, as near as the nearest
-        let inside = self.original.segs.iter().any(|s| {
-            let length = (s.b.0 - s.a.0).hypot(s.b.1 - s.a.1);
-            let t = (at.0 - s.a.0) * s.dir.0 + (at.1 - s.a.1) * s.dir.1;
-            s.line == line
-                && (-SAME_FOOT_M..=length + SAME_FOOT_M).contains(&t)
-                && segment_distance(at, s.a, s.b) <= d + SAME_FOOT_M
-        });
+        let inside = self
+            .original
+            .ids_near(at, reach_m + SAME_FOOT_M)
+            .into_iter()
+            .filter_map(|id| self.original.segs.get(id as usize))
+            .any(|s| s.line == line && foot_on(s, at, d));
         Some(Course {
             line,
             on,
@@ -221,6 +228,27 @@ impl Followers {
         self.built
             .nearest(on, FOLLOW_SEARCH_M, Some(line))
             .map(|(_, at, _, _)| at)
+    }
+
+    /// The point of the line as built that `at` lies beside; `None` where `at` is past an end of it, or no line was
+    /// built within [`FOLLOW_SEARCH_M`].
+    pub(crate) fn built_beside(&self, line: u32, at: Point) -> Option<Point> {
+        let (_, on, dir, _) = self.built.nearest(at, FOLLOW_SEARCH_M, Some(line))?;
+        // the foot of a point beside a segment is square to it
+        if ((at.0 - on.0) * dir.0 + (at.1 - on.1) * dir.1).abs() <= SAME_FOOT_M {
+            return Some(on);
+        }
+        // at a bend another segment goes on from here
+        let ends = self
+            .built
+            .ids_near(on, RUN_JOIN_M)
+            .into_iter()
+            .filter_map(|id| self.built.segs.get(id as usize))
+            .filter(|s| s.line == line)
+            .flat_map(|s| [s.a, s.b])
+            .filter(|p| (p.0 - on.0).hypot(p.1 - on.1) <= RUN_JOIN_M)
+            .count();
+        (ends > 1).then_some(on)
     }
 
     /// Where a tree at `at` goes with `course`, to the side `side` (1 left of its direction, -1 right).
@@ -244,6 +272,14 @@ impl Followers {
 
 /// How far a foot may be off the end of a segment and still count as on it.
 const SAME_FOOT_M: f64 = 1e-6;
+
+/// Whether the foot of `at` on the line of `s` lies on the segment, at most `d` from `at`.
+fn foot_on(s: &Seg, at: Point, d: f64) -> bool {
+    let length = (s.b.0 - s.a.0).hypot(s.b.1 - s.a.1);
+    let t = (at.0 - s.a.0) * s.dir.0 + (at.1 - s.a.1) * s.dir.1;
+    (-SAME_FOOT_M..=length + SAME_FOOT_M).contains(&t)
+        && segment_distance(at, s.a, s.b) <= d + SAME_FOOT_M
+}
 
 /// A course of the OpenStreetMap beside a point.
 #[derive(Debug, Clone, Copy)]
@@ -538,4 +574,73 @@ pub fn follow_line(
     }
     close(&mut run, &mut out);
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::BuiltLine;
+    use super::*;
+
+    /// Numbers in `0..1` from a fixed seed.
+    struct Seeded(u64);
+
+    impl Seeded {
+        fn next(&mut self) -> f64 {
+            self.0 = self
+                .0
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            f64::from(u32::try_from(self.0 >> 32).unwrap_or(0)) / f64::from(u32::MAX)
+        }
+    }
+
+    #[test]
+    fn the_course_beside_a_point_is_the_one_a_full_scan_finds() {
+        let mut random = Seeded(7);
+        let mut lines = Vec::new();
+        for _ in 0..60 {
+            let mut at = (600.0 * random.next(), 600.0 * random.next());
+            let original: Vec<Point> = (0..12)
+                .map(|_| {
+                    at = (
+                        at.0 + 80.0 * random.next() - 40.0,
+                        at.1 + 80.0 * random.next() - 40.0,
+                    );
+                    at
+                })
+                .collect();
+            lines.push(BuiltLine {
+                id: String::new(),
+                kind: LineKind::Road,
+                built: vec![original.clone()],
+                original,
+                half_width_m: 3.0,
+            });
+        }
+        let followers = Followers::new(&Surroundings {
+            lines,
+            kept: Vec::new(),
+        });
+        let (mut beside, mut past) = (0, 0);
+        for _ in 0..3000 {
+            let at = (600.0 * random.next(), 600.0 * random.next());
+            let angle = std::f64::consts::TAU * random.next();
+            let along = (angle.cos(), angle.sin());
+            let Some(course) = followers.course_near(at, 15.0, along, 0.866) else {
+                continue;
+            };
+            let full = followers
+                .original
+                .segs
+                .iter()
+                .any(|s| s.line == course.line && foot_on(s, at, course.d));
+            assert_eq!(course.inside, full, "{at:?}");
+            if full {
+                beside += 1;
+            } else {
+                past += 1;
+            }
+        }
+        assert!(beside > 100 && past > 50, "{beside} {past}");
+    }
 }

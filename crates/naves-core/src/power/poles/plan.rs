@@ -166,7 +166,11 @@ fn heading(to: Point) -> f64 {
 pub(super) fn joint_heading(at: Point, pair: [Point; 2], third: Point) -> (f64, Point) {
     let [plus, minus] = pair;
     let to_third = unit(at, third).unwrap_or((0.0, 1.0));
-    let along = unit(minus, plus).unwrap_or((to_third.1, -to_third.0));
+    // the mean of the two directions of the line, not the chord: the spans may differ
+    let along = unit(at, plus)
+        .zip(unit(at, minus))
+        .and_then(|(p, m)| unit(m, p))
+        .unwrap_or((to_third.1, -to_third.0));
     // z is x turned left
     let mut z = (-along.1, along.0);
     if z.0 * to_third.0 + z.1 * to_third.1 < 0.0 {

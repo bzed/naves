@@ -431,9 +431,9 @@ impl Field {
         let Some(home) = self.homes.get(n).copied().flatten() else {
             return true;
         };
-        // too far from the road to have crossed it
+        // past the end of the road, or too far from it, there is no side of it
         self.followers
-            .built_at(home.course.line(), p)
+            .built_beside(home.course.line(), p)
             .is_none_or(|centre| dot((p.0 - centre.0, p.1 - centre.1), home.normal) > 0.0)
     }
 
@@ -535,7 +535,7 @@ impl Field {
 
     /// Places node `n`, wired to `around`, or leaves it without a place: with spans of 90 m where there is room,
     /// else, unless dropping it joins its neighbours (`joinable`), with longer ones.
-    fn place(&mut self, plan: &mut Plan, n: usize, around: &[usize], joinable: bool) {
+    pub(super) fn place(&mut self, plan: &mut Plan, n: usize, around: &[usize], joinable: bool) {
         let found = self.find(plan, n, around, SOFT).or_else(|| {
             (!joinable)
                 .then(|| self.find(plan, n, around, HARD))
