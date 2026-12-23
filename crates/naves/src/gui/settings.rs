@@ -47,7 +47,7 @@ impl SettingsForm {
     pub fn commit(&mut self) -> bool {
         // a file that cannot be read has nothing to keep; the save replaces it, as it always did
         if let Ok(saved) = Project::load(&self.dir) {
-            keep_fetched(&mut self.project, &self.on_file, saved);
+            keep_fetched(&mut self.project, &mut self.on_file, saved);
         }
         match self.project.save(&self.dir) {
             Ok(()) => {
@@ -64,11 +64,13 @@ impl SettingsForm {
 }
 
 /// Puts into `form` what a fetch writes (the lists of sources, the real weather) as `saved` has it, wherever
-/// `form` still holds what `on_file` held.
-fn keep_fetched(form: &mut Project, on_file: &Project, saved: Project) {
+/// `form` still holds what `on_file` held. What is taken goes into `on_file` too: the save may be refused, and the
+/// form still has not changed it.
+fn keep_fetched(form: &mut Project, on_file: &mut Project, saved: Project) {
     macro_rules! keep {
         ($($list:ident),*) => {$(
             if form.sources.$list == on_file.sources.$list {
+                on_file.sources.$list.clone_from(&saved.sources.$list);
                 form.sources.$list = saved.sources.$list;
             }
         )*};
@@ -77,6 +79,11 @@ fn keep_fetched(form: &mut Project, on_file: &Project, saved: Project) {
     let fetched = real(&saved);
     keep!(dem, land_cover, osm, imagery, tree_cover);
     if real(form) == real(on_file) && real(form) != fetched {
+        on_file
+            .weather
+            .get_or_insert_default()
+            .real
+            .clone_from(&fetched);
         form.weather.get_or_insert_default().real = fetched;
     }
 }
@@ -141,6 +148,26 @@ mod tests {
         assert_eq!(
             Project::load(dir.path()).unwrap().sources.dem,
             Vec::<PathBuf>::new()
+        );
+    }
+
+    #[test]
+    fn a_second_fetch_is_not_lost_after_a_refused_change() {
+        let (dir, mut form) = form();
+        let list = |name: &str| {
+            let mut fetched = Project::load(dir.path()).unwrap();
+            fetched.sources.dem = vec![name.into()];
+            fetched.save(dir.path()).unwrap();
+        };
+        list("dem/a.tif");
+        form.project.scale.horizontal = 3.0;
+        assert!(!form.commit());
+        list("dem/b.tif");
+        form.project.scale.horizontal = 0.5;
+        assert!(form.commit());
+        assert_eq!(
+            Project::load(dir.path()).unwrap().sources.dem,
+            vec![PathBuf::from("dem/b.tif")]
         );
     }
 
