@@ -23,6 +23,8 @@ All notable changes to this project are documented here. The format follows
   run and over the part it covers, with new causes: a knot, a detour, another water, the map's edge and a line that
   would cross itself. A limit of a move is named only for a line that moved away from the other one, and a hold also
   beside its place, as far as the line's tightest bend keeps it from leaving it.
+  The two ends of a road of at most 30 m between two junctions move at most 15 % of its length against each other, so
+  that it stays drivable and its junctions keep their angles.
   A short connector across a river area takes the river's width, no longer its length along the river, and a water
   area that holds or wraps a road is named as its cause.
 

@@ -147,6 +147,12 @@ const JOINT_COST: f64 = 1.0;
 /// end is the node exactly.
 const AT_NODE_M: f64 = 1e-6;
 
+/// The longest road whose ends are bound against each other ([`Params::short_links`]), in metres.
+pub const SHORT_LINK_M: f64 = 30.0;
+
+/// The most the two ends of a short link may move against each other, as a share of its length.
+pub const SHORT_LINK_SWING: f64 = 0.15;
+
 /// How the solve is posed: spec 5.3's two passes and the retry of the second.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Params {
@@ -156,6 +162,11 @@ pub struct Params {
     pub rail_slope_per_m: f64,
     /// How much of its tightest arc a moved railway may use: 1.0, or 1.5 on the retry.
     pub rail_radius_factor: f64,
+    /// Whether the short links are bound: the two ends of a free road of at most [`SHORT_LINK_M`] between two nodes move
+    /// at most [`SHORT_LINK_SWING`] of its length against each other, in each of the two map directions. A short link whose
+    /// ends move apart swings round its own middle: no pieces fit it (a `road_gap`), and the arms at its nodes meet it at
+    /// other angles than drawn (a `join_without_junction`).
+    pub short_links: bool,
 }
 
 impl Params {
@@ -164,6 +175,7 @@ impl Params {
         rails_free: false,
         rail_slope_per_m: 1.0 / 25.0,
         rail_radius_factor: 1.0,
+        short_links: false,
     };
 
     /// The second pass of spec 5.3: the rail is freed as a whole, moving no more than 1 m in 25 m and no tighter than its
@@ -172,6 +184,7 @@ impl Params {
         rails_free: true,
         rail_slope_per_m: 1.0 / 25.0,
         rail_radius_factor: 1.0,
+        short_links: false,
     };
 
     /// The retry of the second pass: 1 m in 50 m and 1.5 times the tightest arc.
@@ -179,6 +192,7 @@ impl Params {
         rails_free: true,
         rail_slope_per_m: 1.0 / 50.0,
         rail_radius_factor: 1.5,
+        short_links: false,
     };
 }
 
@@ -309,6 +323,9 @@ pub fn solve(
         }
     }
     joint_rows(&mut problem, &moves, &free);
+    if params.short_links {
+        link_rows(&mut problem, members, &walks, &nodes);
+    }
     bend_rows(&mut problem, members, &moves, params);
     corner_rows(&mut problem, members, &moves, params);
     node_bend_rows(&mut problem, members, &moves, &nodes);
@@ -1206,6 +1223,41 @@ fn joint_rows(problem: &mut Problem, moves: &Moves<'_>, free: &[Vec<bool>]) {
                 );
             }
         }
+    }
+}
+
+/// The rows of the short links ([`Params::short_links`]): the two ends of each move little against each other. An end whose
+/// node does not move counts as moved by nothing.
+fn link_rows(
+    problem: &mut Problem,
+    members: &[Member],
+    walks: &[Walked],
+    nodes: &BTreeMap<i64, Node>,
+) {
+    for (member, walk) in members.iter().zip(walks) {
+        let [a, b] = member.nodes;
+        let length = walk.along_m.last().copied().unwrap_or(0.0);
+        if member.kind != Kind::Road || !member.free || a == b || length > SHORT_LINK_M {
+            continue;
+        }
+        // both ends at a node of the group: a dead end is no junction that another line meets
+        let (Some(first), Some(second)) = (nodes.get(&a), nodes.get(&b)) else {
+            continue;
+        };
+        let most = SHORT_LINK_SWING * length;
+        let terms = match (first.moved, second.moved) {
+            (Some(one), Some(two)) => [
+                vec![(one.0, 1.0), (two.0, -1.0)],
+                vec![(one.1, 1.0), (two.1, -1.0)],
+            ],
+            (Some(one), None) | (None, Some(one)) => [vec![(one.0, 1.0)], vec![(one.1, 1.0)]],
+            (None, None) => continue,
+        };
+        problem.rows.extend(terms.map(|terms| Row {
+            terms,
+            lo: -most,
+            hi: most,
+        }));
     }
 }
 

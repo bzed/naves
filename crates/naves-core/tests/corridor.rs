@@ -5060,3 +5060,47 @@ fn a_sample_moves_no_further_than_its_limit() {
     assert!(solved.moved_m[1] <= 1.0 + 1e-3, "{:?}", solved.moved_m);
     assert!(solved.moved_m[1] > 0.5, "{:?}", solved.moved_m);
 }
+
+/// How far the ends of a road of `length_m` between two junctions move against each other, in metres along x and y: the
+/// road runs north from a junction 5 m beside a track, which needs 9 m of room there, so that the near junction is pushed
+/// north and the far one stays.
+fn link_swing(length_m: f64, short_links: bool) -> (f64, f64) {
+    let far = 5.0 + length_m;
+    let road = |id: &str, line: Vec<(f64, f64)>, nodes| Member::road(id, line, nodes, 6.0, 12.0);
+    let members = [
+        Member::rail("track", across(-200.0, 200.0, 0.0), NONE, 5.0, 115.0),
+        road("west", across(-120.0, 0.0, 5.0), [NO_NODE, 1]),
+        road(
+            "link",
+            (0..=4_u32)
+                .map(|k| (0.0, 5.0 + length_m * f64::from(k) / 4.0))
+                .collect(),
+            [1, 2],
+        ),
+        road("east", across(0.0, 120.0, far), [2, NO_NODE]),
+    ];
+    let params = Params {
+        short_links,
+        ..Params::FIRST
+    };
+    let s = solve(&members, &[], None, params).unwrap();
+    let moved = |node: i64, y: f64| {
+        let to = s.nodes.get(&node).copied().unwrap_or((0.0, y));
+        (to.0, to.1 - y)
+    };
+    let (a, b) = (moved(1, 5.0), moved(2, far));
+    ((b.0 - a.0).abs(), (b.1 - a.1).abs())
+}
+
+#[test]
+fn a_short_link_s_ends_move_little_against_each_other() {
+    let free = link_swing(20.0, false);
+    assert!(free.1 > 3.1, "without the rule the ends swing {free:?}");
+    let bound = link_swing(20.0, true);
+    assert!(
+        bound.0 <= 3.01 && bound.1 <= 3.01,
+        "the ends swing {bound:?}"
+    );
+    // a longer road is not bound
+    assert_eq!(link_swing(40.0, true), link_swing(40.0, false));
+}

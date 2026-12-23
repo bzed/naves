@@ -889,6 +889,10 @@ whole, so that the track keeps its 6 m to the road's edge with the road's own ve
   other where they were clear before is given back. Beside water the room a slope takes between the two follows the
   move: a line that would end higher over the water asks more room there. The water levels are worked out afterwards, on the moved lines. With the rail stage off
   the step runs for roads and water alone.
+- **Short links keep their direction** (with the water stage on). The two ends of a road of at most 30 m between two
+  junctions move at most 15 % of its length against each other, east-west and north-south each: a short piece of road
+  whose ends move apart turns round its own middle, no road pieces fit it and the roads at its junctions meet it at
+  other angles than drawn (`road_gap`, `join_without_junction`).
 - **Then the railway moves as a whole.** Where a group of lines still lacks more than 20 m² of room, the railway of the
   group is solved again with its track free as one line: it bends away from the roads with a taper at its ends, by at most
   8 m, and the stretches joined to it through plain two-way nodes bend with it (a switch ends the chain and stays fixed), and the track is fitted again on the moved line. The move is kept only where that fit leaves out no stretch and

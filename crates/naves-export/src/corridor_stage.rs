@@ -527,6 +527,11 @@ fn solve_dry_rounds(
     rounds: usize,
 ) -> Result<Solution, CorridorError> {
     let _span = tracing::debug_span!("fn.corridor.solve_dry").entered();
+    // short links are bound with reaches only: without water the step moves as it did
+    let params = Params {
+        short_links: guard.reaches,
+        ..params
+    };
     let mut held: Vec<Member> = members.to_vec();
     // the places each member is short are worked out when a road has moved further than the slack alone allows: no move
     // shorter than that can be a detour, and the measure is a full pass over the group
