@@ -60,7 +60,8 @@ A line that leaves such a place at a small angle to another one gets its tower f
 the other line's wires: about 18 m at 20 degrees, at most 60 m. Where the line bends close to the meeting point, the
 angle is that towards the first point of the line that is farther away than the tower; the points before it are left
 out. Below about 6 degrees even that is not enough: the
-line may get no wires (finding `power_span_without_wires`), and the other line's wires may run through its tower.
+line may get no wires (finding `power_span_without_wires`), and the other line's wires may run through its tower
+(finding [`power_wire_through_tower`](troubleshooting.md#power-lines)).
 
 Poles and towers stand upright, face the middle of the two directions of their line, and their foot is on the lowest
 ground under them.

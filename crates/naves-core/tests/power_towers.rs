@@ -690,15 +690,23 @@ fn two_side_lines_close_to_each_other_stand_apart() {
 
 #[test]
 fn a_very_shallow_third_line_stands_60_m_out() {
-    for degrees in [4.0, 0.0] {
+    use Rule::{PowerSpanWithoutWires as NoWires, PowerWireThroughTower as Through};
+    // at 0 degrees the far towers of the two lines stand in each other's wires too
+    for (degrees, expected) in [
+        (4.0, vec![NoWires, Through]),
+        (0.0, vec![NoWires, Through, Through]),
+    ] {
         let built = World::flat().build(&side_lines(&[degrees]), &[]);
         let tower = own_tower(&built.net, 30);
         assert!((distance(tower.at, (500.0, 500.0)) - 60.0).abs() < 0.01);
-        let wired = built.net.spans.iter().all(|s| s.wired);
-        assert!(
-            (wired && nearest_wire_m(&built.net, tower, 30) >= 0.5) || !built.violations.is_empty(),
-            "{degrees}: neither clear nor told of"
+        // no room: the third line loses its wires, and those of the through line run through its tower
+        let rules: Vec<Rule> = built.violations.iter().map(|v| v.rule).collect();
+        assert_eq!(rules, expected, "{degrees}: {:?}", built.violations);
+        assert_eq!(
+            built.violations[1].message,
+            "The wires of the power line of way 21 run through the tower power/node/1/way/30/0 of way 30; move the tower or edit the line"
         );
+        assert!(distance(built.violations[1].at, tower.at) < 0.01);
     }
 }
 
@@ -762,6 +770,74 @@ fn a_side_line_with_no_site_far_enough_is_too_short() {
     let built = World::flat().build(&bent_side_line(&[(507.0, 502.5)]), &[]);
     assert_eq!(built.net.poles.len(), through);
     assert_eq!(count(&built, Rule::PowerLineInterrupted), 1);
+}
+
+fn through(built: &PowerBuilt) -> Vec<&str> {
+    built
+        .violations
+        .iter()
+        .filter(|v| v.rule == Rule::PowerWireThroughTower)
+        .map(|v| v.message.as_str())
+        .collect()
+}
+
+#[test]
+fn wires_through_a_tower_are_told_of() {
+    for degrees in [1.0, 4.5, 5.0] {
+        let built = World::flat().build(&side_lines(&[degrees]), &[]);
+        // the far towers stand close too at these angles; here the one beside the joint counts
+        let told = through(&built)
+            .into_iter()
+            .filter(|m| m.contains("the tower power/node/1/way/30/0 of way 30"))
+            .count();
+        assert_eq!(told, 1, "{degrees}: {:?}", built.violations);
+    }
+}
+
+#[test]
+fn a_small_line_close_past_a_tower_is_told_of() {
+    let mut s = east(&[200.0, 400.0]);
+    s.node(50, 401.5, 440.0, "pole");
+    s.node(51, 401.5, 560.0, "pole");
+    s.way(30, "minor_line", &[50, 51]);
+    let built = World::flat().build(&s, &[]);
+    assert_eq!(
+        through(&built),
+        [
+            "The wires of the power line of way 30 run through the tower power/node/2/0 of way 20; move the tower or edit the line"
+        ],
+        "{:?}",
+        built.violations
+    );
+}
+
+#[test]
+fn parallel_large_lines_too_close_are_told_of() {
+    let mut s = east(&[200.0, 400.0]);
+    large(&mut s, 21, 10, &[(260.0, 503.0), (460.0, 503.0)]);
+    let built = World::flat().build(&s, &[]);
+    let told = through(&built);
+    assert!(!told.is_empty(), "{:?}", built.violations);
+    assert!(told.iter().all(|m| m.contains("way 2")), "{told:?}");
+}
+
+#[test]
+fn an_ordinary_joint_crossing_or_bend_tells_of_no_tower() {
+    let mut crossing = east(&[200.0, 500.0]);
+    crossing.node(50, 350.0, 460.0, "pole");
+    crossing.node(51, 350.0, 540.0, "pole");
+    crossing.way(30, "minor_line", &[50, 51]);
+    let scenes = [
+        three(),
+        side_lines(&[20.0]),
+        side_lines(&[60.0, 75.0]),
+        crossing,
+        line_at(&[(300.0, 500.0), (500.0, 500.0), (400.0, 660.0)]),
+    ];
+    for scene in scenes {
+        let built = World::flat().build(&scene, &[]);
+        assert_eq!(through(&built), Vec::<&str>::new());
+    }
 }
 
 #[test]

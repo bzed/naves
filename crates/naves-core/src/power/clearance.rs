@@ -365,6 +365,16 @@ pub(super) fn cross_cell(v: f64) -> i64 {
     c
 }
 
+/// The cells of the index that the box around the line from `a` to `b` covers, widened by `reach`.
+pub(super) fn cells_along(a: Point, b: Point, reach: f64) -> impl Iterator<Item = (i64, i64)> {
+    let range = move |p: f64, q: f64| {
+        let low = cross_cell(p.min(q) - reach);
+        let high = cross_cell(p.max(q) + reach).min(low + CROSS_CELLS_MAX);
+        low..=high
+    };
+    range(a.0, b.0).flat_map(move |x| range(a.1, b.1).map(move |y| (x, y)))
+}
+
 /// The pairs of wired spans that come near each other on the map, the smaller index first.
 pub(super) fn neighbouring(net: &PowerNet) -> BTreeSet<(usize, usize)> {
     let mut cells: BTreeMap<(i64, i64), Vec<usize>> = BTreeMap::new();
@@ -373,18 +383,10 @@ pub(super) fn neighbouring(net: &PowerNet) -> BTreeSet<(usize, usize)> {
         let Some((a, b)) = net.poles.get(span.from.0).zip(net.poles.get(span.to.0)) else {
             continue;
         };
-        let reach = arm_reach_m(span.class);
-        let range = |p: f64, q: f64| {
-            let low = cross_cell(p.min(q) - reach);
-            let high = cross_cell(p.max(q) + reach).min(low + CROSS_CELLS_MAX);
-            low..=high
-        };
-        for x in range(a.at.0, b.at.0) {
-            for y in range(a.at.1, b.at.1) {
-                let found = cells.entry((x, y)).or_default();
-                pairs.extend(found.iter().map(|&other| (other, i)));
-                found.push(i);
-            }
+        for cell in cells_along(a.at, b.at, arm_reach_m(span.class)) {
+            let found = cells.entry(cell).or_default();
+            pairs.extend(found.iter().map(|&other| (other, i)));
+            found.push(i);
         }
     }
     pairs

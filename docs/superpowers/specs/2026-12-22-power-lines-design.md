@@ -223,6 +223,9 @@ The same goes for models the user placed: poles avoid them, and a wire that pass
   interrupted there, and the build says so.
 - `report.json` gets a section `power`: length, poles, added, moved and dropped poles, wires, spans without wires. The build gives findings
   for an interrupted line and for a span without wires; only the build gives them (there is no `naves validate` command yet).
+  Wires of spans that pass through the box of a `Power_HV_Tower` they do not end at (the model's half box, turned with the
+  tower, from foot to tip, tested against the sagging curve) give one finding per tower (`power_wire_through_tower`) that names the
+  tower's line and the others. The wires stay and nothing is placed differently. Wooden poles are not checked.
 - The models are unpacked for binarize from the user's install, as the road and plant models are. The mod ships none.
 
 ### 5.9 Together with the forest density plan

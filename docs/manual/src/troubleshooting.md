@@ -192,6 +192,12 @@ another line too closely, and nothing the build tried helped; or your edit left 
 replaced a joint pole, where lines meet, by a plain one, on which the third line cannot hang. A missing wire is better
 than one that stops a truck. Move one of the two to higher ground, or restore the one you replaced.
 
+**`power_wire_through_tower` (warning)**
+The wires of one power line run through a high-voltage tower they do not end at: two lines run too close or cross right
+at a tower, or a line leaves a meeting point at so small an angle that its tower cannot stand clear. There is one
+finding for each tower; it names the lines. The wires and the tower are built all the same: move the tower, or edit the
+line so that it keeps away. Wooden poles are not checked.
+
 **`power_wire_low` (warning)**
 After an edit of yours a wire hangs lower than it should (6 m over a road, lot or bridge deck, 7 m over a rail, 5 m
 over the ground, 1 m over another line) or, on a small line, is longer than the 126 m of the official maps. It is built all the same:
