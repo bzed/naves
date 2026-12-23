@@ -244,7 +244,8 @@ impl Explain<'_> {
             .collect();
         for (end, node) in member.nodes.iter().enumerate() {
             let at = if end == 0 { 0.0 } else { length };
-            if *node == NO_NODE || !lies_as_drawn(member, drawn, at, false) {
+            // whether the end itself stays is asked below, with the holds of the arms: an end of the line is no edge of a hold
+            if *node == NO_NODE {
                 continue;
             }
             for (arm, line) in self.members.iter().zip(self.drawn) {

@@ -5095,6 +5095,26 @@ mod tests {
         )
     }
 
+    /// A road whose end at the node has moved 0.7 m, what the sampling explains at the edge of a hold and nowhere else: the
+    /// arm's hold at the node holds nothing on it.
+    #[test]
+    fn an_end_that_moved_is_not_held_by_an_arm_of_its_node() {
+        let arm = || Member {
+            holds: vec![crossing_hold(0.0, 100.0)],
+            ..Member::road("arm", along_x(0.0, 100.0, 0.0), [NO_NODE, 7], 6.0, 12.0)
+        };
+        let line = |end: f64| -> Vec<Pt> {
+            (0..=300)
+                .map(|x| {
+                    let d = f64::from(x);
+                    (100.0 + d, -(end + d * d / 24.0).min(3.0))
+                })
+                .collect()
+        };
+        assert_ne!(bend_parts_of(line(0.0), Vec::new(), Some(arm())), []);
+        assert_eq!(bend_parts_of(line(0.7), Vec::new(), Some(arm())), []);
+    }
+
     #[test]
     fn a_hold_of_an_arm_is_named_behind_the_node_it_holds() {
         let arm = Member {

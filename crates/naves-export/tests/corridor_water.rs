@@ -528,6 +528,11 @@ fn a_culvert_s_pipes_lie_where_the_moved_stream_crosses() {
     let plain = run_on(&ground, &features, &network, &drawn, false, false);
     assert_eq!(places.len(), culvert_places(&plain).len());
     assert_eq!(places.len(), 1, "{:?}", fitted.bridges);
+    // On the built line itself. The stream is held at the crossing, so the step leaves it only the solve's own remainder
+    // of some 0.3 mm from the drawn line there; that is all that tells the two apart, and the second assertion says so
+    // the day it is gone and the first one tells nothing any more
+    assert!(distance(places[0], &line) < 1e-6, "{places:?}");
+    assert!(distance(places[0], &STREAM) > 1e-6, "{places:?}");
 }
 
 #[test]

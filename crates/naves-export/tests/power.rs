@@ -1117,3 +1117,94 @@ fn a_power_pole_keeps_off_a_railway_the_build_moved() {
         );
     }
 }
+
+/// A project with a stream from west to east at 500 m north and, 1 m from its line, a road held by `naves:keep=yes`, so
+/// that the corridor step moves the stream about 5.7 m south; a `minor_line` is drawn along where the stream is built.
+fn moved_stream_map() -> Map {
+    let map = Map::new(Opts { osm: false, ..ALL });
+    let proj = &map.proj;
+    let mut nodes = Vec::new();
+    let mut put = |id: i64, x: f64, y: f64| nodes.push((id, lat_of(y), lon_of(x)));
+    put(100, 100.0, STREAM_Y_M);
+    put(110, 900.0, STREAM_Y_M);
+    put(1010, 300.0, STREAM_Y_M + 4.0);
+    put(1011, 700.0, STREAM_Y_M + 4.0);
+    for (k, id) in (0..5_u32).zip(700..) {
+        put(id, 380.0 + 60.0 * f64::from(k), STREAM_Y_M - STREAM_MOVE_M);
+    }
+    let ways = vec![
+        (100, vec![100, 110], vec![("waterway", "stream")]),
+        (101, vec![1010, 1011], vec![("highway", "secondary")]),
+        (70, (700..705).collect(), vec![("power", "minor_line")]),
+    ];
+    std::fs::write(proj.join("osm/map.osm.pbf"), pbf(&nodes, &ways)).unwrap();
+    let mut p = Project::load(proj).unwrap();
+    p.sources.osm = vec!["osm/map.osm.pbf".into()];
+    p.save(proj).unwrap();
+    naves_export::osm_import::import(proj, &p, false).unwrap();
+    let mut edits = WayEdits::default();
+    edits.ways.push(WayEdit {
+        id: ElementId::Osm(101),
+        action: WayAction::Modify,
+        tags: [("highway", "secondary"), ("naves:keep", "yes")]
+            .into_iter()
+            .map(|(key, value)| (key.to_owned(), value.to_owned()))
+            .collect(),
+        nodes: [1010, 1011].into_iter().map(ElementId::Osm).collect(),
+        base: None,
+        by: By::User,
+    });
+    edits.save(proj).unwrap();
+    map
+}
+
+/// Where the stream of [`moved_stream_map`] is drawn, in map metres north.
+const STREAM_Y_M: f64 = 500.0;
+/// How far south the step moves it, in metres.
+const STREAM_MOVE_M: f64 = 5.7;
+
+#[test]
+fn a_power_pole_keeps_off_a_stream_the_build_moved() {
+    let map = moved_stream_map();
+    let out = map.generate(Stages {
+        power: true,
+        water: true,
+        corridor: true,
+        ..Stages::default()
+    });
+    let moved = out
+        .corridor
+        .as_ref()
+        .unwrap()
+        .moved
+        .iter()
+        .find(|m| m.id.starts_with("100#"))
+        .map(|m| m.sideways_m)
+        .unwrap_or_default();
+    // the stream was built about where the line is drawn
+    assert!(
+        (moved - STREAM_MOVE_M).abs() < 1.0,
+        "the stream moved {moved} m"
+    );
+    let frame = MapGeo::new(&Project::load(&map.proj).unwrap()).unwrap();
+    let drawn: Vec<(f64, f64)> = [380.0, 620.0]
+        .iter()
+        .map(|&x| {
+            frame
+                .to_map(lat_of(STREAM_Y_M - STREAM_MOVE_M), lon_of(x))
+                .unwrap()
+        })
+        .collect();
+    let poles = poles(&out);
+    assert!(!poles.is_empty(), "the map has poles");
+    for (pole, _) in &poles {
+        // the channel of a stream is more than 4 m wide at the top of its banks
+        let off = naves_core::railclear::distance_to((pole.x, pole.y), &drawn).unwrap();
+        assert!(
+            off >= 2.0,
+            "a pole at ({:.1}, {:.1}) stands {off:.1} m from the middle of the stream",
+            pole.x,
+            pole.y
+        );
+    }
+}
