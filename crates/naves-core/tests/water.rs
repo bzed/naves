@@ -7724,22 +7724,25 @@ fn the_cut_stays_whole_where_the_water_goes_on_past_an_end() {
 
 #[test]
 fn the_map_edge_is_no_end_of_the_water() {
-    // A stream cut by both edges of the map (13 m inside them, no node there) through a valley 10 m deep: the cut goes on
-    // behind both ends, so that no ridge stays between them and the edge (review finding I1 of water plan Task 8).
+    // A stream cut by both edges of the map (13 m inside them) through a valley 10 m deep: the cut goes on behind both
+    // ends, so that no ridge stays between them and the edge (review finding I1 of water plan Task 8). A line cut at the
+    // edge ends on a node with a negative id of its own, and a piece cut between two points on no node at all.
     let base = grid(4.0, 400.0, |_, _| 110.0);
-    let net = net_of(vec![line_of(
-        "30#0",
-        WaterClass::Stream,
-        vec![(13.0, 200.0), (387.0, 200.0)],
-        [NO_NODE, NO_NODE],
-    )]);
-    let carved = carved_beds(&base, &net, 100.0);
-    // 13 m behind each end: the bank of 1:1 from a cell beyond the narrow bed of half a cell
-    for col in [0, 100] {
-        assert_close(
-            vertex_at(&carved.heightmap, col, 50),
-            100.0 + (13.0 - 2.0 - 4.0),
-        );
+    for nodes in [[-1_162_804_506_625, -1_162_804_506_626], [NO_NODE, NO_NODE]] {
+        let net = net_of(vec![line_of(
+            "30#0",
+            WaterClass::Stream,
+            vec![(13.0, 200.0), (387.0, 200.0)],
+            nodes,
+        )]);
+        let carved = carved_beds(&base, &net, 100.0);
+        // 13 m behind each end: the bank of 1:1 from a cell beyond the narrow bed of half a cell
+        for col in [0, 100] {
+            assert_close(
+                vertex_at(&carved.heightmap, col, 50),
+                100.0 + (13.0 - 2.0 - 4.0),
+            );
+        }
     }
 }
 

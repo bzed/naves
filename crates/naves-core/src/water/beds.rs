@@ -60,7 +60,6 @@ use crate::corridor::{BankExcess, Channel, Pt, WaterClass};
 use crate::heightmap::Heightmap;
 use crate::lot::segment_distance;
 use crate::profile::{CHANNEL_RANK, RoadStrip};
-use crate::roadnet::NO_NODE;
 use crate::validate::{Rule, Violation};
 use crate::water::crossings::{
     CROSSING_REACH_MAX_M, FORD_RAMP_RUN, ReachSpan, SpanKind, Spans, ford_depth,
@@ -189,12 +188,13 @@ pub struct Carved {
 }
 
 /// Which ends of each reach are where the water starts or stops: a node of OpenStreetMap that no other reach has, in no
-/// lake, and at the lower end nothing is flowed into. An end with no node ([`NO_NODE`]) is where the line is cut at the
-/// map's edge or at a lake's shore, and the water goes on there. No bank is cut behind a start or a stop ([`Behind`]).
+/// lake, and at the lower end nothing is flowed into. An end with a negative id is where the line is cut at the map's edge,
+/// and one with no node (`NO_NODE`) where it is cut at a lake's shore: the water goes on there. No bank is cut behind a
+/// start or a stop ([`Behind`]).
 fn open_ends(net: &FlowNetwork) -> BTreeMap<&str, [bool; 2]> {
     let mut at_node: BTreeMap<i64, usize> = BTreeMap::new();
     for node in net.reaches.iter().flat_map(|reach| reach.nodes) {
-        if node != NO_NODE {
+        if node >= 0 {
             let ends = at_node.entry(node).or_default();
             *ends = ends.saturating_add(1);
         }
@@ -209,10 +209,9 @@ fn open_ends(net: &FlowNetwork) -> BTreeMap<&str, [bool; 2]> {
                 } else {
                     reach.points.last()
                 };
-                let alone = reach
-                    .nodes
-                    .get(end)
-                    .is_some_and(|node| at_node.get(node).is_some_and(|&ends| ends < 2));
+                let alone = reach.nodes.get(end).is_some_and(|&node| {
+                    node >= 0 && at_node.get(&node).is_some_and(|&ends| ends < 2)
+                });
                 alone
                     && (end == 0 || reach.downstream.is_none())
                     && point.is_some_and(|&p| lakes.hold(p).is_none())
