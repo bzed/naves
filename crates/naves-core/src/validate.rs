@@ -22,6 +22,7 @@ use crate::netclean::{ApproachKind, CleanReport};
 use crate::objects::{OrphanedEdit, PlacedObject};
 use crate::osm::LandPolygon;
 use crate::overlay_end::CapShape;
+use crate::power::POWER_PRESET;
 use crate::profile::{CLEARANCE_TOLERANCE_M, GradeExcess, GradeExcessKind, Profiles};
 use crate::project::Scale;
 use crate::reroute::{RerouteReport, ZoneOutcome};
@@ -2449,14 +2450,19 @@ pub fn check_roads(
     }));
     out.extend(capped_violations(&conformed.capped));
     out.extend(orphans.iter().map(|o| {
-        violation(
-            Rule::OrphanedEdit,
-            o.at,
+        // an orphaned edit of a pole places nothing (power line design 5.8)
+        let message = if o.id.preset == POWER_PRESET {
+            format!(
+                "The edit of {} matches no power pole that it can change; it is kept in the file and places nothing",
+                o.id
+            )
+        } else {
             format!(
                 "The edit of {} no longer matches an object; it is kept where it was",
                 o.id
-            ),
-        )
+            )
+        };
+        violation(Rule::OrphanedEdit, o.at, message)
     }));
     out.extend(net.joins_without_junction.iter().map(|&at| {
         violation(

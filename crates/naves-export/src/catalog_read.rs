@@ -11,13 +11,14 @@
 //! it, without loading the whole archive. The parsed result is cached per user
 //! as JSON; the models themselves are game data and are never kept or distributed.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
 use dayzmake_core::pbo::{PBO, TolerantRead, UnpackOptions, unpack};
 use dayzmake_core::warning::Warnings;
 use naves_core::catalog::{CatalogError, PieceCatalog, is_catalog_model};
+use naves_core::power::models::{MODELS, pole_model};
 use naves_formats::odol::{OdolError, OdolModel, read_odol};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -69,6 +70,21 @@ pub enum CatalogReadError {
         model: String,
         /// Why not.
         source: OdolError,
+    },
+    /// A model of the install is not of the size its attachment points were measured on.
+    #[error(
+        "the installed model {path} is {found:.2} m {measure}, Náves knows it with {known:.2} m; its attachment \
+         points have to be measured again"
+    )]
+    ModelSize {
+        /// The game path of the model.
+        path: &'static str,
+        /// Its size in the install.
+        found: f64,
+        /// The size the table has.
+        known: f64,
+        /// Which size: `tall` or `wide at its base`.
+        measure: &'static str,
     },
     /// The models do not make a complete catalog.
     #[error(transparent)]
@@ -404,9 +420,9 @@ struct Extra {
     to: &'static [&'static str],
 }
 
-/// The archives of [`unpack_used`]: the Sakhal bridges and the concrete pipe. The concrete panels are in the road
-/// archive. Every archive of [`ARCHIVES`] besides the road one has its entry here.
-const EXTRA_ARCHIVES: [Extra; 2] = [
+/// The archives of [`unpack_used`]: the Sakhal bridges, the concrete pipe and the poles and wires of the power lines.
+/// The concrete panels are in the road archive. Every archive of [`ARCHIVES`] besides the road one has its entry here.
+const EXTRA_ARCHIVES: [Extra; 3] = [
     Extra {
         models: "dz\\structures_sakhal\\",
         pbo: &["sakhal", "addons", "structures_sakhal.pbo"],
@@ -417,10 +433,16 @@ const EXTRA_ARCHIVES: [Extra; 2] = [
         pbo: &["addons", "structures_industrial.pbo"],
         to: &["dz", "structures", "industrial"],
     },
+    Extra {
+        models: "dz\\structures_bliss\\industrial\\",
+        pbo: &POWER_PBO,
+        to: &["dz", "structures_bliss", "industrial"],
+    },
 ];
 
 /// Unpacks, below `dest` (the `P:` drive), every archive besides the road one that holds one of the `models` the
-/// world uses (`dz/structures_sakhal` for the Sakhal bridges, `dz/structures/industrial` for the pipe), where `binarize`
+/// world uses (`dz/structures_sakhal` for the Sakhal bridges, `dz/structures/industrial` for the pipe,
+/// `dz/structures_bliss/industrial` for poles and wires), where `binarize`
 /// looks for them. The models are in the order of their archives, each archive is unpacked once.
 ///
 /// # Errors
@@ -452,6 +474,80 @@ pub fn unpack_used<'a>(
             &pbo,
             &extra.to.iter().fold(dest.to_path_buf(), |p, c| p.join(c)),
         )?;
+    }
+    Ok(())
+}
+
+/// How far a pole model of the install may be off the table, in metres, in half its height and in half its base.
+const POWER_SIZE_TOLERANCE_M: f64 = 0.05;
+
+/// The archive of the game's poles and wires.
+const POWER_PBO: [&str; 2] = ["addons", "structures_industrial_bliss.pbo"];
+
+fn power_needs(path: &str) -> Need {
+    let used = MODELS.iter().any(|m| {
+        m.path
+            .strip_suffix(path)
+            .is_some_and(|folder| folder.ends_with('\\'))
+    });
+    if used && path.starts_with("power\\") {
+        Need::Piece
+    } else {
+        Need::No
+    }
+}
+
+/// Checks the pole models the build places against the table of their sizes and attachment points
+/// ([`naves_core::power::models`]): a game update that changes a model must not leave the wires beside the poles.
+/// `used` holds game paths, lower case with `\`; those that are not in the table are not looked at, and nothing is
+/// read when there are none.
+///
+/// Half the height is half the height of the model's bounding box. Half the base is half its depth (z), except for
+/// a joint pole, whose lower arm reaches further than its base: only its height is checked.
+///
+/// # Errors
+/// [`CatalogReadError::MissingArchive`] if the archive or a model in it is not in the `server` install,
+/// [`CatalogReadError::ModelSize`] if a model is more than 5 cm off the table, and the errors of reading the archive.
+pub fn check_power_models(server: &Path, used: &BTreeSet<String>) -> Result<(), CatalogReadError> {
+    let used: Vec<_> = used.iter().filter_map(|path| pole_model(path)).collect();
+    let Some(first) = used.first() else {
+        return Ok(());
+    };
+    let missing = |model: &str| CatalogReadError::MissingArchive {
+        model: model.to_string(),
+        pbo: POWER_PBO
+            .iter()
+            .fold(server.to_path_buf(), |p, c| p.join(c)),
+    };
+    let pbo = find_ci(server, &POWER_PBO).ok_or_else(|| missing(first.path))?;
+    let mut models = BTreeMap::new();
+    // every model here is a piece: one that cannot be read is an error, so there is nothing to warn of
+    read_archive(&pbo, power_needs, &mut models, &mut Vec::new())?;
+    for known in used {
+        let model = models.get(known.path).ok_or_else(|| missing(known.path))?;
+        let half = |axis: usize| {
+            let low = model.bbox_min.get(axis).copied().unwrap_or_default();
+            let high = model.bbox_max.get(axis).copied().unwrap_or_default();
+            f64::from(high - low) / 2.0
+        };
+        let base =
+            known
+                .lower
+                .is_none()
+                .then_some((half(2), known.half_base_m, "wide at its base"));
+        let sizes = [(half(1), known.half_height_m, "tall")];
+        for (found, expected, measure) in sizes.into_iter().chain(base) {
+            // a size that is no number fails too
+            let off = (found - expected).abs();
+            if off.is_nan() || off > POWER_SIZE_TOLERANCE_M {
+                return Err(CatalogReadError::ModelSize {
+                    path: known.path,
+                    found: 2.0 * found,
+                    known: 2.0 * expected,
+                    measure,
+                });
+            }
+        }
     }
     Ok(())
 }

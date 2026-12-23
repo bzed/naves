@@ -267,6 +267,8 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- `naves build` gives `binarize` the models of `addons/structures_industrial_bliss.pbo` when the world has one (for
+  example a placed model from `dz\structures_bliss\industrial`), as it does for the other archives.
 - A setting that is changed while `naves landcover fetch`, `naves osm fetch` or `naves weather fetch` downloads (in
   the editor, say) stays: the fetch added to the settings it had read before the download and saved those. A weather
   fetch during which the map was moved now writes nothing and says so.

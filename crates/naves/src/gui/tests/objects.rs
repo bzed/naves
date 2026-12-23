@@ -4,18 +4,29 @@
 //! The edit session holds the object edits as its third file: one gesture is one undo step across the three files, a
 //! failed save leaves the others as they were, and the first object edit moves `edits/overrides.toml` over.
 
+use egui::accesskit::Role;
+use egui::{Key, Modifiers};
+use egui_kittest::kittest::Queryable;
 use naves_core::catalog::testing::synthetic_catalog;
 use naves_core::catalog::{Family, PieceKind};
+use naves_core::edits::objects::ObjectAction;
 use naves_core::edits::{
     Attached, By, Height, HeightMode, NewModel, NewShape, ObjectEdits, ShapeKind, Stage,
 };
 use naves_core::heightmap::MapGeo;
-use naves_core::objects::{Override, Overrides, PinnedEdit, PlacedObject};
+use naves_core::objects::{ObjectId, Override, Overrides, PinnedEdit, PlacedObject};
+use naves_core::power::POWER_PRESET;
+use naves_core::power::models::WOOD5;
 use naves_export::generate::generate;
 use naves_export::testing::FakeEnv;
 
+use super::edit::wait_for_the_session;
 use super::*;
+use crate::gui::edit::hit::Target;
 use crate::gui::edit::{EditSession, EditState};
+use crate::gui::testing::FakeViewport;
+use crate::gui::viewport::{ViewEvent, Viewport, WorldPoint};
+use crate::gui::worker::{HeightmapState, RoadsState};
 
 /// A straight road piece of the synthetic catalog, so that the build can place the model.
 fn straight_piece() -> String {
@@ -373,4 +384,91 @@ fn the_generated_objects_are_drawn_with_the_default_settings() {
     );
     let drawn: Vec<MapLayer> = app.drawn_layers().iter().map(|l| l.layer).collect();
     assert!(drawn.contains(&MapLayer::Objects), "{drawn:?}");
+}
+
+/// A pole of the power lines is an object like any other: it is picked, says where it comes from, is moved and reset.
+/// The stage is off in a real build, so the test puts a pole into the build the editor holds.
+#[test]
+fn a_pole_can_be_moved_and_reset() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = with_roads(root.path());
+    let mut app = app(root.path(), &dir);
+    wait_for_the_session(&mut app);
+    let (fake, handle) = FakeViewport::new();
+    let views: Vec<Box<dyn Viewport>> = vec![Box::new(fake)];
+    let mut h = state_harness(app.with_views(views));
+    step_until(&mut h, |h| {
+        matches!(h.state().heightmap, HeightmapState::Ready(_))
+            && !matches!(h.state().roads, RoadsState::Generating)
+    });
+    let generated = h.state().generated_roads().expect("the roads are built");
+    // a place 60 m from every object of the build
+    let size = h.state().form.project.map_size_m();
+    let (x, y) = (1..20)
+        .flat_map(|i| {
+            (1..20).map(move |j| (f64::from(i) * size / 20.0, f64::from(j) * size / 20.0))
+        })
+        .find(|&(x, y)| {
+            generated
+                .objects
+                .iter()
+                .all(|o| (o.x - x).hypot(o.y - y) > 60.0)
+        })
+        .expect("a place without objects");
+    let id = ObjectId {
+        preset: POWER_PRESET.to_string(),
+        feature: "way/10/after/5".to_string(),
+        slot: 1,
+    };
+    let mut changed = (*generated).clone();
+    changed.objects.push(PlacedObject {
+        id: Some(id.clone()),
+        model: WOOD5.path.to_string(),
+        x,
+        y,
+        yaw: 0.0,
+        scale: 1.0,
+    });
+    h.state_mut().roads = RoadsState::Ready(std::sync::Arc::new(changed));
+    h.run_steps(2);
+    // the level of the objects
+    h.key_press(Key::Num7);
+    h.run_steps(3);
+    let send = |h: &mut egui_kittest::Harness<'static, NavesApp>, events: &[ViewEvent]| {
+        handle.borrow_mut().queued.extend_from_slice(events);
+        h.run_steps(3);
+    };
+    let at = WorldPoint { x, y };
+    let modifiers = Modifiers::NONE;
+    send(&mut h, &[ViewEvent::Click { at, modifiers }]);
+    let selection = h.state().selection.clone().expect("the pole is picked");
+    assert_eq!(selection.target, Some(Target::Built(id.clone())));
+    assert_eq!(
+        selection.origin.as_deref(),
+        Some("Pole of the power line way/10.")
+    );
+    h.key_press(Key::G);
+    h.run_steps(3);
+    let to = WorldPoint {
+        x: x + 6.0,
+        y: y + 6.0,
+    };
+    send(
+        &mut h,
+        &[
+            ViewEvent::Press { at, modifiers },
+            ViewEvent::Drag { at: to, modifiers },
+            ViewEvent::Release { at: to, modifiers },
+        ],
+    );
+    let saved = ObjectEdits::load(&dir).unwrap();
+    assert_eq!(saved.objects.len(), 1, "{:?}", saved.objects);
+    assert_eq!(saved.objects[0].object, id);
+    assert!(matches!(saved.objects[0].edit, ObjectAction::Moved { .. }));
+    h.get_by_role_and_label(Role::Button, "Reset")
+        .scroll_to_me();
+    h.run_steps(3);
+    h.get_by_role_and_label(Role::Button, "Reset").click();
+    h.run_steps(3);
+    assert_eq!(ObjectEdits::load(&dir).unwrap().objects.len(), 0);
 }

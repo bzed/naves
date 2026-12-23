@@ -52,8 +52,8 @@ pub struct PowerInput<'a> {
     pub edits: &'a [PinnedEdit],
 }
 
-/// The numbers of the stage.
-#[derive(Debug, Clone, PartialEq, Default)]
+/// The numbers of the stage, the `power` section of `build/report.json`.
+#[derive(Debug, Clone, PartialEq, Default, serde::Serialize)]
 pub struct PowerReport {
     /// The length of all spans, in map metres.
     pub length_m: f64,
