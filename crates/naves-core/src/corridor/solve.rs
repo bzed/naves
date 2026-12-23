@@ -84,7 +84,9 @@
 //! lake instead of deeper into it, and the room it lacks in the meantime is reported. And where the room depends on the height between two members (spec
 //! 4.2), a row asks for the room with the slope of the ground only where a pair would be short with it — the neighbourhood
 //! itself is decided on level ground (the plan's ruling), so a row does not ask for slope room the measurement would not
-//! report.
+//! report. Beside water the height difference follows the move instead: two rows of the pair's slack, one for each side
+//! the other member may stand higher, carry the gradient of the ground at both places, also for a pair that is not short
+//! yet, so that a move towards higher ground asks the room it will need there.
 //!
 //! A group whose program has no solution keeps its lines, and its shortfalls are returned in [`Solution::left`]: the room is
 //! then reported, not made. [`CorridorError`] is for input that cannot be posed at all (a coordinate that is not a number, a
@@ -1339,6 +1341,11 @@ fn unit(from: Pt, to: Pt) -> Pt {
 /// `distance` metres from, and the unknowns the row names with their coefficients (spec 5.3).
 #[derive(Debug)]
 struct Requirement {
+    /// The room the row of the drawn heights asks, in metres: `need` where no row of `sloped` follows the heights.
+    floor_m: f64,
+    /// More rows of the same slack, for the room of the slope as the move changes it: the terms and the least of their
+    /// left-hand side.
+    sloped: Vec<(Vec<(usize, f64)>, f64)>,
     /// The unknowns of the row, without its slack: the offsets whose move changes the distance.
     terms: Vec<(usize, f64)>,
     /// How far the sample stands from what it keeps clear of, in metres.
@@ -1438,7 +1445,10 @@ fn room_from(
     let along_b = along_m(walk_b, low, high, blend);
     let level = room(member_a, along_a, member_b, along_b, left, 0.0)
         .max(room(member_b, along_b, member_a, along_a, !left, 0.0));
+    // beside water the height difference is a row of its own that follows the move ([`slope_rows`])
+    let follows = member_a.kind == Kind::Water || member_b.kind == Kind::Water;
     let need = match ground {
+        Some(_) if follows => level,
         Some(ground) => {
             let dz = (ground.0)(at) - (ground.0)(foot);
             let sloped = room(member_a, along_a, member_b, along_b, left, dz)
@@ -1485,9 +1495,44 @@ fn room_from(
     if terms.is_empty() {
         return None;
     }
+    let mut need = need;
+    let mut sloped = Vec::new();
+    if let (true, Some(ground)) = (follows, ground) {
+        let pair = Sloped {
+            members: (member_a, member_b),
+            along: (along_a, along_b),
+            left,
+            level,
+            from: (from_member, from_sample, at),
+            to: (to_member, [(low, 1.0 - blend), (high, blend)], foot),
+        };
+        for (wide, row) in pair.rows(&terms, moves, ground) {
+            need = need.max(wide);
+            sloped.push((row, wide + ROOM_SLACK_M - distance));
+        }
+    }
+    let sides = [
+        (from_member, from_sample, 1.0),
+        (to_member, low, 1.0 - blend),
+        (to_member, high, blend),
+    ];
+    let reach = pin_reach(sides, towards, moves);
+    Some(Requirement {
+        floor_m: if sloped.is_empty() { need } else { level },
+        sloped,
+        terms,
+        distance,
+        need,
+        share_m: share_m(walk_a, from_sample),
+        pin_reach: reach.is_finite().then_some(reach),
+        cap: None,
+    })
+}
+
+/// The furthest the offsets of `sides` (member, sample, share) can change the distance along `towards`, in metres;
+/// unbounded where one of them moves with a node.
+fn pin_reach(sides: [(usize, usize, f64); 3], towards: Pt, moves: &Moves<'_>) -> f64 {
     let mut reach = 0.0_f64;
-    let mut sides = vec![(from_member, from_sample, 1.0)];
-    sides.extend([(to_member, low, 1.0 - blend), (to_member, high, blend)]);
     for (member, sample, weight) in sides {
         if weight <= 0.0 {
             continue;
@@ -1505,14 +1550,63 @@ fn room_from(
             0.0
         };
     }
-    Some(Requirement {
-        terms,
-        distance,
-        need,
-        share_m: share_m(walk_a, from_sample),
-        pin_reach: reach.is_finite().then_some(reach),
-        cap: None,
-    })
+    reach
+}
+
+/// A pair beside water whose room follows the height difference as it moves.
+struct Sloped<'a> {
+    members: (&'a Member, &'a Member),
+    along: (f64, f64),
+    /// Whether the second lies to the left of the first.
+    left: bool,
+    /// The room on level ground.
+    level: f64,
+    /// The member, sample and place the row is read from.
+    from: (usize, usize, Pt),
+    /// The member, the two samples around the foot with their shares, and the foot.
+    to: (usize, [(usize, f64); 2], Pt),
+}
+
+impl Sloped<'_> {
+    /// For each sign of the height difference the room it asks as drawn and the terms of its row: `separation` less what
+    /// the room grows by as the two move up or down the ground.
+    fn rows(
+        &self,
+        separation: &[(usize, f64)],
+        moves: &Moves<'_>,
+        ground: &Ground<'_>,
+    ) -> Vec<(f64, Vec<(usize, f64)>)> {
+        let (member_a, member_b) = self.members;
+        let (along_a, along_b) = self.along;
+        let (from_member, from_sample, at) = self.from;
+        let (to_member, shares, foot) = self.to;
+        let dz = (ground.0)(at) - (ground.0)(foot);
+        let gradients = (gradient(ground, at), gradient(ground, foot));
+        let mut out = Vec::new();
+        // the two signs of the height difference, each with its own slope: together they are the room of its size
+        for sign in [1.0, -1.0] {
+            let per_m = room(member_a, along_a, member_b, along_b, self.left, sign).max(room(
+                member_b, along_b, member_a, along_a, !self.left, -sign,
+            )) - self.level;
+            if per_m <= 0.0 || !per_m.is_finite() || !dz.is_finite() {
+                continue;
+            }
+            let width = per_m * sign * dz;
+            let mut row = separation.to_vec();
+            // at the most the slope ever takes the room no longer grows with the move
+            if width < super::SLOPE_ROOM_MAX_M {
+                let grow = per_m * sign;
+                row.extend(moves.terms(from_member, from_sample, gradients.0, -grow));
+                for (index, weight) in shares {
+                    if weight > 0.0 {
+                        row.extend(moves.terms(to_member, index, gradients.1, grow * weight));
+                    }
+                }
+            }
+            out.push((self.level + width.min(super::SLOPE_ROOM_MAX_M), merged(row)));
+        }
+        out
+    }
 }
 
 /// The unknown of the offset of sample `sample` of member `member`, if it has one.
@@ -1579,6 +1673,17 @@ fn earth_cost(member: &Member, walk: &Walked, k: usize, ground: Option<&Ground<'
     let slope = ground_slope(walk, k, ground);
     // a member's width is twice its half width: the cross-section it takes with it when it moves
     member.kind.earth_weight() * 2.0 * length_m(member.half_m) * slope * slope
+}
+
+/// How the ground rises at `at`, to the east and to the north, over [`GROUND_SAMPLE_M`] to each side; level where it is
+/// not a number.
+fn gradient(ground: &Ground<'_>, at: Pt) -> Pt {
+    let along = |dx: f64, dy: f64| {
+        let rise = (ground.0)((at.0 + dx, at.1 + dy)) - (ground.0)((at.0 - dx, at.1 - dy));
+        let slope = rise / (2.0 * GROUND_SAMPLE_M);
+        if slope.is_finite() { slope } else { 0.0 }
+    };
+    (along(GROUND_SAMPLE_M, 0.0), along(0.0, GROUND_SAMPLE_M))
 }
 
 /// The slope of the ground across the line at sample `k` (spec 4.4): the larger of the two one-sided slopes, which is how
@@ -1674,6 +1779,8 @@ fn obstacle_rooms(
                 // towards the outline point is the way out of the water
                 let sign = if distance < 0.0 { 1.0 } else { -1.0 };
                 out.push(Requirement {
+                    floor_m: need,
+                    sloped: Vec::new(),
                     terms: moves.terms(index, k, towards, sign),
                     distance,
                     need,
@@ -1702,12 +1809,22 @@ fn push_room_row(problem: &mut Problem, slack: usize, room: &Requirement) {
     let mut terms = room.terms.clone();
     terms.push((slack, 1.0));
     // a row asks no more than the offsets it names can give: what a fixed sample next to them takes stays as slack
-    let wanted = room.need + ROOM_SLACK_M - room.distance;
+    let wanted = room.floor_m + ROOM_SLACK_M - room.distance;
+    let asked = |wanted: f64| room.pin_reach.map_or(wanted, |reach| wanted.min(reach));
     problem.rows.push(Row {
         terms,
-        lo: room.pin_reach.map_or(wanted, |reach| wanted.min(reach)),
+        lo: asked(wanted),
         hi: f64::INFINITY,
     });
+    for (terms, wanted) in &room.sloped {
+        let mut terms = terms.clone();
+        terms.push((slack, 1.0));
+        problem.rows.push(Row {
+            terms,
+            lo: asked(*wanted),
+            hi: f64::INFINITY,
+        });
+    }
     // the slack is bounded by the room itself: what keeps a member on its side, and no crossing appears or disappears. A row
     // that may not get worse than it was carries its own bound, which for a sample already inside an obstacle is deeper than
     // the room and for one that stands within ROOM_SLACK_M of it a little wider — the room of the model is what a row gives

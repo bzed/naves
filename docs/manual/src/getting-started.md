@@ -886,7 +886,8 @@ whole, so that the track keeps its 6 m to the road's edge with the road's own ve
   lake, a river drawn as an area, a waterfall, weir, dam, lock gate, ford, culvert, a crossing and an end at the map's
   edge or at a lake's shore hold the water where it is, and the step never lets a line leave the map, enter a lake it did
   not touch or cross itself. Two waters ask each other for no room, but a move that would bring two of them into each
-  other where they were clear before is given back. The water levels are worked out afterwards, on the moved lines. With the rail stage off
+  other where they were clear before is given back. Beside water the room a slope takes between the two follows the
+  move: a line that would end higher over the water asks more room there. The water levels are worked out afterwards, on the moved lines. With the rail stage off
   the step runs for roads and water alone.
 - **Then the railway moves as a whole.** Where a group of lines still lacks more than 20 m² of room, the railway of the
   group is solved again with its track free as one line: it bends away from the roads with a taper at its ends, by at most

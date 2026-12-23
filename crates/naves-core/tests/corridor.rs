@@ -4913,6 +4913,26 @@ fn two_reaches_ask_each_other_for_no_room() {
 }
 
 #[test]
+fn the_room_of_a_slope_is_met_where_the_lines_end_up() {
+    // a stream and a 6 m road on ground that rises 25 % to the north, the road above: what they move apart raises the
+    // road over the stream, so the room the slope takes grows with the move
+    for y in [7.0, 9.0] {
+        let road = straight_road(0.0, 300.0, y);
+        let stream = waterway(WaterClass::Stream, 0.0, 300.0, 0.0);
+        let slope = |p: (f64, f64)| 0.25 * p.1;
+        let s = solve(&[road, stream], &[], Some(&Ground(&slope)), Params::FIRST).unwrap();
+        // the lines' own ends have no row: only the runs between them are looked at
+        let short = s
+            .left
+            .iter()
+            .filter(|run| run.to_m > 10.0 && run.from_m < 290.0)
+            .map(|run| run.short_m)
+            .fold(0.0, f64::max);
+        assert!(short < 0.25, "from {y} m the pair is {short} m short");
+    }
+}
+
+#[test]
 fn a_move_may_not_bring_two_waters_into_each_other() {
     let map = ((0.0, -100.0), (200.0, 100.0));
     let still = reach("b", (0.0, 10.0), (200.0, 10.0), [3, 4]);

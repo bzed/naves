@@ -18,7 +18,8 @@ All notable changes to this project are documented here. The format follows
   drawn as areas and water held by a weir, waterfall, ford, culvert or crossing stay. Runs it cannot explain are the new
   findings `road_water_conflict` and `rail_water_conflict`, held ones are a `corridor_exception` with the new causes.
   Two waters ask each other for no room, but no move brings them into each other. A road that had to be kept from a
-  detour or out of water in one place is bounded near that place only; its other places still move.
+  detour or out of water in one place is bounded near that place only; its other places still move. Beside water the room a slope takes follows the move, so a
+  line that moves up a slope gets the room it needs where it ends up.
 
 - **Measures of the water** (with the water stage, which is still off): `water` in `build/report.json` and `Water
   measures:` lines in the log hold the kilometres of rivers, streams and creeks with water, bed and culvert, the lakes,
