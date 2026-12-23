@@ -1043,17 +1043,22 @@ fn off_digest(generated: &Generated, report: &serde_json::Value) -> u64 {
 /// The digest of the build of the synthetic project made without any vegetation code.
 const OFF_DIGEST: u64 = 0x46e1_58e3_d35a_e638;
 
+/// The stages of the build behind `OFF_DIGEST`: the digest was taken before the rail stage existed, and a build with that
+/// stage has a `rail` section in its report (the keys of the report are part of the digest).
+fn digest_stages() -> Stages {
+    Stages {
+        vegetation: false,
+        rail: false,
+        ..Stages::default()
+    }
+}
+
 #[test]
 fn with_vegetation_off_the_build_is_unchanged() {
     let (_dir, env, proj, p) = setup();
     // the default of this release is off
     assert!(!Stages::default().vegetation);
-    // the digest was taken before the rail stage existed, and a build with that stage has a `rail` section in its report
-    // (the keys of the report are part of the digest): the build is measured without it
-    let stages = Stages {
-        rail: false,
-        ..Stages::default()
-    };
+    let stages = digest_stages();
     let generated = generate_with(&proj, &p, &env.tools(), stages, &quiet).unwrap();
     assert_eq!(generated.vegetation.len(), 0);
     assert!(generated.vegetation_report.is_none());
@@ -2183,8 +2188,8 @@ fn a_build_without_tree_cover_is_unchanged() {
     assert_eq!(v["density_by_source"], serde_json::json!({}));
     assert_eq!(v.get("tree_limit_m"), Some(&serde_json::Value::Null));
     // without it: the build as it was before the stage
-    let without = generate_with(&proj, &p, &env.tools(), off(), &quiet).unwrap();
-    build_with(&proj, &env.tools(), off(), &quiet).unwrap();
+    let without = generate_with(&proj, &p, &env.tools(), digest_stages(), &quiet).unwrap();
+    build_with(&proj, &env.tools(), digest_stages(), &quiet).unwrap();
     assert_eq!(off_digest(&without, &report_of(&proj)), OFF_DIGEST);
 }
 
@@ -2295,7 +2300,7 @@ fn with_the_stage_off_the_credits_do_not() {
     // a file that is gone does not stop a build that does not read it
     p.sources.tree_cover.push(listed("gone.tif", "NC", true));
     p.save(&proj).unwrap();
-    let out = build_with(&proj, &env.tools(), off(), &quiet).unwrap();
+    let out = build_with(&proj, &env.tools(), digest_stages(), &quiet).unwrap();
     let text = std::fs::read_to_string(out.mod_dir.join("ATTRIBUTION.txt")).unwrap();
     assert!(!text.contains("Tree cover"), "{text}");
     assert!(!text.contains("NON-COMMERCIAL"), "{text}");
@@ -2306,7 +2311,7 @@ fn with_the_stage_off_the_credits_do_not() {
         "{:?}",
         out.warnings
     );
-    let generated = generate_with(&proj, &p, &env.tools(), off(), &quiet).unwrap();
+    let generated = generate_with(&proj, &p, &env.tools(), digest_stages(), &quiet).unwrap();
     assert_eq!(off_digest(&generated, &report_of(&proj)), OFF_DIGEST);
 }
 
