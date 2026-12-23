@@ -913,31 +913,36 @@ impl Project {
         if let Some(weather) = &self.weather {
             weather.validate()?;
         }
-        if i64::try_from(self.vegetation.seed).is_err() {
-            return invalid("vegetation.seed must be at most 9223372036854775807");
-        }
-        if !VEGETATION_DENSITY.contains(&self.vegetation.density) {
-            return invalid("vegetation.density must be between 0 and 4");
-        }
-        if !(0.0..=1.0).contains(&self.vegetation.density_variation) {
-            return invalid("vegetation.density_variation must be between 0 and 1");
-        }
-        let (shallow, deep) = self.vegetation.belt_pine_sink_m;
-        if !(shallow >= 0.0 && shallow <= deep && deep <= BELT_PINE_SINK_MAX_M) {
-            return invalid(
-                "vegetation.belt_pine_sink_m must be two numbers 0 <= smallest <= largest <= 20",
-            );
-        }
-        let (low, high) = self.vegetation.belt_pine_scale;
-        if !(low > 0.0 && low <= high && high <= 10.0) {
-            return invalid(
-                "vegetation.belt_pine_scale must be two numbers 0 < smallest <= largest <= 10",
-            );
-        }
-        validate_bands(&self.vegetation.bands)?;
+        validate_vegetation(&self.vegetation)?;
         validate_fills(&self.fills)?;
         Ok(())
     }
+}
+
+/// Checks the numbers of `[vegetation]` and its bands.
+fn validate_vegetation(vegetation: &VegetationSettings) -> Result<(), ProjectError> {
+    if i64::try_from(vegetation.seed).is_err() {
+        return invalid("vegetation.seed must be at most 9223372036854775807");
+    }
+    if !VEGETATION_DENSITY.contains(&vegetation.density) {
+        return invalid("vegetation.density must be between 0 and 4");
+    }
+    if !(0.0..=1.0).contains(&vegetation.density_variation) {
+        return invalid("vegetation.density_variation must be between 0 and 1");
+    }
+    let (shallow, deep) = vegetation.belt_pine_sink_m;
+    if !(shallow >= 0.0 && shallow <= deep && deep <= BELT_PINE_SINK_MAX_M) {
+        return invalid(
+            "vegetation.belt_pine_sink_m must be two numbers 0 <= smallest <= largest <= 20",
+        );
+    }
+    let (low, high) = vegetation.belt_pine_scale;
+    if !(low > 0.0 && low <= high && high <= 10.0) {
+        return invalid(
+            "vegetation.belt_pine_scale must be two numbers 0 < smallest <= largest <= 10",
+        );
+    }
+    validate_bands(&vegetation.bands)
 }
 
 /// Checks `[[vegetation.band]]`: every band has trees, heights ascend (a band may lie at or below 0 m, for a map below sea level), numbers are finite and shares are not negative.
