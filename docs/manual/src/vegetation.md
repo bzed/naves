@@ -24,7 +24,7 @@ terrain under them, and your edits of trees are kept by place (see below).
 
 | What | From | Placed as |
 |---|---|---|
-| Forest | WorldCover tree cover, and OpenStreetMap `landuse=forest`, `natural=wood` | trees in stands, each tree spaced by its crown and at least 3 m from the next (see *Stands and crowns* below); the species of the stand, which come from the altitude band or from the `species`, `genus` and `leaf_type` of the OpenStreetMap area |
+| Forest | WorldCover tree cover, and OpenStreetMap `landuse=forest`, `natural=wood` | trees in stands, each tree spaced by its crown and at least 3 m from the next, 2 m where only small trees stand (see *Stands and crowns* below); the species of the stand, which come from the altitude band or from the `species`, `genus` and `leaf_type` of the OpenStreetMap area |
 | Forest edge | the outline of a forest | a soft edge that wanders with the outline: hedge bushes in clumps outside it, bushes, small trees and a few wild fruit trees inside it (see *The forest edge* below) |
 | Undergrowth | inside a forest | bushes inside a forest, 50 per hectare (one per 200 m²) in a temperate or cold climate, 25 in a dry one |
 | Scrub | `natural=scrub`, WorldCover shrubland (`natural=heath` is grass ground and gets none) | about 400 objects per hectare at least 3 m apart, on scrub ground: bushes, and every sixteenth object is a small tree (one tree per 400 m²) |
@@ -67,8 +67,9 @@ noise is low), no tree of size 3 grows in the last 250 m below the line and only
 to 800 m below the line the chance that a tree of size 3 may stand rises evenly from 0 to 1; a tree that may not is one
 of size 2, so that the other sizes keep their shares, except a species that has no smaller model (black poplar), which
 keeps its size 3 until 250 m below the line. The spacing follows the crowns, so that smaller trees stand closer and the
-cover stays; with measured tree cover it stays that of the data as far as the least distance of 3 m between trees allows
-(where only trees of size 1 stand it reaches about half the ground). The boreal and dry profiles have their own limits:
+cover stays. Small crowns cannot cover the ground 3 m apart, so where only trees of size 1 may stand (alpine profile)
+the least distance between two trees is 2 m; with measured tree cover the cover then stays close to that of the data
+there too. The boreal and dry profiles have their own limits:
 no size 3 in the last 150 m, size 1 in the
 last 50 m and no chance in between.
 
@@ -244,7 +245,7 @@ named species may grow, except above the tree line.
 chapter).
 
 **Crowns.** A tree is drawn first and then a place is looked for: two trees of the forest or of a tree group stand at
-least `k` times the sum of their crown radii apart, and never less than 3 m. The radius of a crown is half the larger
+least `k` times the sum of their crown radii apart, and never less than 3 m (2 m where only trees of size 1 may stand, alpine profile). The radius of a crown is half the larger
 horizontal side of the model's bounding box, read from your install, times the scale of the tree, so a large oak needs
 much more room than a spruce. `k` is the closeness of the stand, between 0.65 and 0.65 + 0.4 times `density_variation`
 (at most 0.85); 0 gives every stand the closest `k`. Cold and dry forests are thinner: `k` is then divided by the

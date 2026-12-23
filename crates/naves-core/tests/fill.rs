@@ -850,6 +850,7 @@ impl Crowned {
             closeness: self.closeness_at(at.0),
             measured: false,
             shrink: 1.0,
+            least_m: None,
         };
         let radius = |m: &str| self.radius.unwrap_or_else(|| test_radius(m));
         let ctx = FillContext {

@@ -82,8 +82,8 @@ fn mountain() -> Veg {
 }
 
 /// The plants of [`mountain`] without a file. Change it only together with a change of the placement itself (last: the
-/// pines towards the tree line, also in the patches and thickets of the belt, measured density design 10).
-const DIGEST_WITHOUT_A_FILE: (usize, u64) = (20415, 1_513_205_223_392_382_517);
+/// pines towards the tree line, also in the patches and thickets of the belt, and the closer small trees, measured density design 10).
+const DIGEST_WITHOUT_A_FILE: (usize, u64) = (20997, 1_219_864_169_107_036_503);
 
 #[test]
 fn no_file_changes_nothing() {
@@ -1347,33 +1347,55 @@ fn cover_below_the_size_line(real_m: f32, percent: u8, highest: bool) -> (f64, f
 
 #[test]
 fn smaller_trees_towards_the_size_line_stand_closer_and_keep_the_cover() {
-    // the closest stand of size 1: every candidate kept, at the closest closeness; the least distance of 3 m between
-    // trees limits it (about 0.47 with the crowns of the tests)
-    let closest: Vec<f64> = [1750.0_f32, 1850.0]
-        .map(|h| cover_below_the_size_line(h, 100, true).0)
-        .into();
-    println!("closest stand of size 1 at 1750 and 1850 m: {closest:.3?}");
     for percent in [35_u8, 60, 75] {
         let (far, per_ha) = cover_below_the_size_line(700.0, percent, true);
         println!("{percent} %: far below {far:.3} with {per_ha:.0} plants per ha");
-        // an open wood keeps only a share of its candidates, of the closest stand too
-        let share = spacing_for_cover(f64::from(percent) / 100.0).share;
         for highest in [true, false] {
-            for (i, h) in [1500.0_f32, 1650.0, 1750.0, 1850.0].into_iter().enumerate() {
+            for h in [1500.0_f32, 1650.0, 1750.0, 1850.0] {
                 let (cover, per_ha) = cover_below_the_size_line(h, percent, highest);
                 println!(
                     "{percent} % at {h} m, highest trees {highest}: {cover:.3} with {per_ha:.0} plants per ha"
                 );
-                let wanted = match closest.get(i.wrapping_sub(2)) {
-                    Some(&closest) if highest => far.min(share * closest),
-                    _ => far,
-                };
+                // where only small trees stand they reach the cover less exactly
+                let within = if highest && h > 1700.0 { 0.10 } else { 0.05 };
                 assert!(
-                    cover >= wanted - 0.05 && cover <= far + 0.05,
-                    "{percent} % at {h} m: {cover} instead of {far} (wanted {wanted})"
+                    (cover - far).abs() <= within,
+                    "{percent} % at {h} m: {cover} instead of {far}"
                 );
             }
         }
+    }
+}
+
+/// A wood on a slope from 1200 to 1650 m real: more than 300 m below the tree line of 2000 m everywhere.
+fn low_wood(percent: Option<u8>) -> Veg {
+    let v = slope(project(), 1200.0, 1650.0);
+    let mut v = Veg::new(
+        v.p,
+        Some(&|_, y| if y < 600.0 { 10 } else { 30 }),
+        OsmData::default(),
+        Surroundings::default(),
+        v.hm,
+    );
+    if let Some(percent) = percent {
+        measure(&mut v, move |_, _| percent);
+    }
+    v
+}
+
+#[test]
+fn far_below_the_size_line_the_plants_stay_where_they_were() {
+    // (the digests of 15657668, before trees near the size line stood closer)
+    for (percent, expected) in [
+        (None, (16053, 16_459_613_839_981_169_636)),
+        (Some(60), (11839, 12_685_920_718_368_946_748)),
+    ] {
+        let v = low_wood(percent);
+        assert_eq!(
+            digest(&v.run(0.0, 0.0, 999.0, 999.0)),
+            expected,
+            "{percent:?}"
+        );
     }
 }
 

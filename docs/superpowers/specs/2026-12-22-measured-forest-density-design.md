@@ -310,7 +310,9 @@ They replace what sections 5.3 to 5.5 say where they differ. The numbers are fir
 4. **Sizes** (alpine profile, with and without data). No tree of size 3 in the last 250 m real below the size line, only size 1
    in the last 100 m and above it. From 250 to 800 m below it, the chance that a tree of size 3 may stand rises evenly from 0
    to 1; a tree that may not becomes one of size 2. The spacing follows the crowns as before, so smaller
-   trees stand closer and the cover stays that of the data.
+   trees stand closer and the cover stays that of the data. Where only size 1 may stand, the least distance between two
+   trees is 2 m instead of 3 m (game check): crowns about 3 m wide cannot cover the ground 3 m apart. Those places are
+   filled a second time with candidates of their own, so that nothing moves elsewhere.
 5. **Pine high, spruce low** (temperate default bands with the alpine profile only). In the last 500 m below the size
    line a needleleaved tree becomes a pine (`pinussylvestris`) with a chance that rises evenly from 0 to 0.8 at the line. An OSM
    species or a project's own bands win.

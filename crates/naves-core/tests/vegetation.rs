@@ -2904,10 +2904,27 @@ fn outside_stands_the_forest_still_thins() {
         zone && !stand && eff(&v, at) < 1960.0
     };
     let low = |at: (f64, f64)| (1560.0..1700.0).contains(&eff(&v, at)) && at.1 > 130.0;
-    let (thin, _) = per_m2(&forest, &open, area);
-    let (full, _) = per_m2(&forest, &low, area);
-    // (300 to 440 m below the line many big trees are middle ones, which stand closer than before: "below" is dense)
-    assert!(thin < 0.9 * full, "{thin} per m2 in the open, {full} below");
+    // the thinning is in the share of the places that keep a tree: the number of trees says nothing, as the small ones
+    // near the line stand much closer
+    let input = v.input();
+    let share = |wanted: &dyn Fn((f64, f64)) -> bool| {
+        let shares: Vec<f64> = (0..60_u32)
+            .flat_map(|i| {
+                (0..160_u32).map(move |j| (200.0 + f64::from(i) * 10.0, 100.0 + f64::from(j) * 5.0))
+            })
+            .filter(|&at| wanted(at))
+            .map(|at| share_at(&input, "forest", at))
+            .collect();
+        assert!(shares.len() > 100, "{}", shares.len());
+        shares.iter().sum::<f64>() / shares.len() as f64
+    };
+    let (thin, full) = (share(&open), share(&low));
+    assert!(
+        thin < 0.75 * full,
+        "a share of {thin} in the open, {full} below"
+    );
+    // and there are still trees there
+    assert!(per_m2(&forest, &open, area).0 > 0.0);
 }
 
 /// A project with one band of `fagus` and `picea` up to 1500 m and nothing above.

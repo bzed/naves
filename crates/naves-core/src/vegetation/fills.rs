@@ -69,6 +69,9 @@ const GROUP_POINT_BELOW_M2: f64 = 100.0;
 const GROUP_FACTOR: f64 = 2.0;
 /// The least distance between two trees of the forest and of the tree groups (map metres, design 9.9).
 const CROWNED_SPACING_M: f64 = 3.0;
+/// The least distance between two trees where only trees of size 1 may stand (alpine profile): their crowns are too
+/// small to cover the ground 3 m apart.
+const SMALL_SPACING_M: f64 = 2.0;
 
 /// The density of a forest and its tree groups under `climate`, as a part of the temperate one. The numbers are the
 /// trees per hectare of design 5.5 that crown spacing replaced: 250 temperate, 200 cold (200/250 = 0.8) and 120 dry
@@ -1013,7 +1016,10 @@ fn spacing_at(input: &VegetationInput<'_>, key: &str, at: (f64, f64)) -> StandSp
     } else {
         thinned()
     };
+    let small_only = Wander::of(input.project).profile == TreeLineProfile::Alpine
+        && size_tree_line(input, site(input, at).effective_m).max_size == 1;
     StandSpacing {
+        least_m: small_only.then_some(SMALL_SPACING_M),
         key: stand.key,
         closeness,
         measured: measured.is_some(),

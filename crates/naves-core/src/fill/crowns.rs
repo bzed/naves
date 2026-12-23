@@ -52,6 +52,10 @@ pub struct StandSpacing {
     /// A factor on the crown radius of a tree at this place: what the caller changes of its scale after the fill,
     /// so that the spacing and the cover are those of the tree that will stand there. 1 for no change.
     pub shrink: f64,
+    /// A least distance between trees at this place that is smaller than the preset's `spacing_m`, `None` where the
+    /// preset's holds. Such places are filled a second time, after all others and with candidates of their own, so
+    /// that no tree elsewhere in the tile moves for them.
+    pub least_m: Option<f64>,
 }
 
 /// The kept trees of the asked tiles: tile, then the index of the area that owns them and the tree.
@@ -275,6 +279,10 @@ struct Spot {
     k: f64,
     /// [`StandSpacing::shrink`] of the place.
     shrink: f64,
+    /// [`StandSpacing::least_m`] of the place.
+    least_m: Option<f64>,
+    /// A tree of the first pass stands here.
+    planted: bool,
     stand: u64,
     /// The probability that a tree here stays after the thinning, from the `share`, which is asked when the place is
     /// first tried.
@@ -449,11 +457,12 @@ fn spots_of(
     area_grid: &AreaGrid<'_, '_>,
     clears: &[&(&FillArea, Bounds)],
     pool: Vec<(f64, f64)>,
+    first_n: usize,
 ) -> Vec<Spot> {
     let (ctx, preset) = (s.ctx, s.preset);
     let (x0, y0) = tile_origin(tile);
     let mut spots: Vec<Spot> = Vec::new();
-    for (n, q) in pool.into_iter().enumerate() {
+    for (n, q) in (first_n..).zip(pool) {
         let at = (x0 + q.0, y0 + q.1);
         if at.0 >= ctx.map_size_m || at.1 >= ctx.map_size_m {
             continue;
@@ -482,6 +491,8 @@ fn spots_of(
             owner,
             k,
             shrink: stand.shrink,
+            least_m: stand.least_m.filter(|m| *m > 0.0 && *m < preset.spacing_m),
+            planted: false,
             stand: stand.key,
             keep: None,
             scale: None,
@@ -512,12 +523,51 @@ struct Work<'p, 'a, 'c> {
     spots: Vec<Spot>,
     spot_grid: SpotGrid,
     grid: TreeGrid,
+    /// The least distance between two trees in this pass.
+    spacing: f64,
+    /// The name of the pass, for the draws of its stands.
+    draws: &'static str,
     /// The usable places of the stand being filled and how many of them lie under a crown.
     usable: usize,
     covered: usize,
 }
 
 impl Work<'_, '_, '_> {
+    /// Fills every stand of the spots.
+    fn fill_stands(&mut self, trees: &mut Vec<Tree>) {
+        let mut stands: BTreeMap<u64, Vec<usize>> = BTreeMap::new();
+        for (i, spot) in self.spots.iter().enumerate() {
+            stands.entry(spot.stand).or_default().push(i);
+        }
+        for (stand, list) in stands {
+            self.fill_stand(stand, list, trees);
+        }
+    }
+
+    /// The second pass, over the places of a smaller least distance: those of the first pass that took no tree and
+    /// the `extra` candidates, filled around the trees that stand, `least` apart.
+    fn close_up(&mut self, least: f64, extra: Vec<Spot>, trees: &mut Vec<Tree>) {
+        let mut spots = std::mem::take(&mut self.spots);
+        spots.retain(|s| s.least_m.is_some() && s.usable && !s.planted);
+        spots.extend(extra.into_iter().filter(|s| s.least_m.is_some()));
+        for spot in &mut spots {
+            spot.alive = true;
+            spot.covered = false;
+            spot.too_large = f64::INFINITY;
+        }
+        self.spot_grid = SpotGrid::new(self.tile, least, &spots);
+        for t in &self.grid.trees {
+            self.spot_grid
+                .near(&mut spots, t.at, least, |s| s.alive = false);
+            self.spot_grid
+                .near(&mut spots, t.at, t.r, |s| s.covered = true);
+        }
+        self.spots = spots;
+        self.spacing = least;
+        self.draws = "fine_model";
+        self.fill_stands(trees);
+    }
+
     /// A number in `0..1` of the place `n`, from a hash of its own for `part`.
     fn unit(&self, part: &str, n: usize) -> f64 {
         hash_unit(hash_of(
@@ -538,7 +588,7 @@ impl Work<'_, '_, '_> {
         });
         let mut rng = rng_for(
             ctx.seed,
-            &["crowns", self.s.key, "model", &stand.to_string()],
+            &["crowns", self.s.key, self.draws, &stand.to_string()],
             self.tile,
         );
         // the draws of a stand are spread evenly (an additive recurrence from a random start), not independent: a
@@ -649,7 +699,7 @@ impl Work<'_, '_, '_> {
         if self.spots.get(i).is_some_and(|s| placed.r >= s.too_large) {
             return Try::Fails;
         }
-        if self.grid.fits(&placed, preset.spacing_m) {
+        if self.grid.fits(&placed, self.spacing) {
             return Try::Fits(model, scale, placed);
         }
         if let Some(spot) = self.spots.get_mut(i) {
@@ -670,7 +720,7 @@ impl Work<'_, '_, '_> {
     /// Plants the tree on the place `i`: the place and those within the spacing are dead, the tree is kept or
     /// thinned out.
     fn put(&mut self, i: usize, model: String, scale: f64, placed: Placed) -> Option<Tree> {
-        let spacing = self.s.preset.spacing_m;
+        let spacing = self.spacing;
         let stand = self.spots.get(i)?.stand;
         self.grid.insert(placed);
         self.spot_grid
@@ -686,6 +736,7 @@ impl Work<'_, '_, '_> {
         self.covered += newly;
         let spot = self.spots.get_mut(i)?;
         spot.alive = false;
+        spot.planted = true;
         let (n, owner, keep) = (spot.n, spot.owner, spot.keep.unwrap_or(0.0));
         let kept = accepts(self.unit("thin", n), keep).then(|| {
             let area_id = self.s.adds.get(owner).map_or("", |p| p.area.id.as_str());
@@ -720,13 +771,16 @@ fn place_tile(s: &Stream<'_, '_, '_>, tile: Tile, around: &[&Placed]) -> Vec<Tre
     let mut rng = rng_for(s.ctx.seed, &[s.key], tile);
     let pool_spacing = (spacing * POOL_FACTOR).max(poisson::MIN_SPACING_M);
     let pool = poisson::sample_square(&mut rng, TILE_M, pool_spacing);
-    let spots = spots_of(s, tile, &area_grid, &clears, pool);
+    let first_pool = pool.len();
+    let spots = spots_of(s, tile, &area_grid, &clears, pool, 0);
     let mut work = Work {
         s,
         tile,
         spot_grid: SpotGrid::new(tile, spacing, &spots),
         spots,
         grid: TreeGrid::around(tile),
+        spacing,
+        draws: "model",
         usable: 0,
         covered: 0,
     };
@@ -737,13 +791,19 @@ fn place_tile(s: &Stream<'_, '_, '_>, tile: Tile, around: &[&Placed]) -> Vec<Tre
         work.spot_grid
             .near(&mut work.spots, t.at, t.r, |s| s.covered = true);
     }
-    let mut stands: BTreeMap<u64, Vec<usize>> = BTreeMap::new();
-    for (i, spot) in work.spots.iter().enumerate() {
-        stands.entry(spot.stand).or_default().push(i);
-    }
     let mut trees: Vec<Tree> = Vec::new();
-    for (stand, list) in stands {
-        work.fill_stand(stand, list, &mut trees);
+    work.fill_stands(&mut trees);
+    if let Some(least) = work
+        .spots
+        .iter()
+        .filter_map(|spot| spot.least_m)
+        .min_by(f64::total_cmp)
+    {
+        let pool_spacing = (least * POOL_FACTOR).max(poisson::MIN_SPACING_M);
+        let mut rng = rng_for(s.ctx.seed, &[s.key, "fine"], tile);
+        let extra = poisson::sample_square(&mut rng, TILE_M, pool_spacing);
+        let extra = spots_of(s, tile, &area_grid, &clears, extra, first_pool);
+        work.close_up(least, extra, &mut trees);
     }
     trees
 }
