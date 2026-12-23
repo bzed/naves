@@ -192,7 +192,8 @@ non_commercial = true
 Measured tree cover density: how much of the ground is under tree crowns. One block per file, in order of
 preference: at a place, the first file that has a measurement there counts.
 [`naves treecover fetch`](cli.md#naves-treecover-fetch) gets a file from Hansen for places between 80° N and 60° S,
-and one from Copernicus for Europe. The forests of
+and one from Copernicus for Europe. `naves fetch` and **Get missing data** leave a project alone whose listed file
+covers the map plus 1 km of real ground on every side. The forests of
 the [vegetation stage](vegetation.md#measured-tree-cover) use these files. The stage is not switched on yet, so a build
 of this version does not read or credit them. With the stage on, every listed file is credited, used or not, a
 `non_commercial` one makes the map non-commercial as with imagery, and a listed file that is missing or cannot be read
