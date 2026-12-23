@@ -242,8 +242,10 @@ impl Explain<'_> {
         let Some(t) = along_nearest(drawn, here) else {
             return;
         };
+        // a hold is the cause only where the line lies as drawn: one of a solve before a later pass moved it holds nothing
+        let stayed = distance_to(point_along(drawn, t), &member.line).unwrap_or(0.0) <= BOUND_M;
         for hold in self.blocked.get(&member.id).into_iter().flatten() {
-            if hold.from_m <= t && t <= hold.to_m {
+            if stayed && hold.from_m <= t && t <= hold.to_m {
                 found.insert((hold.cause, hold.by.clone()));
             }
         }

@@ -202,7 +202,7 @@ impl<'a> Guard<'a> {
             && let Some((_, log, held)) = trials.iter_mut().rev().find(|(of, ..)| of == lines)
         {
             let (before_log, before_held) = before;
-            log.merge(before_log);
+            log.carry(before_log);
             for (held, earlier) in held.iter_mut().zip(before_held) {
                 held.merge(earlier);
             }
@@ -233,15 +233,10 @@ impl Held {
 }
 
 impl GuardLog {
-    /// Adds what `other` refused; what is told already stays as it was told.
-    fn merge(&mut self, other: &GuardLog) {
-        for (id, at) in &other.wet {
-            self.wet.entry(id.clone()).or_insert(*at);
-        }
+    /// Adds the holds `other` posed, with their reasons: what a later solve started with. What `other` found in its lines
+    /// (`wet`, `knots`) was of a solve that is thrown away.
+    fn carry(&mut self, other: &GuardLog) {
         self.long.extend(other.long.iter().cloned());
-        for (id, knot) in &other.knots {
-            self.knots.entry(id.clone()).or_insert(*knot);
-        }
         for (id, holds) in &other.held {
             let have = self.held.entry(id.clone()).or_default();
             for hold in holds {
@@ -250,6 +245,17 @@ impl GuardLog {
                 }
             }
         }
+    }
+
+    /// Adds what `other` refused; what is told already stays as it was told.
+    fn merge(&mut self, other: &GuardLog) {
+        for (id, at) in &other.wet {
+            self.wet.entry(id.clone()).or_insert(*at);
+        }
+        for (id, knot) in &other.knots {
+            self.knots.entry(id.clone()).or_insert(*knot);
+        }
+        self.carry(other);
     }
 }
 
@@ -317,6 +323,18 @@ fn held_again(lines: &[Member], held: &[Held]) -> Vec<Member> {
         }
     }
     out
+}
+
+/// How near the line of its member a place a solve found must still lie to be told, in metres.
+const STILL_THERE_M: f64 = 0.5;
+
+/// Whether the member `id` of `members` still passes `at`: a later pass may have moved it off what a solve found.
+fn still_there(members: &[Member], id: &str, at: Pt) -> bool {
+    members
+        .iter()
+        .find(|member| member.id == id)
+        .and_then(|member| naves_core::railclear::distance_to(at, &member.line))
+        .is_some_and(|d| d <= STILL_THERE_M)
 }
 
 /// The limits of the move of `member` along its line ([`Member::limits`]): at every step the shortfall near the place plus
@@ -1980,7 +1998,15 @@ pub fn run(
         unplaced_platforms: BTreeSet::new(),
         in_water: guard_log
             .lock()
-            .map(|log| log.wet.iter().map(|(id, at)| (id.clone(), *at)).collect())
+            .map(|log| {
+                log.wet
+                    .iter()
+                    .filter(|(id, at)| {
+                        held.network.is_none() || still_there(&group_members, id, **at)
+                    })
+                    .map(|(id, at)| (id.clone(), *at))
+                    .collect()
+            })
             .unwrap_or_default(),
         refused_long: guard_log
             .lock()
@@ -1991,6 +2017,9 @@ pub fn run(
             .map(|log| {
                 log.knots
                     .iter()
+                    .filter(|(id, knot)| {
+                        held.network.is_none() || still_there(&group_members, id, knot.at)
+                    })
                     .map(|(id, knot)| (id.clone(), *knot))
                     .collect()
             })
@@ -4618,6 +4647,115 @@ mod tests {
         guard.commit(&kept);
         let told = log.lock().unwrap().clone();
         assert!(told.knots.is_empty(), "{told:?}");
+    }
+
+    #[test]
+    fn what_a_discarded_solve_found_is_not_told_for_the_kept_one() {
+        let log = std::sync::Mutex::new(GuardLog::default());
+        let guard = Guard::new(&[], EVERYWHERE, &log);
+        let kept = vec![vec![(0.0, 0.0), (2.0, 0.0)]];
+        guard.note(&kept, GuardLog::default(), Vec::new());
+        let window = Hold {
+            from_m: 0.0,
+            to_m: 2.0,
+            cause: Cause::Water,
+            by: "water area".to_owned(),
+        };
+        let mut earlier = GuardLog::default();
+        earlier.wet.insert("water".to_owned(), (1.0, 1.0));
+        earlier.knots.insert(
+            "knot".to_owned(),
+            Fold {
+                at: (1.0, 1.0),
+                turn_deg: 250.0,
+            },
+        );
+        earlier.held.insert("road".to_owned(), vec![window.clone()]);
+        earlier.long.insert("long".to_owned());
+        guard.inherit(&kept, &(earlier, Vec::new()));
+        guard.commit(&solution_of(kept));
+        let told = log.lock().unwrap().clone();
+        assert!(told.wet.is_empty() && told.knots.is_empty(), "{told:?}");
+        // the holds were part of the kept solve's input, so they are told
+        assert_eq!(told.held["road"], [window]);
+        assert_eq!(told.long, BTreeSet::from(["long".to_owned()]));
+    }
+
+    #[test]
+    fn a_place_a_line_has_left_since_it_was_found_is_not_told() {
+        let road = Member::road(
+            "road",
+            along_x(0.0, 100.0, 3.0),
+            [NO_NODE, NO_NODE],
+            6.0,
+            12.0,
+        );
+        let members = [road];
+        assert!(still_there(&members, "road", (50.0, 3.2)));
+        assert!(!still_there(&members, "road", (50.0, 0.0)));
+        assert!(!still_there(&members, "gone", (50.0, 3.0)));
+    }
+
+    #[test]
+    fn a_hold_is_not_told_where_the_line_did_move() {
+        let mut road = Member::road(
+            "road",
+            along_x(0.0, 400.0, 0.0),
+            [NO_NODE, NO_NODE],
+            6.0,
+            12.0,
+        );
+        let other = Member::road(
+            "other",
+            along_x(0.0, 400.0, 5.0),
+            [NO_NODE, NO_NODE],
+            6.0,
+            12.0,
+        );
+        let drawn = vec![road.line.clone(), other.line.clone()];
+        // the road lies as drawn up to 200 m and 3 m aside from there on
+        road.line = vec![
+            (0.0, 0.0),
+            (100.0, 0.0),
+            (200.0, 0.0),
+            (210.0, -3.0),
+            (400.0, -3.0),
+        ];
+        let members = [road, other];
+        let held = Hold {
+            from_m: 100.0,
+            to_m: 300.0,
+            cause: Cause::Water,
+            by: "water area".to_owned(),
+        };
+        let blocked = BTreeMap::from([("road".to_owned(), vec![held])]);
+        let run = Run {
+            a: 0,
+            b: 1,
+            at: (150.0, 0.0),
+            length_m: 200.0,
+            from_m: 100.0,
+            to_m: 300.0,
+            gap_m: -1.0,
+            short_m: 1.0,
+            summed_m2: 200.0,
+        };
+        let flat = |_: Pt| 0.0;
+        let parts = Explain {
+            members: &members,
+            drawn: &drawn,
+            areas: &[],
+            ground: &Ground(&flat),
+            blocked: &blocked,
+        }
+        .parts(std::slice::from_ref(&run));
+        let water: Vec<(f64, f64)> = parts
+            .iter()
+            .filter(|part| part.3 == Cause::Water)
+            .map(|part| (part.1, part.2))
+            .collect();
+        assert_eq!(water.len(), 1, "{parts:?}");
+        assert!(water[0].1 < 210.0, "{water:?}");
     }
 
     #[test]
