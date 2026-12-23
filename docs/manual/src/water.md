@@ -17,7 +17,7 @@ have been checked in the game. This page describes what the stage does with the 
 |---|---|
 | `waterway=river`, `waterway=canal` | a river: a bed 15 m wide and 2 m deep below the bank top, banks of 1:1.5, about 1.7 m of water |
 | `waterway=stream`, `waterway=brook` | a stream: 3 m wide, 0.6 m deep, banks of 1:1, about 0.3 m of water |
-| the same with `intermittent=yes` or `seasonal=yes`, `waterway=ditch`, `waterway=drain` | a creek: 1.5 m wide, 0.4 m deep, banks of 1:1, dry except on flat stretches |
+| the same with `intermittent` or `seasonal` set to any value but `no` (`yes`, `spring`, ...), `waterway=ditch`, `waterway=drain` | a creek: 1.5 m wide, 0.4 m deep, banks of 1:1, dry except on flat stretches |
 | `width` on a waterway (`4.5`, `3m`, `3 m`) | the width of the bed, up to 200 m |
 | `tunnel=culvert` | the water runs under what crosses it |
 | any other `tunnel=*` | left out (`waterway_tunnel_omitted`) |
@@ -26,8 +26,10 @@ have been checked in the game. This page describes what the stage does with the 
 | `natural=wetland` | no water surface |
 | `ford=*` other than `no` on a road, or a `ford` node | a ford |
 
-A waterway drawn uphill along its whole length is read the other way round, and a loop with no way out is cut. An
-intermittent lake gets no bed and no water.
+Ways that continue each other are read as one waterway. If it rises more than 2 m from its start to its end, it is read
+the other way round, unless water both runs into it and out of it: a stretch between two junctions or lakes keeps its
+direction, and its bed is cut through the rise. A loop with no way out is cut open. An intermittent lake gets no bed and
+no water.
 
 ## What is built
 
@@ -35,18 +37,20 @@ intermittent lake gets no bed and no water.
   ground along its outline and from the water that arrives at it.
 - **Beds.** Every reach and lake is dug into the terrain, also where that takes a deep cutting; banks are built up by at
   most 1 m, except where a lake backs the water up. Roads and railways are shaped on top and may not fill a bed again.
-  Where a river or stream starts (no other one leads into it) or simply stops, no bank is cut behind that end: only the
-  channel itself is rounded off there, and the slope behind a source stays as it is.
+  Where a waterway starts (no other one leads into it) or simply stops, outside any lake, no bank is cut behind that
+  end: only the channel itself is rounded off there, and the slope behind a source stays as it is. The map's edge is no
+  such end.
 - **Water.** Rivers and streams are laid with the straight water pieces of the game (`river_24`, `stream_14`), lakes with
   its square planes (`lake_50x50`). Creeks get stone groups, and water only where their bed falls less than 2 % over
-  more than 20 m.
+  more than 20 m. A dry creek is the normal case: on the Berchtesgaden example 55 of 57 km of creeks have no water, and
+  a stretch with stone groups only counts as dry bed.
 - **Lakes.** The bed lies `[water] lake_depth_m` (3 m by default, [project file](project-file.md#water)) below the
   level. The shore runs 1:5 for its first 5 m and then 1:2.
 
 ## Crossings
 
-A road or railway that crosses the water gets a bridge from OpenStreetMap, a bridge that Náves adds (a river), a culvert
-(a stream or creek; a `tunnel=culvert` run) or a ford. A river that needs a bridge and has no room for one is crossed on a
+A road or railway that crosses the water gets a bridge from OpenStreetMap, a bridge that Náves adds (a river) or a
+culvert (a stream or creek; a `tunnel=culvert` run); a road, but never a railway, may also go through a ford. A river that needs a bridge and has no room for one is crossed on a
 **causeway**: the line keeps its own ground, and bed and water stop beside it. Ways and limits of each are in
 [Troubleshooting](troubleshooting.md#water), with the table that decides which one is made.
 
@@ -56,7 +60,8 @@ All are explained in [Troubleshooting](troubleshooting.md).
 
 | Finding | What it tells |
 |---|---|
-| `waterway_reversed`, `waterway_loop_cut` | the direction in OpenStreetMap was corrected |
+| `waterway_reversed` | the direction in OpenStreetMap was turned round |
+| `waterway_loop_cut` | a loop with no way out was cut open |
 | `waterway_tunnel_omitted` | a waterway in a tunnel was left out |
 | `waterway_uphill` | the water stands above its ground, or ends under its lake |
 | `lake_too_shallow` | no place of the lake is deep enough to swim in |
@@ -66,8 +71,9 @@ All are explained in [Troubleshooting](troubleshooting.md).
 | `road_in_water`, `rail_in_water` | a road or track stands in a bed or a bank could not be kept |
 | `road_over_water`, `rail_bridge_not_built` | a causeway, with the reason no bridge was built |
 
-The waterway, lake, river, leak and clearance findings come from the build alone. `road_in_water` is also listed by the
-GUI and the MCP tools, which do not dig the beds: there it means a road in a water area of OpenStreetMap only.
+The waterway, lake, river, leak and clearance findings come from the build alone. The GUI and the MCP tools, which do
+not dig the beds, also list `road_in_water` and `road_over_water`: there the first means a road in a water area of
+OpenStreetMap, and the second a road left standing over water in a low spot without a bridge.
 
 ## Measures
 
@@ -81,7 +87,8 @@ lines in its log. Without water they are absent.
 | `moved_m3` | earth dug away (`cut_m3`) and built up (`fill_m3`) by the beds of `river`, `stream`, `creek` and `lake`; a terrain vertex counts for one terrain cell |
 | `deep_cut_vertices`, `deep_cut_waters` | terrain vertices cut deeper than 5 m, and the reaches and lakes they belong to |
 | `deepest_cuts` | the deepest place of each of the ten reaches or lakes that cut deepest: `x`, `y`, `depth_m`, `water`, `kind` |
-| `crossings` | for `road` and `rail`: `bridge` (from OpenStreetMap), `added_bridge`, `causeway`, `culvert`, `ford` |
+| `crossings` | for `road` and `rail`: `bridge` (from OpenStreetMap, with a deck laid over the water), `no_bridge` (from OpenStreetMap, but no deck was laid), `added_bridge`, `causeway`, `culvert`, `ford` |
 | `spans` | stretches of reaches that culverts and `tunnel=culvert` runs leave out and fords raise |
 
-A reach is named by its OpenStreetMap way and the number of its piece (`123456#0`), a lake as `osm/way/<id>`.
+A reach is named by its OpenStreetMap way, the number of the way's piece and, where a junction cut that again, a second
+number (`123456#0`, `123456#0/1`). A lake is named `osm/way/<id>` or `osm/relation/<id>/<part>`.

@@ -2590,8 +2590,8 @@ impl WaterReport {
         }));
         let of = |c: CrossingCounts| {
             format!(
-                "{} bridge, {} added bridge, {} causeway, {} culvert, {} ford",
-                c.bridge, c.added_bridge, c.causeway, c.culvert, c.ford
+                "{} bridge, {} bridge without a deck, {} added bridge, {} causeway, {} culvert, {} ford",
+                c.bridge, c.no_bridge, c.added_bridge, c.causeway, c.culvert, c.ford
             )
         };
         lines.push(format!(

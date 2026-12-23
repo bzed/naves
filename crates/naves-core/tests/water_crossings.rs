@@ -2171,3 +2171,36 @@ fn the_reason_of_a_fill_joined_of_two_ways_is_told() {
         assert_eq!(told.len(), 1, "{node}: {told:?} {fits:?}");
     }
 }
+
+#[test]
+fn a_bridge_counts_only_where_a_deck_stands_over_the_crossing() {
+    // A bridge of OpenStreetMap that the build laid no deck for is no bridge in the figures, and no causeway either: its
+    // water stays. A bridge Náves was to add and did not is a causeway (review finding M2 of water plan Task 8).
+    use naves_core::water::crossings::CrossingCounts;
+    let crossing = |line: &str, added: bool| WaterCrossing {
+        line: line.to_string(),
+        rail: true,
+        reach: "1#0".to_string(),
+        at: (0.0, 0.0),
+        along_m: 0.0,
+        angle_deg: 90.0,
+        kind: CrossingKind::Bridge { added },
+    };
+    let crossings = [
+        crossing("decked", false),
+        crossing("bare", false),
+        crossing("decked", true),
+        crossing("bare", true),
+    ];
+    let counts = CrossingCounts::of(&crossings, true, &|c| c.line == "decked");
+    assert_eq!(
+        (
+            counts.bridge,
+            counts.no_bridge,
+            counts.added_bridge,
+            counts.causeway
+        ),
+        (1, 1, 1, 1),
+        "{counts:?}"
+    );
+}

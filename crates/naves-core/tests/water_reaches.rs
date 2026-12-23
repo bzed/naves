@@ -946,6 +946,18 @@ fn the_lengths_of_a_reach_are_water_bed_and_culvert() {
     assert!((cut.culvert_m - 50.0).abs() < 1e-9, "{cut:?}");
     assert!((cut.water_m + cut.bed_m + cut.culvert_m - 300.0).abs() < 1e-9);
     assert!(cut.water_m > 240.0, "{cut:?}");
+    // spans that overlap count once, and one that is not a number counts for nothing, as the carve reads it
+    let overlapping = BTreeMap::from([(
+        "1#0".to_string(),
+        vec![
+            ReachSpan::left_out(100.0, 150.0),
+            ReachSpan::left_out(120.0, 170.0),
+            ReachSpan::left_out(f64::NAN, 40.0),
+            ReachSpan::left_out(200.0, f64::NAN),
+        ],
+    )]);
+    let both = lengths(&catalog, &overlapping);
+    assert!((both.culvert_m - 70.0).abs() < 1e-9, "{both:?}");
     // a catalog with no piece for the class leaves the whole reach a bed
     let empty = lengths(&dry_catalog(), &BTreeMap::new());
     assert_eq!((empty.water_m, empty.culvert_m), (0.0, 0.0));

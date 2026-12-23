@@ -7721,3 +7721,121 @@ fn the_cut_stays_whole_where_the_water_goes_on_past_an_end() {
     .0;
     assert_close(vertex_at(&carved.heightmap, 16, 54), side(128.0_f64.sqrt()));
 }
+
+#[test]
+fn the_map_edge_is_no_end_of_the_water() {
+    // A stream cut by both edges of the map (13 m inside them, no node there) through a valley 10 m deep: the cut goes on
+    // behind both ends, so that no ridge stays between them and the edge (review finding I1 of water plan Task 8).
+    let base = grid(4.0, 400.0, |_, _| 110.0);
+    let net = net_of(vec![line_of(
+        "30#0",
+        WaterClass::Stream,
+        vec![(13.0, 200.0), (387.0, 200.0)],
+        [NO_NODE, NO_NODE],
+    )]);
+    let carved = carved_beds(&base, &net, 100.0);
+    // 13 m behind each end: the bank of 1:1 from a cell beyond the narrow bed of half a cell
+    for col in [0, 100] {
+        assert_close(
+            vertex_at(&carved.heightmap, col, 50),
+            100.0 + (13.0 - 2.0 - 4.0),
+        );
+    }
+}
+
+#[test]
+fn a_source_in_the_area_of_a_river_is_still_a_source() {
+    // The area of a river has no level of its own and is no lake: the end of a stream in it cuts no bank behind itself
+    // (review finding I2).
+    let base = grid(2.0, 200.0, |_, _| 110.0);
+    let mut net = net_of(vec![line_of(
+        "30#0",
+        WaterClass::Stream,
+        vec![(60.0, 100.0), (140.0, 100.0)],
+        [1, 2],
+    )]);
+    let mut area = lake_around("osm/way/20", (60.0, 100.0), 40.0);
+    area.level_from.clear();
+    net.lakes.push(area);
+    let carved = carved_beds(&base, &net, 100.0);
+    assert_close(vertex_at(&carved.heightmap, 27, 50), 110.0);
+}
+
+#[test]
+fn a_bank_behind_a_source_is_still_built() {
+    // Ground 0.5 m under the bank top behind the source: the crest there is built up to the bank top.
+    let base = grid(2.0, 200.0, |_, _| 99.5);
+    let net = net_of(vec![line_of(
+        "30#0",
+        WaterClass::Stream,
+        vec![(60.0, 100.0), (140.0, 100.0)],
+        [1, 2],
+    )]);
+    let carved = carved_beds(&base, &net, 100.0);
+    assert_close(vertex_at(&carved.heightmap, 29, 50), 100.0);
+}
+
+#[test]
+fn a_reach_of_no_length_digs_nothing() {
+    // With no length there is no direction, and so no side and no end: nothing is dug (review finding M7).
+    let base = grid(2.0, 200.0, |_, _| 110.0);
+    for points in [vec![(100.0, 100.0)], vec![(100.0, 100.0), (100.0, 100.0)]] {
+        let net = net_of(vec![line_of("30#0", WaterClass::Stream, points, [1, 2])]);
+        let carved = carved_beds(&base, &net, 100.0);
+        assert_close(carved.cut_m3, 0.0);
+    }
+}
+
+#[test]
+fn the_ten_deepest_cuts_come_deepest_first_and_ties_by_name() {
+    // Eleven rivers in their own cuttings, each deeper than the one before by a metre, but the last two equally deep: the
+    // ten deepest are listed, the shallowest is not, and the two equal ones come in the order of their names.
+    let depth = |i: f64| 8.0 + i.min(9.0);
+    let base = grid(4.0, 1200.0, |x, _| 100.0 + depth((x / 100.0).floor()));
+    let reaches = (0..11)
+        .rev()
+        .map(|i| {
+            let x = 100.0 * f64::from(i) + 48.0;
+            line_of(
+                &format!("{}#0", 30 + i),
+                WaterClass::River,
+                vec![(x, 400.0), (x, 800.0)],
+                [2 * i64::from(i) + 1, 2 * i64::from(i) + 2],
+            )
+        })
+        .collect();
+    let carved = carved_beds(&base, &net_of(reaches), 100.0);
+    assert_eq!(carved.deep_cut_waters, 11);
+    let listed: Vec<&str> = carved.deepest.iter().map(|c| c.water.as_str()).collect();
+    assert_eq!(
+        listed,
+        [
+            "39#0", "40#0", "38#0", "37#0", "36#0", "35#0", "34#0", "33#0", "32#0", "31#0"
+        ]
+    );
+    assert!(
+        carved
+            .deepest
+            .windows(2)
+            .all(|pair| matches!(pair, [a, b] if a.depth_m >= b.depth_m)),
+        "{:?}",
+        carved.deepest
+    );
+}
+
+/// The beds of `net` dug into `base`, every reach's bank top at `bank_m`, with no crossing and no plane.
+fn carved_beds(
+    base: &Heightmap,
+    net: &FlowNetwork,
+    bank_m: f64,
+) -> naves_core::water::beds::Carved {
+    carve(
+        base,
+        net,
+        &flat_bank(net, bank_m),
+        &BTreeMap::new(),
+        DEFAULT_LAKE_DEPTH_M,
+        &LakePlanes::default(),
+    )
+    .0
+}

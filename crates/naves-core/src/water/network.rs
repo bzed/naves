@@ -408,7 +408,7 @@ impl LakeBox {
 }
 
 /// The lakes a reach may end in, with the box of each outline: a lake, a pond or a reservoir, never the area of a river.
-struct LakeNodes<'a> {
+pub(crate) struct LakeNodes<'a> {
     /// The lakes themselves, for the ring test.
     lakes: &'a [Lake],
     /// The boxes, in the order of [`FlowNetwork::lakes`].
@@ -418,7 +418,7 @@ struct LakeNodes<'a> {
 impl<'a> LakeNodes<'a> {
     /// The boxes of the lakes of `lakes` that have a level, grown by the shore tolerance, so that an end that is not
     /// quite on the outline still gets to the ring test.
-    fn of(lakes: &'a [Lake]) -> LakeNodes<'a> {
+    pub(crate) fn of(lakes: &'a [Lake]) -> LakeNodes<'a> {
         let mut boxes = Vec::new();
         for (index, lake) in lakes.iter().enumerate() {
             if !lake.has_level() {
@@ -435,7 +435,7 @@ impl<'a> LakeNodes<'a> {
     }
 
     /// The index of the lake that holds `p`, the box first.
-    fn hold(&self, p: Pt) -> Option<usize> {
+    pub(crate) fn hold(&self, p: Pt) -> Option<usize> {
         self.boxes
             .iter()
             .find(|boxed| {

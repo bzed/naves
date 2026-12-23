@@ -251,14 +251,16 @@
         "bridge": 0,
         "causeway": 0,
         "culvert": 0,
-        "ford": 0
+        "ford": 0,
+        "no_bridge": 0
       },
       "road": {
         "added_bridge": 0,
         "bridge": 0,
         "causeway": 0,
         "culvert": 2,
-        "ford": 1
+        "ford": 1,
+        "no_bridge": 0
       }
     },
     "deep_cut_vertices": 0,

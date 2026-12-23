@@ -980,6 +980,8 @@ pub(super) fn lengths(reach: &Reach, sheet: &Sheet, spans: &[ReachSpan]) -> Leng
 /// The metres of `0..total` that lie in any of `intervals`.
 fn covered_m(intervals: impl Iterator<Item = (f64, f64)>, total: f64) -> f64 {
     let mut sorted: Vec<(f64, f64)> = intervals
+        // an end that is not a number takes nothing, as in the carve (`max` and `min` would drop it)
+        .filter(|(from, to)| !from.is_nan() && !to.is_nan())
         .map(|(from, to)| (from.max(0.0), to.min(total)))
         .filter(|(from, to)| from < to)
         .collect();

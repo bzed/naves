@@ -66,7 +66,7 @@ use crate::water::crossings::{
     CROSSING_REACH_MAX_M, FORD_RAMP_RUN, ReachSpan, SpanKind, Spans, ford_depth,
 };
 use crate::water::levels::Levels;
-use crate::water::network::{FlowNetwork, Lake, Reach};
+use crate::water::network::{FlowNetwork, Lake, LakeNodes, Reach};
 use crate::water::pieces::{LakePlanes, lake_leaks};
 use crate::water::{BANK_FREEBOARD_M, DEFAULT_LAKE_DEPTH_M, SWIM_DEPTH_M};
 
@@ -188,8 +188,9 @@ pub struct Carved {
     pub deepest: Vec<DeepCut>,
 }
 
-/// Which ends of each reach are where the water starts or stops: no other reach has a node there, no lake holds the end,
-/// and at the lower end nothing is flowed into. No bank is cut behind such an end ([`Behind`]).
+/// Which ends of each reach are where the water starts or stops: a node of OpenStreetMap that no other reach has, in no
+/// lake, and at the lower end nothing is flowed into. An end with no node ([`NO_NODE`]) is where the line is cut at the
+/// map's edge or at a lake's shore, and the water goes on there. No bank is cut behind a start or a stop ([`Behind`]).
 fn open_ends(net: &FlowNetwork) -> BTreeMap<&str, [bool; 2]> {
     let mut at_node: BTreeMap<i64, usize> = BTreeMap::new();
     for node in net.reaches.iter().flat_map(|reach| reach.nodes) {
@@ -198,6 +199,7 @@ fn open_ends(net: &FlowNetwork) -> BTreeMap<&str, [bool; 2]> {
             *ends = ends.saturating_add(1);
         }
     }
+    let lakes = LakeNodes::of(&net.lakes);
     net.reaches
         .iter()
         .map(|reach| {
@@ -210,10 +212,10 @@ fn open_ends(net: &FlowNetwork) -> BTreeMap<&str, [bool; 2]> {
                 let alone = reach
                     .nodes
                     .get(end)
-                    .is_some_and(|node| at_node.get(node).is_none_or(|&ends| ends < 2));
+                    .is_some_and(|node| at_node.get(node).is_some_and(|&ends| ends < 2));
                 alone
                     && (end == 0 || reach.downstream.is_none())
-                    && point.is_some_and(|&p| !net.lakes.iter().any(|lake| lake.holds(p)))
+                    && point.is_some_and(|&p| lakes.hold(p).is_none())
             };
             (reach.id.as_str(), [open(0), open(1)])
         })
@@ -229,14 +231,7 @@ struct Behind {
 }
 
 impl Behind {
-    fn of(points: &[Pt], open: [bool; 2]) -> Behind {
-        let length: f64 = points
-            .windows(2)
-            .map(|pair| match pair {
-                &[a, b] => (b.0 - a.0).hypot(b.1 - a.1),
-                _ => 0.0,
-            })
-            .sum();
+    fn of(points: &[Pt], length: f64, open: [bool; 2]) -> Behind {
         // the end, the way out of the reach there (from the next point that is not the end itself) and its metres
         let out = |end: Pt, inner: Option<&Pt>, along: f64| {
             inner.map(|inner| (end, (end.0 - inner.0, end.1 - inner.1), along))
@@ -1072,6 +1067,10 @@ fn dig_reach(
     (spans, culverts, open): (&[ReachSpan], &BTreeMap<usize, f64>, [bool; 2]),
     bed: &mut Bed,
 ) {
+    // a reach with no length has no sides and no ends
+    if reach.length_m() <= 0.0 {
+        return;
+    }
     let (bed_m, depth_m, slope) = figures(reach.channel);
     let narrow = bed_m < 2.0 * cell;
     let bed_half = if narrow { cell / 2.0 } else { bed_m / 2.0 };
@@ -1111,7 +1110,7 @@ fn dig_reach(
                 .get(&vertex)
                 .is_none_or(|&(_, along)| !taken.clears(vertex, along, SpanKind::LeftOut))
     });
-    let behind = Behind::of(&reach.points, open);
+    let behind = Behind::of(&reach.points, reach.length_m(), open);
     for (&vertex, &(distance, along)) in &nearest {
         if left_out(along) {
             continue;
