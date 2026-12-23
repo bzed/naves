@@ -102,6 +102,8 @@ pub struct PowerNet {
     pub dropped: usize,
     /// The OpenStreetMap courses of all lines, built or not (sorted).
     pub courses: Vec<Course>,
+    /// The node of each joint pole: where its lines meet, wherever the pole itself stands.
+    pub joints: BTreeMap<ObjectId, (f64, f64)>,
 }
 
 /// The OpenStreetMap course of a line.
@@ -113,6 +115,8 @@ pub struct Course {
     pub class: LineClass,
     /// Its straight pieces in order.
     pub segments: Vec<CourseSegment>,
+    /// The ways drawn over pieces of it, as [`PowerLine::doubled`] has them.
+    pub doubled: Vec<(usize, i64)>,
 }
 
 /// What the poles are placed on.
@@ -451,6 +455,12 @@ pub fn place_poles(lines: &[PowerLine], ground: &PoleGround<'_>) -> PowerNet {
         interruptions: plan.interruptions.clone(),
         dropped: plan.dropped,
         courses: courses(lines),
+        joints: plan
+            .nodes
+            .iter()
+            .filter(|node| node.joint.is_some())
+            .map(|node| (node.id.clone(), node.at))
+            .collect(),
         ..PowerNet::default()
     };
     // the wires of each pole: the neighbour, and whether the pole is where the span ends
@@ -509,6 +519,7 @@ fn courses(lines: &[PowerLine]) -> Vec<Course> {
             way: l.way,
             class: l.class,
             segments: l.course.clone(),
+            doubled: l.doubled.clone(),
         })
         .collect();
     out.sort_by(|a, b| {

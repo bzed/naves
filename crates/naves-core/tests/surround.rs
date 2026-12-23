@@ -1952,3 +1952,103 @@ fn a_line_of_high_voltage_built_in_part_keeps_the_other_way() {
     assert_eq!(strips[1].way, Some(20));
     assert_eq!(line_of(strips[1]), [(100.0, 900.0), (200.0, 900.0)]);
 }
+
+/// A T: ways 10 and 11 along y = 500, meeting at (200, 500), and way 12 as the stem down from there.
+fn tee(end: (f64, f64)) -> PowerScene {
+    let mut scene = PowerScene::new(&[
+        (10, "minor_line", &[(100.0, 500.0), (200.0, 500.0)]),
+        (11, "minor_line", &[(200.0, 500.0), end]),
+        (12, "minor_line", &[(200.0, 500.0), (200.0, 420.0)]),
+    ]);
+    scene.join(10, 11);
+    scene.join(10, 12);
+    scene
+}
+
+#[test]
+fn a_joint_pole_moved_off_its_node_leaves_no_old_strip() {
+    for (end, to) in [
+        ((300.0, 500.0), (207.0, 503.0)),
+        ((300.0, 500.0), (220.0, 505.0)),
+        ((300.0, 500.0), (195.0, 495.0)),
+        ((300.0, 500.0), (200.0, 490.0)),
+        ((300.0, 540.0), (215.0, 500.0)),
+    ] {
+        let scene = tee(end);
+        let mut net = scene.net(&scene.osm());
+        let joint = pole_at(&net, (200.0, 500.0));
+        edit(&scene, &mut net, joint, Some(to));
+        let around = strips_after(&scene, &net);
+        let left = strips_of(&around, false);
+        assert!(left.is_empty(), "{to:?}: {left:#?}");
+    }
+}
+
+#[test]
+fn a_joint_pole_that_a_house_moved_leaves_no_old_strip() {
+    // a house of 8 m on the joint, and a long one along the line, which sends the pole down the stem
+    for house in [
+        square(196.0, 496.0, 8.0),
+        vec![
+            (188.0, 498.0),
+            (212.0, 498.0),
+            (212.0, 503.0),
+            (188.0, 503.0),
+        ],
+    ] {
+        let scene = tee((300.0, 500.0));
+        let mut blocked = scene.osm();
+        blocked.kept.push(KeptShape {
+            kind: KeepKind::Building,
+            outline: Outline::Ring {
+                outer: house,
+                holes: Vec::new(),
+            },
+            trees_m: 0.0,
+            bushes_m: 0.0,
+            way: None,
+            crown_air_m: None,
+        });
+        let net = scene.net(&blocked);
+        assert!(net.poles.iter().any(|p| p.joint && p.moved), "{net:#?}");
+        let around = strips_after(&scene, &net);
+        let left = strips_of(&around, false);
+        assert!(left.is_empty(), "{left:#?}");
+    }
+}
+
+#[test]
+fn an_unwired_span_at_a_moved_joint_keeps_its_strip() {
+    let scene = tee((300.0, 500.0));
+    let mut net = scene.net(&scene.osm());
+    let joint = pole_at(&net, (200.0, 500.0));
+    edit(&scene, &mut net, joint, Some((210.0, 503.0)));
+    for span in &mut net.spans {
+        if span.way == 11 {
+            span.wired = false;
+        }
+    }
+    let around = strips_after(&scene, &net);
+    for x in [200.5, 205.0, 215.0, 299.0] {
+        assert!(strip_near(&around, false, (x, 500.0)), "{x}: {around:#?}");
+    }
+}
+
+#[test]
+fn a_line_crossing_a_built_one_keeps_its_strip_as_it_was() {
+    let scene = PowerScene::new(&[
+        (10, "minor_line", &[(100.0, 500.0), (340.0, 500.0)]),
+        (11, "minor_line", &[(100.0, 480.0), (340.0, 520.0)]),
+    ]);
+    let osm = scene.osm();
+    let mut net = scene.net(&osm);
+    for span in &mut net.spans {
+        if span.way == 11 {
+            span.wired = false;
+        }
+    }
+    let around = strips_after(&scene, &net);
+    let plain = strips_of(&around, false);
+    assert_eq!(plain.len(), 1, "{plain:#?}");
+    assert!(osm.kept.contains(plain[0]), "{plain:#?}");
+}

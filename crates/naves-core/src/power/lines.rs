@@ -3,6 +3,7 @@
 
 //! The power lines of OpenStreetMap as lines on the map and the sites where their poles have to stand.
 
+use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 
 use naves_formats::osm::OsmData;
@@ -60,6 +61,9 @@ pub struct PowerLine {
     /// The line as OpenStreetMap draws it, bends without a pole included, in the order of the sites. It is cut where
     /// the sites are, at the edge of the map and at nodes that cannot be placed.
     pub course: Vec<CourseSegment>,
+    /// The other ways drawn over a piece of the course, as the index of that piece and the way: they share its nodes
+    /// (or nodes that count as the same).
+    pub doubled: Vec<(usize, i64)>,
 }
 
 /// A straight piece of the OpenStreetMap course of a line.
@@ -385,6 +389,9 @@ fn stands_for(same: &mut BTreeMap<i64, i64>, id: i64) -> i64 {
     root
 }
 
+/// The ways whose pieces were dropped for lying on the piece of another, by the way and position of the piece kept.
+type Doubled = BTreeMap<(i64, usize), Vec<i64>>;
+
 /// Makes one node of nodes joined by a piece shorter than [`SAME_POINT_M`], until no piece is that short, and keeps
 /// one of the pieces of a class between the same two nodes.
 ///
@@ -392,7 +399,7 @@ fn stands_for(same: &mut BTreeMap<i64, i64>, id: i64) -> i64 {
 /// place, and only its own distance to a neighbour decides whether that one joins it. So a long row of close nodes
 /// is thinned out, not drawn together into one. Each node is taken once, in that order, and takes its neighbours;
 /// the neighbours it gets from them are checked against it too.
-fn merge(placed: &BTreeMap<i64, Placed>, pieces: &mut Vec<Piece>) {
+fn merge(placed: &BTreeMap<i64, Placed>, pieces: &mut Vec<Piece>) -> Doubled {
     let mut near: BTreeMap<i64, BTreeSet<i64>> = BTreeMap::new();
     let mut classes: BTreeSet<(i64, LineClass)> = BTreeSet::new();
     for piece in pieces.iter() {
@@ -443,12 +450,26 @@ fn merge(placed: &BTreeMap<i64, Placed>, pieces: &mut Vec<Piece>) {
             here = stays;
         }
     }
-    let mut seen = BTreeSet::new();
+    let mut seen: BTreeMap<(i64, i64, LineClass), (i64, usize)> = BTreeMap::new();
+    let mut doubled = Doubled::new();
     pieces.retain_mut(|piece| {
         piece.nodes = piece.nodes.map(|id| stands_for(&mut same, id));
         let [a, b] = piece.nodes;
-        a != b && seen.insert((a.min(b), a.max(b), piece.class))
+        if a == b {
+            return false;
+        }
+        match seen.entry((a.min(b), a.max(b), piece.class)) {
+            Entry::Vacant(free) => {
+                free.insert((piece.way, piece.index));
+                true
+            }
+            Entry::Occupied(kept) => {
+                doubled.entry(*kept.get()).or_default().push(piece.way);
+                false
+            }
+        }
     });
+    doubled
 }
 
 /// The shares of the way from `p` to `q` between which it lies in the square from `low` to `high` (Liang and Barsky).
@@ -729,9 +750,10 @@ struct Unnamed {
     /// The last site is the first one again.
     ring: bool,
     course: Vec<CourseSegment>,
+    doubled: Vec<(usize, i64)>,
 }
 
-fn unnamed(graph: &Graph, mut chain: Chain) -> Option<Unnamed> {
+fn unnamed(graph: &Graph, mut chain: Chain, doubled: &Doubled) -> Option<Unnamed> {
     graph.orient(&mut chain);
     let segments = || chain.segments.iter().filter_map(|&s| graph.segments.get(s));
     let class = segments().next()?.class;
@@ -762,12 +784,20 @@ fn unnamed(graph: &Graph, mut chain: Chain) -> Option<Unnamed> {
             _ => None,
         })
         .collect();
+    let doubled = segments()
+        .enumerate()
+        .flat_map(|(k, s)| {
+            let ways = doubled.get(&(s.way, s.index)).into_iter().flatten();
+            ways.map(move |&way| (k, way))
+        })
+        .collect();
     Some(Unnamed {
         class,
         way,
         sites,
         ring: chain.ring,
         course,
+        doubled,
     })
 }
 
@@ -825,6 +855,7 @@ fn name(lines: Vec<Unnamed>) -> Vec<PowerLine> {
                 way: line.way,
                 sites,
                 course: line.course,
+                doubled: line.doubled,
             }
         })
         .collect()
@@ -844,12 +875,12 @@ fn name(lines: Vec<Unnamed>) -> Vec<PowerLine> {
 #[must_use]
 pub fn power_lines(data: &OsmData, frame: &MapGeo) -> Vec<PowerLine> {
     let (placed, mut pieces) = read(data, frame);
-    merge(&placed, &mut pieces);
+    let doubled = merge(&placed, &mut pieces);
     let graph = graph(&placed, &pieces, frame.map_size_m());
     let lines = graph
         .chains()
         .into_iter()
-        .filter_map(|chain| unnamed(&graph, chain))
+        .filter_map(|chain| unnamed(&graph, chain, &doubled))
         .collect();
     let mut lines = name(lines);
     lines.sort_by(|a, b| {

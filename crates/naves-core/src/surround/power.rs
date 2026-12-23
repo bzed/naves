@@ -5,9 +5,9 @@
 //!
 //! The OpenStreetMap strip of a way is replaced only where wires hang. Each line of the net carries its course, the
 //! OpenStreetMap line with the way of every piece; a wired span covers the course between the places nearest to its
-//! two poles, and is cut where the course changes its way. What no span covers stays as a strip of the old kind,
-//! named by its own way, but for what lies along a wire anyway. A way that lies nowhere on a covered stretch keeps
-//! its OpenStreetMap strip untouched.
+//! two poles, and is cut where the course changes its way. A joint pole stands for the node where its lines meet,
+//! wherever it was moved to. What no span covers stays as a strip of the old kind, named by its own way. A way of
+//! which no piece is covered, its own or one it was drawn over, keeps its OpenStreetMap strip untouched.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -18,21 +18,13 @@ use super::{
 };
 use crate::fill::Form;
 use crate::power::LineClass;
-use crate::power::poles::{Course, PowerNet, Span};
+use crate::power::poles::{Course, Pole, PowerNet, Span};
 
 /// The air a crown keeps from a small line: its radius and this far from the centre line (1.5 m to the outer wire,
 /// 1 m of air).
 const CROWN_AIR_M: f64 = 2.5;
 /// A piece of a course shorter than this is none.
 const SLIVER_M: f64 = 0.5;
-/// What runs this near to a wire or a covered course, and about parallel to it, lies along it.
-const ALONG_M: f64 = 1.0;
-/// How far beyond its ends a segment still counts as running beside something.
-const END_M: f64 = 0.01;
-/// The sine of the largest angle at which two segments still run about parallel (20 degrees).
-const PARALLEL_SIN: f64 = 0.342;
-/// A way is on a covered course if it runs along one for this long at least.
-const OVERLAP_M: f64 = 1.0;
 /// The longest stub between a joint and the end pole beside it (beside a tower: 6 m).
 const STUB_M: f64 = 6.5;
 
@@ -85,60 +77,6 @@ fn uncovered(covered: &[(f64, f64)], from: f64, to: f64) -> Vec<(f64, f64)> {
         out.push((here, to));
     }
     out
-}
-
-/// The parts (as shares) of the segment `ends` that run along one of `others`.
-fn along((head, tail): (Point, Point), others: &Segments) -> Vec<(f64, f64)> {
-    let long = length(head, tail);
-    if !(long > 0.0 && long.is_finite()) {
-        return Vec::new();
-    }
-    let step = (tail.0 - head.0, tail.1 - head.1);
-    let mut out = Vec::new();
-    for index in others.near(head, tail) {
-        let Some((from, to)) = others.get(index) else {
-            continue;
-        };
-        let other = length(from, to);
-        if !(other > 0.0 && other.is_finite()) {
-            continue;
-        }
-        let dir = ((to.0 - from.0) / other, (to.1 - from.1) / other);
-        if (step.0 * dir.1 - step.1 * dir.0).abs() > PARALLEL_SIN * long {
-            continue;
-        }
-        let off = (head.0 - from.0, head.1 - from.1);
-        // along the other one and off it, both linear in the share
-        let (mut low, mut high) = (0.0_f64, 1.0_f64);
-        for (at, rate, min, max) in [
-            (
-                off.0 * dir.0 + off.1 * dir.1,
-                step.0 * dir.0 + step.1 * dir.1,
-                -END_M,
-                other + END_M,
-            ),
-            (
-                off.1 * dir.0 - off.0 * dir.1,
-                step.1 * dir.0 - step.0 * dir.1,
-                -ALONG_M,
-                ALONG_M,
-            ),
-        ] {
-            if rate.abs() < 1e-12 {
-                if !(min..=max).contains(&at) {
-                    high = -1.0;
-                }
-            } else {
-                let (enter, leave) = ((min - at) / rate, (max - at) / rate);
-                low = low.max(enter.min(leave));
-                high = high.min(enter.max(leave));
-            }
-        }
-        if low < high {
-            out.push((low, high));
-        }
-    }
-    merged(out)
 }
 
 /// A course of the net, made ready for questions about places on it.
@@ -224,6 +162,18 @@ impl<'a> Line<'a> {
         nearest(&mut self.index.near(at, at).into_iter())
             .filter(|&(_, off)| off <= super::segments::REACH_M)
             .or_else(|| nearest(&mut (0..self.course.segments.len())))
+    }
+
+    /// The length of the course at which `node` is: at its start or end, the nearer one to `other` where both are.
+    fn end_at(&self, node: Point, other: f64) -> Option<f64> {
+        let first = self.course.segments.first().map(|s| (0.0, s.from));
+        let last = self.course.segments.last().map(|s| (self.total, s.to));
+        [first, last]
+            .into_iter()
+            .flatten()
+            .filter(|&(_, at)| length(at, node) < SLIVER_M)
+            .map(|(s, _)| s)
+            .min_by(|a, b| (a - other).abs().total_cmp(&(b - other).abs()))
     }
 
     /// The place at the length `s`, brought onto the course of a ring.
@@ -325,6 +275,13 @@ fn hang(net: &PowerNet, lines: &[Line<'_>]) -> Hung {
                 let line = lines.get(i)?;
                 let (from, off_from) = line.station(a.at)?;
                 let (to, off_to) = line.station(b.at)?;
+                // a joint pole stands for its node, however far from it it was put
+                let at_node = |pole: &Pole, other: f64| {
+                    let node = pole.joint.then(|| net.joints.get(&pole.id)).flatten()?;
+                    line.end_at(*node, other)
+                };
+                let (from, off_from) = at_node(a, to).map_or((from, off_from), |s| (s, 0.0));
+                let (to, off_to) = at_node(b, from).map_or((to, off_to), |s| (s, 0.0));
                 Some((i, from, to, off_from + off_to))
             })
             .min_by(|x, y| x.3.total_cmp(&y.3));
@@ -390,42 +347,30 @@ fn split(
         .collect()
 }
 
-/// The ways of which some stretch is covered, and the covered pieces of the courses by kind.
-fn covered_ground(
-    lines: &[Line<'_>],
-    covered: &[Vec<(f64, f64)>],
-) -> (BTreeSet<Way>, BTreeMap<KeepKind, Segments>) {
+/// The ways of which some stretch is covered: of their own, or of a piece they were drawn over.
+fn covered_ways(lines: &[Line<'_>], covered: &[Vec<(f64, f64)>]) -> BTreeSet<Way> {
     let mut length_of: BTreeMap<Way, f64> = BTreeMap::new();
-    let mut ground: BTreeMap<KeepKind, Vec<(Point, Point)>> = BTreeMap::new();
     for (line, covered) in lines.iter().zip(covered) {
         let kind = kind_of(line.course.class);
-        for &(low, high) in covered {
-            for (start, segment) in line.segments_after(low) {
-                if start >= high {
-                    break;
-                }
-                let long = length(segment.from, segment.to);
-                let (from, to) = (low.max(start), high.min(start + long));
-                if to > from {
-                    *length_of.entry((kind, segment.way)).or_default() += to - from;
-                    ground.entry(kind).or_default().push((
-                        between(segment.from, segment.to, (from - start) / long),
-                        between(segment.from, segment.to, (to - start) / long),
-                    ));
-                }
-            }
+        let segments = &line.course.segments;
+        let own = segments.iter().enumerate().map(|(k, s)| (k, s.way));
+        for (k, way) in own.chain(line.course.doubled.iter().copied()) {
+            let (Some(segment), Some(&start)) = (segments.get(k), line.starts.get(k)) else {
+                continue;
+            };
+            let long = length(segment.from, segment.to);
+            let free: f64 = uncovered(covered, start, start + long)
+                .iter()
+                .map(|(low, high)| high - low)
+                .sum();
+            *length_of.entry((kind, way)).or_default() += long - free;
         }
     }
-    let ways = length_of
+    length_of
         .into_iter()
         .filter(|&(_, long)| long >= SLIVER_M)
         .map(|(way, _)| way)
-        .collect();
-    let ground = ground
-        .into_iter()
-        .map(|(kind, list)| (kind, Segments::new(list)))
-        .collect();
-    (ways, ground)
+        .collect()
 }
 
 /// Whether the uncovered stretch of `line` is the stub between a joint, where a wire passes, and the end pole beside
@@ -452,8 +397,7 @@ fn is_stub(line: &Line<'_>, (low, high): (f64, f64), wires: &BTreeMap<KeepKind, 
     })
 }
 
-/// The pieces of `line` that no span covers and that lie along no wire, one line for each run along one way of
-/// `ways`.
+/// The pieces of `line` that no span covers, one line for each run along one way of `ways`.
 fn left_over(
     line: &Line<'_>,
     covered: &[(f64, f64)],
@@ -476,22 +420,12 @@ fn left_over(
                 continue;
             }
             let at = |s: f64| between(segment.from, segment.to, (s - start) / long);
-            let (p, q) = (at(from), at(to));
-            let beside = wires
-                .get(&kind)
-                .map(|w| along((p, q), w))
-                .unwrap_or_default();
-            for (a, b) in uncovered(&beside, 0.0, 1.0) {
-                let (first, last) = (from + a * (to - from), from + b * (to - from));
-                match runs.last_mut() {
-                    Some((way, end, points))
-                        if *way == segment.way && (first - *end).abs() < 1e-6 =>
-                    {
-                        *end = last;
-                        points.push(at(last));
-                    }
-                    _ => runs.push((segment.way, last, vec![at(first), at(last)])),
+            match runs.last_mut() {
+                Some((way, end, points)) if *way == segment.way && (from - *end).abs() < 1e-6 => {
+                    *end = to;
+                    points.push(at(to));
                 }
+                _ => runs.push((segment.way, to, vec![at(from), at(to)])),
             }
         }
     }
@@ -508,21 +442,6 @@ fn left_over(
                 >= SLIVER_M
         })
         .collect()
-}
-
-/// Whether `points` run along covered courses for [`OVERLAP_M`] at least.
-fn on_covered(points: &[Point], ground: &Segments) -> bool {
-    points
-        .windows(2)
-        .map(|w| match w {
-            [a, b] => {
-                let share: f64 = along((*a, *b), ground).iter().map(|(x, y)| y - x).sum();
-                share * length(*a, *b)
-            }
-            _ => 0.0,
-        })
-        .sum::<f64>()
-        >= OVERLAP_M
 }
 
 /// The pieces of each way as lines, through their poles.
@@ -589,7 +508,7 @@ fn built_lines(pieces: &[Piece]) -> Vec<(LineClass, i64, Vec<Point>)> {
 pub fn power_surroundings(around: &mut Surroundings, net: &PowerNet) {
     let lines: Vec<Line<'_>> = net.courses.iter().map(Line::new).collect();
     let hung = hang(net, &lines);
-    let (ways, ground) = covered_ground(&lines, &hung.covered);
+    let mut ways = covered_ways(&lines, &hung.covered);
     let mut wires: BTreeMap<KeepKind, Vec<(Point, Point)>> = BTreeMap::new();
     for piece in &hung.pieces {
         let [(_, a), (_, b)] = piece.ends;
@@ -600,16 +519,7 @@ pub fn power_surroundings(around: &mut Surroundings, net: &PowerNet) {
         .map(|(kind, list)| (kind, Segments::new(list)))
         .collect();
 
-    let mut ways = ways;
     ways.extend(hung.whole.iter().copied());
-    // a way drawn over a built one, wholly or in part, goes too: what is left of it comes from the courses
-    for kept in &around.kept {
-        if let (Some(way), Outline::Strip { line, .. }) = (kept.way, &kept.outline)
-            && ground.get(&kept.kind).is_some_and(|g| on_covered(line, g))
-        {
-            ways.insert((kept.kind, way));
-        }
-    }
     around.kept.retain(|kept| {
         !(matches!(kept.kind, KeepKind::PowerLine | KeepKind::MinorPowerLine)
             && kept.way.is_some_and(|way| ways.contains(&(kept.kind, way))))
