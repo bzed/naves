@@ -2377,7 +2377,7 @@ fn above_the_tree_line_only_dwarf_pine_patches() {
     let (y0, y1) = ((2100.0 - 1900.0) / 0.9, (2250.0 - 1900.0) / 0.9);
     let total = 100.0 * (y1 - y0) / 10.0;
     let share = cells.len() as f64 / total;
-    // (the patches hold two to four times the plants, so that hardly a cell of a patch is without one)
+    // (the patches hold 2.4 to 4.8 times the plants, so that hardly a cell of a patch is without one)
     assert!((0.15..0.9).contains(&share), "{share} of the cells");
 }
 
@@ -3250,7 +3250,7 @@ fn the_belt_has_closed_thickets() {
             .any(|b| (a.x - b.x).hypot(a.y - b.y) < 2.4)
     });
     assert!(close, "no two plants of a thicket within 2.4 m");
-    // the patches keep their own spacing: half the belt's, for up to four times the plants
+    // the patches keep their own spacing: less than half the belt's, for up to 4.8 times the plants
     let plain: Vec<_> = belt
         .iter()
         .filter(|o| o.id.feature.starts_with("dwarf_pine/patch"))
@@ -3589,7 +3589,7 @@ fn outside_belt_stands_nothing_changes() {
     assert!((all["dwarf_pine"].spacing_m - 2.5).abs() < 1e-9);
     assert_eq!(all["dwarf_pine"].scale, (0.9, 1.1));
     assert!((all["hedge"].spacing_m - 1.5).abs() < 1e-9);
-    // the patches of the belt: scale 0.9 to 1.1 and half the spacing of 2.5 m
+    // the patches of the belt: scale 0.9 to 1.1 and a spacing of 2.5 m divided by the root of 4.8
     let v = forest_on(northward(2150.0, 0.0));
     let objects = v.run(0.0, 0.0, 1000.0, 1000.0);
     let patches: Vec<_> = of(&objects, "dwarf_pine")

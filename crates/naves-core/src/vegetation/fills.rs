@@ -415,7 +415,7 @@ impl Builder<'_, '_> {
             if let Some(base) = self.base.get("dwarf_pine") {
                 let mut patch = base.clone();
                 PATCH_PRESET.clone_into(&mut patch.id);
-                // four times the density needs half the spacing; the plants may stand in one another
+                // the most plants of a patch (4.8 times) need this spacing; the plants may stand in one another
                 patch.spacing_m = (base.spacing_m / PATCH_FACTOR_MAX.sqrt())
                     .max(crate::fill::poisson::MIN_SPACING_M);
                 patch.density_per_ha = base.density_per_ha * PATCH_FACTOR_MAX;
@@ -767,7 +767,8 @@ pub(super) const KAMPF_TREE_SHARE: f64 = 0.04;
 const DWARF_TREE_SCALE: f64 = 0.6;
 /// The key of the preset of the belt's closed thickets: the dwarf-pine preset with the spacing of a hedge.
 pub(super) const THICKET_PRESET: &str = "dwarf_pine/thicket";
-/// The key of the preset of the belt's patches: the dwarf-pine preset at half the spacing and four times the density.
+/// The key of the preset of the belt's patches: the dwarf-pine preset with the spacing and the density of the
+/// largest factor of a patch (4.8).
 const PATCH_PRESET: &str = "dwarf_pine/patch";
 /// The plants of a patch thin over this many real metres towards its edge ...
 const PATCH_FRINGE_REAL_M: f64 = 15.0;

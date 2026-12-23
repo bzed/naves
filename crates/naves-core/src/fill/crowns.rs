@@ -458,6 +458,7 @@ fn spots_of(
     clears: &[&(&FillArea, Bounds)],
     pool: Vec<(f64, f64)>,
     first_n: usize,
+    small_only: bool,
 ) -> Vec<Spot> {
     let (ctx, preset) = (s.ctx, s.preset);
     let (x0, y0) = tile_origin(tile);
@@ -477,6 +478,10 @@ fn spots_of(
             continue;
         }
         let stand = (s.crown.stand)(s.key, at);
+        // (the second pass asks for places with a smaller least distance only)
+        if small_only && stand.least_m.is_none() {
+            continue;
+        }
         let k = stand.closeness / (ctx.density * factor).sqrt();
         if !(k.is_finite() && k > 0.0) {
             continue;
@@ -772,7 +777,7 @@ fn place_tile(s: &Stream<'_, '_, '_>, tile: Tile, around: &[&Placed]) -> Vec<Tre
     let pool_spacing = (spacing * POOL_FACTOR).max(poisson::MIN_SPACING_M);
     let pool = poisson::sample_square(&mut rng, TILE_M, pool_spacing);
     let first_pool = pool.len();
-    let spots = spots_of(s, tile, &area_grid, &clears, pool, 0);
+    let spots = spots_of(s, tile, &area_grid, &clears, pool, 0, false);
     let mut work = Work {
         s,
         tile,
@@ -796,13 +801,14 @@ fn place_tile(s: &Stream<'_, '_, '_>, tile: Tile, around: &[&Placed]) -> Vec<Tre
     if let Some(least) = work
         .spots
         .iter()
+        .filter(|spot| spot.usable)
         .filter_map(|spot| spot.least_m)
         .min_by(f64::total_cmp)
     {
         let pool_spacing = (least * POOL_FACTOR).max(poisson::MIN_SPACING_M);
         let mut rng = rng_for(s.ctx.seed, &[s.key, "fine"], tile);
         let extra = poisson::sample_square(&mut rng, TILE_M, pool_spacing);
-        let extra = spots_of(s, tile, &area_grid, &clears, extra, first_pool);
+        let extra = spots_of(s, tile, &area_grid, &clears, extra, first_pool, true);
         work.close_up(least, extra, &mut trees);
     }
     trees

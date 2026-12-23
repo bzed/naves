@@ -306,7 +306,8 @@ They replace what sections 5.3 to 5.5 say where they differ. The numbers are fir
    not change, nor do thickets and the single trees of the Kampfzone. Towards its edge a patch thins (game check: a hard
    line of full density against bare rock): over about 15 m real the chance of a plant falls evenly from 1 to 0.2 at the
    edge. The distance to the edge is estimated from how far the patch noise lies above its threshold, by its slope at
-   the place. The factor range was raised with it, so that the mean number of plants in the patches stays.
+   the place. The factor range was raised with it, so that the mean number of plants in the patches stays about the same
+   (9 % more on the alpine default belt).
 3. **The line for sizes.** Sizes and pines follow the *size line*: the highest trees of the data (5.5, also where EU
    covers the map) if they lie below the tree line of the bands, else that tree line. The bands and the belt stay
    where they are. A project with its own bands uses their tree line.
@@ -316,7 +317,8 @@ They replace what sections 5.3 to 5.5 say where they differ. The numbers are fir
    to 1; a tree that may not becomes one of size 2. The spacing follows the crowns as before, so smaller
    trees stand closer and the cover stays that of the data. Where only size 1 may stand, the least distance between two
    trees is 2 m instead of 3 m (game check): crowns about 3 m wide cannot cover the ground 3 m apart. Those places are
-   filled a second time with candidates of their own, so that nothing moves elsewhere.
+   filled a second time, after all others and with candidates of their own, so that no tree elsewhere in the tile
+   moves for them; a tree of the second pass can block a place in the first pass of the next tile.
 5. **Pine high, spruce low** (temperate default bands with the alpine profile only). In the last 500 m below the size
    line a needleleaved tree becomes a pine (`pinussylvestris`) with a chance that rises evenly from 0 to 0.8 at the line. An OSM
    species or a project's own bands win.
