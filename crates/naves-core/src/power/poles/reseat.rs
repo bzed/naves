@@ -136,23 +136,34 @@ impl<'a> Places<'a> {
         self.plan.nodes.push(new);
     }
 
-    /// Turns `pole` to its wires and sets its foot: `wires` has where each neighbour stands, the arm of this pole
-    /// and whether the span ends here. A joint pole with an arm without a span keeps its heading.
+    /// [`face`] on the terrain of these places.
     pub(in crate::power) fn face(&self, pole: &mut Pole, wires: &[(Point, Arm, bool)]) {
-        let neighbour = |arm| wires.iter().find(|w| w.1 == arm).map(|w| w.0);
-        let model = model_of(pole);
-        if model.path == WOOD5_J.path {
-            if let Some(((plus, minus), third)) = neighbour(Arm::LowerPlus)
-                .zip(neighbour(Arm::LowerMinus))
-                .zip(neighbour(Arm::Main))
-            {
-                pole.yaw = plan::joint_heading(pole.at, [plus, minus], third).0;
-            }
-        } else {
-            let towards: Vec<(Option<Point>, bool)> =
-                wires.iter().map(|w| (Some(w.0), w.2)).collect();
-            pole.yaw = plan::yaw_towards(pole.at, &towards);
-        }
-        pole.foot_m = foot(self.heightmap, pole.at, pole.yaw, model);
+        face(self.heightmap, pole, wires);
     }
+}
+
+/// Turns `pole` to its wires and sets its foot: `wires` has where each neighbour stands, the arm of this pole and
+/// whether the span ends here. A pole without wires keeps its heading. A joint pole heads for its three lines, or for
+/// its pair alone; with less it keeps its heading. A plain pole that lines still hang on a lower arm (a replaced joint
+/// pole) heads along that pair.
+pub(in crate::power) fn face(heightmap: &Heightmap, pole: &mut Pole, wires: &[(Point, Arm, bool)]) {
+    let neighbour = |arm| wires.iter().find(|w| w.1 == arm).map(|w| w.0);
+    let model = model_of(pole);
+    if model.path == WOOD5_J.path {
+        if let Some((plus, minus)) = neighbour(Arm::LowerPlus).zip(neighbour(Arm::LowerMinus)) {
+            // without the third line, it stays on the side it is on
+            let third = neighbour(Arm::Main)
+                .unwrap_or_else(|| (pole.at.0 + pole.yaw.sin(), pole.at.1 + pole.yaw.cos()));
+            pole.yaw = plan::joint_heading(pole.at, [plus, minus], third).0;
+        }
+    } else if !wires.is_empty() {
+        let lower = wires.iter().any(|w| w.1 != Arm::Main);
+        let towards: Vec<(Option<Point>, bool)> = wires
+            .iter()
+            .filter(|w| !lower || w.1 != Arm::Main)
+            .map(|w| (Some(w.0), w.2))
+            .collect();
+        pole.yaw = plan::yaw_towards(pole.at, &towards);
+    }
+    pole.foot_m = foot(heightmap, pole.at, pole.yaw, model);
 }

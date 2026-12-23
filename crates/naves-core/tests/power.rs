@@ -1612,7 +1612,7 @@ fn a_small_line_ends_beside_a_tower() {
     s.minor(30, &[9, 3]);
     let net = poles(&s.lines(), &Surroundings::default());
     sound(&net);
-    assert_eq!((net.poles.len(), net.spans.len(), net.dropped), (2, 1, 3));
+    assert_eq!((net.poles.len(), net.spans.len(), net.dropped), (2, 1, 0));
     let e = pole(&net, "power/node/9/way/30/0");
     assert_eq!(e.model, END_PATH);
     assert!(gap(e.at, (200.0, 206.0)) < 0.01, "{e:?}");
@@ -1631,7 +1631,8 @@ fn a_line_too_short_for_its_offset_is_dropped() {
     assert_eq!((net.poles.len(), net.spans.len()), (0, 0));
     assert_eq!(net.interruptions.len(), 1);
     assert_eq!(net.interruptions[0].way, 30);
-    assert_eq!(net.dropped, 4);
+    // the two poles of the small line
+    assert_eq!(net.dropped, 2);
 }
 
 #[test]
@@ -1690,7 +1691,8 @@ fn a_large_line_is_skipped_for_now() {
     s.put(2, 300.0, 100.0, &[("power", "tower")]);
     s.way(10, "line", &[1, 2]);
     let net = poles(&s.lines(), &Surroundings::default());
-    assert_eq!((net.poles.len(), net.spans.len(), net.dropped), (0, 0, 2));
+    // its towers are no dropped poles: the report counts the line
+    assert_eq!((net.poles.len(), net.spans.len(), net.dropped), (0, 0, 0));
     assert_eq!(net.interruptions, Vec::new());
 }
 

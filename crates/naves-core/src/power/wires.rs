@@ -282,3 +282,31 @@ pub fn span_conductors(net: &PowerNet, span: usize) -> Option<Conductors> {
     let to = net.poles.get(span.to.0)?;
     paired(from, span.from.1, to, span.to.1)
 }
+
+/// The three wires of span `span` of `net`, each as its pieces, the middle one on the in-game map; `None` if a pole
+/// has no conductors there or one of the three cannot be made (see [`conductor`]).
+pub(super) fn span_pieces(net: &PowerNet, span: usize) -> Option<Vec<WirePiece>> {
+    let class = net.spans.get(span)?.class;
+    let mut out = Vec::new();
+    for (k, [a, b]) in span_conductors(net, span)?.into_iter().enumerate() {
+        let pieces = conductor(a, b, class, k == 1);
+        if pieces.is_empty() {
+            return None;
+        }
+        out.extend(pieces);
+    }
+    Some(out)
+}
+
+/// The pieces of every wired span of `net`, in the order of the spans: three conductors each, the middle one on the
+/// in-game map. A span of which not all three can be made has none.
+#[must_use]
+pub fn net_wires(net: &PowerNet) -> Vec<WirePiece> {
+    net.spans
+        .iter()
+        .enumerate()
+        .filter(|(_, span)| span.wired)
+        .filter_map(|(i, _)| span_pieces(net, i))
+        .flatten()
+        .collect()
+}

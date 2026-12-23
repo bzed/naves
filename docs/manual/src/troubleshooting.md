@@ -171,6 +171,29 @@ for example a model of a game update. It is never used. A few models are left ou
 (low `w` models, models without a species, test and cut-tree models). Add a line for it to `vegetation-tags.toml` (see
 [the project file](project-file.md)). Only the build reports it, not the GUI or the MCP tools.
 
+## Power lines
+
+The power line stage is not switched on yet; these findings are those it will give. Only the build reports them, not
+the GUI or the MCP tools.
+
+**`power_line_interrupted` (warning)**
+A power line is not built through at this place: a pole found no free place, a deleted pole left its neighbours more
+than 126 m apart, a joint pole where lines meet was deleted, or a pole was replaced by a model that has no known
+attachment points for wires. Restore the pole, move what is in its way, or use one of the game's wooden power poles
+(`Power_Pole_Wood5`, its `_End` and `_J` variants, or `Power_Pole_Wood4_A`).
+
+**`power_span_without_wires` (warning)**
+Two poles stand without wires between them: the wires would hang too low over a road, rail or the ground, or cross
+another line too closely, and nothing the build tried helped; or your edit left the poles too close together or
+turned a pole so that it cannot hold the line. A missing wire is better than one that stops a truck. Move one of the
+two poles to higher ground or turn it.
+
+**`power_wire_low` (warning)**
+After an edit of yours a wire hangs lower than it should (6 m over a road, lot or bridge deck, 7 m over a rail, 5 m
+over the ground, 1 m over another line) or is longer than the 126 m of the official maps. It is built all the same:
+look at it and decide. The finding also tells of a wire that passes over a model you placed; nothing is changed
+there.
+
 ## Roads
 
 **`.../structures_roads.pbo not found; the road pieces are read from the DayZ Server install`**

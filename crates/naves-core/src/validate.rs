@@ -217,11 +217,17 @@ pub enum Rule {
     /// Hedges, rows and single trees that lost a part or all of themselves for want of a free place beside the road
     /// as built (information; one per build).
     VegetationFollowersDropped,
+    /// A power line that is not built through at a place: a pole found no place, or an edit took one (warning).
+    PowerLineInterrupted,
+    /// A span of a power line that gets no wires (warning).
+    PowerSpanWithoutWires,
+    /// Wires that an edit left too low or too long, or that pass over a model the user placed (warning).
+    PowerWireLow,
 }
 
 impl Rule {
     /// Every rule, in the order violations are sorted.
-    pub const ALL: [Rule; 69] = [
+    pub const ALL: [Rule; 72] = [
         Rule::RoadNotDrivable,
         Rule::RoadMissesTerrain,
         Rule::PathTooSteep,
@@ -291,6 +297,9 @@ impl Rule {
         Rule::TreeInBuilding,
         Rule::TreeAboveTreeLine,
         Rule::VegetationFollowersDropped,
+        Rule::PowerLineInterrupted,
+        Rule::PowerSpanWithoutWires,
+        Rule::PowerWireLow,
     ];
 
     /// Whether only `naves build` reports the rule (it needs work that the roads views do not do), so that the
@@ -309,6 +318,9 @@ impl Rule {
                 | Rule::TreeInBuilding
                 | Rule::TreeAboveTreeLine
                 | Rule::VegetationFollowersDropped
+                | Rule::PowerLineInterrupted
+                | Rule::PowerSpanWithoutWires
+                | Rule::PowerWireLow
         )
     }
 
@@ -385,6 +397,9 @@ impl Rule {
             Rule::TreeInBuilding => "tree_in_building",
             Rule::TreeAboveTreeLine => "tree_above_tree_line",
             Rule::VegetationFollowersDropped => "vegetation_followers_dropped",
+            Rule::PowerLineInterrupted => "power_line_interrupted",
+            Rule::PowerSpanWithoutWires => "power_span_without_wires",
+            Rule::PowerWireLow => "power_wire_low",
         }
     }
 }

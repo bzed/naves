@@ -141,6 +141,23 @@ impl<'a> Under<'a> {
         }
     }
 
+    /// What asks for the height `need` at the place, in words.
+    pub(super) fn name(&self, at: Point, need: f64) -> &'static str {
+        if need > ROAD_M {
+            "a rail bed"
+        } else if need < ROAD_M {
+            "the ground"
+        } else if self.decks.iter().any(|d| on_deck(d, at)) {
+            "a bridge deck"
+        } else {
+            match self.road.nearest(at, 0.0) {
+                Some((KeepKind::Lot, _)) => "a lot",
+                Some((KeepKind::Deck, _)) => "a bridge deck",
+                _ => "a road",
+            }
+        }
+    }
+
     /// The surface at the place and the height the wire needs over it. Where two things are, the one that asks for
     /// the higher wire counts. The surface is NaN, which no wire clears, on a deck of no height.
     #[must_use]
@@ -174,19 +191,19 @@ impl<'a> Under<'a> {
     }
 }
 
-/// The lowest margin of the wires from the arm of one pole to the arm of another; minus infinity where it is no
-/// number, `None` where the poles have no conductors.
+/// The lowest margin of the wires from the arm of one pole to the arm of another and the place of it; minus infinity
+/// where it is no number, `None` where the poles have no conductors.
 fn margin_between(
     (from, from_arm): (&Pole, Arm),
     (to, to_arm): (&Pole, Arm),
     class: LineClass,
     under: &Under<'_>,
-) -> Option<f64> {
-    let mut lowest = f64::INFINITY;
+) -> Option<(f64, Point)> {
+    let mut lowest = (f64::INFINITY, from.at);
     for [a, b] in paired(from, from_arm, to, to_arm)? {
         let length = (b[0] - a[0]).hypot(b[2] - a[2]);
         if !length.is_finite() {
-            return Some(f64::NEG_INFINITY);
+            return Some((f64::NEG_INFINITY, from.at));
         }
         let steps = (length / SAMPLE_M).ceil().clamp(1.0, SAMPLES_MAX);
         #[expect(
@@ -197,12 +214,15 @@ fn margin_between(
         let steps = steps as u32;
         for k in 0..=steps {
             let t = f64::from(k) / f64::from(steps);
-            let (surface, need) = under.need((a[0] + t * (b[0] - a[0]), a[2] + t * (b[2] - a[2])));
+            let at = (a[0] + t * (b[0] - a[0]), a[2] + t * (b[2] - a[2]));
+            let (surface, need) = under.need(at);
             let spare = wire_height(a, b, class, t) - surface - need;
             if spare.is_nan() {
-                return Some(f64::NEG_INFINITY);
+                return Some((f64::NEG_INFINITY, at));
             }
-            lowest = lowest.min(spare);
+            if spare < lowest.0 {
+                lowest = (spare, at);
+            }
         }
     }
     Some(lowest)
@@ -213,6 +233,11 @@ fn margin_between(
 /// or a pole without conductors. Whether the span is wired does not matter.
 #[must_use]
 pub fn margin(net: &PowerNet, span: usize, under: &Under<'_>) -> Option<f64> {
+    lowest(net, span, under).map(|(margin, _)| margin)
+}
+
+/// [`margin`] and the place where it is.
+pub(super) fn lowest(net: &PowerNet, span: usize, under: &Under<'_>) -> Option<(f64, Point)> {
     let span = net.spans.get(span)?;
     let from = net.poles.get(span.from.0)?;
     let to = net.poles.get(span.to.0)?;
@@ -239,6 +264,11 @@ fn crossing(one: [[f64; 3]; 2], other: [[f64; 3]; 2]) -> Option<(f64, f64)> {
 /// `None` if no two of their conductors cross on the map, if they share a pole, or if one has no wires.
 #[must_use]
 pub fn crossing_margin(net: &PowerNet, one: usize, another: usize) -> Option<f64> {
+    crossing_lowest(net, one, another).map(|(margin, _)| margin)
+}
+
+/// [`crossing_margin`] and the place where it is.
+pub(super) fn crossing_lowest(net: &PowerNet, one: usize, another: usize) -> Option<(f64, Point)> {
     let (first, second) = (net.spans.get(one)?, net.spans.get(another)?);
     let ends = |s: &Span| [s.from.0, s.to.0];
     if one == another
@@ -256,7 +286,7 @@ pub fn crossing_margin(net: &PowerNet, one: usize, another: usize) -> Option<f64
         )
     };
     let (one, other) = (of(first)?, of(second)?);
-    let mut lowest: Option<f64> = None;
+    let mut lowest: Option<(f64, Point)> = None;
     for wire in one {
         for under in other {
             let Some((share, under_share)) = crossing(wire, under) else {
@@ -276,7 +306,13 @@ pub fn crossing_margin(net: &PowerNet, one: usize, another: usize) -> Option<f64
             } else {
                 between - WIRES_APART_M
             };
-            lowest = Some(lowest.map_or(room, |l| l.min(room)));
+            if lowest.is_none_or(|(l, _)| room < l) {
+                let at = (
+                    from[0] + share * (to[0] - from[0]),
+                    from[2] + share * (to[2] - from[2]),
+                );
+                lowest = Some((room, at));
+            }
         }
     }
     lowest
@@ -289,7 +325,7 @@ fn length(net: &PowerNet, span: &Span) -> f64 {
         .map_or(0.0, |(a, b)| (a.at.0 - b.at.0).hypot(a.at.1 - b.at.1))
 }
 
-fn cross_cell(v: f64) -> i64 {
+pub(super) fn cross_cell(v: f64) -> i64 {
     #[expect(
         clippy::cast_possible_truncation,
         reason = "clamped to ±1e7: far inside i64"
@@ -299,7 +335,7 @@ fn cross_cell(v: f64) -> i64 {
 }
 
 /// The pairs of wired spans that come near each other on the map, the smaller index first.
-fn neighbouring(net: &PowerNet) -> BTreeSet<(usize, usize)> {
+pub(super) fn neighbouring(net: &PowerNet) -> BTreeSet<(usize, usize)> {
     let mut cells: BTreeMap<(i64, i64), Vec<usize>> = BTreeMap::new();
     let mut pairs = BTreeSet::new();
     for (i, span) in net.spans.iter().enumerate().filter(|(_, s)| s.wired) {
@@ -504,6 +540,7 @@ impl Fixer<'_, '_> {
         let from = change.pole(self.net, span.from.0)?;
         let to = change.pole(self.net, span.to.0)?;
         margin_between((from, span.from.1), (to, span.to.1), span.class, self.under)
+            .map(|(margin, _)| margin)
     }
 
     /// The lowest margin of span `i` after the change (of its halves), if the change is good: span `i` high enough,

@@ -4,7 +4,7 @@
 //! From the sites of the lines to the poles they ask for: one per site, the joints as one pole or as end poles
 //! beside it (design 5.2), and the heading of a pole (design 5.3).
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use super::{Arm, Interruption, Point, distance, unit};
 use crate::objects::ObjectId;
@@ -71,7 +71,7 @@ pub(super) struct Plan {
     pub(super) nodes: Vec<Planned>,
     pub(super) runs: Vec<Run>,
     pub(super) interruptions: Vec<Interruption>,
-    /// The poles not asked for: those of large lines and of lines too short for their offset.
+    /// The poles not asked for: those of lines too short for their offset.
     pub(super) dropped: usize,
 }
 
@@ -371,7 +371,7 @@ fn run(line: &PowerLine, l: usize, at: &BTreeMap<(usize, bool), AtJoint>, plan: 
     });
 }
 
-/// The poles all `lines` ask for. Lines of high voltage are counted and left out.
+/// The poles all `lines` ask for. Lines of high voltage are left out.
 pub(super) fn plan(lines: &[PowerLine]) -> Plan {
     let mut sorted: Vec<&PowerLine> = lines.iter().filter(|l| l.sites.len() >= 2).collect();
     sorted.sort_by(|a, b| {
@@ -384,17 +384,6 @@ pub(super) fn plan(lines: &[PowerLine]) -> Plan {
     });
     let mut plan = Plan::default();
     let at = joints(&sorted, &mut plan);
-    // a tower that two large lines share counts once
-    let towers: BTreeSet<(i64, Option<&ObjectId>)> = sorted
-        .iter()
-        .filter(|l| l.class == LineClass::High)
-        .flat_map(|l| &l.sites)
-        .map(|s| match joint_node(s) {
-            Some(node) => (node, None),
-            None => (0, Some(&s.id)),
-        })
-        .collect();
-    plan.dropped += towers.len();
     for (l, line) in sorted.iter().enumerate() {
         if line.class == LineClass::Minor {
             run(line, l, &at, &mut plan);

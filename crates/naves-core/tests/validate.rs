@@ -579,6 +579,9 @@ fn the_rule_ids_are_distinct_snake_case_words() {
         Rule::TreeInBuilding,
         Rule::TreeAboveTreeLine,
         Rule::VegetationFollowersDropped,
+        Rule::PowerLineInterrupted,
+        Rule::PowerSpanWithoutWires,
+        Rule::PowerWireLow,
     ];
     assert_eq!(rules, Rule::ALL);
     let mut ids: Vec<&str> = rules.iter().map(|r| r.id()).collect();
