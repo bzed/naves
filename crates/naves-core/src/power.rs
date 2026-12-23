@@ -3,6 +3,7 @@
 
 //! Power lines: poles and wires of the game's models, placed on the map from OpenStreetMap lines (design 5).
 
+pub mod clearance;
 pub mod lines;
 pub mod models;
 pub mod poles;

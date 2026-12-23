@@ -436,7 +436,7 @@ impl Field {
     }
 
     /// Whether `p` is on the side of the course that node `n` keeps to.
-    fn on_side(&self, n: usize, p: Point) -> bool {
+    pub(super) fn on_side(&self, n: usize, p: Point) -> bool {
         let Some(home) = self.homes.get(n).copied().flatten() else {
             return true;
         };
@@ -464,6 +464,83 @@ impl Field {
             .iter()
             .find(|(half, _)| half.total_cmp(&half_base_m).is_eq())
             .map(|(_, mask)| mask)
+    }
+
+    /// Takes over poles that stand already, wired to `around`: their places are kept clear of and each keeps to
+    /// the side of the road it stands on.
+    pub(super) fn adopt(&mut self, plan: &Plan, around: Vec<Vec<usize>>, along: &[Point]) {
+        self.around = around;
+        self.along = along.to_vec();
+        self.homes = plan
+            .nodes
+            .iter()
+            .zip(along)
+            .map(|(node, &along)| self.side_home(node.at, along))
+            .collect();
+        for (n, node) in plan.nodes.iter().enumerate() {
+            self.stand(n, node.model.half_base_m, node.at);
+        }
+    }
+
+    /// The course beside a pole that stands at `at`, with the side of the built road it is on.
+    fn side_home(&self, at: Point, along: Point) -> Option<Home> {
+        let course = self.followers.course_near(
+            at,
+            FOLLOW_REAL_M * self.scale_h,
+            along,
+            FOLLOW_ANGLE_DEG.to_radians().cos(),
+        )?;
+        let centre = self.followers.built_beside(course.line(), at)?;
+        let normal = left(course.dir);
+        let side = if dot((at.0 - centre.0, at.1 - centre.1), normal) < 0.0 {
+            -1.0
+        } else {
+            1.0
+        };
+        Some(Home {
+            course,
+            on_course: false,
+            normal: (side * normal.0, side * normal.1),
+            sided: true,
+        })
+    }
+
+    fn stand(&mut self, n: usize, half_base_m: f64, at: Point) {
+        self.cells
+            .entry((cell(at.0), cell(at.1)))
+            .or_default()
+            .push((n, half_base_m, at));
+    }
+
+    /// Moves the adopted pole `n` from `from` to `to`.
+    pub(super) fn restand(&mut self, n: usize, half_base_m: f64, from: Point, to: Point) {
+        if let Some(list) = self.cells.get_mut(&(cell(from.0), cell(from.1))) {
+            list.retain(|&(m, _, _)| m != n);
+        }
+        self.stand(n, half_base_m, to);
+    }
+
+    /// Takes over a new pole `n`, the next after the ones there are, put between `a` and `b`.
+    pub(super) fn add_between(
+        &mut self,
+        n: usize,
+        half_base_m: f64,
+        at: Point,
+        a: usize,
+        b: usize,
+    ) {
+        for (end, other) in [(a, b), (b, a)] {
+            for m in self.around.get_mut(end).into_iter().flatten() {
+                if *m == other {
+                    *m = n;
+                }
+            }
+        }
+        self.around.push(vec![a, b]);
+        let along = self.along.get(a).copied().unwrap_or((1.0, 0.0));
+        self.along.push(along);
+        self.homes.push(self.homes.get(a).copied().flatten());
+        self.stand(n, half_base_m, at);
     }
 
     /// Places every pole of the plan: the joint poles, then the lines in order.
@@ -601,7 +678,14 @@ impl Field {
     }
 
     /// Whether node `n`, wired to `around`, may stand at `p` with spans up to `limit_m`.
-    fn free(&self, plan: &Plan, n: usize, around: &[usize], p: Point, limit_m: f64) -> bool {
+    pub(super) fn free(
+        &self,
+        plan: &Plan,
+        n: usize,
+        around: &[usize],
+        p: Point,
+        limit_m: f64,
+    ) -> bool {
         let Some(node) = plan.nodes.get(n) else {
             return false;
         };

@@ -203,7 +203,7 @@ impl Surroundings {
 /// How close the end of a piece and the start of the next must lie to be one run of the centre line.
 const RUN_JOIN_M: f64 = 0.05;
 
-fn segment_distance(at: (f64, f64), a: (f64, f64), b: (f64, f64)) -> f64 {
+pub(crate) fn segment_distance(at: (f64, f64), a: (f64, f64), b: (f64, f64)) -> f64 {
     let (dx, dy) = (b.0 - a.0, b.1 - a.1);
     let length2 = dx * dx + dy * dy;
     let along = if length2 > 0.0 {
@@ -507,7 +507,7 @@ fn width_tag(tags: &BTreeMap<String, String>) -> Option<f64> {
 /// The rings and holes of an element that is an area: a closed way, or the closed member ways of a multipolygon.
 pub(crate) type Rings = Vec<(Vec<(f64, f64)>, Vec<Vec<(f64, f64)>>)>;
 
-fn ring_contains(ring: &[(f64, f64)], p: (f64, f64)) -> bool {
+pub(crate) fn ring_contains(ring: &[(f64, f64)], p: (f64, f64)) -> bool {
     let mut inside = false;
     let mut j = ring.len().saturating_sub(1);
     for (i, a) in ring.iter().enumerate() {

@@ -4,11 +4,15 @@
 //! The wire pieces between two attachment points, their sag and the chains of high voltage spans (design 3.1, 5.4).
 
 use super::LineClass;
+use super::poles::{Arm, Pole, PowerNet};
 
 /// The model of a wire of the game (the game path, lower case, with `\`).
 pub const WIRE: &str = "dz\\structures_bliss\\industrial\\power\\power_wire_50.p3d";
 /// The wire that carries the map property `power lines`: one conductor of each span (the game path, as [`WIRE`]).
 pub const WIRE_MAIN: &str = "dz\\structures_bliss\\industrial\\power\\power_wire_50_main.p3d";
+
+/// Three conductors, each from its attachment point at the start to the one at the end (east, up, north).
+pub type Conductors = [[[f64; 3]; 2]; 3];
 
 /// One piece of wire: its model and its transform in the layout of `objects::piece_transform`: the images of
 /// the model's x, y and z axes (three numbers each, scaled), then the position (east, up, north).
@@ -246,4 +250,35 @@ pub fn wire_height(a: [f64; 3], b: [f64; 3], class: LineClass, t: f64) -> f64 {
         return f64::NAN;
     }
     piece_height_at(a, b, t)
+}
+
+/// The conductors of a span from the arm of one pole to the arm of another, paired so that none cross (design 5.4):
+/// each pole's attachment points from left to right as seen from the start of the span. `None` if a pole has no
+/// such conductors.
+pub(super) fn paired(from: &Pole, from_arm: Arm, to: &Pole, to_arm: Arm) -> Option<Conductors> {
+    // left of the direction of the span, in (east, north)
+    let left = (from.at.1 - to.at.1, to.at.0 - from.at.0);
+    let ordered = |pole: &Pole, arm: Arm| {
+        let mut points = pole.conductors(arm)?;
+        let across = |p: &[f64; 3]| {
+            let [east, _, north] = *p;
+            (east - pole.at.0) * left.0 + (north - pole.at.1) * left.1
+        };
+        points.sort_by(|p, q| across(q).total_cmp(&across(p)));
+        Some(points)
+    };
+    let [a0, a1, a2] = ordered(from, from_arm)?;
+    let [b0, b1, b2] = ordered(to, to_arm)?;
+    Some([[a0, b0], [a1, b1], [a2, b2]])
+}
+
+/// The three conductors of span `span` of `net`, each as its attachment point at the start and at the end (east,
+/// up, north), from left to right as seen from the start, so that no two cross between the poles. `None` for a span
+/// or pole that is not there, or a pole whose model has no such arm.
+#[must_use]
+pub fn span_conductors(net: &PowerNet, span: usize) -> Option<Conductors> {
+    let span = net.spans.get(span)?;
+    let from = net.poles.get(span.from.0)?;
+    let to = net.poles.get(span.to.0)?;
+    paired(from, span.from.1, to, span.to.1)
 }

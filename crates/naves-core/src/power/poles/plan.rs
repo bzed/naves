@@ -407,12 +407,19 @@ pub(super) fn plan(lines: &[PowerLine]) -> Plan {
 /// this pole. A joint pole with three lines has its own ([`joint_heading`]).
 pub(super) fn yaw(plan: &Plan, at: Point, wires: &[(usize, bool)]) -> f64 {
     let place = |m: usize| plan.nodes.get(m).and_then(|node| node.placed);
+    let towards: Vec<(Option<Point>, bool)> =
+        wires.iter().map(|&(m, ends)| (place(m), ends)).collect();
+    yaw_towards(at, &towards)
+}
+
+/// [`yaw`] from where the neighbours stand.
+pub(super) fn yaw_towards(at: Point, wires: &[(Option<Point>, bool)]) -> f64 {
     // the incoming span first
     let mut ordered = wires.to_vec();
     ordered.sort_by_key(|&(_, ends_here)| !ends_here);
     let dirs: Vec<Point> = ordered
         .iter()
-        .filter_map(|&(m, _)| unit(at, place(m)?))
+        .filter_map(|&(to, _)| unit(at, to?))
         .collect();
     match dirs.as_slice() {
         [first, second, ..] => {

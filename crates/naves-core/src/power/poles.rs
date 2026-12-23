@@ -5,6 +5,7 @@
 //! is built, joined by spans.
 
 mod plan;
+mod reseat;
 mod search;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -16,6 +17,7 @@ use crate::heightmap::Heightmap;
 use crate::objects::ObjectId;
 use crate::surround::Surroundings;
 use plan::{Plan, Planned, Run, Stop};
+pub(in crate::power) use reseat::Places;
 use search::Field;
 
 type Point = (f64, f64);
