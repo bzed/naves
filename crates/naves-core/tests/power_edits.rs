@@ -13,6 +13,7 @@
 use naves_core::heightmap::{Heightmap, MapGeo};
 use naves_core::objects::{ObjectId, Override, PinnedEdit};
 use naves_core::power::clearance::DeckSurface;
+use naves_core::power::models::HV_TOWER;
 use naves_core::power::poles::{Arm, Pole, PoleGround, PowerNet};
 use naves_core::power::wires::{WIRE, WIRE_MAIN, WirePiece, net_wires, span_conductors};
 use naves_core::power::{PowerBuilt, PowerInput, PowerReport, build};
@@ -552,6 +553,23 @@ fn an_unknown_model_interrupts_the_line() {
     assert_eq!(after.report.spans_without_wires, 2);
 }
 
+#[test]
+fn a_tower_in_place_of_a_small_pole_interrupts_the_line() {
+    let scene = line(&[100.0, 160.0, 220.0, 280.0]);
+    let world = World::flat();
+    let before = world.build(&scene, &[]);
+    let p = pole(&before.net, "power/node/2/0");
+    let after = world.build(&scene, &[replaced(p, HV_TOWER.path)]);
+    let tower = pole(&after.net, "power/node/2/0");
+    // its x axis, not its z axis, runs along the line
+    assert!((tower.yaw.sin().abs()) < 1e-9, "{tower:?}");
+    let wired: Vec<bool> = after.net.spans.iter().map(|s| s.wired).collect();
+    assert_eq!(wired, [false, false, true]);
+    assert_eq!(after.wires.len(), 3);
+    assert_eq!(count(&after, Rule::PowerLineInterrupted), 1);
+    assert_eq!(count(&after, Rule::PowerSpanWithoutWires), 0);
+}
+
 /// A hill of 6 m around (140, 560).
 fn hill() -> World {
     World {
@@ -805,17 +823,17 @@ fn the_report_counts() {
         built.report,
         PowerReport {
             length_m: built.report.length_m,
-            poles: 4,
+            poles: 6,
             added: 1,
             moved: 0,
             dropped: 0,
-            wires: 9,
+            // three of each small span, two pieces of seven of the large one
+            wires: 23,
             spans_without_wires: 0,
             interruptions: 0,
-            high_lines_skipped: 1,
         }
     );
-    assert!((built.report.length_m - 240.0).abs() < 0.01);
+    assert!((built.report.length_m - 440.0).abs() < 0.01);
 }
 
 #[test]

@@ -224,11 +224,13 @@ pub enum Rule {
     PowerSpanWithoutWires,
     /// Wires that an edit left too low or too long, or that pass over a model the user placed (warning).
     PowerWireLow,
+    /// Wires that pass through a tower they do not end at (warning).
+    PowerWireThroughTower,
 }
 
 impl Rule {
     /// Every rule, in the order violations are sorted.
-    pub const ALL: [Rule; 72] = [
+    pub const ALL: [Rule; 73] = [
         Rule::RoadNotDrivable,
         Rule::RoadMissesTerrain,
         Rule::PathTooSteep,
@@ -301,6 +303,7 @@ impl Rule {
         Rule::PowerLineInterrupted,
         Rule::PowerSpanWithoutWires,
         Rule::PowerWireLow,
+        Rule::PowerWireThroughTower,
     ];
 
     /// Whether only `naves build` reports the rule (it needs work that the roads views do not do), so that the
@@ -322,6 +325,7 @@ impl Rule {
                 | Rule::PowerLineInterrupted
                 | Rule::PowerSpanWithoutWires
                 | Rule::PowerWireLow
+                | Rule::PowerWireThroughTower
         )
     }
 
@@ -401,6 +405,7 @@ impl Rule {
             Rule::PowerLineInterrupted => "power_line_interrupted",
             Rule::PowerSpanWithoutWires => "power_span_without_wires",
             Rule::PowerWireLow => "power_wire_low",
+            Rule::PowerWireThroughTower => "power_wire_through_tower",
         }
     }
 }

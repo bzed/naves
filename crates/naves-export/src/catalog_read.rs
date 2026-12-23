@@ -18,7 +18,7 @@ use std::time::UNIX_EPOCH;
 use dayzmake_core::pbo::{PBO, TolerantRead, UnpackOptions, unpack};
 use dayzmake_core::warning::Warnings;
 use naves_core::catalog::{CatalogError, PieceCatalog, is_catalog_model};
-use naves_core::power::models::{MODELS, pole_model};
+use naves_core::power::models::{HV_TOWER, MODELS, pole_model};
 use naves_formats::odol::{OdolError, OdolModel, read_odol};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -420,7 +420,8 @@ struct Extra {
     to: &'static [&'static str],
 }
 
-/// The archives of [`unpack_used`]: the Sakhal bridges, the concrete pipe and the poles and wires of the power lines.
+/// The archives of [`unpack_used`]: the Sakhal bridges, the concrete pipe and the tower, and the poles and wires of
+/// the power lines.
 /// The concrete panels are in the road archive. Every archive of [`ARCHIVES`] besides the road one has its entry here.
 const EXTRA_ARCHIVES: [Extra; 3] = [
     Extra {
@@ -481,8 +482,20 @@ pub fn unpack_used<'a>(
 /// How far a pole model of the install may be off the table, in metres, in half its height and in half its base.
 const POWER_SIZE_TOLERANCE_M: f64 = 0.05;
 
-/// The archive of the game's poles and wires.
+/// The archive of the game's wooden poles and wires.
 const POWER_PBO: [&str; 2] = ["addons", "structures_industrial_bliss.pbo"];
+
+/// The archive of the game's tower.
+const TOWER_PBO: [&str; 2] = ["addons", "structures_industrial.pbo"];
+
+/// The archive that holds the pole model `path`.
+fn power_archive(path: &str) -> [&'static str; 2] {
+    if path == HV_TOWER.path {
+        TOWER_PBO
+    } else {
+        POWER_PBO
+    }
+}
 
 fn power_needs(path: &str) -> Need {
     let used = MODELS.iter().any(|m| {
@@ -497,10 +510,10 @@ fn power_needs(path: &str) -> Need {
     }
 }
 
-/// Checks the pole models the build places against the table of their sizes and attachment points
+/// Checks the pole and tower models the build places against the table of their sizes and attachment points
 /// ([`naves_core::power::models`]): a game update that changes a model must not leave the wires beside the poles.
-/// `used` holds game paths, lower case with `\`; those that are not in the table are not looked at, and nothing is
-/// read when there are none.
+/// `used` holds game paths, lower case with `\`; those that are not in the table are not looked at, and only the
+/// archives that hold one of the others are read.
 ///
 /// Every side of the model's bounding box is compared with the measured one: width (x), height and depth (z).
 ///
@@ -509,19 +522,21 @@ fn power_needs(path: &str) -> Need {
 /// [`CatalogReadError::ModelSize`] if a model is more than 5 cm off the table, and the errors of reading the archive.
 pub fn check_power_models(server: &Path, used: &BTreeSet<String>) -> Result<(), CatalogReadError> {
     let used: Vec<_> = used.iter().filter_map(|path| pole_model(path)).collect();
-    let Some(first) = used.first() else {
-        return Ok(());
-    };
     let missing = |model: &str| CatalogReadError::MissingArchive {
         model: model.to_string(),
-        pbo: POWER_PBO
+        pbo: power_archive(model)
             .iter()
             .fold(server.to_path_buf(), |p, c| p.join(c)),
     };
-    let pbo = find_ci(server, &POWER_PBO).ok_or_else(|| missing(first.path))?;
     let mut models = BTreeMap::new();
-    // every model here is a piece: one that cannot be read is an error, so there is nothing to warn of
-    read_archive(&pbo, power_needs, &mut models, &mut Vec::new())?;
+    for archive in [POWER_PBO, TOWER_PBO] {
+        let Some(first) = used.iter().find(|m| power_archive(m.path) == archive) else {
+            continue;
+        };
+        let pbo = find_ci(server, &archive).ok_or_else(|| missing(first.path))?;
+        // every model here is a piece: one that cannot be read is an error, so there is nothing to warn of
+        read_archive(&pbo, power_needs, &mut models, &mut Vec::new())?;
+    }
     for known in used {
         let model = models.get(known.path).ok_or_else(|| missing(known.path))?;
         let half = |axis: usize| {

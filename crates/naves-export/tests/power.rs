@@ -22,7 +22,7 @@ use naves_core::edits::{
 };
 use naves_core::heightmap::MapGeo;
 use naves_core::objects::{ObjectId, PlacedObject};
-use naves_core::power::models::pole_model;
+use naves_core::power::models::{HV_TOWER, pole_model};
 use naves_core::project::Project;
 use naves_core::validate::Rule;
 use naves_core::vegetation::tags::{SHIPPED_TAGS, read_tags};
@@ -35,6 +35,10 @@ use naves_formats::wrp8::{EditableWorld, WorldObject};
 
 const ARCHIVE: &str = "addons/structures_industrial_bliss.pbo";
 const ADDON: &str = "DZ_Structures_Bliss_Industrial";
+const TOWER_ARCHIVE: &str = "addons/structures_industrial.pbo";
+const TOWER_ADDON: &str = "DZ_Structures_Industrial";
+const PREFIX: &str = "DZ\\structures_bliss\\industrial";
+const TOWER_PREFIX: &str = "DZ\\structures\\industrial";
 const WOOD5: &str = "dz\\structures_bliss\\industrial\\power\\power_pole_wood5.p3d";
 const WOOD5_END: &str = "dz\\structures_bliss\\industrial\\power\\power_pole_wood5_end.p3d";
 const WOOD5_J: &str = "dz\\structures_bliss\\industrial\\power\\power_pole_wood5_j.p3d";
@@ -52,8 +56,8 @@ struct Opts {
     forest: bool,
     /// A `minor_line` of four poles from south to north that crosses the road at 500 m east.
     crossing: bool,
-    /// Two `power=line` ways apart from each other, at 700 and 750 m north.
-    high_lines: bool,
+    /// A `line` of three towers some 80 m apart with a bend, at 700 m north.
+    towers: bool,
 }
 
 const ALL: Opts = Opts {
@@ -62,7 +66,7 @@ const ALL: Opts = Opts {
     osm: true,
     forest: false,
     crossing: false,
-    high_lines: false,
+    towers: false,
 };
 
 fn project(proj: &Path, opts: Opts) -> Project {
@@ -89,12 +93,15 @@ fn project(proj: &Path, opts: Opts) -> Project {
         }
         ways.push((41, vec![500, 501, 502, 503], vec![("power", "minor_line")]));
     }
-    if opts.high_lines {
-        for (way, first, y) in [(42, 600, 700.0), (43, 610, 750.0)] {
-            put(first, 100.0, y);
-            put(first + 1, 900.0, y);
-            ways.push((way, vec![first, first + 1], vec![("power", "line")]));
+    if opts.towers {
+        for (id, x, y) in [
+            (600, 300.0, 700.0),
+            (601, 380.0, 700.0),
+            (602, 460.0, 730.0),
+        ] {
+            put(id, x, y);
         }
+        ways.push((42, vec![600, 601, 602], vec![("power", "line")]));
     }
     if opts.forest {
         for (id, x, y) in [
@@ -160,12 +167,22 @@ fn sizes() -> Vec<(&'static str, [f64; 3])> {
 
 /// The pole archive at `rel` below the fake server with a model for each of `models`.
 fn write_poles(server: &Path, rel: &str, models: &[(&str, [f64; 3])]) {
+    write_archive(server, rel, PREFIX, models);
+}
+
+/// The tower in its archive.
+fn write_tower(server: &Path, half: [f64; 3]) {
+    write_archive(
+        server,
+        TOWER_ARCHIVE,
+        TOWER_PREFIX,
+        &[(HV_TOWER.path, half)],
+    );
+}
+
+fn write_archive(server: &Path, rel: &str, prefix: &str, models: &[(&str, [f64; 3])]) {
     let tree = tempfile::tempdir().unwrap();
-    std::fs::write(
-        tree.path().join("$PBOPREFIX$"),
-        "DZ\\structures_bliss\\industrial",
-    )
-    .unwrap();
+    std::fs::write(tree.path().join("$PBOPREFIX$"), prefix).unwrap();
     std::fs::create_dir_all(tree.path().join("Power")).unwrap();
     for (path, half) in models {
         let name = path.rsplit('\\').next().unwrap();
@@ -205,6 +222,7 @@ impl Map {
     fn new(opts: Opts) -> Map {
         let map = Map::bare(opts);
         write_poles(&map.env.server, ARCHIVE, &sizes());
+        write_tower(&map.env.server, HV_TOWER.half_box_m);
         map
     }
 
@@ -303,10 +321,27 @@ fn switched_off_the_world_is_unchanged() {
     assert!(!Stages::default().power);
     let with = Map::bare(ALL);
     let without = Map::bare(Opts { line: false, ..ALL });
+    // a tower the user places by hand is an object like any other while the stage is off
+    for map in [&with, &without] {
+        let mut edits = ObjectEdits::default();
+        edits
+            .add_model(NewModel {
+                model: HV_TOWER.path.to_string(),
+                at: geo(map, 494.0, 270.0),
+                yaw_deg: 0.0,
+                scale: 1.0,
+                height: HeightMode::Ground,
+                earthwork: None,
+                by: By::User,
+            })
+            .unwrap();
+        edits.save(&map.proj).unwrap();
+    }
     with.build(Stages::default());
     without.build(Stages::default());
     assert_eq!(with.staged("test.wrp"), without.staged("test.wrp"));
     assert_eq!(with.config(), without.config());
+    assert!(!with.config().contains(TOWER_ADDON), "{}", with.config());
     assert!(with.report().get("power").is_none());
     let generated = with.generate(Stages::default());
     assert_eq!(generated.wires.len(), 0);
@@ -378,27 +413,6 @@ fn a_map_without_lines_has_the_same_forest_with_the_stage_on_and_off() {
     let without = result(false);
     assert!(map.world().iter().any(|o| o.model.contains("\\t_")));
     assert_eq!(without, result(true));
-}
-
-#[test]
-fn high_voltage_lines_are_told_of_while_the_stage_is_on() {
-    let warning = "2 high-voltage line(s) are not built yet";
-    let told = |generated: &Generated| {
-        generated
-            .warnings
-            .iter()
-            .filter(|w| w.contains("high-voltage"))
-            .cloned()
-            .collect::<Vec<_>>()
-    };
-    let map = Map::new(Opts {
-        high_lines: true,
-        ..ALL
-    });
-    assert_eq!(told(&map.generate(on())), [warning]);
-    assert_eq!(told(&map.generate(off())), Vec::<String>::new());
-    let without = Map::new(ALL);
-    assert_eq!(told(&without.generate(on())), Vec::<String>::new());
 }
 
 #[test]
@@ -491,7 +505,7 @@ fn a_map_without_lines_needs_no_archive() {
             osm: false,
             forest: false,
             crossing: false,
-            high_lines: false,
+            towers: false,
         },
     ] {
         let map = Map::bare(opts);
@@ -508,12 +522,123 @@ fn a_map_without_lines_needs_no_archive() {
             "wires",
             "spans_without_wires",
             "interruptions",
-            "high_lines_skipped",
         ] {
             assert_eq!(power[key], 0, "{key}: {power}");
         }
         assert_eq!(power["length_m"], 0.0);
     }
+}
+
+const LARGE: Opts = Opts {
+    road: false,
+    line: false,
+    towers: true,
+    ..ALL
+};
+
+#[test]
+fn towers_and_wires_reach_the_world() {
+    let map = Map::new(LARGE);
+    map.build(on());
+    let generated = map.generate(on());
+    let built = poles(&generated);
+    assert_eq!(built.len(), 3, "{built:?}");
+    for (tower, height) in &built {
+        assert_eq!(tower.model, HV_TOWER.path);
+        // the middle of the model: half its height over the flat ground
+        assert!((height - (FLAT_M + 9.32)).abs() < 0.01, "{height}");
+    }
+    // seven wires for each of the two spans, one of each on the map
+    let world = map.world();
+    let records = |part: &str| world.iter().filter(|o| o.model.contains(part)).count();
+    assert_eq!(records("power_hv_tower"), 3);
+    assert_eq!(records("power_wire_50"), 14);
+    assert_eq!(records("power_wire_50_main"), 2);
+    assert_eq!(generated.wires.len(), 14);
+    let report = map.report();
+    assert_eq!(report["power"]["poles"], 3);
+    assert_eq!(report["power"]["wires"], 14);
+    assert!(report["power"].get("high_lines_skipped").is_none());
+    assert_eq!(
+        generated.warnings.iter().find(|w| w.contains("voltage")),
+        None
+    );
+}
+
+#[test]
+fn a_tower_put_by_hand_needs_its_addon_however_it_is_spelled() {
+    let map = Map::new(ALL);
+    let built = map.generate(on());
+    let spelled = HV_TOWER.path.replace('\\', "/");
+    edit(&map, &built, 401, ObjectAction::Replaced { model: spelled });
+    map.build(on());
+    let config = map.config();
+    assert!(config.contains(&format!("\"{TOWER_ADDON}\"")), "{config}");
+}
+
+#[test]
+fn only_towers_need_their_archive() {
+    // small lines alone need neither the archive nor the addon of the towers
+    let map = Map::new(ALL);
+    std::fs::remove_file(map.env.server.join(TOWER_ARCHIVE)).unwrap();
+    map.build(on());
+    let config = map.config();
+    assert!(config.contains(&format!("\"{ADDON}\"")), "{config}");
+    assert!(!config.contains(&format!("\"{TOWER_ADDON}\"")), "{config}");
+
+    let map = Map::new(LARGE);
+    map.build(on());
+    let config = map.config();
+    // the wires are the bliss addon's
+    for addon in [ADDON, TOWER_ADDON] {
+        assert!(config.contains(&format!("\"{addon}\"")), "{config}");
+    }
+    map.build(off());
+    assert!(!map.config().contains(TOWER_ADDON));
+
+    std::fs::remove_file(map.env.server.join(TOWER_ARCHIVE)).unwrap();
+    let p = Project::load(&map.proj).unwrap();
+    let error = generate_with(&map.proj, &p, &map.env.tools(), on(), &|_| {}).unwrap_err();
+    assert!(
+        error.to_string().contains("structures_industrial.pbo"),
+        "{error}"
+    );
+}
+
+#[test]
+fn a_changed_tower_stops_the_build() {
+    let map = Map::new(LARGE);
+    let mut half = HV_TOWER.half_box_m;
+    half[1] += 0.1;
+    write_tower(&map.env.server, half);
+    let p = Project::load(&map.proj).unwrap();
+    let error = generate_with(&map.proj, &p, &map.env.tools(), on(), &|_| {}).unwrap_err();
+    assert!(error.to_string().contains("power_hv_tower"), "{error}");
+}
+
+#[test]
+fn binarize_gets_the_tower_on_its_drive() {
+    let map = Map::new(LARGE);
+    map.env
+        .replace_proton(
+            r#"if [ "$4" = "exit" ]; then mkdir -p "$STEAM_COMPAT_DATA_PATH/pfx/dosdevices"; exit 0; fi
+sandbox="$(dirname "$STEAM_COMPAT_DATA_PATH")"
+for d in "$(pwd -P)"/naves/worlds/*/; do
+  w="$(basename "$d")"
+  printf 'OPRW\040\000\000\000' > "$sandbox/out/$w.wrp"
+done
+{ echo "fake binarize log"
+  if [ -n "$(find "$(pwd -P)/dz/structures/industrial" -iname 'power_hv_tower.p3d' 2>/dev/null)" ]; then echo "tower on P: yes"; else echo "tower on P: no"; fi
+  if [ -n "$(find "$(pwd -P)/dz/structures_bliss/industrial" -iname 'power_pole_wood5.p3d' 2>/dev/null)" ]; then echo "wire archive on P: yes"; else echo "wire archive on P: no"; fi
+  if [ -d "$(pwd -P)/dz/structures/roads/Parts" ]; then echo "Road 2 dirs: 4"; else echo "Road 2 dirs: 0"; fi
+} > "$sandbox/binarize.log"
+exit 0"#,
+        )
+        .unwrap();
+    map.build(on());
+    let log = std::fs::read_to_string(map.proj.join("build/logs/binarize.log")).unwrap();
+    assert!(log.contains("tower on P: yes"), "{log}");
+    assert!(log.contains("wire archive on P: yes"), "{log}");
 }
 
 #[test]
@@ -581,6 +706,22 @@ fn every_side_of_every_model_is_checked() {
             );
         }
     }
+}
+
+/// A tower is in another archive than the small poles.
+#[test]
+fn a_tower_is_looked_for_in_its_own_archive() {
+    let dir = tempfile::tempdir().unwrap();
+    write_poles(dir.path(), ARCHIVE, &sizes());
+    let used = BTreeSet::from([WOOD5.to_string(), HV_TOWER.path.to_string()]);
+    let error = check_power_models(dir.path(), &used).unwrap_err();
+    assert!(
+        error.to_string().contains("structures_industrial.pbo"),
+        "{error}"
+    );
+    write_tower(dir.path(), HV_TOWER.half_box_m);
+    check_power_models(dir.path(), &used).unwrap();
+    check_power_models(dir.path(), &BTreeSet::from([HV_TOWER.path.to_string()])).unwrap();
 }
 
 #[test]
