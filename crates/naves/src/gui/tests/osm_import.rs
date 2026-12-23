@@ -450,9 +450,11 @@ fn get_missing_data_runs_in_the_background() {
     // the network holds the answer back until the test lets it through, so that the run cannot end before the
     // editor had a frame to draw
     let gate = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let mut app = app(root.path(), &dir).with_http(std::sync::Arc::new(FakeWms {
-        gate: Some(std::sync::Arc::clone(&gate)),
-    }));
+    let mut app = app(root.path(), &dir)
+        .with_offline_servers()
+        .with_http(std::sync::Arc::new(FakeWms {
+            gate: Some(std::sync::Arc::clone(&gate)),
+        }));
     app.user_catalog = Some(wms_catalog(root.path()));
     let mut h = state_harness(app);
     step_until(&mut h, |h| ready(h).is_some());
@@ -525,6 +527,32 @@ fn get_missing_data_runs_in_the_background() {
     let (failed, text) = h.state().missing.status.clone().unwrap();
     assert!(!failed, "{text}");
     assert!(text.contains("nothing to fetch"), "{text}");
+}
+
+#[test]
+fn get_missing_data_asks_the_servers_of_the_editor() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = all_but_imagery(root.path());
+    let mut p = Project::load(&dir).unwrap();
+    p.sources.land_cover = Vec::new();
+    p.save(&dir).unwrap();
+    let mut app = app(root.path(), &dir)
+        .with_offline_servers()
+        .with_http(std::sync::Arc::new(FakeWms { gate: None }));
+    app.user_catalog = Some(wms_catalog(root.path()));
+    let mut h = state_harness(app);
+    step_until(&mut h, |h| ready(h).is_some());
+    h.state_mut().start_get_missing_data().unwrap();
+    step_until(&mut h, |h| !h.state().get_missing_running());
+    // nothing listens there: the run cannot have left this machine
+    let (failed, text) = h.state().missing.status.clone().expect("a status line");
+    assert!(failed, "{text}");
+    assert!(
+        h.state().log.iter().any(
+            |line| matches!(line, crate::gui::Line::Error(text) if text.contains("http://127.0.0.1:1/"))
+        ),
+        "{text}"
+    );
 }
 
 /// The project of [`all_but_imagery`] with an image on disk instead, and no real weather table: `Get missing data`
@@ -656,9 +684,11 @@ fn a_fetched_weather_table_survives_a_settings_change() {
     // the archive holds its answer back until the test lets it through, so that the run cannot end before the
     // editor had a frame to draw
     let gate = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let mut app = app(root.path(), &dir).with_http(std::sync::Arc::new(FakeArchive {
-        gate: Some(std::sync::Arc::clone(&gate)),
-    }));
+    let mut app = app(root.path(), &dir)
+        .with_offline_servers()
+        .with_http(std::sync::Arc::new(FakeArchive {
+            gate: Some(std::sync::Arc::clone(&gate)),
+        }));
     app.user_catalog = None;
     let mut h = state_harness(app);
     step_until(&mut h, |h| ready(h).is_some());
