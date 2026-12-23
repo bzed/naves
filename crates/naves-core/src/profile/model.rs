@@ -1599,10 +1599,12 @@ pub(crate) fn hold_rails(model: &mut Model, first: &Model, x: &[f64]) {
 const BANK_TIE: f64 = LEVEL_TIE;
 
 /// The weights of the slack of a soft tie (the band of a road beside water, plan Task 19), a metre, below and over its
-/// band. Linear only, and far under every limit of the road (a metre of grade over its ceiling costs [`HARD`] and its
-/// square): a slack that grows with its square would outweigh them where a bank stands far above a road, and the road
-/// would be bent for it. Measured on Berchtesgaden 2048 (road sections not drivable, 246 without the tie): 229 with
-/// these, 236 with 3 under and 8 over, 244 with 10 both ways; these also leave the fewest metres of road off the band.
+/// band. Linear only, far under a grade ceiling (a metre of grade over it costs [`HARD`] and its square) and a hold: a
+/// slack that grows with its square would outweigh them where a bank stands far above a road, and the road would be bent
+/// for it. Not under everything: a break of grade inside a ramp zone costs only [`RAMP_BREAK_PER_M`] a metre of misfit,
+/// and a few such breaks are what the ties take (`road_grade`). Measured on Berchtesgaden 2048 (road sections not
+/// drivable, 246 without the tie): 229 with these, 236 with 3 under and 8 over, 244 with 10 both ways; these also leave
+/// the fewest metres of road off the band.
 const WATER_TIE_UNDER: f64 = 10.0;
 /// As [`WATER_TIE_UNDER`], over the band: a road that hangs over the water beside it comes down to it.
 const WATER_TIE_HANG: f64 = 25.0;
@@ -1700,6 +1702,11 @@ pub(crate) fn add_bank_ties(model: &mut Model, net: &PlacedNetwork, banks: &[Ban
     };
     let mut groups: BTreeMap<(String, u64, u64), Vec<f64>> = BTreeMap::new();
     for tie in banks {
+        // a water tie holds its road at its own place already: it is no part of a track's bench, and its bank top, far
+        // from the track's height, would take the bench from the ties beside it
+        if tie.water {
+            continue;
+        }
         if let (Some(key), TieEnd::Fixed(height)) = (key(tie), &tie.b) {
             groups.entry(key).or_default().push(*height);
         }

@@ -4311,6 +4311,101 @@ mod banks {
     }
 
     #[test]
+    fn a_water_tie_beside_two_rail_ties_leaves_them_their_own_places() {
+        // a soft tie of the water at the same joint, already met (its band is open above a bank far below), says nothing
+        // about the track's bench: the two rail ties are held as without it (corridor plan Task 19, review I3)
+        let hm = terrain(64, 6.25, |_, _| 110.0);
+        let road = pieces("road/1", Family::Asf3, (150.0, 109.0), (250.0, 109.0), 25.0);
+        let net = network(vec![road]);
+        let tie = |x: f64, top: f64, water: bool| BankTie {
+            at_a: (x, 109.0),
+            a: "road/1".to_owned(),
+            at_b: (x, 109.0),
+            b: TieEnd::Fixed(top),
+            below_m: 0.0,
+            above_m: if water { 50.0 } else { 0.0 },
+            water,
+            soft: water,
+        };
+        let mut junctions = Junctions::default();
+        for x in [150.0, 250.0] {
+            junctions.points.push(entry((x, 109.0), 110.0, "road/1"));
+        }
+        let solved = solve_banks(
+            &net,
+            &hm,
+            &junctions,
+            &[
+                tie(172.0, 110.0, false),
+                tie(178.0, 110.3, false),
+                tie(176.0, 106.0, true),
+            ],
+        );
+        assert!(
+            solved
+                .banks
+                .iter()
+                .all(|b| b.over_m.abs() <= LEVEL_STEP_TOLERANCE_M),
+            "{:?}",
+            solved.banks
+        );
+    }
+
+    /// A soft tie of the water on the road of the tests below, at `x`: its band from `floor` to `floor + above_m`.
+    fn soft_tie(x: f64, floor: f64, above_m: f64) -> BankTie {
+        BankTie {
+            at_a: (x, 109.0),
+            a: "road/1".to_owned(),
+            at_b: (x, 109.0),
+            b: TieEnd::Fixed(floor),
+            below_m: 0.0,
+            above_m,
+            water: true,
+            soft: true,
+        }
+    }
+
+    #[test]
+    fn a_soft_tie_never_breaks_a_road_s_own_grade_limit() {
+        // a bank 20 m over the road half way along it: the tie gives way to the road's grade (corridor plan Task 19)
+        let hm = terrain(64, 6.25, |_, _| 110.0);
+        let road = pieces("road/1", Family::Asf3, (150.0, 109.0), (250.0, 109.0), 25.0);
+        let net = network(vec![road]);
+        let mut junctions = Junctions::default();
+        for x in [150.0, 250.0] {
+            junctions.points.push(entry((x, 109.0), 110.0, "road/1"));
+        }
+        let solved = solve_banks(&net, &hm, &junctions, &[soft_tie(200.0, 130.0, 50.0)]);
+        let ceiling = grade_ceiling(Family::Asf3);
+        assert!(
+            grades(&solved, 0).iter().all(|g| g.abs() <= ceiling + 1e-3),
+            "{:?} over {ceiling}",
+            grades(&solved, 0)
+        );
+    }
+
+    #[test]
+    fn a_road_between_a_floor_and_a_ceiling_it_cannot_both_meet_stays_nearer_the_ceiling() {
+        // at one place one tie asks for 111 m at least, another for 109 m at most: over the band costs more than under it,
+        // a road that hangs over its water comes down (corridor plan Task 19)
+        let hm = terrain(64, 6.25, |_, _| 110.0);
+        let road = pieces("road/1", Family::Asf3, (150.0, 109.0), (250.0, 109.0), 25.0);
+        let net = network(vec![road]);
+        let mut junctions = Junctions::default();
+        for x in [150.0, 250.0] {
+            junctions.points.push(entry((x, 109.0), 110.0, "road/1"));
+        }
+        let solved = solve_banks(
+            &net,
+            &hm,
+            &junctions,
+            &[soft_tie(200.0, 111.0, 50.0), soft_tie(200.0, 59.0, 50.0)],
+        );
+        let at = height_at_x(&solved, 0, 200.0);
+        assert!(at < 109.5, "the road is at {at}, between 109 and 111");
+    }
+
+    #[test]
     fn ties_that_ask_one_joint_more_than_a_track_s_grade_stay_on_the_joint() {
         // two ties that snap to the joint at 175 m and ask it for heights 1.0 m apart: that is no bench of one track (a track's
         // grade is 4 %, 0.32 m between the two) but a data conflict, a bridge's approach. They stay on the joint as before:
