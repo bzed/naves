@@ -7,10 +7,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::f64::consts::TAU;
 
-use super::POWER_PRESET;
 use super::models::{WOOD5, WOOD5_END, pole_model};
 use super::poles::{Arm, Interruption, Pole, PowerNet, Span, arms_swapped, face, other_arm};
 use super::wires::span_pieces;
+use super::{LineClass, POWER_PRESET};
 use crate::heightmap::Heightmap;
 use crate::objects::{ObjectId, OrphanedEdit, Override, PinnedEdit};
 
@@ -18,7 +18,8 @@ use crate::objects::{ObjectId, OrphanedEdit, Override, PinnedEdit};
 const MOVED_M: f64 = 0.01;
 /// An edit that changes the heading by more than this turns the pole.
 const TURNED_RAD: f64 = 1e-4;
-/// The longest span that deleting a pole may make (design 5.8); the margin is rounding.
+/// The longest span that deleting a pole of a small line may make (design 5.8), a tower at any length; the margin is
+/// rounding.
 const JOINED_MAX_M: f64 = 126.0 + 1e-6;
 /// A pole without a lower arm takes a line of that arm on its crossbar if the crossbar is at least this far across the
 /// line (the sine of the angle between them).
@@ -160,9 +161,9 @@ fn arm_at(span: &Span, n: usize) -> Arm {
     }
 }
 
-/// Takes the poles `deleted` out of the net. A run of through poles joins what is left on both sides, if that makes a
-/// span of 126 m at most; else the line is interrupted there, as it is at a deleted joint pole. The indices of the
-/// spans that are new.
+/// Takes the poles `deleted` out of the net. A run of through poles joins what is left on both sides, on a small line
+/// only if that makes a span of 126 m at most, on a high voltage line at any length; else the line is interrupted
+/// there, as it is at a deleted joint pole. The indices of the spans that are new.
 fn delete(net: &mut PowerNet, deleted: &BTreeSet<usize>) -> BTreeSet<usize> {
     let of = spans_of(net.poles.len(), &net.spans);
     let through = |n: usize| {
@@ -207,7 +208,7 @@ fn delete(net: &mut PowerNet, deleted: &BTreeSet<usize>) -> BTreeSet<usize> {
             continue;
         }
         let way = one.way.min(two.way);
-        if distance(pa, pb) > JOINED_MAX_M {
+        if one.class == LineClass::Minor && distance(pa, pb) > JOINED_MAX_M {
             if let Some(pole) = net.poles.get(first) {
                 interruptions.push(Interruption { way, at: pole.at });
             }
@@ -287,7 +288,7 @@ fn across(pole: &Pole, other: &Pole) -> bool {
 }
 
 /// Hangs the spans `touched` on the poles as they are: a line of a lower arm that is gone goes on the crossbar where
-/// that hangs it well, and the span is wired if it has its three wires.
+/// that hangs it well, and the span is wired if all its wires can be made.
 fn hang(net: &mut PowerNet, touched: &BTreeSet<usize>) {
     // the poles that have lost a lower arm
     let mut lost = BTreeSet::new();
@@ -325,6 +326,13 @@ fn hang(net: &mut PowerNet, touched: &BTreeSet<usize>) {
             span.wired = true;
         }
         let wired = span.wired;
+        // a line hangs on no model of the other class, also where two of them would have conductors for each other
+        hangs &= [span.from.0, span.to.0].iter().all(|&n| {
+            net.poles
+                .get(n)
+                .and_then(|p| pole_model(&p.model))
+                .is_some_and(|m| m.carries(span.class))
+        });
         if let Some(slot) = net.spans.get_mut(i) {
             *slot = span;
         }
@@ -482,15 +490,18 @@ fn rearm(net: &mut PowerNet, poles: &BTreeSet<ObjectId>) {
     }
 }
 
-/// Interrupts the lines at each pole that was replaced by a model without attachment points.
+/// Interrupts the lines at each pole that was replaced by a model without attachment points, or without those of
+/// its lines (a tower in a small line).
 fn interrupt_unknown(net: &mut PowerNet, sets: &BTreeMap<ObjectId, Set>) {
     let of = spans_of(net.poles.len(), &net.spans);
     for (pole, spans) in net.poles.iter().zip(&of) {
+        let model = pole_model(&pole.model);
         let way = spans
             .iter()
-            .filter_map(|&i| net.spans.get(i).map(|s| s.way));
+            .filter_map(|&i| net.spans.get(i))
+            .filter(|s| !model.is_some_and(|m| m.carries(s.class)))
+            .map(|s| s.way);
         if sets.get(&pole.id).is_some_and(|s| s.replaced)
-            && pole_model(&pole.model).is_none()
             && let Some(way) = way.min()
         {
             net.interruptions.push(Interruption { way, at: pole.at });
@@ -503,9 +514,9 @@ fn interrupt_unknown(net: &mut PowerNet, sets: &BTreeMap<ObjectId, Set>) {
 ///
 /// A move or turn is what differs between the edit and the pole it was made for (`generated_at`, `generated_yaw`): a
 /// pole that was not moved stays where the build has it, one that was not turned heads for its lines, and its foot is
-/// taken anew. A deleted pole with two spans joins its neighbours up to 126 m, else the line is interrupted; a
-/// deleted end takes its span along, a deleted joint pole interrupts all its lines. A neighbour that is left with one
-/// span becomes an end pole unless it was edited. All spans of an edited pole and the joined ones are wired,
+/// taken anew. A deleted pole with two spans joins its neighbours, on a small line only up to 126 m (else the line is
+/// interrupted), a tower at any distance; a deleted end takes its span along, a deleted joint pole interrupts all its
+/// lines. A neighbour that is left with one span becomes an end pole unless it was edited. All spans of an edited pole and the joined ones are wired,
 /// whatever their height; those of a model that is not in the table are not, and the line is interrupted there.
 ///
 /// An edited pole keeps what the user set: its place, its heading if the user turned it, its model if replaced. One

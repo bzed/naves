@@ -10246,13 +10246,6 @@ pub(crate) fn generate_in_pool(
     if let Some(built) = planted.as_ref() {
         warnings.extend(built.warnings.iter().cloned());
     }
-    if let Some(skipped) = power
-        .as_ref()
-        .map(|b| b.report.high_lines_skipped)
-        .filter(|&n| n > 0)
-    {
-        warnings.push(format!("{skipped} high-voltage line(s) are not built yet"));
-    }
     let stats = statistics(&roads, &pieces, &steep_paths);
     // the entries that were kept in the file and not built, by id, models and replacements together
     let mut outside: Vec<u64> = placed_edits

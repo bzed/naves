@@ -18,6 +18,7 @@ use super::{
 };
 use crate::fill::Form;
 use crate::power::LineClass;
+use crate::power::models::HV_TOWER;
 use crate::power::poles::{Course, Pole, PowerNet, Span};
 
 /// The air a crown keeps from a small line: its radius and this far from the centre line (1.5 m to the outer wire,
@@ -500,7 +501,8 @@ fn built_lines(pieces: &[Piece]) -> Vec<(LineClass, i64, Vec<Point>)> {
 
 /// Replaces the strips of the lines that were built by the poles as they stand: `half_m` 0, 4 m for trees and a crown
 /// kept 2.5 m away for a small line, 15 m for one of high voltage. A stretch without wires keeps the strip of the
-/// OpenStreetMap line between its two neighbours. Every pole keeps trees and bushes 1 m from its foot.
+/// OpenStreetMap line between its two neighbours. Every pole keeps trees and bushes 1 m from its foot, a tower 1 m
+/// from its base.
 ///
 /// The built strips carry the way of the piece of the line they follow, so that the scrub of a way keeps its name.
 ///
@@ -542,11 +544,16 @@ pub fn power_surroundings(around: &mut Surroundings, net: &PowerNet) {
         }
     }
     for pole in &net.poles {
+        // a tower has a wide base: the metre is kept from it, not from its middle
+        let half_m = match pole.class {
+            LineClass::Minor => 0.0,
+            LineClass::High => HV_TOWER.half_base_m,
+        };
         around.kept.push(shape(
             KeepKind::PowerPole,
             Outline::Strip {
                 line: vec![pole.at],
-                half_m: 0.0,
+                half_m,
             },
         ));
     }
