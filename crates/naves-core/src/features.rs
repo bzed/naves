@@ -690,6 +690,9 @@ impl WaterLine {
 /// The ways and the cutting are those of [`water_lines`], and the lines come in the same order; this set is wider
 /// in that it takes ditches and drains too. A dip over one of them is reported rather than filled, and a bridge
 /// over one gets a model over the crossing (spec 2026-12-05).
+///
+/// The ways a build reads hold no ditches or drains (`WATERWAYS` of [`crate::osm`] keeps streams, rivers and canals),
+/// so in a build there are none in this set either.
 #[must_use]
 pub fn bridge_water_lines(ways: &OsmWays, frame: &MapGeo, map_size_m: f64) -> Vec<WaterLine> {
     water_lines_of(ways, frame, map_size_m, |_| true)

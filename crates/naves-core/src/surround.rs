@@ -212,7 +212,8 @@ impl Surroundings {
     /// Puts the waterways of OpenStreetMap ([`osm_surroundings`]) where the build put them: a water line with a stretch
     /// that a reach of `moved` was drawn on keeps that line as its [`BuiltLine::original`], is built on the moved line
     /// and is as wide as the reach's channel at the top of its banks, and so is its strip of water bank. Water that did
-    /// not move keeps the line and the nominal width it has.
+    /// not move keeps the line and the nominal width it has. A line has one width: a way with one moved reach takes the
+    /// width of the widest moved reach along all of it.
     pub fn move_water(&mut self, moved: &[crate::water::network::MovedReach]) {
         let mut by_id: BTreeMap<String, Vec<&crate::water::network::MovedReach>> = BTreeMap::new();
         for reach in moved {

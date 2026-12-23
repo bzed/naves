@@ -2950,7 +2950,8 @@ fn plan_roads_from(
             water_in.as_ref().map(|input| &input.network),
         )
     };
-    // a dip over a ditch or a drain is reported rather than filled, so the dips read the wider set of water lines
+    // the dips read the lines under the bridges rather than `water`: a dip over one of them is reported, not filled. A
+    // build's OpenStreetMap reader keeps streams, rivers and canals only, so no ditch or drain is in either set
     let dips_water: Vec<Vec<(f64, f64)>> = if water_as_built.is_empty() {
         water.to_vec()
     } else {

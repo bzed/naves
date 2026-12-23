@@ -441,11 +441,34 @@ fn place_on(line: &[Pt], total: f64, piece: &[Pt]) -> Option<(f64, f64, bool)> {
         })
 }
 
+/// The reaches of `moved` whose way has a line in `drawn`, but none that they lie on. A way without a line (a ditch or
+/// a drain, which the build does not read for bridges) is not one.
+fn unplaced<'a>(drawn: &[WaterLine], moved: &'a [MovedReach]) -> Vec<&'a MovedReach> {
+    moved
+        .iter()
+        .filter(|reach| {
+            let mut lines = drawn.iter().filter(|line| line.way == reach.way).peekable();
+            lines.peek().is_some()
+                && lines.all(|line| {
+                    let total = distances(&line.points).last().copied().unwrap_or(0.0);
+                    place_on(&line.points, total, &reach.from).is_none()
+                })
+        })
+        .collect()
+}
+
 /// The water lines under bridges and dips where the build put the water: every line of `drawn` with the stretches a
 /// reach of `moved` was drawn on moved with that reach. Kinds and widths stay. A line no reach moved, and the parts of
 /// a line that are no reach (in a lake), stay as drawn.
 #[must_use]
 pub fn lines_as_built(drawn: &[WaterLine], moved: &[MovedReach]) -> Vec<WaterLine> {
+    for reach in unplaced(drawn, moved) {
+        tracing::warn!(
+            reach = reach.id,
+            way = reach.way,
+            "a water reach was moved and is not found on its way's line: bridges and dips keep the drawn line there"
+        );
+    }
     let mut by_way: BTreeMap<i64, Vec<&MovedReach>> = BTreeMap::new();
     for reach in moved {
         by_way.entry(reach.way).or_default().push(reach);
@@ -1706,4 +1729,36 @@ fn place_of(node: i64, touching: &[usize], reaches: &[Reach]) -> Option<Pt> {
 /// A finding about the water.
 fn violation(rule: Rule, at: Pt, message: String) -> Violation {
     Violation { rule, at, message }
+}
+
+#[cfg(test)]
+mod unplaced_tests {
+    use super::{MovedReach, unplaced};
+    use crate::features::{WaterKind, WaterLine};
+
+    #[test]
+    fn a_moved_reach_that_is_on_none_of_its_way_s_lines_is_unplaced() {
+        let line = |way, y| WaterLine {
+            way,
+            points: vec![(0.0, y), (100.0, y)],
+            kind: WaterKind::Stream,
+            width_m: None,
+            intermittent: false,
+        };
+        let reach = |way: i64, y: f64| MovedReach {
+            id: format!("{way}#{y}"),
+            way,
+            from: vec![(10.0, y), (40.0, y)],
+            to: vec![(10.0, y + 1.0), (40.0, y + 1.0)],
+            top_m: 4.0,
+        };
+        // two clipped parts of way 1; way 2 has no line at all
+        let drawn = [line(1, 0.0), line(1, 50.0)];
+        let moved = [reach(1, 0.0), reach(1, 50.0), reach(1, 7.0), reach(2, 7.0)];
+        let ids: Vec<&str> = unplaced(&drawn, &moved)
+            .iter()
+            .map(|r| r.id.as_str())
+            .collect();
+        assert_eq!(ids, ["1#7"]);
+    }
 }
