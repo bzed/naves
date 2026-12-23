@@ -4899,6 +4899,22 @@ mod tests {
         road_holds: Vec<Hold>,
         arm: Option<Member>,
     ) -> Vec<(f64, f64, String)> {
+        // the first `flat_m` metres stay; the bend begins there
+        let line = (0..=300)
+            .map(|x| {
+                let d = (f64::from(x) - flat_m).max(0.0);
+                (100.0 + f64::from(x), -(d * d / 24.0).min(3.0))
+            })
+            .collect();
+        bend_parts_of(line, road_holds, arm)
+    }
+
+    /// The crossing parts of the run of [`bend_parts`] for a road that the step made into `line`.
+    fn bend_parts_of(
+        line: Vec<Pt>,
+        road_holds: Vec<Hold>,
+        arm: Option<Member>,
+    ) -> Vec<(f64, f64, String)> {
         let road = Member {
             holds: road_holds,
             ..Member::road("road", along_x(100.0, 400.0, 0.0), [7, NO_NODE], 6.0, 12.0)
@@ -4913,13 +4929,6 @@ mod tests {
                 12.0,
             )
         };
-        let line: Vec<Pt> = (0..=300)
-            .map(|x| {
-                // the first `flat_m` metres stay; the bend begins there
-                let d = (f64::from(x) - flat_m).max(0.0);
-                (100.0 + f64::from(x), -(d * d / 24.0).min(3.0))
-            })
-            .collect();
         let mut drawn = vec![road.line.clone(), other.line.clone()];
         let mut members = vec![Member { line, ..road }, other];
         if let Some(arm) = arm {
@@ -4970,6 +4979,92 @@ mod tests {
         // the line reaches its 3 m nine metres behind the hold: that far it is the hold's doing and no further
         assert!(*from < 7.0 && *to > 10.0 && *to < 20.0, "{parts:?}");
         assert_eq!(by, "bridge");
+    }
+
+    #[test]
+    fn a_member_s_own_hold_is_named_on_the_line_it_was_drawn_on() {
+        // the line is longer than drawn before the hold's place: a run's metres are not the drawn line's there
+        let road = Member {
+            holds: vec![crossing_hold(100.0, 120.0)],
+            ..Member::road(
+                "road",
+                along_x(0.0, 400.0, 0.0),
+                [NO_NODE, NO_NODE],
+                6.0,
+                12.0,
+            )
+        };
+        let other = Member {
+            free: false,
+            ..Member::road(
+                "other",
+                along_x(0.0, 400.0, 5.0),
+                [NO_NODE, NO_NODE],
+                6.0,
+                12.0,
+            )
+        };
+        let drawn = vec![road.line.clone(), other.line.clone()];
+        let line = vec![
+            (0.0, 0.0),
+            (20.0, 0.0),
+            (40.0, -20.0),
+            (60.0, 0.0),
+            (400.0, 0.0),
+        ];
+        let members = [Member { line, ..road }, other];
+        // the run is measured along the moved line, whose metres at the hold are 16.6 more than the drawn line's
+        let run = Run {
+            a: 0,
+            b: 1,
+            at: (110.0, 0.0),
+            length_m: 20.0,
+            from_m: 116.6,
+            to_m: 136.6,
+            gap_m: -1.0,
+            short_m: 1.0,
+            summed_m2: 20.0,
+        };
+        let flat = |_: Pt| 0.0;
+        let parts = Explain {
+            members: &members,
+            drawn: &drawn,
+            areas: &[],
+            ground: &Ground(&flat),
+            blocked: &BTreeMap::new(),
+        }
+        .parts(std::slice::from_ref(&run));
+        assert!(
+            parts
+                .iter()
+                .any(|part| part.3 == Cause::Crossing && part.2 - part.1 > 15.0),
+            "{parts:?}"
+        );
+    }
+
+    #[test]
+    fn a_hold_whose_edge_the_sampling_moved_still_holds_beside_it() {
+        // the solve holds samples 4 m apart: at the edge of a hold the line has moved by up to 4^2 / 2R
+        let parts = bend_parts_from(0.7);
+        assert!(parts.iter().any(|part| part.1 > 8.0), "{parts:?}");
+        // more than the sampling explains: the hold holds nothing beside it
+        let parts = bend_parts_from(2.0);
+        assert!(parts.iter().all(|part| part.1 < 4.0), "{parts:?}");
+    }
+
+    /// The parts a hold of 0 to 4 m explains on a road that has moved `edge` metres at the hold's end.
+    fn bend_parts_from(edge: f64) -> Vec<(f64, f64, String)> {
+        bend_parts_of(
+            (0..=300)
+                .map(|x| {
+                    let d = (f64::from(x) - 4.0).max(0.0);
+                    let at_edge = edge * (f64::from(x) / 4.0).min(1.0);
+                    (100.0 + f64::from(x), -(at_edge + d * d / 24.0).min(3.0))
+                })
+                .collect(),
+            vec![crossing_hold(0.0, 4.0)],
+            None,
+        )
     }
 
     #[test]

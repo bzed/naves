@@ -6,7 +6,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use naves_core::corridor::{Cause, Ground, Hold, Kind, Member, Obstacle, Run};
+use naves_core::corridor::{Cause, Ground, Hold, Kind, Member, Obstacle, Run, STEP_M};
 use naves_core::rail::{along_line, point_along};
 use naves_core::railclear::distance_to;
 use naves_core::roadnet::{NO_NODE, lines_cross_at};
@@ -15,6 +15,17 @@ use super::{
     GuardLog, MemberHold, NODE_REACH_M, Place, Pt, TAPER_M, allowed_move_m, along_nearest, box_of,
     facing_side, node_shortfalls, polyline_length, shortfall_places,
 };
+
+/// Whether the line of `member`, drawn as `drawn`, still lies as drawn at `along` metres of it. The solve holds samples
+/// [`STEP_M`] apart, so at the edge of a hold the line may bend away by what its tightest bend allows over one step.
+fn lies_as_drawn(member: &Member, drawn: &[Pt], along: f64) -> bool {
+    let edge = if member.min_radius_m > 0.0 {
+        STEP_M * STEP_M / (2.0 * member.min_radius_m)
+    } else {
+        0.0
+    };
+    distance_to(point_along(drawn, along), &member.line).unwrap_or(0.0) <= BOUND_M + edge
+}
 
 /// The holds the guard added to `members`, which `held` now are, by id: the windows, and the whole line of a member that no
 /// longer moves, with the cause `whole_by` gives for it.
@@ -209,9 +220,7 @@ impl Explain<'_> {
             return;
         }
         let length = polyline_length(drawn);
-        let stays = |along: f64| {
-            distance_to(point_along(drawn, along), &member.line).unwrap_or(0.0) <= BOUND_M
-        };
+        let stays = |along: f64| lies_as_drawn(member, drawn, along);
         // each place that stays: where it is along the line, from and to, and what holds it
         let mut stay: Vec<(f64, f64, Cause, &str)> = self
             .holds_of(member)
@@ -284,9 +293,11 @@ impl Explain<'_> {
         let Some(t) = along_nearest(drawn, here) else {
             return;
         };
-        // a hold is the cause only where the line lies as drawn: one of a solve before a later pass moved it holds nothing
-        let stayed = distance_to(point_along(drawn, t), &member.line).unwrap_or(0.0) <= BOUND_M;
-        for hold in self.blocked.get(&member.id).into_iter().flatten() {
+        // a hold is the cause only where the line lies as drawn: one of a solve before a later pass moved it holds nothing.
+        // The member's own holds are named here too: the lines a run is measured on are the moved ones, whose metres are
+        // not the drawn line's that a hold is told in
+        let stayed = lies_as_drawn(member, drawn, t);
+        for hold in self.holds_of(member) {
             if stayed && hold.from_m <= t && t <= hold.to_m {
                 found.insert((hold.cause, hold.by.clone()));
             }
