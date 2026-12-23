@@ -326,8 +326,11 @@ Three things, in the order the room runs out.
    `road_rail_conflict` names it.
 3. **The ground between two members** is one slope from one's edge to the other's
    (`railclear::earthwork_between`, ruling R52, made general for any pair): strips no wider than 1 m, no more than
-   0.25 m apart in height, ranked below both members. Between a road and a channel it runs from the road's verge
-   to the top of the bank; the bank below is the channel's own (rail and water design 5.4).
+   0.25 m apart in height, ranked below both members. Between a road and a channel there are no such strips (ruling of
+   2026-12-23): measured, strips narrower than the 4 m terrain cell added road conflicts and misses of the terrain and
+   gained nothing; the ground there is what the road's own conform and the channel's banks make (rail and water design
+   5.4). Road and water are tied in height only (point 2's ties): **roads only** (a track's height is not changed for
+   water), **in the joint height solve only**, softly, to the bank top beside them.
 
 Outside the corridor each member keeps its own slopes (the road's conform, the rail's 1:1.5 and 1:2, the channel's
 banks). Order where they overlap stays: channels, then rails, then roads.

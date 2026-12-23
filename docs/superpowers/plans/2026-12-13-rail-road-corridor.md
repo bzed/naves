@@ -1188,6 +1188,15 @@ water is measured only (Task 7).
 `crates/naves-core/src/profile.rs` (and the grid solve's `water` rule), `crates/naves-export/src/corridor_stage.rs`,
 `crates/naves-export/src/generate.rs`; Test `crates/naves-core/tests/corridor.rs`, `crates/naves-core/tests/water.rs`
 
+**Rulings (2026-12-23, after implementation and review; they replace the interfaces below where they differ):**
+- Roads only. A track is never tied to water (track heights are constants); where one stands under or far above the
+  bank it is told.
+- No `slope_strips` between a road's verge and the bank top: measured on Berchtesgaden 2048 as strips they added about
+  200 road conflicts and 300 misses of the terrain and made no road more drivable (they are narrower than the 4 m
+  terrain cell).
+- The joint height solve only. The grid solve takes no soft tie; it would need own-place rows and weights of its own.
+- The pair ties are soft (10 a metre under the band, 25 over), and the water's own floor ties stay, firm.
+
 **Interfaces:**
 - Produces: `bank_ties` for a water member ties the neighbour to the **bank top**, which is `Levels::bank_top(reach,
   along)` of the water plan (the surface + `BANK_FREEBOARD_M` 0.3, defined once in `water.rs`; for a creek the bed +
