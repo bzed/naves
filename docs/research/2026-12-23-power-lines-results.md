@@ -15,7 +15,8 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 - A real build (binarize under Proton), then checks on the written world file (`8WVR`) and on the generated data.
 - Game: `tools/ingame-check` copied and extended in a scratch folder (free camera, in-game map, a truck with wheels).
   Local server and headless client, client sound off. The tool in the repository is unchanged.
-- One bug was fixed (below). The figures and pictures are from the build with the fix.
+- One bug was fixed (below). The figures and pictures are from the build with its first fix. With the final rule the
+  example gives the same power report, objects and plants, byte for byte.
 
 ## Figures (`report.json`, section `power`)
 
@@ -33,9 +34,9 @@ A script of its own, not the stage's code.
 
 | Check | Result |
 |---|---|
-| poles on a road, building, water, deck, lot or path (1 m plus half the base) | 0. Closest: road 1.32 m, building 1.04 m, stream 3.7 m beyond the half base |
-| wires under their height at the lowest point, sag taken off | 0 (worst -8 mm on open ground, rounding). Lowest over a road: 6.38 m on a painted street, 7.00 m on a road piece |
-| trees whose crown comes within 2.5 m of a wired line | 0 (143 before) |
+| poles on a road, building, water, deck, lot, path or painted street (1 m plus half the base) | 0. Closest: path 1.02 m, building 1.04 m, street 1.14 m, road 1.32 m, stream 3.7 m beyond the half base (and half the width of a path or street) |
+| wires under their height at the lowest point, sag taken off | 0 (worst -8 mm on open ground, rounding). Lowest over a road: 6.60 m on a painted street, 7.00 m on a road piece |
+| trees whose crown comes within 2.5 m of a wired line | 0. The same check gives 143 on the build of 2026-12-19 and 260 on this forest without the stage |
 | plants within 1 m of a pole | 0 |
 | wire ends against the attachment points of their poles | 924 ends, all within 1 mm |
 | pole feet on the lowest ground under the base | 170 of 171 within 0.1 m; one 0.18 m lower (on a slope of about 45 degrees) |
@@ -62,19 +63,19 @@ They are not in the repository. They are in `.superpowers/sdd/2026-12-22-power-l
 | Picture | What it shows |
 |---|---|
 | `00-site33-before.png` | site 33 (8109/7631) on 2026-12-19: dense trees, nothing to see of a line |
-| `01-site33-eye.png` | the same camera now: an open strip, three wires, a pole on the slope and poles down in the valley |
-| `02-site33-top.png` | site 33 from above: pole, wires, the ground under the line cleared |
-| `03-site33-pole.png` | a pole on the steep slope below site 33, upright, foot on the ground |
+| `01-site33-eye.png` | the same camera now: a strip open of trees, three wires, a pole on the slope and poles down in the valley |
+| `02-site33-top.png` | site 33 from above: pole, wires, the trees gone from under the line. Bushes still stand in the strip, as the rule wants |
+| `03-site33-pole.png` | a pole on the steep slope below site 33, upright. A bush hides its foot; that the foot is on the ground rests on the object check |
 | `04-site33-high.png` | the line through the forest from 110 m: visible as a thin lane, not a wide one |
 | `06-insulators.png` | close up: the wires lie on the three insulators of a straight pole |
 | `07-joint-close2.png` | the joint pole: the through line on the lower arm, the branch on the upper one |
 | `12-line-end.png` | the end pole (with its transformer and base, as the model has them) beside a road |
-| `04-steep-span2.png`, `06-slope-pole.png` | the steepest span along a rock face; the deepest pole, buried a little on the uphill side |
+| `04-steep-span2.png`, `06-slope-pole.png` | the steepest span along a rock face; the deepest pole, on a slope: its foot is 0.90 m below the ground at its centre |
 | `14-beside-road.png`, `15-beside-road-top.png` | a line beside a gravel road, on one side, clear of it |
 | `09-road-crossing.png` | wires over a road |
-| `01-truck-road.png` | `Truck_01_Covered` under the wires on a road (7.3 m): far below them |
-| `03-truck-street.png` | the same on the lowest crossing (6.4 m, painted street): far below them |
-| `16-map1.png`, `18-map3.png`, `09-map-mid2.png` | the in-game map: the lines are thin black lines, at close and middle zoom |
+| `01-truck-road.png` | `Truck_01_Covered` under the wires on a road (7.6 m): far below them |
+| `03-truck-street.png` | the same on the lowest crossing (6.7 m where it stands, painted street): far below them |
+| `16-map1.png`, `18-map3.png`, `09-map-mid2.png` | the in-game map: the lines are thin black lines. In `09-map-mid2.png` (middle zoom) they are barely visible |
 
 Not shown because the example has none: a taller `Wood4_A` pole, a wire over a bridge, a joint of four.
 
@@ -86,17 +87,20 @@ The truck test shows the height of one truck standing still. It was not driven.
 
 - **Two poles side by side at the map edge.** The line was cut 1 m inside the edge, and a mapped pole 1.7 m or
   4 m before the cut was built as well: poles 1.3 m and 4.5 m apart, with wires of that length between them.
-  A `minor_line` whose last pole lies less than 20 m before the cut now ends at that pole. 173 poles became 171.
-  Commit "fix: a power line ends at its last pole when the map edge is near".
+  173 poles became 171. A `minor_line` now gets no pole at a cut that has another site within 20 m: it ends at
+  the last mapped pole before the cut, else at the pole of a bend. A line left with one site is not built, keeps
+  its OpenStreetMap strip and is no arm of a joint.
+  Commits "fix: a power line ends at its last pole when the map edge is near" and "fix: no two poles side by
+  side at the map edge".
 
 ## Open points for the maintainer
 
-1. **Trees change far from the lines.** With power on, plants more than 15 m from any line are not all the same as
-   with power off: about 640 of them differ on each side (of 718 000), up to 170 m from a line. Their number stays
-   the same (715 606 and 715 608), and no 128 m cell changes by more than 5 %. The likely cause: a stand draws its
-   species and places in one sequence per tile, and the built strips and pole shapes change which places of a stand are
-   usable. The crown rule itself only removes trees. Not fixed: it is the forest density's placement, and the design
-   asks that nothing else changes.
+1. **Some trees far from the lines differ with power on.** 638 and 648 plants more than 15 m from any line (of
+   718 000), in 14 tiles. `fill/crowns.rs` draws species and size in one sequence per stand and tile. The built
+   strip and the 1 m around the poles change which places are masked, so later trees of that stand shift, and
+   neighbouring tiles of a higher colour see the change. No density, spacing or closeness changes, and the number
+   stays about the same (715 606 and 715 608 far from the lines; the largest change of a 128 m cell is 5.4 %,
+   148 to 156). Accepted, as for any changed road.
 2. **59 of 171 poles are counted as moved**, 44 mapped ones by more than 2 m, the farthest by 20 m. All stay within
    the rules of the design.
 3. **Steep spans.** The steepest wire slopes 42.7 degrees. The official maps have 99 % under 15 degrees. It looks
