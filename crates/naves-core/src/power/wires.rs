@@ -222,11 +222,13 @@ fn piece_height_at(p: [f64; 3], q: [f64; 3], tau: f64) -> f64 {
 /// is taken off at that place, so that for a chain the joints on the curve are the pieces' ends and the sag of the
 /// piece that holds `t` comes off.
 ///
-/// NaN for any non-finite input, a `t` outside the span's pieces, or a span without a horizontal part or shorter
-/// than 0.5 m (no piece): callers must treat NaN as a failure.
+/// NaN for any non-finite input, a `t` outside `0.0..=1.0`, or a span without a horizontal part or shorter than
+/// 0.5 m (no piece): callers must treat NaN as a failure.
+///
+/// Slopes steeper than about 86 degrees are not supported: the sagged wire overhangs its ends.
 #[must_use]
 pub fn wire_height(a: [f64; 3], b: [f64; 3], class: LineClass, t: f64) -> f64 {
-    if !(a.iter().chain(b.iter()).all(|v| v.is_finite()) && t.is_finite()) {
+    if !(a.iter().chain(b.iter()).all(|v| v.is_finite()) && (0.0..=1.0).contains(&t)) {
         return f64::NAN;
     }
     let length = distance(a, b);

@@ -182,7 +182,7 @@ fn a_long_high_span_is_a_chain() {
 
 #[test]
 fn a_sloped_chain_keeps_every_piece_within_101_m() {
-    // 300 m at 15 degrees: three pieces of 100 m would have joints 100.2 m apart, so the count rises
+    // 300 m at 15 degrees: three pieces would have joints 101.93 m apart, so the count rises
     let a = [0.0, 10.0, 0.0];
     let b = [
         300.0 * 15.0_f64.to_radians().cos(),
@@ -276,6 +276,25 @@ fn non_finite_heights_are_nan() {
     assert!(wire_height(a, far, LineClass::High, 0.5).is_nan());
     // no horizontal part: there is no place on the map for the wire
     assert!(wire_height([0.0, 0.0, 0.0], [0.0, 10.0, 0.0], LineClass::Minor, 0.5).is_nan());
+}
+
+#[test]
+fn a_height_outside_the_span_is_nan() {
+    let a = [0.0, 10.0, 0.0];
+    // one piece, one piece of a high line, and a chain
+    for (b, class) in [
+        ([50.0, 12.0, 0.0], LineClass::Minor),
+        ([50.0, 12.0, 0.0], LineClass::High),
+        ([300.0, 10.0, 0.0], LineClass::High),
+    ] {
+        for t in [-0.5, -1e-9, 1.0 + 1e-9, 1.5] {
+            let height = wire_height(a, b, class, t);
+            assert!(height.is_nan(), "{b:?} {class:?} at {t}: {height}");
+        }
+        for t in [0.0, 1.0] {
+            assert!(wire_height(a, b, class, t).is_finite(), "{b:?} at {t}");
+        }
+    }
 }
 
 #[test]
