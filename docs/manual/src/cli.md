@@ -357,7 +357,8 @@ Two requests are made, one to the `era5_land` reanalysis for the temperatures an
 `era5_land` has no value for. The temperatures are downscaled by Open-Meteo to the height of the centre of the area,
 which `ref_elevation_m` records. The temperature limits of the map (`weather.min_temp_c`, `weather.max_temp_c`) are
 kept as they are; only a table that validates is written, and a fetch that fails leaves `naves.toml` as it was. A
-second run replaces the table.
+second run replaces the table. Settings changed while the fetch runs stay; if the centre of the map was moved
+meanwhile, nothing is written and the command fails, so fetch again.
 
 The free API is for **non-commercial use only**, and it rate limits: one fetch uses about a third of the hourly allowance. A run
 that hits the limit waits a minute and tries once more; if it is refused again, it says so and stops. With a paid Open-Meteo subscription, put the key into `NAVES_OPEN_METEO_API_KEY`; the paid host

@@ -15,7 +15,7 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use naves_core::project::Project;
-use naves_core::weather::{DEFAULT_MAX_TEMP_C, DEFAULT_MIN_TEMP_C, WeatherSettings};
+use naves_core::weather::{DEFAULT_MAX_TEMP_C, DEFAULT_MIN_TEMP_C, RealWeather, WeatherSettings};
 use naves_export::imagery_fetch::{FetchError, Http};
 use naves_export::weather_fetch::{
     MAX_ANSWER_BYTES, OPEN_METEO_ARCHIVE, OPEN_METEO_ARCHIVE_PAID, SOURCE, WeatherFetchError,
@@ -609,5 +609,47 @@ fn fetch_weather_size_limit() {
     .unwrap();
     for (url, limit) in fake.requests() {
         assert_eq!(limit, MAX_ANSWER_BYTES, "{url}");
+    }
+}
+
+/// A fetch during which `change` is applied to the project on disk, after the first answer.
+fn fetch_while_changing(
+    dir: &Path,
+    change: impl Fn(&mut Project),
+) -> Result<RealWeather, WeatherFetchError> {
+    let fake = open_meteo();
+    fetch_weather(dir, OPEN_METEO_ARCHIVE, None, 2026, &fake, &|line| {
+        if line.contains("era5_land answered") {
+            let mut edited = Project::load(dir).unwrap();
+            change(&mut edited);
+            edited.save(dir).unwrap();
+        }
+    })
+}
+
+#[test]
+fn a_setting_changed_during_the_download_is_kept() {
+    let dir = tempfile::tempdir().unwrap();
+    example_project(dir.path());
+    // the editor saves at once, while the fetch is between its two requests
+    let real = fetch_while_changing(dir.path(), |p| p.name = "Renamed".to_string()).unwrap();
+    let saved = Project::load(dir.path()).unwrap();
+    assert_eq!(saved.name, "Renamed");
+    assert_eq!(saved.weather.unwrap().real, Some(real));
+}
+
+#[test]
+fn a_map_moved_during_the_download_gets_no_weather_of_the_old_place() {
+    for (lat, lon) in [(0.5, 0.0), (0.0, 0.5)] {
+        let dir = tempfile::tempdir().unwrap();
+        example_project(dir.path());
+        let error = fetch_while_changing(dir.path(), |p| {
+            p.area.center_lat += lat;
+            p.area.center_lon += lon;
+        })
+        .unwrap_err();
+        assert!(error.to_string().contains("moved"), "{error}");
+        let saved = Project::load(dir.path()).unwrap();
+        assert!(saved.weather.and_then(|w| w.real).is_none());
     }
 }
