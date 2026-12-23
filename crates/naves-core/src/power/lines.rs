@@ -56,7 +56,7 @@ pub struct PowerLine {
     pub class: LineClass,
     /// The smallest id of the OpenStreetMap ways of the line.
     pub way: i64,
-    /// The sites in order.
+    /// The sites in order; none for a line that is not built.
     pub sites: Vec<LineSite>,
     /// The line as OpenStreetMap draws it, bends without a pole included, in the order of the sites. It is cut where
     /// the sites are, at the edge of the map and at nodes that cannot be placed.
@@ -619,11 +619,36 @@ fn choose(graph: &Graph, chain: &Chain, class: LineClass) -> Vec<Chosen> {
         (Some(v), Some(w)) => graph.direction(v, w),
         _ => (0.0, 0.0),
     };
-    let mut chosen: Vec<Chosen> = end(0).into_iter().collect();
+    // the mapped pole that ends a small line in place of the cut at the map edge beside it: the nearest to the cut
+    let ends_at = |end: usize, inward: &mut dyn Iterator<Item = usize>| {
+        let cut = vertex(end)
+            .and_then(|v| graph.vertex(v))
+            .is_some_and(|v| v.cut.is_some());
+        (class == LineClass::Minor && !chain.ring && cut)
+            .then(|| {
+                inward
+                    .take_while(|&i| distance(at(end), at(i)) < CROWDED_M)
+                    .find(|&i| pole(i))
+            })
+            .flatten()
+    };
+    let (low, high) = (
+        ends_at(0, &mut (1..last)),
+        ends_at(last, &mut (1..last).rev()),
+    );
+    let moved = |i: usize| {
+        Some(Chosen {
+            i,
+            kind: SiteKind::MapEdge,
+        })
+    };
+    let start = low.unwrap_or(0);
+    let stop = high.unwrap_or(last);
+    let mut chosen: Vec<Chosen> = low.map_or_else(|| end(0), moved).into_iter().collect();
     // the direction in which the line left the last site
-    let mut reference = leaves(0);
-    let mut before = at(0);
-    for i in 1..last {
+    let mut reference = leaves(start);
+    let mut before = at(start);
+    for i in start + 1..stop {
         let bend = turned(reference, leaves(i));
         let kind = match (pole(i), bend) {
             (true, _) => SiteKind::Mapped,
@@ -632,9 +657,9 @@ fn choose(graph: &Graph, chain: &Chain, class: LineClass) -> Vec<Chosen> {
         };
         if class == LineClass::Minor && kind == SiteKind::Mapped && !bend {
             // without this pole, the next site is the next one seen from the last
-            let next = (i + 1..last)
+            let next = (i + 1..stop)
                 .find(|&j| pole(j) || turned(reference, leaves(j)))
-                .unwrap_or(last);
+                .unwrap_or(stop);
             let crowded = distance(before, at(i)) < CROWDED_M
                 && distance(at(i), at(next)) < CROWDED_M
                 && distance(before, at(next)) >= SAME_POINT_M;
@@ -646,37 +671,38 @@ fn choose(graph: &Graph, chain: &Chain, class: LineClass) -> Vec<Chosen> {
         reference = leaves(i);
         before = at(i);
     }
-    chosen.extend(end(last));
+    // one pole beside both cuts is one site only
+    if stop > start || chain.ring {
+        chosen.extend(high.map_or_else(|| end(last), moved));
+    }
     if class == LineClass::Minor && !chain.ring {
-        end_at_the_pole(graph, chain, &mut chosen);
+        drop_cuts_beside_a_site(graph, chain, &mut chosen);
+        // a line has two sites: with one it is not built
+        if chosen.len() < 2 {
+            chosen.clear();
+        }
     }
     chosen
 }
 
-/// A cut at the map edge closer than [`CROWDED_M`] to the pole before it stands for nothing: the pole takes its
-/// place as the end of the line, so that no two poles stand beside each other at the edge.
-fn end_at_the_pole(graph: &Graph, chain: &Chain, chosen: &mut Vec<Chosen>) {
+/// Drops a cut at the map edge that is closer than [`CROWDED_M`] to the site beside it, so that no two poles stand
+/// side by side at the edge: that site ends the line. A mapped pole has already taken the place of its cut in
+/// [`choose`]; what is left here is the pole that is built at a bend, or the other end of a short line.
+fn drop_cuts_beside_a_site(graph: &Graph, chain: &Chain, chosen: &mut Vec<Chosen>) {
     for at_start in [true, false] {
-        // two sites are the least a line has
-        if chosen.len() < 3 {
+        let len = chosen.len();
+        if len < 2 {
             return;
         }
-        let (end, inner) = if at_start {
-            (0, 1)
-        } else {
-            (chosen.len() - 1, chosen.len() - 2)
-        };
+        let (end, inner) = if at_start { (0, 1) } else { (len - 1, len - 2) };
         let (Some(&end_site), Some(&inner_site)) = (chosen.get(end), chosen.get(inner)) else {
             return;
         };
         let vertex = |c: Chosen| chain.vertices.get(c.i).and_then(|&v| graph.vertex(v));
-        let (Some(cut), Some(pole)) = (vertex(end_site), vertex(inner_site)) else {
+        let (Some(cut), Some(other)) = (vertex(end_site), vertex(inner_site)) else {
             return;
         };
-        if end_site.kind == SiteKind::MapEdge
-            && cut.cut.is_some()
-            && distance(cut.at, pole.at) < CROWDED_M
-        {
+        if cut.cut.is_some() && distance(cut.at, other.at) < CROWDED_M {
             if let Some(site) = chosen.get_mut(inner) {
                 site.kind = SiteKind::MapEdge;
             }
@@ -904,8 +930,10 @@ fn name(lines: Vec<Unnamed>) -> Vec<PowerLine> {
 /// end and joint, and every node where the line has turned by more than 5 degrees since the last site, so a gradual
 /// curve gets sites too, and a line that comes back to its start has one on the way. Small lines get sites on spans
 /// over 90 m and lose poles closer than 20 m on both sides where the line has not turned that far. The lines are cut
-/// 1 m inside the map edge and at nodes that cannot be placed; a small line whose last pole lies less than 20 m before
-/// such a cut ends there.
+/// 1 m inside the map edge and at nodes that cannot be placed. A small line gets no pole at a cut that has another
+/// site within 20 m: it ends at the last mapped pole before the cut, and where no mapped pole is that near, at the
+/// pole of a bend (or at its other end). A line left with one site has none and is not built: it keeps its course,
+/// and is no arm of a joint.
 ///
 /// The result is sorted by class, way and first site and does not depend on the direction in which a way was drawn.
 #[must_use]

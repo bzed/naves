@@ -12,7 +12,7 @@
     reason = "test helper code; failing loudly is the point"
 )]
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use naves_core::catalog::Family;
 use naves_core::features::{Feature, FeatureKind, Oneway, Source};
@@ -1391,6 +1391,52 @@ fn covered(around: &Surroundings, x0: f64, x1: f64) -> Vec<(f64, usize, usize)> 
 
 fn points_near(a: (f64, f64), b: (f64, f64)) -> bool {
     (a.0 - b.0).hypot(a.1 - b.1) < 0.01
+}
+
+#[test]
+fn a_line_not_built_at_the_edge_keeps_its_strip() {
+    let size = frame(1.0).0.map_size_m();
+    let mut scene = PowerScene::new(&[
+        (
+            10,
+            "minor_line",
+            &[(size - 120.0, 500.0), (size - 2.7, 500.0)],
+        ),
+        (
+            20,
+            "minor_line",
+            &[(size - 2.7, 500.0), (size - 2.7, 600.0)],
+        ),
+        (
+            30,
+            "minor_line",
+            &[(size - 2.7, 500.0), (size + 50.0, 500.0)],
+        ),
+        (
+            40,
+            "minor_line",
+            &[(size - 2.7, 900.0), (size + 50.0, 900.0)],
+        ),
+    ]);
+    scene.join(10, 20);
+    scene.join(10, 30);
+    let osm = scene.osm();
+    let net = scene.net(&osm);
+    let mut around = osm.clone();
+    power_surroundings(&mut around, &net);
+    let built: BTreeSet<_> = strips_of(&around, true).iter().map(|k| k.way).collect();
+    assert_eq!(built, BTreeSet::from([Some(10), Some(20)]));
+    for way in [30, 40] {
+        let of = |a: &Surroundings| -> Vec<KeptShape> {
+            strips_of(a, false)
+                .into_iter()
+                .filter(|k| k.way == Some(way))
+                .cloned()
+                .collect()
+        };
+        assert_ne!(of(&osm).len(), 0, "way {way}");
+        assert_eq!(of(&around), of(&osm), "way {way}");
+    }
 }
 
 #[test]

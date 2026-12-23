@@ -1088,14 +1088,58 @@ fn a_crowded_pole_beside_a_joint_goes() {
 fn a_crowded_pole_beside_the_edge_goes() {
     let mut s = Scene::default();
     s.node(1, -40.0, 100.0);
-    for (id, x) in [(2, 13.0), (3, 25.0), (4, 70.0)] {
+    for (id, x) in [(2, 3.0), (3, 13.0), (4, 25.0), (5, 70.0)] {
+        s.pole(id, x, 100.0);
+    }
+    s.minor(10, &[1, 2, 3, 4, 5]);
+    assert_eq!(
+        ids(&only(s.lines())),
+        ["power/node/2/0", "power/node/4/0", "power/node/5/0"]
+    );
+}
+
+#[test]
+fn the_line_ends_at_the_last_mapped_pole_before_the_edge() {
+    let mut s = Scene::default();
+    s.node(1, -40.0, 100.0);
+    for (id, x) in [(2, 3.0), (3, 18.0), (4, 60.0)] {
         s.pole(id, x, 100.0);
     }
     s.minor(10, &[1, 2, 3, 4]);
+    let line = only(s.lines());
     assert_eq!(
-        ids(&only(s.lines())),
-        ["power/way/10/edge/2/0", "power/node/3/0", "power/node/4/0"]
+        ids(&line),
+        ["power/node/2/0", "power/node/3/0", "power/node/4/0"]
     );
+    assert_eq!(
+        kinds(&line),
+        [SiteKind::MapEdge, SiteKind::Mapped, SiteKind::End]
+    );
+}
+
+#[test]
+fn a_bend_near_the_edge_ends_the_line_where_no_pole_is_near() {
+    let mut s = Scene::default();
+    s.pole(1, 60.0, 100.0);
+    s.node(2, 6.0, 100.0);
+    s.node(3, -40.0, 150.0);
+    s.minor(10, &[1, 2, 3]);
+    let line = only(s.lines());
+    assert_eq!(ids(&line), ["power/node/1/0", "power/node/2/0"]);
+    assert_eq!(kinds(&line), [SiteKind::End, SiteKind::MapEdge]);
+}
+
+#[test]
+fn a_mapped_pole_ends_the_line_before_a_nearer_bend() {
+    let mut s = Scene::default();
+    s.pole(1, 60.0, 100.0);
+    s.pole(2, 15.0, 100.0);
+    s.node(3, 6.0, 100.0);
+    s.node(4, -40.0, 150.0);
+    s.minor(10, &[1, 2, 3, 4]);
+    let line = only(s.lines());
+    assert_eq!(ids(&line), ["power/node/1/0", "power/node/2/0"]);
+    assert_eq!(kinds(&line), [SiteKind::End, SiteKind::MapEdge]);
 }
 
 #[test]
@@ -2037,6 +2081,110 @@ fn a_line_half_on_the_map_ends_on_a_pole_inside_the_edge() {
         (edge.at.0 - 1.0).abs() < 0.01 && edge.model == WOOD5_PATH,
         "{net:#?}"
     );
+}
+
+/// The lines of three shapes whose only other site is beside the cut at the map edge: a pole 2.7 m inside it with the
+/// way going on outside, and a pole 3 m inside it between two cuts. Each is drawn forwards or backwards.
+fn short_at_the_edge(backwards: bool) -> [Vec<PowerLine>; 2] {
+    let size = frame().map_size_m();
+    let drawn = |nodes: &mut Vec<i64>| {
+        if backwards {
+            nodes.reverse();
+        }
+    };
+    let mut one = Scene::default();
+    one.pole(1, size - 2.7, 100.0);
+    one.node(2, size + 50.0, 100.0);
+    let mut nodes = vec![1, 2];
+    drawn(&mut nodes);
+    one.minor(10, &nodes);
+    let mut two = Scene::default();
+    two.node(1, size + 50.0, 100.0);
+    two.pole(2, size - 3.0, 140.0);
+    two.node(3, size + 50.0, 180.0);
+    let mut nodes = vec![1, 2, 3];
+    drawn(&mut nodes);
+    two.minor(10, &nodes);
+    [one.lines(), two.lines()]
+}
+
+#[test]
+fn a_line_with_one_site_beside_the_edge_is_not_built() {
+    for backwards in [false, true] {
+        for lines in short_at_the_edge(backwards) {
+            let net = poles(&lines, &Surroundings::default());
+            assert!(net.poles.is_empty() && net.spans.is_empty(), "{net:#?}");
+            assert!(!net.courses.is_empty(), "{net:#?}");
+            assert!(net.courses.iter().all(|c| !c.segments.is_empty()));
+        }
+    }
+}
+
+#[test]
+fn an_arm_with_one_site_beside_the_edge_is_no_arm_of_the_joint() {
+    let size = frame().map_size_m();
+    let mut seen = Vec::new();
+    for backwards in [false, true] {
+        let mut s = Scene::default();
+        s.pole(1, size - 2.7, 100.0);
+        s.pole(2, size - 62.7, 100.0);
+        s.pole(3, size - 2.7, 160.0);
+        s.node(4, size + 50.0, 100.0);
+        for (way, mut nodes) in [(10, vec![2, 1]), (20, vec![3, 1]), (30, vec![1, 4])] {
+            if backwards {
+                nodes.reverse();
+            }
+            s.minor(way, &nodes);
+        }
+        let net = poles(&s.lines(), &Surroundings::default());
+        sound(&net);
+        assert_eq!(
+            pole_ids(&net),
+            ["power/node/1/0", "power/node/2/0", "power/node/3/0"]
+        );
+        let shared = pole(&net, "power/node/1/0");
+        assert_eq!(shared.model, WOOD5_PATH);
+        // the pole of a bend: its z axis halves the two spans
+        assert!(
+            faces(shared, (1.0, 1.0)) || faces(shared, (-1.0, -1.0)),
+            "{shared:?}"
+        );
+        seen.push(net.poles.iter().map(|p| (p.at, p.yaw)).collect::<Vec<_>>());
+    }
+    for (a, b) in seen[0].iter().zip(&seen[1]) {
+        assert!(gap(a.0, b.0) < 0.01, "{seen:?}");
+        assert!(
+            (a.1.sin() - b.1.sin()).abs() + (a.1.cos() - b.1.cos()).abs() < 1e-6
+                || (a.1.sin() + b.1.sin()).abs() + (a.1.cos() + b.1.cos()).abs() < 1e-6,
+            "{seen:?}"
+        );
+    }
+}
+
+#[test]
+fn lines_within_20_m_of_the_edge_do_not_panic() {
+    let size = frame().map_size_m();
+    for backwards in [false, true] {
+        for (a, b, c) in [
+            ((-5.0, 10.0), (10.0, -5.0), (20.0, -5.0)),
+            ((size + 5.0, 8.0), (size - 8.0, 8.0), (size - 8.0, -5.0)),
+            ((10.0, -5.0), (10.0, 10.0), (-5.0, 10.0)),
+            ((0.5, 100.0), (0.2, 110.0), (0.9, 120.0)),
+            ((5.0, 100.0), (6.0, 100.0), (-9.0, 100.0)),
+        ] {
+            let mut s = Scene::default();
+            s.pole(1, a.0, a.1);
+            s.pole(2, b.0, b.1);
+            s.node(3, c.0, c.1);
+            let mut nodes = vec![1, 2, 3];
+            if backwards {
+                nodes.reverse();
+            }
+            s.minor(10, &nodes);
+            let net = poles(&s.lines(), &Surroundings::default());
+            sound(&net);
+        }
+    }
 }
 
 #[test]
