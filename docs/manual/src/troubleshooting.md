@@ -178,9 +178,9 @@ the GUI or the MCP tools.
 
 **`power_line_interrupted` (warning)**
 A power line is not built through at this place: a pole or tower found no free place, a deleted pole left its
-neighbours more than 126 m apart, a joint pole or tower where lines meet was deleted, or a pole or tower was replaced by a model that has no known
-attachment points for the wires of its line. Restore it, move what is in its way, or use one of the game's wooden
-power poles (`Power_Pole_Wood5`, its `_End` and `_J` variants, or `Power_Pole_Wood4_A`) for a small line and
+neighbours more than 126 m apart, a joint pole or tower where lines meet was deleted, or a pole or tower was replaced
+by a model that has no known attachment points for the wires of its line. Restore it, move what is in its way, or use
+one of the game's wooden power poles (`Power_Pole_Wood5`, its `_End` and `_J` variants, or `Power_Pole_Wood4_A`) for a small line and
 `Power_HV_Tower` for a high-voltage line.
 
 Where more than 32 ends of high-voltage lines meet at one place, one finding there says that the other lines are not

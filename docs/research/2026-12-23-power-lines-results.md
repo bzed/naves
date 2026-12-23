@@ -109,7 +109,73 @@ The truck test shows the height of one truck standing still. It was not driven.
 5. **Height only.** Wires are checked against what is below them, not against a steep slope beside them.
 6. On the mid zoom of the in-game map thick red and yellow lines appear too. The wires are thin black lines; what the
    thick ones are was not looked into.
-7. High-voltage lines have no poles yet (Task 9). The example has none.
+7. The example has no high-voltage line; see *High-voltage lines* below for that class.
+
+## High-voltage lines
+
+The game check of `power=line`, on the build of commit 3a68d092 (branch `power-lines-high-voltage`), with
+`POWER_ENABLED` and `VEGETATION_ENABLED` on in a copy of the source only.
+
+### What was tested
+
+- The real 110 kV way 105180509 at scale 1:1, terrain 512.
+- Synthetic places added to a local copy of the OSM data: bends of about 45 and 90 degrees, two joints of three large
+  lines (one with the third line at 20 degrees), a minor line ending at a tower, minor lines crossing large ones, a
+  tower node on a road, a road under a span and a mixed wood under a line.
+- A real build, then a local server and the headless client at noon in clear weather.
+
+The build made 70 poles and towers (18 added, 8 moved, none dropped), 593 wires, 2 spans without wires (a minor line
+under a large one, and the third line at 20 degrees), no interruption.
+
+### Measured
+
+| Check | Rule | Measured |
+|---|---|---|
+| sag of large spans | 1.5 % | 1.49 to 1.51 %; 4.29 m on a span of 286 m |
+| conductors | 6 and the earth wire | on every wired large span |
+| chains of wire pieces | no kinks | no turn at any joint of two pieces |
+| ground clearance | at least 5 m | large 5.09 m or more; minor 4.99 to 5.01 m (rounding) |
+| road clearance | at least 6 m | 6.09 m or more |
+| tower yaw | along the line; the bisector at a bend | as expected at ends and bends |
+| own tower at a joint | 12 m | 12.0 m at both joints |
+| minor end pole beside a tower | 6 m short | 6.0 m |
+| tower on a road | moved off | three towers moved, 2.2 to 9.0 m |
+| spans | towers added for height only | the long spans of the data stay (330.8 m, sag 4.96 m) |
+| forest strip | 15 m to each side, bushes stay | no tree nearer than 15.1 m to a large span; bushes down to 0 m |
+| wires through masts | none | only at the 20-degree joint, see below |
+
+### What the game showed
+
+- The six conductors hang in clear curves and meet the insulators. The sag is easy to see obliquely and along the
+  line; in a pure side view it is hard to see.
+- Bends of 45 and 90 degrees are right: no wire touches a mast and no conductors cross. The insulator strings stay
+  along the axis of the model while the wires leave at up to 45 degrees to them; hardly noticeable.
+- Towers moved off roads, tower feet on slopes and the strip through the wood look right.
+- Minor lines still kink visibly at their poles.
+
+### The shallow joint
+
+At the joint with a third line at 20 degrees, that line's own tower, 12 m from the joint, stood inside the wires of
+the through line: conductors passed through its mast and its insulators were empty. 12 m along a line at 20 degrees
+is only 4.1 m to the side.
+
+The tower of such a line now stands further out, `room / sin(a)`, at least 12 m and at most 60 m, with `a` the
+smallest angle below 90 degrees to another line end at the joint and `room` about 6.3 m (arm reach of the tower, its
+outermost conductor and 1 m): about 18 m at 20 degrees. **This fix is checked by calculation and tests only, not
+again in the game.** Below about 6 degrees the 60 m are not enough: at 4 and at 0 degrees the third line gets no
+wires and a finding, and the wires of the through line run through its tower, which no finding tells.
+
+### Known limits
+
+- Wires thin out, break up or vanish when seen from the side from farther than about 80 to 150 m.
+- A minor line crossing a large one on flat ground usually loses its wires there (finding
+  `power_span_without_wires`): the lowest large conductor hangs about 7.8 m high at 300 m, the minor wires are at
+  9.2 m.
+- Towers are added for height where OpenStreetMap has none, and some stand oddly, for example close to an end tower.
+- The outer insulators of end towers stay empty, with jumper loops hanging (from the model).
+- Large and small lines look alike on the in-game map.
+- A blocked tower between spans of 300 m or more can hardly move along its line and may interrupt a 1:1 map.
+- Of one joint only 32 ends of large lines are built.
 
 ## When the railways branch (PR #60) is merged
 
