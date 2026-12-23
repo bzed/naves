@@ -28,6 +28,8 @@ All notable changes to this project are documented here. The format follows
   Trees get smaller towards the tree line on the alpine profile (with and without data): no size 3 in the last 250 m,
   only size 1 in the last 100 m, and from 250 to 800 m below it the big trees get rarer, the middle ones taking their
   place.
+  In the default temperate bands needleleaved trees become pines towards the tree line: in the last 500 m below it,
+  up to four in five.
   On the alpine profile the sizes of the trees follow the highest measured trees where they lie below the tree line
   (`report.json`: `size_line_m`).
   The patches of the dwarf-pine belt hold two to four times as many plants as before, differing from patch to patch.

@@ -871,9 +871,13 @@ pub(super) fn size_tree_line(input: &VegetationInput<'_>, effective_m: f64) -> T
     if profile != TreeLineProfile::Alpine {
         return tree_line_at(input.bands, profile, effective_m);
     }
+    TreeLine::below_for(profile, below_size_line_m(input, effective_m))
+}
+
+/// How far an effective height lies below the size line, real metres (negative above it); infinite without a line.
+pub(super) fn below_size_line_m(input: &VegetationInput<'_>, effective_m: f64) -> f64 {
     let highest = input.measured.and_then(MeasuredCover::highest_trees_m);
-    let distance = size_line_m(input.bands, highest).map_or(f64::INFINITY, |l| l - effective_m);
-    TreeLine::below_for(profile, distance)
+    size_line_m(input.bands, highest).map_or(f64::INFINITY, |line| line - effective_m)
 }
 
 /// The measured cover of the belt at `at` (measured density design 5.5); `None` where its noise decides.

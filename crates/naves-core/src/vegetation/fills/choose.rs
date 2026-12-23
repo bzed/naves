@@ -37,6 +37,10 @@ const DRY_EXTRAS: [(&str, f64); 3] = [("phoenix", 25.0), ("ficus", 15.0), ("neri
 
 type Sizes = [(u8, f64)];
 const FOREST_SIZES: &Sizes = &[(3, 50.0), (2, 35.0), (1, 15.0)];
+/// Needleleaved trees become pines in the last this many real metres below the size line ...
+const PINE_FROM_REAL_M: f64 = 500.0;
+/// ... with a chance that rises evenly to this at the line.
+const PINE_AT_LINE: f64 = 0.8;
 const EDGE_TREE_SIZES: &Sizes = &[(2, 50.0), (1, 50.0)];
 const BUSH_SIZES: &Sizes = &[(1, 60.0), (2, 40.0)];
 const ONE: &Sizes = &[(1, 1.0)];
@@ -1452,7 +1456,7 @@ pub(super) fn choose(
         .unwrap_or((preset.id.as_str(), ""));
     let ctx = Ctx::new(input, cache, at);
     let leaf = ctx.osm_leaf;
-    match base {
+    let model = match base {
         "forest" if preset.crowns => ctx.grown(false, at, r),
         "forest" => ctx.recipe(ctx.in_stand(Recipe::Forest), leaf, at, r),
         "undergrowth" => ctx.recipe(ctx.in_stand(Recipe::Undergrowth), leaf, at, r),
@@ -1489,7 +1493,58 @@ pub(super) fn choose(
         "riparian" => ctx.recipe(Recipe::Riparian, None, at, r),
         "dwarf_pine" => dwarf_pine(&ctx, base_is_thicket(preset), at, r),
         _ => None,
+    };
+    let edge = base == "forest_edge";
+    model.map(|model| pine_high(&ctx, suffix, edge, at, model))
+}
+
+/// Pine high, spruce low (measured density design 10): on a temperate map with the alpine profile and the default
+/// bands, a needleleaved tree in the last [`PINE_FROM_REAL_M`] below the size line becomes a pine
+/// ([`DWARF_PINE_SPECIES`]) of its size, stand and variant, with a chance that rises evenly from 0 to
+/// [`PINE_AT_LINE`] at the line. A species that OpenStreetMap names, for the forest area or the tree itself
+/// (`suffix`), wins, and a model without a pine of its kind stays.
+fn pine_high(ctx: &Ctx<'_>, suffix: &str, edge: bool, at: (f64, f64), model: String) -> String {
+    let input = ctx.input;
+    let project = input.project;
+    if project.climate != Climate::Temperate
+        || Wander::of(project).profile != TreeLineProfile::Alpine
+        || !project.vegetation.bands.is_empty()
+    {
+        return model;
     }
+    let below = super::below_size_line_m(input, ctx.site.effective_m);
+    let chance = PINE_AT_LINE * ((PINE_FROM_REAL_M - below) / PINE_FROM_REAL_M).clamp(0.0, 1.0);
+    let seed = project.vegetation.seed;
+    if place_roll(seed, "pine", at) >= chance
+        || !parse_suffix(suffix).0.is_empty()
+        || !input.forest.osm_species(at).is_empty()
+    {
+        return model;
+    }
+    let Some(own) = input.tags.get(&model.to_lowercase()).filter(|t| {
+        t.kind == Kind::Tree && t.leaf == Leaf::Needleleaved && !t.species.starts_with("pinus")
+    }) else {
+        return model;
+    };
+    let pines: Vec<&String> = input
+        .tags
+        .iter()
+        .filter(|(name, t)| {
+            t.kind == Kind::Tree
+                && t.species == DWARF_PINE_SPECIES
+                && t.size == own.size
+                && t.stand == own.stand
+                && t.variant == own.variant
+                && t.climate.contains(&project.climate)
+                && (!edge || crown_fits(input.crowns, name, Some(EDGE_CROWN_MAX_M)))
+        })
+        .map(|(name, _)| name)
+        .collect();
+    let picked = pines.get(index_below(
+        place_roll(seed, "pine_model", at),
+        pines.len().max(1),
+    ));
+    picked.map_or(model, |name| (*name).clone())
 }
 
 /// A bush of scrub (design 9.7), by the altitude band at the place: none above the last band; in a belt of bushes the

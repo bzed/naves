@@ -73,6 +73,12 @@ of the bands, else that tree line. The bands, the thinning and the belt stay whe
 `[[vegetation.band]]` uses their tree line. The distances in the last paragraph that concern sizes and scale are
 measured from the size line.
 
+**Pines high, spruce low** (temperate climate, alpine profile, default bands). In the last 500 m below the size line a
+needleleaved tree becomes a Scots pine (`pinussylvestris`) of the same size and stand, with a chance that rises evenly
+from 0 to 0.8 at the line and stays there above it. This holds with and without tree cover data, for the trees of the
+Kampfzone too (which are then pines of the belt). A `species` or `genus` that OpenStreetMap gives the forest or the
+tree, and a project's own `[[vegetation.band]]` or `[[fill]]` models, win.
+
 **A tree line for each climate.** The numbers above are the *alpine* profile, which a temperate climate uses. A cold
 climate uses the *boreal* profile and a dry one the *dry* profile; `tree_line_profile` in the `[vegetation]` section
 of `naves.toml` (`"alpine"`, `"boreal"` or `"dry"`) takes another one for the map. The three are starting values to be

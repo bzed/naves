@@ -32,7 +32,7 @@ use naves_core::vegetation::fills::{share_at, stand_bands};
 use naves_core::vegetation::measured::{
     MeasuredCover, highest_trees_m, spacing_for_cover, tree_limit_m,
 };
-use naves_core::vegetation::tags::Kind as ModelKind;
+use naves_core::vegetation::tags::{Kind as ModelKind, Leaf};
 use naves_formats::osm::{Node, OsmData, Way};
 use veg::{Veg, covered_rect, flat_sized, plain, project};
 
@@ -81,8 +81,8 @@ fn mountain() -> Veg {
 }
 
 /// The plants of [`mountain`] without a file. Change it only together with a change of the placement itself (last: the
-/// sizes near the tree line, measured density design 10).
-const DIGEST_WITHOUT_A_FILE: (usize, u64) = (20154, 14_099_080_911_811_014_314);
+/// pines towards the tree line, measured density design 10).
+const DIGEST_WITHOUT_A_FILE: (usize, u64) = (20415, 14_910_356_992_656_932_886);
 
 #[test]
 fn no_file_changes_nothing() {
@@ -1386,6 +1386,78 @@ fn big_trees_get_rarer_towards_the_size_line_and_become_middle_ones() {
     assert!((near[0] - far[0]).abs() < 0.07, "{near:?} of {far:?}");
     // the last 100 m and above: only small ones
     assert!((line[0] - 1.0).abs() < 1.0e-12, "{line:?}");
+}
+
+/// The share of pines among the needleleaved forest trees of a flat wood at `real_m` of the map that `change`
+/// changed, over the seeds.
+fn pine_share(real_m: f32, change: impl Fn(Project) -> Veg) -> f64 {
+    let (mut pines, mut needles) = (0_usize, 0_usize);
+    for seed in SEEDS {
+        let mut p = project();
+        p.vegetation.seed = seed;
+        let mut v = change(p);
+        v.hm.h.iter_mut().for_each(|h| *h = real_m);
+        let objects = v.run(300.0, 300.0, 700.0, 700.0);
+        for o in forest_trees(&objects) {
+            let t = v.tag(o);
+            if t.leaf == Leaf::Needleleaved {
+                needles += 1;
+                pines += usize::from(t.species.starts_with("pinus"));
+            }
+        }
+    }
+    assert!(needles > 200, "{needles}");
+    pines as f64 / needles as f64
+}
+
+fn wood_of(p: Project) -> Veg {
+    plain(
+        p,
+        Some(&|x, y| {
+            if in_square(x, y, 300.0, 700.0) {
+                10
+            } else {
+                30
+            }
+        }),
+    )
+}
+
+#[test]
+fn needle_trees_become_pines_towards_the_size_line() {
+    // 600 m below the line of 2000 m, 250 m and at it (the noise of the tree line is 60 m either way)
+    let [far, half, line] = [1400.0, 1750.0, 1990.0].map(|h| pine_share(h, wood_of));
+    println!(
+        "pines among the needle trees: {far:.3} at 600 m, {half:.3} at 250 m, {line:.3} at the line"
+    );
+    assert!(far <= 0.0, "{far}");
+    assert!((half - 0.4).abs() < 0.08, "{half}");
+    assert!((line - 0.8).abs() < 0.08, "{line}");
+    // the bands of a project win
+    let own = |mut p: Project| {
+        p.vegetation.bands = vec![BandSetting {
+            below_m: 2000.0,
+            broadleaved: 0.0,
+            density: 1.0,
+            trees: [("picea".to_owned(), 1.0)].into(),
+            bushes: BTreeMap::new(),
+        }];
+        wood_of(p)
+    };
+    assert!(pine_share(1990.0, own) <= 0.0);
+    // a species that OpenStreetMap names wins
+    let named = |p: Project| {
+        let mut v = calibration_forest("Picea abies");
+        v.p.vegetation.seed = p.vegetation.seed;
+        v
+    };
+    assert!(pine_share(1900.0, named) <= 0.0);
+    // the boreal profile keeps its trees
+    let boreal = |mut p: Project| {
+        p.vegetation.tree_line_profile = Some(TreeLineProfile::Boreal);
+        wood_of(p)
+    };
+    assert!(pine_share(1990.0, boreal) <= 0.0);
 }
 
 #[test]
