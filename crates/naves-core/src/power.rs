@@ -3,6 +3,7 @@
 
 //! Power lines: poles and wires of the game's models, placed on the map from OpenStreetMap lines (design 5).
 
+pub mod lines;
 pub mod models;
 pub mod wires;
 
@@ -13,7 +14,7 @@ pub const POWER_ENABLED: bool = false;
 pub const POWER_PRESET: &str = "power";
 
 /// The class of a line, which decides the models and the span rules (design 5.2, 5.4).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum LineClass {
     /// A `minor_line`: wooden poles, one piece per span up to 126 m.
     Minor,

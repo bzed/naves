@@ -6,12 +6,17 @@
 
 #![expect(
     clippy::indexing_slicing,
-    reason = "test helpers index fixed-size arrays of known length"
+    clippy::expect_used,
+    reason = "test helpers index slices of known length and fail loudly"
 )]
 
+use naves_core::heightmap::MapGeo;
 use naves_core::power::LineClass;
+use naves_core::power::lines::{LineSite, PowerLine, SiteKind, power_lines};
 use naves_core::power::models::pole_model;
 use naves_core::power::wires::{WirePiece, conductor, wire_height, wire_piece};
+use naves_core::project::Project;
+use naves_formats::osm::{Node, OsmData, Way};
 
 /// The world point of the model point (0, `py`, `pz`) of a piece.
 fn world(piece: &WirePiece, py: f64, pz: f64) -> [f64; 3] {
@@ -332,4 +337,569 @@ fn the_model_paths_are_as_in_the_catalog() {
         model.path,
         r"dz\structures_bliss\industrial\power\power_pole_wood5.p3d"
     );
+}
+
+// --- lines from OpenStreetMap ---------------------------------------------------------------------------------
+
+fn frame() -> MapGeo {
+    MapGeo::new(&Project::new("P", 47.55, 12.975, 2000.0)).expect("a frame")
+}
+
+/// Synthetic OpenStreetMap data, placed in map metres.
+#[derive(Default, Clone)]
+struct Scene(OsmData);
+
+impl Scene {
+    fn put(&mut self, id: i64, x: f64, y: f64, tags: &[(&str, &str)]) {
+        let (lat, lon) = frame().to_geo(x, y).expect("a place");
+        self.0.nodes.insert(
+            id,
+            Node {
+                id,
+                lat,
+                lon,
+                tags: tags
+                    .iter()
+                    .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
+                    .collect(),
+            },
+        );
+    }
+
+    fn node(&mut self, id: i64, x: f64, y: f64) {
+        self.put(id, x, y, &[]);
+    }
+
+    fn pole(&mut self, id: i64, x: f64, y: f64) {
+        self.put(id, x, y, &[("power", "pole")]);
+    }
+
+    fn way(&mut self, id: i64, power: &str, nodes: &[i64]) {
+        self.0.ways.insert(
+            id,
+            Way {
+                id,
+                nodes: nodes.to_vec(),
+                tags: [("power".to_string(), power.to_string())].into(),
+            },
+        );
+    }
+
+    fn minor(&mut self, id: i64, nodes: &[i64]) {
+        self.way(id, "minor_line", nodes);
+    }
+
+    fn lines(&self) -> Vec<PowerLine> {
+        power_lines(&self.0, &frame())
+    }
+}
+
+fn ids(line: &PowerLine) -> Vec<String> {
+    line.sites.iter().map(|s| s.id.to_string()).collect()
+}
+
+fn kinds(line: &PowerLine) -> Vec<SiteKind> {
+    line.sites.iter().map(|s| s.kind).collect()
+}
+
+fn lengths(line: &PowerLine) -> Vec<f64> {
+    line.sites
+        .windows(2)
+        .map(|w| (w[1].at.0 - w[0].at.0).hypot(w[1].at.1 - w[0].at.1))
+        .collect()
+}
+
+fn near(site: &LineSite, x: f64, y: f64) -> bool {
+    (site.at.0 - x).hypot(site.at.1 - y) < 0.01
+}
+
+fn only(mut lines: Vec<PowerLine>) -> PowerLine {
+    assert_eq!(lines.len(), 1, "{lines:#?}");
+    lines.remove(0)
+}
+
+fn all_ids(lines: &[PowerLine]) -> Vec<String> {
+    lines.iter().flat_map(ids).collect()
+}
+
+#[test]
+fn mapped_poles_are_sites() {
+    let mut s = Scene::default();
+    s.pole(1, 100.0, 100.0);
+    s.pole(2, 140.0, 100.0);
+    s.pole(3, 180.0, 100.0);
+    s.minor(10, &[1, 2, 3]);
+    let line = only(s.lines());
+    assert_eq!(line.class, LineClass::Minor);
+    assert_eq!(line.way, 10);
+    assert_eq!(
+        ids(&line),
+        ["power/node/1/0", "power/node/2/0", "power/node/3/0"]
+    );
+    assert_eq!(
+        kinds(&line),
+        [SiteKind::End, SiteKind::Mapped, SiteKind::End]
+    );
+    assert!(near(&line.sites[1], 140.0, 100.0));
+}
+
+/// A line of 2 x 40 m that turns by `degrees` at its untagged middle node.
+fn turned(degrees: f64) -> PowerLine {
+    let mut s = Scene::default();
+    let turn = degrees.to_radians();
+    s.node(1, 100.0, 100.0);
+    s.node(2, 140.0, 100.0);
+    s.node(3, 140.0 + 40.0 * turn.cos(), 100.0 + 40.0 * turn.sin());
+    s.minor(10, &[1, 2, 3]);
+    only(s.lines())
+}
+
+#[test]
+fn an_untagged_straight_node_is_none() {
+    assert_eq!(ids(&turned(4.0)), ["power/node/1/0", "power/node/3/0"]);
+}
+
+#[test]
+fn an_untagged_bend_is_one() {
+    let line = turned(6.0);
+    assert_eq!(kinds(&line), [SiteKind::End, SiteKind::Bend, SiteKind::End]);
+    assert_eq!(line.sites[1].id.to_string(), "power/node/2/0");
+}
+
+#[test]
+fn a_297_m_span_of_a_small_line_gets_three_poles() {
+    let mut s = Scene::default();
+    s.pole(1, 100.0, 100.0);
+    s.pole(2, 397.0, 100.0);
+    s.minor(10, &[1, 2]);
+    let line = only(s.lines());
+    assert_eq!(
+        ids(&line),
+        [
+            "power/node/1/0",
+            "power/way/10/after/1/1",
+            "power/way/10/after/1/2",
+            "power/way/10/after/1/3",
+            "power/node/2/0"
+        ]
+    );
+    assert_eq!(
+        kinds(&line),
+        [
+            SiteKind::End,
+            SiteKind::Added,
+            SiteKind::Added,
+            SiteKind::Added,
+            SiteKind::End
+        ]
+    );
+    for span in lengths(&line) {
+        assert!((span - 74.25).abs() < 0.01, "a span of {span} m");
+    }
+}
+
+#[test]
+fn a_300_m_span_of_a_large_line_gets_none() {
+    let mut s = Scene::default();
+    s.node(1, 100.0, 100.0);
+    s.node(2, 400.0, 100.0);
+    s.way(10, "line", &[1, 2]);
+    let line = only(s.lines());
+    assert_eq!(line.class, LineClass::High);
+    assert_eq!(line.sites.len(), 2);
+}
+
+#[test]
+fn crowded_poles_are_thinned() {
+    let mut s = Scene::default();
+    let nodes: Vec<i64> = (0..10).collect();
+    for &i in &nodes {
+        #[expect(clippy::cast_precision_loss, reason = "a small test index")]
+        let x = 100.0 + 12.0 * i as f64;
+        s.pole(i, x, 100.0);
+    }
+    s.minor(10, &nodes);
+    let line = only(s.lines());
+    let spans = lengths(&line);
+    // every span is at least 20 m, or the end of the line is at one side
+    for (i, span) in spans.iter().enumerate() {
+        assert!(
+            *span >= 20.0 - 0.01 || i + 1 == spans.len(),
+            "a span of {span} m in {spans:?}"
+        );
+    }
+    assert_eq!(line.sites.len(), 6, "{spans:?}");
+    assert_eq!(ids(&line)[1], "power/node/2/0");
+}
+
+#[test]
+fn a_crowded_pole_at_a_bend_stays() {
+    let mut s = Scene::default();
+    s.pole(1, 100.0, 100.0);
+    s.pole(2, 112.0, 100.0);
+    s.pole(3, 112.0, 112.0);
+    s.pole(4, 112.0, 124.0);
+    s.minor(10, &[1, 2, 3, 4]);
+    let line = only(s.lines());
+    assert!(
+        ids(&line).contains(&"power/node/2/0".to_string()),
+        "{line:?}"
+    );
+}
+
+#[test]
+fn two_ways_make_one_line() {
+    let mut s = Scene::default();
+    s.pole(1, 100.0, 100.0);
+    s.pole(2, 140.0, 100.0);
+    s.pole(3, 180.0, 100.0);
+    s.minor(20, &[1, 2]);
+    s.minor(10, &[3, 2]);
+    let line = only(s.lines());
+    assert_eq!(line.way, 10);
+    assert_eq!(
+        ids(&line),
+        ["power/node/1/0", "power/node/2/0", "power/node/3/0"]
+    );
+    assert_eq!(line.sites[1].kind, SiteKind::Mapped);
+}
+
+#[test]
+fn three_ends_make_a_joint() {
+    let mut s = Scene::default();
+    s.pole(1, 200.0, 200.0);
+    s.pole(2, 160.0, 200.0);
+    s.pole(3, 240.0, 200.0);
+    s.pole(4, 200.0, 240.0);
+    s.minor(10, &[2, 1]);
+    s.minor(20, &[1, 3]);
+    s.minor(30, &[4, 1]);
+    let lines = s.lines();
+    assert_eq!(lines.len(), 3);
+    for (line, way) in lines.iter().zip([10, 20, 30]) {
+        assert_eq!(line.way, way);
+        let joint = line
+            .sites
+            .iter()
+            .find(|s| s.kind == SiteKind::Joint)
+            .expect("a joint");
+        assert_eq!(joint.id.to_string(), format!("power/node/1/way/{way}/0"));
+        assert!(near(joint, 200.0, 200.0));
+    }
+}
+
+#[test]
+fn a_branch_in_the_middle_of_a_way_makes_a_joint() {
+    let mut s = Scene::default();
+    s.pole(1, 100.0, 200.0);
+    s.pole(2, 140.0, 200.0);
+    s.pole(3, 180.0, 200.0);
+    s.pole(4, 140.0, 240.0);
+    s.minor(10, &[1, 2, 3]);
+    s.minor(20, &[4, 2]);
+    let lines = s.lines();
+    assert_eq!(lines.len(), 3);
+    let joints: Vec<String> = all_ids(&lines)
+        .into_iter()
+        .filter(|id| id.starts_with("power/node/2/"))
+        .collect();
+    // the two pieces of way 10 at the joint have their own ids
+    assert_eq!(
+        joints,
+        [
+            "power/node/2/way/10/0",
+            "power/node/2/way/10/1",
+            "power/node/2/way/20/0"
+        ]
+    );
+}
+
+#[test]
+fn a_small_line_at_a_tower_is_a_joint() {
+    let mut s = Scene::default();
+    s.pole(1, 100.0, 200.0);
+    s.put(2, 140.0, 200.0, &[("power", "tower")]);
+    s.pole(3, 180.0, 200.0);
+    s.pole(4, 140.0, 240.0);
+    s.way(10, "line", &[1, 2, 3]);
+    s.minor(20, &[4, 2]);
+    let lines = s.lines();
+    // the large line is cut there too
+    assert_eq!(lines.len(), 3);
+    assert_eq!(
+        lines.iter().map(|l| l.class).collect::<Vec<_>>(),
+        [LineClass::Minor, LineClass::High, LineClass::High]
+    );
+    for line in &lines {
+        assert!(kinds(line).contains(&SiteKind::Joint), "{line:?}");
+    }
+}
+
+#[test]
+fn a_line_over_the_edge_is_cut() {
+    let size = frame().map_size_m();
+    let mut s = Scene::default();
+    s.node(1, -50.0, 100.0);
+    s.pole(2, 40.0, 100.0);
+    s.node(3, size + 50.0, 100.0);
+    s.minor(10, &[1, 2, 3]);
+    let line = only(s.lines());
+    let first = line.sites.first().expect("a site");
+    let last = line.sites.last().expect("a site");
+    assert_eq!(
+        (first.kind, last.kind),
+        (SiteKind::MapEdge, SiteKind::MapEdge)
+    );
+    assert_eq!(first.id.to_string(), "power/way/10/edge/2/0");
+    assert_eq!(last.id.to_string(), "power/way/10/edge/2/1");
+    assert!(near(first, 1.0, 100.0), "{first:?}");
+    assert!(near(last, size - 1.0, 100.0), "{last:?}");
+    for site in &line.sites {
+        assert!((1.0 - 0.01..=size - 1.0 + 0.01).contains(&site.at.0));
+    }
+}
+
+#[test]
+fn a_line_that_leaves_the_map_and_comes_back_is_two_lines() {
+    let mut s = Scene::default();
+    s.pole(1, 40.0, 100.0);
+    s.node(2, -40.0, 120.0);
+    s.pole(3, 40.0, 140.0);
+    s.minor(10, &[1, 2, 3]);
+    let lines = s.lines();
+    assert_eq!(lines.len(), 2);
+    for line in &lines {
+        assert!(kinds(line).contains(&SiteKind::MapEdge));
+        assert!(line.sites.iter().all(|s| s.at.0 >= 1.0 - 0.01));
+    }
+}
+
+#[test]
+fn a_line_that_only_crosses_a_corner_is_kept() {
+    // both nodes outside, the segment between them on the map
+    let mut s = Scene::default();
+    s.node(1, -20.0, 60.0);
+    s.node(2, 60.0, -20.0);
+    s.minor(10, &[1, 2]);
+    let line = only(s.lines());
+    assert_eq!(kinds(&line), [SiteKind::MapEdge, SiteKind::MapEdge]);
+}
+
+#[test]
+fn a_joint_outside_the_map_joins_nothing() {
+    let mut s = Scene::default();
+    s.node(1, -30.0, 200.0);
+    s.pole(2, 40.0, 200.0);
+    s.pole(3, 40.0, 240.0);
+    s.pole(4, 40.0, 160.0);
+    s.minor(10, &[2, 1]);
+    s.minor(20, &[3, 1]);
+    s.minor(30, &[4, 1]);
+    let lines = s.lines();
+    assert_eq!(lines.len(), 3);
+    for line in &lines {
+        assert_eq!(line.sites.len(), 2);
+        assert!(!kinds(line).contains(&SiteKind::Joint), "{line:?}");
+        assert!(kinds(line).contains(&SiteKind::MapEdge), "{line:?}");
+    }
+}
+
+#[test]
+fn a_ring_without_a_joint_starts_and_ends_at_one_pole() {
+    let mut s = Scene::default();
+    s.node(4, 100.0, 100.0);
+    s.node(2, 160.0, 100.0);
+    s.node(3, 160.0, 160.0);
+    s.node(1, 100.0, 160.0);
+    s.minor(10, &[4, 2, 3, 1, 4]);
+    let line = only(s.lines());
+    let got = ids(&line);
+    assert_eq!(got.len(), 5, "{got:?}");
+    assert_eq!(got.first().map(String::as_str), Some("power/node/1/0"));
+    assert_eq!(got.first(), got.last());
+    assert!(lengths(&line).iter().all(|l| *l > 1.0));
+}
+
+#[test]
+fn a_loop_at_a_joint_has_a_site_between() {
+    // a gentle loop: no node of it bends by more than 5 degrees except the one at the joint
+    let mut s = Scene::default();
+    let count = 100_u32;
+    let nodes: Vec<i64> = (0..count).map(i64::from).collect();
+    for i in 0..count {
+        let a = f64::from(i) / f64::from(count) * std::f64::consts::TAU;
+        s.node(i64::from(i), 300.0 + 30.0 * a.cos(), 300.0 + 30.0 * a.sin());
+    }
+    let mut ring = nodes.clone();
+    ring.push(0);
+    s.minor(10, &ring);
+    let alone = only(s.lines());
+    assert!(alone.sites.len() >= 3, "{alone:?}");
+    assert!(lengths(&alone).iter().all(|l| *l > 1.0));
+
+    s.pole(500, 390.0, 300.0);
+    s.minor(20, &[0, 500]);
+    let lines = s.lines();
+    for line in &lines {
+        assert!(line.sites.len() >= 2);
+        assert!(lengths(line).iter().all(|l| *l > 1.0), "{line:?}");
+    }
+}
+
+#[test]
+fn a_way_that_crosses_itself_has_a_joint() {
+    let mut s = Scene::default();
+    s.pole(1, 100.0, 100.0);
+    s.pole(2, 140.0, 140.0);
+    s.pole(3, 180.0, 140.0);
+    s.pole(4, 180.0, 100.0);
+    s.pole(6, 100.0, 180.0);
+    s.minor(10, &[1, 2, 3, 4, 2, 6]);
+    let lines = s.lines();
+    assert_eq!(lines.len(), 3, "{lines:#?}");
+    let mut joint: Vec<String> = all_ids(&lines)
+        .into_iter()
+        .filter(|id| id.starts_with("power/node/2/"))
+        .collect();
+    joint.sort();
+    assert_eq!(
+        joint,
+        [
+            "power/node/2/way/10/0",
+            "power/node/2/way/10/1",
+            "power/node/2/way/10/2",
+            "power/node/2/way/10/3"
+        ]
+    );
+}
+
+#[test]
+fn two_ways_sharing_both_ends_make_a_ring() {
+    let mut s = Scene::default();
+    s.pole(1, 100.0, 100.0);
+    s.pole(2, 160.0, 100.0);
+    s.pole(3, 130.0, 140.0);
+    s.pole(4, 130.0, 60.0);
+    s.minor(10, &[1, 3, 2]);
+    s.minor(20, &[1, 4, 2]);
+    let line = only(s.lines());
+    assert_eq!(line.sites.len(), 5);
+    assert_eq!(line.sites.first(), line.sites.last());
+}
+
+#[test]
+fn a_way_mapped_twice_is_one_line() {
+    let mut s = Scene::default();
+    s.pole(1, 100.0, 100.0);
+    s.pole(2, 160.0, 100.0);
+    s.minor(10, &[1, 2]);
+    s.minor(20, &[2, 1]);
+    let line = only(s.lines());
+    assert_eq!((line.way, line.sites.len()), (10, 2));
+}
+
+#[test]
+fn odd_ways_make_no_empty_span() {
+    let mut s = Scene::default();
+    s.pole(1, 100.0, 100.0);
+    s.pole(2, 160.0, 100.0);
+    // 0.3 m beside node 2
+    s.node(3, 160.3, 100.0);
+    s.pole(4, 220.0, 100.0);
+    s.node(5, 300.0, 300.0);
+    s.node(6, 300.1, 300.0);
+    // a node twice, a repeated point, one node, a way without length, a closed way of two nodes
+    s.minor(10, &[1, 1, 2, 3, 4]);
+    s.minor(20, &[5]);
+    s.minor(30, &[5, 6]);
+    s.minor(40, &[]);
+    s.minor(50, &[1, 2, 1]);
+    let lines = s.lines();
+    for line in &lines {
+        assert!(line.sites.len() >= 2, "{line:?}");
+        assert!(lengths(line).iter().all(|l| *l >= 0.5), "{line:?}");
+    }
+    let line = only(lines);
+    assert_eq!(
+        ids(&line),
+        ["power/node/1/0", "power/node/2/0", "power/node/4/0"]
+    );
+}
+
+#[test]
+fn a_node_that_cannot_be_placed_cuts_the_way() {
+    let mut s = Scene::default();
+    s.pole(1, 100.0, 100.0);
+    s.pole(2, 140.0, 100.0);
+    s.pole(3, 180.0, 100.0);
+    s.pole(4, 220.0, 100.0);
+    s.pole(5, 260.0, 100.0);
+    s.minor(10, &[1, 2, 3, 4, 5]);
+    s.0.nodes.get_mut(&3).expect("a node").lat = f64::NAN;
+    let lines = s.lines();
+    assert_eq!(lines.len(), 2);
+    s.0.nodes.remove(&3);
+    assert_eq!(s.lines(), lines);
+}
+
+#[test]
+fn ids_do_not_depend_on_other_ways() {
+    let mut s = Scene::default();
+    s.pole(1, 100.0, 100.0);
+    s.pole(2, 300.0, 100.0);
+    s.node(3, 300.0, 300.0);
+    s.minor(50, &[1, 2, 3]);
+    let before = only(s.lines());
+    s.pole(100, 500.0, 500.0);
+    s.pole(101, 540.0, 500.0);
+    s.minor(5, &[100, 101]);
+    let after = s.lines();
+    assert!(after.contains(&before), "{after:#?}");
+}
+
+#[test]
+fn reversing_ways_changes_nothing() {
+    let size = frame().map_size_m();
+    let mut s = Scene::default();
+    s.pole(1, 100.0, 200.0);
+    s.pole(2, 400.0, 200.0);
+    s.node(3, 500.0, 320.0);
+    s.node(4, size + 60.0, 320.0);
+    s.minor(10, &[1, 2, 3, 4]);
+    s.pole(5, 400.0, 100.0);
+    s.minor(20, &[2, 5]);
+    // a ring, and a long span that passes a straight node where two ways meet
+    s.node(11, 600.0, 600.0);
+    s.node(12, 700.0, 600.0);
+    s.node(13, 700.0, 700.0);
+    s.minor(30, &[11, 12, 13, 11]);
+    s.pole(21, 100.0, 700.0);
+    s.node(22, 250.0, 700.0);
+    s.pole(23, 450.0, 700.0);
+    s.minor(40, &[21, 22]);
+    s.minor(41, &[23, 22]);
+    let lines = s.lines();
+    let mut unique = all_ids(&lines);
+    unique.sort();
+    unique.dedup();
+    // only the closing site of the ring repeats an id
+    assert_eq!(unique.len() + 1, all_ids(&lines).len(), "{lines:#?}");
+    for mask in 1..32_u32 {
+        let mut t = s.clone();
+        for (bit, way) in t.0.ways.values_mut().enumerate() {
+            if mask & (1 << bit) != 0 {
+                way.nodes.reverse();
+            }
+        }
+        assert_eq!(t.lines(), lines, "reversed {mask:b}");
+    }
+}
+
+#[test]
+fn cables_are_ignored() {
+    let mut s = Scene::default();
+    s.pole(1, 100.0, 100.0);
+    s.pole(2, 160.0, 100.0);
+    s.way(10, "cable", &[1, 2]);
+    assert_eq!(s.lines(), Vec::new());
 }
