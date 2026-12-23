@@ -2377,7 +2377,8 @@ fn above_the_tree_line_only_dwarf_pine_patches() {
     let (y0, y1) = ((2100.0 - 1900.0) / 0.9, (2250.0 - 1900.0) / 0.9);
     let total = 100.0 * (y1 - y0) / 10.0;
     let share = cells.len() as f64 / total;
-    assert!((0.15..0.8).contains(&share), "{share} of the cells");
+    // (the patches hold two to four times the plants, so that hardly a cell of a patch is without one)
+    assert!((0.15..0.9).contains(&share), "{share} of the cells");
 }
 
 #[test]
@@ -2594,7 +2595,11 @@ fn the_belt_is_drawn_only_in_tiles_that_can_reach_it() {
     let v = forest_on(northward(1900.0, 0.9));
     let fills = vegetation_fills(&v.input());
     let belt = belt_areas(&fills);
-    assert_eq!(belt.len(), 2, "the patches and the thickets");
+    assert_eq!(
+        belt.len(),
+        3,
+        "the single trees, the patches and the thickets"
+    );
     for area in &belt {
         let tiles = area.tiles.as_ref().unwrap();
         assert!(
@@ -3211,10 +3216,10 @@ fn the_belt_has_closed_thickets() {
     let (patchy, patch_area) = per_m2(&belt, &patch, area);
     assert!(thicket_area > 100_000.0 && patch_area > 100_000.0);
     assert!(
-        thicket > 2.0 * patchy,
+        thicket > 1.2 * patchy,
         "{thicket} per m2 in thickets, {patchy} in patches"
     );
-    // the plants of a thicket touch: closer than the 2.5 m of the patches
+    // the plants of a thicket touch: closer than the 2.5 m of the belt
     let thicket_plants: Vec<_> = belt
         .iter()
         .filter(|o| o.id.feature.starts_with("dwarf_pine/thicket"))
@@ -3227,14 +3232,15 @@ fn the_belt_has_closed_thickets() {
             .any(|b| (a.x - b.x).hypot(a.y - b.y) < 2.4)
     });
     assert!(close, "no two plants of a thicket within 2.4 m");
-    // the patches keep their own spacing
+    // the patches keep their own spacing: half the belt's, for up to four times the plants
     let plain: Vec<_> = belt
         .iter()
-        .filter(|o| !o.id.feature.starts_with("dwarf_pine/thicket"))
+        .filter(|o| o.id.feature.starts_with("dwarf_pine/patch"))
         .collect();
+    assert!(plain.len() > 1000, "{}", plain.len());
     for (i, a) in plain.iter().enumerate().take(300) {
         for b in plain[i + 1..].iter().take(300) {
-            assert!((a.x - b.x).hypot(a.y - b.y) >= 2.5 - 1e-6);
+            assert!((a.x - b.x).hypot(a.y - b.y) >= 1.25 - 1e-6);
         }
     }
     // a belt without stands (a boreal one) has no thicket fill
@@ -3565,7 +3571,7 @@ fn outside_belt_stands_nothing_changes() {
     assert!((all["dwarf_pine"].spacing_m - 2.5).abs() < 1e-9);
     assert_eq!(all["dwarf_pine"].scale, (0.9, 1.1));
     assert!((all["hedge"].spacing_m - 1.5).abs() < 1e-9);
-    // the patches of the belt: scale 0.9 to 1.1 and the spacing of 2.5 m
+    // the patches of the belt: scale 0.9 to 1.1 and half the spacing of 2.5 m
     let v = forest_on(northward(2150.0, 0.0));
     let objects = v.run(0.0, 0.0, 1000.0, 1000.0);
     let patches: Vec<_> = of(&objects, "dwarf_pine")
@@ -3580,7 +3586,7 @@ fn outside_belt_stands_nothing_changes() {
     }
     for (i, a) in patches.iter().enumerate().take(300) {
         for b in patches[i + 1..].iter().take(300) {
-            assert!((a.x - b.x).hypot(a.y - b.y) >= 2.5 - 1e-6);
+            assert!((a.x - b.x).hypot(a.y - b.y) >= 1.25 - 1e-6);
         }
     }
 }

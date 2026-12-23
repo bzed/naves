@@ -299,7 +299,9 @@ They replace what sections 5.3 to 5.5 say where they differ. The numbers are fir
 1. **Floor.** The 10 % floor counts only within 25 m real of the edge of the forest outline, where a 10 m pixel misses narrow
    woods and tree rows. Further inside the data counts as it is, down to 0.
 2. **Patches of the belt.** Every patch that is no thicket gets a factor of 2 to 4 on its plants, from the seed and the
-   place, so that neighbouring patches differ and one patch has one factor. The share of the ground in patches does
+   place, so that neighbouring patches differ and one patch has one factor. Places where the pines then stand too
+   dense to walk through are fine (maintainer): the plants are not capped or thinned for walkability, they stand
+   closer and their crowns may overlap. The share of the ground in patches does
    not change, nor do thickets and the single trees of the Kampfzone.
 3. **The line for sizes.** Sizes and pines follow the *size line*: the highest trees of the data (5.5, also where EU
    covers the map) if they lie below the tree line of the bands, else that tree line. The bands and the belt stay

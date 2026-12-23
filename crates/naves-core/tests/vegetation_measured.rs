@@ -78,8 +78,9 @@ fn mountain() -> Veg {
     )
 }
 
-/// The plants of [`mountain`] as they were before the measured cover came (commit 37f6049a).
-const DIGEST_WITHOUT_A_FILE: (usize, u64) = (15074, 14_489_924_211_729_209_998);
+/// The plants of [`mountain`] without a file. Change it only together with a change of the placement itself (last: the
+/// plants of the belt's patches, measured density design 10).
+const DIGEST_WITHOUT_A_FILE: (usize, u64) = (19730, 7_137_286_603_551_128_412);
 
 #[test]
 fn no_file_changes_nothing() {
@@ -784,7 +785,7 @@ fn belt_points(v: &Veg) -> Vec<(f64, f64, f64)> {
             if band.and_then(|b| v.bands.get(b)).is_some_and(is_belt) {
                 points.push((
                     effective,
-                    share_at(&input, "dwarf_pine", at),
+                    share_at(&input, "dwarf_pine/patch", at),
                     share_at(&input, "dwarf_pine/thicket", at),
                 ));
             }
@@ -795,7 +796,7 @@ fn belt_points(v: &Veg) -> Vec<(f64, f64, f64)> {
 
 /// The share of the points that lie in a patch (not the few small trees of the Kampfzone).
 fn patched(points: &[(f64, f64, f64)]) -> f64 {
-    points.iter().filter(|p| p.1 >= 1.0).count() as f64 / points.len() as f64
+    points.iter().filter(|p| p.1 > 0.0).count() as f64 / points.len() as f64
 }
 
 fn thickets(points: &[(f64, f64, f64)]) -> f64 {
@@ -1070,6 +1071,136 @@ fn the_belt_of_one_tile_equals_that_of_the_map() {
     ]);
     // without low-growth data every place of the belt is the assumed one, with its noise
     check(vec![file(false, |_, _| 0)]);
+}
+
+// ---- the patches' own density ----
+
+/// A flat map of the alpine belt at 2180 m real (above the Kampfzone), without data.
+fn open_belt(seed: u64) -> Veg {
+    let mut p = project();
+    p.vegetation.seed = seed;
+    slope(p, 2180.0, 2180.0)
+}
+
+/// The places of a 1000 by 1000 m grid of 1 m that the crowns of `plants` cover, overlaps once.
+fn crown_grid(v: &Veg, plants: &[&GeneratedObject]) -> Vec<bool> {
+    let mut crowns = vec![false; 1000 * 1000];
+    for o in plants {
+        let r = veg::crown_of(v, o);
+        for y in (o.y - r).max(0.0) as usize..((o.y + r).ceil() as usize).min(1000) {
+            for x in (o.x - r).max(0.0) as usize..((o.x + r).ceil() as usize).min(1000) {
+                if (x as f64 + 0.5 - o.x).hypot(y as f64 + 0.5 - o.y) <= r {
+                    crowns[y * 1000 + x] = true;
+                }
+            }
+        }
+    }
+    crowns
+}
+
+#[test]
+fn a_patch_has_two_to_four_times_the_plants() {
+    let v = open_belt(0);
+    let input = v.input();
+    // every 4 m: the share of the patch fill, 0 outside a patch
+    let share: Vec<f64> = (0..250_u32)
+        .flat_map(|j| (0..250_u32).map(move |i| (i, j)))
+        .map(|(i, j)| {
+            let at = (2.0 + f64::from(i) * 4.0, 2.0 + f64::from(j) * 4.0);
+            share_at(&input, "dwarf_pine/patch", at)
+        })
+        .collect();
+    let patched: Vec<f64> = share.iter().copied().filter(|&s| s > 0.0).collect();
+    // a factor of 2 to 4 is a share of 0.5 to 1 of the candidates
+    let (min, max) = patched
+        .iter()
+        .fold((1.0_f64, 0.0_f64), |(a, b), &s| (a.min(s), b.max(s)));
+    assert!(min >= 0.5 && max <= 1.0, "{min} to {max}");
+    assert!(min < 0.6 && max > 0.9, "{min} to {max}");
+    // the patches stay where they were: the belt's share of the ground is not the factor's business
+    let ground = patched.len() as f64 / share.len() as f64;
+    println!("patches on {ground:.3} of the ground");
+    assert!((0.4..=0.65).contains(&ground), "{ground}");
+    // the plants per hectare of patch ground follow the factor, 400 per hectare times it
+    let objects = v.run(0.0, 0.0, 999.0, 999.0);
+    // the factor 2, 3 or 4 of a share, within a tenth
+    let class = |s: f64| {
+        [2_u8, 3, 4]
+            .into_iter()
+            .find(|&f| (s * 4.0 - f64::from(f)).abs() <= 0.1)
+    };
+    let mut plants = BTreeMap::<u8, usize>::new();
+    for o in &objects {
+        if o.id.feature.starts_with("dwarf_pine/patch")
+            && let Some(factor) = class(share_at(&input, "dwarf_pine/patch", (o.x, o.y)))
+        {
+            *plants.entry(factor).or_default() += 1;
+        }
+    }
+    let crowns = crown_grid(&v, &belt_plants(&objects));
+    let mut ground_of = BTreeMap::<u8, (usize, usize)>::new();
+    for y in 0..1000_usize {
+        for x in 0..1000_usize {
+            let at = (x as f64 + 0.5, y as f64 + 0.5);
+            if let Some(factor) = class(share_at(&input, "dwarf_pine/patch", at)) {
+                let cell = ground_of.entry(factor).or_default();
+                cell.0 += 1;
+                cell.1 += usize::from(crowns[y * 1000 + x]);
+            }
+        }
+    }
+    for factor in [2_u8, 3, 4] {
+        let (metres, covered) = ground_of[&factor];
+        let per_ha = plants[&factor] as f64 / (metres as f64 / 10_000.0);
+        println!(
+            "factor {factor}: {per_ha:.0} plants per map hectare, crown cover {:.3} on {metres} m2",
+            covered as f64 / metres as f64
+        );
+        let wanted = 400.0 * f64::from(factor);
+        assert!(
+            (per_ha - wanted).abs() < 0.15 * wanted,
+            "factor {factor}: {per_ha}"
+        );
+    }
+    // one patch, one factor: the factor belongs to a cell of 80 m real (40 map m), so almost every pair of places
+    // 4 m apart agrees, and places far apart do not
+    let at = |i: u32, j: u32| share[(j * 250 + i) as usize];
+    let (mut near, mut same, mut far, mut differ) = (0, 0, 0, 0);
+    for j in 0..250 {
+        for i in 0..200 {
+            let (a, b, c) = (at(i, j), at(i + 1, j), at(i + 50, j));
+            if a > 0.0 && b > 0.0 {
+                near += 1;
+                same += usize::from((a - b).abs() < 1.0e-12);
+            }
+            if a > 0.0 && c > 0.0 {
+                far += 1;
+                differ += usize::from((a - c).abs() > 0.05);
+            }
+        }
+    }
+    assert!(same * 10 >= near * 8, "{same} of {near}");
+    assert!(differ * 10 >= far * 6, "{differ} of {far}");
+    // the Kampfzone's single trees and the thickets do not ask for a factor
+    let thicket = (0..400)
+        .map(|i| share_at(&input, "dwarf_pine/thicket", (2.5 * f64::from(i), 500.0)))
+        .collect::<Vec<_>>();
+    assert!(
+        thicket
+            .iter()
+            .all(|&s| s <= 0.0 || (s - 1.0).abs() < 1.0e-12)
+    );
+    let low = {
+        let mut p = project();
+        p.vegetation.seed = 0;
+        slope(p, 2050.0, 2050.0)
+    };
+    let singles: Vec<f64> = (0..400)
+        .map(|i| share_at(&low.input(), "dwarf_pine", (2.5 * f64::from(i), 500.0)))
+        .filter(|&s| s > 0.0)
+        .collect();
+    assert!(!singles.is_empty());
+    assert!(singles.iter().all(|&s| (s - 0.05).abs() < 1.0e-12));
 }
 
 // ---- calibration ----
