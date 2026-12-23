@@ -127,6 +127,7 @@ byte the one of today, including the strips.
 
 1. The ways are cut at the map edge and joined at shared nodes. Every tagged pole or tower, every end, every joint and
    every bend of more than 5° gets a pole.
+   A bend is the turn since the last pole, so a gradual curve gets poles too.
 2. **Long spans depend on the line** (maintainer, 2026-12-22: 300 m is normal for a high-voltage overland line, and too far for the
    supply of a remote house):
    - `minor_line`: divided evenly so that no span is longer than 90 m (99 % of Livonia's are under 92 m). Site 33's 297 m becomes

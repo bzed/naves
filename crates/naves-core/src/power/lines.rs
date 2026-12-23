@@ -16,7 +16,7 @@ use crate::objects::ObjectId;
 pub enum SiteKind {
     /// OpenStreetMap has a pole or tower here.
     Mapped,
-    /// The line bends here.
+    /// The line has turned by more than 5 degrees since the last site.
     Bend,
     /// A long span of a small line is divided here.
     Added,
@@ -24,7 +24,9 @@ pub enum SiteKind {
     End,
     /// Lines meet or branch here.
     Joint,
-    /// The line is cut here at the edge of the map.
+    /// The line is cut here at the edge of the map. Usually at the cut itself, with an edge id; where less than
+    /// 0.5 m of the stretch leaving the map lies inside the cut, it is the node there, with its node id. Go by the
+    /// kind, not the id.
     MapEdge,
 }
 
@@ -44,6 +46,9 @@ pub struct LineSite {
 /// A line that returns to the node it started at has that node as its first and as its last site. Without a joint
 /// there (a ring of its own) both are the same site with the same id: one pole. At a joint they are two sites of the
 /// joint, each with its own id.
+///
+/// The id of a site at a joint is `power/node/<node>/way/<way>/<k>`, one per line end; `k` counts the ends of one
+/// way there from 0. Consumers that put one pole at a joint merge by the node part.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PowerLine {
     /// The class of the line.
@@ -58,7 +63,7 @@ pub struct PowerLine {
 const EDGE_INSET_M: f64 = 1.0;
 /// Points nearer than this are one, in map metres.
 const SAME_POINT_M: f64 = 0.5;
-/// An untagged node bending by more than this needs a pole, in degrees.
+/// A line that has turned by more than this since its last site needs a pole, in degrees.
 const BEND_DEG: f64 = 5.0;
 /// The longest span of a small line, in map metres: longer ones are divided evenly.
 const MINOR_SPAN_MAX_M: f64 = 90.0;
@@ -116,6 +121,8 @@ struct Segment {
     class: LineClass,
     way: i64,
     index: usize,
+    /// The first node of the piece in the way, on the map or not.
+    first: i64,
 }
 
 #[derive(Debug, Default)]
@@ -238,20 +245,14 @@ impl Graph {
         self.vertex(vertex).map_or((0.0, 0.0), |v| v.at)
     }
 
-    /// Whether the line turns by more than [`BEND_DEG`] at `here`.
-    fn bends(&self, before: usize, here: usize, after: usize) -> bool {
-        let (a, b, c) = (self.point(before), self.point(here), self.point(after));
-        let (ux, uy) = (b.0 - a.0, b.1 - a.1);
-        let (vx, vy) = (c.0 - b.0, c.1 - b.1);
-        (ux * vy - uy * vx)
-            .atan2(ux * vx + uy * vy)
-            .abs()
-            .to_degrees()
-            > BEND_DEG
+    /// The direction of the line from one vertex to another.
+    fn direction(&self, from: usize, to: usize) -> Point {
+        let (a, b) = (self.point(from), self.point(to));
+        (b.0 - a.0, b.1 - a.1)
     }
 
     /// Gives a chain the start and direction that do not depend on how its ways were drawn. A ring starts at its
-    /// smallest node that needs a pole, or at its smallest node if none does.
+    /// smallest node that is a pole or where it turns by more than [`BEND_DEG`], or else at its smallest node.
     fn orient(&self, chain: &mut Chain) {
         let key = |v: &usize| self.vertex(*v).map(Vertex::key);
         if chain.ring {
@@ -263,7 +264,8 @@ impl Graph {
                     let get = |k: usize| chain.vertices.get(k % count.max(1)).copied();
                     let (before, here, after) = (get(i + count - 1)?, get(i)?, get(i + 1)?);
                     let vertex = self.vertex(here)?;
-                    let plain = !(vertex.pole || self.bends(before, here, after));
+                    let turns = turned(self.direction(before, here), self.direction(here, after));
+                    let plain = !(vertex.pole || turns);
                     Some(((plain, vertex.key()), i))
                 })
                 .min()
@@ -300,6 +302,15 @@ fn canonical(nodes: &[i64]) -> Vec<i64> {
         nodes.reverse();
     }
     nodes
+}
+
+/// Whether the direction `to` is more than [`BEND_DEG`] off the direction `from`.
+fn turned(from: Point, to: Point) -> bool {
+    (from.0 * to.1 - from.1 * to.0)
+        .atan2(from.0 * to.0 + from.1 * to.1)
+        .abs()
+        .to_degrees()
+        > BEND_DEG
 }
 
 fn distance(a: Point, b: Point) -> f64 {
@@ -347,39 +358,80 @@ fn read(data: &OsmData, frame: &MapGeo) -> (BTreeMap<i64, Placed>, Vec<Piece>) {
     (placed, pieces)
 }
 
-/// Makes one node of the nodes joined by a piece shorter than [`SAME_POINT_M`] (a pole before a plain node, then
-/// the smaller id), and keeps one of the pieces of a class between the same two nodes.
+/// The node that stands for `id`, after the merges so far.
+fn stands_for(same: &mut BTreeMap<i64, i64>, id: i64) -> i64 {
+    let mut root = id;
+    while let Some(&next) = same.get(&root) {
+        root = next;
+    }
+    let mut here = id;
+    while here != root {
+        here = same.insert(here, root).unwrap_or(root);
+    }
+    root
+}
+
+/// Makes one node of nodes joined by a piece shorter than [`SAME_POINT_M`], until no piece is that short, and keeps
+/// one of the pieces of a class between the same two nodes.
+///
+/// The node that stays is a pole before any other, then a node where lines meet, then the smaller id; it keeps its
+/// place, and only its own distance to a neighbour decides whether that one joins it. So a long row of close nodes
+/// is thinned out, not drawn together into one. Each node is taken once, in that order, and takes its neighbours;
+/// the neighbours it gets from them are checked against it too.
 fn merge(placed: &BTreeMap<i64, Placed>, pieces: &mut Vec<Piece>) {
-    let at = |id: &i64| placed.get(id).map(|p| p.at);
-    let mut short: BTreeMap<i64, Vec<i64>> = BTreeMap::new();
+    let mut near: BTreeMap<i64, BTreeSet<i64>> = BTreeMap::new();
+    let mut classes: BTreeSet<(i64, LineClass)> = BTreeSet::new();
     for piece in pieces.iter() {
         let [a, b] = piece.nodes;
-        if a != b
-            && let (Some(p), Some(q)) = (at(&a), at(&b))
-            && distance(p, q) < SAME_POINT_M
-        {
-            short.entry(a).or_default().push(b);
-            short.entry(b).or_default().push(a);
+        classes.extend([(a, piece.class), (b, piece.class)]);
+        if a != b {
+            near.entry(a).or_default().insert(b);
+            near.entry(b).or_default().insert(a);
         }
     }
-    let mut order: Vec<(bool, i64)> = short
-        .keys()
-        .map(|id| (!placed.get(id).is_some_and(|p| p.pole), *id))
+    let rank: BTreeMap<i64, (bool, bool, i64)> = near
+        .iter()
+        .map(|(&id, others)| {
+            let pole = placed.get(&id).is_some_and(|p| p.pole);
+            let mixed = classes
+                .range((id, LineClass::Minor)..=(id, LineClass::High))
+                .count()
+                > 1;
+            (id, (!pole, !(others.len() > 2 || mixed), id))
+        })
         .collect();
+    let mut order: Vec<(bool, bool, i64)> = rank.values().copied().collect();
     order.sort_unstable();
     let mut same: BTreeMap<i64, i64> = BTreeMap::new();
-    for (_, id) in order {
+    for (_, _, id) in order {
         if same.contains_key(&id) {
             continue;
         }
-        same.insert(id, id);
-        for &near in short.get(&id).map_or(&[][..], Vec::as_slice) {
-            same.entry(near).or_insert(id);
+        let mut here = id;
+        let mut check: Vec<i64> = near.get(&id).into_iter().flatten().copied().collect();
+        while let Some(other) = check.pop() {
+            let other = stands_for(&mut same, other);
+            let (Some(p), Some(q)) = (placed.get(&here), placed.get(&other)) else {
+                continue;
+            };
+            if other == here || distance(p.at, q.at) >= SAME_POINT_M {
+                continue;
+            }
+            let (stays, goes) = if rank.get(&here) < rank.get(&other) {
+                (here, other)
+            } else {
+                (other, here)
+            };
+            same.insert(goes, stays);
+            let moved = near.remove(&goes).unwrap_or_default();
+            check.extend(moved.iter().copied());
+            near.entry(stays).or_default().extend(moved);
+            here = stays;
         }
     }
     let mut seen = BTreeSet::new();
     pieces.retain_mut(|piece| {
-        piece.nodes = piece.nodes.map(|id| same.get(&id).copied().unwrap_or(id));
+        piece.nodes = piece.nodes.map(|id| stands_for(&mut same, id));
         let [a, b] = piece.nodes;
         a != b && seen.insert((a.min(b), a.max(b), piece.class))
     });
@@ -468,6 +520,7 @@ fn graph(placed: &BTreeMap<i64, Placed>, pieces: &[Piece], map_size_m: f64) -> G
             class: piece.class,
             way: piece.way,
             index: piece.index,
+            first: a,
         });
     }
     for id in at_edge {
@@ -496,7 +549,6 @@ struct Draft {
 struct Chosen {
     i: usize,
     kind: SiteKind,
-    bend: bool,
 }
 
 /// The vertices of a chain that need a pole, both ends among them.
@@ -519,59 +571,46 @@ fn choose(graph: &Graph, chain: &Chain, class: LineClass) -> Vec<Chosen> {
         } else {
             SiteKind::End
         };
-        Some(Chosen {
-            i,
-            kind,
-            bend: false,
-        })
+        Some(Chosen { i, kind })
     };
-    let mut inner = Vec::new();
+    let at = |i: usize| vertex(i).map_or((0.0, 0.0), |v| graph.point(v));
+    let pole = |i: usize| {
+        vertex(i)
+            .and_then(|v| graph.vertex(v))
+            .is_some_and(|v| v.pole)
+    };
+    // the direction in which the line leaves the vertex at `i`
+    let leaves = |i: usize| match (vertex(i), vertex(i + 1)) {
+        (Some(v), Some(w)) => graph.direction(v, w),
+        _ => (0.0, 0.0),
+    };
+    let mut chosen: Vec<Chosen> = end(0).into_iter().collect();
+    // the direction in which the line left the last site
+    let mut reference = leaves(0);
+    let mut before = at(0);
     for i in 1..last {
-        let (Some(before), Some(v), Some(after)) = (vertex(i - 1), vertex(i), vertex(i + 1)) else {
-            continue;
-        };
-        let bend = graph.bends(before, v, after);
-        let pole = graph.vertex(v).is_some_and(|v| v.pole);
-        let kind = match (pole, bend) {
+        let bend = turned(reference, leaves(i));
+        let kind = match (pole(i), bend) {
             (true, _) => SiteKind::Mapped,
             (false, true) => SiteKind::Bend,
             (false, false) => continue,
         };
-        inner.push(Chosen { i, kind, bend });
-    }
-    let at = |i: usize| vertex(i).map_or((0.0, 0.0), |v| graph.point(v));
-    if class == LineClass::Minor {
-        let mut kept: Vec<Chosen> = Vec::new();
-        for (n, site) in inner.iter().enumerate() {
-            let before = at(kept.last().map_or(0, |k| k.i));
-            let after = at(inner.get(n + 1).map_or(last, |k| k.i));
-            let crowded = site.kind == SiteKind::Mapped
-                && !site.bend
-                && distance(before, at(site.i)) < CROWDED_M
-                && distance(at(site.i), after) < CROWDED_M
-                && distance(before, after) >= SAME_POINT_M;
-            if !crowded {
-                kept.push(*site);
+        if class == LineClass::Minor && kind == SiteKind::Mapped && !bend {
+            // without this pole, the next site is the next one seen from the last
+            let next = (i + 1..last)
+                .find(|&j| pole(j) || turned(reference, leaves(j)))
+                .unwrap_or(last);
+            let crowded = distance(before, at(i)) < CROWDED_M
+                && distance(at(i), at(next)) < CROWDED_M
+                && distance(before, at(next)) >= SAME_POINT_M;
+            if crowded {
+                continue;
             }
         }
-        inner = kept;
+        chosen.push(Chosen { i, kind });
+        reference = leaves(i);
+        before = at(i);
     }
-    // a line that comes back to where it started needs a pole on the way, or its span would be empty
-    if inner.is_empty() && distance(at(0), at(last)) < SAME_POINT_M {
-        let farthest = (1..last).max_by(|&i, &k| {
-            let key = |i: usize| vertex(i).and_then(|v| graph.vertex(v)).map(Vertex::key);
-            distance(at(0), at(i))
-                .total_cmp(&distance(at(0), at(k)))
-                .then_with(|| key(k).cmp(&key(i)))
-        });
-        inner.extend(farthest.map(|i| Chosen {
-            i,
-            kind: SiteKind::Bend,
-            bend: true,
-        }));
-    }
-    let mut chosen: Vec<Chosen> = end(0).into_iter().collect();
-    chosen.extend(inner);
     chosen.extend(end(last));
     chosen
 }
@@ -601,8 +640,9 @@ fn draft(graph: &Graph, chain: &Chain, site: Chosen) -> Option<Draft> {
 }
 
 /// The sites that divide a span of a small line longer than [`MINOR_SPAN_MAX_M`], in the order of the chain. They
-/// are named after the node at one end of the span: the end at a node rather than at the map edge, else the one
-/// whose way, and place in the way, comes first.
+/// are named after the node before them: where the span comes onto the map, the node off the map that its way comes
+/// from; else the node at one end of the span, the end at a node rather than at the map edge, else the one whose way,
+/// and place in the way, comes first.
 fn added(graph: &Graph, chain: &Chain, from: Chosen, to: Chosen) -> Vec<Draft> {
     let segment_at = |i: usize| chain.segments.get(i).and_then(|&s| graph.segments.get(s));
     let vertex_at = |i: usize| {
@@ -626,7 +666,11 @@ fn added(graph: &Graph, chain: &Chain, from: Chosen, to: Chosen) -> Vec<Draft> {
     let (Some(first), Some(last)) = (segment_at(from.i), segment_at(to.i.saturating_sub(1))) else {
         return Vec::new();
     };
+    // a cut at the first node of its piece: the way comes onto the map there
+    let enters = |v: &Vertex| v.cut.is_some_and(|(_, _, _, side)| side == 0);
     let from_start = match (a.cut.is_some(), b.cut.is_some()) {
+        _ if enters(a) => true,
+        _ if enters(b) => false,
         (true, false) => false,
         (false, true) => true,
         _ => {
@@ -635,12 +679,17 @@ fn added(graph: &Graph, chain: &Chain, from: Chosen, to: Chosen) -> Vec<Draft> {
         }
     };
     let (anchor, segment) = if from_start { (a, first) } else { (b, last) };
+    let node = if enters(anchor) {
+        segment.first
+    } else {
+        anchor.node
+    };
     (1..parts)
         .map(|j| {
             let t = f64::from(j) / f64::from(parts);
             let count = if from_start { j } else { parts - j };
             Draft {
-                feature: format!("way/{}/after/{}", segment.way, anchor.node),
+                feature: format!("way/{}/after/{node}", segment.way),
                 order: (
                     segment.way,
                     segment.index,
@@ -753,10 +802,12 @@ fn name(lines: Vec<Unnamed>) -> Vec<PowerLine> {
 
 /// The lines of the `power=line` and `power=minor_line` ways of `data` on the map (design 5.3, 5.8).
 ///
-/// Ways of one class that meet at a node nothing else uses are one line. A node where three or more line ends or
-/// both classes meet cuts the lines there, a way that crosses another or itself included. A site is every node tagged
-/// `power=pole` or `tower`, every end and joint, and every node where the line bends by more than 5 degrees. Small
-/// lines get sites on spans over 90 m and lose straight poles closer than 20 m on both sides. The lines are cut
+/// Nodes joined by a stretch under 0.5 m are one, a pole or joint among them staying. Ways of one class that meet at a
+/// node nothing else uses are one line. A node where three or more line ends or both classes meet cuts the lines
+/// there, a way that crosses another or itself included. A site is every node tagged `power=pole` or `tower`, every
+/// end and joint, and every node where the line has turned by more than 5 degrees since the last site, so a gradual
+/// curve gets sites too, and a line that comes back to its start has one on the way. Small lines get sites on spans
+/// over 90 m and lose poles closer than 20 m on both sides where the line has not turned that far. The lines are cut
 /// 1 m inside the map edge and at nodes that cannot be placed.
 ///
 /// The result is sorted by class, way and first site and does not depend on the direction in which a way was drawn.

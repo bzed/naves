@@ -814,16 +814,265 @@ fn odd_ways_make_no_empty_span() {
     s.minor(30, &[5, 6]);
     s.minor(40, &[]);
     s.minor(50, &[1, 2, 1]);
-    let lines = s.lines();
-    for line in &lines {
-        assert!(line.sites.len() >= 2, "{line:?}");
-        assert!(lengths(line).iter().all(|l| *l >= 0.5), "{line:?}");
-    }
-    let line = only(lines);
+    let line = only(no_empty_span(s.lines()));
     assert_eq!(
         ids(&line),
         ["power/node/1/0", "power/node/2/0", "power/node/4/0"]
     );
+
+    // two poles at one spot and a node 0.3 m beside them, between them in the way
+    let mut s = Scene::default();
+    s.pole(1, 100.0, 100.0);
+    s.pole(2, 100.0, 100.0);
+    s.node(3, 100.3, 100.0);
+    s.minor(10, &[1, 3, 2]);
+    assert_eq!(no_empty_span(s.lines()), Vec::new());
+    s.pole(7, 60.0, 100.0);
+    s.pole(8, 140.0, 100.0);
+    s.minor(10, &[7, 1, 3, 2, 8]);
+    let line = only(no_empty_span(s.lines()));
+    assert_eq!(
+        ids(&line),
+        ["power/node/7/0", "power/node/1/0", "power/node/8/0"]
+    );
+}
+
+fn no_empty_span(lines: Vec<PowerLine>) -> Vec<PowerLine> {
+    for line in &lines {
+        assert!(line.sites.len() >= 2, "{line:?}");
+        assert!(lengths(line).iter().all(|l| *l >= 0.5), "{line:?}");
+    }
+    lines
+}
+
+#[test]
+fn close_nodes_in_a_row_do_not_collapse() {
+    // 40 nodes every 0.4 m, numbered upwards and downwards along the way
+    for upwards in [true, false] {
+        let mut s = Scene::default();
+        let nodes: Vec<i64> = (0..40).collect();
+        for &i in &nodes {
+            let along = if upwards { i } else { 39 - i };
+            #[expect(clippy::cast_precision_loss, reason = "a small test index")]
+            let x = 100.0 + 0.4 * along as f64;
+            s.node(i, x, 100.0);
+        }
+        s.minor(10, &nodes);
+        let line = only(no_empty_span(s.lines()));
+        let length: f64 = lengths(&line).iter().sum();
+        assert!(length > 14.0, "{length} m are left of 15.6 m");
+    }
+}
+
+#[test]
+fn a_pole_and_a_joint_keep_their_ids() {
+    // node 1 is a plain node 0.3 m beside the joint 9 and beside the pole 8
+    let mut s = Scene::default();
+    s.node(1, 200.3, 200.0);
+    s.node(9, 200.0, 200.0);
+    s.pole(2, 160.0, 200.0);
+    s.pole(3, 240.0, 200.0);
+    s.pole(4, 200.0, 240.0);
+    s.minor(10, &[2, 9]);
+    s.minor(20, &[9, 1, 3]);
+    s.minor(30, &[4, 9]);
+    let lines = no_empty_span(s.lines());
+    assert_eq!(lines.len(), 3);
+    for line in &lines {
+        assert!(
+            ids(line)
+                .iter()
+                .any(|id| id.starts_with("power/node/9/way/")),
+            "{line:?}"
+        );
+    }
+
+    let mut s = Scene::default();
+    s.pole(2, 160.0, 200.0);
+    s.node(1, 200.3, 200.0);
+    s.pole(8, 200.0, 200.0);
+    s.pole(3, 240.0, 200.0);
+    s.minor(10, &[2, 8, 1, 3]);
+    assert_eq!(
+        ids(&only(s.lines())),
+        ["power/node/2/0", "power/node/8/0", "power/node/3/0"]
+    );
+}
+
+/// Nodes from `first` on along a curve from (`x`, `y`), `step` m apart, turning by `degrees` at each.
+fn curve_nodes(
+    s: &mut Scene,
+    first: i64,
+    count: i64,
+    step: f64,
+    degrees: f64,
+    (mut x, mut y): (f64, f64),
+    pole: bool,
+) -> Vec<(f64, f64)> {
+    let mut heading = 0.0_f64;
+    let mut out = Vec::new();
+    for id in first..first + count {
+        if pole {
+            s.pole(id, x, y);
+        } else {
+            s.node(id, x, y);
+        }
+        out.push((x, y));
+        x += step * heading.cos();
+        y += step * heading.sin();
+        heading += degrees.to_radians();
+    }
+    out
+}
+
+/// How far `p` is from the line through the sites.
+fn off(line: &PowerLine, p: (f64, f64)) -> f64 {
+    line.sites
+        .windows(2)
+        .map(|w| {
+            let (a, b) = (w[0].at, w[1].at);
+            let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+            let t = (((p.0 - a.0) * dx + (p.1 - a.1) * dy) / (dx * dx + dy * dy)).clamp(0.0, 1.0);
+            (p.0 - a.0 - t * dx).hypot(p.1 - a.1 - t * dy)
+        })
+        .fold(f64::INFINITY, f64::min)
+}
+
+#[test]
+fn a_gradual_curve_keeps_its_shape() {
+    // 4 degrees at each node: every second one has turned by 8 since the last pole. All of a span of length L
+    // lies within 5 degrees of its first stretch, so it is at most L * tan(5) / 2 from the chord: with L up to
+    // 24 m that is 1.05 m
+    let mut s = Scene::default();
+    let nodes = curve_nodes(&mut s, 1, 24, 12.0, 4.0, (100.0, 100.0), false);
+    s.minor(10, &(1..=24).collect::<Vec<_>>());
+    let line = only(s.lines());
+    for p in nodes {
+        assert!(off(&line, p) < 1.05, "{p:?} is {} m off", off(&line, p));
+    }
+    assert!(lengths(&line).iter().all(|l| *l < 24.1), "{line:?}");
+}
+
+#[test]
+fn thinning_does_not_cut_a_curve() {
+    // poles every 3 m, turning by 4.5 degrees each
+    let mut s = Scene::default();
+    let nodes = curve_nodes(&mut s, 1, 21, 3.0, 4.5, (100.0, 100.0), true);
+    s.minor(10, &(1..=21).collect::<Vec<_>>());
+    let line = only(s.lines());
+    for p in nodes {
+        assert!(off(&line, p) < 0.5, "{p:?} is {} m off", off(&line, p));
+    }
+}
+
+#[test]
+fn a_zigzag_does_not_add_up() {
+    let mut s = Scene::default();
+    for i in 0..12_i64 {
+        #[expect(clippy::cast_precision_loss, reason = "a small test index")]
+        let x = 100.0 + 20.0 * i as f64;
+        let y = if i % 2 == 0 {
+            100.0
+        } else {
+            100.0 + 20.0 * 4.0_f64.to_radians().tan()
+        };
+        // headings +4 and -4 degrees in turn: the first stretch and every second one go up
+        s.node(i, x, y);
+    }
+    // headings 4, -4, 4, ...: turns of 8 degrees are real bends
+    s.minor(10, &(0..12).collect::<Vec<_>>());
+    assert_eq!(only(s.lines()).sites.len(), 12);
+    // headings 0, 4, 0, 4, ...: turns of 4 degrees
+    let mut s = Scene::default();
+    let (mut x, mut y) = (100.0, 100.0);
+    for i in 0..12_i64 {
+        s.node(i, x, y);
+        let heading = if i % 2 == 0 {
+            0.0
+        } else {
+            4.0_f64.to_radians()
+        };
+        x += 5.0 * f64::cos(heading);
+        y += 5.0 * f64::sin(heading);
+    }
+    s.minor(10, &(0..12).collect::<Vec<_>>());
+    assert_eq!(only(s.lines()).sites.len(), 2);
+}
+
+#[test]
+fn added_sites_beside_the_edge_have_their_own_numbers() {
+    let size = frame().map_size_m();
+    let mut s = Scene::default();
+    s.node(1, -50.0, 100.0);
+    s.pole(2, 200.0, 100.0);
+    s.node(3, 200.0, size + 50.0);
+    s.minor(10, &[1, 2, 3]);
+    let got = ids(&only(s.lines()));
+    // 199 m from the edge to the pole: two sites, named after the node before them, which is off the map
+    assert_eq!(
+        got[..4],
+        [
+            "power/way/10/edge/2/0",
+            "power/way/10/after/1/1",
+            "power/way/10/after/1/2",
+            "power/node/2/0"
+        ]
+    );
+    assert_eq!(got[4], "power/way/10/after/2/1", "{got:?}");
+}
+
+#[test]
+fn a_pole_just_inside_the_edge_ends_the_line_there() {
+    let mut s = Scene::default();
+    s.pole(1, 80.0, 100.0);
+    s.pole(2, 1.3, 100.0);
+    s.node(3, -50.0, 100.0);
+    s.minor(10, &[1, 2, 3]);
+    let line = only(s.lines());
+    assert_eq!(ids(&line), ["power/node/1/0", "power/node/2/0"]);
+    assert_eq!(kinds(&line), [SiteKind::End, SiteKind::MapEdge]);
+}
+
+#[test]
+fn a_crowded_pole_beside_a_joint_goes() {
+    let mut s = Scene::default();
+    for (id, x) in [(1, 200.0), (2, 212.0), (3, 224.0), (4, 260.0)] {
+        s.pole(id, x, 200.0);
+    }
+    s.pole(5, 160.0, 200.0);
+    s.pole(6, 200.0, 240.0);
+    s.minor(10, &[1, 2, 3, 4]);
+    s.minor(20, &[5, 1]);
+    s.minor(30, &[6, 1]);
+    let lines = s.lines();
+    assert_eq!(
+        ids(&lines[0]),
+        ["power/node/1/way/10/0", "power/node/3/0", "power/node/4/0"]
+    );
+}
+
+#[test]
+fn a_crowded_pole_beside_the_edge_goes() {
+    let mut s = Scene::default();
+    s.node(1, -40.0, 100.0);
+    for (id, x) in [(2, 13.0), (3, 25.0), (4, 70.0)] {
+        s.pole(id, x, 100.0);
+    }
+    s.minor(10, &[1, 2, 3, 4]);
+    assert_eq!(
+        ids(&only(s.lines())),
+        ["power/way/10/edge/2/0", "power/node/3/0", "power/node/4/0"]
+    );
+}
+
+#[test]
+fn a_crowded_tower_stays() {
+    let mut s = Scene::default();
+    for (id, x) in [(1, 100.0), (2, 112.0), (3, 124.0)] {
+        s.put(id, x, 100.0, &[("power", "tower")]);
+    }
+    s.way(10, "line", &[1, 2, 3]);
+    assert_eq!(only(s.lines()).sites.len(), 3);
 }
 
 #[test]
@@ -878,13 +1127,15 @@ fn reversing_ways_changes_nothing() {
     s.pole(23, 450.0, 700.0);
     s.minor(40, &[21, 22]);
     s.minor(41, &[23, 22]);
+    curve_nodes(&mut s, 50, 12, 12.0, 4.0, (100.0, 800.0), false);
+    s.minor(50, &(50..62).collect::<Vec<_>>());
     let lines = s.lines();
     let mut unique = all_ids(&lines);
     unique.sort();
     unique.dedup();
     // only the closing site of the ring repeats an id
     assert_eq!(unique.len() + 1, all_ids(&lines).len(), "{lines:#?}");
-    for mask in 1..32_u32 {
+    for mask in 1..64_u32 {
         let mut t = s.clone();
         for (bit, way) in t.0.ways.values_mut().enumerate() {
             if mask & (1 << bit) != 0 {
