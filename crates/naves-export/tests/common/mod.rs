@@ -1236,6 +1236,23 @@ pub fn project_water_crest(proj: &Path) -> Project {
     write_project(proj, dem_ridge(), &by_place(&nodes), &[], &ways)
 }
 
+/// A river (way 730) from west to east at y = 600, through a ridge [`DEEP_RIDGE_M`] high and 100 m wide: it is held at the
+/// level of the ground before the ridge and cut through it (water plan Task 8).
+pub fn project_water_deep_cut(proj: &Path) -> Project {
+    let nodes: Vec<(i64, f64, f64)> = vec![(300, 200.0, 600.0), (301, 800.0, 600.0)];
+    let ways: Vec<DrawnWay<'_>> = vec![(730, vec![300, 301], vec![("waterway", "river")])];
+    write_project(
+        proj,
+        dem_with(-DEEP_RIDGE_M, 100.0),
+        &by_place(&nodes),
+        &[],
+        &ways,
+    )
+}
+
+/// How high the ridge of [`project_water_deep_cut`] is, in metres.
+pub const DEEP_RIDGE_M: f64 = 20.0;
+
 /// A river across the rise of [`dem_ridge`] at right angles, on the crest's own line (review finding N1, fix round 2):
 /// the same ground as [`project_water_crest`], with a river 15 m across instead of a stream.
 ///
@@ -1908,31 +1925,111 @@ pub fn assert_golden(file: &str, text: &str) {
         "{}: no golden there; NAVES_BLESS=1 writes it from this build",
         path.display()
     );
-    if want == text {
-        return;
-    }
+    let difference = golden_difference(&want, text);
+    assert!(
+        difference.is_none(),
+        "{}: {} (NAVES_BLESS=1 rewrites the golden)",
+        path.display(),
+        difference.unwrap_or_default()
+    );
+}
+
+/// Where the text `built` differs from the golden `want`, or `None`: the lines are compared piece by piece, and a figure
+/// with decimals may be one unit of its last decimal away, since one on a rounding edge rounds the other way with another
+/// libm. Words, whole numbers and the number of decimals are compared exactly.
+pub fn golden_difference(want: &str, built: &str) -> Option<String> {
     let line = want
         .lines()
-        .zip(text.lines())
-        .position(|(golden, build)| golden != build);
-    let difference = match line {
-        Some(line) => format!(
+        .zip(built.lines())
+        .position(|(golden, build)| !same_line(golden, build));
+    match line {
+        Some(line) => Some(format!(
             "line {} differs\n  golden: {:?}\n  build:  {:?}",
             line + 1,
             want.lines().nth(line).unwrap_or(""),
-            text.lines().nth(line).unwrap_or("")
-        ),
-        None => format!(
-            "the golden has {} lines, the build {}",
-            want.lines().count(),
-            text.lines().count()
-        ),
+            built.lines().nth(line).unwrap_or("")
+        )),
+        None => (want.lines().count() != built.lines().count()).then(|| {
+            format!(
+                "the golden has {} lines, the build {}",
+                want.lines().count(),
+                built.lines().count()
+            )
+        }),
+    }
+}
+
+fn same_line(golden: &str, built: &str) -> bool {
+    let (mut golden, mut built) = (golden, built);
+    loop {
+        // the words up to the next figure, with a figure's sign
+        let (words, rest) = golden.split_at(figure_start(golden));
+        let (built_words, built_rest) = built.split_at(figure_start(built));
+        if words != built_words {
+            return false;
+        }
+        let (figure, after) = rest.split_at(figure_len(rest));
+        let (built_figure, built_after) = built_rest.split_at(figure_len(built_rest));
+        if !same_figure(figure, built_figure) {
+            return false;
+        }
+        if after.is_empty() && built_after.is_empty() {
+            return true;
+        }
+        (golden, built) = (after, built_after);
+    }
+}
+
+/// Where the next figure of `text` starts: its first digit, or the minus sign in front of it that follows no digit.
+fn figure_start(text: &str) -> usize {
+    let bytes = text.as_bytes();
+    let Some(digit) = bytes.iter().position(u8::is_ascii_digit) else {
+        return text.len();
     };
-    assert!(
-        want == text,
-        "{}: {difference} (NAVES_BLESS=1 rewrites the golden)",
-        path.display()
-    );
+    let at = |index: Option<usize>| index.and_then(|i| bytes.get(i)).copied();
+    let sign = digit.checked_sub(1);
+    let before = sign.and_then(|s| s.checked_sub(1));
+    match sign {
+        Some(sign)
+            if at(Some(sign)) == Some(b'-')
+                && !at(before).is_some_and(|b| b.is_ascii_alphanumeric()) =>
+        {
+            sign
+        }
+        _ => digit,
+    }
+}
+
+/// The length of the figure at the start of `text`: a sign, digits and one point followed by digits.
+fn figure_len(text: &str) -> usize {
+    let bytes = text.as_bytes();
+    let digits = |from: usize| {
+        bytes
+            .iter()
+            .skip(from)
+            .take_while(|b| b.is_ascii_digit())
+            .count()
+    };
+    let mut end = usize::from(bytes.first() == Some(&b'-'));
+    end += digits(end);
+    if bytes.get(end) == Some(&b'.') && bytes.get(end + 1).is_some_and(u8::is_ascii_digit) {
+        end += 1;
+        end += digits(end);
+    }
+    end
+}
+
+fn same_figure(golden: &str, built: &str) -> bool {
+    let decimals = |figure: &str| figure.split_once('.').map(|(_, after)| after.len());
+    let unit = match (decimals(golden), decimals(built)) {
+        (Some(a), Some(b)) if a == b => 10f64.powi(-i32::try_from(a).unwrap_or(0)),
+        _ => return golden == built,
+    };
+    golden
+        .parse::<f64>()
+        .ok()
+        .zip(built.parse::<f64>().ok())
+        .is_some_and(|(a, b)| (a - b).abs() <= unit * 1.5)
 }
 
 /// Every file under `root`, relative path and bytes, sorted by path.
@@ -2186,7 +2283,7 @@ fn difference_at(
 ) -> Option<String> {
     use serde_json::Value;
     let same = match (golden, built) {
-        (Value::Number(a), Value::Number(b)) if a.is_f64() || b.is_f64() => a
+        (Value::Number(a), Value::Number(b)) if a.is_f64() && b.is_f64() => a
             .as_f64()
             .zip(b.as_f64())
             .is_some_and(|(a, b)| (a - b).abs() <= REPORT_TOLERANCE),

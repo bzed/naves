@@ -502,3 +502,27 @@ fn the_leak_of_a_lake_is_counted_once_per_vertex_and_named_at_the_deepest_one() 
         "named {named}, under the limit but not none {small}"
     );
 }
+
+#[test]
+fn only_the_lakes_that_got_a_plane_are_counted_as_covered() {
+    // An intermittent lake carries no water and gets no plane: the count of lakes with a plane leaves it out.
+    let base = grid(4.0, 800.0, |_, _| 100.0);
+    let wet = lake_of("osm/way/9", rectangle((200.0, 200.0), 100.0, 60.0, 0.0));
+    let mut dry = lake_of("osm/way/10", rectangle((600.0, 600.0), 100.0, 60.0, 0.0));
+    dry.intermittent = true;
+    let net = lakes_net(vec![wet, dry]);
+    let levels = levels_of(&net, &base);
+    let catalog = water_catalog();
+    let planes = plan_of(&base, &net, &levels);
+    let (carved, _) = carved_of(&base, &net, &levels, &planes);
+    let surfaces = naves_core::water::pieces::surface_objects(
+        &carved.heightmap,
+        &net,
+        &levels,
+        &planes,
+        &catalog,
+        7,
+        &BTreeMap::new(),
+    );
+    assert_eq!(surfaces.counts.lakes_with_plane, 1);
+}

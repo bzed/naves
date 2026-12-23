@@ -2009,6 +2009,7 @@ fn a_report_that_differs_in_the_last_bit_is_the_same_report() {
     assert_eq!(common::report_difference(&golden, &other), None);
     // what is more than noise, and everything that is not a fraction, is still told
     for changed in [
+        r#"{"a": 1.0, "grade": 0.0018139648, "at": [{"x": 517.578125, "name": "osm/way/1"}], "cut": 9420000.5}"#,
         r#"{"a": 2, "grade": 0.0018139648, "at": [{"x": 517.578125, "name": "osm/way/1"}], "cut": 9420000.5}"#,
         r#"{"a": 1, "grade": 0.0019139648, "at": [{"x": 517.578125, "name": "osm/way/1"}], "cut": 9420000.5}"#,
         r#"{"a": 1, "grade": 0.0018139648, "at": [{"x": 517.578125, "name": "osm/way/2"}], "cut": 9420000.5}"#,
@@ -2107,7 +2108,14 @@ fn the_report_holds_the_water_measures_only_with_the_stage_on() {
         }
     }
     for line in ["road", "rail"] {
-        for kind in ["bridge", "added_bridge", "causeway", "culvert", "ford"] {
+        for kind in [
+            "bridge",
+            "no_bridge",
+            "added_bridge",
+            "causeway",
+            "culvert",
+            "ford",
+        ] {
             assert!(water["crossings"][line][kind].is_u64(), "{water}");
         }
     }
@@ -2139,4 +2147,73 @@ fn the_report_holds_the_water_measures_only_with_the_stage_on() {
         (Some(1), Some(0)),
         "{road}"
     );
+}
+
+/// Water plan Task 8: a river through a ridge is told in the report and in the log as the deepest cut, with the vertices
+/// it cuts deeper than 5 m and the one water they belong to.
+#[test]
+fn a_deep_cut_is_listed_in_the_report_and_the_log() {
+    let (_dir, env, proj) = setup();
+    common::project_water_deep_cut(&proj);
+    let log = std::cell::RefCell::new(Vec::<String>::new());
+    let stages = Stages {
+        water: true,
+        ..Stages::DEFAULT
+    };
+    naves_export::build::build_with(&proj, &env.tools(), stages, &|line| {
+        log.borrow_mut().push(line.to_string());
+    })
+    .unwrap();
+    let report = common::read_report(&proj);
+    let water = &report["water"];
+    let [deepest] = water["deepest_cuts"].as_array().unwrap().as_slice() else {
+        panic!("one water cuts deep: {water}");
+    };
+    assert_eq!(
+        (deepest["water"].as_str(), deepest["kind"].as_str()),
+        (Some("730#0"), Some("river")),
+        "{deepest}"
+    );
+    let depth = deepest["depth_m"].as_f64().unwrap();
+    assert!(
+        depth > common::DEEP_RIDGE_M / 2.0 && depth < common::DEEP_RIDGE_M + 3.0,
+        "{deepest}"
+    );
+    assert_eq!(water["deep_cut_waters"].as_u64(), Some(1), "{water}");
+    assert!(water["deep_cut_vertices"].as_u64().unwrap() > 10, "{water}");
+    let log = log.into_inner();
+    for start in [
+        "Water measures: rivers ",
+        "Water measures: m3 ",
+        "Water measures: cut ",
+        "Water measures: crossings road ",
+    ] {
+        assert!(log.iter().any(|line| line.starts_with(start)), "{log:?}");
+    }
+}
+
+/// The text goldens hold figures to three decimals, and a value on a rounding edge rounds the other way with another
+/// libm: one unit of the last decimal is no difference, everything else is.
+#[test]
+fn a_text_golden_allows_one_unit_of_a_figure_s_last_decimal() {
+    let golden = "road/1:2-3/4 city_25.p3d 111.764 -0.001 500\nrule rises 2.17 m, 12 wanted\n";
+    let same = "road/1:2-3/4 city_25.p3d 111.765 0.000 500\nrule rises 2.18 m, 12 wanted\n";
+    assert_eq!(common::golden_difference(golden, same), None);
+    for (from, to) in [
+        ("111.764", "111.766"),
+        ("-0.001", "0.001"),
+        ("500", "501"),
+        ("city_25", "city_26"),
+        ("2.17", "2.19"),
+        ("2.17", "2.170"),
+        ("12 wanted", "12.0 wanted"),
+        ("wanted", "needed"),
+        ("wanted\n", "wanted\nmore\n"),
+    ] {
+        let changed = golden.replace(from, to);
+        assert!(
+            common::golden_difference(golden, &changed).is_some(),
+            "{from} -> {to}"
+        );
+    }
 }
