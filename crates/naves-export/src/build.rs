@@ -60,7 +60,7 @@ use crate::weather_fetch::SOURCE as WEATHER_SOURCE;
 use naves_core::edits::{EditIssue, TerrainIssue};
 use naves_core::osmkind::PlaceName;
 use naves_core::power::POWER_PRESET;
-use naves_core::power::models::pole_model;
+use naves_core::power::models::{HV_TOWER, pole_model};
 use naves_core::power::wires::WirePiece;
 use naves_core::validate::sort_violations;
 
@@ -861,8 +861,11 @@ fn plants_of(generated: &Generated) -> (BTreeSet<String>, Vec<&'static str>) {
     (plants, addons)
 }
 
-/// The addon of the game's poles and wires.
+/// The addon of the game's wooden poles and wires.
 const POWER_ADDON: &str = "DZ_Structures_Bliss_Industrial";
+
+/// The addon of the game's tower.
+const TOWER_ADDON: &str = "DZ_Structures_Industrial";
 
 /// Whether `object` is a pole of the power line stage with its own model (one the user put in its place is an object
 /// like any other).
@@ -872,6 +875,11 @@ fn is_pole(object: &PlacedObject) -> bool {
         .as_ref()
         .is_some_and(|id| id.preset == POWER_PRESET)
         && pole_model(&object.model).is_some()
+}
+
+/// Whether `object` is a tower, of the power line stage or one the user put somewhere.
+fn is_tower(object: &PlacedObject) -> bool {
+    pole_model(&object.model).is_some_and(|m| m.path == HV_TOWER.path)
 }
 
 /// What the world is made of, for the addons it requires and the models binarize needs.
@@ -890,6 +898,10 @@ fn world_parts(generated: &Generated) -> WorldParts {
     let (plants, mut addons) = plants_of(generated);
     if !generated.wires.is_empty() || generated.objects.iter().any(is_pole) {
         addons.push(POWER_ADDON);
+    }
+    // with the stage off, a tower placed by hand is an object like any other
+    if generated.power_report.is_some() && generated.objects.iter().any(is_tower) {
+        addons.push(TOWER_ADDON);
     }
     WorldParts {
         has_roads: generated.objects.iter().any(|o| !is_pole(o)),

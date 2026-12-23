@@ -6,13 +6,13 @@
 
 use super::plan::{self, Plan, Planned};
 use super::search::Field;
-use super::{Arm, Point, Pole, PoleGround, PowerNet, foot, unit};
+use super::{Arm, Point, Pole, PoleGround, PowerNet, foot, models_of, unit, yaw_of};
 use crate::heightmap::Heightmap;
-use crate::power::models::{PoleModel, WOOD5, WOOD5_J, pole_model};
+use crate::power::models::{PoleModel, WOOD5_J, pole_model};
 
-/// The model of a pole, `WOOD5` for one that is not in the table.
+/// The model of a pole; for one that is not in the table, that of its line.
 fn model_of(pole: &Pole) -> &'static PoleModel {
-    pole_model(&pole.model).unwrap_or(&WOOD5)
+    pole_model(&pole.model).unwrap_or_else(|| models_of(pole.class).0)
 }
 
 fn node(pole: &Pole) -> Planned {
@@ -20,6 +20,7 @@ fn node(pole: &Pole) -> Planned {
         id: pole.id.clone(),
         at: pole.at,
         model: model_of(pole),
+        class: pole.class,
         added: pole.added,
         beside: None,
         droppable: false,
@@ -92,13 +93,14 @@ impl<'a> Places<'a> {
         limit_m: f64,
     ) -> bool {
         let n = self.plan.nodes.len();
-        let Some(id) = self.plan.nodes.get(a).map(|a| a.id.clone()) else {
+        let Some((id, class)) = self.plan.nodes.get(a).map(|a| (a.id.clone(), a.class)) else {
             return false;
         };
         let new = Planned {
             id,
             at: p,
             model,
+            class,
             added: true,
             beside: None,
             droppable: false,
@@ -163,7 +165,7 @@ pub(in crate::power) fn face(heightmap: &Heightmap, pole: &mut Pole, wires: &[(P
             .filter(|w| !lower || w.1 != Arm::Main)
             .map(|w| (Some(w.0), w.2))
             .collect();
-        pole.yaw = plan::yaw_towards(pole.at, &towards);
+        pole.yaw = yaw_of(model, plan::yaw_towards(pole.at, &towards));
     }
     pole.foot_m = foot(heightmap, pole.at, pole.yaw, model);
 }

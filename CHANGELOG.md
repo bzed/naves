@@ -14,10 +14,11 @@ All notable changes to this project are documented here. The format follows
 ### Added
 
 - Power lines from OpenStreetMap (the stage is not switched on yet, so a build of this version places nothing):
-  `power=minor_line` gets the game's wooden poles and wires, kept off roads, rails, water and buildings, with the
-  least height over what runs below, no tree crown over the line, editable poles, a `power` section in
-  `report.json` and the `power_*` findings; high-voltage lines (`power=line`) are not built yet and the build warns
-  how many there are.
+  `power=minor_line` gets the game's wooden poles and wires, `power=line` (high voltage) the game's steel tower with
+  six wires and an earth wire that sag 1.5 % of the span; both are kept off roads, rails, water and buildings, with
+  the least height over what runs below, a strip through the forest (no tree crown over a small line, 15 m to each
+  side of a high-voltage one), editable poles and towers, a `power` section in `report.json` and the `power_*`
+  findings.
 - Measured tree cover for the forests of the vegetation stage (the stage is not switched on yet, so a build of this
   version does not read the files). A project lists GeoTIFF files in `[[sources.tree_cover]]` (0 to 100 percent of the
   ground under crowns, above 100 no measurement) with their credit, licence, `non_commercial` and `low_growth` flags.

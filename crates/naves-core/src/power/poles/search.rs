@@ -6,9 +6,10 @@
 use std::collections::BTreeMap;
 
 use super::plan::Plan;
-use super::{Point, PoleGround, distance, end_of, step, unit};
+use super::{Limits, Point, PoleGround, distance, end_of, limits, step, unit};
 use crate::fill::Form;
-use crate::power::models::{WOOD5, WOOD5_END};
+use crate::power::LineClass;
+use crate::power::models::{HV_TOWER, WOOD5, WOOD5_END};
 use crate::surround::{
     Course, ExclusionMask, FOLLOW_ANGLE_DEG, FOLLOW_REAL_M, Followers, KeepKind, KeptShape,
     Surroundings,
@@ -24,14 +25,10 @@ const KEEP_WATER_M: f64 = 0.1;
 const EDGE_M: f64 = 1.0;
 /// No two poles are nearer, nor nearer than their two half widths.
 const APART_M: f64 = 0.5;
-/// A move keeps a span at this where there is room (the margin is rounding), and a step to the side may add 1 m.
-const SPAN_SOFT_M: f64 = 90.0 + 1e-6;
+/// A step to the side may make a span this much longer than a move keeps it at.
 const SPAN_SIDE_M: f64 = 1.0;
-/// Else a span may be as long as this (the longest the official maps have).
-const SPAN_MAX_M: f64 = 126.0;
-/// The steps along the line, and the most of them.
+/// The steps along the line.
 const ALONG_STEP_M: f64 = 1.0;
-const ALONG_STEPS_MAX: u32 = 60;
 /// The steps to the side: 0.5 m to 4 m.
 const SIDE_STEP_M: f64 = 0.5;
 const SIDE_STEPS: u32 = 8;
@@ -66,14 +63,25 @@ struct Limit {
     side_m: f64,
 }
 
-const SOFT: Limit = Limit {
-    ahead_m: SPAN_SOFT_M,
-    side_m: SPAN_SOFT_M + SPAN_SIDE_M,
-};
-const HARD: Limit = Limit {
-    ahead_m: SPAN_MAX_M,
-    side_m: SPAN_MAX_M,
-};
+/// How far the spans of a moved pole of `class` may go where there is room.
+fn soft(class: LineClass) -> Limit {
+    let wanted_m = limits(class).wanted_m;
+    Limit {
+        ahead_m: wanted_m,
+        side_m: wanted_m + SPAN_SIDE_M,
+    }
+}
+
+/// How far they may go else, if that is farther.
+fn hard(class: LineClass) -> Option<Limit> {
+    let Limits {
+        wanted_m, joined_m, ..
+    } = limits(class);
+    (joined_m > wanted_m).then_some(Limit {
+        ahead_m: joined_m,
+        side_m: joined_m,
+    })
+}
 
 /// A placed pole in the index: its node, half width and place.
 type Standing = (usize, f64, Point);
@@ -179,10 +187,14 @@ fn travel(along: Point, step: Point) -> Point {
 impl Field {
     pub(super) fn new(ground: &PoleGround<'_>) -> Field {
         let size = ground.map_size_m;
-        let masks = [WOOD5.half_base_m, WOOD5_END.half_base_m]
-            .into_iter()
-            .map(|half| (half, mask(ground.surroundings, size, half)))
-            .collect();
+        let masks = [
+            WOOD5.half_base_m,
+            WOOD5_END.half_base_m,
+            HV_TOWER.half_base_m,
+        ]
+        .into_iter()
+        .map(|half| (half, mask(ground.surroundings, size, half)))
+        .collect();
         Field {
             size,
             scale_h: ground.scale_h,
@@ -575,6 +587,7 @@ impl Field {
                     continue;
                 }
                 let (at, droppable) = (node.at, node.droppable);
+                let wanted_m = limits(node.class).wanted_m;
                 let stop = |forward| {
                     step(i, forward, count, ring)
                         .and_then(|j| nodes.get(j))
@@ -585,7 +598,7 @@ impl Field {
                     plan.nodes
                         .get(*m)
                         .and_then(|n| n.placed)
-                        .is_some_and(|p| distance(p, at) <= SPAN_SOFT_M)
+                        .is_some_and(|p| distance(p, at) <= wanted_m)
                 };
                 let previous = stop(false);
                 let before = previous
@@ -601,7 +614,7 @@ impl Field {
                         let place = |m: usize| plan.nodes.get(m).map(|n| n.placed.unwrap_or(n.at));
                         place(a)
                             .zip(place(b))
-                            .is_some_and(|(a, b)| distance(a, b) <= SPAN_SOFT_M)
+                            .is_some_and(|(a, b)| distance(a, b) <= wanted_m)
                     });
                 if let Some(slot) = self.side.get_mut(n) {
                     *slot = side;
@@ -623,13 +636,17 @@ impl Field {
         }
     }
 
-    /// Places node `n`, wired to `around`, or leaves it without a place: with spans of 90 m where there is room,
-    /// else, unless dropping it joins its neighbours (`joinable`), with longer ones.
+    /// Places node `n`, wired to `around`, or leaves it without a place: with the wanted spans of its class where there
+    /// is room, else, unless dropping it joins its neighbours (`joinable`), with longer ones.
     pub(super) fn place(&mut self, plan: &mut Plan, n: usize, around: &[usize], joinable: bool) {
-        let found = self.find(plan, n, around, SOFT).or_else(|| {
-            (!joinable)
-                .then(|| self.find(plan, n, around, HARD))
-                .flatten()
+        let class = plan
+            .nodes
+            .get(n)
+            .map_or(LineClass::Minor, |node| node.class);
+        let found = self.find(plan, n, around, soft(class)).or_else(|| {
+            hard(class)
+                .filter(|_| !joinable)
+                .and_then(|limit| self.find(plan, n, around, limit))
         });
         if let Some(node) = plan.nodes.get_mut(n) {
             node.placed = found;
@@ -725,9 +742,14 @@ impl Field {
             let length = distance(p, at);
             let ahead =
                 (p.0 - at.0) * (node.at.0 - other.at.0) + (p.1 - at.1) * (node.at.1 - other.at.1);
-            // a span the line already has may be as long as it is
+            // a span the line already has may be as long as it is; a tower's by the metre of a step to the side
+            // more, else one between spans of over 300 m could not move at all
             let allowed = if self.adjacent(n).contains(&m) {
-                limit_m.max(distance(node.at, other.at))
+                let slack = match node.class {
+                    LineClass::Minor => 0.0,
+                    LineClass::High => SPAN_SIDE_M,
+                };
+                limit_m.max(distance(node.at, other.at) + slack)
             } else {
                 limit_m
             };
@@ -773,7 +795,7 @@ impl Field {
         } else {
             0.0
         };
-        let alongs: Vec<Point> = (1..=ALONG_STEPS_MAX)
+        let alongs: Vec<Point> = (1..=limits(node.class).along_steps)
             .map(|k| f64::from(k) * ALONG_STEP_M)
             .take_while(|&m| m <= third)
             .flat_map(|m| dirs.iter().map(move |d| (at.0 + m * d.0, at.1 + m * d.1)))

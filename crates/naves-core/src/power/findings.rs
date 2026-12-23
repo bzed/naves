@@ -5,10 +5,13 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::clearance::{Under, cross_cell, crossing_lowest, lowest, neighbouring};
-use super::models::pole_model;
-use super::poles::PowerNet;
-use super::wires::{span_conductors, wire_height};
+use super::LineClass;
+use super::clearance::{
+    Under, arm_reach_m, cells_along, cross_cell, crossing_lowest, lowest, neighbouring,
+};
+use super::models::{HV_TOWER, pole_model};
+use super::poles::{Crowded, JOINT_ENDS_MAX, Pole, PowerNet};
+use super::wires::{Curve, span_conductors};
 use crate::heightmap::Heightmap;
 use crate::surround::{
     KeepKind, KeptShape, Outline, Surroundings, ring_contains, segment_distance,
@@ -22,8 +25,6 @@ const SAMPLE_M: f64 = 1.0;
 const SAMPLES_MAX: f64 = 10_000.0;
 /// The most cells of one shape or span along an axis; a shape that needs more is looked at for every span.
 const CELLS_MAX: i64 = 32;
-/// How far the conductors reach beside the line between two poles.
-const ARM_M: f64 = 2.0;
 
 type Point = (f64, f64);
 /// South-west and north-east corner.
@@ -190,9 +191,10 @@ fn over_model(
         let mut shares = marks(outline, from, to);
         shares.extend((0..=steps).map(|k| f64::from(k) / f64::from(steps)));
         shares.sort_by(f64::total_cmp);
+        let curve = Curve::new(a, b, class);
         let mut look = |t: f64| {
             let at = place(t);
-            let height = wire_height(a, b, class, t) - heightmap.sample_game(at.0, at.1);
+            let height = curve.height(t) - heightmap.sample_game(at.0, at.1);
             if found.is_none_or(|(h, _)| height < h) {
                 found = Some((height, at));
             }
@@ -227,19 +229,176 @@ fn up(length: f64) -> f64 {
     ((length - 1e-6) * 10.0).ceil() / 10.0
 }
 
-fn low(at: Point, height: f64, what: &str, need: f64) -> Violation {
+/// What the findings call the pole of a line of `class`.
+fn pole_word(class: LineClass) -> &'static str {
+    match class {
+        LineClass::Minor => "pole",
+        LineClass::High => "tower",
+    }
+}
+
+/// How many ways the findings of a crowded joint and of wires through a tower name.
+const NAMED_WAYS: usize = 20;
+
+/// The first [`NAMED_WAYS`] of `ways`, then how many more there are.
+fn named(ways: &[i64]) -> String {
+    let first: Vec<String> = ways
+        .iter()
+        .take(NAMED_WAYS)
+        .map(ToString::to_string)
+        .collect();
+    let first = first.join(", ");
+    match ways.len().checked_sub(NAMED_WAYS) {
+        Some(more @ 1..) => format!("{first} and {more} more"),
+        _ => first,
+    }
+}
+
+/// Whether the conductor from `a` to `b` with the heights of `curve` passes through the box of `tower`: its model's
+/// half box, turned with it, from its foot to its tip.
+fn runs_through(tower: &Pole, a: [f64; 3], b: [f64; 3], curve: &Curve) -> bool {
+    let (sin, cos) = tower.yaw.sin_cos();
+    let local = |[x, _, y]: [f64; 3]| {
+        let (dx, dy) = (x - tower.at.0, y - tower.at.1);
+        [dx * cos - dy * sin, dx * sin + dy * cos]
+    };
+    let [half_x, _, half_z] = HV_TOWER.half_box_m;
+    // the share of the way from a to b that lies over the box
+    let (mut from, mut to) = (0.0_f64, 1.0_f64);
+    for ((start, end), half) in local(a).into_iter().zip(local(b)).zip([half_x, half_z]) {
+        let step = end - start;
+        if step.abs() < 1e-9 {
+            if start.abs() > half {
+                return false;
+            }
+            continue;
+        }
+        let (one, other) = ((-half - start) / step, (half - start) / step);
+        from = from.max(one.min(other));
+        to = to.min(one.max(other));
+    }
+    if from > to {
+        return false;
+    }
+    // the box is a few metres across, so the wire is all but straight over it
+    let heights = [from, from.midpoint(to), to].map(|t| curve.height(t));
+    let top = tower.foot_m + 2.0 * HV_TOWER.half_height_m;
+    heights.iter().any(|&h| h <= top) && heights.iter().any(|&h| h >= tower.foot_m)
+}
+
+/// One finding for each tower that wires of spans which do not end at it pass through.
+fn through_towers(net: &PowerNet) -> Vec<Violation> {
+    let [half_x, _, half_z] = HV_TOWER.half_box_m;
+    let reach = half_x.hypot(half_z);
+    let mut cells: BTreeMap<(i64, i64), Vec<usize>> = BTreeMap::new();
+    for (n, pole) in net.poles.iter().enumerate() {
+        if pole_model(&pole.model).is_some_and(|m| m.path == HV_TOWER.path) {
+            for cell in cells_along(pole.at, pole.at, reach) {
+                cells.entry(cell).or_default().push(n);
+            }
+        }
+    }
+    if cells.is_empty() {
+        return Vec::new();
+    }
+    let mut own: BTreeMap<usize, BTreeSet<i64>> = BTreeMap::new();
+    let mut others: BTreeMap<usize, BTreeSet<i64>> = BTreeMap::new();
+    for (i, span) in net.spans.iter().enumerate() {
+        let ends = [span.from.0, span.to.0];
+        for end in ends {
+            own.entry(end).or_default().insert(span.way);
+        }
+        let Some((a, b)) = net.poles.get(span.from.0).zip(net.poles.get(span.to.0)) else {
+            continue;
+        };
+        if !span.wired {
+            continue;
+        }
+        let near: BTreeSet<usize> = cells_along(a.at, b.at, arm_reach_m(span.class))
+            .filter_map(|cell| cells.get(&cell))
+            .flatten()
+            .copied()
+            .filter(|n| !ends.contains(n))
+            .collect();
+        if near.is_empty() {
+            continue;
+        }
+        let wires: Vec<_> = span_conductors(net, i)
+            .into_iter()
+            .flatten()
+            .map(|[a, b]| (a, b, Curve::new(a, b, span.class)))
+            .collect();
+        for n in near {
+            let told = others.get(&n).is_some_and(|w| w.contains(&span.way));
+            let hit = !told
+                && net.poles.get(n).is_some_and(|tower| {
+                    wires
+                        .iter()
+                        .any(|(a, b, curve)| runs_through(tower, *a, *b, curve))
+                });
+            if hit {
+                others.entry(n).or_default().insert(span.way);
+            }
+        }
+    }
+    let lines = |ways: &BTreeSet<i64>| {
+        let ways: Vec<i64> = ways.iter().copied().collect();
+        let word = if ways.len() == 1 { "way" } else { "ways" };
+        format!("{word} {}", named(&ways))
+    };
+    others
+        .into_iter()
+        .filter_map(|(n, ways)| {
+            let tower = net.poles.get(n)?;
+            let of = own
+                .get(&n)
+                .map_or_else(String::new, |w| format!(" of {}", lines(w)));
+            let line = if ways.len() == 1 { "line" } else { "lines" };
+            Some(violation(
+                Rule::PowerWireThroughTower,
+                tower.at,
+                format!(
+                    "The wires of the power {line} of {} run through the tower {}{of}; move the tower or edit the line",
+                    lines(&ways),
+                    tower.id
+                ),
+            ))
+        })
+        .collect()
+}
+
+/// The lines a joint of too many does not build.
+fn crowded(joint: &Crowded) -> Violation {
+    let count = joint.ways.len();
+    let (lines, are, ways) = if count == 1 {
+        ("line", "is", "way")
+    } else {
+        ("lines", "are", "ways")
+    };
+    let named = named(&joint.ways);
+    violation(
+        Rule::PowerLineInterrupted,
+        joint.at,
+        format!(
+            "{count} power {lines} {are} not built here, as more than {JOINT_ENDS_MAX} ends of large lines meet: {ways} {named}"
+        ),
+    )
+}
+
+/// A wire too low over `what`; `edited` is what the user's edit is of.
+fn low(at: Point, height: f64, what: &str, need: f64, edited: &str) -> Violation {
     let height = down(height);
     let message = if height.is_finite() && height < 0.0 {
         let below = -height;
         format!(
-            "The wires run {below:.1} m below the top of {what}, {need} m over it are needed; an edited pole is why"
+            "The wires run {below:.1} m below the top of {what}, {need} m over it are needed; an edited {edited} is why"
         )
     } else if height.is_finite() {
         format!(
-            "The wires hang {height:.1} m over {what}, {need} m are needed; an edited pole is why"
+            "The wires hang {height:.1} m over {what}, {need} m are needed; an edited {edited} is why"
         )
     } else {
-        format!("The wires over {what} have no known height; an edited pole is why")
+        format!("The wires over {what} have no known height; an edited {edited} is why")
     };
     violation(Rule::PowerWireLow, at, message)
 }
@@ -263,6 +422,8 @@ pub(super) fn findings(
             ));
         }
     }
+    // its own place in the list: another interruption there must not hide it
+    out.extend(net.crowded.iter().map(crowded));
     let models = Models::new(surroundings);
     for (i, span) in net.spans.iter().enumerate() {
         let Some((a, b)) = net.poles.get(span.from.0).zip(net.poles.get(span.to.0)) else {
@@ -272,7 +433,8 @@ pub(super) fn findings(
         let middle = (a.at.0.midpoint(b.at.0), a.at.1.midpoint(b.at.1));
         if !span.wired {
             // one at a model without attachment points is told of as an interruption
-            if pole_model(&a.model).is_some() && pole_model(&b.model).is_some() {
+            let fits = |model: &str| pole_model(model).is_some_and(|m| m.carries(span.class));
+            if fits(&a.model) && fits(&b.model) {
                 out.push(violation(
                     Rule::PowerSpanWithoutWires,
                     middle,
@@ -288,8 +450,9 @@ pub(super) fn findings(
         }
         if let Some((margin, at)) = lowest(net, i, under).filter(|&(m, _)| m < 0.0) {
             let (_, need) = under.need(at);
-            out.push(low(at, need + margin, under.name(at, need), need));
-        } else if length > SPAN_MAX_M {
+            let edited = pole_word(span.class);
+            out.push(low(at, need + margin, under.name(at, need), need, edited));
+        } else if span.class == LineClass::Minor && length > SPAN_MAX_M {
             out.push(violation(
                 Rule::PowerWireLow,
                 middle,
@@ -299,12 +462,9 @@ pub(super) fn findings(
                 ),
             ));
         }
-        let reach = bounds([a.at, b.at]).map(|(low, high)| {
-            (
-                (low.0 - ARM_M, low.1 - ARM_M),
-                (high.0 + ARM_M, high.1 + ARM_M),
-            )
-        });
+        let arm = arm_reach_m(span.class);
+        let reach = bounds([a.at, b.at])
+            .map(|(low, high)| ((low.0 - arm, low.1 - arm), (high.0 + arm, high.1 + arm)));
         for shape in reach.into_iter().flat_map(|b| models.near(b)) {
             if let Some((height, at)) = over_model(net, i, &shape.outline, heightmap) {
                 let height = down(height);
@@ -322,9 +482,15 @@ pub(super) fn findings(
     }
     for (a, b) in neighbouring(net) {
         if let Some((room, at)) = crossing_lowest(net, a, b).filter(|&(m, _)| m < 0.0) {
-            out.push(low(at, room + 1.0, "another power line", 1.0));
+            let class = |i: usize| net.spans.get(i).map(|s| s.class);
+            let edited = match (class(a), class(b)) {
+                (Some(x), Some(y)) if x == y => pole_word(x),
+                _ => "pole or tower",
+            };
+            out.push(low(at, room + 1.0, "another power line", 1.0, edited));
         }
     }
+    out.extend(through_towers(net));
     sort_violations(&mut out);
     out
 }
@@ -336,11 +502,11 @@ mod tests {
     #[test]
     fn a_height_is_rounded_down() {
         assert_eq!(
-            low((0.0, 0.0), 4.97, "the ground", 5.0).message,
+            low((0.0, 0.0), 4.97, "the ground", 5.0, "pole").message,
             "The wires hang 4.9 m over the ground, 5 m are needed; an edited pole is why"
         );
         assert_eq!(
-            low((0.0, 0.0), -4.04, "a bridge deck", 6.0).message,
+            low((0.0, 0.0), -4.04, "a bridge deck", 6.0, "pole").message,
             "The wires run 4.1 m below the top of a bridge deck, 6 m over it are needed; an edited pole is why"
         );
     }

@@ -1473,22 +1473,26 @@ fn the_strip_follows_the_poles() {
     );
     assert!(matches!(strip.outline, Outline::Strip { half_m, .. } if half_m == 0.0));
     let line = line_of(strip);
-    assert_eq!(line.len(), net.poles.len());
-    for pole in &net.poles {
+    let small: Vec<&Pole> = net
+        .poles
+        .iter()
+        .filter(|p| p.class == LineClass::Minor)
+        .collect();
+    assert_eq!(line.len(), small.len());
+    for pole in &small {
         assert!(line.iter().any(|&p| points_near(p, pole.at)), "{pole:?}");
     }
     assert!(
         strips_of(&around, false).is_empty(),
         "the OSM strip is gone"
     );
-    // the lines of high voltage are not built: their strip stays as it is
-    assert_eq!(
-        kinds_of(&around, KeepKind::PowerLine),
-        kinds_of(&osm, KeepKind::PowerLine)
-    );
+    // the line of high voltage has its towers: its strip runs along them
+    let high = kinds_of(&around, KeepKind::PowerLine);
+    assert_eq!(high.len(), 1, "{high:#?}");
+    assert_eq!(line_of(high[0]).len(), net.poles.len() - small.len());
     // bushes keep 1 m from a pole and stay elsewhere in the strip
     let mask = ExclusionMask::new(&around, MAP);
-    for pole in &net.poles {
+    for pole in &small {
         assert!(mask.blocked((pole.at.0, pole.at.1 + 0.9), Form::Bush));
         assert!(mask.blocked((pole.at.0, pole.at.1 + 0.9), Form::Tree));
         assert!(!mask.blocked((pole.at.0 + 0.8, pole.at.1 + 0.8), Form::Bush));

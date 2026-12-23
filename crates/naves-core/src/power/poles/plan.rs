@@ -4,18 +4,27 @@
 //! From the sites of the lines to the poles they ask for: one per site, the joints as one pole or as end poles
 //! beside it (design 5.2), and the heading of a pole (design 5.3).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
-use super::{Arm, Interruption, Point, distance, unit};
+use super::{Arm, Crowded, Interruption, Point, distance, models_of, unit};
 use crate::objects::ObjectId;
 use crate::power::lines::{LineSite, PowerLine, SiteKind};
-use crate::power::models::{PoleModel, WOOD5, WOOD5_END, WOOD5_J};
+use crate::power::models::{HV_TOWER, PoleModel, WOOD5, WOOD5_J};
 use crate::power::{LineClass, POWER_PRESET};
 
 /// An end pole beside a joint stands this far from it on its line.
 const BESIDE_JOINT_M: f64 = 3.0;
 /// And this far from a tower.
 const BESIDE_TOWER_M: f64 = 6.0;
+/// A tower of its own beside a joint of large lines stands at least this far from it on its line, and further where
+/// another line leaves the joint at a small angle ([`beside_joint_m`]), up to [`TOWER_BESIDE_JOINT_MAX_M`].
+const TOWER_BESIDE_JOINT_M: f64 = 12.0;
+const TOWER_BESIDE_JOINT_MAX_M: f64 = 60.0;
+/// What a tower of its own keeps between its arms and the outer conductor of a line beside it.
+const TOWER_SIDE_GAP_M: f64 = 1.0;
+/// The most line ends of large lines at one joint that are built; more than any real place has, and a bound on the
+/// towers that have to be found room for.
+pub(in crate::power) const JOINT_ENDS_MAX: usize = 32;
 /// A span shorter than this is none.
 const SHORTEST_M: f64 = 0.5;
 /// The most a joint pole is turned from the line on its upper arm.
@@ -28,6 +37,7 @@ pub(super) struct Planned {
     /// Where the line has it.
     pub(super) at: Point,
     pub(super) model: &'static PoleModel,
+    pub(super) class: LineClass,
     pub(super) added: bool,
     /// The joint beside which it stands and how far from it: it moves along its line only away from the joint.
     pub(super) beside: Option<(Point, f64)>,
@@ -59,6 +69,7 @@ pub(super) struct Stop {
 #[derive(Debug)]
 pub(super) struct Run {
     pub(super) way: i64,
+    pub(super) class: LineClass,
     pub(super) stops: Vec<Stop>,
     /// The last stop is wired to the first.
     pub(super) ring: bool,
@@ -71,6 +82,7 @@ pub(super) struct Plan {
     pub(super) nodes: Vec<Planned>,
     pub(super) runs: Vec<Run>,
     pub(super) interruptions: Vec<Interruption>,
+    pub(super) crowded: Vec<Crowded>,
     /// The poles not asked for: those of lines too short for their offset.
     pub(super) dropped: usize,
 }
@@ -82,6 +94,13 @@ enum AtJoint {
     Shared(usize, Arm),
     /// An end pole of its own, this far from the joint.
     Beside(f64),
+    /// A tower of its own, `m` from the joint towards the site `site` of its line, counted from this end; the sites
+    /// in between are dropped.
+    Tower { m: f64, site: usize },
+    /// No site of the line is far enough for a tower of its own: the line is too short.
+    Short,
+    /// No room: the line is not built.
+    Refused,
 }
 
 /// One line end at a joint: the line, whether it is its first site, and the next site.
@@ -209,17 +228,17 @@ pub(in crate::power) fn other_arm(arm: Arm) -> Arm {
 fn joints(lines: &[&PowerLine], plan: &mut Plan) -> BTreeMap<(usize, bool), AtJoint> {
     let mut out = BTreeMap::new();
     for (node, ends) in ends_at_joints(lines) {
-        let small: Vec<End> = ends
+        let (small, large): (Vec<End>, Vec<End>) = ends
             .iter()
             .copied()
-            .filter(|e| e.class == LineClass::Minor)
-            .collect();
-        if small.len() < ends.len() {
+            .partition(|e| e.class == LineClass::Minor);
+        if !large.is_empty() {
             out.extend(
                 small
                     .iter()
                     .map(|e| ((e.line, e.first), AtJoint::Beside(BESIDE_TOWER_M))),
             );
+            large_joint(node, &large, lines, plan, &mut out);
             continue;
         }
         let Some((i_a, i_b)) = straightest(&small) else {
@@ -239,23 +258,15 @@ fn joints(lines: &[&PowerLine], plan: &mut Plan) -> BTreeMap<(usize, bool), AtJo
             Some(_) => (&WOOD5_J, (Arm::LowerPlus, Arm::LowerMinus)),
             None => (&WOOD5, (Arm::Main, Arm::Main)),
         };
-        plan.nodes.push(Planned {
-            id: ObjectId {
-                preset: POWER_PRESET.to_string(),
-                feature: format!("node/{node}"),
-                slot: 0,
-            },
-            at: pa.at,
+        plan.nodes.push(shared_pole(
+            node,
+            pa,
             model,
-            added: false,
-            beside: None,
-            droppable: false,
-            joint: Some(Joint {
+            Joint {
                 pair: [pa.next, pb.next],
                 third: third.map(|(_, t)| t.next),
-            }),
-            placed: None,
-        });
+            },
+        ));
         out.insert((pa.line, pa.first), AtJoint::Shared(shared, arms.0));
         out.insert((pb.line, pb.first), AtJoint::Shared(shared, arms.1));
         for (i, e) in small.iter().enumerate() {
@@ -271,6 +282,161 @@ fn joints(lines: &[&PowerLine], plan: &mut Plan) -> BTreeMap<(usize, bool), AtJo
         }
     }
     out
+}
+
+/// The pole that lines share at the joint of `node`, where `end` has it.
+fn shared_pole(node: i64, end: End, model: &'static PoleModel, joint: Joint) -> Planned {
+    Planned {
+        id: ObjectId {
+            preset: POWER_PRESET.to_string(),
+            feature: format!("node/{node}"),
+            slot: 0,
+        },
+        at: end.at,
+        model,
+        class: end.class,
+        added: false,
+        beside: None,
+        droppable: false,
+        joint: Some(joint),
+        placed: None,
+    }
+}
+
+/// How far a tower of its own has to stand to the side of a line that passes it: its arms, that line's outer
+/// conductor and a gap.
+fn side_room_m() -> f64 {
+    let outer = HV_TOWER
+        .main
+        .iter()
+        .flat_map(|a| [a.front, a.back])
+        .map(|[_, _, z]| z.abs())
+        .fold(0.0, f64::max);
+    let [_, _, arm] = HV_TOWER.half_box_m;
+    arm + outer + TOWER_SIDE_GAP_M
+}
+
+/// How far from the joint a tower of its own stands on a line that leaves it in the direction `own`: far enough along
+/// it to be `room_m` to the side of the line nearest in direction. `others` are the directions of the other ends built
+/// at the joint; only those less than 90 degrees from `own` run beside it.
+fn beside_joint_m(own: Point, others: impl Iterator<Item = Point>, room_m: f64) -> f64 {
+    let sine = others
+        .filter(|other| own.0 * other.0 + own.1 * other.1 > 0.0)
+        .map(|other| (own.0 * other.1 - own.1 * other.0).abs())
+        .fold(f64::INFINITY, f64::min);
+    // no line beside it gives a quotient of 0, one in the same direction an infinite one; both are clamped
+    (room_m / sine).clamp(TOWER_BESIDE_JOINT_M, TOWER_BESIDE_JOINT_MAX_M)
+}
+
+/// The site `k` of `sites`, counted from the first or from the last one.
+fn site_from(sites: &[LineSite], first: bool, k: usize) -> Option<&LineSite> {
+    let i = if first {
+        Some(k)
+    } else {
+        sites.len().checked_sub(k + 1)
+    };
+    sites.get(i?)
+}
+
+/// The rounds in which the towers of their own of one joint settle: where each stands depends on the sites the others
+/// head for.
+const TOWER_ROUNDS: usize = 3;
+
+/// Where the towers of their own of the ends `side` (all but the pair that runs through) go: for each end the first
+/// site of its line that is far enough for the distance towards it, and that distance. `None` for an end without such
+/// a site. Each round takes the others as the round before left them, so that the order of the ends does not matter.
+fn side_towers(built: &[End], lines: &[&PowerLine], side: &[bool]) -> Vec<Option<(f64, usize)>> {
+    let room = side_room_m();
+    let sites: Vec<&[LineSite]> = built
+        .iter()
+        .map(|e| lines.get(e.line).map_or(&[][..], |l| l.sites.as_slice()))
+        .collect();
+    let mut towards: Vec<Option<Point>> = built.iter().map(|e| unit(e.at, e.next)).collect();
+    let mut chosen: Vec<Option<(f64, usize)>> = vec![None; built.len()];
+    for _ in 0..TOWER_ROUNDS {
+        let before = towards.clone();
+        for (i, ((e, &sites), &side)) in built.iter().zip(&sites).zip(side).enumerate() {
+            if !side {
+                continue;
+            }
+            let others = || {
+                before
+                    .iter()
+                    .enumerate()
+                    .filter(move |&(j, _)| j != i)
+                    .filter_map(|(_, d)| *d)
+            };
+            let found = (1..sites.len()).find_map(|k| {
+                let at = site_from(sites, e.first, k)?.at;
+                let towards = unit(e.at, at)?;
+                let m = beside_joint_m(towards, others(), room);
+                (m + SHORTEST_M <= distance(e.at, at)).then_some((m, k, towards))
+            });
+            if let Some(slot) = chosen.get_mut(i) {
+                *slot = found.map(|(m, k, _)| (m, k));
+            }
+            // an end that is not built runs beside no other
+            if let Some(slot) = towards.get_mut(i) {
+                *slot = found.map(|(_, _, d)| d);
+            }
+        }
+    }
+    chosen
+}
+
+/// What the ends of large lines at a joint get: the straightest pair runs through one tower, every other one ends on
+/// a tower of its own on its line. There is no joint model, and a tower of its own is not wired to the others. A
+/// single end stands at the node. Of more than [`JOINT_ENDS_MAX`] ends, in the order of the lines, the rest is not
+/// built, and the joint is noted as crowded.
+fn large_joint(
+    node: i64,
+    ends: &[End],
+    lines: &[&PowerLine],
+    plan: &mut Plan,
+    out: &mut BTreeMap<(usize, bool), AtJoint>,
+) {
+    let (built, refused) = ends.split_at(ends.len().min(JOINT_ENDS_MAX));
+    out.extend(
+        refused
+            .iter()
+            .map(|e| ((e.line, e.first), AtJoint::Refused)),
+    );
+    if let Some(end) = refused.first() {
+        let ways: BTreeSet<i64> = refused
+            .iter()
+            .filter_map(|e| lines.get(e.line).map(|l| l.way))
+            .collect();
+        plan.crowded.push(Crowded {
+            at: end.at,
+            ways: ways.into_iter().collect(),
+        });
+    }
+    let Some((i_a, i_b)) = straightest(built) else {
+        return;
+    };
+    let (Some(&pa), Some(&pb)) = (built.get(i_a), built.get(i_b)) else {
+        return;
+    };
+    let shared = plan.nodes.len();
+    plan.nodes.push(shared_pole(
+        node,
+        pa,
+        &HV_TOWER,
+        Joint {
+            pair: [pa.next, pb.next],
+            third: None,
+        },
+    ));
+    let side: Vec<bool> = (0..built.len()).map(|i| i != i_a && i != i_b).collect();
+    let towers = side_towers(built, lines, &side);
+    for ((e, tower), side) in built.iter().zip(towers).zip(side) {
+        let at = match tower {
+            _ if !side => AtJoint::Shared(shared, Arm::Main),
+            Some((m, head)) => AtJoint::Tower { m, site: head },
+            None => AtJoint::Short,
+        };
+        out.insert((e.line, e.first), at);
+    }
 }
 
 /// The sites of one line that stay, so that each end pole beside a joint has room: `offsets` are the distances of
@@ -303,25 +469,60 @@ fn trimmed(sites: &[LineSite], offsets: [f64; 2]) -> Option<Vec<&LineSite>> {
     }
 }
 
-/// The stops of one small line.
+/// The sites of a line without those that its towers of their own head past: `start` and `end` are the sites those
+/// towers head for, counted from their end. `None` if the two pass each other.
+fn past_towers(
+    sites: &[LineSite],
+    start: Option<usize>,
+    end: Option<usize>,
+) -> Option<Vec<LineSite>> {
+    let last = sites.len().checked_sub(1)?;
+    let low = start.unwrap_or(1);
+    let high = end.map_or(last.saturating_sub(1), |k| last.saturating_sub(k));
+    // one must not drop the site the other heads for; both may head for the other end of the line
+    if start.is_some() && end.is_some() && low > high && !(low == last && high == 0) {
+        return None;
+    }
+    Some(
+        sites
+            .iter()
+            .enumerate()
+            .filter(|&(i, _)| i == 0 || i == last || (low..=high).contains(&i))
+            .map(|(_, s)| s.clone())
+            .collect(),
+    )
+}
+
+/// The stops of one line.
 fn run(line: &PowerLine, l: usize, at: &BTreeMap<(usize, bool), AtJoint>, plan: &mut Plan) {
     let ring = line.sites.len() > 2
         && line.sites.first().map(|s| &s.id) == line.sites.last().map(|s| &s.id);
     let ends = [at.get(&(l, true)).copied(), at.get(&(l, false)).copied()];
     let offset = |end: Option<AtJoint>| match end {
-        Some(AtJoint::Beside(m)) => m,
+        Some(AtJoint::Beside(m) | AtJoint::Tower { m, .. }) => m,
         _ => 0.0,
+    };
+    let heads_for = |end: Option<AtJoint>| match end {
+        Some(AtJoint::Tower { site, .. }) => Some(site),
+        _ => None,
     };
     let [first, last] = ends;
     let offsets = [offset(first), offset(last)];
-    let Some(sites) = trimmed(&line.sites, offsets) else {
+    let refused = ends.iter().any(|e| matches!(e, Some(AtJoint::Refused)));
+    let short = ends.iter().any(|e| matches!(e, Some(AtJoint::Short)));
+    let reached = (!refused && !short)
+        .then(|| past_towers(&line.sites, heads_for(first), heads_for(last)))
+        .flatten();
+    let sites = reached.as_deref().and_then(|sites| trimmed(sites, offsets));
+    let Some(sites) = sites else {
         // its own poles and end poles, not the shared ones
         let shared = ends
             .iter()
             .filter(|e| matches!(e, Some(AtJoint::Shared(..))))
             .count();
         plan.dropped += line.sites.len().saturating_sub(shared);
-        if let Some(site) = line.sites.first() {
+        // a refused line is told of at its crowded joint
+        if !refused && let Some(site) = line.sites.first() {
             plan.interruptions.push(Interruption {
                 way: line.way,
                 at: site.at,
@@ -344,25 +545,28 @@ fn run(line: &PowerLine, l: usize, at: &BTreeMap<(usize, bool), AtJoint>, plan: 
             None
         };
         let mut beside = None;
+        let (through, end) = models_of(line.class);
         let (position, model) = match joint {
             Some(AtJoint::Shared(node, arm)) => {
                 stops.push(Stop { node, arm });
                 continue;
             }
-            Some(AtJoint::Beside(m)) => {
+            Some(AtJoint::Beside(m) | AtJoint::Tower { m, .. }) => {
                 let next = sites.get(if is_first { 1 } else { count - 2 });
                 let towards = next.and_then(|n| unit(site.at, n.at));
                 let position =
                     towards.map_or(site.at, |d| (site.at.0 + m * d.0, site.at.1 + m * d.1));
                 beside = Some((site.at, m));
-                (position, &WOOD5_END)
+                (position, end)
             }
+            // a refused line and a short one have no sites
+            Some(AtJoint::Refused | AtJoint::Short) => continue,
             None => {
                 // a joint where nothing else ends is an end too
                 let model = if matches!(site.kind, SiteKind::End | SiteKind::Joint) {
-                    &WOOD5_END
+                    end
                 } else {
-                    &WOOD5
+                    through
                 };
                 (site.at, model)
             }
@@ -375,6 +579,7 @@ fn run(line: &PowerLine, l: usize, at: &BTreeMap<(usize, bool), AtJoint>, plan: 
             id: site.id.clone(),
             at: position,
             model,
+            class: line.class,
             added: site.kind == SiteKind::Added,
             beside,
             droppable: matches!(
@@ -387,12 +592,13 @@ fn run(line: &PowerLine, l: usize, at: &BTreeMap<(usize, bool), AtJoint>, plan: 
     }
     plan.runs.push(Run {
         way: line.way,
+        class: line.class,
         stops,
         ring,
     });
 }
 
-/// The poles all `lines` ask for. Lines of high voltage are left out.
+/// The poles and towers all `lines` ask for. The towers come first: a small pole gives way to them.
 pub(super) fn plan(lines: &[PowerLine]) -> Plan {
     let mut sorted: Vec<&PowerLine> = lines.iter().filter(|l| l.sites.len() >= 2).collect();
     sorted.sort_by(|a, b| {
@@ -405,8 +611,8 @@ pub(super) fn plan(lines: &[PowerLine]) -> Plan {
     });
     let mut plan = Plan::default();
     let at = joints(&sorted, &mut plan);
-    for (l, line) in sorted.iter().enumerate() {
-        if line.class == LineClass::Minor {
+    for class in [LineClass::High, LineClass::Minor] {
+        for (l, line) in sorted.iter().enumerate().filter(|(_, l)| l.class == class) {
             run(line, l, &at, &mut plan);
         }
     }
