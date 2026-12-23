@@ -702,6 +702,68 @@ fn a_very_shallow_third_line_stands_60_m_out() {
     }
 }
 
+/// The through line of [`side_lines`] and one side line, way 30, along `places` from the joint outward.
+fn bent_side_line(places: &[(f64, f64)]) -> Scene {
+    let mut s = side_lines(&[]);
+    let mut nodes: Vec<i64> = (10..)
+        .zip(places)
+        .map(|(id, &(x, y))| {
+            s.node(id, x, y, "tower");
+            id
+        })
+        .collect();
+    nodes.reverse();
+    nodes.push(1);
+    s.way(30, "line", &nodes);
+    s
+}
+
+/// The side line of `places` is wired, clear of the other wires, without a finding, and its tower of its own stands
+/// `expected_m` from the joint.
+fn bent_side_line_is_clear(places: &[(f64, f64)], expected_m: f64) {
+    let built = World::flat().build(&bent_side_line(places), &[]);
+    assert_eq!(built.violations, [], "{places:?}");
+    assert!(built.net.spans.iter().all(|s| s.wired), "{places:?}");
+    let tower = own_tower(&built.net, 30);
+    let from_joint = distance(tower.at, (500.0, 500.0));
+    assert!(
+        (from_joint - expected_m).abs() < 0.01,
+        "{places:?}: {from_joint} instead of {expected_m}"
+    );
+    let nearest = nearest_wire_m(&built.net, tower, 30);
+    assert!(nearest >= 0.5, "{places:?}: a wire {nearest} m away");
+}
+
+#[test]
+fn a_side_line_that_bends_beside_the_joint_takes_the_distance_of_where_it_goes() {
+    // towards (700, 530) from the joint: 8.5 degrees
+    let expected = room_m() * 200.0_f64.hypot(30.0) / 30.0;
+    for degrees in [40.0_f64, 60.0, 25.0, 20.0] {
+        let (sin, cos) = degrees.to_radians().sin_cos();
+        let bend = (500.0 + 11.0 * cos, 500.0 + 11.0 * sin);
+        bent_side_line_is_clear(&[bend, (700.0, 530.0)], expected);
+    }
+    bent_side_line_is_clear(&[(508.4, 507.1), (700.0, 530.0)], expected);
+}
+
+#[test]
+fn a_side_line_that_turns_away_after_a_shallow_start_stands_12_m_out() {
+    let (sin, cos) = 5.0_f64.to_radians().sin_cos();
+    bent_side_line_is_clear(
+        &[(500.0 + 40.0 * cos, 500.0 + 40.0 * sin), (560.0, 700.0)],
+        12.0,
+    );
+}
+
+#[test]
+fn a_side_line_with_no_site_far_enough_is_too_short() {
+    let built = World::flat().build(&side_lines(&[]), &[]);
+    let through = built.net.poles.len();
+    let built = World::flat().build(&bent_side_line(&[(507.0, 502.5)]), &[]);
+    assert_eq!(built.net.poles.len(), through);
+    assert_eq!(count(&built, Rule::PowerLineInterrupted), 1);
+}
+
 #[test]
 fn the_higher_voltage_stays_on_top() {
     let mut s = east(&[200.0, 500.0]);

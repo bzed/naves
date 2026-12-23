@@ -57,7 +57,9 @@ straightest run through one tower and every other line ends on a tower of its ow
 are not joined to each other. At one place at most 32 line ends are built.
 
 A line that leaves such a place at a small angle to another one gets its tower further out, so that it stands clear of
-the other line's wires: about 18 m at 20 degrees, at most 60 m. Below about 6 degrees even that is not enough: the
+the other line's wires: about 18 m at 20 degrees, at most 60 m. Where the line bends close to the meeting point, the
+angle is that towards the first point of the line that is farther away than the tower; the points before it are left
+out. Below about 6 degrees even that is not enough: the
 line may get no wires (finding `power_span_without_wires`), and the other line's wires may run through its tower.
 
 Poles and towers stand upright, face the middle of the two directions of their line, and their foot is on the lowest

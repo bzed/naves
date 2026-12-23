@@ -123,7 +123,9 @@ byte the one of today, including the strips.
   one ends on a tower of its own, 12 m along its line, or further where it leaves the joint at a small angle: the distance is
   `room / sin(a)`, at least 12 m and at most 60 m, with `a` the smallest angle below 90 degrees to another line end at the joint and
   `room` the arm reach of the tower, its outermost conductor and 1 m (about 6.3 m, so 18 m at 20 degrees). Below about 6 degrees
-  the 60 m are not enough, and the checks of the wires decide.
+  the 60 m are not enough, and the checks of the wires decide. The angle and the distance are those towards the site of the line
+  that the tower heads for: the first one far enough from the joint for that distance. The sites before it are dropped; a line
+  with no such site is too short and is not built. The towers of one joint settle this in three rounds.
 - `Power_VHV_Tower` is not used at first. Its spans of 240 m do not fit a map at 1:2, where a real span of 350 m is 175 m.
 - The attachment points are our own measurements and live in a table in the code, like the panel height of the bridges. The
   build reads the size of the installed model and stops with an error that names the model if it no longer fits the table.

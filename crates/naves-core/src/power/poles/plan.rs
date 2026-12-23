@@ -94,6 +94,11 @@ enum AtJoint {
     Shared(usize, Arm),
     /// An end pole of its own, this far from the joint.
     Beside(f64),
+    /// A tower of its own, `m` from the joint towards the site `site` of its line, counted from this end; the sites
+    /// in between are dropped.
+    Tower { m: f64, site: usize },
+    /// No site of the line is far enough for a tower of its own: the line is too short.
+    Short,
     /// No room: the line is not built.
     Refused,
 }
@@ -311,23 +316,72 @@ fn side_room_m() -> f64 {
     arm + outer + TOWER_SIDE_GAP_M
 }
 
-/// How far from the joint the tower of end `i` stands: far enough along its line to be `room_m` to the side of the
-/// line nearest in direction. `towards` are the directions of all ends built at the joint; only those less than 90
-/// degrees from this one run beside it.
-fn beside_joint_m(i: usize, towards: &[Option<Point>], room_m: f64) -> f64 {
-    let Some(&Some(own)) = towards.get(i) else {
-        return TOWER_BESIDE_JOINT_M;
-    };
-    let sine = towards
-        .iter()
-        .enumerate()
-        .filter(|&(j, _)| j != i)
-        .filter_map(|(_, other)| *other)
+/// How far from the joint a tower of its own stands on a line that leaves it in the direction `own`: far enough along
+/// it to be `room_m` to the side of the line nearest in direction. `others` are the directions of the other ends built
+/// at the joint; only those less than 90 degrees from `own` run beside it.
+fn beside_joint_m(own: Point, others: impl Iterator<Item = Point>, room_m: f64) -> f64 {
+    let sine = others
         .filter(|other| own.0 * other.0 + own.1 * other.1 > 0.0)
         .map(|other| (own.0 * other.1 - own.1 * other.0).abs())
         .fold(f64::INFINITY, f64::min);
     // no line beside it gives a quotient of 0, one in the same direction an infinite one; both are clamped
     (room_m / sine).clamp(TOWER_BESIDE_JOINT_M, TOWER_BESIDE_JOINT_MAX_M)
+}
+
+/// The site `k` of `sites`, counted from the first or from the last one.
+fn site_from(sites: &[LineSite], first: bool, k: usize) -> Option<&LineSite> {
+    let i = if first {
+        Some(k)
+    } else {
+        sites.len().checked_sub(k + 1)
+    };
+    sites.get(i?)
+}
+
+/// The rounds in which the towers of their own of one joint settle: where each stands depends on the sites the others
+/// head for.
+const TOWER_ROUNDS: usize = 3;
+
+/// Where the towers of their own of the ends `side` (all but the pair that runs through) go: for each end the first
+/// site of its line that is far enough for the distance towards it, and that distance. `None` for an end without such
+/// a site. Each round takes the others as the round before left them, so that the order of the ends does not matter.
+fn side_towers(built: &[End], lines: &[&PowerLine], side: &[bool]) -> Vec<Option<(f64, usize)>> {
+    let room = side_room_m();
+    let sites: Vec<&[LineSite]> = built
+        .iter()
+        .map(|e| lines.get(e.line).map_or(&[][..], |l| l.sites.as_slice()))
+        .collect();
+    let mut towards: Vec<Option<Point>> = built.iter().map(|e| unit(e.at, e.next)).collect();
+    let mut chosen: Vec<Option<(f64, usize)>> = vec![None; built.len()];
+    for _ in 0..TOWER_ROUNDS {
+        let before = towards.clone();
+        for (i, ((e, &sites), &side)) in built.iter().zip(&sites).zip(side).enumerate() {
+            if !side {
+                continue;
+            }
+            let others = || {
+                before
+                    .iter()
+                    .enumerate()
+                    .filter(move |&(j, _)| j != i)
+                    .filter_map(|(_, d)| *d)
+            };
+            let found = (1..sites.len()).find_map(|k| {
+                let at = site_from(sites, e.first, k)?.at;
+                let towards = unit(e.at, at)?;
+                let m = beside_joint_m(towards, others(), room);
+                (m + SHORTEST_M <= distance(e.at, at)).then_some((m, k, towards))
+            });
+            if let Some(slot) = chosen.get_mut(i) {
+                *slot = found.map(|(m, k, _)| (m, k));
+            }
+            // an end that is not built runs beside no other
+            if let Some(slot) = towards.get_mut(i) {
+                *slot = found.map(|(_, _, d)| d);
+            }
+        }
+    }
+    chosen
 }
 
 /// What the ends of large lines at a joint get: the straightest pair runs through one tower, every other one ends on
@@ -373,13 +427,13 @@ fn large_joint(
             third: None,
         },
     ));
-    let room = side_room_m();
-    let towards: Vec<Option<Point>> = built.iter().map(|e| unit(e.at, e.next)).collect();
-    for (i, e) in built.iter().enumerate() {
-        let at = if i == i_a || i == i_b {
-            AtJoint::Shared(shared, Arm::Main)
-        } else {
-            AtJoint::Beside(beside_joint_m(i, &towards, room))
+    let side: Vec<bool> = (0..built.len()).map(|i| i != i_a && i != i_b).collect();
+    let towers = side_towers(built, lines, &side);
+    for ((e, tower), side) in built.iter().zip(towers).zip(side) {
+        let at = match tower {
+            _ if !side => AtJoint::Shared(shared, Arm::Main),
+            Some((m, head)) => AtJoint::Tower { m, site: head },
+            None => AtJoint::Short,
         };
         out.insert((e.line, e.first), at);
     }
@@ -415,23 +469,51 @@ fn trimmed(sites: &[LineSite], offsets: [f64; 2]) -> Option<Vec<&LineSite>> {
     }
 }
 
+/// The sites of a line without those that its towers of their own head past: `start` and `end` are the sites those
+/// towers head for, counted from their end. `None` if the two pass each other.
+fn past_towers(
+    sites: &[LineSite],
+    start: Option<usize>,
+    end: Option<usize>,
+) -> Option<Vec<LineSite>> {
+    let last = sites.len().checked_sub(1)?;
+    let low = start.unwrap_or(1);
+    let high = end.map_or(last.saturating_sub(1), |k| last.saturating_sub(k));
+    // one must not drop the site the other heads for; both may head for the other end of the line
+    if start.is_some() && end.is_some() && low > high && !(low == last && high == 0) {
+        return None;
+    }
+    Some(
+        sites
+            .iter()
+            .enumerate()
+            .filter(|&(i, _)| i == 0 || i == last || (low..=high).contains(&i))
+            .map(|(_, s)| s.clone())
+            .collect(),
+    )
+}
+
 /// The stops of one line.
 fn run(line: &PowerLine, l: usize, at: &BTreeMap<(usize, bool), AtJoint>, plan: &mut Plan) {
     let ring = line.sites.len() > 2
         && line.sites.first().map(|s| &s.id) == line.sites.last().map(|s| &s.id);
     let ends = [at.get(&(l, true)).copied(), at.get(&(l, false)).copied()];
     let offset = |end: Option<AtJoint>| match end {
-        Some(AtJoint::Beside(m)) => m,
+        Some(AtJoint::Beside(m) | AtJoint::Tower { m, .. }) => m,
         _ => 0.0,
+    };
+    let heads_for = |end: Option<AtJoint>| match end {
+        Some(AtJoint::Tower { site, .. }) => Some(site),
+        _ => None,
     };
     let [first, last] = ends;
     let offsets = [offset(first), offset(last)];
     let refused = ends.iter().any(|e| matches!(e, Some(AtJoint::Refused)));
-    let sites = if refused {
-        None
-    } else {
-        trimmed(&line.sites, offsets)
-    };
+    let short = ends.iter().any(|e| matches!(e, Some(AtJoint::Short)));
+    let reached = (!refused && !short)
+        .then(|| past_towers(&line.sites, heads_for(first), heads_for(last)))
+        .flatten();
+    let sites = reached.as_deref().and_then(|sites| trimmed(sites, offsets));
     let Some(sites) = sites else {
         // its own poles and end poles, not the shared ones
         let shared = ends
@@ -469,7 +551,7 @@ fn run(line: &PowerLine, l: usize, at: &BTreeMap<(usize, bool), AtJoint>, plan: 
                 stops.push(Stop { node, arm });
                 continue;
             }
-            Some(AtJoint::Beside(m)) => {
+            Some(AtJoint::Beside(m) | AtJoint::Tower { m, .. }) => {
                 let next = sites.get(if is_first { 1 } else { count - 2 });
                 let towards = next.and_then(|n| unit(site.at, n.at));
                 let position =
@@ -477,8 +559,8 @@ fn run(line: &PowerLine, l: usize, at: &BTreeMap<(usize, bool), AtJoint>, plan: 
                 beside = Some((site.at, m));
                 (position, end)
             }
-            // a refused line has no sites
-            Some(AtJoint::Refused) => continue,
+            // a refused line and a short one have no sites
+            Some(AtJoint::Refused | AtJoint::Short) => continue,
             None => {
                 // a joint where nothing else ends is an end too
                 let model = if matches!(site.kind, SiteKind::End | SiteKind::Joint) {
