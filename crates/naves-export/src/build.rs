@@ -1410,6 +1410,16 @@ fn add_stage_sections(
             })?,
         );
     }
+    // only a build with water has the section: with the stage off the report is the one of a build without it
+    if let (Some(water), Some(object)) = (&generated.water_report, report.as_object_mut()) {
+        object.insert(
+            "water".to_string(),
+            serde_json::to_value(water).map_err(|e| BuildError::Io {
+                path: layout.project_dir.join("build/report.json"),
+                source: std::io::Error::other(e),
+            })?,
+        );
+    }
     // only a build with the vegetation stage has the section: without it the report is the one of a build without it
     if let (Some(vegetation), Some(object)) = (&generated.vegetation_report, report.as_object_mut())
     {

@@ -373,7 +373,7 @@ runs on over a causeway. Only the build reports it, not the GUI or the MCP tools
 ## Water
 
 The water stage is not switched on yet: it is built and checked behind its switch, and a build with it off is the build
-it was before. These findings are those it will give.
+it was before. These findings are those it will give. What the stage reads and builds is in [Water](water.md).
 
 **Where roads and railways cross the water.** The build looks at the lines as they are after the corridor step and
 decides each place where a road or a railway crosses a river, a stream or a creek, first from OpenStreetMap and then
@@ -861,7 +861,8 @@ meets ground you shaped by hand ...").
 **Other road findings: `road_not_drivable`, `path_too_steep`, `road_in_water`, `earthworks_capped`, `orphaned_edit`, `join_without_junction`, `tunnel_omitted`, `tunnel_made_underpass`, `bridge_levelled`, `bridge_culverted`, `ramp_dropped`, `road_duplicate_dropped`**
 Each finding names its rule and a position in map metres. `road_not_drivable` is explained above (steeper or more tilted
 than a vehicle manages) and `path_too_steep` is a path that is too steep to walk. `road_in_water` is a road piece
-standing in water, or a road whose height here is more than 0.3 m away from the bed the water dug: the water holds the
+standing in water (a build with the water stage on judges this on the beds it dug, so a road over ground that the terrain
+model has dry is told as well), or a road whose height here is more than 0.3 m away from the bed the water dug: the water holds the
 ground of its bed (in the grid height solve too, which compares the height each line wants with the bed once per 50 m square) where a road crosses a reach and where it runs inside the channel of one, up to the top of its banks,
 and a tie that lands on no joint of the road (in either height solve) cannot hold it, so the road may still stand in the water there and is
 reported (the message names how far off it is and says that the water holds the

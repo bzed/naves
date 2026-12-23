@@ -238,5 +238,61 @@
       "x": 782.4677141692533,
       "y": 878.3757359412807
     }
-  ]
+  ],
+  "water": {
+    "creeks": {
+      "culvert_km": 0.10016315266812448,
+      "streambed_km": 0.0,
+      "water_km": 0.0801193457406374
+    },
+    "crossings": {
+      "rail": {
+        "added_bridge": 0,
+        "bridge": 0,
+        "causeway": 0,
+        "culvert": 0,
+        "ford": 0
+      },
+      "road": {
+        "added_bridge": 0,
+        "bridge": 0,
+        "causeway": 0,
+        "culvert": 2,
+        "ford": 1
+      }
+    },
+    "deep_cut_vertices": 0,
+    "deep_cut_waters": 0,
+    "deepest_cuts": [],
+    "lakes": 1,
+    "lakes_with_plane": 1,
+    "moved_m3": {
+      "creek": {
+        "cut_m3": 109.86328124999383,
+        "fill_m3": 0.0
+      },
+      "lake": {
+        "cut_m3": 26614.954307983124,
+        "fill_m3": 29.373168945319133
+      },
+      "river": {
+        "cut_m3": 20642.365315948096,
+        "fill_m3": 10.621501132845879
+      },
+      "stream": {
+        "cut_m3": 462.34130859376984,
+        "fill_m3": 0.0
+      }
+    },
+    "rivers": {
+      "culvert_km": 0.0,
+      "streambed_km": 0.0,
+      "water_km": 0.40080460812218954
+    },
+    "streams": {
+      "culvert_km": 0.014,
+      "streambed_km": 0.0,
+      "water_km": 0.2163896721091741
+    }
+  }
 }

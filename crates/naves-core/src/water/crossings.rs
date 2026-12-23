@@ -92,6 +92,47 @@ pub struct WaterCrossing {
     pub kind: CrossingKind,
 }
 
+/// How many crossings of one sort of line (roads or railways) there are of each kind.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize)]
+pub struct CrossingCounts {
+    /// On a bridge of OpenStreetMap.
+    pub bridge: usize,
+    /// On a bridge Náves added.
+    pub added_bridge: usize,
+    /// Over a river that asked for a bridge and got none: the line keeps its own ground and the water stops beside it.
+    pub causeway: usize,
+    /// The water goes under the line.
+    pub culvert: usize,
+    /// Through the water.
+    pub ford: usize,
+}
+
+impl CrossingCounts {
+    /// The counts of the crossings of the railways (`rail`) or of the roads; `covered` says whether a bridge that Náves
+    /// was to add stands over the crossing.
+    #[must_use]
+    pub fn of(
+        crossings: &[WaterCrossing],
+        rail: bool,
+        covered: &dyn Fn(&WaterCrossing) -> bool,
+    ) -> CrossingCounts {
+        let mut counts = CrossingCounts::default();
+        for crossing in crossings.iter().filter(|c| c.rail == rail) {
+            let of_kind = match crossing.kind {
+                CrossingKind::Bridge { added: false } => &mut counts.bridge,
+                CrossingKind::Bridge { added: true } if covered(crossing) => {
+                    &mut counts.added_bridge
+                }
+                CrossingKind::Bridge { added: true } => &mut counts.causeway,
+                CrossingKind::Culvert => &mut counts.culvert,
+                CrossingKind::Ford => &mut counts.ford,
+            };
+            *of_kind = of_kind.saturating_add(1);
+        }
+        counts
+    }
+}
+
 /// One end of the interval of a reach that a crossing takes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SpanKind {

@@ -288,7 +288,7 @@ track has a solved profile (not in a tunnel); an abandoned line (a trackbed) get
 
 ## `[water]`
 
-How the water of the map is built. The water stage itself is off (`WATER_ENABLED` in
+How the [water](water.md) of the map is built. The water stage itself is off (`WATER_ENABLED` in
 `crates/naves-core/src/water.rs`), so nothing of it reaches a build yet and the section only sets what the stage will do
 once it is turned on. A project without the section has the defaults.
 

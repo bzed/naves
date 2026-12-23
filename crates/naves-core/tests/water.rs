@@ -26,7 +26,7 @@ use naves_core::profile::{CHANNEL_RANK, RAIL_RANK};
 use naves_core::project::Project;
 use naves_core::roadnet::NO_NODE;
 use naves_core::validate::{Rule, Violation};
-use naves_core::water::beds::{DEEP_CUT_M, Water, carve};
+use naves_core::water::beds::{BedKind, DEEP_CUT_M, Moved, Water, carve};
 use naves_core::water::crossings::ReachSpan;
 use naves_core::water::levels::{
     BACKWATER_REPORT_M, JOINT_M, LAKE_LOWER_MAX_M, Levels, RIVER_MAX_PITCH_DEG,
@@ -7552,5 +7552,66 @@ fn a_catalog_without_a_water_piece_is_reported_once_per_class() {
         surfaces.warnings[1].contains("no stream piece") && surfaces.warnings[1].contains("2#0"),
         "the stream's message is {:?}",
         surfaces.warnings[1]
+    );
+}
+
+#[test]
+fn the_carve_says_what_it_moved_of_every_kind_and_where_it_cut_deepest() {
+    // A river through a slope (a deep cutting), and beside it on flat ground of 100 m a lake: the cubic metres belong to
+    // the kind of water that moved them, they add up to the totals, and every water with a cut deeper than DEEP_CUT_M is
+    // told once, at its deepest vertex.
+    let base = grid(2.0, 200.0, |x, y| if x > 140.0 { 100.0 } else { 100.0 + y });
+    let mut net = net_of(vec![line_of(
+        "30#0",
+        WaterClass::River,
+        vec![(20.0, 20.0), (80.0, 20.0)],
+        [1, 2],
+    )]);
+    net.lakes
+        .push(lake_around("osm/way/20", (170.0, 150.0), 40.0));
+    let levels = beds_levels(&net, |_, _| 100.0, &[("osm/way/20", 100.0)]);
+    let (carved, _findings) = carve(
+        &base,
+        &net,
+        &levels,
+        &BTreeMap::new(),
+        DEFAULT_LAKE_DEPTH_M,
+        &LakePlanes::default(),
+    );
+    let of = |kind| carved.moved.get(&kind).copied().unwrap_or_default();
+    assert!(of(BedKind::River).cut_m3 > 0.0);
+    assert!(of(BedKind::Lake).cut_m3 > 0.0);
+    assert_eq!(of(BedKind::Creek), Moved::default());
+    assert_eq!(
+        carved.moved.len(),
+        4,
+        "every kind is listed: {:?}",
+        carved.moved
+    );
+    assert_close(carved.moved.values().map(|m| m.cut_m3).sum(), carved.cut_m3);
+    assert_close(
+        carved.moved.values().map(|m| m.fill_m3).sum(),
+        carved.fill_m3,
+    );
+    assert_eq!(carved.deep_cut_waters, 1);
+    let [deepest] = carved.deepest.as_slice() else {
+        panic!("one water cuts deep: {:?}", carved.deepest);
+    };
+    assert_eq!(
+        (deepest.water.as_str(), deepest.kind),
+        ("30#0", BedKind::River)
+    );
+    assert_close(deepest.depth_m, carved.deepest_cut_m);
+    let cell = |metres: f64| {
+        u32::try_from(
+            (0..101)
+                .find(|i| f64::from(*i) * 2.0 >= metres)
+                .unwrap_or(0),
+        )
+        .unwrap_or(0)
+    };
+    assert_close(
+        100.0 + deepest.y - vertex_at(&carved.heightmap, cell(deepest.x), cell(deepest.y)),
+        deepest.depth_m,
     );
 }

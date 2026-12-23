@@ -21,13 +21,14 @@ use naves_core::catalog::PieceCatalog;
 use naves_core::corridor::{Pt, WaterClass};
 use naves_core::heightmap::Heightmap;
 use naves_core::water::beds::carve;
+use naves_core::water::crossings::{ReachSpan, Spans};
 use naves_core::water::levels::{Levels, RIVER_MAX_PITCH_DEG, STREAM_MAX_PITCH_DEG};
 use naves_core::water::network::FlowNetwork;
 use naves_core::water::pieces::{
     PROFILE_ABOVE_M, RIVER_ORIGIN_BELOW_SURFACE_M, STREAM_ORIGIN_BELOW_SURFACE_M, Surfaces,
     lake_planes, surface_objects,
 };
-use waterfix::{bent_line, grid, levels_of, one_reach, water_catalog};
+use waterfix::{bent_line, dry_catalog, grid, levels_of, one_reach, water_catalog};
 
 /// The surfaces of `net` over `base`, the levels solved and the beds dug, as the build makes them.
 fn lay(net: &FlowNetwork, base: &Heightmap, catalog: &PieceCatalog) -> (Surfaces, Levels) {
@@ -914,4 +915,39 @@ fn a_river_with_one_open_side_reaches_to_the_top_half_width_and_a_stream_does_no
             );
         }
     }
+}
+
+#[test]
+fn the_lengths_of_a_reach_are_water_bed_and_culvert() {
+    // Water plan Task 8: what the pieces cover of a reach, what a crossing takes and what is left as a dry bed add up to
+    // the reach's length.
+    let base = grid(2.0, 800.0, |_, y| 500.0 - 0.01 * y);
+    let net = one_reach(
+        "1#0",
+        WaterClass::River,
+        20.0,
+        bent_line((400.0, 100.0), &[0.0], 300.0),
+    );
+    let catalog = water_catalog();
+    let levels = levels_of(&net, &base);
+    let planes = lake_planes(&base, &net, &levels, &catalog);
+    let (carved, _) = carve(&base, &net, &levels, &BTreeMap::new(), 3.0, &planes);
+    let lengths = |catalog: &PieceCatalog, spans: &Spans| {
+        let surfaces =
+            surface_objects(&carved.heightmap, &net, &levels, &planes, catalog, 7, spans);
+        surfaces.counts.lengths[&WaterClass::River]
+    };
+    let whole = lengths(&catalog, &BTreeMap::new());
+    assert!((whole.water_m - 300.0).abs() < 2.0, "{whole:?}");
+    assert!(whole.bed_m < 2.0, "{whole:?}");
+    assert_eq!(whole.culvert_m, 0.0);
+    let spans = BTreeMap::from([("1#0".to_string(), vec![ReachSpan::left_out(100.0, 150.0)])]);
+    let cut = lengths(&catalog, &spans);
+    assert!((cut.culvert_m - 50.0).abs() < 1e-9, "{cut:?}");
+    assert!((cut.water_m + cut.bed_m + cut.culvert_m - 300.0).abs() < 1e-9);
+    assert!(cut.water_m > 240.0, "{cut:?}");
+    // a catalog with no piece for the class leaves the whole reach a bed
+    let empty = lengths(&dry_catalog(), &BTreeMap::new());
+    assert_eq!((empty.water_m, empty.culvert_m), (0.0, 0.0));
+    assert!((empty.bed_m - 300.0).abs() < 1e-9, "{empty:?}");
 }

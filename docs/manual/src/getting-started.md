@@ -880,7 +880,7 @@ whole, so that the track keeps its 6 m to the road's edge with the road's own ve
 
 - **Roads give way first.** A road beside a track is moved off its line by as much as the room needs, at most 20 m in
   any direction; a junction of moved roads moves with them, no further than the road at it with the least move left. A
-  stream or a river would move too, once the water stage exists.
+  stream or a river does not move yet.
 - **Then the railway moves as a whole.** Where a group of lines still lacks more than 20 m² of room, the railway of the
   group is solved again with its track free as one line: it bends away from the roads with a taper at its ends, by at most
   8 m, and the stretches joined to it through plain two-way nodes bend with it (a switch ends the chain and stays fixed), and the track is fitted again on the moved line. The move is kept only where that fit leaves out no stretch and

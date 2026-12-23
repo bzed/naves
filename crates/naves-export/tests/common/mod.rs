@@ -2187,6 +2187,20 @@ fn difference_at(
                 )
             });
         }
+        (Value::Object(a), Value::Object(b)) => {
+            let only = |one: &serde_json::Map<String, Value>,
+                        other: &serde_json::Map<String, Value>| {
+                one.keys()
+                    .filter(|key| !other.contains_key(*key))
+                    .cloned()
+                    .collect::<Vec<_>>()
+            };
+            return Some(format!(
+                "{at} differs: keys only in the golden {:?}, only in the build {:?}",
+                only(a, b),
+                only(b, a)
+            ));
+        }
         _ => golden == built,
     };
     (!same).then(|| format!("{at} differs\n  golden: {golden}\n  build:  {built}"))

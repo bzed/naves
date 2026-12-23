@@ -100,6 +100,57 @@ pub const BANK_BUILD_MAX_M: f64 = 1.0;
 /// ground is the ground's and not the bed's.
 pub const HELD_TOL_M: f64 = 0.05;
 
+/// How many of the deepest cuts [`Carved::deepest`] holds.
+pub const DEEPEST_CUTS: usize = 10;
+
+/// The kind of water whose bed moved the ground at a vertex.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum BedKind {
+    /// The bed and the banks of a river.
+    River,
+    /// Those of a stream.
+    Stream,
+    /// Those of a creek.
+    Creek,
+    /// The bed and the shore of a lake, and the ground its planes raised.
+    Lake,
+}
+
+impl BedKind {
+    fn of(class: WaterClass) -> BedKind {
+        match class {
+            WaterClass::River => BedKind::River,
+            WaterClass::Stream => BedKind::Stream,
+            WaterClass::Creek => BedKind::Creek,
+        }
+    }
+}
+
+/// What the carve dug away and built up for one kind of water, in cubic metres.
+#[derive(Debug, Clone, Copy, Default, PartialEq, serde::Serialize)]
+pub struct Moved {
+    /// Dug away.
+    pub cut_m3: f64,
+    /// Built up.
+    pub fill_m3: f64,
+}
+
+/// The deepest cut of one reach or lake.
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub struct DeepCut {
+    /// Where, in map metres.
+    pub x: f64,
+    /// Where, in map metres.
+    pub y: f64,
+    /// How far under the original ground, in metres.
+    pub depth_m: f64,
+    /// The id of the reach or the lake.
+    pub water: String,
+    /// Its kind.
+    pub kind: BedKind,
+}
+
 /// What [`carve`] made: the terrain with its beds, and what the carve took and set.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Carved {
@@ -127,6 +178,13 @@ pub struct Carved {
     pub deep_cuts: usize,
     /// The deepest cut of the map, in metres: 0 where nothing was cut that deep.
     pub deepest_cut_m: f64,
+    /// [`Carved::cut_m3`] and [`Carved::fill_m3`] by the kind of water that moved the ground; every kind has an entry.
+    pub moved: BTreeMap<BedKind, Moved>,
+    /// How many reaches and lakes have a vertex cut deeper than [`DEEP_CUT_M`].
+    pub deep_cut_waters: usize,
+    /// The deepest vertex of the [`DEEPEST_CUTS`] reaches and lakes that cut deepest, deeper than [`DEEP_CUT_M`], deepest
+    /// first: one place for each water, so that one cutting is not the whole list.
+    pub deepest: Vec<DeepCut>,
 }
 
 /// Digs the beds of `net` into `base` (spec 2026-11-28, 5.4 and 5.7): a channel along every reach [`Levels`] has a bank
@@ -166,16 +224,22 @@ pub fn carve(
         lake: BTreeSet::new(),
         raised: BTreeSet::new(),
         ring: BTreeMap::new(),
+        waters: Vec::new(),
+        owner: BTreeMap::new(),
     };
     // no bed of another reach is dug into the channel a culvert's span covers
     let culverts = culvert_vertices(base, net, spans, cell);
     for reach in &net.reaches {
         let out = spans.get(&reach.id).map_or(&[][..], Vec::as_slice);
+        bed.water(&reach.id, BedKind::of(reach.class));
         dig_reach(base, reach, levels, cell, (out, &culverts), &mut bed);
     }
     for lake in &net.lakes {
+        bed.water(&lake.id, BedKind::Lake);
         dig_lake(base, lake, levels, depth, cell, &mut bed);
     }
+    // a plane only raises ground, and which lake's it is is not told
+    bed.water("", BedKind::Lake);
     raise_by_planes(base, planes, &mut bed);
     // what still lies under the water of a lake, from the ground as it ends up
     let leaks = lake_leaks(base, net, levels, planes, &|vertex| {
@@ -184,11 +248,8 @@ pub fn carve(
     // the lowest claim wins a vertex, which `Bed::claim` already keeps: the ground is written once per vertex
     let mut heightmap = base.clone();
     let mut held = vec![false; size.saturating_mul(size)];
-    let mut cut_m3 = 0.0_f64;
-    let mut fill_m3 = 0.0_f64;
-    let mut deep_cuts = 0_usize;
-    let mut deepest_cut_m = 0.0_f64;
     let area_m2 = cell * cell;
+    let mut tally = Tally::new();
     for (&vertex, &target) in &bed.targets {
         let in_channel = bed.inside.contains(&vertex);
         let Some(&ground) = base.h.get(vertex) else {
@@ -199,15 +260,7 @@ pub fn carve(
             continue;
         }
         let cut = ground - target;
-        if cut > 0.0 {
-            cut_m3 += cut * area_m2;
-            if cut > DEEP_CUT_M {
-                deep_cuts = deep_cuts.saturating_add(1);
-                deepest_cut_m = deepest_cut_m.max(cut);
-            }
-        } else {
-            fill_m3 += -cut * area_m2;
-        }
+        tally.add(&bed, vertex, cut, area_m2);
         // the bed and its banks keep their ground; the cutting above the top of the banks does not, so a road or a rail
         // beside the channel shapes it as it needs (ruling I3)
         if in_channel
@@ -246,15 +299,103 @@ pub fn carve(
             heightmap,
             held,
             narrow: bed.narrow,
-            cut_m3,
-            fill_m3,
+            cut_m3: tally.cut_m3,
+            fill_m3: tally.fill_m3,
             strips: bed.strips,
             ring,
-            deep_cuts,
-            deepest_cut_m,
+            deep_cuts: tally.deep_cuts,
+            deepest_cut_m: tally.deepest_cut_m,
+            moved: tally.moved,
+            deep_cut_waters: tally.deep.len(),
+            deepest: deepest_cuts(&tally.deep, &bed.waters, size, cell),
         },
         found,
     )
+}
+
+/// What the carve moved, vertex by vertex.
+struct Tally {
+    cut_m3: f64,
+    fill_m3: f64,
+    deep_cuts: usize,
+    deepest_cut_m: f64,
+    moved: BTreeMap<BedKind, Moved>,
+    /// The deepest vertex of every water that cuts deep, by its index in [`Bed::waters`].
+    deep: BTreeMap<usize, (f64, usize)>,
+}
+
+impl Tally {
+    fn new() -> Tally {
+        let kinds = [
+            BedKind::River,
+            BedKind::Stream,
+            BedKind::Creek,
+            BedKind::Lake,
+        ];
+        Tally {
+            cut_m3: 0.0,
+            fill_m3: 0.0,
+            deep_cuts: 0,
+            deepest_cut_m: 0.0,
+            moved: kinds.into_iter().map(|k| (k, Moved::default())).collect(),
+            deep: BTreeMap::new(),
+        }
+    }
+
+    /// Counts `vertex`, lowered by `cut` metres (raised where negative), for the water whose claim holds it.
+    fn add(&mut self, bed: &Bed, vertex: usize, cut: f64, area_m2: f64) {
+        let (cut_m3, fill_m3) = (cut.max(0.0) * area_m2, (-cut).max(0.0) * area_m2);
+        self.cut_m3 += cut_m3;
+        self.fill_m3 += fill_m3;
+        let water = bed.owner.get(&vertex).copied().unwrap_or_default();
+        if let Some(of_kind) = bed
+            .waters
+            .get(water)
+            .and_then(|(_, kind)| self.moved.get_mut(kind))
+        {
+            of_kind.cut_m3 += cut_m3;
+            of_kind.fill_m3 += fill_m3;
+        }
+        if cut > DEEP_CUT_M {
+            self.deep_cuts = self.deep_cuts.saturating_add(1);
+            self.deepest_cut_m = self.deepest_cut_m.max(cut);
+            let worst = self.deep.entry(water).or_insert((cut, vertex));
+            if cut > worst.0 {
+                *worst = (cut, vertex);
+            }
+        }
+    }
+}
+
+/// The [`DEEPEST_CUTS`] deepest of the vertices `deep`, one for each water, deepest first.
+fn deepest_cuts(
+    deep: &BTreeMap<usize, (f64, usize)>,
+    waters: &[(String, BedKind)],
+    size: usize,
+    cell: f64,
+) -> Vec<DeepCut> {
+    let mut cuts: Vec<DeepCut> = deep
+        .iter()
+        .filter_map(|(&water, &(depth_m, vertex))| {
+            let (id, kind) = waters.get(water)?;
+            let col = u32::try_from(vertex.checked_rem(size)?).ok()?;
+            let row = u32::try_from(vertex.checked_div(size)?).ok()?;
+            Some(DeepCut {
+                x: f64::from(col) * cell,
+                y: f64::from(row) * cell,
+                depth_m,
+                water: id.clone(),
+                kind: *kind,
+            })
+        })
+        .collect();
+    cuts.sort_by(|a, b| {
+        b.depth_m
+            .total_cmp(&a.depth_m)
+            .then_with(|| a.water.cmp(&b.water))
+    });
+    cuts.truncate(DEEPEST_CUTS);
+    cuts
 }
 
 /// A place of the ring `outline` that lies on the map `base`, in its own metres: the first of its points the map holds, or
@@ -652,9 +793,18 @@ struct Bed {
     /// The vertices of the crest of a bank that lie beyond the channel's own top width, with the surface of the water they
     /// keep in: the water does not hold them, and a road or a track may shape them (review finding N9).
     ring: BTreeMap<usize, f64>,
+    /// The reaches and lakes dug so far, with their kinds: the last one is being dug.
+    waters: Vec<(String, BedKind)>,
+    /// The water (an index of [`Bed::waters`]) whose claim holds each claimed vertex.
+    owner: BTreeMap<usize, usize>,
 }
 
 impl Bed {
+    /// Starts the claims of the water `id`.
+    fn water(&mut self, id: &str, kind: BedKind) {
+        self.waters.push((id.to_string(), kind));
+    }
+
     /// The ground of `vertex` as the carve leaves it: its claim, or its own ground where nothing claimed it.
     fn ground(&self, base: &Heightmap, vertex: usize) -> Option<f64> {
         self.targets
@@ -669,12 +819,14 @@ impl Bed {
             return;
         }
         match self.targets.get_mut(&vertex) {
-            Some(have) if *have <= height => {}
+            Some(have) if *have <= height => return,
             Some(have) => *have = height,
             None => {
                 self.targets.insert(vertex, height);
             }
         }
+        self.owner
+            .insert(vertex, self.waters.len().saturating_sub(1));
     }
 
     /// Claims `vertex` at `height` only where that lies below its own ground: the cutting and the shore only dig, and

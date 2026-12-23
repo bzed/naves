@@ -29,6 +29,7 @@ use crate::water::BANK_FREEBOARD_M;
 use crate::water::crossings::{ReachSpan, SpanKind};
 use crate::water::levels::{Levels, RIVER_MAX_PITCH_DEG, STREAM_MAX_PITCH_DEG};
 use crate::water::network::Reach;
+use crate::water::pieces::Lengths;
 
 /// What a metre of surface over the profile (past [`PROFILE_ABOVE_M`]) or under it (past [`PROFILE_BELOW_M`]) costs per
 /// metre of length, in objects: 0.5 m over the profile along 10 m costs 50 pieces, and a hundredth of a metre over the
@@ -952,6 +953,45 @@ const ACROSS_STEP_M: f64 = 0.5;
 
 /// The box around a laid piece, with the indices of its reach and of itself there.
 type PieceBox = GeomWithData<Rectangle<[f64; 2]>, (usize, usize)>;
+
+/// How much of `reach` the pieces of `sheet` cover, how much `spans` leave out, and how much is left as a bed: the three
+/// add up to the reach's length. Where a piece reaches into a span, the metre counts as the span's.
+pub(super) fn lengths(reach: &Reach, sheet: &Sheet, spans: &[ReachSpan]) -> Lengths {
+    let total = line_length(&reach.points);
+    if !total.is_finite() {
+        return Lengths::default();
+    }
+    let left_out = spans
+        .iter()
+        .filter(|span| span.kind == SpanKind::LeftOut)
+        .map(|span| (span.from_m, span.to_m));
+    let culvert_m = covered_m(left_out.clone(), total);
+    let either_m = covered_m(
+        left_out.chain(sheet.pieces.iter().map(|piece| piece.arc)),
+        total,
+    );
+    Lengths {
+        water_m: (either_m - culvert_m).max(0.0),
+        bed_m: (total - either_m).max(0.0),
+        culvert_m,
+    }
+}
+
+/// The metres of `0..total` that lie in any of `intervals`.
+fn covered_m(intervals: impl Iterator<Item = (f64, f64)>, total: f64) -> f64 {
+    let mut sorted: Vec<(f64, f64)> = intervals
+        .map(|(from, to)| (from.max(0.0), to.min(total)))
+        .filter(|(from, to)| from < to)
+        .collect();
+    sorted.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut covered = 0.0;
+    let mut reached = 0.0_f64;
+    for (from, to) in sorted {
+        covered += (to - from.max(reached)).max(0.0);
+        reached = reached.max(to);
+    }
+    covered
+}
 
 /// The [`Rule::WaterLeak`] finding of each reach, in the order of `reaches` and their `sheets`. A place at an end of one
 /// reach that lies under another piece of water, no lower than [`COVER_TOL_M`] under it, is not open.

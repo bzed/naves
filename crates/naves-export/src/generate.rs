@@ -24,6 +24,7 @@ use naves_core::checks::{DriveState, PieceCheck, check_roads_on_terrain, check_w
 use naves_core::conform::{
     AreaPatch, Conformed, LevelPatch, buried_in_decks, conform_held, floating_posts,
 };
+use naves_core::corridor::WaterClass;
 use naves_core::culvert::pipe_objects;
 use naves_core::dem::Dem;
 use naves_core::dips::{Dip, DipAction, decide, find_dips};
@@ -96,6 +97,8 @@ use naves_core::validate::{
 };
 use naves_core::vegetation::{VEGETATION_ENABLED, VegetationReport};
 use naves_core::water::WATER_CLEARANCE_M;
+use naves_core::water::beds::{BedKind, DeepCut, Moved};
+use naves_core::water::crossings::CrossingCounts;
 use naves_formats::osm::OsmData;
 use serde::Serialize;
 
@@ -547,6 +550,8 @@ pub struct Generated {
     pub vegetation_tilts: Vec<Tilt>,
     /// What the vegetation stage did; `None` when the stage is off.
     pub vegetation_report: Option<VegetationReport>,
+    /// The measures of the water stage; `None` with the stage off or with no water on the map.
+    pub water_report: Option<WaterReport>,
 }
 
 /// The roads of a project: nothing when it has none.
@@ -1197,6 +1202,8 @@ fn water_plan(
         crossings: Vec::new(),
         spans: BTreeMap::new(),
         fords: Vec::new(),
+        beds: None,
+        crossing_counts: CrossingsReport::default(),
         features: input.features,
         ford_ways: input.ford_ways,
     }
@@ -1355,6 +1362,10 @@ fn take_spans(
     let taken = naves_core::water::crossings::leave_out(&plan.crossings, &crossed, &covered);
     let causeways = causeway_findings(&plan.crossings, refused, &covered);
     plan.findings.extend(causeways);
+    plan.crossing_counts = CrossingsReport {
+        road: CrossingCounts::of(&plan.crossings, false, &covered),
+        rail: CrossingCounts::of(&plan.crossings, true, &covered),
+    };
     progress(&crossing_report(&plan.crossings, &taken));
     plan.spans = taken.spans;
     plan.fords = taken.fords;
@@ -2458,6 +2469,137 @@ fn model_length(catalog: &PieceCatalog, family: naves_core::catalog::Family) -> 
     longest_bridge(catalog, family).map(|model| model.length)
 }
 
+/// The metres of the reaches of one class in kilometres.
+#[derive(Debug, Clone, Copy, Default, PartialEq, serde::Serialize)]
+pub struct LineKm {
+    /// With water pieces.
+    pub water_km: f64,
+    /// Dug, with no water piece.
+    pub streambed_km: f64,
+    /// Left out under a road or a railway, or drawn in a culvert.
+    pub culvert_km: f64,
+}
+
+/// The crossings of the roads and of the railways with the water.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize)]
+pub struct CrossingsReport {
+    /// Of roads and paths.
+    pub road: CrossingCounts,
+    /// Of railways.
+    pub rail: CrossingCounts,
+}
+
+/// What the water stage came to, `water` of `build/report.json`; only a build with the stage on and water on its map
+/// has it.
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub struct WaterReport {
+    /// The rivers and canals.
+    pub rivers: LineKm,
+    /// The streams.
+    pub streams: LineKm,
+    /// The creeks, ditches and drains.
+    pub creeks: LineKm,
+    /// The lakes, ponds and reservoirs.
+    pub lakes: usize,
+    /// How many of them have a water plane.
+    pub lakes_with_plane: usize,
+    /// The ground the beds moved, in cubic metres, by the kind of water.
+    pub moved_m3: BTreeMap<BedKind, Moved>,
+    /// How many terrain vertices are cut deeper than [`naves_core::water::beds::DEEP_CUT_M`].
+    pub deep_cut_vertices: usize,
+    /// How many reaches and lakes have such a vertex.
+    pub deep_cut_waters: usize,
+    /// The deepest place of each of the ten waters that cut deepest.
+    pub deepest_cuts: Vec<DeepCut>,
+    /// The crossings by kind.
+    pub crossings: CrossingsReport,
+}
+
+/// What of the carve the report needs: the plan outlives the carved terrain.
+#[derive(Debug, Clone)]
+struct BedFigures {
+    moved: BTreeMap<BedKind, Moved>,
+    deep_cuts: usize,
+    deep_cut_waters: usize,
+    deepest: Vec<DeepCut>,
+}
+
+impl WaterReport {
+    /// The measures of the plan and of the pieces that were laid; nothing is read off the map again.
+    fn of(plan: &WaterPlan, pieces: &naves_core::water::pieces::Counts) -> WaterReport {
+        let km = |class| {
+            let lengths = pieces.lengths.get(&class).copied().unwrap_or_default();
+            LineKm {
+                water_km: lengths.water_m / 1000.0,
+                streambed_km: lengths.bed_m / 1000.0,
+                culvert_km: lengths.culvert_m / 1000.0,
+            }
+        };
+        let beds = plan.beds.as_ref();
+        WaterReport {
+            rivers: km(WaterClass::River),
+            streams: km(WaterClass::Stream),
+            creeks: km(WaterClass::Creek),
+            lakes: plan.network.lakes.iter().filter(|l| l.has_level()).count(),
+            lakes_with_plane: pieces.lakes_with_plane,
+            moved_m3: beds.map(|b| b.moved.clone()).unwrap_or_default(),
+            deep_cut_vertices: beds.map_or(0, |b| b.deep_cuts),
+            deep_cut_waters: beds.map_or(0, |b| b.deep_cut_waters),
+            deepest_cuts: beds.map(|b| b.deepest.clone()).unwrap_or_default(),
+            crossings: plan.crossing_counts,
+        }
+    }
+
+    /// The measures as lines of the build's log.
+    #[must_use]
+    pub fn log_lines(&self) -> Vec<String> {
+        let km = |name: &str, l: LineKm| {
+            format!(
+                "{name} {:.2} km water, {:.2} km streambed, {:.2} km culvert",
+                l.water_km, l.streambed_km, l.culvert_km
+            )
+        };
+        let mut lines = vec![format!(
+            "Water measures: {}; {}; {}; {} of {} lakes with a plane",
+            km("rivers", self.rivers),
+            km("streams", self.streams),
+            km("creeks", self.creeks),
+            self.lakes_with_plane,
+            self.lakes
+        )];
+        let moved: Vec<String> = self
+            .moved_m3
+            .iter()
+            .map(|(kind, m)| format!("{kind:?} {:.0} cut {:.0} fill", m.cut_m3, m.fill_m3))
+            .collect();
+        lines.push(format!(
+            "Water measures: m3 {}; {} vertices of {} waters cut deeper than {:.0} m",
+            moved.join(", "),
+            self.deep_cut_vertices,
+            self.deep_cut_waters,
+            naves_core::water::beds::DEEP_CUT_M
+        ));
+        lines.extend(self.deepest_cuts.iter().map(|cut| {
+            format!(
+                "Water measures: cut {:.1} m at ({:.0}, {:.0}), {:?} {}",
+                cut.depth_m, cut.x, cut.y, cut.kind, cut.water
+            )
+        }));
+        let of = |c: CrossingCounts| {
+            format!(
+                "{} bridge, {} added bridge, {} causeway, {} culvert, {} ford",
+                c.bridge, c.added_bridge, c.causeway, c.culvert, c.ford
+            )
+        };
+        lines.push(format!(
+            "Water measures: crossings road {}; rail {}",
+            of(self.crossings.road),
+            of(self.crossings.rail)
+        ));
+        lines
+    }
+}
+
 /// The water of the build's map as the water stage reads it before the corridor step (water plan Task 5, ruling 8): the
 /// flow network of its waterways and areas, and what reading it found.
 pub struct WaterIn {
@@ -2500,6 +2642,10 @@ pub struct WaterPlan {
     pub features: Vec<Feature>,
     /// As in [`WaterIn::ford_ways`].
     pub ford_ways: BTreeSet<i64>,
+    /// What the carve moved, for the report.
+    beds: Option<BedFigures>,
+    /// The crossings by kind, counted once the bridges are built.
+    crossing_counts: CrossingsReport,
 }
 
 impl WaterPlan {
@@ -7226,6 +7372,12 @@ impl Dug {
         let mut plan = plan;
         if let Some(plan) = plan.as_mut() {
             plan.findings.extend(findings);
+            plan.beds = carved.as_ref().map(|carved| BedFigures {
+                moved: carved.moved.clone(),
+                deep_cuts: carved.deep_cuts,
+                deep_cut_waters: carved.deep_cut_waters,
+                deepest: carved.deepest.clone(),
+            });
         }
         Dug { plan, carved }
     }
@@ -9402,6 +9554,14 @@ pub(crate) fn generate_in_pool(
             &plan.spans,
         ))
     });
+    let water_report = roads
+        .water
+        .as_ref()
+        .zip(water_surfaces.as_ref())
+        .map(|(plan, surfaces)| WaterReport::of(plan, &surfaces.counts));
+    for line in water_report.iter().flat_map(WaterReport::log_lines) {
+        progress(&line);
+    }
     let placed_edits = apply_object_edits(
         &mut generated,
         resolved,
@@ -9934,6 +10094,7 @@ pub(crate) fn generate_in_pool(
         vegetation_heights,
         vegetation_tilts,
         vegetation_report,
+        water_report,
     })
 }
 
@@ -10266,6 +10427,9 @@ mod tests {
             ring: vec![(5, 101.0)],
             deep_cuts: 0,
             deepest_cut_m: 0.0,
+            moved: BTreeMap::new(),
+            deep_cut_waters: 0,
+            deepest: Vec::new(),
         };
         ring_findings(&carved, &flat(final_height), &[])
     }

@@ -205,6 +205,17 @@ pub struct Level {
     pub pitch: f64,
 }
 
+/// The metres of the reaches of one class, by what is on them: they add up to the length of those reaches.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Lengths {
+    /// Covered by water pieces.
+    pub water_m: f64,
+    /// A bed with no water piece over it.
+    pub bed_m: f64,
+    /// Left out for a crossing or a `tunnel=culvert` run.
+    pub culvert_m: f64,
+}
+
 /// What the pieces of a map came to, for the report of the stage (water plan Task 8).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Counts {
@@ -214,6 +225,10 @@ pub struct Counts {
     pub stones: usize,
     /// How many lake planes there are.
     pub planes: usize,
+    /// How many lakes have at least one plane.
+    pub lakes_with_plane: usize,
+    /// The metres of the reaches, by class; a class with no reach has no entry.
+    pub lengths: BTreeMap<WaterClass, Lengths>,
     /// How many joints of the pieces are a step deeper than [`STEP_JOINT_M`].
     pub steps: usize,
     /// How many findings the pieces made ([`crate::validate::Rule::WaterLeak`], [`crate::validate::Rule::RiverWiderThanPieces`]).
@@ -312,6 +327,9 @@ fn lay_planes(
         let Some(&level) = levels.lake_level.get(&lake.id) else {
             continue;
         };
+        if planes.of_lake(&lake.id).next().is_some() {
+            out.counts.lakes_with_plane = out.counts.lakes_with_plane.saturating_add(1);
+        }
         for (slot, plane) in planes.of_lake(&lake.id).enumerate() {
             let slot = u32::try_from(slot).unwrap_or(u32::MAX);
             let scale = if plane_width.is_finite() && plane_width > 0.0 {
@@ -490,6 +508,14 @@ pub fn surface_objects(
         }
         out.counts.stones = out.counts.stones.saturating_add(part.counts.stones);
         out.counts.steps = out.counts.steps.saturating_add(part.counts.steps);
+    }
+    for (reach, sheet) in net.reaches.iter().zip(&sheets) {
+        let taken = spans.get(&reach.id).map_or(&[][..], Vec::as_slice);
+        let of_reach = reaches::lengths(reach, sheet, taken);
+        let of_class = out.counts.lengths.entry(reach.class).or_default();
+        of_class.water_m += of_reach.water_m;
+        of_class.bed_m += of_reach.bed_m;
+        of_class.culvert_m += of_reach.culvert_m;
     }
     // the planes of the lakes, at one level each; what the plan said of them (a cap, a catalog with no plane) is the stage's
     out.warnings.extend(planes.warnings.iter().cloned());

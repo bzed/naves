@@ -2061,3 +2061,82 @@ fn road_in_water_uses_the_carved_beds() {
         told.iter().map(|&at| (at, lowered(at))).collect::<Vec<_>>()
     );
 }
+
+/// Water plan Task 8: the measures of a build with water, in `build/report.json` and in the log; a build without water
+/// has none of them.
+#[test]
+fn the_report_holds_the_water_measures_only_with_the_stage_on() {
+    let report_of = |project: fn(&std::path::Path) -> naves_core::project::Project, water| {
+        let (_dir, env, proj) = setup();
+        project(&proj);
+        let log = std::cell::RefCell::new(Vec::<String>::new());
+        let stages = Stages {
+            water,
+            ..Stages::DEFAULT
+        };
+        naves_export::build::build_with(&proj, &env.tools(), stages, &|line| {
+            log.borrow_mut().push(line.to_string());
+        })
+        .unwrap();
+        (common::read_report(&proj), log.into_inner())
+    };
+    let (off, log) = report_of(project_water, false);
+    assert!(off.get("water").is_none(), "{off}");
+    assert!(log.iter().all(|line| !line.starts_with("Water measures")));
+    let (on, log) = report_of(project_water, true);
+    let water = &on["water"];
+    let km = |class: &str, what: &str| water[class][what].as_f64().unwrap();
+    for class in ["rivers", "streams", "creeks"] {
+        for what in ["water_km", "streambed_km", "culvert_km"] {
+            assert!(km(class, what) >= 0.0, "{water}");
+        }
+    }
+    assert!(km("rivers", "water_km") > 0.1, "{water}");
+    assert!(water["lakes"].as_u64().unwrap() >= water["lakes_with_plane"].as_u64().unwrap());
+    assert!(water["lakes_with_plane"].as_u64().unwrap() >= 1, "{water}");
+    for kind in ["river", "stream", "creek", "lake"] {
+        assert!(water["moved_m3"][kind]["cut_m3"].is_number(), "{water}");
+        assert!(water["moved_m3"][kind]["fill_m3"].is_number(), "{water}");
+    }
+    let deepest = water["deepest_cuts"].as_array().unwrap();
+    assert!(deepest.len() <= 10);
+    assert!(water["deep_cut_vertices"].as_u64().unwrap() >= deepest.len() as u64);
+    for cut in deepest {
+        for key in ["x", "y", "depth_m", "water", "kind"] {
+            assert!(!cut[key].is_null(), "{cut}");
+        }
+    }
+    for line in ["road", "rail"] {
+        for kind in ["bridge", "added_bridge", "causeway", "culvert", "ford"] {
+            assert!(water["crossings"][line][kind].is_u64(), "{water}");
+        }
+    }
+    assert!(
+        log.iter().any(|line| line.starts_with("Water measures:")),
+        "{log:?}"
+    );
+    // crossings that are known: a ford, culverts and a rail over a river and a stream
+    let (crossed, _) = report_of(|proj| common::project_water_crossings(proj, true), true);
+    let road = &crossed["water"]["crossings"]["road"];
+    assert!(road["ford"].as_u64().unwrap() >= 1, "{road}");
+    assert!(road["culvert"].as_u64().unwrap() >= 1, "{road}");
+    // a river with no room for a bridge: the road goes over on a causeway, not on an added bridge
+    let (short, _) = report_of(
+        |proj| {
+            common::project_water_bridges(
+                proj,
+                common::Bridges {
+                    short: true,
+                    ..common::Bridges::default()
+                },
+            )
+        },
+        true,
+    );
+    let road = &short["water"]["crossings"]["road"];
+    assert_eq!(
+        (road["causeway"].as_u64(), road["added_bridge"].as_u64()),
+        (Some(1), Some(0)),
+        "{road}"
+    );
+}
