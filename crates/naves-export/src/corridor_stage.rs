@@ -1566,14 +1566,7 @@ pub fn run(
         held,
     );
     if let Some(network) = held.network {
-        let bridges = built
-            .stretches
-            .iter()
-            .chain(&rails.stretches)
-            .filter(|stretch| stretch.bridge)
-            .map(|stretch| stretch.id.as_str())
-            .collect();
-        water_holds(&mut group_members, network, &bridges);
+        water_holds(&mut group_members, network);
         mark_crossing_zones(&mut group_members);
     }
     let member_holds: BTreeMap<String, Vec<Hold>> = group_members
@@ -2141,9 +2134,8 @@ const WATER_HOLD_M: f64 = 10.0;
 
 /// The holds of the water members (spec 8): a reach in a river area whole; the last [`WATER_HOLD_M`] at a lake's shore, at
 /// a node a culvert shares and either side of a waterfall, a weir, a dam, a lock gate or a ford; and, where a road or a
-/// railway crosses water, [`PLAN_CROSSING_END_M`] either side of the place on both lines, as two crossing lines are held,
-/// [`PLAN_BRIDGE_HOLD_M`] where the road or railway is a bridge (`bridges`, by id) there.
-fn water_holds(members: &mut [Member], network: &FlowNetwork, bridges: &BTreeSet<&str>) {
+/// railway crosses water, [`PLAN_CROSSING_END_M`] either side of the place on both lines, as two crossing lines are held.
+fn water_holds(members: &mut [Member], network: &FlowNetwork) {
     let reaches: BTreeMap<&str, &Reach> = network
         .reaches
         .iter()
@@ -2203,7 +2195,7 @@ fn water_holds(members: &mut [Member], network: &FlowNetwork, bridges: &BTreeSet
         }
         member.holds.extend(found);
     }
-    hold_water_crossings(members, network, bridges);
+    hold_water_crossings(members, network);
 }
 
 /// The box of a line: least x, least y, greatest x, greatest y.
@@ -2218,9 +2210,8 @@ fn box_of(line: &[Pt]) -> MemberBox {
 }
 
 /// The holds where a road or a railway crosses a reach, culvert or not, [`PLAN_CROSSING_END_M`] either side on both lines,
-/// or [`PLAN_BRIDGE_HOLD_M`] where it crosses on a bridge of `bridges`, so that the crossing stands where its bridge or
-/// culvert goes.
-fn hold_water_crossings(members: &mut [Member], network: &FlowNetwork, bridges: &BTreeSet<&str>) {
+/// so that the crossing stands where its bridge or culvert goes.
+fn hold_water_crossings(members: &mut [Member], network: &FlowNetwork) {
     let lines: Vec<(usize, (f64, f64, f64, f64))> = members
         .iter()
         .enumerate()
@@ -2233,7 +2224,7 @@ fn hold_water_crossings(members: &mut [Member], network: &FlowNetwork, bridges: 
         .filter(|(_, m)| m.kind == Kind::Water)
         .map(|(i, m)| (m.id.as_str(), i))
         .collect();
-    let mut holds: Vec<(usize, Pt, String, f64)> = Vec::new();
+    let mut holds: Vec<(usize, Pt, String)> = Vec::new();
     for reach in &network.reaches {
         let of = box_of(&reach.points);
         for &(i, other) in &lines {
@@ -2243,28 +2234,23 @@ fn hold_water_crossings(members: &mut [Member], network: &FlowNetwork, bridges: 
             let Some(member) = members.get(i) else {
                 continue;
             };
-            let end_m = if bridges.contains(member.id.as_str()) {
-                PLAN_BRIDGE_HOLD_M
-            } else {
-                PLAN_CROSSING_END_M
-            };
             for at in lines_cross_at(&member.line, &reach.points) {
-                holds.push((i, at, reach.id.clone(), end_m));
+                holds.push((i, at, reach.id.clone()));
                 if let Some(&w) = water.get(reach.id.as_str()) {
-                    holds.push((w, at, member.id.clone(), end_m));
+                    holds.push((w, at, member.id.clone()));
                 }
             }
         }
     }
-    for (i, at, by, end_m) in holds {
+    for (i, at, by) in holds {
         let Some(member) = members.get_mut(i) else {
             continue;
         };
         let along = along_line(&member.line, at);
         let length = polyline_length(&member.line);
         member.holds.push(Hold {
-            from_m: (along - end_m).max(0.0),
-            to_m: (along + end_m).min(length),
+            from_m: (along - PLAN_CROSSING_END_M).max(0.0),
+            to_m: (along + PLAN_CROSSING_END_M).min(length),
             cause: Cause::Crossing,
             by,
         });
@@ -5581,7 +5567,7 @@ mod tests {
                 12.0,
             ),
         ];
-        water_holds(&mut members, &network, &BTreeSet::new());
+        water_holds(&mut members, &network);
         for member in &members {
             assert!(
                 member
@@ -5592,56 +5578,6 @@ mod tests {
                 member.id,
                 member.holds
             );
-        }
-    }
-
-    /// The half of a hold along `member` for the crossing of its partner.
-    fn crossing_hold_of(member: &Member) -> (f64, f64) {
-        let hold = member
-            .holds
-            .iter()
-            .find(|hold| hold.cause == Cause::Crossing);
-        hold.map_or((0.0, 0.0), |hold| (hold.from_m, hold.to_m))
-    }
-
-    #[test]
-    fn a_crossing_of_water_under_a_bridge_holds_25_m_on_both() {
-        let channel = naves_core::corridor::Channel::of(WaterClass::Stream, None);
-        let network = FlowNetwork {
-            reaches: vec![Reach {
-                id: "60#0".to_owned(),
-                class: WaterClass::Stream,
-                points: along_x(0.0, 100.0, 0.0),
-                channel,
-                nodes: [10, 11],
-                in_area: false,
-                downstream: None,
-                steps: Vec::new(),
-                culverts: Vec::new(),
-                cut: false,
-            }],
-            lakes: Vec::new(),
-            confluences: Vec::new(),
-        };
-        let mut members = vec![
-            Member::water(
-                "60#0",
-                along_x(0.0, 100.0, 0.0),
-                [10, 11],
-                channel,
-                WaterClass::Stream,
-            ),
-            Member::road(
-                "bridge",
-                vec![(50.0, -50.0), (50.0, 50.0)],
-                [NO_NODE, NO_NODE],
-                6.0,
-                12.0,
-            ),
-        ];
-        water_holds(&mut members, &network, &["bridge"].into());
-        for member in &members {
-            assert_eq!(crossing_hold_of(member), (25.0, 75.0), "{}", member.id);
         }
     }
 

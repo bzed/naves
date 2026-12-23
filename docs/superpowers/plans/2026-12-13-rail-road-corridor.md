@@ -1170,7 +1170,8 @@ water is measured only (Task 7).
 - Produces: `CorridorCarry::water_lines: Vec<WaterLine>` (Task 11; every line, moved or not, in the input's order; not in
   `CorridorReport`, so it does not reach `report.json`);
   everything after the step that read `read.bridge_water` / `read.water` reads these. A crossing of a water member
-  with a bridge stretch holds both ± 25 m; with a plain road or track both ± 10 m.
+  with a bridge stretch or a plain road or track holds both ± 10 m (25 m under a bridge was tried and dropped: the
+  water then gave the roads beside it less room, and no crossing gained by it).
 
 - [ ] **Step 1: failing tests**: `a_culvert_s_pipes_lie_where_the_moved_stream_crosses` (stream moved 4 m along a
   road before it crosses under it: the `culvert/…` objects are within 0.5 m of the moved line, their count as
