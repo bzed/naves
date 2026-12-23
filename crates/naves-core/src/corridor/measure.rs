@@ -34,7 +34,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use rstar::{AABB, PointDistance, RTree, RTreeObject};
 
-use super::{Cause, Kind, Member, Obstacle, Pt, SLOPE_ROOM_REACH_M, STEP_M, Side, room};
+use super::{
+    Cause, CrossingZone, Kind, Member, Obstacle, Pt, SLOPE_ROOM_REACH_M, STEP_M, Side, room,
+};
 use crate::railclear::{
     Neighbour, SHORT_TOLERANCE_M, densify, distance_to, nearest, nearest_segment, zone_reach,
 };
@@ -1113,23 +1115,7 @@ fn zones_between(
     };
     let samples: Vec<Pt> = walk_a.samples.iter().map(|s| s.at).collect();
     for q in lines_cross_at(&a.line, &b.line) {
-        let Some(along_b) = nearest_sample(walk_b, q).map(|(_, s)| s.along_m) else {
-            continue;
-        };
-        let Some((_, here)) = nearest_sample(walk_a, q) else {
-            continue;
-        };
-        let left = left_of(here.dir, here.at, q);
-        let (side_b, _) = sides(left);
-        let clearance =
-            (room(a, here.along_m, b, along_b, left, 0.0) - b.half_at(along_b, side_b)).max(0.0);
-        if let Some(reach) = zone_reach(
-            q,
-            &samples,
-            &neighbour,
-            clearance,
-            nearest_segment(q, &b.line),
-        ) {
+        if let Some(reach) = crossing_reach(a, walk_a, b, walk_b, q, &samples, &neighbour) {
             out.push(Zone {
                 at: q,
                 along_a: reach,
@@ -1137,7 +1123,159 @@ fn zones_between(
             });
         }
     }
+    // the zones of crossings of the lines the two go on into
+    let marked = |member: &Member, partner: &Member| {
+        member
+            .crossing_zones
+            .iter()
+            .filter(|zone| zone.partner == partner.id)
+            .map(|zone| Zone {
+                at: zone.at,
+                along_a: zone.reach_m,
+                along_b: zone.reach_m,
+            })
+            .collect::<Vec<_>>()
+    };
+    out.extend(marked(a, b));
+    out.extend(marked(b, a));
     out
+}
+
+/// How far from the crossing of `a` and `b` at `q` the two are no neighbours, in metres: up to where `a`'s centre line is its
+/// room away from `b`'s edge; `None` where the lines meet at less than the angle of a crossing.
+fn crossing_reach(
+    a: &Member,
+    walk_a: &Walk,
+    b: &Member,
+    walk_b: &Walk,
+    q: Pt,
+    samples: &[Pt],
+    neighbour: &Neighbour,
+) -> Option<f64> {
+    let (_, there) = nearest_sample(walk_b, q)?;
+    let (_, here) = nearest_sample(walk_a, q)?;
+    let left = left_of(here.dir, here.at, q);
+    let (side_b, _) = sides(left);
+    let clearance = (room(a, here.along_m, b, there.along_m, left, 0.0)
+        - b.half_at(there.along_m, side_b))
+    .max(0.0);
+    zone_reach(
+        q,
+        samples,
+        neighbour,
+        clearance,
+        nearest_segment(q, &b.line),
+    )
+}
+
+/// Gives the zone of a crossing of a road or a railway with a reach to the members that go on from either of the two through
+/// a node within that zone, and to the reaches beside a culvert: where a line is split at the node of a bridge, a junction or
+/// a culvert, the piece past the node is otherwise measured as if it ran along the line it has just crossed.
+///
+/// Only the reaches of the flow network ([`Member::reach`]) are looked at. The zones are written to the members
+/// ([`Member::crossing_zones`]) and hold for every later measurement of copies of them.
+pub fn mark_crossing_zones(members: &mut [Member]) {
+    let walks: Vec<Walk> = members.iter().map(|m| Walk::of(&m.line)).collect();
+    let mut at_node: BTreeMap<(bool, i64), Vec<usize>> = BTreeMap::new();
+    for (i, member) in members.iter().enumerate() {
+        for node in member.nodes.into_iter().filter(|&node| node != NO_NODE) {
+            at_node
+                .entry((member.kind == Kind::Water, node))
+                .or_default()
+                .push(i);
+        }
+    }
+    // the members that go on from `start` through a node within `reach` of `q`, and through every culvert at once
+    let onward = |start: usize, q: Pt, reach: f64| -> BTreeSet<usize> {
+        let mut found: BTreeSet<usize> = [start].into_iter().collect();
+        let mut queue = vec![start];
+        while let Some(i) = queue.pop() {
+            let Some(member) = members.get(i) else {
+                continue;
+            };
+            for (end, node) in [member.line.first(), member.line.last()]
+                .into_iter()
+                .zip(member.nodes)
+            {
+                if node == NO_NODE
+                    || !(member.culvert || end.is_some_and(|&end| dist(end, q) <= reach))
+                {
+                    continue;
+                }
+                for &j in at_node
+                    .get(&(member.kind == Kind::Water, node))
+                    .into_iter()
+                    .flatten()
+                {
+                    if found.insert(j) {
+                        queue.push(j);
+                    }
+                }
+            }
+        }
+        found
+    };
+    let boxes: Vec<Option<(Pt, Pt)>> = members.iter().map(|m| outline_bounds(&m.line)).collect();
+    let apart = |i: usize, j: usize| {
+        let (Some(Some((a0, a1))), Some(Some((b0, b1)))) = (boxes.get(i), boxes.get(j)) else {
+            return true;
+        };
+        a0.0 > b1.0 || b0.0 > a1.0 || a0.1 > b1.1 || b0.1 > a1.1
+    };
+    let mut marks: Vec<(usize, CrossingZone)> = Vec::new();
+    for (w, (water, walk_w)) in members.iter().zip(&walks).enumerate() {
+        if water.kind != Kind::Water || !(water.reach || water.culvert) {
+            continue;
+        }
+        // a culvert takes no room, but the zone of its crossing is as wide as its channel's
+        let channel = Member {
+            culvert: false,
+            ..water.clone()
+        };
+        let neighbour = Neighbour {
+            line: channel.line.clone(),
+            half_width: length(channel.half_m),
+            ends: [false, false],
+        };
+        for (i, (land, walk)) in members.iter().zip(&walks).enumerate() {
+            if land.kind == Kind::Water || land.trackbed || apart(i, w) {
+                continue;
+            }
+            let crossings = lines_cross_at(&land.line, &water.line);
+            if crossings.is_empty() {
+                continue;
+            }
+            let samples: Vec<Pt> = walk.samples.iter().map(|s| s.at).collect();
+            for q in crossings {
+                let Some(reach_m) =
+                    crossing_reach(land, walk, &channel, walk_w, q, &samples, &neighbour)
+                else {
+                    continue;
+                };
+                for j in onward(i, q, reach_m) {
+                    for v in onward(w, q, reach_m) {
+                        if let Some(other) = members.get(v) {
+                            marks.push((
+                                j,
+                                CrossingZone {
+                                    at: q,
+                                    partner: other.id.clone(),
+                                    reach_m,
+                                },
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    for (j, zone) in marks {
+        if let Some(member) = members.get_mut(j)
+            && !member.crossing_zones.contains(&zone)
+        {
+            member.crossing_zones.push(zone);
+        }
+    }
 }
 
 /// How far from `place` the meet zone reaches along `walk`, in metres: the arm is walked outwards from the meet and the zone

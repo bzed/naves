@@ -35,8 +35,8 @@ pub use bank::{
 pub use breakdown::{MOVED_M, RunClass, classify_runs};
 pub use drop::{drop_in_beds, droppable_stretch};
 pub use measure::{
-    END_CONTACT_M, Fold, Ground, NEARER_M, Run, conflicts, crossings, folds, neighbours,
-    obstacles_near, water_breaks, water_intrusions,
+    END_CONTACT_M, Fold, Ground, NEARER_M, Run, conflicts, crossings, folds, mark_crossing_zones,
+    neighbours, obstacles_near, water_breaks, water_intrusions,
 };
 pub use solve::{CorridorError, Params, ROOM_SLACK_M, Solution, TAPER_M, solve};
 
@@ -757,6 +757,25 @@ pub struct Member {
     /// An abandoned trackbed: a path on the old line, held where it is drawn ([`Member::trackbed`]). It is a road in the
     /// room it asks for and a held line in everything else, and no tie of the height solves is made for it.
     pub trackbed: bool,
+    /// A reach of the flow network of the water stage: two of them ask no room of each other ([`asks_room`]).
+    pub reach: bool,
+    /// A reach that runs in a culvert: no water is at the surface, so it asks no room and takes none. It is a fixed line that
+    /// the crossings are watched against.
+    pub culvert: bool,
+    /// The crossing zones that the lines around this member share with it ([`mark_crossing_zones`]).
+    pub crossing_zones: Vec<CrossingZone>,
+}
+
+/// A place where this member is no neighbour of `partner` because one of them goes on from a crossing through a node
+/// ([`mark_crossing_zones`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct CrossingZone {
+    /// The crossing, in map metres.
+    pub at: Pt,
+    /// The id of the other member of the pair.
+    pub partner: String,
+    /// How far from the crossing the two are no neighbours, in metres.
+    pub reach_m: f64,
 }
 
 impl Member {
@@ -791,6 +810,9 @@ impl Member {
             droppable: false,
             whole: false,
             trackbed: false,
+            reach: false,
+            culvert: false,
+            crossing_zones: Vec::new(),
         }
     }
 
@@ -833,6 +855,9 @@ impl Member {
             droppable: false,
             whole: false,
             trackbed: false,
+            reach: false,
+            culvert: false,
+            crossing_zones: Vec::new(),
         }
     }
 
@@ -867,6 +892,9 @@ impl Member {
             droppable: false,
             whole: false,
             trackbed: false,
+            reach: false,
+            culvert: false,
+            crossing_zones: Vec::new(),
         }
     }
 
@@ -954,6 +982,9 @@ pub fn room(
 /// and a trackbed, so the step makes none (the maintainer's ruling of 2026-12-20); their crossings are held as before.
 #[must_use]
 pub fn asks_room(a: &Member, b: &Member) -> bool {
+    if a.culvert || b.culvert {
+        return false;
+    }
     match (a.trackbed, b.trackbed) {
         (false, false) => true,
         (true, false) => b.kind == Kind::Road,

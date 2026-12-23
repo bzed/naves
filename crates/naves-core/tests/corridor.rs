@@ -4817,3 +4817,85 @@ fn a_stream_keeps_no_room_from_a_lake() {
     let solved = solve(&members, std::slice::from_ref(&lake), None, Params::FIRST).unwrap();
     assert!(solved.moved_m[0] < 0.01, "{:?}", solved.moved_m);
 }
+
+/// A reach of the flow network from `from` to `to`, with `nodes` at its ends.
+fn reach(id: &str, from: (f64, f64), to: (f64, f64), nodes: [i64; 2]) -> Member {
+    Member {
+        reach: true,
+        ..Member::water(
+            id,
+            vec![from, to],
+            nodes,
+            Channel::of(WaterClass::Stream, None),
+            WaterClass::Stream,
+        )
+    }
+}
+
+/// A road that crosses a stream at 25 degrees at (100, 0), the stream split at a node 4 m past the crossing.
+fn crossing_beside_a_node() -> Vec<Member> {
+    let slope = 25.0_f64.to_radians().tan();
+    vec![
+        Member::road(
+            "road",
+            vec![(40.0, -60.0 * slope), (160.0, 60.0 * slope)],
+            [NO_NODE; 2],
+            6.0,
+            12.0,
+        ),
+        reach("w#0", (0.0, 0.0), (104.0, 0.0), [1, 2]),
+        reach("w#1", (104.0, 0.0), (200.0, 0.0), [2, 3]),
+    ]
+}
+
+#[test]
+fn a_crossing_zone_goes_on_past_the_node_of_a_split_stream() {
+    let mut members = crossing_beside_a_node();
+    let past = |members: &[Member]| {
+        conflicts(members, &[], None)
+            .iter()
+            .filter(|run| run.b == 2)
+            .count()
+    };
+    let beside = |members: &[Member]| neighbours(members).iter().filter(|p| p.2 == 2).count();
+    assert_ne!(past(&members), 0, "the piece past the node is measured");
+    let pairs = beside(&members);
+    naves_core::corridor::mark_crossing_zones(&mut members);
+    assert_eq!(conflicts(&members, &[], None), Vec::new());
+    // the samples near the crossing are no neighbours of the piece past the node either
+    assert!(beside(&members) < pairs, "{pairs}");
+}
+
+#[test]
+fn a_crossing_zone_reaches_the_reach_beside_a_culvert() {
+    let mut members = crossing_beside_a_node();
+    members[1].culvert = true;
+    members[1].free = false;
+    naves_core::corridor::mark_crossing_zones(&mut members);
+    assert_eq!(conflicts(&members, &[], None), Vec::new());
+}
+
+#[test]
+fn a_culvert_asks_no_room_and_is_crossed() {
+    let mut members = crossing_beside_a_node();
+    // a road along the culvert: no run against it, though it is nearer than any room
+    members[0].line = vec![(20.0, 1.0), (80.0, 1.0)];
+    members.truncate(2);
+    members[1].culvert = true;
+    members[1].free = false;
+    assert_eq!(conflicts(&members, &[], None), Vec::new());
+    assert_eq!(neighbours(&members), Vec::new());
+    members[0].line = vec![(50.0, -10.0), (50.0, 10.0)];
+    assert_eq!(crossings(&members).get(&(0, 1)), Some(&1));
+}
+
+#[test]
+fn a_line_that_is_no_reach_gets_no_marked_zone() {
+    // with the water stage off the water lines are only measured, as they always were
+    let mut members = crossing_beside_a_node();
+    for member in &mut members {
+        member.reach = false;
+    }
+    naves_core::corridor::mark_crossing_zones(&mut members);
+    assert!(members.iter().all(|m| m.crossing_zones.is_empty()));
+}

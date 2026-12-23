@@ -400,4 +400,17 @@ fn a_culvert_holds_the_stream_that_joins_it() {
         "{end:?}"
     );
     assert!(fitted.water_lines.iter().all(|(id, _)| id != "61#0"));
+    // the culvert is watched as a fixed line: it is a member that is short of nothing and short to nothing
+    let report = fitted.corridor.as_ref().unwrap();
+    let culvert = report
+        .ids
+        .iter()
+        .position(|(kind, id)| *kind == Kind::Water && id == "61#0")
+        .expect("the culvert reach is watched");
+    assert!(
+        report
+            .after
+            .iter()
+            .all(|run| run.a != culvert && run.b != culvert)
+    );
 }

@@ -29,8 +29,8 @@ use naves_core::catalog::{Family, PieceCatalog};
 use naves_core::corridor::{
     Cause, Channel, CorridorError, Dropped, END_CONTACT_M, Exception, Extra, Fold, Ground, Hold,
     Kind, Member, Obstacle, Params, Pt, Run, RunClass, Side, Solution, TAPER_M, WaterClass,
-    classify_runs, conflicts, crossings, folds, obstacles_near, solve, water_breaks,
-    water_intrusions,
+    classify_runs, conflicts, crossings, folds, mark_crossing_zones, obstacles_near, solve,
+    water_breaks, water_intrusions,
 };
 use naves_core::features::WaterLine;
 use naves_core::heightmap::Heightmap;
@@ -1313,6 +1313,7 @@ pub fn run(
     );
     if let Some(network) = held.network {
         water_holds(&mut group_members, network);
+        mark_crossing_zones(&mut group_members);
     }
     let member_holds: BTreeMap<String, Vec<Hold>> = group_members
         .iter()
@@ -1798,20 +1799,25 @@ pub fn run(
 }
 
 /// The members of the reaches of `network`, which may move (spec 8): each with its class and channel, its id and nodes. A
-/// reach in a culvert carries no water at the surface and is no member; [`water_holds`] holds what joins it.
+/// reach in a culvert carries no water at the surface: it is a fixed line that asks no room, so that a crossing with it is
+/// watched like any other; [`water_holds`] holds what joins it.
 fn reach_members(network: &FlowNetwork) -> Vec<Member> {
     network
         .reaches
         .iter()
-        .filter(|reach| reach.culverts.is_empty() && reach.points.len() > 1)
+        .filter(|reach| reach.points.len() > 1)
         .map(|reach| {
-            Member::water(
+            let mut member = Member::water(
                 &reach.id,
                 reach.points.clone(),
                 reach.nodes,
                 reach.channel,
                 reach.class,
-            )
+            );
+            member.reach = true;
+            member.culvert = !reach.culverts.is_empty();
+            member.free = !member.culvert;
+            member
         })
         .collect()
 }
@@ -3513,6 +3519,19 @@ fn groups_of(members: &[Member]) -> Vec<Vec<usize>> {
     let mut parent: Vec<usize> = (0..members.len()).collect();
     for (a, _, b, _) in naves_core::corridor::neighbours(members) {
         join(&mut parent, a, b);
+    }
+    // a culvert asks no room, so it is no neighbour: it joins the group of what crosses it, for the crossings to be watched
+    for (c, culvert) in members.iter().enumerate().filter(|(_, m)| m.culvert) {
+        let of = box_of(&culvert.line);
+        for (i, member) in members.iter().enumerate() {
+            let other = box_of(&member.line);
+            if i == c || of.0 > other.2 || other.0 > of.2 || of.1 > other.3 || other.1 > of.3 {
+                continue;
+            }
+            if !lines_cross_at(&member.line, &culvert.line).is_empty() {
+                join(&mut parent, i, c);
+            }
+        }
     }
     let mut at: BTreeMap<i64, Vec<usize>> = BTreeMap::new();
     for (i, member) in members.iter().enumerate() {
