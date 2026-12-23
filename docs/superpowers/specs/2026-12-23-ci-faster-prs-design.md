@@ -68,3 +68,25 @@ Maintainer, 2026-12-23: **A and C together, "for now"**. B is not needed while c
 - The number of tests that run in `test`, `windows` and coverage is the same as before.
 - The first run on `main` passes the floor with the same line coverage as before (within 0.1 %), and its duration is
   noted here.
+
+## 8. Results
+
+Measured on pull request #80 at `e45fc348`, with coverage still on. *Before* is the last run of pull request #78
+(`de35574a`), whose crates are identical. One run each; runners differ in speed, `check` alone took 34 to 62 min
+before.
+
+| Job | Before (run 51371544482) | After (run 51405418337) |
+|---|---|---|
+| `lint` | in `check` | 6 min |
+| `test` | `check`: 46 min | 24 min |
+| `windows` | 38 min | 37 min |
+| `coverage` | 114 min | 83 min |
+
+- **Tests:** `test` 4675 passed, as `check` on `main` (run 51395972880); `windows` 3469, as on `main`. Coverage ran the
+  same 4566 tests, compared by name, plus the 16 GPU tests.
+- **Coverage:** 95.92 % (86326 of 89991 lines), before 95.90 % (86308 of 89991).
+- **GPU tests in `test`:** 11 and 5 passed, nothing was compiled again for them.
+- **Coverage is slower than the 55 min estimated in section 3:** the tests take 67 of the 83 min.
+- **`windows` is now the slowest job of a pull request**, about 37 min instead of the 114 min of coverage. One build
+  instead of two did not make it clearly faster in this run: that build took 26 min, the two before 16 and 15 min.
+  It stays under the 40 min limit of the plan, but a dependency cache is the next step if it is still too slow.
