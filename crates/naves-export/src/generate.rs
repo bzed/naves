@@ -2887,7 +2887,7 @@ pub fn generate_from(
     })
 }
 
-/// The decks the wires have to keep clear of: the outline of every span, as high as its lower port, plus what a
+/// The decks the wires have to keep clear of: the outline of every span, as high as its higher port, plus what a
 /// replacement of that bridge stands above it (`raised`, game metres, by span).
 fn deck_surfaces(
     spans: &[BuiltSpan],
@@ -2899,7 +2899,7 @@ fn deck_surfaces(
         .zip(spans)
         .map(|(outline, span)| DeckSurface {
             outline,
-            height_m: span.port_decks[0].min(span.port_decks[1])
+            height_m: span.port_decks[0].max(span.port_decks[1])
                 + raised.get(&span.id).copied().unwrap_or_default(),
         })
         .collect()
@@ -3041,7 +3041,7 @@ mod tests {
     }
 
     #[test]
-    fn a_deck_under_wires_is_as_high_as_its_lower_port() {
+    fn a_deck_under_wires_is_as_high_as_its_higher_port() {
         let span = BuiltSpan {
             id: "1".to_string(),
             ways: vec![1],
@@ -3057,7 +3057,7 @@ mod tests {
         };
         let decks = deck_surfaces(std::slice::from_ref(&span), None, &BTreeMap::new());
         assert_eq!(decks.len(), 1);
-        assert!((decks[0].height_m - 7.0).abs() < 1e-12);
+        assert!((decks[0].height_m - 9.0).abs() < 1e-12);
         assert_eq!(decks[0].outline, footprints(&[], &[span], None)[0]);
     }
 
