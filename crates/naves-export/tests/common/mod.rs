@@ -18,7 +18,7 @@
 
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 
 use naves_core::edits::{By, ElementId, WayAction, WayEdit, WayEdits};
 use naves_core::project::Project;
@@ -27,7 +27,8 @@ pub use naves_export::testing::FakeEnv;
 use tiff::encoder::{TiffEncoder, colortype};
 use tiff::tags::Tag;
 use tracing::field::{Field, Visit};
-use tracing::{Event, Subscriber};
+use tracing::subscriber::NoSubscriber;
+use tracing::{Dispatch, Event, Subscriber};
 use tracing_subscriber::layer::{Context, SubscriberExt};
 use tracing_subscriber::{Layer, Registry};
 
@@ -2070,12 +2071,30 @@ fn sorted_json(value: &serde_json::Value, out: &mut Vec<u8>) {
     }
 }
 
+/// Two dispatchers that live as long as the test process (see [`with_subscriber`]).
+static KEPT_DISPATCHERS: LazyLock<[Dispatch; 2]> =
+    LazyLock::new(|| [(); 2].map(|()| Dispatch::new(NoSubscriber::default())));
+
+/// Runs `f` under `subscriber`, which sees every span and event of `f` whatever the other tests of the process do.
+///
+/// With one dispatcher in the process, `tracing` asks only the thread that meets a span first whether anyone wants it: a
+/// test that builds without a subscriber beside this one would switch the span off for all threads. With more than one it
+/// asks them all, so two are kept.
+pub fn with_subscriber<S, F, R>(subscriber: S, f: F) -> R
+where
+    S: Subscriber + Send + Sync + 'static,
+    F: FnOnce() -> R,
+{
+    LazyLock::force(&KEPT_DISPATCHERS);
+    tracing::subscriber::with_default(subscriber, f)
+}
+
 /// Runs `f` under a subscriber that keeps the message of every event it sees, and gives what `f` returned with those
 /// messages in the order they were given: what a test that checks a warning was given, and how often, reads.
 pub fn capture_events<F: FnOnce() -> R, R>(f: F) -> (R, Vec<String>) {
     let seen = Arc::new(Mutex::new(Vec::new()));
     let subscriber = Registry::default().with(KeepMessages(Arc::clone(&seen)));
-    let out = tracing::subscriber::with_default(subscriber, f);
+    let out = with_subscriber(subscriber, f);
     let messages = seen.lock().map(|seen| seen.clone()).unwrap_or_default();
     (out, messages)
 }

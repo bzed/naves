@@ -17,7 +17,7 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::thread::ThreadId;
 
-use common::{copy_dir, pin_time, project, quiet, setup, tree};
+use common::{copy_dir, pin_time, project, quiet, setup, tree, with_subscriber};
 use naves_core::project::Project;
 use naves_export::build::build_with;
 use naves_export::generate::{Stages, generate_with};
@@ -68,7 +68,7 @@ fn the_cap_comes_from_the_option_then_the_variable_then_half_the_cores() {
 fn spans_from_pool_threads_are_counted() {
     let layer = SpanTimes::new();
     let subscriber = Registry::default().with(layer.clone());
-    tracing::subscriber::with_default(subscriber, || {
+    with_subscriber(subscriber, || {
         in_pool(3, || {
             (0..30).into_par_iter().for_each(|_| {
                 let _span = tracing::debug_span!("fn.test.pool_work").entered();
@@ -86,6 +86,24 @@ fn spans_from_pool_threads_are_counted() {
         table.contains("TIME fn.test.pool_work calls 30 "),
         "{table}"
     );
+}
+
+#[test]
+fn a_span_that_a_thread_without_a_subscriber_meets_first_is_counted() {
+    let work = || {
+        let _span = tracing::debug_span!("fn.test.met_elsewhere_first").entered();
+    };
+    let layer = SpanTimes::new();
+    with_subscriber(Registry::default().with(layer.clone()), || {
+        // what another test of this process does while this one listens
+        std::thread::spawn(work).join().unwrap();
+        work();
+    });
+    let calls = layer
+        .stats()
+        .get("fn.test.met_elsewhere_first")
+        .map(|s| s.calls);
+    assert_eq!(calls, Some(1));
 }
 
 #[test]
@@ -313,7 +331,7 @@ fn the_build_runs_inside_the_capped_pool() {
     for asked in [1_usize, 2] {
         let gen_probe = PoolProbe::default();
         let gen_subscriber = Registry::default().with(gen_probe.clone());
-        tracing::subscriber::with_default(gen_subscriber, || {
+        with_subscriber(gen_subscriber, || {
             generate_with(
                 &proj,
                 &p,
@@ -331,7 +349,7 @@ fn the_build_runs_inside_the_capped_pool() {
         let probe = PoolProbe::default();
         let times = SpanTimes::new();
         let subscriber = Registry::default().with(probe.clone()).with(times.clone());
-        tracing::subscriber::with_default(subscriber, || {
+        with_subscriber(subscriber, || {
             build_with(
                 &proj,
                 &env.tools(),
