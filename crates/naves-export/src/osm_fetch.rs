@@ -317,7 +317,8 @@ pub fn fetch_osm(
         data.relations.len()
     ));
 
-    let mut project = project.clone();
+    // read again: the project may have been changed while the answer was downloaded
+    let mut project = Project::load(project_dir)?;
     if !project.sources.osm.contains(&relative) {
         project.sources.osm.push(relative.clone());
         project.save(project_dir)?;

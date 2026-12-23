@@ -179,7 +179,8 @@ pub(crate) fn get_limited(
 /// each written atomically. `progress` gets short lines about every tile; it is only called from the calling
 /// thread. Returns the paths listed in `naves.toml` (relative, `/`-separated).
 ///
-/// `project` is what the window and the list come from; the file is only written when a tile is missing from
+/// `project` is what the window comes from; `naves.toml` is read again for the list, so that a change made during
+/// the download stays. It is only written when a tile is missing from
 /// `sources.land_cover`, and a failed fetch leaves `naves.toml` as it was (the tiles already written stay).
 ///
 /// # Errors
@@ -217,7 +218,8 @@ pub fn fetch_landcover(
         listed.push(relative);
     }
 
-    let mut project = project.clone();
+    // read again: the project may have been changed while the tiles were downloaded
+    let mut project = Project::load(project_dir)?;
     let mut changed = false;
     for relative in &listed {
         if !project.sources.land_cover.contains(relative) {
