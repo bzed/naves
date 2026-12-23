@@ -375,6 +375,14 @@ pub fn tree_line_m(bands: &[Band]) -> Option<f64> {
     bands.iter().rev().find(|b| has_trees(b)).map(|b| b.below_m)
 }
 
+/// The line that the sizes of the trees follow (measured density design 10): the highest trees of the data where they
+/// lie below the tree line of the bands, else that tree line; `None` without a band with trees.
+#[must_use]
+pub fn size_line_m(bands: &[Band], highest_trees_m: Option<f64>) -> Option<f64> {
+    let line = tree_line_m(bands)?;
+    Some(highest_trees_m.filter(|&h| h < line).unwrap_or(line))
+}
+
 /// The bands with the tree line at `line_m` and a belt of [`ASSUMED_BELT_REAL_M`] above it (measured density
 /// design 5.5): bands with trees that begin at or above the line go, the last one left ends at it, and the belt above
 /// it ends [`ASSUMED_BELT_REAL_M`] higher. The first band begins below every height, so it always stays. Unchanged
@@ -412,7 +420,7 @@ pub fn with_tree_line(bands: &[Band], line_m: f64) -> Vec<Band> {
 #[must_use]
 pub fn tree_line_at(bands: &[Band], profile: TreeLineProfile, effective_m: f64) -> TreeLine {
     tree_line_m(bands).map_or_else(
-        || TreeLine::below_for(profile, profile.data().thin_over_m),
+        || TreeLine::below_for(profile, f64::INFINITY),
         |top| TreeLine::below_for(profile, top - effective_m),
     )
 }

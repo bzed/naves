@@ -17,7 +17,7 @@ use crate::fill::{FillPreset, weighted};
 use crate::surface::SurfaceClass;
 use crate::surround::{KeepKind, YOUNG_ONLY_FROM_M};
 use crate::vegetation::bands::{
-    Band, DWARF_PINE_SPECIES, StandRule, Wander, has_trees, horizontal, is_belt, tree_line_at,
+    Band, DWARF_PINE_SPECIES, StandRule, Wander, has_trees, horizontal, is_belt,
 };
 use crate::vegetation::stands::Age;
 use crate::vegetation::tags::{Kind, Leaf, Stand, TreeTags, Variant};
@@ -933,11 +933,7 @@ impl<'a> Ctx<'a> {
     ) -> Ctx<'a> {
         let site = site(input, at);
         let climate = input.project.climate;
-        let line = tree_line_at(
-            input.bands,
-            Wander::of(input.project).profile,
-            site.effective_m,
-        );
+        let line = super::size_tree_line(input, site.effective_m);
         Ctx {
             stand: in_forest_stand(input, site, at),
             input,

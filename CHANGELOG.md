@@ -25,6 +25,8 @@ All notable changes to this project are documented here. The format follows
   Copernicus Tree Cover Density 2018 (10 m, `--source eu`), listed first, and everywhere the worldwide Hansen Global
   Forest Change data (CC BY 4.0, 30 m, `--source hansen`); `naves fetch` and the editor's **Get missing data** do so
   too, after the land cover, when no listed file covers the map, and the editor's source lists show the files.
+  On the alpine profile the sizes of the trees follow the highest measured trees where they lie below the tree line
+  (`report.json`: `size_line_m`).
   The patches of the dwarf-pine belt hold two to four times as many plants as before, differing from patch to patch.
   With the stage on, the default forest is as closed or open as the data says (at least 10 % only within 25 m real
   of the forest's edge), the dwarf-pine belt follows it or is

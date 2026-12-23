@@ -16,7 +16,7 @@ use crate::vegetation::stands::{CLOSEST, LOOSEST};
 
 mod belt;
 
-pub use belt::{ASSUMED_BELT_REAL_M, BELT_AT_LIMIT, THICKET_FROM, tree_limit_m};
+pub use belt::{ASSUMED_BELT_REAL_M, BELT_AT_LIMIT, THICKET_FROM, highest_trees_m, tree_limit_m};
 use belt::{Belt, cell_of};
 
 /// The byte of a cell without a measurement.
@@ -107,6 +107,7 @@ pub struct MeasuredCover {
     measured_share: f64,
     by_file: Vec<f64>,
     belt: Option<Belt>,
+    highest_m: Option<f64>,
 }
 
 /// The sums of the forest cells of a disc.
@@ -227,6 +228,7 @@ impl MeasuredCover {
             measured_share: ratio(measured_cells, forest_cells),
             by_file: counts.iter().map(|&n| ratio(n, forest_cells)).collect(),
             belt: None,
+            highest_m: None,
         })
     }
 

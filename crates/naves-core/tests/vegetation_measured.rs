@@ -29,7 +29,9 @@ use naves_core::vegetation::bands::{
     with_tree_line,
 };
 use naves_core::vegetation::fills::{share_at, stand_bands};
-use naves_core::vegetation::measured::{MeasuredCover, spacing_for_cover, tree_limit_m};
+use naves_core::vegetation::measured::{
+    MeasuredCover, highest_trees_m, spacing_for_cover, tree_limit_m,
+};
 use naves_core::vegetation::tags::Kind as ModelKind;
 use naves_formats::osm::{Node, OsmData, Way};
 use veg::{Veg, covered_rect, flat_sized, plain, project};
@@ -1199,8 +1201,160 @@ fn a_patch_has_two_to_four_times_the_plants() {
         .map(|i| share_at(&low.input(), "dwarf_pine", (2.5 * f64::from(i), 500.0)))
         .filter(|&s| s > 0.0)
         .collect();
-    assert!(!singles.is_empty());
+    assert_ne!(singles, Vec::<f64>::new());
     assert!(singles.iter().all(|&s| (s - 0.05).abs() < 1.0e-12));
+}
+
+// ---- the size line ----
+
+/// The value of a file at a real height.
+type ByHeight = Box<dyn Fn(f64) -> u8>;
+
+/// The highest trees of `v` by the data of `files` (their value at a place from its real height).
+fn highest_of(v: &mut Veg, files: Vec<(bool, ByHeight)>) -> Option<f64> {
+    let hm = v.hm.clone();
+    let scale = v.p.scale.height;
+    let files = files
+        .into_iter()
+        .map(|(low_growth, value)| {
+            let hm = hm.clone();
+            file(low_growth, move |x, y| {
+                value(f64::from(hm.sample(x, y).height) / scale)
+            })
+        })
+        .collect();
+    let cover = tree_cover(v, files, 0.000_02);
+    highest_trees_m(&v.p, &cover, &v.hm, &v.forest).unwrap()
+}
+
+fn below(top_m: f64) -> ByHeight {
+    Box::new(move |h| if h < top_m { 80 } else { 0 })
+}
+
+#[test]
+fn the_highest_trees_are_found_also_where_the_eu_covers_the_map() {
+    let mut v = slope(project(), 1000.0, 2200.0);
+    assert_eq!(
+        highest_of(&mut v, vec![(true, below(1800.0))]),
+        Some(1800.0)
+    );
+    // data without low growth wins, place by place: dwarf pine is no tall tree
+    assert_eq!(
+        highest_of(&mut v, vec![(true, below(1900.0)), (false, below(1700.0))]),
+        Some(1700.0)
+    );
+    // where it has no measurement the EU value counts
+    assert_eq!(
+        highest_of(
+            &mut v,
+            vec![(true, below(1900.0)), (false, Box::new(|_| 255))]
+        ),
+        Some(1900.0)
+    );
+    // no real line, and own bands: none
+    assert_eq!(highest_of(&mut v, vec![(true, below(2300.0))]), None);
+    assert_eq!(highest_of(&mut v, vec![(true, below(1500.0))]), None);
+    v.p.vegetation.bands = vec![BandSetting {
+        below_m: 2000.0,
+        broadleaved: 0.0,
+        density: 1.0,
+        trees: [("picea".to_owned(), 1.0)].into(),
+        bushes: BTreeMap::new(),
+    }];
+    assert_eq!(highest_of(&mut v, vec![(true, below(1800.0))]), None);
+}
+
+/// A forest on a slope of about 39 degrees from 1450 to 2250 m real, with a random density and the highest trees of a file of the EU that
+/// has trees below `top_m` (`None`: no file).
+fn forested_slope(p: Project, top_m: Option<f64>) -> Veg {
+    let mut v = slope(p, 1450.0, 2250.0);
+    v = Veg::new(
+        v.p,
+        Some(&|x, y| if in_square(x, y, 20.0, 980.0) { 10 } else { 30 }),
+        OsmData::default(),
+        Surroundings::default(),
+        v.hm,
+    );
+    let Some(top) = top_m else { return v };
+    let hm = v.hm.clone();
+    // the forest itself is not measured: only the highest trees come from the data
+    let unmeasured = tree_cover(&mut v, vec![file(true, |_, _| 255)], 0.000_02);
+    let data = tree_cover(
+        &mut v,
+        vec![file(true, move |x, y| {
+            if f64::from(hm.sample(x, y).height) < top {
+                80
+            } else {
+                0
+            }
+        })],
+        0.000_02,
+    );
+    let measured = MeasuredCover::new(&v.p, &unmeasured, &v.forest).unwrap();
+    v.measured = Some(
+        measured
+            .with_highest_trees(&v.p, &data, &v.hm, &v.forest)
+            .unwrap(),
+    );
+    v
+}
+
+/// The forest trees that stand at an effective height in `range`.
+fn trees_at<'a>(
+    v: &Veg,
+    objects: &'a [GeneratedObject],
+    range: std::ops::Range<f64>,
+) -> Vec<&'a GeneratedObject> {
+    forest_trees(objects)
+        .into_iter()
+        .filter(|o| {
+            range.contains(&effective_height_m(
+                &v.hm,
+                &v.p.scale,
+                (o.x, o.y),
+                Wander::of(&v.p),
+            ))
+        })
+        .collect()
+}
+
+#[test]
+fn trees_are_small_near_the_highest_trees_of_the_data() {
+    let v = forested_slope(project(), Some(1800.0));
+    assert_eq!(measured_of(&v).highest_trees_m(), Some(1800.0));
+    let objects = v.run(0.0, 0.0, 999.0, 999.0);
+    let high = trees_at(&v, &objects, 1800.0..1900.0);
+    assert!(high.len() > 100, "{}", high.len());
+    assert!(high.iter().all(|o| v.tag(o).size == 1));
+    // and as small in scale as at a tree line: 0.8 of 0.9 to 1.1
+    assert!(high.iter().all(|o| o.scale <= 0.8 * 1.1 + 1.0e-9));
+    // without the data the line is the bands': big trees stand there
+    let without = forested_slope(project(), None);
+    let objects = without.run(0.0, 0.0, 999.0, 999.0);
+    assert!(
+        trees_at(&without, &objects, 1800.0..1850.0)
+            .iter()
+            .any(|o| without.tag(o).size > 1)
+    );
+    // highest trees above the line of the bands leave that line
+    let above = forested_slope(project(), Some(2100.0));
+    assert_eq!(measured_of(&above).highest_trees_m(), Some(2100.0));
+    assert_eq!(
+        digest(&above.run(0.0, 0.0, 999.0, 999.0)),
+        digest(&without.run(0.0, 0.0, 999.0, 999.0))
+    );
+}
+
+#[test]
+fn the_boreal_profile_ignores_the_highest_trees() {
+    let mut p = project();
+    p.vegetation.tree_line_profile = Some(TreeLineProfile::Boreal);
+    let with = forested_slope(p.clone(), Some(1800.0));
+    let without = forested_slope(p, None);
+    assert_eq!(
+        digest(&with.run(0.0, 0.0, 999.0, 999.0)),
+        digest(&without.run(0.0, 0.0, 999.0, 999.0))
+    );
 }
 
 // ---- calibration ----

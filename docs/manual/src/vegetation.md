@@ -62,6 +62,13 @@ the last band with trees) the forest density falls smoothly to 0.3 of the band's
 noise is low), trees of size 3 stop 150 m below the line and only size 1 grows in the last 50 m (a model of size 1 is
 the only one asked for), and the scale of a tree falls to 0.8 of its normal at the line.
 
+**The size line** (alpine profile only). The sizes and the scale of the trees follow the *size line*: the highest
+measured trees (see *Measured tree cover*, also where the Copernicus data covers the map; dwarf pine is no tall tree,
+so at a place where a file without `low_growth` has a measurement that one counts) where they lie below the tree line
+of the bands, else that tree line. The bands, the thinning and the belt stay where they are; a project with its own
+`[[vegetation.band]]` uses their tree line. The distances in the last paragraph that concern sizes and scale are
+measured from the size line.
+
 **A tree line for each climate.** The numbers above are the *alpine* profile, which a temperate climate uses. A cold
 climate uses the *boreal* profile and a dry one the *dry* profile; `tree_line_profile` in the `[vegetation]` section
 of `naves.toml` (`"alpine"`, `"boreal"` or `"dry"`) takes another one for the map. The three are starting values to be
@@ -329,6 +336,7 @@ an edit of any object (`orphaned_edit`) and kept as an object of its own.
 | `density_measured_share` | the share of the forest cells whose tree cover is measured, 0 to 1; 0 without a tree cover file |
 | `density_by_source` | per listed tree cover file (by its path), the share of the forest cells where it is the first file with a measurement; counted before smoothing, so the shares need not add up to `density_measured_share` |
 | `tree_limit_m` | the real height of the highest measured trees where the tree line was moved to it, else `null` |
+| `size_line_m` | the real height that the sizes of the trees follow where it lies below the tree line of the bands: the highest measured trees (alpine profile), else `null` |
 
 ## Findings
 

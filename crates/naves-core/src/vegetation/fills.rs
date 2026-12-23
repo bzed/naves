@@ -29,10 +29,10 @@ use crate::surround::{
     follow_line, follow_point,
 };
 use crate::vegetation::bands::{
-    Band, DWARF_PINE_SPECIES, StandRule, TreeLineProfile, Wander, band_index_for,
+    Band, DWARF_PINE_SPECIES, StandRule, TreeLine, TreeLineProfile, Wander, band_index_for,
     belt_may_hold_between, clump_noise, clumped_factor, density_variation_factor,
     edge_shift_real_m, effective_height_m, effective_margin_m, faces_away_from_sun, has_trees,
-    horizontal, in_dense_stand, in_dwarf_patch, in_edge_clump, is_belt, position_roll,
+    horizontal, in_dense_stand, in_dwarf_patch, in_edge_clump, is_belt, position_roll, size_line_m,
     tree_line_at, tree_line_m, unit_of,
 };
 use crate::vegetation::forest::Forest;
@@ -864,6 +864,18 @@ fn near_tree_line(project: &Project, bands: &[Band], site: Site) -> bool {
     tree_line_m(bands).is_some_and(|top| top - site.effective_m < thin_over)
 }
 
+/// The effect of the tree line on the size and the scale of a tree at an effective height: on the alpine profile
+/// that of the size line ([`size_line_m`], measured density design 10), else that of the tree line of the bands.
+pub(super) fn size_tree_line(input: &VegetationInput<'_>, effective_m: f64) -> TreeLine {
+    let profile = Wander::of(input.project).profile;
+    if profile != TreeLineProfile::Alpine {
+        return tree_line_at(input.bands, profile, effective_m);
+    }
+    let highest = input.measured.and_then(MeasuredCover::highest_trees_m);
+    let distance = size_line_m(input.bands, highest).map_or(f64::INFINITY, |l| l - effective_m);
+    TreeLine::below_for(profile, distance)
+}
+
 /// The measured cover of the belt at `at` (measured density design 5.5); `None` where its noise decides.
 fn belt_cover(input: &VegetationInput<'_>, at: (f64, f64), effective_m: f64) -> Option<f64> {
     input.measured?.belt_cover(input.project, at, effective_m)
@@ -1488,12 +1500,7 @@ pub fn place_fills(
             // (another tree in a belt of bushes, a mapped one in the Kampfzone, has the scale of the tree line)
             DWARF_TREE_SCALE
         } else {
-            tree_line_at(
-                input.bands,
-                Wander::of(input.project).profile,
-                site(input, (o.x, o.y)).effective_m,
-            )
-            .scale
+            size_tree_line(input, site(input, (o.x, o.y)).effective_m).scale
         };
     }
     // no crown over a power line (power line design 5.7): by the model and the size the tree has in the end
