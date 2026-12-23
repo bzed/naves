@@ -22,6 +22,9 @@
 //! railways come back as they were — with the track fitted once. What the step did reaches `report.json` as the section
 //! `corridor` ([`CorridorReport`]); what later stages read of it ([`CorridorCarry`]) does not.
 
+mod explain;
+
+use self::explain::{Explain, Why, blocked_of};
 use std::collections::{BTreeMap, BTreeSet};
 
 use naves_core::catalog::PieceKind;
@@ -124,6 +127,9 @@ struct GuardLog {
     long: BTreeSet<String>,
     /// The members whose line is still tied into a knot after the last round ([`folds`]), with the first knot.
     knots: BTreeMap<String, Fold>,
+    /// Where the guard held a member of a solve, by its id, with the cause: what explains the runs that stay short there
+    /// ([`explain`]).
+    held: BTreeMap<String, Vec<Hold>>,
 }
 
 /// The water areas a group keeps out of and where its guarded solves write what they refused.
@@ -219,6 +225,14 @@ impl GuardLog {
         self.long.extend(other.long.iter().cloned());
         for (id, knot) in &other.knots {
             self.knots.entry(id.clone()).or_insert(*knot);
+        }
+        for (id, holds) in &other.held {
+            let have = self.held.entry(id.clone()).or_default();
+            for hold in holds {
+                if !have.contains(hold) {
+                    have.push(hold.clone());
+                }
+            }
         }
     }
 }
@@ -455,6 +469,7 @@ fn solve_dry_rounds(
         let _solve = tracing::debug_span!("fn.corridor.solve_dry.solve").entered();
         solve(&held, &[], ground, params)?
     };
+    let mut why = Why::default();
     for round in 0..=rounds {
         let (wet, knots, detours) =
             guard_round(&held, &solution, guard, members, ground, &mut places);
@@ -474,6 +489,7 @@ fn solve_dry_rounds(
             }
             break;
         }
+        why.note(&wet, &knots, &detours);
         // a knot is held like a point in the water: no piece follows it, and the placement runs the road off its line
         let mut troubled: BTreeMap<usize, Vec<Pt>> = BTreeMap::new();
         for (i, points) in wet {
@@ -539,6 +555,7 @@ fn solve_dry_rounds(
             solve(&held, &[], ground, params)?
         };
     }
+    log.held = why.holds(&held, members);
     guard.note(&solution.lines, log, held_of(&held, members));
     Ok(solution)
 }
@@ -1793,7 +1810,9 @@ pub fn run(
     // what the step leaves behind, measured on the lines it made: a group that did not move keeps its runs here too
     let left = conflicts(&group_members, &[], Some(&ground));
     // a road that was moved as far as it may and is still short is the limit's: the step knows that cause (plan Task 15)
-    at_limit(&mut refused_members, &group_members, &moved, &left);
+    if held.network.is_none() {
+        at_limit(&mut refused_members, &group_members, &moved, &left);
+    }
     moved.sort_by(|a, b| a.id.cmp(&b.id));
     let mut graph = built.clone();
     let mut out_rails = fitted.clone();
@@ -1858,13 +1877,43 @@ pub fn run(
                 .iter()
                 .any(|entry| entry.id == *id && entry.furthest_m > MOVE_M)
     });
-    let mut refused = refused_runs(&refused_members, &group_members, &after);
-    if held.network.is_some() {
-        refused.extend(water_area_runs(&group_members, &after, held.areas));
-    }
     // a run whose cause the step knows is a `corridor_exception`; one it cannot explain stays a `road_rail_conflict`
-    let (exceptions, unexplained) =
-        naves_core::corridor::exceptions(&group_members, &after, &kept, &refused);
+    let (refused, (exceptions, unexplained)) = if held.network.is_some() {
+        // with water each cause covers the part of each run it was found at
+        let parts = Explain {
+            members: &group_members,
+            drawn: &drawn,
+            areas: held.areas,
+            ground: &ground,
+            blocked: &blocked_of(
+                &guard_log,
+                &carried_holds,
+                &refused_members,
+                &group_members,
+                &drawn,
+            ),
+        }
+        .parts(&after);
+        let platforms = refused_runs(&[], &group_members, &after);
+        let told = naves_core::corridor::exceptions_with(
+            &group_members,
+            &after,
+            &kept,
+            &platforms,
+            &parts,
+        );
+        let mut refused = platforms;
+        refused.extend(
+            parts
+                .into_iter()
+                .map(|(run, _, _, cause, by)| (run, cause, by)),
+        );
+        (refused, told)
+    } else {
+        let refused = refused_runs(&refused_members, &group_members, &after);
+        let told = naves_core::corridor::exceptions(&group_members, &after, &kept, &refused);
+        (refused, told)
+    };
     let unexplained_water = if held.network.is_some() {
         unexplained
     } else {
@@ -2074,46 +2123,6 @@ fn hold_water_crossings(members: &mut [Member], network: &FlowNetwork) {
     }
 }
 
-/// The runs of `after` whose road or railway has a lake or a river area beside it, on the other side from the member it
-/// is short of or all round it, so near that it cannot give way into it: [`Cause::WaterArea`], with the area's id.
-fn water_area_runs(
-    members: &[Member],
-    after: &[Run],
-    areas: &[Obstacle],
-) -> Vec<(usize, Cause, String)> {
-    let boxes: Vec<(f64, f64, f64, f64)> = areas.iter().map(|a| box_of(&a.outline)).collect();
-    let mut out = Vec::new();
-    for (index, run) in after.iter().enumerate() {
-        for (own, other) in [(run.a, run.b), (run.b, run.a)] {
-            let (Some(member), Some(partner)) = (members.get(own), members.get(other)) else {
-                continue;
-            };
-            if member.kind == Kind::Water {
-                continue;
-            }
-            let at = point_along(&member.line, along_line(&member.line, run.at));
-            for (area, b) in areas.iter().zip(&boxes) {
-                let reach = member.half_m + member.margin_m + area.margin_m + run.short_m + 1.0;
-                if at.0 < b.0 - reach
-                    || at.0 > b.2 + reach
-                    || at.1 < b.1 - reach
-                    || at.1 > b.3 + reach
-                    || distance_to(at, &area.outline).is_none_or(|d| d > reach)
-                {
-                    continue;
-                }
-                let area_side = facing_side(&member.line, &area.outline, run.at);
-                let partner_side = facing_side(&member.line, &partner.line, run.at);
-                if area_side.is_some() && area_side == partner_side {
-                    continue;
-                }
-                out.push((index, Cause::WaterArea, area.id.clone()));
-            }
-        }
-    }
-    out
-}
-
 /// What the step moved of the water, for the flow network (spec 8): the lines of the moved reaches, ending where their
 /// nodes went, and the moved nodes of the water.
 #[expect(
@@ -2160,7 +2169,7 @@ fn at_limit(
             let Some(member) = members.get(index) else {
                 continue;
             };
-            if !matches!(member.kind, Kind::Road | Kind::Water) || !member.free {
+            if member.kind != Kind::Road || !member.free {
                 continue;
             }
             let at_limit = moved.iter().any(|entry| {
@@ -4617,6 +4626,82 @@ mod tests {
         guard.inherit(&solved.lines, &before);
         guard.commit(&solved);
         assert!(log.lock().unwrap().long.contains("road"));
+    }
+
+    #[test]
+    fn what_the_guard_held_is_told_with_its_cause() {
+        let members = hairpin_beside_a_river();
+        let log = std::sync::Mutex::new(GuardLog::default());
+        let guard = Guard::new(&[], EVERYWHERE, &log);
+        let solved = solve_dry(&members, &guard, None, Params::FIRST).unwrap();
+        guard.commit(&solved);
+        let told = log.lock().unwrap().held.clone();
+        assert!(
+            told["road"].iter().all(|hold| hold.cause == Cause::Knot),
+            "{told:?}"
+        );
+    }
+
+    #[test]
+    fn a_cause_is_found_at_every_run_it_covers_and_over_its_part() {
+        // two streams of runs along one road: what holds it between 100 and 200 m explains that part of each run over it
+        let road = Member::road(
+            "road",
+            along_x(0.0, 400.0, 0.0),
+            [NO_NODE, NO_NODE],
+            6.0,
+            12.0,
+        );
+        let other = Member::road(
+            "other",
+            along_x(0.0, 400.0, 5.0),
+            [NO_NODE, NO_NODE],
+            6.0,
+            12.0,
+        );
+        let members = [road, other];
+        let drawn: Vec<Vec<Pt>> = members.iter().map(|m| m.line.clone()).collect();
+        let held = Hold {
+            from_m: 100.0,
+            to_m: 200.0,
+            cause: Cause::Water,
+            by: "water area".to_owned(),
+        };
+        let blocked = BTreeMap::from([("road".to_owned(), vec![held])]);
+        let run = |from_m: f64, to_m: f64| Run {
+            a: 0,
+            b: 1,
+            at: (from_m, 0.0),
+            length_m: to_m - from_m,
+            from_m,
+            to_m,
+            gap_m: -1.0,
+            short_m: 1.0,
+            summed_m2: to_m - from_m,
+        };
+        let flat = |_: Pt| 0.0;
+        let parts = Explain {
+            members: &members,
+            drawn: &drawn,
+            areas: &[],
+            ground: &Ground(&flat),
+            blocked: &blocked,
+        }
+        .parts(&[run(60.0, 140.0), run(180.0, 260.0), run(300.0, 360.0)]);
+        let water: Vec<(usize, f64, f64)> = parts
+            .iter()
+            .filter(|part| part.3 == Cause::Water)
+            .map(|part| (part.0, part.1, part.2))
+            .collect();
+        assert_eq!(water.len(), 2, "{parts:?}");
+        assert!(
+            (water[0].1 - 100.0).abs() <= 2.0 && (water[0].2 - 140.0).abs() < 1e-9,
+            "{water:?}"
+        );
+        assert!(
+            (water[1].1 - 180.0).abs() < 1e-9 && (water[1].2 - 200.0).abs() <= 2.0,
+            "{water:?}"
+        );
     }
 
     #[test]

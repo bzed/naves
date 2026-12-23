@@ -19,7 +19,8 @@ All notable changes to this project are documented here. The format follows
   findings `road_water_conflict` and `rail_water_conflict`, held ones are a `corridor_exception` with the new causes.
   Two waters ask each other for no room, but no move brings them into each other. A road that had to be kept from a
   detour or out of water in one place is bounded near that place only; its other places still move. Beside water the room a slope takes follows the move, so a
-  line that moves up a slope gets the room it needs where it ends up.
+  line that moves up a slope gets the room it needs where it ends up. A `corridor_exception` names its cause at every
+  run and over the part it covers, with two new causes: a knot and a detour.
 
 - **Measures of the water** (with the water stage, which is still off): `water` in `build/report.json` and `Water
   measures:` lines in the log hold the kilometres of rivers, streams and creeks with water, bed and culvert, the lakes,

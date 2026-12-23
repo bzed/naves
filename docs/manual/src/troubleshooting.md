@@ -203,7 +203,8 @@ between two lines with no room on either side, a road that has been moved as far
 cannot be cut out without splitting the road network, a railway fit that cannot follow the line it would be moved to, a
 platform of a station, a lake or a river drawn as an area that lies beside the line, a waterfall, weir, dam, lock gate,
 ford or culvert that holds the water, or a stream or river that has been moved as far as it may be (10 m for a stream or
-creek, 6 m for a river; only the first run of a moved member may name this). The message names both lines, the place, how long the run is, how many metres of the room are
+creek, 6 m for a river). With the water stage on a run can also name a place where moving further would tie the line
+into a knot, or would make a road's detour longer than what the move removes. The message names both lines, the place, how long the run is, how many metres of the room are
 missing, the cause in words, the id of what holds the line and what to do about it. Where track stands on the road of the
 run, the message adds how many pieces of track (and how many metres) stand on that road: a cause explains why the room is
 missing, not that the track lies on a road. Where the
@@ -211,7 +212,9 @@ line is a way you made by hand, `naves:keep=yes` is cleared in the editor or in 
 OpenStreetMap tag: an OSM tag never reaches the build); otherwise move the road in the editor. A cause explains the part of the run it covers and no more: the deck of a bridge with
 the 25 m that lead up to it, the ten metres each side of a crossing, the whole length of a way kept as it is drawn, and as
 far as the run of the other side reaches where the line is squeezed between two. The rest of the run is a run no cause
-explains, so one pair may give a `corridor_exception` over the part that is held and a `road_rail_conflict` beside it. A
+explains, so one pair may give a `corridor_exception` over the part that is held and a `road_rail_conflict` beside it.
+With the water stage on each cause is looked for along the whole of every run, so that a move as far as its limit, or a
+hold, is named in every run it reaches and only over that part. A
 run the step cannot explain is a `road_rail_conflict` instead, and that is a defect. Only the build reports it, not the GUI or the MCP tools.
 
 **`road_water_conflict` (warning)**, **`rail_water_conflict` (warning)**

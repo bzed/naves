@@ -245,6 +245,8 @@ impl Exception {
             Cause::WaterStructure => {
                 "a waterfall, a weir, a dam, a lock gate, a ford or a culvert holds the water there"
             }
+            Cause::Knot => "the line would tie into a knot if it moved further",
+            Cause::Detour => "moving it further would make a detour longer than what it removes",
             Cause::Trackbed => "an abandoned railway's path lies there and stays where it is drawn",
         }
     }
@@ -333,6 +335,19 @@ pub fn exceptions(
     kept: &[KeptInBed],
     refused: &[(usize, Cause, String)],
 ) -> (Vec<Exception>, Vec<Run>) {
+    exceptions_with(members, left, kept, refused, &[])
+}
+
+/// [`exceptions`] with `parts`: causes that hold a part of one run only, as the run's index in `left`, from where to where
+/// in the metres of the line the run is measured along, the cause and the id of what holds it.
+#[must_use]
+pub fn exceptions_with(
+    members: &[Member],
+    left: &[Run],
+    kept: &[KeptInBed],
+    refused: &[(usize, Cause, String)],
+    parts: &[(usize, f64, f64, Cause, String)],
+) -> (Vec<Exception>, Vec<Run>) {
     let mut found: Vec<Exception> = Vec::new();
     let mut unexplained: Vec<Run> = Vec::new();
     for (index, run) in left.iter().enumerate() {
@@ -346,6 +361,9 @@ pub fn exceptions(
         // and were kept (ruling R1). A move the step did not use holds the whole run
         for (_, cause, by) in refused.iter().filter(|(at, ..)| *at == index) {
             causes.push((run.from_m, run.to_m, *cause, by.clone()));
+        }
+        for (_, from, to, cause, by) in parts.iter().filter(|(at, ..)| *at == index) {
+            causes.push((*from, *to, *cause, by.clone()));
         }
         // a droppable line that stays in the bed of the other: its whole length, as the run's own
         for keep in kept {
@@ -691,6 +709,10 @@ pub enum Cause {
     WaterArea,
     /// A waterfall, a weir, a dam, a lock gate, a ford or a culvert holds the water there.
     WaterStructure,
+    /// The line would tie into a knot no piece follows if it moved further there.
+    Knot,
+    /// Moving the road further there would be longer than what the move removes: a detour.
+    Detour,
     /// An abandoned trackbed, a path that stays where it is drawn: the road beside it has no room to move into. It comes
     /// last (`Ord`: the least cause names a part), so that a more useful cause of the road, such as `naves:keep=yes`, is
     /// named first; it covers the whole run, so no part is left without a cause.

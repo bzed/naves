@@ -3029,6 +3029,7 @@ use naves_core::catalog::Family;
 use naves_core::catalog::LineKind;
 use naves_core::corridor::{
     Dropped, Exception, KeptInBed, WATER_MARGIN_M, drop_in_beds, droppable_stretch, exceptions,
+    exceptions_with,
 };
 use naves_core::features::Oneway;
 use naves_core::roadnet::{Crossing, RoadGraph, Stretch};
@@ -3787,6 +3788,22 @@ fn names(members: &[Member]) -> Vec<(naves_core::corridor::Kind, String)> {
 /// A free 6 m road beside the track of the exception tests.
 fn beside() -> Member {
     Member::road("road", across(0.0, 200.0, 4.0), NONE, 6.0, 12.0)
+}
+
+#[test]
+fn a_cause_of_a_part_holds_that_part_of_its_run_only() {
+    let members = [beside(), road()];
+    let mut two = one_run();
+    two.extend(one_run());
+    let parts = [(1, 40.0, 70.0, Cause::Detour, "a detour".to_owned())];
+    let (found, unexplained) = exceptions_with(&members, &two, &[], &[], &parts);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].cause, Cause::Detour);
+    assert_eq!((found[0].run.from_m, found[0].run.to_m), (40.0, 70.0));
+    let mut left: Vec<(f64, f64)> = unexplained.iter().map(|r| (r.from_m, r.to_m)).collect();
+    left.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)));
+    assert_eq!(left, [(40.0, 100.0), (70.0, 100.0)]);
+    assert_ne!(found[0].cause_in_words(), "");
 }
 
 #[test]
