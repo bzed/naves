@@ -19,14 +19,15 @@ mod veg;
 
 use std::collections::BTreeMap;
 
+use naves_core::climate::Climate;
 use naves_core::heightmap::{Heightmap, MapGeo};
 use naves_core::objects::GeneratedObject;
 use naves_core::project::{BandSetting, FillForm, FillSetting, Project, TreeCoverFile};
 use naves_core::surround::Surroundings;
 use naves_core::treecover::TreeCover;
 use naves_core::vegetation::bands::{
-    TreeLineProfile, Wander, band_index_for, effective_height_m, is_belt, position_roll,
-    with_tree_line,
+    TreeLineProfile, Wander, band_index_for, default_bands_for, effective_height_m, is_belt,
+    position_roll, with_tree_line,
 };
 use naves_core::vegetation::fills::{share_at, stand_bands};
 use naves_core::vegetation::measured::{
@@ -81,8 +82,8 @@ fn mountain() -> Veg {
 }
 
 /// The plants of [`mountain`] without a file. Change it only together with a change of the placement itself (last: the
-/// pines towards the tree line, measured density design 10).
-const DIGEST_WITHOUT_A_FILE: (usize, u64) = (20415, 14_910_356_992_656_932_886);
+/// pines towards the tree line, also in the patches and thickets of the belt, measured density design 10).
+const DIGEST_WITHOUT_A_FILE: (usize, u64) = (20415, 1_513_205_223_392_382_517);
 
 #[test]
 fn no_file_changes_nothing() {
@@ -1458,6 +1459,48 @@ fn needle_trees_become_pines_towards_the_size_line() {
         wood_of(p)
     };
     assert!(pine_share(1990.0, boreal) <= 0.0);
+}
+
+/// The larches and spruces of the belt's fill `preset` on a flat belt at 2050 m, with the default bands or the same
+/// ones written into the project (which keeps every species).
+fn larches_and_spruces(preset: &str, own: bool) -> usize {
+    let mut p = project();
+    if own {
+        p.vegetation.bands = default_bands_for(Climate::Temperate, TreeLineProfile::Alpine)
+            .into_iter()
+            .map(|b| BandSetting {
+                below_m: b.below_m,
+                broadleaved: b.broadleaved,
+                density: b.density,
+                trees: b.trees.into_iter().collect(),
+                bushes: b.bushes.into_iter().collect(),
+            })
+            .collect();
+    }
+    let v = slope(p, 2050.0, 2050.0);
+    v.run(0.0, 0.0, 999.0, 999.0)
+        .iter()
+        .filter(|o| o.id.feature.starts_with(preset))
+        .map(|o| v.tag(o))
+        .filter(|t| {
+            t.kind == ModelKind::Tree
+                && t.leaf == Leaf::Needleleaved
+                && !t.species.starts_with("pinus")
+        })
+        .count()
+}
+
+#[test]
+fn the_kampfzone_trees_of_patches_and_thickets_become_pines_too() {
+    // above the size line 8 of 10 needle trees are pines
+    for preset in ["dwarf_pine/patch", "dwarf_pine/thicket"] {
+        let kept = larches_and_spruces(preset, false);
+        let all = larches_and_spruces(preset, true);
+        println!("{preset}: {kept} of {all} larches and spruces stay");
+        assert!(all > 300, "{preset}: {all}");
+        let share = kept as f64 / all as f64;
+        assert!((0.15..=0.25).contains(&share), "{preset}: {share}");
+    }
 }
 
 #[test]

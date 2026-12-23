@@ -1495,15 +1495,17 @@ pub(super) fn choose(
         _ => None,
     };
     let edge = base == "forest_edge";
-    model.map(|model| pine_high(&ctx, suffix, edge, at, model))
+    // (only a mapped tree or row names a species after the `/`: the belt's fills name their kind there)
+    let named = matches!(base, "single_tree" | "tree_row") && !parse_suffix(suffix).0.is_empty();
+    model.map(|model| pine_high(&ctx, named, edge, at, model))
 }
 
 /// Pine high, spruce low (measured density design 10): on a temperate map with the alpine profile and the default
 /// bands, a needleleaved tree in the last [`PINE_FROM_REAL_M`] below the size line becomes a pine
 /// ([`DWARF_PINE_SPECIES`]) of its size, stand and variant, with a chance that rises evenly from 0 to
 /// [`PINE_AT_LINE`] at the line. A species that OpenStreetMap names, for the forest area or the tree itself
-/// (`suffix`), wins, and a model without a pine of its kind stays.
-fn pine_high(ctx: &Ctx<'_>, suffix: &str, edge: bool, at: (f64, f64), model: String) -> String {
+/// (`named`), wins, and a model without a pine of its kind stays.
+fn pine_high(ctx: &Ctx<'_>, named: bool, edge: bool, at: (f64, f64), model: String) -> String {
     let input = ctx.input;
     let project = input.project;
     if project.climate != Climate::Temperate
@@ -1515,10 +1517,7 @@ fn pine_high(ctx: &Ctx<'_>, suffix: &str, edge: bool, at: (f64, f64), model: Str
     let below = super::below_size_line_m(input, ctx.site.effective_m);
     let chance = PINE_AT_LINE * ((PINE_FROM_REAL_M - below) / PINE_FROM_REAL_M).clamp(0.0, 1.0);
     let seed = project.vegetation.seed;
-    if place_roll(seed, "pine", at) >= chance
-        || !parse_suffix(suffix).0.is_empty()
-        || !input.forest.osm_species(at).is_empty()
-    {
+    if place_roll(seed, "pine", at) >= chance || named || !input.forest.osm_species(at).is_empty() {
         return model;
     }
     let Some(own) = input.tags.get(&model.to_lowercase()).filter(|t| {
