@@ -75,7 +75,8 @@ impl Source {
             Source::Hansen => (HANSEN_FILE, HANSEN_CREDIT, "CC BY 4.0"),
         };
         TreeCoverFile {
-            path: PathBuf::from(TREECOVER_DIR).join(file),
+            // always a slash: a project written on Windows must still find its files on Linux
+            path: PathBuf::from(format!("{TREECOVER_DIR}/{file}")),
             attribution: attribution.to_string(),
             licence: licence.to_string(),
             non_commercial: false,

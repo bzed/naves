@@ -292,4 +292,7 @@ fn a_setting_changed_during_the_download_is_kept() {
     let saved = Project::load(dir.path()).unwrap();
     assert_eq!(saved.name, "Renamed");
     assert_eq!(saved.sources.land_cover, vec![example_file()]);
+    // paths have a slash on every system, so that the project moves between Windows and Linux
+    let toml = std::fs::read_to_string(dir.path().join("naves.toml")).unwrap();
+    assert!(!toml.contains('\\'), "{toml}");
 }
