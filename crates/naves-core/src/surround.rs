@@ -225,13 +225,13 @@ impl Surroundings {
             if line.kind != LineKind::Water {
                 continue;
             }
-            let Some(moves) = by_id.get(&line.id) else {
+            let Some(reaches) = by_id.get(&line.id) else {
                 continue;
             };
-            let Some(built) = crate::water::network::line_as_built(&line.original, moves) else {
+            let Some(built) = crate::water::network::line_as_built(&line.original, reaches) else {
                 continue;
             };
-            let half = moves.iter().map(|reach| reach.top_m).fold(0.0, f64::max) / 2.0;
+            let half = reaches.iter().map(|reach| reach.top_m).fold(0.0, f64::max) / 2.0;
             for shape in &mut self.kept {
                 if shape.kind == KeepKind::WaterBank
                     && let Outline::Strip { line: at, half_m } = &mut shape.outline
@@ -980,7 +980,7 @@ mod move_water_tests {
             top_m: 4.2,
         }]);
         assert_eq!(around.lines[0].original, first.original);
-        assert_eq!(around.lines[0].built, [to.clone()]);
+        assert_eq!(around.lines[0].built, std::slice::from_ref(&to));
         assert!((around.lines[0].half_width_m - 2.1).abs() < 1e-9);
         assert_eq!(around.lines[1], second);
         let Outline::Strip { line, half_m } = &around.kept[0].outline else {
