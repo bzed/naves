@@ -1226,3 +1226,16 @@ fn a_setting_changed_during_the_download_is_kept() {
     assert_eq!(saved.name, "Renamed");
     assert_eq!(saved.sources.tree_cover.len(), 1);
 }
+
+#[test]
+fn a_small_piece_is_read() {
+    // the tag values of the answer (where it lies) take more room than the pixels of such a piece
+    for side in [1_u32, 13] {
+        let data = vec![7_u8; (side * side) as usize];
+        let step = 0.32 / f64::from(side);
+        let place = [BOX.west, BOX.north, step, step];
+        let bytes = tiled(side, side, 16, &data, Some(place));
+        let read = read_picture(&bytes, BOX, (side, side));
+        assert_eq!(read.as_deref(), Ok(data.as_slice()), "{side} x {side}");
+    }
+}

@@ -174,7 +174,8 @@ pub fn read_picture(bytes: &[u8], asked: GeoWindow, size: (u32, u32)) -> Result<
     let pixels = usize::try_from(u64::from(size.0) * u64::from(size.1))
         .map_err(|_| "too large".to_string())?;
     let mut limits = Limits::default();
-    limits.decoding_buffer_size = pixels;
+    // the crate holds tag values to this limit too, and a small piece has fewer pixels than its tags have bytes
+    limits.decoding_buffer_size = pixels.max(1 << 20);
     limits.ifd_value_size = 1 << 20;
     limits.intermediate_buffer_size = pixels.saturating_add(1 << 20);
     let why = |e: tiff::TiffError| format!("not a GeoTIFF this can read: {e}");
