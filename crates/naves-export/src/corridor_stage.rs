@@ -196,12 +196,16 @@ impl<'a> Guard<'a> {
             .map(|(_, log, held)| (log.clone(), held.clone()))
     }
 
-    /// The solve that ended with `lines` started from what an earlier one refused: `before` is its refusal too.
-    fn inherit(&self, lines: &[Vec<Pt>], before: &GuardLog) {
+    /// The solve that ended with `lines` started from what earlier ones refused and held: `before` is its own too.
+    fn inherit(&self, lines: &[Vec<Pt>], before: &(GuardLog, Vec<Held>)) {
         if let Ok(mut trials) = self.trials.lock()
-            && let Some((_, log, _)) = trials.iter_mut().rev().find(|(of, ..)| of == lines)
+            && let Some((_, log, held)) = trials.iter_mut().rev().find(|(of, ..)| of == lines)
         {
-            log.merge(before);
+            let (before_log, before_held) = before;
+            log.merge(before_log);
+            for (held, earlier) in held.iter_mut().zip(before_held) {
+                held.merge(earlier);
+            }
         }
     }
 
@@ -212,6 +216,18 @@ impl<'a> Guard<'a> {
         };
         if let Ok(mut log) = self.log.lock() {
             log.merge(&kept);
+        }
+    }
+}
+
+impl Held {
+    /// Adds what `other` held.
+    fn merge(&mut self, other: &Held) {
+        self.whole |= other.whole;
+        for window in &other.windows {
+            if !self.windows.contains(window) {
+                self.windows.push(window.clone());
+            }
         }
     }
 }
@@ -234,6 +250,42 @@ impl GuardLog {
                 }
             }
         }
+    }
+}
+
+/// What the guard's solves of one group carry from one crossing round into the next (reaches only: without them the rounds
+/// start from nothing otherwise, and find the same places again).
+struct Carry {
+    before: Option<(GuardLog, Vec<Held>)>,
+}
+
+impl Carry {
+    /// What the rounds after the solve `first` start with.
+    fn after(guard: Option<&Guard<'_>>, first: &Solution) -> Carry {
+        Carry {
+            before: guard
+                .filter(|guard| guard.reaches)
+                .and_then(|guard| guard.state_of(&first.lines)),
+        }
+    }
+
+    /// Solves `lines` again with what the rounds before held, and keeps that with what this solve holds for the next.
+    fn solve(
+        &mut self,
+        guard: &Guard<'_>,
+        lines: &[Member],
+        ground: Option<&Ground<'_>>,
+    ) -> Option<Solution> {
+        let again = self
+            .before
+            .as_ref()
+            .map_or_else(|| lines.to_vec(), |(_, held)| held_again(lines, held));
+        let solved = solve_dry(&again, guard, ground, Params::FIRST).ok()?;
+        if let Some(before) = &self.before {
+            guard.inherit(&solved.lines, before);
+            self.before = guard.state_of(&solved.lines);
+        }
+        Some(solved)
     }
 }
 
@@ -1556,24 +1608,11 @@ pub fn run(
         let mut resolved: Option<Solution> = None;
         if solution.moved_m.iter().any(|&moved| moved > MOVE_M) {
             let current = group_lines(group, &group_members);
-            // what the guard held in the solve before stays held in the next round (reaches only: the rounds start again
-            // from nothing otherwise, and find the same places again)
-            let mut before = guards
-                .get(k)
-                .filter(|guard| guard.reaches)
-                .and_then(|guard| guard.state_of(&solution.lines));
+            // what the guard held in the solve before stays held in the next round
+            let mut carry = Carry::after(guards.get(k), solution);
             let mut resolve = |lines: &[Member]| {
                 // a program that cannot be posed is no solve: the group is given back (told by the caller)
-                let guard = guards.get(k)?;
-                let again = before
-                    .as_ref()
-                    .map_or_else(|| lines.to_vec(), |(_, held)| held_again(lines, held));
-                let solved = solve_dry(&again, guard, Some(&ground), Params::FIRST).ok()?;
-                if let Some((log, _)) = &before {
-                    guard.inherit(&solved.lines, log);
-                    before = guard.state_of(&solved.lines);
-                }
-                Some(solved)
+                carry.solve(guards.get(k)?, lines, Some(&ground))
             };
             match hold_for_crossings(
                 &current,
@@ -4623,9 +4662,71 @@ mod tests {
         // and the log of the solve before goes with the next one
         let mut before = GuardLog::default();
         before.long.insert("road".to_owned());
-        guard.inherit(&solved.lines, &before);
+        guard.inherit(&solved.lines, &(before, Vec::new()));
         guard.commit(&solved);
         assert!(log.lock().unwrap().long.contains("road"));
+    }
+
+    #[test]
+    fn what_the_guard_held_is_carried_through_every_round() {
+        let road = Member::road(
+            "road",
+            along_x(0.0, 100.0, 0.0),
+            [NO_NODE, NO_NODE],
+            6.0,
+            12.0,
+        );
+        let window = Hold {
+            from_m: 10.0,
+            to_m: 34.0,
+            cause: Cause::Water,
+            by: "water area".to_owned(),
+        };
+        let mut log = GuardLog::default();
+        log.held.insert("road".to_owned(), vec![window.clone()]);
+        let mut carry = Carry {
+            before: Some((
+                log,
+                vec![Held {
+                    whole: false,
+                    windows: vec![window.clone()],
+                }],
+            )),
+        };
+        let told = std::sync::Mutex::new(GuardLog::default());
+        let guard = Guard {
+            reaches: true,
+            ..Guard::new(&[], EVERYWHERE, &told)
+        };
+        for round in 0..3 {
+            carry
+                .solve(&guard, std::slice::from_ref(&road), None)
+                .unwrap();
+            let (log, held) = carry.before.as_ref().unwrap();
+            assert_eq!(held[0].windows, [window.clone()], "round {round}");
+            assert_eq!(log.held["road"], [window.clone()], "round {round}");
+        }
+    }
+
+    #[test]
+    fn the_rounds_of_a_solve_with_reaches_start_with_what_it_held() {
+        let members = hairpin_beside_a_river();
+        let log = std::sync::Mutex::new(GuardLog::default());
+        let plain = Guard::new(&[], EVERYWHERE, &log);
+        let guard = Guard {
+            reaches: true,
+            ..Guard::new(&[], EVERYWHERE, &log)
+        };
+        let first = solve_dry(&members, &guard, None, Params::FIRST).unwrap();
+        let mut carry = Carry::after(Some(&guard), &first);
+        let (_, held) = carry.before.clone().unwrap();
+        assert!(held[1].whole || !held[1].windows.is_empty(), "{held:?}");
+        let again = carry.solve(&guard, &members, None).unwrap();
+        assert_eq!(folds(&members, &again.lines), Vec::new());
+        assert!(carry.before.is_some());
+        // without reaches the rounds start from nothing
+        solve_dry(&members, &plain, None, Params::FIRST).unwrap();
+        assert!(Carry::after(Some(&plain), &first).before.is_none());
     }
 
     #[test]
