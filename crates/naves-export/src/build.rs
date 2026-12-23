@@ -899,7 +899,8 @@ fn world_parts(generated: &Generated) -> WorldParts {
     if !generated.wires.is_empty() || generated.objects.iter().any(is_pole) {
         addons.push(POWER_ADDON);
     }
-    if generated.objects.iter().any(is_tower) {
+    // with the stage off, a tower placed by hand is an object like any other
+    if generated.power_report.is_some() && generated.objects.iter().any(is_tower) {
         addons.push(TOWER_ADDON);
     }
     WorldParts {

@@ -321,10 +321,27 @@ fn switched_off_the_world_is_unchanged() {
     assert!(!Stages::default().power);
     let with = Map::bare(ALL);
     let without = Map::bare(Opts { line: false, ..ALL });
+    // a tower the user places by hand is an object like any other while the stage is off
+    for map in [&with, &without] {
+        let mut edits = ObjectEdits::default();
+        edits
+            .add_model(NewModel {
+                model: HV_TOWER.path.to_string(),
+                at: geo(map, 494.0, 270.0),
+                yaw_deg: 0.0,
+                scale: 1.0,
+                height: HeightMode::Ground,
+                earthwork: None,
+                by: By::User,
+            })
+            .unwrap();
+        edits.save(&map.proj).unwrap();
+    }
     with.build(Stages::default());
     without.build(Stages::default());
     assert_eq!(with.staged("test.wrp"), without.staged("test.wrp"));
     assert_eq!(with.config(), without.config());
+    assert!(!with.config().contains(TOWER_ADDON), "{}", with.config());
     assert!(with.report().get("power").is_none());
     let generated = with.generate(Stages::default());
     assert_eq!(generated.wires.len(), 0);
