@@ -5,7 +5,7 @@
 The changed files are those that differ from the merge base with main (committed, staged, unstaged and untracked).
 A crate that changed is tested together with every workspace crate that uses it, directly or not. Files outside the
 crates that the build reads (manifests, the lock file, fixtures, fuzz seeds, toolchain and lint settings) test the
-whole workspace. There is no fuzzing and no coverage: `make check` runs them in CI on every pull request.
+whole workspace. There is no fuzzing and no coverage: CI fuzzes every pull request and measures the coverage on main.
 
     python3 tools/fastcheck/fastcheck.py [--base REF] [--dry-run]
 """
@@ -177,7 +177,7 @@ def main():
         if subprocess.run(cmd, cwd=root, check=False).returncode != 0:
             print(f"fastcheck: failed: {' '.join(cmd)}", file=sys.stderr)
             return 1
-    print("fastcheck: passed (not fuzzed, no coverage: make check runs in CI)")
+    print("fastcheck: passed (not fuzzed, no coverage: CI fuzzes pull requests, coverage runs on main)")
     return 0
 
 

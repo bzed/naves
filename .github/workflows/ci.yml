@@ -53,6 +53,8 @@ jobs:
       - run: make ca-bundle
 
   coverage:
+    # Too slow for a pull request, so a drop in coverage shows after the merge, on main.
+    if: github.event_name == 'push'
     runs-on: ubuntu-latest
     env:
       NAVES_GPU_TESTS: "1"
