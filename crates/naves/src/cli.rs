@@ -21,7 +21,7 @@ use naves_export::build::{BuildOutput, build};
 use naves_export::dem_fetch::{
     DemFetchRequest, MAPTERHORN, RealTiles, describe_dem_fetch, fetch_dem,
 };
-use naves_export::fetch_missing::{Endpoints, FetchReport, KindOutcome, fetch_missing};
+use naves_export::fetch_missing::{Endpoints, FetchReport, Kind, KindOutcome, fetch_missing};
 use naves_export::imagery_fetch::{FetchRequest, RealHttp, describe_fetch, fetch};
 use naves_export::landcover_fetch::{WORLDCOVER_BASE, fetch_landcover};
 use naves_export::navmesh::{
@@ -865,12 +865,19 @@ fn fetch_project(dir: &Path) -> Result<()> {
 
 /// The last line of a `naves fetch` in which nothing failed.
 fn closing_line(report: &FetchReport) -> &'static str {
+    let tree_cover_added = report
+        .kinds
+        .iter()
+        .any(|kind| kind.kind == Kind::TreeCover && !kind.added.is_empty());
     if report.nothing_to_fetch() {
         "Every input of the project is there; nothing to fetch."
     } else if report.kinds.iter().any(KindOutcome::nothing_measured) {
-        "No tree cover is measured here; every other input is there."
+        "No tree cover is measured here; every other input is there, and `naves build` uses them."
+    } else if tree_cover_added {
+        "The project has every input now; `naves build` uses them. The tree cover is for the vegetation stage, \
+         which is not switched on yet."
     } else {
-        "The project has every input now; the tree cover is for the vegetation stage, which is not switched on yet."
+        "The project has every input now; `naves build` uses them."
     }
 }
 
@@ -1205,11 +1212,22 @@ mod tests {
     fn the_closing_line_claims_no_input_that_was_not_measured() {
         assert_eq!(
             closing_line(&tree_cover_run(&[])),
-            "No tree cover is measured here; every other input is there."
+            "No tree cover is measured here; every other input is there, and `naves build` uses them."
         );
         assert_eq!(
             closing_line(&tree_cover_run(&["treecover/a.tif"])),
-            "The project has every input now; the tree cover is for the vegetation stage, which is not switched on yet."
+            "The project has every input now; `naves build` uses them. The tree cover is for the vegetation \
+             stage, which is not switched on yet."
+        );
+    }
+
+    #[test]
+    fn the_closing_line_names_tree_cover_only_when_it_was_fetched() {
+        let mut report = tree_cover_run(&["dem/a.tif"]);
+        report.kinds[0].kind = Kind::Elevation;
+        assert_eq!(
+            closing_line(&report),
+            "The project has every input now; `naves build` uses them."
         );
     }
 
