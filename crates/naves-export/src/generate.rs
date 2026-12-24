@@ -4916,8 +4916,8 @@ fn conflict_finding(run: &ClearanceRun, at: (f64, f64), length_m: f64) -> Violat
     }
 }
 
-/// The `corridor_road_dropped` findings of the minor roads the corridor step cut out of a railway's bed (spec 5.5): one for
-/// each, at the run it was cut out over.
+/// The `corridor_road_dropped` findings of the minor roads the corridor step cut out of a railway's bed or a water's
+/// channel (spec 5.5): one for each, at the run it was cut out over.
 fn dropped_findings(corridor: Option<&crate::corridor_stage::CorridorReport>) -> Vec<Violation> {
     let Some(report) = corridor else {
         return Vec::new();
@@ -4925,20 +4925,34 @@ fn dropped_findings(corridor: Option<&crate::corridor_stage::CorridorReport>) ->
     report
         .dropped
         .iter()
-        .map(|cut| Violation {
-            rule: Rule::CorridorRoadDropped,
-            at: run_place(report, &cut.id).unwrap_or_default(),
-            message: format!(
-                "road stretch {} lay with its surface in the bed of railway stretch {} over {:.0} m ({:.0} m to {:.0} m of \
-                 its line): a minor road there is cut out, and its two parts end where their end caps keep the {:.1} m \
-                 clearance from the track",
-                cut.id,
-                cut.beside,
-                cut.length_m,
-                cut.from,
-                cut.to,
-                naves_core::railclear::RAIL_ROAD_CLEARANCE_M
-            ),
+        .map(|cut| {
+            let water = report
+                .ids
+                .iter()
+                .any(|(kind, id)| *kind == naves_core::corridor::Kind::Water && *id == cut.beside);
+            let (bed, room) = if water {
+                (
+                    format!("channel of the waterway {}", cut.beside),
+                    "their room from the channel".to_owned(),
+                )
+            } else {
+                (
+                    format!("bed of railway stretch {}", cut.beside),
+                    format!(
+                        "the {:.1} m clearance from the track",
+                        naves_core::railclear::RAIL_ROAD_CLEARANCE_M
+                    ),
+                )
+            };
+            Violation {
+                rule: Rule::CorridorRoadDropped,
+                at: run_place(report, &cut.id).unwrap_or_default(),
+                message: format!(
+                    "road stretch {} lay with its surface in the {bed} over {:.0} m ({:.0} m to {:.0} m of its line): a \
+                     minor road there is cut out, and its two parts end where their end caps keep {room}",
+                    cut.id, cut.length_m, cut.from, cut.to,
+                ),
+            }
         })
         .collect()
 }
@@ -10962,6 +10976,36 @@ mod tests {
         assert_eq!(rules, [Rule::RailWaterConflict, Rule::RoadWaterConflict]);
         assert!(found[1].message.contains("8:3-4") && found[1].message.contains("9#0"));
         assert!(found.iter().all(|v| v.rule.is_build_only()));
+    }
+
+    #[test]
+    fn a_road_cut_out_of_a_channel_is_not_said_to_lie_in_a_railway_bed() {
+        use naves_core::corridor::{Dropped, Kind};
+        let cut = |id: &str, beside: &str| Dropped {
+            id: id.to_owned(),
+            beside: beside.to_owned(),
+            from: 0.0,
+            to: 36.0,
+            length_m: 36.0,
+        };
+        let report = crate::corridor_stage::CorridorReport {
+            ids: vec![
+                (Kind::Rail, "7:1-2".to_owned()),
+                (Kind::Water, "9#0".to_owned()),
+            ],
+            dropped: vec![cut("8:3-4", "7:1-2"), cut("8:5-6", "9#0")],
+            ..crate::corridor_stage::CorridorReport::default()
+        };
+        let found = dropped_findings(Some(&report));
+        assert!(found[0].message.contains("bed of railway stretch 7:1-2"));
+        assert!(found[0].message.contains("from the track"));
+        assert!(
+            found[1].message.contains("channel of the waterway 9#0"),
+            "{}",
+            found[1].message
+        );
+        assert!(!found[1].message.contains("railway"));
+        assert!(!found[1].message.contains("track"));
     }
 
     #[test]
