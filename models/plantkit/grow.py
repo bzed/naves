@@ -51,6 +51,10 @@ def _unit(a):
     return tuple(x / length for x in a)
 
 
+def _perpendicular(direction):
+    return _unit(_cross(direction, (1.0, 0.0, 0.0) if abs(direction[0]) < 0.9 else (0.0, 1.0, 0.0)))
+
+
 def tube(stem: Stem, sides: int, uv_m: float) -> Mesh:
     """A stem of `sides` faces around, open below, closed at the tip.
 
@@ -59,16 +63,20 @@ def tube(stem: Stem, sides: int, uv_m: float) -> Mesh:
     line, radii = stem.line, stem.radii
     if len(line) < 2 or len(radii) != len(line):
         raise ValueError("a stem needs two points or more, and one radius for each")
+    if sides < 3 or not uv_m > 0.0:
+        raise ValueError(f"a tube needs 3 sides or more and a bark length above 0, not {sides} and {uv_m}")
     segments = [_unit(_sub(b, a)) for a, b in zip(line, line[1:])]
     tangents = [segments[0], *(_unit(_add(a, b)) for a, b in zip(segments, segments[1:])), segments[-1]]
     around = max(1, round(2.0 * math.pi * radii[0] / uv_m))
     points, rings, along = [], [], [0.0]
     for a, b in zip(line, line[1:]):
         along.append(along[-1] + math.dist(a, b))
-    side = _cross(tangents[0], (1.0, 0.0, 0.0) if abs(tangents[0][0]) < 0.9 else (0.0, 1.0, 0.0))
+    side = _perpendicular(tangents[0])
     for centre, radius, tangent in zip(line[:-1], radii, tangents):
         # carried on from the last ring, so that the tube does not twist
-        side = _unit(_add(side, tangent, -_dot(side, tangent)))
+        carried = _add(side, tangent, -_dot(side, tangent))
+        # after two sharp bends it can point along the stem; then start again
+        side = _unit(carried) if math.hypot(*carried) > 1e-6 else _perpendicular(tangent)
         other = _cross(tangent, side)
         ring = []
         for k in range(sides):
@@ -88,11 +96,11 @@ def tube(stem: Stem, sides: int, uv_m: float) -> Mesh:
         index, normal = rings[ring][k % sides]
         return index, normal, (around * around_k / sides, along[ring] / uv_m)
 
-    faces = [face((corner(i, k, k), corner(i, k + 1, k + 1), corner(i + 1, k + 1, k + 1), corner(i + 1, k, k)))
-             for i in range(len(rings) - 1) for k in range(sides)]
     def apex(k):
         return tip, tangents[-1], (around * (k + 0.5) / sides, along[-1] / uv_m)
 
+    faces = [face((corner(i, k, k), corner(i, k + 1, k + 1), corner(i + 1, k + 1, k + 1), corner(i + 1, k, k)))
+             for i in range(len(rings) - 1) for k in range(sides)]
     last = len(rings) - 1
     faces += [face((corner(last, k, k), corner(last, k + 1, k + 1), apex(k))) for k in range(sides)]
     return Mesh(points, faces)
@@ -134,13 +142,15 @@ def cards(shoots: list[Shoot], crown_centre: Vec3, sheet: dict[int, UvRect], wid
 def hull(points: list[Vec3], part: str, material: str) -> Mesh:
     """The closed convex hull of the points, as triangles with flat normals, for a collision LOD.
 
-    Points closer than 1 mm are one, and a point that makes a needle triangle is left out. Raises ValueError when
-    the points span no volume.
+    Points closer than 1 mm are one, and a point that makes a needle triangle is left out. Raises ValueError for a
+    coordinate that is not finite, and when the points span no volume.
     """
     from scipy.spatial import ConvexHull, QhullError
 
     kept = []
     for p in points:
+        if not all(math.isfinite(c) for c in p):
+            raise ValueError(f"a point of {part} is not finite: {tuple(p)}")
         if all(math.dist(p, q) >= _WELD for q in kept):
             kept.append(tuple(float(c) for c in p))
     while True:

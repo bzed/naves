@@ -73,6 +73,22 @@ class Tube(unittest.TestCase):
         self.assertIn(STEM.line[-1], mesh.points)
         self.assertEqual(sorted(len(f.points) for f in mesh.faces), [3] * 5 + [4] * 15)
 
+    def test_a_tube_stays_round_through_two_right_angle_bends(self):
+        # a U in the plane of the first ring's start: the side carried on from ring to ring ends up along the stem
+        line = [(0.0, 0.0, 0.0), (0.0, 0.0, 1.0), (0.0, 1.0, 1.0), (0.0, 1.0, 0.0)]
+        sides, radius = 6, 0.1
+        mesh = tube(Stem(line=line, radii=[radius] * 4), sides=sides, uv_m=0.25)
+        for i, centre in enumerate(line[:-1]):
+            ring = mesh.points[i * sides:(i + 1) * sides]
+            for a, b in zip(ring, ring[1:] + ring[:1]):
+                self.assertAlmostEqual(math.dist(a, centre), radius)
+                self.assertAlmostEqual(math.dist(a, b), 2.0 * radius * math.sin(math.pi / sides))
+
+    def test_too_few_sides_or_no_bark_length_is_an_error(self):
+        for sides, uv_m in ((2, 0.25), (5, 0.0), (5, -1.0), (5, math.nan)):
+            with self.subTest(sides=sides, uv_m=uv_m), self.assertRaises(ValueError):
+                tube(STEM, sides=sides, uv_m=uv_m)
+
     def test_the_bark_runs_up_the_stem_in_metres(self):
         stem = Stem(line=[(0.0, 0.0, 0.0), (0.0, 0.0, 0.5), (0.0, 0.0, 1.0)], radii=[0.1, 0.1, 0.0])
         mesh = tube(stem, sides=4, uv_m=0.25)
@@ -149,6 +165,11 @@ class Hull(unittest.TestCase):
         self.assert_closed_and_convex(mesh)
         self.assertEqual(sorted(mesh.points), sorted(points))
         self.assertEqual(len(mesh.faces), 12)
+
+    def test_a_coordinate_that_is_not_finite_is_an_error(self):
+        for bad in (math.nan, math.inf, -math.inf):
+            with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, "not finite"):
+                hull(box_points((1.0, 1.0, 1.0)) + [(bad, 5.0, 5.0)], "component01", "wood.rvmat")
 
     def test_points_without_a_volume_are_an_error(self):
         with self.assertRaises(ValueError):

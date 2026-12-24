@@ -46,8 +46,10 @@ def triangles(mesh: Mesh) -> int:
 def to_json(lods: list[Lod]) -> str:
     """The model as text, one LOD on each line. The same input gives the same text.
 
+    Equal points are one point only within one part, so that two collision components never share one.
+
     Raises ValueError for a value that is not finite, a normal without a direction, a face whose corners fall
-    together, or a selection that has the name of a part.
+    together, or a selection that has the name of a part or an index outside the mesh.
     """
     head = json.dumps({"format": "dayzmake-mlod", "format_version": 1, "version": 257})
     body = ",\n".join(json.dumps(_lod(lod), allow_nan=False) for lod in lods)
@@ -70,18 +72,24 @@ def _normal(normal):
 
 
 def _lod(lod):
-    points, normals = {}, {}  # value -> index, in the order of first use
-    point_index = [points.setdefault(_rounded(p, 5), len(points)) for p in lod.mesh.points]
+    values = [_rounded(p, 5) for p in lod.mesh.points]
+    parts_of = [set() for _ in values]  # the parts whose faces use each point
+    for face in lod.mesh.faces:
+        for i in face.points:
+            parts_of[i].add(face.part)
+    points, normals = {}, {}  # (value, part) and value -> index, in the order of first use
+    # the indices that each point of the mesh becomes; a point without a face counts as one without a part
+    becomes = [[points.setdefault((value, part), len(points))
+                for part in sorted(used_by or {None}, key=lambda part: part or "")]
+               for value, used_by in zip(values, parts_of)]
     faces, uvs, parts = [], [], {}
     for number, face in enumerate(lod.mesh.faces):
-        used = [point_index[i] for i in face.points]
+        used = [points[values[i], face.part] for i in face.points]
         if len(used) not in (3, 4) or len(set(used)) != len(used):
             raise ValueError(f"face {number} needs 3 or 4 different points, not {used}")
         corners = []
         for point, normal, (u, v) in zip(used, face.normals, face.uvs, strict=True):
-            u, v = float(u), 1.0 - float(v)
-            if not (math.isfinite(u) and math.isfinite(v)):
-                raise ValueError(f"face {number} has a UV that is not finite")
+            u, v = _rounded((u, 1.0 - v), 6)
             corners.append([point, normals.setdefault(_normal(normal), len(normals)), u, v])
             uvs.append([u, v])
         faces.append({"corners": corners, "flags": 0, "texture": face.texture, "material": face.material,
@@ -95,7 +103,10 @@ def _lod(lod):
     for name, (selected_points, selected_faces) in lod.selections.items():
         if name in selections:
             raise ValueError(f"the selection {name!r} is also the name of a part")
-        selections[name] = ({point_index[i] for i in selected_points}, set(selected_faces))
+        for what, selected, count in (("point", selected_points, len(becomes)), ("face", selected_faces, len(faces))):
+            if not all(0 <= i < count for i in selected):
+                raise ValueError(f"the selection {name!r} names a {what} outside 0 to {count - 1}")
+        selections[name] = ({new for i in selected_points for new in becomes[i]}, set(selected_faces))
 
     tags = [{"property": [name, value]} for name, value in sorted(lod.properties.items())]
     tags += [{"selection": {"name": name, "points": [[i, 1] for i in sorted(p)], "faces": [[i, 1] for i in sorted(f)]}}
@@ -104,5 +115,5 @@ def _lod(lod):
 
     resolution = float(lod.resolution)
     return {"resolution": resolution, "name": _SPECIAL_LODS.get(resolution, f"Resolution {resolution:g}"),
-            "version": [28, 256], "flags": 0, "points": [[*p, 0] for p in points], "normals": list(normals),
+            "version": [28, 256], "flags": 0, "points": [[*value, 0] for value, _ in points], "normals": list(normals),
             "faces": faces, "tags": tags}
