@@ -8,7 +8,8 @@
 #
 #   tools/ingame-check/run.sh <build dir> <sites.json> <out dir> [site id ...]
 #
-# <build dir> is a project's build/ folder (it holds @naves_<world>/ and missions/dayzOffline.<world>/);
+# <build dir> is a project's build/ folder (it holds @naves_<world>/ and missions/dayzOffline.<world>/, and
+# mods.json when the project has mods: the mods it names are loaded before the map, see mods.sh);
 # sites.json comes from `cargo run --release -p naves-export --example road-sites`; <out dir> must be below
 # /var/tmp or /tmp and gets the shots, index.md, contact sheets (sheet1.png ...), the server tree and logs.
 # The same sites.json gives the same sites, so a later run is comparable with an earlier one.
@@ -49,6 +50,8 @@ HERE=$(cd "$(dirname "$0")" && pwd -P)
 . "$HERE/audio.sh"
 # shellcheck source=tools/ingame-check/client_env.sh
 . "$HERE/client_env.sh"
+# shellcheck source=tools/ingame-check/mods.sh
+. "$HERE/mods.sh"
 STEAM_ROOT=${STEAM_ROOT:-$HOME/.steam/debian-installation}
 SCRIPTS=${DAYZ_DEV_SCRIPTS:-$HOME/.claude/skills/dayz-dev/scripts}
 INSTALL=$STEAM_ROOT/steamapps/common/DayZ
@@ -73,6 +76,10 @@ WORLD=${MOD_NAME#@naves_}
 MISSION=$BUILD/missions/dayzOffline.$WORLD
 [ -f "$MISSION/init.c" ] || die "no mission $MISSION"
 
+# the mods of build/mods.json, found before anything is started or changed
+load_mods "$BUILD" "$STEAM_ROOT" || die "the mods of $BUILD/mods.json cannot be loaded"
+check_mod_links "$INSTALL" || exit 1
+
 # the game needs memory; one game at a time (the client script refuses a second one itself)
 avail=$(free -g | awk '/^Mem:/ {print $7}')
 [ "$avail" -ge "${MIN_FREE_GB:-20}" ] || die "only $avail GB of memory available (MIN_FREE_GB=${MIN_FREE_GB:-20})"
@@ -83,8 +90,10 @@ done
 
 # A run that was killed hard (`kill -9`, a crash, a dead sway) leaves its links in the install. Only a symlink is
 # removed — the client-start check below stops on anything else at that path, so a folder or a file is never touched.
+# The links to other people's mods (@naves_dep_*) are not removed here: one that is in the way stopped the run above.
 for stale in "$INSTALL"/@naves_* "$INSTALL"/@NavesCam; do
   [ -L "$stale" ] || continue
+  case ${stale##*/} in @naves_dep_*) continue ;; esac
   rm -f -- "$stale"
   echo "removed the stale link $stale"
 done
@@ -174,6 +183,7 @@ SERVER_SRC=$("$SCRIPTS/find-dayzserver.sh")
 "$SCRIPTS/make-server-tree.sh" "$TREE" "$SERVER_SRC" >/dev/null
 ln -sfn "$BUILD/$MOD_NAME" "$TREE/$MOD_NAME"
 ln -sfn "$CAM/@NavesCam" "$TREE/@NavesCam"
+tree_mods "$TREE" # before the map's key, which wins over a mod's key of the same name
 cp "$BUILD/$MOD_NAME"/keys/*.bikey "$CAM/NavesCam.bikey" "$TREE/keys/"
 rm -rf "${TREE:?}/mpmissions/dayzOffline.$WORLD"
 cp -r "$MISSION" "$TREE/mpmissions/dayzOffline.$WORLD"
@@ -230,7 +240,7 @@ CFG
 
 # --- start the server ----------------------------------------------------------------------------------
 (cd "$TREE" && ulimit -c 0 && exec setsid ./DayZServer -config=serverDZ.cfg -profiles=profiles \
-  "-mod=$MOD_NAME;@NavesCam" -port="$GAME" -nosplash -nopause -dologs >"$OUT/server.log" 2>&1) &
+  "$(mod_option "$MOD_NAME" @NavesCam)" -port="$GAME" -nosplash -nopause -dologs >"$OUT/server.log" 2>&1) &
 SERVER_PID=$!
 echo "server pid $SERVER_PID"
 ready=0
@@ -275,6 +285,7 @@ use_game_audio || exit 1
 use_game_gpu || exit 1
 
 # --- start the client, only inside headless sway -------------------------------------------------------
+link_mods "$INSTALL" || die "a mod link appeared in $INSTALL; remove it first"
 for m in "$MOD_NAME" @NavesCam; do
   target=$INSTALL/$m
   [ ! -e "$target" ] && [ ! -L "$target" ] || die "$target exists; remove it first (a leftover link?)"
@@ -284,7 +295,7 @@ done
 rm -rf "$STATE"
 START_TIME=$(date +%s)
 START_OUTCOME=failed_to_start
-"$SCRIPTS/dayz-client-headless.sh" start "$STATE" "-mod=$MOD_NAME;@NavesCam" -connect=127.0.0.1 -port="$GAME"
+"$SCRIPTS/dayz-client-headless.sh" start "$STATE" "$(mod_option "$MOD_NAME" @NavesCam)" -connect=127.0.0.1 -port="$GAME"
 START_OUTCOME=timeout
 connected=0
 seen=0
