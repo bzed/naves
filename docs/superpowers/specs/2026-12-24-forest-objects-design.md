@@ -1,0 +1,230 @@
+<!--
+SPDX-FileCopyrightText: 2026 Bernd Zeimetz <bernd@bzed.de>
+SPDX-License-Identifier: AGPL-3.0-or-later
+-->
+
+# Náves: hunting stands, feeding places and other forest objects
+
+Status: design, 2026-12-24, waiting for the maintainer's approval.
+
+## 1. Intent
+
+The forests of a map hold nothing but plants. The maintainer wants hunting stands, feeding shacks, beetle traps and similar
+items in them, placed where a hunter or forester would put them. The vegetation design (9.4, decision 3) named this as a later
+object rule; this is that rule.
+
+What the maintainer decided:
+
+- Hunting stands stand at open areas in the woods or at the forest line, with the **ladder towards the forest**.
+- The big feeding shack needs enough space between the trees; the small rack is less critical.
+- Objects mapped in OpenStreetMap go **first**, all others are placed at random.
+- A **stage of its own, before the trees**.
+
+## 2. Goals, non-goals, anti-goals
+
+- **Goals:** every place looks chosen; the stands and shacks can be climbed and hold loot; the same input gives the same places;
+  each object can be moved, turned, replaced and deleted.
+- **Non-goals:** other OpenStreetMap point objects (benches, crosses), forest huts, fences, loot for other buildings, `areaflags.map`,
+  own models.
+- **Anti-goals:** a stand that looks into a wall of trees, a tree through a shack's roof, anything on a road, a hanging leg.
+
+## 3. What was measured (2026-12-24)
+
+### 3.1 The official maps
+
+From the object lists of Livonia and Chernarus. "Per km²" is per km² of forest, my estimate (20 m cells with 4 trees or more).
+Distances are from the object's centre, to a trunk or to the centre of a road piece; ranges are medians of the two maps.
+
+| Object | Livonia, per km² | Chernarus, per km² | Nearest tree | Road or path | Next of its kind |
+|---|---|---|---|---|---|
+| `Misc_DeerStand1` and `2` | 1.8 | 2.7 | 6 m | 94–125 m | 650–1100 m (same model) |
+| `Misc_FeedShack` | 1.1 | 1.4 | 6 m | 29–45 m | 800–900 m |
+| `Misc_FeedRack` | 2.4 | 5.4 | 4 m | 34–106 m | 240–530 m |
+| `Forest_BeetleTrap1` to `3` | 1.7 | none | 4 m | 46–75 m | 470–680 m (same model) |
+| `Forest_Anthill` | 13.9 | none | 3 m | 90 m | 20 m |
+| `Misc_WoodPile_Forest1` to `3`, rows in the forest | 0.7 | 4.0 | – | 9 m | – |
+
+- **Stands:** at 81 to 90 % the quarter in front (4 to 45 m) has less than half the trees of the quarter behind the ladder. Median
+  1 tree in front, 26 to 33 behind. The opposite happens at 2 to 4 %.
+- **Houses** are 300 to 380 m from a stand (median), over 100 m at 95 %.
+- **Shacks:** on Livonia the ladder points to the road or track (within 60° at 82 % of those within 60 m); on Chernarus only 55 %.
+- **Slope** (90th percentile): stands 13 to 17°, shacks 10 to 13°, racks 11 to 17°, traps 12 to 13°, anthills 15°.
+- **Upright:** stands, shacks and traps 2 and 3 are never tilted. Anthills lean with the ground.
+- **Conifers:** 97 % of the traps and 96 % of the anthills stand where most trees are conifers.
+- **Wood piles** in the forest stand in rows, mostly 3 long, 2.5 m from pile to pile along the model's x axis, parallel to the road
+  or track; 79 % are within 20 m of it.
+
+### 3.2 The models
+
+Sizes in metres; "below" is how far the model reaches under its author's zero. The ladder is given in model axes.
+
+| Model | x × height × z | below | Ladder |
+|---|---|---|---|
+| `Misc_DeerStand1` | 2.57 × 7.21 × 2.66 | 0.15 | +z, view −z |
+| `Misc_DeerStand2` | 3.98 × 7.34 × 3.44 | 1.25 | +z, view −z |
+| `Misc_FeedShack` | 7.62 × 6.55 × 4.45 | 0.93 | −x |
+| `Misc_FeedRack` | 1.92 × 2.20 × 1.52 | 0.34 | – |
+| `Forest_BeetleTrap1`, `2`, `3` | 0.11 × 1.61 × 0.65, 0.13 × 1.59 × 1.07, 0.57 × 1.91 × 2.20 | 0.31, 0.20, 0.10 | – |
+| `Forest_Anthill` | 2.80 × 1.11 × 2.74 | 0.12 | – |
+| `Misc_WoodPile_Forest1`, `2`, `3` | 2.72 × 1.59 × 2.01, 2.54 × 1.55 × 2.01, 2.46 × 1.50 × 2.34 | 0.02, 0.02, 0.03 | – |
+
+`Misc_*` stands, shack and rack are in `dz\structures\residential\misc\`, the piles in `dz\structures\industrial\misc\`, traps and anthill
+in `dz\structures_bliss\specific\forest\`.
+
+### 3.3 The Berchtesgaden example (scale 1:2)
+
+33 km² of mapped forest at map scale. OpenStreetMap has 15 `amenity=hunting_stand` and 2 `amenity=game_feeding` on the map. All 17 are in mapped
+forest, the stands 45 to 820 m (real) from its edge, and 8 of the stands less than 10 m from a road or path, which at 1:2 with roads of full
+width can lie on the road. 7 of the stands have `raised=no` (a blind on the ground).
+
+### 3.4 The mission
+
+`mapgroupproto.xml` of Livonia has loot groups for `Land_Misc_DeerStand1`, `Land_Misc_DeerStand2` and `Land_Misc_FeedShack` (usage `Hunting`, 2 to 3
+items each), none for the other models. Náves copies that file and empties `mapgrouppos.xml`, the list of where the groups stand.
+
+## 4. Approaches
+
+1. **A stage of its own before the trees.** It places the objects once the forest outline is known and reserves their ground; the trees
+   grow around them. Room is guaranteed, and a moved object takes its clearing along. Costs a new stage. **Picked by the maintainer.**
+2. **After the trees,** in gaps that are large enough. The trees stay as they are, but dense forest has few gaps for a shack, and mapped
+   places would need trees removed all the same.
+3. **As presets of the vegetation fill.** Least new code, but the fill knows no direction, view or distance to a road.
+
+## 5. The design
+
+### 5.1 Stage and order
+
+The stage runs after `ground_for_vegetation` (which decides the forest outline, on the final terrain, with roads, lots and power poles
+known) and before `vegetation`. It does, in this order:
+
+1. place the mapped objects (5.2);
+2. place the random ones (5.3), kind by kind: stands, shacks, racks, wood piles, traps, anthills;
+3. apply the user's edits of these objects;
+4. add what each object keeps free to the `Surroundings` (5.5), from which the vegetation makes its mask.
+
+The user's trees and models of `edits/objects.toml` are already known then and are avoided like anything else in the way. The stage changes no terrain, ground
+class or forest outline. It is switched off by a constant (`FOREST_OBJECTS_ENABLED`) and needs the vegetation stage: without it there is no outline, and nothing is
+placed. While it is off, the build is byte for byte the one of today. It is meant to be switched on together with the vegetation, after the joint game check.
+
+### 5.2 Mapped objects
+
+- `amenity=hunting_stand` gives a stand, also with `raised=no`: the game has no model of a blind on the ground.
+- `amenity=game_feeding` gives a shack where one fits (5.3) within 15 m, otherwise a rack. `osmkind` must learn this tag as a `PointObject`.
+- A node stands at its place, an area at its centroid. Mapped objects need no forest, clearing, road or distance to each other.
+- If the place is not free (5.4), the nearest free one within 25 m is taken. If there is none, the object is left out and reported.
+- **Direction of a stand:** the ladder points to the forest. At or near an edge (30 m) the view is the way out of the forest. Deep in the forest the view is, of
+  16 directions, the one with the largest share of open ground up to 60 m; between equal ones the one that falls away most, then the seed decides.
+- Lengths are map metres, as everywhere in this section.
+
+### 5.3 Random objects
+
+The number of a kind is its density times the forest area of the map (cells of the outline), rounded, **less the mapped ones** of that kind, and never below 0.
+
+| Kind | Per km² of forest | Least distance to its kind | Where |
+|---|---|---|---|
+| Hunting stand (both models, half each) | 2.0 | 300 m | at the forest line or at a clearing of 0.25 ha or more |
+| Big shack | 1.2 | 400 m | 10 m or more inside the forest, 10 to 100 m from a road or path |
+| Small rack | 3.0 | 150 m | 5 m or more inside the forest, 10 m or more from a road or path |
+| Beetle trap (three models) | 1.7 | 100 m | conifer stands, 5 m or more inside the forest |
+| Anthill | 10 | – | conifer stands; groups of 1 (75 %), 2 or 3, within 25 m |
+| Row of wood piles | 2.0 | 150 m | beside an unpaved road or a track that runs through forest |
+
+**Forest** here is the outline without the dwarf-pine belt and the tree groups. A **conifer stand** is one whose chosen species are at least half conifers by weight.
+
+**Stands** need all of this:
+
+- the foot is on the forest side of the edge, 0 to 6 m inside;
+- the view is the way out of the forest, and at least 70 % of the quarter in front, up to 45 m, is open ground: no forest, water, lot or building;
+- no building within 100 m, and none in the quarter in front up to 150 m;
+- 10 m or more from a road.
+
+Places at a clearing inside a wood count double against places at the outer line, and places 50 to 170 m from a road or track count double against others.
+
+**The shack's ladder** points to the nearest road or path. Racks and traps get a random direction. A **row** has 2 to 5 piles (mostly 3), 2.5 m
+apart along the model's x axis, parallel to the road, the near side 1 m beyond the road's edge; a row that does not fit in full is shortened to what fits, at least 2.
+
+**How a place is chosen.** The map is divided into tiles. Each tile draws a fixed number of candidates per kind from the project's vegetation
+seed, the kind and the tile, drops the ones that break a rule, and keeps the best one. The kept candidates of the map are taken in the order of a seeded hash, skipping any that is too near
+one that already stands, until the number is reached. If the map has fewer good places, fewer are placed, and the report says so; no rule is relaxed.
+
+### 5.4 Free places and height
+
+- **Free** means that the outline of the model, turned, touches no road, path, rail bed, water, lot, building, deck, placed model, runway, piste, power pole or other
+  object of this stage. A margin of 1 m is kept to all of them, 2 m to a road or rail bed. Under a power line or an aerialway only racks, traps, anthills and piles may stand.
+- **Not on moved ground:** no random object where the build changed the height by more than 1 m.
+- **Slope** at most 15°, for the shack 12°. Mapped objects have no limit, except that the legs must reach the ground (next rule).
+- **Height:** objects stand upright at the mean ground height under their corners, lowered until no corner hangs in the air. If a corner is then
+  buried by more than 0.6 m, the place is not used. Anthills lean with the ground instead, as bushes do. No object is scaled.
+- The y of the model's centre follows from its height and its "below" (3.2). The build checks the installed models against the table, as it does for the poles.
+
+### 5.5 What is kept free of plants
+
+| Object | Trees (trunks) | Bushes |
+|---|---|---|
+| Stand | 2 m around the outline, and the **view**: a sector of 80° and 30 m from the front | 1 m around the outline |
+| Shack | 2.5 m around the outline, and 5 m in front of the foot of the ladder, 3 m wide | the same |
+| Rack | 1.5 m | 1 m |
+| Trap | 1.5 m | 1 m |
+| Anthill | 0.5 m | 0.5 m |
+| Pile | 1 m | 0.5 m |
+
+The view gives a mapped stand deep in the forest its own small opening of about 600 m². At the edge it only takes the small trees of the soft edge away. The forest outline and the
+forest floor stay as they are, so the ground in an opening is forest floor with bushes.
+
+### 5.6 Loot
+
+- The mission's `mapgrouppos.xml` gets one `<group>` for every object of the **finished** object list whose model is one of the two stands or the shack. So a moved, replaced or deleted object is
+  right, and a stand the user placed by hand has loot too.
+- Form: `name` is the class (`Land_Misc_DeerStand1`), `pos` the object's position in the world file (east, height, north), `rpy` is `0 0 yaw` and `a` is `90 − yaw`, both in degrees, wrapped to ±180. Checked
+  against all 5753 groups of Livonia: positions equal, angles within 10⁻⁶.
+- The order is by position, so the file is reproducible.
+- The list is made by one function from model paths to classes, so that buildings can be added later.
+- **Known limit:** loot tiers come from `areaflags.map`, which is still Livonia's.
+
+### 5.7 Editing, settings, report
+
+- Ids have their own preset, `forest`. A mapped object is named by its OpenStreetMap element, a random one by kind, tile and slot. So a change elsewhere does not rename them.
+- Edits work as for the power poles: matched by id, not by model; an edit whose object is gone is reported as orphaned; with the stage off the edits wait in the file, with a warning.
+- A deleted object is not replaced by another one, and an edit moves no other object. An edited object stands where the user put it, whatever the rules say.
+- `naves.toml` gets a table `[forest_objects]` with the density of each kind per km² (`hunting_stand`, `feed_shack`, `feed_rack`, `beetle_trap`, `anthill`, `wood_piles`), 0 to 50, 0 for none **of the random ones**. The seed is `[vegetation] seed`.
+- `report.json` gets a section `forest_objects`: per kind mapped, random, wanted, moved and left out. Findings only for mapped objects that were left out.
+
+## 6. Constraints
+
+`AGENTS.md` holds: test first, no game data in the repository, no panics on file contents, reproducible output, manual and `CHANGELOG.md` in the same
+commits. The mod ships no game models. The archives of the models must be part of the unpack step for `binarize` (a missing archive stopped full builds
+before, PR #75). The stage adds at most 5 s to the example's build. Traps and anthills come from the Livonia archives, as the power poles do.
+
+The railways and water (PR #60) are not a condition: they come in through the `Surroundings`.
+
+## 7. Testing
+
+- Synthetic maps: a straight forest line gives stands with the ladder to the forest (all four directions); a clearing of 0.3 ha gets one, a gap of 0.1 ha does not; no stand looks at a building.
+- Mapped: a stand on a road moves off it; one with no free place is reported; `raised=no` gives a stand; a mapped stand in deep forest has an empty view sector after planting; mapped ones count towards the number.
+- No trunk within the distances of 5.5 of any object; outside them the forest is the same, tree for tree, as without the stage, except next to a removed tree where the spacing lets another one stand.
+- Heights: on a slope of 12° no corner hangs and none is buried by more than 0.6 m.
+- Edits: move, turn, replace, delete; ids survive an unrelated road edit; the clearing follows a moved shack.
+- Loot: the groups of a small map as text, with a turned, a moved and a deleted stand, and one placed by the user.
+- The same input twice gives the same bytes. Switched off, the build is byte for byte as before.
+- In the game (`tools/ingame-check`), with the vegetation's joint check: a stand at the forest line and one at a clearing (from the ground and from the platform), a mapped one in deep forest, a shack, a rack, a trap, a row of piles; climb a
+  stand and a shack; see loot in both.
+
+## 8. Left to the builder
+
+Names of modules and types, tile sizes and the number of candidates, how the edge direction is read from the outline, how the shares of open ground are sampled, how a
+sector is described in the `Surroundings`, and the split into commits.
+
+## 9. Designer's calls to check
+
+These are my proposals, not decisions of the maintainer:
+
+1. Loot for stands and shacks (5.6).
+2. Anthills and rows of wood piles belong to "similar items" (5.3).
+3. The densities. They lie between the two official maps; anthills are a little below Livonia's.
+4. Mapped objects count towards the number, so a well mapped area does not get more than others.
+5. `raised=no` gives a normal stand (5.2).
+6. A mapped feeding place is the big shack where it fits, otherwise the rack.
+7. A mapped stand in deep forest gets its own opening of 30 m (5.5).
+8. The shack's ladder points to the road or track.
+9. No stand within 100 m of a building or looking at one within 150 m.
+10. Traps and anthills only in conifer stands.
