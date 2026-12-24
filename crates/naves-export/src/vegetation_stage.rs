@@ -40,6 +40,7 @@ use naves_formats::osm::OsmData;
 
 use crate::build::BuildError;
 use crate::generate::WAY_MARGIN_M;
+use crate::plant_library::library_model;
 use crate::tools::Tools;
 use crate::tree_catalog::tree_catalog;
 
@@ -428,6 +429,8 @@ pub fn vegetation(p: &VegetationParams<'_>) -> Result<VegetationBuilt, BuildErro
     }
     let belt_sink = |o: &PlacedObject| belt_pine_sink_for(&input, &o.model, (o.x, o.y));
     apply_tree_edits_to(&mut built, p.edits, &tags, p.heightmap, &belt_sink);
+    // after the edits: a moved or replaced plant takes the slope of where it stands now
+    follow_slope(&mut built, p.heightmap);
     // the numbers of the report count the plants as they stand after the edits
     let typed_by_osm = count_plants(&mut built.report, p, &preset_of, &built.objects);
     fill_report(&mut built, p, &fills, typed_by_osm);
@@ -562,9 +565,14 @@ fn fill_report(
 /// The height at which a plant stands at `at`: the finished terrain, sunk by [`SINK_PER_SLOPE_M`] times the slope
 /// and by `extra_sink_m` (the belt's small pines, design 9.8).
 fn plant_height(heightmap: &Heightmap, at: (f64, f64), extra_sink_m: f64) -> f32 {
-    let ground = heightmap.sample(at.0, at.1);
-    let slope = f64::from(ground.dz_dx.hypot(ground.dz_dy));
+    let slope = slope_at(heightmap, at);
     narrow(heightmap.sample_game(at.0, at.1) - slope * SINK_PER_SLOPE_M - extra_sink_m)
+}
+
+/// The slope of the ground at `at`, as rise per metre.
+fn slope_at(heightmap: &Heightmap, at: (f64, f64)) -> f64 {
+    let ground = heightmap.sample(at.0, at.1);
+    f64::from(ground.dz_dx.hypot(ground.dz_dy))
 }
 
 /// Applies the user's edits to the plants of `built` (see [`naves_core::vegetation::edits`]) and keeps the heights
@@ -611,6 +619,64 @@ pub fn apply_tree_edits_to(
     built.tilts = new_tilts;
     built.orphans = edited.orphans;
     built.applied = edited.applied;
+}
+
+/// Leans every library plant of `built` with the ground under it and corrects its height. Runs once, after
+/// [`apply_tree_edits_to`].
+pub fn follow_slope(built: &mut VegetationBuilt, heightmap: &Heightmap) {
+    for ((object, height), tilt) in built
+        .objects
+        .iter()
+        .zip(&mut built.heights)
+        .zip(&mut built.tilts)
+    {
+        let Some(model) = library_model(&object.model) else {
+            continue;
+        };
+        let at = (object.x, object.y);
+        let width_radius = crown_radius(model.bbox_min, model.bbox_max) * object.scale;
+        let (east, north) = gradient_over(heightmap, at, width_radius);
+        let gradient = east.hypot(north);
+        let follow = (model.slope.share * gradient.atan()).min(model.slope.max_deg.to_radians());
+        // the sink that `plant_height` gave for the whole slope, less the part that the plant does not follow
+        let slope = slope_at(heightmap, at);
+        let raised = f64::from(*height) + SINK_PER_SLOPE_M * slope.min(follow.tan());
+        // level ground has nothing to follow; a height that is not finite leaves the plant as it is
+        if !(gradient.is_finite() && follow > 0.0 && raised.is_finite()) {
+            continue;
+        }
+        // the leans add as vectors (angle times direction, east and north); the slope's points downhill
+        let (sin, cos) = tilt.azimuth.sin_cos();
+        let lean_east = tilt.angle * sin - follow * east / gradient;
+        let lean_north = tilt.angle * cos - follow * north / gradient;
+        *tilt = Tilt {
+            angle: lean_east.hypot(lean_north),
+            azimuth: lean_east
+                .atan2(lean_north)
+                .rem_euclid(std::f64::consts::TAU),
+        };
+        *height = narrow(raised);
+    }
+}
+
+/// The rise per metre towards the east and towards the north over `radius` to either side of `at`, from the heights
+/// that the game reads. Places outside the map are taken at its edge, and the rise is over the distance that is left.
+fn gradient_over(heightmap: &Heightmap, at: (f64, f64), radius: f64) -> (f64, f64) {
+    let edge = f64::from(heightmap.size.saturating_sub(1)) * f64::from(heightmap.cell_m);
+    let ends = |v: f64| ((v - radius).clamp(0.0, edge), (v + radius).clamp(0.0, edge));
+    let rise = |from: (f64, f64), to: (f64, f64), run: f64| {
+        if run > 0.0 {
+            (heightmap.sample_game(to.0, to.1) - heightmap.sample_game(from.0, from.1)) / run
+        } else {
+            0.0
+        }
+    };
+    let ((west, east), (south, north)) = (ends(at.0), ends(at.1));
+    let (x, y) = (at.0.clamp(0.0, edge), at.1.clamp(0.0, edge));
+    (
+        rise((west, y), (east, y), east - west),
+        rise((x, south), (x, north), north - south),
+    )
 }
 
 /// The preset key of every fill id of `fills`.

@@ -26,18 +26,22 @@ use naves_core::edits::{
     By, ClassSet, GroundEdits, HeightMode, NewGroundArea, NewModel, NewObjectEdit, ObjectAction,
     ObjectEdits,
 };
-use naves_core::heightmap::MapGeo;
+use naves_core::heightmap::{Heightmap, MapGeo};
 use naves_core::objects::ObjectId;
 use naves_core::objects::PlacedObject;
 use naves_core::project::{BandSetting, Project, TreeCoverFile};
 use naves_core::surface::SurfaceClass;
 use naves_core::validate::Rule;
+use naves_core::vegetation::VegetationReport;
 use naves_core::vegetation::bands::TreeLineProfile;
-use naves_core::vegetation::tags::{SHIPPED_TAGS, read_tags};
+use naves_core::vegetation::tags::{Kind, SHIPPED_TAGS, read_tags};
 use naves_export::build::build_with;
 use naves_export::generate::{Generated, Stages, generate_with, read_source};
+use naves_export::plant_library::LIBRARY;
 use naves_export::testing::FakeEnv;
-use naves_export::vegetation_stage::{Tilt, plant_transform};
+use naves_export::vegetation_stage::{
+    SINK_PER_SLOPE_M, Tilt, VegetationBuilt, follow_slope, plant_transform,
+};
 use naves_formats::odol::synthetic::model_bytes;
 use naves_formats::wrp8::EditableWorld;
 use tiff::encoder::{TiffEncoder, colortype};
@@ -2207,4 +2211,284 @@ fn the_belt_is_assumed_above_the_highest_trees() {
     let with = generate_with(&proj, &p, &env.tools(), on(), &quiet).unwrap();
     let (without, with) = (high(&without), high(&with));
     assert!(with * 2 < without, "{with} of {without}");
+}
+
+// --- following the slope (plant models design 5.6) -------------------------------------------------------------------
+
+/// The size of the test grounds: cells of 1 m.
+const GROUND_SIZE: u16 = 65;
+
+fn ground(height: impl Fn(f64, f64) -> f64) -> Heightmap {
+    let h = (0..GROUND_SIZE)
+        .flat_map(|row| (0..GROUND_SIZE).map(move |col| (col, row)))
+        .map(|(col, row)| {
+            #[expect(clippy::cast_possible_truncation, reason = "a height")]
+            let h = height(f64::from(col), f64::from(row)) as f32;
+            h
+        })
+        .collect();
+    Heightmap {
+        size: u32::from(GROUND_SIZE),
+        cell_m: 1.0,
+        h,
+    }
+}
+
+/// A plane that rises by `deg` degrees towards the compass direction `uphill_deg`.
+fn plane(deg: f64, uphill_deg: f64) -> Heightmap {
+    let rise = deg.to_radians().tan();
+    let (east, north) = uphill_deg.to_radians().sin_cos();
+    ground(|x, y| rise * (x * east + y * north))
+}
+
+/// One plant as the stage stands it, before it follows the slope.
+fn standing(hm: &Heightmap, model: &str, at: (f64, f64), tilt: Tilt) -> VegetationBuilt {
+    let sample = hm.sample(at.0, at.1);
+    let slope = f64::from(sample.dz_dx.hypot(sample.dz_dy));
+    #[expect(clippy::cast_possible_truncation, reason = "a height")]
+    let height = (hm.sample_game(at.0, at.1) - slope * SINK_PER_SLOPE_M) as f32;
+    VegetationBuilt {
+        objects: vec![PlacedObject {
+            id: None,
+            model: model.to_owned(),
+            x: at.0,
+            y: at.1,
+            yaw: 1.0,
+            scale: 1.0,
+        }],
+        heights: vec![height],
+        tilts: vec![tilt],
+        orphans: Vec::new(),
+        applied: Vec::new(),
+        report: VegetationReport::default(),
+        violations: Vec::new(),
+        warnings: Vec::new(),
+    }
+}
+
+const MIDDLE: (f64, f64) = (32.0, 32.0);
+
+/// The plant of [`standing`] as it is now: the object, its height and its lean.
+fn only(built: &VegetationBuilt) -> (&PlacedObject, f32, Tilt) {
+    (
+        built.objects.first().unwrap(),
+        *built.heights.first().unwrap(),
+        *built.tilts.first().unwrap(),
+    )
+}
+
+fn flat_mugo() -> &'static str {
+    LIBRARY.first().unwrap().path
+}
+
+fn full_mugo() -> &'static str {
+    LIBRARY.last().unwrap().path
+}
+
+/// The lean in degrees of `model` in the middle of a plane of `slope` degrees, without random lean.
+fn lean_on(model: &str, slope: f64) -> f64 {
+    let hm = plane(slope, 90.0);
+    let mut built = standing(&hm, model, MIDDLE, Tilt::default());
+    follow_slope(&mut built, &hm);
+    only(&built).2.angle.to_degrees()
+}
+
+/// The sink of the only plant of `built` below the ground.
+fn sink(built: &VegetationBuilt, hm: &Heightmap) -> f64 {
+    let (o, height, _) = only(built);
+    hm.sample_game(o.x, o.y) - f64::from(height)
+}
+
+/// The up axis of the only plant of `built` is the normal of a plane of `slope` degrees rising towards `uphill_deg`.
+fn assert_up_is_the_normal(built: &VegetationBuilt, slope: f64, uphill_deg: f64) {
+    let (object, height, tilt) = only(built);
+    let t = plant_transform(object, height, tilt);
+    // the normal of the plane in the world's axes east, up, north: it leans away from uphill
+    let (east, north) = uphill_deg.to_radians().sin_cos();
+    let (s, c) = slope.to_radians().sin_cos();
+    let normal = [-s * east, c, -s * north];
+    let up = t.get(3..6).unwrap();
+    for (got, want) in up.iter().zip(normal) {
+        assert!(
+            (f64::from(*got) - want).abs() < 2e-3,
+            "uphill {uphill_deg}: up {up:?}, normal {normal:?}"
+        );
+    }
+}
+
+#[test]
+fn a_flat_plant_lies_on_the_slope() {
+    let hm = plane(20.0, 90.0);
+    let mut built = standing(&hm, flat_mugo(), MIDDLE, Tilt::default());
+    follow_slope(&mut built, &hm);
+    assert!((only(&built).2.angle.to_degrees() - 20.0).abs() < 0.1);
+    assert_up_is_the_normal(&built, 20.0, 90.0);
+    assert!(sink(&built, &hm).abs() < 1e-3, "{}", sink(&built, &hm));
+}
+
+#[test]
+fn a_flat_plant_stops_at_35_degrees() {
+    let hm = plane(45.0, 90.0);
+    let mut built = standing(&hm, flat_mugo(), MIDDLE, Tilt::default());
+    follow_slope(&mut built, &hm);
+    assert!((only(&built).2.angle.to_degrees() - 35.0).abs() < 1e-6);
+    // only the part of the slope that it does not follow still sinks it
+    let rest = SINK_PER_SLOPE_M * (1.0 - 35.0_f64.to_radians().tan());
+    assert!((sink(&built, &hm) - rest).abs() < 1e-3);
+}
+
+#[test]
+fn a_full_grown_one_takes_half() {
+    assert!((lean_on(full_mugo(), 20.0) - 10.0).abs() < 0.1);
+    assert!((lean_on(full_mugo(), 40.0) - 15.0).abs() < 0.1);
+}
+
+#[test]
+fn it_leans_downhill_in_every_direction() {
+    for step in 0..8 {
+        let uphill = f64::from(step) * 45.0;
+        let hm = plane(20.0, uphill);
+        let mut built = standing(&hm, flat_mugo(), MIDDLE, Tilt::default());
+        follow_slope(&mut built, &hm);
+        assert_up_is_the_normal(&built, 20.0, uphill);
+    }
+}
+
+#[test]
+fn the_slope_is_the_one_over_the_width_of_the_plant() {
+    // level at the plant and up to 1 m east of it, then rising by 1 m per metre
+    let hm = ground(|x, _| (x - 33.0).max(0.0));
+    let mut built = standing(&hm, flat_mugo(), MIDDLE, Tilt::default());
+    follow_slope(&mut built, &hm);
+    // 0.5 m over the 3 m width
+    assert!((only(&built).2.angle - (0.5_f64 / 3.0).atan()).abs() < 1e-6);
+    assert!(
+        sink(&built, &hm).abs() < 1e-6,
+        "level at its foot, not sunk"
+    );
+    // a plant of half the size does not reach the rise
+    let mut small = standing(&hm, flat_mugo(), MIDDLE, Tilt::default());
+    small.objects.first_mut().unwrap().scale = 0.5;
+    follow_slope(&mut small, &hm);
+    assert_eq!(only(&small).2, Tilt::default());
+}
+
+#[test]
+fn the_random_lean_and_the_slope_add_as_vectors() {
+    // ground that falls towards the north by 20 degrees, a plant that already leans 5 degrees east
+    let hm = plane(20.0, 180.0);
+    let random = Tilt {
+        angle: 5.0_f64.to_radians(),
+        azimuth: std::f64::consts::FRAC_PI_2,
+    };
+    let mut built = standing(&hm, flat_mugo(), MIDDLE, random);
+    follow_slope(&mut built, &hm);
+    let got = only(&built).2;
+    assert!((got.angle.to_degrees() - 5.0_f64.hypot(20.0)).abs() < 0.1);
+    assert!((got.azimuth - (5.0_f64 / 20.0).atan()).abs() < 1e-3);
+}
+
+#[test]
+fn a_game_bush_is_not_changed() {
+    let tags = read_tags(SHIPPED_TAGS).unwrap();
+    let bush = tags
+        .iter()
+        .find(|(_, t)| t.kind == Kind::Bush)
+        .map(|(m, _)| m.clone())
+        .unwrap();
+    let hm = plane(20.0, 90.0);
+    let random = Tilt {
+        angle: 0.1,
+        azimuth: 2.0,
+    };
+    let mut built = standing(&hm, &bush, MIDDLE, random);
+    let before = built.clone();
+    follow_slope(&mut built, &hm);
+    assert_eq!(built, before);
+}
+
+#[test]
+fn the_random_lean_stays_on_flat_ground() {
+    let hm = ground(|_, _| 100.0);
+    let random = Tilt {
+        angle: 0.1,
+        azimuth: 2.0,
+    };
+    let mut built = standing(&hm, flat_mugo(), MIDDLE, random);
+    let before = built.clone();
+    follow_slope(&mut built, &hm);
+    assert_eq!(built, before);
+}
+
+#[test]
+fn a_plant_at_the_edge_of_the_map_has_a_finite_lean() {
+    let hm = plane(20.0, 45.0);
+    for at in [(0.0, 0.0), (64.0, 64.0), (0.0, 32.0), (-10.0, 80.0)] {
+        let mut built = standing(&hm, flat_mugo(), at, Tilt::default());
+        follow_slope(&mut built, &hm);
+        let tilt = only(&built).2;
+        assert!(tilt.angle.is_finite() && tilt.azimuth.is_finite(), "{at:?}");
+        assert!(tilt.angle <= 35.0_f64.to_radians(), "{at:?}");
+        assert!(only(&built).1.is_finite(), "{at:?}");
+    }
+    // on the edge the slope is that of the ground that is there, not half of it
+    let mut built = standing(&hm, flat_mugo(), (0.0, 32.0), Tilt::default());
+    follow_slope(&mut built, &hm);
+    assert!((only(&built).2.angle.to_degrees() - 20.0).abs() < 0.1);
+}
+
+#[test]
+fn a_height_that_is_not_finite_changes_nothing() {
+    let hm = ground(|x, _| if x > 33.0 { f64::NAN } else { x });
+    let mut built = standing(&hm, flat_mugo(), MIDDLE, Tilt::default());
+    let before = built.clone();
+    follow_slope(&mut built, &hm);
+    assert_eq!(built, before);
+}
+
+#[test]
+fn the_stage_leans_a_library_plant_with_the_ground() {
+    let (_dir, env, proj, p) = setup_with(Opts {
+        slope: 0.2,
+        ..Opts::default()
+    });
+    let build = || generate_with(&proj, &p, &env.tools(), on(), &quiet).unwrap();
+    let control = build();
+    let tree = control.vegetation.get(3).unwrap().clone();
+    let frame = read_source(&proj, &p).unwrap().frame;
+    let mut edits = ObjectEdits::load(&proj).unwrap();
+    edits
+        .set_object_edit(NewObjectEdit {
+            object: tree.id.clone().unwrap(),
+            generated_model: tree.model.clone(),
+            generated_at: frame.to_geo(tree.x, tree.y).unwrap(),
+            generated_yaw_deg: tree.yaw.to_degrees(),
+            edit: ObjectAction::Replaced {
+                model: flat_mugo().to_owned(),
+            },
+            by: By::User,
+        })
+        .unwrap();
+    edits.save(&proj).unwrap();
+    let edited = build();
+    let i = edited
+        .vegetation
+        .iter()
+        .position(|o| o.id == tree.id)
+        .unwrap();
+    let o = edited.vegetation.get(i).unwrap();
+    // the ground rises to about the east: the plant leans down the hill, to about the west
+    let tilt = *edited.vegetation_tilts.get(i).unwrap();
+    assert!((tilt.angle - 0.2_f64.atan()).abs() < 1e-3, "{tilt:?}");
+    let sample = edited.heightmap.sample(o.x, o.y);
+    let downhill = f64::from(-sample.dz_dx)
+        .atan2(f64::from(-sample.dz_dy))
+        .rem_euclid(std::f64::consts::TAU);
+    assert!((downhill - 1.5 * std::f64::consts::PI).abs() < 0.1);
+    assert!(
+        (tilt.azimuth - downhill).abs() < 1e-2,
+        "{tilt:?} {downhill}"
+    );
+    let ground = edited.heightmap.sample_game(o.x, o.y);
+    assert!((ground - f64::from(*edited.vegetation_heights.get(i).unwrap())).abs() < 1e-3);
 }

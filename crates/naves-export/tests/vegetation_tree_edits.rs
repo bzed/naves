@@ -12,8 +12,9 @@ use naves_core::heightmap::Heightmap;
 use naves_core::objects::{ObjectId, Override, PinnedEdit, PlacedObject};
 use naves_core::vegetation::VegetationReport;
 use naves_core::vegetation::tags::{Kind, SHIPPED_TAGS, read_tags};
+use naves_export::plant_library::LIBRARY;
 use naves_export::vegetation_stage::{
-    SINK_PER_SLOPE_M, Tilt, VegetationBuilt, apply_tree_edits_to,
+    SINK_PER_SLOPE_M, Tilt, VegetationBuilt, apply_tree_edits_to, follow_slope,
 };
 
 fn ramp() -> Heightmap {
@@ -242,4 +243,139 @@ fn a_moved_belt_pine_keeps_the_belt_sink() {
     #[expect(clippy::cast_possible_truncation, reason = "a height")]
     let want = terrain(&hm, 150.0) - BELT_SINK_M as f32;
     assert!((built.heights[0] - want).abs() < 1e-4);
+}
+
+/// Level up to x = 400, then rising towards the east as [`ramp`] does.
+fn level_then_ramp() -> Heightmap {
+    let mut hm = ramp();
+    for (i, h) in hm.h.iter_mut().enumerate() {
+        let col = u16::try_from(i % 250).unwrap();
+        *h = f32::from(col.saturating_sub(100)) * 0.5;
+    }
+    hm
+}
+
+/// The lean that the flat plant gets on [`ramp`]: down the hill, towards the west.
+fn downhill() -> Tilt {
+    Tilt {
+        angle: 0.125_f64.atan(),
+        azimuth: 1.5 * std::f64::consts::PI,
+    }
+}
+
+fn assert_tilt(got: Tilt, want: Tilt) {
+    assert!(
+        (got.angle - want.angle).abs() < 1e-4 && (got.azimuth - want.azimuth).abs() < 1e-4,
+        "{got:?}, not {want:?}"
+    );
+}
+
+/// The only plant of `built` stands on the ground, not sunk.
+fn assert_on_the_ground(built: &VegetationBuilt, hm: &Heightmap) {
+    let o = built.objects.first().unwrap();
+    let ground = hm.sample_game(o.x, o.y);
+    assert!((ground - f64::from(*built.heights.first().unwrap())).abs() < 1e-3);
+}
+
+/// One plant at x = 100 with `tilt`, the edit on it, and then the slope followed.
+fn edited_and_followed(model: &str, tilt: Tilt, what: Override, hm: &Heightmap) -> VegetationBuilt {
+    let mut built = VegetationBuilt {
+        objects: vec![plant(1, model, 100.0)],
+        heights: vec![terrain(hm, 100.0)],
+        tilts: vec![tilt],
+        orphans: Vec::new(),
+        applied: Vec::new(),
+        report: VegetationReport::default(),
+        violations: Vec::new(),
+        warnings: Vec::new(),
+    };
+    let tags = read_tags(SHIPPED_TAGS).unwrap();
+    apply_tree_edits_to(
+        &mut built,
+        &[edit(1, model, 100.0, what)],
+        &tags,
+        hm,
+        &|_| 0.0,
+    );
+    follow_slope(&mut built, hm);
+    built
+}
+
+fn game_bush() -> String {
+    read_tags(SHIPPED_TAGS)
+        .unwrap()
+        .iter()
+        .find(|(_, t)| t.kind == Kind::Bush)
+        .map(|(m, _)| m.clone())
+        .unwrap()
+}
+
+#[test]
+fn a_moved_mugo_takes_the_slope_of_its_new_place() {
+    let hm = level_then_ramp();
+    let to_the_ramp = Override::Moved {
+        x: 600.0,
+        y: 100.0,
+        yaw: 0.0,
+    };
+    let built = edited_and_followed(
+        LIBRARY.first().unwrap().path,
+        Tilt::default(),
+        to_the_ramp,
+        &hm,
+    );
+    assert_tilt(*built.tilts.first().unwrap(), downhill());
+    assert_on_the_ground(&built, &hm);
+}
+
+#[test]
+fn a_mugo_that_replaces_a_bush_follows_the_slope() {
+    let hm = ramp();
+    let replaced = Override::Replaced {
+        model: LIBRARY.first().unwrap().path.to_owned(),
+    };
+    let built = edited_and_followed(&game_bush(), Tilt::default(), replaced, &hm);
+    assert_tilt(*built.tilts.first().unwrap(), downhill());
+    assert_on_the_ground(&built, &hm);
+}
+
+#[test]
+fn a_bush_that_replaces_a_mugo_does_not() {
+    let hm = ramp();
+    let random = Tilt {
+        angle: 0.1,
+        azimuth: 2.0,
+    };
+    let replaced = Override::Replaced { model: game_bush() };
+    let built = edited_and_followed(LIBRARY.first().unwrap().path, random, replaced, &hm);
+    assert_eq!(*built.tilts.first().unwrap(), random);
+    assert!((*built.heights.first().unwrap() - terrain(&hm, 100.0)).abs() < 1e-4);
+}
+
+#[test]
+fn an_orphaned_mugo_follows_the_slope() {
+    let hm = ramp();
+    let moved = Override::Moved {
+        x: 500.0,
+        y: 100.0,
+        yaw: 0.0,
+    };
+    let mut built = VegetationBuilt {
+        objects: Vec::new(),
+        heights: Vec::new(),
+        tilts: Vec::new(),
+        orphans: Vec::new(),
+        applied: Vec::new(),
+        report: VegetationReport::default(),
+        violations: Vec::new(),
+        warnings: Vec::new(),
+    };
+    let tags = read_tags(SHIPPED_TAGS).unwrap();
+    let edits = [edit(9, LIBRARY.first().unwrap().path, 600.0, moved)];
+    apply_tree_edits_to(&mut built, &edits, &tags, &hm, &|_| 0.0);
+    follow_slope(&mut built, &hm);
+    assert_eq!(built.orphans.len(), 1);
+    assert_eq!(built.objects.len(), 1);
+    assert_tilt(*built.tilts.first().unwrap(), downhill());
+    assert_on_the_ground(&built, &hm);
 }
