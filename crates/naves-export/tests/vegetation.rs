@@ -449,6 +449,12 @@ fn planted() -> (tempfile::TempDir, FakeEnv, PathBuf, Project, Generated) {
     (dir, env, proj, p, generated)
 }
 
+/// The build of [`planted`] for the tests that only read it: one build for all tests of the process.
+fn shared_build() -> &'static Generated {
+    static BUILD: std::sync::OnceLock<Generated> = std::sync::OnceLock::new();
+    BUILD.get_or_init(|| planted().4)
+}
+
 /// A digest (FNV-1a) of the plants of a build: model, place, turn, size and height, to the millimetre.
 fn plants_digest(generated: &Generated) -> (usize, u64) {
     let mut hash = 0xcbf2_9ce4_8422_2325_u64;
@@ -472,8 +478,8 @@ fn plants_digest(generated: &Generated) -> (usize, u64) {
 /// before the floor followed the stands (f863034f). Change it only together with a change of the placement itself.
 #[test]
 fn the_plants_of_the_test_map_are_those_of_before_the_floor_followed_the_stands() {
-    let (_dir, _env, _proj, _p, generated) = planted();
-    assert_eq!(plants_digest(&generated), PLANTS_DIGEST);
+    let generated = shared_build();
+    assert_eq!(plants_digest(generated), PLANTS_DIGEST);
 }
 
 /// [`plants_digest`] of the test map without tree cover.
@@ -492,7 +498,7 @@ fn model_of(generated: &Generated) -> Vec<&PlacedObject> {
 
 #[test]
 fn with_it_on_a_forest_has_trees() {
-    let (_dir, _env, _proj, _p, generated) = planted();
+    let generated = shared_build();
     assert!(
         generated.vegetation.len() > 500,
         "{} trees",
@@ -534,10 +540,10 @@ fn with_it_on_a_forest_has_trees() {
 
 #[test]
 fn trees_are_not_in_generated_objects() {
-    let (_dir, _env, _proj, _p, generated) = planted();
+    let generated = shared_build();
     assert!(generated.vegetation.len() > 10);
     assert!(
-        model_of(&generated)
+        model_of(generated)
             .iter()
             .all(|o| !o.model.contains("plants"))
     );
@@ -564,10 +570,10 @@ fn road_ends(generated: &Generated) -> ((f64, f64), (f64, f64)) {
 
 #[test]
 fn no_tree_on_a_road_piece_a_lot_or_a_placed_model() {
-    let (_dir, _env, _proj, _p, generated) = planted();
+    let generated = shared_build();
     assert!(generated.vegetation.len() > 10);
     // the road: nothing within 2 m of its line (its pieces are 6 m wide at most, and the line was not moved)
-    let (from, to) = road_ends(&generated);
+    let (from, to) = road_ends(generated);
     let near_road: Vec<(f64, f64)> = generated
         .vegetation
         .iter()
@@ -604,7 +610,7 @@ fn no_tree_on_a_road_piece_a_lot_or_a_placed_model() {
 
 #[test]
 fn the_forest_floor_is_under_the_trees_and_the_road_bed_wins() {
-    let (_dir, _env, _proj, _p, generated) = planted();
+    let generated = shared_build();
     let forest_floor = |c: SurfaceClass| {
         matches!(
             c,
@@ -616,7 +622,7 @@ fn the_forest_floor_is_under_the_trees_and_the_road_bed_wins() {
     // outside the forest the ground is no forest floor
     assert!(!forest_floor(generated.surfaces.at(50.0, 450.0)));
     // the road bed and the car park are painted over it
-    let (from, to) = road_ends(&generated);
+    let (from, to) = road_ends(generated);
     let middle = (from.0.midpoint(to.0), from.1.midpoint(to.1));
     assert!(!forest_floor(generated.surfaces.at(middle.0, middle.1)));
     assert!(!forest_floor(generated.surfaces.at(700.0, 700.0)));
@@ -662,7 +668,7 @@ fn two_builds_give_the_same_trees() {
 
 #[test]
 fn the_models_the_install_lacks_are_reported() {
-    let (_dir, _env, _proj, _p, generated) = planted();
+    let generated = shared_build();
     // the fake install has plants.pbo only: the tags of the other three archives name models that are not there
     assert!(
         generated
@@ -676,7 +682,7 @@ fn the_models_the_install_lacks_are_reported() {
 
 #[test]
 fn bushes_lean_a_little_and_trees_stand_upright() {
-    let (_dir, _env, _proj, _p, generated) = planted();
+    let generated = shared_build();
     let max = 8.0_f64.to_radians();
     assert!(
         generated
@@ -1645,7 +1651,9 @@ fn a_profile_of_the_project_file_changes_the_build() {
         base_m: 1400.0,
         ..Opts::default()
     };
-    let (_a, alpine) = profile_build(ground);
+    // (`the_stage_plants_a_forest_that_ends_in_a_belt_of_dwarf_pines` builds this one twice and checks its tree line)
+    let (_a, env, proj, p) = setup_with(ground);
+    let alpine = generate_with(&proj, &p, &env.tools(), on(), &quiet).unwrap();
     let (_b, boreal) = profile_build(Opts {
         profile: Some(TreeLineProfile::Boreal),
         ..ground
@@ -1833,19 +1841,19 @@ fn a_row_of_trees_beside_a_railway_that_was_moved_follows_the_track() {
 #[test]
 fn the_export_sinks_the_belt_pines_by_the_set_depth() {
     // the belt of the alpine tree line (see `the_stage_builds_the_alpine_tree_line`), built with and without a sink
+    let (_dir, env, proj, p) = setup_with(Opts {
+        slope: 0.6,
+        base_m: 1400.0,
+        nasdara: true,
+        ..Opts::default()
+    });
     let build = |sink: f64| {
-        let (dir, env, proj, mut p) = setup_with(Opts {
-            slope: 0.6,
-            base_m: 1400.0,
-            nasdara: true,
-            ..Opts::default()
-        });
+        let mut p = p.clone();
         p.vegetation.belt_pine_sink_m = (sink, sink);
-        let g = generate_with(&proj, &p, &env.tools(), on(), &quiet).unwrap();
-        (dir, g)
+        generate_with(&proj, &p, &env.tools(), on(), &quiet).unwrap()
     };
-    let (_a, plain) = build(0.0);
-    let (_b, sunk) = build(1.5);
+    let plain = build(0.0);
+    let sunk = build(1.5);
     assert_eq!(plain.vegetation, sunk.vegetation, "the sink moves no plant");
     let mut pines = 0;
     for ((o, h0), h1) in sunk
@@ -1870,21 +1878,21 @@ fn the_export_sinks_the_belt_pines_by_the_set_depth() {
 #[test]
 fn the_export_sinks_the_belt_pines_by_a_depth_in_the_range() {
     // the default range 0.6 to 1.0 m against no sink at all: every belt pine stands in the range below, and they differ
+    let (_dir, env, proj, p) = setup_with(Opts {
+        slope: 0.6,
+        base_m: 1400.0,
+        nasdara: true,
+        ..Opts::default()
+    });
     let build = |sink: Option<(f64, f64)>| {
-        let (dir, env, proj, mut p) = setup_with(Opts {
-            slope: 0.6,
-            base_m: 1400.0,
-            nasdara: true,
-            ..Opts::default()
-        });
+        let mut p = p.clone();
         if let Some(sink) = sink {
             p.vegetation.belt_pine_sink_m = sink;
         }
-        let g = generate_with(&proj, &p, &env.tools(), on(), &quiet).unwrap();
-        (dir, g)
+        generate_with(&proj, &p, &env.tools(), on(), &quiet).unwrap()
     };
-    let (_a, plain) = build(Some((0.0, 0.0)));
-    let (_b, sunk) = build(None);
+    let plain = build(Some((0.0, 0.0)));
+    let sunk = build(None);
     assert_eq!(plain.vegetation, sunk.vegetation, "the sink moves no plant");
     let mut drops = Vec::new();
     for ((o, h0), h1) in sunk
@@ -1913,47 +1921,50 @@ fn the_export_sinks_the_belt_pines_by_a_depth_in_the_range() {
 fn a_moved_belt_pine_keeps_the_sink_through_the_export() {
     // the stage's own sink for an edited plant, end to end: one belt pine moved 3 m inside the belt stands
     // `sink` below where the same edit puts it without a sink
+    let (_dir, env, proj, mut p) = setup_with(Opts {
+        slope: 0.6,
+        base_m: 1400.0,
+        nasdara: true,
+        ..Opts::default()
+    });
+    p.vegetation.belt_pine_sink_m = (0.0, 0.0);
+    let control = generate_with(&proj, &p, &env.tools(), on(), &quiet).unwrap();
+    let frame = read_source(&proj, &p).unwrap().frame;
+    // the sink moves no plant (the two tests above), so one build finds the pine for both
+    // the pine nearest the middle of the map, where the belt is
+    let pine = control
+        .vegetation
+        .iter()
+        .filter(|o| {
+            o.model.to_lowercase().contains("t_pinussylvestris_1")
+                && o.id.as_ref().unwrap().feature.starts_with("dwarf_pine")
+        })
+        .min_by(|a, b| {
+            let d = |o: &&PlacedObject| (o.x - 500.0).hypot(o.y - 500.0);
+            d(a).total_cmp(&d(b))
+        })
+        .expect("a small pine in the belt")
+        .clone();
+    let to_geo = |x: f64, y: f64| frame.to_geo(x, y).unwrap();
+    let to = (pine.x + 3.0, pine.y);
+    let mut edits = ObjectEdits::load(&proj).unwrap();
+    edits
+        .set_object_edit(NewObjectEdit {
+            object: pine.id.clone().unwrap(),
+            generated_model: pine.model.clone(),
+            generated_at: to_geo(pine.x, pine.y),
+            generated_yaw_deg: pine.yaw.to_degrees(),
+            edit: ObjectAction::Moved {
+                at: to_geo(to.0, to.1),
+                yaw_deg: 0.0,
+            },
+            by: By::User,
+        })
+        .unwrap();
+    edits.save(&proj).unwrap();
     let height_of_moved = |sink: f64| {
-        let (_dir, env, proj, mut p) = setup_with(Opts {
-            slope: 0.6,
-            base_m: 1400.0,
-            nasdara: true,
-            ..Opts::default()
-        });
+        let mut p = p.clone();
         p.vegetation.belt_pine_sink_m = (sink, sink);
-        let control = generate_with(&proj, &p, &env.tools(), on(), &quiet).unwrap();
-        let frame = read_source(&proj, &p).unwrap().frame;
-        // the pine nearest the middle of the map, where the belt is
-        let pine = control
-            .vegetation
-            .iter()
-            .filter(|o| {
-                o.model.to_lowercase().contains("t_pinussylvestris_1")
-                    && o.id.as_ref().unwrap().feature.starts_with("dwarf_pine")
-            })
-            .min_by(|a, b| {
-                let d = |o: &&PlacedObject| (o.x - 500.0).hypot(o.y - 500.0);
-                d(a).total_cmp(&d(b))
-            })
-            .expect("a small pine in the belt")
-            .clone();
-        let to_geo = |x: f64, y: f64| frame.to_geo(x, y).unwrap();
-        let to = (pine.x + 3.0, pine.y);
-        let mut edits = ObjectEdits::load(&proj).unwrap();
-        edits
-            .set_object_edit(NewObjectEdit {
-                object: pine.id.clone().unwrap(),
-                generated_model: pine.model.clone(),
-                generated_at: to_geo(pine.x, pine.y),
-                generated_yaw_deg: pine.yaw.to_degrees(),
-                edit: ObjectAction::Moved {
-                    at: to_geo(to.0, to.1),
-                    yaw_deg: 0.0,
-                },
-                by: By::User,
-            })
-            .unwrap();
-        edits.save(&proj).unwrap();
         let edited = generate_with(&proj, &p, &env.tools(), on(), &quiet).unwrap();
         let i = edited
             .vegetation
