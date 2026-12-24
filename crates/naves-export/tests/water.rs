@@ -528,6 +528,35 @@ fn plan_of(
     .unwrap()
 }
 
+/// The beds of `plan` as the build digs them: beside the ground its roads and lots stand on.
+#[expect(clippy::expect_used, reason = "a test helper")]
+fn beds_beside(
+    plan: &naves_export::generate::RoadPlan,
+    base: &naves_core::heightmap::Heightmap,
+    lake_depth_m: f64,
+) -> naves_core::water::beds::Carved {
+    let water = plan.water.as_ref().expect("the plan has the water");
+    let lots = plan.placed.net.lots.as_ref().map_or_else(Vec::new, |lots| {
+        naves_export::generate::area_patches(&lots.surfaces)
+    });
+    let kept = naves_core::conform::footprint(
+        base,
+        &plan.placed.profiles.strips,
+        &lots,
+        f64::from(base.cell_m),
+    );
+    naves_core::water::beds::carve_beside(
+        base,
+        &water.network,
+        &water.levels,
+        &std::collections::BTreeMap::new(),
+        lake_depth_m,
+        &water.planes,
+        &kept,
+    )
+    .0
+}
+
 #[test]
 fn every_crossing_of_a_road_and_a_reach_is_tied_to_its_bank_top() {
     // The height solve holds a road at the place it crosses a reach (water plan Task 5, ruling I2): the plan's ties carry
@@ -603,12 +632,11 @@ fn every_crossing_of_a_road_and_a_reach_is_tied_to_its_bank_top() {
 }
 
 #[test]
-fn a_road_in_a_bed_is_reported_as_the_water_s_and_never_as_by_hand() {
-    // A road the water could not hold above the bank top is a finding of the water's (water plan Task 5, ruling I1): the
-    // message names the water that lies on it, never that ground was shaped by hand, because none of the fixture's ground
-    // was (review findings I1 and M1).
+fn a_road_that_ends_in_a_river_keeps_its_ground_and_is_never_told_as_by_hand() {
+    // The river has no bridge over it, and the road ends in its bed. The road keeps the ground it runs on, so no water
+    // lies on it, and what it does to the bed is not told as ground shaped by hand: none of the fixture's was (review
+    // findings I1 and M1).
     let (_dir, env, proj) = setup();
-    // a river under a road with no bridge: its added bridge is not built yet, so the bed stays dug under the road
     let p = common::project_water_crest_river_dead_end(&proj);
     let on = generate_with(
         &proj,
@@ -622,38 +650,12 @@ fn a_road_in_a_bed_is_reported_as_the_water_s_and_never_as_by_hand() {
         &quiet,
     )
     .unwrap();
-    let found: Vec<&naves_core::validate::Violation> = on
+    let told: Vec<&naves_core::validate::Violation> = on
         .violations
         .iter()
-        .filter(|v| v.rule == Rule::RoadInWater)
+        .filter(|v| v.rule == Rule::RoadInWater || v.message.contains("shaped by hand"))
         .collect();
-    assert!(
-        !found.is_empty(),
-        "the fixture's road stands in a bed and nothing says so: {:?}",
-        on.violations
-    );
-    for violation in &found {
-        assert!(
-            violation.message.contains("lies under the water of"),
-            "{}",
-            violation.message
-        );
-        assert!(
-            !violation.message.contains("shaped by hand"),
-            "{}",
-            violation.message
-        );
-    }
-    assert!(
-        on.violations
-            .iter()
-            .all(|v| !v.message.contains("shaped by hand")),
-        "no ground of the fixture was shaped by hand: {:?}",
-        on.violations
-            .iter()
-            .filter(|v| v.message.contains("shaped by hand"))
-            .collect::<Vec<_>>()
-    );
+    assert!(told.is_empty(), "{told:?}");
 }
 
 /// The place in the build's own metres of the fixture's `(x, y)` map metres, for [`common::project_water_dip`].
@@ -768,8 +770,7 @@ fn the_grid_solve_keeps_the_bed_under_the_road() {
 #[test]
 fn a_lake_s_dug_vertices_are_held_below_its_level() {
     // What the carve digs in a lake is the water's ground, as a channel's bed is (water plan Task 5, review finding N2):
-    // a road across the lake or beside it may not fill the bed and the shore back up, and what it does there is the
-    // water's finding, not a conflict of the corridor's.
+    // a road beside the lake may not fill the bed and the shore back up; only the ground it runs on is its own.
     let (_dir, env, proj) = setup();
     let p = common::project_water_lake(&proj);
     let water_on = Stages {
@@ -791,14 +792,7 @@ fn a_lake_s_dug_vertices_are_held_below_its_level() {
     .unwrap();
     let plan = plan_of(&proj, &p, &env, &off.base, water_on);
     let water_plan = plan.water.as_ref().expect("the plan has the water");
-    let (carved, _findings) = naves_core::water::beds::carve(
-        &off.base,
-        &water_plan.network,
-        &water_plan.levels,
-        &std::collections::BTreeMap::new(),
-        p.water.lake_depth_m,
-        &water_plan.planes,
-    );
+    let carved = beds_beside(&plan, &off.base, p.water.lake_depth_m);
     let level = water_plan
         .levels
         .lake_level
@@ -858,17 +852,13 @@ fn a_lake_s_dug_vertices_are_held_below_its_level() {
         dug.len(),
         &above[..above.len().min(5)]
     );
-    // the road across the lake's bed is the water's finding
-    assert!(
-        on.violations
-            .iter()
-            .any(|v| matches!(v.rule, Rule::RoadInWater)),
-        "the road fills the lake's bed and nothing says so: {:?}",
-        on.violations
-            .iter()
-            .filter(|v| matches!(v.rule, Rule::RoadInWater | Rule::RoadConflict))
-            .collect::<Vec<_>>()
-    );
+    // the road across the lake keeps its own ground, so no water lies on it
+    let wet: Vec<_> = on
+        .violations
+        .iter()
+        .filter(|v| v.rule == Rule::RoadInWater && v.message.contains("lies under"))
+        .collect();
+    assert!(wet.is_empty(), "{wet:?}");
 }
 
 #[test]
@@ -1064,15 +1054,7 @@ fn a_lake_s_dug_ground_is_in_the_final_ground_of_a_grid_build() {
     )
     .unwrap();
     let plan = plan_of(&proj, &p, &env, &off.base, water_on);
-    let water_plan = plan.water.as_ref().expect("the plan has the water");
-    let (carved, _findings) = naves_core::water::beds::carve(
-        &off.base,
-        &water_plan.network,
-        &water_plan.levels,
-        &std::collections::BTreeMap::new(),
-        p.water.lake_depth_m,
-        &water_plan.planes,
-    );
+    let carved = beds_beside(&plan, &off.base, p.water.lake_depth_m);
     let dug = off
         .base
         .h
@@ -1205,27 +1187,12 @@ fn the_rail_heights_of_the_grid_solve_do_not_depend_on_the_water() {
 }
 
 #[test]
-fn a_footprint_over_a_held_bed_is_the_water_s_finding_in_a_grid_build() {
-    // The grid height solve cannot move a vertex the water holds, so a road or a track over a bed said nothing there, while
-    // the joint solve reports `road_in_water` / `rail_in_water` where a line's height is more than 0.3 m from the bed it lies
-    // on (review finding N3, second half). The fixture's road crosses a stream on the flat ground whose bed lies 0.6 m
-    // below it; the rail-pair fixture's track crosses a river 2 m deep. One finding per place: the track's in the joint
-    // solve's words, the road's by the water that lies on it.
-    for (name, rail, at, rule, says) in [
-        (
-            "river under a road",
-            false,
-            (500.0, 600.0),
-            Rule::RoadInWater,
-            "lies under the water of",
-        ),
-        (
-            "river under a track",
-            true,
-            (500.0, 300.0),
-            Rule::RailInWater,
-            "the water holds the ground",
-        ),
+fn a_road_and_a_track_that_end_in_a_river_keep_their_ground_in_a_grid_build() {
+    // The grid height solve reads the vertices the water holds, and those under a road or a track are not among them: the
+    // ground there lies as high as without the water or at the bank top, not in the bed 2 m deep beside it.
+    for (name, rail, at) in [
+        ("river under a road", false, (500.0, 600.0)),
+        ("river under a track", true, (500.0, 300.0)),
     ] {
         // a project of its own each: the import is kept in the project's folder
         let (_dir, env, proj) = setup();
@@ -1236,46 +1203,36 @@ fn a_footprint_over_a_held_bed_is_the_water_s_finding_in_a_grid_build() {
             common::project_water_crest_river_dead_end_held(&proj)
         };
         p.roads.height_solve = naves_core::project::HeightSolve::Grid;
-        let frame = MapGeo::new(&p).unwrap();
-        let place = in_the_build(&frame, at.0, at.1);
-        let on = generate_with(
-            &proj,
-            &p,
-            &env.tools(),
-            Stages {
-                water: true,
-                rail,
-                ..Stages::DEFAULT
-            },
-            &quiet,
-        )
-        .unwrap();
-        let near: Vec<&naves_core::validate::Violation> = on
-            .violations
-            .iter()
-            .filter(|v| v.rule == rule)
-            .filter(|v| (v.at.0 - place.0).hypot(v.at.1 - place.1) < 60.0)
-            .collect();
+        let place = in_the_build(&MapGeo::new(&p).unwrap(), at.0, at.1);
+        let build = |water| {
+            generate_with(
+                &proj,
+                &p,
+                &env.tools(),
+                Stages {
+                    water,
+                    rail,
+                    ..Stages::DEFAULT
+                },
+                &quiet,
+            )
+            .unwrap()
+        };
+        let (on, off) = (build(true), build(false));
+        let height =
+            |map: &naves_core::heightmap::Heightmap| f64::from(map.sample(place.0, place.1).height);
+        let (with, without) = (height(&on.heightmap), height(&off.heightmap));
         assert!(
-            near.iter().any(|v| v.message.contains(says)),
-            "{name}: no finding of the water at {place:?}: {near:?} all {:?}",
-            on.violations
-                .iter()
-                .filter(|v| (v.at.0 - place.0).hypot(v.at.1 - place.1) < 80.0)
-                .collect::<Vec<_>>()
+            with > without - 0.3,
+            "{name}: {with:.2} m with the water and {without:.2} m without"
         );
-        // one per place: the 50 m squares around the crossing hold few, not one for every vertex of the footprint
-        assert!(near.len() <= 4, "{name}: {} findings: {near:?}", near.len());
     }
 }
 
 #[test]
-fn a_road_across_the_pit_of_a_lake_keeps_the_ground_the_water_holds_in_a_grid_build() {
-    // Every vertex in a lake's water is held, also one whose ground lies below the bed (review finding N12), so a road
-    // across a hollow that is lower than the lake's bed (`lake_depth_m` 1.5, the lake at 500 m) keeps the hollow's own
-    // ground in a grid build too: 496.25 m at the middle, rising with the hollow to 500 m outside the shore. The grid solve's
-    // own water row (`GridInput::water_level`) is then redundant for a lake: with it taken out the ground differs by
-    // millimetres only (checked, T1 of fix round 3), so what this test shows is the hold, not the row.
+fn a_road_across_the_pit_of_a_lake_stands_over_its_water_in_a_grid_build() {
+    // The road crosses a hollow of 496.25 m that the lake fills up to 500 m. The road's own ground is the road's, so the
+    // solve builds it up over the water, which stands beside it.
     let (_dir, env, proj) = setup();
     let mut p = common::project_water_lake_pit(&proj);
     p.roads.height_solve = naves_core::project::HeightSolve::Grid;
@@ -1293,20 +1250,12 @@ fn a_road_across_the_pit_of_a_lake_keeps_the_ground_the_water_holds_in_a_grid_bu
         &quiet,
     )
     .unwrap();
-    let road_at = |x: f64| {
+    for x in [485.0, 500.0, 515.0] {
         let at = in_the_build(&frame, x, 500.0);
-        f64::from(on.heightmap.sample(at.0, at.1).height)
-    };
-    let middle = road_at(500.0);
-    assert!(
-        (496.0..=496.5).contains(&middle),
-        "the road at the middle of the lake is {middle:.2} m, not the hollow's 496.25 m"
-    );
-    for (x, low, high) in [(485.0, 497.8, 498.2), (515.0, 497.8, 498.2)] {
-        let height = road_at(x);
+        let height = f64::from(on.heightmap.sample(at.0, at.1).height);
         assert!(
-            (low..=high).contains(&height),
-            "the road at x = {x} is {height:.2} m: not the held bed's 498.00 m"
+            (499.9..=501.5).contains(&height),
+            "the road at x = {x} is {height:.2} m, and the lake 500 m"
         );
     }
 }
@@ -1335,7 +1284,8 @@ fn the_beds_the_water_holds_are_among_the_vertices_the_grid_solve_keeps_in_a_bui
     .unwrap();
     let size = usize::try_from(on.heightmap.size).unwrap();
     let at = |col: usize, row: usize| f64::from(*on.heightmap.h.get(row * size + col).unwrap());
-    for col in [238, 239, 240] {
+    // the road ends beside them, and its own ground (from column 240 on) is not held
+    for col in [237, 238, 239] {
         let height = at(col, 206);
         assert!(
             (499.9..=501.0).contains(&height),
@@ -2012,45 +1962,6 @@ fn a_report_that_differs_in_the_last_bit_is_the_same_report() {
             "{changed}"
         );
     }
-}
-
-/// Water plan Task 8: `road_in_water` is judged against the beds the water dug, not against the terrain model alone. The
-/// road of this fixture runs over ground that is dry without the water stage; the river's bed is dug under it, and the
-/// finding stands where the carved ground lies under the river.
-#[test]
-fn road_in_water_uses_the_carved_beds() {
-    let (_dir, env, proj) = setup();
-    let p = common::project_water_crest_river_dead_end(&proj);
-    let build = |water| {
-        let stages = Stages {
-            water,
-            rail: false,
-            ..Stages::DEFAULT
-        };
-        generate_with(&proj, &p, &env.tools(), stages, &quiet).unwrap()
-    };
-    let in_water = |built: &naves_export::generate::Generated| {
-        built
-            .violations
-            .iter()
-            .filter(|v| v.rule == Rule::RoadInWater)
-            .map(|v| v.at)
-            .collect::<Vec<_>>()
-    };
-    let dry = build(false);
-    assert_eq!(in_water(&dry), [], "the terrain model holds no water here");
-    let wet = build(true);
-    let told = in_water(&wet);
-    assert!(!told.is_empty(), "{:?}", wet.violations);
-    let lowered = |at: (f64, f64)| {
-        f64::from(dry.heightmap.sample(at.0, at.1).height)
-            - f64::from(wet.heightmap.sample(at.0, at.1).height)
-    };
-    assert!(
-        told.iter().any(|&at| lowered(at) > 0.5),
-        "no finding stands in a dug bed: {:?}",
-        told.iter().map(|&at| (at, lowered(at))).collect::<Vec<_>>()
-    );
 }
 
 /// Water plan Task 8: the measures of a build with water, in `build/report.json` and in the log; a build without water

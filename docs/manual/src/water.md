@@ -65,6 +65,12 @@ no water.
 - **Lakes.** The bed lies `[water] lake_depth_m` (3 m by default, [project file](project-file.md#water)) below the
   level. The shore runs 1:5 for its first 5 m and then 1:2.
 
+## Beside roads, tracks and lots
+
+A road, a track and a lot keep the ground they stand on and one terrain cell on either side. A channel drawn closer than
+that ends at the shoulder: it is narrower there, and a waterway drawn under a road for a stretch shows no water along it
+(`hidden` in the [measures](#measures)).
+
 ## Crossings
 
 A road or railway that crosses the water gets a bridge from OpenStreetMap, a bridge that Náves adds (a river) or a
@@ -100,7 +106,7 @@ All are explained in [Troubleshooting](troubleshooting.md).
 | `river_wider_than_pieces` | part of a wide river has no water piece |
 | `water_leak` | a water surface can be seen hanging over dry ground, or ending in the air |
 | `water_clearance` | a bridge deck is less than 2 m over the water |
-| `road_in_water`, `rail_in_water` | water lies on a road or lot (5 cm or more over the finished ground), or a track is off the ground its water holds |
+| `road_in_water`, `rail_in_water` | water lies on a road, lot or track (more than 5 cm over the finished ground), or a track is below the bank beside it |
 | `road_over_water`, `rail_bridge_not_built` | a causeway, with the reason no bridge was built |
 | `road_water_conflict`, `rail_water_conflict` | a road or track still lacks room to a channel and the corridor step has no cause for it |
 

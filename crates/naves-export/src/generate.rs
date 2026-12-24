@@ -1853,11 +1853,12 @@ fn split_ford_findings(
     out
 }
 
-/// The `road_in_water` findings of a build with water: every stretch of a road, and every lot, that lies under the water
-/// that is laid ([`naves_core::water::wet`]), measured on the finished ground. In a ford the road is in the water on
+/// The `road_in_water` and `rail_in_water` findings of a build with water: every stretch of a road or of a `track`, and
+/// every lot, that lies under the water that is laid ([`naves_core::water::wet`]), measured on the finished ground. In a ford the road is in the water on
 /// purpose, up to [`FORD_DEPTH_M`](naves_core::water::FORD_DEPTH_M) and [`FORD_TOL_M`].
 fn wet_findings(
     roads: &Roads,
+    track: &RailTrack,
     sheets: &naves_core::water::wet::Sheets<'_>,
     ground: &Heightmap,
 ) -> Vec<Violation> {
@@ -1896,6 +1897,30 @@ fn wet_findings(
             }
         })
         .collect();
+    // a track is no ford, so no water is spared on its bed
+    let beds = track.bed_strips(&track.strips, true);
+    let stretches = track.bed_stretches();
+    out.extend(
+            wet_runs(&beds, sheets, &height, &|_| 0.0)
+                .into_iter()
+                .map(|run| {
+                    let stretch = beds
+                        .get(run.strip)
+                        .and_then(|strip| strip.slots.get(run.segment))
+                        .and_then(|&slot| stretches.get(slot))
+                        .map_or("", String::as_str);
+                    Violation {
+                        rule: Rule::RailInWater,
+                        at: run.at,
+                        message: format!(
+                            "The railway {stretch} lies under the water of {} over {:.0} m, {:.2} m deep at the worst place",
+                            run.water,
+                            run.length_m.max(1.0),
+                            run.depth_m
+                        ),
+                    }
+                }),
+        );
     if let Some(lots) = roads.net.lots.as_ref() {
         out.extend(
             wet_lots(&lots.surfaces, sheets, &height)
@@ -7953,17 +7978,27 @@ struct Dug {
 
 impl Dug {
     /// The beds of `plan` dug into `base`, with what the carve found added to the plan's findings.
-    fn dig(plan: Option<WaterPlan>, base: &Heightmap, progress: &dyn Fn(&str)) -> Dug {
+    ///
+    /// `built` are the strips of the roads and tracks as built and `lots` the lots: the water leaves them the ground they
+    /// stand on, with a terrain cell on either side.
+    fn dig(
+        plan: Option<WaterPlan>,
+        base: &Heightmap,
+        (built, lots): (&[RoadStrip], &[AreaPatch]),
+        progress: &dyn Fn(&str),
+    ) -> Dug {
         let carved = plan.as_ref().map(|plan| {
             let _span = tracing::debug_span!("stage.water_beds").entered();
             let started = std::time::Instant::now();
-            let (carved, findings) = naves_core::water::beds::carve(
+            let kept = naves_core::conform::footprint(base, built, lots, f64::from(base.cell_m));
+            let (carved, findings) = naves_core::water::beds::carve_beside(
                 base,
                 &plan.network,
                 &plan.levels,
                 &plan.spans,
                 plan.lake_depth_m,
                 &plan.planes,
+                &kept,
             );
             progress(&format!(
                 "Water beds: {} strips, {:.0} m3 cut, {:.0} m3 fill, {} deep cuts, the deepest {:.1} m ({:.2} s)",
@@ -8131,7 +8166,12 @@ fn place_roads(
             );
         }
     }
-    let dug = Dug::dig(no_roads_water, base, progress);
+    let tracks_alone = alone
+        .as_ref()
+        .and_then(|(track, ..)| track.as_ref())
+        .map(|track| track.bed_strips(&track.strips, true))
+        .unwrap_or_default();
+    let dug = Dug::dig(no_roads_water, base, (&tracks_alone, &[]), progress);
     if !has_roads {
         let under = dug
             .at()
@@ -8244,7 +8284,22 @@ fn place_roads(
     // the beds the water digs (water plan Task 5, ruling 8's last step): every reach and every lake is dug into the
     // original ground, and the ground the beds set is held against the roads and the railways, which are shaped on top of
     // it in this order: water, then rails, then roads (design 5.7, ruling F14)
-    let dug = Dug::dig(plan.water, base, progress);
+    // the lots' smooth ground is a polygon patch beside the discs of the junctions
+    let lot_patches = net
+        .lots
+        .as_ref()
+        .map_or_else(Vec::new, |report| area_patches(&report.surfaces));
+    let built: Vec<RoadStrip> = profiles
+        .strips
+        .iter()
+        .cloned()
+        .chain(
+            rail_track
+                .iter()
+                .flat_map(|track| track.bed_strips(&track.strips, true)),
+        )
+        .collect();
+    let dug = Dug::dig(plan.water, base, (&built, &lot_patches), progress);
     // what the height solves hold: the hand's vertices and the beds', and the beds apart from them
     let held_beds: Vec<bool> = if dug.water().is_empty() {
         Vec::new()
@@ -8274,11 +8329,6 @@ fn place_roads(
     let fords: &[naves_core::water::crossings::FordZone] =
         dug.plan.as_ref().map_or(&[], |plan| &plan.fords);
     let patches = level_patches(&junctions, f64::from(base.cell_m));
-    // the lots' smooth ground is a polygon patch beside the discs of the junctions
-    let lot_patches = net
-        .lots
-        .as_ref()
-        .map_or_else(Vec::new, |report| area_patches(&report.surfaces));
     // the ground under every placed deck is shaped for it, from the deck as placed
     let spans = bridge_spans(&net, &profiles.strips, &catalog, &plan.graph);
     let (conformed, profiles, grid_findings) = match height_solve {
@@ -10647,7 +10697,7 @@ pub(crate) fn generate_in_pool(
         // the water that lies on the roads and the lots, as the build has made them
         if let Some(surfaces) = water_surfaces.as_ref() {
             let sheets = naves_core::water::wet::Sheets::of(&surfaces.sheets);
-            tie_findings.extend(wet_findings(&roads, &sheets, &heightmap));
+            tie_findings.extend(wet_findings(&roads, &rail_track, &sheets, &heightmap));
         }
         if !tie_findings.is_empty() {
             violations.append(&mut tie_findings);

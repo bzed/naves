@@ -13,6 +13,11 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- **Roads keep their own ground beside water** (with the water stage, which is still off): no bed, bank or lake is dug or
+  held under a road, a track or a lot and one terrain cell on either side, so that a road beside a stream is no longer
+  tilted into it. A ford and the ground under a bridge stay the water's. `rail_in_water` tells the water that lies on a
+  track as `road_in_water` does on a road.
+
 - **Water measured on the road** (with the water stage, which is still off): `road_in_water` tells the water that is laid
   on a road or lot, against the finished ground between its edges and more than 5 cm deep, once for each stretch with its
   length and depth, lakes included. It replaces the findings that compared the road's planned height with the bed or the

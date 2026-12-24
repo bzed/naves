@@ -277,6 +277,26 @@ pub fn carve(
     lake_depth_m: f64,
     planes: &LakePlanes,
 ) -> (Carved, Vec<Violation>) {
+    carve_beside(base, net, levels, spans, lake_depth_m, planes, &[])
+}
+
+/// [`carve`] beside the roads and tracks that are built: `kept` has one flag per vertex of `base`, for the ground they
+/// run on ([`crate::conform::footprint`]), and may be empty.
+///
+/// **A road keeps its own ground.** A bed or bank that held a vertex under a road would give the road two heights across,
+/// which no car stands on. The water sets and holds no kept vertex, neither a channel nor a lake nor its planes; the bed
+/// ends beside the road, and the road's own slope goes down to it. The exception is the bed of a ford, which the road
+/// goes through. A bridge keeps nothing, so the bed goes through under it.
+#[must_use]
+pub fn carve_beside(
+    base: &Heightmap,
+    net: &FlowNetwork,
+    levels: &Levels,
+    spans: &Spans,
+    lake_depth_m: f64,
+    planes: &LakePlanes,
+    kept: &[bool],
+) -> (Carved, Vec<Violation>) {
     let _span = tracing::debug_span!("fn.water.carve").entered();
     let cell = f64::from(base.cell_m);
     let depth = if lake_depth_m.is_finite() && lake_depth_m > 0.0 {
@@ -296,6 +316,7 @@ pub fn carve(
         ring: BTreeMap::new(),
         waters: Vec::new(),
         owner: BTreeMap::new(),
+        kept,
     };
     // no bed of another reach is dug into the channel a culvert's span covers
     let culverts = culvert_vertices(base, net, spans, cell);
@@ -415,7 +436,7 @@ impl Tally {
     }
 
     /// Counts `vertex`, lowered by `cut` metres (raised where negative), for the water whose claim holds it.
-    fn add(&mut self, bed: &Bed, vertex: usize, cut: f64, area_m2: f64) {
+    fn add(&mut self, bed: &Bed<'_>, vertex: usize, cut: f64, area_m2: f64) {
         let (cut_m3, fill_m3) = (cut.max(0.0) * area_m2, (-cut).max(0.0) * area_m2);
         self.cut_m3 += cut_m3;
         self.fill_m3 += fill_m3;
@@ -825,7 +846,9 @@ impl<'a> Water<'a> {
 }
 
 /// What the carve collects over the reaches and the lakes, before the ground is written.
-struct Bed {
+struct Bed<'a> {
+    /// The vertices a road or a track runs on ([`carve_beside`]).
+    kept: &'a [bool],
     /// The lowest height every claimed vertex takes, by its index in [`Heightmap::h`].
     targets: BTreeMap<usize, f64>,
     /// The vertices inside the channel of a reach, up to the top of its banks: only these are held against the roads and
@@ -852,7 +875,24 @@ struct Bed {
     owner: BTreeMap<usize, usize>,
 }
 
-impl Bed {
+impl Bed<'_> {
+    /// Whether a road or a track keeps the ground of `vertex`.
+    fn keeps(&self, vertex: usize) -> bool {
+        self.kept.get(vertex).copied().unwrap_or(false)
+    }
+
+    /// The vertices of `nearest`, each with its place on a reach, that the roads and tracks keep from its bed: all but the
+    /// ones in the bed of a ford.
+    fn kept_of(&self, nearest: &BTreeMap<usize, (f64, f64)>, taken: &Taken<'_>) -> BTreeSet<usize> {
+        nearest
+            .iter()
+            .filter(|&(&vertex, &(_, along))| {
+                self.keeps(vertex) && !taken.clears(vertex, along, SpanKind::Ford)
+            })
+            .map(|(&vertex, _)| vertex)
+            .collect()
+    }
+
     /// Starts the claims of the water `id`.
     fn water(&mut self, id: &str, kind: BedKind) {
         self.waters.push((id.to_string(), kind));
@@ -1045,7 +1085,7 @@ fn dig_reach(
     levels: &Levels,
     cell: f64,
     (spans, culverts, open): (&[ReachSpan], &BTreeMap<usize, f64>, [bool; 2]),
-    bed: &mut Bed,
+    bed: &mut Bed<'_>,
 ) {
     // a reach with no length has no sides and no ends
     if reach.length_m() <= 0.0 {
@@ -1070,6 +1110,9 @@ fn dig_reach(
     if narrow {
         *bed.narrow.entry(reach.class).or_insert(0) += 1;
     }
+    // the parts a crossing takes are its own (water plan Task 7): no bed, no bank and no cut there
+    let taken = Taken::of(spans, depth_m, base);
+    let roads = bed.kept_of(&nearest, &taken);
     // a vertex that is nearer to the line of a culvert than to this reach's own is the culvert's: no bed of this one
     let apart = |vertex: usize| {
         narrow
@@ -1077,8 +1120,6 @@ fn dig_reach(
                 .get(&vertex)
                 .is_some_and(|&theirs| nearest.get(&vertex).is_none_or(|&(own, _)| theirs < own))
     };
-    // the parts a crossing takes are its own (water plan Task 7): no bed, no bank and no cut there
-    let taken = Taken::of(spans, depth_m, base);
     let left_out = |along: f64| taken.left_out(along);
     // the vertices in the bed, and the ones just outside it: the crest of the banks stands on those, at the bank top
     // (review finding N4)
@@ -1086,13 +1127,14 @@ fn dig_reach(
         bed_and_crest(base, &reach.points, reach.channel, &nearest, &left_out);
     in_bed.retain(|&vertex| {
         !apart(vertex)
+            && !roads.contains(&vertex)
             && nearest
                 .get(&vertex)
                 .is_none_or(|&(_, along)| !taken.clears(vertex, along, SpanKind::LeftOut))
     });
     let behind = Behind::of(&reach.points, reach.length_m(), open);
     for (&vertex, &(distance, along)) in &nearest {
-        if left_out(along) {
+        if left_out(along) || roads.contains(&vertex) {
             continue;
         }
         let Some(&ground) = base.h.get(vertex) else {
@@ -1159,6 +1201,7 @@ fn dig_reach(
     // a vertex the crossing took, each by its own place on the line: `dig_centre` reads no cell that has one
     let kept = |vertex: usize| {
         apart(vertex)
+            || roads.contains(&vertex)
             || nearest.get(&vertex).is_some_and(|&(_, along)| {
                 left_out(along) || taken.clears(vertex, along, SpanKind::LeftOut)
             })
@@ -1448,7 +1491,7 @@ fn dig_centre(
     levels: &Levels,
     (in_bed, kept): (&BTreeSet<usize>, &dyn Fn(usize) -> bool),
     taken: &Taken<'_>,
-    bed: &mut Bed,
+    bed: &mut Bed<'_>,
 ) {
     let cell = f64::from(base.cell_m);
     let last = base.size.saturating_sub(1);
@@ -1572,9 +1615,9 @@ fn channel_strip(reach: &Reach, levels: &Levels, half_width: f64) -> Option<Road
 
 /// Raises the ground the planes of the lakes raise, as the plan of the planes says it (one computation, fix round 1): a
 /// vertex of a channel or of the water of a lake keeps its own ground, and the rest is held as a lake's bed is.
-fn raise_by_planes(base: &Heightmap, planes: &LakePlanes, bed: &mut Bed) {
+fn raise_by_planes(base: &Heightmap, planes: &LakePlanes, bed: &mut Bed<'_>) {
     for (&vertex, &target) in &planes.raised {
-        if bed.inside.contains(&vertex) {
+        if bed.inside.contains(&vertex) || bed.keeps(vertex) {
             continue;
         }
         if let Some(&own) = base.h.get(vertex)
@@ -1598,7 +1641,7 @@ fn dig_lake(
     levels: &Levels,
     depth_m: f64,
     cell: f64,
-    bed: &mut Bed,
+    bed: &mut Bed<'_>,
 ) {
     let Some(&level) = levels.lake_level.get(&lake.id) else {
         return;
@@ -1651,6 +1694,9 @@ fn dig_lake(
                 .get(&vertex)
                 .map_or(depth_m, |distance| shore_depth(*distance, depth_m));
             deepest_m = deepest_m.max(reached);
+            if bed.keeps(vertex) {
+                continue;
+            }
             // what the lake digs is the water's ground, held against the roads and the rails as a channel's bed is
             // (review finding N2): a road across the bed may not fill it back up
             if level - reached < f64::from(ground) {

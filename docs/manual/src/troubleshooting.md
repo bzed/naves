@@ -963,8 +963,11 @@ water, at its deepest place, with its length and depth ("The road ... lies under
 the worst place"); a lot with its area, from 4 m² on. A road at a ford is under the water on purpose and is reported only
 where the water over it gets more than 0.75 m deep. A road that stays more than 0.25 m above the bed of its ford is told
 as `road_in_water` too, with a message that says so.
-For a railway, `rail_in_water` still compares heights: a track that lies more than 0.3 m off the ground the water holds, in
-its bed and up to the top of its banks. A road that runs beside a river or stream without crossing it
+A road, a lot and a track keep the ground they stand on, with one terrain cell on either side: no bed, bank or lake is
+dug or held there, so a stream drawn close beside a road ends at the road's shoulder and gets narrower, and one drawn under
+it shows no water there. Only a ford and the ground under a bridge are the water's.
+`rail_in_water` tells the same of a track, and also a track whose height is below the bank top beside it, because a track
+is never raised for water. A road that runs beside a river or stream without crossing it
 is held at or above the bank top, and no higher above it than the slope to the bank takes; this gives way to the road's own
 limits (the joint height solve only; the grid height solve does not do this). Ground you shaped by hand wins over a bed where both hold a
 vertex, and such a place is still reported as yours. `earthworks_capped` a place where the earthworks stop at their cap and leave a step (reported once

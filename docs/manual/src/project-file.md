@@ -347,7 +347,8 @@ way, never up. The limit has a price on steep ground: the bank on the
 downhill side is built a metre high at most and falls away at its class's slope, so where the ground falls faster than
 that across the reach, the water can stand over the ground beside the foot of its lower bank; the level is not taken
 further down for that. The bed, the banks within the channel's own top width and every vertex in a lake's water are held against
-roads and tracks; the crest ring outside that width is dug but not held, so a road may shape it, and where a
+the earthworks of roads and tracks, but not dug under a road, a track or a lot itself (their ground and one terrain cell
+on either side); the crest ring outside that width is dug but not held, so a road may shape it, and where a
 track ends under the water's surface there that is reported as `rail_in_water`; for a road, `road_in_water` tells the water
 that lies on it. The cut beyond a bank
 starts at its crest, so no ditch is left behind a bank on a fine grid. Where a reach falls fast, the bed is dug deeper
