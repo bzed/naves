@@ -29,7 +29,7 @@ use super::theme::tokens;
 use super::worker::{LoadModels, ModelJob, ModelsError, load_models};
 
 /// The start of the id of a model item.
-const MODEL_ID: &str = "model.";
+pub(crate) const MODEL_ID: &str = "model.";
 /// The most characters of a mod's name that a chip shows.
 const MOD_NAME_CHARS: usize = 14;
 /// The most characters of the bracket at the end of a mod's name that a chip keeps.
@@ -214,7 +214,45 @@ pub fn items_of(catalog: &ModelCatalog) -> Vec<Arc<PaletteItem>> {
 
 /// The road catalogue's items, with what the general catalogue knows about the same models.
 fn road_items(catalog: &PieceCatalog, general: Option<&ModelCatalog>) -> Vec<PaletteItem> {
-    let mut items = levels::roads::catalog_items(catalog);
+    with_model_meta(levels::roads::catalog_items(catalog), general)
+}
+
+/// The road items an agent searches: one for every `(path, group)` of `entries`, with the readable name of the
+/// editor's item where it lists the model, else the in-game or the file name.
+pub(crate) fn agent_road_items(
+    catalog: &PieceCatalog,
+    entries: &[(String, String)],
+    general: Option<&ModelCatalog>,
+) -> Vec<PaletteItem> {
+    let mut named: BTreeMap<String, PaletteItem> = levels::roads::catalog_items(catalog)
+        .into_iter()
+        .map(|item| (item.id.clone(), item))
+        .collect();
+    let items = entries
+        .iter()
+        .filter_map(|(path, group)| {
+            let id = format!("{MODEL_ID}{path}");
+            if let Some(item) = named.remove(&id) {
+                return Some(item);
+            }
+            // a railway or water piece or a panel; its size does not count here
+            let mut item = levels::roads::model_item(path, group, 1.0, 1.0)?;
+            item.name = general
+                .and_then(|general| general.model(path))
+                .and_then(|model| model.display_name.clone())
+                .unwrap_or_else(|| model_name(path));
+            item.detail = Some(model_name(path));
+            Some(item)
+        })
+        .collect();
+    with_model_meta(items, general)
+}
+
+/// `items` with what the general catalogue knows about their models.
+fn with_model_meta(
+    mut items: Vec<PaletteItem>,
+    general: Option<&ModelCatalog>,
+) -> Vec<PaletteItem> {
     for item in &mut items {
         let Some(path) = item.id.strip_prefix(MODEL_ID) else {
             continue;
@@ -249,6 +287,15 @@ pub struct Read {
     pub items: Vec<Arc<PaletteItem>>,
 }
 
+/// Why the general catalogue cannot be searched.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ModelsState {
+    /// It is being read.
+    Reading,
+    /// The read failed.
+    Failed(String),
+}
+
 /// The state of the general catalogue.
 enum State {
     /// The first read starts at the next poll, when the settings and the Steam folders are in place.
@@ -258,7 +305,7 @@ enum State {
         job: ModelJob,
         again: bool,
     },
-    Ready(Box<Read>),
+    Ready(Arc<Read>),
     Failed(ModelsError),
 }
 
@@ -385,6 +432,15 @@ impl Browser {
         match &self.state {
             State::Ready(read) => Some(&read.catalog),
             _ => None,
+        }
+    }
+
+    /// What the last read of the general catalogue gave, to be shared with an agent; why there is none otherwise.
+    pub(super) fn shared(&self) -> Result<Arc<Read>, ModelsState> {
+        match &self.state {
+            State::Ready(read) => Ok(Arc::clone(read)),
+            State::Failed(error) => Err(ModelsState::Failed(error.text.clone())),
+            State::Pending | State::Loading { .. } => Err(ModelsState::Reading),
         }
     }
 
@@ -516,7 +572,7 @@ impl NavesApp {
                     tracing::warn!("reading the models: {warning}");
                 }
                 self.mods.set_unusable(read.catalog.unusable());
-                State::Ready(Box::new(read))
+                State::Ready(Arc::new(read))
             }
             Err(error) => {
                 tracing::warn!("cannot read the models: {}", error.text);
@@ -670,12 +726,7 @@ impl NavesApp {
         {
             self.browser.counts.searches += 1;
         }
-        let mut order: BTreeMap<String, usize> = BTreeMap::new();
-        for item in &hits {
-            let next = order.len();
-            order.entry(item.group.clone()).or_insert(next);
-        }
-        hits.sort_by_key(|i| order.get(&i.group).copied());
+        by_group(&mut hits);
         hits
     }
 
@@ -860,12 +911,26 @@ impl NavesApp {
     }
 }
 
+/// Puts the hits of a search, best first, together by group: a group stands where its best hit stands.
+pub(crate) fn by_group(hits: &mut [Arc<PaletteItem>]) {
+    let mut order: BTreeMap<String, usize> = BTreeMap::new();
+    for item in hits.iter() {
+        let next = order.len();
+        order.entry(item.group.clone()).or_insert(next);
+    }
+    hits.sort_by_key(|i| order.get(&i.group).copied());
+}
+
 /// Appends the general models a search found to the other items it found and puts the groups of both in one order:
 /// a group stands where its best hit stands. For road pieces and small items that is [`search_rank`]. The search of
 /// the core gives no rank, so the first (best) hit of a general group is ranked by whether every word is in its name,
 /// its classes or its file name (0) or only elsewhere, such as in a folder name (1). The sort is stable: groups of
 /// equal rank keep their order, and so do the items inside a group.
-fn merge_groups(items: &mut Vec<Arc<PaletteItem>>, hits: Vec<Arc<PaletteItem>>, query: &str) {
+pub(crate) fn merge_groups(
+    items: &mut Vec<Arc<PaletteItem>>,
+    hits: Vec<Arc<PaletteItem>>,
+    query: &str,
+) {
     let mut ranks: BTreeMap<String, u8> = BTreeMap::new();
     for item in items.iter() {
         let rank = search_rank(item, query).unwrap_or(1);

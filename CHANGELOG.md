@@ -25,6 +25,8 @@ All notable changes to this project are documented here. The format follows
   archives of the placed models are added to `requiredAddons`, `build/mods.json` and the build output list the mods
   players need, a chosen mod that nothing comes from is a note, and a model that may be a missing mod's stops the build
   with the mod's name and Workshop page.
+- The MCP tool `catalog_search` searches every model of the game and of the project's mods, as the editor's model
+  list does, and answers with name, category, classes, description, mod and size, and with the number of all matches.
 - **Streams move off spurs** (with the water stage): where OpenStreetMap draws a waterway over a rise of more than 5 m,
   the line is moved up to 20 m into lower ground where that means a shallower trench, without changing its ends, its
   confluences, its fords or its crossings with roads and railways, and keeping the corridor step's room beside those it

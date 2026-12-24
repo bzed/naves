@@ -2908,3 +2908,102 @@ async fn a_build_takes_a_folder_mod_from_the_mods_folder_of_the_settings() {
         "{out}"
     );
 }
+
+/// Calls `catalog_search` until nothing is said to be still read.
+async fn search_models(f: &Fixture, query: &str) -> Value {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_mins(1);
+    loop {
+        let found = json_of(&call(f, "catalog_search", json!({"query": query})).await);
+        let reading = found
+            .get("missing")
+            .and_then(Value::as_str)
+            .is_some_and(|why| why.contains("still being read"));
+        if !reading || std::time::Instant::now() > deadline {
+            return found;
+        }
+    }
+}
+
+/// An archive of the client's game with one house and the class that names it.
+fn game_house(f: &Fixture) {
+    let config = b"class CfgPatches { class DZ_Structures_Residential { requiredAddons[] = {}; }; };\n\
+        class CfgVehicles { class Land_Hut { scope = 1; model = \"\\DZ\\structures\\residential\\hut.p3d\"; \
+        displayName = \"Fisherman's\x07 hut\"; descriptionShort = \"Smells of fish\"; }; };\n";
+    pack(
+        &f.fakes.steam.join("steamapps/common/DayZ"),
+        "Addons/structures_residential.pbo",
+        "DZ\\structures\\residential",
+        &[("hut.p3d", box_model()), ("config.cpp", config.to_vec())],
+    );
+}
+
+#[tokio::test]
+async fn catalog_search_finds_by_display_name() {
+    let f = start_roads(true).await;
+    game_house(&f);
+    let found = search_models(&f, "fisherman").await;
+    let models = found["models"].as_array().unwrap();
+    assert_eq!(found["total"], 1, "{found}");
+    assert_eq!(found["more"], false, "{found}");
+    let hut = &models[0];
+    assert_eq!(hut["path"], "dz\\structures\\residential\\hut.p3d", "{hut}");
+    assert_eq!(
+        hut["name"], "Fisherman's  hut",
+        "control characters are out"
+    );
+    assert_eq!(hut["description"], "Smells of fish");
+    assert_eq!(hut["category"], "Buildings");
+    assert_eq!(hut["classes"], json!(["Land_Hut"]));
+    assert_eq!(hut["mod"], Value::Null);
+    assert_eq!(hut["length_m"], 6.0);
+    assert_eq!(hut["width_m"], 4.0);
+    assert_eq!(hut["height_m"], 2.0);
+    assert_eq!(hut["footprint"].as_array().unwrap().len(), 4);
+    assert!(
+        hut["group"].as_str().unwrap().starts_with("Buildings"),
+        "{hut}"
+    );
+
+    // the model is placed by the path the search gave
+    let placed = call(
+        &f,
+        "model_place",
+        json!({"model": hut["path"], "point": [700, 700]}),
+    )
+    .await;
+    assert_ne!(placed.is_error, Some(true), "{}", text(&placed));
+
+    // the road items are found with their readable names, as before
+    let roads = search_models(&f, "asf1 straight").await;
+    let first = &roads["models"][0];
+    assert!(
+        first["name"].as_str().unwrap().starts_with("Straight"),
+        "{first}"
+    );
+    assert_eq!(first["category"], "Roads");
+}
+
+#[tokio::test]
+async fn catalog_search_covers_the_mods_of_the_project() {
+    let f = start_roads(true).await;
+    game_house(&f);
+    let before = search_models(&f, "tent").await;
+    assert_eq!(before["total"], 0, "{before}");
+    // the project's mods changed: the models are read again
+    let tent = folder_mod(&f, "camping");
+    let found = search_models(&f, "tent").await;
+    assert_eq!(found["total"], 1, "{found}");
+    assert_eq!(found["models"][0]["path"], tent);
+    assert_eq!(found["models"][0]["mod"], "camping");
+    assert_eq!(found["models"][0]["category"], "camping");
+}
+
+#[tokio::test]
+async fn catalog_search_without_the_game_still_finds_the_road_items() {
+    let f = start_roads(true).await;
+    std::fs::remove_dir_all(f.fakes.steam.join("steamapps/common/DayZ")).unwrap();
+    let found = search_models(&f, "asf1 6").await;
+    assert!(found["total"].as_u64().unwrap() > 0, "{found}");
+    let why = found["missing"].as_str().unwrap();
+    assert!(why.contains("game"), "{why}");
+}

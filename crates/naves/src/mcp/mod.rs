@@ -1552,7 +1552,7 @@ impl NavesMcp {
     }
 
     #[tool(
-        description = "Searches the models of the game's files: the `query` words must each be in a model's path or in the group the editor lists it in, whatever the case. `limit` is at most 50 (the default). Returns {models, more}: each model's `path` (for model_place, model_change, object_edit and bridge_replace), the `group` it is listed in, its `length_m` and `width_m` and its `footprint` as [x, y] points in metres, which are null for a model whose size cannot be read. Needs the DayZ Server install."
+        description = "Searches the models of the game and of the project's mods (`[[mods]]`): each word of `query` must be in a model's class or file name, in-game name, folders, group or description, whatever the case; an empty query lists all by path. `limit` is at most 50 (the default). Returns {models, total, more, missing?}: each model's `path` (for model_place, model_change, object_edit and bridge_replace), `category` (the mod's name for a mod's model), `classes`, `name`, `description`, `mod` (null for the game), the `group` it is listed in, `length_m`, `width_m`, `height_m` (general models) and its `footprint` as [x, y] points in metres (null for a model whose size cannot be read). `total` counts every match. `missing` says why some models are not searched (the models are still being read: ask again; a mod is not there). Needs the DayZ Server install for the road pieces and the DayZ game for the rest."
     )]
     async fn catalog_search(
         &self,
@@ -1565,14 +1565,44 @@ impl NavesMcp {
             }),
             None => objects::SEARCH_LIMIT,
         };
-        let catalog = match self.host.catalog().await {
-            Ok(catalog) => catalog,
-            Err(e) => return Ok(failure(e)),
+        let road = self.host.catalog().await;
+        let general = self.host.models().await;
+        let mut missing = Vec::new();
+        let general = match general {
+            Ok(answer) => {
+                missing = answer.missing;
+                answer.read
+            }
+            Err(e) => {
+                missing.push(e);
+                None
+            }
+        };
+        let road = match road {
+            Ok(road) => Some(road),
+            Err(e) if general.is_none() => return Ok(failure(e)),
+            Err(e) => {
+                missing.push(e);
+                None
+            }
         };
         let query = params.query;
         let found = blocking(move || {
-            let (models, more) = objects::search(&catalog, &query, limit);
-            json!({"models": models, "more": more})
+            if let Some(read) = &general {
+                missing.extend(
+                    read.catalog
+                        .unusable()
+                        .iter()
+                        .map(|m| format!("the mod {} gives no models: {}", m.name, m.why)),
+                );
+            }
+            let (models, total) =
+                objects::search(road.as_deref(), general.as_deref(), &query, limit);
+            let mut value = json!({"models": models, "total": total, "more": total > models.len()});
+            if let (false, Some(object)) = (missing.is_empty(), value.as_object_mut()) {
+                object.insert("missing".to_string(), json!(missing.join("; ")));
+            }
+            value
         })
         .await;
         Ok(match found {

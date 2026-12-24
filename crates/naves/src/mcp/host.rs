@@ -7,6 +7,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex};
+use std::time::Duration;
 
 use naves_core::catalog::PieceCatalog;
 use naves_core::dem::Dem;
@@ -23,11 +24,14 @@ use naves_export::build::BuildOutput;
 use naves_export::catalog_read::road_catalog;
 use naves_export::generate::{Generated, Source, generate, read_source};
 use naves_export::imagery_fetch::{FetchRequest, RealHttp, fetch};
+use naves_export::model_catalog::resolve_mods;
 use naves_export::osm_import::{ImportOutcome, ImportReport, import_with};
-use naves_export::tools::Tools;
+use naves_export::tools::{GameDirs, Tools};
 use naves_formats::osm::OsmData;
 
 use super::editor::{EditorHost, ViewState, ViewTarget};
+use crate::gui::models::{Read, items_of};
+use crate::gui::worker::{ModelRequest, load_models};
 
 /// The answer of a tool that has no meaning without the editor.
 const ONLY_IN_EDITOR: &str = "only in the editor";
@@ -58,6 +62,45 @@ pub struct MapData {
     pub imagery: Option<Arc<LoadedImagery>>,
     /// The generated roads, when asked for and the project lists an OpenStreetMap file.
     pub roads: Option<Arc<Generated>>,
+}
+
+/// How long one call waits for a read of the general models before it answers without them.
+const MODELS_WAIT: Duration = Duration::from_secs(20);
+
+/// The general models as an agent's search gets them.
+pub struct ModelsAnswer {
+    /// The catalogue and its items, when they are read.
+    pub read: Option<Arc<Read>>,
+    /// Why some or all of them are not there.
+    pub missing: Vec<String>,
+}
+
+/// What the general models are read from and with.
+#[derive(Clone, PartialEq, Eq)]
+struct ModelsKey {
+    dirs: GameDirs,
+    request: ModelRequest,
+}
+
+/// The read of the general models of the standalone server.
+#[derive(Default)]
+enum ModelsCache {
+    #[default]
+    Empty,
+    Reading(ModelsKey, tokio::task::JoinHandle<Result<Read, String>>),
+    Ready(ModelsKey, Arc<Read>),
+}
+
+/// Reads the catalogue of `key` on a blocking thread.
+fn read_models(key: &ModelsKey) -> tokio::task::JoinHandle<Result<Read, String>> {
+    let key = key.clone();
+    tokio::task::spawn_blocking(move || {
+        let catalog = load_models()(&key.dirs, &key.request).map_err(|e| e.text)?;
+        Ok(Read {
+            items: items_of(&catalog),
+            catalog,
+        })
+    })
 }
 
 /// Where the tools get the project and its data from.
@@ -331,6 +374,18 @@ impl Host {
         }
     }
 
+    /// The general models of the game and the project's mods, or why they are not there (yet).
+    ///
+    /// # Errors
+    ///
+    /// The project or the game folder cannot be found, or the editor does not answer.
+    pub async fn models(&self) -> Result<ModelsAnswer, String> {
+        match self {
+            Self::Standalone(host) => host.models().await,
+            Self::Editor(host) => host.models().await,
+        }
+    }
+
     /// The game's road pieces, junctions, bridges and panels.
     ///
     /// # Errors
@@ -507,6 +562,8 @@ pub struct StandaloneHost {
     copy: CopyCache,
     /// The game's models, read once: the tools ask for them for every search.
     catalog: tokio::sync::Mutex<Option<Arc<PieceCatalog>>>,
+    /// The general models; at most one read runs.
+    models: tokio::sync::Mutex<ModelsCache>,
     /// Held by what changes the project or its build folder, so that these run one at a time.
     ///
     /// An `Arc`, and taken with `lock_owned`, so that the guard moves into the blocking closure: a request that
@@ -624,6 +681,7 @@ impl StandaloneHost {
             source: tokio::sync::Mutex::new(None),
             copy: CopyCache::default(),
             catalog: tokio::sync::Mutex::new(None),
+            models: tokio::sync::Mutex::new(ModelsCache::Empty),
             writes: Arc::new(tokio::sync::Mutex::new(())),
         }
     }
@@ -976,6 +1034,75 @@ impl StandaloneHost {
         .await??;
         *cached = Some(Arc::clone(&catalog));
         Ok(catalog)
+    }
+
+    /// What the models are read from now: the game and the project's mods, and the mods that are not there.
+    async fn models_key(&self) -> Result<(ModelsKey, Vec<String>), String> {
+        let dir = self.dir.clone();
+        let locate = Arc::clone(&self.locate_tools);
+        blocking(move || {
+            let project = Project::load(&dir).map_err(|e| e.to_string())?;
+            let tools = locate().map_err(|e| format!("The game's models cannot be read: {e}"))?;
+            let (mods, missing) = resolve_mods(&project.mods, &tools.mods);
+            let key = ModelsKey {
+                dirs: GameDirs {
+                    dayz: tools.binarize.dayz,
+                    cache_dir: tools.cache_dir,
+                },
+                request: ModelRequest {
+                    mods,
+                    language: crate::user_prefs::load().0.models.language,
+                },
+            };
+            Ok((key, missing.iter().map(ToString::to_string).collect()))
+        })
+        .await?
+    }
+
+    async fn models(&self) -> Result<ModelsAnswer, String> {
+        let (key, mut missing) = self.models_key().await?;
+        let deadline = tokio::time::Instant::now() + MODELS_WAIT;
+        let mut cache = self.models.lock().await;
+        loop {
+            match &mut *cache {
+                ModelsCache::Ready(of, read) if *of == key => {
+                    return Ok(ModelsAnswer {
+                        read: Some(Arc::clone(read)),
+                        missing,
+                    });
+                }
+                ModelsCache::Empty | ModelsCache::Ready(..) => {
+                    *cache = ModelsCache::Reading(key.clone(), read_models(&key));
+                }
+                // a read of older settings is waited for too: at most one runs
+                ModelsCache::Reading(of, job) => {
+                    let Ok(done) = tokio::time::timeout_at(deadline, job).await else {
+                        missing.push("The models of the game are still being read".to_string());
+                        return Ok(ModelsAnswer {
+                            read: None,
+                            missing,
+                        });
+                    };
+                    let current = *of == key;
+                    let of = of.clone();
+                    match done.map_err(|e| format!("internal error: {e}")).flatten() {
+                        Ok(read) => *cache = ModelsCache::Ready(of, Arc::new(read)),
+                        Err(why) => {
+                            // the next call tries again
+                            *cache = ModelsCache::Empty;
+                            if current {
+                                missing
+                                    .push(format!("The models of the game cannot be read: {why}"));
+                                return Ok(ModelsAnswer {
+                                    read: None,
+                                    missing,
+                                });
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 
     async fn fetch_imagery(

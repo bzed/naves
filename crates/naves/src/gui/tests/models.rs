@@ -886,3 +886,23 @@ fn folds_of_model_groups_survive_while_the_models_are_read() {
     assert!(h.state().prefs.map.folded["7"].contains("Buildings: Residential"));
     release.send(()).unwrap();
 }
+
+#[test]
+fn an_agent_of_the_editor_searches_the_models_it_has_read() {
+    use super::agent::{agent_with, json_of};
+
+    let mut a = agent_with(false, |root, dir| {
+        let game = root.join("game");
+        write_game(&game);
+        let loader: LoadModels = Arc::new(move |dirs, _| {
+            ModelCatalog::open(&game, &[], "english", &dirs.cache_dir.join("catalog"))
+                .map_err(|e| ModelsError::other(e.to_string()))
+        });
+        app(root, dir).with_model_loader(loader)
+    });
+    step_until(&mut a.h, |h| !h.state().browser.is_loading());
+    let found = json_of(&a.call("catalog_search", &serde_json::json!({"query": "red house"})));
+    assert_eq!(found["models"][0]["path"], HOUSE, "{found}");
+    assert_eq!(found["models"][0]["name"], "Red house", "{found}");
+    assert_eq!(found["total"], 1, "{found}");
+}
