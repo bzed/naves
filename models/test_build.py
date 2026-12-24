@@ -136,6 +136,11 @@ class Build(unittest.TestCase):
         return subprocess.run([str(BUILD), str(plant or self.plant), *options], env=env, capture_output=True, text=True,
                               check=False)
 
+    def models_name(self, *paths):
+        """The models name these files, each between two zero bytes as in a .p3d."""
+        text = "".join(f"\0{path}\0" for path in paths)
+        (self.plant / "bush.py").write_text(BUSH.replace('f"model {name}"', repr(text)))
+
     def assert_fails(self, *names, **env):
         """The build fails, names each of `names`, and leaves no trace."""
         before = files(self.plant)
@@ -251,9 +256,19 @@ class Build(unittest.TestCase):
         surface = "dz\\data\\data\\penetration\\wood.bisurf"
         (self.plant / "trunk.rvmat").write_text(f'surfaceInfo = "{surface}";\n')
         self.assert_builds(SURFACES_LOST="1")  # no model uses it
-        (self.plant / "bush.py").write_text(BUSH.replace("model {name}", "naves\\\\plants\\\\bush\\\\trunk.rvmat"))
+        self.models_name("naves\\plants\\bush\\trunk.rvmat")
         self.assert_builds()
         self.assert_fails("a.p3d", surface, "trunk.rvmat", SURFACES_LOST="1")
+
+    def test_a_model_that_names_a_material_of_the_game_is_an_error(self):
+        ours = "Naves\\Plants\\bush\\trunk.rvmat"
+        self.models_name(ours, "\\" + ours, "dz\\plants\\tree\\data\\x.paa")
+        self.assert_builds()
+        wood, foliage = (f"dz\\data\\data\\penetration\\{n}" for n in ("wood.rvmat", "coniferFoliage.RVMAT"))
+        self.models_name(ours, wood, foliage, wood)
+        self.assert_fails("a.p3d", wood, foliage)
+        self.models_name("other\\naves\\plants\\bush\\trunk.rvmat")
+        self.assert_fails("a.p3d", "other\\naves")
 
     def test_a_good_build_replaces_both_folders(self):
         self.assert_builds()

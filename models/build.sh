@@ -159,6 +159,12 @@ for model in "${models[@]}"; do
     run "dayzmake model edit ($model)" dayzmake model edit --from-blender --mass 10000 \
         "$work/import/$model.p3d" "$new/source/$model.p3d"
     run "dayzmake model check ($model)" dayzmake model check "$new/source/$model.p3d"
+    # binarize.exe drops the surface of a material that is not in the addon, without a message (dayzmake#185)
+    status=0
+    LC_ALL=C grep -aoiE '[[:print:]]*[.]rvmat' -- "$new/source/$model.p3d" >"$work/list" || status=$?
+    [[ $status -le 1 ]] || die "cannot search $model.p3d"
+    foreign=$(sed '/^\\\{0,1\}naves\\plants\\/Id' "$work/list" | sort -u) || die "cannot search $model.p3d"
+    [[ -z $foreign ]] || die "$model.p3d names materials outside $prefix, write materials of our own: ${foreign//$'\n'/, }"
     cp -- "$new/source/$model.p3d" "$addon/$name/"
 done
 
@@ -219,6 +225,7 @@ for model in "${models[@]}"; do
     magic=$(head -c 4 -- "$file" | tr -d '\0') || die "the addon has no $model.p3d"
     [[ $magic == ODOL ]] || die "$model.p3d is not binarized: it does not start with ODOL"
     # the game reads the surface of a material (bullets, sound) from the model
+    # the search covers the whole file: a surface that two used materials share passes if one of them kept it
     for material in "${materials[@]}"; do
         holds "$file" "$prefix\\$name\\$material.rvmat" || continue
         sed 's|//.*||' "$new/$material.rvmat" | tr '"' '\n' | sed -n '/surfaceInfo/I{n;p}' >"$work/list" ||
