@@ -14,18 +14,19 @@ get `model_info` and `model_preview`.
 **Architecture:** `naves-render::models` turns `dayzmake-core` readings (ODOL visual LOD meshes with sections and
 proxies, `.rvmat` stages, PAA mipmaps) into GPU meshes and textures, cached per user. A material shader draws diffuse
 with alpha test and a normal map. Instances are batched per (model, LOD); LOD by screen size; beyond the view distance
-the drape stands in. Stand-ins of phase 3 remain the fallback for any model that does not read.
+the drape stands in. Stand-ins of phase 3 remain the fallback for any model that does not read. Thumbnails and the
+agent's previews come from `dayzmake_core::render`, which draws on the CPU; the turning preview uses our renderer.
 
-**Tech Stack:** Rust 1.99; `dayzmake-core` ≥ 0.6.4 with `index` + `image` (0.6.4 closed bzed/dayzmake#153: the file
-index `index::files` with `FileLookup` over game and mods and `read_entries` for many entries per PBO), reached through
+**Tech Stack:** Rust 1.99; `dayzmake-core` ≥ 0.7.1 with `index` + `render` (which includes `image`), reached through
 phase 1b's `naves-export::game_files::GameFiles`; `naves-render` (wgpu: BC textures where `Features::TEXTURE_COMPRESSION_BC` exists), `naves` GUI and MCP.
 
 **Spec:** `docs/superpowers/specs/2026-12-01-3d-view-design.md` sections 5.0 items 1–4, 5.1 (thumbnails, preview),
 5.4 (real models), 5.9, 5.10 (`model_info`, `model_preview`), 7 (phase 4).
 
-**Blocked by:** phase 3 merged (and with it phase 1b, which bumps `dayzmake-core` to 0.6.4 and adds `GameFiles`).
-bzed/dayzmake#153 is closed and released in dayzmake-core 0.6.4 (dayzmake 3.2.6, 2026-12-05). Readers that are
-missing in dayzmake-core still go there first, not into Náves (design 5.0).
+**Blocked by:** phase 3 merged (and with it phase 1b, which bumps `dayzmake-core` to 0.7.1 and adds `GameFiles`).
+Tasks 5 (thumbnails only) and 6 need phase 1b alone and can come before phase 3; Task 6 also needs
+bzed/dayzmake#174 (the turn of the camera) in a release. Readers that are missing in
+dayzmake-core still go there first, not into Náves (design 5.0).
 
 ## Global Constraints
 
@@ -38,7 +39,17 @@ missing in dayzmake-core still go there first, not into Náves (design 5.0).
   animations, resting pose.
 - Performance target (design 5.9): ≥ 30 fps with forests, ≥ 60 fps terrain + roads, on the maintainer's AMD/radv, at
   50 m above a valley in Berchtesgaden 2048; the plan records the numbers.
-- Offscreen previews and thumbnails use `OffscreenRenderer`; without an adapter: MCP tool error, GUI keeps plan shapes.
+- Thumbnails and `model_preview` use `dayzmake_core::render` and need no graphics adapter.
+- **Caches in Náves' own folder** (maintainer, 2026-12-24): pictures in `tools.cache_dir.join("pictures")` through
+  `PictureCache::new(dir, version)`, meshes beside them; never a path of dayzmake.
+- Coordinates: the vertices of the ODOL reader and the catalogue's boxes are in model space, relative to the bounding
+  centre, and a world-file matrix applies to them directly. `render::Scene` has the coordinates of the author
+  (vertex + centre). A proxy's transform places the author coordinates of the proxy model:
+  `transform * (vertex + centre of the proxy model)`.
+- **Reversed classes**: when `ModelCatalog::map_entry` is `reversed` (a mod's `Land_` class; none in the game), the game
+  turns the object by 180°. The world matrix stays as the build writes it, so the mesh is turned: `reversed_point` on
+  the positions and normals of the model and of its expanded proxies, in model space. This is done after the mesh
+  cache, whose files stay in the axes of the model file. The box of phase 3 is turned already.
 
 ## Review Focus
 
@@ -57,7 +68,7 @@ missing in dayzmake-core still go there first, not into Náves (design 5.0).
 
 ### Task 1: Textures and materials through `GameFiles`
 
-The bump to 0.6.4 and `GameFiles` come from phase 1b Task 1. This task adds what models need on top: a model names its
+The bump to 0.7.1 and `GameFiles` come from phase 1b Task 1. This task adds what models need on top: a model names its
 textures and `.rvmat`s by game path, often in another PBO or mod than the model.
 
 **Files:** Modify `crates/naves-export/src/game_files.rs`; Test `crates/naves-export/tests/game_files.rs`
@@ -122,18 +133,33 @@ textures and `.rvmat`s by game path, often in another PBO or mod than the model.
 
 - [ ] **Step 1: failing tests**: `a_house_draws_its_window_proxies`, `a_proxy_cycle_stops_at_depth_4`,
   `a_missing_proxy_is_skipped`, `small_on_screen_picks_a_coarser_lod`, `beyond_the_view_distance_nothing_draws`,
-  `one_draw_call_per_model_and_lod`.
+  `one_draw_call_per_model_and_lod`, `a_reversed_land_class_turns_the_mesh_and_its_proxies`.
 - [ ] **Step 2–4:** FAIL → implement → PASS.
 - [ ] **Step 5:** Commit `feat: proxies, levels of detail and instancing for real models`.
 
 ### Task 5: Thumbnails and the turning preview
 
-**Files:** Modify `crates/naves/src/gui/palette.rs`, `gui/palette_list.rs`, `gui/levels/objects.rs` (preview pane:
-turning model, 1.8 m figure, drag turns, wheel zooms; name, L × W × H, description, classes, path), `crates/naves-export/src/model_cache.rs`
-(thumbnail PNGs: road pieces from above, others from the south-east at an angle); GUI tests
+**Files:** Create `crates/naves-export/src/thumbnails.rs`; Modify `crates/naves-export/Cargo.toml` (feature `render`),
+`crates/naves/src/gui/palette.rs`, `gui/palette_list.rs`, `gui/worker.rs`, `gui/levels/objects.rs` (preview pane:
+turning model, 1.8 m figure, drag turns, wheel zooms; name, L × W × H, description, classes, path); Test
+`crates/naves-export/tests/thumbnails.rs`, GUI tests
+
+**Interfaces:**
+- Consumes: `render::{model_scene, render, entry_scene_options, LookupAssets, PictureCache, PictureKey, RenderOptions,
+  View}`; `ModelCatalog::map_entry` (phase 1b), so that a thumbnail shows what the map places.
+- Produces: `pub fn thumbnail(catalog: &ModelCatalog, model: &str, size_px: u32, pictures: &PictureCache)
+  -> Result<Vec<u8> /* PNG */, ThumbnailError>`. Options: `RenderOptions::new(size, size, Some(view))
+  .without_decorations().with_background([0, 0, 0, 0])`; `View::Top` for road pieces and junctions, else
+  `View::Angled`. `View::Angled` looks from the south-west; the design's south-east is dropped, any fixed corner does.
+- The worker draws the visible rows first, on at most 4 threads with one `LookupAssets` each. Median 4 ms per picture,
+  95 % below 60 ms, the slowest about 1 s; all 8422 placeable world models in 26 s, 0.2 s when the cache has them
+  (0.7.1, 2026-12-24). So no batch run at the start is needed.
+- `PictureCache` limits its folder to 256 MiB and removes the oldest pictures itself.
 
 - [ ] **Step 0:** `/frontend-design:frontend-design` for the preview pane.
-- [ ] **Step 1: failing tests**: `thumbnails_are_rendered_once_and_cached`, `plan_shapes_stand_in_until_a_thumbnail_exists`,
+- [ ] **Step 1: failing tests**: `thumbnails_are_rendered_once_and_cached`, `the_pictures_are_in_the_given_folder`,
+  `a_thumbnail_has_a_transparent_background`, `road_pieces_are_drawn_from_above`,
+  `plan_shapes_stand_in_until_a_thumbnail_exists`, `a_model_that_does_not_draw_keeps_its_plan_shape`,
   `the_preview_follows_the_highlight_without_a_click`, `drag_turns_the_preview`.
 - [ ] **Step 2–4:** FAIL → implement → PASS.
 - [ ] **Step 5:** Commit `feat: rendered thumbnails and a turning preview in the model browser`.
@@ -145,13 +171,24 @@ in approval mode), `crates/naves/src/mcp/guide.md`, agent chat tool list, manual
 `crates/naves/tests/mcp.rs`
 
 **Interfaces:**
-- `model_info { model }` → `{ path, name, description, classes, size_m: [l, w, h], footprint, mod, ports? }`
-- `model_preview { model, views?: ["top" | "side" | "angle"], size_px? (≤ 1024, default 512) }` → PNG images, 1 m grid
-  on the ground; rendered with `spawn_blocking`; tool error `no graphics adapter` without one.
+- `model_info { model }` → `{ path, name, description, classes, size_m: [l, w, h], footprint, mod, ports? }`: `ports` from the road
+  catalog (`PieceCatalog`, by model path: start and end of a piece or a bridge, also the side ports of a junction) as
+  `{ x, z, heading_deg }`, the rest from `ModelInfo`. A model that is not in the road catalog has no `ports`.
+- `model_preview { model, views?: ["top" | "side" | "angle"], turn_deg?: 0 | 90 | 180 | 270 (default 0),
+  size_px? (≤ 1024, default 512) }` → PNG images drawn by
+  `dayzmake_core::render` with its decorations (metre grid with labels, ground line, size), in `spawn_blocking`, through
+  the same `PictureCache`. `size_px` below 64, the smallest picture of the core, is raised to 64.
+- `turn_deg` turns the camera around the model for every view of the call, so that an agent can see all four sides, for
+  example to find the door of a house before it turns it towards a road. It is the option of
+  `render::RenderOptions` that bzed/dayzmake#174 adds; the plan assumes a released `dayzmake-core` with it
+  (maintainer, 2026-12-24), and this task raises the version to that release. The guide says which side each view
+  shows at 0 and which way the turn goes, as the core documents it.
 
-- [ ] **Step 1: failing tests**: `model_info_returns_the_catalog_fields`, `model_preview_returns_three_pngs_by_default`,
-  `size_px_over_1024_is_clamped`, `without_an_adapter_preview_is_a_tool_error`, `preview_tools_need_no_approval`.
-- [ ] **Step 2–4:** FAIL → implement → PASS; `make check`.
+- [ ] **Step 1: failing tests**: `model_info_returns_the_catalog_fields`, `model_info_of_a_junction_has_its_ports`,
+  `model_preview_returns_three_pngs_by_default`,
+  `size_px_is_held_to_64_and_1024`, `an_unknown_model_is_a_tool_error`, `a_turn_of_180_shows_the_back`,
+  `a_turn_that_is_not_a_quarter_is_a_tool_error`, `preview_tools_need_no_approval`.
+- [ ] **Step 2–4:** FAIL → implement → PASS; `make fastcheck`.
 - [ ] **Step 5:** Commit `feat: agents can look at models before placing them`.
 
 ### Task 7: Benchmark and acceptance (manual)

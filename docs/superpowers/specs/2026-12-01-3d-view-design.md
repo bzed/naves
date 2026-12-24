@@ -130,6 +130,12 @@ dayzmake's own standards:
 
 Rendering, the per-user cache of meshes and textures, and everything about maps stay in Náves.
 
+**Update 2026-12-24:** `dayzmake-core` 0.7.1 also has the model catalogue with sizes, the search, and a renderer on the
+CPU for still pictures (`index::catalogue`, `index::find`, `measure`, `render`). Náves uses them for the general catalog
+(5.4), the browser's search and thumbnails (5.1) and the agent's `model_preview` (5.10), which therefore needs no GPU.
+The core's caches are in Náves' own cache folder (maintainer). The 3D view and the turning preview stay in
+`naves-render`.
+
 ### 5.1 The model browser (left pane)
 
 The item selector (editing design 5.6) stays on the left and keeps one list for every level. Small items of a level
@@ -164,8 +170,9 @@ the pattern of the DayZ Editor's object list:
   group index on the right edge jumps between groups by click or drag; typing in the list filters at once; Up/Down
   move the highlight and the preview follows without a click; the wheel scrolls. Groups fold, show their count and
   remember open/closed per level.
-- **Thumbnails**: rendered once by the offscreen renderer and cached per user; road pieces and junctions from above
-  (their plan matters), everything else at an angle from the south-east (houses and trees are recognised that way).
+- **Thumbnails**: rendered once by `dayzmake-core` (5.0, update) and cached per user; road pieces and junctions from
+  above (their plan matters), everything else at an angle (houses and trees are recognised that way; the core looks
+  from the south-west).
   Until a thumbnail exists, the **plan shape** stands in: a straight as a bar, an arc as an arc segment, an end cap
   rounded, a junction as its T or X, filled with a colour per road family (dark asphalt, town grey, light gravel,
   brown dirt), all at one scale; other models their footprint.
@@ -189,8 +196,8 @@ the pattern of the DayZ Editor's object list:
 - the file name and the path.
 
 Many map objects (trees, rocks) have no class; for them only file name and path match. Case is ignored, words match
-in any order and all must match; results rank class or file name first, then in-game name, then description, then
-path **[my call]**.
+in any order and all must match; results rank class or file name first, then in-game name, then folder names,
+then description (the order of `dayzmake_core::index::find`, 5.0 update).
 
 ### 5.2 Mouse and camera
 
@@ -347,9 +354,9 @@ how to place them), with phase 4:
 
 - `model_info { model }`: in-game name, description, class names, size and footprint, the mod it comes from, the
   ports of a road piece.
-- `model_preview { model, views (from above, from the side, at an angle; default all three), size_px (≤ 1024) }`: PNG
-  renders from the offscreen renderer, with a 1 m grid on the ground for scale; a tool error without a GPU, as for the
-  3D view tool.
+- `model_preview { model, views (from above, from the side, at an angle; default all three), turn (quarter turns of the
+  camera, to see every side), size_px (≤ 1024) }`: PNG
+  renders from `dayzmake-core` (5.0, update), with a labelled metre grid for scale. They need no GPU.
 - `catalog_search` (named in the agent chat design) searches the same fields as the browser (5.1).
 
 In approval mode they are read-only and need no approval.
@@ -426,7 +433,8 @@ Each phase has its own plan and ends in a working, tested state.
 
 ## 9. Designer's calls to check
 
-1. A new crate `naves-render` for the scene (5.3); it also renders the browser's thumbnails and the agent's previews.
+1. A new crate `naves-render` for the scene (5.3) and the turning preview. Thumbnails and the agent's previews come
+   from `dayzmake-core` (5.0, update 2026-12-24).
 2. Fixed noon sun, no shadows, plain sky (5.3).
 3. Diffuse + alpha test + normal map; no specular (5.4). Upload BC textures directly where supported (5.4).
 4. View distance 2000 m at full scale, a setting (5.4).
@@ -442,6 +450,7 @@ Each phase has its own plan and ends in a working, tested state.
     rotation (5.4, 5.7).
 13. CI runs the drawing tests on lavapipe (6).
 14. Browser categories from a folder mapping in Náves; unknown folders under Props (5.1).
-15. Search ranking and matching rules (5.1).
+15. Search ranking and matching rules (5.1): since 2026-12-24 those of `dayzmake_core::index::find`, with folder names
+    before the description.
 16. A build with a missing chosen-and-used mod fails; an unused chosen mod is a note (5.11).
-17. The agent's preview views and the 1 m grid; preview tools need no approval (5.10).
+17. The agent's preview views and the metre grid; preview tools need no approval (5.10).
