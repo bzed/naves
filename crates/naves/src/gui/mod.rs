@@ -24,6 +24,7 @@ pub(crate) mod levels;
 mod map_view;
 mod missing_inputs;
 mod models;
+mod mods;
 mod osm_import;
 mod palette;
 mod palette_list;
@@ -190,6 +191,8 @@ pub struct NavesApp {
     catalog_job: Option<CatalogJob>,
     /// The general model catalogue and the list of the model browser.
     browser: models::Browser,
+    /// The mods of the project on this machine.
+    mods: mods::Mods,
     /// The tool paths the catalogue was asked for, to read it again when they change.
     catalog_tools: naves_core::prefs::ToolPaths,
     /// The edit session: the ways with the hand-made edits.
@@ -432,6 +435,7 @@ impl NavesApp {
             catalog: None,
             catalog_job: None,
             browser: models::Browser::default(),
+            mods: mods::Mods::default(),
             catalog_tools: naves_core::prefs::ToolPaths::default(),
             edit: edit::EditState::None,
             drawing: edit::tools::Drawing::default(),
@@ -1192,6 +1196,7 @@ impl NavesApp {
         self.poll_get_missing();
         self.poll_roads();
         self.poll_catalog();
+        self.poll_mods();
         self.poll_models();
         self.poll_source();
         self.poll_preview();
@@ -1466,6 +1471,7 @@ impl NavesApp {
         rows.extend(self.road_problems.iter().cloned());
         rows.extend(self.edit_problems.iter().cloned());
         rows.extend(self.agent_problems.rows());
+        rows.extend(self.mod_problems());
         // a level that could not be generated is seen from every level, not only in its own panel: the problem
         // belongs to no level, so the list shows it wherever you are
         if let HeightmapState::Failed(error) = &self.heightmap {
@@ -1913,6 +1919,7 @@ impl NavesApp {
         }
         self.imagery_settings_section(ui);
         self.sources_section(ui);
+        self.mods_section(ui);
     }
 
     /// Level 0's satellite imagery: the brightness, then the files and what can be fetched.
@@ -2866,7 +2873,8 @@ fn open_app(dir: &Path) -> anyhow::Result<NavesApp> {
         dir,
         Box::new(|| crate::user_prefs::locate_tools().map_err(|e| e.to_string())),
         Box::new(|| crate::user_prefs::locate_game().map_err(worker::ModelsError::from)),
-    )?;
+    )?
+    .with_mod_libraries(mods::find_libraries());
     if let Some(path) = crate::user_prefs::path() {
         app = app.with_preferences(path);
     }

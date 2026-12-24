@@ -449,8 +449,34 @@ the year of `fetched_year`. The free Open-Meteo API is for non-commercial use on
 
 These sections (`[[sources.imagery]]`, `[[sources.tree_cover]]`, `[imagery]`, `[roads]`, `[ground]`) and the
 `climate` line are left out of the file while they are empty or default, so a project of before them loads and saves as
-it did. `[weather]` is left out only while the project has none; once it is written, it is saved back, also when it only
+it did. So is `[[mods]]` while the project chooses no mod. `[weather]` is left out only while the project has none; once it is written, it is saved back, also when it only
 holds the default limits.
+
+## `[[mods]]`
+
+The mods the [models](gui.md#every-model-of-the-game) may come from besides the game's, in load order. The editor
+writes them ([level 0, Mods](gui.md#mods)); you can also edit the file. A project stores what finds a mod on any
+computer, never an absolute path.
+
+```toml
+[[mods]]
+workshop_id = 1559212036
+name = "Community Framework"
+
+[[mods]]
+folder = "@tents"      # a folder below the mods folder of your settings
+name = "Tents"
+```
+
+| Field | Valid values |
+|---|---|
+| `workshop_id` | the Steam Workshop id, above 0; the mod is looked for in `steamapps/workshop/content/221100` |
+| `folder` | the name of one folder, without `/`, `\` or `:`, not `.` or `..`, at most 255 bytes; looked for, in any case, below the [mods folder](settings.md#models) of your settings |
+| `name` | 1 to 200 characters without control characters; shown in the editor, also when the mod is not found |
+
+Each entry has exactly one of `workshop_id` and `folder`, no mod is listed twice, and there are at most 256. A project
+with a mod that is not on your computer opens all the same: the mod is marked as missing, and the models placed from it
+stay in `edits/objects.toml` as they are.
 
 ## `edits/overrides.toml`
 

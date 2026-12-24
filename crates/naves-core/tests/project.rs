@@ -11,7 +11,7 @@
 
 use naves_core::climate::Climate;
 use naves_core::ident::world_ident;
-use naves_core::project::{GroundSettings, HeightSolve, Project, ProjectError};
+use naves_core::project::{GroundSettings, HeightSolve, ModRef, Project, ProjectError};
 use naves_core::weather::{DEFAULT_MIN_TEMP_C, RealWeather, WeatherSettings};
 
 fn close(a: f64, b: f64) -> bool {
@@ -1122,4 +1122,103 @@ fn belt_pine_sink_range_is_checked() {
     assert_eq!(ok.vegetation.belt_pine_scale, (0.7, 0.7));
     let none = Project::parse(&with("belt_pine_sink_m = [0, 0]")).unwrap();
     assert_eq!(none.vegetation.belt_pine_sink_m, (0.0, 0.0));
+}
+
+/// A project file with the lines `entries` of `[[mods]]` tables at its end.
+fn with_mods(entries: &[&str]) -> String {
+    let mut text = base();
+    for entry in entries {
+        text.push_str("\n[[mods]]\n");
+        text.push_str(entry);
+        text.push('\n');
+    }
+    text
+}
+
+#[test]
+fn mods_round_trip_and_default_empty() {
+    let plain = Project::parse(&base()).unwrap();
+    assert_eq!(plain.mods, []);
+    // a project without mods is written as before
+    assert!(!toml::to_string(&plain).unwrap().contains("mods"));
+
+    let mut project = plain.clone();
+    project.mods = vec![
+        ModRef {
+            workshop_id: Some(1_559_212_036),
+            name: "Community Framework".into(),
+            folder: None,
+        },
+        ModRef {
+            workshop_id: None,
+            name: "My tents".into(),
+            folder: Some("@my tents".into()),
+        },
+    ];
+    let dir = tempfile::tempdir().unwrap();
+    project.save(dir.path()).unwrap();
+    assert_eq!(Project::load(dir.path()).unwrap(), project);
+}
+
+#[test]
+fn a_folder_with_a_separator_is_rejected() {
+    for folder in [
+        "a/b", "a\\\\b", "..", ".", "", "C:", "C:x", "/abs", "a\\u0007",
+    ] {
+        let toml = with_mods(&[&format!("name = \"x\"\nfolder = \"{folder}\"")]);
+        invalid_field(&toml, "mods 1");
+    }
+    let long = "a".repeat(256);
+    invalid_field(
+        &with_mods(&[&format!("name = \"x\"\nfolder = \"{long}\"")]),
+        "folder",
+    );
+}
+
+#[test]
+fn a_bad_mod_entry_is_named() {
+    for (entry, field) in [
+        ("name = \"x\"", "workshop_id"),
+        (
+            "name = \"x\"\nworkshop_id = 1\nfolder = \"a\"",
+            "workshop_id",
+        ),
+        ("name = \"x\"\nworkshop_id = 0", "workshop_id"),
+        ("name = \"\"\nworkshop_id = 1", "name"),
+        ("name = \"a\\nb\"\nworkshop_id = 1", "name"),
+    ] {
+        invalid_field(&with_mods(&[entry]), field);
+    }
+    invalid_field(
+        &with_mods(&[
+            "name = \"x\"\nworkshop_id = 1",
+            "name = \"y\"\nworkshop_id = 1",
+        ]),
+        "mods 2",
+    );
+    invalid_field(
+        &with_mods(&[
+            "name = \"x\"\nfolder = \"Tent\"",
+            "name = \"y\"\nfolder = \"tent\"",
+        ]),
+        "mods 2",
+    );
+    let many: Vec<String> = (1..=257)
+        .map(|n| format!("name = \"x\"\nworkshop_id = {n}"))
+        .collect();
+    let many: Vec<&str> = many.iter().map(String::as_str).collect();
+    invalid_field(&with_mods(&many), "mods");
+}
+
+#[test]
+fn mods_can_be_set_by_path_on_a_project_without_any() {
+    let project = Project::parse(&base()).unwrap();
+    let set = project
+        .with_value(
+            "mods",
+            serde_json::json!([{ "workshop_id": 7, "name": "Seven" }]),
+        )
+        .unwrap();
+    assert_eq!(set.mods.len(), 1);
+    assert_eq!(set.mods[0].workshop_id, Some(7));
 }

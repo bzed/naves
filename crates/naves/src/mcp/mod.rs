@@ -426,7 +426,7 @@ impl NavesMcp {
     }
 
     #[tool(
-        description = "The project (naves.toml) as JSON: name, area, scales, grid sizes and sources."
+        description = "The project (naves.toml) as JSON: name, area, scales, grid sizes, sources and chosen mods."
     )]
     async fn project_get(&self) -> Result<CallToolResult, McpError> {
         Ok(match self.host.project().await {

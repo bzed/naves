@@ -118,7 +118,7 @@ is too long; hover a name to see the whole path.
 
 ## Project settings (level 0, left)
 
-The fields of [`naves.toml`](project-file.md), in four sections:
+The fields of [`naves.toml`](project-file.md), in five sections:
 
 - **Place**: name, centre (latitude, longitude) and real extent.
 - **Map size**, with the size of the map in metres at its right: both scales and the two grid sizes, and under them the
@@ -127,6 +127,7 @@ The fields of [`naves.toml`](project-file.md), in four sections:
 - **Sources**: the elevation, land cover, tree cover and OpenStreetMap files. They are edited in `naves.toml` for now; see
   [the project file](project-file.md#sources). Changing a list reloads the map. The tree cover files are for the forests
   of the [vegetation stage](vegetation.md#measured-tree-cover), which is not switched on yet.
+- **Mods**: see below.
 
 A change is checked at once and saved to `naves.toml` when it is valid. A value that is out of range is **not**
 saved; a red line under the head of the panel says which field and why, and the file stays as it was. A saved change
@@ -304,11 +305,30 @@ level uses the same list:
 Picking an item of another level does not change the level you are working on: you keep the level and use the
 item's tool. **Esc** ends it and goes back to Select.
 
+### Mods
+
+The section **Mods** lists the mods whose models the project may use, numbered in load order, with the Workshop id or
+folder of each. **↑** and **↓** change the order and **×** takes a mod out. A change is saved to `naves.toml` like the
+other settings ([`[[mods]]`](project-file.md#mods)) and the models are read again.
+
+**Add mod** opens the list of the mods on this computer: the Workshop mods you have downloaded, and the folders with an
+`addons` folder below the [mods folder](settings.md#models) of your settings. The list is read in the background; type
+a name or a Workshop id to narrow it, and click a mod to add it. A mod that is already chosen says *added*.
+
+A chosen mod that is not on this computer says **▲ Missing** and why (not subscribed or downloaded, no mods folder set,
+or the folder is not there), with a link to its Workshop page, and is listed under **Problems**. **Check again** looks
+once more, for example after you subscribed. The project opens all the same. Models placed from a missing mod stay in
+`edits/objects.toml`, show on the map as a small square, and are listed under Problems, one row per model.
+
+The **model browser** has a chip *Mod: name* for each chosen mod that has models; two mods with the same name also show
+their id or folder.
+
 ### Every model of the game
 
 The Objects level, and *Everything* on any level, list every model of the game, more than ten thousand of them. They
 are read from the DayZ game install (the client, not the server; see [External tools](settings.md)) on a background
-thread when the project opens and again after the tool paths change. They need no other tool. The first reading takes
+thread when the project opens and again after the tool paths, the chosen [mods](#mods), the mods folder or the
+language change. They need no other tool. The first reading takes
 some seconds; after that the indexes are cached in Náves' cache folder and it takes about a second. While it runs, the
 list says *Reading the models of the game…*; when it fails, it says why, and where to set the DayZ folder when that is
 the cause. When parts of the game could not be read, a line with their number shows, and resting the pointer on it
@@ -616,7 +636,7 @@ first message, not when the panel opens. See [the agent chat](agent.md).
 
 ## Settings
 
-The **Settings** button at the right end of the dock (or **F2**) opens the [settings](settings.md): keyboard shortcuts, the map, the paths of the external tools and the connection for agents. They apply to every project. With **Agent** switched on, an MCP client can read the project, move the view and edit roads in this window; see [MCP server](mcp.md#in-the-editor).
+The **Settings** button at the right end of the dock (or **F2**) opens the [settings](settings.md): keyboard shortcuts, the map, the paths of the external tools, the mods folder and language of the models and the connection for agents. They apply to every project. With **Agent** switched on, an MCP client can read the project, move the view and edit roads in this window; see [MCP server](mcp.md#in-the-editor).
 
 ## The dock (bottom)
 
@@ -629,6 +649,7 @@ fails they give the reason (a missing tool is named together with the variable t
 invalid value.
 
 **Problems** lists what is wrong: the warnings and the error of the last build, the notes of the imagery merge,
+a missing mod and a placed model that neither the game nor a chosen mod has,
 a setting that was not saved, and a level that could not be generated (a terrain that cannot be read, roads and
 objects that could not be generated, for example because the DayZ tools are missing); those last ones are listed
 on every level. They stay in the build log too. The tab says how many there are ("Problems 3");

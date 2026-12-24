@@ -225,11 +225,16 @@ pub(crate) fn entry_ci(folder: &Path, name: &str) -> Option<PathBuf> {
 /// The file below `root` whose path components match `parts` in any case; an exact match is preferred, else
 /// the first in name order.
 pub(crate) fn find_ci(root: &Path, parts: &[&str]) -> Option<PathBuf> {
+    find_path_ci(root, parts).filter(|at| at.is_file())
+}
+
+/// Like [`find_ci`], for a folder as well as a file.
+pub(crate) fn find_path_ci(root: &Path, parts: &[&str]) -> Option<PathBuf> {
     let mut at = root.to_path_buf();
     for part in parts {
         at = entry_ci(&at, part)?;
     }
-    at.is_file().then_some(at)
+    Some(at)
 }
 
 /// What identifies an archive a cache was made from.

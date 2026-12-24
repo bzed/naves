@@ -31,6 +31,8 @@ use super::worker::{LoadModels, ModelJob, ModelsError, load_models};
 const MODEL_ID: &str = "model.";
 /// The most characters of a mod's name that a chip shows.
 const MOD_NAME_CHARS: usize = 14;
+/// The most characters of the bracket at the end of a mod's name that a chip keeps.
+const TAIL_CHARS: usize = 5;
 /// The most classes the hover text names, and the most characters of a description it shows.
 const HOVER_CLASSES: usize = 8;
 const HOVER_DESCRIPTION_CHARS: usize = 300;
@@ -248,6 +250,8 @@ pub struct Read {
 
 /// The state of the general catalogue.
 enum State {
+    /// The first read starts at the next poll, when the settings and the Steam folders are in place.
+    Pending,
     /// `again`: the settings changed during the read, so its result is dropped and the next one starts.
     Loading {
         job: ModelJob,
@@ -349,7 +353,7 @@ pub struct Browser {
 impl Default for Browser {
     fn default() -> Self {
         Self {
-            state: State::Failed(ModelsError::other("")),
+            state: State::Pending,
             loader: load_models(),
             listing: Listing::default(),
             found: None,
@@ -365,7 +369,7 @@ impl Browser {
     /// Whether the general catalogue is being read.
     #[must_use]
     pub fn is_loading(&self) -> bool {
-        matches!(self.state, State::Loading { .. })
+        matches!(self.state, State::Pending | State::Loading { .. })
     }
 
     /// Whether the general catalogue has been read.
@@ -457,17 +461,20 @@ impl NavesApp {
     /// Reads the general catalogue again, on its own thread. A read cannot be stopped, so at most one runs: during
     /// one, the next waits for its end.
     pub(super) fn reload_models(&mut self) {
-        if let State::Loading { again, .. } = &mut self.browser.state {
-            *again = true;
-        } else {
-            self.start_models();
+        match &mut self.browser.state {
+            State::Loading { again, .. } => *again = true,
+            // it starts at the next poll, with what is set by then
+            State::Pending => {}
+            _ => self.start_models(),
         }
     }
 
     fn start_models(&mut self) {
         let loader = Arc::clone(&self.browser.loader);
+        let request = self.model_request();
+        self.mods.requested = Some(request.clone());
         self.browser.state = State::Loading {
-            job: ModelJob::start((self.locate_game)(), loader),
+            job: ModelJob::start((self.locate_game)(), request, loader),
             again: false,
         };
         self.browser.relist(self.catalog.as_deref());
@@ -482,6 +489,10 @@ impl NavesApp {
     }
 
     pub(super) fn poll_models(&mut self) {
+        if matches!(self.browser.state, State::Pending) {
+            self.start_models();
+            return;
+        }
         let State::Loading { job, again } = &self.browser.state else {
             return;
         };
@@ -790,7 +801,7 @@ impl NavesApp {
         let quiet =
             |text: String| egui::Label::new(egui::RichText::new(text).color(tokens::INK_QUIET));
         match &self.browser.state {
-            State::Loading { .. } => {
+            State::Pending | State::Loading { .. } => {
                 ui.add(quiet("Reading the models of the game…".to_string()).wrap());
             }
             State::Failed(error) if !error.text.is_empty() => {
@@ -856,14 +867,33 @@ fn merge_groups(items: &mut Vec<Arc<PaletteItem>>, hits: Vec<Arc<PaletteItem>>, 
     items.sort_by_key(|item| ranks.get(&item.group).copied().unwrap_or(1));
 }
 
-/// A mod's name, cut to what a chip shows.
+/// A mod's name, cut to what a chip shows. A name that ends in a bracket, as two mods with the same name get
+/// their id or folder, keeps the end of it, so that the chips stay apart.
 #[must_use]
 pub fn short_mod_name(name: &str) -> String {
-    if name.chars().count() <= MOD_NAME_CHARS {
+    let length = name.chars().count();
+    if length <= MOD_NAME_CHARS {
         return name.to_string();
     }
-    let start: String = name.chars().take(MOD_NAME_CHARS - 1).collect();
-    format!("{}…", start.trim_end())
+    let cut = |text: &str, chars: usize| {
+        let start: String = text.chars().take(chars).collect();
+        format!("{}…", start.trim_end())
+    };
+    let tail = name
+        .strip_suffix(')')
+        .and_then(|head| head.rsplit_once(" ("));
+    match tail {
+        Some((head, tail)) => {
+            let skip = tail.chars().count().saturating_sub(TAIL_CHARS);
+            let end: String = tail.chars().skip(skip).collect();
+            format!(
+                "{} ({}{end})",
+                cut(head, MOD_NAME_CHARS - TAIL_CHARS - 1),
+                if skip > 0 { "…" } else { "" }
+            )
+        }
+        None => cut(name, MOD_NAME_CHARS - 1),
+    }
 }
 
 /// What the hover text of a model says below its kind: path, mod, classes and description.

@@ -652,7 +652,7 @@ fn a_general_model_on_a_generated_object_has_its_outline_and_no_port_ticks() {
     super::models::write_game(game.path());
     let (from, to) = (game.path().to_path_buf(), cache.path().to_path_buf());
     let mut s = setup_of(false, 1.0, |app| {
-        app.with_model_loader(Arc::new(move |_| {
+        app.with_model_loader(Arc::new(move |_, _| {
             ModelCatalog::open(&from, &[], "english", &to)
                 .map_err(|e| ModelsError::other(e.to_string()))
         }))

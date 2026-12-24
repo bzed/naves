@@ -16,8 +16,12 @@ use std::path::{Path, PathBuf};
 
 use dayzmake_core::measure::Bounds;
 use dayzmake_core::p3d::{Face, LOD, P3D, Point, Tagg, Vertex};
-use naves_export::game_files::GameFilesError;
-use naves_export::model_catalog::{Category, ModelCatalog, ModelSource, ResolvedMod};
+use naves_core::project::ModRef;
+use naves_export::game_files::{GameFiles, GameFilesError};
+use naves_export::model_catalog::{
+    Category, ModPlaces, ModelCatalog, ModelSource, ResolvedMod, WhyMissing, installed,
+    resolve_mods,
+};
 use pbo_pack::pack;
 
 const HOUSE: &str = "dz\\structures\\residential\\house.p3d";
@@ -523,25 +527,212 @@ fn a_mod_listed_twice_is_read_once() {
 }
 
 #[test]
-fn a_game_or_a_mod_that_is_not_there_is_an_error() {
+fn a_game_that_is_not_there_is_an_error() {
     let install = Install::new();
-    let open = |game: &Path, mods: &[ResolvedMod]| {
-        ModelCatalog::open(game, mods, "english", &install.cache)
-            .map(|_| ())
-            .unwrap_err()
-            .to_string()
-    };
-    let why = open(&install.game, &[]);
+    let why = ModelCatalog::open(&install.game, &[], "english", &install.cache)
+        .map(|_| ())
+        .unwrap_err()
+        .to_string();
     assert!(why.contains("game"), "{why}");
+}
 
+#[test]
+fn a_mod_that_vanished_is_a_warning_and_the_game_stays() {
+    let install = Install::new();
     pack(&install.game, "addons/a.pbo", "DZ\\a", &[("a.p3d", unit())]);
     let gone = ResolvedMod {
         workshop_id: None,
         name: "Gone".to_string(),
         dir: install.dir.path().join("gone"),
     };
-    let why = open(&install.game, &[gone]);
-    assert!(why.contains("gone"), "{why}");
+    let catalog = install.open(std::slice::from_ref(&gone));
+    assert_eq!(paths(&catalog), ["dz\\a\\a.p3d"]);
+    let warnings = catalog.warnings().join("\n");
+    assert!(warnings.contains("Gone"), "{warnings}");
+    // the files of the build leave it out too
+    let (files, notes) = GameFiles::open(&install.game, &[gone]).unwrap();
+    assert!(files.get("dz\\a\\a.p3d").is_some());
+    assert!(notes.join("\n").contains("Gone"), "{notes:?}");
+}
+
+#[test]
+fn a_mod_folder_without_a_pbo_is_a_warning() {
+    let install = Install::new();
+    pack(&install.game, "addons/a.pbo", "DZ\\a", &[("a.p3d", unit())]);
+    let dir = install.dir.path().join("empty");
+    std::fs::create_dir_all(dir.join("addons")).unwrap();
+    let catalog = install.open(&[ResolvedMod {
+        workshop_id: None,
+        name: "Empty".to_string(),
+        dir,
+    }]);
+    let warnings = catalog.warnings().join("\n");
+    assert!(
+        warnings.contains("Empty") && warnings.contains("PBO"),
+        "{warnings}"
+    );
+}
+
+#[test]
+fn two_mods_with_one_name_stay_apart() {
+    let install = Install::new();
+    pack(&install.game, "addons/a.pbo", "DZ\\a", &[("a.p3d", unit())]);
+    let mut first = install.add_mod("first", Some(11), "First", &[("one.p3d", unit())]);
+    let mut second = install.add_mod("second", None, "Second", &[("two.p3d", unit())]);
+    first.name = "Tents".to_string();
+    second.name = "Tents".to_string();
+    let catalog = install.open(&[first, second]);
+
+    let category = |path: &str| catalog.model(path).unwrap().category.clone();
+    assert_eq!(
+        category("first\\one.p3d"),
+        Category::Mod("Tents (11)".into())
+    );
+    assert_eq!(
+        category("second\\two.p3d"),
+        Category::Mod("Tents (second)".into())
+    );
+}
+
+#[test]
+fn the_languages_of_the_stringtables_are_told() {
+    let install = Install::new();
+    pack(
+        &install.game,
+        "addons/a.pbo",
+        "DZ\\a",
+        &[
+            ("a.p3d", unit()),
+            (
+                "stringtable.csv",
+                b"Language,original,english,german\n$STR_a,A,A,A\n".to_vec(),
+            ),
+        ],
+    );
+    let catalog = install.open(&[]);
+    assert_eq!(catalog.languages(), ["original", "english", "german"]);
+}
+
+/// A Workshop content folder with one item per id, and a mods folder, below `root`.
+fn places(root: &Path) -> ModPlaces {
+    ModPlaces {
+        workshop: vec![root.join("content")],
+        mods_path: Some(root.join("local")),
+    }
+}
+
+fn by_id(id: u64, name: &str) -> ModRef {
+    ModRef {
+        workshop_id: Some(id),
+        name: name.to_string(),
+        folder: None,
+    }
+}
+
+fn by_folder(folder: &str) -> ModRef {
+    ModRef {
+        workshop_id: None,
+        name: folder.to_string(),
+        folder: Some(folder.to_string()),
+    }
+}
+
+#[test]
+fn workshop_mods_are_found_by_id() {
+    let root = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(root.path().join("content/1234/addons")).unwrap();
+    std::fs::create_dir_all(root.path().join("local/@Tents")).unwrap();
+
+    let (found, missing) = resolve_mods(
+        &[by_id(1234, "Some mod"), by_folder("@tents")],
+        &places(root.path()),
+    );
+
+    assert_eq!(missing, []);
+    assert_eq!(
+        found,
+        [
+            ResolvedMod {
+                workshop_id: Some(1234),
+                name: "Some mod".to_string(),
+                dir: root.path().join("content/1234"),
+            },
+            ResolvedMod {
+                workshop_id: None,
+                name: "@tents".to_string(),
+                dir: root.path().join("local/@Tents"),
+            },
+        ]
+    );
+}
+
+#[test]
+fn a_missing_mod_is_reported_not_fatal_on_open() {
+    let install = Install::new();
+    pack(&install.game, "addons/a.pbo", "DZ\\a", &[("a.p3d", unit())]);
+    let root = install.dir.path();
+    std::fs::create_dir_all(root.join("local")).unwrap();
+
+    let (found, missing) =
+        resolve_mods(&[by_id(99, "Castle"), by_folder("nowhere")], &places(root));
+    assert_eq!(found, []);
+    assert_eq!(
+        missing.iter().map(|m| m.why).collect::<Vec<_>>(),
+        [WhyMissing::NotDownloaded, WhyMissing::FolderNotThere]
+    );
+    let text = missing[0].to_string();
+    for part in [
+        "Castle",
+        "99",
+        "not subscribed or downloaded",
+        "https://steamcommunity.com/sharedfiles/filedetails/?id=99",
+    ] {
+        assert!(text.contains(part), "{text}");
+    }
+    assert!(missing[1].to_string().contains("nowhere"));
+
+    let no_path = ModPlaces::default();
+    let (_, missing) = resolve_mods(&[by_folder("tents")], &no_path);
+    assert_eq!(missing[0].why, WhyMissing::NoModsFolder);
+
+    // the game's models are still there
+    assert_eq!(install.open(&found).models().len(), 1);
+}
+
+#[test]
+fn a_folder_name_that_leaves_the_mods_folder_is_not_followed() {
+    let root = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(root.path().join("local")).unwrap();
+    std::fs::create_dir_all(root.path().join("content")).unwrap();
+    let (found, missing) = resolve_mods(&[by_folder("..")], &places(root.path()));
+    assert_eq!(found, []);
+    assert_eq!(missing.len(), 1);
+}
+
+#[test]
+fn the_installed_mods_are_the_workshop_items_and_the_folders() {
+    let root = tempfile::tempdir().unwrap();
+    let library = root.path().join("lib");
+    let steamapps = library.join("steamapps");
+    let content = steamapps.join("workshop/content/221100");
+    std::fs::create_dir_all(content.join("42/addons")).unwrap();
+    std::fs::write(
+        steamapps.join("appmanifest_221100.acf"),
+        "\"AppState\"\n{\n}\n",
+    )
+    .unwrap();
+    std::fs::write(content.join("42/meta.cpp"), "name = \"Answer\";\n").unwrap();
+    let local = root.path().join("local");
+    std::fs::create_dir_all(local.join("@Tents/Addons")).unwrap();
+    std::fs::create_dir_all(local.join("notamod")).unwrap();
+
+    let places = ModPlaces::of(std::slice::from_ref(&library), Some(local));
+    assert_eq!(places.workshop, [content]);
+    let (found, warnings) = installed(std::slice::from_ref(&library), places.mods_path.as_deref());
+
+    assert_eq!(warnings, [] as [String; 0]);
+    // by name
+    assert_eq!(found, [by_folder("@Tents"), by_id(42, "Answer")]);
 }
 
 #[test]

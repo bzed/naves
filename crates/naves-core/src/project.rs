@@ -12,6 +12,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::climate::Climate;
 use crate::ident::world_ident;
+pub use crate::modref::ModRef;
+use crate::modref::validate_mods;
 use crate::weather::{DEFAULT_MAX_TEMP_C, DEFAULT_MIN_TEMP_C, WeatherSettings};
 
 /// File name of the project file inside a project directory.
@@ -56,6 +58,9 @@ pub struct Project {
     /// Vegetation presets of the project (`[[fill]]`): each replaces the default preset with the same `id`.
     #[serde(default, rename = "fill", skip_serializing_if = "Vec::is_empty")]
     pub fills: Vec<FillSetting>,
+    /// The mods the models may come from (`[[mods]]`), in load order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mods: Vec<ModRef>,
 }
 
 /// The seed every random choice of the vegetation fills starts from, and their overall density.
@@ -573,6 +578,7 @@ impl Project {
             weather: None,
             vegetation: VegetationSettings::default(),
             fills: Vec::new(),
+            mods: Vec::new(),
         }
     }
 
@@ -684,6 +690,7 @@ impl Project {
         let mut document = serde_json::to_value(self).map_err(|e| bad(&e.to_string()))?;
         // Fields that are left out of the file while empty or default can be set all the same.
         if let Some(root) = document.as_object_mut() {
+            root.entry("mods").or_insert_with(|| serde_json::json!([]));
             root.entry("imagery")
                 .or_insert_with(|| serde_json::json!({ "brightness": DEFAULT_BRIGHTNESS }));
             root.entry("roads")
@@ -837,6 +844,7 @@ impl Project {
         }
         validate_bands(&self.vegetation.bands)?;
         validate_fills(&self.fills)?;
+        validate_mods(&self.mods)?;
         Ok(())
     }
 }

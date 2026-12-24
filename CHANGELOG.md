@@ -17,6 +17,10 @@ All notable changes to this project are documented here. The format follows
   *Everything* show houses, plants, props and the rest, read from the DayZ game install, with chips for the
   categories (Roads, Buildings, Plants, Props, Military, Water, Rail), rows with in-game name, class and size, and a
   search over class names, in-game names, folders and descriptions. Any of them can be placed on the map.
+- A project chooses the mods its models may come from (`[[mods]]` in `naves.toml`, the section *Mods* of the project
+  settings): Workshop mods found on the computer, or folders below a mods folder set in the settings. The model
+  browser gets a chip for each mod, a missing mod or model is listed under Problems, and the settings have a *Models*
+  tab with the mods folder and the language of the in-game names. A build does not take models from mods yet.
 - Power lines from OpenStreetMap (the stage is not switched on yet, so a build of this version places nothing):
   `power=minor_line` gets the game's wooden poles and wires, `power=line` (high voltage) the game's steel tower with
   six wires and an earth wire that sag 1.5 % of the span; both are kept off roads, rails, water and buildings, with

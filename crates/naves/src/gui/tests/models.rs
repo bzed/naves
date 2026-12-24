@@ -109,6 +109,28 @@ pub(super) fn write_game(game: &Path) {
     );
 }
 
+/// A placed model at `at`, with no turn and its own size.
+pub(super) fn placed(
+    id: u64,
+    at: (f64, f64),
+    model: &str,
+) -> naves_core::edits::objects::PlacedModel {
+    use naves_core::edits::By;
+    use naves_core::edits::objects::{HeightMode, NewModel, PlacedModel};
+    PlacedModel::from_new(
+        id,
+        NewModel {
+            model: model.to_string(),
+            at,
+            yaw_deg: 0.0,
+            scale: 1.0,
+            height: HeightMode::default(),
+            earthwork: None,
+            by: By::default(),
+        },
+    )
+}
+
 /// The app on the Objects level with `write` applied to the game install, after the catalogue is read.
 fn open_with(root: &Path, write: impl FnOnce(&Path)) -> NavesApp {
     let dir = project(root);
@@ -255,7 +277,7 @@ fn a_mod_model_carries_its_chip() {
         name: MOD.to_string(),
         dir,
     }];
-    let loader: LoadModels = Arc::new(move |tools| {
+    let loader: LoadModels = Arc::new(move |tools, _| {
         ModelCatalog::open(
             &tools.dayz,
             &chosen,
@@ -278,6 +300,17 @@ fn a_mod_model_carries_its_chip() {
         h.query_all_by_label_contains(MOD).next().is_some(),
         "the full name on hover"
     );
+}
+
+#[test]
+fn chips_of_mods_with_one_name_stay_apart() {
+    use crate::gui::models::short_mod_name;
+    let name = "A Very Long Mod Name For Testing";
+    let first = short_mod_name(&format!("{name} (2000000001)"));
+    let second = short_mod_name(&format!("{name} (2000000002)"));
+    assert_ne!(first, second);
+    assert!(first.chars().count() <= 18, "{first}");
+    assert_eq!(short_mod_name("Tents (11)"), "Tents (11)");
 }
 
 #[test]
@@ -334,7 +367,7 @@ fn the_catalog_loads_off_the_ui_thread() {
     let app = open_with(root.path(), write_game);
     let (release, gate) = mpsc::channel::<()>();
     let gate = Mutex::new(gate);
-    let loader: LoadModels = Arc::new(move |tools| {
+    let loader: LoadModels = Arc::new(move |tools, _| {
         gate.lock().unwrap().recv().unwrap();
         ModelCatalog::open(
             &tools.dayz,
@@ -473,7 +506,7 @@ fn a_changed_path_during_a_read_starts_one_more_read_after_it() {
     let gate = Mutex::new(gate);
     let started = Arc::new(AtomicUsize::new(0));
     let reads = Arc::clone(&started);
-    let loader: LoadModels = Arc::new(move |_| {
+    let loader: LoadModels = Arc::new(move |_, _| {
         let n = reads.fetch_add(1, Ordering::SeqCst) + 1;
         gate.lock().unwrap().recv().unwrap();
         Err(ModelsError::other(format!("read {n}")))
@@ -797,7 +830,7 @@ fn folds_of_model_groups_survive_while_the_models_are_read() {
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     let (release, gate) = mpsc::channel::<()>();
     let gate = Mutex::new(gate);
-    let loader: LoadModels = Arc::new(move |_| {
+    let loader: LoadModels = Arc::new(move |_, _| {
         gate.lock().unwrap().recv().unwrap();
         Err(ModelsError::other("stopped"))
     });

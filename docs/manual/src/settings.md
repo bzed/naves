@@ -57,8 +57,18 @@ built is listed. The box at the top searches the names.
 
 The paths of Steam, DayZ Tools, DayZ, DayZ Server and Proton. Each row shows the path in use and where it
 comes from: **From an environment variable**, **From the settings**, **Found by searching** or **Not found**.
-An environment variable wins over a path you type here, and a path here over the search. The paths are used by the
-next build; see [Installation](installation.md#external-tools).
+An environment variable wins over a path you type here, and a path here over the search. A changed path reads the
+road pieces and the models of the game again at once, and the next build uses it; see
+[Installation](installation.md#external-tools).
+
+## Models
+
+- **Mods folder**: a folder that holds mods that are not from the Workshop, one folder each with an `addons` folder.
+  A project can choose them ([level 0, Mods](gui.md#mods)) and stores only the folder name. None by default.
+- **Language of in-game names** (English by default): the language of the names and descriptions in the model browser.
+  The choice holds the languages of the game and the chosen mods; a name that a language lacks shows in English.
+
+A change reads the models again.
 
 ## Agent
 
@@ -139,6 +149,10 @@ start_layers = ["too_steep_to_walk"]
 
 [tools]
 steam_root = "/mnt/games/Steam"
+
+[models]
+mods_path = "/home/me/mods"
+language = "german"      # "english" (default)
 
 [agent]
 use = "claude"          # the agent the chat starts

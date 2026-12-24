@@ -9,6 +9,7 @@ use std::path::PathBuf;
 use std::sync::mpsc;
 
 use eframe::egui::{self, Event, Key, Modifiers, RichText, WidgetInfo};
+use naves_export::model_catalog::ModelCatalog;
 use naves_export::tools::{Origin, ToolOrigin};
 
 use super::NavesApp;
@@ -19,7 +20,7 @@ use super::stack::{BASE_MAPS, overlay_id};
 use super::theme::{active, problem};
 use crate::agent::register::{self, CLIS};
 use naves_core::edits::terrain::{RADIUS_M, STRENGTH_RAISE_M};
-use naves_core::prefs::{BrushPrefs, ThemeChoice};
+use naves_core::prefs::{BrushPrefs, DEFAULT_LANGUAGE, ThemeChoice};
 use naves_core::render::MapLayer;
 
 /// The tabs, in the order of the spec.
@@ -31,15 +32,18 @@ pub enum PrefsTab {
     Map,
     /// The paths of Steam, DayZ Tools, DayZ, DayZ Server and Proton.
     ExternalTools,
+    /// The mods folder and the language of the in-game names.
+    Models,
     /// Whether MCP clients may use the running editor, and the connection for them.
     Agent,
 }
 
 impl PrefsTab {
-    const ALL: [(PrefsTab, &'static str); 4] = [
+    const ALL: [(PrefsTab, &'static str); 5] = [
         (PrefsTab::Keyboard, "Keyboard"),
         (PrefsTab::Map, "Map"),
         (PrefsTab::ExternalTools, "External tools"),
+        (PrefsTab::Models, "Models"),
         (PrefsTab::Agent, "Agent"),
     ];
 }
@@ -236,6 +240,7 @@ fn content(app: &mut NavesApp, window: &mut PrefsWindow, ui: &mut egui::Ui) {
             PrefsTab::Keyboard => keyboard_tab(app, window, ui),
             PrefsTab::Map => map_tab(app, ui),
             PrefsTab::ExternalTools => tools_tab(app, window, ui),
+            PrefsTab::Models => models_tab(app, ui),
             PrefsTab::Agent => agent_tab(app, window, ui),
         });
     });
@@ -593,6 +598,72 @@ fn tools_tab(app: &mut NavesApp, window: &mut PrefsWindow, ui: &mut egui::Ui) {
     }
     if let Some(error) = &app.prefs_save_error {
         ui.colored_label(problem(ui.visuals()), error);
+    }
+}
+
+/// The mods folder and the language of the in-game names. The models are read again after a change.
+fn models_tab(app: &mut NavesApp, ui: &mut egui::Ui) {
+    let mut changed = false;
+    let name = ui.label("Mods folder");
+    let mut folder = app
+        .prefs
+        .models
+        .mods_path
+        .as_ref()
+        .map_or_else(String::new, |p| p.display().to_string());
+    let edit = ui
+        .add(
+            egui::TextEdit::singleline(&mut folder)
+                .hint_text("Folder with mods that are not from the Workshop")
+                .desired_width(420.0),
+        )
+        .labelled_by(name.id);
+    if edit.changed() {
+        app.prefs.models.mods_path = (!folder.is_empty()).then(|| PathBuf::from(folder));
+        changed = true;
+    }
+    ui.label(
+        RichText::new(
+            "Each folder in it that has an addons folder is a mod. A project stores only the name of \
+             its folder.",
+        )
+        .weak(),
+    );
+    ui.add_space(12.0);
+    let chosen = app.prefs.models.language.clone();
+    let mut languages = vec![DEFAULT_LANGUAGE.to_string()];
+    languages.extend(
+        app.browser
+            .catalog()
+            .map_or(&[][..], ModelCatalog::languages)
+            .iter()
+            .filter(|l| *l != "original" && *l != DEFAULT_LANGUAGE)
+            .cloned(),
+    );
+    if !languages.contains(&chosen) {
+        languages.push(chosen.clone());
+    }
+    ui.horizontal(|ui| {
+        let name = ui.label("Language of in-game names");
+        egui::ComboBox::from_id_salt("language")
+            .selected_text(&app.prefs.models.language)
+            .show_ui(ui, |ui| {
+                for language in languages {
+                    changed |= ui
+                        .selectable_value(
+                            &mut app.prefs.models.language,
+                            language.clone(),
+                            language,
+                        )
+                        .changed();
+                }
+            })
+            .response
+            .labelled_by(name.id);
+    });
+    ui.label(RichText::new("Names a language lacks show in English.").weak());
+    if changed {
+        app.save_prefs();
     }
 }
 

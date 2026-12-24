@@ -12,6 +12,7 @@
 //! does not count as vanilla.
 
 mod categories;
+mod mods;
 mod notes;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -22,7 +23,7 @@ use dayzmake_core::index::catalogue::{
     Catalogue, CatalogueEntry, ShapeIndex, ShapeOptions, model_key,
 };
 use dayzmake_core::index::config::{
-    build_source, merge_sources, vanilla_config_pbos_with_warnings,
+    ConfigSource, build_source, merge_sources, vanilla_config_pbos_with_warnings,
 };
 use dayzmake_core::index::files::{FileEntry, FileIndexOptions, FileLookup, files, pbo_files_with};
 use dayzmake_core::index::find::{Query, find};
@@ -34,6 +35,8 @@ use dayzmake_core::measure::Bounds;
 use crate::catalog_read::{CatalogReadError, core, io};
 use crate::game_files::GameFiles;
 use notes::{Notes, cached_with_notes};
+
+pub use mods::{MissingMod, ModPlaces, WhyMissing, installed, resolve_mods, steam_libraries};
 
 /// The build name that the config layers are made for.
 const BUILD: &str = "stable";
@@ -122,6 +125,7 @@ pub struct ModelCatalog {
     /// Sorted by path.
     models: Vec<ModelInfo>,
     warnings: Vec<String>,
+    languages: Vec<String>,
 }
 
 /// One source: the game or a mod.
@@ -152,6 +156,48 @@ fn file_list(source: &Source, notes: &mut Notes) -> Result<Vec<FileEntry>, Catal
         .map_err(core("cannot list the files in", root))
 }
 
+/// The files, shapes, config and texts of one source.
+type ReadSource = (Vec<FileEntry>, ShapeIndex, ConfigSource, Stringtable);
+
+/// Reads `source`, from the caches in `cache` where they are still current.
+fn read_source(
+    source: &Source,
+    cache: &CacheOptions,
+    notes: &mut Notes,
+) -> Result<ReadSource, CatalogReadError> {
+    let root = source.root.as_path();
+    let walk = walk_of(source);
+    let mut read = ShapeOptions::default();
+    if source.skip_mod_folders {
+        read = read.without_mod_folders();
+    }
+    let inputs =
+        pbo_files_with(root, &walk, notes).map_err(core("cannot list the archives in", root))?;
+    let files = file_list(source, notes)?;
+    let shapes = cached_with_notes(
+        cache,
+        &format!("shapes-{}", source.key),
+        &inputs,
+        notes,
+        |w| ShapeIndex::build(root, &source.key, &read, w),
+    )
+    .map_err(core("cannot index the models in", root))?;
+    let inputs: Vec<PathBuf> = source.pbos.iter().map(|(path, _)| path.clone()).collect();
+    let config = cached_with_notes(
+        cache,
+        &format!("config-{}", source.key),
+        &inputs,
+        notes,
+        |w| {
+            let vanilla = source.origin == ModelSource::Game;
+            build_source(&source.key, BUILD, vanilla, &source.pbos, w)
+        },
+    )
+    .map_err(core("cannot index the configs in", root))?;
+    let texts = stringtable::read_source(&source.pbos, notes);
+    Ok((files, shapes, config, texts))
+}
+
 /// The [`GameFiles`] of `sources`, whose files are `lists`, in the same order.
 fn game_files(sources: &[Source], lists: Vec<Vec<FileEntry>>) -> GameFiles {
     let roots = sources
@@ -168,12 +214,34 @@ pub(crate) fn files_of(
     mods: &[ResolvedMod],
 ) -> Result<(GameFiles, Vec<String>), CatalogReadError> {
     let mut notes = Notes::default();
-    let sources = sources(game, mods, &mut notes)?;
-    let lists = sources
-        .iter()
-        .map(|source| file_list(source, &mut notes))
-        .collect::<Result<_, _>>()?;
-    Ok((game_files(&sources, lists), notes.into_lines()))
+    let mut listed = Vec::new();
+    let mut lists = Vec::new();
+    for source in sources(game, mods, &mut notes)? {
+        match file_list(&source, &mut notes) {
+            Ok(list) => {
+                listed.push(source);
+                lists.push(list);
+            }
+            Err(why) => left_out(&source, why, &mut notes)?,
+        }
+    }
+    Ok((game_files(&listed, lists), notes.into_lines()))
+}
+
+/// What happens when `source` cannot be read: a mod is left out with a warning, so that it does not take the
+/// game's models away; the game is an error.
+fn left_out(
+    source: &Source,
+    why: CatalogReadError,
+    notes: &mut Notes,
+) -> Result<(), CatalogReadError> {
+    match &source.origin {
+        ModelSource::Game => Err(why),
+        ModelSource::Mod { name, .. } => {
+            notes.add(None, format!("the mod {name} is left out: {why}"));
+            Ok(())
+        }
+    }
 }
 
 /// The game and the mods as sources. A mod listed twice is read once.
@@ -192,14 +260,25 @@ fn sources(
     }];
     let mut keys = BTreeSet::new();
     for one in mods {
-        let resolved = resolve_mod(&ModSpec::Dir(one.dir.clone()), Branch::Stable, &[])
-            .map_err(core("cannot read the mod in", &one.dir))?;
+        let resolved = match resolve_mod(&ModSpec::Dir(one.dir.clone()), Branch::Stable, &[]) {
+            Ok(resolved) => resolved,
+            Err(why) => {
+                notes.add(None, format!("the mod {} is left out: {why}", one.name));
+                continue;
+            }
+        };
         let key = one
             .workshop_id
             .map_or_else(|| dir_hash(&resolved.dir), |id| id.to_string());
         if !keys.insert(key.clone()) {
             notes.add(None, format!("the mod {} is chosen twice", one.name));
             continue;
+        }
+        if resolved.pbos.is_empty() {
+            notes.add(
+                None,
+                format!("the mod {} has no PBO in its addons folder", one.name),
+            );
         }
         let pbos = resolved
             .pbos
@@ -225,7 +304,30 @@ fn sources(
             skip_mod_folders: false,
         });
     }
+    tell_apart(&mut sources);
     Ok(sources)
+}
+
+/// Gives mods that share a name a distinct one, with their Workshop id or folder.
+fn tell_apart(sources: &mut [Source]) {
+    let mut count: BTreeMap<String, usize> = BTreeMap::new();
+    for source in sources.iter() {
+        if let ModelSource::Mod { name, .. } = &source.origin {
+            *count.entry(name.to_lowercase()).or_default() += 1;
+        }
+    }
+    for source in sources.iter_mut() {
+        let root = source.root.file_name();
+        if let ModelSource::Mod { workshop_id, name } = &mut source.origin
+            && count.get(&name.to_lowercase()).is_some_and(|n| *n > 1)
+        {
+            let tail = workshop_id.map_or_else(
+                || root.map_or_else(String::new, |f| f.to_string_lossy().into_owned()),
+                |id| id.to_string(),
+            );
+            *name = format!("{name} ({tail})");
+        }
+    }
 }
 
 impl ModelCatalog {
@@ -246,48 +348,24 @@ impl ModelCatalog {
         std::fs::create_dir_all(cache_dir).map_err(io(cache_dir))?;
         let cache = CacheOptions::new(cache_dir.to_path_buf(), env!("CARGO_PKG_VERSION"));
         let mut notes = Notes::default();
-        let sources = sources(game, mods, &mut notes)?;
-
+        let mut listed = Vec::new();
         let mut lists = Vec::new();
         let mut shapes = Vec::new();
         let mut configs = Vec::new();
         let mut table = Stringtable::new();
-        for source in &sources {
-            let root = source.root.as_path();
-            let walk = walk_of(source);
-            let mut read = ShapeOptions::default();
-            if source.skip_mod_folders {
-                read = read.without_mod_folders();
+        for source in sources(game, mods, &mut notes)? {
+            match read_source(&source, &cache, &mut notes) {
+                Ok((files, shape, config, texts)) => {
+                    lists.push(files);
+                    shapes.push(shape);
+                    configs.push(config);
+                    table.merge(texts);
+                    listed.push(source);
+                }
+                Err(why) => left_out(&source, why, &mut notes)?,
             }
-            let inputs = pbo_files_with(root, &walk, &mut notes)
-                .map_err(core("cannot list the archives in", root))?;
-            lists.push(file_list(source, &mut notes)?);
-            shapes.push(
-                cached_with_notes(
-                    &cache,
-                    &format!("shapes-{}", source.key),
-                    &inputs,
-                    &mut notes,
-                    |w| ShapeIndex::build(root, &source.key, &read, w),
-                )
-                .map_err(core("cannot index the models in", root))?,
-            );
-            let inputs: Vec<PathBuf> = source.pbos.iter().map(|(path, _)| path.clone()).collect();
-            configs.push(
-                cached_with_notes(
-                    &cache,
-                    &format!("config-{}", source.key),
-                    &inputs,
-                    &mut notes,
-                    |w| {
-                        let vanilla = source.origin == ModelSource::Game;
-                        build_source(&source.key, BUILD, vanilla, &source.pbos, w)
-                    },
-                )
-                .map_err(core("cannot index the configs in", root))?,
-            );
-            table.merge(stringtable::read_source(&source.pbos, &mut notes));
         }
+        let sources = listed;
         let config = merge_sources(configs, BUILD, &mut notes);
         let files = game_files(&sources, lists);
         let catalogue = Catalogue::new(files.lookup(), shapes, &config, &table, language);
@@ -299,6 +377,7 @@ impl ModelCatalog {
             bare: BTreeMap::new(),
             models: Vec::new(),
             warnings: Vec::new(),
+            languages: table.languages().to_vec(),
         };
         catalog.index(&sources, &mut notes);
         catalog.warnings = notes.into_lines();
@@ -449,6 +528,12 @@ impl ModelCatalog {
         let file = key.rsplit('\\').next()?;
         let stem = file.strip_suffix(".p3d").unwrap_or(file);
         self.classes.get(&format!("land_{stem}")).copied()
+    }
+
+    /// The languages of the stringtables that were read, lower case, in the order of the files.
+    #[must_use]
+    pub fn languages(&self) -> &[String] {
+        &self.languages
     }
 
     /// The files of the game and the mods, as the catalog sees them.

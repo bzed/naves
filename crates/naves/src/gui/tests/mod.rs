@@ -33,6 +33,7 @@ mod ground_edit;
 mod layers;
 mod levels;
 mod models;
+mod mods;
 mod objects;
 mod osm_import;
 mod palette;
