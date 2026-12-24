@@ -4029,7 +4029,8 @@ fn every_cause_has_its_exception() {
         assert_eq!(found[0].held_by, "track");
     }
     // a droppable line kept in the bed: the network would come apart over it
-    for why in [Cause::WouldSplitNetwork] {
+    {
+        let why = Cause::WouldSplitNetwork;
         let members = vec![bed_rail(), beside()];
         let kept = vec![KeptInBed {
             id: "road".to_owned(),
