@@ -14,11 +14,12 @@
 mod common;
 
 use common::{
-    KEPT_ROAD_GAP_M, SECOND_TRACK_X_M, Ways, bed_track_project, capture_events, copy_dir,
-    corridor_kept_project, corridor_project, doc_of, far_road_project, golden_text,
+    KEPT_ROAD_GAP_M, SECOND_TRACK_X_M, Ways, bed_track_project, build_digests, capture_events,
+    copy_dir, corridor_kept_project, corridor_project, doc_of, far_road_project, golden_text,
     kept_road_project, leaning_road_project, level_crossing_project, project, project_full, quiet,
-    rail_chain_project, setup, signal_project, sloped_corridor_project, stages, tree,
+    rail_chain_project, read_report, setup, signal_project, sloped_corridor_project, stages, tree,
     two_kept_roads_project, two_reverted_groups_project, two_tracks_project, unrailed_project,
+    without_report,
 };
 use naves_core::catalog::Family;
 use naves_core::corridor::{Channel, Kind, WaterClass};
@@ -1335,4 +1336,50 @@ fn a_moved_road_with_a_deep_cut_is_reported() {
         found.iter().any(|message| message.contains("191:")),
         "{found:?}"
     );
+}
+
+// `[rail] build = false` in the project: the build is the one with the rail stage off, byte for byte, whatever the other
+// rail settings say, and the report says that the railways were left out
+#[test]
+fn a_project_with_railways_turned_off_is_built_as_with_the_rail_stage_off() {
+    let (_dir, env, proj) = setup();
+    let mut p = level_crossing_project(&proj);
+    p.rail.build = false;
+    p.rail.max_grade = 0.01;
+    p.save(&proj).unwrap();
+    let off = generate_with(&proj, &p, &env.tools(), on(), &quiet).unwrap();
+    assert!(off.rail.is_none() && off.corridor.is_none());
+    let told: Vec<&String> = off
+        .warnings
+        .iter()
+        .filter(|w| w.contains("[rail] build"))
+        .collect();
+    assert_eq!(told.len(), 1, "{:?}", off.warnings);
+    let off_digests = build_digests(&off, &proj, &env, on());
+    let off_report = read_report(&proj);
+
+    let (_dir2, env2, proj2) = setup();
+    let p2 = level_crossing_project(&proj2);
+    let stage = Stages {
+        rail: false,
+        ..on()
+    };
+    let without = generate_with(&proj2, &p2, &env2.tools(), stage, &quiet).unwrap();
+    assert!(!without.warnings.iter().any(|w| w.contains("[rail] build")));
+    let but_the_note = |text: String| {
+        text.lines()
+            .filter(|line| !line.is_empty() && !line.contains("[rail] build"))
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    assert_eq!(
+        but_the_note(golden_text(&off)),
+        but_the_note(golden_text(&without))
+    );
+    let without_digests = build_digests(&without, &proj2, &env2, stage);
+    assert_eq!(
+        without_report(&off_digests),
+        without_report(&without_digests)
+    );
+    assert_eq!(off_report, read_report(&proj2));
 }

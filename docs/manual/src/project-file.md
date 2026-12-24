@@ -264,10 +264,11 @@ memory than `"joints"`, and the default may change once the two solves have been
 
 ## `[rail]`
 
-How railways are built (they are built: the rail stage is on, and a project without rail ways gets none).
+How railways are built (they are built by default, and a project without rail ways gets none).
 
 | Field | Default | Valid values |
 |---|---|---|
+| `build` | `true` | `true` or `false`; `false` turns railways off: no track, trackbed, platform, level crossing or rail bridge, and no road gives way to a railway. The build is the one of a map without them and warns when the map has railways |
 | `max_grade` | 0.04 | 0.005 to 0.10; the steepest grade of a railway, rise over run (0.04 is 4 %), in map metres after both scales |
 
 The height solve keeps the track at or below `max_grade` everywhere the ground lets it, with a change of grade of at most

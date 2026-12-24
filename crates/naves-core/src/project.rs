@@ -250,10 +250,26 @@ pub const MAX_RAIL_MAX_GRADE: f64 = 0.10;
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct RailSettings {
+    /// Whether railways are built: `true` by default. With `false` the build has no track, no trackbed, no platform, no
+    /// level crossing, no rail bridge, and no road gives way to a railway.
+    #[serde(default = "default_rail_build", skip_serializing_if = "is_built")]
+    pub build: bool,
     /// The steepest grade of a railway, rise over run, in map metres after both scales: `0.005..=0.10`, 0.04 by
     /// default. The height solve keeps the track at or below it where the ground allows and cuts or fills where not.
     #[serde(default = "default_rail_max_grade")]
     pub max_grade: f64,
+}
+
+fn default_rail_build() -> bool {
+    true
+}
+
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "the signature serde asks for"
+)]
+fn is_built(build: &bool) -> bool {
+    *build
 }
 
 fn default_rail_max_grade() -> f64 {
@@ -263,6 +279,7 @@ fn default_rail_max_grade() -> f64 {
 impl Default for RailSettings {
     fn default() -> Self {
         RailSettings {
+            build: default_rail_build(),
             max_grade: DEFAULT_RAIL_MAX_GRADE,
         }
     }
@@ -773,6 +790,10 @@ impl Project {
                 .or_insert_with(|| serde_json::json!({ "height_solve": HeightSolve::Joints }));
             root.entry("rail")
                 .or_insert_with(|| serde_json::json!({ "max_grade": DEFAULT_RAIL_MAX_GRADE }));
+            if let Some(rail) = root.get_mut("rail").and_then(|r| r.as_object_mut()) {
+                rail.entry("build")
+                    .or_insert_with(|| serde_json::json!(true));
+            }
             root.entry("water").or_insert_with(
                 || serde_json::json!({ "lake_depth_m": crate::water::DEFAULT_LAKE_DEPTH_M }),
             );

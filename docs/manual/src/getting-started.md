@@ -860,6 +860,9 @@ project without rail ways simply gets none. What is built:
   and the roads and rails are solved together. See [`[rail]`](project-file.md#rail) for `max_grade` and the rules for
   crossings, bridges and the objects.
 
+Railways are built by default. `[rail] build = false` in the project file leaves them all out, for a map whose roads the
+railways harm; see [`[rail]`](project-file.md#rail).
+
 The checks of the rail stage are findings of their own, listed in [Troubleshooting](troubleshooting.md#railways), whose
 [Known limits](troubleshooting.md#known-limits) name what is still open:
 `rail_gap`, `rail_stretch_lost`, `rail_kink`, `rail_switch_plain`, `rail_point_lost`, `rail_piece_on_road`, `rail_in_water`, `rail_tunnel_omitted`, `rail_grade`, `rail_grade_change`,

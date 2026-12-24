@@ -66,7 +66,7 @@ fn prefs_parse_seeds() {
 fn project_parse_seeds() {
     for (name, data) in seeds("project_parse") {
         let result = Project::parse(&String::from_utf8_lossy(&data));
-        assert_eq!(result.is_ok(), name == "roundtrip", "seed {name}");
+        assert_eq!(result.is_ok(), name.starts_with("roundtrip"), "seed {name}");
     }
 }
 

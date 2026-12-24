@@ -2851,6 +2851,34 @@ mod solve {
     }
 
     #[test]
+    fn railways_are_built_unless_the_project_turns_them_off() {
+        let mut p = Project::new("x", 46.0, 7.0, 2048.0);
+        assert!(p.rail.build);
+        // a file that says only the grade, as an older one, keeps building them
+        p.rail.max_grade = 0.025;
+        let text = toml::to_string(&p).unwrap();
+        assert!(!text.contains("build"), "{text}");
+        let back: Project = toml::from_str(&text).unwrap();
+        assert!(back.rail.build);
+        let off = p
+            .with_value("rail.build", serde_json::json!(false))
+            .unwrap();
+        assert!(!off.rail.build);
+        let text = toml::to_string(&off).unwrap();
+        assert!(text.contains("build = false"), "{text}");
+        assert!(!toml::from_str::<Project>(&text).unwrap().rail.build);
+        // also from a project whose section is left out of the file
+        let default = Project::new("x", 46.0, 7.0, 2048.0);
+        assert!(
+            !default
+                .with_value("rail.build", serde_json::json!(false))
+                .unwrap()
+                .rail
+                .build
+        );
+    }
+
+    #[test]
     fn max_grade_setting_round_trips_and_is_validated() {
         let mut p = Project::new("Rail", 47.5, 12.9, 12800.0);
         assert!((p.rail.max_grade - 0.04).abs() < 1e-12);

@@ -751,6 +751,23 @@ pub(crate) fn read_source_with(
     })
 }
 
+/// `stages` as `project` lets them run: `[rail] build = false` takes the rail stage out.
+fn built_stages(stages: Stages, project: &Project) -> Stages {
+    Stages {
+        rail: stages.rail && project.rail.build,
+        ..stages
+    }
+}
+
+/// Whether the OpenStreetMap copy has a railway way in the window of the map.
+fn has_railway(data: Option<&OsmData>, frame: &MapGeo) -> Result<bool, BuildError> {
+    let Some(data) = data else {
+        return Ok(false);
+    };
+    let window = frame.window(WAY_MARGIN_M).map_err(HeightmapError::from)?;
+    Ok(!rail_ways_from(data, window).is_empty())
+}
+
 /// The ids of the road ways tagged `ford` other than `no`, read with the water stage on.
 fn ford_ways(data: Option<&OsmData>, water: bool) -> BTreeSet<i64> {
     data.filter(|_| water).map_or_else(BTreeSet::new, |data| {
@@ -779,6 +796,7 @@ fn read_features(
     data: Option<&OsmData>,
     progress: &dyn Fn(&str),
 ) -> Result<Read, BuildError> {
+    let rail = rail && project.rail.build;
     let source = if let Some(source) = source {
         source
     } else {
@@ -986,6 +1004,7 @@ pub fn plan_roads_as_built_switched(
     progress: &dyn Fn(&str),
 ) -> Result<RoadPlan, BuildError> {
     let read = &read.read;
+    let stages = built_stages(stages, project);
     let areas = water_areas(lakes, frame);
     // the water stage's network is the build's own reading of the OpenStreetMap copy
     let water_in = stages
@@ -9922,6 +9941,9 @@ pub(crate) fn generate_in_pool(
     if project.sources.dem.is_empty() {
         return Err(BuildError::NoDem);
     }
+    // `[rail] build = false` is the rail stage off, for the whole build
+    let rail_turned_off = stages.rail && !project.rail.build;
+    let stages = built_stages(stages, project);
     // the stage reads the tree cover only after the roads and the terrain: a file that is gone is found now
     if stages.vegetation {
         TreeCover::check_readable(project_dir, &project.sources.tree_cover)?;
@@ -10387,6 +10409,12 @@ pub(crate) fn generate_in_pool(
 
     let (mut surfaces, mut warnings) = decide_ground(project, &sources, &heightmap, progress)?;
     warnings.extend(water_warnings);
+    if rail_turned_off && has_railway(osm_data.as_deref(), &frame)? {
+        warnings.push(
+            "the map has railways and they are not built: they are turned off in the project (`[rail] build = false`)"
+                .to_owned(),
+        );
+    }
     if !unprojected.is_empty() {
         warnings.push(format!(
             "{} edit(s) in edits/objects.toml cannot be placed on the map: their position cannot be projected; they \
