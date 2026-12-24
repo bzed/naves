@@ -1,0 +1,241 @@
+# SPDX-FileCopyrightText: 2026 Bernd Zeimetz <bernd@bzed.de>
+# SPDX-License-Identifier: CC0-1.0
+"""models/build.sh with stub programs: no Blender, no dayzmake, no Wine."""
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+BUILD = Path(__file__).resolve().parent / "build.sh"
+# the programs of the system that build.sh may use; nothing else is on its PATH
+SYSTEM = ("bash", "cat", "cp", "dirname", "env", "find", "grep", "mkdir", "mktemp", "mv", "rm", "sha256sum", "sort", "xargs")
+
+DAYZMAKE = r'''#!PYTHON
+"""Stands in for dayzmake. FAIL names the command that fails, OLD leaves out `model import`."""
+import json, os, pathlib, struct, sys
+args = [a for a in sys.argv[1:] if a not in ("-f", "-v")]
+command = " ".join(args[:2]) if args[0] == "model" else args[0]
+if command == "--version":
+    print("v9.9.9")
+elif command == "--help":
+    for name in ("model import", "model edit", "model check", "img2paa", "unpack"):
+        if not (name == "model import" and "OLD" in os.environ):
+            print("    dayzmake", name, "[-v] ...")
+    print("    dayzmake build [-v] [-f] [--proton-binarize] ...")
+elif command == os.environ.get("FAIL"):
+    sys.exit(f"error: {command} fails on purpose")
+elif command == "model import":
+    source, target = map(pathlib.Path, args[2:])
+    target.write_text("imported " + source.read_text())
+elif command == "model edit":
+    assert args[2:5] == ["--from-blender", "--mass", "10000"], args
+    source, target = map(pathlib.Path, args[5:])
+    target.write_text("MLOD " + source.read_text())
+elif command == "model check":
+    assert all(pathlib.Path(a).read_text().startswith("MLOD") for a in args[2:])
+elif command == "img2paa":
+    kind, source, target = args[args.index("-t") + 1], args[-2], args[-1]
+    offsets = struct.pack("<16I", 80, *[0] * 15)
+    pathlib.Path(target).write_bytes({"dxt1": b"\x01\xff", "dxt5": b"\x05\xff"}[kind] + b"GGATSFFO"
+                                     + struct.pack("<I", 64) + offsets + b"\0\0" + b"mipmap")
+elif command == "build":
+    assert "--proton-binarize" in args, args
+    addon, pbo = map(pathlib.Path, args[-2:])
+    assert (addon / "$PBOPREFIX$").read_text().strip() == "naves\\plants"
+    assert (addon / "config.cpp").is_file()
+    if "MISSING" in os.environ:
+        print('In file bush/a.p3d: warning: Model references texture "naves\\plants\\bush\\gone_ca.paa", which is not '
+              'in the addon. [missing-texture]', file=sys.stderr)
+    entries = {str(f.relative_to(addon)): f.read_bytes().hex() for f in sorted(addon.rglob("*")) if f.is_file()}
+    pbo.write_text(json.dumps(entries))
+elif command == "unpack":
+    pbo, folder = map(pathlib.Path, args[-2:])
+    for name, data in json.loads(pbo.read_text()).items():
+        if name.endswith(".p3d"):
+            (folder / name).parent.mkdir(parents=True, exist_ok=True)
+            (folder / name).write_bytes(b"ODOL " + bytes.fromhex(data))
+else:
+    sys.exit(f"the stub does not know {args}")
+'''
+
+BLENDER = r'''#!PYTHON
+import pathlib, sys
+from PIL import Image
+assert sys.argv[-3:-1] == ["--", "--out"] and "--python-exit-code" in sys.argv, sys.argv
+out = pathlib.Path(sys.argv[-1])
+Image.new("RGBA", (4, 4), (1, 2, 3, 200)).save(out / "rendered_ca.png")
+(out / "sheet.json").write_text("{}")
+'''
+
+BUSH = r'''
+import argparse, pathlib
+import plantkit.mlod
+parser = argparse.ArgumentParser()
+parser.add_argument("--pictures", type=pathlib.Path, required=True)
+parser.add_argument("--out", type=pathlib.Path, required=True)
+args = parser.parse_args()
+assert list(args.pictures.glob("*_ca.png"))
+for name in ("a", "b"):
+    (args.out / f"{name}.json").write_text(f"model {name}")
+'''
+
+
+def files(folder):
+    return {str(f.relative_to(folder)): f.read_bytes() for f in sorted(folder.rglob("*")) if f.is_file()}
+
+
+class Build(unittest.TestCase):
+    def setUp(self):
+        self.temp = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.scratch, self.bin, self.plant = (self.temp / n for n in ("scratch", "bin", "plants/bush"))
+        for folder in (self.scratch, self.bin, self.plant, self.temp / "home"):
+            folder.mkdir(parents=True)
+        for name in SYSTEM:
+            (self.bin / name).symlink_to(shutil.which(name))
+        self.program("python3", f'#!/bin/sh\nexec "{sys.executable}" "$@"\n')
+        self.program("dayzmake", DAYZMAKE)
+        self.program("proton/proton", "")
+        self.program("tools/Bin/Binarize/binarize.exe", "")
+        (self.plant / "bush.py").write_text(BUSH)
+        for name in ("leaves", "trunk"):
+            (self.plant / f"{name}.rvmat").write_text(f"// {name}\n")
+        self.picture("sheet_ca")
+        self.picture("bark_co")
+        for name in ("source", "built"):
+            (self.plant / name).mkdir()
+            (self.plant / name / "old.p3d").write_text(f"old {name}")
+
+    def program(self, name, text):
+        path = self.bin / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text.replace("#!PYTHON", f"#!{sys.executable}"))
+        path.chmod(0o755)
+
+    def picture(self, name):
+        from PIL import Image
+        Image.new("RGBA", (4, 4), (10, 20, 30, 255)).save(self.plant / f"{name}.png")
+
+    def build(self, *options, plant=None, **env):
+        env = {"PATH": str(self.bin), "HOME": str(self.temp / "home"), "NAVES_MODELS_TMP": str(self.scratch),
+               "DAYZ_TOOLS": str(self.bin / "tools"), "PROTON": str(self.bin / "proton"), **env}
+        return subprocess.run([str(BUILD), str(plant or self.plant), *options], env=env, capture_output=True, text=True,
+                              check=False)
+
+    def assert_fails(self, *names, **env):
+        """The build fails, names each of `names`, and leaves no trace."""
+        before = files(self.plant)
+        done = self.build(**env)
+        self.assertNotEqual(done.returncode, 0, done.stdout)
+        for name in names:
+            self.assertIn(name, done.stderr)
+        self.assertEqual(files(self.plant), before)
+        self.assertEqual(sorted(p.name for p in self.plant.iterdir() if p.is_dir()), ["built", "source"])
+        self.assertEqual(list(self.scratch.iterdir()), [])
+
+    def assert_builds(self, *options, **env):
+        done = self.build(*options, **env)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        return done
+
+    def test_a_missing_program_is_named(self):
+        for name in ("dayzmake", "python3"):
+            with self.subTest(name):
+                (self.bin / name).rename(self.temp / name)
+                self.assert_fails(name)
+                (self.temp / name).rename(self.bin / name)
+
+    def test_blender_is_needed_only_for_a_plant_with_textures(self):
+        (self.plant / "textures.py").write_text("")
+        self.assert_fails("blender")
+
+    def test_a_dayzmake_without_import_is_named_with_its_version(self):
+        self.assert_fails("dayzmake", "v9.9.9", "model import", OLD="1")
+
+    def test_missing_dayz_tools_and_proton_are_named(self):
+        self.assert_fails("binarize.exe", "DAYZ_TOOLS", DAYZ_TOOLS=str(self.temp))
+        self.assert_fails("Proton", "PROTON", PROTON=str(self.temp))
+
+    def test_a_failing_step_is_named_and_changes_nothing(self):
+        for step in ("model import", "model edit", "model check", "img2paa", "unpack"):
+            with self.subTest(step):
+                self.assert_fails(step, FAIL=step)
+        self.assert_fails("binarize", FAIL="build")
+
+    def test_a_failing_bush_script_changes_nothing(self):
+        for text in ("raise SystemExit('no bush')", "", "import sys; sys.exit(3)"):
+            with self.subTest(text):
+                (self.plant / "bush.py").write_text(text)
+                self.assert_fails("bush.py")
+
+    def test_a_texture_that_the_addon_lacks_is_an_error(self):
+        self.assert_fails("gone_ca.paa", MISSING="1")
+
+    def test_when_the_second_folder_cannot_be_replaced_the_first_one_comes_back(self):
+        (self.bin / "mv").unlink()
+        self.program("mv", f'#!/bin/sh\ncase "$*" in */new/built*) echo "mv fails" >&2; exit 1;; esac\n'
+                           f'exec {shutil.which("mv")} "$@"\n')
+        self.assert_fails("mv fails")
+
+    def test_a_good_build_replaces_both_folders(self):
+        self.assert_builds()
+        self.assertEqual(sorted(files(self.plant / "source")), ["a.p3d", "b.p3d"])
+        built = files(self.plant / "built")
+        self.assertEqual(sorted(built), ["SOURCES.sha256", "a.p3d", "b.p3d", "bark_co.paa", "leaves.rvmat",
+                                         "sheet_ca.paa", "trunk.rvmat"])
+        self.assertEqual(built["a.p3d"], b"ODOL MLOD imported model a")
+        self.assertEqual((self.plant / "source/a.p3d").read_bytes(), b"MLOD imported model a")
+        self.assertEqual(list(self.scratch.iterdir()), [])
+        self.assertEqual(sorted(p.name for p in self.plant.iterdir() if p.is_dir()), ["built", "source"])
+
+    def test_the_textures_have_the_format_and_tags_of_their_kind(self):
+        self.assert_builds()
+        built = files(self.plant / "built")
+        self.assertEqual(built["sheet_ca.paa"][:2], b"\x05\xff")
+        self.assertEqual(built["bark_co.paa"][:2], b"\x01\xff")
+        self.assertIn(b"GGATGALF", built["sheet_ca.paa"])
+        self.assertIn(b"GGATCGVA", built["bark_co.paa"])
+
+    def test_the_checksums_are_of_the_sources_and_materials(self):
+        self.assert_builds()
+        lines = (self.plant / "built/SOURCES.sha256").read_text().splitlines()
+        self.assertEqual([line.split("  ")[1] for line in lines],
+                         ["leaves.rvmat", "source/a.p3d", "source/b.p3d", "trunk.rvmat"])
+        subprocess.run(["sha256sum", "--strict", "-c", "built/SOURCES.sha256"], cwd=self.plant, check=True,
+                       capture_output=True)
+
+    def test_a_second_build_gives_the_same_bytes(self):
+        self.assert_builds()
+        first = files(self.plant)
+        self.assert_builds()
+        self.assertEqual(files(self.plant), first)
+
+    def test_a_plant_without_results_gets_them(self):
+        for name in ("source", "built"):
+            shutil.rmtree(self.plant / name)
+        self.assert_builds()
+        self.assertTrue((self.plant / "built/a.p3d").is_file())
+
+    def test_the_pictures_come_from_blender_if_the_plant_has_textures(self):
+        self.program("blender", BLENDER)
+        (self.plant / "textures.py").write_text("")
+        self.assert_builds()
+        built = files(self.plant / "built")
+        self.assertIn("rendered_ca.paa", built)
+        self.assertNotIn("sheet_ca.paa", built)
+
+    def test_keep_leaves_the_scratch_folder_and_prints_it(self):
+        done = self.assert_builds("--keep")
+        kept, = self.scratch.iterdir()
+        self.assertIn(str(kept), done.stdout + done.stderr)
+
+    def test_a_plant_that_does_not_exist_is_an_error(self):
+        done = self.build(plant="no_such_plant")
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn("no_such_plant", done.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()

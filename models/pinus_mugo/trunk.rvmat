@@ -1,0 +1,43 @@
+// SPDX-FileCopyrightText: 2026 Bernd Zeimetz <bernd@bzed.de>
+// SPDX-License-Identifier: CC0-1.0
+
+// Stems, levels 0 to 2.
+
+// Light: the numbers of the game's spruce bush, rounded, so that both react alike side by side. They are not plain
+// colours in this shader, and their meaning is not documented.
+ambient[] = {0.02, 0.56, 0.15, 0.15};
+// Grey, at the brightness of the spruce: the bark picture has its colour already.
+diffuse[] = {0.53, 0.53, 0.53, 1};
+forcedDiffuse[] = {0, 0, 0, 0};
+emmisive[] = {0, 0, 0, 1};
+specular[] = {0, 0, 0, 0};
+specularPower = 1;
+PixelShaderID = "TreeAdvTrunk";
+VertexShaderID = "TreeAdvTrunk";
+// Without a wind mask the stems only sway as a whole, as in far.rvmat.
+plantWind[] = {0.01, 0.01, 0.95, 0.5};
+class Stage1
+{
+	texture = "naves\plants\pinus_mugo\pinusmugo_bark_no.paa";
+	uvSource = "tex";
+	class uvTransform
+	{
+		aside[] = {1, 0, 0};
+		up[] = {0, 1, 0};
+		dir[] = {0, 0, 0};
+		pos[] = {0, 0, 0};
+	};
+};
+// Neutral: no colour factor, no occlusion.
+class Stage2
+{
+	texture = "#(argb,8,8,3)color(0.5,0.5,0.5,1,MCA)";
+	uvSource = "tex";
+	class uvTransform
+	{
+		aside[] = {1, 0, 0};
+		up[] = {0, 1, 0};
+		dir[] = {0, 0, 0};
+		pos[] = {0, 0, 0};
+	};
+};

@@ -15,7 +15,7 @@ LOCKED = --locked
 # cargo-fuzz binaries from prebuilt releases default to a musl target, where sanitizers do not work.
 FUZZ_HOST = $(shell rustc +nightly -vV | sed -n "s/^host: //p")
 
-.PHONY: fastcheck llvm-cov-examples fmt fmt-check lint doc reuse deny ca-bundle test fuzz cover coverage-check docs miri deb check
+.PHONY: fastcheck llvm-cov-examples fmt fmt-check lint doc reuse deny ca-bundle test fuzz cover coverage-check docs miri deb models check
 
 fmt:
 	$(CARGO) fmt --all
@@ -94,6 +94,12 @@ deb:
 	cargo vendor vendor >/dev/null
 	dpkg-buildpackage -us -uc -b
 	lintian --fail-on error,warning ../naves_*.changes
+
+# The plant models of models/, by hand only: needs Blender, dayzmake, DayZ Tools and Proton (models/README.md).
+# With limits where systemd-run works.
+models:
+	caps="systemd-run --user --scope -q -p MemoryMax=16G -p CPUQuota=400%"; $$caps true 2>/dev/null || caps=; \
+	$$caps nice -n 19 ionice -c3 models/build.sh pinus_mugo
 
 # While working: only the steps and crates that the changes since main can affect, no fuzzing, no coverage.
 # BASE=<ref> compares with another commit. The default check before a push; CI runs the steps of `make check`,
