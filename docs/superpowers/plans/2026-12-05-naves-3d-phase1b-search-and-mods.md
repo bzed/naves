@@ -112,8 +112,8 @@ extends its browser.
   }
   ```
   The core has one entry per class, or per model that no placeable class uses. The map places models, so `ModelInfo`
-  groups the placeable entries by `catalogue::model_key`: all their classes, and the first in-game name and
-  description that are not empty.
+  groups the entries by `catalogue::model_key`: all their classes, the placeable ones first, and the first in-game name
+  and description that are not empty.
 - `pub fn map_entry(&self, path: &str) -> Option<CatalogueEntry>`: the entry that a world-file object of this model has.
   The game gives such an object the class `Land_<file name>` when that class exists and the model has a `class`
   property (see `measure::reversed_point`); then it is the entry of that class, else `Catalogue::model(path)`, the file
@@ -153,14 +153,15 @@ extends its browser.
 
 **Interfaces:**
 - Produces: `impl ModelCatalog { pub fn search(&self, query: &str, limit: usize) -> Vec<&ModelInfo> }`: splits the query
-  into words, calls `index::find::find` with the default options (only placeable entries, no limit of hits), and maps the hits
-  to their models. The first hit of a model gives its place, so the core's order stays; `limit` counts models. A query is
-  cut to 256 characters. An empty query is no search: the GUI then shows the list.
+  into words, calls `index::find::find` with `all` (also the classes with a `scope` of 0: design 5.1 searches every class
+  of a model) and no limit of hits, and maps the hits to their models. A hit whose model is not in the catalog is left
+  out. The first hit of a model gives its place, so the core's order stays; `limit` counts models. A query is cut to 256
+  characters. An empty query is no search: the GUI then shows the list.
 - The GUI's `palette::search_rank` stays for the small items of a level; model items use `ModelCatalog::search`.
 - `find` also takes a regular expression and size limits. They are not part of this plan.
 
 - [ ] **Step 1: failing tests**: `words_match_in_any_order_and_all_must_match`, `class_name_ranks_before_display_name`,
-  `a_model_with_many_classes_is_found_once`, `the_limit_counts_models`, `odd_queries_do_not_hang`.
+  `a_model_with_many_classes_is_found_once`, `a_class_that_is_not_placeable_finds_its_model`, `the_limit_counts_models`, `odd_queries_do_not_hang`.
 - [ ] **Step 2–4:** FAIL → implement → PASS.
 - [ ] **Step 5:** Commit `feat: search models by class, name, description and path`.
 

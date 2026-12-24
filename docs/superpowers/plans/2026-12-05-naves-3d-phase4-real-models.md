@@ -45,6 +45,10 @@ dayzmake-core still go there first, not into Náves (design 5.0).
   centre, and a world-file matrix applies to them directly. `render::Scene` has the coordinates of the author
   (vertex + centre). A proxy's transform places the author coordinates of the proxy model:
   `transform * (vertex + centre of the proxy model)`.
+- **Reversed classes**: when `ModelCatalog::map_entry` is `reversed` (a mod's `Land_` class; none in the game), the game
+  turns the object by 180°. The world matrix stays as the build writes it, so the mesh is turned: `reversed_point` on
+  the positions and normals of the model and of its expanded proxies, in model space. This is done after the mesh
+  cache, whose files stay in the axes of the model file. The box of phase 3 is turned already.
 
 ## Review Focus
 
@@ -128,7 +132,7 @@ textures and `.rvmat`s by game path, often in another PBO or mod than the model.
 
 - [ ] **Step 1: failing tests**: `a_house_draws_its_window_proxies`, `a_proxy_cycle_stops_at_depth_4`,
   `a_missing_proxy_is_skipped`, `small_on_screen_picks_a_coarser_lod`, `beyond_the_view_distance_nothing_draws`,
-  `one_draw_call_per_model_and_lod`.
+  `one_draw_call_per_model_and_lod`, `a_reversed_land_class_turns_the_mesh_and_its_proxies`.
 - [ ] **Step 2–4:** FAIL → implement → PASS.
 - [ ] **Step 5:** Commit `feat: proxies, levels of detail and instancing for real models`.
 
@@ -166,13 +170,15 @@ in approval mode), `crates/naves/src/mcp/guide.md`, agent chat tool list, manual
 `crates/naves/tests/mcp.rs`
 
 **Interfaces:**
-- `model_info { model }` → `{ path, name, description, classes, size_m: [l, w, h], footprint, mod, ports? }` from
-  `ModelInfo`
+- `model_info { model }` → `{ path, name, description, classes, size_m: [l, w, h], footprint, mod, ports? }`: `ports` from the road
+  catalog (`PieceCatalog`, by model path: start and end of a piece or a bridge, also the side ports of a junction) as
+  `{ x, z, heading_deg }`, the rest from `ModelInfo`. A model that is not in the road catalog has no `ports`.
 - `model_preview { model, views?: ["top" | "side" | "angle"], size_px? (≤ 1024, default 512) }` → PNG images drawn by
   `dayzmake_core::render` with its decorations (metre grid with labels, ground line, size), in `spawn_blocking`, through
   the same `PictureCache`. `size_px` below 64, the smallest picture of the core, is raised to 64.
 
-- [ ] **Step 1: failing tests**: `model_info_returns_the_catalog_fields`, `model_preview_returns_three_pngs_by_default`,
+- [ ] **Step 1: failing tests**: `model_info_returns_the_catalog_fields`, `model_info_of_a_junction_has_its_ports`,
+  `model_preview_returns_three_pngs_by_default`,
   `size_px_is_held_to_64_and_1024`, `an_unknown_model_is_a_tool_error`, `preview_tools_need_no_approval`.
 - [ ] **Step 2–4:** FAIL → implement → PASS; `make fastcheck`.
 - [ ] **Step 5:** Commit `feat: agents can look at models before placing them`.

@@ -17,24 +17,25 @@ textures through `naves-export::game_files::GameFiles` (phase 1b), and a terrain
 (design 5.3).
 
 **Tech Stack:** Rust 1.99; `naves-render` (`terrain.wgsl`, `gpu.rs`), `naves-export` (`layers::Palette`, the masks),
-`naves-export::game_files::GameFiles` (`read_paa`, `read_rvmat` from phase 4 Task 1) and
+`naves-export::game_files::GameFiles` (`read_paa` from phase 4 Task 1) and
 `dayzmake-core` `paa`.
 
 **Spec:** `docs/superpowers/specs/2026-12-01-3d-view-design.md` 5.3 ("Game ground textures"), 7 (phase 7); the ground
 plan `2026-12-05-naves-ground.md` (per-tile palettes) and `docs/formats/terrain-layers.md` (mask colours, AVGC/MAXC).
 
 **Blocked by:** the ground plan (Task 3: `Palette`, per-tile materials) and phase 1b (`GameFiles`, `dayzmake-core`
-0.7.1). Uses phase 4 Task 1 (`read_paa`, `read_rvmat`) and Task 3
+0.7.1). Uses phase 4 Task 1 (`read_paa`) and Task 3
 (`texture_pixels`) if merged; otherwise those two pieces come first here.
 
 ## Global Constraints
 
 - AGENTS.md in full; textures only in the per-user cache.
 - The blend follows what the game shows, judged by side-by-side photos (Task 3), not a guessed formula; the first
-  version is a linear mask blend with the detail texture tiled at the rvmat's stage transform.
-- The tiling comes from the core: `RvmatStage::transform` (`UvTransform`: `u' = aside[0] u + up[0] v + pos[0]`,
-  `v' = aside[1] u + up[1] v + pos[1]`) and `RvmatStage::uv_source`, which also follow a stage's `TexGen`. Compare the
-  stages of a surface `.rvmat` with the photos of Task 3 before relying on them.
+  version is a linear mask blend with both textures of a slot tiled as the build's own tile material tiles them.
+- **One tiling**: the game reads it from the tile material that the build writes (`naves-export::rvmat::tile_material`:
+  10 repeats per tile image for `_nopx` and `_ca`), not from a material of the game. The number becomes
+  `pub const LAYER_REPEAT` there, used by the writer and by the view. `GameFiles` holds the game and the mods, not the
+  build, and is not needed for it.
 - `GROUND_DETAIL_M` start 300 m at full scale, a setting; beyond it the drape only.
 - The 2D map and `naves build` are unchanged.
 
@@ -55,16 +56,17 @@ plan `2026-12-05-naves-ground.md` (per-tile palettes) and `docs/formats/terrain-
 
 ### Task 1: Ground textures per tile
 
-**Files:** Create `crates/naves-render/src/ground.rs`; Modify `crates/naves/src/gui/worker.rs` (palettes and masks from
+**Files:** Create `crates/naves-render/src/ground.rs`; Modify `crates/naves-export/src/rvmat.rs` (`LAYER_REPEAT`), `crates/naves/src/gui/worker.rs` (palettes and masks from
 the last build); Test `crates/naves-render/tests/ground.rs`
 
 **Interfaces:**
 - Produces: `pub struct TileGround { pub tile: (u32, u32), pub slots: [Option<SlotTextures>; 4], pub mask: image::RgbImage }`,
-  `pub struct SlotTextures { pub colour: TexturePixels, pub detail: TexturePixels, pub detail_uv: UvTransform }`,
+  `pub struct SlotTextures { pub colour: TexturePixels, pub detail: TexturePixels, pub uv_scale: f32 /* LAYER_REPEAT */ }`,
   `pub fn tiles_to_load(camera, tiles, detail_m) -> Vec<(u32, u32)>`.
 
 - [ ] **Step 1: failing tests**: `nothing_loads_beyond_the_detail_distance`, `near_tiles_load_their_four_slots`,
-  `a_missing_ground_texture_keeps_the_drape`.
+  `a_missing_ground_texture_keeps_the_drape`, `the_view_tiles_as_the_tile_material_does` (the written material, read
+  back with `dayzmake_core::rvmat::Rvmat`, has `LAYER_REPEAT` in the transform of every layer stage).
 - [ ] **Step 2–4:** FAIL → implement → PASS.
 - [ ] **Step 5:** Commit `feat: load the game's ground textures for the tiles near the camera`.
 

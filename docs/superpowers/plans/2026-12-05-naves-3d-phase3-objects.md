@@ -40,7 +40,9 @@ of every model (road pieces alone work without it: start with Tasks 1–3 if 1b 
   path is moved by the centre; the build writes none.
 - `measure::placement_height` with `Placement::WorldFile` gives the height that puts the zero of the author or the
   lowest point on the ground. The rule was checked in the game with scales 0.5, 1 and 2; compare
-  `object_transform` with it in a test instead of finding a rule of our own.
+  `object_transform` with it in a test instead of finding a rule of our own. It holds for upright objects only: it takes
+  the heights of the unturned model, and pitch and roll move both points. For a pitched or rolled object only
+  `position + s * turn(v)` holds; its origin keeps the height of the upright object, and Task 7 checks it in the game.
 - The game turns a world-file object by 180° when it gives it a `Land_` class with `reversed`. No `Land_` class of the
   game has it (2026-12-24), a mod's can. The box of `ModelInfo::bounds` is then turned already; the matrix is not.
 - Drawing tests run on lavapipe in CI (as phase 2); logic tests need no GPU.
@@ -87,7 +89,7 @@ roll_deg: f64 }`), `crates/naves/src/mcp/mod.rs` (`objects_place`/`objects_chang
 - [ ] **Step 1: failing tests**: `yaw_only_equals_the_old_piece_transform` (bit-identical to today's output for road
   pieces), `the_wrp_writer_and_the_view_agree` (anti-goal test: objects with pitch, roll, scale, offset; WRP bytes
   decoded vs `object_matrix`), `nan_pitch_is_a_read_error`, `extreme_rotations_stay_orthonormal`,
-  `zero_pitch_roll_are_not_written`, `the_height_agrees_with_the_placement_rule_of_the_core`.
+  `zero_pitch_roll_are_not_written`, `the_height_of_an_upright_object_agrees_with_the_core`.
 - [ ] **Step 2–4:** FAIL → implement → PASS.
 - [ ] **Step 5:** Commit `feat: one transform for the world file and the view; pitch and roll for placed models`.
 
@@ -153,5 +155,5 @@ sets pitch/roll from the terrain normal; vertical axis sets the height offset), 
 
 - [ ] **Step 1:** Measure frame rate with all generated objects as boxes on Berchtesgaden 2048 (design 5.9 target:
   ≥ 60 fps terrain + roads).
-- [ ] **Step 2:** One site with a pitched placed model and a bridge: `tools/ingame-check` photo and the 3D view from the
+- [ ] **Step 2:** One site with a pitched, a rolled and a scaled placed model and a bridge: `tools/ingame-check` photo and the 3D view from the
   same camera; same place, height, rotation. Record in `docs/research/2026-12-xx-3d-phase3-check.md`; commit.
