@@ -35,6 +35,7 @@ use crate::vegetation::bands::{
     faces_away_from_sun, has_trees, horizontal, in_dense_stand, in_dwarf_patch, in_edge_clump,
     is_belt, position_roll, size_line_m, tree_line_at, tree_line_m, unit_of,
 };
+use crate::vegetation::belt::BeltPlants;
 use crate::vegetation::forest::Forest;
 use crate::vegetation::measured::{self, MeasuredCover, spacing_for_cover};
 use crate::vegetation::stands::{self, CLOSEST, PATCH_FACTOR_MAX};
@@ -248,8 +249,12 @@ pub struct VegetationInput<'a> {
     pub bands: &'a [Band],
     /// Per band whether a dense stand can grow in it ([`stand_bands`] of the same bands and tags).
     pub stand_bands: &'a [bool],
-    /// What each model is.
+    /// What each model is that the automatic choice may use ([`crate::vegetation::belt::split_belt`]).
     pub tags: &'a BTreeMap<String, TreeTags>,
+    /// What every model is, the marked ones included: to look up a plant that something names (a `[[fill]]`).
+    pub named_tags: &'a BTreeMap<String, TreeTags>,
+    /// The belt's own plants ([`crate::vegetation::belt::split_belt`]).
+    pub belt_plants: Option<&'a BeltPlants>,
     /// The crown radius of every model at scale 1 in metres, by the model's path in lower case (half the larger
     /// horizontal side of its bounding box). A model without an entry has an unknown radius, and the fill then
     /// takes half the spacing.
@@ -1493,7 +1498,7 @@ pub fn place_fills(
     let mut objects = fill(&ctx, &fills.areas, &fills.lines, &fills.points, tiles);
     let is_tree = |model: &str| {
         input
-            .tags
+            .named_tags
             .get(&model.to_lowercase())
             .is_some_and(|t| t.kind == PlantKind::Tree)
     };
@@ -1553,7 +1558,7 @@ pub fn place_fills(
 /// The forest model (`1f`) of the same variant as the small Scots pine `model`, when `model` is not one and the
 /// catalogue has one for the climate; `None` keeps the model.
 fn belt_forest_model(input: &VegetationInput<'_>, model: &str) -> Option<String> {
-    let own = input.tags.get(&model.to_lowercase())?;
+    let own = input.named_tags.get(&model.to_lowercase())?;
     if own.stand == Stand::Forest {
         return None;
     }
@@ -1584,9 +1589,12 @@ fn is_belt_pine(input: &VegetationInput<'_>, model: &str, feature: &str, at: (f6
 
 /// Whether `model` is a tree of [`DWARF_PINE_SPECIES`] of size 1.
 fn is_small_scots_pine(input: &VegetationInput<'_>, model: &str) -> bool {
-    input.tags.get(&model.to_lowercase()).is_some_and(|t| {
-        t.kind == PlantKind::Tree && t.species == DWARF_PINE_SPECIES && t.size == 1
-    })
+    input
+        .named_tags
+        .get(&model.to_lowercase())
+        .is_some_and(|t| {
+            t.kind == PlantKind::Tree && t.species == DWARF_PINE_SPECIES && t.size == 1
+        })
 }
 
 /// How deep `object` stands in the ground below the terrain, in metres, besides the sink by the slope

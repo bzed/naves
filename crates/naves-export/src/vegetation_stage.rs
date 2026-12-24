@@ -26,6 +26,7 @@ use naves_core::vegetation::bands::{
     Band, TreeLineProfile, Wander, band_for, effective_height_m, position_roll, project_bands,
     tree_line_m, with_tree_line,
 };
+use naves_core::vegetation::belt::split_belt;
 use naves_core::vegetation::edits::{TreeOrigin, edit_trees};
 use naves_core::vegetation::fills::{
     Fills, VegetationInput, belt_pine_sink_for, belt_pine_sink_m, place_fills, project_presets,
@@ -152,7 +153,12 @@ pub fn ground_for_vegetation(
         .flatten()
         .filter(|&h| tree_line_m(&bands).is_some_and(|line| h < line));
     // the floor asks the tags for the leaf types of a stand's species (design 9.9)
-    let tags = project_tags(input.project_dir)?;
+    // (the radii only matter for the belt's plants, which the floor has no use for)
+    let (tags, _) = split_belt(
+        &project_tags(input.project_dir)?,
+        &BTreeMap::new(),
+        input.project.climate,
+    );
     paint_forest_floor(
         surfaces,
         &FloorInput {
@@ -358,8 +364,10 @@ pub fn vegetation(p: &VegetationParams<'_>) -> Result<VegetationBuilt, BuildErro
     let project = &project;
     let mask = ExclusionMask::new(p.surroundings, p.frame.map_size_m());
     let followers = Followers::new(p.surroundings);
-    let stands = stand_bands(project, &p.ground.bands, &tags);
     let crowns = crowns_of(&sizes);
+    // the automatic choice gets the tags without the marked models; whatever names a model looks in all of them
+    let (automatic, belt_plants) = split_belt(&tags, &crowns, project.climate);
+    let stands = stand_bands(project, &p.ground.bands, &automatic);
     let input = VegetationInput {
         project,
         osm: p.osm,
@@ -373,7 +381,9 @@ pub fn vegetation(p: &VegetationParams<'_>) -> Result<VegetationBuilt, BuildErro
         heightmap: p.heightmap,
         bands: &p.ground.bands,
         stand_bands: &stands,
-        tags: &tags,
+        tags: &automatic,
+        named_tags: &tags,
+        belt_plants: belt_plants.as_ref(),
         crowns: &crowns,
         measured: p.ground.measured.as_ref(),
     };

@@ -15,6 +15,7 @@ use naves_core::project::Project;
 use naves_core::surface::{SurfaceGrid, SurfaceSources, build_surfaces, osm_ground_polygons};
 use naves_core::surround::{Earthwork, ExclusionMask, Followers, Surroundings};
 use naves_core::vegetation::bands::{Band, project_bands};
+use naves_core::vegetation::belt::{BeltPlants, split_belt};
 use naves_core::vegetation::fills::{VegetationInput, place_fills, stand_bands, vegetation_fills};
 use naves_core::vegetation::forest::{Forest, forest};
 use naves_core::vegetation::measured::MeasuredCover;
@@ -78,7 +79,11 @@ pub struct Veg {
     pub hm: Heightmap,
     pub bands: Vec<Band>,
     pub stand_bands: Vec<bool>,
+    /// The tags of the automatic choice.
     pub tags: BTreeMap<String, TreeTags>,
+    /// All tags, the marked models included.
+    pub named_tags: BTreeMap<String, TreeTags>,
+    pub belt_plants: Option<BeltPlants>,
     pub crowns: BTreeMap<String, f64>,
     pub measured: Option<MeasuredCover>,
 }
@@ -137,9 +142,10 @@ impl Veg {
         let followers = Followers::new(&surr);
         let earth = Earthwork::new(base, &hm);
         let bands = project_bands(&p);
-        let tags = read_tags(SHIPPED_TAGS).unwrap();
+        let named_tags = read_tags(SHIPPED_TAGS).unwrap();
+        let crowns = test_crowns(&named_tags);
+        let (tags, belt_plants) = split_belt(&named_tags, &crowns, p.climate);
         let stand_bands = stand_bands(&p, &bands, &tags);
-        let crowns = test_crowns(&tags);
         Veg {
             p,
             osm,
@@ -154,9 +160,17 @@ impl Veg {
             bands,
             stand_bands,
             tags,
+            named_tags,
+            belt_plants,
             crowns,
             measured: None,
         }
+    }
+
+    /// The belt as it was before it had plants of its own, for the tests of the game's plants there.
+    pub fn without_belt_plants(mut self) -> Veg {
+        self.belt_plants = None;
+        self
     }
 
     pub fn input(&self) -> VegetationInput<'_> {
@@ -174,6 +188,8 @@ impl Veg {
             bands: &self.bands,
             stand_bands: &self.stand_bands,
             tags: &self.tags,
+            named_tags: &self.named_tags,
+            belt_plants: self.belt_plants.as_ref(),
             crowns: &self.crowns,
             measured: self.measured.as_ref(),
         }

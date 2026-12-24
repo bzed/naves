@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! The tag file: what every game plant model is (species, leaf type, kind, size class, stand, climate, variant and
-//! the roles hedge, fruit and riparian).
+//! the roles hedge, fruit and riparian, and the mark of the belt's own plants).
 //!
 //! The shipped file is `data/vegetation-tags.toml`. A project can replace entries, or add entries for the game's own models, with a `vegetation-tags.toml` beside its
 //! `naves.toml`; it has the same format. A tagged model that is not in the game's plant archives is not used. The file holds model names and our
@@ -101,6 +101,10 @@ pub enum Variant {
 /// What the tag file says about one model.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each is an independent optional mark of a line of the tag file"
+)]
 pub struct TreeTags {
     /// The species: the Latin name of the model in lower case (`piceaabies`).
     pub species: String,
@@ -126,6 +130,10 @@ pub struct TreeTags {
     /// Whether the model belongs along water.
     #[serde(default)]
     pub riparian: bool,
+    /// Whether the model is one of our own for the dwarf-pine belt: the automatic choice uses it there and nowhere
+    /// else (see [`crate::vegetation::belt::split_belt`]).
+    #[serde(default)]
+    pub belt: bool,
 }
 
 /// Errors of the tag file.

@@ -13,6 +13,9 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- The vegetation tag file knows the mark `belt`, for the plants of Náves' own dwarf-pine belt: a marked model is
+  never chosen automatically, and a `[[fill]]` or a tree edit that names it still uses it. The belt does not plant
+  marked models yet.
 - Power lines from OpenStreetMap (the stage is not switched on yet, so a build of this version places nothing):
   `power=minor_line` gets the game's wooden poles and wires, `power=line` (high voltage) the game's steel tower with
   six wires and an earth wire that sag 1.5 % of the span; both are kept off roads, rails, water and buildings, with

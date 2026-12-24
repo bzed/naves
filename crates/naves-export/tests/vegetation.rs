@@ -1123,6 +1123,61 @@ fn a_moved_and_a_deleted_tree_stay_so_after_a_rebuild() {
     assert!(edited.vegetation.iter().all(|t| t.id.is_some()));
 }
 
+/// A marked model (the belt's own plants, plant models design 5.6) is out of the automatic choice and still known where
+/// something names it: a tree edit that puts a marked bush in place of a bush keeps its lean.
+#[test]
+fn a_marked_model_is_planted_by_name_only() {
+    let (_dir, env, proj, p, control) = planted();
+    let leans = |t: &Tilt| t.angle > 0.0;
+    let (bush, _) = control
+        .vegetation
+        .iter()
+        .zip(&control.vegetation_tilts)
+        .find(|(_, t)| leans(t))
+        .unwrap();
+    let marked = bush.model.to_lowercase();
+    let own: String = SHIPPED_TAGS
+        .lines()
+        .filter(|l| l.starts_with(&format!("'{marked}'")))
+        .map(|l| l.replace(" }", ", belt = true }") + "\n")
+        .collect();
+    std::fs::write(proj.join("vegetation-tags.toml"), own).unwrap();
+    let build = || generate_with(&proj, &p, &env.tools(), on(), &quiet).unwrap();
+    let without = build();
+    let uses = |o: &PlacedObject| o.model.to_lowercase() == marked;
+    assert!(!without.vegetation.iter().any(uses), "{marked} is planted");
+
+    let (tree, tilt) = without
+        .vegetation
+        .iter()
+        .zip(&without.vegetation_tilts)
+        .find(|(_, t)| leans(t))
+        .unwrap();
+    let frame = read_source(&proj, &p).unwrap().frame;
+    let mut edits = ObjectEdits::load(&proj).unwrap();
+    edits
+        .set_object_edit(NewObjectEdit {
+            object: tree.id.clone().unwrap(),
+            generated_model: tree.model.clone(),
+            generated_at: frame.to_geo(tree.x, tree.y).unwrap(),
+            generated_yaw_deg: tree.yaw.to_degrees(),
+            edit: ObjectAction::Replaced {
+                model: marked.clone(),
+            },
+            by: By::User,
+        })
+        .unwrap();
+    edits.save(&proj).unwrap();
+    let edited = build();
+    let (_, kept) = edited
+        .vegetation
+        .iter()
+        .zip(&edited.vegetation_tilts)
+        .find(|(o, _)| uses(o))
+        .unwrap();
+    assert_eq!(kept, tilt);
+}
+
 // --- the final review: the stage on, through the pipeline ------------------------------------------------------------
 
 /// A ground edit of `class` over the square of half side `half` around the map point `(x, y)`.

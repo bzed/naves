@@ -372,6 +372,7 @@ case are the same model; listing a model twice is an error that names both lines
 | `climate` | a list of `temperate`, `cold`, `dry` |
 | `variant` | optional: `winter`, `frozen`, `late_fall`, `dark`, `trail_marker`, `summer`, `spring`, `christmas`; a model with a variant is never chosen by default (winter and frozen only in a cold climate) |
 | `hedge`, `fruit`, `riparian` | optional, `false` by default: the model can be a hedge plant, is a fruit tree, belongs along water |
+| `belt` | optional, `false` by default: a plant of Náves' own for the dwarf-pine belt. Such a model is never chosen automatically; a `[[fill]]` or a tree edit that names it still uses it |
 
 A name longer than 256 characters, a file with more than 100 000 models or a size outside 1 to 3 is an error that
 names the file and the line. Models of the game that the file does not tag are never used (see
