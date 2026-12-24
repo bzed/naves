@@ -551,6 +551,9 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- **`bridge_culverted` counts the pipes that were laid**: a build no longer says "with 4 culvert pipes" where the road
+  as built was too low for any.
+
 - **A culvert fill gets its pipes with water on** (water stage): the road beside the stream was held to the water's bank
   top right up to the fill, which lowered the fill by 2 m, so that no pipe could be laid under it.
 

@@ -29,7 +29,8 @@ use naves_core::roadplace::{
 };
 use naves_core::surface::SurfaceClass;
 use naves_core::validate::{
-    RAIL_WATER_STEP_M, Rule, Violation, check_roads, rail_in_water_violations, water_test,
+    RAIL_WATER_STEP_M, Rule, Violation, check_roads, culvert_violations, rail_in_water_violations,
+    water_test,
 };
 
 fn road(index: u32, kind: PlacedKind, at: (f64, f64)) -> PlacedRoad {
@@ -2918,6 +2919,12 @@ fn culvert_report(scale: f64, suffix: &str) {
 
 /// The violations of a net with one culvert bridge, middle at (1, 2), with `crossings`.
 fn culvert_violations_of(crossings: Vec<CulvertCrossing>) -> Vec<Violation> {
+    let n = culvert_net(crossings);
+    run(&n, &Profiles::default(), &conformed(), &[], &[], &[], &[])
+}
+
+/// The net of [`culvert_violations_of`].
+fn culvert_net(crossings: Vec<CulvertCrossing>) -> PlacedNetwork {
     use naves_core::bridgekind::{BridgeFit, BridgeKind, Lead, RoomEnd};
     use naves_core::catalog::Pipe;
     let mut n = net(vec![]);
@@ -2952,7 +2959,35 @@ fn culvert_violations_of(crossings: Vec<CulvertCrossing>) -> Vec<Violation> {
         on_embankment: true,
         line: None,
     }];
-    run(&n, &Profiles::default(), &conformed(), &[], &[], &[], &[])
+    n
+}
+
+#[test]
+fn a_culvert_fill_that_gets_no_pipe_says_so() {
+    let n = culvert_net(vec![CulvertCrossing {
+        kind: WaterKind::Stream,
+        at: (10.0, 20.0),
+        heading: (0.0, 1.0),
+        ground: 100.0,
+        height: 1.0,
+        scale: 0.76,
+        bottom: 100.0,
+        count: 4,
+    }]);
+    let found = culvert_violations(&n, &[]);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(
+        found[0].message,
+        "Bridge 5:1-2 stood 1.0 m above the stream: built as a fill; the road as built lies too low over the stream for a pipe to show, so no pipe is laid"
+    );
+    assert_eq!(found[0].at, (10.0, 20.0));
+    // the pipes that were laid are the ones told
+    let pipes = naves_core::culvert::pipe_objects(&n.bridge_fits, &|_| 110.0);
+    let found = culvert_violations(&n, &pipes);
+    assert_eq!(
+        found[0].message,
+        "Bridge 5:1-2 stood 1.0 m above the stream: built as a fill with 4 culvert pipes at scale 0.76"
+    );
 }
 
 #[test]

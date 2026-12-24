@@ -12,6 +12,7 @@ use crate::bridgekind::{BridgeKind, Fallback};
 use crate::catalog::Family;
 use crate::checks::{DriveState, PieceCheck, SteepPathSection};
 use crate::conform::{Buried, Conformed, Holder, POST_FLOATS_M, PostFloat};
+use crate::culvert::PlacedPipe;
 use crate::dips::{Dip, DipAction};
 use crate::edits::{EditIssue, EditReport, ElementId, TerrainIssue, TerrainReport};
 use crate::heightmap::{Heightmap, MapGeo};
@@ -1817,14 +1818,30 @@ fn levelled_violations(net: &PlacedNetwork) -> Vec<Violation> {
             ),
         )
     }));
-    out.extend(culvert_violations(net));
+    out.extend(culvert_report(net, None));
     out
+}
+
+/// The `bridge_culverted` violations of `net` as they read once the pipes of the build are placed: `pipes` are those of
+/// [`crate::culvert::pipe_objects`], which leaves out a pipe the finished road would bury. They replace the ones
+/// [`check_roads`] made from the plan.
+#[must_use]
+pub fn culvert_violations(net: &PlacedNetwork, pipes: &[PlacedPipe]) -> Vec<Violation> {
+    let mut laid: BTreeMap<&str, usize> = BTreeMap::new();
+    for pipe in pipes {
+        if let Some(id) = &pipe.object.id {
+            let n = laid.entry(id.feature.as_str()).or_insert(0);
+            *n = n.saturating_add(1);
+        }
+    }
+    culvert_report(net, Some(&laid))
 }
 
 /// One violation for each bridge built as a fill with culvert pipes (`bridge_culverted`), at its first crossing: the
 /// bridge, the water it crossed (by kind), how high its line stood above it (the highest of its crossings) and how
-/// many pipes were laid; a fill whose pipes would all lie buried says so, at the bridge's middle.
-fn culvert_violations(net: &PlacedNetwork) -> Vec<Violation> {
+/// many pipes were laid (`laid`, by the bridge's stretch; `None`: as many as planned); a fill whose pipes would all lie
+/// buried says so, at the bridge's middle, or at the crossing where only the build saw it.
+fn culvert_report(net: &PlacedNetwork, laid: Option<&BTreeMap<&str, usize>>) -> Vec<Violation> {
     net.bridge_fits
         .iter()
         .filter_map(|f| {
@@ -1843,8 +1860,22 @@ fn culvert_violations(net: &PlacedNetwork) -> Vec<Violation> {
                 ));
             };
             let height = crossings.iter().map(|c| c.height).fold(0.0, f64::max);
-            let pipes: usize = crossings.iter().map(|c| c.count).sum();
+            let pipes: usize = laid.map_or_else(
+                || crossings.iter().map(|c| c.count).sum(),
+                |laid| laid.get(f.stretch.as_str()).copied().unwrap_or(0),
+            );
             let water: Vec<&str> = crossings.iter().map(|c| c.kind.name()).collect();
+            if pipes == 0 {
+                return Some(violation(
+                    Rule::BridgeCulverted,
+                    first.at,
+                    format!(
+                        "Bridge {} stood {height:.1} m above the {}: built as a fill; the road as built lies too low over the stream for a pipe to show, so no pipe is laid",
+                        f.stretches.join("+"),
+                        water.join(" and "),
+                    ),
+                ));
+            }
             let scale = crossings.iter().map(|c| c.scale).fold(1.0, f64::min);
             let scaled = if scale < 1.0 - 1e-9 {
                 format!(" at scale {scale:.2}")

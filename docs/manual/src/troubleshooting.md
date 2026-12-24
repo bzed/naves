@@ -1073,7 +1073,10 @@ pipes at scale 0.80"). A pipe is placed only where it shows: its top must stand 
 ground. Where it would lie buried (a bridge level with the ground or only a little above it, which the flat elevation
 data makes the usual case) the road is still the fill but crosses the stream on the ground with no object, and the
 message says "Bridge 245085906 stood too low above the stream for a pipe to show: built as a fill, the road crosses
-the stream on the ground without a pipe". Information, not an error; look at the site if the bridge was a real one, and tag the water
+the stream on the ground without a pipe". The build counts the pipes it lays on the finished ground: where the road was
+built so much lower than planned that none shows, the message says "built as a fill; the road as built lies too low over
+the stream for a pipe to show, so no pipe is laid". The preview in the GUI and the MCP tools, which do not lay pipes,
+tells the planned number. Information, not an error; look at the site if the bridge was a real one, and tag the water
 wider than 2.5 m, or remove it from the data, to keep a bridge there. A bridge 6 m or more above the stream keeps its
 bridge. A bridge with water under it that is no culvert says why in its `fallback` list in `build/report.json`
 ("no culvert: it stands 7.1 m above the stream, a culvert needs less than 6 m").

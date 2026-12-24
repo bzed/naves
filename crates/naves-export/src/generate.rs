@@ -98,9 +98,9 @@ use naves_core::surround::{
 };
 use naves_core::treecover::TreeCover;
 use naves_core::validate::{
-    Rule, Violation, check_roads, edit_violations, lot_violations, object_violations,
-    rail_in_water_violations, rail_join_violations, rail_switch_violations, rail_tunnel_violations,
-    sort_violations, water_test,
+    Rule, Violation, check_roads, culvert_violations, edit_violations, lot_violations,
+    object_violations, rail_in_water_violations, rail_join_violations, rail_switch_violations,
+    rail_tunnel_violations, sort_violations, water_test,
 };
 use naves_core::vegetation::region::map_warnings;
 use naves_core::vegetation::{VEGETATION_ENABLED, VegetationReport};
@@ -10283,7 +10283,10 @@ pub(crate) fn generate_in_pool(
     // the pipes of the culverts come last, each scaled and at the height of its bottom
     // the road as built is what the pipes lie under: the finished terrain under it
     let road_at = |p: (f64, f64)| f64::from(heightmap.sample(p.0, p.1).height);
-    for pipe in pipe_objects(&roads.net.bridge_fits, &road_at) {
+    let pipes = pipe_objects(&roads.net.bridge_fits, &road_at);
+    // what the build tells about its culverts follows the pipes that are laid
+    let culverts_told = culvert_violations(&roads.net, &pipes);
+    for pipe in pipes {
         objects.push(pipe.object);
         heights.push(narrow(pipe.height));
     }
@@ -10591,6 +10594,11 @@ pub(crate) fn generate_in_pool(
             &frame,
             &roads.dips,
         );
+        violations.retain(|v| v.rule != Rule::BridgeCulverted);
+        if !culverts_told.is_empty() {
+            violations.extend(culverts_told);
+        }
+        sort_violations(&mut violations);
         if let Some(report) = roads.net.lots.as_ref() {
             violations.extend(lot_violations(report, &roads.net.clean));
             sort_violations(&mut violations);
