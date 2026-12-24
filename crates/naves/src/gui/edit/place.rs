@@ -542,7 +542,7 @@ impl NavesApp {
         if (at.x - origin.x).hypot(at.y - origin.y) <= self.hit_tolerance_m() {
             return true;
         }
-        outline_of(self.footprint(model), origin, yaw_deg, unit)
+        outline_of(self.footprint(None, model), origin, yaw_deg, unit)
             .is_some_and(|points| points.len() >= 3 && super::shapes::inside(at, &points))
     }
 
@@ -691,8 +691,13 @@ impl NavesApp {
             let unit = model.scale;
             let is_selected = selected == Some(model.id);
             shapes.push(OverlayShape::Footprint {
-                points: outline_of(self.footprint(&model.model), origin, model.yaw_deg, unit)
-                    .unwrap_or_default(),
+                points: outline_of(
+                    self.footprint(None, &model.model),
+                    origin,
+                    model.yaw_deg,
+                    unit,
+                )
+                .unwrap_or_default(),
                 at: origin,
                 yaw_rad: model.yaw_deg.to_radians(),
                 ghost: false,
@@ -707,7 +712,7 @@ impl NavesApp {
         {
             shapes.push(OverlayShape::Footprint {
                 points: outline_of(
-                    self.footprint(model),
+                    self.footprint(None, model),
                     pointer,
                     self.place_yaw,
                     // the ghost would be placed at scale 1

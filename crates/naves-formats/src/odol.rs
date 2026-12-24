@@ -41,6 +41,8 @@ pub struct OdolModel {
     pub bbox_min: [f32; 3],
     /// Upper corner of the bounding box in model coordinates.
     pub bbox_max: [f32; 3],
+    /// The bounding centre: a point in model coordinates plus this gives the coordinates of the author.
+    pub centre: [f32; 3],
     /// Named points of the memory LOD, with the selection names lower-cased.
     /// Empty if the model has no memory LOD.
     pub memory: BTreeMap<String, Vec<[f32; 3]>>,
@@ -115,6 +117,7 @@ pub fn from_core(odol: &Odol) -> Result<OdolModel, OdolError> {
         version: odol.version,
         bbox_min: odol.bbox_min,
         bbox_max: odol.bbox_max,
+        centre: odol.bounding_center,
         memory: odol.memory_points().into_iter().collect(),
         properties: odol.geometry_properties().into_iter().collect(),
         geometry: None,

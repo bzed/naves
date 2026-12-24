@@ -112,7 +112,7 @@ use naves_core::water::spurs::{SpurMoves, Way};
 use naves_formats::osm::OsmData;
 use serde::Serialize;
 
-use crate::build::BuildError;
+use crate::build::{BuildError, has_own_origin, preset_of};
 use crate::catalog_read::{check_power_models, road_catalog};
 use crate::fitcache::FitCache;
 use crate::osm_report::{OsmSummary, summarize};
@@ -9305,11 +9305,12 @@ fn fit_shapes(
         if earthwork != Earthwork::Fit {
             continue;
         }
-        let Some(outline) = catalog.and_then(|catalog| catalog.footprint(&entry.model)) else {
+        let Some(outline) = catalog.and_then(|catalog| catalog.placed_footprint(&entry.model))
+        else {
             continue;
         };
-        // the outline is in the model's game metres, centred on its origin, its length along the local x axis; those
-        // are map metres, so only the model's own scale comes on top, turned by the yaw
+        // the outline is in the model's game metres, around the point the model is placed at, its length along the local
+        // x axis; those are map metres, so only the model's own scale comes on top, turned by the yaw
         let unit = entry.scale;
         let (sin, cos) = entry.yaw_deg.to_radians().sin_cos();
         let mut ring = Vec::with_capacity(outline.len());
@@ -10906,7 +10907,14 @@ fn footprints(
     let square = [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)]
         .map(|(x, y)| (x * UNKNOWN_HALF_M, y * UNKNOWN_HALF_M));
     let outlines = objects.iter().map(|object| {
-        let Some(outline) = catalog.and_then(|c| c.footprint(&object.model)) else {
+        let outline = catalog.and_then(|c| {
+            if has_own_origin(catalog, preset_of(object), &object.model) {
+                c.footprint(&object.model)
+            } else {
+                c.placed_footprint(&object.model)
+            }
+        });
+        let Some(outline) = outline else {
             return square
                 .iter()
                 .map(|(x, y)| (object.x + x, object.y + y))

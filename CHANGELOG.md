@@ -565,9 +565,9 @@ All notable changes to this project are documented here. The format follows
 - A placed or replacing model stands where the map shows it: its origin, not its bounding centre, is at the chosen
   point and on the ground (plus the height offset). Before, it sat lower by the height of its centre and was shifted
   sideways, and the map drew the outline of a model around the point. A pole, tower, pipe or wire that you place from
-  the list, or put in the place of a road object, stands this way too, and so does a piece of track. Road pieces,
-  junctions, bridges and panels, and the poles, towers, pipes, wires, rails and water that the build generates, are
-  placed as before.
+  the list, or put in the place of a road object, stands this way too, and so does a piece of track, whose outline and
+  pad (`earthwork = "fit"`) lie where the track does. Road pieces, junctions, bridges and panels, and the poles,
+  towers, pipes, wires, rails and water that the build generates, are placed as before.
 - A world with only a power line builds after a pole was replaced by another model, and so does one with only railways
   or water; both failed for a road network they cannot have.
 - **A buried bridge deck held by a railway's ground says so**: `bridge_buried` ended in "held by the road" with no

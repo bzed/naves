@@ -491,7 +491,7 @@ their groups. The models need the DayZ game install, the road pieces the DayZ Se
   model away together with the earthwork the build made for it.
 - A model is drawn as its footprint from the catalogue — the plan outline the list shows, or for a model that is not a
   road part the visible box of the model around its origin, which is the point the build puts on the ground and need
-  not be in the middle of the box — turned the way the build
+  not be in the middle of the box (nor of the outline of a piece of track) — turned the way the build
   turns it, with a short bar from its centre towards its front. The selected one is in the accent colour, heavier, with
   a small square at its origin. A model the catalogue has no size for is a small square at its origin. A model keeps the
   size the game gives it, times its own scale: the project's horizontal scale says how big the map is, not how big the

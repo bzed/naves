@@ -919,14 +919,15 @@ fn is_water_preset(preset: &str) -> bool {
         .is_some_and(|rest| rest.is_empty() || rest.starts_with('-'))
 }
 
-/// Whether the build positions `object` itself, so that its position stays: a road part, a junction, a bridge or a
-/// panel of the road catalogue, however it got there, and a pole, tower, culvert pipe, rail part or piece of water that
-/// the build generated at its own height. The places and heights of the rail and water stages are those of the
+/// Whether the build positions a `model` it generated with `preset` ([`None`]: the user placed it) itself, so that its
+/// position, the one of its bounding centre, stays: a road part, a junction, a bridge or a panel of the road catalogue,
+/// however it got there, and a pole, tower, culvert pipe, rail part or piece of water that the build generated at its
+/// own height. The places and heights of the rail and water stages are those of the
 /// models' bounding centres, as their catalogue has the models. The same model that the user placed, or put in the
 /// place of a road object, is positioned like any other: track is a rigid model in the game and is not draped.
-fn has_own_origin(catalog: Option<&PieceCatalog>, object: &PlacedObject) -> bool {
-    let key = model_key(&object.model);
-    let preset = object.id.as_ref().map(|id| id.preset.as_str());
+#[must_use]
+pub fn has_own_origin(catalog: Option<&PieceCatalog>, preset: Option<&str>, model: &str) -> bool {
+    let key = model_key(model);
     // `classify` looks at the file name only, and a mod may use any
     let stage_part = in_road_catalog_folder(&key)
         && ((preset == Some(RAIL_PRESET) && rail::classify(&key).is_some())
@@ -939,6 +940,11 @@ fn has_own_origin(catalog: Option<&PieceCatalog>, object: &PlacedObject) -> bool
                 || (preset == Some(PIPE_PRESET)
                     && catalog.pipe().is_some_and(|pipe| pipe.model == key))
         })
+}
+
+/// The preset that generated `object`.
+pub(crate) fn preset_of(object: &PlacedObject) -> Option<&str> {
+    object.id.as_ref().map(|id| id.preset.as_str())
 }
 
 /// For every object of `objects`, in their order, the bounding centre of its model that the build has to add,
@@ -961,7 +967,7 @@ fn centres_of(
     let mut read: BTreeMap<&str, Option<[f32; 3]>> = BTreeMap::new();
     let mut centres = Vec::with_capacity(objects.len());
     for object in objects {
-        if has_own_origin(catalog.as_ref(), object) {
+        if has_own_origin(catalog.as_ref(), preset_of(object), &object.model) {
             centres.push(None);
             continue;
         }
@@ -2126,20 +2132,7 @@ mod tests {
 
     #[test]
     fn generated_rails_and_water_have_their_own_origin() {
-        let own = |preset: Option<&str>, model: &str| {
-            let id = preset.map(|preset| format!("{preset}/1:2-3/0").parse().unwrap());
-            has_own_origin(
-                None,
-                &PlacedObject {
-                    model: model.to_string(),
-                    id,
-                    x: 0.0,
-                    y: 0.0,
-                    yaw: 0.0,
-                    scale: 1.0,
-                },
-            )
-        };
+        let own = |preset: Option<&str>, model: &str| has_own_origin(None, preset, model);
         // every model the rail stage places by its path, and one of the pieces it fits
         for model in [
             CROSSING_BARRIER,

@@ -1026,6 +1026,31 @@ impl PieceCatalog {
         model_outline(length, width)
     }
 
+    /// The outline of `model` as [`PieceCatalog::footprint`] gives it, around the point the user places it at. That
+    /// is its author's zero for a rail model, which the build positions like any model of the game, so its outline is
+    /// moved by the bounding centre; the road parts and the bridges are positioned by their centre.
+    #[must_use]
+    pub fn placed_footprint(&self, model: &str) -> Option<Vec<(f64, f64)>> {
+        let mut outline = self.footprint(model)?;
+        if let Some((x, z)) = self.rail_piece(model).map(|(_, piece)| piece.centre) {
+            for (along, across) in &mut outline {
+                *along += z;
+                *across += x;
+            }
+        }
+        Some(outline)
+    }
+
+    /// The rail piece `model` and its family.
+    fn rail_piece(&self, model: &str) -> Option<(Family, &RailPiece)> {
+        Family::RAILS.into_iter().find_map(|family| {
+            self.rail(family)
+                .iter()
+                .find(|piece| piece.model == model)
+                .map(|piece| (family, piece))
+        })
+    }
+
     /// Whether `model` is a road part: a piece, a junction or a panel, the models that lie on the ground as the roads
     /// do. A bridge is not one, and neither is a pipe.
     #[must_use]
@@ -1058,12 +1083,7 @@ impl PieceCatalog {
         if let Some(bridge) = self.bridges.iter().find(|b| b.model == model) {
             return Some((bridge.length, bridge.width));
         }
-        if let Some((family, piece)) = Family::RAILS.into_iter().find_map(|family| {
-            self.rail(family)
-                .iter()
-                .find(|piece| piece.model == model)
-                .map(|piece| (family, piece))
-        }) {
+        if let Some((family, piece)) = self.rail_piece(model) {
             // only what lies on the track's line has a size: the track, its turnouts and the bridges (a signal, a
             // barrier or a platform has no width here, and the crossing block lies over a straight)
             return match piece.part {
@@ -1206,6 +1226,7 @@ pub mod testing {
             version: 56,
             bbox_min: [0.0; 3],
             bbox_max: [0.0; 3],
+            centre: [0.0; 3],
             memory: points
                 .iter()
                 .map(|(k, p)| ((*k).to_string(), vec![*p]))
@@ -1504,6 +1525,10 @@ pub mod testing {
         }
     }
 
+    /// The bounding centre of every model the archive writer of the tests writes (`naves_export::testing`): off the
+    /// author's zero, so that a test sees whether a position was moved by it.
+    pub const SYNTHETIC_CENTRE: [f32; 3] = [1.5, 2.0, 3.5];
+
     /// A rail model with the memory points `points` (x, y, z; the names are `map1`, `map2`, `map3`).
     fn rail(points: &[[f64; 3]]) -> OdolModel {
         let named: Vec<(&str, [f32; 3])> = ["map1", "map2", "map3"]
@@ -1511,7 +1536,10 @@ pub mod testing {
             .zip(points)
             .map(|(name, p)| (name, vertex(p[0], p[1], p[2])))
             .collect();
-        model(&named)
+        OdolModel {
+            centre: SYNTHETIC_CENTRE,
+            ..model(&named)
+        }
     }
 
     /// Synthetic rail models, keyed like the game's paths, with the points the game's models have (the

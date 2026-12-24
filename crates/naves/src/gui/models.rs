@@ -13,6 +13,7 @@ use std::sync::Arc;
 
 use eframe::egui;
 use naves_core::catalog::{PieceCatalog, model_outline};
+use naves_export::build::has_own_origin;
 use naves_export::model_catalog::{Category, ModelCatalog, ModelInfo, ModelSource};
 
 use super::NavesApp;
@@ -788,16 +789,31 @@ impl NavesApp {
             .collect()
     }
 
-    /// The outline of `model` in its own plane, in metres: `(along its z axis, along its x axis)`, as the road
-    /// catalogue gives it. A model the road catalogue does not have gets the visible box of the general one around
-    /// the author's zero, which the build puts on the point of the placement; it need not be centred there.
-    pub(super) fn footprint(&self, model: &str) -> Option<Vec<(f64, f64)>> {
-        if let Some(outline) = self.catalog.as_deref().and_then(|c| c.footprint(model)) {
-            return Some(outline);
+    /// The outline of `model` in its own plane around the point it stands at, in metres: `(along its z axis, along its
+    /// x axis)`, as the road catalogue gives it, or the visible box of the general one for a model the road catalogue
+    /// has no size of. `preset` is what generated the object, [`None`] for one the user placed: the build puts the
+    /// author's zero of a model on the point, which need not be in the middle of the outline, but the bounding centre
+    /// of what it positions itself ([`has_own_origin`]).
+    pub(super) fn footprint(&self, preset: Option<&str>, model: &str) -> Option<Vec<(f64, f64)>> {
+        let roads = self.catalog.as_deref();
+        let by_centre = has_own_origin(roads, preset, model);
+        let outline = roads.and_then(|c| {
+            if by_centre {
+                c.footprint(model)
+            } else {
+                c.placed_footprint(model)
+            }
+        });
+        if outline.is_some() {
+            return outline;
         }
         let model = self.browser.catalog()?.model(model)?;
         // the box is in model space, around the bounding centre
-        let [cx, _, cz] = model.centre.map(f64::from);
+        let [cx, _, cz] = if by_centre {
+            [0.0; 3]
+        } else {
+            model.centre.map(f64::from)
+        };
         let [x0, _, z0] = model.bounds.min.map(f64::from);
         let [x1, _, z1] = model.bounds.max.map(f64::from);
         let [x0, x1, z0, z1] = [x0 + cx, x1 + cx, z0 + cz, z1 + cz];

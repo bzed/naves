@@ -34,7 +34,7 @@ use naves_core::surface::SurfaceClass;
 use naves_core::validate::{Rule, Violation};
 use naves_export::build::{BuildError, build_with};
 use naves_export::generate::{Stages, built_spans, generate_from, generate_with, read_source};
-use naves_export::testing::FakeEnv;
+use naves_export::testing::{FakeEnv, SYNTHETIC_CENTRE};
 use tiff::encoder::{TiffEncoder, colortype};
 use tiff::tags::Tag;
 
@@ -2004,6 +2004,48 @@ fn a_placed_rail_model_shapes_the_ground_only_with_earthwork_fit() {
         let (default, plain) = ground_with_placed(&model, None);
         assert_eq!(default, plain, "{name} without earthwork shaped the ground");
     }
+}
+
+#[test]
+fn a_placed_piece_of_track_flattens_the_ground_it_lies_on() {
+    // the build puts the author's zero of the track at the point, and its middle is at the bounding centre
+    let model = "dz\\structures\\rail\\tracks\\rail_tracke_25.p3d";
+    let (half_length, half_width) = outline_halves(model);
+    let [centre_x, _, centre_z] = SYNTHETIC_CENTRE.map(f64::from);
+    let (fit, plain) = ground_with_placed(model, Some(Earthwork::Fit));
+    let size = u32::try_from(fit.len().isqrt()).unwrap();
+    let cell = MAP_M / f64::from(size);
+    let origin = (600.0, 700.0);
+    let height =
+        |heights: &[f32], col: u32, row: u32| f64::from(heights[(row * size + col) as usize]);
+    let target = height(
+        &plain,
+        (origin.0 / cell).round() as u32,
+        (origin.1 / cell).round() as u32,
+    );
+    let (mut inside, mut outside) = (0, 0);
+    for row in 0..size {
+        for col in 0..size {
+            let point = (f64::from(col) * cell, f64::from(row) * cell);
+            let (along, across) = local(point, origin, 30.0);
+            let (along, across) = ((along - centre_z).abs(), (across - centre_x).abs());
+            if along <= half_length && across <= half_width {
+                let ground = height(&fit, col, row);
+                assert!(
+                    (ground - target).abs() < 0.5,
+                    "{along:.1} along and {across:.1} across the track the ground is {ground}, not {target}"
+                );
+                inside += 1;
+            } else if along > half_length + 3.0 + cell || across > half_width + 3.0 + cell {
+                assert!(
+                    (height(&fit, col, row) - height(&plain, col, row)).abs() < 1e-3,
+                    "the ground {along:.1} along and {across:.1} across was shaped"
+                );
+                outside += 1;
+            }
+        }
+    }
+    assert!(inside >= 8 && outside >= 8, "{inside} {outside}");
 }
 
 #[test]

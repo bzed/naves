@@ -592,7 +592,7 @@ fn a_general_model_is_outlined_as_the_build_turns_it() {
     let path = "dz\\structures\\residential\\odd.p3d";
     let origin = WorldPoint { x: 100.0, y: 200.0 };
     for (yaw, unit) in [(0.0_f64, 1.0_f64), (90.0, 1.0), (30.0, 2.0)] {
-        let outline = outline_of(app.footprint(path), origin, yaw, unit).expect("an outline");
+        let outline = outline_of(app.footprint(None, path), origin, yaw, unit).expect("an outline");
         let transform = piece_transform(
             &PlacedObject {
                 id: None,
@@ -649,7 +649,7 @@ fn the_footprint_stands_around_the_author_zero() {
     let path = "dz\\structures\\residential\\off.p3d";
     let origin = WorldPoint { x: 100.0, y: 200.0 };
     for (yaw, unit) in [(0.0_f64, 1.0_f64), (90.0, 1.0), (30.0, 2.0)] {
-        let outline = outline_of(app.footprint(path), origin, yaw, unit).expect("an outline");
+        let outline = outline_of(app.footprint(None, path), origin, yaw, unit).expect("an outline");
         let (sin, cos) = yaw.to_radians().sin_cos();
         // x from 2 to 8 and z from -10 to -2 of the author's coordinates
         for (x, z) in [(2.0, -10.0), (8.0, -10.0), (8.0, -2.0), (2.0, -2.0)] {
@@ -670,6 +670,42 @@ fn the_footprint_stands_around_the_author_zero() {
         .and_then(|c| c.model(path))
         .expect("the model");
     assert_eq!(model.bounds.size(), [6.0, 2.0, 8.0]);
+}
+
+#[test]
+fn a_rail_model_is_outlined_where_the_build_puts_it() {
+    let root = tempfile::tempdir().unwrap();
+    let (min, max, centre) = ([-1.0, 0.0, -2.5], [1.0, 1.0, 2.5], [0.5, 0.0, 4.0]);
+    let mut app = open_with(root.path(), |game| {
+        pack(
+            game,
+            "Addons/structures_rail.pbo",
+            "DZ\\structures\\rail\\misc",
+            &[(
+                "rail_crossing_block_10.p3d",
+                naves_formats::odol::synthetic::boxed_model_bytes(min, max, centre),
+            )],
+        );
+    });
+    app.catalog = Some(Arc::new(naves_core::catalog::testing::synthetic_catalog()));
+    // the middle of the outline, along the model and across it
+    let middle = |preset: Option<&str>, model: &str| {
+        let outline = app.footprint(preset, model).expect("an outline");
+        let (along, across) = outline
+            .iter()
+            .fold((0.0, 0.0), |sum, p| (sum.0 + p.0 / 4.0, sum.1 + p.1 / 4.0));
+        ((along * 100.0).round(), (across * 100.0).round())
+    };
+    // what the build generates stands by its bounding centre, what the user places by its author's zero: for a piece the
+    // road catalogue has a size of, and for one only the general catalogue has
+    let track = "dz\\structures\\rail\\tracks\\rail_tracke_25.p3d";
+    let block = naves_core::rail::CROSSING_BLOCK_10;
+    for (model, placed) in [(track, (350.0, 150.0)), (block, (400.0, 50.0))] {
+        assert_eq!(middle(Some("rail"), model), (0.0, 0.0), "{model}");
+        assert_eq!(middle(None, model), placed, "{model}");
+        // put in the place of a piece of road it is like one the user placed
+        assert_eq!(middle(Some("road"), model), placed, "{model}");
+    }
 }
 
 #[test]

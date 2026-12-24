@@ -323,9 +323,7 @@ fn game_case(name: &str, capitalise: bool) -> String {
         .join("_")
 }
 
-/// The bounding centre of every model of [`write_pbo_trees`]: off the author's zero, so that a test sees whether a
-/// position was moved by it.
-pub const SYNTHETIC_CENTRE: [f32; 3] = [1.5, 2.0, 3.5];
+pub use naves_core::catalog::testing::SYNTHETIC_CENTRE;
 
 /// Writes the content of the seven archives the catalog reads, with synthetic models of all pieces,
 /// junctions, bridges, panels, the pipe and the water models, below `dir/<archive>/` (`structures_roads/Parts/`,
