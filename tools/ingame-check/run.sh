@@ -184,7 +184,7 @@ SERVER_SRC=$("$SCRIPTS/find-dayzserver.sh")
 "$SCRIPTS/make-server-tree.sh" "$TREE" "$SERVER_SRC" >/dev/null
 ln -sfn "$BUILD/$MOD_NAME" "$TREE/$MOD_NAME"
 ln -sfn "$CAM/@NavesCam" "$TREE/@NavesCam"
-tree_mods "$TREE" # before the map's key, which wins over a mod's key of the same name
+tree_mods "$TREE" # the links and keys of the mods the build needs
 cp "$BUILD/$MOD_NAME"/keys/*.bikey "$CAM/NavesCam.bikey" "$TREE/keys/"
 rm -rf "${TREE:?}/mpmissions/dayzOffline.$WORLD"
 cp -r "$MISSION" "$TREE/mpmissions/dayzOffline.$WORLD"
@@ -286,7 +286,7 @@ use_game_audio || exit 1
 use_game_gpu || exit 1
 
 # --- start the client, only inside headless sway -------------------------------------------------------
-link_mods "$INSTALL" || die "a mod link appeared in $INSTALL; remove it first"
+link_mods "$INSTALL" || die "the mod links for the client could not be made"
 for m in "$MOD_NAME" @NavesCam; do
   target=$INSTALL/$m
   [ ! -e "$target" ] && [ ! -L "$target" ] || die "$target exists; remove it first (a leftover link?)"

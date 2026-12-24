@@ -164,6 +164,8 @@ class Mods(unittest.TestCase):
         env = {"PATH": self.path("bin") + ":" + os.environ["PATH"]}
         r = subprocess.run(["bash", "-c", script], env=env, capture_output=True, text=True, timeout=60)
         self.assertEqual(r.stdout.split(), ["failed", "made", "0"], r.stderr)
+        self.assertIn(f"cannot link {self.install}/@naves_dep_1", r.stderr)
+        self.assertNotIn("appeared", r.stderr)
 
     def test_what_is_at_a_link_name_already_stays_and_stops_the_run(self):
         self.workshop(111)

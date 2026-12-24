@@ -51,8 +51,11 @@ link_mods() {
   local i
   for i in "${!DEP_LINKS[@]}"; do
     # ln without -f or -n into an existing folder would put the link inside it
-    [ ! -e "$1/${DEP_LINKS[i]}" ] && [ ! -L "$1/${DEP_LINKS[i]}" ] || return 1
-    ln -s -- "${DEP_DIRS[i]}" "$1/${DEP_LINKS[i]}" || return 1
+    if [ -e "$1/${DEP_LINKS[i]}" ] || [ -L "$1/${DEP_LINKS[i]}" ]; then
+      echo "error: a mod link appeared at $1/${DEP_LINKS[i]}; remove it first" >&2
+      return 1
+    fi
+    ln -s -- "${DEP_DIRS[i]}" "$1/${DEP_LINKS[i]}" || { echo "error: cannot link $1/${DEP_LINKS[i]}" >&2; return 1; }
     LINKS+=("$1/${DEP_LINKS[i]}")
     LINK_TARGETS+=("${DEP_DIRS[i]}")
   done
