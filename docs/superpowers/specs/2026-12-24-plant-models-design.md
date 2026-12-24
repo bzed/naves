@@ -108,7 +108,9 @@ looked at.
 **Shoots.** The needles are modelled in Blender: pairs of 4 to 5 cm along a shoot, denser at the tip, a few yellow
 or brown old needles near the base. About six different shoots are rendered to one texture sheet (colour with alpha,
 normals, and the light masks the material needs). In the model a shoot is a pair of crossed cards. The normals of the cards
-point outwards from the crown, so that the bush is shaded as one body.
+point outwards from the crown, so that the bush is shaded as one body, with a part of the card's own direction mixed in
+(maintainer, 2026-12-25): the game hides a card where its normals stand nearly across the view, and purely outward normals
+thin out the edge of the bush. How large that part is, is tried in the game.
 
 **Cones.** Two kinds, modelled in Blender and rendered to the same sheet: closed violet ones near the tips, open brown
 ones further back, about 4 cm long. In the nearest level they are small solid shapes with that texture, about 20
@@ -126,7 +128,7 @@ out, because they show for only a few weeks.
 | 0 | stems, shoot cards, solid cones | 2,000 |
 | 1 | thinner stems, two thirds of the cards but larger, cones on cards | 1,000 |
 | 2 | main stems, a third of the cards, larger again | 450 |
-| 3 | crossed pictures of the whole bush | 8 |
+| 3 | three crossed pictures of the whole bush, each from both sides | 12 |
 | Geometry, Fire Geometry | convex parts: the crown as foliage, one or two stem parts as wood | 60 |
 | View Geometry | the crown | 30 |
 | Memory | the points that the spruce bush `b_PiceaAbies_1f` has | |

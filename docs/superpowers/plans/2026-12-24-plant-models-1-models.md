@@ -33,8 +33,8 @@ the result.
 - **No automatic decimation.** Every level is generated.
 - Units: metres. Python and Blender: right-handed, Z up, faces and normals outward. The conversion to DayZ axes is done **only** by
   `dayzmake model edit --from-blender`. The V coordinate is flipped (`1 - v`) **only** by `plantkit.mlod`.
-- Limits, triangles: level 0 2,000; 1 1,000; 2 450; 3 8; Geometry and Fire Geometry 60 each; View Geometry 30. A quad counts as two.
-  A doubled card counts twice (4 triangles). **Open:** three doubled far pictures are 12 triangles, not 8. The maintainer decides before Task 5.
+- Limits, triangles: level 0 2,000; 1 1,000; 2 450; 3 12; Geometry and Fire Geometry 60 each; View Geometry 30. A quad counts as two.
+  A doubled card counts twice (4 triangles); three doubled far pictures are the 12 of level 3 (maintainer, 2026-12-25).
 - LOD numbers: 1, 2, 3, 4; Geometry 1e13, Memory 1e15, View Geometry 6e15, Fire Geometry 7e15.
 - Geometry properties: `canocclude=0`, `dammage=tree`, `map=bush`, `class=bushsoft`, `frequent=1`, `style=plant`, `drawimportance=0.1`. `lodnoshadow=1`
   on LODs 1, 2, 3 and Memory, not on 4. LOD 4 has the selection `lod4` on all faces. Mass 10,000 kg.
@@ -43,8 +43,9 @@ the result.
 - From the test bush (Task 3, `docs/research/2026-12-24-plant-model-test-bush.md`):
   - The game does not draw faces seen from behind. **All cards and all far pictures are doubled**; so there are half as many cards, 1.41 times larger, as in
     `test_doubled`. A card and its copy have the same vertex normals; `binarize.exe` then merges them.
-  - **Open:** cards vanish where their vertex normals stand nearly across the view (cosine below about 0.2). Normals purely outward from the crown
-    (design 5.1) thin out the outline. The maintainer decides before Task 5; the proposal is to mix in the card's own normal and to try it in the game.
+  - Cards vanish where their vertex normals stand nearly across the view (cosine below about 0.2). Normals purely outward from the crown
+    thin out the outline, so the card's own normal is mixed in (maintainer, 2026-12-25; design 5.1). The share is one constant, tried in the game before the
+    bushes are finished.
   - `autocenter` is not set. The box is centred on the stem in x and z, because the game does not turn the box centre with the plant.
   - Far picture about a third as bright as the test bush's (mean of the opaque part near 20 to 25 of 255). `_mca` near 230, darker inside the crown, not a flat 128.
   - The sheet has gutters in the colour of the shoot that hold for small mipmaps.
