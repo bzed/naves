@@ -6,7 +6,7 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 
 # Náves: own plant models, starting with *Pinus mugo*
 
-Date: 2026-12-24. Status: draft for approval. Extends `2026-11-28-ground-and-vegetation-design.md` sections 9.5 to 9.9;
+Date: 2026-12-24. Status: approved by the maintainer on 2026-12-24. Extends `2026-11-28-ground-and-vegetation-design.md` sections 9.5 to 9.9;
 where this document and that one disagree about the dwarf-pine belt, this one wins. Figures of game models are from the
 local DayZ 1.30 install, read with `dayzmake`.
 
@@ -132,8 +132,8 @@ out, because they show for only a few weeks.
 | Memory | the points that the spruce bush `b_PiceaAbies_1f` has | |
 
 For comparison, the spruce bush has 783 / 470 / 239 / 6 faces and the small Scots pine 3,605 / 2,187 / 1,178 / 3. With 35 %
-pines, today's mix has about 1,770 on average in the nearest level. In a thicket one of our bushes replaces about 1.3 of
-today's enlarged plants, so on paper a thicket has fewer triangles than now. Overlapping transparent cards can cost
+pines, today's mix has about 1,770 on average in the nearest level. With the numbers of
+section 5.6 a thicket has about as many triangles as now where the flat bush grows, and fewer where the full-grown one does. Overlapping transparent cards can cost
 more than triangles, so the test bush is also timed as a thicket (stage 1). If it is too slow, the cards get
 fewer and larger first, then the limits above go down. The mat stays closed.
 
@@ -193,8 +193,9 @@ Only the **alpine** profile changes. Boreal and dry stay as they are.
   as the tree line does: only full-grown in the lowest quarter, only flat in the top 30 %, and between them the
   share of the flat one rises evenly. The choice comes from a hash of seed and place, like the band.
 - The scale is 0.85 to 1.15 in patches and thickets. The enlargement in thickets ends for these models. The crown radius
-  does not set the spacing (section 2), so the number of plants is converted: the crown area per area of ground stays
-  what it is today, about 1.1 in thickets and 0.2 to 0.45 in patches, with the spacing to match. The settings for density
+  does not set the spacing (section 2), so the number of plants follows from the crown area per area of ground: 1.1 in
+  thickets, 0.5 to 1.0 in patches (at density 1). Patches have that today; thickets have about 1.35, more than a closed
+  mat of 3 m bushes needs, because a third of the plants are pines with crowns of 3.7 m. The settings for density
   and the loose edges work as before. The pictures of stage 4 decide whether patches need more.
 - **Slope.** The flat model turns to follow the ground under it, up to 35°, plus the small random lean. The full-grown one follows half
   of the slope, up to 15°, because its stems rise again. The slope is taken over the width of the plant. Today every plant is also
@@ -249,7 +250,7 @@ do not allow an open repo, or cutting needles out of photos, which would bring i
 | Is the model mirrored? The bush has one arm on one side only. | fix the axis step |
 | Does it move in the wind and take the seasonal colour? | compare the material with the spruce bush, stage by stage |
 | Does it need `autocenter=0`? Is the origin at the foot of the plant? | set the property, repeat |
-| Is a thicket of 13 × 13 bushes, 2.7 m apart, as fast as one of today's plants (20 × 20, 1.8 m apart)? | fewer, larger cards; then lower limits (5.2) |
+| Is a thicket of 13 × 13 bushes, 2.7 m apart, as fast as one of today's plants (15 × 15, 2.4 m apart, a third of them pines)? | fewer, larger cards; then lower limits (5.2) |
 | Do shadow, fading and collision work as for the spruce bush beside it? | adjust properties and parts |
 
 ## 8. Testing
@@ -265,7 +266,7 @@ do not allow an open repo, or cutting needles out of photos, which would bring i
   neither. `binarize` is faked as in the existing tests.
 - The belt: only full-grown at the bottom, only flat at the top, both between; the same seed gives the same plants; the
   boreal and dry belts do not change, nor does an alpine belt on a cold map. No marked model stands outside the belt in the
-  default bands of any climate. The crown area per area of ground stays within 10 % of today's.
+  default bands of any climate. The crown area per area of ground is within 10 % of section 5.6.
 - Slope: a plant on a tilted plane has its up axis at the expected angle, with the limits.
 
 **In the game, by hand**
@@ -291,7 +292,7 @@ do not allow an open repo, or cutting needles out of photos, which would bring i
 4. The binarized models are committed, and Blender is needed only to change a model.
 5. The library sits in a second archive inside the world mod, not in a mod of its own.
 6. The Blender scripts are CC0 as well.
-7. The belt keeps today's crown cover at first; the pictures decide whether it gets denser.
+7. Patches keep today's crown cover at first and thickets get a little less; the pictures decide whether that is enough.
 8. Cold maps keep the stand-ins, because green bushes on snow would look wrong.
 
 ## 11. Reference photos
