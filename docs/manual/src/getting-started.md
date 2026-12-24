@@ -296,7 +296,7 @@ each other.
 says so), except a tunnel of at most 40 m that a bridge crosses: that one is built as an underpass, an ordinary road
 below the bridge, which keeps the bridge's clearance over it (`tunnel_made_underpass` says which one). Junctions at an
 angle other than 90° are not built either (the game has only right-angle junctions; the side road bends to the OSM
-line after the junction), and neither are railways, houses and trees.
+line after the junction), and neither are houses and trees.
 
 **Which junction piece is used.** A T crossing needs the game's T piece for the pair of surfaces. For a crossing of two
 roads the game has an X junction for the pair with the roles swapped (the street crossing an asphalt 1 road has only the
@@ -882,8 +882,8 @@ whole, so that the track keeps its 6 m to the road's edge with the road's own ve
 stage it runs only on a map that has a track: one with no railway, or with abandoned trackbeds only, is built as
 without the step. What it does:
 
-- **Roads give way first.** A road beside a track is moved off its line by as much as the room needs, at most 20 m in
-  any direction; a junction of moved roads moves with them, no further than the road at it with the least move left.
+- **Roads give way first.** A road beside a track is moved off its line by as much as the room needs, at most 20 m
+  sideways from its drawn line (the move of a junction can slide a point a little along the line on top); a junction of moved roads moves with them, no further than the road at it with the least move left.
 - **Water gives way too** (with the water stage on; it is still off). A stream or creek may move up to 10 m and a river
   up to 6 m, whichever of road, railway and water is cheapest to move; streams meeting at a node move it together. A
   lake, a river drawn as an area, a waterfall, weir, dam, lock gate, ford, culvert, a crossing and an end at the map's
@@ -935,8 +935,7 @@ without the step. What it does:
 - **`naves:keep=yes`** (`edits/ways.toml`; the editor gives it to every way you draw or change, see
   [Project files](project-file.md)) keeps the road exactly where it is drawn, whatever the track beside it needs: the track
   then moves as a whole what it can (at most 8 m), and the run it still lacks is reported as a `road_rail_conflict`
-  finding. The corridor step's own findings, one `corridor_exception` for each run it could not
-  close with the cause of what held it, come with the task that writes them.
+  finding, or as a `corridor_exception` naming the cause of what held it where the step knows one.
 - **The report.** A build in which two lines run side by side adds a `corridor` section to `build/report.json`: `before`
   and `after` (where the members were short of each other and where they still are, with the id of both — `after` is
   measured again on the lines the step made, so a run it could not close is still listed there), `moved` (the id of

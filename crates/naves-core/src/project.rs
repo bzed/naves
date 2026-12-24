@@ -246,7 +246,7 @@ pub const MIN_RAIL_MAX_GRADE: f64 = 0.005;
 /// The largest `rail.max_grade` a project may ask for: 10 %.
 pub const MAX_RAIL_MAX_GRADE: f64 = 0.10;
 
-/// How railways are built. The railway stage is off in this version, so the settings have no effect on a build yet.
+/// How railways are built.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct RailSettings {

@@ -857,13 +857,14 @@ geometry, were added for these runs only and are not committed. Nothing was look
 Task 7's "before" (`c07c-joints`) is from an older `main`, and it counted only the water under bridges and dips, on the
 drawn lines. It is not comparable figure for figure.
 
-| metres of line short of its room | Task 7 before | `a` (water off, measured only) | `b` before the step | `b` after the step |
+| metres of line short of its room | Task 7 before | `a` (water off) | `b` before the step | `b` after the step |
 |---|---:|---:|---:|---:|
 | road and water | 19 046 | 18 856 → 14 170 | 17 267 | 9 788 |
 | track and water | 2 666 | 1 431 → 1 431 | 1 325 | 1 235 |
 | road and track | 4 273 | 1 777 → 1 588 | 1 777 | 1 543 |
 
-The `a` column shows before and after the step.
+The `a` column shows before and after the step. This run still had the drawn waterways in the step's solve with the
+water stage off, which is why the step changes its figures there; since then water off only measures them.
 
 ### After the step, by class of water (`b`)
 
