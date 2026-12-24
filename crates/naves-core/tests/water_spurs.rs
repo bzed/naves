@@ -5,13 +5,15 @@
 
 #![expect(clippy::expect_used, reason = "a test helper's expect fails the test")]
 
-use naves_core::corridor::{Pt, WaterClass};
+use naves_core::corridor::{Member, Pt, WaterClass};
 use naves_core::features::{Feature, FeatureKind, Source, WaterStep};
 use naves_core::heightmap::Heightmap;
-use naves_core::roadnet::lines_cross_at;
+use naves_core::roadnet::{NO_NODE, lines_cross_at};
 use naves_core::water::levels::water_levels;
 use naves_core::water::network::{FlowNetwork, Lake, Reach, flow_network};
-use naves_core::water::spurs::{SPUR_MOVE_M, SpurMoves, move_off_spurs, stretches_of};
+use naves_core::water::spurs::{
+    SPUR_MOVE_M, SPUR_WINDOW_MAX_M, SpurMoves, Way, move_off_spurs, stretches_of,
+};
 
 /// A map of 400 m with cells of 4 m, falling gently to the east, with `rise` on top.
 fn ground(rise: impl Fn(f64, f64) -> f64) -> Heightmap {
@@ -20,7 +22,7 @@ fn ground(rise: impl Fn(f64, f64) -> f64) -> Heightmap {
     for row in 0..size {
         for col in 0..size {
             let (x, y) = (f64::from(col) * 4.0, f64::from(row) * 4.0);
-            #[allow(clippy::cast_possible_truncation, reason = "test heights")]
+            #[expect(clippy::cast_possible_truncation, reason = "test heights")]
             h.push((100.0 - 0.01 * x + rise(x, y)) as f32);
         }
     }
@@ -62,14 +64,25 @@ fn straight() -> Vec<Feature> {
     vec![stream(1, &[(11, (20.0, 200.0)), (12, (380.0, 200.0))])]
 }
 
+/// Roads of 6 m on the lines `ways`.
+fn roads(ways: &[&[Pt]]) -> Vec<Way> {
+    ways.iter()
+        .map(|line| Way {
+            member: Member::road("road", line.to_vec(), [NO_NODE; 2], 6.0, 12.0),
+            ford: false,
+        })
+        .collect()
+}
+
 fn run(
     features: &[Feature],
     base: &Heightmap,
     ways: &[&[Pt]],
 ) -> (FlowNetwork, FlowNetwork, SpurMoves) {
     let drawn = flow_network(features, &[], base).0;
-    let (moved, report) = move_off_spurs(&drawn, ways, base);
-    let again = move_off_spurs(&drawn, ways, base);
+    let ways = roads(ways);
+    let (moved, report) = move_off_spurs(&drawn, &ways, base);
+    let again = move_off_spurs(&drawn, &ways, base);
     assert_eq!(
         (&moved, &report),
         (&again.0, &again.1),
@@ -247,21 +260,22 @@ fn a_road_beside_the_path_keeps_its_room() {
         holes: Vec::new(),
         intermittent: false,
     });
-    let beside: Vec<Pt> = vec![(100.0, 215.0), (300.0, 215.0)];
-    let (moved, report) = move_off_spurs(&drawn, &[&beside], &base);
+    let beside: Vec<Pt> = vec![(100.0, 225.0), (300.0, 225.0)];
+    let (moved, report) = move_off_spurs(&drawn, &roads(&[&beside]), &base);
     let near = reach(&moved, "1#0")
         .points
         .iter()
-        .map(|p| (p.1 - 215.0).abs())
+        .map(|p| (p.1 - 225.0).abs())
         .fold(f64::INFINITY, f64::min);
-    // half the channel and the room of a way
-    assert!(near >= 10.0 - 0.01, "{near} {report:?}");
+    // half the road, the margins, half the channel and the slope between them
+    assert_eq!(report.moved, 1, "{report:?}");
+    assert!(near >= 13.0, "{near} {report:?}");
 }
 
 #[test]
 fn a_crossing_that_a_move_would_lose_keeps_the_line() {
     let base = ground(spur);
-    let stub: Vec<Pt> = vec![(200.0, 197.0), (200.0, 203.0)];
+    let stub: Vec<Pt> = vec![(200.0, 199.5), (200.0, 200.5)];
     let (drawn, moved, report) = run(&straight(), &base, &[&stub]);
     assert_eq!(drawn, moved);
     assert_eq!(report.left_crossing, 1, "{report:?}");
@@ -311,4 +325,105 @@ fn the_best_line_is_taken_where_it_saves_cut_clearly() {
         !left.is_empty() && left.len() <= over(&drawn, "1#0", &base).len(),
         "{left:?}"
     );
+}
+
+/// The turns of `line` by more than 60 degrees.
+fn turns(line: &[Pt]) -> usize {
+    line.windows(3)
+        .filter(|w| match w {
+            &[from, here, to] => {
+                let a = (here.0 - from.0, here.1 - from.1);
+                let b = (to.0 - here.0, to.1 - here.1);
+                a.0 * b.0 + a.1 * b.1 < 0.5 * a.0.hypot(a.1) * b.0.hypot(b.1)
+            }
+            _ => false,
+        })
+        .count()
+}
+
+#[test]
+fn a_bend_in_the_window_is_not_folded_into_a_hairpin() {
+    // the line bends on the spur: offsets square to it run over each other on the inside of the bend
+    for (cx, cy) in [(200.0, 200.0), (210.0, 190.0)] {
+        let base = ground(|x, y| 15.0 * (1.0 - ((x - cx) / 30.0).hypot((y - cy) / 30.0)).max(0.0));
+        let bend = vec![stream(
+            1,
+            &[
+                (11, (20.0, 200.0)),
+                (13, (200.0, 200.0)),
+                (12, (330.0, 330.0)),
+            ],
+        )];
+        let (drawn, moved, report) = run(&bend, &base, &[]);
+        assert_eq!(report.moved, 1, "{report:?}");
+        assert_eq!(turns(&reach(&drawn, "1#0").points), 0);
+        let line = &reach(&moved, "1#0").points;
+        assert_eq!(turns(line), 0, "({cx}, {cy}): {line:?}");
+    }
+}
+
+#[test]
+fn a_stream_over_a_spur_on_a_steep_hillside_goes_round_it() {
+    // a hillside of 40 % across the line: the level of a line beside the drawn one is held by the banks below it, which
+    // a programme over single places does not see
+    let base = ground(|x, y| {
+        0.4 * (y - 200.0).clamp(-40.0, 40.0) * ((x - 200.0) / 60.0).abs().min(1.0)
+            + 18.0 * (1.0 - ((x - 200.0) / 30.0).hypot((y - 204.0) / 18.0)).max(0.0)
+    });
+    let (drawn, moved, report) = run(&straight(), &base, &[]);
+    assert_ne!(over(&drawn, "1#0", &base).len(), 0);
+    assert_eq!(report.moved, 1, "{report:?}");
+    let left = over(&moved, "1#0", &base);
+    assert!(left.is_empty(), "{left:?}");
+}
+
+#[test]
+fn a_ford_keeps_its_crossing_where_it_is_drawn() {
+    let base = ground(spur);
+    // a road across the stream on the flank of the spur
+    let across: Vec<Pt> = vec![(185.0, 100.0), (185.0, 300.0)];
+    let drawn = flow_network(&straight(), &[], &base).0;
+    let at = |ford: bool| {
+        let ways = vec![Way {
+            ford,
+            ..roads(&[&across]).remove(0)
+        }];
+        let (moved, report) = move_off_spurs(&drawn, &ways, &base);
+        let line = reach(&moved, "1#0").points.clone();
+        let crossings = lines_cross_at(&line, &across);
+        assert_eq!(crossings.len(), 1, "{ford}: {report:?}");
+        crossings[0]
+    };
+    assert!((at(false).1 - 200.0).abs() > 1.0, "{:?}", at(false));
+    assert!((at(true).1 - 200.0).abs() < 0.1, "{:?}", at(true));
+}
+
+#[test]
+fn a_window_longer_than_the_limit_is_not_searched() {
+    // a narrow ridge along the line for 1100 m: easy to get round, but the window is too long
+    let size = 401_u16;
+    let mut h = Vec::new();
+    for row in 0..size {
+        for col in 0..size {
+            let (x, y) = (f64::from(col) * 4.0, f64::from(row) * 4.0);
+            let ridge =
+                15.0 * (1.0 - ((x - 800.0) / 650.0).powi(8).hypot((y - 800.0) / 14.0)).max(0.0);
+            #[expect(clippy::cast_possible_truncation, reason = "test heights")]
+            h.push((100.0 - 0.01 * x + ridge) as f32);
+        }
+    }
+    let base = Heightmap {
+        size: u32::from(size),
+        cell_m: 4.0,
+        h,
+    };
+    let features = vec![stream(1, &[(11, (20.0, 800.0)), (12, (1580.0, 800.0))])];
+    let (drawn, moved, report) = run(&features, &base, &[]);
+    let long = over(&drawn, "1#0", &base);
+    assert!(
+        long.iter().any(|(a, b)| b - a + 192.0 > SPUR_WINDOW_MAX_M),
+        "{long:?}"
+    );
+    assert_eq!(drawn, moved, "{report:?}");
+    assert_eq!(report.left_no_gain, 1, "{report:?}");
 }

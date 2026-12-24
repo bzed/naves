@@ -35,7 +35,7 @@ use naves_core::corridor::{
     classify_runs, conflicts, crossings, folds, mark_crossing_zones, obstacles_near, solve,
     water_breaks, water_intrusions,
 };
-use naves_core::features::WaterLine;
+use naves_core::features::{Feature, FeatureKind, WaterLine};
 use naves_core::heightmap::Heightmap;
 use naves_core::lot::{LotArea, contains};
 use naves_core::rail::{RAIL_BED_DOUBLE_M, RAIL_BED_SINGLE_M, along_line, point_along};
@@ -1438,6 +1438,44 @@ pub fn members(
         out.push(member);
     }
     out
+}
+
+/// The member a road or a railway of the map is for its room to water, before any stage made a stretch of it: a road as
+/// wide as its family, a track with the bed of its tracks, an abandoned one as the path on its trackbed. `None` for what
+/// is neither.
+#[must_use]
+pub fn way_member(feature: &Feature) -> Option<Member> {
+    let none = [naves_core::roadnet::NO_NODE; 2];
+    match feature.kind {
+        FeatureKind::Road { family, .. } => Some(Member::road(
+            &feature.id,
+            feature.points.clone(),
+            none,
+            family.width_m(),
+            f64::INFINITY,
+        )),
+        FeatureKind::Rail {
+            trackbed_only: true,
+            ..
+        } => Some(Member::trackbed(
+            &feature.id,
+            feature.points.clone(),
+            none,
+            naves_core::rail::TRACKBED_PATH_M,
+        )),
+        FeatureKind::Rail { tracks, .. } => Some(Member::rail(
+            &feature.id,
+            feature.points.clone(),
+            none,
+            if tracks >= 2 {
+                RAIL_BED_DOUBLE_M
+            } else {
+                RAIL_BED_SINGLE_M
+            },
+            f64::INFINITY,
+        )),
+        _ => None,
+    }
 }
 
 /// The cross-section class of a water line (spec 4.3), as [`naves_core::features::water_class`] gives it: a river and

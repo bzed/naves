@@ -108,7 +108,7 @@ use naves_core::water::WATER_CLEARANCE_M;
 use naves_core::water::beds::{BedKind, DeepCut, Moved};
 use naves_core::water::crossings::CrossingCounts;
 use naves_core::water::network::{MovedReach, lines_as_built, moved_reaches};
-use naves_core::water::spurs::SpurMoves;
+use naves_core::water::spurs::{SpurMoves, Way};
 use naves_formats::osm::OsmData;
 use serde::Serialize;
 
@@ -1217,7 +1217,7 @@ fn water_in_reading(
         started.elapsed().as_secs_f64()
     ));
     let started = std::time::Instant::now();
-    let (moved_off, spurs) = off_spurs(&network, &read.features, base);
+    let (moved_off, spurs) = off_spurs(&network, &read.features, &read.ford_ways, base);
     progress(&format!(
         "Water off spurs: {} waterways moved over {:.0} m ({:.2} s)",
         spurs.reaches,
@@ -1236,17 +1236,24 @@ fn water_in_reading(
 }
 
 /// The reaches of `network` that are drawn across a spur moved into lower ground (water plan Task 8b), keeping the
-/// crossings with the roads and railways of `features`.
+/// crossings with the roads and railways of `features` and their room beside them; `ford_ways` are the road ways tagged
+/// `ford`.
 fn off_spurs(
     network: &naves_core::water::network::FlowNetwork,
     features: &[Feature],
+    ford_ways: &BTreeSet<i64>,
     base: &Heightmap,
 ) -> (naves_core::water::network::FlowNetwork, SpurMoves) {
     let _span = tracing::debug_span!("stage.water_spurs").entered();
-    let ways: Vec<&[(f64, f64)]> = features
+    let ways: Vec<Way> = features
         .iter()
-        .filter(|f| matches!(f.kind, FeatureKind::Road { .. } | FeatureKind::Rail { .. }))
-        .map(|f| f.points.as_slice())
+        .filter_map(|f| {
+            let member = crate::corridor_stage::way_member(f)?;
+            Some(Way {
+                member,
+                ford: ford_ways.contains(&f.way_id),
+            })
+        })
         .collect();
     naves_core::water::spurs::move_off_spurs(network, &ways, base)
 }
@@ -11133,7 +11140,7 @@ mod tests {
             nodes: vec![11, 12],
         };
         let drawn = naves_core::water::network::flow_network(&[stream], &[], &base).0;
-        let (network, spurs) = off_spurs(&drawn, &[], &base);
+        let (network, spurs) = off_spurs(&drawn, &[], &BTreeSet::new(), &base);
         assert_eq!(spurs.reaches, 1, "{spurs:?}");
         let input = WaterIn {
             network,

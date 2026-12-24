@@ -5,27 +5,33 @@
 //!
 //! The level of water never rises going downstream, so a line that OpenStreetMap draws over a rise is trenched through
 //! it. A **stretch** is a run of a reach whose own ground stands more than [`SPUR_OVER_M`] above its bank top. Around
-//! each, with a run-out of 48 m either side, a dynamic programme chooses how far to the side of the drawn line
-//! the water runs at every station, at most [`SPUR_MOVE_M`], changing by one step of 2 m at a time, so
-//! that the path is continuous and joins the old line without a kink. No end of a reach moves (a source, a confluence, a
-//! lake end and a node stay), nor does a step or a culvert run. Stretches whose run-outs meet are moved as one; where
-//! that finds nothing, each is tried on its own.
+//! each, with a run-out of 96 m either side, the water is given another line: at stations 4 m apart it runs at an offset
+//! to the side of the drawn one, at most [`SPUR_MOVE_M`], changing by at most 2 m a station and turning no faster, so
+//! that the path joins the old line without a kink. Stretches whose run-outs meet are moved as one; where that finds
+//! nothing, or the window would be longer than [`SPUR_WINDOW_MAX_M`], each is tried on its own.
 //!
-//! The path is taken only where it is a real gain: less height above the bank top and less to cut, no new stretch, and
-//! the level at the end of the run-out at most a quarter of a metre lower than before, so that little further down
-//! changes. Where a stretch stays
-//! over [`SPUR_OVER_M`] the cut must fall to [`SPUR_CUT_GAIN`] of what it was. A path that would gain or lose a
-//! crossing with a road or a railway is not taken; neither is one that enters a lake, a river area or the channel of
-//! another reach, or crosses itself or another reach. A road or a railway it does not cross keeps 8 m beyond
-//! half the channel, so that the corridor step is left the room to keep them apart. A stretch that does not move keeps its trench, which the carve
-//! tells as before.
+//! A dynamic programme over single places proposes a line, but the level the water gets is held by the banks all along
+//! it, which the programme cannot see. So the proposal, and the drawn line itself, are then made better bump by bump on
+//! the level the water would really get, until no bump helps or the search has measured its lines.
 //!
-//! No input makes it panic: a reach of no length or with a point that is no number is left as it is, and ground with no
-//! height is no ground to move to. The same input gives the same output.
+//! No end of a reach moves (a source, a confluence, a lake end and a node stay), nor does a step, a culvert run or the
+//! crossing of a road tagged `ford`. A line is taken only where it is a real gain: less height above the bank top and
+//! less to cut, the level at its end at most a quarter of a metre lower than before, and the cut down to
+//! [`SPUR_CUT_GAIN`] wherever a stretch stays over [`SPUR_OVER_M`]. It has no stretch where there was none, unless the
+//! length over [`SPUR_OVER_M`] falls to half or less and the cut to [`SPUR_CUT_GAIN`]. It gains and loses no crossing
+//! with a road or a railway, enters no lake, river area or channel of another reach, crosses itself and another reach
+//! no more often than before, and turns by more than 60 degrees no more often. A road or a railway it does not cross
+//! keeps the room the corridor step would give the two ([`room`]). A stretch that does not move keeps its trench, which
+//! the carve tells as before.
+//!
+//! No input makes it panic: a reach of no length, of more than 20 000 points or with a point that is no number is left
+//! as it is, and ground with no height is no ground to move to. The same input gives the same output, however many
+//! threads search.
 
+use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
-use crate::corridor::{Channel, Pt};
+use crate::corridor::{Channel, Member, Pt, room};
 use crate::heightmap::Heightmap;
 use crate::rail::point_along;
 use crate::railgraph::nearest_on_segment;
@@ -42,12 +48,38 @@ pub const SPUR_MOVE_M: f64 = 20.0;
 /// How much of the old cut a path may keep at most where it stays over [`SPUR_OVER_M`] somewhere, to be worth it.
 pub const SPUR_CUT_GAIN: f64 = 0.75;
 
-/// The room, beyond half its channel, that the path leaves to a road or a railway it does not cross, in metres: the
-/// half width of the way and the margin the corridor step keeps between them.
-const WAY_ROOM_M: f64 = 8.0;
+/// The longest window that is searched, in metres: a longer one, stretches whose run-outs meet, is taken stretch by
+/// stretch, and a stretch whose own window is longer stays where it is drawn.
+pub const SPUR_WINDOW_MAX_M: f64 = 1000.0;
+
+/// A reach of more points than this is left as it is drawn: the pass would take too long over it.
+const REACH_POINTS_MAX: usize = 20_000;
+
+/// The most lines one search of a window measures.
+const TRIES_MAX: usize = 500;
+
+/// What a metre of height over the bank top, and a metre of a stretch that was not there, weigh in the search against a
+/// cubic metre of cut, and what a metre of level lost at the end does.
+const HEIGHT_COST: f64 = 10.0;
+const NEW_STRETCH_COST: f64 = 100.0;
+const END_COST: f64 = 100_000.0;
+
+/// How many lines of the search are measured side by side.
+const BATCH: usize = 8;
+
+/// A rise or a fall of the offsets: `height` at the station `centre`, running out over `width` stations either side.
+struct Bump {
+    width: usize,
+    height: f64,
+    centre: usize,
+}
+
+/// The widths, in stations either side, and the heights, in metres, of the bumps the search tries.
+const BUMP_WIDTHS: [usize; 5] = [12, 7, 4, 2, 1];
+const BUMP_HEIGHTS_M: [f64; 4] = [8.0, 4.0, 2.0, 1.0];
 
 /// The run-out either side of a stretch in which the path leaves the drawn line and joins it again, in metres.
-const RUNOUT_M: f64 = 48.0;
+const RUNOUT_M: f64 = 96.0;
 
 /// The distance between two stations of the path along the drawn line, at most, in metres.
 const STATION_M: f64 = 4.0;
@@ -71,6 +103,15 @@ const TANGENT_M: f64 = 8.0;
 /// From and to, in metres along a reach.
 type Span = (f64, f64);
 
+/// A road or a railway the water keeps clear of.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Way {
+    /// Its line, and what the corridor step would give it: the room between the two comes from [`room`].
+    pub member: Member,
+    /// Whether it is tagged `ford`: its crossings stay where they are drawn.
+    pub ford: bool,
+}
+
 /// What the pass did to the water of a map.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct SpurMoves {
@@ -91,14 +132,18 @@ pub struct SpurMoves {
 #[must_use]
 pub fn move_off_spurs(
     network: &FlowNetwork,
-    ways: &[&[Pt]],
+    ways: &[Way],
     base: &Heightmap,
 ) -> (FlowNetwork, SpurMoves) {
     let mut out = network.clone();
     let mut report = SpurMoves::default();
     let (levels, _) = water_levels(network, base);
     for index in 0..out.reaches.len() {
-        let Some(reach) = out.reaches.get(index).filter(|r| !r.in_area) else {
+        let Some(reach) = out
+            .reaches
+            .get(index)
+            .filter(|r| !r.in_area && r.points.len() <= REACH_POINTS_MAX)
+        else {
             continue;
         };
         let stretches = stretches_of(reach, &levels, base);
@@ -146,17 +191,25 @@ pub fn move_off_spurs(
                     outcome => Some(outcome.is_some_and(|o| matches!(o, Outcome::Crossing))),
                 }
             };
-            let Some(crossing) = solve(*window, &mut out) else {
-                report.moved += 1;
-                continue;
+            let crossing = if window.1 - window.0 <= SPUR_WINDOW_MAX_M {
+                let Some(crossing) = solve(*window, &mut out) else {
+                    report.moved += 1;
+                    continue;
+                };
+                crossing
+            } else {
+                false
             };
             // the stretches one by one, each up to where the one below it left the line
             let mut limit = window.1;
             let mut any = false;
-            if parts.len() > 1 {
+            if parts.len() > 1 || window.1 - window.0 > SPUR_WINDOW_MAX_M {
                 for &(from, to) in parts.iter().rev() {
                     let part = (from, to.min(limit));
-                    if part.1 - part.0 > STATION_M && solve(part, &mut out).is_none() {
+                    if part.1 - part.0 > STATION_M
+                        && part.1 - part.0 <= SPUR_WINDOW_MAX_M
+                        && solve(part, &mut out).is_none()
+                    {
                         report.moved += 1;
                         limit = from;
                         any = true;
@@ -214,6 +267,9 @@ pub fn stretches_of(reach: &Reach, levels: &Levels, base: &Heightmap) -> Vec<(f6
     out
 }
 
+/// A line that is a gain but adds or loses a crossing.
+struct Lost;
+
 enum Outcome {
     Moved(Box<Reach>, f64),
     Crossing,
@@ -235,6 +291,16 @@ struct Station {
     places: Vec<Option<Place>>,
 }
 
+impl Station {
+    /// Whether the line may run `x` metres to the side here: on the drawn line, or between two places the water may have.
+    fn free(&self, x: f64) -> bool {
+        let side = whole(SPUR_MOVE_M / OFFSET_STEP_M);
+        let o = x / OFFSET_STEP_M + number(side);
+        let here = |o: f64| matches!(self.places.get(whole(o)), Some(Some(_)));
+        x.abs() <= 0.0 || (x.abs() <= SPUR_MOVE_M && here(o.floor()) && here(o.ceil()))
+    }
+}
+
 /// A place a path may stand at.
 struct Place {
     ground: f64,
@@ -243,11 +309,48 @@ struct Place {
     across: Vec<f64>,
 }
 
+/// A place of the drawn line the new line is laid from: how far along it, where, the direction square to it, and the
+/// stations either side with the share of the second.
+struct Peg {
+    s: f64,
+    at: Pt,
+    normal: Pt,
+    before: usize,
+    after: usize,
+    share: f64,
+}
+
+/// What a window holds that a line of it is judged by.
+struct Window<'a> {
+    /// The distances along the drawn line of the stations.
+    at: Vec<f64>,
+    /// The ends, the drawn vertices and the stations.
+    pegs: Vec<Peg>,
+    /// The first station's peg in `pegs` of each station.
+    stations: Vec<usize>,
+    /// The bank top the water has at the start of the window.
+    start: f64,
+    old_line: Vec<(f64, Pt)>,
+    old: Measure,
+    /// The ways near the window, and how often the drawn line crosses each.
+    ways: Vec<(&'a Way, usize)>,
+    /// The other reaches near the window, and how often the drawn line crosses each.
+    reaches: Vec<(&'a Reach, usize)>,
+    /// The drawn point before the window and the one after it, where there is one.
+    before: Option<Pt>,
+    after: Option<Pt>,
+    /// The segments of the drawn line outside the window that are near it.
+    outside: Vec<(Pt, Pt)>,
+    /// The turns over 60 degrees and the self-crossings of the drawn window.
+    turns: usize,
+    tangles: usize,
+}
+
 /// One place to move: the window of `reach` from `window.0` to `window.1` metres along it.
 struct Site<'a> {
     reach: &'a Reach,
     network: &'a FlowNetwork,
-    ways: &'a [&'a [Pt]],
+    ways: &'a [Way],
     base: &'a Heightmap,
     levels: &'a Levels,
     window: (f64, f64),
@@ -274,12 +377,6 @@ impl Site<'_> {
         } else {
             (0.0, 0.0)
         }
-    }
-
-    fn beside(&self, s: f64, offset: f64) -> Pt {
-        let p = point_along(&self.reach.points, s);
-        let n = self.normal(s);
-        (p.0 + n.0 * offset, p.1 + n.1 * offset)
     }
 
     fn bed_half(&self) -> f64 {
@@ -467,48 +564,47 @@ impl Site<'_> {
         Some(out)
     }
 
-    /// The window of the line with the offsets `offsets` at the stations `at`, as (along the drawn line, the point).
-    fn line(&self, at: &[f64], offsets: &[f64]) -> Vec<(f64, Pt)> {
-        let offset_at = |s: f64| {
-            let after = at
-                .partition_point(|&a| a < s)
-                .min(at.len().saturating_sub(1));
-            let before = after.saturating_sub(1);
-            let (Some(&a), Some(&b), Some(&x), Some(&y)) = (
-                at.get(before),
-                at.get(after),
-                offsets.get(before),
-                offsets.get(after),
-            ) else {
-                return 0.0;
-            };
-            if b > a {
-                x + (y - x) * ((s - a) / (b - a)).clamp(0.0, 1.0)
-            } else {
-                y
-            }
-        };
-        let mut places: Vec<f64> = vec![self.window.0, self.window.1];
+    /// The pegs of the window with the stations `at`, and the peg of each station.
+    fn pegs(&self, at: &[f64]) -> (Vec<Peg>, Vec<usize>) {
+        let mut places: Vec<(f64, Option<usize>)> =
+            vec![(self.window.0, None), (self.window.1, None)];
         places.extend(
             vertex_alongs(&self.reach.points)
                 .into_iter()
-                .filter(|&s| s > self.window.0 && s < self.window.1),
+                .filter(|&s| s > self.window.0 && s < self.window.1)
+                .map(|s| (s, None)),
         );
-        // a station is a point of the new line only where the line leaves the drawn one beside it
-        for (index, &s) in at.iter().enumerate() {
-            let beside = [index.saturating_sub(1), index, index + 1]
-                .iter()
-                .any(|&k| offsets.get(k).is_some_and(|x| x.abs() > 0.0));
-            if beside {
-                places.push(s);
-            }
-        }
-        places.sort_by(f64::total_cmp);
-        places.dedup_by(|a, b| (*a - *b).abs() < 0.01);
-        places
+        places.extend(at.iter().enumerate().map(|(k, &s)| (s, Some(k))));
+        // a station first where it lies on a vertex, so that the station is what is kept
+        places.sort_by(|a, b| a.0.total_cmp(&b.0).then(b.1.cmp(&a.1)));
+        places.dedup_by(|a, b| (a.0 - b.0).abs() < 0.01);
+        let mut stations = vec![0; at.len()];
+        let pegs = places
             .into_iter()
-            .map(|s| (s, self.beside(s, offset_at(s))))
-            .collect()
+            .enumerate()
+            .map(|(index, (s, station))| {
+                if let Some(slot) = station.and_then(|k| stations.get_mut(k)) {
+                    *slot = index;
+                }
+                let after = at
+                    .partition_point(|&a| a < s)
+                    .min(at.len().saturating_sub(1));
+                let before = after.saturating_sub(1);
+                let share = match (at.get(before), at.get(after)) {
+                    (Some(&a), Some(&b)) if b > a => ((s - a) / (b - a)).clamp(0.0, 1.0),
+                    _ => 1.0,
+                };
+                Peg {
+                    s,
+                    at: point_along(&self.reach.points, s),
+                    normal: self.normal(s),
+                    before,
+                    after,
+                    share,
+                }
+            })
+            .collect();
+        (pegs, stations)
     }
 
     fn measure(&self, line: &[Pt], start: f64) -> Option<Measure> {
@@ -553,13 +649,10 @@ impl Site<'_> {
         Some(measure)
     }
 
-    /// Whether the line `new` of the window is a real gain over the drawn one.
-    fn gains(&self, old: &Measure, new: &[(f64, Pt)], start: f64) -> bool {
+    /// Where each sample of `now`, measured along `new`, lies along the drawn line, counted for those over the bank in
+    /// no stretch of the drawn one.
+    fn new_over(&self, now: &Measure, new: &[(f64, Pt)]) -> usize {
         let points: Vec<Pt> = new.iter().map(|&(_, p)| p).collect();
-        let Some(now) = self.measure(&points, start) else {
-            return false;
-        };
-        // where each place of the new line lies along the drawn one
         let alongs = vertex_alongs(&points);
         let drawn = |s: f64| {
             let k = alongs
@@ -576,38 +669,108 @@ impl Site<'_> {
                 to
             }
         };
-        let none_new = now.over.iter().all(|&s| {
-            let at = drawn(s);
-            self.stretches
-                .iter()
-                .any(|&(a, b)| at >= a - STATION_M * 2.0 && at <= b + STATION_M * 2.0)
-        });
-        now.excess < old.excess
-            && now.cut < old.cut
-            && none_new
-            && now.end >= old.end - LEVEL_TOL_M
-            && (now.over.is_empty() || now.cut <= SPUR_CUT_GAIN * old.cut)
+        now.over
+            .iter()
+            .filter(|&&s| {
+                let at = drawn(s);
+                !self
+                    .stretches
+                    .iter()
+                    .any(|&(a, b)| at >= a - STATION_M * 2.0 && at <= b + STATION_M * 2.0)
+            })
+            .count()
     }
 
-    #[expect(
-        clippy::too_many_lines,
-        reason = "the tries and the checks of one window read in order"
-    )]
+    /// Whether the measured line `now` is a real gain over the drawn one of the window: less height and cut, the level at
+    /// its end no lower, no stretch where there was none, unless the length over [`SPUR_OVER_M`] falls to half, and the
+    /// cut down to [`SPUR_CUT_GAIN`] wherever a length stays over it.
+    fn gains(&self, old: &Measure, now: &Measure, new: &[(f64, Pt)]) -> bool {
+        let far_less = now.cut <= SPUR_CUT_GAIN * old.cut;
+        now.excess < old.excess
+            && now.cut < old.cut
+            && now.end >= old.end - LEVEL_TOL_M
+            && (now.over.is_empty() || far_less)
+            && (self.new_over(now, new) == 0 || (far_less && now.over.len() * 2 <= old.over.len()))
+    }
+
+    /// What the search makes less: the cut, the height over the bank top, the stretches that were not there, and the
+    /// level lost at the end.
+    fn score(&self, old: &Measure, now: &Measure, new: &[(f64, Pt)]) -> f64 {
+        now.cut
+            + HEIGHT_COST * now.excess
+            + NEW_STRETCH_COST * number(self.new_over(now, new))
+            + END_COST * (old.end - LEVEL_TOL_M - now.end).max(0.0)
+    }
+
+    /// The offsets `from` made better bump by bump: each a smooth rise or fall of a few stations, kept where the line it
+    /// gives breaks no more and scores less. It goes over the widths, the heights and the stations until a whole round
+    /// keeps none, or [`TRIES_MAX`] lines are measured. No randomness: the same window gives the same line.
+    fn search(&self, window: &Window<'_>, stations: &[Station], from: Vec<f64>) -> Vec<f64> {
+        let judge = |x: &[f64]| {
+            let new = line(window, x);
+            let points: Vec<Pt> = new.iter().map(|&(_, p)| p).collect();
+            let now = self.measure(&points, window.start)?;
+            Some((self.score(&window.old, &now, &new), new))
+        };
+        let mut best = from;
+        let Some((mut score, line)) = judge(&best) else {
+            return best;
+        };
+        let mut broken = breaks(window, &line);
+        let round = round_of(best.len());
+        let mut tries = 0;
+        let mut at = 0;
+        let mut kept = false;
+        while tries < TRIES_MAX {
+            if at >= round.len() {
+                if !std::mem::take(&mut kept) {
+                    break;
+                }
+                at = 0;
+            }
+            // several are measured side by side and taken in their order, as one after the other would be: the first
+            // that is kept makes the ones after it start from it, so the threads make no difference to the line
+            let batch: Vec<(usize, Vec<f64>)> = round
+                .iter()
+                .enumerate()
+                .skip(at)
+                .filter_map(|(k, bump)| Some((k, bumped(stations, &best, bump)?)))
+                .take(BATCH.min(TRIES_MAX - tries))
+                .collect();
+            let Some(&(last, _)) = batch.last() else {
+                at = round.len();
+                continue;
+            };
+            let judged: Vec<_> = batch.par_iter().map(|(_, next)| judge(next)).collect();
+            at = last + 1;
+            for ((k, next), judged) in batch.into_iter().zip(judged) {
+                tries += 1;
+                let Some((now, line)) = judged else {
+                    continue;
+                };
+                if broken == 0 && now >= score - 1.0 {
+                    continue;
+                }
+                let count = breaks(window, &line);
+                if count < broken || (count == broken && now < score - 1.0) {
+                    (best, score, broken, kept) = (next, now, count, true);
+                    at = k + 1;
+                    break;
+                }
+            }
+        }
+        best
+    }
+
     fn solve(&self) -> Outcome {
         let (from, to) = self.window;
         let stations = whole((to - from) / STATION_M) + 1;
         let at: Vec<f64> = (0..=stations)
             .map(|k| from + (to - from) * number(k) / number(stations))
             .collect();
-        let old_line = self.line(&at, &vec![0.0; at.len()]);
-        let old_points: Vec<Pt> = old_line.iter().map(|&(_, p)| p).collect();
-        let Some(start) = self.bank(from) else {
+        let Some(window) = self.survey(at) else {
             return Outcome::NoGain;
         };
-        let Some(old) = self.measure(&old_points, start) else {
-            return Outcome::NoGain;
-        };
-
         let length = self.reach.length_m();
         // the ends of the window stay by themselves, and with them the ends of the reach
         let mut held: Vec<(f64, f64)> = Vec::new();
@@ -617,109 +780,79 @@ impl Site<'_> {
         for &(a, b) in &self.reach.culverts {
             held.push((a * length - 5.0, b * length + 5.0));
         }
-        let bounds = bounds_of(&old_points, SPUR_MOVE_M + 40.0);
-        let near: Vec<(&Reach, f64)> = self
-            .network
+        let old_points: Vec<Pt> = window.old_line.iter().map(|&(_, p)| p).collect();
+        let around = |way: &Way| {
+            lines_cross_at(&old_points, &way.member.line)
+                .into_iter()
+                .map(|p| {
+                    let s = along_of(&self.reach.points, p);
+                    (s - 10.0, s + 10.0)
+                })
+                .collect::<Vec<_>>()
+        };
+        // a ford is found again only near where it is drawn, so its crossing stays
+        held.extend(
+            window
+                .ways
+                .iter()
+                .filter(|(way, _)| way.ford)
+                .flat_map(|&(way, _)| around(way)),
+        );
+        // what the path comes no nearer to than it lies now: the channel of another reach, and the room of a road or a
+        // railway it does not cross
+        let rooms: Vec<(&[Pt], f64)> = window
             .reaches
             .iter()
-            .filter(|other| other.id != self.reach.id && overlaps(bounds, &other.points))
-            .map(|other| {
+            .map(|&(other, _)| {
                 (
-                    other,
+                    other.points.as_slice(),
                     f64::midpoint(self.reach.channel.top_m(), other.channel.top_m()),
                 )
             })
+            .chain(
+                window
+                    .ways
+                    .iter()
+                    .filter(|&&(_, n)| n == 0)
+                    .map(|&(way, _)| (way.member.line.as_slice(), self.room_to(way))),
+            )
             .collect();
         // the lakes near the window: asking every lake of the map about every place is most of the time of the pass
+        let bounds = bounds_of(&old_points, SPUR_MOVE_M + 40.0);
         let lakes: Vec<&Lake> = self
             .network
             .lakes
             .iter()
             .filter(|lake| overlaps(bounds, &lake.outline))
             .collect();
-        let ways: Vec<&[Pt]> = self
-            .ways
-            .iter()
-            .copied()
-            .filter(|way| overlaps(bounds, way))
-            .collect();
-        let crossed: Vec<usize> = ways
-            .iter()
-            .map(|way| lines_cross_at(&old_points, way).len())
-            .collect();
-        // what the path comes no nearer to than it lies now: the channel of another reach, and the room of a road or a
-        // railway it does not cross
-        let rooms: Vec<(&[Pt], f64)> = near
-            .iter()
-            .map(|&(other, clear)| (other.points.as_slice(), clear))
-            .chain(
-                ways.iter()
-                    .zip(&crossed)
-                    .filter(|&(_, &n)| n == 0)
-                    .map(|(way, _)| (*way, self.reach.channel.top_m() / 2.0 + WAY_ROOM_M)),
-            )
-            .collect();
-        // where the line crosses a way, the second try stays put
-        let at_crossings: Vec<(f64, f64)> = ways
-            .iter()
-            .flat_map(|way| lines_cross_at(&old_points, way))
-            .map(|p| {
-                let s = along_of(&self.reach.points, p);
-                (s - 10.0, s + 10.0)
-            })
-            .collect();
 
         let mut crossing = false;
         for keep_crossings in [false, true] {
+            if keep_crossings && !crossing {
+                break;
+            }
             let mut held = held.clone();
             if keep_crossings {
-                held.extend(at_crossings.iter().copied());
+                held.extend(window.ways.iter().flat_map(|&(way, _)| around(way)));
             }
-            let stations = self.places(&at, &held, &rooms, &lakes);
-            for most in [SPUR_MOVE_M, 14.0, 8.0] {
-                let Some(offsets) = self.path(&stations, most) else {
-                    continue;
-                };
-                if offsets.iter().all(|x| x.abs() <= 0.0) {
-                    continue;
-                }
-                let new = self.line(&at, &offsets);
-                if !self.gains(&old, &new, start) {
-                    continue;
-                }
-                let points: Vec<Pt> = new.iter().map(|&(_, p)| p).collect();
-                if ways
-                    .iter()
-                    .zip(&crossed)
-                    .any(|(way, &n)| lines_cross_at(&points, way).len() != n)
-                {
-                    crossing = true;
-                    continue;
-                }
-                if near.iter().any(|&(other, _)| {
-                    lines_cross_at(&points, &other.points).len()
-                        > lines_cross_at(&old_points, &other.points).len()
-                }) {
-                    continue;
-                }
-                let Some(next) = self.rebuilt(&points) else {
-                    continue;
-                };
-                if self_crossings(&next.points) > self_crossings(&self.reach.points) {
-                    continue;
-                }
-                let left: f64 = new
-                    .windows(2)
-                    .filter_map(|pair| match pair {
-                        &[(a, p), (b, q)] => {
-                            let mid = point_along(&self.reach.points, f64::midpoint(a, b));
-                            let here = (f64::midpoint(p.0, q.0), f64::midpoint(p.1, q.1));
-                            ((here.0 - mid.0).hypot(here.1 - mid.1) > 0.5)
-                                .then(|| (q.0 - p.0).hypot(q.1 - p.1))
+            let stations = self.places(&window.at, &held, &rooms, &lakes);
+            // the drawn line, and the line of the programme where there is one
+            let mut starts = vec![vec![0.0; window.at.len()]];
+            starts.extend(self.path(&stations, SPUR_MOVE_M));
+            let mut best: Option<(f64, Reach, f64)> = None;
+            for start in starts {
+                let offsets = self.search(&window, &stations, start);
+                match self.judged(&window, &offsets) {
+                    Some(Ok(found)) => {
+                        if best.as_ref().is_none_or(|b| found.0 < b.0) {
+                            best = Some(found);
                         }
-                        _ => None,
-                    })
-                    .sum();
+                    }
+                    Some(Err(Lost)) => crossing = true,
+                    None => {}
+                }
+            }
+            if let Some((_, next, left)) = best {
                 return Outcome::Moved(Box::new(next), left);
             }
         }
@@ -728,6 +861,146 @@ impl Site<'_> {
         } else {
             Outcome::NoGain
         }
+    }
+
+    /// What the offsets give, where their line is a real gain that breaks nothing: its score, the reach and the metres
+    /// that left the drawn line. `Err` where it is a gain but adds or loses a crossing with a way.
+    fn judged(
+        &self,
+        window: &Window<'_>,
+        offsets: &[f64],
+    ) -> Option<Result<(f64, Reach, f64), Lost>> {
+        if offsets.iter().all(|x| x.abs() <= 0.0) {
+            return None;
+        }
+        let new = line(window, offsets);
+        let points: Vec<Pt> = new.iter().map(|&(_, p)| p).collect();
+        let now = self.measure(&points, window.start)?;
+        if !self.gains(&window.old, &now, &new) {
+            return None;
+        }
+        if window
+            .ways
+            .iter()
+            .any(|&(way, n)| lines_cross_at(&points, &way.member.line).len() != n)
+        {
+            return Some(Err(Lost));
+        }
+        if breaks(window, &new) > 0 {
+            return None;
+        }
+        let score = self.score(&window.old, &now, &new);
+        Some(Ok((score, self.rebuilt(&points)?, self.length_left(&new))))
+    }
+
+    /// How much of the line `new` of the window leaves the drawn one, in metres.
+    fn length_left(&self, new: &[(f64, Pt)]) -> f64 {
+        new.windows(2)
+            .filter_map(|pair| match pair {
+                &[(a, p), (b, q)] => {
+                    let mid = point_along(&self.reach.points, f64::midpoint(a, b));
+                    let here = (f64::midpoint(p.0, q.0), f64::midpoint(p.1, q.1));
+                    ((here.0 - mid.0).hypot(here.1 - mid.1) > 0.5)
+                        .then(|| (q.0 - p.0).hypot(q.1 - p.1))
+                }
+                _ => None,
+            })
+            .sum()
+    }
+
+    /// The room the corridor step keeps between the centre lines of `way` and of this water, where one stands above the
+    /// other as far as it counts.
+    fn room_to(&self, way: &Way) -> f64 {
+        let water = Member::water(
+            &self.reach.id,
+            Vec::new(),
+            self.reach.nodes,
+            self.reach.channel,
+            self.reach.class,
+        );
+        let mut most = 0.0_f64;
+        for dz in [-1000.0, 1000.0] {
+            for left in [false, true] {
+                most = most
+                    .max(room(&way.member, 0.0, &water, 0.0, left, dz))
+                    .max(room(&water, 0.0, &way.member, 0.0, left, dz));
+            }
+        }
+        most
+    }
+
+    /// What the window with the stations `at` is judged by; `None` where the water has no level there.
+    fn survey(&self, at: Vec<f64>) -> Option<Window<'_>> {
+        let (from, to) = self.window;
+        let (pegs, stations) = self.pegs(&at);
+        let alongs = vertex_alongs(&self.reach.points);
+        let outer = |keep: &dyn Fn(f64) -> bool, last: bool| {
+            let mut found = self
+                .reach
+                .points
+                .iter()
+                .zip(&alongs)
+                .filter(|&(_, &s)| keep(s))
+                .map(|(&p, _)| p);
+            if last { found.last() } else { found.next() }
+        };
+        let before = outer(&|s| s < from - 0.01, true);
+        let after = outer(&|s| s > to + 0.01, false);
+        let old_line: Vec<(f64, Pt)> = pegs
+            .iter()
+            .filter(|peg| {
+                alongs.iter().any(|&s| (s - peg.s).abs() < 0.01) || peg.s <= from || peg.s >= to
+            })
+            .map(|peg| (peg.s, peg.at))
+            .collect();
+        let old_points: Vec<Pt> = old_line.iter().map(|&(_, p)| p).collect();
+        let start = self.bank(from)?;
+        let old = self.measure(&old_points, start)?;
+        let bounds = bounds_of(&old_points, SPUR_MOVE_M + 40.0);
+        let near = |a: Pt, b: Pt| overlaps(bounds, &[a, b]);
+        let outside: Vec<(Pt, Pt)> = self
+            .reach
+            .points
+            .windows(2)
+            .zip(alongs.windows(2))
+            .filter_map(|(pair, s)| match (pair, s) {
+                (&[a, b], &[low, high]) if (high <= from || low >= to) && near(a, b) => {
+                    Some((a, b))
+                }
+                _ => None,
+            })
+            .collect();
+        let ways = self
+            .ways
+            .iter()
+            .filter(|way| overlaps(bounds, &way.member.line))
+            .map(|way| (way, lines_cross_at(&old_points, &way.member.line).len()))
+            .collect();
+        let reaches = self
+            .network
+            .reaches
+            .iter()
+            .filter(|other| other.id != self.reach.id && overlaps(bounds, &other.points))
+            .map(|other| (other, lines_cross_at(&old_points, &other.points).len()))
+            .collect();
+        let mut window = Window {
+            at,
+            pegs,
+            stations,
+            start,
+            old_line,
+            old,
+            ways,
+            reaches,
+            before,
+            after,
+            outside,
+            turns: 0,
+            tangles: 0,
+        };
+        window.turns = turns(&window, &old_points);
+        window.tangles = tangles(&window, &old_points);
+        Some(window)
     }
 
     /// The reach with `window` in place of its window, its steps and culverts at the same places.
@@ -782,6 +1055,176 @@ impl Site<'_> {
     }
 }
 
+/// Whether the line turns by more than 60 degrees at `here`, coming from `from` and going on to `to`.
+fn sharp(from: Pt, here: Pt, to: Pt) -> bool {
+    let u = (here.0 - from.0, here.1 - from.1);
+    let v = (to.0 - here.0, to.1 - here.1);
+    let lengths = u.0.hypot(u.1) * v.0.hypot(v.1);
+    lengths > 0.0 && (u.0 * v.0 + u.1 * v.1) < 0.5 * lengths
+}
+
+/// The turns over 60 degrees of the window line `points`, with those at its ends.
+fn turns(window: &Window<'_>, points: &[Pt]) -> usize {
+    let all: Vec<Pt> = window
+        .before
+        .into_iter()
+        .chain(points.iter().copied())
+        .chain(window.after)
+        .collect();
+    all.windows(3)
+        .filter(|w| matches!(w, &[a, b, c] if sharp(*a, *b, *c)))
+        .count()
+}
+
+/// How many pairs of segments that are no neighbours cross or touch, where one of the two is of the window line `points`
+/// and the other of it or of the drawn line near it.
+fn tangles(window: &Window<'_>, points: &[Pt]) -> usize {
+    let segments: Vec<(Pt, Pt)> = points
+        .windows(2)
+        .filter_map(|pair| match pair {
+            &[a, b] => Some((a, b)),
+            _ => None,
+        })
+        .collect();
+    let apart = |a: Pt, b: Pt| (a.0 - b.0).hypot(a.1 - b.1) > 1e-6;
+    segments
+        .iter()
+        .enumerate()
+        .map(|(i, &(a, b))| {
+            let own = segments
+                .iter()
+                .skip(i + 2)
+                .filter(|&&(c, d)| touches(a, b, c, d))
+                .count();
+            // the segment next to the window shares a point with its first or its last
+            let rest = window
+                .outside
+                .iter()
+                .filter(|&&(c, d)| {
+                    apart(a, d) && apart(b, c) && apart(a, c) && apart(b, d) && touches(a, b, c, d)
+                })
+                .count();
+            own + rest
+        })
+        .sum()
+}
+
+/// What the line `new` breaks that no line may: a crossing with a way or a reach gained or lost, more turns over 60
+/// degrees or more crossings of itself than the drawn line has.
+fn breaks(window: &Window<'_>, new: &[(f64, Pt)]) -> usize {
+    let points: Vec<Pt> = new.iter().map(|&(_, p)| p).collect();
+    let ways: usize = window
+        .ways
+        .iter()
+        .map(|&(way, n)| lines_cross_at(&points, &way.member.line).len().abs_diff(n))
+        .sum();
+    let reaches: usize = window
+        .reaches
+        .iter()
+        .map(|&(other, n)| {
+            lines_cross_at(&points, &other.points)
+                .len()
+                .saturating_sub(n)
+        })
+        .sum();
+    ways + reaches
+        + turns(window, &points).saturating_sub(window.turns)
+        + tangles(window, &points).saturating_sub(window.tangles)
+}
+
+/// The window of the line with the offsets `offsets` at its stations, as (along the drawn line, the point), with the
+/// points taken out at which a moved part would fold back on itself, on the inside of a bend.
+fn line(window: &Window<'_>, offsets: &[f64]) -> Vec<(f64, Pt)> {
+    let offset = |k: usize| offsets.get(k).copied().unwrap_or(0.0);
+    let mut station = window.stations.iter().enumerate().peekable();
+    let mut out: Vec<(f64, Pt, bool)> = Vec::with_capacity(window.pegs.len());
+    for (index, peg) in window.pegs.iter().enumerate() {
+        let x = offset(peg.before) + (offset(peg.after) - offset(peg.before)) * peg.share;
+        // a station that is no vertex is a point of the new line only where the line leaves the drawn one beside it
+        let mut plain = true;
+        while let Some(&(k, &at)) = station.peek() {
+            if at > index {
+                break;
+            }
+            station.next();
+            if at == index {
+                plain = [k.saturating_sub(1), k, k + 1]
+                    .iter()
+                    .any(|&k| offset(k).abs() > 0.0);
+            }
+        }
+        let ends = index == 0 || index + 1 == window.pegs.len();
+        if plain || ends {
+            let p = (peg.at.0 + peg.normal.0 * x, peg.at.1 + peg.normal.1 * x);
+            out.push((peg.s, p, x.abs() > 0.01));
+        }
+    }
+    let mut index = 1;
+    while index + 1 < out.len() {
+        let folds = matches!(
+            (out.get(index - 1), out.get(index), out.get(index + 1)),
+            (Some(a), Some(b), Some(c)) if b.2 && sharp(a.1, b.1, c.1)
+        );
+        if folds {
+            out.remove(index);
+            index = index.saturating_sub(1).max(1);
+        } else {
+            index += 1;
+        }
+    }
+    out.into_iter().map(|(s, p, _)| (s, p)).collect()
+}
+
+/// One round of bumps over `count` stations: the widths, the heights, the stations, a rise and a fall.
+fn round_of(count: usize) -> Vec<Bump> {
+    let mut round: Vec<Bump> = Vec::new();
+    for width in BUMP_WIDTHS {
+        for height in BUMP_HEIGHTS_M {
+            for centre in (1..count.saturating_sub(1)).step_by(width.div_ceil(2)) {
+                round.extend([height, -height].map(|height| Bump {
+                    width,
+                    height,
+                    centre,
+                }));
+            }
+        }
+    }
+    round
+}
+
+/// `best` with `bump` on it, or `None` where that takes a place the water may not have or a turn too sharp.
+fn bumped(stations: &[Station], best: &[f64], bump: &Bump) -> Option<Vec<f64>> {
+    let count = best.len();
+    let mut next = best.to_vec();
+    let low = bump.centre.saturating_sub(bump.width);
+    let mut may = true;
+    for (k, x) in next
+        .iter_mut()
+        .enumerate()
+        .skip(low)
+        .take(2 * bump.width + 1)
+    {
+        if k == 0 || k + 1 >= count {
+            continue;
+        }
+        let apart = number(k.abs_diff(bump.centre)) / number(bump.width + 1);
+        *x += bump.height * f64::midpoint(1.0, (std::f64::consts::PI * apart).cos());
+        may &= stations.get(k).is_some_and(|station| station.free(*x));
+    }
+    (may && gentle(&next)).then_some(next)
+}
+
+/// Whether the offsets `x` start and end on the line, move by one step a station and change that step by no more.
+fn gentle(x: &[f64]) -> bool {
+    let ends = x.first().is_none_or(|x| x.abs() <= 0.0) && x.last().is_none_or(|x| x.abs() <= 0.0);
+    let step = OFFSET_STEP_M + 0.01;
+    ends && x
+        .windows(2)
+        .all(|p| matches!(p, &[a, b] if (b - a).abs() <= step))
+        && x.windows(3)
+            .all(|p| matches!(p, &[a, b, c] if (a - 2.0 * b + c).abs() <= step))
+}
+
 /// How far along `points` each of its vertices lies.
 fn vertex_alongs(points: &[Pt]) -> Vec<f64> {
     let mut met = 0.0;
@@ -826,28 +1269,6 @@ fn touches(a: Pt, b: Pt, c: Pt, d: Pt) -> bool {
         && c.0.min(d.0) <= a.0.max(b.0)
         && a.1.min(b.1) <= c.1.max(d.1)
         && c.1.min(d.1) <= a.1.max(b.1)
-}
-
-/// How many pairs of segments of `line` that are no neighbours cross or touch.
-fn self_crossings(line: &[Pt]) -> usize {
-    let segments: Vec<(Pt, Pt)> = line
-        .windows(2)
-        .filter_map(|pair| match pair {
-            &[a, b] => Some((a, b)),
-            _ => None,
-        })
-        .collect();
-    segments
-        .iter()
-        .enumerate()
-        .map(|(i, &(a, b))| {
-            segments
-                .iter()
-                .skip(i + 2)
-                .filter(|&&(c, d)| touches(a, b, c, d))
-                .count()
-        })
-        .sum()
 }
 
 /// The box of `line`, wider by `margin` on every side: least x, least y, greatest x, greatest y.
@@ -967,9 +1388,64 @@ mod tests {
                 (230.0, (250.0, 200.0)),
                 (260.0, (280.0, 200.0)),
             ];
-            site.gains(&old, &new, start)
+            let points: Vec<Pt> = new.iter().map(|&(_, p)| p).collect();
+            let now = site.measure(&points, start).expect("the moved line");
+            site.gains(&old, &now, &new)
         };
         assert!(gains(0.0));
         assert!(!gains(3.0));
+    }
+
+    /// A stretch where there was none is taken only where the length over the limit falls to half or less and the cut to
+    /// three quarters.
+    #[test]
+    fn a_new_stretch_needs_half_the_length_over_the_limit_and_less_cut() {
+        let line: Vec<Pt> = vec![(20.0, 200.0), (380.0, 200.0)];
+        let reach = Reach {
+            id: "1#0".to_owned(),
+            class: WaterClass::Stream,
+            points: line,
+            channel: Channel::of(WaterClass::Stream, None),
+            nodes: [1, 2],
+            in_area: false,
+            downstream: None,
+            steps: Vec::new(),
+            culverts: Vec::new(),
+            cut: false,
+        };
+        let network = FlowNetwork {
+            reaches: vec![reach.clone()],
+            lakes: Vec::new(),
+            confluences: Vec::new(),
+        };
+        let base = Heightmap {
+            size: 101,
+            cell_m: 4.0,
+            h: vec![0.0; 101 * 101],
+        };
+        let (levels, _) = water_levels(&network, &base);
+        let site = Site {
+            reach: &reach,
+            network: &network,
+            ways: &[],
+            base: &base,
+            levels: &levels,
+            window: (0.0, 360.0),
+            stretches: &[(100.0, 140.0)],
+        };
+        let measure = |over: &[(u32, u32)], cut: f64, excess: f64| Measure {
+            excess,
+            cut,
+            over: over
+                .iter()
+                .flat_map(|&(a, b)| (a..b).map(f64::from))
+                .collect(),
+            end: 0.0,
+        };
+        let new = [(0.0, (20.0, 200.0)), (360.0, (380.0, 200.0))];
+        let old = measure(&[(100, 140)], 1000.0, 100.0);
+        assert!(site.gains(&old, &measure(&[(250, 270)], 750.0, 50.0), &new));
+        assert!(!site.gains(&old, &measure(&[(250, 271)], 750.0, 50.0), &new));
+        assert!(!site.gains(&old, &measure(&[(250, 270)], 760.0, 50.0), &new));
     }
 }
