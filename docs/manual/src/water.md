@@ -71,6 +71,12 @@ A road, a track and a lot keep the ground they stand on and one terrain cell on 
 that ends at the shoulder: it is narrower there, and a waterway drawn under a road for a stretch shows no water along it
 (`hidden` in the [measures](#measures)).
 
+Once the roads are built, the water comes down under them: where a road, track or lot lies lower than the river, stream or
+lake that reaches it, the water is taken down to 10 cm under it, a river or stream by at most 2 m and a lake by at most
+1 m. The water below such a place stays that low until the ground falls to it. For a road that lies further under a lake,
+the lake keeps its level and loses its water around the road instead: the ground there is not dug. What still stands on a
+road is a `road_in_water`.
+
 ## Crossings
 
 A road or railway that crosses the water gets a bridge from OpenStreetMap, a bridge that Náves adds (a river) or a

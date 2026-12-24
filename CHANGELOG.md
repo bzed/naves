@@ -13,6 +13,10 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- **Water comes down under the roads** (with the water stage, which is still off): the levels are solved a second time
+  once the roads, tracks and lots are built, and keep 10 cm under those that lie lower, a river or stream by at most 2 m
+  and a lake by at most 1 m. A lake that would have to go deeper keeps its level and has no water around the road.
+
 - **Roads keep their own ground beside water** (with the water stage, which is still off): no bed, bank or lake is dug or
   held under a road, a track or a lot and one terrain cell on either side, so that a road beside a stream is no longer
   tilted into it. A ford and the ground under a bridge stay the water's. `rail_in_water` tells the water that lies on a

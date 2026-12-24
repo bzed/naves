@@ -65,7 +65,7 @@ pub use clamp::{
     LOWER_MIN_M, LOWER_STATION_M, LOWER_STATIONS_MAX, lowered_levels, lowered_surface,
 };
 pub(crate) use lakes::lake_leaks;
-pub use lakes::{Frame, LAKE_LEAK_MIN_AREA_M2, LakePlanes, Plane, lake_planes};
+pub use lakes::{Frame, LAKE_LEAK_MIN_AREA_M2, LakePlanes, Plane, lake_planes, lake_planes_beside};
 
 use std::collections::{BTreeMap, BTreeSet};
 

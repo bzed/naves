@@ -329,7 +329,7 @@ pub fn carve_beside(
     }
     for lake in &net.lakes {
         bed.water(&lake.id, BedKind::Lake);
-        dig_lake(base, lake, levels, depth, cell, &mut bed);
+        dig_lake(base, lake, levels, depth, planes, &mut bed);
     }
     // a plane only raises ground, and which lake's it is is not told
     bed.water("", BedKind::Lake);
@@ -1640,9 +1640,10 @@ fn dig_lake(
     lake: &Lake,
     levels: &Levels,
     depth_m: f64,
-    cell: f64,
+    planes: &LakePlanes,
     bed: &mut Bed<'_>,
 ) {
+    let cell = f64::from(base.cell_m);
     let Some(&level) = levels.lake_level.get(&lake.id) else {
         return;
     };
@@ -1694,7 +1695,8 @@ fn dig_lake(
                 .get(&vertex)
                 .map_or(depth_m, |distance| shore_depth(*distance, depth_m));
             deepest_m = deepest_m.max(reached);
-            if bed.keeps(vertex) {
+            let p = (f64::from(col) * cell, f64::from(row) * cell);
+            if bed.keeps(vertex) || planes.is_left_out(&lake.id, p) {
                 continue;
             }
             // what the lake digs is the water's ground, held against the roads and the rails as a channel's bed is

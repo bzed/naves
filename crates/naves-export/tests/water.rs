@@ -1232,7 +1232,8 @@ fn a_road_and_a_track_that_end_in_a_river_keep_their_ground_in_a_grid_build() {
 #[test]
 fn a_road_across_the_pit_of_a_lake_stands_over_its_water_in_a_grid_build() {
     // The road crosses a hollow of 496.25 m that the lake fills up to 500 m. The road's own ground is the road's, so the
-    // solve builds it up over the water, which stands beside it.
+    // solve builds it up over the hollow, and the lake comes down by up to a metre to the road, so the road stands over the
+    // water beside it.
     let (_dir, env, proj) = setup();
     let mut p = common::project_water_lake_pit(&proj);
     p.roads.height_solve = naves_core::project::HeightSolve::Grid;
@@ -1254,10 +1255,16 @@ fn a_road_across_the_pit_of_a_lake_stands_over_its_water_in_a_grid_build() {
         let at = in_the_build(&frame, x, 500.0);
         let height = f64::from(on.heightmap.sample(at.0, at.1).height);
         assert!(
-            (499.9..=501.5).contains(&height),
-            "the road at x = {x} is {height:.2} m, and the lake 500 m"
+            (498.9..=501.5).contains(&height),
+            "the road at x = {x} is {height:.2} m, and the lake was 500 m"
         );
     }
+    let wet: Vec<_> = on
+        .violations
+        .iter()
+        .filter(|v| v.rule == Rule::RoadInWater && v.message.contains("lies under"))
+        .collect();
+    assert!(wet.is_empty(), "{wet:?}");
 }
 
 #[test]

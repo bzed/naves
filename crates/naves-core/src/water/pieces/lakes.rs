@@ -27,6 +27,8 @@ use crate::heightmap::Heightmap;
 use crate::validate::{Rule, Violation};
 use crate::water::levels::Levels;
 use crate::water::network::{FlowNetwork, Lake};
+use crate::water::stands::Stand;
+use crate::water::wet::WET_MIN_M;
 
 /// How much ground a lake may leave under its water outside its outline before it is reported, in square metres (fix
 /// round 1, part B): a few vertices of a ragged shore are no finding.
@@ -93,7 +95,7 @@ impl Plane {
     }
 
     /// The box of the map the square lies in, as (low corner, high corner).
-    fn map_box(&self) -> (Pt, Pt) {
+    pub(crate) fn map_box(&self) -> (Pt, Pt) {
         let frame = Frame::new(self.yaw);
         let half = self.side_m.abs() / 2.0;
         let mut lo = (f64::INFINITY, f64::INFINITY);
@@ -121,6 +123,9 @@ pub struct LakePlanes {
     /// Every vertex a plane raises, by its index in [`Heightmap::h`], with the height it is raised to, in ascending
     /// vertex order. A vertex whose raise would take more than [`LAKE_RAISE_MAX_M`] is not in it.
     pub raised: BTreeMap<usize, f64>,
+    /// The squares left out because a road, a track or a lot in them lies under the level of the lake: where no other plane
+    /// lies, the ground keeps its height and no bed is dug.
+    pub left_out: Vec<Plane>,
     /// What a reader should know: a lake covered only as far as [`LAKE_PLANES_MAX`] allows, and a catalog with no plane model.
     pub warnings: Vec<String>,
 }
@@ -129,6 +134,15 @@ impl LakePlanes {
     /// The squares of `lake`, in the order of the plan.
     pub fn of_lake<'a>(&'a self, lake: &'a str) -> impl Iterator<Item = &'a Plane> {
         self.planes.iter().filter(move |plane| plane.lake == lake)
+    }
+
+    /// Whether the point `p` of `lake` has lost its water to a road, a track or a lot.
+    #[must_use]
+    pub fn is_left_out(&self, lake: &str, p: Pt) -> bool {
+        self.left_out
+            .iter()
+            .any(|plane| plane.lake == lake && plane.holds(p))
+            && !self.of_lake(lake).any(|plane| plane.holds(p))
     }
 
     /// Whether it holds no plane at all.
@@ -433,6 +447,9 @@ struct Layout<'a> {
     rings: Vec<Vec<Pt>>,
     /// The far edge of the map, in metres.
     reach: f64,
+    /// The roads, tracks and lots around the lake that lie under its level, in the frame, each with how far to either side
+    /// it has to be dry.
+    low: Vec<(Pt, f64)>,
 }
 
 /// Whether the segment from `a` to `b` meets the box from `lo` to `hi`.
@@ -502,10 +519,20 @@ impl Layout<'_> {
             .fold(0.0, f64::max)
     }
 
+    /// Whether the water of the square would lie on a road, a track or a lot.
+    fn floods(&self, square: Square) -> bool {
+        let half = square.side / 2.0;
+        self.low.iter().any(|&((x, y), beside)| {
+            (x - square.centre.0).abs() <= half + beside
+                && (y - square.centre.1).abs() <= half + beside
+        })
+    }
+
     /// Adds the squares that cover `square` to `out`: itself, or four of half its side where a raise would take more than
-    /// [`LAKE_RAISE_MAX_M`] and the quarters stay no smaller than [`LAKE_PLANE_MIN_SIDE_M`]. A square that touches no water
-    /// is dropped, and so is one off the map.
-    fn refine(&self, square: Square, out: &mut Vec<Square>) {
+    /// [`LAKE_RAISE_MAX_M`] or a road lies under the water, and the quarters stay no smaller than
+    /// [`LAKE_PLANE_MIN_SIDE_M`]. A square that touches no water is dropped, and so is one off the map; the smallest one
+    /// with a road under its water goes to `left_out`.
+    fn refine(&self, square: Square, out: &mut Vec<Square>, left_out: &mut Vec<Square>) {
         if !self.meets_map(square) || !self.touches_water(square) {
             return;
         }
@@ -513,7 +540,8 @@ impl Layout<'_> {
         // each quarter is a square of half the side plus the overlap, centred a quarter of the parent out: the four of them
         // cover their parent and no more than that
         let child = half + LAKE_PLANE_OVERLAP_M;
-        if self.worst_need(square) > LAKE_RAISE_MAX_M
+        let floods = self.floods(square);
+        if (floods || self.worst_need(square) > LAKE_RAISE_MAX_M)
             && child >= LAKE_PLANE_MIN_SIDE_M
             && child < square.side
         {
@@ -530,11 +558,16 @@ impl Layout<'_> {
                         side: child,
                     },
                     out,
+                    left_out,
                 );
             }
             return;
         }
-        out.push(square);
+        if floods {
+            left_out.push(square);
+        } else {
+            out.push(square);
+        }
     }
 }
 
@@ -578,7 +611,7 @@ impl Grid {
 
 /// The planes of one lake at `level`, added to `plan`: the squares that cover it, their raise, and a warning where the cap
 /// of [`LAKE_PLANES_MAX`] is met.
-fn plan_lake(base: &Heightmap, lake: &Lake, level: f64, plan: &mut LakePlanes) {
+fn plan_lake(base: &Heightmap, lake: &Lake, level: f64, stands: &[Stand], plan: &mut LakePlanes) {
     let reach = f64::from(base.size.saturating_sub(1)) * f64::from(base.cell_m);
     let Some(rect) = narrowest_rectangle(&lake.outline) else {
         return;
@@ -596,6 +629,15 @@ fn plan_lake(base: &Heightmap, lake: &Lake, level: f64, plan: &mut LakePlanes) {
                 .collect()
         })
         .collect();
+    let low = stands
+        .iter()
+        .filter(|stand| stand.height_m - WET_MIN_M < level)
+        .map(|stand| (frame.to_frame(stand.at), stand.half_m))
+        .filter(|&((x, y), beside)| {
+            (x - rect.centre.0).abs() <= rect.width / 2.0 + LAKE_PLANE_SIDE_M + beside
+                && (y - rect.centre.1).abs() <= rect.height / 2.0 + LAKE_PLANE_SIDE_M + beside
+        })
+        .collect();
     let layout = Layout {
         base,
         lake,
@@ -605,6 +647,7 @@ fn plan_lake(base: &Heightmap, lake: &Lake, level: f64, plan: &mut LakePlanes) {
         mask,
         rings,
         reach,
+        low,
     };
     let Some(Grid {
         across,
@@ -616,6 +659,7 @@ fn plan_lake(base: &Heightmap, lake: &Lake, level: f64, plan: &mut LakePlanes) {
         return;
     };
     let mut kept: Vec<Square> = Vec::new();
+    let mut left_out: Vec<Square> = Vec::new();
     'rows: for row in r0..=r1 {
         for column in c0..=c1 {
             if plan.planes.len().saturating_add(kept.len()) >= LAKE_PLANES_MAX {
@@ -630,9 +674,14 @@ fn plan_lake(base: &Heightmap, lake: &Lake, level: f64, plan: &mut LakePlanes) {
                 centre: (across.at(column), along.at(row)),
                 side: LAKE_PLANE_SIDE_M,
             };
-            layout.refine(square, &mut kept);
+            layout.refine(square, &mut kept, &mut left_out);
         }
     }
+    plan.left_out
+        .extend(left_out.into_iter().map(|square| Plane {
+            lake: lake.id.clone(),
+            ..layout.plane(square)
+        }));
     kept.truncate(LAKE_PLANES_MAX.saturating_sub(plan.planes.len()));
     for square in kept {
         let mut plane = layout.plane(square);
@@ -662,6 +711,20 @@ pub fn lake_planes(
     levels: &Levels,
     catalog: &PieceCatalog,
 ) -> LakePlanes {
+    lake_planes_beside(base, net, levels, catalog, &[])
+}
+
+/// [`lake_planes`] beside the roads, tracks and lots that are built: a plane that would lie on one of `stands` under the
+/// level of the lake is split down to the smallest square and left out there ([`LakePlanes::left_out`]), so that the lake is
+/// smaller and the road dry.
+#[must_use]
+pub fn lake_planes_beside(
+    base: &Heightmap,
+    net: &FlowNetwork,
+    levels: &Levels,
+    catalog: &PieceCatalog,
+    stands: &[Stand],
+) -> LakePlanes {
     let _span = tracing::debug_span!("fn.water.lake_planes").entered();
     let mut plan = LakePlanes::default();
     if !readable(base) {
@@ -686,7 +749,7 @@ pub fn lake_planes(
     }
     for lake in net.lakes.iter().filter(|lake| wanted(lake)) {
         if let Some(&level) = levels.lake_level.get(&lake.id) {
-            plan_lake(base, lake, level, &mut plan);
+            plan_lake(base, lake, level, stands, &mut plan);
         }
     }
     plan

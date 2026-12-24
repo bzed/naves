@@ -394,29 +394,48 @@ pub fn footprint(
             }
         }
     }
-    let last = grid.size.saturating_sub(1);
-    for area in areas.iter().filter(|area| area_is_finite(area)) {
-        let Some((low, high)) = area_bounds(area) else {
-            continue;
-        };
-        let span = |low: f64, high: f64| {
-            grid.nearest(low - beside_m).saturating_sub(1)
-                ..=(grid.nearest(high + beside_m) + 1).min(last)
-        };
-        for row in span(low.1, high.1) {
-            for col in span(low.0, high.0) {
-                let vertex = row * grid.size + col;
-                let p = grid.position(vertex);
-                if (area.surface.contains(p)
-                    || area_edge_distance(&area.surface.polygons, p) <= beside_m)
-                    && let Some(flag) = on.get_mut(vertex)
-                {
-                    *flag = true;
-                }
+    for area in areas {
+        for vertex in vertices_of_area(area, grid, beside_m) {
+            if let Some(flag) = on.get_mut(vertex) {
+                *flag = true;
             }
         }
     }
     on
+}
+
+/// The vertices in the lot `area` and within `beside_m` metres of it.
+fn vertices_of_area(area: &AreaPatch, grid: Grid, beside_m: f64) -> Vec<usize> {
+    let Some((low, high)) = area_bounds(area).filter(|_| area_is_finite(area)) else {
+        return Vec::new();
+    };
+    let last = grid.size.saturating_sub(1);
+    let span = |low: f64, high: f64| {
+        grid.nearest(low - beside_m).saturating_sub(1)
+            ..=(grid.nearest(high + beside_m) + 1).min(last)
+    };
+    span(low.1, high.1)
+        .flat_map(|row| span(low.0, high.0).map(move |col| row * grid.size + col))
+        .filter(|&vertex| {
+            let p = grid.position(vertex);
+            area.surface.contains(p) || area_edge_distance(&area.surface.polygons, p) <= beside_m
+        })
+        .collect()
+}
+
+/// The places of the vertices of `base` in the lot `area`, with their ground.
+pub(crate) fn area_vertices(area: &AreaPatch, base: &Heightmap) -> Vec<((f64, f64), f64)> {
+    let grid = Grid::new(
+        usize::try_from(base.size).unwrap_or(0),
+        f64::from(base.cell_m),
+    );
+    if grid.size == 0 || !(grid.cell.is_finite() && grid.cell > 0.0) {
+        return Vec::new();
+    }
+    vertices_of_area(area, grid, 0.0)
+        .into_iter()
+        .filter_map(|vertex| Some((grid.position(vertex), f64::from(*base.h.get(vertex)?))))
+        .collect()
 }
 
 /// A vertex under a bridge's deck, or within one and a half cells of its width: what it is held to.

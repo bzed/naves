@@ -71,6 +71,7 @@ use crate::validate::{Rule, Violation};
 use crate::water::BANK_FREEBOARD_M;
 use crate::water::beds::BANK_BUILD_MAX_M;
 use crate::water::network::{FlowNetwork, NodeRef, Reach};
+use crate::water::stands::Caps;
 
 /// How often the terrain is sampled along a reach, in metres: fine enough to find a scarp, coarse enough for a whole
 /// map's water to stay a few hundred thousand samples (water plan Task 4).
@@ -204,13 +205,34 @@ pub(crate) fn profile_along(
 /// a surface as well.
 #[must_use]
 pub fn water_levels(net: &FlowNetwork, base: &Heightmap) -> (Levels, Vec<Violation>) {
+    water_levels_under(net, base, &Caps::default())
+}
+
+/// [`water_levels`] with the water kept under the roads that are built: no bank top stands over `caps` where they say, and
+/// no lake over its own. It is the same solve, so the water still never rises on its way, and what lies downstream of a
+/// lowered place starts from there; a map with no cap gets the levels of [`water_levels`].
+///
+/// `caps` are made from the levels of the same `net` on the same `base`, whose knots they name. The start of an outflow is
+/// its lake's level, which has a cap of its own.
+#[must_use]
+pub fn water_levels_under(
+    net: &FlowNetwork,
+    base: &Heightmap,
+    caps: &Caps,
+) -> (Levels, Vec<Violation>) {
     let medians = lake_medians(net, base);
     let mut levels = Levels::default();
     let mut found: Vec<Violation> = Vec::new();
     let mut fits: Vec<Option<Fit>> = net
         .reaches
         .iter()
-        .map(|reach| Fit::of(reach, base))
+        .map(|reach| {
+            let mut fit = Fit::of(reach, base)?;
+            if let Some(caps) = caps.reaches.get(&reach.id) {
+                fit.caps.clone_from(caps);
+            }
+            Some(fit)
+        })
         .collect();
     let arriving = arriving_at(net);
     let into = into_lakes(net);
@@ -233,7 +255,8 @@ pub fn water_levels(net: &FlowNetwork, base: &Heightmap) -> (Levels, Vec<Violati
                     .reduce(f64::min);
                 let level = lowest
                     .map_or(median, |lowest| median.min(lowest - BANK_FREEBOARD_M))
-                    .max(median - LAKE_LOWER_MAX_M);
+                    .max(median - LAKE_LOWER_MAX_M)
+                    .min(caps.lakes.get(&lake.id).copied().unwrap_or(f64::INFINITY));
                 levels.lake_level.insert(lake.id.clone(), level);
             }
             Step::Reach(index) => {
@@ -244,6 +267,14 @@ pub fn water_levels(net: &FlowNetwork, base: &Heightmap) -> (Levels, Vec<Violati
                 let Some(fit) = fits.get_mut(index).and_then(Option::as_mut) else {
                     continue;
                 };
+                let from_lake = start_lake.get(index).copied().flatten().is_some();
+                let start = start.map(|start| {
+                    if from_lake {
+                        start
+                    } else {
+                        fit.under(0, start)
+                    }
+                });
                 if let Some(start) = start.filter(|start| start.is_finite()) {
                     fit.solve(start);
                 }
@@ -795,6 +826,8 @@ struct Fit {
     /// The ground at each knot, filled where the terrain model had no height for it; empty for a reach it has no height
     /// along at all.
     ground: Vec<f64>,
+    /// The highest bank top at each knot for the roads that are built ([`Caps`]); empty where nothing caps the reach.
+    caps: Vec<f64>,
     /// The bank top as the solve makes it, once [`Fit::solve`] has run.
     bank: Vec<f64>,
 }
@@ -820,8 +853,14 @@ impl Fit {
         Some(Fit {
             along,
             ground,
+            caps: Vec::new(),
             bank: Vec::new(),
         })
+    }
+
+    /// `height`, or the cap of the knot `index` where that is lower.
+    fn under(&self, index: usize, height: f64) -> f64 {
+        self.caps.get(index).map_or(height, |cap| height.min(*cap))
     }
 
     /// Whether the terrain model has no height along the reach.
@@ -847,7 +886,12 @@ impl Fit {
         let count = self.along.len();
         if self.is_dark() {
             // no ground to follow: the water is carried flat at the level it starts at
-            self.bank = vec![start; count];
+            self.bank = (0..count)
+                .scan(start, |level, index| {
+                    *level = self.under(index, *level);
+                    Some(*level)
+                })
+                .collect();
             return;
         }
         let mut bank: Vec<f64> = Vec::with_capacity(count);
@@ -855,7 +899,7 @@ impl Fit {
         for index in 1..count {
             let ground = self.ground.get(index).copied().unwrap_or(start);
             let above = bank.last().copied().unwrap_or(start);
-            bank.push(above.min(ground));
+            bank.push(self.under(index, above.min(ground)));
         }
         self.bank = bank;
     }

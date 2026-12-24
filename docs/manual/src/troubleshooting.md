@@ -966,6 +966,9 @@ as `road_in_water` too, with a message that says so.
 A road, a lot and a track keep the ground they stand on, with one terrain cell on either side: no bed, bank or lake is
 dug or held there, so a stream drawn close beside a road ends at the road's shoulder and gets narrower, and one drawn under
 it shows no water there. Only a ford and the ground under a bridge are the water's.
+The water also comes down for a road, lot or track that lies below it, a river or stream by at most 2 m and a lake by at
+most 1 m ([water](water.md#beside-roads-tracks-and-lots)). What is still told lies deeper than that, or beside the end of a
+bridge; draw the road or the water apart in OpenStreetMap, or shape the ground by hand.
 `rail_in_water` tells the same of a track, and also a track whose height is below the bank top beside it, because a track
 is never raised for water. A road that runs beside a river or stream without crossing it
 is held at or above the bank top, and no higher above it than the slope to the bank takes; this gives way to the road's own

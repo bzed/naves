@@ -153,7 +153,7 @@ pub struct WetRun {
 }
 
 /// The places along the segment from `a` to `b`, the middles of steps of at most [`STEP_M`], with the length of a step.
-fn steps(a: Pt, b: Pt) -> (f64, impl Iterator<Item = Pt>) {
+pub(super) fn steps(a: Pt, b: Pt) -> (f64, impl Iterator<Item = Pt>) {
     let length = (b.0 - a.0).hypot(b.1 - a.1);
     let count = if length.is_finite() && length > 0.0 {
         (length / STEP_M).ceil().clamp(1.0, STEPS_MAX)

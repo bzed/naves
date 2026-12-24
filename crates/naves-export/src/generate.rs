@@ -1370,6 +1370,59 @@ fn water_plan(
     }
 }
 
+/// Takes the water of `plan` down under the roads, tracks and lots that are built (`built` strips and `lots`): the levels
+/// are solved again with the caps they put on them ([`naves_core::water::stands`]), and the planes of the lakes laid on
+/// those. The road of a ford is in the water on purpose and caps nothing there.
+///
+/// The heights of the roads are solved before, tied to the first levels, and do not change.
+fn lower_under_roads(
+    plan: &mut WaterPlan,
+    built: &[RoadStrip],
+    lots: &[AreaPatch],
+    base: &Heightmap,
+    catalog: &PieceCatalog,
+    progress: &dyn Fn(&str),
+) {
+    use naves_core::water::stands::{
+        Caps, LAKE_LOWER_FOR_ROADS_M, REACH_LOWER_MAX_M, stands_of_lots, stands_of_strips,
+    };
+    let _span = tracing::debug_span!("stage.water_under_roads").entered();
+    let cell = f64::from(base.cell_m);
+    let mut stands = stands_of_strips(built);
+    stands.extend(stands_of_lots(lots, base));
+    stands.retain(|stand| {
+        !plan
+            .fords
+            .iter()
+            .any(|ford| ford.holds_within(stand.at, 2.0 * cell))
+    });
+    let caps = Caps::of(
+        &plan.network,
+        &plan.levels,
+        &plan.planes,
+        &stands,
+        cell,
+        (REACH_LOWER_MAX_M, LAKE_LOWER_FOR_ROADS_M),
+    );
+    let (levels, findings) =
+        naves_core::water::levels::water_levels_under(&plan.network, base, &caps);
+    progress(&format!(
+        "Water under the roads: {} reaches and {} lakes taken down",
+        caps.reaches.len(),
+        caps.lakes.len()
+    ));
+    plan.planes = naves_core::water::pieces::lake_planes_beside(
+        base,
+        &plan.network,
+        &levels,
+        catalog,
+        &stands,
+    );
+    plan.levels = levels;
+    plan.findings.retain(|f| f.rule != Rule::WaterwayUphill);
+    plan.findings.extend(findings);
+}
+
 /// Classifies the crossings of the roads of `graph` and the rails of `rails` with the water of `plan` (water plan Task
 /// 7): the crossings and the fords the height solves read. `features` are the roads and rails of the map.
 fn cross_water(
@@ -8171,6 +8224,9 @@ fn place_roads(
         .and_then(|(track, ..)| track.as_ref())
         .map(|track| track.bed_strips(&track.strips, true))
         .unwrap_or_default();
+    if let (Some(water), Some(catalog)) = (no_roads_water.as_mut(), no_roads_catalog.as_ref()) {
+        lower_under_roads(water, &tracks_alone, &[], base, catalog, progress);
+    }
     let dug = Dug::dig(no_roads_water, base, (&tracks_alone, &[]), progress);
     if !has_roads {
         let under = dug
@@ -8299,7 +8355,11 @@ fn place_roads(
                 .flat_map(|track| track.bed_strips(&track.strips, true)),
         )
         .collect();
-    let dug = Dug::dig(plan.water, base, (&built, &lot_patches), progress);
+    let mut plan_water = plan.water;
+    if let Some(water) = plan_water.as_mut() {
+        lower_under_roads(water, &built, &lot_patches, base, &catalog, progress);
+    }
+    let dug = Dug::dig(plan_water, base, (&built, &lot_patches), progress);
     // what the height solves hold: the hand's vertices and the beds', and the beds apart from them
     let held_beds: Vec<bool> = if dug.water().is_empty() {
         Vec::new()
