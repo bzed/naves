@@ -576,6 +576,25 @@ Each entry has exactly one of `workshop_id` and `folder`, no mod is listed twice
 with a mod that is not on your computer opens all the same: the mod is marked as missing, and the models placed from it
 stay in `edits/objects.toml` as they are.
 
+`naves build` (and the Build button and the MCP `build` tool) finds the mods the same way and declares them:
+
+- `requiredAddons` of the world's `config.cpp` gets the `CfgPatches` classes of every archive that a placed model is
+  taken from, after the addons every world has, the game's first and then the mods' in the order of `[[mods]]`. An
+  archive of a mod without `CfgPatches` is a warning.
+- `build/mods.json` lists the mods players need, in the order of `[[mods]]`, and notes every chosen mod that nothing is
+  taken from. It is written only while the project chooses mods, and holds no path of your computer:
+
+  ```json
+  {
+    "mods": [{ "workshop_id": 1559212036, "name": "Community Framework" }],
+    "notes": ["the mod Tents is chosen but no model of it is used"]
+  }
+  ```
+
+  A mod from a folder has `folder` in place of `workshop_id`. The build prints the same list.
+- A placed model that nothing holds stops the build when a chosen mod is missing or gives no models (see
+  [Troubleshooting](troubleshooting.md#mods)). A missing mod that nothing needs is only a note.
+
 ## `edits/overrides.toml`
 
 The old file of `edits/objects.toml` below: it is still read, so an existing project keeps working, and an entry of

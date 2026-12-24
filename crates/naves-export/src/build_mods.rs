@@ -1,0 +1,356 @@
+// SPDX-FileCopyrightText: 2026 Bernd Zeimetz <bernd@bzed.de>
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+//! What a build does with the mods of its project: find them, say which one a model that is nowhere may be of, and
+//! declare what the world needs of the archives its models come from (`requiredAddons` and `build/mods.json`).
+//!
+//! A project without mods and a world without a model from [`crate::staged_models`] read no file of the game here.
+
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
+
+use naves_core::edits::{ObjectAction, ObjectEdits};
+use naves_core::modref::ModRef;
+use naves_core::project::Project;
+use serde::Serialize;
+
+use crate::build::{BuildError, LostMod};
+use crate::catalog_read::{CatalogReadError, in_road_catalog_folder};
+use crate::game_files::GameFiles;
+use crate::model_catalog::{
+    Listed, MissingMod, ResolvedMod, Unusable, UnusableMod, files_of, patches_of, resolve_mods,
+};
+use crate::tools::Tools;
+
+/// The longest `CfgPatches` class name that is written into the config.
+const MAX_ADDON_CHARS: usize = 128;
+/// The most addons that the models of a world add to `requiredAddons`.
+const MAX_ADDONS: usize = 1000;
+
+/// The source key and the name of an archive inside its source.
+pub(crate) type Archive = (String, String);
+
+/// The mods of the project as they are on this machine.
+#[derive(Default)]
+pub(crate) struct Chosen {
+    mods: Vec<ModRef>,
+    resolved: Vec<ResolvedMod>,
+    missing: Vec<MissingMod>,
+    unusable: Vec<UnusableMod>,
+    /// The folder of each mod that was listed, with its source key.
+    keys: Vec<(PathBuf, String)>,
+    /// The files of the game and the mods, until the staging takes them.
+    files: Option<GameFiles>,
+    /// What went wrong while listing the files.
+    pub(crate) warnings: Vec<String>,
+}
+
+/// What the world needs of the archives its models come from.
+#[derive(Default)]
+pub(crate) struct Declared {
+    /// The `CfgPatches` classes of the archives, in load order.
+    pub(crate) addons: Vec<String>,
+    pub(crate) warnings: Vec<String>,
+    /// The content of `build/mods.json`; `None` for a project without mods.
+    pub(crate) list: Option<ModList>,
+}
+
+/// `build/mods.json`: no path of this machine and no time.
+#[derive(Debug, Serialize)]
+pub(crate) struct ModList {
+    /// The mods players need, in load order.
+    mods: Vec<Needed>,
+    /// The chosen mods that no model comes from.
+    notes: Vec<String>,
+}
+
+#[derive(Debug, Serialize)]
+struct Needed {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    workshop_id: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    folder: Option<String>,
+    name: String,
+}
+
+impl ModList {
+    /// The lines the build prints.
+    pub(crate) fn lines(&self) -> Vec<String> {
+        let needed = self.mods.iter().map(|one| {
+            let from = match (one.workshop_id, &one.folder) {
+                (Some(id), _) => format!(" (Workshop {id})"),
+                (None, Some(folder)) => format!(" (folder {folder})"),
+                (None, None) => String::new(),
+            };
+            format!("players need the mod {}{from}", one.name)
+        });
+        needed
+            .chain(self.notes.iter().map(|note| format!("note: {note}")))
+            .collect()
+    }
+}
+
+/// `the mod`, its name and the Workshop id.
+fn called(one: &ModRef) -> String {
+    match one.workshop_id {
+        Some(id) => format!("the mod {} (Workshop {id})", one.name),
+        None => format!("the mod {}", one.name),
+    }
+}
+
+/// Whether `name` can stand in the config as it is.
+fn is_class_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= MAX_ADDON_CHARS
+        && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+}
+
+/// The models that `edits/objects.toml` names.
+fn edit_models(edits: &ObjectEdits) -> BTreeSet<&str> {
+    let placed = edits.models.iter().map(|m| m.model.as_str());
+    let replaced = edits.objects.iter().filter_map(|o| match &o.edit {
+        ObjectAction::Replaced { model } => Some(model.as_str()),
+        ObjectAction::Moved { .. } | ObjectAction::Deleted => None,
+    });
+    let bridges = edits.bridges.iter().map(|b| b.model.as_str());
+    placed.chain(replaced).chain(bridges).collect()
+}
+
+impl Chosen {
+    /// Finds the mods of `project` and lists their files and the game's; nothing is read without mods.
+    ///
+    /// # Errors
+    ///
+    /// The game's files cannot be listed.
+    pub(crate) fn open(project: &Project, tools: &Tools) -> Result<Self, CatalogReadError> {
+        if project.mods.is_empty() {
+            return Ok(Self::default());
+        }
+        let (resolved, missing) = resolve_mods(&project.mods, &tools.mods);
+        let Listed {
+            files,
+            warnings,
+            unusable,
+            keys,
+        } = files_of(&tools.binarize.dayz, &resolved)?;
+        Ok(Self {
+            mods: project.mods.clone(),
+            resolved,
+            missing,
+            unusable,
+            keys,
+            files: Some(files),
+            warnings,
+        })
+    }
+
+    /// The files of the game and the mods; without mods they are listed now.
+    ///
+    /// # Errors
+    ///
+    /// The game's files cannot be listed.
+    pub(crate) fn take_files(
+        &mut self,
+        tools: &Tools,
+    ) -> Result<(GameFiles, Vec<String>), CatalogReadError> {
+        match self.files.take() {
+            // their warnings are in `self.warnings`
+            Some(files) => Ok((files, Vec::new())),
+            None => GameFiles::open(&tools.binarize.dayz, &[]),
+        }
+    }
+
+    /// Why the chosen mod `one` is not on this machine.
+    fn missing_of(&self, one: &ModRef) -> Option<&MissingMod> {
+        self.missing
+            .iter()
+            .find(|m| m.workshop_id == one.workshop_id && m.folder == one.folder)
+    }
+
+    /// The folder of the chosen mod `one`, when it is there.
+    fn dir_of(&self, one: &ModRef) -> Option<&Path> {
+        // the resolved mods are the chosen ones without the missing ones, in order
+        let found = self.mods.iter().filter(|m| self.missing_of(m).is_none());
+        found
+            .zip(&self.resolved)
+            .find(|(m, _)| *m == one)
+            .map(|(_, resolved)| resolved.dir.as_path())
+    }
+
+    fn unusable_of(&self, one: &ModRef) -> Option<&Unusable> {
+        let dir = self.dir_of(one)?;
+        self.unusable.iter().find(|u| u.dir == dir).map(|u| &u.why)
+    }
+
+    /// The chosen mods that give no models.
+    pub(crate) fn lost(&self) -> Vec<LostMod> {
+        self.mods
+            .iter()
+            .filter_map(|one| {
+                let text = if let Some(missing) = self.missing_of(one) {
+                    missing.to_string()
+                } else {
+                    let why = self.unusable_of(one)?;
+                    let get = one.workshop_id.map_or_else(String::new, |id| {
+                        format!(
+                            "; get it at https://steamcommunity.com/sharedfiles/filedetails/?id={id}"
+                        )
+                    });
+                    format!("{} gives no models: {why}{get}", called(one))
+                };
+                Some(LostMod {
+                    name: one.name.clone(),
+                    workshop_id: one.workshop_id,
+                    text,
+                })
+            })
+            .collect()
+    }
+
+    /// Fails early for a placed model that no archive holds while a chosen mod gives no models.
+    ///
+    /// # Errors
+    ///
+    /// [`BuildError::MissingMod`].
+    pub(crate) fn check_edits(&self, project_dir: &Path) -> Result<(), BuildError> {
+        let lost = self.lost();
+        let Some(files) = &self.files else {
+            return Ok(());
+        };
+        if lost.is_empty() {
+            return Ok(());
+        }
+        // a file that cannot be read is read again by the generation, which reports it
+        let Ok(edits) = ObjectEdits::load(project_dir) else {
+            return Ok(());
+        };
+        let nowhere = edit_models(&edits).into_iter().find(|model| {
+            // the road catalog reads its models from the server
+            let key = model.replace('/', "\\").to_ascii_lowercase();
+            files.get(model).is_none() && !in_road_catalog_folder(&key)
+        });
+        match nowhere {
+            Some(model) => Err(BuildError::MissingMod {
+                model: model.to_string(),
+                mods: lost,
+            }),
+            None => Ok(()),
+        }
+    }
+
+    /// What the world declares for the `archives` its models were taken from.
+    ///
+    /// # Errors
+    ///
+    /// The game's files cannot be listed.
+    pub(crate) fn declare(
+        &self,
+        archives: &BTreeSet<Archive>,
+        tools: &Tools,
+    ) -> Result<Declared, CatalogReadError> {
+        let mut declared = Declared::default();
+        if !archives.is_empty() {
+            self.addons(archives, tools, &mut declared)?;
+        }
+        if !self.mods.is_empty() {
+            declared.list = Some(self.list(archives));
+        }
+        Ok(declared)
+    }
+
+    fn addons(
+        &self,
+        archives: &BTreeSet<Archive>,
+        tools: &Tools,
+        declared: &mut Declared,
+    ) -> Result<(), CatalogReadError> {
+        let sources: BTreeSet<&str> = archives.iter().map(|(source, _)| source.as_str()).collect();
+        let (parts, warnings) = patches_of(
+            &tools.binarize.dayz,
+            &self.resolved,
+            &sources,
+            &tools.cache_dir.join("catalog"),
+        )?;
+        declared.warnings.extend(warnings);
+        let mut without: BTreeSet<&Archive> = archives.iter().collect();
+        let mut seen = BTreeSet::new();
+        for part in parts {
+            let Some(archive) = archives.iter().find(|(source, pbo)| {
+                *source == part.source && pbo.eq_ignore_ascii_case(&part.pbo)
+            }) else {
+                continue;
+            };
+            for name in part.provides {
+                if !is_class_name(&name) {
+                    continue;
+                }
+                without.remove(archive);
+                if seen.len() < MAX_ADDONS && seen.insert(name.to_ascii_lowercase()) {
+                    declared.addons.push(name);
+                }
+            }
+        }
+        // the game loads its own addons anyway, so only those of a mod are worth telling
+        for (source, pbo) in without {
+            if let Some(one) = self
+                .mods
+                .iter()
+                .find(|one| self.key_of(one) == Some(source))
+            {
+                declared.warnings.push(format!(
+                    "{}: {pbo} has no CfgPatches, so the config's requiredAddons cannot name it",
+                    called(one)
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    fn key_of(&self, one: &ModRef) -> Option<&String> {
+        let dir = self.dir_of(one)?;
+        self.keys
+            .iter()
+            .find(|(folder, _)| folder == dir)
+            .map(|(_, key)| key)
+    }
+
+    fn list(&self, archives: &BTreeSet<Archive>) -> ModList {
+        let mut list = ModList {
+            mods: Vec::new(),
+            notes: Vec::new(),
+        };
+        let mut told = BTreeSet::new();
+        for one in &self.mods {
+            // a mod that is chosen twice is told once
+            if !told.insert((one.workshop_id, one.folder.clone())) {
+                continue;
+            }
+            let used = self
+                .key_of(one)
+                .is_some_and(|key| archives.iter().any(|(source, _)| source == key));
+            if used {
+                list.mods.push(Needed {
+                    workshop_id: one.workshop_id,
+                    folder: one.folder.clone(),
+                    name: one.name.clone(),
+                });
+                continue;
+            }
+            let why = if let Some(missing) = self.missing_of(one) {
+                format!("; it is missing: {}", missing.reason())
+            } else {
+                match self.unusable_of(one) {
+                    Some(Unusable::NoPbo) => format!("; {}", Unusable::NoPbo),
+                    // the reason has paths of this machine: it is among the build's warnings
+                    Some(Unusable::Unreadable(_)) => "; it cannot be read".to_string(),
+                    None => String::new(),
+                }
+            };
+            list.notes.push(format!(
+                "{} is chosen but no model of it is used{why}",
+                called(one)
+            ));
+        }
+        list
+    }
+}

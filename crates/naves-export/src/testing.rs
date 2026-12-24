@@ -17,6 +17,7 @@ use dayzmake_core::navmesh::testing::synthetic_world;
 use dayzmake_core::pbo::{PBO, PackOptions};
 use dayzmake_core::warning::Warnings;
 
+use crate::model_catalog::ModPlaces;
 use crate::tools::{BinarizeBridge, Tools};
 
 /// The fake `proton`: creates the prefix, then writes an `OPRW` world for every world below `P:`.
@@ -236,6 +237,7 @@ impl FakeEnv {
         Tools {
             dayz_server: self.server.clone(),
             cache_dir: self.root.join("cache"),
+            mods: ModPlaces::of(std::slice::from_ref(&self.steam), None),
             binarize: BinarizeBridge {
                 steam_root: self.steam.clone(),
                 dayz_tools: common.join("DayZ Tools"),

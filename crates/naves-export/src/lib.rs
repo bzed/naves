@@ -6,6 +6,7 @@
 pub mod blend;
 pub mod bridge;
 pub mod build;
+mod build_mods;
 pub mod catalog_read;
 pub mod config;
 pub mod corridor_stage;

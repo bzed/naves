@@ -1881,6 +1881,12 @@ fn build_json(out: &BuildOutput, progress: &[String]) -> serde_json::Value {
     if let (Some(edits), Some(object)) = (&out.edits, value.as_object_mut()) {
         object.insert("edits".to_string(), serde_json::Value::from(edits.clone()));
     }
+    if let (false, Some(object)) = (out.mods.is_empty(), value.as_object_mut()) {
+        object.insert(
+            "mods".to_string(),
+            serde_json::Value::from(out.mods.clone()),
+        );
+    }
     value
 }
 
@@ -2010,6 +2016,7 @@ mod tests {
             mod_dir: PathBuf::from("/mod"),
             mission_dir: PathBuf::from("/mission"),
             warnings: vec!["a warning".to_string()],
+            mods: Vec::new(),
             bridges: vec!["a bridge".to_string()],
             planning: None,
             smoothing: None,

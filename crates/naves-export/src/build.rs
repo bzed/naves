@@ -48,12 +48,12 @@ use naves_formats::wrp8::{EditableWorld, WorldObject};
 use rayon::prelude::*;
 
 use crate::bridge::copy_tree;
+use crate::build_mods::{Chosen, ModList};
 use crate::catalog_read::{
     CatalogReadError, ROADS_FOLDER, find_ci, in_road_catalog_folder, road_catalog, unpack_roads,
     unpack_used,
 };
-use crate::config::{navmesh_seed, prefix, world_config_with};
-use crate::game_files::GameFiles;
+use crate::config::{navmesh_seed, prefix, world_config_declaring};
 use crate::generate::{Generated, Stages};
 use crate::layers::{LayerSet, build_layers, climate_materials, missing_world_pack};
 use crate::mission::{MissionError, write_mission};
@@ -96,6 +96,20 @@ pub struct BuildOutput {
     pub lots: Option<String>,
     /// One line on what the hand-made road edits did; `None` when there is nothing to say (no edits, no findings).
     pub edits: Option<String>,
+    /// The mods players need, one line each, then a `note:` line for every chosen mod that no model comes from;
+    /// empty for a project without mods.
+    pub mods: Vec<String>,
+}
+
+/// A chosen mod that gives the build no models, although a model of the world may be its.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LostMod {
+    /// The name of the mod in the project.
+    pub name: String,
+    /// The Workshop id, when the mod has one.
+    pub workshop_id: Option<u64>,
+    /// The mod, why it gives no models and where to get it, as one sentence.
+    pub text: String,
 }
 
 /// Errors from the build.
@@ -122,6 +136,17 @@ pub enum BuildError {
     /// The road pieces of the game cannot be read.
     #[error(transparent)]
     Catalog(#[from] CatalogReadError),
+    /// A model is in no archive, and a chosen mod is missing or gives no models, so it may be that mod's.
+    #[error(
+        "the model {model} is in no archive of the game or of the chosen mods that can be read; {}",
+        mods.iter().map(|m| m.text.as_str()).collect::<Vec<_>>().join("; ")
+    )]
+    MissingMod {
+        /// The path of the model.
+        model: String,
+        /// The chosen mods that give no models.
+        mods: Vec<LostMod>,
+    },
     /// A model of the world cannot be given to binarize.
     #[error(transparent)]
     Model(#[from] ModelError),
@@ -453,6 +478,7 @@ fn stage_world(
     objects: Vec<WorldObject>,
     road_models: bool,
     extra_addons: &[&str],
+    model_addons: &[String],
     names: &[PlaceName],
 ) -> Result<(), BuildError> {
     let world_dir = &layout.world_dir;
@@ -472,7 +498,7 @@ fn stage_world(
     write_file(&world_dir.join(format!("{}.wrp", layout.world)), &wrp)?;
     write_file(
         &world_dir.join("config.cpp"),
-        world_config_with(
+        world_config_declaring(
             project,
             heightmap,
             road_models,
@@ -483,6 +509,7 @@ fn stage_world(
                 .copied()
                 .chain(extra_addons.iter().copied())
                 .collect::<Vec<_>>(),
+            model_addons,
         )
         .as_bytes(),
     )?;
@@ -1784,6 +1811,7 @@ fn put_models(
     road_models: bool,
     models: &BTreeSet<String>,
     plants: &BTreeSet<String>,
+    chosen: &mut Chosen,
 ) -> Result<(GameModels, Vec<String>), BuildError> {
     let drive = layout.staging.join("P");
     let mut on_drive = GameModels {
@@ -1810,10 +1838,16 @@ fn put_models(
     let plants: Vec<&str> = plants.iter().map(String::as_str).collect();
     unpack_plants(&tools.dayz_server, &plants, &drive)?;
     // every other model of the world, from whichever archive holds it
-    let (staged, warnings) =
-        StagedModels::write(&drive, models.iter().map(String::as_str), || {
-            GameFiles::open(&tools.binarize.dayz, &[])
-        })?;
+    let lost = chosen.lost();
+    let (staged, warnings) = StagedModels::write(&drive, models.iter().map(String::as_str), || {
+        chosen.take_files(tools)
+    })
+    .map_err(|why| match why {
+        ModelError::NotFound { model } if !lost.is_empty() => {
+            BuildError::MissingMod { model, mods: lost }
+        }
+        why => why.into(),
+    })?;
     on_drive.staged = staged;
     Ok((on_drive, warnings))
 }
@@ -1839,6 +1873,7 @@ fn ready_world(
     layout: &Layout,
     tools: &Tools,
     generated: &mut Generated,
+    chosen: &mut Chosen,
 ) -> Result<ReadyWorld, BuildError> {
     let WorldParts {
         has_roads,
@@ -1852,7 +1887,7 @@ fn ready_world(
         std::mem::take(&mut generated.vegetation_heights),
         std::mem::take(&mut generated.vegetation_tilts),
     );
-    let (on_drive, warnings) = put_models(layout, tools, road_models, &models, &plants)?;
+    let (on_drive, warnings) = put_models(layout, tools, road_models, &models, &plants, chosen)?;
     let centres = centres_of(&layout.staging.join("P"), tools, &generated.objects)?;
     let objects = world_objects(
         &generated.objects,
@@ -1921,6 +1956,23 @@ pub fn build(
     progress: &dyn Fn(&str),
 ) -> Result<BuildOutput, BuildError> {
     build_with(project_dir, tools, Stages::DEFAULT, progress)
+}
+
+/// `build/mods.json`, the mods players need; the file of an earlier build goes when the project has no mods.
+fn write_mod_list(project_dir: &Path, list: Option<&ModList>) -> Result<(), BuildError> {
+    let path = project_dir.join("build/mods.json");
+    let Some(list) = list else {
+        return match std::fs::remove_file(&path) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(io_err(&path)(e)),
+        };
+    };
+    let text =
+        serde_json::to_vec_pretty(list).map_err(|e| io_err(&path)(std::io::Error::other(e)))?;
+    write_atomic(&path, Access::Everyone, "cannot write", |f| {
+        std::io::Write::write_all(f, &text)
+    })
 }
 
 /// Adds the notices about changed OSM extracts to the violations. Only a build does this: it hashes every listed
@@ -2014,6 +2066,8 @@ fn build_with_in_pool(
     progress: &dyn Fn(&str),
 ) -> Result<BuildOutput, BuildError> {
     // All sources are read before anything is cleaned or any tool runs, so a bad file costs nothing.
+    let mut chosen = Chosen::open(project, tools)?;
+    chosen.check_edits(project_dir)?;
     let mut generated =
         crate::generate::generate_in_pool(project_dir, project, tools, stages, None, progress)?;
     add_source_notices(project_dir, project, &mut generated);
@@ -2052,6 +2106,7 @@ fn build_with_in_pool(
         &layers,
         imagery.as_ref(),
     );
+    warnings.extend(chosen.warnings.iter().cloned());
     layout.clean()?;
 
     progress("Writing the world and converting the images");
@@ -2063,8 +2118,10 @@ fn build_with_in_pool(
         objects,
         on_drive,
         warnings: model_warnings,
-    } = ready_world(&layout, tools, &mut generated)?;
+    } = ready_world(&layout, tools, &mut generated, &mut chosen)?;
     warnings.extend(model_warnings);
+    let declared = chosen.declare(on_drive.staged.archives(), tools)?;
+    warnings.extend(declared.warnings);
     let (heightmap, names) = (&generated.heightmap, &generated.place_names);
     stage_world(
         &layout,
@@ -2074,6 +2131,7 @@ fn build_with_in_pool(
         objects,
         road_models,
         &addons,
+        &declared.addons,
         names,
     )?;
     drop(stage_span);
@@ -2100,11 +2158,27 @@ fn build_with_in_pool(
     write_credits(&layout, project, &generated, used_imagery, &new_mission)?;
     layout.install()?;
     write_report(&layout, &generated, project, &layers)?;
+    write_mod_list(project_dir, declared.list.as_ref())?;
     drop(pack_span);
+    Ok(output_of(
+        layout,
+        &generated,
+        warnings,
+        declared.list.as_ref(),
+    ))
+}
+
+/// What the finished build of `layout` hands back.
+fn output_of(
+    layout: Layout,
+    generated: &Generated,
+    warnings: Vec<String>,
+    mods: Option<&ModList>,
+) -> BuildOutput {
     let mission_dir = layout
         .missions
         .join(format!("dayzOffline.{}", layout.world));
-    Ok(BuildOutput {
+    BuildOutput {
         mod_dir: layout.mod_dir,
         mission_dir,
         warnings,
@@ -2115,8 +2189,9 @@ fn build_with_in_pool(
             .lots
             .as_ref()
             .map(|report| report.summary(&generated.clean)),
-        edits: edits_summary(&generated),
-    })
+        edits: edits_summary(generated),
+        mods: mods.map(ModList::lines).unwrap_or_default(),
+    }
 }
 
 #[cfg(test)]

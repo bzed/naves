@@ -14,6 +14,8 @@ use std::time::Duration;
 use dayzmake_core::index::steam::{SteamOptions, libraries, steam_roots};
 use naves_core::prefs::ToolPaths;
 
+use crate::model_catalog::ModPlaces;
+
 /// How long `binarize.exe` may run before it is stopped.
 const DEFAULT_BINARIZE_TIMEOUT: Duration = Duration::from_mins(30);
 
@@ -105,6 +107,9 @@ pub struct Tools {
     /// Where Náves keeps what it learns from the game files (the catalog of road pieces): per user, never
     /// part of a project and never distributed.
     pub cache_dir: PathBuf,
+    /// Where the mods of a project are looked for: the Workshop folders of the Steam libraries, and the mods
+    /// folder of the person's settings, which the caller sets.
+    pub mods: ModPlaces,
 }
 
 /// Where DayZ Tools and Proton live, and how binarize is run.
@@ -153,6 +158,7 @@ impl Tools {
         home: Option<PathBuf>,
     ) -> Result<Tools, ToolError> {
         let cache_dir = cache_dir(env, home.as_deref());
+        let libraries = steam_libraries_preferring_with(&ToolPaths::default(), env, home.clone());
         let steam_root = locate_steam(env, home)?;
         let common = steam_root.join("steamapps/common");
         let var = |key: &str| env(key).map(PathBuf::from);
@@ -188,6 +194,7 @@ impl Tools {
         Ok(Tools {
             dayz_server: absolute(dayz_server),
             cache_dir: absolute(cache_dir),
+            mods: ModPlaces::of(&libraries, None),
             binarize: BinarizeBridge {
                 dayz: absolute(var("DAYZ").unwrap_or_else(|| common.join("DayZ"))),
                 dayz_tools: absolute(dayz_tools),

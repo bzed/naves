@@ -24,7 +24,7 @@ use dayzmake_core::p3d::{Face, LOD, P3D, Point, Tagg, Vertex};
 use naves_core::edits::{By, HeightMode, NewModel, NewObjectEdit, ObjectAction, ObjectEdits};
 use naves_core::features::FeatureKind;
 use naves_core::objects::piece_transform;
-use naves_core::project::Project;
+use naves_core::project::{ModRef, Project};
 use naves_core::reroute::REROUTE_ENABLED;
 use naves_core::smooth::SMOOTH_ENABLED;
 use naves_core::surface::SurfaceClass;
@@ -2471,4 +2471,267 @@ fn the_bounding_centre_is_the_middle_of_all_lods_or_zero() {
     }
     let far = mlod_box([1.0e38; 3], [2.0e38; 3], false);
     assert!(bounding_centre(&far).is_err());
+}
+
+/// What a default project (no mods, no placed model) builds, hashed before the build declared its mods.
+#[test]
+fn the_default_build_without_mods_is_unchanged() {
+    let (_dir, env, proj) = setup();
+    project(&proj, INSIDE);
+    let mut tools = env.tools();
+    // reading the game's files or configs of a folder that is not there would fail or warn
+    tools.binarize.dayz = env.root.join("no-client");
+    build(&proj, &tools, &quiet).unwrap();
+    let config = std::fs::read(proj.join("build/staging/P/naves/worlds/test/config.cpp")).unwrap();
+    let pbo = std::fs::read(proj.join("build/@naves_test/addons/naves_test.pbo")).unwrap();
+    assert_eq!(
+        (fnv(&config), fnv(&pbo)),
+        (3_654_839_141_699_787_688, 17_803_473_348_369_061_968)
+    );
+    assert!(!proj.join("build/mods.json").exists());
+    assert!(
+        !tools.cache_dir.join("catalog").exists(),
+        "no catalog is read"
+    );
+}
+
+/// The Workshop content folder of the fake Steam, which also gets the manifest that makes it the client's.
+fn workshop_content(env: &FakeEnv) -> PathBuf {
+    let steamapps = env.steam.join("steamapps");
+    std::fs::write(
+        steamapps.join("appmanifest_221100.acf"),
+        "\"AppState\" {}\n",
+    )
+    .unwrap();
+    let content = steamapps.join("workshop/content/221100");
+    std::fs::create_dir_all(&content).unwrap();
+    content
+}
+
+/// A Workshop mod with one model and the `CfgPatches` class `patches`, in the content folder of the fake Steam.
+fn workshop_mod(env: &FakeEnv, id: u64, model: &str, patches: &str) {
+    let dir = workshop_content(env).join(id.to_string());
+    let config =
+        format!("class CfgPatches {{ class {patches} {{ requiredAddons[] = {{}}; }}; }};\n");
+    pbo_pack::pack(
+        &dir,
+        "addons/content.pbo",
+        &format!("{patches}_data"),
+        &[
+            (&format!("models/{model}.p3d"), house()),
+            ("config.cpp", config.into_bytes()),
+        ],
+    );
+}
+
+const TENT: &str = "tentmod_data\\models\\tent.p3d";
+
+fn workshop(id: u64, name: &str) -> ModRef {
+    ModRef {
+        workshop_id: Some(id),
+        name: name.to_string(),
+        folder: None,
+    }
+}
+
+/// The house archive of the game with a config, so that it has a `CfgPatches` class.
+fn house_archive_with_patches(env: &FakeEnv) {
+    client_archive(
+        env,
+        "structures_residential",
+        "DZ\\structures\\residential",
+        &[
+            ("Houses/House.p3d", house()),
+            (
+                "config.cpp",
+                b"class CfgPatches { class DZ_Structures_Residential { requiredAddons[] = {}; }; };\n"
+                    .to_vec(),
+            ),
+        ],
+    );
+}
+
+fn required_addons_of(proj: &Path) -> Vec<String> {
+    let config =
+        std::fs::read_to_string(proj.join("build/staging/P/naves/worlds/test/config.cpp")).unwrap();
+    let line = config
+        .lines()
+        .find_map(|l| l.trim().strip_prefix("requiredAddons[] = {"))
+        .unwrap();
+    line.trim_end_matches("};")
+        .split(", ")
+        .map(|name| name.trim_matches('"').to_string())
+        .collect()
+}
+
+fn mods_json(proj: &Path) -> serde_json::Value {
+    serde_json::from_slice(&std::fs::read(proj.join("build/mods.json")).unwrap()).unwrap()
+}
+
+#[test]
+fn required_addons_include_the_used_mods_patches() {
+    let (_dir, env, proj) = setup();
+    let mut p = project(&proj, INSIDE);
+    house_archive_with_patches(&env);
+    workshop_mod(&env, 7, "tent", "TentMod");
+    workshop_mod(&env, 8, "crate", "CrateMod");
+    p.mods = vec![workshop(8, "Crate"), workshop(7, "Tent")];
+    p.save(&proj).unwrap();
+    place(
+        &proj,
+        &p,
+        &[
+            Place::at(TENT, (375.0, 375.0)),
+            Place::at(HOUSE, (400.0, 400.0)),
+        ],
+    );
+    build(&proj, &env.tools(), &quiet).unwrap();
+
+    let addons = required_addons_of(&proj);
+    let own = addons.len() - 2;
+    // the addons of every world first, sorted, then the ones of the models in load order; the unused mod none
+    assert_eq!(&addons[own..], ["dz_structures_residential", "tentmod"]);
+    assert!(addons[..own].is_sorted(), "{addons:?}");
+    assert!(addons.contains(&"DZ_Data".to_string()), "{addons:?}");
+}
+
+#[test]
+fn the_build_lists_the_mods_players_need() {
+    let (_dir, env, proj) = setup();
+    let mut p = project(&proj, INSIDE);
+    workshop_mod(&env, 7, "tent", "TentMod");
+    p.mods = vec![workshop(7, "Tent")];
+    p.save(&proj).unwrap();
+    place(&proj, &p, &[Place::at(TENT, (375.0, 375.0))]);
+    let out = build(&proj, &env.tools(), &quiet).unwrap();
+
+    assert_eq!(
+        mods_json(&proj),
+        serde_json::json!({"mods": [{"workshop_id": 7, "name": "Tent"}], "notes": []})
+    );
+    assert_eq!(out.mods, ["players need the mod Tent (Workshop 7)"]);
+
+    // without mods the list of an earlier build goes
+    p.mods.clear();
+    p.save(&proj).unwrap();
+    place(&proj, &p, &[]);
+    let out = build(&proj, &env.tools(), &quiet).unwrap();
+    assert!(!proj.join("build/mods.json").exists());
+    assert_eq!(out.mods, Vec::<String>::new());
+}
+
+#[test]
+fn an_unused_chosen_mod_is_a_note() {
+    let (dir, env, proj) = setup();
+    let mut p = project(&proj, INSIDE);
+    workshop_mod(&env, 7, "tent", "TentMod");
+    // a mod that is still being downloaded: no PBO
+    std::fs::create_dir_all(workshop_content(&env).join("9/addons")).unwrap();
+    p.mods = vec![
+        workshop(7, "Tent"),
+        workshop(99, "Castle"),
+        workshop(9, "Half"),
+    ];
+    p.save(&proj).unwrap();
+    let out = build(&proj, &env.tools(), &quiet).unwrap();
+
+    let notes = serde_json::json!([
+        "the mod Tent (Workshop 7) is chosen but no model of it is used",
+        "the mod Castle (Workshop 99) is chosen but no model of it is used; it is missing: not subscribed or downloaded",
+        "the mod Half (Workshop 9) is chosen but no model of it is used; no PBO in its addons folder",
+    ]);
+    assert_eq!(
+        mods_json(&proj),
+        serde_json::json!({"mods": [], "notes": notes})
+    );
+    assert_eq!(out.mods.len(), 3, "{:?}", out.mods);
+    assert!(!required_addons_of(&proj).contains(&"tentmod".to_string()));
+    let text = std::fs::read_to_string(proj.join("build/mods.json")).unwrap();
+    assert!(!text.contains(dir.path().to_str().unwrap()), "{text}");
+}
+
+#[test]
+fn a_build_using_a_missing_mod_fails_with_its_name() {
+    let (_dir, env, proj) = setup();
+    let mut p = project(&proj, INSIDE);
+    std::fs::create_dir_all(workshop_content(&env).join("9/addons")).unwrap();
+    p.mods = vec![workshop(99, "Castle"), workshop(9, "Half")];
+    p.save(&proj).unwrap();
+    place(&proj, &p, &[Place::at(TENT, (375.0, 375.0))]);
+    let list = recording_proton(&env, 0);
+    let steps = RefCell::new(Vec::new());
+    let error = build(&proj, &env.tools(), &|line| {
+        steps.borrow_mut().push(line.to_string());
+    })
+    .unwrap_err();
+
+    let BuildError::MissingMod { model, mods } = &error else {
+        panic!("{error}");
+    };
+    assert_eq!(model, TENT);
+    assert_eq!(
+        mods.iter()
+            .map(|m| (m.name.as_str(), m.workshop_id))
+            .collect::<Vec<_>>(),
+        [("Castle", Some(99)), ("Half", Some(9))]
+    );
+    let text = error.to_string();
+    for part in [
+        "Castle",
+        "Half",
+        "no PBO",
+        "https://steamcommunity.com/sharedfiles/filedetails/?id=99",
+    ] {
+        assert!(text.contains(part), "{part}: {text}");
+    }
+    assert!(!list.exists(), "binarize did not run");
+    assert!(
+        !steps.borrow().iter().any(|s| s.contains("Painting")),
+        "before the long steps: {:?}",
+        steps.borrow()
+    );
+}
+
+#[test]
+fn a_model_missed_only_when_it_is_staged_names_the_missing_mod_too() {
+    let (_dir, env, proj) = setup();
+    let mut p = project(&proj, INSIDE);
+    p.mods = vec![workshop(99, "Castle")];
+    p.save(&proj).unwrap();
+    // in a folder of the road catalog, which the early check leaves to the staging
+    place(
+        &proj,
+        &p,
+        &[Place::at("dz\\structures\\roads\\gone.p3d", (375.0, 375.0))],
+    );
+    let error = build(&proj, &env.tools(), &quiet).unwrap_err();
+    assert!(
+        matches!(&error, BuildError::MissingMod { mods, .. } if mods[0].name == "Castle"),
+        "{error}"
+    );
+}
+
+#[test]
+fn a_mod_without_cfg_patches_is_a_warning() {
+    let (_dir, env, proj) = setup();
+    let mut p = project(&proj, INSIDE);
+    let mod_dir = workshop_content(&env).join("7");
+    pbo_pack::pack(
+        &mod_dir,
+        "addons/content.pbo",
+        "tentmod_data",
+        &[("models/tent.p3d", house())],
+    );
+    p.mods = vec![workshop(7, "Tent")];
+    p.save(&proj).unwrap();
+    place(&proj, &p, &[Place::at(TENT, (375.0, 375.0))]);
+    let out = build(&proj, &env.tools(), &quiet).unwrap();
+    assert!(
+        out.warnings
+            .iter()
+            .any(|w| w.contains("Tent") && w.contains("no CfgPatches")),
+        "{:?}",
+        out.warnings
+    );
+    assert_eq!(out.mods, ["players need the mod Tent (Workshop 7)"]);
 }

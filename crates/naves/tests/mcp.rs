@@ -2804,3 +2804,107 @@ async fn validation_list_does_not_know_the_build_only_rules() {
     assert!(!message.contains("osm_sources_changed"), "{message}");
     assert!(message.contains("road_gap"), "{message}");
 }
+
+/// Packs `files` (path inside the archive, bytes) with `prefix` to `root/<pbo>`.
+fn pack(root: &Path, pbo: &str, prefix: &str, files: &[(&str, Vec<u8>)]) {
+    use dayzmake_core::pbo::{PBO, PackOptions};
+
+    let tree = tempfile::tempdir().unwrap();
+    std::fs::write(tree.path().join("$PBOPREFIX$"), prefix).unwrap();
+    for (name, bytes) in files {
+        let path = tree.path().join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, bytes).unwrap();
+    }
+    let mut warnings = dayzmake_core::warning::Warnings::new();
+    let packed =
+        PBO::from_directory(tree.path(), &PackOptions::pack(), None, &mut warnings).unwrap();
+    let mut bytes = Vec::new();
+    packed.write(&mut bytes).unwrap();
+    let path = root.join(pbo);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, bytes).unwrap();
+}
+
+/// An MLOD model of a 4 m by 6 m by 2 m box.
+fn box_model() -> Vec<u8> {
+    use dayzmake_core::p3d::{Face, LOD, P3D, Point, Vertex};
+
+    let point = |x: f32, y: f32, z: f32| {
+        let mut point = Point::new();
+        point.coords = (x, y, z);
+        point
+    };
+    let mut lod = LOD::new(1.0);
+    lod.points = vec![
+        point(0.0, 0.0, 0.0),
+        point(4.0, 2.0, 6.0),
+        point(4.0, 0.0, 0.0),
+    ];
+    lod.face_normals = vec![(0.0, 1.0, 0.0)];
+    let mut face = Face::new();
+    for index in 0..3 {
+        let mut vertex = Vertex::new();
+        vertex.point_index = index;
+        face.vertices.push(vertex);
+    }
+    lod.faces = vec![face];
+    let mut p3d = P3D::new(0x101);
+    p3d.lods.push(lod);
+    p3d.lods.push(LOD::new(1.0e13));
+    let mut bytes = Vec::new();
+    p3d.write(&mut bytes).unwrap();
+    bytes
+}
+
+/// Chooses a folder mod `name` with one model below the mods folder of the person's settings; returns the path of
+/// the model.
+fn folder_mod(f: &Fixture, name: &str) -> String {
+    let home = f.fakes.root.parent().unwrap();
+    let mods = home.join("mods");
+    let config =
+        format!("class CfgPatches {{ class {name}_addon {{ requiredAddons[] = {{}}; }}; }};\n");
+    pack(
+        &mods.join(name),
+        "addons/content.pbo",
+        &format!("{name}_data"),
+        &[
+            ("tent.p3d", box_model()),
+            ("config.cpp", config.into_bytes()),
+        ],
+    );
+    let settings = home.join(".config/naves");
+    std::fs::create_dir_all(&settings).unwrap();
+    std::fs::write(
+        settings.join("settings.toml"),
+        format!("[models]\nmods_path = \"{}\"\n", mods.display()),
+    )
+    .unwrap();
+    let mut project = naves_core::project::Project::load(&f.proj).unwrap();
+    project.mods.push(naves_core::project::ModRef {
+        workshop_id: None,
+        name: name.to_string(),
+        folder: Some(name.to_string()),
+    });
+    project.save(&f.proj).unwrap();
+    format!("{name}_data\\tent.p3d")
+}
+
+#[tokio::test]
+async fn a_build_takes_a_folder_mod_from_the_mods_folder_of_the_settings() {
+    let f = start().await;
+    let tent = folder_mod(&f, "camping");
+    let placed = call(
+        &f,
+        "model_place",
+        json!({"model": tent, "point": [700, 700]}),
+    )
+    .await;
+    assert_ne!(placed.is_error, Some(true), "{}", text(&placed));
+    let out = json_of(&call(&f, "build", json!({})).await);
+    assert_eq!(
+        out["mods"],
+        json!(["players need the mod camping (folder camping)"]),
+        "{out}"
+    );
+}

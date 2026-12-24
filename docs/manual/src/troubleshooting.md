@@ -1277,6 +1277,18 @@ from Steam (Tools) or set `DAYZ_SERVER` to its folder.
 The target mission folder is there already. A build removes its output folders first; if you call the
 mission step yourself, remove the old folder.
 
+## Mods
+
+**`the model <path> is in no archive of the game or of the chosen mods that can be read; the mod <name> (Workshop <id>) is missing: ...`**
+A model of the map is in neither the game nor a mod that Náves can read, while a chosen mod is missing or gives no
+models; the message names each such mod. Náves cannot know whose the model is. Subscribe to the mod at the address in
+the message and let Steam finish the download (for a mod from a folder, set the
+[mods folder](settings.md#models) and put the folder there). If the mod is gone for good, delete or replace the models
+taken from it and remove the mod from [`[[mods]]`](project-file.md#mods).
+
+**`... the model <path> is in no archive of the game or of the chosen mods; the mod it comes from may be missing`**
+Every chosen mod is there and none holds the model: choose the mod it comes from in the project settings.
+
 ## The game
 
 **`a map of 6400 m with grid.terrain_size = 2048 has terrain cells of 3.125 m; the DayZ client crashes unless they are 4 to 16 m long ...`**

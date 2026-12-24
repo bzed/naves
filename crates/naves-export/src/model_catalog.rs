@@ -214,8 +214,19 @@ fn read_source(
         |w| ShapeIndex::build(root, &source.key, &read, w),
     )
     .map_err(core("cannot index the models in", root))?;
+    let config = read_config(source, cache, notes)?;
+    let texts = stringtable::read_source(&source.pbos, notes);
+    Ok((files, shapes, config, texts))
+}
+
+/// The config of `source`, from the cache where it is still current.
+fn read_config(
+    source: &Source,
+    cache: &CacheOptions,
+    notes: &mut Notes,
+) -> Result<ConfigSource, CatalogReadError> {
     let inputs: Vec<PathBuf> = source.pbos.iter().map(|(path, _)| path.clone()).collect();
-    let config = cached_with_notes(
+    cached_with_notes(
         cache,
         &format!("config-{}", source.key),
         &inputs,
@@ -225,9 +236,60 @@ fn read_source(
             build_source(&source.key, BUILD, vanilla, &source.pbos, w)
         },
     )
-    .map_err(core("cannot index the configs in", root))?;
-    let texts = stringtable::read_source(&source.pbos, notes);
-    Ok((files, shapes, config, texts))
+    .map_err(core("cannot index the configs in", &source.root))
+}
+
+/// Where the indexes are cached, in the folder `dir` of Náves.
+fn cache_options(dir: &Path) -> Result<CacheOptions, CatalogReadError> {
+    std::fs::create_dir_all(dir).map_err(io(dir))?;
+    Ok(CacheOptions::new(
+        dir.to_path_buf(),
+        env!("CARGO_PKG_VERSION"),
+    ))
+}
+
+/// The `CfgPatches` classes that one PBO provides, in lower case.
+pub(crate) struct PboPatches {
+    /// The source key.
+    pub(crate) source: String,
+    /// The PBO relative to its source.
+    pub(crate) pbo: String,
+    pub(crate) provides: Vec<String>,
+}
+
+/// The config PBOs of the sources `keys` with their `CfgPatches`, in load order: the game, then the mods in their
+/// order, the PBOs of each by path. The configs are cached as for the [`ModelCatalog`]. The second value is what
+/// went wrong while reading a mod.
+pub(crate) fn patches_of(
+    game: &Path,
+    mods: &[ResolvedMod],
+    keys: &BTreeSet<&str>,
+    cache_dir: &Path,
+) -> Result<(Vec<PboPatches>, Vec<String>), CatalogReadError> {
+    let cache = cache_options(cache_dir)?;
+    // what is wrong with a source as a whole is told by `files_of`
+    let mut listing = Notes::default();
+    let mut unusable = Vec::new();
+    let mut notes = Notes::default();
+    let mut out = Vec::new();
+    for source in sources(game, mods, &mut listing, &mut unusable)? {
+        if !keys.contains(source.key.as_str()) {
+            continue;
+        }
+        // the game's own config warnings are not about this project
+        let mut own = Notes::default();
+        let into = match source.origin {
+            ModelSource::Game => &mut own,
+            ModelSource::Mod { .. } => &mut notes,
+        };
+        let config = read_config(&source, &cache, into)?;
+        out.extend(config.parts.into_iter().map(|part| PboPatches {
+            source: source.key.clone(),
+            pbo: part.pbo,
+            provides: part.patches.provides,
+        }));
+    }
+    Ok((out, notes.into_lines()))
 }
 
 /// The [`GameFiles`] of `sources`, whose files are `lists`, in the same order.
@@ -239,16 +301,22 @@ fn game_files(sources: &[Source], lists: Vec<Vec<FileEntry>>) -> GameFiles {
     GameFiles::new(FileLookup::new(lists), roots)
 }
 
-/// The files of the game in `game` and of `mods`, without the shapes and the configs, and what went wrong while
-/// listing them.
-pub(crate) fn files_of(
-    game: &Path,
-    mods: &[ResolvedMod],
-) -> Result<(GameFiles, Vec<String>), CatalogReadError> {
+/// The files of the game and the mods.
+pub(crate) struct Listed {
+    pub(crate) files: GameFiles,
+    /// What went wrong while listing them.
+    pub(crate) warnings: Vec<String>,
+    /// The mods that give no files.
+    pub(crate) unusable: Vec<UnusableMod>,
+    /// The folder of each mod that was listed, as it was given, with its source key.
+    pub(crate) keys: Vec<(PathBuf, String)>,
+}
+
+/// The files of the game in `game` and of `mods`, without the shapes and the configs.
+pub(crate) fn files_of(game: &Path, mods: &[ResolvedMod]) -> Result<Listed, CatalogReadError> {
     let mut notes = Notes::default();
     let mut listed = Vec::new();
     let mut lists = Vec::new();
-    // only the warnings are wanted here
     let mut unusable = Vec::new();
     for source in sources(game, mods, &mut notes, &mut unusable)? {
         match file_list(&source, &mut notes) {
@@ -259,7 +327,17 @@ pub(crate) fn files_of(
             Err(why) => left_out(&source, why, &mut notes, &mut unusable)?,
         }
     }
-    Ok((game_files(&listed, lists), notes.into_lines()))
+    let keys = listed
+        .iter()
+        .filter(|source| source.origin != ModelSource::Game)
+        .map(|source| (source.given.clone(), source.key.clone()))
+        .collect();
+    Ok(Listed {
+        files: game_files(&listed, lists),
+        warnings: notes.into_lines(),
+        unusable,
+        keys,
+    })
 }
 
 /// What happens when `source` cannot be read: a mod is left out with a warning, so that it does not take the
@@ -398,8 +476,7 @@ impl ModelCatalog {
         language: &str,
         cache_dir: &Path,
     ) -> Result<ModelCatalog, CatalogReadError> {
-        std::fs::create_dir_all(cache_dir).map_err(io(cache_dir))?;
-        let cache = CacheOptions::new(cache_dir.to_path_buf(), env!("CARGO_PKG_VERSION"));
+        let cache = cache_options(cache_dir)?;
         let mut notes = Notes::default();
         let mut listed = Vec::new();
         let mut lists = Vec::new();

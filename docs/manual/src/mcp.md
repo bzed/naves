@@ -141,7 +141,7 @@ Give the full path of the project folder. The environment variables from [Instal
 | `catalog_search` | `query`, `limit`? | `{models, more}`: the models of the game's files whose path or the group the editor lists them in holds every word, each with `path`, `group`, `length_m`, `width_m` and `footprint`; at most 50 |
 | `view_get` | none | editor only: what the editor shows, `{rect: {x0, y0, x1, y1}, level, base_map, layers, tool, selection, pointer}` (map metres, rounded to 0.01 m; `selection` and `pointer` are `null` when there is none) |
 | `view_go` | `x0, y0, x1, y1` or `x, y` | editor only: moves the view. A rectangle is fitted so that all of it shows; a point centres on it and keeps the zoom. Returns what `view_get` returns after the move. A target more than ten map sizes away is refused: "the rectangle is far outside the map" |
-| `build` | none | `{mod_dir, mission_dir, warnings, bridges, progress}` after the build; `bridges` has one line per OpenStreetMap bridge: what it was built from |
+| `build` | none | `{mod_dir, mission_dir, warnings, bridges, progress}` after the build; `bridges` has one line per OpenStreetMap bridge: what it was built from. For a project with [`[[mods]]`](project-file.md#mods) also `mods`: the mods players need and the chosen mods nothing is taken from |
 
 The three `osm_` tools work on the project's own copy of the OpenStreetMap data. Without a copy `osm_kinds` and
 `osm_features` say to run `osm_import`; errors that name `naves osm import` also name the tool. In `naves mcp`, a copy that another program changed (`naves osm import` while

@@ -50,7 +50,7 @@ impl GameFiles {
         game: &Path,
         mods: &[ResolvedMod],
     ) -> Result<(GameFiles, Vec<String>), CatalogReadError> {
-        files_of(game, mods)
+        files_of(game, mods).map(|listed| (listed.files, listed.warnings))
     }
 
     pub(crate) fn new(lookup: FileLookup, roots: BTreeMap<String, PathBuf>) -> Self {

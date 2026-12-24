@@ -20,7 +20,11 @@ All notable changes to this project are documented here. The format follows
 - A project chooses the mods its models may come from (`[[mods]]` in `naves.toml`, the section *Mods* of the project
   settings): Workshop mods found on the computer, or folders below a mods folder set in the settings. The model
   browser gets a chip for each mod, a missing or unusable mod or model is listed under Problems, and the settings have a *Models*
-  tab with the mods folder and the language of the in-game names. A build does not take models from mods yet.
+  tab with the mods folder and the language of the in-game names.
+- `naves build` takes the placed models of the chosen mods and declares what the map needs: the `CfgPatches` of the
+  archives of the placed models are added to `requiredAddons`, `build/mods.json` and the build output list the mods
+  players need, a chosen mod that nothing comes from is a note, and a model that may be a missing mod's stops the build
+  with the mod's name and Workshop page.
 - **Streams move off spurs** (with the water stage): where OpenStreetMap draws a waterway over a rise of more than 5 m,
   the line is moved up to 20 m into lower ground where that means a shallower trench, without changing its ends, its
   confluences, its fords or its crossings with roads and railways, and keeping the corridor step's room beside those it

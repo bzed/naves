@@ -40,7 +40,9 @@ pub fn locate_tools() -> Result<Tools, ToolError> {
             "warning: the settings file is damaged and is ignored: {problem}"
         ));
     }
-    locate_preferring(&prefs.tools)
+    let mut tools = locate_preferring(&prefs.tools)?;
+    tools.mods.mods_path = prefs.models.mods_path;
+    Ok(tools)
 }
 
 /// Finds the game folder and the cache folder alone, for the models of the game (see [`locate_game_preferring`]).
