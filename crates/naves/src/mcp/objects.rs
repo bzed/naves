@@ -6,12 +6,21 @@
 //! the road tools take them; rotations are degrees clockwise from north and scales are multipliers, as the editor
 //! shows them.
 
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+
 use naves_core::catalog::{Family, PieceCatalog};
 use naves_core::edits::{BridgeReplacement, HeightMode, ObjectAction, ObjectEdit, PlacedModel};
+use naves_export::build::has_own_origin;
 use naves_export::generate::{BuiltSpan, Source};
 use rmcp::schemars;
 use serde::Deserialize;
 use serde_json::{Value, json};
+
+use crate::gui::models::{
+    MODEL_ID, Read, agent_road_items, box_outline, by_group, category_name, merge_groups,
+};
+use crate::gui::palette::{PaletteItem, filter};
 
 /// Arguments of `object_delete`.
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -84,7 +93,8 @@ pub const SEARCH_LIMIT: usize = 50;
 /// Arguments of `catalog_search`.
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub struct SearchParams {
-    /// Words: a model matches when its path or its group holds every word, whatever the case.
+    /// Words: a model matches when each is in its class or file name, in-game name, folders, group or
+    /// description, whatever the case.
     pub query: String,
     /// At most this many models (default and maximum 50).
     pub limit: Option<u32>,
@@ -187,7 +197,7 @@ pub fn span_json(span: &BuiltSpan) -> Value {
 /// footprint}`. The size and the footprint are `null` for a model whose size the catalogue could not read.
 #[must_use]
 pub fn catalog_json(catalog: &PieceCatalog, path: &str, group: &str) -> Value {
-    let footprint = catalog.footprint(path);
+    let footprint = catalog.placed_footprint(path);
     let (length, width) = match footprint.as_deref() {
         Some(outline) => {
             let (mut west, mut east) = (f64::INFINITY, f64::NEG_INFINITY);
@@ -245,28 +255,150 @@ pub fn catalog_entries(catalog: &PieceCatalog) -> Vec<(String, String)> {
     entries
 }
 
-/// The models whose path or group holds every whitespace-separated word of `query`, whatever the case, sorted by
-/// path: the first `limit` of them, and whether there are more.
-#[must_use]
-pub fn search(catalog: &PieceCatalog, query: &str, limit: usize) -> (Vec<Value>, bool) {
-    let words: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
-    let mut matching: Vec<(String, String)> = catalog_entries(catalog)
-        .into_iter()
-        .filter(|(path, group)| {
-            let (path, group) = (path.to_lowercase(), group.to_lowercase());
-            words
+/// The most classes of a model a search result names, and the longest texts it carries.
+const RESULT_CLASSES: usize = 16;
+const NAME_CHARS: usize = 200;
+const DESCRIPTION_CHARS: usize = 300;
+
+/// A text of a game or mod file for an agent: control characters as spaces, at most `max` characters.
+fn plain(text: &str, max: usize) -> String {
+    text.chars()
+        .take(max)
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect()
+}
+
+/// The model an item of the list stands for.
+fn path_of(item: &PaletteItem) -> &str {
+    item.id.strip_prefix(MODEL_ID).unwrap_or(&item.id)
+}
+
+/// The JSON of one model found: what [`catalog_json`] gives for a road item, with its category, classes, name,
+/// description, mod and height.
+fn found_json(road: Option<&PieceCatalog>, general: Option<&Read>, item: &PaletteItem) -> Value {
+    let path = path_of(item);
+    let model = general.and_then(|read| read.catalog.model(path));
+    let mut value = match road {
+        Some(road) => catalog_json(road, path, &item.group),
+        None => json!({"path": path}),
+    };
+    if let (Some(model), Some(object)) = (model, value.as_object_mut()) {
+        // a general model has the size of its box; a road piece keeps the footprint of the road catalogue
+        if object.get("footprint").is_none_or(Value::is_null) {
+            let [width, height, length] = model.bounds.size().map(f64::from);
+            // around the point `model_place` puts the model on
+            let outline = box_outline(model, has_own_origin(road, None, path))
                 .iter()
-                .all(|word| path.contains(word.as_str()) || group.contains(word.as_str()))
+                .map(|&(x, y)| json!([centimetres(x), centimetres(y)]))
+                .collect::<Vec<_>>();
+            object.insert("group".to_string(), json!(plain(&item.group, NAME_CHARS)));
+            object.insert("length_m".to_string(), json!(centimetres(length)));
+            object.insert("width_m".to_string(), json!(centimetres(width)));
+            object.insert("height_m".to_string(), json!(centimetres(height)));
+            object.insert("footprint".to_string(), json!(outline));
+        }
+    }
+    let meta = item.meta.as_ref();
+    let category = meta.map_or_else(
+        || "Roads".to_string(),
+        |meta| plain(&category_name(&meta.category), NAME_CHARS),
+    );
+    let classes: Vec<String> = meta
+        .map(|meta| {
+            meta.classes
+                .iter()
+                .take(RESULT_CLASSES)
+                .map(|class| plain(class, NAME_CHARS))
+                .collect()
         })
+        .unwrap_or_default();
+    if let Some(object) = value.as_object_mut() {
+        object.insert("name".to_string(), json!(plain(&item.name, NAME_CHARS)));
+        object.insert("category".to_string(), json!(category));
+        object.insert("classes".to_string(), json!(classes));
+        object.insert(
+            "description".to_string(),
+            json!(
+                meta.and_then(|meta| meta.description.as_deref())
+                    .map(|text| plain(text, DESCRIPTION_CHARS))
+            ),
+        );
+        object.insert(
+            "mod".to_string(),
+            json!(
+                meta.and_then(|meta| meta.mod_name.as_deref())
+                    .map(|name| plain(name, NAME_CHARS))
+            ),
+        );
+    }
+    value
+}
+
+/// The models that match `query`, the road items and the general models in the order of the editor's list: the first
+/// `limit` of them and how many there are. An empty query lists every model by path.
+#[must_use]
+pub fn search(
+    road: Option<&PieceCatalog>,
+    general: Option<&Read>,
+    query: &str,
+    limit: usize,
+) -> (Vec<Value>, usize) {
+    let road_items = road.map_or_else(Vec::new, |road| {
+        agent_road_items(
+            road,
+            &catalog_entries(road),
+            general.map(|read| &read.catalog),
+        )
+    });
+    let taken: BTreeSet<String> = road_items
+        .iter()
+        .map(|item| path_of(item).to_ascii_lowercase())
         .collect();
-    matching.sort_by(|a, b| a.0.cmp(&b.0));
-    let more = matching.len() > limit;
-    let models = matching
+    let others: BTreeMap<&str, &Arc<PaletteItem>> = general
+        .map(|read| {
+            read.items
+                .iter()
+                .filter(|item| !taken.contains(path_of(item)))
+                // a path that a client could not write back cannot be placed
+                .filter(|item| !path_of(item).chars().any(char::is_control))
+                .map(|item| (path_of(item), item))
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut found: Vec<Arc<PaletteItem>>;
+    if query.split_whitespace().next().is_none() {
+        found = road_items.into_iter().map(Arc::new).collect();
+        found.extend(others.values().map(|item| Arc::clone(item)));
+        found.sort_by(|a, b| path_of(a).cmp(path_of(b)));
+    } else {
+        found = filter(&road_items, query)
+            .into_iter()
+            .map(|item| Arc::new(item.clone()))
+            .collect();
+        let mut hits: Vec<Arc<PaletteItem>> = general
+            .map(|read| {
+                read.catalog
+                    .search(query, usize::MAX)
+                    .into_iter()
+                    .filter_map(|model| {
+                        others.get(model.path.as_str()).map(|item| Arc::clone(item))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        by_group(&mut hits);
+        merge_groups(&mut found, hits, query);
+    }
+    let total = found.len();
+    let models = found
         .iter()
         .take(limit)
-        .map(|(path, group)| catalog_json(catalog, path, group))
+        .map(|item| {
+            let of_road = road.filter(|_| taken.contains(&path_of(item).to_ascii_lowercase()));
+            found_json(of_road, general, item)
+        })
         .collect();
-    (models, more)
+    (models, total)
 }
 
 /// The height a placed model stands at, from the metres a tool got: on the ground, or that far above it.

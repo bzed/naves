@@ -38,6 +38,7 @@ fn feature(way: i64, family: Family, nodes: &[i64], points: &[(f64, f64)]) -> Fe
         way_id: way,
         source: Source::Osm,
         kind: FeatureKind::Road {
+            service: false,
             family,
             drivable: true,
             bridge: false,
@@ -51,6 +52,7 @@ fn feature(way: i64, family: Family, nodes: &[i64], points: &[(f64, f64)]) -> Fe
             plan: false,
             earthwork: true,
             link: false,
+            unclassified: false,
         },
         points: points.to_vec(),
         nodes: nodes.to_vec(),
@@ -572,9 +574,11 @@ fn place_fitted(features: &[Feature]) -> PlacedNetwork {
         &|_| 0.0,
         &BridgeWater {
             lines: &[WaterLine {
+                way: 0,
                 points: vec![(403.0, 450.0), (403.0, 550.0)],
                 kind: WaterKind::Stream,
                 width_m: Some(2.6),
+                intermittent: false,
             }],
             in_water: &|_| false,
         },
@@ -3261,6 +3265,90 @@ fn a_part_that_starts_under_a_road_and_ends_at_a_junction_port_keeps_the_default
         "the first Mud piece starts {first:.3} m from the crossing, not at the default depth {default:.3} m"
     );
     assert!(net.gaps.is_empty(), "{:?}", net.gaps);
+}
+
+#[test]
+fn the_shift_rounds_fit_only_what_the_shifts_touch() {
+    let graph = build_graph(&offset_ladder(40.0, 6.0));
+    let memo_cat = catalog();
+    let placed = place_network(&graph, &memo_cat).unwrap();
+    let fresh_cat = catalog();
+    let baseline = place_network(&graph, &fresh_cat).unwrap();
+    assert_eq!(placed, baseline);
+    let (asked, made, _) = memo_cat.fits().counts();
+    // Round 1 makes 7 distinct fits (the two through roads, the side road, and 2 repair_port trials) and round 2
+    // asks 5 (reusing road 1's 2 fits and side road 3's repair_port fit), so `made < asked / 2` cannot hold on
+    // this fixture; round 2 reuses what the shifts do not touch.
+    assert!(made < asked, "asked {asked} made {made}");
+    assert!(asked - made >= 3, "asked {asked} made {made}");
+}
+
+#[test]
+fn a_shared_memo_never_changes_a_placement() {
+    let first_features = ladder_with_an_angled_side();
+    let mut moved_features = ladder_with_an_angled_side();
+    let angled = moved_features.last_mut().unwrap();
+    angled.points[1].0 += 1.0;
+
+    let shared_cat = catalog();
+    let _first = place_network(&build_graph(&first_features), &shared_cat).unwrap();
+    let second = place_network(&build_graph(&moved_features), &shared_cat).unwrap();
+
+    let fresh_cat = catalog();
+    let third = place_network(&build_graph(&moved_features), &fresh_cat).unwrap();
+    assert_eq!(second, third);
+
+    // also the case of a side road whose top road moved (junction node 11 moved 1 m along the through road)
+    let mut top_moved = ladder_with_an_angled_side();
+    top_moved[0].points[2].0 += 1.0;
+    let top_angled = top_moved.last_mut().unwrap();
+    top_angled.points[0].0 += 1.0;
+    let second_top = place_network(&build_graph(&top_moved), &shared_cat).unwrap();
+    let third_top = place_network(&build_graph(&top_moved), &catalog()).unwrap();
+    assert_eq!(second_top, third_top);
+}
+
+#[test]
+fn the_depth_search_takes_the_same_depth_with_prefetch() {
+    let bend = (900.0, 500.0 + 400.0 * 20_f64.to_radians().tan());
+    let street = [(100.0, 500.0), (500.0, 500.0), bend];
+    let mut features = vec![
+        feature(1, Family::City, &[1, 2, 3], &street),
+        feature(2, Family::Mud, &[2, 4], &[(500.0, 500.0), (500.0, 800.0)]),
+    ];
+    // Include a 20-degree overlay meeting that exhausts STALL_TRIES and records `ends_showing`: the track has no
+    // cap here (the maps' cap would hide its end), so the depth search runs.
+    let angled = meeting(Family::Mud, 10, Family::Mud, 11, 20.0, true);
+    let offset = |(x, y): (f64, f64)| (x, y + 1000.0);
+    for mut f in angled {
+        f.way_id += 100;
+        f.id = format!("osm/way/{}/0", f.way_id);
+        f.nodes = f.nodes.into_iter().map(|n| n + 100).collect();
+        f.points = f.points.into_iter().map(offset).collect();
+        features.push(f);
+    }
+    let graph = build_graph(&features);
+
+    let run = |threads: usize| {
+        let cat = catalog_without_caps(&[Family::Mud]);
+        let net = rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .build()
+            .unwrap()
+            .install(|| place_network(&graph, &cat).unwrap());
+        (net, cat.fits().counts())
+    };
+
+    let (net_1, counts_1) = run(1);
+    let (net_2, counts_2) = run(2);
+    let (net_3, counts_3) = run(3);
+    assert_eq!(net_1, net_2);
+    assert_eq!(net_1, net_3);
+    assert_ne!(net_1.ends_showing, []);
+    assert_eq!(net_1.ends_showing, net_2.ends_showing);
+    assert_eq!(net_1.ends_showing, net_3.ends_showing);
+    assert_eq!(counts_1, counts_2);
+    assert_eq!(counts_1, counts_3);
 }
 
 // ---- the end of a road at an overlay is the family's fading end cap ----

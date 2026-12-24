@@ -6,7 +6,10 @@
 #![cfg(unix)]
 #![expect(
     clippy::unwrap_used,
-    reason = "test helper code; failing loudly is the point"
+    clippy::indexing_slicing,
+    clippy::cast_possible_truncation,
+    clippy::cast_precision_loss,
+    reason = "test helper code; failing loudly is the point, and the positions are small"
 )]
 
 use std::ffi::OsString;
@@ -14,8 +17,12 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use dayzmake_core::measure::ModelShape;
+use dayzmake_core::p3d::{Face, LOD, P3D, Point, Vertex};
+use naves_core::objects::{PlacedObject, piece_transform};
+use naves_export::game_files::GameFiles;
 use naves_export::tools::{BinarizeBridge, ToolError, Tools};
-use naves_formats::wrp8::EditableWorld;
+use naves_formats::wrp8::{EditableWorld, WorldObject};
 
 /// Serialises the tests of this file. Writing a script and executing it while another thread forks
 /// fails with "Text file busy" (the child inherits the open write handle until it execs).
@@ -350,14 +357,9 @@ fn unsafe_names_are_rejected_before_anything_runs() {
     assert_eq!(leftovers(&base), [] as [std::path::PathBuf; 0]);
 }
 
-#[test]
-#[ignore = "needs Steam, DayZ Tools and Proton"]
-fn binarizes_flat_world() {
-    let _serial = serial();
-    let tools = Tools::locate().unwrap();
-    let dir = tempfile::tempdir().unwrap();
-    let world = dir.path().join("P/naves/worlds/bridgetest");
-    std::fs::create_dir_all(&world).unwrap();
+/// Writes the world `bridgetest` with `objects` on flat ground below `world`, as the bridge experiment has it.
+fn write_flat_world(world: &Path, objects: Vec<WorldObject>) {
+    std::fs::create_dir_all(world).unwrap();
     let w = EditableWorld {
         land_range_x: 64,
         land_range_y: 64,
@@ -370,23 +372,30 @@ fn binarizes_flat_world() {
             String::new(),
             "naves\\worlds\\bridgetest\\data\\layers\\p_000-000.rvmat".to_string(),
         ],
-        objects: Vec::new(),
+        objects,
     };
     let mut bytes = Vec::new();
     w.write(&mut bytes).unwrap();
     std::fs::write(world.join("bridgetest.wrp"), bytes).unwrap();
-    let config = std::fs::read_to_string(
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/bridge-experiment/config.cpp"),
-    )
-    .unwrap();
-    std::fs::write(world.join("config.cpp"), config).unwrap();
+    let experiment = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/bridge-experiment");
+    std::fs::copy(experiment.join("config.cpp"), world.join("config.cpp")).unwrap();
     let layers = world.join("data/layers");
     std::fs::create_dir_all(&layers).unwrap();
-    let rvmat = std::fs::read(
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/bridge-experiment/p_000-000.rvmat"),
+    std::fs::copy(
+        experiment.join("p_000-000.rvmat"),
+        layers.join("p_000-000.rvmat"),
     )
     .unwrap();
-    std::fs::write(layers.join("p_000-000.rvmat"), rvmat).unwrap();
+}
+
+#[test]
+#[ignore = "needs Steam, DayZ Tools and Proton"]
+fn binarizes_flat_world() {
+    let _serial = serial();
+    let tools = Tools::locate().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let world = dir.path().join("P/naves/worlds/bridgetest");
+    write_flat_world(&world, Vec::new());
     let out = dir.path().join("out");
     let wrp = tools
         .binarize
@@ -444,4 +453,161 @@ fn steam_is_found_in_the_windows_program_folder() {
     let env = env_of(vec![("ProgramFiles(x86)", programs.clone())]);
     let tools = Tools::locate_with(&env, None).unwrap();
     assert_eq!(tools.binarize.steam_root, steam);
+}
+
+/// The unit MLOD box of the measurement: x 4..6, y 1..5, z -9..-3, so its bounding centre is (5, 3, -6).
+fn mlod_box() -> Vec<u8> {
+    let (mut lod, mut p3d) = (LOD::new(1.0), P3D::new(257));
+    let corners = [(4.0, 6.0), (1.0, 5.0), (-9.0, -3.0)];
+    for i in 0..8_u32 {
+        let mut point = Point::new();
+        let pick = |axis: usize, bit: u32| {
+            let (low, high) = corners[axis];
+            if i & bit == 0 { low } else { high }
+        };
+        point.coords = (pick(0, 1), pick(1, 2), pick(2, 4));
+        lod.points.push(point);
+    }
+    lod.face_normals.push((0.0, 1.0, 0.0));
+    for quad in [
+        [0, 1, 3, 2],
+        [4, 6, 7, 5],
+        [0, 4, 5, 1],
+        [2, 3, 7, 6],
+        [0, 2, 6, 4],
+        [1, 5, 7, 3],
+    ] {
+        let mut face = Face::new();
+        face.vertices = quad
+            .iter()
+            .map(|&point_index| {
+                let mut vertex = Vertex::new();
+                vertex.point_index = point_index;
+                vertex.normal_index = 0;
+                vertex
+            })
+            .collect();
+        lod.faces.push(face);
+    }
+    p3d.lods.push(lod);
+    let mut bytes = Vec::new();
+    p3d.write(&mut bytes).unwrap();
+    bytes
+}
+
+/// The positions of the transforms of `world` whose 3x3 part is `rotation` and whose position is near `near`.
+fn positions_of(world: &[u8], rotation: [f32; 9], near: [f32; 3]) -> Vec<[f32; 3]> {
+    let mut found = Vec::new();
+    for window in world.windows(48) {
+        let value = |i: usize| f32::from_le_bytes(window[i * 4..i * 4 + 4].try_into().unwrap());
+        if (0..9).all(|i| (value(i) - rotation[i]).abs() < 1e-4) {
+            let position = [value(9), value(10), value(11)];
+            if (0..3).all(|i| (position[i] - near[i]).abs() < 60.0) {
+                found.push(position);
+            }
+        }
+    }
+    found
+}
+
+/// An object of the measurement: the model, yaw, scale, the written position and the 3x3 of its transform.
+type Written = (String, f64, f64, [f64; 3], [f32; 9]);
+
+/// Six objects of each of `models` (path, bounding centre, bytes), at places that can be told apart.
+fn measured_objects(models: &[(String, [f32; 3], Vec<u8>)]) -> (Vec<WorldObject>, Vec<Written>) {
+    let mut objects = Vec::new();
+    let mut expected = Vec::new();
+    for (row, (path, centre, _)) in models.iter().enumerate() {
+        for (column, (yaw, scale)) in [
+            (0.0, 1.0),
+            (30.0, 1.0),
+            (90.0, 1.0),
+            (0.0, 2.0),
+            (30.0, 2.0),
+            (90.0, 2.0),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let (x, z) = (150.0 + 230.0 * column as f64, 200.0 + 350.0 * row as f64);
+            let object = PlacedObject {
+                id: None,
+                model: path.clone(),
+                x,
+                y: z,
+                yaw: f64::to_radians(yaw),
+                scale,
+            };
+            let transform = piece_transform(&object, 100.0);
+            let rotation = std::array::from_fn(|i| transform[i]);
+            let [cx, cy, cz] = centre.map(f64::from);
+            let shift = scale * cx.abs().max(cy.abs()).max(cz.abs());
+            assert!(shift > 1.0, "{path}: a shift by the centre would not show");
+            expected.push((path.clone(), yaw, scale, [x, 100.0, z], rotation));
+            objects.push(WorldObject {
+                transform,
+                id: i32::try_from(objects.len() + 1).unwrap(),
+                model: path.clone(),
+            });
+        }
+    }
+    (objects, expected)
+}
+
+/// What `binarize` does with the position of an object: nothing. The world it writes holds the position of the
+/// world it reads, also for a plant; the game takes it as the model's bounding centre (see
+/// `docs/formats/binarize-world.md`), so the build has to write the centre. Run it inside a headless
+/// compositor of its own.
+#[test]
+#[ignore = "needs Steam, DayZ Tools and Proton"]
+fn binarize_keeps_the_written_position() {
+    let _serial = serial();
+    let tools = Tools::locate().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let drive = dir.path().join("P");
+    let world = drive.join("naves/worlds/bridgetest");
+    let (files, _) = GameFiles::open(&tools.binarize.dayz, &[]).unwrap();
+    let game_models = [
+        "dz\\structures\\industrial\\cementworks\\cementworks_milla.p3d",
+        "dz\\structures\\rail\\bridges\\rail_bridge_15_3tracks.p3d",
+        "dz\\plants\\tree\\t_piceaabies_2f.p3d",
+    ];
+    let mlod = "navesmod\\box.p3d";
+    // (path, bounding centre)
+    let mut models = Vec::new();
+    for (path, read) in files.read_many(&game_models) {
+        let bytes = read.unwrap();
+        let centre = ModelShape::read(&bytes).unwrap().center.unwrap();
+        models.push((path, centre, bytes));
+    }
+    models.push((mlod.to_string(), [5.0, 3.0, -6.0], mlod_box()));
+    for (path, _, bytes) in &models {
+        let file = path
+            .split('\\')
+            .fold(drive.clone(), |at, part| at.join(part));
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, bytes).unwrap();
+    }
+
+    let (objects, expected) = measured_objects(&models);
+    write_flat_world(&world, objects);
+    let out = dir.path().join("out");
+    let wrp = tools
+        .binarize
+        .binarize_world(&drive, "naves\\worlds\\bridgetest", "bridgetest", &out)
+        .unwrap();
+    let oprw = std::fs::read(wrp).unwrap();
+
+    let mut wrong = Vec::new();
+    for (model, yaw, scale, written, rotation) in expected {
+        let near = written.map(|v| v as f32);
+        let found = positions_of(&oprw, rotation, near);
+        let file = model.rsplit('\\').next().unwrap();
+        if !matches!(found.as_slice(), [p] if (0..3).all(|i| (p[i] - near[i]).abs() < 0.01)) {
+            wrong.push(format!(
+                "{file} yaw {yaw} scale {scale}: {written:?} -> {found:?}"
+            ));
+        }
+    }
+    assert!(wrong.is_empty(), "not at the written position: {wrong:?}");
 }

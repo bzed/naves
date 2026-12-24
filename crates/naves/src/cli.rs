@@ -17,11 +17,12 @@ use naves_core::imagery::catalog::{
 use naves_core::landcover::GeoWindow;
 use naves_core::osmcopy::COPY_PBF;
 use naves_core::project::{PROJECT_FILE, Project};
-use naves_export::build::{BuildOutput, build};
+use naves_export::build::{BuildOutput, build_with};
 use naves_export::dem_fetch::{
     DemFetchRequest, MAPTERHORN, RealTiles, describe_dem_fetch, fetch_dem,
 };
 use naves_export::fetch_missing::{Endpoints, FetchReport, Kind, KindOutcome, fetch_missing};
+use naves_export::generate::Stages;
 use naves_export::imagery_fetch::{FetchRequest, RealHttp, describe_fetch, fetch};
 use naves_export::landcover_fetch::{WORLDCOVER_BASE, fetch_landcover};
 use naves_export::navmesh::{
@@ -83,6 +84,16 @@ enum Command {
     Build {
         /// The project folder (the one with `naves.toml`).
         dir: PathBuf,
+        /// Print a `TIME` table of where the build spent its time to standard error.
+        #[arg(long)]
+        timings: bool,
+        /// How many threads the build may use (1–1024; default: `NAVES_THREADS`, else half the cores; the result is the same for any number).
+        #[arg(long, value_name = "N", value_parser = parse_build_threads)]
+        threads: Option<usize>,
+        /// Make every fit again instead of reusing the fits of earlier builds (also `NAVES_CACHE=off`); the
+        /// result is the same either way.
+        #[arg(long)]
+        no_cache: bool,
     },
     /// Fetch every input a project is missing: elevation, land cover, tree cover, OpenStreetMap data, imagery and
     /// the real weather.
@@ -284,6 +295,20 @@ fn parse_center(text: &str) -> Result<(f64, f64), String> {
     Ok((number(lat, "latitude")?, number(lon, "longitude")?))
 }
 
+/// Parses a build `--threads` count (`1..=MAX_THREADS`) so invalid values fail before opening the project or tools.
+fn parse_build_threads(raw: &str) -> Result<usize, String> {
+    let max = naves_export::threads::MAX_THREADS;
+    let count: usize = raw
+        .parse()
+        .map_err(|_| format!("{raw:?} is not a thread count between 1 and {max}"))?;
+    if count == 0 || count > max {
+        return Err(format!(
+            "thread count must be between 1 and {max} (got {count})"
+        ));
+    }
+    Ok(count)
+}
+
 /// Runs the command line.
 ///
 /// # Errors
@@ -297,7 +322,12 @@ pub fn run(cli: Cli) -> Result<()> {
             center,
             extent,
         } => new_project(&dir, &name, center, extent),
-        Command::Build { dir } => build_project(&dir),
+        Command::Build {
+            dir,
+            timings,
+            threads,
+            no_cache,
+        } => build_project(&dir, timings, threads, no_cache),
         Command::Fetch { dir } => fetch_project(&dir.unwrap_or_else(|| PathBuf::from("."))),
         Command::Navmesh {
             dir,
@@ -399,10 +429,20 @@ fn new_project(dir: &Path, name: &str, center: (f64, f64), extent: f64) -> Resul
     Ok(())
 }
 
-fn build_project(dir: &Path) -> Result<()> {
+fn build_project(dir: &Path, timings: bool, threads: Option<usize>, no_cache: bool) -> Result<()> {
     // Tools first: a missing tool must be reported before any long work starts.
     let tools = crate::user_prefs::locate_tools()?;
-    let out = build_world(dir, &tools, &|line| output::note(line))?;
+    let (out, table) = if timings {
+        let (res, span_times) = naves_export::timing::with_timings(|| {
+            build_world_with(dir, &tools, threads, no_cache, &|line| output::note(line))
+        });
+        (res?, Some(span_times.table()))
+    } else {
+        (
+            build_world_with(dir, &tools, threads, no_cache, &|line| output::note(line))?,
+            None,
+        )
+    };
     for warning in &out.warnings {
         output::note(&format!("warning: {warning}"));
     }
@@ -421,12 +461,20 @@ fn build_project(dir: &Path) -> Result<()> {
     if let Some(line) = &out.edits {
         output::note(line);
     }
+    for line in &out.mods {
+        output::note(line);
+    }
+    if let Some(table) = table.as_deref().filter(|t| !t.is_empty()) {
+        for line in table.lines() {
+            output::note(line);
+        }
+    }
     output::result(&format!("Mod:     {}", out.mod_dir.display()));
     output::result(&format!("Mission: {}", out.mission_dir.display()));
     Ok(())
 }
 
-/// Builds the project like [`build`], but first refuses a grid the game client cannot show
+/// Builds the project like [`naves_export::build::build`], but first refuses a grid the game client cannot show
 /// ([`Project::check_game_grid`]): such a world builds, but the client crashes in it. CLI, GUI and MCP build
 /// through here.
 pub(crate) fn build_world(
@@ -434,8 +482,23 @@ pub(crate) fn build_world(
     tools: &Tools,
     progress: &dyn Fn(&str),
 ) -> Result<BuildOutput> {
+    build_world_with(dir, tools, None, false, progress)
+}
+
+fn build_world_with(
+    dir: &Path,
+    tools: &Tools,
+    threads: Option<usize>,
+    no_cache: bool,
+    progress: &dyn Fn(&str),
+) -> Result<BuildOutput> {
     Project::load(dir)?.check_game_grid()?;
-    Ok(build(dir, tools, progress)?)
+    let stages = Stages {
+        threads,
+        cache: !no_cache,
+        ..Stages::DEFAULT
+    };
+    Ok(build_with(dir, tools, stages, progress)?)
 }
 
 /// The island-filter seed `naves build` recorded in `<project>/build/report.json`, if there is a usable one.

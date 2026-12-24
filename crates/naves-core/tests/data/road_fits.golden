@@ -1,0 +1,106 @@
+straight 100 free: 4 pieces, gap 0.00000, heading 0.00000, median 0.00000, max 0.00000
+  dz\structures\roads\parts\asf3_25.p3d origin 0.00000 12.50000 0.00000 end 0.00000 25.00000 0.00000
+  dz\structures\roads\parts\asf3_25.p3d origin 0.00000 37.50000 0.00000 end 0.00000 50.00000 0.00000
+  dz\structures\roads\parts\asf3_25.p3d origin 0.00000 62.50000 0.00000 end 0.00000 75.00000 0.00000
+  dz\structures\roads\parts\asf3_25.p3d origin 0.00000 87.50000 0.00000 end 0.00000 100.00000 0.00000
+straight 137.4 fixed: 6 pieces, gap 0.00000, heading 0.00000, median 0.00000, max 0.00000
+  dz\structures\roads\parts\asf3_25.p3d origin 0.00000 12.50000 0.00000 end 0.00000 25.00000 0.00000
+  dz\structures\roads\parts\asf3_25.p3d origin 0.00000 37.50000 0.00000 end 0.00000 50.00000 0.00000
+  dz\structures\roads\parts\asf3_25.p3d origin 0.00000 62.50000 0.00000 end 0.00000 75.00000 0.00000
+  dz\structures\roads\parts\asf3_25.p3d origin 0.00000 87.50000 0.00000 end 0.00000 100.00000 0.00000
+  dz\structures\roads\parts\asf3_25.p3d origin 0.00000 112.50000 0.00000 end 0.00000 125.00000 0.00000
+  dz\structures\roads\parts\asf3_12.p3d origin 0.00000 131.15000 0.00000 end 0.00000 137.40000 0.00000
+straight 8.1 fixed: 2 pieces, gap 0.00000, heading 0.00000, median 0.00000, max 0.00000
+  dz\structures\roads\parts\grav_6.p3d origin 0.00000 3.12500 0.00000 end 0.00000 6.25000 0.00000
+  dz\structures\roads\parts\grav_6.p3d origin 0.00000 4.97500 0.00000 end 0.00000 8.10000 0.00000
+circle 100 m 90 deg free: 9 pieces, gap 0.00000, heading 0.00000, median 0.00001, max 0.38052
+  dz\structures\roads\parts\asf3_10 100.p3d origin 0.00000 8.71557 0.00000 end 1.51922 17.36482 0.17453
+  dz\structures\roads\parts\asf3_10 100.p3d origin 3.03267 25.94798 0.17453 end 6.03074 34.20202 0.34907
+  dz\structures\roads\parts\asf3_10 100.p3d origin 9.01164 42.39198 0.34907 end 13.39746 50.00000 0.52360
+  dz\structures\roads\parts\asf3_10 100.p3d origin 17.75525 57.54791 0.52360 end 23.39555 64.27876 0.69813
+  dz\structures\roads\parts\asf3_10 100.p3d origin 28.99782 70.95528 0.69813 end 35.72124 76.60445 0.87266
+  dz\structures\roads\parts\asf3_10 100.p3d origin 42.39775 82.20671 0.87266 end 50.00000 86.60255 1.04720
+  dz\structures\roads\parts\asf3_10 100.p3d origin 57.54790 90.96034 1.04720 end 65.79798 93.96927 1.22173
+  dz\structures\roads\parts\asf3_10 100.p3d origin 73.98794 96.95017 1.22173 end 82.63518 98.48079 1.39626
+  dz\structures\roads\parts\asf3_10 100.p3d origin 91.21834 99.99423 1.39626 end 99.99999 100.00002 1.57080
+circle 60 m 120 deg free: 7 pieces, gap 0.00000, heading 0.00000, median 0.41706, max 0.66418
+  dz\structures\roads\parts\grav_10 75.p3d origin 0.00000 6.53668 0.00000 end 1.13942 13.02361 0.17453
+  dz\structures\roads\parts\grav_22 50.p3d origin 2.83327 22.62994 0.17453 end 8.21023 31.20618 0.56723
+  dz\structures\roads\parts\grav_15 75.p3d origin 13.47011 39.46253 0.56723 end 20.79533 46.20451 0.82903
+  dz\structures\roads\parts\grav_22 50.p3d origin 27.98711 52.79457 0.82903 end 37.47383 56.32528 1.22173
+  dz\structures\roads\parts\grav_15 75.p3d origin 46.67292 59.67347 1.22173 end 56.58866 60.56293 1.48353
+  dz\structures\roads\parts\grav_22 50.p3d origin 66.30606 61.41309 1.48353 end 75.98174 58.43904 1.87623
+  dz\structures\roads\parts\grav_10 75.p3d origin 82.21588 56.47342 1.87623 end 88.05995 53.43608 2.05076
+s curve fixed: 14 pieces, gap 0.00000, heading 0.00000, median 0.13373, max 0.23730
+  dz\structures\roads\parts\asf3_10 75.p3d origin 0.00000 6.53668 0.00000 end 1.13942 13.02361 0.17453
+  dz\structures\roads\parts\asf3_10 75.p3d origin 2.27450 19.46099 0.17453 end 4.52305 25.65151 0.34907
+  dz\structures\roads\parts\asf3_6.p3d origin 5.59187 28.58805 0.34907 end 6.66068 31.52459 0.34907
+  dz\structures\roads\parts\asf3_6.p3d origin 5.60375 28.62069 0.34907 end 6.67256 31.55723 0.34907
+  dz\structures\roads\parts\asf3_10 100.p3d origin 9.65346 39.74719 0.34907 end 14.03928 47.35522 0.52360
+  dz\structures\roads\parts\asf3_25.p3d origin 20.28928 58.18054 0.52360 end 26.53928 69.00586 0.52360
+  dz\structures\roads\parts\asf3_25.p3d origin 32.78928 79.83117 0.52360 end 39.03928 90.65649 0.52360
+  dz\structures\roads\parts\asf3_12.p3d origin 42.16428 96.06915 0.52360 end 45.28928 101.48181 0.52360
+  dz\structures\roads\parts\asf3_6.p3d origin 44.39822 99.93845 0.52360 end 45.96072 102.64478 0.52360
+  dz\structures\roads\parts\asf3_10 100.p3d origin 50.34654 110.25281 -2.79253 end 53.32744 118.44277 0.34907
+  dz\structures\roads\parts\asf3_6.p3d origin 54.39625 121.37931 0.34907 end 55.46507 124.31585 0.34907
+  dz\structures\roads\parts\asf3_6.p3d origin 54.40813 121.41195 0.34907 end 55.47695 124.34849 0.34907
+  dz\structures\roads\parts\asf3_10 75.p3d origin 57.72550 130.53901 -2.96706 end 58.86058 136.97639 0.17453
+  dz\structures\roads\parts\asf3_10 75.p3d origin 60.00000 143.46332 3.14159 end 60.00000 150.00000 0.00000
+wiggle free: 26 pieces, gap 0.00000, heading 0.00000, median 0.28578, max 1.44288
+  dz\structures\roads\parts\asf3_0 2000.p3d origin 2.57894 8.33702 -2.85032 end 5.08498 16.69606 0.29127
+  dz\structures\roads\parts\asf3_25.p3d origin 8.67464 28.66955 0.29127 end 12.26429 40.64304 0.29127
+  dz\structures\roads\parts\asf3_25.p3d origin 15.85394 52.61652 0.29127 end 19.44359 64.59001 0.29127
+  dz\structures\roads\parts\asf3_1 1000.p3d origin 21.94961 72.94897 0.29127 end 24.60133 81.26357 0.30873
+  dz\structures\roads\parts\asf3_12.p3d origin 26.50036 87.21807 0.30873 end 28.39940 93.17258 0.30873
+  dz\structures\roads\parts\asf3_22 50.p3d origin 31.36327 102.46592 0.30873 end 37.83931 110.24567 0.70143
+  dz\structures\roads\parts\asf3_0 2000.p3d origin 43.47067 116.91213 0.70143 end 49.16009 123.52933 0.71015
+  dz\structures\roads\parts\asf3_25.p3d origin 57.30945 133.00761 0.71015 end 65.45882 142.48589 0.71015
+  dz\structures\roads\parts\asf3_1 1000.p3d origin 71.14808 149.10290 0.71015 end 76.95239 155.62010 0.72761
+  dz\structures\roads\parts\asf3_30 25.p3d origin 81.25580 160.45205 0.72761 end 87.76714 162.72711 1.25120
+  dz\structures\roads\parts\asf3_10 25.p3d origin 89.83570 163.41167 1.25120 end 92.00785 163.73045 1.42574
+  dz\structures\roads\parts\asf3_10 100.p3d origin 100.69643 165.00556 -1.89039 end 108.97068 167.74381 1.25120
+  dz\structures\roads\parts\asf3_1 1000.p3d origin 117.25534 170.48551 1.25120 end 125.58722 173.08240 1.26866
+  dz\structures\roads\parts\asf3_0 2000.p3d origin 133.91854 175.67912 1.26866 end 142.27236 178.20308 1.27738
+  dz\structures\roads\parts\asf3_30 25.p3d origin 148.46631 180.07447 1.27738 end 155.20685 178.61211 1.80098
+  dz\structures\roads\parts\asf3_10 25.p3d origin 157.32827 178.11497 1.80098 end 159.34689 177.25183 1.97552
+  dz\structures\roads\parts\asf3_1 1000.p3d origin 167.36905 173.81540 -1.18353 end 175.44934 170.51975 1.95806
+  dz\structures\roads\parts\asf3_1 1000.p3d origin 183.53025 167.22385 -1.20098 end 191.66683 164.06972 1.94061
+  dz\structures\roads\parts\asf3_25.p3d origin 203.32176 159.55171 1.94061 end 214.97670 155.03369 1.94061
+  dz\structures\roads\parts\asf3_12.p3d origin 220.80417 152.77468 1.94061 end 226.63163 150.51567 1.94061
+  dz\structures\roads\parts\asf3_60 10.p3d origin 231.29361 148.70847 1.94061 end 232.89920 142.72352 2.98781
+  dz\structures\roads\parts\asf3_10 25.p3d origin 233.23692 140.55424 -0.32832 end 233.93951 138.49173 2.81327
+  dz\structures\roads\parts\asf3_0 2000.p3d origin 236.75343 130.23124 2.81327 end 239.49520 121.94635 2.82200
+  dz\structures\roads\parts\asf3_25.p3d origin 243.42244 110.07930 2.82200 end 247.34968 98.21225 2.82200
+  dz\structures\roads\parts\asf3_25.p3d origin 251.27692 86.34521 2.82200 end 255.20415 74.47816 2.82200
+  dz\structures\roads\parts\asf3_12.p3d origin 257.16777 68.54464 2.82200 end 259.13139 62.61111 2.82200
+wiggle junction end: 30 pieces, gap 0.00000, heading 2.46902, median 0.42762, max 1.42886
+  dz\structures\roads\parts\grav_0 2000.p3d origin 2.57894 8.33702 -2.85032 end 5.08498 16.69606 0.29127
+  dz\structures\roads\parts\grav_25.p3d origin 8.67463 28.66955 0.29127 end 12.26428 40.64304 0.29127
+  dz\structures\roads\parts\grav_25.p3d origin 15.83123 52.54077 0.29127 end 19.42088 64.51426 0.29127
+  dz\structures\roads\parts\grav_1 1000.p3d origin 21.92689 72.87322 0.29127 end 24.57861 81.18781 0.30873
+  dz\structures\roads\parts\grav_6.p3d origin 25.52813 84.16507 0.30873 end 26.47765 87.14232 0.30873
+  dz\structures\roads\parts\grav_6.p3d origin 27.40728 90.05724 0.30873 end 28.35680 93.03449 0.30873
+  dz\structures\roads\parts\grav_22 50.p3d origin 31.32067 102.32783 0.30873 end 37.79671 110.10758 0.70143
+  dz\structures\roads\parts\grav_0 2000.p3d origin 43.42807 116.77404 0.70143 end 49.11749 123.39124 0.71015
+  dz\structures\roads\parts\grav_25.p3d origin 57.26685 132.86952 0.71015 end 65.41622 142.34780 0.71015
+  dz\structures\roads\parts\grav_6.p3d origin 63.53901 140.16448 0.71015 end 65.57635 142.53405 0.71015
+  dz\structures\roads\parts\grav_1 1000.p3d origin 71.26561 149.15105 0.71015 end 77.06992 155.66826 0.72761
+  dz\structures\roads\parts\grav_30 25.p3d origin 81.37333 160.50021 0.72761 end 87.88467 162.77526 1.25120
+  dz\structures\roads\parts\grav_10 25.p3d origin 89.95323 163.45982 1.25120 end 92.12538 163.77860 1.42574
+  dz\structures\roads\parts\grav_10 100.p3d origin 100.81396 165.05372 -1.89039 end 109.08821 167.79197 1.25120
+  dz\structures\roads\parts\grav_1 1000.p3d origin 117.37287 170.53367 1.25120 end 125.70475 173.13056 1.26866
+  dz\structures\roads\parts\grav_0 2000.p3d origin 134.03607 175.72728 1.26866 end 142.38989 178.25124 1.27738
+  dz\structures\roads\parts\grav_30 25.p3d origin 148.58384 180.12263 1.27738 end 155.32438 178.66027 1.80098
+  dz\structures\roads\parts\grav_10 25.p3d origin 157.44580 178.16313 1.80098 end 159.46442 177.29999 1.97552
+  dz\structures\roads\parts\grav_1 1000.p3d origin 167.48658 173.86356 -1.18353 end 175.56687 170.56791 1.95806
+  dz\structures\roads\parts\grav_1 1000.p3d origin 183.64778 167.27201 -1.20098 end 191.78435 164.11788 1.94061
+  dz\structures\roads\parts\grav_25.p3d origin 203.43929 159.59987 1.94061 end 215.09423 155.08185 1.94061
+  dz\structures\roads\parts\grav_12.p3d origin 220.92169 152.82284 1.94061 end 226.74916 150.56384 1.94061
+  dz\structures\roads\parts\grav_6.p3d origin 224.56764 151.40950 1.94061 end 227.48137 150.28000 1.94061
+  dz\structures\roads\parts\grav_60 10.p3d origin 232.14334 148.47279 1.94061 end 233.74894 142.48785 2.98781
+  dz\structures\roads\parts\grav_10 50.p3d origin 234.42438 138.14928 -0.32832 end 235.82956 134.02426 2.81327
+  dz\structures\roads\parts\grav_25.p3d origin 239.86021 122.19194 2.81327 end 243.89085 110.35962 2.81327
+  dz\structures\roads\parts\grav_6.p3d origin 243.05029 112.82717 2.81327 end 244.05795 109.86909 2.81327
+  dz\structures\roads\parts\grav_0 2000.p3d origin 246.87186 101.60860 2.81327 end 249.61364 93.32371 2.82200
+  dz\structures\roads\parts\grav_1 1000.p3d origin 252.35533 85.03905 2.82200 end 254.95222 76.70717 2.83945
+  dz\structures\roads\parts\grav_1 1000.p3d origin 257.54891 68.37593 2.83945 end 260.00000 60.00000 2.85691

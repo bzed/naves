@@ -82,8 +82,32 @@ pub fn corridor_limited(
     held: &[bool],
     limit: usize,
 ) -> Result<Corridor, GridSolveError> {
+    corridor_widths(
+        base,
+        strips,
+        &|strip, _| strip.half_width,
+        spans,
+        held,
+        limit,
+    )
+}
+
+/// [`corridor_limited`] with the half width of each segment given by `half_width(strip, k)` (segment `k` of the
+/// strip) instead of the strip's own: a railway's bed is wider where it has two tracks.
+///
+/// # Errors
+///
+/// As [`corridor_limited`].
+pub(super) fn corridor_widths(
+    base: &Heightmap,
+    strips: &[RoadStrip],
+    half_width: &dyn Fn(&RoadStrip, usize) -> f64,
+    spans: &[BridgeSpan],
+    held: &[bool],
+    limit: usize,
+) -> Result<Corridor, GridSolveError> {
     let (size, cell) = grid_of(base, held)?;
-    let union = footprints(base, strips, spans, cell)?;
+    let union = footprints(base, strips, half_width, spans, cell)?;
     for &index in &union {
         // an edit may hold a vertex, but it cannot give it a height: the ground under the corridor is what the
         // solve moves, so it has to be there
@@ -124,6 +148,147 @@ pub fn corridor_limited(
     })
 }
 
+/// The vertices of the beds of the railways of `strips`: within the half width of a segment of a railway that is no bridge
+/// deck and no abandoned line's path (`is_track(k)` says it of segment `k` of a strip), sorted; and, where the water holds
+/// one (`wet` says it of a vertex), the corners of every cell the bed crosses, which come back a second time on their own.
+///
+/// A railway's height is a constant for the water and for the roads (the maintainer's rule: the track never gives way), so
+/// no row of the water binds these vertices and no bed the water holds fixes them. The height of the track is read between
+/// the four corners of the cell it runs in, and a corner can lie outside the half width of its bed: held as the water's bed
+/// beside the track, it pulled the track toward the river by metres (review finding R2). So where the water holds a corner of
+/// a cell the bed crosses, all four are the track's. Where it holds none the set is the vertices within the half width
+/// alone, which is what it was without the water.
+pub(super) fn rail_footprint(
+    base: &Heightmap,
+    strips: &[RoadStrip],
+    half_width: &dyn Fn(&RoadStrip, usize) -> f64,
+    is_track: &dyn Fn(&RoadStrip, usize) -> bool,
+    wet: &dyn Fn(usize) -> bool,
+) -> (BTreeSet<usize>, BTreeSet<usize>) {
+    let cell = f64::from(base.cell_m);
+    let mut set = BTreeSet::new();
+    let mut widened = BTreeSet::new();
+    if !cell.is_finite() || cell <= 0.0 {
+        return (set, widened);
+    }
+    for strip in strips {
+        for k in 0..strip.joints.len().saturating_sub(1) {
+            if strip.bridge.get(k).copied().unwrap_or(false) || !is_track(strip, k) {
+                continue;
+            }
+            let (Some(a), Some(b)) = (strip.joints.get(k), strip.joints.get(k + 1)) else {
+                continue;
+            };
+            if !(a.0.is_finite() && a.1.is_finite() && b.0.is_finite() && b.1.is_finite()) {
+                continue;
+            }
+            let radius = half_width(strip, k);
+            if radius.is_finite() {
+                capsule(&mut set, base, cell, (a.0, a.1), (b.0, b.1), radius);
+                wet_cells(
+                    &mut widened,
+                    base,
+                    cell,
+                    (a.0, a.1),
+                    (b.0, b.1),
+                    radius,
+                    wet,
+                );
+            }
+        }
+    }
+    widened.retain(|vertex| !set.contains(vertex));
+    set.extend(widened.iter().copied());
+    (set, widened)
+}
+
+/// Adds the four corners of every cell the bed of the segment `a`–`b` (the points within `radius` of it) crosses, where
+/// `wet` says one of the four is the water's.
+fn wet_cells(
+    out: &mut BTreeSet<usize>,
+    base: &Heightmap,
+    cell: f64,
+    a: (f64, f64),
+    b: (f64, f64),
+    radius: f64,
+    wet: &dyn Fn(usize) -> bool,
+) {
+    let size = base.size;
+    if size < 2 || !radius.is_finite() {
+        return;
+    }
+    let radius = radius.max(0.0);
+    let last_cell = size - 2;
+    let first = |value: f64| first_vertex(value.max(0.0) / cell, size).min(last_cell);
+    let last = |value: f64| first_vertex(value.max(0.0) / cell, size).min(last_cell);
+    let (c_lo, c_hi) = (first(a.0.min(b.0) - radius), last(a.0.max(b.0) + radius));
+    let (r_lo, r_hi) = (first(a.1.min(b.1) - radius), last(a.1.max(b.1) + radius));
+    for row in r_lo..=r_hi {
+        for col in c_lo..=c_hi {
+            let lo = (f64::from(col) * cell, f64::from(row) * cell);
+            let hi = (lo.0 + cell, lo.1 + cell);
+            if !segment_near_cell(a, b, lo, hi, radius) {
+                continue;
+            }
+            let corners = [
+                (col, row),
+                (col + 1, row),
+                (col, row + 1),
+                (col + 1, row + 1),
+            ];
+            let indices: Vec<usize> = corners
+                .iter()
+                .filter_map(|&(c, r)| vertex_index(size, c, r))
+                .collect();
+            if indices.iter().any(|&vertex| wet(vertex)) {
+                out.extend(indices);
+            }
+        }
+    }
+}
+
+/// Whether the closed segment `a`–`b` comes within `radius` of the square of corners `lo` and `hi`.
+fn segment_near_cell(
+    a: (f64, f64),
+    b: (f64, f64),
+    lo: (f64, f64),
+    hi: (f64, f64),
+    radius: f64,
+) -> bool {
+    let gap = |p: (f64, f64)| {
+        let dx = (lo.0 - p.0).max(0.0).max(p.0 - hi.0);
+        let dy = (lo.1 - p.1).max(0.0).max(p.1 - hi.1);
+        dx.hypot(dy)
+    };
+    if gap(a) <= radius || gap(b) <= radius {
+        return true;
+    }
+    let corners = [lo, (hi.0, lo.1), (lo.0, hi.1), hi];
+    if corners
+        .iter()
+        .any(|&corner| segment_distance(corner, a, b) <= radius)
+    {
+        return true;
+    }
+    // the segment runs across the square: it passes through the part of it between the two slabs
+    let (mut enter, mut leave) = (0.0_f64, 1.0_f64);
+    for (start, step, from, to) in [(a.0, b.0 - a.0, lo.0, hi.0), (a.1, b.1 - a.1, lo.1, hi.1)] {
+        if step.abs() < 1e-12 {
+            if start < from || start > to {
+                return false;
+            }
+            continue;
+        }
+        let (t0, t1) = ((from - start) / step, (to - start) / step);
+        enter = enter.max(t0.min(t1));
+        leave = leave.min(t0.max(t1));
+        if enter > leave {
+            return false;
+        }
+    }
+    true
+}
+
 /// The number of vertices a side and the cell size of `base` in metres, checked against the heights it carries and
 /// against `held`.
 fn grid_of(base: &Heightmap, held: &[bool]) -> Result<(usize, f64), GridSolveError> {
@@ -158,15 +323,16 @@ fn grid_of(base: &Heightmap, held: &[bool]) -> Result<(usize, f64), GridSolveErr
 fn footprints(
     base: &Heightmap,
     strips: &[RoadStrip],
+    half_width_of: &dyn Fn(&RoadStrip, usize) -> f64,
     spans: &[BridgeSpan],
     cell: f64,
 ) -> Result<BTreeSet<usize>, GridSolveError> {
     let mut union: BTreeSet<usize> = BTreeSet::new();
     for strip in strips {
-        let half_width = strip.half_width;
-        if !half_width.is_finite() {
+        if !strip.half_width.is_finite() {
             return Err(invalid(format!(
-                "a road has half width {half_width}, which is no number"
+                "a road has half width {}, which is no number",
+                strip.half_width
             )));
         }
         for (k, joint) in strip.joints.iter().enumerate() {
@@ -185,6 +351,12 @@ fn footprints(
                 continue;
             };
             let slope = strip.side_slope.get(k).copied().unwrap_or(0.0);
+            let half_width = half_width_of(strip, k);
+            if !half_width.is_finite() {
+                return Err(invalid(format!(
+                    "a road has half width {half_width}, which is no number"
+                )));
+            }
             let radius = half_width + margin_m(cell, slope);
             capsule(&mut union, base, cell, (a.0, a.1), (b.0, b.1), radius);
         }

@@ -454,6 +454,7 @@ fn path(id: &str, points: &[(f64, f64)]) -> Feature {
         kind: FeatureKind::Path {
             width_m: 1.6,
             street: false,
+            trackbed: false,
         },
         points: points.to_vec(),
         nodes: (1..=i64::try_from(points.len()).unwrap_or(0)).collect(),
@@ -521,6 +522,7 @@ fn a_track_that_is_not_drivable_is_checked_like_a_path() {
     let steep = (WALK_LIMIT_DEG + 8.0).to_radians().tan();
     let mut track = path("t", &[(100.0, 40.0), (100.0, 190.0)]);
     track.kind = FeatureKind::Road {
+        service: false,
         family: Family::Mud,
         drivable: false,
         bridge: false,
@@ -534,6 +536,7 @@ fn a_track_that_is_not_drivable_is_checked_like_a_path() {
         plan: false,
         earthwork: true,
         link: false,
+        unclassified: false,
     };
     assert_ne!(check_walkable(&[track.clone()], &ramp(steep)).len(), 0);
     // a drivable road is not a path

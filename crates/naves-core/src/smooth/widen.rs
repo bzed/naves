@@ -81,6 +81,8 @@ pub(super) struct ChainLine<'a> {
     pub resampled: &'a [P],
     /// Whether a point lies in water.
     pub in_water: super::WaterTest<'a>,
+    /// Whether a zone around an open corner may cut inward (a road may; a railway is widened outward only).
+    pub inward_ok: bool,
 }
 
 /// What widening a chain gives.
@@ -596,7 +598,7 @@ pub(super) fn widen_chain(c: &ChainLine<'_>) -> Option<Outcome> {
             st = resampled(&st);
         }
         let minimum = st.minimum(c);
-        mark_zones(&mut st, &minimum, pass == 0);
+        mark_zones(&mut st, &minimum, pass == 0 && c.inward_ok);
         if first.is_none() {
             first = Some(st.mask.clone());
         }
@@ -1154,6 +1156,7 @@ mod tests {
             movable: &[true, true, true, true],
             resampled: &resampled,
             in_water: &dry,
+            inward_ok: true,
         };
         assert!(original_arcs(&chain).is_none());
         // a zone between two held samples is the resampled original line, and each point keeps the sample it
@@ -1204,6 +1207,7 @@ mod tests {
             movable: &[true, true, true, true, true],
             resampled: &resampled,
             in_water: &dry,
+            inward_ok: true,
         };
         assert!(original_arcs(&chain).is_none());
         let span = resampled_span(&chain, 3, 5);

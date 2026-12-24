@@ -11,7 +11,6 @@
 use std::borrow::Cow;
 
 use eframe::egui::{self, RichText};
-use naves_core::catalog::PieceCatalog;
 use naves_core::edits::objects::MODEL_SCALE;
 use naves_core::edits::{By, Earthwork, HeightMode, NewModel, PlacedModel};
 
@@ -76,14 +75,13 @@ pub struct Drag {
 /// its length along the local x axis) turned by `yaw_deg` the way the build turns it, times `unit` — the model's own
 /// scale, because a game metre is a map metre. `None` when the catalogue does not know the model's size.
 #[must_use]
-pub(super) fn outline_of(
-    catalog: Option<&PieceCatalog>,
-    model: &str,
+pub(in crate::gui) fn outline_of(
+    footprint: Option<Vec<(f64, f64)>>,
     origin: WorldPoint,
     yaw_deg: f64,
     unit: f64,
 ) -> Option<Vec<WorldPoint>> {
-    let outline = catalog?.footprint(model)?;
+    let outline = footprint?;
     let (sin, cos) = yaw_deg.to_radians().sin_cos();
     Some(
         outline
@@ -371,13 +369,15 @@ fn move_model(app: &mut NavesApp, drag: &Drag, to: WorldPoint) {
 
 /// The properties of the placed model `model`: its name, the model path in the quiet ink, the turn, the scale, how
 /// high it stands, the switch that shapes the ground to it, and Delete. `is_road_part` says whether its kind has the
-/// earthwork on while the file says nothing (a road piece does). Every widget's label is its accessible name. Returns
+/// earthwork on while the file says nothing (a road piece does), `can_fit` whether the build can shape the ground to
+/// it at all. Every widget's label is its accessible name. Returns
 /// the change the person made, if any.
 pub fn model_properties(
     ui: &mut egui::Ui,
     model: &PlacedModel,
     name: &str,
     is_road_part: bool,
+    can_fit: bool,
 ) -> Option<ModelChange> {
     ui.label(RichText::new(name).strong());
     ui.label(RichText::new(&model.model).small().color(tokens::INK_QUIET));
@@ -388,12 +388,19 @@ pub fn model_properties(
     } else {
         Earthwork::None
     }) == Earthwork::Fit;
-    if checkbox(ui, &mut fit, "Shape the ground to fit")
-        .on_hover_text(
-            "Off: the model stands on the ground as it is, and the build shapes nothing for it.",
-        )
-        .changed()
-    {
+    // one that the file has on can still be switched off
+    let switch = ui
+        .add_enabled_ui(can_fit || fit, |ui| {
+            checkbox(ui, &mut fit, "Shape the ground to fit").on_hover_text(
+                "Off: the model stands on the ground as it is, and the build shapes nothing for it.",
+            )
+        })
+        .inner;
+    if !can_fit {
+        let why = "Only road, rail and bridge parts have the ground shaped to them.";
+        ui.add(egui::Label::new(RichText::new(why).small().color(tokens::INK_QUIET)).wrap());
+    }
+    if switch.changed() {
         change = Some(ModelChange::Earthwork(if fit {
             Earthwork::Fit
         } else {
@@ -544,7 +551,7 @@ impl NavesApp {
         if (at.x - origin.x).hypot(at.y - origin.y) <= self.hit_tolerance_m() {
             return true;
         }
-        outline_of(self.catalog.as_deref(), model, origin, yaw_deg, unit)
+        outline_of(self.footprint(None, model), origin, yaw_deg, unit)
             .is_some_and(|points| points.len() >= 3 && super::shapes::inside(at, &points))
     }
 
@@ -694,8 +701,7 @@ impl NavesApp {
             let is_selected = selected == Some(model.id);
             shapes.push(OverlayShape::Footprint {
                 points: outline_of(
-                    self.catalog.as_deref(),
-                    &model.model,
+                    self.footprint(None, &model.model),
                     origin,
                     model.yaw_deg,
                     unit,
@@ -715,8 +721,7 @@ impl NavesApp {
         {
             shapes.push(OverlayShape::Footprint {
                 points: outline_of(
-                    self.catalog.as_deref(),
-                    model,
+                    self.footprint(None, model),
                     pointer,
                     self.place_yaw,
                     // the ghost would be placed at scale 1

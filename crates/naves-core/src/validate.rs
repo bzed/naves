@@ -27,9 +27,11 @@ use crate::profile::{CLEARANCE_TOLERANCE_M, GradeExcess, GradeExcessKind, Profil
 use crate::project::Scale;
 use crate::reroute::{RerouteReport, ZoneOutcome};
 use crate::roadnet::{
-    DroppedDuplicate, Levelled, T_ARM_MAX_DEG, T_ARM_MIN_DEG, T_THROUGH_BEND_MAX_DEG,
+    DroppedDuplicate, Levelled, Stretch, T_ARM_MAX_DEG, T_ARM_MIN_DEG, T_THROUGH_BEND_MAX_DEG,
 };
-use crate::roadplace::{JunctionRefused, OVERLAY_DROP_M, PlacedKind, PlacedNetwork, Underpass};
+use crate::roadplace::{
+    JunctionRefused, OVERLAY_DROP_M, PlacedKind, PlacedNetwork, RailLine, Underpass,
+};
 use crate::smooth::SmoothReport;
 use crate::surface::SurfaceClass;
 use crate::surround::{ExclusionMask, KeepKind};
@@ -50,7 +52,7 @@ pub const CROSSING_REACH_M: f64 = 25.0;
 /// A chain end this close (metres) to the end of a deck is where the deck ends.
 const END_JOIN_M: f64 = 1.5;
 /// The priority of water among the OSM areas.
-pub(crate) const WATER_PRIORITY: u8 = 3;
+pub const WATER_PRIORITY: u8 = 3;
 /// Places where the earthworks are capped are reported once per square of this many metres.
 const REGION_M: f64 = 50.0;
 
@@ -199,6 +201,90 @@ pub enum Rule {
     OsmSourceChanged,
     /// The extracts listed in `[sources] osm` are not the ones the project's copy was imported from (information).
     OsmSourcesChanged,
+    /// A railway stretch that no track set can follow: it is left out and has no track pieces (warning).
+    RailGap,
+    /// A railway steeper than its limit (`[rail] max_grade`) where the ground does not let the profile keep it
+    /// (warning).
+    RailGrade,
+    /// A railway whose grade changes by more than 0.5 % between two neighbouring pieces where the ground does not let
+    /// the profile keep it (warning).
+    RailGradeChange,
+    /// A road that is not drivable (or misses the terrain, or clashes with another) where a railway's bed or slopes
+    /// claimed the ground: the rail keeps its profile and the road gives way (warning). The message names both
+    /// stretches. Reported in addition to the road's own finding.
+    RoadRailConflict,
+    /// A cut or fill at a railway's bed higher than [`crate::rail::RAIL_EARTHWORK_REPORT_M`], once for each run on a
+    /// stretch (warning): the profile keeps its limits and the ground is shaped to it.
+    RailEarthworkLarge,
+    /// A bridge of a road over a rail that clears the rail by less than [`crate::rail::RAIL_CLEARANCE_M`], or of a rail
+    /// over a road by less than [`crate::profile::BRIDGE_CLEARANCE_M`] (warning): a grade separation whose clearance cannot
+    /// be met. The message gives what was reached.
+    RailClearance,
+    /// A road and a railway that cross level but stand more than [`crate::rail::LEVEL_STEP_TOLERANCE_M`] apart after the
+    /// height solve (warning): the tie could not be kept (the rail's grade limits or a held junction), so there is a step
+    /// in the road, and no crossing block is laid. The message gives both heights.
+    RailLevelCrossingStep,
+    /// An abandoned railway that is a bridge in OpenStreetMap: no bridge is built, and its trackbed (profile, bed, path)
+    /// ends at the gap on both sides (warning). Once for each gap. Also an active railway whose bridge curves too
+    /// tightly for the bridge models: no bridge and no track over the gap.
+    RailBridgeNotBuilt,
+    /// A railway whose track changes heading by more than [`RAIL_KINK_DEG`] where two pieces or two stretches meet and
+    /// the fit could not join them pose to pose (a stretch that starts again on its own line): a kink in the
+    /// track (warning). The message gives the heading change. A switch with no turnout is no kink.
+    RailKink,
+    /// A railway (track or trackbed) on ground that lies in water, with no bridge over it (warning). Once for each run
+    /// along a stretch.
+    RailInWater,
+    /// A railway that is a tunnel in OpenStreetMap: no tunnel is built, so the line is left out there (warning). Once for
+    /// each run of tunnel stretches, naming them.
+    RailTunnelOmitted,
+    /// A railway switch (three stretches that meet) that got no turnout (warning): the branch angle is not the turnout's, a
+    /// stretch is shorter than the turnout, the stretches after it cannot be fitted from the turnout's ports or the set has no
+    /// turnout of that hand. The three stretches stay plain track and join pose to pose where they can. The message says why.
+    RailSwitchPlain,
+    /// A signal, buffer stop, station or halt of OpenStreetMap on a railway line that was moved away from a road or widened in a
+    /// curve further than [`crate::railgraph::MOVED_REACH_M`] from it: no object is made for it (warning). The message gives
+    /// how far the moved line lies.
+    RailPointLost,
+    /// A railway stretch that carried track in the build's fit of the railway is left out when the track is fitted again after
+    /// bridge spans were cut into the lines (warning): the second fit lost what the first had laid. The `rail_gap` at the
+    /// stretch says why the fit failed; this one says that track was there before. The message names the stretch and how long
+    /// it is.
+    RailStretchLost,
+    /// A piece of track whose rails would stand on the surface of a road outside a level crossing (a road along or over the
+    /// track where the line could not be moved away, R63): the piece is not made (warning). Once for each run of such pieces
+    /// of a railway stretch and a road.
+    RailPieceOnRoad,
+    /// A minor road was cut out beside a railway or a channel (the corridor step, spec 5.5): the stretch, where its run
+    /// begins and ends and how long it was (information).
+    CorridorRoadDropped,
+    /// A road or railway the corridor step moved still stands in a water area drawn as an area after the step held the part of
+    /// it that would go in (warning): the member and the place.
+    CorridorInWater,
+    /// A road or railway the corridor step moved whose line is still tied into a knot that its drawn line does not have after
+    /// the step held the part around it (warning): no piece follows a knot, so the placement may run the road off its line.
+    /// The member, the place and how far the line turns there.
+    CorridorKnot,
+    /// The profile of a road stretch the corridor step moved lies more than
+    /// [`crate::corridor::EARTHWORK_REPORT_M`] from the original ground (warning): the cut or fill a move costs.
+    CorridorEarthworkLarge,
+    /// A run that still lacks its room whose cause the corridor step knows (spec 5.5): the two members, the place, the
+    /// length, the shortfall, the cause in words, the id of what holds it and what to do (warning).
+    CorridorException,
+    /// A road lacks its room to a channel for no cause the corridor step can name (water stage on, warning): the road, the
+    /// reach, the shortfall and the length.
+    RoadWaterConflict,
+    /// A railway lacks its room to a channel for no cause the corridor step can name (water stage on, warning).
+    RailWaterConflict,
+    /// An end of a bridge's deck stands higher above the original ground than the bridge can stand there (warning): more
+    /// than the road's earthwork allowance, or for a panel grid more than what hangs below it plus
+    /// [`crate::bridgekind::FILL_MAX_M`] and the clearance over a road or line under it (see
+    /// [`crate::bridgeground::decks_far_from_ground`]). The bridge, the place, the height and the limit.
+    BridgeDeckFarFromGround,
+    /// A bridge clears the road or line below it by more than it should plus the smallest earthwork allowance
+    /// ([`crate::profile::Clearance::plausible_max_m`], warning): no road lies that far under a real deck. The place, the
+    /// clearance and the limit.
+    BridgeClearanceImplausible,
     /// A model in the vegetation tag file that the installed game does not have (or whose size cannot be read);
     /// the entry is left out.
     VegetationModelMissing,
@@ -218,6 +304,35 @@ pub enum Rule {
     /// Hedges, rows and single trees that lost a part or all of themselves for want of a free place beside the road
     /// as built (information; one per build).
     VegetationFollowersDropped,
+    /// A waterway drawn against the terrain: it rises along its whole length, so it is read the other way (spec 5.4).
+    WaterwayReversed,
+    /// A waterway in a tunnel: no water of it is at the surface, so it is left out (spec 5.4).
+    WaterwayTunnelOmitted,
+    /// A loop of the water that leads back into itself: it is cut at the reach that fights the terrain most, so that
+    /// the water has a direction the level solve can follow (spec 5.4).
+    WaterwayLoopCut,
+    /// The water of a reach stands above its own ground by more than [`crate::water::levels::BACKWATER_REPORT_M`]: the
+    /// lake it flows into backs it up over ground that lies below the lake's level, and that is one of the two places the
+    /// water may stand higher than the terrain under it. Also a reach the terrain model has no height along, which is
+    /// carried flat at the level it starts at. The message names the reach, the metres and where.
+    WaterwayUphill,
+    /// A lake whose bed cannot reach the depth a player swims in: its shore runs 1:5 for its first 5 m — which drop 1 m
+    /// — and then 1:2 down to the bed, so a lake with no place 9 m inside its outline (a 3 m bed) has water at its
+    /// deepest that a player wades through instead of swimming (spec 5.5, water plan Task 5). The message names the
+    /// lake, the depth its water reaches and the depth of the bed its setting asks for.
+    LakeTooShallow,
+    /// A reach of water wider than the rows of pieces its own banks hold: the water cannot be covered without a row
+    /// reaching over the crest of its channel, or without a piece wider than its class's largest scale (spec 5.5, water
+    /// plan Task 6, ruling 4 of the second round). The message names the reach, the width the water needs and the width
+    /// the rows cover.
+    RiverWiderThanPieces,
+    /// Water where it should not be seen: the water of a reach standing over the ground outside its banks along a run
+    /// of the reach, or the ground inside a lake's plane and outside its outline lying under the surface (spec 5.5,
+    /// water plan Task 6). The message names the water, how far it stands over and how long the run is.
+    WaterLeak,
+    /// The underside of a bridge's deck less than [`crate::water::WATER_CLEARANCE_M`] over the water under it (spec 5.6,
+    /// water plan Task 7). The message names the bridge and what is left.
+    WaterClearance,
     /// A power line that is not built through at a place: a pole found no place, or an edit took one (warning).
     PowerLineInterrupted,
     /// A span of a power line that gets no wires (warning).
@@ -230,7 +345,7 @@ pub enum Rule {
 
 impl Rule {
     /// Every rule, in the order violations are sorted.
-    pub const ALL: [Rule; 73] = [
+    pub const ALL: [Rule; 105] = [
         Rule::RoadNotDrivable,
         Rule::RoadMissesTerrain,
         Rule::PathTooSteep,
@@ -292,6 +407,30 @@ impl Rule {
         Rule::EditOutsideMap,
         Rule::OsmSourceChanged,
         Rule::OsmSourcesChanged,
+        Rule::RailGap,
+        Rule::RailGrade,
+        Rule::RailGradeChange,
+        Rule::RoadRailConflict,
+        Rule::RailEarthworkLarge,
+        Rule::RailClearance,
+        Rule::RailLevelCrossingStep,
+        Rule::RailBridgeNotBuilt,
+        Rule::RailKink,
+        Rule::RailInWater,
+        Rule::RailTunnelOmitted,
+        Rule::RailSwitchPlain,
+        Rule::RailPointLost,
+        Rule::RailStretchLost,
+        Rule::RailPieceOnRoad,
+        Rule::CorridorRoadDropped,
+        Rule::CorridorInWater,
+        Rule::CorridorKnot,
+        Rule::CorridorEarthworkLarge,
+        Rule::CorridorException,
+        Rule::RoadWaterConflict,
+        Rule::RailWaterConflict,
+        Rule::BridgeDeckFarFromGround,
+        Rule::BridgeClearanceImplausible,
         Rule::VegetationModelMissing,
         Rule::VegetationModelUntagged,
         Rule::TreeOnRoad,
@@ -300,6 +439,14 @@ impl Rule {
         Rule::TreeInBuilding,
         Rule::TreeAboveTreeLine,
         Rule::VegetationFollowersDropped,
+        Rule::WaterwayReversed,
+        Rule::WaterwayTunnelOmitted,
+        Rule::WaterwayLoopCut,
+        Rule::WaterwayUphill,
+        Rule::LakeTooShallow,
+        Rule::RiverWiderThanPieces,
+        Rule::WaterLeak,
+        Rule::WaterClearance,
         Rule::PowerLineInterrupted,
         Rule::PowerSpanWithoutWires,
         Rule::PowerWireLow,
@@ -314,6 +461,30 @@ impl Rule {
             self,
             Rule::OsmSourceChanged
                 | Rule::OsmSourcesChanged
+                | Rule::RailGap
+                | Rule::RailGrade
+                | Rule::RailGradeChange
+                | Rule::RoadRailConflict
+                | Rule::RailEarthworkLarge
+                | Rule::RailClearance
+                | Rule::RailLevelCrossingStep
+                | Rule::RailBridgeNotBuilt
+                | Rule::RailKink
+                | Rule::RailInWater
+                | Rule::RailTunnelOmitted
+                | Rule::RailSwitchPlain
+                | Rule::RailPointLost
+                | Rule::RailStretchLost
+                | Rule::RailPieceOnRoad
+                | Rule::CorridorRoadDropped
+                | Rule::CorridorInWater
+                | Rule::CorridorKnot
+                | Rule::CorridorEarthworkLarge
+                | Rule::CorridorException
+                | Rule::RoadWaterConflict
+                | Rule::RailWaterConflict
+                | Rule::BridgeDeckFarFromGround
+                | Rule::BridgeClearanceImplausible
                 | Rule::VegetationModelMissing
                 | Rule::VegetationModelUntagged
                 | Rule::TreeOnRoad
@@ -322,6 +493,14 @@ impl Rule {
                 | Rule::TreeInBuilding
                 | Rule::TreeAboveTreeLine
                 | Rule::VegetationFollowersDropped
+                | Rule::WaterwayReversed
+                | Rule::WaterwayTunnelOmitted
+                | Rule::WaterwayLoopCut
+                | Rule::WaterwayUphill
+                | Rule::LakeTooShallow
+                | Rule::RiverWiderThanPieces
+                | Rule::WaterLeak
+                | Rule::WaterClearance
                 | Rule::PowerLineInterrupted
                 | Rule::PowerSpanWithoutWires
                 | Rule::PowerWireLow
@@ -330,6 +509,7 @@ impl Rule {
     }
 
     /// The stable id of the rule.
+    #[expect(clippy::too_many_lines, reason = "one arm for every rule")]
     #[must_use]
     pub fn id(self) -> &'static str {
         match self {
@@ -394,6 +574,30 @@ impl Rule {
             Rule::EditOutsideMap => "edit_outside_map",
             Rule::OsmSourceChanged => "osm_source_changed",
             Rule::OsmSourcesChanged => "osm_sources_changed",
+            Rule::RailGap => "rail_gap",
+            Rule::RailGrade => "rail_grade",
+            Rule::RailGradeChange => "rail_grade_change",
+            Rule::RoadRailConflict => "road_rail_conflict",
+            Rule::RailEarthworkLarge => "rail_earthwork_large",
+            Rule::RailClearance => "rail_clearance",
+            Rule::RailLevelCrossingStep => "rail_level_crossing_step",
+            Rule::RailBridgeNotBuilt => "rail_bridge_not_built",
+            Rule::RailKink => "rail_kink",
+            Rule::RailInWater => "rail_in_water",
+            Rule::RailTunnelOmitted => "rail_tunnel_omitted",
+            Rule::RailSwitchPlain => "rail_switch_plain",
+            Rule::RailPointLost => "rail_point_lost",
+            Rule::RailStretchLost => "rail_stretch_lost",
+            Rule::RailPieceOnRoad => "rail_piece_on_road",
+            Rule::CorridorRoadDropped => "corridor_road_dropped",
+            Rule::CorridorInWater => "corridor_in_water",
+            Rule::CorridorKnot => "corridor_knot",
+            Rule::CorridorEarthworkLarge => "corridor_earthwork_large",
+            Rule::CorridorException => "corridor_exception",
+            Rule::RoadWaterConflict => "road_water_conflict",
+            Rule::RailWaterConflict => "rail_water_conflict",
+            Rule::BridgeDeckFarFromGround => "bridge_deck_far_from_ground",
+            Rule::BridgeClearanceImplausible => "bridge_clearance_implausible",
             Rule::VegetationModelMissing => "vegetation_model_missing",
             Rule::VegetationModelUntagged => "vegetation_model_untagged",
             Rule::TreeOnRoad => "tree_on_road",
@@ -402,6 +606,14 @@ impl Rule {
             Rule::TreeInBuilding => "tree_in_building",
             Rule::TreeAboveTreeLine => "tree_above_tree_line",
             Rule::VegetationFollowersDropped => "vegetation_followers_dropped",
+            Rule::WaterwayReversed => "waterway_reversed",
+            Rule::WaterwayTunnelOmitted => "waterway_tunnel_omitted",
+            Rule::WaterwayLoopCut => "waterway_loop_cut",
+            Rule::WaterwayUphill => "waterway_uphill",
+            Rule::LakeTooShallow => "lake_too_shallow",
+            Rule::RiverWiderThanPieces => "river_wider_than_pieces",
+            Rule::WaterLeak => "water_leak",
+            Rule::WaterClearance => "water_clearance",
             Rule::PowerLineInterrupted => "power_line_interrupted",
             Rule::PowerSpanWithoutWires => "power_span_without_wires",
             Rule::PowerWireLow => "power_wire_low",
@@ -719,6 +931,282 @@ fn meeting_violations(net: &PlacedNetwork) -> Vec<Violation> {
     out
 }
 
+/// The heading change, in degrees, that is a kink where two pieces of a rail meet (`rail_kink`). The fit joins rail
+/// pieces pose to pose, so a change this size only comes from a join that could not be made that way.
+pub const RAIL_KINK_DEG: f64 = 1.0;
+
+/// The heading change, in degrees, above which a broken join is a corner of the data (a `rail_gap` of its own, no `rail_kink`):
+/// no piece set turns that much within the lateral tolerance, so the stretch cannot continue the track before it however it is
+/// led in.
+pub const RAIL_CORNER_DEG: f64 = 20.0;
+
+/// How far apart, in metres, a line is looked at for `rail_in_water`: a lake narrower than this may slip between two
+/// samples, as a road piece (25 m apart) may.
+pub const RAIL_WATER_STEP_M: f64 = 5.0;
+
+/// The findings at the joins of the placed rail `lines`: where one piece or one stretch of a line meets the next,
+/// `rail_gap` when the end of the one is more than `closure_m` from the start of the other, and `rail_kink` when their
+/// headings differ by more than [`RAIL_KINK_DEG`] (both may be told for one join). A line's first stretch has no
+/// join before it, a switch (stretches that start on their own) and a stretch that was left out are no join.
+#[must_use]
+pub fn rail_join_violations(
+    lines: &[RailLine],
+    closure_m: &dyn Fn(crate::catalog::Family) -> f64,
+) -> Vec<Violation> {
+    let mut out = Vec::new();
+    for (i, line) in lines.iter().enumerate() {
+        // a diverging stretch that arrives at a turnout it was not started from: its heading at the branch end, or that it
+        // is not tied to the turnout at all
+        for tie in &line.ties {
+            match tie.kink_deg {
+                Some(kink) if kink > RAIL_KINK_DEG => out.push(violation(
+                    Rule::RailKink,
+                    tie.at,
+                    format!(
+                        "railway stretch {} arrives {kink:.1} degrees off the heading of the branch end of the turnout at switch node {}",
+                        line.stretch, tie.node
+                    ),
+                )),
+                None => out.push(violation(
+                    Rule::RailGap,
+                    tie.at,
+                    format!(
+                        "railway stretch {} is not joined to the turnout at switch node {}: it was fitted before the turnout was placed",
+                        line.stretch, tie.node
+                    ),
+                )),
+                Some(_) => {}
+            }
+        }
+        // only a stretch that started again on its own line is a join the fit could not make pose to pose; the
+        // others start at the exact end pose of the track before them
+        let Some((at, gap)) = line.broken_join else {
+            continue;
+        };
+        let overlap = if line.after_turnout {
+            " (after the turnout's port)"
+        } else {
+            ""
+        };
+        // the closure of the set the stretch was placed with
+        let closure = line.outcome.as_ref().map_or(0.0, |p| closure_m(p.set));
+        let turn = rail_join_turn_deg(lines, i);
+        // a corner of the data that no piece turns and that the lead-in could not round: one finding, not a gap and a kink
+        if let Some(corner) = turn.filter(|t| *t > RAIL_CORNER_DEG) {
+            out.push(violation(
+                Rule::RailGap,
+                at,
+                format!(
+                    "railway stretch {} cannot continue the track before it: the heading changes by {corner:.0} degrees there, more than the pieces of the set turn within the tolerance; it starts again on its own line where that track ends{overlap}",
+                    line.stretch
+                ),
+            ));
+            continue;
+        }
+        if gap > closure {
+            out.push(violation(
+                Rule::RailGap,
+                at,
+                format!(
+                    "railway stretch {} cannot continue the track before it: it starts {gap:.2} m from where that track ends{overlap}",
+                    line.stretch
+                ),
+            ));
+        }
+        if let Some(turn) = turn.filter(|t| *t > RAIL_KINK_DEG) {
+            out.push(violation(
+                Rule::RailKink,
+                at,
+                format!(
+                    "railway stretch {} starts {turn:.1} degrees off the heading of the track before it",
+                    line.stretch
+                ),
+            ));
+        }
+    }
+    out
+}
+
+/// How far, in degrees, the first piece of the stretch `lines[i]` turns from the end of the track before it: the stretch before
+/// it in the list, except at a branch end of a turnout (the list has the line it branches from elsewhere). `None` for the first
+/// stretch, a branch, or where either has no pieces.
+#[must_use]
+pub fn rail_join_turn_deg(lines: &[RailLine], i: usize) -> Option<f64> {
+    let line = lines.get(i)?;
+    let before = i
+        .checked_sub(1)
+        .filter(|_| !line.branch)
+        .and_then(|p| lines.get(p))
+        .and_then(|p| p.outcome.as_ref().ok())?;
+    let after = line.outcome.as_ref().ok().and_then(|p| p.pieces.first())?;
+    Some(
+        ((after.start.heading - before.end.heading + std::f64::consts::PI)
+            .rem_euclid(std::f64::consts::TAU)
+            - std::f64::consts::PI)
+            .to_degrees()
+            .abs(),
+    )
+}
+
+/// The `rail_switch_plain` findings: one for each switch of `lines` that got no turnout although the line goes on through it,
+/// at the switch, with the reason.
+#[must_use]
+pub fn rail_switch_violations(lines: &[RailLine]) -> Vec<Violation> {
+    lines
+        .iter()
+        .filter_map(|line| {
+            let plain = line.plain_switch.as_ref()?;
+            Some(violation(
+                Rule::RailSwitchPlain,
+                plain.at,
+                format!(
+                    "railway switch at node {} got no turnout: {}; its stretches stay plain track",
+                    plain.node, plain.reason
+                ),
+            ))
+        })
+        .collect()
+}
+
+/// The `rail_in_water` findings: for each of `lines` (an id and the points of the line, in map metres), each run along
+/// it, looked at every [`RAIL_WATER_STEP_M`], that `in_water` says is in water, at the first point of the run. Pass only
+/// lines that lie on the ground (no bridge, no tunnel).
+#[must_use]
+pub fn rail_in_water_violations(
+    lines: &[(&str, &[(f64, f64)])],
+    in_water: &dyn Fn((f64, f64)) -> bool,
+) -> Vec<Violation> {
+    let mut out = Vec::new();
+    for (id, points) in lines {
+        let mut samples: Vec<(f64, f64)> = Vec::new();
+        for pair in points.windows(2) {
+            let [a, b] = pair else { continue };
+            let length = (b.0 - a.0).hypot(b.1 - a.1);
+            if !length.is_finite() {
+                continue;
+            }
+            // a count of looks, at most 10 000 for a segment (a line of 50 km), whatever its length
+            let looks = (length / RAIL_WATER_STEP_M).ceil().clamp(1.0, 10_000.0);
+            let mut k = 0.0;
+            while k < looks {
+                let t = k / looks;
+                samples.push((a.0 + t * (b.0 - a.0), a.1 + t * (b.1 - a.1)));
+                k += 1.0;
+            }
+        }
+        samples.extend(points.last().copied());
+        let mut wet = false;
+        for at in samples {
+            let now = in_water(at);
+            if now && !wet {
+                out.push(violation(
+                    Rule::RailInWater,
+                    at,
+                    format!("Railway {id} stands in water with no bridge over it"),
+                ));
+            }
+            wet = now;
+        }
+    }
+    out
+}
+
+/// The `rail_tunnel_omitted` findings: one for each run of tunnel stretches of `stretches` that meet end to end, at
+/// the first point of the run (the stretch with the lowest id), naming its stretches.
+#[must_use]
+pub fn rail_tunnel_violations(stretches: &[Stretch]) -> Vec<Violation> {
+    let mut tunnels: Vec<&Stretch> = stretches.iter().filter(|s| s.tunnel).collect();
+    tunnels.sort_by(|a, b| a.id.cmp(&b.id));
+    // runs: stretches that share an end node (not a cut end) are one tunnel
+    let mut group: Vec<usize> = (0..tunnels.len()).collect();
+    for i in 0..tunnels.len() {
+        for j in i + 1..tunnels.len() {
+            let (Some(a), Some(b)) = (tunnels.get(i), tunnels.get(j)) else {
+                continue;
+            };
+            let shared = [a.start, a.end]
+                .iter()
+                .any(|n| *n != crate::roadnet::NO_NODE && (*n == b.start || *n == b.end));
+            if shared {
+                let (ri, rj) = (
+                    group.get(i).copied().unwrap_or(i),
+                    group.get(j).copied().unwrap_or(j),
+                );
+                let (keep, drop) = (ri.min(rj), ri.max(rj));
+                for g in &mut group {
+                    if *g == drop {
+                        *g = keep;
+                    }
+                }
+            }
+        }
+    }
+    let mut out = Vec::new();
+    for (i, stretch) in tunnels.iter().enumerate() {
+        if group.get(i) != Some(&i) {
+            continue;
+        }
+        let members: Vec<&str> = tunnels
+            .iter()
+            .enumerate()
+            .filter(|(k, _)| group.get(*k) == Some(&i))
+            .map(|(_, s)| s.id.as_str())
+            .collect();
+        out.push(violation(
+            Rule::RailTunnelOmitted,
+            stretch.points.first().copied().unwrap_or_default(),
+            format!(
+                "railway tunnel {} is not built: the line is left out there",
+                members.join(", ")
+            ),
+        ));
+    }
+    out
+}
+
+/// The `bridge_deck_far_from_ground` findings of `decks` (see [`crate::bridgeground::decks_far_from_ground`]): one for
+/// each bridge, at the end of its deck that is furthest over its limit. The build reports them; they change nothing.
+#[must_use]
+pub fn deck_far_violations(decks: &[crate::bridgeground::DeckAboveGround]) -> Vec<Violation> {
+    decks
+        .iter()
+        .map(|d| {
+            violation(
+                Rule::BridgeDeckFarFromGround,
+                d.at,
+                format!(
+                    "The deck of bridge {} ends {:.1} m above the ground; {:.1} m is the most it can stand there: look at the bridge and the roads around it",
+                    d.stretch, d.above_m, d.limit_m
+                ),
+            )
+        })
+        .collect()
+}
+
+/// The `bridge_clearance_implausible` findings: every clearance of `clearances` above its
+/// [`crate::profile::Clearance::plausible_max_m`]. The build reports them; they change nothing.
+#[must_use]
+pub fn implausible_clearance_violations(
+    clearances: &[crate::profile::Clearance],
+) -> Vec<Violation> {
+    clearances
+        .iter()
+        .filter(|c| c.reached > c.plausible_max_m())
+        .map(|c| {
+            violation(
+                Rule::BridgeClearanceImplausible,
+                c.at,
+                format!(
+                    "A bridge clears the {} below by {:.1} m, more than the {:.1} m a deck over it can: look at the bridge and the roads around it",
+                    if c.rail { "line" } else { "road" },
+                    c.reached,
+                    c.plausible_max_m()
+                ),
+            )
+        })
+        .collect()
+}
+
 /// How much of the depth an end under an overlay is asked for may be lost before it is reported, in metres: the
 /// joint that holds such an end at the band's edge lies five centimetres inside the band (`overlay_joints` holds it
 /// there), so a road that climbs steeply over its last centimetres is a millimetre or two above the plane where it
@@ -972,11 +1460,17 @@ fn clearance_violations(profiles: &Profiles) -> Vec<Violation> {
         .filter(|c| c.reached < c.wanted - CLEARANCE_TOLERANCE_M)
         .map(|c| {
             violation(
-                Rule::BridgeClearance,
+                if c.rail {
+                    Rule::RailClearance
+                } else {
+                    Rule::BridgeClearance
+                },
                 c.at,
                 format!(
-                    "A bridge clears the road below by only {:.1} m, the minimum is {:.1} m",
-                    c.reached, c.wanted
+                    "A bridge clears the {} below by only {:.1} m, the minimum is {:.1} m",
+                    if c.rail { "line" } else { "road" },
+                    c.reached,
+                    c.wanted
                 ),
             )
         })
@@ -1817,7 +2311,13 @@ fn buried_violations(
                         .get(i)
                         .map(|strip| nearest_stretches(net, strip, b.at))
                         .unwrap_or_default();
-                    format!("the road {}", ids.join(", "))
+                    // the build also shapes the ground with strips of railway beds and of the ground between a bed
+                    // and a road, which come after the roads' own and name no road
+                    if ids.is_empty() {
+                        "the bed of a railway or the ground shaped beside it".to_string()
+                    } else {
+                        format!("the road {}", ids.join(", "))
+                    }
                 }
             };
             let reference = if b.guarded {
@@ -2165,6 +2665,17 @@ pub fn bridge_end_steps(
     out
 }
 
+/// The rule a [`GradeExcess`] of this kind is reported as.
+fn excess_rule(kind: GradeExcessKind) -> Rule {
+    match kind {
+        GradeExcessKind::Grade | GradeExcessKind::VerticalBend | GradeExcessKind::GradeBreak => {
+            Rule::RoadGrade
+        }
+        GradeExcessKind::RailGrade => Rule::RailGrade,
+        GradeExcessKind::RailGradeChange => Rule::RailGradeChange,
+    }
+}
+
 /// The message of a [`GradeExcess`]: a grade over its ceiling, a bend sharper than the vertical radius allows, or
 /// a break of the grade over what a vehicle takes in a ramp zone.
 fn excess_message(e: &GradeExcess) -> String {
@@ -2182,6 +2693,16 @@ fn excess_message(e: &GradeExcess) -> String {
         ),
         GradeExcessKind::GradeBreak => format!(
             "The grade changes by {:.0} % at one point, the most a vehicle takes there is {:.0} %",
+            e.grade * 100.0,
+            e.limit * 100.0
+        ),
+        GradeExcessKind::RailGrade => format!(
+            "The railway is {:.1} % steep, the limit is {:.1} %",
+            e.grade.abs() * 100.0,
+            e.limit * 100.0
+        ),
+        GradeExcessKind::RailGradeChange => format!(
+            "The railway's grade changes by {:.2} % at one joint, the most a railway takes is {:.2} %",
             e.grade * 100.0,
             e.limit * 100.0
         ),
@@ -2421,16 +2942,38 @@ pub fn check_roads(
         profiles
             .excesses
             .iter()
-            .map(|e| violation(Rule::RoadGrade, e.at, excess_message(e))),
+            .map(|e| violation(excess_rule(e.kind), e.at, excess_message(e))),
     );
     out.extend(meeting_violations(net));
     out.extend(end_above_violations(net, profiles, junctions));
     out.extend(water_violations(net, water, frame));
     out.extend(conformed.conflicts.iter().map(|c| {
         violation(
-            Rule::RoadConflict,
+            // a place where the water holds the ground is the water's finding, not a conflict of the corridor
+            // (water plan Task 5, ruling I1)
+            if c.water {
+                if c.rail {
+                    Rule::RailInWater
+                } else {
+                    Rule::RoadInWater
+                }
+            } else {
+                Rule::RoadConflict
+            },
             c.at,
-            if c.held && c.lot {
+            if c.water {
+                format!(
+                    "A {}'s height here is {:.1} m away from the bed the water dug: the water holds the ground",
+                    if c.rail {
+                        "railway"
+                    } else if c.lot {
+                        "lot"
+                    } else {
+                        "road"
+                    },
+                    c.height_difference_m
+                )
+            } else if c.held && c.lot {
                 format!(
                     "A lot meets ground you shaped by hand {:.1} m away from its height here",
                     c.height_difference_m

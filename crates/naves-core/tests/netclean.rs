@@ -20,6 +20,7 @@ fn road(way: i64, nodes: &[i64], points: &[(f64, f64)]) -> Feature {
         way_id: way,
         source: Source::Osm,
         kind: FeatureKind::Road {
+            service: false,
             family: Family::Asf3,
             drivable: true,
             bridge: false,
@@ -33,6 +34,7 @@ fn road(way: i64, nodes: &[i64], points: &[(f64, f64)]) -> Feature {
             plan: false,
             earthwork: true,
             link: false,
+            unclassified: false,
         },
         points: points.to_vec(),
         nodes: nodes.to_vec(),
@@ -116,6 +118,7 @@ fn way(
 ) -> Feature {
     Feature {
         kind: FeatureKind::Road {
+            service: false,
             family,
             drivable,
             bridge,
@@ -129,6 +132,7 @@ fn way(
             plan: false,
             earthwork: true,
             link: false,
+            unclassified: false,
         },
         ..road(id, nodes, points)
     }

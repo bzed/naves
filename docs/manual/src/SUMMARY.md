@@ -11,6 +11,7 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 - [Getting started](getting-started.md)
 - [Project file (naves.toml)](project-file.md)
 - [Ground](ground.md)
+- [Water](water.md)
 - [Vegetation](vegetation.md)
 - [Power lines](power-lines.md)
 - [Weather](weather.md)
