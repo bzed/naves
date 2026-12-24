@@ -9,6 +9,8 @@ use naves_core::imagery::catalog::catalog;
 use naves_export::imagery_fetch::search_scene_count;
 use naves_export::staged_models::bounding_centre;
 
+include!("../../../fuzz/case/fit_cache_read.rs");
+
 #[test]
 fn stac_response_seeds() {
     let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fuzz/corpus/stac_response");
@@ -102,6 +104,21 @@ fn osm_overpass_json_seeds() {
         seen += 1;
     }
     assert!(seen >= 4, "seeds in {}", dir.display());
+}
+
+#[test]
+fn fit_cache_read_seeds() {
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fuzz/corpus/fit_cache_read");
+    let mut seen = 0;
+    for entry in std::fs::read_dir(&dir).unwrap() {
+        let path = entry.unwrap().path();
+        let name = path.file_name().unwrap().to_string_lossy().into_owned();
+        let bytes = std::fs::read(&path).unwrap();
+        let read = fit_cache_read_case::run(&bytes);
+        assert_eq!(read, Some(name == "valid"), "seed {name}");
+        seen += 1;
+    }
+    assert!(seen >= 7, "seeds in {}", dir.display());
 }
 
 #[test]

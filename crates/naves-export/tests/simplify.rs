@@ -22,6 +22,7 @@ fn road_of(family: Family, way: i64, nodes: &[i64], points: &[(f64, f64)]) -> Fe
         way_id: way,
         source: Source::Osm,
         kind: FeatureKind::Road {
+            service: false,
             family,
             drivable: true,
             bridge: false,
@@ -35,6 +36,7 @@ fn road_of(family: Family, way: i64, nodes: &[i64], points: &[(f64, f64)]) -> Fe
             plan: false,
             earthwork: true,
             link: false,
+            unclassified: false,
         },
         points: points.to_vec(),
         nodes: nodes.to_vec(),
@@ -95,6 +97,8 @@ fn run(on: bool) -> (usize, Vec<(f64, f64)>) {
             stagger: false,
             square: false,
         },
+        None,
+        None,
     );
     let placed = place_once_with(
         &fitted.graph,
@@ -166,6 +170,8 @@ fn squared(on: bool) -> (usize, usize, Points, Points) {
             stagger: false,
             square: on,
         },
+        None,
+        None,
     );
     let side = fitted
         .built

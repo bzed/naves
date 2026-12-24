@@ -15,7 +15,7 @@ cargo-fuzz = true
 libfuzzer-sys = "0.4"
 serde_json = "1"
 naves-formats = { path = "../crates/naves-formats" }
-naves-core = { path = "../crates/naves-core" }
+naves-core = { path = "../crates/naves-core", features = ["test-util"] }
 naves-export = { path = "../crates/naves-export" }
 osmpbf = "0.3.8"
 tempfile = "3.27.0"
@@ -177,6 +177,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "fit_cache_read"
+path = "fuzz_targets/fit_cache_read.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "osm_copy_roundtrip"
 path = "fuzz_targets/osm_copy_roundtrip.rs"
 test = false
@@ -242,6 +249,13 @@ bench = false
 [[bin]]
 name = "weather_daily_json"
 path = "fuzz_targets/weather_daily_json.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "rail_input"
+path = "fuzz_targets/rail_input.rs"
 test = false
 doc = false
 bench = false

@@ -12,19 +12,27 @@
 //! Coordinates are model coordinates: x east, z north, metres. A heading is in radians clockwise
 //! from north (+z), like everywhere in Náves.
 
+pub mod rail;
 pub mod shape;
+pub mod water;
 
 use std::collections::BTreeMap;
 use std::f64::consts::{FRAC_PI_2, PI, TAU};
+use std::fmt;
+use std::sync::Arc;
 
 use naves_formats::odol::OdolModel;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+use crate::roadfit::{FitMemo, FitStore};
+
+pub use rail::{RailPart, RailPiece};
 pub use shape::{
     Ceiling, MAX_COORDINATE_M, MAX_PART_LENGTH_M, PartShape, Pipe, SLICE_M, STAND_TOL_M, Slab,
     Solid, Underside,
 };
+pub use water::{BedGround, BedShape, WaterPart, WaterPiece};
 
 /// The folder of the road pieces inside the game, as a model path prefix.
 pub const PARTS_PREFIX: &str = "dz\\structures\\roads\\parts\\";
@@ -59,6 +67,28 @@ pub enum Family {
     Grav,
     /// Dirt track (5 m).
     Mud,
+    /// Standard-gauge railway (the `Rail_TrackE_*` set of the game, the track 4.5 m wide at its sleepers).
+    /// Not a road: it is not in [`Family::ALL`].
+    Rail,
+    /// Narrow-gauge railway (`Rail_TrackSmall_*`, Livonia). Not a road: it is not in [`Family::ALL`].
+    RailSmall,
+    /// The water pieces of the game ([`water`]). Not a line of the graph at all: no road, no railway and no stretch
+    /// is built from it. It is a family because a water straight is fitted with
+    /// [`crate::roadfit::fit_line_with`], whose pieces are [`RoadPiece`]s, and a piece needs one; it is in neither
+    /// [`Family::ALL`] nor [`Family::RAILS`], and no piece of it reaches a placement, a rank, a limit or a height
+    /// solve.
+    Water,
+}
+
+/// What a line of the graph is: a road a vehicle drives on, or a railway.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum LineKind {
+    /// A road (every family of [`Family::ALL`]).
+    Road,
+    /// A railway ([`Family::RAILS`]).
+    Rail,
+    /// A water piece ([`Family::Water`]). Neither a road nor a railway: nothing of the graph is built from one.
+    Water,
 }
 
 impl Family {
@@ -72,6 +102,25 @@ impl Family {
         Family::Mud,
     ];
 
+    /// The two rail families. They are kept apart from [`Family::ALL`], which road placement walks.
+    pub const RAILS: [Family; 2] = [Family::Rail, Family::RailSmall];
+
+    /// Whether this family is a road or a railway.
+    #[must_use]
+    pub fn line_kind(self) -> LineKind {
+        match self {
+            Family::Rail | Family::RailSmall => LineKind::Rail,
+            Family::Water => LineKind::Water,
+            _ => LineKind::Road,
+        }
+    }
+
+    /// Whether this family is a railway's (`line_kind() == LineKind::Rail`).
+    #[must_use]
+    pub fn is_rail(self) -> bool {
+        self.line_kind() == LineKind::Rail
+    }
+
     /// The prefix of the model names of this family.
     #[must_use]
     pub fn prefix(self) -> &'static str {
@@ -82,6 +131,9 @@ impl Family {
             Family::City => "city",
             Family::Grav => "grav",
             Family::Mud => "mud",
+            Family::Rail => "rail",
+            Family::RailSmall => "railsmall",
+            Family::Water => "water",
         }
     }
 
@@ -95,6 +147,11 @@ impl Family {
             Family::City => 10.0,
             Family::Grav => 6.0,
             Family::Mud => 5.0,
+            // the track at the sleepers; the widths of the beds come with the rail stages
+            Family::Rail | Family::RailSmall => 4.5,
+            // the water pieces have two widths, 24 m of a river and 14 m of a stream: the width of one is on the
+            // piece ([`WaterPiece::width_m`])
+            Family::Water => 0.0,
         }
     }
 
@@ -312,6 +369,28 @@ pub enum CatalogError {
     },
 }
 
+/// Shared handle to a [`FitMemo`] that travels with a [`PieceCatalog`].
+#[derive(Clone)]
+struct FitMemoHandle(Arc<FitMemo>);
+
+impl Default for FitMemoHandle {
+    fn default() -> Self {
+        Self(Arc::new(FitMemo::new()))
+    }
+}
+
+impl PartialEq for FitMemoHandle {
+    fn eq(&self, _other: &Self) -> bool {
+        true
+    }
+}
+
+impl fmt::Debug for FitMemoHandle {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("FitMemo")
+    }
+}
+
 /// All the pieces a fit can use.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PieceCatalog {
@@ -324,7 +403,13 @@ pub struct PieceCatalog {
     #[serde(default)]
     pipe: Option<Pipe>,
     #[serde(default)]
+    rail: BTreeMap<Family, Vec<RailPiece>>,
+    #[serde(default)]
+    water: Vec<WaterPiece>,
+    #[serde(default)]
     warnings: Vec<String>,
+    #[serde(skip)]
+    fits: FitMemoHandle,
 }
 
 /// What a model name says.
@@ -335,6 +420,7 @@ enum Class {
     Bridge,
     Panel,
     Pipe,
+    Rail(Family, RailPart),
 }
 
 /// The file name without folder and extension.
@@ -422,6 +508,9 @@ fn classify(stem: &str) -> Option<Class> {
     if s == PIPE_MODEL {
         return Some(Class::Pipe);
     }
+    if let Some(part) = rail::classify(&s) {
+        return Some(Class::Rail(rail::family_of(&s), part));
+    }
     if UNUSED_JUNCTIONS.contains(&s.as_str()) {
         return None;
     }
@@ -450,7 +539,8 @@ fn classify(stem: &str) -> Option<Class> {
 /// Whether the catalog uses the model with this file name (with or without folder and extension).
 #[must_use]
 pub fn is_catalog_model(name: &str) -> bool {
-    classify(stem(name)).is_some()
+    // the rail models are not road models: they are read from their own archives
+    classify(stem(name)).is_some_and(|class| !matches!(class, Class::Rail(..)))
 }
 
 fn point(m: &OdolModel, model: &str, name: &'static str) -> Result<[f32; 3], CatalogError> {
@@ -649,6 +739,31 @@ fn expected_parts() -> Vec<&'static str> {
     names
 }
 
+/// A road piece of `family` and `kind` from its model's memory points. The game's end caps draw the road at
+/// `le`/`pe` and fade out towards `lb`/`pb`: the road enters a cap at `le`/`pe`, so a cap is turned round.
+fn road_piece(
+    m: &OdolModel,
+    path: &str,
+    family: Family,
+    kind: PieceKind,
+) -> Result<RoadPiece, CatalogError> {
+    let (start, width) = gate(m, path, "lb", "pb")?;
+    let (end, _) = gate(m, path, "le", "pe")?;
+    let piece = RoadPiece {
+        model: path.to_string(),
+        family,
+        kind,
+        width,
+        start,
+        end,
+    };
+    Ok(if kind == PieceKind::EndCap {
+        piece.reversed()
+    } else {
+        piece
+    })
+}
+
 impl PieceCatalog {
     /// Builds the catalog from the models of the road PBO, keyed by model path. Models that are not
     /// road pieces (crosswalks, runways, taxiways, centre lines, paths, other sets) are ignored. A bridge part
@@ -665,31 +780,29 @@ impl PieceCatalog {
             bridges: Vec::new(),
             panels: Vec::new(),
             pipe: None,
+            rail: Family::RAILS.into_iter().map(|f| (f, Vec::new())).collect(),
+            water: Vec::new(),
             warnings: Vec::new(),
+            fits: FitMemoHandle::default(),
         };
         for (path, m) in models {
+            // the water models are read from their own archives and are no road piece; their kind is decided on the
+            // whole path, since the ground of a bed is its folder (see [`water`])
+            if let Some(part) = water::classify(path) {
+                match water::piece(m, path, part) {
+                    Ok(piece) => catalog.water.push(piece),
+                    Err(why) => catalog
+                        .warnings
+                        .push(format!("water model {why}; it is not used")),
+                }
+                continue;
+            }
             let Some(class) = classify(stem(path)) else {
                 continue;
             };
             match class {
                 Class::Piece(family, kind) => {
-                    let (start, width) = gate(m, path, "lb", "pb")?;
-                    let (end, _) = gate(m, path, "le", "pe")?;
-                    let piece = RoadPiece {
-                        model: path.clone(),
-                        family,
-                        kind,
-                        width,
-                        start,
-                        end,
-                    };
-                    // the game's end caps draw the road at `le`/`pe` and fade out towards `lb`/`pb`: the road
-                    // enters a cap at `le`/`pe`
-                    let piece = if kind == PieceKind::EndCap {
-                        piece.reversed()
-                    } else {
-                        piece
-                    };
+                    let piece = road_piece(m, path, family, kind)?;
                     catalog.pieces.entry(family).or_default().push(piece);
                 }
                 Class::T(through, side) => {
@@ -717,6 +830,12 @@ impl PieceCatalog {
                             .push(format!("panel {why}; it is not used")),
                     }
                 }
+                Class::Rail(family, part) => match rail::piece(m, path, part) {
+                    Ok(piece) => catalog.rail.entry(family).or_default().push(piece),
+                    Err(why) => catalog
+                        .warnings
+                        .push(format!("rail model {why}; it is not used")),
+                },
                 Class::Pipe => {
                     let geometry = m.geometry.as_deref().unwrap_or_default();
                     match shape::pipe(path, geometry, &m.roadway) {
@@ -788,6 +907,40 @@ impl PieceCatalog {
         self.pieces.get(&family).map_or(&[], Vec::as_slice)
     }
 
+    /// The rail pieces of a rail family, in the order of their model paths. Empty for a road family.
+    #[must_use]
+    pub fn rail(&self, family: Family) -> &[RailPiece] {
+        self.rail.get(&family).map_or(&[], Vec::as_slice)
+    }
+
+    /// The water pieces of the game, in the order of their model paths.
+    #[must_use]
+    pub fn water(&self) -> &[WaterPiece] {
+        &self.water
+    }
+
+    /// The water pieces a line is fitted with, as [`crate::roadfit::fit_line_with`] takes them: one [`RoadPiece`] per
+    /// river, stream and bed piece, under [`Family::Water`]. A plane covers an area and a stone group is laid along a
+    /// bed, so neither is in the list.
+    #[must_use]
+    pub fn water_fit(&self) -> Vec<RoadPiece> {
+        water::fit_pieces(&self.water)
+    }
+
+    /// The lengths of the straight pieces of a rail family in metres, shortest first (the distance between the
+    /// end points of each). Grades, crossing blocks and other pieces are not straights.
+    #[must_use]
+    pub fn straights(&self, family: Family) -> Vec<f64> {
+        let mut lengths: Vec<f64> = self
+            .rail(family)
+            .iter()
+            .filter(|p| p.part == RailPart::Straight)
+            .map(|p| p.length_m)
+            .collect();
+        lengths.sort_by(f64::total_cmp);
+        lengths
+    }
+
     /// The radius of the tightest arc of a family, in metres: the chord over twice the sine of half the
     /// turn, the smallest over its arc pieces. `None` if the family has no arc.
     #[must_use]
@@ -827,6 +980,39 @@ impl PieceCatalog {
     #[must_use]
     pub fn bridges(&self) -> &[BridgeModel] {
         &self.bridges
+    }
+
+    /// The catalog without the bridge model `model`, for a place where that model cannot stand.
+    pub(crate) fn without_bridge(&self, model: &str) -> PieceCatalog {
+        let mut less = self.clone();
+        less.bridges.retain(|b| b.model != model);
+        less
+    }
+
+    /// The fit memo carried by this catalog.
+    #[must_use]
+    pub fn fits(&self) -> &FitMemo {
+        &self.fits.0
+    }
+
+    /// Returns a clone of this catalog whose fit memo keeps its fits in `store` and asks it before it makes one
+    /// (the fits of a build survive to the next build, see [`crate::roadfit::FitStore`]).
+    #[must_use]
+    pub fn with_fit_store(&self, store: Arc<dyn FitStore>) -> PieceCatalog {
+        PieceCatalog {
+            fits: FitMemoHandle(Arc::new(FitMemo::with_store(store))),
+            ..self.clone()
+        }
+    }
+
+    /// Returns a clone of this catalog with a fresh [`FitMemo`], so a new build starts empty (with the store of this
+    /// catalog's memo, if it has one).
+    #[must_use]
+    pub fn with_fresh_fits(&self) -> PieceCatalog {
+        PieceCatalog {
+            fits: FitMemoHandle(Arc::new(self.fits.0.fresh())),
+            ..self.clone()
+        }
     }
 
     /// The plan outline of `model`: the rectangle of its width between its ports, centred on the model's origin
@@ -872,6 +1058,26 @@ impl PieceCatalog {
         if let Some(bridge) = self.bridges.iter().find(|b| b.model == model) {
             return Some((bridge.length, bridge.width));
         }
+        if let Some((family, piece)) = Family::RAILS.into_iter().find_map(|family| {
+            self.rail(family)
+                .iter()
+                .find(|piece| piece.model == model)
+                .map(|piece| (family, piece))
+        }) {
+            // only what lies on the track's line has a size: the track, its turnouts and the bridges (a signal, a
+            // barrier or a platform has no width here, and the crossing block lies over a straight)
+            return match piece.part {
+                RailPart::Straight
+                | RailPart::Arc
+                | RailPart::Up
+                | RailPart::Down
+                | RailPart::TurnoutL
+                | RailPart::TurnoutR
+                | RailPart::Bridge
+                | RailPart::BridgeEnd => Some((piece.length_m, family.width_m())),
+                _ => None,
+            };
+        }
         self.panels
             .iter()
             .find(|panel| panel.model == model)
@@ -911,6 +1117,16 @@ pub mod testing {
         BRIDGES_PREFIX, Family, INDUSTRIAL_MISC_PREFIX, PANELS_PREFIX, PARTS_PREFIX, PieceCatalog,
         SAKHAL_BRIDGES_PREFIX,
     };
+
+    /// The folder of the standard-gauge rail models (`structures_rail.pbo`) as a model path prefix.
+    pub const RAIL_PREFIX: &str = "dz\\structures\\rail\\";
+    /// The folder of the narrow-gauge rail models (`structures_rail_bliss.pbo`) as a model path prefix.
+    pub const RAIL_BLISS_PREFIX: &str = "dz\\structures_bliss\\rail\\";
+
+    /// The folder of the water models (`water.pbo`) as a model path prefix.
+    pub const WATER_PREFIX: &str = "dz\\water\\";
+    /// The folder of Livonia's water models (`water_bliss.pbo`) as a model path prefix.
+    pub const WATER_BLISS_PREFIX: &str = "dz\\water_bliss\\";
 
     /// How far below its deck the plain synthetic bridges of [`synthetic_models_with_bridges`] reach.
     pub const SYNTHETIC_DECK_THICKNESS: f64 = 1.5;
@@ -961,6 +1177,9 @@ pub mod testing {
             Family::City => 10.0,
             Family::Grav => 6.0,
             Family::Mud => 5.0,
+            Family::Rail | Family::RailSmall => 4.5,
+            // a water piece has the width of its own model
+            Family::Water => 0.0,
         }
     }
 
@@ -1285,10 +1504,241 @@ pub mod testing {
         }
     }
 
-    /// Models for all six families, with junctions and three bridges, keyed like the game's paths.
+    /// A rail model with the memory points `points` (x, y, z; the names are `map1`, `map2`, `map3`).
+    fn rail(points: &[[f64; 3]]) -> OdolModel {
+        let named: Vec<(&str, [f32; 3])> = ["map1", "map2", "map3"]
+            .into_iter()
+            .zip(points)
+            .map(|(name, p)| (name, vertex(p[0], p[1], p[2])))
+            .collect();
+        model(&named)
+    }
+
+    /// Synthetic rail models, keyed like the game's paths, with the points the game's models have (the
+    /// measurements of `docs/formats/rail-water-objects.md`; the heights are not one reference, as in the game):
+    /// the straights, curves and turnouts of both sets, the grades and a plain piece and a passing loop that the
+    /// catalog does not use. The models beside the track that the build places by their path (crossing blocks and
+    /// barriers, signals, platforms, a line break) have end points here too, unlike the game's, which have a bounding
+    /// box: the archive writer of the tests does not write one.
+    #[must_use]
+    pub fn synthetic_rail_models() -> BTreeMap<String, OdolModel> {
+        let mut models = BTreeMap::new();
+        rail_tracks(&mut models);
+        rail_extras(&mut models);
+        models
+    }
+
+    /// The straights, curves and turnouts of [`synthetic_rail_models`].
+    fn rail_tracks(models: &mut BTreeMap<String, OdolModel>) {
+        let mut add = |prefix: &str, name: &str, m: OdolModel| {
+            models.insert(format!("{prefix}{name}.p3d"), m);
+        };
+        let tracks = format!("{RAIL_PREFIX}tracks\\");
+        let small = format!("{RAIL_BLISS_PREFIX}tracks\\");
+        for (name, length) in [
+            ("2", 2.0),
+            ("4", 4.0),
+            ("8", 8.0),
+            ("25", 25.0),
+            ("40", 40.0),
+        ] {
+            let h = length / 2.0;
+            add(
+                &tracks,
+                &format!("rail_tracke_{name}"),
+                rail(&[[0.0, 0.205, -h], [0.0, 0.205, h]]),
+            );
+        }
+        for (name, length) in [("3m", 3.0), ("10m", 10.0), ("20m", 20.0)] {
+            let h = length / 2.0;
+            add(
+                &small,
+                &format!("rail_tracksmall_{name}"),
+                rail(&[[0.0, 0.069, -h], [0.0, 0.069, h]]),
+            );
+        }
+        // curves: the chord and the offset of the points from the origin line, as measured
+        for (name, x, half_chord) in [
+            ("l25_10", -0.27, 12.484),
+            ("r25_10", 0.27, 12.484),
+            ("l25_5", -0.138, 12.4885),
+            ("r25_5", 0.338, 12.4885),
+            ("l30_20", -0.218, 9.987),
+            ("r30_20", 0.218, 9.987),
+        ] {
+            add(
+                &tracks,
+                &format!("rail_tracke_{name}"),
+                rail(&[[x, -0.075, half_chord], [x, -0.075, -half_chord]]),
+            );
+        }
+        for (name, dx, dz) in [
+            ("7deg", 0.61, 9.97),
+            ("15deg", 1.30, 9.90),
+            ("30deg", 2.56, 9.55),
+        ] {
+            add(
+                &small,
+                &format!("rail_tracksmall_{name}"),
+                rail(&[[-dx / 2.0, 0.069, -dz / 2.0], [dx / 2.0, 0.069, dz / 2.0]]),
+            );
+        }
+        // turnouts: map1, map2 (the through route) and map3 (the end of the branch); the stored map3 of
+        // TrackE_TurnOutR leaves to the wrong side, as in the game's model
+        add(
+            &tracks,
+            "rail_tracke_turnoutl",
+            rail(&[
+                [1.628, -0.89, 11.997],
+                [1.628, -0.89, -13.003],
+                [-1.828, 0.386, 11.593],
+            ]),
+        );
+        add(
+            &tracks,
+            "rail_tracke_turnoutr",
+            rail(&[
+                [-1.628, -0.756, 11.999],
+                [-1.628, -0.756, -13.001],
+                [-5.084, 0.52, 11.595],
+            ]),
+        );
+        add(
+            &small,
+            "rail_tracksmall_turnoutl",
+            rail(&[
+                [0.605, 0.1, 3.248],
+                [0.605, 0.1, -3.252],
+                [-0.674, 0.1, 1.522],
+            ]),
+        );
+        add(
+            &small,
+            "rail_tracksmall_turnoutr",
+            rail(&[
+                [-0.567, 0.1, 3.248],
+                [-0.567, 0.1, -3.252],
+                [0.713, 0.1, 1.523],
+            ]),
+        );
+    }
+
+    /// The grades, the plain pieces the catalog leaves out and the bridges of [`synthetic_rail_models`].
+    fn rail_extras(models: &mut BTreeMap<String, OdolModel>) {
+        let mut add = |prefix: &str, name: &str, m: OdolModel| {
+            models.insert(format!("{prefix}{name}.p3d"), m);
+        };
+        let tracks = format!("{RAIL_PREFIX}tracks\\");
+        // the grades come only in the plain set; their points do not even agree with the deck
+        for (name, length, map1, map2) in [
+            ("up_25", 25.0, -0.675, -0.037),
+            ("up_40", 40.0, -0.675, -0.037),
+            ("down_25", 25.0, -0.037, -0.675),
+            ("down_40", 40.0, -0.037, -0.675),
+        ] {
+            let h = length / 2.0;
+            add(
+                &tracks,
+                &format!("rail_track_{name}"),
+                rail(&[[0.0, map1, h], [0.0, map2, -h]]),
+            );
+        }
+        // not pieces of the catalog: the plain 25 m straight and a passing loop
+        add(
+            &tracks,
+            "rail_track_25",
+            rail(&[[0.0, 0.481, 12.5], [0.0, 0.481, -12.5]]),
+        );
+        add(
+            &tracks,
+            "rail_track_passing_25",
+            rail(&[[0.0, 0.476, -12.5], [0.0, 0.476, 12.5]]),
+        );
+        // bridges (the points at the pier base) and a line break with end points
+        let bridges = format!("{RAIL_PREFIX}bridges\\");
+        add(
+            &bridges,
+            "rail_bridge_15",
+            rail(&[[0.032, -7.563, -7.238], [0.032, -7.563, 7.21]]),
+        );
+        add(
+            &bridges,
+            "rail_bridge_15_end",
+            rail(&[[0.009, -7.563, -6.921], [0.009, -7.563, 7.478]]),
+        );
+        add(
+            &bridges,
+            "rail_bridge_40",
+            rail(&[[0.002, 3.343, 19.986], [0.002, 3.343, -22.104]]),
+        );
+        add(
+            &format!("{RAIL_BLISS_PREFIX}misc\\"),
+            "rail_linebreak_small",
+            rail(&[[0.0, 0.0, -1.5], [0.0, 0.0, 1.5]]),
+        );
+        for (path, half_length) in [
+            (crate::rail::CROSSING_BLOCK_10, 5.0),
+            (crate::rail::CROSSING_BLOCK_25, 12.5),
+            (crate::rail::CROSSING_BLOCK_SMALL, 1.0),
+            (crate::rail::CROSSING_BARRIER, 0.5),
+            (crate::rail::SIGNAL_MODEL, 0.5),
+            (crate::rail::LINE_BREAK_MODEL, 3.6),
+            (crate::rail::PLATFORM_START_MODEL, 3.0),
+            (crate::rail::PLATFORM_SEGMENT_MODEL, 3.0),
+        ] {
+            models.insert(
+                path.to_string(),
+                rail(&[[0.0, 0.0, -half_length], [0.0, 0.0, half_length]]),
+            );
+        }
+    }
+
+    /// Synthetic water models, keyed like the game's paths of `water.pbo`: the straights of the rivers and the
+    /// streams, the straight beds of the three grounds (the ground in the file name, as the archive has it) with one
+    /// `_2` variant, the water sheet a bed carries as its proxy, a stone group and two planes (the names of
+    /// `docs/formats/rail-water-objects.md`, section 6, and the entries of the archive). A model of a test has no
+    /// bounding box (the archive writer of the tests does not write one), so a piece takes its size from its name or
+    /// its set.
+    #[must_use]
+    pub fn synthetic_water_models() -> BTreeMap<String, OdolModel> {
+        let mut models = BTreeMap::new();
+        let mut add = |folder: &str, name: &str| {
+            models.insert(format!("{WATER_PREFIX}{folder}\\{name}.p3d"), model(&[]));
+        };
+        for name in ["river_24_6", "river_24_12", "river_24_24"] {
+            add("streams", name);
+        }
+        for name in ["stream_14_6", "stream_14_12", "stream_14_24"] {
+            add("streams", name);
+        }
+        for ground in ["sand", "moss", "leaf"] {
+            add("streambed", &format!("streambed_{ground}_long_straight"));
+            add("streambed", &format!("streambed_{ground}_short_straight"));
+        }
+        // the second variant of the moss and leaf beds; the sand set has none
+        for ground in ["moss", "leaf"] {
+            add("streambed", &format!("streambed_{ground}_long_straight_2"));
+        }
+        // the sheet of water a bed carries as its proxy: a part of the bed it belongs to, not a piece
+        add("streambed\\proxy", "streambed_long_straight_water");
+        add("streambed\\misc", "stones_sand_bar");
+        for name in ["lake_50x50", "pond_50x50"] {
+            add("ponds", name);
+        }
+        // Livonia's own water, in its own archive: the catalog reads none of it (see `water::classify`)
+        models.insert(
+            format!("{WATER_BLISS_PREFIX}ponds\\enoch_50x50.p3d"),
+            model(&[]),
+        );
+        models
+    }
+
+    /// Models for all six families, with junctions and three bridges, keyed like the game's paths, and the
+    /// rail models of [`synthetic_rail_models`] and the water models of [`synthetic_water_models`].
     #[must_use]
     pub fn synthetic_models() -> BTreeMap<String, OdolModel> {
-        let mut models = BTreeMap::new();
+        let mut models = synthetic_rail_models();
+        models.extend(synthetic_water_models());
         let mut add = |prefix: &str, name: String, m: OdolModel| {
             models.insert(format!("{prefix}{name}.p3d"), m);
         };
@@ -1414,5 +1864,38 @@ pub mod testing {
     )]
     pub fn synthetic_catalog() -> PieceCatalog {
         PieceCatalog::from_models(&synthetic_models()).expect("the synthetic models are complete")
+    }
+
+    /// The lengths of the standard set's straights in the game's models (the tens of a millimetre short of 40, 25, 8, 4
+    /// and 2 m), which do not add up to round lengths.
+    pub const REAL_RAIL_STRAIGHTS: [(&str, f64); 5] = [
+        ("40", 39.686_594_41),
+        ("25", 24.999_980_93),
+        ("8", 7.988_285_485),
+        ("4", 3.988_308_854),
+        ("2", 1.988_348_022),
+    ];
+
+    /// The catalog of [`synthetic_models`] with the straights of the standard rail set at the lengths of the game's models
+    /// ([`REAL_RAIL_STRAIGHTS`]): the sums of the straights then leave gaps, as they do in the game.
+    ///
+    /// # Panics
+    /// Never, for the models of this module.
+    #[must_use]
+    #[expect(
+        clippy::expect_used,
+        reason = "test-only constructor over models built here"
+    )]
+    pub fn synthetic_catalog_real_straights() -> PieceCatalog {
+        let mut models = synthetic_models();
+        let tracks = format!("{RAIL_PREFIX}tracks\\");
+        for (name, length) in REAL_RAIL_STRAIGHTS {
+            let h = length / 2.0;
+            models.insert(
+                format!("{tracks}rail_tracke_{name}.p3d"),
+                rail(&[[0.0, 0.205, -h], [0.0, 0.205, h]]),
+            );
+        }
+        PieceCatalog::from_models(&models).expect("the synthetic models are complete")
     }
 }

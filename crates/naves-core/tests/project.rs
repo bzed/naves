@@ -1254,3 +1254,44 @@ fn what_cannot_be_added_to_the_mods_says_why() {
     let full: Vec<ModRef> = (1..=256).map(workshop).collect();
     assert_eq!(why_not_add(&full, &workshop(999)), Some(CannotAdd::Full));
 }
+
+#[test]
+fn the_depth_of_a_lake_bed_is_a_bounded_setting() {
+    // `[water] lake_depth_m` is how far a lake's bed lies below its level: the depth a player swims in at the lowest, so
+    // that no lake is dug shallower than a player can swim, and 30 m at the highest, where a lake stops being a lake.
+    let defaults = Project::parse(&base()).unwrap();
+    assert!(close(
+        defaults.water.lake_depth_m,
+        naves_core::water::DEFAULT_LAKE_DEPTH_M
+    ));
+    let with = |settings: &str| format!("{}\n{settings}\n", base());
+    let deep = Project::parse(&with("[water]\nlake_depth_m = 2.5")).unwrap();
+    assert!(close(deep.water.lake_depth_m, 2.5));
+    // the edges are the swimming depth and 30 m
+    for depth in ["1.5", "30"] {
+        let text = with(&format!("[water]\nlake_depth_m = {depth}"));
+        assert!(Project::parse(&text).is_ok(), "{depth} is out of bounds");
+    }
+    for depth in ["1.0", "30.5", "nan", "-3"] {
+        invalid_field(
+            &with(&format!("[water]\nlake_depth_m = {depth}")),
+            "lake_depth_m",
+        );
+    }
+}
+
+#[test]
+fn the_depth_of_a_lake_bed_round_trips() {
+    let text = format!("{}\n[water]\nlake_depth_m = 4.0\n", base());
+    let p = Project::parse(&text).unwrap();
+    assert!(close(p.water.lake_depth_m, 4.0));
+    let again = Project::parse(&toml::to_string(&p).unwrap()).unwrap();
+    assert!(close(again.water.lake_depth_m, 4.0));
+    // a project that leaves the section out keeps the default, and the section is written only when it differs
+    let plain = Project::new("x", 47.0, 12.0, 4000.0);
+    let saved = toml::to_string(&plain).unwrap();
+    assert!(
+        !saved.contains("[water]"),
+        "saving must not add the section:\n{saved}"
+    );
+}

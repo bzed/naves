@@ -19,6 +19,7 @@ use naves_core::project::Project;
 
 include!("../../../fuzz/case/reroute_search.rs");
 include!("../../../fuzz/case/road_line.rs");
+include!("../../../fuzz/case/rail_input.rs");
 include!("../../../fuzz/case/osm_copy_roundtrip.rs");
 include!("../../../fuzz/case/osm_select.rs");
 
@@ -67,7 +68,7 @@ fn project_parse_seeds() {
         let result = Project::parse(&String::from_utf8_lossy(&data));
         assert_eq!(
             result.is_ok(),
-            name == "roundtrip" || name == "mods",
+            name.starts_with("roundtrip") || name == "mods",
             "seed {name}"
         );
     }
@@ -393,6 +394,30 @@ fn osm_select_seeds() {
         if let Some(nodes) = found {
             assert!(nodes > 0, "seed {name}: nothing selected");
         }
+    }
+}
+
+#[test]
+fn rail_input_seeds() {
+    for (name, data) in seeds("rail_input") {
+        // the lines of track and how many of them fitted (a fit that leaves gaps still fits: it reports them)
+        let expected = match name.as_str() {
+            "not-json" => None,
+            // a standard-gauge and a narrow-gauge line
+            "valid" => Some((2, 2)),
+            "hairpin" => Some((1, 1)),
+            // the three slow units of the 10 minute run of 2026-12-19 (61 s, 69 s and more than 120 s alone): a
+            // line of 1 km and more is counted and not fitted (`MAX_FIT_LINE_M`), so the case stays quick
+            "slow-a5774d75" => Some((3, 1)),
+            "slow-c6270ffd" => Some((4, 0)),
+            "slow-ce3d3929" => Some((4, 1)),
+            // the slow unit of the 10 minute run of 2026-12-20: 11 s under the sanitizer at a machine load of 15, the beam
+            // fit of lines of up to 1 km (then `MAX_FIT_LINE_M`); with the budget its lines are all counted
+            "slow-3bf2ec62" => Some((5, 0)),
+            // a trackbed only, a way without its nodes, a way off the map: no track to fit
+            _ => Some((0, 0)),
+        };
+        assert_eq!(rail_input_case::run(&data), expected, "seed {name}");
     }
 }
 

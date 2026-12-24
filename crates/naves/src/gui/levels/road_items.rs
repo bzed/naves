@@ -124,6 +124,8 @@ pub fn family_rgb(family: Family) -> [u8; 3] {
         Family::City => [0x7d, 0x82, 0x88],
         Family::Grav => [0xb9, 0xb0, 0x9a],
         Family::Mud => [0x8c, 0x6a, 0x45],
+        Family::Rail | Family::RailSmall => [0x55, 0x55, 0x5a],
+        Family::Water => [0x3a, 0x6a, 0x9a],
     }
 }
 

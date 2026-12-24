@@ -19,7 +19,7 @@ use std::path::Path;
 use naves_core::dips::BRIDGE_DIP_M;
 use naves_core::project::Project;
 use naves_core::validate::Rule;
-use naves_export::generate::{Generated, generate};
+use naves_export::generate::{Generated, Stages, generate, generate_with};
 use naves_export::testing::FakeEnv;
 use tiff::encoder::{TiffEncoder, colortype};
 use tiff::tags::Tag;
@@ -330,6 +330,38 @@ fn a_long_wet_dip_gets_a_chain_of_bridges_and_no_report() {
         "{:?}",
         generated.violations
     );
+}
+
+#[test]
+fn a_stream_under_a_dip_bridge_keeps_its_bed_under_the_deck() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = project(dir.path(), 120.0, 40.0, &[HOLLOW_LON]);
+    let env = FakeEnv::new(&dir.path().join("fake")).unwrap();
+    let stages = Stages {
+        water: true,
+        ..Stages::DEFAULT
+    };
+    let lines = std::sync::Mutex::new(Vec::new());
+    let generated = generate_with(
+        &dir.path().join("proj"),
+        &p,
+        &env.tools(),
+        stages,
+        &|step| {
+            lines.lock().unwrap().push(step.to_string());
+        },
+    )
+    .unwrap();
+    assert_ne!(bridge_indices(&generated), [] as [usize; 0]);
+    // the deck carries the road over the stream, so no culvert takes a part of it
+    let lines = lines.into_inner().unwrap();
+    let crossings = lines
+        .iter()
+        .find(|l| l.starts_with("Water crossings"))
+        .unwrap_or_else(|| panic!("{lines:?}"));
+    assert!(crossings.contains(" 0 spans"), "{crossings}");
+    let (shaped, original) = ground_at_hollow(&generated);
+    assert!(original - shaped > 0.3, "{shaped} {original}");
 }
 
 #[test]

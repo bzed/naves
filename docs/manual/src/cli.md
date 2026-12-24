@@ -35,8 +35,15 @@ to `sources.dem` before you build.
 ## `naves build`
 
 ```text
-naves build <DIR>
+naves build <DIR> [--timings] [--threads <N>] [--no-cache]
 ```
+
+| Option | Meaning |
+|---|---|
+| `<DIR>` | the project folder (the one with `naves.toml`) |
+| `--timings` | print a `TIME` table (`TIME <name> calls <n> total <s> max <s>`) of where the build spent its time to standard error, sorted by total time; writes nothing into `build/` |
+| `--threads <N>` | how many threads the build may use (1–1024; default: `NAVES_THREADS`, else half the cores, at least 1); the output is byte-for-byte the same for any number |
+| `--no-cache` | make every fit again instead of reusing the fits of earlier builds (see below); the output is byte-for-byte the same either way |
 
 Builds the mod and the server mission of the project in `<DIR>`:
 
@@ -71,6 +78,31 @@ control and do not share it**. The tools the build needs, and the variables that
 | Variable | Meaning |
 |---|---|
 | `DAYZ_SERVER` | the DayZ Server install that provides `dayzOffline.enoch` (default: `<Steam>/steamapps/common/DayZServer`) |
+| `NAVES_THREADS` | maximum threads `naves build` may use when `--threads` is not given (default: half the available cores, at least 1) |
+| `NAVES_CACHE` | `off` builds without the fits of earlier builds, like `--no-cache` |
+
+### The fits of earlier builds
+
+Fitting road and rail pieces to a line is the slowest step of a build, and most of it repeats: the
+second build of a project, or a build after a small edit, asks for fits the earlier build already
+made. Every fit is therefore kept in `$XDG_CACHE_HOME/naves/fit` (else `~/.cache/naves/fit`; with
+neither variable set, the fallback in the system's temporary folder is not used and a build keeps no
+fits), one small JSON file per fit, named after a SHA-256 over everything the fit depends on: the
+line, its start and goal, the pieces the catalog read from the game, the rules of the family, the
+version of Náves and the epoch of the fit code. A build that follows
+another with the same input makes no fit at all; a build after a moved road makes only the fits that
+read the moved line.
+
+The folder is trimmed to 2 GiB after every build, the least recently used files first, and a file
+that is damaged, of another fit or larger than 16 MiB is a miss: the fit is made again. What a
+build removes is only what this code wrote: the folders of other epochs (whose names are all digits)
+and, over the limit, the oldest `<64 hex>.json` files of the epoch's folder and its own temp files.
+A folder of the cache that is a symbolic link is neither removed nor trimmed, and a file of another
+name or in another folder is left alone. **Deleting the folder is always safe**, it only makes the
+next build slow again. `--no-cache` and `NAVES_CACHE=off` build without it; the output of a build is
+byte-for-byte the same either way, so a fit that would change the result cannot be reused: a change
+of the fit code is named by the epoch, which puts it in a folder of its own (and the folders of other
+epochs are removed).
 
 ## `naves fetch`
 

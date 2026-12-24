@@ -12,7 +12,7 @@
 use std::collections::BTreeSet;
 use std::path::Path;
 
-use naves_core::objects::{PlacedObject, piece_transform};
+use naves_core::objects::{PlacedObject, piece_transform_pitched};
 use naves_export::generate::Generated;
 use naves_formats::wrp8::EditableWorld;
 
@@ -54,15 +54,19 @@ pub fn assert_kept(
 ) -> BTreeSet<String> {
     let world = staged(proj);
     let mut seen = BTreeSet::new();
-    for ((object, height), (model, transform)) in
-        generated.objects.iter().zip(&generated.heights).zip(&world)
+    for (((object, height), pitch), (model, transform)) in generated
+        .objects
+        .iter()
+        .zip(&generated.heights)
+        .zip(&generated.pitches)
+        .zip(&world)
     {
         assert_eq!(model, &object.model);
         if wanted(object) {
+            let expected = piece_transform_pitched(object, *height, *pitch);
             assert!(
-                same(*transform, piece_transform(object, *height)),
-                "{model}: {transform:?}, generated {:?}",
-                piece_transform(object, *height)
+                same(*transform, expected),
+                "{model}: {transform:?}, generated {expected:?}"
             );
             seen.insert(model.clone());
         }

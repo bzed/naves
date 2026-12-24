@@ -198,6 +198,26 @@ impl Tools {
             },
         })
     }
+
+    /// Where Náves may keep, and delete, its own files between runs (the fits of earlier builds), or `None` when
+    /// [`Tools::cache_dir`] is only the fallback in the system's temporary folder.
+    ///
+    /// That fallback (`<temp>/naves`, when neither `XDG_CACHE_HOME` nor `HOME` is set) is a fixed path another local
+    /// user can prepare: a build that cannot name a folder of its own keeps nothing there, so it never deletes
+    /// anything there either (see [`crate::fitcache::store`]).
+    #[must_use]
+    pub fn durable_cache_dir(&self) -> Option<&Path> {
+        durable(&self.cache_dir)
+    }
+}
+
+/// [`Tools::durable_cache_dir`] for a cache folder: `None` for the fallback in the system's temporary folder.
+fn durable(folder: &Path) -> Option<&Path> {
+    if folder == std::env::temp_dir().join("naves") {
+        None
+    } else {
+        Some(folder)
+    }
 }
 
 /// Where a tool's path comes from.
