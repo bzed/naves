@@ -14,14 +14,16 @@
     reason = "test helper code; failing loudly is the point, and the pixel positions are small and positive"
 )]
 
+mod kept;
 mod pbo_pack;
 
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 
 use dayzmake_core::p3d::{Face, LOD, P3D, Point, Tagg, Vertex};
-use naves_core::edits::{By, HeightMode, NewModel, ObjectEdits};
+use naves_core::edits::{By, HeightMode, NewModel, NewObjectEdit, ObjectAction, ObjectEdits};
 use naves_core::features::FeatureKind;
+use naves_core::objects::piece_transform;
 use naves_core::project::Project;
 use naves_core::reroute::REROUTE_ENABLED;
 use naves_core::smooth::SMOOTH_ENABLED;
@@ -31,7 +33,7 @@ use naves_export::build::{BuildError, build};
 use naves_export::game_files::GameFiles;
 use naves_export::model_catalog::ResolvedMod;
 use naves_export::staged_models::{ModelError, StagedModels, bounding_centre};
-use naves_export::testing::FakeEnv;
+use naves_export::testing::{FakeEnv, SYNTHETIC_CENTRE};
 
 /// A project below `dir` whose area lies inside the Königssee fixture.
 fn project(dir: &Path, center: (f64, f64)) -> Project {
@@ -1308,7 +1310,7 @@ fn build_is_reproducible_with_imagery() {
 
 // --- roads -------------------------------------------------------------------------------------------------------
 
-use naves_export::generate::generate;
+use naves_export::generate::{generate, read_source};
 use naves_formats::wrp8::EditableWorld;
 
 /// The Königssee project with the OSM highways of the area listed as a source.
@@ -2361,6 +2363,80 @@ fn a_road_part_placed_by_hand_keeps_its_position() {
 }
 
 #[test]
+fn road_catalogue_parts_keep_their_position_and_a_placed_pipe_does_not() {
+    let (_dir, env, proj) = setup();
+    let p = roads_project(&proj);
+    let catalog = naves_core::catalog::testing::synthetic_catalog();
+    let pipe = catalog.pipe().unwrap().model.clone();
+    let piece = catalog
+        .pieces(naves_core::catalog::Family::Grav)
+        .first()
+        .unwrap()
+        .model
+        .clone();
+    let kept = [
+        piece,
+        catalog.junctions().next().unwrap().model.clone(),
+        catalog.bridges().first().unwrap().model.clone(),
+        catalog.panels().first().unwrap().model.clone(),
+    ];
+    // a generated piece that the user replaces by the pipe
+    let built = generate(&proj, &p, &env.tools(), &|_| {}).unwrap();
+    let replaced = built.objects.first().unwrap();
+    let frame = read_source(&proj, &p).unwrap().frame;
+    let at = frame.to_geo(replaced.x, replaced.y).unwrap();
+    let mut places: Vec<Place> = kept
+        .iter()
+        .zip([100.0, 140.0, 180.0, 220.0])
+        .map(|(model, x)| Place::at(model, (x, 100.0)))
+        .collect();
+    places.push(Place::at(&pipe, (260.0, 100.0)));
+    place(&proj, &p, &places);
+    let mut edits = ObjectEdits::load(&proj).unwrap();
+    edits
+        .set_object_edit(NewObjectEdit {
+            object: replaced.id.clone().unwrap(),
+            generated_model: replaced.model.clone(),
+            generated_at: at,
+            generated_yaw_deg: replaced.yaw.to_degrees(),
+            edit: ObjectAction::Replaced {
+                model: pipe.clone(),
+            },
+            by: By::User,
+        })
+        .unwrap();
+    edits.save(&proj).unwrap();
+    build(&proj, &env.tools(), &quiet).unwrap();
+    let generated = generate(&proj, &p, &env.tools(), &|_| {}).unwrap();
+    let world = kept::staged(&proj);
+    let mut shifted = 0;
+    for ((object, height), (model, found)) in
+        generated.objects.iter().zip(&generated.heights).zip(&world)
+    {
+        assert_eq!(model, &object.model);
+        let mut expected = piece_transform(object, *height);
+        // the pipe the user chose stands with its zero there
+        if *model == pipe {
+            expected = kept::to_centre(expected, SYNTHETIC_CENTRE);
+            shifted += 1;
+        }
+        assert!(
+            kept::same(*found, expected),
+            "{model}: {found:?} {expected:?}"
+        );
+    }
+    assert_eq!(shifted, 2);
+    for model in &kept {
+        assert!(
+            generated
+                .objects
+                .iter()
+                .any(|o| o.id.is_none() && &o.model == model)
+        );
+    }
+}
+
+#[test]
 fn the_bounding_centre_is_the_middle_of_all_lods_or_zero() {
     let close = |a: [f32; 3], b: [f32; 3]| a.iter().zip(b).all(|(a, b)| (a - b).abs() < 1e-6);
     assert!(close(bounding_centre(&house()).unwrap(), [5.0, 3.0, -6.0]));
@@ -2383,4 +2459,16 @@ fn the_bounding_centre_is_the_middle_of_all_lods_or_zero() {
         [5.0, 3.0, -6.0]
     ));
     assert!(bounding_centre(b"not a model").is_err());
+    // a damaged model must not write a position out of the world
+    for centre in [
+        [1.0e38, 0.0, 0.0],
+        [0.0, f32::NAN, 0.0],
+        [0.0, 0.0, -1001.0],
+    ] {
+        let damaged =
+            naves_formats::odol::synthetic::boxed_model_bytes([-1.0; 3], [1.0; 3], centre);
+        assert!(bounding_centre(&damaged).is_err(), "{centre:?}");
+    }
+    let far = mlod_box([1.0e38; 3], [2.0e38; 3], false);
+    assert!(bounding_centre(&far).is_err());
 }

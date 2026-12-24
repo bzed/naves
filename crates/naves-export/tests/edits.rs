@@ -13,6 +13,7 @@
     reason = "test helper code; failing loudly is the point, and the protobuf helpers are one-off"
 )]
 
+mod kept;
 mod pbo_pack;
 
 use std::io::Cursor;
@@ -1239,6 +1240,34 @@ fn new_bridge(at: (f64, f64), ways: Vec<ElementId>, model: &str) -> NewBridge {
         earthwork: Earthwork::Fit,
         by: By::User,
     }
+}
+
+#[test]
+fn a_generated_junction_keeps_its_position() {
+    let (_dir, env, proj) = setup();
+    let p = bridge_project(&proj);
+    // two roads that meet in a T
+    let nodes = [
+        (50, lat_of(500.0), lon_of(100.0)),
+        (51, lat_of(500.0), lon_of(500.0)),
+        (52, lat_of(500.0), lon_of(900.0)),
+        (53, lat_of(800.0), lon_of(500.0)),
+    ];
+    let road = vec![("highway", "secondary")];
+    let ways = [
+        (10, vec![50, 51, 52], road.clone()),
+        (11, vec![51, 53], road),
+    ];
+    std::fs::write(proj.join("osm/bridge.osm.pbf"), pbf(&nodes, &ways)).unwrap();
+    naves_export::osm_import::import(&proj, &p, true).unwrap();
+    let generated = generate_with(&proj, &p, &env.tools(), Stages::default(), &quiet).unwrap();
+    build_with(&proj, &env.tools(), Stages::default(), &quiet).unwrap();
+    let seen = kept::assert_kept(&proj, &generated, |_| true);
+    let catalog = synthetic_catalog();
+    assert!(
+        catalog.junctions().any(|j| seen.contains(&j.model)),
+        "no junction: {seen:?}"
+    );
 }
 
 #[test]

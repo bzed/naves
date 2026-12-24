@@ -29,6 +29,7 @@ use dayzmake_core::warning::Warnings;
 use naves_core::bridgekind::{BridgeFit, BridgeKind};
 use naves_core::catalog::PieceCatalog;
 use naves_core::conform::ConformError;
+use naves_core::culvert::PIPE_PRESET;
 use naves_core::dem::DemError;
 use naves_core::heightmap::{Heightmap, HeightmapError};
 use naves_core::imagery::{ImageryError, TileImagery, load_imagery};
@@ -47,7 +48,10 @@ use naves_formats::wrp8::{EditableWorld, WorldObject};
 use rayon::prelude::*;
 
 use crate::bridge::copy_tree;
-use crate::catalog_read::{CatalogReadError, find_ci, road_catalog, unpack_roads, unpack_used};
+use crate::catalog_read::{
+    CatalogReadError, ROADS_FOLDER, find_ci, in_road_catalog_folder, road_catalog, unpack_roads,
+    unpack_used,
+};
 use crate::config::{navmesh_seed, prefix, world_config_with};
 use crate::game_files::GameFiles;
 use crate::generate::{Generated, Stages, generate_with};
@@ -66,7 +70,7 @@ use naves_core::edits::{EditIssue, TerrainIssue};
 use naves_core::osmkind::PlaceName;
 use naves_core::power::POWER_PRESET;
 use naves_core::power::models::{HV_TOWER, pole_model};
-use naves_core::power::wires::{WIRE, WIRE_MAIN, WirePiece};
+use naves_core::power::wires::WirePiece;
 use naves_core::validate::sort_violations;
 
 /// The length of the generated signing keys in bits (what the game and Arma 3 use).
@@ -890,60 +894,59 @@ fn is_tower(object: &PlacedObject) -> bool {
     pole_model(&object.model).is_some_and(|m| m.path == HV_TOWER.path)
 }
 
-/// The folder of the road archive.
-const ROADS: &str = "dz\\structures\\roads\\";
-/// The folder of the road pieces in it.
+/// The folder of the road pieces in the road archive.
 const ROAD_PARTS: &str = "dz\\structures\\roads\\parts\\";
-/// The folders of the archives the road catalogue reads.
-const CATALOG_FOLDERS: [&str; 3] = [
-    ROADS,
-    "dz\\structures_sakhal\\",
-    "dz\\structures\\industrial\\",
-];
 
 /// A model path as the catalogues write it.
 fn model_key(model: &str) -> String {
     model.replace('/', "\\").to_ascii_lowercase()
 }
 
-/// Whether `model` is a part with its own origin rule, which the build positions itself: a road part, a junction, a
-/// bridge, a panel or the pipe of the road catalogue, or a pole or wire of the power lines.
-fn has_own_origin(catalog: Option<&PieceCatalog>, model: &str) -> bool {
-    let key = model_key(model);
-    pole_model(&key).is_some()
-        || key == WIRE
-        || key == WIRE_MAIN
+/// Whether the build positions `object` itself, so that its position stays: a road part, a junction, a bridge or a
+/// panel of the road catalogue, however it got there, and a pole, tower or culvert pipe that the build generated at
+/// its own height. The same model that the user placed, or put in the place of a road object, is positioned like
+/// any other.
+fn has_own_origin(catalog: Option<&PieceCatalog>, object: &PlacedObject) -> bool {
+    let key = model_key(&object.model);
+    let preset = object.id.as_ref().map(|id| id.preset.as_str());
+    (preset == Some(POWER_PRESET) && pole_model(&key).is_some())
         || catalog.is_some_and(|catalog| {
             catalog.is_road_part(&key)
                 || catalog.bridges().iter().any(|b| b.model == key)
-                || catalog.pipe().is_some_and(|pipe| pipe.model == key)
+                || (preset == Some(PIPE_PRESET)
+                    && catalog.pipe().is_some_and(|pipe| pipe.model == key))
         })
 }
 
-/// The bounding centre of every model of `objects` that has no origin rule of its own, read from the files on the
-/// `P:` drive, for those whose centre is not the author's zero. The world file positions the centre, so the build
-/// adds it, turned and scaled like the model.
+/// For every object of `objects`, in their order, the bounding centre of its model that the build has to add,
+/// turned and scaled like the model, because the world file positions that centre: read from the files on the `P:`
+/// drive, and [`None`] for an object with an origin rule of its own (see [`has_own_origin`]) and for a model whose
+/// centre is its author's zero.
 fn centres_of(
     drive: &Path,
     tools: &Tools,
     objects: &[PlacedObject],
-) -> Result<BTreeMap<String, [f32; 3]>, BuildError> {
-    let in_catalog_folder = |o: &PlacedObject| {
-        let key = model_key(&o.model);
-        CATALOG_FOLDERS.iter().any(|folder| key.starts_with(folder))
-    };
-    let catalog = if objects.iter().any(in_catalog_folder) {
+) -> Result<Vec<Option<[f32; 3]>>, BuildError> {
+    let catalog = if objects
+        .iter()
+        .any(|o| in_road_catalog_folder(&model_key(&o.model)))
+    {
         Some(road_catalog(tools, &tools.cache_dir)?)
     } else {
         None
     };
-    let models: BTreeSet<&str> = objects
-        .iter()
-        .map(|o| o.model.as_str())
-        .filter(|model| !has_own_origin(catalog.as_ref(), model))
-        .collect();
-    let mut centres = BTreeMap::new();
-    for model in models {
+    let mut read: BTreeMap<&str, Option<[f32; 3]>> = BTreeMap::new();
+    let mut centres = Vec::with_capacity(objects.len());
+    for object in objects {
+        if has_own_origin(catalog.as_ref(), object) {
+            centres.push(None);
+            continue;
+        }
+        let model = object.model.as_str();
+        if let Some(centre) = read.get(model) {
+            centres.push(*centre);
+            continue;
+        }
         let file = model_file(drive, model).ok_or_else(|| ModelError::NotFound {
             model: model.to_string(),
         })?;
@@ -952,9 +955,9 @@ fn centres_of(
             model: model.to_string(),
             why,
         })?;
-        if centre.iter().any(|c| c.abs() > 0.0) {
-            centres.insert(model.to_string(), centre);
-        }
+        let centre = centre.iter().any(|c| c.abs() > 0.0).then_some(centre);
+        read.insert(model, centre);
+        centres.push(centre);
     }
     Ok(centres)
 }
@@ -982,10 +985,11 @@ fn world_parts(generated: &Generated) -> WorldParts {
     if generated.power_report.is_some() && generated.objects.iter().any(is_tower) {
         addons.push(TOWER_ADDON);
     }
-    let has_roads = generated
-        .objects
-        .iter()
-        .any(|o| !is_pole(o) && (o.id.is_some() || model_key(&o.model).starts_with(ROAD_PARTS)));
+    // by the preset, not the model: a pole the user replaced is still of the power line stage
+    let has_roads = generated.objects.iter().any(|o| {
+        o.id.as_ref().is_some_and(|id| id.preset != POWER_PRESET)
+            || model_key(&o.model).starts_with(ROAD_PARTS)
+    });
     let models: BTreeSet<String> = generated
         .objects
         .iter()
@@ -994,7 +998,10 @@ fn world_parts(generated: &Generated) -> WorldParts {
         .collect();
     WorldParts {
         has_roads,
-        road_models: has_roads || models.iter().any(|m| model_key(m).starts_with(ROADS)),
+        road_models: has_roads
+            || models
+                .iter()
+                .any(|m| model_key(m).starts_with(ROADS_FOLDER)),
         models,
         plants,
         addons,
@@ -1025,17 +1032,19 @@ fn to_centre(mut transform: [f32; 12], centre: [f32; 3]) -> [f32; 12] {
 fn world_objects(
     objects: &[PlacedObject],
     heights: &[f32],
-    centres: &BTreeMap<String, [f32; 3]>,
+    centres: &[Option<[f32; 3]>],
     (trees, tree_heights, tilts): (Vec<PlacedObject>, Vec<f32>, Vec<Tilt>),
     wires: &[WirePiece],
 ) -> Vec<WorldObject> {
-    let roads = objects.iter().zip(heights).map(|(object, height)| {
-        let transform = piece_transform(object, *height);
-        let transform = centres
-            .get(&object.model)
-            .map_or(transform, |centre| to_centre(transform, *centre));
-        (object.model.clone(), transform)
-    });
+    let roads = objects
+        .iter()
+        .zip(heights)
+        .zip(centres)
+        .map(|((object, height), centre)| {
+            let transform = piece_transform(object, *height);
+            let transform = centre.map_or(transform, |centre| to_centre(transform, centre));
+            (object.model.clone(), transform)
+        });
     let plants = trees
         .into_iter()
         .zip(tree_heights)

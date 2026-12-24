@@ -5,14 +5,15 @@
 //! the mods, and removed again, because they are the game's files. Also the bounding centre of a model, which is
 //! the point a world file positions it by (see `docs/formats/binarize-world.md`).
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 
 use dayzmake_core::measure::ModelShape;
 use dayzmake_core::p3d::P3D;
+use naves_core::catalog::MAX_COORDINATE_M;
 
-use crate::catalog_read::{CatalogReadError, safe_entry};
+use crate::catalog_read::{CatalogReadError, entry_ci, safe_entry};
 use crate::game_files::{GameFiles, GameFilesError};
 
 /// How many models are read at a time, so that they are not all in memory.
@@ -152,7 +153,7 @@ impl StagedModels {
                 at.push(part);
                 break;
             }
-            at = existing(&at, part).unwrap_or_else(|| at.join(part));
+            at = entry_ci(&at, part).unwrap_or_else(|| at.join(part));
             self.folder(&at)?;
         }
         let mut file = std::fs::File::create_new(&at).map_err(io_err(&at))?;
@@ -212,30 +213,29 @@ impl Drop for StagedModels {
     }
 }
 
-/// The entry of `folder` that is named `name` in any case.
-fn existing(folder: &Path, name: &str) -> Option<PathBuf> {
-    let mut found: BTreeSet<PathBuf> = std::fs::read_dir(folder)
-        .ok()?
-        .filter_map(Result::ok)
-        .filter(|entry| {
-            entry
-                .file_name()
-                .to_string_lossy()
-                .eq_ignore_ascii_case(name)
-        })
-        .map(|entry| entry.path())
-        .collect();
-    found.pop_first()
-}
-
 /// The bounding centre of a model, in the coordinates of its author: the point of the model that a world file
 /// positions. An ODOL file stores it. For an MLOD file it is what `binarize` computes: the middle of the box of
 /// the points of all LODs, the memory, geometry and shadow LODs included, and zero with the property
 /// `autocenter` set to `0`.
 ///
 /// # Errors
-/// A text saying why the model cannot be read.
+/// A text saying why the model cannot be read, also for a centre that is not a number or lies more than
+/// [`MAX_COORDINATE_M`] out.
 pub fn bounding_centre(bytes: &[u8]) -> Result<[f32; 3], String> {
+    let centre = stored_or_computed_centre(bytes)?;
+    if centre
+        .iter()
+        .all(|c| c.is_finite() && f64::from(*c).abs() <= MAX_COORDINATE_M)
+    {
+        Ok(centre)
+    } else {
+        Err(format!(
+            "its bounding centre is not a number or lies more than {MAX_COORDINATE_M} m out"
+        ))
+    }
+}
+
+fn stored_or_computed_centre(bytes: &[u8]) -> Result<[f32; 3], String> {
     match bytes.get(..4) {
         Some(b"ODOL") => ModelShape::read(bytes)
             .map_err(|e| e.to_string())?

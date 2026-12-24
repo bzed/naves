@@ -187,27 +187,47 @@ const ARCHIVES: [Archive; 3] = [
     },
 ];
 
+/// The folder of the models of the road archive, lower case.
+pub(crate) const ROADS_FOLDER: &str = "dz\\structures\\roads\\";
+
+/// Whether the model `key` (lower case, with backslashes) lies in a folder of an archive the road catalogue reads:
+/// the folders of [`ARCHIVES`], which [`EXTRA_ARCHIVES`] has for all but the road one.
+pub(crate) fn in_road_catalog_folder(key: &str) -> bool {
+    ARCHIVES.iter().any(|archive| {
+        if archive.required {
+            key.starts_with(ROADS_FOLDER)
+        } else {
+            EXTRA_ARCHIVES
+                .iter()
+                .any(|extra| extra.pbo == archive.path && key.starts_with(extra.models))
+        }
+    })
+}
+
+/// The entry of `folder` that is named `name` in any case; an exact match is preferred, else the first in name
+/// order.
+pub(crate) fn entry_ci(folder: &Path, name: &str) -> Option<PathBuf> {
+    let exact = folder.join(name);
+    if exact.exists() {
+        return Some(exact);
+    }
+    std::fs::read_dir(folder)
+        .ok()?
+        .filter_map(Result::ok)
+        .map(|e| e.path())
+        .filter(|p| {
+            p.file_name()
+                .is_some_and(|n| n.to_string_lossy().eq_ignore_ascii_case(name))
+        })
+        .min()
+}
+
 /// The file below `root` whose path components match `parts` in any case; an exact match is preferred, else
 /// the first in name order.
 pub(crate) fn find_ci(root: &Path, parts: &[&str]) -> Option<PathBuf> {
     let mut at = root.to_path_buf();
     for part in parts {
-        let exact = at.join(part);
-        if exact.exists() {
-            at = exact;
-            continue;
-        }
-        let mut names: Vec<PathBuf> = std::fs::read_dir(&at)
-            .ok()?
-            .filter_map(Result::ok)
-            .map(|e| e.path())
-            .filter(|p| {
-                p.file_name()
-                    .is_some_and(|n| n.to_string_lossy().eq_ignore_ascii_case(part))
-            })
-            .collect();
-        names.sort();
-        at = names.into_iter().next()?;
+        at = entry_ci(&at, part)?;
     }
     at.is_file().then_some(at)
 }

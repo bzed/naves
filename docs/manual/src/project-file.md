@@ -595,7 +595,9 @@ at that point; `height = { offset = m }` lifts it by real metres, so with a heig
 
 What stands at `at` is the model's origin, the point its author built it around (for a house the floor level at its
 door or middle). The world file holds the model's bounding centre, which `naves build` computes from the model. Road
-pieces, junctions, bridges, panels, pipes, poles and wires keep their own rules.
+pieces, junctions, bridges and panels keep their own rule, also when you place them. So do the poles, towers, culvert
+pipes and wires that the build generates; one that you place from the list, or put in the place of a road object,
+stands at its origin like any other model.
 
 Any model of the game can be placed. `naves build` takes the models that `binarize` needs from the DayZ game install
 (`DAYZ`; the road, pole and plant archives from the DayZ Server as before), only the `.p3d` files it uses, and

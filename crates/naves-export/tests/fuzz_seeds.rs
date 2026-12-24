@@ -7,6 +7,7 @@ use std::path::PathBuf;
 
 use naves_core::imagery::catalog::catalog;
 use naves_export::imagery_fetch::search_scene_count;
+use naves_export::staged_models::bounding_centre;
 
 #[test]
 fn stac_response_seeds() {
@@ -158,4 +159,22 @@ fn eu_tree_cover_seeds() {
         seen += 1;
     }
     assert!(seen >= 3, "seeds in {}", dir.display());
+}
+
+#[test]
+fn model_centre_seeds() {
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fuzz/corpus/model_centre");
+    let mut seen = 0;
+    for entry in std::fs::read_dir(&dir).unwrap() {
+        let path = entry.unwrap().path();
+        let name = path.file_name().unwrap().to_string_lossy().into_owned();
+        let result = bounding_centre(&std::fs::read(&path).unwrap());
+        assert_eq!(
+            result.is_ok(),
+            name.ends_with("valid"),
+            "seed {name}: {result:?}"
+        );
+        seen += 1;
+    }
+    assert!(seen >= 4, "seeds in {}", dir.display());
 }

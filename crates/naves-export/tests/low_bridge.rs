@@ -10,6 +10,8 @@
     reason = "test helper code; failing loudly is the point"
 )]
 
+mod kept;
+
 use naves_core::bridgekind::BridgeKind;
 use naves_core::catalog::Family;
 use naves_core::catalog::testing::synthetic_catalog;
@@ -575,7 +577,8 @@ mod culvert_build {
     use naves_core::catalog::testing::synthetic_catalog;
     use naves_core::objects::piece_transform;
     use naves_core::project::Project;
-    use naves_export::generate::{Generated, generate};
+    use naves_export::build::build_with;
+    use naves_export::generate::{Generated, Stages, generate};
     use naves_export::testing::FakeEnv;
     use tiff::encoder::{TiffEncoder, colortype};
     use tiff::tags::Tag;
@@ -846,6 +849,19 @@ mod culvert_build {
             "the road is at {road}, the pipes' top at {top}"
         );
         (crossing.scale, crossing.height)
+    }
+
+    #[test]
+    fn the_pipes_and_pieces_keep_their_positions_in_the_world() {
+        let dir = tempfile::tempdir().unwrap();
+        let generated = built(dir.path(), 5.0);
+        let env = FakeEnv::new(&dir.path().join("fake")).unwrap();
+        let proj = dir.path().join("proj");
+        build_with(&proj, &env.tools(), Stages::default(), &|_| {}).unwrap();
+        let seen = super::kept::assert_kept(&proj, &generated, |_| true);
+        let pipe = &synthetic_catalog().pipe().unwrap().model.clone();
+        assert!(seen.contains(pipe), "{seen:?}");
+        assert!(seen.iter().any(|m| m.contains("\\parts\\")), "{seen:?}");
     }
 
     #[test]

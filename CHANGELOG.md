@@ -297,8 +297,11 @@ All notable changes to this project are documented here. The format follows
   a world with only placed models failed for a road network it cannot have.
 - A placed or replacing model stands where the map shows it: its origin, not its bounding centre, is at the chosen
   point and on the ground (plus the height offset). Before, it sat lower by the height of its centre and was shifted
-  sideways, and the map drew the outline of a model around the point. Road pieces, junctions, bridges, panels, pipes,
-  poles and wires are placed as before.
+  sideways, and the map drew the outline of a model around the point. A pole, tower, pipe or wire that you place from
+  the list, or put in the place of a road object, stands this way too. Road pieces, junctions, bridges and panels, and
+  the poles, towers, pipes and wires that the build generates, are placed as before.
+- A world with only a power line builds after a pole was replaced by another model; it failed for a road network it
+  cannot have.
 - A second `object_edit` over MCP of an object that was already moved keeps the place the build first made the object
   at, as the editor does. Before, it recorded the moved place, so that after a move of more than 25 m the edit no
   longer found its object and was reported as `orphaned_edit`. A second move without `yaw_deg` also keeps the turn

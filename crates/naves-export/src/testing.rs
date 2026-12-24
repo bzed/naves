@@ -307,6 +307,10 @@ fn game_case(name: &str, capitalise: bool) -> String {
         .join("_")
 }
 
+/// The bounding centre of every model of [`write_pbo_trees`]: off the author's zero, so that a test sees whether a
+/// position was moved by it.
+pub const SYNTHETIC_CENTRE: [f32; 3] = [1.5, 2.0, 3.5];
+
 /// Writes the content of the three archives the catalog reads, with synthetic models of all pieces,
 /// junctions, bridges, panels and the pipe, below `dir/<archive>/` (`structures_roads/Parts/`, `.../Bridges/`
 /// and so on, in the mixed case of the game's files), each tree with its prefix in a file `$PBOPREFIX$`.
@@ -352,11 +356,12 @@ pub fn write_pbo_trees(dir: &Path) -> std::io::Result<()> {
             .collect();
         std::fs::write(
             target,
-            naves_formats::odol::synthetic::model_bytes_with_lods(
+            naves_formats::odol::synthetic::model_bytes_with_centre(
                 &points,
                 model.geometry.as_deref().unwrap_or_default(),
                 &faces,
                 &model.roadway,
+                SYNTHETIC_CENTRE,
             ),
         )?;
     }

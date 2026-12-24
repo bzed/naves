@@ -266,3 +266,10 @@ path = "fuzz_targets/hansen_tile.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "model_centre"
+path = "fuzz_targets/model_centre.rs"
+test = false
+doc = false
+bench = false

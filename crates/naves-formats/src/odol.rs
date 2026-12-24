@@ -249,6 +249,18 @@ pub mod synthetic {
         faces: &[Vec<u16>],
         roadway: &[[f32; 3]],
     ) -> Vec<u8> {
+        model_bytes_with_centre(points, geometry, faces, roadway, [0.0; 3])
+    }
+
+    /// [`model_bytes_with_lods`] with the bounding `centre`, which a model positions in a world.
+    #[must_use]
+    pub fn model_bytes_with_centre(
+        points: &[(&str, [f32; 3])],
+        geometry: &[[f32; 3]],
+        faces: &[Vec<u16>],
+        roadway: &[[f32; 3]],
+        centre: [f32; 3],
+    ) -> Vec<u8> {
         let names: Vec<&str> = points.iter().map(|(n, _)| *n).collect();
         let vertices: Vec<[f32; 3]> = points.iter().map(|(_, p)| *p).collect();
         let mut lods: Vec<(f32, Vec<u8>)> = Vec::new();
@@ -260,7 +272,7 @@ pub mod synthetic {
             lods.insert(0, (ROADWAY_RESOLUTION, lod(&[], roadway, &[])));
         }
 
-        file_of(&lods, [0.0; 3])
+        file_of(&lods, centre)
     }
 
     /// The bytes of an ODOL file of version 56 with one visual LOD, the box from `min` to `max` in model space, and
