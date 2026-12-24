@@ -890,6 +890,9 @@ whole, so that the track keeps its 6 m to the road's edge with the road's own ve
   other where they were clear before is given back. Beside water the room a slope takes between the two follows the
   move: a line that would end higher over the water asks more room there. The water levels are worked out afterwards, on the moved lines. With the rail stage off
   the step runs for roads and water alone.
+- **With the water stage off water moves nothing.** The rivers and streams OpenStreetMap draws then move, hold and cut
+  no road and no track; how close the two run to them is only measured, in `report.json`. A lake or a river drawn as an
+  area causes no move either: it only keeps a road that moves for a track out of the water.
 - **Short links keep their direction** (with the water stage on). The two ends of a road of at most 30 m between two
   junctions move at most 15 % of its length against each other, east-west and north-south each: a short piece of road
   whose ends move apart turns round its own middle, no road pieces fit it and the roads at its junctions meet it at

@@ -1540,6 +1540,79 @@ pub fn kind_name(member: &Member) -> &'static str {
     kind_name_of(member.kind)
 }
 
+/// The members of the drawn water lines, for a build without the water stage: measured only (spec 8).
+fn water_alone(
+    water: &[WaterLine],
+    catalog: &PieceCatalog,
+    tracks: &dyn Fn(&Stretch) -> u8,
+) -> Vec<Member> {
+    let graph = RoadGraph {
+        stretches: Vec::new(),
+        crossings: Vec::new(),
+    };
+    let rails = Rails {
+        stretches: Vec::new(),
+        shared: Vec::new(),
+        osm_lines: BTreeMap::new(),
+        interrupted: BTreeSet::new(),
+    };
+    members(&graph, &rails, water, catalog, tracks, false)
+}
+
+/// Adds to `report` what the roads and railways of `built` lack to the channels of `water`, on their `drawn` lines before the
+/// step and on the lines they have after it. The water takes no part in the step: only the report is told. A road the step
+/// cut out has no run.
+fn measure_apart(
+    report: &mut CorridorReport,
+    built: &[Member],
+    drawn: &[Vec<Pt>],
+    water: &[Member],
+    ground: Option<&Ground<'_>>,
+) {
+    if water.is_empty() {
+        return;
+    }
+    let first = built.len();
+    let with_water =
+        |lines: Vec<Member>| -> Vec<Member> { lines.into_iter().chain(water.to_vec()).collect() };
+    let of_water = |all: &[Member]| -> Vec<Run> {
+        conflicts(all, &[], ground)
+            .into_iter()
+            // one of the two is water, not both
+            .filter(|run| (run.a >= first) != (run.b >= first))
+            .filter(|run| {
+                !report.dropped.iter().any(|cut| {
+                    [run.a, run.b]
+                        .iter()
+                        .any(|&i| built.get(i).is_some_and(|member| member.id == cut.id))
+                })
+            })
+            .collect()
+    };
+    let as_drawn = with_water(
+        built
+            .iter()
+            .zip(drawn)
+            .map(|(member, line)| Member {
+                line: line.clone(),
+                ..member.clone()
+            })
+            .collect(),
+    );
+    let as_built = with_water(built.to_vec());
+    let lines: Vec<Vec<Pt>> = as_drawn.iter().map(|member| member.line.clone()).collect();
+    let before = of_water(&as_drawn);
+    let after = of_water(&as_built);
+    report
+        .classes
+        .extend(classify_runs(&as_built, &lines, ground, &after));
+    report.before.extend(before);
+    report.after.extend(after);
+    report
+        .ids
+        .extend(water.iter().map(|member| (member.kind, member.id.clone())));
+}
+
 /// The corridor step of one build (spec 5): the track fitted plainly, the members of `built`, `rails` and `water`, the holds of
 /// `held` set on them, the groups of neighbours solved one by one and the moved lines put back into the graph and the railways.
 ///
@@ -1584,14 +1657,15 @@ pub fn run(
         &mut widen.borrow_mut(),
     );
     let fitted = with_fit(rails, &fit);
-    // with the water stage the water members are the reaches of its network, which may move; else the water lines, which
-    // are only measured
-    let lines_of_water = if held.network.is_some() {
-        &[][..]
+    // with the water stage the water members are the reaches of its network, which may move. Without it the drawn water
+    // lines take no part in the step, so that nothing moves, is held or is cut for them: they are measured apart, at its end
+    // (`measure_apart`)
+    let mut group_members = members(built, &fitted, &[], catalog, tracks, false);
+    let apart = if held.network.is_some() {
+        Vec::new()
     } else {
-        water
+        water_alone(water, catalog, tracks)
     };
-    let mut group_members = members(built, &fitted, lines_of_water, catalog, tracks, false);
     if let Some(network) = held.network {
         group_members.extend(reach_members(network));
     }
@@ -1628,27 +1702,25 @@ pub fn run(
     if group_members.len() < 2 || groups.is_empty() {
         // nothing is solved, so nothing moved: what the step leaves behind is what it found, and the track's fit is the one it
         // was fitted with
+        let lines: Vec<Vec<Pt>> = group_members
+            .iter()
+            .map(|member| member.line.clone())
+            .collect();
+        let mut report = CorridorReport {
+            before: before.clone(),
+            classes: classify_runs(&group_members, &lines, None, &before),
+            after: before,
+            ids: report_ids,
+            trackbeds,
+            holds: member_holds,
+            widen_memo: widen.borrow().counts(),
+            ..CorridorReport::default()
+        };
+        measure_apart(&mut report, &group_members, &lines, &apart, Some(&ground));
         return (
             built.clone(),
             fitted,
-            CorridorReport {
-                before: before.clone(),
-                classes: classify_runs(
-                    &group_members,
-                    &group_members
-                        .iter()
-                        .map(|member| member.line.clone())
-                        .collect::<Vec<_>>(),
-                    None,
-                    &before,
-                ),
-                after: before,
-                ids: report_ids,
-                trackbeds,
-                holds: member_holds,
-                widen_memo: widen.borrow().counts(),
-                ..CorridorReport::default()
-            },
+            report,
             CorridorCarry {
                 rail_fit: Some(fit),
                 ..CorridorCarry::default()
@@ -2083,7 +2155,7 @@ pub fn run(
     let (water_lines, water_nodes) = water_moves(&group_members, &moved_lines, &nodes);
     // why each run is still short, by whole run (plan Task 16)
     let classes = classify_runs(&group_members, &drawn, Some(&ground), &after);
-    let report = CorridorReport {
+    let mut report = CorridorReport {
         before,
         after,
         classes,
@@ -2129,6 +2201,7 @@ pub fn run(
             })
             .unwrap_or_default(),
     };
+    measure_apart(&mut report, &group_members, &drawn, &apart, Some(&ground));
     let carry = CorridorCarry {
         rail_fit: Some(fit),
         refused,
@@ -4450,6 +4523,66 @@ mod tests {
             "{:?}",
             report.classes
         );
+    }
+
+    // with the water stage off the drawn water lines are measured and nothing more: no road gives way to a stream, and
+    // no track is cut out of its channel
+    #[test]
+    fn without_the_water_stage_no_road_moves_or_is_cut_for_water() {
+        let mut track = found_track(
+            "road:5-6",
+            Family::Mud,
+            vec![(0.0, 60.0), (200.0, 60.0)],
+            (5, 6),
+            false,
+            false,
+        );
+        track.drivable = false;
+        let built = graph(vec![
+            stretch(
+                "road:1-2",
+                vec![(0.0, 0.0), (200.0, 0.0)],
+                (1, 2),
+                false,
+                false,
+            ),
+            track,
+        ]);
+        // a river beside the road and one the track lies in
+        let river = |way: i64, y: f64| WaterLine {
+            points: vec![(0.0, y), (200.0, y)],
+            kind: naves_core::features::WaterKind::River,
+            way,
+            width_m: Some(10.0),
+            intermittent: false,
+        };
+        let water = [river(9, 4.0), river(10, 62.0)];
+        let catalog = naves_core::catalog::testing::synthetic_catalog();
+        let (graph, _, report, _) = run(
+            &built,
+            &no_rails(),
+            &water,
+            &catalog,
+            &flat_base(65),
+            &unheld(),
+            &|_| 1,
+            &plain_spec(),
+        );
+        assert_eq!(graph, built);
+        assert!(report.moved.is_empty(), "{:?}", report.moved);
+        assert!(report.dropped.is_empty(), "{:?}", report.dropped);
+        assert!(report.holds.is_empty(), "{:?}", report.holds);
+        assert!(report.exceptions.is_empty(), "{:?}", report.exceptions);
+        // what the roads lack to the water is still told
+        let of_water = |run: &Run| {
+            report
+                .ids
+                .get(run.b)
+                .is_some_and(|(kind, id)| *kind == Kind::Water && id == "9#0")
+        };
+        assert!(report.after.iter().any(of_water), "{:?}", report.after);
+        assert_eq!(report.before, report.after);
+        assert_eq!(report.classes.len(), report.after.len());
     }
 
     /// A straight line along x from `x0` to `x1` at `y`.

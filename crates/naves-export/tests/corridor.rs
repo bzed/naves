@@ -1188,7 +1188,12 @@ fn the_dropped_road_is_a_finding_and_in_the_report() {
     // the channel needs 29.8 m of room to a 6 m track), so the corridor step cuts it out (spec 5.5)
     let (_dir, env, proj) = setup();
     let p = bed_track_project(&proj);
-    let out = generate_with(&proj, &p, &env.tools(), on(), &quiet).unwrap();
+    // a channel cuts a road only where the water stage digs it
+    let with_water = || Stages {
+        water: true,
+        ..on()
+    };
+    let out = generate_with(&proj, &p, &env.tools(), with_water(), &quiet).unwrap();
     let report = out.corridor.as_ref().expect("a corridor report");
     let cut = report
         .dropped
@@ -1245,6 +1250,7 @@ fn the_dropped_road_is_a_finding_and_in_the_report() {
         .map(|v| v.message.as_str())
         .collect();
     assert_eq!(found.len(), 1, "{:?}", out.violations);
+    assert!(found[0].contains("channel of the waterway"), "{}", found[0]);
     for part in ["180:", "181#0"] {
         assert!(found[0].contains(part), "no {part:?} in {}", found[0]);
     }
@@ -1258,7 +1264,7 @@ fn the_dropped_road_is_a_finding_and_in_the_report() {
         out.violations
     );
     // and it is in the report's corridor section
-    build_with(&proj, &env.tools(), on(), &quiet).unwrap();
+    build_with(&proj, &env.tools(), with_water(), &quiet).unwrap();
     let text = std::fs::read_to_string(proj.join("build/report.json")).unwrap();
     let report: serde_json::Value = serde_json::from_str(&text).unwrap();
     let dropped = report
