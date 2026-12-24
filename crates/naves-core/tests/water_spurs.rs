@@ -427,3 +427,97 @@ fn a_window_longer_than_the_limit_is_not_searched() {
     assert_eq!(drawn, moved, "{report:?}");
     assert_eq!(report.left_no_gain, 1, "{report:?}");
 }
+
+/// How far the farthest place of `line`, read every half metre, lies from `drawn`.
+fn farthest(line: &[Pt], drawn: &[Pt]) -> f64 {
+    let off = |p: Pt| {
+        drawn
+            .windows(2)
+            .filter_map(|pair| match pair {
+                &[from, to] => Some((from, to)),
+                _ => None,
+            })
+            .map(|(from, to)| {
+                let d = (to.0 - from.0, to.1 - from.1);
+                let along = (p.0 - from.0) * d.0 + (p.1 - from.1) * d.1;
+                let t = (along / (d.0 * d.0 + d.1 * d.1).max(1e-12)).clamp(0.0, 1.0);
+                (p.0 - from.0 - d.0 * t).hypot(p.1 - from.1 - d.1 * t)
+            })
+            .fold(f64::INFINITY, f64::min)
+    };
+    let mut most = 0.0_f64;
+    for pair in line.windows(2) {
+        let &[a, b] = pair else { continue };
+        let steps = (b.0 - a.0).hypot(b.1 - a.1).mul_add(2.0, 1.0).floor();
+        let mut k = 0.0;
+        while k <= steps {
+            let t = k / steps;
+            most = most.max(off((a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t)));
+            k += 1.0;
+        }
+    }
+    most
+}
+
+#[test]
+fn a_chord_across_a_bend_stays_within_reach_of_the_drawn_line() {
+    // the line turns back on itself on the spur: points that fold are taken out, and the chord over them is long
+    let base =
+        ground(|x, y| 30.0 * (1.0 - ((x - 200.0) / 60.0).hypot((y - 200.0) / 60.0)).max(0.0));
+    let bend = vec![stream(
+        1,
+        &[
+            (11, (20.0, 200.0)),
+            (13, (200.0, 200.0)),
+            (12, (80.0, 80.0)),
+        ],
+    )];
+    let (drawn, moved, report) = run(&bend, &base, &[]);
+    let far = farthest(&reach(&moved, "1#0").points, &reach(&drawn, "1#0").points);
+    assert!(far <= SPUR_MOVE_M + 0.3, "{far} {report:?}");
+}
+
+#[test]
+fn a_reach_of_more_points_than_the_limit_is_left_as_drawn() {
+    let base = ground(spur);
+    let mut drawn = flow_network(&straight(), &[], &base).0;
+    drawn.reaches[0].points = (0..=20_000)
+        .map(|k| (20.0 + 360.0 * f64::from(k) / 20_000.0, 200.0))
+        .collect();
+    let (moved, report) = move_off_spurs(&drawn, &[], &base);
+    assert_eq!(drawn, moved, "{report:?}");
+}
+
+#[test]
+fn a_stream_does_not_cross_its_own_line_further_along() {
+    // the stream goes east over the spur and comes back 12 m north of itself; a lake shuts the south
+    let base = ground(spur);
+    let back = vec![stream(
+        1,
+        &[
+            (11, (20.0, 200.0)),
+            (13, (370.0, 200.0)),
+            (14, (370.0, 212.0)),
+            (12, (20.0, 212.0)),
+        ],
+    )];
+    let mut drawn = flow_network(&back, &[], &base).0;
+    drawn.lakes.push(Lake {
+        id: "osm/way/9".to_owned(),
+        outline: vec![
+            (150.0, 160.0),
+            (250.0, 160.0),
+            (250.0, 193.0),
+            (150.0, 193.0),
+            (150.0, 160.0),
+        ],
+        level_from: Vec::new(),
+        holes: Vec::new(),
+        intermittent: false,
+    });
+    let (moved, report) = move_off_spurs(&drawn, &[], &base);
+    let line = &reach(&moved, "1#0").points;
+    let first: Vec<Pt> = line.iter().copied().take_while(|p| p.0 < 369.0).collect();
+    let second: Vec<Pt> = line.iter().copied().skip(first.len()).collect();
+    assert_eq!(lines_cross_at(&first, &second), [], "{report:?} {line:?}");
+}

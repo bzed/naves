@@ -36,6 +36,7 @@ use crate::heightmap::Heightmap;
 use crate::rail::point_along;
 use crate::railgraph::nearest_on_segment;
 use crate::roadnet::lines_cross_at;
+use crate::water::LAKE_SHORE_TOLERANCE_M;
 use crate::water::levels::{Levels, profile_along, water_levels};
 use crate::water::network::{FlowNetwork, Lake, Reach};
 
@@ -320,6 +321,42 @@ struct Peg {
     share: f64,
 }
 
+/// A line the water keeps its distance to: the segments of it near the window, and the distance.
+struct Room {
+    segments: Vec<(Pt, Pt)>,
+    clear: f64,
+}
+
+impl Room {
+    /// The distance from `p` to the line where it is less than the room; anything not less otherwise.
+    fn from(&self, p: Pt) -> f64 {
+        let clear = self.clear;
+        self.segments
+            .iter()
+            .filter(|&&(a, b)| {
+                p.0 >= a.0.min(b.0) - clear
+                    && p.0 <= a.0.max(b.0) + clear
+                    && p.1 >= a.1.min(b.1) - clear
+                    && p.1 <= a.1.max(b.1) + clear
+            })
+            .map(|&(a, b)| distance_to(&[a, b], p))
+            .fold(f64::INFINITY, f64::min)
+    }
+}
+
+/// A lake and its box, a little wider than its outline: nothing outside the box lies in it.
+struct NearLake<'a> {
+    bounds: (f64, f64, f64, f64),
+    lake: &'a Lake,
+}
+
+impl NearLake<'_> {
+    fn holds(&self, p: Pt) -> bool {
+        let (left, bottom, right, top) = self.bounds;
+        p.0 >= left && p.0 <= right && p.1 >= bottom && p.1 <= top && self.lake.holds(p)
+    }
+}
+
 /// What a window holds that a line of it is judged by.
 struct Window<'a> {
     /// The distances along the drawn line of the stations.
@@ -336,6 +373,11 @@ struct Window<'a> {
     ways: Vec<(&'a Way, usize)>,
     /// The other reaches near the window, and how often the drawn line crosses each.
     reaches: Vec<(&'a Reach, usize)>,
+    /// What the new line comes no nearer to than the drawn one lies: the channel of another reach, and the room of a
+    /// road or a railway the drawn line does not cross.
+    rooms: Vec<Room>,
+    /// The lakes near the window, each with its box.
+    lakes: Vec<NearLake<'a>>,
     /// The drawn point before the window and the one after it, where there is one.
     before: Option<Pt>,
     after: Option<Pt>,
@@ -430,7 +472,7 @@ impl Site<'_> {
     }
 
     /// Whether the water at `p`, moved there from `old`, would be somewhere it may not be.
-    fn blocked(&self, p: Pt, old: Pt, rooms: &[(&[Pt], f64)], lakes: &[&Lake]) -> bool {
+    fn blocked(&self, p: Pt, old: Pt, rooms: &[Room], lakes: &[NearLake<'_>]) -> bool {
         let extent = f64::from(self.base.size.saturating_sub(1)) * f64::from(self.base.cell_m);
         if p.0 < 0.0 || p.1 < 0.0 || p.0 > extent || p.1 > extent || !self.ground(p).is_finite() {
             return true;
@@ -438,9 +480,9 @@ impl Site<'_> {
         if lakes.iter().any(|lake| lake.holds(p) && !lake.holds(old)) {
             return true;
         }
-        rooms.iter().any(|&(line, clear)| {
-            let now = distance_to(line, p);
-            now < clear && now < distance_to(line, old) - 0.01
+        rooms.iter().any(|room| {
+            let now = room.from(p);
+            now < room.clear && now < room.from(old) - 0.01
         })
     }
 
@@ -449,8 +491,8 @@ impl Site<'_> {
         &self,
         at: &[f64],
         held: &[(f64, f64)],
-        rooms: &[(&[Pt], f64)],
-        lakes: &[&Lake],
+        rooms: &[Room],
+        lakes: &[NearLake<'_>],
     ) -> Vec<Station> {
         let side = whole(SPUR_MOVE_M / OFFSET_STEP_M);
         at.iter()
@@ -716,7 +758,7 @@ impl Site<'_> {
         let Some((mut score, line)) = judge(&best) else {
             return best;
         };
-        let mut broken = breaks(window, &line);
+        let mut broken = self.breaks(window, &line);
         let round = round_of(best.len());
         let mut tries = 0;
         let mut at = 0;
@@ -751,7 +793,12 @@ impl Site<'_> {
                 if broken == 0 && now >= score - 1.0 {
                     continue;
                 }
-                let count = breaks(window, &line);
+                // the walk along the line is the dear part: not for a line the cheap rules refuse already
+                let lines = breaks_of_lines(window, &line);
+                if lines > broken {
+                    continue;
+                }
+                let count = lines + self.strays(window, &line);
                 if count < broken || (count == broken && now < score - 1.0) {
                     (best, score, broken, kept) = (next, now, count, true);
                     at = k + 1;
@@ -798,34 +845,6 @@ impl Site<'_> {
                 .filter(|(way, _)| way.ford)
                 .flat_map(|&(way, _)| around(way)),
         );
-        // what the path comes no nearer to than it lies now: the channel of another reach, and the room of a road or a
-        // railway it does not cross
-        let rooms: Vec<(&[Pt], f64)> = window
-            .reaches
-            .iter()
-            .map(|&(other, _)| {
-                (
-                    other.points.as_slice(),
-                    f64::midpoint(self.reach.channel.top_m(), other.channel.top_m()),
-                )
-            })
-            .chain(
-                window
-                    .ways
-                    .iter()
-                    .filter(|&&(_, n)| n == 0)
-                    .map(|&(way, _)| (way.member.line.as_slice(), self.room_to(way))),
-            )
-            .collect();
-        // the lakes near the window: asking every lake of the map about every place is most of the time of the pass
-        let bounds = bounds_of(&old_points, SPUR_MOVE_M + 40.0);
-        let lakes: Vec<&Lake> = self
-            .network
-            .lakes
-            .iter()
-            .filter(|lake| overlaps(bounds, &lake.outline))
-            .collect();
-
         let mut crossing = false;
         for keep_crossings in [false, true] {
             if keep_crossings && !crossing {
@@ -835,7 +854,7 @@ impl Site<'_> {
             if keep_crossings {
                 held.extend(window.ways.iter().flat_map(|&(way, _)| around(way)));
             }
-            let stations = self.places(&window.at, &held, &rooms, &lakes);
+            let stations = self.places(&window.at, &held, &window.rooms, &window.lakes);
             // the drawn line, and the line of the programme where there is one
             let mut starts = vec![vec![0.0; window.at.len()]];
             starts.extend(self.path(&stations, SPUR_MOVE_M));
@@ -886,7 +905,7 @@ impl Site<'_> {
         {
             return Some(Err(Lost));
         }
-        if breaks(window, &new) > 0 {
+        if self.breaks(window, &new) > 0 {
             return None;
         }
         let score = self.score(&window.old, &now, &new);
@@ -927,6 +946,70 @@ impl Site<'_> {
             }
         }
         most
+    }
+
+    /// What the line keeps clear of, among the `ways` and `reaches` near the window `bounds`: of each line the segments
+    /// near it, which are all that can be near enough to matter.
+    fn rooms(
+        &self,
+        bounds: (f64, f64, f64, f64),
+        ways: &[(&Way, usize)],
+        reaches: &[(&Reach, usize)],
+    ) -> Vec<Room> {
+        let near = |line: &[Pt], clear: f64| Room {
+            segments: line
+                .windows(2)
+                .filter_map(|pair| match pair {
+                    &[a, b] if overlaps(bounds, &[a, b]) => Some((a, b)),
+                    _ => None,
+                })
+                .collect(),
+            clear,
+        };
+        reaches
+            .iter()
+            .map(|&(other, _)| {
+                let clear = f64::midpoint(self.reach.channel.top_m(), other.channel.top_m());
+                near(&other.points, clear)
+            })
+            .chain(
+                ways.iter()
+                    .filter(|&&(_, n)| n == 0)
+                    .map(|&(way, _)| near(&way.member.line, self.room_to(way))),
+            )
+            .collect()
+    }
+
+    /// What the line `new` breaks that no line may.
+    fn breaks(&self, window: &Window<'_>, new: &[(f64, Pt)]) -> usize {
+        breaks_of_lines(window, new) + self.strays(window, new)
+    }
+
+    /// How many places of the line `new`, read every half metre along it, chords included, lie further than
+    /// [`SPUR_MOVE_M`] from the drawn window or where the water may not be. The stations alone do not tell: the points of
+    /// the line are joined by chords, which are long where folded points were taken out in a bend.
+    fn strays(&self, window: &Window<'_>, new: &[(f64, Pt)]) -> usize {
+        let drawn: Vec<Pt> = window.old_line.iter().map(|&(_, p)| p).collect();
+        let mut strays = 0;
+        for pair in new.windows(2) {
+            let &[(a, from), (b, to)] = pair else {
+                continue;
+            };
+            let steps = whole((to.0 - from.0).hypot(to.1 - from.1) * 2.0).max(1);
+            for k in 0..steps {
+                let t = number(k) / number(steps);
+                let p = (from.0 + (to.0 - from.0) * t, from.1 + (to.1 - from.1) * t);
+                let off = distance_to(&drawn, p);
+                if off <= 0.01 {
+                    continue;
+                }
+                let old = point_along(&self.reach.points, a + (b - a) * t);
+                if off > SPUR_MOVE_M + 0.01 || self.blocked(p, old, &window.rooms, &window.lakes) {
+                    strays += 1;
+                }
+            }
+        }
+        strays
     }
 
     /// What the window with the stations `at` is judged by; `None` where the water has no level there.
@@ -970,18 +1053,30 @@ impl Site<'_> {
                 _ => None,
             })
             .collect();
-        let ways = self
+        let ways: Vec<(&Way, usize)> = self
             .ways
             .iter()
             .filter(|way| overlaps(bounds, &way.member.line))
             .map(|way| (way, lines_cross_at(&old_points, &way.member.line).len()))
             .collect();
-        let reaches = self
+        let reaches: Vec<(&Reach, usize)> = self
             .network
             .reaches
             .iter()
             .filter(|other| other.id != self.reach.id && overlaps(bounds, &other.points))
             .map(|other| (other, lines_cross_at(&old_points, &other.points).len()))
+            .collect();
+        let rooms = self.rooms(bounds, &ways, &reaches);
+        // asking every lake of the map about every place is most of the time of the pass
+        let lakes = self
+            .network
+            .lakes
+            .iter()
+            .filter(|lake| overlaps(bounds, &lake.outline))
+            .map(|lake| NearLake {
+                bounds: bounds_of(&lake.outline, LAKE_SHORE_TOLERANCE_M),
+                lake,
+            })
             .collect();
         let mut window = Window {
             at,
@@ -992,6 +1087,8 @@ impl Site<'_> {
             old,
             ways,
             reaches,
+            rooms,
+            lakes,
             before,
             after,
             outside,
@@ -1111,7 +1208,7 @@ fn tangles(window: &Window<'_>, points: &[Pt]) -> usize {
 
 /// What the line `new` breaks that no line may: a crossing with a way or a reach gained or lost, more turns over 60
 /// degrees or more crossings of itself than the drawn line has.
-fn breaks(window: &Window<'_>, new: &[(f64, Pt)]) -> usize {
+fn breaks_of_lines(window: &Window<'_>, new: &[(f64, Pt)]) -> usize {
     let points: Vec<Pt> = new.iter().map(|&(_, p)| p).collect();
     let ways: usize = window
         .ways
