@@ -5,7 +5,7 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 
 # Náves: faster CI for pull requests
 
-Status: design, 2026-12-23, approved by the maintainer. Plan: `docs/superpowers/plans/2026-12-23-ci-faster-prs.md`.
+Status: implemented 2026-12-23 (pull request #80). Plan: `docs/superpowers/plans/2026-12-23-ci-faster-prs.md`.
 
 ## 1. Intent
 
@@ -90,3 +90,5 @@ One run each; runners differ in speed, `check` alone took 34 to 62 min before.
 - **`windows` is now the slowest job of a pull request**, about 37 min instead of the 114 min of coverage. One build
   instead of two did not make it clearly faster in this run: that build took 26 min, the two before 16 and 15 min.
   It stays under the 40 min limit of the plan, but a dependency cache is the next step if it is still too slow.
+- **First run on `main`** (51433135400, `08d57194`): all jobs passed. Coverage took 76 min, 95.92 % (86328 of 89991
+  lines), and was uploaded to Codecov. `test` took 31 min, `windows` 32 min, `lint` 5 min.
