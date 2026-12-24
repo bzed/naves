@@ -2757,7 +2757,7 @@ fn the_tree_line_is_reproducible_and_tile_local() {
 #[test]
 fn a_belt_of_bushes_has_small_pines_among_its_bushes() {
     // 2150 m everywhere: the middle of the belt
-    let v = forest_on(northward(2150.0, 0.0));
+    let v = forest_on(northward(2150.0, 0.0)).without_belt_plants();
     let objects = corner(&v);
     let belt = of(&objects, "dwarf_pine");
     let pines: Vec<_> = belt
@@ -3233,7 +3233,7 @@ fn stands_are_reproducible_and_tile_local() {
 #[test]
 fn the_belt_has_closed_thickets() {
     // 2150 m everywhere: the middle of the belt
-    let v = forest_on(northward(2150.0, 0.0));
+    let v = forest_on(northward(2150.0, 0.0)).without_belt_plants();
     let objects = v.run(0.0, 0.0, 1000.0, 1000.0);
     let belt = of(&objects, "dwarf_pine");
     let share = Wander::of(&v.p).profile.data();
@@ -3293,7 +3293,7 @@ fn the_belt_has_closed_thickets() {
 
 #[test]
 fn the_default_alpine_belt_has_no_pinus_brutia() {
-    let v = forest_on(northward(2150.0, 0.0));
+    let v = forest_on(northward(2150.0, 0.0)).without_belt_plants();
     let objects = corner(&v);
     let belt = of(&objects, "dwarf_pine");
     assert!(belt.len() > 100, "{} plants in the belt", belt.len());
@@ -3332,7 +3332,7 @@ fn the_default_alpine_belt_has_no_pinus_brutia() {
 fn the_belt_does_not_need_the_nasdara_archive() {
     // one plant as the test compares it: the same list of these is the same belt
     let plant = |o: &GeneratedObject| (o.model.clone(), o.x, o.y, o.scale);
-    let mut v = forest_on(northward(2150.0, 0.0));
+    let mut v = forest_on(northward(2150.0, 0.0)).without_belt_plants();
     let with = corner(&v);
     let before: Vec<_> = of(&with, "dwarf_pine").iter().map(|o| plant(o)).collect();
     assert!(before.len() > 100, "{} plants in the belt", before.len());
@@ -3373,7 +3373,7 @@ fn no_temperate_fill_picks_the_nasdara_pine() {
         );
     }
     // the belt, at a place in it
-    let belt_on = forest_on(northward(2150.0, 0.0));
+    let belt_on = forest_on(northward(2150.0, 0.0)).without_belt_plants();
     let input = belt_on.input();
     let preset = &presets(Climate::Temperate, &[])["dwarf_pine"];
     let models: std::collections::BTreeSet<_> = (0..1000)
@@ -3419,7 +3419,7 @@ const LOWLAND_SHRUBS: [&str; 5] = ["rosa", "sambucus", "prunus", "crataegus", "c
 #[test]
 fn scrub_above_the_broadleaved_bands_has_no_lowland_shrubs() {
     // 1500 m at y = 0 to 2000 m at y = 1000; from 1960 m real on no broadleaved band can be picked
-    let v = scrub_on(northward(1500.0, 0.5));
+    let v = scrub_on(northward(1500.0, 0.5)).without_belt_plants();
     // (the northern row of tiles: 1960 m real from y = 920 on)
     let objects = v.run(0.0, 768.0, 1000.0, 999.0);
     let scrub = of(&objects, "scrub");
@@ -3462,7 +3462,7 @@ fn scrub_above_the_broadleaved_bands_has_no_lowland_shrubs() {
 #[test]
 fn scrub_in_the_belt_takes_the_belt_plants() {
     // 2150 m everywhere: the middle of the belt
-    let v = scrub_on(northward(2150.0, 0.0));
+    let v = scrub_on(northward(2150.0, 0.0)).without_belt_plants();
     let objects = corner(&v);
     let scrub = of(&objects, "scrub");
     assert!(scrub.len() > 200, "{} scrub plants", scrub.len());
@@ -3567,7 +3567,7 @@ fn a_stand_has_conifer_undergrowth_only() {
 
 #[test]
 fn belt_stand_plants_are_larger_and_closer() {
-    let v = forest_on(northward(2150.0, 0.0));
+    let v = forest_on(northward(2150.0, 0.0)).without_belt_plants();
     let objects = corner(&v);
     let belt = of(&objects, "dwarf_pine");
     let thicket: Vec<_> = bushes(
@@ -3602,7 +3602,7 @@ fn outside_belt_stands_nothing_changes() {
     assert_eq!(all["dwarf_pine"].scale, (0.9, 1.1));
     assert!((all["hedge"].spacing_m - 1.5).abs() < 1e-9);
     // the patches of the belt: scale 0.9 to 1.1 and a spacing of 2.5 m divided by the root of 4.8
-    let v = forest_on(northward(2150.0, 0.0));
+    let v = forest_on(northward(2150.0, 0.0)).without_belt_plants();
     let objects = corner(&v);
     let patches: Vec<_> = of(&objects, "dwarf_pine")
         .into_iter()
@@ -3651,7 +3651,7 @@ fn scrub_trees_come_from_the_band_at_the_place() {
 
 #[test]
 fn the_small_pines_of_belt_scrub_have_the_scale_of_the_belt() {
-    let v = scrub_on(northward(2150.0, 0.0));
+    let v = scrub_on(northward(2150.0, 0.0)).without_belt_plants();
     let objects = corner(&v);
     let pines: Vec<_> = of(&objects, "scrub")
         .into_iter()
@@ -3780,7 +3780,8 @@ fn the_thicket_honours_a_fill_scale() {
             OsmData::default(),
             Surroundings::default(),
             northward(2150.0, 0.0),
-        );
+        )
+        .without_belt_plants();
         let fills = vegetation_fills(&v.input());
         fills.extra_presets["dwarf_pine/thicket"].scale
     };
@@ -4134,6 +4135,7 @@ fn sinking(sink: f64, scale: Option<(f64, f64)>) -> Project {
     p
 }
 
+/// The belt of the project `p` with the game's plants, the stand-ins for the dwarf pine.
 fn belt_with(p: Project) -> Veg {
     Veg::new(
         p,
@@ -4142,6 +4144,7 @@ fn belt_with(p: Project) -> Veg {
         Surroundings::default(),
         northward(2150.0, 0.0),
     )
+    .without_belt_plants()
 }
 
 const BELT_PINE_SCALE_DEFAULT: (f64, f64) = (1.0, 1.0);
@@ -4345,7 +4348,7 @@ fn the_belt_has_1f_pines_only() {
         "a belt pine is not a forest model"
     );
     // the small trees of scrub in the belt
-    let scrub = scrub_on(northward(2150.0, 0.0));
+    let scrub = scrub_on(northward(2150.0, 0.0)).without_belt_plants();
     let objects = corner(&scrub);
     let pines = small_pines(&scrub, &objects);
     assert!(pines.len() > 20, "{} scrub pines", pines.len());
@@ -6655,7 +6658,10 @@ fn crown_rule_holds_for(mut v: Veg, preset: &str) {
 
 #[test]
 fn the_crown_rule_takes_belt_pines() {
-    crown_rule_holds_for(forest_on(northward(2150.0, 0.0)), "dwarf_pine");
+    crown_rule_holds_for(
+        forest_on(northward(2150.0, 0.0)).without_belt_plants(),
+        "dwarf_pine",
+    );
 }
 
 #[test]

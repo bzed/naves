@@ -81,6 +81,7 @@ fn mountain() -> Veg {
         Surroundings::default(),
         hm,
     )
+    .without_belt_plants()
 }
 
 /// The plants of [`mountain`] without a file. Change it only together with a change of the placement itself (last: the
@@ -958,13 +959,13 @@ fn belt_plants(objects: &[GeneratedObject]) -> Vec<&GeneratedObject> {
         .collect()
 }
 
-/// A flat map of the belt at `real_m` whose EU file says `value` everywhere.
+/// A flat map of the belt at `real_m` whose EU file says `value` everywhere, with the game's plants.
 fn belt_map(real_m: f64, seed: u64, value: u8) -> Veg {
     let mut p = project();
     p.vegetation.seed = seed;
     // at half the height scale
     p.scale.height = 0.5;
-    let mut v = slope(p, real_m, real_m);
+    let mut v = slope(p, real_m, real_m).without_belt_plants();
     measure_belt(&mut v, vec![file(true, move |_, _| value)], None);
     v
 }
@@ -1078,7 +1079,7 @@ fn far_from_any_measurement_the_belt_keeps_its_noise() {
 
 #[test]
 fn hansen_fills_what_the_eu_misses() {
-    let mut v = slope(project(), 2180.0, 2180.0);
+    let mut v = slope(project(), 2180.0, 2180.0).without_belt_plants();
     measure_belt(
         &mut v,
         vec![file(true, |_, _| 0), file(false, |_, _| 70)],
@@ -1112,11 +1113,11 @@ fn the_belt_of_one_tile_equals_that_of_the_map() {
 
 // ---- the patches' own density ----
 
-/// A flat map of the alpine belt at 2180 m real (above the Kampfzone), without data.
+/// A flat map of the alpine belt at 2180 m real (above the Kampfzone), without data, with the game's plants.
 fn open_belt(seed: u64) -> Veg {
     let mut p = project();
     p.vegetation.seed = seed;
-    slope(p, 2180.0, 2180.0)
+    slope(p, 2180.0, 2180.0).without_belt_plants()
 }
 
 /// The distance from the middle of the map metre `(x, y)` to the nearest one that is neither patch nor thicket, in real
@@ -1704,7 +1705,7 @@ fn larches_and_spruces(preset: &str, own: bool) -> usize {
             })
             .collect();
     }
-    let v = slope(p, 2050.0, 2050.0);
+    let v = slope(p, 2050.0, 2050.0).without_belt_plants();
     v.run(0.0, 0.0, 999.0, 999.0)
         .iter()
         .filter(|o| o.id.feature.starts_with(preset))

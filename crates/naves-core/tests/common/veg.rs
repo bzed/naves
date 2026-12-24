@@ -7,6 +7,7 @@
 
 use std::collections::BTreeMap;
 
+use naves_core::climate::Climate;
 use naves_core::heightmap::{Heightmap, MapGeo};
 use naves_core::landcover::LandCover;
 use naves_core::objects::GeneratedObject;
@@ -19,7 +20,7 @@ use naves_core::vegetation::belt::{BeltPlants, split_belt};
 use naves_core::vegetation::fills::{VegetationInput, place_fills, stand_bands, vegetation_fills};
 use naves_core::vegetation::forest::{Forest, forest};
 use naves_core::vegetation::measured::MeasuredCover;
-use naves_core::vegetation::tags::{SHIPPED_TAGS, TreeTags, read_tags};
+use naves_core::vegetation::tags::{Kind, Leaf, SHIPPED_TAGS, Stand, TreeTags, read_tags};
 use naves_formats::osm::OsmData;
 
 pub const LAT: f64 = 47.585;
@@ -89,11 +90,14 @@ pub struct Veg {
 }
 
 /// The made-up crown radii of the tests (no game data): spruce and pine 4 m, beech 7 m, oak 10 m, every other
-/// species 5 m, a model of size class 1 half of that.
+/// species 5 m, a model of size class 1 half of that; the belt's own *Pinus mugo* has 1.5 and 1.75 m.
 pub fn test_crowns(tags: &BTreeMap<String, TreeTags>) -> BTreeMap<String, f64> {
     tags.iter()
         .map(|(model, t)| {
-            let full = if t.species.starts_with("picea") || t.species.starts_with("pinus") {
+            let full = if t.species == "pinusmugo" {
+                // (our own models: 1.5 m flat, 1.75 m full-grown)
+                return (model.clone(), if t.size == 1 { 1.5 } else { 1.75 });
+            } else if t.species.starts_with("picea") || t.species.starts_with("pinus") {
                 4.0
             } else if t.species.starts_with("fagus") {
                 7.0
@@ -105,6 +109,23 @@ pub fn test_crowns(tags: &BTreeMap<String, TreeTags>) -> BTreeMap<String, f64> {
             (model.clone(), if t.size == 1 { full / 2.0 } else { full })
         })
         .collect()
+}
+
+/// The tags of a plant of the belt of the size class `size`.
+pub fn mugo(size: u8) -> TreeTags {
+    TreeTags {
+        species: "pinusmugo".to_owned(),
+        leaf: Leaf::Needleleaved,
+        kind: Kind::Bush,
+        size,
+        stand: Stand::Solitary,
+        climate: vec![Climate::Temperate],
+        variant: None,
+        hedge: false,
+        fruit: false,
+        riparian: false,
+        belt: true,
+    }
 }
 
 impl Veg {
@@ -167,6 +188,18 @@ impl Veg {
         }
     }
 
+    /// The belt with plants of its own: `flat` and `full` are marked bushes of *Pinus mugo* with crowns of 1.5 and
+    /// 1.75 m.
+    pub fn with_belt_plants(mut self, flat: &str, full: &str) -> Veg {
+        for (model, size) in [(flat, 1), (full, 2)] {
+            self.named_tags.insert(model.to_owned(), mugo(size));
+        }
+        self.crowns = test_crowns(&self.named_tags);
+        (self.tags, self.belt_plants) = split_belt(&self.named_tags, &self.crowns, self.p.climate);
+        assert!(self.belt_plants.is_some());
+        self
+    }
+
     /// The belt as it was before it had plants of its own, for the tests of the game's plants there.
     pub fn without_belt_plants(mut self) -> Veg {
         self.belt_plants = None;
@@ -207,7 +240,7 @@ impl Veg {
     }
 
     pub fn tag(&self, o: &GeneratedObject) -> &TreeTags {
-        self.tags
+        self.named_tags
             .get(&o.model)
             .unwrap_or_else(|| panic!("{} has no tags", o.model))
     }

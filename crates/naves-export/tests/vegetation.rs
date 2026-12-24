@@ -325,12 +325,20 @@ fn write_archive(server: &Path, rel: &str, prefix: &str, models: &str) {
 
 /// [`write_archive`] with models of `half` m to either side of their foot.
 fn write_archive_of(server: &Path, rel: &str, prefix: &str, models: &str, half: f32) {
+    let tags = read_tags(SHIPPED_TAGS).unwrap();
+    let files: Vec<(&str, f32)> = tags
+        .keys()
+        .filter_map(|path| Some((path.strip_prefix(models)?, half)))
+        .collect();
+    write_models(server, rel, prefix, &files);
+}
+
+/// The archive `rel` of the fake server, with prefix `prefix` and `models`: the path inside it and how far the model
+/// reaches to either side of its foot.
+fn write_models(server: &Path, rel: &str, prefix: &str, models: &[(&str, f32)]) {
     let tree = tempfile::tempdir().unwrap();
     std::fs::write(tree.path().join("$PBOPREFIX$"), prefix).unwrap();
-    for path in read_tags(SHIPPED_TAGS).unwrap().keys() {
-        let Some(inside) = path.strip_prefix(models) else {
-            continue;
-        };
+    for &(inside, half) in models {
         let file = tree.path().join(inside.replace('\\', "/"));
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
         std::fs::write(file, plant_model_of(half)).unwrap();
@@ -1576,6 +1584,129 @@ fn the_stage_builds_the_alpine_tree_line() {
         "{:?}",
         g.violations
     );
+}
+
+/// Two marked *Pinus mugo* for the tests, in the game's archive: the flat one and the full-grown one.
+const MUGO: [(&str, f32); 2] = [
+    ("dz\\plants\\bush\\b_test_flat.p3d", 1.5),
+    ("dz\\plants\\bush\\b_test_full.p3d", 1.75),
+];
+
+/// The project of the alpine tree line (about 1770 m at the west edge to 2370 m at the east) whose install and tag
+/// file have the plants of the belt.
+fn setup_with_mugo() -> (tempfile::TempDir, FakeEnv, PathBuf, Project) {
+    let (dir, env, proj, p) = setup_with(Opts {
+        slope: 0.6,
+        base_m: 1400.0,
+        ..Opts::default()
+    });
+    let tags = read_tags(SHIPPED_TAGS).unwrap();
+    let models: Vec<(&str, f32)> = tags
+        .keys()
+        .map(|path| (path.as_str(), 3.0))
+        .chain(MUGO)
+        .filter_map(|(path, half)| Some((path.strip_prefix("dz\\plants\\")?, half)))
+        .collect();
+    write_models(&env.server, "addons/plants.pbo", "DZ\\plants", &models);
+    let own: Vec<String> = (1..=2)
+        .zip(MUGO)
+        .map(|(size, (path, _))| {
+            format!(
+                "'{path}' = {{ species = 'pinusmugo', leaf = 'needleleaved', kind = 'bush', size = {size}, \
+                 stand = 'solitary', climate = ['temperate'], belt = true }}"
+            )
+        })
+        .collect();
+    std::fs::write(proj.join("vegetation-tags.toml"), own.join("\n")).unwrap();
+    (dir, env, proj, p)
+}
+
+/// The size class of `o` among the plants of the belt ([`MUGO`]).
+fn mugo_size(o: &PlacedObject) -> Option<usize> {
+    MUGO.iter()
+        .position(|(path, _)| *path == o.model)
+        .map(|i| i + 1)
+}
+
+#[test]
+fn the_stage_builds_the_alpine_tree_line_with_mugo() {
+    let (_dir, env, proj, p) = setup_with_mugo();
+    let g = generate_with(&proj, &p, &env.tools(), on(), &quiet).unwrap();
+    let again = generate_with(&proj, &p, &env.tools(), on(), &quiet).unwrap();
+    assert_eq!(g.vegetation, again.vegetation, "the same build twice");
+    assert!(
+        !g.violations
+            .iter()
+            .any(|v| v.rule == Rule::TreeAboveTreeLine),
+        "{:?}",
+        g.violations
+    );
+    let belt = belt_of(&g);
+    let fill = |o: &PlacedObject| o.id.as_ref().unwrap().feature.clone();
+    for preset in ["dwarf_pine/thicket", "dwarf_pine/patch"] {
+        let plants: Vec<&&PlacedObject> = belt
+            .iter()
+            .filter(|o| fill(o).starts_with(preset) && mugo_size(o).is_some())
+            .collect();
+        assert!(plants.len() > 100, "{} plants of {preset}", plants.len());
+        assert!(plants.iter().all(|o| (0.85..=1.15).contains(&o.scale)));
+        // full-grown at the foot of the belt, flat at its top
+        let mean_x = |size: usize| {
+            let xs: Vec<f64> = plants
+                .iter()
+                .filter(|o| mugo_size(o) == Some(size))
+                .map(|o| o.x)
+                .collect();
+            assert!(xs.len() > 10, "size {size}");
+            xs.iter().sum::<f64>() / f64::from(u32::try_from(xs.len()).unwrap())
+        };
+        assert!(mean_x(1) > mean_x(2) + 50.0, "{preset}");
+    }
+    // the stand-ins are gone, but for the small trees of the Kampfzone; and the belt's plants are nowhere else
+    assert!(belt.iter().all(|o| !o.model.contains("b_piceaabies")));
+    assert!(
+        g.vegetation
+            .iter()
+            .filter(|o| mugo_size(o).is_some())
+            .all(|o| fill(o).starts_with("dwarf_pine"))
+    );
+}
+
+#[test]
+fn a_belt_fill_whose_models_are_all_missing_gets_the_belts_plants() {
+    const GAME: &str = "dz\\plants\\tree\\b_piceaabies_1f.p3d";
+    let (_dir, env, proj, mut p) = setup_with_mugo();
+    let mut build = |model: &str| {
+        p.fills = vec![naves_core::project::FillSetting {
+            id: "dwarf_pine".to_owned(),
+            form: naves_core::project::FillForm::Bush,
+            spacing_m: 2.5,
+            density_per_ha: 400.0,
+            max_slope_deg: 45.0,
+            half_density_from_deg: 35.0,
+            scale: (0.9, 1.1),
+            tilt_deg: 8.0,
+            models: [(model.to_owned(), 1.0)].into_iter().collect(),
+        }];
+        p.save(&proj).unwrap();
+        generate_with(&proj, &p, &env.tools(), on(), &quiet).unwrap()
+    };
+    // a model that is there is what the belt is planted with
+    let named = build(GAME);
+    let belt = belt_of(&named);
+    assert!(belt.len() > 100, "{} plants", belt.len());
+    assert!(belt.iter().all(|o| o.model.eq_ignore_ascii_case(GAME)));
+    // one that is not is reported, and the fill counts as one without models
+    let missing = build("dz\\mymod\\b_dwarf.p3d");
+    assert!(
+        missing
+            .violations
+            .iter()
+            .any(|v| v.rule == Rule::VegetationModelMissing && v.message.contains("b_dwarf"))
+    );
+    let belt = belt_of(&missing);
+    assert!(belt.iter().filter(|o| mugo_size(o).is_some()).count() > 100);
+    assert!(belt.iter().all(|o| !o.model.contains("b_piceaabies")));
 }
 
 #[test]

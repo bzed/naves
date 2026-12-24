@@ -13,9 +13,13 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
-- The vegetation tag file knows the mark `belt`, for the plants of Náves' own dwarf-pine belt: a marked model is
-  never chosen automatically, and a `[[fill]]` or a tree edit that names it still uses it. The belt does not plant
-  marked models yet.
+- The alpine dwarf-pine belt is planted with Náves' own *Pinus mugo* instead of spruce bushes and small Scots pines
+  (the vegetation stage is not switched on yet): full-grown plants at its foot, flat ones at its top and a mix between
+  them, with crowns that cover the ground of a thicket 1.1 times and that of a patch 0.5 to 1.0 times. The flat plant
+  follows the slope up to 35 degrees, the full-grown one half of it up to 15 degrees. Cold and dry maps, the other
+  profiles, `[[vegetation.band]]` entries of your own and a `dwarf_pine` fill with `models` keep their plants.
+- The vegetation tag file knows the mark `belt`, for plants that only the dwarf-pine belt chooses automatically. A
+  `[[fill]]` or a tree edit that names a marked model uses it anywhere.
 - Power lines from OpenStreetMap (the stage is not switched on yet, so a build of this version places nothing):
   `power=minor_line` gets the game's wooden poles and wires, `power=line` (high voltage) the game's steel tower with
   six wires and an earth wire that sag 1.5 % of the span; both are kept off roads, rails, water and buildings, with

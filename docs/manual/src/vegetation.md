@@ -94,7 +94,7 @@ judged in the game.
 
 | Profile | Climate | Tree line | Towards the line | Above the line | Stands | Aspect |
 |---|---|---|---|---|---|---|
-| `alpine` | temperate | 2000 m, belt to 2300 m | thinning over 250 m to 0.3 | dwarf-pine belt with closed thickets | 25 % of the area, all conifers | south side higher, 80 m |
+| `alpine` | temperate | 2000 m, belt to 2300 m | thinning over 250 m to 0.3 | dwarf-pine belt with closed thickets, planted with Náves' own *Pinus mugo* on a temperate map | 25 % of the area, all conifers | south side higher, 80 m |
 | `boreal` | cold | top of the last band (1200 m), belt 150 m deep | thinning over 150 m to 0.3, no size 3 | sparse patches of dwarf birch and low spruce bushes | 10 %, spruce only | south side higher, 40 m |
 | `dry` | dry | top of the last band (1500 m), belt 200 m deep | open pine woodland, thinning over 300 m to 0.2 | scrub in loose patches (the small models of the band's trees: with the default bands only the low Aleppo pine `b_pinusbrutia_1s`, the game has no small olive), no thicket | 15 %, pines only, on the north-facing (shady) slopes only | north side higher, 80 m (moisture) |
 
@@ -148,12 +148,13 @@ trees); in the dwarf-pine belt the plants of the belt (without the trees of the 
 scrub bush. Towards the tree line scrub thins out like the forest (to 0.3, in clumps), but not as a stand: scrub is
 no part of a stand. The small trees of scrub (every sixteenth object) are the band's own trees of size 1 and 2, weighted
 by the band's species shares, so a conifer band has conifers only; above the last band with trees there are none, except
-the small Scots pines of the belt, which scrub has too and which are the `1f` model at the belt's scale (`belt_pine_scale`, 1.0 by default). If a band of your
+the small Scots pines of a belt planted with the game's plants (see below), which scrub has too and which are the `1f` model at the belt's scale (`belt_pine_scale`, 1.0 by default). If a band of your
 own has no bush model for its species, its scrub falls back to any bush of the climate (as the undergrowth does); the
 default bands have bush models.
 
 **The dwarf-pine belt.** A band with bushes and no trees (`bushes = { ... }` without `trees`) is a belt of bushes: the
-default temperate set has one from 2000 to 2300 m. Its bushes (the `dwarf_pine` preset: the spacing of the forest
+default temperate set has one from 2000 to 2300 m, which Náves plants with its own *Pinus mugo* (see *Pinus mugo*
+below; the numbers of plants, spacings and scales in this paragraph are those of a belt with the game's plants). Its bushes (the `dwarf_pine` preset: the spacing of the forest
 edge, 2.5 m) stand in patches of about 20 to 80 m with open ground between them (on the alpine profile the patches
 cover about 70 % of the ground, on the boreal one 35 % and on the dry one 40 %). A patch has 2.4 to 4.8 times those
 plants (960 to 1920 per hectare of the map, at a spacing of 1.14 m): the factor comes from the seed and the place (a
@@ -171,9 +172,34 @@ spacing of a hedge (1.2 m, so that the crowns touch; the tags hold no crown size
 spacing, to be judged in the game) and at the density that goes with it. In its lowest 100 m a few single small trees
 of the last band with trees stand between the patches (the *Kampfzone*) at 0.6 of their scale (a small Scots pine there is a pine of the belt, see below); only the alpine profile
 has them. There is no forest in a belt of bushes, and no tree of a mapped `natural=tree` either: it is not planted
-where the bands let none grow (the Kampfzone excepted). The game has no *Pinus mugo*.
+where the bands let none grow (the Kampfzone excepted).
 
-The plants of the alpine belt are chosen by code from the tag file: about 35 % are small Scots pines
+***Pinus mugo*.** The game has no dwarf mountain pine, so Náves brings two models of its own: one that lies flat on the
+ground and a taller, full-grown one. The belt of the alpine profile on a temperate map with the default bands is planted
+with them, in its patches and thickets and in the scrub that lies in it; the single small trees of the Kampfzone stay
+the game's trees.
+
+- *Which of the two* depends on the height within the belt, which wanders with the tree line: only full-grown plants
+  in the lowest quarter, only flat ones in the top 30 %, and between them a share of flat ones that rises evenly.
+- *How many*: in a thicket the crowns have together 1.1 times the area of the ground, in a patch 0.5 to 1.0 times (by
+  the factor of the patch, less towards its edge). With crowns of 1.5 m radius that is about 1540 flat plants per
+  hectare of the map in a thicket and 700 to 1400 in a patch; full-grown plants are larger, so there are fewer of them.
+- *Scale*: 0.85 to 1.15, in patches and thickets alike (scrub keeps its own scale).
+- *Slope*: the flat plant follows the ground under it up to 35 degrees, the full-grown one half of the slope up to
+  15 degrees, both with the small random lean of a bush on top. They are sunk only for the part of the slope that they
+  do not follow. A plant that you move or replace takes the slope of the place where it stands afterwards. The game's
+  plants do not follow the slope.
+
+A `[[fill]]` with the id `dwarf_pine` and without `models` changes them in proportion: its `density_per_ha` against
+400, its `scale` against `[0.9, 1.1]`. Its `spacing_m` is not used in patches and thickets, the spacing follows from
+the number of plants. Larger plants are fewer, so that the crowns cover the same ground.
+
+The belt has the game's plants, as described in the next paragraph, on a cold or dry map, with another profile, with
+`[[vegetation.band]]` entries of your own, with a `dwarf_pine` fill that names `models` (that belt has those models), and
+when your `vegetation-tags.toml` takes one of the two models away. A `dwarf_pine` fill none of whose models is in the
+game counts as one without `models`.
+
+**A belt with the game's plants.** On the alpine profile they are chosen by code from the tag file: about 35 % are small Scots pines
 (`t_pinussylvestris_1f`, size 1, at `belt_pine_scale`, 1.0 by default, and sunk 0.6 to 1.0 m; any small Scots pine
 where that model is missing) as stand-ins for the dwarf pine, the rest are the bushes of the belt's band
 (`b_piceaabies_1f` and `b_piceaabies_1fb` by default, a bush at 0.9 to 1.1 of its scale, 1.4 to 1.8 in a thicket). The
@@ -312,8 +338,9 @@ their density, and so do the dense stands and the thickets of the belt. The thin
 on slopes multiply with it. The noise depends on the place and the seed only, so the same project gives the same
 plants.
 
-**Sunk dwarf pines.** The game has no *Pinus mugo*; the small Scots pines of the dwarf-pine belt (`pinussylvestris`,
-size 1) read as thin upright trees. The belt therefore uses the forest model `t_pinussylvestris_1f` at full size
+**Sunk dwarf pines.** Where the dwarf-pine belt has the game's plants, small Scots pines (`pinussylvestris`, size 1)
+stand in for the dwarf pine, and they read as thin upright trees. (A belt planted with Náves' own *Pinus mugo* has such
+pines only among the small trees of its Kampfzone.) The belt therefore uses the forest model `t_pinussylvestris_1f` at full size
 (`belt_pine_scale`, default `[1.0, 1.0]`) and sinks each pine into the ground by a random depth between 0.6 and 1.0 m
 (`belt_pine_sink_m`, a smallest and largest depth, default `[0.6, 1.0]`, `[0, 0]` for none). The depth follows from the
 seed and the place of the pine, so a build repeats. The box of the `1f` model is 4.85 m high and about 2 m of crown
