@@ -2144,7 +2144,26 @@ pub fn run(
         // the path without water: the refusals hold whole runs and `exceptions` reads the members' holds. With water the
         // causes are found by `Explain::parts` (above) and `exceptions_with` reads no hold
         let refused = refused_runs(&refused_members, &group_members, &after);
-        let told = naves_core::corridor::exceptions(&group_members, &after, &kept, &refused);
+        // a water area still keeps a moved line out of the water: where it does, it is a hold of the line like another
+        let blocked = blocked_of(
+            &guard_log,
+            &carried_holds,
+            &refused_members,
+            &group_members,
+            &drawn,
+        );
+        let mut held_members = group_members.clone();
+        for member in &mut held_members {
+            member.holds.extend(
+                blocked
+                    .get(&member.id)
+                    .into_iter()
+                    .flatten()
+                    .filter(|hold| hold.cause == Cause::Water)
+                    .cloned(),
+            );
+        }
+        let told = naves_core::corridor::exceptions(&held_members, &after, &kept, &refused);
         (refused, told)
     };
     let unexplained_water = if held.network.is_some() {
@@ -4583,6 +4602,59 @@ mod tests {
         assert!(report.after.iter().any(of_water), "{:?}", report.after);
         assert_eq!(report.before, report.after);
         assert_eq!(report.classes.len(), report.after.len());
+    }
+
+    // without the water stage a lake beside a road still keeps it out of the water, and a track that it lacks room to
+    // for that is explained by the water
+    #[test]
+    fn a_road_kept_from_a_track_by_a_lake_is_a_water_exception_with_the_water_stage_off() {
+        let built = graph(vec![stretch(
+            "road:1-2",
+            vec![(0.0, 0.0), (200.0, 0.0)],
+            (1, 2),
+            false,
+            false,
+        )]);
+        let rails = Rails {
+            stretches: vec![found_track(
+                "rail:5-6",
+                Family::Rail,
+                vec![(0.0, 6.0), (200.0, 6.0)],
+                (5, 6),
+                false,
+                false,
+            )],
+            ..no_rails()
+        };
+        let lake = |id: &str, from: f64, to: f64| Obstacle {
+            id: id.to_owned(),
+            outline: vec![(-20.0, from), (220.0, from), (220.0, to), (-20.0, to)],
+            margin_m: 0.0,
+        };
+        let areas = [
+            lake("water-area-0", -60.0, -3.5),
+            lake("water-area-1", 9.5, 60.0),
+        ];
+        let catalog = naves_core::catalog::testing::synthetic_catalog();
+        let (_, _, report, _) = run(
+            &built,
+            &rails,
+            &[],
+            &catalog,
+            &flat_base(65),
+            &Holds {
+                areas: &areas,
+                ..unheld()
+            },
+            &|_| 1,
+            &plain_spec(),
+        );
+        assert!(!report.after.is_empty(), "{report:?}");
+        assert!(
+            report.exceptions.iter().any(|e| e.cause == Cause::Water),
+            "{:?}",
+            report.exceptions
+        );
     }
 
     /// A straight line along x from `x0` to `x1` at `y`.

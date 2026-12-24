@@ -894,7 +894,8 @@ without the step. What it does:
   the step runs for roads and water alone.
 - **With the water stage off water moves nothing.** The rivers and streams OpenStreetMap draws then move, hold and cut
   no road and no track; how close the two run to them is only measured, in `report.json`. A lake or a river drawn as an
-  area causes no move either: it only keeps a road that moves for a track out of the water.
+  area causes no move either: it only keeps a road that moves for a track out of the water, and a run that stays short
+  for that is a `corridor_exception` naming the water.
 - **Short links keep their direction** (with the water stage on). The two ends of a road of at most 30 m between two
   junctions move at most 15 % of its length against each other, east-west and north-south each: a short piece of road
   whose ends move apart turns round its own middle, no road pieces fit it and the roads at its junctions meet it at
