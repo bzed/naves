@@ -106,6 +106,8 @@ maps the numbers are 162, 59 and 135. The 135 were read through by name: nearly 
 The real misses are `barn_metal_big` (two colours), `boathouse`, `mil_reinforcedtank2`, `city_stand_news2`,
 `slum_house2`, `lighthouse` and the open sheds, which are open on whole sides. These get a hand-made tag.
 
+The figures come from the client's model files. The files of the DayZ Server, which Náves builds from, give the same footprints and entrances for all 808 models.
+
 One model (`village_pub`) was compared with its render: all three entrances were right. The other detected doors have only been
 checked by plausibility, so a contact sheet of the 162 models belongs to the first implementation task.
 
