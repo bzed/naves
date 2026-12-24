@@ -564,9 +564,6 @@ impl NavesApp {
         }
         self.browser.state = match result {
             Ok(read) => {
-                for warning in read.catalog.warnings() {
-                    tracing::warn!("reading the models: {warning}");
-                }
                 self.mods.set_unusable(read.catalog.unusable());
                 State::Ready(Arc::new(read))
             }
@@ -889,7 +886,6 @@ impl NavesApp {
             }
             State::Failed(_) => {}
             State::Ready(read) => {
-                // what is wrong with the game's own files is logged only
                 let (warnings, problems) = read.catalog.problems();
                 if problems == 0 {
                     return;

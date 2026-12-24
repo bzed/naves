@@ -494,6 +494,9 @@ fn tell_apart(sources: &mut [Source]) {
     }
 }
 
+/// The kind of the core's warning for a key that a stringtable has more than once.
+const REPEATED_TEXT: &str = "api-stringtable-row";
+
 impl ModelCatalog {
     /// Reads the models of the game in `game` and of `mods`, in load order, with the texts in `language`
     /// (the name of a column of the stringtables, such as `english`). The indexes are cached in `cache_dir`,
@@ -560,12 +563,13 @@ impl ModelCatalog {
             unusable,
         };
         catalog.index(&sources, &mut game_notes, &mut notes);
-        catalog.warnings = game_notes.into_lines();
-        for line in &catalog.warnings {
-            tracing::warn!("reading the models of the game: {line}");
-        }
-        catalog.problems = notes.into_told();
+        catalog.warnings = game_notes.take(REPEATED_TEXT).into_lines();
+        game_notes.merge(notes);
+        catalog.problems = game_notes.into_told();
         catalog.warnings.extend(catalog.problems.0.iter().cloned());
+        for line in &catalog.warnings {
+            tracing::warn!("reading the models: {line}");
+        }
         Ok(catalog)
     }
 
@@ -748,8 +752,9 @@ impl ModelCatalog {
         &self.warnings
     }
 
-    /// The [`ModelCatalog::warnings`] that do not come from the game's own files, which a person can do nothing
-    /// about, and how many warnings they stand for: a line that counts others stands for that many.
+    /// The [`ModelCatalog::warnings`] a person can do something about, and how many warnings they stand for: a
+    /// line that counts others stands for that many. Left out are the keys the game's own stringtables repeat, which
+    /// every install has.
     #[must_use]
     pub fn problems(&self) -> (&[String], usize) {
         (&self.problems.0, self.problems.1)

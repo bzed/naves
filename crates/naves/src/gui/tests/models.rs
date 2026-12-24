@@ -552,10 +552,10 @@ fn what_could_not_be_read_is_counted() {
         write_game(game);
         std::fs::write(game.join("Addons/broken.pbo"), b"not an archive").unwrap();
     }));
-    // a damaged archive of the game is not something a person can act on: it is logged only
+    // Steam repairs a damaged archive of the game, so it is told
     assert!(
         h.query_by_label_contains("while reading the models")
-            .is_none()
+            .is_some()
     );
 }
 

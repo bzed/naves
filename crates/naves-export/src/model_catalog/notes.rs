@@ -43,7 +43,21 @@ impl Notes {
         }
     }
 
-    fn merge(&mut self, other: Notes) {
+    /// Takes the warnings of one kind out.
+    pub(super) fn take(&mut self, kind: &str) -> Notes {
+        let (lines, kept) = std::mem::take(&mut self.lines)
+            .into_iter()
+            .partition(|(of, _)| of.as_deref() == Some(kind));
+        self.lines = kept;
+        Notes {
+            lines,
+            past: self.past.remove_entry(kind).into_iter().collect(),
+            seen: BTreeSet::new(),
+        }
+    }
+
+    /// Adds the warnings of `other`.
+    pub(super) fn merge(&mut self, other: Notes) {
         for (kind, text) in other.lines {
             self.add(kind.as_deref(), text);
         }

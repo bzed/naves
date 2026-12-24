@@ -1085,10 +1085,18 @@ fn a_set_steam_folder_is_the_only_one_searched_as_for_the_tools() {
 }
 
 #[test]
-fn only_the_mods_warnings_are_problems_and_the_others_are_counted() {
+fn what_cannot_be_read_is_a_problem_and_the_games_repeated_texts_are_not() {
     let install = Install::new();
     std::fs::create_dir_all(install.game.join("addons")).unwrap();
     std::fs::write(install.game.join("addons/games_own.pbo"), b"\0garbage").unwrap();
+    // the stringtables of the game repeat some keys
+    let texts = b"\"Language\",\"original\",\"english\",\n\"K\",\"a\",\"a\",\n\"K\",\"b\",\"b\",\n";
+    pack(
+        &install.game,
+        "addons/texts.pbo",
+        "DZ\\texts",
+        &[("stringtable.csv", texts.to_vec())],
+    );
     let broken: Vec<(String, Vec<u8>)> = (0..12)
         .map(|n| (format!("bad{n:02}.p3d"), truncated()))
         .collect();
@@ -1102,12 +1110,19 @@ fn only_the_mods_warnings_are_problems_and_the_others_are_counted() {
     let all = catalog.warnings().join("\n");
     assert!(all.contains("games_own.pbo"), "{all}");
     let (lines, count) = catalog.problems();
+    assert!(all.contains("api-stringtable-row"), "{all}");
     assert!(
-        !lines.iter().any(|l| l.contains("games_own.pbo")),
+        !lines.iter().any(|l| l.contains("api-stringtable-row")),
         "{lines:?}"
     );
-    // ten are told and one line counts the other two
-    assert_eq!((lines.len(), count), (11, 12), "{lines:?}");
+    let of_game = lines.iter().filter(|l| l.contains("games_own.pbo")).count();
+    assert!(of_game > 0, "{lines:?}");
+    // ten of the mod's models are told and one line counts the other two
+    assert_eq!(
+        (lines.len(), count),
+        (of_game + 11, of_game + 12),
+        "{lines:?}"
+    );
 }
 
 #[test]

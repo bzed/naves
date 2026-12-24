@@ -304,6 +304,15 @@ pub(crate) fn in_road_catalog_folder(key: &str) -> bool {
     })
 }
 
+/// Whether the model `key` (lower case, with backslashes) lies in a folder of an archive the build takes from the
+/// server install: the road one and those of [`EXTRA_ARCHIVES`].
+pub(crate) fn in_server_archive(key: &str) -> bool {
+    key.starts_with(ROADS_FOLDER)
+        || EXTRA_ARCHIVES
+            .iter()
+            .any(|extra| key.starts_with(extra.models))
+}
+
 /// The entry of `folder` that is named `name` in any case; an exact match is preferred, else the first in name
 /// order.
 pub(crate) fn entry_ci(folder: &Path, name: &str) -> Option<PathBuf> {

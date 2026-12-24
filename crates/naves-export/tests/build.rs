@@ -2879,3 +2879,17 @@ fn a_model_nobody_has_stops_a_build_with_mods_before_the_long_steps() {
     );
     assert_eq!(*steps.borrow(), ["Loading the project"]);
 }
+
+#[test]
+fn a_pole_that_only_the_server_could_have_is_left_to_the_staging() {
+    let (_dir, env, proj) = setup();
+    let mut p = project(&proj, INSIDE);
+    workshop_mod(&env, 7, "tent", "TentMod");
+    p.mods = vec![workshop(7, "Tent")];
+    p.save(&proj).unwrap();
+    let pole = "dz\\structures_bliss\\industrial\\power\\gone.p3d";
+    place(&proj, &p, &[Place::at(pole, (375.0, 375.0))]);
+    let steps = RefCell::new(0_u32);
+    build(&proj, &env.tools(), &|_| *steps.borrow_mut() += 1).unwrap_err();
+    assert!(*steps.borrow() > 1, "stopped before the generation");
+}

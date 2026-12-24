@@ -339,8 +339,8 @@ thread when the project opens and again after the tool paths, the chosen [mods](
 language change. They need no other tool. The first reading takes
 some seconds; after that the indexes are cached in Náves' cache folder and it takes about a second. While it runs, the
 list says *Reading the models of the game…*; when it fails, it says why, and where to set the DayZ folder when that is
-the cause. When something of a mod could not be read, a line with the number of problems shows, and resting the pointer
-on it lists them. What is wrong with the game's own files is only logged.
+the cause. When something of the game or of a mod could not be read, a line with the number of problems shows, and
+resting the pointer on it lists them. For a damaged file of the game, let Steam check the installed files.
 
 - Under the scope switch a row of **chips** filters the models by category: *All*, *Roads* (the road pieces,
   junctions, bridges and other road models), *Buildings*, *Plants*, *Props*, *Military*, *Water*, *Rail* (each only

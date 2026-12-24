@@ -18,7 +18,7 @@ use naves_core::project::Project;
 use serde::Serialize;
 
 use crate::build::{BuildError, LostMod};
-use crate::catalog_read::{CatalogReadError, ROADS_FOLDER, in_road_catalog_folder};
+use crate::catalog_read::{CatalogReadError, ROADS_FOLDER, in_server_archive};
 use crate::game_files::GameFiles;
 use crate::generate::on_map;
 use crate::model_catalog::{
@@ -263,9 +263,8 @@ impl Chosen {
             .iter()
             .filter(|entry| on_map(entry.at, &frame, project.map_size_m()).is_some());
         let nowhere = on_the_map.map(|entry| entry.model.as_str()).find(|model| {
-            // the road catalog reads its models from the server
-            let key = model_key(model);
-            files.get(model).is_none() && !in_road_catalog_folder(&key)
+            // some models are taken from the server install
+            files.get(model).is_none() && !in_server_archive(&model_key(model))
         });
         match nowhere {
             Some(model) if lost.is_empty() => Err(ModelError::NotFound {
