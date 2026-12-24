@@ -585,6 +585,12 @@ fn the_catalog_of_the_installed_game() {
     println!("in Props: {props:#?}");
     println!("warnings: {:#?}", catalog.warnings());
     assert_ne!(catalog.models(), []);
+    for query in ["wall", "house brick", "a", "land_", "zzzz"] {
+        let start = std::time::Instant::now();
+        let found = catalog.search(query, usize::MAX).len();
+        let took = start.elapsed().as_secs_f64() * 1000.0;
+        println!("search {query:?}: {found} models in {took:.1} ms");
+    }
 }
 
 #[test]
@@ -694,4 +700,129 @@ fn many_warnings_of_one_kind_are_counted() {
         "{cold:#?}"
     );
     assert_eq!(warm, cold);
+}
+
+/// A game with the models `names` in the house folder and a config with `classes`.
+fn search_install(names: &[&str], classes: &[String]) -> Install {
+    let install = Install::new();
+    let mut files: Vec<(String, Vec<u8>)> = names
+        .iter()
+        .map(|name| (format!("{name}.p3d"), unit()))
+        .collect();
+    files.push((
+        "config.cpp".to_string(),
+        config("house", &classes.join("\n")),
+    ));
+    let files: Vec<(&str, Vec<u8>)> = files
+        .iter()
+        .map(|(name, data)| (name.as_str(), data.clone()))
+        .collect();
+    pack(
+        &install.game,
+        "addons/house.pbo",
+        "DZ\\structures\\residential",
+        &files,
+    );
+    install
+}
+
+/// A placeable class of the model `name` in the house folder.
+fn house_class(class_name: &str, name: &str, more: &str) -> String {
+    let model = format!("dz\\structures\\residential\\{name}.p3d");
+    class(class_name, &model, more)
+}
+
+/// The file names of the models that `query` finds.
+fn found<'a>(catalog: &'a ModelCatalog, query: &str, limit: usize) -> Vec<&'a str> {
+    catalog
+        .search(query, limit)
+        .iter()
+        .map(|model| model.path.rsplit('\\').next().unwrap())
+        .collect()
+}
+
+#[test]
+fn words_match_in_any_order_and_all_must_match() {
+    let classes = [
+        house_class("A_One", "one", "displayName = \"Red brick house\";"),
+        house_class("A_Two", "two", "displayName = \"Red shed\";"),
+        house_class("A_Gone", "gone", "displayName = \"Red brick house\";"),
+    ];
+    let catalog = search_install(&["one", "two"], &classes).open(&[]);
+
+    // the class of a model that the catalog does not have finds nothing
+    assert_eq!(found(&catalog, "brick red", 10), ["one.p3d"]);
+    assert_eq!(found(&catalog, "  HOUSE \t red ", 10), ["one.p3d"]);
+    assert_eq!(found(&catalog, "red", 10), ["one.p3d", "two.p3d"]);
+    assert_eq!(found(&catalog, "residential/one", 10), ["one.p3d"]);
+    assert_eq!(found(&catalog, "red brick barn", 10), [""; 0]);
+}
+
+#[test]
+fn class_name_ranks_before_display_name() {
+    let classes = [
+        house_class("A_First", "aaa", "displayName = \"Barrel\";"),
+        house_class("Old_Barrel", "zzz", ""),
+    ];
+    let catalog = search_install(&["aaa", "zzz"], &classes).open(&[]);
+
+    assert_eq!(found(&catalog, "barrel", 10), ["zzz.p3d", "aaa.p3d"]);
+}
+
+#[test]
+fn a_model_with_many_classes_is_found_once() {
+    let classes = [
+        house_class("Crate_A", "box", ""),
+        house_class("Crate_B", "box", ""),
+        house_class("Crate_C", "box", ""),
+    ];
+    let catalog = search_install(&["box"], &classes).open(&[]);
+
+    assert_eq!(found(&catalog, "crate", 10), ["box.p3d"]);
+}
+
+#[test]
+fn a_class_that_is_not_placeable_finds_its_model() {
+    let classes = [
+        house_class("A_Visible", "one", ""),
+        "class Secret_Base { scope = 0; model = \"\\dz\\structures\\residential\\one.p3d\"; };"
+            .to_string(),
+    ];
+    let catalog = search_install(&["one"], &classes).open(&[]);
+
+    assert_eq!(found(&catalog, "secret", 10), ["one.p3d"]);
+}
+
+#[test]
+fn the_limit_counts_models() {
+    let classes = [
+        house_class("Crate_A", "one", ""),
+        house_class("Crate_B", "one", ""),
+        house_class("Crate_C", "one", ""),
+        house_class("Crate_D", "two", ""),
+        house_class("Crate_E", "three", ""),
+    ];
+    let catalog = search_install(&["one", "two", "three"], &classes).open(&[]);
+
+    assert_eq!(found(&catalog, "crate", 2), ["one.p3d", "two.p3d"]);
+    assert_eq!(found(&catalog, "crate", usize::MAX).len(), 3);
+    assert_eq!(found(&catalog, "crate", 0), [""; 0]);
+}
+
+#[test]
+fn odd_queries_do_not_hang() {
+    let classes = [house_class("A_House", "one", "displayName = \"Häuschen\";")];
+    let catalog = search_install(&["one"], &classes).open(&[]);
+
+    let many = "a ".repeat(100_000);
+    let long = "é".repeat(100_000);
+    for query in ["", "   \t\n", "(((", ".*", "\0", "\\\\\\", "////", &long] {
+        assert_eq!(found(&catalog, query, 10), [""; 0], "{query:.20?}");
+    }
+    assert_eq!(found(&catalog, &many, 10), ["one.p3d"]);
+    // the cut is after 256 characters, not bytes: this is 207 characters and more than 256 bytes
+    let inside = format!("{}nomatch", "ä ".repeat(100));
+    assert_eq!(found(&catalog, &inside, 10), [""; 0]);
+    let outside = format!("häuschen{}nomatch", " ".repeat(248));
+    assert_eq!(found(&catalog, &outside, 10), ["one.p3d"]);
 }

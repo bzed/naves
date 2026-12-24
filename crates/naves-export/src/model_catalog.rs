@@ -25,6 +25,7 @@ use dayzmake_core::index::config::{
     build_source, merge_sources, vanilla_config_pbos_with_warnings,
 };
 use dayzmake_core::index::files::{FileIndexOptions, FileLookup, files, pbo_files_with};
+use dayzmake_core::index::find::{Query, find};
 use dayzmake_core::index::mods::{ModSpec, resolve_mod};
 use dayzmake_core::index::steam::Branch;
 use dayzmake_core::index::stringtable::{self, Stringtable};
@@ -38,6 +39,8 @@ use notes::{Notes, cached_with_notes};
 const BUILD: &str = "stable";
 /// The source name of the game.
 const VANILLA: &str = "vanilla";
+/// The characters of a search query that count.
+const MAX_QUERY_CHARS: usize = 256;
 
 /// A mod that the models may come from, with the folder it is installed in.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -334,6 +337,45 @@ impl ModelCatalog {
             .binary_search_by(|model| model.path.cmp(&key))
             .ok()?;
         self.models.get(at)
+    }
+
+    /// The models that match the words of `query`, the best first, at most `limit` of them.
+    ///
+    /// The rules and the order are those of [`dayzmake_core::index::find`], over all classes of a model, also
+    /// those that are not placeable: each word must match, case does not count, and a match in the class or file
+    /// name comes before one in the in-game name, the folder names and the description. A model has the place
+    /// of its best class. Only the first 256 characters of `query` count. A query without a word finds nothing.
+    #[must_use]
+    pub fn search(&self, query: &str, limit: usize) -> Vec<&ModelInfo> {
+        let cut = query
+            .char_indices()
+            .nth(MAX_QUERY_CHARS)
+            .map_or(query.len(), |(at, _)| at);
+        let mut words = Query::default();
+        words.words = query
+            .get(..cut)
+            .unwrap_or_default()
+            .split_whitespace()
+            .map(str::to_string)
+            .collect();
+        if words.words.is_empty() {
+            return Vec::new();
+        }
+        words.all = true;
+        let hits = match find(self.catalogue.entries(), &words) {
+            Ok(found) => found.hits,
+            // the core refuses only an empty query, a bad regular expression and bad size limits
+            Err(why) => {
+                tracing::warn!("cannot search the models: {why}");
+                return Vec::new();
+            }
+        };
+        let mut seen = BTreeSet::new();
+        hits.into_iter()
+            .filter_map(|hit| self.model(&hit.model))
+            .filter(|model| seen.insert(model.path.as_str()))
+            .take(limit)
+            .collect()
     }
 
     /// The entry of the core that a world-file object of the model at `path` has.
