@@ -1174,7 +1174,7 @@ fn water_pair_ties(
     lines.extend(plan.network.reaches.iter().map(water_member));
     naves_core::corridor::water_bank_ties(
         &lines,
-        &|id, along| plan.levels.bank_top(id, along),
+        &open_bank_top(plan),
         &|at| plan.fords.iter().any(|ford| ford.holds(at)),
         floors,
     )
@@ -1930,7 +1930,7 @@ fn rail_beside_water_findings(
     let bands = naves_core::corridor::water_bands(
         &lines,
         naves_core::corridor::Kind::Rail,
-        &|id, along| plan.levels.bank_top(id, along),
+        &open_bank_top(plan),
     );
     rail_band_findings(&lines, &bands, &|at| strip_height_at(&track.strips, at))
 }
@@ -2011,6 +2011,23 @@ fn strip_height_at(strips: &[RoadStrip], at: (f64, f64)) -> Option<f64> {
         }
     }
     best.map(|(_, height)| height)
+}
+
+/// The bank top of the reaches of `plan` for what runs beside them: none in a run that lies in a pipe, where no water is
+/// beside the road or the track.
+fn open_bank_top(plan: &WaterPlan) -> impl Fn(&str, f64) -> Option<f64> {
+    let reaches: BTreeMap<&str, &naves_core::water::network::Reach> = plan
+        .network
+        .reaches
+        .iter()
+        .map(|reach| (reach.id.as_str(), reach))
+        .collect();
+    move |id, along| {
+        if reaches.get(id).is_some_and(|reach| reach.in_culvert(along)) {
+            return None;
+        }
+        plan.levels.bank_top(id, along)
+    }
 }
 
 /// A reach of the water network as a member of the corridor.
@@ -10947,6 +10964,73 @@ mod tests {
             &|_| {},
         );
         (plan, naves_core::roadnet::build_graph(&[road]), base)
+    }
+
+    /// A road on one side of the river and a track on the other, both beside it for its whole length: only the runs of the
+    /// reach that lie in a pipe are no water to them.
+    #[test]
+    fn a_road_and_a_track_beside_the_piped_run_of_a_reach_are_not_held_to_it() {
+        let (mut plan, _, _) = river_and_road();
+        let line = |id: i64, tags: &[(&str, &str)], y: f64| Feature {
+            id: format!("osm/way/{id}/0"),
+            way_id: id,
+            source: naves_core::features::Source::Osm,
+            kind: naves_core::features::classify(&fixture_tags(tags)).expect("a line"),
+            points: vec![(40.0, y), (360.0, y)],
+            nodes: vec![id * 10, id * 10 + 1],
+        };
+        let graph = naves_core::roadnet::build_graph(&[line(3, &[("highway", "tertiary")], 214.0)]);
+        let (_, rails) = split_rails(&naves_core::roadnet::build_graph(&[line(
+            4,
+            &[("railway", "rail")],
+            186.0,
+        )]));
+        let track = RailTrack {
+            rails,
+            strips: vec![RoadStrip {
+                slots: vec![0],
+                joints: vec![(40.0, 186.0, 90.0), (360.0, 186.0, 90.0)],
+                bridge: Vec::new(),
+                junction: Vec::new(),
+                side_slope: Vec::new(),
+                half_width: 2.5,
+                rank: naves_core::profile::RAIL_RANK,
+            }],
+            ..RailTrack::default()
+        };
+        let catalog = naves_core::catalog::testing::synthetic_catalog();
+        let one = |_: &naves_core::roadnet::Stretch| 1;
+        let places = |plan: &WaterPlan| {
+            let ties = water_pair_ties(
+                &graph,
+                &naves_core::roadnet::Rails::default(),
+                plan,
+                &catalog,
+                &one,
+                Vec::new(),
+            );
+            let told = rail_beside_water_findings(&track, plan, &catalog, &one);
+            (
+                ties.iter().map(|tie| tie.at_a.0).collect::<Vec<_>>(),
+                told.iter().map(|found| found.at.0).collect::<Vec<_>>(),
+            )
+        };
+        let (ties, told) = places(&plan);
+        assert!(ties.iter().any(|x| *x < 100.0), "{ties:?}");
+        assert_eq!(told.len(), 1, "{told:?}");
+
+        // the first half of the reach (from x = 20 to 200) runs in a pipe: the road beside the open half keeps its tie
+        plan.network.reaches[0].culverts = vec![(0.0, 0.5)];
+        let (ties, told) = places(&plan);
+        assert!(!ties.is_empty() && !told.is_empty(), "{ties:?} {told:?}");
+        assert!(
+            ties.iter().chain(&told).all(|x| *x > 199.0),
+            "{ties:?} {told:?}"
+        );
+
+        plan.network.reaches[0].culverts = vec![(0.0, 1.0)];
+        let (ties, told) = places(&plan);
+        assert!(ties.is_empty() && told.is_empty(), "{ties:?} {told:?}");
     }
 
     #[test]

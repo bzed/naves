@@ -44,7 +44,8 @@ no water.
   lower, and lowered where it hangs above the slope to it, as far as the road stays drivable (the joint height solve).
   The water's level never moves for a road, and no verge is shaped up to the bank top. A road that still stands in the
   water, with no bank holding it off, is reported, and so is one that hangs more than 2 m above its slope. A railway is
-  never moved: where one stands under or far above the bank it is reported.
+  never moved: where one stands under or far above the bank it is reported. A `tunnel=culvert` run has no water beside
+  the road or the railway, so none of this holds along it; along the open rest of the same waterway it does.
 - **Water.** Rivers and streams are laid with the straight water pieces of the game (`river_24`, `stream_14`), lakes with
   its square planes (`lake_50x50`). Creeks get stone groups, and water only where their bed falls less than 2 % over
   more than 20 m. A dry creek is the normal case: on the Berchtesgaden example 55 of 57 km of creeks have no water, and

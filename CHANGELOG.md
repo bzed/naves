@@ -544,6 +544,10 @@ All notable changes to this project are documented here. The format follows
   from where the first one starts; beyond that only the water under each road itself is left out, so the stream stays
   between them and no road is dug through. With the water stage on only.
 
+- **A road or railway beside a pipe is not held to water that is not there**: a `tunnel=culvert` run of a stream or
+  river raises no road towards a bank top and reports no track as standing under it; the open rest of the same waterway
+  still does. With the water stage on only.
+
 - **A finding of a road below the water at a culvert no longer says that it stands in the water's bed**: there is no bed
   there; it lies below the water beside it. With the water stage on only.
 

@@ -414,15 +414,6 @@ fn groups(mut hits: Vec<Hit>) -> Vec<Group> {
     out
 }
 
-/// Whether `along` metres of `reach` lie in a run of it that OpenStreetMap draws in a culvert.
-fn in_culvert_run(reach: &Reach, along: f64) -> bool {
-    let length = reach.length_m();
-    reach
-        .culverts
-        .iter()
-        .any(|&(from, to)| along >= from * length - 0.5 && along <= to * length + 0.5)
-}
-
 /// The crossings of the roads of `graph` and the rails of `rails` with the reaches of `net`, what is made of each,
 /// sorted by reach, the place along it and the line.
 ///
@@ -469,7 +460,7 @@ pub fn classify(
         };
         let kind = if open.is_some() {
             CrossingKind::Bridge { added: false }
-        } else if closed.is_some() || in_culvert_run(reach, hit.along) {
+        } else if closed.is_some() || reach.in_culvert(hit.along) {
             CrossingKind::Culvert
         } else if reach.class == WaterClass::River {
             if members.iter().all(|l| l.trackbed) {

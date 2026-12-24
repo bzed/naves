@@ -85,6 +85,16 @@ impl Reach {
             .sum()
     }
 
+    /// Whether the place `along_m` metres from its start lies in a run of it that OpenStreetMap draws in a culvert, within
+    /// half a metre of one: no water is at the surface there.
+    #[must_use]
+    pub fn in_culvert(&self, along_m: f64) -> bool {
+        let length = self.length_m();
+        self.culverts
+            .iter()
+            .any(|&(from, to)| along_m >= from * length - 0.5 && along_m <= to * length + 0.5)
+    }
+
     /// The place at `share` of the reach's length, by the same measure as [`Reach::length_m`].
     #[must_use]
     pub fn at(&self, share: f64) -> Option<Pt> {
