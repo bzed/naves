@@ -57,7 +57,7 @@ DOCS=$PFX/Documents/DayZ
 CLIENT_PROFILE=$PFX/AppData/Local/DayZ
 SETTINGS=steamuser_settings.DayZProfile
 
-for tool in dayzmake sway grim montage python3 free; do
+for tool in dayzmake sway grim montage python3 free flock; do
   command -v "$tool" >/dev/null || die "$tool not found"
 done
 for s in free-ports.sh make-server-tree.sh dayz-client-headless.sh find-dayzserver.sh; do
@@ -80,6 +80,13 @@ avail=$(free -g | awk '/^Mem:/ {print $7}')
 for f in nc_cam.txt nc_cam.txt.tmp nc_ack.txt nc_client.txt; do
   [ ! -e "$CLIENT_PROFILE/$f" ] || die "$CLIENT_PROFILE/$f exists and is not ours; look at it before running"
 done
+
+# One run at a time, from any checkout: another run that has not started its client yet already has its links in the
+# install, and they would be taken for stale ones below. The server and the client keep the lock as long as they live.
+# A DayZDiag (`naves navmesh`) has a link there as well.
+exec 9>"${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/naves-ingame-check.lock"
+flock -n 9 || die "another run of this script is going on; one game at a time"
+if pgrep -f '[D]ayZ(Diag)?_x64\.exe' >/dev/null; then die "a DayZ client or DayZDiag is running; one game at a time"; fi
 
 # A run that was killed hard (`kill -9`, a crash, a dead sway) leaves its links in the install. Only a symlink is
 # removed — the client-start check below stops on anything else at that path, so a folder or a file is never touched.
