@@ -2311,7 +2311,13 @@ fn buried_violations(
                         .get(i)
                         .map(|strip| nearest_stretches(net, strip, b.at))
                         .unwrap_or_default();
-                    format!("the road {}", ids.join(", "))
+                    // the build also shapes the ground with strips of railway beds and of the ground between a bed
+                    // and a road, which come after the roads' own and name no road
+                    if ids.is_empty() {
+                        "the bed of a railway or the ground shaped beside it".to_string()
+                    } else {
+                        format!("the road {}", ids.join(", "))
+                    }
                 }
             };
             let reference = if b.guarded {

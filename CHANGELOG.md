@@ -545,6 +545,9 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- **A buried bridge deck held by a railway's ground says so**: `bridge_buried` ended in "held by the road" with no
+  road named.
+
 - A map with water builds in a real install: the game's water models (`addons/water.pbo`, `addons/water_bliss.pbo`) are
   unpacked for `binarize`, which else stops at `Cannot open object`.
 

@@ -1546,6 +1546,35 @@ fn a_buried_deck_held_by_a_strip_names_the_road_nearest_to_it() {
     );
 }
 
+// the build shapes the ground with strips of railway beds beside the roads' own, which are not in the profiles
+#[test]
+fn a_buried_deck_held_by_a_strip_that_is_no_road_says_what_holds_it() {
+    use naves_core::conform::{Buried, Holder};
+    let mut c = conformed();
+    c.buried = vec![Buried {
+        stretch: "9:1-2".to_string(),
+        at: (300.0, 40.0),
+        above_m: 1.2,
+        vertices: 3,
+        holder: Holder::Strip(1),
+        guarded: false,
+    }];
+    let profiles = Profiles {
+        strips: vec![strip(&[], &[], &[])],
+        ..Profiles::default()
+    };
+    let v = run(&net(vec![]), &profiles, &c, &[], &[], &[], &[]);
+    let buried = only(Rule::BridgeBuried, &v);
+    assert_eq!(buried.len(), 1, "{v:?}");
+    assert!(
+        buried[0]
+            .message
+            .ends_with("held by the bed of a railway or the ground shaped beside it"),
+        "{}",
+        buried[0].message
+    );
+}
+
 #[test]
 fn a_dropped_duplicate_is_one_finding_at_its_middle() {
     let mut n = net(vec![]);

@@ -795,7 +795,8 @@ against the grid; the whole of a deck shorter than two guards), higher than the 
 reference its number is above ("above the deck" in the guard, "above the underside of its deck" beyond it). The cut never changes the core of a road that is not the bridge's own, so a road that runs
 under the deck (or an arm of a junction next to a lengthened deck end, or a level patch where roads meet) keeps its
 ground and it sticks into the deck (inside the end guard only a core does: the shoulder ring of any road takes at most the deck's surface there). The message names the road or patch that holds it; "no road" means that nothing
-holds it and the ground was not cut there. The position
+holds it and the ground was not cut there; "the bed of a railway or the ground shaped beside it" means that no road
+holds it but the ground a railway shaped. The position
 is the vertex with the most ground above the reference. Move the other road in the data. Nothing in the project sets a
 road's or a bridge's height, so where the holder is the bridge's own road, or the other road cannot be moved, the build
 leaves it as it is: look at the place in the game and report it with the way id.
