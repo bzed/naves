@@ -374,7 +374,7 @@ pub(crate) fn write_cache<T: Serialize>(
 const MAX_BYTES: u64 = 512 << 20;
 
 /// Wraps an error of dayzmake-core as [`CatalogReadError::Dayzmake`].
-fn core<'a>(
+pub(crate) fn core<'a>(
     what: &'static str,
     path: &'a Path,
 ) -> impl FnOnce(std::io::Error) -> CatalogReadError + 'a {

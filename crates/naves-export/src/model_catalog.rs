@@ -12,11 +12,12 @@
 //! does not count as vanilla.
 
 mod categories;
+mod notes;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-use dayzmake_core::index::cache::{CacheOptions, cached, dir_hash};
+use dayzmake_core::index::cache::{CacheOptions, dir_hash};
 use dayzmake_core::index::catalogue::{
     Catalogue, CatalogueEntry, ShapeIndex, ShapeOptions, model_key,
 };
@@ -28,10 +29,10 @@ use dayzmake_core::index::mods::{ModSpec, resolve_mod};
 use dayzmake_core::index::steam::Branch;
 use dayzmake_core::index::stringtable::{self, Stringtable};
 use dayzmake_core::measure::Bounds;
-use dayzmake_core::warning::Warnings;
 
-use crate::catalog_read::{CatalogReadError, io};
+use crate::catalog_read::{CatalogReadError, core, io};
 use crate::game_files::GameFiles;
+use notes::{Notes, cached_with_notes};
 
 /// The build name that the config layers are made for.
 const BUILD: &str = "stable";
@@ -128,30 +129,17 @@ struct Source {
     skip_mod_folders: bool,
 }
 
-/// An error of dayzmake-core about `path`.
-fn core<'a>(
-    what: &'static str,
-    path: &'a Path,
-) -> impl FnOnce(std::io::Error) -> CatalogReadError + 'a {
-    move |source| CatalogReadError::Dayzmake {
-        what,
-        path: path.to_path_buf(),
-        source,
-    }
-}
-
 /// The game and the mods as sources. A mod listed twice is read once.
 fn sources(
     game: &Path,
     mods: &[ResolvedMod],
-    warnings: &mut Warnings,
-    notes: &mut Vec<String>,
+    notes: &mut Notes,
 ) -> Result<Vec<Source>, CatalogReadError> {
     let mut sources = vec![Source {
         key: VANILLA.to_string(),
         root: game.to_path_buf(),
         origin: ModelSource::Game,
-        pbos: vanilla_config_pbos_with_warnings(game, warnings)
+        pbos: vanilla_config_pbos_with_warnings(game, notes)
             .map_err(core("cannot read the game in", game))?,
         skip_mod_folders: true,
     }];
@@ -163,7 +151,7 @@ fn sources(
             .workshop_id
             .map_or_else(|| dir_hash(&resolved.dir), |id| id.to_string());
         if !keys.insert(key.clone()) {
-            notes.push(format!("the mod {} is chosen twice", one.name));
+            notes.add(None, format!("the mod {} is chosen twice", one.name));
             continue;
         }
         let pbos = resolved
@@ -210,9 +198,8 @@ impl ModelCatalog {
     ) -> Result<ModelCatalog, CatalogReadError> {
         std::fs::create_dir_all(cache_dir).map_err(io(cache_dir))?;
         let cache = CacheOptions::new(cache_dir.to_path_buf(), env!("CARGO_PKG_VERSION"));
-        let mut warnings = Warnings::new();
-        let mut notes = Vec::new();
-        let sources = sources(game, mods, &mut warnings, &mut notes)?;
+        let mut notes = Notes::default();
+        let sources = sources(game, mods, &mut notes)?;
 
         let mut lists = Vec::new();
         let mut shapes = Vec::new();
@@ -226,31 +213,29 @@ impl ModelCatalog {
                 walk = walk.without_mod_folders();
                 read = read.without_mod_folders();
             }
-            let inputs = pbo_files_with(root, &walk, &mut warnings)
+            let inputs = pbo_files_with(root, &walk, &mut notes)
                 .map_err(core("cannot list the archives in", root))?;
             lists.push(
-                files(root, &source.key, &walk, &mut warnings)
+                files(root, &source.key, &walk, &mut notes)
                     .map_err(core("cannot list the files in", root))?,
             );
             shapes.push(
-                cached(
+                cached_with_notes(
                     &cache,
                     &format!("shapes-{}", source.key),
                     &inputs,
-                    false,
-                    &mut warnings,
+                    &mut notes,
                     |w| ShapeIndex::build(root, &source.key, &read, w),
                 )
                 .map_err(core("cannot index the models in", root))?,
             );
             let inputs: Vec<PathBuf> = source.pbos.iter().map(|(path, _)| path.clone()).collect();
             configs.push(
-                cached(
+                cached_with_notes(
                     &cache,
                     &format!("config-{}", source.key),
                     &inputs,
-                    false,
-                    &mut warnings,
+                    &mut notes,
                     |w| {
                         let vanilla = source.origin == ModelSource::Game;
                         build_source(&source.key, BUILD, vanilla, &source.pbos, w)
@@ -258,9 +243,9 @@ impl ModelCatalog {
                 )
                 .map_err(core("cannot index the configs in", root))?,
             );
-            table.merge(stringtable::read_source(&source.pbos, &mut warnings));
+            table.merge(stringtable::read_source(&source.pbos, &mut notes));
         }
-        let config = merge_sources(configs, BUILD, &mut warnings);
+        let config = merge_sources(configs, BUILD, &mut notes);
         let roots = sources
             .iter()
             .map(|source| (source.key.clone(), source.root.clone()))
@@ -268,21 +253,21 @@ impl ModelCatalog {
         let files = GameFiles::new(FileLookup::new(lists), roots);
         let catalogue = Catalogue::new(files.lookup(), shapes, &config, &table, language);
 
-        notes.extend(warnings.warnings().iter().map(ToString::to_string));
         let mut catalog = ModelCatalog {
             catalogue,
             files,
             classes: BTreeMap::new(),
             bare: BTreeMap::new(),
             models: Vec::new(),
-            warnings: notes,
+            warnings: Vec::new(),
         };
-        catalog.index(&sources);
+        catalog.index(&sources, &mut notes);
+        catalog.warnings = notes.into_lines();
         Ok(catalog)
     }
 
     /// Groups the entries of the catalogue by model and makes the list of models.
-    fn index(&mut self, sources: &[Source]) {
+    fn index(&mut self, sources: &[Source], notes: &mut Notes) {
         let origins: BTreeMap<&str, &ModelSource> = sources
             .iter()
             .map(|source| (source.key.as_str(), &source.origin))
@@ -308,18 +293,29 @@ impl ModelCatalog {
             }
             groups.entry(key).or_default().push(entry);
         }
-        let groups: Vec<_> = groups.into_iter().collect();
         // `map_entry` costs about 10 ms for all models of the game, so it needs no threads
-        let models = groups
-            .iter()
-            .filter_map(|(key, entries)| {
-                let bounds = self.map_entry(key)?.whole.measurement.visual?;
-                let source = entries
-                    .first()
-                    .and_then(|entry| origins.get(entry.model_source.as_str()))?;
-                Some(info(key, (*source).clone(), bounds, entries))
-            })
-            .collect();
+        let mut models = Vec::new();
+        for (key, entries) in &groups {
+            let Some(entry) = self.map_entry(key) else {
+                continue;
+            };
+            if let Err(why) = &entry.measurement {
+                let text = format!("the model {key} cannot be read: {why}");
+                notes.add(Some("naves-model-unread"), text);
+                continue;
+            }
+            // a helper model has no visual mesh
+            let Some(bounds) = entry.whole.measurement.visual else {
+                continue;
+            };
+            let Some(source) = entries
+                .first()
+                .and_then(|entry| origins.get(entry.model_source.as_str()))
+            else {
+                continue;
+            };
+            models.push(info(key, (*source).clone(), bounds, entries));
+        }
         self.models = models;
     }
 
@@ -378,7 +374,8 @@ impl ModelCatalog {
         &self.files
     }
 
-    /// What went wrong while reading, one line each.
+    /// What went wrong while reading, one message each, the same on every start. Of one kind at most ten are
+    /// told and the others counted.
     #[must_use]
     pub fn warnings(&self) -> &[String] {
         &self.warnings

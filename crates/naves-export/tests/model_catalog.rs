@@ -10,14 +10,15 @@
     reason = "test code; failing loudly is the point"
 )]
 
+mod pbo_pack;
+
 use std::path::{Path, PathBuf};
 
 use dayzmake_core::measure::Bounds;
 use dayzmake_core::p3d::{Face, LOD, P3D, Point, Tagg, Vertex};
-use dayzmake_core::pbo::{PBO, PackOptions};
-use dayzmake_core::warning::Warnings;
 use naves_export::game_files::GameFilesError;
 use naves_export::model_catalog::{Category, ModelCatalog, ModelSource, ResolvedMod};
+use pbo_pack::pack;
 
 const HOUSE: &str = "dz\\structures\\residential\\house.p3d";
 
@@ -64,25 +65,6 @@ fn model(min: [f32; 3], max: [f32; 3]) -> Vec<u8> {
 
 fn unit() -> Vec<u8> {
     model([0.0; 3], [1.0; 3])
-}
-
-/// Packs `files` (path inside the archive, bytes) with `prefix` to `root/<pbo>`.
-fn pack(root: &Path, pbo: &str, prefix: &str, files: &[(&str, Vec<u8>)]) {
-    let tree = tempfile::tempdir().unwrap();
-    std::fs::write(tree.path().join("$PBOPREFIX$"), prefix).unwrap();
-    for (name, bytes) in files {
-        let path = tree.path().join(name);
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(path, bytes).unwrap();
-    }
-    let mut warnings = Warnings::new();
-    let packed =
-        PBO::from_directory(tree.path(), &PackOptions::pack(), None, &mut warnings).unwrap();
-    let mut bytes = Vec::new();
-    packed.write(&mut bytes).unwrap();
-    let path = root.join(pbo);
-    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-    std::fs::write(path, bytes).unwrap();
 }
 
 /// A `config.cpp` with a `CfgVehicles` of `classes`.
@@ -622,4 +604,94 @@ fn the_land_class_of_another_model_does_not_give_the_box() {
 
     let house = catalog.model("other\\house.p3d").unwrap();
     assert!((size(house.bounds)[0] - 7.0).abs() < 1e-3, "{house:?}");
+}
+
+/// The warnings of a first and a second open of `install` with `mods`; the second reads the caches.
+fn cold_and_warm(install: &Install, mods: &[ResolvedMod]) -> (Vec<String>, Vec<String>) {
+    let cold = install.open(mods).warnings().to_vec();
+    let warm = install.open(mods).warnings().to_vec();
+    (cold, warm)
+}
+
+#[test]
+fn the_warnings_of_a_cached_index_stay() {
+    let install = Install::new();
+    pack(&install.game, "addons/a.pbo", "DZ\\a", &[("a.p3d", unit())]);
+    let tent = install.add_mod(
+        "Tent",
+        None,
+        "Tent",
+        &[
+            ("tent.p3d", unit()),
+            ("config.cpp", b"class CfgVehicles {{{".to_vec()),
+        ],
+    );
+
+    let (cold, warm) = cold_and_warm(&install, &[tent]);
+
+    assert!(
+        cold.iter().any(|w| w.contains("api-bad-config")),
+        "{cold:?}"
+    );
+    assert_eq!(warm, cold);
+}
+
+/// The start of an MLOD model that ends in its first LOD.
+fn truncated() -> Vec<u8> {
+    unit()[..20].to_vec()
+}
+
+#[test]
+fn a_model_that_cannot_be_read_is_a_warning() {
+    let install = Install::new();
+    let classes = class("A_Broken", "dz\\a\\used.p3d", "");
+    pack(
+        &install.game,
+        "addons/a.pbo",
+        "DZ\\a",
+        &[
+            ("a.p3d", unit()),
+            ("used.p3d", truncated()),
+            ("config.cpp", config("a", &classes)),
+        ],
+    );
+
+    let (cold, warm) = cold_and_warm(&install, &[]);
+
+    assert_eq!(cold.len(), 1, "{cold:?}");
+    assert!(cold[0].contains("dz\\a\\used.p3d"), "{cold:?}");
+    assert!(cold[0].contains("cannot be read: "), "{cold:?}");
+    assert_eq!(warm, cold);
+}
+
+#[test]
+fn many_warnings_of_one_kind_are_counted() {
+    let install = Install::new();
+    let names: Vec<String> = (0..13).map(|i| format!("m{i:02}.p3d")).collect();
+    let files: Vec<(&str, Vec<u8>)> = names.iter().map(|n| (n.as_str(), truncated())).collect();
+    pack(&install.game, "addons/a.pbo", "DZ\\a", &files);
+    for i in 0..12 {
+        std::fs::write(
+            install.game.join(format!("addons/x{i:02}.pbo")),
+            b"\0garbage",
+        )
+        .unwrap();
+    }
+
+    let (cold, warm) = cold_and_warm(&install, &[]);
+
+    let count = |what: &str| cold.iter().filter(|w| w.contains(what)).count();
+    assert_eq!(count("cannot be read: "), 10, "{cold:#?}");
+    assert!(
+        cold.contains(&"3 more warnings [naves-model-unread]".to_string()),
+        "{cold:#?}"
+    );
+    // the files and the shapes both find a broken archive; it is told once
+    let unique: std::collections::BTreeSet<&String> = cold.iter().collect();
+    assert_eq!(unique.len(), cold.len(), "{cold:#?}");
+    assert!(
+        cold.contains(&"2 more warnings [api-bad-pbo]".to_string()),
+        "{cold:#?}"
+    );
+    assert_eq!(warm, cold);
 }
