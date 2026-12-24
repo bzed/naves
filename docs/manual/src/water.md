@@ -33,6 +33,15 @@ no water.
 
 ## What is built
 
+- **Streams across a spur.** A line that OpenStreetMap draws over a rise would be trenched through it, as the water never
+  rises downstream. Where the ground of a waterway stands more than 5 m above its bank, Náves moves that stretch, with
+  48 m before and after it, up to 20 m to the side into lower ground, before the corridor step. The ends of a waterway,
+  confluences, lake ends, culvert runs and steps stay. The stretch moves only where it is a real gain: less height above
+  the bank and less to dig (at least a quarter less where it stays over 5 m), and the water at the end no more than
+  0.25 m lower. It does not move where that would add or lose a crossing with a road or a railway, or bring it into a
+  lake, a river area or the channel of another waterway; a road or railway it does not cross keeps 8 m beyond half the
+  channel. What cannot move keeps its trench. Rivers drawn as areas are not moved. Everything that reads the water
+  afterwards reads the moved line, and power lines and vegetation keep off it there.
 - **Levels.** The water follows the ground of the line and never rises downstream. A lake takes its level from the
   ground along its outline and from the water that arrives at it.
 - **Beds.** Every reach and lake is dug into the terrain, also where that takes a deep cutting; banks are built up by at
@@ -107,6 +116,7 @@ lines in its log. Without water they are absent.
 | `deepest_cuts` | the deepest place of each of the ten reaches or lakes that cut deepest: `x`, `y`, `depth_m`, `water`, `kind` |
 | `crossings` | for `road` and `rail`: `bridge` (from OpenStreetMap, with a deck laid over the water), `no_bridge` (from OpenStreetMap, but no deck was laid), `added_bridge`, `causeway`, `culvert`, `ford` |
 | `spans` | stretches of reaches that culverts and `tunnel=culvert` runs leave out and fords raise |
+| `spur_moves` | waterways moved off spurs (`reaches`), over how many metres (`metres`) in how many places (`moved`), and the places that stay because of a crossing (`left_crossing`) or because no line within reach gains (`left_no_gain`) |
 
 A reach is named by its OpenStreetMap way, the number of the way's piece and, where a junction cut that again, a second
 number (`123456#0`, `123456#0/1`). A lake is named `osm/way/<id>` or `osm/relation/<id>/<part>`.

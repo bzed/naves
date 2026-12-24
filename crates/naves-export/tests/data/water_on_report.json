@@ -257,6 +257,13 @@
       "water_km": 0.40080460812218954
     },
     "spans": 3,
+    "spur_moves": {
+      "left_crossing": 0,
+      "left_no_gain": 0,
+      "metres": 0.0,
+      "moved": 0,
+      "reaches": 0
+    },
     "streams": {
       "culvert_km": 0.014,
       "streambed_km": 0.0,

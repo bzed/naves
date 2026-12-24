@@ -17,6 +17,7 @@ pub mod crossings;
 pub mod levels;
 pub mod network;
 pub mod pieces;
+pub mod spurs;
 
 use std::collections::{BTreeMap, BTreeSet};
 

@@ -13,6 +13,10 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- **Streams move off spurs** (with the water stage): where OpenStreetMap draws a waterway over a rise of more than 5 m,
+  the line is moved up to 20 m into lower ground where that means a clearly shallower trench, without changing its ends,
+  its confluences or its crossings with roads and railways. The build report counts them (`water.spur_moves`).
+
 - **Roads and water share one bank** (with the water stage, which is still off): a road beside a river or stream is held at
   or above the top of its bank and no higher above it than the slope between them takes, as far as its own limits allow
   (joint height solve only). `road_in_water` says so where it still stands in the water with no bank holding the water

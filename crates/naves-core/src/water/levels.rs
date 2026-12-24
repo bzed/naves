@@ -191,6 +191,18 @@ impl Levels {
     }
 }
 
+/// The bank top of `reach` over `base` as the solve would make it for a water that starts at the level `start`, as knots
+/// in (metres along the reach, height) pairs: the profile before any lake backs it up. `None` for a reach of no samples.
+pub(crate) fn profile_along(
+    reach: &Reach,
+    base: &Heightmap,
+    start: f64,
+) -> Option<Vec<(f64, f64)>> {
+    let mut fit = Fit::of(reach, base)?;
+    fit.solve(start);
+    Some(fit.knots())
+}
+
 /// The water surface and the bank top along every reach of `net`, and the level of every lake, over the terrain `base`,
 /// with what the solve had to give way on: [`Rule::WaterwayUphill`].
 ///

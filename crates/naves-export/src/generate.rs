@@ -107,6 +107,7 @@ use naves_core::water::WATER_CLEARANCE_M;
 use naves_core::water::beds::{BedKind, DeepCut, Moved};
 use naves_core::water::crossings::CrossingCounts;
 use naves_core::water::network::{MovedReach, lines_as_built, moved_reaches};
+use naves_core::water::spurs::SpurMoves;
 use naves_formats::osm::OsmData;
 use serde::Serialize;
 
@@ -1214,13 +1215,45 @@ fn water_in_reading(
         network.lakes.len(),
         started.elapsed().as_secs_f64()
     ));
+    let started = std::time::Instant::now();
+    let (moved_off, spurs) = off_spurs(&network, &read.features, base);
+    progress(&format!(
+        "Water off spurs: {} waterways moved over {:.0} m ({:.2} s)",
+        spurs.reaches,
+        spurs.metres,
+        started.elapsed().as_secs_f64()
+    ));
     Some(WaterIn {
-        network,
+        network: moved_off,
+        drawn: network,
+        spurs,
         findings,
         lake_depth_m,
         features: read.water_features.clone(),
         ford_ways: read.ford_ways.clone(),
     })
+}
+
+/// The reaches of `network` that are drawn across a spur moved into lower ground (water plan Task 8b), keeping the
+/// crossings with the roads and railways of `features`.
+fn off_spurs(
+    network: &naves_core::water::network::FlowNetwork,
+    features: &[Feature],
+    base: &Heightmap,
+) -> (naves_core::water::network::FlowNetwork, SpurMoves) {
+    let _span = tracing::debug_span!("stage.water_spurs").entered();
+    let ways: Vec<&[(f64, f64)]> = features
+        .iter()
+        .filter(|f| matches!(f.kind, FeatureKind::Road { .. } | FeatureKind::Rail { .. }))
+        .map(|f| f.points.as_slice())
+        .collect();
+    naves_core::water::spurs::move_off_spurs(network, &ways, base)
+}
+
+/// The water lines under bridges and dips as they are once the reaches of `input` are off the spurs: what the corridor
+/// step reads and moves on from.
+fn lines_off_spurs(lines: &[WaterLine], input: &WaterIn) -> Vec<WaterLine> {
+    lines_as_built(lines, &moved_reaches(&input.drawn, &input.network))
 }
 
 /// The water lines under the bridges as the build has them: `lines` with the stretches of the reaches of `network` that
@@ -1252,7 +1285,10 @@ fn water_plan(
     let started = std::time::Instant::now();
     let (lines, nodes) = water_line_map(moved);
     let network = input.network.clone().with_lines(&lines, &nodes);
-    let moved = moved_reaches(&input.network, &network);
+    // what follows the water follows it from the line OpenStreetMap draws; what tells of the corridor step's moves
+    // compares with the line the step was given
+    let moved = moved_reaches(&input.drawn, &network);
+    let moved_by_corridor = moved_reaches(&input.network, &network);
     let (levels, mut findings) = naves_core::water::levels::water_levels(&network, base);
     findings.extend(input.findings);
     progress(&format!(
@@ -1276,6 +1312,8 @@ fn water_plan(
         features: input.features,
         ford_ways: input.ford_ways,
         moved,
+        moved_by_corridor,
+        spurs: input.spurs,
     }
 }
 
@@ -2882,6 +2920,8 @@ pub struct WaterReport {
     pub crossings: CrossingsReport,
     /// How many stretches of reaches the culverts and the `tunnel=culvert` runs leave out, and the fords raise.
     pub spans: usize,
+    /// The waterways moved off a spur they were drawn across.
+    pub spur_moves: SpurMoves,
 }
 
 /// What of the carve the report needs: the plan outlives the carved terrain.
@@ -2906,6 +2946,7 @@ impl WaterReport {
         };
         let beds = plan.beds.as_ref();
         WaterReport {
+            spur_moves: plan.spurs.clone(),
             rivers: km(WaterClass::River),
             streams: km(WaterClass::Stream),
             creeks: km(WaterClass::Creek),
@@ -2967,6 +3008,12 @@ impl WaterReport {
             of(self.crossings.rail),
             self.spans
         ));
+        let spurs = &self.spur_moves;
+        lines.push(format!(
+            "Water measures: {} waterways moved off spurs over {:.0} m; {} places stay for a crossing, {} have no line \
+             within reach that gains",
+            spurs.reaches, spurs.metres, spurs.left_crossing, spurs.left_no_gain
+        ));
         lines
     }
 }
@@ -2976,6 +3023,10 @@ impl WaterReport {
 pub struct WaterIn {
     /// The flow network of the waterways, over the terrain the beds are dug into.
     pub network: naves_core::water::network::FlowNetwork,
+    /// The network as it is drawn, before [`move_off_spurs`](naves_core::water::spurs::move_off_spurs).
+    pub drawn: naves_core::water::network::FlowNetwork,
+    /// What that move did.
+    pub spurs: SpurMoves,
     /// What [`flow_network`](naves_core::water::network::flow_network) could not take: a way in a tunnel, a reach it
     /// turned.
     pub findings: Vec<Violation>,
@@ -3017,9 +3068,13 @@ pub struct WaterPlan {
     beds: Option<BedFigures>,
     /// The crossings by kind, counted once the bridges are built.
     crossing_counts: CrossingsReport,
-    /// The reaches the corridor step moved, with where they were drawn and where they were built: what the surroundings
-    /// of the power lines and the vegetation follow.
+    /// The reaches that are built off the line they are drawn on, moved off a spur or by the corridor step, with both
+    /// lines: what the surroundings of the power lines and the vegetation follow.
     pub moved: Vec<MovedReach>,
+    /// The reaches the corridor step moved, from the line it was given.
+    moved_by_corridor: Vec<MovedReach>,
+    /// What the move off the spurs did, for the report.
+    spurs: SpurMoves,
 }
 
 impl WaterPlan {
@@ -3256,6 +3311,9 @@ fn plan_roads_from(
         ..
     } = {
         let _span = tracing::debug_span!("stage.fitted_graph").entered();
+        let off_spurs = water_in
+            .as_ref()
+            .map(|input| lines_off_spurs(bridge_water, input));
         fitted_graph_switched(
             features,
             catalog,
@@ -3264,7 +3322,7 @@ fn plan_roads_from(
             &water_test(lakes, frame),
             water,
             lots,
-            bridge_water,
+            off_spurs.as_deref().unwrap_or(bridge_water),
             switches,
             rail_options,
             water_in.as_ref().map(|input| &input.network),
@@ -10566,10 +10624,13 @@ pub(crate) fn generate_in_pool(
         corridor_findings.extend(earthwork_findings(report, &pieces, &roads.net.roads));
         if let Some(plan) = roads.water.as_ref() {
             let ground = roads.conformed.as_ref().unwrap_or(&empty);
-            corridor_findings.extend(moved_channel_findings(&plan.moved, &|(x, y)| {
-                f64::from(base.sample(x, y).height)
-                    - f64::from(ground.heightmap.sample(x, y).height)
-            }));
+            corridor_findings.extend(moved_channel_findings(
+                &plan.moved_by_corridor,
+                &|(x, y)| {
+                    f64::from(base.sample(x, y).height)
+                        - f64::from(ground.heightmap.sample(x, y).height)
+                },
+            ));
         }
         if !corridor_findings.is_empty() {
             violations.append(&mut corridor_findings);
@@ -10952,6 +11013,8 @@ mod tests {
         let catalog = naves_core::catalog::testing::synthetic_catalog();
         let plan = water_plan(
             WaterIn {
+                drawn: network.clone(),
+                spurs: SpurMoves::default(),
                 network,
                 findings: Vec::new(),
                 lake_depth_m: 3.0,
@@ -11031,6 +11094,72 @@ mod tests {
         plan.network.reaches[0].culverts = vec![(0.0, 1.0)];
         let (ties, told) = places(&plan);
         assert!(ties.is_empty() && told.is_empty(), "{ties:?} {told:?}");
+    }
+
+    /// A stream drawn over a spur: the plan builds it round the spur, what follows the water sees it moved from where
+    /// it is drawn, so do the lines under the bridges, and nothing of it is the corridor step's move.
+    #[test]
+    fn a_stream_moved_off_a_spur_is_moved_for_every_reader_but_the_corridor_step() {
+        let size = 101_u16;
+        let mut h = Vec::new();
+        for row in 0..size {
+            for col in 0..size {
+                let (x, y) = (f64::from(col) * 4.0, f64::from(row) * 4.0);
+                let spur = 15.0 * (1.0 - ((x - 200.0) / 40.0).hypot((y - 200.0) / 14.0)).max(0.0);
+                #[expect(clippy::cast_possible_truncation, reason = "test heights")]
+                h.push((100.0 - 0.01 * x + spur) as f32);
+            }
+        }
+        let base = Heightmap {
+            size: u32::from(size),
+            cell_m: 4.0,
+            h,
+        };
+        let drawn_line = vec![(20.0, 200.0), (380.0, 200.0)];
+        let stream = Feature {
+            id: "osm/way/1/0".to_owned(),
+            way_id: 1,
+            source: naves_core::features::Source::Osm,
+            kind: naves_core::features::FeatureKind::Waterway {
+                class: naves_core::corridor::WaterClass::Stream,
+                width_m: None,
+                culvert: false,
+                tunnel: false,
+                intermittent: false,
+            },
+            points: drawn_line.clone(),
+            nodes: vec![11, 12],
+        };
+        let drawn = naves_core::water::network::flow_network(&[stream], &[], &base).0;
+        let (network, spurs) = off_spurs(&drawn, &[], &base);
+        assert_eq!(spurs.reaches, 1, "{spurs:?}");
+        let input = WaterIn {
+            network,
+            drawn,
+            spurs,
+            findings: Vec::new(),
+            lake_depth_m: 3.0,
+            features: Vec::new(),
+            ford_ways: BTreeSet::new(),
+        };
+        let under = [WaterLine {
+            way: 1,
+            kind: naves_core::features::WaterKind::Stream,
+            points: drawn_line.clone(),
+            width_m: None,
+            intermittent: false,
+        }];
+        let built = lines_off_spurs(&under, &input);
+        assert!(
+            built[0].points.iter().any(|p| (p.1 - 200.0).abs() > 6.0),
+            "{built:?}"
+        );
+        let catalog = naves_core::catalog::testing::synthetic_catalog();
+        let plan = water_plan(input, (&[], &[]), &base, &catalog, &|_| {});
+        assert_eq!(plan.moved.len(), 1);
+        assert_eq!(plan.moved[0].from, drawn_line);
+        assert_eq!(plan.moved_by_corridor.len(), 0);
+        assert_eq!(plan.spurs.reaches, 1);
     }
 
     #[test]
