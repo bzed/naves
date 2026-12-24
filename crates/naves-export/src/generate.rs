@@ -1983,7 +1983,7 @@ fn rail_band_findings(
             } else {
                 format!(
                     "the railway {id} stands {over:.2} m above what the slope to the bank of the water beside it takes at \
-                     ({:.0}, {:.0}): a track track's height is not changed for water",
+                     ({:.0}, {:.0}): a track's height is not changed for water",
                     at.0, at.1
                 )
             },
