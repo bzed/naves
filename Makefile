@@ -9,7 +9,7 @@ export TMPDIR ?= /tmp
 export CARGO_TARGET_DIR ?= $(CURDIR)/target
 
 CARGO = cargo
-# The Python of the tests; it needs scipy for those of models/.
+# The Python of the tests; it needs scipy, numpy and PIL for those of models/.
 PYTHON ?= python3
 LOCKED = --locked
 # cargo-fuzz binaries from prebuilt releases default to a musl target, where sanitizers do not work.
@@ -46,7 +46,7 @@ test:
 	@if [ "$(NAVES_GPU_TESTS)" = 1 ]; then $(CARGO) test --workspace --test gpu $(LOCKED) -- --ignored --test-threads=1 && $(CARGO) test --workspace --bin naves $(LOCKED) -- --ignored gpu_callback --test-threads=1; fi
 	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) -m unittest discover -s tools/ingame-check -p 'test_*.py'
 	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) -m unittest discover -s tools/fastcheck -p 'test_*.py'
-	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) -m unittest discover -s models/plantkit -t models -p 'test_*.py'
+	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) -m unittest discover -s models -p 'test_*.py'
 
 fuzz:
 	@if [ -d fuzz ]; then \

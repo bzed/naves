@@ -107,8 +107,8 @@ def commands(p, libs=None, root="."):
         if doc_sel:
             out.append(["cargo", "test", *doc_sel, "--doc", "--locked"])
     if p.python:
-        for where in (["tools/ingame-check"], ["tools/fastcheck"], ["models/plantkit", "-t", "models"]):
-            out.append(["env", "PYTHONDONTWRITEBYTECODE=1", "python3", "-m", "unittest", "discover", "-s", *where,
+        for where in ("tools/ingame-check", "tools/fastcheck", "models"):
+            out.append(["env", "PYTHONDONTWRITEBYTECODE=1", "python3", "-m", "unittest", "discover", "-s", where,
                         "-p", "test_*.py"])
     if p.docs:
         out.append(["mdbook", "build", "docs/manual"])

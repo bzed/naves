@@ -80,7 +80,7 @@ class AffectedCrates(unittest.TestCase):
                 self.assertTrue(p.python)
                 self.assertFalse(p.workspace)
         cmds = [" ".join(c) for c in fastcheck.commands(plan("models/plantkit/grow.py"))]
-        self.assertTrue(any("unittest discover -s models/plantkit -t models" in c for c in cmds), cmds)
+        self.assertTrue(any("unittest discover -s models " in c for c in cmds), cmds)
 
     def test_a_change_of_a_shipped_model_tests_the_workspace(self):
         for f in ("models/pinus_mugo/built/b_pinusmugo_flat.p3d", "models/pinus_mugo/leaves.rvmat",

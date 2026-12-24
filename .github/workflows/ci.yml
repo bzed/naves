@@ -49,8 +49,8 @@ jobs:
       NAVES_GPU_TESTS: "1"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      # scipy for the Python tests of models/; the package is for the system's Python, so make is told to use it.
-      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends mesa-vulkan-drivers python3-scipy
+      # scipy, numpy and PIL for the Python tests of models/; the packages are for the system's Python, so make is told to use it.
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends mesa-vulkan-drivers python3-scipy python3-numpy python3-pil
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           cache-bin: "false"
