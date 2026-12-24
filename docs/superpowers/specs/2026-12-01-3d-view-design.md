@@ -354,7 +354,8 @@ how to place them), with phase 4:
 
 - `model_info { model }`: in-game name, description, class names, size and footprint, the mod it comes from, the
   ports of a road piece.
-- `model_preview { model, views (from above, from the side, at an angle; default all three), size_px (≤ 1024) }`: PNG
+- `model_preview { model, views (from above, from the side, at an angle; default all three), turn (quarter turns of the
+  camera, to see every side), size_px (≤ 1024) }`: PNG
   renders from `dayzmake-core` (5.0, update), with a labelled metre grid for scale. They need no GPU.
 - `catalog_search` (named in the agent chat design) searches the same fields as the browser (5.1).
 

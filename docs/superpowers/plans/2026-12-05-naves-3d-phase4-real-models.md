@@ -24,7 +24,8 @@ phase 1b's `naves-export::game_files::GameFiles`; `naves-render` (wgpu: BC textu
 5.4 (real models), 5.9, 5.10 (`model_info`, `model_preview`), 7 (phase 4).
 
 **Blocked by:** phase 3 merged (and with it phase 1b, which bumps `dayzmake-core` to 0.7.1 and adds `GameFiles`).
-Tasks 5 (thumbnails only) and 6 need phase 1b alone and can come before phase 3. Readers that are missing in
+Tasks 5 (thumbnails only) and 6 need phase 1b alone and can come before phase 3; Task 6 also needs
+bzed/dayzmake#174 (the turn of the camera) in a release. Readers that are missing in
 dayzmake-core still go there first, not into Náves (design 5.0).
 
 ## Global Constraints
@@ -173,13 +174,20 @@ in approval mode), `crates/naves/src/mcp/guide.md`, agent chat tool list, manual
 - `model_info { model }` → `{ path, name, description, classes, size_m: [l, w, h], footprint, mod, ports? }`: `ports` from the road
   catalog (`PieceCatalog`, by model path: start and end of a piece or a bridge, also the side ports of a junction) as
   `{ x, z, heading_deg }`, the rest from `ModelInfo`. A model that is not in the road catalog has no `ports`.
-- `model_preview { model, views?: ["top" | "side" | "angle"], size_px? (≤ 1024, default 512) }` → PNG images drawn by
+- `model_preview { model, views?: ["top" | "side" | "angle"], turn_deg?: 0 | 90 | 180 | 270 (default 0),
+  size_px? (≤ 1024, default 512) }` → PNG images drawn by
   `dayzmake_core::render` with its decorations (metre grid with labels, ground line, size), in `spawn_blocking`, through
   the same `PictureCache`. `size_px` below 64, the smallest picture of the core, is raised to 64.
+- `turn_deg` turns the camera around the model for every view of the call, so that an agent can see all four sides, for
+  example to find the door of a house before it turns it towards a road. It is the option of
+  `render::RenderOptions` that bzed/dayzmake#174 adds; the plan assumes a released `dayzmake-core` with it
+  (maintainer, 2026-12-24), and this task raises the version to that release. The guide says which side each view
+  shows at 0 and which way the turn goes, as the core documents it.
 
 - [ ] **Step 1: failing tests**: `model_info_returns_the_catalog_fields`, `model_info_of_a_junction_has_its_ports`,
   `model_preview_returns_three_pngs_by_default`,
-  `size_px_is_held_to_64_and_1024`, `an_unknown_model_is_a_tool_error`, `preview_tools_need_no_approval`.
+  `size_px_is_held_to_64_and_1024`, `an_unknown_model_is_a_tool_error`, `a_turn_of_180_shows_the_back`,
+  `a_turn_that_is_not_a_quarter_is_a_tool_error`, `preview_tools_need_no_approval`.
 - [ ] **Step 2–4:** FAIL → implement → PASS; `make fastcheck`.
 - [ ] **Step 5:** Commit `feat: agents can look at models before placing them`.
 
