@@ -24,7 +24,7 @@ use naves_export::build::BuildOutput;
 use naves_export::catalog_read::road_catalog;
 use naves_export::generate::{Generated, Source, generate, read_source};
 use naves_export::imagery_fetch::{FetchRequest, RealHttp, fetch};
-use naves_export::model_catalog::resolve_mods;
+use naves_export::model_catalog::{ModPlaces, resolve_mods};
 use naves_export::osm_import::{ImportOutcome, ImportReport, import_with};
 use naves_export::tools::{GameDirs, Tools};
 use naves_formats::osm::OsmData;
@@ -551,10 +551,22 @@ type CachedHeightmap = Option<Cached>;
 /// The source layer with the project and the OSM copy (its manifest) it was read for.
 type CachedSource = Option<(Project, Option<String>, Arc<Source>)>;
 
+/// What the models of the game and the mods are read from.
+pub struct ModelPlaces {
+    /// The game and the cache.
+    pub dirs: GameDirs,
+    /// Where the project's mods are looked for.
+    pub mods: ModPlaces,
+}
+
+/// Finds [`ModelPlaces`]; the error is the message for the client.
+pub type ModelLocator = Arc<dyn Fn() -> Result<ModelPlaces, String> + Send + Sync>;
+
 /// The project folder of `naves mcp <dir>`, with the cache of what was computed from it.
 pub struct StandaloneHost {
     dir: PathBuf,
     locate_tools: ToolLocator,
+    locate_models: ModelLocator,
     heightmap: tokio::sync::Mutex<CachedHeightmap>,
     /// The source layer and the project it was read for.
     source: tokio::sync::Mutex<CachedSource>,
@@ -671,10 +683,29 @@ fn compute_heightmap(dir: &Path, project: &Project) -> Result<Heightmap, String>
 }
 
 impl StandaloneHost {
+    /// The same host, which finds the game and the mods for the models with `locate_models`: unlike the tools, this
+    /// needs the DayZ game alone.
+    #[must_use]
+    pub fn with_model_places(mut self, locate_models: ModelLocator) -> Self {
+        self.locate_models = locate_models;
+        self
+    }
+
     /// A host for the project in `dir`; `locate_tools` runs when a build starts.
     #[must_use]
     pub fn new(dir: &Path, locate_tools: ToolLocator) -> Self {
+        let tools = Arc::clone(&locate_tools);
+        let locate_models: ModelLocator = Arc::new(move || {
+            tools().map(|tools| ModelPlaces {
+                dirs: GameDirs {
+                    dayz: tools.binarize.dayz,
+                    cache_dir: tools.cache_dir,
+                },
+                mods: tools.mods,
+            })
+        });
         Self {
+            locate_models,
             dir: dir.to_path_buf(),
             locate_tools,
             heightmap: tokio::sync::Mutex::new(None),
@@ -1039,16 +1070,13 @@ impl StandaloneHost {
     /// What the models are read from now: the game and the project's mods, and the mods that are not there.
     async fn models_key(&self) -> Result<(ModelsKey, Vec<String>), String> {
         let dir = self.dir.clone();
-        let locate = Arc::clone(&self.locate_tools);
+        let locate = Arc::clone(&self.locate_models);
         blocking(move || {
             let project = Project::load(&dir).map_err(|e| e.to_string())?;
-            let tools = locate().map_err(|e| format!("The game's models cannot be read: {e}"))?;
-            let (mods, missing) = resolve_mods(&project.mods, &tools.mods);
+            let places = locate().map_err(|e| format!("The game's models cannot be read: {e}"))?;
+            let (mods, missing) = resolve_mods(&project.mods, &places.mods);
             let key = ModelsKey {
-                dirs: GameDirs {
-                    dayz: tools.binarize.dayz,
-                    cache_dir: tools.cache_dir,
-                },
+                dirs: places.dirs,
                 request: ModelRequest {
                     mods,
                     language: crate::user_prefs::load().0.models.language,
@@ -1086,6 +1114,16 @@ impl StandaloneHost {
                     let current = *of == key;
                     let of = of.clone();
                     match done.map_err(|e| format!("internal error: {e}")).flatten() {
+                        // a mod that gave no models may be downloaded in a moment: such a read is not kept
+                        Ok(read) if !read.catalog.unusable().is_empty() => {
+                            *cache = ModelsCache::Empty;
+                            if current {
+                                return Ok(ModelsAnswer {
+                                    read: Some(Arc::new(read)),
+                                    missing,
+                                });
+                            }
+                        }
                         Ok(read) => *cache = ModelsCache::Ready(of, Arc::new(read)),
                         Err(why) => {
                             // the next call tries again

@@ -51,7 +51,7 @@ pub mod osm;
 pub mod roads;
 pub mod terrain;
 use editor::{ViewState, ViewTarget};
-use host::{Host, MapData, MapNeeds, StandaloneHost, ToolLocator, blocking};
+use host::{Host, MapData, MapNeeds, ModelLocator, StandaloneHost, ToolLocator, blocking};
 
 /// Widest picture `render_topdown` returns.
 const MAX_RENDER_WIDTH: u32 = 2048;
@@ -1580,7 +1580,10 @@ impl NavesMcp {
         };
         let road = match road {
             Ok(road) => Some(road),
-            Err(e) if general.is_none() => return Ok(failure(e)),
+            Err(e) if general.is_none() => {
+                missing.insert(0, e);
+                return Ok(failure(missing.join("; ")));
+            }
             Err(e) => {
                 missing.push(e);
                 None
@@ -1941,7 +1944,10 @@ impl ServerHandler for NavesMcp {
 pub async fn serve(dir: &Path) -> anyhow::Result<()> {
     let locate: ToolLocator =
         Arc::new(|| crate::user_prefs::locate_tools().map_err(|e| e.to_string()));
-    let service = NavesMcp::new(Host::Standalone(Box::new(StandaloneHost::new(dir, locate))))
+    let models: ModelLocator =
+        Arc::new(|| crate::user_prefs::locate_models().map_err(|e| e.to_string()));
+    let host = StandaloneHost::new(dir, locate).with_model_places(models);
+    let service = NavesMcp::new(Host::Standalone(Box::new(host)))
         .serve(rmcp::transport::stdio())
         .await
         .map_err(|e| anyhow::anyhow!("cannot start the MCP server: {e}"))?;

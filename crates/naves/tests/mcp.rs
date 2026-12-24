@@ -3007,3 +3007,43 @@ async fn catalog_search_without_the_game_still_finds_the_road_items() {
     let why = found["missing"].as_str().unwrap();
     assert!(why.contains("game"), "{why}");
 }
+
+#[tokio::test]
+async fn catalog_search_of_the_game_needs_no_server() {
+    let f = start_roads(true).await;
+    game_house(&f);
+    std::fs::remove_dir_all(f.fakes.steam.join("steamapps/common/DayZServer")).unwrap();
+    let found = search_models(&f, "fisherman").await;
+    assert_eq!(found["total"], 1, "{found}");
+}
+
+#[tokio::test]
+async fn catalog_search_with_nothing_to_search_says_every_reason() {
+    let f = start_roads(true).await;
+    let common = f.fakes.steam.join("steamapps/common");
+    std::fs::remove_dir_all(common.join("DayZServer")).unwrap();
+    std::fs::remove_dir_all(common.join("DayZ")).unwrap();
+    let answer = call(&f, "catalog_search", json!({"query": "asf1"})).await;
+    assert_eq!(answer.is_error, Some(true), "{}", text(&answer));
+    // why the road pieces are missing, and why the rest is
+    let why = text(&answer);
+    assert!(why.contains("game's models cannot be read"), "{why}");
+    assert!(why.matches("cannot be read").count() >= 2, "{why}");
+}
+
+#[tokio::test]
+async fn a_search_reads_again_a_mod_that_gave_no_models() {
+    let f = start_roads(true).await;
+    game_house(&f);
+    let tent = folder_mod(&f, "camping");
+    // the download is not finished: no archive yet
+    let addons = f.fakes.root.parent().unwrap().join("mods/camping/addons");
+    let archive = std::fs::read(addons.join("content.pbo")).unwrap();
+    std::fs::remove_file(addons.join("content.pbo")).unwrap();
+    let before = search_models(&f, "tent").await;
+    assert_eq!(before["total"], 0, "{before}");
+    std::fs::write(addons.join("content.pbo"), archive).unwrap();
+    let found = search_models(&f, "tent").await;
+    assert_eq!(found["total"], 1, "{found}");
+    assert_eq!(found["models"][0]["path"], tent);
+}

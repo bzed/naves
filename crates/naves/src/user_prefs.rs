@@ -6,7 +6,13 @@
 use std::path::PathBuf;
 
 use naves_core::prefs::{Preferences, config_dir, default_path};
-use naves_export::tools::{GameDirs, ToolError, Tools, locate_game_preferring, locate_preferring};
+use naves_export::model_catalog::ModPlaces;
+use naves_export::tools::{
+    GameDirs, ToolError, Tools, locate_game_preferring, locate_preferring,
+    steam_libraries_preferring,
+};
+
+use crate::mcp::host::ModelPlaces;
 
 use crate::output;
 
@@ -53,4 +59,20 @@ pub fn locate_tools() -> Result<Tools, ToolError> {
 /// As [`locate_game_preferring`].
 pub fn locate_game() -> Result<GameDirs, ToolError> {
     locate_game_preferring(&load().0.tools)
+}
+
+/// [`locate_game`] with the places of the mods, as [`locate_tools`] has them: what the models are read from.
+///
+/// # Errors
+///
+/// As [`locate_game_preferring`].
+pub fn locate_models() -> Result<ModelPlaces, ToolError> {
+    let prefs = load().0;
+    Ok(ModelPlaces {
+        dirs: locate_game_preferring(&prefs.tools)?,
+        mods: ModPlaces::of(
+            &steam_libraries_preferring(&prefs.tools),
+            prefs.models.mods_path,
+        ),
+    })
 }
