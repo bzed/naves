@@ -1,0 +1,664 @@
+<!--
+SPDX-FileCopyrightText: 2026 Bernd Zeimetz <bernd@bzed.de>
+SPDX-License-Identifier: AGPL-3.0-or-later
+-->
+
+# Buildings Implementation Plan
+
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+
+**Goal:** The buildings of OpenStreetMap stand on the map as models of the game that can be entered and looted: farms keep their group, villages and towns
+are rows of houses along small streets, at any horizontal scale.
+
+**Architecture:** `naves-export` reads the building models of the install into a cached catalogue of plain data (`BuildingModel`). `naves-core::buildings` works in two
+steps on that data: `plan` (before the road clean-up) chooses who stays, with which model, and which roads change; `place` (after roads, rails, water and lots) sets the
+buildings and shapes the free ground. `generate.rs` runs both and hands the result to power lines, vegetation, loot and the report.
+
+**Tech Stack:** Rust 1.99, `naves-core`, `naves-export`, `naves`, `dayzmake-core` 0.7.1, `rstar` (already there). A geometry crate only if it passes the review in Task 3.
+
+**Spec:** `docs/superpowers/specs/2026-12-24-buildings-design.md`. "6.x" is one of its sections. Figures: `docs/research/2026-12-24-buildings-study.md`.
+
+## When which part can start
+
+| Part | Tasks | Waits for |
+|---|---|---|
+| A proof in the game | 1, 2 | `model-catalog` merged |
+| B catalogue | 3 to 6 | `model-catalog` merged; Task 2 has no "no" |
+| C small streets | 7 | `railways` merged |
+| D singles, farms, hamlets | 8 to 15 | B and C |
+| E villages and towns | 16 to 21 | D |
+| F switch on | 22 | E, and the maintainer |
+
+Each part is a branch and a pull request of its own. A "no" in Task 2 stops the plan and goes to the maintainer.
+
+## Global Constraints
+
+- `AGENTS.md` in full; test first; `make fastcheck` before every commit, its own return code checked (no pipe); never `make check`; never a bare `git stash`.
+- Every build or test command: `systemd-run --user --scope -q -p MemoryMax=24G -p CPUQuota=400% nice -n 19 ionice -c3 env CARGO_BUILD_JOBS=4
+  CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_INCREMENTAL=0 <cmd>`.
+- `BUILDINGS_ENABLED` and `SMALL_STREETS_ENABLED` are `false` until the maintainer switches them on. While both are off, world, mission and report are byte for byte those of before.
+- Names of existing code are those of `railways` at 266100c9 and `model-catalog` at 99c5189c plus its uncommitted work of 2026-12-24. Look them up again after the merges.
+- No game data in the repository, also not in fixtures or pictures. The tag file holds model paths and our own numbers only. The game install is only read.
+- Main roads (`motorway`, `trunk`, `primary`, `secondary`), railways and water are never moved, narrowed or removed for a building.
+- Lengths are map metres unless "real" is said; real = map / `scale.horizontal`. Buildings and roads are never scaled.
+- **Heights** are of the author's zero. Only `build.rs` (`to_centre`) adds the model's centre. A yaw is clockwise from north; model x points to (cos, −sin), model z to (sin, cos) in (east, north).
+- Random numbers only from `fill::rng::hash_of` with `[buildings] seed` and the building's id. No map iteration order in the output; the same bytes with 1 and 8 threads.
+- The whole stage adds at most 20 s to the build of Berchtesgaden (1:2, `terrain_size` 2048).
+- Wine and Proton only in an own headless sway; never kill a process that is not ours; never change the player's settings.
+
+## Review Focus
+
+1. A project without OpenStreetMap, or with OpenStreetMap but no building on the map: no catalogue is read, no error, a report of zeros (Task 14).
+2. A building at the edge of the map, half outside, or pushed over the edge: nothing written outside the map, no panic (Tasks 8 and 12).
+3. Broken input: a ring that crosses itself, has two corners, no area, or a relation without a closed outer ring: left out and counted, the others are built (Task 8).
+4. Two buildings drawn on each other (a building and its `building:part`, or the same house as way and relation): one house, not two pushed apart (Task 8).
+5. A server install that lacks an archive, or a game update that changes models: the build says which file is missing; the catalogue is rebuilt, and an edit that names a model that is gone is reported, not fatal (Tasks 5 and 13).
+
+## Files
+
+| File | Responsibility |
+|---|---|
+| `crates/naves-core/src/flat.rs` (new) | rectangles in the plane: overlap, gap, push; hull and smallest rectangle |
+| `crates/naves-core/src/buildings.rs` (new) | constants, `BuildingModel`, `BuildingId`, `plan`, `place`, `BuildingReport` |
+| `…/buildings/read.rs`, `group.rs` | OpenStreetMap to `Site`s; groups and roles |
+| `…/buildings/models.rs` | category and model of a site; variety |
+| `…/buildings/network.rs` | road rules 2 to 5: `RoadChanges` |
+| `…/buildings/sides.rs`, `choose.rs` | street sides and foot points; density budget and thinning |
+| `…/buildings/ground.rs` | the height of a building and the ground under it |
+| `…/buildings/space.rs`, `face.rs` | obstacles and distances; which way it faces |
+| `…/buildings/spread.rs`, `rows.rs`, `landmarks.rs` | the three ways to place |
+| `…/buildings/edits.rs` | the user's edits and wanted buildings |
+| `crates/naves-export/src/building_catalog.rs`, `building_catalog/{shape,tags}.rs` (new) | the catalogue from the install; detection; tag file |
+| `crates/naves-export/data/buildings.toml` (new) | our tags |
+| `crates/naves-export/src/building_stage.rs` (new) | what `generate.rs` calls: inputs, fixed ground, objects, surroundings |
+| `crates/naves-export/examples/{building-sheet,building-check}.rs` (new) | contact sheet; the figures of section 8 of the spec |
+| `crates/naves-core/src/{features,netclean,surround,project,validate}.rs`, `edits/objects.rs`, `power/clearance.rs` | small streets, changes, keep-free kinds, settings, findings, "wanted", roofs |
+| `crates/naves-export/src/{generate,build,mission}.rs` | stages, addons, loot, report |
+| `crates/naves/src/{gui,mcp}` | buildings in the editor, bringing one back |
+| `docs/manual/src/buildings.md` (new) | user documentation |
+| `crates/naves-core/tests/{flat,buildings_plan,buildings_roads,buildings_place,buildings_ground}.rs`, `crates/naves-export/tests/{building_catalog,buildings}.rs` | tests |
+
+---
+
+## Part A: proof in the game
+
+### Task 1: Loot and addons for any model of the world
+
+**Files:** modify `naves-export/src/{mission,build}.rs`; test `naves-export/tests/{mission,build}.rs`.
+
+**Interfaces, produces:**
+
+```rust
+// mission.rs — Task 8 of the forest-objects plan has the same types with `loot_groups(world)`; whichever comes second changes to this form, with `proto`
+pub struct LootGroup { pub class: String, pub pos: [f32; 3], pub yaw_deg: f64 }
+/// The objects whose class (`Land_<file name>`, any case) is a group of `mapgroupproto.xml`, sorted by position (x, z, y), then class.
+/// `pos` is the position as written to the world: the model's centre. The class is spelled as in the proto file.
+pub fn loot_groups(world: &[WorldObject], proto: &BTreeMap<String, String>) -> Vec<LootGroup>;
+/// Lower-case name → name as written, of every group of the mission's `mapgroupproto.xml`; empty when there is no such file.
+pub fn loot_classes(server_mpmissions: &Path) -> Result<BTreeMap<String, String>, MissionError>;
+pub fn write_mission(server_mpmissions: &Path, out_dir: &Path, world: &str, spawn: (f32, f32), loot: &[LootGroup]) -> Result<PathBuf, MissionError>;
+// build.rs
+/// The `CfgPatches` class of the archive each model comes from, for the models the user or the building stage placed.
+fn addons_of(files: &GameFiles, models: &BTreeSet<String>) -> Result<BTreeSet<String>, BuildError>;
+```
+
+- Text of an entry: `<group name="…" pos="x y z" rpy="0 0 yaw" a="90 − yaw"/>`, angles wrapped to ±180, six decimals. The yaw comes from the written transform. The study checked this on 17 432 official entries.
+- `addons_of` reads the `config.bin` of the archive of `GameFiles::get(model).pbo`; an archive with several patches gives the first by name. `WorldParts::addons` becomes `BTreeSet<String>`.
+- Loot is written for every world object with a loot class, also those placed by hand. Before this, hand-placed houses had none, so `CHANGELOG.md` gets a line.
+
+- [ ] **Step 1: Failing tests:** `a_house_placed_by_hand_has_a_loot_group` (exact text for yaw 0, 90 and 270; model with centre `[0.5, 3.0, 0.0]`, so the position is off the zero); `a_model_without_a_class_in_the_proto_has_none`; `the_class_is_spelled_as_in_the_proto`;
+  `the_groups_are_sorted`; `a_mission_without_a_proto_file_builds`; `the_addon_of_a_placed_house_is_required` (synthetic archive with patch `Test_Houses`); `a_world_without_placed_models_is_unchanged`.
+- [ ] **Step 2:** `cargo test -p naves-export --test mission --test build -- loot_group addon_of proto`. Expected: does not compile.
+- [ ] **Step 3: Implement. Step 4:** the tests pass.
+- [ ] **Step 5:** `make fastcheck`; docs `project-file.md` (placed models get loot); commit `feat: loot and addons for buildings placed by hand`.
+
+### Task 2: Ten buildings in the game
+
+Nothing here is merged except the note. The project is a copy of `examples/berchtesgaden` in a `mktemp -d /var/tmp/naves-proof.XXXXXX`.
+
+- [ ] **Step 1:** Write `edits/objects.toml` with `[[model]]` entries on a flat meadow near the spawn: two houses, a row house, a church, a barn, a garage, a police station, a shop, a hut and a school, at yaws 0, 30, 90, 180, 270; and one house on a slope of about 10 %. Put
+  a flat terrain shape under half of them. Build, run `naves navmesh`.
+- [ ] **Step 2:** Server and headless client as in `AGENTS.md`, "Testing a built map". For every building answer, with a picture: does it stand at its yaw; does no ground show inside; does a door open and close (the player in front of it, `NavesCam` teleport); is there loot; does an infected walk through the door (navmesh).
+- [ ] **Step 3: Loot over time.** Let the server run 4 h with the player in place, count the loot items within 30 m of each building every 30 min from the server's object list. Do the same with the same models on vanilla Livonia (stock mission, the nearest building of the same class).
+- [ ] **Step 4:** Note `docs/research/<date>-buildings-proof.md`: a table building × question, the two loot curves, and one verdict each for doors, loot, rotation, pad, navmesh. Commit `docs: proof of ten buildings in the game`.
+- [ ] **Step 5: Decide.** Doors, rotation or loot "no": stop, tell the maintainer. Loot under half of Livonia's: economy files for the map become a task of their own before Task 22.
+
+---
+
+## Part B: the catalogue
+
+### Task 3: Rectangles in the plane
+
+**Files:** create `naves-core/src/flat.rs`; modify `lib.rs`; test `naves-core/tests/flat.rs`.
+
+**Interfaces, produces:**
+
+```rust
+pub type Point = (f64, f64);
+/// A turned rectangle; `along` is the unit vector of the long side.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Rect { pub centre: Point, pub along: Point, pub half: (f64, f64) }
+impl Rect {
+    pub fn corners(&self) -> [Point; 4];
+    pub fn grown(&self, by: f64) -> Rect;
+    pub fn contains(&self, p: Point) -> bool;
+    /// Distance from the outline, 0 inside.
+    pub fn distance(&self, p: Point) -> f64;
+}
+/// How far `a` must move to be `gap` from `b`, and the unit direction (away from `b`); None when they are that far apart.
+pub fn push(a: &Rect, b: &Rect, gap: f64) -> Option<(f64, Point)>;
+pub fn hull(points: &[Point]) -> Vec<Point>;                     // counter-clockwise, no point twice; empty under 3
+pub fn smallest_rect(points: &[Point]) -> Option<Rect>;          // smallest area; None for no area
+```
+
+- `push` tests the four side directions of both rectangles and takes the smallest penetration (separating axes), as in the study's prototype.
+- **Crate first:** review `geo` (hull, `MinimumRotatedRect`, boolean operations) and `parry2d` as `AGENTS.md` asks. `push` is ours either way. The commit message has the result; if one passes, `hull` and `smallest_rect` wrap it.
+
+- [ ] **Step 1: Failing tests:** `two_rects_10_apart_need_no_push`; `an_overlap_is_pushed_along_the_shorter_way` (two 10 × 4 rectangles, 3 m overlap: 3 + gap); `a_turned_rect_is_pushed_square_to_its_side`; `the_smallest_rect_of_a_turned_house`; `a_line_has_no_rect`; `not_a_number_gives_none`;
+  property test `after_the_push_they_are_the_gap_apart` (tolerance 1e-6) on random pairs.
+- [ ] **Step 2–5:** fails to compile; implement; passes; `make fastcheck`; commit `feat: turned rectangles in the plane`.
+
+### Task 4: Outline, foundation and entrances of a model
+
+**Files:** create `naves-export/src/building_catalog/shape.rs`, `naves-core/src/buildings.rs` (types only); test `naves-export/tests/building_catalog.rs`.
+
+**Interfaces, produces:**
+
+```rust
+// naves-core::buildings — plain data, serde; lengths in the author's frame, x and z of the plane, y up, zero = the author's zero
+pub enum EntranceKind { Door, Opening }
+pub struct Entrance { pub at: Point, pub dir: Point /* out of the house, unit */, pub width: f64, pub sill: f64, pub stairs: bool, pub kind: EntranceKind }
+pub struct Shape { pub rect: Rect, pub outline: Vec<Point> /* convex */, pub height: f64, pub depth: f64 /* foundation below the zero, >= 0 */,
+    pub floor: Option<f64> /* lowest floor */, pub entrances: Vec<Entrance>, pub enterable: bool }
+// naves-export::building_catalog::shape
+pub struct Meshes { pub collision: OdolMesh, pub roadway: Option<OdolMesh>, pub lift: f32 /* centre.y when auto-centred */ }
+pub fn meshes(bytes: &[u8]) -> Result<Option<Meshes>, String>;    // None: no collision mesh
+pub fn shape_of(m: &Meshes) -> Option<Shape>;                     // None: no body between 0.3 and 2.5 m, or under 9 m² or 1.8 m
+```
+
+The method is that of the study (section 3); its values:
+
+1. `y += lift`. Parts: selections `Component…`; a part belongs to a door when over half of its points are in a selection matching `^(doors?|gate|vrata|dvere)[_a-z]*\d*$` (any case).
+2. Outline: the convex hulls (x, z) of all parts that are no door and reach between 0.3 and 2.5 m, joined; `outline` is the hull of that, `rect` its `smallest_rect`.
+3. A grid of 0.15 m (0.25 m when the box with 3 m margin is 4000 m² or more). Blocked at height `h`: the slices of all parts, **doors shut**, at `h + 0.6` and `h + 1.2`. *Outside* is what a flood from the grid's corner reaches.
+4. **Door**: a door selection at least 1.4 m high and 0.5 m wide. Sample both sides at 0.5, 0.75 and 1.0 m, in the middle and at ±0.3 of the width. More than 60 % outside on exactly one side: an entrance towards that side. On both sides: a gate, no entrance. On neither: an inner door.
+5. **Opening**: floor (roadway triangles, |normal.y| > 0.7, height −0.4 to 1.6 m) with a roof above (slices 2.4 to 6.5 m over the floor), reached by the flood with all doors shut, and the edge to the open at least 0.8 m wide. `dir` points to the open side.
+6. `stairs`: roadway outside the outline within 2 m of the entrance, at least 0.15 m above the zero and lower than the sill. `enterable`: an entrance whose inner side has floor within 1.5 m.
+
+- [ ] **Step 1: Failing tests** with synthetic models (a helper `house(walls, doors, floor)` that builds meshes from boxes): `a_door_faces_out`; `two_doors_on_two_sides`; `an_inner_door_is_no_entrance`; `an_open_side_is_an_opening`; `a_porch_is_no_opening_into_the_house`; `a_locked_block_has_no_entrance`;
+  `stairs_are_seen` (sill 0.9 m); `the_foundation_is_depth_not_height`; `an_auto_centred_model_is_lifted`; `a_garden_gate_is_no_entrance`; `a_mesh_with_a_bad_index_is_an_error`; `not_a_number_is_an_error`.
+- [ ] **Step 2–5:** fails to compile; implement; passes; `make fastcheck`; commit `feat: read outline and entrances of a building model`.
+- [ ] **Step 6:** Ignored test `the_install_has_the_studys_entrances` (`needs the DayZ Server`): of the models with the study's name filter, 314 ± 5 have an outside door, 182 ± 10 only an opening; `village_pub` has three entrances. Run it once; a difference is looked into, not waved through.
+
+### Task 5: The catalogue and its tags
+
+**Files:** create `naves-export/src/building_catalog.rs`, `building_catalog/tags.rs`, `data/buildings.toml`, `fuzz/fuzz_targets/building_tags_parse.rs`; modify `naves-core/src/buildings.rs`, `REUSE.toml`; test `tests/building_catalog.rs`, `tests/fuzz_seeds.rs`.
+
+**Interfaces, produces:**
+
+```rust
+// naves-core::buildings
+pub enum Category { House, RowHouse, Apartment, Shop, Office, Hotel, Church, Chapel, School, Hospital, FireStation, Police, Barn, Stable, Greenhouse,
+    Workshop, Warehouse, Industrial, Garage, Shed, Hut, Station, Special }
+pub enum Style { City, Village, Rural, Any }
+pub struct BuildingModel { pub path: String /* lower case, `\` */, pub shape: Shape, pub category: Category, pub style: Style, pub weight: f64, pub storeys: u8, pub usage: Vec<String>, pub loot: bool }
+// naves-export
+pub struct BuildingCatalog { /* sorted by path */ }
+impl BuildingCatalog {
+    /// From the cache, else read from the server install. `cache_dir`: `Tools::cache_dir`.
+    pub fn open(server: &Path, cache_dir: &Path) -> Result<BuildingCatalog, BuildingCatalogError>;
+    pub fn models(&self) -> &[BuildingModel];
+    pub fn get(&self, path: &str) -> Option<&BuildingModel>;     // any case, `/` or `\`
+    pub fn warnings(&self) -> &[String];
+}
+pub fn parse_tags(text: &str) -> Result<Tags, BuildingCatalogError>;
+```
+
+- **Which models**: `dz\structures…` of the base game's archives, through `GameFiles::open(server, &[])`; `structures_bliss` (Livonia) included, Sakhal and Nasdara left out; not `_dam` or `_snow` names; no walls, roads, rail, ruins, signs, wrecks, furniture, bridges, lamps, poles, tanks, containers (the study's filter `BAD` of folder and name parts, as a table in the code), rectangle side at most 150 m.
+- **Tag file**: `[model."<path>"]` with optional `category`, `style`, `weight` (0 to 10, default 1), `storeys`, `exclude`, `entrances` (replace the found ones). Unknown key, unknown category, a path not lower case or refused by `check_model_path`: an error with the line. A tagged model the install lacks: a warning. At most 5000 entries.
+- **Category without a tag**, first that fits: model property `map` (`house`, `church`, `chapel`, `hospital`, `busstop` → Special…), then folder and name (`church`, `chapel`, `barn`, `cowshed`/`stable`, `greenhouse`, `garage`, `shed`, `hut`, `school`, `hospital`/`health`, `police`, `firestation`, `hotel`, `shop`/`store`/`market`/`pub`, `office`, `warehouse`,
+  `workshop`, `industrial`, `rail`+`station`), then folder `residential\houses`: `House`, over 250 m² or 4 storeys `Apartment`. Else `Special`. `storeys = max(1, round((height − 1.5) / 2.9))`.
+- **Cache**: `<cache>/buildings/catalog.json`, with `cached`/`write_cache`; key = file list of the archives with size and time, the hash of `mapgroupproto.xml`, the hash of the tag file, `EPOCH: u32`. A damaged cache is rebuilt.
+- Reading runs in chunks of 60 files over `rayon` and keeps the order. A model that cannot be read is a warning.
+
+- [ ] **Step 1: Failing tests** on a synthetic install: `the_cache_is_used_the_second_time`; `a_changed_archive_rebuilds_it` and `a_changed_proto_rebuilds_it` and `a_changed_tag_file_rebuilds_it`; `a_missing_archive_folder_names_it` (Review Focus 5); `a_damaged_model_is_a_warning`; `a_tag_wins_over_the_rule`;
+  `an_excluded_model_is_not_there`; `the_damaged_and_snow_variants_are_left_out`; `an_unclear_model_is_special`; `the_order_does_not_depend_on_threads`; `the_shipped_tag_file_parses`; `an_unknown_category_names_the_line`.
+- [ ] **Step 2–5:** fails; implement; passes; seeds for the fuzz target run in `make test`; `make fastcheck`; commit `feat: a catalogue of the game's buildings`.
+
+### Task 6: The contact sheet and the tags
+
+**Files:** create `naves-export/examples/building-sheet.rs`; fill `data/buildings.toml`.
+
+- [ ] **Step 1:** `building-sheet <out.html>` writes, per model that is not `Special`, an inline SVG from above in one scale: the collision triangles as grey lines, rectangle, zero, and per entrance an arrow (doors blue, openings orange) with the sill height; name, category, style, storeys, usage, size. Sorted by category and size. It
+  draws from the collision mesh, so it needs no client. Nothing of it is committed.
+- [ ] **Step 2:** Look at all models of the sheet that are used on Livonia or Chernarus (356 in the study). Correct in the tag file: wrong or missing entrances (`barn_metal_big` in both colours, `boathouse`, `city_stand_news2`, `slum_house2`, `lighthouse`, the open sheds), wrong categories, `row_house` for the town houses that stand wall to wall, `exclude` for what
+  should never be chosen.
+- [ ] **Step 3:** Test `every_category_that_is_chosen_has_a_model` (ignored, needs the server): each category except `Special` and `Station` has at least one enterable model or is named in the neighbour table of Task 9.
+- [ ] **Step 4:** Give the maintainer the sheet's path. `make fastcheck`; commit `feat: tags of the building models`.
+
+---
+
+## Part C: small streets
+
+### Task 7: Residential streets become small
+
+**Files:** modify `naves-core/src/features.rs`, `naves-export/src/generate.rs` (`Stages.small_streets`, `DEFAULT` from the constant); create `naves-export/examples/building-check.rs` with the subcommand `streets`; test `naves-core/tests/buildings_roads.rs`, `naves-export/tests/generate.rs`; docs `project-file.md`, `CHANGELOG.md`.
+
+**Interfaces, produces:**
+
+```rust
+// features.rs
+pub const SMALL_STREETS_ENABLED: bool = false;
+/// 6.6 rule 1: the `City` roads become `Asf3`. Bridges and roundabouts too; a road with `naves:keep` stays.
+pub fn small_streets(features: &mut [Feature]);
+```
+
+`classify` is not changed: the editor and the lot rules see the same classes; `generate` calls `small_streets` on `read.features` when the switch is on. `living_street`, `residential` and `service` are all that is `City`.
+
+- [ ] **Step 1: Failing tests:** `residential_living_and_service_become_asf3`; `tertiary_and_above_are_unchanged`; `a_kept_road_keeps_its_width`; `a_car_park_on_a_small_street_stays_paved` (lot surface equal with and without); `switched_off_the_features_are_equal`.
+- [ ] **Step 2–4:** fails; implement; passes.
+- [ ] **Step 5: Measure before anything is switched on.** `building-check streets <project>` plans the roads twice and prints: junction pieces by kind, overlays, findings by rule, components, length by family, with and without. Run it on Berchtesgaden (2048). Expected: the `city`/`city` crossroads pieces are gone and become overlays; no more components; findings by rule not above before + 5 %. More is looked into here.
+- [ ] **Step 6: In the game** with `tools/ingame-check`: a crossroads of two small streets, a T, a small street at a main road, a roundabout; before and after. Note `docs/research/<date>-small-streets.md` with the table and the maintainer's verdict; pictures stay outside the repository.
+- [ ] **Step 7:** `make fastcheck`; commit `feat: residential streets as small roads (switched off)`. The maintainer decides on this switch by itself.
+
+---
+
+## Part D: singles, farms and hamlets
+
+### Task 8: Reading, grouping, settings
+
+**Files:** create `buildings/read.rs`, `buildings/group.rs`; modify `buildings.rs`, `project.rs`; test `naves-core/tests/buildings_plan.rs`, `tests/project.rs`; docs `project-file.md`.
+
+**Interfaces, produces:**
+
+```rust
+// project.rs: table [buildings], deny_unknown_fields
+pub struct BuildingSettings { pub enabled: bool /*true*/, pub density: f64 /*0.155, 0..=0.4*/, pub seed: u64 /*0, at most i64::MAX*/ }
+// buildings.rs
+pub const BUILDINGS_ENABLED: bool = false;
+pub const BUILDING_PRESET: &str = "building";
+/// Way before relation, then the number. Object id: `building/way/<n>/0`, `building/relation/<n>/0`.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
+pub enum BuildingId { Way(i64), Relation(i64) }
+impl BuildingId { pub fn object(self) -> ObjectId; pub fn of(id: &ObjectId) -> Option<BuildingId>; }
+// read.rs
+/// One building of OpenStreetMap: its real size at its scaled place.
+pub struct Site { pub id: BuildingId, pub rect: Rect /* centre in map metres, sides in real metres */, pub area_m2: f64 /* real */, pub tags: BTreeMap<String, String>, pub around: Option<Landuse>, pub inside: Vec<BTreeMap<String, String>> }
+pub enum Landuse { Farmyard, Industrial, Commercial, Retail, Residential }
+pub struct ReadSites { pub sites: Vec<Site> /* by id */, pub skipped: SkippedSites { pub small: usize, pub kind: usize, pub broken: usize, pub outside: usize, pub double: usize } }
+pub fn read_sites(osm: &OsmData, frame: &MapGeo, scale: &Scale) -> ReadSites;
+// group.rs
+pub enum GroupKind { Single, Farm, Village, Town }
+pub enum Role { Landmark, Main, Outbuilding }
+pub struct Group { pub kind: GroupKind, pub members: Vec<usize> /* into sites, by id */ }
+pub fn groups(sites: &[Site], scale: &Scale) -> Vec<Group>;       // in the order of the lowest id
+pub fn roles(sites: &[Site], groups: &[Group], scale: &Scale) -> Vec<Role>;
+```
+
+- Skipped: under 12 m², `building` = `roof`, `ruins`, `carport`, `service`, `construction`, `no`; rings without area or that cross themselves; centre outside the map. The rectangle is `smallest_rect` of the ring, both sides multiplied by √(area / rectangle area).
+- **Double**: of two sites where one's rectangle holds the other's centre and they overlap by 60 % of the smaller one, the smaller goes; equal areas: the higher id. `building:part` without `building` is no site.
+- `inside`: tags of nodes and areas with `shop`, `office`, `amenity`, `tourism`, `craft` in the ring. `around`: the smallest landuse area that holds the centre.
+- Groups: centres within 55 m **real**, directly or through others (`rstar`, union-find). 1 or 2 single, 3 to 8 farm, 9 to 60 village, over 60 town. Roles by 6.3 point 3; "larger building beside" is within 25 m real in the same group.
+
+- [ ] **Step 1: Failing tests:** `the_borders_of_the_group_sizes` (2, 3, 8, 9, 60, 61); `the_group_does_not_depend_on_the_scale`; `an_l_shaped_house_keeps_its_area`; `a_roof_and_a_shed_of_11_m2_are_left_out`; `broken_rings_are_counted_and_the_rest_is_read` (Review Focus 3); `a_house_and_its_part_are_one` and `a_way_and_a_relation_on_each_other_are_one`
+  (Review Focus 4); `a_house_across_the_map_edge` (Review Focus 2: centre inside is read, centre outside not); `a_way_and_a_relation_with_one_number_differ`; `a_church_is_a_landmark`; `a_garage_and_a_small_house_beside_a_larger_one_are_outbuildings`; `a_lone_hut_of_30_m2_is_a_main_building`; `the_order_of_the_input_does_not_count`; `density_over_0_4_is_an_error`.
+- [ ] **Step 2–5:** `cargo test -p naves-core --test buildings_plan`: does not compile; implement; passes; `make fastcheck`; commit `feat: read and group the buildings of OpenStreetMap`.
+
+### Task 9: Category and model
+
+**Files:** create `buildings/models.rs`; test `buildings_plan.rs`.
+
+**Interfaces, produces:**
+
+```rust
+pub struct ModelSet<'a> { /* models by category, sorted by path */ }
+impl<'a> ModelSet<'a> { pub fn new(models: &'a [BuildingModel]) -> ModelSet<'a>; }
+pub fn category(site: &Site, group: GroupKind, role: Role, first_on_farm: bool, touches: bool) -> Category;
+/// Rules 1 to 4 and 6 of 6.5, looking only at the site itself. None: no category has a model.
+pub fn provisional<'a>(site: &Site, category: Category, set: &ModelSet<'a>, seed: u64) -> Option<&'a BuildingModel>;
+/// Rule 5, over the chosen sites in the order of their ids.
+pub fn vary<'a>(chosen: &[(usize, &'a BuildingModel)], sites: &[Site], set: &ModelSet<'a>, seed: u64) -> Vec<&'a BuildingModel>;
+/// The next smaller model of the category (area), for a landmark that does not fit; or the next with fewer storeys, for a site without a height.
+pub fn smaller<'a>(than: &BuildingModel, set: &ModelSet<'a>) -> Option<&'a BuildingModel>;
+pub fn shorter<'a>(than: &BuildingModel, set: &ModelSet<'a>) -> Option<&'a BuildingModel>;
+```
+
+- Category in the order: own tags (`building`, `amenity`, `shop`, `tourism`, `historic`, `man_made`), `inside`, `around`, then group and size (6.5 rule 1). `farm_auxiliary` and `cowshed`: Stable from 150 m², `barn`: Barn. On a farm the others are Barn from 120 m², Stable never by size, Shed below 60 m², Workshop between.
+- Score, higher wins: size match `1 − (|ln(L/l)| + |ln(W/w)|)`, weight 4; storeys equal to `building:levels` 1, one off 0.5; enterable 1; loot 0.5; the whole times the tag's `weight`. Difference under 1e-9 is a tie: smaller `hash_of(seed, ["building", id, path])`.
+- Fit 0.7 to 1.25 for both sides; long with long. None fits: nearest size of the category; empty category: this table, then None. RowHouse→House, Apartment→House, Office→Shop→House, Hotel→Apartment, Chapel→Church→Hut, School→Office, Hospital→School, FireStation→Garage, Police→Office, Stable→Barn, Greenhouse→Shed, Workshop→Warehouse→Barn,
+  Industrial→Warehouse, Garage→Shed, Hut→Shed, Station→None.
+- `vary`: a model of one of the three nearest already done sites is taken only if no other scores and is within 10 % of the provisional length and width. RowHouse and landmarks are left alone.
+
+- [ ] **Step 1: Failing tests:** `each_tag_of_the_table`; `yes_in_a_village_is_a_house_and_above_250_m2_an_apartment_house`; `the_first_building_of_a_farm_is_the_house`; `touching_town_houses_are_row_houses`; `a_shop_inside_makes_a_shop`; `a_long_house_gets_a_long_model`; `nothing_fits_takes_the_nearest_size`;
+  `an_empty_category_uses_its_neighbour_and_then_none`; `special_is_never_chosen`; `the_choice_does_not_depend_on_the_order`; `another_seed_gives_other_ties`; `neighbours_differ_when_a_similar_model_exists`; `vary_keeps_the_size_within_10_percent`.
+- [ ] **Step 2–5:** as before; commit `feat: choose a model for a building`.
+
+### Task 10: Roads that change with the buildings
+
+**Files:** create `buildings/network.rs`; modify `naves-core/src/netclean.rs` (only to share `rebuilt`), `naves-export/src/generate.rs` (`fitted_graph_switched` and its callers get `changes: &RoadChanges`); test `naves-core/tests/buildings_roads.rs`.
+
+**Interfaces, produces:**
+
+```rust
+pub enum RoadRule { FarmRoad, ServiceRoad, Driveway, NarrowBlock }
+pub enum Change { Gravel, Remove, /// Keep only this part, in metres along the stretch.
+    Cut { from_m: f64, to_m: f64 } }
+/// By the stretch ids of `build_graph(features)`.
+pub struct RoadChanges { pub stretches: BTreeMap<String, (RoadRule, Change)>, /// Driveway features: the length that stays, from the road.
+    pub driveways: BTreeMap<String, f64> }
+/// Right after `build_graph`/`split_rails`, before anything else reads the graph. Changes that name no stretch are ignored.
+pub fn apply(graph: &RoadGraph, changes: &RoadChanges) -> RoadGraph;
+pub enum StreetClass { Service, LivingStreet, Residential, Unclassified, Tertiary, Track, Main }    // Ord: least important first
+/// By way id, from the `highway` tags after the user's way edits. A stretch has the highest class of its ways (`Stretch::made_of`).
+pub fn street_classes(ways: &OsmWays) -> BTreeMap<i64, StreetClass>;
+pub struct Served<'a> { pub sites: &'a [Site], pub groups: &'a [Group], pub chosen: &'a [bool], pub classes: &'a BTreeMap<i64, StreetClass> }
+pub fn farm_roads(graph: &RoadGraph, served: &Served, exempt: &dyn Fn(&Stretch) -> bool, out: &mut RoadChanges);
+pub fn service_roads(graph: &RoadGraph, served: &Served, exempt: &dyn Fn(&Stretch) -> bool, out: &mut RoadChanges);
+pub fn driveways(features: &[Feature], served: &Served, out: &mut RoadChanges);
+/// Never changed: held by the user, bridge, tunnel, roundabout, main road; inside a lot, or as near to one as `lot::paving::beside` looks
+/// (`core_reach_m(half width, cell) + cell`).
+pub fn exempt(lots: &[LotArea], cell_m: f64) -> impl Fn(&Stretch) -> bool;
+```
+
+- `apply` rebuilds the crossings; a cut end gets a new node id like the lot step's cut access; two stretches that meet in a plain node after a removal stay two (the clean-up handles that). It is the identity for empty changes.
+- **Farm road**: a `service`, `residential` or `unclassified` stretch with a farm's building nearest to it, that ends there: without it, what lies on its far side from the group's main road (highest rank, then longest) holds only stretches that serve this group or nothing. The class comes from `street_classes`, because after Task 7 a residential and a tertiary road have the same family and may be one stretch.
+- **Service road** (groups of 3 and more): stays when it is the nearest road (not a driveway, 40 m real from the wall) of a chosen building, when a lot is within `exempt`'s reach, or when its removal grows `netclean::components`. Dead ends are cut 2 m behind the foot point of the last building they serve. Judged in the order of stretch ids, on the graph with the removals so far.
+- **Driveways** of dropped buildings go; one that passes a chosen building ends at that building's foot point here and at the wall in Task 14.
+
+- [ ] **Step 1: Failing tests:** for each rule one case that applies and one that must not: `a_farm_lane_becomes_gravel`, `a_road_to_the_next_village_stays_paved`; `a_service_road_of_a_dropped_house_goes`, `one_of_a_chosen_house_is_cut_behind_it`, `one_that_joins_two_roads_stays_only_if_needed`; `a_kept_road_is_untouched`; `a_main_road_is_untouched`;
+  `aisles_of_a_farm_car_park_are_untouched` and `the_lot_keeps_its_surface` (`surfaces_with_sources` equal with and without); `a_residential_road_that_is_one_stretch_with_a_tertiary_one_is_no_farm_road`; `a_driveway_ends_at_its_house`; `no_changes_is_the_same_graph`; property test `the_network_never_falls_apart` (random graphs and choices: `components(after) <= components(before)`).
+- [ ] **Step 2–5:** as before; commit `feat: farm roads, service roads and driveways follow the buildings`.
+
+### Task 11: Height and ground
+
+**Files:** create `buildings/ground.rs`; test `naves-core/tests/buildings_ground.rs`.
+
+**Interfaces, produces:**
+
+```rust
+pub const SLOPE: f64 = 1.0 / 1.5;  pub const PAD_M: f64 = 1.5;  pub const MOVE_MAX_M: f64 = 2.5;  pub const MOVE_MAX_LANDMARK_M: f64 = 4.0;
+/// The ground while buildings are placed: for each vertex the heights it may still take.
+pub struct Ground<'a> { /* base: &Heightmap, lo, hi: Vec<f32> */ }
+pub struct Seat { pub zero_m: f64, pub shaped: bool, pub step_m: f64 /* highest entrance step left */, /* the ranges it asks for */ }
+pub enum NoHeight { Fixed /* held ground or a neighbour */, TooMuchEarth }
+impl<'a> Ground<'a> {
+    /// `fixed`: one flag per vertex, in the order of `Heightmap::h`: road, rail, water, lot, or shaped by the user.
+    pub fn new(base: &'a Heightmap, fixed: &[bool]) -> Ground<'a>;
+    pub fn seat(&self, m: &Shape, at: Point, yaw: f64, max_move_m: f64) -> Result<Seat, NoHeight>;
+    /// For what the user put there: never fails; just high enough that no ground shows inside.
+    pub fn seat_anyway(&self, m: &Shape, at: Point, yaw: f64) -> Seat;
+    pub fn take(&mut self, seat: &Seat);
+    pub fn finish(self) -> (Heightmap, EarthReport { pub pads: usize, pub cut_m3: f64, pub fill_m3: f64, pub worst_m: f64 });
+}
+/// On the finished terrain, over every cell the outline touches: ground above the floor, foundation in the air. None: fine.
+pub fn check(hm: &Heightmap, m: &Shape, at: Point, yaw: f64, zero_m: f64) -> Option<GroundFault>;
+```
+
+The bounds are the part the signatures do not settle. With the outline turned to its place, `d(v)` the distance of vertex `v` from the outline and `S` = `SLOPE`:
+
+```text
+up    = 0.3, or floor − 0.02 when the model has a floor and that is less      (no ground inside)
+down  = depth − 0.2                                                           (foundation reaches the ground)
+near an entrance without stairs (2 m in front, over its width): down = min(down, 0.4 − sill)
+wanted range of v for a zero z:  [ z − down − S·e(v),  z + up + S·e(v) ],  e(v) = max(0, d(v) − PAD_M)
+
+1. As it is: from the ground sampled every 0.5 m inside and on the outline (`sample_game`):
+     z in [ max(ground) − up,  min(ground + down) ]. Not empty → z = mean ground, held to it; nothing is shaped.
+2. Else from the vertices of all cells the pad touches, each with its range [lo, hi] (fixed: lo = hi = its height; free: unbounded;
+   under a placed neighbour: that one's range):   z in [ max(lo − up − S·e),  min(hi + down + S·e) ].   Empty → Fixed.
+     z = mean ground, held to it.
+3. New height of a free vertex = base held to the intersection of its range and the wanted range. A move over `max_move_m` → TooMuchEarth.
+   Outwards from the pad, only vertices the slope reaches change; a fixed vertex next to a changed one must lie in its wanted range, else Fixed.
+`take` narrows the ranges; `finish` holds every base height to its final range. So neighbours that touch are solved together.
+```
+
+- In step 2 a neighbour's vertices take part only where the pads touch the same cell. A shape with `depth < 0.2` uses `down = 0` (it stands on the ground, `up` as above).
+
+- [ ] **Step 1: Failing tests** (cells of 4 m and 16 m each): `flat_ground_stays`; `a_gentle_slope_stays_and_the_foundation_covers_it`; `a_steep_slope_gets_a_pad_within_the_slope_limit`; `a_house_beside_a_street_that_climbs_8_percent_stands` (street 7 m, house 10 × 8 m, 4 m from the edge, depth 1.8 m); `at_15_percent_it_has_no_height`;
+  `no_fixed_vertex_moves`; `a_cut_of_3_m_is_refused_and_allowed_for_a_landmark`; `the_step_at_a_door_is_at_most_0_4_m` and `stairs_allow_more`; `two_neighbours_on_a_slope_share_the_ground_between_them`; `no_ground_above_a_low_floor`; `a_users_house_at_15_percent_stands_and_tells_its_step`; `a_house_at_the_map_edge_does_not_panic`;
+  property test `after_finish_check_is_clean` (random terrain, random places: every accepted seat passes `check` with 5 cm tolerance).
+- [ ] **Step 2–5:** as before; commit `feat: the height of a building and the ground under it`.
+
+### Task 12: Room, facing and spreading
+
+**Files:** create `buildings/space.rs`, `face.rs`, `spread.rs`; modify `surround.rs` (`BuiltLine::main`); test `naves-core/tests/buildings_place.rs`.
+
+**Interfaces, produces:**
+
+```rust
+// space.rs
+pub struct Space { /* strips and rings of roads, rails, water, lots, placed models, and the buildings placed so far, in an rstar tree */ }
+impl Space {
+    pub fn new(around: &Surroundings, map_size_m: f64) -> Space;
+    pub fn take(&mut self, rect: Rect, entrances: &[Rect] /* the 2 m in front */, row_house: bool);
+    /// The pushes of what is nearer than its distance; empty: free. Off the map counts as a push back in.
+    pub fn conflicts(&self, rect: &Rect, row_house: bool) -> Vec<(f64, Point)>;
+    pub fn crosses_road(&self, from: Point, to: Point) -> bool;
+}
+// face.rs
+/// The yaws the model can stand at with its walls along `wall`: two when long and short side differ by over 10 % and the real one is long that way, else four.
+pub fn best_yaw(m: &Shape, at: Point, wall: Point, road: Option<Point> /* unit, to the road */, yard: Option<Point>, space: &Space) -> f64;
+// spread.rs
+pub struct Item { pub site: usize, pub wish: Rect, pub reach_m: f64, pub worth: f64 }
+pub enum Fate { At(Point), Dropped }
+pub fn spread(items: &[Item], space: &Space) -> Vec<Fate>;
+```
+
+- Distances (6.7): small road 1.5, main road 3, rail bed 6, water 3, lot 1, building 4 (row houses among themselves 0), placed model 1. They are a table in `space.rs`. `BuiltLine` of a road tells main from small by its half width before Task 7's rule, so `BuiltLine` gets `pub main: bool` (family `Asf1` or `Asf2`), set by `road_surroundings`.
+- `best_yaw`: score of 6.7; ties go to the entrance nearest to the road, then the smaller yaw. Front is within 45° of the way to the road, back within 45° of the opposite.
+- `spread` (the study's): 60 steps, then 25 per round; in a step every item moves by 1.3 × the mean of its pushes, half of each push between two items; then back into `reach_m` around its wish and never across a road. After each round, of the conflicts over 0.3 m left, the item with the least `worth / (1 + sum of pushes)` in each goes unless the one it lost to goes
+  too; at most 60 rounds, after that every item still in conflict goes. `worth`: landmark 1e6, else min(area, 400), farm houses × 3. A dropped item tries its wish again once, on the final state.
+- Reach: farm and single 30 m.
+
+- [ ] **Step 1: Failing tests:** `two_houses_on_each_other_move_apart`; `a_house_on_a_road_moves_to_its_side`; `nobody_crosses_a_road`; `nobody_moves_over_30_m`; `the_shed_goes_before_the_house`; `a_farm_at_1_to_2_keeps_its_five_buildings`; `a_house_pushed_over_the_edge_of_the_map_comes_back_or_goes` (Review Focus 2);
+  `the_door_faces_the_road_not_the_back`; `a_long_barn_keeps_its_direction`; `an_entrance_is_not_put_against_a_wall`; `on_a_farm_the_door_faces_the_yard`; `a_house_keeps_3_m_from_water_and_6_from_a_rail_bed`; property test `no_overlap_is_left` (random groups and roads).
+- [ ] **Step 2–5:** as before; commit `feat: spread buildings where there is room`.
+
+### Task 13: The user's edits and wanted buildings
+
+**Files:** create `buildings/edits.rs`; modify `naves-core/src/edits/objects.rs`, `naves/src/mcp/{objects,mod}.rs`; test `naves-core/tests/{object_edits,buildings_plan}.rs`, seeds of `object_edits_parse`; docs `project-file.md`, `mcp.md`.
+
+**Interfaces, produces:**
+
+```rust
+// edits/objects.rs: [[wanted]] in edits/objects.toml, at most MAX_OBJECT_EDITS, ids from next_id
+pub struct Wanted { pub id: u64, pub object: ObjectId, #[serde(default)] pub by: By }
+impl ObjectEdits { pub fn set_wanted(&mut self, object: ObjectId, by: By) -> Result<u64, EditsError>; /* `delete(id)` removes it */ }
+// buildings/edits.rs
+pub enum UserSite { Put { at: Point, yaw: f64, model: String }, Gone, Wanted }
+pub struct UserSites { pub by_id: BTreeMap<BuildingId, UserSite>, pub orphans: Vec<OrphanedEdit>, pub applied: Vec<ObjectId> }
+pub fn user_sites(edits: &[PinnedEdit], wanted: &[ObjectId], sites: &[Site]) -> UserSites;
+```
+
+- The match is by id alone; model and place of `generated_*` do not count. A moved building keeps the model in `generated_model`; a replaced one stands at `generated_at`, `generated_yaw`, or, if it also was moved, at that place. `Put` runs before everything, `Gone` is not chosen, `Wanted` counts as a landmark in choice and placing.
+- An id without a building in OpenStreetMap: moved and replaced become orphans and objects of their own (`orphan_object`), a deletion is silent, a wanted one is a warning.
+- A model that is not in the catalogue is put with its zero on the ground and no pad; one that is in no archive any more is the existing `ModelError::NotFound` for hand-placed models, softened for building edits to a finding `building_model_missing` and the site is chosen anew (Review Focus 5).
+- MCP: the object edit tool takes `kind: "wanted"`; list and delete show it.
+
+- [ ] **Step 1: Failing tests:** `an_edit_survives_another_model_and_density`; `a_way_and_a_relation_with_one_number_are_not_mixed_up`; `a_deleted_building_is_not_chosen`; `a_wanted_building_is_a_landmark`; `a_wanted_id_that_is_gone_is_a_warning`; `a_model_that_is_gone_is_reported_and_chosen_anew`; `the_file_round_trips_with_wanted`; `a_wanted_id_of_another_preset_is_an_error`;
+  MCP: `a_building_is_wanted_and_unwanted_again`.
+- [ ] **Step 2–5:** as before; commit `feat: edits of buildings, and wanted buildings`.
+
+### Task 14: The stage in the build
+
+**Files:** create `naves-export/src/building_stage.rs`, `docs/manual/src/buildings.md`; modify `buildings.rs`, `generate.rs`, `build.rs`, `naves-core/src/{surround,validate}.rs`, `power/{clearance,poles/search}.rs`, `SUMMARY.md`, `CHANGELOG.md`; test `naves-export/tests/buildings.rs`.
+
+**Interfaces, produces:**
+
+```rust
+// naves-core::buildings
+pub struct PlanInput<'a> { pub sites: &'a ReadSites, pub graph: &'a RoadGraph /* build_graph(features) without the rails */, pub classes: &'a BTreeMap<i64, StreetClass>, pub features: &'a [Feature], pub lots: &'a [LotArea], pub water: WaterTest<'a>,
+    pub models: &'a [BuildingModel], pub user: &'a UserSites, pub settings: &'a BuildingSettings, pub scale: &'a Scale, pub cell_m: f64 }
+pub struct Chosen { pub site: usize, pub model: usize, pub group: usize, pub role: Role }
+pub struct BuildingPlan { pub chosen: Vec<Chosen>, pub groups: Vec<Group>, pub changes: RoadChanges, pub dropped: Vec<(BuildingId, DropReason)> }
+pub fn plan(input: &PlanInput) -> BuildingPlan;
+pub struct PlaceInput<'a> { pub plan: &'a BuildingPlan, pub sites: &'a ReadSites, pub models: &'a [BuildingModel], pub user: &'a UserSites, pub around: &'a Surroundings, pub base: &'a Heightmap, pub fixed: &'a [bool], pub settings: &'a BuildingSettings, pub scale: &'a Scale }
+pub struct PlacedBuilding { pub id: BuildingId, pub model: usize, pub at: Point, pub yaw: f64, pub zero_m: f64, pub moved_m: f64 }
+pub enum DropReason { Density, NoRoom, NoHeight, NoModel, UserDeleted, NotYet /* villages and towns before part E */ }
+pub struct BuildingsBuilt { pub buildings: Vec<PlacedBuilding> /* by id */, pub heightmap: Heightmap, pub dropped: Vec<(BuildingId, DropReason)>, pub violations: Vec<Violation>, pub report: BuildingReport }
+pub fn place(input: &PlaceInput) -> BuildingsBuilt;
+// Stages: pub buildings: bool, pub small_streets: bool;  Generated: pub building_report: Option<BuildingReport>
+```
+
+Where in `generate_in_pool`:
+
+1. `BuildingCatalog::open`, `read_sites`, `user_sites` and `plan` after the lots are read and before `place_roads`. Only when `stages.buildings && project.buildings.enabled` and there is a site. The graph is made from the features **after** `small_streets`, as the build's own graph is, else the stretch ids differ. `place_roads` gets `&plan.changes`; the driveways are cut in `read.features`.
+2. `overrides.edits` of the preset `building` are taken out where those of `power` are; with the stage off they wait in the file with a warning.
+3. `around` is also made for this stage, without the `KeepKind::Building` rings of OpenStreetMap. `place` runs right after it, before the power lines. Its heightmap replaces `heightmap`; no earlier object stands on ground it may change, as roads, rails, water, lots and the outlines of placed models are fixed.
+4. **Fixed ground**: vertices within `conform::core_reach_m` of a road or rail strip, `Dug::water`, lot areas with their shoulder, the held masks of both `apply_terrain_edits` stages and of the fit pads, footprints of placed models. A function `fixed_ground(...) -> Vec<bool>` in `building_stage.rs`.
+5. Placed outlines go into `around` as `KeepKind::Building`, the 2 m in front of entrances as the new `KeepKind::Entrance` (trees and bushes 0 m from its edge), and driveways are cut at the wall before the paths are painted.
+6. Objects: `PlacedObject { id: Some(id.object()), scale: 1.0, … }`, sorted into `objects`, height `zero_m`, pitch 0. Roofs (outline, zero + height) join the power stage as a new input `roofs: &[DeckSurface]` that a wire keeps 1 m above.
+
+- In this part `plan` chooses only singles and farms; bigger groups are `NotYet`, and their roads do not change. `place`: user's buildings, then groups in the order of their lowest id: landmarks of the group as items with their worth, `spread`, `best_yaw`, `Ground::seat`. No height: the nearest free place within reach, tried on rings of 2 m and 16 directions, then
+  `shorter`, then `NoHeight`.
+- Findings (`Rule`): `landmark_dropped`, `building_no_free_entrance`, `building_pad_at_limit` (over 2 m of the 2.5), `building_category_without_model`, `building_model_missing`, `building_step` (a user's building with a step over 0.4 m or a visible foundation), `building_check` (overlap, on a road, rail or water, ground inside, foundation in the air: a bug of ours).
+  No `mapgroupproto.xml` is a warning.
+- Report section `buildings`: the fields of 6.10; `dropped` lists id, kind and reason, sorted.
+
+- [ ] **Step 1: Failing tests** (synthetic map, install and fake tools as in `tests/power.rs`): `switched_off_world_mission_and_report_are_unchanged`; `without_osm_or_without_buildings_no_catalogue_is_read` (Review Focus 1: the install has no building archive, the build passes, zeros in the report); `disabled_in_the_project_is_like_switched_off`; `the_changes_find_their_stretches_with_small_streets_on_and_off`;
+  `a_farm_stands_on_the_map` (positions = zero plus centre, turned); `a_house_has_its_loot_and_its_addon`; `the_lane_of_the_farm_is_gravel`; `no_tree_in_a_house_and_a_tree_where_a_dropped_one_was`; `no_pole_in_a_house_and_a_wire_1_m_above_a_roof`; `no_road_vertex_and_no_shaped_vertex_moves` (terrain edits of both stages);
+  `a_moved_house_gets_its_ground_and_its_neighbour_makes_room`; `a_house_moved_to_a_street_of_15_percent_stands_and_is_reported`; `edits_wait_while_the_stage_is_off`; `the_report_counts_add_up` (read = placed + dropped); `two_builds_are_equal` and `with_1_and_8_threads`; `a_house_added_2_km_away_changes_nothing_here`; `a_catalogue_model_missing_from_the_install_names_the_archive`.
+- [ ] **Step 2–5:** as before; manual page: what is built, why some are missing, settings, edits; commit `feat: farms and single houses (switched off)`.
+
+### Task 15: Buildings in the editor; first look
+
+**Files:** modify `naves/src/gui/edit/built.rs` and the objects list; docs `gui.md`; test `naves/src/gui/tests/built.rs`.
+
+- [ ] **Step 1:** Invoke `/frontend-design:frontend-design`. Placed buildings are selected, moved, turned, replaced and deleted like poles, with the text "Building from OpenStreetMap way 123". A list "Buildings not placed" (from the last build: name or address, kind, reason) has the action "Bring back", which calls `set_wanted`; a wanted one shows "Wanted" and "Undo". Both read the
+  build's `dropped`, nothing is computed in the GUI.
+- [ ] **Step 2: Failing tests:** `a_building_can_be_moved_and_deleted`; `a_dropped_building_can_be_brought_back_and_undone`; `the_list_says_why`. Implement; pass; `make fastcheck`; commit `feat: buildings in the editor`.
+- [ ] **Step 3: Real build** of Berchtesgaden (1:2, 2048) with the stage on, and `building-check summary <project>` (new subcommand): counts by group and reason, moved distance (median, 90 %), pads, earth, time of the stage, `check` over all. Expected: farms and hamlets keep at least 80 %, no `building_check` finding, plan and place under 10 s.
+- [ ] **Step 4: Game check** with `tools/ingame-check`: three farms (flat, slope, beside a main road), a mountain hut, a lone house on a steep site, a chapel. Per site: from the road, the front door, inside. Walk in, see loot. A fault is fixed in its rule with a test. Note `docs/research/<date>-buildings-farms.md`; show the maintainer the pictures. Commit
+  `docs: farms and single houses in the game`.
+
+---
+
+## Part E: villages and towns
+
+### Task 16: Measure before building
+
+Rows, heights beside streets and the group distance have not been tried (spec, section 7). This task may change numbers of Tasks 17 to 20.
+
+- [ ] **Step 1:** `building-check groups <project>`: the sizes of all groups at 40, 45, 50, 55 and 60 m, the ten largest with place names. If one group at 55 m joins two places with different `place` names, propose the distance that parts them.
+- [ ] **Step 2:** `building-check heights <project>`: for every main building of villages and towns within 40 m real of a small street, a house model of its size, set at its foot point at 2 to 10 m from the edge of the street as built: share with `Ok`, `Fixed`, `TooMuchEarth`, by street grade (0–5, 5–8, 8–10, 10–15, over 15 %), with the ground free of neighbours.
+- [ ] **Step 3:** The same as pictures from above (SVG over the hillshade: streets, houses green or red) of Berchtesgaden town, Schönau and one village. Show them with the figures to the maintainer.
+- [ ] **Step 4:** Note `docs/research/<date>-town-measurement.md`. If over 20 % of the houses beside streets up to 10 % grade get no height, stop and discuss 6.8 before Task 19. Commit `docs: group sizes and heights beside the streets`.
+
+### Task 17: Street sides and the density limit
+
+**Files:** create `buildings/sides.rs`, `buildings/choose.rs`; test `buildings_plan.rs`.
+
+**Interfaces, produces:**
+
+```rust
+// sides.rs
+pub struct SideId { pub stretch: String, pub left: bool }                 // Ord
+pub struct Foot { pub side: SideId, pub along_m: f64, pub away_m: f64 /* real, wall to edge */ }
+/// Main buildings and landmarks of villages and towns; None: the yard. Within 40 m real of the wall; corner: nearer road, then bigger, then lower way id.
+pub fn feet(sites: &[Site], groups: &[Group], roles: &[Role], graph: &RoadGraph, scale: &Scale) -> Vec<Option<Foot>>;
+// choose.rs
+pub struct Candidate { pub site: usize, pub role: Role, pub outline_m2: f64 /* of the provisional model */, pub front_m: f64 /* its side along the road */, pub foot: Option<Foot> }
+/// Square metres of map: real buildings at scaled places, each grown 25 m, joined, shrunk 15 m, less water. On a grid of 2 m.
+pub fn built_up_m2(sites: &[Site], members: &[usize], water: WaterTest) -> f64;
+pub fn choose(cands: &[Candidate], sites: &[Site], budget_m2: f64, side_len_m: &BTreeMap<SideId, f64>, min_gap_m: f64 /* 4 */) -> Vec<bool>;
+/// Once, after the final sides: drops what a side cannot hold any more, then gives the free budget to dropped ones by the greatest cost of their loss.
+pub fn settle(chosen: &mut [bool], cands: &[Candidate], sites: &[Site], budget_m2: f64, side_len_m: &BTreeMap<SideId, f64>, min_gap_m: f64);
+```
+
+- `built_up_m2`: two exact distance transforms on the group's grid (crate review: `distance-transform` style crates; else a small own Felzenszwalb one in `buildings/choose.rs`).
+- `choose`, 6.4: landmarks and wanted all, counted against the budget; the rest of the budget 80 : 20. A main building may go only while a main building or landmark that is still in stands within 10 m (rectangles of the provisional models at scaled places). Side shares by real area; a side's cap is its length less gaps; what is over goes to the others in proportion, repeated until nothing is
+  over. Yards count as one side per group. Next to go in a side: the smallest `sqrt(real area) × gap`, gap = the free length between its two neighbours when it is gone (at a row's end: to the end); ties: higher id. A side over its **length** thins even without crowding.
+- Outbuildings: at most two per main building that stays, nearest first (25 m real), until 20 % is used.
+- The order (a) to (d) of 6.3 is in `plan`: narrow blocks (Task 18), feet and `choose`, `service_roads`, feet again and `settle`.
+
+- [ ] **Step 1: Failing tests:** `a_corner_house_belongs_to_the_nearer_road`; `the_dense_stretch_is_thinned_first`; `small_houses_do_not_all_go_for_a_big_one`; `nine_large_houses_far_apart_each_with_a_shed_lose_none`; `a_group_under_its_budget_loses_nothing`; `a_landmark_over_the_budget_stays`; `the_budget_is_80_to_20`; `three_sheds_of_one_house_are_two`;
+  `a_side_holds_no_more_than_its_length`; `what_a_side_cannot_use_goes_to_the_others`; `built_up_ground_of_one_house` (100 m² square: 100/0.12 ± 5 %); `built_up_ground_leaves_out_the_lake`; `density_0_keeps_landmarks_only_where_crowded`; `settle_hands_out_the_rest_once`; `the_choice_does_not_depend_on_the_input_order`.
+- [ ] **Step 2–5:** as before; commit `feat: how many buildings a town keeps`.
+
+### Task 18: Blocks too narrow for houses
+
+**Files:** modify `buildings/network.rs`; test `buildings_roads.rs`.
+
+**Interfaces, produces:** `pub fn narrow_blocks(graph: &RoadGraph, served: &Served, landmarks: &[usize], exempt: &dyn Fn(&Stretch) -> bool, out: &mut RoadChanges)`.
+
+- Blocks are the inner faces of the graph's drivable stretches (reuse `netclean::face`) that hold a centre of a village or town building. Width = twice `netclean::face::free_radius` (it takes the half widths off). Under 16 m: of the small stretches between this block and another one, without a landmark's foot, the least important goes
+  (service, living street, residential, unclassified, tertiary; then shorter; then higher id), and the two blocks are one. Narrowest block first; again until none is left.
+
+- [ ] **Step 1: Failing tests:** `two_streets_14_m_apart_become_one`; `at_30_m_both_stay`; `the_service_road_goes_before_the_residential_one`; `a_main_road_and_a_landmarks_street_stay`; `a_dead_end_is_no_block`; `the_budget_of_the_removed_street_goes_to_the_other` (with `plan`); property test of Task 10 with this rule on.
+- [ ] **Step 2–5:** as before; commit `feat: one street where two leave no room for houses`.
+
+### Task 19: Landmarks and street rows
+
+**Files:** create `buildings/landmarks.rs`, `buildings/rows.rs`; test `buildings_place.rs`.
+
+**Interfaces, produces:**
+
+```rust
+// rows.rs
+/// Where the houses of a side go. All lengths along the front; `parts` are the free pieces of it, ascending.
+pub struct RowItem { pub wish_m: f64, pub half_m: f64, pub worth: f64, pub row_house: bool }
+/// For one part: the places nearest to the wishes (least squares) that keep order and gaps and stay in [from, to]; None when they do not fit.
+pub fn places(items: &[RowItem], from: f64, to: f64, gap_m: f64) -> Option<Vec<f64>>;
+pub struct Front { /* the built centre line of the side, its half width, the free parts */ }
+pub fn front(side: &SideId, stretch: &Stretch, lines: &Followers, space: &Space) -> Option<Front>;
+/// (index of the item, its rectangle); what is missing did not fit.
+pub fn row(items: &[(RowItem, &Shape, f64 /* away, real */)], front: &Front, space: &Space) -> Vec<(usize, Rect)>;
+// landmarks.rs
+pub fn landmark(wish: &Rect, m: &Shape, side: Option<&SideId>, reach_m: f64 /* 40 */, space: &Space, ground: &Ground) -> Option<(Point, f64, Seat)>;
+```
+
+- **`places`** needs no iteration: subtract the sum of the half widths and gaps before each item from its wish, solve the isotonic regression of these values by pooling neighbours that are out of order (each pool at its mean), hold the result to `[from + first half, to − rest]`, and add the sums again. This is the exact optimum. Gap 4 m, 0 between two row houses. (Crate
+  review: `pav_regression`; else about 25 lines here.)
+- **Carrying over** (6.7): the foot point and the ends of the side go from the original line to the built one with `Followers::course_near` and `built_beside`, search 40 m. Nothing built there: the nearest built road within 40 m that vehicles use, on the side the building is on; none: the yard.
+- **Front**: the built line between the carried ends, less the ground of crossing roads, landmarks and obstacles with their distances; parts under 6 m are left out. An item goes to the part nearest to its wish; a part that is over its length gives its smallest loss (`sqrt(area) × gap`) to the next part of the side with room, else it is dropped (`NoRoom`).
+- **Distance to the road**: `away` held to 2 to 10 m (main road 3 to 10); neighbours in a row differ by at most 2 m unless the real ones differ by over 5 m: two passes that raise the smaller one. Rectangle square to the road at its own foot. Two that overlap on a curve: both back by 1 m up to 10 m, then the one with less worth goes.
+- **Landmarks**: rings of 2 m, 16 directions, up to 40 m, same side of the same road first; free, a height, the least distance wins. None: `smaller` until none, then dropped with `landmark_dropped`.
+- No height for a house in a row: further from the road in steps of 1 m up to 10 m, then `shorter`, then `NoHeight`; its neighbours are not moved again.
+
+- [ ] **Step 1: Failing tests:** `wishes_that_fit_are_kept`; `crowded_wishes_are_shared_evenly`; `the_row_stays_inside_its_part`; `row_houses_touch`; property test `places_equals_brute_force` (up to 5 items on a 0.25 m grid: cost not above the search's); property test `order_and_gaps_hold`; `on_a_curve_nobody_overlaps`; `a_church_cuts_the_front_in_two`;
+  `a_crossing_road_cuts_the_front`; `a_road_moved_10_m_takes_its_row_along`; `a_street_that_was_merged_away_gives_its_houses_to_the_other`; `a_street_that_is_gone_makes_yards`; `the_distances_are_evened_out`; `a_house_set_far_back_stays_back`; `a_landmark_takes_a_smaller_model_before_it_goes`; `a_landmark_stays_on_its_side`; `a_house_without_a_height_moves_back_first`.
+- [ ] **Step 2–5:** as before; commit `feat: rows of houses along the streets`.
+
+### Task 20: Yards, and the town as a whole
+
+**Files:** modify `buildings.rs` (`plan`, `place`: `NotYet` goes), `spread.rs`; test `buildings_place.rs`, `naves-export/tests/buildings.rs`.
+
+- `place` per group: landmarks, rows in the order of `SideId`, then yards: main buildings without a street, then outbuildings, `spread` with 15 m reach. An item stays in its block (`crosses_road`) and an outbuilding behind the front line of its row: its wish starts 2 m behind the back wall of its main building, on the side it really is on.
+- `vary` runs after `settle`, before the placing. Wires over a road with rows keep their finding.
+
+- [ ] **Step 1: Failing tests:** `a_village_of_30_is_two_rows_and_yards`; `a_shed_stands_behind_its_house`; `a_town_has_the_density_of_the_setting` (synthetic grid town at 1:2, density 0.155: covered 0.14 to 0.17 of `built_up_m2`); `at_1_to_1_and_1_to_3_the_same_code_places_a_town_without_overlap`; `a_street_that_changes_moves_no_group_out_of_reach`;
+  `a_wanted_house_comes_back`; `a_car_park_in_town_keeps_its_surface`; `the_model_choice_does_not_depend_on_the_order_of_work`; in export: `a_town_builds_twice_the_same` with 1 and 8 threads; `every_placed_outline_is_free` (section 6.10 checks on the built world).
+- [ ] **Step 2–5:** as before; manual page: density, why a town has fewer houses; `CHANGELOG.md`; commit `feat: villages and towns (switched off)`.
+
+### Task 21: The town of Berchtesgaden
+
+- [ ] **Step 1:** `building-check judge <project>` prints the figures of section 8 of the spec: overlaps; farms and hamlets kept (≥ 80 %); landmarks placed (≥ 75 of 116); towns with 14 to 17 % covered ground (≥ half); main buildings within 25 m of a small street in villages and towns square to it within 10° (≥ 80 %) and not with their back to it (≥ 90 %); and the time of the stage (≤ 20 s).
+- [ ] **Step 2:** Build at 1:2 and 2048, run it. A figure that misses is worked on in the rule it comes from, with a test. Also run 1:1 and 1:3 (plan and place only): no overlap, no finding `building_check`.
+- [ ] **Step 3:** Pictures from above of the town, Schönau, Bischofswiesen and two villages: streets, houses with their entrances, dropped ones as outlines by reason. Show the maintainer. Note `docs/research/<date>-buildings-towns.md`; commit `docs: the first towns`.
+
+---
+
+## Part F: switched on
+
+### Task 22: Game check and the switch
+
+- [ ] **Step 1:** Full build with buildings and small streets on, navmesh, server, headless client. Sites: a town street with row houses, the church, the main road through the town, a village street on a slope, a farm, a steep site, a mountain hut, a school. Per site: along the street, a front door, inside, the back.
+- [ ] **Step 2:** Drive through the town with a truck, main road and two small streets: no wall touched. Walk into ten houses; count loot over 4 h at three places as in Task 2 and compare. Infected come through doors.
+- [ ] **Step 3:** Frame rate and server frame time in the middle of the town against Zielona Góra or Topolin on Livonia, on a quiet machine. Under two thirds of it: tell the maintainer before switching on.
+- [ ] **Step 4:** Results note with the figures of Task 21. The maintainer decides, together with what else waits. If yes: both constants `true`, goldens renewed in the same commit, `CHANGELOG.md`, manual without "switched off"; commit `feat: buildings on the map`.
+
+## Spec coverage
+
+| Spec | Tasks |
+|---|---|
+| 6.1 steps and switches | 7, 14 |
+| 6.2 catalogue | 3 to 6; export of addons and loot 1 |
+| 6.3 reading, groups, roles, sides | 8, 17 |
+| 6.4 who stays | 17 |
+| 6.5 models | 9 |
+| 6.6 roads | 7 (rule 1), 10 (2 to 4, lots), 18 (5) |
+| 6.7 placing, facing | 12, 19, 20 |
+| 6.8 ground | 11, 14 |
+| 6.9 other parts | 1, 13, 14, 15 |
+| 6.10 settings, report, manual | 8, 14, 20 |
+| 7 order; 8 testing and judging | 2, 15, 16, 21, 22 |

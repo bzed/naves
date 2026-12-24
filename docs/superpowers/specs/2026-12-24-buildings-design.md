@@ -6,7 +6,7 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 
 # Náves: buildings
 
-Status: design, 2026-12-24, reviewed twice by Opus and revised, awaits the maintainer's approval. Measurements: `docs/research/2026-12-24-buildings-study.md`
+Status: design, 2026-12-24, reviewed twice by Opus and revised. The plan is `docs/superpowers/plans/2026-12-24-naves-buildings.md`. Measurements: `docs/research/2026-12-24-buildings-study.md`
 ("the study"). It details sections 5.4 and 5.5 of `2026-11-04-naves-design.md` and replaces them where they differ.
 
 ## 1. Intent
