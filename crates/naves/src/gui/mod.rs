@@ -315,7 +315,9 @@ pub struct NavesApp {
     /// "Get missing data": the run that fetches every input the project lacks, and what it said.
     missing: missing_inputs::MissingInputsState,
     log: Vec<Line>,
-    locate_tools: ToolLocator,
+    locate_tools: std::rc::Rc<ToolLocator>,
+    /// The models of the game need the game folder alone, so they are not located with the tools.
+    locate_game: worker::LocateGame,
     /// A fetch of imagery, running in the background.
     fetch: Option<FetchJob>,
     /// The network that fetches use.
@@ -345,18 +347,52 @@ impl Drop for NavesApp {
 }
 
 impl NavesApp {
-    /// Opens the project in `dir`; `locate_tools` is called when a build starts.
+    /// Opens the project in `dir`; `locate_tools` is called when a build starts. The models of the game are read
+    /// from the game folder of these tools. For the tests, whose fake tools are all there; the window uses
+    /// [`NavesApp::open_locating`].
     ///
     /// # Errors
     ///
     /// The project file cannot be loaded.
+    #[cfg(test)]
+    pub fn open(
+        dir: &Path,
+        locate_tools: ToolLocator,
+    ) -> Result<Self, naves_core::project::ProjectError> {
+        let locate_tools = std::rc::Rc::new(locate_tools);
+        let tools = std::rc::Rc::clone(&locate_tools);
+        let locate_game = Box::new(move || match tools() {
+            Ok(tools) => Ok(naves_export::tools::GameDirs {
+                dayz: tools.binarize.dayz,
+                cache_dir: tools.cache_dir,
+            }),
+            Err(error) => Err(worker::ModelsError::other(error)),
+        });
+        Self::new(dir, locate_tools, locate_game)
+    }
+
+    /// Opens the project in `dir`; `locate_tools` is called when a build starts. The game folder is located on its
+    /// own, so that a missing tool does not hide the models.
+    ///
+    /// # Errors
+    ///
+    /// The project file cannot be loaded.
+    pub fn open_locating(
+        dir: &Path,
+        locate_tools: ToolLocator,
+        locate_game: worker::LocateGame,
+    ) -> Result<Self, naves_core::project::ProjectError> {
+        Self::new(dir, std::rc::Rc::new(locate_tools), locate_game)
+    }
+
     #[expect(
         clippy::too_many_lines,
         reason = "one struct literal that names every field of the app"
     )]
-    pub fn open(
+    fn new(
         dir: &Path,
-        locate_tools: ToolLocator,
+        locate_tools: std::rc::Rc<ToolLocator>,
+        locate_game: worker::LocateGame,
     ) -> Result<Self, naves_core::project::ProjectError> {
         let form = SettingsForm::load(dir)?;
         let inputs = heightmap_inputs(&form.project);
@@ -475,6 +511,7 @@ impl NavesApp {
             missing: missing_inputs::MissingInputsState::default(),
             log: Vec::new(),
             locate_tools,
+            locate_game,
             fetch: None,
             http: imagery::real_http(),
             user_catalog: imagery::user_catalog(),
@@ -2825,9 +2862,10 @@ fn gpu_info(cc: &eframe::CreationContext<'_>) -> Option<GpuInfo> {
 }
 
 fn open_app(dir: &Path) -> anyhow::Result<NavesApp> {
-    let mut app = NavesApp::open(
+    let mut app = NavesApp::open_locating(
         dir,
         Box::new(|| crate::user_prefs::locate_tools().map_err(|e| e.to_string())),
+        Box::new(|| crate::user_prefs::locate_game().map_err(worker::ModelsError::from)),
     )?;
     if let Some(path) = crate::user_prefs::path() {
         app = app.with_preferences(path);

@@ -6,7 +6,7 @@
 use std::path::PathBuf;
 
 use naves_core::prefs::{Preferences, config_dir, default_path};
-use naves_export::tools::{ToolError, Tools, locate_preferring};
+use naves_export::tools::{GameDirs, ToolError, Tools, locate_game_preferring, locate_preferring};
 
 use crate::output;
 
@@ -41,4 +41,14 @@ pub fn locate_tools() -> Result<Tools, ToolError> {
         ));
     }
     locate_preferring(&prefs.tools)
+}
+
+/// Finds the game folder and the cache folder alone, for the models of the game (see [`locate_game_preferring`]).
+/// A damaged settings file is left out, as in [`locate_tools`], which says so.
+///
+/// # Errors
+///
+/// As [`locate_game_preferring`].
+pub fn locate_game() -> Result<GameDirs, ToolError> {
+    locate_game_preferring(&load().0.tools)
 }

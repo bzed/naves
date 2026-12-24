@@ -3,26 +3,35 @@
 
 //! The model browser on the general catalogue, against synthetic installs: real PBOs with synthetic MLOD models.
 
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 
 use dayzmake_core::pbo::{PBO, PackOptions};
 use dayzmake_core::warning::Warnings;
 
 use dayzmake_core::p3d::{Face, LOD, P3D, Point, Vertex};
-use egui::Key;
+use egui::{Key, Modifiers};
+use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
+use naves_core::edits::objects::ObjectEdits;
 use naves_core::objects::{PlacedObject, piece_transform};
+use naves_core::prefs::ToolPaths;
 use naves_export::model_catalog::{ModelCatalog, ResolvedMod};
+use naves_export::tools::{locate_game_preferring_with, locate_preferring_with};
 
+use super::edit::wait_for_the_session;
 use super::*;
+use crate::gui::edit::overlay::OverlayShape;
 use crate::gui::edit::place::outline_of;
-use crate::gui::viewport::WorldPoint;
-use crate::gui::worker::LoadModels;
+use crate::gui::levels::Level;
+use crate::gui::testing::FakeViewport;
+use crate::gui::viewport::{ViewEvent, ViewFocus, Viewport, WorldPoint};
+use crate::gui::worker::{LoadModels, ModelsError};
 
 const HOUSE: &str = "dz\\structures\\residential\\house.p3d";
 
 /// Packs `files` (name inside the archive, bytes) with `prefix` to `root/<pbo>`.
-fn pack(root: &Path, pbo: &str, prefix: &str, files: &[(&str, Vec<u8>)]) {
+pub(super) fn pack(root: &Path, pbo: &str, prefix: &str, files: &[(&str, Vec<u8>)]) {
     let tree = tempfile::tempdir().unwrap();
     std::fs::write(tree.path().join("$PBOPREFIX$"), prefix).unwrap();
     for (name, bytes) in files {
@@ -39,7 +48,7 @@ fn pack(root: &Path, pbo: &str, prefix: &str, files: &[(&str, Vec<u8>)]) {
 }
 
 /// An MLOD model whose visible box runs from `min` to `max`.
-fn model(min: [f32; 3], max: [f32; 3]) -> Vec<u8> {
+pub(super) fn model(min: [f32; 3], max: [f32; 3]) -> Vec<u8> {
     let point = |at: [f32; 3]| {
         let mut point = Point::new();
         point.coords = (at[0], at[1], at[2]);
@@ -63,7 +72,7 @@ fn model(min: [f32; 3], max: [f32; 3]) -> Vec<u8> {
     bytes
 }
 
-fn config(name: &str, classes: &str) -> Vec<u8> {
+pub(super) fn config(name: &str, classes: &str) -> Vec<u8> {
     format!(
         "class CfgPatches {{ class {name} {{ requiredAddons[] = {{}}; }}; }};\n\
          class CfgVehicles {{ {classes} }};\n"
@@ -71,12 +80,12 @@ fn config(name: &str, classes: &str) -> Vec<u8> {
     .into_bytes()
 }
 
-fn class(name: &str, model: &str, more: &str) -> String {
+pub(super) fn class(name: &str, model: &str, more: &str) -> String {
     format!("class {name} {{ scope = 2; model = \"\\{model}\"; {more} }};\n")
 }
 
 /// A house with a name (12 m long, 9 m wide) and an oak without a class, in the game in `game`.
-fn write_game(game: &Path) {
+pub(super) fn write_game(game: &Path) {
     pack(
         game,
         "Addons/house.pbo",
@@ -115,7 +124,7 @@ fn open_with(root: &Path, write: impl FnOnce(&Path)) -> NavesApp {
     app
 }
 
-fn wait_for_the_models(app: &mut NavesApp) {
+pub(super) fn wait_for_the_models(app: &mut NavesApp) {
     let deadline = Instant::now() + crate::gui::testing::HANG_GUARD;
     while app.catalog_job.is_some() || app.browser.is_loading() {
         assert!(
@@ -125,6 +134,14 @@ fn wait_for_the_models(app: &mut NavesApp) {
         app.poll_background();
         std::thread::yield_now();
     }
+}
+
+/// The groups of the list in their order.
+fn groups_of(app: &mut NavesApp) -> Vec<String> {
+    let found = app.found(Level::Objects);
+    let mut groups: Vec<String> = found.items.iter().map(|i| i.group.clone()).collect();
+    groups.dedup();
+    groups
 }
 
 /// The Objects level with the groups of the road pieces folded, so that the general models are in view.
@@ -240,12 +257,12 @@ fn a_mod_model_carries_its_chip() {
     }];
     let loader: LoadModels = Arc::new(move |tools| {
         ModelCatalog::open(
-            &tools.binarize.dayz,
+            &tools.dayz,
             &chosen,
             "english",
             &tools.cache_dir.join("catalog"),
         )
-        .map_err(|e| e.to_string())
+        .map_err(|e| ModelsError::other(e.to_string()))
     });
     let mut app = app.with_model_loader(loader);
     wait_for_the_models(&mut app);
@@ -320,12 +337,12 @@ fn the_catalog_loads_off_the_ui_thread() {
     let loader: LoadModels = Arc::new(move |tools| {
         gate.lock().unwrap().recv().unwrap();
         ModelCatalog::open(
-            &tools.binarize.dayz,
+            &tools.dayz,
             &[],
             "english",
             &tools.cache_dir.join("catalog"),
         )
-        .map_err(|e| e.to_string())
+        .map_err(|e| ModelsError::other(e.to_string()))
     });
     let mut h = state_harness(app.with_model_loader(loader));
     step_until(&mut h, |h| {
@@ -355,19 +372,129 @@ fn the_catalog_loads_off_the_ui_thread() {
     );
 }
 
-#[test]
-fn a_game_that_cannot_be_read_says_why() {
-    let root = tempfile::tempdir().unwrap();
-    let app = open_with(root.path(), write_game);
-    let loader: LoadModels = Arc::new(|_| Err("cannot read the game in /nowhere".to_string()));
-    let mut app = app.with_model_loader(loader);
+/// The app whose tools and game folder are located as the real app locates them, from the environment `env`.
+fn open_located(dir: &Path, env: Vec<(&'static str, PathBuf)>) -> NavesApp {
+    let lookup = move |env: &[(&'static str, PathBuf)], key: &str| {
+        env.iter()
+            .find(|(k, _)| *k == key)
+            .map(|(_, v)| v.clone().into_os_string())
+    };
+    let other = env.clone();
+    let tools = move || {
+        locate_preferring_with(&ToolPaths::default(), &|key| lookup(&env, key), None)
+            .map_err(|e| e.to_string())
+    };
+    let game = move || {
+        locate_game_preferring_with(&ToolPaths::default(), &|key| lookup(&other, key), None)
+            .map_err(ModelsError::from)
+    };
+    let mut app = NavesApp::open_locating(dir, Box::new(tools), Box::new(game)).unwrap();
     wait_for_the_models(&mut app);
-    let h = on_objects(app);
+    app
+}
+
+#[test]
+fn a_missing_server_does_not_hide_the_models() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = project(root.path());
+    let game = root.path().join("game");
+    write_game(&game);
+    // no Steam, no DayZ Tools, no server: only the game and a cache folder
+    let h = on_objects(open_located(
+        &dir,
+        vec![
+            ("DAYZ", game),
+            ("XDG_CACHE_HOME", root.path().join("cache")),
+        ],
+    ));
+    assert!(h.query_by_label("Red house").is_some());
+}
+
+#[test]
+fn a_game_folder_that_is_not_there_says_how_to_set_it() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = project(root.path());
+    let h = on_objects(open_located(
+        &dir,
+        vec![("DAYZ", root.path().join("nowhere"))],
+    ));
     assert!(
-        h.query_by_label_contains("cannot read the game in /nowhere")
+        h.query_by_label_contains("DayZ not found; set DAYZ")
             .is_some()
     );
-    assert!(h.query_by_label_contains("DayZ folder").is_some());
+    assert!(
+        h.query_by_label_contains("Set the DayZ folder in Settings, External tools.")
+            .is_some()
+    );
+    assert!(h.query_by_label_contains("Preferences").is_none());
+}
+
+#[test]
+fn a_folder_without_the_game_says_so_and_how_to_set_it() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = project(root.path());
+    let empty = root.path().join("empty");
+    std::fs::create_dir_all(&empty).unwrap();
+    let h = on_objects(open_located(
+        &dir,
+        vec![
+            ("DAYZ", empty),
+            ("XDG_CACHE_HOME", root.path().join("cache")),
+        ],
+    ));
+    assert!(h.query_by_label_contains("no PBOs found").is_some());
+    assert!(
+        h.query_by_label_contains("Set the DayZ folder in Settings, External tools.")
+            .is_some()
+    );
+}
+
+#[test]
+fn a_cache_that_cannot_be_written_does_not_blame_the_game_folder() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = project(root.path());
+    let game = root.path().join("game");
+    write_game(&game);
+    let file = root.path().join("file");
+    std::fs::write(&file, b"").unwrap();
+    let h = on_objects(open_located(
+        &dir,
+        vec![("DAYZ", game), ("XDG_CACHE_HOME", file)],
+    ));
+    assert!(h.query_by_label_contains("No game models").is_some());
+    assert!(h.query_by_label_contains("DayZ folder").is_none());
+}
+
+#[test]
+fn a_changed_path_during_a_read_starts_one_more_read_after_it() {
+    let root = tempfile::tempdir().unwrap();
+    let app = open_with(root.path(), write_game);
+    let (release, gate) = mpsc::channel::<()>();
+    let gate = Mutex::new(gate);
+    let started = Arc::new(AtomicUsize::new(0));
+    let reads = Arc::clone(&started);
+    let loader: LoadModels = Arc::new(move |_| {
+        let n = reads.fetch_add(1, Ordering::SeqCst) + 1;
+        gate.lock().unwrap().recv().unwrap();
+        Err(ModelsError::other(format!("read {n}")))
+    });
+    let mut app = app.with_model_loader(loader);
+    let deadline = Instant::now() + crate::gui::testing::HANG_GUARD;
+    while started.load(Ordering::SeqCst) == 0 {
+        assert!(Instant::now() < deadline, "the first read never started");
+        std::thread::yield_now();
+    }
+    for _ in 0..3 {
+        app.reload_catalog();
+    }
+    for _ in 0..8 {
+        release.send(()).unwrap();
+    }
+    wait_for_the_models(&mut app);
+    assert_eq!(started.load(Ordering::SeqCst), 2);
+    // the outdated result is dropped
+    let h = on_objects(app);
+    assert!(h.query_by_label_contains("read 2").is_some());
 }
 
 #[test]
@@ -468,16 +595,153 @@ fn a_general_model_is_outlined_as_the_build_turns_it() {
 #[test]
 fn a_picked_model_of_the_catalog_is_placed_from_the_list() {
     let root = tempfile::tempdir().unwrap();
-    let mut h = on_objects(open_with(root.path(), write_game));
+    let dir = with_roads(root.path());
+    let env = FakeEnv::new(&root.path().join("fake")).unwrap();
+    let tools = env.tools();
+    let game = &tools.binarize.dayz;
+    std::fs::remove_dir_all(game).unwrap();
+    write_game(game);
+    let mut app = NavesApp::open(&dir, Box::new(move || Ok(tools.clone()))).unwrap();
+    wait_for_the_session(&mut app);
+    wait_for_the_models(&mut app);
+    let (fake, handle) = FakeViewport::new();
+    let views: Vec<Box<dyn Viewport>> = vec![Box::new(fake)];
+    let mut h = on_objects(app.with_views(views));
+    handle.borrow_mut().focus = Some(ViewFocus {
+        center: WorldPoint { x: 650.0, y: 550.0 },
+        span_m: 100.0,
+    });
+    h.run_steps(3);
+    let house = "dz\\structures\\residential\\house.p3d";
     h.get_by_label("Red house").click();
     h.run_steps(3);
-    assert_eq!(
-        h.state().item.as_deref(),
-        Some("model.dz\\structures\\residential\\house.p3d")
-    );
+    assert_eq!(h.state().item, Some(format!("model.{house}")));
     assert_eq!(h.state().tool, crate::gui::shortcuts::ToolId::ADD);
     assert!(h.query_by_label("Picked model").is_some());
     assert!(h.query_by_label("Last used").is_some());
+    let footprint = |h: &Harness<'_, NavesApp>, wanted_ghost: bool| {
+        h.state()
+            .model_shapes()
+            .into_iter()
+            .find_map(|shape| match shape {
+                OverlayShape::Footprint { points, ghost, .. } if ghost == wanted_ghost => {
+                    Some(points)
+                }
+                _ => None,
+            })
+            .expect("a footprint")
+    };
+    let at = WorldPoint { x: 650.0, y: 550.0 };
+    handle.borrow_mut().queued.push(ViewEvent::Hover(at));
+    h.run_steps(3);
+    assert!(!footprint(&h, true).is_empty(), "the ghost has its outline");
+    handle.borrow_mut().queued.push(ViewEvent::Click {
+        at,
+        modifiers: Modifiers::NONE,
+    });
+    h.run_steps(3);
+    let saved = ObjectEdits::load(&dir).unwrap().models;
+    assert_eq!(saved.len(), 1);
+    assert_eq!(saved[0].model, house);
+    assert!(
+        !footprint(&h, false).is_empty(),
+        "the placed model has its outline"
+    );
+}
+
+#[test]
+fn a_search_orders_the_groups_of_both_sources_by_their_best_hit() {
+    let root = tempfile::tempdir().unwrap();
+    let app = open_with(root.path(), |game| {
+        write_game(game);
+        pack(
+            game,
+            "Addons/asphalt.pbo",
+            "DZ\\structures\\industrial",
+            &[
+                (
+                    "config.cpp",
+                    config(
+                        "asphalt",
+                        &class(
+                            "Land_Asphalt_Plant",
+                            "DZ\\structures\\industrial\\plant.p3d",
+                            "",
+                        ),
+                    ),
+                ),
+                ("plant.p3d", model([0.0; 3], [4.0, 4.0, 4.0])),
+            ],
+        );
+    });
+    let mut h = on_objects(app);
+    search(&mut h, "asphalt");
+    let groups = groups_of(h.state_mut());
+    let general = groups
+        .iter()
+        .position(|g| g == "Buildings: Industrial")
+        .expect("the class hit");
+    let road = groups
+        .iter()
+        .position(|g| g == "Pieces, asphalt")
+        .expect("the road pieces of the group");
+    assert!(general < road, "{groups:?}");
+}
+
+#[test]
+fn the_items_of_a_group_keep_the_order_of_the_search() {
+    let root = tempfile::tempdir().unwrap();
+    let app = open_with(root.path(), |game| {
+        write_game(game);
+        pack(
+            game,
+            "Addons/sheds.pbo",
+            "DZ\\structures\\industrial",
+            &[
+                (
+                    "config.cpp",
+                    config(
+                        "sheds",
+                        &[
+                            class(
+                                "Land_Crane_One",
+                                "DZ\\structures\\industrial\\one.p3d",
+                                "displayName = \"Zulu\";",
+                            ),
+                            class(
+                                "Land_Two",
+                                "DZ\\structures\\industrial\\two.p3d",
+                                "displayName = \"Crane Alpha\";",
+                            ),
+                        ]
+                        .concat(),
+                    ),
+                ),
+                ("one.p3d", model([0.0; 3], [4.0, 4.0, 4.0])),
+                ("two.p3d", model([0.0; 3], [4.0, 4.0, 4.0])),
+            ],
+        );
+    });
+    let mut h = on_objects(app);
+    search(&mut h, "crane");
+    let expected: Vec<String> = h
+        .state()
+        .browser
+        .catalog()
+        .unwrap()
+        .search("crane", usize::MAX)
+        .iter()
+        .map(|m| format!("model.{}", m.path))
+        .collect();
+    let listed: Vec<String> = h
+        .state_mut()
+        .found(Level::Objects)
+        .items
+        .iter()
+        .map(|i| i.id.clone())
+        .collect();
+    assert_eq!(expected.len(), 2);
+    assert_eq!(listed, expected);
 }
 
 #[test]
@@ -490,7 +754,7 @@ fn folds_of_model_groups_survive_while_the_models_are_read() {
     let gate = Mutex::new(gate);
     let loader: LoadModels = Arc::new(move |_| {
         gate.lock().unwrap().recv().unwrap();
-        Err("stopped".to_string())
+        Err(ModelsError::other("stopped"))
     });
     let mut app = app.with_preferences(path).with_model_loader(loader);
     app.prefs

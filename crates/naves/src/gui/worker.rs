@@ -16,10 +16,10 @@ use naves_core::imagery::{LoadedImagery, load_imagery};
 use naves_core::project::Project;
 use naves_core::surface::{SurfaceGrid, project_surfaces_or_without_osm};
 use naves_export::build::BuildOutput;
-use naves_export::catalog_read::road_catalog;
+use naves_export::catalog_read::{CatalogReadError, road_catalog};
 use naves_export::generate::{Generated, Source, Stages, generate_from, read_source};
 use naves_export::model_catalog::ModelCatalog;
-use naves_export::tools::Tools;
+use naves_export::tools::{GameDirs, ToolError, Tools};
 
 use super::models;
 
@@ -446,37 +446,70 @@ impl CatalogJob {
     }
 }
 
+/// Why the models of the game are not there.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModelsError {
+    /// What the panel shows.
+    pub text: String,
+    /// The game folder is the cause and the text does not say where to set it.
+    pub check_folder: bool,
+}
+
+impl ModelsError {
+    /// An error that the game folder is not the cause of, or that says itself what to change.
+    pub fn other(text: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            check_folder: false,
+        }
+    }
+}
+
+impl From<ToolError> for ModelsError {
+    fn from(error: ToolError) -> Self {
+        Self {
+            check_folder: matches!(error, ToolError::Missing { .. }),
+            text: error.to_string(),
+        }
+    }
+}
+
+/// How the game folder and the cache folder are found.
+pub type LocateGame = Box<dyn Fn() -> Result<GameDirs, ModelsError>>;
+
 /// How the general catalogue is read: from the client install, a seam for the tests.
-pub type LoadModels = Arc<dyn Fn(&Tools) -> Result<ModelCatalog, String> + Send + Sync>;
+pub type LoadModels = Arc<dyn Fn(&GameDirs) -> Result<ModelCatalog, ModelsError> + Send + Sync>;
 
 /// Reads the models of the client install, without mods, with the English texts; the indexes are cached in
 /// Náves' cache folder.
 #[must_use]
 pub fn load_models() -> LoadModels {
-    Arc::new(|tools| {
-        ModelCatalog::open(
-            &tools.binarize.dayz,
-            &[],
-            "english",
-            &tools.cache_dir.join("catalog"),
+    Arc::new(|dirs| {
+        ModelCatalog::open(&dirs.dayz, &[], "english", &dirs.cache_dir.join("catalog")).map_err(
+            |error| ModelsError {
+                check_folder: matches!(
+                    &error,
+                    CatalogReadError::Dayzmake { path, .. } if path.starts_with(&dirs.dayz)
+                ),
+                text: error.to_string(),
+            },
         )
-        .map_err(|e| e.to_string())
     })
 }
 
 /// The reading of the general model catalogue and the making of its items on their own thread. Dropping the job
 /// does not wait for the thread.
 pub struct ModelJob {
-    rx: Receiver<Result<models::Read, String>>,
+    rx: Receiver<Result<models::Read, ModelsError>>,
 }
 
 impl ModelJob {
-    /// Reads the catalogue with `tools` through `load`.
-    pub fn start(tools: Result<Tools, String>, load: LoadModels) -> Self {
+    /// Reads the catalogue in `dirs` through `load`.
+    pub fn start(dirs: Result<GameDirs, ModelsError>, load: LoadModels) -> Self {
         let (tx, rx) = channel();
         std::thread::spawn(move || {
-            let result = tools
-                .and_then(|tools| load(&tools))
+            let result = dirs
+                .and_then(|dirs| load(&dirs))
                 .map(|catalog| models::Read {
                     items: models::items_of(&catalog),
                     catalog,
@@ -487,8 +520,12 @@ impl ModelJob {
     }
 
     /// The result, once it is there.
-    pub fn poll(&self) -> Option<Result<models::Read, String>> {
-        poll_result(&self.rx)
+    pub fn poll(&self) -> Option<Result<models::Read, ModelsError>> {
+        match self.rx.try_recv() {
+            Ok(result) => Some(result),
+            Err(TryRecvError::Empty) => None,
+            Err(TryRecvError::Disconnected) => Some(Err(ModelsError::other("the reading stopped"))),
+        }
     }
 }
 

@@ -20,11 +20,12 @@ use super::edit;
 use super::levels::{self, Level, roads::model_name};
 use super::palette::{
     ItemKind, ItemSource, PaletteItem, Scope, Thumbnail, filter, in_scope, kinds_of, list_order,
+    search_rank,
 };
 use super::palette_list::{self, IndexEntry, ListRow};
 use super::shortcuts::ToolId;
 use super::theme::tokens;
-use super::worker::{LoadModels, ModelJob, load_models};
+use super::worker::{LoadModels, ModelJob, ModelsError, load_models};
 
 /// The start of the id of a model item.
 const MODEL_ID: &str = "model.";
@@ -112,7 +113,13 @@ pub fn category_name(category: &Category) -> String {
 fn group_of(model: &ModelInfo) -> String {
     let mut folders: Vec<&str> = model.path.split('\\').collect();
     folders.pop(); // the file
-    let label = category_name(&model.category);
+    let name = category_name(&model.category);
+    // a mod may be named like a category; group names are what folding and counting go by
+    let label = if matches!(model.category, Category::Mod(_)) {
+        format!("Mod: {name}")
+    } else {
+        name.clone()
+    };
     let folder = if matches!(model.category, Category::Mod(_)) {
         folders.iter().skip(1).last().map(|f| heading(f))
     } else {
@@ -126,7 +133,7 @@ fn group_of(model: &ModelInfo) -> String {
         })
     };
     match folder {
-        Some(folder) if folder != label => format!("{label}: {folder}"),
+        Some(folder) if folder != name => format!("{label}: {folder}"),
         _ if matches!(model.category, Category::Mod(_)) => label,
         _ => format!("{label}: Other"),
     }
@@ -241,9 +248,13 @@ pub struct Read {
 
 /// The state of the general catalogue.
 enum State {
-    Loading(ModelJob),
+    /// `again`: the settings changed during the read, so its result is dropped and the next one starts.
+    Loading {
+        job: ModelJob,
+        again: bool,
+    },
     Ready(Box<Read>),
-    Failed(String),
+    Failed(ModelsError),
 }
 
 /// The items the browser holds, made when a catalogue arrives.
@@ -338,7 +349,7 @@ pub struct Browser {
 impl Default for Browser {
     fn default() -> Self {
         Self {
-            state: State::Failed(String::new()),
+            state: State::Failed(ModelsError::other("")),
             loader: load_models(),
             listing: Listing::default(),
             found: None,
@@ -354,7 +365,7 @@ impl Browser {
     /// Whether the general catalogue is being read.
     #[must_use]
     pub fn is_loading(&self) -> bool {
-        matches!(self.state, State::Loading(_))
+        matches!(self.state, State::Loading { .. })
     }
 
     /// Whether the general catalogue has been read.
@@ -443,10 +454,22 @@ fn general_here(level: Level, scope: Scope) -> bool {
 }
 
 impl NavesApp {
-    /// Reads the general catalogue again, on its own thread.
+    /// Reads the general catalogue again, on its own thread. A read cannot be stopped, so at most one runs: during
+    /// one, the next waits for its end.
     pub(super) fn reload_models(&mut self) {
+        if let State::Loading { again, .. } = &mut self.browser.state {
+            *again = true;
+        } else {
+            self.start_models();
+        }
+    }
+
+    fn start_models(&mut self) {
         let loader = Arc::clone(&self.browser.loader);
-        self.browser.state = State::Loading(ModelJob::start((self.locate_tools)(), loader));
+        self.browser.state = State::Loading {
+            job: ModelJob::start((self.locate_game)(), loader),
+            again: false,
+        };
         self.browser.relist(self.catalog.as_deref());
     }
 
@@ -459,12 +482,16 @@ impl NavesApp {
     }
 
     pub(super) fn poll_models(&mut self) {
-        let State::Loading(job) = &self.browser.state else {
+        let State::Loading { job, again } = &self.browser.state else {
             return;
         };
         let Some(result) = job.poll() else {
             return;
         };
+        if *again {
+            self.start_models();
+            return;
+        }
         self.browser.state = match result {
             Ok(read) => {
                 for warning in read.catalog.warnings() {
@@ -473,7 +500,7 @@ impl NavesApp {
                 State::Ready(Box::new(read))
             }
             Err(error) => {
-                tracing::warn!("cannot read the models: {error}");
+                tracing::warn!("cannot read the models: {}", error.text);
                 State::Failed(error)
             }
         };
@@ -582,7 +609,8 @@ impl NavesApp {
         if general_here && key.query.trim().is_empty() {
             items.extend(general.into_iter().cloned());
         } else if general_here {
-            items.extend(self.search_models(&key.query, chip));
+            let hits = self.search_models(&key.query, chip);
+            merge_groups(&mut items, hits, &key.query);
         }
         let mut kinds: BTreeMap<String, Vec<&'static str>> = BTreeMap::new();
         for item in items.iter().filter(|i| !i.tags.is_empty()) {
@@ -759,16 +787,17 @@ impl NavesApp {
         let quiet =
             |text: String| egui::Label::new(egui::RichText::new(text).color(tokens::INK_QUIET));
         match &self.browser.state {
-            State::Loading(_) => {
+            State::Loading { .. } => {
                 ui.add(quiet("Reading the models of the game…".to_string()).wrap());
             }
-            State::Failed(error) if !error.is_empty() => {
-                ui.add(
-                    quiet(format!(
-                        "No game models: {error}. Check the DayZ folder in Preferences."
-                    ))
-                    .wrap(),
-                );
+            State::Failed(error) if !error.text.is_empty() => {
+                let hint = if error.check_folder {
+                    " Set the DayZ folder in Settings, External tools."
+                } else {
+                    ""
+                };
+                let line = format!("No game models: {}.{hint}", error.text);
+                ui.add(quiet(line).wrap());
             }
             State::Failed(_) => {}
             State::Ready(read) => {
@@ -791,6 +820,37 @@ impl NavesApp {
             }
         }
     }
+}
+
+/// Appends the general models a search found to the other items it found and puts the groups of both in one order:
+/// a group stands where its best hit stands. For road pieces and small items that is [`search_rank`]. The search of
+/// the core gives no rank, so the first (best) hit of a general group is ranked by whether every word is in its name,
+/// its classes or its file name (0) or only elsewhere, such as in a folder name (1). The sort is stable: groups of
+/// equal rank keep their order, and so do the items inside a group.
+fn merge_groups(items: &mut Vec<Arc<PaletteItem>>, hits: Vec<Arc<PaletteItem>>, query: &str) {
+    let mut ranks: BTreeMap<String, u8> = BTreeMap::new();
+    for item in items.iter() {
+        let rank = search_rank(item, query).unwrap_or(1);
+        let best = ranks.entry(item.group.clone()).or_insert(rank);
+        *best = (*best).min(rank);
+    }
+    for hit in &hits {
+        ranks.entry(hit.group.clone()).or_insert_with(|| {
+            // only the name, the classes and the file name: no path, group or tags
+            let mut named = PaletteItem::clone(hit);
+            named.id = String::new();
+            named.group = String::new();
+            named.tags = Vec::new();
+            named.detail = named
+                .meta
+                .as_ref()
+                .and_then(|meta| meta.path.rsplit('\\').next())
+                .map(str::to_string);
+            u8::from(search_rank(&named, query).is_none())
+        });
+    }
+    items.extend(hits);
+    items.sort_by_key(|item| ranks.get(&item.group).copied().unwrap_or(1));
 }
 
 /// A mod's name, cut to what a chip shows.
@@ -874,9 +934,18 @@ mod tests {
             (
                 "tent\\shelters\\a.p3d",
                 Category::Mod("Tents".to_string()),
-                "Tents: Shelters",
+                "Mod: Tents: Shelters",
             ),
-            ("tent\\a.p3d", Category::Mod("Tents".to_string()), "Tents"),
+            (
+                "tent\\a.p3d",
+                Category::Mod("Tents".to_string()),
+                "Mod: Tents",
+            ),
+            (
+                "mymod\\residential\\a.p3d",
+                Category::Mod("Buildings".to_string()),
+                "Mod: Buildings: Residential",
+            ),
         ] {
             assert_eq!(group(path, category), want, "{path}");
         }

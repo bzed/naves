@@ -279,8 +279,9 @@ level uses the same list:
   items that fit the level; *Everything* shows all items, the ones that fit the level first. The choice is
   remembered for each level and kept between sessions; it is not in Settings.
 - Each row has a thumbnail, the name, what the item is, and at the right edge its width or length in metres. All
-  thumbnails share one scale (2 px per metre, cut off at the 64 px column), so a 12 m asphalt road is visibly
-  twice as thick as a 5 m track.
+  thumbnails have the same scale (2 px per metre), so a 12 m asphalt road is visibly twice as thick as a 5 m track.
+  A line or road piece longer than the 64 px column is cut off; the outline of a model that is too large for the row
+  is shrunk until it is seen whole.
 - In *Everything*, an item that belongs to another level carries that level's colour chip with its number; the
   level name shows when you rest the pointer on it.
 - *Last used* lists the items you picked last in this level.
@@ -292,8 +293,9 @@ level uses the same list:
   header. Click a chip to list only that kind; click it again to list all. The count in the header follows the chips.
   The choice is not kept between sessions.
 - Long lists scroll quickly: only the rows in view are drawn. With three groups or more, a thin **index** at the right
-  edge of the list shows the first letter of each group; click a letter, or drag along the strip, to jump to that
-  group. The letter of the group you are in is highlighted.
+  edge of the list shows the first letter of each group (for the groups of models, such as *Buildings: Residential*,
+  the letter of the folder); click a letter, or drag along the strip, to jump to that group. The letter of the group
+  you are in is highlighted.
 - **Tab** puts the keyboard on the list (a bar at its left edge shows it). **Up** and **Down** then move a highlight
   through the items, scrolling it into view, and **Enter** picks the highlighted item as a click does. Anything you
   type goes into the search field, which takes the keyboard. While the list has the keyboard, the letter keys
@@ -306,10 +308,11 @@ item's tool. **Esc** ends it and goes back to Select.
 
 The Objects level, and *Everything* on any level, list every model of the game, more than ten thousand of them. They
 are read from the DayZ game install (the client, not the server; see [External tools](settings.md)) on a background
-thread when the project opens and again after the tool paths change. The first reading takes some seconds; after that
-the indexes are cached in Náves' cache folder and it takes about a second. While it runs, the list says *Reading the
-models of the game…*; when it fails, it says why. When parts of the game could not be read, a line with their number
-shows, and resting the pointer on it lists them.
+thread when the project opens and again after the tool paths change. They need no other tool. The first reading takes
+some seconds; after that the indexes are cached in Náves' cache folder and it takes about a second. While it runs, the
+list says *Reading the models of the game…*; when it fails, it says why, and where to set the DayZ folder when that is
+the cause. When parts of the game could not be read, a line with their number shows, and resting the pointer on it
+lists them.
 
 - Under the scope switch a row of **chips** filters the models by category: *All*, *Roads* (the road pieces,
   junctions, bridges and other road models), *Buildings*, *Plants*, *Props*, *Military*, *Water*, *Rail* (each only
@@ -317,13 +320,15 @@ shows, and resting the pointer on it lists them.
   A model from a mod has the category of its mod (*Mod: name*). One chip is chosen at a time; the choice is kept
   while the window is open. The chips filter models only: the small items of a level, such as the road classes, stay
   at the top.
-- The groups are named after the category and the folder, for example *Buildings: Residential*.
+- The groups are named after the category and the folder, for example *Buildings: Residential*; those of a mod are
+  *Mod: name: folder*.
 - A row has the in-game name (or, without one, the file name), the class name below it (or the file name) and at the
   right the size as length × width. A mod's model also shows the mod's name in a small box.
-- The **search** looks in the class names, the in-game name, the folder names, the file name, the description and
-  the tags of each model. Words may come in any order and all must match; case does not count. A hit in the class or
-  file name comes first, then the in-game name, the folders and the description. The chosen chip applies while
-  searching. Road pieces, junctions and bridges are also found through their class names.
+- The **search** looks in the class names, the in-game name, the folder names, the file name, the description and the
+  tags of each model. Words may come in any order and all must match; case does not count. A hit in the class or file
+  name comes first, then the in-game name, the folders and the description. The groups, those of the road pieces and
+  those of the other models, stand in the order of their best hit. The chosen chip applies while searching. Road
+  pieces, junctions and bridges are also found through their class names.
 - Road pieces, junctions and bridges keep their readable names and plan shapes, and are listed once, with their class
   when the game has one.
 
@@ -340,7 +345,8 @@ roads (placing, missing tools, errors, the numbers of the last build) or, withou
   [External tools](settings.md)), the list also has the groups *Pieces* (one group for each road family, for example *Pieces, asphalt*), *Junctions* and *Bridges* with one row per
   model of the game. A row shows the piece from above at the shared scale, coloured like its road, and says what
   it is: *Straight 12.5 m*, *Curve R 25, 15°* (radius and angle of the turn), *End*, *T junction, asphalt 9 m into
-  gravel 6 m*, *Bridge 30 m, 9 m wide*. The file name of the model is on the second line. The search takes several words in any order
+  gravel 6 m*, *Bridge 30 m, 9 m wide*. The second line has the class name of the model, or its file name when the
+  game has no class for it or has not been read. The search takes several words in any order
   (*15 curve* finds *Curve R 25, 15°*); every word must match the name, the file name or model path (`.p3d` is optional), the group or the kind, and `\` and `/` count
   alike in paths. A piece is drawn lying along the row, a junction with its side arms up or down. Matches in the name or file name come before matches in the group, and those before matches in the kind. An empty search shows
   everything. A curve that bends by less than a quarter of a degree counts as a straight. Without the tools these groups are

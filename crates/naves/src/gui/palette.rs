@@ -4,7 +4,8 @@
 //! The items a level can add: one model for all levels, so that one widget serves them all.
 //!
 //! The list has two scopes: what fits the active level, or everything. An item says which levels it fits; the
-//! thumbnails share one scale (2 px per metre), so a 12 m road is visibly wider than a 5 m track.
+//! thumbnails share one scale (2 px per metre), so a 12 m road is visibly wider than a 5 m track. Only the outline of
+//! a model that is too large for the row is shrunk, see [`footprint_fit`].
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -1173,8 +1174,8 @@ pub(super) fn cut_off(points: impl IntoIterator<Item = (f32, f32)>, row_px: f32)
     })
 }
 
-/// Draws a thumbnail in the column `rect`, vertically centred: a colour, a line, an outline or a picture. What is
-/// longer than the column is clipped and fades out.
+/// Draws a thumbnail in the column `rect`, vertically centred: a colour, a line, an outline or a picture. A line or
+/// a plan that is longer than the column is clipped and fades out; a footprint is shrunk to fit.
 fn paint_thumbnail(ui: &egui::Ui, rect: egui::Rect, thumbnail: &Thumbnail) {
     let painter = ui.painter().with_clip_rect(rect);
     let size = thumbnail_size(thumbnail);

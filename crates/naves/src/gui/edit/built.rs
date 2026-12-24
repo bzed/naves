@@ -660,7 +660,12 @@ impl NavesApp {
             if selected {
                 shapes.push(OverlayShape::Handle(at));
             }
-            let length = model_length(self.footprint(&object.model)).map(|l| l * unit);
+            // the ticks mark the ports of a road piece, which the box of another model does not give
+            let outline = self
+                .catalog
+                .as_deref()
+                .and_then(|c| c.footprint(&object.model));
+            let length = model_length(outline).map(|l| l * unit);
             shapes.extend(end_marks(at, yaw_deg, length));
         }
         shapes.extend(removed_shapes(
