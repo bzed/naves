@@ -51,7 +51,7 @@ pub(super) fn agent(ready: bool) -> Agent {
 }
 
 /// The same with an app of the caller's making.
-fn agent_with(ready: bool, make: impl FnOnce(&Path, &Path) -> NavesApp) -> Agent {
+pub(super) fn agent_with(ready: bool, make: impl FnOnce(&Path, &Path) -> NavesApp) -> Agent {
     let root = tempfile::tempdir().unwrap();
     let dir = with_roads(root.path());
     let mut h = state_harness(make(root.path(), &dir));

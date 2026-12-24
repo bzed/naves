@@ -484,9 +484,14 @@ pub fn model_card(ui: &mut egui::Ui, item: &PaletteItem) {
         .num_columns(2)
         .spacing([10.0, 4.0])
         .show(ui, |ui| {
-            if let Some(size) = item.size_m {
+            if let Some(size) = item
+                .meta
+                .as_ref()
+                .and_then(|m| m.size.clone())
+                .or_else(|| item.size_m.map(|size| format!("{size:.0} m")))
+            {
                 ui.label("Size");
-                ui.label(format!("{size:.0} m"));
+                ui.label(size);
                 ui.end_row();
             }
             ui.label("Fits");

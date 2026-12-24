@@ -57,6 +57,9 @@ Builds the mod and the server mission of the project in `<DIR>`:
 6. assembles the server mission from the installed `dayzOffline.enoch`, and writes `ATTRIBUTION.txt` into the mod
    folder.
 
+With [`[[mods]]`](project-file.md#mods) in the project the build also writes `build/mods.json`, the mods players need,
+and prints it with the chosen mods that nothing is taken from.
+
 Progress goes to standard error, and so do the warnings and one line per OpenStreetMap bridge that says what it was built
 from (`bridge 11:2-3 at (x, y), 9.0 m: panels 3 x 1 at scale 1.00`; the same is in `build/report.json`), and, when the road
 planning is on (it is off in this release), one line on it (zones, planned and kept, tight length before and after, largest

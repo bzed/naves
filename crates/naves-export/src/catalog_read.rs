@@ -21,7 +21,7 @@ use std::time::UNIX_EPOCH;
 
 use dayzmake_core::pbo::{PBO, TolerantRead, UnpackOptions, unpack};
 use dayzmake_core::warning::Warnings;
-use naves_core::catalog::{CatalogError, PieceCatalog, is_catalog_model, rail, water};
+use naves_core::catalog::{CatalogError, PieceCatalog, is_catalog_model, model_key, rail, water};
 use naves_core::power::models::{HV_TOWER, MODELS, pole_model};
 use naves_formats::odol::{OdolError, OdolModel, read_odol};
 use serde::de::DeserializeOwned;
@@ -32,8 +32,8 @@ use crate::tools::Tools;
 /// Bumped when the cached shape changes, or when the model reader reads more or other models (6 to 7: the
 /// models are read with `dayzmake-core`; 7 to 8: the dirt-track T is left out; 8 to 9: the road enters an end cap
 /// at `le`/`pe`; 9 to 10: the rail archives; 10 to 11: the water archives; 11 to 12: the streambeds of the water
-/// archives, whose ground is in the file name).
-const CACHE_FORMAT: u32 = 12;
+/// archives, whose ground is in the file name; 12 to 13: the bounding centres of the rail models).
+const CACHE_FORMAT: u32 = 13;
 
 /// Errors from reading the catalog.
 #[derive(Debug, thiserror::Error)]
@@ -287,29 +287,63 @@ const ARCHIVES: [Archive; 7] = [
     },
 ];
 
+/// The folder of the models of the road archive, lower case.
+pub(crate) const ROADS_FOLDER: &str = "dz\\structures\\roads\\";
+
+/// Whether the model `key` (lower case, with backslashes) lies in a folder of an archive the road catalogue reads:
+/// the folders of [`ARCHIVES`], which [`EXTRA_ARCHIVES`] has for all but the road one.
+pub(crate) fn in_road_catalog_folder(key: &str) -> bool {
+    ARCHIVES.iter().any(|archive| {
+        if archive.required {
+            key.starts_with(ROADS_FOLDER)
+        } else {
+            EXTRA_ARCHIVES
+                .iter()
+                .any(|extra| extra.pbo == archive.path && key.starts_with(extra.models))
+        }
+    })
+}
+
+/// Whether the model `key` (lower case, with backslashes) lies in a folder of an archive the build takes from the
+/// server install: the road one and those of [`EXTRA_ARCHIVES`].
+pub(crate) fn in_server_archive(key: &str) -> bool {
+    key.starts_with(ROADS_FOLDER)
+        || EXTRA_ARCHIVES
+            .iter()
+            .any(|extra| key.starts_with(extra.models))
+}
+
+/// The entry of `folder` that is named `name` in any case; an exact match is preferred, else the first in name
+/// order.
+pub(crate) fn entry_ci(folder: &Path, name: &str) -> Option<PathBuf> {
+    let exact = folder.join(name);
+    if exact.exists() {
+        return Some(exact);
+    }
+    std::fs::read_dir(folder)
+        .ok()?
+        .filter_map(Result::ok)
+        .map(|e| e.path())
+        .filter(|p| {
+            p.file_name()
+                .is_some_and(|n| n.to_string_lossy().eq_ignore_ascii_case(name))
+        })
+        .min()
+}
+
 /// The file below `root` whose path components match `parts` in any case; an exact match is preferred, else
 /// the first in name order.
 pub(crate) fn find_ci(root: &Path, parts: &[&str]) -> Option<PathBuf> {
+    find_path_ci(root, parts).filter(|at| at.is_file())
+}
+
+/// Like [`find_ci`], for a folder as well as a file.
+pub(crate) fn find_path_ci(root: &Path, parts: &[&str]) -> Option<PathBuf> {
     let mut at = root.to_path_buf();
     for part in parts {
-        let exact = at.join(part);
-        if exact.exists() {
-            at = exact;
-            continue;
-        }
-        let mut names: Vec<PathBuf> = std::fs::read_dir(&at)
-            .ok()?
-            .filter_map(Result::ok)
-            .map(|e| e.path())
-            .filter(|p| {
-                p.file_name()
-                    .is_some_and(|n| n.to_string_lossy().eq_ignore_ascii_case(part))
-            })
-            .collect();
-        names.sort();
-        at = names.into_iter().next()?;
+        at = entry_ci(&at, part)?;
     }
-    at.is_file().then_some(at)
+    Some(at)
 }
 
 /// What identifies an archive a cache was made from.
@@ -484,7 +518,7 @@ pub(crate) fn write_cache<T: Serialize>(
 const MAX_BYTES: u64 = 512 << 20;
 
 /// Wraps an error of dayzmake-core as [`CatalogReadError::Dayzmake`].
-fn core<'a>(
+pub(crate) fn core<'a>(
     what: &'static str,
     path: &'a Path,
 ) -> impl FnOnce(std::io::Error) -> CatalogReadError + 'a {
@@ -586,10 +620,7 @@ pub fn unpack_used<'a>(
     models: impl IntoIterator<Item = &'a str>,
     dest: &Path,
 ) -> Result<(), CatalogReadError> {
-    let used: Vec<String> = models
-        .into_iter()
-        .map(|m| m.to_ascii_lowercase().replace('/', "\\"))
-        .collect();
+    let used: Vec<String> = models.into_iter().map(model_key).collect();
     for extra in &EXTRA_ARCHIVES {
         let Some(model) = used.iter().find(|m| m.starts_with(extra.models)) else {
             continue;
@@ -699,18 +730,13 @@ pub fn check_power_models(server: &Path, used: &BTreeSet<String>) -> Result<(), 
 }
 
 /// A path inside an archive that is safe to name: relative, no `..`, no drive.
-fn safe_entry(name: &str) -> bool {
+pub(crate) fn safe_entry(name: &str) -> bool {
     !name.is_empty()
         && !name.starts_with(['\\', '/'])
         && !name.contains(':')
         && name
             .split(['\\', '/'])
             .all(|part| !part.is_empty() && part != "..")
-}
-
-/// The path of an entry as the catalog's rules see it: lower case, backslashes.
-fn catalog_path(name: &str) -> String {
-    name.replace('/', "\\").to_ascii_lowercase()
 }
 
 /// Reads the models of `pbo` that `needs` names into `models`, keyed by the archive's prefix and their path in
@@ -725,7 +751,7 @@ pub(crate) fn read_archive(
     let mut file = std::fs::File::open(pbo).map_err(io(pbo))?;
     let selection = PBO::read_entries_tolerant(
         &mut file,
-        |name| safe_entry(name) && needs(&catalog_path(name)) != Need::No,
+        |name| safe_entry(name) && needs(&model_key(name)) != Need::No,
         &TolerantRead::new(MAX_BYTES),
     )
     .map_err(core("cannot read", pbo))?;
@@ -741,7 +767,7 @@ pub(crate) fn read_archive(
         .filter(|p| !p.is_empty())
         .ok_or_else(|| CatalogReadError::NoPrefix(pbo.to_path_buf()))?;
     for entry in selection.into_entries() {
-        let path = catalog_path(entry.name());
+        let path = model_key(entry.name());
         let need = needs(&path);
         let key = format!("{prefix}\\{path}");
         let name = entry.name().to_string();

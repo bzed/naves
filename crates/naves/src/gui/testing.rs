@@ -162,6 +162,7 @@ fn fake_items(_app: &NavesApp) -> Vec<PaletteItem> {
         size_m: None,
         detail: None,
         tags: vec![],
+        meta: None,
     };
     let mut road = item(
         "road.fake",

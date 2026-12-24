@@ -17,6 +17,7 @@ use dayzmake_core::navmesh::testing::synthetic_world;
 use dayzmake_core::pbo::{PBO, PackOptions};
 use dayzmake_core::warning::Warnings;
 
+use crate::model_catalog::ModPlaces;
 use crate::tools::{BinarizeBridge, Tools};
 
 /// The fake `proton`: creates the prefix, then writes an `OPRW` world for every world below `P:`.
@@ -236,6 +237,7 @@ impl FakeEnv {
         Tools {
             dayz_server: self.server.clone(),
             cache_dir: self.root.join("cache"),
+            mods: ModPlaces::of(std::slice::from_ref(&self.steam), None),
             binarize: BinarizeBridge {
                 steam_root: self.steam.clone(),
                 dayz_tools: common.join("DayZ Tools"),
@@ -323,6 +325,8 @@ fn game_case(name: &str, capitalise: bool) -> String {
         .join("_")
 }
 
+pub use naves_core::catalog::testing::SYNTHETIC_CENTRE;
+
 /// Writes the content of the seven archives the catalog reads, with synthetic models of all pieces,
 /// junctions, bridges, panels, the pipe and the water models, below `dir/<archive>/` (`structures_roads/Parts/`,
 /// `.../Bridges/` and so on, in the mixed case of the game's files), each tree with its prefix in a file
@@ -370,11 +374,12 @@ pub fn write_pbo_trees(dir: &Path) -> std::io::Result<()> {
             .collect();
         std::fs::write(
             target,
-            naves_formats::odol::synthetic::model_bytes_with_lods(
+            naves_formats::odol::synthetic::model_bytes_with_centre(
                 &points,
                 model.geometry.as_deref().unwrap_or_default(),
                 &faces,
                 &model.roadway,
+                SYNTHETIC_CENTRE,
             ),
         )?;
     }

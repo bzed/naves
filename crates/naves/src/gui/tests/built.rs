@@ -5,15 +5,19 @@
 //! bridge span is picked with Alt on the Roads level and replaced, scaled, offset, given earthwork and reset.
 
 use std::collections::BTreeSet;
+use std::sync::Arc;
 
 use egui::accesskit::Role;
 use egui::{Key, Modifiers};
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
-use naves_core::edits::objects::{BridgeReplacement, ObjectAction, ObjectEdit, ObjectEdits};
+use naves_core::edits::objects::{
+    BridgeReplacement, NewObjectEdit, ObjectAction, ObjectEdit, ObjectEdits,
+};
 use naves_core::edits::{By, Earthwork, ElementId};
 use naves_core::objects::{GeneratedObject, ObjectId};
 use naves_export::generate::BuiltSpan;
+use naves_export::model_catalog::ModelCatalog;
 
 use super::edit::wait_for_the_session;
 use super::*;
@@ -27,7 +31,7 @@ use crate::gui::palette::ItemKind;
 use crate::gui::shortcuts::ToolId;
 use crate::gui::testing::{FakeHandle, FakeViewport};
 use crate::gui::viewport::{ViewEvent, ViewFocus, Viewport, WorldPoint};
-use crate::gui::worker::{HeightmapState, RoadsState};
+use crate::gui::worker::{HeightmapState, ModelsError, RoadsState};
 
 fn at(x: f64, y: f64) -> WorldPoint {
     WorldPoint { x, y }
@@ -179,6 +183,11 @@ fn setup_with(bridge: bool) -> Setup {
 
 /// The same for a project whose map is `horizontal` map metres per real metre.
 fn setup_at(bridge: bool, horizontal: f64) -> Setup {
+    setup_of(bridge, horizontal, |app| app)
+}
+
+/// The same with `change` applied to the app before the window.
+fn setup_of(bridge: bool, horizontal: f64, change: impl FnOnce(NavesApp) -> NavesApp) -> Setup {
     let root = tempfile::tempdir().unwrap();
     let dir = with_roads_at(root.path(), horizontal);
     let mut app = app(root.path(), &dir);
@@ -187,6 +196,8 @@ fn setup_at(bridge: bool, horizontal: f64) -> Setup {
     if bridge {
         make_a_bridge(&mut app);
     }
+    let mut app = change(app);
+    super::models::wait_for_the_models(&mut app);
     let (fake, handle) = FakeViewport::new();
     let views: Vec<Box<dyn Viewport>> = vec![Box::new(fake)];
     let mut h = state_harness(app.with_views(views));
@@ -632,6 +643,77 @@ fn picking_a_model_with_a_piece_selected_offers_replace() {
         edits[0].generated_model, piece.model,
         "the model the build placed it with"
     );
+}
+
+#[test]
+fn a_general_model_on_a_generated_object_has_its_outline_and_no_port_ticks() {
+    let game = tempfile::tempdir().unwrap();
+    let cache = tempfile::tempdir().unwrap();
+    super::models::write_game(game.path());
+    let (from, to) = (game.path().to_path_buf(), cache.path().to_path_buf());
+    let mut s = setup_of(false, 1.0, |app| {
+        app.with_model_loader(Arc::new(move |_, _| {
+            ModelCatalog::open(&from, &[], "english", &to)
+                .map_err(|e| ModelsError::other(e.to_string()))
+        }))
+    });
+    let piece = piece(&s.h);
+    let ticks = |s: &Setup| {
+        s.h.state()
+            .built_shapes()
+            .iter()
+            .filter(|shape| matches!(shape, OverlayShape::Tick { .. }))
+            .count()
+    };
+    let outline = |s: &Setup, gone: bool| {
+        s.h.state()
+            .built_shapes()
+            .into_iter()
+            .find_map(|shape| match shape {
+                OverlayShape::Outline {
+                    points, removed, ..
+                } if removed == gone => Some(points),
+                _ => None,
+            })
+            .expect("an outline")
+    };
+    s.level(Key::Num7);
+    s.click(piece.x, piece.y);
+    assert_eq!(ticks(&s), 2, "a road piece has its two ports");
+    s.pick("Red house");
+    s.h.get_by_role_and_label(Role::Button, "Replace with the picked model")
+        .click();
+    s.h.run_steps(3);
+    s.h.state_mut().reload_roads();
+    wait_for_the_roads(s.h.state_mut());
+    s.h.run_steps(3);
+    let house = "dz\\structures\\residential\\house.p3d";
+    assert!(
+        s.h.state()
+            .built_objects()
+            .iter()
+            .any(|o| o.id == piece.id && o.model == house),
+        "the build put the house there"
+    );
+    assert_eq!(outline(&s, false).len(), 4, "the box of the house");
+    assert_eq!(ticks(&s), 0, "a house has no ports");
+    // a generated object that is a general model and is taken away keeps its outline
+    let generated_model = house.to_string();
+    let frame = s.frame();
+    let at = frame.to_geo(piece.x, piece.y).unwrap();
+    let new = NewObjectEdit {
+        object: piece.id.clone(),
+        generated_model,
+        generated_at: at,
+        generated_yaw_deg: piece.yaw.to_degrees(),
+        edit: ObjectAction::Deleted,
+        by: By::User,
+    };
+    s.h.state_mut()
+        .edit_objects(|objects, _| objects.set_object_edit(new))
+        .unwrap();
+    s.h.run_steps(3);
+    assert_eq!(outline(&s, true).len(), 4, "the box of the house");
 }
 
 #[test]

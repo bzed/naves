@@ -2804,3 +2804,276 @@ async fn validation_list_does_not_know_the_build_only_rules() {
     assert!(!message.contains("osm_sources_changed"), "{message}");
     assert!(message.contains("road_gap"), "{message}");
 }
+
+/// Packs `files` (path inside the archive, bytes) with `prefix` to `root/<pbo>`.
+fn pack(root: &Path, pbo: &str, prefix: &str, files: &[(&str, Vec<u8>)]) {
+    use dayzmake_core::pbo::{PBO, PackOptions};
+
+    let tree = tempfile::tempdir().unwrap();
+    std::fs::write(tree.path().join("$PBOPREFIX$"), prefix).unwrap();
+    for (name, bytes) in files {
+        let path = tree.path().join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, bytes).unwrap();
+    }
+    let mut warnings = dayzmake_core::warning::Warnings::new();
+    let packed =
+        PBO::from_directory(tree.path(), &PackOptions::pack(), None, &mut warnings).unwrap();
+    let mut bytes = Vec::new();
+    packed.write(&mut bytes).unwrap();
+    let path = root.join(pbo);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, bytes).unwrap();
+}
+
+/// An MLOD model of a 4 m by 6 m by 2 m box.
+fn box_model() -> Vec<u8> {
+    use dayzmake_core::p3d::{Face, LOD, P3D, Point, Vertex};
+
+    let point = |x: f32, y: f32, z: f32| {
+        let mut point = Point::new();
+        point.coords = (x, y, z);
+        point
+    };
+    let mut lod = LOD::new(1.0);
+    lod.points = vec![
+        point(0.0, 0.0, 0.0),
+        point(4.0, 2.0, 6.0),
+        point(4.0, 0.0, 0.0),
+    ];
+    lod.face_normals = vec![(0.0, 1.0, 0.0)];
+    let mut face = Face::new();
+    for index in 0..3 {
+        let mut vertex = Vertex::new();
+        vertex.point_index = index;
+        face.vertices.push(vertex);
+    }
+    lod.faces = vec![face];
+    let mut p3d = P3D::new(0x101);
+    p3d.lods.push(lod);
+    p3d.lods.push(LOD::new(1.0e13));
+    let mut bytes = Vec::new();
+    p3d.write(&mut bytes).unwrap();
+    bytes
+}
+
+/// Chooses a folder mod `name` with one model below the mods folder of the person's settings; returns the path of
+/// the model.
+fn folder_mod(f: &Fixture, name: &str) -> String {
+    let home = f.fakes.root.parent().unwrap();
+    let mods = home.join("mods");
+    let config =
+        format!("class CfgPatches {{ class {name}_addon {{ requiredAddons[] = {{}}; }}; }};\n");
+    pack(
+        &mods.join(name),
+        "addons/content.pbo",
+        &format!("{name}_data"),
+        &[
+            ("tent.p3d", box_model()),
+            ("config.cpp", config.into_bytes()),
+        ],
+    );
+    let settings = home.join(".config/naves");
+    std::fs::create_dir_all(&settings).unwrap();
+    std::fs::write(
+        settings.join("settings.toml"),
+        format!("[models]\nmods_path = \"{}\"\n", mods.display()),
+    )
+    .unwrap();
+    let mut project = naves_core::project::Project::load(&f.proj).unwrap();
+    project.mods.push(naves_core::project::ModRef {
+        workshop_id: None,
+        name: name.to_string(),
+        folder: Some(name.to_string()),
+    });
+    project.save(&f.proj).unwrap();
+    format!("{name}_data\\tent.p3d")
+}
+
+#[tokio::test]
+async fn a_build_takes_a_folder_mod_from_the_mods_folder_of_the_settings() {
+    let f = start().await;
+    let tent = folder_mod(&f, "camping");
+    let placed = call(
+        &f,
+        "model_place",
+        json!({"model": tent, "point": [700, 700]}),
+    )
+    .await;
+    assert_ne!(placed.is_error, Some(true), "{}", text(&placed));
+    let out = json_of(&call(&f, "build", json!({})).await);
+    assert_eq!(
+        out["mods"],
+        json!(["players need the mod camping (folder camping)"]),
+        "{out}"
+    );
+}
+
+/// Calls `catalog_search` until nothing is said to be still read.
+async fn search_models(f: &Fixture, query: &str) -> Value {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_mins(1);
+    loop {
+        let found = json_of(&call(f, "catalog_search", json!({"query": query})).await);
+        let reading = found
+            .get("missing")
+            .and_then(Value::as_str)
+            .is_some_and(|why| why.contains("still being read"));
+        if !reading || std::time::Instant::now() > deadline {
+            return found;
+        }
+    }
+}
+
+/// An archive of the client's game with one house and the class that names it.
+fn game_house(f: &Fixture) {
+    let config = b"class CfgPatches { class DZ_Structures_Residential { requiredAddons[] = {}; }; };\n\
+        class CfgVehicles { class Land_Hut { scope = 1; model = \"\\DZ\\structures\\residential\\hut.p3d\"; \
+        displayName = \"Fisherman's\x07 hut\"; descriptionShort = \"Smells of fish\"; }; };\n";
+    pack(
+        &f.fakes.steam.join("steamapps/common/DayZ"),
+        "Addons/structures_residential.pbo",
+        "DZ\\structures\\residential",
+        &[("hut.p3d", box_model()), ("config.cpp", config.to_vec())],
+    );
+}
+
+#[tokio::test]
+async fn catalog_search_finds_by_display_name() {
+    let f = start_roads(true).await;
+    game_house(&f);
+    let found = search_models(&f, "fisherman").await;
+    let models = found["models"].as_array().unwrap();
+    assert_eq!(found["total"], 1, "{found}");
+    assert_eq!(found["more"], false, "{found}");
+    let hut = &models[0];
+    assert_eq!(hut["path"], "dz\\structures\\residential\\hut.p3d", "{hut}");
+    assert_eq!(
+        hut["name"], "Fisherman's  hut",
+        "control characters are out"
+    );
+    assert_eq!(hut["description"], "Smells of fish");
+    assert_eq!(hut["category"], "Buildings");
+    assert_eq!(hut["classes"], json!(["Land_Hut"]));
+    assert_eq!(hut["mod"], Value::Null);
+    assert_eq!(hut["length_m"], 6.0);
+    assert_eq!(hut["width_m"], 4.0);
+    assert_eq!(hut["height_m"], 2.0);
+    assert_eq!(hut["footprint"].as_array().unwrap().len(), 4);
+    assert!(
+        hut["group"].as_str().unwrap().starts_with("Buildings"),
+        "{hut}"
+    );
+
+    // the model is placed by the path the search gave
+    let placed = call(
+        &f,
+        "model_place",
+        json!({"model": hut["path"], "point": [700, 700]}),
+    )
+    .await;
+    assert_ne!(placed.is_error, Some(true), "{}", text(&placed));
+
+    // the road items are found with their readable names, as before
+    let roads = search_models(&f, "asf1 straight").await;
+    let first = &roads["models"][0];
+    assert!(
+        first["name"].as_str().unwrap().starts_with("Straight"),
+        "{first}"
+    );
+    assert_eq!(first["category"], "Roads");
+}
+
+#[tokio::test]
+async fn catalog_search_covers_the_mods_of_the_project() {
+    let f = start_roads(true).await;
+    game_house(&f);
+    let before = search_models(&f, "tent").await;
+    assert_eq!(before["total"], 0, "{before}");
+    // the project's mods changed: the models are read again
+    let tent = folder_mod(&f, "camping");
+    let found = search_models(&f, "tent").await;
+    assert_eq!(found["total"], 1, "{found}");
+    assert_eq!(found["models"][0]["path"], tent);
+    assert_eq!(found["models"][0]["mod"], "camping");
+    assert_eq!(found["models"][0]["category"], "camping");
+}
+
+#[tokio::test]
+async fn catalog_search_without_the_game_still_finds_the_road_items() {
+    let f = start_roads(true).await;
+    std::fs::remove_dir_all(f.fakes.steam.join("steamapps/common/DayZ")).unwrap();
+    let found = search_models(&f, "asf1 6").await;
+    assert!(found["total"].as_u64().unwrap() > 0, "{found}");
+    let why = found["missing"].as_str().unwrap();
+    assert!(why.contains("game"), "{why}");
+}
+
+#[tokio::test]
+async fn catalog_search_of_the_game_needs_no_server() {
+    let f = start_roads(true).await;
+    game_house(&f);
+    std::fs::remove_dir_all(f.fakes.steam.join("steamapps/common/DayZServer")).unwrap();
+    let found = search_models(&f, "fisherman").await;
+    assert_eq!(found["total"], 1, "{found}");
+}
+
+#[tokio::test]
+async fn catalog_search_with_nothing_to_search_says_every_reason() {
+    let f = start_roads(true).await;
+    let common = f.fakes.steam.join("steamapps/common");
+    std::fs::remove_dir_all(common.join("DayZServer")).unwrap();
+    std::fs::remove_dir_all(common.join("DayZ")).unwrap();
+    let answer = call(&f, "catalog_search", json!({"query": "asf1"})).await;
+    assert_eq!(answer.is_error, Some(true), "{}", text(&answer));
+    // why the road pieces are missing, and why the rest is
+    let why = text(&answer);
+    assert!(why.contains("game's models cannot be read"), "{why}");
+    assert!(why.matches("cannot be read").count() >= 2, "{why}");
+}
+
+#[tokio::test]
+async fn a_search_reads_again_a_mod_that_gave_no_models() {
+    let f = start_roads(true).await;
+    game_house(&f);
+    let tent = folder_mod(&f, "camping");
+    // the download is not finished: no archive yet
+    let addons = f.fakes.root.parent().unwrap().join("mods/camping/addons");
+    let archive = std::fs::read(addons.join("content.pbo")).unwrap();
+    std::fs::remove_file(addons.join("content.pbo")).unwrap();
+    let before = search_models(&f, "tent").await;
+    assert_eq!(before["total"], 0, "{before}");
+    std::fs::write(addons.join("content.pbo"), archive).unwrap();
+    let found = search_models(&f, "tent").await;
+    assert_eq!(found["total"], 1, "{found}");
+    assert_eq!(found["models"][0]["path"], tent);
+}
+
+#[tokio::test]
+async fn a_footprint_stands_around_the_point_the_model_is_placed_at() {
+    let f = start_roads(true).await;
+    // the bounding centre is at (5, 3, -6) from the author's zero: the box runs from 2 to 8 along x and from -10 to
+    // -2 along z, the model's length
+    pack(
+        &f.fakes.steam.join("steamapps/common/DayZ"),
+        "Addons/off.pbo",
+        "DZ\\structures\\residential",
+        &[(
+            "off.p3d",
+            naves_formats::odol::synthetic::boxed_model_bytes(
+                [-3.0, -1.0, -4.0],
+                [3.0, 1.0, 4.0],
+                [5.0, 3.0, -6.0],
+            ),
+        )],
+    );
+    let found = search_models(&f, "off").await;
+    assert_eq!(found["total"], 1, "{found}");
+    let model = &found["models"][0];
+    assert_eq!(model["length_m"], 8.0, "{model}");
+    assert_eq!(model["width_m"], 6.0, "{model}");
+    assert_eq!(
+        model["footprint"],
+        json!([[-10.0, 2.0], [-2.0, 2.0], [-2.0, 8.0], [-10.0, 8.0]]),
+        "{model}"
+    );
+}

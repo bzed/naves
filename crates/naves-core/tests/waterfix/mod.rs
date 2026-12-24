@@ -128,6 +128,7 @@ pub fn boxed(x: f32, z: f32) -> OdolModel {
         version: 56,
         bbox_min: [-x / 2.0, -0.07, -z / 2.0],
         bbox_max: [x / 2.0, 0.07, z / 2.0],
+        centre: [0.0; 3],
         memory: BTreeMap::new(),
         properties: BTreeMap::new(),
         geometry: None,

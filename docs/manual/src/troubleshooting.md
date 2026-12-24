@@ -669,6 +669,11 @@ the run. If it still cannot open one, the game's files are
 not what Náves expects (a game update, a damaged PBO); the message names the models and the binarize log
 (`build/logs/binarize.log`). The one `Cannot open object` line with an empty name that every build logs is harmless.
 
+**`the model ... is in no archive of the game or of the chosen mods`**
+A placed or replacing model is not in any `.pbo` of the DayZ game install. The mod it comes from may be missing, or
+the path in `edits/objects.toml` is wrong. Set `DAYZ` (or the path under Settings, External tools) to the game
+install, or delete the entry.
+
 **`binarize found no road directions in a world with roads`**
 Every `Road N dirs` line of the binarize log is 0, so the world file has no road network. Look at the log for why.
 
@@ -1271,6 +1276,19 @@ from Steam (Tools) or set `DAYZ_SERVER` to its folder.
 **`... already exists`**
 The target mission folder is there already. A build removes its output folders first; if you call the
 mission step yourself, remove the old folder.
+
+## Mods
+
+**`the model <path> is in no archive of the game or of the chosen mods that can be read; the mod <name> (Workshop <id>) is missing: ...`**
+A model of the map is in neither the game nor a mod that Náves can read, while a chosen mod is missing, gives no
+models or cannot be read completely (a damaged archive, for example; the message says which); the message names each
+such mod. Náves cannot know whose the model is. Subscribe to the mod at the address in
+the message and let Steam finish the download (for a mod from a folder, set the
+[mods folder](settings.md#models) and put the folder there). If the mod is gone for good, delete or replace the models
+taken from it and remove the mod from [`[[mods]]`](project-file.md#mods).
+
+**`... the model <path> is in no archive of the game or of the chosen mods; the mod it comes from may be missing`**
+Every chosen mod is there and can be read, and none holds the model: choose the mod it comes from in the project settings.
 
 ## The game
 

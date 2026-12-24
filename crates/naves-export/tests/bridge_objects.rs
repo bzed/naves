@@ -13,6 +13,8 @@
     reason = "test helper code; failing loudly is the point, and the protobuf helpers are one-off"
 )]
 
+mod kept;
+
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
 
@@ -27,7 +29,8 @@ use naves_core::heightmap::Heightmap;
 use naves_core::objects::{PlacedObject, piece_transform};
 use naves_core::project::Project;
 use naves_core::roadnet::{RoadGraph, build_graph};
-use naves_export::generate::{Placed, generate, place_once_with, read_source};
+use naves_export::build::build_with;
+use naves_export::generate::{Placed, Stages, generate, place_once_with, read_source};
 use naves_export::testing::FakeEnv;
 use tiff::encoder::{TiffEncoder, colortype};
 use tiff::tags::Tag;
@@ -188,6 +191,24 @@ fn track_with_a_bridge(dir: &Path, road_below: bool) -> (std::path::PathBuf, Pro
     p.save(&proj).unwrap();
     naves_export::osm_import::import(&proj, &p, false).unwrap();
     (proj, p, env)
+}
+
+#[test]
+fn bridges_panels_and_pieces_keep_their_positions_in_the_world() {
+    let mut kinds = std::collections::BTreeSet::new();
+    for below in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let (proj, p, env) = track_with_a_bridge(dir.path(), below);
+        let generated = generate(&proj, &p, &env.tools(), &|_| {}).unwrap();
+        build_with(&proj, &env.tools(), Stages::default(), &|_| {}).unwrap();
+        kinds.extend(kept::assert_kept(&proj, &generated, |_| true));
+    }
+    for kind in ["\\bridges\\", "\\panels\\", "\\parts\\"] {
+        assert!(
+            kinds.iter().any(|m| m.contains(kind)),
+            "no {kind}: {kinds:?}"
+        );
+    }
 }
 
 #[test]

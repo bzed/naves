@@ -118,7 +118,7 @@ is too long; hover a name to see the whole path.
 
 ## Project settings (level 0, left)
 
-The fields of [`naves.toml`](project-file.md), in four sections:
+The fields of [`naves.toml`](project-file.md), in five sections:
 
 - **Place**: name, centre (latitude, longitude) and real extent.
 - **Map size**, with the size of the map in metres at its right: both scales and the two grid sizes, and under them the
@@ -127,6 +127,7 @@ The fields of [`naves.toml`](project-file.md), in four sections:
 - **Sources**: the elevation, land cover, tree cover and OpenStreetMap files. They are edited in `naves.toml` for now; see
   [the project file](project-file.md#sources). Changing a list reloads the map. The tree cover files are for the forests
   of the [vegetation stage](vegetation.md#measured-tree-cover), which is not switched on yet.
+- **Mods**: see below.
 
 A change is checked at once and saved to `naves.toml` when it is valid. A value that is out of range is **not**
 saved; a red line under the head of the panel says which field and why, and the file stays as it was. A saved change
@@ -273,13 +274,15 @@ list the built piece under the click below *Built here*. A click on nothing pick
 Every level shows one list of items in the left panel, with the level's own settings or numbers under it. Every
 level uses the same list:
 
-- **Search** (**Ctrl+F**) narrows the list by name or group, over the items of the chosen scope.
+- **Search** (**Ctrl+F**) narrows the list by name or group, over the items of the chosen scope. The game's models
+  are searched in more places: see [Every model of the game](#every-model-of-the-game).
 - Under the search a two-part switch picks the **scope**: the name of the level (for example *Buildings*) shows the
   items that fit the level; *Everything* shows all items, the ones that fit the level first. The choice is
   remembered for each level and kept between sessions; it is not in Settings.
 - Each row has a thumbnail, the name, what the item is, and at the right edge its width or length in metres. All
-  thumbnails share one scale (2 px per metre, cut off at the 64 px column), so a 12 m asphalt road is visibly
-  twice as thick as a 5 m track.
+  thumbnails have the same scale (2 px per metre), so a 12 m asphalt road is visibly twice as thick as a 5 m track.
+  A line or road piece longer than the 64 px column is cut off; the outline of a model that is too large for the row
+  is shrunk until it is seen whole.
 - In *Everything*, an item that belongs to another level carries that level's colour chip with its number; the
   level name shows when you rest the pointer on it.
 - *Last used* lists the items you picked last in this level.
@@ -291,8 +294,9 @@ level uses the same list:
   header. Click a chip to list only that kind; click it again to list all. The count in the header follows the chips.
   The choice is not kept between sessions.
 - Long lists scroll quickly: only the rows in view are drawn. With three groups or more, a thin **index** at the right
-  edge of the list shows the first letter of each group; click a letter, or drag along the strip, to jump to that
-  group. The letter of the group you are in is highlighted.
+  edge of the list shows the first letter of each group (for the groups of models, such as *Buildings: Residential*,
+  the letter of the folder); click a letter, or drag along the strip, to jump to that group. The letter of the group
+  you are in is highlighted.
 - **Tab** puts the keyboard on the list (a bar at its left edge shows it). **Up** and **Down** then move a highlight
   through the items, scrolling it into view, and **Enter** picks the highlighted item as a click does. Anything you
   type goes into the search field, which takes the keyboard. While the list has the keyboard, the letter keys
@@ -300,6 +304,61 @@ level uses the same list:
 
 Picking an item of another level does not change the level you are working on: you keep the level and use the
 item's tool. **Esc** ends it and goes back to Select.
+
+### Mods
+
+The section **Mods** lists the mods whose models the project may use, numbered in load order, with the Workshop id or
+folder of each. **↑** and **↓** change the order and **×** takes a mod out. A change is saved to `naves.toml` like the
+other settings ([`[[mods]]`](project-file.md#mods)) and the models are read again.
+
+**Add mod** opens the list of the mods on this computer: the Workshop mods you have downloaded, and the folders with an
+`addons` folder below the [mods folder](settings.md#models) of your settings. The list is read in the background; type
+a name or a Workshop id to narrow it, and click a mod to add it. A mod that is already chosen says *added*. A mod
+that a project cannot take says why and cannot be clicked: a chosen folder has the same name (apart from upper and
+lower case), its name cannot be stored, or the project has 256 mods already. A mods folder that is not there or cannot
+be read is named below the list.
+
+A chosen mod that is not on this computer says **▲ Missing** and why (not subscribed or downloaded, no mods folder set,
+or the folder is not there). A mod that is there but gives no models says **▲ Cannot be used** and why: it has no PBO
+in its `addons` folder, as while Steam is still downloading it, or it cannot be read. Both have a link to the Workshop
+page where there is one, and are listed under **Problems**. The project opens all the same.
+**Check again**, there whenever the project has mods, looks once more and reads the models again: after a download has
+finished, or after Steam has updated a mod, which is not noticed otherwise. (The MCP server of `naves mcp` reads again
+when the project's mods or your settings change; restart it after a mod update.) Models placed from such a mod stay in
+`edits/objects.toml` and are listed under Problems, one row per model, with the mods they may come from; on the map
+they show as a small square.
+
+The **model browser** has a chip *Mod: name* for each chosen mod that has models; two mods with the same name also show
+their id or folder.
+
+### Every model of the game
+
+The Objects level, and *Everything* on any level, list every model of the game, more than ten thousand of them. They
+are read from the DayZ game install (the client, not the server; see [External tools](settings.md)) on a background
+thread when the project opens and again after the tool paths, the chosen [mods](#mods), the mods folder or the
+language change. They need no other tool. The first reading takes
+some seconds; after that the indexes are cached in Náves' cache folder and it takes about a second. While it runs, the
+list says *Reading the models of the game…*; when it fails, it says why, and where to set the DayZ folder when that is
+the cause. When something of the game or of a mod could not be read, a line with the number of problems shows, and
+resting the pointer on it lists them. For a damaged file of the game, let Steam check the installed files.
+
+- Under the scope switch a row of **chips** filters the models by category: *All*, *Roads* (the road pieces,
+  junctions, bridges and other road models), *Buildings*, *Plants*, *Props*, *Military*, *Water*, *Rail* (each only
+  when it has models). The category comes from the folder of the model; a folder that is none of these is in *Props*.
+  A model from a mod has the category of its mod (*Mod: name*). One chip is chosen at a time; the choice is kept
+  while the window is open. The chips filter models only: the small items of a level, such as the road classes, stay
+  at the top.
+- The groups are named after the category and the folder, for example *Buildings: Residential*; those of a mod are
+  *Mod: name: folder*.
+- A row has the in-game name (or, without one, the file name), the class name below it (or the file name) and at the
+  right the size as length × width. A mod's model also shows the mod's name in a small box.
+- The **search** looks in the class names, the in-game name, the folder names, the file name, the description and the
+  tags of each model. Words may come in any order and all must match; case does not count. A hit in the class or file
+  name comes first, then the in-game name, the folders and the description. The groups, those of the road pieces and
+  those of the other models, stand in the order of their best hit. The chosen chip applies while searching. Road
+  pieces, junctions and bridges are also found through their class names.
+- Road pieces, junctions and bridges keep their readable names and plan shapes, and are listed once, with their class
+  when the game has one.
 
 ### The Roads list
 
@@ -314,7 +373,8 @@ roads (placing, missing tools, errors, the numbers of the last build) or, withou
   [External tools](settings.md)), the list also has the groups *Pieces* (one group for each road family, for example *Pieces, asphalt*), *Junctions* and *Bridges* with one row per
   model of the game. A row shows the piece from above at the shared scale, coloured like its road, and says what
   it is: *Straight 12.5 m*, *Curve R 25, 15°* (radius and angle of the turn), *End*, *T junction, asphalt 9 m into
-  gravel 6 m*, *Bridge 30 m, 9 m wide*. The file name of the model is on the second line. The search takes several words in any order
+  gravel 6 m*, *Bridge 30 m, 9 m wide*. The second line has the class name of the model, or its file name when the
+  game has no class for it or has not been read. The search takes several words in any order
   (*15 curve* finds *Curve R 25, 15°*); every word must match the name, the file name or model path (`.p3d` is optional), the group or the kind, and `\` and `/` count
   alike in paths. A piece is drawn lying along the row, a junction with its side arms up or down. Matches in the name or file name come before matches in the group, and those before matches in the kind. An empty search shows
   everything. A curve that bends by less than a quarter of a degree counts as a straight. Without the tools these groups are
@@ -415,9 +475,10 @@ selectable: take them back with **Ctrl+Z** or paint over them.
 
 ## Placing models
 
-Level 7, **Objects**, puts any model of the game's catalogue on the map: road pieces, junctions, bridges and panels. The
-list is the one of the Roads level's models, grouped the same way; it needs the DayZ Server install (see
-[External tools](settings.md)) and the panel says what is missing without it.
+Level 7, **Objects**, puts any model of the game on the map: houses, plants, props, road pieces, junctions, bridges
+and more. The list is [every model of the game](#every-model-of-the-game), with the road pieces of the Roads list in
+their groups. The models need the DayZ game install, the road pieces the DayZ Server install (see
+[External tools](settings.md)), and the panel says what is missing.
 
 - Pick a model in the list: the tool becomes **Place** and a dotted outline follows the pointer, turned the way the
   model would stand. **Click** puts it down where the pointer is, on the ground, at scale 1. The status line says what
@@ -430,7 +491,9 @@ list is the one of the Roads level's models, grouped the same way; it needs the 
 - **G** (**Move**): with a model selected, drag it where it should stand.
 - **Ctrl+G** puts a copy 5 m east of the selected model and selects the copy. **X** or **Delete** takes the selected
   model away together with the earthwork the build made for it.
-- A model is drawn as its footprint from the catalogue — the plan outline the list shows — turned the way the build
+- A model is drawn as its footprint from the catalogue — the plan outline the list shows, or for a model that is not a
+  road part the visible box of the model around its origin, which is the point the build puts on the ground and need
+  not be in the middle of the box (nor of the outline of a piece of track) — turned the way the build
   turns it, with a short bar from its centre towards its front. The selected one is in the accent colour, heavier, with
   a small square at its origin. A model the catalogue has no size for is a small square at its origin. A model keeps the
   size the game gives it, times its own scale: the project's horizontal scale says how big the map is, not how big the
@@ -443,10 +506,13 @@ saved at once to `edits/objects.toml` in latitude and longitude, and every gestu
 Under the stack, the properties of a selected model have its name, the model path, **Yaw**, **Scale**, **Height**
 (*On the ground*, or *Above the ground by* so many metres), **Shape the ground to fit** and **Delete**. The switch is
 on for a road piece until you turn it off: the build levels a pad under its footprint. Other models stand on the ground
-as it is.
+as it is; the switch can be turned on for a bridge or a rail part. For a house, a prop and any other model without an
+outline in the road catalogue it is off and cannot be used: shape the ground under such a model with an
+[earthwork shape](#earthwork).
 
-Models fit the Objects level and the Roads level. Picking one on the Roads level puts **Place** on the rail and keeps
-the level's own keys (**T** stays *Join*); the model then turns with **Alt+wheel** or in its properties.
+Road pieces, junctions, bridges and panels fit the Objects level and the Roads level; other models fit Objects.
+Picking one on the Roads level puts **Place** on the rail and keeps the level's own keys (**T** stays *Join*); the
+model then turns with **Alt+wheel** or in its properties.
 
 ## Changing what the build made
 
@@ -580,7 +646,7 @@ first message, not when the panel opens. See [the agent chat](agent.md).
 
 ## Settings
 
-The **Settings** button at the right end of the dock (or **F2**) opens the [settings](settings.md): keyboard shortcuts, the map, the paths of the external tools and the connection for agents. They apply to every project. With **Agent** switched on, an MCP client can read the project, move the view and edit roads in this window; see [MCP server](mcp.md#in-the-editor).
+The **Settings** button at the right end of the dock (or **F2**) opens the [settings](settings.md): keyboard shortcuts, the map, the paths of the external tools, the mods folder and language of the models and the connection for agents. They apply to every project. With **Agent** switched on, an MCP client can read the project, move the view and edit roads in this window; see [MCP server](mcp.md#in-the-editor).
 
 ## The dock (bottom)
 
@@ -593,6 +659,7 @@ fails they give the reason (a missing tool is named together with the variable t
 invalid value.
 
 **Problems** lists what is wrong: the warnings and the error of the last build, the notes of the imagery merge,
+a missing mod and a placed model that neither the game nor a chosen mod has,
 a setting that was not saved, and a level that could not be generated (a terrain that cannot be read, roads and
 objects that could not be generated, for example because the DayZ tools are missing); those last ones are listed
 on every level. They stay in the build log too. The tab says how many there are ("Problems 3");

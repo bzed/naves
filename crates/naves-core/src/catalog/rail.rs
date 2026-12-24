@@ -80,6 +80,8 @@ pub struct RailPiece {
     /// Where the track enters and leaves (see the module doc for the order); a turnout has the branch end as
     /// its third.
     pub ports: Vec<Pose>,
+    /// Where the bounding centre, which the ports are measured from, lies from the author's zero: x and z in metres.
+    pub centre: (f64, f64),
 }
 
 /// The rise of the `Up` and `Down` ramps over their length, in metres (the doc, section 3).
@@ -195,6 +197,7 @@ pub(super) fn piece(m: &OdolModel, path: &str, part: RailPart) -> Result<RailPie
         angle_deg,
         grade,
         ports,
+        centre: (f64::from(m.centre[0]), f64::from(m.centre[2])),
     };
     if matches!(part, RailPart::TurnoutL | RailPart::TurnoutR) {
         return turnout(m, &s)

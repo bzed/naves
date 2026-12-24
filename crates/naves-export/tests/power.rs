@@ -7,7 +7,9 @@
 #![cfg(unix)]
 #![expect(clippy::unwrap_used, reason = "a test fails loudly")]
 
+mod kept;
 mod osm_map;
+mod pbo_pack;
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -20,15 +22,16 @@ use naves_core::edits::{
     ObjectEdits, WayAction, WayEdit, WayEdits,
 };
 use naves_core::heightmap::MapGeo;
-use naves_core::objects::{ObjectId, PlacedObject};
+use naves_core::objects::{ObjectId, PlacedObject, piece_transform};
 use naves_core::power::models::{HV_TOWER, pole_model};
+use naves_core::power::wires::{WIRE, WIRE_MAIN};
 use naves_core::project::Project;
 use naves_core::validate::Rule;
 use naves_core::vegetation::tags::{SHIPPED_TAGS, read_tags};
 use naves_export::build::build_with;
 use naves_export::catalog_read::check_power_models;
 use naves_export::generate::{Generated, Stages, generate_with};
-use naves_export::testing::FakeEnv;
+use naves_export::testing::{FakeEnv, SYNTHETIC_CENTRE};
 use naves_formats::odol::synthetic::model_bytes;
 use naves_formats::wrp8::{EditableWorld, WorldObject};
 use osm_map::{CENTRE, FLAT_M, MAP_M, dem, dem_of, lat_of, lon_of, pbf};
@@ -151,6 +154,14 @@ fn model_of([x, y, z]: [f64; 3]) -> Vec<u8> {
             .unwrap()
             .copy_from_slice(&v.to_le_bytes());
     }
+    // the centre follows the two boxes; off the author's zero, as the poles of the game have it
+    let centre = at + 48;
+    for (i, v) in SYNTHETIC_CENTRE.iter().enumerate() {
+        bytes
+            .get_mut(centre + 4 * i..centre + 4 * i + 4)
+            .unwrap()
+            .copy_from_slice(&v.to_le_bytes());
+    }
     bytes
 }
 
@@ -167,7 +178,11 @@ fn sizes() -> Vec<(&'static str, [f64; 3])> {
 
 /// The pole archive at `rel` below the fake server with a model for each of `models`.
 fn write_poles(server: &Path, rel: &str, models: &[(&str, [f64; 3])]) {
-    write_archive(server, rel, PREFIX, models);
+    // the archive of the game holds the wire pieces too
+    let mut all = models.to_vec();
+    all.push((WIRE, [0.05, 0.4, 25.0]));
+    all.push((WIRE_MAIN, [0.05, 0.4, 25.0]));
+    write_archive(server, rel, PREFIX, &all);
 }
 
 /// The tower in its archive.
@@ -323,6 +338,7 @@ fn switched_off_the_world_is_unchanged() {
     let without = Map::bare(Opts { line: false, ..ALL });
     // a tower the user places by hand is an object like any other while the stage is off
     for map in [&with, &without] {
+        write_tower(&map.env.server, HV_TOWER.half_box_m);
         let mut edits = ObjectEdits::default();
         edits
             .add_model(NewModel {
@@ -535,6 +551,105 @@ const LARGE: Opts = Opts {
     towers: true,
     ..ALL
 };
+
+/// The rock of these tests, in an archive of the fake client, and its bounding centre.
+const ROCK: &str = "dz\\rocks\\rock_big.p3d";
+const ROCK_CENTRE: [f32; 3] = [1.0, 4.0, -2.0];
+
+fn write_rock(map: &Map) {
+    pbo_pack::pack(
+        &map.env.steam.join("steamapps/common/DayZ"),
+        "Addons/rocks.pbo",
+        "DZ\\rocks",
+        &[(
+            "rock_big.p3d",
+            naves_formats::odol::synthetic::boxed_model_bytes([-1.0; 3], [1.0; 3], ROCK_CENTRE),
+        )],
+    );
+}
+
+#[test]
+fn generated_poles_and_towers_keep_their_positions() {
+    for opts in [ALL, LARGE] {
+        let map = Map::new(opts);
+        map.build(on());
+        let generated = map.generate(on());
+        let seen = kept::assert_kept(&map.proj, &generated, |o| pole_model(&o.model).is_some());
+        assert!(!seen.is_empty(), "{:?}", generated.objects);
+    }
+}
+
+#[test]
+fn a_hand_placed_pole_and_a_model_in_place_of_a_pole_stand_on_their_zero() {
+    let map = Map::new(ALL);
+    write_rock(&map);
+    let built = map.generate(on());
+    edit(
+        &map,
+        &built,
+        401,
+        ObjectAction::Replaced {
+            model: ROCK.to_string(),
+        },
+    );
+    let mut edits = ObjectEdits::load(&map.proj).unwrap();
+    edits
+        .add_model(NewModel {
+            model: WOOD5.to_string(),
+            at: geo(&map, 600.0, 600.0),
+            yaw_deg: 30.0,
+            scale: 1.0,
+            height: HeightMode::Ground,
+            earthwork: None,
+            by: By::User,
+        })
+        .unwrap();
+    edits.save(&map.proj).unwrap();
+    map.build(on());
+    let generated = map.generate(on());
+    let world = kept::staged(&map.proj);
+    for (model, centre) in [(ROCK, ROCK_CENTRE), (WOOD5, SYNTHETIC_CENTRE)] {
+        let (i, object) = generated
+            .objects
+            .iter()
+            .enumerate()
+            .find(|(_, o)| o.model == model && (model == ROCK || o.id.is_none()))
+            .unwrap();
+        let ground = generated.heightmap.sample(object.x, object.y).height;
+        assert!((generated.heights[i] - ground).abs() < 1e-3, "{model}");
+        let expected = kept::to_centre(piece_transform(object, ground), centre);
+        assert!(
+            kept::same(world[i].1, expected),
+            "{model}: {:?}, expected {expected:?}",
+            world[i].1
+        );
+    }
+}
+
+#[test]
+fn a_pole_replaced_in_a_world_without_roads_needs_no_road_network() {
+    let map = Map::new(Opts { road: false, ..ALL });
+    write_rock(&map);
+    let built = map.generate(on());
+    edit(
+        &map,
+        &built,
+        401,
+        ObjectAction::Replaced {
+            model: ROCK.to_string(),
+        },
+    );
+    map.env
+        .replace_proton(
+            r#"if [ "$4" = "exit" ]; then mkdir -p "$STEAM_COMPAT_DATA_PATH/pfx/dosdevices"; exit 0; fi
+sandbox="$(dirname "$STEAM_COMPAT_DATA_PATH")"
+for d in naves/worlds/*/; do w="$(basename "$d")"; printf 'OPRW\040\000\000\000' > "$sandbox/out/$w.wrp"; done
+echo "Road 0 dirs: 0" > "$sandbox/binarize.log"
+exit 0"#,
+        )
+        .unwrap();
+    map.build(on());
+}
 
 #[test]
 fn towers_and_wires_reach_the_world() {

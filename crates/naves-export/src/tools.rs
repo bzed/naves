@@ -11,7 +11,10 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use dayzmake_core::index::steam::{SteamOptions, libraries, steam_roots};
 use naves_core::prefs::ToolPaths;
+
+use crate::model_catalog::ModPlaces;
 
 /// How long `binarize.exe` may run before it is stopped.
 const DEFAULT_BINARIZE_TIMEOUT: Duration = Duration::from_mins(30);
@@ -28,6 +31,19 @@ pub enum ToolError {
         env: &'static str,
         /// Where to get it.
         hint: &'static str,
+    },
+    /// The folder that an environment variable names is not there. The settings have no effect while it is set.
+    #[error(
+        "{tool} is not in the folder that {env} names: {}; change or unset {env}",
+        path.display()
+    )]
+    BadVariable {
+        /// Name of the tool.
+        tool: &'static str,
+        /// The environment variable.
+        env: &'static str,
+        /// The path it names.
+        path: PathBuf,
     },
     /// A path in the settings does not lead to the tool.
     #[error(
@@ -104,6 +120,9 @@ pub struct Tools {
     /// Where Náves keeps what it learns from the game files (the catalog of road pieces): per user, never
     /// part of a project and never distributed.
     pub cache_dir: PathBuf,
+    /// Where the mods of a project are looked for: the Workshop folders of the Steam libraries, and the mods
+    /// folder of the person's settings, which the caller sets.
+    pub mods: ModPlaces,
 }
 
 /// Where DayZ Tools and Proton live, and how binarize is run.
@@ -152,6 +171,7 @@ impl Tools {
         home: Option<PathBuf>,
     ) -> Result<Tools, ToolError> {
         let cache_dir = cache_dir(env, home.as_deref());
+        let libraries = steam_libraries_preferring_with(&ToolPaths::default(), env, home.clone());
         let steam_root = locate_steam(env, home)?;
         let common = steam_root.join("steamapps/common");
         let var = |key: &str| env(key).map(PathBuf::from);
@@ -187,6 +207,7 @@ impl Tools {
         Ok(Tools {
             dayz_server: absolute(dayz_server),
             cache_dir: absolute(cache_dir),
+            mods: ModPlaces::of(&libraries, None),
             binarize: BinarizeBridge {
                 dayz: absolute(var("DAYZ").unwrap_or_else(|| common.join("DayZ"))),
                 dayz_tools: absolute(dayz_tools),
@@ -271,6 +292,117 @@ fn layered<'a>(
     move |key| env(key).or_else(|| setting(paths, key).map(|p| p.clone().into_os_string()))
 }
 
+/// What reading the models of the game needs: the client install and Náves' cache folder.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GameDirs {
+    /// The DayZ game install (read-only).
+    pub dayz: PathBuf,
+    /// Náves' cache folder, as [`Tools::cache_dir`].
+    pub cache_dir: PathBuf,
+}
+
+/// Locates the game folder and the cache folder alone, with the precedence of [`locate_preferring`]: no other
+/// tool has to be installed. Steam is only looked for when nothing names the game folder.
+///
+/// # Errors
+///
+/// [`ToolError::BadVariable`] when `DAYZ` names a folder that does not exist,
+/// [`ToolError::BadSetting`] when the game folder (or Steam folder) of the settings does not exist,
+/// [`ToolError::Missing`] when no game folder is found.
+pub fn locate_game_preferring(paths: &ToolPaths) -> Result<GameDirs, ToolError> {
+    locate_game_preferring_with(
+        paths,
+        &|key| std::env::var_os(key),
+        std::env::var_os("HOME").map(PathBuf::from),
+    )
+}
+
+/// [`locate_game_preferring`] with the environment and home folder passed in.
+///
+/// # Errors
+///
+/// As [`locate_game_preferring`].
+pub fn locate_game_preferring_with(
+    paths: &ToolPaths,
+    env: &dyn Fn(&str) -> Option<OsString>,
+    home: Option<PathBuf>,
+) -> Result<GameDirs, ToolError> {
+    let cache_dir = absolute(cache_dir(env, home.as_deref()));
+    let all = layered(paths, env);
+    let dayz = if let Some(path) = all("DAYZ") {
+        PathBuf::from(path)
+    } else {
+        bad_steam_setting(paths, env)?;
+        locate_steam(&all, home)?.join("steamapps/common/DayZ")
+    };
+    if dayz.is_dir() {
+        return Ok(GameDirs {
+            dayz: absolute(dayz),
+            cache_dir,
+        });
+    }
+    Err(match (env("DAYZ"), &paths.dayz) {
+        (Some(path), _) => ToolError::BadVariable {
+            tool: "DayZ",
+            env: "DAYZ",
+            path: PathBuf::from(path),
+        },
+        (None, Some(path)) => ToolError::BadSetting {
+            tool: "DayZ",
+            setting: "dayz",
+            path: path.clone(),
+        },
+        (None, None) => missing("DayZ", "DAYZ", "install DayZ from Steam (Library)"),
+    })
+}
+
+/// The Steam libraries to look for Workshop mods in, with the rule of the tools: a Steam folder that the
+/// environment (`STEAM_ROOT`) or else the settings name is the only one, else the usual folders.
+#[must_use]
+pub fn steam_libraries_preferring(paths: &ToolPaths) -> Vec<PathBuf> {
+    steam_libraries_preferring_with(
+        paths,
+        &|key| std::env::var_os(key),
+        std::env::var_os("HOME").map(PathBuf::from),
+    )
+}
+
+/// [`steam_libraries_preferring`] with the environment and home folder passed in.
+#[must_use]
+pub fn steam_libraries_preferring_with(
+    paths: &ToolPaths,
+    env: &dyn Fn(&str) -> Option<OsString>,
+    home: Option<PathBuf>,
+) -> Vec<PathBuf> {
+    if let Some(root) = layered(paths, env)("STEAM_ROOT") {
+        return libraries(&[PathBuf::from(root)]);
+    }
+    let mut options = SteamOptions::new(None, home);
+    options
+        .extra
+        .extend(env("ProgramFiles(x86)").map(|p| PathBuf::from(p).join("Steam")));
+    libraries(&steam_roots(&options))
+}
+
+/// A Steam folder from the settings is not checked by the lookup itself, so a bad one would show up as a missing
+/// tool; says what is wrong instead.
+fn bad_steam_setting(
+    paths: &ToolPaths,
+    env: &dyn Fn(&str) -> Option<OsString>,
+) -> Result<(), ToolError> {
+    if env("STEAM_ROOT").is_none()
+        && let Some(root) = &paths.steam_root
+        && !root.join("steamapps").is_dir()
+    {
+        return Err(ToolError::BadSetting {
+            tool: "Steam",
+            setting: "steam_root",
+            path: root.clone(),
+        });
+    }
+    Ok(())
+}
+
 /// [`Tools::locate`] with the settings between the environment and the search: an environment variable
 /// wins over the settings, and the settings over the search.
 ///
@@ -295,18 +427,7 @@ pub fn locate_preferring_with(
     env: &dyn Fn(&str) -> Option<OsString>,
     home: Option<PathBuf>,
 ) -> Result<Tools, ToolError> {
-    // a Steam folder from the settings is not checked by the lookup itself, so a bad one would show up as a
-    // missing DayZ Tools; say what is wrong instead
-    if env("STEAM_ROOT").is_none()
-        && let Some(root) = &paths.steam_root
-        && !root.join("steamapps").is_dir()
-    {
-        return Err(ToolError::BadSetting {
-            tool: "Steam",
-            setting: "steam_root",
-            path: root.clone(),
-        });
-    }
+    bad_steam_setting(paths, env)?;
     Tools::locate_with(&layered(paths, env), home).map_err(|error| match error {
         ToolError::Missing { tool, env: var, .. } if env(var).is_none() => {
             match (setting(paths, var), TOOL_KEYS.iter().find(|k| k.0 == var)) {

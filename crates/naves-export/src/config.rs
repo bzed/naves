@@ -108,7 +108,12 @@ pub fn world_config(project: &Project, hm: &Heightmap) -> String {
 /// The `requiredAddons` of the world: the addons every world of Náves needs, the world addon that defines the class
 /// it inherits, the road pieces when the world has roads, and the surface packs its tile materials name, sorted and
 /// each once.
-fn required_addons(project: &Project, road_objects: bool, surface_addons: &[&str]) -> String {
+fn required_addons(
+    project: &Project,
+    road_objects: bool,
+    surface_addons: &[&str],
+    model_addons: &[String],
+) -> String {
     let mut addons: BTreeSet<&str> = BTreeSet::from([
         "DZ_Data",
         // the mod ships a mission script (see `crate::scripts`), so the game's own scripts come first
@@ -120,8 +125,16 @@ fn required_addons(project: &Project, road_objects: bool, surface_addons: &[&str
         addons.insert("DZ_Structures_Roads");
     }
     addons.extend(surface_addons.iter().copied());
+    // the game compares class names without case; the addons of the models keep their load order at the end
+    let mut seen: BTreeSet<String> = addons.iter().map(|a| a.to_ascii_lowercase()).collect();
+    let more = model_addons
+        .iter()
+        .map(String::as_str)
+        .filter(|addon| seen.insert(addon.to_ascii_lowercase()));
     addons
         .iter()
+        .copied()
+        .chain(more)
         .map(|addon| format!("\"{addon}\""))
         .collect::<Vec<_>>()
         .join(", ")
@@ -139,7 +152,20 @@ pub fn world_config_with(
     names: &[PlaceName],
     surface_addons: &[&str],
 ) -> String {
-    let addons = required_addons(project, road_objects, surface_addons);
+    world_config_declaring(project, hm, road_objects, names, surface_addons, &[])
+}
+
+/// [`world_config_with`] with `model_addons`, the addons of the archives that the models of the world come from.
+#[must_use]
+pub(crate) fn world_config_declaring(
+    project: &Project,
+    hm: &Heightmap,
+    road_objects: bool,
+    names: &[PlaceName],
+    surface_addons: &[&str],
+    model_addons: &[String],
+) -> String {
+    let addons = required_addons(project, road_objects, surface_addons, model_addons);
     let world = &project.world;
     let base = project.climate.world_class();
     let map = project.map_size_m();

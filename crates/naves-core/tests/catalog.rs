@@ -15,7 +15,8 @@ use std::collections::BTreeMap;
 use std::f64::consts::{FRAC_PI_2, PI};
 
 use naves_core::catalog::testing::{
-    SYNTHETIC_DECK_THICKNESS, synthetic_catalog, synthetic_models, synthetic_models_with_bridges,
+    SYNTHETIC_CENTRE, SYNTHETIC_DECK_THICKNESS, synthetic_catalog, synthetic_models,
+    synthetic_models_with_bridges,
 };
 use naves_core::catalog::{
     CatalogError, Family, PieceCatalog, PieceKind, RailPart, ThicknessSource,
@@ -33,6 +34,7 @@ fn empty_model(points: &[(&str, [f32; 3])]) -> OdolModel {
         version: 56,
         bbox_min: [0.0; 3],
         bbox_max: [0.0; 3],
+        centre: [0.0; 3],
         memory: points
             .iter()
             .map(|(k, p)| ((*k).to_string(), vec![*p]))
@@ -514,6 +516,20 @@ fn a_piece_of_track_and_a_rail_bridge_have_a_footprint_and_a_signal_has_none() {
             near(wide, Family::Rail.width_m() / 2.0, 1e-9),
             "{part:?} {wide}"
         );
+        // placed by hand it stands on its author's zero, which its middle is the bounding centre away from
+        let [x, _, z] = SYNTHETIC_CENTRE.map(f64::from);
+        let placed = c.placed_footprint(&piece.model).unwrap();
+        assert_eq!(placed.len(), outline.len());
+        for (placed, centred) in placed.iter().zip(&outline) {
+            assert!(near(placed.0, centred.0 + z, 1e-9), "{part:?} {placed:?}");
+            assert!(near(placed.1, centred.1 + x, 1e-9), "{part:?} {placed:?}");
+        }
+    }
+    // a road part and a bridge are positioned by their centre, also when the user places them
+    let straight = &piece(&c, Family::Asf3, "asf3_25").model;
+    let bridge = &c.bridges().first().unwrap().model;
+    for model in [straight, bridge] {
+        assert_eq!(c.placed_footprint(model), c.footprint(model), "{model}");
     }
     let signal = c
         .rail(Family::Rail)
