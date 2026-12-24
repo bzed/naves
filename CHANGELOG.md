@@ -551,6 +551,9 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- **A culvert fill gets its pipes with water on** (water stage): the road beside the stream was held to the water's bank
+  top right up to the fill, which lowered the fill by 2 m, so that no pipe could be laid under it.
+
 - **A road is not moved across a railway for water** (water stage): where the widened curve of a railway already cut a
   road, the corridor step could move the road for a river across the line OpenStreetMap draws for the track, and two
   false level crossings were made. It now holds such a road, and a level crossing is made only where the road as drawn

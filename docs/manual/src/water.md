@@ -68,7 +68,8 @@ no water.
 ## Crossings
 
 A road or railway that crosses the water gets a bridge from OpenStreetMap, a bridge that Náves adds (a river) or a
-culvert (a stream or creek; a `tunnel=culvert` run); a road, but never a railway, may also go through a ford. A river that needs a bridge and has no room for one is crossed on a
+culvert (a stream or creek; a `tunnel=culvert` run); a road, but never a railway, may also go through a ford. The road leading up to a low bridge built as a fill over culvert pipes is
+not held down to the water beside it, so that the fill stands high enough for the pipes. A river that needs a bridge and has no room for one is crossed on a
 **causeway**: the line keeps its own ground, and bed and water stop beside it. Ways and limits of each are in
 [Troubleshooting](troubleshooting.md#water), with the table that decides which one is made.
 

@@ -1164,6 +1164,15 @@ fn banks_of(
     naves_core::corridor::bank_ties(&lines)
 }
 
+/// Whether `stretch` is a bridge built as a fill that stands high enough over a stream for a pipe to show.
+fn fill_shows_pipes(stretch: &naves_core::roadnet::Stretch) -> bool {
+    use naves_core::bridgekind::{BridgeKind, COVER_M, PIPE_SHOW_M};
+    let Some(BridgeKind::Culvert { crossings, .. }) = &stretch.bridge_kind else {
+        return false;
+    };
+    crossings.iter().any(|c| c.height >= COVER_M + PIPE_SHOW_M)
+}
+
 /// The roads that may be tied to water beside them: those on the ground (a deck and a tunnel stand beside no water, and no
 /// railway or trackbed is tied), each with the holds of the bridges and tunnels it leads up to.
 fn roads_beside_water(
@@ -1172,6 +1181,13 @@ fn roads_beside_water(
     catalog: &PieceCatalog,
     tracks: &dyn Fn(&naves_core::roadnet::Stretch) -> u8,
 ) -> Vec<naves_core::corridor::Member> {
+    // a bridge built as a fill over culvert pipes is a bridge to its approaches still: the fill stands as high as the pipes
+    // ask, so the water's bank top does not cap the road leading up to it
+    let mut graph = graph.clone();
+    for stretch in &mut graph.stretches {
+        stretch.bridge |= fill_shows_pipes(stretch);
+    }
+    let graph = &graph;
     let mut lines = crate::corridor_stage::members(graph, rails, &[], catalog, tracks, false);
     crate::corridor_stage::bridge_holds(&mut lines, graph, rails);
     let grounded: BTreeSet<&str> = graph
@@ -13081,6 +13097,53 @@ mod tests {
             &graph,
             &naves_core::roadnet::Rails::default(),
             &catalog,
+            &|_| 1,
+        );
+        let ids: Vec<&str> = lines.iter().map(|member| member.id.as_str()).collect();
+        assert_eq!(ids, ["approach"]);
+        assert!(
+            lines.iter().all(|member| member
+                .holds
+                .iter()
+                .any(|hold| hold.cause == naves_core::corridor::Cause::Bridge)),
+            "{lines:?}"
+        );
+    }
+
+    #[test]
+    fn a_bridge_built_as_a_culvert_fill_keeps_its_approaches_clear_of_the_water() {
+        // the fill stands over its pipes, above the water: the road leading up to it must not be held down to the bank top
+        let stretch = |id: &str, x: f64, nodes: [i64; 2]| naves_core::roadnet::Stretch {
+            points: vec![(x, 0.0), (x + 100.0, 0.0)],
+            start: nodes[0],
+            end: nodes[1],
+            ..plain_stretch(id, true)
+        };
+        let mut fill = stretch("fill", 100.0, [2, 3]);
+        fill.bridge_kind = Some(naves_core::bridgekind::BridgeKind::Culvert {
+            crossings: vec![naves_core::bridgekind::CulvertCrossing {
+                kind: naves_core::features::WaterKind::Stream,
+                at: (150.0, 0.0),
+                heading: (0.0, 1.0),
+                ground: 100.0,
+                height: 1.0,
+                scale: 0.8,
+                bottom: 98.5,
+                count: 1,
+            }],
+            pipe: naves_core::catalog::testing::synthetic_catalog()
+                .pipe()
+                .unwrap()
+                .clone(),
+        });
+        let graph = RoadGraph {
+            stretches: vec![stretch("approach", 0.0, [1, 2]), fill],
+            ..RoadGraph::default()
+        };
+        let lines = roads_beside_water(
+            &graph,
+            &naves_core::roadnet::Rails::default(),
+            &naves_core::catalog::testing::synthetic_catalog(),
             &|_| 1,
         );
         let ids: Vec<&str> = lines.iter().map(|member| member.id.as_str()).collect();
