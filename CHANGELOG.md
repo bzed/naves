@@ -551,6 +551,11 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- **A road is not moved across a railway for water** (water stage): where the widened curve of a railway already cut a
+  road, the corridor step could move the road for a river across the line OpenStreetMap draws for the track, and two
+  false level crossings were made. It now holds such a road, and a level crossing is made only where the road as drawn
+  crosses the track as drawn.
+
 - **A buried bridge deck held by a railway's ground says so**: `bridge_buried` ended in "held by the road" with no
   road named.
 

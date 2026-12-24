@@ -1551,6 +1551,7 @@ fn water_alone(
         crossings: Vec::new(),
     };
     let rails = Rails {
+        drawn_roads: BTreeMap::new(),
         stretches: Vec::new(),
         shared: Vec::new(),
         osm_lines: BTreeMap::new(),
@@ -1668,6 +1669,11 @@ pub fn run(
     };
     if let Some(network) = held.network {
         group_members.extend(reach_members(network));
+    }
+    // with water lines in the solve a road may move far enough to get across a track whose widening already cuts it: the
+    // line of the map is watched too (without the water stage the build stays as it was)
+    if held.network.is_some() {
+        keep_drawn_tracks(&mut group_members, rails);
     }
     platform_extras(&mut group_members, spec.platforms);
     hold_members(
@@ -2049,6 +2055,16 @@ pub fn run(
     // a move of water alone leaves the roads and the railways as they are
     let lines_moved = moved.iter().any(|entry| entry.kind != Kind::Water);
     if lines_moved {
+        if held.network.is_some() {
+            for stretch in &built.stretches {
+                if moved_lines.contains_key(&stretch.id) {
+                    out_rails
+                        .drawn_roads
+                        .entry(stretch.id.clone())
+                        .or_insert_with(|| stretch.points.clone());
+                }
+            }
+        }
         move_graph(&mut graph, &moved_lines, &nodes);
         move_stretches(&mut out_rails.stretches, &moved_lines, &nodes);
         // a stretch the step moved keeps the line it came in on as its line of OpenStreetMap (a crossing only the moved line makes
@@ -2074,7 +2090,6 @@ pub fn run(
             }
         }
     }
-    // a minor road that still lies in a railway's bed is cut out (spec 5.5, plan Task 15): the cap of each cut end reaches
     // back towards the bed, so the cut is made that far out
     let cap_len = |family: Family| {
         catalog
@@ -2498,6 +2513,9 @@ impl CrossingHolds {
             (change.pair.0, change.pair.1),
             (change.pair.1, change.pair.0),
         ] {
+            if change.holds.is_some_and(|held| held != p) {
+                continue;
+            }
             let (Some(member), Some(other)) = (lines.get(p), lines.get(q)) else {
                 continue;
             };
@@ -2688,6 +2706,9 @@ struct Change {
     at: Pt,
     crossings: (usize, usize),
     end_on: bool,
+    /// The one member that is held for the change, where only it is at fault (a road taken across the track of the map);
+    /// `None`: both.
+    holds: Option<usize>,
 }
 
 impl Change {
@@ -2712,6 +2733,72 @@ impl Change {
             held,
         }
     }
+}
+
+/// The line of the map of every railway member of `members`: the line of OpenStreetMap the widening kept, else the line the
+/// stretch came into the step with.
+fn keep_drawn_tracks(members: &mut [Member], rails: &Rails) {
+    let drawn: BTreeMap<&str, &Vec<Pt>> = rails
+        .stretches
+        .iter()
+        .map(|stretch| {
+            (
+                stretch.id.as_str(),
+                rails.osm_lines.get(&stretch.id).unwrap_or(&stretch.points),
+            )
+        })
+        .collect();
+    for member in members.iter_mut().filter(|m| m.kind == Kind::Rail) {
+        member.drawn = drawn.get(member.id.as_str()).map(|line| (*line).clone());
+    }
+}
+
+/// The places where the road `road` passes through `track`, not counting those at an end of the road (a node, where it
+/// may meet the line).
+fn passes(road: &[Pt], track: &[Pt]) -> Vec<Pt> {
+    lines_cross_at(road, track)
+        .into_iter()
+        .filter(|&at| !near_an_end(road, at))
+        .collect()
+}
+
+/// The pairs where a move takes a road across the line of the map of a railway ([`Member::drawn`]) more often than it went
+/// before. The crossings of the widened lines do not see this where the widening already cuts the road: the move keeps
+/// their count and takes the road across the track of the map.
+fn drawn_changes(before: &[Member], after: &[Member]) -> Vec<Change> {
+    let mut out = Vec::new();
+    for (j, rail) in before.iter().enumerate() {
+        let Some(track) = rail.drawn.as_deref() else {
+            continue;
+        };
+        for (i, (was, now)) in before.iter().zip(after).enumerate() {
+            if was.kind != Kind::Road || was.trackbed || was.line == now.line {
+                continue;
+            }
+            let old = passes(&was.line, track);
+            let new = passes(&now.line, track);
+            if new.len() <= old.len() {
+                continue;
+            }
+            // the new place farthest from every place the road crossed at before
+            let gap = |at: &Pt| {
+                old.iter()
+                    .map(|q| (q.0 - at.0).hypot(q.1 - at.1))
+                    .fold(f64::INFINITY, f64::min)
+            };
+            let Some(&at) = new.iter().max_by(|a, b| gap(a).total_cmp(&gap(b))) else {
+                continue;
+            };
+            out.push(Change {
+                pair: (i.min(j), i.max(j)),
+                at,
+                crossings: (old.len(), new.len()),
+                end_on: false,
+                holds: Some(i),
+            });
+        }
+    }
+    out
 }
 
 /// Every crossing of `before` that a move makes or removes (spec 5.2: a crossing is held ten metres either side on both lines, so
@@ -2752,7 +2839,13 @@ fn changes(
             at,
             crossings: (count(was), count(&now)),
             end_on,
+            holds: None,
         });
+    }
+    for change in drawn_changes(before, after) {
+        if out.iter().all(|known| known.pair != change.pair) {
+            out.push(change);
+        }
     }
     out
 }
@@ -4445,6 +4538,7 @@ mod tests {
     /// Rails of no stretch.
     fn no_rails() -> Rails {
         Rails {
+            drawn_roads: BTreeMap::new(),
             stretches: Vec::new(),
             shared: Vec::new(),
             osm_lines: BTreeMap::new(),
@@ -6781,6 +6875,48 @@ mod tests {
             sub_groups_of(&lines),
             vec![BTreeSet::from([3, 4]), BTreeSet::from([0, 1, 2])]
         );
+    }
+
+    #[test]
+    fn a_road_moved_across_the_track_of_the_map_changes_a_crossing() {
+        // the widening swings the track 8 m north between x = 40 and 160, over a road 4 m north of the drawn track: two
+        // crossings with the widened line, none with the map's. A move that takes the road south of the drawn track keeps
+        // two crossings with the widened line and must still count as a change
+        let drawn = vec![(0.0, 0.0), (200.0, 0.0)];
+        let widened = vec![
+            (0.0, 0.0),
+            (40.0, 0.0),
+            (60.0, 8.0),
+            (140.0, 8.0),
+            (160.0, 0.0),
+            (200.0, 0.0),
+        ];
+        let mut rail = Member::rail("r", widened, [1, 2], 5.0, 100.0);
+        rail.drawn = Some(drawn);
+        let road = |line: Vec<Pt>| Member::road("road", line, [10, 11], 6.0, 100.0);
+        let lines = vec![rail.clone(), road(vec![(0.0, 4.0), (200.0, 4.0)])];
+        let after = vec![
+            rail,
+            road(vec![
+                (0.0, 4.0),
+                (80.0, 4.0),
+                (90.0, -3.0),
+                (110.0, -3.0),
+                (120.0, 4.0),
+                (200.0, 4.0),
+            ]),
+        ];
+        let was = crossings(&lines);
+        assert_eq!(crossings(&after), was, "the widened line sees no change");
+        let change = changes(&was, &lines, &after)
+            .into_iter()
+            .next()
+            .expect("the road crosses the drawn track");
+        assert_eq!(
+            change.reverted(&lines, RevertedIn::First).members,
+            ("r".to_owned(), "road".to_owned())
+        );
+        assert!((0.0..1e-9).contains(&change.at.1.abs()), "{change:?}");
     }
 
     /// A group of a track, a road (`a`) and a road (`b`) beside it, a road `c` across the end of `a`'s line, and the solve a first

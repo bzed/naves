@@ -758,6 +758,9 @@ pub struct Member {
     pub kind: Kind,
     /// Its line, in map metres.
     pub line: Vec<Pt>,
+    /// The line of a railway as the map has it, where the widening of its curves moved [`Member::line`] off it: the step
+    /// may not take a road across this line either. `None`: not asked for.
+    pub drawn: Option<Vec<Pt>>,
     /// The OpenStreetMap nodes at its two ends, [`crate::roadnet::NO_NODE`] where it has none: a node it shares with another
     /// member holds it.
     pub nodes: [i64; 2],
@@ -833,6 +836,7 @@ impl Member {
             id: id.to_owned(),
             kind: Kind::Road,
             line,
+            drawn: None,
             nodes,
             half_m: width / 2.0,
             extras: Vec::new(),
@@ -879,6 +883,7 @@ impl Member {
             id: id.to_owned(),
             kind: Kind::Rail,
             line,
+            drawn: None,
             nodes,
             half_m: length_m(bed_m) / 2.0,
             extras: Vec::new(),
@@ -917,6 +922,7 @@ impl Member {
             id: id.to_owned(),
             kind: Kind::Water,
             line,
+            drawn: None,
             nodes,
             half_m: top / 2.0,
             extras: Vec::new(),
