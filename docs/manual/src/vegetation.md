@@ -24,7 +24,7 @@ terrain under them, and your edits of trees are kept by place (see below).
 
 | What | From | Placed as |
 |---|---|---|
-| Forest | WorldCover tree cover, and OpenStreetMap `landuse=forest`, `natural=wood` | trees in stands, each tree spaced by its crown and at least 3 m from the next (see *Stands and crowns* below); the species of the stand, which come from the altitude band or from the `species`, `genus` and `leaf_type` of the OpenStreetMap area |
+| Forest | WorldCover tree cover, and OpenStreetMap `landuse=forest`, `natural=wood` | trees in stands, each tree spaced by its crown and at least 3 m from the next, 2 m where only small trees stand (see *Stands and crowns* below); the species of the stand, which come from the altitude band or from the `species`, `genus` and `leaf_type` of the OpenStreetMap area |
 | Forest edge | the outline of a forest | a soft edge that wanders with the outline: hedge bushes in clumps outside it, bushes, small trees and a few wild fruit trees inside it (see *The forest edge* below) |
 | Undergrowth | inside a forest | bushes inside a forest, 50 per hectare (one per 200 m²) in a temperate or cold climate, 25 in a dry one |
 | Scrub | `natural=scrub`, WorldCover shrubland (`natural=heath` is grass ground and gets none) | about 400 objects per hectare at least 3 m apart, on scrub ground: bushes, and every sixteenth object is a small tree (one tree per 400 m²) |
@@ -48,7 +48,10 @@ map divided by `scale.height`).
 birch, spruce and pine below 800 m, spruce and beech to 1400 m, spruce and larch to 1800 m, a tree line of larch
 and spruce to 2000 m, a belt of dwarf pines to 2300 m, and nothing above. A cold climate has birch and spruce to
 1200 m and a belt to 1350 m, a dry one pine and olive to 1500 m and a belt to 1700 m. `[[vegetation.band]]` replaces
-the table.
+the table. These default bands are Europe's: a map whose centre lies outside a rough outline of Europe (with the British
+Isles, Iceland, the north side of the Caucasus and up to the Urals; without Madeira, the Azores, the Canaries, Svalbard
+and Cyprus) gets a warning when it uses them, and so does a map
+that lies wholly above the tree line without tree cover data (see [Troubleshooting](troubleshooting.md#vegetation)).
 
 **The tree line.** A plant does not use the real height of its place but an *effective height*: the real height, plus
 a smooth noise (two octaves of about 400 m and 120 m real, at most 60 m in all) that makes a boundary wander up and
@@ -59,8 +62,30 @@ southern hemisphere, a negative `area.center_lat`, the signs swap). The noise de
 Within 50 m of the boundary between two bands a plant picks the band above with a probability that runs linearly from
 0 to 1 over 100 m, so the bands mix instead of ending in a line. Over the last 250 m below the tree line (the top of
 the last band with trees) the forest density falls smoothly to 0.3 of the band's, in clumps (the gaps open where the
-noise is low), trees of size 3 stop 150 m below the line and only size 1 grows in the last 50 m (a model of size 1 is
-the only one asked for), and the scale of a tree falls to 0.8 of its normal at the line.
+noise is low), no tree of size 3 grows in the last 250 m below the line and only size 1 in the last 200 m and above it
+(a model of size 1 is the only one asked for), and the scale of a tree falls to 0.8 of its normal at the line. From 250
+to 800 m below the line the chance that a tree of size 3 may stand rises evenly from 0 to 1; a tree that may not is one
+of size 2, so that the other sizes keep their shares, except a species that has no smaller model (black poplar), which
+keeps its size 3 until 250 m below the line. The spacing follows the crowns, so that smaller trees stand closer and the
+cover stays. Small crowns cannot cover the ground 3 m apart, so where only trees of size 1 may stand (alpine profile)
+the least distance between two trees is 2 m; with measured tree cover the cover then stays close to that of the data
+there too. The boreal and dry profiles have their own limits:
+no size 3 in the last 150 m, size 1 in the
+last 50 m and no chance in between.
+
+**The size line** (alpine profile only). The sizes and the scale of the trees follow the *size line*: the highest
+measured trees (see *Measured tree cover*, also where the Copernicus data covers the map; dwarf pine is no tall tree,
+so at a place where a file without `low_growth` has a measurement that one counts) where they lie below the tree line
+of the bands, else that tree line. The bands, the thinning and the belt stay where they are; a project with its own
+`[[vegetation.band]]` uses their tree line. The distances in the last paragraph that concern sizes and scale are
+measured from the size line.
+
+**Pines high, spruce low** (temperate climate, alpine profile, default bands). In the last 500 m below the size line a
+needleleaved tree becomes a Scots pine (`pinussylvestris`) of the same size and stand, with a chance that rises evenly
+from 0 to 0.8 at the line and stays there above it. This holds with and without tree cover data, for the trees of the
+Kampfzone too (which are then pines of the belt). A `species` or `genus` that OpenStreetMap gives the forest or the
+tree wins where the game has a model of it (a name without one, `Abies alba` for one, counts as untagged), and so do a
+project's own `[[vegetation.band]]` or `[[fill]]` models.
 
 **A tree line for each climate.** The numbers above are the *alpine* profile, which a temperate climate uses. A cold
 climate uses the *boreal* profile and a dry one the *dry* profile; `tree_line_profile` in the `[vegetation]` section
@@ -130,7 +155,12 @@ default bands have bush models.
 **The dwarf-pine belt.** A band with bushes and no trees (`bushes = { ... }` without `trees`) is a belt of bushes: the
 default temperate set has one from 2000 to 2300 m. Its bushes (the `dwarf_pine` preset: the spacing of the forest
 edge, 2.5 m) stand in patches of about 20 to 80 m with open ground between them (on the alpine profile the patches
-cover about 70 % of the ground, on the boreal one 35 % and on the dry one 40 %). They grow on grass, meadow, scrub
+cover about 70 % of the ground, on the boreal one 35 % and on the dry one 40 %). A patch has 2.4 to 4.8 times those
+plants (960 to 1920 per hectare of the map, at a spacing of 1.14 m): the factor comes from the seed and the place (a
+cell of an irregular grid of about 80 m real), so that neighbouring patches differ, and a large patch can have more
+than one. The crowns may stand in one another, so that such a patch cannot be walked through everywhere. Over the outer 15 m real or so of
+a patch the plants get sparser, down to about one in five at its edge, so that a patch does not end in a hard line at
+bare ground. Neither the thickets nor the single trees of the Kampfzone have this factor or the thinning. They grow on grass, meadow, scrub
 and forest ground, and on rock up to a slope of 35 degrees (real mountain pine grows on limestone and scree; steeper
 rock stays bare). They never grow on tarmac, settlement ground, water beds, farmland, orchard ground, sand or bare
 soil, not on snow except on a cold map or with the boreal profile, and not on slopes above 45 degrees. Painting one of
@@ -168,8 +198,9 @@ closed or open at each place as it is in reality. Without a listed file the dens
 **Where it is measured.** At a place, the first listed file with a measurement counts. The value of a forest cell is
 the mean of the measurements within a disc 50 m real across, over forest cells only, so that a meadow beside a wood
 does not thin its edge. A cell is measured if at least half of the forest cells of its disc are; elsewhere the density
-is random. Where the outline says forest, the cover is at least 10 %, except in the last stretch below the tree line
-and above it.
+is random. Within 25 m real of the edge of the forest outline the cover is at least 10 % (a 10 m pixel misses narrow
+woods and tree rows), except in the last stretch below the tree line and above it; further inside the data counts as
+it is, down to no trees.
 
 **From cover to trees** (the default forest only; a `[[fill]]` `forest` of your own keeps its spacing and density).
 The closeness `k` of the crowns follows the cover. Below the cover that the loosest stand gives (about 60 %), trees are
@@ -216,7 +247,7 @@ named species may grow, except above the tree line.
 chapter).
 
 **Crowns.** A tree is drawn first and then a place is looked for: two trees of the forest or of a tree group stand at
-least `k` times the sum of their crown radii apart, and never less than 3 m. The radius of a crown is half the larger
+least `k` times the sum of their crown radii apart, and never less than 3 m (2 m where only trees of size 1 may stand, alpine profile). The radius of a crown is half the larger
 horizontal side of the model's bounding box, read from your install, times the scale of the tree, so a large oak needs
 much more room than a spruce. `k` is the closeness of the stand, between 0.65 and 0.65 + 0.4 times `density_variation`
 (at most 0.85); 0 gives every stand the closest `k`. Cold and dry forests are thinner: `k` is then divided by the
@@ -327,6 +358,7 @@ an edit of any object (`orphaned_edit`) and kept as an object of its own.
 | `density_measured_share` | the share of the forest cells whose tree cover is measured, 0 to 1; 0 without a tree cover file |
 | `density_by_source` | per listed tree cover file (by its path), the share of the forest cells where it is the first file with a measurement; counted before smoothing, so the shares need not add up to `density_measured_share` |
 | `tree_limit_m` | the real height of the highest measured trees where the tree line was moved to it, else `null` |
+| `size_line_m` | the real height that the sizes of the trees follow where it lies below the tree line of the bands: the highest measured trees (alpine profile), else `null` |
 
 ## Findings
 

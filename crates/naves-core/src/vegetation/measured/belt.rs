@@ -65,11 +65,51 @@ pub fn tree_limit_m(
     hm: &Heightmap,
     forest: &Forest,
 ) -> Result<Option<f64>, SurfaceError> {
+    let (top, low) = search(project, cover, hm, forest, Ground::WithoutLowGrowth)?;
+    Ok(top.filter(|_| low < 0.5))
+}
+
+/// The highest trees of the data, for the size of the trees (measured density design 10): like [`tree_limit_m`], but
+/// on all measured ground, also where the files with low growth measure. At a place a file without low growth counts
+/// where it has a measurement (dwarf pine is no tall tree), else the file with low growth.
+///
+/// `None` where there is no real tree line (as for [`tree_limit_m`]) and with `[[vegetation.band]]` in the project.
+///
+/// # Errors
+///
+/// [`SurfaceError`] if a map position cannot be converted to latitude and longitude.
+pub fn highest_trees_m(
+    project: &Project,
+    cover: &TreeCover,
+    hm: &Heightmap,
+    forest: &Forest,
+) -> Result<Option<f64>, SurfaceError> {
+    Ok(search(project, cover, hm, forest, Ground::All)?.0)
+}
+
+/// Which cells the search for the highest trees looks at.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Ground {
+    /// Only those that no file with low growth measures.
+    WithoutLowGrowth,
+    /// All measured ones.
+    All,
+}
+
+/// The highest trees on `ground`, and the share of the map's cells that the files with low growth measure (only
+/// counted for [`Ground::WithoutLowGrowth`], else 0).
+fn search(
+    project: &Project,
+    cover: &TreeCover,
+    hm: &Heightmap,
+    forest: &Forest,
+    ground: Ground,
+) -> Result<(Option<f64>, f64), SurfaceError> {
     let Some(profile_line) = tree_line_m(&project_bands(project)) else {
-        return Ok(None);
+        return Ok((None, 0.0));
     };
     if !project.vegetation.bands.is_empty() {
-        return Ok(None);
+        return Ok((None, 0.0));
     }
     let (size, cell_m) = (forest.size(), forest.cell_m());
     let cells_a_side = u32::try_from(size).unwrap_or(u32::MAX);
@@ -82,7 +122,7 @@ pub fn tree_limit_m(
                 let Some((lat, lon)) = lattice.at(col, row) else {
                     continue;
                 };
-                if cover.low_growth_at(lat, lon).is_some() {
+                if ground == Ground::WithoutLowGrowth && cover.low_growth_at(lat, lon).is_some() {
                     low += 1;
                     continue;
                 }
@@ -90,7 +130,12 @@ pub fn tree_limit_m(
                     (f64::from(col) + 0.5) * cell_m,
                     (f64::from(row) + 0.5) * cell_m,
                 );
-                let Some(tall) = cover.tall_only_at(lat, lon) else {
+                let value = cover.tall_only_at(lat, lon);
+                let value = match ground {
+                    Ground::WithoutLowGrowth => value,
+                    Ground::All => value.or_else(|| cover.low_growth_at(lat, lon)),
+                };
+                let Some(tall) = value else {
                     continue;
                 };
                 let height = real_height_m(hm, project.scale.height, at);
@@ -121,9 +166,6 @@ pub fn tree_limit_m(
         }
     }
     let cells = u64::from(cells_a_side) * u64::from(cells_a_side);
-    if ratio(low, cells) >= 0.5 {
-        return Ok(None);
-    }
     let real_cell = cell_m / horizontal(&project.scale);
     #[expect(clippy::cast_precision_loss, reason = "cell counts are far below 2^53")]
     let large: Vec<(i64, u64, u64)> = steps
@@ -134,7 +176,7 @@ pub fn tree_limit_m(
     let found = large
         .iter()
         .rposition(|&(_, ground, trees)| ratio(trees, ground) >= TREE_GROUND);
-    Ok(found
+    let top = found
         .filter(|&i| large.len() - i > 2)
         .and_then(|i| large.get(i))
         .map(|&(step, _, _)| {
@@ -142,7 +184,8 @@ pub fn tree_limit_m(
             let top = (step + 1) as f64 * STEP_REAL_M;
             top
         })
-        .filter(|&top| top >= profile_line - LIMIT_UNDER_PROFILE_M))
+        .filter(|&top| top >= profile_line - LIMIT_UNDER_PROFILE_M);
+    Ok((top, ratio(low, cells)))
 }
 
 /// What the dwarf-pine belt knows of the data (design 5.5).
@@ -204,6 +247,29 @@ fn within(raw: &[&[u8]], radius: f64) -> Vec<bool> {
 }
 
 impl MeasuredCover {
+    /// Adds the highest trees of the data ([`highest_trees_m`]), which the size of the trees follows.
+    ///
+    /// # Errors
+    ///
+    /// [`SurfaceError`] if a map position cannot be converted to latitude and longitude.
+    pub fn with_highest_trees(
+        mut self,
+        project: &Project,
+        cover: &TreeCover,
+        hm: &Heightmap,
+        forest: &Forest,
+    ) -> Result<MeasuredCover, SurfaceError> {
+        self.highest_m = highest_trees_m(project, cover, hm, forest)?;
+        Ok(self)
+    }
+
+    /// The highest trees of the data, real metres; `None` before [`MeasuredCover::with_highest_trees`] and where the
+    /// data shows no tree line.
+    #[must_use]
+    pub fn highest_trees_m(&self) -> Option<f64> {
+        self.highest_m
+    }
+
     /// Adds the belt (design 5.5): the cover over all ground, and, when `limit_m` is set, the assumed belt above
     /// that height.
     ///

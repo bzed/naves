@@ -31,6 +31,15 @@ const WARP_WAVE_M: f64 = 80.0;
 /// The lattices of the bending noises (the tree line and the bands use 0 and 1 and 3 to 9, the forest edge 32 to 35).
 const WARP_LATTICE_X: u32 = 30;
 const WARP_LATTICE_Y: u32 = 31;
+/// The cell of the grid on which the patches of the dwarf-pine belt draw their factor (real metres): a patch is 20 to
+/// 80 m, so that neighbouring patches fall into different cells.
+const PATCH_GRID_REAL_M: f64 = 80.0;
+/// The lattices of the bending noises of that grid (its own, so that the stands do not move).
+const PATCH_LATTICE_X: u32 = 38;
+const PATCH_LATTICE_Y: u32 = 39;
+/// The least and the most that the plants of a patch of the belt are multiplied by (measured density design 10).
+const PATCH_FACTOR_MIN: f64 = 2.4;
+pub(super) const PATCH_FACTOR_MAX: f64 = 4.8;
 /// The share of the main species in a monoculture; the rest goes to the other species.
 const MAIN_SHARE: f64 = 0.95;
 /// A spruce counts this many times when the main species is drawn.
@@ -142,42 +151,85 @@ pub(super) fn stand_key(seed: u64, scale: &Scale, wood: Option<Wood>, at: (f64, 
         }
     }
     let at = (finite_or_zero(at.0), finite_or_zero(at.1));
-    let warp =
-        |lattice: u32| (value_noise(seed, lattice, at, WARP_WAVE_M * h) - 0.5) * 2.0 * WARP_M * h;
-    let p = (at.0 + warp(WARP_LATTICE_X), at.1 + warp(WARP_LATTICE_Y));
-    let cell = STAND_GRID_REAL_M * h;
-    let (ci, cj) = (cell_index(p.0 / cell), cell_index(p.1 / cell));
-    // nearest of the jittered points of the 5 x 5 cells; a cell whose points cannot be nearer than the best so far
-    // is skipped before its hash is made
-    let mut best: Option<(f64, i32, i32)> = None;
-    for dy in [0_i32, -1, 1, -2, 2] {
-        for dx in [0_i32, -1, 1, -2, 2] {
-            let (cx, cy) = (ci.saturating_add(dx), cj.saturating_add(dy));
-            let near = |c: i32, v: f64| -> f64 {
-                let lo = (f64::from(c) + 0.5 - JITTER) * cell;
-                let hi = (f64::from(c) + 0.5 + JITTER) * cell;
-                (lo - v).max(v - hi).max(0.0)
-            };
-            let (lbx, lby) = (near(cx, p.0), near(cy, p.1));
-            let lower = lbx * lbx + lby * lby;
-            if let Some((d, _, _)) = best
-                && lower >= d
-            {
-                continue;
-            }
-            let hash = hash_of(seed, &[PART, "point"], (cx, cy), 0);
-            let jx = unit_of(hash);
-            let jy = unit_of(hash << 32);
-            let px = (f64::from(cx) + 0.5 + (jx - 0.5) * 2.0 * JITTER) * cell;
-            let py = (f64::from(cy) + 0.5 + (jy - 0.5) * 2.0 * JITTER) * cell;
-            let d = (px - p.0) * (px - p.0) + (py - p.1) * (py - p.1);
-            if best.is_none_or(|(b, _, _)| d < b) {
-                best = Some((d, cx, cy));
+    let grid = Grid {
+        part: PART,
+        warp_lattices: (WARP_LATTICE_X, WARP_LATTICE_Y),
+        cell_m: STAND_GRID_REAL_M,
+    };
+    let (cx, cy) = grid.cell(seed, h, at);
+    hash_of(seed, &[PART, "grid"], (cx, cy), 0)
+}
+
+/// A jittered grid whose borders two value noises bend.
+struct Grid {
+    /// What the hashes are for.
+    part: &'static str,
+    /// The lattices of the bending noises.
+    warp_lattices: (u32, u32),
+    /// The side of a cell (real metres).
+    cell_m: f64,
+}
+
+impl Grid {
+    /// The cell whose jittered point is nearest to `at` (map metres) once it is bent.
+    fn cell(&self, seed: u64, h: f64, at: (f64, f64)) -> (i32, i32) {
+        let warp = |lattice: u32| {
+            (value_noise(seed, lattice, at, WARP_WAVE_M * h) - 0.5) * 2.0 * WARP_M * h
+        };
+        let p = (
+            at.0 + warp(self.warp_lattices.0),
+            at.1 + warp(self.warp_lattices.1),
+        );
+        let cell = self.cell_m * h;
+        let (ci, cj) = (cell_index(p.0 / cell), cell_index(p.1 / cell));
+        // nearest of the jittered points of the 5 x 5 cells; a cell whose points cannot be nearer than the best so far
+        // is skipped before its hash is made
+        let mut best: Option<(f64, i32, i32)> = None;
+        for dy in [0_i32, -1, 1, -2, 2] {
+            for dx in [0_i32, -1, 1, -2, 2] {
+                let (cx, cy) = (ci.saturating_add(dx), cj.saturating_add(dy));
+                let near = |c: i32, v: f64| -> f64 {
+                    let lo = (f64::from(c) + 0.5 - JITTER) * cell;
+                    let hi = (f64::from(c) + 0.5 + JITTER) * cell;
+                    (lo - v).max(v - hi).max(0.0)
+                };
+                let (lbx, lby) = (near(cx, p.0), near(cy, p.1));
+                let lower = lbx * lbx + lby * lby;
+                if let Some((d, _, _)) = best
+                    && lower >= d
+                {
+                    continue;
+                }
+                let hash = hash_of(seed, &[self.part, "point"], (cx, cy), 0);
+                let jx = unit_of(hash);
+                let jy = unit_of(hash << 32);
+                let px = (f64::from(cx) + 0.5 + (jx - 0.5) * 2.0 * JITTER) * cell;
+                let py = (f64::from(cy) + 0.5 + (jy - 0.5) * 2.0 * JITTER) * cell;
+                let d = (px - p.0) * (px - p.0) + (py - p.1) * (py - p.1);
+                if best.is_none_or(|(b, _, _)| d < b) {
+                    best = Some((d, cx, cy));
+                }
             }
         }
+        let (_, cx, cy) = best.unwrap_or((0.0, ci, cj));
+        (cx, cy)
     }
-    let (_, cx, cy) = best.unwrap_or((0.0, ci, cj));
-    hash_of(seed, &[PART, "grid"], (cx, cy), 0)
+}
+
+/// The factor of 2.4 to 4.8 on the plants of the patch of the dwarf-pine belt at `at` (measured density design 10), from
+/// the seed and the cell of a jittered grid of 80 m real: a patch is a thresholded noise and has no identity, so the
+/// factor belongs to the cell, and a patch that crosses a border has two.
+pub(super) fn patch_factor(seed: u64, scale: &Scale, at: (f64, f64)) -> f64 {
+    let h = horizontal(scale);
+    let h = if h.is_finite() { h } else { 1.0 };
+    let grid = Grid {
+        part: "belt_patch",
+        warp_lattices: (PATCH_LATTICE_X, PATCH_LATTICE_Y),
+        cell_m: PATCH_GRID_REAL_M,
+    };
+    let (cx, cy) = grid.cell(seed, h, at);
+    let roll = unit_of(hash_of(seed, &["belt_patch", "factor"], (cx, cy), 0));
+    PATCH_FACTOR_MIN + (PATCH_FACTOR_MAX - PATCH_FACTOR_MIN) * roll
 }
 
 fn usable(share: f64) -> f64 {

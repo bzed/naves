@@ -102,6 +102,7 @@ use naves_core::validate::{
     rail_in_water_violations, rail_join_violations, rail_switch_violations, rail_tunnel_violations,
     sort_violations, water_test,
 };
+use naves_core::vegetation::region::map_warnings;
 use naves_core::vegetation::{VEGETATION_ENABLED, VegetationReport};
 use naves_core::water::WATER_CLEARANCE_M;
 use naves_core::water::beds::{BedKind, DeepCut, Moved};
@@ -10381,6 +10382,7 @@ pub(crate) fn generate_in_pool(
         // the vegetation stage: the ground under the trees, before the lots, the paths, the user's ground edits and the
         // road beds are painted over it
         let planted = if let Some(around) = around.filter(|_| stages.vegetation) {
+            warnings.extend(map_warnings(project, &heightmap));
             progress("Deciding where the forest grows");
             // the user's ground edits on a copy (their report comes from the real application below): the forest stays off
             // what the user painted to a class that is no forest

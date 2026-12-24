@@ -19,18 +19,23 @@ mod veg;
 
 use std::collections::BTreeMap;
 
+use naves_core::climate::Climate;
 use naves_core::heightmap::{Heightmap, MapGeo};
 use naves_core::objects::GeneratedObject;
 use naves_core::project::{BandSetting, FillForm, FillSetting, Project, TreeCoverFile};
 use naves_core::surround::Surroundings;
 use naves_core::treecover::TreeCover;
 use naves_core::vegetation::bands::{
-    TreeLineProfile, Wander, band_index_for, effective_height_m, is_belt, position_roll,
-    with_tree_line,
+    TreeLineProfile, Wander, band_index_for, default_bands_for, effective_height_m, is_belt,
+    position_roll, with_tree_line,
 };
-use naves_core::vegetation::fills::{share_at, stand_bands};
-use naves_core::vegetation::measured::{MeasuredCover, spacing_for_cover, tree_limit_m};
-use naves_core::vegetation::tags::Kind as ModelKind;
+use naves_core::vegetation::fills::{
+    VegetationInput, choose_model, project_presets, share_at, stand_bands,
+};
+use naves_core::vegetation::measured::{
+    MeasuredCover, highest_trees_m, spacing_for_cover, tree_limit_m,
+};
+use naves_core::vegetation::tags::{Kind as ModelKind, Leaf};
 use naves_formats::osm::{Node, OsmData, Way};
 use veg::{Veg, covered_rect, flat_sized, plain, project};
 
@@ -78,8 +83,9 @@ fn mountain() -> Veg {
     )
 }
 
-/// The plants of [`mountain`] as they were before the measured cover came (commit 37f6049a).
-const DIGEST_WITHOUT_A_FILE: (usize, u64) = (15074, 14_489_924_211_729_209_998);
+/// The plants of [`mountain`] without a file. Change it only together with a change of the placement itself (last: the
+/// pines towards the tree line, also in the patches and thickets of the belt, and the closer small trees from 200 m below the line, the soft patch edges, measured density design 10).
+const DIGEST_WITHOUT_A_FILE: (usize, u64) = (23563, 7_209_582_145_598_042_946);
 
 #[test]
 fn no_file_changes_nothing() {
@@ -374,13 +380,26 @@ fn a_narrow_wood_that_the_data_misses_keeps_trees() {
 }
 
 #[test]
-fn a_wood_that_the_data_misses_keeps_a_tenth() {
-    let mut base = wood(300.0, 500.0);
-    measure(&mut base, |_, _| 0);
-    let runs = run_seeds(|| wood(300.0, 500.0), base.measured.as_ref(), 300.0, 500.0);
-    let got = mean_cover(&runs, (325.0, 325.0), (150.0, 150.0));
-    println!("measured 0 %: {got:.3}");
-    assert!((0.05..=0.15).contains(&got), "{got}");
+fn the_floor_counts_only_within_25_m_of_the_edge() {
+    // at half scale 25 m real are 12.5 map m: the wood is 200 m wide, the middle is far from the outline
+    let mut v = wood(300.0, 500.0);
+    measure(&mut v, |_, _| 0);
+    let input = v.input();
+    let mean = |points: &mut dyn Iterator<Item = (f64, f64)>| {
+        let all: Vec<f64> = points.map(|at| share_at(&input, "forest", at)).collect();
+        all.iter().sum::<f64>() / all.len() as f64
+    };
+    // the middle: nothing, as the data says
+    let middle = mean(&mut (0..30).flat_map(|i| {
+        (0..30).map(move |j| (340.0 + f64::from(i) * 4.0, 340.0 + f64::from(j) * 4.0))
+    }));
+    assert!(middle <= 0.0, "{middle}");
+    // 11 map m (22 m real) inside the west edge: the floor holds
+    let edge = mean(&mut (0..600).map(|i| (311.0, 320.0 + f64::from(i) * 0.25)));
+    assert!(edge > 0.02, "{edge}");
+    // 15 map m (30 m real) inside: no floor
+    let inside = mean(&mut (0..600).map(|i| (315.0, 320.0 + f64::from(i) * 0.25)));
+    assert!(inside <= 0.0, "{inside}");
 }
 
 #[test]
@@ -405,13 +424,14 @@ fn the_floor_ends_where_the_forest_thins_out() {
         v.hm.h.iter_mut().for_each(|h| *h = (real_m * 0.5) as f32);
         measure(&mut v, |_, _| 0);
         let input = v.input();
-        let step = |i: u32| 330.0 + f64::from(i) * 10.0;
-        (0..15)
-            .flat_map(|i| (0..15).map(move |j| (step(i), step(j))))
+        // a strip 11 map m (22 m real) inside the west edge
+        let step = |i: u32| 320.0 + f64::from(i) * 0.7;
+        (0..225)
+            .map(move |i| (311.0, step(i)))
             .map(|at| share_at(&input, "forest", at))
             .collect()
     };
-    // 320 m below the line: the floor holds, a share of 0.1 / 0.58 in clumps
+    // 320 m below the line: at the edge of the wood the floor holds, a share of 0.1 / 0.58 in clumps
     let below = shares(1680.0);
     let mean = below.iter().sum::<f64>() / below.len() as f64;
     assert!((0.08..=0.25).contains(&mean), "{mean}");
@@ -505,6 +525,38 @@ fn one_tile_alone_equals_the_tile_of_the_map() {
     let of_tile: Vec<_> = alone.iter().filter(inside).cloned().collect();
     assert!(forest_trees(&of_map).len() > 100);
     assert_eq!(digest(&of_map), digest(&of_tile));
+}
+
+#[test]
+fn one_tile_alone_equals_the_map_also_where_small_trees_stand_closer() {
+    // the ground rises through the zone of the small trees: from 1800 m on (200 m below the line)
+    let mut v = forested_slope(project(), None);
+    v.hm = slope(project(), 1500.0, 2300.0).hm;
+    measure(&mut v, |_, _| 60);
+    let all = v.run(0.0, 0.0, 999.0, 999.0);
+    // the row of tiles across the lower border of the zone
+    let inside =
+        |o: &&GeneratedObject| (256.0..512.0).contains(&o.x) && (256.0..512.0).contains(&o.y);
+    let of_map: Vec<_> = all.iter().filter(inside).cloned().collect();
+    let alone = v.run(300.0, 300.0, 500.0, 500.0);
+    let of_tile: Vec<_> = alone.iter().filter(inside).cloned().collect();
+    assert_eq!(digest(&of_map), digest(&of_tile));
+    // the least distances, over the tiles of the whole map
+    let closest = |range: std::ops::Range<f64>| {
+        let trees = trees_at(&v, &all, range);
+        assert!(trees.len() > 500, "{}", trees.len());
+        let mut least = f64::INFINITY;
+        for (i, a) in trees.iter().enumerate() {
+            for b in &trees[i + 1..] {
+                least = least.min((a.x - b.x).hypot(a.y - b.y));
+            }
+        }
+        least
+    };
+    let (zone, below) = (closest(1800.0..1990.0), closest(1500.0..1800.0));
+    println!("closest trees: {zone:.3} m in the zone, {below:.3} m below it");
+    assert!((2.0 - 1.0e-6..3.0).contains(&zone), "{zone}");
+    assert!(below >= 3.0 - 1.0e-6, "{below}");
 }
 
 // ---- the belt and the tree line ----
@@ -770,7 +822,7 @@ fn belt_points(v: &Veg) -> Vec<(f64, f64, f64)> {
             if band.and_then(|b| v.bands.get(b)).is_some_and(is_belt) {
                 points.push((
                     effective,
-                    share_at(&input, "dwarf_pine", at),
+                    share_at(&input, "dwarf_pine/patch", at),
                     share_at(&input, "dwarf_pine/thicket", at),
                 ));
             }
@@ -781,7 +833,7 @@ fn belt_points(v: &Veg) -> Vec<(f64, f64, f64)> {
 
 /// The share of the points that lie in a patch (not the few small trees of the Kampfzone).
 fn patched(points: &[(f64, f64, f64)]) -> f64 {
-    points.iter().filter(|p| p.1 >= 1.0).count() as f64 / points.len() as f64
+    points.iter().filter(|p| p.1 > 0.0).count() as f64 / points.len() as f64
 }
 
 fn thickets(points: &[(f64, f64, f64)]) -> f64 {
@@ -1056,6 +1108,638 @@ fn the_belt_of_one_tile_equals_that_of_the_map() {
     ]);
     // without low-growth data every place of the belt is the assumed one, with its noise
     check(vec![file(false, |_, _| 0)]);
+}
+
+// ---- the patches' own density ----
+
+/// A flat map of the alpine belt at 2180 m real (above the Kampfzone), without data.
+fn open_belt(seed: u64) -> Veg {
+    let mut p = project();
+    p.vegetation.seed = seed;
+    slope(p, 2180.0, 2180.0)
+}
+
+/// The distance from the middle of the map metre `(x, y)` to the nearest one that is neither patch nor thicket, in real
+/// metres at half scale, at most `reach` map metres away (else infinite).
+fn to_bare(bare: &[bool], x: usize, y: usize, reach: usize) -> f64 {
+    let mut best = f64::INFINITY;
+    for j in y.saturating_sub(reach)..=(y + reach).min(999) {
+        for i in x.saturating_sub(reach)..=(x + reach).min(999) {
+            if bare[j * 1000 + i] {
+                best = best.min(2.0 * (i as f64 - x as f64).hypot(j as f64 - y as f64));
+            }
+        }
+    }
+    best
+}
+
+/// The shares of the patch fill at every map metre of [`open_belt`], and the ones deep inside a patch (30 m real and
+/// more from bare ground), on every `step`th metre.
+fn patch_shares(input: &VegetationInput<'_>, step: usize) -> (Vec<f64>, Vec<(usize, usize, f64)>) {
+    let share = |preset, i: usize| {
+        let at = ((i % 1000) as f64 + 0.5, (i / 1000) as f64 + 0.5);
+        share_at(input, preset, at)
+    };
+    let patch: Vec<f64> = (0..1000 * 1000)
+        .map(|i| share("dwarf_pine/patch", i))
+        .collect();
+    let bare: Vec<bool> = (0..1000 * 1000)
+        .map(|i| patch[i] <= 0.0 && share("dwarf_pine/thicket", i) <= 0.0)
+        .collect();
+    let deep = (20..980)
+        .step_by(step)
+        .flat_map(|y| (20..980).step_by(step).map(move |x| (x, y)))
+        .filter(|&(x, y)| patch[y * 1000 + x] > 0.0 && to_bare(&bare, x, y, 15) >= 30.0)
+        .map(|(x, y)| (x, y, patch[y * 1000 + x]))
+        .collect();
+    (patch, deep)
+}
+
+/// The factor 2.4, 3.6 or 4.8 of the share of a place deep inside a patch.
+fn factor_class(share: f64) -> Option<usize> {
+    [2.4, 3.6, 4.8]
+        .iter()
+        .position(|f| (share * 4.8 - f).abs() <= 0.15)
+}
+
+#[test]
+fn a_patch_has_the_plants_of_its_factor() {
+    let v = open_belt(0);
+    let input = v.input();
+    let (patch, deep) = patch_shares(&input, 1);
+    // a factor of 2.4 to 4.8 is a share of 0.5 to 1 of the candidates, less towards the edge
+    // (a few places far from bare ground are thinned too: their distance to the edge is an estimate)
+    let full = deep.iter().map(|p| p.2).filter(|&s| s >= 0.45);
+    let (min, max) = full
+        .clone()
+        .fold((1.0_f64, 0.0_f64), |(a, b), s| (a.min(s), b.max(s)));
+    let thinned = deep.len() - full.count();
+    println!("{thinned} of {} deep places are thinned", deep.len());
+    assert!(thinned * 50 < deep.len(), "{thinned} of {}", deep.len());
+    assert!(min < 0.6 && max > 0.9 && max <= 1.0, "{min} to {max}");
+    // the patches stay where they were: the belt's share of the ground is not the factor's business
+    let ground = patch.iter().filter(|&&s| s > 0.0).count() as f64 / patch.len() as f64;
+    println!("patches on {ground:.3} of the ground");
+    assert!((0.4..=0.65).contains(&ground), "{ground}");
+    // the plants per hectare deep inside a patch follow the factor, 400 per hectare times it
+    let mut class_of = vec![None; 1000 * 1000];
+    let mut metres = [0_usize; 3];
+    for &(x, y, s) in &deep {
+        class_of[y * 1000 + x] = factor_class(s);
+        if let Some(c) = factor_class(s) {
+            metres[c] += 1;
+        }
+    }
+    let mut plants = [0_usize; 3];
+    for o in v.run(0.0, 0.0, 999.0, 999.0) {
+        if o.id.feature.starts_with("dwarf_pine/patch")
+            && let Some(c) = class_of[o.y as usize * 1000 + o.x as usize]
+        {
+            plants[c] += 1;
+        }
+    }
+    for (c, factor) in [2.4, 3.6, 4.8].into_iter().enumerate() {
+        let per_ha = plants[c] as f64 / (metres[c] as f64 / 10_000.0);
+        println!(
+            "factor {factor}: {per_ha:.0} plants per map hectare on {} m2",
+            metres[c]
+        );
+        let wanted = 400.0 * factor;
+        assert!(
+            (per_ha - wanted).abs() < 0.15 * wanted,
+            "factor {factor}: {per_ha}"
+        );
+    }
+}
+
+#[test]
+fn one_patch_has_one_factor_and_nothing_else_asks_for_it() {
+    let v = open_belt(0);
+    let input = v.input();
+    let (_, deep) = patch_shares(&input, 4);
+    let deep: BTreeMap<(usize, usize), f64> = deep.into_iter().map(|p| ((p.0, p.1), p.2)).collect();
+    // the factor belongs to a cell of 80 m real (40 map m): almost every pair of places 4 m apart agrees, and places
+    // far apart do not
+    let pairs = |gap: usize| {
+        deep.iter()
+            .filter_map(|(&(x, y), &a)| deep.get(&(x + gap, y)).map(|&b| (a - b).abs()))
+            .collect::<Vec<f64>>()
+    };
+    let (near, far) = (pairs(4), pairs(200));
+    let same = near.iter().filter(|&&d| d < 1.0e-12).count();
+    let differ = far.iter().filter(|&&d| d > 0.05).count();
+    assert!(same * 10 >= near.len() * 8, "{same} of {}", near.len());
+    assert!(differ * 10 >= far.len() * 6, "{differ} of {}", far.len());
+    // the Kampfzone's single trees and the thickets do not ask for a factor
+    let thicket = (0..400)
+        .map(|i| share_at(&input, "dwarf_pine/thicket", (2.5 * f64::from(i), 500.0)))
+        .collect::<Vec<_>>();
+    assert!(
+        thicket
+            .iter()
+            .all(|&s| s <= 0.0 || (s - 1.0).abs() < 1.0e-12)
+    );
+    let low = slope(project(), 2050.0, 2050.0);
+    let singles: Vec<f64> = (0..400)
+        .map(|i| share_at(&low.input(), "dwarf_pine", (2.5 * f64::from(i), 500.0)))
+        .filter(|&s| s > 0.0)
+        .collect();
+    assert_ne!(singles, Vec::<f64>::new());
+    assert!(singles.iter().all(|&s| (s - 0.05).abs() < 1.0e-12));
+}
+
+#[test]
+fn a_patch_thins_towards_its_edge() {
+    let v = open_belt(0);
+    let input = v.input();
+    let share =
+        |preset, x: usize, y: usize| share_at(&input, preset, (x as f64 + 0.5, y as f64 + 0.5));
+    let patch: Vec<f64> = (0..1000 * 1000)
+        .map(|i| share("dwarf_pine/patch", i % 1000, i / 1000))
+        .collect();
+    let bare: Vec<bool> = (0..1000 * 1000)
+        .map(|i| patch[i] <= 0.0 && share("dwarf_pine/thicket", i % 1000, i / 1000) <= 0.0)
+        .collect();
+    // the shares of the patch places at the edge (within 3 m real) and deep inside (30 m real and more)
+    let (mut edge, mut deep) = ((0.0, 0_u32), (0.0, 0_u32));
+    for y in (20..980).step_by(7) {
+        for x in (20..980).step_by(7) {
+            let s = patch[y * 1000 + x];
+            if s <= 0.0 {
+                continue;
+            }
+            let d = to_bare(&bare, x, y, 15);
+            if d <= 3.0 {
+                edge = (edge.0 + s, edge.1 + 1);
+            } else if d >= 30.0 {
+                deep = (deep.0 + s, deep.1 + 1);
+            }
+        }
+    }
+    assert!(edge.1 > 200 && deep.1 > 200, "{} and {}", edge.1, deep.1);
+    let (edge, deep) = (edge.0 / f64::from(edge.1), deep.0 / f64::from(deep.1));
+    println!("share at the edge {edge:.3}, deep inside {deep:.3}");
+    assert!(edge < 0.45 * deep, "{edge} at the edge, {deep} inside");
+    assert!(edge > 0.1 * deep, "{edge} at the edge, {deep} inside");
+}
+
+// ---- the size line ----
+
+/// The value of a file at a real height.
+type ByHeight = Box<dyn Fn(f64) -> u8>;
+
+/// The highest trees of `v` by the data of `files` (their value at a place from its real height).
+fn highest_of(v: &mut Veg, files: Vec<(bool, ByHeight)>) -> Option<f64> {
+    let hm = v.hm.clone();
+    let scale = v.p.scale.height;
+    let files = files
+        .into_iter()
+        .map(|(low_growth, value)| {
+            let hm = hm.clone();
+            file(low_growth, move |x, y| {
+                value(f64::from(hm.sample(x, y).height) / scale)
+            })
+        })
+        .collect();
+    let cover = tree_cover(v, files, 0.000_02);
+    highest_trees_m(&v.p, &cover, &v.hm, &v.forest).unwrap()
+}
+
+fn below(top_m: f64) -> ByHeight {
+    Box::new(move |h| if h < top_m { 80 } else { 0 })
+}
+
+#[test]
+fn the_highest_trees_are_found_also_where_the_eu_covers_the_map() {
+    let mut v = slope(project(), 1000.0, 2200.0);
+    assert_eq!(
+        highest_of(&mut v, vec![(true, below(1800.0))]),
+        Some(1800.0)
+    );
+    // data without low growth wins, place by place: dwarf pine is no tall tree
+    assert_eq!(
+        highest_of(&mut v, vec![(true, below(1900.0)), (false, below(1700.0))]),
+        Some(1700.0)
+    );
+    // where it has no measurement the EU value counts
+    assert_eq!(
+        highest_of(
+            &mut v,
+            vec![(true, below(1900.0)), (false, Box::new(|_| 255))]
+        ),
+        Some(1900.0)
+    );
+    // no real line, and own bands: none
+    assert_eq!(highest_of(&mut v, vec![(true, below(2300.0))]), None);
+    assert_eq!(highest_of(&mut v, vec![(true, below(1500.0))]), None);
+    v.p.vegetation.bands = vec![BandSetting {
+        below_m: 2000.0,
+        broadleaved: 0.0,
+        density: 1.0,
+        trees: [("picea".to_owned(), 1.0)].into(),
+        bushes: BTreeMap::new(),
+    }];
+    assert_eq!(highest_of(&mut v, vec![(true, below(1800.0))]), None);
+}
+
+/// A forest on a slope of about 39 degrees from 1450 to 2250 m real, with a random density and the highest trees of a file of the EU that
+/// has trees below `top_m` (`None`: no file).
+fn forested_slope(p: Project, top_m: Option<f64>) -> Veg {
+    let mut v = slope(p, 1450.0, 2250.0);
+    v = Veg::new(
+        v.p,
+        Some(&|x, y| if in_square(x, y, 20.0, 980.0) { 10 } else { 30 }),
+        OsmData::default(),
+        Surroundings::default(),
+        v.hm,
+    );
+    let Some(top) = top_m else { return v };
+    let hm = v.hm.clone();
+    // the forest itself is not measured: only the highest trees come from the data
+    let unmeasured = tree_cover(&mut v, vec![file(true, |_, _| 255)], 0.000_02);
+    let data = tree_cover(
+        &mut v,
+        vec![file(true, move |x, y| {
+            if f64::from(hm.sample(x, y).height) < top {
+                80
+            } else {
+                0
+            }
+        })],
+        0.000_02,
+    );
+    let measured = MeasuredCover::new(&v.p, &unmeasured, &v.forest).unwrap();
+    v.measured = Some(
+        measured
+            .with_highest_trees(&v.p, &data, &v.hm, &v.forest)
+            .unwrap(),
+    );
+    v
+}
+
+/// The covered share and the plants per map hectare of a flat wood at `real_m` with `percent` measured cover and
+/// the highest trees of the data at 1800 m where `highest` (else the size line is the tree line of the bands, 2000 m),
+/// over the seeds.
+fn cover_below_the_size_line(real_m: f32, percent: u8, highest: bool) -> (f64, f64) {
+    let mut high = forested_slope(project(), None);
+    let hm = high.hm.clone();
+    let data = tree_cover(
+        &mut high,
+        vec![file(true, move |x, y| {
+            if f64::from(hm.sample(x, y).height) < 1800.0 {
+                80
+            } else {
+                0
+            }
+        })],
+        0.000_02,
+    );
+    let make = || {
+        let mut v = wood(300.0, 700.0);
+        v.hm.h.iter_mut().for_each(|h| *h = real_m);
+        v
+    };
+    let mut base = make();
+    measure(&mut base, move |_, _| percent);
+    let mut measured = measured_of(&base).clone();
+    if highest {
+        measured = measured
+            .with_highest_trees(&high.p, &data, &high.hm, &high.forest)
+            .unwrap();
+        assert_eq!(measured.highest_trees_m(), Some(1800.0));
+    }
+    let runs = run_seeds(make, Some(&measured), 300.0, 700.0);
+    let cover = mean_cover(&runs, (350.0, 350.0), (300.0, 300.0));
+    let trees: usize = runs
+        .iter()
+        .map(|(_, objects)| {
+            forest_trees(objects)
+                .iter()
+                .filter(|o| in_square(o.x, o.y, 350.0, 650.0))
+                .count()
+        })
+        .sum();
+    (cover, trees as f64 / runs.len() as f64 / 9.0)
+}
+
+#[test]
+fn smaller_trees_towards_the_size_line_stand_closer_and_keep_the_cover() {
+    for percent in [35_u8, 60, 75] {
+        let (far, per_ha) = cover_below_the_size_line(700.0, percent, true);
+        println!("{percent} %: far below {far:.3} with {per_ha:.0} plants per ha");
+        for highest in [true, false] {
+            for h in [1500.0_f32, 1650.0, 1750.0, 1850.0] {
+                let (cover, per_ha) = cover_below_the_size_line(h, percent, highest);
+                println!(
+                    "{percent} % at {h} m, highest trees {highest}: {cover:.3} with {per_ha:.0} plants per ha"
+                );
+                // where only small trees stand they reach the cover less exactly
+                let within = if highest && h > 1700.0 { 0.10 } else { 0.05 };
+                assert!(
+                    (cover - far).abs() <= within,
+                    "{percent} % at {h} m: {cover} instead of {far}"
+                );
+            }
+        }
+    }
+}
+
+/// A wood on a slope from 1200 to 1650 m real: more than 300 m below the tree line of 2000 m everywhere.
+fn low_wood(percent: Option<u8>) -> Veg {
+    let v = slope(project(), 1200.0, 1650.0);
+    let mut v = Veg::new(
+        v.p,
+        Some(&|_, y| if y < 600.0 { 10 } else { 30 }),
+        OsmData::default(),
+        Surroundings::default(),
+        v.hm,
+    );
+    if let Some(percent) = percent {
+        measure(&mut v, move |_, _| percent);
+    }
+    v
+}
+
+#[test]
+fn far_below_the_size_line_the_plants_stay_where_they_were() {
+    // (the digests of 15657668, before trees near the size line stood closer)
+    for (percent, expected) in [
+        (None, (16053, 16_459_613_839_981_169_636)),
+        (Some(60), (11839, 12_685_920_718_368_946_748)),
+    ] {
+        let v = low_wood(percent);
+        assert_eq!(
+            digest(&v.run(0.0, 0.0, 999.0, 999.0)),
+            expected,
+            "{percent:?}"
+        );
+    }
+}
+
+/// The forest trees that stand at an effective height in `range`.
+fn trees_at<'a>(
+    v: &Veg,
+    objects: &'a [GeneratedObject],
+    range: std::ops::Range<f64>,
+) -> Vec<&'a GeneratedObject> {
+    forest_trees(objects)
+        .into_iter()
+        .filter(|o| {
+            range.contains(&effective_height_m(
+                &v.hm,
+                &v.p.scale,
+                (o.x, o.y),
+                Wander::of(&v.p),
+            ))
+        })
+        .collect()
+}
+
+#[test]
+fn trees_are_small_near_the_highest_trees_of_the_data() {
+    let v = forested_slope(project(), Some(1800.0));
+    assert_eq!(measured_of(&v).highest_trees_m(), Some(1800.0));
+    let objects = v.run(0.0, 0.0, 999.0, 999.0);
+    let high = trees_at(&v, &objects, 1800.0..1900.0);
+    assert!(high.len() > 100, "{}", high.len());
+    assert!(high.iter().all(|o| v.tag(o).size == 1));
+    // and as small in scale as at a tree line: 0.8 of 0.9 to 1.1
+    assert!(high.iter().all(|o| o.scale <= 0.8 * 1.1 + 1.0e-9));
+    // without the data the line is the bands': big trees stand there
+    let without = forested_slope(project(), None);
+    let objects = without.run(0.0, 0.0, 999.0, 999.0);
+    assert!(
+        trees_at(&without, &objects, 1750.0..1790.0)
+            .iter()
+            .any(|o| without.tag(o).size > 1)
+    );
+    // highest trees above the line of the bands leave that line
+    let above = forested_slope(project(), Some(2100.0));
+    assert_eq!(measured_of(&above).highest_trees_m(), Some(2100.0));
+    assert_eq!(
+        digest(&above.run(0.0, 0.0, 999.0, 999.0)),
+        digest(&without.run(0.0, 0.0, 999.0, 999.0))
+    );
+}
+
+/// The shares of the sizes 1, 2 and 3 of the forest trees of a flat wood at `real_m` (the tree line is at 2000 m),
+/// over the seeds; only the trees at an effective height in `range`.
+fn size_shares(real_m: f32, range: std::ops::Range<f64>) -> [f64; 3] {
+    let mut count = [0_usize; 3];
+    for seed in SEEDS {
+        let mut v = wood(300.0, 700.0);
+        v.p.vegetation.seed = seed;
+        v.hm.h.iter_mut().for_each(|h| *h = real_m);
+        let objects = v.run(300.0, 300.0, 700.0, 700.0);
+        for o in trees_at(&v, &objects, range.clone()) {
+            count[usize::from(v.tag(o).size - 1)] += 1;
+        }
+    }
+    let all: usize = count.iter().sum();
+    assert!(all > 500, "{all}");
+    count.map(|n| n as f64 / all as f64)
+}
+
+#[test]
+fn big_trees_get_rarer_towards_the_size_line_and_become_middle_ones() {
+    // 1300 m below the line, 525 m below it, 225 m, 100 to 190 m, and above 2000 m less the noise of 60 m
+    let any = 0.0..3000.0;
+    let far = size_shares(700.0, any.clone());
+    let half = size_shares(1475.0, any.clone());
+    let near = size_shares(1775.0, 1755.0..1795.0);
+    let small = size_shares(1850.0, 1810.0..1900.0);
+    let line = size_shares(1980.0, any);
+    println!(
+        "sizes 1, 2, 3: far {far:.3?}, half {half:.3?}, near {near:.3?}, at the line {line:.3?}"
+    );
+    assert!(far[2] > 0.3, "{far:?}");
+    // the chance of 0.5: half of the big trees are middle ones, the small ones stay as many
+    assert!((half[2] - far[2] / 2.0).abs() < 0.07, "{half:?} of {far:?}");
+    assert!((half[0] - far[0]).abs() < 0.07, "{half:?} of {far:?}");
+    assert!(
+        (half[1] - far[1] - far[2] / 2.0).abs() < 0.07,
+        "{half:?} of {far:?}"
+    );
+    // the last 250 m: no big tree, and the small ones are not more than far down
+    assert!(near[2] <= 0.0, "{near:?}");
+    assert!((near[0] - far[0]).abs() < 0.07, "{near:?} of {far:?}");
+    // the last 200 m and above: only small ones
+    assert!((small[0] - 1.0).abs() < 1.0e-12, "{small:?}");
+    assert!((line[0] - 1.0).abs() < 1.0e-12, "{line:?}");
+}
+
+/// The share of pines among the needleleaved forest trees of a flat wood at `real_m` of the map that `change`
+/// changed, over the seeds.
+fn pine_share(real_m: f32, change: impl Fn(Project) -> Veg) -> f64 {
+    let (mut pines, mut needles) = (0_usize, 0_usize);
+    for seed in SEEDS {
+        let mut p = project();
+        p.vegetation.seed = seed;
+        let mut v = change(p);
+        v.hm.h.iter_mut().for_each(|h| *h = real_m);
+        let objects = v.run(300.0, 300.0, 700.0, 700.0);
+        for o in forest_trees(&objects) {
+            let t = v.tag(o);
+            if t.leaf == Leaf::Needleleaved {
+                needles += 1;
+                pines += usize::from(t.species.starts_with("pinus"));
+            }
+        }
+    }
+    assert!(needles > 200, "{needles}");
+    pines as f64 / needles as f64
+}
+
+fn wood_of(p: Project) -> Veg {
+    plain(
+        p,
+        Some(&|x, y| {
+            if in_square(x, y, 300.0, 700.0) {
+                10
+            } else {
+                30
+            }
+        }),
+    )
+}
+
+#[test]
+fn needle_trees_become_pines_towards_the_size_line() {
+    // 600 m below the line of 2000 m, 250 m and at it (the noise of the tree line is 60 m either way)
+    let [far, half, line] = [1400.0, 1750.0, 1990.0].map(|h| pine_share(h, wood_of));
+    println!(
+        "pines among the needle trees: {far:.3} at 600 m, {half:.3} at 250 m, {line:.3} at the line"
+    );
+    assert!(far <= 0.0, "{far}");
+    assert!((half - 0.4).abs() < 0.08, "{half}");
+    assert!((line - 0.8).abs() < 0.08, "{line}");
+    // the bands of a project win
+    let own = |mut p: Project| {
+        p.vegetation.bands = vec![BandSetting {
+            below_m: 2000.0,
+            broadleaved: 0.0,
+            density: 1.0,
+            trees: [("picea".to_owned(), 1.0)].into(),
+            bushes: BTreeMap::new(),
+        }];
+        wood_of(p)
+    };
+    assert!(pine_share(1990.0, own) <= 0.0);
+    // a species that OpenStreetMap names wins
+    let named = |p: Project| {
+        let mut v = calibration_forest("Picea abies");
+        v.p.vegetation.seed = p.vegetation.seed;
+        v
+    };
+    assert!(pine_share(1900.0, named) <= 0.0);
+    // the boreal profile keeps its trees
+    let boreal = |mut p: Project| {
+        p.vegetation.tree_line_profile = Some(TreeLineProfile::Boreal);
+        wood_of(p)
+    };
+    assert!(pine_share(1990.0, boreal) <= 0.0);
+}
+
+/// The share of pines among the needleleaved trees that the fill `id` (a mapped tree or row with its tags) plants on
+/// a flat meadow at 1990 m, at the tree line.
+fn mapped_pine_share(id: &str) -> f64 {
+    let mut v = wood_of(project());
+    v.hm.h.iter_mut().for_each(|h| *h = 1990.0);
+    let input = v.input();
+    let mut preset = project_presets(&v.p)[id.split('/').next().unwrap()].clone();
+    id.clone_into(&mut preset.id);
+    let (mut pines, mut needles) = (0_usize, 0_usize);
+    for i in 0..2000_u32 {
+        let at = (f64::from(i % 50) * 19.0, f64::from(i / 50) * 23.0);
+        let r = f64::from(i) * 0.618_033_988_749_894_9 % 1.0;
+        if let Some(model) = choose_model(&input, &preset, at, r) {
+            let t = &v.tags[&model];
+            if t.leaf == Leaf::Needleleaved {
+                needles += 1;
+                pines += usize::from(t.species.starts_with("pinus"));
+            }
+        }
+    }
+    assert!(needles > 300, "{id}: {needles}");
+    pines as f64 / needles as f64
+}
+
+#[test]
+fn a_species_without_a_model_counts_as_untagged_for_the_pines() {
+    let area = |species: &'static str| {
+        move |p: Project| {
+            let mut v = calibration_forest(species);
+            v.p.vegetation.seed = p.vegetation.seed;
+            v
+        }
+    };
+    let untagged = pine_share(1990.0, wood_of);
+    let unknown = pine_share(1990.0, area("Abies alba"));
+    assert!((unknown - untagged).abs() < 0.08, "{unknown} of {untagged}");
+    assert!(pine_share(1990.0, area("Picea abies")) <= 0.0);
+    for kind in ["single_tree", "tree_row"] {
+        let untagged = mapped_pine_share(&format!("{kind}/needleleaved"));
+        let unknown = mapped_pine_share(&format!("{kind}/abiesalba,needleleaved"));
+        println!("{kind}: {unknown:.3} of {untagged:.3}");
+        assert!(untagged > 0.7, "{untagged}");
+        assert!((unknown - untagged).abs() < 0.08, "{unknown} of {untagged}");
+        let named = mapped_pine_share(&format!("{kind}/piceaabies,needleleaved"));
+        assert!(named <= 0.0, "{named}");
+    }
+}
+
+/// The larches and spruces of the belt's fill `preset` on a flat belt at 2050 m, with the default bands or the same
+/// ones written into the project (which keeps every species).
+fn larches_and_spruces(preset: &str, own: bool) -> usize {
+    let mut p = project();
+    if own {
+        p.vegetation.bands = default_bands_for(Climate::Temperate, TreeLineProfile::Alpine)
+            .into_iter()
+            .map(|b| BandSetting {
+                below_m: b.below_m,
+                broadleaved: b.broadleaved,
+                density: b.density,
+                trees: b.trees.into_iter().collect(),
+                bushes: b.bushes.into_iter().collect(),
+            })
+            .collect();
+    }
+    let v = slope(p, 2050.0, 2050.0);
+    v.run(0.0, 0.0, 999.0, 999.0)
+        .iter()
+        .filter(|o| o.id.feature.starts_with(preset))
+        .map(|o| v.tag(o))
+        .filter(|t| {
+            t.kind == ModelKind::Tree
+                && t.leaf == Leaf::Needleleaved
+                && !t.species.starts_with("pinus")
+        })
+        .count()
+}
+
+#[test]
+fn the_kampfzone_trees_of_patches_and_thickets_become_pines_too() {
+    // above the size line 8 of 10 needle trees are pines
+    for preset in ["dwarf_pine/patch", "dwarf_pine/thicket"] {
+        let kept = larches_and_spruces(preset, false);
+        let all = larches_and_spruces(preset, true);
+        println!("{preset}: {kept} of {all} larches and spruces stay");
+        assert!(all > 300, "{preset}: {all}");
+        let share = kept as f64 / all as f64;
+        assert!((0.15..=0.25).contains(&share), "{preset}: {share}");
+    }
+}
+
+#[test]
+fn the_boreal_profile_ignores_the_highest_trees() {
+    let mut p = project();
+    p.vegetation.tree_line_profile = Some(TreeLineProfile::Boreal);
+    let with = forested_slope(p.clone(), Some(1800.0));
+    let without = forested_slope(p, None);
+    assert_eq!(
+        digest(&with.run(0.0, 0.0, 999.0, 999.0)),
+        digest(&without.run(0.0, 0.0, 999.0, 999.0))
+    );
 }
 
 // ---- calibration ----

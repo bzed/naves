@@ -13,6 +13,7 @@ pub mod fills;
 pub mod floor;
 pub mod forest;
 pub mod measured;
+pub mod region;
 pub mod stands;
 pub mod tags;
 
@@ -62,4 +63,7 @@ pub struct VegetationReport {
     pub density_by_source: BTreeMap<String, f64>,
     /// The real height of the highest measured trees, in metres, where the build moved the tree line to it.
     pub tree_limit_m: Option<f64>,
+    /// The line that the sizes of the trees follow, in real metres, where it lies below the tree line of the bands: the
+    /// highest measured trees (the alpine profile only).
+    pub size_line_m: Option<f64>,
 }

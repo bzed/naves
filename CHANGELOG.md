@@ -267,7 +267,21 @@ All notable changes to this project are documented here. The format follows
   Copernicus Tree Cover Density 2018 (10 m, `--source eu`), listed first, and everywhere the worldwide Hansen Global
   Forest Change data (CC BY 4.0, 30 m, `--source hansen`); `naves fetch` and the editor's **Get missing data** do so
   too, after the land cover, when no listed file covers the map, and the editor's source lists show the files.
-  With the stage on, the default forest is as closed or open as the data says, the dwarf-pine belt follows it or is
+  Trees get smaller towards the tree line on the alpine profile (with and without data): no size 3 in the last 250 m,
+  only size 1 in the last 200 m, and from 250 to 800 m below it the big trees get rarer, the middle ones taking their
+  place (a species with no smaller model keeps its big trees there). Where the cover is measured, the smaller trees
+  stand closer and the cover stays that of the data. Where only trees of size 1 may stand, they may stand 2 m apart
+  instead of 3 m.
+  A map outside Europe that uses the default altitude bands, and one wholly above the tree line without tree cover
+  data, get a warning.
+  In the default temperate bands needleleaved trees become pines towards the tree line: in the last 500 m below it,
+  up to four in five.
+  On the alpine profile the sizes of the trees follow the highest measured trees where they lie below the tree line
+  (`report.json`: `size_line_m`).
+  The patches of the dwarf-pine belt hold 2.4 to 4.8 times as many plants as before, differing from patch to patch,
+  and get sparser over their outer 15 m instead of ending in a hard line.
+  With the stage on, the default forest is as closed or open as the data says (at least 10 % only within 25 m real
+  of the forest's edge), the dwarf-pine belt follows it or is
   assumed above the highest measured trees (the tree line moves there), every listed file is credited in
   `ATTRIBUTION.txt` (non-commercial ones also in `mod.cpp`), `report.json` gets `density_measured_share`,
   `density_by_source` and `tree_limit_m`, and a listed file that is missing or unreadable stops the build.

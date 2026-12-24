@@ -23,7 +23,8 @@ use naves_core::treecover::TreeCover;
 use naves_core::validate::{Rule, VegetationChecks, Violation, check_vegetation};
 use naves_core::vegetation::VegetationReport;
 use naves_core::vegetation::bands::{
-    Band, Wander, band_for, effective_height_m, position_roll, project_bands, with_tree_line,
+    Band, TreeLineProfile, Wander, band_for, effective_height_m, position_roll, project_bands,
+    tree_line_m, with_tree_line,
 };
 use naves_core::vegetation::edits::{TreeOrigin, edit_trees};
 use naves_core::vegetation::fills::{
@@ -58,6 +59,8 @@ pub struct VegetationGround {
     pub measured: Option<MeasuredCover>,
     /// The highest measured trees, when they moved the tree line (real metres).
     pub tree_limit_m: Option<f64>,
+    /// The line that the sizes of the trees follow, when it lies below the tree line of the bands (real metres).
+    pub size_line_m: Option<f64>,
     /// The ground cells the earthwork turned to rock or grass.
     pub earthwork_cells: usize,
     /// The forest cells that closed over a line the build moved or left out.
@@ -103,7 +106,12 @@ fn measured_cover(
         .and_then(|frame| frame.window(WAY_MARGIN_M))
         .map_err(HeightmapError::from)?;
     let cover = TreeCover::open(input.project_dir, files, window)?;
-    let measured = MeasuredCover::new(project, &cover, outline)?;
+    let measured = MeasuredCover::new(project, &cover, outline)?.with_highest_trees(
+        project,
+        &cover,
+        input.heightmap,
+        outline,
+    )?;
     let limit = tree_limit_m(project, &cover, input.heightmap, outline)?;
     if let Some(line) = limit {
         *bands = with_tree_line(bands, line);
@@ -139,6 +147,10 @@ pub fn ground_for_vegetation(
     let mut bands = project_bands(input.project);
     // before the floor, which needs the moved tree line
     let (measured, tree_limit_m) = measured_cover(input, &outline, &mut bands)?;
+    let size_line_m = (Wander::of(input.project).profile == TreeLineProfile::Alpine)
+        .then(|| measured.as_ref().and_then(MeasuredCover::highest_trees_m))
+        .flatten()
+        .filter(|&h| tree_line_m(&bands).is_some_and(|line| h < line));
     // the floor asks the tags for the leaf types of a stand's species (design 9.9)
     let tags = project_tags(input.project_dir)?;
     paint_forest_floor(
@@ -159,6 +171,7 @@ pub fn ground_for_vegetation(
         bands,
         measured,
         tree_limit_m,
+        size_line_m,
         earthwork_cells,
         line_gap_cells,
     })
@@ -521,6 +534,7 @@ fn fill_report(
     built.report.line_gap_cells = p.ground.line_gap_cells;
     built.report.earthwork_cells = p.ground.earthwork_cells;
     built.report.tree_limit_m = p.ground.tree_limit_m;
+    built.report.size_line_m = p.ground.size_line_m;
     if let Some(measured) = &p.ground.measured {
         built.report.density_measured_share = measured.measured_share();
         let listed = p.project.sources.tree_cover.iter();

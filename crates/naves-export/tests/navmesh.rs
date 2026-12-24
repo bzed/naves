@@ -41,13 +41,15 @@ fn host(server: &FakeServer) -> Host {
     Host::parse(&server.addr().to_string()).unwrap()
 }
 
-/// One attempt with tiny timeouts, so an unreachable or broken server fails at once.
+/// One attempt, so an unreachable or broken server fails at once: a closed port is refused, and the fake server answers
+/// or closes the connection. The timeouts are generous because nothing waits for them, and a busy CI runner has needed
+/// more than 250 ms.
 fn short_retry() -> RetryPolicy {
     let mut retry = RetryPolicy::default();
     retry.attempts = 1;
     retry.delay_unit = Duration::from_millis(1);
-    retry.connect_timeout = Duration::from_millis(250);
-    retry.recv_timeout = Duration::from_millis(250);
+    retry.connect_timeout = Duration::from_secs(30);
+    retry.recv_timeout = Duration::from_secs(30);
     retry
 }
 
