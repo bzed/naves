@@ -78,7 +78,7 @@ Maintainer's decisions (2026-12-24):
 ## 4. Constraints
 
 - No game data in the repo and no game models in the mod. Naming a game file by its path is allowed; the collision
-  materials do that (`dz\data\data\penetration\coniferfoliage.rvmat`, `wood.rvmat`).
+  materials do that (`dz\data\data\penetration\coniferFoliage.bisurf`, `wood.bisurf`, named by small materials of our own).
 - The Náves world mod stays self-contained: players install one mod.
 - The same input gives the same output.
 - Tests run without the game, Blender or BI tools.

@@ -74,7 +74,7 @@ pub fn write_library(dest: &Path) -> std::io::Result<()>;
 ```
 
 - [ ] **Step 1:** Failing tests: `every_file_of_built_is_in_the_library` (walks `models/pinus_mugo/built` and `models/config.cpp` from `CARGO_MANIFEST_DIR`; `SOURCES.sha256` is not shipped), `a_model_is_found_in_any_case`, `the_sizes_are_those_of_the_models` (`Odol::read`, boxes within 1e-4 m),
-  `the_shipped_models_are_made_from_the_sources` (each line of `SOURCES.sha256` matches the file), `source_and_shipped_model_have_the_same_levels_and_materials`, `every_texture_and_material_is_shipped_or_a_known_game_path` (allowed: starts with `#(`, the two penetration materials, the game's `t_piceaabies_lod1_dxt5.paa`),
+  `the_shipped_models_are_made_from_the_sources` (each line of `SOURCES.sha256` matches the file), `source_and_shipped_model_have_the_same_levels_and_materials`, `every_texture_and_material_is_shipped_or_a_known_game_path` (allowed: starts with `#(`, the two penetration surfaces `coniferFoliage.bisurf` and `wood.bisurf`, the game's `t_piceaabies_lod1_dxt5.paa`),
   `the_levels_stay_within_their_limits` (2000, 1000, 450, 8 triangles; counted in the source model), `the_library_is_smaller_than_15_mb`, `write_library_writes_every_file`.
 - [ ] **Step 2:** If the released dayzmake-core has `P3D::check`: raise the dependency to it and add `the_sources_pass_the_model_check` (no `Error`; each `Warning` code is in a list in the test). Its review and `make deny` as `AGENTS.md` asks. If it is not released, leave the test out and say so in the pull request.
 - [ ] **Step 3:** They fail. Implement with `include_bytes!`. They pass. `debian/copyright` gets a paragraph for `models/*` (CC0-1.0). Commit `feat: the plant library of Náves`.

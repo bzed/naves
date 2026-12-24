@@ -21,7 +21,7 @@ the result.
 ## Global Constraints
 
 - **Needs from dayzmake:** `model import`, `model edit --from-blender --mass`, `model check` (branch `feat/mlod-toolkit`, plans 1, 2 and 4)
-  and, for Task 5, the convexity rule (dayzmake#181). Tasks 1 and 3 can start without them, Task 2 from Step 4 on cannot.
+  and, for Task 5, the convexity rule (dayzmake#181). Tasks 1 and 4 can start without them, Task 2 from Step 4 on cannot.
   Write down the dayzmake version used in `models/README.md`.
 - `AGENTS.md` in full. `make fastcheck` before every commit. Subagents follow the `linux-basics` skill.
 - Heavy commands: `systemd-run --user --scope -q -p MemoryMax=16G -p CPUQuota=400% nice -n 19 ionice -c3 <cmd>`.
@@ -37,7 +37,8 @@ the result.
 - LOD numbers: 1, 2, 3, 4; Geometry 1e13, Memory 1e15, View Geometry 6e15, Fire Geometry 7e15.
 - Geometry properties: `canocclude=0`, `dammage=tree`, `map=bush`, `class=bushsoft`, `frequent=1`, `style=plant`, `drawimportance=0.1`. `lodnoshadow=1`
   on LODs 1, 2, 3 and Memory, not on 4. LOD 4 has the selection `lod4` on all faces. Mass 10,000 kg.
-- Paths in the game: `naves\plants\pinus_mugo\`. Materials of collision parts: `dz\data\data\penetration\coniferfoliage.rvmat` and `wood.rvmat`.
+- Paths in the game: `naves\plants\pinus_mugo\`. Materials of collision parts: our own `foliage.rvmat` and `wood.rvmat`,
+  whose `surfaceInfo` is the game's `dz\data\data\penetration\coniferFoliage.bisurf` and `wood.bisurf` (dayzmake#185: with the game's `.rvmat` the surface is lost).
 
 ## Review Focus
 
