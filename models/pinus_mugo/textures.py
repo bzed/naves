@@ -8,9 +8,9 @@
 `--out` models the shoots and cones as meshes, renders them with Cycles and writes the pictures and `sheet.json`.
 `--check` needs no Blender. Both need numpy and PIL, in Blender's own Python too (Debian's Blender uses the system's).
 
-All shoots have the same scale in the picture, SHOOT_PX_M pixels for one metre, and stand on the middle of the lower
-edge of their rectangle; a cone fills its own, base down. The pictures hold colour without directed light, only with a
-soft occlusion.
+All shoots have the same scale in the picture, SHOOT_PX_M pixels for one metre, and stand in the middle of the lower
+edge of their rectangle, up to 6 pixels above it. The cones stand base down. The pictures hold colour without directed
+light, only with a soft occlusion.
 """
 import argparse
 import json
@@ -58,6 +58,12 @@ def shoot_problems(alpha):
     return problems
 
 
+def cone_problems(alpha):
+    """What is wrong with the alpha of one cone's rectangle. A cone is solid, so it fills most of it."""
+    full = cover(alpha)
+    return [] if full >= 0.5 else [f"covers {100 * full:.0f} % of its rectangle, not 50 % or more"]
+
+
 def seam_problems(picture):
     """The edges of a tiling picture that differ more than any two neighbouring lines inside it."""
     picture = np.asarray(picture, float)
@@ -77,14 +83,36 @@ def _pixels(rect):
     return tuple(round(SHEET_PX * c) for c in (u0, 1.0 - v1, u1, 1.0 - v0))
 
 
-def _sheet_problems(sheet):
-    boxes = {f"shoot {k}": _pixels(r) for k, r in sheet["shoots"].items()}
-    boxes |= {f"cone {k}": _pixels(r) for k, r in sheet["cones"].items()}
+def _inside(box):
+    return 0 <= box[0] < box[2] <= SHEET_PX and 0 <= box[1] < box[3] <= SHEET_PX
+
+
+def _boxes(sheet):
+    """The rectangles in pixels, under the names that the problems use."""
+    return ({f"shoot {k}": _pixels(r) for k, r in sorted(sheet["shoots"].items())}
+            | {f"cone {k}": _pixels(r) for k, r in sorted(sheet["cones"].items())})
+
+
+def _alpha_problems(alpha, boxes):
+    """What is wrong with the alpha of the whole sheet. A rectangle that leaves the picture is not looked at."""
+    problems, outside = [], alpha > 0
+    for name, box in boxes.items():
+        if not _inside(box):
+            continue
+        left, top, right, bottom = box
+        outside[top:bottom, left:right] = False
+        find = shoot_problems if name.startswith("shoot") else cone_problems
+        problems += [f"{name} {p}" for p in find(alpha[top:bottom, left:right])]
+    if outside.any():
+        problems.append(f"{outside.sum()} pixels with alpha lie outside all rectangles")
+    return problems
+
+
+def _sheet_problems(boxes):
     expected = {f"shoot {k}" for k in range(6)} | {"cone violet", "cone brown"}
     if set(boxes) != expected:
         return [f"sheet.json has {sorted(boxes)}, not {sorted(expected)}"]
-    problems = [f"{name} leaves the picture: {box}" for name, box in boxes.items()
-                if not (0 <= box[0] < box[2] <= SHEET_PX and 0 <= box[1] < box[3] <= SHEET_PX)]
+    problems = [f"{name} leaves the picture: {box}" for name, box in boxes.items() if not _inside(box)]
     names = sorted(boxes)
     for i, first in enumerate(names):
         for second in names[i + 1:]:
@@ -113,12 +141,10 @@ def check(folder):
     if not (folder / "sheet.json").is_file():
         return [*problems, "sheet.json is missing"]
     sheet = json.loads((folder / "sheet.json").read_text())
-    problems += _sheet_problems(sheet)
+    boxes = _boxes(sheet)
+    problems += _sheet_problems(boxes)
     if "pinusmugo_ca" in pictures:
-        alpha = pictures["pinusmugo_ca"][..., 3]
-        for number, rect in sorted(sheet["shoots"].items()):
-            left, top, right, bottom = _pixels(rect)
-            problems += [f"shoot {number} {p}" for p in shoot_problems(alpha[top:bottom, left:right])]
+        problems += _alpha_problems(pictures["pinusmugo_ca"][..., 3], boxes)
     for name in ("pinusmugo_bark_co", "pinusmugo_bark_no"):
         if name in pictures:
             problems += [f"{name}: {p}" for p in seam_problems(pictures[name])]
@@ -169,9 +195,12 @@ def _half(picture):
     return picture.reshape(rows, 2, columns, 2, -1).mean(axis=(1, 3))
 
 
+def _eight_bit(picture):
+    return np.round(np.clip(picture, 0.0, 1.0) * 255.0).astype(np.uint8)
+
+
 def _save(folder, name, picture):
-    data = np.round(np.clip(picture, 0.0, 1.0) * 255.0).astype(np.uint8)
-    Image.fromarray(data).save(Path(folder) / f"{name}.png", optimize=False, compress_level=9)
+    Image.fromarray(_eight_bit(picture)).save(Path(folder) / f"{name}.png", optimize=False, compress_level=9)
 
 
 # --- meshes: numpy only, metres, X right, Z up, seen from the front, from -Y ---------------------------------------
@@ -418,12 +447,10 @@ def _open_cone(length, seed):
     """A ripe cone: woody scales in spirals that stand apart, thick at their ends, dark between them."""
     random = np.random.default_rng(seed)
     scales, around = 84, 40
-    core_t = np.linspace(0.0, 1.0, 24)
-    angle = 2.0 * math.pi * np.arange(16) / 16
-    core_r = 0.21 * length * np.sin(math.pi * np.clip(0.12 + 0.86 * core_t, 0, 1)) ** 0.6
-    core = np.stack([core_r[:, None] * np.cos(angle), core_r[:, None] * np.sin(angle),
-                     np.repeat(length * (0.03 + 0.74 * core_t)[:, None], 16, axis=1)], axis=-1)
-    shapes = [_loft(core, _rgb(36, 24, 18))]
+    # what shows between the scales are the roots of the others
+    core = _scaled_body(0.80 * length, 0.44 * length, 70, seed, (_rgb(50, 33, 24), _rgb(96, 65, 43),
+                                                                 _rgb(116, 84, 58)), 0.0011, 0.80)
+    shapes = [_placed(core, (0.0, 0.0, 0.02 * length), (0.0, 0.0, 1.0))]
     ring_angle = 2.0 * math.pi * np.arange(around) / around
     cos, sin = np.cos(ring_angle), np.sin(ring_angle)
     rhombic = 0.5 + 0.5 / (np.abs(cos) + np.abs(sin))
@@ -549,13 +576,12 @@ def _sheet_shapes():
     return shapes + cones
 
 
-def _rectangle(alpha, x, base):
-    """The smallest rectangle around what stands at x, with x in its middle and `base` as its lower edge."""
-    bottom = SHEET_PX - base
-    rows, columns = np.nonzero(alpha[:bottom] > 0.02)
+def _rectangle(alpha, x):
+    """The smallest rectangle around all that is not fully clear, with x in its middle. An 8-bit alpha."""
+    rows, columns = np.nonzero(alpha)
     half = int(max(x - columns.min(), columns.max() + 1 - x))
-    top = int(rows.min())
-    return [(x - half) / SHEET_PX, base / SHEET_PX, (x + half) / SHEET_PX, 1.0 - top / SHEET_PX]
+    top, bottom = int(rows.min()), int(rows.max()) + 1
+    return [(x - half) / SHEET_PX, 1.0 - bottom / SHEET_PX, (x + half) / SHEET_PX, 1.0 - top / SHEET_PX]
 
 
 # --- Blender ------------------------------------------------------------------------------------------------------
@@ -656,6 +682,13 @@ def _encode_normals(normals):
     return np.stack([0.5 + 0.5 * normals[..., 0], 0.5 - 0.5 * normals[..., 1], 0.5 + 0.5 * normals[..., 2]], axis=-1)
 
 
+def _height_normals(height, pixel):
+    """The encoded normals of a height that joins at the edges; `pixel` is the size of one in the unit of the height."""
+    right = (np.roll(height, -1, axis=1) - np.roll(height, 1, axis=1)) / (2.0 * pixel)
+    up = (np.roll(height, 1, axis=0) - np.roll(height, -1, axis=0)) / (2.0 * pixel)
+    return _encode_normals(np.stack([-right, -up, np.ones_like(right)], axis=-1))
+
+
 def write_sheet(out):
     """Renders the shoots and cones and writes their four pictures and sheet.json."""
     scene = _start_scene(SHEET_PX)
@@ -681,17 +714,15 @@ def write_sheet(out):
     shade = _half(bleed(np.clip(occlusion, 0.0, 1.0)[..., None], alpha))
     _save(out, "pinusmugo_mca", np.dstack([np.full((*shade.shape[:2], 3), 128.0 / 255.0), 0.35 + 0.65 * shade]))
 
-    owner = [(f"{n}", x, y) for n, (x, y) in enumerate(_BASES)] + [(k, x, y) for k, (x, y, _) in _CONES.items()]
-    rects = {}
-    for (name, x, base), shape in zip(owner, objects):
+    middles = [(f"{n}", x) for n, (x, _) in enumerate(_BASES)] + [(k, x) for k, (x, _, _) in _CONES.items()]
+    opaque, rects = _eight_bit(alpha), {}
+    for (name, x), shape in zip(middles, objects):
         low = np.floor(shape.points.min(axis=0)).astype(int) - 3
         high = np.ceil(shape.points.max(axis=0)).astype(int) + 3
-        alone = np.zeros_like(alpha)
+        alone = np.zeros_like(opaque)
         window = np.s_[max(0, SHEET_PX - high[2]):SHEET_PX - max(0, low[2]), max(0, low[0]):high[0]]
-        alone[window] = alpha[window]
-        if name in _CONES:  # the lowest scales hang below the foot of a cone
-            base = SHEET_PX - 1 - int(np.nonzero(alone > 0.02)[0].max())
-        rects[name] = _rectangle(alone, x, base)
+        alone[window] = opaque[window]
+        rects[name] = _rectangle(alone, x)
     sheet = {"shoots": {k: r for k, r in rects.items() if k not in _CONES}, "cones": {k: rects[k] for k in _CONES}}
     (Path(out) / "sheet.json").write_text(json.dumps(sheet, indent=1) + "\n")
     _save(out, "pinusmugo_wind_co", _wind(sheet))
@@ -734,86 +765,89 @@ def _fractal(random, across, up, size, octaves):
     return total / sum(0.5 ** o for o in range(octaves))
 
 
-def _cells(random, across, up, x, y, jitter=0.8):
-    """For each place its nearest and second nearest of across x up scattered points, on a picture that joins.
+def _flakes(random, across, up, x, y, reach):
+    """Loose scales that lie over each other, one for each of across x up scattered points, on a picture that joins.
 
-    Returns both distances, the vector to the nearest point and its number. Units: one cell.
+    Returns for each place the number of the uppermost scale, and where on it the place lies, from -1 to 1 across and
+    up; the number is -1 where there is none. `reach` is half the size of a scale in cells.
     """
-    offset = 0.5 + jitter * (random.random((up, across, 2)) - 0.5)
+    middle = 0.5 + 0.9 * (random.random((up, across, 2)) - 0.5)
+    size = reach * random.uniform(0.72, 1.12, (up, across, 2))
+    order = random.permutation(across * up).reshape(up, across)
     column, row = x * across, y * up
     c, r = np.floor(column).astype(int), np.floor(row).astype(int)
-    near, second = np.full(x.shape, 9.0), np.full(x.shape, 9.0)
-    dx, dy, number = np.zeros(x.shape), np.zeros(x.shape), np.zeros(x.shape, int)
+    best = np.full(x.shape, -1)
+    on_x, on_y, number = np.zeros(x.shape), np.zeros(x.shape), np.full(x.shape, -1)
     for j in (-1, 0, 1):
         for i in (-1, 0, 1):
             cc, rr = (c + i) % across, (r + j) % up
-            ax = column - (c + i + offset[rr, cc, 0])
-            ay = row - (r + j + offset[rr, cc, 1])
-            distance = np.hypot(ax, ay)
-            closer = distance < near
-            second = np.where(closer, near, np.minimum(second, distance))
-            near = np.where(closer, distance, near)
-            dx, dy = np.where(closer, ax, dx), np.where(closer, ay, dy)
-            number = np.where(closer, rr * across + cc, number)
-    return near, second, dx, dy, number
+            ax = (column - (c + i + middle[rr, cc, 0])) / size[rr, cc, 0]
+            ay = (row - (r + j + middle[rr, cc, 1])) / size[rr, cc, 1]
+            # between an ellipse and a rectangle
+            above = (np.abs(ax) ** 4 + np.abs(ay) ** 4 < 1.0) & (order[rr, cc] > best)
+            best = np.where(above, order[rr, cc], best)
+            on_x, on_y = np.where(above, ax, on_x), np.where(above, ay, on_y)
+            number = np.where(above, rr * across + cc, number)
+    return number, on_x, on_y
+
+
+def _blur(picture, radius):
+    """The mean of the neighbours, twice in each direction, on a picture that joins."""
+    for axis in (0, 1, 0, 1):
+        picture = sum(np.roll(picture, k, axis=axis) for k in range(-radius, radius + 1)) / (2 * radius + 1)
+    return picture
 
 
 def write_bark(out):
-    """Ash-grey bark: thin loose scales with broken dark cracks, and between them smooth parts with cross-wise scars."""
+    """Ash-grey bark: small thin scales over each other, dark in the seams, with short scars lying across the stem."""
     size = SIZES["pinusmugo_bark_co"]
     random = np.random.default_rng(31)
     x, y = np.meshgrid(np.arange(size) / size, np.arange(size) / size)
-    coarse = [_fractal(random, 6, 6, size, 3) - 0.5 for _ in range(2)]
-    ragged = [_fractal(random, 34, 34, size, 4) - 0.5 for _ in range(2)]
-    fine = 0.6 * _fractal(random, 64, 40, size, 4) + 0.4 * _fractal(random, 210, 150, size, 2)
-    broad = _fractal(random, 4, 3, size, 4)
-    old = _smooth(0.28, 0.58, _fractal(random, 7, 6, size, 4))
+    bend = [_fractal(random, 14, 14, size, 3) - 0.5 for _ in range(2)]
+    ragged = [_fractal(random, 64, 48, size, 4) - 0.5 for _ in range(2)]
+    grain = 0.55 * _fractal(random, 90, 55, size, 3) + 0.45 * _fractal(random, 256, 170, size, 2)
+    broad = _fractal(random, 9, 7, size, 3) - 0.5
+    # smooth in some places, scaly in others
+    rough = _smooth(0.34, 0.62, _fractal(random, 11, 8, size, 3))
 
-    height, crack = np.zeros_like(x), np.zeros_like(x)
-    tint = np.zeros_like(x)
-    # thin layers of scales over each other, a little longer than wide
-    for across, up, strength in ((21, 14, 0.85), (41, 27, 0.6)):
-        bent_x = (x + 0.08 * coarse[0] + 0.030 * ragged[0]) % 1.0
-        bent_y = (y + 0.08 * coarse[1] + 0.034 * ragged[1]) % 1.0
-        near, second, _, dy, number = _cells(random, across, up, bent_x, bent_y, 1.0)
-        level = random.random(across * up)[number]
-        # a crack opens here and is closed there
-        broken = _smooth(0.36, 0.60, _fractal(random, across, up, size, 3))
-        gap = (1.0 - _smooth(0.0, 0.06 + 0.15 * broken, second - near)) * broken
-        crack = np.maximum(crack, strength * gap)
-        height += strength * (0.8 * level + 0.7 * np.clip(0.5 + dy, 0.0, 1.0))
-        tint += strength * (level - 0.5)
-    crack = crack * (0.22 + 0.78 * old)
-    height, tint = height * old, tint * old
+    # scales up to 10 mm long, and over them smaller ones from 3 mm in places; millimetres of height
+    height, tone, fresh = np.zeros_like(x), np.zeros_like(x), np.zeros_like(x)
+    for across, up, reach, lift in ((42, 24, 0.80, 0.55), (68, 44, 0.60, 0.40)):
+        number, on_x, on_y = _flakes(random, across, up, (x + 0.022 * bend[0] + 0.017 * ragged[0]) % 1.0,
+                                     (y + 0.022 * bend[1] + 0.022 * ragged[1]) % 1.0, reach)
+        there = number >= 0
+        count = across * up
+        # each is loose on one side
+        slope = 0.35 * (random.uniform(-1.0, 1.0, count)[number] * on_x
+                        + random.uniform(-0.2, 1.0, count)[number] * on_y)
+        height += there * lift * (0.45 + 0.55 * random.random(count)[number] + slope)
+        tone += there * random.normal(0.0, 0.075, count)[number]
+        fresh = np.maximum(fresh, there * (random.random(count)[number] < 0.10))
 
-    # the scars of old needles: short, lying across the stem, bent
+    # scars of old needles and pores: short dashes
     scars = np.zeros_like(x)
-    for across, up, width, strength in ((15, 38, 0.46, 1.0), (24, 58, 0.36, 0.75)):
-        _, _, sx, sy, which = _cells(random, across, up, (x + 0.02 * ragged[1]) % 1.0,
-                                     (y + 0.022 * ragged[0] + 0.02 * coarse[0]) % 1.0, 0.95)
-        size_of = random.uniform(0.1, 1.0, across * up)[which]
-        scars += strength * size_of * np.exp(-(sx / (width * (0.5 + 0.5 * size_of))) ** 4
-                                             - ((sy + 0.5 * sx ** 2) / 0.17) ** 2)
-    scars = np.clip(scars, 0.0, 1.0) * (1.0 - 0.7 * old)
-    height = (0.9 * height + 1.0 * scars + 1.2 * fine + 0.8 * broad - 1.9 * crack) * 0.001
+    middle = random.random((300, 2))
+    long, thin = random.uniform(0.006, 0.016, 300), random.uniform(0.0012, 0.0022, 300)
+    for (cx, cy), a, b in zip(middle, long, thin):
+        # only the part of the picture around it
+        columns = np.arange(int((cx - 1.3 * a) * size), int((cx + 1.3 * a) * size) + 1)
+        rows = np.arange(int((cy - 4.0 * b) * size), int((cy + 4.0 * b) * size) + 1)
+        across, down = np.meshgrid((columns / size - cx) / a, (rows / size - cy) / b)
+        place = np.ix_(rows % size, columns % size)
+        scars[place] = np.maximum(scars[place], np.exp(-across ** 4 * 2.0 - (down + 0.6 * across ** 2) ** 2))
 
-    colour = _mix(_rgb(106, 98, 90), _rgb(130, 121, 110), _smooth(0.25, 0.75, broad))
-    colour = _mix(colour, _rgb(106, 87, 73), np.clip(0.42 * old * _smooth(0.45, 0.65, _fractal(random, 9, 7, size, 4))
-                                                    + 0.55 * tint, 0.0, 1.0))
-    colour = _mix(colour, _rgb(158, 150, 138), 0.45 * scars)
-    under = np.clip(np.roll(scars, 6, axis=0) - scars, 0.0, 1.0)
-    colour = _mix(colour, _rgb(58, 50, 44), 0.75 * under)
-    colour = _mix(colour, _rgb(40, 33, 28), 0.88 * crack)
-    # grey-green dust of lichen in a few places
-    lichen = _smooth(0.60, 0.72, _fractal(random, 8, 8, size, 5)) * (1.0 - crack)
-    colour = _mix(colour, _rgb(136, 140, 122), 0.28 * lichen)
-    colour = colour * (0.17 + 1.36 * fine)[..., None]
+    height = height * (0.45 + 0.55 * rough) + 0.22 * grain - 0.20 * scars
+    # dark where the neighbours stand higher
+    seam = np.clip((_blur(height, 3) - height) / 0.19, 0.0, 1.0)
+    hollow = np.clip((_blur(height, 9) - height) / 0.45, 0.0, 1.0)
+
+    colour = _mix(_rgb(124, 121, 116), _rgb(133, 130, 124), _smooth(-0.2, 0.2, broad)) * np.exp(tone)[..., None]
+    colour = _mix(colour, _rgb(158, 154, 145), 0.5 * fresh)
+    colour = _mix(colour, _rgb(68, 65, 62), 0.5 * hollow)
+    colour = _mix(colour, _rgb(41, 38, 36), np.clip(0.9 * seam + 0.32 * scars, 0.0, 0.88))
+    colour = colour * (0.55 + 0.9 * grain)[..., None]
     _save(out, "pinusmugo_bark_co", _to_srgb(colour))
-
-    step = 2.0 * BARK_M / size
-    right = (np.roll(height, -1, axis=1) - np.roll(height, 1, axis=1)) / step
-    up = (np.roll(height, 1, axis=0) - np.roll(height, -1, axis=0)) / step
-    _save(out, "pinusmugo_bark_no", _encode_normals(np.stack([-0.7 * right, -0.7 * up, np.ones_like(right)], axis=-1)))
+    _save(out, "pinusmugo_bark_no", _height_normals(_blur(height, 1), 1000.0 * BARK_M / size))
 
 
 def main(arguments):

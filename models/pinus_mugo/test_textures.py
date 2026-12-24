@@ -4,6 +4,7 @@
 import json
 import tempfile
 import unittest
+import warnings
 from pathlib import Path
 
 import numpy as np
@@ -53,13 +54,71 @@ class Seam(unittest.TestCase):
 
 
 class Bleed(unittest.TestCase):
-    def test_colour_goes_sixteen_pixels_beyond_the_edge_and_alpha_stays(self):
-        colour = np.zeros((64, 64, 3))
-        alpha = np.zeros((64, 64))
-        colour[30:34, 30:34] = (0.2, 0.6, 0.1)
-        alpha[30:34, 30:34] = 1.0
+    def test_colour_goes_sixteen_pixels_beyond_the_edge_and_no_further(self):
+        colour, alpha = np.zeros((64, 64, 3)), np.zeros((64, 64))
+        # two colours, so that a pixel out of reach, which gets their mean, differs from a bled one
+        colour[:, 20:22], colour[:, 22:24] = (0.2, 0.6, 0.1), (0.4, 0.2, 0.3)
+        alpha[:, 20:24] = 1.0
+        given = colour.copy(), alpha.copy()
         bled = textures.bleed(colour, alpha)
-        np.testing.assert_allclose(bled[32, 14:50], np.tile((0.2, 0.6, 0.1), (36, 1)))
+        np.testing.assert_allclose(bled[32, 4:22], np.tile((0.2, 0.6, 0.1), (18, 1)))
+        np.testing.assert_allclose(bled[32, 22:40], np.tile((0.4, 0.2, 0.3), (18, 1)))
+        np.testing.assert_allclose(bled[32, [3, 40, 63]], np.tile((0.3, 0.4, 0.2), (3, 1)))
+        np.testing.assert_array_equal(colour, given[0])
+        np.testing.assert_array_equal(alpha, given[1])
+
+
+class Normals(unittest.TestCase):
+    """Green points down, as DirectX has it."""
+
+    def test_a_bump_is_darker_in_green_on_its_upper_side(self):
+        right, down = np.meshgrid(np.linspace(-0.7, 0.7, 41), np.linspace(-0.7, 0.7, 41))
+        bump = np.stack([right, -down, np.sqrt(1.0 - 0.99 * (right ** 2 + down ** 2))], axis=-1)
+        picture = textures._encode_normals(bump)
+        self.assertLess(picture[5, 20, 1], 0.3)
+        self.assertGreater(picture[35, 20, 1], 0.7)
+        self.assertLess(picture[20, 5, 0], 0.3)
+        self.assertGreater(picture[20, 35, 0], 0.7)
+        np.testing.assert_allclose(picture[20, 20], (0.5, 0.5, 1.0))
+
+    def test_the_same_from_a_height(self):
+        across, down = np.meshgrid(np.arange(64) - 32, np.arange(64) - 32)
+        picture = textures._height_normals(8.0 * np.exp(-(across ** 2 + down ** 2) / 200.0), 1.0)
+        self.assertLess(picture[22, 32, 1], 0.45)
+        self.assertGreater(picture[42, 32, 1], 0.55)
+        self.assertLess(picture[32, 22, 0], 0.45)
+        self.assertGreater(picture[32, 42, 0], 0.55)
+
+
+class Bark(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        with tempfile.TemporaryDirectory() as folder:
+            textures.write_bark(folder)
+            cls.pictures = {name: np.asarray(Image.open(Path(folder) / f"{name}.png")).astype(float)
+                            for name in ("pinusmugo_bark_co", "pinusmugo_bark_no")}
+
+    def test_it_tiles(self):
+        for name, picture in self.pictures.items():
+            with self.subTest(name=name):
+                self.assertEqual(textures.seam_problems(picture), [])
+
+    def test_it_is_grey_and_no_part_of_it_stands_out(self):
+        colour = self.pictures["pinusmugo_bark_co"]
+        mean = colour.mean(axis=(0, 1))
+        self.assertLess(mean.max() - mean.min(), 0.1 * mean.max())
+        # squares of 3 cm, as they are seen from afar
+        parts = textures.mipmap(colour.mean(axis=2), 7)
+        self.assertLess(np.abs(parts / parts.mean() - 1.0).max(), 0.12)
+
+
+class Rectangle(unittest.TestCase):
+    def test_it_holds_every_pixel_and_has_the_base_in_its_middle(self):
+        alpha = np.zeros((textures.SHEET_PX, textures.SHEET_PX), np.uint8)
+        alpha[1000:1501, 400:500] = 255
+        alpha[1504, 480] = 1  # a faint one below
+        left, top, right, bottom = textures._pixels(textures._rectangle(alpha, 420))
+        self.assertEqual((left, top, right, bottom), (340, 1000, 500, 1505))
 
 
 class Folder(unittest.TestCase):
@@ -103,6 +162,38 @@ class Folder(unittest.TestCase):
         self.sheet["cones"]["violet"][0] = self.sheet["shoots"]["5"][2] + 8 / 2048
         self.write_sheet()
         self.assertTrue(any("closer than 16" in p for p in textures.check(self.out)))
+
+    def change_alpha(self, change):
+        path = self.out / "pinusmugo_ca.png"
+        picture = np.array(Image.open(path))
+        change(picture[..., 3])
+        Image.fromarray(picture).save(path)
+
+    def test_alpha_outside_all_rectangles_fails(self):
+        def change(alpha):
+            alpha[336:338, 20:30] = 9  # just below shoot 0
+
+        self.change_alpha(change)
+        self.assertEqual(textures.check(self.out), ["20 pixels with alpha lie outside all rectangles"])
+
+    def test_an_empty_cone_fails(self):
+        def change(alpha):
+            left, top, right, bottom = textures._pixels(self.sheet["cones"]["brown"])
+            alpha[top:bottom, left:right] = 0
+
+        self.change_alpha(change)
+        self.assertEqual(textures.check(self.out), ["cone brown covers 0 % of its rectangle, not 50 % or more"])
+
+    def test_a_rectangle_outside_the_picture_is_named_once(self):
+        size = textures.SHEET_PX
+        self.sheet["shoots"]["0"] = [1.1, 0.1, 1.3, 0.3]
+        self.write_sheet()
+        self.change_alpha(lambda alpha: alpha[:340, :340].fill(0))
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            problems = textures.check(self.out)
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn(f"shoot 0 leaves the picture: ({round(1.1 * size)}", problems[0])
 
     def test_a_missing_and_a_wrongly_sized_picture_fail(self):
         (self.out / "pinusmugo_no.png").unlink()
