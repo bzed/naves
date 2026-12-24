@@ -160,7 +160,8 @@ pub(super) fn belt_model(
 }
 
 /// The factor on the density of the belt's fills at `site`. That density is for flat plants; where full-grown ones
-/// stand among them, fewer plants have the same crown area. At most 1.
+/// stand among them, fewer plants have the same crown area. At most 1, as a share of the candidates cannot be more: a
+/// full-grown model with a smaller crown than the flat one leaves the bottom of the belt thinner than asked.
 pub(super) fn place_factor(input: &VegetationInput<'_>, plants: &BeltPlants, site: Site) -> f64 {
     mixed_factor(plants, flat_share(belt_part(input, site)))
 }

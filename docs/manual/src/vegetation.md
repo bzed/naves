@@ -192,7 +192,8 @@ the game's trees.
 
 A `[[fill]]` with the id `dwarf_pine` and without `models` changes them in proportion: its `density_per_ha` against
 400, its `scale` against `[0.9, 1.1]`. Its `spacing_m` is not used in patches and thickets, the spacing follows from
-the number of plants. Larger plants are fewer, so that the crowns cover the same ground.
+the number of plants (it is at least 0.5 m, which is less than any `[vegetation] density` from 0 to 4 needs with the
+default fill). Larger plants are fewer, so that the crowns cover the same ground.
 
 The belt has the game's plants, as described in the next paragraph, on a cold or dry map, with another profile, with
 `[[vegetation.band]]` entries of your own, with a `dwarf_pine` fill that names `models` (that belt has those models), and

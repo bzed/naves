@@ -1078,6 +1078,32 @@ fn far_from_any_measurement_the_belt_keeps_its_noise() {
 }
 
 #[test]
+fn the_density_multiplies_the_belts_own_plants_where_it_is_measured() {
+    // 80 % is a closed thicket, 40 % are patches
+    for (value, preset) in [(80, "dwarf_pine/thicket"), (40, "dwarf_pine/patch")] {
+        let plants = |density: f64| {
+            let mut p = project();
+            p.vegetation.density = density;
+            let mut v = slope(p, 2260.0, 2260.0).with_belt_plants("flat.p3d", "full.p3d");
+            measure_belt(&mut v, vec![file(true, move |_, _| value)], None);
+            v.run(0.0, 0.0, 999.0, 999.0)
+                .iter()
+                .filter(|o| o.id.feature.starts_with(preset))
+                .count() as f64
+        };
+        let one = plants(1.0);
+        assert!(one > 1000.0, "{one} plants of {preset}");
+        for density in [0.5, 2.0] {
+            let ratio = plants(density) / one;
+            assert!(
+                (0.9 * density..=1.1 * density).contains(&ratio),
+                "{preset} at {density}: {ratio:.3}"
+            );
+        }
+    }
+}
+
+#[test]
 fn hansen_fills_what_the_eu_misses() {
     let mut v = slope(project(), 2180.0, 2180.0).without_belt_plants();
     measure_belt(

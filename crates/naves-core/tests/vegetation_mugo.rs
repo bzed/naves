@@ -6,12 +6,11 @@
 #![expect(
     clippy::unwrap_used,
     clippy::panic,
-    clippy::print_stdout,
     clippy::indexing_slicing,
     clippy::cast_possible_truncation,
     clippy::cast_precision_loss,
     clippy::cast_sign_loss,
-    reason = "test code and helpers; failing loudly is the point, the numbers are tiny; the measured figures are printed"
+    reason = "test code and helpers; failing loudly is the point, the numbers are tiny"
 )]
 
 use std::collections::BTreeMap;
@@ -23,7 +22,7 @@ use naves_core::project::{FillForm, FillSetting, Project};
 use naves_core::surround::Surroundings;
 use naves_core::vegetation::bands::{Wander, effective_height_m};
 use naves_core::vegetation::belt::{BeltPlants, flat_share, plants_per_ha, split_belt};
-use naves_core::vegetation::fills::share_at;
+use naves_core::vegetation::fills::{share_at, vegetation_fills};
 use naves_core::vegetation::tags::{Kind, TreeTags, Variant};
 use naves_formats::osm::OsmData;
 
@@ -318,8 +317,11 @@ fn the_middle_mixes_them() {
         .collect();
     assert!(middle.len() > 500, "{} plants", middle.len());
     let share = middle.iter().filter(|(_, flat)| *flat).count() as f64 / middle.len() as f64;
-    println!("flat share {share:.3} of {}", middle.len());
-    assert!((0.4..=0.6).contains(&share), "{share}");
+    assert!(
+        (0.4..=0.6).contains(&share),
+        "flat share {share:.3} of {} plants",
+        middle.len()
+    );
 }
 
 #[test]
@@ -378,8 +380,11 @@ fn the_crown_cover_is_as_designed() {
         for (preset, cover) in [("dwarf_pine/thicket", 1.1), ("dwarf_pine/patch", 1.0)] {
             let cover = cover * (1.0 - trees);
             let got = cover_ratio(&v, &objects, preset, range.clone(), cover, density);
-            println!("{name} {preset}: cover {:.3} of {cover:.3}", got * cover);
-            assert!((0.9..=1.1).contains(&got), "{name} {preset}: {got}");
+            assert!(
+                (0.9..=1.1).contains(&got),
+                "{name} {preset}: cover {:.3}, asked {cover:.3}",
+                got * cover
+            );
         }
         // the patches: 0.5 to 1.0 by their place, less towards their edges, and never more than that
         let input = v.input();
@@ -477,6 +482,84 @@ fn a_fill_density_changes_the_number_in_proportion() {
     }
     // a fill of density 0 plants none
     assert!(!whole(&belt_with_fill((0.9, 1.1), 0.0)).iter().any(is_mugo));
+}
+
+/// The number of *mugo* in the thickets and in the patches of `v`.
+fn counts(v: &Veg) -> [f64; 2] {
+    let objects = whole(v);
+    ["dwarf_pine/thicket", "dwarf_pine/patch"].map(|preset| {
+        objects
+            .iter()
+            .filter(|o| is_mugo(o) && o.id.feature.starts_with(preset))
+            .count() as f64
+    })
+}
+
+/// The belt at 2260 m at the project's `density`, with a `[[fill]]` of `per_ha` plants per hectare if there is one.
+fn belt_of_density(density: f64, per_ha: Option<f64>) -> Veg {
+    let mut v = match per_ha {
+        Some(per_ha) => belt_with_fill((0.9, 1.1), per_ha),
+        None => belt(2260.0, 0.0),
+    };
+    v.p.vegetation.density = density;
+    v
+}
+
+#[test]
+fn the_density_of_the_project_multiplies_the_plants_of_the_belt() {
+    let one = counts(&belt_of_density(1.0, None));
+    // 0 to 4 are the settings a project can have. At 4 a thicket asks for 6180 plants per hectare, 0.89 m apart: the
+    // least spacing of a fill, 0.5 m, is not reached, so all of them stand
+    for (density, per_ha, times) in [
+        (0.5, None, 0.5),
+        (2.0, None, 2.0),
+        (4.0, None, 4.0),
+        // the density of a fill multiplies with it
+        (2.0, Some(800.0), 4.0),
+        (0.5, Some(800.0), 1.0),
+    ] {
+        let got = counts(&belt_of_density(density, per_ha));
+        for (fill, (got, one)) in ["thicket", "patch"].iter().zip(got.iter().zip(one)) {
+            let ratio = got / one;
+            assert!(
+                (0.9 * times..=1.1 * times).contains(&ratio),
+                "{fill} at {density} and {per_ha:?}: {ratio:.3} times the plants, asked {times}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_density_up_to_1_only_thins_the_belt() {
+    let spacings = |density: f64| {
+        let v = belt_of_density(density, None);
+        let presets = vegetation_fills(&v.input()).extra_presets;
+        ["dwarf_pine/thicket", "dwarf_pine/patch"].map(|preset| presets[preset].clone())
+    };
+    assert_eq!(spacings(0.5), spacings(1.0));
+    assert_eq!(spacings(0.0), spacings(1.0));
+}
+
+#[test]
+fn the_kampfzone_trees_of_the_belt_keep_their_scale() {
+    // 0.6 of a scale of 0.9 to 1.1, as without plants of its own, not of the 0.85 to 1.15 of the mugo
+    let v = belt(2040.0, 0.0);
+    let objects = whole(&v);
+    for preset in ["dwarf_pine/thicket", "dwarf_pine/patch"] {
+        let scales: Vec<f64> = objects
+            .iter()
+            .filter(|o| o.id.feature.starts_with(preset))
+            .filter(|o| !is_mugo(o) && !o.model.contains("pinussylvestris"))
+            .map(|o| o.scale)
+            .collect();
+        let least = scales.iter().copied().fold(f64::INFINITY, f64::min);
+        let most = scales.iter().copied().fold(0.0, f64::max);
+        assert!(scales.len() > 20, "{preset}: {} trees", scales.len());
+        assert!(
+            least >= 0.54 - 1e-9 && most <= 0.66 + 1e-9 && most - least > 0.08,
+            "{preset}: {least} to {most}"
+        );
+    }
 }
 
 #[test]
