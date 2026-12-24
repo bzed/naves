@@ -41,6 +41,12 @@ plant=$(cd -- "$plant_arg" && pwd -P)
 name=${plant##*/}
 [[ $name =~ ^[a-z0-9_]+$ ]] || die "the plant folder $name needs a name of a-z, 0-9 and _: it is part of the path in the game"
 
+# A build that was killed while it replaced the results leaves its folder: the only copy of the old ones may be in it.
+left=$(find "$plant" -maxdepth 1 -name '.new-models.*') || die "cannot search $plant"
+[[ -z $left ]] || die "a build of $name was killed while it replaced source/ and built/, and left:
+$left
+To restore: move what is in its old/ back to $plant, in place of what is there now. Then delete the folder."
+
 # --- the tools, before any work -----------------------------------------------------------------------------------
 
 need() { command -v "$1" >/dev/null || die "$1 is missing: $2"; }
@@ -74,7 +80,8 @@ if [[ -n ${PROTON:-} ]]; then
     [[ -f $PROTON/proton ]] || die "no Proton in $PROTON (PROTON)"
 else
     proton=''
-    [[ -z $steam ]] || proton=$(find "$steam" -mindepth 2 -maxdepth 2 -path '*/Proton*/proton')
+    [[ -z $steam ]] || proton=$(find "$steam" -mindepth 2 -maxdepth 2 -path '*/Proton*/proton') ||
+        die "cannot search $steam for Proton: set PROTON"
     [[ -n $proton ]] || die "no Proton found: install one in Steam, or set STEAM_ROOT or PROTON"
 fi
 
@@ -83,20 +90,22 @@ fi
 work=$(mktemp -d "${NAVES_MODELS_TMP:-/var/tmp}/naves-models.XXXXXX")
 swap='' swapping=''
 cleanup() {
-    local folder
+    local folder lost=''
     if [[ -n $swapping ]]; then
         # stopped between the two folders: put back what was there
         for folder in source built; do
             if [[ -e $swap/old/$folder ]]; then
-                rm -rf -- "${plant:?}/$folder"
-                mv -- "$swap/old/$folder" "$plant/$folder" ||
-                    { printf 'error: the old %s/ is still in %s\n' "$folder" "$swap/old" >&2; swap=''; break; }
+                if ! { rm -rf -- "${plant:?}/$folder" && mv -- "$swap/old/$folder" "$plant/$folder"; }; then
+                    printf 'error: %s/ was not restored: the old one is in %s\n' "$plant/$folder" "$swap/old/$folder" >&2
+                    lost=1
+                fi
             elif [[ ! -e $swap/new/$folder ]]; then
-                rm -rf -- "${plant:?}/$folder"
+                # there was none before
+                rm -rf -- "${plant:?}/$folder" || printf 'error: the new %s/ was not removed\n' "$plant/$folder" >&2
             fi
         done
     fi
-    [[ -z $swap ]] || rm -rf -- "$swap"
+    [[ -z $swap || -n $lost ]] || rm -rf -- "$swap" || printf 'error: %s was not removed\n' "$swap" >&2
     if [[ -n $keep ]]; then
         printf 'scratch folder: %s\n' "$work"
     else
@@ -112,8 +121,12 @@ addon=$work/addon         # what binarize.exe sees as P:\naves\plants
 new=$work/new             # the new source/ and built/, and the materials for the checksums
 mkdir -p "$work/pictures" "$work/json" "$work/import" "$work/unpacked" "$addon/$name" "$new/source" "$new/built"
 
-# names_of <folder> <ending>: the file names without the ending, sorted, one on a line
-names_of() { find "$1" -maxdepth 1 -type f -name "*$2" -printf '%f\n' | sort | while IFS= read -r f; do printf '%s\n' "${f%"$2"}"; done; }
+# list <folder> <ending>: writes the file names without the ending, sorted, to $work/list. A file and no <(...),
+# because mapfile does not see that a command in there failed.
+list() {
+    find "$1" -maxdepth 1 -type f -name "*$2" -printf '%f\n' | sort | sed "s/[.][a-z]*\$//" >"$work/list" ||
+        die "cannot list the $2 files in $1"
+}
 
 # --- pictures and meshes ------------------------------------------------------------------------------------------
 
@@ -121,13 +134,18 @@ if [[ -f $plant/textures.py ]]; then
     run "textures.py in blender" blender --background --factory-startup --python-exit-code 1 \
         --python "$plant/textures.py" -- --out "$work/pictures"
 else
-    find "$plant" -maxdepth 1 -type f \( -name '*.png' -o -name sheet.json \) -exec cp -- {} "$work/pictures/" \;
+    # with "+" and not ";" find fails when cp does
+    run "copy of the pictures" find "$plant" -maxdepth 1 -type f \( -name '*.png' -o -name sheet.json \) \
+        -exec cp -t "$work/pictures" -- {} +
 fi
 run "bush.py" env PYTHONPATH="$here" python3 "$plant/bush.py" --pictures "$work/pictures" --out "$work/json"
 
-mapfile -t models < <(names_of "$work/json" .json)
-mapfile -t pictures < <(names_of "$work/pictures" .png)
-mapfile -t materials < <(names_of "$plant" .rvmat)
+list "$work/json" .json
+mapfile -t models <"$work/list"
+list "$work/pictures" .png
+mapfile -t pictures <"$work/list"
+list "$plant" .rvmat
+mapfile -t materials <"$work/list"
 [[ ${#models[@]} -gt 0 ]] || die "bush.py wrote no model"
 [[ ${#pictures[@]} -gt 0 ]] || die "$name has no pictures"
 for file in "${models[@]}" "${pictures[@]}" "${materials[@]}"; do
@@ -159,6 +177,15 @@ for material in "${materials[@]}"; do
     cp -- "$plant/$material.rvmat" "$addon/$name/"
     cp -- "$plant/$material.rvmat" "$new/"
 done
+for material in "${materials[@]}"; do
+    # what it names below our prefix, without comments, in lower case and with "/": all our files have such names
+    # each quote becomes a line break, so that every text stands on a line of its own
+    sed 's|//.*||' "$new/$material.rvmat" | tr '\\"A-Z' '/\na-z' | sed -n 's|^/*naves/plants/||p' >"$work/list" ||
+        die "cannot read $material.rvmat"
+    while IFS= read -r file; do
+        [[ -f $addon/$file ]] || die "$material.rvmat names $prefix\\${file//\//\\}, which the plant does not have"
+    done <"$work/list"
+done
 cp -- "$here/config.cpp" "$addon/"
 # shellcheck disable=SC2016 # the name of the file has the dollar signs
 printf '%s\n' "$prefix" >"$addon/"'$PBOPREFIX$'
@@ -170,17 +197,26 @@ if ! dayzmake build -v --proton-binarize "$addon" "$work/plants.pbo" 2>"$work/bu
 fi
 cat "$work/build.log" >&2
 # dayzmake only warns, and the model would lose its material or the alpha of its texture
-if grep -F "\"$prefix\\" "$work/build.log" | grep -E '\[missing-(texture|material)\]' >&2; then
-    die "the models name files that the plant does not have"
-fi
+status=0
+grep -iE '"\\?naves\\plants\\.*\[missing-(texture|material)\]' "$work/build.log" >&2 || status=$?
+case $status in
+    0) die "the models name files that the plant does not have" ;;
+    1) ;; # none
+    *) die "cannot search $work/build.log" ;;
+esac
 run "dayzmake unpack" dayzmake unpack --only "$name\\*.p3d" "$work/plants.pbo" "$work/unpacked"
 
-for model in "${models[@]}"; do cp -- "$work/unpacked/$name/$model.p3d" "$new/built/"; done
+for model in "${models[@]}"; do
+    file=$work/unpacked/$name/$model.p3d
+    magic=$(head -c 4 -- "$file" | tr -d '\0') || die "the addon has no $model.p3d"
+    [[ $magic == ODOL ]] || die "$model.p3d is not binarized: it does not start with ODOL"
+    cp -- "$file" "$new/built/"
+done
 for picture in "${pictures[@]}"; do cp -- "$addon/$name/$picture.paa" "$new/built/"; done
 for material in "${materials[@]}"; do cp -- "$new/$material.rvmat" "$new/built/"; done
 (
     cd -- "$new"
-    { find source -type f -printf '%p\0'; find . -maxdepth 1 -name '*.rvmat' -printf '%f\0'; } |
+    { find source -type f -printf '%p\0' && find . -maxdepth 1 -name '*.rvmat' -printf '%f\0'; } |
         sort -z | xargs -0 sha256sum -- >built/SOURCES.sha256
 )
 

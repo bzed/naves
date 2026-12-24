@@ -22,7 +22,8 @@ _DXT5 = b"\x05\xff"
 def with_tags(paa: bytes, picture) -> bytes:
     """The texture with the tags in front and its offsets moved. `picture`: its RGBA pixels, 8 bits each.
 
-    The average colour counts each pixel by its alpha. Raises ValueError for a file without mipmap offsets.
+    The average colour counts each pixel by its alpha. Raises ValueError for a file without mipmap offsets, or with
+    one that is not behind the header and inside the file.
     """
     tags, at = {}, 2
     while paa[at:at + 4] == _MAGIC:
@@ -33,6 +34,11 @@ def with_tags(paa: bytes, picture) -> bytes:
         at += 12 + size
     if len(tags.get(_OFFSETS, b"")) != 64 or at > len(paa):
         raise ValueError("no texture with mipmap offsets")
+    offsets = struct.unpack("<16I", tags[_OFFSETS])
+    for offset in offsets:
+        # behind the tags are 2 bytes, the size of the palette; an offset of 0 is not used
+        if offset and not at + 2 <= offset < len(paa):
+            raise ValueError(f"a mipmap offset outside the mipmaps: {offset}")
 
     pixels = np.asarray(picture, float).reshape(-1, 4)
     alpha = pixels[:, 3]
@@ -45,7 +51,7 @@ def with_tags(paa: bytes, picture) -> bytes:
     tags = first | tags
 
     moved = 2 + sum(12 + len(data) for data in tags.values()) - at
-    tags[_OFFSETS] = struct.pack("<16I", *(o and o + moved for o in struct.unpack("<16I", tags[_OFFSETS])))
+    tags[_OFFSETS] = struct.pack("<16I", *(o and o + moved for o in offsets))
     head = b"".join(_MAGIC + name + struct.pack("<I", len(data)) + data for name, data in tags.items())
     return paa[:2] + head + paa[at:]
 

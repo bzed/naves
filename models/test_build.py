@@ -11,7 +11,8 @@ from pathlib import Path
 
 BUILD = Path(__file__).resolve().parent / "build.sh"
 # the programs of the system that build.sh may use; nothing else is on its PATH
-SYSTEM = ("bash", "cat", "cp", "dirname", "env", "find", "grep", "mkdir", "mktemp", "mv", "rm", "sha256sum", "sort", "xargs")
+SYSTEM = ("bash", "cat", "cp", "dirname", "env", "find", "grep", "head", "mkdir", "mktemp", "mv", "rm", "sed", "sha256sum",
+          "sort", "tr", "xargs")
 
 DAYZMAKE = r'''#!PYTHON
 """Stands in for dayzmake. FAIL names the command that fails, OLD leaves out `model import`."""
@@ -56,7 +57,8 @@ elif command == "unpack":
     for name, data in json.loads(pbo.read_text()).items():
         if name.endswith(".p3d"):
             (folder / name).parent.mkdir(parents=True, exist_ok=True)
-            (folder / name).write_bytes(b"ODOL " + bytes.fromhex(data))
+            (folder / name).write_bytes(
+                b"MLOD " if name == os.environ.get("NOT_BINARIZED") else b"ODOL " + bytes.fromhex(data))
 else:
     sys.exit(f"the stub does not know {args}")
 '''
@@ -113,6 +115,11 @@ class Build(unittest.TestCase):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text.replace("#!PYTHON", f"#!{sys.executable}"))
         path.chmod(0o755)
+
+    def broken(self, name, when, how):
+        """Replaces a program of the system: `how` runs if its arguments match the shell pattern `when`."""
+        (self.bin / name).unlink()
+        self.program(name, f'#!/bin/sh\ncase "$*" in {when}) {how};; esac\nexec {shutil.which(name)} "$@"\n')
 
     def picture(self, name):
         from PIL import Image
@@ -174,10 +181,66 @@ class Build(unittest.TestCase):
         self.assert_fails("gone_ca.paa", MISSING="1")
 
     def test_when_the_second_folder_cannot_be_replaced_the_first_one_comes_back(self):
-        (self.bin / "mv").unlink()
-        self.program("mv", f'#!/bin/sh\ncase "$*" in */new/built*) echo "mv fails" >&2; exit 1;; esac\n'
-                           f'exec {shutil.which("mv")} "$@"\n')
+        self.broken("mv", "*/new/built*", "echo 'mv fails' >&2; exit 1")
         self.assert_fails("mv fails")
+
+    def test_a_folder_that_cannot_be_put_back_is_named_and_the_other_one_is_put_back(self):
+        self.broken("mv", "*/new/built*|*/old/source\\ *", "exit 1")
+        done = self.build()
+        self.assertNotEqual(done.returncode, 0)
+        left, = self.plant.glob(".new-models.*")
+        self.assertIn(str(left / "old/source"), done.stderr)
+        self.assertNotIn(str(left / "old/built"), done.stderr)
+        self.assertEqual((left / "old/source/old.p3d").read_text(), "old source")
+        self.assertEqual(files(self.plant / "built"), {"old.p3d": b"old built"})
+
+    def test_what_a_killed_build_left_stops_the_next_one(self):
+        old = self.plant / ".new-models.abc123/old/source"
+        old.mkdir(parents=True)
+        (self.bin / "dayzmake").unlink()  # it stops before it looks at the tools
+        before = files(self.plant)
+        done = self.build()
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn(str(old.parent.parent), done.stderr)
+        self.assertIn("old/", done.stderr)
+        self.assertEqual(files(self.plant), before)
+
+    def test_a_picture_that_cannot_be_copied_is_an_error(self):
+        self.broken("cp", "*bark_co.png*", "echo 'cp fails' >&2; exit 1")
+        self.assert_fails("cp fails", "pictures")
+
+    def test_a_list_of_files_that_is_cut_off_is_an_error(self):
+        for ending in (".json", ".png", ".rvmat"):
+            with self.subTest(ending):
+                self.program("cut", f'#!/bin/sh\n[ "$1" != -z ] || exec {shutil.which("sort")} "$@"\n'
+                                    f'read -r first\ncase "$first" in *{ending}) echo "$first"; exit 2;; esac\n'
+                                    f'{{ echo "$first"; cat; }} | {shutil.which("sort")} "$@"\n')
+                (self.bin / "sort").unlink()
+                (self.bin / "cut").rename(self.bin / "sort")
+                self.assert_fails(f"{ending} files")
+
+    def test_a_search_for_proton_that_fails_says_so(self):
+        (self.temp / "steam/steamapps/common").mkdir(parents=True)
+        self.broken("find", "*Proton*", "exit 1")
+        self.assert_fails("Proton", STEAM_ROOT=str(self.temp / "steam"), PROTON="")
+
+    def test_a_build_log_that_cannot_be_searched_is_an_error(self):
+        self.broken("grep", "*missing-*", "exit 2")
+        self.assert_fails("build.log")
+
+    def test_a_material_that_names_a_missing_file_is_an_error(self):
+        material = self.plant / "leaves.rvmat"
+        material.write_text('texture = "naves\\plants\\bush\\gone_no.paa"; other = "naves\\plants\\bush\\sheet_ca.paa";\n')
+        self.assert_fails("leaves.rvmat", "gone_no.paa")
+
+    def test_a_material_may_name_shipped_files_in_any_case_and_files_of_the_game(self):
+        (self.plant / "leaves.rvmat").write_text(
+            '// not "naves\\plants\\bush\\gone_no.paa"\ntexture = "Naves\\Plants\\BUSH\\Sheet_CA.paa";\n'
+            'texture = "\\naves\\plants\\bush\\bark_co.paa";\ntexture = "dz\\plants\\tree\\data\\x.paa";\n')
+        self.assert_builds()
+
+    def test_a_model_that_is_not_binarized_is_an_error(self):
+        self.assert_fails("b.p3d", "ODOL", NOT_BINARIZED="bush/b.p3d")
 
     def test_a_good_build_replaces_both_folders(self):
         self.assert_builds()

@@ -50,6 +50,12 @@ class WithTags(unittest.TestCase):
         once = with_tags(bare_paa(), PICTURE)
         self.assertEqual(with_tags(once, PICTURE), once)
 
+    def test_an_offset_outside_the_mipmaps_is_an_error(self):
+        good = bare_paa()
+        for offset in (1, 79, len(good), 0xFFFFFFFF):
+            with self.subTest(offset), self.assertRaises(ValueError):
+                with_tags(good[:18] + struct.pack("<I", offset) + good[22:], PICTURE)
+
     def test_a_file_that_is_no_texture_is_an_error(self):
         for bad in (b"", b"\x89PNG", bare_paa()[:40], struct.pack("<H", DXT5) + b"\0\0"):
             with self.assertRaises(ValueError):

@@ -4,8 +4,9 @@ Our own plant models for DayZ and the scripts that make them. The files in `*/bu
 committed, so `naves build` needs none of the tools below.
 
 **Licence:** everything in this folder is [CC0-1.0](../LICENSES/CC0-1.0.txt), scripts included. Use it, change it and
-ship it in your own mod without conditions. No part of it comes from a game file or a photo; game files are only named by
-their path.
+ship it in your own mod without conditions. No model, texture or script comes from a game file or a photo. Two things
+refer to the game: the light and wind numbers in the materials (`*.rvmat`) are those of its spruce bush, rounded, and the
+materials name one texture of the game by its path, `dz\plants\tree\data\t_piceaabies_lod1_dxt5.paa`.
 
 ## What is where
 
@@ -37,6 +38,9 @@ You need:
 - **Python 3** with numpy, PIL and scipy (Debian: `python3-numpy`, `python3-pil`, `python3-scipy`)
 - **DayZ Tools** and **Proton** from Steam. `STEAM_ROOT`, `DAYZ_TOOLS` and `PROTON` name them if they are not in the usual
   places.
+
+If a build is killed while it replaces the results, it leaves `<plant>/.new-models.*`, and the next build stops and names
+it. Move what is in its `old/` back to the plant folder, in place of what is there, and delete the folder.
 
 The scratch folder is made in `/var/tmp`, or in `NAVES_MODELS_TMP`.
 
