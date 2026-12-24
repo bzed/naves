@@ -42,6 +42,12 @@ pub struct Project {
     /// How the terrain is fitted to the roads.
     #[serde(default, skip_serializing_if = "RoadSettings::is_default")]
     pub roads: RoadSettings,
+    /// How railways are built (`[rail]`).
+    #[serde(default, skip_serializing_if = "RailSettings::is_default")]
+    pub rail: RailSettings,
+    /// How the water is built (`[water]`).
+    #[serde(default, skip_serializing_if = "WaterSettings::is_default")]
+    pub water: WaterSettings,
     /// How the ground is decided where no source says anything.
     #[serde(default, skip_serializing_if = "GroundSettings::is_default")]
     pub ground: GroundSettings,
@@ -229,6 +235,98 @@ fn default_half_density_slope() -> f64 {
 
 fn default_fill_scale() -> (f64, f64) {
     (0.9, 1.1)
+}
+
+/// The steepest grade a railway may have when a project does not say: 4 % (see [`crate::rail::RAIL_MAX_GRADE`]).
+pub const DEFAULT_RAIL_MAX_GRADE: f64 = crate::rail::RAIL_MAX_GRADE;
+
+/// The smallest `rail.max_grade` a project may ask for: 0.5 %.
+pub const MIN_RAIL_MAX_GRADE: f64 = 0.005;
+
+/// The largest `rail.max_grade` a project may ask for: 10 %.
+pub const MAX_RAIL_MAX_GRADE: f64 = 0.10;
+
+/// How railways are built.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct RailSettings {
+    /// Whether railways are built: `true` by default. With `false` the build has no track, no trackbed, no platform, no
+    /// level crossing, no rail bridge, and no road gives way to a railway.
+    #[serde(default = "default_rail_build", skip_serializing_if = "is_built")]
+    pub build: bool,
+    /// The steepest grade of a railway, rise over run, in map metres after both scales: `0.005..=0.10`, 0.04 by
+    /// default. The height solve keeps the track at or below it where the ground allows and cuts or fills where not.
+    #[serde(default = "default_rail_max_grade")]
+    pub max_grade: f64,
+}
+
+fn default_rail_build() -> bool {
+    true
+}
+
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "the signature serde asks for"
+)]
+fn is_built(build: &bool) -> bool {
+    *build
+}
+
+fn default_rail_max_grade() -> f64 {
+    DEFAULT_RAIL_MAX_GRADE
+}
+
+impl Default for RailSettings {
+    fn default() -> Self {
+        RailSettings {
+            build: default_rail_build(),
+            max_grade: DEFAULT_RAIL_MAX_GRADE,
+        }
+    }
+}
+
+impl RailSettings {
+    fn is_default(&self) -> bool {
+        *self == RailSettings::default()
+    }
+}
+
+/// The shallowest `water.lake_depth_m` a project may ask for, in metres: the depth a player swims in
+/// ([`crate::water::SWIM_DEPTH_M`]), below which no lake holds enough water to swim in at all.
+pub const MIN_LAKE_DEPTH_M: f64 = crate::water::SWIM_DEPTH_M;
+
+/// The deepest `water.lake_depth_m` a project may ask for, in metres: deeper than this a lake is a hole in the map, not
+/// a lake.
+pub const MAX_LAKE_DEPTH_M: f64 = 30.0;
+
+/// How the water is built. The water stage is off in this version, so the settings have no effect on a build yet.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct WaterSettings {
+    /// How far a lake's bed lies below its level, in metres: `1.5..=30`, 3 by default. The bed is dug inside the lake's
+    /// outline and its shore runs down to it, at 1:5 for its first 5 m from the outline — which drop 1 m — and at 1:2
+    /// from there, so a 3 m bed is reached 9 m inside and a lake with no place that far in has less than the depth a
+    /// player swims in ([`crate::validate::Rule::LakeTooShallow`]).
+    #[serde(default = "default_lake_depth_m")]
+    pub lake_depth_m: f64,
+}
+
+fn default_lake_depth_m() -> f64 {
+    crate::water::DEFAULT_LAKE_DEPTH_M
+}
+
+impl Default for WaterSettings {
+    fn default() -> Self {
+        WaterSettings {
+            lake_depth_m: default_lake_depth_m(),
+        }
+    }
+}
+
+impl WaterSettings {
+    fn is_default(&self) -> bool {
+        *self == WaterSettings::default()
+    }
 }
 
 /// How the terrain is fitted to the roads.
@@ -569,6 +667,8 @@ impl Project {
             },
             imagery: ImagerySettings::default(),
             roads: RoadSettings::default(),
+            rail: RailSettings::default(),
+            water: WaterSettings::default(),
             ground: GroundSettings::default(),
             weather: None,
             vegetation: VegetationSettings::default(),
@@ -688,6 +788,15 @@ impl Project {
                 .or_insert_with(|| serde_json::json!({ "brightness": DEFAULT_BRIGHTNESS }));
             root.entry("roads")
                 .or_insert_with(|| serde_json::json!({ "height_solve": HeightSolve::Joints }));
+            root.entry("rail")
+                .or_insert_with(|| serde_json::json!({ "max_grade": DEFAULT_RAIL_MAX_GRADE }));
+            if let Some(rail) = root.get_mut("rail").and_then(|r| r.as_object_mut()) {
+                rail.entry("build")
+                    .or_insert_with(|| serde_json::json!(true));
+            }
+            root.entry("water").or_insert_with(
+                || serde_json::json!({ "lake_depth_m": crate::water::DEFAULT_LAKE_DEPTH_M }),
+            );
             root.entry("climate")
                 .or_insert_with(|| serde_json::json!(Climate::Temperate));
             root.entry("ground").or_insert_with(|| {
@@ -811,34 +920,50 @@ impl Project {
         if !(b.is_finite() && (0.25..=4.0).contains(&b)) {
             return invalid("imagery.brightness must be in 0.25..=4");
         }
+        let rail_grade = self.rail.max_grade;
+        if !(rail_grade.is_finite()
+            && (MIN_RAIL_MAX_GRADE..=MAX_RAIL_MAX_GRADE).contains(&rail_grade))
+        {
+            return invalid("rail.max_grade must be in 0.005..=0.10 (rise over run)");
+        }
+        let lake_depth = self.water.lake_depth_m;
+        if !(lake_depth.is_finite() && (MIN_LAKE_DEPTH_M..=MAX_LAKE_DEPTH_M).contains(&lake_depth))
+        {
+            return invalid("water.lake_depth_m must be in 1.5..=30 (metres)");
+        }
         if let Some(weather) = &self.weather {
             weather.validate()?;
         }
-        if i64::try_from(self.vegetation.seed).is_err() {
-            return invalid("vegetation.seed must be at most 9223372036854775807");
-        }
-        if !VEGETATION_DENSITY.contains(&self.vegetation.density) {
-            return invalid("vegetation.density must be between 0 and 4");
-        }
-        if !(0.0..=1.0).contains(&self.vegetation.density_variation) {
-            return invalid("vegetation.density_variation must be between 0 and 1");
-        }
-        let (shallow, deep) = self.vegetation.belt_pine_sink_m;
-        if !(shallow >= 0.0 && shallow <= deep && deep <= BELT_PINE_SINK_MAX_M) {
-            return invalid(
-                "vegetation.belt_pine_sink_m must be two numbers 0 <= smallest <= largest <= 20",
-            );
-        }
-        let (low, high) = self.vegetation.belt_pine_scale;
-        if !(low > 0.0 && low <= high && high <= 10.0) {
-            return invalid(
-                "vegetation.belt_pine_scale must be two numbers 0 < smallest <= largest <= 10",
-            );
-        }
-        validate_bands(&self.vegetation.bands)?;
+        validate_vegetation(&self.vegetation)?;
         validate_fills(&self.fills)?;
         Ok(())
     }
+}
+
+/// Checks the numbers of `[vegetation]` and its bands.
+fn validate_vegetation(vegetation: &VegetationSettings) -> Result<(), ProjectError> {
+    if i64::try_from(vegetation.seed).is_err() {
+        return invalid("vegetation.seed must be at most 9223372036854775807");
+    }
+    if !VEGETATION_DENSITY.contains(&vegetation.density) {
+        return invalid("vegetation.density must be between 0 and 4");
+    }
+    if !(0.0..=1.0).contains(&vegetation.density_variation) {
+        return invalid("vegetation.density_variation must be between 0 and 1");
+    }
+    let (shallow, deep) = vegetation.belt_pine_sink_m;
+    if !(shallow >= 0.0 && shallow <= deep && deep <= BELT_PINE_SINK_MAX_M) {
+        return invalid(
+            "vegetation.belt_pine_sink_m must be two numbers 0 <= smallest <= largest <= 20",
+        );
+    }
+    let (low, high) = vegetation.belt_pine_scale;
+    if !(low > 0.0 && low <= high && high <= 10.0) {
+        return invalid(
+            "vegetation.belt_pine_scale must be two numbers 0 < smallest <= largest <= 10",
+        );
+    }
+    validate_bands(&vegetation.bands)
 }
 
 /// Checks `[[vegetation.band]]`: every band has trees, heights ascend (a band may lie at or below 0 m, for a map below sea level), numbers are finite and shares are not negative.

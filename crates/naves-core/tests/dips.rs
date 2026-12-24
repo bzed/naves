@@ -50,6 +50,7 @@ fn feature(id: i64, points: &[(f64, f64)], nodes: &[i64], family: Family) -> Fea
         way_id: id,
         source: Source::Osm,
         kind: FeatureKind::Road {
+            service: false,
             family,
             drivable: true,
             bridge: false,
@@ -63,6 +64,7 @@ fn feature(id: i64, points: &[(f64, f64)], nodes: &[i64], family: Family) -> Fea
             plan: false,
             earthwork: true,
             link: false,
+            unclassified: false,
         },
         points: points.to_vec(),
         nodes: nodes.to_vec(),
@@ -130,6 +132,7 @@ fn flat_plan(graph: &RoadGraph, height: f64) -> (PlacedNetwork, Profiles) {
             strips: vec![strip],
             excesses: Vec::new(),
             clearances: Vec::new(),
+            banks: Vec::new(),
         },
     )
 }

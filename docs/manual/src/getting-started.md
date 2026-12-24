@@ -203,9 +203,11 @@ bridges), laid along the OSM line, and the terrain is shaped to fit them. The pi
 DayZ Server install needs its `addons/structures_roads.pbo` (the road pieces, the bridges and the concrete
 panels); `sakhal/addons/structures_sakhal.pbo` (the bridges `bridge_wood2` and `bridge_concrete3`) and
 `addons/structures_industrial.pbo` (the concrete pipe) are read too, and a build without them says so and goes on
-without those parts. Folder names are found in any case (`Addons` on a client install). Náves lists each
-archive and takes out only the models it needs, once (the result is cached per user and rebuilt when one of the
-archives changes, appears or goes). No model of the game is ever copied into your mod.
+without those parts. The rail archives (`addons/structures_rail.pbo`, `addons/structures_rail_bliss.pbo`) are read
+for the railways of the map; a build says when they are missing. Folder names are found
+in any case (`Addons` on a client install). Náves lists each archive and takes out only the models it needs, once (the
+result is cached per user and rebuilt when one of the archives changes, appears or goes). No model of the game is ever
+copied into your mod.
 
 What is built, from the `highway` tag:
 
@@ -294,7 +296,7 @@ each other.
 says so), except a tunnel of at most 40 m that a bridge crosses: that one is built as an underpass, an ordinary road
 below the bridge, which keeps the bridge's clearance over it (`tunnel_made_underpass` says which one). Junctions at an
 angle other than 90° are not built either (the game has only right-angle junctions; the side road bends to the OSM
-line after the junction), and neither are railways, houses and trees.
+line after the junction), and neither are houses and trees.
 
 **Which junction piece is used.** A T crossing needs the game's T piece for the pair of surfaces. For a crossing of two
 roads the game has an X junction for the pair with the roles swapped (the street crossing an asphalt 1 road has only the
@@ -798,8 +800,7 @@ the road before the chain is fitted up to the first deck. `build/report.json` ha
 list with, for every OpenStreetMap bridge, its ways (and the stretch it is reported under, the bridge's own id), its
 position, what it was built from (`fill`, `embankment`, `panels 3 x 2 at scale 1.00`, `bridge_wood2 x 1`,
 `bridge_concrete3 x 2 on a curve`), whether the road around it is an embankment held to its line (`on_embankment`) and
-why it is not the part the table gives first; the build prints the same, one line per bridge. The bridge models of the Sakhal archive (`sakhal/addons/structures_sakhal.pbo`) and the concrete pipe of
-`addons/structures_industrial.pbo` are unpacked for
+why it is not the part the table gives first; the build prints the same, one line per bridge. The models of the Sakhal archive (`sakhal/addons/structures_sakhal.pbo`), of the industrial archive (`addons/structures_industrial.pbo`, the concrete pipe), of the rail archives and of the water archives (`addons/water.pbo`, `addons/water_bliss.pbo`) are unpacked for
 `binarize` next to the road models when the map uses them, and removed again; so is
 `addons/structures_industrial_bliss.pbo` when the map has a model of it, for example a placed one. A build that needs
 such an archive that the install does not have stops and names the model.
@@ -827,6 +828,129 @@ Your own changes to what was generated are kept in `edits/objects.toml`
 **The terrain changes where there are roads, so a [navigation mesh](navmesh.md) made earlier no longer fits.**
 `naves build` warns about that when the project has one. Run `naves navmesh berchtesgaden` again after such a change,
 and `naves build` once more to pack the new mesh.
+
+## Railways
+
+**Railways are built**: the `railway` ways of the OpenStreetMap copy become the game's own track pieces, laid along the
+line, beside the roads and solved with them, with the terrain shaped to their bed. The stage is on
+(`RAIL_ENABLED`, switched on by the maintainer, spec 5.9) and there is no option that turns it off for a build — a
+project without rail ways simply gets none. What is built:
+
+- **Track.** Every railway stretch (between switches, bridge changes and the map's edge) is laid with the game's rail
+  pieces, the standard set or, for a narrow-gauge line and for a spur or industrial line the standard set cannot follow,
+  the small one. The straights close exactly, end to end, and the pieces of one line join pose to pose, with no gap and
+  no kink. A curve tighter than every set turns is left out and reported as `rail_gap`.
+- **Switches.** A node where three railway stretches meet (tagged `railway=switch` or not) gets a turnout piece
+  (`Rail_TrackE_TurnOutL` or `R`, in the small set `Rail_TrackSmall_TurnOutL` or `R`): the two stretches closest to a
+  straight line go through it and the third leaves at its branch end, on the side it lies on. The turnout starts where
+  the track arriving at the switch ends, so there is no kink, and the stretches after it start at its ports. The branch
+  end's heading is an estimate (the model does not give it). Where the branch leaves at an angle far from the turnout's
+  (less than 0.4 or more than 2 times 8 degrees), a stretch is shorter than the turnout, the stretches after it cannot be
+  fitted from the turnout's ports (the data bends away from the straight turnout by more than the pieces follow), there
+  are four ways at the node or one of them is a bridge or a tunnel, the switch stays plain track, and `rail_switch_plain`
+  says why. A stretch that continues the track before it (after a turnout, a bridge or a join of two ways) keeps the pose it
+  continues, position and heading, and finds its way back onto its line over the next 30 to 240 m, so the join has no gap and
+  no kink; the track may then stay up to 2 m from the line of OpenStreetMap over the length of the lead-in only, and keeps to 1 m of it beyond. A passing loop gets two turnouts and
+  ordinary track between them; the game's `Rail_Track_Passing_*` pieces are not used.
+- **Bridges, crossings, objects.** Railway bridges are chains of the game's rail bridge models, level crossings get a
+  crossing block and barriers (a road bridge just beside a level crossing, over a stream say, ends at least 6 m from the
+  track: it gives the metres it needs back to the road and no bridge model grows towards the track), and signals, buffer stops and platforms stand beside the track; a tunnel is left out
+  (`rail_tunnel_omitted`). An abandoned railway gets its profile, bed and a gravel path (a trackbed), no track.
+- **Terrain.** The ground is shaped to a level bed (5 m, 9.5 m for double track) at the height of the rail's profile, the pieces stand 0.5 m (the small set 0.08 m) below it so that the ballast is half buried, and every piece is tilted to the grade of the profile so that the rails meet at the joints without steps,
+  and the roads and rails are solved together. See [`[rail]`](project-file.md#rail) for `max_grade` and the rules for
+  crossings, bridges and the objects.
+
+Railways are built by default. `[rail] build = false` in the project file leaves them all out, for a map whose roads the
+railways harm; see [`[rail]`](project-file.md#rail).
+
+The checks of the rail stage are findings of their own, listed in [Troubleshooting](troubleshooting.md#railways), whose
+[Known limits](troubleshooting.md#known-limits) name what is still open:
+`rail_gap`, `rail_stretch_lost`, `rail_kink`, `rail_switch_plain`, `rail_point_lost`, `rail_piece_on_road`, `rail_in_water`, `rail_tunnel_omitted`, `rail_grade`, `rail_grade_change`,
+`rail_earthwork_large`, `rail_bridge_not_built`, `rail_clearance`, `rail_level_crossing_step` and `road_rail_conflict`.
+No railway object is placed outside the map: what a chain of bridge models would reach past the map's edge is left out
+and reported as `rail_gap`.
+
+A build with a railway adds a `rail` section to `build/report.json` (a build without one has none): `track_km` and
+`trackbed_km`, `pieces` and `pieces_per_km`, `max_grade` and `max_grade_change` of the solved track, `cut_m3` and
+`fill_m3` (the earth moved under the beds, the slopes beside them not counted), the `crossings` (`level`, the
+`level_blocks` among them that got a block, and `separated`), the numbers of `bridges`, `signals` and `platforms`, and the
+set each stretch was fitted with (`sets` counts them, `stretch_sets` names them).
+
+## Roads beside railways
+
+A railway is the stiffest line on the map, and at a 1:2 scale the land is half as wide: where OpenStreetMap draws a road
+2 m from a track, the two cannot both stay where they are. The **corridor step** (on with the rail stage, `CORRIDOR_ENABLED`)
+fits the track plainly first, then moves the road aside, and where the roads cannot make the room the railway moves as a
+whole, so that the track keeps its 6 m to the road's edge with the road's own verge in between. Without the water
+stage it runs only on a map that has a track: one with no railway, or with abandoned trackbeds only, is built as
+without the step. What it does:
+
+- **Roads give way first.** A road beside a track is moved off its line by as much as the room needs, at most 20 m
+  sideways from its drawn line (the move of a junction can slide a point a little along the line on top); a junction of moved roads moves with them, no further than the road at it with the least move left.
+- **Water gives way too** (with the water stage on; it is still off). A stream or creek may move up to 10 m and a river
+  up to 6 m, whichever of road, railway and water is cheapest to move; streams meeting at a node move it together. A
+  lake, a river drawn as an area, a waterfall, weir, dam, lock gate, ford, culvert, a crossing and an end at the map's
+  edge or at a lake's shore hold the water where it is, and the step never lets a line leave the map, enter a lake it did
+  not touch or cross itself. Two waters ask each other for no room, but a move that would bring two of them into each
+  other where they were clear before is given back. Beside water the room a slope takes between the two follows the
+  move: a line that would end higher over the water asks more room there. The water levels are worked out afterwards, on the moved lines. With the rail stage off
+  the step runs for roads and water alone.
+- **With the water stage off water moves nothing.** The rivers and streams OpenStreetMap draws then move, hold and cut
+  no road and no track; how close the two run to them is only measured, in `report.json`. A lake or a river drawn as an
+  area causes no move either: it only keeps a road that moves for a track out of the water, and a run that stays short
+  for that is a `corridor_exception` naming the water.
+- **Short links keep their direction** (with the water stage on). The two ends of a road of at most 30 m between two
+  junctions move at most 15 % of its length against each other, east-west and north-south each: a short piece of road
+  whose ends move apart turns round its own middle, no road pieces fit it and the roads at its junctions meet it at
+  other angles than drawn (`road_gap`, `join_without_junction`).
+- **Then the railway moves as a whole.** Where a group of lines still lacks more than 20 m² of room, the railway of the
+  group is solved again with its track free as one line: it bends away from the roads with a taper at its ends, by at most
+  8 m, and the stretches joined to it through plain two-way nodes bend with it (a switch ends the chain and stays fixed), and the track is fitted again on the moved line. The move is kept only where that fit leaves out no stretch and
+  breaks no join the plain one does not (no new gap between pieces or kink; an end that misses its line by a few
+  centimetres can still be added as a `rail_gap`) and the group lacks less in all; otherwise the same is tried once more with the
+  retry parameters, and otherwise the plain fit stands. Only the neighbourhood of the track is solved again: the
+  railway, the roads next to it and those that share a node with them; the rest of the network stays where the roads' own
+  step left it. A track is never moved away from a road before the fit: the room
+  between a road and a track is the corridor step's.
+- **Held** (nothing of them moves): a bridge or a tunnel and the 25 m of road leading up to it on each side (on into the
+  next stretch where the arm is shorter than that), the 10 m each side of a place where two of the lines cross (the block
+  and the barriers of a level crossing), a
+  roundabout, a road inside a lot, a way tagged `naves:keep=yes` (set in the editor or in `edits/ways.toml`, see
+  [Project files](project-file.md); and not `naves:plan=yes`), an end at the map's edge, and the trackbed of an abandoned line (a gravel path on the old line: it stays where it is
+  drawn, and a road keeps its side of it with the room of a path, so a moved road does not weave across it; a road
+  that still lacks that room is a `corridor_exception` naming the trackbed).
+- **Junctions move with their road.** A T junction beside the track moves away with its through road and the side road
+  ends earlier or later; the junction piece, the overlay rule and the junction angles are worked out again on the moved
+  lines, so a moved junction still gets its piece and a road that ends under another one still ends under it.
+- **No knots.** Where the solve pushes one leg of a hairpin onto the other, the tip can turn back on itself in a few metres,
+  and no road piece follows such a knot. The part of the road around it (12 m each side) keeps its drawn line and the group
+  is solved again, the whole road if that did not help; a knot that is still there after the last round is a
+  `corridor_knot` finding.
+- **A crossing stays one crossing.** The step may neither make nor remove a place where two of the lines cross. Where the
+  solve of a group or of a part of the second pass would, the two members of each such crossing are held at the lines they
+  came with for 10 m either side of it (the whole member where a node lies that near, or where that did not mend it) and the
+  rest is solved again, up to six times; only a group that still changes a crossing after that keeps the
+  lines it is drawn on (a part of the second pass keeps the lines the first pass left it), and the build says so once, with how
+  many moves it gave back and the first of them, naming the two members whose crossing changed and the place. A road end that
+  lies within half a metre of another line is a contact, counted as one crossing as long as it stays within half a metre. A level crossing keeps its block and its barriers there; a node that a road and a
+  railway share stays where the two lines cross now, within 12 m of where it stood, and one whose two lines no longer cross that
+  near keeps its place and is counted in a warning; and a signal, a stop or a platform drawn on a track the step moved is found
+  on the line it is drawn on and stands beside the moved track.
+- **`naves:keep=yes`** (`edits/ways.toml`; the editor gives it to every way you draw or change, see
+  [Project files](project-file.md)) keeps the road exactly where it is drawn, whatever the track beside it needs: the track
+  then moves as a whole what it can (at most 8 m), and the run it still lacks is reported as a `road_rail_conflict`
+  finding, or as a `corridor_exception` naming the cause of what held it where the step knows one.
+- **The report.** A build in which two lines run side by side adds a `corridor` section to `build/report.json`: `before`
+  and `after` (where the members were short of each other and where they still are, with the id of both — `after` is
+  measured again on the lines the step made, so a run it could not close is still listed there), `moved` (the id of
+  every moved member, its kind, how far it went — `furthest_m`, the displacement of a point of its line with the slide along it that a junction's move gives it, and `sideways_m`, how far it went sideways from the line it was drawn on over all passes of the step, which the 20 m a road may move bounds — and over what length) and `reverted` (every move the step gave back
+  because it would have changed a crossing: `pass`, `first` for a group and `second` for a part of the second pass, the
+  ids `a` and `b` of the two members whose crossing changed, and the place `x` and `y`). A build in which nothing runs
+  side by side has no such section and is byte for byte what it was. `dropped`, the minor roads cut out beside a track,
+  is empty until the step drops any.
+- **An object edit on a moved road** keeps the id of the object it was made on and the place it was given, which is an
+  absolute x and y and not a place relative to the road; its slot may now name another piece, and the build says so once
+  for each moved stretch that has edits in `edits/objects.toml`.
 
 ## Fix a road
 

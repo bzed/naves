@@ -1626,6 +1626,7 @@ mod tests {
         let stretches = links
             .iter()
             .map(|&(start, end)| Stretch {
+                service: false,
                 id: format!("{start}-{end}"),
                 family: Family::Asf3,
                 drivable: true,
@@ -1646,6 +1647,8 @@ mod tests {
                 plan: false,
                 earthwork: true,
                 link: false,
+                unclassified: false,
+                path: false,
                 ways: Vec::new(),
             })
             .collect();

@@ -20,6 +20,7 @@ type P = (f64, f64);
 
 fn stretch(id: &str, start: i64, end: i64, points: &[P]) -> Stretch {
     Stretch {
+        service: false,
         id: id.to_string(),
         family: Family::Asf3,
         drivable: true,
@@ -40,6 +41,8 @@ fn stretch(id: &str, start: i64, end: i64, points: &[P]) -> Stretch {
         plan: false,
         earthwork: true,
         link: false,
+        unclassified: false,
+        path: false,
         ways: Vec::new(),
     }
 }
@@ -110,6 +113,10 @@ fn split_hairpin(gap: f64, at: usize) -> RoadGraph {
             node: 2,
             point: node,
             stretches: vec![0, 1, 2],
+            kinds: (
+                naves_core::catalog::LineKind::Road,
+                naves_core::catalog::LineKind::Road,
+            ),
         }],
     }
 }

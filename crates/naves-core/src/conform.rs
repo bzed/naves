@@ -27,7 +27,8 @@ use crate::bridgekind::samples;
 use crate::catalog::{Ceiling, SLICE_M};
 use crate::heightmap::Heightmap;
 use crate::lot::{LOT_MAX_MOVE_M, LotSurface, Polygon, segment_distance};
-use crate::profile::RoadStrip;
+use crate::profile::{RAIL_RANK, RoadStrip};
+use crate::rail::{RAIL_CUT_SLOPE, RAIL_FILL_SLOPE};
 
 /// Rise over run of the gentlest cutting: 45°. A cutting on a steeper hillside may be steeper, up to
 /// [`CUT_SLOPE_MAX`].
@@ -108,6 +109,10 @@ pub struct AreaPatch {
 
 /// Two roads that want different heights at the same place.
 #[derive(Debug, Clone, PartialEq)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each flag says who holds the place: a bridge deck, the user's hand, the water's bed, or a railway"
+)]
 pub struct RoadConflict {
     /// Where.
     pub at: (f64, f64),
@@ -119,6 +124,13 @@ pub struct RoadConflict {
     pub held: bool,
     /// Whether the side that lost to ground shaped by hand is a lot (`held` and not a road).
     pub lot: bool,
+    /// Whether the ground that keeps its height was dug by the water (a river bed, a lake bed) instead of shaped by hand
+    /// (water plan Task 5, ruling I1). Such a place is the water's finding, not the user's: `road_in_water`, or
+    /// `rail_in_water` with [`RoadConflict::rail`]. Where hand-shaped ground and a bed hold the same vertex, the hand's
+    /// stays and this is `false`.
+    pub water: bool,
+    /// Whether the line that could not stand clear of held ground is a railway's strip.
+    pub rail: bool,
 }
 
 /// The shaped terrain and what it took.
@@ -808,7 +820,13 @@ fn candidates(
             {
                 continue;
             }
-            let (cut, fill) = hillside_slopes(base, grid, vertex);
+            let rail = strip.rank >= RAIL_RANK;
+            let (cut, fill) = if rail {
+                // a railway's slopes are fixed (design 5.2), not led by the hillside
+                (narrow(RAIL_CUT_SLOPE), narrow(RAIL_FILL_SLOPE))
+            } else {
+                hillside_slopes(base, grid, vertex)
+            };
             let held = under.get(vertex).copied().flatten();
             let own_road =
                 held.is_some_and(|h| own.get(h.span).is_some_and(|o| o.contains(&index)));
@@ -827,8 +845,8 @@ fn candidates(
                 {
                     continue;
                 }
-                let steep =
-                    strip.side_slope.get(hit.segment).copied().unwrap_or(0.0) > FACE_SIDE_SLOPE;
+                let steep = !rail
+                    && strip.side_slope.get(hit.segment).copied().unwrap_or(0.0) > FACE_SIDE_SLOPE;
                 // the ring of a road inside the deck's width and its end guard takes at most the deck's surface:
                 // the vertex stays the road's (its earthwork continues), but the ground in the deck's footprint is
                 // never above the deck because of a shoulder. The core of the road, within its own width, is as it was.
@@ -1089,9 +1107,10 @@ type Clashes = BTreeMap<(usize, usize), (f64, (f64, f64))>;
 /// The worst road-versus-lot difference per road and lot and [`CONFLICT_REGION_M`] square, at the place of the
 /// conflict (the point on the road's edge).
 type LotClashes = BTreeMap<(usize, usize, i64, i64), (f64, (f64, f64))>;
-/// The worst difference between ground shaped by hand and what wants another height there, per
-/// [`CONFLICT_REGION_M`] square and side (a lot, or a road), at the place of the conflict.
-type HeldClashes = BTreeMap<(bool, i64, i64), (f64, (f64, f64))>;
+/// The worst difference between held ground and what wants another height there, per [`CONFLICT_REGION_M`] square, side
+/// (a lot, or a road) and holder (the water, or the hand), at the place of the conflict and with whether the line that
+/// lost is a railway's (water plan Task 5, ruling I1).
+type HeldClashes = BTreeMap<(bool, bool, i64, i64), (f64, (f64, f64), bool)>;
 
 /// The number of the [`CONFLICT_REGION_M`] square a place lies in, as the flooded-ground conflicts are bucketed.
 fn region(metres: f64) -> i64 {
@@ -1103,9 +1122,10 @@ fn region(metres: f64) -> i64 {
     number
 }
 
-/// Hand-shaped ground keeps its height: it is a core at its own height that every road and lot loses to. Whatever has
-/// the `vertex` inside its own width or patch and wants more than the tolerance away from it is a conflict, kept per
-/// 50 m square and side at its worst.
+/// Held ground keeps its height: it is a core at its own height that every road and lot loses to. Whatever has the
+/// `vertex` inside its own width or patch and wants more than the tolerance away from it is a conflict, kept per 50 m
+/// square, side and holder at its worst. `water` says whether the ground that keeps its height is a bed the water dug
+/// rather than ground the user shaped (water plan Task 5, ruling I1).
 fn record_held(
     clashes: &mut HeldClashes,
     wanting: &[Candidate],
@@ -1113,21 +1133,77 @@ fn record_held(
     base: &Heightmap,
     grid: Grid,
     vertex: usize,
+    water: bool,
 ) {
     let ground = base.h.get(vertex).copied().unwrap_or(0.0);
     let at = grid.position(vertex);
     for other in wanting.iter().filter(|c| c.edge <= 0.0) {
         let difference = f64::from((other.height - ground).abs());
-        if difference <= CONFLICT_M {
-            continue;
-        }
-        let worst = clashes
-            .entry((other.owner >= area_start, region(at.0), region(at.1)))
-            .or_insert((difference, at));
-        if difference > worst.0 {
-            *worst = (difference, at);
-        }
+        let key = (other.owner >= area_start, water, region(at.0), region(at.1));
+        let rail = other.rank >= crate::profile::RAIL_RANK;
+        record_difference(clashes, key, difference, at, rail);
     }
+}
+
+/// Keeps `difference` at `at` as the worst of `key`'s square when it is more than the tolerance ([`CONFLICT_M`]) and more
+/// than what the square has.
+fn record_difference(
+    clashes: &mut HeldClashes,
+    key: (bool, bool, i64, i64),
+    difference: f64,
+    at: (f64, f64),
+    rail: bool,
+) {
+    if difference <= CONFLICT_M {
+        return;
+    }
+    let worst = clashes.entry(key).or_insert((difference, at, rail));
+    if difference > worst.0 {
+        *worst = (difference, at, rail);
+    }
+}
+
+/// The conflicts of road and railway footprints with the beds the water holds, for a solve that works on the whole grid
+/// (the grid height solve, which cannot move a held vertex of a road): `points` are the footprint vertices the water holds
+/// as `(vertex, height the line wants there, whether it is a railway's)`, `bed` the ground the water dug.
+///
+/// This is the rule of [`conform_held`] for ground the water holds: a line that wants a height more than the conflict
+/// tolerance (0.3 m) from the bed is a conflict of the water's ([`RoadConflict::water`]), one record per 50 m square at its
+/// worst, at the vertex where it is worst. The report words it as the joint solve's.
+#[must_use]
+pub fn held_bed_conflicts(bed: &Heightmap, points: &[(usize, f64, bool)]) -> Vec<RoadConflict> {
+    let size = usize::try_from(bed.size).unwrap_or(0);
+    let grid = Grid {
+        size,
+        cell: f64::from(bed.cell_m),
+    };
+    let mut clashes = HeldClashes::new();
+    for &(vertex, wanted, rail) in points {
+        let Some(&ground) = bed.h.get(vertex) else {
+            continue;
+        };
+        let at = grid.position(vertex);
+        let key = (false, true, region(at.0), region(at.1));
+        record_difference(
+            &mut clashes,
+            key,
+            (wanted - f64::from(ground)).abs(),
+            at,
+            rail,
+        );
+    }
+    clashes
+        .into_values()
+        .map(|(difference, at, rail)| RoadConflict {
+            at,
+            height_difference_m: difference,
+            bridge: false,
+            held: true,
+            lot: false,
+            water: true,
+            rail,
+        })
+        .collect()
 }
 
 /// Gives every vertex near a road or a patch the height of what claims it. Where two want different heights
@@ -1151,6 +1227,8 @@ fn claim_cores(
     under: &[Option<Under>],
     own: &[Vec<usize>],
     held: &[bool],
+    hand: &[bool],
+    water: &[bool],
 ) -> (Vec<Option<Core>>, Clashes, LotClashes, HeldClashes) {
     let mut cores: Vec<Option<Core>> = vec![None; grid.count()];
     let mut clashes: Clashes = BTreeMap::new();
@@ -1224,9 +1302,21 @@ fn claim_cores(
                 }
             }
         }
+        // ground the user shaped by hand wins over a bed of the water where both hold a vertex: the hand's stays and the
+        // finding is the hand's (water plan Task 5, ruling I1). `held` is the union of the two masks
         let is_held = held.get(vertex).copied().unwrap_or(false);
+        let by_hand = is_held && hand.get(vertex).copied().unwrap_or(false);
+        let by_water = is_held && !by_hand && water.get(vertex).copied().unwrap_or(false);
         if is_held {
-            record_held(&mut held_clashes, &wanting, area_start, base, grid, vertex);
+            record_held(
+                &mut held_clashes,
+                &wanting,
+                area_start,
+                base,
+                grid,
+                vertex,
+                by_water,
+            );
         }
         if let Some(slot) = cores.get_mut(vertex) {
             *slot = Some(Core {
@@ -1351,7 +1441,7 @@ pub fn conform_areas(
     areas: &[AreaPatch],
     bridges: &[BridgeSpan],
 ) -> Result<Conformed, ConformError> {
-    conform_held(base, strips, patches, areas, bridges, &[])
+    conform_held(base, strips, patches, areas, bridges, &[], &[])
 }
 
 /// The conflicts of a shaping, in the order: roads, lots, held ground, flooded ground.
@@ -1367,6 +1457,8 @@ fn all_conflicts(
         bridge: false,
         held,
         lot,
+        water: false,
+        rail: false,
     };
     let mut conflicts: Vec<RoadConflict> = clashes
         .into_values()
@@ -1377,11 +1469,17 @@ fn all_conflicts(
             .into_values()
             .map(|worst| made(false, false, worst)),
     );
-    conflicts.extend(
-        held_clashes
-            .into_iter()
-            .map(|((lot, _, _), worst)| made(true, lot, worst)),
-    );
+    conflicts.extend(held_clashes.into_iter().map(
+        |((lot, water, _, _), (difference, at, rail))| RoadConflict {
+            at,
+            height_difference_m: difference,
+            bridge: false,
+            held: true,
+            lot,
+            water,
+            rail,
+        },
+    ));
     conflicts.extend(impossible);
     conflicts
 }
@@ -1403,7 +1501,10 @@ fn unchanged(base: &Heightmap) -> Conformed {
 /// [`Heightmap::h`] (south row first), or is empty when nothing is held. A held vertex keeps its height: where a
 /// road wants a height more than the conflict tolerance (0.3 m) away inside its width, or a lot wants one inside its
 /// patch, the claim loses and the place is reported in [`Conformed::conflicts`] with [`RoadConflict::held`] set and
-/// [`RoadConflict::lot`] telling a lot from a road (one record per 50 m square and side).
+/// [`RoadConflict::lot`] telling a lot from a road (one record per 50 m square and side). `water` names the vertices the
+/// water holds, on the same order and length (or empty): a bed of the water keeps its height as hand-shaped ground does,
+/// but the place is reported as the water's ([`RoadConflict::water`]), and where a vertex is both the hand's and the
+/// water's the hand's stays and is named.
 /// The earthworks neither cross nor change held ground; on the free side they meet it by the slope limits.
 ///
 /// # Errors
@@ -1415,8 +1516,29 @@ pub fn conform_held(
     areas: &[AreaPatch],
     bridges: &[BridgeSpan],
     held: &[bool],
+    water: &[bool],
 ) -> Result<Conformed, ConformError> {
+    let _span = tracing::debug_span!("fn.conform.conform_held").entered();
     let size = usize::try_from(base.size).unwrap_or(0);
+    // the user's own flags, before the beds are joined to them: where both hold a vertex the hand's stays (ruling I1)
+    let hand: &[bool] = held;
+    let mut held_all = held.to_vec();
+    if !water.is_empty() {
+        if water.len() != base.h.len() {
+            return Err(ConformError::BadHeightmap {
+                size: base.size,
+                len: water.len(),
+            });
+        }
+        // hand-shaped ground wins a vertex it shares with a bed (water plan Task 5, ruling I1)
+        if held_all.is_empty() {
+            held_all = vec![false; water.len()];
+        }
+        for (flag, &bed) in held_all.iter_mut().zip(water) {
+            *flag = *flag || bed;
+        }
+    }
+    let held: &[bool] = &held_all;
     if base.h.len() != size * size || !(held.is_empty() || held.len() == base.h.len()) {
         return Err(ConformError::BadHeightmap {
             size: base.size,
@@ -1436,8 +1558,9 @@ pub fn conform_held(
     };
     let under = bridge_ceilings(bridges, grid);
     let own = own_strips(bridges, strips);
-    let (cores, clashes, lot_clashes, held_clashes) =
-        claim_cores(strips, patches, areas, grid, base, &under, &own, held);
+    let (cores, clashes, lot_clashes, held_clashes) = claim_cores(
+        strips, patches, areas, grid, base, &under, &own, held, hand, water,
+    );
     if cores.iter().all(Option::is_none) && under.iter().all(Option::is_none) {
         return Ok(unchanged(base));
     }
@@ -1491,6 +1614,27 @@ pub fn conform_held(
         buried,
         floating,
     })
+}
+
+/// The flags of [`conform_held`] that hold every vertex of `base` except the ones within the width of one of `strips` (and half a
+/// cell), which keep their flag of `held` (empty: not held): a shaping with them changes the ground under the strips and nothing
+/// around it.
+#[must_use]
+pub fn held_but_under(base: &Heightmap, strips: &[RoadStrip], held: &[bool]) -> Vec<bool> {
+    let size = usize::try_from(base.size).unwrap_or(0);
+    let grid = Grid {
+        size,
+        cell: f64::from(base.cell_m),
+    };
+    let mut out = vec![true; size * size];
+    for strip in strips {
+        for vertex in core_vertices(strip, grid, strip.half_width + grid.cell / 2.0).into_keys() {
+            if let Some(flag) = out.get_mut(vertex) {
+                *flag = held.get(vertex).copied().unwrap_or(false);
+            }
+        }
+    }
+    out
 }
 
 /// Shapes `base` to fit `strips` and to the decks of `bridges`; `base` itself is not changed. Lots are not shaped:
@@ -1711,6 +1855,8 @@ fn clamp_flooded(
                     bridge,
                     held: false,
                     lot: false,
+                    water: false,
+                    rail: false,
                 });
             if difference > entry.height_difference_m {
                 *entry = RoadConflict {
@@ -1719,6 +1865,8 @@ fn clamp_flooded(
                     bridge: bridge || entry.bridge,
                     held: false,
                     lot: false,
+                    water: false,
+                    rail: false,
                 };
             }
             let nearest = fields

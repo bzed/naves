@@ -445,6 +445,97 @@ fn run_line(graph: &RoadGraph, i: usize) -> Option<(Vec<(f64, f64)>, f64)> {
     Some((points, offset))
 }
 
+/// Why a span of bridge models has no place on a stretch (see [`fit_span`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NoSpan {
+    /// The stretch does not exist, or there is no model to lay.
+    NoModel,
+    /// A junction, a dead end, another bridge or the end of the stretch is too close.
+    NoRoom,
+    /// The road bends too much for straight models here.
+    Bend,
+}
+
+impl NoSpan {
+    /// The reason in words, for a finding.
+    #[must_use]
+    pub fn reason(self) -> &'static str {
+        match self {
+            NoSpan::NoModel => "the game has no bridge model for this line",
+            NoSpan::NoRoom => {
+                "there is no room for it: a junction, a dead end, another bridge or the end of the line is too close"
+            }
+            NoSpan::Bend => "the line bends too much for straight bridge models",
+        }
+    }
+}
+
+/// The span of whole models of `length` metres that covers `from_m` to `to_m` of stretch `stretch`: the whole number of
+/// models, grown evenly at both ends, within the stretch's room (`span_room`), straight over every model and with both
+/// ends leaving along it; where the centred span leaves its ends in a bend it may move along the run as far as it still
+/// covers it.
+///
+/// # Errors
+///
+/// [`NoSpan`] says why there is none.
+pub fn fit_span(
+    graph: &RoadGraph,
+    stretch: usize,
+    from_m: f64,
+    to_m: f64,
+    length: f64,
+) -> Result<BridgeSpan, NoSpan> {
+    let run = to_m - from_m;
+    if !(length.is_finite() && length >= crate::roadplace::MIN_BRIDGE_M) {
+        return Err(NoSpan::NoModel);
+    }
+    if !run.is_finite() || run < 0.0 {
+        return Err(NoSpan::NoRoom);
+    }
+    let (line, offset) = run_line(graph, stretch).ok_or(NoSpan::NoModel)?;
+    let count = (run / length - SLACK_M).ceil().max(1.0);
+    let middle = f64::midpoint(from_m, to_m);
+    let (lo, hi) = span_room(graph, stretch).ok_or(NoSpan::NoModel)?;
+    // no room for the centred span, or it is not straight over every model: no bridge, and shifting does not help
+    if middle - count * length / 2.0 < lo - SLACK_M || middle + count * length / 2.0 > hi + SLACK_M
+    {
+        return Err(NoSpan::NoRoom);
+    }
+    if !models_straight(&line, offset + middle - count * length / 2.0, length, count) {
+        return Err(NoSpan::Bend);
+    }
+    // Where the centred span leaves its ends in a bend it may move along the run as far as it still covers the run, in
+    // steps of `SPAN_SHIFT_STEP_M`: the shorter shift first, the earlier position on a tie. Every candidate passes both
+    // tests.
+    let slack = (count * length - run) / 2.0;
+    let mut steps = 0.0_f64;
+    loop {
+        let shift = steps * SPAN_SHIFT_STEP_M;
+        if shift > slack + SLACK_M {
+            return Err(NoSpan::Bend);
+        }
+        for signed in [-shift, shift] {
+            let (from_m, to_m) = (
+                middle + signed - count * length / 2.0,
+                middle + signed + count * length / 2.0,
+            );
+            if from_m < lo - SLACK_M || to_m > hi + SLACK_M {
+                continue;
+            }
+            let at = offset + from_m;
+            if models_straight(&line, at, length, count) && ends_straight(&line, at, length, count)
+            {
+                return Ok(BridgeSpan {
+                    stretch,
+                    from_m,
+                    to_m,
+                });
+            }
+        }
+        steps += 1.0;
+    }
+}
+
 /// What to do about `dip`; `model_length` is the length of the bridge model the road would get, if
 /// any.
 ///
@@ -479,53 +570,11 @@ pub fn decide(
         {
             return None;
         }
-        let (line, offset) = run_line(graph, dip.stretch)?;
         let run = dip.to_m - dip.from_m;
         if !run.is_finite() || run * 2.0 + SLACK_M < length {
             return None;
         }
-        let count = (run / length - SLACK_M).ceil().max(1.0);
-        let middle = f64::midpoint(dip.from_m, dip.to_m);
-        let (lo, hi) = span_room(graph, dip.stretch)?;
-        // no room for the centred span, or it is not straight over every model: no bridge, and
-        // shifting does not help
-        if middle - count * length / 2.0 < lo - SLACK_M
-            || middle + count * length / 2.0 > hi + SLACK_M
-            || !models_straight(&line, offset + middle - count * length / 2.0, length, count)
-        {
-            return None;
-        }
-        // Where the centred span leaves its ends in a bend it may move along the run as far as it still
-        // covers the run, in steps of `SPAN_SHIFT_STEP_M`: the shorter shift first, the earlier position
-        // on a tie. Every candidate passes both tests.
-        let slack = (count * length - run) / 2.0;
-        let mut steps = 0.0_f64;
-        loop {
-            let shift = steps * SPAN_SHIFT_STEP_M;
-            if shift > slack + SLACK_M {
-                return None;
-            }
-            for signed in [-shift, shift] {
-                let (from_m, to_m) = (
-                    middle + signed - count * length / 2.0,
-                    middle + signed + count * length / 2.0,
-                );
-                if from_m < lo - SLACK_M || to_m > hi + SLACK_M {
-                    continue;
-                }
-                let at = offset + from_m;
-                if models_straight(&line, at, length, count)
-                    && ends_straight(&line, at, length, count)
-                {
-                    return Some(BridgeSpan {
-                        stretch: dip.stretch,
-                        from_m,
-                        to_m,
-                    });
-                }
-            }
-            steps += 1.0;
-        }
+        fit_span(graph, dip.stretch, dip.from_m, dip.to_m, length).ok()
     })();
     match span {
         Some(span) => (DipAction::Bridge, Some(span)),

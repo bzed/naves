@@ -16,6 +16,24 @@
 //! and the placement times are **not comparable across `STAGES`**; `TIMING reroute` is measured once,
 //! cleanly. `PLAN_STEEP` is per planned zone, not per leg (see its comment below).
 //!
+//! `NAVES_RAIL=on|off` runs the build's whole pipeline once ([`naves_export::generate::generate_with`]) with the rail
+//! stage on or off and prints a `BUILD` block (the road numbers and the findings by rule, for comparing an on run with an
+//! off run) and a `RAIL` block (the build's rail report, the fit tolerances, the object counts and every rail finding
+//! grouped by rule with the ten worst). Without the variable nothing of it runs. `NAVES_RAIL_ONLY=1` ends the run after
+//! the block. The height solve of that build is the one `NAVES_HEIGHT_SOLVE` names.
+//!
+//! `NAVES_WATER=on|off` chooses the water stage, for that build and for the placement of the road measurement below (which
+//! digs no beds, so its ground is the one without them); unset it is the
+//! build's own switch (`WATER_ENABLED`). Setting it runs the whole build as `NAVES_RAIL` does (with the rails as the
+//! build has them unless that is set too) and prints a `WATER` block: the number of spans the crossings take of the
+//! reaches and the measures of `water` in `build/report.json`, or `WATER none` where the build has no water.
+//!
+//! That build also takes `NAVES_VEGETATION=on|off` and `NAVES_POWER=on|off` (unset: the build's switches). With the water
+//! stage on it prints what roads and railways lack to the channels as `WATERRUN` and `WATERSUM` lines, and
+//! `NAVES_FINDINGS=1` prints every finding as `FINDING <rule> <x> <y> <message>`.
+//!
+//! The road measurement below carries the railways as a build does; `NAVES_RAIL=off` measures the roads alone.
+//!
 //! `NAVES_HEIGHT_SOLVE=joints|grid` chooses the height solve the run measures. `joints` (the default) is the
 //! build's per-joint solve and the terrain shaped to it; `grid` is the build's grid height solve (`[roads]
 //! height_solve = "grid"`), which prints `GRIDSOLVE unknowns U rows R nonzeros N solver S s total T s`, one
@@ -59,6 +77,7 @@ use std::path::Path;
 use std::time::Instant;
 
 use naves_core::bridgeground::{BridgeSpan, bridge_spans};
+use naves_core::catalog::PieceCatalog;
 use naves_core::checks::{
     DriveState, MAX_MISS_M, PieceCheck, check_roads_on_terrain, check_walkable,
 };
@@ -68,7 +87,6 @@ use naves_core::conform::{
 };
 use naves_core::dem::Dem;
 use naves_core::dips::DipAction;
-use naves_core::features::{road_features, water_lines};
 use naves_core::gridsolve::{GridCrossing, GridFinding, GridInput, solve_grid};
 use naves_core::heightmap::{Heightmap, MapGeo, build_heightmap};
 use naves_core::junctions::{HOLD_M, Junctions};
@@ -92,8 +110,7 @@ use naves_core::surface::LoadedSources;
 use naves_core::validate::{Rule, bridge_end_steps, check_roads, lot_violations};
 use naves_export::catalog_read::road_catalog;
 use naves_export::generate::{
-    FittedGraph, Placed, Stages, fitted_graph_switched, fitted_graph_with, place_once,
-    plan_roads_switched,
+    FittedGraph, Placed, Stages, fitted_graph_switched, place_once, plan_roads_as_built_switched,
 };
 use naves_export::tools::Tools;
 
@@ -168,8 +185,31 @@ struct Seg {
     bridge: bool,
 }
 
-/// The stages of the road graph from `STAGES` (`off`, `plan`, `smooth` or `plan+smooth`): the build's own
-/// switches when the variable is not set.
+/// A stage switch from the environment variable `name`, whose value is `value`: `on`, `off`, or the build's own
+/// `default` where it is not set.
+fn switch_from(name: &str, value: Option<&str>, default: bool) -> Result<bool, String> {
+    match value {
+        Some("on") => Ok(true),
+        Some("off") => Ok(false),
+        Some(other) => Err(format!("{name} must be on or off, not {other:?}")),
+        None => Ok(default),
+    }
+}
+
+/// [`switch_from`] of the variable `name`; another value than `on` or `off` ends the run.
+fn switch(name: &str, default: bool) -> bool {
+    let value = std::env::var_os(name).map(|value| value.to_string_lossy().into_owned());
+    switch_from(name, value.as_deref(), default).unwrap_or_else(|message| {
+        eprintln!("{message}");
+        std::process::exit(2);
+    })
+}
+
+/// The stages of the road graph from `STAGES` (`off`, `plan`, `smooth` or `plan+smooth`), the rail stage from
+/// `NAVES_RAIL` (`off` measures the roads without the railways, on is what a build does), the water stage from
+/// `NAVES_WATER` (`on` or `off`) and `NAVES_CORRIDOR=off` (the corridor
+/// step left out): the build's own switches when
+/// the variables are not set.
 fn stages_from_env() -> Stages {
     // the lot stage: `LOTS=on` or `LOTS=off` overrides the constant
     let lots = match std::env::var("LOTS").ok().as_deref() {
@@ -177,40 +217,42 @@ fn stages_from_env() -> Stages {
         Some("off") => false,
         _ => LOTS_ENABLED,
     };
+    // the railways are on as in a build, unless `NAVES_RAIL=off` asks for the road-only graph
+    let base = Stages {
+        rail: switch("NAVES_RAIL", Stages::DEFAULT.rail),
+        water: switch("NAVES_WATER", Stages::DEFAULT.water),
+        // `NAVES_CORRIDOR=off` leaves the corridor step out: what the build is without it
+        corridor: std::env::var("NAVES_CORRIDOR").ok().as_deref() != Some("off")
+            && Stages::DEFAULT.corridor,
+        lots,
+        // the road analysis measures the roads, not the trees or the power lines
+        vegetation: false,
+        power: false,
+        ..Stages::DEFAULT
+    };
     let Ok(value) = std::env::var("STAGES") else {
-        return Stages {
-            lots,
-            ..Stages::DEFAULT
-        };
+        return base;
     };
     match value.as_str() {
         "off" => Stages {
             reroute: false,
             smooth: false,
-            lots,
-            vegetation: false,
-            power: false,
+            ..base
         },
         "plan" => Stages {
             reroute: true,
             smooth: false,
-            lots,
-            vegetation: false,
-            power: false,
+            ..base
         },
         "smooth" => Stages {
             reroute: false,
             smooth: true,
-            lots,
-            vegetation: false,
-            power: false,
+            ..base
         },
         "plan+smooth" => Stages {
             reroute: true,
             smooth: true,
-            lots,
-            vegetation: false,
-            power: false,
+            ..base
         },
         other => {
             eprintln!("STAGES must be off, plan, smooth or plan+smooth, not {other:?}");
@@ -248,10 +290,30 @@ fn main() {
         project.grid.land_size = size / 8;
     }
     let tools = Tools::locate().expect("tools");
+    let thread_count =
+        naves_export::threads::threads(None, &|key| std::env::var_os(key)).expect("threads");
+    if std::env::var("NAVES_RAIL_FIT").is_ok() {
+        naves_export::threads::in_pool(thread_count, || rail_fit_probe(dir, &project, &tools))
+            .expect("pool");
+        return;
+    }
+    if std::env::var_os("NAVES_RAIL").is_some() || std::env::var_os("NAVES_WATER").is_some() {
+        rail_measure(dir, &mut project, &tools, solve == Solve::Grid);
+        if std::env::var("NAVES_RAIL_ONLY").is_ok() {
+            return;
+        }
+    }
+    naves_export::threads::in_pool(thread_count, move || {
+        road_analysis_rest(dir, &project, &tools, solve, t0);
+    })
+    .expect("pool");
+}
+
+fn road_analysis_rest(dir: &Path, project: &Project, tools: &Tools, solve: Solve, t0: Instant) {
     let dem_files: Vec<_> = project.sources.dem.iter().map(|p| dir.join(p)).collect();
     let dem = Dem::open(&dem_files).expect("dem");
     let t_dem = t0.elapsed();
-    let base = build_heightmap(&project, &dem).expect("heightmap");
+    let base = build_heightmap(project, &dem).expect("heightmap");
     let t_base = t0.elapsed();
     // shift study from a dump of the strips: skips the placing
     if let Ok(path) = std::env::var("SHIFT_LOAD") {
@@ -267,35 +329,60 @@ fn main() {
         }
         return;
     }
-    let frame = MapGeo::new(&project).expect("frame");
+    let frame = MapGeo::new(project).expect("frame");
     let window = frame.window(100.0).expect("window");
-    let data = project_data(dir, &project).expect("osm data");
+    let data = project_data(dir, project).expect("osm data");
     let ways = data
         .as_deref()
         .map(|d| ways_from(d, window))
         .unwrap_or_default();
-    let mut features = road_features(&ways, &frame, project.map_size_m());
+    // what the build reads (the way edits applied, the railways with the rail stage on): the fit, the placement and the
+    // corridor block all run on it, so that every figure is the build's
+    let stages = stages_from_env();
+    let mut read = naves_export::generate::read_as_built(
+        dir,
+        project,
+        &frame,
+        stages.rail,
+        stages.water,
+        data.as_deref(),
+        &|_| {},
+    )
+    .expect("read as built");
     if std::env::var("NO_RINGS").is_ok() {
         // the roads as they were placed before roundabouts were rings: every ring is a set of ordinary roads
-        for feature in &mut features {
+        for feature in read.features_mut() {
             if let naves_core::features::FeatureKind::Road { roundabout, .. } = &mut feature.kind {
                 *roundabout = false;
             }
         }
     }
-    let catalog = road_catalog(&tools, &tools.cache_dir).expect("catalog");
+    // the roads alone, for the reports that look up a road
+    let features: Vec<naves_core::features::Feature> = read
+        .features()
+        .iter()
+        .filter(|f| matches!(f.kind, naves_core::features::FeatureKind::Road { .. }))
+        .cloned()
+        .collect();
+    let catalog = road_catalog(tools, &tools.cache_dir).expect("catalog");
+    // the fits this run makes after the build are kept for the next run, in the same folder the build uses
+    let catalog = match naves_export::fitcache::store(tools.durable_cache_dir(), true, &|key| {
+        std::env::var_os(key)
+    }) {
+        Some(fits) => catalog.with_fit_store(fits),
+        None => catalog,
+    };
     let t_read = t0.elapsed();
     let sources =
-        LoadedSources::open_with(&project, dir, &|_| {}, data.as_deref()).expect("sources");
+        LoadedSources::open_with(project, dir, &|_| {}, data.as_deref()).expect("sources");
     let lakes = sources
         .osm
         .as_ref()
         .map_or(&[][..], |o| o.polygons.as_slice());
     let in_water = naves_core::validate::water_test(lakes, &frame);
-    let streams = water_lines(&ways, &frame, project.map_size_m());
+    let streams = read.water().to_vec();
     // the stages (`STAGES`, and `LOTS` for the lot stage), and the lot areas of the same extract the ground is
     // decided from
-    let stages = stages_from_env();
     let lots_on = stages.lots;
     println!(
         "STAGES reroute={} smooth={} lots={lots_on}",
@@ -318,6 +405,7 @@ fn main() {
     let FittedGraph {
         graph: widened,
         built,
+        rails: _,
         duplicates,
         underpasses: _,
         levelled,
@@ -330,17 +418,59 @@ fn main() {
         lots: _,
         lots_time,
         bridges,
+        water_lines: _,
+        corridor,
+        rail_fit,
+        water_nodes: _,
+        water_as_built: _,
     } = fitted_graph_switched(
-        &features,
+        read.features(),
         &catalog,
         &base,
         stages,
         &in_water,
         &streams,
         &lot_areas,
-        &[],
+        read.bridge_water(),
         switches,
+        None,
+        None,
     );
+    if stages.rail {
+        // the railways of the build's features, for the crossings the corridor block counts
+        let rails =
+            naves_core::roadnet::split_rails(&naves_core::roadnet::build_graph(read.features())).1;
+        // the same railways as the build placed them (the lines the fit chose), for the crossings of the moved roads with them
+        // the ways of the abandoned trackbeds, as the build's `trackbed_ways` has them
+        let bed_ways: std::collections::BTreeSet<i64> = read
+            .features()
+            .iter()
+            .filter(|f| {
+                matches!(
+                    f.kind,
+                    naves_core::features::FeatureKind::Rail {
+                        trackbed_only: true,
+                        ..
+                    }
+                )
+            })
+            .map(|f| f.way_id)
+            .collect();
+        let placed = rail_fit.as_ref().map(|fit| {
+            let mut placed = rails.clone();
+            placed.stretches.clone_from(&fit.stretches);
+            placed
+        });
+        corridor_runs(
+            corridor.as_ref(),
+            &widened,
+            &rails,
+            placed.as_ref(),
+            &bed_ways,
+            read.bridge_water(),
+            &catalog,
+        );
+    }
     if lots_on {
         // the lot stage's own work (the assessment, the groups and the surface decision), not the clean-up, the
         // shaping or the painting: see `FittedGraph::lots_time`
@@ -436,20 +566,26 @@ fn main() {
             }
             at
         };
-        let plain = fitted_graph_with(
-            &features,
+        let plain = fitted_graph_switched(
+            read.features(),
             &catalog,
             &base,
             Stages {
+                rail: stages.rail,
                 reroute: false,
                 smooth: false,
                 lots: stages.lots,
                 vegetation: false,
                 power: false,
+                ..Stages::DEFAULT
             },
             &in_water,
             &streams,
             &lot_areas,
+            read.bridge_water(),
+            switches,
+            None,
+            None,
         );
         let (after, before) = (ends(&built), ends(&plain.built));
         // classes: two-stretch, junction, dead end, bridge end, tunnel end
@@ -887,11 +1023,11 @@ fn main() {
         );
     }
     let started = Instant::now();
-    let plan = plan_roads_switched(
-        &features,
+    let plan = plan_roads_as_built_switched(
+        &read,
+        project,
         &catalog,
         &base,
-        &streams,
         lakes,
         &frame,
         stages,
@@ -4173,7 +4309,7 @@ fn grid_solve(
         println!("NOTE grid: lots not shaped");
         base.clone()
     } else {
-        conform_held(base, &[], &[], lot_patches, &[], &[])
+        conform_held(base, &[], &[], lot_patches, &[], &[], &[])
             .expect("the lots' ground")
             .heightmap
     };
@@ -4194,6 +4330,9 @@ fn grid_solve(
                 stretch: upper.id.clone(),
                 at: crossing.at,
                 thickness,
+                wanted: naves_core::profile::clearance_wanted(upper, lower),
+                rail: naves_core::profile::involves_rail(upper, lower),
+                level: None,
             })
         })
         .collect();
@@ -4203,17 +4342,29 @@ fn grid_solve(
         net,
         strips: &profiles.strips,
         held: &[],
+        water_held: &[],
         junctions,
         spans,
         crossings: &crossings,
+        ties: &[],
+        banks: &[],
         water_level: &|_, _| None,
     })
     .expect("the grid height solve");
     let total = started.elapsed().as_secs_f64();
     let size = solved.size;
     println!(
-        "GRIDSOLVE unknowns {} rows {} nonzeros {} solver {:.2} s total {total:.2} s",
-        size.unknowns, size.rows, size.nonzeros, size.seconds
+        "GRIDSOLVE unknowns {} rows {} nonzeros {} solver {:.2} s total {total:.2} s status {} iterations {}",
+        size.unknowns,
+        size.rows,
+        size.nonzeros,
+        size.seconds,
+        if size.almost_solved {
+            "AlmostSolved"
+        } else {
+            "Solved"
+        },
+        size.iterations
     );
     // what the solve gave way on, per rule of the report (a grade and a grade break are one rule there)
     let mut rules: BTreeMap<&'static str, (usize, f64)> = BTreeMap::new();
@@ -6293,6 +6444,10 @@ fn fam_rank(f: Family) -> usize {
         Family::City => 3,
         Family::Grav => 4,
         Family::Mud => 5,
+        Family::Rail => 6,
+        Family::RailSmall => 7,
+        // a water piece is no line of the analysis' graph
+        Family::Water => 8,
     }
 }
 
@@ -8558,6 +8713,21 @@ mod tests {
     use naves_core::surface::SurfaceClass;
     use naves_core::validate::Violation;
 
+    #[test]
+    fn a_stage_switch_is_on_off_or_the_build_s_own() {
+        let water = |value| switch_from("NAVES_WATER", value, false);
+        assert_eq!(water(None), Ok(false));
+        assert_eq!(water(Some("on")), Ok(true));
+        assert_eq!(water(Some("off")), Ok(false));
+        assert_eq!(switch_from("NAVES_RAIL", None, true), Ok(true));
+        for other in ["", "1", "yes", "ON"] {
+            assert_eq!(
+                water(Some(other)),
+                Err(format!("NAVES_WATER must be on or off, not {other:?}"))
+            );
+        }
+    }
+
     fn area(id: &str, kind: LotKind) -> LotArea {
         LotArea {
             id: id.to_string(),
@@ -8793,6 +8963,7 @@ mod tests {
     fn profiles(joints: Vec<(f64, f64, f64)>) -> naves_core::profile::Profiles {
         naves_core::profile::Profiles {
             clearances: Vec::new(),
+            banks: Vec::new(),
             strips: vec![RoadStrip {
                 slots: (0..joints.len().saturating_sub(1)).collect(),
                 joints,
@@ -9061,5 +9232,1564 @@ mod tests {
         assert_eq!(stations.len(), 5);
         // every one of them lies on the first segment, none on the deck
         assert!(stations.iter().all(|station| station.0.1.abs() < 1e-9));
+    }
+
+    /// A railway (index 0) and a road (index 1) with one exception at (100, 0) and a clearance table that has one run in it
+    /// and one 300 m along that nothing explains.
+    fn summary_fixture() -> (
+        naves_export::generate::RailReport,
+        naves_export::corridor_stage::CorridorReport,
+        Vec<Violation>,
+    ) {
+        use naves_core::corridor::{Cause, Exception, Kind, Run};
+        use naves_export::generate::{ClearanceRun, OnRoadSite, RailReport};
+        let run = |at: (f64, f64), length_m: f64| ClearanceRun {
+            stretch: "100:1-2".to_owned(),
+            road: "101:3-4".to_owned(),
+            at,
+            distance_m: 3.0,
+            shortfall_m: 3.0,
+            length_m,
+            summed_m2: 3.0 * length_m,
+            // the report of this fixture carries no rails: a run is the one piece it was measured as
+            from_m: 0.0,
+            to_m: length_m,
+        };
+        let rail = RailReport {
+            clearance_after: vec![run((102.0, 0.0), 25.0), run((400.0, 0.0), 60.0)],
+            on_road: vec![
+                OnRoadSite {
+                    stretch: "100:1-2".to_owned(),
+                    road: "101:3-4".to_owned(),
+                    at: (102.0, 0.0),
+                    pieces: 3,
+                    metres: 30.0,
+                    left_out: 1,
+                    cause: Some((Cause::Crossing, "crossing".to_owned())),
+                    carried: true,
+                    open_m: 0.0,
+                },
+                OnRoadSite {
+                    stretch: "100:1-2".to_owned(),
+                    road: "101:3-4".to_owned(),
+                    at: (400.0, 0.0),
+                    pieces: 2,
+                    metres: 10.0,
+                    left_out: 0,
+                    cause: None,
+                    carried: false,
+                    open_m: 10.0,
+                },
+            ],
+            ..RailReport::default()
+        };
+        let corridor = naves_export::corridor_stage::CorridorReport {
+            ids: vec![
+                (Kind::Rail, "100:1-2".to_owned()),
+                (Kind::Road, "101:3-4".to_owned()),
+            ],
+            exceptions: vec![Exception {
+                run: Run {
+                    a: 0,
+                    b: 1,
+                    at: (100.0, 0.0),
+                    length_m: 25.0,
+                    from_m: 75.0,
+                    to_m: 100.0,
+                    gap_m: -1.0,
+                    short_m: 3.0,
+                    summed_m2: 75.0,
+                },
+                cause: Cause::Crossing,
+                held_by: "crossing".to_owned(),
+                from_at: (75.0, 0.0),
+                to_at: (100.0, 0.0),
+            }],
+            ..naves_export::corridor_stage::CorridorReport::default()
+        };
+        let violation = |rule| Violation {
+            rule,
+            at: (0.0, 0.0),
+            message: String::new(),
+        };
+        let violations = vec![
+            violation(Rule::CorridorException),
+            violation(Rule::RoadRailConflict),
+            violation(Rule::RoadRailConflict),
+            violation(Rule::RailPieceOnRoad),
+        ];
+        (rail, corridor, violations)
+    }
+
+    #[test]
+    fn the_summary_counts_in_all_and_without_the_exceptions() {
+        let (rail, corridor, violations) = summary_fixture();
+        let lines = summary_lines(&rail, Some(&corridor), &violations);
+        let has = |text: &str| lines.iter().any(|l| l == text);
+        assert!(
+            has("SUMMARY clearance_after all runs 2 short_m 85 short_m2 255.0"),
+            "{lines:#?}"
+        );
+        assert!(
+            has("SUMMARY clearance_after without_exceptions runs 1 short_m 60 short_m2 180.0"),
+            "{lines:#?}"
+        );
+        assert!(
+            has("SUMMARY road_rail_conflict all 3 without_exceptions 2"),
+            "{lines:#?}"
+        );
+        assert!(
+            has(
+                "SUMMARY rail_piece_on_road all 2 pieces 5 left_out 1 metres 40 without_exceptions 1 metres 10"
+            ),
+            "{lines:#?}"
+        );
+        assert!(has("SUMMARY corridor_exception 1"), "{lines:#?}");
+    }
+
+    #[test]
+    fn nothing_left_without_an_exception_prints_zero_and_not_minus_zero() {
+        let (mut rail, corridor, violations) = summary_fixture();
+        // every run is explained, every site is carried
+        rail.clearance_after.truncate(1);
+        rail.on_road.truncate(1);
+        let lines = summary_lines(&rail, Some(&corridor), &violations);
+        let has = |text: &str| lines.iter().any(|l| l == text);
+        assert!(
+            has("SUMMARY clearance_after without_exceptions runs 0 short_m 0 short_m2 0.0"),
+            "{lines:#?}"
+        );
+        assert!(
+            has(
+                "SUMMARY rail_piece_on_road all 1 pieces 3 left_out 1 metres 30 without_exceptions 0 metres 0"
+            ),
+            "{lines:#?}"
+        );
+        assert!(lines.iter().all(|l| !l.contains("-0")), "{lines:#?}");
+    }
+
+    #[test]
+    fn a_site_whose_exception_no_finding_carries_is_counted_without_exceptions() {
+        let (mut rail, corridor, violations) = summary_fixture();
+        // the step explains the site, but no clearance run reaches its exception: the build tells it as `rail_piece_on_road`
+        rail.on_road[0].carried = false;
+        rail.on_road[0].open_m = 30.0;
+        let lines = summary_lines(&rail, Some(&corridor), &violations);
+        assert!(
+            lines.iter().any(|l| l
+                == "SUMMARY rail_piece_on_road all 2 pieces 5 left_out 1 metres 40 without_exceptions 2 metres 40"),
+            "{lines:#?}"
+        );
+    }
+
+    #[test]
+    fn an_exception_line_has_its_pair_place_cause_and_the_track_on_the_road() {
+        let (rail, corridor, mut violations) = summary_fixture();
+        // another run's finding at the very same place comes first and is not this run's
+        let mut other = violations[0].clone();
+        other.at = (102.0, 0.0);
+        other.message = "railway stretch 999:1-2 and road 101:3-4 are short".to_owned();
+        violations.insert(0, other);
+        violations[1].at = (102.0, 0.0);
+        violations[1].message = "railway stretch 100:1-2 and road 101:3-4: the finding".to_owned();
+        let lines = exception_lines(&rail, &corridor, &violations);
+        assert_eq!(lines.len(), 1, "{lines:#?}");
+        let line = &lines[0];
+        for part in [
+            "EXCEPTION railway stretch 100:1-2 road 101:3-4",
+            "at (102.0, 0.0)",
+            "over 25 m",
+            "cause Crossing",
+            "held_by crossing",
+            "on_road 3 pieces 30 m",
+            "| railway stretch 100:1-2 and road 101:3-4: the finding",
+        ] {
+            assert!(line.contains(part), "{part:?} missing in {line}");
+        }
+    }
+
+    #[test]
+    fn the_breakdown_counts_the_road_rail_runs_by_class() {
+        use naves_core::corridor::{Cause, Kind, Run, RunClass};
+        let run = |at: (f64, f64), length_m: f64| Run {
+            a: 0,
+            b: 1,
+            at,
+            length_m,
+            from_m: 0.0,
+            to_m: length_m,
+            gap_m: 1.0,
+            short_m: 2.0,
+            summed_m2: 2.0 * length_m,
+        };
+        let report = naves_export::corridor_stage::CorridorReport {
+            ids: vec![
+                (Kind::Road, "101:3-4".to_owned()),
+                (Kind::Rail, "100:1-2".to_owned()),
+            ],
+            after: vec![
+                run((1.0, 0.0), 10.0),
+                run((2.0, 0.0), 30.0),
+                run((3.0, 0.0), 5.0),
+            ],
+            classes: vec![
+                RunClass::Held(Cause::Bridge),
+                RunClass::TightArcNearby,
+                RunClass::Held(Cause::Bridge),
+            ],
+            ..naves_export::corridor_stage::CorridorReport::default()
+        };
+        let lines = breakdown_lines(&report);
+        assert!(
+            lines
+                .iter()
+                .any(|l| l == "BREAKDOWN class held_bridge runs 2 short_m 15"),
+            "{lines:#?}"
+        );
+        assert!(
+            lines
+                .iter()
+                .any(|l| l == "BREAKDOWN class tight_arc_nearby_upper_bound runs 1 short_m 30"),
+            "{lines:#?}"
+        );
+        assert!(
+            lines.iter().any(|l| l == "BREAKDOWN all runs 3 short_m 45"),
+            "{lines:#?}"
+        );
+    }
+}
+
+/// `NAVES_RAIL_FIT=1`: only the rail fit, in seconds: the rail ways of the project's OpenStreetMap data as stretches, widened
+/// (unless `NAVES_RAIL_WIDEN=off`) and fitted line by line with the catalog of the game, a `FIT` line for each stretch.
+fn rail_fit_probe(dir: &Path, project: &Project, tools: &Tools) {
+    use naves_core::catalog::Family;
+    let frame = MapGeo::new(project).expect("frame");
+    let data = project_data(dir, project).expect("osm").expect("osm data");
+    let window = frame.window(100.0).expect("window");
+    let ways = naves_core::osm::rail_ways_from(&data, window);
+    let features = naves_core::features::rail_features(&ways, &frame, project.map_size_m());
+    let rails = naves_core::roadnet::split_rails(&naves_core::roadnet::build_graph(&features)).1;
+    let catalog = road_catalog(tools, &tools.cache_dir).expect("catalog");
+    let trackbed: BTreeSet<i64> = features
+        .iter()
+        .filter(|f| {
+            matches!(
+                f.kind,
+                naves_core::features::FeatureKind::Rail {
+                    trackbed_only: true,
+                    ..
+                }
+            )
+        })
+        .map(|f| f.way_id)
+        .collect();
+    let skip = |s: &naves_core::roadnet::Stretch| {
+        s.tunnel
+            || naves_core::roadnet::stretch_ways(&s.id)
+                .iter()
+                .any(|w| trackbed.contains(w))
+    };
+    let (stretches, lines, r) = if std::env::var("NAVES_RAIL_WIDEN").as_deref() == Ok("off") {
+        let lines =
+            naves_core::roadplace::place_rail_lines(&catalog, &rails.stretches, &|_| false, &skip);
+        (
+            rails.stretches.clone(),
+            lines,
+            naves_core::railwiden::RailWidenReport::default(),
+        )
+    } else {
+        naves_core::railwiden::place_widened_rails(
+            &catalog,
+            &rails.stretches,
+            &|_| false,
+            &skip,
+            &skip,
+            &BTreeSet::new(),
+            &[],
+        )
+    };
+    println!(
+        "FIT widened {} unreached {} max_move {:.2}",
+        r.curves, r.unreached, r.max_move_m
+    );
+    if let Ok(id) = std::env::var("NAVES_RAIL_TRY") {
+        for s in rails.stretches.iter().filter(|s| s.id == id) {
+            let min = naves_core::railwiden::min_rail_radius(&catalog, s.family).unwrap();
+            for hold in [(false, false), (true, true), (false, true)] {
+                for inward_ok in [false, true] {
+                    for m in [0.96, 1.0, 1.15] {
+                        let o = naves_core::smooth::WidenOptions {
+                            hold_start_heading: hold.0,
+                            hold_end_heading: hold.1,
+                            inward_ok,
+                        };
+                        let w = naves_core::smooth::widen_line(&s.points, min * m, &|_| false, o);
+                        println!(
+                            "TRY hold {hold:?} inward {inward_ok} m {m}: {:?}",
+                            w.map(|w| (w.zones, w.reached, w.max_move_m))
+                        );
+                    }
+                }
+            }
+        }
+    }
+    if let Ok(id) = std::env::var("NAVES_RAIL_DUMP") {
+        for (before, after) in rails.stretches.iter().zip(&stretches) {
+            if before.id == id {
+                for (name, s) in [("orig", before), ("wide", after)] {
+                    for p in &s.points {
+                        println!("DUMP {name} {:.3} {:.3}", p.0, p.1);
+                    }
+                }
+            }
+        }
+    }
+    let (mut pieces, mut km, mut gaps, mut out) = (0usize, 0.0, 0usize, 0usize);
+    for line in &lines {
+        if let Some(p) = &line.plain_switch {
+            println!(
+                "PLAIN {} node {} at {:?}: {}",
+                line.stretch, p.node, p.at, p.reason
+            );
+        }
+        let len: f64 = stretches
+            .iter()
+            .find(|s| s.id == line.stretch)
+            .map_or(0.0, |s| {
+                s.points
+                    .windows(2)
+                    .map(|w| (w[1].0 - w[0].0).hypot(w[1].1 - w[0].1))
+                    .sum()
+            });
+        match &line.outcome {
+            Ok(p) => {
+                pieces += p.pieces.len();
+                km += len / 1000.0;
+                let miss = !p.closed;
+                gaps += usize::from(miss && line.ends_line);
+                println!(
+                    "FIT {} len {len:.1} set {:?} pieces {} gap {:.3} dev {:.2} ends_line {} closed {}",
+                    line.stretch,
+                    p.set == Family::RailSmall,
+                    p.pieces.len(),
+                    p.gap_m,
+                    p.max_deviation_m,
+                    line.ends_line,
+                    p.closed
+                );
+            }
+            Err(e) => {
+                out += 1;
+                println!("FIT {} len {len:.1} LEFT OUT {}", line.stretch, e.reason);
+            }
+        }
+    }
+    println!(
+        "FIT total track_km {km:.3} pieces {pieces} per_km {:.1} line_end_misses {gaps} left_out {out}",
+        pieces as f64 / km.max(1e-9)
+    );
+}
+
+/// The corridor step of the build (spec 4.1, 5.2, 5.5) as its own report has it: a `CORRIDOR before` line per run it found
+/// and the metres of line and the room short of by the pair of kinds, a `CORRIDOR moved` line per moved member, a
+/// `CORRIDOR after` line per run that is left and the sums again, and how often the lines of two kinds cross.
+///
+/// The runs, the moves and what is left after the step are the build's own (`CorridorReport`, the section `corridor` of
+/// `build/report.json`): the analysis reads them, it does not measure the members a second time with other inputs. A run is
+/// measured along one of its two members (the one with the lower index); to give the metres spec 9 counts, the step puts the
+/// members in the order `rail`, `road`, `water`, so a pair with a track gives metres of track and a road beside a waterway
+/// metres of road.
+///
+/// Only the crossings are counted here, on the members the graph and the OpenStreetMap lines give (the lines of the copy, not
+/// the widened ones a build fits): the count is of the lines that cross, which the ground and the lots' holds do not change.
+fn corridor_report(prefix: &str, report: Option<&naves_export::corridor_stage::CorridorReport>) {
+    use naves_core::corridor::Kind;
+    // the names and kinds a run names, by the index the step reports: its members, then the obstacles
+    let ids = report.map(|report| &report.ids);
+    let name = |i: usize| -> (String, &'static str) {
+        ids.and_then(|ids| ids.get(i)).map_or_else(
+            || (format!("{i}"), "obstacle"),
+            |(kind, id)| {
+                (
+                    id.clone(),
+                    naves_export::corridor_stage::kind_name_of(*kind),
+                )
+            },
+        )
+    };
+    let kind_of = |i: usize| -> Kind {
+        ids.and_then(|ids| ids.get(i))
+            .map_or(Kind::Water, |(kind, _)| *kind)
+    };
+    // the room short of by the pair of kinds, in square metres: a lake counts as water
+    let bucket = |a: Kind, b: Kind| -> Option<usize> {
+        match (a, b) {
+            (Kind::Road, Kind::Rail) | (Kind::Rail, Kind::Road) => Some(0),
+            (Kind::Road, Kind::Water) | (Kind::Water, Kind::Road) => Some(1),
+            (Kind::Rail, Kind::Water) | (Kind::Water, Kind::Rail) => Some(2),
+            _ => None,
+        }
+    };
+    // the metres of line short and the room short of it, by the pair of kinds: a lake counts as water
+    let sums = |runs: &[naves_core::corridor::Run]| -> ([f64; 3], [f64; 3]) {
+        let (mut metres, mut squared) = ([0.0_f64; 3], [0.0_f64; 3]);
+        for run in runs {
+            if let Some(k) = bucket(kind_of(run.a), kind_of(run.b)) {
+                metres[k] += run.length_m;
+                squared[k] += run.summed_m2;
+            }
+        }
+        (metres, squared)
+    };
+    // a build with no group has no report and no runs: the zero sums say so in the same shape as the rest
+    let before = report.map_or(&[][..], |report| &report.before[..]);
+    let after = report.map_or(&[][..], |report| &report.after[..]);
+    for run in before {
+        let (ida, kinda) = name(run.a);
+        let (idb, kindb) = name(run.b);
+        println!(
+            "{prefix} before {kinda} {ida} {kindb} {idb} at ({:.0}, {:.0}) gap {:.1} short {:.1} over {:.0}",
+            run.at.0, run.at.1, run.gap_m, run.short_m, run.length_m
+        );
+    }
+    let (metres, squared) = sums(before);
+    println!(
+        "{prefix} short_m road_rail {:.0} road_water {:.0} rail_water {:.0}",
+        metres[0], metres[1], metres[2]
+    );
+    println!(
+        "{prefix} short_m2 road_rail {:.1} road_water {:.1} rail_water {:.1}",
+        squared[0], squared[1], squared[2]
+    );
+    for moved in report.map_or(&[][..], |report| &report.moved[..]) {
+        println!(
+            "{prefix} moved {} {} furthest {:.1} sideways {:.1} over {:.0}",
+            naves_export::corridor_stage::kind_name_of(moved.kind),
+            moved.id,
+            moved.furthest_m,
+            moved.sideways_m,
+            moved.length_m
+        );
+    }
+    for run in after {
+        let (ida, kinda) = name(run.a);
+        let (idb, kindb) = name(run.b);
+        println!(
+            "{prefix} after {kinda} {ida} {kindb} {idb} at ({:.0}, {:.0}) gap {:.1} short {:.1} over {:.0}",
+            run.at.0, run.at.1, run.gap_m, run.short_m, run.length_m
+        );
+    }
+    let (metres, squared) = sums(after);
+    println!(
+        "{prefix} after_short_m road_rail {:.0} road_water {:.0} rail_water {:.0}",
+        metres[0], metres[1], metres[2]
+    );
+    println!(
+        "{prefix} after_short_m2 road_rail {:.1} road_water {:.1} rail_water {:.1}",
+        squared[0], squared[1], squared[2]
+    );
+    if let Some(report) = report {
+        pass2_lines(prefix, &report.pass2);
+        let held = report
+            .crossing_sites
+            .iter()
+            .filter(|site| site.held)
+            .count();
+        let reverted = report.crossing_sites.len() - held;
+        println!(
+            "{prefix} CROSSINGS changed {} held {held} reverted {reverted} end_on {} true {}",
+            report.crossing_sites.len(),
+            report
+                .crossing_sites
+                .iter()
+                .filter(|site| site.end_on)
+                .count(),
+            report
+                .crossing_sites
+                .iter()
+                .filter(|site| !site.end_on)
+                .count(),
+        );
+        for site in &report.crossing_sites {
+            println!(
+                "{prefix} CROSSING {:?} round {} {} {} at ({:.1}, {:.1}) before {} after {} {} {}",
+                site.pass,
+                site.round,
+                site.members.0,
+                site.members.1,
+                site.at.0,
+                site.at.1,
+                site.crossings.0,
+                site.crossings.1,
+                if site.end_on { "end_on" } else { "true" },
+                if site.held { "held" } else { "reverted" },
+            );
+        }
+    }
+}
+
+/// The `WATERRUN` lines: what a road or a railway still lacks to the room of a water (with the water stage on), each
+/// part with the class of the water (`Lake` for an area) and the cause that holds it, `none` for a
+/// `road_water_conflict` or `rail_water_conflict`; then the `WATERSUM` totals by line kind, water class and cause.
+fn water_run_lines(
+    dir: &Path,
+    project: &Project,
+    report: &naves_export::corridor_stage::CorridorReport,
+) -> Vec<String> {
+    use naves_core::corridor::Kind;
+    use naves_core::features::FeatureKind;
+    // the class of each waterway way, read as the build reads it
+    let mut classes: BTreeMap<i64, String> = BTreeMap::new();
+    if let (Ok(frame), Ok(Some(data))) = (MapGeo::new(project), project_data(dir, project))
+        && let Ok(window) = frame.window(0.0)
+    {
+        let ways = naves_core::osm::water_ways_from(&data, window);
+        let nodes = naves_core::osm::water_nodes_from(&data, window);
+        let areas = naves_core::water::water_areas(&data, &frame);
+        for f in naves_core::features::water_features(
+            &ways,
+            &nodes,
+            &areas,
+            &frame,
+            project.map_size_m(),
+        ) {
+            if let FeatureKind::Waterway { class, .. } = f.kind {
+                classes.insert(f.way_id, format!("{class:?}"));
+            }
+        }
+    }
+    let exceptions = report
+        .exceptions
+        .iter()
+        .map(|e| (&e.run, format!("{:?}", e.cause), e.held_by.as_str()));
+    let open = report
+        .unexplained_water
+        .iter()
+        .map(|run| (run, "none".to_owned(), "-"));
+    let mut sums: BTreeMap<(String, String, String), (usize, f64)> = BTreeMap::new();
+    let mut lines = Vec::new();
+    for (run, cause, held_by) in exceptions.chain(open) {
+        let (Some(a), Some(b)) = (report.ids.get(run.a), report.ids.get(run.b)) else {
+            continue;
+        };
+        let (line, water) = match (a.0, b.0) {
+            (Kind::Road | Kind::Rail, Kind::Water) => (a, b),
+            (Kind::Water, Kind::Road | Kind::Rail) => (b, a),
+            _ => continue,
+        };
+        let way = water
+            .1
+            .split('#')
+            .next()
+            .and_then(|w| w.parse::<i64>().ok());
+        let class = way
+            .filter(|_| water.1.contains('#'))
+            .and_then(|way| classes.get(&way).cloned())
+            .unwrap_or_else(|| "Lake".to_owned());
+        let kind = naves_export::corridor_stage::kind_name_of(line.0);
+        let entry = sums
+            .entry((kind.to_owned(), class.clone(), cause.clone()))
+            .or_default();
+        entry.0 += 1;
+        entry.1 += run.length_m;
+        lines.push(format!(
+            "WATERRUN {kind} {} water {} {class} at ({:.0}, {:.0}) over {:.0} short {:.1} cause {cause} held_by {held_by}",
+            line.1, water.1, run.at.0, run.at.1, run.length_m, run.short_m
+        ));
+    }
+    for ((kind, class, cause), (n, m)) in sums {
+        lines.push(format!(
+            "WATERSUM {kind} {class} {cause} runs {n} short_m {m:.1}"
+        ));
+    }
+    lines
+}
+
+/// What the second pass did with each group of the step (`CorridorReport::pass2`): the counts of the groups that qualified by
+/// their outcome, then one line for every group that qualified, with what it lacked before and after each attempt.
+fn pass2_lines(prefix: &str, groups: &[naves_export::corridor_stage::Pass2Group]) {
+    use naves_export::corridor_stage::{Pass2Outcome, Pass2Result, Pass2Skip};
+    let count = |wanted: Pass2Outcome| groups.iter().filter(|g| g.outcome() == wanted).count();
+    let qualified = groups
+        .iter()
+        .filter(|g| g.outcome() != Pass2Outcome::Skipped)
+        .count();
+    println!(
+        "{prefix} pass2 groups {qualified} kept {} refused_break {} refused_no_gain {} changed_crossing {} retry_kept {} failed {}",
+        count(Pass2Outcome::Kept),
+        count(Pass2Outcome::RefusedBreak),
+        count(Pass2Outcome::RefusedNoGain),
+        count(Pass2Outcome::ChangedCrossing),
+        count(Pass2Outcome::RetryKept),
+        count(Pass2Outcome::Failed),
+    );
+    let skipped = |why: Pass2Skip| groups.iter().filter(|g| g.skipped == Some(why)).count();
+    println!(
+        "{prefix} pass2 total {} skipped no_solution {} reverted {} no_rail {} enough {}",
+        groups.len(),
+        skipped(Pass2Skip::NoSolution),
+        skipped(Pass2Skip::Reverted),
+        skipped(Pass2Skip::NoRail),
+        skipped(Pass2Skip::Enough),
+    );
+    for group in groups {
+        let outcome = group.outcome();
+        if outcome == Pass2Outcome::Skipped {
+            continue;
+        }
+        println!(
+            "{prefix} pass2 group {:?} rails {} members {} m2_before {:.1} subs {}",
+            outcome,
+            group.rails.join("+"),
+            group.members,
+            group.short_m2.unwrap_or(f64::NAN),
+            group.subs.len()
+        );
+        for sub in &group.subs {
+            let attempts: Vec<String> = sub
+                .attempts
+                .iter()
+                .map(|attempt| match &attempt.result {
+                    Pass2Result::Kept(m2) => format!("{} kept {m2:.1}", attempt.params),
+                    Pass2Result::Broken(ids, m2) => {
+                        format!("{} break {} m2 {m2:.1}", attempt.params, ids.join("+"))
+                    }
+                    Pass2Result::NoGain(m2) => format!("{} no_gain m2 {m2:.1}", attempt.params),
+                    Pass2Result::Crossing(reverted) => {
+                        format!(
+                            "{} reverted ({:.1}, {:.1}) {} {}",
+                            attempt.params,
+                            reverted.at.0,
+                            reverted.at.1,
+                            reverted.members.0,
+                            reverted.members.1
+                        )
+                    }
+                    Pass2Result::NoMove => format!("{} no_move", attempt.params),
+                    Pass2Result::SolveFailed => format!("{} solve_failed", attempt.params),
+                })
+                .collect();
+            println!(
+                "{prefix} pass2 sub rails {} members {} unknowns {} m2_before {:.1} attempts [{}]",
+                sub.rails.join("+"),
+                sub.members,
+                sub.unknowns,
+                sub.before_m2,
+                attempts.join("; ")
+            );
+        }
+    }
+}
+
+fn corridor_runs(
+    report: Option<&naves_export::corridor_stage::CorridorReport>,
+    graph: &naves_core::roadnet::RoadGraph,
+    rails: &naves_core::roadnet::Rails,
+    placed: Option<&naves_core::roadnet::Rails>,
+    bed_ways: &std::collections::BTreeSet<i64>,
+    bridge_water: &[naves_core::features::WaterLine],
+    catalog: &PieceCatalog,
+) {
+    use naves_core::corridor::{Kind, crossings};
+    let t = Instant::now();
+    corridor_report("CORRIDOR", report);
+    // the lines of two kinds that cross, on the members the graph and the OpenStreetMap lines give
+    let water = bridge_water.to_vec();
+    let count = |rails: &naves_core::roadnet::Rails| -> ([usize; 3], Vec<String>) {
+        let members =
+            naves_export::corridor_stage::members(graph, rails, &water, catalog, &|_| 1, false);
+        let bucket = |a: Kind, b: Kind| -> Option<usize> {
+            match (a, b) {
+                (Kind::Road, Kind::Rail) | (Kind::Rail, Kind::Road) => Some(0),
+                (Kind::Road, Kind::Water) | (Kind::Water, Kind::Road) => Some(1),
+                (Kind::Rail, Kind::Water) | (Kind::Water, Kind::Rail) => Some(2),
+                _ => None,
+            }
+        };
+        let kind_at = |i: usize| -> Kind { members.get(i).map_or(Kind::Water, |m| m.kind) };
+        let mut counted = [0_usize; 3];
+        let mut pairs = Vec::new();
+        for ((a, b), n) in crossings(&members) {
+            if let Some(k) = bucket(kind_at(a), kind_at(b)) {
+                counted[k] += n;
+                if k == 0
+                    && let (Some(x), Some(y)) = (members.get(a), members.get(b))
+                {
+                    let at = x.line.first().copied().unwrap_or_default();
+                    pairs.push(format!(
+                        "{} {} {n} at ({:.0}, {:.0}) places {}",
+                        x.id,
+                        y.id,
+                        at.0,
+                        at.1,
+                        crossing_places(&x.line, &y.line)
+                    ));
+                }
+            }
+        }
+        (counted, pairs)
+    };
+    let (counted, _) = count(rails);
+    println!(
+        "CORRIDOR crossings road_rail {} road_water {} rail_water {}",
+        counted[0], counted[1], counted[2]
+    );
+    // the drawn lines, track and trackbed apart (the trackbeds by the way of their stretch's id, as the build knows them)
+    let is_bed = |s: &naves_core::roadnet::Stretch| {
+        s.id.split(':')
+            .next()
+            .and_then(|w| w.parse::<i64>().ok())
+            .is_some_and(|w| bed_ways.contains(&w))
+    };
+    {
+        let part = |bed: bool| -> naves_core::roadnet::Rails {
+            let mut rails = rails.clone();
+            rails.stretches.retain(|s| is_bed(s) == bed);
+            for stretch in &mut rails.stretches {
+                stretch.path = false;
+            }
+            rails
+        };
+        let (track, track_pairs) = count(&part(false));
+        let (bed, bed_pairs) = count(&part(true));
+        for pair in &track_pairs {
+            println!("CORRIDOR crossing_drawn track {pair}");
+        }
+        for pair in &bed_pairs {
+            println!("CORRIDOR crossing_drawn trackbed {pair}");
+        }
+        println!(
+            "CORRIDOR crossings_drawn road_track {} road_trackbed {} (rail_water: track {}, trackbed {})",
+            track[0], bed[0], track[2], bed[2]
+        );
+    }
+    // the same against the railways as placed (the lines the fit chose), where the build has them: a road that the step moved off
+    // a widened curve can cross a drawn line that it does not cross as placed
+    // (the abandoned trackbeds are `path` stretches, which `members` skips: they are counted apart, with the flag cleared, on their
+    // placed line, which is the drawn one)
+    if let Some(placed) = placed {
+        let part = |bed: bool| -> naves_core::roadnet::Rails {
+            let mut rails = placed.clone();
+            rails.stretches.retain(|s| s.path == bed);
+            for stretch in &mut rails.stretches {
+                stretch.path = false;
+            }
+            rails
+        };
+        let (track, track_pairs) = count(&part(false));
+        let (bed, bed_pairs) = count(&part(true));
+        for pair in &track_pairs {
+            println!("CORRIDOR crossing_placed track {pair}");
+        }
+        for pair in &bed_pairs {
+            println!("CORRIDOR crossing_placed trackbed {pair}");
+        }
+        println!(
+            "CORRIDOR crossings_placed road_track {} road_trackbed {} (rail_water: track {}, trackbed {})",
+            track[0], bed[0], track[2], bed[2]
+        );
+    }
+    println!("TIMING corridor {:.1} s", t.elapsed().as_secs_f64());
+}
+
+/// Where the lines `a` and `b` cross, as `corridor::crossings` counts them: each pass-through away from the ends of both
+/// lines, and each end of one line that lies within `END_CONTACT_M` of the other (not near an end of it), marked `end`. For the
+/// pair lines, so that a crossing can be found on the map (the pair's own `at` is the first point of its first line).
+///
+/// This re-implements the contact rule of the core's `crossings_of` (with `ends_on` and `near_an_end`,
+/// `crates/naves-core/src/corridor/measure.rs`), which is private there. The two must agree: the number of places printed
+/// for a pair must equal its count. Change both together.
+fn crossing_places(a: &[(f64, f64)], b: &[(f64, f64)]) -> String {
+    use naves_core::corridor::END_CONTACT_M;
+    let dist = |p: (f64, f64), q: (f64, f64)| (p.0 - q.0).hypot(p.1 - q.1);
+    let near_an_end = |line: &[(f64, f64)], q: (f64, f64)| {
+        line.first()
+            .zip(line.last())
+            .is_some_and(|(f, l)| dist(*f, q) <= END_CONTACT_M || dist(*l, q) <= END_CONTACT_M)
+    };
+    let to_line = |p: (f64, f64), line: &[(f64, f64)]| -> f64 {
+        line.windows(2)
+            .filter_map(|w| match w {
+                [s, e] => {
+                    let (dx, dy) = (e.0 - s.0, e.1 - s.1);
+                    let len2 = dx * dx + dy * dy;
+                    let t = if len2 > 0.0 {
+                        (((p.0 - s.0) * dx + (p.1 - s.1) * dy) / len2).clamp(0.0, 1.0)
+                    } else {
+                        0.0
+                    };
+                    Some(dist(p, (s.0 + t * dx, s.1 + t * dy)))
+                }
+                _ => None,
+            })
+            .fold(f64::INFINITY, f64::min)
+    };
+    let mut places: Vec<String> = naves_core::roadnet::lines_cross_at(a, b)
+        .into_iter()
+        .filter(|q| !(near_an_end(a, *q) || near_an_end(b, *q)))
+        .map(|q| format!("({:.1}, {:.1})", q.0, q.1))
+        .collect();
+    for (line, other) in [(a, b), (b, a)] {
+        let mut ends: Vec<(f64, f64)> = line.first().copied().into_iter().collect();
+        if let (Some(f), Some(l)) = (line.first(), line.last())
+            && dist(*f, *l) > END_CONTACT_M
+        {
+            ends.push(*l);
+        }
+        for end in ends {
+            if to_line(end, other) <= END_CONTACT_M && !near_an_end(other, end) {
+                places.push(format!("({:.1}, {:.1}) end", end.0, end.1));
+            }
+        }
+    }
+    places.join(" ")
+}
+
+/// The crossings of the build's final roads (`features`) with the railways as the build placed them (`placed`), for the track
+/// and for the abandoned trackbeds apart: `members` skips a trackbed (`stretch.path`), so the trackbeds are counted with the flag
+/// cleared. A trackbed is laid on its drawn line. `features` are the OpenStreetMap roads, not moved by the step, so this is the
+/// count of the network without the step. Printed as `RAIL crossings_placed_unmoved_roads`.
+fn placed_crossings(
+    features: &[naves_core::features::Feature],
+    placed: &naves_core::roadnet::Rails,
+    tools: &Tools,
+) {
+    use naves_core::corridor::{Kind, crossings};
+    let Ok(catalog) = road_catalog(tools, &tools.cache_dir) else {
+        println!("RAIL crossings_placed unavailable (no catalog)");
+        return;
+    };
+    let (roads, _) = naves_core::roadnet::split_rails(&naves_core::roadnet::build_graph(features));
+    let count =
+        |keep: &dyn Fn(&naves_core::roadnet::Stretch) -> bool| -> (usize, usize, Vec<String>) {
+            let mut rails = placed.clone();
+            rails.stretches.retain(|s| keep(s));
+            for stretch in &mut rails.stretches {
+                stretch.path = false;
+            }
+            let members =
+                naves_export::corridor_stage::members(&roads, &rails, &[], &catalog, &|_| 1, false);
+            let kind_at = |i: usize| members.get(i).map(|m| m.kind);
+            let mut n = 0;
+            let mut pairs = Vec::new();
+            for ((a, b), k) in crossings(&members) {
+                if matches!(
+                    (kind_at(a), kind_at(b)),
+                    (Some(Kind::Road), Some(Kind::Rail)) | (Some(Kind::Rail), Some(Kind::Road))
+                ) {
+                    n += k;
+                    if let (Some(x), Some(y)) = (members.get(a), members.get(b)) {
+                        let at = x.line.first().copied().unwrap_or_default();
+                        pairs.push(format!(
+                            "{} {} {k} at ({:.0}, {:.0}) places {}",
+                            x.id,
+                            y.id,
+                            at.0,
+                            at.1,
+                            crossing_places(&x.line, &y.line)
+                        ));
+                    }
+                }
+            }
+            (n, rails.stretches.len(), pairs)
+        };
+    let (track, tracks, track_pairs) = count(&|s| !s.path);
+    let (bed, beds, bed_pairs) = count(&|s| s.path);
+    for pair in &track_pairs {
+        println!("RAIL crossing_placed_unmoved_roads track {pair}");
+    }
+    for pair in &bed_pairs {
+        println!("RAIL crossing_placed_unmoved_roads trackbed {pair}");
+    }
+    println!(
+        "RAIL crossings_placed_unmoved_roads road_track {track} ({tracks} stretches) road_trackbed {bed} ({beds} stretches)"
+    );
+}
+
+/// `NAVES_RAIL`: the build's pipeline with the rail stage `on` or `off`, and its `BUILD` and `RAIL` blocks.
+fn rail_measure(dir: &Path, project: &mut Project, tools: &Tools, grid: bool) {
+    use naves_core::catalog::Family;
+    use naves_core::roadfit::FitRules;
+    let rail = switch("NAVES_RAIL", Stages::DEFAULT.rail);
+    let water = switch("NAVES_WATER", Stages::DEFAULT.water);
+    if grid {
+        project.roads.height_solve = naves_core::project::HeightSolve::Grid;
+    }
+    let stages = Stages {
+        rail,
+        water,
+        corridor: std::env::var("NAVES_CORRIDOR").ok().as_deref() != Some("off")
+            && Stages::DEFAULT.corridor,
+        lots: LOTS_ENABLED,
+        vegetation: switch("NAVES_VEGETATION", Stages::DEFAULT.vegetation),
+        power: switch("NAVES_POWER", Stages::DEFAULT.power),
+        ..Stages::DEFAULT
+    };
+    let t = Instant::now();
+    let (generated, timings) = naves_export::timing::with_timings(|| {
+        naves_export::generate::generate_with(dir, project, tools, stages, &|step| {
+            eprintln!("  [{:7.1} s] {step}", t.elapsed().as_secs_f64());
+        })
+    });
+    let generated = generated.expect("build");
+    println!(
+        "BUILD rail={rail} water={water} solve={} wall {:.1} s",
+        if grid { "grid" } else { "joints" },
+        t.elapsed().as_secs_f64()
+    );
+    println!("BUILD stats {:?}", generated.stats);
+    let mut by_rule: BTreeMap<&str, usize> = BTreeMap::new();
+    for v in &generated.violations {
+        *by_rule.entry(v.rule.id()).or_default() += 1;
+    }
+    for (rule, n) in &by_rule {
+        println!("BUILD finding {rule} {n}");
+    }
+    println!("BUILD objects {}", generated.objects.len());
+    match &generated.water_report {
+        Some(report) => {
+            println!("WATER spans {}", report.spans);
+            for line in report.log_lines() {
+                println!("{line}");
+            }
+        }
+        None => println!("WATER none (water={water})"),
+    }
+    // the corridor step of this build, as its own report has it
+    corridor_report("BUILD CORRIDOR", generated.corridor.as_ref());
+    if let Some(corridor) = generated.corridor.as_ref().filter(|_| water) {
+        for line in water_run_lines(dir, project, corridor) {
+            println!("{line}");
+        }
+    }
+    // every finding of the build with its place, to compare two runs site by site
+    if std::env::var_os("NAVES_FINDINGS").is_some() {
+        for v in &generated.violations {
+            println!(
+                "FINDING {} {:.1} {:.1} {}",
+                v.rule.id(),
+                v.at.0,
+                v.at.1,
+                v.message
+            );
+        }
+        println!(
+            "OBJECTS vegetation {} wires {}",
+            generated.vegetation.len(),
+            generated.wires.len()
+        );
+    }
+    // what OpenStreetMap has in the window, for comparison with the km the build carries
+    if let (Ok(frame), Ok(Some(data))) = (MapGeo::new(project), project_data(dir, project))
+        && let Ok(window) = frame.window(100.0)
+    {
+        {
+            let ways = naves_core::osm::rail_ways_from(&data, window);
+            let mut km: BTreeMap<String, f64> = BTreeMap::new();
+            for feature in naves_core::features::rail_features(&ways, &frame, project.map_size_m())
+            {
+                if let naves_core::features::FeatureKind::Rail {
+                    set,
+                    trackbed_only,
+                    bridge,
+                    tunnel,
+                    ..
+                } = feature.kind
+                {
+                    let length: f64 = feature
+                        .points
+                        .windows(2)
+                        .map(|w| (w[1].0 - w[0].0).hypot(w[1].1 - w[0].1))
+                        .sum();
+                    // the tightest bend of the line: the circle through three vertices at least 8 m apart
+                    let mut tight = f64::INFINITY;
+                    let mut at = (0.0, 0.0);
+                    let mut kept: Vec<(f64, f64)> = Vec::new();
+                    for p in &feature.points {
+                        if kept
+                            .last()
+                            .is_none_or(|q| (p.0 - q.0).hypot(p.1 - q.1) >= 8.0)
+                        {
+                            kept.push(*p);
+                        }
+                    }
+                    for w in kept.windows(3) {
+                        let (a, b, c) = (w[0], w[1], w[2]);
+                        let cross = (b.0 - a.0) * (c.1 - a.1) - (b.1 - a.1) * (c.0 - a.0);
+                        let (ab, bc, ca) = (
+                            (b.0 - a.0).hypot(b.1 - a.1),
+                            (c.0 - b.0).hypot(c.1 - b.1),
+                            (a.0 - c.0).hypot(a.1 - c.1),
+                        );
+                        if cross.abs() > 1e-9 {
+                            let radius = ab * bc * ca / (2.0 * cross.abs());
+                            if radius < tight {
+                                tight = radius;
+                                at = b;
+                            }
+                        }
+                    }
+                    if tight.is_finite() && !trackbed_only {
+                        println!(
+                            "RAIL osm_line {} {set:?} {:.0} m tightest radius {tight:.0} m at ({:.0}, {:.0})",
+                            feature.id, length, at.0, at.1
+                        );
+                    }
+                    let key = format!(
+                        "{set:?}{}{}{}",
+                        if trackbed_only { " trackbed" } else { " track" },
+                        if bridge { " bridge" } else { "" },
+                        if tunnel { " tunnel" } else { "" }
+                    );
+                    *km.entry(key).or_default() += length / 1000.0;
+                }
+            }
+            for (key, value) in km {
+                println!("RAIL osm_km {key} {value:.3}");
+            }
+        }
+    }
+    let Some(report) = generated.rail.as_ref() else {
+        println!("RAIL none (stage off or no railway to place)");
+        return;
+    };
+    println!("RAIL track_km {:.3}", report.track_km);
+    println!("RAIL track_m {:.2}", report.track_km * 1000.0);
+    println!("RAIL trackbed_km {:.3}", report.trackbed_km);
+    println!("RAIL pieces {}", report.pieces);
+    placed_crossings(&generated.features, &report.rails, tools);
+    println!("RAIL pieces_per_km {:.1}", report.pieces_per_km);
+    println!(
+        "RAIL widened_curves {} unreached {} max_move_m {:.2}",
+        report.widened_curves, report.widen_unreached, report.widen_max_move_m
+    );
+    println!(
+        "RAIL runs_before {} runs_after {}",
+        report.clearance_before.len(),
+        report.clearance_after.len()
+    );
+    for (label, runs) in [
+        ("before", &report.clearance_before),
+        ("after", &report.clearance_after),
+    ] {
+        for run in runs {
+            println!(
+                "RAIL clearance_{label} {} road {} at ({:.0}, {:.0}) edge distance {:.1} m short {:.1} m over {:.0} m",
+                run.stretch,
+                run.road,
+                run.at.0,
+                run.at.1,
+                run.distance_m,
+                run.shortfall_m,
+                run.length_m
+            );
+        }
+    }
+    println!("RAIL max_grade {:.4}", report.max_grade);
+    println!("RAIL max_grade_change {:.4}", report.max_grade_change);
+    println!("RAIL bed_cut_m3 {:.0}", report.cut_m3);
+    println!("RAIL bed_fill_m3 {:.0}", report.fill_m3);
+    // the solved height of every piece of track, by the stretch it is on (plan Task 16, fix round 1): the track's height
+    // never follows a road, so two runs of the build that differ in a road rule must print the same lines here
+    let mut track_heights: BTreeMap<&str, (usize, f64, f64)> = BTreeMap::new();
+    for (object, height) in generated.objects.iter().zip(&generated.heights) {
+        let Some(id) = object.id.as_ref().filter(|id| id.preset == "rail") else {
+            continue;
+        };
+        let entry = track_heights
+            .entry(id.feature.as_str())
+            .or_insert((0, 0.0, 0.0));
+        entry.0 += 1;
+        entry.1 += f64::from(*height);
+        entry.2 += f64::from(*height).abs();
+    }
+    for (stretch, (pieces, sum, abs)) in &track_heights {
+        println!("RAIL heights {stretch} pieces {pieces} sum {sum:.6} abs {abs:.6}");
+    }
+    println!(
+        "RAIL crossings level {} (with block {}) separated {}",
+        report.crossings.level, report.crossings.level_blocks, report.crossings.separated
+    );
+    println!("RAIL bridges {}", report.bridges);
+    // the road bridge of way 788287708 beside crossing A (R62): where its part ends against the nearest crossing block
+    r62_bridge_fit(&generated, 788_287_708);
+    println!("RAIL signals {}", report.signals);
+    println!("RAIL platforms {}", report.platforms);
+    // the ends of the platforms made (two for each), for the table of the stations
+    for o in generated
+        .objects
+        .iter()
+        .filter(|o| o.model == naves_core::rail::PLATFORM_START_MODEL)
+    {
+        println!(
+            "RAIL platform_end {} at ({:.1}, {:.1})",
+            o.id.as_ref().map_or("", |id| id.feature.as_str()),
+            o.x,
+            o.y
+        );
+    }
+    println!("RAIL sets {:?}", report.sets);
+    let count = |needle: &str| {
+        generated
+            .objects
+            .iter()
+            .filter(|o| {
+                o.model
+                    .to_ascii_lowercase()
+                    .contains(&needle.to_ascii_lowercase())
+            })
+            .count()
+    };
+    println!("RAIL turnouts {}", count("TurnOut"));
+    println!("RAIL buffer_stops {}", count("LineBreak"));
+    if let Ok(catalog) = road_catalog(tools, &tools.cache_dir) {
+        for family in [Family::Rail, Family::RailSmall] {
+            for piece in catalog.rail(family) {
+                if piece.part == naves_core::catalog::rail::RailPart::Arc {
+                    println!(
+                        "RAIL arc {family:?} {} length {:.2} m angle {:.1} deg",
+                        piece.model, piece.length_m, piece.angle_deg
+                    );
+                }
+            }
+            println!(
+                "RAIL fit_rules {family:?} {:?}",
+                FitRules::for_family(&catalog, family)
+            );
+        }
+    }
+    let by_stretch: Vec<String> = report
+        .stretch_sets
+        .iter()
+        .map(|(k, v)| format!("{k}={v}"))
+        .collect();
+    println!("RAIL stretch_sets {}", by_stretch.join(" "));
+    let mut rail_rules: BTreeMap<&str, Vec<&naves_core::validate::Violation>> = BTreeMap::new();
+    for v in &generated.violations {
+        let id = v.rule.id();
+        if id.starts_with("rail") || id == "road_rail_conflict" || id == "corridor_exception" {
+            rail_rules.entry(id).or_default().push(v);
+        }
+    }
+    for (rule, list) in &rail_rules {
+        println!("RAIL finding {rule} count {}", list.len());
+        for v in list.iter().take(40) {
+            println!(
+                "RAIL   worst {rule} at ({:.1}, {:.1}) {}",
+                v.at.0, v.at.1, v.message
+            );
+        }
+    }
+    // the sites of every road rule, one stable line each: `SITE <rule> <x> <y> <message>`. The counts of a run hide which
+    // site moved; two runs are compared by these lines (plan Task 16, part B3a). The message names the ids
+    for v in &generated.violations {
+        let id = v.rule.id();
+        if matches!(
+            id,
+            "road_misses_terrain"
+                | "road_conflict"
+                | "road_not_drivable"
+                | "path_too_steep"
+                | "bridge_buried"
+                | "earthworks_capped"
+                | "join_without_junction"
+                | "road_gap"
+                | "road_grade"
+                | "road_in_water"
+                | "bridge_deck_far_from_ground"
+                | "bridge_clearance_implausible"
+        ) {
+            // the stretches of the placed objects within 8 m of the site (and the way ids in its message), each with how far
+            // the corridor step moved its way
+            let mut ways: BTreeMap<String, f64> = BTreeMap::new();
+            let mut stretches: Vec<&str> = generated
+                .objects
+                .iter()
+                .filter(|o| (o.x - v.at.0).hypot(o.y - v.at.1) <= 8.0)
+                .filter_map(|o| o.id.as_ref().map(|i| i.feature.as_str()))
+                .collect();
+            stretches.extend(
+                v.message
+                    .split(|c: char| !(c.is_ascii_digit() || c == ':' || c == '-'))
+                    .filter(|t| t.contains(':') && t.starts_with(|c: char| c.is_ascii_digit())),
+            );
+            for stretch in stretches {
+                let way = stretch.split(':').next().unwrap_or("");
+                let moved = {
+                    generated.corridor.as_ref().map_or(0.0, |c| {
+                        c.moved
+                            .iter()
+                            .filter(|m| m.id.split(':').next() == Some(way))
+                            .map(|m| m.furthest_m)
+                            .fold(0.0, f64::max)
+                    })
+                };
+                let entry = ways.entry(way.to_string()).or_insert(0.0);
+                *entry = entry.max(moved);
+            }
+            let ways: Vec<String> = ways.iter().map(|(w, m)| format!("{w}:{m:.1}")).collect();
+            println!(
+                "SITE {id} {:.2} {:.2} ways=[{}] {}",
+                v.at.0,
+                v.at.1,
+                ways.join(","),
+                v.message
+            );
+        }
+    }
+    // the double print of the corridor's result, the exceptions and drops in detail, and why the runs are still short
+    for line in summary_lines(report, generated.corridor.as_ref(), &generated.violations) {
+        println!("{line}");
+    }
+    if let Some(corridor) = generated.corridor.as_ref() {
+        for line in exception_lines(report, corridor, &generated.violations)
+            .into_iter()
+            .chain(dropped_lines(corridor))
+            .chain(breakdown_lines(corridor))
+        {
+            println!("{line}");
+        }
+    }
+    // every run of pieces of track on a road, with the cause the step names for it where it names one
+    for site in &report.on_road {
+        println!(
+            "ONROAD stretch {} road {} at ({:.1}, {:.1}) pieces {} left_out {} metres {:.0} cause {}",
+            site.stretch,
+            site.road,
+            site.at.0,
+            site.at.1,
+            site.pieces,
+            site.left_out,
+            site.metres,
+            site.cause.as_ref().map_or_else(
+                || "none".to_owned(),
+                |(cause, by)| format!("{cause:?} {by}")
+            )
+        );
+    }
+    // one line for each piece of a run the build tells apart (plan Task 16, fix round 1): the parts a cause holds and the
+    // parts it does not, with their own length and place
+    for run in &report.clearance_after {
+        let Some(corridor) = generated.corridor.as_ref() else {
+            println!(
+                "SHORT run {} road {} at ({:.0}, {:.0}) over {:.0} m exception none",
+                run.stretch, run.road, run.at.0, run.at.1, run.length_m
+            );
+            continue;
+        };
+        for piece in pieces_of(run, corridor, report) {
+            let explained = match &piece.cause {
+                naves_export::generate::PieceCause::None => "none".to_owned(),
+                naves_export::generate::PieceCause::Platform(own) => format!("Platform {own}"),
+                naves_export::generate::PieceCause::Part { exception, .. } => {
+                    format!("{:?} {}", exception.cause, exception.held_by)
+                }
+            };
+            println!(
+                "SHORT run {} road {} at ({:.0}, {:.0}) over {:.0} m exception {}",
+                run.stretch, run.road, piece.at.0, piece.at.1, piece.length_m, explained
+            );
+        }
+    }
+    let table = timings.table();
+    if !table.is_empty() {
+        println!("{table}");
+    }
+    let (asked, made, stored) = generated.fit_memo;
+    println!("FITMEMO asked {asked} made {made} stored {stored}");
+    // the widenings of the corridor step: how often a fit asked for one and how often the step had already made it
+    let (widen_calls, widen_hits) = generated
+        .corridor
+        .as_ref()
+        .map_or((0, 0), |report| report.widen_memo);
+    println!("WIDEN calls {widen_calls} hits {widen_hits}");
+}
+
+/// The pieces of a clearance run, cut with the parts of the corridor step's causes exactly as the build cuts them (plan
+/// Task 16, fix round 1): the parts a cause holds, each of its own length and place, and the parts it does not.
+fn pieces_of<'a>(
+    run: &naves_export::generate::ClearanceRun,
+    corridor: &'a naves_export::corridor_stage::CorridorReport,
+    rail: &naves_export::generate::RailReport,
+) -> Vec<naves_export::generate::ClearancePiece<'a>> {
+    naves_export::generate::cut_clearance_run(run, corridor, &rail.rails)
+}
+
+/// The `SUMMARY` lines of the corridor's result (plan Task 16, Step 3): what is short of its room and how many conflicts and
+/// pieces of track on a road there are, printed twice — in all, and without the runs that are `corridor_exception`s, where the
+/// maintainer's zero has to hold. The prefixes are fixed so that a script can diff two runs.
+fn summary_lines(
+    rail: &naves_export::generate::RailReport,
+    corridor: Option<&naves_export::corridor_stage::CorridorReport>,
+    violations: &[naves_core::validate::Violation],
+) -> Vec<String> {
+    // the run as the build tells it: the metres of it that no cause holds, and that share of what it lacks in all (plan
+    // Task 16, fix round 1). Without a report a run is what it was measured as.
+    let open_of = |run: &naves_export::generate::ClearanceRun| -> (f64, f64) {
+        let Some(report) = corridor else {
+            return (run.length_m, run.summed_m2);
+        };
+        let open = pieces_of(run, report, rail)
+            .iter()
+            .filter(|piece| matches!(piece.cause, naves_export::generate::PieceCause::None))
+            .fold(0.0, |sum, piece| sum + piece.length_m);
+        let share = if run.length_m > 0.0 {
+            open / run.length_m
+        } else {
+            0.0
+        };
+        (open, run.summed_m2 * share)
+    };
+    let n = rail.clearance_after.len();
+    let m = rail
+        .clearance_after
+        .iter()
+        .fold(0.0, |sum, run| sum + run.length_m);
+    let m2 = rail
+        .clearance_after
+        .iter()
+        .fold(0.0, |sum, run| sum + run.summed_m2);
+    let open_runs: Vec<(f64, f64)> = rail
+        .clearance_after
+        .iter()
+        .map(&open_of)
+        .filter(|(open, _)| *open > 1e-6)
+        .collect();
+    let nx = open_runs.len();
+    let mx = open_runs.iter().fold(0.0, |sum, (open, _)| sum + open);
+    let m2x = open_runs.iter().fold(0.0, |sum, (_, m2)| sum + m2);
+    let count = |rule: Rule| violations.iter().filter(|v| v.rule == rule).count();
+    let (conflicts, exceptions) = (
+        count(Rule::RoadRailConflict),
+        count(Rule::CorridorException),
+    );
+    let on_road_all = rail.on_road.len();
+    // folds from 0.0: the sum of an empty f64 iterator is -0.0 and would print as `-0`
+    let on_road_m = rail.on_road.iter().fold(0.0, |sum, site| sum + site.metres);
+    // without the runs that a `corridor_exception` finding carries: the ones the build reports as `rail_piece_on_road`
+    let open: Vec<_> = rail
+        .on_road
+        .iter()
+        .filter(|site| site.open_m > 0.0)
+        .collect();
+    let open_m = open.iter().fold(0.0, |sum, site| sum + site.open_m);
+    vec![
+        format!("SUMMARY clearance_after all runs {n} short_m {m:.0} short_m2 {m2:.1}"),
+        format!(
+            "SUMMARY clearance_after without_exceptions runs {nx} short_m {mx:.0} short_m2 {m2x:.1}"
+        ),
+        format!(
+            "SUMMARY road_rail_conflict all {} without_exceptions {conflicts}",
+            conflicts + exceptions
+        ),
+        format!(
+            "SUMMARY rail_piece_on_road all {on_road_all} pieces {} left_out {} metres {on_road_m:.0} without_exceptions {} metres {open_m:.0}",
+            rail.on_road.iter().map(|site| site.pieces).sum::<usize>(),
+            rail.on_road.iter().map(|site| site.left_out).sum::<usize>(),
+            open.len()
+        ),
+        format!("SUMMARY corridor_exception {exceptions}"),
+        format!(
+            "SUMMARY corridor_road_dropped {}",
+            count(Rule::CorridorRoadDropped)
+        ),
+        format!("SUMMARY corridor_in_water {}", count(Rule::CorridorInWater)),
+        format!("SUMMARY corridor_knot {}", count(Rule::CorridorKnot)),
+        format!(
+            "SUMMARY corridor_earthwork_large {}",
+            count(Rule::CorridorEarthworkLarge)
+        ),
+    ]
+}
+
+/// The `EXCEPTION` lines: one for each `corridor_exception` finding (a run of the placed track that the step explains), with its
+/// pair, place, length, cause, what holds it and the track that stands on the road there, then the finding's message in words.
+fn exception_lines(
+    rail: &naves_export::generate::RailReport,
+    corridor: &naves_export::corridor_stage::CorridorReport,
+    violations: &[naves_core::validate::Violation],
+) -> Vec<String> {
+    // one line for each piece of a run that a cause holds (plan Task 16, fix round 1): a run whose crossing is held over
+    // 20 m of it is one 20 m exception, and the rest of it is a `road_rail_conflict`, not an exception
+    let mut out = Vec::new();
+    for run in &rail.clearance_after {
+        for piece in pieces_of(run, corridor, rail) {
+            // a platform that is not placed is no exception of the corridor's list: the runs of the tracks around it are
+            // the platform's, with the platform's own stretch as what holds them (plan Task 16)
+            let (cause, held_by) = match &piece.cause {
+                naves_export::generate::PieceCause::None => continue,
+                naves_export::generate::PieceCause::Platform(own) => {
+                    (naves_core::corridor::Cause::Platform, own.clone())
+                }
+                naves_export::generate::PieceCause::Part { exception, .. } => {
+                    (exception.cause, exception.held_by.clone())
+                }
+            };
+            // the pieces of track on a road that this part of the exception explains
+            let (pieces, metres) = rail
+                .on_road
+                .iter()
+                .filter(|site| match &piece.cause {
+                    naves_export::generate::PieceCause::Part { exception, .. } => corridor
+                        .explains(&site.stretch, &site.road, site.at, site.metres)
+                        .is_some_and(|found| std::ptr::eq(found, *exception)),
+                    _ => false,
+                })
+                .fold((0, 0.0), |(p, m), site| (p + site.pieces, m + site.metres));
+            let message = violations
+                .iter()
+                .find(|v| {
+                    v.rule == Rule::CorridorException
+                        && v.at == piece.at
+                        && v.message.contains(&run.stretch)
+                        && v.message.contains(&run.road)
+                })
+                .map_or("", |v| v.message.as_str());
+            out.push(format!(
+                "EXCEPTION railway stretch {} road {} at ({:.1}, {:.1}) over {:.0} m short {:.1} m cause {:?} held_by {} on_road {pieces} pieces {metres:.0} m | {message}",
+                run.stretch,
+                run.road,
+                piece.at.0,
+                piece.at.1,
+                piece.length_m,
+                run.shortfall_m,
+                cause,
+                held_by,
+            ));
+        }
+    }
+    out
+}
+
+/// The `DROPPED` lines: every road the step cut out of a bed, with where it lay.
+fn dropped_lines(corridor: &naves_export::corridor_stage::CorridorReport) -> Vec<String> {
+    corridor
+        .dropped
+        .iter()
+        .map(|cut| {
+            let at = corridor.place_of(&cut.id).unwrap_or_default();
+            format!(
+                "DROPPED road {} beside {} at ({:.1}, {:.1}) length {:.0} m from {:.0} m to {:.0} m",
+                cut.id, cut.beside, at.0, at.1, cut.length_m, cut.from, cut.to
+            )
+        })
+        .collect()
+}
+
+/// The `BREAKDOWN` lines (plan Task 11's breakdown, Task 16): the runs of road and track that the step leaves short, by the
+/// class of the whole run ([`naves_core::corridor::RunClass`]), with the metres of each, then every run on a line of its own.
+fn breakdown_lines(corridor: &naves_export::corridor_stage::CorridorReport) -> Vec<String> {
+    use naves_core::corridor::Kind;
+    let kind = |i: usize| corridor.ids.get(i).map(|(kind, _)| *kind);
+    let id = |i: usize| {
+        corridor
+            .ids
+            .get(i)
+            .map_or("obstacle", |(_, id)| id.as_str())
+    };
+    let mut by_class: BTreeMap<String, (usize, f64)> = BTreeMap::new();
+    let mut lines = Vec::new();
+    let mut all = (0_usize, 0.0_f64);
+    for (run, class) in corridor.after.iter().zip(&corridor.classes) {
+        let pair = (kind(run.a), kind(run.b));
+        if !matches!(
+            pair,
+            (Some(Kind::Road), Some(Kind::Rail)) | (Some(Kind::Rail), Some(Kind::Road))
+        ) {
+            continue;
+        }
+        let entry = by_class.entry(class.name()).or_default();
+        entry.0 += 1;
+        entry.1 += run.length_m;
+        all.0 += 1;
+        all.1 += run.length_m;
+        lines.push(format!(
+            "BREAKDOWN run {} {} {} at ({:.0}, {:.0}) over {:.0} m short {:.1} m",
+            class.name(),
+            id(run.a),
+            id(run.b),
+            run.at.0,
+            run.at.1,
+            run.length_m,
+            run.short_m
+        ));
+    }
+    let mut out: Vec<String> = by_class
+        .iter()
+        .map(|(class, (n, m))| format!("BREAKDOWN class {class} runs {n} short_m {m:.0}"))
+        .collect();
+    out.push(format!("BREAKDOWN all runs {} short_m {:.0}", all.0, all.1));
+    out.extend(lines);
+    out
+}
+
+/// `RAIL r62_bridge` lines: for each road bridge whose stretches name the way `way`, its part (start along the bridge, length,
+/// growth, fallbacks) and the distance from each end of the part to the nearest level crossing block (R62).
+fn r62_bridge_fit(generated: &naves_export::generate::Generated, way: i64) {
+    let point_along = |points: &[(f64, f64)], mut s: f64| -> Option<(f64, f64)> {
+        for w in points.windows(2) {
+            let length = (w[1].0 - w[0].0).hypot(w[1].1 - w[0].1);
+            if s <= length && length > 0.0 {
+                let t = (s / length).max(0.0);
+                return Some((
+                    w[0].0 + t * (w[1].0 - w[0].0),
+                    w[0].1 + t * (w[1].1 - w[0].1),
+                ));
+            }
+            s -= length;
+        }
+        points.last().copied()
+    };
+    let blocks: Vec<(f64, f64)> = generated
+        .objects
+        .iter()
+        .filter(|o| o.model.to_ascii_lowercase().contains("crossing_block"))
+        .map(|o| (o.x, o.y))
+        .collect();
+    let nearest = |p: (f64, f64)| {
+        blocks
+            .iter()
+            .map(|b| ((b.0 - p.0).hypot(b.1 - p.1), *b))
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+    };
+    let mut any = false;
+    for b in generated.bridges.iter().filter(|b| {
+        b.stretches
+            .iter()
+            .any(|s| naves_core::roadnet::stretch_ways(s).contains(&way))
+    }) {
+        any = true;
+        let fallback: Vec<String> = b.fallback.iter().map(ToString::to_string).collect();
+        println!(
+            "RAIL r62_bridge way {way} stretch {} part_start {:.2} part_length {:.2} grown ({:.2}, {:.2}) fallback {fallback:?}",
+            b.stretch, b.part_start, b.part_length, b.grown.0, b.grown.1
+        );
+        let line = generated
+            .features
+            .iter()
+            .find(|f| f.way_id == way)
+            .map(|f| f.points.clone())
+            .unwrap_or_default();
+        for (end, along) in [
+            ("start", b.part_start),
+            ("end", b.part_start + b.part_length),
+        ] {
+            match (
+                point_along(&line, along),
+                point_along(&line, along).and_then(nearest),
+            ) {
+                (Some(at), Some((d, block))) => println!(
+                    "RAIL r62_bridge way {way} part {end} at ({:.1}, {:.1}) nearest crossing block ({:.1}, {:.1}) {d:.1} m",
+                    at.0, at.1, block.0, block.1
+                ),
+                (None, _) => println!("RAIL r62_bridge way {way} part {end}: the way has no line"),
+                (Some(_), None) => {
+                    println!("RAIL r62_bridge way {way} part {end}: no crossing block");
+                }
+            }
+        }
+    }
+    if !any {
+        println!("RAIL r62_bridge way {way}: no road bridge of it");
     }
 }

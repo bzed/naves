@@ -27,6 +27,7 @@ fn way_of(id: i64, nodes: &[i64], points: &[(f64, f64)], family: Family, bridge:
         way_id: id,
         source: Source::Osm,
         kind: FeatureKind::Road {
+            service: false,
             family,
             drivable: true,
             bridge,
@@ -40,6 +41,7 @@ fn way_of(id: i64, nodes: &[i64], points: &[(f64, f64)], family: Family, bridge:
             plan: false,
             earthwork: true,
             link: false,
+            unclassified: false,
         },
         points: points.to_vec(),
         nodes: nodes.to_vec(),
@@ -274,9 +276,11 @@ fn fitted(base: &Heightmap, water: &[WaterLine]) -> FittedGraph {
 /// A stream 2 m wide running north to south through the crossing at x = 500.
 fn stream() -> WaterLine {
     WaterLine {
+        way: 0,
         points: vec![(500.0, 405.0), (500.0, 435.0)],
         kind: WaterKind::Stream,
         width_m: None,
+        intermittent: false,
     }
 }
 
@@ -575,7 +579,7 @@ mod culvert_build {
     use naves_core::catalog::testing::synthetic_catalog;
     use naves_core::objects::piece_transform;
     use naves_core::project::Project;
-    use naves_export::generate::{Generated, generate};
+    use naves_export::generate::{Generated, Stages, generate_with};
     use naves_export::testing::FakeEnv;
     use tiff::encoder::{TiffEncoder, colortype};
     use tiff::tags::Tag;
@@ -731,9 +735,24 @@ mod culvert_build {
         cur.into_inner()
     }
 
-    /// A gravel track east to west at y = 500 whose 30 m middle is a bridge over the gully, with a stream in the
+    /// A gravel track east to west at y = 500 whose middle (30 m, or what a test asks for) is a bridge over the gully, with a stream in the
     /// gully's bottom.
     fn built(dir: &Path, depth: f64) -> Generated {
+        built_with(dir, depth, Stages::DEFAULT)
+    }
+
+    fn built_with(dir: &Path, depth: f64, stages: Stages) -> Generated {
+        built_over(dir, depth, 30.0, stages, "stream", &|_| {})
+    }
+
+    fn built_over(
+        dir: &Path,
+        depth: f64,
+        deck_m: f64,
+        stages: Stages,
+        class: &str,
+        progress: &dyn Fn(&str),
+    ) -> Generated {
         let env = FakeEnv::new(&dir.join("fake")).unwrap();
         let proj = dir.join("proj");
         std::fs::create_dir_all(proj.join("dem")).unwrap();
@@ -741,8 +760,8 @@ mod culvert_build {
         std::fs::write(proj.join("dem/gully.tif"), dem(depth)).unwrap();
         let nodes = [
             (50, lat_of(500.0), lon_of(100.0)),
-            (51, lat_of(500.0), lon_of(485.0)),
-            (52, lat_of(500.0), lon_of(515.0)),
+            (51, lat_of(500.0), lon_of(500.0 - deck_m / 2.0)),
+            (52, lat_of(500.0), lon_of(500.0 + deck_m / 2.0)),
             (53, lat_of(500.0), lon_of(900.0)),
             (60, lat_of(400.0), lon_of(500.0)),
             (61, lat_of(600.0), lon_of(500.0)),
@@ -754,7 +773,7 @@ mod culvert_build {
             (10, vec![50, 51], track.clone()),
             (11, vec![51, 52], deck),
             (12, vec![52, 53], track),
-            (13, vec![60, 61], vec![("waterway", "stream")]),
+            (13, vec![60, 61], vec![("waterway", class)]),
         ];
         std::fs::write(proj.join("osm/bridge.osm.pbf"), pbf(&nodes, &ways)).unwrap();
         let mut p = Project::new("Test", CENTRE.0, CENTRE.1, MAP_M);
@@ -766,7 +785,7 @@ mod culvert_build {
         p.sources.osm = vec!["osm/bridge.osm.pbf".into()];
         p.save(&proj).unwrap();
         naves_export::osm_import::import(&proj, &p, false).unwrap();
-        generate(&proj, &p, &env.tools(), &|_| {}).unwrap()
+        generate_with(&proj, &p, &env.tools(), stages, progress).unwrap()
     }
 
     /// The culvert of `generated` and its pipes' objects, checked: `count` pipes end to end along the stream, at its
@@ -846,6 +865,53 @@ mod culvert_build {
             "the road is at {road}, the pipes' top at {top}"
         );
         (crossing.scale, crossing.height)
+    }
+
+    #[test]
+    fn a_bridge_the_build_fills_over_a_river_is_a_culvert_with_a_level_road() {
+        // a deck of at most 3 m over a river is built as a fill: the bed stops at it, and no bridge is added beside the fill
+        let dir = tempfile::tempdir().unwrap();
+        let water = Stages {
+            water: true,
+            ..Stages::DEFAULT
+        };
+        let lines = std::sync::Mutex::new(Vec::new());
+        let generated = built_over(dir.path(), 0.0, 2.8, water, "river", &|step| {
+            lines.lock().unwrap().push(step.to_string());
+        });
+        let lines = lines.into_inner().unwrap();
+        let crossings = lines
+            .iter()
+            .find(|l| l.starts_with("Water crossings"))
+            .unwrap();
+        assert!(
+            crossings.contains("road 0 bridge, 0 added bridge, 1 culvert, 0 ford"),
+            "{crossings}"
+        );
+        for x in [490.0, 500.0, 510.0] {
+            let road = f64::from(generated.heightmap.sample(x, 500.0).height);
+            assert!(
+                (road - FLAT_M).abs() < 0.5,
+                "the road is at {road:.2} m at {x}"
+            );
+        }
+        let wet: Vec<_> = generated
+            .violations
+            .iter()
+            .filter(|v| v.rule == naves_core::validate::Rule::RoadInWater)
+            .collect();
+        assert!(wet.is_empty(), "{wet:?}");
+    }
+
+    #[test]
+    fn a_culvert_uses_the_existing_pipes() {
+        // with the water on, a small stream under an OpenStreetMap bridge over a fill is still piped (water plan Task 7)
+        let dir = tempfile::tempdir().unwrap();
+        let water = Stages {
+            water: true,
+            ..Stages::DEFAULT
+        };
+        checked_pipes(&built_with(dir.path(), 5.0, water));
     }
 
     #[test]

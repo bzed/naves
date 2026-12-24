@@ -7,7 +7,7 @@ use std::str::FromStr;
 
 use naves_core::objects::{
     GeneratedObject, ObjectId, Override, Overrides, PinnedEdit, PlacedObject, apply_overrides,
-    bridge_object_height, piece_transform, road_objects,
+    bridge_object_height, piece_transform, piece_transform_pitched, road_objects,
 };
 use naves_core::roadfit::Pose;
 use naves_core::roadplace::{PlacedKind, PlacedNetwork, PlacedRoad, Slot};
@@ -52,6 +52,35 @@ fn the_id_round_trips() {
     assert_eq!(id("123:1-5", 4).to_string(), "road/123:1-5/4");
     assert!(ObjectId::from_str("nonsense").is_err());
     assert!(ObjectId::from_str("road/x/notanumber").is_err());
+}
+
+#[test]
+fn a_pitched_piece_is_tilted_nose_up_about_its_cross_axis() {
+    let object = PlacedObject {
+        id: None,
+        model: "m".to_string(),
+        x: 100.0,
+        y: 200.0,
+        yaw: 0.0,
+        scale: 1.0,
+    };
+    // no pitch is the plain transform, bit for bit
+    assert_eq!(
+        piece_transform_pitched(&object, 42.5, 0.0),
+        piece_transform(&object, 42.5)
+    );
+    // a piece that heads north (yaw 0) and climbs 45 degrees: its forward axis points north and up, its up axis
+    // south and up, the cross axis stays east
+    let t = piece_transform_pitched(&object, 42.5, std::f64::consts::FRAC_PI_4);
+    let h = std::f32::consts::FRAC_1_SQRT_2;
+    let near = |a: f32, b: f32| (a - b).abs() < 1e-6;
+    assert!(
+        near(t[0], 1.0) && near(t[1], 0.0) && near(t[2], 0.0),
+        "{t:?}"
+    );
+    assert!(near(t[3], 0.0) && near(t[4], h) && near(t[5], -h), "{t:?}");
+    assert!(near(t[6], 0.0) && near(t[7], h) && near(t[8], h), "{t:?}");
+    assert!(near(t[9], 100.0) && near(t[10], 42.5) && near(t[11], 200.0));
 }
 
 #[test]
