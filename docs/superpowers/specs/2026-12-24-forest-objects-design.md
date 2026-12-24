@@ -205,8 +205,8 @@ forest floor stay as they are, so the ground in an opening is forest floor with 
 - Ids have their own preset, `forest`. A mapped object is named by its OpenStreetMap element, a random one by kind, tile and the **number of the candidate** in its tile. The candidates depend
   only on the seed, the kind and the tile, so a change elsewhere never gives an id to another place.
 - Edits are matched by id, not by model. With the stage off they wait in the file, with a warning.
-- **An edited object stays, also when the build would no longer choose it** (a new road made another candidate better): a moved or replaced one is built where the user has it, and the random
-  choice keeps its distance to it. A deletion of a candidate that is not chosen does nothing. Only an edit of a mapped object that OpenStreetMap no longer has is reported as orphaned; a moved
+- **An edited object stays, also when the build would no longer choose it** (a new road made another candidate better): a moved or replaced one is built where the user has it. The random
+  choice does not look at edits at all, so two objects may end up close together if the user puts them there. A deletion of a candidate that is not chosen does nothing. Only an edit of a mapped object that OpenStreetMap no longer has is reported as orphaned; a moved
   one is then kept as an object of its own, as for the roads.
 - A model from 3.2 gets its height by 5.4, also after a move or as a replacement. Any other model that replaces one stands with its lowest point on the ground, from the size of the installed model.
 - How models placed by hand (`edits/objects.toml`) get their height is not changed here.
