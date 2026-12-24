@@ -17,7 +17,8 @@ use crate::fill::{FillPreset, weighted};
 use crate::surface::SurfaceClass;
 use crate::surround::{KeepKind, YOUNG_ONLY_FROM_M};
 use crate::vegetation::bands::{
-    Band, DWARF_PINE_SPECIES, StandRule, Wander, has_trees, horizontal, is_belt, tree_line_at,
+    Band, DWARF_PINE_SPECIES, StandRule, TreeLineProfile, Wander, has_trees, horizontal, is_belt,
+    place_roll,
 };
 use crate::vegetation::stands::Age;
 use crate::vegetation::tags::{Kind, Leaf, Stand, TreeTags, Variant};
@@ -36,6 +37,10 @@ const DRY_EXTRAS: [(&str, f64); 3] = [("phoenix", 25.0), ("ficus", 15.0), ("neri
 
 type Sizes = [(u8, f64)];
 const FOREST_SIZES: &Sizes = &[(3, 50.0), (2, 35.0), (1, 15.0)];
+/// Needleleaved trees become pines in the last this many real metres below the size line ...
+const PINE_FROM_REAL_M: f64 = 500.0;
+/// ... with a chance that rises evenly to this at the line.
+const PINE_AT_LINE: f64 = 0.8;
 const EDGE_TREE_SIZES: &Sizes = &[(2, 50.0), (1, 50.0)];
 const BUSH_SIZES: &Sizes = &[(1, 60.0), (2, 40.0)];
 const ONE: &Sizes = &[(1, 1.0)];
@@ -403,7 +408,27 @@ struct Flags {
     wet: bool,
     /// The largest size class of a tree (3: no limit): young growth on earthwork and the tree line limit it.
     cap: u8,
+    /// A tree of size 3 that the size line forbids becomes one of size 2 (the alpine profile; measured density design
+    /// 10), so that the other sizes keep their shares.
+    demote: bool,
 }
+
+/// `flags` without a limit on the size.
+fn uncut(flags: Flags) -> Flags {
+    Flags {
+        cap: 3,
+        demote: false,
+        ..flags
+    }
+}
+
+/// The cap and the demotion as one number, for the keys of the tables: 4 is a cap of 2 with demotion.
+fn cap_code(flags: Flags) -> u8 {
+    if flags.demote { 4 } else { flags.cap }
+}
+
+/// The caps and demotions a place can have.
+const CAPS: [(u8, bool); 4] = [(3, false), (2, false), (2, true), (1, false)];
 
 /// The candidates of an attempt: per size class its weight and, per species prefix, the weight and the models.
 struct Table {
@@ -420,6 +445,16 @@ impl Table {
         } else {
             ANY_SIZE.to_vec()
         };
+        if flags.demote && spec.kind == Kind::Tree {
+            // the big trees become middle ones: the weight of size 3 goes to size 2
+            if let Some(big) = sizes.iter().position(|s| s.0 == 3) {
+                let (_, weight) = sizes.remove(big);
+                match sizes.iter_mut().find(|s| s.0 == 2) {
+                    Some(middle) => middle.1 += weight,
+                    None => sizes.insert(big, (2, weight)),
+                }
+            }
+        }
         if flags.cap < 3 && spec.kind == Kind::Tree {
             sizes.retain(|s| s.0 <= flags.cap);
             if sizes.is_empty() {
@@ -574,7 +609,7 @@ fn key(recipe: Recipe, band: Option<usize>, leaf: Option<Leaf>, flags: Flags, ke
         leaf_code(recipe.leaf(leaf)),
         flags.snowy,
         flags.wet,
-        if recipe.is_tree() { flags.cap } else { 3 },
+        if recipe.is_tree() { cap_code(flags) } else { 3 },
         keep.0,
     )
 }
@@ -663,12 +698,13 @@ impl ModelCache {
                 for leaf in [None, Some(Leaf::Broadleaved), Some(Leaf::Needleleaved)] {
                     for snowy in [false, climate == Climate::Cold] {
                         for wetness in [false, matters] {
-                            for cap in [3, 2, 1] {
+                            for (cap, demote) in CAPS {
                                 for keep in ATTEMPTS {
                                     let flags = Flags {
                                         snowy,
                                         wet: wetness,
                                         cap,
+                                        demote,
                                     };
                                     tables
                                         .entry(key(recipe, band, leaf, flags, keep))
@@ -758,11 +794,12 @@ fn species_tables(input: &VegetationInput<'_>) -> SpeciesTables {
     for (name, &n) in &names {
         for leaf in leaves {
             for &wet in wets {
-                for cap in [3, 2, 1] {
+                for (cap, demote) in CAPS {
                     let flags = Flags {
                         snowy: false,
                         wet,
                         cap,
+                        demote,
                     };
                     for grown in Grown::ALL {
                         let any = has_model(
@@ -791,7 +828,7 @@ fn species_tables(input: &VegetationInput<'_>) -> SpeciesTables {
                                             leaf_code(leaf),
                                             snowy,
                                             wet,
-                                            cap,
+                                            cap_code(flags),
                                             keep.0,
                                         ))
                                         .or_insert_with(OnceLock::new);
@@ -853,6 +890,7 @@ pub(in crate::vegetation) fn has_tree_model(
         snowy: false,
         wet: false,
         cap: 3,
+        demote: false,
     };
     has_model(
         climate,
@@ -923,6 +961,9 @@ struct Ctx<'a> {
     osm_leaf: Option<Leaf>,
     /// The place lies in a dense stand of the forest (design 9.6).
     stand: bool,
+    /// The only limit on the size of a tree here is the chance of the size line (250 to 800 m below it): a species
+    /// that has no smaller model keeps its big one.
+    big_by_chance: bool,
 }
 
 impl<'a> Ctx<'a> {
@@ -933,12 +974,22 @@ impl<'a> Ctx<'a> {
     ) -> Ctx<'a> {
         let site = site(input, at);
         let climate = input.project.climate;
-        let line = tree_line_at(
-            input.bands,
-            Wander::of(input.project).profile,
-            site.effective_m,
-        );
+        let line = super::size_tree_line(input, site.effective_m);
+        // between the limits of the size line a tree of size 3 may stand by a chance of its place
+        let big = line.max_size >= 3
+            && place_roll(input.project.vegetation.seed, "big_tree", at) < line.big_chance;
+        let line_cap = if line.max_size >= 3 && !big {
+            2
+        } else {
+            line.max_size
+        };
+        let cap = line_cap.min(if young_growth_only(input, at) { 2 } else { 3 });
+        // (the other profiles have no chance, and their forbidden big trees are cut away)
+        let demote = cap == 2
+            && line_cap == 2
+            && Wander::of(input.project).profile == TreeLineProfile::Alpine;
         Ctx {
+            big_by_chance: line.max_size >= 3 && !big && !young_growth_only(input, at),
             stand: in_forest_stand(input, site, at),
             input,
             cache,
@@ -948,9 +999,8 @@ impl<'a> Ctx<'a> {
                 snowy: climate == Climate::Cold
                     && input.surfaces.at(at.0, at.1) == SurfaceClass::Snow,
                 wet: false,
-                cap: line
-                    .max_size
-                    .min(if young_growth_only(input, at) { 2 } else { 3 }),
+                cap,
+                demote,
             },
             osm_leaf: input.forest.osm_leaf(at),
         }
@@ -1031,14 +1081,25 @@ impl<'a> Ctx<'a> {
             wet: self.input.project.climate == Climate::Dry && near_wet(self.input, at),
             ..self.flags
         };
-        ATTEMPTS
-            .iter()
-            .take(SPECIES_ATTEMPTS)
-            .find_map(|&keep| Table::build(self.input, &spec, flags, keep).pick(r))
+        let pick = |flags: Flags| {
+            ATTEMPTS
+                .iter()
+                .take(SPECIES_ATTEMPTS)
+                .find_map(|&keep| Table::build(self.input, &spec, flags, keep).pick(r))
+        };
+        pick(flags).or_else(|| self.big_by_chance.then(|| pick(uncut(flags))).flatten())
     }
 }
 
 impl Ctx<'_> {
+    /// Whether one of the species `names` can be planted here: it has a model of the leaf type, whatever its size. A
+    /// name without one (`Abies alba`) counts as no name, as it does for the planting.
+    fn any_usable(&self, names: &[String], leaf: Option<Leaf>, grown: Grown) -> bool {
+        names
+            .iter()
+            .any(|name| self.has(name, leaf, uncut(self.flags), grown))
+    }
+
     /// Whether the species `name` has a model here (see [`has_model`]).
     fn has(&self, name: &str, leaf: Option<Leaf>, flags: Flags, grown: Grown) -> bool {
         let cached = self.cache.and_then(|c| {
@@ -1092,7 +1153,7 @@ impl Ctx<'_> {
                     leaf_code(leaf),
                     flags.snowy,
                     flags.wet,
-                    flags.cap,
+                    cap_code(flags),
                     keep.0,
                 ))
             });
@@ -1142,7 +1203,7 @@ impl Ctx<'_> {
         // The species is drawn from the list that the size cap of the place does not cut (earthwork, the tree line),
         // so that a stand keeps its main species where the cap changes; a species with no model that fits the cap
         // falls back to the draw over the species that have one.
-        let free = Flags { cap: 3, ..flags };
+        let free = uncut(flags);
         let pick = |flags: Flags, r: f64| -> Option<(String, f64)> {
             let weights = stand_weights(&stand, &species, input.forest.osm_species(at), |n| {
                 self.has(n, leaf, flags, grown)
@@ -1154,9 +1215,15 @@ impl Ctx<'_> {
         };
         if flags.cap < 3
             && let Some((name, r2)) = pick(free, r)
-            && let Some(model) = self.species_model(&name, grown, age, leaf, flags, r2)
         {
-            return Some(model);
+            if let Some(model) = self.species_model(&name, grown, age, leaf, flags, r2) {
+                return Some(model);
+            }
+            if self.big_by_chance
+                && let Some(model) = self.species_model(&name, grown, age, leaf, free, r2)
+            {
+                return Some(model);
+            }
         }
         let (name, r) = pick(flags, r)?;
         self.species_model(&name, grown, age, leaf, flags, r)
@@ -1415,7 +1482,7 @@ pub(super) fn choose(
         .unwrap_or((preset.id.as_str(), ""));
     let ctx = Ctx::new(input, cache, at);
     let leaf = ctx.osm_leaf;
-    match base {
+    let model = match base {
         "forest" if preset.crowns => ctx.grown(false, at, r),
         "forest" => ctx.recipe(ctx.in_stand(Recipe::Forest), leaf, at, r),
         "undergrowth" => ctx.recipe(ctx.in_stand(Recipe::Undergrowth), leaf, at, r),
@@ -1452,7 +1519,72 @@ pub(super) fn choose(
         "riparian" => ctx.recipe(Recipe::Riparian, None, at, r),
         "dwarf_pine" => dwarf_pine(&ctx, base_is_thicket(preset), at, r),
         _ => None,
+    };
+    let edge = base == "forest_edge";
+    // (only a mapped tree or row names a species after the `/`: the belt's fills name their kind there)
+    let tagged = if matches!(base, "single_tree" | "tree_row") {
+        parse_suffix(suffix)
+    } else {
+        (Vec::new(), None)
+    };
+    model.map(|model| pine_high(&ctx, &tagged, edge, at, model))
+}
+
+/// Pine high, spruce low (measured density design 10): on a temperate map with the alpine profile and the default
+/// bands, a needleleaved tree in the last [`PINE_FROM_REAL_M`] below the size line becomes a pine
+/// ([`DWARF_PINE_SPECIES`]) of its size, stand and variant, with a chance that rises evenly from 0 to
+/// [`PINE_AT_LINE`] at the line. A species that OpenStreetMap names, for the forest area or the tree itself (`tagged`:
+/// the names and the leaf type of a mapped tree or row), wins where it can be planted, and a model without a pine of
+/// its kind stays.
+fn pine_high(
+    ctx: &Ctx<'_>,
+    tagged: &(Vec<String>, Option<Leaf>),
+    edge: bool,
+    at: (f64, f64),
+    model: String,
+) -> String {
+    let input = ctx.input;
+    let project = input.project;
+    if project.climate != Climate::Temperate
+        || Wander::of(project).profile != TreeLineProfile::Alpine
+        || !project.vegetation.bands.is_empty()
+    {
+        return model;
     }
+    let below = super::below_size_line_m(input, ctx.site.effective_m);
+    let chance = PINE_AT_LINE * ((PINE_FROM_REAL_M - below) / PINE_FROM_REAL_M).clamp(0.0, 1.0);
+    let seed = project.vegetation.seed;
+    let grown = if edge { Grown::Edge } else { Grown::Forest };
+    if place_roll(seed, "pine", at) >= chance
+        || ctx.any_usable(&tagged.0, tagged.1.or(ctx.osm_leaf), grown)
+        || ctx.any_usable(input.forest.osm_species(at), ctx.osm_leaf, grown)
+    {
+        return model;
+    }
+    let Some(own) = input.tags.get(&model.to_lowercase()).filter(|t| {
+        t.kind == Kind::Tree && t.leaf == Leaf::Needleleaved && !t.species.starts_with("pinus")
+    }) else {
+        return model;
+    };
+    let pines: Vec<&String> = input
+        .tags
+        .iter()
+        .filter(|(name, t)| {
+            t.kind == Kind::Tree
+                && t.species == DWARF_PINE_SPECIES
+                && t.size == own.size
+                && t.stand == own.stand
+                && t.variant == own.variant
+                && t.climate.contains(&project.climate)
+                && (!edge || crown_fits(input.crowns, name, Some(EDGE_CROWN_MAX_M)))
+        })
+        .map(|(name, _)| name)
+        .collect();
+    let picked = pines.get(index_below(
+        place_roll(seed, "pine_model", at),
+        pines.len().max(1),
+    ));
+    picked.map_or(model, |name| (*name).clone())
 }
 
 /// A bush of scrub (design 9.7), by the altitude band at the place: none above the last band; in a belt of bushes the

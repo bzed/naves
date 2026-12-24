@@ -29,15 +29,15 @@ use crate::surround::{
     follow_line, follow_point,
 };
 use crate::vegetation::bands::{
-    Band, DWARF_PINE_SPECIES, StandRule, TreeLineProfile, Wander, band_index_for,
+    Band, DWARF_PINE_SPECIES, StandRule, TreeLine, TreeLineProfile, Wander, band_index_for,
     belt_may_hold_between, clump_noise, clumped_factor, density_variation_factor,
-    edge_shift_real_m, effective_height_m, effective_margin_m, faces_away_from_sun, has_trees,
-    horizontal, in_dense_stand, in_dwarf_patch, in_edge_clump, is_belt, position_roll,
-    tree_line_at, tree_line_m, unit_of,
+    dwarf_patch_depth_real_m, edge_shift_real_m, effective_height_m, effective_margin_m,
+    faces_away_from_sun, has_trees, horizontal, in_dense_stand, in_dwarf_patch, in_edge_clump,
+    is_belt, position_roll, size_line_m, tree_line_at, tree_line_m, unit_of,
 };
 use crate::vegetation::forest::Forest;
 use crate::vegetation::measured::{self, MeasuredCover, spacing_for_cover};
-use crate::vegetation::stands::{self, CLOSEST};
+use crate::vegetation::stands::{self, CLOSEST, PATCH_FACTOR_MAX};
 use crate::vegetation::tags::{Kind as PlantKind, Leaf, Stand, TreeTags};
 
 /// Rows of an orchard are this far apart (map metres, design 5.5); the distance in a row is the preset's spacing.
@@ -69,6 +69,9 @@ const GROUP_POINT_BELOW_M2: f64 = 100.0;
 const GROUP_FACTOR: f64 = 2.0;
 /// The least distance between two trees of the forest and of the tree groups (map metres, design 9.9).
 const CROWNED_SPACING_M: f64 = 3.0;
+/// The least distance between two trees where only trees of size 1 may stand (alpine profile): their crowns are too
+/// small to cover the ground 3 m apart.
+const SMALL_SPACING_M: f64 = 2.0;
 
 /// The density of a forest and its tree groups under `climate`, as a part of the temperate one. The numbers are the
 /// trees per hectare of design 5.5 that crown spacing replaced: 250 temperate, 200 cold (200/250 = 0.8) and 120 dry
@@ -406,6 +409,20 @@ impl Builder<'_, '_> {
                     self.out.extra_presets.insert(key.to_owned(), thicket);
                 }
                 self.out.areas.push(belt_area(key));
+            }
+            // the plants of the patches have a fill of their own, at 2.4 to 4.8 times the density of the belt
+            // (measured density design 10), so that the single trees of the Kampfzone and the thickets stay as they are
+            if let Some(base) = self.base.get("dwarf_pine") {
+                let mut patch = base.clone();
+                PATCH_PRESET.clone_into(&mut patch.id);
+                // the most plants of a patch (4.8 times) need this spacing; the plants may stand in one another
+                patch.spacing_m = (base.spacing_m / PATCH_FACTOR_MAX.sqrt())
+                    .max(crate::fill::poisson::MIN_SPACING_M);
+                patch.density_per_ha = base.density_per_ha * PATCH_FACTOR_MAX;
+                self.out
+                    .extra_presets
+                    .insert(PATCH_PRESET.to_owned(), patch);
+                self.out.areas.push(belt_area(PATCH_PRESET));
             }
         }
         if has_class(self.input.surfaces, SurfaceClass::Scrub) {
@@ -750,6 +767,13 @@ pub(super) const KAMPF_TREE_SHARE: f64 = 0.04;
 const DWARF_TREE_SCALE: f64 = 0.6;
 /// The key of the preset of the belt's closed thickets: the dwarf-pine preset with the spacing of a hedge.
 pub(super) const THICKET_PRESET: &str = "dwarf_pine/thicket";
+/// The key of the preset of the belt's patches: the dwarf-pine preset with the spacing and the density of the
+/// largest factor of a patch (4.8).
+const PATCH_PRESET: &str = "dwarf_pine/patch";
+/// The plants of a patch thin over this many real metres towards its edge ...
+const PATCH_FRINGE_REAL_M: f64 = 15.0;
+/// ... down to this chance of a plant at the edge.
+const PATCH_EDGE_CHANCE: f64 = 0.2;
 /// The scale of the plants of a closed thicket (design 9.7): the bush models are too small to read as a thicket.
 const THICKET_SCALE: (f64, f64) = (1.4, 1.8);
 /// The scale of the plants of a thicket for the scale `patch` of the belt's plants (a `[[fill]] dwarf_pine` may set
@@ -848,6 +872,22 @@ fn near_tree_line(project: &Project, bands: &[Band], site: Site) -> bool {
     tree_line_m(bands).is_some_and(|top| top - site.effective_m < thin_over)
 }
 
+/// The effect of the tree line on the size and the scale of a tree at an effective height: on the alpine profile
+/// that of the size line ([`size_line_m`], measured density design 10), else that of the tree line of the bands.
+pub(super) fn size_tree_line(input: &VegetationInput<'_>, effective_m: f64) -> TreeLine {
+    let profile = Wander::of(input.project).profile;
+    if profile != TreeLineProfile::Alpine {
+        return tree_line_at(input.bands, profile, effective_m);
+    }
+    TreeLine::below_for(profile, below_size_line_m(input, effective_m))
+}
+
+/// How far an effective height lies below the size line, real metres (negative above it); infinite without a line.
+pub(super) fn below_size_line_m(input: &VegetationInput<'_>, effective_m: f64) -> f64 {
+    let highest = input.measured.and_then(MeasuredCover::highest_trees_m);
+    size_line_m(input.bands, highest).map_or(f64::INFINITY, |line| line - effective_m)
+}
+
 /// The measured cover of the belt at `at` (measured density design 5.5); `None` where its noise decides.
 fn belt_cover(input: &VegetationInput<'_>, at: (f64, f64), effective_m: f64) -> Option<f64> {
     input.measured?.belt_cover(input.project, at, effective_m)
@@ -856,14 +896,29 @@ fn belt_cover(input: &VegetationInput<'_>, at: (f64, f64), effective_m: f64) -> 
 /// Whether `at`, of the effective height `effective_m`, lies in a patch of the dwarf-pine belt: the patches cover the
 /// measured share of the ground where there is one, else the profile's.
 pub(super) fn in_patch(input: &VegetationInput<'_>, at: (f64, f64), effective_m: f64) -> bool {
-    let cover = belt_cover(input, at, effective_m)
-        .unwrap_or_else(|| Wander::of(input.project).profile.data().patch_cover);
     in_dwarf_patch(
         input.project.vegetation.seed,
         &input.project.scale,
-        cover,
+        patch_cover(input, at, effective_m),
         at,
     )
+}
+
+fn patch_cover(input: &VegetationInput<'_>, at: (f64, f64), effective_m: f64) -> f64 {
+    belt_cover(input, at, effective_m)
+        .unwrap_or_else(|| Wander::of(input.project).profile.data().patch_cover)
+}
+
+/// The chance of a plant of a patch at `at` by how near the patch's edge it is: 1 from [`PATCH_FRINGE_REAL_M`] inside,
+/// falling evenly to [`PATCH_EDGE_CHANCE`] at the edge, so that a patch does not end in a hard line at bare ground.
+fn patch_fringe(input: &VegetationInput<'_>, at: (f64, f64), effective_m: f64) -> f64 {
+    let depth = dwarf_patch_depth_real_m(
+        input.project.vegetation.seed,
+        &input.project.scale,
+        patch_cover(input, at, effective_m),
+        at,
+    );
+    PATCH_EDGE_CHANCE + (1.0 - PATCH_EDGE_CHANCE) * (depth / PATCH_FRINGE_REAL_M).clamp(0.0, 1.0)
 }
 
 /// Whether `at` lies in a dense stand of the profile (design 9.6), without regard to the height.
@@ -937,15 +992,16 @@ pub(super) fn stand_key_of_place(
     stands::stand_key(project.vegetation.seed, &project.scale, wood, at)
 }
 
-/// The measured cover that the default forest follows at `at` (measured density design 5.4), at least 10 % unless
-/// the place is near or above the tree line; `None` where the density is random (no file, no measurement, or a
+/// The measured cover that the default forest follows at `at` (measured density design 5.4), at least 10 % near the
+/// edge of the outline (25 m real) unless the place is near or above the tree line; `None` where the density is random (no file, no measurement, or a
 /// `[[fill]]` of `forest` in the project).
 fn measured_cover(input: &VegetationInput<'_>, at: (f64, f64)) -> Option<f64> {
     if !crowned(input, "forest") {
         return None;
     }
     let cover = input.measured?.forest_cover(at)?;
-    Some(measured::floored(cover, || {
+    let inside = input.forest.signed_edge_m(at) / horizontal(&input.project.scale);
+    Some(measured::floored(cover, inside, || {
         near_tree_line(input.project, input.bands, site(input, at))
     }))
 }
@@ -980,10 +1036,19 @@ fn spacing_at(input: &VegetationInput<'_>, key: &str, at: (f64, f64)) -> StandSp
     } else {
         thinned()
     };
+    let small_only = Wander::of(input.project).profile == TreeLineProfile::Alpine
+        && size_tree_line(input, site(input, at).effective_m).max_size == 1;
     StandSpacing {
+        least_m: small_only.then_some(SMALL_SPACING_M),
         key: stand.key,
         closeness,
         measured: measured.is_some(),
+        // where the cover is measured, smaller trees towards the size line stand closer (design 10)
+        shrink: if measured.is_some() {
+            size_tree_line(input, site(input, at).effective_m).scale
+        } else {
+            1.0
+        },
     }
 }
 
@@ -1211,10 +1276,19 @@ fn belt_ground(input: &VegetationInput<'_>, class: SurfaceClass, at: (f64, f64))
         || (tundra && class == SurfaceClass::Snow)
 }
 
-/// The share of the dwarf-pine belt that stays at `at`: in a patch of a band with bushes and no trees all of it
-/// (on the ground of [`belt_ground`] only), outside the patches only the single small trees of the Kampfzone. Where
-/// the belt has a closed thicket (`thicket`: the fill with the spacing of a hedge) the thicket takes the place of the patch.
-fn dwarf_pine_share(input: &VegetationInput<'_>, thicket: bool, at: (f64, f64)) -> f64 {
+/// Which of the fills of the dwarf-pine belt asks: the single trees of the Kampfzone, the patches or the thickets.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BeltFill {
+    Singles,
+    Patches,
+    Thickets,
+}
+
+/// The share of a fill of the dwarf-pine belt that stays at `at`, in a band with bushes and no trees and on the ground
+/// of [`belt_ground`] only. The thickets take all their candidates where the belt has a closed thicket; the patches
+/// take the factor of their place (2.4 to 4.8, measured density design 10) out of 4.8 in a patch outside a thicket; the
+/// singles stand outside both, in the Kampfzone.
+fn dwarf_pine_share(input: &VegetationInput<'_>, fill: BeltFill, at: (f64, f64)) -> f64 {
     let site = site(input, at);
     if !site
         .band
@@ -1224,17 +1298,18 @@ fn dwarf_pine_share(input: &VegetationInput<'_>, thicket: bool, at: (f64, f64)) 
     {
         return 0.0;
     }
-    let in_thicket = in_thicket(input, at, site.effective_m);
-    if thicket {
-        f64::from(in_thicket)
-    } else if in_thicket {
-        0.0
-    } else if in_patch(input, at, site.effective_m) {
-        1.0
-    } else if in_kampfzone(input, site) {
-        KAMPF_TREE_ACCEPT
-    } else {
-        0.0
+    if in_thicket(input, at, site.effective_m) {
+        return f64::from(fill == BeltFill::Thickets);
+    }
+    let patch = in_patch(input, at, site.effective_m);
+    match fill {
+        BeltFill::Patches if patch => {
+            stands::patch_factor(input.project.vegetation.seed, &input.project.scale, at)
+                / PATCH_FACTOR_MAX
+                * patch_fringe(input, at, site.effective_m)
+        }
+        BeltFill::Singles if !patch && in_kampfzone(input, site) => KAMPF_TREE_ACCEPT,
+        _ => 0.0,
     }
 }
 
@@ -1248,8 +1323,9 @@ fn dwarf_pine_share(input: &VegetationInput<'_>, thicket: bool, at: (f64, f64)) 
 /// to 10 m inside, linear to 0 at 18 m, times the band; `undergrowth`: from the outline inward (outside the forest
 /// cells on grass and meadow only);
 /// `scrub`: on scrub ground; `corridor_scrub`: where forest lies on or within 20 m of the strip; `riparian`: outside
-/// forest; `tree_group` and `park`: where the band has trees; `dwarf_pine`: in the patches of a belt of bushes (and a few
-/// single trees in its lowest 100 m).
+/// forest; `tree_group` and `park`: where the band has trees; `dwarf_pine`: the few single trees in the lowest 100 m of a belt
+/// of bushes, `dwarf_pine/patch` in its patches (a half to all of the candidates, see the factor of the patch),
+/// `dwarf_pine/thicket` in its thickets.
 #[must_use]
 pub fn share_at(input: &VegetationInput<'_>, preset: &str, at: (f64, f64)) -> f64 {
     let base = preset.split('/').next().unwrap_or(preset);
@@ -1312,7 +1388,14 @@ pub fn share_at(input: &VegetationInput<'_>, preset: &str, at: (f64, f64)) -> f6
                 .fold(0.0, f64::max)
         }
         "riparian" => 1.0 - forest.share(at),
-        "dwarf_pine" => dwarf_pine_share(input, preset.ends_with("/thicket"), at),
+        "dwarf_pine" => {
+            let fill = match preset {
+                THICKET_PRESET => BeltFill::Thickets,
+                PATCH_PRESET => BeltFill::Patches,
+                _ => BeltFill::Singles,
+            };
+            dwarf_pine_share(input, fill, at)
+        }
         "tree_group" => {
             let varied = if crowned(input, "tree_group") {
                 1.0
@@ -1454,12 +1537,7 @@ pub fn place_fills(
             // (another tree in a belt of bushes, a mapped one in the Kampfzone, has the scale of the tree line)
             DWARF_TREE_SCALE
         } else {
-            tree_line_at(
-                input.bands,
-                Wander::of(input.project).profile,
-                site(input, (o.x, o.y)).effective_m,
-            )
-            .scale
+            size_tree_line(input, site(input, (o.x, o.y)).effective_m).scale
         };
     }
     // no crown over a power line (power line design 5.7): by the model and the size the tree has in the end

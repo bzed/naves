@@ -2383,7 +2383,8 @@ fn above_the_tree_line_only_dwarf_pine_patches() {
     let (y0, y1) = ((2100.0 - 1900.0) / 0.9, (2250.0 - 1900.0) / 0.9);
     let total = 50.0 * (y1 - y0) / 10.0;
     let share = cells.len() as f64 / total;
-    assert!((0.15..0.8).contains(&share), "{share} of the cells");
+    // (the patches hold 2.4 to 4.8 times the plants, so that hardly a cell of a patch is without one)
+    assert!((0.15..0.9).contains(&share), "{share} of the cells");
 }
 
 #[test]
@@ -2599,7 +2600,11 @@ fn the_belt_is_drawn_only_in_tiles_that_can_reach_it() {
     let v = forest_on(northward(1900.0, 0.9));
     let fills = vegetation_fills(&v.input());
     let belt = belt_areas(&fills);
-    assert_eq!(belt.len(), 2, "the patches and the thickets");
+    assert_eq!(
+        belt.len(),
+        3,
+        "the single trees, the patches and the thickets"
+    );
     for area in &belt {
         let tiles = area.tiles.as_ref().unwrap();
         assert!(
@@ -2910,9 +2915,27 @@ fn outside_stands_the_forest_still_thins() {
         zone && !stand && eff(&v, at) < 1960.0
     };
     let low = |at: (f64, f64)| (1560.0..1700.0).contains(&eff(&v, at)) && at.1 > 130.0;
-    let (thin, _) = per_m2(&forest, &open, area);
-    let (full, _) = per_m2(&forest, &low, area);
-    assert!(thin < 0.8 * full, "{thin} per m2 in the open, {full} below");
+    // the thinning is in the share of the places that keep a tree: the number of trees says nothing, as the small ones
+    // near the line stand much closer
+    let input = v.input();
+    let share = |wanted: &dyn Fn((f64, f64)) -> bool| {
+        let shares: Vec<f64> = (0..60_u32)
+            .flat_map(|i| {
+                (0..160_u32).map(move |j| (200.0 + f64::from(i) * 10.0, 100.0 + f64::from(j) * 5.0))
+            })
+            .filter(|&at| wanted(at))
+            .map(|at| share_at(&input, "forest", at))
+            .collect();
+        assert!(shares.len() > 100, "{}", shares.len());
+        shares.iter().sum::<f64>() / shares.len() as f64
+    };
+    let (thin, full) = (share(&open), share(&low));
+    assert!(
+        thin < 0.75 * full,
+        "a share of {thin} in the open, {full} below"
+    );
+    // and there are still trees there
+    assert!(per_m2(&forest, &open, area).0 > 0.0);
 }
 
 /// A project with one band of `fagus` and `picea` up to 1500 m and nothing above.
@@ -3222,10 +3245,10 @@ fn the_belt_has_closed_thickets() {
     let (patchy, patch_area) = per_m2(&belt, &patch, area);
     assert!(thicket_area > 100_000.0 && patch_area > 100_000.0);
     assert!(
-        thicket > 2.0 * patchy,
+        thicket > 1.2 * patchy,
         "{thicket} per m2 in thickets, {patchy} in patches"
     );
-    // the plants of a thicket touch: closer than the 2.5 m of the patches
+    // the plants of a thicket touch: closer than the 2.5 m of the belt
     let thicket_plants: Vec<_> = belt
         .iter()
         .filter(|o| o.id.feature.starts_with("dwarf_pine/thicket"))
@@ -3238,14 +3261,15 @@ fn the_belt_has_closed_thickets() {
             .any(|b| (a.x - b.x).hypot(a.y - b.y) < 2.4)
     });
     assert!(close, "no two plants of a thicket within 2.4 m");
-    // the patches keep their own spacing
+    // the patches keep their own spacing: less than half the belt's, for up to 4.8 times the plants
     let plain: Vec<_> = belt
         .iter()
-        .filter(|o| !o.id.feature.starts_with("dwarf_pine/thicket"))
+        .filter(|o| o.id.feature.starts_with("dwarf_pine/patch"))
         .collect();
+    assert!(plain.len() > 1000, "{}", plain.len());
     for (i, a) in plain.iter().enumerate().take(300) {
         for b in plain[i + 1..].iter().take(300) {
-            assert!((a.x - b.x).hypot(a.y - b.y) >= 2.5 - 1e-6);
+            assert!((a.x - b.x).hypot(a.y - b.y) >= 1.14 - 1e-6);
         }
     }
     // a belt without stands (a boreal one) has no thicket fill
@@ -3577,7 +3601,7 @@ fn outside_belt_stands_nothing_changes() {
     assert!((all["dwarf_pine"].spacing_m - 2.5).abs() < 1e-9);
     assert_eq!(all["dwarf_pine"].scale, (0.9, 1.1));
     assert!((all["hedge"].spacing_m - 1.5).abs() < 1e-9);
-    // the patches of the belt: scale 0.9 to 1.1 and the spacing of 2.5 m
+    // the patches of the belt: scale 0.9 to 1.1 and a spacing of 2.5 m divided by the root of 4.8
     let v = forest_on(northward(2150.0, 0.0));
     let objects = corner(&v);
     let patches: Vec<_> = of(&objects, "dwarf_pine")
@@ -3592,7 +3616,7 @@ fn outside_belt_stands_nothing_changes() {
     }
     for (i, a) in patches.iter().enumerate().take(300) {
         for b in patches[i + 1..].iter().take(300) {
-            assert!((a.x - b.x).hypot(a.y - b.y) >= 2.5 - 1e-6);
+            assert!((a.x - b.x).hypot(a.y - b.y) >= 1.14 - 1e-6);
         }
     }
 }
@@ -6642,4 +6666,28 @@ fn the_crown_rule_takes_edge_trees() {
 #[test]
 fn the_crown_rule_takes_scrub_trees() {
     crown_rule_holds_for(scrub_on(northward(900.0, 0.3)), "scrub");
+}
+
+#[test]
+fn a_species_without_a_smaller_model_stays_big_until_250_m_below_the_line() {
+    // black poplars come in size 3 only; the tree line of the bands is at 2000 m
+    let trees = |real_m: f32| {
+        let mut v = tagged_forest(stand_project(0.5), &[("species", "Populus nigra")]);
+        v.hm = flat_sized(1000.0);
+        v.hm.h.iter_mut().for_each(|h| *h = real_m);
+        let objects = v.run(300.0, 300.0, 700.0, 700.0);
+        let trees = forest_trees(&objects, 300.0, 700.0);
+        assert!(trees.len() > 200, "{} trees at {real_m} m", trees.len());
+        (
+            species_share(&v, &trees, "populusnigra"),
+            trees.iter().filter(|o| v.tag(o).size == 3).count(),
+        )
+    };
+    let (far, _) = trees(700.0);
+    assert!(far > 0.7, "{far}");
+    // 525 m below the line, where half of the big trees of other species become middle ones
+    let (half, _) = trees(1475.0);
+    assert!((half - far).abs() < 0.05, "{half} instead of {far}");
+    // 175 m below it no big tree stands, whatever the species
+    assert_eq!(trees(1825.0).1, 0);
 }

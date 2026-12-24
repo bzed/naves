@@ -43,8 +43,13 @@ pub struct ProfileData {
     pub thin_over_m: f64,
     /// The factor on the density at the tree line (the density falls to it).
     pub thin_floor: f64,
-    /// No tree of size 3 stands within this many metres below the tree line.
+    /// No tree of size 3 stands within this many metres below the line that sizes follow.
     pub no_big_trees_m: f64,
+    /// From this many metres below that line every tree of size 3 may stand; between it and
+    /// [`ProfileData::no_big_trees_m`] the chance rises evenly from 0 to 1. Not above `no_big_trees_m` for a step.
+    pub big_trees_full_m: f64,
+    /// Only trees of size 1 stand within this many metres below that line.
+    pub small_only_m: f64,
     /// The depth of the belt of bushes above the tree line in the default bands (real metres).
     pub belt_m: f64,
     /// The bush species prefixes and shares of the belt in the default bands.
@@ -101,7 +106,9 @@ impl TreeLineProfile {
                 aspect_m: 80.0,
                 thin_over_m: 250.0,
                 thin_floor: 0.3,
-                no_big_trees_m: 150.0,
+                no_big_trees_m: 250.0,
+                big_trees_full_m: 800.0,
+                small_only_m: 200.0,
                 belt_m: 300.0,
                 belt_bushes: &[("picea", 100.0)],
                 kampfzone_m: 100.0,
@@ -118,6 +125,8 @@ impl TreeLineProfile {
                 thin_over_m: 150.0,
                 thin_floor: 0.3,
                 no_big_trees_m: 150.0,
+                big_trees_full_m: 150.0,
+                small_only_m: 50.0,
                 belt_m: 150.0,
                 belt_bushes: &[("betula", 50.0), ("picea", 50.0)],
                 kampfzone_m: 0.0,
@@ -134,6 +143,8 @@ impl TreeLineProfile {
                 thin_over_m: 300.0,
                 thin_floor: 0.2,
                 no_big_trees_m: 150.0,
+                big_trees_full_m: 150.0,
+                small_only_m: 50.0,
                 belt_m: 200.0,
                 // the band has no bushes: its belt takes the small models of its trees (design 9.5)
                 belt_bushes: &[("pinus", 70.0), ("olea", 30.0)],
@@ -318,6 +329,8 @@ pub struct TreeLine {
     pub factor_density: f64,
     /// The largest size class (1 to 3) of a tree.
     pub max_size: u8,
+    /// Where `max_size` is 3: the chance that a tree of size 3 may stand, 0 to 1; else 0.
+    pub big_chance: f64,
     /// Factor on the scale of a tree, 0.8 to 1.
     pub scale: f64,
 }
@@ -331,13 +344,14 @@ impl TreeLine {
 
     /// The effect `distance_m` below the tree line of `profile`: none from [`ProfileData::thin_over_m`] down (250 m
     /// alpine), then a smooth fall to [`ProfileData::thin_floor`] of the density (0.3) and 0.8 of the scale at the
-    /// line; no size 3 in the last [`ProfileData::no_big_trees_m`], size 1 in the last 50 m. A distance that is not
+    /// line; no size 3 in the last [`ProfileData::no_big_trees_m`], size 1 in the last [`ProfileData::small_only_m`],
+    /// and from there down to [`ProfileData::big_trees_full_m`] a rising chance of a size 3. A distance that is not
     /// above 0 (at or above the line) counts as 0, one that is not a number as far away.
     #[must_use]
     pub fn below_for(profile: TreeLineProfile, distance_m: f64) -> TreeLine {
         let data = profile.data();
         let d = if distance_m.is_nan() {
-            data.thin_over_m
+            f64::INFINITY
         } else {
             distance_m.max(0.0)
         };
@@ -345,12 +359,19 @@ impl TreeLine {
         let smooth = u * u * (3.0 - 2.0 * u);
         TreeLine {
             factor_density: data.thin_floor + (1.0 - data.thin_floor) * smooth,
-            max_size: if d < 50.0 {
+            max_size: if d < data.small_only_m {
                 1
             } else if d < data.no_big_trees_m {
                 2
             } else {
                 3
+            },
+            big_chance: if d < data.no_big_trees_m {
+                0.0
+            } else if data.big_trees_full_m > data.no_big_trees_m {
+                ((d - data.no_big_trees_m) / (data.big_trees_full_m - data.no_big_trees_m)).min(1.0)
+            } else {
+                1.0
             },
             scale: 0.8 + 0.2 * smooth,
         }
@@ -373,6 +394,14 @@ pub fn is_belt(band: &Band) -> bool {
 #[must_use]
 pub fn tree_line_m(bands: &[Band]) -> Option<f64> {
     bands.iter().rev().find(|b| has_trees(b)).map(|b| b.below_m)
+}
+
+/// The line that the sizes of the trees follow (measured density design 10): the highest trees of the data where they
+/// lie below the tree line of the bands, else that tree line; `None` without a band with trees.
+#[must_use]
+pub fn size_line_m(bands: &[Band], highest_trees_m: Option<f64>) -> Option<f64> {
+    let line = tree_line_m(bands)?;
+    Some(highest_trees_m.filter(|&h| h < line).unwrap_or(line))
 }
 
 /// The bands with the tree line at `line_m` and a belt of [`ASSUMED_BELT_REAL_M`] above it (measured density
@@ -412,7 +441,7 @@ pub fn with_tree_line(bands: &[Band], line_m: f64) -> Vec<Band> {
 #[must_use]
 pub fn tree_line_at(bands: &[Band], profile: TreeLineProfile, effective_m: f64) -> TreeLine {
     tree_line_m(bands).map_or_else(
-        || TreeLine::below_for(profile, profile.data().thin_over_m),
+        || TreeLine::below_for(profile, f64::INFINITY),
         |top| TreeLine::below_for(profile, top - effective_m),
     )
 }
@@ -639,10 +668,38 @@ fn exceeded_by(
 /// (real) with open ground between them; the patches cover the share `cover` of the ground (design 9.6).
 #[must_use]
 pub fn in_dwarf_patch(seed: u64, scale: &Scale, cover: f64, at: (f64, f64)) -> bool {
-    static SORTED: OnceLock<Vec<f64>> = OnceLock::new();
     let h = horizontal(scale);
-    patch_noise(seed, h, at) > exceeded_by(&SORTED, patch_noise, 24.0, cover)
+    patch_noise(seed, h, at) > patch_threshold(cover)
 }
+
+/// The value of the patch noise above which a place lies in a patch, so that the patches cover `cover` of the ground.
+fn patch_threshold(cover: f64) -> f64 {
+    static SORTED: OnceLock<Vec<f64>> = OnceLock::new();
+    exceeded_by(&SORTED, patch_noise, 24.0, cover)
+}
+
+/// About how far `at`, a place inside a patch of [`in_dwarf_patch`], lies from the patch's edge, in real metres: the
+/// noise's excess over the threshold divided by its slope at the place. An estimate, cheap and good near the edge;
+/// infinite without an edge (a cover of 1) or where the noise is flat.
+#[must_use]
+pub fn dwarf_patch_depth_real_m(seed: u64, scale: &Scale, cover: f64, at: (f64, f64)) -> f64 {
+    let h = horizontal(scale);
+    let step = PATCH_SLOPE_STEP_REAL_M * h;
+    let noise = |dx: f64, dy: f64| patch_noise(seed, h, (at.0 + dx, at.1 + dy));
+    let slope = (noise(step, 0.0) - noise(-step, 0.0)).hypot(noise(0.0, step) - noise(0.0, -step))
+        / (2.0 * PATCH_SLOPE_STEP_REAL_M);
+    let above = noise(0.0, 0.0) - patch_threshold(cover);
+    if above <= 0.0 {
+        0.0
+    } else if slope > 0.0 {
+        above / slope
+    } else {
+        f64::INFINITY
+    }
+}
+
+/// The half step of the slope of the patch noise, real metres.
+const PATCH_SLOPE_STEP_REAL_M: f64 = 2.0;
 
 /// Whether a place lies in a dense stand (design 9.6): a thresholded noise of stands of about 30 to 150 m (real)
 /// across, which cover the share `share` of the ground.
@@ -658,13 +715,18 @@ pub fn in_dense_stand(seed: u64, scale: &Scale, share: f64, at: (f64, f64)) -> b
 /// its choice of model agree on the band.
 #[must_use]
 pub fn position_roll(seed: u64, at: (f64, f64)) -> f64 {
+    place_roll(seed, "band_roll", at)
+}
+
+/// [`position_roll`] for another purpose: the same place gets an independent number for every `what`.
+pub(super) fn place_roll(seed: u64, what: &str, at: (f64, f64)) -> f64 {
     let fold = |v: f64| -> i32 {
         let bits = v.to_bits();
         let hi = u32::try_from(bits >> 32).unwrap_or(0);
         let lo = u32::try_from(bits & 0xffff_ffff).unwrap_or(0);
         i32::from_ne_bytes((hi ^ lo.rotate_left(7)).to_ne_bytes())
     };
-    unit_of(hash_of(seed, &["band_roll"], (fold(at.0), fold(at.1)), 0))
+    unit_of(hash_of(seed, &[what], (fold(at.0), fold(at.1)), 0))
 }
 
 /// How the ground around `at` faces: the cosine of the slope's direction towards the south (1 faces south, -1

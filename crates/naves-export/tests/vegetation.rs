@@ -1855,6 +1855,7 @@ fn the_report_says_what_was_measured() {
     let all = by["treecover/all.tif"].as_f64().unwrap();
     assert!((0.4..0.6).contains(&west), "{v}");
     assert!((west + all - 1.0).abs() < 0.01, "{v}");
+    assert_eq!(v.get("size_line_m"), Some(&serde_json::Value::Null));
     assert_eq!(by["treecover/far.tif"].as_f64(), Some(0.0), "{v}");
     assert_eq!(v.get("tree_limit_m"), Some(&serde_json::Value::Null));
     // and the trees follow it: 5 % (floored to 10 %) is far thinner than the random forest
@@ -1864,6 +1865,40 @@ fn the_report_says_what_was_measured() {
     let random = generate_with(&proj, &p, &env.tools(), on(), &quiet).unwrap();
     let before = random.vegetation_report.unwrap().by_fill["forest"];
     assert!(trees * 2 < before, "{trees} of {before}");
+}
+
+#[test]
+fn the_report_says_where_the_trees_get_small() {
+    // about 1770 m at the west edge to 2370 m at the east
+    let (_dir, env, proj, mut p) = setup_with(Opts {
+        slope: 0.6,
+        base_m: 1400.0,
+        ..Opts::default()
+    });
+    // trees up to about 1870 m, by a file that also counts low growth: the bands stay
+    let tree_top = (lon_of(150.0) - WEST) / 0.00005;
+    let mut entry = listed("eu.tif", "Free and open", false);
+    entry.low_growth = true;
+    let cover = cover_tiff(WEST, |c| if f64::from(c) < tree_top { 80 } else { 0 });
+    list_cover(&proj, &mut p, entry, &cover);
+    build_with(&proj, &env.tools(), on(), &quiet).unwrap();
+    let v = &report_of(&proj)["vegetation"];
+    assert_eq!(v.get("tree_limit_m"), Some(&serde_json::Value::Null));
+    let size_line = v["size_line_m"].as_f64().unwrap();
+    assert!((1850.0..2000.0).contains(&size_line), "{v}");
+}
+
+#[test]
+fn a_map_above_the_tree_line_is_warned_only_when_the_stage_runs() {
+    let (_dir, env, proj, p) = setup_with(Opts {
+        base_m: 2500.0,
+        ..Opts::default()
+    });
+    let said = |g: &Generated| g.warnings.iter().any(|w| w.contains("no forest"));
+    let with = generate_with(&proj, &p, &env.tools(), on(), &quiet).unwrap();
+    assert!(said(&with), "{:?}", with.warnings);
+    let without = generate_with(&proj, &p, &env.tools(), off(), &quiet).unwrap();
+    assert!(!said(&without), "{:?}", without.warnings);
 }
 
 /// Lists a non-commercial file, a CC BY 4.0 one and one that no place uses.

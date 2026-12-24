@@ -188,3 +188,21 @@ The lowest 64-frame window at sites 4 to 7 is 125 fps (site 7, eye); the four ne
     now; finer bands belong to the climate work.
 11. **Planted cover falls short on steep ground** (0.10 to 0.15) **and near a moved tree line** (0.085 at 3400 to
     3600 m, small crowns). *Recommendation:* accept; both come from rules that are meant to act.
+
+## The maintainer's answers (2026-12-23)
+
+1. The assumed belt stays at 30 %, after the pictures of the denser patches.
+2. Patches get two to four times the plants, random from patch to patch; pictures of it. Not urgent.
+3. Bare rock and grass above the forest is right for the example; around there it begins at about 1700 m.
+4. The 10 % floor: less can be right, above all in the middle of a forest. (Small conifers stand close, tall trees with
+   wide crowns stand loose.)
+5. EU 0 stays bare.
+6. The lower the ground, the larger the trees: pine in the higher parts, spruce in the lower ones.
+7. Trees get smaller over the last 250 m below the tree line, also where the data sets the density.
+8. No share-alike hint.
+9. A warning. The present bands are defined for Europe; a map outside Europe gets the warning also at the same heights,
+   because it needs other vegetation.
+10. One band up to 3600 m is accepted for now.
+11. The shortfall on steep ground and near a moved tree line is accepted.
+
+The rules that follow from this are in section 10 of the design (`2026-12-22-measured-forest-density-design.md`).
