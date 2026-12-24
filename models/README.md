@@ -6,7 +6,8 @@ committed, so `naves build` needs none of the tools below.
 **Licence:** everything in this folder is [CC0-1.0](../LICENSES/CC0-1.0.txt), scripts included. Use it, change it and
 ship it in your own mod without conditions. No model, texture or script comes from a game file or a photo. Two things
 refer to the game: the light and wind numbers in the materials (`*.rvmat`) are those of its spruce bush, rounded, and the
-materials name one texture of the game by its path, `dz\plants\tree\data\t_piceaabies_lod1_dxt5.paa`.
+materials name three of its files by their path: the texture `dz\plants\tree\data\t_piceaabies_lod1_dxt5.paa` and the
+surfaces `coniferFoliage.bisurf` and `wood.bisurf` in `dz\data\data\penetration\`.
 
 ## What is where
 
@@ -60,6 +61,12 @@ The name of the folder is part of the path in the game: `naves\plants\<folder>\<
 
 - The same input has to give the same files, so scripts use fixed seeds.
 - Models name textures and materials by their path in the game, for example `naves\plants\pinus_mugo\leaves.rvmat`.
+- Collision parts in Fire Geometry use materials of the plant with a `surfaceInfo`, as `pinus_mugo/foliage.rvmat` and
+  `wood.rvmat`, never a `.rvmat` of the game: `binarize.exe` copies the material into the model, and dayzmake gives it only
+  the files of the addon, so the surface of a game material is lost without a message
+  ([dayzmake#185](https://github.com/bzed/dayzmake/issues/185)). The build stops if a surface of ours is missing.
 - Pictures that end in `_ca` or `_mca` become DXT5 textures with alpha, all others DXT1 without. The sides are powers of two.
+  `plantkit/paa.py` adds the colour and alpha tags, because `dayzmake img2paa` writes none
+  ([dayzmake#184](https://github.com/bzed/dayzmake/issues/184)).
 - `built/SOURCES.sha256` has the checksums of `source/` and the materials that `built/` was made from. Check it in the plant
   folder with `sha256sum -c built/SOURCES.sha256`.

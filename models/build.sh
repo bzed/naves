@@ -206,10 +206,27 @@ case $status in
 esac
 run "dayzmake unpack" dayzmake unpack --only "$name\\*.p3d" "$work/plants.pbo" "$work/unpacked"
 
+# holds <file> <text>: whether the text is in the file, in any case
+holds() {
+    local found=0
+    grep -aqiF -e "$2" -- "$1" || found=$?
+    [[ $found -le 1 ]] || die "cannot search $1"
+    return "$found"
+}
+
 for model in "${models[@]}"; do
     file=$work/unpacked/$name/$model.p3d
     magic=$(head -c 4 -- "$file" | tr -d '\0') || die "the addon has no $model.p3d"
     [[ $magic == ODOL ]] || die "$model.p3d is not binarized: it does not start with ODOL"
+    # the game reads the surface of a material (bullets, sound) from the model
+    for material in "${materials[@]}"; do
+        holds "$file" "$prefix\\$name\\$material.rvmat" || continue
+        sed 's|//.*||' "$new/$material.rvmat" | tr '"' '\n' | sed -n '/surfaceInfo/I{n;p}' >"$work/list" ||
+            die "cannot read $material.rvmat"
+        while IFS= read -r surface; do
+            holds "$file" "$surface" || die "$model.p3d has not got the surface $surface of $material.rvmat"
+        done <"$work/list"
+    done
     cp -- "$file" "$new/built/"
 done
 for picture in "${pictures[@]}"; do cp -- "$addon/$name/$picture.paa" "$new/built/"; done

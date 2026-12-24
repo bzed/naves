@@ -4,6 +4,7 @@
 import collections
 import itertools
 import math
+import random
 import unittest
 
 from plantkit.grow import Shoot, Stem, cards, hull, tube
@@ -105,7 +106,26 @@ class Cards(unittest.TestCase):
             for normal, point in zip(face.normals, corners(mesh, face)):
                 self.assertAlmostEqual(math.hypot(*normal), 1.0)
                 self.assertGreater(dot(normal, sub(point, CENTRE)), 0.0)
-            self.assertGreaterEqual(dot(winding_normal(mesh, face), sub(mean(corners(mesh, face)), CENTRE)), -1e-12)
+
+    def test_a_card_is_wound_as_its_normals_point(self):
+        # shoots that grow away from the centre: it lies almost in the plane of both cards
+        rng = random.Random(1)
+        shoots = []
+        for _ in range(300):
+            way = tuple(rng.uniform(-1.0, 1.0) for _ in range(3))
+            bent = tuple(w + rng.uniform(-0.2, 0.2) for w in way)
+            shoots.append(Shoot(tuple(c + 0.5 * w for c, w in zip(CENTRE, way)), bent, 0.3, 0))
+        mesh = cards(shoots, CENTRE, {0: (0.0, 0.0, 1.0, 1.0)}, width=0.2, both_sides=False)
+        against = [f for f in mesh.faces
+                   if dot(winding_normal(mesh, f), tuple(map(sum, zip(*f.normals)))) < -1e-9]
+        self.assertEqual(len(against), 0)
+
+    def test_rounding_does_not_choose_the_front_of_a_card(self):
+        # the centre lies in the plane of the second card, so that no side of it looks away from the centre
+        meshes = [cards([Shoot((0.5, side, 0.5), (1.0, 0.0, 1.0), 0.3, 0)], (0.0, 0.0, 0.0), {0: (0.0, 0.0, 1.0, 1.0)},
+                        width=0.2, both_sides=False) for side in (-1e-15, 0.0, 1e-15)]
+        for mesh in meshes:
+            self.assertGreater(dot(winding_normal(mesh, mesh.faces[1]), winding_normal(meshes[1], meshes[1].faces[1])), 0.0)
 
     def test_a_shoot_is_two_crossed_cards_with_its_picture_upright(self):
         shoot = SHOOTS[1]

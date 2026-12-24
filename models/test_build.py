@@ -54,9 +54,14 @@ elif command == "build":
     pbo.write_text(json.dumps(entries))
 elif command == "unpack":
     pbo, folder = map(pathlib.Path, args[-2:])
-    for name, data in json.loads(pbo.read_text()).items():
+    entries = json.loads(pbo.read_text())
+    for name, data in entries.items():
         if name.endswith(".p3d"):
             (folder / name).parent.mkdir(parents=True, exist_ok=True)
+            if "SURFACES_LOST" not in os.environ:  # binarize.exe puts the materials into the model
+                text = bytes.fromhex(data).decode()
+                data += "".join(content for path, content in entries.items() if path.endswith(".rvmat")
+                                and "naves/plants/" + path in text.replace("\\", "/"))
             (folder / name).write_bytes(
                 b"MLOD " if name == os.environ.get("NOT_BINARIZED") else b"ODOL " + bytes.fromhex(data))
 else:
@@ -241,6 +246,14 @@ class Build(unittest.TestCase):
 
     def test_a_model_that_is_not_binarized_is_an_error(self):
         self.assert_fails("b.p3d", "ODOL", NOT_BINARIZED="bush/b.p3d")
+
+    def test_a_surface_that_binarize_leaves_out_is_an_error(self):
+        surface = "dz\\data\\data\\penetration\\wood.bisurf"
+        (self.plant / "trunk.rvmat").write_text(f'surfaceInfo = "{surface}";\n')
+        self.assert_builds(SURFACES_LOST="1")  # no model uses it
+        (self.plant / "bush.py").write_text(BUSH.replace("model {name}", "naves\\\\plants\\\\bush\\\\trunk.rvmat"))
+        self.assert_builds()
+        self.assert_fails("a.p3d", surface, "trunk.rvmat", SURFACES_LOST="1")
 
     def test_a_good_build_replaces_both_folders(self):
         self.assert_builds()

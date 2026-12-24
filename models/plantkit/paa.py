@@ -1,6 +1,7 @@
 # SPDX-FileCopyrightText: 2026 Bernd Zeimetz <bernd@bzed.de>
 # SPDX-License-Identifier: CC0-1.0
-"""Adds the colour tags of the game's textures to a PAA file: `dayzmake img2paa` writes only the mipmap offsets.
+"""Adds the colour tags of the game's textures to a PAA file: `dayzmake img2paa` writes only the mipmap
+offsets (dayzmake#184).
 
     python3 -m plantkit.paa PICTURE.png TEXTURE.paa
 

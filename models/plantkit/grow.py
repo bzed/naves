@@ -122,7 +122,8 @@ def cards(shoots: list[Shoot], crown_centre: Vec3, sheet: dict[int, UvRect], wid
         outward = _sub(_add(shoot.at, along, shoot.length / 2.0), crown_centre)
         u0, v0, u1, v1 = sheet[shoot.kind]
         for right in (first, _cross(along, first)):
-            if _dot(_cross(right, along), outward) < 0.0:
+            # not 0: with the centre in the plane of the card, rounding must not choose the side
+            if _dot(_cross(right, along), outward) < -1e-9:
                 right = tuple(-c for c in right)
             corners = [_add(shoot.at, right, -width / 2.0), _add(shoot.at, right, width / 2.0),
                        _add(tip, right, width / 2.0), _add(tip, right, -width / 2.0)]
