@@ -313,12 +313,18 @@ other settings ([`[[mods]]`](project-file.md#mods)) and the models are read agai
 
 **Add mod** opens the list of the mods on this computer: the Workshop mods you have downloaded, and the folders with an
 `addons` folder below the [mods folder](settings.md#models) of your settings. The list is read in the background; type
-a name or a Workshop id to narrow it, and click a mod to add it. A mod that is already chosen says *added*.
+a name or a Workshop id to narrow it, and click a mod to add it. A mod that is already chosen says *added*. A mod
+that a project cannot take says why and cannot be clicked: a chosen folder has the same name (apart from upper and
+lower case), its name cannot be stored, or the project has 256 mods already. A mods folder that is not there or cannot
+be read is named below the list.
 
 A chosen mod that is not on this computer says **▲ Missing** and why (not subscribed or downloaded, no mods folder set,
-or the folder is not there), with a link to its Workshop page, and is listed under **Problems**. **Check again** looks
-once more, for example after you subscribed. The project opens all the same. Models placed from a missing mod stay in
-`edits/objects.toml`, show on the map as a small square, and are listed under Problems, one row per model.
+or the folder is not there). A mod that is there but gives no models says **▲ Cannot be used** and why: it has no PBO
+in its `addons` folder, as while Steam is still downloading it, or it cannot be read. Both have a link to the Workshop
+page where there is one, and are listed under **Problems**. **Check again** looks once more and reads the models again,
+for example after a download has finished. The project opens all the same. Models placed from such a mod stay in
+`edits/objects.toml` and are listed under Problems, one row per model, with the mods they may come from; on the map
+they show as a small square.
 
 The **model browser** has a chip *Mod: name* for each chosen mod that has models; two mods with the same name also show
 their id or folder.

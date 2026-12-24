@@ -19,7 +19,7 @@ All notable changes to this project are documented here. The format follows
   search over class names, in-game names, folders and descriptions. Any of them can be placed on the map.
 - A project chooses the mods its models may come from (`[[mods]]` in `naves.toml`, the section *Mods* of the project
   settings): Workshop mods found on the computer, or folders below a mods folder set in the settings. The model
-  browser gets a chip for each mod, a missing mod or model is listed under Problems, and the settings have a *Models*
+  browser gets a chip for each mod, a missing or unusable mod or model is listed under Problems, and the settings have a *Models*
   tab with the mods folder and the language of the in-game names. A build does not take models from mods yet.
 - Power lines from OpenStreetMap (the stage is not switched on yet, so a build of this version places nothing):
   `power=minor_line` gets the game's wooden poles and wires, `power=line` (high voltage) the game's steel tower with

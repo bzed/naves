@@ -106,8 +106,8 @@ Give the full path of the project folder. The environment variables from [Instal
 | Tool | Arguments | Result |
 |---|---|---|
 | `guide` | none | the guide to the editor, its project, its data and its tools (see above): the tools by what they are for, and where each one's details are (its own description). The editor's variant says what the user sees and that Ctrl+Z undoes an edit; the standalone one that there is no undo and no view |
-| `project_get` | none | the project as JSON (name, area, scale, grid, sources) |
-| `project_set` | `path`, `value` | sets one field, for example `{"path": "scale.height", "value": 0.75}`; returns the new project |
+| `project_get` | none | the project as JSON (name, area, scale, grid, sources, mods) |
+| `project_set` | `path`, `value` | sets one field, for example `{"path": "scale.height", "value": 0.75}`; returns the new project. The path `mods` replaces the whole list of [`[[mods]]`](project-file.md#mods) |
 | `heightmap_stats` | none | `{min, max, size, cell_m, map_size_m}` of the heightmap |
 | `imagery_options` | none | `{area, options}`: the imagery sources for the area of the project with `id`, `name`, `kind`, `covers`, `pixel_m`, `licence`, `attribution`, `non_commercial` and `note` |
 | `imagery_fetch` | `id`, `from`?, `to`? | fetches imagery from a catalogue source into the project and lists it in `naves.toml`; returns `{files, warnings}`. Takes catalogue ids only, never an address |

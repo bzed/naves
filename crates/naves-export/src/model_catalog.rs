@@ -36,7 +36,7 @@ use crate::catalog_read::{CatalogReadError, core, io};
 use crate::game_files::GameFiles;
 use notes::{Notes, cached_with_notes};
 
-pub use mods::{MissingMod, ModPlaces, WhyMissing, installed, resolve_mods, steam_libraries};
+pub use mods::{Installed, MissingMod, ModPlaces, WhyMissing, installed, resolve_mods};
 
 /// The build name that the config layers are made for.
 const BUILD: &str = "stable";
@@ -54,6 +54,35 @@ pub struct ResolvedMod {
     pub name: String,
     /// The mod folder, the one that holds `addons`.
     pub dir: PathBuf,
+}
+
+/// A chosen mod that was found but gives the catalog no models.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnusableMod {
+    /// The mod folder, as in [`ResolvedMod::dir`].
+    pub dir: PathBuf,
+    /// The name of the mod.
+    pub name: String,
+    /// What is wrong with it.
+    pub why: Unusable,
+}
+
+/// Why a mod gives no models.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Unusable {
+    /// Its `addons` folder is not there or holds no PBO, as while Steam still downloads it.
+    NoPbo,
+    /// It cannot be read.
+    Unreadable(String),
+}
+
+impl std::fmt::Display for Unusable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NoPbo => f.write_str("no PBO in its addons folder"),
+            Self::Unreadable(why) => write!(f, "it cannot be read: {why}"),
+        }
+    }
 }
 
 /// Where a model comes from.
@@ -126,6 +155,7 @@ pub struct ModelCatalog {
     models: Vec<ModelInfo>,
     warnings: Vec<String>,
     languages: Vec<String>,
+    unusable: Vec<UnusableMod>,
 }
 
 /// One source: the game or a mod.
@@ -133,6 +163,8 @@ struct Source {
     /// `vanilla`, the Workshop id or a hash of the folder. It names the cache files.
     key: String,
     root: PathBuf,
+    /// The folder of a mod as it was given.
+    given: PathBuf,
     origin: ModelSource,
     /// The PBOs with a config or a stringtable, in load order, with their names relative to `root`.
     pbos: Vec<(PathBuf, String)>,
@@ -216,13 +248,15 @@ pub(crate) fn files_of(
     let mut notes = Notes::default();
     let mut listed = Vec::new();
     let mut lists = Vec::new();
-    for source in sources(game, mods, &mut notes)? {
+    // only the warnings are wanted here
+    let mut unusable = Vec::new();
+    for source in sources(game, mods, &mut notes, &mut unusable)? {
         match file_list(&source, &mut notes) {
             Ok(list) => {
                 listed.push(source);
                 lists.push(list);
             }
-            Err(why) => left_out(&source, why, &mut notes)?,
+            Err(why) => left_out(&source, why, &mut notes, &mut unusable)?,
         }
     }
     Ok((game_files(&listed, lists), notes.into_lines()))
@@ -234,11 +268,17 @@ fn left_out(
     source: &Source,
     why: CatalogReadError,
     notes: &mut Notes,
+    unusable: &mut Vec<UnusableMod>,
 ) -> Result<(), CatalogReadError> {
     match &source.origin {
         ModelSource::Game => Err(why),
         ModelSource::Mod { name, .. } => {
             notes.add(None, format!("the mod {name} is left out: {why}"));
+            unusable.push(UnusableMod {
+                dir: source.given.clone(),
+                name: name.clone(),
+                why: Unusable::Unreadable(why.to_string()),
+            });
             Ok(())
         }
     }
@@ -249,10 +289,12 @@ fn sources(
     game: &Path,
     mods: &[ResolvedMod],
     notes: &mut Notes,
+    unusable: &mut Vec<UnusableMod>,
 ) -> Result<Vec<Source>, CatalogReadError> {
     let mut sources = vec![Source {
         key: VANILLA.to_string(),
         root: game.to_path_buf(),
+        given: game.to_path_buf(),
         origin: ModelSource::Game,
         pbos: vanilla_config_pbos_with_warnings(game, notes)
             .map_err(core("cannot read the game in", game))?,
@@ -264,6 +306,11 @@ fn sources(
             Ok(resolved) => resolved,
             Err(why) => {
                 notes.add(None, format!("the mod {} is left out: {why}", one.name));
+                unusable.push(UnusableMod {
+                    dir: one.dir.clone(),
+                    name: one.name.clone(),
+                    why: Unusable::Unreadable(why.to_string()),
+                });
                 continue;
             }
         };
@@ -279,6 +326,11 @@ fn sources(
                 None,
                 format!("the mod {} has no PBO in its addons folder", one.name),
             );
+            unusable.push(UnusableMod {
+                dir: one.dir.clone(),
+                name: one.name.clone(),
+                why: Unusable::NoPbo,
+            });
         }
         let pbos = resolved
             .pbos
@@ -296,6 +348,7 @@ fn sources(
         sources.push(Source {
             key,
             root: resolved.dir,
+            given: one.dir.clone(),
             origin: ModelSource::Mod {
                 workshop_id: one.workshop_id,
                 name: one.name.clone(),
@@ -353,7 +406,8 @@ impl ModelCatalog {
         let mut shapes = Vec::new();
         let mut configs = Vec::new();
         let mut table = Stringtable::new();
-        for source in sources(game, mods, &mut notes)? {
+        let mut unusable = Vec::new();
+        for source in sources(game, mods, &mut notes, &mut unusable)? {
             match read_source(&source, &cache, &mut notes) {
                 Ok((files, shape, config, texts)) => {
                     lists.push(files);
@@ -362,7 +416,7 @@ impl ModelCatalog {
                     table.merge(texts);
                     listed.push(source);
                 }
-                Err(why) => left_out(&source, why, &mut notes)?,
+                Err(why) => left_out(&source, why, &mut notes, &mut unusable)?,
             }
         }
         let sources = listed;
@@ -378,6 +432,7 @@ impl ModelCatalog {
             models: Vec::new(),
             warnings: Vec::new(),
             languages: table.languages().to_vec(),
+            unusable,
         };
         catalog.index(&sources, &mut notes);
         catalog.warnings = notes.into_lines();
@@ -534,6 +589,12 @@ impl ModelCatalog {
     #[must_use]
     pub fn languages(&self) -> &[String] {
         &self.languages
+    }
+
+    /// The mods that are on this machine but give no models, in load order.
+    #[must_use]
+    pub fn unusable(&self) -> &[UnusableMod] {
+        &self.unusable
     }
 
     /// The files of the game and the mods, as the catalog sees them.

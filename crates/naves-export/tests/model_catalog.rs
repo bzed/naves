@@ -16,12 +16,14 @@ use std::path::{Path, PathBuf};
 
 use dayzmake_core::measure::Bounds;
 use dayzmake_core::p3d::{Face, LOD, P3D, Point, Tagg, Vertex};
+use naves_core::prefs::ToolPaths;
 use naves_core::project::ModRef;
 use naves_export::game_files::{GameFiles, GameFilesError};
 use naves_export::model_catalog::{
-    Category, ModPlaces, ModelCatalog, ModelSource, ResolvedMod, WhyMissing, installed,
+    Category, ModPlaces, ModelCatalog, ModelSource, ResolvedMod, Unusable, WhyMissing, installed,
     resolve_mods,
 };
+use naves_export::tools::steam_libraries_preferring_with;
 use pbo_pack::pack;
 
 const HOUSE: &str = "dz\\structures\\residential\\house.p3d";
@@ -549,6 +551,14 @@ fn a_mod_that_vanished_is_a_warning_and_the_game_stays() {
     assert_eq!(paths(&catalog), ["dz\\a\\a.p3d"]);
     let warnings = catalog.warnings().join("\n");
     assert!(warnings.contains("Gone"), "{warnings}");
+    let [unusable] = catalog.unusable() else {
+        panic!("{:?}", catalog.unusable());
+    };
+    assert_eq!(unusable.dir, gone.dir);
+    assert!(
+        matches!(unusable.why, Unusable::Unreadable(_)),
+        "{unusable:?}"
+    );
     // the files of the build leave it out too
     let (files, notes) = GameFiles::open(&install.game, &[gone]).unwrap();
     assert!(files.get("dz\\a\\a.p3d").is_some());
@@ -564,8 +574,16 @@ fn a_mod_folder_without_a_pbo_is_a_warning() {
     let catalog = install.open(&[ResolvedMod {
         workshop_id: None,
         name: "Empty".to_string(),
-        dir,
+        dir: dir.clone(),
     }]);
+    assert_eq!(
+        catalog
+            .unusable()
+            .iter()
+            .map(|m| (&m.dir, &m.why))
+            .collect::<Vec<_>>(),
+        [(&dir, &Unusable::NoPbo)]
+    );
     let warnings = catalog.warnings().join("\n");
     assert!(
         warnings.contains("Empty") && warnings.contains("PBO"),
@@ -728,11 +746,12 @@ fn the_installed_mods_are_the_workshop_items_and_the_folders() {
 
     let places = ModPlaces::of(std::slice::from_ref(&library), Some(local));
     assert_eq!(places.workshop, [content]);
-    let (found, warnings) = installed(std::slice::from_ref(&library), places.mods_path.as_deref());
+    let found = installed(std::slice::from_ref(&library), places.mods_path.as_deref());
 
-    assert_eq!(warnings, [] as [String; 0]);
+    assert_eq!(found.warnings, [] as [String; 0]);
+    assert_eq!(found.folder_error, None);
     // by name
-    assert_eq!(found, [by_folder("@Tents"), by_id(42, "Answer")]);
+    assert_eq!(found.mods, [by_folder("@Tents"), by_id(42, "Answer")]);
 }
 
 #[test]
@@ -1016,4 +1035,51 @@ fn odd_queries_do_not_hang() {
     assert_eq!(found(&catalog, &inside, 10), [""; 0]);
     let outside = format!("häuschen{}nomatch", " ".repeat(248));
     assert_eq!(found(&catalog, &outside, 10), ["one.p3d"]);
+}
+
+#[test]
+fn a_mods_folder_that_is_not_there_says_so() {
+    let root = tempfile::tempdir().unwrap();
+    let places = places(root.path());
+
+    let (_, missing) = resolve_mods(&[by_folder("tents")], &places);
+    assert_eq!(missing[0].why, WhyMissing::ModsFolderUnreadable);
+    assert!(
+        missing[0].to_string().contains("mods folder"),
+        "{}",
+        missing[0]
+    );
+
+    let found = installed(&[], places.mods_path.as_deref());
+    let error = found.folder_error.unwrap();
+    assert!(error.contains("local"), "{error}");
+}
+
+#[test]
+fn a_set_steam_folder_is_the_only_one_searched_as_for_the_tools() {
+    let root = tempfile::tempdir().unwrap();
+    let library = |name: &str| {
+        let dir = root.path().join(name);
+        std::fs::create_dir_all(dir.join("steamapps")).unwrap();
+        dir
+    };
+    let home = root.path().join("home");
+    std::fs::create_dir_all(home.join(".steam/steam/steamapps")).unwrap();
+    let (environment, settings) = (library("environment"), library("settings"));
+    let paths = ToolPaths {
+        steam_root: Some(settings.clone()),
+        ..ToolPaths::default()
+    };
+    let none = |_: &str| None;
+    let env = |key: &str| (key == "STEAM_ROOT").then(|| environment.clone().into_os_string());
+
+    let find = |paths: &ToolPaths, env: &dyn Fn(&str) -> Option<std::ffi::OsString>| {
+        steam_libraries_preferring_with(paths, env, Some(home.clone()))
+    };
+    assert_eq!(find(&paths, &env), std::slice::from_ref(&environment));
+    assert_eq!(find(&paths, &none), [settings]);
+    assert_eq!(
+        find(&ToolPaths::default(), &none),
+        [home.join(".steam/steam").canonicalize().unwrap()]
+    );
 }

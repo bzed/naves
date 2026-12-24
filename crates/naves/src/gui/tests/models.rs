@@ -311,6 +311,8 @@ fn chips_of_mods_with_one_name_stay_apart() {
     assert_ne!(first, second);
     assert!(first.chars().count() <= 18, "{first}");
     assert_eq!(short_mod_name("Tents (11)"), "Tents (11)");
+    // a name that fits is not marked as cut
+    assert_eq!(short_mod_name("Tents (2000000001)"), "Tents (…00001)");
 }
 
 #[test]

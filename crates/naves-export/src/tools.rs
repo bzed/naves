@@ -11,6 +11,7 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use dayzmake_core::index::steam::{SteamOptions, libraries, steam_roots};
 use naves_core::prefs::ToolPaths;
 
 /// How long `binarize.exe` may run before it is stopped.
@@ -307,6 +308,34 @@ pub fn locate_game_preferring_with(
         },
         _ => missing("DayZ", "DAYZ", "install DayZ from Steam (Library)"),
     })
+}
+
+/// The Steam libraries to look for Workshop mods in, with the rule of the tools: a Steam folder that the
+/// environment (`STEAM_ROOT`) or else the settings name is the only one, else the usual folders.
+#[must_use]
+pub fn steam_libraries_preferring(paths: &ToolPaths) -> Vec<PathBuf> {
+    steam_libraries_preferring_with(
+        paths,
+        &|key| std::env::var_os(key),
+        std::env::var_os("HOME").map(PathBuf::from),
+    )
+}
+
+/// [`steam_libraries_preferring`] with the environment and home folder passed in.
+#[must_use]
+pub fn steam_libraries_preferring_with(
+    paths: &ToolPaths,
+    env: &dyn Fn(&str) -> Option<OsString>,
+    home: Option<PathBuf>,
+) -> Vec<PathBuf> {
+    if let Some(root) = layered(paths, env)("STEAM_ROOT") {
+        return libraries(&[PathBuf::from(root)]);
+    }
+    let mut options = SteamOptions::new(None, home);
+    options
+        .extra
+        .extend(env("ProgramFiles(x86)").map(|p| PathBuf::from(p).join("Steam")));
+    libraries(&steam_roots(&options))
 }
 
 /// A Steam folder from the settings is not checked by the lookup itself, so a bad one would show up as a missing

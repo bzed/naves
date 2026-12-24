@@ -1076,6 +1076,7 @@ impl NavesApp {
                 }
                 let mut session = edit::EditSession::new(source);
                 session.watch(self.form.dir());
+                self.mods.forget_problems();
                 edit::EditState::Ready(Box::new(session))
             }
             Err(error) => {
@@ -1314,6 +1315,8 @@ impl NavesApp {
             || self.preview_job.is_some()
             || self.roads_job.is_some()
             || self.source_job.is_some()
+            || self.browser.is_loading()
+            || self.mods.is_listing()
     }
 
     /// Draws the whole window into `ui`.

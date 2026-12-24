@@ -11,6 +11,7 @@
 
 use naves_core::climate::Climate;
 use naves_core::ident::world_ident;
+use naves_core::modref::{CannotAdd, why_not_add};
 use naves_core::project::{GroundSettings, HeightSolve, ModRef, Project, ProjectError};
 use naves_core::weather::{DEFAULT_MIN_TEMP_C, RealWeather, WeatherSettings};
 
@@ -1221,4 +1222,35 @@ fn mods_can_be_set_by_path_on_a_project_without_any() {
         .unwrap();
     assert_eq!(set.mods.len(), 1);
     assert_eq!(set.mods[0].workshop_id, Some(7));
+}
+
+#[test]
+fn what_cannot_be_added_to_the_mods_says_why() {
+    let workshop = |id: u64| ModRef {
+        workshop_id: Some(id),
+        name: "w".to_string(),
+        folder: None,
+    };
+    let folder = |folder: &str| ModRef {
+        workshop_id: None,
+        name: folder.to_string(),
+        folder: Some(folder.to_string()),
+    };
+    let chosen = [workshop(1), folder("Tent")];
+    assert_eq!(why_not_add(&chosen, &workshop(2)), None);
+    assert_eq!(why_not_add(&chosen, &workshop(1)), Some(CannotAdd::Chosen));
+    assert_eq!(
+        why_not_add(&chosen, &folder("Tent")),
+        Some(CannotAdd::Chosen)
+    );
+    assert_eq!(
+        why_not_add(&chosen, &folder("tent")),
+        Some(CannotAdd::FolderNameTaken)
+    );
+    assert_eq!(
+        why_not_add(&chosen, &folder("   ")),
+        Some(CannotAdd::Unstorable)
+    );
+    let full: Vec<ModRef> = (1..=256).map(workshop).collect();
+    assert_eq!(why_not_add(&full, &workshop(999)), Some(CannotAdd::Full));
 }

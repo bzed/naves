@@ -61,6 +61,45 @@ pub fn is_folder_name(name: &str) -> bool {
             .any(|c| c.is_control() || matches!(c, '/' | '\\' | ':'))
 }
 
+/// Why a mod cannot be put into a list of chosen ones.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CannotAdd {
+    /// The list holds [`MAX_MODS`] already.
+    Full,
+    /// The mod is in the list.
+    Chosen,
+    /// Another chosen mod has a folder of this name, apart from upper and lower case.
+    FolderNameTaken,
+    /// The project file cannot take this name or folder.
+    Unstorable,
+}
+
+/// Whether `one` can be added to `chosen` so that the project stays valid, and if not, why.
+#[must_use]
+pub fn why_not_add(chosen: &[ModRef], one: &ModRef) -> Option<CannotAdd> {
+    if chosen
+        .iter()
+        .any(|m| m.workshop_id == one.workshop_id && m.folder == one.folder)
+    {
+        return Some(CannotAdd::Chosen);
+    }
+    if let Some(folder) = &one.folder {
+        let folder = folder.to_lowercase();
+        if chosen.iter().any(|m| {
+            m.folder
+                .as_ref()
+                .is_some_and(|f| f.to_lowercase() == folder)
+        }) {
+            return Some(CannotAdd::FolderNameTaken);
+        }
+    }
+    // the rules of `validate_mods`, for this entry alone
+    if validate_mods(std::slice::from_ref(one)).is_err() {
+        return Some(CannotAdd::Unstorable);
+    }
+    (chosen.len() >= MAX_MODS).then_some(CannotAdd::Full)
+}
+
 /// Checks `[[mods]]`; the message names the entry.
 pub(crate) fn validate_mods(mods: &[ModRef]) -> Result<(), ProjectError> {
     if mods.len() > MAX_MODS {

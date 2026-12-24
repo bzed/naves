@@ -72,6 +72,8 @@ pub struct PrefsWindow {
     pub search: String,
     /// Why the last key was not taken.
     message: Option<String>,
+    /// The mods folder as it is typed.
+    mods_folder: Option<String>,
     /// Where each tool comes from; looked up when the tab opens and when a path changes.
     origins: Option<Vec<ToolOrigin>>,
     /// The text of the path fields.
@@ -94,6 +96,7 @@ impl Default for PrefsWindow {
             pending: None,
             search: String::new(),
             message: None,
+            mods_folder: None,
             origins: None,
             paths: Vec::new(),
             copied: false,
@@ -240,7 +243,7 @@ fn content(app: &mut NavesApp, window: &mut PrefsWindow, ui: &mut egui::Ui) {
             PrefsTab::Keyboard => keyboard_tab(app, window, ui),
             PrefsTab::Map => map_tab(app, ui),
             PrefsTab::ExternalTools => tools_tab(app, window, ui),
-            PrefsTab::Models => models_tab(app, ui),
+            PrefsTab::Models => models_tab(app, window, ui),
             PrefsTab::Agent => agent_tab(app, window, ui),
         });
     });
@@ -602,15 +605,21 @@ fn tools_tab(app: &mut NavesApp, window: &mut PrefsWindow, ui: &mut egui::Ui) {
 }
 
 /// The mods folder and the language of the in-game names. The models are read again after a change.
-fn models_tab(app: &mut NavesApp, ui: &mut egui::Ui) {
+fn models_tab(app: &mut NavesApp, window: &mut PrefsWindow, ui: &mut egui::Ui) {
     let mut changed = false;
     let name = ui.label("Mods folder");
-    let mut folder = app
+    let stored = app
         .prefs
         .models
         .mods_path
         .as_ref()
         .map_or_else(String::new, |p| p.display().to_string());
+    // what is typed is kept as it is, so that a space can be typed; the settings get it trimmed
+    let mut folder = window
+        .mods_folder
+        .take()
+        .filter(|typed| typed.trim() == stored.trim())
+        .unwrap_or(stored);
     let edit = ui
         .add(
             egui::TextEdit::singleline(&mut folder)
@@ -619,9 +628,11 @@ fn models_tab(app: &mut NavesApp, ui: &mut egui::Ui) {
         )
         .labelled_by(name.id);
     if edit.changed() {
-        app.prefs.models.mods_path = (!folder.is_empty()).then(|| PathBuf::from(folder));
+        let path = folder.trim();
+        app.prefs.models.mods_path = (!path.is_empty()).then(|| PathBuf::from(path));
         changed = true;
     }
+    window.mods_folder = Some(folder);
     ui.label(
         RichText::new(
             "Each folder in it that has an addons folder is a mod. A project stores only the name of \

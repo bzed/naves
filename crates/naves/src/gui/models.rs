@@ -393,6 +393,12 @@ impl Browser {
         &self.listing.road
     }
 
+    /// Counts the changes of the items.
+    #[must_use]
+    pub fn listing_serial(&self) -> u64 {
+        self.listing.serial
+    }
+
     /// The general model item with the id `id`.
     #[must_use]
     pub fn general(&self, id: &str) -> Option<&Arc<PaletteItem>> {
@@ -508,10 +514,12 @@ impl NavesApp {
                 for warning in read.catalog.warnings() {
                     tracing::warn!("reading the models: {warning}");
                 }
+                self.mods.set_unusable(read.catalog.unusable());
                 State::Ready(Box::new(read))
             }
             Err(error) => {
                 tracing::warn!("cannot read the models: {}", error.text);
+                self.mods.set_unusable(&[]);
                 State::Failed(error)
             }
         };
@@ -876,6 +884,9 @@ pub fn short_mod_name(name: &str) -> String {
         return name.to_string();
     }
     let cut = |text: &str, chars: usize| {
+        if text.chars().count() <= chars {
+            return text.to_string();
+        }
         let start: String = text.chars().take(chars).collect();
         format!("{}…", start.trim_end())
     };

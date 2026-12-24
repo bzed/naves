@@ -4,7 +4,7 @@
 //! The Mods section of the project settings, with synthetic Steam libraries and mods folders.
 
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, mpsc};
 
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
@@ -16,7 +16,9 @@ use super::edit::wait_for_the_session;
 use super::models::{model, pack, wait_for_the_models, write_game};
 use super::*;
 use crate::gui::edit::overlay::OverlayShape;
+use crate::gui::mods::ListMods;
 use crate::gui::worker::{LoadModels, ModelsError};
+use naves_export::model_catalog::Installed;
 
 /// A Steam library with the Workshop items `(id, name)`, each with one model `item<id>.p3d`.
 fn library(root: &Path, items: &[(u64, &str)]) -> PathBuf {
@@ -315,5 +317,236 @@ fn the_models_tab_holds_the_mods_folder_and_the_language() {
     assert_eq!(
         Preferences::load(&settings).unwrap().models.mods_path,
         Some("/srv/mods".into())
+    );
+}
+
+#[test]
+fn a_new_mods_folder_reads_the_models_again() {
+    let root = tempfile::tempdir().unwrap();
+    let lib = library(root.path(), &[]);
+    let local = root.path().join("local");
+    std::fs::create_dir_all(local.join("Tents/addons")).unwrap();
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let log = Arc::clone(&seen);
+    let loader: LoadModels = Arc::new(move |_, request| {
+        log.lock().unwrap().push(request.mods.len());
+        Err(ModelsError::other("stopped"))
+    });
+    let tents = ModRef {
+        workshop_id: None,
+        name: "Tents".into(),
+        folder: Some("Tents".into()),
+    };
+    let app = open(root.path(), vec![tents], lib)
+        .with_preferences(root.path().join("settings.toml"))
+        .with_model_loader(loader);
+    let mut h = settled(app);
+    h.state_mut().prefs.models.mods_path = Some(local);
+    h.run_steps(2);
+    step_until_settled(&mut h);
+    assert_eq!(*seen.lock().unwrap(), [0, 1]);
+}
+
+const UNUSABLE: &str = "▲ Cannot be used: no PBO in its addons folder";
+
+#[test]
+fn a_mod_without_a_pbo_is_marked_and_check_again_reads_it() {
+    let root = tempfile::tempdir().unwrap();
+    let lib = library(root.path(), &[]);
+    // a download that has only made the folder so far
+    let item = lib.join("steamapps/workshop/content/221100/42");
+    std::fs::create_dir_all(&item).unwrap();
+    let dir = project(root.path());
+    let mut p = Project::load(&dir).unwrap();
+    p.mods = vec![workshop(42, "Castle")];
+    p.save(&dir).unwrap();
+    let mut edits = ObjectEdits::default();
+    edits.models.push(super::models::placed(
+        1,
+        (47.55, 12.975),
+        "item42\\item42.p3d",
+    ));
+    edits.next_id = 2;
+    edits.save(&dir).unwrap();
+    let mut app = open_dir(root.path(), &dir, lib.clone());
+    wait_for_the_session(&mut app);
+    let mut h = on_project(app);
+
+    assert!(h.query_by_label(UNUSABLE).is_some());
+    assert!(h.query_by_label("Open in the Workshop").is_some());
+    let messages = |h: &Harness<'_, NavesApp>| {
+        h.state()
+            .problems
+            .rows
+            .iter()
+            .map(|p| p.message.clone())
+            .collect::<Vec<_>>()
+    };
+    let rows = messages(&h);
+    assert!(
+        rows.iter()
+            .any(|m| m.contains("Castle") && m.contains("no PBO")),
+        "{rows:?}"
+    );
+    let model = rows.iter().find(|m| m.contains("item42.p3d")).unwrap();
+    assert!(model.contains("may come from Castle"), "{model}");
+
+    // the download finishes
+    library(root.path(), &[(42, "Castle")]);
+    click(&mut h, "Check again");
+    assert!(h.query_by_label(UNUSABLE).is_none());
+    assert!(category_names(h.state()).contains(&"Castle".to_string()));
+    assert_eq!(messages(&h), Vec::<String>::new());
+}
+
+#[test]
+fn one_listing_runs_and_one_waits() {
+    let root = tempfile::tempdir().unwrap();
+    let lib = library(root.path(), &[]);
+    let (release, gate) = mpsc::channel::<()>();
+    let gate = Mutex::new(gate);
+    let scanned = Arc::new(Mutex::new(Vec::new()));
+    let log = Arc::clone(&scanned);
+    let lister: ListMods = Arc::new(move |_, mods_path| {
+        log.lock().unwrap().push(mods_path.map(Path::to_path_buf));
+        gate.lock().unwrap().recv().unwrap();
+        Installed::default()
+    });
+    let mut app = open(root.path(), Vec::new(), lib).with_mod_lister(lister);
+    wait_for_the_models(&mut app);
+    app.open_mod_list();
+    app.poll_background();
+    let deadline = Instant::now() + crate::gui::testing::HANG_GUARD;
+    while scanned.lock().unwrap().is_empty() {
+        assert!(Instant::now() < deadline, "the first listing never started");
+        std::thread::yield_now();
+    }
+    assert!(app.busy(), "the window waits for the listing");
+    // the list is closed and opened, and the path typed, while the first one runs
+    for typed in ["/m", "/mo", "/mod", "/mods"] {
+        app.close_mod_list();
+        app.open_mod_list();
+        app.prefs.models.mods_path = Some(typed.into());
+        app.poll_background();
+    }
+    assert_eq!(scanned.lock().unwrap().len(), 1);
+    for _ in 0..8 {
+        release.send(()).unwrap();
+    }
+    while app.listing_mods() {
+        assert!(Instant::now() < deadline, "timed out waiting for the list");
+        app.poll_background();
+        std::thread::yield_now();
+    }
+    assert_eq!(*scanned.lock().unwrap(), [None, Some("/mods".into())]);
+}
+
+#[test]
+fn the_window_is_busy_while_the_models_are_read() {
+    let root = tempfile::tempdir().unwrap();
+    let lib = library(root.path(), &[]);
+    let (release, gate) = mpsc::channel::<()>();
+    let gate = Mutex::new(gate);
+    let loader: LoadModels = Arc::new(move |_, _| {
+        gate.lock().unwrap().recv().unwrap();
+        Err(ModelsError::other("stopped"))
+    });
+    let app = open(root.path(), Vec::new(), lib).with_model_loader(loader);
+    let mut h = state_harness(app);
+    step_until(&mut h, |h| {
+        let app = h.state();
+        app.job.is_none() && app.source_job.is_none() && app.roads_job.is_none()
+    });
+    step_until(&mut h, |h| {
+        h.state().catalog_job.is_none() && h.state().preview_job.is_none()
+    });
+    assert!(h.state().busy());
+    release.send(()).unwrap();
+    step_until_settled(&mut h);
+    assert!(!h.state().busy());
+}
+
+#[test]
+fn the_unknown_models_are_looked_for_when_something_changed() {
+    let root = tempfile::tempdir().unwrap();
+    let lib = library(root.path(), &[]);
+    let dir = project(root.path());
+    let mut edits = ObjectEdits::default();
+    edits.models.push(super::models::placed(
+        1,
+        (47.55, 12.975),
+        "castle\\wall.p3d",
+    ));
+    edits.next_id = 2;
+    edits.save(&dir).unwrap();
+    let mut app = open_dir(root.path(), &dir, lib);
+    wait_for_the_session(&mut app);
+    let mut h = on_project(app);
+    let looks = h.state().unknown_model_looks();
+    assert!(looks > 0);
+    h.run_steps(20);
+    assert_eq!(h.state().unknown_model_looks(), looks);
+    h.state_mut().delete_object(1).unwrap();
+    h.run_steps(3);
+    assert_eq!(h.state().unknown_model_looks(), looks + 1);
+    assert!(
+        !h.state()
+            .problems
+            .rows
+            .iter()
+            .any(|p| p.message.contains("wall.p3d"))
+    );
+}
+
+#[test]
+fn what_cannot_be_added_is_not_offered() {
+    let root = tempfile::tempdir().unwrap();
+    let lib = library(root.path(), &[]);
+    let local = root.path().join("local");
+    for folder in ["Tent", "  "] {
+        std::fs::create_dir_all(local.join(folder).join("addons")).unwrap();
+    }
+    let settings = root.path().join("settings.toml");
+    let mut prefs = Preferences::default();
+    prefs.models.mods_path = Some(local);
+    prefs.save(&settings).unwrap();
+    let chosen = ModRef {
+        workshop_id: None,
+        name: "old".into(),
+        folder: Some("tent".into()),
+    };
+    let app = open(root.path(), vec![chosen.clone()], lib).with_preferences(settings);
+    let mut h = on_project(app);
+    click(&mut h, "Add mod");
+    step_until(&mut h, |h| !h.state().listing_mods());
+    h.run_steps(3);
+    assert!(
+        h.query_by_label("Tent: a chosen folder has this name")
+            .is_some()
+    );
+    assert!(h.query_by_label("  : its name cannot be stored").is_some());
+    assert_eq!(saved(&h), [chosen]);
+}
+
+#[test]
+fn the_mods_folder_is_trimmed_and_keeps_its_spaces_while_typed() {
+    let root = tempfile::tempdir().unwrap();
+    let lib = library(root.path(), &[]);
+    let settings = root.path().join("settings.toml");
+    let app = open(root.path(), Vec::new(), lib).with_preferences(settings.clone());
+    let mut h = settled(app);
+    h.state_mut().open_settings();
+    h.run_steps(3);
+    h.get_by_label("Models").click();
+    h.run_steps(3);
+    h.get_by_label("Mods folder").focus();
+    h.run_steps(2);
+    for typed in [" /srv/my", " ", "mods "] {
+        h.get_by_label("Mods folder").type_text(typed);
+        h.run_steps(2);
+    }
+    assert_eq!(
+        Preferences::load(&settings).unwrap().models.mods_path,
+        Some("/srv/my mods".into())
     );
 }

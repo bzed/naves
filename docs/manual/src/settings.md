@@ -65,6 +65,8 @@ road pieces and the models of the game again at once, and the next build uses it
 
 - **Mods folder**: a folder that holds mods that are not from the Workshop, one folder each with an `addons` folder.
   A project can choose them ([level 0, Mods](gui.md#mods)) and stores only the folder name. None by default.
+  Spaces around the path are dropped. A relative path is read from the folder Náves is started in, so give a full
+  path.
 - **Language of in-game names** (English by default): the language of the names and descriptions in the model browser.
   The choice holds the languages of the game and the chosen mods; a name that a language lacks shows in English.
 

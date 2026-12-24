@@ -4,15 +4,16 @@
 //! Where the mods of a project are on this machine, and the mods a person can choose from.
 //!
 //! A Workshop mod is found by its id in the Workshop content folders, a folder mod by its name below the mods
-//! folder of the person's settings. The caller finds these places ([`steam_libraries`], [`ModPlaces::of`]), so
-//! that a test gives its own. Names and folders are read with dayzmake-core ([`dayzmake_core::index::mods`]).
+//! folder of the person's settings. The caller finds these places
+//! ([`crate::tools::steam_libraries_preferring`], [`ModPlaces::of`]), so that a test gives its own. Names and folders
+//! are read with dayzmake-core ([`dayzmake_core::index::mods`]).
 
 use std::collections::BTreeSet;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
 use dayzmake_core::index::mods::{installed_mods, meta_name};
-use dayzmake_core::index::steam::{Branch, SteamOptions, libraries, steam_roots, workshop_dir};
+use dayzmake_core::index::steam::{Branch, workshop_dir};
 use dayzmake_core::warning::Warnings;
 use naves_core::modref::{ModRef, clean_mod_name, is_folder_name};
 
@@ -46,16 +47,6 @@ impl ModPlaces {
     }
 }
 
-/// The Steam libraries: of `steam_root`, when one is set, and of the usual folders below `home`.
-#[must_use]
-pub fn steam_libraries(steam_root: Option<PathBuf>, home: Option<PathBuf>) -> Vec<PathBuf> {
-    let mut options = SteamOptions::new(steam_root, home);
-    options
-        .extra
-        .extend(std::env::var_os("ProgramFiles(x86)").map(|p| PathBuf::from(p).join("Steam")));
-    libraries(&steam_roots(&options))
-}
-
 /// Why a chosen mod is not there.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WhyMissing {
@@ -65,6 +56,8 @@ pub enum WhyMissing {
     NoModsFolder,
     /// The mods folder has no folder of this name.
     FolderNotThere,
+    /// The mods folder itself is not there or cannot be read.
+    ModsFolderUnreadable,
 }
 
 /// A chosen mod that is not on this machine. As text it says which mod, why, and where to get it.
@@ -94,6 +87,9 @@ impl MissingMod {
         match self.why {
             WhyMissing::NotDownloaded => "not subscribed or downloaded".to_string(),
             WhyMissing::NoModsFolder => "no mods folder is set in the settings".to_string(),
+            WhyMissing::ModsFolderUnreadable => {
+                "the mods folder of the settings is not there or cannot be read".to_string()
+            }
             WhyMissing::FolderNotThere => format!(
                 "there is no folder \"{}\" in the mods folder",
                 self.folder.as_deref().unwrap_or_default()
@@ -155,14 +151,31 @@ fn dir_of(one: &ModRef, places: &ModPlaces) -> Result<PathBuf, WhyMissing> {
         .filter(|folder| is_folder_name(folder))
         .and_then(|folder| find_path_ci(base, &[folder]))
         .filter(|dir| dir.is_dir())
-        .ok_or(WhyMissing::FolderNotThere)
+        .ok_or_else(|| {
+            if std::fs::read_dir(base).is_ok() {
+                WhyMissing::FolderNotThere
+            } else {
+                WhyMissing::ModsFolderUnreadable
+            }
+        })
+}
+
+/// The mods that can be chosen, see [`installed`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Installed {
+    /// Ordered by name.
+    pub mods: Vec<ModRef>,
+    /// What could not be read of the Workshop items.
+    pub warnings: Vec<String>,
+    /// Why the mods folder cannot be read.
+    pub folder_error: Option<String>,
 }
 
 /// Every mod that can be chosen, ordered by name: the Workshop items of the Steam `libraries` and the folders of
-/// `mods_path` that have an `addons` folder. Also what could not be read. This reads the headers of the PBOs of
-/// every Workshop item, so it takes a while and belongs on a thread of its own.
+/// `mods_path` that have an `addons` folder. Also what could not be read, the mods folder apart. This reads the
+/// headers of the PBOs of every Workshop item, so it takes a while and belongs on a thread of its own.
 #[must_use]
-pub fn installed(libraries: &[PathBuf], mods_path: Option<&Path>) -> (Vec<ModRef>, Vec<String>) {
+pub fn installed(libraries: &[PathBuf], mods_path: Option<&Path>) -> Installed {
     let mut warnings = Warnings::new();
     let mut ids = BTreeSet::new();
     let mut found = Vec::new();
@@ -180,7 +193,7 @@ pub fn installed(libraries: &[PathBuf], mods_path: Option<&Path>) -> (Vec<ModRef
             });
         }
     }
-    let mut unread = None;
+    let mut folder_error = None;
     if let Some(base) = mods_path {
         match std::fs::read_dir(base) {
             Ok(entries) => found.extend(
@@ -190,7 +203,7 @@ pub fn installed(libraries: &[PathBuf], mods_path: Option<&Path>) -> (Vec<ModRef
                     .filter_map(|entry| folder_mod(&entry.path())),
             ),
             Err(why) => {
-                unread = Some(format!(
+                folder_error = Some(format!(
                     "cannot read the mods folder {}: {why}",
                     base.display()
                 ));
@@ -198,13 +211,15 @@ pub fn installed(libraries: &[PathBuf], mods_path: Option<&Path>) -> (Vec<ModRef
         }
     }
     found.sort_by_cached_key(|one| (one.name.to_lowercase(), one.workshop_id, one.folder.clone()));
-    let mut warnings: Vec<String> = warnings
-        .warnings()
-        .iter()
-        .map(|w| w.message.clone())
-        .collect();
-    warnings.extend(unread);
-    (found, warnings)
+    Installed {
+        mods: found,
+        warnings: warnings
+            .warnings()
+            .iter()
+            .map(|w| w.message.clone())
+            .collect(),
+        folder_error,
+    }
 }
 
 /// The mod in `dir`, when it is one that a project can name.
