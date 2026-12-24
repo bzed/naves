@@ -74,5 +74,6 @@ pub fn locate_models() -> Result<ModelPlaces, ToolError> {
             &steam_libraries_preferring(&prefs.tools),
             prefs.models.mods_path,
         ),
+        language: prefs.models.language,
     })
 }

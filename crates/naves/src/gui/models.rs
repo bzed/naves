@@ -859,16 +859,7 @@ impl NavesApp {
             return outline;
         }
         let model = self.browser.catalog()?.model(model)?;
-        // the box is in model space, around the bounding centre
-        let [cx, _, cz] = if by_centre {
-            [0.0; 3]
-        } else {
-            model.centre.map(f64::from)
-        };
-        let [x0, _, z0] = model.bounds.min.map(f64::from);
-        let [x1, _, z1] = model.bounds.max.map(f64::from);
-        let [x0, x1, z0, z1] = [x0 + cx, x1 + cx, z0 + cz, z1 + cz];
-        Some(vec![(z0, x0), (z1, x0), (z1, x1), (z0, x1)])
+        Some(box_outline(model, by_centre))
     }
 
     /// The line about the general catalogue: it is being read, why it cannot be read, or how much of it could not.
@@ -909,6 +900,23 @@ impl NavesApp {
             }
         }
     }
+}
+
+/// The visible box of `model` in its own plane around the point it is placed at, as `(along its z axis, along its x
+/// axis)` in metres. That point is the author's zero, or the bounding centre for what the build positions itself
+/// (`by_centre`, see [`has_own_origin`]).
+#[must_use]
+pub(crate) fn box_outline(model: &ModelInfo, by_centre: bool) -> Vec<(f64, f64)> {
+    // the box is in model space, around the bounding centre
+    let [cx, _, cz] = if by_centre {
+        [0.0; 3]
+    } else {
+        model.centre.map(f64::from)
+    };
+    let [x0, _, z0] = model.bounds.min.map(f64::from);
+    let [x1, _, z1] = model.bounds.max.map(f64::from);
+    let [x0, x1, z0, z1] = [x0 + cx, x1 + cx, z0 + cz, z1 + cz];
+    vec![(z0, x0), (z1, x0), (z1, x1), (z0, x1)]
 }
 
 /// Puts the hits of a search, best first, together by group: a group stands where its best hit stands.

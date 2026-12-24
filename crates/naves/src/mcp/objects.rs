@@ -9,14 +9,17 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use naves_core::catalog::{Family, PieceCatalog, model_outline};
+use naves_core::catalog::{Family, PieceCatalog};
 use naves_core::edits::{BridgeReplacement, HeightMode, ObjectAction, ObjectEdit, PlacedModel};
+use naves_export::build::has_own_origin;
 use naves_export::generate::{BuiltSpan, Source};
 use rmcp::schemars;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::gui::models::{MODEL_ID, Read, agent_road_items, by_group, category_name, merge_groups};
+use crate::gui::models::{
+    MODEL_ID, Read, agent_road_items, box_outline, by_group, category_name, merge_groups,
+};
 use crate::gui::palette::{PaletteItem, filter};
 
 /// Arguments of `object_delete`.
@@ -194,7 +197,7 @@ pub fn span_json(span: &BuiltSpan) -> Value {
 /// footprint}`. The size and the footprint are `null` for a model whose size the catalogue could not read.
 #[must_use]
 pub fn catalog_json(catalog: &PieceCatalog, path: &str, group: &str) -> Value {
-    let footprint = catalog.footprint(path);
+    let footprint = catalog.placed_footprint(path);
     let (length, width) = match footprint.as_deref() {
         Some(outline) => {
             let (mut west, mut east) = (f64::INFINITY, f64::NEG_INFINITY);
@@ -283,12 +286,11 @@ fn found_json(road: Option<&PieceCatalog>, general: Option<&Read>, item: &Palett
         // a general model has the size of its box; a road piece keeps the footprint of the road catalogue
         if object.get("footprint").is_none_or(Value::is_null) {
             let [width, height, length] = model.bounds.size().map(f64::from);
-            let outline = model_outline(length, width).map(|outline| {
-                outline
-                    .iter()
-                    .map(|&(x, y)| json!([centimetres(x), centimetres(y)]))
-                    .collect::<Vec<_>>()
-            });
+            // around the point `model_place` puts the model on
+            let outline = box_outline(model, has_own_origin(road, None, path))
+                .iter()
+                .map(|&(x, y)| json!([centimetres(x), centimetres(y)]))
+                .collect::<Vec<_>>();
             object.insert("group".to_string(), json!(plain(&item.group, NAME_CHARS)));
             object.insert("length_m".to_string(), json!(centimetres(length)));
             object.insert("width_m".to_string(), json!(centimetres(width)));

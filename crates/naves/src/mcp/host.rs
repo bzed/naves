@@ -18,6 +18,7 @@ use naves_core::heightmap::{Heightmap, build_heightmap};
 use naves_core::imagery::catalog::{catalog, find_source, user_catalog_path};
 use naves_core::imagery::{LoadedImagery, load_imagery};
 use naves_core::osmcopy::{COPY_MANIFEST, load_copy_settled};
+use naves_core::prefs::ModelPrefs;
 use naves_core::project::{ImageryFile, Project};
 use naves_core::surface::{SurfaceGrid, project_surfaces};
 use naves_export::build::BuildOutput;
@@ -557,6 +558,8 @@ pub struct ModelPlaces {
     pub dirs: GameDirs,
     /// Where the project's mods are looked for.
     pub mods: ModPlaces,
+    /// The language of the in-game names.
+    pub language: String,
 }
 
 /// Finds [`ModelPlaces`]; the error is the message for the client.
@@ -702,6 +705,7 @@ impl StandaloneHost {
                     cache_dir: tools.cache_dir,
                 },
                 mods: tools.mods,
+                language: ModelPrefs::default().language,
             })
         });
         Self {
@@ -1079,7 +1083,7 @@ impl StandaloneHost {
                 dirs: places.dirs,
                 request: ModelRequest {
                     mods,
-                    language: crate::user_prefs::load().0.models.language,
+                    language: places.language,
                 },
             };
             Ok((key, missing.iter().map(ToString::to_string).collect()))
@@ -1210,5 +1214,28 @@ mod tests {
         let filled = fill_guide(&crlf, EDITOR_TOOLS, EDITOR_PARAGRAPH);
         assert!(!filled.contains("<!--"), "a placeholder was left in");
         assert_eq!(filled, *EDITOR_GUIDE);
+    }
+
+    #[tokio::test]
+    async fn the_language_of_the_models_is_that_of_the_model_places() {
+        let dir = tempfile::tempdir().unwrap();
+        Project::new("Test", 47.5, 13.0, 1500.0)
+            .save(dir.path())
+            .unwrap();
+        let cache_dir = dir.path().join("cache");
+        let dayz = dir.path().to_path_buf();
+        let host = StandaloneHost::new(dir.path(), Arc::new(|| Err("no tools".to_string())))
+            .with_model_places(Arc::new(move || {
+                Ok(ModelPlaces {
+                    dirs: GameDirs {
+                        dayz: dayz.clone(),
+                        cache_dir: cache_dir.clone(),
+                    },
+                    mods: ModPlaces::default(),
+                    language: "klingon".to_string(),
+                })
+            }));
+        let (key, _) = host.models_key().await.unwrap();
+        assert_eq!(key.request.language, "klingon");
     }
 }

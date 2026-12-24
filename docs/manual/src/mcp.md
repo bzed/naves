@@ -276,11 +276,13 @@ the project's [`[[mods]]`](project-file.md#mods), with the rules and the order o
 its folders, its group or its description, whatever the case. An empty query lists every model by path. The answer is
 `{models, total, more}`; a model is like
 `{"path": "dz\\structures\\roads\\parts\\asf1_6.p3d", "name": "Straight 6 m", "category": "Roads", "classes": [],
-"description": null, "mod": null, "group": "Pieces, wide asphalt", "length_m": 25.0, "width_m": 8.0, "footprint":
-[[-4, -12.5], ...]}`, the size and the outline of the model in metres. `category` is the mod's name for a model of a
+"description": null, "mod": null, "group": "Pieces, wide asphalt", "length_m": 6.0, "width_m": 8.0, "footprint":
+[[-3.0, -4.0], ...]}`, the size and the outline of the model in metres. The points of `footprint` are relative to the
+`point` that `model_place` puts the model on: the first value runs along the model's length (north at yaw 0), the
+second across it (east at yaw 0). The outline need not be centred on that point. `category` is the mod's name for a model of a
 mod; a model that is not a road piece also has `height_m`. `limit` is at most 50 and `total` counts every match. The
 server reads the other models in the background when it is first asked, and again when the project's mods or your
-settings change. While that runs, or when it fails or a mod is not there, the road items still come and `missing`
+settings change. A mod that Steam updates while the server runs is not noticed: restart the server. While that runs, or when it fails or a mod is not there, the road items still come and `missing`
 says why: ask again. The road pieces need the DayZ Server install, the other models the DayZ game.
 
 `model_place {"model": "dz\\structures\\roads\\parts\\asf1_6.p3d", "point": [700, 700], "yaw_deg": 45, "scale":

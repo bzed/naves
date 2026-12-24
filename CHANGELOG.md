@@ -27,7 +27,8 @@ All notable changes to this project are documented here. The format follows
   with the mod's name and Workshop page; in a project with mods a model that nobody has stops it at the start.
   `earthwork = "fit"` on a model without an outline in the road catalogue is a warning.
 - The MCP tool `catalog_search` searches every model of the game and of the project's mods, as the editor's model
-  list does, and answers with name, category, classes, description, mod and size, and with the number of all matches.
+  list does, and answers with name, category, classes, description, mod and size, and with the number of all matches. The
+  footprint of a result is given relative to the point the model is placed at.
 - The in-game road check (`tools/ingame-check`) loads the mods of a build's `build/mods.json` into the test server and
   the client, before the map, with their keys.
 - **Streams move off spurs** (with the water stage): where OpenStreetMap draws a waterway over a rise of more than 5 m,

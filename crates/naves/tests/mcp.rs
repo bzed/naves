@@ -3047,3 +3047,33 @@ async fn a_search_reads_again_a_mod_that_gave_no_models() {
     assert_eq!(found["total"], 1, "{found}");
     assert_eq!(found["models"][0]["path"], tent);
 }
+
+#[tokio::test]
+async fn a_footprint_stands_around_the_point_the_model_is_placed_at() {
+    let f = start_roads(true).await;
+    // the bounding centre is at (5, 3, -6) from the author's zero: the box runs from 2 to 8 along x and from -10 to
+    // -2 along z, the model's length
+    pack(
+        &f.fakes.steam.join("steamapps/common/DayZ"),
+        "Addons/off.pbo",
+        "DZ\\structures\\residential",
+        &[(
+            "off.p3d",
+            naves_formats::odol::synthetic::boxed_model_bytes(
+                [-3.0, -1.0, -4.0],
+                [3.0, 1.0, 4.0],
+                [5.0, 3.0, -6.0],
+            ),
+        )],
+    );
+    let found = search_models(&f, "off").await;
+    assert_eq!(found["total"], 1, "{found}");
+    let model = &found["models"][0];
+    assert_eq!(model["length_m"], 8.0, "{model}");
+    assert_eq!(model["width_m"], 6.0, "{model}");
+    assert_eq!(
+        model["footprint"],
+        json!([[-10.0, 2.0], [-2.0, 2.0], [-2.0, 8.0], [-10.0, 8.0]]),
+        "{model}"
+    );
+}
