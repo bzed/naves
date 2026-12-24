@@ -130,8 +130,8 @@ pub struct TreeTags {
     /// Whether the model belongs along water.
     #[serde(default)]
     pub riparian: bool,
-    /// Whether the model is one of our own for the dwarf-pine belt: the automatic choice uses it there and nowhere
-    /// else (see [`crate::vegetation::belt::split_belt`]).
+    /// Whether the model is one of our own, reserved for the dwarf-pine belt: the automatic choice does not use it
+    /// (see [`crate::vegetation::belt::split_belt`]).
     #[serde(default)]
     pub belt: bool,
 }

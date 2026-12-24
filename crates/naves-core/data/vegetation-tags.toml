@@ -23,9 +23,9 @@
 #   hedge      a shrub that can be a plant of a hedge (hazel, blackthorn, dog rose, hawthorn, elder, birch dwarfs)
 #   fruit      a fruit tree (apple, pear, plum, walnut)
 #   riparian   a tree or reed that belongs along water (willow, poplar, reed)
-#   belt       a plant of our own for the dwarf-pine belt: the automatic choice uses it there and nowhere else (a
-#              [[fill]] that names it may plant it anywhere). The belt takes the marked pinusmugo bushes, size 1 the
-#              flat one and size 2 the full-grown one; without both it keeps the game's plants
+#   belt       a plant of our own, reserved for the dwarf-pine belt: the automatic choice does not use it (a [[fill]]
+#              that names it may plant it anywhere). Meant for the belt are marked pinusmugo bushes, size 1 the flat
+#              one and size 2 the full-grown one, and only both together
 #
 # Left out on purpose (never chosen, and not reported as untagged; the list is `is_left_out` in
 # crates/naves-core/src/vegetation/tags.rs, keep the two in step):

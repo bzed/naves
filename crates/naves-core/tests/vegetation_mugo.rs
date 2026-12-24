@@ -3,12 +3,11 @@
 
 //! The dwarf-pine belt's own plants (plant models design 5.6).
 
-#![allow(
+#![expect(
     clippy::unwrap_used,
     clippy::panic,
     clippy::indexing_slicing,
     clippy::cast_possible_truncation,
-    clippy::cast_possible_wrap,
     clippy::cast_precision_loss,
     clippy::cast_sign_loss,
     reason = "test code and helpers; failing loudly is the point, the numbers are tiny"
@@ -22,7 +21,7 @@ use naves_core::objects::GeneratedObject;
 use naves_core::project::{FillForm, FillSetting};
 use naves_core::surround::Surroundings;
 use naves_core::vegetation::belt::{BeltPlants, split_belt};
-use naves_core::vegetation::tags::{Kind, Leaf, Stand, TreeTags};
+use naves_core::vegetation::tags::{Kind, Leaf, Stand, TreeTags, Variant};
 use naves_formats::osm::OsmData;
 
 #[path = "common/veg.rs"]
@@ -117,6 +116,34 @@ fn one_of_the_two_alone_is_no_belt_plant() {
         change(tags.get_mut(FLAT).unwrap());
         assert_eq!(split_belt(&tags, &crowns, Climate::Temperate).1, None);
     }
+}
+
+#[test]
+fn a_variant_is_no_belt_plant() {
+    for model in [FLAT, FULL] {
+        let (mut tags, crowns) = library();
+        tags.get_mut(model).unwrap().variant = Some(Variant::Winter);
+        let (automatic, plants) = split_belt(&tags, &crowns, Climate::Temperate);
+        assert_eq!(plants, None, "{model}");
+        // it is marked all the same, so the automatic choice does not get it
+        assert!(!automatic.contains_key(model));
+    }
+}
+
+#[test]
+fn of_two_marked_models_of_a_size_the_first_by_name_is_taken() {
+    let (mut tags, mut crowns) = library();
+    // one sorts before the library's flat model, one after its full-grown one
+    for (model, size, radius) in [("a_flat.p3d", 1, 1.1), ("z_full.p3d", 2, 2.2)] {
+        tags.insert(model.to_owned(), mugo(size));
+        crowns.insert(model.to_owned(), radius);
+    }
+    let plants = split_belt(&tags, &crowns, Climate::Temperate).1.unwrap();
+    assert_eq!(
+        (plants.flat.as_str(), plants.flat_radius_m),
+        ("a_flat.p3d", 1.1)
+    );
+    assert_eq!((plants.full.as_str(), plants.full_radius_m), (FULL, 1.8));
 }
 
 #[test]

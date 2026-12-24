@@ -31,8 +31,8 @@ pub struct BeltPlants {
 }
 
 /// The tags that the automatic choice may use, and the belt's plants: marked bushes of the species `pinusmugo` for
-/// `climate`, size 1 flat and size 2 full-grown (the first by name). `None` unless both are there with a finite radius
-/// above 0 in `crowns`.
+/// `climate`, size 1 flat and size 2 full-grown (the first by name). A model with a variant is not one of them (a
+/// variant is never chosen by default). `None` unless both are there with a finite radius above 0 in `crowns`.
 #[must_use]
 pub fn split_belt(
     tags: &BTreeMap<String, TreeTags>,
