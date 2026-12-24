@@ -74,6 +74,11 @@ Sizes in metres; "below" is how far the model reaches under its author's zero. T
 `Misc_*` stands, shack and rack are in `dz\structures\residential\misc\`, the piles in `dz\structures\industrial\misc\`, traps and anthill
 in `dz\structures_bliss\specific\forest\`.
 
+A position in the world file is the origin of the model, which for these is the middle of its height, but **not** always the middle of its ground plan (the box of
+`Misc_DeerStand1` runs from −1.72 to 0.94 m in z). Outlines and corners are therefore taken from the real box.
+
+The rocks are in the base game: `dz\rocks\` (`stone1` to `stone5`, `rock_*`), `dz\rocks\snow_rocks\` (their snow versions, same archive), `dz\rocks_bliss\` (`stone6` to `stone10`, bare and `_moss`).
+
 ### 3.3 Rocks on the official maps
 
 - **Livonia** has 253 000 rock objects, about 37 per hectare of forest. 99 % stand among trees, and 97 % are the mossy stones `stone6_moss` to `stone10_moss`
@@ -116,12 +121,13 @@ known) and before `vegetation`. It does, in this order:
 
 The user's trees and models of `edits/objects.toml` are already known then and are avoided like anything else in the way. The stage changes no terrain, ground
 class or forest outline. It is switched off by a constant (`FOREST_OBJECTS_ENABLED`) and needs the vegetation stage: without it there is no outline, and nothing is
-placed. While it is off, the build is byte for byte the one of today. It is meant to be switched on together with the vegetation, after the joint game check.
+placed. While it is off, the world and the mission are byte for byte the ones of today (only the count of OpenStreetMap elements in the report
+may grow by the feeding places). It is meant to be switched on together with the vegetation, after the joint game check.
 
 ### 5.2 Mapped objects
 
 - `amenity=hunting_stand` gives a stand, also with `raised=no`: the game has no model of a blind on the ground.
-- `amenity=game_feeding` gives a shack where one fits (5.3) within 15 m, otherwise a rack. `osmkind` must learn this tag as a `PointObject`.
+- `amenity=game_feeding` gives a shack where one is free (5.4, slope and height included) within 15 m, otherwise a rack. `osmkind` must learn this tag as a `PointObject`.
 - A node stands at its place, an area at its centroid. Mapped objects need no forest, clearing, road or distance to each other.
 - If the place is not free (5.4), the nearest free one within 25 m is taken. If there is none, the object is left out and reported.
 - **Direction of a stand:** the ladder points to the forest. At or near an edge (30 m) the view is the way out of the forest. Deep in the forest the view is, of
@@ -162,11 +168,11 @@ one that already stands, until the number is reached. If the map has fewer good 
 ### 5.4 Free places and height
 
 - **Free** means that the outline of the model, turned, touches no road, path, rail bed, water, lot, building, deck, placed model, runway, piste, power pole or other
-  object of this stage. A margin of 1 m is kept to all of them, 2 m to a road or rail bed. Under a power line or an aerialway only racks, traps, anthills and piles may stand.
+  object of this stage. A margin of 1 m is kept to all of them, 2 m to a road or rail bed (a row of piles: 1 m to the road). Under a power line or an aerialway only racks, traps, anthills and piles may stand.
 - **Not on moved ground:** no random object where the build changed the height by more than 1 m.
-- **Slope** at most 15°, for the shack 12°. Mapped objects have no limit, except that the legs must reach the ground (next rule).
-- **Height:** objects stand upright at the mean ground height under their corners, lowered until no corner hangs in the air. If a corner is then
-  buried by more than 0.6 m, the place is not used. Anthills lean with the ground instead, as bushes do. No object is scaled.
+- **Slope** at most 15°, for the shack 12°. Mapped stands and racks have no limit.
+- **Height:** objects stand upright. Their **author's zero** lies at the mean ground height under the corners, and is lowered until no corner hangs: the ground at every corner is at most
+  "below" (3.2) under the zero. If the ground at a corner is then more than 0.6 m above the zero, a random place is not used; a mapped stand or rack is built all the same. Anthills lean with the ground instead, as bushes do. No object is scaled.
 - The y of the model's centre follows from its height and its "below" (3.2). The build checks the installed models against the table, as it does for the poles.
 
 ### 5.5 What is kept free of plants
@@ -190,13 +196,20 @@ forest floor stay as they are, so the ground in an opening is forest floor with 
 - Form: `name` is the class (`Land_Misc_DeerStand1`), `pos` the object's position in the world file (east, height, north), `rpy` is `0 0 yaw` and `a` is `90 − yaw`, both in degrees, wrapped to ±180. Checked
   against all 5753 groups of Livonia: positions equal, angles within 10⁻⁶.
 - The order is by position, so the file is reproducible.
+- The groups belong to the switch of 5.1: while it is off, the list stays empty, also with stands placed by hand.
 - The list is made by one function from model paths to classes, so that buildings can be added later.
 - **Known limit:** loot tiers come from `areaflags.map`, which is still Livonia's.
 
 ### 5.7 Editing, settings, report
 
-- Ids have their own preset, `forest`. A mapped object is named by its OpenStreetMap element, a random one by kind, tile and slot. So a change elsewhere does not rename them.
-- Edits work as for the power poles: matched by id, not by model; an edit whose object is gone is reported as orphaned; with the stage off the edits wait in the file, with a warning.
+- Ids have their own preset, `forest`. A mapped object is named by its OpenStreetMap element, a random one by kind, tile and the **number of the candidate** in its tile. The candidates depend
+  only on the seed, the kind and the tile, so a change elsewhere never gives an id to another place.
+- Edits are matched by id, not by model. With the stage off they wait in the file, with a warning.
+- **An edited object stays, also when the build would no longer choose it** (a new road made another candidate better): a moved or replaced one is built where the user has it, and the random
+  choice keeps its distance to it. A deletion of a candidate that is not chosen does nothing. Only an edit of a mapped object that OpenStreetMap no longer has is reported as orphaned; a moved
+  one is then kept as an object of its own, as for the roads.
+- A model from 3.2 gets its height by 5.4, also after a move or as a replacement. Any other model that replaces one stands with its lowest point on the ground, from the size of the installed model.
+- How models placed by hand (`edits/objects.toml`) get their height is not changed here.
 - A deleted object is not replaced by another one, and an edit moves no other object. An edited object stands where the user put it, whatever the rules say.
 - `naves.toml` gets a table `[forest_objects]` with the density of each kind per km² (`hunting_stand`, `feed_shack`, `feed_rack`, `beetle_trap`, `anthill`, `wood_piles`), 0 to 50, 0 for none **of the random ones**. The seed is `[vegetation] seed`.
 - `report.json` gets a section `forest_objects`: per kind mapped, random, wanted, moved and left out. Findings only for mapped objects that were left out.
@@ -218,6 +231,7 @@ Two kinds, because one needs room and the other fits anywhere:
 | Above the belt, on grass | 15 | 0.7 |
 | Above the belt, on rock or scree | 40 | 2 |
 | Rock or scree below the tree line | 25 | 1 |
+| Snow above the belt | 25 | 2 |
 | Open grass below the tree line, steeper than 25° | 3 | 0 |
 | Fields, meadows, lots, settlements, water, other open ground | 0 | 0 |
 
@@ -225,7 +239,8 @@ Two kinds, because one needs room and the other fits anywhere:
   vegetation design (9.5), so the change wanders with the tree line instead of following a contour. A map without a tree line keeps the low number.
 - **In fields, not evenly:** a seeded noise (wavelength about 60 m) gives patches with up to three times the number and patches with none; the mean stays.
 - **Below rock faces:** the number is doubled where the slope above, within 40 m, is steeper than 40°. That is where blocks come to rest.
-- **Which model:** mossy stones in the forest, bare ones in the belt and above, snow-covered ones on snow. The big rocks are grey or bright by a setting, because Náves does not know the
+- **Which model:** mossy stones in the forest, bare ones in the belt and above, snow-covered ones on snow and everywhere in the cold climate. In the dry climate the forest gets bare
+  ones too; the sand-coloured versions belong to a DLC and are not used. The big rocks are grey or bright by a setting, because Náves does not know the
   geology; default grey, the Berchtesgaden example gets bright.
 - **How they lie:** turned at random, scale 0.7 to 1.3, leaning with the ground up to 25°, and sunk by 10 to 40 % of their height, always so deep that no edge hangs in the air. Up to 45° slope for stones, 35° for big rocks.
 - **Kept free:** nothing on a road, path, rail bed, water, lot, building, runway or piste, nor on a forest object. Stones keep 1 m from a road's edge, big rocks 4 m. No big rock stands in the view of a stand, in front of a shack's ladder,
@@ -252,7 +267,7 @@ The railways and water (PR #60) are not a condition: they come in through the `S
 - Mapped: a stand on a road moves off it; one with no free place is reported; `raised=no` gives a stand; a mapped stand in deep forest has an empty view sector after planting; mapped ones count towards the number.
 - No trunk within the distances of 5.5 of any object; outside them the forest is the same, tree for tree, as without the stage, except next to a removed tree where the spacing lets another one stand.
 - Heights: on a slope of 12° no corner hangs and none is buried by more than 0.6 m.
-- Edits: move, turn, replace, delete; ids survive an unrelated road edit; the clearing follows a moved shack.
+- Edits: move, turn, replace, delete; ids survive an unrelated road edit; a moved stand stays when a new road changes the choice in its tile; the clearing follows a moved shack.
 - Loot: the groups of a small map as text, with a turned, a moved and a deleted stand, and one placed by the user.
 - The same input twice gives the same bytes. Switched off, the build is byte for byte as before.
 - Rocks: none on a road, in a field or in a stand's view; more per hectare above the belt than below it on the same ground class; no hanging edge on a slope of 40°; the trees are the same with and without stones;
@@ -284,3 +299,5 @@ These are my proposals, not decisions of the maintainer:
 13. Stones after the trees, big rocks before them.
 14. Grey big rocks by default, bright ones for the example.
 15. Cliffs from rock models are left for later.
+16. Mapped stands and racks are built on any slope, even if the uphill legs are deep in the ground.
+17. An edited object stays even if the build would now choose another place.
