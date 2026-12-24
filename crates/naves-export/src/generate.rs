@@ -1116,9 +1116,10 @@ pub struct RailInput<'a> {
 /// Whether a stretch of `rails` carries a track on the ground or on a bridge: not in a tunnel and not an abandoned
 /// trackbed. What the corridor step has to make room for without the water stage.
 fn has_track(rails: &naves_core::roadnet::Rails, features: &[Feature]) -> bool {
-    rails.stretches.iter().any(|stretch| {
-        stretch.family.is_rail() && !stretch.tunnel && !trackbed(stretch, features)
-    })
+    rails
+        .stretches
+        .iter()
+        .any(|stretch| stretch.family.is_rail() && !stretch.tunnel && !trackbed(stretch, features))
 }
 
 /// The bank ties of the lines as the two height solves take them (spec 6.2): two members side by side may differ in height by
