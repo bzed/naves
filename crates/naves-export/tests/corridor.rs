@@ -18,7 +18,7 @@ use common::{
     corridor_kept_project, corridor_project, doc_of, far_road_project, golden_text,
     kept_road_project, leaning_road_project, level_crossing_project, project, project_full, quiet,
     rail_chain_project, setup, signal_project, sloped_corridor_project, stages, tree,
-    two_kept_roads_project, two_reverted_groups_project, two_tracks_project,
+    two_kept_roads_project, two_reverted_groups_project, two_tracks_project, unrailed_project,
 };
 use naves_core::catalog::Family;
 use naves_core::corridor::{Channel, Kind, WaterClass};
@@ -312,6 +312,22 @@ fn a_build_without_neighbours_is_unchanged() {
         for ((name, left), (_, right)) in a.iter().zip(&b) {
             assert!(left == right, "{label}: {name} differs");
         }
+    }
+}
+
+// the step makes room for a track or for water: a map with neither is built as if the step did not exist, however close
+// its roads run, also beside an abandoned trackbed
+#[test]
+fn a_map_without_a_track_is_built_as_without_the_step() {
+    for (label, trackbed) in [("roads only", false), ("an abandoned trackbed", true)] {
+        let (_dir, env, proj) = setup();
+        let p = unrailed_project(&proj, trackbed);
+        let with = generate_with(&proj, &p, &env.tools(), on(), &quiet).unwrap();
+        assert!(with.corridor.is_none(), "{label}: {:?}", with.corridor);
+        let (_dir2, env2, proj2) = setup();
+        let p2 = unrailed_project(&proj2, trackbed);
+        let without = generate_with(&proj2, &p2, &env2.tools(), off(), &quiet).unwrap();
+        assert_eq!(golden_text(&with), golden_text(&without), "{label}");
     }
 }
 

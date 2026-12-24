@@ -1113,6 +1113,14 @@ pub struct RailInput<'a> {
     pub uncut: Option<&'a RoadGraph>,
 }
 
+/// Whether a stretch of `rails` carries a track on the ground or on a bridge: not in a tunnel and not an abandoned
+/// trackbed. What the corridor step has to make room for without the water stage.
+fn has_track(rails: &naves_core::roadnet::Rails, features: &[Feature]) -> bool {
+    rails.stretches.iter().any(|stretch| {
+        stretch.family.is_rail() && !stretch.tunnel && !trackbed(stretch, features)
+    })
+}
+
 /// The bank ties of the lines as the two height solves take them (spec 6.2): two members side by side may differ in height by
 /// no more than the slope between them takes.
 ///
@@ -2360,8 +2368,8 @@ pub struct Stages {
     pub reroute: bool,
     /// The smoothing of the road lines (`SMOOTH_ENABLED`).
     pub smooth: bool,
-    /// The corridor step: roads give way to the railway beside them (`CORRIDOR_ENABLED`). Without the rail stage it has
-    /// nothing to do.
+    /// The corridor step: roads give way to the railway beside them (`CORRIDOR_ENABLED`). Without the water stage it runs
+    /// only where a railway has a track: a map with none, or with abandoned trackbeds only, is built as without it.
     pub corridor: bool,
     /// The water stage: the rivers, streams, creeks and lakes of the map (`WATER_ENABLED`, which is off). With it off no
     /// water-derived feature reaches the build and no water warning is its concern.
@@ -2698,7 +2706,7 @@ pub fn fitted_graph_switched(
     };
     // the corridor step: the track is fitted plainly, then the roads beside it give way and, where that is not enough, the
     // railway moves as a whole (spec 5.1 to 5.3, `CORRIDOR_ENABLED`). With the water stage it runs for roads and water
-    // beside them too, with or without railways
+    // beside them too, with or without railways; without it, only where a railway has a track
     let areas_of_water = network.map(naves_core::water::network::FlowNetwork::obstacles);
     let (built, rails, corridor, rail_fit, moved_water) = if stages.rail || network.is_some() {
         // how many tracks each stretch of the railway carries: the most of its ways (see `place_rails`)
@@ -2729,7 +2737,7 @@ pub fn fitted_graph_switched(
             base,
             &tracks,
         );
-        if stages.corridor {
+        if stages.corridor && (network.is_some() || has_track(&rails, features)) {
             let _span = tracing::debug_span!("stage.corridor").entered();
             let platforms = platform_lines(&built, &rails, (rail_nodes, rail_platforms, features));
             let strict = strict_nodes(&rails, rail_nodes);

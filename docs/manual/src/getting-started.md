@@ -878,7 +878,9 @@ set each stretch was fitted with (`sets` counts them, `stretch_sets` names them)
 A railway is the stiffest line on the map, and at a 1:2 scale the land is half as wide: where OpenStreetMap draws a road
 2 m from a track, the two cannot both stay where they are. The **corridor step** (on with the rail stage, `CORRIDOR_ENABLED`)
 fits the track plainly first, then moves the road aside, and where the roads cannot make the room the railway moves as a
-whole, so that the track keeps its 6 m to the road's edge with the road's own verge in between. What it does:
+whole, so that the track keeps its 6 m to the road's edge with the road's own verge in between. Without the water
+stage it runs only on a map that has a track: one with no railway, or with abandoned trackbeds only, is built as
+without the step. What it does:
 
 - **Roads give way first.** A road beside a track is moved off its line by as much as the room needs, at most 20 m in
   any direction; a junction of moved roads moves with them, no further than the road at it with the least move left.

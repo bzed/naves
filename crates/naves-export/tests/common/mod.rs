@@ -1515,6 +1515,27 @@ pub fn kept_road_project(proj: &Path, both: bool) -> Project {
     p
 }
 
+/// A map with no track in use: two roads (ways 110 and 111) drawn side by side, closer than their room, and
+/// with `trackbed` an abandoned railway (way 112) between them.
+pub fn unrailed_project(proj: &Path, trackbed: bool) -> Project {
+    let nodes = [
+        (1100, 200.0, 150.0),
+        (1101, 200.0, 750.0),
+        (1110, 209.0, 150.0),
+        (1111, 209.0, 750.0),
+        (1120, 204.5, 150.0),
+        (1121, 204.5, 750.0),
+    ];
+    let mut ways: Vec<DrawnWay<'_>> = vec![
+        (110, vec![1100, 1101], vec![("highway", "secondary")]),
+        (111, vec![1110, 1111], vec![("highway", "secondary")]),
+    ];
+    if trackbed {
+        ways.push((112, vec![1120, 1121], vec![("railway", "abandoned")]));
+    }
+    write_project(proj, dem(), &by_place(&nodes), &[], &ways)
+}
+
 /// A track (way 180) that runs 200 m of its line 6 m from the centre of a river 46 m wide (way 181): a channel that wide
 /// needs 29.8 m of room to a 6 m track's edge, and a road is moved 20 m at most, so the track can never be got out of the
 /// bed. The corridor step cuts it out of the bed (spec 5.5, plan Task 15). A second track (way 182) round it keeps the road
@@ -1877,6 +1898,8 @@ pub fn trackbed_bridge_project(proj: &Path) -> Project {
         (2310, 201.0, 350.0),
         (2311, 201.0, 445.0),
         (2312, 120.0, 445.0),
+        (2320, 330.0, 150.0),
+        (2321, 330.0, 600.0),
     ];
     let ways: Vec<DrawnWay<'_>> = vec![
         (231, vec![2300, 2301], vec![("railway", "abandoned")]),
@@ -1886,6 +1909,8 @@ pub fn trackbed_bridge_project(proj: &Path) -> Project {
             vec![("railway", "abandoned"), ("bridge", "yes")],
         ),
         (233, vec![2310, 2311, 2312], vec![("highway", "primary")]),
+        // a track far off: the corridor step runs only where there is one
+        (234, vec![2320, 2321], vec![("railway", "rail")]),
     ];
     write_project(proj, dem(), &by_place(&nodes), &[], &ways)
 }

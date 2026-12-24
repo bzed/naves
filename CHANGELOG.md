@@ -175,7 +175,8 @@ All notable changes to this project are documented here. The format follows
   members run side by side adds a `corridor` section to `build/report.json` (`before`, `after` measured again on the lines
   the step made, `moved`, `dropped`) and a warning once for each moved stretch that has object edits; a build in which
   nothing runs side by side is byte for byte what it was. Without the water stage (the default) water moves, holds and
-  cuts no road and no track: how close they run to the rivers and streams of OpenStreetMap is only measured.
+  cuts no road and no track: how close they run to the rivers and streams of OpenStreetMap is only measured, and a map with no track (no
+  railway, or abandoned trackbeds only) is built as without the step.
 - **A road beside a railway is brought to the track's height where the slope between them has no room** (the corridor
   step's bank ties, `naves_core::corridor::bank_ties`): for every pair of a railway and a road that run side by side, one
   row every 8 m in the joint and in the grid height solve holds the road's height to the track's within what the rail's cut
