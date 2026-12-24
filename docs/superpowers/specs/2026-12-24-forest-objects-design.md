@@ -3,7 +3,7 @@ SPDX-FileCopyrightText: 2026 Bernd Zeimetz <bernd@bzed.de>
 SPDX-License-Identifier: AGPL-3.0-or-later
 -->
 
-# Náves: hunting stands, feeding places and other forest objects
+# Náves: hunting stands, feeding places, wood piles and rocks
 
 Status: design, 2026-12-24, waiting for the maintainer's approval.
 
@@ -19,13 +19,16 @@ What the maintainer decided:
 - The big feeding shack needs enough space between the trees; the small rack is less critical.
 - Objects mapped in OpenStreetMap go **first**, all others are placed at random.
 - A **stage of its own, before the trees**.
+- **Wood piles** belong to it, and **random rocks**: the higher in the mountains the more rocky areas, especially above the dwarf-pine belt.
+
+The design has two parts that can be built one after the other: the forest objects (5.1 to 5.7) and the rocks (5.8).
 
 ## 2. Goals, non-goals, anti-goals
 
 - **Goals:** every place looks chosen; the stands and shacks can be climbed and hold loot; the same input gives the same places;
   each object can be moved, turned, replaced and deleted.
 - **Non-goals:** other OpenStreetMap point objects (benches, crosses), forest huts, fences, loot for other buildings, `areaflags.map`,
-  own models.
+  own models, cliffs built from rock models (`rock_wall*`, `rock_spike*`: they have to be fitted to the terrain, a design of its own).
 - **Anti-goals:** a stand that looks into a wall of trees, a tree through a shack's roof, anything on a road, a hanging leg.
 
 ## 3. What was measured (2026-12-24)
@@ -71,13 +74,22 @@ Sizes in metres; "below" is how far the model reaches under its author's zero. T
 `Misc_*` stands, shack and rack are in `dz\structures\residential\misc\`, the piles in `dz\structures\industrial\misc\`, traps and anthill
 in `dz\structures_bliss\specific\forest\`.
 
-### 3.3 The Berchtesgaden example (scale 1:2)
+### 3.3 Rocks on the official maps
+
+- **Livonia** has 253 000 rock objects, about 37 per hectare of forest. 99 % stand among trees, and 97 % are the mossy stones `stone6_moss` to `stone10_moss`
+  (1 to 2 m), upright, at scale 0.73 to 1.27, 8 m from the next of the same model.
+- **Chernarus** has 34 500, about 4 per hectare of forest, 65 % of them among trees. Most are `stone5` and `stone4` (1.6 and 3.9 m), typically tilted by 4° and up to 29°; about 2 500 are single
+  rocks of 8 m and more (`rock_apart*`, `rock_monolith*`, `rock_spike*`).
+- Neither map reaches above a tree line, so they say nothing about the high ground. The numbers for it in 5.8 are proposals.
+- The game has a grey and a bright (limestone) set of the big rocks, and snow-covered versions of both and of `stone1` to `stone5`.
+
+### 3.4 The Berchtesgaden example (scale 1:2)
 
 33 km² of mapped forest at map scale. OpenStreetMap has 15 `amenity=hunting_stand` and 2 `amenity=game_feeding` on the map. All 17 are in mapped
 forest, the stands 45 to 820 m (real) from its edge, and 8 of the stands less than 10 m from a road or path, which at 1:2 with roads of full
 width can lie on the road. 7 of the stands have `raised=no` (a blind on the ground).
 
-### 3.4 The mission
+### 3.5 The mission
 
 `mapgroupproto.xml` of Livonia has loot groups for `Land_Misc_DeerStand1`, `Land_Misc_DeerStand2` and `Land_Misc_FeedShack` (usage `Hunting`, 2 to 3
 items each), none for the other models. Náves copies that file and empties `mapgrouppos.xml`, the list of where the groups stand.
@@ -189,11 +201,48 @@ forest floor stay as they are, so the ground in an opening is forest floor with 
 - `naves.toml` gets a table `[forest_objects]` with the density of each kind per km² (`hunting_stand`, `feed_shack`, `feed_rack`, `beetle_trap`, `anthill`, `wood_piles`), 0 to 50, 0 for none **of the random ones**. The seed is `[vegetation] seed`.
 - `report.json` gets a section `forest_objects`: per kind mapped, random, wanted, moved and left out. Findings only for mapped objects that were left out.
 
+### 5.8 Rocks
+
+Two kinds, because one needs room and the other fits anywhere:
+
+- **Big rocks** (`rock_apart1`, `rock_apart2`, `rock_monolith3`, `rock_monolith4`; 8 to 14 m) are placed after the forest objects and **before the trees**, which keep 1 m from their outline.
+- **Stones** (1 to 4 m) are placed **after the trees**, in the gaps between the trunks. So they change no tree.
+
+**How many**, per hectare of map, at density 1:
+
+| Ground | Stones | Big rocks |
+|---|---|---|
+| Forest, low | 4 | 0 |
+| Forest, just below the tree line | 15 | 0.2 |
+| Dwarf-pine belt | 20 | 0.5 |
+| Above the belt, on grass | 15 | 0.7 |
+| Above the belt, on rock or scree | 40 | 2 |
+| Rock or scree below the tree line | 25 | 1 |
+| Open grass below the tree line, steeper than 25° | 3 | 0 |
+| Fields, meadows, lots, settlements, water, other open ground | 0 | 0 |
+
+- **With the height:** in the forest the number rises linearly from the lowest forest of the map to the tree line. The heights are the effective ones of the
+  vegetation design (9.5), so the change wanders with the tree line instead of following a contour. A map without a tree line keeps the low number.
+- **In fields, not evenly:** a seeded noise (wavelength about 60 m) gives patches with up to three times the number and patches with none; the mean stays.
+- **Below rock faces:** the number is doubled where the slope above, within 40 m, is steeper than 40°. That is where blocks come to rest.
+- **Which model:** mossy stones in the forest, bare ones in the belt and above, snow-covered ones on snow. The big rocks are grey or bright by a setting, because Náves does not know the
+  geology; default grey, the Berchtesgaden example gets bright.
+- **How they lie:** turned at random, scale 0.7 to 1.3, leaning with the ground up to 25°, and sunk by 10 to 40 % of their height, always so deep that no edge hangs in the air. Up to 45° slope for stones, 35° for big rocks.
+- **Kept free:** nothing on a road, path, rail bed, water, lot, building, runway or piste, nor on a forest object. Stones keep 1 m from a road's edge, big rocks 4 m. No big rock stands in the view of a stand, in front of a shack's ladder,
+  or under a power line. Stones may lie on moved ground, big rocks not.
+- **Objects and edits:** ids have the preset `rock` and are named by tile and slot. Edits work as for trees (by place), and like trees the editor shows them only when zoomed in.
+- **Settings:** a table `[rocks]` in `naves.toml` with `density` (0 to 4, default 1) and `big_rocks = "grey"` or `"bright"`. The seed is `[vegetation] seed`.
+- **Report:** `report.json` gets a section `rocks` with the counts per kind and ground.
+- **Switch:** a constant of its own (`ROCKS_ENABLED`). It needs the vegetation stage, like the forest objects.
+
+**Amount of objects.** The example has about 275 000 plants, and a build with one million was playable. The rocks must stay under 150 000 on the example. The frame rate is measured
+above the belt with and without them, on a quiet machine, before the switch-on.
+
 ## 6. Constraints
 
 `AGENTS.md` holds: test first, no game data in the repository, no panics on file contents, reproducible output, manual and `CHANGELOG.md` in the same
 commits. The mod ships no game models. The archives of the models must be part of the unpack step for `binarize` (a missing archive stopped full builds
-before, PR #75). The stage adds at most 5 s to the example's build. Traps and anthills come from the Livonia archives, as the power poles do.
+before, PR #75). The forest objects add at most 5 s to the example's build, the rocks at most 10 s. Traps and anthills come from the Livonia archives, as the power poles do.
 
 The railways and water (PR #60) are not a condition: they come in through the `Surroundings`.
 
@@ -206,8 +255,10 @@ The railways and water (PR #60) are not a condition: they come in through the `S
 - Edits: move, turn, replace, delete; ids survive an unrelated road edit; the clearing follows a moved shack.
 - Loot: the groups of a small map as text, with a turned, a moved and a deleted stand, and one placed by the user.
 - The same input twice gives the same bytes. Switched off, the build is byte for byte as before.
+- Rocks: none on a road, in a field or in a stand's view; more per hectare above the belt than below it on the same ground class; no hanging edge on a slope of 40°; the trees are the same with and without stones;
+  a map without a tree line builds.
 - In the game (`tools/ingame-check`), with the vegetation's joint check: a stand at the forest line and one at a clearing (from the ground and from the platform), a mapped one in deep forest, a shack, a rack, a trap, a row of piles; climb a
-  stand and a shack; see loot in both.
+  stand and a shack; see loot in both. For the rocks: a forest floor, the belt, a meadow and a scree slope above it, and the foot of a rock face.
 
 ## 8. Left to the builder
 
@@ -219,7 +270,7 @@ sector is described in the `Surroundings`, and the split into commits.
 These are my proposals, not decisions of the maintainer:
 
 1. Loot for stands and shacks (5.6).
-2. Anthills and rows of wood piles belong to "similar items" (5.3).
+2. Anthills belong to "similar items" (5.3).
 3. The densities. They lie between the two official maps; anthills are a little below Livonia's.
 4. Mapped objects count towards the number, so a well mapped area does not get more than others.
 5. `raised=no` gives a normal stand (5.2).
@@ -228,3 +279,8 @@ These are my proposals, not decisions of the maintainer:
 8. The shack's ladder points to the road or track.
 9. No stand within 100 m of a building or looking at one within 150 m.
 10. Traps and anthills only in conifer stands.
+11. The numbers of rocks (5.8). In low forest they follow Chernarus, not Livonia, which has nine times as many.
+12. No rocks on fields and meadows below the tree line.
+13. Stones after the trees, big rocks before them.
+14. Grey big rocks by default, bright ones for the example.
+15. Cliffs from rock models are left for later.
