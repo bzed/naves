@@ -13,6 +13,9 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- **Lakes stand at the low side of their shore** (with the water stage, which is still off): the level is the height a
+  tenth of the outline lies under, no longer the median of it, so that a pond on a slope hangs over less dry ground.
+
 - **Water comes down under the roads** (with the water stage, which is still off): the levels are solved a second time
   once the roads, tracks and lots are built, and keep 10 cm under those that lie lower, a river or stream by at most 2 m
   and a lake by at most 1 m. A lake that would have to go deeper keeps its level and has no water around the road.

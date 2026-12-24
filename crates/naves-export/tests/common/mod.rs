@@ -868,14 +868,15 @@ fn dip_project(proj: &Path, crossed: &str) -> Project {
         (305, 700.0, 600.0),
         (306, 830.0, 600.0),
         (307, 870.0, 600.0),
-        // the lake in the trench, 60 m across: its outline lies on the 500 m of the flat ground beside the trench, and
+        // the lake across the trench, 400 by 60 m: less than a tenth of its outline lies in the trench, the rest on the
+        // 500 m of the flat ground beside it, and
         // its water is lowered 2 m to the 496 m the stream arrives with, so its level is 498 m. Its northern edge
         // carries the node the stream ends at
-        (320, 470.0, 470.0),
-        (321, 530.0, 470.0),
-        (322, 530.0, 530.0),
+        (320, 300.0, 470.0),
+        (321, 700.0, 470.0),
+        (322, 700.0, 530.0),
         (323, 500.0, 530.0),
-        (324, 470.0, 530.0),
+        (324, 300.0, 530.0),
         // the stream from the flat ground in the west, down into the trench and into the lake at node 323, across the road
         // on its way: it starts above the lake's level and ends below it, so the lake backs its water up
         (310, 400.0, 700.0),
@@ -1075,11 +1076,8 @@ pub fn project_water_lake(proj: &Path) -> Project {
     write_project(proj, dem_sloped(0.0, 0.0), &by_place(&nodes), &[], &ways)
 }
 
-/// The lake of [`project_water_lake`] over a hollow 4 m deep and 60 m across, with the road across it (fix round 3, item C).
-///
-/// The lake's level is the 500 m of its outline; with `water.lake_depth_m` at 1.5 its bed lies at 498.5 m, so the middle of
-/// the hollow (down to 496 m) is lower than the bed: the carve digs nothing there, the water holds no vertex, and the
-/// water stands up to 4 m over the ground a road across it lies on.
+/// A lake 700 m long and 80 m across over a hollow 4 m deep and 60 m across, with a road along y = 500 through it (fix round
+/// 3, item C): most of the lake's shore is on the 500 m beside the hollow, so its level lies metres above the road in it.
 pub fn project_water_lake_pit(proj: &Path) -> Project {
     let nodes: Vec<(i64, f64, f64)> = vec![
         (200, 250.0, 500.0),
@@ -1088,10 +1086,10 @@ pub fn project_water_lake_pit(proj: &Path) -> Project {
         (203, 540.0, 500.0),
         (204, 600.0, 500.0),
         (205, 750.0, 500.0),
-        (220, 460.0, 460.0),
-        (221, 540.0, 460.0),
-        (222, 540.0, 540.0),
-        (223, 460.0, 540.0),
+        (220, 150.0, 460.0),
+        (221, 850.0, 460.0),
+        (222, 850.0, 540.0),
+        (223, 150.0, 540.0),
     ];
     let ways: Vec<DrawnWay<'_>> = vec![
         (

@@ -48,15 +48,15 @@ no water.
 - **Levels.** The water follows the ground of the line and never rises downstream. A lake takes its level from the
   ground along its outline and from the water that arrives at it.
 - **Beds.** Every reach and lake is dug into the terrain, also where that takes a deep cutting; banks are built up by at
-  most 1 m, except where a lake backs the water up. Roads and railways are shaped on top and may not fill a bed again.
+  most 1 m, except where a lake backs the water up. Roads and railways are shaped on top and may not fill a bed again, but no bed is dug under them.
   Where a waterway starts (no other one leads into it) or simply stops, outside any lake, no bank is cut behind that
   end: only the channel itself is rounded off there, and the slope behind a source stays as it is. The map's edge is no
   such end.
 - **Roads beside water.** A road next to a river or stream is raised towards the top of its bank where it would lie
   lower, and lowered where it hangs above the slope to it, as far as the road stays drivable (the joint height solve).
-  The water's level never moves for a road, and no verge is shaped up to the bank top. A road that still stands in the
-  water, with no bank holding it off, is reported, and so is one that hangs more than 2 m above its slope. A railway is
-  never moved: where one stands under or far above the bank it is reported. A `tunnel=culvert` run has no water beside
+  No verge is shaped up to the bank top. Where the road stays lower than the water, the water comes down
+  ([below](#beside-roads-tracks-and-lots)); a road that is still under water is reported, and so is one that hangs more
+  than 2 m above its slope. A railway is never moved: where one stands under or far above the bank it is reported. A `tunnel=culvert` run has no water beside
   the road or the railway, so none of this holds along it; along the open rest of the same waterway it does.
 - **Water.** Rivers and streams are laid with the straight water pieces of the game (`river_24`, `stream_14`), lakes with
   its square planes (`lake_50x50`). Creeks get stone groups, and water only where their bed falls less than 2 % over

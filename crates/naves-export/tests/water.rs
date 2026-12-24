@@ -1230,41 +1230,34 @@ fn a_road_and_a_track_that_end_in_a_river_keep_their_ground_in_a_grid_build() {
 }
 
 #[test]
-fn a_road_across_the_pit_of_a_lake_stands_over_its_water_in_a_grid_build() {
-    // The road crosses a hollow of 496.25 m that the lake fills up to 500 m. The road's own ground is the road's, so the
-    // solve builds it up over the hollow, and the lake comes down by up to a metre to the road, so the road stands over the
-    // water beside it.
-    let (_dir, env, proj) = setup();
-    let mut p = common::project_water_lake_pit(&proj);
-    p.roads.height_solve = naves_core::project::HeightSolve::Grid;
-    p.water.lake_depth_m = 1.5;
-    let frame = MapGeo::new(&p).unwrap();
-    let on = generate_with(
-        &proj,
-        &p,
-        &env.tools(),
-        Stages {
-            water: true,
-            rail: false,
-            ..Stages::DEFAULT
-        },
-        &quiet,
-    )
-    .unwrap();
-    for x in [485.0, 500.0, 515.0] {
-        let at = in_the_build(&frame, x, 500.0);
-        let height = f64::from(on.heightmap.sample(at.0, at.1).height);
-        assert!(
-            (498.9..=501.5).contains(&height),
-            "the road at x = {x} is {height:.2} m, and the lake was 500 m"
-        );
+fn a_road_across_the_pit_of_a_lake_is_dry_in_both_height_solves() {
+    // The road goes down into the hollow the lake lies in, metres under the lake's level. The lake does not dig the road's
+    // own ground, comes down to it as far as a lake may, and has no water where that is not enough.
+    for grid in [false, true] {
+        let (_dir, env, proj) = setup();
+        let mut p = common::project_water_lake_pit(&proj);
+        if grid {
+            p.roads.height_solve = naves_core::project::HeightSolve::Grid;
+        }
+        let on = generate_with(
+            &proj,
+            &p,
+            &env.tools(),
+            Stages {
+                water: true,
+                rail: false,
+                ..Stages::DEFAULT
+            },
+            &quiet,
+        )
+        .unwrap();
+        let wet: Vec<_> = on
+            .violations
+            .iter()
+            .filter(|v| v.rule == Rule::RoadInWater && v.message.contains("lies under"))
+            .collect();
+        assert!(wet.is_empty(), "grid {grid}: {wet:?}");
     }
-    let wet: Vec<_> = on
-        .violations
-        .iter()
-        .filter(|v| v.rule == Rule::RoadInWater && v.message.contains("lies under"))
-        .collect();
-    assert!(wet.is_empty(), "{wet:?}");
 }
 
 #[test]

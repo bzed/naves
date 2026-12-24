@@ -460,10 +460,12 @@ fn the_leak_of_a_lake_is_counted_once_per_vertex_and_named_at_the_deepest_one() 
         });
         let lake = lake_of("osm/way/9", rectangle((300.0, 300.0), 100.0, 60.0, 30.0));
         let net = lakes_net(vec![lake.clone()]);
-        let levels = levels_of(&net, &base);
+        // a level the low side of the shore does not hold, as an inflow or a released loop can leave one
+        let mut levels = levels_of(&net, &base);
+        let level = 99.3;
+        levels.lake_level.insert("osm/way/9".to_string(), level);
         let planes = plan_of(&base, &net, &levels);
         let (carved, found) = carved_of(&base, &net, &levels, &planes);
-        let level = levels.lake_level["osm/way/9"];
         let (count, depth, place) = leak_by_hand(&lake, level, &planes, &carved.heightmap);
         let leaks: Vec<&Violation> = found
             .iter()

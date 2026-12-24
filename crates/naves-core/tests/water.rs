@@ -3278,7 +3278,7 @@ fn an_outflow_never_starts_above_its_lake() {
         .get("osm/way/20")
         .copied()
         .expect("the lake has no level");
-    assert!((level - 105.0).abs() < 0.1, "the lake's level is {level} m");
+    assert!((level - 104.0).abs() < 0.1, "the lake's level is {level} m");
     let top = level + BANK_FREEBOARD_M;
     // the outflow starts at its lake's level and never rises above it
     assert!(
@@ -3439,7 +3439,7 @@ fn a_split_starts_both_of_its_branches_at_the_level_that_arrives_there() {
 #[test]
 fn a_two_piece_mill_race_keeps_the_chain_below_it_in_flow_order() {
     // A race that leaves a lake and comes back in two pieces is a loop the network does not cut, and one pass from the
-    // sources cannot enter it. The lake is released at its median when the pass stalls, so that everything below the
+    // sources cannot enter it. The lake is released at its own shore when the pass stalls, so that everything below the
     // loop is still solved in flow order: the chain under the ordinary outflow starts where that outflow ends and not
     // at its own higher ground (fix round 3, ruling R1).
     let base = grid(2.0, MAP_M, |_, y| 100.0 + y * 0.02);
@@ -3499,8 +3499,8 @@ fn a_two_piece_mill_race_keeps_the_chain_below_it_in_flow_order() {
         .copied()
         .expect("the lake has no level");
     assert!(
-        (level - 105.0).abs() < 0.1,
-        "the released lake's level is {level} m, not the 105 m of its outline"
+        (level - 104.0).abs() < 0.1,
+        "the released lake's level is {level} m, not the 104 m of its low shore"
     );
     let out_end = bank(&levels, "out#0", length_of(&net, "out#0"));
     let below_start = bank(&levels, "below#0", 0.0);
@@ -3539,8 +3539,7 @@ fn a_two_piece_mill_race_keeps_the_chain_below_it_in_flow_order() {
 #[test]
 fn a_stall_releases_the_lake_on_the_loop_not_one_downstream_of_it() {
     // A loop through a lake stalls the pass, and the lake that has to be released is one **on** the loop. A lake that
-    // only lies downstream of it waits on the loop from outside: releasing it instead keeps it at the median of its own
-    // outline, so the water that runs into it ends up to two metres under its surface (review finding m1).
+    // only lies downstream of it waits on the loop from outside: releasing it instead keeps it at its own shore, so the water that runs into it ends up to two metres under its surface (review finding m1).
     //
     // Here the downstream lake comes first in id order (89 against 90), which is what the old rule took.
     let base = grid(2.0, MAP_M, |_, y| 100.0 + y * 0.02);
@@ -3585,20 +3584,20 @@ fn a_stall_releases_the_lake_on_the_loop_not_one_downstream_of_it() {
             .copied()
             .unwrap_or_else(|| panic!("the lake {id} has no level: {:?}", levels.lake_level))
     };
-    // the loop's lake keeps the 105 m of its outline, and the outflow leaves it there
+    // the loop's lake keeps the 104 m of its low shore, and the outflow leaves it there
     assert!(
-        (level("osm/way/90") - 105.0).abs() < 0.1,
-        "the released lake is at {} m, not at the 105 m of its outline",
+        (level("osm/way/90") - 104.0).abs() < 0.1,
+        "the released lake is at {} m, not at the 104 m of its low shore",
         level("osm/way/90")
     );
     let arrives = bank(&levels, "out#0", length_of(&net, "out#0"));
-    // the second lake meets the water that arrives at it, as far down as a lake may be taken from its own outline: its
-    // outline is at 112 m, and LAKE_LOWER_MAX_M is 2 m. Released first it would keep its 112 m.
+    // the second lake meets the water that arrives at it, as far down as a lake may be taken from its own shore: that
+    // is at 110 m, and LAKE_LOWER_MAX_M is 2 m. Released first it would keep its 110 m.
     assert!(
-        (level("osm/way/89") - (112.0 - LAKE_LOWER_MAX_M)).abs() < 0.1,
+        (level("osm/way/89") - (110.0 - LAKE_LOWER_MAX_M)).abs() < 0.1,
         "the lake below the loop is at {} m, not at the {} m the water arriving at it asks for ({arrives} m of bank top)",
         level("osm/way/89"),
-        112.0 - LAKE_LOWER_MAX_M
+        110.0 - LAKE_LOWER_MAX_M
     );
     // what it could not meet is said out loud, and the outflow itself stands above no ground of its own
     assert!(
@@ -3618,7 +3617,7 @@ fn a_stall_releases_the_lake_on_the_loop_not_one_downstream_of_it() {
 #[test]
 fn two_lakes_linked_both_ways_are_both_solved() {
     // A reach out of each of two lakes and into the other is a loop of two lakes, which stalls the pass as surely as a
-    // race does: one lake is released at its median and the other follows it, and the chain below is in flow order (fix
+    // race does: one lake is released at its own shore and the other follows it, and the chain below is in flow order (fix
     // round 3, ruling R1).
     let base = grid(2.0, MAP_M, |_, y| 100.0 + y * 0.02);
     let first = lake_around("osm/way/20", (150.0, 250.0), 100.0);
@@ -3669,7 +3668,7 @@ fn two_lakes_linked_both_ways_are_both_solved() {
             .copied()
             .unwrap_or_else(|| panic!("the lake {id} has no level: {:?}", levels.lake_level));
         assert!(
-            (level - 105.0).abs() < 0.6,
+            (level - 104.0).abs() < 0.6,
             "the lake {id} takes {level} m, not the level of its own outline"
         );
     }
@@ -3681,11 +3680,11 @@ fn two_lakes_linked_both_ways_are_both_solved() {
         "tail#0 starts at {tail_start} m, not at the {below_end} m below#0 ends at"
     );
     assert!(
-        below_start <= 106.0,
+        below_start <= 105.0,
         "below#0 starts at {below_start} m, above the lake it leaves"
     );
     assert!(
-        (below_start - (105.0 + BANK_FREEBOARD_M)).abs() < 0.1,
+        (below_start - (104.0 + BANK_FREEBOARD_M)).abs() < 0.1,
         "below#0 starts at {below_start} m, not at the bank top of the lake it leaves"
     );
     for reach in ["below#0", "tail#0", "go#0", "back#0"] {
@@ -3811,13 +3810,13 @@ fn a_backwater_inflow_is_reported_above_half_a_metre_and_not_below() {
     );
     // the level the lake takes from its own outline alone
     let (_net, plain, _found) = levels_on(&with_lake, &dip(0.0));
-    let median = plain
+    let shore = plain
         .lake_level
         .get("osm/way/20")
         .copied()
         .expect("the lake has no level");
-    // four metres below the lake: deeper than the lake may be lowered, so the water stands above its ground
-    let (net, levels, found) = levels_on(&with_lake, &dip(4.0));
+    // five metres into the ground above the lake: deeper than the lake may be lowered, so the water stands above its ground
+    let (net, levels, found) = levels_on(&with_lake, &dip(5.0));
     assert_eq!(reach_ids(&net), vec!["10#0"]);
     let level = levels
         .lake_level
@@ -3825,8 +3824,8 @@ fn a_backwater_inflow_is_reported_above_half_a_metre_and_not_below() {
         .copied()
         .expect("the lake has no level");
     assert!(
-        (level - (median - LAKE_LOWER_MAX_M)).abs() < 0.1,
-        "the lake's level is {level} m, not the {LAKE_LOWER_MAX_M} m it may be lowered from {median} m"
+        (level - (shore - LAKE_LOWER_MAX_M)).abs() < 0.1,
+        "the lake's level is {level} m, not the {LAKE_LOWER_MAX_M} m it may be lowered from {shore} m"
     );
     let reach = "10#0".to_string();
     assert!(
@@ -3846,7 +3845,7 @@ fn a_backwater_inflow_is_reported_above_half_a_metre_and_not_below() {
         "the finding is not about {reach}: {}",
         violation.message
     );
-    let (worst, _) = above_ground(&net, &levels, &dip(4.0), &reach);
+    let (worst, _) = above_ground(&net, &levels, &dip(5.0), &reach);
     assert!(
         worst > 0.5,
         "the water stands {worst} m above its ground, and a finding needs more than 0.5 m"
@@ -3871,13 +3870,13 @@ fn a_backwater_inflow_is_reported_above_half_a_metre_and_not_below() {
 #[test]
 fn an_inflow_below_the_lake_lowers_the_lake() {
     // An inflow that arrives under the lake's level would climb into the lake. The lake is solved after the reaches that
-    // flow into it, and it takes the lowest surface that arrives at its shore where that lies below the median of its
-    // outline, so the water meets it instead of climbing into it (ruling N1). The outflow then starts at that level, and
+    // flow into it, and it takes the lowest surface that arrives at its shore where that lies below its
+    // shore, so the water meets it instead of climbing into it (ruling N1). The outflow then starts at that level, and
     // a drop the lake can take is no finding.
     let base = grid(2.0, MAP_M, |x, y| {
         100.0 + y * 0.02
             - if (302.0..340.0).contains(&y) && (140.0..160.0).contains(&x) {
-                2.2
+                3.2
             } else {
                 0.0
             }
@@ -3904,7 +3903,7 @@ fn an_inflow_below_the_lake_lowers_the_lake() {
     let (net, levels, found) = levels_on(&data, &base);
     assert_eq!(reach_ids(&net), vec!["10#0", "11#0"]);
     let (_net, plain, _found) = levels_on(&data, &grid(2.0, MAP_M, |_, y| 100.0 + y * 0.02));
-    let median = plain
+    let shore = plain
         .lake_level
         .get("osm/way/20")
         .copied()
@@ -3915,9 +3914,9 @@ fn an_inflow_below_the_lake_lowers_the_lake() {
         .copied()
         .expect("the lake has no level");
     assert!(
-        (level - (median - 1.5)).abs() < 0.1,
+        (level - (shore - 1.5)).abs() < 0.1,
         "the lake's level is {level} m, not the {} m its inflow arrives at",
-        median - 1.5
+        shore - 1.5
     );
     assert!(
         !found.iter().any(|found| found.rule == Rule::WaterwayUphill),
@@ -4020,7 +4019,11 @@ fn an_outflow_above_its_ground_reports_the_lake_it_flows_out_of() {
     // The first knot of an outflow is the lake's own water: where the lake's level stands above the ground just outside
     // it, that water is above the ground, and the finding says it is the lake the reach leaves, not one it flows into
     // (review finding N2).
-    let base = grid(2.0, MAP_M, |_, y| 100.0 + y * 0.02);
+    // a notch of 2 m in the shore where the stream leaves, narrower than the tenth of it the level is read from
+    let base = grid(2.0, MAP_M, |x, y| {
+        let notch = (140.0..160.0).contains(&x) && (180.0..204.0).contains(&y);
+        100.0 + y * 0.02 - if notch { 2.0 } else { 0.0 }
+    });
     let (lake, lake_refs) = square(5, (100.0, 200.0), 100.0);
     let nodes = [lake, vec![(2, (150.0, 250.0)), (3, (150.0, 100.0))]].concat();
     let data = osm(
@@ -4254,8 +4257,8 @@ fn a_tributary_that_arrives_high_drops_at_its_own_scarp() {
 
 #[test]
 fn a_river_into_a_lake_meets_the_lake_level() {
-    // A river ending in a lake takes the lake's level at its end, and the lake's level is the median of the ground along
-    // its outline (spec 2026-11-28, 5.5, ruling 5).
+    // A river ending in a lake takes the lake's level at its end, and the lake's level is the ground the lowest tenth
+    // of its outline lies under (spec 2026-11-28, 5.5, ruling 5).
     let base = grid(2.0, MAP_M, |_, y| 100.0 + y * 0.02);
     let (lake, lake_refs) = square(5, (100.0, 200.0), 100.0);
     let mut nodes = lake;
@@ -4274,7 +4277,7 @@ fn a_river_into_a_lake_meets_the_lake_level() {
     assert!(level.is_some(), "the lake has no level");
     let level = level.unwrap();
     // the ring runs from the south shore at 104 m to the north shore at 106 m
-    assert!((level - 105.0).abs() < 0.3, "the lake's level is {level} m");
+    assert!((level - 104.0).abs() < 0.3, "the lake's level is {level} m");
     // the water does not rise into the lake: where the shore stands above the lake's level the reach keeps its own
     // ground and falls into the water, and where it stands below it the lake backs the reach up (ruling 5)
     let end = bank(&levels, "10#0", length_of(&net, "10#0"));
@@ -4352,12 +4355,12 @@ fn a_lake_cut_by_the_map_edge_has_a_level() {
     );
     let level = level.unwrap();
     // the part on the map runs along the north and the east shore, between 100 m and 102 m of ground: the level is the
-    // median of that, and nothing is read from the south-west corner, which is off the map
+    // low part of that, and nothing is read from the south-west corner, which is off the map
     assert!(
         (100.0..=102.2).contains(&level),
-        "the lake's level is {level} m, which is no median of its shore"
+        "the lake's level is {level} m, which is not on its shore"
     );
-    // the median the solve took, read again at a finer step along the same parts
+    // the height the solve took, a tenth of the shore under it, read again at a finer step along the same parts
     let mut heights: Vec<f64> = Vec::new();
     for part in &found.level_from {
         for pair in part.windows(2) {
@@ -4379,11 +4382,10 @@ fn a_lake_cut_by_the_map_edge_has_a_level() {
         }
     }
     heights.sort_by(f64::total_cmp);
-    let middle = heights.len() / 2;
-    let fine = heights[middle];
+    let fine = heights[heights.len() / 10];
     assert!(
         (level - fine).abs() < 0.2,
-        "the level is {level} m and the shore's median {fine} m"
+        "the level is {level} m and a tenth of the shore lies under {fine} m"
     );
 }
 

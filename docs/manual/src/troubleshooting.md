@@ -500,8 +500,8 @@ finding, and it names the reach first:
   lowered by up to two metres to meet the lowest water that arrives at it, because the elevation data is a surface model
   and a wooded or built-up shore stands above the water. A lake the pass had to release out of a loop of the water — a
   mill race of two reaches, or two lakes that feed each other — is still lowered to the water that arrives at it from the
-  reaches the pass has already solved, and takes the **lower** of that water and the median of its own outline (the lower
-  of the two, never the median alone); it is a lake on that loop that is released, never one that merely lies below it.
+  reaches the pass has already solved, and takes the **lower** of that water and its own shore (the height a tenth of
+  its outline lies under); it is a lake on that loop that is released, never one that merely lies below it.
   What the released lake still cannot meet is reported, not met.
 
 It also names a reach the terrain model has no height along at all, whose water is carried flat at the level it starts at:
