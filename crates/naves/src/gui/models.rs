@@ -12,7 +12,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use eframe::egui;
-use naves_core::catalog::{PieceCatalog, model_outline};
+use naves_core::catalog::{PieceCatalog, model_key, model_outline};
 use naves_export::build::has_own_origin;
 use naves_export::model_catalog::{Category, ModelCatalog, ModelInfo, ModelSource};
 
@@ -55,11 +55,6 @@ pub struct ModelMeta {
     pub classes: Vec<String>,
     /// The in-game description, cut to what the hover text shows.
     pub description: Option<String>,
-}
-
-/// A path as models are compared: lower case and `\`-separated.
-fn path_key(path: &str) -> String {
-    path.to_ascii_lowercase().replace('/', "\\")
 }
 
 /// The class a world object of the model has: a `Land_` class if one uses it, else the first.
@@ -217,8 +212,9 @@ fn road_items(catalog: &PieceCatalog, general: Option<&ModelCatalog>) -> Vec<Pal
     with_model_meta(levels::roads::catalog_items(catalog), general)
 }
 
-/// The road items an agent searches: one for every `(path, group)` of `entries`, with the readable name of the
-/// editor's item where it lists the model, else the in-game or the file name.
+/// The road items an agent searches, one for every `(path, group)` of `entries`. A model that the editor's road
+/// items list (pieces, junctions, bridges) is that item, with its name; any other (a railway or water piece, a panel)
+/// has the in-game name, else the file name. Both get the classes and description of `general`.
 pub(crate) fn agent_road_items(
     catalog: &PieceCatalog,
     entries: &[(String, String)],
@@ -477,7 +473,7 @@ impl Browser {
         let road = roads.map_or_else(Vec::new, |roads| road_items(roads, general_catalog));
         let taken: BTreeSet<String> = road
             .iter()
-            .filter_map(|i| i.id.strip_prefix(MODEL_ID).map(path_key))
+            .filter_map(|i| i.id.strip_prefix(MODEL_ID).map(model_key))
             .collect();
         let general: Vec<Arc<PaletteItem>> = match &self.state {
             State::Ready(loaded) => loaded
@@ -823,6 +819,18 @@ impl NavesApp {
         }
     }
 
+    /// The name the list gives the model `path`, else its file name.
+    pub(super) fn listed_name(&mut self, path: &str) -> String {
+        let id = format!("{MODEL_ID}{}", model_key(path));
+        let road = self.browser.road_items().iter().find(|i| i.id == id);
+        match road.map(|i| i.name.clone()) {
+            Some(name) => name,
+            None => self
+                .item_by_id(&id)
+                .map_or_else(|| model_name(path), |item| item.name.clone()),
+        }
+    }
+
     /// The item with the id `id`, of a level or of the general catalogue.
     pub(super) fn item_by_id(&mut self, id: &str) -> Option<Arc<PaletteItem>> {
         match self.items().iter().find(|i| i.id == id) {
@@ -881,11 +889,12 @@ impl NavesApp {
             }
             State::Failed(_) => {}
             State::Ready(read) => {
-                let warnings = read.catalog.warnings();
-                if warnings.is_empty() {
+                // what is wrong with the game's own files is logged only
+                let (warnings, problems) = read.catalog.problems();
+                if problems == 0 {
                     return;
                 }
-                let count = match warnings.len() {
+                let count = match problems {
                     1 => "● 1 problem while reading the models".to_string(),
                     n => format!("● {n} problems while reading the models"),
                 };

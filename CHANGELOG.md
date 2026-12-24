@@ -20,7 +20,9 @@ All notable changes to this project are documented here. The format follows
 - A project chooses the mods its models may come from (`[[mods]]` in `naves.toml`, the section *Mods* of the project
   settings): Workshop mods found on the computer, or folders below a mods folder set in the settings. The model
   browser gets a chip for each mod, a missing or unusable mod or model is listed under Problems, and the settings have a *Models*
-  tab with the mods folder and the language of the in-game names.
+  tab with the mods folder and the language of the in-game names. **Check again**
+  reads the mods anew, for example after Steam updated one. *Shape the ground to fit* cannot be switched on for a model
+  that the build cannot shape the ground to.
 - `naves build` takes the placed models of the chosen mods and declares what the map needs: the `CfgPatches` of the
   archives of the placed models are added to `requiredAddons`, `build/mods.json` and the build output list the mods
   players need, a chosen mod that nothing comes from is a note, and a model that may be a missing mod's stops the build

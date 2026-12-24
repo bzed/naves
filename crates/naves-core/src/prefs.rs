@@ -137,15 +137,20 @@ where
     Ok(Option::<PathBuf>::deserialize(deserializer)?.filter(|p| !p.as_os_str().is_empty()))
 }
 
+/// Whether `name` can be stored as the language of the in-game names and read back.
+#[must_use]
+pub fn is_language_name(name: &str) -> bool {
+    (1..=MAX_LANGUAGE_LEN).contains(&name.len())
+        && name.chars().all(|c| c.is_ascii_lowercase() || c == '_')
+}
+
 /// A language name that no stringtable can have is replaced by the default.
 fn language_name<'de, D>(deserializer: D) -> Result<String, D::Error>
 where
     D: serde::Deserializer<'de>,
 {
     let name = String::deserialize(deserializer)?;
-    let usable = (1..=MAX_LANGUAGE_LEN).contains(&name.len())
-        && name.chars().all(|c| c.is_ascii_lowercase() || c == '_');
-    Ok(if usable {
+    Ok(if is_language_name(&name) {
         name
     } else {
         DEFAULT_LANGUAGE.to_string()

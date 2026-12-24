@@ -550,3 +550,117 @@ fn the_mods_folder_is_trimmed_and_keeps_its_spaces_while_typed() {
         Some("/srv/my mods".into())
     );
 }
+
+#[test]
+fn a_damaged_archive_of_a_mod_is_counted() {
+    let root = tempfile::tempdir().unwrap();
+    let lib = library(root.path(), &[(42, "Answer")]);
+    let addons = lib.join("steamapps/workshop/content/221100/42/addons");
+    std::fs::write(addons.join("broken.pbo"), b"not an archive").unwrap();
+    let mut app = open(root.path(), vec![workshop(42, "Answer")], lib);
+    wait_for_the_models(&mut app);
+    let mut h = on_project(app);
+    h.key_press(egui::Key::Num7);
+    h.run_steps(3);
+    assert!(
+        h.query_by_label_contains("while reading the models")
+            .is_some()
+    );
+}
+
+#[test]
+fn check_again_is_there_for_any_chosen_mod() {
+    let root = tempfile::tempdir().unwrap();
+    let lib = library(root.path(), &[(42, "Answer")]);
+    let mut app = open(root.path(), vec![workshop(42, "Answer")], lib.clone());
+    wait_for_the_models(&mut app);
+    let mut h = on_project(app);
+    // Steam updates the mod: one model more
+    let dir = lib.join("steamapps/workshop/content/221100/42");
+    pack(
+        &dir,
+        "addons/more.pbo",
+        "Item42More",
+        &[("more.p3d", model([0.0; 3], [1.0; 3]))],
+    );
+    let has_more = |h: &Harness<'_, NavesApp>| {
+        h.state()
+            .browser
+            .catalog()
+            .and_then(|c| c.model("item42more\\more.p3d"))
+            .is_some()
+    };
+    assert!(!has_more(&h));
+    click(&mut h, "Check again");
+    assert!(has_more(&h));
+}
+
+#[test]
+fn models_of_edits_that_nothing_has_are_problems_too() {
+    use naves_core::edits::objects::{NewBridge, NewObjectEdit, ObjectAction};
+    use naves_core::edits::{By, Earthwork};
+
+    let root = tempfile::tempdir().unwrap();
+    let lib = library(root.path(), &[]);
+    let dir = project(root.path());
+    let mut edits = ObjectEdits::default();
+    edits
+        .set_object_edit(NewObjectEdit {
+            object: "road/123:1-5/4".parse().unwrap(),
+            generated_model: "dz\\structures\\residential\\house.p3d".to_string(),
+            generated_at: (47.55, 12.975),
+            generated_yaw_deg: 0.0,
+            edit: ObjectAction::Replaced {
+                model: "castle\\wall.p3d".to_string(),
+            },
+            by: By::User,
+        })
+        .unwrap();
+    edits
+        .set_bridge(NewBridge {
+            at: (47.551, 12.976),
+            ways: vec![naves_core::edits::ElementId::from_raw(123).unwrap()],
+            model: "castle\\bridge.p3d".to_string(),
+            yaw_deg: None,
+            offset_m: 0.0,
+            earthwork: Earthwork::Fit,
+            by: By::User,
+        })
+        .unwrap();
+    edits.save(&dir).unwrap();
+    let mut app = open_dir(root.path(), &dir, lib);
+    wait_for_the_session(&mut app);
+    let h = on_project(app);
+    let rows: Vec<&str> = h
+        .state()
+        .problems
+        .rows
+        .iter()
+        .map(|p| p.message.as_str())
+        .collect();
+    for model in ["wall.p3d", "bridge.p3d"] {
+        assert_eq!(
+            rows.iter().filter(|m| m.contains(model)).count(),
+            1,
+            "{model}: {rows:?}"
+        );
+    }
+}
+
+#[test]
+fn what_could_not_be_listed_of_the_installed_mods_is_told_as_problems() {
+    let root = tempfile::tempdir().unwrap();
+    let lib = library(root.path(), &[]);
+    let lister: ListMods = Arc::new(|_, _| Installed {
+        warnings: vec!["one".to_string(), "two".to_string()],
+        ..Installed::default()
+    });
+    let mut app = open(root.path(), Vec::new(), lib).with_mod_lister(lister);
+    wait_for_the_models(&mut app);
+    let mut h = on_project(app);
+    click(&mut h, "Add mod");
+    assert!(
+        h.query_by_label("● 2 problems while reading the installed mods")
+            .is_some()
+    );
+}

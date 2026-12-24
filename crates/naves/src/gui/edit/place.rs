@@ -369,13 +369,15 @@ fn move_model(app: &mut NavesApp, drag: &Drag, to: WorldPoint) {
 
 /// The properties of the placed model `model`: its name, the model path in the quiet ink, the turn, the scale, how
 /// high it stands, the switch that shapes the ground to it, and Delete. `is_road_part` says whether its kind has the
-/// earthwork on while the file says nothing (a road piece does). Every widget's label is its accessible name. Returns
+/// earthwork on while the file says nothing (a road piece does), `can_fit` whether the build can shape the ground to
+/// it at all. Every widget's label is its accessible name. Returns
 /// the change the person made, if any.
 pub fn model_properties(
     ui: &mut egui::Ui,
     model: &PlacedModel,
     name: &str,
     is_road_part: bool,
+    can_fit: bool,
 ) -> Option<ModelChange> {
     ui.label(RichText::new(name).strong());
     ui.label(RichText::new(&model.model).small().color(tokens::INK_QUIET));
@@ -386,12 +388,19 @@ pub fn model_properties(
     } else {
         Earthwork::None
     }) == Earthwork::Fit;
-    if checkbox(ui, &mut fit, "Shape the ground to fit")
-        .on_hover_text(
-            "Off: the model stands on the ground as it is, and the build shapes nothing for it.",
-        )
-        .changed()
-    {
+    // one that the file has on can still be switched off
+    let switch = ui
+        .add_enabled_ui(can_fit || fit, |ui| {
+            checkbox(ui, &mut fit, "Shape the ground to fit").on_hover_text(
+                "Off: the model stands on the ground as it is, and the build shapes nothing for it.",
+            )
+        })
+        .inner;
+    if !can_fit {
+        let why = "Only road, rail and bridge parts have the ground shaped to them.";
+        ui.add(egui::Label::new(RichText::new(why).small().color(tokens::INK_QUIET)).wrap());
+    }
+    if switch.changed() {
         change = Some(ModelChange::Earthwork(if fit {
             Earthwork::Fit
         } else {

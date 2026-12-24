@@ -321,8 +321,10 @@ be read is named below the list.
 A chosen mod that is not on this computer says **▲ Missing** and why (not subscribed or downloaded, no mods folder set,
 or the folder is not there). A mod that is there but gives no models says **▲ Cannot be used** and why: it has no PBO
 in its `addons` folder, as while Steam is still downloading it, or it cannot be read. Both have a link to the Workshop
-page where there is one, and are listed under **Problems**. **Check again** looks once more and reads the models again,
-for example after a download has finished. The project opens all the same. Models placed from such a mod stay in
+page where there is one, and are listed under **Problems**. The project opens all the same.
+**Check again**, there whenever the project has mods, looks once more and reads the models again: after a download has
+finished, or after Steam has updated a mod, which is not noticed otherwise. (The MCP server of `naves mcp` reads again
+when the project's mods or your settings change; restart it after a mod update.) Models placed from such a mod stay in
 `edits/objects.toml` and are listed under Problems, one row per model, with the mods they may come from; on the map
 they show as a small square.
 
@@ -337,8 +339,8 @@ thread when the project opens and again after the tool paths, the chosen [mods](
 language change. They need no other tool. The first reading takes
 some seconds; after that the indexes are cached in Náves' cache folder and it takes about a second. While it runs, the
 list says *Reading the models of the game…*; when it fails, it says why, and where to set the DayZ folder when that is
-the cause. When parts of the game could not be read, a line with their number shows, and resting the pointer on it
-lists them.
+the cause. When something of a mod could not be read, a line with the number of problems shows, and resting the pointer
+on it lists them. What is wrong with the game's own files is only logged.
 
 - Under the scope switch a row of **chips** filters the models by category: *All*, *Roads* (the road pieces,
   junctions, bridges and other road models), *Buildings*, *Plants*, *Props*, *Military*, *Water*, *Rail* (each only
@@ -504,7 +506,9 @@ saved at once to `edits/objects.toml` in latitude and longitude, and every gestu
 Under the stack, the properties of a selected model have its name, the model path, **Yaw**, **Scale**, **Height**
 (*On the ground*, or *Above the ground by* so many metres), **Shape the ground to fit** and **Delete**. The switch is
 on for a road piece until you turn it off: the build levels a pad under its footprint. Other models stand on the ground
-as it is.
+as it is; the switch can be turned on for a bridge or a rail part. For a house, a prop and any other model without an
+outline in the road catalogue it is off and cannot be used: shape the ground under such a model with an
+[earthwork shape](#earthwork).
 
 Road pieces, junctions, bridges and panels fit the Objects level and the Roads level; other models fit Objects.
 Picking one on the Roads level puts **Place** on the rail and keeps the level's own keys (**T** stays *Join*); the

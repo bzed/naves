@@ -321,7 +321,7 @@ fn each_item_says_what_it_is() {
     h.get_by_label("Small house").hover();
     h.run_steps(6);
     assert!(
-        h.query_by_label("Single model. From the game").is_some(),
+        h.query_by_label("Preset. From the game").is_some(),
         "the tooltip says what the item is and where it comes from"
     );
 }

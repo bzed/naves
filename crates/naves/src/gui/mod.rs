@@ -1909,8 +1909,8 @@ impl NavesApp {
         });
     }
 
-    /// The project's own settings, in four sections: where the map lies, its size, the satellite imagery and the
-    /// source files.
+    /// The project's own settings, in five sections: where the map lies, its size, the satellite imagery, the
+    /// source files and the mods.
     fn settings_ui(&mut self, ui: &mut egui::Ui) {
         if let Some(error) = &self.form.error {
             // above the sections, so that it is seen whichever field it is about
@@ -2584,12 +2584,15 @@ impl NavesApp {
                 .cloned()
         });
         if let Some(model) = model {
-            let is_road_part = self
-                .catalog
-                .as_deref()
-                .is_some_and(|catalog| catalog.is_road_part(&model.model));
-            let name = levels::roads::model_name(&model.model);
-            if let Some(change) = edit::place::model_properties(ui, &model, &name, is_road_part) {
+            let catalog = self.catalog.as_deref();
+            let is_road_part = catalog.is_some_and(|catalog| catalog.is_road_part(&model.model));
+            // without the road catalogue it is not known which models it has an outline for
+            let can_fit =
+                catalog.is_none_or(|catalog| catalog.placed_footprint(&model.model).is_some());
+            let name = self.listed_name(&model.model);
+            if let Some(change) =
+                edit::place::model_properties(ui, &model, &name, is_road_part, can_fit)
+            {
                 // a failure is a problem and in the log already
                 self.change_model(model.id, &change).ok();
             }

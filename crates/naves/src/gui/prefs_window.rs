@@ -20,7 +20,7 @@ use super::stack::{BASE_MAPS, overlay_id};
 use super::theme::{active, problem};
 use crate::agent::register::{self, CLIS};
 use naves_core::edits::terrain::{RADIUS_M, STRENGTH_RAISE_M};
-use naves_core::prefs::{BrushPrefs, DEFAULT_LANGUAGE, ThemeChoice};
+use naves_core::prefs::{BrushPrefs, DEFAULT_LANGUAGE, ThemeChoice, is_language_name};
 use naves_core::render::MapLayer;
 
 /// The tabs, in the order of the spec.
@@ -604,6 +604,22 @@ fn tools_tab(app: &mut NavesApp, window: &mut PrefsWindow, ui: &mut egui::Ui) {
     }
 }
 
+/// The languages that can be chosen: English, then the `columns` of the stringtables that the settings can store and
+/// read back, and the `chosen` one. `original` is the column the translations are made from.
+fn language_choices(columns: &[String], chosen: &str) -> Vec<String> {
+    let mut languages = vec![DEFAULT_LANGUAGE.to_string()];
+    languages.extend(
+        columns
+            .iter()
+            .filter(|l| *l != "original" && *l != DEFAULT_LANGUAGE && is_language_name(l))
+            .cloned(),
+    );
+    if !languages.iter().any(|l| l == chosen) {
+        languages.push(chosen.to_string());
+    }
+    languages
+}
+
 /// The mods folder and the language of the in-game names. The models are read again after a change.
 fn models_tab(app: &mut NavesApp, window: &mut PrefsWindow, ui: &mut egui::Ui) {
     let mut changed = false;
@@ -642,18 +658,11 @@ fn models_tab(app: &mut NavesApp, window: &mut PrefsWindow, ui: &mut egui::Ui) {
     );
     ui.add_space(12.0);
     let chosen = app.prefs.models.language.clone();
-    let mut languages = vec![DEFAULT_LANGUAGE.to_string()];
-    languages.extend(
-        app.browser
-            .catalog()
-            .map_or(&[][..], ModelCatalog::languages)
-            .iter()
-            .filter(|l| *l != "original" && *l != DEFAULT_LANGUAGE)
-            .cloned(),
-    );
-    if !languages.contains(&chosen) {
-        languages.push(chosen.clone());
-    }
+    let columns = app
+        .browser
+        .catalog()
+        .map_or(&[][..], ModelCatalog::languages);
+    let languages = language_choices(columns, &chosen);
     ui.horizontal(|ui| {
         let name = ui.label("Language of in-game names");
         egui::ComboBox::from_id_salt("language")
@@ -981,5 +990,20 @@ impl NavesApp {
     /// Saves after a change of the shortcuts: the table of overrides goes into the settings.
     pub(super) fn save_shortcuts(&mut self) {
         self.save_prefs();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_languages_that_can_be_stored_are_offered() {
+        let columns =
+            ["original", "english", "german", "chinese (simp.)", "Czech"].map(str::to_string);
+        assert_eq!(
+            language_choices(&columns, "french"),
+            ["english", "german", "french"]
+        );
     }
 }

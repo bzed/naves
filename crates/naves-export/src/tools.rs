@@ -32,6 +32,19 @@ pub enum ToolError {
         /// Where to get it.
         hint: &'static str,
     },
+    /// The folder that an environment variable names is not there. The settings have no effect while it is set.
+    #[error(
+        "{tool} is not in the folder that {env} names: {}; change or unset {env}",
+        path.display()
+    )]
+    BadVariable {
+        /// Name of the tool.
+        tool: &'static str,
+        /// The environment variable.
+        env: &'static str,
+        /// The path it names.
+        path: PathBuf,
+    },
     /// A path in the settings does not lead to the tool.
     #[error(
         "{tool}: the path in the settings does not exist: {}; change it under Settings, External tools (tools.{setting} in settings.toml)",
@@ -293,6 +306,7 @@ pub struct GameDirs {
 ///
 /// # Errors
 ///
+/// [`ToolError::BadVariable`] when `DAYZ` names a folder that does not exist,
 /// [`ToolError::BadSetting`] when the game folder (or Steam folder) of the settings does not exist,
 /// [`ToolError::Missing`] when no game folder is found.
 pub fn locate_game_preferring(paths: &ToolPaths) -> Result<GameDirs, ToolError> {
@@ -327,13 +341,18 @@ pub fn locate_game_preferring_with(
             cache_dir,
         });
     }
-    Err(match &paths.dayz {
-        Some(path) if env("DAYZ").is_none() => ToolError::BadSetting {
+    Err(match (env("DAYZ"), &paths.dayz) {
+        (Some(path), _) => ToolError::BadVariable {
+            tool: "DayZ",
+            env: "DAYZ",
+            path: PathBuf::from(path),
+        },
+        (None, Some(path)) => ToolError::BadSetting {
             tool: "DayZ",
             setting: "dayz",
             path: path.clone(),
         },
-        _ => missing("DayZ", "DAYZ", "install DayZ from Steam (Library)"),
+        (None, None) => missing("DayZ", "DAYZ", "install DayZ from Steam (Library)"),
     })
 }
 

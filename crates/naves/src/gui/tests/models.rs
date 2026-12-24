@@ -12,7 +12,7 @@ use dayzmake_core::warning::Warnings;
 use dayzmake_core::p3d::{Face, LOD, P3D, Point, Vertex};
 use egui::{Key, Modifiers};
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{By, NodeT as _, Queryable};
 use naves_core::edits::objects::ObjectEdits;
 use naves_core::objects::{PlacedObject, piece_transform};
 use naves_core::prefs::ToolPaths;
@@ -194,6 +194,15 @@ fn model_rows_show_name_class_and_size() {
     let root = tempfile::tempdir().unwrap();
     let h = on_objects(open_with(root.path(), write_game));
     assert!(h.query_by_label("Red house").is_some(), "the in-game name");
+    // the row is named by the model; what its tooltip says is its description
+    assert!(
+        h.query_all_by_label("Red house").any(|node| {
+            node.accesskit_node()
+                .description()
+                .is_some_and(|text| text.contains("From the game"))
+        }),
+        "a row named Red house"
+    );
     assert!(
         h.query_by_label("Land_House").is_some(),
         "the class below it"
@@ -239,7 +248,10 @@ fn a_long_name_ends_before_the_size() {
             ],
         );
     }));
-    let name = h.get_by_label("An exceptionally long name of a very large house");
+    // the name as drawn in the row, which has no accessible name of its own
+    let name = h.get(By::new().predicate(|node| {
+        node.author_id() == Some("row-name:An exceptionally long name of a very large house")
+    }));
     let size = h.get_by_label("120×90 m");
     assert!(
         name.rect().right() <= size.rect().left(),
@@ -454,12 +466,13 @@ fn a_game_folder_that_is_not_there_says_how_to_set_it() {
         vec![("DAYZ", root.path().join("nowhere"))],
     ));
     assert!(
-        h.query_by_label_contains("DayZ not found; set DAYZ")
+        h.query_by_label_contains("DayZ is not in the folder that DAYZ names")
             .is_some()
     );
+    // the variable wins over the settings, so they are not the place to go
     assert!(
-        h.query_by_label_contains("Set the DayZ folder in Settings, External tools.")
-            .is_some()
+        h.query_by_label_contains("Settings, External tools")
+            .is_none()
     );
     assert!(h.query_by_label_contains("Preferences").is_none());
 }
@@ -539,9 +552,10 @@ fn what_could_not_be_read_is_counted() {
         write_game(game);
         std::fs::write(game.join("Addons/broken.pbo"), b"not an archive").unwrap();
     }));
+    // a damaged archive of the game is not something a person can act on: it is logged only
     assert!(
         h.query_by_label_contains("while reading the models")
-            .is_some()
+            .is_none()
     );
 }
 
@@ -763,6 +777,8 @@ fn a_picked_model_of_the_catalog_is_placed_from_the_list() {
         !footprint(&h, false).is_empty(),
         "the placed model has its outline"
     );
+    // the properties of the selected model call it what the list calls it
+    assert!(h.query_by_label("house").is_none());
 }
 
 #[test]

@@ -14,6 +14,8 @@ use std::sync::Arc;
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 
 use eframe::egui::{self, RichText};
+use naves_core::catalog::model_key;
+use naves_core::edits::ObjectAction;
 use naves_core::modref::{CannotAdd, MAX_MODS, why_not_add};
 use naves_core::prefs::ToolPaths;
 use naves_core::project::ModRef;
@@ -28,12 +30,15 @@ use super::levels::Level;
 use super::problems::Problem;
 use super::section;
 use super::theme::{active, problem, tokens};
+use super::viewport::WorldPoint;
 use super::worker::ModelRequest;
 
 /// The height of a row of the list of installed mods.
 const ROW_PX: f32 = 22.0;
 /// How high the list of installed mods is before it scrolls.
 const LIST_PX: f32 = 220.0;
+/// The most warnings the hover text of the list of installed mods shows.
+const HOVER_WARNINGS: usize = 20;
 /// The most mods that the problem of a model of unknown origin names.
 const NAMED_MODS: usize = 3;
 
@@ -402,14 +407,21 @@ impl NavesApp {
         let (Some(session), Some(catalog)) = (self.edit.session(), self.browser.catalog()) else {
             return Vec::new();
         };
-        if session.source.objects.models.is_empty() {
-            return Vec::new();
+        // every model the edits put on the map: the placed ones, the replacements of objects and of bridges
+        let objects = &session.source.objects;
+        let placed = objects.models.iter().map(|m| (m.model.as_str(), m.at));
+        let replaced = objects.objects.iter().filter_map(|edit| match &edit.edit {
+            ObjectAction::Replaced { model } => Some((model.as_str(), edit.generated_at)),
+            ObjectAction::Moved { .. } | ObjectAction::Deleted => None,
+        });
+        let bridges = objects.bridges.iter().map(|b| (b.model.as_str(), b.at));
+        // how often each is used, as it is written first and where that is
+        let mut used: BTreeMap<String, (usize, &str, (f64, f64))> = BTreeMap::new();
+        for (model, at) in placed.chain(replaced).chain(bridges) {
+            used.entry(model_key(model)).or_insert((0, model, at)).0 += 1;
         }
-        let mut used: BTreeMap<String, (usize, &naves_core::edits::objects::PlacedModel)> =
-            BTreeMap::new();
-        for model in &session.source.objects.models {
-            let key = model.model.to_ascii_lowercase().replace('/', "\\");
-            used.entry(key).or_insert((0, model)).0 += 1;
+        if used.is_empty() {
+            return Vec::new();
         }
         // the road pieces come from the server install
         let roads: BTreeSet<String> = self
@@ -441,15 +453,16 @@ impl NavesApp {
         };
         used.into_iter()
             .filter(|(key, _)| !roads.contains(key) && catalog.files().get(key).is_none())
-            .map(|(_, (count, model))| {
+            .map(|(_, (count, model, (lat, lon)))| {
                 let times = match count {
                     1 => "once".to_string(),
                     n => format!("{n} times"),
                 };
+                let at = session.source.frame.to_map(lat, lon).ok();
                 Problem {
-                    at: self.model_origin(model),
+                    at: at.map(|(x, y)| WorldPoint { x, y }),
                     level: Some(Level::Objects),
-                    ..Problem::note(format!("model {} {origin} (placed {times})", model.model))
+                    ..Problem::note(format!("model {model} {origin} (placed {times})"))
                 }
             })
             .collect()
@@ -563,15 +576,14 @@ impl NavesApp {
     /// The button that opens the installed mods, and the list.
     fn add_controls(&mut self, ui: &mut egui::Ui) {
         let open = self.mods.adding.is_some();
-        let trouble = !self.mods.missing.is_empty()
-            || (0..self.form.project.mods.len()).any(|at| self.mods.unusable_at(at).is_some());
         let mut toggle = false;
         let mut again = false;
         ui.horizontal(|ui| {
             toggle = ui
                 .add(egui::Button::new("Add mod").selected(open))
                 .clicked();
-            if trouble {
+            // also with all mods in order: Steam may have updated one
+            if !self.form.project.mods.is_empty() {
                 again = ui
                     .button("Check again")
                     .on_hover_text("Look for the mods and read their models once more")
@@ -666,12 +678,17 @@ impl NavesApp {
                  Models.",
             ));
         }
-        if let Some(first) = found.warnings.first() {
-            ui.label(quiet(&format!(
-                "● {} of the installed mods could not be read",
-                found.warnings.len()
-            )))
-            .on_hover_text(first);
+        if !found.warnings.is_empty() {
+            // a warning is not a mod: a folder that cannot be listed hides any number
+            let count = match found.warnings.len() {
+                1 => "● 1 problem while reading the installed mods".to_string(),
+                n => format!("● {n} problems while reading the installed mods"),
+            };
+            ui.label(quiet(&count)).on_hover_ui(|ui| {
+                for warning in found.warnings.iter().take(HOVER_WARNINGS) {
+                    ui.label(warning);
+                }
+            });
         }
         if std::mem::take(&mut adding.reveal) {
             ui.scroll_to_cursor(Some(egui::Align::BOTTOM));

@@ -766,7 +766,7 @@ fn list_row(
     let chip = (!item.fits.contains(&level))
         .then(|| item.fits.first().copied())
         .flatten();
-    naves_ui::list_item::ListItem::new()
+    let row = naves_ui::list_item::ListItem::new()
         .selected(selected)
         .with_top_padding(if item.detail.is_some() {
             DETAIL_ROW_PX - ROW_PX
@@ -778,9 +778,10 @@ fn list_row(
             naves_ui::list_item::CustomContent::new(|ui, context| {
                 item_row(ui, context.rect, item, chip, reserve);
             }),
-        )
-        // the text is also the accessible name of the row
-        .on_hover_text(hover_of(item))
+        );
+    // named by the item; the hover text is then its description
+    row.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, selected, &item.name));
+    row.on_hover_text(hover_of(item))
 }
 
 /// What the hover text of a row says: what the item is and where it comes from, and more about a model.
@@ -1002,12 +1003,16 @@ fn item_row(
                 ui.allocate_ui_with_layout(
                     egui::vec2(name.width(), line_h),
                     egui::Layout::left_to_right(egui::Align::Center),
-                    |ui| {
-                        ui.add(egui::Label::new(text).truncate().selectable(false));
-                    },
-                );
+                    |ui| ui.add(egui::Label::new(text).truncate().selectable(false)),
+                )
+                .inner
             };
-            line(ui, egui::RichText::new(item.name.as_str()));
+            // the row itself is named by the item: a second node with the name would be read twice
+            let drawn = line(ui, egui::RichText::new(item.name.as_str()));
+            ui.ctx().accesskit_node_builder(drawn.id, |node| {
+                node.clear_value();
+                node.set_author_id(format!("row-name:{}", item.name));
+            });
             if let Some(detail) = &item.detail {
                 line(
                     ui,
