@@ -9,6 +9,8 @@ export TMPDIR ?= /tmp
 export CARGO_TARGET_DIR ?= $(CURDIR)/target
 
 CARGO = cargo
+# The Python of the tests; it needs scipy for those of models/.
+PYTHON ?= python3
 LOCKED = --locked
 # cargo-fuzz binaries from prebuilt releases default to a musl target, where sanitizers do not work.
 FUZZ_HOST = $(shell rustc +nightly -vV | sed -n "s/^host: //p")
@@ -42,8 +44,9 @@ test:
 	@# One test at a time: the lavapipe of the Ubuntu runner crashed (SIGSEGV) with several devices at once (2026-12-04); one at a time it passes.
 	@# --workspace, not -p: -p selects other dependency features than --workspace and rebuilds our crates (7 to 8 min in CI).
 	@if [ "$(NAVES_GPU_TESTS)" = 1 ]; then $(CARGO) test --workspace --test gpu $(LOCKED) -- --ignored --test-threads=1 && $(CARGO) test --workspace --bin naves $(LOCKED) -- --ignored gpu_callback --test-threads=1; fi
-	PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tools/ingame-check -p 'test_*.py'
-	PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tools/fastcheck -p 'test_*.py'
+	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) -m unittest discover -s tools/ingame-check -p 'test_*.py'
+	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) -m unittest discover -s tools/fastcheck -p 'test_*.py'
+	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) -m unittest discover -s models/plantkit -t models -p 'test_*.py'
 
 fuzz:
 	@if [ -d fuzz ]; then \

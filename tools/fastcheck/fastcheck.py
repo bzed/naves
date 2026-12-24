@@ -5,7 +5,9 @@
 The changed files are those that differ from the merge base with main (committed, staged, unstaged and untracked).
 A crate that changed is tested together with every workspace crate that uses it, directly or not. Files outside the
 crates that the build reads (manifests, the lock file, fixtures, fuzz seeds, toolchain and lint settings) test the
-whole workspace. There is no fuzzing and no coverage: CI fuzzes every pull request and measures the coverage on main.
+whole workspace. Under models/, scripts and notes run only the Python tests; every other file there (materials,
+config, models) is read by the build or the tests and tests the whole workspace. There is no fuzzing and no coverage:
+CI fuzzes every pull request and measures the coverage on main.
 
     python3 tools/fastcheck/fastcheck.py [--base REF] [--dry-run]
 """
@@ -26,6 +28,8 @@ NOTHING = (
 )
 NOTHING_FILES = {".gitignore", "AGENTS.md", "CLAUDE.md", "CHANGELOG.md", "README.md", "REUSE.toml"}
 DENY_FILES = {"Cargo.lock", "deny.toml"}
+# Below models/, files with these endings are read by the Python tests alone.
+MODEL_SCRIPTS = (".py", ".sh", ".md")
 
 
 @dataclasses.dataclass
@@ -34,7 +38,7 @@ class Plan:
     workspace: bool = False  # test the whole workspace
     deny: bool = False  # dependencies or their policy changed
     docs: bool = False  # the user manual changed
-    python: bool = False  # a tool with Python tests changed
+    python: bool = False  # a tool or model script with Python tests changed
     why: list = dataclasses.field(default_factory=list)  # the files that make it test the whole workspace
 
 
@@ -53,7 +57,7 @@ def plan(files, crates):
             p.why.append(f)
         elif f.startswith("docs/manual/"):
             p.docs = True
-        elif f.startswith("tools/"):
+        elif f.startswith("tools/") or (f.startswith("models/") and f.endswith(MODEL_SCRIPTS)):
             p.python = True
         elif f in NOTHING_FILES or f.startswith(NOTHING):
             pass
@@ -103,8 +107,8 @@ def commands(p, libs=None, root="."):
         if doc_sel:
             out.append(["cargo", "test", *doc_sel, "--doc", "--locked"])
     if p.python:
-        for d in ("tools/ingame-check", "tools/fastcheck"):
-            out.append(["env", "PYTHONDONTWRITEBYTECODE=1", "python3", "-m", "unittest", "discover", "-s", d,
+        for where in (["tools/ingame-check"], ["tools/fastcheck"], ["models/plantkit", "-t", "models"]):
+            out.append(["env", "PYTHONDONTWRITEBYTECODE=1", "python3", "-m", "unittest", "discover", "-s", *where,
                         "-p", "test_*.py"])
     if p.docs:
         out.append(["mdbook", "build", "docs/manual"])

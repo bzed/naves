@@ -1,0 +1,159 @@
+# SPDX-FileCopyrightText: 2026 Bernd Zeimetz <bernd@bzed.de>
+# SPDX-License-Identifier: CC0-1.0
+"""Tests of the stems, shoot cards and collision hulls of grow.py. The hull tests need scipy."""
+import collections
+import itertools
+import math
+import unittest
+
+from plantkit.grow import Shoot, Stem, cards, hull, tube
+
+# A stem that lies, turns up and ends upright, as a mountain pine branch does.
+STEM = Stem(line=[(0.0, 0.0, -0.3), (0.0, 0.0, 0.1), (0.5, 0.1, 0.2), (1.0, 0.3, 0.3), (1.2, 0.4, 0.8)],
+            radii=[0.06, 0.05, 0.04, 0.03, 0.0])
+SHEET = {0: (0.0, 0.0, 0.25, 0.5), 3: (0.5, 0.5, 0.75, 1.0)}
+CENTRE = (0.0, 0.0, 0.5)
+SHOOTS = [Shoot(at=(0.8, 0.0, 0.6), direction=(1.0, 0.0, 1.0), length=0.2, kind=0),
+          Shoot(at=(-0.5, 0.7, 0.5), direction=(0.0, 0.0, 2.0), length=0.15, kind=3),
+          Shoot(at=(0.0, -0.9, 0.4), direction=(0.0, -1.0, 0.0), length=0.25, kind=0)]
+
+
+def sub(a, b):
+    return tuple(x - y for x, y in zip(a, b))
+
+
+def dot(a, b):
+    return sum(x * y for x, y in zip(a, b))
+
+
+def cross(a, b):
+    return (a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0])
+
+
+def corners(mesh, face):
+    return [mesh.points[i] for i in face.points]
+
+
+def mean(points):
+    return tuple(sum(c) / len(points) for c in zip(*points))
+
+
+def winding_normal(mesh, face):
+    p = corners(mesh, face)
+    return cross(sub(p[1], p[0]), sub(p[2], p[0]))
+
+
+def nearest_on_line(line, p):
+    def on_segment(a, b):
+        d = sub(b, a)
+        t = max(0.0, min(1.0, dot(sub(p, a), d) / dot(d, d)))
+        return tuple(x + t * y for x, y in zip(a, d))
+    return min((on_segment(a, b) for a, b in zip(line, line[1:])), key=lambda q: math.dist(p, q))
+
+
+class Tube(unittest.TestCase):
+    def test_a_tube_faces_outward(self):
+        mesh = tube(STEM, sides=5, uv_m=0.25)
+        for face in mesh.faces:
+            middle = mean(corners(mesh, face))
+            out = sub(middle, nearest_on_line(STEM.line, middle))
+            self.assertGreater(dot(winding_normal(mesh, face), out), 0.0)
+            for normal, point in zip(face.normals, corners(mesh, face)):
+                self.assertAlmostEqual(math.hypot(*normal), 1.0)
+                self.assertGreaterEqual(dot(normal, sub(point, nearest_on_line(STEM.line, point))), -1e-9)
+
+    def test_a_tube_is_open_below_and_closed_at_the_tip(self):
+        mesh = tube(STEM, sides=5, uv_m=0.25)
+        edges = collections.Counter(frozenset(e) for f in mesh.faces
+                                    for e in zip(f.points, f.points[1:] + f.points[:1]))
+        open_points = set().union(*(e for e, n in edges.items() if n == 1))
+        self.assertEqual(len(open_points), 5)
+        for i in open_points:
+            self.assertAlmostEqual(math.dist(mesh.points[i], STEM.line[0]), STEM.radii[0])
+        self.assertIn(STEM.line[-1], mesh.points)
+        self.assertEqual(sorted(len(f.points) for f in mesh.faces), [3] * 5 + [4] * 15)
+
+    def test_the_bark_runs_up_the_stem_in_metres(self):
+        stem = Stem(line=[(0.0, 0.0, 0.0), (0.0, 0.0, 0.5), (0.0, 0.0, 1.0)], radii=[0.1, 0.1, 0.0])
+        mesh = tube(stem, sides=4, uv_m=0.25)
+        seen = {(round(mesh.points[i][2], 6), round(uv[1], 6)) for f in mesh.faces for i, uv in zip(f.points, f.uvs)}
+        self.assertEqual(seen, {(0.0, 0.0), (0.5, 2.0), (1.0, 4.0)})
+        # 0.63 m around at a tile of 0.25 m: the picture goes around a whole number of times, so the seam closes
+        self.assertEqual(max(uv[0] for f in mesh.faces for uv in f.uvs), 3.0)
+
+
+class Cards(unittest.TestCase):
+    def test_a_card_normal_points_away_from_the_crown_centre(self):
+        mesh = cards(SHOOTS, CENTRE, SHEET, width=0.1, both_sides=False)
+        for face in mesh.faces:
+            for normal, point in zip(face.normals, corners(mesh, face)):
+                self.assertAlmostEqual(math.hypot(*normal), 1.0)
+                self.assertGreater(dot(normal, sub(point, CENTRE)), 0.0)
+            self.assertGreaterEqual(dot(winding_normal(mesh, face), sub(mean(corners(mesh, face)), CENTRE)), -1e-12)
+
+    def test_a_shoot_is_two_crossed_cards_with_its_picture_upright(self):
+        shoot = SHOOTS[1]
+        mesh = cards([shoot], CENTRE, SHEET, width=0.1, both_sides=False)
+        self.assertEqual(len(mesh.faces), 2)
+        a, b = (winding_normal(mesh, f) for f in mesh.faces)
+        self.assertAlmostEqual(dot(a, b), 0.0)
+        for face in mesh.faces:
+            self.assertEqual(face.uvs, ((0.5, 0.5), (0.75, 0.5), (0.75, 1.0), (0.5, 1.0)))
+            p = corners(mesh, face)
+            self.assertAlmostEqual(math.dist(mean(p[:2]), shoot.at), 0.0)
+            self.assertAlmostEqual(math.dist(mean(p[2:]), (-0.5, 0.7, 0.65)), 0.0)
+            self.assertAlmostEqual(math.dist(p[0], p[1]), 0.1)
+
+    def test_both_sides_doubles_the_faces_and_turns_their_order(self):
+        single = cards(SHOOTS, CENTRE, SHEET, width=0.1, both_sides=False)
+        double = cards(SHOOTS, CENTRE, SHEET, width=0.1, both_sides=True)
+        self.assertEqual(len(double.faces), 2 * len(single.faces))
+        self.assertEqual(double.points, single.points)
+        for front, back in zip(double.faces[::2], double.faces[1::2]):
+            self.assertIn(front, single.faces)
+            self.assertEqual(back.points, front.points[::-1])
+            self.assertEqual(back.uvs, front.uvs[::-1])
+            self.assertEqual(back.normals, front.normals[::-1])
+
+
+def box_points(size):
+    return [tuple(float(c * s) for c, s in zip(corner, size)) for corner in itertools.product((0, 1), repeat=3)]
+
+
+class Hull(unittest.TestCase):
+    def assert_closed_and_convex(self, mesh):
+        directed = collections.Counter(e for f in mesh.faces for e in zip(f.points, f.points[1:] + f.points[:1]))
+        for (a, b), n in directed.items():
+            self.assertEqual((n, directed[(b, a)]), (1, 1))
+        for face in mesh.faces:
+            self.assertEqual(len(face.points), 3)
+            normal = winding_normal(mesh, face)
+            unit = tuple(c / math.hypot(*normal) for c in normal)
+            for point in mesh.points:
+                self.assertLessEqual(dot(unit, sub(point, mesh.points[face.points[0]])), 1e-6)
+            for n in face.normals:
+                self.assertAlmostEqual(math.dist(n, unit), 0.0)
+
+    def test_a_hull_is_closed_and_convex(self):
+        ball = [(math.cos(a) * math.sin(b), math.sin(a) * math.sin(b), 0.5 * math.cos(b))
+                for a, b in itertools.product([i * 0.9 for i in range(7)], [0.3, 1.2, 2.1, 2.9])]
+        mesh = hull(ball + [(0.0, 0.0, 0.0)], "component01", "coniferfoliage.rvmat")
+        self.assert_closed_and_convex(mesh)
+        self.assertNotIn((0.0, 0.0, 0.0), mesh.points)
+        self.assertEqual({(f.part, f.material, f.texture) for f in mesh.faces},
+                         {("component01", "coniferfoliage.rvmat", "")})
+
+    def test_a_hull_has_no_needle(self):
+        points = box_points((1.0, 2.0, 3.0))
+        mesh = hull(points + [(0.3, -1e-7, 3.0), (0.0005, 0.0, 0.0)], "component02", "wood.rvmat")
+        self.assert_closed_and_convex(mesh)
+        self.assertEqual(sorted(mesh.points), sorted(points))
+        self.assertEqual(len(mesh.faces), 12)
+
+    def test_points_without_a_volume_are_an_error(self):
+        with self.assertRaises(ValueError):
+            hull([(0.0, 0.0, 0.0), (1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (1.0, 1.0, 0.0)], "component01", "wood.rvmat")
+
+
+if __name__ == "__main__":
+    unittest.main()

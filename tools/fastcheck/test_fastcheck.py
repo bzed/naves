@@ -73,6 +73,23 @@ class AffectedCrates(unittest.TestCase):
         self.assertEqual(p.crates, [])
         self.assertFalse(p.workspace)
 
+    def test_a_change_under_models_runs_the_model_tests(self):
+        for f in ("models/plantkit/grow.py", "models/build.sh", "models/README.md"):
+            with self.subTest(f=f):
+                p = plan(f)
+                self.assertTrue(p.python)
+                self.assertFalse(p.workspace)
+        cmds = [" ".join(c) for c in fastcheck.commands(plan("models/plantkit/grow.py"))]
+        self.assertTrue(any("unittest discover -s models/plantkit -t models" in c for c in cmds), cmds)
+
+    def test_a_change_of_a_shipped_model_tests_the_workspace(self):
+        for f in ("models/pinus_mugo/built/b_pinusmugo_flat.p3d", "models/pinus_mugo/leaves.rvmat",
+                  "models/config.cpp"):
+            with self.subTest(f=f):
+                p = plan(f)
+                self.assertTrue(p.workspace)
+                self.assertFalse(p.deny)
+
     def test_nothing_changed_plans_nothing(self):
         p = plan()
         self.assertEqual(p.crates, [])
