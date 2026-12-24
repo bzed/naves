@@ -80,6 +80,7 @@ use crate::validate::Violation;
 use crate::water::crossings::{SpanKind, Spans};
 use crate::water::levels::Levels;
 use crate::water::network::{FlowNetwork, Lake, Reach};
+use crate::water::wet::WaterSheet;
 
 /// How far the origin of a river piece stands below the water surface it shows, in metres (section 9.2 of
 /// `docs/formats/rail-water-objects.md`: `river_24_24` gives +0.17 m against the engine's water query).
@@ -258,6 +259,8 @@ pub struct Surfaces {
     pub warnings: Vec<String>,
     /// What was laid and what it found.
     pub counts: Counts,
+    /// The water that can be seen, as rectangles: every piece over all its rows, then the planes of the lakes.
+    pub sheets: Vec<WaterSheet>,
 }
 
 /// The total length of a line of points, in metres.
@@ -344,6 +347,15 @@ fn lay_planes(
             };
             out.counts.planes = out.counts.planes.saturating_add(1);
             out.counts.laid(&plane_model);
+            out.sheets.push(WaterSheet {
+                water: lake.id.clone(),
+                centre: plane.centre,
+                along: lakes::Frame::new(plane.yaw).to_map((1.0, 0.0)),
+                half_length_m: plane.side_m / 2.0,
+                half_width_m: plane.side_m / 2.0,
+                surface_m: level,
+                slope: 0.0,
+            });
             out.levels.insert(
                 id.clone(),
                 Level {
@@ -510,6 +522,7 @@ pub fn surface_objects(
         out.counts.steps = out.counts.steps.saturating_add(part.counts.steps);
     }
     for (reach, sheet) in net.reaches.iter().zip(&sheets) {
+        out.sheets.extend(sheet.water(&reach.id));
         let taken = spans.get(&reach.id).map_or(&[][..], Vec::as_slice);
         let of_reach = reaches::lengths(reach, sheet, taken);
         let of_class = out.counts.lengths.entry(reach.class).or_default();

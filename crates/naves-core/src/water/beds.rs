@@ -56,7 +56,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::corridor::{BankExcess, Channel, Pt, WaterClass};
+use crate::corridor::{Channel, Pt, WaterClass};
 use crate::heightmap::Heightmap;
 use crate::lot::segment_distance;
 use crate::profile::{CHANNEL_RANK, RoadStrip};
@@ -822,25 +822,6 @@ impl<'a> Water<'a> {
                 Some(best.map_or(level, |found: f64| found.min(level)))
             })
     }
-}
-
-/// What a water tie's finding says (water plan Task 5, ruling 9): the road could not be held at the bank top of the water
-/// it lies in, so it stands in the water's bed; at a `culvert` there is no bed, and it lies below the water beside it.
-#[must_use]
-pub fn water_tie_message(excess: &BankExcess, culvert: bool) -> String {
-    let outcome = if culvert {
-        "it lies below the water beside it"
-    } else {
-        "it stands in the water's bed"
-    };
-    format!(
-        "the road {} lies {:.2} m below the bank top of the water at ({:.0}, {:.0}), which its own limits do not let it \
-         climb: {outcome}",
-        excess.a,
-        excess.over_m.abs(),
-        excess.at.0,
-        excess.at.1
-    )
 }
 
 /// What the carve collects over the reaches and the lakes, before the ground is written.

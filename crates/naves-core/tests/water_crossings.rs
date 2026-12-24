@@ -36,8 +36,8 @@ use naves_core::water::bridges::{
     under_bridges, unknown_decks,
 };
 use naves_core::water::crossings::{
-    CROSSING_REACH_MAX_M, Crossed, CrossingKind, LeftOut, SpanKind, Spans, WaterCrossing,
-    at_culvert, classify, ford_depth, leave_out,
+    CROSSING_REACH_MAX_M, Crossed, CrossingKind, LeftOut, SpanKind, Spans, WaterCrossing, classify,
+    ford_depth, leave_out,
 };
 use naves_core::water::levels::{Levels, water_levels};
 use naves_core::water::network::{FlowNetwork, Lake, flow_network};
@@ -527,15 +527,6 @@ fn a_road_past_the_cap_of_a_chain_of_crossings_is_not_dug_through() {
             taken.spans
         );
     }
-}
-
-#[test]
-fn a_place_at_a_culvert_is_told_from_one_beside_the_water() {
-    let map = Map::new(vec![eastward(WaterClass::Stream), northward(2, 200.0)]);
-    let spans = map.left_out().spans;
-    assert!(at_culvert(&spans, &map.net, (200.0, 201.0)));
-    assert!(!at_culvert(&spans, &map.net, (200.0, 240.0)));
-    assert!(!at_culvert(&spans, &map.net, (100.0, 200.0)));
 }
 
 #[test]

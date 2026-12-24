@@ -956,19 +956,17 @@ meets ground you shaped by hand ...").
 **Other road findings: `road_not_drivable`, `path_too_steep`, `road_in_water`, `earthworks_capped`, `orphaned_edit`, `join_without_junction`, `tunnel_omitted`, `tunnel_made_underpass`, `bridge_levelled`, `bridge_culverted`, `ramp_dropped`, `road_duplicate_dropped`**
 Each finding names its rule and a position in map metres. `road_not_drivable` is explained above (steeper or more tilted
 than a vehicle manages) and `path_too_steep` is a path that is too steep to walk. `road_in_water` is a road piece
-standing in water (a build with the water stage on judges this on the beds it dug, so a road over ground that the terrain
-model has dry is told as well), or a road whose height here is more than 0.3 m away from the bed the water dug: the water holds the
-ground of its bed (in the grid height solve too, which compares the height each line wants with the bed once per 50 m square) where a road crosses a reach and where it runs inside the channel of one, up to the top of its banks,
-and a tie that lands on no joint of the road (in either height solve) cannot hold it, so the road may still stand in the water there and is
-reported (the message names how far off it is and says that the water holds the
-ground; a railway in the same place is `rail_in_water`). A road that runs beside a river or stream without crossing it
+standing in a water area of OpenStreetMap, or, in a build with the water stage on, a road or lot that a laid water surface
+covers: the water of a river, stream or lake stands more than 5 cm over the finished ground between the road's edges (its
+outermost 15 % on either side do not count, so a wet verge is no finding). It is told once for each stretch of road under
+water, at its deepest place, with its length and depth ("The road ... lies under the water of ... over 12 m, 0.3 m deep at
+the worst place"); a lot with its area, from 4 m² on. A road at a ford is under the water on purpose and is reported only
+where the water over it gets more than 0.75 m deep. A road that stays more than 0.25 m above the bed of its ford is told
+as `road_in_water` too, with a message that says so.
+For a railway, `rail_in_water` still compares heights: a track that lies more than 0.3 m off the ground the water holds, in
+its bed and up to the top of its banks. A road that runs beside a river or stream without crossing it
 is held at or above the bank top, and no higher above it than the slope to the bank takes; this gives way to the road's own
-limits (the joint height solve only; the grid height solve does not do this). Where the road stays low it is reported only
-if it matters: the river or stream carries water there, the road lies under the water's surface, the ground between the two
-does not reach the surface (else the bank holds and the road is only downhill of the water), and no other finding of the
-bank or the bed stands within 25 m. It is told once for each road stretch. A road at a ford is tied to the ford's bed instead, under the
-water on purpose: it shapes the ground of the ford under itself, and it is reported only where the water over it gets more
-than 0.75 m deep or it stays more than 0.25 m above the bed. Ground you shaped by hand wins over a bed where both hold a
+limits (the joint height solve only; the grid height solve does not do this). Ground you shaped by hand wins over a bed where both hold a
 vertex, and such a place is still reported as yours. `earthworks_capped` a place where the earthworks stop at their cap and leave a step (reported once
 per square), `orphaned_edit` an edit that outlived its object (the road it was made on was removed, replaced or moved to
 another stretch), `join_without_junction` roads that all end at one point without a junction piece, `tunnel_omitted` a

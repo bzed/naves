@@ -100,7 +100,7 @@ All are explained in [Troubleshooting](troubleshooting.md).
 | `river_wider_than_pieces` | part of a wide river has no water piece |
 | `water_leak` | a water surface can be seen hanging over dry ground, or ending in the air |
 | `water_clearance` | a bridge deck is less than 2 m over the water |
-| `road_in_water`, `rail_in_water` | a road or track stands in a bed or a bank could not be kept |
+| `road_in_water`, `rail_in_water` | water lies on a road or lot (5 cm or more over the finished ground), or a track is off the ground its water holds |
 | `road_over_water`, `rail_bridge_not_built` | a causeway, with the reason no bridge was built |
 | `road_water_conflict`, `rail_water_conflict` | a road or track still lacks room to a channel and the corridor step has no cause for it |
 
@@ -115,7 +115,8 @@ lines in its log. Without water they are absent.
 
 | Field | What it is |
 |---|---|
-| `rivers`, `streams`, `creeks` | kilometres with water pieces (`water_km`), dug without one (`streambed_km`) and taken by a road, railway or `tunnel=culvert` (`culvert_km`) |
+| `rivers`, `streams`, `creeks` | kilometres with water pieces (`water_km`), dug without one (`streambed_km`) and taken by a road, railway or `tunnel=culvert` (`culvert_km`); for rivers and streams also the kilometres outside those where no water is to be seen over the whole width of the channel (`hidden_km`) |
+| `hidden` | the ten longest of those stretches: `water`, `river` (a river, else a stream), `x`, `y`, `length_m` |
 | `lakes`, `lakes_with_plane` | the lakes, ponds and reservoirs, and those that got water |
 | `moved_m3` | earth dug away (`cut_m3`) and built up (`fill_m3`) by the beds of `river`, `stream`, `creek` and `lake`; a terrain vertex counts for one terrain cell |
 | `deep_cut_vertices`, `deep_cut_waters` | terrain vertices cut deeper than 5 m, and the reaches and lakes they belong to |

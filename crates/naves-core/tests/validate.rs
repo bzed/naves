@@ -2780,8 +2780,8 @@ fn a_conflict_with_hand_shaped_ground_says_so() {
 
 #[test]
 fn a_conflict_with_the_water_s_bed_says_so_and_is_the_water_s_finding() {
-    // A road or a railway that parts from the bed the water dug stands in water: the finding is `road_in_water` or
-    // `rail_in_water`, never "ground you shaped by hand" (water plan Task 5, ruling I1).
+    // A railway that parts from the bed the water dug is the water's finding, never "ground you shaped by hand" (water plan
+    // Task 5, ruling I1). A road is none by its design height: the build measures the water that lies on it.
     let mut c = conformed();
     c.conflicts.push(RoadConflict {
         at: (10.0, 20.0),
@@ -2793,20 +2793,7 @@ fn a_conflict_with_the_water_s_bed_says_so_and_is_the_water_s_finding() {
         rail: false,
     });
     let v = run(&net(vec![]), &Profiles::default(), &c, &[], &[], &[], &[]);
-    let found = only(Rule::RoadInWater, &v);
-    assert_eq!(found.len(), 1, "{v:?}");
-    assert_eq!(found[0].at, (10.0, 20.0));
-    assert!(
-        found[0].message.contains("the bed the water dug"),
-        "{}",
-        found[0].message
-    );
-    assert!(
-        !found[0].message.contains("by hand"),
-        "{}",
-        found[0].message
-    );
-    // the same for a railway
+    assert!(v.is_empty(), "{v:?}");
     let mut c = conformed();
     c.conflicts.push(RoadConflict {
         at: (30.0, 40.0),

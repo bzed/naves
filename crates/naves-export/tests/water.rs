@@ -605,7 +605,7 @@ fn every_crossing_of_a_road_and_a_reach_is_tied_to_its_bank_top() {
 #[test]
 fn a_road_in_a_bed_is_reported_as_the_water_s_and_never_as_by_hand() {
     // A road the water could not hold above the bank top is a finding of the water's (water plan Task 5, ruling I1): the
-    // message says the water holds the ground, never that ground was shaped by hand, because none of the fixture's ground
+    // message names the water that lies on it, never that ground was shaped by hand, because none of the fixture's ground
     // was (review findings I1 and M1).
     let (_dir, env, proj) = setup();
     // a river under a road with no bridge: its added bridge is not built yet, so the bed stays dug under the road
@@ -634,8 +634,7 @@ fn a_road_in_a_bed_is_reported_as_the_water_s_and_never_as_by_hand() {
     );
     for violation in &found {
         assert!(
-            violation.message.contains("the water holds the ground")
-                || violation.message.contains("bank top of the water"),
+            violation.message.contains("lies under the water of"),
             "{}",
             violation.message
         );
@@ -1210,19 +1209,22 @@ fn a_footprint_over_a_held_bed_is_the_water_s_finding_in_a_grid_build() {
     // The grid height solve cannot move a vertex the water holds, so a road or a track over a bed said nothing there, while
     // the joint solve reports `road_in_water` / `rail_in_water` where a line's height is more than 0.3 m from the bed it lies
     // on (review finding N3, second half). The fixture's road crosses a stream on the flat ground whose bed lies 0.6 m
-    // below it; the rail-pair fixture's track crosses a river 2 m deep. One finding per place, in the joint solve's words.
-    for (name, rail, at, rule) in [
+    // below it; the rail-pair fixture's track crosses a river 2 m deep. One finding per place: the track's in the joint
+    // solve's words, the road's by the water that lies on it.
+    for (name, rail, at, rule, says) in [
         (
             "river under a road",
             false,
             (500.0, 600.0),
             Rule::RoadInWater,
+            "lies under the water of",
         ),
         (
             "river under a track",
             true,
             (500.0, 300.0),
             Rule::RailInWater,
+            "the water holds the ground",
         ),
     ] {
         // a project of its own each: the import is kept in the project's folder
@@ -1255,8 +1257,7 @@ fn a_footprint_over_a_held_bed_is_the_water_s_finding_in_a_grid_build() {
             .filter(|v| (v.at.0 - place.0).hypot(v.at.1 - place.1) < 60.0)
             .collect();
         assert!(
-            near.iter()
-                .any(|v| v.message.contains("the water holds the ground")),
+            near.iter().any(|v| v.message.contains(says)),
             "{name}: no finding of the water at {place:?}: {near:?} all {:?}",
             on.violations
                 .iter()
@@ -1344,12 +1345,9 @@ fn the_beds_the_water_holds_are_among_the_vertices_the_grid_solve_keeps_in_a_bui
 }
 
 #[test]
-fn a_water_tie_the_road_cannot_keep_reaches_the_report_in_a_joint_build() {
-    // The finding of a tie the height solve gave up reaches the build's violations in a joint build, with the rail stage off
-    // and on (review finding N11). The river across the crest is wider than the crest is flat, so the road, which has to
-    // climb 2 m to its bank top in a few metres, lies 0.17 m under it at the crossing. The grid solve holds the road at its
-    // bank top on this fixture and has nothing to give up; its report of a tie that lands on no joint is tested in
-    // naves-core (`a_water_tie_with_no_joint_within_four_metres_is_reported_as_in_the_joint_solve`).
+fn a_road_under_the_bank_top_that_keeps_dry_is_no_road_in_water() {
+    // The river across the crest is wider than the crest is flat, so the road, which has to climb 2 m to its bank top in a
+    // few metres, lies 0.17 m under it at the crossing: above the water, which stands 0.3 m under the bank top.
     for rail in [false, true] {
         let (_dir, env, proj) = setup();
         let p = common::project_water_crest_river_short_end(&proj);
@@ -1365,27 +1363,20 @@ fn a_water_tie_the_road_cannot_keep_reaches_the_report_in_a_joint_build() {
             &quiet,
         )
         .unwrap();
-        let tied: Vec<&naves_core::validate::Violation> = on
+        let wet: Vec<&naves_core::validate::Violation> = on
             .violations
             .iter()
-            .filter(|v| v.rule == Rule::RoadInWater && v.message.contains("bank top of the water"))
+            .filter(|v| v.rule == Rule::RoadInWater)
             .collect();
-        assert!(
-            !tied.is_empty(),
-            "rail stage {rail}: no finding of a tie the road cannot keep: {:?}",
-            on.violations
-                .iter()
-                .filter(|v| v.rule == Rule::RoadInWater)
-                .collect::<Vec<_>>()
-        );
+        assert!(wet.is_empty(), "rail stage {rail}: {wet:?}");
     }
 }
 
 #[test]
-fn a_road_that_shapes_the_ring_of_a_bank_under_the_water_is_the_water_s_finding() {
-    // The crest of a bank beyond the channel's own top width is dug but not held, so a road may shape it; where it ends
-    // under the water's surface that is the water's finding, in a joint build and in a grid build (review finding N9).
-    // The road 9 m downhill of the stream cuts its ring to its own ground, 2 m under the surface.
+fn a_road_that_cuts_the_bank_beside_it_and_keeps_dry_is_no_road_in_water() {
+    // The crest of a bank beyond the channel's own top width is dug but not held, so a road may shape it. The road 9 m
+    // downhill of the stream cuts it to its own ground, 2 m under the surface, in the grid solve; no water lies on the
+    // road for it.
     for grid in [false, true] {
         let (_dir, env, proj) = setup();
         let mut p = common::project_water_hillside(&proj);
@@ -1404,24 +1395,12 @@ fn a_road_that_shapes_the_ring_of_a_bank_under_the_water_is_the_water_s_finding(
             &quiet,
         )
         .unwrap();
-        let ring: Vec<&naves_core::validate::Violation> = on
+        let wet: Vec<&naves_core::validate::Violation> = on
             .violations
             .iter()
-            .filter(|v| v.rule == Rule::RoadInWater && v.message.contains("shaped the bank"))
+            .filter(|v| v.rule == Rule::RoadInWater)
             .collect();
-        if grid {
-            assert!(
-                !ring.is_empty(),
-                "grid {grid}: nothing says a road shaped the bank under the water"
-            );
-        } else {
-            // the joint solve holds the road at the bank top (corridor plan Task 19): it cuts nothing there
-            assert!(ring.is_empty(), "{ring:?}");
-        }
-        assert!(
-            ring.iter().all(|v| v.message.contains("under its surface")),
-            "{ring:?}"
-        );
+        assert!(wet.is_empty(), "grid {grid}: {wet:?}");
     }
 }
 
@@ -2098,8 +2077,9 @@ fn the_report_holds_the_water_measures_only_with_the_stage_on() {
     let (on, log) = report_of(project_water, true);
     let water = &on["water"];
     let km = |class: &str, what: &str| water[class][what].as_f64().unwrap();
+    assert!(water["hidden"].is_array(), "{water}");
     for class in ["rivers", "streams", "creeks"] {
-        for what in ["water_km", "streambed_km", "culvert_km"] {
+        for what in ["water_km", "streambed_km", "culvert_km", "hidden_km"] {
             assert!(km(class, what) >= 0.0, "{water}");
         }
     }

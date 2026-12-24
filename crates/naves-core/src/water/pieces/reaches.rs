@@ -30,6 +30,7 @@ use crate::water::crossings::{ReachSpan, SpanKind};
 use crate::water::levels::{Levels, RIVER_MAX_PITCH_DEG, STREAM_MAX_PITCH_DEG};
 use crate::water::network::Reach;
 use crate::water::pieces::Lengths;
+use crate::water::wet::WaterSheet;
 
 /// What a metre of surface over the profile (past [`PROFILE_ABOVE_M`]) or under it (past [`PROFILE_BELOW_M`]) costs per
 /// metre of length, in objects: 0.5 m over the profile along 10 m costs 50 pieces, and a hundredth of a metre over the
@@ -943,6 +944,21 @@ struct Face {
 pub(super) struct Sheet {
     pieces: Vec<Laid>,
     leak: Leak,
+}
+
+impl Sheet {
+    /// The water of the pieces as they are seen, for the reach `id`.
+    pub(super) fn water<'a>(&'a self, id: &'a str) -> impl Iterator<Item = WaterSheet> + 'a {
+        self.pieces.iter().map(move |piece| WaterSheet {
+            water: id.to_string(),
+            centre: piece.chord.middle(0.0),
+            along: piece.chord.direction(),
+            half_length_m: piece.plan.max(piece.chord.length_m()) / 2.0,
+            half_width_m: piece.half_width,
+            surface_m: piece.mid(),
+            slope: piece.tan_pitch(),
+        })
+    }
 }
 
 /// How much lower than the end of a water another sheet may stand over it and still hide the end, in metres.

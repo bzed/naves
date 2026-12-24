@@ -109,6 +109,7 @@ use naves_core::water::beds::{BedKind, DeepCut, Moved};
 use naves_core::water::crossings::CrossingCounts;
 use naves_core::water::network::{MovedReach, lines_as_built, moved_reaches};
 use naves_core::water::spurs::{SpurMoves, Way};
+use naves_core::water::wet::HiddenRun;
 use naves_formats::osm::OsmData;
 use serde::Serialize;
 
@@ -1700,8 +1701,7 @@ fn water_line_map((lines, nodes): WaterMoves<'_>) -> WaterMaps {
 }
 
 /// The water's floor for the lines as they are placed (water plan Task 5, ruling 9): every road that lies in the bed of a
-/// reach or in a lake is held at or above its bank top, and the roads the solve cannot hold there are the water's
-/// findings (see [`bank_tie_findings`]).
+/// reach or in a lake is held at or above its bank top.
 ///
 /// One tie every [`naves_core::corridor::TIE_STEP_M`] metres along the line, as the ties of two members are spaced. A rail
 /// is not tied: rail heights stay the constants the rail stage gives them (the maintainer's rule), and a track that cannot
@@ -1806,29 +1806,25 @@ fn ford_ties(
 /// How far a road may miss the bed of its ford before it is told, in metres.
 const FORD_TOL_M: f64 = 0.25;
 
+/// How far from the channel of a ford the road may stand in its water, in metres.
+const FORD_SHORE_M: f64 = 2.0;
+
 /// How a finding of a ford begins.
 const FORD_MISS: &str = "the road cannot be brought to the bed of its ford";
 
-/// What is to be told of a road that misses the bed of a ford by `over_m` (positive above it), where the water over
-/// that bed is meant to be `water_m` deep: a road above the bed keeps dry, one below it wades, and no more than
-/// [`FORD_DEPTH_M`](naves_core::water::FORD_DEPTH_M) and [`FORD_TOL_M`] deep is a ford yet.
-fn ford_miss(over_m: f64, water_m: f64) -> Option<String> {
-    if over_m > FORD_TOL_M {
-        return Some(format!("the road lies {over_m:.2} m above it"));
-    }
-    let deep = water_m - over_m;
-    (over_m < 0.0 && deep > naves_core::water::FORD_DEPTH_M + FORD_TOL_M)
-        .then(|| format!("the water over the road is {deep:.2} m deep"))
+/// What is to be told of a road that ends `over_m` above the bed of its ford: it keeps dry, and the water has no way through.
+/// One that lies too deep is told by the water that stands on it ([`wet_findings`]).
+fn ford_miss(over_m: f64) -> Option<String> {
+    (over_m > FORD_TOL_M).then(|| format!("the road lies {over_m:.2} m above it"))
 }
 
-/// The findings of the bank ties: those of the fords as `road_in_water`, the rest as [`bank_tie_findings`]. The road
-/// pieces and the earthwork conflicts in the wet part of a ford are no finding of `violations`.
+/// The findings of the bank ties: those of the fords as `road_in_water`, those of a track and a road as
+/// [`bank_tie_findings`]. The road pieces in the wet part of a ford are no finding of `violations`. A road that stands under
+/// the bank top of the water it was tied to is none either: where water lies on it, [`wet_findings`] says so.
 fn split_ford_findings(
     banks: &[naves_core::corridor::BankExcess],
     fords: &[naves_core::water::crossings::FordZone],
     violations: &mut Vec<Violation>,
-    culvert: &dyn Fn((f64, f64)) -> bool,
-    under_water: &dyn Fn((f64, f64)) -> Option<f64>,
 ) -> Vec<Violation> {
     if !fords.is_empty() {
         violations
@@ -1837,14 +1833,9 @@ fn split_ford_findings(
     let mut others: Vec<naves_core::corridor::BankExcess> = Vec::new();
     let mut found = Vec::new();
     for excess in banks {
-        let Some(ford) = fords
-            .iter()
-            .find(|ford| excess.water && ford.holds(excess.at))
-        else {
+        if !(excess.water && fords.iter().any(|ford| ford.holds(excess.at))) {
             others.push(excess.clone());
-            continue;
-        };
-        if let Some(miss) = ford_miss(excess.over_m, ford.water_depth_m()) {
+        } else if let Some(miss) = ford_miss(excess.over_m) {
             found.push(Violation {
                 rule: Rule::RoadInWater,
                 at: excess.at,
@@ -1855,141 +1846,107 @@ fn split_ford_findings(
             });
         }
     }
-    // the soft bands of the roads beside water are told once a stretch, where they are missed by more than a little
-    let (beside, others): (Vec<_>, Vec<_>) = others.into_iter().partition(|excess| excess.soft);
-    let mut out = bank_tie_findings(&others, culvert);
-    out.append(&mut water_beside_findings(&beside, under_water));
+    let mut out = bank_tie_findings(&others);
+    // the soft bands of the roads beside water are told once a stretch, where the road hangs high over them
+    out.append(&mut water_beside_findings(&others));
     out.append(&mut found);
     out
 }
 
-/// How far round a road's place a reach is looked for, in metres: past the widest gap of a pair and the widest channel
-/// beside it.
-const BESIDE_REACH_M: f64 = 25.0;
-
-/// How near a finding of the ring or the bed stands for a road's place to be told already, in metres.
-const BESIDE_TOLD_M: f64 = 25.0;
-
-/// How far under the water's surface a road at `at`, at the height `road_m`, stands in water nothing else tells, in metres,
-/// or `None` (plan Task 19). `reaches` are the reaches beside it: the nearest place of each and its surface there, `None`
-/// for a reach that carries no water; `ground` is the final ground; `told` are the places of the findings of the ring and
-/// of the beds. All four have to hold: the reach carries water, the road lies under its surface, the ground between the two
-/// does not reach the surface anywhere (else the bank holds the water and the road is only downhill of it), and no finding
-/// stands within [`BESIDE_TOLD_M`].
-fn road_under_water(
-    at: (f64, f64),
-    road_m: f64,
-    reaches: &[((f64, f64), Option<f64>)],
-    ground: &dyn Fn((f64, f64)) -> f64,
-    told: &[(f64, f64)],
-) -> Option<f64> {
-    if told
-        .iter()
-        .any(|p| (p.0 - at.0).hypot(p.1 - at.1) <= BESIDE_TOLD_M)
-    {
-        return None;
-    }
-    reaches
-        .iter()
-        .filter_map(|&(water, surface)| {
-            let surface = surface.filter(|surface| road_m < *surface)?;
-            points_along(&[at, water], 1.0)
-                .into_iter()
-                .all(|p| ground(p) < surface)
-                .then_some(surface - road_m)
-        })
-        .max_by(f64::total_cmp)
-}
-
-/// The reaches of `plan` within [`BESIDE_REACH_M`] of `at`, as [`road_under_water`] takes them.
-fn reaches_near(plan: &WaterPlan, at: (f64, f64)) -> Vec<((f64, f64), Option<f64>)> {
-    plan.network
-        .reaches
-        .iter()
-        .filter_map(|reach| {
-            let mut walked = 0.0_f64;
-            let mut nearest: Option<(f64, (f64, f64), f64)> = None;
-            for pair in reach.points.windows(2) {
-                let &[a, b] = pair else { continue };
-                let (dx, dy) = (b.0 - a.0, b.1 - a.1);
-                let len = dx.hypot(dy);
-                if !(len.is_finite() && len > 0.0) {
-                    continue;
-                }
-                let t = (((at.0 - a.0) * dx + (at.1 - a.1) * dy) / (len * len)).clamp(0.0, 1.0);
-                let point = (a.0 + dx * t, a.1 + dy * t);
-                let gap = (at.0 - point.0).hypot(at.1 - point.1);
-                if gap <= BESIDE_REACH_M && nearest.is_none_or(|(least, _, _)| gap < least) {
-                    nearest = Some((gap, point, walked + len * t));
-                }
-                walked += len;
+/// The `road_in_water` findings of a build with water: every stretch of a road, and every lot, that lies under the water
+/// that is laid ([`naves_core::water::wet`]), measured on the finished ground. In a ford the road is in the water on
+/// purpose, up to [`FORD_DEPTH_M`](naves_core::water::FORD_DEPTH_M) and [`FORD_TOL_M`].
+fn wet_findings(
+    roads: &Roads,
+    sheets: &naves_core::water::wet::Sheets<'_>,
+    ground: &Heightmap,
+) -> Vec<Violation> {
+    use naves_core::water::wet::{wet_lots, wet_runs};
+    let _span = tracing::debug_span!("fn.wet_findings").entered();
+    let fords = roads
+        .water
+        .as_ref()
+        .map_or(&[][..], |plan| plan.fords.as_slice());
+    let spared = |p: (f64, f64)| {
+        if fords.iter().any(|ford| ford.holds_within(p, FORD_SHORE_M)) {
+            naves_core::water::FORD_DEPTH_M + FORD_TOL_M
+        } else {
+            0.0
+        }
+    };
+    let height = |p: (f64, f64)| ground.sample_game(p.0, p.1);
+    let strips = &roads.profiles.strips;
+    let mut out: Vec<Violation> = wet_runs(strips, sheets, &height, &spared)
+        .into_iter()
+        .map(|run| {
+            let road = strips
+                .get(run.strip)
+                .and_then(|strip| strip.slots.get(run.segment))
+                .and_then(|&slot| roads.net.roads.get(slot))
+                .map_or("", |road| road.slot.stretch.as_str());
+            Violation {
+                rule: Rule::RoadInWater,
+                at: run.at,
+                message: format!(
+                    "The road {road} lies under the water of {} over {:.0} m, {:.2} m deep at the worst place",
+                    run.water,
+                    run.length_m.max(1.0),
+                    run.depth_m
+                ),
             }
-            let (_, point, along) = nearest?;
-            // a run of it in a culvert carries no water at the surface
-            let share = along / walked.max(f64::MIN_POSITIVE);
-            let piped = reach
-                .culverts
-                .iter()
-                .any(|&(from, to)| share >= from && share <= to);
-            let surface = (!piped && plan.levels.reach_surface.contains_key(&reach.id))
-                .then(|| plan.levels.bank_top(&reach.id, along))
-                .flatten()
-                .map(|top| top - naves_core::water::BANK_FREEBOARD_M);
-            Some((point, surface))
         })
-        .collect()
+        .collect();
+    if let Some(lots) = roads.net.lots.as_ref() {
+        out.extend(
+            wet_lots(&lots.surfaces, sheets, &height)
+                .into_iter()
+                .map(|lot| Violation {
+                    rule: Rule::RoadInWater,
+                    at: lot.at,
+                    message: format!(
+                        "The lot {} lies under the water of {} over {:.0} m2, {:.2} m deep at the worst place",
+                        lots.surfaces
+                            .get(lot.surface)
+                            .map_or_else(String::new, |surface| surface.members.join(", ")),
+                        lot.water,
+                        lot.area_m2,
+                        lot.depth_m
+                    ),
+                }),
+        );
+    }
+    out
 }
 
 /// The worst place of a stretch's side: how far off, and where.
 type WorstPlace = (f64, (f64, f64));
 
-/// The findings of the soft bands of the roads beside water (plan Task 19) that the solve missed, one per road stretch and
-/// side at its worst place: `road_in_water` where the road stands in the water beside it (`under_water` gives how deep,
-/// [`road_under_water`]), `corridor_exception` where it stands more than [`naves_core::corridor::WATER_HANG_TOLD_M`] over
-/// what the slope to the bank takes.
-fn water_beside_findings(
-    excesses: &[naves_core::corridor::BankExcess],
-    under_water: &dyn Fn((f64, f64)) -> Option<f64>,
-) -> Vec<Violation> {
-    // the worst place of each stretch and side: how far off (the depth under the surface, or the height over the band)
-    let mut worst: BTreeMap<(&str, bool), WorstPlace> = BTreeMap::new();
-    for excess in excesses {
-        let under = excess.over_m < 0.0;
-        let off = if under {
-            under_water(excess.at)
-        } else {
-            (excess.over_m > naves_core::corridor::WATER_HANG_TOLD_M).then_some(excess.over_m)
-        };
-        let Some(off) = off else { continue };
+/// The findings of the soft bands of the roads beside water (plan Task 19) that the solve missed, one per road stretch at its
+/// worst place: `corridor_exception` where the road stands more than [`naves_core::corridor::WATER_HANG_TOLD_M`] over what
+/// the slope to the bank takes. One that stands lower than its band is none: whether it lies under water is measured on
+/// what is laid ([`wet_findings`]).
+fn water_beside_findings(excesses: &[naves_core::corridor::BankExcess]) -> Vec<Violation> {
+    let mut worst: BTreeMap<&str, WorstPlace> = BTreeMap::new();
+    for excess in excesses.iter().filter(|excess| {
+        excess.water && excess.soft && excess.over_m > naves_core::corridor::WATER_HANG_TOLD_M
+    }) {
         let kept = worst
-            .entry((excess.a.as_str(), under))
-            .or_insert((off, excess.at));
-        if off > kept.0 {
-            *kept = (off, excess.at);
+            .entry(excess.a.as_str())
+            .or_insert((excess.over_m, excess.at));
+        if excess.over_m > kept.0 {
+            *kept = (excess.over_m, excess.at);
         }
     }
     worst
         .into_iter()
-        .map(|((id, under), (off, at))| Violation {
-            rule: if under {
-                Rule::RoadInWater
-            } else {
-                Rule::CorridorException
-            },
+        .map(|(id, (off, at))| Violation {
+            rule: Rule::CorridorException,
             at,
-            message: if under {
-                format!(
-                    "the road {id} lies {off:.2} m under the surface of the water beside it at ({:.0}, {:.0}) and no bank \
-                     holds the water off it: it was not raised further, to keep the road drivable",
-                    at.0, at.1
-                )
-            } else {
-                format!(
-                    "the road {id} stands {off:.2} m above what the slope to the bank of the water beside it takes at \
-                     ({:.0}, {:.0}): it was not brought down further, to keep the road drivable",
-                    at.0, at.1
-                )
-            },
+            message: format!(
+                "the road {id} stands {off:.2} m above what the slope to the bank of the water beside it takes at \
+                 ({:.0}, {:.0}): it was not brought down further, to keep the road drivable",
+                at.0, at.1
+            ),
         })
         .collect()
 }
@@ -2935,6 +2892,8 @@ pub struct LineKm {
     pub streambed_km: f64,
     /// Left out under a road or a railway, or drawn in a culvert.
     pub culvert_km: f64,
+    /// Of the rest, where no water can be seen over the whole width of the channel; not measured for creeks.
+    pub hidden_km: f64,
 }
 
 /// The crossings of the roads and of the railways with the water.
@@ -2974,7 +2933,12 @@ pub struct WaterReport {
     pub spans: usize,
     /// The waterways moved off a spur they were drawn across.
     pub spur_moves: SpurMoves,
+    /// The ten longest stretches of the rivers and streams that show no water ([`LineKm::hidden_km`]).
+    pub hidden: Vec<HiddenRun>,
 }
+
+/// How many stretches [`WaterReport::hidden`] holds.
+const HIDDEN_LISTED: usize = 10;
 
 /// What of the carve the report needs: the plan outlives the carved terrain.
 #[derive(Debug, Clone)]
@@ -2986,18 +2950,46 @@ struct BedFigures {
 }
 
 impl WaterReport {
-    /// The measures of the plan and of the pieces that were laid; nothing is read off the map again.
-    fn of(plan: &WaterPlan, pieces: &naves_core::water::pieces::Counts) -> WaterReport {
+    /// The measures of the plan and of the pieces that were laid, over the finished `ground`.
+    fn of(
+        plan: &WaterPlan,
+        surfaces: &naves_core::water::pieces::Surfaces,
+        ground: &Heightmap,
+    ) -> WaterReport {
+        let pieces = &surfaces.counts;
+        let mut hidden = naves_core::water::wet::hidden_runs(
+            &plan.network,
+            &plan.spans,
+            &naves_core::water::wet::Sheets::of(&surfaces.sheets),
+            f64::from(ground.size.saturating_sub(1)) * f64::from(ground.cell_m),
+            &|p| ground.sample_game(p.0, p.1),
+        );
+        let hidden_m = |river: bool| -> f64 {
+            hidden
+                .iter()
+                .filter(|run| run.river == river)
+                .map(|run| run.length_m)
+                .fold(0.0, |sum, m| sum + m)
+        };
+        let (rivers_m, streams_m) = (hidden_m(true), hidden_m(false));
+        hidden.sort_by(|a, b| b.length_m.total_cmp(&a.length_m));
+        hidden.truncate(HIDDEN_LISTED);
         let km = |class| {
             let lengths = pieces.lengths.get(&class).copied().unwrap_or_default();
             LineKm {
                 water_km: lengths.water_m / 1000.0,
                 streambed_km: lengths.bed_m / 1000.0,
                 culvert_km: lengths.culvert_m / 1000.0,
+                hidden_km: match class {
+                    WaterClass::River => rivers_m / 1000.0,
+                    WaterClass::Stream => streams_m / 1000.0,
+                    WaterClass::Creek => 0.0,
+                },
             }
         };
         let beds = plan.beds.as_ref();
         WaterReport {
+            hidden,
             spur_moves: plan.spurs.clone(),
             rivers: km(WaterClass::River),
             streams: km(WaterClass::Stream),
@@ -3060,6 +3052,21 @@ impl WaterReport {
             of(self.crossings.rail),
             self.spans
         ));
+        lines.push(format!(
+            "Water measures: no water to see over {:.0} m of rivers and {:.0} m of streams",
+            self.rivers.hidden_km * 1000.0,
+            self.streams.hidden_km * 1000.0
+        ));
+        lines.extend(self.hidden.iter().map(|run| {
+            format!(
+                "Water measures: no water to see over {:.0} m at ({:.0}, {:.0}), {} {}",
+                run.length_m,
+                run.x,
+                run.y,
+                if run.river { "River" } else { "Stream" },
+                run.water
+            )
+        }));
         let spurs = &self.spur_moves;
         lines.push(format!(
             "Water measures: {} waterways moved off spurs over {:.0} m; {} places stay for a crossing, {} have no line \
@@ -4539,25 +4546,16 @@ fn plausibility_findings(
     out
 }
 
-fn bank_tie_findings(
-    excesses: &[naves_core::corridor::BankExcess],
-    culvert: &dyn Fn((f64, f64)) -> bool,
-) -> Vec<Violation> {
+/// The findings of the bank ties of a road and a track that the height solve gave up: the road cannot come to the track's
+/// height there. The ties to water make none.
+fn bank_tie_findings(excesses: &[naves_core::corridor::BankExcess]) -> Vec<Violation> {
     excesses
         .iter()
+        .filter(|excess| !excess.water)
         .map(|excess| Violation {
-            // a tie the water holds is the water's finding, not the corridor's (water plan Task 5, ruling 9)
-            rule: if excess.water {
-                Rule::RoadInWater
-            } else {
-                Rule::RoadRailConflict
-            },
+            rule: Rule::RoadRailConflict,
             at: excess.at,
-            message: if excess.water {
-                naves_core::water::beds::water_tie_message(excess, culvert(excess.at))
-            } else {
-                naves_core::corridor::tie_conflict_message(excess)
-            },
+            message: naves_core::corridor::tie_conflict_message(excess),
         })
         .collect()
 }
@@ -8360,10 +8358,11 @@ fn place_roads(
                     water_under_decks(&plan.graph, &plan.rails, water, &catalog)
                 }),
             )?;
-            // the water's clearance is measured on the result, for both height solves alike
+            // the water's clearance and the water that stands on a road are measured on the result, for both height solves
+            // alike
             let findings: Vec<_> = findings
                 .into_iter()
-                .filter(|f| f.rule != Rule::WaterClearance)
+                .filter(|f| !matches!(f.rule, Rule::WaterClearance | Rule::RoadInWater))
                 .collect();
             progress(&format!(
                 "Grid height solve: {} after {} iterations, {} unknowns, {:.1} s",
@@ -8428,8 +8427,8 @@ fn place_roads(
     });
     let fit_memo = catalog.fits().counts();
     trim_fits(fits.as_ref());
-    // the ring of a bank the water does not hold: where a road or a track shaped it under the water's surface it is the
-    // water's finding (review finding N9)
+    // the ring of a bank the water does not hold: where a track shaped it under the water's surface it is the water's
+    // finding (review finding N9)
     let mut water = dug.plan;
     if let (Some(plan), Some(carved)) = (water.as_mut(), dug.carved.as_ref()) {
         let rails = rail_track.as_ref().map_or(&[][..], |track| &track.strips);
@@ -8480,9 +8479,10 @@ type Lowest = (f64, (f64, f64), f64, f64);
 
 /// The findings of the ring of the banks (the crest beyond the channel's own top width, which the water does not hold):
 /// where the final ground `ground` ends more than [`RING_UNDER_M`] under the surface the bank keeps in, and lower than what
-/// the carve made of it, a road or a track shaped it so, and the water stands out of its bank there. Where the carve itself left
-/// it under the surface, and a road raised it or left it be, the road is not the reason and there is no finding. One finding per
-/// 50 m square, at the lowest place: `rail_in_water` where a railway of `rails` lies by it, else `road_in_water`.
+/// the carve made of it, and a railway of `rails` lies by it, the track shaped it so, and the water stands out of its bank
+/// there. Where the carve itself left it under the surface, and the track raised it or left it be, the track is not the
+/// reason and there is no finding. One `rail_in_water` per 50 m square, at the lowest place. A road is told where water
+/// lies on it ([`wet_findings`]).
 fn ring_findings(
     carved: &naves_core::water::beds::Carved,
     ground: &Heightmap,
@@ -8525,8 +8525,8 @@ fn ring_findings(
     }
     squares
         .into_values()
-        .map(|(under, at, surface, now)| {
-            let rail = rails.iter().any(|strip| {
+        .filter(|&(_, at, _, _)| {
+            rails.iter().any(|strip| {
                 strip.joints.windows(2).any(|pair| match pair {
                     [a, b] => {
                         distance_to_segment(at, (a.0, a.1), (b.0, b.1))
@@ -8534,15 +8534,14 @@ fn ring_findings(
                     }
                     _ => false,
                 })
-            });
-            Violation {
-                rule: if rail { Rule::RailInWater } else { Rule::RoadInWater },
-                at,
-                message: format!(
-                    "The ground beside the water ends at {now:.2} m here, {under:.2} m under its surface ({surface:.2} m): a {} shaped the bank, which the water does not hold",
-                    if rail { "railway" } else { "road" }
-                ),
-            }
+            })
+        })
+        .map(|(under, at, surface, now)| Violation {
+            rule: Rule::RailInWater,
+            at,
+            message: format!(
+                "The ground beside the water ends at {now:.2} m here, {under:.2} m under its surface ({surface:.2} m): a railway shaped the bank, which the water does not hold"
+            ),
         })
         .collect()
 }
@@ -10175,7 +10174,7 @@ pub(crate) fn generate_in_pool(
         .water
         .as_ref()
         .zip(water_surfaces.as_ref())
-        .map(|(plan, surfaces)| WaterReport::of(plan, &surfaces.counts));
+        .map(|(plan, surfaces)| WaterReport::of(plan, surfaces, &heightmap));
     for line in water_report.iter().flat_map(WaterReport::log_lines) {
         progress(&line);
     }
@@ -10644,45 +10643,12 @@ pub(crate) fn generate_in_pool(
             .water
             .as_ref()
             .map_or(&[][..], |plan| plan.fords.as_slice());
-        let culvert = |p| {
-            roads.water.as_ref().is_some_and(|plan| {
-                naves_core::water::crossings::at_culvert(&plan.spans, &plan.network, p)
-            })
-        };
-        // a road under its bank top is told only where it stands in water that no bank holds off and that nothing else
-        // tells there (plan Task 19): the places of the findings of the ring and of the beds
-        let told: Vec<(f64, f64)> = violations
-            .iter()
-            .filter(|v| {
-                v.rule == Rule::RoadInWater
-                    && (v.message.contains("shaped the bank")
-                        || v.message.contains("the water holds the ground"))
-            })
-            .map(|v| v.at)
-            .collect();
-        let ground = roads.conformed.as_ref().unwrap_or(&empty);
-        let beside = |at: (f64, f64)| {
-            let (Some(plan), Some(height)) = (
-                roads.water.as_ref(),
-                strip_height_at(&roads.profiles.strips, at),
-            ) else {
-                return None;
-            };
-            road_under_water(
-                at,
-                height,
-                &reaches_near(plan, at),
-                &|(x, y)| f64::from(ground.heightmap.sample(x, y).height),
-                &told,
-            )
-        };
-        let mut tie_findings = split_ford_findings(
-            &roads.profiles.banks,
-            fords,
-            &mut violations,
-            &culvert,
-            &beside,
-        );
+        let mut tie_findings = split_ford_findings(&roads.profiles.banks, fords, &mut violations);
+        // the water that lies on the roads and the lots, as the build has made them
+        if let Some(surfaces) = water_surfaces.as_ref() {
+            let sheets = naves_core::water::wet::Sheets::of(&surfaces.sheets);
+            tie_findings.extend(wet_findings(&roads, &sheets, &heightmap));
+        }
         if !tie_findings.is_empty() {
             violations.append(&mut tie_findings);
             sort_violations(&mut violations);
@@ -11397,18 +11363,11 @@ mod tests {
     use std::time::Duration;
 
     #[test]
-    fn a_ford_is_told_where_the_water_over_the_road_is_too_deep_or_the_road_stays_dry_above_it() {
-        // the bed of a river's ford is 0.5 m under the water, that of a shallow creek 0.1 m
-        assert!(ford_miss(-0.3, 0.5).is_some());
-        assert!(ford_miss(-0.2, 0.5).is_none());
-        assert!(
-            ford_miss(-0.5, 0.1).is_none(),
-            "0.6 m of water is a ford yet"
-        );
-        assert!(ford_miss(-0.7, 0.1).is_some());
-        assert!(ford_miss(0.8, 0.5).unwrap().contains("0.80 m above"));
-        assert!(ford_miss(0.2, 0.5).is_none());
-        assert!(ford_miss(-0.7, 0.5).unwrap().contains("1.20 m deep"));
+    fn a_ford_is_told_where_the_road_stays_dry_above_it() {
+        assert!(ford_miss(0.8).unwrap().contains("0.80 m above"));
+        assert!(ford_miss(0.2).is_none());
+        // how deep the road goes in is measured on the water that is laid
+        assert!(ford_miss(-1.2).is_none());
     }
 
     /// The tags of a fixture, as a way or a relation carries them.
@@ -11444,7 +11403,19 @@ mod tests {
             deep_cut_waters: 0,
             deepest: Vec::new(),
         };
-        ring_findings(&carved, &flat(final_height), &[])
+        let track = RoadStrip {
+            slots: Vec::new(),
+            joints: vec![(0.0, 4.0, 100.0), (12.0, 4.0, 100.0)],
+            bridge: Vec::new(),
+            junction: Vec::new(),
+            side_slope: Vec::new(),
+            half_width: 2.0,
+            rank: naves_core::profile::RAIL_RANK,
+        };
+        // without a track beside it there is no finding: a road is told where water lies on it
+        let none = ring_findings(&carved, &flat(final_height), &[]);
+        assert!(none.is_empty(), "{none:?}");
+        ring_findings(&carved, &flat(final_height), &[track])
     }
 
     fn beside_excess(a: &str, x: f64, over_m: f64) -> naves_core::corridor::BankExcess {
@@ -11460,49 +11431,16 @@ mod tests {
     }
 
     #[test]
-    fn a_road_beside_water_is_told_once_a_stretch_and_side() {
-        // under: what stands in the water, at its deepest place; over: from 2 m on, at its highest place
-        let under = |at: (f64, f64)| (at.0 < 20.0).then_some(if at.0 > 4.0 { 0.8 } else { 0.3 });
-        let found = water_beside_findings(
-            &[
-                beside_excess("1", 0.0, -0.5),
-                beside_excess("1", 8.0, -1.5),
-                beside_excess("1", 16.0, 3.0),
-                beside_excess("1", 24.0, -3.0),
-                beside_excess("2", 8.0, 1.9),
-            ],
-            &under,
-        );
+    fn a_road_that_hangs_over_its_bank_is_told_once_a_stretch() {
+        // from 2 m on, at its highest place; one that stands low is measured on the water that is laid
+        let found = water_beside_findings(&[
+            beside_excess("1", 0.0, -0.5),
+            beside_excess("1", 8.0, 2.5),
+            beside_excess("1", 16.0, 3.0),
+            beside_excess("2", 8.0, 1.9),
+        ]);
         let told: Vec<(Rule, f64)> = found.iter().map(|v| (v.rule, v.at.0)).collect();
-        assert_eq!(
-            told,
-            [(Rule::CorridorException, 16.0), (Rule::RoadInWater, 8.0)],
-            "{found:?}"
-        );
-    }
-
-    #[test]
-    fn a_road_is_under_water_only_where_it_stands_in_it_and_nothing_tells_it() {
-        // a road at 9 m, 10 m from a reach whose surface stands at 10 m, on flat ground of 8 m
-        let wet = [((0.0, 10.0), Some(10.0))];
-        let low = |_: (f64, f64)| 8.0;
-        let under = |reaches: &[((f64, f64), Option<f64>)],
-                     road: f64,
-                     ground: &dyn Fn((f64, f64)) -> f64,
-                     told: &[(f64, f64)]| {
-            road_under_water((0.0, 0.0), road, reaches, ground, told)
-        };
-        assert_eq!(under(&wet, 9.0, &low, &[]), Some(1.0));
-        // a reach that carries no water
-        assert_eq!(under(&[((0.0, 10.0), None)], 9.0, &low, &[]), None);
-        // under the bank top, but over the surface
-        assert_eq!(under(&wet, 10.1, &low, &[]), None);
-        // a bank between the two that reaches the surface holds the water
-        let bank = |p: (f64, f64)| if (p.1 - 5.0).abs() < 0.6 { 10.0 } else { 8.0 };
-        assert_eq!(under(&wet, 9.0, &bank, &[]), None);
-        // the ring or the bed tells it already
-        assert_eq!(under(&wet, 9.0, &low, &[(20.0, 0.0)]), None);
-        assert_eq!(under(&wet, 9.0, &low, &[(30.0, 0.0)]), Some(1.0));
+        assert_eq!(told, [(Rule::CorridorException, 16.0)], "{found:?}");
     }
 
     #[test]
@@ -12780,7 +12718,7 @@ mod tests {
             water: false,
             soft: false,
         }];
-        let found = bank_tie_findings(&excesses, &|_| false);
+        let found = bank_tie_findings(&excesses);
         assert_eq!(found.len(), 1, "one tie, one finding: {found:?}");
         let finding = found.first().unwrap();
         assert_eq!(finding.rule, Rule::RoadRailConflict);
@@ -12800,8 +12738,8 @@ mod tests {
     }
 
     #[test]
-    fn a_road_below_the_water_at_a_culvert_is_not_said_to_stand_in_a_bed() {
-        // the culvert leaves no bed there
+    fn a_tie_to_water_the_road_cannot_keep_is_no_finding_by_itself() {
+        // whether the road stands in water is measured on the water that is laid
         use naves_core::corridor::BankExcess;
         let excesses = [BankExcess {
             at: (60.0, 40.0),
@@ -12812,44 +12750,8 @@ mod tests {
             water: true,
             soft: false,
         }];
-        let found = bank_tie_findings(&excesses, &|_| true);
-        let message = &found.first().unwrap().message;
-        assert!(
-            message.ends_with("it lies below the water beside it"),
-            "{message}"
-        );
-    }
-
-    #[test]
-    fn a_road_the_water_cannot_hold_at_its_bank_top_is_reported_as_standing_in_water() {
-        // A water tie the solve gave up is the water's finding, not a conflict of the corridor (water plan Task 5,
-        // ruling 9): the road stands in the bed of the reach or the lake it lies in, and the message says how far below
-        // the bank top it is.
-        use naves_core::corridor::BankExcess;
-        let excesses = [BankExcess {
-            at: (60.0, 40.0),
-            a: "road/7".to_owned(),
-            b: String::new(),
-            at_b: (60.0, 40.0),
-            over_m: -1.25,
-            water: true,
-            soft: false,
-        }];
-        let found = bank_tie_findings(&excesses, &|_| false);
-        assert_eq!(found.len(), 1, "one tie, one finding: {found:?}");
-        let finding = found.first().unwrap();
-        assert_eq!(finding.rule, Rule::RoadInWater);
-        assert_eq!(finding.at, (60.0, 40.0));
-        assert!(
-            finding.message.contains("1.25 m below the bank top"),
-            "{}",
-            finding.message
-        );
-        assert!(
-            finding.message.contains("stands in the water's bed"),
-            "{}",
-            finding.message
-        );
+        let found = bank_tie_findings(&excesses);
+        assert!(found.is_empty(), "{found:?}");
     }
 
     #[test]

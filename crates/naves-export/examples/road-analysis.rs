@@ -30,7 +30,8 @@
 //!
 //! That build also takes `NAVES_VEGETATION=on|off` and `NAVES_POWER=on|off` (unset: the build's switches). With the water
 //! stage on it prints what roads and railways lack to the channels as `WATERRUN` and `WATERSUM` lines, and
-//! `NAVES_FINDINGS=1` prints every finding as `FINDING <rule> <x> <y> <message>`.
+//! `NAVES_FINDINGS=1` prints every finding as `FINDING <rule> <x> <y> <message>`. `BUILD digest` is one number of the
+//! final heights and objects, to compare two builds.
 //!
 //! The road measurement below carries the railways as a build does; `NAVES_RAIL=off` measures the roads alone.
 //!
@@ -10106,6 +10107,18 @@ fn placed_crossings(
     );
 }
 
+/// One number of the final heights and of every object with its place and height: two runs with the same number built the
+/// same map.
+fn build_digest(generated: &naves_export::generate::Generated) -> u64 {
+    use std::hash::Hasher;
+    let mut hasher = std::hash::DefaultHasher::new();
+    for height in generated.heightmap.h.iter().chain(&generated.heights) {
+        hasher.write_u32(height.to_bits());
+    }
+    hasher.write(format!("{:?}", generated.objects).as_bytes());
+    hasher.finish()
+}
+
 /// `NAVES_RAIL`: the build's pipeline with the rail stage `on` or `off`, and its `BUILD` and `RAIL` blocks.
 fn rail_measure(dir: &Path, project: &mut Project, tools: &Tools, grid: bool) {
     use naves_core::catalog::Family;
@@ -10146,6 +10159,7 @@ fn rail_measure(dir: &Path, project: &mut Project, tools: &Tools, grid: bool) {
         println!("BUILD finding {rule} {n}");
     }
     println!("BUILD objects {}", generated.objects.len());
+    println!("BUILD digest {:016x}", build_digest(&generated));
     match &generated.water_report {
         Some(report) => {
             println!("WATER spans {}", report.spans);

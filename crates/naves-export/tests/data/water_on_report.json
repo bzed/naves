@@ -207,6 +207,7 @@
   "water": {
     "creeks": {
       "culvert_km": 0.10016315266812448,
+      "hidden_km": 0.0,
       "streambed_km": 0.0,
       "water_km": 0.0801193457406374
     },
@@ -231,6 +232,7 @@
     "deep_cut_vertices": 0,
     "deep_cut_waters": 0,
     "deepest_cuts": [],
+    "hidden": [],
     "lakes": 1,
     "lakes_with_plane": 1,
     "moved_m3": {
@@ -253,6 +255,7 @@
     },
     "rivers": {
       "culvert_km": 0.0,
+      "hidden_km": 0.0,
       "streambed_km": 0.0,
       "water_km": 0.40080460812218954
     },
@@ -266,6 +269,7 @@
     },
     "streams": {
       "culvert_km": 0.014,
+      "hidden_km": 0.0,
       "streambed_km": 0.0,
       "water_km": 0.2163896721091741
     }

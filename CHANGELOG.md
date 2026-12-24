@@ -13,6 +13,11 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- **Water measured on the road** (with the water stage, which is still off): `road_in_water` tells the water that is laid
+  on a road or lot, against the finished ground between its edges and more than 5 cm deep, once for each stretch with its
+  length and depth, lakes included. It replaces the findings that compared the road's planned height with the bed or the
+  bank. The build report has the rivers and streams that show no water (`hidden_km`, `hidden`).
+
 - **Streams move off spurs** (with the water stage): where OpenStreetMap draws a waterway over a rise of more than 5 m,
   the line is moved up to 20 m into lower ground where that means a shallower trench, without changing its ends, its
   confluences, its fords or its crossings with roads and railways, and keeping the corridor step's room beside those it

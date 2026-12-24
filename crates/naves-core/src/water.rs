@@ -18,6 +18,7 @@ pub mod levels;
 pub mod network;
 pub mod pieces;
 pub mod spurs;
+pub mod wet;
 
 use std::collections::{BTreeMap, BTreeSet};
 
