@@ -14,7 +14,7 @@ are rows of houses along small streets, at any horizontal scale.
 steps on that data: `plan` (before the road clean-up) chooses who stays, with which model, and which roads change; `place` (after roads, rails, water and lots) sets the
 buildings and shapes the free ground. `generate.rs` runs both and hands the result to power lines, vegetation, loot and the report.
 
-**Tech Stack:** Rust 1.99, `naves-core`, `naves-export`, `naves`, `dayzmake-core` 0.7.1, `rstar` (already there). A geometry crate only if it passes the review in Task 3.
+**Tech Stack:** Rust 1.99, `naves-core`, `naves-export`, `naves`, `dayzmake-core` 0.7.2, `rstar` (already there). A geometry crate only if it passes the review in Task 3.
 
 **Spec:** `docs/superpowers/specs/2026-12-24-buildings-design.md`. "6.x" is one of its sections. Figures: `docs/research/2026-12-24-buildings-study.md`.
 
@@ -37,7 +37,7 @@ Each part is a branch and a pull request of its own. A "no" in Task 2 stops the 
 - Every build or test command: `systemd-run --user --scope -q -p MemoryMax=24G -p CPUQuota=400% nice -n 19 ionice -c3 env CARGO_BUILD_JOBS=4
   CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_INCREMENTAL=0 <cmd>`.
 - `BUILDINGS_ENABLED` and `SMALL_STREETS_ENABLED` are `false` until the maintainer switches them on. While both are off, world, mission and report are byte for byte those of before.
-- Names of existing code are those of `railways` at 266100c9 and `model-catalog` at 99c5189c plus its uncommitted work of 2026-12-24. Look them up again after the merges.
+- `railways` (PR #60) and `model-catalog` (PR #92) are merged. Names of existing code were written down before that: look them up in `main`; where they differ, the code wins and the report says so.
 - No game data in the repository, also not in fixtures or pictures. The tag file holds model paths and our own numbers only. The game install is only read.
 - Main roads (`motorway`, `trunk`, `primary`, `secondary`), railways and water are never moved, narrowed or removed for a building.
 - Lengths are map metres unless "real" is said; real = map / `scale.horizontal`. Buildings and roads are never scaled.
@@ -82,7 +82,9 @@ Each part is a branch and a pull request of its own. A "no" in Task 2 stops the 
 
 ## Part A: proof in the game
 
-### Task 1: Loot and addons for any model of the world
+### Task 1: Loot for any model of the world
+
+The addons of placed models are already declared (`build_mods.rs`: `Chosen::general_archives`, `declare`, merged with `model-catalog`); Task 14 extends that to the buildings of the stage.
 
 **Files:** modify `naves-export/src/{mission,build}.rs`; test `naves-export/tests/{mission,build}.rs`.
 
@@ -97,20 +99,17 @@ pub fn loot_groups(world: &[WorldObject], proto: &BTreeMap<String, String>) -> V
 /// Lower-case name → name as written, of every group of the mission's `mapgroupproto.xml`; empty when there is no such file.
 pub fn loot_classes(server_mpmissions: &Path) -> Result<BTreeMap<String, String>, MissionError>;
 pub fn write_mission(server_mpmissions: &Path, out_dir: &Path, world: &str, spawn: (f32, f32), loot: &[LootGroup]) -> Result<PathBuf, MissionError>;
-// build.rs
-/// The `CfgPatches` class of the archive each model comes from, for the models the user or the building stage placed.
-fn addons_of(files: &GameFiles, models: &BTreeSet<String>) -> Result<BTreeSet<String>, BuildError>;
 ```
 
 - Text of an entry: `<group name="…" pos="x y z" rpy="0 0 yaw" a="90 − yaw"/>`, angles wrapped to ±180, six decimals. The yaw comes from the written transform. The study checked this on 17 432 official entries.
-- `addons_of` reads the `config.bin` of the archive of `GameFiles::get(model).pbo`; an archive with several patches gives the first by name. `WorldParts::addons` becomes `BTreeSet<String>`.
+- `mapgroupproto.xml` is read from the source mission (`dayzOffline.enoch`). In `mapgrouppos.xml` the old groups go as before and the new ones stand before `</map>`. Values go through the XML writer, never by hand into the text. No loot group at all: the file is byte for byte that of before.
 - Loot is written for every world object with a loot class, also those placed by hand. Before this, hand-placed houses had none, so `CHANGELOG.md` gets a line.
 
 - [ ] **Step 1: Failing tests:** `a_house_placed_by_hand_has_a_loot_group` (exact text for yaw 0, 90 and 270; model with centre `[0.5, 3.0, 0.0]`, so the position is off the zero); `a_model_without_a_class_in_the_proto_has_none`; `the_class_is_spelled_as_in_the_proto`;
-  `the_groups_are_sorted`; `a_mission_without_a_proto_file_builds`; `the_addon_of_a_placed_house_is_required` (synthetic archive with patch `Test_Houses`); `a_world_without_placed_models_is_unchanged`.
-- [ ] **Step 2:** `cargo test -p naves-export --test mission --test build -- loot_group addon_of proto`. Expected: does not compile.
+  `the_groups_are_sorted`; `a_mission_without_a_proto_file_builds`; `a_damaged_proto_file_is_an_error_that_names_it`; `a_world_without_placed_models_is_unchanged`.
+- [ ] **Step 2:** `cargo test -p naves-export --test mission --test build -- loot_group proto groups`. Expected: does not compile.
 - [ ] **Step 3: Implement. Step 4:** the tests pass.
-- [ ] **Step 5:** `make fastcheck`; docs `project-file.md` (placed models get loot); commit `feat: loot and addons for buildings placed by hand`.
+- [ ] **Step 5:** `make fastcheck`; docs `project-file.md` (placed models get loot); commit `feat: loot for buildings placed by hand`.
 
 ### Task 2: Ten buildings in the game
 
@@ -136,7 +135,7 @@ Nothing here is merged except the note. The project is a copy of `examples/berch
 ```rust
 pub type Point = (f64, f64);
 /// A turned rectangle; `along` is the unit vector of the long side.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct Rect { pub centre: Point, pub along: Point, pub half: (f64, f64) }
 impl Rect {
     pub fn corners(&self) -> [Point; 4];
@@ -507,7 +506,7 @@ Where in `generate_in_pool`:
 3. `around` is also made for this stage, without the `KeepKind::Building` rings of OpenStreetMap. `place` runs right after it, before the power lines. Its heightmap replaces `heightmap`; no earlier object stands on ground it may change, as roads, rails, water, lots and the outlines of placed models are fixed.
 4. **Fixed ground**: vertices within `conform::core_reach_m` of a road or rail strip, `Dug::water`, lot areas with their shoulder, the held masks of both `apply_terrain_edits` stages and of the fit pads, footprints of placed models. A function `fixed_ground(...) -> Vec<bool>` in `building_stage.rs`.
 5. Placed outlines go into `around` as `KeepKind::Building`, the 2 m in front of entrances as the new `KeepKind::Entrance` (trees and bushes 0 m from its edge), and driveways are cut at the wall before the paths are painted.
-6. Objects: `PlacedObject { id: Some(id.object()), scale: 1.0, … }`, sorted into `objects`, height `zero_m`, pitch 0. Roofs (outline, zero + height) join the power stage as a new input `roofs: &[DeckSurface]` that a wire keeps 1 m above.
+6. Objects: `PlacedObject { id: Some(id.object()), scale: 1.0, … }`, sorted into `objects`, height `zero_m`, pitch 0. `Chosen::general_archives` takes their models too, so the world requires the addons of their archives. Roofs (outline, zero + height) join the power stage as a new input `roofs: &[DeckSurface]` that a wire keeps 1 m above.
 
 - In this part `plan` chooses only singles and farms; bigger groups are `NotYet`, and their roads do not change. `place`: user's buildings, then groups in the order of their lowest id: landmarks of the group as items with their worth, `spread`, `best_yaw`, `Ground::seat`. No height: the nearest free place within reach, tried on rings of 2 m and 16 directions, then
   `shorter`, then `NoHeight`.
