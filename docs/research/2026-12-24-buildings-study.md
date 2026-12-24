@@ -50,6 +50,9 @@ All code was throwaway. Game files were only read; nothing from them is in the r
 | wall to the next house, along a street | 8 / 18 / 46 | 7 / 16 / 45 | 7 / 18 / 41 | 0 / 14 / 32 |
 
 - **Sheds and barns stand behind the house**: village sheds 16 to 27 m from the road's edge (median), farm buildings 18 to 43 m.
+- **Built-up ground** here and below: the outlines of all buildings of 12 m² or more of a settlement (houses, town buildings, sheds, farms, churches, industry), each grown by 25 m, joined, and shrunk by 15 m. A lone
+  building of 100 m² covers 12 % of its own built-up ground, so the figure says little about loose groups.
+- **Outbuildings** (sheds, garages, anything under 40 m²) are 17 to 22 % of the built ground in villages and cities, and about half of the buildings.
 - **Density**: villages have 13 to 14 buildings per hectare of built-up ground and cover 11 to 13 % of it (medians).
   Cities cover 14 to 17 %, the two large Chernarus cities 20 %.
 - **Variety**: in villages a house has the same model as one of its three nearest neighbours in 1 % (Chernarus) and 6 %
