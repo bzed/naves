@@ -31,7 +31,7 @@ use crate::rail::point_along;
 use crate::railgraph::nearest_on_segment;
 use crate::roadnet::lines_cross_at;
 use crate::water::levels::{Levels, profile_along, water_levels};
-use crate::water::network::{FlowNetwork, Reach};
+use crate::water::network::{FlowNetwork, Lake, Reach};
 
 /// How far above its bank top the ground of a reach must stand before it is a stretch to move, in metres.
 pub const SPUR_OVER_M: f64 = 5.0;
@@ -333,17 +333,12 @@ impl Site<'_> {
     }
 
     /// Whether the water at `p`, moved there from `old`, would be somewhere it may not be.
-    fn blocked(&self, p: Pt, old: Pt, rooms: &[(&[Pt], f64)]) -> bool {
+    fn blocked(&self, p: Pt, old: Pt, rooms: &[(&[Pt], f64)], lakes: &[&Lake]) -> bool {
         let extent = f64::from(self.base.size.saturating_sub(1)) * f64::from(self.base.cell_m);
         if p.0 < 0.0 || p.1 < 0.0 || p.0 > extent || p.1 > extent || !self.ground(p).is_finite() {
             return true;
         }
-        if self
-            .network
-            .lakes
-            .iter()
-            .any(|lake| lake.holds(p) && !lake.holds(old))
-        {
+        if lakes.iter().any(|lake| lake.holds(p) && !lake.holds(old)) {
             return true;
         }
         rooms.iter().any(|&(line, clear)| {
@@ -353,7 +348,13 @@ impl Site<'_> {
     }
 
     /// The places of the stations `at` at every offset up to [`SPUR_MOVE_M`]; none where the water may not be.
-    fn places(&self, at: &[f64], held: &[(f64, f64)], rooms: &[(&[Pt], f64)]) -> Vec<Station> {
+    fn places(
+        &self,
+        at: &[f64],
+        held: &[(f64, f64)],
+        rooms: &[(&[Pt], f64)],
+        lakes: &[&Lake],
+    ) -> Vec<Station> {
         let side = whole(SPUR_MOVE_M / OFFSET_STEP_M);
         at.iter()
             .map(|&s| {
@@ -365,7 +366,7 @@ impl Site<'_> {
                     .map(|o| {
                         let x = (number(o) - number(side)) * OFFSET_STEP_M;
                         let p = (old.0 + n.0 * x, old.1 + n.1 * x);
-                        if o != side && (stays || self.blocked(p, old, rooms)) {
+                        if o != side && (stays || self.blocked(p, old, rooms, lakes)) {
                             return None;
                         }
                         let ground = self.ground(p);
@@ -629,6 +630,13 @@ impl Site<'_> {
                 )
             })
             .collect();
+        // the lakes near the window: asking every lake of the map about every place is most of the time of the pass
+        let lakes: Vec<&Lake> = self
+            .network
+            .lakes
+            .iter()
+            .filter(|lake| overlaps(bounds, &lake.outline))
+            .collect();
         let ways: Vec<&[Pt]> = self
             .ways
             .iter()
@@ -667,7 +675,7 @@ impl Site<'_> {
             if keep_crossings {
                 held.extend(at_crossings.iter().copied());
             }
-            let stations = self.places(&at, &held, &rooms);
+            let stations = self.places(&at, &held, &rooms, &lakes);
             for most in [SPUR_MOVE_M, 14.0, 8.0] {
                 let Some(offsets) = self.path(&stations, most) else {
                     continue;
