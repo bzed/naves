@@ -27,7 +27,7 @@ use dayzmake_core::pbo::{PBO, PackOptions};
 use dayzmake_core::sign::{BIPrivateKey, BISignVersion, signature_path};
 use dayzmake_core::warning::Warnings;
 use naves_core::bridgekind::{BridgeFit, BridgeKind};
-use naves_core::catalog::{PieceCatalog, rail, water};
+use naves_core::catalog::{PieceCatalog, model_key, rail, water};
 use naves_core::conform::ConformError;
 use naves_core::culvert::PIPE_PRESET;
 use naves_core::dem::DemError;
@@ -929,11 +929,6 @@ fn is_tower(object: &PlacedObject) -> bool {
 
 /// The folder of the road pieces in the road archive.
 const ROAD_PARTS: &str = "dz\\structures\\roads\\parts\\";
-
-/// A model path as the catalogues write it.
-fn model_key(model: &str) -> String {
-    model.replace('/', "\\").to_ascii_lowercase()
-}
 
 /// The preset of the objects of the rail stage.
 const RAIL_PRESET: &str = "rail";

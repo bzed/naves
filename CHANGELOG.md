@@ -24,7 +24,8 @@ All notable changes to this project are documented here. The format follows
 - `naves build` takes the placed models of the chosen mods and declares what the map needs: the `CfgPatches` of the
   archives of the placed models are added to `requiredAddons`, `build/mods.json` and the build output list the mods
   players need, a chosen mod that nothing comes from is a note, and a model that may be a missing mod's stops the build
-  with the mod's name and Workshop page.
+  with the mod's name and Workshop page; in a project with mods a model that nobody has stops it at the start.
+  `earthwork = "fit"` on a model without an outline in the road catalogue is a warning.
 - The MCP tool `catalog_search` searches every model of the game and of the project's mods, as the editor's model
   list does, and answers with name, category, classes, description, mod and size, and with the number of all matches.
 - The in-game road check (`tools/ingame-check`) loads the mods of a build's `build/mods.json` into the test server and

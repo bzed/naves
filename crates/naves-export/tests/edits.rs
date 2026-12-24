@@ -2089,3 +2089,47 @@ fn a_replaced_bridge_meets_the_ground_at_its_ports() {
         );
     }
 }
+
+#[test]
+fn a_fit_without_an_outline_is_a_warning_per_model() {
+    let (_dir, env, proj) = setup();
+    let p = slope_project(&proj);
+    let frame = read_source(&proj, &p).unwrap().frame;
+    let mut edits = ObjectEdits::default();
+    // the same unknown model twice, written both ways, asks for a fit; another one does not
+    for (model, at, earthwork) in [
+        (ROCK.to_string(), (600.0, 700.0), Some(Earthwork::Fit)),
+        (
+            ROCK.to_uppercase().replace('\\', "/"),
+            (650.0, 700.0),
+            Some(Earthwork::Fit),
+        ),
+        ("dz\\other\\hut.p3d".to_string(), (700.0, 700.0), None),
+    ] {
+        let mut entry = new_model(&model, frame.to_geo(at.0, at.1).unwrap(), 0.0, 1.0);
+        entry.earthwork = earthwork;
+        edits.add_model(entry).unwrap();
+    }
+    edits.save(&proj).unwrap();
+
+    let g = generate_with(&proj, &p, &env.tools(), Stages::default(), &quiet).unwrap();
+    let told: Vec<&String> = g
+        .warnings
+        .iter()
+        .filter(|w| w.contains("earthwork"))
+        .collect();
+    assert_eq!(told.len(), 1, "{:?}", g.warnings);
+    assert!(
+        told[0].contains(&ROCK.to_ascii_lowercase()) && told[0].contains("2 placed"),
+        "{}",
+        told[0]
+    );
+}
+
+#[test]
+fn a_road_part_written_with_slashes_and_capitals_gets_its_pad() {
+    let bridge_free = synthetic_catalog().panels().first().unwrap().model.clone();
+    let written = bridge_free.to_uppercase().replace('\\', "/");
+    let (fit, plain) = ground_with_placed(&written, None);
+    assert_ne!(fit, plain, "{written} got no pad");
+}

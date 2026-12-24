@@ -764,6 +764,22 @@ fn road_piece(
     })
 }
 
+/// A model path as the catalogues write it: lower case and `\`-separated. Model paths are compared in this form.
+#[must_use]
+pub fn model_key(path: &str) -> String {
+    path.replace('/', "\\").to_ascii_lowercase()
+}
+
+/// Whether `a` and `b` name the same model: [`model_key`] of both, without making either.
+#[must_use]
+pub fn same_model(a: &str, b: &str) -> bool {
+    let key = |c: u8| match c {
+        b'/' => b'\\',
+        c => c.to_ascii_lowercase(),
+    };
+    a.len() == b.len() && a.bytes().map(key).eq(b.bytes().map(key))
+}
+
 impl PieceCatalog {
     /// Builds the catalog from the models of the road PBO, keyed by model path. Models that are not
     /// road pieces (crosswalks, runways, taxiways, centre lines, paths, other sets) are ignored. A bridge part
@@ -1046,7 +1062,7 @@ impl PieceCatalog {
         Family::RAILS.into_iter().find_map(|family| {
             self.rail(family)
                 .iter()
-                .find(|piece| piece.model == model)
+                .find(|piece| same_model(&piece.model, model))
                 .map(|piece| (family, piece))
         })
     }
@@ -1058,9 +1074,14 @@ impl PieceCatalog {
         self.pieces
             .values()
             .flatten()
-            .any(|piece| piece.model == model)
-            || self.junctions().any(|junction| junction.model == model)
-            || self.panels.iter().any(|panel| panel.model == model)
+            .any(|piece| same_model(&piece.model, model))
+            || self
+                .junctions()
+                .any(|junction| same_model(&junction.model, model))
+            || self
+                .panels
+                .iter()
+                .any(|panel| same_model(&panel.model, model))
     }
 
     /// The size of `model`: its length between the ports and its width across them, in metres. `None` for a model
@@ -1070,17 +1091,17 @@ impl PieceCatalog {
             .pieces
             .values()
             .flatten()
-            .find(|piece| piece.model == model)
+            .find(|piece| same_model(&piece.model, model))
         {
             return Some((piece.chord(), piece.width));
         }
-        if let Some(junction) = self.junctions().find(|j| j.model == model) {
+        if let Some(junction) = self.junctions().find(|j| same_model(&j.model, model)) {
             // a junction's outline runs along its through road, so its width is that road's
             let length =
                 (junction.end.x - junction.start.x).hypot(junction.end.z - junction.start.z);
             return Some((length, junction.through.width_m()));
         }
-        if let Some(bridge) = self.bridges.iter().find(|b| b.model == model) {
+        if let Some(bridge) = self.bridges.iter().find(|b| same_model(&b.model, model)) {
             return Some((bridge.length, bridge.width));
         }
         if let Some((family, piece)) = self.rail_piece(model) {
@@ -1100,7 +1121,7 @@ impl PieceCatalog {
         }
         self.panels
             .iter()
-            .find(|panel| panel.model == model)
+            .find(|panel| same_model(&panel.model, model))
             .map(|panel| (panel.along, panel.across))
     }
 }

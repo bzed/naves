@@ -9,6 +9,7 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
+use naves_core::catalog::model_key;
 use naves_core::edits::{ObjectAction, ObjectEdits};
 use naves_core::heightmap::MapGeo;
 use naves_core::modref::ModRef;
@@ -24,6 +25,7 @@ use crate::model_catalog::{
     Listed, MissingMod, ResolvedMod, Unusable, UnusableMod, VANILLA, files_of, patches_of,
     resolve_mods,
 };
+use crate::staged_models::ModelError;
 use crate::tools::Tools;
 
 /// The longest `CfgPatches` class name that is written into the config.
@@ -109,10 +111,6 @@ fn is_class_name(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= MAX_ADDON_CHARS
         && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
-}
-
-fn model_key(model: &str) -> String {
-    model.replace('/', "\\").to_ascii_lowercase()
 }
 
 /// The models that the user chose in the edit files, as [`model_key`] writes them. A file that cannot be read
@@ -240,13 +238,13 @@ impl Chosen {
             .map(|(_, why)| why.as_str())
     }
 
-    /// Fails early for a placed model that no archive holds while a chosen mod gives no models. Only the placed
+    /// Fails early for a placed model that no archive holds, in a project with mods. Only the placed
     /// models on the map are looked at: they are built whatever the generation finds, unlike a replacement, whose
     /// object or bridge may be gone. The staging catches the others.
     ///
     /// # Errors
     ///
-    /// [`BuildError::MissingMod`].
+    /// [`BuildError::MissingMod`] while a chosen mod gives no models, else the error of the staging.
     pub(crate) fn check_edits(
         &self,
         project: &Project,
@@ -256,9 +254,6 @@ impl Chosen {
         let Some(files) = &self.files else {
             return Ok(());
         };
-        if lost.is_empty() {
-            return Ok(());
-        }
         // a file or a map that cannot be used is reported by the generation
         let (Ok(edits), Ok(frame)) = (ObjectEdits::load(project_dir), MapGeo::new(project)) else {
             return Ok(());
@@ -269,10 +264,14 @@ impl Chosen {
             .filter(|entry| on_map(entry.at, &frame, project.map_size_m()).is_some());
         let nowhere = on_the_map.map(|entry| entry.model.as_str()).find(|model| {
             // the road catalog reads its models from the server
-            let key = model.replace('/', "\\").to_ascii_lowercase();
+            let key = model_key(model);
             files.get(model).is_none() && !in_road_catalog_folder(&key)
         });
         match nowhere {
+            Some(model) if lost.is_empty() => Err(ModelError::NotFound {
+                model: model.to_string(),
+            }
+            .into()),
             Some(model) => Err(BuildError::MissingMod {
                 model: model.to_string(),
                 mods: lost,

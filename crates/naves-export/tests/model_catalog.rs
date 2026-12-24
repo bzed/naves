@@ -1083,3 +1083,51 @@ fn a_set_steam_folder_is_the_only_one_searched_as_for_the_tools() {
         [home.join(".steam/steam").canonicalize().unwrap()]
     );
 }
+
+#[test]
+fn only_the_mods_warnings_are_problems_and_the_others_are_counted() {
+    let install = Install::new();
+    std::fs::create_dir_all(install.game.join("addons")).unwrap();
+    std::fs::write(install.game.join("addons/games_own.pbo"), b"\0garbage").unwrap();
+    let broken: Vec<(String, Vec<u8>)> = (0..12)
+        .map(|n| (format!("bad{n:02}.p3d"), truncated()))
+        .collect();
+    let files: Vec<(&str, Vec<u8>)> = broken
+        .iter()
+        .map(|(name, data)| (name.as_str(), data.clone()))
+        .collect();
+    let tent = install.add_mod("tent", None, "tent", &files);
+    let catalog = install.open(&[tent]);
+
+    let all = catalog.warnings().join("\n");
+    assert!(all.contains("games_own.pbo"), "{all}");
+    let (lines, count) = catalog.problems();
+    assert!(
+        !lines.iter().any(|l| l.contains("games_own.pbo")),
+        "{lines:?}"
+    );
+    // ten are told and one line counts the other two
+    assert_eq!((lines.len(), count), (11, 12), "{lines:?}");
+}
+
+#[test]
+fn a_mod_whose_pbos_are_all_damaged_is_unusable() {
+    let install = Install::new();
+    pack(&install.game, "addons/a.pbo", "DZ\\a", &[("a.p3d", unit())]);
+    let dir = install.dir.path().join("mods/dead");
+    std::fs::create_dir_all(dir.join("addons")).unwrap();
+    std::fs::write(dir.join("addons/content.pbo"), b"\0garbage").unwrap();
+    let catalog = install.open(&[ResolvedMod {
+        workshop_id: None,
+        name: "dead".to_string(),
+        dir: dir.clone(),
+    }]);
+    let [unusable] = catalog.unusable() else {
+        panic!("{:?}", catalog.unusable());
+    };
+    assert_eq!(unusable.dir, dir);
+    assert!(
+        matches!(unusable.why, Unusable::Unreadable(_)),
+        "{unusable:?}"
+    );
+}

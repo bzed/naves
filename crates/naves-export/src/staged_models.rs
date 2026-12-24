@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 
 use dayzmake_core::measure::ModelShape;
 use dayzmake_core::p3d::P3D;
-use naves_core::catalog::MAX_COORDINATE_M;
+use naves_core::catalog::{MAX_COORDINATE_M, model_key};
 
 use crate::catalog_read::{CatalogReadError, entry_ci, safe_entry};
 use crate::game_files::{GameFiles, GameFilesError};
@@ -117,7 +117,7 @@ impl StagedModels {
         let missing: BTreeMap<String, &str> = models
             .iter()
             .filter(|model| model_file(drive, model).is_none())
-            .map(|model| (model.replace('/', "\\").to_ascii_lowercase(), *model))
+            .map(|model| (model_key(model), *model))
             .collect();
         let mut staged = StagedModels::default();
         if missing.is_empty() {

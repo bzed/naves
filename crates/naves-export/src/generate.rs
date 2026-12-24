@@ -19,7 +19,7 @@ use naves_core::bridgekind::{
     BridgeFit, BridgeLine, BridgeWater, choose, crossing_thickness, deck_thickness,
     fit_bridges_with_rails, fit_spanning_bridges,
 };
-use naves_core::catalog::{BridgeModel, Family, PieceCatalog};
+use naves_core::catalog::{BridgeModel, Family, PieceCatalog, model_key, same_model};
 use naves_core::checks::{DriveState, PieceCheck, check_roads_on_terrain, check_walkable};
 use naves_core::conform::{
     AreaPatch, Conformed, LevelPatch, buried_in_decks, conform_held, floating_posts,
@@ -8978,7 +8978,11 @@ pub const BRIDGE_MATCH_M: f64 = 25.0;
 /// What a bridge of `model` is shown as: the model's name without its folder and extension, or `Concrete panels`
 /// for a panel grid, which no single model is.
 fn span_kind(model: &str, catalog: Option<&PieceCatalog>) -> String {
-    if catalog.is_some_and(|c| c.panels().iter().any(|panel| panel.model == model)) {
+    if catalog.is_some_and(|c| {
+        c.panels()
+            .iter()
+            .any(|panel| same_model(&panel.model, model))
+    }) {
         return "Concrete panels".to_string();
     }
     let name = model.rsplit(['\\', '/']).next().unwrap_or(model);
@@ -9277,7 +9281,7 @@ fn fit_pad(id: u64, ring: Vec<(f64, f64)>, blend_m: f64, level: f64, attached: A
 /// A placed road part (a piece, a junction or a panel) gets a pad under its catalog outline at the ground at its
 /// origin, [`FIT_PAD_BLEND_M`] of blend. A placed model's earthwork that is left out follows
 /// [`default_earthwork`]; with `fit` the ground is shaped to the outline the catalog has for it, and a model without
-/// an outline in the catalog gets no shape. A replaced bridge gets a pad at each port, as wide as the deck and
+/// an outline in the catalog gets no shape and a warning, one per model, which is the second value. A replaced bridge gets a pad at each port, as wide as the deck and
 /// [`FIT_PORT_LENGTH_M`] long, at the deck surface there, [`FIT_PORT_BLEND_M`] of blend. `earthwork = "none"` switches
 /// either off.
 ///
@@ -9294,10 +9298,12 @@ fn fit_shapes(
     frame: &MapGeo,
     heightmap: &Heightmap,
     scale: &Scale,
-) -> TerrainEdits {
+) -> (TerrainEdits, Vec<String>) {
     let mut edits = TerrainEdits::default();
     let mut id = 1_u64;
     let mut shapes = Vec::new();
+    // the models that ask for a fit and have no outline to fit the ground to, with how often each is placed
+    let mut unfitted: BTreeMap<String, usize> = BTreeMap::new();
     for (entry_id, entry, origin) in models {
         let earthwork = entry
             .earthwork
@@ -9307,6 +9313,7 @@ fn fit_shapes(
         }
         let Some(outline) = catalog.and_then(|catalog| catalog.placed_footprint(&entry.model))
         else {
+            *unfitted.entry(model_key(&entry.model)).or_default() += 1;
             continue;
         };
         // the outline is in the model's game metres, around the point the model is placed at, its length along the local
@@ -9359,7 +9366,16 @@ fn fit_shapes(
     }
     edits.next_id = id;
     edits.shapes = shapes;
-    edits
+    let warnings = unfitted
+        .into_iter()
+        .map(|(model, count)| {
+            format!(
+                "{model}: the ground is not shaped to this model ({count} placed with earthwork \"fit\"): only \
+                 road, rail and bridge parts have an outline for it"
+            )
+        })
+        .collect();
+    (edits, warnings)
 }
 
 /// A height of the heightmap, which is in map metres, in the real metres a terrain edit is given in.
@@ -9391,7 +9407,11 @@ fn apply_object_edits(
         // a bridge replacement is laid at the model's own size and is never stretched to its span, so a model that is
         // longer than the span reaches into the ground at its ends
         let scale = 1.0;
-        let model = catalog.and_then(|c| c.bridges().iter().find(|b| b.model == entry.model));
+        let model = catalog.and_then(|c| {
+            c.bridges()
+                .iter()
+                .find(|b| same_model(&b.model, &entry.model))
+        });
         let deck = span.deck + entry.offset_m * height_scale;
         let height = model.map_or(deck, |model| bridge_object_height(deck, model, scale));
         let yaw = entry.yaw_deg.map_or(span.heading, f64::to_radians);
@@ -10090,7 +10110,7 @@ pub(crate) fn generate_in_pool(
     // the earthwork the build makes for them — a pad under a placed road part and at the ports of a replaced bridge —
     // after the finish edits and before anything stands on that ground (spec 5.4); it is made here, never stored, so
     // it is not part of the user's terrain report
-    let fits = fit_shapes(
+    let (fits, unfitted) = fit_shapes(
         &resolved.models,
         &resolved.bridges,
         roads.catalog.as_ref(),
@@ -10765,6 +10785,7 @@ pub(crate) fn generate_in_pool(
         );
     }
     warnings.extend(roads.net.warnings.iter().cloned());
+    warnings.extend(unfitted);
     // an object edit on a stretch the corridor step moved keeps its id, and its slot may name another piece now (spec 5.4):
     // once per moved stretch that has one
     if let Some(corridor) = corridor.as_ref() {

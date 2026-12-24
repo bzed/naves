@@ -592,6 +592,9 @@ stay in `edits/objects.toml` as they are.
   ```
 
   A mod from a folder has `folder` in place of `workshop_id`. The build prints the same list.
+- For `binarize` the build unpacks some archives of the DayZ Server whole: the roads, the plants, the industrial
+  buildings, the Sakhal structures, rail and water, when the map uses a model of theirs. A mod that replaces a file at a
+  path of one of these archives is not used there: `binarize` reads the game's file.
 - A placed model that nothing holds stops the build when a chosen mod is missing or gives no models (see
   [Troubleshooting](troubleshooting.md#mods)). A missing mod that nothing needs is only a note.
 
@@ -740,7 +743,8 @@ What stands at `at` is the model's origin, the point its author built it around 
 door or middle). The world file holds the model's bounding centre, which `naves build` computes from the model. Road
 pieces, junctions, bridges and panels keep their own rule, also when you place them. So do the poles, towers, culvert
 pipes, wires, rails and water that the build generates; one that you place from the list, or put in the place of a road
-object, stands at its origin like any other model.
+object, stands at its origin like any other model. A
+generated pole that you replace by another pole model keeps the generated rule.
 
 Any model of the game can be placed. `naves build` takes the models that `binarize` needs from the DayZ game install
 (`DAYZ`; the road, pole and plant archives from the DayZ Server as before), only the `.p3d` files it uses, and
@@ -772,8 +776,10 @@ A **replaced bridge** gets a pad at each of its ports: as wide as the deck and 6
 a 10 m soft edge, so the ground meets the end of the deck.
 
 `earthwork = "none"` switches either off. Left out, a road part is fitted and any other model is not; `earthwork =
-"fit"` on a model the catalog knows (a bridge model placed as a model, for example) uses the catalog's outline, and a
-model the catalog does not know has no outline, so it gets no shape. The catalog has an outline for the pieces of track, the
+"fit"` on a model the catalog knows (a bridge model placed as a model, for example) uses the catalog's outline. Any
+other model (a house, a plant, a prop, a model of a mod) has no outline in the catalog: the ground is not shaped to it,
+and with `earthwork = "fit"` the build warns about each such model, with the number of times it is placed. Shape the
+ground under it with an [earthwork shape](gui.md#earthwork) of your own. The catalog has an outline for the pieces of track, the
 turnouts, the ramps and the bridges of a railway too (the piece's length by the 4.5 m of the track), so `earthwork = "fit"`
 on a placed rail model levels the ground under it like it does under a road part, where the model lies: its origin need
 not be in its middle (a 25 m piece of track starts near it); a signal, a barrier, a platform and a

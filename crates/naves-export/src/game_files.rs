@@ -45,7 +45,7 @@ impl GameFiles {
     ///
     /// # Errors
     ///
-    /// Fails when the game or a mod cannot be read.
+    /// Fails when the game cannot be read. A mod that cannot be read is left out with a warning.
     pub fn open(
         game: &Path,
         mods: &[ResolvedMod],

@@ -43,7 +43,7 @@ impl Notes {
         }
     }
 
-    pub(super) fn merge(&mut self, other: Notes) {
+    fn merge(&mut self, other: Notes) {
         for (kind, text) in other.lines {
             self.add(kind.as_deref(), text);
         }
@@ -55,6 +55,12 @@ impl Notes {
     /// The warnings to tell: at most [`TOLD`] of one kind, then one line per kind with the number of the others.
     /// A warning without a kind is always told.
     pub(super) fn into_lines(self) -> Vec<String> {
+        self.into_told().0
+    }
+
+    /// [`Notes::into_lines`] with the number of warnings the lines stand for: a line that counts others stands for
+    /// that many.
+    pub(super) fn into_told(self) -> (Vec<String>, usize) {
         let mut told: BTreeMap<String, usize> = BTreeMap::new();
         let mut more = self.past;
         let mut out = Vec::new();
@@ -69,11 +75,12 @@ impl Notes {
             }
             out.push(text);
         }
+        let count = out.len() + more.values().sum::<usize>();
         out.extend(
             more.into_iter()
                 .map(|(kind, count)| format!("{count} more warnings [{kind}]")),
         );
-        out
+        (out, count)
     }
 }
 

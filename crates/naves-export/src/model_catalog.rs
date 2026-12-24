@@ -18,6 +18,7 @@ mod notes;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
+use dayzmake_core::error::printable;
 use dayzmake_core::index::cache::{CacheOptions, dir_hash};
 use dayzmake_core::index::catalogue::{
     Catalogue, CatalogueEntry, ShapeIndex, ShapeOptions, model_key,
@@ -154,6 +155,8 @@ pub struct ModelCatalog {
     /// Sorted by path.
     models: Vec<ModelInfo>,
     warnings: Vec<String>,
+    /// The warnings that do not come from the game's own files, and how many they are.
+    problems: (Vec<String>, usize),
     languages: Vec<String>,
     unusable: Vec<UnusableMod>,
 }
@@ -272,7 +275,8 @@ pub(crate) fn patches_of(
     let mut unusable = Vec::new();
     let mut notes = Notes::default();
     let mut out = Vec::new();
-    for source in sources(game, mods, &mut listing, &mut unusable)? {
+    let mut game_listing = Notes::default();
+    for source in sources(game, mods, &mut game_listing, &mut listing, &mut unusable)? {
         if !keys.contains(source.key.as_str()) {
             continue;
         }
@@ -316,12 +320,13 @@ pub(crate) struct Listed {
 
 /// The files of the game in `game` and of `mods`, without the shapes and the configs.
 pub(crate) fn files_of(game: &Path, mods: &[ResolvedMod]) -> Result<Listed, CatalogReadError> {
+    let mut game_notes = Notes::default();
     let mut notes = Notes::default();
     let mut listed = Vec::new();
     let mut lists = Vec::new();
     let mut unusable = Vec::new();
     let mut damaged = Vec::new();
-    for source in sources(game, mods, &mut notes, &mut unusable)? {
+    for source in sources(game, mods, &mut game_notes, &mut notes, &mut unusable)? {
         let mut own = Notes::default();
         match file_list(&source, &mut own) {
             Ok(list) => {
@@ -332,6 +337,7 @@ pub(crate) fn files_of(game: &Path, mods: &[ResolvedMod]) -> Result<Listed, Cata
                 for line in lines {
                     notes.add(None, line);
                 }
+                note_dead(&source, &list, &mut unusable);
                 listed.push(source);
                 lists.push(list);
             }
@@ -345,11 +351,25 @@ pub(crate) fn files_of(game: &Path, mods: &[ResolvedMod]) -> Result<Listed, Cata
         .collect();
     Ok(Listed {
         files: game_files(&listed, lists),
-        warnings: notes.into_lines(),
+        warnings: [game_notes.into_lines(), notes.into_lines()].concat(),
         unusable,
         damaged,
         keys,
     })
+}
+
+/// A mod that has PBOs and no file in any of them gives no models: they are all damaged.
+fn note_dead(source: &Source, files: &[FileEntry], unusable: &mut Vec<UnusableMod>) {
+    if let ModelSource::Mod { name, .. } = &source.origin
+        && !source.pbos.is_empty()
+        && files.is_empty()
+    {
+        unusable.push(UnusableMod {
+            dir: source.given.clone(),
+            name: name.clone(),
+            why: Unusable::Unreadable("none of its PBOs can be read".to_string()),
+        });
+    }
 }
 
 /// What happens when `source` cannot be read: a mod is left out with a warning, so that it does not take the
@@ -378,6 +398,7 @@ fn left_out(
 fn sources(
     game: &Path,
     mods: &[ResolvedMod],
+    game_notes: &mut Notes,
     notes: &mut Notes,
     unusable: &mut Vec<UnusableMod>,
 ) -> Result<Vec<Source>, CatalogReadError> {
@@ -386,7 +407,7 @@ fn sources(
         root: game.to_path_buf(),
         given: game.to_path_buf(),
         origin: ModelSource::Game,
-        pbos: vanilla_config_pbos_with_warnings(game, notes)
+        pbos: vanilla_config_pbos_with_warnings(game, game_notes)
             .map_err(core("cannot read the game in", game))?,
         skip_mod_folders: true,
     }];
@@ -480,8 +501,9 @@ impl ModelCatalog {
     ///
     /// # Errors
     ///
-    /// Fails when the game or a mod cannot be read. A PBO with damaged data is not an error, it is one of
-    /// the [`ModelCatalog::warnings`].
+    /// Fails when the game cannot be read. A mod that cannot be read is left out and is in
+    /// [`ModelCatalog::unusable`]; a PBO with damaged data is not an error, it is one of the
+    /// [`ModelCatalog::warnings`].
     pub fn open(
         game: &Path,
         mods: &[ResolvedMod],
@@ -489,6 +511,7 @@ impl ModelCatalog {
         cache_dir: &Path,
     ) -> Result<ModelCatalog, CatalogReadError> {
         let cache = cache_options(cache_dir)?;
+        let mut game_notes = Notes::default();
         let mut notes = Notes::default();
         let mut listed = Vec::new();
         let mut lists = Vec::new();
@@ -496,9 +519,15 @@ impl ModelCatalog {
         let mut configs = Vec::new();
         let mut table = Stringtable::new();
         let mut unusable = Vec::new();
-        for source in sources(game, mods, &mut notes, &mut unusable)? {
-            match read_source(&source, &cache, &mut notes) {
+        for source in sources(game, mods, &mut game_notes, &mut notes, &mut unusable)? {
+            let into = if source.origin == ModelSource::Game {
+                &mut game_notes
+            } else {
+                &mut notes
+            };
+            match read_source(&source, &cache, into) {
                 Ok((files, shape, config, texts)) => {
+                    note_dead(&source, &files, &mut unusable);
                     lists.push(files);
                     shapes.push(shape);
                     configs.push(config);
@@ -509,7 +538,13 @@ impl ModelCatalog {
             }
         }
         let sources = listed;
-        let config = merge_sources(configs, BUILD, &mut notes);
+        // without mods there is only the game to merge
+        let into = if sources.len() > 1 {
+            &mut notes
+        } else {
+            &mut game_notes
+        };
+        let config = merge_sources(configs, BUILD, into);
         let files = game_files(&sources, lists);
         let catalogue = Catalogue::new(files.lookup(), shapes, &config, &table, language);
 
@@ -520,16 +555,22 @@ impl ModelCatalog {
             bare: BTreeMap::new(),
             models: Vec::new(),
             warnings: Vec::new(),
+            problems: (Vec::new(), 0),
             languages: table.languages().to_vec(),
             unusable,
         };
-        catalog.index(&sources, &mut notes);
-        catalog.warnings = notes.into_lines();
+        catalog.index(&sources, &mut game_notes, &mut notes);
+        catalog.warnings = game_notes.into_lines();
+        for line in &catalog.warnings {
+            tracing::warn!("reading the models of the game: {line}");
+        }
+        catalog.problems = notes.into_told();
+        catalog.warnings.extend(catalog.problems.0.iter().cloned());
         Ok(catalog)
     }
 
     /// Groups the entries of the catalogue by model and makes the list of models.
-    fn index(&mut self, sources: &[Source], notes: &mut Notes) {
+    fn index(&mut self, sources: &[Source], game_notes: &mut Notes, notes: &mut Notes) {
         let origins: BTreeMap<&str, &ModelSource> = sources
             .iter()
             .map(|source| (source.key.as_str(), &source.origin))
@@ -562,8 +603,16 @@ impl ModelCatalog {
                 continue;
             };
             if let Err(why) = &entry.measurement {
-                let text = format!("the model {key} cannot be read: {why}");
-                notes.add(Some("naves-model-unread"), text);
+                let text = format!("the model {} cannot be read: {why}", printable(key));
+                let of_game = entries.first().is_some_and(|entry| {
+                    origins.get(entry.model_source.as_str()) == Some(&&ModelSource::Game)
+                });
+                let into = if of_game {
+                    &mut *game_notes
+                } else {
+                    &mut *notes
+                };
+                into.add(Some("naves-model-unread"), text);
                 continue;
             }
             // a helper model has no visual mesh
@@ -697,6 +746,13 @@ impl ModelCatalog {
     #[must_use]
     pub fn warnings(&self) -> &[String] {
         &self.warnings
+    }
+
+    /// The [`ModelCatalog::warnings`] that do not come from the game's own files, which a person can do nothing
+    /// about, and how many warnings they stand for: a line that counts others stands for that many.
+    #[must_use]
+    pub fn problems(&self) -> (&[String], usize) {
+        (&self.problems.0, self.problems.1)
     }
 }
 

@@ -21,7 +21,7 @@ use std::time::UNIX_EPOCH;
 
 use dayzmake_core::pbo::{PBO, TolerantRead, UnpackOptions, unpack};
 use dayzmake_core::warning::Warnings;
-use naves_core::catalog::{CatalogError, PieceCatalog, is_catalog_model, rail, water};
+use naves_core::catalog::{CatalogError, PieceCatalog, is_catalog_model, model_key, rail, water};
 use naves_core::power::models::{HV_TOWER, MODELS, pole_model};
 use naves_formats::odol::{OdolError, OdolModel, read_odol};
 use serde::de::DeserializeOwned;
@@ -611,10 +611,7 @@ pub fn unpack_used<'a>(
     models: impl IntoIterator<Item = &'a str>,
     dest: &Path,
 ) -> Result<(), CatalogReadError> {
-    let used: Vec<String> = models
-        .into_iter()
-        .map(|m| m.to_ascii_lowercase().replace('/', "\\"))
-        .collect();
+    let used: Vec<String> = models.into_iter().map(model_key).collect();
     for extra in &EXTRA_ARCHIVES {
         let Some(model) = used.iter().find(|m| m.starts_with(extra.models)) else {
             continue;
@@ -733,11 +730,6 @@ pub(crate) fn safe_entry(name: &str) -> bool {
             .all(|part| !part.is_empty() && part != "..")
 }
 
-/// The path of an entry as the catalog's rules see it: lower case, backslashes.
-fn catalog_path(name: &str) -> String {
-    name.replace('/', "\\").to_ascii_lowercase()
-}
-
 /// Reads the models of `pbo` that `needs` names into `models`, keyed by the archive's prefix and their path in
 /// it (lower case). Only the archive's header and those entries are read, not the whole file. A road piece that
 /// cannot be read is an error, a bridge part a warning.
@@ -750,7 +742,7 @@ pub(crate) fn read_archive(
     let mut file = std::fs::File::open(pbo).map_err(io(pbo))?;
     let selection = PBO::read_entries_tolerant(
         &mut file,
-        |name| safe_entry(name) && needs(&catalog_path(name)) != Need::No,
+        |name| safe_entry(name) && needs(&model_key(name)) != Need::No,
         &TolerantRead::new(MAX_BYTES),
     )
     .map_err(core("cannot read", pbo))?;
@@ -766,7 +758,7 @@ pub(crate) fn read_archive(
         .filter(|p| !p.is_empty())
         .ok_or_else(|| CatalogReadError::NoPrefix(pbo.to_path_buf()))?;
     for entry in selection.into_entries() {
-        let path = catalog_path(entry.name());
+        let path = model_key(entry.name());
         let need = needs(&path);
         let key = format!("{prefix}\\{path}");
         let name = entry.name().to_string();

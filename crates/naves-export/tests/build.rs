@@ -2858,3 +2858,24 @@ fn class_names_that_are_not_declared_are_told() {
     );
     assert!(!text.contains("has no CfgPatches"), "{text}");
 }
+
+#[test]
+fn a_model_nobody_has_stops_a_build_with_mods_before_the_long_steps() {
+    let (_dir, env, proj) = setup();
+    let mut p = project(&proj, INSIDE);
+    workshop_mod(&env, 7, "tent", "TentMod");
+    p.mods = vec![workshop(7, "Tent")];
+    p.save(&proj).unwrap();
+    let nobody = "dz\\nobody\\gone.p3d";
+    place(&proj, &p, &[Place::at(nobody, (375.0, 375.0))]);
+    let steps = RefCell::new(Vec::new());
+    let error = build(&proj, &env.tools(), &|line| {
+        steps.borrow_mut().push(line.to_string());
+    })
+    .unwrap_err();
+    assert!(
+        matches!(&error, BuildError::Model(ModelError::NotFound { model }) if model == nobody),
+        "{error}"
+    );
+    assert_eq!(*steps.borrow(), ["Loading the project"]);
+}
