@@ -344,15 +344,16 @@ dependencies = [
 
 [[package]]
 name = "dayzmake-core"
-version = "0.7.1"
+version = "0.7.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1743727d8de8b2e8e6ef8caa93d2110abbba818a3e9f16bc862f2c929828dfac"
+checksum = "045dea5e89ca9f54ff42ac94334003e11ed12ed82f3027c803bbc3417f9caf71"
 dependencies = [
  "byteorder",
  "csv",
  "encoding_rs",
  "getrandom 0.4.3",
  "image",
+ "libm",
  "linked-hash-map",
  "lzokay-native",
  "peg",
