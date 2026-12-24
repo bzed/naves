@@ -18,6 +18,7 @@ mod kept;
 mod pbo_pack;
 
 use std::cell::RefCell;
+use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 use dayzmake_core::p3d::{Face, LOD, P3D, Point, Tagg, Vertex};
@@ -2473,7 +2474,10 @@ fn the_bounding_centre_is_the_middle_of_all_lods_or_zero() {
     assert!(bounding_centre(&far).is_err());
 }
 
-/// What a default project (no mods, no placed model) builds, hashed before the build declared its mods.
+/// What a default project (no mods, no placed model) builds, hashed before the build declared its mods. The hashes may
+/// be pinned again only for a change that is meant to alter a default build (the generated config, the world, a
+/// texture, the packing or an update of dayzmake-core), with two runs that give the same bytes; never to make a
+/// change of the mods' handling pass.
 #[test]
 fn the_default_build_without_mods_is_unchanged() {
     let (_dir, env, proj) = setup();
@@ -2734,4 +2738,123 @@ fn a_mod_without_cfg_patches_is_a_warning() {
         out.warnings
     );
     assert_eq!(out.mods, ["players need the mod Tent (Workshop 7)"]);
+}
+
+#[test]
+fn hand_placed_models_of_archives_that_are_unpacked_whole_are_declared() {
+    let (_dir, env, proj) = setup();
+    let p = project(&proj, INSIDE);
+    let tools = env.tools();
+    for (archive, prefix, class) in [
+        (
+            "structures_industrial",
+            "DZ\\structures\\industrial",
+            "DZ_Structures_Industrial",
+        ),
+        ("plants", "DZ\\plants", "DZ_Plants_Hand"),
+    ] {
+        let config =
+            format!("class CfgPatches {{ class {class} {{ requiredAddons[] = {{}}; }}; }};\n");
+        let files = [("thing.p3d", house()), ("config.cpp", config.into_bytes())];
+        client_archive(&env, archive, prefix, &files);
+        // binarize unpacks these from the server
+        pbo_pack::pack(
+            &tools.dayz_server,
+            &format!("addons/{archive}.pbo"),
+            prefix,
+            &files,
+        );
+    }
+    place(
+        &proj,
+        &p,
+        &[
+            Place::at("dz\\structures\\industrial\\thing.p3d", (375.0, 375.0)),
+            Place::at("dz\\plants\\thing.p3d", (400.0, 400.0)),
+        ],
+    );
+    build(&proj, &tools, &quiet).unwrap();
+    let addons = required_addons_of(&proj);
+    for class in ["dz_structures_industrial", "dz_plants_hand"] {
+        assert!(addons.contains(&class.to_string()), "{class}: {addons:?}");
+    }
+}
+
+#[test]
+fn an_entry_that_is_not_built_needs_no_mod() {
+    let (_dir, env, proj) = setup();
+    let mut p = project(&proj, INSIDE);
+    p.mods = vec![workshop(99, "Castle")];
+    p.save(&proj).unwrap();
+    // outside the map: kept in the file, not built
+    place(&proj, &p, &[Place::at(TENT, (-500.0, 375.0))]);
+    let out = build(&proj, &env.tools(), &quiet).unwrap();
+    assert!(
+        out.mods.iter().any(|line| line.contains("Castle")),
+        "{:?}",
+        out.mods
+    );
+}
+
+#[test]
+fn an_unreadable_archive_of_a_mod_is_in_the_error() {
+    let (_dir, env, proj) = setup();
+    let mut p = project(&proj, INSIDE);
+    workshop_mod(&env, 7, "tent", "TentMod");
+    // the archive with the tent is damaged, another one is fine
+    let addons = workshop_content(&env).join("7/addons");
+    std::fs::rename(addons.join("content.pbo"), addons.join("fine.pbo")).unwrap();
+    std::fs::write(addons.join("broken.pbo"), b"damaged").unwrap();
+    p.mods = vec![workshop(7, "Tent")];
+    p.save(&proj).unwrap();
+    for model in [
+        "tentmod_data\\models\\other.p3d",
+        "dz\\structures\\roads\\gone.p3d",
+    ] {
+        place(&proj, &p, &[Place::at(model, (375.0, 375.0))]);
+        let error = build(&proj, &env.tools(), &quiet).unwrap_err().to_string();
+        for part in [model, "Tent (Workshop 7)", "broken.pbo"] {
+            assert!(error.contains(part), "{part}: {error}");
+        }
+    }
+}
+
+#[test]
+fn class_names_that_are_not_declared_are_told() {
+    let (_dir, env, proj) = setup();
+    let mut p = project(&proj, INSIDE);
+    let long = "x".repeat(200);
+    let classes = (0..1002).fold(String::new(), |mut all, n| {
+        let _ = writeln!(all, "class c{n:04} {{ requiredAddons[] = {{}}; }};");
+        all
+    });
+    let many = format!("class CfgPatches {{\n{classes}}};\n");
+    let refused = format!("class CfgPatches {{ class {long} {{ requiredAddons[] = {{}}; }}; }};\n");
+    for (id, model, config) in [(7, "many", many), (8, "long", refused)] {
+        pbo_pack::pack(
+            &workshop_content(&env).join(id.to_string()),
+            "addons/content.pbo",
+            &format!("{model}_data"),
+            &[("m.p3d", house()), ("config.cpp", config.into_bytes())],
+        );
+    }
+    p.mods = vec![workshop(7, "Many"), workshop(8, "Long")];
+    p.save(&proj).unwrap();
+    place(
+        &proj,
+        &p,
+        &[
+            Place::at("many_data\\m.p3d", (375.0, 375.0)),
+            Place::at("long_data\\m.p3d", (400.0, 400.0)),
+        ],
+    );
+    let out = build(&proj, &env.tools(), &quiet).unwrap();
+    let text = out.warnings.join("\n");
+    assert!(text.contains("2 CfgPatches classes"), "{text}");
+    assert!(
+        text.contains("the mod Long (Workshop 8): content.pbo")
+            || text.contains("the mod Long (Workshop 8): addons/content.pbo"),
+        "{text}"
+    );
+    assert!(!text.contains("has no CfgPatches"), "{text}");
 }

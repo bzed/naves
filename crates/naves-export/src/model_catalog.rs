@@ -41,7 +41,7 @@ pub use mods::{Installed, MissingMod, ModPlaces, WhyMissing, installed, resolve_
 /// The build name that the config layers are made for.
 const BUILD: &str = "stable";
 /// The source name of the game.
-const VANILLA: &str = "vanilla";
+pub(crate) const VANILLA: &str = "vanilla";
 /// The characters of a search query that count.
 const MAX_QUERY_CHARS: usize = 256;
 
@@ -308,6 +308,8 @@ pub(crate) struct Listed {
     pub(crate) warnings: Vec<String>,
     /// The mods that give no files.
     pub(crate) unusable: Vec<UnusableMod>,
+    /// The mods of which something could not be listed: their folder, as given, and what went wrong.
+    pub(crate) damaged: Vec<(PathBuf, String)>,
     /// The folder of each mod that was listed, as it was given, with its source key.
     pub(crate) keys: Vec<(PathBuf, String)>,
 }
@@ -318,9 +320,18 @@ pub(crate) fn files_of(game: &Path, mods: &[ResolvedMod]) -> Result<Listed, Cata
     let mut listed = Vec::new();
     let mut lists = Vec::new();
     let mut unusable = Vec::new();
+    let mut damaged = Vec::new();
     for source in sources(game, mods, &mut notes, &mut unusable)? {
-        match file_list(&source, &mut notes) {
+        let mut own = Notes::default();
+        match file_list(&source, &mut own) {
             Ok(list) => {
+                let lines = own.into_lines();
+                if source.origin != ModelSource::Game && !lines.is_empty() {
+                    damaged.push((source.given.clone(), lines.join("; ")));
+                }
+                for line in lines {
+                    notes.add(None, line);
+                }
                 listed.push(source);
                 lists.push(list);
             }
@@ -336,6 +347,7 @@ pub(crate) fn files_of(game: &Path, mods: &[ResolvedMod]) -> Result<Listed, Cata
         files: game_files(&listed, lists),
         warnings: notes.into_lines(),
         unusable,
+        damaged,
         keys,
     })
 }

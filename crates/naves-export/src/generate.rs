@@ -9085,7 +9085,7 @@ pub fn built_spans(
 }
 
 /// Where `at` is on the map, or `None` when it is not on it: the map reaches from 0 to `map_size_m` on both axes.
-fn on_map(at: (f64, f64), frame: &MapGeo, map_size_m: f64) -> Option<(f64, f64)> {
+pub(crate) fn on_map(at: (f64, f64), frame: &MapGeo, map_size_m: f64) -> Option<(f64, f64)> {
     let (x, y) = frame.to_map(at.0, at.1).ok()?;
     ((0.0..=map_size_m).contains(&x) && (0.0..=map_size_m).contains(&y)).then_some((x, y))
 }

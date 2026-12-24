@@ -5,7 +5,7 @@
 //! the mods, and removed again, because they are the game's files. Also the bounding centre of a model, which is
 //! the point a world file positions it by (see `docs/formats/binarize-world.md`).
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 
@@ -96,8 +96,6 @@ pub struct StagedModels {
     files: Vec<PathBuf>,
     /// Parents before their children.
     folders: Vec<PathBuf>,
-    /// The source and the PBO of every model that was copied.
-    archives: BTreeSet<(String, String)>,
 }
 
 impl StagedModels {
@@ -140,18 +138,9 @@ impl StagedModels {
                     Err(why) => return Err(why.into()),
                 };
                 staged.add(drive, &path, &bytes)?;
-                if let Some(entry) = files.get(&path) {
-                    let pbo = (entry.pbo.source.clone(), entry.pbo.pbo.clone());
-                    staged.archives.insert(pbo);
-                }
             }
         }
         Ok((staged, warnings))
-    }
-
-    /// The source and the PBO of every model that was copied.
-    pub(crate) fn archives(&self) -> &BTreeSet<(String, String)> {
-        &self.archives
     }
 
     /// Writes `bytes` to `model` below `drive`, using the folders that are there in any case.

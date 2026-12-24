@@ -1280,14 +1280,15 @@ mission step yourself, remove the old folder.
 ## Mods
 
 **`the model <path> is in no archive of the game or of the chosen mods that can be read; the mod <name> (Workshop <id>) is missing: ...`**
-A model of the map is in neither the game nor a mod that Náves can read, while a chosen mod is missing or gives no
-models; the message names each such mod. Náves cannot know whose the model is. Subscribe to the mod at the address in
+A model of the map is in neither the game nor a mod that Náves can read, while a chosen mod is missing, gives no
+models or cannot be read completely (a damaged archive, for example; the message says which); the message names each
+such mod. Náves cannot know whose the model is. Subscribe to the mod at the address in
 the message and let Steam finish the download (for a mod from a folder, set the
 [mods folder](settings.md#models) and put the folder there). If the mod is gone for good, delete or replace the models
 taken from it and remove the mod from [`[[mods]]`](project-file.md#mods).
 
 **`... the model <path> is in no archive of the game or of the chosen mods; the mod it comes from may be missing`**
-Every chosen mod is there and none holds the model: choose the mod it comes from in the project settings.
+Every chosen mod is there and can be read, and none holds the model: choose the mod it comes from in the project settings.
 
 ## The game
 

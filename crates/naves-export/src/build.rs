@@ -2067,7 +2067,7 @@ fn build_with_in_pool(
 ) -> Result<BuildOutput, BuildError> {
     // All sources are read before anything is cleaned or any tool runs, so a bad file costs nothing.
     let mut chosen = Chosen::open(project, tools)?;
-    chosen.check_edits(project_dir)?;
+    chosen.check_edits(project, project_dir)?;
     let mut generated =
         crate::generate::generate_in_pool(project_dir, project, tools, stages, None, progress)?;
     add_source_notices(project_dir, project, &mut generated);
@@ -2109,6 +2109,11 @@ fn build_with_in_pool(
     warnings.extend(chosen.warnings.iter().cloned());
     layout.clean()?;
 
+    let world = (generated.objects.iter().map(|o| o.model.as_str()))
+        .chain(generated.vegetation.iter().map(|o| o.model.as_str()));
+    let (general, listing) = chosen.general_archives(project_dir, world, tools)?;
+    warnings.extend(listing);
+
     progress("Writing the world and converting the images");
     let stage_span = tracing::debug_span!("stage.stage_world").entered();
     let ReadyWorld {
@@ -2120,7 +2125,7 @@ fn build_with_in_pool(
         warnings: model_warnings,
     } = ready_world(&layout, tools, &mut generated, &mut chosen)?;
     warnings.extend(model_warnings);
-    let declared = chosen.declare(on_drive.staged.archives(), tools)?;
+    let declared = chosen.declare(&general, tools)?;
     warnings.extend(declared.warnings);
     let (heightmap, names) = (&generated.heightmap, &generated.place_names);
     stage_world(

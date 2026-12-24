@@ -43,7 +43,7 @@ impl Notes {
         }
     }
 
-    fn merge(&mut self, other: Notes) {
+    pub(super) fn merge(&mut self, other: Notes) {
         for (kind, text) in other.lines {
             self.add(kind.as_deref(), text);
         }

@@ -10,15 +10,19 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use naves_core::edits::{ObjectAction, ObjectEdits};
+use naves_core::heightmap::MapGeo;
 use naves_core::modref::ModRef;
+use naves_core::objects::{Override, Overrides};
 use naves_core::project::Project;
 use serde::Serialize;
 
 use crate::build::{BuildError, LostMod};
-use crate::catalog_read::{CatalogReadError, in_road_catalog_folder};
+use crate::catalog_read::{CatalogReadError, ROADS_FOLDER, in_road_catalog_folder};
 use crate::game_files::GameFiles;
+use crate::generate::on_map;
 use crate::model_catalog::{
-    Listed, MissingMod, ResolvedMod, Unusable, UnusableMod, files_of, patches_of, resolve_mods,
+    Listed, MissingMod, ResolvedMod, Unusable, UnusableMod, VANILLA, files_of, patches_of,
+    resolve_mods,
 };
 use crate::tools::Tools;
 
@@ -37,6 +41,8 @@ pub(crate) struct Chosen {
     resolved: Vec<ResolvedMod>,
     missing: Vec<MissingMod>,
     unusable: Vec<UnusableMod>,
+    /// The folder of each mod of which something could not be listed, and what went wrong.
+    damaged: Vec<(PathBuf, String)>,
     /// The folder of each mod that was listed, with its source key.
     keys: Vec<(PathBuf, String)>,
     /// The files of the game and the mods, until the staging takes them.
@@ -105,15 +111,30 @@ fn is_class_name(name: &str) -> bool {
         && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
 }
 
-/// The models that `edits/objects.toml` names.
-fn edit_models(edits: &ObjectEdits) -> BTreeSet<&str> {
-    let placed = edits.models.iter().map(|m| m.model.as_str());
-    let replaced = edits.objects.iter().filter_map(|o| match &o.edit {
-        ObjectAction::Replaced { model } => Some(model.as_str()),
-        ObjectAction::Moved { .. } | ObjectAction::Deleted => None,
-    });
-    let bridges = edits.bridges.iter().map(|b| b.model.as_str());
-    placed.chain(replaced).chain(bridges).collect()
+fn model_key(model: &str) -> String {
+    model.replace('/', "\\").to_ascii_lowercase()
+}
+
+/// The models that the user chose in the edit files, as [`model_key`] writes them. A file that cannot be read
+/// gives none: the generation has read and reported it before.
+fn chosen_models(project_dir: &Path) -> BTreeSet<String> {
+    let mut chosen = BTreeSet::new();
+    if let Ok(edits) = ObjectEdits::load(project_dir) {
+        let placed = edits.models.iter().map(|m| m.model.as_str());
+        let replaced = edits.objects.iter().filter_map(|o| match &o.edit {
+            ObjectAction::Replaced { model } => Some(model.as_str()),
+            ObjectAction::Moved { .. } | ObjectAction::Deleted => None,
+        });
+        let bridges = edits.bridges.iter().map(|b| b.model.as_str());
+        chosen.extend(placed.chain(replaced).chain(bridges).map(model_key));
+    }
+    if let Ok(old) = Overrides::load(project_dir) {
+        chosen.extend(old.edits.iter().filter_map(|pinned| match &pinned.edit {
+            Override::Replaced { model } => Some(model_key(model)),
+            _ => None,
+        }));
+    }
+    chosen
 }
 
 impl Chosen {
@@ -131,6 +152,7 @@ impl Chosen {
             files,
             warnings,
             unusable,
+            damaged,
             keys,
         } = files_of(&tools.binarize.dayz, &resolved)?;
         Ok(Self {
@@ -138,6 +160,7 @@ impl Chosen {
             resolved,
             missing,
             unusable,
+            damaged,
             keys,
             files: Some(files),
             warnings,
@@ -182,21 +205,23 @@ impl Chosen {
         self.unusable.iter().find(|u| u.dir == dir).map(|u| &u.why)
     }
 
-    /// The chosen mods that give no models.
+    /// The chosen mods that give no models, or not all of theirs.
     pub(crate) fn lost(&self) -> Vec<LostMod> {
         self.mods
             .iter()
             .filter_map(|one| {
+                let get = one.workshop_id.map_or_else(String::new, |id| {
+                    format!(
+                        "; get it at https://steamcommunity.com/sharedfiles/filedetails/?id={id}"
+                    )
+                });
                 let text = if let Some(missing) = self.missing_of(one) {
                     missing.to_string()
-                } else {
-                    let why = self.unusable_of(one)?;
-                    let get = one.workshop_id.map_or_else(String::new, |id| {
-                        format!(
-                            "; get it at https://steamcommunity.com/sharedfiles/filedetails/?id={id}"
-                        )
-                    });
+                } else if let Some(why) = self.unusable_of(one) {
                     format!("{} gives no models: {why}{get}", called(one))
+                } else {
+                    let why = self.damaged_of(one)?;
+                    format!("{} cannot be read completely: {why}{get}", called(one))
                 };
                 Some(LostMod {
                     name: one.name.clone(),
@@ -207,12 +232,26 @@ impl Chosen {
             .collect()
     }
 
-    /// Fails early for a placed model that no archive holds while a chosen mod gives no models.
+    fn damaged_of(&self, one: &ModRef) -> Option<&str> {
+        let dir = self.dir_of(one)?;
+        self.damaged
+            .iter()
+            .find(|(folder, _)| folder == dir)
+            .map(|(_, why)| why.as_str())
+    }
+
+    /// Fails early for a placed model that no archive holds while a chosen mod gives no models. Only the placed
+    /// models on the map are looked at: they are built whatever the generation finds, unlike a replacement, whose
+    /// object or bridge may be gone. The staging catches the others.
     ///
     /// # Errors
     ///
     /// [`BuildError::MissingMod`].
-    pub(crate) fn check_edits(&self, project_dir: &Path) -> Result<(), BuildError> {
+    pub(crate) fn check_edits(
+        &self,
+        project: &Project,
+        project_dir: &Path,
+    ) -> Result<(), BuildError> {
         let lost = self.lost();
         let Some(files) = &self.files else {
             return Ok(());
@@ -220,11 +259,15 @@ impl Chosen {
         if lost.is_empty() {
             return Ok(());
         }
-        // a file that cannot be read is read again by the generation, which reports it
-        let Ok(edits) = ObjectEdits::load(project_dir) else {
+        // a file or a map that cannot be used is reported by the generation
+        let (Ok(edits), Ok(frame)) = (ObjectEdits::load(project_dir), MapGeo::new(project)) else {
             return Ok(());
         };
-        let nowhere = edit_models(&edits).into_iter().find(|model| {
+        let on_the_map = edits
+            .models
+            .iter()
+            .filter(|entry| on_map(entry.at, &frame, project.map_size_m()).is_some());
+        let nowhere = on_the_map.map(|entry| entry.model.as_str()).find(|model| {
             // the road catalog reads its models from the server
             let key = model.replace('/', "\\").to_ascii_lowercase();
             files.get(model).is_none() && !in_road_catalog_folder(&key)
@@ -236,6 +279,55 @@ impl Chosen {
             }),
             None => Ok(()),
         }
+    }
+
+    /// The archives that hold the general models of the world: those of `world` that the user chose in the edit
+    /// files, apart from the road parts of the game. What the stages generate is not among them. The files of the
+    /// game are listed only when there is such a model, and the second value is what went wrong then.
+    ///
+    /// # Errors
+    ///
+    /// The game's files cannot be listed.
+    pub(crate) fn general_archives<'a>(
+        &mut self,
+        project_dir: &Path,
+        world: impl IntoIterator<Item = &'a str>,
+        tools: &Tools,
+    ) -> Result<(BTreeSet<Archive>, Vec<String>), CatalogReadError> {
+        let chosen = chosen_models(project_dir);
+        let mut archives = BTreeSet::new();
+        let mut warnings = Vec::new();
+        if chosen.is_empty() {
+            return Ok((archives, warnings));
+        }
+        // without mods a road part is the game's, and the road parts alone open nothing
+        let no_mods = self.mods.is_empty();
+        let general: BTreeSet<String> = world
+            .into_iter()
+            .map(model_key)
+            .filter(|key| chosen.contains(key))
+            .filter(|key| !(no_mods && key.starts_with(ROADS_FOLDER)))
+            .collect();
+        if general.is_empty() {
+            return Ok((archives, warnings));
+        }
+        let files = if let Some(files) = &mut self.files {
+            files
+        } else {
+            let (files, found) = GameFiles::open(&tools.binarize.dayz, &[])?;
+            warnings = found;
+            self.files.insert(files)
+        };
+        for key in &general {
+            let Some(entry) = files.get(key) else {
+                continue;
+            };
+            if entry.pbo.source == VANILLA && key.starts_with(ROADS_FOLDER) {
+                continue;
+            }
+            archives.insert((entry.pbo.source.clone(), entry.pbo.pbo.clone()));
+        }
+        Ok((archives, warnings))
     }
 
     /// What the world declares for the `archives` its models were taken from.
@@ -274,6 +366,8 @@ impl Chosen {
         declared.warnings.extend(warnings);
         let mut without: BTreeSet<&Archive> = archives.iter().collect();
         let mut seen = BTreeSet::new();
+        let mut past = BTreeSet::new();
+        let mut refused = BTreeSet::new();
         for part in parts {
             let Some(archive) = archives.iter().find(|(source, pbo)| {
                 *source == part.source && pbo.eq_ignore_ascii_case(&part.pbo)
@@ -282,23 +376,44 @@ impl Chosen {
             };
             for name in part.provides {
                 if !is_class_name(&name) {
+                    refused.insert(archive);
                     continue;
                 }
                 without.remove(archive);
-                if seen.len() < MAX_ADDONS && seen.insert(name.to_ascii_lowercase()) {
+                let key = name.to_ascii_lowercase();
+                if seen.contains(&key) {
+                    continue;
+                }
+                if seen.len() < MAX_ADDONS {
+                    seen.insert(key);
                     declared.addons.push(name);
+                } else {
+                    past.insert(key);
                 }
             }
         }
+        if !past.is_empty() {
+            declared.warnings.push(format!(
+                "{} CfgPatches classes are not in the config's requiredAddons, which names at most {MAX_ADDONS} of \
+                 them for the models",
+                past.len()
+            ));
+        }
         // the game loads its own addons anyway, so only those of a mod are worth telling
-        for (source, pbo) in without {
+        for archive in without {
+            let (source, pbo) = archive;
             if let Some(one) = self
                 .mods
                 .iter()
                 .find(|one| self.key_of(one) == Some(source))
             {
+                let what = if refused.contains(&archive) {
+                    "has only CfgPatches classes with names that cannot be written into the config"
+                } else {
+                    "has no CfgPatches"
+                };
                 declared.warnings.push(format!(
-                    "{}: {pbo} has no CfgPatches, so the config's requiredAddons cannot name it",
+                    "{}: {pbo} {what}, so the config's requiredAddons cannot name it",
                     called(one)
                 ));
             }
