@@ -52,6 +52,12 @@ pub const LIBRARY: [LibraryModel; 2] = [
 /// The model of the library that `path` names, in any case, with `/` or `\`.
 #[must_use]
 pub fn library_model(path: &str) -> Option<&'static LibraryModel> {
-    let path = path.replace('/', "\\");
-    LIBRARY.iter().find(|m| m.path.eq_ignore_ascii_case(&path))
+    let named = |own: &str| {
+        own.len() == path.len()
+            && own
+                .bytes()
+                .zip(path.bytes())
+                .all(|(own, b)| own.eq_ignore_ascii_case(&if b == b'/' { b'\\' } else { b }))
+    };
+    LIBRARY.iter().find(|m| named(m.path))
 }

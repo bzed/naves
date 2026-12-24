@@ -2344,6 +2344,16 @@ fn a_full_grown_one_takes_half() {
 }
 
 #[test]
+fn a_full_grown_one_is_sunk_for_the_half_it_does_not_follow() {
+    let hm = plane(20.0, 90.0);
+    let mut built = standing(&hm, full_mugo(), MIDDLE, Tilt::default());
+    follow_slope(&mut built, &hm);
+    let tan = |deg: f64| deg.to_radians().tan();
+    let rest = SINK_PER_SLOPE_M * (tan(20.0) - tan(10.0));
+    assert!((sink(&built, &hm) - rest).abs() < 1e-3);
+}
+
+#[test]
 fn it_leans_downhill_in_every_direction() {
     for step in 0..8 {
         let uphill = f64::from(step) * 45.0;
@@ -2435,6 +2445,20 @@ fn a_plant_at_the_edge_of_the_map_has_a_finite_lean() {
     let mut built = standing(&hm, flat_mugo(), (0.0, 32.0), Tilt::default());
     follow_slope(&mut built, &hm);
     assert!((only(&built).2.angle.to_degrees() - 20.0).abs() < 0.1);
+}
+
+#[test]
+fn a_heightmap_without_a_cell_size_does_not_panic() {
+    for cell_m in [f32::NAN, -1.0, 0.0] {
+        let hm = Heightmap {
+            cell_m,
+            ..plane(20.0, 90.0)
+        };
+        let mut built = standing(&hm, flat_mugo(), MIDDLE, Tilt::default());
+        follow_slope(&mut built, &hm);
+        let tilt = only(&built).2;
+        assert!(tilt.angle.is_finite() && tilt.azimuth.is_finite());
+    }
 }
 
 #[test]

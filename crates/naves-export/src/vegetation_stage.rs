@@ -346,7 +346,8 @@ fn share(count: usize, total: usize) -> f64 {
 /// and the tree groups, kept off everything the build placed ([`ExclusionMask`]) and put beside the roads, rails and
 /// waterways as built ([`Followers`]). A tree stands at the terrain height of its trunk, sunk by
 /// [`SINK_PER_SLOPE_M`] times the slope; the origin of a plant model is its foot. A bush leans by a few degrees,
-/// from its id.
+/// from its id. The plants of our own library ([`library_model`]) are the exception: they also lean with the ground,
+/// and only the part of the slope that they do not follow sinks them ([`follow_slope`]).
 ///
 /// The plant models are read from the game's server install; the tag file ([`project_tags`]) says what each is.
 ///
@@ -621,8 +622,8 @@ pub fn apply_tree_edits_to(
     built.applied = edited.applied;
 }
 
-/// Leans every library plant of `built` with the ground under it and corrects its height. Runs once, after
-/// [`apply_tree_edits_to`].
+/// Leans every library plant of `built` with the ground under it and corrects its height. Call it once, after
+/// [`apply_tree_edits_to`]: a second call leans and raises the plants again.
 pub fn follow_slope(built: &mut VegetationBuilt, heightmap: &Heightmap) {
     for ((object, height), tilt) in built
         .objects
@@ -662,7 +663,9 @@ pub fn follow_slope(built: &mut VegetationBuilt, heightmap: &Heightmap) {
 /// The rise per metre towards the east and towards the north over `radius` to either side of `at`, from the heights
 /// that the game reads. Places outside the map are taken at its edge, and the rise is over the distance that is left.
 fn gradient_over(heightmap: &Heightmap, at: (f64, f64), radius: f64) -> (f64, f64) {
-    let edge = f64::from(heightmap.size.saturating_sub(1)) * f64::from(heightmap.cell_m);
+    // (the guard of `Heightmap::sample`: a cell size that is no number must not reach the clamp)
+    let cell = f64::from(heightmap.cell_m).max(f64::MIN_POSITIVE);
+    let edge = f64::from(heightmap.size.saturating_sub(1)) * cell;
     let ends = |v: f64| ((v - radius).clamp(0.0, edge), (v + radius).clamp(0.0, edge));
     let rise = |from: (f64, f64), to: (f64, f64), run: f64| {
         if run > 0.0 {
