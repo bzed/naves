@@ -7,6 +7,7 @@
 DEP_LINKS=()
 DEP_DIRS=()
 DEP_KEYS=()
+DEP_KEY_LINKS=()
 
 # load_mods <build dir> <steam root>: fills the three lists; fails when a mod cannot be found.
 load_mods() {
@@ -15,7 +16,7 @@ load_mods() {
   while IFS=$'\t' read -r kind first second; do
     case $kind in
       link) DEP_LINKS+=("$first") DEP_DIRS+=("$second") ;;
-      key) DEP_KEYS+=("$first") ;;
+      key) DEP_KEYS+=("$first") DEP_KEY_LINKS+=("${DEP_LINKS[-1]}") ;;
     esac
   done <<<"$found"
 }
@@ -31,26 +32,39 @@ check_mod_links() {
   done
 }
 
-# tree_mods <server tree>: the mods' links and keys in the run's own server tree. A key of the tree that is a link
-# is the server's own, from the Steam install: it stays, and nothing is written through it.
+# tree_mods <server tree>: the mods' links and keys in the run's own server tree. A key is named after its mod's
+# link, so that two mods' keys of one file name are both there. A key of the tree that is a link is the server's own,
+# from the Steam install: it stays, and nothing is written through it.
 tree_mods() {
   local i key target
   for i in "${!DEP_LINKS[@]}"; do ln -sfn "${DEP_DIRS[i]}" "$1/${DEP_LINKS[i]}"; done
-  for key in "${DEP_KEYS[@]}"; do
-    target=$1/keys/${key##*/}
+  for i in "${!DEP_KEYS[@]}"; do
+    key=${DEP_KEYS[i]}
+    target=$1/keys/${DEP_KEY_LINKS[i]#@}-${key##*/}
     [ -L "$target" ] || cp --remove-destination -- "$key" "$target"
   done
 }
 
-# link_mods <install>: the links the client needs, each added to LINKS for the cleanup.
+# link_mods <install>: the links the client needs, each added to LINKS and LINK_TARGETS for the cleanup. The caller
+# checks the result, which switches `set -e` off in here: every failure returns.
 link_mods() {
   local i
   for i in "${!DEP_LINKS[@]}"; do
     # ln without -f or -n into an existing folder would put the link inside it
     [ ! -e "$1/${DEP_LINKS[i]}" ] && [ ! -L "$1/${DEP_LINKS[i]}" ] || return 1
-    ln -s -- "${DEP_DIRS[i]}" "$1/${DEP_LINKS[i]}"
+    ln -s -- "${DEP_DIRS[i]}" "$1/${DEP_LINKS[i]}" || return 1
     LINKS+=("$1/${DEP_LINKS[i]}")
+    LINK_TARGETS+=("${DEP_DIRS[i]}")
   done
+}
+
+# unlink_ours: removes the links of LINKS that still point where this run made them point.
+unlink_ours() {
+  local i
+  for i in "${!LINKS[@]}"; do
+    [ -L "${LINKS[i]}" ] && [ "$(readlink -- "${LINKS[i]}")" = "${LINK_TARGETS[i]}" ] && rm -f -- "${LINKS[i]}"
+  done
+  return 0
 }
 
 # mod_option <map mod>...: the -mod= parameter with the mods the build needs first.

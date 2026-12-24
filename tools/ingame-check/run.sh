@@ -102,6 +102,7 @@ TREE=$OUT/server
 STATE=$OUT/client-state
 CAM=$OUT/cam
 LINKS=()
+LINK_TARGETS=()
 SERVER_PID=
 START_OUTCOME=
 START_TIME=
@@ -140,7 +141,7 @@ own_clients() {
 
 # --- clean up: always ----------------------------------------------------------------------------------
 cleanup() {
-  local status=$? l pid alive
+  local status=$? pid alive
   trap - EXIT INT TERM
   set +e
   # the one line of this start for starts.tsv; a client that connected and is gone before a failed end crashed
@@ -160,7 +161,7 @@ cleanup() {
   # (pgrep DayZ_x64.exe) would kill their game too. Ours is the one whose WAYLAND_DISPLAY is our sway's.
   for _ in $(seq 1 30); do [ -z "$(own_clients)" ] && break; sleep 1; done
   for pid in $(own_clients); do echo "warning: the client of this run is still running, killing $pid" >&2; kill -9 "$pid"; done
-  for l in "${LINKS[@]}"; do [ -L "$l" ] && rm -f "$l"; done
+  unlink_ours
   rm -f "$CLIENT_PROFILE/nc_cam.txt" "$CLIENT_PROFILE/nc_cam.txt.tmp" "$CLIENT_PROFILE/nc_ack.txt" \
     "$CLIENT_PROFILE/nc_client.txt"
   check_settings || status=1
@@ -289,8 +290,10 @@ link_mods "$INSTALL" || die "a mod link appeared in $INSTALL; remove it first"
 for m in "$MOD_NAME" @NavesCam; do
   target=$INSTALL/$m
   [ ! -e "$target" ] && [ ! -L "$target" ] || die "$target exists; remove it first (a leftover link?)"
-  case $m in @NavesCam) ln -s "$CAM/@NavesCam" "$target" ;; *) ln -s "$BUILD/$m" "$target" ;; esac
+  case $m in @NavesCam) source=$CAM/@NavesCam ;; *) source=$BUILD/$m ;; esac
+  ln -s "$source" "$target"
   LINKS+=("$target")
+  LINK_TARGETS+=("$source")
 done
 rm -rf "$STATE"
 START_TIME=$(date +%s)

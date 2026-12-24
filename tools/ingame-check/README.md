@@ -91,7 +91,7 @@ A build of a project with `[[mods]]` has `build/mods.json`, the mods players nee
 Náves' `settings.toml`) and loads them before the map, in the order of the file, on the server and the client. A mod
 that is not there stops the run before anything is started. In the DayZ install and the server tree they are links
 named `@naves_dep_<id>` (`@naves_dep_f<n>` for a mod from the mods folder), and their `.bikey` files are copied into
-the tree's `keys/`; a mod without one is reported, as the server then kicks the client. Only the mods of the file are
+the tree's `keys/`, named after the mod's link; a mod without one is reported, as the server then kicks the client. Only the mods of the file are
 loaded: a mod that they require, but that no model of the map comes from, is not.
 
 ## What it protects

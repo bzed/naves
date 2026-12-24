@@ -32,6 +32,7 @@ SERVER
 chmod +x "$1/DayZServer"''',
     "dayz-client-headless.sh": '''case $1 in
   start)
+    [ -n "$(cat "$REC/take-over" 2>/dev/null)" ] && ln -sfn "$REC" "$STEAM_ROOT/steamapps/common/DayZ/$(cat "$REC/take-over")"
     printf '%s\\n' "$@" >"$REC/client.args"
     for l in "$STEAM_ROOT"/steamapps/common/DayZ/@*; do
       [ -L "$l" ] && printf '%s %s\\n' "${l##*/}" "$(readlink "$l")"
@@ -126,8 +127,8 @@ class Mods(unittest.TestCase):
         self.assertEqual(self.left_in_the_install(), [])
         tree = os.path.join(self.out, "server")
         self.assertEqual(os.readlink(os.path.join(tree, "@naves_dep_111")), first)
-        self.assertEqual(read(os.path.join(tree, "keys", "tents.bikey")), "key of 111")
-        self.assertEqual(read(os.path.join(tree, "keys", "more.BIKEY")), "key of 222")
+        self.assertEqual(read(os.path.join(tree, "keys", "naves_dep_111-tents.bikey")), "key of 111")
+        self.assertEqual(read(os.path.join(tree, "keys", "naves_dep_222-more.BIKEY")), "key of 222")
         self.assertIn("the mod C is chosen but no model of it is used", r.stderr)
 
     def test_a_key_of_a_mod_never_writes_over_the_games_key(self):
@@ -136,6 +137,33 @@ class Mods(unittest.TestCase):
         r = self.run_sh()
         self.assertTrue(os.path.exists(os.path.join(self.rec, "client.args")), r.stderr)
         self.assertEqual(read(os.path.join(self.rec, "steam-server.bikey")), "the game's")
+
+    def test_two_mods_with_a_key_of_the_same_name_keep_both(self):
+        self.workshop(111, key="same.bikey")
+        self.workshop(222, key="same.bikey")
+        self.mods_json([{"workshop_id": 111, "name": "A"}, {"workshop_id": 222, "name": "B"}])
+        self.run_sh()
+        keys = os.path.join(self.out, "server", "keys")
+        self.assertEqual(read(os.path.join(keys, "naves_dep_111-same.bikey")), "key of 111")
+        self.assertEqual(read(os.path.join(keys, "naves_dep_222-same.bikey")), "key of 222")
+
+    def test_a_link_somebody_else_made_over_ours_is_not_removed(self):
+        self.workshop(111)
+        self.mods_json([{"workshop_id": 111, "name": "A"}])
+        for name in ("@naves_dep_111", "@naves_test"):
+            write(self.path("rec/take-over"), name)
+            self.run_sh()
+            self.assertEqual(self.left_in_the_install(), [name])
+            self.assertEqual(os.readlink(os.path.join(self.install, name)), self.rec)
+            os.remove(os.path.join(self.install, name))
+
+    def test_a_link_that_cannot_be_made_is_a_failure_and_is_not_ours(self):
+        write(self.path("bin/ln"), "#!/bin/sh\nexit 1\n", 0o755)
+        script = f'set -euo pipefail; . "{HERE}/mods.sh"; LINKS=(); LINK_TARGETS=(); DEP_LINKS=(@naves_dep_1); ' \
+                 f'DEP_DIRS=("{self.rec}"); link_mods "{self.install}" || echo failed; echo "made ${{#LINKS[@]}}"'
+        env = {"PATH": self.path("bin") + ":" + os.environ["PATH"]}
+        r = subprocess.run(["bash", "-c", script], env=env, capture_output=True, text=True, timeout=60)
+        self.assertEqual(r.stdout.split(), ["failed", "made", "0"], r.stderr)
 
     def test_what_is_at_a_link_name_already_stays_and_stops_the_run(self):
         self.workshop(111)
