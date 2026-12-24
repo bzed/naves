@@ -12,7 +12,7 @@ build writes, as the game blends them; the 2D picture stays for the distance.
 
 **Architecture:** The build already writes per tile a palette of four materials (ground plan) and a mask. The view
 loads, per visible tile within `GROUND_DETAIL_M`, the tile's four materials' colour (`_ca`) and detail (`_nopx`)
-textures through `naves-export::game_files::GameFiles` (phase 1b; `dayzmake-core` 0.6.4 `index::files`), and a terrain shader variant blends them by the mask's RGB channels
+textures through `naves-export::game_files::GameFiles` (phase 1b), and a terrain shader variant blends them by the mask's RGB channels
 (black = slot 0, red, green, blue = 1–3), fading to the drape beyond the distance. Phase 2's drape input is the seam
 (design 5.3).
 
@@ -23,8 +23,8 @@ textures through `naves-export::game_files::GameFiles` (phase 1b; `dayzmake-core
 **Spec:** `docs/superpowers/specs/2026-12-01-3d-view-design.md` 5.3 ("Game ground textures"), 7 (phase 7); the ground
 plan `2026-12-05-naves-ground.md` (per-tile palettes) and `docs/formats/terrain-layers.md` (mask colours, AVGC/MAXC).
 
-**Blocked by:** the ground plan (Task 3: `Palette`, per-tile materials) and phase 1b (`GameFiles`). bzed/dayzmake#153
-is closed and released in dayzmake-core 0.6.4. Uses phase 4 Task 1 (`read_paa`, `read_rvmat`) and Task 3
+**Blocked by:** the ground plan (Task 3: `Palette`, per-tile materials) and phase 1b (`GameFiles`, `dayzmake-core`
+0.7.1). Uses phase 4 Task 1 (`read_paa`, `read_rvmat`) and Task 3
 (`texture_pixels`) if merged; otherwise those two pieces come first here.
 
 ## Global Constraints
@@ -32,6 +32,9 @@ is closed and released in dayzmake-core 0.6.4. Uses phase 4 Task 1 (`read_paa`, 
 - AGENTS.md in full; textures only in the per-user cache.
 - The blend follows what the game shows, judged by side-by-side photos (Task 3), not a guessed formula; the first
   version is a linear mask blend with the detail texture tiled at the rvmat's stage transform.
+- The tiling comes from the core: `RvmatStage::transform` (`UvTransform`: `u' = aside[0] u + up[0] v + pos[0]`,
+  `v' = aside[1] u + up[1] v + pos[1]`) and `RvmatStage::uv_source`, which also follow a stage's `TexGen`. Compare the
+  stages of a surface `.rvmat` with the photos of Task 3 before relying on them.
 - `GROUND_DETAIL_M` start 300 m at full scale, a setting; beyond it the drape only.
 - The 2D map and `naves build` are unchanged.
 
@@ -57,7 +60,7 @@ the last build); Test `crates/naves-render/tests/ground.rs`
 
 **Interfaces:**
 - Produces: `pub struct TileGround { pub tile: (u32, u32), pub slots: [Option<SlotTextures>; 4], pub mask: image::RgbImage }`,
-  `pub struct SlotTextures { pub colour: TexturePixels, pub detail: TexturePixels, pub uv_scale: f32 }`,
+  `pub struct SlotTextures { pub colour: TexturePixels, pub detail: TexturePixels, pub detail_uv: UvTransform }`,
   `pub fn tiles_to_load(camera, tiles, detail_m) -> Vec<(u32, u32)>`.
 
 - [ ] **Step 1: failing tests**: `nothing_loads_beyond_the_detail_distance`, `near_tiles_load_their_four_slots`,
