@@ -61,14 +61,15 @@ llvm-cov-examples:
 
 # The report for Codecov; it fails below the floor like coverage-check, so CI measures the coverage only once.
 # rustc's coverage counters are atomic and shared by all threads of a process; the vegetation tests took 12 to 35 times
-# as long that way, so every test gets its own process and one rayon thread.
+# as long that way, so every test gets its own process and one thread. A build has a thread pool of its own, which only
+# NAVES_THREADS sets.
 cover: llvm-cov-examples
 	@if [ "$(NAVES_GPU_TESTS)" = 1 ]; then $(CARGO) llvm-cov --no-report --workspace --test gpu $(LOCKED) -- --ignored --test-threads=1 && $(CARGO) llvm-cov --no-report --workspace --bin naves $(LOCKED) -- --ignored gpu_callback --test-threads=1; fi
-	RAYON_NUM_THREADS=1 $(CARGO) llvm-cov nextest --no-clean --workspace $(LOCKED) --no-fail-fast --exclude naves-ui --lcov --output-path lcov.info --fail-under-lines $(COVERAGE_MIN)
+	RAYON_NUM_THREADS=1 NAVES_THREADS=1 $(CARGO) llvm-cov nextest --no-clean --workspace $(LOCKED) --no-fail-fast --exclude naves-ui --lcov --output-path lcov.info --fail-under-lines $(COVERAGE_MIN)
 
 coverage-check: llvm-cov-examples
 	@if [ "$(NAVES_GPU_TESTS)" = 1 ]; then $(CARGO) llvm-cov --no-report --workspace --test gpu $(LOCKED) -- --ignored --test-threads=1 && $(CARGO) llvm-cov --no-report --workspace --bin naves $(LOCKED) -- --ignored gpu_callback --test-threads=1; fi
-	RAYON_NUM_THREADS=1 $(CARGO) llvm-cov nextest --no-clean --workspace $(LOCKED) --no-fail-fast --exclude naves-ui --fail-under-lines $(COVERAGE_MIN)
+	RAYON_NUM_THREADS=1 NAVES_THREADS=1 $(CARGO) llvm-cov nextest --no-clean --workspace $(LOCKED) --no-fail-fast --exclude naves-ui --fail-under-lines $(COVERAGE_MIN)
 
 docs:
 	mdbook build docs/manual

@@ -42,6 +42,36 @@ fn index_of(v: f64, n: usize) -> usize {
     }
 }
 
+/// The cells around a point's own (0 is two cells before it, 2 the point's), the nearest first: a stored point that is
+/// too near is mostly found in the first few. The order does not change what [`Grid::is_free`] answers.
+const NEAR_CELLS: [(usize, usize); 25] = [
+    (2, 2),
+    (1, 2),
+    (2, 1),
+    (2, 3),
+    (3, 2),
+    (1, 1),
+    (1, 3),
+    (3, 1),
+    (3, 3),
+    (0, 2),
+    (2, 0),
+    (2, 4),
+    (4, 2),
+    (0, 1),
+    (0, 3),
+    (1, 0),
+    (1, 4),
+    (3, 0),
+    (3, 4),
+    (4, 1),
+    (4, 3),
+    (0, 0),
+    (0, 4),
+    (4, 0),
+    (4, 4),
+];
+
 struct Grid {
     n: usize,
     cell: f64,
@@ -56,25 +86,29 @@ impl Grid {
     /// No stored point is nearer than `r` to `p`.
     fn is_free(&self, points: &[(f64, f64)], p: (f64, f64), r: f64) -> bool {
         let (cx, cy) = (self.index(p.0), self.index(p.1));
-        let last = self.n.saturating_sub(1);
-        for y in cy.saturating_sub(2)..=(cy + 2).min(last) {
-            for x in cx.saturating_sub(2)..=(cx + 2).min(last) {
-                let Some(&slot) = self.slots.get(y * self.n + x) else {
-                    continue;
-                };
-                if slot == u32::MAX {
-                    continue;
-                }
-                let near = usize::try_from(slot)
-                    .ok()
-                    .and_then(|i| points.get(i))
-                    .is_some_and(|q| {
-                        let (dx, dy) = (q.0 - p.0, q.1 - p.1);
-                        dx * dx + dy * dy < r * r
-                    });
-                if near {
-                    return false;
-                }
+        for (dx, dy) in NEAR_CELLS {
+            // below 2 the cell lies before the grid, from n + 2 on behind it
+            let (Some(x), Some(y)) = ((cx + dx).checked_sub(2), (cy + dy).checked_sub(2)) else {
+                continue;
+            };
+            if x >= self.n || y >= self.n {
+                continue;
+            }
+            let Some(&slot) = self.slots.get(y * self.n + x) else {
+                continue;
+            };
+            if slot == u32::MAX {
+                continue;
+            }
+            let near = usize::try_from(slot)
+                .ok()
+                .and_then(|i| points.get(i))
+                .is_some_and(|q| {
+                    let (dx, dy) = (q.0 - p.0, q.1 - p.1);
+                    dx * dx + dy * dy < r * r
+                });
+            if near {
+                return false;
             }
         }
         true
