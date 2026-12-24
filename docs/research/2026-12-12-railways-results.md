@@ -832,3 +832,209 @@ earthwork allowance of unknown ground (`Clearance::plausible_max_m`); 0 findings
 **Rulings in this section.**
 - Ruling: no corpus seeds added — why: the seed test fixes an expected result per seed name, and 179 hash-named files would need a generalised test; `valid` and `hairpin` already run the solve — cost if wrong: the next fuzz run starts without these 304 inputs (it finds them again in minutes).
 - Ruling: the fix of the slow fuzz inputs (a work budget) is part B5, not made here — why: it is a code change to the exact fit and the solve, and the coordinator separated it — cost if wrong: `make fuzz` stays slow and can hide real crashes until B5 lands.
+
+## Corridor: with water
+
+Task 20 measured the corridor step with the water stage on. The water stage stays off by default. All figures are for the
+example at `terrain_size` 2048, joints solve, railways on, from one release build of `road-analysis` on `5ca9add7`
+(`NAVES_RAIL=on`, `NAVES_RAIL_ONLY=1`, `NAVES_THREADS=4`). `NAVES_VEGETATION`, `NAVES_POWER` and `NAVES_FINDINGS=1` are
+new switches of the example. One switch that leaves out the moving of streams off spurs, and a dump of the built
+geometry, were added for these runs only and are not committed. Nothing was looked at in the game.
+
+| run | water | corridor step | what else |
+|---|---|---|---|
+| `a0` | off | off | the road baseline of this code |
+| `a` | off | on | |
+| `b` | on | on | the run that is judged |
+| `c` | on | off | |
+| `d` | on | on | streams stay where they are drawn |
+| `e` | on | on | vegetation and power lines on |
+
+`b` and `e` were each run twice. The second run gave the same findings, sums and built geometry, byte for byte.
+
+### The "before" figures
+
+Task 7's "before" (`c07c-joints`) is from an older `main`, and it counted only the water under bridges and dips, on the
+drawn lines. It is not comparable figure for figure.
+
+| metres of line short of its room | Task 7 before | `a` (water off, measured only) | `b` before the step | `b` after the step |
+|---|---:|---:|---:|---:|
+| road and water | 19 046 | 18 856 → 14 170 | 17 267 | 9 788 |
+| track and water | 2 666 | 1 431 → 1 431 | 1 325 | 1 235 |
+| road and track | 4 273 | 1 777 → 1 588 | 1 777 | 1 543 |
+
+The `a` column shows before and after the step.
+
+### After the step, by class of water (`b`)
+
+Metres are the length of the runs, or of the parts of runs. "Outside" means no `corridor_exception` names a cause; these
+are the `road_water_conflict` and `rail_water_conflict` findings.
+
+| line and water | with a cause, m | outside, m | outside, runs |
+|---|---:|---:|---:|
+| road, river | 6 063 | **816** | 64 |
+| road, stream | 1 834 | **732** | 80 |
+| road, creek | 310 | **71** | 10 |
+| track, river | 1 018 | **129** | 6 |
+| track, stream | 91 | 0 | 0 |
+| track, creek | 0 | 0 | 0 |
+
+The causes of the road runs, in metres: a bridge 3 883, a lake or river area 985, between two lines 1 297, a level
+crossing 756, a detour 394, the longest move 216, a knot 198, a structure in the water 198, a tunnel 90, other water
+177, a lot 15. The causes of the track runs: a level crossing 280, a bridge 234, between two lines 160, a lake or river
+area 137, the longest move 246, a knot 26, a line across itself 21, a rail fit that would break 6.
+
+Whether each cause is the right one was not checked site by site. A river drawn as an area is the largest thing that
+never moves. The longest runs with a cause are road 46911144 beside river 157901085 (231 m, 10.9 m short, between two
+lines), road 46911147 beside stream 157901073 (185 m, river area) and road 236042176 beside river 157901086 (178 m,
+detour).
+
+### Water moved and earth moved (`b`)
+
+The step moved 103 waterway members over 12 800 m: 22 rivers (7 080 m, furthest 6.9 m), 64 streams (5 008 m, furthest
+10.0 m) and 17 creeks (712 m, furthest 10.0 m). The furthest river is 6.2 m sideways, a little over the 6 m the manual
+gives.
+
+The cut of a moved channel is not measured alone. The beds of all water cut 10.55 million m³ in `b` and 10.47 million m³
+in `c`, so the moves add about 81 000 m³. 14 moved reaches are cut more than 6 m deep (`corridor_earthwork_large`), the
+deepest 19.2 m (stream 157874804, at (3600, 5867)).
+
+Moving streams off spurs (`d` against `b`) saves 1.47 million m³ of cut. It changes little else: `road_water_conflict`
+152 → 154, `road_in_water` 339 → 348, `rail_in_water` 19 → 21, `road_not_drivable` 228 → 227.
+
+### Acceptance rows
+
+| row | state |
+|---|---|
+| no metre of road or track short of a channel's room without a named cause | **not met**: 1 619 m of road, 129 m of track |
+| `road_water_conflict` 0 / `rail_water_conflict` 0 outside exceptions | **not met**: 154 / 6 |
+| road × water and track × water crossings equal to the run without the step | met: road 30 bridges, 99 culverts, 3 fords and track 1 bridge, 3 without a deck, 4 culverts in `b` and `c` |
+| road × track crossings equal | **not met**: 5 level crossings (3 with a block) in `b`, 3 (3 with a block) in `c`, 3 (2) in `a` |
+| `road_in_water`, `road_over_water` not above the run without the step | met: 348 against 533, 1 against 1 |
+| rail and road rows of Task 16 | **not met**, see below |
+
+The two added level crossings are road 46911144 across track 1343869452, at (5837, 6978) with a block and at
+(5885, 6958) 0.37 m off its height with none. With water off the road crosses the widened track there too, but the build
+reports it as a `road_rail_conflict` and makes no crossing.
+
+### The rows of Task 16, again
+
+The limit of a road rule is `a0` + max(2, 2 %), as in Task 16 it was `c00c`. `road_not_drivable` may not be above `a0`.
+
+| row | Task 16 (`c00c` → step) | `a0` | `a` | `b` | `c` |
+|---|---|---:|---:|---:|---:|
+| `road_not_drivable` | 169 → 173 | 125 | **137** | **227** | 271 |
+| metres of road not drivable | | 2 902 | 3 007 | 5 398 | 8 766 |
+| `join_without_junction` (limit 57) | 55 → 62 | 55 | **62** | **61** | 55 |
+| `road_gap` (limit 67) | 61 → 63 | 65 | **68** | **69** | 65 |
+| `road_grade` | 21 → 22 | 25 | 23 | **28** | 29 |
+| `bridge_buried` | 7 → 5 | 8 | 8 | 6 | 4 |
+| `earthworks_capped` | 81 → 78 | 81 | 71 | 79 | 80 |
+| `road_in_water` | 6 → 6 | 7 | 7 | 348 | 533 |
+| `road_misses_terrain` | 3 926 → 3 886 | 3 408 | 3 465 | **4 310** | 4 577 |
+| `road_conflict` (limit 1 375) | 1 449 → 1 410 | 1 348 | 1 374 | 1 371 | 1 372 |
+| `overlay_end_shows` | 236 → 236 | 26 | 24 | 24 | 26 |
+| `road_kink` | 10 → 11 | 9 | 9 | 11 | 9 |
+| `path_too_steep` | 171 → 169 | 173 | 166 | **213** | 222 |
+| `road_rail_conflict` (target 0) | 54 → 24 | 54 | **24** | **19** | 55 |
+| `corridor_exception` | 0 → 46 | 1 | 70 | 138 | 50 |
+| `corridor_road_dropped` | 0 → 11 | 0 | 12 | 4 | 0 |
+| track short, without exceptions (target 0) | 20 m | 1 688 m | **20 m** | **17 m** | 1 688 m |
+| `rail_piece_on_road` findings (target 0) | 4 | 17 | **4** | **5** | 17 |
+| pieces of track left out on a road (limit `a0`) | 12 (`c00` 11) | 14 | 12 | 10 | 14 |
+| `rail_gap` / `rail_kink` (≤ 10 / ≤ 2) | 9 / 2 | 9 / 2 | 9 / 2 | 9 / 2 | 9 / 2 |
+| track (≥ 2 938 m) | 2 937.50 | 2 937.46 | 2 937.50 | **2 935.70** | 2 937.46 |
+| level crossings (with block) | 3 (2) | 3 (3) | 3 (2) | **5 (3)** | 3 (3) |
+| furthest sideways road move (≤ 20 m) | 20.0 | – | 20.0 | 20.0 | – |
+
+The road figures of `a0` differ a lot from `c00c` (for example `road_not_drivable` 169 → 125, `overlay_end_shows`
+236 → 26). `main` has moved since; this was not traced change by change. With water off, the member crossings of the full
+example are as Task 16 left them: road and track 26, road and water 78, track and water 6. The road network has 101
+components in the clean-up, which runs before the step.
+
+What water on changes for the rows: about 2.4 km more road is not drivable (227 findings against 137), `road_in_water`
+goes from 7 to 348, and `path_too_steep` from 166 to 213. The step itself helps here: without it (`c`) the figures are
+worse still.
+
+With water on the build also reports `water_leak` 129, `water_clearance` 22, `rail_in_water` 21, `lake_too_shallow` 64,
+`waterway_reversed` 7, `waterway_uphill` 3 and `waterway_tunnel_omitted` 15. `bridge_deck_far_from_ground` is gone
+(2 in `a`, 0 in `b`).
+
+### Vegetation and power lines on (`e`)
+
+This had not been run on a map before. It finishes. The findings are those of `b`, plus one
+`vegetation_followers_dropped`. It plants 1 144 063 trees and bushes and places 171 power objects and 462 wire pieces.
+The example has no tree cover file, so the forest density is random.
+
+| | `b` | `e` |
+|---|---:|---:|
+| whole run | 157 s | 202 s |
+| peak memory of the run (cgroup, with page cache) | 1.0 GB | 2.4 GB |
+
+The times are of the second runs, on a machine with other work (load 5 to 30).
+
+No trunk and no pole stands on a road, a track or a water surface of the build (checked at the point, against the
+outlines of the objects). None stands in a channel that the corridor step or the spur pass moved. 384 plants stand
+inside the bank tops of 41 river and stream reaches that did not move, mostly near the edge (12 in the inner half of the
+width), and 11 inside a lake's outline. Where this comes from was not looked into.
+
+### Defects seen
+
+- `corridor_road_dropped` says "in the bed of railway stretch" and then names a waterway (for example 233434383#0/0).
+- A `bridge_buried` message ends "held by the road " with no id (known since Task 17).
+- With water on the map has no culvert pipe: 34 culverts are built as fills (`bridge_culverted`), and the other road
+  culverts have no model.
+
+### For the maintainer
+
+Before water goes on by default:
+
+1. Drivable roads. 227 `road_not_drivable` against 137 with water off, and about 2.4 km more road that cannot be driven.
+2. The roads and tracks short of a channel without a cause: 154 road runs (1.6 km) and 6 track runs. Each needs a cause
+   or a fix.
+3. `road_in_water` 348 and `water_leak` 129. These were not judged site by site.
+4. The two new level crossings on road 46911144, one of them without a block.
+5. The acceptance line "no metre short and no conflict without a named cause" cannot be met before 2.
+6. A game check of the sites below.
+
+Sites to look at in the game (run `b`):
+
+| at (x, y) | what to look at |
+|---|---|
+| (6011, 7004) | Road 46911144 is squeezed between the main line and a river. |
+| (5801, 7001) | The track stands on road 46911144 for about 110 m. |
+| (5837, 6978) | A new level crossing on road 46911144. |
+| (5885, 6958) | The road crosses the track 0.37 m off its height, with no block. |
+| (5714, 7101) | Road 1343869457 crosses the track 0.16 m off its height, with no block. |
+| (5146, 7452) | The level crossing with a block: flush and drivable. |
+| (6194, 7112) | The station and its platforms. |
+| (5728, 7084) | The ground stands above the underside of bridge 240795464. |
+| (5702, 7078) | The same bridge misses its road by 2.8 m and is only 1.5 m over the water. |
+| (6448, 7288) | The ground stands above the underside of bridge 172190184. |
+| (5124, 7464) | The ground stands above the underside of bridge 788287708. |
+| (8145, 7705) | A steep road at bridge 1008887764, deck low over the water. |
+| (5136, 7476) | The track is 11 m short of room to a stream. |
+| (5592, 7128) | The bank beside the track ends under the water surface. |
+| (5319, 7159) | The track lies below the bank top of the water. |
+| (5668, 5464) | The bank beside the track ends just under the water. |
+| (2626, 6044) | A road is 16.5 m short of room to the river. |
+| (1276, 6210) | A road is 15.5 m short of room to the river. |
+| (6476, 7640) | A road runs 40 m too close to a stream. |
+| (2334, 6296) | A road moved into a deep cut, steep and close to the stream. |
+| (2248, 6122) | A road stands 4 m off the dug bed and is very steep. |
+| (2496, 6048) | A road stands 2 m off the bed height. |
+| (4192, 6600) | A road beside a creek cut 11 m deep. |
+| (3619, 5741) | A road off the bed height near a ford place. |
+| (6492, 7296) | A road hangs beside a deep cutting. |
+| (6509, 7300) | A steep road beside the water. |
+| (6972, 7276) | Water ends in the air at a culvert beside a road below the bank. |
+| (3600, 5867) | The deepest cut of a moved stream. |
+| (509, 8080) | A culvert built as a fill without a pipe. |
+| (3925, 6230) | A road moved 20 m and cut 12.5 m deep. |
+| (6467, 7912) | A dropped road: two clean ends, nothing left in the bed. |
+| (2018, 6090) | The second long dropped road. |
+| (5097, 8066) | Road 96036829 beside the track on the slope. |
+| (4514, 6442) | The road that was shortest of room to water before the step. |
+| (3904, 6174) | The second of those. |
+| (5261, 5099) | A road crosses water far below it without a bridge. |
+| (6885, 7745) | The narrow gauge track has a gap and stands near a road by the water. |

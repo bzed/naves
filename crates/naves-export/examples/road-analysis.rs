@@ -28,6 +28,10 @@
 //! build has them unless that is set too) and prints a `WATER` block: the number of spans the crossings take of the
 //! reaches and the measures of `water` in `build/report.json`, or `WATER none` where the build has no water.
 //!
+//! That build also takes `NAVES_VEGETATION=on|off` and `NAVES_POWER=on|off` (unset: the build's switches). With the water
+//! stage on it prints what roads and railways lack to the channels as `WATERRUN` and `WATERSUM` lines, and
+//! `NAVES_FINDINGS=1` prints every finding as `FINDING <rule> <x> <y> <message>`.
+//!
 //! The road measurement below carries the railways as a build does; `NAVES_RAIL=off` measures the roads alone.
 //!
 //! `NAVES_HEIGHT_SOLVE=joints|grid` chooses the height solve the run measures. `joints` (the default) is the
@@ -9724,6 +9728,83 @@ fn corridor_report(prefix: &str, report: Option<&naves_export::corridor_stage::C
     }
 }
 
+/// The `WATERRUN` lines: what a road or a railway still lacks to the room of a water (with the water stage on), each
+/// part with the class of the water (`Lake` for an area) and the cause that holds it, `none` for a
+/// `road_water_conflict` or `rail_water_conflict`; then the `WATERSUM` totals by line kind, water class and cause.
+fn water_run_lines(
+    dir: &Path,
+    project: &Project,
+    report: &naves_export::corridor_stage::CorridorReport,
+) -> Vec<String> {
+    use naves_core::corridor::Kind;
+    use naves_core::features::FeatureKind;
+    // the class of each waterway way, read as the build reads it
+    let mut classes: BTreeMap<i64, String> = BTreeMap::new();
+    if let (Ok(frame), Ok(Some(data))) = (MapGeo::new(project), project_data(dir, project))
+        && let Ok(window) = frame.window(0.0)
+    {
+        let ways = naves_core::osm::water_ways_from(&data, window);
+        let nodes = naves_core::osm::water_nodes_from(&data, window);
+        let areas = naves_core::water::water_areas(&data, &frame);
+        for f in naves_core::features::water_features(
+            &ways,
+            &nodes,
+            &areas,
+            &frame,
+            project.map_size_m(),
+        ) {
+            if let FeatureKind::Waterway { class, .. } = f.kind {
+                classes.insert(f.way_id, format!("{class:?}"));
+            }
+        }
+    }
+    let exceptions = report
+        .exceptions
+        .iter()
+        .map(|e| (&e.run, format!("{:?}", e.cause), e.held_by.as_str()));
+    let open = report
+        .unexplained_water
+        .iter()
+        .map(|run| (run, "none".to_owned(), "-"));
+    let mut sums: BTreeMap<(String, String, String), (usize, f64)> = BTreeMap::new();
+    let mut lines = Vec::new();
+    for (run, cause, held_by) in exceptions.chain(open) {
+        let (Some(a), Some(b)) = (report.ids.get(run.a), report.ids.get(run.b)) else {
+            continue;
+        };
+        let (line, water) = match (a.0, b.0) {
+            (Kind::Road | Kind::Rail, Kind::Water) => (a, b),
+            (Kind::Water, Kind::Road | Kind::Rail) => (b, a),
+            _ => continue,
+        };
+        let way = water
+            .1
+            .split('#')
+            .next()
+            .and_then(|w| w.parse::<i64>().ok());
+        let class = way
+            .filter(|_| water.1.contains('#'))
+            .and_then(|way| classes.get(&way).cloned())
+            .unwrap_or_else(|| "Lake".to_owned());
+        let kind = naves_export::corridor_stage::kind_name_of(line.0);
+        let entry = sums
+            .entry((kind.to_owned(), class.clone(), cause.clone()))
+            .or_default();
+        entry.0 += 1;
+        entry.1 += run.length_m;
+        lines.push(format!(
+            "WATERRUN {kind} {} water {} {class} at ({:.0}, {:.0}) over {:.0} short {:.1} cause {cause} held_by {held_by}",
+            line.1, water.1, run.at.0, run.at.1, run.length_m, run.short_m
+        ));
+    }
+    for ((kind, class, cause), (n, m)) in sums {
+        lines.push(format!(
+            "WATERSUM {kind} {class} {cause} runs {n} short_m {m:.1}"
+        ));
+    }
+    lines
+}
+
 /// What the second pass did with each group of the step (`CorridorReport::pass2`): the counts of the groups that qualified by
 /// their outcome, then one line for every group that qualified, with what it lacked before and after each attempt.
 fn pass2_lines(prefix: &str, groups: &[naves_export::corridor_stage::Pass2Group]) {
@@ -10040,6 +10121,8 @@ fn rail_measure(dir: &Path, project: &mut Project, tools: &Tools, grid: bool) {
         corridor: std::env::var("NAVES_CORRIDOR").ok().as_deref() != Some("off")
             && Stages::DEFAULT.corridor,
         lots: LOTS_ENABLED,
+        vegetation: switch("NAVES_VEGETATION", Stages::DEFAULT.vegetation),
+        power: switch("NAVES_POWER", Stages::DEFAULT.power),
         ..Stages::DEFAULT
     };
     let t = Instant::now();
@@ -10074,6 +10157,28 @@ fn rail_measure(dir: &Path, project: &mut Project, tools: &Tools, grid: bool) {
     }
     // the corridor step of this build, as its own report has it
     corridor_report("BUILD CORRIDOR", generated.corridor.as_ref());
+    if let Some(corridor) = generated.corridor.as_ref().filter(|_| water) {
+        for line in water_run_lines(dir, project, corridor) {
+            println!("{line}");
+        }
+    }
+    // every finding of the build with its place, to compare two runs site by site
+    if std::env::var_os("NAVES_FINDINGS").is_some() {
+        for v in &generated.violations {
+            println!(
+                "FINDING {} {:.1} {:.1} {}",
+                v.rule.id(),
+                v.at.0,
+                v.at.1,
+                v.message
+            );
+        }
+        println!(
+            "OBJECTS vegetation {} wires {}",
+            generated.vegetation.len(),
+            generated.wires.len()
+        );
+    }
     // what OpenStreetMap has in the window, for comparison with the km the build carries
     if let (Ok(frame), Ok(Some(data))) = (MapGeo::new(project), project_data(dir, project))
         && let Ok(window) = frame.window(100.0)
