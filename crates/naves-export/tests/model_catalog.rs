@@ -661,10 +661,15 @@ fn workshop_mods_are_found_by_id() {
     std::fs::create_dir_all(root.path().join("content/1234/addons")).unwrap();
     std::fs::create_dir_all(root.path().join("local/@Tents")).unwrap();
 
-    let (found, missing) = resolve_mods(
+    let (mut found, missing) = resolve_mods(
         &[by_id(1234, "Some mod"), by_folder("@tents")],
         &places(root.path()),
     );
+    // Windows opens `@Tents` as `@tents`, and the path then keeps the case it was asked with
+    let real = |dir: PathBuf| dir.canonicalize().unwrap();
+    for one in &mut found {
+        one.dir = real(std::mem::take(&mut one.dir));
+    }
 
     assert_eq!(missing, []);
     assert_eq!(
@@ -673,12 +678,12 @@ fn workshop_mods_are_found_by_id() {
             ResolvedMod {
                 workshop_id: Some(1234),
                 name: "Some mod".to_string(),
-                dir: root.path().join("content/1234"),
+                dir: real(root.path().join("content/1234")),
             },
             ResolvedMod {
                 workshop_id: None,
                 name: "@tents".to_string(),
-                dir: root.path().join("local/@Tents"),
+                dir: real(root.path().join("local/@Tents")),
             },
         ]
     );
