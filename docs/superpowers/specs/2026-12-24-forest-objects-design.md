@@ -5,7 +5,8 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 
 # Náves: hunting stands, feeding places, wood piles and rocks
 
-Status: design, 2026-12-24, waiting for the maintainer's approval.
+Status: approved by the maintainer on 2026-12-24, with the condition that correct placement and ground levels are part of the plan (3.6 and 5.4 were
+added for it).
 
 ## 1. Intent
 
@@ -74,8 +75,8 @@ Sizes in metres; "below" is how far the model reaches under its author's zero. T
 `Misc_*` stands, shack and rack are in `dz\structures\residential\misc\`, the piles in `dz\structures\industrial\misc\`, traps and anthill
 in `dz\structures_bliss\specific\forest\`.
 
-A position in the world file is the origin of the model, which for these is the middle of its height, but **not** always the middle of its ground plan (the box of
-`Misc_DeerStand1` runs from −1.72 to 0.94 m in z). Outlines and corners are therefore taken from the real box.
+The **author's zero** is the point the modeller built the model around: ground level, near the middle of the ground plan. It is not the point a world file stores (3.6).
+Outlines and corners are taken from the real box around the author's zero; for the shack that box is lopsided (x from −5.38 to 2.24 m).
 
 The rocks are in the base game: `dz\rocks\` (`stone1` to `stone5`, `rock_*`), `dz\rocks\snow_rocks\` (their snow versions, same archive), `dz\rocks_bliss\` (`stone6` to `stone10`, bare and `_moss`).
 
@@ -98,6 +99,17 @@ width can lie on the road. 7 of the stands have `raised=no` (a blind on the grou
 
 `mapgroupproto.xml` of Livonia has loot groups for `Land_Misc_DeerStand1`, `Land_Misc_DeerStand2` and `Land_Misc_FeedShack` (usage `Hunting`, 2 to 3
 items each), none for the other models. Náves copies that file and empties `mapgrouppos.xml`, the list of where the groups stand.
+
+### 3.6 Ground levels
+
+- **A world file stores the bounding centre of a model, not its author's zero.** To stand a model with its zero at a point, the position is that point plus the centre, turned, leaned and scaled
+  like the model. `binarize` moves nothing: in two real builds (2 689 and 32 970 objects) every position came out as it went in. The branch `model-catalog` found the same and documents it in `docs/formats/binarize-world.md`.
+- **On the official maps the author's zero is on the ground** for all objects of 3.2: the lowest point lies under the ground by the "below" of the table, within 5 cm (median).
+- **The engine leans the wood piles with the ground by itself** (`placement = slopelandcontact`); in the file they are upright.
+- **The stones** lie with their zero on the ground too, which hides 25 to 50 % of their height. The big rocks lie deeper (medians): `rock_apart1` with the zero 1.8 m under the ground, `rock_apart2` 0 m, `rock_monolith3` 2.3 m, `rock_monolith4` 3.3 m.
+- **Náves gets it wrong today in two places.** Models placed by hand are written with the centre at ground height, so a hunting stand is 3.4 m too deep; `model-catalog` fixes that. Generated **plants** have the same fault: a
+  large spruce (`t_PiceaAbies_3f`, 29 m) stands 12 m too deep. The vegetation is switched off, so no released map shows it, but every picture of the forest so far does.
+- The dwarf pines were judged on such pictures. Their setting of 0.6 to 1.0 m was really 2.5 to 2.9 m, because the centre of the small Scots pine is 1.93 m above its zero.
 
 ## 4. Approaches
 
@@ -171,9 +183,12 @@ one that already stands, until the number is reached. If the map has fewer good 
   object of this stage. A margin of 1 m is kept to all of them, 2 m to a road or rail bed (a row of piles: 1 m to the road). Under a power line or an aerialway only racks, traps, anthills and piles may stand.
 - **Not on moved ground:** no random object where the build changed the height by more than 1 m.
 - **Slope** at most 15°, for the shack 12°. Mapped stands and racks have no limit.
-- **Height:** objects stand upright. Their **author's zero** lies at the mean ground height under the corners, and is lowered until no corner hangs: the ground at every corner is at most
-  "below" (3.2) under the zero. If the ground at a corner is then more than 0.6 m above the zero, a random place is not used; a mapped stand or rack is built all the same. Anthills lean with the ground instead, as bushes do. No object is scaled.
-- The y of the model's centre follows from its height and its "below" (3.2). The build checks the installed models against the table, as it does for the poles.
+- **Height:** objects stand upright. Their **author's zero** lies at the ground height at its own place, and is lowered until no corner hangs: the ground at every corner is at least
+  as high as the lowest point of the model. If the ground at a corner is then more than 0.6 m above the zero, a random place is not used; a mapped stand or rack is built all the same. Anthills lean with the ground instead. Wood piles are written upright with the zero on the ground, because
+  the engine leans them. No object is scaled.
+- **Ground** is the finished terrain, triangulated as the game does it (`sample_game`), after all earthwork.
+- **World file:** the build adds the model's centre to every position (3.6), for plants too. The build checks the installed models against the table, as it does for the poles.
+- **Plants** stand with their author's zero on the ground, less the sinks of the vegetation design (9.8). The default of `belt_pine_sink_m` becomes 2.5 to 2.9 m, so the dwarf pines keep the look the maintainer picked.
 
 ### 5.5 What is kept free of plants
 
@@ -193,7 +208,7 @@ forest floor stay as they are, so the ground in an opening is forest floor with 
 
 - The mission's `mapgrouppos.xml` gets one `<group>` for every object of the **finished** object list whose model is one of the two stands or the shack. So a moved, replaced or deleted object is
   right, and a stand the user placed by hand has loot too.
-- Form: `name` is the class (`Land_Misc_DeerStand1`), `pos` the object's position in the world file (east, height, north), `rpy` is `0 0 yaw` and `a` is `90 − yaw`, both in degrees, wrapped to ±180. Checked
+- Form: `name` is the class (`Land_Misc_DeerStand1`), `pos` the object's position in the world file, so its **centre** (east, height, north), `rpy` is `0 0 yaw` and `a` is `90 − yaw`, both in degrees, wrapped to ±180. Checked
   against all 5753 groups of Livonia: positions equal, angles within 10⁻⁶.
 - The order is by position, so the file is reproducible.
 - The groups belong to the switch of 5.1: while it is off, the list stays empty, also with stands placed by hand.
@@ -208,8 +223,8 @@ forest floor stay as they are, so the ground in an opening is forest floor with 
 - **An edited object stays, also when the build would no longer choose it** (a new road made another candidate better): a moved or replaced one is built where the user has it. The random
   choice does not look at edits at all, so two objects may end up close together if the user puts them there. A deletion of a candidate that is not chosen does nothing. Only an edit of a mapped object that OpenStreetMap no longer has is reported as orphaned; a moved
   one is then kept as an object of its own, as for the roads.
-- A model from 3.2 gets its height by 5.4, also after a move or as a replacement. Any other model that replaces one stands with its lowest point on the ground, from the size of the installed model.
-- How models placed by hand (`edits/objects.toml`) get their height is not changed here.
+- A model from 3.2 gets its height by 5.4, also after a move or as a replacement. Any other model that replaces one stands with its author's zero on the ground.
+- Models placed by hand (`edits/objects.toml`) stand with their author's zero on the ground plus the user's offset. That comes with `model-catalog`; this work only checks it in the game.
 - A deleted object is not replaced by another one, and an edit moves no other object. An edited object stands where the user put it, whatever the rules say.
 - `naves.toml` gets a table `[forest_objects]` with the density of each kind per km² (`hunting_stand`, `feed_shack`, `feed_rack`, `beetle_trap`, `anthill`, `wood_piles`), 0 to 50, 0 for none **of the random ones**. The seed is `[vegetation] seed`.
 - `report.json` gets a section `forest_objects`: per kind mapped, random, wanted, moved and left out. Findings only for mapped objects that were left out.
@@ -242,7 +257,9 @@ Two kinds, because one needs room and the other fits anywhere:
 - **Which model:** mossy stones in the forest, bare ones in the belt and above, snow-covered ones on snow and everywhere in the cold climate. In the dry climate the forest gets bare
   ones too; the sand-coloured versions belong to a DLC and are not used. The big rocks are grey or bright by a setting, because Náves does not know the
   geology; default grey, the Berchtesgaden example gets bright.
-- **How they lie:** turned at random, scale 0.7 to 1.3, leaning with the ground up to 25°, and sunk by 10 to 40 % of their height, always so deep that no edge hangs in the air. Up to 45° slope for stones, 35° for big rocks.
+- **How they lie:** turned at random, scale 0.7 to 1.3, leaning with the ground up to 25°. The author's zero lies on the ground; for the big rocks it lies lower: 1.8 m for `rock_apart1`, 0 m for
+  `rock_apart2`, 1.5 m for the monoliths (deeper than that, as on Chernarus' slopes, little of them would show on open ground), and
+  up to 10 % of the height lower at random, always so deep that no edge hangs in the air. Up to 45° slope for stones, 35° for big rocks.
 - **Kept free:** nothing on a road, path, rail bed, water, lot, building, runway or piste, nor on a forest object. Stones keep 1 m from a road's edge, big rocks 4 m. No big rock stands in the view of a stand, in front of a shack's ladder,
   or under a power line. Stones may lie on moved ground, big rocks not.
 - **Objects and edits:** ids have the preset `rock` and are named by tile and slot. Edits work as for trees (by place), and like trees the editor shows them only when zoomed in.
@@ -266,7 +283,9 @@ The railways and water (PR #60) are not a condition: they come in through the `S
 - Synthetic maps: a straight forest line gives stands with the ladder to the forest (all four directions); a clearing of 0.3 ha gets one, a gap of 0.1 ha does not; no stand looks at a building.
 - Mapped: a stand on a road moves off it; one with no free place is reported; `raised=no` gives a stand; a mapped stand in deep forest has an empty view sector after planting; mapped ones count towards the number.
 - No trunk within the distances of 5.5 of any object; outside them the forest is the same, tree for tree, as without the stage, except next to a removed tree where the spacing lets another one stand.
-- Heights: on a slope of 12° no corner hangs and none is buried by more than 0.6 m.
+- Heights: on a slope of 12° no corner hangs and none is buried by more than 0.6 m. The y in the written world is the height of the zero plus the centre, for an upright, a leaning and a scaled object, and for a tree.
+- **Ground levels of a real build:** a script reads the binarized world and compares every object of this design and every plant with the terrain under its author's zero. In the game: a big spruce, a stand on
+  a slope, and a stand placed by hand, seen from the ground next to their feet.
 - Edits: move, turn, replace, delete; ids survive an unrelated road edit; a moved stand stays when a new road changes the choice in its tile; the clearing follows a moved shack.
 - Loot: the groups of a small map as text, with a turned, a moved and a deleted stand, and one placed by the user.
 - The same input twice gives the same bytes. Switched off, the build is byte for byte as before.
@@ -301,3 +320,5 @@ These are my proposals, not decisions of the maintainer:
 15. Cliffs from rock models are left for later.
 16. Mapped stands and racks are built on any slope, even if the uphill legs are deep in the ground.
 17. An edited object stays even if the build would now choose another place.
+18. The dwarf pines keep the look of the pictures, by a new default depth (5.4). All other plants become taller than in the pictures so far.
+19. The monoliths lie less deep than on the official maps (5.8).
